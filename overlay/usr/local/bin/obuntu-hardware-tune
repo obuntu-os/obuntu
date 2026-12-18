@@ -96,8 +96,8 @@ tune_zram_memory_profile() {
   # - <= 17 GiB MemTotal (catches 8-16 GiB machines): full-RAM zstd zram + vm.swappiness=100
   # - > 17 GiB MemTotal (32+ GiB workstations): keep base half-RAM lz4 (max 16 GiB) profile
   #   and scale vm.watermark_scale_factor inversely (50 / 25 / 10) for steady ~200-400 MiB runway
-  # - >= 56 GiB MemTotal (64+ GiB workstations): cap app-graphical.slice MemoryMax & MemorySwapMax
-  #   while leaving obuntu-heavy.slice (local AI models / VMs) uncapped
+  # - >= 56 GiB MemTotal (64+ GiB workstations): cap app.slice and app-graphical.slice
+  #   MemoryMax & MemorySwapMax while leaving session.slice & obuntu-heavy.slice uncapped
   local meminfo="${OBUNTU_MEMINFO:-/proc/meminfo}"
   local zram_dir="${OBUNTU_ZRAM_DIR:-/etc/systemd/zram-generator.conf.d}"
   local sysctl_dir="${OBUNTU_SYSCTL_DIR:-/etc/sysctl.d}"
@@ -167,11 +167,15 @@ EOF
 
   if (( total_kib >= high_memory_kib )); then
     local mem_max_mib=$(( total_kib / 1024 - 11264 ))
-    printf '# >=56 GiB machines: cap runaway graphical apps while leaving obuntu-heavy.slice uncapped.\n[Slice]\nMemoryMax=%dM\nMemorySwapMax=8192M\n' "$mem_max_mib" |
-      write_atomic_file "${user_runtime_dir}/app-graphical.slice.d/10-obuntu-high-memory.conf"
-    RESULTS+=("app-graphical.slice MemoryMax=${mem_max_mib}M")
+    local slice_dir
+    for slice_dir in app.slice.d app-graphical.slice.d; do
+      printf '# >=56 GiB machines: cap runaway desktop apps while leaving session.slice and obuntu-heavy.slice uncapped.\n[Slice]\nMemoryMax=%dM\nMemorySwapMax=8192M\n' "$mem_max_mib" |
+        write_atomic_file "${user_runtime_dir}/${slice_dir}/10-obuntu-high-memory.conf"
+    done
+    RESULTS+=("app.slice+app-graphical.slice MemoryMax=${mem_max_mib}M")
   else
-    rm -f "${user_runtime_dir}/app-graphical.slice.d/10-obuntu-high-memory.conf"
+    rm -f "${user_runtime_dir}/app.slice.d/10-obuntu-high-memory.conf" \
+          "${user_runtime_dir}/app-graphical.slice.d/10-obuntu-high-memory.conf"
   fi
 }
 

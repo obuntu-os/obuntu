@@ -85,6 +85,7 @@ Scope {
         confirmAction = "";
         wifiPassFor = "";
         netStatus = "";
+        if (section === "audio") audioPortsProc.running = true;
         if (section === "network") { radioProc.running = true; savedProc.running = true; wifiProc.running = true; }
         if (section === "power") { brightProc.running = true; kbdProc.running = true; qp.coolError = ""; qp.coolRefresh(); }
         if (section === "perf") { perfConfirm = ""; perfProc.running = true; }
@@ -104,6 +105,144 @@ Scope {
 
     PwObjectTracker {
         objects: [Pipewire.defaultAudioSink, Pipewire.defaultAudioSource]
+    }
+
+    // ---------- audio output port inspection & switching (pactl) ----------
+    property var audioSinkPorts: ({})
+    function audioPortIsHeadphone(portName, portDesc, sinkName, formFactor, iconName) {
+        const p = ((portName || "") + " " + (portDesc || "")).toLowerCase();
+        if (/headphone|headset|earpiece|hands-?free/.test(p)) return true;
+        if ((sinkName || "").indexOf("bluez_output") === 0) {
+            const meta = ((formFactor || "") + " " + (iconName || "")).toLowerCase();
+            if (/headphone|headset|earpiece|hands-?free/.test(meta)) return true;
+        }
+        return false;
+    }
+    function parsePactlSinksText(raw) {
+        const out = {};
+        let cur = null;
+        let inPorts = false;
+        const lines = (raw || "").split("\n");
+        const finish = () => {
+            if (!cur || !cur.name) return;
+            let activeDesc = "";
+            const avail = [];
+            for (let i = 0; i < cur.ports.length; i++) {
+                const pt = cur.ports[i];
+                if (pt.name === cur.activePort) activeDesc = pt.description;
+                if (pt.available || pt.name === cur.activePort) avail.push(pt);
+            }
+            out[cur.name] = {
+                activePort: cur.activePort,
+                activeDesc: activeDesc,
+                isHeadphone: audioPortIsHeadphone(cur.activePort, activeDesc, cur.name, cur.formFactor, cur.iconName),
+                ports: avail
+            };
+        };
+        for (let i = 0; i < lines.length; i++) {
+            const l = lines[i];
+            if (/^Sink #\d+/.test(l)) {
+                finish();
+                cur = { name: "", activePort: "", formFactor: "", iconName: "", ports: [] };
+                inPorts = false;
+                continue;
+            }
+            if (!cur) continue;
+            if (/^\tName:\s*/.test(l)) { cur.name = l.replace(/^\tName:\s*/, "").trim(); inPorts = false; continue; }
+            if (/^\tActive Port:\s*/.test(l)) { cur.activePort = l.replace(/^\tActive Port:\s*/, "").trim(); inPorts = false; continue; }
+            if (/^\tPorts:\s*$/.test(l)) { inPorts = true; continue; }
+            if (/^\t[^\t]/.test(l)) { inPorts = false; }
+            if (inPorts) {
+                const m = l.match(/^\t\t([^:]+):\s*(.+?)\s*\(([^)]*)\)\s*$/);
+                if (m) {
+                    const pname = m[1].trim(), pdesc = m[2].trim(), pmeta = m[3].toLowerCase();
+                    const available = pmeta.indexOf("not available") === -1;
+                    cur.ports.push({
+                        name: pname, description: pdesc, available: available,
+                        isHeadphone: audioPortIsHeadphone(pname, pdesc, cur.name, cur.formFactor, cur.iconName)
+                    });
+                }
+                continue;
+            }
+            const ff = l.match(/device\.form_factor\s*=\s*"([^"]*)"/);
+            if (ff) cur.formFactor = ff[1];
+            const ic = l.match(/device\.icon_name\s*=\s*"([^"]*)"/);
+            if (ic) cur.iconName = ic[1];
+        }
+        finish();
+        return out;
+    }
+    function parsePactlSinks(raw) {
+        const text = (raw || "").trim();
+        if (!text) { qp.audioSinkPorts = ({}); return; }
+        try {
+            const arr = JSON.parse(text);
+            if (Array.isArray(arr)) {
+                const out = {};
+                for (let i = 0; i < arr.length; i++) {
+                    const s = arr[i];
+                    if (!s || !s.name) continue;
+                    const props = s.properties || {};
+                    const ff = props["device.form_factor"] || "";
+                    const iconName = props["device.icon_name"] || "";
+                    const activePort = s.active_port || "";
+                    let activeDesc = "";
+                    const avail = [];
+                    const rawPorts = Array.isArray(s.ports) ? s.ports : [];
+                    for (let j = 0; j < rawPorts.length; j++) {
+                        const p = rawPorts[j];
+                        if (!p || !p.name) continue;
+                        const desc = p.description || p.name;
+                        if (p.name === activePort) activeDesc = desc;
+                        const isAvail = String(p.availability || "").toLowerCase() !== "not available";
+                        if (isAvail || p.name === activePort) {
+                            avail.push({
+                                name: p.name,
+                                description: desc,
+                                available: isAvail,
+                                isHeadphone: audioPortIsHeadphone(p.name, desc, s.name, ff, iconName)
+                            });
+                        }
+                    }
+                    out[s.name] = {
+                        activePort: activePort,
+                        activeDesc: activeDesc,
+                        isHeadphone: audioPortIsHeadphone(activePort, activeDesc, s.name, ff, iconName),
+                        ports: avail
+                    };
+                }
+                qp.audioSinkPorts = out;
+                return;
+            }
+        } catch (e) {}
+        qp.audioSinkPorts = parsePactlSinksText(text);
+    }
+    Connections {
+        target: Pipewire
+        function onDefaultAudioSinkChanged() {
+            if (qp.section === "audio") audioPortsProc.running = true;
+        }
+    }
+    Timer {
+        id: audioPortsRefreshTimer
+        interval: 150
+        onTriggered: if (qp.section === "audio") audioPortsProc.running = true
+    }
+    Process {
+        id: audioPortsProc
+        command: ["bash", "-c", "command -v pactl >/dev/null 2>&1 || exit 0; pactl -f json list sinks 2>/dev/null || pactl list sinks 2>/dev/null || true"]
+        stdout: StdioCollector {
+            onStreamFinished: qp.parsePactlSinks(this.text)
+        }
+    }
+    Process {
+        id: audioPortSetProc
+        onExited: audioPortsProc.running = true
+    }
+    function setAudioPort(sinkName, portName) {
+        if (!sinkName || !portName || audioPortSetProc.running) return;
+        audioPortSetProc.command = ["pactl", "set-sink-port", sinkName, portName];
+        audioPortSetProc.running = true;
     }
 
     // ---------- shared building blocks ----------
@@ -1492,11 +1631,13 @@ Scope {
 
                 // ===== Sound =====
                 ColumnLayout {
+                    id: audioCol
                     visible: qp.section === "audio"
                     Layout.fillWidth: true
                     spacing: 4
                     readonly property var sink: Pipewire.defaultAudioSink
                     readonly property var source: Pipewire.defaultAudioSource
+                    readonly property var sinkInfo: (sink && sink.name && qp.audioSinkPorts[sink.name]) ? qp.audioSinkPorts[sink.name] : null
                     Title { text: "Sound" }
 
                     Label { text: "Output" }
@@ -1504,22 +1645,23 @@ Scope {
                         Layout.fillWidth: true
                         spacing: 10
                         Text {
-                            readonly property bool m: !!(parent.parent.sink && parent.parent.sink.audio && parent.parent.sink.audio.muted)
-                            text: m ? "󰖁" : "󰕾"
+                            readonly property bool m: !!(audioCol.sink && audioCol.sink.audio && audioCol.sink.audio.muted)
+                            readonly property bool hp: !!(audioCol.sinkInfo && audioCol.sinkInfo.isHeadphone)
+                            text: hp ? (m ? "󰟎" : "󰋋") : (m ? "󰖁" : "󰕾")
                             color: m ? qp.theme.muted : qp.theme.fg
                             font.family: Theme.mono; font.pixelSize: 16
                             Hit {
                                 name: "Mute output"; checkable: true; checked: parent.m; radius: Theme.radiusXs
-                                onActivated: { const s = parent.parent.parent.sink; if (s && s.audio) s.audio.muted = !s.audio.muted; }
+                                onActivated: { const s = audioCol.sink; if (s && s.audio) s.audio.muted = !s.audio.muted; }
                             }
                         }
                         Slider {
                             label: "Output volume"
-                            value: (parent.parent.sink && parent.parent.sink.audio) ? parent.parent.sink.audio.volume : 0
-                            onMoved: v => { const s = parent.parent.sink; if (s && s.audio) { s.audio.muted = false; s.audio.volume = v; } }
+                            value: (audioCol.sink && audioCol.sink.audio) ? audioCol.sink.audio.volume : 0
+                            onMoved: v => { const s = audioCol.sink; if (s && s.audio) { s.audio.muted = false; s.audio.volume = v; } }
                         }
                         Text {
-                            text: (parent.parent.sink && parent.parent.sink.audio) ? Math.round(parent.parent.sink.audio.volume * 100) + "%" : "–"
+                            text: (audioCol.sink && audioCol.sink.audio) ? Math.round(audioCol.sink.audio.volume * 100) + "%" : "–"
                             color: qp.theme.muted; font.family: Theme.mono; font.pixelSize: Theme.textSm
                             Layout.preferredWidth: 34
                             horizontalAlignment: Text.AlignRight
@@ -1529,10 +1671,33 @@ Scope {
                         model: Pipewire.nodes.values.filter(n => n.isSink && !n.isStream && n.audio)
                         delegate: Btn {
                             required property var modelData
-                            icon: "󰓃"
-                            label: modelData.description || modelData.nickname || modelData.name
+                            readonly property var pinfo: (modelData.name && qp.audioSinkPorts[modelData.name]) ? qp.audioSinkPorts[modelData.name] : null
+                            readonly property string baseName: modelData.description || modelData.nickname || modelData.name
+                            readonly property string portDesc: (pinfo && pinfo.activeDesc) ? pinfo.activeDesc : ""
+                            icon: (pinfo && pinfo.isHeadphone) ? "󰋋" : "󰓃"
+                            label: (portDesc && baseName.toLowerCase().indexOf(portDesc.toLowerCase()) === -1)
+                                ? (baseName + " · " + portDesc)
+                                : baseName
                             active: modelData === Pipewire.defaultAudioSink
-                            onClicked: Pipewire.preferredDefaultAudioSink = modelData
+                            onClicked: {
+                                Pipewire.preferredDefaultAudioSink = modelData;
+                                audioPortsRefreshTimer.restart();
+                            }
+                        }
+                    }
+                    Label {
+                        visible: !!(audioCol.sinkInfo && audioCol.sinkInfo.ports && audioCol.sinkInfo.ports.length > 1)
+                        text: "Output port"
+                    }
+                    Repeater {
+                        model: (audioCol.sinkInfo && audioCol.sinkInfo.ports && audioCol.sinkInfo.ports.length > 1)
+                            ? audioCol.sinkInfo.ports : []
+                        delegate: Btn {
+                            required property var modelData
+                            icon: modelData.isHeadphone ? "󰋋" : "󰓃"
+                            label: modelData.description
+                            active: !!(audioCol.sinkInfo && audioCol.sinkInfo.activePort === modelData.name)
+                            onClicked: { if (audioCol.sink && audioCol.sink.name) qp.setAudioPort(audioCol.sink.name, modelData.name); }
                         }
                     }
 

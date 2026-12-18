@@ -19,7 +19,9 @@ PanelWindow {
     property bool shown: false
 
     readonly property var glyphs: ({
-        brightness: "󰃠", kbd: "󰌌", volume: "󰕾", mute: "󰝟", mic: "󰍬", micmute: "󰍭"
+        brightness: "󰃠", kbd: "󰌌", volume: "󰕾", mute: "󰝟",
+        headphones: "󰋋", headphones_mute: "󰟎",
+        mic: "󰍬", micmute: "󰍭"
     })
 
     function show(k, p, t) {

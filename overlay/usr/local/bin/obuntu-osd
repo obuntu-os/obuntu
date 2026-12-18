@@ -7,10 +7,76 @@
 #   obuntu-osd fine-steps [on|off|toggle|status]     1% brightness steps instead of 5%
 # Pop-ups replace each other and stay out of the notification history.
 set -euo pipefail
-source /usr/local/lib/obuntu/sh/common.sh
+_COMMON_SH="/usr/local/lib/obuntu/sh/common.sh"
+[[ -f "$_COMMON_SH" ]] || _COMMON_SH="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/obuntu/sh/common.sh"
+# shellcheck source=/dev/null
+source "$_COMMON_SH"
 
 OSD_CONF="${OBUNTU_USER_CONFIG}/osd.conf"
 RUNTIME="${XDG_RUNTIME_DIR:-/tmp}/obuntu"
+
+is_headphone_sink() {
+  local hint="${OBUNTU_OSD_PORT_HINT:-}"
+  if [[ -n "$hint" ]]; then
+    [[ "${hint,,}" =~ headphone|headset|earpiece|handsfree|hands-free ]]
+    return $?
+  fi
+
+  local sink="" info="" active_port="" form_factor="" icon_name=""
+  if command -v pactl >/dev/null 2>&1; then
+    sink="$(pactl get-default-sink 2>/dev/null || true)"
+    if [[ -n "$sink" ]]; then
+      info="$(pactl list sinks 2>/dev/null | awk -v target="$sink" '
+        /^Sink #[0-9]+/ { in_sink = 0; next }
+        /^[[:space:]]*Name:[[:space:]]*/ {
+          sub(/^[[:space:]]*Name:[[:space:]]*/, "")
+          in_sink = ($0 == target)
+          next
+        }
+        !in_sink { next }
+        /^[[:space:]]*Active Port:[[:space:]]*/ {
+          sub(/^[[:space:]]*Active Port:[[:space:]]*/, "")
+          port = $0
+          next
+        }
+        /device\.form_factor[[:space:]]*=/ {
+          v = $0; sub(/^.*=[[:space:]]*"?/, "", v); sub(/"?[[:space:]]*$/, "", v)
+          ff = v
+          next
+        }
+        /device\.icon_name[[:space:]]*=/ {
+          v = $0; sub(/^.*=[[:space:]]*"?/, "", v); sub(/"?[[:space:]]*$/, "", v)
+          icon = v
+          next
+        }
+        END { printf "%s\037%s\037%s\n", port, ff, icon }
+      ' || true)"
+      IFS=$'\x1f' read -r active_port form_factor icon_name <<<"$info"
+      if [[ "${active_port,,}" =~ headphone|headset|earpiece|handsfree|hands-free ]]; then
+        return 0
+      fi
+      if [[ "$sink" == bluez_output* ]] && \
+         [[ "${form_factor,,}" =~ headphone|headset|earpiece|handsfree|hands-free || "${icon_name,,}" =~ headphone|headset ]]; then
+        return 0
+      fi
+      return 1
+    fi
+  fi
+
+  if command -v wpctl >/dev/null 2>&1; then
+    info="$(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null || true)"
+    if [[ -n "$info" ]]; then
+      sink="$(awk -F'"' '/node\.name[[:space:]]*=/{print $2; exit}' <<<"$info")"
+      form_factor="$(awk -F'"' '/device\.form_factor[[:space:]]*=/{print $2; exit}' <<<"$info")"
+      icon_name="$(awk -F'"' '/device\.icon-name[[:space:]]*=/{print $2; exit}' <<<"$info")"
+      if [[ "$sink" == bluez_output* ]] && \
+         [[ "${form_factor,,}" =~ headphone|headset|earpiece|handsfree|hands-free || "${icon_name,,}" =~ headphone|headset ]]; then
+        return 0
+      fi
+    fi
+  fi
+  return 1
+}
 
 osd_notify() {
   # osd_notify <tag> <title> <body> [percent]
@@ -18,7 +84,13 @@ osd_notify() {
   # Prefer the shell's own OSD: click-through, never takes focus, so repeated key
   # presses don't fight with pop-ups. Fall back to a notification without the shell.
   local cfg=/usr/share/obuntu/quickshell/shell.qml kind="$tag"
-  [[ "$tag" == volume && "$body" == *[Mm]uted* ]] && kind=mute
+  if [[ "$tag" == volume ]]; then
+    if is_headphone_sink; then
+      [[ "$body" == *[Mm]uted* ]] && kind=headphones_mute || kind=headphones
+    else
+      [[ "$body" == *[Mm]uted* ]] && kind=mute
+    fi
+  fi
   [[ "$tag" == mic && "$body" == *[Mm]uted* ]] && kind=micmute
   if command -v qs >/dev/null 2>&1 && pgrep -u "$(id -u)" -f "quickshell.*shell.qml|qs .*shell.qml" >/dev/null 2>&1; then
     local p=-1; [[ "$pct" =~ ^[0-9]+$ ]] && p="$pct"
