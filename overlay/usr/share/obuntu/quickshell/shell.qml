@@ -351,6 +351,19 @@ ShellRoot {
         function status(): string { return captureOverlay.statusJson(); }
     }
 
+    // Native Aero Snap live preview overlay (driven by `obuntu-window gestures` over IPC)
+    SnapOverlay {
+        id: snapOverlay
+        theme: root.theme
+    }
+
+    IpcHandler {
+        target: "snapPreview"
+        function show(x: int, y: int, w: int, h: int, label: string): void { snapOverlay.show(x, y, w, h, label); }
+        function hide(): void { snapOverlay.hide(); }
+        function isOpen(): bool { return snapOverlay.shown; }
+    }
+
     // Voices: learn several people's voices, who may do what (AI Hub > Voice > Manage voices)
     VoiceProfiles { id: voiceProfiles }
 
