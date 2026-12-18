@@ -140,6 +140,20 @@ went into the lock screen's password box and the owner's password was then refus
 `guest/lock_e2e.py`, `guest/obuntu_capture.py`, `tools/datasets/gen_ui_grounding.py` to `datagen/` and the demo account's password
 (from `base/base.json`, into a 0600 file in the guest), run `python3 datagen/lock_e2e.py --password-file F --out shots`, `pull`, `destroy`.
 
+## Wave 5 full-stack E2E proof (`guest/wave5_e2e.py`)
+
+Verifies the full Wave 5 desktop, privacy, memory, PQC, capture, packaging, malware-scan, and Co-Pilot MCP stack live inside a
+throwaway clone (enforced at startup by `vm_guard`): Quickshell startup & post-exercise logs (zero QML errors and zero binding
+loops), `obuntu-menu` grouped choice pills, `SpotlightHelpers.js` (unit conversion, world time, URL detection), inline Apps grid,
+`obuntu-dock` right-click layer-shell menu (`obuntu-dock-menu`) and visibility/titlebars/camera state CLIs, `obuntu-expose status --json`
+and lock-screen refusal, `TopBar` `BatteryHelper.js`, `PilotPanel` & `ComputerOverlay` active HUD (`HudController(mouse_free=True)`),
+`obuntu-setup-gui --state`, `obuntu-open --plan --json`, CE+ `obuntu-clipboard` redaction/Luhn/ephemeral 45 s RAM TTL/RAM Taildrop inbox
+and offline Tesseract OCR, `obuntu-mem status --json` & `obuntu-llm memory --json`, `obuntu-crypto` ML-KEM-768 / ML-DSA-65 / WireGuard
+PSK wrap-unwrap / PQC & Kernel 7.0 GRUB/coredump hardening, RAM/clipboard-only `obuntu-capture monitor`, `obuntu-pkg plan --json`
+fail-closed batch planning, `obuntu-malware` `SKIP_DIRS`/`CACHEDIR.TAG`/`is_benign_partial_error`, and `obuntu-mcp --self-test --computer`.
+Clone, boot (`--cpus 2 --mem-mb 4096`), `sync-overlay`, install the Wave 5 `/etc` drop-ins into the clone, push `guest/wave5_e2e.py`,
+`guest/obuntu_capture.py` and `guest/vm_guard.py` to `datagen/`, run `python3 datagen/wave5_e2e.py --out wave5-out`, then `destroy`.
+
 ## Release shell vs. this checkout
 
 The v1.3.0 release's Quickshell config has no IPC handlers (`qs ipc show` lists nothing), so its panels
