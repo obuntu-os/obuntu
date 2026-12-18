@@ -23,9 +23,12 @@ PanelWindow {
 
     property bool open: false
     property string currentMenuId: "root"
+    property var menuHistory: []
     property string query: ""
     property int selectedIndex: 0
     property int selectedChoiceIndex: -1
+    property string appCategory: "All"
+    property int gridIndex: 0
     property bool kbSel: false          // selection last moved by the keyboard: draw the focus ring
     property var menuData: ({})
     property var fileResults: []
@@ -47,6 +50,7 @@ PanelWindow {
     readonly property bool aiPrefixActive: /^[?!@]/.test(trimmedQuery)
     readonly property bool filePrefixActive: trimmedQuery.startsWith("/")
     readonly property bool specialPrefixActive: /^[?!@=/]/.test(trimmedQuery)
+    readonly property bool appsGridActive: overlay.currentMenuId === "apps" && overlay.trimmedQuery === ""
     readonly property bool compactCollapsed: compactMode && !browseExpanded && trimmedQuery.length === 0 && currentMenuId === "root"
     readonly property var results: buildResults()
 
@@ -70,6 +74,7 @@ PanelWindow {
         menuFile.reload();
         launcherConfigFile.reload();
         currentMenuId = (menuId === "apps" || menuData[menuId]) ? menuId : "root";
+        menuHistory = [];
         query = "";
         fileResults = [];
         autoFileResults = [];
@@ -78,6 +83,8 @@ PanelWindow {
         lastResultKey = "";
         selectedIndex = 0;
         selectedChoiceIndex = -1;
+        appCategory = "All";
+        gridIndex = 0;
         kbSel = false;
         lastMouse = Qt.point(-1, -1);
         open = true;
@@ -211,6 +218,7 @@ PanelWindow {
         target: "launcher"
         function open(menu: string): void { overlay.show(menu || "root"); }
         function search(text: string): void { overlay.show("root"); overlay.query = text; searchInput.cursorPosition = searchInput.text.length; }
+        function setquery(text: string): void { overlay.query = text; searchInput.cursorPosition = searchInput.text.length; }
         function close(): void { overlay.open = false; }
         // For tests and scripts: the options menu (right-click / Menu key / Shift+F10) on the
         // first app row of a search; what it shows; and a key sent to it as to the search box
@@ -249,6 +257,22 @@ PanelWindow {
             overlay.selectedIndex = i;
             overlay.selectedChoiceIndex = ci;
             overlay.runChoice(r.item, r.choices[ci]);
+            return "ok";
+        }
+        // For tests: integrated visual App Icon Grid inside MenuOverlay ("apps" with empty query)
+        function gridstate(): string {
+            return [overlay.appsGridActive, overlay.appCategory, overlay.gridIndex, overlay.appGridTiles.length, overlay.menuHistory.join(",")].join("|");
+        }
+        function gridlayout(): string { return Math.round(appGridView.height) + "|" + Math.round(card.height) + "|" + appGridView.count; }
+        function gridchips(): string { return overlay.appCategories.join(";"); }
+        function gridtiles(): string { return overlay.appGridTiles.map(r => "app|" + r.label + "|" + r.group).join("\n"); }
+        function gridcategory(name: string): void { overlay.appCategory = name; }
+        function gridclicktile(button: string, label: string): string { return overlay.clickTile(button, label) ? "ok" : "no tile"; }
+        function gridquickactions(): string { return overlay.appQuickActions.map(q => q.id + ":" + q.label).join(";"); }
+        function gridrunquick(id: string): string {
+            const qa = overlay.appQuickActions.find(q => q.id === id);
+            if (!qa) return "no action";
+            overlay.runAppQuickAction(qa);
             return "ok";
         }
     }
@@ -411,6 +435,65 @@ PanelWindow {
 
     function appRow(a) {
         return { kind: "app", app: a, label: a.name, sub: a.genericName || a.comment || "", image: iconFor(a.icon), icon: "󰣆" };
+    }
+    // Visual App Icon Grid categories & quick actions (shown inside MenuOverlay when currentMenuId === "apps" && trimmedQuery === "")
+    function groupOf(a) {
+        const c = a.categories || [];
+        const has = (...n) => n.some(x => c.indexOf(x) >= 0);
+        if (has("WebBrowser", "Network", "Email", "Chat", "InstantMessaging", "P2P")) return "Internet";
+        if (has("Game")) return "Games";
+        if (has("Development", "IDE", "Debugger")) return "Development";
+        if (has("Office", "Spreadsheet", "WordProcessor", "Presentation", "Calendar", "ProjectManagement")) return "Office";
+        if (has("AudioVideo", "Audio", "Video", "Graphics", "Photography", "Player", "Recorder")) return "Media";
+        if (has("Settings", "System", "Security", "PackageManager", "Monitor", "TerminalEmulator")) return "System";
+        return "Utilities";
+    }
+    readonly property var appGridAllRows: overlay.apps.map(a => Object.assign(overlay.appRow(a), { group: overlay.groupOf(a) }))
+    readonly property var appCategories: {
+        const order = ["Internet", "Office", "Media", "Development", "Games", "System", "Utilities"];
+        const have = {};
+        for (const r of overlay.appGridAllRows) have[r.group] = true;
+        const favs = overlay.actions ? overlay.actions.favs.filter(k => k.indexOf("app:") === 0) : [];
+        return ["All"].concat(favs.length ? ["Favourites"] : []).concat(order.filter(g => have[g]));
+    }
+    readonly property var appGridTiles: {
+        let rows = overlay.appGridAllRows;
+        if (overlay.appCategory === "Favourites") {
+            const favs = overlay.actions ? overlay.actions.favs : [];
+            rows = rows.filter(r => favs.indexOf("app:" + r.app.id) >= 0);
+        } else if (overlay.appCategory !== "All") {
+            rows = rows.filter(r => r.group === overlay.appCategory);
+        }
+        return rows;
+    }
+    readonly property var appQuickActions: [
+        { id: "get",     icon: "󰏓", label: "Get apps",     menu: "apps.get" },
+        { id: "remove",  icon: "󰆴", label: "Remove apps",  menu: "apps.remove" },
+        { id: "default", icon: "󰘔", label: "Default apps", cmd: "obuntu-default-apps" },
+        { id: "windows", icon: "󰖳", label: "Windows",      menu: "apps.windows" },
+        { id: "android", icon: "󰀲", label: "Android",      menu: "apps.android" },
+        { id: "more",    icon: "󰇘", label: "More…",        menu: "apps.menu" }
+    ]
+    function runAppQuickAction(qa) {
+        if (!qa) return;
+        if (qa.menu) { overlay.navigateTo(qa.menu); return; }
+        if (qa.cmd) { overlay.open = false; Quickshell.execDetached(["bash", "-lc", qa.cmd]); }
+    }
+    onAppCategoryChanged: gridIndex = 0
+    onAppGridTilesChanged: gridIndex = Math.min(gridIndex, Math.max(0, appGridTiles.length - 1))
+    onAppCategoriesChanged: { if (appCategories.indexOf(appCategory) < 0) appCategory = "All"; }
+    readonly property int appGridCols: Math.max(3, Math.floor(appGridView.width / 124))
+    function gridMoveTo(i) {
+        if (!overlay.appGridTiles.length) return;
+        overlay.kbSel = true;
+        overlay.gridIndex = Math.max(0, Math.min(overlay.appGridTiles.length - 1, i));
+        appGridView.positionViewAtIndex(overlay.gridIndex, GridView.Contain);
+    }
+    function cycleAppCategory(d) {
+        const n = overlay.appCategories.length;
+        if (!n) return;
+        const i = Math.max(0, overlay.appCategories.indexOf(overlay.appCategory));
+        overlay.appCategory = overlay.appCategories[(i + d + n) % n];
     }
     function iconForWindow(w) {
         if (!w) return "";
@@ -593,9 +676,9 @@ PanelWindow {
             if (others.length) { header("Elsewhere"); others.slice(0, 6).forEach(it => rows.push(actionRow(it))); }
             if (autoFiles.length) { header("Files"); autoFiles.forEach(f => rows.push(f)); }
         } else {
-            if (appHits.length) { header("Apps"); appHits.slice(0, inApps ? 30 : 6).forEach(a => rows.push(appRow(a))); }
+            if (appHits.length) { header("Apps"); appHits.slice(0, inApps ? 12 : 6).forEach(a => rows.push(appRow(a))); }
             if (winHits.length) { header("Open windows"); winHits.forEach(w => rows.push(windowRow(w))); }
-            if (actHits.length) { header("Settings & actions"); actHits.slice(0, inApps ? 4 : 8).forEach(it => rows.push(actionRow(it))); }
+            if (actHits.length) { header("Settings & actions"); actHits.slice(0, 8).forEach(it => rows.push(actionRow(it))); }
             if (autoFiles.length) { header("Files"); autoFiles.forEach(f => rows.push(f)); }
         }
         rows.push({ kind: "ai", icon: "✦", label: "Ask AI: " + q, sub: "Or start with ? to go straight to AI" });
@@ -653,8 +736,13 @@ PanelWindow {
     function menuKind(r) { return !!r && ["app", "action", "file", "calc", "ai", "files", "window", "url"].indexOf(r.kind) >= 0; }
     function openContext(r, pt, keyboard) {
         if (!overlay.menuKind(r)) return;
-        const i = overlay.results.indexOf(r);
-        if (i >= 0) overlay.selectedIndex = i;
+        if (overlay.appsGridActive) {
+            const gi = overlay.appGridTiles.indexOf(r);
+            if (gi >= 0) overlay.gridIndex = gi;
+        } else {
+            const i = overlay.results.indexOf(r);
+            if (i >= 0) overlay.selectedIndex = i;
+        }
         const cmd = overlay.actions ? overlay.actions.commandOf(r) : "";
         appMenu.canShortcut = r.kind !== "action" || !!cmd;
         appMenu.canWindows = r.kind === "file" && !!overlay.actions && overlay.actions.hasWindowsApps;
@@ -663,6 +751,14 @@ PanelWindow {
         appMenu.y = Math.max(8, Math.min(pt.y, card.height - appMenu.height - 8));
     }
     function openContextForSelected() {
+        if (overlay.appsGridActive) {
+            const r = overlay.appGridTiles[overlay.gridIndex];
+            if (!overlay.menuKind(r)) return false;
+            const item = appGridView.itemAtIndex(overlay.gridIndex);
+            const p = item ? item.mapToItem(card, item.width * 0.7, item.height * 0.6) : Qt.point(card.width / 2, 160);
+            overlay.openContext(r, p, true);
+            return true;
+        }
         const r = overlay.results[overlay.selectedIndex];
         if (!overlay.menuKind(r)) return false;
         const item = list.itemAtIndex(overlay.selectedIndex);
@@ -674,18 +770,57 @@ PanelWindow {
         id: ctxTimer
         interval: 150
         onTriggered: {
+            if (overlay.appsGridActive && overlay.ctxKind === "app") {
+                const gr = overlay.appGridTiles.find(x => !overlay.ctxLabel || (x.label || "").indexOf(overlay.ctxLabel) >= 0);
+                const gi = overlay.appGridTiles.indexOf(gr);
+                if (gi >= 0) overlay.gridIndex = gi;
+                if (!overlay.openContextForSelected()) overlay.openContext(gr, Qt.point(card.width / 2, 160), true);
+                return;
+            }
             const r = overlay.results.find(x => x.kind === overlay.ctxKind && (!overlay.ctxLabel || (x.label || "").indexOf(overlay.ctxLabel) >= 0));
             const i = overlay.results.indexOf(r);
             if (i >= 0) overlay.selectedIndex = i;
             if (!overlay.openContextForSelected()) overlay.openContext(r, Qt.point(card.width / 2, 120), true);
         }
     }
-    // Pointer: the row under a point of the card (null on a header or off the list)
+    // Pointer: the row or grid tile under a point of the card (null on a header or off the list/grid)
     function rowIndexAt(pt) {
         const lp = card.mapToItem(list, pt.x, pt.y);
         if (lp.x < 0 || lp.y < 0 || lp.x > list.width || lp.y > list.height) return -1;
         const it = list.itemAt(lp.x + list.contentX, lp.y + list.contentY);
         return it && it.index !== undefined && overlay.menuKind(overlay.results[it.index]) ? it.index : -1;
+    }
+    function tileIndexAt(pt) {
+        if (!overlay.appsGridActive) return -1;
+        const lp = card.mapToItem(appGridView, pt.x, pt.y);
+        if (lp.x < 0 || lp.y < 0 || lp.x > appGridView.width || lp.y > appGridView.height) return -1;
+        const it = appGridView.itemAt(lp.x + appGridView.contentX, lp.y + appGridView.contentY);
+        return it && it.index !== undefined ? it.index : -1;
+    }
+    function gridHoverPick(area, m, i) {
+        if (appMenu.visible) return;
+        const p = area.mapToItem(null, m.x, m.y);
+        if (Math.abs(p.x - lastMouse.x) < 1 && Math.abs(p.y - lastMouse.y) < 1) return;
+        const first = lastMouse.x < 0;
+        lastMouse = p;
+        if (first) return;
+        overlay.kbSel = false;
+        overlay.gridIndex = i;
+    }
+    function gridPointerAt(button, pt, i) {
+        if (appMenu.visible) { overlay.menuCatch(button, pt); return; }
+        if (i < 0 || i >= overlay.appGridTiles.length) return;
+        if (button === "right") overlay.openContext(overlay.appGridTiles[i], pt, false);
+        else overlay.activate(overlay.appGridTiles[i]);
+    }
+    function clickTile(button, label) {
+        const i = overlay.appGridTiles.findIndex(r => (r.label || "").indexOf(label) >= 0);
+        if (i < 0) return false;
+        appGridView.positionViewAtIndex(i, GridView.Contain);
+        const item = appGridView.itemAtIndex(i);
+        if (!item) return false;
+        overlay.gridPointerAt(button, item.mapToItem(card, item.width / 2, item.height / 2), i);
+        return true;
     }
     // For tests: what the real pointer does on the row with this label ("left" activates it, "right" opens its options menu),
     // honouring the same rules as a click: while the options menu is up the click goes to the catcher instead.
@@ -707,20 +842,52 @@ PanelWindow {
         else overlay.activate(overlay.results[i]);
     }
     // A click anywhere on the card while the options menu is open only dismisses it (a right-click on
-    // another row then opens that row's menu): nothing underneath is launched.
+    // another row/tile then opens that item's menu): nothing underneath is launched.
     function menuCatch(button, pt) {
         appMenu.close();
-        if (button === "right") { const i = overlay.rowIndexAt(pt); if (i >= 0) overlay.openContext(overlay.results[i], pt, false); }
+        if (button === "right") {
+            if (overlay.appsGridActive) {
+                const i = overlay.tileIndexAt(pt);
+                if (i >= 0) overlay.openContext(overlay.appGridTiles[i], pt, false);
+            } else {
+                const i = overlay.rowIndexAt(pt);
+                if (i >= 0) overlay.openContext(overlay.results[i], pt, false);
+            }
+        }
     }
-    // Keys in the search box. The menu is modal while it is up; Menu / Shift+F10 open it for the picked row.
+    // Keys in the search box. The menu is modal while it is up; Menu / Shift+F10 open it for the picked row/tile.
     function currentChoices() {
         const r = overlay.results[overlay.selectedIndex];
         return (r && r.kind === "action" && Array.isArray(r.choices) && r.choices.length > 0) ? r.choices : null;
     }
+    function escapeKey(ev) {
+        ev.accepted = true;
+        if (appMenu.handleKey(ev)) return true;
+        if (overlay.trimmedQuery === "" && overlay.currentMenuId !== "root") {
+            overlay.goBack();
+            return true;
+        }
+        overlay.open = false;
+        return true;
+    }
     function horizKey(ev) {
         if (appMenu.handleKey(ev)) { ev.accepted = true; return true; }
-        const choices = overlay.currentChoices();
         const k = ev.key;
+        if (overlay.appsGridActive) {
+            if (k === Qt.Key_Right) {
+                overlay.gridMoveTo(overlay.gridIndex + 1);
+                ev.accepted = true;
+                return true;
+            }
+            if (k === Qt.Key_Left) {
+                if (overlay.gridIndex <= 0) overlay.goBack();
+                else overlay.gridMoveTo(overlay.gridIndex - 1);
+                ev.accepted = true;
+                return true;
+            }
+            return false;
+        }
+        const choices = overlay.currentChoices();
         if (k === Qt.Key_Right) {
             if (choices && (overlay.query.length === 0 || overlay.kbSel || overlay.selectedChoiceIndex >= 0 || searchInput.cursorPosition >= searchInput.text.length)) {
                 overlay.kbSel = true;
@@ -758,11 +925,19 @@ PanelWindow {
         if (Theme.isMenuKey(ev)) { ev.accepted = true; overlay.openContextForSelected(); return true; }
         return false;
     }
-    // Up / Down / Tab / Enter: the options menu when it is up, else the result list
+    // Up / Down / Tab / Enter: the options menu when it is up, else the app grid or result list
     function navKey(ev) {
         ev.accepted = true;
         if (appMenu.handleKey(ev)) return;
         const k = ev.key;
+        if (overlay.appsGridActive) {
+            if (k === Qt.Key_Down) overlay.gridMoveTo(overlay.gridIndex + overlay.appGridCols < overlay.appGridTiles.length ? overlay.gridIndex + overlay.appGridCols : overlay.gridIndex);
+            else if (k === Qt.Key_Up) overlay.gridMoveTo(overlay.gridIndex - overlay.appGridCols >= 0 ? overlay.gridIndex - overlay.appGridCols : overlay.gridIndex);
+            else if (k === Qt.Key_Tab) overlay.cycleAppCategory(1);
+            else if (k === Qt.Key_Backtab) overlay.cycleAppCategory(-1);
+            else overlay.activate(overlay.appGridTiles[overlay.gridIndex]);
+            return;
+        }
         if (overlay.compactCollapsed) {
             if (k === Qt.Key_Down || k === Qt.Key_Tab) {
                 overlay.browseExpanded = true;
@@ -776,11 +951,21 @@ PanelWindow {
         else overlay.activate(overlay.results[overlay.selectedIndex]);
     }
     function fakeKey(name) {
-        const keys = { down: Qt.Key_Down, up: Qt.Key_Up, left: Qt.Key_Left, right: Qt.Key_Right, enter: Qt.Key_Return, esc: Qt.Key_Escape, menu: Qt.Key_Menu, home: Qt.Key_Home, end: Qt.Key_End };
-        const ev = { key: keys[name] || 0, modifiers: 0, isAutoRepeat: false, accepted: false };
-        if ([Qt.Key_Down, Qt.Key_Up, Qt.Key_Return].indexOf(ev.key) >= 0) overlay.navKey(ev);   // the same route as the real keys
+        const keys = {
+            down: Qt.Key_Down, up: Qt.Key_Up, left: Qt.Key_Left, right: Qt.Key_Right,
+            enter: Qt.Key_Return, esc: Qt.Key_Escape, menu: Qt.Key_Menu,
+            home: Qt.Key_Home, end: Qt.Key_End, tab: Qt.Key_Tab, backtab: Qt.Key_Backtab,
+            backspace: Qt.Key_Backspace, ctrlp: Qt.Key_P
+        };
+        const mods = (name === "ctrlp") ? Qt.ControlModifier : 0;
+        const ev = { key: keys[name] || 0, modifiers: mods, isAutoRepeat: false, accepted: false };
+        if (ev.key === Qt.Key_Escape) overlay.escapeKey(ev);
+        else if ([Qt.Key_Down, Qt.Key_Up, Qt.Key_Tab, Qt.Key_Backtab, Qt.Key_Return].indexOf(ev.key) >= 0) overlay.navKey(ev);   // the same route as the real keys
         else if (ev.key === Qt.Key_Left || ev.key === Qt.Key_Right) overlay.horizKey(ev);
-        else searchKey(ev);
+        else if (ev.key === Qt.Key_Backspace) { if (!overlay.searchKey(ev) && overlay.query.length === 0) overlay.goBack(); }
+        else if (ev.key === Qt.Key_P && (mods & Qt.ControlModifier)) {
+            overlay.togglePin(overlay.appsGridActive ? overlay.appGridTiles[overlay.gridIndex] : overlay.results[overlay.selectedIndex]);
+        } else searchKey(ev);
     }
     function uninstallApp(app) {
         if (overlay.actions) overlay.actions.uninstallApp(app, () => { overlay.open = false; });
@@ -873,8 +1058,8 @@ PanelWindow {
             return;
         case "action": {
             const it = r.item;
-            if (it.id === "apps") { overlay.currentMenuId = "apps"; overlay.query = ""; return; }
-            if (it.submenu && overlay.menuData[it.submenu]) { overlay.currentMenuId = it.submenu; overlay.query = ""; return; }
+            if (it.id === "apps") { overlay.navigateTo("apps"); return; }
+            if (it.submenu && overlay.menuData[it.submenu]) { overlay.navigateTo(it.submenu); return; }
             if (Array.isArray(it.choices) && it.choices.length > 0) {
                 if (overlay.selectedChoiceIndex >= 0 && overlay.selectedChoiceIndex < it.choices.length) {
                     overlay.runChoice(it, it.choices[overlay.selectedChoiceIndex]);
@@ -896,8 +1081,30 @@ PanelWindow {
         }
         }
     }
+    function navigateTo(id) {
+        id = overlay.resolve(id);
+        if (!id || (id !== "apps" && !overlay.menuData[id])) return;
+        if (overlay.currentMenuId !== id) {
+            const existing = overlay.menuHistory.indexOf(id);
+            if (existing >= 0) overlay.menuHistory = overlay.menuHistory.slice(0, existing);
+            else overlay.menuHistory = overlay.menuHistory.concat([overlay.currentMenuId]);
+            overlay.currentMenuId = id;
+            if (id === "apps") {
+                overlay.appCategory = "All";
+                overlay.gridIndex = 0;
+            }
+        }
+        overlay.query = "";
+        overlay.selectedChoiceIndex = -1;
+    }
     function goBack() {
         if (overlay.query.length > 0) { overlay.query = ""; return; }
+        if (overlay.menuHistory.length > 0) {
+            const prev = overlay.menuHistory[overlay.menuHistory.length - 1];
+            overlay.menuHistory = overlay.menuHistory.slice(0, -1);
+            overlay.currentMenuId = prev;
+            return;
+        }
         const node = overlay.menuData[overlay.currentMenuId];
         if (overlay.currentMenuId === "apps") overlay.currentMenuId = "root";
         else if (node && node.parent) overlay.currentMenuId = node.parent;
@@ -1009,17 +1216,21 @@ PanelWindow {
 
     Rectangle {
         id: card
-        width: Math.min(640, overlay.width - 40)
+        width: overlay.appsGridActive ? Math.min(820, overlay.width - 40) : Math.min(640, overlay.width - 40)
         height: overlay.compactCollapsed
             ? (60 + 1 + 36)
-            : (60 + 1 + Math.min(overlay.height * 0.62, Math.max(40, list.contentHeight)) + 16 + 1 + 34)
+            : overlay.appsGridActive
+                ? Math.min(640, overlay.height - 80)
+                : (60 + 1 + Math.min(overlay.height * 0.62, Math.max(40, list.contentHeight)) + 16 + 1 + 34)
         anchors.horizontalCenter: parent.horizontalCenter
-        y: Math.round(overlay.height * 0.16)
+        y: overlay.appsGridActive ? Math.max(30, Math.round((overlay.height - height) / 2)) : Math.round(overlay.height * 0.16)
         radius: 16
         color: overlay.theme.bg
         border.color: overlay.aiPrefixActive ? overlay.theme.cyan : overlay.theme.border
         border.width: 1
+        Behavior on width { NumberAnimation { duration: Theme.fast; easing.type: Theme.easing } }
         Behavior on height { NumberAnimation { duration: Theme.fast; easing.type: Theme.easing } }
+        Behavior on y { NumberAnimation { duration: Theme.fast; easing.type: Theme.easing } }
         MouseArea { anchors.fill: parent }
 
         ColumnLayout {
@@ -1046,6 +1257,9 @@ PanelWindow {
                     implicitHeight: 26
                     radius: 13
                     color: placeMa.containsMouse ? overlay.theme.border : overlay.theme.surface
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Back from " + overlay.placeTitle
+                    Accessible.onPressAction: { overlay.query = ""; overlay.goBack(); }
                     Row {
                         id: placeRow
                         anchors.centerIn: parent
@@ -1070,9 +1284,11 @@ PanelWindow {
                         focus: overlay.open
                         clip: true
                         Accessible.role: Accessible.EditableText
-                        Accessible.name: overlay.currentMenuId === "apps" ? "Search apps" : "Search apps, settings and files"
-                        Accessible.description: "Up and Down pick a result, Enter opens it, Backspace goes back, Escape closes"
-                        Keys.onEscapePressed: event => { if (appMenu.handleKey(event)) event.accepted = true; else overlay.open = false; }   // Esc closes only the options menu while it is up
+                        Accessible.name: "Search apps, windows, files and settings"
+                        Accessible.description: overlay.appsGridActive
+                            ? "Arrow keys pick an app, Enter opens it, Tab changes category, Backspace or Escape goes back, typing searches everything"
+                            : "Up and Down pick a result, Enter opens it, Backspace goes back, Escape closes"
+                        Keys.onEscapePressed: event => overlay.escapeKey(event)
                         // Qt runs a key's own handler (onDownPressed...) before onPressed and accepts the key,
                         // so these go through navKey: the options menu, when up, gets them first
                         Keys.onUpPressed: event => overlay.navKey(event)
@@ -1086,14 +1302,26 @@ PanelWindow {
                         Keys.onPressed: event => {
                             if (overlay.searchKey(event)) return;
                             if (event.key === Qt.Key_Backspace && overlay.query.length === 0) { overlay.goBack(); event.accepted = true; }
-                            else if (event.key === Qt.Key_PageDown) { overlay.move(8); event.accepted = true; }
-                            else if (event.key === Qt.Key_P && (event.modifiers & Qt.ControlModifier)) { overlay.togglePin(overlay.results[overlay.selectedIndex]); event.accepted = true; }
-                            else if (event.key === Qt.Key_PageUp) { overlay.move(-8); event.accepted = true; }
+                            else if (event.key === Qt.Key_PageDown) {
+                                if (overlay.appsGridActive) overlay.gridMoveTo(overlay.gridIndex + overlay.appGridCols * 3);
+                                else overlay.move(8);
+                                event.accepted = true;
+                            }
+                            else if (event.key === Qt.Key_P && (event.modifiers & Qt.ControlModifier)) {
+                                overlay.togglePin(overlay.appsGridActive ? overlay.appGridTiles[overlay.gridIndex] : overlay.results[overlay.selectedIndex]);
+                                event.accepted = true;
+                            }
+                            else if (event.key === Qt.Key_PageUp) {
+                                if (overlay.appsGridActive) overlay.gridMoveTo(overlay.gridIndex - overlay.appGridCols * 3);
+                                else overlay.move(-8);
+                                event.accepted = true;
+                            }
                             // Home/End pick the first/last result while the box is empty (or with Ctrl);
                             // otherwise they keep moving the text cursor as usual
                             else if ((event.key === Qt.Key_Home || event.key === Qt.Key_End)
                                      && (overlay.query.length === 0 || (event.modifiers & Qt.ControlModifier))) {
-                                overlay.moveTo(event.key === Qt.Key_Home ? overlay.firstSelectable() : overlay.lastSelectable());
+                                if (overlay.appsGridActive) overlay.gridMoveTo(event.key === Qt.Key_Home ? 0 : overlay.appGridTiles.length - 1);
+                                else overlay.moveTo(event.key === Qt.Key_Home ? overlay.firstSelectable() : overlay.lastSelectable());
                                 event.accepted = true;
                             }
                         }
@@ -1101,11 +1329,18 @@ PanelWindow {
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         visible: overlay.query.length === 0
-                        text: overlay.currentMenuId === "apps" ? "Search apps…"
-                            : overlay.currentMenuId === "root" ? "Search apps, windows, files, settings…" : "Search " + overlay.placeTitle.toLowerCase() + " and everything else…"
+                        text: (overlay.currentMenuId === "root" || overlay.currentMenuId === "apps")
+                            ? "Search apps, windows, files, settings…"
+                            : "Search " + overlay.placeTitle.toLowerCase() + " and everything else…"
                         color: overlay.theme.muted
                         font.family: Theme.font; font.pixelSize: 17
                     }
+                }
+                Text {
+                    visible: overlay.appsGridActive
+                    text: overlay.appGridTiles.length + (overlay.appGridTiles.length === 1 ? " app" : " apps")
+                    color: overlay.theme.muted
+                    font.family: Theme.font; font.pixelSize: Theme.textSm
                 }
             }
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: overlay.theme.border }
@@ -1155,9 +1390,205 @@ PanelWindow {
                 }
             }
 
+            // Visual App Icon Grid (active inside Apps when search box is empty; typing immediately hands over to Unified Spotlight)
+            Flow {
+                visible: overlay.appsGridActive
+                Layout.fillWidth: true
+                Layout.fillHeight: false
+                Layout.leftMargin: 12
+                Layout.rightMargin: 12
+                Layout.topMargin: 10
+                Layout.bottomMargin: 6
+                spacing: 6
+                Repeater {
+                    model: overlay.appCategories
+                    delegate: Rectangle {
+                        required property string modelData
+                        readonly property bool on: overlay.appCategory === modelData
+                        implicitWidth: appChipLbl.implicitWidth + 20
+                        implicitHeight: Theme.chipH + 2
+                        radius: 13
+                        color: on ? Theme.alpha(overlay.theme.accent, 0.2)
+                             : (appChipMa.containsMouse && !appMenu.visible ? overlay.theme.border : overlay.theme.surface)
+                        border.width: 1
+                        border.color: on ? overlay.theme.accent : "transparent"
+                        Accessible.role: Accessible.Button
+                        Accessible.name: modelData
+                        Accessible.checked: on
+                        Accessible.onPressAction: overlay.appCategory = modelData
+                        Text {
+                            id: appChipLbl
+                            anchors.centerIn: parent
+                            text: modelData
+                            color: parent.on ? overlay.theme.fg : overlay.theme.muted
+                            font.family: Theme.font; font.pixelSize: Theme.textMd; font.weight: Font.DemiBold
+                        }
+                        MouseArea {
+                            id: appChipMa
+                            anchors.fill: parent
+                            hoverEnabled: !appMenu.visible
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: overlay.appCategory = modelData
+                        }
+                    }
+                }
+            }
+
+            GridView {
+                id: appGridView
+                visible: overlay.appsGridActive
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.leftMargin: 10
+                Layout.rightMargin: 10
+                Layout.bottomMargin: 4
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                interactive: !appMenu.visible
+                cellWidth: Math.floor(width / overlay.appGridCols)
+                cellHeight: 98
+                model: overlay.appsGridActive ? overlay.appGridTiles : []
+                currentIndex: overlay.gridIndex
+                highlightFollowsCurrentItem: false
+                Accessible.role: Accessible.List
+                Accessible.name: "Apps grid"
+
+                delegate: Item {
+                    id: appTile
+                    required property var modelData
+                    required property int index
+                    readonly property bool sel: index === overlay.gridIndex
+                    width: appGridView.cellWidth
+                    height: appGridView.cellHeight
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: modelData.label || ""
+                    Accessible.description: modelData.sub || ""
+                    Accessible.selected: sel
+                    Accessible.onPressAction: overlay.activate(modelData)
+
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: 3
+                        radius: Theme.radius
+                        color: appTile.sel ? Theme.alpha(overlay.theme.accent, 0.16)
+                             : (appTileMa.containsMouse && !appMenu.visible ? overlay.theme.surface : "transparent")
+                        border.width: appTile.sel && overlay.kbSel ? Theme.focusWidth : 0
+                        border.color: Theme.focusRing
+                    }
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 6
+                        Item {
+                            Layout.alignment: Qt.AlignHCenter
+                            Layout.preferredWidth: 46
+                            Layout.preferredHeight: 46
+                            Image {
+                                id: appTileImg
+                                anchors.fill: parent
+                                visible: !!modelData.image && status === Image.Ready
+                                source: modelData.image || ""
+                                sourceSize.width: 96; sourceSize.height: 96
+                                fillMode: Image.PreserveAspectFit
+                                asynchronous: true
+                                smooth: true
+                            }
+                            Text {
+                                anchors.centerIn: parent
+                                visible: !appTileImg.visible
+                                text: "󰣆"
+                                color: overlay.theme.fg
+                                font.family: Theme.mono; font.pixelSize: 30
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            text: modelData.label || ""
+                            color: overlay.theme.fg
+                            font.family: Theme.font; font.pixelSize: Theme.textMd
+                            font.weight: appTile.sel ? Font.DemiBold : Font.Normal
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                        }
+                    }
+                    MouseArea {
+                        id: appTileMa
+                        anchors.fill: parent
+                        hoverEnabled: !appMenu.visible
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        cursorShape: Qt.PointingHandCursor
+                        onPositionChanged: m => overlay.gridHoverPick(appTileMa, m, index)
+                        onClicked: m => overlay.gridPointerAt(m.button === Qt.RightButton ? "right" : "left", appTileMa.mapToItem(card, m.x, m.y), index)
+                    }
+                }
+
+                Text {
+                    anchors.centerIn: parent
+                    visible: overlay.appsGridActive && overlay.appGridTiles.length === 0
+                    text: "No apps in " + overlay.appCategory
+                    color: overlay.theme.muted
+                    font.family: Theme.font; font.pixelSize: Theme.textLg
+                }
+            }
+
+            // Quick-action footer strip for Apps management right inside MenuOverlay
+            Rectangle { visible: overlay.appsGridActive; Layout.fillWidth: true; implicitHeight: 1; color: overlay.theme.border }
+            RowLayout {
+                visible: overlay.appsGridActive
+                Layout.fillWidth: true
+                Layout.fillHeight: false
+                Layout.preferredHeight: 38
+                Layout.leftMargin: 12
+                Layout.rightMargin: 12
+                spacing: 6
+                Repeater {
+                    model: overlay.appQuickActions
+                    delegate: Rectangle {
+                        required property var modelData
+                        implicitWidth: qaRow.implicitWidth + 16
+                        implicitHeight: Theme.chipH + 2
+                        radius: Theme.radiusMd
+                        color: qaMa.containsMouse && !appMenu.visible ? overlay.theme.surface : "transparent"
+                        border.width: 1
+                        border.color: qaMa.containsMouse && !appMenu.visible ? overlay.theme.accent : overlay.theme.border
+                        Accessible.role: Accessible.Button
+                        Accessible.name: modelData.label
+                        Accessible.onPressAction: overlay.runAppQuickAction(modelData)
+                        Row {
+                            id: qaRow
+                            anchors.centerIn: parent
+                            spacing: 5
+                            Text {
+                                text: modelData.icon
+                                color: qaMa.containsMouse ? overlay.theme.accent : overlay.theme.muted
+                                font.family: Theme.mono; font.pixelSize: Theme.textMd
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                            Text {
+                                text: modelData.label
+                                color: qaMa.containsMouse ? overlay.theme.fg : overlay.theme.muted
+                                font.family: Theme.font; font.pixelSize: Theme.textSm; font.weight: Font.Medium
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                        }
+                        MouseArea {
+                            id: qaMa
+                            anchors.fill: parent
+                            hoverEnabled: !appMenu.visible
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: overlay.runAppQuickAction(modelData)
+                        }
+                    }
+                }
+                Item { Layout.fillWidth: true }
+            }
+
             ListView {
                 id: list
-                visible: !overlay.compactCollapsed
+                visible: !overlay.compactCollapsed && !overlay.appsGridActive
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.margins: 8
@@ -1431,7 +1862,9 @@ PanelWindow {
                 Layout.rightMargin: 16
                 spacing: 16
                 Repeater {
-                    model: [["↑↓", "move"], ["↵", "open"], ["Ctrl+P", "pin"], ["Menu", "options"], ["⌫", "back"], ["?", "ask AI"], ["=", "calculate"], ["/", "files"]]
+                    model: overlay.appsGridActive
+                        ? [["←↑↓→", "move"], ["↵", "open"], ["Tab", "category"], ["Ctrl+P", "pin"], ["Menu", "options"], ["⌫", "back"]]
+                        : [["↑↓", "move"], ["↵", "open"], ["Ctrl+P", "pin"], ["Menu", "options"], ["⌫", "back"], ["?", "ask AI"], ["=", "calculate"], ["/", "files"]]
                     delegate: Row {
                         required property var modelData
                         spacing: 5

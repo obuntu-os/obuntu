@@ -26,6 +26,8 @@ ShellRoot {
 
     property var manifestObj: ({ id: "priard.spacedock", name: "Spacedock", version: "" })
     property string previewsMode: "on"
+    // Eagerly touch Commons.Color so Obuntu's high-contrast theme watcher is active before Spacedock loads.
+    readonly property var palette: Commons.Color
 
     FileView {
         id: manifestFile

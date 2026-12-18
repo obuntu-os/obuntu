@@ -294,6 +294,28 @@ class MenuTests(unittest.TestCase):
         self.assertIn("pendingAssign", sp)
         self.assertIn("sp.startCapture();", sp.split("function assign(")[1].split("IpcHandler")[0])
 
+    def test_apps_visual_grid_is_integrated_in_menu_overlay_and_dock_stays_clean(self):
+        # Obuntu Dock stays clean (logo + user pins only): no separate 9-dot App Grid button or toggle row
+        bar_ids = {i["id"] for i in self.menus["look.bars"]["items"]}
+        self.assertNotIn("dock_apps_button", bar_ids)
+        qs = SHARE / "quickshell"
+        dock_qml = (qs / "panels" / "Dock.qml").read_text()
+        self.assertNotIn("appGridBtn", dock_qml)
+        self.assertNotIn("apps_button", dock_qml)
+
+        # Visual App Icon Grid lives inside MenuOverlay when currentMenuId === "apps" && trimmedQuery === ""
+        # so users can go back to root AND use full Unified Spotlight seamlessly without being locked in.
+        menu_qml = (qs / "overlays" / "MenuOverlay.qml").read_text()
+        self.assertNotIn("openAppGridRequested", menu_qml)
+        self.assertIn('readonly property bool appsGridActive: overlay.currentMenuId === "apps" && overlay.trimmedQuery === ""', menu_qml)
+        self.assertIn("property var menuHistory: []", menu_qml)
+        self.assertIn("id: appGridView", menu_qml)
+        self.assertIn("appQuickActions", menu_qml)
+        self.assertGreaterEqual(menu_qml.count("Layout.fillHeight: false"), 5)
+        obuntu_menu = (SHARE.parents[1] / "local" / "bin" / "obuntu-menu").read_text()
+        self.assertIn('if arg == "grid":', obuntu_menu)
+        self.assertIn('arg == "apps" or arg in load_menus()', obuntu_menu)
+
 
 if __name__ == "__main__":
     unittest.main()
