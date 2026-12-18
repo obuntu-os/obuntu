@@ -26,7 +26,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))  # .../lib/obuntu
 
-from computer import CONFIRM_REQ_PATH, CONFIRM_RESP_PATH, HUD_STATE_PATH, grants, hud  # noqa: E402
+from computer import CONFIRM_REQ_PATH, CONFIRM_RESP_PATH, HUD_STATE_PATH, PAUSE_FLAG_PATH, grants, hud  # noqa: E402
 
 from ai import providers as _ap_repo  # noqa: E402,F401  the repo's copy, not an installed one (obuntu-mcp prefers /usr/local/lib)
 
@@ -522,6 +522,122 @@ class TakeoverGraceTests(unittest.TestCase):
         mon._takeover_px = 116
         self.assertGreater(mon.take_takeover(), 0)
         self.assertNotIn("ABORTED", "Paused: the person moved the mouse")
+
+
+class CoPilotMouseAndPauseTests(Clean):
+    """MCP Co-Pilot mode (mcp_mouse_takeover=False by default), explicit Pause, opt-in takeover, and window captions."""
+
+    def tearDown(self):
+        PAUSE_FLAG_PATH.unlink(missing_ok=True)
+
+    def _make_session(self, *, mouse_takeover: bool = False):
+        from computer.safety import HumanOverrideMonitor
+        grants.remember(APP, list(grants.SCOPES))
+        s = new_session(Person([]))
+        s._hud = mock.MagicMock()
+        s._hud.extra = {"control": "mcp"}
+        s._hud.mouse_free = not mouse_takeover
+        s._act = mock.MagicMock()
+        s._act.click_element.return_value = (True, "clicked")
+        s._act.type_into_element.return_value = (True, "typed")
+        s._act.press_key.return_value = (True, "pressed")
+        s._act.scroll.return_value = (True, "scrolled")
+        mon = HumanOverrideMonitor(enable_mouse_takeover=mouse_takeover, soft_takeover=True)
+        mon.sync_cursor_baseline = lambda: None
+        s._monitor = mon
+        s._init = lambda mouse_takeover=False: (
+            setattr(s._hud, "mouse_free", not mouse_takeover),
+            setattr(s._monitor, "enable_mouse_takeover", mouse_takeover),
+        )
+        return s
+
+    def _call(self, s, name, args, *, cpol=None, aw=None):
+        from ai import providers as ap
+        cp = dict(CPOL)
+        if cpol:
+            cp.update(cpol)
+        full = {"ai": {"redact_pii": True}, "computer": cp, "managed": None}
+        aw = aw or {"address": "0x1", "class": "org.ladybird.Ladybird", "title": "Docs - Ladybird"}
+        el = mock.MagicMock(sensitive=False, role="push button", focused=True)
+        el.name = "Save"
+        el.rect = (10, 20, 80, 32)
+        state = mock.MagicMock(active_window=aw, elements=[el], som_image_path="", screenshot_path="")
+        with mock.patch.object(ap, "load_full_policy", return_value=full), \
+             mock.patch("computer.control.acquire", return_value=True), \
+             mock.patch("computer.perception.observe_desktop", return_value=state), \
+             mock.patch("computer.perception.get_hyprland_context", return_value=([], [], aw, (0, 0))), \
+             mock.patch("computer.perception.format_for_model", return_value="<screen untrusted>\nOK"), \
+             mock.patch("computer.perception.resolve_target", return_value=(50, 36, (10, 20, 80, 32), "Save", el)), \
+             mock.patch("computer.perception.keyboard_refusal", return_value=""), \
+             mock.patch("computer.hypr_ipc.hypr_request", return_value=aw), \
+             mock.patch("computer.browser_cdp.discover_cdp_port", return_value=None), \
+             mock.patch("computer.cloud_guard.blocked_apps", return_value=[]), \
+             mock.patch("computer.cloud_guard.blocked_in_state", return_value=[]):
+            return s.call(name, args)
+
+    def test_default_policy_disables_mcp_mouse_takeover(self):
+        from ai import providers as ap
+        with mock.patch.object(ap, "POLICY_PATH", pathlib.Path("/nonexistent/ai-policy.toml")), \
+             mock.patch.object(ap, "load_managed", return_value=None):
+            cpol = ap.load_full_policy()["computer"]
+        self.assertTrue(cpol["mouse_takeover"])
+        self.assertFalse(cpol["mcp_mouse_takeover"])
+
+    def test_copilot_default_ignores_85px_and_300px_mouse_moves_on_click_and_type(self):
+        s = self._make_session(mouse_takeover=False)
+        s._monitor._takeover_px = 85
+        out1 = self._call(s, "computer_click", {"target": "Save"})
+        self.assertEqual(out1, "clicked")
+        s._act.click_element.assert_called_once()
+        # Even a large 300 px move while glancing at another window never pauses default Co-Pilot mode
+        s._monitor._takeover_px = 300
+        out2 = self._call(s, "computer_type", {"text": "hello", "target": "Save"})
+        self.assertEqual(out2, "typed")
+        s._act.type_into_element.assert_called_once()
+
+    def test_explicit_pause_flag_pauses_mutating_calls_but_allows_observe(self):
+        s = self._make_session(mouse_takeover=False)
+        PAUSE_FLAG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        PAUSE_FLAG_PATH.write_text(json.dumps({"ts": time.time(), "reason": "user"}) + "\n")
+        out_click = self._call(s, "computer_click", {"target": "Save"})
+        self.assertIn("Paused by the user", out_click)
+        self.assertIn("Resume", out_click)
+        s._act.click_element.assert_not_called()
+        out_type = self._call(s, "computer_type", {"text": "hi", "target": "Save"})
+        self.assertIn("Paused by the user", out_type)
+        s._act.type_into_element.assert_not_called()
+        # Read-only observe still works cleanly while paused
+        out_obs = self._call(s, "computer_observe", {})
+        self.assertIn("OK", out_obs)
+        # Removing pause flag (Resume) lets mutating calls run again immediately
+        PAUSE_FLAG_PATH.unlink(missing_ok=True)
+        self.assertEqual(self._call(s, "computer_click", {"target": "Save"}), "clicked")
+
+    def test_opt_in_mcp_mouse_takeover_pauses_calmly_once(self):
+        s = self._make_session(mouse_takeover=True)
+        s._monitor._takeover_px = 240
+        out = self._call(s, "computer_click", {"target": "Save"}, cpol={"mcp_mouse_takeover": True})
+        self.assertIn("Paused: the person moved the mouse (240px)", out)
+        s._act.click_element.assert_not_called()
+        # Calling again continues once cleared
+        self.assertEqual(self._call(s, "computer_click", {"target": "Save"}, cpol={"mcp_mouse_takeover": True}), "clicked")
+
+    def test_hud_captions_include_target_window_context(self):
+        s = self._make_session(mouse_takeover=False)
+        self._call(s, "computer_click", {"target": "Save"})
+        cap_click = s._hud.update.call_args.kwargs["caption"]
+        self.assertEqual(cap_click, 'Clicking "Save" in Ladybird')
+        self.assertEqual(s._hud.update.call_args.kwargs["target_label"], "Save")
+
+        self._call(s, "computer_type", {"text": "echo ok"}, aw={"address": "0x2", "class": "com.mitchellh.ghostty", "title": "bash"})
+        cap_type = s._hud.update.call_args.kwargs["caption"]
+        self.assertEqual(cap_type, "Typing in Terminal")
+
+        self._call(s, "computer_key", {"combo": "Ctrl+L"})
+        self.assertEqual(s._hud.update.call_args.kwargs["caption"], "Pressing Ctrl+L in Ladybird")
+
+        self._call(s, "computer_scroll", {"direction": "down", "amount": 4})
+        self.assertEqual(s._hud.update.call_args.kwargs["caption"], "Scrolling down in Ladybird")
 
 
 class FocusRetryTests(unittest.TestCase):

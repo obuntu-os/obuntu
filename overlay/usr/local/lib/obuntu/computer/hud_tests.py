@@ -148,8 +148,26 @@ class ConfirmQueueTests(unittest.TestCase):
         h.update(status="active", caption="Test 10: close desktop menu")
         st = json.loads(HUD_STATE_PATH.read_text())
         self.assertEqual((st["owner"], st["owner_label"], st["pid"]), ("mcp", "An AI agent", os.getpid()))
+        self.assertFalse(st["mouse_free"])
         self.assertEqual(hud.HudController().owner_label, "Pilot")
         h.clear()
+
+    def test_hud_carries_mouse_free_and_external_pause_sync(self):
+        h = hud.HudController("mcp-agent", owner="mcp", owner_label="Antigravity", mouse_free=True)
+        h.update(status="active", caption='Clicking "Send" in Ladybird')
+        st = json.loads(HUD_STATE_PATH.read_text())
+        self.assertTrue(st["mouse_free"])
+        self.assertEqual(st["status"], "active")
+        self.assertTrue(hud.sync_external_pause(True, "user"))
+        st = json.loads(HUD_STATE_PATH.read_text())
+        self.assertEqual((st["status"], st["paused_reason"], st["control"]), ("paused", "user", "user"))
+        self.assertTrue(st["mouse_free"])
+        self.assertTrue(hud.sync_external_pause(False))
+        st = json.loads(HUD_STATE_PATH.read_text())
+        self.assertEqual((st["status"], st["paused_reason"], st["control"]), ("active", "", "mcp"))
+        h.clear()
+        st_idle = json.loads(HUD_STATE_PATH.read_text())
+        self.assertFalse(st_idle["mouse_free"])
 
     def test_outside_agent_pill_goes_idle_after_its_last_action(self):
         idled = threading.Event()
