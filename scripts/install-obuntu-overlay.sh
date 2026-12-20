@@ -90,7 +90,7 @@ obuntu_package_list() {
     neovim gh build-essential podman podman-compose ffmpeg
     # Optional antivirus add-on (Light / Full): ClamAV + rkhunter from Ubuntu. The signatures
     # (~300 MB) are not bundled: freshclam fetches them when there is internet.
-    clamav clamav-freshclam clamav-daemon rkhunter
+    clamav clamav-freshclam clamav-daemon clamdscan rkhunter
   )
   case "${tier}" in
     core) printf '%s\n' "${core[@]}" ;;
