@@ -137,6 +137,30 @@ class PerfAppNamesSharedLauncher(unittest.TestCase):
             ps._desktop_names = None
 
 
+class PerfAppNamesBundlesAndInlineCode(unittest.TestCase):
+    def test_mac_app_bundles_and_inline_interpreter_code(self):
+        import sys, os, plistlib, tempfile
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from system import perf_snapshot as ps
+        ps._desktop_names = None
+        with tempfile.TemporaryDirectory() as d:
+            app = Path(d) / "Some Player.app"
+            (app / "Contents/Frameworks/Some Player Helper (Renderer).app/Contents/MacOS").mkdir(parents=True)
+            with open(app / "Contents/Info.plist", "wb") as f:
+                plistlib.dump({"CFBundleName": "SomePlayer", "CFBundleDisplayName": "Some Player"}, f)
+            main = {"comm": "obuntu-mac", "exe": "/home/u/.local/bin/obuntu-mac", "argv": ["obuntu-mac", "open", str(app)]}
+            self.assertEqual(ps.app_name(main), "Some Player")
+            helper = {"comm": "CrRendererMain", "exe": "/home/u/.local/bin/obuntu-mac",
+                      "argv": ["obuntu-mac", "run", str(app / "Contents/Frameworks/Some Player Helper (Renderer).app/Contents/MacOS/Some Player Helper (Renderer)"), "--type=renderer"]}
+            self.assertEqual(ps.app_name(helper), "Some Player")
+            bare = Path(d) / "NoPlist.app"
+            bare.mkdir()
+            self.assertEqual(ps.app_name({"comm": "x", "exe": "/usr/bin/x", "argv": ["x", "exec", str(bare)]}), "NoPlist")
+        code = {"comm": "python3", "exe": "/usr/bin/python3.13", "argv": ["python3", "-c", "for x in f: print(os.path.join(r,x))"]}
+        self.assertEqual(ps.app_name(code), "Python")
+        ps._desktop_names = None
+
+
 class ThemeModeSwitch(unittest.TestCase):
     """Dark -> light -> dark must come back to your dark theme, not the light
     theme's family partner (hackerman -> latte -> catppuccin, seen on a real PC)."""
