@@ -1335,7 +1335,7 @@ pub fn describe(addr: u64) -> String {
 
 fn write_raw_crash_banner(sig: i32, rip: u64, fault: u64, rsp: u64, r15: u64, rdi: u64, rsi: u64) {
     extern "C" { fn write(fd: i32, buf: *const u8, n: usize) -> isize; }
-    let mut buf = [0u8; 320];
+    let mut buf = [0u8; 512];
     let mut n = 0usize;
     let push_s = |b: &mut [u8], n: &mut usize, s: &[u8]| {
         let k = s.len().min(b.len() - *n);
@@ -1381,8 +1381,45 @@ fn write_raw_crash_banner(sig: i32, rip: u64, fault: u64, rsp: u64, r15: u64, rd
         push_s(&mut buf, &mut n, b" [rsp]=");
         push_hex(&mut buf, &mut n, ret);
     }
+    // Name the Mac image holding rip (no allocation: try_read + borrowed path bytes).
+    if let Ok(imgs) = IMAGES.try_read() {
+        for l in imgs.iter() {
+            let (lo, hi) = l.img.mapped_range();
+            if rip >= lo && rip < hi {
+                let p = l.img.path.as_bytes();
+                let base = p.iter().rposition(|&c| c == b'/').map(|i| &p[i + 1..]).unwrap_or(p);
+                push_s(&mut buf, &mut n, b" in ");
+                push_s(&mut buf, &mut n, base);
+                push_s(&mut buf, &mut n, b"+");
+                push_hex(&mut buf, &mut n, rip - l.img.base);
+                break;
+            }
+        }
+    }
     push_s(&mut buf, &mut n, b"\n");
     unsafe { write(2, buf.as_ptr(), n); }
+}
+
+/// A fatal signal is about to go to the app's own handler (e.g. Chromium's crashpad),
+/// which replaces Obuntu's: write Obuntu's report first (image+offset, instruction
+/// bytes) so every crash names where it happened. At most 3 per process, because some
+/// engines raise SIGSEGV on purpose (V8/WebAssembly guard pages) and recover.
+pub fn note_fatal_signal(sig: i32, info: *const u8, ctx: *const u8) {
+    static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if info.is_null() || ctx.is_null() || SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 3 {
+        return;
+    }
+    unsafe {
+        let fault = *(info.add(16) as *const u64);
+        let gregs = ctx.add(40) as *const u64;
+        let (r15, rdi, rsi, rsp, rip) = (*gregs.add(7), *gregs.add(8), *gregs.add(9), *gregs.add(15), *gregs.add(16));
+        extern "C" {
+            fn write(fd: i32, buf: *const u8, n: usize) -> isize;
+        }
+        let hdr = b"obuntu-mac: [fatal signal, passed to the app's own handler]\n";
+        write(2, hdr.as_ptr(), hdr.len());
+        write_raw_crash_banner(sig, rip, fault, rsp, r15, rdi, rsi);
+    }
 }
 
 extern "C" fn crash_handler(sig: i32, info: *const u8, ctx: *const u8) {
