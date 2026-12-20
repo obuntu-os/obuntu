@@ -102,6 +102,41 @@ class PerfEndApp(unittest.TestCase):
             self.assertFalse(ps.is_essential(proc(comm), name), comm)
 
 
+class PerfAppNamesSharedLauncher(unittest.TestCase):
+    """Several launcher entries running one program with different arguments
+    (obuntu-mac-app open <app>) were all named after whichever entry was read first,
+    so every Mac app showed as "ChatGPT" in the Performance panel."""
+
+    def test_entries_sharing_a_launcher_are_told_apart_by_arguments(self):
+        import sys, os
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from system import perf_snapshot as ps
+        apps = Path(os.path.expanduser("~/.local/share/applications"))
+        apps.mkdir(parents=True, exist_ok=True)
+        for key, name in [("chatgpt", "ChatGPT (OpenAI Desktop)"), ("spotify", "Spotify"), ("teams", "Microsoft Teams")]:
+            (apps / f"obuntu-mac-{key}.desktop").write_text(
+                f"[Desktop Entry]\nType=Application\nName={name}\nExec=obuntu-mac-app open {key} %U\n")
+        (apps / "solo.desktop").write_text("[Desktop Entry]\nType=Application\nName=Solo App\nExec=solo-bin --flag\n")
+        ps._desktop_names = None
+        try:
+            wrapper = {"comm": "python3", "exe": "/usr/bin/python3.13",
+                       "argv": ["python3", "/home/u/.local/bin/obuntu-mac-app", "open", "spotify"]}
+            self.assertEqual(ps.app_name(wrapper), "Spotify")
+            wrapper["argv"][-1] = "teams"
+            self.assertEqual(ps.app_name(wrapper), "Microsoft Teams")
+            direct = {"comm": "obuntu-mac-app", "exe": "/usr/local/bin/obuntu-mac-app",
+                      "argv": ["obuntu-mac-app", "open", "chatgpt"]}
+            self.assertEqual(ps.app_name(direct), "ChatGPT (OpenAI Desktop)")
+            # no entry's arguments match: the program's own name, never another app's
+            direct["argv"] = ["obuntu-mac-app", "list"]
+            self.assertEqual(ps.app_name(direct), "obuntu-mac-app")
+            # a program with a single entry keeps that entry's name whatever its arguments
+            solo = {"comm": "solo-bin", "exe": "/usr/bin/solo-bin", "argv": ["solo-bin", "--other"]}
+            self.assertEqual(ps.app_name(solo), "Solo App")
+        finally:
+            ps._desktop_names = None
+
+
 class ThemeModeSwitch(unittest.TestCase):
     """Dark -> light -> dark must come back to your dark theme, not the light
     theme's family partner (hackerman -> latte -> catppuccin, seen on a real PC)."""
