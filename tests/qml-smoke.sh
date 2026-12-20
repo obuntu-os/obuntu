@@ -64,7 +64,7 @@ EOF
 
 # fakebin first and no /usr/local/bin: the harness never runs the real obuntu-* tools
 # and never sees or changes the real network (nmcli, tailscale are stand-ins)
-ENV=(env -i PATH="$H/fakebin:/usr/bin:/bin" HOME="$T/home" XDG_RUNTIME_DIR="$T/rt" LANG=C.UTF-8
+ENV=(env -i PATH="$H/fakebin:/usr/bin:/bin" HOME="$T/home" XDG_RUNTIME_DIR="$T/rt" LANG=C.UTF-8 OBUNTU_QML_SMOKE=1
      QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software LIBGL_ALWAYS_SOFTWARE=1
      ${QML_SMOKE_SCALE:+QT_SCALE_FACTOR=$QML_SMOKE_SCALE})   # QML_SMOKE_SCALE=2: 2x renders (site images)
 "${ENV[@]}" qs -p "$T/cfg/$ENTRY" >"$T/log.txt" 2>&1 &

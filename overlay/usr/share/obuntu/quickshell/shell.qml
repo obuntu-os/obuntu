@@ -276,6 +276,9 @@ ShellRoot {
     // Screen-share picker (obuntu-share-picker asks for it when an app wants to share): screens, windows, region
     SharePicker { id: sharePicker }
 
+    // Root / permission password prompts (the session's polkit agent)
+    PolkitPrompt { id: polkitPrompt }
+
     // Voice typing pill above the dock (Alt+Space / obuntu-dictate)
     DictateHud { id: dictateHud }
     Osd { id: osd }
