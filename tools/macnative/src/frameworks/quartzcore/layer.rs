@@ -786,9 +786,17 @@ pub fn flush_ca_contexts() {
         let hdr = mapped.header();
         let hw = hdr.host_w.load(std::sync::atomic::Ordering::Acquire);
         let hh = hdr.host_h.load(std::sync::atomic::Ordering::Acquire);
+        // The tree is in points; the host window wants pixels at its backing scale.
+        // Render at host/points so a 2x window gets a 2x image (not a 1x image in its
+        // top-left corner).
+        let mut scale = 1.0f64;
         if hw > 0 && hh > 0 {
-            w = w.min(hw);
-            h = h.min(hh);
+            let s = (hw as f64 / w as f64).min(hh as f64 / h as f64);
+            if s.is_finite() && s > 0.0 {
+                scale = s;
+            }
+            w = ((w as f64 * scale).round() as u32).clamp(1, hw);
+            h = ((h as f64 * scale).round() as u32).clamp(1, hh);
         }
         let need = (w as usize) * (h as usize) * 4;
         if need > CA_SHM_SLOT_CAP {
@@ -808,7 +816,7 @@ pub fn flush_ca_contexts() {
         };
         let dst = &mut next_full[..need];
         let cache_key = (cid as u64) | (1u64 << 63);
-        let dirty = match super::compose::composite_incremental(cache_key, root, w, h, prev_px, dst, (w as usize) * 4, false) {
+        let dirty = match super::compose::composite_incremental_scaled(cache_key, root, w, h, scale, prev_px, dst, (w as usize) * 4, false) {
             super::compose::CompositeOutcome::Unchanged => {
                 continue;
             }
