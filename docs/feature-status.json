@@ -209,6 +209,13 @@
       "verified": "On the Dell Precision 7680 the shell registered as the session's polkit agent (obuntu-polkit-desk status: shell) and a real pkexec request was approved through the Obuntu card."
     },
     {
+      "id": "hyprland-dialogs",
+      "name": "Hyprland's own questions as Obuntu cards",
+      "description": "Hyprland asks some questions itself: \"An application is not responding\" (Terminate / Wait), permission requests for screen capture, keyboard and plugins, and its news pages. It needs a separate program (hyprland-dialog) for them and, without it, shows nothing. Obuntu's hyprland-dialog shows them as Obuntu cards instead (Obuntu's form, keyboard friendly), in plain words, with the destructive choice marked; Esc, Cancel or an outside click always picks the safe answer (Wait, Deny), and without the shell it falls back to a simple dialog or the safe answer. Tested with unit tests; the not-responding case is not yet proven end to end (Hyprland only checks a frozen app when you interact with it).",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
       "id": "themes",
       "name": "25 themes + 10 wallpapers",
       "description": "obuntu-theme-set switches Hyprland borders, Quickshell, dock, GTK, Foot, Ghostty, Neovim, tmux, Mako and wallpaper together.",
