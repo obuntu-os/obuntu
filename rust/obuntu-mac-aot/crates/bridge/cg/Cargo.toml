@@ -1,0 +1,15 @@
+[package]
+name = "obuntu-bridge-cg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Linux-native CoreGraphics, CoreText, CoreVideo, and QuartzCore (CoreAnimation) bridge"
+
+[dependencies]
+obuntu-abi-darwin = { path = "../../abi/darwin" }
+obuntu-abi-objc = { path = "../../abi/objc" }
+obuntu-bridge-wayland = { path = "../wayland" }
+obuntu-telemetry = { path = "../../core/telemetry" }
+
+[lints]
+workspace = true

@@ -1,0 +1,55 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core/telemetry",
+    "crates/core/macho",
+    "crates/core/aot-arm64",
+    "crates/core/runtime",
+    "crates/abi/darwin",
+    "crates/abi/objc",
+    "crates/abi/foundation",
+    "crates/abi/swift",
+    "crates/bridge/wayland",
+    "crates/bridge/cg",
+    "crates/bridge/appkit",
+    "crates/bridge/gpu",
+    "crates/bridge/audio",
+    "crates/bridge/webkit",
+    "crates/bridge/security",
+    "crates/pkg",
+    "crates/cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+unused_must_use = "deny"
+
+[profile.dev.package.obuntu-bridge-gpu]
+opt-level = 2
+
+[profile.dev.package.obuntu-aot-arm64]
+opt-level = 2
+
+[profile.dev.package.obuntu-abi-darwin]
+opt-level = 2
+
+[profile.dev.package.obuntu-abi-objc]
+opt-level = 2
+
+[profile.dev.package.obuntu-abi-foundation]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = false
+
+[profile.dev.package.obuntu-bridge-cg]
+opt-level = 2

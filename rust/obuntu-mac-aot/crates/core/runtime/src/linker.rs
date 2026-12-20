@@ -1,0 +1,2299 @@
+//! Full recursive Mach-O multi-image dynamic linker & execution engine for BOTH
+//! native Intel `x86_64` and AOT-translated Apple Silicon `arm64`.
+//!
+//! Handles:
+//! - Contiguous virtual-address-faithful segment mapping (`__TEXT`, `__DATA_CONST`, `__DATA`, `.bss`)
+//! - Strict W^X protection (`PROT_READ|PROT_EXEC` on executable code, never RWX)
+//! - Recursive dependency loading (`@executable_path`, `@loader_path`, `@rpath`, `@@HOMEBREW_*@@`)
+//! - Chained fixups + classic rebase/bind/weak_bind/lazy_bind across all loaded images
+//! - Darwin TLV (`__thread_vars` + `pthread_key`) initialization
+//! - `__mod_init_func` constructors in topological dependency order
+//! - Cross-image ARM64 AOT calls & callbacks + Apple ARM64 variadic/FP C ABI bridge
+//! - Real `LC_MAIN(argc, argv, envp, apple[])` execution + `dyld` runtime APIs
+
+use crate::abi_host;
+use obuntu_abi_darwin::posix::{darwin_tlv_get_addr, TlvDescriptor};
+use obuntu_abi_darwin::xnu_syscall;
+use obuntu_aot_arm64::context::{Arm64Context, OFF_GUEST_BASE, OFF_X};
+use obuntu_aot_arm64::x64_asm::{Reg, X64Emitter};
+use obuntu_aot_arm64::{translate_arm64_text, AOT_EXIT_SENTINEL};
+use obuntu_macho::exports::parse_exports;
+use obuntu_macho::fat::{select_slice, ArchPreference};
+use obuntu_macho::fixups::analyze_fixups;
+use obuntu_macho::{Arch, MachOImage};
+use obuntu_telemetry::TelemetrySink;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{c_char, c_int, c_void, CString};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+extern "C" {
+    fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
+    fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
+    fn munmap(addr: *mut u8, len: usize) -> i32;
+    fn pthread_key_create(key: *mut u32, dtor: *const c_void) -> c_int;
+    fn sigaction(sig: c_int, act: *const u8, old: *mut u8) -> c_int;
+}
+
+extern "C" fn crash_sigsegv_handler(sig: c_int, info: *const u8, uctx: *const u8) {
+    let si_addr = if info.is_null() { 0u64 } else { unsafe { *(info.add(16) as *const u64) } };
+    let rip = if uctx.is_null() { 0u64 } else { unsafe { *(uctx.add(40 + 16 * 8) as *const u64) } };
+    let rsp = if uctx.is_null() { 0u64 } else { unsafe { *(uctx.add(40 + 15 * 8) as *const u64) } };
+    let r15 = if uctx.is_null() { 0u64 } else { unsafe { *(uctx.add(40 + 7 * 8) as *const u64) } };
+    let r14 = if uctx.is_null() { 0u64 } else { unsafe { *(uctx.add(40 + 6 * 8) as *const u64) } };
+    let ret0_imm = if rsp >= 0x1000 { unsafe { *(rsp as *const u64) } } else { 0 };
+    eprintln!("[obuntu-mac-aot] CRASH sig={sig} rip={rip:#018x} ret0={ret0_imm:#018x} si_addr={si_addr:#018x} rsp={rsp:#018x} r14={r14:#018x} r15={r15:#018x}");
+    if let Ok(imgs) = loaded_img_info().try_lock() {
+        crate::diag::emit_crash_diagnostics(sig, si_addr, uctx, &imgs);
+    }
+    if rip == 0 && rsp >= 0x1000 {
+        if let Ok(imgs) = loaded_img_info().try_lock() {
+            for k in 0..32usize {
+                let w = unsafe { *((rsp as *const u64).add(k)) };
+                for (name, base, span, slide) in imgs.iter() {
+                    let b = *base as u64;
+                    if w >= b && w < b + (*span as u64) {
+                        let unslid = w.wrapping_sub(*slide as u64);
+                        eprintln!("[obuntu-mac-aot]   stk[+{:#x}]={w:#018x} -> {name} unslid_va={unslid:#018x}", k * 8);
+                    }
+                }
+            }
+        }
+    }
+    let in_mapped = |addr: u64, len: u64| -> bool {
+        loaded_img_info()
+            .try_lock()
+            .ok()
+            .map(|imgs| imgs.iter().any(|(_, base, span, _)| addr >= *base as u64 && addr.saturating_add(len) <= (*base + *span) as u64))
+            .unwrap_or(false)
+    };
+    let check_got_slot = |got_slot: u64| {
+        if let Ok(map) = unresolved_slots().try_lock() {
+            if let Some(sym) = map.get(&got_slot) {
+                eprintln!("[obuntu-mac-aot]   UNRESOLVED STUB CALL: {sym} (slot={got_slot:#x})");
+            }
+        }
+    };
+    if rip == 0 && rsp > 0x1000 {
+        let ret_pc = unsafe { *(rsp as *const u64) };
+        if ret_pc > 6 && in_mapped(ret_pc - 6, 6) {
+            let b6 = unsafe { std::slice::from_raw_parts((ret_pc - 6) as *const u8, 6) };
+            if b6[0] == 0xff && b6[1] == 0x15 {
+                let disp = i32::from_le_bytes([b6[2], b6[3], b6[4], b6[5]]) as i64;
+                check_got_slot((ret_pc as i64).wrapping_add(disp) as u64);
+            } else if b6[1] == 0xe8 {
+                let rel = i32::from_le_bytes([b6[2], b6[3], b6[4], b6[5]]) as i64;
+                let stub = (ret_pc as i64).wrapping_add(rel) as u64;
+                if in_mapped(stub, 6) {
+                    let sb = unsafe { std::slice::from_raw_parts(stub as *const u8, 6) };
+                    if sb[0] == 0xff && sb[1] == 0x25 {
+                        let disp = i32::from_le_bytes([sb[2], sb[3], sb[4], sb[5]]) as i64;
+                        check_got_slot((stub as i64).wrapping_add(6).wrapping_add(disp) as u64);
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(imgs) = loaded_img_info().try_lock() {
+        let ret0 = if rsp >= 0x1000 { unsafe { *(rsp as *const u64) } } else { 0 };
+        for (lbl, pc) in [("rip", rip), ("ret", ret0)] {
+            for (name, base, span, slide) in imgs.iter() {
+                let b = *base as u64;
+                if pc >= b && pc < b + (*span as u64) {
+                    let unslid = pc.wrapping_sub(*slide as u64);
+                    eprintln!("[obuntu-mac-aot]   {lbl} in image {name} base={b:#018x} unslid_va={unslid:#018x} off={:#x}", pc - b);
+                }
+            }
+        }
+    }
+    #[repr(C)]
+    struct HostDlInfo { fname: *const c_char, fbase: *mut c_void, sname: *const c_char, saddr: *mut c_void }
+    extern "C" { fn dladdr(addr: *const c_void, info: *mut HostDlInfo) -> c_int; }
+    let rbp = if uctx.is_null() { 0u64 } else { unsafe { *(uctx.add(40 + 10 * 8) as *const u64) } };
+    let mut pcs = vec![("rip", rip)];
+    if rsp >= 0x1000 { pcs.push(("ret0", unsafe { *(rsp as *const u64) })); }
+    let mut fp = rbp;
+    for depth in 1..=14 {
+        if fp < 0x1000 || (fp & 7) != 0 { break; }
+        let ret = unsafe { *((fp + 8) as *const u64) };
+        let next = unsafe { *(fp as *const u64) };
+        if ret == 0 { break; }
+        pcs.push((match depth {
+            1 => "bt1", 2 => "bt2", 3 => "bt3", 4 => "bt4", 5 => "bt5", 6 => "bt6", 7 => "bt7",
+            8 => "bt8", 9 => "bt9", 10 => "bt10", 11 => "bt11", 12 => "bt12", 13 => "bt13", _ => "bt14",
+        }, ret));
+        if next <= fp || next - fp > 1024 * 1024 { break; }
+        fp = next;
+    }
+    // Decode x86_64 Mach-O `__stubs` (`ff 25 <disp32>`) or indirect `call *disp(%rip)` (`ff 15 <disp32>`) -> exact unresolved symbol name!
+    let in_mapped = |addr: u64, len: u64| -> bool {
+        loaded_img_info()
+            .try_lock()
+            .ok()
+            .map(|imgs| imgs.iter().any(|(_, base, span, _)| addr >= *base as u64 && addr.saturating_add(len) <= (*base + *span) as u64))
+            .unwrap_or(false)
+    };
+    let check_got_slot = |got_slot: u64| {
+        if let Ok(map) = unresolved_slots().try_lock() {
+            if let Some(sym) = map.get(&got_slot) {
+                eprintln!("[obuntu-mac-aot]   UNRESOLVED STUB CALL: {sym} (slot={got_slot:#x})");
+            }
+        }
+    };
+    if in_mapped(rip, 6) {
+        let bytes = unsafe { std::slice::from_raw_parts(rip as *const u8, 6) };
+        if bytes[0] == 0xff && bytes[1] == 0x25 {
+            let disp = i32::from_le_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]) as i64;
+            check_got_slot((rip as i64).wrapping_add(6).wrapping_add(disp) as u64);
+        }
+    } else if rip == 0 && rsp > 0x1000 {
+        let ret_pc = unsafe { *(rsp as *const u64) };
+        if ret_pc > 6 && in_mapped(ret_pc - 6, 6) {
+            let b6 = unsafe { std::slice::from_raw_parts((ret_pc - 6) as *const u8, 6) };
+            if b6[0] == 0xff && b6[1] == 0x15 {
+                let disp = i32::from_le_bytes([b6[2], b6[3], b6[4], b6[5]]) as i64;
+                check_got_slot((ret_pc as i64).wrapping_add(disp) as u64);
+            } else if b6[1] == 0xe8 {
+                let rel = i32::from_le_bytes([b6[2], b6[3], b6[4], b6[5]]) as i64;
+                let stub = (ret_pc as i64).wrapping_add(rel) as u64;
+                if in_mapped(stub, 6) {
+                    let sb = unsafe { std::slice::from_raw_parts(stub as *const u8, 6) };
+                    if sb[0] == 0xff && sb[1] == 0x25 {
+                        let disp = i32::from_le_bytes([sb[2], sb[3], sb[4], sb[5]]) as i64;
+                        check_got_slot((stub as i64).wrapping_add(6).wrapping_add(disp) as u64);
+                    }
+                }
+            }
+        }
+    }
+    for (lbl, pc) in &pcs {
+        if let Ok(imgs) = loaded_img_info().try_lock() {
+            for (name, base, span, slide) in imgs.iter() {
+                let b = *base as u64;
+                if *pc >= b && *pc < b + (*span as u64) {
+                    let unslid = pc.wrapping_sub(*slide as u64);
+                    eprintln!("[obuntu-mac-aot]   {lbl}: {name} unslid_va={unslid:#018x}");
+                }
+            }
+        }
+        let mut dli = HostDlInfo { fname: std::ptr::null(), fbase: std::ptr::null_mut(), sname: std::ptr::null(), saddr: std::ptr::null_mut() };
+        if unsafe { dladdr(*pc as *const c_void, &mut dli) } != 0 {
+            let fn_s = if dli.fname.is_null() { "?" } else { unsafe { std::ffi::CStr::from_ptr(dli.fname).to_str().unwrap_or("?") } };
+            let sn_s = if dli.sname.is_null() { "?" } else { unsafe { std::ffi::CStr::from_ptr(dli.sname).to_str().unwrap_or("?") } };
+            let off = pc.saturating_sub(dli.fbase as u64);
+            eprintln!("[obuntu-mac-aot]   {lbl}: {fn_s}+{off:#x} ({sn_s})");
+        }
+    }
+    if let Ok(reg) = arm64_reg().try_lock() {
+        for r in reg.iter() {
+            let nt = r.native_text as u64;
+            if rip >= nt && rip < nt + r.native_len as u64 {
+                let off = (rip - nt) as u32;
+                let gva = r.pcmap.iter().rev().find(|e| e.native_off <= off).map(|e| e.guest_va.wrapping_sub(r.guest_base));
+                eprintln!("[obuntu-mac-aot]   in ARM64 image {} native_off={off:#x} guest_rel_va={gva:#x?}", r.image_id);
+            }
+        }
+    }
+    if sig == 6 {
+        unsafe { extern "C" { fn _exit(code: c_int) -> !; } _exit(134); }
+    }
+    std::process::abort();
+}
+
+fn install_crash_reporter() {
+    #[repr(C)]
+    struct StackT { ss_sp: *mut c_void, ss_flags: c_int, ss_size: usize }
+    extern "C" {
+        fn alarm(seconds: u32) -> u32;
+        fn sigaltstack(ss: *const StackT, old_ss: *mut StackT) -> c_int;
+    }
+    static ALT_STACK: OnceLock<usize> = OnceLock::new();
+    let alt_ptr = *ALT_STACK.get_or_init(|| {
+        let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
+        let p = buf.as_mut_ptr() as usize;
+        std::mem::forget(buf);
+        p
+    });
+    let ss = StackT { ss_sp: alt_ptr as *mut c_void, ss_flags: 0, ss_size: 64 * 1024 };
+    unsafe { sigaltstack(&ss, std::ptr::null_mut()); }
+    let mut sa = [0u8; 152];
+    let handler = crash_sigsegv_handler as *const () as usize as u64;
+    sa[0..8].copy_from_slice(&handler.to_le_bytes());
+    let flags: i32 = 4 | 0x0800_0000; // SA_SIGINFO | SA_ONSTACK (Linux x86_64 glibc sigaction.sa_flags is at offset 136!)
+    sa[136..140].copy_from_slice(&flags.to_le_bytes());
+    unsafe {
+        sigaction(11, sa.as_ptr(), std::ptr::null_mut());
+        if std::env::var_os("OBUNTU_MAC_KEEP_CRASH_HANDLER").is_some() {
+            sigaction(5, sa.as_ptr(), std::ptr::null_mut()); // SIGTRAP -> Chromium CHECK()/IMMEDIATE_CRASH
+            sigaction(4, sa.as_ptr(), std::ptr::null_mut()); // SIGILL  -> ud2 traps
+        }
+        if std::env::var_os("OBUNTU_MAC_TRACE_ABORT").is_some() {
+            sigaction(6, sa.as_ptr(), std::ptr::null_mut()); // SIGABRT -> dump exact C++ exception caller!
+        }
+        if let Some(secs) = std::env::var("OBUNTU_MAC_ALARM_SECS").ok().and_then(|s| s.parse::<u32>().ok()) {
+            sigaction(14, sa.as_ptr(), std::ptr::null_mut()); // SIGALRM -> dump exact hung RIP + image!
+            alarm(secs);
+        }
+    }
+}
+
+const PROT_NONE: i32 = 0;
+const PROT_READ: i32 = 1;
+const PROT_WRITE: i32 = 2;
+const PROT_EXEC: i32 = 4;
+const MAP_PRIVATE_ANON: i32 = 0x22;
+const MAP_FIXED: i32 = 0x10;
+
+#[inline]
+fn page_align(n: usize) -> usize {
+    (n.max(1) + 4095) & !4095
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct PcMapEntry {
+    guest_va: u64,
+    native_off: u32,
+    _pad: u32,
+}
+
+#[derive(Clone, Debug)]
+enum ResolvedTarget {
+    HostNative { addr: usize, symbol: String },
+    GuestX64 { live_addr: usize },
+    GuestArm64 { image_id: usize, live_va: u64 },
+}
+
+#[derive(Clone)]
+struct Arm64SlotTarget {
+    symbol: String,
+    target: Option<ResolvedTarget>,
+}
+
+struct Arm64ImageRuntime {
+    image_id: usize,
+    guest_base: u64,
+    va_start: u64,
+    va_end: u64,
+    native_text: usize,
+    native_len: usize,
+    pcmap: Vec<PcMapEntry>,
+    got_slots: Vec<Arm64SlotTarget>,
+}
+
+static ARM64_REGISTRY: OnceLock<Mutex<Vec<Arm64ImageRuntime>>> = OnceLock::new();
+static EXEC_PATH_GLOBAL: OnceLock<Mutex<String>> = OnceLock::new();
+static LOADED_IMAGE_NAMES: OnceLock<Mutex<Vec<CString>>> = OnceLock::new();
+static LOADED_IMAGE_INFO: OnceLock<Mutex<Vec<(String, usize, usize, i64)>>> = OnceLock::new();
+static GLOBAL_EXPORTS: OnceLock<Mutex<HashMap<String, ResolvedTarget>>> = OnceLock::new();
+static DLOPEN_HANDLES: OnceLock<Mutex<HashMap<usize, HashMap<String, usize>>>> = OnceLock::new();
+static DLOPEN_KEEPALIVE: OnceLock<Mutex<Vec<MappedImage>>> = OnceLock::new();
+static MAIN_ARCH_GLOBAL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static GUEST_ARGC: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+static GUEST_ARGV: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub extern "C" fn swift_command_line_argc() -> i32 {
+    GUEST_ARGC.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub extern "C" fn swift_command_line_unsafe_argv() -> *const *const c_char {
+    GUEST_ARGV.load(std::sync::atomic::Ordering::Acquire) as *const *const c_char
+}
+
+pub fn dump_guest_frames(tag: &str, mut fp: u64) {
+    eprintln!("[obuntu-mac-aot] {tag}:");
+    for depth in 1..=10 {
+        if fp < 0x1000 || (fp & 7) != 0 { break; }
+        let ret = unsafe { *((fp + 8) as *const u64) };
+        let next = unsafe { *(fp as *const u64) };
+        if ret == 0 { break; }
+        if let Ok(imgs) = loaded_img_info().try_lock() {
+            for (name, base, span, slide) in imgs.iter() {
+                let b = *base as u64;
+                if ret >= b && ret < b + (*span as u64) {
+                    let unslid = ret.wrapping_sub(*slide as u64);
+                    eprintln!("[obuntu-mac-aot]   #{depth}: {name} unslid_va={unslid:#018x}");
+                }
+            }
+        }
+        if next <= fp || next - fp > 1024 * 1024 { break; }
+        fp = next;
+    }
+}
+
+static UNRESOLVED_SLOTS: OnceLock<Mutex<HashMap<u64, String>>> = OnceLock::new();
+
+fn unresolved_slots() -> &'static Mutex<HashMap<u64, String>> {
+    UNRESOLVED_SLOTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn loaded_img_info() -> &'static Mutex<Vec<(String, usize, usize, i64)>> {
+    LOADED_IMAGE_INFO.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn global_exports() -> &'static Mutex<HashMap<String, ResolvedTarget>> {
+    GLOBAL_EXPORTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Dynamically load a Mach-O `.so`/`.dylib`/bundle at runtime via `dlopen(path, mode)`
+/// (e.g., Blender's embedded Python `math.cpython-311-darwin.so`, `numpy`, Cycles, AudioUnits).
+pub fn dlopen_macho_image(path: &Path) -> Option<usize> {
+    static DLOPEN_PATH_CACHE: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
+    let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Some(&h) = DLOPEN_PATH_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap().get(&canon) {
+        return Some(h);
+    }
+    let raw = fs::read(&canon).ok()?;
+    if raw.len() < 4 {
+        return None;
+    }
+    let m = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+    let is_macho = m == 0xfeed_facf || m == 0xfeed_face || m == 0xbeba_feca || m == 0xcafe_babe;
+    if !is_macho {
+        return None;
+    }
+    let pref = match MAIN_ARCH_GLOBAL.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => ArchPreference::Arm64,
+        2 => ArchPreference::X86_64,
+        _ => ArchPreference::Auto,
+    };
+    let tel = TelemetrySink::new();
+    // Never clone the 150k+ global_exports table! Only track newly loaded exports here and query global_exports by ref.
+    let mut loader = RecursiveLinker {
+        pref,
+        exec_dir: canon.parent().unwrap_or(Path::new(".")).to_path_buf(),
+        search_dirs: Vec::new(),
+        rpaths: Vec::new(),
+        visited: HashSet::new(),
+        images: Vec::new(),
+        exports: HashMap::new(),
+        telemetry: &tel,
+    };
+    let idx = loader.load_recursive(&canon).ok()?;
+    let mut handle_syms = HashMap::new();
+    {
+        let gexp = global_exports().lock().unwrap();
+        for img in &mut loader.images {
+            for r in &img.rebases {
+                let live_addr = r.address.wrapping_add(img.slide as u64);
+                let live_target = r.target_va.wrapping_add(img.slide as u64);
+                if in_image_bounds(img, live_addr) {
+                    unsafe { std::ptr::write_unaligned(live_addr as *mut u64, live_target); }
+                }
+            }
+            for b in &img.binds {
+                let slot_addr = b.address.wrapping_add(img.slide as u64);
+                let target = loader
+                    .exports
+                    .get(&b.symbol)
+                    .or_else(|| gexp.get(&b.symbol))
+                    .cloned()
+                    .or_else(|| {
+                        abi_host::resolve_symbol(&b.symbol).map(|addr| ResolvedTarget::HostNative {
+                            addr,
+                            symbol: b.symbol.clone(),
+                        })
+                    });
+                if let Some(target) = target {
+                    if in_image_bounds(img, slot_addr) {
+                        let raw_val = match &target {
+                            ResolvedTarget::HostNative { addr, .. } => (*addr as u64).wrapping_add(b.addend as u64),
+                            ResolvedTarget::GuestX64 { live_addr } => (*live_addr as u64).wrapping_add(b.addend as u64),
+                            ResolvedTarget::GuestArm64 { live_va, .. } => live_va.wrapping_add(b.addend as u64),
+                        };
+                        unsafe { std::ptr::write_unaligned(slot_addr as *mut u64, raw_val); }
+                    }
+                } else {
+                    if in_image_bounds(img, slot_addr) {
+                        unsafe { std::ptr::write_unaligned(slot_addr as *mut u64, 0); }
+                    }
+                    unresolved_slots().lock().unwrap().insert(slot_addr, b.symbol.clone());
+                }
+            }
+            let img_path_str = img.path.display().to_string();
+            obuntu_abi_foundation::system::register_image_range(
+                img.base_ptr as usize,
+                img.base_ptr as usize + img.span_size,
+                &img_path_str,
+            );
+            loaded_img_info().lock().unwrap().push((
+                img_path_str,
+                img.base_ptr as usize,
+                img.span_size,
+                img.slide,
+            ));
+            if let Some((tlv_va, tlv_sz)) = img.thread_vars {
+                let mut key = 0u32;
+                unsafe { pthread_key_create(&mut key, std::ptr::null()); }
+                let live_init = img.tlv_data_va
+                    .filter(|&(va, len)| len > 0 && in_image_bounds(img, va.wrapping_add(img.slide as u64)))
+                    .map(|(va, len)| unsafe {
+                        std::slice::from_raw_parts(va.wrapping_add(img.slide as u64) as *const u8, len).to_vec()
+                    })
+                    .unwrap_or_else(|| img.tlv_init_data.clone());
+                obuntu_abi_darwin::posix::register_tlv_template(key, img.tlv_template_size, live_init);
+                let live_tlv = tlv_va.wrapping_add(img.slide as u64);
+                let count = (tlv_sz / 24) as usize;
+                let get_addr = obuntu_abi_darwin::posix::darwin_tlv_get_addr as *const () as usize as u64;
+                for i in 0..count {
+                    let desc = (live_tlv + (i * 24) as u64) as *mut u64;
+                    if in_image_bounds(img, desc as u64) {
+                        unsafe {
+                            *desc = get_addr;
+                            *desc.add(1) = key as u64;
+                        }
+                    }
+                }
+            }
+            if !img.objc_sections.is_empty() {
+                let lo = img.base_ptr as usize;
+                let hi = lo + img.span_size;
+                let _ = obuntu_abi_objc::macho_init::register_macho_objc_sections(lo, hi, &img.objc_sections);
+            }
+            if img.arch == Arch::X86_64 {
+                if let Ok(spec) = std::env::var("OBUNTU_MAC_BREAK_VA") {
+                    for entry in spec.split(',') {
+                        if let Some((pat, hex_va)) = entry.split_once(':') {
+                            if img.path.to_string_lossy().contains(pat) {
+                                let hex = hex_va.trim().trim_start_matches("0x").trim_start_matches("0X");
+                                if let Ok(va) = u64::from_str_radix(hex, 16) {
+                                    let addr = (img.base_ptr as u64).wrapping_add(va);
+                                    if in_image_bounds(img, addr) {
+                                        unsafe { *(addr as *mut u8) = 0xcc; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((start, len)) = img.text_seg_range {
+                let prot = if img.arch == Arch::X86_64 { PROT_READ | PROT_EXEC } else { PROT_READ };
+                unsafe { mprotect(start as *mut u8, len, prot); }
+            }
+            crate::unwind_mac::register_sections(img.arch, img.base_ptr as u64, img.unwind_info, img.eh_frame);
+        }
+    }
+    for img in &loader.images {
+        if img.arch == Arch::X86_64 {
+            for &(sec_va, sec_sz) in &img.mod_init_spans {
+                let count = (sec_sz / 8) as usize;
+                let live = sec_va.wrapping_add(img.slide as u64);
+                for i in 0..count {
+                    let fn_ptr = unsafe { std::ptr::read_unaligned((live + (i * 8) as u64) as *const usize) };
+                    if fn_ptr != 0 {
+                        let init: extern "C" fn(c_int, *const *const c_char, *const *const c_char, *const *const c_char) =
+                            unsafe { std::mem::transmute(fn_ptr) };
+                        init(0, std::ptr::null(), std::ptr::null(), std::ptr::null());
+                    }
+                }
+            }
+            for &(sec_va, sec_sz) in &img.init_offset_spans {
+                let count = (sec_sz / 4) as usize;
+                let live = sec_va.wrapping_add(img.slide as u64);
+                for i in 0..count {
+                    let rel = unsafe { std::ptr::read_unaligned((live + (i * 4) as u64) as *const u32) } as usize;
+                    if rel != 0 {
+                        let fn_ptr = (img.base_ptr as usize).wrapping_add(rel);
+                        let init: extern "C" fn(c_int, *const *const c_char, *const *const c_char, *const *const c_char) =
+                            unsafe { std::mem::transmute(fn_ptr) };
+                        init(0, std::ptr::null(), std::ptr::null(), std::ptr::null());
+                    }
+                }
+            }
+        }
+    }
+    // Extract direct exports of ONLY the newly opened image(s)
+    {
+        let mut gexp = global_exports().lock().unwrap();
+        for (name, target) in &loader.exports {
+            gexp.entry(name.clone()).or_insert_with(|| target.clone());
+            let addr = match target {
+                ResolvedTarget::HostNative { addr, .. } => *addr,
+                ResolvedTarget::GuestX64 { live_addr } => *live_addr,
+                ResolvedTarget::GuestArm64 { live_va, .. } => *live_va as usize,
+            };
+            if addr != 0 {
+                handle_syms.insert(name.clone(), addr);
+            }
+        }
+    }
+    if let Ok(sel) = select_slice(&raw, pref) {
+        let sl = &raw[sel.offset..sel.offset + sel.size];
+        if let Ok(mo) = MachOImage::parse(sl) {
+            let slide = loader.images[idx].slide;
+            for sym in mo.parse_symtab(sl) {
+                if !sym.name.is_empty() && sym.n_value != 0 && (sym.n_type & 0x0e) == 0x0e {
+                    let live = sym.n_value.wrapping_add(slide as u64) as usize;
+                    handle_syms.entry(sym.name).or_insert(live);
+                }
+            }
+        }
+    }
+    let mut keep = DLOPEN_KEEPALIVE.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
+    let handle = 0x4f42_444c_0001_0000usize + keep.len() + 1;
+    keep.extend(loader.images);
+    DLOPEN_HANDLES.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap().insert(handle, handle_syms);
+    DLOPEN_PATH_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap().insert(canon, handle);
+    Some(handle)
+}
+
+pub fn dlsym_macho_handle(handle: usize, sym: &str) -> Option<usize> {
+    let prefixed = format!("_{sym}");
+    if let Some(map) = DLOPEN_HANDLES.get() {
+        let g = map.lock().unwrap();
+        if let Some(syms) = g.get(&handle) {
+            if let Some(&addr) = syms.get(&prefixed).or_else(|| syms.get(sym)) {
+                return Some(addr);
+            }
+        }
+    }
+    let gexp = global_exports().lock().unwrap();
+    if let Some(t) = gexp.get(&prefixed).or_else(|| gexp.get(sym)) {
+        return Some(match t {
+            ResolvedTarget::HostNative { addr, .. } => *addr,
+            ResolvedTarget::GuestX64 { live_addr } => *live_addr,
+            ResolvedTarget::GuestArm64 { live_va, .. } => *live_va as usize,
+        });
+    }
+    None
+}
+
+fn arm64_reg() -> &'static Mutex<Vec<Arm64ImageRuntime>> {
+    ARM64_REGISTRY.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Exported dyld API: `_NSGetExecutablePath(buf, bufsize)`.
+pub extern "C" fn dyld_ns_get_executable_path(buf: *mut c_char, bufsize: *mut u32) -> c_int {
+    if bufsize.is_null() {
+        return -1;
+    }
+    let path = EXEC_PATH_GLOBAL
+        .get()
+        .and_then(|m| m.lock().ok())
+        .map(|s| s.clone())
+        .unwrap_or_else(|| "/usr/bin/obuntu-mac-aot".into());
+    let need = (path.len() + 1) as u32;
+    let avail = unsafe { *bufsize };
+    if avail < need || buf.is_null() {
+        unsafe { *bufsize = need; }
+        return -1;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(path.as_ptr(), buf as *mut u8, path.len());
+        *buf.add(path.len()) = 0;
+    }
+    0
+}
+
+pub extern "C" fn dyld_image_count() -> u32 {
+    LOADED_IMAGE_NAMES
+        .get()
+        .and_then(|m| m.lock().ok())
+        .map(|v| v.len() as u32)
+        .unwrap_or(1)
+}
+
+pub extern "C" fn dyld_get_image_name(idx: u32) -> *const c_char {
+    LOADED_IMAGE_NAMES
+        .get()
+        .and_then(|m| m.lock().ok())
+        .and_then(|v| v.get(idx as usize).map(|s| s.as_ptr()))
+        .unwrap_or(std::ptr::null())
+}
+
+pub extern "C" fn dyld_get_image_header(idx: u32) -> *const c_void {
+    loaded_img_info()
+        .lock()
+        .ok()
+        .and_then(|v| v.get(idx as usize).map(|x| x.1 as *const c_void))
+        .unwrap_or(std::ptr::null())
+}
+
+pub extern "C" fn dyld_get_image_vmaddr_slide(idx: u32) -> isize {
+    loaded_img_info()
+        .lock()
+        .ok()
+        .and_then(|v| v.get(idx as usize).map(|x| x.3 as isize))
+        .unwrap_or(0)
+}
+
+pub extern "C" fn dyld_register_func_for_add_image(cb: Option<extern "C" fn(*const c_void, isize)>) {
+    if let Some(f) = cb {
+        let snap: Vec<(usize, i64)> = loaded_img_info()
+            .lock()
+            .map(|v| v.iter().map(|x| (x.1, x.3)).collect())
+            .unwrap_or_default();
+        for (base, slide) in snap {
+            f(base as *const c_void, slide as isize);
+        }
+    }
+}
+
+pub extern "C" fn dyld_register_func_for_remove_image(_cb: *const c_void) {}
+
+struct MappedImage {
+    image_id: usize,
+    path: PathBuf,
+    arch: Arch,
+    base_ptr: *mut u8,
+    span_size: usize,
+    slide: i64,
+    entry_va: Option<u64>,
+    text_seg_range: Option<(usize, usize)>,
+    unwind_info: Option<(u64, usize)>,
+    eh_frame: Option<(u64, usize)>,
+    objc_sections: Vec<obuntu_abi_objc::macho_init::MachoSection>,
+    mod_init_spans: Vec<(u64, u64)>,
+    init_offset_spans: Vec<(u64, u64)>,
+    thread_vars: Option<(u64, u64)>,
+    tlv_data_va: Option<(u64, usize)>,
+    tlv_template_size: usize,
+    tlv_init_data: Vec<u8>,
+    has_raw_x64_syscalls: bool,
+    arm64_native_ptr: *mut u8,
+    arm64_native_len: usize,
+    arm64_got_slots: Vec<Arm64SlotTarget>,
+    binds: Vec<obuntu_macho::BindEntry>,
+    rebases: Vec<obuntu_macho::RebaseEntry>,
+    sym_to_slot: HashMap<String, u32>,
+}
+
+unsafe impl Send for MappedImage {}
+
+impl Drop for MappedImage {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.base_ptr.is_null() && self.span_size > 0 {
+                munmap(self.base_ptr, self.span_size);
+            }
+            if !self.arm64_native_ptr.is_null() && self.arm64_native_len > 0 {
+                munmap(self.arm64_native_ptr, self.arm64_native_len);
+            }
+        }
+    }
+}
+
+pub struct LinkedProgram {
+    pub arch: Arch,
+    pub main_path: PathBuf,
+    pub loaded_images: usize,
+    pub total_binds_resolved: usize,
+    pub total_binds_unresolved: usize,
+    pub unresolved_symbols: Vec<String>,
+    pub rebases_applied: usize,
+    pub load_ms: f64,
+    images: Vec<MappedImage>,
+    main_idx: usize,
+}
+
+/// Recursively load, AOT-translate (for arm64) or pre-bind (for x86_64), link, rebase,
+/// and initialize a Mach-O executable and all of its non-system dylib dependencies.
+pub fn load_macho_program(
+    main_path: &Path,
+    pref: ArchPreference,
+    extra_search_dirs: &[PathBuf],
+    telemetry: &TelemetrySink,
+) -> Result<LinkedProgram, String> {
+    let t_all = telemetry.start_phase("linker", "load_macho_program");
+
+    // Reset ARM64 image registry for this execution session
+    arm64_reg().lock().unwrap().clear();
+    let exec_str = main_path.to_string_lossy().into_owned();
+    *EXEC_PATH_GLOBAL.get_or_init(|| Mutex::new(String::new())).lock().unwrap() = exec_str;
+    obuntu_abi_foundation::system::set_main_bundle_executable(main_path);
+    obuntu_abi_darwin::cf::set_cf_main_bundle_executable(main_path);
+    LOADED_IMAGE_NAMES.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap().clear();
+
+    let mut loader = RecursiveLinker {
+        pref,
+        exec_dir: main_path.parent().unwrap_or(Path::new(".")).to_path_buf(),
+        search_dirs: extra_search_dirs.to_vec(),
+        rpaths: Vec::new(),
+        visited: HashSet::new(),
+        images: Vec::new(),
+        exports: HashMap::new(),
+        telemetry,
+    };
+
+    // Add standard sibling lib/Frameworks dirs relative to the executable
+    if let Some(parent) = loader.exec_dir.parent() {
+        let lib_dir = parent.join("lib");
+        if lib_dir.is_dir() {
+            loader.search_dirs.push(lib_dir);
+        }
+        let fw_dir = parent.join("Frameworks");
+        if fw_dir.is_dir() {
+            loader.search_dirs.push(fw_dir);
+        }
+        // Auto-discover sibling Homebrew Cellar / Obuntu staging dependencies (`.../staging/<pkg>/<ver>/bin/<exe>`)
+        if let Some(cellar) = parent.parent().and_then(|p| p.parent()) {
+            let cname = cellar.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if (cname == "staging" || cname == "Cellar") && cellar.is_dir() {
+                loader.search_dirs.push(cellar.to_path_buf());
+            }
+        }
+    }
+
+    let main_idx = loader.load_recursive(main_path)?;
+    let arch = loader.images[main_idx].arch;
+    MAIN_ARCH_GLOBAL.store(if arch == Arch::Arm64 { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
+    {
+        let mut info = loaded_img_info().lock().unwrap();
+        info.clear();
+        for img in &loader.images {
+            info.push((img.path.display().to_string(), img.base_ptr as usize, img.span_size, img.slide));
+        }
+        let mut gexp = global_exports().lock().unwrap();
+        *gexp = loader.exports.clone();
+    }
+
+    // Bind, rebase, TLV-init, and lock down W^X across all images (bottom-up: deps first!)
+    let mut total_resolved = 0usize;
+    let mut total_unresolved = 0usize;
+    let mut unresolved_set = HashSet::<String>::new();
+    let mut rebases_applied = 0usize;
+
+    for img in &mut loader.images {
+        // 1. Apply internal pointer rebases
+        for r in &img.rebases {
+            let live_addr = r.address.wrapping_add(img.slide as u64);
+            let live_target = r.target_va.wrapping_add(img.slide as u64);
+            if in_image_bounds(img, live_addr) {
+                unsafe { std::ptr::write_unaligned(live_addr as *mut u64, live_target); }
+                rebases_applied += 1;
+            }
+        }
+
+        // 2. Resolve and write all symbol binds (data/GOT slots + ARM64 slot table)
+        for b in &img.binds {
+            let resolved = resolve_linked_symbol(&b.symbol, &loader.exports);
+            if let Some(ref target) = resolved {
+                let raw_val: u64 = match target {
+                    ResolvedTarget::HostNative { addr, .. } => (*addr as isize).wrapping_add(b.addend as isize) as u64,
+                    ResolvedTarget::GuestX64 { live_addr } => (*live_addr as isize).wrapping_add(b.addend as isize) as u64,
+                    ResolvedTarget::GuestArm64 { live_va, .. } => live_va.wrapping_add(b.addend as u64),
+                };
+                let slot_addr = b.address.wrapping_add(img.slide as u64);
+                if in_image_bounds(img, slot_addr) {
+                    unsafe { std::ptr::write_unaligned(slot_addr as *mut u64, raw_val); }
+                }
+                if let Some(&slot_idx) = img.sym_to_slot.get(&b.symbol) {
+                    if let Some(entry) = img.arm64_got_slots.get_mut(slot_idx as usize) {
+                        entry.target = Some(target.clone());
+                    }
+                }
+                telemetry.record_abi_hit(&b.symbol);
+                total_resolved += 1;
+            } else {
+                let slot_addr = b.address.wrapping_add(img.slide as u64);
+                if img.arch == Arch::X86_64 && in_image_bounds(img, slot_addr) {
+                    unsafe { std::ptr::write_unaligned(slot_addr as *mut u64, 0); }
+                }
+                unresolved_slots().lock().unwrap().insert(slot_addr, b.symbol.clone());
+                telemetry.record_abi_miss(&b.symbol);
+                total_unresolved += 1;
+                unresolved_set.insert(b.symbol.clone());
+            }
+        }
+        // Also populate any stub-only ARM64 slots
+        for entry in &mut img.arm64_got_slots {
+            if entry.target.is_none() {
+                if let Some(target) = resolve_linked_symbol(&entry.symbol, &loader.exports) {
+                    entry.target = Some(target);
+                }
+            }
+        }
+
+        // Sync finalized ARM64 GOT slots into the global runtime registry
+        if img.arch == Arch::Arm64 {
+            let mut reg = arm64_reg().lock().unwrap();
+            if let Some(rt) = reg.iter_mut().find(|r| r.image_id == img.image_id) {
+                rt.got_slots = img.arm64_got_slots.clone();
+            }
+        }
+
+        // 3. Initialize Darwin TLV (`__thread_vars`) descriptors with exact `__thread_data + __thread_bss` template
+        if let Some((tlv_va, tlv_sz)) = img.thread_vars {
+            let mut key = 0u32;
+            unsafe { pthread_key_create(&mut key, std::ptr::null()); }
+            let live_init = img.tlv_data_va
+                .filter(|&(va, len)| len > 0 && in_image_bounds(img, va.wrapping_add(img.slide as u64)))
+                .map(|(va, len)| unsafe {
+                    std::slice::from_raw_parts(va.wrapping_add(img.slide as u64) as *const u8, len).to_vec()
+                })
+                .unwrap_or_else(|| img.tlv_init_data.clone());
+            obuntu_abi_darwin::posix::register_tlv_template(key, img.tlv_template_size, live_init);
+            let count = (tlv_sz / 24) as usize;
+            let live = tlv_va.wrapping_add(img.slide as u64);
+            for i in 0..count {
+                let d_addr = live + (i * 24) as u64;
+                if in_image_bounds(img, d_addr) {
+                    unsafe {
+                        let d = &mut *(d_addr as *mut TlvDescriptor);
+                        d.thunk = darwin_tlv_get_addr as *const () as usize;
+                        d.key = key as usize;
+                    }
+                }
+            }
+        }
+
+        // 4. Register Objective-C 2.0 metadata sections (__objc_selrefs, __objc_classlist, __objc_catlist, __objc_protolist)
+        let lo = img.base_ptr as usize;
+        let hi = lo + img.span_size;
+        obuntu_abi_foundation::system::register_image_range(lo, hi, &img.path.display().to_string());
+        if !img.objc_sections.is_empty() {
+            let _rep = obuntu_abi_objc::macho_init::register_macho_objc_sections(lo, hi, &img.objc_sections);
+        }
+
+        // 4b. Re-patch any bound `_OBJC_CLASS_$_*` / `_OBJC_METACLASS_$_*` slots that pointed to raw Mach-O
+        // structs in previously loaded frameworks so they point to the canonical realized `ObjcClass*`!
+        for b in &img.binds {
+            if b.symbol.starts_with("_OBJC_CLASS_$_") || b.symbol.starts_with("_OBJC_METACLASS_$_") {
+                let slot_va = b.address.wrapping_add(img.slide as u64);
+                if in_image_bounds(img, slot_va) {
+                    let cur = unsafe { std::ptr::read_unaligned(slot_va as *const usize) };
+                    if let Some(canon) = obuntu_abi_objc::macho_init::canonical_non_swift_objc_class(cur) {
+                        unsafe { std::ptr::write_unaligned(slot_va as *mut usize, canon); }
+                    }
+                }
+            }
+        }
+
+        // 4b. Optional AI-diagnostic guest VA breakpoint (`OBUNTU_MAC_BREAK_VA=ImageSub:0xVA,...`),
+        // applied before W^X lockdown so `__TEXT` remains strictly R+X at runtime.
+        if img.arch == Arch::X86_64 {
+            if let Ok(spec) = std::env::var("OBUNTU_MAC_BREAK_VA") {
+                for entry in spec.split(',') {
+                    if let Some((pat, hex_va)) = entry.split_once(':') {
+                        if img.path.to_string_lossy().contains(pat) {
+                            let hex = hex_va.trim().trim_start_matches("0x").trim_start_matches("0X");
+                            if let Ok(va) = u64::from_str_radix(hex, 16) {
+                                let addr = (img.base_ptr as u64).wrapping_add(va);
+                                if in_image_bounds(img, addr) {
+                                    unsafe { *(addr as *mut u8) = 0xcc; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Lock down `__TEXT` strictly W^X (`PROT_READ | PROT_EXEC` for x86_64, `PROT_READ` for arm64 rodata)
+        if let Some((start, len)) = img.text_seg_range {
+            let prot = if img.arch == Arch::X86_64 { PROT_READ | PROT_EXEC } else { PROT_READ };
+            unsafe { mprotect(start as *mut u8, len, prot); }
+        }
+        // 6. Register Mach-O `__TEXT,__unwind_info` + `__TEXT,__eh_frame` with `libgcc_s` so C++ try/catch works!
+        crate::unwind_mac::register_sections(img.arch, img.base_ptr as u64, img.unwind_info, img.eh_frame);
+    }
+
+    let mut unresolved_symbols: Vec<String> = unresolved_set.into_iter().collect();
+    unresolved_symbols.sort();
+
+    let load_ms = t_all.elapsed_ns() as f64 / 1_000_000.0;
+    Ok(LinkedProgram {
+        arch,
+        main_path: main_path.to_path_buf(),
+        loaded_images: loader.images.len(),
+        total_binds_resolved: total_resolved,
+        total_binds_unresolved: total_unresolved,
+        unresolved_symbols,
+        rebases_applied,
+        load_ms,
+        images: loader.images,
+        main_idx,
+    })
+}
+
+impl LinkedProgram {
+    /// Run all `__mod_init_func` constructors in dependency order, then invoke `LC_MAIN(argc, argv, envp, apple[])`!
+    pub fn run_main(&self, program_args: &[String]) -> Result<i32, String> {
+        let _ = obuntu_abi_darwin::gs_tls::ensure_darwin_gs_tls();
+        obuntu_abi_darwin::runloop::mark_main_thread();
+        obuntu_abi_foundation::system::set_guest_process_args(
+            &self.main_path.to_string_lossy(),
+            program_args,
+        );
+        let mut guest_argv = vec![self.main_path.to_string_lossy().into_owned()];
+        guest_argv.extend(program_args.iter().cloned());
+        obuntu_abi_darwin::posix::set_guest_argv(&guest_argv);
+        let mut c_args: Vec<CString> = Vec::with_capacity(program_args.len() + 1);
+        c_args.push(CString::new(self.main_path.to_string_lossy().as_ref()).unwrap_or_else(|_| CString::new("app").unwrap()));
+        for a in program_args {
+            c_args.push(CString::new(a.as_str()).unwrap_or_else(|_| CString::new("").unwrap()));
+        }
+        let mut argv: Vec<*const c_char> = c_args.iter().map(|s| s.as_ptr()).collect();
+        argv.push(std::ptr::null());
+        GUEST_ARGC.store(c_args.len() as i32, std::sync::atomic::Ordering::Release);
+        GUEST_ARGV.store(argv.as_ptr() as usize, std::sync::atomic::Ordering::Release);
+        obuntu_abi_darwin::posix::set_darwin_argc_argv(
+            c_args.len() as c_int,
+            argv.as_mut_ptr() as *mut *mut c_char,
+        );
+
+        let c_envs: Vec<CString> = std::env::vars()
+            .filter_map(|(k, v)| CString::new(format!("{k}={v}")).ok())
+            .collect();
+        let mut envp: Vec<*const c_char> = c_envs.iter().map(|s| s.as_ptr()).collect();
+        envp.push(std::ptr::null());
+
+        let exec_apple = CString::new(format!("executable_path={}", self.main_path.display())).unwrap();
+        let apple: [*const c_char; 2] = [exec_apple.as_ptr(), std::ptr::null()];
+
+        let argc = (argv.len() - 1) as i32;
+        let main_img = &self.images[self.main_idx];
+        let entry_va = main_img.entry_va.ok_or("main Mach-O has no LC_MAIN / entry point")?;
+
+        match self.arch {
+            Arch::X86_64 => {
+                install_crash_reporter();
+                if self.images.iter().any(|i| i.has_raw_x64_syscalls) {
+                    xnu_syscall::install_x64_xnu_seccomp_filter();
+                }
+                let trace_init = std::env::var_os("OBUNTU_MAC_TRACE_INIT").is_some();
+                // Run __mod_init_func initializers in topological order
+                for img in &self.images {
+                    for &(sec_va, sec_sz) in &img.mod_init_spans {
+                        let count = (sec_sz / 8) as usize;
+                        if trace_init {
+                            eprintln!("[init] {} ({count} ctors)", img.path.display());
+                        }
+                        let live = sec_va.wrapping_add(img.slide as u64);
+                        for i in 0..count {
+                            let fn_ptr = unsafe { std::ptr::read_unaligned((live + (i * 8) as u64) as *const usize) };
+                            if fn_ptr != 0 {
+                                if trace_init {
+                                    eprintln!("[init]   ctor[{i}] va={:#x}", fn_ptr.wrapping_sub(img.slide as usize));
+                                }
+                                let init: extern "C" fn(c_int, *const *const c_char, *const *const c_char, *const *const c_char) =
+                                    unsafe { std::mem::transmute(fn_ptr) };
+                                init(argc, argv.as_ptr(), envp.as_ptr(), apple.as_ptr());
+                            }
+                        }
+                    }
+                    for &(sec_va, sec_sz) in &img.init_offset_spans {
+                        let count = (sec_sz / 4) as usize;
+                        if trace_init {
+                            eprintln!("[init] {} ({count} init_offsets)", img.path.display());
+                        }
+                        let live = sec_va.wrapping_add(img.slide as u64);
+                        for i in 0..count {
+                            let rel = unsafe { std::ptr::read_unaligned((live + (i * 4) as u64) as *const u32) } as usize;
+                            if rel != 0 {
+                                let fn_ptr = (img.base_ptr as usize).wrapping_add(rel);
+                                if trace_init {
+                                    eprintln!("[init]   init_off[{i}] rel={rel:#x}");
+                                }
+                                let init: extern "C" fn(c_int, *const *const c_char, *const *const c_char, *const *const c_char) =
+                                    unsafe { std::mem::transmute(fn_ptr) };
+                                init(argc, argv.as_ptr(), envp.as_ptr(), apple.as_ptr());
+                            }
+                        }
+                    }
+                }
+                if trace_init {
+                    eprintln!("[init] entering LC_MAIN va={entry_va:#x}");
+                }
+                let entry_live = entry_va.wrapping_add(main_img.slide as u64) as usize;
+                let main_fn: extern "C" fn(c_int, *const *const c_char, *const *const c_char, *const *const c_char) -> c_int =
+                    unsafe { std::mem::transmute(entry_live) };
+                Ok(main_fn(argc, argv.as_ptr(), envp.as_ptr(), apple.as_ptr()))
+            }
+            Arch::Arm64 => {
+                install_crash_reporter();
+                let mut guest_stack = vec![0u8; 2 * 1024 * 1024]; // 2 MiB guest stack
+                let sp = (guest_stack.as_mut_ptr() as u64 + guest_stack.len() as u64 - 128) & !15;
+                // Run __mod_init_func initializers in dependency order
+                for img in &self.images {
+                    for &(sec_va, sec_sz) in &img.mod_init_spans {
+                        let count = (sec_sz / 8) as usize;
+                        let live = sec_va.wrapping_add(img.slide as u64);
+                        for i in 0..count {
+                            let fn_va = unsafe { *((live + (i * 8) as u64) as *const u64) };
+                            if fn_va != 0 {
+                                let _ = run_arm64_guest_fn(
+                                    img.image_id,
+                                    fn_va,
+                                    sp,
+                                    &[argc as u64, argv.as_ptr() as u64, envp.as_ptr() as u64, apple.as_ptr() as u64],
+                                );
+                            }
+                        }
+                    }
+                    for &(sec_va, sec_sz) in &img.init_offset_spans {
+                        let count = (sec_sz / 4) as usize;
+                        let live = sec_va.wrapping_add(img.slide as u64);
+                        for i in 0..count {
+                            let rel = unsafe { *((live + (i * 4) as u64) as *const u32) } as u64;
+                            if rel != 0 {
+                                let fn_va = (img.base_ptr as u64).wrapping_add(rel);
+                                let _ = run_arm64_guest_fn(
+                                    img.image_id,
+                                    fn_va,
+                                    sp,
+                                    &[argc as u64, argv.as_ptr() as u64, envp.as_ptr() as u64, apple.as_ptr() as u64],
+                                );
+                            }
+                        }
+                    }
+                }
+                let entry_live = entry_va.wrapping_add(main_img.slide as u64);
+                let ret = run_arm64_guest_fn(
+                    main_img.image_id,
+                    entry_live,
+                    sp,
+                    &[argc as u64, argv.as_ptr() as u64, envp.as_ptr() as u64, apple.as_ptr() as u64],
+                )?;
+                Ok(ret as i32)
+            }
+        }
+    }
+}
+
+struct RecursiveLinker<'a> {
+    pref: ArchPreference,
+    exec_dir: PathBuf,
+    search_dirs: Vec<PathBuf>,
+    rpaths: Vec<String>,
+    visited: HashSet<PathBuf>,
+    images: Vec<MappedImage>,
+    exports: HashMap<String, ResolvedTarget>,
+    telemetry: &'a TelemetrySink,
+}
+
+impl<'a> RecursiveLinker<'a> {
+    fn load_recursive(&mut self, path: &Path) -> Result<usize, String> {
+        let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if let Some(idx) = self.images.iter().position(|i| i.path == canon) {
+            return Ok(idx);
+        }
+        if !self.visited.insert(canon.clone()) {
+            return Ok(0);
+        }
+
+        let raw = fs::read(&canon).map_err(|e| format!("read {}: {e}", canon.display()))?;
+        let sel = select_slice(&raw, self.pref).map_err(|e| format!("{}: {e}", canon.display()))?;
+        let slice = &raw[sel.offset..sel.offset + sel.size];
+        let macho = MachOImage::parse(slice).map_err(|e| format!("{}: {e}", canon.display()))?;
+        macho
+            .check_not_fairplay_encrypted()
+            .map_err(|e| format!("{}: {e}", canon.display()))?;
+        let loader_dir = canon.parent().unwrap_or(Path::new(".")).to_path_buf();
+
+        for rp in &macho.rpaths {
+            let expanded = rp
+                .replace("@executable_path", &self.exec_dir.to_string_lossy())
+                .replace("@loader_path", &loader_dir.to_string_lossy());
+            if !self.rpaths.contains(&expanded) {
+                self.rpaths.push(expanded);
+            }
+        }
+
+        // Recursively load non-system dylib dependencies FIRST (topological order!)
+        for dep in &macho.dylibs {
+            if is_system_apple_dylib(&dep.path) {
+                continue;
+            }
+            if let Some(resolved_path) = self.resolve_dylib_path(&dep.path, &loader_dir) {
+                let _ = self.load_recursive(&resolved_path)?;
+            }
+        }
+
+        // Now map this image contiguously!
+        let mapped = self.map_single_image(&canon, &macho, slice)?;
+        let idx = self.images.len();
+        if let Ok(mut names) = LOADED_IMAGE_NAMES.get_or_init(|| Mutex::new(Vec::new())).lock() {
+            if let Ok(cs) = CString::new(canon.to_string_lossy().as_ref()) {
+                names.push(cs);
+            }
+        }
+        if std::env::var_os("OBUNTU_MAC_TRACE").is_some() {
+            eprintln!(
+                "[map] {} base={:#018x} span={:#x} entry={:?}",
+                canon.file_name().unwrap_or_default().to_string_lossy(),
+                mapped.base_ptr as u64,
+                mapped.span_size,
+                mapped.entry_va
+            );
+        }
+        self.images.push(mapped);
+        Ok(idx)
+    }
+
+    fn resolve_dylib_path(&self, dep_path: &str, loader_dir: &Path) -> Option<PathBuf> {
+        let base_name = Path::new(dep_path).file_name()?.to_string_lossy();
+        let mut candidates = Vec::<PathBuf>::new();
+
+        if dep_path.starts_with("@executable_path/") {
+            candidates.push(self.exec_dir.join(dep_path.trim_start_matches("@executable_path/")));
+        } else if dep_path.starts_with("@loader_path/") {
+            candidates.push(loader_dir.join(dep_path.trim_start_matches("@loader_path/")));
+        } else if dep_path.starts_with("@rpath/") {
+            let rel = dep_path.trim_start_matches("@rpath/");
+            for rp in &self.rpaths {
+                candidates.push(PathBuf::from(rp).join(rel));
+            }
+        } else if Path::new(dep_path).is_file() {
+            candidates.push(PathBuf::from(dep_path));
+        }
+
+        // Search sibling & explicit library directories (handles @@HOMEBREW_PREFIX@@ / @@HOMEBREW_CELLAR@@!)
+        candidates.push(loader_dir.join(base_name.as_ref()));
+        for dir in &self.search_dirs {
+            candidates.push(dir.join(base_name.as_ref()));
+            if let Some(found) = find_file_recursive(dir, &base_name, 4) {
+                candidates.push(found);
+            }
+        }
+
+        candidates.into_iter().find(|p| p.is_file())
+    }
+
+    fn map_single_image(
+        &mut self,
+        path: &Path,
+        macho: &MachOImage,
+        slice: &[u8],
+    ) -> Result<MappedImage, String> {
+        let fixups = analyze_fixups(macho, slice).map_err(|e| e.to_string())?;
+        let preferred_base = macho.preferred_base();
+
+        // Compute contiguous VM span across all non-PAGEZERO segments
+        let mut min_vm = u64::MAX;
+        let mut max_vm = 0u64;
+        for seg in &macho.segments {
+            if seg.name == "__PAGEZERO" || seg.vmsize == 0 {
+                continue;
+            }
+            min_vm = min_vm.min(seg.vmaddr);
+            max_vm = max_vm.max(seg.vmaddr.saturating_add(seg.vmsize));
+        }
+        if min_vm >= max_vm {
+            return Err(format!("{}: no loadable segments", path.display()));
+        }
+        let span = page_align((max_vm - min_vm) as usize);
+        let base_ptr = unsafe { mmap(std::ptr::null_mut(), span, PROT_NONE, MAP_PRIVATE_ANON, -1, 0) };
+        if base_ptr.is_null() || base_ptr as isize == -1 {
+            return Err(format!("mmap reserve({span}) failed for {}", path.display()));
+        }
+        let slide = (base_ptr as u64).wrapping_sub(min_vm) as i64;
+        let mut text_seg_range = None;
+
+        for seg in &macho.segments {
+            if seg.name == "__PAGEZERO" || seg.vmsize == 0 {
+                continue;
+            }
+            let seg_off = (seg.vmaddr - min_vm) as usize;
+            let seg_len = page_align(seg.vmsize as usize);
+            let seg_ptr = unsafe { base_ptr.add(seg_off) };
+            let m = unsafe {
+                mmap(seg_ptr, seg_len, PROT_READ | PROT_WRITE, MAP_PRIVATE_ANON | MAP_FIXED, -1, 0)
+            };
+            if m != seg_ptr {
+                unsafe { munmap(base_ptr, span); }
+                return Err(format!("mmap(MAP_FIXED) failed for segment {}", seg.name));
+            }
+            let foff = seg.fileoff as usize;
+            let flen = (seg.filesize as usize).min(slice.len().saturating_sub(foff)).min(seg_len);
+            if flen > 0 {
+                unsafe { std::ptr::copy_nonoverlapping(slice.as_ptr().add(foff), seg_ptr, flen); }
+            }
+            if seg.name == "__TEXT" {
+                text_seg_range = Some((seg_ptr as usize, seg_len));
+            }
+        }
+
+        let image_id = self.images.len();
+
+        // Register all exported symbols from LC_DYLD_EXPORTS_TRIE (and defined symtab entries)
+        let mut exported_syms = parse_exports(macho, slice);
+        if exported_syms.is_empty() {
+            for s in macho.parse_symtab(slice) {
+                if !s.name.is_empty() && (s.n_type & 0x0e) == 0x0e && (s.n_type & 0x01) != 0 {
+                    exported_syms.push(obuntu_macho::ExportEntry {
+                        name: s.name,
+                        kind: obuntu_macho::ExportKind::Regular,
+                        address: s.n_value,
+                        other: 0,
+                        import_name: None,
+                    });
+                }
+            }
+        }
+        for exp in exported_syms {
+            if exp.kind == obuntu_macho::ExportKind::Reexport || exp.address == 0 {
+                continue;
+            }
+            let live_va = exp.address.wrapping_add(slide as u64);
+            let target = match macho.arch {
+                Arch::X86_64 => ResolvedTarget::GuestX64 { live_addr: live_va as usize },
+                Arch::Arm64 => ResolvedTarget::GuestArm64 { image_id, live_va },
+            };
+            self.exports.entry(exp.name).or_insert(target);
+        }
+
+        // Build ARM64 AOT code + stub table if arm64, or check raw x86_64 syscalls
+        let mut sym_to_slot = HashMap::<String, u32>::new();
+        let mut arm64_got_slots = Vec::<Arm64SlotTarget>::new();
+        let mut stub_targets = HashMap::<u64, u32>::new();
+        let mut arm64_native_ptr = std::ptr::null_mut();
+        let mut arm64_native_len = 0usize;
+        let mut has_raw_x64_syscalls = false;
+
+        if macho.arch == Arch::Arm64 {
+            for b in &fixups.binds {
+                if !sym_to_slot.contains_key(&b.symbol) {
+                    let idx = arm64_got_slots.len() as u32;
+                    sym_to_slot.insert(b.symbol.clone(), idx);
+                    arm64_got_slots.push(Arm64SlotTarget { symbol: b.symbol.clone(), target: None });
+                }
+            }
+            for st in &fixups.stubs {
+                let idx = if let Some(&existing) = sym_to_slot.get(&st.symbol) {
+                    existing
+                } else {
+                    let i = arm64_got_slots.len() as u32;
+                    sym_to_slot.insert(st.symbol.clone(), i);
+                    arm64_got_slots.push(Arm64SlotTarget { symbol: st.symbol.clone(), target: None });
+                    i
+                };
+                stub_targets.insert(st.stub_va, idx);
+            }
+
+            let text_sec = macho.section("__TEXT", "__text");
+            if let Some(sec) = text_sec {
+                let start = sec.offset as usize;
+                // Include contiguous __stubs / __auth_stubs / __objc_stubs in the translated ARM64 code span
+                // so Apple Silicon `objc_msgSend$selector` stubs execute natively inside the same pcmap!
+                let mut end = start.saturating_add(sec.size as usize).min(slice.len());
+                for extra_name in ["__stubs", "__auth_stubs", "__objc_stubs", "__stub_helper"] {
+                    if let Some(es) = macho.section("__TEXT", extra_name) {
+                        let es_end = (es.offset as usize).saturating_add(es.size as usize).min(slice.len());
+                        if (es.offset as usize) >= start && es_end > end && es_end.saturating_sub(start) <= 128 * 1024 * 1024 {
+                            end = es_end;
+                        }
+                    }
+                }
+                let aot = translate_arm64_text(&slice[start..end], sec.addr, preferred_base, &stub_targets);
+                self.telemetry.record_aot_stats(aot.stats.total_insns as u64, aot.stats.emitted_bytes as u64);
+
+                let nlen = page_align(aot.native_text.len());
+                let nptr = unsafe { mmap(std::ptr::null_mut(), nlen, PROT_READ | PROT_WRITE, MAP_PRIVATE_ANON, -1, 0) };
+                if nptr.is_null() || nptr as isize == -1 {
+                    return Err("mmap failed for ARM64 AOT native text".into());
+                }
+                unsafe {
+                    std::ptr::copy_nonoverlapping(aot.native_text.as_ptr(), nptr, aot.native_text.len());
+                    mprotect(nptr, nlen, PROT_READ | PROT_EXEC); // strict W^X!
+                }
+                arm64_native_ptr = nptr;
+                arm64_native_len = nlen;
+
+                let pcmap: Vec<PcMapEntry> = aot
+                    .pc_map
+                    .into_iter()
+                    .map(|(va, off)| PcMapEntry {
+                        guest_va: va.wrapping_add(slide as u64),
+                        native_off: off,
+                        _pad: 0,
+                    })
+                    .collect();
+
+                arm64_reg().lock().unwrap().push(Arm64ImageRuntime {
+                    image_id,
+                    guest_base: preferred_base.wrapping_add(slide as u64),
+                    va_start: base_ptr as u64,
+                    va_end: (base_ptr as u64) + (span as u64),
+                    native_text: nptr as usize,
+                    native_len: nlen,
+                    pcmap,
+                    got_slots: arm64_got_slots.clone(),
+                });
+            }
+        } else if let Some(sec) = macho.section("__TEXT", "__text") {
+            let start = sec.offset as usize;
+            let end = start.saturating_add(sec.size as usize).min(slice.len());
+            let rep = obuntu_aot_arm64::analyze_x64_text(&slice[start..end], sec.addr, 0);
+            has_raw_x64_syscalls = rep.has_raw_syscalls();
+        }
+
+        let mut objc_sections = Vec::new();
+        let mut unwind_info = None;
+        let mut eh_frame = None;
+        let mut tlv_data_end = 0u64;
+        let mut tlv_data_start = u64::MAX;
+        let mut tlv_data_va = None;
+        let mut tlv_init_data = Vec::new();
+        for seg in &macho.segments {
+            for sec in &seg.sections {
+                if seg.name == "__TEXT" && sec.sectname == "__unwind_info" && sec.size > 0 {
+                    unwind_info = Some((sec.addr.wrapping_add(slide as u64), sec.size as usize));
+                } else if seg.name == "__TEXT" && sec.sectname == "__eh_frame" && sec.size > 0 {
+                    eh_frame = Some((sec.addr.wrapping_add(slide as u64), sec.size as usize));
+                }
+                if sec.sectname.starts_with("__objc_") && sec.size > 0 {
+                    objc_sections.push(obuntu_abi_objc::macho_init::MachoSection {
+                        segname: seg.name.clone(),
+                        sectname: sec.sectname.clone(),
+                        addr: sec.addr.wrapping_add(slide as u64) as usize,
+                        size: sec.size as usize,
+                    });
+                }
+                let stype = sec.section_type();
+                if stype == 0x11 || stype == 0x12 {
+                    // S_THREAD_LOCAL_REGULAR (0x11) / S_THREAD_LOCAL_ZEROFILL (0x12)
+                    tlv_data_start = tlv_data_start.min(sec.addr);
+                    tlv_data_end = tlv_data_end.max(sec.addr.saturating_add(sec.size));
+                    if stype == 0x11 && sec.size > 0 {
+                        tlv_data_va = Some((sec.addr, sec.size as usize));
+                        let fo = sec.offset as usize;
+                        let fe = fo.saturating_add(sec.size as usize).min(slice.len());
+                        if fe > fo {
+                            tlv_init_data = slice[fo..fe].to_vec();
+                        }
+                    }
+                }
+            }
+        }
+        let tlv_template_size = if tlv_data_start < tlv_data_end {
+            (tlv_data_end - tlv_data_start) as usize
+        } else {
+            65536
+        };
+
+        Ok(MappedImage {
+            image_id,
+            path: path.to_path_buf(),
+            arch: macho.arch,
+            base_ptr,
+            span_size: span,
+            slide,
+            entry_va: macho.entry_va,
+            text_seg_range,
+            unwind_info,
+            eh_frame,
+            objc_sections,
+            mod_init_spans: macho.objc.mod_init_funcs.clone(),
+            init_offset_spans: macho.objc.init_offsets.clone(),
+            thread_vars: macho.objc.thread_vars,
+            tlv_data_va,
+            tlv_template_size,
+            tlv_init_data,
+            has_raw_x64_syscalls,
+            arm64_native_ptr,
+            arm64_native_len,
+            arm64_got_slots,
+            binds: fixups.binds,
+            rebases: fixups.rebases,
+            sym_to_slot,
+        })
+    }
+}
+
+fn in_image_bounds(img: &MappedImage, addr: u64) -> bool {
+    let lo = img.base_ptr as u64;
+    let hi = lo + img.span_size as u64;
+    addr >= lo && addr + 8 <= hi
+}
+
+fn is_system_apple_dylib(p: &str) -> bool {
+    p.starts_with("/usr/lib/")
+        || p.starts_with("/System/Library/")
+        || p.contains("libswift")
+}
+
+fn find_file_recursive(dir: &Path, filename: &str, max_depth: usize) -> Option<PathBuf> {
+    if max_depth == 0 {
+        return None;
+    }
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file() && p.file_name().and_then(|s| s.to_str()) == Some(filename) {
+            return Some(p);
+        }
+        if p.is_dir() {
+            if let Some(found) = find_file_recursive(&p, filename, max_depth - 1) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_linked_symbol(sym: &str, exports: &HashMap<String, ResolvedTarget>) -> Option<ResolvedTarget> {
+    if let Some(t) = exports.get(sym) {
+        return Some(t.clone());
+    }
+    if let Some(addr) = abi_host::resolve_symbol(sym) {
+        return Some(ResolvedTarget::HostNative { addr, symbol: sym.to_owned() });
+    }
+    None
+}
+
+// --- Multi-Image ARM64 AOT Execution & Cross-Image Call / Apple Variadic ABI Bridge ---
+
+fn arm64_objc_imp_hook(
+    imp: usize,
+    target: *mut c_void,
+    sel: *const std::ffi::c_char,
+    a0: usize,
+    a1: usize,
+    a2: usize,
+    a3: usize,
+) -> Option<*mut c_void> {
+    let img_id = {
+        let reg = arm64_reg().lock().unwrap();
+        reg.iter()
+            .find(|r| (imp as u64) >= r.va_start && (imp as u64) < r.va_end)
+            .map(|r| r.image_id)
+    }?;
+    // Allocate a clean 256 KiB stack for re-entrant ARM64 ObjC delegate/IMP callbacks
+    let mut stack = vec![0u64; 32 * 1024];
+    let sp = ((stack.as_mut_ptr() as u64) + (stack.len() as u64 * 8) - 256) & !0xf;
+    let args = [target as u64, sel as u64, a0 as u64, a1 as u64, a2 as u64, a3 as u64];
+    let ret = run_arm64_guest_fn(img_id, imp as u64, sp, &args).unwrap_or(0);
+    Some(ret as *mut c_void)
+}
+
+fn arm64_swift_generic_invoker(
+    fn_addr: usize,
+    a0: usize,
+    a1: usize,
+    a2: usize,
+    a3: usize,
+) -> Option<(usize, usize)> {
+    let img_id = {
+        let reg = arm64_reg().lock().unwrap();
+        reg.iter()
+            .find(|r| (fn_addr as u64) >= r.va_start && (fn_addr as u64) < r.va_end)
+            .map(|r| r.image_id)
+    }?;
+    let mut stack = vec![0u64; 32 * 1024];
+    let sp = ((stack.as_mut_ptr() as u64) + (stack.len() as u64 * 8) - 256) & !0xf;
+    let mut ctx = Arm64Context::default();
+    ctx.x[31] = sp;
+    ctx.x[0] = a0 as u64;
+    ctx.x[1] = a1 as u64;
+    ctx.x[2] = a2 as u64;
+    ctx.x[3] = a3 as u64;
+    ctx.svc_dispatch = xnu_syscall::dispatch_arm64_svc as *const () as usize as u64;
+    ctx.abi_call = linker_arm64_abi_call as *const () as usize as u64;
+    ctx.ibr_dispatch = linker_arm64_ibr_dispatch as *const () as usize as u64;
+    ctx.simd_exec = obuntu_aot_arm64::simd_exec::obuntu_a64_simd_exec as *const () as usize as u64;
+    call_arm64_in_image(&mut ctx, img_id, fn_addr as u64).ok()?;
+    Some((ctx.x[0] as usize, ctx.x[1] as usize))
+}
+
+fn arm64_swift_closure_invoker(
+    fn_addr: usize,
+    context: usize,
+    indirect: usize,
+    arg0: usize,
+) -> Option<(u64, u64, u64)> {
+    let img_id = {
+        let reg = arm64_reg().lock().unwrap();
+        reg.iter()
+            .find(|r| (fn_addr as u64) >= r.va_start && (fn_addr as u64) < r.va_end)
+            .map(|r| r.image_id)
+    }?;
+    let mut stack = vec![0u64; 32 * 1024];
+    let sp = ((stack.as_mut_ptr() as u64) + (stack.len() as u64 * 8) - 256) & !0xf;
+    let mut ctx = Arm64Context::default();
+    ctx.x[31] = sp;
+    ctx.x[0] = arg0 as u64;
+    ctx.x[8] = indirect as u64;
+    ctx.x[20] = context as u64;
+    ctx.x[21] = 0;
+    ctx.svc_dispatch = xnu_syscall::dispatch_arm64_svc as *const () as usize as u64;
+    ctx.abi_call = linker_arm64_abi_call as *const () as usize as u64;
+    ctx.ibr_dispatch = linker_arm64_ibr_dispatch as *const () as usize as u64;
+    ctx.simd_exec = obuntu_aot_arm64::simd_exec::obuntu_a64_simd_exec as *const () as usize as u64;
+    call_arm64_in_image(&mut ctx, img_id, fn_addr as u64).ok()?;
+    Some((ctx.x[0], ctx.x[1], ctx.x[21]))
+}
+
+fn run_arm64_guest_fn(image_id: usize, target_live_va: u64, sp: u64, args: &[u64]) -> Result<u64, String> {
+    obuntu_abi_objc::dispatch::register_guest_imp_hook(arm64_objc_imp_hook);
+    obuntu_abi_swift::metadata::set_swift_generic_invoker(arm64_swift_generic_invoker);
+    obuntu_abi_swift::swiftcc::set_swift_closure_invoker(arm64_swift_closure_invoker);
+    let mut ctx = Arm64Context::default();
+    ctx.x[31] = sp;
+    for (i, &a) in args.iter().take(8).enumerate() {
+        ctx.x[i] = a;
+    }
+    ctx.svc_dispatch = xnu_syscall::dispatch_arm64_svc as *const () as usize as u64;
+    ctx.abi_call = linker_arm64_abi_call as *const () as usize as u64;
+    ctx.ibr_dispatch = linker_arm64_ibr_dispatch as *const () as usize as u64;
+    ctx.simd_exec = obuntu_aot_arm64::simd_exec::obuntu_a64_simd_exec as *const () as usize as u64;
+
+    call_arm64_in_image(&mut ctx, image_id, target_live_va)?;
+    Ok(ctx.x[0])
+}
+
+fn call_arm64_in_image(ctx: &mut Arm64Context, image_id: usize, target_live_va: u64) -> Result<(), String> {
+    let (guest_base, native_text, pcmap_ptr, pcmap_len, entry_ptr) = {
+        let reg = arm64_reg().lock().unwrap();
+        let rt = reg.iter().find(|r| r.image_id == image_id).ok_or("ARM64 image not found")?;
+        let idx = rt
+            .pcmap
+            .binary_search_by_key(&target_live_va, |e| e.guest_va)
+            .map_err(|_| format!("ARM64 entry {target_live_va:#x} not found in image {image_id}"))?;
+        let off = rt.pcmap[idx].native_off as usize;
+        (
+            rt.guest_base,
+            rt.native_text as u64,
+            rt.pcmap.as_ptr() as u64,
+            rt.pcmap.len() as u64,
+            (rt.native_text + off) as *const u8,
+        )
+    };
+
+    // Save caller image state on host Rust stack so nested cross-image calls restore cleanly!
+    let saved = (ctx.guest_base, ctx.native_text, ctx.pcmap_ptr, ctx.pcmap_len, ctx.got_ptr, ctx.x[30]);
+    ctx.guest_base = guest_base;
+    ctx.native_text = native_text;
+    ctx.pcmap_ptr = pcmap_ptr;
+    ctx.pcmap_len = pcmap_len;
+    ctx.got_ptr = image_id as u64; // identify active image_id in ctx.got_ptr
+
+    unsafe { invoke_arm64_trampoline(ctx, entry_ptr)?; }
+
+    ctx.guest_base = saved.0;
+    ctx.native_text = saved.1;
+    ctx.pcmap_ptr = saved.2;
+    ctx.pcmap_len = saved.3;
+    ctx.got_ptr = saved.4;
+    ctx.x[30] = saved.5;
+    Ok(())
+}
+
+/// Cross-image & Host ABI call bridge for ARM64 AOT binaries.
+/// Handles:
+/// 1. Cross-image ARM64 -> ARM64 dylib calls (e.g., `jq` -> `libjq.1.dylib` -> `libonig.5.dylib`)
+/// 2. Apple ARM64 variadic C functions (`printf`, `fprintf`, `snprintf`, `sprintf`) where `...` lives on `[SP]`
+/// 3. General 6-int + 4-float SysV x86_64 host C/Rust ABI calls (`libSystem`/`libm`/`objc`/`swift`/bridges)
+extern "C" fn linker_arm64_abi_call(ctx: *mut Arm64Context, import_idx: u32) {
+    if ctx.is_null() {
+        return;
+    }
+    let c = unsafe { &mut *ctx };
+    let cur_image_id = c.got_ptr as usize;
+    let resolved = {
+        let reg = arm64_reg().lock().unwrap();
+        reg.iter()
+            .find(|r| r.image_id == cur_image_id)
+            .and_then(|r| r.got_slots.get(import_idx as usize))
+            .and_then(|s| s.target.clone())
+    };
+    let Some(target) = resolved else {
+        c.x[0] = 0;
+        return;
+    };
+    crate::diag::record_event(|| {
+        let sym = match &target {
+            ResolvedTarget::HostNative { symbol, .. } => symbol.as_str(),
+            ResolvedTarget::GuestArm64 { .. } => "arm64_dylib",
+            ResolvedTarget::GuestX64 { .. } => "x64_dylib",
+        };
+        format!("arm64_abi img={cur_image_id} {sym} x0={:#x} x1={:#x} x2={:#x}", c.x[0], c.x[1], c.x[2])
+    });
+    if std::env::var_os("OBUNTU_MAC_TRACE").is_some() {
+        let sym = match &target {
+            ResolvedTarget::HostNative { symbol, .. } => symbol.as_str(),
+            ResolvedTarget::GuestArm64 { image_id, .. } => if *image_id == 1 { "libjq" } else { "arm64_dylib" },
+            ResolvedTarget::GuestX64 { .. } => "x64_dylib",
+        };
+        eprintln!("[abi] img={cur_image_id} -> {sym} x0={:#x} x1={:#x} x2={:#x}", c.x[0], c.x[1], c.x[2]);
+    }
+
+    match target {
+        ResolvedTarget::GuestArm64 { image_id, live_va } => {
+            let _ = call_arm64_in_image(c, image_id, live_va);
+        }
+        ResolvedTarget::GuestX64 { live_addr } => {
+            invoke_host_c_from_arm64(c, live_addr, "");
+        }
+        ResolvedTarget::HostNative { addr, symbol } => {
+            invoke_host_c_from_arm64(c, addr, &symbol);
+        }
+    }
+}
+
+fn invoke_host_c_from_arm64(c: &mut Arm64Context, fn_addr: usize, symbol: &str) {
+    // Apple ARM64 variadic C functions pass unnamed `...` arguments on the guest stack `[SP + 0, +8, +16, ...]`.
+    let sp = c.x[31] as *const u64;
+    let sp_arg = |i: usize| -> u64 {
+        if sp.is_null() { 0 } else { unsafe { *sp.add(i) } }
+    };
+
+    match symbol {
+        "___chkstk_darwin" | "____chkstk_darwin" => {
+            // Apple stack probe ABI preserves ALL registers (including x0..x8!)
+            return;
+        }
+        "___cxa_atexit" | "_atexit" | "___cxa_thread_atexit" => {
+            // Guest ARM64 exit destructor callbacks are ARM64 code addresses, not native x86_64 code;
+            // registering them directly with glibc `__run_exit_handlers` would jump to ARM64 bytes as x86_64.
+            c.x[0] = 0;
+            return;
+        }
+        "_pthread_once" => {
+            use std::sync::atomic::{AtomicI64, Ordering};
+            const DARWIN_ONCE_INIT: i64 = 0x30B1_BCBA;
+            const DARWIN_ONCE_DONE: i64 = 0x4f42_4e54_444f_4e45;
+            const DARWIN_ONCE_BUSY: i64 = 0x4f42_4e54_4255_5359;
+            let once_ptr = c.x[0] as *mut AtomicI64;
+            let init_va = c.x[1];
+            if once_ptr.is_null() {
+                c.x[0] = 22;
+                return;
+            }
+            let cell = unsafe { &*once_ptr };
+            loop {
+                let v = cell.load(Ordering::Acquire);
+                if v == DARWIN_ONCE_DONE {
+                    c.x[0] = 0;
+                    return;
+                }
+                if v == DARWIN_ONCE_INIT || v == 0 {
+                    if cell.compare_exchange(v, DARWIN_ONCE_BUSY, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                        let _ = call_arm64_va_anywhere(c, init_va);
+                        cell.store(DARWIN_ONCE_DONE, Ordering::Release);
+                        c.x[0] = 0;
+                        return;
+                    }
+                } else {
+                    std::hint::spin_loop();
+                }
+            }
+        }
+        "_qsort" => {
+            let base = c.x[0] as *mut u8;
+            let nmemb = c.x[1] as usize;
+            let size = c.x[2] as usize;
+            let cmp_va = c.x[3];
+            if !base.is_null() && nmemb > 1 && size > 0 && cmp_va != 0 {
+                // Insertion/shell sort invoking guest ARM64 comparator cleanly with saved ctx regs
+                let mut tmp = vec![0u8; size];
+                let mut gap = nmemb / 2;
+                while gap > 0 {
+                    for i in gap..nmemb {
+                        unsafe { std::ptr::copy_nonoverlapping(base.add(i * size), tmp.as_mut_ptr(), size); }
+                        let mut j = i;
+                        while j >= gap {
+                            let saved_x = c.x;
+                            c.x[0] = unsafe { base.add((j - gap) * size) as u64 };
+                            c.x[1] = tmp.as_ptr() as u64;
+                            let _ = call_arm64_va_anywhere(c, cmp_va);
+                            let cmp = c.x[0] as i32;
+                            c.x = saved_x;
+                            if cmp > 0 {
+                                unsafe {
+                                    std::ptr::copy_nonoverlapping(base.add((j - gap) * size), base.add(j * size), size);
+                                }
+                                j -= gap;
+                            } else {
+                                break;
+                            }
+                        }
+                        unsafe { std::ptr::copy_nonoverlapping(tmp.as_ptr(), base.add(j * size), size); }
+                    }
+                    gap /= 2;
+                }
+            }
+            return;
+        }
+        "_printf" => {
+            #[repr(C)]
+            struct X64VaList {
+                gp_offset: u32,
+                fp_offset: u32,
+                overflow_arg_area: *mut c_void,
+                reg_save_area: *mut c_void,
+            }
+            extern "C" { fn vprintf(fmt: *const c_char, ap: *mut X64VaList) -> i32; }
+            let mut va = X64VaList {
+                gp_offset: 48,
+                fp_offset: 304,
+                overflow_arg_area: sp as *mut c_void,
+                reg_save_area: std::ptr::null_mut(),
+            };
+            c.x[0] = unsafe { vprintf(c.x[0] as *const c_char, &mut va) } as i64 as u64;
+            return;
+        }
+        "_fprintf" | "_sprintf" => {
+            let f: extern "C" fn(u64, u64, u64, u64, u64, u64) -> i32 = unsafe { std::mem::transmute(fn_addr) };
+            c.x[0] = f(c.x[0], c.x[1], sp_arg(0), sp_arg(1), sp_arg(2), sp_arg(3)) as i64 as u64;
+            return;
+        }
+        "_snprintf" => {
+            let f: extern "C" fn(u64, u64, u64, u64, u64, u64) -> i32 = unsafe { std::mem::transmute(fn_addr) };
+            c.x[0] = f(c.x[0], c.x[1], c.x[2], sp_arg(0), sp_arg(1), sp_arg(2)) as i64 as u64;
+            return;
+        }
+        "_vsnprintf" => {
+            // Apple ARM64 `va_list` is a `char*` pointing directly to 8-byte aligned sequential stack slots.
+            // Constructing an x86_64 SysV `struct __va_list_tag` with gp_offset=48, fp_offset=304 forces
+            // glibc `vsnprintf` to read ALL GP & FP variadic args sequentially from `overflow_arg_area`!
+            #[repr(C)]
+            struct X64VaList {
+                gp_offset: u32,
+                fp_offset: u32,
+                overflow_arg_area: *mut c_void,
+                reg_save_area: *mut c_void,
+            }
+            let mut va = X64VaList {
+                gp_offset: 48,
+                fp_offset: 304,
+                overflow_arg_area: c.x[3] as *mut c_void,
+                reg_save_area: std::ptr::null_mut(),
+            };
+            let f: extern "C" fn(u64, u64, u64, *mut X64VaList) -> i32 = unsafe { std::mem::transmute(fn_addr) };
+            c.x[0] = f(c.x[0], c.x[1], c.x[2], &mut va) as i64 as u64;
+            return;
+        }
+        "_vfprintf" | "_vsprintf" | "_vasprintf" => {
+            #[repr(C)]
+            struct X64VaList {
+                gp_offset: u32,
+                fp_offset: u32,
+                overflow_arg_area: *mut c_void,
+                reg_save_area: *mut c_void,
+            }
+            let mut va = X64VaList {
+                gp_offset: 48,
+                fp_offset: 304,
+                overflow_arg_area: c.x[2] as *mut c_void,
+                reg_save_area: std::ptr::null_mut(),
+            };
+            let f: extern "C" fn(u64, u64, *mut X64VaList) -> i32 = unsafe { std::mem::transmute(fn_addr) };
+            c.x[0] = f(c.x[0], c.x[1], &mut va) as i64 as u64;
+            return;
+        }
+        "_vprintf" => {
+            #[repr(C)]
+            struct X64VaList {
+                gp_offset: u32,
+                fp_offset: u32,
+                overflow_arg_area: *mut c_void,
+                reg_save_area: *mut c_void,
+            }
+            let mut va = X64VaList {
+                gp_offset: 48,
+                fp_offset: 304,
+                overflow_arg_area: c.x[1] as *mut c_void,
+                reg_save_area: std::ptr::null_mut(),
+            };
+            let f: extern "C" fn(u64, *mut X64VaList) -> i32 = unsafe { std::mem::transmute(fn_addr) };
+            c.x[0] = f(c.x[0], &mut va) as i64 as u64;
+            return;
+        }
+        "_objc_msgSend"
+        | "_objc_msgSend_fpret"
+        | "_objc_msgSend_stret"
+        | "_objc_msgSendSuper"
+        | "_objc_msgSendSuper2" => {
+            let fp = [
+                f64::from_bits(c.v[0][0]),
+                f64::from_bits(c.v[1][0]),
+                f64::from_bits(c.v[2][0]),
+                f64::from_bits(c.v[3][0]),
+            ];
+            let prev_fp = obuntu_abi_objc::dispatch::msg_fp_args();
+            let prev_rect = obuntu_abi_objc::dispatch::msg_rect_arg();
+            obuntu_abi_objc::dispatch::set_msg_fp_and_rect(fp, fp);
+            let sel_name = if c.x[1] >= 0x1000 {
+                unsafe { std::ffi::CStr::from_ptr(c.x[1] as *const c_char).to_str().unwrap_or("") }
+            } else {
+                ""
+            };
+            if matches!(symbol, "_objc_msgSend" | "_objc_msgSend_stret")
+                && matches!(sel_name, "operatingSystemVersion")
+            {
+                // AAPCS64 returns >16B non-HFA structs via x8 indirect ptr; x86_64 SysV via rdi (`objc_msgSend_stret`).
+                let f: extern "C" fn(u64, u64, u64, u64, u64, u64) =
+                    unsafe { std::mem::transmute(obuntu_abi_objc::dispatch::objc_msgSend_stret as *const () as usize) };
+                f(c.x[8], c.x[0], c.x[1], c.x[2], c.x[3], c.x[4]);
+            } else if matches!(symbol, "_objc_msgSend" | "_objc_msgSend_stret")
+                && matches!(
+                    sel_name,
+                    "frame"
+                        | "bounds"
+                        | "visibleFrame"
+                        | "visibleRect"
+                        | "contentLayoutRect"
+                        | "contentRectForFrameRect:"
+                        | "frameRectForContentRect:"
+                        | "convertRectToScreen:"
+                        | "convertRectFromScreen:"
+                        | "convertRect:toView:"
+                        | "convertRect:fromView:"
+                        | "convertRectToBacking:"
+                        | "convertRectFromBacking:"
+                        | "alignmentRectForFrame:"
+                        | "frameForAlignmentRect:"
+                        | "accessibilityFrame"
+                )
+            {
+                // AAPCS64 returns 4-double HFA (NSRect/CGRect) in d0..d3; x86_64 host uses sret via objc_msgSend_stret.
+                let mut rect = [0.0f64; 4];
+                let f: extern "C" fn(*mut [f64; 4], u64, u64, u64, u64, u64) =
+                    unsafe { std::mem::transmute(obuntu_abi_objc::dispatch::objc_msgSend_stret as *const () as usize) };
+                f(&mut rect, c.x[0], c.x[1], c.x[2], c.x[3], c.x[4]);
+                for i in 0..4 {
+                    c.v[i][0] = rect[i].to_bits();
+                    c.v[i][1] = 0;
+                }
+            } else {
+                let target_fn = match symbol {
+                    "_objc_msgSend" | "_objc_msgSend_fpret" | "_objc_msgSend_stret" => {
+                        obuntu_abi_objc::runtime::objc_msgSend as *const () as usize
+                    }
+                    "_objc_msgSendSuper" | "_objc_msgSendSuper_stret" => {
+                        obuntu_abi_objc::runtime::objc_msgSendSuper as *const () as usize
+                    }
+                    "_objc_msgSendSuper2" | "_objc_msgSendSuper2_stret" => {
+                        obuntu_abi_objc::runtime::objc_msgSendSuper2 as *const () as usize
+                    }
+                    _ => fn_addr,
+                };
+                let f: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(target_fn) };
+                c.x[0] = f(c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5]);
+            }
+            obuntu_abi_objc::dispatch::set_msg_fp_and_rect(prev_fp, prev_rect);
+            return;
+        }
+        "_open" | "_fcntl" => {
+            let f: extern "C" fn(u64, u64, u64) -> i32 = unsafe { std::mem::transmute(fn_addr) };
+            c.x[0] = f(c.x[0], c.x[1], sp_arg(0)) as i64 as u64;
+            return;
+        }
+        // Standard double-precision libm functions (v0 -> xmm0, v1 -> xmm1, return xmm0 -> v0)
+        "_sin" | "_cos" | "_tan" | "_asin" | "_acos" | "_atan" | "_sinh" | "_cosh" | "_tanh"
+        | "_asinh" | "_acosh" | "_atanh" | "_exp" | "_exp2" | "_expm1" | "___exp10" | "_log"
+        | "_log10" | "_log1p" | "_log2" | "_logb" | "_cbrt" | "_erf" | "_erfc" | "_lgamma"
+        | "_tgamma" | "_j0" | "_j1" | "_y0" | "_y1" | "_floor" | "_ceil" | "_round" | "_trunc"
+        | "_sqrt" | "_fabs" => {
+            let f: extern "C" fn(f64) -> f64 = unsafe { std::mem::transmute(fn_addr) };
+            c.v[0] = [f(f64::from_bits(c.v[0][0])).to_bits(), 0];
+            return;
+        }
+        "_pow" | "_atan2" | "_hypot" | "_fmod" | "_remainder" | "_fdim" | "_nextafter" | "_scalb" => {
+            let f: extern "C" fn(f64, f64) -> f64 = unsafe { std::mem::transmute(fn_addr) };
+            c.v[0] = [f(f64::from_bits(c.v[0][0]), f64::from_bits(c.v[1][0])).to_bits(), 0];
+            return;
+        }
+        "_fma" => {
+            let f: extern "C" fn(f64, f64, f64) -> f64 = unsafe { std::mem::transmute(fn_addr) };
+            c.v[0] = [
+                f(f64::from_bits(c.v[0][0]), f64::from_bits(c.v[1][0]), f64::from_bits(c.v[2][0])).to_bits(),
+                0,
+            ];
+            return;
+        }
+        "_ldexp" | "_scalbln" => {
+            let f: extern "C" fn(f64, i64) -> f64 = unsafe { std::mem::transmute(fn_addr) };
+            c.v[0] = [f(f64::from_bits(c.v[0][0]), c.x[0] as i64).to_bits(), 0];
+            return;
+        }
+        "_frexp" | "_modf" | "_lgamma_r" => {
+            let f: extern "C" fn(f64, u64) -> f64 = unsafe { std::mem::transmute(fn_addr) };
+            c.v[0] = [f(f64::from_bits(c.v[0][0]), c.x[0]).to_bits(), 0];
+            return;
+        }
+        "_jn" | "_yn" => {
+            let f: extern "C" fn(i32, f64) -> f64 = unsafe { std::mem::transmute(fn_addr) };
+            c.v[0] = [f(c.x[0] as i32, f64::from_bits(c.v[0][0])).to_bits(), 0];
+            return;
+        }
+        "_strtod" | "_atof" => {
+            let f: extern "C" fn(u64, u64) -> f64 = unsafe { std::mem::transmute(fn_addr) };
+            c.v[0] = [f(c.x[0], c.x[1]).to_bits(), 0];
+            return;
+        }
+        "_CACurrentMediaTime" => {
+            let f: extern "C" fn() -> f64 = unsafe { std::mem::transmute(fn_addr) };
+            c.v[0] = [f().to_bits(), 0];
+            return;
+        }
+        "_CATransform3DMakeScale" | "_CATransform3DMakeTranslation" => {
+            let f: extern "C" fn(f64, f64, f64) -> obuntu_bridge_cg::CATransform3D = unsafe { std::mem::transmute(fn_addr) };
+            let out = f(f64::from_bits(c.v[0][0]), f64::from_bits(c.v[1][0]), f64::from_bits(c.v[2][0]));
+            if c.x[8] != 0 { unsafe { *(c.x[8] as *mut obuntu_bridge_cg::CATransform3D) = out; } }
+            return;
+        }
+        "_CATransform3DMakeRotation" => {
+            let f: extern "C" fn(f64, f64, f64, f64) -> obuntu_bridge_cg::CATransform3D = unsafe { std::mem::transmute(fn_addr) };
+            let out = f(f64::from_bits(c.v[0][0]), f64::from_bits(c.v[1][0]), f64::from_bits(c.v[2][0]), f64::from_bits(c.v[3][0]));
+            if c.x[8] != 0 { unsafe { *(c.x[8] as *mut obuntu_bridge_cg::CATransform3D) = out; } }
+            return;
+        }
+        "_CATransform3DConcat" => {
+            let f: extern "C" fn(obuntu_bridge_cg::CATransform3D, obuntu_bridge_cg::CATransform3D) -> obuntu_bridge_cg::CATransform3D =
+                unsafe { std::mem::transmute(fn_addr) };
+            if c.x[0] != 0 && c.x[1] != 0 {
+                let a = unsafe { *(c.x[0] as *const obuntu_bridge_cg::CATransform3D) };
+                let b = unsafe { *(c.x[1] as *const obuntu_bridge_cg::CATransform3D) };
+                let out = f(a, b);
+                if c.x[8] != 0 { unsafe { *(c.x[8] as *mut obuntu_bridge_cg::CATransform3D) = out; } }
+            }
+            return;
+        }
+        "_CATransform3DInvert" => {
+            let f: extern "C" fn(obuntu_bridge_cg::CATransform3D) -> obuntu_bridge_cg::CATransform3D =
+                unsafe { std::mem::transmute(fn_addr) };
+            if c.x[0] != 0 {
+                let a = unsafe { *(c.x[0] as *const obuntu_bridge_cg::CATransform3D) };
+                let out = f(a);
+                if c.x[8] != 0 { unsafe { *(c.x[8] as *mut obuntu_bridge_cg::CATransform3D) = out; } }
+            }
+            return;
+        }
+        "_CMTimeMake" => {
+            #[repr(C)] #[derive(Clone, Copy)] struct CmTime { value: i64, timescale: i32, flags: u32, epoch: i64 }
+            let f: extern "C" fn(i64, i32) -> CmTime = unsafe { std::mem::transmute(fn_addr) };
+            let out = f(c.x[0] as i64, c.x[1] as i32);
+            if c.x[8] != 0 { unsafe { *(c.x[8] as *mut CmTime) = out; } }
+            return;
+        }
+        "_CMTimeGetSeconds" => {
+            #[repr(C)] #[derive(Clone, Copy)] struct CmTime { value: i64, timescale: i32, flags: u32, epoch: i64 }
+            let f: extern "C" fn(CmTime) -> f64 = unsafe { std::mem::transmute(fn_addr) };
+            if c.x[0] != 0 {
+                let t = unsafe { *(c.x[0] as *const CmTime) };
+                c.v[0] = [f(t).to_bits(), 0];
+            }
+            return;
+        }
+        "_swift_once" | "_dispatch_once_f" => {
+            let pred = c.x[0] as *mut std::sync::atomic::AtomicIsize;
+            let (fn_va, arg0) = if symbol == "_swift_once" {
+                (c.x[1], c.x[2])
+            } else {
+                (c.x[2], c.x[1])
+            };
+            if !pred.is_null() {
+                let p = unsafe { &*pred };
+                if p.compare_exchange(0, -1, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire).is_ok() {
+                    let target_img = arm64_reg().lock().unwrap().iter()
+                        .find(|r| fn_va >= r.va_start && fn_va < r.va_end)
+                        .map(|r| r.image_id);
+                    if let Some(tid) = target_img {
+                        let saved_x0 = c.x[0];
+                        c.x[0] = arg0;
+                        let _ = call_arm64_in_image(c, tid, fn_va);
+                        c.x[0] = saved_x0;
+                    }
+                }
+            }
+            return;
+        }
+        "_dispatch_once" => {
+            let pred = c.x[0] as *mut std::sync::atomic::AtomicIsize;
+            let block = c.x[1];
+            if !pred.is_null() && block >= 0x1000 {
+                let p = unsafe { &*pred };
+                if p.compare_exchange(0, -1, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire).is_ok() {
+                    let invoke = unsafe { *((block + 16) as *const u64) };
+                    let target_img = arm64_reg().lock().unwrap().iter()
+                        .find(|r| invoke >= r.va_start && invoke < r.va_end)
+                        .map(|r| r.image_id);
+                    if let Some(tid) = target_img {
+                        let saved_x0 = c.x[0];
+                        c.x[0] = block;
+                        let _ = call_arm64_in_image(c, tid, invoke);
+                        c.x[0] = saved_x0;
+                    }
+                }
+            }
+            return;
+        }
+        "_dispatch_sync_f" | "_dispatch_barrier_sync_f" => {
+            let arg0 = c.x[1];
+            let fn_va = c.x[2];
+            let target_img = arm64_reg().lock().unwrap().iter()
+                .find(|r| fn_va >= r.va_start && fn_va < r.va_end)
+                .map(|r| r.image_id);
+            if let Some(tid) = target_img {
+                let saved_x0 = c.x[0];
+                c.x[0] = arg0;
+                let _ = call_arm64_in_image(c, tid, fn_va);
+                c.x[0] = saved_x0;
+            }
+            return;
+        }
+        "_dispatch_sync" | "_dispatch_barrier_sync" => {
+            let block = c.x[1];
+            if block >= 0x1000 {
+                let invoke = unsafe { *((block + 16) as *const u64) };
+                let target_img = arm64_reg().lock().unwrap().iter()
+                    .find(|r| invoke >= r.va_start && invoke < r.va_end)
+                    .map(|r| r.image_id);
+                if let Some(tid) = target_img {
+                    let saved_x0 = c.x[0];
+                    c.x[0] = block;
+                    let _ = call_arm64_in_image(c, tid, invoke);
+                    c.x[0] = saved_x0;
+                }
+            }
+            return;
+        }
+        "_dispatch_async" | "_dispatch_barrier_async" | "_dispatch_async_f" | "_dispatch_barrier_async_f"
+        | "_dispatch_after" | "_dispatch_group_async" => {
+            let (queue, when, is_after, fn_va, arg0) = match symbol {
+                "_dispatch_async" | "_dispatch_barrier_async" => {
+                    let blk = obuntu_abi_objc::blocks::block_copy(c.x[1] as *const c_void) as u64;
+                    let inv = if blk >= 0x1000 { unsafe { *((blk + 16) as *const u64) } } else { 0 };
+                    (c.x[0], 0u64, false, inv, blk)
+                }
+                "_dispatch_after" => {
+                    let blk = obuntu_abi_objc::blocks::block_copy(c.x[2] as *const c_void) as u64;
+                    let inv = if blk >= 0x1000 { unsafe { *((blk + 16) as *const u64) } } else { 0 };
+                    (c.x[1], c.x[0], true, inv, blk)
+                }
+                "_dispatch_group_async" => {
+                    let blk = obuntu_abi_objc::blocks::block_copy(c.x[2] as *const c_void) as u64;
+                    let inv = if blk >= 0x1000 { unsafe { *((blk + 16) as *const u64) } } else { 0 };
+                    (c.x[1], 0u64, false, inv, blk)
+                }
+                _ => (c.x[0], 0u64, false, c.x[2], c.x[1]),
+            };
+            let target_img = arm64_reg().lock().unwrap().iter()
+                .find(|r| fn_va >= r.va_start && fn_va < r.va_end)
+                .map(|r| r.image_id);
+            if let Some(tid) = target_img {
+                extern "C" fn run_arm64_async_job(raw: *mut c_void) {
+                    let (tid, fn_va, arg0) = unsafe { *Box::from_raw(raw as *mut (usize, u64, u64)) };
+                    let mut stack = vec![0u8; 512 * 1024];
+                    let sp_top = ((stack.as_mut_ptr() as usize + stack.len() - 64) & !15) as u64;
+                    let mut sub_ctx = Arm64Context {
+                        abi_call: linker_arm64_abi_call as *const () as usize as u64,
+                        ..Default::default()
+                    };
+                    sub_ctx.x[31] = sp_top;
+                    sub_ctx.x[0] = arg0;
+                    let _ = call_arm64_in_image(&mut sub_ctx, tid, fn_va);
+                }
+                let boxed = Box::into_raw(Box::new((tid, fn_va, arg0))) as *mut c_void;
+                if is_after {
+                    obuntu_abi_darwin::sync::dispatch_after_f(when, queue as *mut c_void, boxed, run_arm64_async_job);
+                } else {
+                    obuntu_abi_darwin::sync::dispatch_async_f(queue as *mut c_void, boxed, run_arm64_async_job);
+                }
+                return;
+            }
+            return;
+        }
+        // Functions returning C/Rust `bool` (`al` only on x86_64 SysV ABI): mask to 0/1 so ARM64
+        // `cbz w0` / `cbnz w0` never inspects undefined upper bytes of `rax`.
+        "_swift_dynamicCast"
+        | "_swift_isUniquelyReferenced_nonNull_native"
+        | "_swift_isUniquelyReferenced_native"
+        | "_swift_isUniquelyReferenced_nonNull_bridgeObject"
+        | "_swift_unownedCheck"
+        | "_swift_task_isCancelled"
+        | "_swift_task_isCurrentExecutor"
+        | "_swift_stdlib_isStackAllocationSafe"
+        | "_objc_opt_isKindOfClass"
+        | "_objc_opt_respondsToSelector"
+        | "_class_addMethod"
+        | "_class_isMetaClass"
+        | "_class_respondsToSelector"
+        | "_class_addProtocol"
+        | "_sel_isEqual"
+        | "_os_unfair_lock_trylock"
+        | "_os_log_type_enabled"
+        | "_CFEqual"
+        | "_CFBooleanGetValue"
+        | "_CFDictionaryContainsKey"
+        | "_CFSetContainsValue"
+        | "_CFNumberGetValue"
+        | "_CFNumberIsFloatType"
+        | "_CFURLGetFileSystemRepresentation"
+        | "_CFStringGetFileSystemRepresentation"
+        | "_CFStringHasPrefix"
+        | "_CFStringHasSuffix"
+        | "_CFURLHasDirectoryPath"
+        | "_CFPreferencesAppSynchronize"
+        | "_CFRunLoopContainsSource"
+        | "_CFRunLoopContainsTimer"
+        | "_CFRunLoopContainsObserver"
+        | "_SCNetworkReachabilityGetFlags" => {
+            let f: extern "C" fn(u64, u64, u64, u64, u64, u64) -> bool =
+                unsafe { std::mem::transmute(fn_addr) };
+            c.x[0] = f(c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5]) as u64;
+            return;
+        }
+        _ => {}
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    if symbol.starts_with("_$s") || symbol.starts_with("_swift_") {
+        let in_regs: [u64; 9] = [
+            c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5], c.x[20], c.x[21], c.x[8],
+        ];
+        let mut out_regs = [0u64; 5];
+        unsafe {
+            invoke_x64_swiftcc_raw(fn_addr, in_regs.as_ptr(), out_regs.as_mut_ptr());
+        }
+        c.x[0] = out_regs[0];
+        c.x[1] = out_regs[1];
+        c.x[2] = out_regs[2];
+        c.x[3] = out_regs[3];
+        c.x[21] = out_regs[4];
+        return;
+    }
+
+    let f: extern "C" fn(u64, u64, u64, u64, u64, u64, u64, u64) -> u64 =
+        unsafe { std::mem::transmute(fn_addr) };
+    c.x[0] = f(c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5], c.x[6], c.x[7]);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+unsafe extern "C" fn invoke_x64_swiftcc_raw(
+    _fn_addr: usize,
+    _in_regs: *const u64,
+    _out_regs: *mut u64,
+) {
+    std::arch::naked_asm!(
+        "push r12",
+        "push r13",
+        "push rbx",
+        "mov r10, rdi",
+        "mov r11, rsi",
+        "mov rbx, rdx",
+        "mov rdi, [r11 + 0]",
+        "mov rsi, [r11 + 8]",
+        "mov rdx, [r11 + 16]",
+        "mov rcx, [r11 + 24]",
+        "mov r8,  [r11 + 32]",
+        "mov r9,  [r11 + 40]",
+        "mov r13, [r11 + 48]",
+        "mov r12, [r11 + 56]",
+        "mov rax, [r11 + 64]",
+        "call r10",
+        "mov [rbx + 0], rax",
+        "mov [rbx + 8], rdx",
+        "mov [rbx + 16], rcx",
+        "mov [rbx + 24], r8",
+        "mov [rbx + 32], r12",
+        "pop rbx",
+        "pop r13",
+        "pop r12",
+        "ret",
+    );
+}
+
+/// Indirect branch/call (`BR`/`BLR`) dispatcher supporting intra-image jump tables,
+/// cross-image ARM64 function-pointer callbacks, AND host native function pointers!
+extern "C" fn linker_arm64_ibr_dispatch(ctx: *mut Arm64Context, target_va: u64) -> *const c_void {
+    if ctx.is_null() || target_va == 0 || target_va == AOT_EXIT_SENTINEL {
+        return std::ptr::null();
+    }
+    let c = unsafe { &mut *ctx };
+
+    // Fast path: check active image's pcmap directly (no lock!)
+    let len = c.pcmap_len as usize;
+    let ptr = c.pcmap_ptr as *const PcMapEntry;
+    if !ptr.is_null() && len > 0 {
+        let table = unsafe { std::slice::from_raw_parts(ptr, len) };
+        if let Ok(idx) = table.binary_search_by_key(&target_va, |e| e.guest_va) {
+            let off = table[idx].native_off as usize;
+            return unsafe { (c.native_text as *const u8).add(off) as *const c_void };
+        }
+    }
+
+    // Slow path: check if target_va belongs to another loaded ARM64 image (cross-image callback!)
+    let target_img = {
+        let reg = arm64_reg().lock().unwrap();
+        reg.iter()
+            .find(|r| target_va >= r.va_start && target_va < r.va_end)
+            .map(|r| r.image_id)
+    };
+    if let Some(img_id) = target_img {
+        let _ = call_arm64_in_image(c, img_id, target_va);
+        return std::ptr::null(); // already executed cleanly; BLR skips `call rax` when null!
+    }
+
+    // Apple `___chkstk_darwin` called indirectly via GOT (`BLR x16`) preserves ALL registers (`x0..x30`)!
+    if target_va as usize == obuntu_abi_darwin::posix::darwin_chkstk_addr() {
+        return std::ptr::null();
+    }
+
+    // Reverse-resolve host symbol name so special ARM64 ABI wrappers (objc_msgSend, variadics, libm, etc.) fire on indirect GOT calls too!
+    let sym = abi_host::symbol_name_for_addr(target_va as usize).unwrap_or("");
+    crate::diag::record_event(|| {
+        format!(
+            "arm64_ibr target={target_va:#x} sym={sym} lr={:#x} x20={:#x} x0={:#x} x1={:#x}",
+            c.x[30], c.x[20], c.x[0], c.x[1]
+        )
+    });
+    if std::env::var_os("OBUNTU_MAC_TRACE").is_some() {
+        let vma_hint = crate::diag::read_proc_maps()
+            .into_iter()
+            .find(|v| target_va >= v.start && target_va < v.end)
+            .map(|v| format!("{} {}+{:#x}", v.perms, v.label, target_va - v.start))
+            .unwrap_or_else(|| "UNMAPPED".into());
+        eprintln!("[ibr] target={target_va:#x} ({vma_hint}) sym={sym} x0={:#x} x1={:#x}", c.x[0], c.x[1]);
+    }
+    // Otherwise target_va is a host native C/Rust function pointer loaded from GOT!
+    invoke_host_c_from_arm64(c, target_va as usize, sym);
+    std::ptr::null()
+}
+
+fn call_arm64_va_anywhere(c: &mut Arm64Context, target_va: u64) -> Result<(), String> {
+    let img_id = {
+        let reg = arm64_reg().lock().unwrap();
+        reg.iter()
+            .find(|r| target_va >= r.va_start && target_va < r.va_end)
+            .map(|r| r.image_id)
+    }
+    .ok_or_else(|| format!("ARM64 callback VA {target_va:#x} not in any loaded image"))?;
+    call_arm64_in_image(c, img_id, target_va)
+}
+
+/// Cached W^X entry trampoline shared across all ARM64 invocations (allocated once, zero per-call mmap!).
+static ARM64_TRAMPOLINE: OnceLock<usize> = OnceLock::new();
+
+unsafe fn invoke_arm64_trampoline(ctx: &mut Arm64Context, entry: *const u8) -> Result<(), String> {
+    let tptr = *ARM64_TRAMPOLINE.get_or_init(|| {
+        let mut asm = X64Emitter::with_capacity(64);
+        asm.push(Reg::Rbx);
+        asm.push(Reg::Rbp);
+        asm.push(Reg::R12);
+        asm.push(Reg::R13);
+        asm.push(Reg::R14);
+        asm.push(Reg::R15);
+        asm.mov_rr(Reg::R15, Reg::Rdi);
+        asm.mov_rm(Reg::R14, Reg::R15, OFF_GUEST_BASE);
+        asm.mov_ri64(Reg::Rax, AOT_EXIT_SENTINEL);
+        asm.mov_mr(Reg::R15, OFF_X + 30 * 8, Reg::Rax);
+        asm.push(Reg::Rax);
+        asm.call_r(Reg::Rsi);
+        asm.add_ri(Reg::Rsp, 8, true);
+        asm.pop(Reg::R15);
+        asm.pop(Reg::R14);
+        asm.pop(Reg::R13);
+        asm.pop(Reg::R12);
+        asm.pop(Reg::Rbp);
+        asm.pop(Reg::Rbx);
+        asm.ret();
+
+        let p = unsafe { mmap(std::ptr::null_mut(), 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE_ANON, -1, 0) };
+        assert!(!p.is_null() && p as isize != -1);
+        unsafe {
+            std::ptr::copy_nonoverlapping(asm.bytes().as_ptr(), p, asm.bytes().len());
+            assert_eq!(mprotect(p, 4096, PROT_READ | PROT_EXEC), 0);
+        }
+        p as usize
+    });
+
+    let func: extern "C" fn(*mut Arm64Context, *const u8) = unsafe { std::mem::transmute(tptr) };
+    func(ctx as *mut Arm64Context, entry);
+    Ok(())
+}

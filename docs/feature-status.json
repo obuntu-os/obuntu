@@ -1,7 +1,7 @@
 {
   "_comment": "Single source of truth for Obuntu feature status. Edit this file, then run `make feature-status` (or `python3 scripts/gen-feature-status.py`) to refresh README.md, docs/ARCHITECTURE-AND-FEATURES.md, site/status/index.html and every status badge on the site. Status values: tested (verified end to end on real hardware: needs tested_on, hardware and verified), experimental (shipped but not yet tested end to end; the default), not-available (advertised before but not in this release: needs reason).",
   "release": "26.04.1",
-  "updated": "2026-12-18",
+  "updated": "2026-12-20",
   "hardware": {
     "precision-7680": "Dell Precision 7680 (Intel Raptor Lake, NVIDIA RTX 2000 Ada, Realtek ALC289 audio, LUKS2 + LVM + ext4)",
     "obuntu-vm": "Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obuntu installed from the release ISO, demo data only; tools/vm)"
@@ -2438,6 +2438,13 @@
       "tested_on": "2026-12-18",
       "hardware": "precision-7680",
       "verified": "Verified live on Dell Precision 7680 (PR #135) alongside unit tests and obuntu-mcp --self-test --computer (9 read-only + 22 gated computer-control tools) covering Co-Pilot mouse-free MCP mode, Pause/Resume HUD, and deliberate mouse-yank override."
+    },
+    {
+      "id": "mac-apps-aot",
+      "name": "Run macOS apps natively (Mac AOT engine)",
+      "description": "Installs macOS apps (.app, .dmg, .pkg, .zip, Homebrew) and runs them as native Linux processes: Apple Silicon code is translated to x86_64 once at install time, and Apple frameworks are implemented on Linux (Wayland, Vulkan, PipeWire, OpenSSL). No VM or Wine. Command-line programs run; large GUI apps (Spotify, Teams, Sketch, ChatGPT) start but do not show their interface yet.",
+      "area": "Apps",
+      "status": "experimental"
     }
   ]
 }

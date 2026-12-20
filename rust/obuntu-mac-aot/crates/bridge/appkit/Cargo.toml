@@ -1,0 +1,18 @@
+[package]
+name = "obuntu-bridge-appkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Linux-native AppKit (NSApplication, NSWindow, NSView, controls, menus, NIB/storyboard, CAMetalLayer) backed by Hyprland Wayland"
+
+[dependencies]
+obuntu-abi-darwin = { path = "../../abi/darwin" }
+obuntu-abi-foundation = { path = "../../abi/foundation" }
+obuntu-abi-objc = { path = "../../abi/objc" }
+obuntu-bridge-cg = { path = "../cg" }
+obuntu-bridge-gpu = { path = "../gpu" }
+obuntu-bridge-wayland = { path = "../wayland" }
+obuntu-telemetry = { path = "../../core/telemetry" }
+
+[lints]
+workspace = true

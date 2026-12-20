@@ -1,0 +1,13 @@
+[package]
+name = "obuntu-bridge-webkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WKWebView & JavaScriptCore bridge onto native Linux Wayland subsurfaces and script message channels"
+
+[dependencies]
+obuntu-abi-objc = { path = "../../abi/objc" }
+obuntu-abi-foundation = { path = "../../abi/foundation" }
+
+[lints]
+workspace = true

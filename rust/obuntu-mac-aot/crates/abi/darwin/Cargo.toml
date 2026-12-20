@@ -1,0 +1,13 @@
+[package]
+name = "obuntu-abi-darwin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Thin Darwin/XNU kernel, libSystem, darwin_stdio, Mach IPC, kqueue, GCD, sysctl, and CoreFoundation ABI on Linux"
+
+[dependencies]
+obuntu-aot-arm64 = { path = "../../core/aot-arm64" }
+obuntu-telemetry = { path = "../../core/telemetry" }
+
+[lints]
+workspace = true

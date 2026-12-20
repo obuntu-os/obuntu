@@ -1,0 +1,25 @@
+[package]
+name = "obuntu-mac-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Thin W^X native AOT ELF64 loader, direct GOT/PLT binder, ARM64-to-SysV call bridge, and modular ABI host"
+
+[dependencies]
+obuntu-abi-darwin = { path = "../../abi/darwin" }
+obuntu-abi-foundation = { path = "../../abi/foundation" }
+obuntu-abi-objc = { path = "../../abi/objc" }
+obuntu-abi-swift = { path = "../../abi/swift" }
+obuntu-aot-arm64 = { path = "../aot-arm64" }
+obuntu-bridge-appkit = { path = "../../bridge/appkit" }
+obuntu-bridge-audio = { path = "../../bridge/audio" }
+obuntu-bridge-cg = { path = "../../bridge/cg" }
+obuntu-bridge-gpu = { path = "../../bridge/gpu" }
+obuntu-bridge-security = { path = "../../bridge/security" }
+obuntu-bridge-wayland = { path = "../../bridge/wayland" }
+obuntu-bridge-webkit = { path = "../../bridge/webkit" }
+obuntu-macho = { path = "../macho" }
+obuntu-telemetry = { path = "../telemetry" }
+
+[lints]
+workspace = true
