@@ -9,6 +9,7 @@ Every model tag and HuggingFace GGUF repository here is verified:
 """
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import shutil
