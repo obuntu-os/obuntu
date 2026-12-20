@@ -742,7 +742,21 @@ mod tests {
         let f: extern "C" fn(u64, u64, NSRect, u64, u64, u8) -> u64 = unsafe { std::mem::transmute(objc::resolve("_objc_msgSend").unwrap()) };
         let win = f(win, objc::selector("initWithContentRect:styleMask:backing:defer:"), rect(100.0, 100.0, w, h), 15, 2, 0);
         unsafe { objc::msg_send(win, "setReleasedWhenClosed:", &[0]) };
+        // Tests check 1x pixels; don't depend on the scale of the machine's real display.
+        window::on_scale(win, 1.0);
         win
+    }
+
+    #[test]
+    fn fractional_display_scales_map_to_whole_mac_backing_factors() {
+        use super::screen::mac_backing_scale;
+        assert_eq!(mac_backing_scale(1.0), 1.0);
+        assert_eq!(mac_backing_scale(0.5), 1.0);
+        assert_eq!(mac_backing_scale(1.25), 2.0);
+        assert_eq!(mac_backing_scale(1.5), 2.0);
+        assert_eq!(mac_backing_scale(2.0), 2.0);
+        assert_eq!(mac_backing_scale(2.5), 3.0);
+        assert_eq!(mac_backing_scale(f64::NAN), 1.0);
     }
     unsafe fn new_view(cls: u64, r: NSRect) -> u64 {
         let v = unsafe { objc::msg_send(cls, "alloc", &[]) };

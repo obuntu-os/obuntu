@@ -65,9 +65,21 @@ pub fn main_screen() -> u64 {
     ensure();
     SCREENS.lock().unwrap_or_else(|e| e.into_inner()).first().copied().unwrap_or(0)
 }
+/// macOS backing scale factors are whole numbers (1x, 2x, 3x). For fractional display
+/// scales (e.g. 1.25 or 1.5) macOS renders at the next whole factor and the system
+/// scales the result to the display; Obuntu does the same (Wayland viewporter
+/// presents the larger buffer at the logical size). Apps never see fractional scales.
+pub fn mac_backing_scale(display_scale: f64) -> f64 {
+    if !display_scale.is_finite() || display_scale <= 1.0 {
+        1.0
+    } else {
+        (display_scale - 1e-6).ceil()
+    }
+}
+
 pub fn scale_of(screen: u64) -> f64 {
     let s = if screen == 0 { main_screen() } else { screen };
-    scr(s).map(|x| x.scale).unwrap_or(1.0)
+    mac_backing_scale(scr(s).map(|x| x.scale).unwrap_or(1.0))
 }
 pub fn frame_of(screen: u64) -> NSRect {
     let s = if screen == 0 { main_screen() } else { screen };
