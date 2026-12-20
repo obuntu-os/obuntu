@@ -72,8 +72,13 @@ data class PairedHost(
     val encPubB64u: String,
     val tlsCertSha256: String = "",
     val tlsSpkiPin: String = "",
-    val loginUser: String = ""
+    val loginUser: String = "",
+    /** The computer's ML-KEM-768 key (signature-checked), empty when it offers only P-256. Once set it may never go away
+     *  (a reply without it would be a downgrade). */
+    val kemPubB64u: String = ""
 ) {
+    val quantumSafe: Boolean get() = kemPubB64u.isNotEmpty()
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("deviceId", deviceId)
         put("deviceName", deviceName)
@@ -84,6 +89,7 @@ data class PairedHost(
         put("tlsCertSha256", tlsCertSha256)
         put("tlsSpkiPin", tlsSpkiPin)
         put("loginUser", loginUser)
+        put("kemPubB64u", kemPubB64u)
     }
 
     companion object {
@@ -96,7 +102,8 @@ data class PairedHost(
             encPubB64u = o.getString("encPubB64u"),
             tlsCertSha256 = o.optString("tlsCertSha256", ""),
             tlsSpkiPin = o.optString("tlsSpkiPin", ""),
-            loginUser = o.optString("loginUser", "")
+            loginUser = o.optString("loginUser", ""),
+            kemPubB64u = o.optString("kemPubB64u", "")
         )
     }
 }

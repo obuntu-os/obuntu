@@ -103,6 +103,10 @@ expect "the locked-screen switch appears, on by default" bash -c 'grep -q "Also 
 ipc phone act locked x >/dev/null; sleep 1.8
 expect "turning it off runs obuntu-phone locked off" grep -q '\["locked", "off"\]' "$CALLS"
 expect "and the state follows" grep -q '"whileLocked":false' <<<"$(pstate)"
+expect "the quantum-safe switch appears with the hybrid named, off by default" bash -c 'grep -q "Quantum-safe phones only" <<<"$0" && grep -q "\"pq\":\"ML-KEM-768 + P-256\"" <<<"$1" && grep -q "\"pqRequired\":false" <<<"$1"' "$(ipc ui describe)" "$(pstate)"
+ipc phone act quantum x >/dev/null; sleep 1.8
+expect "turning it on runs obuntu-phone quantum-safe on" grep -q '\["quantum-safe", "on"\]' "$CALLS"
+expect "and the state follows" grep -q '"pqRequired":true' <<<"$(pstate)"
 touch "$T/home/phone-polkit-off"; ipc phone act refresh x >/dev/null; sleep 1.8
 expect "organisation policy greys it out with the reason" bash -c 'grep -q "\"polkitAllowed\":false" <<<"$0" && grep -q "polkitWhy\":\"Password and permission prompts on phones are turned off by your organisation" <<<"$0"' "$(pstate)"
 rm -f "$T/home/phone-polkit-off"

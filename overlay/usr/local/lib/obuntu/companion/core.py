@@ -44,6 +44,8 @@ MAX_DEVICES = 8
 MAX_BODY = 8192
 NAME_MAX = 32
 PW_INFO = b"obuntu-phone/pw/v1|"
+PW_INFO_PQ = b"obuntu-phone/pw/v2-mlkem768-p256|"
+PQ_TAG = 0x02            # first byte of a hybrid blob (a v1 blob starts with 0x04, the uncompressed P-256 point)
 _NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 _ID_RE = re.compile(r"^[0-9a-f]{16}$")
 
@@ -121,6 +123,16 @@ def load_config(path: pathlib.Path | None = None) -> dict[str, Any]:
     return cfg
 
 
+def policy_requires_pq() -> bool:
+    """Organisation policy [computer] phone_require_post_quantum = true: passwords from a phone must use the
+    ML-KEM-768 + P-256 hybrid (phones that cannot do it are refused instead of falling back)."""
+    try:
+        from ai import providers as ap
+        return bool(ap.load_full_policy()["computer"].get("phone_require_post_quantum", False))
+    except Exception:
+        return False
+
+
 def save_config(cfg: dict[str, Any], path: pathlib.Path | None = None) -> None:
     p = path or config_dir() / "phone.json"
     with _Lock(p):
@@ -129,12 +141,15 @@ def save_config(cfg: dict[str, Any], path: pathlib.Path | None = None) -> None:
 
 def load_prefs(path: pathlib.Path | None = None) -> dict[str, Any]:
     """Small switches kept apart from phone.json: allow_while_locked (default ON: prompts still reach a paired phone while
-    this computer's screen is locked; the screen itself stays locked)."""
-    prefs = {"allow_while_locked": True}
+    this computer's screen is locked; the screen itself stays locked) and require_pq (default OFF: refuse passwords
+    from a phone that are not post-quantum encrypted, i.e. phone apps too old for the ML-KEM-768 hybrid)."""
+    prefs = {"allow_while_locked": True, "require_pq": False}
     try:
         raw = json.loads((path or config_dir() / "prefs.json").read_text())
-        if isinstance(raw, dict) and isinstance(raw.get("allow_while_locked"), bool):
-            prefs["allow_while_locked"] = raw["allow_while_locked"]
+        if isinstance(raw, dict):
+            for k in ("allow_while_locked", "require_pq"):
+                if isinstance(raw.get(k), bool):
+                    prefs[k] = raw[k]
     except (OSError, ValueError):
         pass
     return prefs
@@ -143,7 +158,14 @@ def load_prefs(path: pathlib.Path | None = None) -> dict[str, Any]:
 def save_prefs(prefs: dict[str, Any], path: pathlib.Path | None = None) -> None:
     p = path or config_dir() / "prefs.json"
     with _Lock(p):
-        write_private(p, json.dumps({"allow_while_locked": bool(prefs.get("allow_while_locked", True))}, indent=1).encode())
+        write_private(p, json.dumps({"allow_while_locked": bool(prefs.get("allow_while_locked", True)),
+                                     "require_pq": bool(prefs.get("require_pq", False))}, indent=1).encode())
+
+
+def require_pq(prefs: dict[str, Any] | None = None) -> bool:
+    """The person's switch (prefs.json require_pq) or organisation policy [computer] phone_require_post_quantum."""
+    p = prefs if prefs is not None else load_prefs()
+    return bool(p.get("require_pq")) or policy_requires_pq()
 
 
 def policy_allows_while_locked(c: dict[str, Any] | None = None) -> tuple[bool, str]:
@@ -247,6 +269,51 @@ def load_or_create_key(path: pathlib.Path) -> ec.EllipticCurvePrivateKey:
         return k
 
 
+class EncKeys:
+    """The keys a password from the phone is encrypted to: P-256 (enc.pem, since phase 1) and ML-KEM-768
+    (enc-kem.key, raw FIPS 203 private key, 0600). `kem` is None when this OpenSSL has no ML-KEM: then only the
+    classical scheme is offered and `pq` is False."""
+
+    def __init__(self, ec_key: ec.EllipticCurvePrivateKey, kem_priv: bytes | None):
+        self.ec = ec_key
+        self.kem = kem_priv
+        self.kem_pub = b""
+        if kem_priv:
+            from . import mlkem
+            self.kem_pub = mlkem.public_from_private(kem_priv)
+
+    @property
+    def pq(self) -> bool:
+        return bool(self.kem)
+
+
+def load_or_create_kem(path: pathlib.Path) -> bytes | None:
+    from . import mlkem
+    if not mlkem.available():
+        return None
+    with _Lock(path):
+        try:
+            raw = path.read_bytes()
+            if len(raw) == mlkem.PRIV_LEN:
+                mlkem.public_from_private(raw)          # a damaged file is replaced, not trusted
+                return raw
+        except (OSError, ValueError):
+            pass
+        priv, _pub = mlkem.generate()
+        write_private(path, priv)
+        return priv
+
+
+def load_enc_keys(cd: pathlib.Path | None = None) -> EncKeys:
+    cd = cd or config_dir()
+    return EncKeys(load_or_create_key(cd / "enc.pem"), load_or_create_kem(cd / "enc-kem.key"))
+
+
+def kem_message(kem_pub: bytes) -> bytes:
+    """What the identity key signs so the phone can trust the ML-KEM key like the P-256 one (enc_message)."""
+    return b"kem\n" + kem_pub
+
+
 def pub_raw(key: ec.EllipticCurvePrivateKey | ec.EllipticCurvePublicKey) -> bytes:
     pk = key.public_key() if isinstance(key, ec.EllipticCurvePrivateKey) else key
     return pk.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
@@ -313,15 +380,57 @@ def password_key(shared: bytes, nonce: str) -> bytes:
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=PW_INFO + nonce.encode()).derive(shared)
 
 
-def decrypt_password(enc_key: ec.EllipticCurvePrivateKey, blob: bytes, nonce: str) -> bytearray | None:
+def password_key_pq(ss_ecdh: bytes, ss_kem: bytes, eph_pub: bytes, kem_ct: bytes, nonce: str) -> bytes:
+    """Hybrid key: both shared secrets in, the transcript (both public halves) as salt. It stays secret as long as
+    either P-256 or ML-KEM-768 holds."""
+    salt = hashlib.sha256(eph_pub + kem_ct).digest()
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=salt, info=PW_INFO_PQ + nonce.encode()).derive(ss_ecdh + ss_kem)
+
+
+def blob_is_pq(blob: bytes) -> bool:
+    return bool(blob) and blob[0] == PQ_TAG
+
+
+def decrypt_password(enc_key: "ec.EllipticCurvePrivateKey | EncKeys", blob: bytes, nonce: str,
+                     require_pq: bool = False) -> bytearray | None:
+    """Open a password from the phone. v1: eph_pub(65) || iv(12) || AES-GCM. v2 (post-quantum hybrid):
+    0x02 || eph_pub(65) || ML-KEM-768 ciphertext(1088) || iv(12) || AES-GCM. require_pq refuses v1."""
+    keys = enc_key if isinstance(enc_key, EncKeys) else EncKeys(enc_key, None)
+    if blob_is_pq(blob):
+        from . import mlkem
+        head = 1 + 65 + mlkem.CT_LEN
+        if not keys.kem or len(blob) < head + 12 + 16 + 1 or len(blob) > head + 12 + 16 + 1100:
+            return None
+        eph, kct = blob[1:66], blob[66:head]
+        try:
+            ss_e = keys.ec.exchange(ec.ECDH(), pub_from_raw(eph))
+            ss_k = mlkem.decapsulate(keys.kem, kct)
+            plain = AESGCM(password_key_pq(ss_e, ss_k, eph, kct, nonce)).decrypt(blob[head:head + 12], blob[head + 12:], nonce.encode())
+        except Exception:
+            return None
+        return bytearray(plain)
+    if require_pq:
+        return None
     if len(blob) < 65 + 12 + 16 + 1 or len(blob) > 65 + 12 + 16 + 1100:
         return None
     try:
-        shared = enc_key.exchange(ec.ECDH(), pub_from_raw(blob[:65]))
+        shared = keys.ec.exchange(ec.ECDH(), pub_from_raw(blob[:65]))
         plain = AESGCM(password_key(shared, nonce)).decrypt(blob[65:77], blob[77:], nonce.encode())
     except Exception:
         return None
     return bytearray(plain)
+
+
+def encrypt_password_pq(enc_pub: bytes, kem_pub: bytes, value: bytes, nonce: str) -> bytes:
+    """The hybrid blob, as the phone apps make it (the stand-in phone and the tests use this)."""
+    from . import mlkem
+    eph = ec.generate_private_key(ec.SECP256R1())
+    eph_pub = pub_raw(eph)
+    ss_e = eph.exchange(ec.ECDH(), pub_from_raw(enc_pub))
+    kct, ss_k = mlkem.encapsulate(kem_pub)
+    iv = secrets.token_bytes(12)
+    ct = AESGCM(password_key_pq(ss_e, ss_k, eph_pub, kct, nonce)).encrypt(iv, value, nonce.encode())
+    return bytes([PQ_TAG]) + eph_pub + kct + iv + ct
 
 
 def encrypt_password(enc_pub: bytes, value: bytes, nonce: str) -> bytes:

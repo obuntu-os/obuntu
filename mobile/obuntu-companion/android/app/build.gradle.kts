@@ -71,6 +71,8 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    // ML-KEM-768 (FIPS 203) for the post-quantum password hybrid; Bouncy Castle licence (MIT-style)
+    implementation("org.bouncycastle:bcprov-jdk18on:1.80")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

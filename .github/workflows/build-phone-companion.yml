@@ -92,6 +92,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # CryptoKit ML-KEM-768 (the post-quantum password hybrid) needs the Xcode 26 SDK: use the newest Xcode 26 on the
+      # runner when there is one (older ones still build; the app then falls back to P-256 + AES-GCM at run time).
+      - name: Select Xcode 26 when available
+        run: |
+          x="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)"
+          if [ -n "$x" ]; then sudo xcode-select -s "$x/Contents/Developer"; fi
+          xcodebuild -version
+
       - name: Run SwiftPM cryptographic test-vector unit tests
         working-directory: mobile/obuntu-companion/ios
         run: swift test --verbose

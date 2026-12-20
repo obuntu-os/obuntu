@@ -67,6 +67,11 @@ fun DevicesSettingsScreen(
                     )
                     Text("URL: ${host.baseUrl}", style = MaterialTheme.typography.bodySmall, color = ObuntuMuted)
                     Text("Device ID: ${host.deviceId}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = ObuntuMuted)
+                    Text(
+                        if (host.quantumSafe) "Passwords: quantum-safe (ML-KEM-768 + P-256)" else "Passwords: P-256 + AES-GCM (the computer offers no post-quantum key yet)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ObuntuMuted
+                    )
                     if (host.tlsSpkiPin.isNotBlank()) {
                         Text("TLS SPKI Pin: ${host.tlsSpkiPin.take(36)}...", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = ObuntuMuted)
                     }

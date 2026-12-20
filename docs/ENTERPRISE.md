@@ -175,7 +175,9 @@ nothing is ever remembered.
 notifications and answer approval and password cards): the service stops, `obuntu-phone on` refuses, and the Phone companion
 switch is greyed out. Paired phones are kept but cannot connect while the policy is in force. `allow_phone_polkit = false`
 forbids root, sudo and USB permission prompts on paired phones, and `allow_phone_while_locked = false` blocks phone prompts
-while the screen is locked. See PHONE-COMPANION.md and PHONE-COMPANION-PHASE2.md.
+while the screen is locked. `phone_require_post_quantum = true` makes every password typed on a phone (pairing, password cards,
+root / sudo prompts) use the ML-KEM-768 + P-256 hybrid; phone apps that cannot do it are refused with an "update the app"
+message instead of falling back to P-256 alone. See PHONE-COMPANION.md and PHONE-COMPANION-PHASE2.md.
 `allow_problem_reports = false` turns off Obuntu Doctor's "Report to Obuntu": the report drafts can still be read and copied
 for the IT team, but nothing can be sent to GitHub from the computer. The rest of Doctor (history, known fixes, the local AI)
 stays on this computer and is not affected. Cloud AI use follows the `[ai]` mode as everywhere else. See OBUNTU-DOCTOR.md.

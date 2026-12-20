@@ -29,6 +29,11 @@ import javax.crypto.KeyAgreement
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import org.bouncycastle.pqc.crypto.mlkem.MLKEMExtractor
+import org.bouncycastle.pqc.crypto.mlkem.MLKEMGenerator
+import org.bouncycastle.pqc.crypto.mlkem.MLKEMParameters
+import org.bouncycastle.pqc.crypto.mlkem.MLKEMPrivateKeyParameters
+import org.bouncycastle.pqc.crypto.mlkem.MLKEMPublicKeyParameters
 
 /**
  * Cryptographic primitives matching overlay/usr/local/lib/obuntu/companion/core.py
@@ -36,10 +41,15 @@ import javax.crypto.spec.SecretKeySpec
  *
  * - Device signing key: non-extractable ECDSA P-256 in AndroidKeyStore (or JCA for JVM tests).
  * - Signatures: raw 64-byte IEEE P1363 (r || s), base64url without padding.
- * - Password encryption: ephemeral ECDH P-256 + HKDF-SHA256 + AES-256-GCM with AAD.
+ * - Password encryption: ephemeral ECDH P-256 + HKDF-SHA256 + AES-256-GCM with AAD, and (when the computer
+ *   offers it) the post-quantum hybrid: ML-KEM-768 (FIPS 203, BouncyCastle) + P-256, see PROTOCOL.md section 5a.
  */
 object ObuntuCrypto {
     const val PW_INFO_PREFIX = "obuntu-phone/pw/v1|"
+    const val PW_INFO_PREFIX_PQ = "obuntu-phone/pw/v2-mlkem768-p256|"
+    const val PQ_TAG: Byte = 0x02
+    const val MLKEM768_PUB_LEN = 1184
+    const val MLKEM768_CT_LEN = 1088
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val CURVE_NAME = "secp256r1"
     private val rng = SecureRandom()
@@ -240,6 +250,83 @@ object ObuntuCrypto {
         }
     }
 
+    // ---- Post-quantum hybrid: ML-KEM-768 + P-256 (PROTOCOL.md section 5a)
+
+    /** What the computer's identity key signs so the phone trusts its ML-KEM key (like encMessage). */
+    fun kemMessage(kemPubRaw: ByteArray): ByteArray = "kem\n".toByteArray(StandardCharsets.UTF_8) + kemPubRaw
+
+    fun passwordKeyPq(ecdhShared: ByteArray, kemShared: ByteArray, ephPubRaw: ByteArray, kemCt: ByteArray, aad: String): ByteArray {
+        val ikm = ecdhShared + kemShared
+        return try {
+            hkdfSha256(ikm, (PW_INFO_PREFIX_PQ + aad).toByteArray(StandardCharsets.UTF_8), 32, salt = sha256(ephPubRaw + kemCt))
+        } finally {
+            ikm.fill(0)
+        }
+    }
+
+    /** ML-KEM-768 encapsulation to the computer's key: (ciphertext 1088 bytes, shared secret 32 bytes). */
+    fun mlkemEncapsulate(kemPubRaw: ByteArray): Pair<ByteArray, ByteArray> {
+        require(kemPubRaw.size == MLKEM768_PUB_LEN) { "ML-KEM-768 public keys are 1184 bytes" }
+        val enc = MLKEMGenerator(rng).generateEncapsulated(MLKEMPublicKeyParameters(MLKEMParameters.ml_kem_768, kemPubRaw))
+        return Pair(enc.encapsulation, enc.secret)
+    }
+
+    /** Decapsulation from a 64-byte seed or the 2400-byte private key (unit tests only: the phone never holds one). */
+    fun mlkemDecapsulate(privOrSeed: ByteArray, ct: ByteArray): ByteArray =
+        MLKEMExtractor(MLKEMPrivateKeyParameters(MLKEMParameters.ml_kem_768, privOrSeed)).extractSecret(ct)
+
+    /**
+     * Post-quantum hybrid password blob: 0x02 || eph_pub(65) || ML-KEM-768 ciphertext(1088) || iv(12) || AES-GCM.
+     * Stays confidential as long as either P-256 or ML-KEM-768 holds. Zeroes [passwordChars] and every secret.
+     */
+    fun encryptPasswordPq(encPubRaw: ByteArray, kemPubRaw: ByteArray, passwordChars: CharArray, aad: String): ByteArray {
+        val eph = generateEphemeralP256()
+        val iv = ByteArray(12).also { rng.nextBytes(it) }
+        val plainBytes = charsToUtf8Bytes(passwordChars)
+        passwordChars.fill('\u0000')
+        val (kemCt, kemShared) = mlkemEncapsulate(kemPubRaw)
+        return try {
+            encryptPasswordPqWithParams(encPubRaw, kemCt, kemShared, plainBytes, aad, eph, iv)
+        } finally {
+            plainBytes.fill(0)
+            kemShared.fill(0)
+        }
+    }
+
+    /** Deterministic half of encryptPasswordPq (the KEM part done already): used by the test vectors. */
+    fun encryptPasswordPqWithParams(
+        encPubRaw: ByteArray,
+        kemCt: ByteArray,
+        kemShared: ByteArray,
+        plaintextUtf8: ByteArray,
+        aad: String,
+        ephemeralKeyPair: KeyPair,
+        iv12: ByteArray
+    ): ByteArray {
+        require(iv12.size == 12) { "AES-GCM IV must be 12 bytes" }
+        require(kemCt.size == MLKEM768_CT_LEN) { "ML-KEM-768 ciphertexts are 1088 bytes" }
+        val ka = KeyAgreement.getInstance("ECDH")
+        ka.init(ephemeralKeyPair.private)
+        ka.doPhase(pubFromRaw(encPubRaw), true)
+        val shared = ka.generateSecret()
+        val ephPub = pubRaw(ephemeralKeyPair.public)
+        val aesKey = passwordKeyPq(shared, kemShared, ephPub, kemCt, aad)
+        return try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(aesKey, "AES"), GCMParameterSpec(128, iv12))
+            cipher.updateAAD(aad.toByteArray(StandardCharsets.UTF_8))
+            byteArrayOf(PQ_TAG) + ephPub + kemCt + iv12 + cipher.doFinal(plaintextUtf8)
+        } finally {
+            shared.fill(0)
+            aesKey.fill(0)
+        }
+    }
+
+    /** Hybrid when the computer published a (signature-checked) ML-KEM key, otherwise the phase-1 scheme. */
+    fun encryptPasswordFor(encPubRaw: ByteArray, kemPubRaw: ByteArray?, passwordChars: CharArray, aad: String): ByteArray =
+        if (kemPubRaw != null && kemPubRaw.size == MLKEM768_PUB_LEN) encryptPasswordPq(encPubRaw, kemPubRaw, passwordChars, aad)
+        else encryptPassword(encPubRaw, passwordChars, aad)
+
     /** Decrypt helper (used in unit tests to validate test-vectors.json round-trips). */
     fun decryptPassword(encPrivateKey: PrivateKey, blob: ByteArray, aad: String): ByteArray? {
         if (blob.size < 65 + 12 + 16 + 1) return null
@@ -266,11 +353,11 @@ object ObuntuCrypto {
 
     // ---- Internal RFC 5869 HKDF-SHA256 & ASN.1 DER <-> P1363 helpers
 
-    internal fun hkdfSha256(ikm: ByteArray, info: ByteArray, length: Int): ByteArray {
+    internal fun hkdfSha256(ikm: ByteArray, info: ByteArray, length: Int, salt: ByteArray? = null): ByteArray {
         require(length in 1..(255 * 32))
         val mac = Mac.getInstance("HmacSHA256")
-        val zeroSalt = ByteArray(32)
-        mac.init(SecretKeySpec(zeroSalt, "HmacSHA256"))
+        val saltKey = if (salt == null || salt.isEmpty()) ByteArray(32) else salt
+        mac.init(SecretKeySpec(saltKey, "HmacSHA256"))
         val prk = mac.doFinal(ikm)
         val out = ByteArrayOutputStream(length)
         var t = ByteArray(0)

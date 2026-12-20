@@ -28,8 +28,22 @@ class CompanionApiException(val status: Int, message: String, val removed: Boole
 data class PairKeyResult(
     val user: String,
     val srvPubRaw: ByteArray,
-    val encPubRaw: ByteArray
+    val encPubRaw: ByteArray,
+    val kemPubRaw: ByteArray? = null
 )
+
+/** The computer's ML-KEM-768 key from a reply, only when its identity key signed it; null when none is offered. */
+internal fun trustedKem(srvPubRaw: ByteArray, j: JSONObject): ByteArray? {
+    val kem = j.optString("kem_pub", "")
+    if (kem.isEmpty()) return null
+    val raw = ObuntuCrypto.unb64u(kem)
+    if (raw.size != ObuntuCrypto.MLKEM768_PUB_LEN ||
+        !ObuntuCrypto.verify(srvPubRaw, ObuntuCrypto.kemMessage(raw), ObuntuCrypto.unb64u(j.optString("kem_sig", "")))
+    ) {
+        throw CompanionApiException(502, "The computer's post-quantum key could not be verified.")
+    }
+    return raw
+}
 
 /**
  * Signed HTTP + real-time SSE client for Obuntu Companion.
@@ -43,6 +57,11 @@ class CompanionApi(
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val srvPubRaw = ObuntuCrypto.unb64u(host.srvPubB64u)
     private val encPubRaw = ObuntuCrypto.unb64u(host.encPubB64u)
+    private var kemPubRaw: ByteArray? = host.kemPubB64u.ifEmpty { null }?.let { ObuntuCrypto.unb64u(it) }
+
+    /** Passwords from this phone use the ML-KEM-768 + P-256 hybrid (learnt at pairing, or at sign-in for phones
+     *  paired before the computer offered it: the key is signed by the pinned identity key either way). */
+    val quantumSafe: Boolean get() = kemPubRaw != null
     private val pinSpec = TlsPinSpec(
         expectedCertSha256Hex = host.tlsCertSha256.ifBlank { null },
         expectedSpkiPin = host.tlsSpkiPin.ifBlank { null },
@@ -85,7 +104,7 @@ class CompanionApi(
     }
 
     suspend fun sendPassword(card: CompanionCard, passwordChars: CharArray): JSONObject {
-        val blob = ObuntuCrypto.encryptPassword(encPubRaw, passwordChars, card.id)
+        val blob = ObuntuCrypto.encryptPasswordFor(encPubRaw, kemPubRaw, passwordChars, card.id)
         val body = JSONObject().apply {
             put("id", card.id)
             put("seen", card.seen)
@@ -184,6 +203,12 @@ class CompanionApi(
         ) {
             throw CompanionApiException(502, "Computer encryption key mismatch")
         }
+        // The ML-KEM key must stay exactly what was pinned at pairing: dropping it would silently downgrade to P-256
+        val kemNow = trustedKem(srvPubRaw, r.data)
+        if (host.kemPubB64u.isNotEmpty() && (kemNow == null || ObuntuCrypto.b64u(kemNow) != host.kemPubB64u)) {
+            throw CompanionApiException(502, "The computer's post-quantum key changed or disappeared.")
+        }
+        if (kemPubRaw == null && kemNow != null) kemPubRaw = kemNow
         val tok = r.data.getString("session")
         sessionToken = tok
         return tok
@@ -271,7 +296,7 @@ class CompanionApi(
                 ) {
                     throw CompanionApiException(502, "Computer identity does not match the QR code.")
                 }
-                PairKeyResult(user = j.optString("user", ""), srvPubRaw = srvPub, encPubRaw = encPub)
+                PairKeyResult(user = j.optString("user", ""), srvPubRaw = srvPub, encPubRaw = encPub, kemPubRaw = trustedKem(srvPub, j))
             }
         }
 
@@ -286,7 +311,7 @@ class CompanionApi(
             val nonce = ObuntuCrypto.nonce()
             val cleanName = deviceName.trim().ifEmpty { "Phone" }.take(32)
             val sig = ObuntuCrypto.sign(kp.private, ObuntuCrypto.pairMessage(qr.token, cleanName, nonce))
-            val pwBlob = ObuntuCrypto.encryptPassword(pk.encPubRaw, loginPasswordChars, ObuntuCrypto.pairBind(qr.token, nonce))
+            val pwBlob = ObuntuCrypto.encryptPasswordFor(pk.encPubRaw, pk.kemPubRaw, loginPasswordChars, ObuntuCrypto.pairBind(qr.token, nonce))
 
             val payload = JSONObject().apply {
                 put("token", qr.token)
@@ -336,6 +361,7 @@ class CompanionApi(
                     keyAlias = keyAlias,
                     srvPubB64u = j.getString("srv_pub"),
                     encPubB64u = j.getString("enc_pub"),
+                    kemPubB64u = trustedKem(srvPub, j)?.let { ObuntuCrypto.b64u(it) } ?: "",
                     tlsSpkiPin = qr.spkiPinB64u.orEmpty(),
                     loginUser = pk.user
                 )
