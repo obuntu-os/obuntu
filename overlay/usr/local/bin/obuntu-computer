@@ -1110,7 +1110,7 @@ def main() -> int:
     p_pm = sub.add_parser("pilot-model", help="On-device Obuntu Pilot model (actor GGUF + mmproj & S2 planner): status | command")
     p_pm.add_argument("pm_cmd", nargs="?", default="status", choices=["status", "command"])
     p_pm.add_argument("--port", type=int, default=8099, help="Loopback port for llama-server (default: 8099)")
-    p_pm.add_argument("--threads", type=int, default=4, help="CPU threads for llama-server (default: 4)")
+    p_pm.add_argument("--threads", type=int, default=None, help="CPU threads for llama-server (default: picked for this machine)")
     p_pm.add_argument("--json", action="store_true")
 
     sub.add_parser("stop", help="Immediately abort any active computer-control session & clear HUD")
