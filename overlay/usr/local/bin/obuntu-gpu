@@ -8,6 +8,8 @@
                                     short test encode (cached until reboot):
                                     prints "<codec> <device or ->", e.g. "h264_vaapi /dev/dri/renderD128"
   obuntu-gpu chromium-flags         extra flags for Chromium-family browsers on this GPU
+  obuntu-gpu mpv-config [--check]   on a hybrid laptop, make mpv draw on the display's GPU (fixes green
+                                    hardware-decoded video); run at every login, leaves your own mpv settings alone
   obuntu-gpu fixes [--json]         packages that would improve acceleration here
   obuntu-gpu fix <id>... [--dry-run]
                                     install them (pkexec, progress in the top-bar panel)
@@ -301,6 +303,12 @@ def main(argv: list[str]) -> int:
         return 0
     if cmd == "chromium-flags":
         print("\n".join(chromium_flags(detect())))
+        return 0
+    if cmd == "mpv-config":
+        from system import mpv_gpu
+        hybrid = bool(detect().get("hybrid"))
+        action = mpv_gpu.plan(hybrid) if "--check" in argv else mpv_gpu.apply(hybrid)
+        print(json.dumps({"hybrid": hybrid, "action": action, "file": str(mpv_gpu.conf_path())}) if "--json" in argv else action)
         return 0
     if cmd == "fixes":
         fx = fixes(detect())
