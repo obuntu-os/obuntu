@@ -501,7 +501,8 @@ impl<'a> Notifier<'a> {
             let held = self.store.meta("held").and_then(|v| v.as_i64()).unwrap_or(0) + 1;
             self.store.set_meta("held", json!(held));
             if held == 1 || held % 5 == 0 {
-                self.popup(&format!("{held} more problems found"), "Open Problems to see them.", "");
+                let title = if held == 1 { "1 more problem found".to_string() } else { format!("{held} more problems found") };
+                self.popup(&title, "Open Problems to see them.", "");
                 let mut r = recent.clone();
                 r.push(now);
                 self.store.set_meta("notified", json!(r));
