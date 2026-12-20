@@ -1263,6 +1263,7 @@ pub fn on_configure(win: u64, w: i32, h: i32, fullscreen: bool, maximized: bool,
 }
 
 pub fn on_scale(win: u64, scale: f64) {
+    let scale = super::screen::mac_backing_scale(scale);
     let Some(w) = ws(win) else { return };
     if (w.scale - scale).abs() < 1e-6 || scale <= 0.0 {
         return;

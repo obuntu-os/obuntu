@@ -360,11 +360,81 @@ fn push_dir_children(dir: &Path, rel_prefix: &str, depth: usize, skip_hidden: bo
     }
 }
 
+/// Is `path` a package (a directory shown and handled as one file), as Launch
+/// Services decides it: the types macOS itself declares as bundles/packages, plus every
+/// type an installed or running Mac app declares (UTExported/ImportedTypeDeclarations
+/// conforming to com.apple.package or com.apple.bundle). No app names are built in.
 fn is_mac_package(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(),
-        Some("app" | "bundle" | "framework" | "kext" | "plugin" | "sketchplugin" | "sketch" | "rtfd" | "xcassets")
-    )
+    let Some(ext) = path.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()) else { return false };
+    // Declared by macOS itself (CoreServices' own UTType declarations).
+    const SYSTEM: &[&str] = &[
+        "app", "appex", "bundle", "framework", "plugin", "kext", "xpc", "rtfd", "component", "mdimporter",
+        "qlgenerator", "prefpane", "saver", "wdgt", "dext", "systemextension", "photoslibrary", "musiclibrary",
+    ];
+    SYSTEM.contains(&ext.as_str()) || declared_package_exts().iter().any(|e| *e == ext)
+}
+
+/// Filename extensions that Mac apps declare as package types, read once from the
+/// running app's bundle and the Mac apps installed in Obuntu's Mac Applications folders.
+fn declared_package_exts() -> &'static Vec<String> {
+    static EXTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    EXTS.get_or_init(|| {
+        use crate::frameworks::corefoundation::cf::plist::{parse_bytes, PValue};
+        let mut plists: Vec<PathBuf> = Vec::new();
+        if let Some(main) = crate::frameworks::corefoundation::cf::bundle::current_exe() {
+            // <App>.app/Contents/MacOS/<exe> -> <App>.app/Contents/Info.plist
+            if let Some(contents) = main.parent().and_then(|m| m.parent()) {
+                plists.push(contents.join("Info.plist"));
+            }
+        }
+        let home = std::env::var("HOME").unwrap_or_default();
+        for dir in [format!("{home}/Applications/Mac"), format!("{home}/Applications"), "/Applications".into()] {
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for e in rd.flatten() {
+                    let p = e.path();
+                    if p.extension().and_then(|s| s.to_str()) == Some("app") {
+                        plists.push(p.join("Contents/Info.plist"));
+                    }
+                }
+            }
+        }
+        let mut out: Vec<String> = Vec::new();
+        for pl in plists {
+            let Ok(bytes) = std::fs::read(&pl) else { continue };
+            let Ok(PValue::Dict(top)) = parse_bytes(&bytes) else { continue };
+            for (k, v) in &top {
+                if k != "UTExportedTypeDeclarations" && k != "UTImportedTypeDeclarations" {
+                    continue;
+                }
+                let PValue::Array(decls) = v else { continue };
+                for d in decls {
+                    let PValue::Dict(d) = d else { continue };
+                    let get = |key: &str| d.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+                    let strings = |v: Option<&PValue>| -> Vec<String> {
+                        match v {
+                            Some(PValue::String(s)) => vec![s.clone()],
+                            Some(PValue::Array(a)) => a.iter().filter_map(|x| if let PValue::String(s) = x { Some(s.clone()) } else { None }).collect(),
+                            _ => Vec::new(),
+                        }
+                    };
+                    let conforms = strings(get("UTTypeConformsTo"));
+                    if !conforms.iter().any(|c| c == "com.apple.package" || c == "com.apple.bundle") {
+                        continue;
+                    }
+                    if let Some(PValue::Dict(tags)) = get("UTTypeTagSpecification") {
+                        let exts = tags.iter().find(|(k, _)| k == "public.filename-extension").map(|(_, v)| v);
+                        for e in strings(exts) {
+                            let e = e.to_ascii_lowercase();
+                            if !out.contains(&e) {
+                                out.push(e);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    })
 }
 
 unsafe extern "C" fn fm_enum_url(_t: u64, _: u64, url: u64, _keys: u64, opts: u64, _handler: u64) -> u64 {

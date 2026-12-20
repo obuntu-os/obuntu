@@ -158,7 +158,7 @@ fn obj(p: CFTypeRef) -> Option<&'static Obj> {
     Some(unsafe { &*(p as *const Obj) })
 }
 
-pub(super) fn current_exe() -> Option<PathBuf> {
+pub(crate) fn current_exe() -> Option<PathBuf> {
     exe_path()
 }
 

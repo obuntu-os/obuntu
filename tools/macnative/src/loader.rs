@@ -1136,6 +1136,7 @@ pub fn dlsym_mac(h: u64, name: &str) -> Option<u64> {
 pub fn run(path: &str, args: &[String]) -> Result<i32, String> {
     let abs = canon(path);
     install_crash_report();
+    crate::frameworks::ipc::raise_nofile_limit();
     crate::xnu_syscall::install();
     crate::frameworks::tsd::ensure(); // %gs -> macOS thread-specific data for the main thread
     let _ = MAIN_DIR.set(dir_of(&abs));

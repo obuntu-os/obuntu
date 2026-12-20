@@ -479,6 +479,12 @@ fn recv_some(fd: i32) -> Option<(Vec<u8>, Vec<i32>)> {
         return Some((Vec::new(), Vec::new()));
     }
     let clen = u64::from_le_bytes(hdr[40..48].try_into().unwrap()) as usize;
+    let flags = u32::from_le_bytes(hdr[48..52].try_into().unwrap());
+    if flags & 0x8 != 0 {
+        // MSG_CTRUNC: the kernel dropped passed descriptors (usually the open-file
+        // limit is reached); the port rights in this message are lost.
+        eprintln!("obuntu-mac ipc: incoming port rights were dropped (MSG_CTRUNC; open-file limit reached?)");
+    }
     let fds = if clen > 0 { read_rights(&control[..clen.min(control.len())]) } else { Vec::new() };
     buf.truncate(n as usize);
     Some((buf, fds))
@@ -1623,25 +1629,29 @@ struct Client {
     task: u32,
 }
 
-/// Run the per-user broker. Does not return.
-pub fn serve() -> ! {
-    // Raise soft RLIMIT_NOFILE so many Mach ports across Chromium/Electron apps don't hit 1024.
+/// Every Mach receive right is a socket file descriptor, and Chromium/Electron apps
+/// create thousands of ports, so each Mac process (and the broker) raises its soft
+/// RLIMIT_NOFILE to the hard limit at start, as processes launched by launchd get.
+/// Desktop sessions often start apps with a soft limit of 1024.
+pub fn raise_nofile_limit() {
+    #[repr(C)]
+    struct Rlimit { cur: u64, max: u64 }
+    extern "C" {
+        fn getrlimit(res: i32, lim: *mut Rlimit) -> i32;
+        fn setrlimit(res: i32, lim: *const Rlimit) -> i32;
+    }
+    let mut rl = Rlimit { cur: 0, max: 0 };
     unsafe {
-        #[repr(C)]
-        struct Rlimit { cur: u64, max: u64 }
-        extern "C" {
-            fn getrlimit(res: i32, lim: *mut Rlimit) -> i32;
-            fn setrlimit(res: i32, lim: *const Rlimit) -> i32;
-        }
-        let mut rl = Rlimit { cur: 0, max: 0 };
-        if getrlimit(7, &mut rl) == 0 {
-            let want = rl.max.min(65536);
-            if want > rl.cur {
-                rl.cur = want;
-                let _ = setrlimit(7, &rl);
-            }
+        if getrlimit(7, &mut rl) == 0 && rl.max > rl.cur {
+            rl.cur = rl.max;
+            let _ = setrlimit(7, &rl);
         }
     }
+}
+
+/// Run the per-user broker. Does not return.
+pub fn serve() -> ! {
+    raise_nofile_limit();
     let Some((sock_path, lock_path, pid_path)) = runtime_paths() else {
         std::process::exit(1);
     };
