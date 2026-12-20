@@ -67,6 +67,10 @@ public struct PairedHost: Codable, Identifiable, Equatable, Sendable {
     public var tlsCertSha256: String
     public var tlsSpkiPin: String
     public let loginUser: String
+    /// The computer's ML-KEM-768 key (signature-checked); nil when it offers only P-256. Optional so hosts saved by
+    /// older versions still decode. Once set, a sign-in reply without it is refused (downgrade).
+    public var kemPubB64u: String?
+    public var quantumSafeOffered: Bool { !(kemPubB64u ?? "").isEmpty }
 
     public init(
         deviceId: String,
@@ -77,7 +81,8 @@ public struct PairedHost: Codable, Identifiable, Equatable, Sendable {
         encPubB64u: String,
         tlsCertSha256: String = "",
         tlsSpkiPin: String = "",
-        loginUser: String = ""
+        loginUser: String = "",
+        kemPubB64u: String? = nil
     ) {
         self.deviceId = deviceId
         self.deviceName = deviceName
@@ -88,6 +93,7 @@ public struct PairedHost: Codable, Identifiable, Equatable, Sendable {
         self.tlsCertSha256 = tlsCertSha256
         self.tlsSpkiPin = tlsSpkiPin
         self.loginUser = loginUser
+        self.kemPubB64u = kemPubB64u
     }
 }
 

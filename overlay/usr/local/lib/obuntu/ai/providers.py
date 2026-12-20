@@ -379,6 +379,7 @@ _MANAGED_MAP = {
     "allow_phone_companion": ("computer", "allow_phone_companion"),
     "allow_phone_polkit": ("computer", "allow_phone_polkit"),
     "allow_phone_while_locked": ("computer", "allow_phone_while_locked"),
+    "phone_require_post_quantum": ("computer", "phone_require_post_quantum"),
 }
 
 
@@ -456,6 +457,7 @@ def load_full_policy() -> dict[str, Any]:
         "allow_phone_companion": True,
         "allow_phone_polkit": True,
         "allow_phone_while_locked": True,
+        "phone_require_post_quantum": False,
         "browser_cdp": "auto",
     }
     if POLICY_PATH.is_file():

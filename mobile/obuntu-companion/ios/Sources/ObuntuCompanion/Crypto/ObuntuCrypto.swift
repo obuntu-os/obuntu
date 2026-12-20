@@ -7,9 +7,14 @@ import Security
 ///
 /// - Device signing key: P-256 in Secure Enclave (hardware-backed, non-extractable) with Keychain fallback.
 /// - Signatures: raw 64-byte IEEE P1363 (r || s) via CryptoKit `rawRepresentation`.
-/// - Password encryption: ephemeral ECDH P-256 + HKDF-SHA256 + AES-256-GCM with AAD.
+/// - Password encryption: ephemeral ECDH P-256 + HKDF-SHA256 + AES-256-GCM with AAD, and (iOS 26 and later, when the
+///   computer offers it) the post-quantum hybrid ML-KEM-768 (CryptoKit) + P-256, see PROTOCOL.md section 5a.
 public enum ObuntuCrypto {
     public static let pwInfoPrefix = "obuntu-phone/pw/v1|"
+    public static let pwInfoPrefixPQ = "obuntu-phone/pw/v2-mlkem768-p256|"
+    public static let pqTag: UInt8 = 0x02
+    public static let mlkem768PubLen = 1184
+    public static let mlkem768CtLen = 1088
 
     public enum CryptoError: Error, LocalizedError {
         case invalidPublicKey
@@ -111,6 +116,11 @@ public enum ObuntuCrypto {
 
     public static func encMessage(_ encPubRaw: Data) -> Data {
         Data("enc\n".utf8) + encPubRaw
+    }
+
+    /// What the computer's identity key signs so the phone trusts its ML-KEM-768 key.
+    public static func kemMessage(_ kemPubRaw: Data) -> Data {
+        Data("kem\n".utf8) + kemPubRaw
     }
 
     public static func pairBind(token: String, nonce: String) -> String {
@@ -215,5 +225,89 @@ public enum ObuntuCrypto {
         }
         let aesKey = derivePasswordKey(sharedSecret: shared, aad: aad)
         return try? AES.GCM.open(box, using: aesKey, authenticating: Data(aad.utf8))
+    }
+
+    // ---- Post-quantum hybrid: ML-KEM-768 + P-256 (PROTOCOL.md section 5a)
+
+    /// HKDF-SHA256(ikm = ecdh_shared || mlkem_shared, salt = SHA-256(eph_pub || mlkem_ct), info = v2 prefix + aad).
+    public static func derivePasswordKeyPQ(ecdhShared: Data, kemShared: Data, ephPubRaw: Data, kemCt: Data, aad: String) -> SymmetricKey {
+        var ikm = ecdhShared + kemShared
+        defer { ikm.resetBytes(in: 0..<ikm.count) }
+        return HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: SymmetricKey(data: ikm),
+            salt: sha256(ephPubRaw + kemCt),
+            info: Data((pwInfoPrefixPQ + aad).utf8),
+            outputByteCount: 32
+        )
+    }
+
+    /// The deterministic half of the hybrid (ML-KEM already done): blob = 0x02 || eph_pub(65) || mlkem_ct(1088) || iv(12) || AES-GCM.
+    /// Works on every iOS version; the test vectors use it.
+    public static func encryptPasswordPQWithParams(
+        encPubRaw: Data,
+        kemCt: Data,
+        kemShared: Data,
+        plaintext: Data,
+        aad: String,
+        ephemeralKey: P256.KeyAgreement.PrivateKey,
+        nonce: AES.GCM.Nonce
+    ) throws -> Data {
+        guard kemCt.count == mlkem768CtLen else { throw CryptoError.invalidBlob }
+        let srvKey = try agreementPubFromRaw(encPubRaw)
+        let shared = try ephemeralKey.sharedSecretFromKeyAgreement(with: srvKey)
+        var ecdh = shared.withUnsafeBytes { Data($0) }
+        defer { ecdh.resetBytes(in: 0..<ecdh.count) }
+        let ephPub = pubRaw(ephemeralKey.publicKey)
+        let aesKey = derivePasswordKeyPQ(ecdhShared: ecdh, kemShared: kemShared, ephPubRaw: ephPub, kemCt: kemCt, aad: aad)
+        let sealed = try AES.GCM.seal(plaintext, using: aesKey, nonce: nonce, authenticating: Data(aad.utf8))
+        return Data([pqTag]) + ephPub + kemCt + Data(nonce) + sealed.ciphertext + sealed.tag
+    }
+
+    /// True when this iPhone can make the post-quantum hybrid (CryptoKit ML-KEM-768: iOS 26 / macOS 26 and the SDK that has it).
+    public static var postQuantumAvailable: Bool {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, macOS 26.0, *) { return true }
+        #endif
+        return false
+    }
+
+    /// ML-KEM-768 encapsulation to the computer's key: (ciphertext 1088 bytes, shared secret 32 bytes); nil when unavailable.
+    public static func mlkemEncapsulate(kemPubRaw: Data) throws -> (ct: Data, shared: Data)? {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            guard kemPubRaw.count == mlkem768PubLen else { throw CryptoError.invalidPublicKey }
+            let pub = try MLKEM768.PublicKey(rawRepresentation: kemPubRaw)
+            let result = try pub.encapsulate()
+            return (result.encapsulated, result.sharedSecret.withUnsafeBytes { Data($0) })
+        }
+        #endif
+        return nil
+    }
+
+    /// Decapsulation from the 64-byte seed (XCTest only: the phone never holds an ML-KEM private key).
+    public static func mlkemDecapsulate(seed: Data, publicKey: Data, ct: Data) throws -> Data? {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            let priv = try MLKEM768.PrivateKey(seedRepresentation: seed, publicKey: try MLKEM768.PublicKey(rawRepresentation: publicKey))
+            return try priv.decapsulate(ct).withUnsafeBytes { Data($0) }
+        }
+        #endif
+        return nil
+    }
+
+    /// The hybrid when the computer published a (signature-checked) ML-KEM key and this iPhone can do ML-KEM;
+    /// otherwise the phase-1 scheme. `quantumSafe` in the result says which one was used.
+    public static func encryptPasswordFor(encPubRaw: Data, kemPubRaw: Data?, password: String, aad: String) throws -> (blob: Data, quantumSafe: Bool) {
+        if let kem = kemPubRaw, kem.count == mlkem768PubLen, var enc = try mlkemEncapsulate(kemPubRaw: kem) {
+            var plain = Data(password.utf8)
+            defer {
+                if !plain.isEmpty { plain.resetBytes(in: 0..<plain.count) }
+                enc.shared.resetBytes(in: 0..<enc.shared.count)
+            }
+            let blob = try encryptPasswordPQWithParams(encPubRaw: encPubRaw, kemCt: enc.ct, kemShared: enc.shared, plaintext: plain,
+                                                       aad: aad, ephemeralKey: P256.KeyAgreement.PrivateKey(), nonce: AES.GCM.Nonce())
+            return (blob, true)
+        }
+        return (try encryptPassword(encPubRaw: encPubRaw, password: password, aad: aad), false)
     }
 }

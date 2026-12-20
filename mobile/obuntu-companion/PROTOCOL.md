@@ -170,6 +170,33 @@ Used for:
 
 For `system-auth` cards, the companion HTTP server **never decrypts** `ct`; it forwards `ct` over the `0600` per-user Unix socket (`perm.sock`) directly to the requester (`obuntu-polkit-agent` / `sudo -A` askpass), which alone holds `enc.pem`.
 
+### 5a. Post-quantum hybrid (ML-KEM-768 + P-256), protocol v1 extension
+
+A computer whose OpenSSL has ML-KEM-768 (3.5 or later) also publishes a FIPS 203 ML-KEM-768 public key (1184 bytes),
+signed by its identity key like `enc_pub`:
+
+- `GET /api/pairkey`, the `/api/pair` answer, the `/api/session` answer: `kem_pub` (b64u), `kem_sig` (b64u raw P1363
+  signature over `b"kem\n" + kem_pub`), `pq = "mlkem768+p256"`; `/api/pairkey` and `/api/native-info` also carry `require_pq`.
+- A phone pins `kem_pub` at pairing (or, for phones paired before, at the first sign-in that offers it: it is signed by the
+  pinned identity key). Once pinned, a sign-in answer without it, or with another one, is refused: that would be a downgrade.
+
+Encryption (when `kem_pub` is trusted and the phone can do ML-KEM: Android with Bouncy Castle, iOS 26+ with CryptoKit):
+1. Ephemeral P-256 ECDH with `enc_pub` as in section 5 -> `ecdh_shared` (32 bytes).
+2. ML-KEM-768 encapsulation to `kem_pub` -> `mlkem_ct` (1088 bytes), `mlkem_shared` (32 bytes).
+3. `key = HKDF-SHA256(ikm = ecdh_shared || mlkem_shared, salt = SHA-256(eph_pub_65 || mlkem_ct),
+   info = "obuntu-phone/pw/v2-mlkem768-p256|" + aad, 32)`.
+4. AES-256-GCM as in section 5 (same `aad`, 12-byte random iv).
+5. `wire_blob = 0x02 || eph_pub_65 || mlkem_ct || iv || ciphertext || tag` (a section-5 blob starts with 0x04).
+
+The password stays secret as long as either P-256 or ML-KEM-768 holds. With `require_pq` (the person's "Quantum-safe
+phones only" switch, `obuntu-phone quantum-safe on`, or organisation policy `phone_require_post_quantum = true`) a
+section-5 blob is refused with HTTP 426 and an "update the app" message. Test vector: `post_quantum_password` in
+test-vectors.json (made with OpenSSL 3.5, checked by core.py, Bouncy Castle and CryptoKit).
+
+The TLS link itself negotiates the hybrid `X25519MLKEM768` group (OpenSSL 3.5 default on the computer) with any phone
+whose TLS stack offers it (iOS 26 does; Android as its platform TLS adds it). The web page (WebCrypto) has no ML-KEM yet
+and keeps the section-5 scheme.
+
 ---
 
 ## 6. Native Capabilities Endpoint (`GET /api/native-info`)
