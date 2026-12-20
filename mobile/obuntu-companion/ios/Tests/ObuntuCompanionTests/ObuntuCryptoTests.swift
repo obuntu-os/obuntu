@@ -91,6 +91,55 @@ final class ObuntuCryptoTests: XCTestCase {
         XCTAssertNil(ObuntuCrypto.decryptPassword(encPrivateKey: encPriv, blob: blob, aad: bindId + "x"))
     }
 
+    /// The post-quantum hybrid's KDF and blob, byte for byte with the computer (runs on every OS version).
+    func testPostQuantumHybridMatchesCorePy() throws {
+        let v = try loadVectors()
+        let pq = try XCTUnwrap(v["post_quantum_password"] as? [String: Any])
+        let keys = try XCTUnwrap(v["keys"] as? [String: Any])
+        let idKey = try XCTUnwrap(keys["identity"] as? [String: Any])
+        let encKey = try XCTUnwrap(keys["enc"] as? [String: Any])
+        let sys = try XCTUnwrap(v["system_auth_password"] as? [String: Any])
+        let idPub = try XCTUnwrap(ObuntuCrypto.unb64u(idKey["public_raw_b64u"] as! String))
+        let encPub = try XCTUnwrap(ObuntuCrypto.unb64u(encKey["public_raw_b64u"] as! String))
+        let kemPub = try XCTUnwrap(ObuntuCrypto.unb64u(pq["mlkem768_public_b64u"] as! String))
+        XCTAssertEqual(kemPub.count, ObuntuCrypto.mlkem768PubLen)
+        XCTAssertTrue(ObuntuCrypto.verify(pubRaw: idPub, message: ObuntuCrypto.kemMessage(kemPub),
+                                          rawSig64: try XCTUnwrap(ObuntuCrypto.unb64u(pq["kem_sig_b64u"] as! String))))
+        let ct = try XCTUnwrap(ObuntuCrypto.unb64u(pq["mlkem_ct_b64u"] as! String))
+        let kemShared = hexToData(pq["mlkem_shared_hex"] as! String)
+        let ephPriv = try P256.KeyAgreement.PrivateKey(rawRepresentation: hexToData(sys["ephemeral_private_scalar_hex"] as! String))
+        let key = ObuntuCrypto.derivePasswordKeyPQ(ecdhShared: hexToData(pq["ecdh_shared_hex"] as! String), kemShared: kemShared,
+                                                   ephPubRaw: ObuntuCrypto.pubRaw(ephPriv.publicKey), kemCt: ct, aad: pq["aad"] as! String)
+        XCTAssertEqual(key.withUnsafeBytes { ObuntuCrypto.hexLower(Data($0)) }, pq["hkdf_key_hex"] as? String)
+        let blob = try ObuntuCrypto.encryptPasswordPQWithParams(
+            encPubRaw: encPub, kemCt: ct, kemShared: kemShared,
+            plaintext: Data((pq["password_utf8"] as! String).utf8), aad: pq["aad"] as! String,
+            ephemeralKey: ephPriv, nonce: try AES.GCM.Nonce(data: hexToData(pq["iv_hex"] as! String)))
+        XCTAssertEqual(ObuntuCrypto.b64u(blob), pq["blob_b64u"] as? String)
+        XCTAssertEqual(blob.first, ObuntuCrypto.pqTag)
+    }
+
+    /// CryptoKit ML-KEM-768 interop with OpenSSL 3.5 (iOS 26 / macOS 26 and later; skipped before).
+    func testPostQuantumEncapsulationInterop() throws {
+        guard ObuntuCrypto.postQuantumAvailable else {
+            throw XCTSkip("CryptoKit ML-KEM-768 needs iOS 26 / macOS 26")
+        }
+        let v = try loadVectors()
+        let pq = try XCTUnwrap(v["post_quantum_password"] as? [String: Any])
+        let kemPub = try XCTUnwrap(ObuntuCrypto.unb64u(pq["mlkem768_public_b64u"] as! String))
+        let seed = hexToData(pq["mlkem768_seed_hex"] as! String)
+        let ct = try XCTUnwrap(ObuntuCrypto.unb64u(pq["mlkem_ct_b64u"] as! String))
+        XCTAssertEqual(try ObuntuCrypto.mlkemDecapsulate(seed: seed, publicKey: kemPub, ct: ct), hexToData(pq["mlkem_shared_hex"] as! String))
+        let enc = try XCTUnwrap(try ObuntuCrypto.mlkemEncapsulate(kemPubRaw: kemPub))
+        XCTAssertEqual(enc.ct.count, ObuntuCrypto.mlkem768CtLen)
+        XCTAssertEqual(try ObuntuCrypto.mlkemDecapsulate(seed: seed, publicKey: kemPub, ct: enc.ct), enc.shared)
+        let encKey = try XCTUnwrap((v["keys"] as? [String: Any])?["enc"] as? [String: Any])
+        let out = try ObuntuCrypto.encryptPasswordFor(encPubRaw: try XCTUnwrap(ObuntuCrypto.unb64u(encKey["public_raw_b64u"] as! String)),
+                                                      kemPubRaw: kemPub, password: "hunter2", aad: "card")
+        XCTAssertTrue(out.quantumSafe)
+        XCTAssertEqual(out.blob.count, 1 + 65 + 1088 + 12 + 7 + 16)
+    }
+
     func testQrParsingBothFormats() throws {
         let v = try loadVectors()
         let qrs = try XCTUnwrap(v["qr_uris"] as? [String: Any])

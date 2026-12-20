@@ -23,7 +23,9 @@ ColumnLayout {
     property var info: ({ enabled: false, allowed: true, why_not: "", running: false, urls: [], interfaces: [], devices: [], pairing_seconds: 0,
                           tls_mode: "local-ca", ca_setup_url: "", pair_user: "", polkit_enabled: false, polkit_allowed: true, polkit_why: "",
                           allow_while_locked: true, locked_allowed: true, locked_why: "",
+                          post_quantum: { offered: false, scheme: "P-256", required: false, required_by_policy: false },
                           screen: { active: false, session: null, tools: { scrcpy: false, adb: false, uxplay: false, idevice_id: false, ideviceinfo: false, android_ready: false, ios_ready: false }, devices: [], capabilities: {} } })
+    readonly property var pq: (ph.info && ph.info.post_quantum) ? ph.info.post_quantum : ({ offered: false, scheme: "P-256", required: false, required_by_policy: false })
     readonly property var screenInfo: (ph.info && ph.info.screen) ? ph.info.screen : ({ active: false, session: null, tools: {}, devices: [], capabilities: {} })
     readonly property var screenTools: (screenInfo && screenInfo.tools) ? screenInfo.tools : ({})
     readonly property var screenDevices: (screenInfo && screenInfo.devices) ? screenInfo.devices : []
@@ -170,6 +172,7 @@ ColumnLayout {
             if (op === "closeca") { ph.endCa(); return "ok"; }
             if (op === "polkit") { ph.cmd(["polkit", ph.info.polkit_enabled ? "off" : "on"]); return "ok"; }
             if (op === "locked") { ph.cmd(["locked", ph.info.allow_while_locked ? "off" : "on"]); return "ok"; }
+            if (op === "quantum") { ph.cmd(["quantum-safe", ph.pq.required ? "off" : "on"]); return "ok"; }
             if (op === "remove") { ph.cmd(["remove", arg]); return "ok"; }
             if (op === "screen_mirror") { ph.startScreen("start"); return "ok"; }
             if (op === "screen_dex") { ph.startScreen("dex"); return "ok"; }
@@ -182,6 +185,7 @@ ColumnLayout {
                                     devices: (ph.info.devices || []).map(d => d.name), tls: ph.info.tls_mode || "", ca: !!ph.caCard,
                                     caqr: ph.caCard ? ph.caCard.qr.length : 0, polkit: !!ph.info.polkit_enabled, polkitAllowed: !!ph.info.polkit_allowed,
                                     whileLocked: !!ph.info.allow_while_locked, lockedAllowed: !!ph.info.locked_allowed, user: ph.info.pair_user || "",
+                                    pq: ph.pq.scheme || "", pqRequired: !!ph.pq.required,
                                     polkitWhy: ph.info.polkit_allowed ? "" : (ph.info.polkit_why || ""),
                                     screenActive: !!ph.screenInfo.active,
                                     screenMode: (ph.screenInfo.session && ph.screenInfo.session.mode) ? String(ph.screenInfo.session.mode) : "",
@@ -443,6 +447,23 @@ ColumnLayout {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
                 text: !ph.info.locked_allowed ? String(ph.info.locked_why)
                       : "The screen stays locked and nothing is typed into it; you approve or authenticate on your phone and background work carries on."
+                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+            }
+        }
+        RowLayout {
+            visible: !!ph.info.polkit_enabled && !!ph.pq.offered
+            Layout.fillWidth: true
+            spacing: 10
+            ObToggle {
+                label: "Quantum-safe phones only"
+                enabled: !ph.pq.required_by_policy && !actProc.running
+                checked: !!ph.pq.required
+                onToggled: ph.cmd(["quantum-safe", checked ? "off" : "on"])
+            }
+            Text {
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                text: ph.pq.required_by_policy ? "Your organisation requires post-quantum encryption for passwords sent from a phone."
+                      : "Passwords typed on the phone are sealed with " + ph.pq.scheme + ", so traffic recorded today can't be opened later by a quantum computer. With this on, phone apps too old for it are refused instead of using P-256 alone."
                 color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
             }
         }

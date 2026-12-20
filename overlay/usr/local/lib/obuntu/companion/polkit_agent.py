@@ -172,7 +172,7 @@ class Authenticator:
                  locked_ok: Callable[[], tuple[bool, str]] = core.locked_prompts_allowed, max_tries: int = MAX_TRIES,
                  uid: int | None = None, groups: list[int] | None = None, poll: float = 0.1) -> None:
         self.open_helper, self.desk_factory, self.client_factory = open_helper, desk_factory, client_factory
-        self._enc_key = enc_key or (lambda: core.load_or_create_key(core.config_dir() / "enc.pem"))
+        self._enc_key = enc_key or (lambda: core.load_enc_keys())
         self.phone_enabled = phone_enabled or phone_ready
         self.locked, self.locked_ok, self.max_tries, self.uid, self.groups, self.poll = locked, locked_ok, max_tries, uid, groups, poll
 
@@ -248,7 +248,8 @@ class Authenticator:
     @staticmethod
     def _open(key: Any, ct: str, bound: str) -> bytearray | None:
         try:
-            return core.decrypt_password(key, core.unb64u(ct), bound)
+            rq = bool(getattr(key, "pq", False)) and core.require_pq()   # only when this computer offers ML-KEM
+            return core.decrypt_password(key, core.unb64u(ct), bound, require_pq=rq)
         except Exception:
             return None
 
@@ -492,7 +493,7 @@ def askpass(prompt: str, *, desk: DeskPrompt | None = None, client: BusClient | 
     prog = program or _chain_name()
     card = {"kind": "system-auth", "id": bound, "summary": text, "action_id": "org.obuntu.sudo", "program": prog, "account": user,
             "deadline": time.time() + PHONE_CARD_S}
-    key = enc_key or core.load_or_create_key(core.config_dir() / "enc.pem")
+    key = enc_key or core.load_enc_keys()
     try:
         ans = permission.ask_round(card=card, desk_fn=lambda d: d.password("Obuntu", f"{text}\n\nAsked by: {prog}\nAccount: {user}", "Password"),
                                    desk=desk, client=client, locked=locked, locked_ok=locked_ok, decrypt=lambda ct: Authenticator._open(key, ct, bound))

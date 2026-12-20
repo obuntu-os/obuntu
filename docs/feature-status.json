@@ -1596,6 +1596,13 @@
       "verified": "Live obuntu-phone service running on Precision 7680 (tailscale0:47800, local-ca) plus full 44/44 phone_e2e QR+PAM 2FA pairing and prompt verification."
     },
     {
+      "id": "phone-post-quantum",
+      "name": "Quantum-safe phone passwords",
+      "description": "Every password typed on a paired phone (the pairing password, Obuntu password cards, and root / polkit / sudo prompts answered on the phone) is sealed with a post-quantum hybrid: ML-KEM-768 (FIPS 203) plus P-256, so traffic recorded today cannot be opened later by a quantum computer as long as either half holds. The computer's ML-KEM key comes from OpenSSL 3.5, is signed by its identity key and pinned by the phone (a later reply without it is refused as a downgrade). Android uses Bouncy Castle; iPhones use CryptoKit on iOS 26 and later, and older iPhones and the web page keep P-256 + AES-GCM. \"Quantum-safe phones only\" in the Phone companion panel (obuntu-phone quantum-safe on), or organisation policy phone_require_post_quantum, refuses anything else with an \"update the app\" message. The phone link's TLS also negotiates X25519MLKEM768 with phones that offer it. Tested with the stand-in phone and shared test vectors (OpenSSL, Bouncy Castle and CryptoKit in CI); not yet with a real phone.",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
       "id": "ai-grok-openai-threads",
       "name": "Grok and OpenAI in AI threads",
       "description": "Grok (xAI's Grok Build CLI, signed in with your browser, or an xAI API key) and OpenAI with an API key (through the Codex CLI; ChatGPT Plus/Pro stays as the Codex provider) are Threads providers next to Claude, Codex, Gemini, Antigravity and OpenCode: one-click install and sign-in from the AI Hub, routing by job and quota, and a Grok row in AI Usage with the plan figure from `grok usage` when it reports one. Not tried with a real Grok or OpenAI account yet.",

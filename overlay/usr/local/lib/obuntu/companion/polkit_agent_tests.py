@@ -31,7 +31,7 @@ sys = _sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-from companion import cards, core, permission, polkit_agent, server  # noqa: E402
+from companion import cards, core, mlkem, permission, polkit_agent, server  # noqa: E402
 from companion.permission import BusClient  # noqa: E402
 
 try:
@@ -543,6 +543,28 @@ class LockedScreen(unittest.TestCase):
 # --------------------------------------------------------------------------- the helper transports
 
 class Transports(unittest.TestCase):
+
+    def test_cli_quantum_safe_on_off_and_status(self):
+        env = Env(self)
+        cli = importlib.machinery.SourceFileLoader("obuntu_phone_cli2", str(BIN)).load_module()
+        with mock.patch.dict(os.environ, {"OBUNTU_PHONE_NO_SYSTEMD": "1"}), mock.patch.object(core, "config_dir", lambda: env.cfg), \
+             mock.patch.object(core, "run_dir", lambda: env.run), mock.patch.object(core, "list_interfaces", lambda runner=None: []):
+            def run(*a):
+                o = io.StringIO()
+                with redirect_stdout(o), redirect_stderr(io.StringIO()):
+                    rc = cli.main(["obuntu-phone", *a])
+                return rc, o.getvalue()
+            s = json.loads(run("status", "--json")[1])
+            self.assertEqual(s["post_quantum"]["scheme"], "ML-KEM-768 + P-256" if mlkem.available() else "P-256")
+            self.assertFalse(s["post_quantum"]["required"], "off by default")
+            if mlkem.available():
+                self.assertEqual(run("quantum-safe", "on")[0], 0)
+                self.assertTrue(json.loads(run("status", "--json")[1])["post_quantum"]["required"])
+                self.assertTrue(core.load_prefs()["require_pq"])
+                self.assertTrue(core.load_prefs()["allow_while_locked"], "the other switch is kept")
+                self.assertEqual(run("quantum-safe", "off")[0], 0)
+                self.assertFalse(core.load_prefs()["require_pq"])
+
     def test_setuid_style_helper_gets_the_cookie_on_stdin(self):
         d = pathlib.Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, d, True)
         script = d / "helper"

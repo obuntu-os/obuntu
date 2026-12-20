@@ -22,6 +22,18 @@ public struct PairKeyInfo: Sendable {
     public let user: String
     public let srvPubRaw: Data
     public let encPubRaw: Data
+    public var kemPubRaw: Data? = nil
+}
+
+/// The computer's ML-KEM-768 key from a reply, only when its identity key signed it; nil when none is offered.
+func trustedKem(srvPubRaw: Data, _ obj: [String: Any]) throws -> Data? {
+    guard let kemB64 = obj["kem_pub"] as? String, !kemB64.isEmpty else { return nil }
+    guard let kem = ObuntuCrypto.unb64u(kemB64), kem.count == ObuntuCrypto.mlkem768PubLen,
+          let sig = ObuntuCrypto.unb64u((obj["kem_sig"] as? String) ?? ""),
+          ObuntuCrypto.verify(pubRaw: srvPubRaw, message: ObuntuCrypto.kemMessage(kem), rawSig64: sig) else {
+        throw CompanionClientError(status: 502, message: "The computer's post-quantum key could not be verified.")
+    }
+    return kem
 }
 
 /// Async URLSession + SSE client for Obuntu Companion.
@@ -86,7 +98,8 @@ public final class CompanionClient: ObservableObject {
               ObuntuCrypto.verify(pubRaw: srvPub, message: ObuntuCrypto.encMessage(encPub), rawSig64: encSig) else {
             throw CompanionClientError(status: 502, message: "This is not the computer in the QR code.")
         }
-        return PairKeyInfo(user: (obj["user"] as? String) ?? "", srvPubRaw: srvPub, encPubRaw: encPub)
+        return PairKeyInfo(user: (obj["user"] as? String) ?? "", srvPubRaw: srvPub, encPubRaw: encPub,
+                           kemPubRaw: try trustedKem(srvPubRaw: srvPub, obj))
     }
 
     public func pair(qr: QrPairingPayload, deviceName: String, loginPassword: String) async throws -> PairedHost {
@@ -97,11 +110,12 @@ public final class CompanionClient: ObservableObject {
         let cleanName = String(deviceName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(32))
         let finalName = cleanName.isEmpty ? "iPhone" : cleanName
         let sig = try signingKey.sign(ObuntuCrypto.pairMessage(token: qr.token, name: finalName, nonce: nonce))
-        let pwBlob = try ObuntuCrypto.encryptPassword(
+        let pwBlob = try ObuntuCrypto.encryptPasswordFor(
             encPubRaw: pk.encPubRaw,
+            kemPubRaw: pk.kemPubRaw,
             password: loginPassword,
             aad: ObuntuCrypto.pairBind(token: qr.token, nonce: nonce)
-        )
+        ).blob
 
         let payload: [String: String] = [
             "token": qr.token,
@@ -161,7 +175,8 @@ public final class CompanionClient: ObservableObject {
             srvPubB64u: srvB64,
             encPubB64u: encB64,
             tlsSpkiPin: qr.spkiPinB64u ?? "",
-            loginUser: pk.user
+            loginUser: pk.user,
+            kemPubB64u: (try trustedKem(srvPubRaw: srvPub, obj)).map { ObuntuCrypto.b64u($0) }
         )
         hosts.removeAll { $0.deviceId == host.deviceId }
         hosts.append(host)
@@ -281,7 +296,10 @@ public final class CompanionClient: ObservableObject {
         guard let host = activeHost, let encPub = ObuntuCrypto.unb64u(host.encPubB64u) else {
             throw CompanionClientError(status: 400, message: "No active paired host.")
         }
-        let blob = try ObuntuCrypto.encryptPassword(encPubRaw: encPub, password: password, aad: card.id)
+        _ = try await ensureSession(for: host)          // sign-in first: it may have just learnt the computer's ML-KEM key
+        let current = hosts.first { $0.deviceId == host.deviceId } ?? host
+        let kem = current.kemPubB64u.flatMap { ObuntuCrypto.unb64u($0) }
+        let blob = try ObuntuCrypto.encryptPasswordFor(encPubRaw: encPub, kemPubRaw: kem, password: password, aad: card.id).blob
         let body: [String: Any] = [
             "id": card.id,
             "seen": card.seen,
@@ -442,6 +460,18 @@ public final class CompanionClient: ObservableObject {
               let encSig = ObuntuCrypto.unb64u(encSigB64),
               ObuntuCrypto.verify(pubRaw: srvPub, message: ObuntuCrypto.encMessage(encPub), rawSig64: encSig) else {
             throw CompanionClientError(status: statusCode, message: "Could not verify computer during sign-in.")
+        }
+        // The ML-KEM key must stay what was pinned: dropping it would quietly downgrade passwords to P-256 alone.
+        let kemNow = try trustedKem(srvPubRaw: srvPub, obj)
+        if let pinned = host.kemPubB64u, !pinned.isEmpty {
+            guard let k = kemNow, ObuntuCrypto.b64u(k) == pinned else {
+                throw CompanionClientError(status: 502, message: "The computer's post-quantum key changed or disappeared.")
+            }
+        } else if let k = kemNow, let i = hosts.firstIndex(where: { $0.deviceId == host.deviceId }) {
+            // paired before the computer offered it: learn it now (signed by the pinned identity key) and keep it
+            hosts[i].kemPubB64u = ObuntuCrypto.b64u(k)
+            if activeHost?.deviceId == host.deviceId { activeHost = hosts[i] }
+            store.saveHosts(hosts)
         }
         sessionToken = tok
         return tok

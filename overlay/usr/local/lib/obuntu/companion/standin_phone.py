@@ -33,6 +33,8 @@ class Phone:
         self.device = ""
         self.srv_pub = b""
         self.enc_pub = b""
+        self.kem_pub = b""          # ML-KEM-768 key when the computer offers the post-quantum hybrid
+        self.classical_only = False  # act like an old phone app that cannot do ML-KEM (tests)
         self.session = ""
         self.name = "Phone"
         self.pin_tls = pin_tls
@@ -84,9 +86,10 @@ class Phone:
         if core.fingerprint(srv_pub) != frag["k"] or not core.verify_sig(srv_pub, core.enc_message(enc_pub), core.unb64u(pk["enc_sig"])):
             raise PhoneError("not the computer in the QR code")
         self.login_user = pk.get("user", "")
+        kem_pub = self._trusted_kem(srv_pub, pk)
         nonce = core.b64u(os.urandom(16))
         sig = core.sign(self.key, core.pair_message(frag["t"], name, nonce))
-        ct = core.encrypt_password(enc_pub, pw.encode(), core.pair_bind(frag["t"], nonce))
+        ct = self._encrypt(enc_pub, kem_pub, pw.encode(), core.pair_bind(frag["t"], nonce))
         body = json.dumps({"token": frag["t"], "name": name, "pub": core.b64u(core.pub_raw(self.key)), "nonce": nonce,
                            "sig": core.b64u(sig), "pw": core.b64u(ct)}).encode()
         status, hdrs, out = self._send("POST", "/api/pair", {"Content-Type": "application/json"}, body)
@@ -102,7 +105,22 @@ class Phone:
         if not core.verify_sig(srv, core.enc_message(core.unb64u(j["enc_pub"])), core.unb64u(j["enc_sig"])):
             raise PhoneError("bad encryption key signature")
         self.device, self.srv_pub, self.enc_pub = j["device"], srv, core.unb64u(j["enc_pub"])
+        self.kem_pub = self._trusted_kem(srv, j)
         return j
+
+    def _trusted_kem(self, srv_pub: bytes, j: dict) -> bytes:
+        """The computer's ML-KEM-768 key, only when its identity key signed it (like enc_pub)."""
+        if self.classical_only or not j.get("kem_pub"):
+            return b""
+        kem = core.unb64u(j["kem_pub"])
+        if not core.verify_sig(srv_pub, core.kem_message(kem), core.unb64u(j.get("kem_sig", ""))):
+            raise PhoneError("bad post-quantum key signature")
+        return kem
+
+    def _encrypt(self, enc_pub: bytes, kem_pub: bytes, value: bytes, bound: str) -> bytes:
+        if kem_pub:
+            return core.encrypt_password_pq(enc_pub, kem_pub, value, bound)
+        return core.encrypt_password(enc_pub, value, bound)
 
     # ---- signed requests
     def signed(self, method: str, path: str, obj: Any = None, session: str = "", *, ts: float | None = None, nonce: str | None = None,
@@ -154,5 +172,5 @@ class Phone:
         return self.call("POST", "/api/answer", {"id": card["id"], "seen": card["seen"], "decision": decision, **extra})
 
     def send_password(self, card: dict, value: str) -> tuple[int, Any]:
-        ct = core.encrypt_password(self.enc_pub, value.encode(), card["id"])
+        ct = self._encrypt(self.enc_pub, self.kem_pub, value.encode(), card["id"])
         return self.call("POST", "/api/password", {"id": card["id"], "seen": card["seen"], "ct": core.b64u(ct)})
