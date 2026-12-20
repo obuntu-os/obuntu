@@ -59,7 +59,7 @@ group_packages() {
     phone)    echo "obuntu-phone" ;;
     android)  echo "obuntu-android" ;;
     malware-light) echo "clamav clamav-freshclam rkhunter" ;;
-    malware-full)  echo "clamav clamav-freshclam clamav-daemon rkhunter" ;;
+    malware-full)  echo "clamav clamav-freshclam clamav-daemon clamdscan rkhunter" ;;
     *)        return 1 ;;
   esac
 }
