@@ -1139,6 +1139,9 @@ extern "C" fn sig_tramp_info(sig: i32, info: *mut u8, ctx: *mut c_void) {
         SIG_TRAMP_DEPTH.with(|d| d.set(prev_depth));
         return;
     }
+    if is_fatal {
+        crate::loader::note_fatal_signal(sig, info as *const u8, ctx as *const u8);
+    }
     let mut mi = [0u8; 128];
     if !info.is_null() {
         let errno = abi::linux_to_mac_errno(unsafe { (info.add(4) as *const i32).read_unaligned() });
