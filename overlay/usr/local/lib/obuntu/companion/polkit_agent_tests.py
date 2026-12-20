@@ -581,24 +581,76 @@ class Transports(unittest.TestCase):
 
     def test_hyprpolkitagent_steps_aside_and_always_comes_back(self):
         calls: list = []
+        state = pathlib.Path(tempfile.mkdtemp())
+        nosleep = lambda s: None
+        no_shell = lambda: False
 
         def run(argv, **kw):
             calls.append(argv)
             return subprocess.CompletedProcess(argv, 0)
-        polkit_agent.release_desk_agent(run)
+        polkit_agent.release_desk_agent(run, state=state, sleep=nosleep)
+        self.assertTrue((state / "polkit-desk-off").exists(), "the shell's own prompt is told to step aside")
         self.assertEqual(calls[0], ["systemctl", "--user", "stop", "hyprpolkitagent.service"])
         self.assertEqual(calls[1][:4], ["pkill", "-u", str(os.getuid()), "-f"])
         calls.clear()
-        self.assertTrue(polkit_agent.restore_desk_agent(run))
+        self.assertTrue(polkit_agent.restore_desk_agent(run, state=state, sleep=nosleep, shell_running=no_shell))
+        self.assertFalse((state / "polkit-desk-off").exists(), "the shell's prompt may come back")
         self.assertEqual(calls[0], ["systemctl", "--user", "start", "hyprpolkitagent.service"])
         calls.clear()
 
         def run2(argv, **kw):
             calls.append(argv)
             return subprocess.CompletedProcess(argv, 1 if argv[0] == "systemctl" else 0)
-        self.assertTrue(polkit_agent.restore_desk_agent(run2, exists=lambda p: p.endswith("hyprpolkitagent")), "falls back to a transient unit")
+        self.assertTrue(polkit_agent.restore_desk_agent(run2, exists=lambda p: p.endswith("hyprpolkitagent"), state=state,
+                                                        sleep=nosleep, shell_running=no_shell), "falls back to a transient unit")
         self.assertEqual(calls[-1][0], "systemd-run")
-        self.assertFalse(polkit_agent.restore_desk_agent(lambda a, **k: subprocess.CompletedProcess(a, 1), exists=lambda p: False))
+        self.assertFalse(polkit_agent.restore_desk_agent(lambda a, **k: subprocess.CompletedProcess(a, 1), exists=lambda p: False,
+                                                         state=state, sleep=nosleep, shell_running=no_shell))
+
+    def test_the_shells_own_prompt_comes_back_instead_of_hyprpolkitagent(self):
+        state = pathlib.Path(tempfile.mkdtemp())
+        (state / "polkit-desk-off").write_text("x")
+        (state / "polkit-shell.pid").write_text("%d\n" % os.getpid())
+        calls: list = []
+        run = lambda argv, **kw: calls.append(argv) or subprocess.CompletedProcess(argv, 0)
+        real = polkit_agent.shell_agent_registered
+        polkit_agent.shell_agent_registered = lambda st=None: True
+        try:
+            self.assertTrue(polkit_agent.restore_desk_agent(run, state=state, sleep=lambda s: None, shell_running=lambda: True))
+        finally:
+            polkit_agent.shell_agent_registered = real
+        self.assertFalse((state / "polkit-desk-off").exists())
+        self.assertEqual(calls, [], "hyprpolkitagent is not started while the shell's prompt is registered")
+
+    def test_desk_helper_and_fallback_unit(self):
+        overlay = pathlib.Path(__file__).resolve().parents[5]
+        helper = overlay / "usr/local/bin/obuntu-polkit-desk"
+        self.assertTrue(os.access(helper, os.X_OK))
+        self.assertEqual(subprocess.run(["sh", "-n", str(helper)]).returncode, 0)
+        home = pathlib.Path(tempfile.mkdtemp())
+        st = home / ".local/state/obuntu"
+        st.mkdir(parents=True)
+        (st / "polkit-desk-off").write_text("x")
+        env = {"HOME": str(home), "PATH": "/usr/bin:/bin"}
+        self.assertEqual(subprocess.run([str(helper), "fallback-needed"], env=env, timeout=10).returncode, 1,
+                         "the phone agent is in charge: no hyprpolkitagent")
+        self.assertEqual(subprocess.run([str(helper), "status"], env=env, capture_output=True, text=True, timeout=10).stdout.strip(), "phone")
+        dropin = (overlay / "etc/systemd/user/hyprpolkitagent.service.d/obuntu.conf").read_text()
+        self.assertIn("ExecCondition=/usr/local/bin/obuntu-polkit-desk fallback-needed", dropin)
+        conf = (overlay / "usr/share/obuntu/hypr/hyprland.conf").read_text()
+        self.assertNotRegex(conf, r"(?m)^exec-once *= *.*hyprpolkitagent", "the shell is the agent; the unit is only the fallback")
+        qml = (overlay / "usr/share/obuntu/quickshell/overlays/PolkitPrompt.qml").read_text()
+        for need in ("import Quickshell.Services.Polkit", "polkit-desk-off", "polkit-shell.pid", 'field.text = ""'):
+            self.assertIn(need, qml)
+        self.assertIn("PolkitPrompt {", (overlay / "usr/share/obuntu/quickshell/shell.qml").read_text())
+
+    def test_shell_agent_registered_needs_a_live_quickshell_pid(self):
+        state = pathlib.Path(tempfile.mkdtemp())
+        self.assertFalse(polkit_agent.shell_agent_registered(state))
+        (state / "polkit-shell.pid").write_text("%d\n" % os.getpid())        # this test process is python, not quickshell
+        self.assertFalse(polkit_agent.shell_agent_registered(state))
+        (state / "polkit-shell.pid").write_text("garbage")
+        self.assertFalse(polkit_agent.shell_agent_registered(state))
 
     def test_unit_and_launcher_files(self):
         lib = pathlib.Path(__file__).resolve().parents[1]

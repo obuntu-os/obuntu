@@ -388,8 +388,40 @@ def run_gio(agent: Agent, stop: threading.Event | None = None) -> int:
 DESK_AGENT_RE = r"^(/usr/libexec/hyprpolkitagent|/usr/lib/polkit-kde-authentication-agent-1|hyprpolkitagent)( |$)"
 
 
-def release_desk_agent(run: Callable[..., Any] = subprocess.run) -> None:
-    """Stop hyprpolkitagent (its unit, and the copy the compositor started) so this agent can register."""
+def _state_dir() -> pathlib.Path:
+    return pathlib.Path(os.environ.get("XDG_STATE_HOME") or (pathlib.Path.home() / ".local/state")) / "obuntu"
+
+
+def shell_agent_registered(state: pathlib.Path | None = None) -> bool:
+    """True while the Obuntu shell's own polkit prompt (PolkitPrompt.qml) is the registered agent: it keeps its PID in
+    polkit-shell.pid, and that PID is still a running quickshell."""
+    state = state or _state_dir()
+    try:
+        pid = int((state / "polkit-shell.pid").read_text().strip())
+        return pathlib.Path(f"/proc/{pid}/comm").read_text().strip() == "quickshell"
+    except (OSError, ValueError):
+        return False
+
+
+def _wait(cond: Callable[[], bool], secs: float, sleep: Callable[[float], None] = time.sleep) -> bool:
+    for _ in range(int(secs / 0.25)):
+        if cond():
+            return True
+        sleep(0.25)
+    return cond()
+
+
+def release_desk_agent(run: Callable[..., Any] = subprocess.run, state: pathlib.Path | None = None,
+                       sleep: Callable[[float], None] = time.sleep) -> None:
+    """Ask the desk's agent to step aside so this one can register: the Obuntu shell's prompt (a flag file it watches),
+    and hyprpolkitagent (its unit, and the copy the compositor started)."""
+    state = state or _state_dir()
+    try:
+        state.mkdir(parents=True, exist_ok=True)
+        (state / "polkit-desk-off").write_text("obuntu-polkit-agent\n")
+    except OSError:
+        pass
+    _wait(lambda: not shell_agent_registered(state), 4.0, sleep)
     for argv in (["systemctl", "--user", "stop", "hyprpolkitagent.service"], ["pkill", "-u", str(os.getuid()), "-f", DESK_AGENT_RE]):
         try:
             run(argv, capture_output=True, timeout=10)
@@ -397,8 +429,23 @@ def release_desk_agent(run: Callable[..., Any] = subprocess.run) -> None:
             pass
 
 
-def restore_desk_agent(run: Callable[..., Any] = subprocess.run, exists: Callable[[str], bool] = os.path.exists) -> bool:
-    """ExecStopPost: the desk is never left without a polkit prompt. Starts hyprpolkitagent's unit, else a transient copy."""
+def restore_desk_agent(run: Callable[..., Any] = subprocess.run, exists: Callable[[str], bool] = os.path.exists,
+                       state: pathlib.Path | None = None, sleep: Callable[[float], None] = time.sleep,
+                       shell_running: Callable[[], bool] | None = None) -> bool:
+    """ExecStopPost: the desk is never left without a polkit prompt. The Obuntu shell's prompt takes over again when the
+    shell runs; otherwise hyprpolkitagent's unit, else a transient copy."""
+    state = state or _state_dir()
+    try:
+        (state / "polkit-desk-off").unlink()
+    except OSError:
+        pass
+    if shell_running is None:
+        shell_running = lambda: run(["pgrep", "-u", str(os.getuid()), "-x", "quickshell"], capture_output=True, timeout=5).returncode == 0
+    try:
+        if shell_running() and _wait(lambda: shell_agent_registered(state), 8.0, sleep):
+            return True
+    except (OSError, subprocess.SubprocessError):
+        pass
     try:
         if run(["systemctl", "--user", "start", "hyprpolkitagent.service"], capture_output=True, timeout=15).returncode == 0:
             return True

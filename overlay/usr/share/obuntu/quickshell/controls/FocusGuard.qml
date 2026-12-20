@@ -58,7 +58,8 @@ Singleton {
     Timer { id: lockRestart; interval: 5000; onTriggered: lockWatch.running = true }
 
     property var authWindows: ({})                  // "0xaddr" -> class
-    readonly property bool authOpen: Object.keys(g.authWindows).length > 0
+    property bool shellAuth: false                  // Obuntu's own polkit prompt (overlays/PolkitPrompt.qml) is up
+    readonly property bool authOpen: g.shellAuth || Object.keys(g.authWindows).length > 0
     property int focusEpoch: 0
     property int modalCount: 0
     readonly property bool modalOpen: g.modalCount > 0

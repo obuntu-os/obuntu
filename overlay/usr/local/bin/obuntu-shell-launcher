@@ -89,6 +89,9 @@ if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null 
 fi
 
 start_waybar() {
+  # Without the Obuntu shell nothing asks for passwords: bring the fallback polkit agent up
+  # (its ExecCondition lets it run because the shell's prompt never registered).
+  systemctl --user start --no-block hyprpolkitagent.service >/dev/null 2>&1 || true
   nohup waybar -c "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/config.jsonc" -s "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/style.css" >"$WB_LOG" 2>&1 &
 }
 
