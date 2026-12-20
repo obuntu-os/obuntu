@@ -1,0 +1,41 @@
+#!/bin/sh
+# obuntu-polkit-desk: which program asks for your password at the desk.
+#
+# Obuntu's shell is the session's polkit agent (overlays/PolkitPrompt.qml): root and permission
+# requests show an Obuntu card. hyprpolkitagent is kept only as a fallback for when the shell is
+# not running (hyprpolkitagent.service runs `obuntu-polkit-desk fallback-needed` as its ExecCondition).
+#
+#   obuntu-polkit-desk status            who answers now: shell | phone | fallback | none
+#   obuntu-polkit-desk fallback-needed   exit 0 when hyprpolkitagent should run, 1 when it should not
+set -u
+state="${XDG_STATE_HOME:-$HOME/.local/state}/obuntu"
+
+shell_registered() {
+    pid=$(cat "$state/polkit-shell.pid" 2>/dev/null) || return 1
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = quickshell ]
+}
+shell_running() { pgrep -u "$(id -u)" -x quickshell >/dev/null 2>&1; }
+
+case "${1:-status}" in
+    fallback-needed)
+        # The phone companion's agent is in charge: it stops hyprpolkitagent itself.
+        [ -e "$state/polkit-desk-off" ] && exit 1
+        # At login the shell starts a few seconds after the session: give its prompt time to register.
+        i=0
+        while [ "$i" -lt 20 ]; do
+            shell_registered && exit 1
+            sleep 1
+            i=$((i + 1))
+        done
+        exit 0 ;;
+    status)
+        if [ -e "$state/polkit-desk-off" ]; then echo phone
+        elif shell_registered; then echo shell
+        elif systemctl --user -q is-active hyprpolkitagent.service 2>/dev/null; then echo fallback
+        elif shell_running; then echo starting
+        else echo none
+        fi ;;
+    -h|--help|help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) echo "usage: obuntu-polkit-desk status|fallback-needed" >&2; exit 2 ;;
+esac
