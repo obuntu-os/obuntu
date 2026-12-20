@@ -2196,6 +2196,12 @@ fn mac_child_env(envp: *const *const c_char) -> (Option<i32>, OwnedEnv) {
     if !boot.is_empty() {
         extra.push(("OBUNTU_MAC_SPECIAL_BOOTSTRAP", boot.as_str()));
     }
+    // The app's own broker dir: helpers whose environment the app built itself must
+    // still reach the same per-app broker if they reconnect.
+    let ipc_dir = std::env::var("OBUNTU_MAC_IPC_RUNTIME_DIR").unwrap_or_default();
+    if !ipc_dir.is_empty() {
+        extra.push(("OBUNTU_MAC_IPC_RUNTIME_DIR", ipc_dir.as_str()));
+    }
     (fd, build_env(envp, &extra))
 }
 

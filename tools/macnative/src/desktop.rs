@@ -22,6 +22,11 @@ pub fn open(target: &str) {
             c
         }
     };
+    // Whatever opens (browser, another app, another Mac app) is a separate app: it must
+    // not inherit this app's private Mach broker.
+    for k in ["OBUNTU_MAC_IPC_RUNTIME_DIR", "OBUNTU_MAC_BROKER_FD", "OBUNTU_MAC_SPECIAL_BOOTSTRAP"] {
+        cmd.env_remove(k);
+    }
     let _ = cmd.stdin(std::process::Stdio::null()).spawn();
 }
 

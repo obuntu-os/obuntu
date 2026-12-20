@@ -1578,6 +1578,20 @@ fn pack_from_parts(bytes: Vec<u8>, ools: Vec<(u32, u32)>, ool_fds: Vec<i32>, rec
 
 fn runtime_paths() -> Option<(String, String, String)> {
     let uid = unsafe { getuid() };
+    // Unit tests never talk to the user's live broker (running Mac apps depend on it):
+    // each test run gets its own private runtime dir, inherited by the child processes
+    // that cross-process tests spawn.
+    #[cfg(test)]
+    {
+        static TEST_DIR: std::sync::Once = std::sync::Once::new();
+        TEST_DIR.call_once(|| {
+            if std::env::var_os("OBUNTU_MAC_IPC_RUNTIME_DIR").is_none() {
+                let d = std::env::temp_dir().join(format!("obuntu-mac-ipc-test-{}", std::process::id()));
+                let _ = std::fs::create_dir_all(&d);
+                std::env::set_var("OBUNTU_MAC_IPC_RUNTIME_DIR", &d);
+            }
+        });
+    }
     let base = std::env::var("OBUNTU_MAC_IPC_RUNTIME_DIR")
         .ok()
         .filter(|s| !s.is_empty())
