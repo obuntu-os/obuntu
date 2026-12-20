@@ -1142,6 +1142,7 @@ pub fn run(path: &str, args: &[String]) -> Result<i32, String> {
     let _ = MAIN_DIR.set(dir_of(&abs));
     libsystem::set_executable_path(&abs);
     libsystem::set_args(&abs, args);
+    per_app_ipc_dir();
     crate::telemetry::ensure_started();
     crate::frameworks::dispatch::mark_main_thread();
     let prof = std::env::var_os("OBUNTU_MAC_PROFILE_STARTUP").is_some();
@@ -1661,4 +1662,36 @@ pub extern "C" fn dyld_is_memory_immutable(addr: u64, len: usize) -> bool {
         }
     }
     false
+}
+
+/// Each Mac app gets its own Mach broker (bootstrap namespace), in a runtime dir named
+/// after its bundle id, so no other app, test run or broker failure can disturb it.
+/// The app's own helper processes inherit the setting (environment), so they share
+/// it with their parent; a second launch of the same app finds the first copy there.
+fn per_app_ipc_dir() {
+    if std::env::var_os("OBUNTU_MAC_IPC_RUNTIME_DIR").is_some() {
+        return; // inherited from the parent app, or set explicitly
+    }
+    let id = crate::frameworks::corefoundation::cf::bridge::bundle_identifier_string()
+        .unwrap_or_else(|| {
+            std::path::Path::new(&crate::libsystem::executable_path())
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "unknown".into())
+        });
+    let safe: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' }).collect();
+    let uid = unsafe { libc_getuid() };
+    let base = std::env::var("XDG_RUNTIME_DIR").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| format!("/run/user/{uid}"));
+    let dir = format!("{base}/obuntu-mac/apps/{safe}");
+    if std::fs::create_dir_all(&dir).is_ok() {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(format!("{base}/obuntu-mac"), std::fs::Permissions::from_mode(0o700));
+        let _ = std::fs::set_permissions(format!("{base}/obuntu-mac/apps"), std::fs::Permissions::from_mode(0o700));
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        std::env::set_var("OBUNTU_MAC_IPC_RUNTIME_DIR", &dir);
+    }
+}
+extern "C" {
+    #[link_name = "getuid"]
+    fn libc_getuid() -> u32;
 }
