@@ -378,7 +378,7 @@ fn pop_ups_are_rate_limited_then_summarised() {
     assert_eq!(f.store.all().len(), 6);
     let titles = f.popup_titles();
     assert_eq!(&titles[..2], ["app0 stopped unexpectedly", "app1 stopped unexpectedly"]);
-    assert!(titles[2].ends_with("more problems found"));
+    assert_eq!(titles[2], "1 more problem found", "singular for one");
     assert!(f.popups.borrow().len() <= 3);
 }
 

@@ -28,6 +28,16 @@ expect "another app's pop-up that says it stopped has Ask AI too (urgency normal
 expect "a chat message has none" bash -c '! grep -q "Ask AI about: Mia" <<<"$0"' "$d"
 ipc notifications askai 9 >/dev/null; sleep 0.8
 expect "it sends the app name and the notification text" bash -c 'grep -q "\"--from\", \"notification\", \"--id\", \"9\", \"--title\", \"Zyxqa App stopped\", \"--body\", \"libc++abi: terminating" "$0" && grep -q "\"--component\", \"Zyxqa App\"" "$0"' "$CALLS"
+# 3b. A click (or Enter) on a notification opens what it is about: a Doctor problem opens the Problems window
+NCALLS="$T/home/notify-calls.log"
+expect "a Doctor notification is listed" grep -q "Obuntu Doctor: Zyxqa Player stopped unexpectedly" <<<"$d"
+: > "$NCALLS"
+ipc notifications openitem 10 >/dev/null; sleep 0.8
+expect "clicking it runs obuntu-notify-ctl open 10" grep -q '\["open", "10"\]' "$NCALLS"
+ipc notifications open >/dev/null; sleep 1.0
+: > "$NCALLS"
+ipc notifications openitem 8 >/dev/null; sleep 0.8
+expect "a plain chat line with nothing to open is not run" bash -c '! grep -q "\"open\"" "$0"' "$NCALLS"
 ipc notifications close >/dev/null
 
 # 4. The card: what is shared and where it goes, nothing sent before Send

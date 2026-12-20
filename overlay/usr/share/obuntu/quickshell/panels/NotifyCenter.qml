@@ -44,6 +44,14 @@ Scope {
         return nc.errorRx.test((n.summary || "") + "\n" + (n.body || "").replace(/<[^>]*>/g, " "));
     }
     // The notification's own text goes along, so it works for any app and after the pop-up is gone
+    // A click (or Enter) on a notification opens what it is about: an Obuntu Doctor problem in the Problems
+    // window, the pop-up's own action, or the app that sent it (obuntu-notify-ctl open). The panel closes.
+    function openItem(n) {
+        if (!nc.opensSomething(n)) return;
+        nc.ctl(["open", String(n.id)]);
+        nc.open = false;
+    }
+    function opensSomething(n) { return !!n && (n.app === "Obuntu Doctor" || n.on_screen || (n.desktop_entry || "") !== ""); }
     function askAi(n) {
         Quickshell.execDetached(["obuntu-ai", "explain", "--from", "notification", "--id", String(n.id),
                                  "--title", n.summary || "", "--body", (n.body || "").replace(/<[^>]*>/g, " "),
@@ -54,6 +62,7 @@ Scope {
     IpcHandler {
         target: "notifications"
         function askai(id: string): void { const n = nc.items.find(x => String(x.id) === id); if (n) nc.askAi(n); }
+        function openitem(id: string): void { const n = nc.items.find(x => String(x.id) === id); if (n) nc.openItem(n); }
         function toggle(): void { nc.toggle(nc.targetScreen || Quickshell.screens[0], -1); }
         function open(): void { nc.targetScreen = nc.targetScreen || Quickshell.screens[0]; nc.anchorX = -1; nc.open = true; }
         function close(): void { nc.open = false; }
@@ -176,6 +185,7 @@ Scope {
                                     else if (k === Qt.Key_Up) to = index - 1;
                                     else if (k === Qt.Key_Home) to = 0;
                                     else if (k === Qt.Key_End) to = n - 1;
+                                    else if (k === Qt.Key_Return || k === Qt.Key_Enter || k === Qt.Key_Space) { nc.openItem(modelData); ev.accepted = true; return; }
                                     else return;
                                     const it = noteRep.itemAt(Math.max(0, Math.min(n - 1, to)));
                                     if (it) it.forceActiveFocus();
@@ -183,11 +193,15 @@ Scope {
                                 }
                                 Accessible.role: Accessible.ListItem
                                 Accessible.name: (modelData.app || "Notification") + ": " + (modelData.summary || "")
-                                Accessible.description: (modelData.body || "").replace(/<[^>]*>/g, "")
+                                Accessible.description: (modelData.body || "").replace(/<[^>]*>/g, "") + (nc.opensSomething(modelData) ? " Press Enter to open." : "")
                                 Accessible.focusable: true
                                 FocusRing { gap: -Theme.focusWidth }
                                 color: itMa.containsMouse ? Theme.c.surface : "transparent"
-                                MouseArea { id: itMa; anchors.fill: parent; hoverEnabled: true }
+                                MouseArea {
+                                    id: itMa; anchors.fill: parent; hoverEnabled: true
+                                    cursorShape: nc.opensSomething(modelData) ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                    onClicked: if (nc.opensSomething(modelData)) nc.openItem(modelData)
+                                }
                                 Rectangle {
                                     visible: modelData.urgency >= 2
                                     width: 2; radius: 1
@@ -207,7 +221,7 @@ Scope {
                                     }
                                     Text {
                                         Layout.fillWidth: true
-                                        text: modelData.summary
+                                        text: modelData.summary + (itMa.containsMouse && nc.opensSomething(modelData) ? "  ›" : "")
                                         textFormat: Text.PlainText
                                         color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd; font.weight: Font.DemiBold
                                         elide: Text.ElideRight
