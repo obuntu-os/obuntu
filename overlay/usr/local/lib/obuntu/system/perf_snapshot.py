@@ -224,17 +224,47 @@ def is_wrapper(p):
     return p["comm"] in WRAPPERS or cmd_name(p) in WRAPPERS
 
 
+def bundle_app_name(argv):
+    """A program running a macOS app bundle (obuntu-mac open/run …/X.app/…, the AOT
+    runtime, …) is named after that app: CFBundleDisplayName/CFBundleName from its
+    Info.plist, else the bundle's folder name. Helper bundles inside an app count as
+    the outer app."""
+    for a in argv[1:]:
+        i = a.find(".app/")
+        path = a[: i + 4] if i >= 0 else (a if a.endswith(".app") else "")
+        if not path or not path.startswith("/"):
+            continue
+        plist = os.path.join(path, "Contents", "Info.plist")
+        try:
+            import plistlib
+            with open(plist, "rb") as f:
+                info = plistlib.load(f)
+            name = info.get("CFBundleDisplayName") or info.get("CFBundleName")
+            if isinstance(name, str) and name.strip():
+                return name.strip()
+        except Exception:
+            pass
+        return os.path.basename(path)[:-4]
+    return ""
+
+
 def app_name(p):
     wa = web_app_name(p["argv"])
     if wa:
         return wa
+    ba = bundle_app_name(p["argv"])
+    if ba:
+        return ba
     # Interpreters: name the program they run, not "Python"/"Node.js"
     if p["comm"] in INTERPRETERS or os.path.basename(p["exe"]).rstrip("0123456789.") in INTERPRETERS:
         args = p["argv"][1:]
-        while args and args[0].startswith("-") and args[0] not in ("-m",):
+        while args and args[0].startswith("-") and args[0] not in ("-m", "-c", "-e"):
             args = args[1:]
         if len(args) >= 2 and args[0] == "-m":
             return args[1]
+        if args and args[0] in ("-c", "-e"):
+            # inline code (python3 -c "...", node -e "..."): name the interpreter, not the code
+            return ALIASES.get(p["comm"]) or p["comm"]
         if args:
             script = os.path.basename(args[0])
             return desktop_name(script, args[1:]) or script.removesuffix(".py").removesuffix(".js")
