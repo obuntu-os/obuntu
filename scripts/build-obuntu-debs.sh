@@ -460,7 +460,7 @@ exit 0
                     # Obuntu Directory server (optional; the setup wizard installs these on the server only)
                     "samba-ad-dc, samba-ad-provision, samba-dsdb-modules, ldb-tools, chrony, qrencode, "
                     # optional antivirus (obuntu-malware installs them only when Light/Full is chosen)
-                    "clamav, clamav-freshclam, clamav-daemon, rkhunter",
+                    "clamav, clamav-freshclam, clamav-daemon, clamdscan, rkhunter",
         "description": "Obuntu zero-telemetry privacy controls, Trivy/USN/KEV scanner & CE+ diagnostics\n"
                        " Turns off known Canonical, browser and CLI telemetry and Cyber Essentials Plus checks.",
         "postinst": """#!/bin/sh
