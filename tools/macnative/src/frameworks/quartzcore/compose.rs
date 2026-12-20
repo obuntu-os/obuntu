@@ -1502,8 +1502,26 @@ pub fn composite_incremental(
     stride: usize,
     force_full: bool,
 ) -> CompositeOutcome {
+    composite_incremental_scaled(cache_key, root, width, height, 1.0, prev_px, dst, stride, force_full)
+}
+
+/// Composite a layer tree whose geometry is in points into a `width`x`height` pixel
+/// buffer at `scale` pixels per point (the host window's backing scale), so a
+/// remote (CAContext) tree fills a 2x host exactly like it does on a Retina Mac.
+pub fn composite_incremental_scaled(
+    cache_key: u64,
+    root: u64,
+    width: u32,
+    height: u32,
+    scale: f64,
+    prev_px: Option<&[u8]>,
+    dst: &mut [u8],
+    stride: usize,
+    force_full: bool,
+) -> CompositeOutcome {
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
     let mut draws = Vec::new();
-    collect_fast(root, 0.0, 0.0, 1.0, 1.0, 1.0, Some([0, 0, width as i32, height as i32]), &mut draws, 0);
+    collect_fast(root, 0.0, 0.0, scale, scale, 1.0, Some([0, 0, width as i32, height as i32]), &mut draws, 0);
     if std::env::var_os("OBUNTU_MAC_CA_TREE").is_some() && draws.len() >= 2 {
         static DUMP_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = DUMP_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

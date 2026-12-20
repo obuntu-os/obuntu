@@ -70,6 +70,12 @@ pub fn main_screen() -> u64 {
 /// scales the result to the display; Obuntu does the same (Wayland viewporter
 /// presents the larger buffer at the logical size). Apps never see fractional scales.
 pub fn mac_backing_scale(display_scale: f64) -> f64 {
+    // OBUNTU_MAC_SCALE=1|2|3 forces the backing factor (user setting / diagnosis).
+    if let Some(f) = std::env::var("OBUNTU_MAC_SCALE").ok().and_then(|v| v.parse::<f64>().ok()) {
+        if f.is_finite() && f >= 1.0 {
+            return f.round();
+        }
+    }
     if !display_scale.is_finite() || display_scale <= 1.0 {
         1.0
     } else {
