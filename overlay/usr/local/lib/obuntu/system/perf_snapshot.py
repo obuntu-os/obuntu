@@ -7,6 +7,7 @@ queried when it is already awake: running nvidia-smi on a runtime-suspended
 dGPU would wake it and cost battery.
 """
 import glob
+import shlex
 import json
 import os
 import shutil
@@ -140,29 +141,53 @@ _desktop_names = None
 INTERPRETERS = {"python3", "python", "node", "perl", "ruby", "bun", "deno"}
 
 
-def desktop_names():
-    """Executable basename -> Name= from installed .desktop files."""
+def desktop_entries():
+    """Executable basename -> [(Exec arguments, Name=)] from installed .desktop files.
+    Several entries can share one launcher program and differ only in their arguments
+    (`obuntu-mac-app open spotify`, `obuntu-webapp ...`), so every entry is kept."""
     global _desktop_names
     if _desktop_names is None:
         _desktop_names = {}
         dirs = [os.path.expanduser("~/.local/share/applications"), "/usr/local/share/applications",
                 "/usr/share/applications", "/var/lib/flatpak/exports/share/applications"]
         for d in dirs:
-            for f in glob.glob(f"{d}/*.desktop"):
+            for f in sorted(glob.glob(f"{d}/*.desktop")):
                 name = exe = ""
+                args = []
                 for line in read(f).splitlines():
                     if line.startswith("[") and line != "[Desktop Entry]" and (name or exe):
                         break
                     if line.startswith("Name=") and not name:
                         name = line[5:].strip()
                     elif line.startswith("Exec=") and not exe:
-                        tok = line[5:].split()
+                        try:
+                            tok = shlex.split(line[5:])
+                        except ValueError:
+                            tok = line[5:].split()
                         while tok and ("=" in tok[0] and not tok[0].startswith("/") or tok[0] == "env"):
                             tok = tok[1:]
                         exe = os.path.basename(tok[0]) if tok else ""
+                        args = [t for t in tok[1:] if not (t.startswith("%") and len(t) == 2)]
                 if name and exe:
-                    _desktop_names.setdefault(exe, name)
+                    _desktop_names.setdefault(exe, []).append((args, name))
     return _desktop_names
+
+
+def desktop_name(exe, argv):
+    """The launcher entry name for a process running `exe` with `argv`. With one entry
+    for the program, that entry; with several, the one whose Exec arguments all appear
+    in the command line (most specific wins); otherwise none (never a guess)."""
+    entries = desktop_entries().get(exe)
+    if not entries:
+        return ""
+    if len(entries) == 1:
+        return entries[0][1]
+    have = set(argv or [])
+    best, best_n = "", 0
+    for args, name in entries:
+        if args and all(a in have for a in args) and len(args) > best_n:
+            best, best_n = name, len(args)
+    return best
 
 
 def web_app_name(argv):
@@ -212,7 +237,7 @@ def app_name(p):
             return args[1]
         if args:
             script = os.path.basename(args[0])
-            return desktop_names().get(script) or script.removesuffix(".py").removesuffix(".js")
+            return desktop_name(script, args[1:]) or script.removesuffix(".py").removesuffix(".js")
     exe = p["exe"]
     for needle, name in EXE_RULES:
         if needle in exe:
@@ -222,8 +247,8 @@ def app_name(p):
     for n in (cmd, base, p["comm"]):
         if n in ALIASES:
             return ALIASES[n]
-    names = desktop_names()
-    dn = names.get(cmd) or names.get(base) or names.get(p["comm"])
+    argv = p["argv"][1:]
+    dn = desktop_name(cmd, argv) or desktop_name(base, argv) or desktop_name(p["comm"], argv)
     return dn or cmd or p["comm"]
 
 
