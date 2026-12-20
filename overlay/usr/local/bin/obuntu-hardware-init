@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
 # Runs at Hyprland session startup for docking/peripheral sanity
-set -euo pipefail
+set -uo pipefail
+# Hybrid-GPU laptops: mpv draws on the display's GPU (else hardware-decoded video is green). Quick, never wakes
+# a sleeping NVIDIA GPU, leaves the person's own mpv settings alone.
+command -v obuntu-gpu >/dev/null 2>&1 && obuntu-gpu mpv-config >/dev/null 2>&1 || true
 exit 0
