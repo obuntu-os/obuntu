@@ -171,4 +171,60 @@ class ObuntuCryptoTest {
         assertEquals("system-auth", parsedCard!!.card.kind)
         assertEquals("pkexec", parsedCard.card.program)
     }
+
+    @Test
+    fun postQuantumHybridMatchesTheComputerByteForByte() {
+        val v = loadVectors()
+        val pq = v.getJSONObject("post_quantum_password")
+        val keys = v.getJSONObject("keys")
+        val sys = v.getJSONObject("system_auth_password")
+        val idPub = ObuntuCrypto.unb64u(keys.getJSONObject("identity").getString("public_raw_b64u"))
+        val encPub = ObuntuCrypto.unb64u(keys.getJSONObject("enc").getString("public_raw_b64u"))
+        val kemPub = ObuntuCrypto.unb64u(pq.getString("mlkem768_public_b64u"))
+        assertEquals(ObuntuCrypto.MLKEM768_PUB_LEN, kemPub.size)
+        // the computer's identity key vouches for its ML-KEM key
+        assertTrue(ObuntuCrypto.verify(idPub, ObuntuCrypto.kemMessage(kemPub), ObuntuCrypto.unb64u(pq.getString("kem_sig_b64u"))))
+        assertFalse(ObuntuCrypto.verify(idPub, ObuntuCrypto.kemMessage(kemPub.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() }),
+            ObuntuCrypto.unb64u(pq.getString("kem_sig_b64u"))))
+
+        // FIPS 203 interop: Bouncy Castle opens the ciphertext OpenSSL 3.5 made, from the seed and from the full key
+        val ct = ObuntuCrypto.unb64u(pq.getString("mlkem_ct_b64u"))
+        val expectShared = hexToBytes(pq.getString("mlkem_shared_hex"))
+        assertArrayEquals(expectShared, ObuntuCrypto.mlkemDecapsulate(hexToBytes(pq.getString("mlkem768_seed_hex")), ct))
+        assertArrayEquals(expectShared, ObuntuCrypto.mlkemDecapsulate(ObuntuCrypto.unb64u(pq.getString("mlkem768_private_b64u")), ct))
+
+        // the hybrid KDF and the blob, byte for byte
+        val ephPriv = ObuntuCrypto.privateKeyFromScalar(sys.getString("ephemeral_private_scalar_hex"))
+        val ephPub = ObuntuCrypto.pubFromRaw(ObuntuCrypto.unb64u(sys.getString("ephemeral_public_raw_b64u")))
+        val key = ObuntuCrypto.passwordKeyPq(hexToBytes(pq.getString("ecdh_shared_hex")), expectShared,
+            ObuntuCrypto.unb64u(sys.getString("ephemeral_public_raw_b64u")), ct, pq.getString("aad"))
+        assertEquals(pq.getString("hkdf_key_hex"), key.joinToString("") { "%02x".format(it) })
+        val blob = ObuntuCrypto.encryptPasswordPqWithParams(
+            encPubRaw = encPub,
+            kemCt = ct,
+            kemShared = expectShared.copyOf(),
+            plaintextUtf8 = pq.getString("password_utf8").toByteArray(StandardCharsets.UTF_8),
+            aad = pq.getString("aad"),
+            ephemeralKeyPair = KeyPair(ephPub, ephPriv),
+            iv12 = hexToBytes(pq.getString("iv_hex"))
+        )
+        assertEquals(pq.getString("blob_b64u"), ObuntuCrypto.b64u(blob))
+        assertEquals(ObuntuCrypto.PQ_TAG, blob[0])
+    }
+
+    @Test
+    fun postQuantumEncapsulationRoundTrips() {
+        val v = loadVectors()
+        val pq = v.getJSONObject("post_quantum_password")
+        val kemPub = ObuntuCrypto.unb64u(pq.getString("mlkem768_public_b64u"))
+        val (ct, shared) = ObuntuCrypto.mlkemEncapsulate(kemPub)
+        assertEquals(ObuntuCrypto.MLKEM768_CT_LEN, ct.size)
+        assertArrayEquals(shared, ObuntuCrypto.mlkemDecapsulate(hexToBytes(pq.getString("mlkem768_seed_hex")), ct))
+        val encPub = ObuntuCrypto.unb64u(v.getJSONObject("keys").getJSONObject("enc").getString("public_raw_b64u"))
+        val blob = ObuntuCrypto.encryptPasswordFor(encPub, kemPub, "hunter2".toCharArray(), "card")
+        assertEquals(ObuntuCrypto.PQ_TAG, blob[0])
+        assertEquals(1 + 65 + 1088 + 12 + 7 + 16, blob.size)
+        val classical = ObuntuCrypto.encryptPasswordFor(encPub, null, "hunter2".toCharArray(), "card")
+        assertEquals(0x04.toByte(), classical[0])
+    }
 }

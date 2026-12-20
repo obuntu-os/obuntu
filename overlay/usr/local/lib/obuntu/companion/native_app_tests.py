@@ -538,6 +538,25 @@ class SseEventsTests(unittest.TestCase):
 
 
 class TestVectorsCryptoTests(unittest.TestCase):
+    def test_post_quantum_vector_matches_core_py(self):
+        from companion import mlkem
+        if not mlkem.available():
+            self.skipTest("this OpenSSL has no ML-KEM-768")
+        v = json.loads((MOBILE_ROOT / "test-vectors.json").read_text(encoding="utf-8"))
+        pq = v["post_quantum_password"]
+        enc_priv = ec.derive_private_key(int(v["keys"]["enc"]["private_scalar_hex"], 16), ec.SECP256R1())
+        id_pub = core.unb64u(v["keys"]["identity"]["public_raw_b64u"])
+        kem_pub = core.unb64u(pq["mlkem768_public_b64u"])
+        priv = core.unb64u(pq["mlkem768_private_b64u"])
+        self.assertEqual(mlkem.public_from_private(priv), kem_pub)
+        self.assertTrue(core.verify_sig(id_pub, core.kem_message(kem_pub), core.unb64u(pq["kem_sig_b64u"])))
+        self.assertEqual(mlkem.decapsulate(priv, core.unb64u(pq["mlkem_ct_b64u"])).hex(), pq["mlkem_shared_hex"])
+        keys = core.EncKeys(enc_priv, priv)
+        blob = core.unb64u(pq["blob_b64u"])
+        self.assertEqual(bytes(core.decrypt_password(keys, blob, pq["aad"], require_pq=True)), pq["password_utf8"].encode())
+        self.assertEqual(v["constants"]["pw_hkdf_info_prefix_pq"], core.PW_INFO_PQ.decode())
+        self.assertEqual(v["constants"]["pq_blob_tag"], core.PQ_TAG)
+
     def test_vectors_match_core_py_ecdsa_and_ecdh_hkdf_aesgcm(self):
         vec_path = MOBILE_ROOT / "test-vectors.json"
         self.assertTrue(vec_path.is_file(), f"Missing {vec_path}")

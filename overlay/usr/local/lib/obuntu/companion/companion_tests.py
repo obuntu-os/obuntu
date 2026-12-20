@@ -28,7 +28,7 @@ from unittest import mock
 sys = _sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))  # .../lib/obuntu
 
-from companion import cards, core, server, standin_phone  # noqa: E402
+from companion import cards, core, mlkem, server, standin_phone  # noqa: E402
 
 LIB = pathlib.Path(__file__).resolve().parents[1]
 WEB = LIB.parents[2] / "share" / "obuntu" / "phone"
@@ -45,7 +45,7 @@ def on_cfg() -> dict:
 class Env:
     """A fresh private config/run dir, a fake desk (card files in a temp dir, fake broker and notifier)."""
 
-    def __init__(self, test: unittest.TestCase, *, enabled=True, policy=(True, ""), clock=None) -> None:
+    def __init__(self, test: unittest.TestCase, *, enabled=True, policy=(True, ""), clock=None, pq=False, require_pq=False) -> None:
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="phone-"))
         test.addCleanup(shutil.rmtree, self.tmp, True)
         self.cfg = self.tmp / "cfg"; self.cfg.mkdir(mode=0o700)
@@ -56,7 +56,8 @@ class Env:
         self.announced: list[tuple[str, str]] = []
         self.audit: list[dict] = []
         self.rows = [{"id": 3, "app": "Mail", "summary": "Mail from bob@example.com", "body": "Your code is token=abc123def456ghi from 10.1.2.3", "urgency": 1, "on_screen": True}]
-        self.state = {"enabled": enabled, "policy": policy, "polkit_policy": (True, ""), "locked": False, "prefs": {"allow_while_locked": True},
+        self.state = {"enabled": enabled, "policy": policy, "polkit_policy": (True, ""), "locked": False,
+                      "prefs": {"allow_while_locked": True, "require_pq": require_pq},
                       "locked_policy": (True, "")}
         self.pam_calls: list[tuple[str, bytearray]] = []
         self.desk = cards.Desk(req_path=self.req, resp_path=self.resp, broker_submit=self._submit,
@@ -65,10 +66,11 @@ class Env:
         kw = {"clock": clock} if clock else {}
         self.devices = core.Devices(self.cfg / "devices.json")
         self.app = server.App(devices=self.devices, identity=core.load_or_create_key(self.cfg / "identity.pem"),
-                              enc_key=core.load_or_create_key(self.cfg / "enc.pem"), desk=self.desk,
+                              enc_key=core.load_enc_keys(self.cfg) if pq else core.load_or_create_key(self.cfg / "enc.pem"), desk=self.desk,
                               config=lambda: {"enabled": self.state["enabled"], "interfaces": [], "port": 1},
                               policy=lambda: self.state["policy"], allow_loopback=True, run=self.run, web=WEB,
-                              pam=self._pam, login="tester", ca_dir=self.cfg, bus_gate=self.bus_gate, **kw)
+                              pam=self._pam, login="tester", ca_dir=self.cfg, bus_gate=self.bus_gate,
+                              prefs=lambda: self.state["prefs"], **kw)
 
     def _pam(self, user: str, pw: bytearray) -> bool:
         """A fake PAM: the laptop user 'tester' has the password LOGIN_PW. Keeps the very buffer it was given to show it is zeroed."""
@@ -113,6 +115,125 @@ def paired(test: unittest.TestCase, **kw) -> tuple[Env, Direct]:
     ph = Direct(env)
     ph.pair(env.qr(), "My phone")
     return env, ph
+
+
+@unittest.skipUnless(mlkem.available(), "this OpenSSL has no ML-KEM-768 (needs 3.5)")
+class PostQuantum(unittest.TestCase):
+    """ML-KEM-768 + P-256 hybrid for passwords from the phone (pairing password, secret cards, polkit / sudo)."""
+
+    def keys(self) -> core.EncKeys:
+        d = pathlib.Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, d, True)
+        return core.load_enc_keys(d)
+
+    def test_mlkem_round_trip_and_sizes(self):
+        priv, pub = mlkem.generate()
+        self.assertEqual((len(priv), len(pub)), (mlkem.PRIV_LEN, mlkem.PUB_LEN))
+        self.assertEqual(mlkem.public_from_private(priv), pub)
+        ct, ss = mlkem.encapsulate(pub)
+        self.assertEqual((len(ct), len(ss)), (mlkem.CT_LEN, mlkem.SS_LEN))
+        self.assertEqual(mlkem.decapsulate(priv, ct), ss)
+        bad = bytes([ct[0] ^ 1]) + ct[1:]
+        self.assertNotEqual(mlkem.decapsulate(priv, bad), ss, "implicit rejection: a changed ciphertext gives another secret")
+        with self.assertRaises(ValueError):
+            mlkem.encapsulate(pub[:-1])
+
+    def test_kem_key_is_private_and_kept(self):
+        d = pathlib.Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, d, True)
+        a = core.load_enc_keys(d)
+        self.assertTrue(a.pq)
+        self.assertEqual(oct((d / "enc-kem.key").stat().st_mode & 0o777), oct(0o600))
+        self.assertEqual(core.load_enc_keys(d).kem_pub, a.kem_pub, "the same key next time")
+        (d / "enc-kem.key").write_bytes(b"broken")
+        self.assertNotEqual(core.load_enc_keys(d).kem_pub, a.kem_pub, "a damaged key file is replaced")
+
+    def test_hybrid_password_is_end_to_end_and_bound(self):
+        k = self.keys()
+        blob = core.encrypt_password_pq(core.pub_raw(k.ec), k.kem_pub, SECRET.encode(), "card1")
+        self.assertTrue(core.blob_is_pq(blob))
+        self.assertNotIn(SECRET.encode(), blob)
+        self.assertEqual(bytes(core.decrypt_password(k, blob, "card1")), SECRET.encode())
+        self.assertEqual(bytes(core.decrypt_password(k, blob, "card1", require_pq=True)), SECRET.encode())
+        self.assertIsNone(core.decrypt_password(k, blob, "card2"), "bound to its card")
+        kpos = 1 + 65 + 10
+        self.assertIsNone(core.decrypt_password(k, blob[:kpos] + bytes([blob[kpos] ^ 1]) + blob[kpos + 1:], "card1"), "ML-KEM part changed")
+        self.assertIsNone(core.decrypt_password(k, blob[:5] + bytes([blob[5] ^ 1]) + blob[6:], "card1"), "P-256 part changed")
+        self.assertIsNone(core.decrypt_password(k, blob[:-1] + bytes([blob[-1] ^ 1]), "card1"), "ciphertext changed")
+        self.assertIsNone(core.decrypt_password(k.ec, blob, "card1"), "a computer without the ML-KEM key cannot open it")
+        other = self.keys()
+        self.assertIsNone(core.decrypt_password(other, blob, "card1"))
+
+    def test_require_pq_refuses_the_classical_scheme(self):
+        k = self.keys()
+        old = core.encrypt_password(core.pub_raw(k.ec), SECRET.encode(), "card1")
+        self.assertEqual(bytes(core.decrypt_password(k, old, "card1")), SECRET.encode(), "old phones still work by default")
+        self.assertIsNone(core.decrypt_password(k, old, "card1", require_pq=True))
+
+    def test_server_offers_a_signed_kem_key_and_pairs_post_quantum(self):
+        env = Env(self, pq=True)
+        st, _, out = env.app.handle("GET", "/api/pairkey", {}, b"", "127.0.0.1")
+        pk = json.loads(out)
+        self.assertEqual(pk["pq"], "mlkem768+p256")
+        self.assertTrue(core.verify_sig(env.app.id_pub, core.kem_message(core.unb64u(pk["kem_pub"])), core.unb64u(pk["kem_sig"])))
+        ph = Direct(env)
+        seen = []
+        real = core.decrypt_password
+        def spy(key, blob, nonce, require_pq=False):
+            seen.append(core.blob_is_pq(blob))
+            return real(key, blob, nonce, require_pq=require_pq)
+        with mock.patch.object(core, "decrypt_password", spy):
+            ph.pair(env.qr(), "My phone")
+            env.card(kind="secret", client="Agent", label="Wi-Fi", secret_kind="password", secret_nonce="BR" * 16, summary="x")
+            st, j = ph.send_password(ph.card(), SECRET)
+        self.assertEqual(st, 200, j)
+        self.assertEqual(seen, [True, True], "both the pairing password and the card password used the hybrid")
+        self.assertEqual(env.broker, [("BR" * 16, SECRET)])
+
+    def test_require_pq_refuses_an_old_phone_and_accepts_a_new_one(self):
+        env = Env(self, pq=True, require_pq=True)
+        old = Direct(env)
+        old.classical_only = True
+        with self.assertRaises(standin_phone.PhoneError):
+            old.pair(env.qr(), "Old phone")
+        self.assertEqual(old.last_status, 426, "told to update, not counted as a wrong password")
+        new = Direct(env)
+        new.pair(env.qr(), "New phone")
+        self.assertTrue(new.kem_pub)
+        env.card(kind="secret", client="Agent", label="x", secret_kind="password", secret_nonce="P" * 32, summary="x")
+        c = new.card()
+        classical = core.encrypt_password(new.enc_pub, SECRET.encode(), c["id"])
+        st, j = new.call("POST", "/api/password", {"id": c["id"], "seen": c["seen"], "ct": core.b64u(classical)})
+        self.assertEqual(st, 426)
+        self.assertIn("quantum-safe", j["error"])
+        self.assertEqual(env.broker, [])
+        self.assertEqual(new.send_password(c, SECRET)[0], 200)
+        self.assertEqual(env.broker, [("P" * 32, SECRET)])
+
+    def test_tls_offers_the_hybrid_key_exchange(self):
+        """The phone link itself: OpenSSL 3.5 negotiates X25519MLKEM768 for any TLS 1.3 client that offers it."""
+        if not shutil.which("openssl"):
+            self.skipTest("no openssl")
+        import socket, ssl, threading
+        d = pathlib.Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, d, True)
+        key = core.load_or_create_key(d / "k.pem")
+        cert = core.ensure_cert(key, ["127.0.0.1"], d / "c.pem")
+        ctx = server.tls_context(cert, d / "k.pem")
+        s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(1); self.addCleanup(s.close)
+        def serve():
+            c, _ = s.accept()
+            try:
+                t = ctx.wrap_socket(c, server_side=True); t.recv(1); t.close()
+            except Exception:
+                c.close()
+        threading.Thread(target=serve, daemon=True).start()
+        out = subprocess.run(["openssl", "s_client", "-connect", "127.0.0.1:%d" % s.getsockname()[1], "-groups", "X25519MLKEM768", "-brief"],
+                             input=b"x", capture_output=True, timeout=20)
+        self.assertIn("X25519MLKEM768", (out.stdout + out.stderr).decode())
+
+    def test_classical_computer_keeps_working(self):
+        env, ph = paired(self)                     # no ML-KEM key on this computer: phase-1 scheme, nothing breaks
+        self.assertEqual(ph.kem_pub, b"")
+        env.card(kind="secret", client="Agent", label="x", secret_kind="password", secret_nonce="Q" * 32, summary="x")
+        self.assertEqual(ph.send_password(ph.card(), SECRET)[0], 200)
 
 
 class CoreRules(unittest.TestCase):
@@ -1232,7 +1353,7 @@ class SecondFactor(unittest.TestCase):
         self.assertEqual((st, j["user"]), (200, "tester"))
         srv = core.unb64u(j["srv_pub"])
         self.assertTrue(core.verify_sig(srv, core.enc_message(core.unb64u(j["enc_pub"])), core.unb64u(j["enc_sig"])))
-        self.assertEqual(set(j), {"srv_pub", "enc_pub", "enc_sig", "user"})
+        self.assertEqual(set(j), {"srv_pub", "enc_pub", "enc_sig", "user", "require_pq"})
 
     def test_pam_conversation_hands_over_the_password_and_zeroes_it(self):
         """core.pam_verify against a stand-in libpam: the conversation answers a hidden prompt with the password, and the

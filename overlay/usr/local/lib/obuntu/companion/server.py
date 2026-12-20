@@ -61,6 +61,8 @@ MAX_CONNECTIONS = 16
 NATIVE_CARD_KINDS = ("approval", "access", "password", "system-auth", "usb-auth", "os-permission")
 SSE_MAX_TOTAL = 8
 SSE_MAX_PER_DEVICE = 2
+PQ_NEEDED = ("This computer only accepts quantum-safe passwords. Update the Obuntu app on this phone "
+             "(the web page cannot do post-quantum encryption yet).")
 SSE_PING_INTERVAL = 25.0
 SSE_POLL_INTERVAL = 0.05
 SSE_NOTIFY_INTERVAL = 2.0
@@ -184,7 +186,9 @@ class App:
         cd = core.config_dir()
         self.devices = devices or core.Devices()
         self.identity = identity or core.load_or_create_key(cd / "identity.pem")
-        self.enc_key = enc_key or core.load_or_create_key(cd / "enc.pem")
+        # P-256 (since phase 1) + ML-KEM-768 (post-quantum hybrid, when this OpenSSL has it)
+        self.enc_keys = enc_key if isinstance(enc_key, core.EncKeys) else (core.EncKeys(enc_key, None) if enc_key else core.load_enc_keys(cd))
+        self.enc_key = self.enc_keys.ec
         self.desk = desk or cards.Desk()
         self.config = config or (lambda: core.load_config())
         self.policy_fn = policy or (lambda: core.policy_allows())
@@ -218,6 +222,23 @@ class App:
         self.id_pub = core.pub_raw(self.identity)
         self.enc_pub = core.pub_raw(self.enc_key)
         self.enc_sig = core.sign(self.identity, core.enc_message(self.enc_pub))
+        self.kem_pub = self.enc_keys.kem_pub
+        self.kem_sig = core.sign(self.identity, core.kem_message(self.kem_pub)) if self.kem_pub else b""
+
+    def _enc_fields(self) -> dict:
+        """The keys a phone encrypts passwords to, each signed by the identity key. kem_* only when ML-KEM is here."""
+        out = {"enc_pub": core.b64u(self.enc_pub), "enc_sig": core.b64u(self.enc_sig)}
+        if self.kem_pub:
+            out.update({"kem_pub": core.b64u(self.kem_pub), "kem_sig": core.b64u(self.kem_sig), "pq": "mlkem768+p256"})
+        return out
+
+    def _require_pq(self) -> bool:
+        """Organisation / owner setting (phone config "require_pq"): refuse passwords that are not post-quantum
+        encrypted. Only honoured when this computer can offer ML-KEM itself."""
+        try:
+            return bool(self.kem_pub) and core.require_pq(self.prefs_fn())
+        except Exception:
+            return False
 
     def _wrap_bus_events(self, bus: cards.PermissionBus) -> None:
         for meth_name in ("post", "withdraw", "verdict", "answer", "password"):
@@ -279,6 +300,9 @@ class App:
             "identity_fingerprint": core.fingerprint(self.id_pub),
             "identity_pub": core.b64u(self.id_pub),
             "enc_pub": core.b64u(self.enc_pub),
+            **({"kem_pub": core.b64u(self.kem_pub), "kem_sig": core.b64u(self.kem_sig)} if self.kem_pub else {}),
+            "pq": "mlkem768+p256" if self.kem_pub else "none",
+            "require_pq": self._require_pq(),
             "tls_cert_sha256": cert_sha256,
             "tls_spki_sha256": spki_sha256,
             "tls_spki_pin": spki_pin,
@@ -362,7 +386,7 @@ class App:
         """Public, signed key material the phone needs BEFORE it can encrypt the laptop password: this computer's
         identity key (the phone checks it against the QR's fingerprint), its encryption key and the identity key's
         signature over it, and the account name to show."""
-        return _json(200, {"srv_pub": core.b64u(self.id_pub), "enc_pub": core.b64u(self.enc_pub), "enc_sig": core.b64u(self.enc_sig),
+        return _json(200, {"srv_pub": core.b64u(self.id_pub), **self._enc_fields(), "require_pq": self._require_pq(),
                            "user": self.login})
 
     def _pair(self, ip: str, body: bytes):
@@ -388,7 +412,9 @@ class App:
         if self.pw_lockout.blocked("pw"):
             core.cancel_pairing(self.run_dir)
             return _json(429, {"error": "Too many wrong passwords. Wait five minutes, then make a new code."})
-        pw = core.decrypt_password(self.enc_key, blob, core.pair_bind(token, nonce))
+        if self._require_pq() and not core.blob_is_pq(blob):      # an old app: say why (the QR stays valid for an updated one)
+            return _json(426, {"error": PQ_NEEDED})
+        pw = core.decrypt_password(self.enc_keys, blob, core.pair_bind(token, nonce), require_pq=self._require_pq())
         if pw is None:
             return refuse()
         try:                                                                  # factor 2: the laptop user's own password, by PAM
@@ -411,7 +437,7 @@ class App:
             return self._signed(409, {"error": "Too many phones are paired. Remove one first."}, nonce)
         self.desk.paired(dev["name"])
         return self._signed(200, {"device": dev["id"], "name": dev["name"], "srv_pub": core.b64u(self.id_pub),
-                                  "enc_pub": core.b64u(self.enc_pub), "enc_sig": core.b64u(self.enc_sig)}, nonce)
+                                  **self._enc_fields()}, nonce)
 
     # ---- sessions and signed requests
     def _verify(self, ip: str, method: str, path: str, headers: dict[str, str], body: bytes, session: str):
@@ -436,7 +462,7 @@ class App:
         self.devices.touch(dev["id"], self.now())
         tok = self.sessions.new(dev["id"])
         return self._signed(200, {"session": tok, "ttl": int(core.SESSION_TTL_S), "name": dev["name"],
-                                  "enc_pub": core.b64u(self.enc_pub), "enc_sig": core.b64u(self.enc_sig)}, nonce)
+                                  **self._enc_fields()}, nonce)
 
     def _api(self, ip: str, method: str, path: str, headers: dict[str, str], body: bytes):
         auth = headers.get("authorization", "")
@@ -502,7 +528,9 @@ class App:
                 blob = core.unb64u(req.get("ct", ""))
             except Exception:
                 return S(400, {"error": "bad request"})
-            value = core.decrypt_password(self.enc_key, blob, cid)
+            if self._require_pq() and not core.blob_is_pq(blob):
+                return S(426, {"error": PQ_NEEDED})
+            value = core.decrypt_password(self.enc_keys, blob, cid, require_pq=self._require_pq())
             if value is None:
                 return S(400, {"error": "That could not be read. Try again."})
             st, out = self.desk.password(cid, str(req.get("seen", "")), value, dev)
