@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import re
 import shutil
 import time
 from typing import Any
@@ -251,12 +252,41 @@ def _pick_actor_in_dir(directory: pathlib.Path, *, allow_any_gguf: bool = False)
     return sorted(cands, key=_actor_quant_rank)[0]
 
 
-def _pick_mmproj_in_dir(directory: pathlib.Path) -> pathlib.Path | None:
+_QUANT_SUFFIX_RE = re.compile(r"[-_.](?:i?q\d[\w]*|f16|bf16|f32)$", re.IGNORECASE)
+
+
+def _model_family(name: str) -> str:
+    """`obuntu-actor-pro-IQ4_XS.gguf` -> `obuntu-actor-pro`; `obuntu-actor-pro-mmproj-q8_0.gguf` -> `obuntu-actor-pro`."""
+    stem = name.lower()
+    if stem.endswith(".gguf"):
+        stem = stem[: -len(".gguf")]
+    if "mmproj" in stem:
+        stem = stem.split("mmproj", 1)[0]
+    else:
+        stem = _QUANT_SUFFIX_RE.sub("", stem)
+    return stem.rstrip("-_.")
+
+
+def _pick_mmproj_in_dir(directory: pathlib.Path, actor: pathlib.Path | None = None) -> pathlib.Path | None:
+    """Pick the vision projector that belongs to `actor`.
+
+    A projector from another model family (e.g. the 2B `obuntu-actor-mmproj` next to the
+    4B `obuntu-actor-pro` weights) has a different embedding width and makes llama-server
+    refuse to start, so family-tagged projectors for other models are never paired.
+    """
     if not directory.is_dir():
         return None
     cands = [p for p in directory.glob("*mmproj*.gguf") if p.is_file()]
     if not cands:
         return None
+    if actor is not None:
+        family = _model_family(actor.name)
+        same = [p for p in cands if _model_family(p.name) == family]
+        if same:
+            return sorted(same, key=lambda p: p.name)[0]
+        # Only untagged projectors (e.g. `mmproj-q8_0.gguf`) may be paired with an unknown family.
+        untagged = [p for p in cands if not _model_family(p.name)]
+        return sorted(untagged, key=lambda p: p.name)[0] if untagged else None
     return sorted(cands, key=lambda p: (0 if p.name.lower().startswith("obuntu-actor") else 1, p.name))[0]
 
 
@@ -343,14 +373,14 @@ def find_pilot_model() -> dict[str, Any]:
 
     if env_pilot is not None:
         if env_pilot.is_file():
-            mm = explicit_mmproj or _pick_mmproj_in_dir(env_pilot.parent)
+            mm = explicit_mmproj or _pick_mmproj_in_dir(env_pilot.parent, env_pilot)
             if mm is not None:
                 actor_path, mmproj_path, source = env_pilot, mm, "env"
             else:
                 partial_actor, partial_source = env_pilot, "env"
         elif env_pilot.is_dir():
             ac = _pick_actor_in_dir(env_pilot, allow_any_gguf=True)
-            mm = explicit_mmproj or _pick_mmproj_in_dir(env_pilot)
+            mm = explicit_mmproj or _pick_mmproj_in_dir(env_pilot, ac)
             if ac is not None and mm is not None:
                 actor_path, mmproj_path, source = ac, mm, "env"
             else:
@@ -362,7 +392,7 @@ def find_pilot_model() -> dict[str, Any]:
     if actor_path is None or mmproj_path is None:
         for src_label, root_dir in _pilot_search_roots():
             ac = _pick_actor_in_dir(root_dir)
-            mm = explicit_mmproj or _pick_mmproj_in_dir(root_dir)
+            mm = explicit_mmproj or _pick_mmproj_in_dir(root_dir, ac)
             if ac is not None and mm is not None:
                 actor_path, mmproj_path, source = ac, mm, src_label
                 break
