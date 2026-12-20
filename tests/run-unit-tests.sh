@@ -93,6 +93,7 @@ run "qml-smoke-dock-previews" bash "$ROOT/tests/qml-smoke-dock-previews.sh"
 run "qml-smoke-expose" bash "$ROOT/tests/qml-smoke-expose.sh"
 run "qml-smoke-capture" bash "$ROOT/tests/qml-smoke-capture.sh"
 run "qml-smoke-share-picker" bash "$ROOT/tests/qml-smoke-share-picker.sh"
+run "qml-smoke-polkit" bash "$ROOT/tests/qml-smoke-polkit.sh"
 run "qml-smoke-lock" bash "$ROOT/tests/qml-smoke-lock.sh"
 run "qml-smoke-installer" bash "$ROOT/tests/qml-smoke-installer.sh"
 

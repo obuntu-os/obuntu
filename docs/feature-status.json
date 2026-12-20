@@ -199,6 +199,16 @@
       "verified": "In the test VM (share_picker_e2e), the Obuntu ScreenCast picker handled screen, window, and region choices, Remember/Forget per app, Esc cancel with nothing shared, and the plain-menu fallback."
     },
     {
+      "id": "polkit-prompt",
+      "name": "Obuntu password prompt (polkit)",
+      "description": "Root and permission requests (installing updates, Secure Boot, printers, network, pkexec and every other \"needs your password\" request) show Obuntu's own card instead of hyprpolkitagent's window: a plain-words title for the action, polkit's own message, whose password it is (a choice when several admins can approve), the password box, a clear \"That password didn't work\" line, Cancel / Allow, Enter and Esc. The Obuntu shell is the session's polkit agent (Quickshell's polkit service), so the password goes straight to polkit's own helper and the box is cleared at once; it is never written to a file or a log. While it is up every other shell layer steps aside. hyprpolkitagent stays installed only as a fallback for when the shell is not running, and the phone companion's agent still takes over when phone approval is on. obuntu-polkit-desk status shows who answers. Tested offscreen with a stand-in request and on a real laptop (a pkexec request approved through the card); the phone hand-over is covered by unit tests only.",
+      "area": "Desktop",
+      "status": "tested",
+      "tested_on": "2026-12-20",
+      "hardware": "precision-7680",
+      "verified": "On the Dell Precision 7680 the shell registered as the session's polkit agent (obuntu-polkit-desk status: shell) and a real pkexec request was approved through the Obuntu card."
+    },
+    {
       "id": "themes",
       "name": "25 themes + 10 wallpapers",
       "description": "obuntu-theme-set switches Hyprland borders, Quickshell, dock, GTK, Foot, Ghostty, Neovim, tmux, Mako and wallpaper together.",
