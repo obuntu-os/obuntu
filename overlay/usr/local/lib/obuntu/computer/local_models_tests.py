@@ -207,6 +207,28 @@ class PilotDiscoveryTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             local_models.pilot_server_argv()
 
+    def test_mixed_2b_and_4b_dir_pairs_matching_mmproj(self) -> None:
+        d = self.xdg_data / "obuntu/models/pilot"
+        d.mkdir(parents=True, exist_ok=True)
+        for name in (
+            "obuntu-actor-Q5_K_M.gguf",
+            "obuntu-actor-mmproj-q8_0.gguf",
+            "obuntu-actor-pro-IQ4_XS.gguf",
+            "obuntu-actor-pro-mmproj-q8_0.gguf",
+        ):
+            (d / name).write_bytes(b"GGUF")
+        info = local_models.find_pilot_model()
+        self.assertTrue(info["ready"])
+        self.assertTrue(info["actor_gguf"].endswith("obuntu-actor-pro-IQ4_XS.gguf"))
+        self.assertTrue(info["mmproj_gguf"].endswith("obuntu-actor-pro-mmproj-q8_0.gguf"))
+
+    def test_actor_never_paired_with_other_family_mmproj(self) -> None:
+        d = self.xdg_data / "obuntu/models/pilot"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "obuntu-actor-pro-IQ4_XS.gguf").write_bytes(b"GGUF")
+        (d / "obuntu-actor-mmproj-q8_0.gguf").write_bytes(b"GGUF")
+        self.assertIsNone(local_models._pick_mmproj_in_dir(d, d / "obuntu-actor-pro-IQ4_XS.gguf"))
+
     def test_partial_actor_without_mmproj_not_ready(self) -> None:
         self._populate_pilot_dir(self.xdg_data / "obuntu/models/pilot", with_mmproj=False)
         info = local_models.find_pilot_model()
