@@ -1,0 +1,11 @@
+[package]
+name = "obuntu-abi-objc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Thin Objective-C 2.0 runtime (libobjc.A.dylib), selector/IMP cache, ARC, tagged pointers, and Blocks ABI"
+
+[dependencies]
+
+[lints]
+workspace = true

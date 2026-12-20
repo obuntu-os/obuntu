@@ -1,0 +1,13 @@
+[package]
+name = "obuntu-bridge-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native CoreAudio / AudioUnit -> PipeWire (libpipewire-0.3.so.0) real-time lock-free ring-buffer bridge"
+
+[dependencies]
+obuntu-abi-foundation = { path = "../../abi/foundation" }
+obuntu-abi-objc = { path = "../../abi/objc" }
+
+[lints]
+workspace = true

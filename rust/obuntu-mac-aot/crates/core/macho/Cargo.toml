@@ -1,0 +1,9 @@
+[package]
+name = "obuntu-macho"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-copy Mach-O/Fat parser, dyld chained fixups, exports trie, plist/nib/car indexer, and mmap bundle cache"
+
+[lints]
+workspace = true

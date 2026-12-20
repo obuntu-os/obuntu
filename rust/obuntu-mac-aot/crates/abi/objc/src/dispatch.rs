@@ -1,0 +1,1137 @@
+//! Objective-C ARC reference counting, autorelease pools, and message dispatch.
+
+use crate::assoc::objc_removeAssociatedObjects;
+use crate::runtime::{
+    canonicalize_class_ptr, class_createInstance, class_getMethodImplementation,
+    class_getSuperclass, class_respondsToSelector, is_tagged_pointer, ns_object_class,
+    ns_object_metaclass, nsobject_dealloc, nsobject_new, object_getClass, side_table_begin_release,
+    side_table_can_autorelease, side_table_remove, side_table_retain, ObjcClass, ObjcObject,
+    ObjcSuper,
+};
+use crate::selector::intern_sel;
+use crate::weak::clear_weak_refs_for;
+use std::cell::{Cell, RefCell};
+use std::ffi::{c_char, c_void};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Optional hook installed by `obuntu-mac-runtime` to invoke ARM64 AOT guest ObjC IMPs cleanly.
+pub type GuestImpHook = fn(
+    imp: usize,
+    target: *mut c_void,
+    sel: *const c_char,
+    a0: usize,
+    a1: usize,
+    a2: usize,
+    a3: usize,
+) -> Option<*mut c_void>;
+
+static GUEST_IMP_HOOK: AtomicUsize = AtomicUsize::new(0);
+
+pub fn register_guest_imp_hook(hook: GuestImpHook) {
+    GUEST_IMP_HOOK.store(hook as usize, Ordering::Release);
+}
+
+thread_local! {
+    static MSG_FP_ARGS: Cell<[f64; 4]> = const { Cell::new([0.0; 4]) };
+    static MSG_RECT_ARGS: Cell<[f64; 4]> = const { Cell::new([0.0; 4]) };
+}
+
+pub fn set_msg_fp_and_rect(fp: [f64; 4], rect: [f64; 4]) {
+    MSG_FP_ARGS.with(|c| c.set(fp));
+    MSG_RECT_ARGS.with(|c| c.set(rect));
+}
+
+pub fn msg_fp_args() -> [f64; 4] {
+    MSG_FP_ARGS.with(|c| c.get())
+}
+
+pub fn msg_rect_arg() -> [f64; 4] {
+    MSG_RECT_ARGS.with(|c| c.get())
+}
+
+#[inline]
+pub(crate) fn dispatch_imp(
+    imp: *const c_void,
+    target: *mut c_void,
+    sel: *const c_char,
+    a0: usize,
+    a1: usize,
+    a2: usize,
+    a3: usize,
+) -> *mut c_void {
+    if imp.is_null() {
+        return std::ptr::null_mut();
+    }
+    let hook_ptr = GUEST_IMP_HOOK.load(Ordering::Acquire);
+    if hook_ptr != 0 {
+        let hook: GuestImpHook = unsafe { std::mem::transmute(hook_ptr) };
+        if let Some(ret) = hook(imp as usize, target, sel, a0, a1, a2, a3) {
+            return ret;
+        }
+    }
+    let func: extern "C" fn(*mut c_void, *const c_char, usize, usize, usize, usize) -> *mut c_void =
+        unsafe { std::mem::transmute(imp) };
+    func(target, sel, a0, a1, a2, a3)
+}
+
+#[derive(Clone, Copy, Default)]
+struct ObjcSendRecord {
+    target: usize,
+    cls: usize,
+    sel: usize,
+    imp: usize,
+}
+
+const OBJC_RING_CAP: usize = 24;
+
+struct ObjcSendRing {
+    buf: [ObjcSendRecord; OBJC_RING_CAP],
+    head: usize,
+    count: usize,
+}
+
+impl ObjcSendRing {
+    const fn new() -> Self {
+        Self {
+            buf: [ObjcSendRecord { target: 0, cls: 0, sel: 0, imp: 0 }; OBJC_RING_CAP],
+            head: 0,
+            count: 0,
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, rec: ObjcSendRecord) {
+        self.buf[self.head] = rec;
+        self.head = (self.head + 1) % OBJC_RING_CAP;
+        if self.count < OBJC_RING_CAP {
+            self.count += 1;
+        }
+    }
+}
+
+thread_local! {
+    static OBJC_SEND_RING: std::cell::RefCell<ObjcSendRing> = const { std::cell::RefCell::new(ObjcSendRing::new()) };
+}
+
+#[inline]
+fn record_objc_send(target: *mut c_void, cls: *const ObjcClass, sel: *const c_char, imp: *const c_void) {
+    static RING_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *RING_ON.get_or_init(|| cfg!(debug_assertions) || std::env::var_os("OBUNTU_MAC_DIAG").is_some()) {
+        let _ = OBJC_SEND_RING.try_with(|r| {
+            if let Ok(mut b) = r.try_borrow_mut() {
+                b.push(ObjcSendRecord {
+                    target: target as usize,
+                    cls: cls as usize,
+                    sel: sel as usize,
+                    imp: imp as usize,
+                });
+            }
+        });
+    }
+}
+
+/// Format the most recent Objective-C message sends on the current thread (zero-alloc capture!).
+pub fn recent_objc_sends(max: usize) -> Vec<String> {
+    OBJC_SEND_RING
+        .try_with(|r| {
+            let Ok(b) = r.try_borrow() else { return Vec::new(); };
+            let n = b.count.min(max);
+            let start = (b.head + OBJC_RING_CAP - n) % OBJC_RING_CAP;
+            let mut out = Vec::with_capacity(n);
+            for i in 0..n {
+                let rec = b.buf[(start + i) % OBJC_RING_CAP];
+                let cname = if rec.cls != 0 {
+                    unsafe { std::ffi::CStr::from_ptr(crate::runtime::class_getName(rec.cls as *const ObjcClass)).to_string_lossy() }
+                } else {
+                    std::borrow::Cow::Borrowed("nil")
+                };
+                let sname = if rec.sel != 0 {
+                    unsafe { std::ffi::CStr::from_ptr(rec.sel as *const c_char).to_string_lossy() }
+                } else {
+                    std::borrow::Cow::Borrowed("?")
+                };
+                out.push(format!("[{cname} {sname}] target={:#x} imp={:#x}", rec.target, rec.imp));
+            }
+            out
+        })
+        .unwrap_or_default()
+}
+
+pub extern "C" fn objc_msgSend(
+    target: *mut c_void,
+    sel: *const c_char,
+    a0: usize,
+    a1: usize,
+    a2: usize,
+    a3: usize,
+) -> *mut c_void {
+    if target.is_null() || sel.is_null() {
+        if !sel.is_null() {
+            record_objc_send(target, std::ptr::null(), sel, std::ptr::null());
+        }
+        return std::ptr::null_mut();
+    }
+    let target = if let Some(canon) = crate::macho_init::canonical_non_swift_objc_class(target as usize) {
+        canon as *mut c_void
+    } else {
+        target
+    };
+    let cls = object_getClass(target);
+    let imp = class_getMethodImplementation(cls, sel);
+    record_objc_send(target, cls, sel, imp);
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *TRACE.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_OBJC").is_some()) {
+        let cname = unsafe { std::ffi::CStr::from_ptr(crate::runtime::class_getName(cls)).to_string_lossy() };
+        let sname = unsafe { std::ffi::CStr::from_ptr(sel).to_string_lossy() };
+        eprintln!("[objc] [{cname} {sname}] imp={imp:p}");
+    }
+    dispatch_imp(imp, target, sel, a0, a1, a2, a3)
+}
+
+/// Capture x86_64 caller `xmm0..xmm3` and stack `[rsp+8..+40]` into TLS for legacy host IMPs
+/// that read `msg_fp_args()` / `msg_rect_arg()`.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn capture_x64_fp_and_rect(stack_args: *const u64, fp_args: *const [u64; 2]) {
+    let rect = if !stack_args.is_null() {
+        unsafe {
+            [
+                f64::from_bits(*stack_args.add(0)),
+                f64::from_bits(*stack_args.add(1)),
+                f64::from_bits(*stack_args.add(2)),
+                f64::from_bits(*stack_args.add(3)),
+            ]
+        }
+    } else {
+        [0.0; 4]
+    };
+    let fp = if !fp_args.is_null() {
+        unsafe {
+            [
+                f64::from_bits((*fp_args.add(0))[0]),
+                f64::from_bits((*fp_args.add(1))[0]),
+                f64::from_bits((*fp_args.add(2))[0]),
+                f64::from_bits((*fp_args.add(3))[0]),
+            ]
+        }
+    } else {
+        [0.0; 4]
+    };
+    set_msg_fp_and_rect(fp, rect);
+}
+
+/// Helper called by `objc_msgSend_x64_trampoline` / `objc_msgSend_fpret_x64_trampoline` /
+/// `objc_msgSend_stret_x64_trampoline` to canonicalize target, capture floating-point & stack-rect
+/// args into TLS, record diagnostics, and return the resolved IMP for direct tail-call (`jmp rax`).
+#[cfg(target_arch = "x86_64")]
+extern "C" fn resolve_objc_imp_x64_tagged(
+    target_slot: *mut *mut c_void,
+    sel: *const c_char,
+    stack_args: *const u64,
+    fp_args: *const [u64; 2],
+    is_stret: u32,
+) -> *const c_void {
+    let mut target = if target_slot.is_null() {
+        std::ptr::null_mut()
+    } else {
+        unsafe { *target_slot }
+    };
+    if target.is_null() || sel.is_null() {
+        if !sel.is_null() {
+            record_objc_send(target, std::ptr::null(), sel, std::ptr::null());
+        }
+        return std::ptr::null();
+    }
+    if let Some(canon) = crate::macho_init::canonical_non_swift_objc_class(target as usize) {
+        target = canon as *mut c_void;
+        unsafe { *target_slot = target; }
+    }
+    capture_x64_fp_and_rect(stack_args, fp_args);
+    let cls = object_getClass(target);
+    let imp = class_getMethodImplementation(cls, sel);
+    record_objc_send(target, cls, sel, imp);
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *TRACE.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_OBJC").is_some()) {
+        let cname = unsafe { std::ffi::CStr::from_ptr(crate::runtime::class_getName(cls)).to_string_lossy() };
+        let sname = unsafe { std::ffi::CStr::from_ptr(sel).to_string_lossy() };
+        let tag = if is_stret != 0 { "objc-stret" } else { "objc" };
+        eprintln!("[{tag}] [{cname} {sname}] imp={imp:p}");
+    }
+    imp
+}
+
+/// Helper called by `objc_msgSendSuper*_x64_trampoline` to resolve `ObjcSuper`, overwrite
+/// `*sup_slot` with `super->receiver`, capture FP/stack-rect args, and return the superclass IMP.
+#[cfg(target_arch = "x86_64")]
+extern "C" fn resolve_objc_super_imp_x64(
+    sup_slot: *mut *mut c_void,
+    sel: *const c_char,
+    stack_args: *const u64,
+    fp_args: *const [u64; 2],
+    is_super2: u32,
+    is_stret: u32,
+) -> *const c_void {
+    if sup_slot.is_null() || sel.is_null() {
+        return std::ptr::null();
+    }
+    let sup = unsafe { *sup_slot as *const ObjcSuper };
+    let is_s2 = is_super2 != 0;
+    let (receiver, cur_cls, mut start_cls) = resolve_super_target(sup, is_s2);
+    if receiver.is_null() || start_cls.is_null() {
+        return std::ptr::null();
+    }
+    unsafe { *sup_slot = receiver; }
+    capture_x64_fp_and_rect(stack_args, fp_args);
+    let mut imp = class_getMethodImplementation(start_cls, sel);
+    if is_s2 && !imp.is_null() && !cur_cls.is_null() && cur_cls != start_cls {
+        if crate::runtime::is_known_objc_class(cur_cls as usize) {
+            let direct_cur = unsafe {
+                (*cur_cls).methods.read().unwrap().get(&(sel as usize)).copied().unwrap_or(0)
+            };
+            if direct_cur == imp as usize && imp != nsobject_dealloc as *const c_void {
+                let next_cls = class_getSuperclass(start_cls);
+                if !next_cls.is_null() && next_cls != start_cls {
+                    start_cls = next_cls;
+                    imp = class_getMethodImplementation(start_cls, sel);
+                }
+            }
+        }
+    }
+    record_objc_send(receiver, start_cls, sel, imp);
+    let tag = match (is_s2, is_stret != 0) {
+        (false, false) => "objc-super",
+        (true, false) => "objc-super2",
+        (false, true) => "objc-super-stret",
+        (true, true) => "objc-super2-stret",
+    };
+    trace_super_send(tag, cur_cls, start_cls, receiver, sel, imp);
+    imp
+}
+
+/// Spec-accurate x86_64 `objc_msgSend` tail-call trampoline: preserves ALL caller integer
+/// (`rdi..r9`), XMM (`xmm0..xmm7`), variadic, and stack arguments (`CGRect` / 8+ args at `[rsp+8..]`)
+/// and tail-jumps directly into `IMP` so return registers (`rax`, `rdx`, `xmm0`, `xmm1`) are never clobbered!
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+pub unsafe extern "C" fn objc_msgSend_x64_trampoline() {
+    std::arch::naked_asm!(
+        "test rdi, rdi",
+        "jz 2f",
+        "test rsi, rsi",
+        "jz 2f",
+        "sub rsp, 184",
+        "mov [rsp + 0], rdi",
+        "mov [rsp + 8], rsi",
+        "mov [rsp + 16], rdx",
+        "mov [rsp + 24], rcx",
+        "mov [rsp + 32], r8",
+        "mov [rsp + 40], r9",
+        "movdqu [rsp + 48], xmm0",
+        "movdqu [rsp + 64], xmm1",
+        "movdqu [rsp + 80], xmm2",
+        "movdqu [rsp + 96], xmm3",
+        "movdqu [rsp + 112], xmm4",
+        "movdqu [rsp + 128], xmm5",
+        "movdqu [rsp + 144], xmm6",
+        "movdqu [rsp + 160], xmm7",
+        "lea rdi, [rsp + 0]",
+        "lea rdx, [rsp + 192]",
+        "lea rcx, [rsp + 48]",
+        "xor r8d, r8d",
+        "call {resolver}",
+        "movdqu xmm0, [rsp + 48]",
+        "movdqu xmm1, [rsp + 64]",
+        "movdqu xmm2, [rsp + 80]",
+        "movdqu xmm3, [rsp + 96]",
+        "movdqu xmm4, [rsp + 112]",
+        "movdqu xmm5, [rsp + 128]",
+        "movdqu xmm6, [rsp + 144]",
+        "movdqu xmm7, [rsp + 160]",
+        "mov rdi, [rsp + 0]",
+        "mov rsi, [rsp + 8]",
+        "mov rdx, [rsp + 16]",
+        "mov rcx, [rsp + 24]",
+        "mov r8,  [rsp + 32]",
+        "mov r9,  [rsp + 40]",
+        "add rsp, 184",
+        "test rax, rax",
+        "jz 2f",
+        "jmp rax",
+        "2:",
+        "xor eax, eax",
+        "xor edx, edx",
+        "pxor xmm0, xmm0",
+        "pxor xmm1, xmm1",
+        "ret",
+        resolver = sym resolve_objc_imp_x64_tagged,
+    );
+}
+
+/// Spec-accurate x86_64 `objc_msgSend_fpret` tail-call trampoline: identical to `objc_msgSend`
+/// except nil/missing IMP returns `0.0` in `xmm0`, `xmm1`, AND x87 `st(0)` (`fldz`).
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+pub unsafe extern "C" fn objc_msgSend_fpret_x64_trampoline() {
+    std::arch::naked_asm!(
+        "test rdi, rdi",
+        "jz 2f",
+        "test rsi, rsi",
+        "jz 2f",
+        "sub rsp, 184",
+        "mov [rsp + 0], rdi",
+        "mov [rsp + 8], rsi",
+        "mov [rsp + 16], rdx",
+        "mov [rsp + 24], rcx",
+        "mov [rsp + 32], r8",
+        "mov [rsp + 40], r9",
+        "movdqu [rsp + 48], xmm0",
+        "movdqu [rsp + 64], xmm1",
+        "movdqu [rsp + 80], xmm2",
+        "movdqu [rsp + 96], xmm3",
+        "movdqu [rsp + 112], xmm4",
+        "movdqu [rsp + 128], xmm5",
+        "movdqu [rsp + 144], xmm6",
+        "movdqu [rsp + 160], xmm7",
+        "lea rdi, [rsp + 0]",
+        "lea rdx, [rsp + 192]",
+        "lea rcx, [rsp + 48]",
+        "xor r8d, r8d",
+        "call {resolver}",
+        "movdqu xmm0, [rsp + 48]",
+        "movdqu xmm1, [rsp + 64]",
+        "movdqu xmm2, [rsp + 80]",
+        "movdqu xmm3, [rsp + 96]",
+        "movdqu xmm4, [rsp + 112]",
+        "movdqu xmm5, [rsp + 128]",
+        "movdqu xmm6, [rsp + 144]",
+        "movdqu xmm7, [rsp + 160]",
+        "mov rdi, [rsp + 0]",
+        "mov rsi, [rsp + 8]",
+        "mov rdx, [rsp + 16]",
+        "mov rcx, [rsp + 24]",
+        "mov r8,  [rsp + 32]",
+        "mov r9,  [rsp + 40]",
+        "add rsp, 184",
+        "test rax, rax",
+        "jz 2f",
+        "jmp rax",
+        "2:",
+        "xor eax, eax",
+        "xor edx, edx",
+        "pxor xmm0, xmm0",
+        "pxor xmm1, xmm1",
+        "fldz",
+        "ret",
+        resolver = sym resolve_objc_imp_x64_tagged,
+    );
+}
+
+/// Spec-accurate x86_64 `objc_msgSend_stret` tail-call trampoline (`rdi = sret`, `rsi = target`,
+/// `rdx = sel`, `rcx/r8/r9`, `xmm0..xmm7`, caller stack args like `CGRect` at exact `[rsp+8..]`).
+/// Zeroes 32 bytes at `[rdi]` and returns `rax = rdi` on nil target or missing IMP.
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+pub unsafe extern "C" fn objc_msgSend_stret_x64_trampoline() {
+    std::arch::naked_asm!(
+        "test rsi, rsi",
+        "jz 2f",
+        "test rdx, rdx",
+        "jz 2f",
+        "sub rsp, 184",
+        "mov [rsp + 0], rdi",
+        "mov [rsp + 8], rsi",
+        "mov [rsp + 16], rdx",
+        "mov [rsp + 24], rcx",
+        "mov [rsp + 32], r8",
+        "mov [rsp + 40], r9",
+        "movdqu [rsp + 48], xmm0",
+        "movdqu [rsp + 64], xmm1",
+        "movdqu [rsp + 80], xmm2",
+        "movdqu [rsp + 96], xmm3",
+        "movdqu [rsp + 112], xmm4",
+        "movdqu [rsp + 128], xmm5",
+        "movdqu [rsp + 144], xmm6",
+        "movdqu [rsp + 160], xmm7",
+        "lea rdi, [rsp + 8]",
+        "mov rsi, rdx",
+        "lea rdx, [rsp + 192]",
+        "lea rcx, [rsp + 48]",
+        "mov r8d, 1",
+        "call {resolver}",
+        "movdqu xmm0, [rsp + 48]",
+        "movdqu xmm1, [rsp + 64]",
+        "movdqu xmm2, [rsp + 80]",
+        "movdqu xmm3, [rsp + 96]",
+        "movdqu xmm4, [rsp + 112]",
+        "movdqu xmm5, [rsp + 128]",
+        "movdqu xmm6, [rsp + 144]",
+        "movdqu xmm7, [rsp + 160]",
+        "mov rdi, [rsp + 0]",
+        "mov rsi, [rsp + 8]",
+        "mov rdx, [rsp + 16]",
+        "mov rcx, [rsp + 24]",
+        "mov r8,  [rsp + 32]",
+        "mov r9,  [rsp + 40]",
+        "add rsp, 184",
+        "test rax, rax",
+        "jz 2f",
+        "jmp rax",
+        "2:",
+        "mov rax, rdi",
+        "test rdi, rdi",
+        "jz 3f",
+        "pxor xmm0, xmm0",
+        "movdqu [rdi], xmm0",
+        "movdqu [rdi + 16], xmm0",
+        "3:",
+        "ret",
+        resolver = sym resolve_objc_imp_x64_tagged,
+    );
+}
+
+/// Spec-accurate x86_64 `objc_msgSendSuper` tail-call trampoline (`rdi = *const ObjcSuper`, `rsi = sel`).
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+pub unsafe extern "C" fn objc_msgSendSuper_x64_trampoline() {
+    std::arch::naked_asm!(
+        "test rdi, rdi",
+        "jz 2f",
+        "test rsi, rsi",
+        "jz 2f",
+        "sub rsp, 184",
+        "mov [rsp + 0], rdi",
+        "mov [rsp + 8], rsi",
+        "mov [rsp + 16], rdx",
+        "mov [rsp + 24], rcx",
+        "mov [rsp + 32], r8",
+        "mov [rsp + 40], r9",
+        "movdqu [rsp + 48], xmm0",
+        "movdqu [rsp + 64], xmm1",
+        "movdqu [rsp + 80], xmm2",
+        "movdqu [rsp + 96], xmm3",
+        "movdqu [rsp + 112], xmm4",
+        "movdqu [rsp + 128], xmm5",
+        "movdqu [rsp + 144], xmm6",
+        "movdqu [rsp + 160], xmm7",
+        "lea rdi, [rsp + 0]",
+        "lea rdx, [rsp + 192]",
+        "lea rcx, [rsp + 48]",
+        "xor r8d, r8d",
+        "xor r9d, r9d",
+        "call {resolver}",
+        "movdqu xmm0, [rsp + 48]",
+        "movdqu xmm1, [rsp + 64]",
+        "movdqu xmm2, [rsp + 80]",
+        "movdqu xmm3, [rsp + 96]",
+        "movdqu xmm4, [rsp + 112]",
+        "movdqu xmm5, [rsp + 128]",
+        "movdqu xmm6, [rsp + 144]",
+        "movdqu xmm7, [rsp + 160]",
+        "mov rdi, [rsp + 0]",
+        "mov rsi, [rsp + 8]",
+        "mov rdx, [rsp + 16]",
+        "mov rcx, [rsp + 24]",
+        "mov r8,  [rsp + 32]",
+        "mov r9,  [rsp + 40]",
+        "add rsp, 184",
+        "test rax, rax",
+        "jz 2f",
+        "jmp rax",
+        "2:",
+        "xor eax, eax",
+        "xor edx, edx",
+        "pxor xmm0, xmm0",
+        "pxor xmm1, xmm1",
+        "ret",
+        resolver = sym resolve_objc_super_imp_x64,
+    );
+}
+
+/// Spec-accurate x86_64 `objc_msgSendSuper2` tail-call trampoline (`rdi = *const ObjcSuper`, `rsi = sel`).
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+pub unsafe extern "C" fn objc_msgSendSuper2_x64_trampoline() {
+    std::arch::naked_asm!(
+        "test rdi, rdi",
+        "jz 2f",
+        "test rsi, rsi",
+        "jz 2f",
+        "sub rsp, 184",
+        "mov [rsp + 0], rdi",
+        "mov [rsp + 8], rsi",
+        "mov [rsp + 16], rdx",
+        "mov [rsp + 24], rcx",
+        "mov [rsp + 32], r8",
+        "mov [rsp + 40], r9",
+        "movdqu [rsp + 48], xmm0",
+        "movdqu [rsp + 64], xmm1",
+        "movdqu [rsp + 80], xmm2",
+        "movdqu [rsp + 96], xmm3",
+        "movdqu [rsp + 112], xmm4",
+        "movdqu [rsp + 128], xmm5",
+        "movdqu [rsp + 144], xmm6",
+        "movdqu [rsp + 160], xmm7",
+        "lea rdi, [rsp + 0]",
+        "lea rdx, [rsp + 192]",
+        "lea rcx, [rsp + 48]",
+        "mov r8d, 1",
+        "xor r9d, r9d",
+        "call {resolver}",
+        "movdqu xmm0, [rsp + 48]",
+        "movdqu xmm1, [rsp + 64]",
+        "movdqu xmm2, [rsp + 80]",
+        "movdqu xmm3, [rsp + 96]",
+        "movdqu xmm4, [rsp + 112]",
+        "movdqu xmm5, [rsp + 128]",
+        "movdqu xmm6, [rsp + 144]",
+        "movdqu xmm7, [rsp + 160]",
+        "mov rdi, [rsp + 0]",
+        "mov rsi, [rsp + 8]",
+        "mov rdx, [rsp + 16]",
+        "mov rcx, [rsp + 24]",
+        "mov r8,  [rsp + 32]",
+        "mov r9,  [rsp + 40]",
+        "add rsp, 184",
+        "test rax, rax",
+        "jz 2f",
+        "jmp rax",
+        "2:",
+        "xor eax, eax",
+        "xor edx, edx",
+        "pxor xmm0, xmm0",
+        "pxor xmm1, xmm1",
+        "ret",
+        resolver = sym resolve_objc_super_imp_x64,
+    );
+}
+
+/// Spec-accurate x86_64 `objc_msgSendSuper_stret` tail-call trampoline
+/// (`rdi = sret`, `rsi = *const ObjcSuper`, `rdx = sel`, stack args preserved intact).
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+pub unsafe extern "C" fn objc_msgSendSuper_stret_x64_trampoline() {
+    std::arch::naked_asm!(
+        "test rsi, rsi",
+        "jz 2f",
+        "test rdx, rdx",
+        "jz 2f",
+        "sub rsp, 184",
+        "mov [rsp + 0], rdi",
+        "mov [rsp + 8], rsi",
+        "mov [rsp + 16], rdx",
+        "mov [rsp + 24], rcx",
+        "mov [rsp + 32], r8",
+        "mov [rsp + 40], r9",
+        "movdqu [rsp + 48], xmm0",
+        "movdqu [rsp + 64], xmm1",
+        "movdqu [rsp + 80], xmm2",
+        "movdqu [rsp + 96], xmm3",
+        "movdqu [rsp + 112], xmm4",
+        "movdqu [rsp + 128], xmm5",
+        "movdqu [rsp + 144], xmm6",
+        "movdqu [rsp + 160], xmm7",
+        "lea rdi, [rsp + 8]",
+        "mov rsi, rdx",
+        "lea rdx, [rsp + 192]",
+        "lea rcx, [rsp + 48]",
+        "xor r8d, r8d",
+        "mov r9d, 1",
+        "call {resolver}",
+        "movdqu xmm0, [rsp + 48]",
+        "movdqu xmm1, [rsp + 64]",
+        "movdqu xmm2, [rsp + 80]",
+        "movdqu xmm3, [rsp + 96]",
+        "movdqu xmm4, [rsp + 112]",
+        "movdqu xmm5, [rsp + 128]",
+        "movdqu xmm6, [rsp + 144]",
+        "movdqu xmm7, [rsp + 160]",
+        "mov rdi, [rsp + 0]",
+        "mov rsi, [rsp + 8]",
+        "mov rdx, [rsp + 16]",
+        "mov rcx, [rsp + 24]",
+        "mov r8,  [rsp + 32]",
+        "mov r9,  [rsp + 40]",
+        "add rsp, 184",
+        "test rax, rax",
+        "jz 2f",
+        "jmp rax",
+        "2:",
+        "mov rax, rdi",
+        "test rdi, rdi",
+        "jz 3f",
+        "pxor xmm0, xmm0",
+        "movdqu [rdi], xmm0",
+        "movdqu [rdi + 16], xmm0",
+        "3:",
+        "ret",
+        resolver = sym resolve_objc_super_imp_x64,
+    );
+}
+
+/// Spec-accurate x86_64 `objc_msgSendSuper2_stret` tail-call trampoline
+/// (`rdi = sret`, `rsi = *const ObjcSuper`, `rdx = sel`, stack args preserved intact).
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+pub unsafe extern "C" fn objc_msgSendSuper2_stret_x64_trampoline() {
+    std::arch::naked_asm!(
+        "test rsi, rsi",
+        "jz 2f",
+        "test rdx, rdx",
+        "jz 2f",
+        "sub rsp, 184",
+        "mov [rsp + 0], rdi",
+        "mov [rsp + 8], rsi",
+        "mov [rsp + 16], rdx",
+        "mov [rsp + 24], rcx",
+        "mov [rsp + 32], r8",
+        "mov [rsp + 40], r9",
+        "movdqu [rsp + 48], xmm0",
+        "movdqu [rsp + 64], xmm1",
+        "movdqu [rsp + 80], xmm2",
+        "movdqu [rsp + 96], xmm3",
+        "movdqu [rsp + 112], xmm4",
+        "movdqu [rsp + 128], xmm5",
+        "movdqu [rsp + 144], xmm6",
+        "movdqu [rsp + 160], xmm7",
+        "lea rdi, [rsp + 8]",
+        "mov rsi, rdx",
+        "lea rdx, [rsp + 192]",
+        "lea rcx, [rsp + 48]",
+        "mov r8d, 1",
+        "mov r9d, 1",
+        "call {resolver}",
+        "movdqu xmm0, [rsp + 48]",
+        "movdqu xmm1, [rsp + 64]",
+        "movdqu xmm2, [rsp + 80]",
+        "movdqu xmm3, [rsp + 96]",
+        "movdqu xmm4, [rsp + 112]",
+        "movdqu xmm5, [rsp + 128]",
+        "movdqu xmm6, [rsp + 144]",
+        "movdqu xmm7, [rsp + 160]",
+        "mov rdi, [rsp + 0]",
+        "mov rsi, [rsp + 8]",
+        "mov rdx, [rsp + 16]",
+        "mov rcx, [rsp + 24]",
+        "mov r8,  [rsp + 32]",
+        "mov r9,  [rsp + 40]",
+        "add rsp, 184",
+        "test rax, rax",
+        "jz 2f",
+        "jmp rax",
+        "2:",
+        "mov rax, rdi",
+        "test rdi, rdi",
+        "jz 3f",
+        "pxor xmm0, xmm0",
+        "movdqu [rdi], xmm0",
+        "movdqu [rdi + 16], xmm0",
+        "3:",
+        "ret",
+        resolver = sym resolve_objc_super_imp_x64,
+    );
+}
+
+/// Full ABI `objc_msgSend` entry point for compiled x86_64/arm64 Mach-O callers.
+/// Captures `xmm0..xmm3` (CGFloat/CGPoint/CGSize/RGBA) AND stack slots `[rsp+8..+40]`
+/// (32-byte `CGRect`/`NSRect` passed by value in x86_64 SysV ABI) before dispatching.
+pub extern "C" fn objc_msgSend_abi(
+    target: *mut c_void,
+    sel: *const c_char,
+    a0: usize,
+    a1: usize,
+    a2: usize,
+    a3: usize,
+    s0: u64,
+    s1: u64,
+    s2: u64,
+    s3: u64,
+    f0: f64,
+    f1: f64,
+    f2: f64,
+    f3: f64,
+) -> *mut c_void {
+    let rect = [f64::from_bits(s0), f64::from_bits(s1), f64::from_bits(s2), f64::from_bits(s3)];
+    let prev_fp = msg_fp_args();
+    let prev_rect = msg_rect_arg();
+    set_msg_fp_and_rect([f0, f1, f2, f3], rect);
+    let ret = objc_msgSend(target, sel, a0, a1, a2, a3);
+    set_msg_fp_and_rect(prev_fp, prev_rect);
+    ret
+}
+
+/// x86_64 struct-return `objc_msgSend_stret(out_sret, target, sel, a0, a1, a2)`.
+pub extern "C" fn objc_msgSend_stret(
+    sret: *mut c_void,
+    target: *mut c_void,
+    sel: *const c_char,
+    a0: usize,
+    a1: usize,
+    a2: usize,
+) -> *mut c_void {
+    if !target.is_null() && !sel.is_null() {
+        let target = if let Some(canon) = crate::macho_init::canonical_non_swift_objc_class(target as usize) {
+            canon as *mut c_void
+        } else {
+            target
+        };
+        let cls = object_getClass(target);
+        let imp = class_getMethodImplementation(cls, sel);
+        record_objc_send(target, cls, sel, imp);
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *TRACE.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_OBJC").is_some()) {
+            let cname = unsafe { std::ffi::CStr::from_ptr(crate::runtime::class_getName(cls)).to_string_lossy() };
+            let sname = unsafe { std::ffi::CStr::from_ptr(sel).to_string_lossy() };
+            eprintln!("[objc-stret] [{cname} {sname}] imp={imp:p}");
+        }
+        if !imp.is_null() {
+            let f: extern "C" fn(*mut c_void, *mut c_void, *const c_char, usize, usize, usize) -> *mut c_void =
+                unsafe { std::mem::transmute(imp) };
+            return f(sret, target, sel, a0, a1, a2);
+        }
+    } else if !sel.is_null() {
+        record_objc_send(target, std::ptr::null(), sel, std::ptr::null());
+    }
+    // x86_64 SysV ABI only uses sret for structs > 16 bytes (minimum 24 bytes, e.g. NSOperatingSystemVersion)
+    if !sret.is_null() {
+        unsafe { std::ptr::write_bytes(sret as *mut u8, 0, 24); }
+    }
+    sret
+}
+
+const MAX_SUPER_SEND_DEPTH: usize = 64;
+
+thread_local! {
+    /// Active `(receiver, start_cls, sel, imp)` frames inside `objc_msgSendSuper` / `objc_msgSendSuper2`
+    /// to detect and break re-entrant super-send cycles before they can overflow the stack.
+    static SUPER_SEND_STACK: RefCell<Vec<(usize, usize, usize, usize)>> = const { RefCell::new(Vec::new()) };
+}
+
+struct SuperSendGuard;
+
+impl Drop for SuperSendGuard {
+    fn drop(&mut self) {
+        SUPER_SEND_STACK.with(|s| {
+            let _ = s.borrow_mut().pop();
+        });
+    }
+}
+
+fn try_enter_super_send(
+    receiver: *mut c_void,
+    start_cls: *const ObjcClass,
+    sel: *const c_char,
+    imp: *const c_void,
+) -> Option<SuperSendGuard> {
+    let key = (receiver as usize, start_cls as usize, sel as usize, imp as usize);
+    let ok = SUPER_SEND_STACK.with(|s| {
+        let mut stack = s.borrow_mut();
+        if stack.len() >= MAX_SUPER_SEND_DEPTH || stack.contains(&key) {
+            return false;
+        }
+        stack.push(key);
+        true
+    });
+    if ok { Some(SuperSendGuard) } else { None }
+}
+
+fn trace_super_send(
+    tag: &str,
+    cur_cls: *const ObjcClass,
+    start_cls: *const ObjcClass,
+    receiver: *mut c_void,
+    sel: *const c_char,
+    imp: *const c_void,
+) {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *TRACE.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_OBJC").is_some()) {
+        let cur_name = unsafe { std::ffi::CStr::from_ptr(crate::runtime::class_getName(cur_cls)).to_string_lossy() };
+        let start_name = unsafe { std::ffi::CStr::from_ptr(crate::runtime::class_getName(start_cls)).to_string_lossy() };
+        let sname = unsafe { std::ffi::CStr::from_ptr(sel).to_string_lossy() };
+        eprintln!("[{tag}] [{cur_name} -> {start_name} {sname}] receiver={receiver:p} imp={imp:p}");
+    }
+}
+
+/// Resolve `(receiver, canon_cur_cls, start_cls)` for `objc_msgSendSuper` (`is_super2 = false`) or
+/// `objc_msgSendSuper2` (`is_super2 = true`), canonicalizing raw Mach-O / Swift class pointers
+/// so superclass lookup always lands on a realized `ObjcClass*` with populated methods and
+/// never cycles back to `canon_cur_cls`.
+fn resolve_super_target(
+    sup: *const ObjcSuper,
+    is_super2: bool,
+) -> (*mut c_void, *const ObjcClass, *const ObjcClass) {
+    if sup.is_null() {
+        return (std::ptr::null_mut(), std::ptr::null(), std::ptr::null());
+    }
+    let (receiver, raw_cls) = unsafe { ((*sup).receiver, (*sup).super_class) };
+    if receiver.is_null() || raw_cls.is_null() {
+        return (std::ptr::null_mut(), std::ptr::null(), std::ptr::null());
+    }
+    let canon_cls = canonicalize_class_ptr(raw_cls);
+    let mut start_cls = if !is_super2 {
+        if !canon_cls.is_null() {
+            canon_cls
+        } else {
+            walk_raw_super_to_canonical(raw_cls as usize)
+        }
+    } else if !canon_cls.is_null() {
+        class_getSuperclass(canon_cls)
+    } else {
+        // Dynamically allocated Swift class metadata: `+0x08` holds its raw superclass pointer.
+        let addr = raw_cls as usize;
+        if addr >= 0x1000 && (addr & 7) == 0 {
+            let raw_sup = unsafe { *(addr as *const usize).add(1) };
+            let c = canonicalize_class_ptr(raw_sup as *const ObjcClass);
+            if !c.is_null() { c } else { walk_raw_super_to_canonical(raw_sup) }
+        } else {
+            std::ptr::null()
+        }
+    };
+    if !start_cls.is_null() {
+        start_cls = canonicalize_class_ptr(start_cls);
+    }
+    // Cycle guard: for `objc_msgSendSuper2`, `start_cls` must strictly advance past `canon_cls`.
+    if is_super2 && !canon_cls.is_null() && start_cls == canon_cls {
+        let next = class_getSuperclass(start_cls);
+        start_cls = if next == canon_cls { std::ptr::null() } else { canonicalize_class_ptr(next) };
+    }
+    // Guarantee non-root subclasses (including Swift subclasses of ObjC classes) reach NSObject.
+    if start_cls.is_null() && canon_cls != ns_object_class() && canon_cls != ns_object_metaclass() {
+        start_cls = ns_object_class();
+    }
+    let display_cur = if !canon_cls.is_null() { canon_cls } else { raw_cls };
+    (receiver, display_cur, start_cls)
+}
+
+/// Walk raw Mach-O / Swift class metadata `+0x08` superclass pointers up to the first known canonical class.
+fn walk_raw_super_to_canonical(mut raw: usize) -> *const ObjcClass {
+    for _ in 0..16 {
+        if raw < 0x1000 || (raw & 7) != 0 {
+            return std::ptr::null();
+        }
+        let c = canonicalize_class_ptr(raw as *const ObjcClass);
+        if !c.is_null() {
+            return c;
+        }
+        let next = unsafe { *(raw as *const usize).add(1) };
+        if next == raw {
+            return std::ptr::null();
+        }
+        raw = next;
+    }
+    std::ptr::null()
+}
+
+pub extern "C" fn objc_msgSendSuper(
+    sup: *const ObjcSuper,
+    sel: *const c_char,
+    a0: usize,
+    a1: usize,
+    a2: usize,
+    a3: usize,
+) -> *mut c_void {
+    if sup.is_null() || sel.is_null() {
+        return std::ptr::null_mut();
+    }
+    let (receiver, cur_cls, start_cls) = resolve_super_target(sup, false);
+    if receiver.is_null() || start_cls.is_null() {
+        return std::ptr::null_mut();
+    }
+    let imp = class_getMethodImplementation(start_cls, sel);
+    record_objc_send(receiver, start_cls, sel, imp);
+    trace_super_send("objc-super", cur_cls, start_cls, receiver, sel, imp);
+    if imp.is_null() {
+        return std::ptr::null_mut();
+    }
+    let Some(_guard) = try_enter_super_send(receiver, start_cls, sel, imp) else {
+        return if sel == intern_sel("init") { receiver } else { std::ptr::null_mut() };
+    };
+    dispatch_imp(imp, receiver, sel, a0, a1, a2, a3)
+}
+
+/// Apple ObjC 2.0 `objc_msgSendSuper2`: `sup.super_class` holds the *current* class,
+/// so lookup begins at `sup.super_class->superclass`.
+pub extern "C" fn objc_msgSendSuper2(
+    sup: *const ObjcSuper,
+    sel: *const c_char,
+    a0: usize,
+    a1: usize,
+    a2: usize,
+    a3: usize,
+) -> *mut c_void {
+    if sup.is_null() || sel.is_null() {
+        return std::ptr::null_mut();
+    }
+    let (receiver, cur_cls, start_cls) = resolve_super_target(sup, true);
+    if receiver.is_null() || start_cls.is_null() {
+        return std::ptr::null_mut();
+    }
+    let imp = class_getMethodImplementation(start_cls, sel);
+    record_objc_send(receiver, start_cls, sel, imp);
+    trace_super_send("objc-super2", cur_cls, start_cls, receiver, sel, imp);
+    if imp.is_null() {
+        return std::ptr::null_mut();
+    }
+    let Some(_guard) = try_enter_super_send(receiver, start_cls, sel, imp) else {
+        return if sel == intern_sel("init") { receiver } else { std::ptr::null_mut() };
+    };
+    dispatch_imp(imp, receiver, sel, a0, a1, a2, a3)
+}
+
+fn dispatch_super_stret(
+    sret: *mut c_void,
+    sup: *const ObjcSuper,
+    sel: *const c_char,
+    a0: usize,
+    a1: usize,
+    a2: usize,
+    is_super2: bool,
+) -> *mut c_void {
+    if !sup.is_null() && !sel.is_null() {
+        let (receiver, cur_cls, start_cls) = resolve_super_target(sup, is_super2);
+        if !receiver.is_null() && !start_cls.is_null() {
+            let imp = class_getMethodImplementation(start_cls, sel);
+            record_objc_send(receiver, start_cls, sel, imp);
+            trace_super_send(
+                if is_super2 { "objc-super2-stret" } else { "objc-super-stret" },
+                cur_cls,
+                start_cls,
+                receiver,
+                sel,
+                imp,
+            );
+            if !imp.is_null() {
+                if let Some(_guard) = try_enter_super_send(receiver, start_cls, sel, imp) {
+                    let f: extern "C" fn(*mut c_void, *mut c_void, *const c_char, usize, usize, usize) -> *mut c_void =
+                        unsafe { std::mem::transmute(imp) };
+                    return f(sret, receiver, sel, a0, a1, a2);
+                }
+            }
+        }
+    }
+    if !sret.is_null() {
+        unsafe { std::ptr::write_bytes(sret as *mut u8, 0, 24); }
+    }
+    sret
+}
+
+pub extern "C" fn objc_msgSendSuper_stret(
+    sret: *mut c_void,
+    sup: *const ObjcSuper,
+    sel: *const c_char,
+    a0: usize,
+    a1: usize,
+    a2: usize,
+) -> *mut c_void {
+    dispatch_super_stret(sret, sup, sel, a0, a1, a2, false)
+}
+
+pub extern "C" fn objc_msgSendSuper2_stret(
+    sret: *mut c_void,
+    sup: *const ObjcSuper,
+    sel: *const c_char,
+    a0: usize,
+    a1: usize,
+    a2: usize,
+) -> *mut c_void {
+    dispatch_super_stret(sret, sup, sel, a0, a1, a2, true)
+}
+
+thread_local! {
+    static AUTORELEASE_STACK: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+pub extern "C" fn objc_retain(obj: *mut c_void) -> *mut c_void {
+    side_table_retain(obj);
+    obj
+}
+
+pub extern "C" fn objc_release(obj: *mut c_void) {
+    let Some(should_free) = side_table_begin_release(obj) else {
+        return;
+    };
+    let cls = crate::runtime::object_getClass(obj);
+    let dealloc_sel = intern_sel("dealloc");
+    let dealloc_imp = class_getMethodImplementation(cls, dealloc_sel);
+    if !dealloc_imp.is_null() && dealloc_imp != nsobject_dealloc as *const c_void {
+        dispatch_imp(dealloc_imp, obj, dealloc_sel, 0, 0, 0, 0);
+    }
+    clear_weak_refs_for(obj);
+    objc_removeAssociatedObjects(obj);
+    let removed_flags = side_table_remove(obj);
+    if let Some(flags) = removed_flags {
+        // Clear `isa` BEFORE `free` so stale pointers can never be misidentified as live objects.
+        unsafe { (*(obj as *mut ObjcObject)).isa = std::ptr::null(); }
+        std::sync::atomic::fence(Ordering::Release);
+        if should_free && (flags & crate::runtime::FLAG_ALLOCATED) != 0 && (flags & crate::runtime::FLAG_IMMORTAL) == 0 {
+            extern "C" { fn free(ptr: *mut c_void); }
+            unsafe { free(obj); }
+        }
+    }
+}
+
+pub extern "C" fn objc_autorelease(obj: *mut c_void) -> *mut c_void {
+    if side_table_can_autorelease(obj) {
+        AUTORELEASE_STACK.with(|s| s.borrow_mut().push(obj as usize));
+    }
+    obj
+}
+
+pub extern "C" fn objc_autoreleasePoolPush() -> *mut c_void {
+    AUTORELEASE_STACK.with(|s| (s.borrow().len() + 1) as *mut c_void)
+}
+
+pub extern "C" fn objc_autoreleasePoolPop(token: *mut c_void) {
+    let mark = (token as usize).saturating_sub(1);
+    let to_release: Vec<usize> = AUTORELEASE_STACK.with(|s| {
+        let mut v = s.borrow_mut();
+        if mark <= v.len() { v.drain(mark..).collect() } else { Vec::new() }
+    });
+    for ptr in to_release.into_iter().rev() {
+        objc_release(ptr as *mut c_void);
+    }
+}
+
+pub extern "C" fn objc_alloc(cls: *const ObjcClass) -> *mut c_void {
+    class_createInstance(cls, 0)
+}
+
+pub extern "C" fn objc_alloc_init(cls: *const ObjcClass) -> *mut c_void {
+    nsobject_new(cls, intern_sel("new"))
+}
+
+pub extern "C" fn objc_opt_class(obj: *const c_void) -> *const ObjcClass {
+    if obj.is_null() || is_tagged_pointer(obj) {
+        return std::ptr::null();
+    }
+    if let Some(canon) = crate::macho_init::canonical_objc_class(obj as usize) {
+        return canon as *const ObjcClass;
+    }
+    if crate::runtime::is_known_objc_class(obj as usize) {
+        obj as *const ObjcClass
+    } else {
+        object_getClass(obj)
+    }
+}
+
+pub extern "C" fn objc_opt_isKindOfClass(obj: *const c_void, target_cls: *const ObjcClass) -> bool {
+    if obj.is_null() || target_cls.is_null() {
+        return false;
+    }
+    let target_cls = crate::macho_init::canonical_objc_class(target_cls as usize)
+        .map(|c| c as *const ObjcClass)
+        .unwrap_or(target_cls);
+    let mut cur = object_getClass(obj);
+    let mut depth = 0;
+    while !cur.is_null() && depth < 64 {
+        if cur == target_cls {
+            return true;
+        }
+        cur = unsafe { (*cur).superclass };
+        depth += 1;
+    }
+    false
+}
+
+pub extern "C" fn objc_opt_respondsToSelector(obj: *const c_void, sel: *const c_char) -> bool {
+    !obj.is_null() && class_respondsToSelector(object_getClass(obj), sel)
+}

@@ -1,0 +1,433 @@
+//! AppKit/Cocoa data constants, `NSString *const` globals, and geometry/runtime helpers.
+
+use crate::extra_classes::current_graphics_cg_context;
+use crate::state::extract_string;
+use obuntu_abi_foundation::collections::nsarray_from_vec;
+use obuntu_abi_foundation::init_foundation_classes;
+use obuntu_abi_foundation::strings::nsstring_from_str;
+use obuntu_abi_objc::runtime::{class_getName, objc_getClass, objc_release, ObjcClass};
+use obuntu_abi_objc::selector::{intern_sel, sel_getName};
+use obuntu_bridge_cg::{CGContext, CGPoint, CGRect, CGSize};
+use std::collections::HashMap;
+use std::ffi::{c_char, c_void, CStr, CString};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
+
+pub static NS_ZERO_POINT: CGPoint = CGPoint { x: 0.0, y: 0.0 };
+pub static NS_ZERO_SIZE: CGSize = CGSize { width: 0.0, height: 0.0 };
+pub static NS_ZERO_RECT: CGRect = CGRect::new(0.0, 0.0, 0.0, 0.0);
+
+pub static NS_FONT_WEIGHT_ULTRA_LIGHT: f64 = -0.8;
+pub static NS_FONT_WEIGHT_THIN: f64 = -0.6;
+pub static NS_FONT_WEIGHT_LIGHT: f64 = -0.4;
+pub static NS_FONT_WEIGHT_REGULAR: f64 = 0.0;
+pub static NS_FONT_WEIGHT_MEDIUM: f64 = 0.23;
+pub static NS_FONT_WEIGHT_SEMIBOLD: f64 = 0.3;
+pub static NS_FONT_WEIGHT_BOLD: f64 = 0.4;
+pub static NS_FONT_WEIGHT_HEAVY: f64 = 0.56;
+pub static NS_FONT_WEIGHT_BLACK: f64 = 0.62;
+
+pub extern "C" fn ns_accessibility_post_notification(
+    _element: *mut c_void,
+    _notification: *const c_void,
+) {}
+
+pub extern "C" fn ns_accessibility_post_notification_with_user_info(
+    _element: *mut c_void,
+    _notification: *const c_void,
+    _user_info: *const c_void,
+) {}
+
+pub extern "C" fn ns_accessibility_unignored_ancestor(element: *mut c_void) -> *mut c_void {
+    element
+}
+
+pub extern "C" fn ns_accessibility_unignored_children(
+    original_children: *mut c_void,
+) -> *mut c_void {
+    if !original_children.is_null() {
+        original_children
+    } else {
+        init_foundation_classes();
+        nsarray_from_vec(Vec::new())
+    }
+}
+
+pub extern "C" fn ns_inset_rect(rect: CGRect, dx: f64, dy: f64) -> CGRect {
+    let w = rect.size.width - 2.0 * dx;
+    let h = rect.size.height - 2.0 * dy;
+    if w < 0.0 || h < 0.0 {
+        NS_ZERO_RECT
+    } else {
+        CGRect::new(rect.origin.x + dx, rect.origin.y + dy, w, h)
+    }
+}
+
+pub extern "C" fn ns_rect_fill(rect: CGRect) {
+    let cg = current_graphics_cg_context();
+    if !cg.is_null() {
+        unsafe {
+            (&mut *(cg as *mut CGContext)).fill_rect(rect);
+        }
+    }
+}
+
+/// Parse Cocoa `NSRectFromString` formats such as `"{{10, 20}, {300, 400}}"`.
+pub extern "C" fn ns_rect_from_string(str_ptr: *const c_void) -> CGRect {
+    let s = extract_string(str_ptr);
+    let nums: Vec<f64> = s
+        .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E'))
+        .filter(|tok| !tok.is_empty())
+        .filter_map(|tok| tok.parse::<f64>().ok())
+        .collect();
+    if nums.len() >= 4 {
+        CGRect::new(nums[0], nums[1], nums[2], nums[3])
+    } else {
+        NS_ZERO_RECT
+    }
+}
+
+pub extern "C" fn ns_selector_from_string(str_ptr: *const c_void) -> *const c_char {
+    let s = extract_string(str_ptr);
+    if s.is_empty() {
+        std::ptr::null()
+    } else {
+        intern_sel(&s)
+    }
+}
+
+pub extern "C" fn ns_string_from_selector(sel: *const c_char) -> *mut c_void {
+    init_foundation_classes();
+    if sel.is_null() {
+        return nsstring_from_str("");
+    }
+    let name = sel_getName(sel);
+    if name.is_null() {
+        return nsstring_from_str("");
+    }
+    let s = unsafe { CStr::from_ptr(name).to_string_lossy() };
+    nsstring_from_str(&s)
+}
+
+pub extern "C" fn ns_class_from_string(str_ptr: *const c_void) -> *const ObjcClass {
+    let s = extract_string(str_ptr);
+    if s.is_empty() {
+        return std::ptr::null();
+    }
+    let Ok(cname) = CString::new(s) else {
+        return std::ptr::null();
+    };
+    objc_getClass(cname.as_ptr())
+}
+
+pub extern "C" fn ns_string_from_class(cls: *const ObjcClass) -> *mut c_void {
+    init_foundation_classes();
+    if cls.is_null() {
+        return nsstring_from_str("");
+    }
+    let name = class_getName(cls);
+    if name.is_null() {
+        return nsstring_from_str("");
+    }
+    let s = unsafe { CStr::from_ptr(name).to_string_lossy() };
+    nsstring_from_str(&s)
+}
+
+/// Map macOS `NSSearchPathDirectory` to Linux XDG / Home paths and return an `NSArray<NSString *>`.
+pub extern "C" fn ns_search_path_for_directories_in_domains(
+    directory: usize,
+    _domain_mask: usize,
+    expand_tilde: u8,
+) -> *mut c_void {
+    init_foundation_classes();
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_owned());
+    let xdg_data = std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{home}/.local/share"));
+    let xdg_cache = std::env::var("XDG_CACHE_HOME").unwrap_or_else(|_| format!("{home}/.cache"));
+    let resolved = match directory {
+        1 => format!("{xdg_data}/applications"), // NSApplicationDirectory
+        5 => xdg_data,                           // NSLibraryDirectory
+        9 => format!("{home}/Documents"),        // NSDocumentDirectory
+        12 => format!("{home}/Desktop"),         // NSDesktopDirectory
+        13 => xdg_cache,                         // NSCachesDirectory
+        14 => xdg_data,                          // NSApplicationSupportDirectory
+        15 => format!("{home}/Downloads"),       // NSDownloadsDirectory
+        16 => format!("{home}/Videos"),          // NSMoviesDirectory
+        17 => format!("{home}/Music"),           // NSMusicDirectory
+        18 => format!("{home}/Pictures"),        // NSPicturesDirectory
+        _ => home.clone(),
+    };
+    let final_path = if expand_tilde == 0 {
+        if let Some(rest) = resolved.strip_prefix(&home) {
+            format!("~{rest}")
+        } else {
+            resolved
+        }
+    } else {
+        resolved
+    };
+    let s = nsstring_from_str(&final_path);
+    let arr = nsarray_from_vec(vec![s]);
+    objc_release(s);
+    arr
+}
+
+const STRING_CONST_SPECS: &[(&str, &str)] = &[
+    ("_NSDefaultRunLoopMode", "kCFRunLoopDefaultMode"),
+    ("_NSRunLoopCommonModes", "kCFRunLoopCommonModes"),
+    ("_NSDeviceRGBColorSpace", "NSDeviceRGBColorSpace"),
+    ("_NSDeviceWhiteColorSpace", "NSDeviceWhiteColorSpace"),
+    ("_NSCalibratedRGBColorSpace", "NSCalibratedRGBColorSpace"),
+    ("_NSAppearanceNameAqua", "NSAppearanceNameAqua"),
+    ("_NSAppearanceNameDarkAqua", "NSAppearanceNameDarkAqua"),
+    ("_NSAppearanceNameVibrantDark", "NSAppearanceNameVibrantDark"),
+    ("_NSAppearanceNameVibrantLight", "NSAppearanceNameVibrantLight"),
+    ("_NSPasteboardTypeString", "public.utf8-plain-text"),
+    ("_NSPasteboardTypePNG", "public.png"),
+    ("_NSPasteboardTypeTIFF", "public.tiff"),
+    ("_NSPasteboardTypeFileURL", "public.file-url"),
+    ("_NSFilenamesPboardType", "NSFilenamesPboardType"),
+    ("_NSWindowWillCloseNotification", "NSWindowWillCloseNotification"),
+    ("_NSApplicationDidBecomeActiveNotification", "NSApplicationDidBecomeActiveNotification"),
+    ("_NSApplicationDidResignActiveNotification", "NSApplicationDidResignActiveNotification"),
+    ("_NSApplicationWillResignActiveNotification", "NSApplicationWillResignActiveNotification"),
+    ("_NSApplicationWillTerminateNotification", "NSApplicationWillTerminateNotification"),
+    ("_NSTextInputContextKeyboardSelectionDidChangeNotification", "NSTextInputContextKeyboardSelectionDidChangeNotification"),
+    ("_NSPasteboardURLReadingContentsConformToTypesKey", "NSPasteboardURLReadingContentsConformToTypesKey"),
+    ("_NSPasteboardURLReadingFileURLsOnlyKey", "NSPasteboardURLReadingFileURLsOnlyKey"),
+    ("_NSURLIsAliasFileKey", "NSURLIsAliasFileKey"),
+    ("_NSURLIsHiddenKey", "NSURLIsHiddenKey"),
+    ("_NSURLIsReadableKey", "NSURLIsReadableKey"),
+    ("_NSURLIsWritableKey", "NSURLIsWritableKey"),
+    ("_kTISPropertyInputSourceIsASCIICapable", "TISPropertyInputSourceIsASCIICapable"),
+    ("_kTISPropertyUnicodeKeyLayoutData", "TISPropertyUnicodeKeyLayoutData"),
+    ("_NSFontDescriptorSystemDesignDefault", "NSFontDescriptorSystemDesignDefault"),
+    ("_NSFontDescriptorSystemDesignMonospaced", "NSFontDescriptorSystemDesignMonospaced"),
+    ("_NSFontDescriptorSystemDesignRounded", "NSFontDescriptorSystemDesignRounded"),
+    ("_NSFontDescriptorSystemDesignSerif", "NSFontDescriptorSystemDesignSerif"),
+    ("_NSFontNameAttribute", "NSFontNameAttribute"),
+    ("_NSFontFamilyAttribute", "NSFontFamilyAttribute"),
+    ("_NSFontSizeAttribute", "NSFontSizeAttribute"),
+    ("_NSFontFaceAttribute", "NSFontFaceAttribute"),
+    ("_NSFontTraitsAttribute", "NSFontTraitsAttribute"),
+    ("_NSFontSymbolicTrait", "NSFontSymbolicTrait"),
+    ("_NSFontWeightTrait", "NSFontWeightTrait"),
+    ("_NSFontAttributeName", "NSFont"),
+    ("_NSImageHintCTM", "NSImageHintCTM"),
+    ("_NSImageHintInterpolation", "NSImageHintInterpolation"),
+    ("_NSImageHintUserInterfaceLayoutDirection", "NSImageHintUserInterfaceLayoutDirection"),
+    ("_NSImageNameApplicationIcon", "NSApplicationIcon"),
+    ("_NSImageNameFolder", "NSFolder"),
+    ("_NSAppearanceNameAccessibilityHighContrastAqua", "NSAppearanceNameAccessibilityHighContrastAqua"),
+    ("_NSAppearanceNameAccessibilityHighContrastDarkAqua", "NSAppearanceNameAccessibilityHighContrastDarkAqua"),
+    ("_NSWindowDidChangeOcclusionStateNotification", "NSWindowDidChangeOcclusionStateNotification"),
+    ("_NSWindowDidBecomeKeyNotification", "NSWindowDidBecomeKeyNotification"),
+    ("_NSWindowDidResignKeyNotification", "NSWindowDidResignKeyNotification"),
+    ("_NSWindowDidBecomeMainNotification", "NSWindowDidBecomeMainNotification"),
+    ("_NSWindowDidResignMainNotification", "NSWindowDidResignMainNotification"),
+    ("_NSWindowDidResizeNotification", "NSWindowDidResizeNotification"),
+    ("_NSWindowDidMoveNotification", "NSWindowDidMoveNotification"),
+    ("_NSWindowDidExposeNotification", "NSWindowDidExposeNotification"),
+    ("_NSWindowDidMiniaturizeNotification", "NSWindowDidMiniaturizeNotification"),
+    ("_NSWindowDidDeminiaturizeNotification", "NSWindowDidDeminiaturizeNotification"),
+    ("_NSApplicationDidFinishLaunchingNotification", "NSApplicationDidFinishLaunchingNotification"),
+    ("_NSApplicationWillFinishLaunchingNotification", "NSApplicationWillFinishLaunchingNotification"),
+    ("_NSApplicationWillBecomeActiveNotification", "NSApplicationWillBecomeActiveNotification"),
+    ("_NSApplicationDidChangeOcclusionStateNotification", "NSApplicationDidChangeOcclusionStateNotification"),
+    ("_NSViewFrameDidChangeNotification", "NSViewFrameDidChangeNotification"),
+    ("_NSViewBoundsDidChangeNotification", "NSViewBoundsDidChangeNotification"),
+    ("_NSDeviceColorSpaceName", "NSDeviceColorSpaceName"),
+    ("_NSDeviceBitsPerSample", "NSDeviceBitsPerSample"),
+    ("_NSDeviceIsScreen", "NSDeviceIsScreen"),
+    ("_NSDeviceSize", "NSDeviceSize"),
+    ("_NSDeviceResolution", "NSDeviceResolution"),
+];
+
+static STRING_CONST_SLOTS: [AtomicUsize; 68] = [const { AtomicUsize::new(0) }; 68];
+static STRING_CONST_INIT: OnceLock<()> = OnceLock::new();
+
+pub extern "C" fn carbon_get_current_event_button_state() -> u32 { 0 }
+pub extern "C" fn carbon_ua_zoom_enabled() -> u8 { 0 }
+pub extern "C" fn carbon_ua_zoom_change_focus(_rect: *const c_void, _highlight: *const c_void, _change_type: u32) -> i32 { 0 }
+pub extern "C" fn carbon_lm_get_kbd_type() -> u8 { 40 } // ANSI keyboard
+pub extern "C" fn carbon_tis_copy_input_source() -> *mut c_void { std::ptr::null_mut() }
+pub extern "C" fn carbon_tis_get_prop(_src: *mut c_void, _key: *const c_void) -> *mut c_void { std::ptr::null_mut() }
+pub extern "C" fn carbon_uc_key_translate(
+    _layout: *const c_void,
+    _vkey: u16,
+    _action: u16,
+    _mods: u32,
+    _kbd_type: u32,
+    _opts: u32,
+    _dead: *mut u32,
+    _max_len: usize,
+    actual_len: *mut usize,
+    _out_chars: *mut u16,
+) -> i32 {
+    if !actual_len.is_null() { unsafe { *actual_len = 0; } }
+    0
+}
+
+pub fn init_string_constants() {
+    STRING_CONST_INIT.get_or_init(|| {
+        init_foundation_classes();
+        for (idx, &(_, value)) in STRING_CONST_SPECS.iter().enumerate() {
+            let ptr = nsstring_from_str(value) as usize;
+            STRING_CONST_SLOTS[idx].store(ptr, Ordering::Release);
+        }
+    });
+}
+
+static SHARED_DOC_CTRL: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" fn doc_ctrl_init(obj: *mut c_void, _sel: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    if !obj.is_null() {
+        let _ = SHARED_DOC_CTRL.compare_exchange(0, obj as usize, Ordering::AcqRel, Ordering::Acquire);
+    }
+    obj
+}
+extern "C" fn doc_ctrl_shared(cls: *mut c_void, _sel: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    let cur = SHARED_DOC_CTRL.load(Ordering::Acquire);
+    if cur != 0 {
+        return cur as *mut c_void;
+    }
+    let inst = obuntu_abi_objc::runtime::class_createInstance(cls as *const ObjcClass, 0);
+    if !inst.is_null() {
+        obuntu_abi_objc::runtime::pin_objc_immortal(inst);
+        let _ = SHARED_DOC_CTRL.compare_exchange(0, inst as usize, Ordering::AcqRel, Ordering::Acquire);
+    }
+    SHARED_DOC_CTRL.load(Ordering::Acquire) as *mut c_void
+}
+extern "C" fn doc_ctrl_documents(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    obuntu_abi_foundation::collections::nsarray_from_vec(Vec::new())
+}
+extern "C" fn doc_ctrl_nil(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    std::ptr::null_mut()
+}
+
+static SHARED_SRGB_COLOR_SPACE: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" fn color_space_shared(cls: *mut c_void, _: *const c_char) -> *mut c_void {
+    let cur = SHARED_SRGB_COLOR_SPACE.load(Ordering::Acquire);
+    if cur != 0 {
+        return cur as *mut c_void;
+    }
+    let inst = obuntu_abi_objc::runtime::class_createInstance(cls as *const ObjcClass, 0);
+    if !inst.is_null() {
+        obuntu_abi_objc::runtime::pin_objc_immortal(inst);
+        let _ = SHARED_SRGB_COLOR_SPACE.compare_exchange(0, inst as usize, Ordering::AcqRel, Ordering::Acquire);
+    }
+    SHARED_SRGB_COLOR_SPACE.load(Ordering::Acquire) as *mut c_void
+}
+
+extern "C" fn color_space_cg(_: *mut c_void, _: *const c_char) -> *mut c_void {
+    obuntu_bridge_cg::cg_color_space_create_device_rgb()
+}
+
+pub fn register_constant_symbols(syms: &mut HashMap<&'static str, usize>) {
+    init_string_constants();
+    for (idx, &(sym, _)) in STRING_CONST_SPECS.iter().enumerate() {
+        syms.insert(sym, (&STRING_CONST_SLOTS[idx] as *const AtomicUsize) as usize);
+    }
+    let ns_obj = objc_getClass(b"NSObject\0".as_ptr() as *const c_char);
+    for cls_name in ["NSColorSpace", "NSColorSampler", "NSDocumentController", "NSTextInputContext"] {
+        let cn = CString::new(cls_name).unwrap();
+        let existing = objc_getClass(cn.as_ptr());
+        let cls = if !existing.is_null() {
+            existing
+        } else {
+            let c = obuntu_abi_objc::runtime::objc_allocateClassPair(ns_obj, cn.as_ptr(), 0);
+            obuntu_abi_objc::runtime::objc_registerClassPair(c);
+            c as *const ObjcClass
+        };
+        if cls_name == "NSColorSpace" {
+            let cm = cls as *mut ObjcClass;
+            for sel in [
+                "sRGBColorSpace",
+                "extendedSRGBColorSpace",
+                "deviceRGBColorSpace",
+                "genericRGBColorSpace",
+                "displayP3ColorSpace",
+                "adobeRGB1998ColorSpace",
+                "genericGrayColorSpace",
+                "deviceGrayColorSpace",
+                "genericGamma22GrayColorSpace",
+                "deviceCMYKColorSpace",
+                "genericCMYKColorSpace",
+            ] {
+                obuntu_abi_objc::runtime::class_add_class_method(
+                    cm,
+                    obuntu_abi_objc::selector::intern_sel(sel),
+                    color_space_shared as *const c_void,
+                );
+            }
+            obuntu_abi_objc::runtime::class_addMethod(
+                cm,
+                obuntu_abi_objc::selector::intern_sel("CGColorSpace"),
+                color_space_cg as *const c_void,
+                std::ptr::null(),
+            );
+        }
+        if cls_name == "NSDocumentController" {
+            let cm = cls as *mut ObjcClass;
+            obuntu_abi_objc::runtime::class_add_class_method(cm, obuntu_abi_objc::selector::intern_sel("sharedDocumentController"), doc_ctrl_shared as *const c_void);
+            obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel("init"), doc_ctrl_init as *const c_void, std::ptr::null());
+            obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel("documents"), doc_ctrl_documents as *const c_void, std::ptr::null());
+            obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel("currentDocument"), doc_ctrl_nil as *const c_void, std::ptr::null());
+            obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel("recentDocumentURLs"), doc_ctrl_documents as *const c_void, std::ptr::null());
+        }
+        let meta = obuntu_abi_objc::runtime::object_getClass(cls as *const c_void) as usize;
+        let ck: &'static str = Box::leak(format!("_OBJC_CLASS_$_{cls_name}").into_boxed_str());
+        let mk: &'static str = Box::leak(format!("_OBJC_METACLASS_$_{cls_name}").into_boxed_str());
+        syms.insert(ck, cls as usize);
+        syms.insert(mk, meta);
+    }
+    syms.insert("_GetCurrentEventButtonState", carbon_get_current_event_button_state as *const () as usize);
+    syms.insert("_LMGetKbdType", carbon_lm_get_kbd_type as *const () as usize);
+    syms.insert("_TISCopyCurrentKeyboardInputSource", carbon_tis_copy_input_source as *const () as usize);
+    syms.insert("_TISCopyCurrentKeyboardLayoutInputSource", carbon_tis_copy_input_source as *const () as usize);
+    syms.insert("_TISGetInputSourceProperty", carbon_tis_get_prop as *const () as usize);
+    syms.insert("_UCKeyTranslate", carbon_uc_key_translate as *const () as usize);
+    syms.insert("_UAZoomEnabled", carbon_ua_zoom_enabled as *const () as usize);
+    syms.insert("_UAZoomChangeFocus", carbon_ua_zoom_change_focus as *const () as usize);
+    let entries: [(&'static str, usize); 24] = [
+        ("_NSZeroPoint", (&NS_ZERO_POINT as *const CGPoint) as usize),
+        ("_NSZeroRect", (&NS_ZERO_RECT as *const CGRect) as usize),
+        ("_NSZeroSize", (&NS_ZERO_SIZE as *const CGSize) as usize),
+        ("_NSFontWeightUltraLight", (&NS_FONT_WEIGHT_ULTRA_LIGHT as *const f64) as usize),
+        ("_NSFontWeightThin", (&NS_FONT_WEIGHT_THIN as *const f64) as usize),
+        ("_NSFontWeightLight", (&NS_FONT_WEIGHT_LIGHT as *const f64) as usize),
+        ("_NSFontWeightRegular", (&NS_FONT_WEIGHT_REGULAR as *const f64) as usize),
+        ("_NSFontWeightMedium", (&NS_FONT_WEIGHT_MEDIUM as *const f64) as usize),
+        ("_NSFontWeightSemibold", (&NS_FONT_WEIGHT_SEMIBOLD as *const f64) as usize),
+        ("_NSFontWeightBold", (&NS_FONT_WEIGHT_BOLD as *const f64) as usize),
+        ("_NSFontWeightHeavy", (&NS_FONT_WEIGHT_HEAVY as *const f64) as usize),
+        ("_NSFontWeightBlack", (&NS_FONT_WEIGHT_BLACK as *const f64) as usize),
+        ("_NSAccessibilityPostNotification", ns_accessibility_post_notification as *const () as usize),
+        (
+            "_NSAccessibilityPostNotificationWithUserInfo",
+            ns_accessibility_post_notification_with_user_info as *const () as usize,
+        ),
+        (
+            "_NSAccessibilityUnignoredAncestor",
+            ns_accessibility_unignored_ancestor as *const () as usize,
+        ),
+        (
+            "_NSAccessibilityUnignoredChildren",
+            ns_accessibility_unignored_children as *const () as usize,
+        ),
+        ("_NSInsetRect", ns_inset_rect as *const () as usize),
+        ("_NSRectFill", ns_rect_fill as *const () as usize),
+        (
+            "_NSSearchPathForDirectoriesInDomains",
+            ns_search_path_for_directories_in_domains as *const () as usize,
+        ),
+        ("_NSSelectorFromString", ns_selector_from_string as *const () as usize),
+        ("_NSStringFromSelector", ns_string_from_selector as *const () as usize),
+        ("_NSClassFromString", ns_class_from_string as *const () as usize),
+        ("_NSStringFromClass", ns_string_from_class as *const () as usize),
+        ("_NSRectFromString", ns_rect_from_string as *const () as usize),
+    ];
+    for (k, v) in entries {
+        syms.insert(k, v);
+    }
+}

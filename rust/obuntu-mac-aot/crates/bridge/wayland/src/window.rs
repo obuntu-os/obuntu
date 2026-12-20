@@ -1,0 +1,381 @@
+//! Real native Wayland client speaking the Wayland wire protocol directly over
+//! `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY` for Hyprland / xdg-shell windows.
+
+use crate::shm::{self, ShmBuffer};
+use crate::wire::*;
+use obuntu_telemetry::global as telemetry;
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum WaylandEvent {
+    Configure { width: u32, height: u32, serial: u32 },
+    Close,
+    PointerMotion { x: f64, y: f64 },
+    PointerButton { button: u32, pressed: bool },
+    Key { keycode: u32, pressed: bool },
+    Ping(u32),
+}
+
+#[derive(Default)]
+struct GlobalIds {
+    compositor: Option<(u32, u32)>,
+    shm: Option<(u32, u32)>,
+    xdg_wm_base: Option<(u32, u32)>,
+    seat: Option<(u32, u32)>,
+}
+
+#[derive(Default)]
+struct WlIds {
+    registry: u32, compositor: u32, shm: u32, xdg_wm_base: u32,
+    seat: u32, pointer: u32, keyboard: u32, surface: u32,
+    xdg_surface: u32, xdg_toplevel: u32, shm_pool: u32, buffer: u32,
+}
+
+/// Real native Hyprland Wayland top-level window backed by `memfd_create` `wl_shm` buffers.
+pub struct NativeWaylandWindow {
+    stream: UnixStream, recv_buf: Vec<u8>, next_id: u32, ids: WlIds,
+    shm: Option<ShmBuffer>, rgba_cache: Vec<u8>,
+    pub title: String, pub width: u32, pub height: u32,
+    pending_width: u32, pending_height: u32,
+    pub configured: bool, pub closed: bool, buffer_busy: bool, last_frame: Instant,
+}
+
+static APP_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Sets the `xdg_toplevel` app id for every window of this process (the app's bundle
+/// identifier, e.g. `com.example.App`), so the compositor and dock see each Mac app as its own
+/// application. Only the first call takes effect.
+pub fn set_app_id(id: &str) {
+    let id = id.trim();
+    if !id.is_empty() {
+        let _ = APP_ID.set(id.to_owned());
+    }
+}
+
+/// The app id in effect: the configured bundle identifier, else the executable's file name.
+pub fn app_id() -> String {
+    if let Some(id) = APP_ID.get() {
+        return id.clone();
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_default()
+}
+
+impl NativeWaylandWindow {
+    pub fn socket_path() -> Result<PathBuf, String> {
+        let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());
+        let p = PathBuf::from(&display);
+        if p.is_absolute() { return Ok(p); }
+        let runtime = std::env::var("XDG_RUNTIME_DIR").map_err(|_| "XDG_RUNTIME_DIR is not set".to_string())?;
+        Ok(PathBuf::from(runtime).join(display))
+    }
+
+    pub fn create(title: &str, width: u32, height: u32) -> Result<Self, String> {
+        let path = Self::socket_path()?;
+        let stream = UnixStream::connect(&path)
+            .map_err(|e| format!("failed to connect to Wayland socket {}: {e}", path.display()))?;
+        let (w, h) = (width.max(1), height.max(1));
+        let mut win = Self {
+            stream,
+            recv_buf: Vec::with_capacity(4096),
+            next_id: 2,
+            ids: WlIds::default(),
+            shm: None,
+            rgba_cache: vec![0u8; (w as usize) * (h as usize) * 4],
+            title: title.to_owned(),
+            width: w,
+            height: h,
+            pending_width: 0,
+            pending_height: 0,
+            configured: false,
+            closed: false,
+            buffer_busy: false,
+            last_frame: Instant::now(),
+        };
+        win.bind_globals()?;
+        win.setup_xdg_surface(title)?;
+        Ok(win)
+    }
+
+    pub fn open_and_present(title: &str, width: u32, height: u32, rgba: &[u8]) -> Result<Self, String> {
+        let mut win = Self::create(title, width, height)?;
+        win.present_rgba(rgba, width, height)?;
+        Ok(win)
+    }
+
+    fn alloc_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    fn send(&self, enc: WireEncoder) -> Result<(), String> {
+        let (bytes, fd) = enc.finish();
+        send_wire(self.stream.as_raw_fd(), &bytes, fd).map_err(|e| format!("wayland sendmsg: {e}"))
+    }
+
+    fn bind_globals(&mut self) -> Result<(), String> {
+        self.ids.registry = self.alloc_id();
+        let mut reg = WireEncoder::new(WL_DISPLAY_ID, WL_DISPLAY_GET_REGISTRY);
+        reg.push_u32(self.ids.registry);
+        self.send(reg)?;
+
+        let sync_cb = self.alloc_id();
+        let mut sync = WireEncoder::new(WL_DISPLAY_ID, WL_DISPLAY_SYNC);
+        sync.push_u32(sync_cb);
+        self.send(sync)?;
+
+        let mut globals = GlobalIds::default();
+        let mut done = false;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !done && Instant::now() < deadline {
+            if poll_readable(self.stream.as_raw_fd(), 200).unwrap_or(false) {
+                let n = recv_wire(self.stream.as_raw_fd(), &mut self.recv_buf)
+                    .map_err(|e| format!("wayland recv: {e}"))?;
+                if n == 0 { return Err("wayland closed during registry sync".into()); }
+                for msg in WireMessage::parse_stream(&mut self.recv_buf) {
+                    if msg.object_id == self.ids.registry && msg.opcode == WL_REGISTRY_EV_GLOBAL {
+                        let mut r = msg.reader();
+                        if let (Some(name), Some(iface), Some(ver)) = (r.read_u32(), r.read_string(), r.read_u32()) {
+                            match iface.as_str() {
+                                "wl_compositor" => globals.compositor = Some((name, ver.min(4))),
+                                "wl_shm" => globals.shm = Some((name, ver.min(1))),
+                                "xdg_wm_base" => globals.xdg_wm_base = Some((name, ver.min(2))),
+                                "wl_seat" => globals.seat = Some((name, ver.min(5))),
+                                _ => {}
+                            }
+                        }
+                    } else if msg.object_id == sync_cb && msg.opcode == WL_CALLBACK_EV_DONE {
+                        done = true;
+                    }
+                }
+            }
+        }
+        let (cn, cv) = globals.compositor.ok_or("missing wl_compositor")?;
+        let (sn, sv) = globals.shm.ok_or("missing wl_shm")?;
+        let (xn, xv) = globals.xdg_wm_base.ok_or("missing xdg_wm_base")?;
+        self.ids.compositor = self.bind_global(cn, "wl_compositor", cv)?;
+        self.ids.shm = self.bind_global(sn, "wl_shm", sv)?;
+        self.ids.xdg_wm_base = self.bind_global(xn, "xdg_wm_base", xv)?;
+        if let Some((seat_n, seat_v)) = globals.seat {
+            self.ids.seat = self.bind_global(seat_n, "wl_seat", seat_v)?;
+        }
+        Ok(())
+    }
+
+    fn bind_global(&mut self, name: u32, iface: &str, version: u32) -> Result<u32, String> {
+        let id = self.alloc_id();
+        let mut enc = WireEncoder::new(self.ids.registry, WL_REGISTRY_BIND);
+        enc.push_u32(name).push_string(iface).push_u32(version).push_u32(id);
+        self.send(enc)?;
+        Ok(id)
+    }
+
+    fn setup_xdg_surface(&mut self, title: &str) -> Result<(), String> {
+        self.ids.surface = self.alloc_id();
+        let mut cs = WireEncoder::new(self.ids.compositor, WL_COMPOSITOR_CREATE_SURFACE);
+        cs.push_u32(self.ids.surface);
+        self.send(cs)?;
+
+        self.ids.xdg_surface = self.alloc_id();
+        let mut xs = WireEncoder::new(self.ids.xdg_wm_base, XDG_WM_BASE_GET_XDG_SURFACE);
+        xs.push_u32(self.ids.xdg_surface).push_u32(self.ids.surface);
+        self.send(xs)?;
+
+        self.ids.xdg_toplevel = self.alloc_id();
+        let mut tl = WireEncoder::new(self.ids.xdg_surface, XDG_SURFACE_GET_TOPLEVEL);
+        tl.push_u32(self.ids.xdg_toplevel);
+        self.send(tl)?;
+
+        self.set_title(title)?;
+        let mut app = WireEncoder::new(self.ids.xdg_toplevel, XDG_TOPLEVEL_SET_APP_ID);
+        app.push_string(&app_id());
+        self.send(app)?;
+        self.send(WireEncoder::new(self.ids.surface, WL_SURFACE_COMMIT))?;
+
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while !self.configured && !self.closed && Instant::now() < deadline {
+            let _ = self.pump_events(100)?;
+        }
+        Ok(())
+    }
+
+    pub fn set_title(&mut self, title: &str) -> Result<(), String> {
+        self.title = title.to_owned();
+        if self.ids.xdg_toplevel != 0 {
+            let mut enc = WireEncoder::new(self.ids.xdg_toplevel, XDG_TOPLEVEL_SET_TITLE);
+            enc.push_string(title);
+            self.send(enc)?;
+        }
+        Ok(())
+    }
+
+    fn ensure_shm_buffer(&mut self, width: u32, height: u32) -> Result<(), String> {
+        if self.shm.as_ref().map(|b| b.width == width && b.height == height).unwrap_or(false) {
+            return Ok(());
+        }
+        if self.ids.buffer != 0 { let _ = self.send(WireEncoder::new(self.ids.buffer, WL_BUFFER_DESTROY)); }
+        if self.ids.shm_pool != 0 { let _ = self.send(WireEncoder::new(self.ids.shm_pool, WL_SHM_POOL_DESTROY)); }
+        let shm = ShmBuffer::new(width, height).map_err(|e| format!("memfd shm: {e}"))?;
+        let pool_id = self.alloc_id();
+        let mut cp = WireEncoder::new(self.ids.shm, WL_SHM_CREATE_POOL);
+        cp.push_u32(pool_id).push_i32(shm.byte_len() as i32).push_fd(shm.fd());
+        self.send(cp)?;
+
+        let buf_id = self.alloc_id();
+        let mut cb = WireEncoder::new(pool_id, WL_SHM_POOL_CREATE_BUFFER);
+        cb.push_u32(buf_id).push_i32(0).push_i32(shm.width as i32).push_i32(shm.height as i32)
+            .push_i32(shm.stride()).push_u32(WL_SHM_FORMAT_ARGB8888);
+        self.send(cb)?;
+        self.ids.shm_pool = pool_id;
+        self.ids.buffer = buf_id;
+        self.shm = Some(shm);
+        self.width = width;
+        self.height = height;
+        Ok(())
+    }
+
+    pub fn present_rgba(&mut self, rgba: &[u8], width: u32, height: u32) -> Result<(), String> {
+        let (w, h) = (width.max(1), height.max(1));
+        self.ensure_shm_buffer(w, h)?;
+        if let Some(shm) = &mut self.shm { shm.write_rgba(rgba); }
+        let expected = (w as usize) * (h as usize) * 4;
+        self.rgba_cache.resize(expected, 0);
+        let n = expected.min(rgba.len());
+        self.rgba_cache[..n].copy_from_slice(&rgba[..n]);
+
+        let mut att = WireEncoder::new(self.ids.surface, WL_SURFACE_ATTACH);
+        att.push_u32(self.ids.buffer).push_i32(0).push_i32(0);
+        self.send(att)?;
+        let mut dmg = WireEncoder::new(self.ids.surface, WL_SURFACE_DAMAGE);
+        dmg.push_i32(0).push_i32(0).push_i32(w as i32).push_i32(h as i32);
+        self.send(dmg)?;
+        self.send(WireEncoder::new(self.ids.surface, WL_SURFACE_COMMIT))?;
+        self.buffer_busy = true;
+        telemetry().record_frame_ns(self.last_frame.elapsed().as_nanos() as u64);
+        self.last_frame = Instant::now();
+        Ok(())
+    }
+
+    pub fn pump_events(&mut self, timeout_ms: i32) -> Result<Vec<WaylandEvent>, String> {
+        let mut events = Vec::new();
+        if !poll_readable(self.stream.as_raw_fd(), timeout_ms).map_err(|e| format!("poll: {e}"))? {
+            return Ok(events);
+        }
+        let n = recv_wire(self.stream.as_raw_fd(), &mut self.recv_buf).map_err(|e| format!("recv: {e}"))?;
+        if n == 0 {
+            self.closed = true;
+            events.push(WaylandEvent::Close);
+            return Ok(events);
+        }
+        for msg in WireMessage::parse_stream(&mut self.recv_buf) {
+            self.handle_message(msg, &mut events)?;
+        }
+        Ok(events)
+    }
+
+    fn handle_message(&mut self, msg: WireMessage, events: &mut Vec<WaylandEvent>) -> Result<(), String> {
+        let mut r = msg.reader();
+        if msg.object_id == WL_DISPLAY_ID && msg.opcode == WL_DISPLAY_EV_ERROR {
+            let (obj, code, text) = (r.read_u32().unwrap_or(0), r.read_u32().unwrap_or(0), r.read_string().unwrap_or_default());
+            return Err(format!("wl_display error obj={obj} code={code}: {text}"));
+        }
+        if msg.object_id == WL_DISPLAY_ID && msg.opcode == WL_DISPLAY_EV_DELETE_ID {
+            return Ok(());
+        }
+        if msg.object_id == self.ids.xdg_wm_base && msg.opcode == XDG_WM_BASE_EV_PING {
+            if let Some(serial) = r.read_u32() {
+                let mut pong = WireEncoder::new(self.ids.xdg_wm_base, XDG_WM_BASE_PONG);
+                pong.push_u32(serial);
+                self.send(pong)?;
+                events.push(WaylandEvent::Ping(serial));
+            }
+        } else if msg.object_id == self.ids.xdg_toplevel && msg.opcode == XDG_TOPLEVEL_EV_CONFIGURE {
+            let (w, h) = (r.read_i32().unwrap_or(0).max(0) as u32, r.read_i32().unwrap_or(0).max(0) as u32);
+            if w > 0 { self.pending_width = w; }
+            if h > 0 { self.pending_height = h; }
+        } else if msg.object_id == self.ids.xdg_toplevel && msg.opcode == XDG_TOPLEVEL_EV_CLOSE {
+            self.closed = true;
+            events.push(WaylandEvent::Close);
+        } else if msg.object_id == self.ids.xdg_surface && msg.opcode == XDG_SURFACE_EV_CONFIGURE {
+            if let Some(serial) = r.read_u32() {
+                let mut ack = WireEncoder::new(self.ids.xdg_surface, XDG_SURFACE_ACK_CONFIGURE);
+                ack.push_u32(serial);
+                self.send(ack)?;
+                if self.pending_width > 0 { self.width = self.pending_width; }
+                if self.pending_height > 0 { self.height = self.pending_height; }
+                self.configured = true;
+                events.push(WaylandEvent::Configure { width: self.width, height: self.height, serial });
+            }
+        } else if msg.object_id == self.ids.buffer && msg.opcode == WL_BUFFER_EV_RELEASE {
+            self.buffer_busy = false;
+        } else if self.ids.seat != 0 && msg.object_id == self.ids.seat && msg.opcode == WL_SEAT_EV_CAPABILITIES {
+            let caps = r.read_u32().unwrap_or(0);
+            if (caps & WL_SEAT_CAP_POINTER) != 0 && self.ids.pointer == 0 {
+                self.ids.pointer = self.alloc_id();
+                let mut gp = WireEncoder::new(self.ids.seat, WL_SEAT_GET_POINTER);
+                gp.push_u32(self.ids.pointer);
+                let _ = self.send(gp);
+            }
+            if (caps & WL_SEAT_CAP_KEYBOARD) != 0 && self.ids.keyboard == 0 {
+                self.ids.keyboard = self.alloc_id();
+                let mut gk = WireEncoder::new(self.ids.seat, WL_SEAT_GET_KEYBOARD);
+                gk.push_u32(self.ids.keyboard);
+                let _ = self.send(gk);
+            }
+        } else if self.ids.pointer != 0 && msg.object_id == self.ids.pointer {
+            if msg.opcode == WL_POINTER_EV_MOTION {
+                let _ = r.read_u32();
+                if let (Some(x), Some(y)) = (r.read_fixed(), r.read_fixed()) { events.push(WaylandEvent::PointerMotion { x, y }); }
+            } else if msg.opcode == WL_POINTER_EV_BUTTON {
+                let (_, _) = (r.read_u32(), r.read_u32());
+                if let (Some(button), Some(st)) = (r.read_u32(), r.read_u32()) { events.push(WaylandEvent::PointerButton { button, pressed: st != 0 }); }
+            }
+        } else if self.ids.keyboard != 0 && msg.object_id == self.ids.keyboard && msg.opcode == WL_KEYBOARD_EV_KEY {
+            let (_, _) = (r.read_u32(), r.read_u32());
+            if let (Some(keycode), Some(st)) = (r.read_u32(), r.read_u32()) { events.push(WaylandEvent::Key { keycode, pressed: st != 0 }); }
+        }
+        Ok(())
+    }
+
+    pub fn write_ppm_screenshot(&self, path: &Path) -> std::io::Result<()> {
+        shm::write_ppm(path, self.width, self.height, &self.rgba_cache)
+    }
+
+    pub fn write_png_or_ppm(&self, path: &Path) -> std::io::Result<()> {
+        let is_png = path.extension().and_then(|s| s.to_str()).map(|e| e.eq_ignore_ascii_case("png")).unwrap_or(false);
+        if is_png { shm::write_png(path, self.width, self.height, &self.rgba_cache) } else { shm::write_ppm(path, self.width, self.height, &self.rgba_cache) }
+    }
+}
+
+impl Drop for NativeWaylandWindow {
+    fn drop(&mut self) {
+        for (id, op) in [
+            (self.ids.xdg_toplevel, XDG_TOPLEVEL_DESTROY),
+            (self.ids.xdg_surface, XDG_SURFACE_DESTROY),
+            (self.ids.buffer, WL_BUFFER_DESTROY),
+            (self.ids.shm_pool, WL_SHM_POOL_DESTROY),
+            (self.ids.surface, WL_SURFACE_DESTROY),
+            (self.ids.xdg_wm_base, XDG_WM_BASE_DESTROY),
+        ] {
+            if id != 0 { let _ = self.send(WireEncoder::new(id, op)); }
+        }
+    }
+}
+
+#[cfg(test)]
+mod app_id_tests {
+    #[test]
+    fn app_id_uses_bundle_identifier_once_set() {
+        super::set_app_id("   ");
+        assert!(!super::app_id().is_empty(), "falls back to the executable name, never empty");
+        super::set_app_id("com.example.Notes");
+        super::set_app_id("com.example.Other");
+        assert_eq!(super::app_id(), "com.example.Notes");
+    }
+}
