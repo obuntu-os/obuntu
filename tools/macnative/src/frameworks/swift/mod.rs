@@ -5,6 +5,7 @@
 #![allow(non_snake_case)]
 
 pub mod abi;
+pub mod adaptors;
 pub mod arena;
 pub mod cast;
 pub mod codable;
@@ -112,6 +113,9 @@ pub fn resolve(name: &str) -> Option<u64> {
         return Some(a);
     }
     if let Some(a) = collections::resolve(name) {
+        return Some(a);
+    }
+    if let Some(a) = adaptors::resolve(name) {
         return Some(a);
     }
     if let Some(a) = sequence::resolve(name) {

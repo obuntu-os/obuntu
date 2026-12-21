@@ -89,6 +89,11 @@ impl Coll {
         abi::invoke(&mut c);
         Some(out)
     }
+    /// Copies `self[i]` into `out` (uninitialised storage for an `Element`). Uses the getter when
+    /// the conformance has one, else the `_read` coroutine compiled collections provide.
+    pub fn get(&self, i: u64, out: u64) {
+        read_element(self.p, self.ty, self.wt, i, out);
+    }
     pub fn same(&self, a: u64, b: u64) -> bool {
         equal(a, b, self.index, self.index_eq)
     }
@@ -246,6 +251,103 @@ fn nth(c: &Coll, k: usize) -> Option<Slot> {
         true
     });
     out
+}
+
+
+const SUBSCRIPT_GET: &str = "_$sSly7ElementQz5IndexQzcigTq";
+const SUBSCRIPT_READ: &str = "_$sSly7ElementQz5IndexQzcirTq";
+
+/// `collection[i]` copied into `out`, through the conformance's getter or its `_read` coroutine.
+///
+/// A yield-once coroutine takes a caller-provided frame buffer as its first argument and returns
+/// the continuation and the address of the yielded value; resuming the continuation with
+/// `unwind = false` ends the access.
+pub(crate) fn read_element(p: u64, ty: u64, wt: u64, i: u64, out: u64) {
+    let proto = stdlib::proto_collection();
+    let element = {
+        let seq = conforms(ty, stdlib::proto_sequence());
+        element_type(ty, seq)
+    };
+    let get = witness(wt, proto, SUBSCRIPT_GET);
+    if get >= 0x1000 {
+        let mut c = abi::SwiftCall { func: get, self_: p, indirect: out, ..Default::default() };
+        c.gpr[..3].copy_from_slice(&[i, ty, wt]);
+        abi::invoke(&mut c);
+        return;
+    }
+    let read = witness(wt, proto, SUBSCRIPT_READ);
+    if read < 0x1000 {
+        abi::fatal(&format!("{} has no subscript witness", generic::type_name(ty, true)));
+    }
+    let frame = [0u64; 16];
+    let mut c = abi::SwiftCall { func: read, self_: p, ..Default::default() };
+    c.gpr[..4].copy_from_slice(&[frame.as_ptr() as u64, i, ty, wt]);
+    abi::invoke(&mut c);
+    let (resume, yielded) = (c.ret[0], c.ret[1]);
+    metadata::vwt_init_with_copy(element, out, yielded);
+    if resume >= 0x1000 {
+        let mut k = abi::SwiftCall { func: resume, ..Default::default() };
+        k.gpr[..2].copy_from_slice(&[frame.as_ptr() as u64, 0]);
+        abi::invoke(&mut k);
+    }
+}
+
+// IndexingIterator<Elements>.next() -> Elements.Element?   (IndexingIterator md) self=&iterator
+// IndexingIterator { _elements: Elements, _position: Elements.Index }
+extern "C" fn body_indexing_next(f: &mut Frame) {
+    let md = f.arg(0);
+    let ty = rd64(md + 16);
+    let Some(c) = Coll::new(f.self_, ty) else {
+        abi::fatal("IndexingIterator over a type that is not a Collection");
+    };
+    let pos = f.self_ + abi::rd32(md + 8 * 4) as u64;
+    let end = c.end();
+    if c.same(pos, end.p) {
+        end.destroy();
+        store_optional(f.indirect, c.element, None);
+        return;
+    }
+    end.destroy();
+    let e = Slot::new(c.element);
+    c.get(pos, e.p);
+    let next = c.after(pos);
+    metadata::vwt_assign_with_take(c.index, pos, next.p);
+    next.free();
+    store_optional(f.indirect, c.element, Some(e));
+}
+crate::swift_entry!(obuntu_indexing_next_generic, body_indexing_next);
+
+/// Writes `IndexingIterator(_elements: copy of the collection, _position: startIndex)`.
+pub(crate) fn make_indexing_iterator(p: u64, ty: u64, out: u64) {
+    let c = Coll::new(p, ty).unwrap_or_else(|| abi::fatal("makeIterator() on a type that is not a Collection"));
+    let md = stdlib::md_indexing_iterator(ty);
+    metadata::vwt_init_with_copy(ty, out, p);
+    let s = c.start();
+    metadata::vwt_init_with_take(c.index, out + abi::rd32(md + 8 * 4) as u64, s.p);
+    s.free();
+}
+
+// Sequence.makeIterator() default: a Collection iterates with IndexingIterator<Self>; a sequence
+// that is its own iterator returns itself.   (Self, wt) self=&value (consumed)
+extern "C" fn body_default_make_iterator(f: &mut Frame) {
+    let ty = f.arg(0);
+    if conforms(ty, stdlib::proto_collection()) >= 0x1000 {
+        make_indexing_iterator(f.self_, ty, f.indirect);
+        metadata::vwt_destroy(ty, f.self_);
+    } else {
+        metadata::vwt_init_with_take(ty, f.indirect, f.self_);
+    }
+}
+crate::swift_entry!(obuntu_default_make_iterator, body_default_make_iterator);
+
+/// The default `makeIterator()` entry.
+pub fn default_make_iterator() -> u64 {
+    crate::entry_addr!(obuntu_default_make_iterator)
+}
+
+/// The Rust body of the generic `IndexingIterator.next()`.
+pub fn indexing_next_body() -> u64 {
+    body_indexing_next as *const () as u64
 }
 
 // ---------------------------------------------------------------- Collection
@@ -1319,6 +1421,8 @@ pub fn resolve(name: &str) -> Option<u64> {
         "SmsE17_customRemoveLastySbSiF" => e!(obuntu_rr_custom_remove_last_n),
         "SmsE15reserveCapacityyySiF" => e!(obuntu_rr_reserve_capacity),
         "SmsE9removeAll5whereySb7ElementQzKXE_tKF" => e!(obuntu_rr_remove_all_where),
+        "s16IndexingIteratorV4next7ElementQzSgyF" => e!(obuntu_indexing_next_generic),
+        "SlsE12makeIterators16IndexingIteratorVyxGyF" => e!(obuntu_default_make_iterator),
         "s10_HashTableV11startBucketAB0D0Vvg" => e!(obuntu_hashtable_start_bucket),
         "s10_HashTableV14occupiedBucket5afterAB0D0VAF_tF" => e!(obuntu_hashtable_occupied_after),
         "Sh6update4withxSgxn_tF" => e!(obuntu_set_update),
