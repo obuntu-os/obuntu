@@ -269,6 +269,7 @@ def plan_ai(settings: dict, ctx: Context):
         "secret_requests_allowed": ai.get("allow_secret_requests"),
         "phone_companion_allowed": ai.get("allow_phone_companion"),
         "phone_polkit_allowed": ai.get("allow_phone_polkit"),
+        "phone_admin_commands_allowed": ai.get("allow_phone_admin_commands"),
         "phone_while_locked_allowed": ai.get("allow_phone_while_locked"),
         "cloud_screenshots_allowed": ai.get("allow_cloud_screenshots"),
         "cloud_voice_allowed": voice.get("cloud_dictation"),

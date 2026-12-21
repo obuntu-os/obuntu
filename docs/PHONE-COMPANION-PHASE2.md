@@ -75,7 +75,9 @@ name; never its arguments), the **action id** and the **account**.
 | organisation `[ai] allow_phone_polkit = false` (effective `[computer]`) | forbids it (`obuntu-phone polkit on` refuses, prompts stay at the desk). Unset means allowed. |
 | **Also while the screen is locked** (`obuntu-phone locked on|off`, `prefs.json: allow_while_locked`) | default **on**, see below |
 | organisation `[ai] allow_phone_while_locked = false` (effective `[computer]`) | forbids phone prompts while locked. Unset means allowed. |
-| desk-only actions | disk encryption (`udisks2.encrypted-*`, `modify-device`, `format`), user and group management, polkit rules and `pkexec` of an arbitrary program (`org.freedesktop.policykit.*`), Obuntu enterprise tooling are **never** offered to a phone |
+| **Admin commands (sudo)** (`obuntu-phone admin-commands on|off [ID|NAME]`, per phone: `allow_admin_commands`) | default **off**. When on, `pkexec` / GUI sudo of any program (`org.freedesktop.policykit.exec`) also goes to that phone, and only that phone: the card shows the exact command (secrets redacted, at most 120 characters) and who it runs as, with a warning to approve only what you started. Turning it on also turns on root & permission prompts for that phone. |
+| organisation `[ai] allow_phone_admin_commands = false` (effective `[computer]`) | forbids admin commands on phones (also forbidden whenever `allow_phone_polkit = false`). Unset means allowed, behind the per-phone switch. |
+| desk-only actions | disk encryption (`udisks2.encrypted-*`, `modify-device`, `format`), user and group management, polkit rules (`org.freedesktop.policykit.*` other than `exec` with the switch above), Obuntu enterprise tooling are **never** offered to a phone |
 
 Managed (enterprise) machines: set `allow_phone_polkit` and `allow_phone_while_locked` under `[ai]` in the signed policy bundle
 (`enterprise/policy.py`, `enterprise/enforcers.py`, written to `/etc/obuntu/managed/ai.json`). `_MANAGED_MAP` in `ai/providers.py`

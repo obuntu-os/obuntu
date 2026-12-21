@@ -38,6 +38,8 @@ if a[:1] == ["status"]:
                       "tls_mode": S.get("tls", "local-ca"), "ca_setup_url": "http://100.64.0.5:47801/setup" if S["enabled"] else "",
                       "pair_user": "zyxqa", "polkit_enabled": S.get("polkit", False) and bool(S["devices"]), "polkit_allowed": not (H / "phone-polkit-off").exists(),
                       "polkit_why": "Password and permission prompts on phones are turned off by your organisation.",
+                      "admin_commands_enabled": S.get("admin", False) and S.get("polkit", False), "admin_commands_allowed": True,
+                      "admin_commands_why": "",
                       "allow_while_locked": S.get("locked", True), "locked_allowed": not (H / "phone-locked-off").exists(),
                       "locked_why": "Phone prompts while the screen is locked are turned off by your organisation.",
                       "post_quantum": {"offered": True, "scheme": "ML-KEM-768 + P-256", "required": S.get("pq", False), "required_by_policy": False},
@@ -54,6 +56,11 @@ elif a[:2] == ["ca-qr", "--json"]:
     n = 25
     print(json.dumps({"url": "http://100.64.0.5:47801/setup", "tls_mode": S.get("tls", "local-ca"),
                       "qr": [[1 if (x * y + x) % 4 == 0 or x in (0, n - 1) or y in (0, n - 1) else 0 for x in range(n)] for y in range(n)]}))
+elif a[:1] == ["admin-commands"] and len(a) >= 2:
+    S["admin"] = a[1] == "on"
+    if S["admin"]:
+        S["polkit"] = True
+    save()
 elif a[:1] == ["polkit"] and len(a) >= 2:
     S["polkit"] = a[1] == "on"
     save()
