@@ -1576,6 +1576,12 @@ pub extern "C" fn swift_conformsToProtocol(
         return std::ptr::null();
     }
 
+    // Conformances are only usable when the runtime knows the protocol's requirement
+    // table: protocols compiled into an image, and runtime-defined protocols with
+    // requirements. (Standard-library protocols the runtime declares without their
+    // requirement layout would yield tables with unplaced witnesses.)
+    let known_layout = runtime_protocols().lock().unwrap().contains_key(&(proto as usize)) || compiled_protocol(proto as usize).is_some();
+    let sections = if known_layout { sections } else { Vec::new() };
     // Scan registered `__swift5_proto` sections (each entry is an i32 relative direct ptr to
     // `TargetProtocolConformanceDescriptor`).
     for (begin, end) in sections {
@@ -2439,7 +2445,9 @@ pub extern "C" fn swift_getWitnessTable(
         // Conformances to resilient protocols may have no pattern at all: the table is just
         // the conformance descriptor followed by the resilient witnesses.
         let has_pattern = is_valid_user_ptr(pat_addr, 8);
-        if has_pattern || has_resilient_witnesses {
+        let proto = resolve_rel_indirectable(conf);
+        let layout_known = runtime_protocols().lock().unwrap().contains_key(&proto) || compiled_protocol(proto).is_some();
+        if has_pattern || (has_resilient_witnesses && layout_known) {
             if !has_generic_wt && !has_resilient_witnesses {
                 // Non-generic conformance: `WitnessTablePattern` is the complete static witness table.
                 let mut reg = meta_reg().lock().unwrap();

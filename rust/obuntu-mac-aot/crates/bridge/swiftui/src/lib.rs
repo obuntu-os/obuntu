@@ -23,9 +23,11 @@ pub mod alignment;
 pub mod boxes;
 pub mod conformances;
 pub mod core_types;
+pub mod env_values;
 pub mod environment;
 pub mod eval;
 pub mod format;
+pub mod frozen_inits;
 pub mod host;
 pub mod layout;
 pub mod model;
@@ -53,6 +55,7 @@ fn init() {
         core_types::define_all();
         state::define_types();
         observed::define_types();
+        env_values::define_types();
         representable::define_types();
         modifiers::define_types();
         conformances::register();
@@ -78,6 +81,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     values::register(syms);
     state::register_swift_fns(syms);
     observed::register_swift_fns(syms);
+    env_values::register(syms);
+    frozen_inits::register_swift_fns(syms);
     representable::register_swift_fns(syms);
     views::register(syms);
     modifiers::register(syms);

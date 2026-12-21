@@ -2,7 +2,7 @@
 //! `NSPipe`, `NSFileHandle`, `NSPredicate`, `NSProgress`, `NSPropertyListSerialization`,
 //! `NSRegularExpression`, `NSScanner`, and `NSTask`.
 
-use crate::collections::{nsarray_from_vec, nsdict_from_pairs};
+use crate::collections::nsdict_from_pairs;
 use crate::payload::{add_class_method, add_method, define_class, get_class};
 use crate::strings::{nsstring_from_str, nsstring_to_string};
 use crate::values::{nsdata_from_bytes, nsdata_to_vec, nsnumber_double, nsnumber_to_val, NumberVal};
@@ -27,7 +27,6 @@ struct CommonStore {
     fh_fd: HashMap<usize, i32>,
     progress: HashMap<usize, (i64, i64)>,
     scanner_str: HashMap<usize, (String, usize)>,
-    regex_pat: HashMap<usize, String>,
     task_exec: HashMap<usize, String>,
     task_args: HashMap<usize, Vec<String>>,
     task_status: HashMap<usize, i32>,
@@ -154,19 +153,6 @@ extern "C" fn scanner_is_at_end(obj: *mut c_void, _: *const c_char, _: usize, _:
     usize::from(at_end) as *mut c_void
 }
 
-extern "C" fn regex_with_pat(cls: *mut c_void, _: *const c_char, pat: usize, _opts: usize, err: usize, _: usize) -> *mut c_void {
-    if err != 0 { unsafe { *(err as *mut usize) = 0; } }
-    let obj = objc_alloc_init(cls as *const _);
-    if let Some(p) = nsstring_to_string(pat as *const c_void) {
-        common().lock().unwrap().regex_pat.insert(obj as usize, p);
-    }
-    obj
-}
-
-extern "C" fn regex_matches(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    nsarray_from_vec(Vec::new())
-}
-
 extern "C" fn plist_from_data(_: *mut c_void, _: *const c_char, data: usize, _opts: usize, _fmt: usize, err: usize) -> *mut c_void {
     if err != 0 { unsafe { *(err as *mut usize) = 0; } }
     let Some(bytes) = nsdata_to_vec(data as *const c_void) else {
@@ -283,9 +269,7 @@ pub fn register_common_classes() {
     add_class_method(scan, "scannerWithString:", scanner_with_str as *const c_void);
     add_method(scan, "isAtEnd", scanner_is_at_end as *const c_void);
 
-    let regex = register_class("NSRegularExpression", ns_obj);
-    add_class_method(regex, "regularExpressionWithPattern:options:error:", regex_with_pat as *const c_void);
-    add_method(regex, "matchesInString:options:range:", regex_matches as *const c_void);
+    crate::regex::register();
 
     let plist = register_class("NSPropertyListSerialization", ns_obj);
     add_class_method(plist, "propertyListWithData:options:format:error:", plist_from_data as *const c_void);

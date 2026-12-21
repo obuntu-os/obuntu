@@ -6,6 +6,7 @@ pub mod collections_ext;
 pub mod common_classes;
 pub mod extras;
 pub mod foundation_ext;
+pub mod regex;
 pub mod geometry;
 pub mod http_client;
 pub mod json;
