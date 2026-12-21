@@ -804,3 +804,103 @@ mod nsblock_tests {
         crate::dispatch::objc_release(heap);
     }
 }
+
+// --- Blocks created by the runtime (completion handlers handed to apps) ---
+
+/// A heap block whose body is a Rust closure: `{ isa, flags, reserved, invoke,
+/// descriptor, closure }`. Apps can copy, retain, release and invoke it like any block.
+#[repr(C)]
+struct HostBlock {
+    hdr: BlockLiteral,
+    closure: *mut (dyn Fn(&[u64]) + Send + Sync),
+}
+
+extern "C" fn host_block_dispose(block: *mut c_void) {
+    let b = block as *mut HostBlock;
+    unsafe { drop(Box::from_raw((*b).closure)) };
+}
+
+static HOST_BLOCK_DESC: BlockDescriptor = BlockDescriptor {
+    reserved: 0,
+    size: std::mem::size_of::<HostBlock>(),
+    copy_helper: None,
+    dispose_helper: Some(host_block_dispose),
+};
+
+fn host_closure(block: *mut c_void) -> &'static (dyn Fn(&[u64]) + Send + Sync) {
+    unsafe { &*(*(block as *const HostBlock)).closure }
+}
+
+extern "C" fn host_invoke0(block: *mut c_void) {
+    host_closure(block)(&[]);
+}
+extern "C" fn host_invoke1(block: *mut c_void, a: u64) {
+    host_closure(block)(&[a]);
+}
+extern "C" fn host_invoke2(block: *mut c_void, a: u64, b: u64) {
+    host_closure(block)(&[a, b]);
+}
+extern "C" fn host_invoke3(block: *mut c_void, a: u64, b: u64, c: u64) {
+    host_closure(block)(&[a, b, c]);
+}
+
+/// Creates a heap block taking `arity` (0..=3) integer/pointer arguments that runs `f`
+/// with them. Returned with a reference count of one (release it when done).
+pub fn host_block(arity: usize, f: impl Fn(&[u64]) + Send + Sync + 'static) -> *mut c_void {
+    let invoke: *const c_void = match arity {
+        0 => host_invoke0 as *const c_void,
+        1 => host_invoke1 as *const c_void,
+        2 => host_invoke2 as *const c_void,
+        _ => host_invoke3 as *const c_void,
+    };
+    let mem = unsafe { malloc(std::mem::size_of::<HostBlock>()) } as *mut HostBlock;
+    if mem.is_null() {
+        return std::ptr::null_mut();
+    }
+    let boxed: Box<dyn Fn(&[u64]) + Send + Sync> = Box::new(f);
+    unsafe {
+        mem.write(HostBlock {
+            hdr: BlockLiteral {
+                isa: _NSConcreteMallocBlock.as_ptr() as *const c_void,
+                flags: AtomicI32::new(BLOCK_NEEDS_FREE | BLOCK_HAS_COPY_DISPOSE | 2),
+                reserved: 0,
+                invoke,
+                descriptor: &HOST_BLOCK_DESC,
+            },
+            closure: Box::into_raw(boxed),
+        });
+    }
+    mem as *mut c_void
+}
+
+#[cfg(test)]
+mod host_block_tests {
+    use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    #[test]
+    fn host_blocks_invoke_copy_and_dispose() {
+        static SUM: AtomicU64 = AtomicU64::new(0);
+        static DROPPED: AtomicU64 = AtomicU64::new(0);
+        struct Guard;
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                DROPPED.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let g = Guard;
+        let b = host_block(2, move |a| {
+            let _ = &g;
+            SUM.fetch_add(a[0] + a[1], Ordering::SeqCst);
+        });
+        let invoke: extern "C" fn(*mut c_void, u64, u64) = unsafe { std::mem::transmute((*(b as *const BlockLiteral)).invoke) };
+        invoke(b, 3, 4);
+        let c = block_copy(b);
+        assert_eq!(c, b);
+        block_release(c);
+        assert_eq!(DROPPED.load(Ordering::SeqCst), 0);
+        block_release(b);
+        assert_eq!(SUM.load(Ordering::SeqCst), 7);
+        assert_eq!(DROPPED.load(Ordering::SeqCst), 1);
+    }
+}

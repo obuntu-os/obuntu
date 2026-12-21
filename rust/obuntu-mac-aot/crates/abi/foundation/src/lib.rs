@@ -7,6 +7,7 @@ pub mod common_classes;
 pub mod extras;
 pub mod foundation_ext;
 pub mod geometry;
+pub mod http_client;
 pub mod json;
 pub mod locks;
 pub mod net_archive;
@@ -21,6 +22,7 @@ pub mod strings_ext;
 pub mod system;
 pub mod url_components;
 pub mod url_date;
+pub mod url_session;
 pub mod user_activity;
 pub mod values;
 
@@ -48,6 +50,7 @@ pub fn init_foundation_classes() {
         nsobject_ext::register();
         user_activity::register();
         foundation_ext::register();
+        url_session::register();
     });
 }
 
@@ -1940,7 +1943,10 @@ mod tests {
             0,
         );
         assert!(!sess.is_null());
-        assert_eq!(objc_msgSend(sess, intern_sel("configuration"), 0, 0, 0, 0), scfg);
+        // The session keeps its own copy of the configuration, as NSURLSession does.
+        let got_cfg = objc_msgSend(sess, intern_sel("configuration"), 0, 0, 0, 0);
+        assert!(!got_cfg.is_null() && got_cfg != scfg);
+        assert_eq!(objc_msgSend(got_cfg, intern_sel("HTTPMaximumConnectionsPerHost"), 0, 0, 0, 0) as usize, 6);
 
         // 10. NSDateFormatter setDateStyle:/dateStyle/setTimeStyle:/timeStyle
         let df = objc_alloc_init(payload::get_class("NSDateFormatter"));
@@ -1966,7 +1972,7 @@ mod tests {
         for p in [
             bg_q, qname, got_qname, s1, s2, s3, set_one, arr_dups, set_arr, set_var, md, k1, k2, k3,
             extra_d, a1, a2, combined, kvc_obj, kvc_key, dkey, dom_name, pdom, valid_str, bad_str,
-            u_ok, u_bad_alloc, u_bytes, base_u, fs_u, orig_u, new_u, res_url, scfg, sess, df,
+            u_ok, u_bad_alloc, u_bytes, base_u, fs_u, orig_u, new_u, res_url, df,
         ] {
             if !p.is_null() {
                 objc_release(p);

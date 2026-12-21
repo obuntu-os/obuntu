@@ -1,5 +1,4 @@
-//! High-frequency Foundation classes shared across macOS apps: `NSURLRequest`,
-//! `NSMutableURLRequest`, `NSURLSessionConfiguration`, `NSURLCache`, `NSNumberFormatter`,
+//! High-frequency Foundation classes shared across macOS apps: `NSURLCache`, `NSNumberFormatter`,
 //! `NSPipe`, `NSFileHandle`, `NSPredicate`, `NSProgress`, `NSPropertyListSerialization`,
 //! `NSRegularExpression`, `NSScanner`, and `NSTask`.
 
@@ -24,10 +23,6 @@ use std::sync::{Mutex, OnceLock};
 
 #[derive(Default)]
 struct CommonStore {
-    req_url: HashMap<usize, usize>,
-    req_method: HashMap<usize, String>,
-    req_body: HashMap<usize, usize>,
-    req_headers: HashMap<usize, HashMap<String, String>>,
     pipe_fds: HashMap<usize, (i32, i32)>,
     fh_fd: HashMap<usize, i32>,
     progress: HashMap<usize, (i64, i64)>,
@@ -43,79 +38,6 @@ static SHARED_URL_CACHE: OnceLock<usize> = OnceLock::new();
 
 fn common() -> &'static Mutex<CommonStore> {
     COMMON.get_or_init(|| Mutex::new(CommonStore::default()))
-}
-
-// --- NSURLRequest / NSMutableURLRequest ---
-
-extern "C" fn req_with_url(cls: *mut c_void, _: *const c_char, url: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let obj = objc_alloc_init(cls as *const _);
-    if !obj.is_null() {
-        let mut st = common().lock().unwrap();
-        st.req_url.insert(obj as usize, url);
-        st.req_method.insert(obj as usize, "GET".into());
-    }
-    obj
-}
-
-extern "C" fn req_init_url(obj: *mut c_void, _: *const c_char, url: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let mut st = common().lock().unwrap();
-    st.req_url.insert(obj as usize, url);
-    st.req_method.entry(obj as usize).or_insert_with(|| "GET".into());
-    obj
-}
-
-extern "C" fn req_url(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    common().lock().unwrap().req_url.get(&(obj as usize)).copied().unwrap_or(0) as *mut c_void
-}
-
-extern "C" fn req_set_url(obj: *mut c_void, _: *const c_char, url: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    common().lock().unwrap().req_url.insert(obj as usize, url);
-    std::ptr::null_mut()
-}
-
-extern "C" fn req_method(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let m = common().lock().unwrap().req_method.get(&(obj as usize)).cloned().unwrap_or_else(|| "GET".into());
-    nsstring_from_str(&m)
-}
-
-extern "C" fn req_set_method(obj: *mut c_void, _: *const c_char, m: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if let Some(s) = nsstring_to_string(m as *const c_void) {
-        common().lock().unwrap().req_method.insert(obj as usize, s);
-    }
-    std::ptr::null_mut()
-}
-
-extern "C" fn req_body(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    common().lock().unwrap().req_body.get(&(obj as usize)).copied().unwrap_or(0) as *mut c_void
-}
-
-extern "C" fn req_set_body(obj: *mut c_void, _: *const c_char, b: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    common().lock().unwrap().req_body.insert(obj as usize, b);
-    std::ptr::null_mut()
-}
-
-extern "C" fn req_set_header(obj: *mut c_void, _: *const c_char, val: usize, field: usize, _: usize, _: usize) -> *mut c_void {
-    if let (Some(k), Some(v)) = (nsstring_to_string(field as *const c_void), nsstring_to_string(val as *const c_void)) {
-        common().lock().unwrap().req_headers.entry(obj as usize).or_default().insert(k, v);
-    }
-    std::ptr::null_mut()
-}
-
-extern "C" fn req_all_headers(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let pairs: Vec<(*mut c_void, *mut c_void)> = common()
-        .lock()
-        .unwrap()
-        .req_headers
-        .get(&(obj as usize))
-        .map(|h| h.iter().map(|(k, v)| (nsstring_from_str(k), nsstring_from_str(v))).collect())
-        .unwrap_or_default();
-    nsdict_from_pairs(pairs)
-}
-
-// --- NSURLSessionConfiguration / NSURLCache ---
-
-extern "C" fn session_cfg_new(cls: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    objc_alloc_init(cls as *const _)
 }
 
 extern "C" fn url_cache_shared(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -330,28 +252,6 @@ extern "C" fn common_noop(_: *mut c_void, _: *const c_char, _: usize, _: usize, 
 
 pub fn register_common_classes() {
     let ns_obj = get_class("NSObject");
-
-    let url_req = register_class("NSURLRequest", ns_obj);
-    add_class_method(url_req, "requestWithURL:", req_with_url as *const c_void);
-    add_class_method(url_req, "requestWithURL:cachePolicy:timeoutInterval:", req_with_url as *const c_void);
-    add_method(url_req, "initWithURL:", req_init_url as *const c_void);
-    add_method(url_req, "initWithURL:cachePolicy:timeoutInterval:", req_init_url as *const c_void);
-    add_method(url_req, "URL", req_url as *const c_void);
-    add_method(url_req, "HTTPMethod", req_method as *const c_void);
-    add_method(url_req, "HTTPBody", req_body as *const c_void);
-    add_method(url_req, "allHTTPHeaderFields", req_all_headers as *const c_void);
-
-    let murl_req = register_class("NSMutableURLRequest", url_req);
-    add_method(murl_req, "setURL:", req_set_url as *const c_void);
-    add_method(murl_req, "setHTTPMethod:", req_set_method as *const c_void);
-    add_method(murl_req, "setHTTPBody:", req_set_body as *const c_void);
-    add_method(murl_req, "setValue:forHTTPHeaderField:", req_set_header as *const c_void);
-    add_method(murl_req, "addValue:forHTTPHeaderField:", req_set_header as *const c_void);
-
-    let scfg = register_class("NSURLSessionConfiguration", ns_obj);
-    add_class_method(scfg, "defaultSessionConfiguration", session_cfg_new as *const c_void);
-    add_class_method(scfg, "ephemeralSessionConfiguration", session_cfg_new as *const c_void);
-    add_class_method(scfg, "backgroundSessionConfigurationWithIdentifier:", session_cfg_new as *const c_void);
 
     let ucache = register_class("NSURLCache", ns_obj);
     add_class_method(ucache, "sharedURLCache", url_cache_shared as *const c_void);

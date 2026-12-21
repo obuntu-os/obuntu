@@ -1,4 +1,4 @@
-//! Foundation `NSURLSession`, `NSURLSessionTask`, `NSURLResponse`, `NSHTTPURLResponse`,
+//! Foundation `NSURLResponse`, `NSHTTPURLResponse`,
 //! `NSKeyedArchiver`, and `NSKeyedUnarchiver`.
 
 use crate::collections::{
@@ -7,123 +7,19 @@ use crate::collections::{
 };
 use crate::payload::{
     add_class_method, add_method, alloc_with_payload, define_class, payload_init_if_null,
-    payload_ref, pin_immortal,
+    payload_ref,
 };
 use crate::strings::{nsstring_from_str, nsstring_to_string};
 use obuntu_abi_objc::runtime::{objc_release, objc_retain, ObjcClass};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-static NS_URLSESSION_CLS: OnceLock<usize> = OnceLock::new();
-static NS_URLTASK_CLS: OnceLock<usize> = OnceLock::new();
 static NS_URLRESP_CLS: OnceLock<usize> = OnceLock::new();
 static NS_HTTPURLRESP_CLS: OnceLock<usize> = OnceLock::new();
 static NS_ARCHIVER_CLS: OnceLock<usize> = OnceLock::new();
 static NS_UNARCHIVER_CLS: OnceLock<usize> = OnceLock::new();
-static SHARED_SESSION: OnceLock<usize> = OnceLock::new();
-static NEXT_TASK_ID: AtomicUsize = AtomicUsize::new(1);
-
-#[derive(Default)]
-struct SessionData {
-    configuration: usize,
-    delegate: usize,
-    delegate_queue: usize,
-}
-
-impl Drop for SessionData {
-    fn drop(&mut self) {
-        if self.configuration != 0 { objc_release(self.configuration as *mut c_void); }
-        if self.delegate != 0 { objc_release(self.delegate as *mut c_void); }
-        if self.delegate_queue != 0 { objc_release(self.delegate_queue as *mut c_void); }
-    }
-}
-
-struct SessionTaskData {
-    id: usize,
-    state: AtomicUsize, // 0=Running, 1=Suspended, 2=Canceling, 3=Completed
-}
-
-extern "C" fn sess_shared(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
-    *SHARED_SESSION.get_or_init(|| {
-        pin_immortal(alloc_with_payload(
-            *NS_URLSESSION_CLS.get().unwrap() as *const ObjcClass,
-            SessionData::default(),
-        )) as usize
-    }) as *mut c_void
-}
-extern "C" fn sess_with_config_delegate_queue(
-    cls: *const ObjcClass,
-    _sel: *const c_char,
-    config: *mut c_void,
-    delegate: *mut c_void,
-    queue: *mut c_void,
-) -> *mut c_void {
-    let target_cls = if cls.is_null() {
-        *NS_URLSESSION_CLS.get().unwrap() as *const ObjcClass
-    } else {
-        cls
-    };
-    alloc_with_payload(target_cls, SessionData {
-        configuration: if config.is_null() { 0 } else { objc_retain(config) as usize },
-        delegate: if delegate.is_null() { 0 } else { objc_retain(delegate) as usize },
-        delegate_queue: if queue.is_null() { 0 } else { objc_retain(queue) as usize },
-    })
-}
-extern "C" fn sess_with_config(
-    cls: *const ObjcClass,
-    sel: *const c_char,
-    config: *mut c_void,
-) -> *mut c_void {
-    sess_with_config_delegate_queue(cls, sel, config, std::ptr::null_mut(), std::ptr::null_mut())
-}
-extern "C" fn sess_configuration(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
-    unsafe { payload_ref::<SessionData>(obj) }
-        .map(|s| s.configuration as *mut c_void)
-        .unwrap_or(std::ptr::null_mut())
-}
-extern "C" fn sess_delegate(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
-    unsafe { payload_ref::<SessionData>(obj) }
-        .map(|s| s.delegate as *mut c_void)
-        .unwrap_or(std::ptr::null_mut())
-}
-extern "C" fn sess_delegate_queue(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
-    unsafe { payload_ref::<SessionData>(obj) }
-        .map(|s| s.delegate_queue as *mut c_void)
-        .unwrap_or(std::ptr::null_mut())
-}
-extern "C" fn sess_noop(_obj: *mut c_void, _sel: *const c_char) {}
-extern "C" fn sess_data_task(_obj: *const c_void, _sel: *const c_char, _url: *const c_void) -> *mut c_void {
-    let id = NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed);
-    alloc_with_payload(*NS_URLTASK_CLS.get().unwrap() as *const ObjcClass, SessionTaskData {
-        id,
-        state: AtomicUsize::new(1),
-    })
-}
-extern "C" fn sess_data_task_completion(
-    obj: *const c_void,
-    sel: *const c_char,
-    req_or_url: *const c_void,
-    _completion: *mut c_void,
-) -> *mut c_void {
-    sess_data_task(obj, sel, req_or_url)
-}
-extern "C" fn task_resume(obj: *mut c_void, _sel: *const c_char) {
-    if let Some(t) = unsafe { payload_ref::<SessionTaskData>(obj) } { t.state.store(0, Ordering::Release); }
-}
-extern "C" fn task_suspend(obj: *mut c_void, _sel: *const c_char) {
-    if let Some(t) = unsafe { payload_ref::<SessionTaskData>(obj) } { t.state.store(1, Ordering::Release); }
-}
-extern "C" fn task_cancel(obj: *mut c_void, _sel: *const c_char) {
-    if let Some(t) = unsafe { payload_ref::<SessionTaskData>(obj) } { t.state.store(2, Ordering::Release); }
-}
-extern "C" fn task_state(obj: *const c_void, _sel: *const c_char) -> usize {
-    unsafe { payload_ref::<SessionTaskData>(obj) }.map(|t| t.state.load(Ordering::Acquire)).unwrap_or(3)
-}
-extern "C" fn task_id(obj: *const c_void, _sel: *const c_char) -> usize {
-    unsafe { payload_ref::<SessionTaskData>(obj) }.map(|t| t.id).unwrap_or(0)
-}
 
 #[derive(Default)]
 struct UnarchiverData {
@@ -417,30 +313,23 @@ extern "C" fn httpresp_localized_status(_cls: *const ObjcClass, _sel: *const c_c
     nsstring_from_str(msg)
 }
 
+/// A `NSHTTPURLResponse` for a completed transfer (+1).
+pub fn make_http_response(url: *mut c_void, status: isize, headers: *mut c_void, mime: &str, encoding: &str, expected_len: i64) -> *mut c_void {
+    let cls = *NS_HTTPURLRESP_CLS.get().unwrap() as *const ObjcClass;
+    let obj = alloc_with_payload(cls, Mutex::new(UrlResponseData::default()));
+    if let Some(m) = unsafe { payload_ref::<Mutex<UrlResponseData>>(obj) } {
+        let mut g = m.lock().unwrap();
+        g.url = if url.is_null() { 0 } else { objc_retain(url) as usize };
+        g.status_code = status;
+        g.headers = if headers.is_null() { 0 } else { objc_retain(headers) as usize };
+        g.mime_type = mime.to_string();
+        g.text_encoding = encoding.to_string();
+        g.expected_len = expected_len;
+    }
+    obj
+}
+
 pub fn register_net_archive_classes() {
-    let task = define_class::<SessionTaskData>("NSURLSessionTask", std::ptr::null());
-    add_method(task, "resume", task_resume as *const c_void);
-    add_method(task, "suspend", task_suspend as *const c_void);
-    add_method(task, "cancel", task_cancel as *const c_void);
-    add_method(task, "state", task_state as *const c_void);
-    add_method(task, "taskIdentifier", task_id as *const c_void);
-    let _ = NS_URLTASK_CLS.set(task as usize);
-
-    let sess = define_class::<SessionData>("NSURLSession", std::ptr::null());
-    add_class_method(sess, "sharedSession", sess_shared as *const c_void);
-    add_class_method(sess, "sessionWithConfiguration:", sess_with_config as *const c_void);
-    add_class_method(sess, "sessionWithConfiguration:delegate:delegateQueue:", sess_with_config_delegate_queue as *const c_void);
-    add_method(sess, "configuration", sess_configuration as *const c_void);
-    add_method(sess, "delegate", sess_delegate as *const c_void);
-    add_method(sess, "delegateQueue", sess_delegate_queue as *const c_void);
-    add_method(sess, "dataTaskWithURL:", sess_data_task as *const c_void);
-    add_method(sess, "dataTaskWithURL:completionHandler:", sess_data_task_completion as *const c_void);
-    add_method(sess, "dataTaskWithRequest:", sess_data_task as *const c_void);
-    add_method(sess, "dataTaskWithRequest:completionHandler:", sess_data_task_completion as *const c_void);
-    add_method(sess, "invalidateAndCancel", sess_noop as *const c_void);
-    add_method(sess, "finishTasksAndInvalidate", sess_noop as *const c_void);
-    let _ = NS_URLSESSION_CLS.set(sess as usize);
-
     let resp = define_class::<Mutex<UrlResponseData>>("NSURLResponse", std::ptr::null());
     add_method(resp, "initWithURL:MIMEType:expectedContentLength:textEncodingName:", urlresp_init as *const c_void);
     add_method(resp, "URL", urlresp_url as *const c_void);
