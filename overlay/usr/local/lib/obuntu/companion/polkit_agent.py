@@ -148,10 +148,44 @@ def program_of(details: dict[str, str], readlink: Callable[[str], str] = os.read
     return name[:60] or "an unknown program"
 
 
-def program_label(details: dict[str, str], message: str = "") -> str:
-    """For the cards: the program, or "" when nothing names it (then the line is left out, not "unknown")."""
+_ACTION_NAMES = (
+    ("org.obuntu.", None),                                   # org.obuntu.cooling.set -> "Obuntu Cooling"
+    ("org.freedesktop.packagekit.", "Software updates"),
+    ("org.freedesktop.NetworkManager.", "Network settings"),
+    ("org.freedesktop.login1.", "Power and sessions"),
+    ("org.freedesktop.systemd1.", "System services"),
+    ("org.freedesktop.udisks2.", "Disks"),
+    ("org.freedesktop.fwupd.", "Firmware updates"),
+    ("org.opensuse.cupspkhelper.", "Printers"),
+    ("org.freedesktop.timedate1.", "Date and time"),
+    ("org.freedesktop.locale1.", "Language and keyboard"),
+    ("org.freedesktop.hostname1.", "Computer name"),
+    ("org.freedesktop.accounts.", "User accounts"),
+    ("org.freedesktop.policykit.exec", None),
+)
+
+
+def action_owner(action_id: str) -> str:
+    """Who is asking, from the polkit action when nothing else names it: Obuntu's own tools by name, the system
+    parts by what they are. "" when unknown."""
+    a = str(action_id or "")
+    for prefix, name in _ACTION_NAMES:
+        if a.startswith(prefix):
+            if name:
+                return name
+            if prefix == "org.obuntu.":
+                part = a[len(prefix):].split(".")[0].replace("-", " ").replace("_", " ").strip()
+                return ("Obuntu " + part.title()) if part else "Obuntu"
+    return ""
+
+
+def program_label(details: dict[str, str], message: str = "", action_id: str = "") -> str:
+    """For the cards: the program, else who the action belongs to, else "" (then the line is left out, never
+    "an unknown program")."""
     p = program_of(details, message=message)
-    return "" if p == "an unknown program" else p
+    if p != "an unknown program":
+        return p
+    return action_owner(action_id)
 
 
 def choose_user(identities: list[tuple[str, dict]], uid: int | None = None, groups: list[int] | None = None) -> tuple[int, str] | None:
@@ -219,7 +253,7 @@ class Authenticator:
             desk.cancel()
 
     def _session(self, helper: Helper, req: Request, user: str, desk: DeskPrompt, client: BusClient | None, notice: str) -> tuple[str, str]:
-        prog = program_label(req.details, req.message)
+        prog = program_label(req.details, req.message, req.action_id)
         message = core.redact_text(req.message)[:160]
         key = self._enc_key()
         last: Answer | None = None
@@ -245,8 +279,8 @@ class Authenticator:
             card = {"kind": "system-auth", "id": bound, "summary": message, "action_id": req.action_id[:120], "program": prog,
                     "account": user, "notice": notice, "deadline": time.time() + PHONE_CARD_S}
             label = (text or "Password").rstrip(": ") or "Password"
-            body = f"{message}\n\n" + (f"Asked by: {prog}\n" if prog else "") + f"Account: {user}" + (f"\n\n{notice}" if notice else "")
-            ans = permission.ask_round(card=card if client else None, desk_fn=lambda d: d.password("Authentication required", body, label),
+            body = f"{message}\n\nAccount: {user}" + (f"\n\n{notice}" if notice else "")
+            ans = permission.ask_round(card=card if client else None, desk_fn=lambda d: d.password(f"{prog} needs your password" if prog else "Your password is needed", body, label),
                                        desk=desk, client=client, cancel=req.cancel, locked=self.locked, locked_ok=self.locked_ok,
                                        decrypt=lambda ct: self._open(key, ct, bound), poll=self.poll)
             if ans.kind != "value" or ans.value is None:
