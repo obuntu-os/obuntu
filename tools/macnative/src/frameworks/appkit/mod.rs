@@ -19,6 +19,7 @@ mod backend;
 pub(crate) mod car;
 mod controls;
 mod cursor;
+mod dialogs;
 pub(crate) mod event;
 mod font;
 pub(crate) mod graphics;
@@ -70,6 +71,7 @@ pub fn ensure() {
         pasteboard::register();
         cursor::register();
         app::register();
+        dialogs::register();
         nib::register();
     });
 }

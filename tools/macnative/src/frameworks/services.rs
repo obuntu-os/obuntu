@@ -2047,7 +2047,7 @@ fn uti_from_ext(ext: &str) -> String {
     }
 }
 
-fn ext_from_uti(uti: &str) -> Option<&'static str> {
+pub(crate) fn ext_from_uti(uti: &str) -> Option<&'static str> {
     Some(match uti {
         "public.plain-text" | "public.utf8-plain-text" => "txt",
         "public.html" => "html",

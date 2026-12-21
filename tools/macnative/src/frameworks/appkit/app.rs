@@ -587,6 +587,16 @@ pub fn run_modal(win: u64) -> i64 {
     code
 }
 
+/// True once the app has started quitting.
+pub fn terminating() -> bool {
+    TERMINATING.load(Ordering::SeqCst)
+}
+
+/// The app's name, as its menus and alerts show it.
+pub fn app_name_pub() -> String {
+    app_name()
+}
+
 pub fn stop_modal(code: i64) {
     if let Some(s) = app_state() {
         if let Some(m) = s.modal.last_mut() {

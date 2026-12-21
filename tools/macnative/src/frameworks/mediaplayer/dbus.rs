@@ -80,6 +80,7 @@ pub const T_UNIX_FD: c_int = b'h' as c_int;
 /// A value to append to a message.
 #[derive(Clone, Debug, PartialEq)]
 pub enum V {
+    U8(u8),
     Str(String),
     Obj(String),
     Bool(bool),
@@ -106,6 +107,9 @@ fn cstr(s: &str) -> CString {
 unsafe fn append(it: *mut u8, v: &V) {
     let d = api().unwrap();
     match v {
+        V::U8(x) => {
+            (d.dbus_message_iter_append_basic)(it, T_BYTE, x as *const _ as *const c_void);
+        }
         V::Str(s) => {
             let c = cstr(s);
             let p = c.as_ptr();
@@ -189,6 +193,7 @@ unsafe fn append(it: *mut u8, v: &V) {
 
 pub fn signature(v: &V) -> String {
     match v {
+        V::U8(_) => "y".into(),
         V::Str(_) => "s".into(),
         V::Obj(_) => "o".into(),
         V::Bool(_) => "b".into(),
