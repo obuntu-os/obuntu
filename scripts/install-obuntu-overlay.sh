@@ -391,7 +391,7 @@ if command -v systemctl >/dev/null 2>&1; then
     multipathd apport whoopsie motd-news.timer cloud-init cloud-config cloud-final
   enable_units NetworkManager greetd ufw apparmor auditd fail2ban systemd-oomd \
     thermald bolt fstrim.timer obuntu-hardware-tune.service obuntu-cooling.service \
-    obuntu-instant-update.timer obuntu-diagnostics.timer obuntu-monitor.timer
+    obuntu-instant-update.timer obuntu-diagnostics.timer obuntu-monitor.timer obuntu-fail2ban-ssh.path
 fi
 
 # Never finish an install on stale packages: when online, bring every installed
