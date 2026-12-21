@@ -290,6 +290,11 @@ pub fn event_from_journal(e: &HashMap<String, String>, env: &Env) -> Option<Valu
         let generic = !exe.is_empty() && classify::is_generic_thread_name(&raw_comm);
         let comm = if generic { basename(exe) } else { raw_comm.clone() };
         let cmdline = get("COREDUMP_CMDLINE");
+        // `timeout` re-raises its child's fatal signal on itself: the program that really crashed has its own
+        // coredump entry just before this one, so the wrapper's copy is only a duplicate with a meaningless name.
+        if classify::is_timeout_wrapper(&comm, exe, cmdline) {
+            return None;
+        }
         let message = get("MESSAGE");
         let (extra_fp, target, symbol) = coredump_extra_fp(sig, &comm, cmdline, message);
         let test_harness = is_test_harness_crash(&comm, exe, cmdline);
