@@ -384,7 +384,11 @@ pub fn event_from_journal(e: &HashMap<String, String>, env: &Env) -> Option<Valu
         }
         argv.extend(["show", "-p", "FragmentPath", "--value", unit]);
         let frag = (env.run)(&argv).trim().to_string();
-        let log = cap(&unit_log(unit, scope, env.run, 25), 25, 2400);
+        let raw_log = unit_log(unit, scope, env.run, 25);
+        if scope == "user" && result == "exit-code" && lost_the_display(&raw_log) {
+            return None; // the desktop session ended under it (sign-out, restart): not a problem
+        }
+        let log = cap(&raw_log, 25, 2400);
         let mut evidence = vec![
             ("unit", unit.to_string()),
             ("scope", scope.to_string()),
@@ -415,6 +419,19 @@ pub fn event_from_journal(e: &HashMap<String, String>, env: &Env) -> Option<Valu
         ));
     }
     None
+}
+
+/// True when a desktop app/service's last words say the display went away: the compositor ended (sign-out,
+/// restart) before the service was stopped, so it exited with an error that is not a fault of its own.
+/// Only the last few lines count, so an old disconnect cannot hide a new failure.
+pub fn lost_the_display(log: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let r = R.get_or_init(|| {
+        Regex::new(r"(?i)(Error reading events from display: Broken pipe|Lost connection to Wayland compositor|Error \d+ \(Broken pipe\) dispatching to Wayland display|The Wayland connection broke)")
+            .unwrap()
+    });
+    let lines: Vec<&str> = log.lines().collect();
+    lines[lines.len().saturating_sub(4)..].iter().any(|l| r.is_match(l))
 }
 
 pub fn unit_log(unit: &str, scope: &str, run: Runner, lines: usize) -> String {
