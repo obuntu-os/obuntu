@@ -2442,3 +2442,23 @@ fn run_full_never_panics_on_thread_spawn_failure() {
     assert_eq!(mixed.stderr, "mixed-err\n");
     assert_eq!(active.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn a_desktop_service_that_lost_the_display_at_sign_out_is_not_a_problem() {
+    let gone = "Dec 21 12:47:36 pc xdg-desktop-portal-gtk[6869]: Error reading events from display: Broken pipe\n\
+                Dec 21 12:47:36 pc systemd[6216]: xdg-desktop-portal-gtk.service: Main process exited, code=exited, status=1/FAILURE\n\
+                Dec 21 12:47:36 pc systemd[6216]: xdg-desktop-portal-gtk.service: Failed with result 'exit-code'.\n";
+    assert!(events::lost_the_display(gone));
+    let old = format!("{gone}x\ny\nz\nDec 21 13:00:00 pc portal[1]: cannot open settings file\n");
+    assert!(!events::lost_the_display(&old), "an old disconnect does not hide a new failure");
+    assert!(!events::lost_the_display("Failed to load module\n"));
+
+    let gone_owned = gone.to_string();
+    let run = move |argv: &[&str]| -> String {
+        if argv.first() == Some(&"journalctl") { gone_owned.clone() } else { String::new() }
+    };
+    let env = sys_env(&run, true);
+    assert!(events::event_from_journal(&unitfail("xdg-desktop-portal-gtk.service", true, "exit-code"), &env).is_none());
+    // the same text in a system service is still reported (no desktop session ends under it)
+    assert!(events::event_from_journal(&unitfail("some-daemon.service", false, "exit-code"), &env).is_some());
+}
