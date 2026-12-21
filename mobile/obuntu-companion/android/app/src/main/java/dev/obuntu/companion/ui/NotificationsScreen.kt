@@ -45,7 +45,7 @@ fun NotificationsScreen(items: List<DesktopNotification>) {
         items(items, key = { it.id }) { note ->
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = ObuntuSurface),
+                colors = CardDefaults.cardColors(containerColor = ObuntuSurface, contentColor = ObuntuText),
                 border = BorderStroke(1.dp, if (note.urgency >= 2) ObuntuWarn else ObuntuBorder)
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
