@@ -36,7 +36,7 @@ pub use video::{
     iosurface_get_plane_count, iosurface_get_width, iosurface_get_width_of_plane, iosurface_lock,
     iosurface_lookup_from_mach_port, iosurface_unlock, probe_video_decoders,
     vt_decompression_session_create, vt_decompression_session_decode_frame,
-    vt_decompression_session_invalidate, HwDecoderBackend, IoSurfaceHandle, VTDecompressionSession,
+    vt_decompression_session_invalidate, vt_is_hardware_decode_supported, HwDecoderBackend, IoSurfaceHandle, VTDecompressionSession,
     VideoDecoderCaps, IOSURFACE_HANDLE_MAGIC, IOSURFACE_SHM_HEADER_BYTES,
 };
 pub use vulkan::{
@@ -45,7 +45,7 @@ pub use vulkan::{
 };
 
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
-    let entries: [(&'static str, usize); 30] = [
+    let entries: [(&'static str, usize); 31] = [
         ("_MTLCreateSystemDefaultDevice", objc_metal::objc_system_default_metal_device as *const () as usize),
         ("_MTLDeviceNewCommandQueue", mtl_device_new_command_queue as *const () as usize),
         ("_MTLCommandQueueCommandBuffer", mtl_command_queue_command_buffer as *const () as usize),
@@ -57,6 +57,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_VTDecompressionSessionCreate", vt_decompression_session_create as *const () as usize),
         ("_VTDecompressionSessionDecodeFrame", vt_decompression_session_decode_frame as *const () as usize),
         ("_VTDecompressionSessionInvalidate", vt_decompression_session_invalidate as *const () as usize),
+        ("_VTIsHardwareDecodeSupported", vt_is_hardware_decode_supported as *const () as usize),
         ("_IOSurfaceCreate", iosurface_create as *const () as usize),
         ("_IOSurfaceGetWidth", iosurface_get_width as *const () as usize),
         ("_IOSurfaceGetHeight", iosurface_get_height as *const () as usize),
@@ -144,25 +145,17 @@ mod tests {
         assert!(spv1.len() > 20, "real MSL compiler must emit full SPIR-V module, got {} words", spv1.len());
         let _ = std::fs::remove_dir_all(&tmp_cache);
 
-        // VideoToolbox + IOSurface
-        let mut session_ptr: *mut c_void = std::ptr::null_mut();
+        // VideoToolbox: no decoder yet, so sessions are refused (apps fall back to software).
+        let mut session_ptr: *mut c_void = 1 as *mut c_void;
         assert_eq!(
             vt_decompression_session_create(
                 std::ptr::null(), std::ptr::null(), std::ptr::null(),
                 std::ptr::null(), std::ptr::null(), &mut session_ptr
             ),
-            0
+            -12906
         );
-        assert!(!session_ptr.is_null());
-        assert_eq!(
-            vt_decompression_session_decode_frame(
-                session_ptr, std::ptr::null(), 0, std::ptr::null_mut(), std::ptr::null_mut()
-            ),
-            0
-        );
-        let session = unsafe { Box::from_raw(session_ptr as *mut VTDecompressionSession) };
-        assert_ne!(session.backend, HwDecoderBackend::SoftwareFallback);
-        assert_eq!(session.frames_decoded.load(Ordering::Relaxed), 1);
+        assert!(session_ptr.is_null());
+        assert!(!vt_is_hardware_decode_supported(u32::from_be_bytes(*b"avc1")));
 
         let surf = iosurface_create(std::ptr::null());
         assert_eq!(iosurface_get_width(surf), 1920);

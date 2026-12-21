@@ -589,6 +589,9 @@ pub fn dlopen_macho_image(path: &Path) -> Option<usize> {
                         unsafe { std::ptr::write_unaligned(slot_addr as *mut u64, 0); }
                     }
                     unresolved_slots().lock().unwrap().insert(slot_addr, b.symbol.clone());
+                    if std::env::var_os("OBUNTU_MAC_TRACE_UNRESOLVED").is_some() {
+                        eprintln!("[link] unresolved {} ({})", b.symbol, path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
+                    }
                 }
             }
             let img_path_str = img.path.display().to_string();
@@ -983,6 +986,9 @@ pub fn load_macho_program(
                     unsafe { std::ptr::write_unaligned(slot_addr as *mut u64, 0); }
                 }
                 unresolved_slots().lock().unwrap().insert(slot_addr, b.symbol.clone());
+                if std::env::var_os("OBUNTU_MAC_TRACE_UNRESOLVED").is_some() && !unresolved_set.contains(&b.symbol) {
+                    eprintln!("[link] unresolved {} ({})", b.symbol, img.path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
+                }
                 telemetry.record_abi_miss(&b.symbol);
                 total_unresolved += 1;
                 unresolved_set.insert(b.symbol.clone());

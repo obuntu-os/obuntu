@@ -636,6 +636,13 @@ fn parse_iosurface_properties(properties: *const c_void) -> (u32, u32, u32, u32,
     (width, height, bpe, bpr, pixel_format, alloc_size)
 }
 
+/// `kVTCouldNotFindVideoDecoderErr`.
+const VT_COULD_NOT_FIND_DECODER: i32 = -12906;
+
+/// `VTDecompressionSessionCreate`: no VideoToolbox decoder is available on Linux yet, so
+/// sessions are refused with `kVTCouldNotFindVideoDecoderErr`, as macOS does for an
+/// unsupported format. Apps (Chromium, WebKit, AVFoundation users) then use their software
+/// decoders instead of feeding frames to a session that would never output images.
 pub extern "C" fn vt_decompression_session_create(
     _allocator: *const c_void,
     _video_format_desc: *const c_void,
@@ -647,9 +654,13 @@ pub extern "C" fn vt_decompression_session_create(
     if session_out.is_null() {
         return -12900; // kVTParameterErr
     }
-    let session = Box::into_raw(Box::new(VTDecompressionSession::new(*b"hvc1", 1920, 1080)));
-    unsafe { *session_out = session as *mut c_void; }
-    0
+    unsafe { *session_out = std::ptr::null_mut(); }
+    VT_COULD_NOT_FIND_DECODER
+}
+
+/// `VTIsHardwareDecodeSupported(codecType)`: no hardware decode path is wired up.
+pub extern "C" fn vt_is_hardware_decode_supported(_codec_type: u32) -> bool {
+    false
 }
 
 pub extern "C" fn vt_decompression_session_decode_frame(
