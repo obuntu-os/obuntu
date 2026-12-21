@@ -1249,10 +1249,12 @@ def _execute_background(act: PilotAction, state: ScreenState, dry_run: bool,
         q = (act.target or "").strip().lower()
         if any(q and (q in str(w.get("class", "")).lower() or q in str(w.get("title", "")).lower()) for w in state.windows):
             return True, f"using the open {act.target} window (moved out of sight)"
-        from .actuator import WaylandActuator
-        exe = WaylandActuator._find_desktop_exec(q)
-        if not exe:
-            return False, f"could not find an app called '{act.target}'"
+        from .actuator import resolve_app_command
+        from .app_resolve import not_an_app_message
+        found = resolve_app_command(q)
+        if not found:
+            return False, not_an_app_message(act.target, state.windows)
+        exe = found[0]
         if dry_run:
             return True, f"[dry-run] open {act.target} on the hidden Pilot workspace"
         ok, _ = hypr_dispatch(f"exec [workspace {SPECIAL_WS} silent] {exe}")
