@@ -223,7 +223,10 @@ pub extern "C" fn objc_setProperty_copy(
     objc_storeStrong(slot, copied);
 }
 
-pub extern "C" fn objc_exception_rethrow() {
+pub extern "C-unwind" fn objc_exception_rethrow() {
+    if crate::exceptions::unwinding_enabled() {
+        crate::exceptions::rethrow();
+    }
     let cur = LAST_EXCEPTION.with(|c| c.get() as *mut c_void);
     if !cur.is_null() {
         objc_exception_throw(cur);
@@ -239,7 +242,11 @@ thread_local! {
     static MUTATION_COUNT: Cell<usize> = const { Cell::new(0) };
 }
 
-pub extern "C" fn objc_exception_throw(exception: *mut c_void) {
+pub extern "C-unwind" fn objc_exception_throw(exception: *mut c_void) {
+    let exception = crate::exceptions::preprocess(exception);
+    if crate::exceptions::unwinding_enabled() {
+        crate::exceptions::throw(exception);
+    }
     if !exception.is_null() {
         objc_retain(exception);
     }
@@ -250,6 +257,9 @@ pub extern "C" fn objc_exception_throw(exception: *mut c_void) {
 }
 
 pub extern "C" fn objc_begin_catch(exc_buf: *mut c_void) -> *mut c_void {
+    if crate::exceptions::unwinding_enabled() {
+        return crate::exceptions::begin_catch(exc_buf);
+    }
     if !exc_buf.is_null() {
         return exc_buf;
     }
@@ -257,13 +267,17 @@ pub extern "C" fn objc_begin_catch(exc_buf: *mut c_void) -> *mut c_void {
 }
 
 pub extern "C" fn objc_end_catch() {
+    if crate::exceptions::unwinding_enabled() {
+        crate::exceptions::end_catch();
+        return;
+    }
     let prev = LAST_EXCEPTION.with(|c| c.replace(0));
     if prev != 0 {
         objc_release(prev as *mut c_void);
     }
 }
 
-pub extern "C" fn objc_enumerationMutation(obj: *mut c_void) {
+pub extern "C-unwind" fn objc_enumerationMutation(obj: *mut c_void) {
     MUTATION_COUNT.with(|c| c.set(c.get() + 1));
     objc_exception_throw(obj);
 }

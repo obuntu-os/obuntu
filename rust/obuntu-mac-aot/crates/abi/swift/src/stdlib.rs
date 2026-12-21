@@ -1428,7 +1428,8 @@ pub extern "C" fn swift_stdlib_is_os_version_at_least(
     minor: isize,
     patch: isize,
 ) -> u8 {
-    u8::from((major, minor, patch) <= (15, 3, 0))
+    let part = |x: isize| u32::try_from(x).unwrap_or(0);
+    u8::from(obuntu_abi_darwin::os_identity::is_at_least(part(major), part(minor), part(patch)))
 }
 
 /// `Swift._stdlib_isOSVersionAtLeastOrVariant(_:_:_:_:_:_:)`

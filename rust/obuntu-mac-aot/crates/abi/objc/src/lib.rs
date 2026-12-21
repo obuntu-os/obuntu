@@ -4,6 +4,8 @@
 pub mod assoc;
 pub mod blocks;
 pub mod dispatch;
+pub mod exceptions;
+pub mod introspection;
 pub mod ivar;
 pub mod macho_init;
 mod macho_parse;
@@ -154,6 +156,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_objc_setProperty_nonatomic_copy", sync_eh::objc_setProperty_copy as *const () as usize),
         ("_objc_enumerationMutation", sync_eh::objc_enumerationMutation as *const () as usize),
         ("_objc_exception_throw", sync_eh::objc_exception_throw as *const () as usize),
+        ("_objc_setExceptionPreprocessor", exceptions::objc_set_exception_preprocessor as *const () as usize),
+        ("_objc_ehtype_vtable", exceptions::vtable_address() as usize - 2 * std::mem::size_of::<usize>()),
         ("_objc_exception_rethrow", sync_eh::objc_exception_rethrow as *const () as usize),
         ("_objc_terminate", sync_eh::objc_terminate as *const () as usize),
         ("_objc_begin_catch", sync_eh::objc_begin_catch as *const () as usize),
@@ -174,6 +178,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     for &(k, v) in entries {
         syms.insert(k, v);
     }
+    introspection::register(syms);
 }
 
 #[cfg(test)]

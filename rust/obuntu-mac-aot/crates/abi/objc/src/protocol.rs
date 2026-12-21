@@ -46,6 +46,11 @@ pub fn register_named_protocol(name: &str) -> *const ObjcProtocol {
     ptr as *const ObjcProtocol
 }
 
+/// Every registered protocol (for `objc_copyProtocolList`).
+pub fn all_protocols() -> Vec<*const std::ffi::c_void> {
+    proto_registry().read().unwrap().values().map(|&p| p as *const std::ffi::c_void).collect()
+}
+
 pub extern "C" fn objc_getProtocol(name: *const c_char) -> *const ObjcProtocol {
     if name.is_null() {
         return std::ptr::null();

@@ -205,7 +205,7 @@ extern "C" fn exc_init(
     obj
 }
 
-extern "C" fn exc_cls_raise_fmt(
+extern "C-unwind" fn exc_cls_raise_fmt(
     _cls: *const ObjcClass,
     _sel: *const c_char,
     name: *const c_void,
@@ -243,7 +243,7 @@ extern "C" fn exc_user_info(obj: *const c_void, _sel: *const c_char) -> *mut c_v
         .unwrap_or(std::ptr::null_mut())
 }
 
-extern "C" fn exc_raise(obj: *mut c_void, _sel: *const c_char) {
+extern "C-unwind" fn exc_raise(obj: *mut c_void, _sel: *const c_char) {
     objc_exception_throw(obj);
 }
 
@@ -261,7 +261,7 @@ extern "C" fn assert_current(_cls: *const ObjcClass, _sel: *const c_char) -> *mu
     }) as *mut c_void
 }
 
-extern "C" fn assert_fail_method(
+extern "C-unwind" fn assert_fail_method(
     _obj: *mut c_void,
     _sel: *const c_char,
     method_sel: *const c_char,
@@ -281,7 +281,7 @@ extern "C" fn assert_fail_method(
     objc_release(exc);
 }
 
-extern "C" fn assert_fail_func(
+extern "C-unwind" fn assert_fail_func(
     _obj: *mut c_void,
     _sel: *const c_char,
     func_name: *const c_void,

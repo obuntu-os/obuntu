@@ -214,58 +214,7 @@ pub extern "C" fn darwin_malloc_zone_statistics(_zone: *mut c_void, stats: *mut 
 }
 
 /// Numeric MIB `sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen)`.
-pub extern "C" fn darwin_sysctl(
-    name: *const c_int,
-    namelen: u32,
-    oldp: *mut c_void,
-    oldlenp: *mut usize,
-    _newp: *mut c_void,
-    _newlen: usize,
-) -> c_int {
-    if name.is_null() || namelen < 2 || oldlenp.is_null() {
-        return -1;
-    }
-    let mib0 = unsafe { *name };
-    let mib1 = unsafe { *name.add(1) };
-    // CTL_HW = 6: HW_NCPU=3, HW_PAGESIZE=7, HW_MEMSIZE=24, HW_AVAILCPU=25
-    // CTL_KERN = 1: KERN_OSRELEASE=2, KERN_MAXFILES=7
-    let key: Option<&[u8]> = match (mib0, mib1) {
-        (6, 1) => Some(b"hw.machine\0"),
-        (6, 2) => Some(b"hw.model\0"),
-        (6, 3) | (6, 25) => Some(b"hw.ncpu\0"),
-        (6, 7) => Some(b"hw.pagesize\0"),
-        (6, 12) => Some(b"hw.cpufrequency\0"),
-        (6, 24) => Some(b"hw.memsize\0"),
-        (1, 1) => Some(b"kern.ostype\0"),
-        (1, 2) => Some(b"kern.osrelease\0"),
-        (1, 4) => Some(b"kern.version\0"),
-        (1, 10) => Some(b"kern.hostname\0"),
-        (1, 65) => Some(b"kern.osversion\0"),
-        _ => None,
-    };
-    if let Some(k) = key {
-        return crate::sysctl::darwin_sysctlbyname(
-            k.as_ptr() as *const c_char,
-            oldp,
-            oldlenp,
-            std::ptr::null_mut(),
-            0,
-        );
-    }
-    if oldp.is_null() {
-        unsafe { *oldlenp = 4; }
-        return 0;
-    }
-    if unsafe { *oldlenp } >= 4 {
-        unsafe {
-            *(oldp as *mut u32) = 1;
-            *oldlenp = 4;
-        }
-        0
-    } else {
-        -1
-    }
-}
+pub use crate::sysctl_db::darwin_sysctl;
 
 pub extern "C" fn darwin_proc_pid_rusage(_pid: c_int, _flavor: c_int, buf: *mut u8) -> c_int {
     if buf.is_null() {
@@ -2302,6 +2251,7 @@ pub fn register_mach_sys_symbols(syms: &mut std::collections::HashMap<&'static s
     syms.insert("_malloc_zone_memalign", darwin_malloc_zone_memalign as *const () as usize);
     syms.insert("_malloc_zone_statistics", darwin_malloc_zone_statistics as *const () as usize);
     syms.insert("_sysctl", darwin_sysctl as *const () as usize);
+    syms.insert("_sysctlnametomib", crate::sysctl_db::darwin_sysctlnametomib as *const () as usize);
     syms.insert("_proc_pid_rusage", darwin_proc_pid_rusage as *const () as usize);
     syms.insert("_pthread_threadid_np", darwin_pthread_threadid_np as *const () as usize);
     syms.insert("_pthread_mach_thread_np", darwin_pthread_mach_thread_np as *const () as usize);

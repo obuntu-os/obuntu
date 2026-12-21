@@ -1375,7 +1375,8 @@ extern "C" fn procinfo_host_name(_obj: *const c_void, _sel: *const c_char) -> *m
     nsstring_from_str(&host)
 }
 extern "C" fn procinfo_os_ver(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
-    nsstring_from_str("Version 15.0 (Obuntu Mac AOT)")
+    use obuntu_abi_darwin::os_identity::{MACOS_BUILD, MACOS_VERSION_STRING};
+    nsstring_from_str(&format!("Version {MACOS_VERSION_STRING} (Build {MACOS_BUILD})"))
 }
 extern "C" fn procinfo_phys_mem(_obj: *const c_void, _sel: *const c_char) -> u64 {
     let mut mem = 0u64;
@@ -2172,10 +2173,28 @@ pub struct NSOperatingSystemVersion {
 }
 
 extern "C" fn procinfo_os_ver_struct(_obj: *const c_void, _sel: *const c_char) -> NSOperatingSystemVersion {
-    NSOperatingSystemVersion { major: 15, minor: 3, patch: 0 }
+    let (major, minor, patch) = obuntu_abi_darwin::os_identity::MACOS_VERSION;
+    NSOperatingSystemVersion { major: major as isize, minor: minor as isize, patch: patch as isize }
 }
-extern "C" fn procinfo_is_os_at_least(_obj: *const c_void, _sel: *const c_char) -> bool {
-    true
+/// `-isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion)v` (24-byte struct argument).
+/// x86_64 callers pass it by value on the stack (`by_value`); arm64 callers pass its address in
+/// the third argument register (`by_ref`, after register marshalling).
+extern "C" fn procinfo_is_os_at_least(
+    _obj: *const c_void,
+    _sel: *const c_char,
+    by_ref: *const NSOperatingSystemVersion,
+    by_value: NSOperatingSystemVersion,
+) -> bool {
+    let v = if obuntu_abi_darwin::os_identity::guest_is_arm64() {
+        if by_ref.is_null() {
+            return false;
+        }
+        unsafe { *by_ref }
+    } else {
+        by_value
+    };
+    let part = |x: isize| u32::try_from(x).unwrap_or(0);
+    obuntu_abi_darwin::os_identity::is_at_least(part(v.major), part(v.minor), part(v.patch))
 }
 extern "C" fn locale_current(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     *CURRENT_LOCALE_SINGLETON.get_or_init(|| {
@@ -2372,5 +2391,29 @@ extern "C" fn pool_drain(obj: *mut c_void, _sel: *const c_char) {
         if tok != 0 {
             obuntu_abi_objc::runtime::objc_autoreleasePoolPop(tok as *mut c_void);
         }
+    }
+}
+
+#[cfg(test)]
+mod os_version_tests {
+    use super::*;
+
+    #[test]
+    fn is_operating_system_at_least_version_compares_both_abis() {
+        let v = |major, minor, patch| NSOperatingSystemVersion { major, minor, patch };
+        let null = std::ptr::null::<c_void>();
+        let sel = std::ptr::null::<c_char>();
+        // x86_64 guests: the struct is passed by value.
+        assert!(procinfo_is_os_at_least(null, sel, std::ptr::null(), v(15, 3, 0)));
+        assert!(procinfo_is_os_at_least(null, sel, std::ptr::null(), v(11, 0, 0)));
+        assert!(!procinfo_is_os_at_least(null, sel, std::ptr::null(), v(26, 0, 0)));
+        // arm64 guests: the struct arrives by address.
+        obuntu_abi_darwin::os_identity::set_guest_arm64(true);
+        let newer = v(15, 4, 0);
+        let older = v(14, 0, 0);
+        assert!(!procinfo_is_os_at_least(null, sel, &newer, v(0, 0, 0)));
+        assert!(procinfo_is_os_at_least(null, sel, &older, v(99, 0, 0)));
+        obuntu_abi_darwin::os_identity::set_guest_arm64(false);
+        assert_eq!(procinfo_os_ver_struct(null, sel), v(15, 3, 0));
     }
 }

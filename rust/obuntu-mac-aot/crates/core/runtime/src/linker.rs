@@ -301,6 +301,35 @@ pub extern "C" fn swift_command_line_unsafe_argv() -> *const *const c_char {
     GUEST_ARGV.load(std::sync::atomic::Ordering::Acquire) as *const *const c_char
 }
 
+/// Describes a code address as `image unslid_va` (guest Mach-O) or `host symbol+off`.
+pub fn describe_pc(pc: u64) -> String {
+    if let Ok(imgs) = loaded_img_info().try_lock() {
+        for (name, base, span, slide) in imgs.iter() {
+            let b = *base as u64;
+            if pc >= b && pc < b + (*span as u64) {
+                let short = name.rsplit('/').next().unwrap_or(name);
+                return format!("{short} unslid_va={:#x}", pc.wrapping_sub(*slide as u64));
+            }
+        }
+    }
+    #[repr(C)]
+    struct DlInfo {
+        fname: *const c_char,
+        fbase: *mut c_void,
+        sname: *const c_char,
+        saddr: *mut c_void,
+    }
+    extern "C" {
+        fn dladdr(addr: *const c_void, info: *mut DlInfo) -> c_int;
+    }
+    let mut info = DlInfo { fname: std::ptr::null(), fbase: std::ptr::null_mut(), sname: std::ptr::null(), saddr: std::ptr::null_mut() };
+    if unsafe { dladdr(pc as *const c_void, &mut info) } != 0 && !info.sname.is_null() {
+        let sym = unsafe { std::ffi::CStr::from_ptr(info.sname) }.to_string_lossy();
+        return format!("{sym}+{:#x}", pc.wrapping_sub(info.saddr as u64));
+    }
+    format!("{pc:#x}")
+}
+
 pub fn dump_guest_frames(tag: &str, mut fp: u64) {
     eprintln!("[obuntu-mac-aot] {tag}:");
     for depth in 1..=10 {
@@ -449,6 +478,7 @@ pub fn dlopen_macho_image(path: &Path) -> Option<usize> {
             if !img.objc_sections.is_empty() {
                 let lo = img.base_ptr as usize;
                 let hi = lo + img.span_size;
+                obuntu_abi_objc::introspection::register_image_path(lo, hi, &img.path.display().to_string());
                 let _ = obuntu_abi_objc::macho_init::register_macho_objc_sections(lo, hi, &img.objc_sections);
             }
             if img.arch == Arch::X86_64 {
@@ -843,6 +873,7 @@ pub fn load_macho_program(
         let lo = img.base_ptr as usize;
         let hi = lo + img.span_size;
         obuntu_abi_foundation::system::register_image_range(lo, hi, &img.path.display().to_string());
+        obuntu_abi_objc::introspection::register_image_path(lo, hi, &img.path.display().to_string());
         if !img.objc_sections.is_empty() {
             let _rep = obuntu_abi_objc::macho_init::register_macho_objc_sections(lo, hi, &img.objc_sections);
         }
@@ -912,6 +943,10 @@ impl LinkedProgram {
     /// Run all `__mod_init_func` constructors in dependency order, then invoke `LC_MAIN(argc, argv, envp, apple[])`!
     pub fn run_main(&self, program_args: &[String]) -> Result<i32, String> {
         let _ = obuntu_abi_darwin::gs_tls::ensure_darwin_gs_tls();
+        obuntu_abi_darwin::os_identity::set_guest_arm64(self.arch == Arch::Arm64);
+        // x86_64 frames have unwind tables registered with the host unwinder; translated arm64
+        // code does not yet, so Objective-C exceptions only unwind for x86_64 programs.
+        obuntu_abi_objc::exceptions::set_unwinding_enabled(self.arch == Arch::X86_64);
         obuntu_abi_darwin::runloop::mark_main_thread();
         obuntu_abi_foundation::system::set_guest_process_args(
             &self.main_path.to_string_lossy(),
@@ -1488,6 +1523,29 @@ fn arm64_swift_generic_invoker(
     Some((ctx.x[0] as usize, ctx.x[1] as usize))
 }
 
+/// Runs an arm64 guest C callback (`x0..x5` = `args`) for libSystem APIs such as `funopen`.
+fn arm64_guest_c_invoker(fn_addr: usize, args: &[u64]) -> Option<u64> {
+    let img_id = {
+        let reg = arm64_reg().lock().unwrap();
+        reg.iter()
+            .find(|r| (fn_addr as u64) >= r.va_start && (fn_addr as u64) < r.va_end)
+            .map(|r| r.image_id)
+    }?;
+    let mut stack = vec![0u64; 32 * 1024];
+    let sp = ((stack.as_mut_ptr() as u64) + (stack.len() as u64 * 8) - 256) & !0xf;
+    let mut ctx = Arm64Context::default();
+    ctx.x[31] = sp;
+    for (i, &a) in args.iter().take(8).enumerate() {
+        ctx.x[i] = a;
+    }
+    ctx.svc_dispatch = xnu_syscall::dispatch_arm64_svc as *const () as usize as u64;
+    ctx.abi_call = linker_arm64_abi_call as *const () as usize as u64;
+    ctx.ibr_dispatch = linker_arm64_ibr_dispatch as *const () as usize as u64;
+    ctx.simd_exec = obuntu_aot_arm64::simd_exec::obuntu_a64_simd_exec as *const () as usize as u64;
+    call_arm64_in_image(&mut ctx, img_id, fn_addr as u64).ok()?;
+    Some(ctx.x[0])
+}
+
 fn arm64_swift_closure_invoker(
     fn_addr: usize,
     context: usize,
@@ -1520,6 +1578,7 @@ fn run_arm64_guest_fn(image_id: usize, target_live_va: u64, sp: u64, args: &[u64
     obuntu_abi_objc::dispatch::register_guest_imp_hook(arm64_objc_imp_hook);
     obuntu_abi_swift::metadata::set_swift_generic_invoker(arm64_swift_generic_invoker);
     obuntu_abi_swift::swiftcc::set_swift_closure_invoker(arm64_swift_closure_invoker);
+    obuntu_abi_darwin::guest_call::set_guest_c_invoker(arm64_guest_c_invoker);
     let mut ctx = Arm64Context::default();
     ctx.x[31] = sp;
     for (i, &a) in args.iter().take(8).enumerate() {
@@ -1624,12 +1683,10 @@ extern "C" fn linker_arm64_abi_call(ctx: *mut Arm64Context, import_idx: u32) {
 }
 
 fn invoke_host_c_from_arm64(c: &mut Arm64Context, fn_addr: usize, symbol: &str) {
-    // Apple ARM64 variadic C functions pass unnamed `...` arguments on the guest stack `[SP + 0, +8, +16, ...]`.
-    let sp = c.x[31] as *const u64;
-    let sp_arg = |i: usize| -> u64 {
-        if sp.is_null() { 0 } else { unsafe { *sp.add(i) } }
-    };
-
+    // Variadic and va_list functions (Apple arm64 passes `...` on the stack).
+    if crate::arm64_variadic::bridge(c, fn_addr, symbol) {
+        return;
+    }
     match symbol {
         "___chkstk_darwin" | "____chkstk_darwin" => {
             // Apple stack probe ABI preserves ALL registers (including x0..x8!)
@@ -1707,91 +1764,6 @@ fn invoke_host_c_from_arm64(c: &mut Arm64Context, fn_addr: usize, symbol: &str) 
             }
             return;
         }
-        "_printf" => {
-            #[repr(C)]
-            struct X64VaList {
-                gp_offset: u32,
-                fp_offset: u32,
-                overflow_arg_area: *mut c_void,
-                reg_save_area: *mut c_void,
-            }
-            extern "C" { fn vprintf(fmt: *const c_char, ap: *mut X64VaList) -> i32; }
-            let mut va = X64VaList {
-                gp_offset: 48,
-                fp_offset: 304,
-                overflow_arg_area: sp as *mut c_void,
-                reg_save_area: std::ptr::null_mut(),
-            };
-            c.x[0] = unsafe { vprintf(c.x[0] as *const c_char, &mut va) } as i64 as u64;
-            return;
-        }
-        "_fprintf" | "_sprintf" => {
-            let f: extern "C" fn(u64, u64, u64, u64, u64, u64) -> i32 = unsafe { std::mem::transmute(fn_addr) };
-            c.x[0] = f(c.x[0], c.x[1], sp_arg(0), sp_arg(1), sp_arg(2), sp_arg(3)) as i64 as u64;
-            return;
-        }
-        "_snprintf" => {
-            let f: extern "C" fn(u64, u64, u64, u64, u64, u64) -> i32 = unsafe { std::mem::transmute(fn_addr) };
-            c.x[0] = f(c.x[0], c.x[1], c.x[2], sp_arg(0), sp_arg(1), sp_arg(2)) as i64 as u64;
-            return;
-        }
-        "_vsnprintf" => {
-            // Apple ARM64 `va_list` is a `char*` pointing directly to 8-byte aligned sequential stack slots.
-            // Constructing an x86_64 SysV `struct __va_list_tag` with gp_offset=48, fp_offset=304 forces
-            // glibc `vsnprintf` to read ALL GP & FP variadic args sequentially from `overflow_arg_area`!
-            #[repr(C)]
-            struct X64VaList {
-                gp_offset: u32,
-                fp_offset: u32,
-                overflow_arg_area: *mut c_void,
-                reg_save_area: *mut c_void,
-            }
-            let mut va = X64VaList {
-                gp_offset: 48,
-                fp_offset: 304,
-                overflow_arg_area: c.x[3] as *mut c_void,
-                reg_save_area: std::ptr::null_mut(),
-            };
-            let f: extern "C" fn(u64, u64, u64, *mut X64VaList) -> i32 = unsafe { std::mem::transmute(fn_addr) };
-            c.x[0] = f(c.x[0], c.x[1], c.x[2], &mut va) as i64 as u64;
-            return;
-        }
-        "_vfprintf" | "_vsprintf" | "_vasprintf" => {
-            #[repr(C)]
-            struct X64VaList {
-                gp_offset: u32,
-                fp_offset: u32,
-                overflow_arg_area: *mut c_void,
-                reg_save_area: *mut c_void,
-            }
-            let mut va = X64VaList {
-                gp_offset: 48,
-                fp_offset: 304,
-                overflow_arg_area: c.x[2] as *mut c_void,
-                reg_save_area: std::ptr::null_mut(),
-            };
-            let f: extern "C" fn(u64, u64, *mut X64VaList) -> i32 = unsafe { std::mem::transmute(fn_addr) };
-            c.x[0] = f(c.x[0], c.x[1], &mut va) as i64 as u64;
-            return;
-        }
-        "_vprintf" => {
-            #[repr(C)]
-            struct X64VaList {
-                gp_offset: u32,
-                fp_offset: u32,
-                overflow_arg_area: *mut c_void,
-                reg_save_area: *mut c_void,
-            }
-            let mut va = X64VaList {
-                gp_offset: 48,
-                fp_offset: 304,
-                overflow_arg_area: c.x[1] as *mut c_void,
-                reg_save_area: std::ptr::null_mut(),
-            };
-            let f: extern "C" fn(u64, *mut X64VaList) -> i32 = unsafe { std::mem::transmute(fn_addr) };
-            c.x[0] = f(c.x[0], &mut va) as i64 as u64;
-            return;
-        }
         "_objc_msgSend"
         | "_objc_msgSend_fpret"
         | "_objc_msgSend_stret"
@@ -1865,11 +1837,6 @@ fn invoke_host_c_from_arm64(c: &mut Arm64Context, fn_addr: usize, symbol: &str) 
                 c.x[0] = f(c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5]);
             }
             obuntu_abi_objc::dispatch::set_msg_fp_and_rect(prev_fp, prev_rect);
-            return;
-        }
-        "_open" | "_fcntl" => {
-            let f: extern "C" fn(u64, u64, u64) -> i32 = unsafe { std::mem::transmute(fn_addr) };
-            c.x[0] = f(c.x[0], c.x[1], sp_arg(0)) as i64 as u64;
             return;
         }
         // Standard double-precision libm functions (v0 -> xmm0, v1 -> xmm1, return xmm0 -> v0)
@@ -2148,9 +2115,17 @@ fn invoke_host_c_from_arm64(c: &mut Arm64Context, fn_addr: usize, symbol: &str) 
         return;
     }
 
-    let f: extern "C" fn(u64, u64, u64, u64, u64, u64, u64, u64) -> u64 =
-        unsafe { std::mem::transmute(fn_addr) };
-    c.x[0] = f(c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5], c.x[6], c.x[7]);
+    // Arguments 1-8 arrive in x0-x7; AAPCS64 puts arguments 9+ on the stack, in 8-byte slots
+    // for pointer/64-bit types (Apple packs narrower types tighter). Passing extra trailing
+    // arguments is harmless for callees that take fewer.
+    let sp = c.x[31] as *const u64;
+    let st = |i: usize| -> u64 { if sp.is_null() { 0 } else { unsafe { *sp.add(i) } } };
+    type HostFn14 = extern "C" fn(u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64) -> u64;
+    let f: HostFn14 = unsafe { std::mem::transmute(fn_addr) };
+    c.x[0] = f(
+        c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5], c.x[6], c.x[7],
+        st(0), st(1), st(2), st(3), st(4), st(5),
+    );
 }
 
 #[cfg(target_arch = "x86_64")]

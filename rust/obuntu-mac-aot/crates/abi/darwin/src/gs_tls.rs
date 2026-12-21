@@ -168,15 +168,112 @@ struct TrampolineArgs {
 }
 unsafe impl Send for TrampolineArgs {}
 
+/// Size of the per-thread alternate signal stack used by the crash reporter.
+const ALT_STACK_SIZE: usize = 64 * 1024;
+/// Smallest stack a guest thread gets: it also runs the translator and runtime frames.
+const MIN_GUEST_THREAD_STACK: usize = 1024 * 1024;
+
+#[repr(C)]
+struct StackT {
+    ss_sp: *mut c_void,
+    ss_flags: c_int,
+    ss_size: usize,
+}
+
+unsafe extern "C" {
+    fn sigaltstack(ss: *const StackT, old: *mut StackT) -> c_int;
+    fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) -> *mut c_void;
+    fn munmap(addr: *mut c_void, len: usize) -> c_int;
+}
+
+/// Gives the calling thread its own alternate signal stack, so the crash reporter can run
+/// even when this thread overflows its stack. Returns the mapping to release at thread exit.
+fn install_thread_alt_stack() -> *mut c_void {
+    const PROT_RW: c_int = 3;
+    const MAP_PRIVATE_ANON: c_int = 0x22;
+    let mem = unsafe { mmap(std::ptr::null_mut(), ALT_STACK_SIZE, PROT_RW, MAP_PRIVATE_ANON, -1, 0) };
+    if mem as isize == -1 {
+        return std::ptr::null_mut();
+    }
+    let ss = StackT { ss_sp: mem, ss_flags: 0, ss_size: ALT_STACK_SIZE };
+    if unsafe { sigaltstack(&ss, std::ptr::null_mut()) } != 0 {
+        unsafe { munmap(mem, ALT_STACK_SIZE) };
+        return std::ptr::null_mut();
+    }
+    mem
+}
+
+fn remove_thread_alt_stack(mem: *mut c_void) {
+    if mem.is_null() {
+        return;
+    }
+    const SS_DISABLE: c_int = 4;
+    let ss = StackT { ss_sp: std::ptr::null_mut(), ss_flags: SS_DISABLE, ss_size: 0 };
+    unsafe {
+        sigaltstack(&ss, std::ptr::null_mut());
+        munmap(mem, ALT_STACK_SIZE);
+    }
+}
+
+/// Spawns a runtime-internal thread (GCD workers, timers, sources) that, like guest threads,
+/// has its own alternate signal stack so a crash on it is reported instead of killing the
+/// process silently.
+pub fn spawn_named<F>(name: &str, f: F) -> std::io::Result<std::thread::JoinHandle<()>>
+where
+    F: FnOnce() + Send + 'static,
+{
+    std::thread::Builder::new().name(name.to_owned()).spawn(move || {
+        let alt = install_thread_alt_stack();
+        f();
+        remove_thread_alt_stack(alt);
+    })
+}
+
 extern "C" fn darwin_thread_entry(raw: *mut c_void) -> *mut c_void {
     let _ = ensure_darwin_gs_tls();
+    let alt = install_thread_alt_stack();
     let boxed = unsafe { Box::from_raw(raw as *mut TrampolineArgs) };
-    (boxed.start_fn)(boxed.arg)
+    let ret = (boxed.start_fn)(boxed.arg);
+    remove_thread_alt_stack(alt);
+    ret
+}
+
+/// Glibc thread attributes carrying the guest's detach state and stack size. Darwin's
+/// `pthread_attr_*` setters store glibc's layout inside the guest's (larger) attribute buffer.
+#[repr(C, align(16))]
+struct GlibcAttr([u8; 64]);
+
+fn host_attr_from_guest(guest: *const c_void, out: &mut GlibcAttr) -> bool {
+    unsafe extern "C" {
+        fn pthread_attr_init(a: *mut u8) -> c_int;
+        fn pthread_attr_getdetachstate(a: *const c_void, s: *mut c_int) -> c_int;
+        fn pthread_attr_setdetachstate(a: *mut c_void, s: c_int) -> c_int;
+        fn pthread_attr_getstacksize(a: *const c_void, s: *mut usize) -> c_int;
+        fn pthread_attr_setstacksize(a: *mut c_void, s: usize) -> c_int;
+    }
+    let out = out as *mut GlibcAttr as *mut c_void;
+    if unsafe { pthread_attr_init(out as *mut u8) } != 0 {
+        return false;
+    }
+    if guest.is_null() {
+        let _ = unsafe { pthread_attr_setstacksize(out, 8 * 1024 * 1024) };
+        return true;
+    }
+    let mut detach = 0;
+    if unsafe { pthread_attr_getdetachstate(guest, &mut detach) } == 0 {
+        unsafe { pthread_attr_setdetachstate(out, detach) };
+    }
+    let mut stack = 0usize;
+    if unsafe { pthread_attr_getstacksize(guest, &mut stack) } != 0 || stack == 0 {
+        stack = 8 * 1024 * 1024;
+    }
+    unsafe { pthread_attr_setstacksize(out, stack.max(MIN_GUEST_THREAD_STACK)) };
+    true
 }
 
 pub extern "C" fn darwin_pthread_create(
     thread_out: *mut usize,
-    _attr: *const c_void,
+    guest_attr: *const c_void,
     start_routine: Option<extern "C" fn(*mut c_void) -> *mut c_void>,
     arg: *mut c_void,
 ) -> c_int {
@@ -191,9 +288,22 @@ pub extern "C" fn darwin_pthread_create(
             arg: *mut c_void,
         ) -> c_int;
     }
+    unsafe extern "C" {
+        fn pthread_attr_destroy(a: *mut u8) -> c_int;
+    }
     let payload = Box::into_raw(Box::new(TrampolineArgs { start_fn, arg })) as *mut c_void;
-    // Pass NULL attr (Darwin `pthread_attr_t` layout differs from Linux glibc's 56-byte `pthread_attr_t`).
-    unsafe { pthread_create(thread_out, std::ptr::null(), darwin_thread_entry, payload) }
+    let mut attr = GlibcAttr([0; 64]);
+    let have_attr = host_attr_from_guest(guest_attr, &mut attr);
+    let attr_ptr = if have_attr { &attr as *const GlibcAttr as *const c_void } else { std::ptr::null() };
+    let rc = unsafe { pthread_create(thread_out, attr_ptr, darwin_thread_entry, payload) };
+    if have_attr {
+        unsafe { pthread_attr_destroy(&mut attr as *mut GlibcAttr as *mut u8) };
+    }
+    if rc != 0 {
+        drop(unsafe { Box::from_raw(payload as *mut TrampolineArgs) });
+        return crate::sysctl::linux_to_darwin_errno(rc);
+    }
+    0
 }
 
 pub fn register_gs_tls_symbols(syms: &mut HashMap<&'static str, usize>) {

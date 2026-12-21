@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "obuntu-abi-accelerate"
+version = "0.1.0"
+
+[[package]]
 name = "obuntu-abi-darwin"
 version = "0.1.0"
 dependencies = [
@@ -22,6 +26,9 @@ dependencies = [
 [[package]]
 name = "obuntu-abi-objc"
 version = "0.1.0"
+dependencies = [
+ "obuntu-abi-darwin",
+]
 
 [[package]]
 name = "obuntu-abi-swift"
@@ -129,6 +136,7 @@ dependencies = [
 name = "obuntu-mac-runtime"
 version = "0.1.0"
 dependencies = [
+ "obuntu-abi-accelerate",
  "obuntu-abi-darwin",
  "obuntu-abi-foundation",
  "obuntu-abi-objc",

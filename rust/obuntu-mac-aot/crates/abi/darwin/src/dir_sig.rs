@@ -548,9 +548,71 @@ pub extern "C" fn darwin_getsectiondata(
     std::ptr::null_mut()
 }
 
+// --- Signal sandbox: an app may only signal itself and the processes it started ---
+
+/// `(ppid, pgid)` of a live process.
+fn proc_parent_and_group(pid: c_int) -> Option<(c_int, c_int)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
+    Some((rest.get(1)?.parse().ok()?, rest.get(2)?.parse().ok()?))
+}
+
+/// True when `pid` is this process or one of its descendants.
+fn is_self_or_descendant(pid: c_int) -> bool {
+    let me = std::process::id() as c_int;
+    let mut cur = pid;
+    for _ in 0..128 {
+        if cur == me {
+            return true;
+        }
+        match proc_parent_and_group(cur) {
+            Some((ppid, _)) if ppid > 1 => cur = ppid,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// True when process group `pgid` is this process's group or contains one of its descendants.
+fn group_is_ours(pgid: c_int) -> bool {
+    unsafe extern "C" {
+        fn getpgrp() -> c_int;
+    }
+    if pgid == unsafe { getpgrp() } {
+        return true;
+    }
+    let Ok(dir) = std::fs::read_dir("/proc") else { return false };
+    dir.flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<c_int>().ok())
+        .any(|p| proc_parent_and_group(p).is_some_and(|(_, g)| g == pgid) && is_self_or_descendant(p))
+}
+
+/// Whether a guest `kill(pid, ...)` may proceed. Mac apps run as ordinary Linux processes, so
+/// without this a buggy or hostile `kill(-1, ...)` would reach every process of the user.
+fn kill_target_allowed(pid: c_int) -> bool {
+    match pid {
+        0 => true,                    // own process group
+        -1 => false,                  // every process of the user
+        p if p > 0 => is_self_or_descendant(p),
+        p => group_is_ours(-p),       // another process group
+    }
+}
+
+fn refuse_signal(what: &str, target: c_int, sig: c_int) -> c_int {
+    eprintln!("[obuntu-mac-aot] refused {what}({target}, signal {sig}): not this app or a process it started");
+    unsafe extern "C" {
+        fn __errno_location() -> *mut c_int;
+    }
+    unsafe { *__errno_location() = 1 }; // EPERM (same number on Darwin)
+    -1
+}
+
 pub extern "C" fn darwin_kill(pid: c_int, sig: c_int) -> c_int {
     unsafe extern "C" {
         fn kill(pid: c_int, sig: c_int) -> c_int;
+    }
+    if !kill_target_allowed(pid) {
+        return refuse_signal("kill", pid, sig);
     }
     let lsig = if sig == 0 { 0 } else { darwin_to_linux_sig(sig) };
     unsafe { kill(pid, lsig) }
@@ -559,6 +621,9 @@ pub extern "C" fn darwin_kill(pid: c_int, sig: c_int) -> c_int {
 pub extern "C" fn darwin_killpg(pgrp: c_int, sig: c_int) -> c_int {
     unsafe extern "C" {
         fn killpg(pgrp: c_int, sig: c_int) -> c_int;
+    }
+    if pgrp != 0 && (pgrp < 0 || !group_is_ours(pgrp)) {
+        return refuse_signal("killpg", pgrp, sig);
     }
     let lsig = if sig == 0 { 0 } else { darwin_to_linux_sig(sig) };
     unsafe { killpg(pgrp, lsig) }
@@ -610,4 +675,26 @@ pub fn register_dir_sig_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_raise", darwin_raise as *const () as usize);
     syms.insert("_NXGetLocalArchInfo", darwin_nx_get_local_arch_info as *const () as usize);
     syms.insert("_getsectiondata", darwin_getsectiondata as *const () as usize);
+}
+
+#[cfg(test)]
+mod signal_sandbox_tests {
+    use super::*;
+
+    #[test]
+    fn apps_may_only_signal_themselves_and_their_children() {
+        let me = std::process::id() as c_int;
+        assert!(kill_target_allowed(me));
+        assert!(kill_target_allowed(0));
+        assert!(!kill_target_allowed(-1));
+        let parent = std::os::unix::process::parent_id() as c_int;
+        assert!(!kill_target_allowed(parent), "the parent is not ours");
+        assert!(!kill_target_allowed(1));
+        let mut child = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+        assert!(kill_target_allowed(child.id() as c_int));
+        assert_eq!(darwin_kill(child.id() as c_int, 9), 0); // Darwin SIGKILL is 9
+        child.wait().unwrap();
+        assert_eq!(darwin_kill(-1, 0), -1);
+        assert_eq!(darwin_kill(1, 0), -1);
+    }
 }

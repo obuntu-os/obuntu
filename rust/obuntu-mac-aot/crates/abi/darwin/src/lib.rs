@@ -6,21 +6,28 @@ pub mod cf_extra;
 pub mod cf_fd;
 pub mod dir_sig;
 pub mod gs_tls;
+pub mod guest_call;
 pub mod io_ax;
 pub mod kqueue;
+pub mod libc_extra;
+pub mod libkern_atomic;
 pub mod locale;
 pub mod mach_ipc;
 pub mod mach_ipc_broker;
 pub mod mach_sys;
+pub mod os_identity;
 pub mod posix;
 pub mod pthread_sync;
 pub mod resolv;
 pub mod runloop;
 pub mod socket;
 pub mod stdio;
+pub mod stdio_ext;
 pub mod sync;
 pub mod sysconfig;
 pub mod sysctl;
+pub mod sysctl_db;
+pub mod sysctl_route;
 pub mod xnu_syscall;
 
 use std::collections::HashMap;
@@ -323,6 +330,9 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     cf_fd::register_cf_fd_symbols(syms);
     locale::register_locale_symbols(syms);
     apple_events::register_apple_events_symbols(syms);
+    libkern_atomic::register(syms);
+    libc_extra::register(syms);
+    stdio_ext::register(syms);
 }
 
 #[cfg(test)]

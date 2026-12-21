@@ -5,6 +5,7 @@
 //! both AOT-translated ARM64 and pre-bound x86_64 binaries natively.
 
 pub mod abi_host;
+mod arm64_variadic;
 pub mod diag;
 pub mod linker;
 pub mod unwind_mac;
