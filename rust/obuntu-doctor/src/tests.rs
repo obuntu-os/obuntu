@@ -1777,7 +1777,7 @@ fn paused_quiet_disabled_cleartext_and_network_error_safety() {
     assert_eq!(*dispatched.borrow(), 2);
     // Test-harness coredumps set both quiet and no_hooks, suppressing both toast and hooks.
     let th = events::event_from_journal(
-        &cd().name("timeout").exe("/usr/bin/timeout").cmd("timeout 10 /opt/foo --test-threads=1").build(),
+        &cd().name("foo-runner").exe("/opt/foo/bin/foo-runner").cmd("/opt/foo/bin/foo-runner --test-threads=1").build(),
         &sys_env(&no_runner, true),
     );
     assert!(events::ingest(th, store, Some(&h.f.notifier()), &count).is_some());
@@ -2064,8 +2064,9 @@ fn test_harness_coredumps_stay_quiet_without_popups_or_webhooks() {
         .build();
 
     daemon::handle_entries([timeout_crash, cargo_dep_crash, test_threads_crash].into_iter(), &h.f.store, &n, &env, &dispatch);
-    // Recorded quietly for inspection, but ZERO popups and ZERO webhook pushes
-    assert_eq!(h.f.store.all().len(), 3);
+    // Recorded quietly for inspection, but ZERO popups and ZERO webhook pushes; the `timeout` wrapper's copy of its
+    // child's crash is not recorded at all (the child has its own entry)
+    assert_eq!(h.f.store.all().len(), 2);
     assert!(h.f.popups.borrow().is_empty());
     assert!(posts.lock().unwrap().is_empty());
     for p in h.f.store.all() {
@@ -2154,10 +2155,10 @@ fn transient_t3code_scopes_and_timeout_variants_stay_quiet_without_hooks() {
         .cmd("/opt/proj/target/x86_64-unknown-linux-gnu/debug/deps/obuntu_doctor-99abcdef")
         .build();
 
-    // timeout wrapping an obuntu path must not be misattributed as origin=obuntu
-    let ev_timeout_usr = events::event_from_journal(&timeout_usr, &env).unwrap();
-    assert_eq!((ev_timeout_usr["quiet"].clone(), ev_timeout_usr["no_hooks"].clone()), (json!(true), json!(true)));
-    assert_eq!(gs(&ev_timeout_usr["origin"], "origin"), "third-party");
+    // a timeout wrapper's own coredump is never a problem of its own (the wrapped program has its own entry)
+    for t in [&timeout_usr, &timeout_uutils, &timeout_multicall] {
+        assert!(events::event_from_journal(t, &env).is_none());
+    }
 
     daemon::handle_entries(
         [scope_exit, scope_timeout, timeout_usr, timeout_uutils, timeout_multicall, cargo_triple].into_iter(),
@@ -2166,8 +2167,8 @@ fn transient_t3code_scopes_and_timeout_variants_stay_quiet_without_hooks() {
         &env,
         &dispatch,
     );
-    // All recorded quietly, ZERO desktop toasts and ZERO webhook pushes
-    assert_eq!(h.f.store.all().len(), 6);
+    // Recorded quietly (timeout wrappers not at all), ZERO desktop toasts and ZERO webhook pushes
+    assert_eq!(h.f.store.all().len(), 3);
     assert!(h.f.popups.borrow().is_empty());
     assert!(posts.lock().unwrap().is_empty());
 
