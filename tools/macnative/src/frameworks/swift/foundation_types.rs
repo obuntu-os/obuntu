@@ -3930,7 +3930,8 @@ fn detect_plist_format(bytes: &[u8]) -> i64 {
 
 extern "C" fn body_plist_decode(f: &mut abi::Frame) {
     let out = f.indirect;
-    let ty_md = f.arg(0);
+    let ty_md = if f.arg(3) >= 0x10000 { f.arg(3) } else { f.arg(0) };
+    let dec_wt = f.arg(4);
     let bytes = overlays::data_words_to_vec(f.arg(1), f.arg(2));
     if bytes.is_empty() {
         f.error = make_cocoa_error(4864);
@@ -3943,15 +3944,24 @@ extern "C" fn body_plist_decode(f: &mut abi::Frame) {
             return;
         }
     };
-    if let Err(code) = decode_plist_to_swift(&pv, ty_md, out, 0) {
-        f.error = make_cocoa_error(code);
+    let user_info = plist_coders()
+        .lock()
+        .unwrap()
+        .get(&f.self_)
+        .map(|s| s.user_info)
+        .unwrap_or_else(stdlib::empty_dict_singleton);
+    if let Err(err) = super::codable::decode_pvalue_via_codable(&pv, ty_md, dec_wt, user_info, out) {
+        if let Err(code) = decode_plist_to_swift(&pv, ty_md, out, 0) {
+            f.error = if err != 0 { err } else { make_cocoa_error(code) };
+        }
     }
 }
 crate::swift_entry!(obuntu_fnd_plist_decode, body_plist_decode);
 
 extern "C" fn body_plist_decode_with_format(f: &mut abi::Frame) {
     let out = f.indirect;
-    let ty_md = f.arg(0);
+    let ty_md = if f.arg(4) >= 0x10000 { f.arg(4) } else { f.arg(0) };
+    let dec_wt = f.arg(5);
     let bytes = overlays::data_words_to_vec(f.arg(1), f.arg(2));
     let fmt_ptr = f.arg(3);
     if bytes.is_empty() {
@@ -3966,9 +3976,17 @@ extern "C" fn body_plist_decode_with_format(f: &mut abi::Frame) {
             return;
         }
     };
-    if let Err(code) = decode_plist_to_swift(&pv, ty_md, out, 0) {
-        f.error = make_cocoa_error(code);
-        return;
+    let user_info = plist_coders()
+        .lock()
+        .unwrap()
+        .get(&f.self_)
+        .map(|s| s.user_info)
+        .unwrap_or_else(stdlib::empty_dict_singleton);
+    if let Err(err) = super::codable::decode_pvalue_via_codable(&pv, ty_md, dec_wt, user_info, out) {
+        if let Err(code) = decode_plist_to_swift(&pv, ty_md, out, 0) {
+            f.error = if err != 0 { err } else { make_cocoa_error(code) };
+            return;
+        }
     }
     if fmt_ptr != 0 {
         wr64(fmt_ptr, fmt as u64);

@@ -910,7 +910,7 @@ fn extra_codable_types() -> &'static [(&'static str, u64, u64)] {
     })
 }
 
-fn proto_slot_fn(wt: u64, proto: u64, req_sym: &str) -> u64 {
+pub(crate) fn proto_slot_fn(wt: u64, proto: u64, req_sym: &str) -> u64 {
     if wt < 0x1000 {
         return 0;
     }
@@ -1336,9 +1336,12 @@ extern "C" fn body_plain_encode(f: &mut Frame) {
 }
 crate::swift_entry!(obuntu_plain_encode, body_plain_encode);
 
-fn decode_value_from_decoder(out: u64, ty: u64, dec: u64) -> u64 {
+pub(crate) fn decode_value_from_decoder(out: u64, ty: u64, dec: u64) -> u64 {
     if out == 0 || ty == 0 || dec < 0x1000 {
         return 0;
+    }
+    if let Some((val, cfg, path)) = super::codable::decoder_ex_val(dec) {
+        return super::codable::decode_any_value(&val, ty, 0, &cfg, &path, out).err().unwrap_or(0);
     }
     let dec_md = rd64(dec + 24);
     let dec_wt = rd64(dec + 32);
@@ -1524,6 +1527,10 @@ extern "C" fn body_plain_decode(f: &mut Frame) {
     f.error = decode_value_from_decoder(f.indirect, ty, dec);
 }
 crate::swift_entry!(obuntu_plain_decode, body_plain_decode);
+
+pub fn plain_decode_addr() -> u64 {
+    crate::entry_addr!(obuntu_plain_decode)
+}
 
 fn generic_codable_wt(type_desc: u64, encodable: bool) -> u64 {
     static WTS: OnceLock<Mutex<HashMap<(u64, bool), u64>>> = OnceLock::new();
