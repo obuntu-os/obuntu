@@ -41,6 +41,13 @@ impl Value {
         v
     }
 
+    /// Frees the buffer of a value whose contents were moved out (or never initialized),
+    /// without destroying them.
+    pub fn discard(mut self) {
+        drop(std::mem::take(&mut self.buf));
+        std::mem::forget(self);
+    }
+
     pub fn ptr(&mut self) -> usize {
         self.buf.as_mut_ptr() as usize
     }
@@ -153,6 +160,17 @@ impl Drop for Closure {
 }
 
 /// Calls a compiled Swift function (`self` in the context register).
+/// `lhs == rhs` for values of type `meta` through its `Equatable` witness table.
+pub fn values_equal(lhs: usize, rhs: usize, meta: usize, equatable: usize) -> bool {
+    if equatable < 0x1000 {
+        let size = obuntu_abi_swift::metadata::metadata_size(meta as *const c_void);
+        return unsafe { std::slice::from_raw_parts(lhs as *const u8, size) == std::slice::from_raw_parts(rhs as *const u8, size) };
+    }
+    // `static func ==(lhs: Self, rhs: Self) -> Bool` is the protocol's only requirement.
+    let eq = unsafe { *((equatable as *const usize).add(1)) };
+    call(eq, meta, 0, &[lhs as u64, rhs as u64, meta as u64, equatable as u64]).ints[0] & 1 != 0
+}
+
 pub fn call(func: usize, self_: usize, indirect: usize, ints: &[u64]) -> SwiftReturn {
     let mut c = SwiftCall { func: func as u64, self_: self_ as u64, indirect: indirect as u64, ..Default::default() };
     for (i, &a) in ints.iter().take(6).enumerate() {

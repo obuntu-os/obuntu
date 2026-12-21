@@ -23,9 +23,27 @@ pub fn read_shape_style(ptr: usize, meta: usize) -> Paint {
         }
         Some("7SwiftUI14LinearGradientV") => {
             let w = unsafe { *(ptr as *const [f64; 5]) };
-            let stops = crate::boxes::get::<Vec<(Paint, f64)>>(w[0].to_bits() as usize).cloned().unwrap_or_default();
-            Paint::Linear { stops, start: (w[1], w[2]), end: (w[3], w[4]) }
+            Paint::Linear { stops: stops_of(w[0]), start: (w[1], w[2]), end: (w[3], w[4]) }
+        }
+        Some(crate::core_types::OPACITY_STYLE) => {
+            let style = crate::types::arg(meta, 0);
+            let o = crate::core_types::field_offsets(meta);
+            let opacity = unsafe { *((ptr + o[1]) as *const f32) };
+            Paint::Opacity(Box::new(read_shape_style(ptr + o[0], style)), opacity)
+        }
+        Some("7SwiftUI14RadialGradientV") => {
+            let w = unsafe { *(ptr as *const [f64; 5]) };
+            Paint::Radial { stops: stops_of(w[0]), center: (w[1], w[2]), start_radius: w[3], end_radius: w[4] }
+        }
+        Some("7SwiftUI15AngularGradientV") => {
+            let w = unsafe { *(ptr as *const [f64; 5]) };
+            Paint::Angular { stops: stops_of(w[0]), center: (w[1], w[2]), start: w[3], end: w[4] }
         }
         _ => Paint::Foreground,
     }
+}
+
+/// The colour stops of a gradient word (see `misc::gradient_word`).
+fn stops_of(word: f64) -> Vec<(Paint, f64)> {
+    crate::boxes::get::<Vec<(Paint, f64)>>(word.to_bits() as usize).cloned().unwrap_or_default()
 }

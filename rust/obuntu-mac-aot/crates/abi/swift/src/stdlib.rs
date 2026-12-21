@@ -1481,8 +1481,25 @@ fn swiftcc_set_algebra_init_seq_impl(f: &mut crate::swiftcc::SwiftFrame) {
 }
 crate::swift_entry!(swiftcc_set_algebra_init_seq, swiftcc_set_algebra_init_seq_impl);
 
+/// `Result<Success, Failure>`: a generic enum whose two cases carry `Success` and
+/// `Failure`. Its metadata is built at run time like any generic multi-payload enum
+/// (payload area, then a tag byte), which is the layout generic code agrees on.
+fn result_descriptor() -> usize {
+    static D: OnceLock<usize> = OnceLock::new();
+    *D.get_or_init(|| {
+        fn instantiate(desc: *const c_void, args: &[usize]) -> *const c_void {
+            crate::tuple_meta::host_enum_metadata(desc, args, &args[..2], 0)
+        }
+        let desc = crate::metadata::alloc_nominal_descriptor(0x52, "Result") as usize;
+        crate::metadata::register_host_generic_type(desc as *const c_void, 2, instantiate);
+        crate::metadata::register_host_generic_name("s6ResultO", desc as *const c_void);
+        desc
+    })
+}
+
 pub fn register_stdlib_symbols(syms: &mut HashMap<&'static str, usize>) {
     let st = stdlib_types();
+    syms.insert("_$ss6ResultOMn", result_descriptor());
     for (key, proto) in [
         ("s5ErrorP", st.p_error),
         ("SH", st.p_hashable),
@@ -1496,6 +1513,10 @@ pub fn register_stdlib_symbols(syms: &mut HashMap<&'static str, usize>) {
     ] {
         crate::metadata::register_known_protocol(key, proto);
     }
+    crate::metadata::register_known_protocol(
+        "7Combine16ObservableObjectP",
+        crate::combine::combine_types().p_observable_object,
+    );
 
     // Empty collection singletons
     let arr_s = empty_array_storage_ptr() as usize;

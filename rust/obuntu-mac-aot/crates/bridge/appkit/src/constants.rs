@@ -224,6 +224,41 @@ const STRING_CONST_SPECS: &[(&str, &str)] = &[
     ("_NSFontSymbolicTrait", "NSFontSymbolicTrait"),
     ("_NSFontWeightTrait", "NSFontWeightTrait"),
     ("_NSFontAttributeName", "NSFont"),
+    // `NSTextContentType` values (autofill hints; the HTML autocomplete tokens).
+    ("_NSTextContentTypeUsername", "username"),
+    ("_NSTextContentTypePassword", "password"),
+    ("_NSTextContentTypeOneTimeCode", "one-time-code"),
+    ("_NSTextContentTypeNewPassword", "new-password"),
+    ("_NSTextContentTypeName", "name"),
+    ("_NSTextContentTypeNamePrefix", "honorific-prefix"),
+    ("_NSTextContentTypeGivenName", "given-name"),
+    ("_NSTextContentTypeMiddleName", "additional-name"),
+    ("_NSTextContentTypeFamilyName", "family-name"),
+    ("_NSTextContentTypeNameSuffix", "honorific-suffix"),
+    ("_NSTextContentTypeNickname", "nickname"),
+    ("_NSTextContentTypeJobTitle", "organization-title"),
+    ("_NSTextContentTypeOrganizationName", "organization"),
+    ("_NSTextContentTypeLocation", "location"),
+    ("_NSTextContentTypeFullStreetAddress", "street-address"),
+    ("_NSTextContentTypeStreetAddressLine1", "address-line1"),
+    ("_NSTextContentTypeStreetAddressLine2", "address-line2"),
+    ("_NSTextContentTypeAddressCity", "address-level2"),
+    ("_NSTextContentTypeAddressState", "address-level1"),
+    ("_NSTextContentTypeAddressCityAndState", "address-level1+2"),
+    ("_NSTextContentTypeSublocality", "address-level3"),
+    ("_NSTextContentTypeCountryName", "country-name"),
+    ("_NSTextContentTypePostalCode", "postal-code"),
+    ("_NSTextContentTypeTelephoneNumber", "tel"),
+    ("_NSTextContentTypeEmailAddress", "email"),
+    ("_NSTextContentTypeURL", "url"),
+    ("_NSTextContentTypeCreditCardNumber", "cc-number"),
+    ("_NSTextContentTypeCreditCardName", "cc-name"),
+    ("_NSTextContentTypeCreditCardExpiration", "cc-exp"),
+    ("_NSTextContentTypeCreditCardSecurityCode", "cc-csc"),
+    ("_NSTextContentTypeDateTime", "date-time"),
+    ("_NSTextContentTypeFlightNumber", "flight-number"),
+    ("_NSTextContentTypeShipmentTrackingNumber", "shipment-tracking-number"),
+    ("_NSTextContentTypeBirthdate", "bday"),
     ("_NSImageHintCTM", "NSImageHintCTM"),
     ("_NSImageHintInterpolation", "NSImageHintInterpolation"),
     ("_NSImageHintUserInterfaceLayoutDirection", "NSImageHintUserInterfaceLayoutDirection"),
@@ -254,7 +289,7 @@ const STRING_CONST_SPECS: &[(&str, &str)] = &[
     ("_NSDeviceResolution", "NSDeviceResolution"),
 ];
 
-static STRING_CONST_SLOTS: [AtomicUsize; 68] = [const { AtomicUsize::new(0) }; 68];
+static STRING_CONST_SLOTS: [AtomicUsize; STRING_CONST_SPECS.len()] = [const { AtomicUsize::new(0) }; STRING_CONST_SPECS.len()];
 static STRING_CONST_INIT: OnceLock<()> = OnceLock::new();
 
 pub extern "C" fn carbon_get_current_event_button_state() -> u32 { 0 }

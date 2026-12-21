@@ -454,13 +454,19 @@ impl Parser {
                     let bound = if kind == KIND_OPTIONAL {
                         let inner = raw_args.first().copied().unwrap_or(self.fallback);
                         instantiate_optional(inner, self.fallback)
-                    } else if desc_flags != 0 && (desc_flags & 0x80) != 0 {
+                    } else if (desc_flags != 0 && (desc_flags & 0x80) != 0)
+                        || crate::metadata::is_host_generic_type(desc)
+                    {
                         let mut ptrs: Vec<*const c_void> = raw_args
                             .iter()
                             .map(|&a| if a.is_null() { self.fallback } else { a })
                             .collect();
                         if ptrs.is_empty() {
                             ptrs.push(self.fallback);
+                        }
+                        let raw: Vec<usize> = ptrs.iter().map(|&p| p as usize).collect();
+                        if let Some(key) = crate::metadata::host_generic_key_args(desc, &raw) {
+                            ptrs = key.iter().map(|&a| a as *const c_void).collect();
                         }
                         crate::metadata::swift_getGenericMetadata(0, ptrs.as_ptr(), desc).value
                     } else if kind == KIND_CLASS || (desc_flags & 0x1f) == 16 {

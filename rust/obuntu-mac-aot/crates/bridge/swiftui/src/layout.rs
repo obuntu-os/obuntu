@@ -76,16 +76,32 @@ pub enum Item {
     Checkbox { rect: Rect, on: bool, tint: Paint },
     ProgressBar { rect: Rect, fraction: Option<f64>, tint: Paint },
     Platform { rect: Rect, view: usize },
-    TextInput { rect: Rect, binding: Binding, prompt: String, secure: bool, on_commit: Option<Rc<crate::swift::Closure>> },
+    TextInput {
+        rect: Rect,
+        binding: Binding,
+        prompt: String,
+        secure: bool,
+        on_commit: Option<Rc<crate::swift::Closure>>,
+        focus: Option<Rc<crate::model::FocusSpec>>,
+    },
     Shadow { rect: Rect, shape: ShapeKind, paint: Paint, radius: f64, dx: f64, dy: f64 },
     PushClip { rect: Rect, shape: ShapeKind },
     PushOpacity(f64),
+    /// `content` drawn through the alpha of `mask`.
+    Masked { content: Vec<Item>, mask: Vec<Item> },
+    /// `content` composited onto the backdrop with a blend mode.
+    Blended { content: Vec<Item>, mode: u8 },
     Pop,
     /// An area that runs an action when clicked.
     Hit { rect: Rect, target: HitTarget },
     Appear(Rc<crate::swift::Closure>),
     Disappear(Rc<crate::swift::Closure>),
     Tooltip { rect: Rect, text: String },
+    /// A key equivalent (`KeyEquivalent` characters, `EventModifiers` raw value) that
+    /// triggers `target`.
+    Shortcut { key: String, modifiers: u64, target: HitTarget },
+    /// An area reporting the pointer entering and leaving it.
+    Hover { rect: Rect, action: Rc<crate::swift::Closure> },
 }
 
 #[derive(Clone)]
@@ -503,6 +519,7 @@ pub fn place(node: &Node, r: Rect, env: &Env, out: &mut Vec<Item>) {
             prompt: prompt.clone(),
             secure: *secure,
             on_commit: on_commit.clone(),
+            focus: None,
         }),
         Node::Link { label, url } => {
             let mut e = env.clone();
@@ -519,6 +536,41 @@ pub fn place(node: &Node, r: Rect, env: &Env, out: &mut Vec<Item>) {
         }
         Node::Platform(view) => out.push(Item::Platform { rect: r, view: *view }),
     }
+}
+
+/// A short name of an item's kind (for traces).
+pub fn item_kind(i: &Item) -> &'static str {
+    match i {
+        Item::Text { .. } => "text",
+        Item::Fill { .. } => "fill",
+        Item::Stroke { .. } => "stroke",
+        Item::Image { .. } => "image",
+        Item::Bezel { .. } => "bezel",
+        Item::Checkbox { .. } => "checkbox",
+        Item::ProgressBar { .. } => "progress",
+        Item::Platform { .. } => "platform",
+        Item::TextInput { .. } => "field",
+        Item::Shadow { .. } => "shadow",
+        Item::PushClip { .. } => "clip",
+        Item::PushOpacity(_) => "opacity",
+        Item::Masked { .. } => "masked",
+        Item::Blended { .. } => "blended",
+        Item::Pop => "pop",
+        Item::Hit { .. } => "hit",
+        Item::Appear(_) => "appear",
+        Item::Disappear(_) => "disappear",
+        Item::Tooltip { .. } => "tooltip",
+        Item::Shortcut { .. } => "shortcut",
+        Item::Hover { .. } => "hover",
+    }
+}
+
+/// Items that act on input or lifecycle rather than drawing.
+fn is_interactive(i: &Item) -> bool {
+    matches!(
+        i,
+        Item::Platform { .. } | Item::TextInput { .. } | Item::Hit { .. } | Item::Appear(_) | Item::Disappear(_) | Item::Tooltip { .. } | Item::Shortcut { .. } | Item::Hover { .. }
+    )
 }
 
 fn resolve_fg(p: &Paint, env: &Env) -> Paint {
@@ -549,6 +601,36 @@ fn place_modified(content: &Node, m: &Modifier, r: Rect, env: &Env, out: &mut Ve
             place(content, r, &env2, out);
             let (w, h) = size(ov, Proposal::new(r.w, r.h), &env2);
             place(ov, aligned(r, w, h, *a), &env2, out);
+        }
+        Modifier::Focus(spec) => {
+            let start = out.len();
+            place(content, r, &env2, out);
+            for item in &mut out[start..] {
+                if let Item::TextInput { focus, .. } = item {
+                    if focus.is_none() {
+                        *focus = Some(spec.clone());
+                    }
+                }
+            }
+        }
+        Modifier::Blend(mode) => {
+            let mut body = Vec::new();
+            place(content, r, &env2, &mut body);
+            let interactive: Vec<Item> = body.iter().filter(|i| is_interactive(i)).cloned().collect();
+            out.push(Item::Blended { content: body, mode: *mode });
+            out.extend(interactive);
+        }
+        Modifier::Mask(mask, a) => {
+            let mut body = Vec::new();
+            place(content, r, &env2, &mut body);
+            let (w, h) = size(mask, Proposal::new(r.w, r.h), &env2);
+            let mut shape = Vec::new();
+            place(mask, aligned(r, w, h, *a), &env2, &mut shape);
+            // Interaction (clicks, fields, platform views, appear actions) still applies
+            // to the masked content; only its drawing goes through the mask.
+            let interactive: Vec<Item> = body.iter().filter(|i| is_interactive(i)).cloned().collect();
+            out.push(Item::Masked { content: body, mask: shape });
+            out.extend(interactive);
         }
         Modifier::Opacity(o) => {
             out.push(Item::PushOpacity(*o));
@@ -591,6 +673,26 @@ fn place_modified(content: &Node, m: &Modifier, r: Rect, env: &Env, out: &mut Ve
             place(content, r, &env2, out);
             if !env2.disabled {
                 out.push(Item::Hit { rect: r, target: HitTarget::Tap(c.clone(), *count) });
+            }
+        }
+        Modifier::OnHover(action) => {
+            place(content, r, &env2, out);
+            out.push(Item::Hover { rect: r, action: action.clone() });
+        }
+        Modifier::KeyboardShortcut(key, modifiers) => {
+            let start = out.len();
+            place(content, r, &env2, out);
+            if !env2.disabled {
+                let targets: Vec<HitTarget> = out[start..]
+                    .iter()
+                    .filter_map(|i| match i {
+                        Item::Hit { target, .. } => Some(target.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                for target in targets {
+                    out.push(Item::Shortcut { key: key.clone(), modifiers: *modifiers, target });
+                }
             }
         }
         Modifier::Help(text) => {

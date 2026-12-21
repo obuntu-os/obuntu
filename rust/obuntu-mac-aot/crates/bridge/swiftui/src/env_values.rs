@@ -154,11 +154,11 @@ pub fn key_of_keypath(kp: usize) -> Option<usize> {
     if pattern < 0x1000 {
         return None;
     }
-    let header = unsafe { *((pattern + 20) as *const u32) };
+    let header = unsafe { *((pattern + 24) as *const u32) };
     if (header >> 24) & 0x7f != 0 {
         return None;
     }
-    let slot = pattern + 24;
+    let slot = pattern + 28;
     let rel = unsafe { std::ptr::read_unaligned(slot as *const i32) };
     let target = slot.wrapping_add_signed((rel & !1) as isize);
     let desc = if rel & 1 != 0 { unsafe { *(target as *const usize) } } else { target };
@@ -176,6 +176,74 @@ pub fn with_override<R>(key: usize, value: std::rc::Rc<Value>, f: impl FnOnce() 
     let r = f();
     OVERRIDES.with(|o| o.borrow_mut().pop());
     r
+}
+
+/// Evaluates `f` with the environment value named by key path `kp` (a
+/// `WritableKeyPath<EnvironmentValues, V>`) set to the `V` at `src`.
+///
+/// Built-in keys are set directly. App-defined keys go through the key path's setter
+/// (which calls `subscript(_: K.Type)`) on an `EnvironmentValues` reflecting the current
+/// environment; everything set on it then applies to `f`.
+pub fn with_keypath_value<R>(kp: usize, value_type: usize, src: usize, f: impl FnOnce() -> R) -> R {
+    if let Some(key) = key_of_keypath(kp) {
+        return with_override(key, std::rc::Rc::new(Value::copy_from(value_type, src)), f);
+    }
+    let env = [current_values()];
+    let mut tmp = Value::copy_from(value_type, src);
+    let written = obuntu_abi_swift::keypath::write(kp, env.as_ptr() as usize, false, tmp.ptr(), value_type);
+    if written {
+        // The setter took the value.
+        tmp.discard();
+    }
+    let (builtin, custom): (Vec<_>, Vec<_>) = match env_box(env.as_ptr() as usize) {
+        Some(b) if written => (
+            b.builtin.borrow().iter().map(|(k, v)| (*k, v.clone())).collect(),
+            b.custom.borrow().iter().map(|(k, v)| (*k, v.clone())).collect(),
+        ),
+        _ => (Vec::new(), Vec::new()),
+    };
+    crate::swift::release_object(env[0]);
+    if !written && crate::trace() {
+        let pattern = unsafe { (*(kp as *const obuntu_abi_swift::cast::SwiftKeyPathObject)).pattern } as usize;
+        let words: Vec<String> = (0..10).map(|i| format!("{:08x}", unsafe { *((pattern + i * 4) as *const u32) })).collect();
+        eprintln!("[swiftui] environment key path {kp:#x} could not be written (pattern {pattern:#x}: {})", words.join(" "));
+    }
+    let (nb, nc) = (builtin.len(), custom.len());
+    OVERRIDES.with(|o| o.borrow_mut().extend(builtin));
+    CUSTOM_OVERRIDES.with(|o| o.borrow_mut().extend(custom));
+    let r = f();
+    OVERRIDES.with(|o| {
+        let mut o = o.borrow_mut();
+        let n = o.len() - nb;
+        o.truncate(n);
+    });
+    CUSTOM_OVERRIDES.with(|o| {
+        let mut o = o.borrow_mut();
+        let n = o.len() - nc;
+        o.truncate(n);
+    });
+    r
+}
+
+/// Evaluates `f` with the environment value at `kp` replaced by the result of running
+/// `transform` (`(inout V) -> ()`) on its current value.
+pub fn with_transformed_value<R>(kp: usize, value_type: usize, transform: Option<crate::swift::Closure>, f: impl FnOnce() -> R) -> R {
+    let mut current = Value::init_with(value_type, |_| {});
+    let have = match key_of_keypath(kp) {
+        Some(key) => {
+            read_key(key, current.ptr());
+            true
+        }
+        None => read_computed_keypath(kp, current.ptr()),
+    };
+    if !have {
+        current.discard();
+        return f();
+    }
+    if let Some(t) = transform {
+        t.call(0, &[current.ptr() as u64], &[]);
+    }
+    with_keypath_value(kp, value_type, current.ptr(), f)
 }
 
 /// The current value of environment key `index`, written into uninitialized `dst`.
@@ -203,11 +271,11 @@ fn read_computed_keypath(kp: usize, dst: usize) -> bool {
     if pattern < 0x1000 {
         return false;
     }
-    let header = unsafe { *((pattern + 20) as *const u32) };
+    let header = unsafe { *((pattern + 24) as *const u32) };
     if (header >> 24) & 0x7f != 2 {
         return false;
     }
-    let slot = pattern + 28;
+    let slot = pattern + 32;
     let rel = unsafe { std::ptr::read_unaligned(slot as *const i32) };
     let getter = slot.wrapping_add_signed(rel as isize);
     let env = [current_values()];
@@ -236,12 +304,12 @@ pub fn link_environment(ptr: usize, meta_env: usize) {
                 if crate::trace() {
                     eprintln!("[swiftui] environment key path {kp:#x} names no known environment value");
                 }
-                std::mem::forget(tmp);
+                tmp.discard();
                 return;
             }
             crate::swift::release_object(kp);
             obuntu_abi_swift::metadata::value_take(value_type as *const c_void, ptr as *mut u8, tmp.ptr() as *mut u8);
-            std::mem::forget(tmp);
+            tmp.discard();
         }
     }
     let size = obuntu_abi_swift::metadata::metadata_size(content_meta as *const c_void);

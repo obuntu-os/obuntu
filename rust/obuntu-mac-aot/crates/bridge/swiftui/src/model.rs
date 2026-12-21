@@ -13,6 +13,10 @@ pub enum Paint {
     NSColor(usize),
     Opacity(Box<Paint>, f32),
     Linear { stops: Vec<(Paint, f64)>, start: (f64, f64), end: (f64, f64) },
+    /// Circles around `center` (a unit point) from `start_radius` to `end_radius` points.
+    Radial { stops: Vec<(Paint, f64)>, center: (f64, f64), start_radius: f64, end_radius: f64 },
+    /// A sweep around `center` from `start` to `end` (radians, clockwise from trailing).
+    Angular { stops: Vec<(Paint, f64)>, center: (f64, f64), start: f64, end: f64 },
     /// The current foreground style.
     Foreground,
 }
@@ -183,6 +187,15 @@ pub enum Modifier {
     FlexFrame([Option<f64>; 6], Alignment),
     Background(Rc<Node>, Alignment),
     Overlay(Rc<Node>, Alignment),
+    /// Shows the content only where the mask view is opaque.
+    Mask(Rc<Node>, Alignment),
+    /// Runs `(Bool) -> Void` when the pointer enters (`true`) or leaves the content.
+    OnHover(Rc<Closure>),
+    /// Ties the text fields of the content to a `@FocusState`.
+    Focus(Rc<FocusSpec>),
+    /// Composites the content onto what is behind it with a blend mode
+    /// (`BlendMode` case index).
+    Blend(u8),
     Foreground(Paint),
     Font(Font),
     FontWeight(u16),
@@ -208,6 +221,52 @@ pub enum Modifier {
     Metadata,
     ButtonStyle(ButtonStyle),
     KeyboardShortcut(String, u64),
+}
+
+/// `focused(_:)` / `focused(_:equals:)`: the field has focus exactly when the focus
+/// state holds `equals` (`true` for the `Bool` form).
+pub struct FocusSpec {
+    /// Copy of the `FocusState<V>.Binding` value.
+    pub binding: crate::swift::Value,
+    pub equals: crate::swift::Value,
+    /// `V: Equatable` witness table.
+    pub equatable: usize,
+}
+
+impl FocusSpec {
+    pub fn is_focused(&self) -> bool {
+        let v = self.current();
+        crate::swift::values_equal(v.addr(), self.equals.addr(), self.equals.meta, self.equatable)
+    }
+
+    fn current(&self) -> crate::swift::Value {
+        crate::swift::Value::init_with(self.equals.meta, |dst| crate::state::focus_binding_read(self.binding.addr(), self.binding.meta, dst))
+    }
+
+    /// Records that the field gained focus (stores `equals`) or lost it (stores the reset
+    /// value: `false` / `nil`), when that changes what the state holds.
+    pub fn set_focused(&self, focused: bool) {
+        if focused == self.is_focused() {
+            return;
+        }
+        if focused {
+            crate::state::focus_binding_write(self.binding.addr(), self.binding.meta, self.equals.addr());
+        } else {
+            crate::state::focus_binding_reset(self.binding.addr(), self.binding.meta);
+        }
+    }
+}
+
+impl std::fmt::Debug for FocusSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FocusSpec")
+    }
+}
+
+impl PartialEq for FocusSpec {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -348,6 +348,46 @@ impl CGContext {
         }
     }
 
+    /// Conic (angular) gradient around `center`: colour stops are spread over the sweep
+    /// from `start_angle` to `end_angle` (radians, clockwise from the positive x axis in
+    /// device space). Points outside the sweep take the nearest end colour.
+    pub fn draw_conic_gradient(
+        &mut self,
+        center: CGPoint,
+        start_angle: f64,
+        end_angle: f64,
+        stops: &[([f32; 4], f64)],
+    ) {
+        if stops.is_empty() {
+            return;
+        }
+        let c = self.gstate.ctm.apply(center.x, center.y);
+        let sweep = end_angle - start_angle;
+        let (x0, y0, x1, y1) = match self.gstate.clip_rect {
+            Some(r) => (
+                (r.origin.x.floor() as i32).max(0),
+                (r.origin.y.floor() as i32).max(0),
+                ((r.origin.x + r.size.width).ceil() as i32).min(self.width as i32),
+                ((r.origin.y + r.size.height).ceil() as i32).min(self.height as i32),
+            ),
+            None => (0, 0, self.width as i32, self.height as i32),
+        };
+        let tau = std::f64::consts::TAU;
+        for y in y0..y1 {
+            let fy = y as f64 + 0.5;
+            for x in x0..x1 {
+                let fx = x as f64 + 0.5;
+                let a = (fy - c.1).atan2(fx - c.0);
+                let t = if sweep.abs() < 1e-9 {
+                    0.0
+                } else {
+                    ((a - start_angle).rem_euclid(tau) / sweep).clamp(0.0, 1.0)
+                };
+                self.blend_pixel(x, y, gradient_color_at(stops, t), 1.0);
+            }
+        }
+    }
+
     #[inline]
     fn in_clip(&self, x: i32, y: i32) -> bool {
         if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
@@ -583,4 +623,25 @@ impl CGContext {
             }
         }
     }
+}
+
+/// The colour at `t` along sorted colour stops `(colour, location)`.
+pub fn gradient_color_at(stops: &[([f32; 4], f64)], t: f64) -> [f32; 4] {
+    let first = stops[0];
+    if t <= first.1 {
+        return first.0;
+    }
+    for w in stops.windows(2) {
+        let ((c0, l0), (c1, l1)) = (w[0], w[1]);
+        if t <= l1 {
+            let f = if l1 - l0 < 1e-12 { 1.0 } else { ((t - l0) / (l1 - l0)) as f32 };
+            return [
+                c0[0] + (c1[0] - c0[0]) * f,
+                c0[1] + (c1[1] - c0[1]) * f,
+                c0[2] + (c1[2] - c0[2]) * f,
+                c0[3] + (c1[3] - c0[3]) * f,
+            ];
+        }
+    }
+    stops[stops.len() - 1].0
 }

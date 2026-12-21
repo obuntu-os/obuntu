@@ -34,7 +34,7 @@ pub fn resolve(p: &Paint) -> [f32; 4] {
             c[3] *= a;
             c
         }
-        Paint::Linear { stops, .. } => stops.first().map(|s| resolve(&s.0)).unwrap_or([0.0; 4]),
+        Paint::Linear { stops, .. } | Paint::Radial { stops, .. } | Paint::Angular { stops, .. } => stops.first().map(|s| resolve(&s.0)).unwrap_or([0.0; 4]),
         Paint::Foreground => resolve(&Paint::Semantic(Semantic::Primary)),
         Paint::Semantic(s) => {
             let sel = match s {
@@ -141,6 +141,33 @@ fn fill_paint(ctx: &mut CGContext, r: &Rect, shape: ShapeKind, paint: &Paint) {
             return;
         }
     }
+    if let Paint::Radial { stops, center, start_radius, end_radius } = paint {
+        if stops.len() >= 2 {
+            ctx.save_gstate();
+            path(ctx, &outline(r, shape));
+            ctx.clip_current_path();
+            let c = obuntu_bridge_cg::CGPoint { x: r.x + r.w * center.0, y: r.y + r.h * center.1 };
+            let radius = |t: f64| start_radius + (end_radius - start_radius) * t;
+            for (i, pair) in stops.windows(2).enumerate() {
+                let opts = if i == 0 { 1 } else { 0 } | if i + 2 == stops.len() { 2 } else { 0 };
+                ctx.draw_radial_gradient(c, radius(pair[0].1), c, radius(pair[1].1), resolve(&pair[0].0), resolve(&pair[1].0), opts);
+            }
+            ctx.restore_gstate();
+            return;
+        }
+    }
+    if let Paint::Angular { stops, center, start, end } = paint {
+        if !stops.is_empty() {
+            ctx.save_gstate();
+            path(ctx, &outline(r, shape));
+            ctx.clip_current_path();
+            let c = obuntu_bridge_cg::CGPoint { x: r.x + r.w * center.0, y: r.y + r.h * center.1 };
+            let resolved: Vec<([f32; 4], f64)> = stops.iter().map(|(p, l)| (resolve(p), *l)).collect();
+            ctx.draw_conic_gradient(c, *start, *end, &resolved);
+            ctx.restore_gstate();
+            return;
+        }
+    }
     fill_shape(ctx, r, shape, resolve(paint));
 }
 
@@ -232,17 +259,164 @@ pub fn draw(ctx: &mut CGContext, items: &[Item]) {
                 let a = ctx.gstate.alpha;
                 ctx.set_alpha(a * *o as f32);
             }
+            Item::Masked { content, mask } => draw_masked(ctx, content, mask),
+            Item::Blended { content, mode } => draw_blended(ctx, content, *mode),
             Item::Pop => {
                 if depth > 0 {
                     ctx.restore_gstate();
                     depth -= 1;
                 }
             }
-            Item::Platform { .. } | Item::TextInput { .. } | Item::Hit { .. } | Item::Appear(_) | Item::Disappear(_) | Item::Tooltip { .. } => {}
+            Item::Platform { .. }
+            | Item::TextInput { .. }
+            | Item::Hit { .. }
+            | Item::Appear(_)
+            | Item::Disappear(_)
+            | Item::Tooltip { .. }
+            | Item::Shortcut { .. }
+            | Item::Hover { .. } => {}
         }
     }
     for _ in 0..depth {
         ctx.restore_gstate();
+    }
+}
+
+/// Draws `content` into a layer, `mask` into another, and composites the content onto
+/// `ctx` scaled by the mask's alpha.
+fn draw_masked(ctx: &mut CGContext, content: &[Item], mask: &[Item]) {
+    let layer = |items: &[Item]| {
+        let mut l = CGContext::new(ctx.width, ctx.height);
+        l.gstate = ctx.gstate;
+        l.gstate.alpha = 1.0;
+        draw(&mut l, items);
+        l
+    };
+    let (body, shape) = (layer(content), layer(mask));
+    let (bp, sp) = (body.pixels(), shape.pixels());
+    for y in 0..ctx.height as usize {
+        for x in 0..ctx.width as usize {
+            let ob = y * body.bytes_per_row + x * 4;
+            let ma = sp[y * shape.bytes_per_row + x * 4 + 3];
+            let ca = bp[ob + 3];
+            if ma == 0 || ca == 0 {
+                continue;
+            }
+            let c = [bp[ob] as f32 / 255.0, bp[ob + 1] as f32 / 255.0, bp[ob + 2] as f32 / 255.0, ca as f32 / 255.0];
+            ctx.blend_pixel(x as i32, y as i32, c, ma as f32 / 255.0);
+        }
+    }
+}
+
+/// Draws `content` into a layer and composites it onto `ctx` with `BlendMode` case `mode`
+/// (W3C compositing formulas, non-premultiplied source over the blended colour).
+fn draw_blended(ctx: &mut CGContext, content: &[Item], mode: u8) {
+    let mut layer = CGContext::new(ctx.width, ctx.height);
+    layer.gstate = ctx.gstate;
+    layer.gstate.alpha = 1.0;
+    draw(&mut layer, content);
+    let lp = layer.pixels().to_vec();
+    let bpr = layer.bytes_per_row;
+    for y in 0..ctx.height as usize {
+        for x in 0..ctx.width as usize {
+            let o = y * bpr + x * 4;
+            let sa = lp[o + 3];
+            if sa == 0 {
+                continue;
+            }
+            let s = [lp[o] as f32 / 255.0, lp[o + 1] as f32 / 255.0, lp[o + 2] as f32 / 255.0];
+            let d_off = y * ctx.bytes_per_row + x * 4;
+            let dp = ctx.pixels();
+            let d = [dp[d_off] as f32 / 255.0, dp[d_off + 1] as f32 / 255.0, dp[d_off + 2] as f32 / 255.0];
+            let da = dp[d_off + 3] as f32 / 255.0;
+            let a = sa as f32 / 255.0;
+            match mode {
+                // sourceAtop, destinationOver, destinationOut: Porter-Duff operators.
+                16 => {
+                    if da > 0.0 {
+                        ctx.blend_pixel(x as i32, y as i32, [s[0], s[1], s[2], a * da], 1.0);
+                    }
+                }
+                17 => {
+                    let c = [d[0] * da + s[0] * a * (1.0 - da), d[1] * da + s[1] * a * (1.0 - da), d[2] * da + s[2] * a * (1.0 - da)];
+                    let oa = da + a * (1.0 - da);
+                    write_pixel(ctx, d_off, if oa > 0.0 { [c[0] / oa, c[1] / oa, c[2] / oa] } else { d }, oa);
+                }
+                18 => write_pixel(ctx, d_off, d, da * (1.0 - a)),
+                _ => {
+                    let b = blend_color(mode, s, d);
+                    // The blended colour applies where the backdrop is; the source alone elsewhere.
+                    let c = [s[0] * (1.0 - da) + b[0] * da, s[1] * (1.0 - da) + b[1] * da, s[2] * (1.0 - da) + b[2] * da];
+                    ctx.blend_pixel(x as i32, y as i32, [c[0], c[1], c[2], a], 1.0);
+                }
+            }
+        }
+    }
+}
+
+fn write_pixel(ctx: &mut CGContext, off: usize, c: [f32; 3], a: f32) {
+    let p = ctx.pixels_mut();
+    for i in 0..3 {
+        p[off + i] = (c[i].clamp(0.0, 1.0) * 255.0) as u8;
+    }
+    p[off + 3] = (a.clamp(0.0, 1.0) * 255.0) as u8;
+}
+
+/// `B(Cb, Cs)` of a blend mode, per channel or (hue, saturation, color, luminosity) on the
+/// whole colour.
+fn blend_color(mode: u8, s: [f32; 3], d: [f32; 3]) -> [f32; 3] {
+    let sep = |f: fn(f32, f32) -> f32| [f(d[0], s[0]), f(d[1], s[1]), f(d[2], s[2])];
+    let lum = |c: [f32; 3]| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+    let sat = |c: [f32; 3]| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
+    let clip = |c: [f32; 3]| {
+        let l = lum(c);
+        let (n, x) = (c[0].min(c[1]).min(c[2]), c[0].max(c[1]).max(c[2]));
+        let mut c = c;
+        if n < 0.0 {
+            c = c.map(|v| l + (v - l) * l / (l - n));
+        }
+        if x > 1.0 {
+            c = c.map(|v| l + (v - l) * (1.0 - l) / (x - l));
+        }
+        c
+    };
+    let set_lum = |c: [f32; 3], l: f32| {
+        let dl = l - lum(c);
+        clip(c.map(|v| v + dl))
+    };
+    let set_sat = |c: [f32; 3], s: f32| {
+        let (n, x) = (c[0].min(c[1]).min(c[2]), c[0].max(c[1]).max(c[2]));
+        if x - n <= 0.0 {
+            return [0.0; 3];
+        }
+        c.map(|v| (v - n) * s / (x - n))
+    };
+    match mode {
+        1 => sep(|b, s| b * s),
+        2 => sep(|b, s| b + s - b * s),
+        3 => sep(|b, s| if b <= 0.5 { 2.0 * b * s } else { 1.0 - 2.0 * (1.0 - b) * (1.0 - s) }),
+        4 => sep(f32::min),
+        5 => sep(f32::max),
+        6 => sep(|b, s| if b == 0.0 { 0.0 } else if s >= 1.0 { 1.0 } else { (b / (1.0 - s)).min(1.0) }),
+        7 => sep(|b, s| if b >= 1.0 { 1.0 } else if s <= 0.0 { 0.0 } else { 1.0 - ((1.0 - b) / s).min(1.0) }),
+        8 => sep(|b, s| {
+            if s <= 0.5 {
+                b - (1.0 - 2.0 * s) * b * (1.0 - b)
+            } else {
+                let dd = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { b.sqrt() };
+                b + (2.0 * s - 1.0) * (dd - b)
+            }
+        }),
+        9 => sep(|b, s| if s <= 0.5 { 2.0 * b * s } else { 1.0 - 2.0 * (1.0 - b) * (1.0 - s) }),
+        10 => sep(|b, s| (b - s).abs()),
+        11 => sep(|b, s| b + s - 2.0 * b * s),
+        12 => set_lum(set_sat(s, sat(d)), lum(d)),
+        13 => set_lum(set_sat(d, sat(s)), lum(d)),
+        14 => set_lum(s, lum(d)),
+        15 => set_lum(d, lum(s)),
+        19 => sep(|b, s| (b + s - 1.0).max(0.0)),
+        20 => sep(|b, s| (b + s).min(1.0)),
+        _ => s,
     }
 }
 
