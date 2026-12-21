@@ -1538,7 +1538,31 @@ pub extern "C" fn darwin_availability_version_check(_count: u32, _versions: *con
     AVAILABILITY_OK.load(Ordering::Relaxed) != 0
 }
 
-pub extern "C" fn darwin_tlv_atexit(_dtor: *const c_void, _obj: *mut c_void) {}
+/// A guest `thread_local` destructor and its object.
+struct TlvDtor {
+    dtor: usize,
+    obj: usize,
+}
+
+extern "C" fn run_tlv_dtor(raw: *mut c_void) {
+    let entry = unsafe { Box::from_raw(raw as *mut TlvDtor) };
+    // Guest code: arm64 programs run through the translator's invoker.
+    crate::guest_call::call_c(entry.dtor, &[entry.obj as u64]);
+}
+
+/// `_tlv_atexit(dtor, obj)`: registers a C++ `thread_local` destructor. glibc's thread-exit
+/// list has Darwin's semantics: it runs in reverse order when the thread exits, and for the
+/// main thread from `exit()`, before `atexit` handlers.
+pub extern "C" fn darwin_tlv_atexit(dtor: *const c_void, obj: *mut c_void) {
+    extern "C" {
+        fn __cxa_thread_atexit_impl(f: extern "C" fn(*mut c_void), obj: *mut c_void, dso: *mut c_void) -> c_int;
+    }
+    if dtor.is_null() {
+        return;
+    }
+    let entry = Box::into_raw(Box::new(TlvDtor { dtor: dtor as usize, obj: obj as usize }));
+    unsafe { __cxa_thread_atexit_impl(run_tlv_dtor, entry.cast(), std::ptr::null_mut()) };
+}
 
 pub extern "C" fn darwin_lchflags(_path: *const c_char, _flags: u32) -> c_int {
     0
@@ -2391,4 +2415,28 @@ pub fn register_mach_sys_symbols(syms: &mut std::collections::HashMap<&'static s
     syms.insert("_nw_path_is_constrained", darwin_nw_path_is_constrained as *const () as usize);
     syms.insert("_nw_retain", darwin_nw_retain as *const () as usize);
     syms.insert("_nw_release", darwin_nw_release as *const () as usize);
+}
+
+#[cfg(test)]
+mod tlv_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+
+    extern "C" fn dtor(obj: *mut c_void) {
+        RAN.fetch_add(obj as usize, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn tlv_destructors_run_at_thread_exit() {
+        std::thread::spawn(|| {
+            darwin_tlv_atexit(dtor as *const c_void, 5 as *mut c_void);
+            darwin_tlv_atexit(dtor as *const c_void, 7 as *mut c_void);
+            assert_eq!(RAN.load(Ordering::SeqCst), 0);
+        })
+        .join()
+        .unwrap();
+        assert_eq!(RAN.load(Ordering::SeqCst), 12);
+    }
 }

@@ -121,8 +121,30 @@ pub extern "C" fn ns_set_uncaught_exception_handler(handler: *const std::ffi::c_
     UNCAUGHT_EXC_HANDLER.store(handler as usize, std::sync::atomic::Ordering::Release);
 }
 
+/// Foundation's uncaught-exception handler (installed with `objc_setUncaughtExceptionHandler`,
+/// as CoreFoundation does): logs the exception like macOS, then calls the app's
+/// `NSSetUncaughtExceptionHandler` handler.
+extern "C" fn foundation_uncaught_exception(exc: *mut std::ffi::c_void) {
+    use obuntu_abi_objc::runtime::objc_msgSend;
+    use obuntu_abi_objc::selector::intern_sel;
+    let text = |sel: &str| {
+        let s = objc_msgSend(exc, intern_sel(sel), 0, 0, 0, 0);
+        strings::nsstring_to_string(s as *const std::ffi::c_void).unwrap_or_default()
+    };
+    eprintln!(
+        "*** Terminating app due to uncaught exception '{}', reason: '{}'",
+        text("name"),
+        text("reason")
+    );
+    let h = UNCAUGHT_EXC_HANDLER.load(std::sync::atomic::Ordering::Acquire);
+    if h != 0 {
+        obuntu_abi_darwin::guest_call::call_c(h, &[exc as u64]);
+    }
+}
+
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     init_foundation_classes();
+    obuntu_abi_objc::exceptions::objc_set_uncaught_exception_handler(foundation_uncaught_exception as *const () as usize);
     for &(name, cls_sym, meta_sym) in CLASS_SYMBOLS {
         let cls = payload::get_class(name);
         let meta = payload::get_metaclass(name);

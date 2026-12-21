@@ -1,7 +1,7 @@
 //! Apple Blocks ABI runtime (`_Block_copy`, `_Block_release`, `_Block_object_assign`,
 //! `_Block_object_dispose`, `_NSConcrete*Block`), matching Apple `libclosure` (`runtime.c`).
 
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicI32, Ordering};
 
 pub const BLOCK_DEALLOCATING: i32 = 0x0001;
@@ -154,7 +154,8 @@ pub extern "C" fn block_copy(block: *const c_void) -> *mut c_void {
         d.flags.store(clean | BLOCK_NEEDS_FREE | 2, Ordering::Release);
         if (flags & BLOCK_HAS_COPY_DISPOSE) != 0 && is_valid_aligned_ptr(d.descriptor as *const c_void) {
             if let Some(copy_fn) = (*d.descriptor).copy_helper {
-                copy_fn(dst, block);
+                // Guest code (arm64 programs run through the translator).
+                obuntu_abi_darwin::guest_call::call_c(copy_fn as usize, &[dst as u64, block as u64]);
             }
         }
     }
@@ -174,7 +175,7 @@ pub extern "C" fn block_release(block: *mut c_void) {
         unsafe {
             if (cur & BLOCK_HAS_COPY_DISPOSE) != 0 && is_valid_aligned_ptr(blk.descriptor as *const c_void) {
                 if let Some(dispose_fn) = (*blk.descriptor).dispose_helper {
-                    dispose_fn(block);
+                    obuntu_abi_darwin::guest_call::call_c(dispose_fn as usize, &[block as u64]);
                 }
             }
             free(block);
@@ -657,5 +658,145 @@ mod tests {
         objc_release(obj);
         // Zeroing weak reference cleared automatically on dealloc!
         assert!(weak_slot.is_null());
+    }
+}
+
+// --- Blocks as Objective-C objects (`NSBlock` and its concrete subclasses) ---
+
+/// Which concrete block class an object's `isa` names, if it is a block.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BlockKind {
+    Stack,
+    Malloc,
+    Global,
+}
+
+pub fn block_kind(obj: *const c_void) -> Option<BlockKind> {
+    if !is_valid_aligned_ptr(obj) {
+        return None;
+    }
+    let isa = unsafe { *(obj as *const usize) };
+    if isa == _NSConcreteStackBlock.as_ptr() as usize {
+        Some(BlockKind::Stack)
+    } else if isa == _NSConcreteMallocBlock.as_ptr() as usize {
+        Some(BlockKind::Malloc)
+    } else if isa == _NSConcreteGlobalBlock.as_ptr() as usize {
+        Some(BlockKind::Global)
+    } else {
+        None
+    }
+}
+
+/// `-[NSBlock retain]`: heap blocks count in their flags; stack and global blocks return self.
+pub fn block_retain(obj: *mut c_void) -> *mut c_void {
+    if block_kind(obj) == Some(BlockKind::Malloc) {
+        let blk = unsafe { &*(obj as *const BlockLiteral) };
+        latching_incr_refcount(&blk.flags);
+    }
+    obj
+}
+
+extern "C" fn nsblock_copy(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+    block_copy(obj)
+}
+extern "C" fn nsblock_copy_with_zone(obj: *mut c_void, _sel: *const c_char, _zone: *mut c_void) -> *mut c_void {
+    block_copy(obj)
+}
+extern "C" fn nsblock_retain(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+    block_retain(obj)
+}
+extern "C" fn nsblock_release(obj: *mut c_void, _sel: *const c_char) {
+    block_release(obj)
+}
+extern "C" fn nsblock_autorelease(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+    crate::dispatch::objc_autorelease(obj)
+}
+extern "C" fn nsblock_retain_count(obj: *mut c_void, _sel: *const c_char) -> usize {
+    match block_kind(obj) {
+        Some(BlockKind::Malloc) => {
+            let flags = unsafe { &*(obj as *const BlockLiteral) }.flags.load(Ordering::Acquire);
+            ((flags & BLOCK_REFCOUNT_MASK) >> 1) as usize
+        }
+        _ => usize::MAX,
+    }
+}
+extern "C-unwind" fn nsblock_invoke(obj: *mut c_void, _sel: *const c_char) {
+    let blk = unsafe { &*(obj as *const BlockLiteral) };
+    if !blk.invoke.is_null() {
+        obuntu_abi_darwin::guest_call::call_c(blk.invoke as usize, &[obj as u64]);
+    }
+}
+
+/// Registers `NSBlock` and `__NSStackBlock__` / `__NSMallocBlock__` / `__NSGlobalBlock__`, and
+/// maps the `_NSConcrete*Block` isa addresses (which compiled code points blocks at) to them.
+pub fn register_block_classes() {
+    static DONE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    DONE.get_or_init(|| {
+        use crate::runtime::{class_addMethod, objc_allocateClassPair, objc_getClass, objc_registerClassPair};
+        use crate::selector::intern_sel;
+        let root = objc_getClass(c"NSObject".as_ptr());
+        let nsblock = objc_allocateClassPair(root, c"NSBlock".as_ptr(), 0);
+        let methods: [(&str, *const c_void); 7] = [
+            ("copy", nsblock_copy as *const c_void),
+            ("copyWithZone:", nsblock_copy_with_zone as *const c_void),
+            ("retain", nsblock_retain as *const c_void),
+            ("release", nsblock_release as *const c_void),
+            ("autorelease", nsblock_autorelease as *const c_void),
+            ("retainCount", nsblock_retain_count as *const c_void),
+            ("invoke", nsblock_invoke as *const c_void),
+        ];
+        for (sel, imp) in methods {
+            class_addMethod(nsblock, intern_sel(sel), imp, std::ptr::null());
+        }
+        objc_registerClassPair(nsblock);
+        let concrete: [(&std::ffi::CStr, usize); 3] = [
+            (c"__NSStackBlock__", _NSConcreteStackBlock.as_ptr() as usize),
+            (c"__NSMallocBlock__", _NSConcreteMallocBlock.as_ptr() as usize),
+            (c"__NSGlobalBlock__", _NSConcreteGlobalBlock.as_ptr() as usize),
+        ];
+        for (name, raw_isa) in concrete {
+            let cls = objc_allocateClassPair(nsblock, name.as_ptr(), 0);
+            objc_registerClassPair(cls);
+            crate::macho_init::map_raw_class(raw_isa, cls as usize);
+        }
+    });
+}
+
+#[cfg(test)]
+mod nsblock_tests {
+    use super::*;
+
+    extern "C" fn add_one(_blk: *mut c_void) {
+        COUNT.fetch_add(1, Ordering::SeqCst);
+    }
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    #[test]
+    fn blocks_answer_copy_retain_release_and_invoke_messages() {
+        register_block_classes();
+        static DESC: BlockDescriptor = BlockDescriptor { reserved: 0, size: std::mem::size_of::<BlockLiteral>(), copy_helper: None, dispose_helper: None };
+        let stack = BlockLiteral {
+            isa: _NSConcreteStackBlock.as_ptr() as *const c_void,
+            flags: std::sync::atomic::AtomicI32::new(0),
+            reserved: 0,
+            invoke: add_one as *const c_void,
+            descriptor: &DESC,
+        };
+        let sp = &stack as *const BlockLiteral as *mut c_void;
+        let cls = crate::runtime::object_getClass(sp);
+        let name = unsafe { std::ffi::CStr::from_ptr(crate::runtime::class_getName(cls)) };
+        assert_eq!(name.to_str().unwrap(), "__NSStackBlock__");
+        // [stackBlock copy] must move it to the heap (a property setter's `copy`).
+        let heap = crate::dispatch::objc_msgSend(sp, crate::selector::intern_sel("copy"), 0, 0, 0, 0);
+        assert_ne!(heap, sp);
+        assert_eq!(block_kind(heap), Some(BlockKind::Malloc));
+        assert_eq!(nsblock_retain_count(heap, std::ptr::null()), 1);
+        crate::dispatch::objc_retain(heap);
+        assert_eq!(nsblock_retain_count(heap, std::ptr::null()), 2);
+        crate::dispatch::objc_release(heap);
+        assert_eq!(nsblock_retain_count(heap, std::ptr::null()), 1);
+        crate::dispatch::objc_msgSend(heap, crate::selector::intern_sel("invoke"), 0, 0, 0, 0);
+        assert_eq!(COUNT.load(Ordering::SeqCst), 1);
+        crate::dispatch::objc_release(heap);
     }
 }

@@ -170,6 +170,12 @@ fn is_icu_c_api(name: &str) -> bool {
         && prefix.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
+/// Allocator entry points resolved in the global scope (`RTLD_DEFAULT`) instead of libc's handle.
+const INTERPOSABLE_ALLOCATOR: &[&str] = &[
+    "malloc", "calloc", "realloc", "free", "reallocf", "valloc", "aligned_alloc", "posix_memalign",
+    "malloc_usable_size", "strdup", "strndup",
+];
+
 fn resolve_via_host_so(darwin_base: &str) -> Option<usize> {
     // Mach-O C/C++ symbols carry one extra leading underscore compared to Linux ELF.
     let linux_name = darwin_base.strip_prefix('_').unwrap_or(darwin_base);
@@ -181,6 +187,14 @@ fn resolve_via_host_so(darwin_base: &str) -> Option<usize> {
     }
     let lookup = |name: &str| -> Option<usize> {
         let cname = CString::new(name).ok()?;
+        if INTERPOSABLE_ALLOCATOR.contains(&name) {
+            // The process-global definition, so an LD_PRELOAD allocator (jemalloc, mimalloc,
+            // sanitizers) serves guest and host frees alike.
+            let p = unsafe { dlsym(std::ptr::null_mut::<c_void>(), cname.as_ptr()) };
+            if !p.is_null() {
+                return Some(p as usize);
+            }
+        }
         host_libs().iter().find_map(|&h| {
             let p = unsafe { dlsym(h as *mut c_void, cname.as_ptr()) };
             (!p.is_null()).then_some(p as usize)

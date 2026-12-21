@@ -1041,11 +1041,18 @@ thread_local! {
 }
 
 pub extern "C" fn objc_retain(obj: *mut c_void) -> *mut c_void {
+    if crate::blocks::block_kind(obj).is_some() {
+        return crate::blocks::block_retain(obj);
+    }
     side_table_retain(obj);
     obj
 }
 
 pub extern "C" fn objc_release(obj: *mut c_void) {
+    if crate::blocks::block_kind(obj).is_some() {
+        crate::blocks::block_release(obj);
+        return;
+    }
     let Some(should_free) = side_table_begin_release(obj) else {
         return;
     };
@@ -1070,7 +1077,7 @@ pub extern "C" fn objc_release(obj: *mut c_void) {
 }
 
 pub extern "C" fn objc_autorelease(obj: *mut c_void) -> *mut c_void {
-    if side_table_can_autorelease(obj) {
+    if side_table_can_autorelease(obj) || crate::blocks::block_kind(obj) == Some(crate::blocks::BlockKind::Malloc) {
         AUTORELEASE_STACK.with(|s| s.borrow_mut().push(obj as usize));
     }
     obj

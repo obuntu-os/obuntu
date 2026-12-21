@@ -235,3 +235,66 @@ mod tests {
         assert_ne!(unsafe { *vtable_address().sub(1) }, 0, "the vtable carries RTTI for C++ catch clauses");
     }
 }
+
+// --- uncaught exceptions (libobjc's `_objc_terminate`) ---
+
+static UNCAUGHT_HANDLER: AtomicUsize = AtomicUsize::new(0);
+static PREV_TERMINATE: AtomicUsize = AtomicUsize::new(0);
+
+/// `objc_setUncaughtExceptionHandler(fn)`: returns the previous handler. Foundation installs
+/// its handler here; it runs when an Objective-C exception escapes every `@catch`.
+pub extern "C" fn objc_set_uncaught_exception_handler(f: usize) -> usize {
+    install_terminate_handler();
+    UNCAUGHT_HANDLER.swap(f, Ordering::AcqRel)
+}
+
+/// The Objective-C object of the exception currently being handled, if it is one of ours.
+fn current_objc_exception() -> Option<*mut c_void> {
+    let ty = cxx_abi("__cxa_current_exception_type")?;
+    let ty: extern "C" fn() -> *const ObjcTypeinfo = unsafe { std::mem::transmute(ty) };
+    let ti = ty();
+    if ti.is_null() || unsafe { (*ti).vtable } != vtable_address() {
+        return None;
+    }
+    let primary = cxx_abi("__cxa_current_primary_exception")?;
+    let release = cxx_abi("__cxa_decrement_exception_refcount")?;
+    let primary: extern "C" fn() -> *mut ObjcException = unsafe { std::mem::transmute(primary) };
+    let release: extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(release) };
+    let exc = primary();
+    if exc.is_null() {
+        return None;
+    }
+    let obj = unsafe { (*exc).obj };
+    release(exc.cast());
+    Some(obj)
+}
+
+/// `std::terminate` handler: hands an escaping Objective-C exception to the uncaught
+/// exception handler, then continues with the C++ runtime's previous terminate handler.
+extern "C" fn objc_terminate() {
+    if let Some(obj) = current_objc_exception() {
+        let h = UNCAUGHT_HANDLER.load(Ordering::Acquire);
+        if h != 0 {
+            obuntu_abi_darwin::guest_call::call_c(h, &[obj as u64]);
+        }
+    }
+    match PREV_TERMINATE.load(Ordering::Acquire) {
+        0 => std::process::abort(),
+        f => {
+            let f: extern "C" fn() = unsafe { std::mem::transmute(f) };
+            f();
+            std::process::abort()
+        }
+    }
+}
+
+/// Installs `objc_terminate` as libc++abi's terminate handler (once).
+pub fn install_terminate_handler() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if let Some(set) = cxx_abi("_ZSt13set_terminatePFvvE") {
+            let set: extern "C" fn(extern "C" fn()) -> usize = unsafe { std::mem::transmute(set) };
+            PREV_TERMINATE.store(set(objc_terminate), Ordering::Release);
+        }
+    });
+}

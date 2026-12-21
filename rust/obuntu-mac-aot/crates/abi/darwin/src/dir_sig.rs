@@ -336,7 +336,7 @@ fn linux_to_darwin_sa_flags(lf: c_int) -> c_int {
     df as c_int
 }
 
-fn darwin_to_linux_sigmask(dmask: u32) -> [u64; 16] {
+pub(crate) fn darwin_to_linux_sigmask(dmask: u32) -> [u64; 16] {
     let mut lmask = [0u64; 16];
     for dsig in 1..=31 {
         if (dmask & (1u32 << (dsig - 1))) != 0 {
@@ -349,7 +349,7 @@ fn darwin_to_linux_sigmask(dmask: u32) -> [u64; 16] {
     lmask
 }
 
-fn linux_to_darwin_sigmask(lmask: &[u64; 16]) -> u32 {
+pub(crate) fn linux_to_darwin_sigmask(lmask: &[u64; 16]) -> u32 {
     let mut dmask = 0u32;
     for lsig in 1..=64 {
         if (lmask[0] & (1u64 << (lsig - 1))) != 0 {
