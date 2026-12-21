@@ -59,6 +59,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = DeviceStore(this)
+        store.loadCleared().let { (upTo, ids) -> CompanionStateHolder.restoreCleared(upTo, ids) }
         handleIncomingIntent(intent)
         requestNotificationPermissionIfNeeded()
 
@@ -71,7 +72,7 @@ class MainActivity : FragmentActivity() {
                 val scope = rememberCoroutineScope()
                 var hosts by remember { mutableStateOf(store.listHosts()) }
                 var activeHost by remember { mutableStateOf(store.activeHost()) }
-                var selectedTab by remember { mutableIntStateOf(0) }
+                var selectedTab by remember { mutableIntStateOf(intent?.getIntExtra(dev.obuntu.companion.service.CompanionEventService.EXTRA_OPEN_TAB, 0) ?: 0) }
 
                 val status by CompanionStateHolder.status.collectAsState()
                 val statusDetail by CompanionStateHolder.statusDetail.collectAsState()
@@ -159,7 +160,19 @@ class MainActivity : FragmentActivity() {
                                         }
                                     }
                                 )
-                                1 -> NotificationsScreen(items = notifications)
+                                1 -> NotificationsScreen(
+                                    items = notifications,
+                                    onClearAll = {
+                                        CompanionStateHolder.clearAll()
+                                        val (upTo, ids) = CompanionStateHolder.clearedState()
+                                        store.saveCleared(upTo, ids)
+                                    },
+                                    onDismiss = { id ->
+                                        CompanionStateHolder.dismiss(id)
+                                        val (upTo, ids) = CompanionStateHolder.clearedState()
+                                        store.saveCleared(upTo, ids)
+                                    }
+                                )
                                 2 -> DevicesSettingsScreen(
                                     hosts = hosts,
                                     activeHost = host,

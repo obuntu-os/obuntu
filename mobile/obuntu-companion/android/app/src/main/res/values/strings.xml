@@ -7,4 +7,6 @@
     <string name="channel_prompts_desc">High-priority permission, USB, sudo, and administrator password requests</string>
     <string name="channel_notes_name">Desktop Notifications</string>
     <string name="channel_notes_desc">Redacted notifications mirrored from your Obuntu desktop</string>
+    <string name="channel_security_name">Security alerts</string>
+    <string name="channel_security_desc">Malware found, failed security checks and other critical alerts from your Obuntu computer</string>
 </resources>
