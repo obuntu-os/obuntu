@@ -40,7 +40,21 @@ for _lib in (
     if _lib.is_dir() and str(_lib) not in sys.path:
         sys.path.insert(0, str(_lib))
 
-from ai import providers as ap  # noqa: E402
+
+
+class _LazyProviders:
+    """ai.providers on first use. One obuntu-mcp runs per AI session and most of them sit idle: loading the provider and
+    usage code at start cost every idle session ~22 MB and ~0.4 s. The first real call loads it (same behaviour)."""
+
+    def __getattr__(self, name):                # only for names not set on the proxy itself (tests patch it)
+        mod = self.__dict__.get("_mod")
+        if mod is None:
+            from ai import providers as mod
+            self.__dict__["_mod"] = mod
+        return getattr(mod, name)
+
+
+ap = _LazyProviders()
 
 SERVER_INFO = {"name": "obuntu-local", "version": "1.1.0"}
 PROTOCOL_VERSION = "2024-11-05"
