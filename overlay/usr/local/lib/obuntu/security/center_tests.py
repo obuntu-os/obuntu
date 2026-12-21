@@ -87,5 +87,40 @@ class Center(unittest.TestCase):
         self.assertEqual(r["reboot"]["packages"], ["linux-image-7.0.0-49-generic"])
 
 
+class Notify(unittest.TestCase):
+    def rep(self, *fails, reboot=False):
+        return center.build(dict(diag(*fails), reboot_required=reboot), auto_by=1_800_000_000,
+                            reboot_pkgs=["linux-image-7.0.0-49-generic"] if reboot else [])
+
+    def test_quiet_when_obuntu_is_handling_it(self):
+        r = self.rep(chk("CE-03", False, "5 security pending"))
+        msgs, seen = center.to_notify(r, {}, "boot1")
+        self.assertEqual(msgs, [], "waiting updates that install by themselves never notify")
+
+    def test_a_new_problem_notifies_once(self):
+        r = self.rep(chk("CE-04", False, "Disabled", "The firewall is off"))
+        msgs, seen = center.to_notify(r, {}, "boot1")
+        self.assertEqual(msgs[0][0], "Security: Firewall needs you")
+        self.assertIn("what it changes", msgs[0][1])
+        again, _ = center.to_notify(r, seen, "boot1")
+        self.assertEqual(again, [], "not again on the next run")
+        fixed, seen2 = center.to_notify(self.rep(), seen, "boot1")
+        back, _ = center.to_notify(r, seen2, "boot1")
+        self.assertEqual(len(back), 1, "fixed, then broken again: told again")
+
+    def test_restart_needed_once_per_boot(self):
+        r = self.rep(reboot=True)
+        msgs, seen = center.to_notify(r, {}, "boot1")
+        self.assertEqual(msgs[0][0], "Restart to finish security updates")
+        self.assertIn("linux-image-7.0.0-49-generic", msgs[0][1])
+        self.assertEqual(center.to_notify(r, seen, "boot1")[0], [])
+        self.assertEqual(len(center.to_notify(r, seen, "boot2")[0]), 1, "still needed after a boot without restarting: say it again")
+
+    def test_several_new_problems_are_one_message(self):
+        r = self.rep(chk("CE-04", False, "", "The firewall is off"), chk("CE-05", False, "", "AppArmor is not active"))
+        msgs, _ = center.to_notify(r, {}, "b")
+        self.assertEqual([m[0] for m in msgs], ["Security: 2 things need you"])
+
+
 if __name__ == "__main__":
     unittest.main()
