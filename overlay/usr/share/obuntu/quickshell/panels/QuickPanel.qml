@@ -1898,6 +1898,37 @@ Scope {
                             Accessible.role: Accessible.StaticText
                             Accessible.name: "Cooling: " + (o ? o.label + ". " + o.text : "")
                         }
+                        // Why the mode is not what the person picked: an app holding it, or a power-profile change
+                        ColumnLayout {
+                            readonly property var ch: qp.cool ? qp.cool.changed : null
+                            readonly property var held: qp.cool ? qp.cool.held_by : null
+                            visible: !qp.coolBusy && (!!held || !!ch)
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Text {
+                                Layout.fillWidth: true
+                                text: parent.held
+                                      ? parent.held.app + " asked for this mode for now" + (parent.held.reason ? " (" + parent.held.reason + ")" : "")
+                                        + ". " + parent.held.back_to + " comes back when it finishes."
+                                      : parent.ch
+                                        ? "Switched from " + parent.ch.from_label + " at "
+                                          + Qt.formatTime(new Date(parent.ch.at * 1000), "hh:mm")
+                                          + " because the power profile was changed."
+                                        : ""
+                                wrapMode: Text.WordWrap
+                                color: Theme.yellowText
+                                font.family: Theme.font; font.pixelSize: Theme.textSm
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: text
+                            }
+                            Btn {
+                                visible: !parent.held && !!parent.ch
+                                icon: parent.ch ? ({ cool: "󰔄", balanced: "󰾅", quiet: "󰌪", performance: "󰓅" })[parent.ch.from] : ""
+                                label: "Back to " + (parent.ch ? parent.ch.from_label : "")
+                                enabled: !qp.coolBusy
+                                onClicked: qp.coolSet(parent.ch.from)
+                            }
+                        }
                         Text {
                             Layout.fillWidth: true
                             readonly property var f: qp.cool ? qp.cool.fans : []
