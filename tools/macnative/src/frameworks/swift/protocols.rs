@@ -222,6 +222,7 @@ fn mangle(module: &str, name: &str) -> String {
 /// the stdlib ships) a conformance gets when it does not implement the requirement itself:
 /// `(requirement, default implementation)`. Both follow the witness calling convention.
 const DEFAULTS: &[(&str, &str)] = &[
+    ("_$sST12makeIterator0B0QzyFTq", "_$sSlsE12makeIterators16IndexingIteratorVyxGyF"),
     ("_$sSl5countSivgTq", "_$sSlsE5countSivg"),
     ("_$sSl7isEmptySbvgTq", "_$sSlsE7isEmptySbvg"),
     ("_$sSl5index_8offsetBy07limitedC05IndexQzSgAE_SiAEtFTq", "_$sSlsE5index_8offsetBy07limitedC05IndexQzSgAE_SiAEtF"),

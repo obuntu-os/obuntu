@@ -1258,18 +1258,38 @@ pub fn desc_unsafe_mutable_buffer_pointer() -> u64 {
     *D.get_or_init(|| make_generic_value_desc("Swift", "UnsafeMutableBufferPointer", false, 1, metadata::make_vwt(metadata::pod_spec(16, 7)), 0))
 }
 
+/// `IndexingIterator<Elements: Collection> { _elements: Elements, _position: Elements.Index }`,
+/// key arguments `(Elements, Elements: Collection)`.
 pub fn desc_indexing_iterator() -> u64 {
     static D: OnceLock<u64> = OnceLock::new();
-    *D.get_or_init(|| make_generic_value_desc("Swift", "IndexingIterator", false, 1, metadata::make_vwt(metadata::pod_spec(16, 7)), 0))
+    *D.get_or_init(|| make_generic_struct_desc("Swift", "IndexingIterator", 2, 2, comp_indexing_iterator as usize as u64))
+}
+
+extern "C" fn comp_indexing_iterator(md: u64, _ctx: u64, _pat: u64) -> generic::MetadataDependency {
+    let (elements, wt) = (rd64(md + 16), rd64(md + 24));
+    let index = if wt >= 0x1000 {
+        let base = desc::protocol_requirements_base(proto_collection());
+        super::protocols::requirement("_$s5IndexSlTl")
+            .map(|r| conformance::swift_getAssociatedTypeWitness(0, wt, elements, base, r).value)
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let index = if index >= 0x1000 { index } else { md_int() };
+    let tls = [metadata::vwt_of(elements) + 64, metadata::vwt_of(index) + 64];
+    generic::swift_checkMetadataState(0, elements);
+    generic::swift_initStructMetadata(md, 0, 2, tls.as_ptr() as u64, md + 32);
+    generic::MetadataDependency { metadata: 0, required_state: 0 }
 }
 
 pub fn md_indexing_iterator(elements: u64) -> u64 {
-    let args = [elements];
+    let args = [elements, conformance::swift_conformsToProtocol2(elements, proto_collection())];
     generic::swift_getGenericMetadata(0, args.as_ptr() as u64, desc_indexing_iterator()).value
 }
 
-pub extern "C" fn ma_indexing_iterator(req: u64, elements: u64) -> metadata::MetadataResponse {
-    let args = [elements];
+pub extern "C" fn ma_indexing_iterator(req: u64, elements: u64, wt: u64) -> metadata::MetadataResponse {
+    let wt = if wt >= 0x1000 { wt } else { conformance::swift_conformsToProtocol2(elements, proto_collection()) };
+    let args = [elements, wt];
     generic::swift_getGenericMetadata(req, args.as_ptr() as u64, desc_indexing_iterator())
 }
 
@@ -1367,7 +1387,9 @@ extern "C" fn body_indexing_iter_next(f: &mut abi::Frame) {
         0
     };
     if elem_md == 0 {
-        wr64(out, 0);
+        // Any other collection: walk it through its own Collection witnesses.
+        let generic_next: extern "C" fn(&mut abi::Frame) = unsafe { std::mem::transmute(super::collections::indexing_next_body()) };
+        generic_next(f);
         return;
     }
 
@@ -1528,7 +1550,8 @@ extern "C" fn instantiate_indexing_iterator_st_wt(wt: u64, ty: u64, _inst_args: 
         let cga = generic::generic_args_ptr(coll_md);
         if cga != 0 { rd64(cga) } else { 0 }
     } else {
-        0
+        let seq = conformance::swift_conformsToProtocol2(coll_md, proto_sequence());
+        if seq != 0 { super::sequence::element_type(coll_md, seq) } else { 0 }
     };
     let proto = proto_iterator();
     let base = desc::protocol_requirements_start(proto);
@@ -3825,6 +3848,8 @@ pub fn ensure() {
         cd_array_seq(),
         cd_array_col(),
         super::collections::array_conformances(),
+        super::adaptors::conformances(),
+        super::adaptors::repeated_sequence(),
         cd_set_seq(),
         cd_indexing_iterator_st(),
     );
