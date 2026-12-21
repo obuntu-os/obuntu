@@ -140,7 +140,6 @@ extern "C" {
     fn getegid() -> u32;
     fn gettid() -> i32;
     fn access(path: *const c_char, mode: i32) -> i32;
-    fn madvise(addr: *mut c_void, len: usize, advice: i32) -> i32;
     fn getrandom(buf: *mut c_void, len: usize, flags: u32) -> isize;
     fn clock_nanosleep(clockid: i32, flags: i32, req: *const [i64; 2], rem: *mut [i64; 2]) -> i32;
     fn _exit(status: i32) -> !;
@@ -745,10 +744,7 @@ fn dispatch_bsd_syscall(nr: u32, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5
         // 74: mprotect
         74 => check_i32(libc_shim::w_mprotect(a0 as *mut c_void, a1 as usize, a2 as i32)),
         // 75: madvise
-        75 => {
-            let _ = unsafe { madvise(a0 as *mut c_void, a1 as usize, a2 as i32) };
-            (0, false)
-        }
+        75 => check_i32(libc_shim::w_madvise(a0 as *mut c_void, a1 as usize, a2 as i32)),
         // 92: fcntl / 406: fcntl_nocancel
         92 | 406 => check_i32(libc_shim::w_fcntl(a0 as i32, a1 as i32, a2 as usize)),
         // 116: gettimeofday

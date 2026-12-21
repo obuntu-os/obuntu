@@ -599,7 +599,7 @@ pub(crate) extern "C" fn w_mmap(a: *mut c_void, n: usize, prot: i32, flags: i32,
 }
 pub(crate) extern "C" fn w_munmap(a: *mut c_void, n: usize) -> i32 { neg_i32(unsafe { lin::munmap(a, n) }) }
 pub(crate) extern "C" fn w_mprotect(a: *mut c_void, n: usize, prot: i32) -> i32 { neg_i32(unsafe { lin::mprotect(a, n, prot) }) }
-extern "C" fn w_madvise(a: *mut c_void, n: usize, adv: i32) -> i32 {
+pub(crate) extern "C" fn w_madvise(a: *mut c_void, n: usize, adv: i32) -> i32 {
     neg_i32(unsafe { lin::madvise(a, n, abi::mac_madvise_to_linux(adv)) })
 }
 extern "C" fn w_msync(a: *mut c_void, n: usize, fl: i32) -> i32 {

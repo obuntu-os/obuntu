@@ -329,10 +329,16 @@ pub fn mac_mmap_to_linux(f: i32) -> i32 {
     l
 }
 
+/// macOS `madvise` advice to Linux. `MADV_FREE` and `MADV_FREE_REUSABLE` (pages the app has
+/// finished with) become Linux `MADV_FREE`. `MADV_FREE_REUSE` and `MADV_CAN_REUSE` announce that the
+/// app is about to use pages again, which must keep their contents, so they become
+/// `MADV_NORMAL`; mapping them to `MADV_FREE` let the kernel zero live heap pages under memory
+/// pressure. `MADV_ZERO_WIRED_PAGES` is what Linux already does for anonymous memory.
 pub fn mac_madvise_to_linux(a: i32) -> i32 {
     match a {
-        5 | 7 | 8 | 9 => 8, // MADV_FREE and the reusable variants
-        10 => 21,           // MADV_PAGEOUT
+        5 | 7 => 8,     // MADV_FREE, MADV_FREE_REUSABLE -> MADV_FREE
+        6 | 8 | 9 => 0, // MADV_ZERO_WIRED_PAGES, MADV_FREE_REUSE, MADV_CAN_REUSE -> MADV_NORMAL
+        10 => 21,       // MADV_PAGEOUT
         x => x,
     }
 }
@@ -958,6 +964,10 @@ mod tests {
         assert_eq!(linux_open_to_mac(lin) & (0x200 | 0x400 | 0x100_0000 | 3), mac);
         assert_eq!(mac_mmap_to_linux(0x1002), 0x22); // PRIVATE|ANON
         assert_eq!(mac_madvise_to_linux(5), 8);
+        assert_eq!(mac_madvise_to_linux(7), 8); // FREE_REUSABLE: pages may go
+        assert_eq!(mac_madvise_to_linux(8), 0); // FREE_REUSE: pages are live again
+        assert_eq!(mac_madvise_to_linux(9), 0);
+        assert_eq!(mac_madvise_to_linux(4), 4);
         assert_eq!(mac_msync_to_linux(0x10), 4);
     }
 
