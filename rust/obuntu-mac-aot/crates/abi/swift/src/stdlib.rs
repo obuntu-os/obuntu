@@ -1728,6 +1728,8 @@ pub fn register_stdlib_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_$ss26_stdlib_isVariantOSVersionAtLeastyBi1_Bw_BwBwtF", swift_stdlib_is_os_version_at_least as *const () as usize),
         ("_$ss33_stdlib_isOSVersionAtLeastOrVariantyBi1_Bw_Bw_BwBwBwBwtF", swift_stdlib_is_os_version_at_least_or_variant as *const () as usize),
         ("_$ss33_stdlib_isOSVersionAtLeastOrVariantyBi1_Bw_BwBwBwBwBwtF", swift_stdlib_is_os_version_at_least_or_variant as *const () as usize),
+        // `_stdlib_isOSVersionAtLeastOrVariantVersion` (Swift 6 spelling, same arguments).
+        ("_$ss042_stdlib_isOSVersionAtLeastOrVariantVersiondE0yBi1_Bw_BwBwBwBwBwtF", swift_stdlib_is_os_version_at_least_or_variant as *const () as usize),
     ];
     for &(k, v) in bridges {
         syms.insert(k, v);

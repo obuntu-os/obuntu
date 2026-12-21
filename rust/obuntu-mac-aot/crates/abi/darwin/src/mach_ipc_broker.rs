@@ -2317,6 +2317,9 @@ fn report_broker_failure(why: &str) {
     }
 }
 
+/// The thread currently inside a broker RPC (for `OBUNTU_MAC_TRACE_BROKER_WAIT`).
+static RPC_HOLDER: Mutex<String> = Mutex::new(String::new());
+
 // --- Client Handle ---
 
 struct ClientConn {
@@ -2356,7 +2359,34 @@ impl BrokerClient {
     }
 
     fn rpc(&self, req: &[u8], fds: &[c_int]) -> Option<(Vec<u8>, Vec<c_int>)> {
-        let mut c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = match self.conn.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let started = Instant::now();
+                let mut reported = false;
+                loop {
+                    match self.conn.try_lock() {
+                        Ok(g) => break g,
+                        Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+                        Err(std::sync::TryLockError::WouldBlock) => {
+                            if !reported && started.elapsed() > Duration::from_secs(5) && std::env::var_os("OBUNTU_MAC_TRACE_BROKER_WAIT").is_some() {
+                                reported = true;
+                                let holder = RPC_HOLDER.lock().map(|h| h.clone()).unwrap_or_default();
+                                eprintln!("[mach-broker] {} waiting >5s for the broker connection held by {holder}", std::thread::current().name().unwrap_or("?"));
+                            }
+                            std::thread::sleep(Duration::from_micros(200));
+                        }
+                    }
+                }
+            }
+        };
+        if std::env::var_os("OBUNTU_MAC_TRACE_BROKER_WAIT").is_some() {
+            if let Ok(mut h) = RPC_HOLDER.lock() {
+                let op = req.get(0..2).map(|b| u16::from_le_bytes([b[0], b[1]])).unwrap_or(0);
+                *h = format!("thread {:?} op {op}", std::thread::current().name());
+            }
+        }
         let cur_pid = std::process::id();
         if c.pid != cur_pid {
             // Process was forked: never interleave RPCs on the parent's broker socket!
