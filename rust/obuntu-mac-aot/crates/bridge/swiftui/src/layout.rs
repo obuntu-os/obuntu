@@ -89,6 +89,8 @@ pub enum Item {
     PushOpacity(f64),
     /// `content` drawn through the alpha of `mask`.
     Masked { content: Vec<Item>, mask: Vec<Item> },
+    /// `content` with its colours changed.
+    Filtered { content: Vec<Item>, filter: crate::model::ColorFilter },
     /// `content` composited onto the backdrop with a blend mode.
     Blended { content: Vec<Item>, mode: u8 },
     Pop,
@@ -568,6 +570,7 @@ pub fn item_kind(i: &Item) -> &'static str {
         Item::PushOpacity(_) => "opacity",
         Item::Masked { .. } => "masked",
         Item::Blended { .. } => "blended",
+        Item::Filtered { .. } => "filtered",
         Item::Pop => "pop",
         Item::Hit { .. } => "hit",
         Item::Appear(_) => "appear",
@@ -625,6 +628,13 @@ fn place_modified(content: &Node, m: &Modifier, r: Rect, env: &Env, out: &mut Ve
                     }
                 }
             }
+        }
+        Modifier::ColorFilter(filter) => {
+            let mut body = Vec::new();
+            place(content, r, &env2, &mut body);
+            let interactive: Vec<Item> = body.iter().filter(|i| is_interactive(i)).cloned().collect();
+            out.push(Item::Filtered { content: body, filter: filter.clone() });
+            out.extend(interactive);
         }
         Modifier::Blend(mode) => {
             let mut body = Vec::new();

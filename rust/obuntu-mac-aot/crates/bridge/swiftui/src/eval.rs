@@ -6,7 +6,7 @@
 
 use crate::control_styles::{Configuration, Kind, Style};
 use crate::core_types::*;
-use crate::model::{Alignment, Axis, ImageOptions, Insets, Modifier, Node, Paint, ShapeKind};
+use crate::model::{Alignment, Axis, ColorFilter, ImageOptions, Insets, Modifier, Node, Paint, ShapeKind};
 use crate::protocols::{protocols, view_protocol};
 use crate::swift::{Closure, Value};
 use crate::types::{arg, type_of};
@@ -184,12 +184,47 @@ impl Evaluator {
             Some(ROUNDED_RECTANGLE) => shape(ShapeKind::RoundedRectangle(unsafe { *(ptr as *const f64) })),
             Some(SHAPE_VIEW) => {
                 let o = offs();
+                let (kind, stroke) = match self.eval(ptr + o[0], arg(meta, 0)) {
+                    Node::Shape { kind, stroke, .. } => (kind, stroke),
+                    _ => (ShapeKind::Rectangle, None),
+                };
+                let fill = crate::styles::read_shape_style(ptr + o[1], arg(meta, 1));
+                Node::Shape { kind, fill, stroke }
+            }
+            Some(STROKED_SHAPE) => {
+                let o = offs();
+                let width = unsafe { *((ptr + o[1]) as *const f64) };
+                match self.eval(ptr + o[0], arg(meta, 0)) {
+                    Node::Shape { kind, fill, .. } => Node::Shape { kind, fill, stroke: Some(width) },
+                    other => other,
+                }
+            }
+            Some(STROKE_VIEW) => {
+                let o = offs();
+                let width = unsafe { *((ptr + o[1]) as *const f64) };
                 let kind = match self.eval(ptr + o[0], arg(meta, 0)) {
                     Node::Shape { kind, .. } => kind,
                     _ => ShapeKind::Rectangle,
                 };
-                let fill = crate::styles::read_shape_style(ptr + o[1], arg(meta, 1));
-                Node::Shape { kind, fill, stroke: None }
+                let paint = crate::styles::read_shape_style(ptr + o[2], arg(meta, 1));
+                let background = self.child(1, |e| e.eval(ptr + o[4], arg(meta, 2)));
+                let line = Node::Shape { kind, fill: paint, stroke: Some(width) };
+                Node::Modified(Rc::new(line), Modifier::Background(Rc::new(background), Alignment::CENTER))
+            }
+            Some(STROKE_BORDER_VIEW) => {
+                let o = offs();
+                let width = unsafe { *((ptr + o[1]) as *const f64) };
+                let kind = match self.eval(ptr + o[0], arg(meta, 0)) {
+                    Node::Shape { kind, .. } => kind,
+                    _ => ShapeKind::Rectangle,
+                };
+                let paint = crate::styles::read_shape_style(ptr + o[2], arg(meta, 1));
+                // The border lies inside the shape: inset by half the line it is centred on.
+                let half = width / 2.0;
+                let inset = Insets { top: half, leading: half, bottom: half, trailing: half };
+                let border = Node::Modified(Rc::new(Node::Shape { kind, fill: paint, stroke: Some(width) }), Modifier::Padding(inset));
+                let background = self.child(1, |e| e.eval(ptr + o[4], arg(meta, 2)));
+                Node::Modified(Rc::new(border), Modifier::Background(Rc::new(background), Alignment::CENTER))
             }
             Some(_) => self.eval_runtime_view(word(ptr)),
             None => self.eval_app_view(ptr, meta),
@@ -452,6 +487,18 @@ impl Evaluator {
                     m(Modifier::Overlay(Rc::new(v), a))
                 }
             }
+            Some(effect @ (CONTRAST | BRIGHTNESS | SATURATION | GRAYSCALE | HUE_ROTATION)) => {
+                let amount = unsafe { *(ptr as *const f64) };
+                m(Modifier::ColorFilter(match effect {
+                    CONTRAST => ColorFilter::Contrast(amount),
+                    BRIGHTNESS => ColorFilter::Brightness(amount),
+                    SATURATION => ColorFilter::Saturation(amount),
+                    GRAYSCALE => ColorFilter::Saturation(1.0 - amount),
+                    _ => ColorFilter::HueRotation(amount),
+                }))
+            }
+            Some(COLOR_INVERT) => m(Modifier::ColorFilter(ColorFilter::Invert)),
+            Some(COLOR_MULTIPLY) => m(Modifier::ColorFilter(ColorFilter::Multiply(crate::values::read_color(word(ptr))))),
             Some(HOVER_REGION) => match Closure::read(ptr) {
                 Some(c) => m(Modifier::OnHover(Rc::new(c))),
                 None => content,
