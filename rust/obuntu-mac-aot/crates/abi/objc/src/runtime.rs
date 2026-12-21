@@ -378,6 +378,7 @@ fn registry() -> &'static RwLock<ClassRegistry> {
             m.insert(intern_sel("awakeFromNib") as usize, nsobject_awake_from_nib as *const () as usize);
             m.insert(intern_sel("conformsToProtocol:") as usize, nsobject_conforms_to as *const () as usize);
             m.insert(intern_sel("copy") as usize, nsobject_init as *const () as usize);
+            m.insert(intern_sel("methodForSelector:") as usize, nsobject_method_for_selector as *const () as usize);
             m.insert(intern_sel("mutableCopy") as usize, nsobject_init as *const () as usize);
             m.insert(intern_sel("copyWithZone:") as usize, nsobject_copy_with_zone as *const () as usize);
             m.insert(intern_sel("mutableCopyWithZone:") as usize, nsobject_copy_with_zone as *const () as usize);
@@ -392,6 +393,7 @@ fn registry() -> &'static RwLock<ClassRegistry> {
             cm.insert(intern_sel("superclass") as usize, nsobject_cls_superclass as *const () as usize);
             cm.insert(intern_sel("isSubclassOfClass:") as usize, nsobject_is_subclass_of as *const () as usize);
             cm.insert(intern_sel("instancesRespondToSelector:") as usize, nsobject_instances_respond as *const () as usize);
+            cm.insert(intern_sel("instanceMethodForSelector:") as usize, nsobject_instance_method_for_selector as *const () as usize);
             cm.insert(intern_sel("conformsToProtocol:") as usize, nsobject_cls_conforms_to as *const () as usize);
         }
         let mut by_name = HashMap::new();
@@ -438,6 +440,22 @@ extern "C" fn nsobject_superclass(obj: *const c_void, _sel: *const c_char) -> *c
 extern "C" fn nsobject_cls_superclass(cls: *const ObjcClass, _sel: *const c_char) -> *const ObjcClass { class_getSuperclass(cls) }
 extern "C" fn nsobject_is_kind_of(obj: *const c_void, _sel: *const c_char, cls: *const ObjcClass) -> bool { objc_opt_isKindOfClass(obj, cls) }
 extern "C" fn nsobject_is_member_of(obj: *const c_void, _sel: *const c_char, cls: *const ObjcClass) -> bool { !obj.is_null() && object_getClass(obj) == cls }
+/// `-methodForSelector:`: the receiver's implementation (class methods for a class receiver).
+extern "C" fn nsobject_method_for_selector(obj: *const c_void, _sel: *const c_char, query: *const c_char) -> *mut c_void {
+    if query.is_null() {
+        return std::ptr::null_mut();
+    }
+    crate::runtime::class_getMethodImplementation(object_getClass(obj), query) as *mut c_void
+}
+
+/// `+instanceMethodForSelector:`: the implementation instances of the receiver use.
+extern "C" fn nsobject_instance_method_for_selector(cls: *const c_void, _sel: *const c_char, query: *const c_char) -> *mut c_void {
+    if query.is_null() {
+        return std::ptr::null_mut();
+    }
+    crate::runtime::class_getMethodImplementation(cls as *const ObjcClass, query) as *mut c_void
+}
+
 extern "C" fn nsobject_responds_to(obj: *const c_void, _sel: *const c_char, query: *const c_char) -> bool {
     let cls = object_getClass(obj);
     let ok = class_respondsToSelector(cls, query);
