@@ -1304,6 +1304,19 @@ pub fn loaded_image_paths() -> Vec<String> {
     Vec::new()
 }
 
+/// `file+0xoffset` of a Linux-side address (offsets into obuntu-mac symbolize with `nm`).
+pub fn host_offset(addr: u64) -> String {
+    #[repr(C)]
+    struct DlInfo { fname: *const i8, fbase: u64, sname: *const i8, saddr: u64 }
+    extern "C" { fn dladdr(a: u64, i: *mut DlInfo) -> i32; }
+    let mut i = DlInfo { fname: std::ptr::null(), fbase: 0, sname: std::ptr::null(), saddr: 0 };
+    if addr == 0 || unsafe { dladdr(addr, &mut i) } == 0 || i.fname.is_null() {
+        return format!("{addr:#x}");
+    }
+    let f = unsafe { std::ffi::CStr::from_ptr(i.fname) }.to_string_lossy().rsplit('/').next().unwrap_or("").to_string();
+    format!("{f}+{:#x}", addr - i.fbase)
+}
+
 /// "image+offset" for an address inside a loaded Mac image (for crash reports).
 pub fn describe(addr: u64) -> String {
     if let Ok(imgs) = IMAGES.try_read() {

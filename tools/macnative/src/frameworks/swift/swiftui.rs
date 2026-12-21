@@ -1443,7 +1443,7 @@ fn t_spacer() -> (u64, u64) {
 }
 fn t_env_values() -> (u64, u64) {
     static T: OnceLock<(u64, u64)> = OnceLock::new();
-    *T.get_or_init(|| stdlib::make_value_type("SwiftUI", "EnvironmentValues", false, metadata::builtins().native))
+    *T.get_or_init(|| stdlib::make_value_type("SwiftUI", "EnvironmentValues", false, super::swiftui_env::env_vwt()))
 }
 fn t_alignment() -> (u64, u64) {
     static T: OnceLock<(u64, u64)> = OnceLock::new();
@@ -1770,7 +1770,7 @@ pub(crate) fn desc_zstack() -> u64 {
 }
 extern "C" fn comp_env_key_mod(md: u64, _ctx: u64, _pat: u64) -> generic::MetadataDependency {
     // Darwin SwiftUI._EnvironmentKeyWritingModifier<Value> layout: { keyPath: WritableKeyPath (8B), value: Value }
-    init_struct_fields(md, 24, &[stdlib::md_int(), rd64(md + 16)])
+    init_struct_fields(md, 24, &[super::swiftui_env::md_native_ref(), rd64(md + 16)])
 }
 fn desc_env_key_mod() -> u64 {
     static D: OnceLock<u64> = OnceLock::new();
@@ -2275,6 +2275,10 @@ pub fn evaluate_view(ty: u64, val_ptr: u64, depth: usize) -> UiNode {
         let content_ty = rd64(ty + 16);
         let mod_ty = rd64(ty + 24);
         let mod_off = abi::rd32(ty + 36) as u64;
+        // Environment writes apply to everything evaluated below the modifier.
+        if let Some(env) = super::swiftui_env::environment_for_modifier(mod_ty, val_ptr + mod_off) {
+            return super::swiftui_env::with_env(env, || evaluate_view(content_ty, val_ptr, depth + 1));
+        }
         let child = evaluate_view(content_ty, val_ptr, depth + 1);
         if mod_ty == t_frame_layout().1 {
             let mp = val_ptr + mod_off;

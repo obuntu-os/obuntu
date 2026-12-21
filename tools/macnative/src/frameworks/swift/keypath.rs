@@ -302,6 +302,7 @@ pub fn class_metadata(class: Class, root: u64, value: u64) -> u64 {
     };
     let bytes = 16 + class.positive_words() * 8;
     let md = abi::alloc_permanent(bytes as usize, 16) + 16;
+    kp_classes().lock().unwrap().insert(md);
     if let Some(s) = class.superclass() {
         // inherited members: every ancestor's generic arguments
         let from = HEADER_WORDS * 8;
@@ -350,6 +351,24 @@ fn class_of(kp: u64) -> Class {
 
 fn data<'a>(kp: u64) -> &'a KeyPath {
     unsafe { &*(rd64(kp + OBJ_DATA) as *const KeyPath) }
+}
+
+/// Whether `p` is one of the runtime's key path objects.
+pub fn is_key_path(p: u64) -> bool {
+    if p < 0x10000 || p & 7 != 0 || p >= 0x0000_8000_0000_0000 {
+        return false;
+    }
+    let isa = rd64(p);
+    if isa < 0x10000 || isa & 7 != 0 {
+        return false;
+    }
+    kp_classes().lock().unwrap().contains(&isa)
+}
+
+/// Every key path class metadata the runtime has made.
+fn kp_classes() -> &'static Mutex<std::collections::HashSet<u64>> {
+    static S: OnceLock<Mutex<std::collections::HashSet<u64>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
 }
 
 /// `Root` of a `KeyPath<Root, Value>` object.

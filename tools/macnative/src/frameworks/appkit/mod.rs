@@ -10,6 +10,10 @@
 mod access;
 mod app;
 pub use app::scene_phase;
+/// Backing scale factor of the main screen, as macOS reports it (a whole number).
+pub fn main_backing_scale() -> f64 {
+    screen::scale_of(0)
+}
 pub mod appearance;
 mod backend;
 pub(crate) mod car;

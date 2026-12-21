@@ -820,6 +820,11 @@ fn get_locale(ptr: u64) -> String {
     locales().lock().unwrap().get(&h).cloned().unwrap_or_else(system_locale_id)
 }
 
+/// A `Locale` value for the user's current locale.
+pub fn current_locale_handle() -> u64 {
+    new_locale(system_locale_id())
+}
+
 extern "C" fn body_locale_current(f: &mut abi::Frame) {
     let h = new_locale(system_locale_id());
     if f.indirect != 0 { wr64(f.indirect, h); }

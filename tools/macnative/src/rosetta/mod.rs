@@ -207,8 +207,9 @@ pub fn describe_fault(rip: u64, gregs: *const u64) -> Option<String> {
         let pc = cpu.pc;
         let lr = interp::strip_pac(cpu.x[30]);
         return Some(format!(
-            "rosetta thread (host_rip={:#x}) guest_pc={} ({:#x}) lr={} ({:#x}) x0={:#x} x1={:#x} x2={:#x} x8={:#x} x20={:#x} sp={:#x}{}",
+            "rosetta thread (host_rip={:#x} {}) guest_pc={} ({:#x}) lr={} ({:#x}) x0={:#x} x1={:#x} x2={:#x} x8={:#x} x20={:#x} sp={:#x}{}",
             rip,
+            crate::loader::host_offset(rip),
             crate::loader::describe_mac_only(pc),
             pc,
             crate::loader::describe_mac_only(lr),
