@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Merge a security-backport pull request once master's required check has passed on its head,
+# then ask for the publish run.
+#
+#   merge-when-verified.sh <pr-number>        (GH_TOKEN, GITHUB_REPOSITORY; needs actions: write, checks: read)
+#
+# master requires "verify-and-package" (upstream-apt-release.yml). Pull requests and pushes made
+# with the workflow token start no other workflows, so a pipeline pull request never got that check
+# and could never merge. workflow_dispatch is the exception GitHub allows: this script dispatches
+# the workflow on the pull request's branch (its deploy jobs only run on master), waits for the
+# check on that exact commit and merges only when it passed. A failed check leaves the pull request
+# open with a comment; nothing is merged or published.
+set -euo pipefail
+PR="${1:?usage: merge-when-verified.sh <pr-number>}"
+REPO="${GITHUB_REPOSITORY:?}"
+CHECK="${REQUIRED_CHECK:-verify-and-package}"
+WAIT_MIN="${WAIT_MINUTES:-120}"
+DEFAULT_BRANCH="${DEFAULT_BRANCH:-master}"
+
+read -r ref sha < <(gh pr view "$PR" --repo "$REPO" --json headRefName,headRefOid -q '.headRefName + " " + .headRefOid')
+[[ "$ref" == backport/* || "$ref" == backport-retire/* ]] || { echo "not a backport branch: $ref" >&2; exit 1; }
+
+state() {   # conclusion of the newest $CHECK run on $sha: "" while none finished yet
+  gh api "repos/$REPO/commits/$sha/check-runs?check_name=$CHECK&per_page=50" \
+    -q '[.check_runs[] | select(.status == "completed")] | sort_by(.completed_at) | last | .conclusion // ""'
+}
+
+runs() {    # runs of the workflow that makes $CHECK on $sha, queued, running or done ($CHECK itself only
+            # appears once its job starts, after the Quickshell builds)
+  gh api "repos/$REPO/actions/workflows/upstream-apt-release.yml/runs?head_sha=$sha&per_page=20" -q '.total_count'
+}
+
+if [[ "$(runs)" == 0 ]]; then
+  echo "dispatching upstream-apt-release.yml on $ref ($sha) for the required check $CHECK"
+  gh workflow run upstream-apt-release.yml --repo "$REPO" --ref "$ref"
+fi
+for ((i = 0; i < WAIT_MIN * 2; i++)); do
+  c="$(state)"
+  case "$c" in
+    success) break ;;
+    "") sleep 30 ;;
+    *) gh pr comment "$PR" --repo "$REPO" --body "The required check \`$CHECK\` ended with \`$c\` on $sha: not merged. Fix it and run the pipeline again (Actions -> Security backports)."
+       echo "$CHECK: $c" >&2; exit 1 ;;
+  esac
+done
+[[ "$(state)" == success ]] || { echo "$CHECK did not finish within $WAIT_MIN minutes" >&2; exit 1; }
+
+# --match-head-commit: never merge a commit other than the one that was checked
+gh pr merge "$PR" --repo "$REPO" --squash --delete-branch --match-head-commit "$sha"
+gh workflow run security-backports.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f publish=true
