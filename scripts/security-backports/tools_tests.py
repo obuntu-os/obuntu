@@ -112,9 +112,9 @@ class DraftSafety(unittest.TestCase):
         self.assertEqual(dr.patch_url("https://github.com/o/r/commit/abc123"), "https://github.com/o/r/commit/abc123.patch")
         # gitweb: "<sha>.patch" is an HTML page there (git.ffmpeg.org: a bot check that changes every time)
         self.assertEqual(dr.patch_url("https://git.ffmpeg.org/gitweb/ffmpeg.git/commit/78c944bdb170d8dcece166115d92b45379b040f4"),
-                         "https://git.ffmpeg.org/gitweb/ffmpeg.git/patch/78c944bdb170d8dcece166115d92b45379b040f4")
-        self.assertEqual(dr.patch_url("https://git.ffmpeg.org/gitweb/ffmpeg.git/commit/78c944bdb.patch"),
-                         "https://git.ffmpeg.org/gitweb/ffmpeg.git/patch/78c944bdb")
+                         "https://github.com/FFmpeg/FFmpeg/commit/78c944bdb170d8dcece166115d92b45379b040f4.patch")
+        self.assertEqual(dr.patch_url("https://git.example.org/gitweb/x.git/commit/78c944bdb.patch"),
+                         "https://git.example.org/gitweb/x.git/patch/78c944bdb")
         self.assertEqual(dr.patch_url("https://sourceware.org/git/?p=glibc.git;a=commit;h=abc123"),
                          "https://sourceware.org/git/?p=glibc.git;a=patch;h=abc123")
         self.assertEqual(dr.patch_url("https://git.kernel.org/pub/scm/x.git/commit/?id=abc123"),
