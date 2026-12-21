@@ -237,7 +237,8 @@
   ],
   "binaries": [
     "libtesseract5",
-    "tesseract-ocr"
+    "tesseract-ocr",
+    "tesseract-ocr-all"
   ],
   "evidence": {
     "route": "patch on Ubuntu's 5.5.0 (the Debian 5.5.4 rebuild is blocked: it removes exported symbols)",
