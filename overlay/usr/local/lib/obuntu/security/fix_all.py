@@ -180,11 +180,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", action="store_true", help="Emit JSON summary (implies non-interactive output)")
     p.add_argument("--diag-json", default=None, help="Read diagnostics JSON from a file (tests)")
     p.add_argument("--trivy-json", default=str(TRIVY_STATE), help="Read Trivy state JSON from a file (tests)")
+    p.add_argument("--only", action="append", default=[], metavar="ID",
+                   help="Run only this check's fix (Security Center's Fix button); repeatable")
     args = p.parse_args(argv)
 
     diag = load_diag(args.diag_json)
     trivy_n = load_trivy_crit_high(pathlib.Path(args.trivy_json))
     steps, manual = build_plan(diag, trivy_n)
+    if args.only:
+        steps = [s for s in steps if s["id"] in args.only]
+        manual = [m for m in manual if m["id"] in args.only]
 
     if args.json and args.dry_run:
         print(json.dumps({"steps": steps, "manual": manual}, indent=2))

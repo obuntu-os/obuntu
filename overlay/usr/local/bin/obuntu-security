@@ -43,6 +43,10 @@ crypttab_add_tpm() {
 # whether Obuntu has a signed backport (status is read-only; enable/disable need root).
 [[ "$act" == "backports" ]] && { shift; exec python3 /usr/local/lib/obuntu/security/backports.py "${@:-status}"; }
 
+# The Security Center's report: every area and finding in plain words, what Obuntu handles in the background,
+# and what each fix would change. Read-only.
+[[ "$act" == "center" ]] && { shift; exec python3 /usr/local/lib/obuntu/security/center.py "$@"; }
+
 # Obuntu's own vulnerability self-check: the classes an external scanner reports (Pro-only fixes,
 # repositories the updater skips, held packages, old kernels, hand-installed debs). Read-only.
 [[ "$act" == "vulns" ]] && { shift; exec python3 /usr/local/lib/obuntu/security/vulnscan.py "$@"; }
