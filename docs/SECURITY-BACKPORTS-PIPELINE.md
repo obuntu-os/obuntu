@@ -78,7 +78,7 @@ Notifications are pull requests and issues only. Nothing is sent anywhere else.
   feature releases, tests that did not run) wait for the owner.
 * The policy is read from the default branch, so a pull request cannot loosen the rules it is
   judged by. A missing or unreadable `policy.json` means nothing auto-approves.
-* A pipeline pull request may only change `recipes/<package>.json` and the generated APT pin
+* A pipeline pull request may only change `recipes/<package>.json`, a hand-ported patch under `patches/<package>/` and the generated APT pin
   (`pipeline.py files-ok`); the owner-approval workflow runs the default branch's scripts on the
   pull request's files, never the pull request's own scripts.
 * Only binaries named in an approved recipe are installable (APT pin priority 1 for everything

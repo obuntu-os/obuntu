@@ -43,7 +43,9 @@ REQUIRED_GATES = ("patches", "build", "tests", "closure", "abi", "smoke")
 DEFAULT_POLICY = {"enabled": True, "blocked": {}, "auto_approve_routes": [], "auto_retire": True, "max_new_per_run": 3,
                   "require_gates": list(REQUIRED_GATES)}
 ALLOWED_PR_FILES = (re.compile(r"^scripts/security-backports/recipes/[a-z0-9][a-z0-9+.\-]*\.json$"),
-                    re.compile(r"^overlay/etc/apt/preferences\.d/60-obuntu-security-backports$"))
+                    re.compile(r"^overlay/etc/apt/preferences\.d/60-obuntu-security-backports$"),
+                    # a hand-ported patch the recipe names (data, never run; the owner reads it in the pull request)
+                    re.compile(r"^scripts/security-backports/patches/[a-z0-9][a-z0-9+.\-]*/[A-Za-z0-9][A-Za-z0-9+._\-]*\.patch$"))
 
 
 def load_policy(path=POLICY):

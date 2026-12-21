@@ -307,10 +307,15 @@ class PullRequestFiles(unittest.TestCase):
                                      "overlay/etc/apt/preferences.d/60-obuntu-security-backports"])[0])
         for bad in ("scripts/security-backports/policy.json", ".github/workflows/security-backports.yml",
                     "scripts/security-backports/build-in-container.sh", "scripts/security-backports/recipes/../policy.json",
-                    "overlay/usr/local/bin/obuntu-update"):
+                    "overlay/usr/local/bin/obuntu-update", "scripts/security-backports/patches/../pipeline.py",
+                    "scripts/security-backports/patches/x/run.sh", "scripts/security-backports/patches/x/y/z.patch"):
             ok, files = pl.files_ok(["scripts/security-backports/recipes/a.json", bad])
             self.assertFalse(ok, bad)
             self.assertEqual(files, [bad])
+
+    def test_a_hand_ported_patch_may_come_with_its_recipe(self):
+        self.assertTrue(pl.files_ok(["scripts/security-backports/recipes/game-music-emu.json",
+                                     "scripts/security-backports/patches/game-music-emu/CVE-2026-1-abc-0.6.4.patch"])[0])
 
 
 class Gates(unittest.TestCase):
