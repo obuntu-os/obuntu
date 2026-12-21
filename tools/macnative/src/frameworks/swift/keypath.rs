@@ -372,6 +372,18 @@ fn kp_classes() -> &'static Mutex<std::collections::HashSet<u64>> {
 }
 
 /// `Root` of a `KeyPath<Root, Value>` object.
+/// The Objective-C key path string (`_kvcKeyPathString`) of a key path to an `@objc` property.
+pub fn kvc_string(kp: u64) -> Option<String> {
+    if !is_key_path(kp) {
+        return None;
+    }
+    let s = rd64(kp + OBJ_KVC);
+    if s < 0x1000 {
+        return None;
+    }
+    Some(unsafe { std::ffi::CStr::from_ptr(s as *const std::ffi::c_char) }.to_string_lossy().into_owned())
+}
+
 pub fn root_metadata(kp: u64) -> u64 {
     data(kp).root
 }
@@ -785,8 +797,8 @@ pub fn get(out: u64, root: u64, kp: u64) {
         eprintln!(
             "keypath::get out={out:#x} root={root:#x} (*root={:#x}) kp={kp:#x} root_ty={} val_ty={} ncomp={}",
             if root >= 0x1000 { rd64(root) } else { 0 },
-            generic::type_name(d.root, true),
-            generic::type_name(d.value, true),
+            generic::full_type_name(d.root),
+            generic::full_type_name(d.value),
             d.components.len()
         );
         for (i, c) in d.components.iter().enumerate() {

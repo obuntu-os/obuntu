@@ -720,3 +720,43 @@ pub fn debug_dump(val_ptr: u64, ty: u64, max_depth: usize) {
     }
     walk(val_ptr, ty, 0, max_depth, &mut Vec::new());
 }
+
+/// Developer aid: a type's layout, field by field (offset, size, type), to stderr. Types whose
+/// layout this runtime made up because it does not know it are marked `GUESSED`.
+pub fn debug_layout(ty: u64, max_depth: usize) {
+    fn walk(ty: u64, off: u64, label: &str, depth: usize, max: usize) {
+        let d = if matches!(metadata::kind(ty), metadata::K_STRUCT | metadata::K_ENUM | metadata::K_OPTIONAL) { rd64(ty + 8) } else { 0 };
+        eprintln!(
+            "layout: {}+{off:#x} {label}: {} size={} flags={:#x}{}",
+            "  ".repeat(depth),
+            generic::type_name(ty, true),
+            metadata::size_of(ty),
+            metadata::vwt_flags(metadata::vwt_of(ty)),
+            if super::meta_synth::is_synthesized(d) { " GUESSED" } else { "" }
+        );
+        if depth >= max || d < 0x10000 {
+            return;
+        }
+        let ga = generic::generic_args_ptr(ty);
+        let recs = desc::field_records(desc::fields(d));
+        let fov = if metadata::kind(ty) == metadata::K_STRUCT { desc::struct_field_offset_vector_offset(d) as u64 } else { 0 };
+        if recs.is_empty() {
+            for i in 0..desc::num_generic_params(d) as u64 {
+                walk(rd64(ga + 8 * i), off, &format!("<{i}>"), depth + 1, max);
+            }
+        }
+        for (i, r) in recs.iter().enumerate() {
+            if r.mangled_type == 0 {
+                continue;
+            }
+            let f = demangle::resolve_mangled_type(r.mangled_type, demangle::mangled_name_len(r.mangled_type), d, ga);
+            let o = if fov != 0 { rd32(ty + fov * 8 + 4 * i as u64) as u64 } else { 0 };
+            if f != 0 {
+                walk(f, off + o, &r.name, depth + 1, max);
+            } else {
+                eprintln!("layout: {}+{:#x} {}: UNRESOLVED", "  ".repeat(depth + 1), off + o, r.name);
+            }
+        }
+    }
+    walk(ty, 0, "self", 0, max_depth);
+}

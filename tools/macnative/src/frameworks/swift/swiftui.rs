@@ -595,7 +595,7 @@ pub fn recompute_all_hosts() {
         }
         let prev_host = ACTIVE_HOST.with(|c| c.replace(host_obj));
         let prev_size = CURRENT_HOST_SIZE.with(|c| c.replace((w, h)));
-        let node = super::combine::with_observation_tracking(
+        let node = super::observation::with_observation_tracking(
             || {
                 begin_pass();
                 if let Some(d) = std::env::var("OBUNTU_MAC_DUMP_VALUE").ok().and_then(|v| v.parse().ok()) {
@@ -1411,7 +1411,7 @@ pub fn proto_shape() -> u64 {
 
 pub(crate) fn t_any_view() -> (u64, u64) {
     static T: OnceLock<(u64, u64)> = OnceLock::new();
-    *T.get_or_init(|| stdlib::make_value_type("SwiftUI", "AnyView", false, metadata::builtins().i64))
+    *T.get_or_init(|| stdlib::make_value_type("SwiftUI", "AnyView", false, metadata::builtins().native))
 }
 pub(crate) fn t_text() -> (u64, u64) {
     static T: OnceLock<(u64, u64)> = OnceLock::new();
@@ -1423,7 +1423,7 @@ pub(crate) fn t_color() -> (u64, u64) {
 }
 pub(crate) fn t_font() -> (u64, u64) {
     static T: OnceLock<(u64, u64)> = OnceLock::new();
-    *T.get_or_init(|| stdlib::make_value_type("SwiftUI", "Font", false, metadata::builtins().i64))
+    *T.get_or_init(|| stdlib::make_value_type("SwiftUI", "Font", false, metadata::builtins().native))
 }
 pub(crate) fn t_image() -> (u64, u64) {
     static T: OnceLock<(u64, u64)> = OnceLock::new();
@@ -1499,17 +1499,18 @@ fn t_zstack_layout() -> (u64, u64) {
 }
 
 fn init_struct_fields(md: u64, fo_off: u64, field_types: &[u64]) -> generic::MetadataDependency {
-    let empty_tl = metadata::vwt_of(metadata::empty_tuple()) + 64;
-    let mut tls = [empty_tl; 4];
-    let n = field_types.len().min(4);
-    for i in 0..n {
-        let t = field_types[i];
-        if t >= 0x1000 {
-            generic::swift_checkMetadataState(0, t);
-            tls[i] = metadata::vwt_of(t) + 64;
-        }
-    }
-    generic::swift_initStructMetadata(md, 0, n, tls.as_ptr() as u64, md + fo_off);
+    let fields: Vec<u64> = field_types
+        .iter()
+        .map(|&t| {
+            if t >= 0x1000 {
+                generic::swift_checkMetadataState(0, t);
+                t
+            } else {
+                metadata::empty_tuple()
+            }
+        })
+        .collect();
+    metadata::init_generic_struct(md, fo_off / 8, &fields);
     generic::MetadataDependency { metadata: 0, required_state: 0 }
 }
 
@@ -1532,7 +1533,7 @@ extern "C" fn comp_stack<const KIND: u8>(md: u64, _ctx: u64, _pat: u64) -> gener
         1 => t_vstack_layout().1, // _HStackLayout has identical 24-byte layout
         _ => t_alignment().1,     // _ZStackLayout is 16-byte Alignment
     };
-    init_struct_fields(md, 24, &[layout_ty, rd64(md + 16)])
+    init_struct_fields(md, 32, &[layout_ty, rd64(md + 16)])
 }
 
 extern "C" fn comp_overlay_or_bg(md: u64, _ctx: u64, _pat: u64) -> generic::MetadataDependency {
@@ -1541,30 +1542,19 @@ extern "C" fn comp_overlay_or_bg(md: u64, _ctx: u64, _pat: u64) -> generic::Meta
     init_struct_fields(md, 32, &[rd64(md + 16), t_alignment().1])
 }
 
-extern "C" fn vw_mp_project_enum(_value: u64, _md: u64) {}
-
-extern "C" fn vw_mp_inject_enum(value: u64, tag: u32, md: u64) {
-    if std::env::var_os("OBUNTU_MAC_SUI_TRACE").is_some() {
-        eprintln!("obuntu-mac: [sui] inject cond tag={tag} at={value:#x} size={}", metadata::size_of(md));
+/// The metadata of generic argument `i`, completed (`()` when missing).
+fn complete_arg(md: u64, i: u64) -> u64 {
+    let t = rd64(md + 16 + 8 * i);
+    if t < 0x1000 {
+        return metadata::empty_tuple();
     }
-    generic::swift_storeEnumTagMultiPayload(value, md, tag);
+    generic::swift_checkMetadataState(0, t);
+    t
 }
 
 extern "C" fn comp_conditional_content(md: u64, _ctx: u64, _pat: u64) -> generic::MetadataDependency {
-    // _ConditionalContent<T, F> / Storage: 2-payload enum { first(T), second(F) }, 0 empty cases.
-    let empty_tl = metadata::vwt_of(metadata::empty_tuple()) + 64;
-    let a = rd64(md + 16);
-    let b = rd64(md + 24);
-    let tla = if a >= 0x1000 { generic::swift_checkMetadataState(0, a); metadata::vwt_of(a) + 64 } else { empty_tl };
-    let tlb = if b >= 0x1000 { generic::swift_checkMetadataState(0, b); metadata::vwt_of(b) + 64 } else { empty_tl };
-    let tls = [tla, tlb];
-    generic::swift_initEnumMetadataMultiPayload(md, 0, 2, tls.as_ptr() as u64);
-    let vwt = metadata::vwt_of(md);
-    if vwt >= 0x1000 {
-        wr64(vwt + metadata::VW_GET_ENUM_TAG, generic::swift_getEnumCaseMultiPayload as usize as u64);
-        wr64(vwt + metadata::VW_PROJECT_ENUM, vw_mp_project_enum as usize as u64);
-        wr64(vwt + metadata::VW_INJECT_ENUM, vw_mp_inject_enum as usize as u64);
-    }
+    // _ConditionalContent<T, F> / Storage: enum { trueContent(T), falseContent(F) }
+    metadata::init_generic_enum(md, &[complete_arg(md, 0), complete_arg(md, 1)], 0);
     generic::MetadataDependency { metadata: 0, required_state: 0 }
 }
 
@@ -1682,7 +1672,8 @@ pub(crate) fn desc_clip_effect() -> u64 {
 
 extern "C" fn comp_state(md: u64, _ctx: u64, _pat: u64) -> generic::MetadataDependency {
     // Darwin SwiftUI.State<Value> layout: { _value: Value, _location: AnyLocation<Value>? }
-    init_struct_fields(md, 24, &[rd64(md + 16), stdlib::md_int()])
+    let location = stdlib::md_optional(metadata::opaque_metadata(metadata::builtins().native));
+    init_struct_fields(md, 24, &[rd64(md + 16), location])
 }
 
 pub(crate) fn desc_state() -> u64 {
@@ -1701,9 +1692,16 @@ pub(crate) fn desc_focus_state() -> u64 {
     static D: OnceLock<u64> = OnceLock::new();
     *D.get_or_init(|| stdlib::make_generic_value_desc("SwiftUI", "FocusState", false, 1, metadata::builtins().i64, 0))
 }
+/// `Environment<Value>`: `{ content: enum { keyPath(KeyPath), value(Value) } }`.
+extern "C" fn comp_environment(md: u64, _ctx: u64, _pat: u64) -> generic::MetadataDependency {
+    let key_path = metadata::opaque_metadata(metadata::builtins().native);
+    metadata::init_generic_enum(md, &[key_path, complete_arg(md, 0)], 0);
+    abi::wr32(md + 24, 0);
+    generic::MetadataDependency { metadata: 0, required_state: 0 }
+}
 pub(crate) fn desc_environment() -> u64 {
     static D: OnceLock<u64> = OnceLock::new();
-    *D.get_or_init(|| stdlib::make_generic_value_desc("SwiftUI", "Environment", false, 1, metadata::builtins().i64, 0))
+    *D.get_or_init(|| stdlib::make_generic_struct_desc("SwiftUI", "Environment", 1, 1, comp_environment as *const () as u64))
 }
 pub(crate) fn desc_scaled_metric() -> u64 {
     static D: OnceLock<u64> = OnceLock::new();
@@ -1758,15 +1756,15 @@ pub(crate) fn desc_tuple_view() -> u64 {
 }
 pub(crate) fn desc_hstack() -> u64 {
     static D: OnceLock<u64> = OnceLock::new();
-    *D.get_or_init(|| stdlib::make_generic_struct_desc("SwiftUI", "HStack", 1, 2, comp_stack::<1> as usize as u64))
+    *D.get_or_init(|| stdlib::make_generic_struct_desc("SwiftUI", "HStack", 2, 2, comp_stack::<1> as usize as u64))
 }
 pub(crate) fn desc_vstack() -> u64 {
     static D: OnceLock<u64> = OnceLock::new();
-    *D.get_or_init(|| stdlib::make_generic_struct_desc("SwiftUI", "VStack", 1, 2, comp_stack::<0> as usize as u64))
+    *D.get_or_init(|| stdlib::make_generic_struct_desc("SwiftUI", "VStack", 2, 2, comp_stack::<0> as usize as u64))
 }
 pub(crate) fn desc_zstack() -> u64 {
     static D: OnceLock<u64> = OnceLock::new();
-    *D.get_or_init(|| stdlib::make_generic_struct_desc("SwiftUI", "ZStack", 1, 2, comp_stack::<2> as usize as u64))
+    *D.get_or_init(|| stdlib::make_generic_struct_desc("SwiftUI", "ZStack", 2, 2, comp_stack::<2> as usize as u64))
 }
 extern "C" fn comp_env_key_mod(md: u64, _ctx: u64, _pat: u64) -> generic::MetadataDependency {
     // Darwin SwiftUI._EnvironmentKeyWritingModifier<Value> layout: { keyPath: WritableKeyPath (8B), value: Value }
@@ -1828,67 +1826,69 @@ extern "C" fn vw_obs_assign_take(d: u64, s: u64, _md: u64) -> u64 {
     d
 }
 
-fn desc_observed_object() -> u64 {
-    static D: OnceLock<u64> = OnceLock::new();
-    *D.get_or_init(|| {
-        let vwt = metadata::make_vwt(metadata::VwtSpec {
-            copy: vw_obs_init_copy as usize as u64,
-            destroy: vw_obs_destroy as usize as u64,
-            assign_copy: vw_obs_assign_copy as usize as u64,
-            take: vw_obs_init_take as usize as u64,
-            assign_take: vw_obs_assign_take as usize as u64,
-            get_tag: metadata::builtins().raw_ptr, // overwritten below
-            store_tag: metadata::builtins().raw_ptr,
-            size: 16,
-            align_mask: 7,
-            flags_extra: metadata::F_NON_POD,
-            xi: 0,
-        });
-        let pod16 = metadata::make_vwt(metadata::pod_spec(16, 7));
-        wr64(vwt + metadata::VW_GET_TAG_SP, rd64(pod16 + metadata::VW_GET_TAG_SP));
-        wr64(vwt + metadata::VW_STORE_TAG_SP, rd64(pod16 + metadata::VW_STORE_TAG_SP));
-        stdlib::make_generic_value_desc("SwiftUI", "ObservedObject", false, 1, vwt, 0)
-    })
+/// `ObservedObject<T>`: `{ _seed: Int, wrappedValue: T }`.
+extern "C" fn comp_observed_object(md: u64, _ctx: u64, _pat: u64) -> generic::MetadataDependency {
+    metadata::init_generic_struct(md, 4, &[stdlib::md_int(), complete_arg(md, 0)]);
+    generic::MetadataDependency { metadata: 0, required_state: 0 }
 }
-extern "C" fn ma_observed_object(req: u64, value_ty: u64) -> metadata::MetadataResponse {
-    let args = [value_ty];
-    generic::swift_getGenericMetadata(req, args.as_ptr() as u64, desc_observed_object())
+pub(crate) fn desc_observed_object() -> u64 {
+    static D: OnceLock<u64> = OnceLock::new();
+    *D.get_or_init(|| stdlib::make_generic_struct_desc("SwiftUI", "ObservedObject", 2, 2, comp_observed_object as *const () as u64))
+}
+/// `StateObject<T>`: `{ storage: enum { initially(() -> T), object(ObservedObject<T>) } }`.
+extern "C" fn comp_state_object(md: u64, _ctx: u64, _pat: u64) -> generic::MetadataDependency {
+    let thunk = metadata::opaque_metadata(metadata::builtins().thick_func);
+    let observed = super::gtype::instantiate(desc_observed_object(), &[complete_arg(md, 0)]);
+    metadata::init_generic_enum(md, &[thunk, observed], 0);
+    abi::wr32(md + 32, 0);
+    generic::MetadataDependency { metadata: 0, required_state: 0 }
+}
+/// One stored reference to the observed object.
+extern "C" fn comp_object_wrapper(md: u64, _ctx: u64, _pat: u64) -> generic::MetadataDependency {
+    metadata::init_generic_struct(md, 4, &[complete_arg(md, 0)]);
+    generic::MetadataDependency { metadata: 0, required_state: 0 }
+}
+extern "C" fn ma_observed_object(req: u64, a: u64, b: u64, c: u64) -> metadata::MetadataResponse {
+    super::gtype::access(req, desc_observed_object(), [a, b, c])
 }
 
 fn desc_observed_object_wrapper() -> u64 {
     static D: OnceLock<u64> = OnceLock::new();
-    *D.get_or_init(|| stdlib::make_generic_value_desc("SwiftUI", "ObservedObject.Wrapper", false, 1, metadata::builtins().native, 0))
+    *D.get_or_init(|| stdlib::make_generic_struct_desc("SwiftUI", "ObservedObject.Wrapper", 2, 1, comp_object_wrapper as *const () as u64))
 }
-extern "C" fn ma_observed_object_wrapper(req: u64, value_ty: u64) -> metadata::MetadataResponse {
-    let args = [value_ty];
-    generic::swift_getGenericMetadata(req, args.as_ptr() as u64, desc_observed_object_wrapper())
+extern "C" fn ma_observed_object_wrapper(req: u64, a: u64, b: u64, c: u64) -> metadata::MetadataResponse {
+    super::gtype::access(req, desc_observed_object_wrapper(), [a, b, c])
 }
 
 fn desc_state_object() -> u64 {
     static D: OnceLock<u64> = OnceLock::new();
-    *D.get_or_init(|| stdlib::make_generic_value_desc("SwiftUI", "StateObject", false, 1, metadata::builtins().native, 0))
+    *D.get_or_init(|| stdlib::make_generic_struct_desc("SwiftUI", "StateObject", 2, 1, comp_state_object as *const () as u64))
 }
-extern "C" fn ma_state_object(req: u64, value_ty: u64) -> metadata::MetadataResponse {
-    let args = [value_ty];
-    generic::swift_getGenericMetadata(req, args.as_ptr() as u64, desc_state_object())
+extern "C" fn ma_state_object(req: u64, a: u64, b: u64, c: u64) -> metadata::MetadataResponse {
+    super::gtype::access(req, desc_state_object(), [a, b, c])
 }
 
 fn desc_bindable() -> u64 {
     static D: OnceLock<u64> = OnceLock::new();
     *D.get_or_init(|| stdlib::make_generic_value_desc("SwiftUI", "Bindable", false, 1, metadata::builtins().native, 0))
 }
-extern "C" fn ma_bindable(req: u64, value_ty: u64) -> metadata::MetadataResponse {
-    let args = [value_ty];
-    generic::swift_getGenericMetadata(req, args.as_ptr() as u64, desc_bindable())
+extern "C" fn ma_bindable(req: u64, a: u64, b: u64, c: u64) -> metadata::MetadataResponse {
+    super::gtype::access(req, desc_bindable(), [a, b, c])
 }
 
+/// `Binding<Value>`: `{ transaction: Transaction, location: AnyLocation<Value>, _value: Value }`.
+/// A transaction is one optional reference, so 0 is a valid (empty) one.
+extern "C" fn comp_binding(md: u64, _ctx: u64, _pat: u64) -> generic::MetadataDependency {
+    let native = metadata::opaque_metadata(metadata::builtins().native);
+    metadata::init_generic_struct(md, 3, &[stdlib::md_optional(native), native, complete_arg(md, 0)]);
+    generic::MetadataDependency { metadata: 0, required_state: 0 }
+}
 fn desc_binding() -> u64 {
     static D: OnceLock<u64> = OnceLock::new();
-    *D.get_or_init(|| stdlib::make_generic_value_desc("SwiftUI", "Binding", false, 1, metadata::builtins().i64, 0))
+    *D.get_or_init(|| stdlib::make_generic_struct_desc("SwiftUI", "Binding", 1, 3, comp_binding as *const () as u64))
 }
-extern "C" fn ma_binding(req: u64, value_ty: u64) -> metadata::MetadataResponse {
-    let args = [value_ty];
-    generic::swift_getGenericMetadata(req, args.as_ptr() as u64, desc_binding())
+extern "C" fn ma_binding(req: u64, a: u64, b: u64, c: u64) -> metadata::MetadataResponse {
+    super::gtype::access(req, desc_binding(), [a, b, c])
 }
 
 fn t_hosting_scene_bridging_options() -> (u64, u64) {
@@ -2203,7 +2203,7 @@ pub fn evaluate_view(ty: u64, val_ptr: u64, depth: usize) -> UiNode {
     }
     if d == desc_vstack() || d == desc_hstack() || d == desc_zstack() {
         let content_ty = rd64(ty + 16);
-        let content_off = abi::rd32(ty + 28) as u64;
+        let content_off = super::gtype::field_offset(ty, 1);
         let inner = evaluate_view(content_ty, val_ptr + content_off, depth + 1);
         let children = match inner {
             UiNode::VStack { children, .. } => children,
@@ -2443,7 +2443,7 @@ pub fn evaluate_view(ty: u64, val_ptr: u64, depth: usize) -> UiNode {
         let first_ty = rd64(ty + 16);
         let second_ty = rd64(ty + 24);
         if first_ty >= 0x1000 && second_ty >= 0x1000 {
-            let tag = generic::swift_getEnumCaseMultiPayload(val_ptr, ty);
+            let tag = metadata::vwt_get_enum_tag(ty, val_ptr);
             if dbg {
                 eprintln!(
                     "obuntu-mac: [sui] cond depth={depth} tag={tag} first={} second={} size={} sizes={}/{} bytes={}",
@@ -2530,7 +2530,7 @@ fn materialize_stored_root(host_obj: u64, hv: u64, w: f64, h: f64) {
     HAS_ACTIVE_HOSTS.store(true, Ordering::Release);
     let prev_host = ACTIVE_HOST.with(|c| c.replace(host_obj));
     let prev_size = CURRENT_HOST_SIZE.with(|c| c.replace((w, h)));
-    let node = super::combine::with_observation_tracking(
+    let node = super::observation::with_observation_tracking(
         || {
             begin_pass();
             evaluate_view(content_ty, buf, 0)
@@ -2694,19 +2694,65 @@ fn binding_store() -> &'static Mutex<HashMap<u64, BindingImpl>> {
     static M: OnceLock<Mutex<HashMap<u64, BindingImpl>>> = OnceLock::new();
     M.get_or_init(|| Mutex::new(HashMap::new()))
 }
-fn next_binding_id() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
+/// A binding's location: a reference-counted object, which is also the key of its entry in the
+/// store. When the last copy of the binding goes, so does the entry and what it held.
+fn md_location() -> u64 {
+    static M: OnceLock<u64> = OnceLock::new();
+    *M.get_or_init(|| stdlib::make_class_type("SwiftUI", "_ObuntuLocation", 24, crate::entry_addr!(obuntu_sui_location_destroy)).1)
+}
+extern "C" fn body_location_destroy(f: &mut abi::Frame) {
+    let imp = binding_store().lock().unwrap().remove(&f.self_);
+    match imp {
+        Some(BindingImpl::Closures { get_ctx, set_ctx, .. }) => {
+            heap::swift_release(get_ctx);
+            heap::swift_release(set_ctx);
+        }
+        Some(BindingImpl::KeyPathRef { root_obj, kp, .. }) => {
+            heap::swift_unknownObjectRelease(root_obj);
+            heap::swift_release(kp);
+        }
+        Some(BindingImpl::Constant { buf, val_ty }) => {
+            metadata::vwt_destroy(val_ty, buf);
+            heap::swift_slowDealloc(buf, 0, 0);
+        }
+        Some(BindingImpl::Projected { parent_id, kp, .. }) => {
+            heap::swift_release(parent_id);
+            heap::swift_release(kp);
+        }
+        // the state's own storage
+        Some(BindingImpl::MutableBox { .. }) | None => {}
+    }
+    heap::swift_deallocObject(f.self_, 24, 7);
+}
+crate::swift_entry!(obuntu_sui_location_destroy, body_location_destroy);
+
+/// A new location (+1); the references inside `imp` are taken.
+fn new_location(imp: BindingImpl) -> u64 {
+    let obj = heap::swift_allocObject(md_location(), 24, 7);
+    wr64(obj + 16, 0);
+    binding_store().lock().unwrap().insert(obj, imp);
+    obj
 }
 
+/// Whether `id` (a location) belongs to a live binding.
 pub(crate) fn is_valid_binding(id: u64) -> bool {
     id != 0 && binding_store().lock().unwrap().contains_key(&id)
 }
 
 pub(crate) fn make_box_binding(buf: u64, val_ty: u64) -> u64 {
-    let id = next_binding_id();
-    binding_store().lock().unwrap().insert(id, BindingImpl::MutableBox { buf, val_ty });
-    id
+    new_location(BindingImpl::MutableBox { buf, val_ty })
+}
+
+/// Writes a `Binding<val_ty>` for `location` (+1, taken) at `out`, with its current value.
+pub(crate) fn write_binding(out: u64, location: u64, val_ty: u64) {
+    let am = metadata::align_mask_of(val_ty) as u64;
+    wr64(out, 0);
+    wr64(out + 8, location);
+    binding_get_into(location, out + ((16 + am) & !am), val_ty);
+}
+/// `Value` from what a `Binding` method is passed: `Binding<Value>` or `Value` itself.
+fn binding_value_type(md: u64) -> u64 {
+    if generic::descriptor_of(md) == desc_binding() { rd64(generic::generic_args_ptr(md)) } else { md }
 }
 
 fn binding_get_into(id: u64, out: u64, fallback_ty: u64) {
@@ -2876,39 +2922,45 @@ extern "C" fn body_obs_projected_get(f: &mut abi::Frame) {
 }
 crate::swift_entry!(obuntu_sui_obs_projected_get, body_obs_projected_get);
 
-// StateObject.wrappedValue.getter / StateObject.projectedValue.getter (resilient &self in r13)
+/// Objects made by `StateObject` thunks, by thunk context: one object per state object, however
+/// often the view value is copied. The context is kept alive so its address stays its own.
+fn state_objects() -> &'static Mutex<HashMap<(u64, u64), u64>> {
+    static M: OnceLock<Mutex<HashMap<(u64, u64), u64>>> = OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+// StateObject.wrappedValue.getter / projectedValue.getter: self = &StateObject; returns the object (+1)
 extern "C" fn body_state_object_get(f: &mut abi::Frame) {
-    let obj = if f.self_ >= 0x10000 && f.self_ < 0x0000_8000_0000_0000 {
-        rd64(f.self_)
+    let (w0, w1, tag) = (rd64(f.self_), rd64(f.self_ + 8), abi::rd8(f.self_ + 16));
+    let obj = if tag == 1 {
+        w1
     } else {
-        0
+        let known = state_objects().lock().unwrap().get(&(w0, w1)).copied();
+        known.unwrap_or_else(|| {
+            let made = abi::call_self(w0, w1, &[]).0;
+            heap::swift_retain(w1);
+            *state_objects().lock().unwrap().entry((w0, w1)).or_insert(made)
+        })
     };
-    if obj >= 0x1000 {
-        heap::swift_retain(obj);
-    }
-    f.ret1(obj);
+    f.ret1(heap::swift_unknownObjectRetain(obj));
 }
 crate::swift_entry!(obuntu_sui_state_object_get, body_state_object_get);
 
-// StateObject.init(wrappedValue: @autoclosure () -> Value)
-// arg0 = thunk_fn, arg1 = thunk_ctx, arg2 = Value md, arg3 = ObservableObject wt, indirect = &out
+// StateObject.init(wrappedValue: @autoclosure @escaping () -> Value): arg0/1 = thunk (+1)
 extern "C" fn body_state_object_init_auto(f: &mut abi::Frame) {
-    let thunk_fn = f.arg(0);
-    let thunk_ctx = f.arg(1);
-    let obj = if thunk_fn >= 0x1000 {
-        let mut sc = abi::SwiftCall { func: thunk_fn, self_: thunk_ctx, ..Default::default() };
-        abi::invoke(&mut sc);
-        sc.ret[0]
-    } else {
-        0
-    };
-    if f.indirect >= 0x1000 {
-        wr64(f.indirect, obj);
-    } else {
-        f.ret1(obj);
-    }
+    wr64(f.indirect, f.arg(0));
+    wr64(f.indirect + 8, f.arg(1));
+    abi::wr8(f.indirect + 16, 0);
 }
 crate::swift_entry!(obuntu_sui_state_object_init_auto, body_state_object_init_auto);
+
+// StateObject.init(wrappedValue: Value): arg0 = object (+1)
+extern "C" fn body_state_object_init(f: &mut abi::Frame) {
+    wr64(f.indirect, 0);
+    wr64(f.indirect + 8, f.arg(0));
+    abi::wr8(f.indirect + 16, 1);
+}
+crate::swift_entry!(obuntu_sui_state_object_init, body_state_object_init);
 
 // Bindable.init(wrappedValue: Value) where Value: AnyObject & Observable
 // x8 = &out (&Bindable<Value>), x0 = owned Value object, x1 = Value md, x2 = Observable wt
@@ -2969,110 +3021,63 @@ extern "C" fn body_bindable_dynamic_member(f: &mut abi::Frame) {
     } else {
         0
     };
-    if obj >= 0x1000 {
-        heap::swift_retain(obj);
-    }
-    if kp >= 0x1000 {
-        heap::swift_retain(kp);
-    }
-    let id = next_binding_id();
-    binding_store().lock().unwrap().insert(id, BindingImpl::KeyPathRef { root_obj: obj, kp, val_ty: subj_ty });
-    if f.indirect >= 0x1000 {
-        wr64(f.indirect, id);
-    } else {
-        f.ret1(id);
-    }
+    heap::swift_unknownObjectRetain(obj);
+    heap::swift_retain(kp);
+    write_binding(f.indirect, new_location(BindingImpl::KeyPathRef { root_obj: obj, kp, val_ty: subj_ty }), subj_ty);
 }
 crate::swift_entry!(obuntu_sui_bindable_dynamic_member, body_bindable_dynamic_member);
 
 // Binding.init(get: () -> Value, set: (Value) -> Void)
 // x8 = &out, x0 = get_fn, x1 = get_ctx, x2 = set_fn, x3 = set_ctx, x4 = Value md
 extern "C" fn body_binding_init_get_set(f: &mut abi::Frame) {
-    let id = next_binding_id();
-    binding_store().lock().unwrap().insert(
-        id,
-        BindingImpl::Closures {
-            get_fn: f.arg(0),
-            get_ctx: f.arg(1),
-            set_fn: f.arg(2),
-            set_ctx: f.arg(3),
-            val_ty: f.arg(4),
-        },
-    );
-    if f.indirect >= 0x1000 {
-        wr64(f.indirect, id);
-    } else {
-        f.ret1(id);
-    }
+    let val_ty = binding_value_type(f.arg(4));
+    // both closures escape: their contexts are ours now
+    let location = new_location(BindingImpl::Closures { get_fn: f.arg(0), get_ctx: f.arg(1), set_fn: f.arg(2), set_ctx: f.arg(3), val_ty });
+    write_binding(f.indirect, location, val_ty);
 }
 crate::swift_entry!(obuntu_sui_binding_init_get_set, body_binding_init_get_set);
 
 // Binding.constant(_ value: Value) -> Binding<Value>
 // x8 = &out, x0 = &value, x1 = Value md
 extern "C" fn body_binding_constant(f: &mut abi::Frame) {
-    let val_ptr = f.arg(0);
-    let val_ty = f.arg(1);
-    let buf = if val_ptr >= 0x1000 && val_ty >= 0x1000 {
-        let sz = metadata::size_of(val_ty).max(8);
-        let am = metadata::align_mask_of(val_ty).max(7);
-        let b = heap::swift_slowAlloc(sz, am);
-        metadata::vwt_init_with_copy(val_ty, b, val_ptr);
-        b
-    } else {
-        0
-    };
-    let id = next_binding_id();
-    binding_store().lock().unwrap().insert(id, BindingImpl::Constant { buf, val_ty });
-    if f.indirect >= 0x1000 {
-        wr64(f.indirect, id);
-    } else {
-        f.ret1(id);
-    }
+    let val_ty = binding_value_type(f.arg(1));
+    let buf = heap::swift_slowAlloc(metadata::size_of(val_ty).max(8), metadata::align_mask_of(val_ty).max(7));
+    metadata::vwt_init_with_copy(val_ty, buf, f.arg(0));
+    write_binding(f.indirect, new_location(BindingImpl::Constant { buf, val_ty }), val_ty);
 }
 crate::swift_entry!(obuntu_sui_binding_constant, body_binding_constant);
 
-// Binding.wrappedValue.getter -> Value (indirect in x8), self in x20, Value md in x0
+// Binding.wrappedValue.getter: self = &binding, indirect = &out
 extern "C" fn body_binding_wrapped_get(f: &mut abi::Frame) {
-    let id = if f.self_ >= 0x1000 { rd64(f.self_) } else { 0 };
-    binding_get_into(id, f.indirect, f.arg(0));
+    binding_get_into(rd64(f.self_ + 8), f.indirect, binding_value_type(f.arg(0)));
 }
 crate::swift_entry!(obuntu_sui_binding_wrapped_get, body_binding_wrapped_get);
 
-// Binding.wrappedValue.setter (x0 = &newValue, x1 = Value md, x20 = &self)
+// Binding.wrappedValue.setter: arg0 = &newValue (+1), arg1 = type, self = &binding
 extern "C" fn body_binding_wrapped_set(f: &mut abi::Frame) {
-    let id = if f.self_ >= 0x1000 { rd64(f.self_) } else { 0 };
-    binding_set_from(id, f.arg(0));
+    binding_set_from(rd64(f.self_ + 8), f.arg(0));
+    metadata::vwt_destroy(binding_value_type(f.arg(1)), f.arg(0));
 }
 crate::swift_entry!(obuntu_sui_binding_wrapped_set, body_binding_wrapped_set);
 
-// Binding.projectedValue.getter / animation(_:) -> Binding<Value> (copies BindingId into x8)
+// Binding.projectedValue.getter (arg0 = type) / animation(_:) (arg0 = animation, arg1 = type):
+// the same binding. Views re-evaluate without interpolating, so an animation changes nothing.
 extern "C" fn body_binding_identity(f: &mut abi::Frame) {
-    let id = if f.self_ >= 0x1000 { rd64(f.self_) } else { 0 };
-    if f.indirect >= 0x1000 {
-        wr64(f.indirect, id);
-    } else {
-        f.ret1(id);
-    }
+    let md = [f.arg(1), f.arg(0)].into_iter().find(|&a| a >= 0x10000 && a & 7 == 0 && generic::descriptor_of(a) == desc_binding());
+    let Some(md) = md else { abi::fatal("Binding: no Binding type in the arguments") };
+    metadata::vwt_init_with_copy(md, f.indirect, f.self_);
 }
 crate::swift_entry!(obuntu_sui_binding_identity, body_binding_identity);
 
 // Binding.subscript(dynamicMember: WritableKeyPath<Value, Subject>) -> Binding<Subject>
-// x8 = &out, x0 = kp, x1 = Value md, x2 = Subject md, x20 = &self
+// x8 = &out, x0 = kp, x20 = &self
 extern "C" fn body_binding_dynamic_member(f: &mut abi::Frame) {
     let kp = f.arg(0);
-    let parent_ty = f.arg(1);
-    let subj_ty = if f.arg(2) >= 0x1000 { f.arg(2) } else if kp >= 0x1000 { keypath::value_metadata(kp) } else { 0 };
-    let parent_id = if f.self_ >= 0x1000 { rd64(f.self_) } else { 0 };
-    if kp >= 0x1000 {
-        heap::swift_retain(kp);
-    }
-    let id = next_binding_id();
-    binding_store().lock().unwrap().insert(id, BindingImpl::Projected { parent_id, kp, parent_ty, val_ty: subj_ty });
-    if f.indirect >= 0x1000 {
-        wr64(f.indirect, id);
-    } else {
-        f.ret1(id);
-    }
+    let parent_id = rd64(f.self_ + 8);
+    let (parent_ty, val_ty) = (keypath::root_metadata(kp), keypath::value_metadata(kp));
+    heap::swift_retain(kp);
+    heap::swift_retain(parent_id);
+    write_binding(f.indirect, new_location(BindingImpl::Projected { parent_id, kp, parent_ty, val_ty }), val_ty);
 }
 crate::swift_entry!(obuntu_sui_binding_dynamic_member, body_binding_dynamic_member);
 
@@ -3367,7 +3372,7 @@ extern "C" fn ma_sui<const TAG: u8>(_req: u64) -> metadata::MetadataResponse {
     metadata::MetadataResponse { value: v, state: metadata::STATE_COMPLETE }
 }
 
-extern "C" fn ma_gen1<const ID: u8>(req: u64, a0: u64) -> metadata::MetadataResponse {
+extern "C" fn ma_gen1<const ID: u8>(req: u64, a0: u64, a1: u64, a2: u64) -> metadata::MetadataResponse {
     let desc = match ID {
         0 => desc_group(),
         1 => desc_vstack(),
@@ -3386,11 +3391,10 @@ extern "C" fn ma_gen1<const ID: u8>(req: u64, a0: u64) -> metadata::MetadataResp
         14 => desc_env_key_mod(),
         _ => return metadata::MetadataResponse { value: 0, state: metadata::STATE_COMPLETE },
     };
-    let args = [a0];
-    generic::swift_getGenericMetadata(req, args.as_ptr() as u64, desc)
+    super::gtype::access(req, desc, [a0, a1, a2])
 }
 
-extern "C" fn ma_gen2<const ID: u8>(req: u64, a0: u64, a1: u64) -> metadata::MetadataResponse {
+extern "C" fn ma_gen2<const ID: u8>(req: u64, a0: u64, a1: u64, a2: u64) -> metadata::MetadataResponse {
     let desc = match ID {
         0 => desc_modified_content(),
         1 => desc_conditional_content(),
@@ -3405,8 +3409,7 @@ extern "C" fn ma_gen2<const ID: u8>(req: u64, a0: u64, a1: u64) -> metadata::Met
         10 => desc_label(),
         _ => return metadata::MetadataResponse { value: 0, state: metadata::STATE_COMPLETE },
     };
-    let args = [a0, a1];
-    generic::swift_getGenericMetadata(req, args.as_ptr() as u64, desc)
+    super::gtype::access(req, desc, [a0, a1, a2])
 }
 
 extern "C" fn ma_gen3<const ID: u8>(req: u64, a0: u64, a1: u64, a2: u64) -> metadata::MetadataResponse {
@@ -3414,18 +3417,16 @@ extern "C" fn ma_gen3<const ID: u8>(req: u64, a0: u64, a1: u64, a2: u64) -> meta
         0 => desc_variadic_tree(),
         _ => return metadata::MetadataResponse { value: 0, state: metadata::STATE_COMPLETE },
     };
-    let args = [a0, a1, a2];
-    generic::swift_getGenericMetadata(req, args.as_ptr() as u64, desc)
+    super::gtype::access(req, desc, [a0, a1, a2])
 }
 
-extern "C" fn ma_gen4<const ID: u8>(req: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> metadata::MetadataResponse {
+extern "C" fn ma_gen4<const ID: u8>(req: u64, a0: u64, a1: u64, a2: u64) -> metadata::MetadataResponse {
     let desc = match ID {
         0 => desc_shape_view(),
         1 => desc_insettable_bg_shape_mod(),
         _ => return metadata::MetadataResponse { value: 0, state: metadata::STATE_COMPLETE },
     };
-    let args = [a0, a1, a2, a3];
-    generic::swift_getGenericMetadata(req, args.as_ptr() as u64, desc)
+    super::gtype::access(req, desc, [a0, a1, a2])
 }
 
 pub fn resolve(name: &str) -> Option<u64> {
@@ -3588,7 +3589,7 @@ pub fn resolve(name: &str) -> Option<u64> {
         "_$s7SwiftUI11StateObjectVMn" => desc_state_object(),
         "_$s7SwiftUI11StateObjectVMa" => ma_state_object as *const () as u64,
         "_$s7SwiftUI11StateObjectV12wrappedValueACyxGxyXA_tcfC" => crate::entry_addr!(obuntu_sui_state_object_init_auto),
-        "_$s7SwiftUI11StateObjectV12wrappedValueACyxGx_tcfC" => crate::entry_addr!(obuntu_sui_bindable_init),
+        "_$s7SwiftUI11StateObjectV12wrappedValueACyxGx_tcfC" => crate::entry_addr!(obuntu_sui_state_object_init),
         "_$s7SwiftUI11StateObjectV12wrappedValuexvg" => crate::entry_addr!(obuntu_sui_state_object_get),
         "_$s7SwiftUI11StateObjectV14projectedValueAA08ObservedD0V7WrapperVyx_Gvg" => {
             crate::entry_addr!(obuntu_sui_state_object_get)
@@ -3782,19 +3783,20 @@ mod tests {
 
         // Binding.constant(42) -> wrappedValue == 42
         let val = 42u64;
-        let mut binding_slot = 0u64;
+        let mut binding_slot = [0u64; 3];
         let mut c_const = abi::SwiftCall {
             func: resolve("_$s7SwiftUI7BindingV8constantyACyxGxFZ").unwrap(),
-            indirect: &mut binding_slot as *mut u64 as u64,
+            indirect: binding_slot.as_mut_ptr() as u64,
             gpr: [&val as *const u64 as u64, stdlib::md_int(), 0, 0, 0, 0],
             ..Default::default()
         };
         abi::invoke(&mut c_const);
-        assert_ne!(binding_slot, 0);
+        assert_ne!(binding_slot[1], 0);
+        assert_eq!(std::hint::black_box(&binding_slot)[2], 42);
         let mut read_val = 0u64;
         let mut c_bget = abi::SwiftCall {
             func: resolve("_$s7SwiftUI7BindingV12wrappedValuexvg").unwrap(),
-            self_: &binding_slot as *const u64 as u64,
+            self_: binding_slot.as_ptr() as u64,
             indirect: &mut read_val as *mut u64 as u64,
             gpr: [stdlib::md_int(), 0, 0, 0, 0, 0],
             ..Default::default()

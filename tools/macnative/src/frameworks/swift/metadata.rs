@@ -1330,6 +1330,15 @@ fn ex_nwt(md: u64) -> usize {
 }
 extern "C" fn vw_opaque_ex_init_copy(d: u64, s: u64, md: u64) -> u64 {
     let ty = rd64(s + 24);
+    if ty < 0x10000 || rd64(vwt_of(ty)) < 0x10000 {
+        fatal(&format!(
+            "copying an existential ({}) that holds no valid value (type word {ty:#x}) at {s:#x}, called from {}; last Combine closure call {:x?}\n{}",
+            super::generic::type_name(md, true),
+            crate::loader::describe(crate::rosetta::current_guest_lr()),
+            super::combine::core::LAST_CALL.with(|l| l.get()),
+            std::backtrace::Backtrace::force_capture()
+        ));
+    }
     wr64(d + 24, ty);
     for i in 0..ex_nwt(md) {
         wr64(d + 32 + 8 * i as u64, rd64(s + 32 + 8 * i as u64));
@@ -1569,6 +1578,64 @@ extern "C" fn vw_struct_store_tag(v: u64, which: u32, empty: u32, md: u64) {
     vwt_store_tag_sp(rd64(md + 16), v, which, empty)
 }
 
+// Generic structs built at run time keep their tuple of field types in a side table (their
+// metadata words after the descriptor hold the generic arguments).
+fn generic_struct_tuples() -> &'static Mutex<HashMap<u64, u64>> {
+    static M: OnceLock<Mutex<HashMap<u64, u64>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(HashMap::new()))
+}
+fn gs_tuple(md: u64) -> u64 {
+    generic_struct_tuples().lock().unwrap().get(&md).copied().unwrap_or(0)
+}
+extern "C" fn vw_gstruct_destroy(p: u64, md: u64) {
+    vwt_destroy(gs_tuple(md), p);
+}
+extern "C" fn vw_gstruct_init_copy(d: u64, s: u64, md: u64) -> u64 {
+    vwt_init_with_copy(gs_tuple(md), d, s)
+}
+extern "C" fn vw_gstruct_assign_copy(d: u64, s: u64, md: u64) -> u64 {
+    vwt_assign_with_copy(gs_tuple(md), d, s)
+}
+extern "C" fn vw_gstruct_take(d: u64, s: u64, md: u64) -> u64 {
+    vwt_init_with_take(gs_tuple(md), d, s)
+}
+extern "C" fn vw_gstruct_assign_take(d: u64, s: u64, md: u64) -> u64 {
+    vwt_assign_with_take(gs_tuple(md), d, s)
+}
+extern "C" fn vw_gstruct_get_tag(v: u64, empty: u32, md: u64) -> u32 {
+    vwt_get_tag_sp(gs_tuple(md), v, empty)
+}
+extern "C" fn vw_gstruct_store_tag(v: u64, which: u32, empty: u32, md: u64) {
+    vwt_store_tag_sp(gs_tuple(md), v, which, empty)
+}
+
+/// Completes a generic struct's metadata `md` built at run time from the metadata of its stored
+/// properties: field offsets into the vector at `md + 8 * offsets_word`, and value witnesses that
+/// copy, destroy and move each field with its own type's witnesses.
+pub fn init_generic_struct(md: u64, offsets_word: u64, fields: &[u64]) {
+    let tuple = tuple_metadata(fields, 0);
+    for i in 0..fields.len() {
+        wr32(md + 8 * offsets_word + 4 * i as u64, tuple_elt(tuple, i).1 as u32);
+    }
+    generic_struct_tuples().lock().unwrap().insert(md, tuple);
+    let t = vwt_of(tuple);
+    let keep = F_NON_POD | F_NON_BITWISE_TAKABLE;
+    let v = make_vwt(VwtSpec {
+        copy: vw_gstruct_init_copy as usize as u64,
+        destroy: vw_gstruct_destroy as usize as u64,
+        assign_copy: vw_gstruct_assign_copy as usize as u64,
+        take: vw_gstruct_take as usize as u64,
+        assign_take: vw_gstruct_assign_take as usize as u64,
+        get_tag: vw_gstruct_get_tag as usize as u64,
+        store_tag: vw_gstruct_store_tag as usize as u64,
+        size: vwt_size(t),
+        align_mask: vwt_align_mask(t),
+        flags_extra: vwt_flags(t) & keep,
+        xi: vwt_xi(t),
+    });
+    wr64(md - 8, v);
+}
+
 /// Value witness table of a struct with stored properties of types `fields`; its metadata must
 /// hold the returned tuple metadata at `+16`. Returns `(vwt, tuple)`.
 pub fn struct_vwt(fields: &[u64]) -> (u64, u64) {
@@ -1596,12 +1663,31 @@ pub fn struct_vwt(fields: &[u64]) -> (u64, u64) {
 // Enum with real payload cases (then empty cases), stored as `payload area | tag byte`. The word
 // at `md + 16` points at its case table: `{ payload cases, empty cases, payload size, types... }`.
 // Case numbers are Swift's: payload cases in declaration order, then empty cases.
+/// The case table of a runtime-built enum: in the metadata, or on the side for a generic one
+/// (whose metadata words hold its arguments).
+fn enum_table(md: u64) -> u64 {
+    if !matches!(kind(md), K_ENUM | K_OPTIONAL) {
+        return rd64(md + 16);
+    }
+    generic_enum_tables().read().unwrap().get(&md).copied().unwrap_or_else(|| rd64(md + 16))
+}
+fn generic_enum_tables() -> &'static std::sync::RwLock<HashMap<u64, u64>> {
+    static M: OnceLock<std::sync::RwLock<HashMap<u64, u64>>> = OnceLock::new();
+    M.get_or_init(Default::default)
+}
+/// Completes the metadata `md` of a generic enum built at run time: `payloads` are the types of
+/// its payload cases, followed by `empty` cases without one.
+pub fn init_generic_enum(md: u64, payloads: &[u64], empty: usize) {
+    let (vwt, table) = enum_vwt(payloads, empty);
+    generic_enum_tables().write().unwrap().insert(md, table);
+    wr64(md - 8, vwt);
+}
 fn enum_tag_addr(v: u64, md: u64) -> u64 {
-    v + rd64(rd64(md + 16) + 16)
+    v + rd64(enum_table(md) + 16)
 }
 /// Type of the payload `v` currently holds, or 0.
 fn enum_payload_type(v: u64, md: u64) -> u64 {
-    let t = rd64(md + 16);
+    let t = enum_table(md);
     let tag = rd8(enum_tag_addr(v, md)) as u64;
     if tag < rd64(t) { rd64(t + 24 + 8 * tag) } else { 0 }
 }
@@ -1648,7 +1734,7 @@ pub extern "C" fn vw_enum_inject(v: u64, tag: u32, md: u64) {
 // Unused tag byte values are the extra inhabitants, counted down from 0xff.
 extern "C" fn vw_enum_get_tag(v: u64, empty: u32, md: u64) -> u32 {
     let vwt = vwt_of(md);
-    let at = rd64(rd64(md + 16) + 16);
+    let at = rd64(enum_table(md) + 16);
     get_tag_sp_generic(v, empty, vwt_size(vwt), vwt_xi(vwt), &|p, n| {
         let i = 0xff - rd8(p + at) as u32;
         if i < n { i + 1 } else { 0 }
@@ -1656,7 +1742,7 @@ extern "C" fn vw_enum_get_tag(v: u64, empty: u32, md: u64) -> u32 {
 }
 extern "C" fn vw_enum_store_tag(v: u64, which: u32, empty: u32, md: u64) {
     let vwt = vwt_of(md);
-    let at = rd64(rd64(md + 16) + 16);
+    let at = rd64(enum_table(md) + 16);
     store_tag_sp_generic(v, which, empty, vwt_size(vwt), vwt_xi(vwt), &|p, t, _| wr8(p + at, (0x100 - t) as u8));
 }
 

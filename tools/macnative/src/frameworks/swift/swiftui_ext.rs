@@ -925,8 +925,12 @@ extern "C" fn body_textfield_init<const SECURE: bool>(f: &mut abi::Frame) {
             break;
         }
     }
+    if swiftui::is_valid_binding(binding_id) {
+        heap::swift_retain(binding_id); // the node keeps it
+    }
     if placeholder.is_empty() {
-        for j in (bind_idx + 1)..14 {
+        // after the binding: its location, then its current text (two words)
+        for j in (bind_idx + 3)..14 {
             if looks_like_swift_string(f.arg(j), f.arg(j + 1)) {
                 let cand = stdlib::string_to_rust(f.arg(j), f.arg(j + 1));
                 if !cand.is_empty() {
@@ -947,10 +951,11 @@ crate::swift_entry!(obuntu_sui_securefield_init, body_textfield_init::<true>);
 
 // Toggle(isOn: Binding<Bool>, label: () -> Label)
 extern "C" fn body_toggle_init(f: &mut abi::Frame) {
-    let binding_id = f.arg(0);
-    let lbl_fn = f.arg(1);
-    let lbl_ctx = f.arg(2);
-    let lbl_md = f.arg(3);
+    // Binding<Bool> is (transaction, location, value)
+    let binding_id = heap::swift_retain(f.arg(1));
+    let lbl_fn = f.arg(3);
+    let lbl_ctx = f.arg(4);
+    let lbl_md = f.arg(5);
     let label_node = eval_view_closure(lbl_fn, lbl_ctx, lbl_md);
     let label = extract_node_title(&label_node);
     let id = store_ui_node(UiNode::Toggle { label, binding_id });
@@ -1235,31 +1240,32 @@ crate::swift_entry!(obuntu_sui_state_set, body_state_wrapped_set);
 extern "C" fn body_state_projected_get(f: &mut abi::Frame) {
     let val_ty = unwrap_state_val_ty(f.arg(0));
     let buf = resolve_state_buf(f.self_, val_ty);
-    let bid = make_box_binding(buf, val_ty);
-    if f.indirect >= 0x1000 {
-        wr64(f.indirect, bid);
-    }
-    f.ret1(bid);
+    swiftui::write_binding(f.indirect, make_box_binding(buf, val_ty), val_ty);
 }
 crate::swift_entry!(obuntu_sui_state_proj, body_state_projected_get);
 
-// EnvironmentValues & Environment
+// Environment(_ keyPath): arg0 = key path (+1), arg1 = Value
 extern "C" fn body_env_init(f: &mut abi::Frame) {
-    let kp = f.arg(0);
-    if f.indirect >= 0x1000 {
-        wr64(f.indirect, kp);
-    }
-    f.ret1(kp);
+    write_environment(f.indirect, f.arg(0), f.arg(1));
 }
 crate::swift_entry!(obuntu_sui_env_init, body_env_init);
-
-extern "C" fn body_env_wrapped_get(f: &mut abi::Frame) {
-    let val_ty = f.arg(0);
-    if f.indirect >= 0x1000 && val_ty >= 0x1000 {
-        unsafe { std::ptr::write_bytes(f.indirect as *mut u8, 0, metadata::size_of(val_ty)) };
-    }
+// Environment(_ objectType: Value.Type) for an @Observable class: arg0 = the class, arg1 = Value.
+// The class goes in a box, as the `keyPath` case holds a reference.
+extern "C" fn body_env_init_object(f: &mut abi::Frame) {
+    let value = if f.arg(1) >= 0x1000 { f.arg(1) } else { f.arg(0) };
+    write_environment(f.indirect, alloc_immortal_box(f.arg(0)), value);
 }
-crate::swift_entry!(obuntu_sui_env_get, body_env_wrapped_get);
+crate::swift_entry!(obuntu_sui_env_init_object, body_env_init_object);
+
+/// `Environment<value>.keyPath(what)`.
+fn write_environment(out: u64, what: u64, value: u64) {
+    wr64(out, what);
+    abi::wr8(out + metadata::size_of(value).max(8) as u64, 0);
+}
+/// What an `alloc_immortal_box` holds.
+pub(crate) fn box_payload(obj: u64) -> Option<u64> {
+    (obj >= 0x10000 && obj & 7 == 0 && rd64(obj) == sui_box_class_md()).then(|| rd64(obj + 16))
+}
 
 extern "C" fn body_with_animation(f: &mut abi::Frame) {
     // withAnimation(_ animation: Animation?, _ body: () throws -> Result) throws -> Result
@@ -1373,6 +1379,11 @@ extern "C" fn body_view_modifier(f: &mut abi::Frame) {
     let args = [self_md, mod_md];
     let mc_md = generic::swift_getGenericMetadata(metadata::STATE_COMPLETE, args.as_ptr() as u64, desc_modified_content()).value;
     let mod_off = if mc_md >= 0x1000 { abi::rd32(mc_md + 36) as u64 } else { metadata::size_of(self_md) as u64 };
+    if std::env::var_os("OBUNTU_MAC_DEBUG_MODIFIER").is_some() {
+        eprintln!("modifier: {} . {}", generic::full_type_name(self_md), generic::full_type_name(mod_md));
+        super::mirror::debug_layout(self_md, 6);
+        super::mirror::debug_layout(mod_md, 6);
+    }
     if f.self_ >= 0x1000 {
         metadata::vwt_init_with_copy(self_md, out, f.self_);
     }
@@ -2024,11 +2035,10 @@ pub fn resolve(name: &str) -> Option<u64> {
         "_$s7SwiftUI5StateV14projectedValueAA7BindingVyxGvg"
         | "_$s7SwiftUI9LazyStateV14projectedValueAA7BindingVyxGvg"
         | "_$s7SwiftUI10FocusStateV14projectedValueAC7BindingVyx_Gvg" => crate::entry_addr!(obuntu_sui_state_proj),
-        "_$s7SwiftUI11EnvironmentVyACyxGs7KeyPathCyAA0C6ValuesVxGcfC"
-        | "_$s7SwiftUI11EnvironmentVyACyxGxmcRlzC11Observation10ObservableRzlufC" => {
-            crate::entry_addr!(obuntu_sui_env_init)
+        "_$s7SwiftUI11EnvironmentVyACyxGs7KeyPathCyAA0C6ValuesVxGcfC" => crate::entry_addr!(obuntu_sui_env_init),
+        "_$s7SwiftUI11EnvironmentVyACyxGxmcRlzC11Observation10ObservableRzlufC" => {
+            crate::entry_addr!(obuntu_sui_env_init_object)
         }
-        "_$s7SwiftUI11EnvironmentV12wrappedValuexvg" => crate::entry_addr!(obuntu_sui_env_get),
         "_$s7SwiftUI17EnvironmentValuesVACycfC" => crate::entry_addr!(obuntu_sui_c0),
         "_$s7SwiftUI17EnvironmentValuesV11colorSchemeAA05ColorF0Ovg" => crate::entry_addr!(obuntu_sui_c1),
         "_$s7SwiftUI17EnvironmentValuesV11controlSizeAA07ControlF0Ovg" => crate::entry_addr!(obuntu_sui_c1),

@@ -170,38 +170,11 @@ pub fn make_generic_struct_desc(
     num_fields: u32,
     comp_fn: u64,
 ) -> u64 {
-    let m = module_desc(mod_name);
-    let fo_words = 2 + num_key_args;
-    let fo_size_words = ((num_fields + 1) / 2).max(1) as u16;
-    let pat = arena::alloc(24, 8);
-    arena::set_rel(pat, 0);
-    arena::set_rel(pat + 4, comp_fn);
-    wr32(pat + 8, 1); // has_extra = 1
-    arena::set_rel_indirect(pat + 12, metadata::builtins().empty_tuple);
-    abi::wr16(pat + 16, fo_words);
-    abi::wr16(pat + 18, fo_size_words);
-
-    let cache = arena::alloc(128, 8);
-    let param_bytes = ((num_key_args as usize) + 3) & !3;
-    let d = arena::alloc(28 + 16 + param_bytes, 8);
-    wr32(d, desc::CK_STRUCT | 0x80 | 0x40);
-    arena::set_rel(d + 4, m);
-    arena::set_rel(d + 8, arena::cstr(name));
-    arena::set_rel(d + 12, 0);
-    arena::set_rel(d + 16, 0);
-    wr32(d + 20, num_fields);
-    wr32(d + 24, fo_words as u32);
-    arena::set_rel(d + 28, cache);
-    arena::set_rel(d + 32, pat);
-    abi::wr16(d + 36, num_key_args);
-    abi::wr16(d + 38, 0);
-    abi::wr16(d + 40, num_key_args);
-    abi::wr16(d + 42, 0);
-    for i in 0..num_key_args as u64 {
-        wr8(d + 44 + i, desc::GP_HAS_KEY | desc::GP_KIND_TYPE);
-    }
-    sections::register_type_descriptor(d);
-    d
+    let reqs = super::gtype::requirements_of(mod_name, name);
+    let Some(params) = (num_key_args as usize).checked_sub(reqs.len()) else {
+        abi::fatal(&format!("{mod_name}.{name}: {num_key_args} key arguments cannot hold {} requirements", reqs.len()));
+    };
+    super::gtype::struct_desc(module_desc(mod_name), name, params as u16, &reqs, num_fields, comp_fn)
 }
 
 /// Build a Swift `ProtocolDescriptor` in the arena and register it.
@@ -1002,7 +975,7 @@ extern "C" fn vw_opt_inject_enum(val: u64, tag: u32, md: u64) {
     }
 }
 
-extern "C" fn complete_optional(md: u64, _ctx: u64, _pat: u64) -> generic::MetadataDependency {
+pub(crate) extern "C" fn complete_optional(md: u64, _ctx: u64, _pat: u64) -> generic::MetadataDependency {
     let elem = rd64(md + 16);
     if elem != 0 {
         generic::swift_checkMetadataState(0, elem);
@@ -1228,14 +1201,21 @@ pub extern "C" fn ma_result(req: u64, success: u64, failure: u64, failure_err_wt
     generic::swift_getGenericMetadata(req, args.as_ptr() as u64, desc_result())
 }
 
+/// `Range` / `ClosedRange`: `{ lowerBound: Bound, upperBound: Bound }`.
+extern "C" fn comp_range(md: u64, _ctx: u64, _pat: u64) -> generic::MetadataDependency {
+    let bound = rd64(md + 16);
+    generic::swift_checkMetadataState(0, bound);
+    metadata::init_generic_struct(md, 4, &[bound, bound]);
+    generic::MetadataDependency { metadata: 0, required_state: 0 }
+}
 pub fn desc_range() -> u64 {
     static D: OnceLock<u64> = OnceLock::new();
-    *D.get_or_init(|| make_generic_value_desc("Swift", "Range", false, 1, metadata::make_vwt(metadata::pod_spec(16, 7)), 0))
+    *D.get_or_init(|| make_generic_struct_desc("Swift", "Range", 2, 2, comp_range as *const () as u64))
 }
 
 pub fn desc_closed_range() -> u64 {
     static D: OnceLock<u64> = OnceLock::new();
-    *D.get_or_init(|| make_generic_value_desc("Swift", "ClosedRange", false, 1, metadata::make_vwt(metadata::pod_spec(16, 7)), 0))
+    *D.get_or_init(|| make_generic_struct_desc("Swift", "ClosedRange", 2, 2, comp_range as *const () as u64))
 }
 
 pub fn desc_unsafe_pointer() -> u64 {
@@ -1276,9 +1256,8 @@ extern "C" fn comp_indexing_iterator(md: u64, _ctx: u64, _pat: u64) -> generic::
         0
     };
     let index = if index >= 0x1000 { index } else { md_int() };
-    let tls = [metadata::vwt_of(elements) + 64, metadata::vwt_of(index) + 64];
     generic::swift_checkMetadataState(0, elements);
-    generic::swift_initStructMetadata(md, 0, 2, tls.as_ptr() as u64, md + 32);
+    metadata::init_generic_struct(md, 4, &[elements, index]);
     generic::MetadataDependency { metadata: 0, required_state: 0 }
 }
 
@@ -1293,7 +1272,7 @@ pub extern "C" fn ma_indexing_iterator(req: u64, elements: u64, wt: u64) -> meta
     generic::swift_getGenericMetadata(req, args.as_ptr() as u64, desc_indexing_iterator())
 }
 
-extern "C" fn ma_generic1_desc<const TAG: u8>(req: u64, t: u64) -> metadata::MetadataResponse {
+extern "C" fn ma_generic1_desc<const TAG: u8>(req: u64, t: u64, wt: u64) -> metadata::MetadataResponse {
     let d = match TAG {
         0 => desc_range(),
         1 => desc_closed_range(),
@@ -1303,8 +1282,7 @@ extern "C" fn ma_generic1_desc<const TAG: u8>(req: u64, t: u64) -> metadata::Met
         5 => desc_unsafe_mutable_buffer_pointer(),
         _ => return metadata::MetadataResponse { value: 0, state: metadata::STATE_COMPLETE },
     };
-    let args = [t];
-    generic::swift_getGenericMetadata(req, args.as_ptr() as u64, d)
+    super::gtype::access(req, d, [t, wt, 0])
 }
 
 pub fn make_generic_conformance_desc(
@@ -3708,7 +3686,10 @@ pub fn int_hashable_wt() -> u64 {
 /// `Key: Hashable` argument of `Dictionary` metadata built from a mangled name) find them.
 pub fn register_builtin_conformances() {
     static DONE: OnceLock<()> = OnceLock::new();
-    DONE.get_or_init(super::protocols::register_plain_tables);
+    DONE.get_or_init(|| {
+        super::protocols::register_plain_tables();
+        super::container_eq::register();
+    });
 }
 
 pub fn never_error_wt() -> u64 {
@@ -5764,7 +5745,7 @@ fn read_binary_int_arg(ptr: u64, md: u64) -> i128 {
 
 fn t_duration() -> (u64, u64) {
     static T: OnceLock<(u64, u64)> = OnceLock::new();
-    *T.get_or_init(|| make_value_type("Swift", "Duration", false, metadata::builtins().i128))
+    *T.get_or_init(|| make_struct_type("Swift", "Duration", &[md_uint64(), md_int64()]))
 }
 
 pub fn md_duration() -> u64 {

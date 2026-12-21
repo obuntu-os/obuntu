@@ -371,3 +371,41 @@ mod tests {
         assert_eq!(DISPOSE_COUNT.load(std::sync::atomic::Ordering::SeqCst), before + 1, "final ObjC release must run dispose helper");
     }
 }
+
+// ---------------------------------------------------------------- blocks made in Rust
+
+#[repr(C)]
+struct RustBlock {
+    isa: u64,
+    flags: i32,
+    reserved: i32,
+    invoke: u64,
+    desc: *const RustBlockDesc,
+    body: *const (dyn Fn(&[u64]) + Send + Sync),
+}
+#[repr(C)]
+struct RustBlockDesc {
+    reserved: u64,
+    size: u64,
+}
+static RUST_BLOCK_DESC: RustBlockDesc = RustBlockDesc { reserved: 0, size: std::mem::size_of::<RustBlock>() as u64 };
+
+unsafe extern "C" fn rust_block_invoke(b: *const RustBlock, a0: u64, a1: u64, a2: u64, a3: u64) {
+    let body = (*b).body;
+    (*body)(&[a0, a1, a2, a3]);
+}
+
+/// A long-lived (global-style) block that runs `f` with its first four integer arguments every
+/// time it is called (observers, handlers that fire many times).
+pub fn rust_block(f: impl Fn(&[u64]) + Send + Sync + 'static) -> u64 {
+    let body: Box<dyn Fn(&[u64]) + Send + Sync> = Box::new(f);
+    let b = Box::new(RustBlock {
+        isa: &NS_GLOBAL as *const u8 as u64,
+        flags: IS_GLOBAL,
+        reserved: 0,
+        invoke: rust_block_invoke as usize as u64,
+        desc: &RUST_BLOCK_DESC,
+        body: Box::into_raw(body),
+    });
+    Box::into_raw(b) as u64
+}

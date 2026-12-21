@@ -615,6 +615,9 @@ fn extract_class_object(src: u64, src_ty: u64) -> Option<u64> {
 pub extern "C" fn swift_dynamicCast(dst: u64, src: u64, src_ty: u64, dst_ty: u64, flags: usize) -> bool {
     let take = flags & DCF_TAKE_ON_SUCCESS != 0;
     let ok = cast_inner(dst, src, src_ty, dst_ty, take);
+    if std::env::var_os("OBUNTU_MAC_DEBUG_CASTS").is_some() {
+        eprintln!("cast {} -> {}: {ok}", generic::type_name(src_ty, true), generic::type_name(dst_ty, true));
+    }
     if ok {
         return true;
     }

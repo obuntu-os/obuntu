@@ -216,8 +216,7 @@ fn heap_alloc(n: u64) -> u64 {
 }
 
 fn range_of(index: u64) -> u64 {
-    let args = [index];
-    generic::swift_getGenericMetadata(metadata::STATE_COMPLETE, args.as_ptr() as u64, stdlib::desc_range()).value
+    super::gtype::instantiate(stdlib::desc_range(), &[index])
 }
 
 fn destroy_range(r: Slot, index: u64) {

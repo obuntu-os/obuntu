@@ -264,6 +264,27 @@ pub fn default_witness(req: u64) -> u64 {
 
 /// Slots the runtime reads by number.
 const FIXED: &[(&str, &[&str])] = &[
+    // Combine: base protocols first, as apps load their tables by position
+    ("Publisher", &["assoc:Output", "assoc:Failure", "7FailureAC_s5ErrorTn", "7receive10subscriberyqd___tAA10SubscriberRd__7FailureQyd__AGRtz5InputQyd__6OutputRtzlFTq"]),
+    ("Subscriber", &[
+        "AA06CustomA21IdentifierConvertibleTb",
+        "assoc:Input",
+        "assoc:Failure",
+        "7FailureAC_s5ErrorTn",
+        "7receive12subscriptionyAA12Subscription_p_tFTq",
+        "7receiveyAA11SubscribersO6DemandV5InputQzFTq",
+        "7receive10completionyAA11SubscribersO10CompletionOy_7FailureQzG_tFTq",
+    ]),
+    ("Subscription", &["AA11CancellableTb", "AA06CustomA21IdentifierConvertibleTb", "7requestyyAA11SubscribersO6DemandVFTq"]),
+    ("Subject", &[
+        "AA9PublisherTb",
+        "4sendyy6OutputQzFTq",
+        "4send10completionyAA11SubscribersO10CompletionOy_7FailureQzG_tFTq",
+        "4send12subscriptionyAA12Subscription_p_tFTq",
+    ]),
+    ("ConnectablePublisher", &["AA0B0Tb", "7connectAA11Cancellable_pyFTq"]),
+    ("Cancellable", &["6cancelyyFTq"]),
+    ("CustomCombineIdentifierConvertible", &["07combineC0AA0aC0VvgTq"]),
     ("Equatable", &["2eeoiySbx_xtFZTq"]),
     ("Hashable", &["SQTb", "9hashValueSivgTq", "4hash4intoys6HasherVz_tFTq", "13_rawHashValue4seedS2i_tFTq"]),
     ("Comparable", &["SQTb"]),
@@ -340,7 +361,7 @@ fn slots() -> &'static Mutex<Slots> {
     S.get_or_init(|| Mutex::new(Slots::default()))
 }
 
-fn protocol_descriptor(module: &str, name: &str) -> u64 {
+pub fn protocol_descriptor(module: &str, name: &str) -> u64 {
     if module == "Swift" {
         return stdlib::swift_protocol(name);
     }
@@ -377,6 +398,24 @@ pub fn requirement(symbol: &str) -> Option<u64> {
         slots().lock().unwrap().names.insert(addr, (mangle(&r.module, &r.protocol), a));
     }
     Some(addr)
+}
+
+/// `(protocol, requirement descriptor)` of associated type `name` in the runtime's own protocols:
+/// in `proto`, or (when 0) in every one known to declare it.
+pub fn assoc_requirements(proto: u64, name: &str) -> Vec<(u64, u64)> {
+    let key = format!("assoc:{name}");
+    let at = |p: u64, slot: u32| (p, desc::protocol_requirements_start(p) + 8 * slot as u64);
+    if proto != 0 {
+        if !super::arena::contains(proto) {
+            return Vec::new(); // the app's own protocol: its records are in `__swift5_assocty`
+        }
+        let r = Requirement { module: String::new(), protocol: desc::name(proto), key, assoc: Some(name.to_string()) };
+        return vec![at(proto, slot_of(proto, &r))];
+    }
+    let mut v: Vec<(u64, u64)> =
+        slots().lock().unwrap().by_key.iter().filter(|((_, k), _)| *k == key).map(|((p, _), &i)| at(*p, i)).collect();
+    v.sort_unstable();
+    v
 }
 
 /// `(protocol stem, associated type name)` of a `Tl` / `Tn` requirement descriptor.

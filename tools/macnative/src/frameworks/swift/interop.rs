@@ -149,12 +149,14 @@ pub fn is_native_object(obj: u64) -> bool {
 /// Releases any Objective-C associated objects attached to it.
 pub fn will_free_native(obj: u64) {
     objc::remove_associated_objects(obj);
+    super::combine::classes::forget_object(obj);
 }
 
 /// For a Swift class whose ObjC ancestor uses ObjC reference counting:
 /// run `objc_destructInstance`-equivalent cleanup (associated objects + ObjC
 /// weak slots) and free the instance.
 pub fn objc_destruct_and_free(obj: u64) {
+    super::combine::classes::forget_object(obj);
     objc::destruct_and_free_object(obj);
 }
 

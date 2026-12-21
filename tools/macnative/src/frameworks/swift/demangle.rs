@@ -81,7 +81,8 @@ enum Node {
     /// Generic parameter (depth, index)
     GenericParam(usize, usize),
     /// Dependent member (base, assoc_name)
-    DependentMember(Box<Node>, String),
+    /// `Base.Name`, with the protocol that declares it when the mangling names one (else 0).
+    DependentMember(Box<Node>, String, u64),
     TupleElt(Option<String>, u64),
     /// `_`: Swift's `FirstElementMarker` (sits on top of the first element of a
     /// tuple / protocol list / generic argument level).
@@ -482,9 +483,9 @@ impl Parser {
             Node::GenericParam(depth, idx) => self.resolve_generic_param(*depth, *idx),
             Node::Protocol(p) => metadata::existential_metadata(false, 0, &[*p]),
             Node::ObjCProtocol(p) => metadata::existential_metadata(true, 0, &[*p | 1]),
-            Node::DependentMember(base, assoc_name) => {
+            Node::DependentMember(base, assoc_name, proto) => {
                 let bmd = self.instantiate_node(base);
-                resolve_associated_type(bmd, assoc_name)
+                resolve_associated_type(bmd, assoc_name, *proto)
             }
             Node::Flagged(_, m) => *m,
             Node::TupleElt(_, m) => *m,
@@ -902,7 +903,15 @@ impl Parser {
                             Node::Metadata(stdlib::lookup_c_struct_metadata(&name))
                         }
                     } else {
-                        nominal_node(&mod_name, &name)
+                        match &parent {
+                            // nested type: the one declared in that parent
+                            Some(Node::Context(pd)) => sections::find_types(&mod_name, &name)
+                                .into_iter()
+                                .find(|&d| desc::parent(d) == *pd)
+                                .map(Node::Context)
+                                .unwrap_or_else(|| nominal_node(&mod_name, &name)),
+                            _ => nominal_node(&mod_name, &name),
+                        }
                     };
                     self.subs.push(n.clone());
                     self.stack.push(n);
@@ -1090,18 +1099,21 @@ impl Parser {
                     }
                     let with_proto = matches!(sub, b'a' | b'y' | b'z' | b'A' | b'Y' | b'Z');
                     let is_chain = sub.is_ascii_uppercase();
-                    let pop_assoc = |stack: &mut Vec<Node>| -> String {
+                    let pop_assoc = |stack: &mut Vec<Node>| -> (String, u64) {
+                        let mut proto = 0;
                         if with_proto
                             && matches!(
                                 stack.last(),
                                 Some(Node::Protocol(_) | Node::ObjCProtocol(_) | Node::Context(_) | Node::ProtocolList(_))
                             )
                         {
-                            stack.pop();
+                            if let Some(Node::Protocol(p)) = stack.pop() {
+                                proto = p;
+                            }
                         }
                         match stack.pop() {
-                            Some(Node::Ident(s)) => s,
-                            _ => String::new(),
+                            Some(Node::Ident(s)) => (s, proto),
+                            _ => (String::new(), 0),
                         }
                     };
                     let mut names = Vec::new();
@@ -1112,7 +1124,7 @@ impl Parser {
                                 break;
                             }
                             let a = pop_assoc(&mut self.stack);
-                            if a.is_empty() {
+                            if a.0.is_empty() {
                                 break;
                             }
                             names.push(a);
@@ -1135,8 +1147,8 @@ impl Parser {
                         _ => self.stack.pop(),
                     };
                     if let Some(mut cur) = base {
-                        for assoc in names {
-                            cur = Node::DependentMember(Box::new(cur), assoc);
+                        for (assoc, proto) in names {
+                            cur = Node::DependentMember(Box::new(cur), assoc, proto);
                             self.subs.push(cur.clone());
                         }
                         self.stack.push(cur);
@@ -1377,10 +1389,24 @@ pub fn instantiate_descriptor(d: u64, args: &[u64]) -> u64 {
     generic::swift_getSingletonMetadata(metadata::STATE_COMPLETE, d).value
 }
 
-/// Resolve an associated type by name on `base_md` (using `__swift5_assocty` or stdlib defaults).
-pub(crate) fn resolve_associated_type(base_md: u64, assoc_name: &str) -> u64 {
+/// Resolve associated type `assoc_name` of `base_md`: from the app's `__swift5_assocty` records,
+/// else through the type's conformance to the declaring protocol `proto` (0: any protocol of ours
+/// with such an associated type). 0 when the type has none.
+pub(crate) fn resolve_associated_type(base_md: u64, assoc_name: &str, proto: u64) -> u64 {
     if base_md == 0 || assoc_name.is_empty() {
         return 0;
+    }
+    if let Some(md) = resolve_assoc_from_sections(base_md, assoc_name) {
+        return md;
+    }
+    for (p, req) in super::protocols::assoc_requirements(proto, assoc_name) {
+        let wt = conformance::swift_conformsToProtocol2(base_md, p);
+        if wt != 0 {
+            let md = conformance::swift_getAssociatedTypeWitness(0, wt, base_md, desc::protocol_requirements_base(p), req).value;
+            if md != 0 {
+                return md;
+            }
+        }
     }
     match assoc_name {
         "Element" => {
@@ -1405,10 +1431,11 @@ pub(crate) fn resolve_associated_type(base_md: u64, assoc_name: &str) -> u64 {
         }
         _ => {}
     }
-    if let Some(md) = resolve_assoc_from_sections(base_md, assoc_name) {
-        return md;
-    }
-    metadata::any_metadata()
+    eprintln!(
+        "obuntu-mac: swift: no associated type {assoc_name} found for {}",
+        generic::full_type_name(base_md)
+    );
+    0
 }
 
 fn resolve_assoc_from_sections(base_md: u64, assoc_name: &str) -> Option<u64> {

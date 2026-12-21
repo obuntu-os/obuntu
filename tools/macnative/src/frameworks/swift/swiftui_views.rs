@@ -41,7 +41,7 @@ fn stack_init<const VERTICAL: bool>(f: &mut abi::Frame) {
     }
     let desc = if VERTICAL { swiftui::desc_vstack() } else { swiftui::desc_hstack() };
     let md = instantiate(desc, &[content_md, f.arg(6)]);
-    let content_off = if md >= 0x1000 { field_offset(md, 24, 1) } else { 24 };
+    let content_off = if md >= 0x1000 { super::gtype::field_offset(md, 1) } else { 24 };
     wr64(out, f.arg(0));
     wr64(out + 8, f.arg(1));
     wr64(out + 16, f.arg(2) & 1);

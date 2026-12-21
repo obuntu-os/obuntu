@@ -247,8 +247,16 @@ crate::swift_entry!(obuntu_env_init_empty, body_env_init_empty);
 // The wrapper holds the key path it was declared with (or, for `@Environment(T.self)`, the
 // observable type); the value comes from the environment of the view being evaluated.
 extern "C" fn body_environment_get(f: &mut Frame) {
-    let value_ty = f.arg(0);
+    // passed Environment<Value> (its value is indirect), or Value itself
+    let md = f.arg(0);
+    let value_ty = if generic::descriptor_of(md) == super::swiftui::desc_environment() { rd64(generic::generic_args_ptr(md)) } else { md };
+    if super::abi::rd8(f.self_ + metadata::size_of(value_ty).max(8) as u64) == 1 {
+        // `.value`: already resolved
+        metadata::vwt_init_with_copy(value_ty, f.indirect, f.self_);
+        return;
+    }
     let what = rd64(f.self_);
+    let what = super::swiftui_ext::box_payload(what).unwrap_or(what);
     let mut env = retain(current());
     let root = &mut env as *mut u64 as u64;
     if std::env::var_os("OBUNTU_MAC_DEBUG").is_some() {

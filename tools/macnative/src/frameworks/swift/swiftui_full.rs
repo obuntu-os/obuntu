@@ -9,7 +9,7 @@
 #![allow(non_snake_case, dead_code)]
 
 use super::abi::{self, rd64, wr64};
-use super::{metadata, stdlib, swiftui};
+use super::{heap, metadata, stdlib, swiftui};
 use crate::frameworks::coregraphics::cg::{context, geom::{CGPoint, CGRect, CGSize}, path};
 use crate::frameworks::objc;
 
@@ -396,10 +396,10 @@ extern "C" fn body_make_textfield(f: &mut abi::Frame) {
     for i in 1..6 {
         let cand = f.arg(i);
         if swiftui::is_valid_binding(cand) {
-            binding_id = cand;
-            // Check following args for an optional prompt: Text?
-            if placeholder.is_empty() && i + 2 < 6 && is_swift_str(f.arg(i + 1), f.arg(i + 2)) {
-                placeholder = stdlib::string_to_rust(f.arg(i + 1), f.arg(i + 2));
+            binding_id = heap::swift_retain(cand);
+            // The binding's current text (two words) comes next, then an optional prompt: Text?
+            if placeholder.is_empty() && is_swift_str(f.arg(i + 3), f.arg(i + 4)) {
+                placeholder = stdlib::string_to_rust(f.arg(i + 3), f.arg(i + 4));
             }
             break;
         }

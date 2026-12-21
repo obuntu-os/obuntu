@@ -567,6 +567,15 @@ crate::swift_entry!(obuntu_synth_class_destroy, synth_class_destroy_body);
 
 /// Nominal type descriptor this module synthesizes for a resilient framework type stem
 /// (`_$s7Combine18PassthroughSubjectC`), shared with its `Ma` accessor and `N`/`Mf` metadata.
+/// Whether `d` is a type descriptor made here for a type this runtime does not define, with a
+/// layout that is only a safe upper bound.
+pub fn is_synthesized(d: u64) -> bool {
+    d != 0
+        && type_registry().lock().unwrap().iter().any(|(stem, &p)| {
+            unsafe { &*(p as *const SynthTypeEntry) }.desc == d && known_frozen_struct_layout(stem).is_none()
+        })
+}
+
 pub fn synth_type_descriptor(stem: &str, kind_ch: u8) -> u64 {
     get_or_create_type(stem, kind_ch).desc
 }
@@ -884,6 +893,9 @@ fn resolve_uncached(name: &str) -> Option<u64> {
 
     // 5. Protocol Conformance Descriptors (*Mc) & Witness Tables (*WP)
     if name.ends_with("Mc") {
+        if std::env::var_os("OBUNTU_MAC_DEBUG_SYNTH").is_some() {
+            eprintln!("synth-conformance {name}");
+        }
         // Parse conforming type stem if nominal (e.g. `_$s7Combine4JustV...Mc`) so `conformance.rs` matches!
         let ty_desc = extract_conforming_type_desc(name);
         let proto = extract_conforming_proto_desc(name);
@@ -892,6 +904,9 @@ fn resolve_uncached(name: &str) -> Option<u64> {
         return Some(cd);
     }
     if name.ends_with("WP") {
+        if std::env::var_os("OBUNTU_MAC_DEBUG_SYNTH").is_some() {
+            eprintln!("synth-conformance {name}");
+        }
         let ty_desc = extract_conforming_type_desc(name);
         let proto = extract_conforming_proto_desc(name);
         let witnesses = [0u64; 16];
