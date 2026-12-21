@@ -37,27 +37,37 @@ def settings_catalog() -> str:
         return ""
 
 
+# Key order the Obuntu actors are trained to write: arguments first, the caption ("say") last.
+# llama.cpp turns a JSON schema into a grammar that emits properties in this order and required keys
+# first, so requiring "say" (or listing it early) made the actors close the object straight after the
+# caption: under the old schema Actor-lite dropped every open_app target (211/211), kept the set
+# capability 15% of the time and never kept an open_url URL (obuntu-ai docs/models/intent-kinds.md).
+TRAINED_KEY_ORDER = ("action", "element_id", "target", "capability", "value", "x", "y", "x2", "y2", "text",
+                     "submit", "direction", "amount", "say")
+
+
 def action_schema(mode: str, element_ids: list[str] | None = None) -> dict[str, Any]:
     props: dict[str, Any] = {
         "action": {"type": "string", "enum": list(ELEMENT_ACTIONS if mode == "elements" else PIXEL_ACTIONS)},
-        "text": {"type": "string", "description": "Text to type, key combo (Ctrl+L), URL, app name, question or final summary"},
+        "target": {"type": "string", "description": "For open_app / focus_window / switch_tab / recipe / macro: "
+                                                    "the app, window, tab, recipe or macro name"},
+        "capability": {"type": "string", "description": "For set: setting id, e.g. audio.volume"},
+        "value": {"type": "string", "description": "For set: new value, e.g. dark, 40, on, +10"},
+        "text": {"type": "string", "description": "Text to type, key combo (Ctrl+L), URL, question or final summary"},
         "submit": {"type": "boolean"},
         "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
         "amount": {"type": "integer"},
         "say": {"type": "string", "description": "4-10 word caption shown to the user"},
-        "capability": {"type": "string", "description": "For set: setting id, e.g. audio.volume"},
-        "value": {"type": "string", "description": "For set: new value, e.g. dark, 40, on, +10"},
     }
     if mode == "elements":
         ids = list(dict.fromkeys(element_ids or []))
         props["element_id"] = {"type": "string", "enum": ids + ["none"]} if ids else {"type": "string"}
-        props["target"] = {"type": "string", "description": "App, window, tab, recipe or macro name"}
     else:
-        props["x"] = {"type": "integer", "minimum": 0, "maximum": 1000}
-        props["y"] = {"type": "integer", "minimum": 0, "maximum": 1000}
-        props["x2"] = {"type": "integer", "minimum": 0, "maximum": 1000}
-        props["y2"] = {"type": "integer", "minimum": 0, "maximum": 1000}
-    return {"type": "object", "properties": props, "required": ["action", "say"]}
+        for k in ("x", "y", "x2", "y2"):
+            props[k] = {"type": "integer", "minimum": 0, "maximum": 1000}
+    ordered = {k: props[k] for k in TRAINED_KEY_ORDER if k in props}
+    # Only "action" is required: a required caption is emitted before the arguments (see above).
+    return {"type": "object", "properties": ordered, "required": ["action"]}
 
 
 _RULES_COMMON = (
