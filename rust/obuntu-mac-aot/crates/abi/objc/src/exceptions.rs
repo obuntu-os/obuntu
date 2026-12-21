@@ -351,3 +351,34 @@ fn trace_throw(obj: *mut c_void, class_name: *const c_char) {
     let cls = if class_name.is_null() { "?".into() } else { unsafe { std::ffi::CStr::from_ptr(class_name) }.to_string_lossy() };
     eprintln!("[objc] throw {cls} name='{}' reason='{}'", text("name"), text("reason"));
 }
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod escape_tests {
+    use super::*;
+
+    static CAUGHT: AtomicUsize = AtomicUsize::new(0);
+
+    fn reporter(obj: *mut c_void) -> bool {
+        CAUGHT.store(obj as usize, Ordering::SeqCst);
+        true
+    }
+
+    unsafe extern "C-unwind" fn raises(obj: *mut c_void) {
+        crate::sync_eh::objc_exception_throw(obj);
+    }
+
+    #[test]
+    fn objc_exception_escaping_a_callout_reaches_the_run_loop_reporter() {
+        if cxx_abi("__cxa_throw").is_none() {
+            return;
+        }
+        set_unwinding_enabled(true);
+        set_runloop_exception_reporter(reporter);
+        obuntu_abi_darwin::guest_call::set_caught_exception_handler(handle_escaped_exception);
+        let cls = crate::runtime::objc_getClass(c"NSObject".as_ptr());
+        let obj = crate::dispatch::objc_alloc_init(cls);
+        assert!(!obj.is_null());
+        assert!(!obuntu_abi_darwin::guest_call::call_catching(raises, obj));
+        assert_eq!(CAUGHT.load(Ordering::SeqCst), obj as usize);
+    }
+}
