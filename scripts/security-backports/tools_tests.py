@@ -273,6 +273,20 @@ class PointRelease(unittest.TestCase):
         self.assertEqual(pr.closure_problems(built, {"libxcore1"}), [])      # not needed by it; others simply stay on Ubuntu's
         self.assertIn("not built by this source", pr.closure_problems(built, {"libxcore1", "ghost"})[0])
 
+    def test_smoke_groups_split_conflicting_alternatives(self):
+        v = "(= 7:8.0.1-3)"                            # ffmpeg's real relations, all of them allow-listed
+        info = {"ffmpeg": ("", "libavcodec62 (>= 7:8.0.1), libavformat62 (>= 7:8.0.1)"),
+                "libavcodec62": ("", ""), "libavformat62": ("", f"libavcodec62 {v}"),
+                "libavcodec-extra62": ("libavcodec62", ""), "libavcodec-extra": ("", f"libavcodec-extra62 {v}"),
+                "libavformat-extra62": ("libavformat62", f"libavcodec62 {v}"), "libavformat-extra": ("", f"libavformat-extra62 {v}")}
+        self.assertEqual(pr.smoke_groups(info), [["ffmpeg", "libavcodec62", "libavformat62"],
+                                                 ["libavcodec-extra62", "libavcodec-extra"], ["libavformat-extra62", "libavformat-extra"]])
+        for g in pr.smoke_groups(info):
+            self.assertFalse(any(b in pr._dep_names(info[a][0]) for a in g for b in g))
+        # both sides declare it: exactly one is the alternative; "a | b" does not tie a package to b
+        self.assertEqual(pr.smoke_groups({"a": ("b", ""), "b": ("a", ""), "c": ("", "a | b")}), [["a", "c"], ["b"]])
+        self.assertEqual(pr.smoke_groups({"x": ("old-x (<< 2)", ""), "y": ("", "x")}), [["x", "y"]])   # no alternatives
+
     def test_tests_evidence(self):
         self.assertEqual(pr.tests_evidence("100% tests passed, 0 tests failed out of 40")[0], "passed")
         self.assertEqual(pr.tests_evidence("90% tests passed, 10 tests failed out of 100")[0], "failed")
