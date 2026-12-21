@@ -33,6 +33,7 @@ ColumnLayout {
     property var caCard: null
     property bool loaded: false
     property var pair: null
+    property bool more: false               // "More settings": networks, certificates, phone screen
     property real pairEnds: 0
     property int pairLeft: 0
     property int pairDevices: 0
@@ -224,7 +225,7 @@ ColumnLayout {
         Text {
             Layout.fillWidth: true; wrapMode: Text.Wrap
             text: !ph.info.allowed ? String(ph.info.why_not)
-                  : "See Obuntu's notifications and answer its approval and password cards from your phone, over Tailscale or a private network you choose. Each phone is paired once by QR code and signs every request. Off by default."
+                  : "Get this computer's alerts on your phone and answer its password and permission requests there."
             color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
         }
     }
@@ -243,7 +244,9 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: Theme.space2
 
-        // ---------------- pairing QR
+        // ---------------- phones
+        ObSection { text: "Your phones" }
+        // pairing QR: right where Pair a phone was clicked, with the three steps next to it
         ColumnLayout {
             visible: !!ph.pair
             Layout.fillWidth: true
@@ -272,13 +275,13 @@ ColumnLayout {
                 }
             }
             Text {
-                Layout.fillWidth: true; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter
-                text: "Scan with the phone's camera. The code works once, for " + ph.pairLeft + " more seconds."
-                color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                text: "1  Open Obuntu Companion on your phone\n2  Tap Scan the code and point it here\n3  Type your password for " + (ph.info.pair_user ? "\"" + ph.info.pair_user + "\"" : "this computer")
+                color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm; lineHeight: 1.3
             }
             Text {
                 Layout.fillWidth: true; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter
-                text: "The phone will also ask for the login password of " + (ph.info.pair_user ? "\"" + ph.info.pair_user + "\"" : "your account") + " on this computer: the code alone does not pair it."
+                text: "This code works once, for " + ph.pairLeft + " more seconds."
                 color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
             }
             ObButton {
@@ -290,137 +293,58 @@ ColumnLayout {
             }
         }
 
-        // ---------------- networks
-        ObSection { text: "Where it listens" }
+        ObButton {
+            visible: !ph.pair
+            Layout.fillWidth: true
+            kind: "primary"
+            implicitHeight: 36
+            icon: "󰏲"
+            text: (ph.info.devices || []).length ? "Pair another phone" : "Pair a phone"
+            description: "Shows a code to scan with the Obuntu Companion app"
+            enabled_: (ph.info.urls || []).length > 0 && !pairProc.running
+            onClicked: ph.startPair()
+        }
         Text {
+            visible: (ph.info.devices || []).length === 0 && !ph.pair
             Layout.fillWidth: true; wrapMode: Text.Wrap
-            text: {
-                const ifaces = Array.from(new Set((ph.info.urls || []).map(u => u.iface)));
-                if (ifaces.length > 0) return "Listening on " + ifaces.join(", ") + " only.";
-                return ph.info.running ? "Starting…" : "Not listening yet: connect Tailscale, or choose a private network below.";
-            }
+            text: "No phone yet. Install Obuntu Companion on your phone, then pair it here."
             color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
         }
         Repeater {
-            model: (ph.info.interfaces || []).filter(i => i.usable)
+            model: ph.info.devices || []
             delegate: RowLayout {
                 required property var modelData
                 Layout.fillWidth: true
                 spacing: 10
-                ObToggle {
-                    label: "Listen on " + modelData.name
-                    checked: modelData.chosen || (modelData.name === ph.info.default_interface && !(ph.info.interfaces || []).some(i => i.chosen))
-                    onToggled: ph.cmd(["interface", checked ? "remove" : "add", modelData.name])
-                }
-                Text {
-                    Layout.fillWidth: true; elide: Text.ElideRight
-                    text: modelData.name + " · " + (modelData.kind === "tailscale" ? "Tailscale" : modelData.kind === "vpn" ? "VPN" : "local network")
-                    color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm
-                }
-                ObButton {
-                    visible: modelData.chosen && modelData.kind !== "tailscale"
-                    kind: "secondary"
-                    implicitHeight: 24
-                    text: "Allow in firewall"
-                    description: "Obuntu's firewall blocks incoming connections; this lets your phone reach it on " + modelData.name + " (asks for your password)"
-                    onClicked: ph.cmd(["firewall", "allow", modelData.name])
-                }
-            }
-        }
-
-        // ---------------- connection security (HTTPS certificate)
-        ObSection { text: "Secure connection" }
-        RowLayout {
-            visible: ph.info.tls_mode === "tailscale"
-            Layout.fillWidth: true
-            spacing: 8
-            ObChip {
-                text: "Trusted"
-                selected: true
-                tone: "ok"
-                accessibleName: "Trusted HTTPS certificate"
-            }
-            Text {
-                Layout.fillWidth: true; wrapMode: Text.Wrap
-                text: "Trusted HTTPS certificate (Tailscale)"
-                color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm
-                Accessible.role: Accessible.StaticText
-                Accessible.name: text
-            }
-        }
-        ColumnLayout {
-            visible: ph.info.tls_mode !== "tailscale"
-            Layout.fillWidth: true
-            spacing: 6
-            ObButton {
-                visible: !ph.caCard
-                kind: "secondary"
-                implicitHeight: 28
-                text: "Fix SSL on phone (Install CA)"
-                description: "Shows a QR code for a one-time certificate setup page: iPhone and Android, no more security warning"
-                enabled_: !!ph.info.ca_setup_url && !caProc.running
-                onClicked: ph.startCa()
-            }
-            ColumnLayout {
-                visible: !!ph.caCard
-                Layout.fillWidth: true
-                spacing: 6
-                Rectangle {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: 200; Layout.preferredHeight: 200
-                    radius: Theme.radiusSm
-                    color: "white"   // lint-ok: a QR code is always black on white
-                    Canvas {
-                        id: caCanvas
-                        anchors.fill: parent; anchors.margins: 8
-                        property var modules: ph.caCard ? ph.caCard.qr : []
-                        Accessible.role: Accessible.Graphic
-                        Accessible.name: "Certificate setup QR code"
-                        onModulesChanged: requestPaint()
-                        onPaint: {
-                            const ctx = getContext("2d");
-                            ctx.fillStyle = "white"; ctx.fillRect(0, 0, width, height);   // lint-ok: QR colours
-                            const m = modules || [], n = m.length;
-                            if (!n) return;
-                            const sz = Math.floor(Math.min(width, height) / n), off = Math.floor((width - sz * n) / 2);
-                            ctx.fillStyle = "black";   // lint-ok: QR colours
-                            for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (m[y][x]) ctx.fillRect(off + x * sz, off + y * sz, sz, sz);
-                        }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 0
+                    Text { text: modelData.name; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd; elide: Text.ElideRight; Layout.fillWidth: true; textFormat: Text.PlainText }
+                    Text {
+                        text: (modelData.last_seen ? "Last connected " + String(modelData.last_seen).slice(0, 16).replace("T", " ") : "Not connected yet")
+                              + (modelData.allow_polkit ? " · answers password requests" : "")
+                        Layout.fillWidth: true; elide: Text.ElideRight
+                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                     }
                 }
-                Text {
-                    Layout.fillWidth: true; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter
-                    text: "Scan with the phone's camera, then follow the three steps on the page. It holds no passwords or pairing code."
-                    color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm
-                }
-                Text {
-                    Layout.fillWidth: true; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter
-                    text: ph.caCard ? String(ph.caCard.url) : ""
-                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
-                    textFormat: Text.PlainText
-                }
                 ObButton {
-                    Layout.alignment: Qt.AlignHCenter
                     kind: "secondary"
                     implicitHeight: 28
-                    text: "Done"
-                    onClicked: ph.endCa()
+                    text: "Remove"
+                    accessibleName: "Remove " + modelData.name
+                    description: "Unpair " + modelData.name + ": it stops working at once"
+                    onClicked: ph.cmd(["remove", modelData.id])
                 }
-            }
-            Text {
-                Layout.fillWidth: true; wrapMode: Text.Wrap
-                text: "Tip: turn on HTTPS Certificates in your Tailscale admin console and this computer gets an automatic, trusted Let's Encrypt certificate: nothing to install on the phone."
-                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
             }
         }
 
         // ---------------- prompts on the phone
-        ObSection { text: "Passwords and permissions on the phone" }
+        ObSection { text: "On your phone" }
         RowLayout {
             Layout.fillWidth: true
             spacing: 10
             ObToggle {
-                label: "Root & permission prompts on phone"
+                label: "Password and permission requests"
                 enabled: !!ph.info.polkit_allowed && (ph.info.devices || []).length > 0 && !actProc.running
                 checked: !!ph.info.polkit_enabled
                 onToggled: ph.cmd(["polkit", checked ? "off" : "on"])
@@ -429,7 +353,7 @@ ColumnLayout {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
                 text: !ph.info.polkit_allowed ? String(ph.info.polkit_why)
                       : (ph.info.devices || []).length === 0 ? "Pair a phone first."
-                      : "Administrator password prompts (system settings, updates, pkexec, sudo from a panel) and new USB devices also appear on your phone. Answer at the computer or on the phone: the first answer wins."
+                      : "Admin password requests and new USB devices also show on your phone. Answer on either: the first answer wins."
                 color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
             }
         }
@@ -446,7 +370,7 @@ ColumnLayout {
             Text {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
                 text: !ph.info.locked_allowed ? String(ph.info.locked_why)
-                      : "The screen stays locked and nothing is typed into it; you approve or authenticate on your phone and background work carries on."
+                      : "Answer from your phone while this computer stays locked."
                 color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
             }
         }
@@ -463,51 +387,144 @@ ColumnLayout {
             Text {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
                 text: ph.pq.required_by_policy ? "Your organisation requires post-quantum encryption for passwords sent from a phone."
-                      : "Passwords typed on the phone are sealed with " + ph.pq.scheme + ", so traffic recorded today can't be opened later by a quantum computer. With this on, phone apps too old for it are refused instead of using P-256 alone."
+                      : "Refuse phone apps too old for post-quantum encryption (" + ph.pq.scheme + ")."
                 color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
             }
         }
 
-        // ---------------- phones
-        ObSection { text: "Phones" }
+        // everything technical, out of the way until asked for
         ObButton {
-            visible: !ph.pair
-            kind: "secondary"
+            Layout.fillWidth: true
+            kind: "ghost"
             implicitHeight: 28
-            text: "Pair a phone"
-            description: "Shows a QR code to scan with the phone's camera"
-            enabled_: (ph.info.urls || []).length > 0 && !pairProc.running
-            onClicked: ph.startPair()
+            text: ph.more ? "Fewer settings" : "More settings (networks, security, phone screen)"
+            onClicked: ph.more = !ph.more
         }
-        Text {
-            visible: (ph.info.devices || []).length === 0
-            Layout.fillWidth: true; wrapMode: Text.Wrap
-            text: "No phone is paired."
-            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
-        }
-        Repeater {
-            model: ph.info.devices || []
-            delegate: RowLayout {
-                required property var modelData
-                Layout.fillWidth: true
-                spacing: 10
-                ColumnLayout {
+        ColumnLayout {
+            visible: ph.more
+            Layout.fillWidth: true
+            spacing: Theme.space2
+            // ---------------- networks
+            ObSection { text: "Networks" }
+            Text {
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                text: {
+                    const ifaces = Array.from(new Set((ph.info.urls || []).map(u => u.iface)));
+                    if (ifaces.length > 0) return "Listening on " + ifaces.join(", ") + " only.";
+                    return ph.info.running ? "Starting…" : "Not listening yet: connect Tailscale, or choose a private network below.";
+                }
+                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+            }
+            Repeater {
+                model: (ph.info.interfaces || []).filter(i => i.usable)
+                delegate: RowLayout {
+                    required property var modelData
                     Layout.fillWidth: true
-                    spacing: 0
-                    Text { text: modelData.name; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd; elide: Text.ElideRight; Layout.fillWidth: true; textFormat: Text.PlainText }
+                    spacing: 10
+                    ObToggle {
+                        label: "Listen on " + modelData.name
+                        checked: modelData.chosen || (modelData.name === ph.info.default_interface && !(ph.info.interfaces || []).some(i => i.chosen))
+                        onToggled: ph.cmd(["interface", checked ? "remove" : "add", modelData.name])
+                    }
                     Text {
-                        text: "Paired " + String(modelData.added || "").slice(0, 10) + " · " + (modelData.last_seen ? "last seen " + String(modelData.last_seen).slice(0, 16).replace("T", " ") : "never connected")
-                              + (modelData.allow_polkit ? " · password prompts on" : "")
-                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                        Layout.fillWidth: true; elide: Text.ElideRight
+                        text: (modelData.kind === "tailscale" ? "Tailscale" : modelData.kind === "vpn" ? "VPN" : modelData.name.startsWith("w") ? "Wi-Fi" : "Home or office network") + "  (" + modelData.name + ")"
+                        color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm
+                    }
+                    ObButton {
+                        visible: modelData.chosen && modelData.kind !== "tailscale"
+                        kind: "secondary"
+                        implicitHeight: 24
+                        text: "Allow"
+                        description: "Obuntu's firewall blocks incoming connections; this lets your phone reach it on " + modelData.name + " (asks for your password)"
+                        onClicked: ph.cmd(["firewall", "allow", modelData.name])
                     }
                 }
+            }
+
+            // ---------------- connection security (HTTPS certificate)
+            ObSection { text: "Secure connection" }
+            RowLayout {
+                visible: ph.info.tls_mode === "tailscale"
+                Layout.fillWidth: true
+                spacing: 8
+                ObChip {
+                    text: "Trusted"
+                    selected: true
+                    tone: "ok"
+                    accessibleName: "Trusted HTTPS certificate"
+                }
+                Text {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    text: "Trusted HTTPS certificate (Tailscale)"
+                    color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
+                }
+            }
+            ColumnLayout {
+                visible: ph.info.tls_mode !== "tailscale"
+                Layout.fillWidth: true
+                spacing: 6
                 ObButton {
+                    visible: !ph.caCard
                     kind: "secondary"
                     implicitHeight: 28
-                    text: "Remove"
-                    accessibleName: "Remove " + modelData.name
-                    description: "Unpair " + modelData.name + ": it stops working at once"
-                    onClicked: ph.cmd(["remove", modelData.id])
+                    text: "Fix SSL on phone (Install CA)"
+                    description: "Shows a QR code for a one-time certificate setup page: iPhone and Android, no more security warning"
+                    enabled_: !!ph.info.ca_setup_url && !caProc.running
+                    onClicked: ph.startCa()
+                }
+                ColumnLayout {
+                    visible: !!ph.caCard
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Rectangle {
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: 200; Layout.preferredHeight: 200
+                        radius: Theme.radiusSm
+                        color: "white"   // lint-ok: a QR code is always black on white
+                        Canvas {
+                            id: caCanvas
+                            anchors.fill: parent; anchors.margins: 8
+                            property var modules: ph.caCard ? ph.caCard.qr : []
+                            Accessible.role: Accessible.Graphic
+                            Accessible.name: "Certificate setup QR code"
+                            onModulesChanged: requestPaint()
+                            onPaint: {
+                                const ctx = getContext("2d");
+                                ctx.fillStyle = "white"; ctx.fillRect(0, 0, width, height);   // lint-ok: QR colours
+                                const m = modules || [], n = m.length;
+                                if (!n) return;
+                                const sz = Math.floor(Math.min(width, height) / n), off = Math.floor((width - sz * n) / 2);
+                                ctx.fillStyle = "black";   // lint-ok: QR colours
+                                for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (m[y][x]) ctx.fillRect(off + x * sz, off + y * sz, sz, sz);
+                            }
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter
+                        text: "Scan with the phone's camera, then follow the three steps on the page. It holds no passwords or pairing code."
+                        color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm
+                    }
+                    Text {
+                        Layout.fillWidth: true; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter
+                        text: ph.caCard ? String(ph.caCard.url) : ""
+                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
+                        textFormat: Text.PlainText
+                    }
+                    ObButton {
+                        Layout.alignment: Qt.AlignHCenter
+                        kind: "secondary"
+                        implicitHeight: 28
+                        text: "Done"
+                        onClicked: ph.endCa()
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    text: "Tip: turn on HTTPS Certificates in your Tailscale admin console and this computer gets an automatic, trusted Let's Encrypt certificate: nothing to install on the phone."
+                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
                 }
             }
         }
@@ -515,7 +532,7 @@ ColumnLayout {
 
     // ---------------- phone screen & DeX control (works over USB / wireless ADB / AirPlay even when daemon is off)
     ColumnLayout {
-        visible: !!ph.info.allowed
+        visible: !!ph.info.allowed && (ph.more || !ph.info.enabled)
         Layout.fillWidth: true
         spacing: Theme.space2
 
