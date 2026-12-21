@@ -216,6 +216,13 @@
       "status": "experimental"
     },
     {
+      "id": "security-center",
+      "name": "Security Center",
+      "description": "A window (Super+Space, \"Security Center\", or Security in the top bar) that shows every security area of the computer in plain words: what is fine, what Obuntu is already handling in the background (security updates installing by themselves, fixes waiting for Obuntu's signed backports), and what needs you. Each finding explains why it matters and, where there is a fix, exactly what the fix will change before you approve it (the commands are one click away); fixes ask for the admin password through Obuntu's own card. Restart-needed is shown with what it is for. Its own process, so it uses no memory while closed. Tested offscreen against made-up checks; not yet used on real hardware.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
       "id": "themes",
       "name": "25 themes + 10 wallpapers",
       "description": "obuntu-theme-set switches Hyprland borders, Quickshell, dock, GTK, Foot, Ghostty, Neovim, tmux, Mako and wallpaper together.",
