@@ -2,15 +2,19 @@
 //! Thin Objective-C Foundation ABI crate (`Foundation.framework`) for Obuntu Mac AOT.
 
 pub mod collections;
+pub mod collections_ext;
 pub mod common_classes;
 pub mod extras;
 pub mod geometry;
 pub mod json;
 pub mod locks;
 pub mod net_archive;
+pub mod nsobject_ext;
+pub mod operation;
 pub mod payload;
 pub mod services;
 pub mod strings;
+pub mod strings_ext;
 pub mod system;
 pub mod url_components;
 pub mod url_date;
@@ -34,6 +38,10 @@ pub fn init_foundation_classes() {
         common_classes::register_common_classes();
         locks::register_lock_classes();
         url_components::register_url_components_classes();
+        collections_ext::register();
+        strings_ext::register();
+        operation::register();
+        nsobject_ext::register();
     });
 }
 
@@ -105,6 +113,8 @@ const CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSEnumerator", "_OBJC_CLASS_$_NSEnumerator", "_OBJC_METACLASS_$_NSEnumerator"),
     ("NSDirectoryEnumerator", "_OBJC_CLASS_$_NSDirectoryEnumerator", "_OBJC_METACLASS_$_NSDirectoryEnumerator"),
     ("NSLock", "_OBJC_CLASS_$_NSLock", "_OBJC_METACLASS_$_NSLock"),
+    ("NSOperation", "_OBJC_CLASS_$_NSOperation", "_OBJC_METACLASS_$_NSOperation"),
+    ("NSBlockOperation", "_OBJC_CLASS_$_NSBlockOperation", "_OBJC_METACLASS_$_NSBlockOperation"),
     ("NSRecursiveLock", "_OBJC_CLASS_$_NSRecursiveLock", "_OBJC_METACLASS_$_NSRecursiveLock"),
     ("NSCondition", "_OBJC_CLASS_$_NSCondition", "_OBJC_METACLASS_$_NSCondition"),
     ("NSURLComponents", "_OBJC_CLASS_$_NSURLComponents", "_OBJC_METACLASS_$_NSURLComponents"),

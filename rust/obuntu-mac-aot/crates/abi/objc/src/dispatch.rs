@@ -258,6 +258,9 @@ extern "C" fn resolve_objc_imp_x64_tagged(
         let tag = if is_stret != 0 { "objc-stret" } else { "objc" };
         eprintln!("[{tag}] [{cname} {sname}] imp={imp:p}");
     }
+    if imp.is_null() {
+        report_unrecognized(target, sel);
+    }
     imp
 }
 

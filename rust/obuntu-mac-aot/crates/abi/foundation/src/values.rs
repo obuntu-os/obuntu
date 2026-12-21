@@ -137,6 +137,30 @@ extern "C" fn num_int_val(obj: *const c_void, _sel: *const c_char) -> i64 {
 extern "C" fn num_uint_val(obj: *const c_void, _sel: *const c_char) -> u64 {
     nsnumber_to_val(obj).map(|n| n.as_u64()).unwrap_or(0)
 }
+/// `-objCType`: the `@encode` of the stored value (`BOOL` numbers report `c`, as on macOS).
+extern "C" fn num_objc_type(obj: *const c_void, _sel: *const c_char) -> *const c_char {
+    match nsnumber_to_val(obj) {
+        Some(NumberVal::UInt(_)) => c"Q".as_ptr(),
+        Some(NumberVal::Double(_)) => c"d".as_ptr(),
+        Some(NumberVal::Bool(_)) => c"c".as_ptr(),
+        _ => c"q".as_ptr(),
+    }
+}
+/// `-getValue:` writes the value in its `objCType` representation.
+extern "C" fn num_get_value(obj: *const c_void, _sel: *const c_char, out: *mut u8) {
+    if out.is_null() {
+        return;
+    }
+    unsafe {
+        match nsnumber_to_val(obj) {
+            Some(NumberVal::UInt(v)) => (out as *mut u64).write_unaligned(v),
+            Some(NumberVal::Double(v)) => (out as *mut f64).write_unaligned(v),
+            Some(NumberVal::Bool(v)) => *out = v as u8,
+            Some(NumberVal::Int(v)) => (out as *mut i64).write_unaligned(v),
+            None => {}
+        }
+    }
+}
 extern "C" fn num_double_val(obj: *const c_void, _sel: *const c_char) -> f64 {
     nsnumber_to_val(obj).map(|n| n.as_f64()).unwrap_or(0.0)
 }
@@ -409,6 +433,8 @@ pub fn register_value_classes() {
     add_method(num, "stringValue", num_str_val as *const c_void);
     add_method(num, "description", num_str_val as *const c_void);
     add_method(num, "isEqualToNumber:", num_is_equal as *const c_void);
+    add_method(num, "objCType", num_objc_type as *const c_void);
+    add_method(num, "getValue:", num_get_value as *const c_void);
     add_method(num, "isEqual:", num_is_equal as *const c_void);
     let _ = NS_NUMBER_CLS.set(num as usize);
 
