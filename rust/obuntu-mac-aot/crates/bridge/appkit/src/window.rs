@@ -6,7 +6,7 @@ use crate::state::{
 };
 use obuntu_abi_objc::runtime::{
     class_addMethod, class_createInstance, objc_allocateClassPair, objc_getClass, objc_msgSend,
-    objc_registerClassPair, objc_retain, ObjcClass,
+    object_getClass, objc_registerClassPair, objc_retain, ObjcClass,
 };
 use obuntu_abi_objc::selector::intern_sel;
 use obuntu_bridge_cg::{CGContext, CGPoint, CGRect, CGSize};
@@ -1145,6 +1145,24 @@ extern "C" fn win_noop(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: 
     std::ptr::null_mut()
 }
 
+extern "C" fn win_rect_identity(_: *mut c_void, _: *const c_char, r: CGRect) -> CGRect {
+    r
+}
+
+extern "C" fn win_cls_rect_identity(_: *mut c_void, _: *const c_char, r: CGRect, _style: usize) -> CGRect {
+    r
+}
+
+static ALLOWS_AUTOMATIC_TABBING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+extern "C" fn win_set_allows_tabbing(_: *mut c_void, _: *const c_char, allow: bool) {
+    ALLOWS_AUTOMATIC_TABBING.store(allow, std::sync::atomic::Ordering::Release);
+}
+
+extern "C" fn win_allows_tabbing(_: *mut c_void, _: *const c_char) -> bool {
+    ALLOWS_AUTOMATIC_TABBING.load(std::sync::atomic::Ordering::Acquire)
+}
+
 pub fn register_window_class(responder: *const ObjcClass) -> *const ObjcClass {
     let cname = CString::new("NSWindow").unwrap();
     let cls = objc_allocateClassPair(responder, cname.as_ptr(), 0);
@@ -1172,8 +1190,21 @@ pub fn register_window_class(responder: *const ObjcClass) -> *const ObjcClass {
     ];
     for (sel, imp) in methods { class_addMethod(cls, intern_sel(sel), imp, std::ptr::null()); }
     class_addMethod(cls, intern_sel("frame"), win_frame_stret as *const c_void, std::ptr::null());
-    class_addMethod(cls, intern_sel("contentRectForFrameRect:"), win_frame_stret as *const c_void, std::ptr::null());
-    class_addMethod(cls, intern_sel("frameRectForContentRect:"), win_frame_stret as *const c_void, std::ptr::null());
+    // Window frames here are their content rects: decorations are drawn by the compositor
+    // outside the surface, so the frame/content conversions are the identity.
+    class_addMethod(cls, intern_sel("contentRectForFrameRect:"), win_rect_identity as *const c_void, std::ptr::null());
+    class_addMethod(cls, intern_sel("frameRectForContentRect:"), win_rect_identity as *const c_void, std::ptr::null());
+    class_addMethod(cls, intern_sel("setMinSize:"), win_set_content_min_size as *const c_void, std::ptr::null());
+    class_addMethod(cls, intern_sel("minSize"), win_content_min_size as *const c_void, std::ptr::null());
+    class_addMethod(cls, intern_sel("setMaxSize:"), win_set_content_max_size as *const c_void, std::ptr::null());
+    class_addMethod(cls, intern_sel("maxSize"), win_content_max_size as *const c_void, std::ptr::null());
+    let meta = object_getClass(cls as *const c_void) as *mut ObjcClass;
+    if !meta.is_null() {
+        class_addMethod(meta, intern_sel("contentRectForFrameRect:styleMask:"), win_cls_rect_identity as *const c_void, std::ptr::null());
+        class_addMethod(meta, intern_sel("frameRectForContentRect:styleMask:"), win_cls_rect_identity as *const c_void, std::ptr::null());
+        class_addMethod(meta, intern_sel("setAllowsAutomaticWindowTabbing:"), win_set_allows_tabbing as *const c_void, std::ptr::null());
+        class_addMethod(meta, intern_sel("allowsAutomaticWindowTabbing"), win_allows_tabbing as *const c_void, std::ptr::null());
+    }
     class_addMethod(cls, intern_sel("convertRectToBacking:"), win_frame_stret as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("convertRectFromBacking:"), win_frame_stret as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("convertRectFromScreen:"), win_frame_stret as *const c_void, std::ptr::null());

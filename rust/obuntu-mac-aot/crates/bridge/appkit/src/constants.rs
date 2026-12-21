@@ -120,6 +120,30 @@ pub extern "C" fn ns_class_from_string(str_ptr: *const c_void) -> *const ObjcCla
     objc_getClass(cname.as_ptr())
 }
 
+/// `NSStringFromProtocol`: the protocol's name, or nil for nil.
+pub extern "C" fn ns_string_from_protocol(proto: *const c_void) -> *mut c_void {
+    init_foundation_classes();
+    if proto.is_null() {
+        return std::ptr::null_mut();
+    }
+    let name = obuntu_abi_objc::protocol::protocol_getName(proto as _);
+    if name.is_null() {
+        return std::ptr::null_mut();
+    }
+    let s = unsafe { CStr::from_ptr(name).to_string_lossy() };
+    obuntu_abi_objc::dispatch::objc_autorelease(nsstring_from_str(&s))
+}
+
+/// `NSProtocolFromString`: the registered protocol with that name, or nil.
+pub extern "C" fn ns_protocol_from_string(name: *const c_void) -> *mut c_void {
+    let s = crate::state::extract_string(name);
+    if s.is_empty() {
+        return std::ptr::null_mut();
+    }
+    let Ok(c) = std::ffi::CString::new(s) else { return std::ptr::null_mut() };
+    obuntu_abi_objc::protocol::objc_getProtocol(c.as_ptr()) as *mut c_void
+}
+
 pub extern "C" fn ns_string_from_class(cls: *const ObjcClass) -> *mut c_void {
     init_foundation_classes();
     if cls.is_null() {
@@ -377,7 +401,7 @@ pub fn register_constant_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_UCKeyTranslate", carbon_uc_key_translate as *const () as usize);
     syms.insert("_UAZoomEnabled", carbon_ua_zoom_enabled as *const () as usize);
     syms.insert("_UAZoomChangeFocus", carbon_ua_zoom_change_focus as *const () as usize);
-    let entries: [(&'static str, usize); 24] = [
+    let entries: [(&'static str, usize); 26] = [
         ("_NSZeroPoint", (&NS_ZERO_POINT as *const CGPoint) as usize),
         ("_NSZeroRect", (&NS_ZERO_RECT as *const CGRect) as usize),
         ("_NSZeroSize", (&NS_ZERO_SIZE as *const CGSize) as usize),
@@ -413,6 +437,8 @@ pub fn register_constant_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_NSStringFromSelector", ns_string_from_selector as *const () as usize),
         ("_NSClassFromString", ns_class_from_string as *const () as usize),
         ("_NSStringFromClass", ns_string_from_class as *const () as usize),
+        ("_NSStringFromProtocol", ns_string_from_protocol as *const () as usize),
+        ("_NSProtocolFromString", ns_protocol_from_string as *const () as usize),
         ("_NSRectFromString", ns_rect_from_string as *const () as usize),
     ];
     for (k, v) in entries {

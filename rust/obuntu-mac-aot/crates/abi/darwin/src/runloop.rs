@@ -1062,6 +1062,29 @@ fn next_timer_wait_ms(rl: &CfRunLoop, cap_ms: c_int) -> c_int {
     wait_ms.max(0)
 }
 
+/// Blocks the current thread's run loop for up to `max_ms` until a source signals, a timer
+/// is due or the loop is woken, with the BeforeWaiting/AfterWaiting observer pairing a real
+/// wait has. Returns immediately when work is already pending.
+pub fn cf_runloop_wait_current(max_ms: i32) {
+    let rl_ptr = cf_runloop_get_current();
+    let Some(rl) = as_runloop(rl_ptr) else { return };
+    cf_runloop_notify_observers(rl_ptr, K_CF_RUN_LOOP_BEFORE_WAITING);
+    let wait_ms = if rl.stopped.load(Ordering::Acquire) || has_immediate_work(rl) {
+        0
+    } else {
+        next_timer_wait_ms(rl, max_ms.max(0))
+    };
+    if wait_ms > 0 && rl.epfd >= 0 {
+        let mut evs = [EpollEvent::default(); 4];
+        let n = unsafe { epoll_wait(rl.epfd, evs.as_mut_ptr(), 4, wait_ms) };
+        if n > 0 && rl.wake_fd >= 0 {
+            let mut drain = 0u64;
+            unsafe { read(rl.wake_fd, &mut drain as *mut u64 as *mut c_void, 8); }
+        }
+    }
+    cf_runloop_notify_observers(rl_ptr, K_CF_RUN_LOOP_AFTER_WAITING);
+}
+
 pub extern "C" fn cf_runloop_run_in_mode(
     mode: *const c_void,
     seconds: f64,

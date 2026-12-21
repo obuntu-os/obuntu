@@ -578,6 +578,8 @@ pub struct TransactionFrame {
     pub disable_actions: bool,
     pub timing_function: Option<CAMediaTimingFunction>,
     pub completion_block: usize,
+    /// `(block, CATransactionPhase)` registered with `+addCommitHandler:forPhase:`.
+    pub commit_handlers: Vec<(usize, i64)>,
 }
 
 impl Default for TransactionFrame {
@@ -587,12 +589,44 @@ impl Default for TransactionFrame {
             disable_actions: false,
             timing_function: None,
             completion_block: 0,
+            commit_handlers: Vec::new(),
         }
     }
 }
 
 thread_local! {
     static TX_STACK: RefCell<Vec<TransactionFrame>> = const { RefCell::new(Vec::new()) };
+    /// Handlers for the thread's implicit transaction, run at its next flush.
+    static IMPLICIT_HANDLERS: RefCell<Vec<(usize, i64)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `kCATransactionPhasePostCommit`.
+const PHASE_POST_COMMIT: i64 = 2;
+
+fn run_block(blk: usize) {
+    if blk < 0x1000 {
+        return;
+    }
+    let invoke = unsafe { *((blk as *const usize).add(2)) };
+    if invoke >= 0x1000 {
+        obuntu_abi_darwin::guest_call::call_c(invoke, &[blk as u64]);
+    }
+    obuntu_abi_objc::blocks::block_release(blk as *mut std::ffi::c_void);
+}
+
+/// Publishes the layer trees with the transaction's commit handlers around it: pre-layout
+/// and pre-commit handlers first, post-commit handlers after.
+fn commit_with_handlers(handlers: Vec<(usize, i64)>) {
+    let (post, pre): (Vec<_>, Vec<_>) = handlers.into_iter().partition(|&(_, p)| p >= PHASE_POST_COMMIT);
+    let mut pre = pre;
+    pre.sort_by_key(|&(_, p)| p);
+    for (b, _) in pre {
+        run_block(b);
+    }
+    crate::ca_context::publish_all_ca_contexts();
+    for (b, _) in post {
+        run_block(b);
+    }
 }
 
 /// Thread-local `CATransaction` state machine supporting arbitrarily nested
@@ -606,14 +640,28 @@ impl CATransaction {
 
     /// Pop the top transaction frame, publish active `CAContext` trees, and return its completion block pointer (if any).
     pub fn commit() -> usize {
-        let blk = TX_STACK.with(|s| s.borrow_mut().pop().map(|f| f.completion_block).unwrap_or(0));
-        crate::ca_context::publish_all_ca_contexts();
+        let frame = TX_STACK.with(|s| s.borrow_mut().pop());
+        let (blk, handlers) = frame.map(|f| (f.completion_block, f.commit_handlers)).unwrap_or_default();
+        commit_with_handlers(handlers);
         blk
     }
 
     pub fn flush() {
         // Explicit flush barrier for implicit animation commits & cross-process CAContext publishing.
-        crate::ca_context::publish_all_ca_contexts();
+        let handlers = IMPLICIT_HANDLERS.with(|h| std::mem::take(&mut *h.borrow_mut()));
+        commit_with_handlers(handlers);
+    }
+
+    /// `+addCommitHandler:forPhase:`: `blk` must already be a heap copy; it runs once when
+    /// the current (or implicit) transaction commits.
+    pub fn add_commit_handler(blk: usize, phase: i64) {
+        TX_STACK.with(|s| {
+            let mut st = s.borrow_mut();
+            match st.last_mut() {
+                Some(top) => top.commit_handlers.push((blk, phase)),
+                None => IMPLICIT_HANDLERS.with(|h| h.borrow_mut().push((blk, phase))),
+            }
+        });
     }
 
     pub fn depth() -> usize {

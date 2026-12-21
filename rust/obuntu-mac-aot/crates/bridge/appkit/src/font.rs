@@ -965,41 +965,77 @@ extern "C" fn fm_weight_of_font(_obj: *mut c_void, _sel: *const c_char, font_obj
     cgfloat_weight_to_appkit(fs.weight, fs.symbolic_traits)
 }
 
+fn installed_fonts() -> &'static [obuntu_bridge_wayland::InstalledFont] {
+    static FONTS: OnceLock<Vec<obuntu_bridge_wayland::InstalledFont>> = OnceLock::new();
+    FONTS.get_or_init(|| obuntu_bridge_wayland::TextEngine::global().installed_fonts())
+}
+
+/// Fontconfig weight -> AppKit weight (0..15, 5 = regular, 9 = bold).
+pub fn appkit_weight_from_fc(w: i32) -> isize {
+    match w {
+        i32::MIN..=20 => 2,
+        21..=45 => 3,
+        46..=60 => 4,
+        61..=90 => 5,
+        91..=140 => 6,
+        141..=190 => 8,
+        191..=202 => 9,
+        203..=207 => 10,
+        _ => 11,
+    }
+}
+
+/// `NSFontTraitMask` bits for an installed face.
+pub fn appkit_traits_for(f: &obuntu_bridge_wayland::InstalledFont) -> usize {
+    const NS_ITALIC: usize = 0x1;
+    const NS_BOLD: usize = 0x2;
+    const NS_FIXED_PITCH: usize = 0x400;
+    let mut t = 0;
+    if f.slant >= 100 {
+        t |= NS_ITALIC;
+    }
+    if f.weight >= 180 {
+        t |= NS_BOLD;
+    }
+    if f.monospace {
+        t |= NS_FIXED_PITCH;
+    }
+    t
+}
+
 extern "C" fn fm_available_font_families(_obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     init_foundation_classes();
-    let families = [
-        ".AppleSystemUIFont",
-        "SF Pro",
-        "Helvetica",
-        "Helvetica Neue",
-        "Arial",
-        "Menlo",
-        "Courier New",
-        "Times New Roman",
-        "Georgia",
-        "Verdana",
-    ];
-    nsarray_from_vec(families.iter().map(|s| nsstring_from_str(s)).collect())
+    let mut fams: Vec<&str> = installed_fonts().iter().map(|f| f.family.as_str()).collect();
+    fams.dedup();
+    nsarray_from_vec(fams.into_iter().map(nsstring_from_str).collect())
 }
 
 extern "C" fn fm_available_fonts(_obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     init_foundation_classes();
-    let fonts = [
-        ".AppleSystemUIFont",
-        ".AppleSystemUIFontBold",
-        ".AppleSystemUIFontItalic",
-        "Helvetica",
-        "Helvetica-Bold",
-        "Helvetica-Oblique",
-        "HelveticaNeue",
-        "HelveticaNeue-Bold",
-        "ArialMT",
-        "Menlo-Regular",
-        "Menlo-Bold",
-        "CourierNewPSMT",
-        "TimesNewRomanPSMT",
-    ];
-    nsarray_from_vec(fonts.iter().map(|s| nsstring_from_str(s)).collect())
+    nsarray_from_vec(installed_fonts().iter().map(|f| nsstring_from_str(&f.postscript_name)).collect())
+}
+
+/// `-availableMembersOfFontFamily:`: `[[postscriptName, style, weight, traits], ...]`, or nil
+/// for an unknown family.
+extern "C" fn fm_available_members(_obj: *mut c_void, _sel: *const c_char, family: *mut c_void) -> *mut c_void {
+    init_foundation_classes();
+    let fam = extract_string(family);
+    let members: Vec<*mut c_void> = installed_fonts()
+        .iter()
+        .filter(|f| f.family.eq_ignore_ascii_case(&fam))
+        .map(|f| {
+            nsarray_from_vec(vec![
+                nsstring_from_str(&f.postscript_name),
+                nsstring_from_str(&f.style),
+                nsnumber_int(appkit_weight_from_fc(f.weight) as i64),
+                nsnumber_int(appkit_traits_for(f) as i64),
+            ])
+        })
+        .collect();
+    if members.is_empty() {
+        return std::ptr::null_mut();
+    }
+    nsarray_from_vec(members)
 }
 
 /// Register `NSFont`, `NSFontDescriptor`, and `NSFontManager` Objective-C classes.
@@ -1068,6 +1104,7 @@ pub fn register_font_classes(ns_obj: *const ObjcClass) -> (*const ObjcClass, *co
     add_method(font_mgr, "weightOfFont:", fm_weight_of_font as *const c_void);
     add_method(font_mgr, "availableFontFamilies", fm_available_font_families as *const c_void);
     add_method(font_mgr, "availableFonts", fm_available_fonts as *const c_void);
+    add_method(font_mgr, "availableMembersOfFontFamily:", fm_available_members as *const c_void);
 
     (font, font_desc)
 }

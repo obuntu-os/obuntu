@@ -2,6 +2,8 @@
 //! Thin Swift 5/6 ABI runtime (`libswiftCore` + `libswift_Concurrency` +
 //! `libswiftFoundation` + `Combine` + `SwiftUI` overlays).
 
+pub mod appintents;
+pub mod appkit_overlay;
 pub mod async_stream;
 pub mod bridge_values;
 pub mod cast;
@@ -97,6 +99,9 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_swift_getTupleTypeMetadata", metadata::swift_getTupleTypeMetadata as *const () as usize),
         ("_swift_getTupleTypeMetadata2", metadata::swift_getTupleTypeMetadata2 as *const () as usize),
         ("_swift_getTupleTypeMetadata3", metadata::swift_getTupleTypeMetadata3 as *const () as usize),
+        ("_swift_getTupleTypeLayout", metadata::swift_getTupleTypeLayout as *const () as usize),
+        ("_swift_getTupleTypeLayout2", metadata::swift_getTupleTypeLayout2 as *const () as usize),
+        ("_swift_getTupleTypeLayout3", metadata::swift_getTupleTypeLayout3 as *const () as usize),
         ("_swift_getFunctionTypeMetadata", metadata::swift_getFunctionTypeMetadata as *const () as usize),
         ("_swift_getFunctionTypeMetadata0", metadata::swift_getFunctionTypeMetadata0 as *const () as usize),
         ("_swift_getFunctionTypeMetadata1", metadata::swift_getFunctionTypeMetadata1 as *const () as usize),
@@ -233,6 +238,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     overlays::register_combine_symbols(syms);
     swiftui::register_swiftui_symbols(syms);
     tipkit::register_tipkit_symbols(syms);
+    appintents::register_appintents_symbols(syms);
+    appkit_overlay::register_appkit_overlay_symbols(syms);
 }
 
 #[cfg(test)]

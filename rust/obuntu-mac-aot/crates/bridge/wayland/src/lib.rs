@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 
 pub use shm::{write_png, write_ppm, ShmBuffer};
-pub use text::{RasterizedGlyph, ShapedGlyph, TextEngine};
+pub use text::{InstalledFont, RasterizedGlyph, ShapedGlyph, TextEngine};
 pub use wayland::{NativeSurfaceDesc, WaylandCapabilities, WaylandSession};
 pub use window::{app_id, set_app_id, NativeWaylandWindow, WaylandEvent};
 pub use wire::{WireEncoder, WireMessage};

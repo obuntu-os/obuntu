@@ -445,6 +445,57 @@ fn init_image_from_bytes(obj: *mut c_void, bytes: Vec<u8>) -> *mut c_void {
     obj
 }
 
+/// Initialises `obj` as an image of `size` points backed by one `w`x`h` RGBA bitmap.
+pub(crate) fn init_image_from_rgba(obj: *mut c_void, w: u32, h: u32, rgba: Vec<u8>, size: CGSize) -> *mut c_void {
+    let mut rep_state = ImageRepState::new_rgba(w, h, Vec::new(), Some(rgba));
+    rep_state.size = size;
+    let cg = rep_state.ensure_cg_image();
+    let rep = create_bitmap_rep_with_state(rep_state);
+    let ist = ImageState {
+        name: None,
+        size,
+        is_template: false,
+        raw_bytes: Vec::new(),
+        representations: vec![rep as usize],
+        cg_image: cg as usize,
+    };
+    img_store().lock().unwrap().images.insert(obj as usize, ist);
+    store().lock().unwrap().images.insert(obj as usize, (size.width, size.height));
+    obj
+}
+
+/// `+imageWithSize:flipped:drawingHandler:`: renders the handler into a bitmap of the
+/// image's size with an `NSGraphicsContext` current, as AppKit does when it first draws
+/// the image.
+extern "C" fn img_with_size_handler(cls: *mut c_void, _sel: *const c_char, w: f64, h: f64, flipped: bool, handler: *mut c_void) -> *mut c_void {
+    let (wf, hf) = (if w.is_finite() { w.clamp(0.0, 8192.0) } else { 0.0 }, if h.is_finite() { h.clamp(0.0, 8192.0) } else { 0.0 });
+    let (pw, ph) = (wf.ceil().max(1.0) as u32, hf.ceil().max(1.0) as u32);
+    let ctx = Box::into_raw(Box::new(obuntu_bridge_cg::CGContext::new(pw, ph)));
+    let gfx_cls = objc_getClass(c"NSGraphicsContext".as_ptr()) as *mut c_void;
+    let gfx = objc_msgSend(gfx_cls, intern_sel("graphicsContextWithCGContext:flipped:"), ctx as usize, flipped as usize, 0, 0);
+    let prev = objc_msgSend(gfx_cls, intern_sel("currentContext"), 0, 0, 0, 0);
+    objc_msgSend(gfx_cls, intern_sel("setCurrentContext:"), gfx as usize, 0, 0, 0);
+    if (handler as usize) >= 0x1000 {
+        let invoke = unsafe { *((handler as *const usize).add(2)) };
+        if invoke >= 0x1000 {
+            let rect = obuntu_abi_darwin::guest_call::GuestRect { x: 0.0, y: 0.0, w: wf, h: hf };
+            obuntu_abi_darwin::guest_call::call_c_with_rect(invoke, &[handler as u64], rect);
+        }
+    }
+    objc_msgSend(gfx_cls, intern_sel("setCurrentContext:"), prev as usize, 0, 0, 0);
+    let ctx = unsafe { Box::from_raw(ctx) };
+    let rgba = ctx.pixels().to_vec();
+    let img = class_createInstance(cls as *const ObjcClass, 0);
+    init_image_from_rgba(img, pw, ph, rgba, CGSize { width: wf, height: hf });
+    obuntu_abi_objc::dispatch::objc_autorelease(img)
+}
+
+/// `+imageWithSystemSymbolName:accessibilityDescription:` returns nil for a symbol the
+/// system does not provide; SF Symbols are Apple's private assets and none ship here.
+extern "C" fn img_with_symbol_name(_cls: *mut c_void, _sel: *const c_char, _name: *mut c_void, _desc: *mut c_void) -> *mut c_void {
+    std::ptr::null_mut()
+}
+
 fn path_from_url_or_string(ptr: *const c_void) -> String {
     if ptr.is_null() {
         return String::new();
@@ -1147,6 +1198,9 @@ pub fn register_image_classes(ns_obj: *const ObjcClass) -> *const ObjcClass {
 
     let image = reg_class("NSImage", ns_obj);
     add_class_method(image, "imageNamed:", img_image_named as *const c_void);
+    add_class_method(image, "imageWithSize:flipped:drawingHandler:", img_with_size_handler as *const c_void);
+    add_class_method(image, "imageWithSystemSymbolName:accessibilityDescription:", img_with_symbol_name as *const c_void);
+    add_class_method(image, "imageWithSystemSymbolName:variableValue:accessibilityDescription:", img_with_symbol_name as *const c_void);
     add_method(image, "init", img_init as *const c_void);
     add_method(image, "initWithSize:", img_init_with_size as *const c_void);
     add_method(image, "initWithData:", img_init_with_data as *const c_void);

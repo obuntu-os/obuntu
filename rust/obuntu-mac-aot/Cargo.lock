@@ -73,6 +73,7 @@ name = "obuntu-bridge-cg"
 version = "0.1.0"
 dependencies = [
  "obuntu-abi-darwin",
+ "obuntu-abi-foundation",
  "obuntu-abi-objc",
  "obuntu-bridge-wayland",
  "obuntu-telemetry",
@@ -113,6 +114,7 @@ dependencies = [
 name = "obuntu-mac-cli"
 version = "0.1.0"
 dependencies = [
+ "obuntu-abi-darwin",
  "obuntu-aot-arm64",
  "obuntu-bridge-audio",
  "obuntu-bridge-gpu",

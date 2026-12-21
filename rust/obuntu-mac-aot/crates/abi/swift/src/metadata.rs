@@ -2335,6 +2335,92 @@ pub extern "C" fn swift_getForeignTypeMetadata(
     }
 }
 
+const VWT_ALIGN_MASK: u32 = 0xff;
+const VWT_IS_NON_POD: u32 = 0x0001_0000;
+const VWT_IS_NON_INLINE: u32 = 0x0002_0000;
+const VWT_IS_NON_BITWISE_TAKABLE: u32 = 0x0010_0000;
+const VWT_IS_NON_BITWISE_BORROWABLE: u32 = 0x0100_0000;
+const VWT_IS_NON_COPYABLE: u32 = 0x0080_0000;
+/// Inline storage of an existential/opaque value buffer: three words.
+const INLINE_BUFFER_SIZE: usize = 3 * 8;
+
+/// Lays out tuple elements in order: each starts at the next multiple of its alignment;
+/// the tuple takes the widest alignment and the union of the element flags. Returns the
+/// layout and each element's offset, as the runtime's `swift_getTupleTypeLayout*` do.
+pub fn tuple_layout(elts: &[TypeLayout]) -> (TypeLayout, Vec<usize>) {
+    let mut size = 0usize;
+    let mut align_mask = 0u32;
+    let mut flags = 0u32;
+    let mut xi = 0u32;
+    let mut offsets = Vec::with_capacity(elts.len());
+    for e in elts {
+        let mask = e.flags & VWT_ALIGN_MASK;
+        size = (size + mask as usize) & !(mask as usize);
+        offsets.push(size);
+        size += e.size;
+        align_mask = align_mask.max(mask);
+        flags |= e.flags & (VWT_IS_NON_POD | VWT_IS_NON_BITWISE_TAKABLE | VWT_IS_NON_BITWISE_BORROWABLE | VWT_IS_NON_COPYABLE);
+        xi = xi.max(e.extra_inhabitant_count);
+    }
+    let stride = ((size + align_mask as usize) & !(align_mask as usize)).max(1);
+    let inline = size <= INLINE_BUFFER_SIZE && align_mask < 8 && flags & VWT_IS_NON_BITWISE_TAKABLE == 0;
+    flags |= align_mask;
+    if !inline {
+        flags |= VWT_IS_NON_INLINE;
+    }
+    (TypeLayout { size, stride, flags, extra_inhabitant_count: xi }, offsets)
+}
+
+/// `size_t swift_getTupleTypeLayout2(TypeLayout *result, const TypeLayout *e0,
+/// const TypeLayout *e1)`: returns the offset of the second element.
+pub extern "C" fn swift_getTupleTypeLayout2(result: *mut TypeLayout, e0: *const TypeLayout, e1: *const TypeLayout) -> usize {
+    if result.is_null() || e0.is_null() || e1.is_null() {
+        return 0;
+    }
+    let (layout, offs) = tuple_layout(unsafe { &[*e0, *e1] });
+    unsafe { *result = layout };
+    offs[1]
+}
+
+/// `struct { uint32_t offset1, offset2; } swift_getTupleTypeLayout3(TypeLayout *result,
+/// const TypeLayout *e0, *e1, *e2)`: both offsets packed into one 64-bit return.
+pub extern "C" fn swift_getTupleTypeLayout3(
+    result: *mut TypeLayout,
+    e0: *const TypeLayout,
+    e1: *const TypeLayout,
+    e2: *const TypeLayout,
+) -> u64 {
+    if result.is_null() || e0.is_null() || e1.is_null() || e2.is_null() {
+        return 0;
+    }
+    let (layout, offs) = tuple_layout(unsafe { &[*e0, *e1, *e2] });
+    unsafe { *result = layout };
+    (offs[1] as u32 as u64) | ((offs[2] as u32 as u64) << 32)
+}
+
+/// `void swift_getTupleTypeLayout(TypeLayout *result, uint32_t *elementOffsets,
+/// TupleTypeFlags flags, const TypeLayout * const *elements)`: offsets for every element
+/// (the element count is in the low 16 bits of `flags`).
+pub extern "C" fn swift_getTupleTypeLayout(
+    result: *mut TypeLayout,
+    offsets_out: *mut u32,
+    flags: usize,
+    elements: *const *const TypeLayout,
+) {
+    let n = flags & 0xffff;
+    if result.is_null() || (n > 0 && elements.is_null()) {
+        return;
+    }
+    let elts: Vec<TypeLayout> = (0..n).map(|i| unsafe { **elements.add(i) }).collect();
+    let (layout, offs) = tuple_layout(&elts);
+    unsafe { *result = layout };
+    if !offsets_out.is_null() {
+        for (i, o) in offs.iter().enumerate() {
+            unsafe { *offsets_out.add(i) = *o as u32 };
+        }
+    }
+}
+
 pub extern "C" fn swift_getTupleTypeMetadata(
     _request: usize,
     flags: usize,
@@ -2537,9 +2623,34 @@ pub extern "C" fn swift_getTypeByMangledNameInContext(
     crate::demangle::resolve_mangled_type(name, name_len, context, generic_args)
 }
 
+/// The Swift class metadata for `cls` when it is a Swift class (whose metadata *is* its
+/// Objective-C class object): either a realized class that records its raw Swift class, or
+/// a raw class whose `class_data_bits` carry the Swift-stable/legacy flags.
+fn swift_class_metadata_for(cls: usize) -> Option<usize> {
+    if is_known_objc_class(cls) {
+        let raw = unsafe { (*(cls as *const obuntu_abi_objc::runtime::ObjcClass)).raw_swift_cls };
+        if raw >= 0x10000 {
+            return Some(raw);
+        }
+        return None;
+    }
+    if obuntu_abi_objc::macho_init::canonical_objc_class(cls).is_some() {
+        let data_bits = unsafe { *((cls + 0x20) as *const usize) };
+        if data_bits & 0x3 != 0 {
+            return Some(cls);
+        }
+    }
+    None
+}
+
+/// `swift_getObjCClassMetadata`: Swift classes are their own metadata; only pure
+/// Objective-C classes get an `ObjCClassWrapper`.
 pub extern "C" fn swift_getObjCClassMetadata(the_class: *const c_void) -> *const c_void {
     if the_class.is_null() {
         return std::ptr::null();
+    }
+    if let Some(swift) = swift_class_metadata_for(the_class as usize) {
+        return swift as *const c_void;
     }
     let mut reg = meta_reg().lock().unwrap();
     if let Some(&existing) = reg.objc_classes.get(&(the_class as usize)) {
@@ -3440,4 +3551,33 @@ pub fn registered_record_counts() -> (usize, usize, usize) {
         reg.registered_conformances.len(),
         reg.registered_type_records.len(),
     )
+}
+
+#[cfg(test)]
+mod tuple_layout_tests {
+    use super::*;
+
+    fn tl(size: usize, align: usize, flags: u32, xi: u32) -> TypeLayout {
+        TypeLayout { size, stride: size.max(1).next_multiple_of(align), flags: (align as u32 - 1) | flags, extra_inhabitant_count: xi }
+    }
+
+    #[test]
+    fn tuple_offsets_follow_alignment() {
+        let mut out = TypeLayout { size: 0, stride: 0, flags: 0, extra_inhabitant_count: 0 };
+        // (UInt8, Int64): Int64 starts at 8, size 16, align 8.
+        let off = swift_getTupleTypeLayout2(&mut out, &tl(1, 1, 0, 0), &tl(8, 8, 0, 0));
+        assert_eq!((off, out.size, out.stride, out.flags & 0xff), (8, 16, 16, 7));
+        // (String, Bool, Int32): offsets 0, 16, 20; non-POD propagates; xi = max.
+        let r = swift_getTupleTypeLayout3(&mut out, &tl(16, 8, VWT_IS_NON_POD, 0x7fff_ffff), &tl(1, 1, 0, 254), &tl(4, 4, 0, 0));
+        assert_eq!((r as u32, (r >> 32) as u32), (16, 20));
+        assert_eq!((out.size, out.stride, out.extra_inhabitant_count), (24, 24, 0x7fff_ffff));
+        assert!(out.flags & VWT_IS_NON_POD != 0 && out.flags & VWT_IS_NON_INLINE == 0);
+        // Four words no longer fit the inline buffer.
+        let elts = [tl(16, 8, 0, 0), tl(16, 8, 0, 0)];
+        let ptrs: Vec<*const TypeLayout> = elts.iter().map(|e| e as *const TypeLayout).collect();
+        let mut offs = [0u32; 2];
+        swift_getTupleTypeLayout(&mut out, offs.as_mut_ptr(), 2, ptrs.as_ptr());
+        assert_eq!(offs, [0, 16]);
+        assert!(out.flags & VWT_IS_NON_INLINE != 0);
+    }
 }

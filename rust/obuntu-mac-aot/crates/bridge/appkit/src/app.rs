@@ -334,6 +334,13 @@ extern "C" fn app_run(app: *mut c_void, sel: *const c_char, _: usize, _: usize, 
     let started = *EVENT_LOOP_STARTED.get_or_init(Instant::now);
 
     while APP_RUNNING.load(Ordering::Acquire) {
+        loop {
+            let ev = crate::events::take_queued_event(u64::MAX, true);
+            if ev.is_null() {
+                break;
+            }
+            objc_msgSend(app, intern_sel("sendEvent:"), ev as usize, 0, 0, 0);
+        }
         let cf_work = obuntu_abi_darwin::runloop::cf_runloop_pump_current(16);
         let active = pump_all_windows(if cf_work { 0 } else { 16 });
         if active > 0 {
@@ -498,7 +505,40 @@ extern "C" fn app_is_running(_: *mut c_void, _: *const c_char, _: usize, _: usiz
 static EVENT_LOOP_STARTED: OnceLock<Instant> = OnceLock::new();
 static EVENT_LOOP_SHOT_SAVED: AtomicBool = AtomicBool::new(false);
 
-extern "C" fn app_next_event(app: *mut c_void, _sel: *const c_char, _mask: usize, _until: usize, _mode: usize, _deq: usize) -> *mut c_void {
+/// `-nextEventMatchingMask:untilDate:inMode:dequeue:`: services the run loop and windows
+/// until an event matching `mask` is queued or `until` passes (nil `until` polls once).
+extern "C" fn app_next_event(app: *mut c_void, _sel: *const c_char, mask: u64, until: *mut c_void, _mode: usize, dequeue: bool) -> *mut c_void {
+    let deadline = obuntu_abi_foundation::url_date::nsdate_to_unix_secs(until).map(|unix| {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        Instant::now() + Duration::from_secs_f64((unix - now).clamp(0.0, 3600.0 * 24.0))
+    });
+    loop {
+        let ev = crate::events::take_queued_event(mask, dequeue);
+        if !ev.is_null() {
+            return ev;
+        }
+        service_app_once(app);
+        let ev = crate::events::take_queued_event(mask, dequeue);
+        if !ev.is_null() {
+            return ev;
+        }
+        let now = Instant::now();
+        match deadline {
+            Some(d) if d > now => {
+                let ms = (d - now).as_millis().min(16) as i32;
+                obuntu_abi_darwin::runloop::cf_runloop_wait_current(ms.max(1));
+            }
+            _ => return std::ptr::null_mut(),
+        }
+        if !APP_RUNNING.load(Ordering::Acquire) && TERMINATING.load(Ordering::Acquire) {
+            return std::ptr::null_mut();
+        }
+    }
+}
+
+/// One pass of the work `-nextEventMatchingMask:` does between checks of the queue: run
+/// loop sources and timers, window input and presentation, test screenshots, auto-close.
+fn service_app_once(app: *mut c_void) {
     let started = EVENT_LOOP_STARTED.get_or_init(Instant::now);
     let _ = obuntu_abi_darwin::runloop::cf_runloop_pump_current(16);
     // Ensure any visible NSWindows are attached to live native Wayland surfaces
@@ -527,7 +567,6 @@ extern "C" fn app_next_event(app: *mut c_void, _sel: *const c_char, _mask: usize
             auto_close_tick(app, started.elapsed(), Duration::from_millis(ms));
         }
     }
-    std::ptr::null_mut()
 }
 
 extern "C" fn app_is_active(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -663,6 +702,9 @@ pub fn register_application_class(responder: *const ObjcClass) -> *const ObjcCla
         ("keyWindow", app_key_window as *const c_void),
         ("nextEventMatchingMask:untilDate:inMode:dequeue:", app_next_event as *const c_void),
     ];
+    class_addMethod(cls, intern_sel("postEvent:atStart:"), crate::events::app_post_event as *const c_void, std::ptr::null());
+    class_addMethod(cls, intern_sel("discardEventsMatchingMask:beforeEvent:"), crate::events::app_discard_events as *const c_void, std::ptr::null());
+    class_addMethod(cls, intern_sel("sendEvent:"), crate::events::app_send_event as *const c_void, std::ptr::null());
     for (sel, imp) in methods {
         class_addMethod(cls, intern_sel(sel), imp, std::ptr::null());
     }

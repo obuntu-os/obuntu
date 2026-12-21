@@ -275,7 +275,8 @@ fn abort_backtrace_without_malloc() {
 /// `OBUNTU_MAC_SAMPLE_MAIN_AT=<secs>[,<secs>...]`: at each time, prints where the main thread
 /// is (PC and frame-pointer chain, guest images by unslid address) and lets it continue.
 /// Uses a real-time signal, which Chromium-based apps leave alone (they take SIGALRM etc.).
-extern "C" fn sample_main_handler(_sig: c_int, _info: *const u8, _uctx: *const u8) {
+extern "C" fn sample_main_handler(_sig: c_int, _info: *const u8, uctx: *const u8) {
+    sample_arm64_guest(uctx);
     #[repr(C)]
     struct DlInfo { fname: *const c_char, fbase: *mut c_void, sname: *const c_char, saddr: *mut c_void }
     extern "C" {
@@ -305,6 +306,42 @@ extern "C" fn sample_main_handler(_sig: c_int, _info: *const u8, _uctx: *const u
         } else {
             eprintln!("[sample]   #{i} {}", describe_pc(pc));
         }
+    }
+}
+
+/// When the sampled thread is inside AOT-translated ARM64 code, prints the guest PC (mapped
+/// back through the image's pc map), guest LR and the guest x29 frame chain. Linux x86_64
+/// `ucontext_t`: `uc_mcontext.gregs` starts at byte 40; `REG_R15` = 7, `REG_RIP` = 16.
+fn sample_arm64_guest(uctx: *const u8) {
+    if uctx.is_null() {
+        return;
+    }
+    let greg = |i: usize| unsafe { std::ptr::read_unaligned(uctx.add(40 + i * 8) as *const u64) };
+    let (rip, r15) = (greg(16), greg(7));
+    let Ok(reg) = arm64_reg().try_lock() else { return };
+    let Some(rt) = reg.iter().find(|r| rip >= r.native_text as u64 && rip < (r.native_text + r.native_len) as u64) else {
+        return;
+    };
+    let off = (rip - rt.native_text as u64) as u32;
+    let guest = rt.pcmap.iter().filter(|e| e.native_off <= off).max_by_key(|e| e.native_off).map(|e| e.guest_va);
+    drop(reg);
+    let ctx = r15 as *const Arm64Context;
+    let (lr, mut fp) = unsafe { ((*ctx).x[30], (*ctx).x[29]) };
+    eprintln!("[sample]   guest pc {}", guest.map(describe_pc).unwrap_or_else(|| "?".into()));
+    eprintln!("[sample]   guest lr {}", describe_pc(lr));
+    for depth in 1..=24 {
+        if fp < 0x1000 || (fp & 7) != 0 {
+            break;
+        }
+        let (next, ret) = unsafe { (*(fp as *const u64), *((fp + 8) as *const u64)) };
+        if ret == 0 {
+            break;
+        }
+        eprintln!("[sample]   guest #{depth} {}", describe_pc(ret));
+        if next <= fp || next - fp > 8 * 1024 * 1024 {
+            break;
+        }
+        fp = next;
     }
 }
 
@@ -771,6 +808,60 @@ pub extern "C" fn dyld_ns_get_executable_path(buf: *mut c_char, bufsize: *mut u3
     0
 }
 
+/// `dladdr` for guest images: the containing image's path and header, and the nearest
+/// exported symbol at or below `addr` in that image.
+pub fn guest_dladdr(addr: usize) -> Option<(*const c_char, usize, *const c_char, usize)> {
+    let (name, base, span) = {
+        let imgs = loaded_img_info().lock().ok()?;
+        imgs.iter().find(|(_, b, s, _)| addr >= *b && addr < b + s).map(|(n, b, s, _)| (n.clone(), *b, *s))?
+    };
+    static NAMES: OnceLock<Mutex<HashMap<String, CString>>> = OnceLock::new();
+    let fname = {
+        let mut m = NAMES.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+        m.entry(name.clone()).or_insert_with(|| CString::new(name).unwrap_or_default()).as_ptr()
+    };
+    // Symbol names handed out through `dli_sname` must stay valid forever, so each name is
+    // interned once and the index only holds references to the interned strings.
+    static INTERNED: OnceLock<Mutex<HashMap<String, &'static std::ffi::CStr>>> = OnceLock::new();
+    static INDEX: OnceLock<Mutex<(usize, Vec<(usize, &'static std::ffi::CStr)>)>> = OnceLock::new();
+    let mut idx = INDEX.get_or_init(|| Mutex::new((0, Vec::new()))).lock().unwrap();
+    let total = global_exports().lock().map(|g| g.len()).unwrap_or(0);
+    if idx.0 != total {
+        let mut interned = INTERNED.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+        let mut v: Vec<(usize, &'static std::ffi::CStr)> = global_exports()
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(n, t)| {
+                let a = match t {
+                    ResolvedTarget::GuestX64 { live_addr } => *live_addr,
+                    ResolvedTarget::GuestArm64 { live_va, .. } => *live_va as usize,
+                    ResolvedTarget::HostNative { .. } => return None,
+                };
+                let name = n.strip_prefix('_').unwrap_or(n);
+                let c = *interned.entry(name.to_string()).or_insert_with(|| {
+                    Box::leak(CString::new(name).unwrap_or_default().into_boxed_c_str())
+                });
+                Some((a, c))
+            })
+            .collect();
+        v.sort_by_key(|(a, _)| *a);
+        *idx = (total, v);
+    }
+    let pos = idx.1.partition_point(|(a, _)| *a <= addr);
+    let (sname, saddr) = match pos.checked_sub(1).map(|i| idx.1[i]) {
+        Some((a, n)) if a >= base && a < base + span => (n.as_ptr(), a),
+        _ => (std::ptr::null(), 0),
+    };
+    Some((fname, base, sname, saddr))
+}
+
+/// Directory of the main executable (`@executable_path`).
+pub fn main_executable_dir() -> Option<PathBuf> {
+    let p = EXEC_PATH_GLOBAL.get()?.lock().ok()?.clone();
+    Path::new(&p).parent().map(|d| d.to_path_buf())
+}
+
 pub extern "C" fn dyld_image_count() -> u32 {
     LOADED_IMAGE_NAMES
         .get()
@@ -1207,6 +1298,7 @@ impl LinkedProgram {
             }
             Arch::Arm64 => {
                 install_crash_reporter();
+                install_main_sampler();
                 let mut guest_stack = vec![0u8; 2 * 1024 * 1024]; // 2 MiB guest stack
                 let sp = (guest_stack.as_mut_ptr() as u64 + guest_stack.len() as u64 - 128) & !15;
                 // Run __mod_init_func initializers in dependency order
@@ -1714,6 +1806,31 @@ fn arm64_guest_c_invoker(fn_addr: usize, args: &[u64]) -> Option<u64> {
     Some(ctx.x[0])
 }
 
+fn arm64_guest_c_fp_invoker(fn_addr: usize, ints: &[u64], fps: &[f64]) -> Option<u64> {
+    let img_id = {
+        let reg = arm64_reg().lock().unwrap();
+        reg.iter()
+            .find(|r| (fn_addr as u64) >= r.va_start && (fn_addr as u64) < r.va_end)
+            .map(|r| r.image_id)
+    }?;
+    let mut stack = vec![0u64; 32 * 1024];
+    let sp = ((stack.as_mut_ptr() as u64) + (stack.len() as u64 * 8) - 256) & !0xf;
+    let mut ctx = Arm64Context::default();
+    ctx.x[31] = sp;
+    for (i, &a) in ints.iter().take(8).enumerate() {
+        ctx.x[i] = a;
+    }
+    for (i, &f) in fps.iter().take(8).enumerate() {
+        ctx.v[i] = [f.to_bits(), 0];
+    }
+    ctx.svc_dispatch = xnu_syscall::dispatch_arm64_svc as *const () as usize as u64;
+    ctx.abi_call = linker_arm64_abi_call as *const () as usize as u64;
+    ctx.ibr_dispatch = linker_arm64_ibr_dispatch as *const () as usize as u64;
+    ctx.simd_exec = obuntu_aot_arm64::simd_exec::obuntu_a64_simd_exec as *const () as usize as u64;
+    call_arm64_in_image(&mut ctx, img_id, fn_addr as u64).ok()?;
+    Some(ctx.x[0])
+}
+
 fn arm64_swift_closure_invoker(
     fn_addr: usize,
     context: usize,
@@ -1747,6 +1864,7 @@ fn run_arm64_guest_fn(image_id: usize, target_live_va: u64, sp: u64, args: &[u64
     obuntu_abi_swift::metadata::set_swift_generic_invoker(arm64_swift_generic_invoker);
     obuntu_abi_swift::swiftcc::set_swift_closure_invoker(arm64_swift_closure_invoker);
     obuntu_abi_darwin::guest_call::set_guest_c_invoker(arm64_guest_c_invoker);
+    obuntu_abi_darwin::guest_call::set_guest_c_fp_invoker(arm64_guest_c_fp_invoker);
     let mut ctx = Arm64Context::default();
     ctx.x[31] = sp;
     for (i, &a) in args.iter().take(8).enumerate() {

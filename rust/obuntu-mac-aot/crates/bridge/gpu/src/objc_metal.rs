@@ -2180,6 +2180,7 @@ pub fn init_metal_objc_classes() -> &'static [(&'static str, usize, usize)] {
         let _ = PREV_CAMETAL_SET_PIXEL_FORMAT.set(prev_pf);
         class_addMethod(ca_metal, intern_sel("device"), mtk_view_device as *const c_void, std::ptr::null());
         class_addMethod(ca_metal, intern_sel("pixelFormat"), mtl_layer_pixel_format as *const c_void, std::ptr::null());
+        crate::metal_props::register();
 
         out
     })

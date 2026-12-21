@@ -919,6 +919,17 @@ pub struct DispatchData {
     bytes: Vec<u8>,
 }
 
+impl DispatchData {
+    /// The object's contents, or nothing if `self` is not a dispatch data object.
+    pub fn bytes(&self) -> &[u8] {
+        if self.meta.magic == DISPATCH_DATA_MAGIC {
+            &self.bytes
+        } else {
+            &[]
+        }
+    }
+}
+
 pub static DISPATCH_DATA_EMPTY: DispatchData = DispatchData {
     meta: DispatchMeta::new_static(DISPATCH_DATA_MAGIC),
     bytes: Vec::new(),
