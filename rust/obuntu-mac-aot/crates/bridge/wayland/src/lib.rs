@@ -1,6 +1,7 @@
 //! 100% Linux-native Hyprland Wayland client, FreeType/HarfBuzz/Fontconfig text shaping &
 //! glyph rasterization, and `xdg-desktop-portal` bridge for Obuntu Mac AOT.
 
+pub mod keyboard;
 pub mod shm;
 pub mod text;
 pub mod wayland;
@@ -13,7 +14,8 @@ use std::ffi::c_void;
 pub use shm::{png_bytes, write_png, write_ppm, ShmBuffer};
 pub use text::{InstalledFont, RasterizedGlyph, ShapedGlyph, TextEngine};
 pub use wayland::{NativeSurfaceDesc, WaylandCapabilities, WaylandSession};
-pub use window::{app_id, set_app_id, NativeWaylandWindow, WaylandEvent};
+pub use keyboard::Modifiers;
+pub use window::{app_id, set_app_id, KeyInput, NativeWaylandWindow, WaylandEvent};
 pub use wire::{WireEncoder, WireMessage};
 
 /// CoreGraphics / AppKit display entry points backed by native Wayland surfaces.

@@ -10,7 +10,7 @@
 //! properties here: their values live in a holder object attached as an associated
 //! object, which the runtime releases when the owner deallocates.
 
-use crate::payload::{add_method, payload_init_if_null};
+use crate::payload::{override_method as add_method, payload_init_if_null};
 use obuntu_abi_objc::dispatch::{objc_release, objc_retain};
 use obuntu_abi_objc::runtime::{objc_msgSend, ObjcClass};
 use obuntu_abi_objc::selector::{intern_sel, sel_getName};

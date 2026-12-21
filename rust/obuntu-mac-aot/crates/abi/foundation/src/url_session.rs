@@ -10,7 +10,7 @@
 
 use crate::collections::{nsdict_from_pairs, nsdict_to_pairs};
 use crate::http_client::{self, CancelToken, Request, Response, TransferError};
-use crate::payload::{add_class_method, add_method, get_class};
+use crate::payload::{get_class, override_class_method as add_class_method, override_method as add_method};
 use crate::props::{self, load, properties, property, store, Kind};
 use crate::strings::{nsstring_from_str, nsstring_to_string};
 use crate::values::{nsdata_from_bytes, nsdata_to_vec};

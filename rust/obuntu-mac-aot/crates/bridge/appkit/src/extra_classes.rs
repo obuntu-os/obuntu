@@ -23,10 +23,74 @@ pub(crate) fn add_method(cls: *mut ObjcClass, sel: &str, imp: *const c_void) {
     class_addMethod(cls, intern_sel(sel), imp, std::ptr::null());
 }
 
+/// Installs `imp`, replacing an implementation the class already has.
+pub(crate) fn override_method(cls: *mut ObjcClass, sel: &str, imp: *const c_void) {
+    obuntu_abi_objc::runtime::class_replaceMethod(cls, intern_sel(sel), imp, std::ptr::null());
+}
+
+/// Class-method counterpart of `override_method`.
+pub(crate) fn override_class_method(cls: *mut ObjcClass, sel: &str, imp: *const c_void) {
+    let meta = object_getClass(cls as *const c_void) as *mut ObjcClass;
+    let target = if meta.is_null() { cls } else { meta };
+    obuntu_abi_objc::runtime::class_replaceMethod(target, intern_sel(sel), imp, std::ptr::null());
+}
+
 pub(crate) fn add_class_method(cls: *mut ObjcClass, sel: &str, imp: *const c_void) {
     let meta = object_getClass(cls as *const c_void) as *mut ObjcClass;
     let target = if meta.is_null() { cls } else { meta };
     class_addMethod(target, intern_sel(sel), imp, std::ptr::null());
+}
+
+/// The system alert sound (`NSBeep`): the desktop sound theme's "bell" if installed,
+/// otherwise a short synthesized tone, played through PipeWire/PulseAudio without blocking.
+pub fn beep() {
+    let themed = ["/usr/share/sounds/freedesktop/stereo/bell.oga", "/usr/share/sounds/freedesktop/stereo/dialog-warning.oga"]
+        .into_iter()
+        .find(|p| std::path::Path::new(p).is_file())
+        .map(std::path::PathBuf::from);
+    let file = themed.or_else(|| {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let p = dir.join("obuntu-mac-beep.wav");
+        if !p.is_file() {
+            let rate = 44_100u32;
+            let n = rate / 8;
+            let mut wav = Vec::with_capacity(44 + n as usize * 2);
+            wav.extend_from_slice(b"RIFF");
+            wav.extend_from_slice(&(36 + n * 2).to_le_bytes());
+            wav.extend_from_slice(b"WAVEfmt ");
+            wav.extend_from_slice(&16u32.to_le_bytes());
+            wav.extend_from_slice(&1u16.to_le_bytes());
+            wav.extend_from_slice(&1u16.to_le_bytes());
+            wav.extend_from_slice(&rate.to_le_bytes());
+            wav.extend_from_slice(&(rate * 2).to_le_bytes());
+            wav.extend_from_slice(&2u16.to_le_bytes());
+            wav.extend_from_slice(&16u16.to_le_bytes());
+            wav.extend_from_slice(b"data");
+            wav.extend_from_slice(&(n * 2).to_le_bytes());
+            for i in 0..n {
+                let t = i as f64 / rate as f64;
+                let env = (1.0 - i as f64 / n as f64).powi(2);
+                let v = (t * 880.0 * std::f64::consts::TAU).sin() * env * 0.25;
+                wav.extend_from_slice(&((v * i16::MAX as f64) as i16).to_le_bytes());
+            }
+            std::fs::write(&p, wav).ok()?;
+        }
+        Some(p)
+    });
+    let Some(file) = file else { return };
+    for player in ["pw-play", "paplay"] {
+        if std::process::Command::new(player)
+            .arg(&file)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map(|mut c| std::thread::spawn(move || c.wait()))
+            .is_ok()
+        {
+            return;
+        }
+    }
 }
 
 pub(crate) fn reg_class(name: &str, super_cls: *const ObjcClass) -> *mut ObjcClass {

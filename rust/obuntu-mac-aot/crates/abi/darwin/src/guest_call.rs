@@ -247,3 +247,22 @@ mod catch_tests {
         assert_eq!(SEEN.load(Ordering::SeqCst), 42);
     }
 }
+
+/// Calls `fn(a0, a1, d0, d1, ...)` — two pointer arguments then up to four doubles in
+/// floating-point registers (an Objective-C method taking a `CGPoint`/`CGSize`, or
+/// scalars), returning the integer result.
+pub fn call_c_fp(fn_addr: usize, ints: &[u64], fps: &[f64]) -> u64 {
+    let hook = FP_INVOKER.load(Ordering::Acquire);
+    if hook != 0 {
+        let hook: GuestCFpInvoker = unsafe { std::mem::transmute(hook) };
+        if let Some(r) = hook(fn_addr, ints, fps) {
+            return r;
+        }
+    }
+    let a = |i: usize| ints.get(i).copied().unwrap_or(0);
+    let d = |i: usize| fps.get(i).copied().unwrap_or(0.0);
+    // System V passes integer and floating-point arguments in separate register files, so
+    // unused trailing slots of either kind are ignored by the callee.
+    let f: extern "C" fn(u64, u64, u64, u64, f64, f64, f64, f64) -> u64 = unsafe { std::mem::transmute(fn_addr) };
+    f(a(0), a(1), a(2), a(3), d(0), d(1), d(2), d(3))
+}

@@ -5,7 +5,7 @@
 //! `useractivityd` agent. Linux has no Continuity peer, so the activity is current only
 //! within the process; everything an app can observe locally behaves as on macOS.
 
-use crate::payload::{add_method, get_class};
+use crate::payload::{get_class, override_method as add_method};
 use crate::props::{bool_is_properties, load, properties, property, store, Kind};
 use crate::strings::nsstring_from_str;
 use obuntu_abi_objc::dispatch::{objc_release, objc_retain};

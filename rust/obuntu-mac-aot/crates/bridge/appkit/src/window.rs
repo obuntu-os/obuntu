@@ -288,6 +288,7 @@ fn trace_frame(id: usize, w: u32, h: u32, composite: Duration, total: Duration) 
 
 /// Pump Wayland events and repaint dirty visible windows; returns count of active Wayland windows.
 pub fn pump_all_windows(timeout_ms: i32) -> usize {
+    crate::input::tick();
     let remote_updated = obuntu_bridge_cg::any_remote_ca_context_updated()
         || obuntu_bridge_cg::take_layer_tree_dirty();
     let ids: Vec<usize> = windows().lock().unwrap().keys().copied().collect();
@@ -304,6 +305,7 @@ pub fn pump_all_windows(timeout_ms: i32) -> usize {
             if let Some(ref mut wl) = ws.wayland {
                 if let Ok(events) = wl.pump_events(timeout_ms) {
                     for ev in events {
+                        crate::input::handle(id, ws.frame.size.height, &ev);
                         match ev {
                             WaylandEvent::Close => { ws.closed = true; ws.visible = false; }
                             WaylandEvent::Configure { width, height, .. } if width > 0 && height > 0 => {

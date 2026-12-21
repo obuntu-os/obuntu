@@ -5,7 +5,7 @@
 //! `NSLocale`, `-[NSCalendar firstWeekday]`, and `NSObject` method signatures.
 
 use crate::collections::{nsarray_from_vec, nsarray_to_vec, ArrayPayload};
-use crate::payload::{add_class_method, add_method, define_class, get_class, payload_ref};
+use crate::payload::{define_class, get_class, override_class_method as add_class_method, override_method as add_method, payload_ref};
 use crate::props::{load, store, Kind};
 use crate::strings::{nsstring_from_str, nsstring_to_string};
 use crate::url_date::nsurl_to_path;

@@ -1,0 +1,993 @@
+//! Keyboard and mouse input: compositor input becomes `NSEvent`s on the application's
+//! event queue, and AppKit's dispatch delivers them — `-[NSApplication sendEvent:]`
+//! (key equivalents first), `-[NSWindow sendEvent:]` (hit testing, mouse tracking, the
+//! first responder), the responder chain, and the standard control behaviours (buttons
+//! click, text fields edit through `-interpretKeyEvents:`).
+//!
+//! Modifier keys: by default the Linux Control key acts as Command (the shortcut key on
+//! Linux keyboards, while the Super key belongs to the desktop), Super as Control, Alt as
+//! Option. `OBUNTU_MAC_KEYS=physical` keeps Control as Control and Super as Command.
+
+use crate::events::{make_event, EventSpec};
+use crate::extra_classes::{override_class_method as add_class_method, override_method as add_method};
+use obuntu_abi_objc::dispatch::objc_release;
+use obuntu_abi_objc::runtime::{class_getMethodImplementation, class_respondsToSelector, objc_getClass, objc_msgSend, object_getClass, ObjcClass};
+use obuntu_abi_objc::selector::intern_sel;
+use obuntu_bridge_cg::{CGPoint, CGRect};
+use obuntu_bridge_wayland::{KeyInput, Modifiers, WaylandEvent};
+use std::ffi::{c_char, c_void};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
+// NSEventType
+pub const LEFT_MOUSE_DOWN: usize = 1;
+pub const LEFT_MOUSE_UP: usize = 2;
+pub const RIGHT_MOUSE_DOWN: usize = 3;
+pub const RIGHT_MOUSE_UP: usize = 4;
+pub const MOUSE_MOVED: usize = 5;
+pub const LEFT_MOUSE_DRAGGED: usize = 6;
+pub const RIGHT_MOUSE_DRAGGED: usize = 7;
+pub const MOUSE_ENTERED: usize = 8;
+pub const MOUSE_EXITED: usize = 9;
+pub const KEY_DOWN: usize = 10;
+pub const KEY_UP: usize = 11;
+pub const FLAGS_CHANGED: usize = 12;
+pub const SCROLL_WHEEL: usize = 22;
+pub const OTHER_MOUSE_DOWN: usize = 25;
+pub const OTHER_MOUSE_UP: usize = 26;
+pub const OTHER_MOUSE_DRAGGED: usize = 27;
+
+// NSEventModifierFlags
+pub const FLAG_CAPS_LOCK: usize = 1 << 16;
+pub const FLAG_SHIFT: usize = 1 << 17;
+pub const FLAG_CONTROL: usize = 1 << 18;
+pub const FLAG_OPTION: usize = 1 << 19;
+pub const FLAG_COMMAND: usize = 1 << 20;
+pub const FLAG_NUMERIC_PAD: usize = 1 << 21;
+pub const FLAG_FUNCTION: usize = 1 << 23;
+const DEVICE_INDEPENDENT: usize = 0xffff_0000;
+
+/// Linux evdev key code -> macOS virtual key code (`kVK_*`).
+pub fn mac_keycode(evdev: u32) -> u16 {
+    match evdev {
+        30 => 0x00, 31 => 0x01, 32 => 0x02, 33 => 0x03, 35 => 0x04, 34 => 0x05, 44 => 0x06, 45 => 0x07,
+        46 => 0x08, 47 => 0x09, 86 => 0x0A, 48 => 0x0B, 16 => 0x0C, 17 => 0x0D, 18 => 0x0E, 19 => 0x0F,
+        21 => 0x10, 20 => 0x11, 2 => 0x12, 3 => 0x13, 4 => 0x14, 5 => 0x15, 7 => 0x16, 6 => 0x17,
+        13 => 0x18, 10 => 0x19, 8 => 0x1A, 12 => 0x1B, 9 => 0x1C, 11 => 0x1D, 27 => 0x1E, 24 => 0x1F,
+        22 => 0x20, 26 => 0x21, 23 => 0x22, 25 => 0x23, 28 => 0x24, 38 => 0x25, 36 => 0x26, 40 => 0x27,
+        37 => 0x28, 39 => 0x29, 43 => 0x2A, 51 => 0x2B, 53 => 0x2C, 49 => 0x2D, 50 => 0x2E, 52 => 0x2F,
+        15 => 0x30, 57 => 0x31, 41 => 0x32, 14 => 0x33, 1 => 0x35, 126 => 0x36, 125 => 0x37, 42 => 0x38,
+        58 => 0x39, 56 => 0x3A, 29 => 0x3B, 54 => 0x3C, 100 => 0x3D, 97 => 0x3E, 83 => 0x41, 55 => 0x43,
+        78 => 0x45, 69 => 0x47, 98 => 0x4B, 96 => 0x4C, 74 => 0x4E, 117 => 0x51, 82 => 0x52, 79 => 0x53,
+        80 => 0x54, 81 => 0x55, 75 => 0x56, 76 => 0x57, 77 => 0x58, 71 => 0x59, 72 => 0x5B, 73 => 0x5C,
+        63 => 0x60, 64 => 0x61, 65 => 0x62, 61 => 0x63, 66 => 0x64, 67 => 0x65, 87 => 0x67, 183 => 0x69,
+        184 => 0x6B, 68 => 0x6D, 88 => 0x6F, 185 => 0x71, 110 => 0x72, 102 => 0x73, 104 => 0x74, 111 => 0x75,
+        62 => 0x76, 107 => 0x77, 60 => 0x78, 109 => 0x79, 59 => 0x7A, 105 => 0x7B, 106 => 0x7C, 108 => 0x7D,
+        103 => 0x7E,
+        _ => 0xFF,
+    }
+}
+
+/// The characters AppKit reports for keys whose text is not a printable character
+/// (`NSUpArrowFunctionKey` and friends, Delete as DEL, Return as CR).
+fn special_characters(evdev: u32) -> Option<char> {
+    let c = match evdev {
+        103 => 0xF700, 108 => 0xF701, 105 => 0xF702, 106 => 0xF703,
+        59..=68 => 0xF704 + (evdev - 59),
+        87 => 0xF70E, 88 => 0xF70F,
+        110 => 0xF727, 111 => 0xF728, 102 => 0xF729, 107 => 0xF72B, 104 => 0xF72C, 109 => 0xF72D,
+        14 => 0x7F, 28 => 0x0D, 96 => 0x03, 15 => 0x09, 1 => 0x1B,
+        _ => return None,
+    };
+    char::from_u32(c)
+}
+
+fn is_function_key(evdev: u32) -> bool {
+    matches!(evdev, 59..=68 | 87 | 88 | 103 | 105 | 106 | 108 | 102 | 104 | 107 | 109 | 110 | 111 | 183..=185)
+}
+
+fn is_modifier_key(evdev: u32) -> bool {
+    matches!(evdev, 29 | 42 | 54 | 56 | 58 | 97 | 100 | 125 | 126)
+}
+
+fn physical_keys() -> bool {
+    static P: OnceLock<bool> = OnceLock::new();
+    *P.get_or_init(|| std::env::var("OBUNTU_MAC_KEYS").is_ok_and(|v| v.eq_ignore_ascii_case("physical")))
+}
+
+fn flags_for(m: Modifiers) -> usize {
+    let (cmd, ctrl) = if physical_keys() { (m.logo, m.control) } else { (m.control, m.logo) };
+    let mut f = 0;
+    if m.shift {
+        f |= FLAG_SHIFT;
+    }
+    if cmd {
+        f |= FLAG_COMMAND;
+    }
+    if ctrl {
+        f |= FLAG_CONTROL;
+    }
+    if m.alt {
+        f |= FLAG_OPTION;
+    }
+    if m.caps_lock {
+        f |= FLAG_CAPS_LOCK;
+    }
+    f
+}
+
+struct HeldKey {
+    key: KeyInput,
+    window: usize,
+    next: Instant,
+}
+
+struct InputState {
+    flags: usize,
+    pointer: (f64, f64),
+    pointer_window: usize,
+    buttons: usize,
+    last_click: Option<(Instant, f64, f64, u32, isize)>,
+    click_count: isize,
+    repeat_rate: i32,
+    repeat_delay: i32,
+    held: Option<HeldKey>,
+    /// View receiving the current mouse drag, per window.
+    tracking: std::collections::HashMap<usize, usize>,
+}
+
+fn state() -> &'static Mutex<InputState> {
+    static S: OnceLock<Mutex<InputState>> = OnceLock::new();
+    S.get_or_init(|| {
+        Mutex::new(InputState {
+            flags: 0,
+            pointer: (0.0, 0.0),
+            pointer_window: 0,
+            buttons: 0,
+            last_click: None,
+            click_count: 0,
+            repeat_rate: 25,
+            repeat_delay: 600,
+            held: None,
+            tracking: Default::default(),
+        })
+    })
+}
+
+fn window_number(win: usize) -> isize {
+    objc_msgSend(win as *mut c_void, intern_sel("windowNumber"), 0, 0, 0, 0) as isize
+}
+
+fn post(spec: EventSpec) {
+    let ev = make_event(&spec);
+    if !ev.is_null() {
+        crate::events::app_post_event(std::ptr::null_mut(), std::ptr::null(), ev, false);
+    }
+}
+
+fn button_index(button: u32) -> isize {
+    match button {
+        0x110 => 0,
+        0x111 => 1,
+        0x112 => 2,
+        b => (b as isize - 0x110).max(3),
+    }
+}
+
+/// Turns one compositor event for window `win` (content height `height`) into NSEvents.
+pub fn handle(win: usize, height: f64, ev: &WaylandEvent) {
+    let mut st = state().lock().unwrap();
+    let to_cocoa = |x: f64, y: f64| (x, height - y);
+    let base = |ty: usize, loc: (f64, f64), flags: usize| EventSpec {
+        ty,
+        location: loc,
+        modifier_flags: flags,
+        window: win,
+        window_number: window_number(win),
+        ..Default::default()
+    };
+    match ev {
+        WaylandEvent::PointerEnter { x, y } => {
+            st.pointer = to_cocoa(*x, *y);
+            st.pointer_window = win;
+            let s = base(MOUSE_ENTERED, st.pointer, st.flags);
+            drop(st);
+            post(s);
+        }
+        WaylandEvent::PointerLeave => {
+            let s = base(MOUSE_EXITED, st.pointer, st.flags);
+            if st.pointer_window == win {
+                st.pointer_window = 0;
+            }
+            drop(st);
+            post(s);
+        }
+        WaylandEvent::PointerMotion { x, y } => {
+            st.pointer = to_cocoa(*x, *y);
+            st.pointer_window = win;
+            let ty = if st.buttons & 1 != 0 {
+                LEFT_MOUSE_DRAGGED
+            } else if st.buttons & 2 != 0 {
+                RIGHT_MOUSE_DRAGGED
+            } else if st.buttons != 0 {
+                OTHER_MOUSE_DRAGGED
+            } else {
+                MOUSE_MOVED
+            };
+            let mut s = base(ty, st.pointer, st.flags);
+            s.click_count = if ty == MOUSE_MOVED { 0 } else { st.click_count };
+            drop(st);
+            post(s);
+        }
+        WaylandEvent::PointerButton { button, pressed } => {
+            let idx = button_index(*button);
+            let bit = 1usize << idx.min(31);
+            let (ty_down, ty_up) = match idx {
+                0 => (LEFT_MOUSE_DOWN, LEFT_MOUSE_UP),
+                1 => (RIGHT_MOUSE_DOWN, RIGHT_MOUSE_UP),
+                _ => (OTHER_MOUSE_DOWN, OTHER_MOUSE_UP),
+            };
+            if *pressed {
+                st.buttons |= bit;
+                let now = Instant::now();
+                let interval = crate::events::double_click_interval();
+                let (px, py) = st.pointer;
+                st.click_count = match st.last_click {
+                    Some((t, lx, ly, b, n)) if b == *button && now.duration_since(t).as_secs_f64() <= interval && (lx - px).abs() <= 4.0 && (ly - py).abs() <= 4.0 => n + 1,
+                    _ => 1,
+                };
+                st.last_click = Some((now, px, py, *button, st.click_count));
+            } else {
+                st.buttons &= !bit;
+            }
+            let mut s = base(if *pressed { ty_down } else { ty_up }, st.pointer, st.flags);
+            s.click_count = st.click_count;
+            s.button_number = idx;
+            drop(st);
+            post(s);
+        }
+        WaylandEvent::Scroll { dx, dy, discrete } => {
+            // Positive scrolling deltas move content down/right in AppKit; compositor deltas
+            // are positive towards the bottom/right of the content.
+            let mut s = base(SCROLL_WHEEL, st.pointer, st.flags);
+            let scale = if *discrete { 0.1 } else { 1.0 };
+            s.delta = (-dx * scale, -dy * scale);
+            s.precise_scrolling = !*discrete;
+            drop(st);
+            post(s);
+        }
+        WaylandEvent::Modifiers(m) => {
+            let flags = flags_for(*m);
+            if flags != st.flags {
+                st.flags = flags;
+                let s = base(FLAGS_CHANGED, st.pointer, flags);
+                drop(st);
+                post(s);
+            }
+        }
+        WaylandEvent::RepeatInfo { rate, delay } => {
+            st.repeat_rate = *rate;
+            st.repeat_delay = *delay;
+        }
+        WaylandEvent::KeyboardLeave => {
+            st.held = None;
+        }
+        WaylandEvent::Key(k) => {
+            if is_modifier_key(k.keycode) {
+                // Modifier keys arrive as flagsChanged: from the modifiers event.
+                return;
+            }
+            if k.pressed {
+                if k.repeats && st.repeat_rate > 0 {
+                    st.held = Some(HeldKey {
+                        key: k.clone(),
+                        window: win,
+                        next: Instant::now() + std::time::Duration::from_millis(st.repeat_delay.max(1) as u64),
+                    });
+                }
+            } else if st.held.as_ref().is_some_and(|h| h.key.keycode == k.keycode) {
+                st.held = None;
+            }
+            let s = key_spec(win, k, st.flags, st.pointer, false);
+            drop(st);
+            post(s);
+        }
+        _ => {}
+    }
+}
+
+fn key_spec(win: usize, k: &KeyInput, flags: usize, pointer: (f64, f64), repeat: bool) -> EventSpec {
+    let special = special_characters(k.keycode);
+    let chars = special.map(|c| c.to_string()).unwrap_or_else(|| k.text.clone());
+    let unmod = special.map(|c| c.to_string()).unwrap_or_else(|| k.text_unmodified.clone());
+    let mut f = flags;
+    if is_function_key(k.keycode) {
+        f |= FLAG_FUNCTION;
+    }
+    if (71..=83).contains(&k.keycode) || k.keycode == 96 || k.keycode == 98 || k.keycode == 55 || k.keycode == 117 || (103..=108).contains(&k.keycode) {
+        f |= FLAG_NUMERIC_PAD;
+    }
+    EventSpec {
+        ty: if k.pressed { KEY_DOWN } else { KEY_UP },
+        location: pointer,
+        modifier_flags: f,
+        window: win,
+        window_number: window_number(win),
+        key_code: mac_keycode(k.keycode),
+        characters: Some(chars),
+        characters_ignoring_modifiers: Some(unmod),
+        is_repeat: repeat,
+        ..Default::default()
+    }
+}
+
+/// Generates key repeats for a held key at the compositor's rate.
+pub fn tick() {
+    let mut st = state().lock().unwrap();
+    let rate = st.repeat_rate.max(1) as f64;
+    let (flags, pointer) = (st.flags, st.pointer);
+    let Some(h) = st.held.as_mut() else { return };
+    let now = Instant::now();
+    if now < h.next {
+        return;
+    }
+    h.next = now + std::time::Duration::from_secs_f64(1.0 / rate);
+    let s = key_spec(h.window, &h.key, flags, pointer, true);
+    drop(st);
+    post(s);
+}
+
+pub fn current_flags() -> usize {
+    state().lock().unwrap().flags
+}
+
+// --- Responder chain and dispatch ---
+
+fn send(obj: *mut c_void, sel: &str, a: usize) -> *mut c_void {
+    objc_msgSend(obj, intern_sel(sel), a, 0, 0, 0)
+}
+
+fn responds(obj: *mut c_void, sel: &str) -> bool {
+    if obj.is_null() {
+        return false;
+    }
+    let cls = object_getClass(obj as *const c_void);
+    !cls.is_null() && class_respondsToSelector(cls, intern_sel(sel))
+}
+
+fn truthy(v: *mut c_void) -> bool {
+    v as usize & 0xff != 0
+}
+
+fn location_in_window(ev: *mut c_void) -> (f64, f64) {
+    let f: extern "C" fn(*mut c_void, *const c_char) -> CGPoint =
+        unsafe { std::mem::transmute(class_getMethodImplementation(object_getClass(ev as *const c_void), intern_sel("locationInWindow"))) };
+    let p = f(ev, intern_sel("locationInWindow"));
+    (p.x, p.y)
+}
+
+/// `-[NSView hitTest:]` with a point in the superview's coordinates.
+extern "C" fn view_hit_test(view: *mut c_void, _: *const c_char, pt: CGPoint) -> *mut c_void {
+    let (frame, hidden, subviews) = {
+        let st = crate::state::store().lock().unwrap();
+        match st.views.get(&(view as usize)) {
+            Some(v) => (v.frame, v.hidden, v.subviews.clone()),
+            None => return std::ptr::null_mut(),
+        }
+    };
+    if hidden || pt.x < frame.origin.x || pt.y < frame.origin.y || pt.x >= frame.origin.x + frame.size.width || pt.y >= frame.origin.y + frame.size.height {
+        return std::ptr::null_mut();
+    }
+    let flipped = truthy(send(view, "isFlipped", 0));
+    let local_y = if flipped { frame.size.height - (pt.y - frame.origin.y) } else { pt.y - frame.origin.y };
+    let local = CGPoint { x: pt.x - frame.origin.x, y: local_y };
+    for sub in subviews.into_iter().rev() {
+        let hit = call_hit_test(sub as *mut c_void, local);
+        if !hit.is_null() {
+            return hit;
+        }
+    }
+    view
+}
+
+/// Sends `hitTest:` honouring app overrides.
+fn call_hit_test(view: *mut c_void, p: CGPoint) -> *mut c_void {
+    let cls = object_getClass(view as *const c_void);
+    if cls.is_null() {
+        return std::ptr::null_mut();
+    }
+    let sel = intern_sel("hitTest:");
+    let imp = class_getMethodImplementation(cls, sel) as usize;
+    if imp == 0 {
+        return std::ptr::null_mut();
+    }
+    if imp == view_hit_test as *const () as usize {
+        return view_hit_test(view, sel, p);
+    }
+    obuntu_abi_darwin::guest_call::call_c_fp(imp, &[view as u64, sel as u64], &[p.x, p.y]) as *mut c_void
+}
+
+fn first_responder(win: *mut c_void) -> *mut c_void {
+    send(win, "firstResponder", 0)
+}
+
+/// `-[NSWindow makeFirstResponder:]`: the old responder must agree to resign and the new
+/// one to become first responder; a refusal leaves the window itself first responder.
+extern "C" fn win_make_first_responder(win: *mut c_void, _: *const c_char, resp: *mut c_void) -> usize {
+    let old = first_responder(win);
+    if old == resp {
+        return 1;
+    }
+    if !old.is_null() && old != win && responds(old, "resignFirstResponder") && !truthy(send(old, "resignFirstResponder", 0)) {
+        return 0;
+    }
+    let new = if !resp.is_null() && responds(resp, "becomeFirstResponder") && !truthy(send(resp, "becomeFirstResponder", 0)) {
+        win
+    } else if resp.is_null() {
+        win
+    } else {
+        resp
+    };
+    if let Some(ws) = crate::window::windows().lock().unwrap().get_mut(&(win as usize)) {
+        ws.first_responder = new as usize;
+    }
+    (new == resp) as usize
+}
+
+extern "C" fn win_first_responder(win: *mut c_void, _: *const c_char) -> *mut c_void {
+    crate::window::windows().lock().unwrap().get(&(win as usize)).map(|w| w.first_responder).filter(|&r| r != 0).unwrap_or(win as usize) as *mut c_void
+}
+
+fn mouse_selectors(ty: usize) -> Option<&'static str> {
+    Some(match ty {
+        LEFT_MOUSE_DOWN => "mouseDown:",
+        LEFT_MOUSE_UP => "mouseUp:",
+        RIGHT_MOUSE_DOWN => "rightMouseDown:",
+        RIGHT_MOUSE_UP => "rightMouseUp:",
+        OTHER_MOUSE_DOWN => "otherMouseDown:",
+        OTHER_MOUSE_UP => "otherMouseUp:",
+        LEFT_MOUSE_DRAGGED => "mouseDragged:",
+        RIGHT_MOUSE_DRAGGED => "rightMouseDragged:",
+        OTHER_MOUSE_DRAGGED => "otherMouseDragged:",
+        MOUSE_MOVED => "mouseMoved:",
+        SCROLL_WHEEL => "scrollWheel:",
+        KEY_DOWN => "keyDown:",
+        KEY_UP => "keyUp:",
+        FLAGS_CHANGED => "flagsChanged:",
+        MOUSE_ENTERED => "mouseEntered:",
+        MOUSE_EXITED => "mouseExited:",
+        _ => return None,
+    })
+}
+
+/// `-[NSWindow sendEvent:]`.
+extern "C" fn win_send_event(win: *mut c_void, _: *const c_char, ev: *mut c_void) {
+    let ty = crate::events::event_type(ev);
+    let Some(sel) = mouse_selectors(ty) else { return };
+    match ty {
+        KEY_DOWN | KEY_UP | FLAGS_CHANGED => {
+            let r = first_responder(win);
+            send(if r.is_null() { win } else { r }, sel, ev as usize);
+        }
+        LEFT_MOUSE_DOWN | RIGHT_MOUSE_DOWN | OTHER_MOUSE_DOWN | SCROLL_WHEEL => {
+            let content = send(win, "contentView", 0);
+            let (x, y) = location_in_window(ev);
+            let mut target = if content.is_null() { std::ptr::null_mut() } else { call_hit_test(content, CGPoint { x, y }) };
+            if target.is_null() {
+                target = win;
+            }
+            if ty == LEFT_MOUSE_DOWN {
+                send(win, "makeKeyAndOrderFront:", 0);
+                if target != win && target != first_responder(win) && responds(target, "acceptsFirstResponder") && truthy(send(target, "acceptsFirstResponder", 0)) {
+                    win_make_first_responder(win, std::ptr::null(), target);
+                }
+            }
+            if ty != SCROLL_WHEEL {
+                state().lock().unwrap().tracking.insert(win as usize, target as usize);
+            }
+            send(target, sel, ev as usize);
+        }
+        LEFT_MOUSE_UP | RIGHT_MOUSE_UP | OTHER_MOUSE_UP | LEFT_MOUSE_DRAGGED | RIGHT_MOUSE_DRAGGED | OTHER_MOUSE_DRAGGED => {
+            let target = {
+                let mut st = state().lock().unwrap();
+                let t = st.tracking.get(&(win as usize)).copied().unwrap_or(win as usize);
+                if matches!(ty, LEFT_MOUSE_UP | RIGHT_MOUSE_UP | OTHER_MOUSE_UP) && st.buttons == 0 {
+                    st.tracking.remove(&(win as usize));
+                }
+                t
+            };
+            send(target as *mut c_void, sel, ev as usize);
+        }
+        MOUSE_MOVED => {
+            if truthy(send(win, "acceptsMouseMovedEvents", 0)) {
+                let r = first_responder(win);
+                send(if r.is_null() { win } else { r }, sel, ev as usize);
+            }
+            update_tracking_areas(win, ev);
+        }
+        MOUSE_ENTERED | MOUSE_EXITED => update_tracking_areas(win, ev),
+        _ => {}
+    }
+}
+
+/// Tracking areas: views get `mouseEntered:`/`mouseExited:` (and `mouseMoved:` when they
+/// ask) as the pointer crosses the rectangles they track.
+fn update_tracking_areas(win: *mut c_void, ev: *mut c_void) {
+    let (x, y) = location_in_window(ev);
+    let inside_window = crate::events::event_type(ev) != MOUSE_EXITED;
+    let content = send(win, "contentView", 0);
+    if content.is_null() {
+        return;
+    }
+    let mut areas = Vec::new();
+    collect_tracking(content as usize, 0.0, 0.0, None, &mut areas);
+    for (area, rect, owner, opts) in areas {
+        let now_in = inside_window && x >= rect.origin.x && y >= rect.origin.y && x < rect.origin.x + rect.size.width && y < rect.origin.y + rect.size.height;
+        let was_in = TRACK_INSIDE.lock().unwrap().contains(&area);
+        let owner = owner as *mut c_void;
+        if now_in && !was_in {
+            TRACK_INSIDE.lock().unwrap().push(area);
+            if opts & 0x01 != 0 && responds(owner, "mouseEntered:") {
+                send(owner, "mouseEntered:", ev as usize);
+            }
+        } else if !now_in && was_in {
+            TRACK_INSIDE.lock().unwrap().retain(|&a| a != area);
+            if opts & 0x01 != 0 && responds(owner, "mouseExited:") {
+                send(owner, "mouseExited:", ev as usize);
+            }
+        } else if now_in && opts & 0x02 != 0 && crate::events::event_type(ev) == MOUSE_MOVED && responds(owner, "mouseMoved:") {
+            send(owner, "mouseMoved:", ev as usize);
+        }
+    }
+}
+
+static TRACK_INSIDE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+/// `(area, rect in window coordinates, owner, options)` for every tracking area under
+/// `view`, whose origin in window coordinates is `(ox, oy)`.
+fn collect_tracking(view: usize, ox: f64, oy: f64, parent: Option<(f64, bool)>, out: &mut Vec<(usize, CGRect, usize, usize)>) {
+    let Some((frame, subs, areas, hidden)) = crate::state::store().lock().unwrap().views.get(&view).map(|v| (v.frame, v.subviews.clone(), v.tracking_areas.clone(), v.hidden)) else { return };
+    if hidden {
+        return;
+    }
+    let (vx, vy) = match parent {
+        None => (0.0, 0.0),
+        Some((ph, true)) => (ox + frame.origin.x, oy + ph - frame.origin.y - frame.size.height),
+        Some((_, false)) => (ox + frame.origin.x, oy + frame.origin.y),
+    };
+    let flipped = truthy(send(view as *mut c_void, "isFlipped", 0));
+    for a in areas {
+        let rect_f: extern "C" fn(*mut c_void, *const c_char) -> CGRect = {
+            let cls = object_getClass(a as *const c_void);
+            let imp = class_getMethodImplementation(cls, intern_sel("rect"));
+            if imp.is_null() {
+                continue;
+            }
+            unsafe { std::mem::transmute(imp) }
+        };
+        let opts = send(a as *mut c_void, "options", 0) as usize;
+        // NSTrackingInVisibleRect (0x200) tracks the whole visible area of the view.
+        let r = if opts & 0x200 != 0 { CGRect::new(0.0, 0.0, frame.size.width, frame.size.height) } else { rect_f(a as *mut c_void, intern_sel("rect")) };
+        let ry = if flipped { frame.size.height - r.origin.y - r.size.height } else { r.origin.y };
+        let owner = send(a as *mut c_void, "owner", 0) as usize;
+        out.push((a, CGRect::new(vx + r.origin.x, vy + ry, r.size.width, r.size.height), if owner == 0 { view } else { owner }, opts));
+    }
+    for s in subs {
+        collect_tracking(s, vx, vy, Some((frame.size.height, flipped)), out);
+    }
+}
+
+// NSResponder defaults: pass the event along the responder chain.
+macro_rules! forward {
+    ($name:ident, $sel:literal) => {
+        extern "C" fn $name(obj: *mut c_void, _: *const c_char, ev: *mut c_void) {
+            let next = send(obj, "nextResponder", 0);
+            if !next.is_null() && next != obj {
+                send(next, $sel, ev as usize);
+            } else if $sel == "keyDown:" {
+                let app = crate::app::shared_application();
+                if !app.is_null() && responds(app, "noResponderFor:") {
+                    send(app, "noResponderFor:", intern_sel($sel) as usize);
+                }
+            }
+        }
+    };
+}
+forward!(resp_mouse_down, "mouseDown:");
+forward!(resp_mouse_up, "mouseUp:");
+forward!(resp_mouse_dragged, "mouseDragged:");
+forward!(resp_right_down, "rightMouseDown:");
+forward!(resp_right_up, "rightMouseUp:");
+forward!(resp_right_dragged, "rightMouseDragged:");
+forward!(resp_other_down, "otherMouseDown:");
+forward!(resp_other_up, "otherMouseUp:");
+forward!(resp_other_dragged, "otherMouseDragged:");
+forward!(resp_mouse_moved, "mouseMoved:");
+forward!(resp_mouse_entered, "mouseEntered:");
+forward!(resp_mouse_exited, "mouseExited:");
+forward!(resp_scroll, "scrollWheel:");
+forward!(resp_key_down, "keyDown:");
+forward!(resp_key_up, "keyUp:");
+forward!(resp_flags_changed, "flagsChanged:");
+
+extern "C" fn resp_no(_: *mut c_void, _: *const c_char) -> bool {
+    false
+}
+extern "C" fn resp_yes(_: *mut c_void, _: *const c_char) -> bool {
+    true
+}
+extern "C" fn resp_no_arg(_: *mut c_void, _: *const c_char, _: *mut c_void) -> bool {
+    false
+}
+
+/// `-[NSApplication noResponderFor:]` sounds the alert for an unhandled key press.
+extern "C" fn app_no_responder(_: *mut c_void, _: *const c_char, _sel: *const c_char) {
+    crate::extra_classes::beep();
+}
+
+/// `-[NSView performKeyEquivalent:]`: offered to every subview until one handles it.
+extern "C" fn view_perform_key_equivalent(view: *mut c_void, _: *const c_char, ev: *mut c_void) -> bool {
+    let subs = crate::state::store().lock().unwrap().views.get(&(view as usize)).map(|v| v.subviews.clone()).unwrap_or_default();
+    subs.into_iter().any(|s| truthy(send(s as *mut c_void, "performKeyEquivalent:", ev as usize)))
+}
+
+/// `-[NSMenu performKeyEquivalent:]`: finds an enabled item (in any submenu) whose key
+/// equivalent and modifiers match the event, and sends its action.
+extern "C" fn menu_perform_key_equivalent(menu: *mut c_void, _: *const c_char, ev: *mut c_void) -> bool {
+    let chars = crate::state::extract_string(send(ev, "charactersIgnoringModifiers", 0)).to_lowercase();
+    let flags = objc_msgSend(ev, intern_sel("modifierFlags"), 0, 0, 0, 0) as usize & (FLAG_COMMAND | FLAG_OPTION | FLAG_CONTROL | FLAG_SHIFT);
+    if chars.is_empty() {
+        return false;
+    }
+    send(menu, "update", 0);
+    let items = obuntu_abi_foundation::collections::nsarray_to_vec(send(menu, "itemArray", 0)).unwrap_or_default();
+    for item in items {
+        let sub = send(item, "submenu", 0);
+        if !sub.is_null() {
+            if menu_perform_key_equivalent(sub, std::ptr::null(), ev) {
+                return true;
+            }
+            continue;
+        }
+        let key = crate::state::extract_string(send(item, "keyEquivalent", 0));
+        if key.is_empty() {
+            continue;
+        }
+        let mut mask = objc_msgSend(item, intern_sel("keyEquivalentModifierMask"), 0, 0, 0, 0) as usize & DEVICE_INDEPENDENT;
+        if key.chars().any(|c| c.is_uppercase()) {
+            mask |= FLAG_SHIFT;
+        }
+        let mask = mask & (FLAG_COMMAND | FLAG_OPTION | FLAG_CONTROL | FLAG_SHIFT);
+        if key.to_lowercase() != chars || mask != flags {
+            continue;
+        }
+        if !truthy(send(item, "isEnabled", 0)) {
+            return false;
+        }
+        let action = send(item, "action", 0);
+        let target = send(item, "target", 0);
+        let app = crate::app::shared_application();
+        objc_msgSend(app, intern_sel("sendAction:to:from:"), action as usize, target as usize, item as usize, 0);
+        return true;
+    }
+    false
+}
+
+/// Keyboard handling AppKit gives every responder: key bindings map special keys to
+/// action messages; other keys insert their text.
+extern "C" fn resp_interpret_key_events(obj: *mut c_void, _: *const c_char, events: *mut c_void) {
+    for ev in obuntu_abi_foundation::collections::nsarray_to_vec(events).unwrap_or_default() {
+        let code = objc_msgSend(ev, intern_sel("keyCode"), 0, 0, 0, 0) as u16;
+        let flags = objc_msgSend(ev, intern_sel("modifierFlags"), 0, 0, 0, 0) as usize;
+        let shift = flags & FLAG_SHIFT != 0;
+        let cmd = flags & FLAG_COMMAND != 0;
+        let opt = flags & FLAG_OPTION != 0;
+        let command = match code {
+            0x33 => Some(if opt { "deleteWordBackward:" } else if cmd { "deleteToBeginningOfLine:" } else { "deleteBackward:" }),
+            0x75 => Some(if opt { "deleteWordForward:" } else { "deleteForward:" }),
+            0x24 | 0x4C => Some("insertNewline:"),
+            0x30 => Some(if shift { "insertBacktab:" } else { "insertTab:" }),
+            0x35 => Some("cancelOperation:"),
+            0x7B => Some(match (cmd, opt, shift) {
+                (true, _, false) => "moveToBeginningOfLine:",
+                (true, _, true) => "moveToBeginningOfLineAndModifySelection:",
+                (_, true, false) => "moveWordLeft:",
+                (_, true, true) => "moveWordLeftAndModifySelection:",
+                (_, _, true) => "moveLeftAndModifySelection:",
+                _ => "moveLeft:",
+            }),
+            0x7C => Some(match (cmd, opt, shift) {
+                (true, _, false) => "moveToEndOfLine:",
+                (true, _, true) => "moveToEndOfLineAndModifySelection:",
+                (_, true, false) => "moveWordRight:",
+                (_, true, true) => "moveWordRightAndModifySelection:",
+                (_, _, true) => "moveRightAndModifySelection:",
+                _ => "moveRight:",
+            }),
+            0x7E => Some(if cmd { "moveToBeginningOfDocument:" } else if shift { "moveUpAndModifySelection:" } else { "moveUp:" }),
+            0x7D => Some(if cmd { "moveToEndOfDocument:" } else if shift { "moveDownAndModifySelection:" } else { "moveDown:" }),
+            0x73 => Some("scrollToBeginningOfDocument:"),
+            0x77 => Some("scrollToEndOfDocument:"),
+            0x74 => Some("scrollPageUp:"),
+            0x79 => Some("scrollPageDown:"),
+            _ => None,
+        };
+        match command {
+            Some(sel) => {
+                let s = intern_sel(sel);
+                if responds(obj, "doCommandBySelector:") {
+                    objc_msgSend(obj, intern_sel("doCommandBySelector:"), s as usize, 0, 0, 0);
+                }
+            }
+            None => {
+                let text = send(ev, "characters", 0);
+                if !crate::state::extract_string(text).is_empty() && responds(obj, "insertText:") {
+                    send(obj, "insertText:", text as usize);
+                }
+            }
+        }
+    }
+}
+
+/// `-doCommandBySelector:` performs the action if the responder implements it, else passes
+/// it up the responder chain.
+extern "C" fn resp_do_command(obj: *mut c_void, _: *const c_char, sel: *const c_char) {
+    let mut r = obj;
+    for _ in 0..64 {
+        if r.is_null() {
+            break;
+        }
+        let cls = object_getClass(r as *const c_void);
+        if !cls.is_null() && class_respondsToSelector(cls, sel) {
+            objc_msgSend(r, sel, 0, 0, 0, 0);
+            return;
+        }
+        r = send(r, "nextResponder", 0);
+    }
+}
+
+// --- Controls ---
+
+/// `-[NSButton mouseDown:]`: highlights while pressed; releasing inside clicks it.
+extern "C" fn button_mouse_down(btn: *mut c_void, _: *const c_char, _ev: *mut c_void) {
+    if !truthy(send(btn, "isEnabled", 0)) {
+        return;
+    }
+    send(btn, "highlight:", 1);
+}
+
+extern "C" fn button_mouse_up(btn: *mut c_void, _: *const c_char, ev: *mut c_void) {
+    send(btn, "highlight:", 0);
+    if !truthy(send(btn, "isEnabled", 0)) {
+        return;
+    }
+    let win = send(btn, "window", 0);
+    let (x, y) = location_in_window(ev);
+    let content = send(win, "contentView", 0);
+    let hit = if content.is_null() { std::ptr::null_mut() } else { call_hit_test(content, CGPoint { x, y }) };
+    if hit == btn {
+        send(btn, "performClick:", btn as usize);
+    }
+}
+
+extern "C" fn button_highlight(btn: *mut c_void, _: *const c_char, on: bool) {
+    obuntu_abi_foundation::props::store(btn, "highlighted", obuntu_abi_foundation::props::Kind::Int, on as u64);
+    crate::views::mark_window_of_view_dirty(btn as usize);
+}
+
+/// Editable text fields: become first responder on click, insert typed text, delete, and
+/// send their action on Return.
+extern "C" fn field_accepts_first_responder(f: *mut c_void, _: *const c_char) -> bool {
+    truthy(send(f, "isEditable", 0)) || truthy(send(f, "isSelectable", 0))
+}
+
+extern "C" fn field_key_down(f: *mut c_void, _: *const c_char, ev: *mut c_void) {
+    if !truthy(send(f, "isEditable", 0)) {
+        return resp_key_down(f, std::ptr::null(), ev);
+    }
+    let arr = obuntu_abi_foundation::collections::nsarray_from_vec(vec![ev]);
+    send(f, "interpretKeyEvents:", arr as usize);
+    objc_release(arr);
+}
+
+fn field_text(f: *mut c_void) -> String {
+    crate::state::extract_string(send(f, "stringValue", 0))
+}
+
+fn set_field_text(f: *mut c_void, s: &str) {
+    let ns = obuntu_abi_foundation::strings::nsstring_from_str(s);
+    send(f, "setStringValue:", ns as usize);
+    objc_release(ns);
+    crate::views::mark_window_of_view_dirty(f as usize);
+    let name = obuntu_abi_foundation::strings::nsstring_from_str("NSControlTextDidChangeNotification");
+    let center = send(objc_getClass(c"NSNotificationCenter".as_ptr()) as *mut c_void, "defaultCenter", 0);
+    objc_msgSend(center, intern_sel("postNotificationName:object:"), name as usize, f as usize, 0, 0);
+    objc_release(name);
+}
+
+extern "C" fn field_insert_text(f: *mut c_void, _: *const c_char, text: *mut c_void) {
+    let mut s = field_text(f);
+    s.push_str(&crate::state::extract_string(text));
+    set_field_text(f, &s);
+}
+
+extern "C" fn field_delete_backward(f: *mut c_void, _: *const c_char, _: *mut c_void) {
+    let mut s = field_text(f);
+    s.pop();
+    set_field_text(f, &s);
+}
+
+extern "C" fn field_insert_newline(f: *mut c_void, _: *const c_char, _: *mut c_void) {
+    let action = send(f, "action", 0);
+    if !action.is_null() {
+        let app = crate::app::shared_application();
+        objc_msgSend(app, intern_sel("sendAction:to:from:"), action as usize, send(f, "target", 0) as usize, f as usize, 0);
+    }
+}
+
+// --- NSEvent class state ---
+
+extern "C" fn ev_cls_modifier_flags(_: *mut c_void, _: *const c_char) -> usize {
+    current_flags()
+}
+
+extern "C" fn ev_cls_pressed_buttons(_: *mut c_void, _: *const c_char) -> usize {
+    state().lock().unwrap().buttons
+}
+
+/// `+[NSEvent mouseLocation]` in screen coordinates (the window's origin plus the pointer).
+extern "C" fn ev_cls_mouse_location(_: *mut c_void, _: *const c_char) -> CGPoint {
+    let (p, win) = {
+        let st = state().lock().unwrap();
+        (st.pointer, st.pointer_window)
+    };
+    let origin = crate::window::windows().lock().unwrap().get(&win).map(|w| w.frame.origin).unwrap_or(CGPoint { x: 0.0, y: 0.0 });
+    CGPoint { x: origin.x + p.0, y: origin.y + p.1 }
+}
+
+pub fn register() {
+    let responder = objc_getClass(c"NSResponder".as_ptr()) as *mut ObjcClass;
+    for (sel, imp) in [
+        ("mouseDown:", resp_mouse_down as *const c_void),
+        ("mouseUp:", resp_mouse_up as *const c_void),
+        ("mouseDragged:", resp_mouse_dragged as *const c_void),
+        ("rightMouseDown:", resp_right_down as *const c_void),
+        ("rightMouseUp:", resp_right_up as *const c_void),
+        ("rightMouseDragged:", resp_right_dragged as *const c_void),
+        ("otherMouseDown:", resp_other_down as *const c_void),
+        ("otherMouseUp:", resp_other_up as *const c_void),
+        ("otherMouseDragged:", resp_other_dragged as *const c_void),
+        ("mouseMoved:", resp_mouse_moved as *const c_void),
+        ("mouseEntered:", resp_mouse_entered as *const c_void),
+        ("mouseExited:", resp_mouse_exited as *const c_void),
+        ("scrollWheel:", resp_scroll as *const c_void),
+        ("keyDown:", resp_key_down as *const c_void),
+        ("keyUp:", resp_key_up as *const c_void),
+        ("flagsChanged:", resp_flags_changed as *const c_void),
+        ("acceptsFirstResponder", resp_no as *const c_void),
+        ("becomeFirstResponder", resp_yes as *const c_void),
+        ("resignFirstResponder", resp_yes as *const c_void),
+        ("performKeyEquivalent:", resp_no_arg as *const c_void),
+        ("interpretKeyEvents:", resp_interpret_key_events as *const c_void),
+        ("doCommandBySelector:", resp_do_command as *const c_void),
+    ] {
+        add_method(responder, sel, imp);
+    }
+    let view = objc_getClass(c"NSView".as_ptr()) as *mut ObjcClass;
+    add_method(view, "hitTest:", view_hit_test as *const c_void);
+    add_method(view, "performKeyEquivalent:", view_perform_key_equivalent as *const c_void);
+
+    let window = objc_getClass(c"NSWindow".as_ptr()) as *mut ObjcClass;
+    add_method(window, "sendEvent:", win_send_event as *const c_void);
+    add_method(window, "makeFirstResponder:", win_make_first_responder as *const c_void);
+    add_method(window, "firstResponder", win_first_responder as *const c_void);
+    add_method(window, "acceptsFirstResponder", resp_yes as *const c_void);
+    obuntu_abi_foundation::props::property(window, "acceptsMouseMovedEvents", obuntu_abi_foundation::props::Kind::Int, None, 0);
+
+    let app = objc_getClass(c"NSApplication".as_ptr()) as *mut ObjcClass;
+    add_method(app, "noResponderFor:", app_no_responder as *const c_void);
+
+    let menu = objc_getClass(c"NSMenu".as_ptr()) as *mut ObjcClass;
+    add_method(menu, "performKeyEquivalent:", menu_perform_key_equivalent as *const c_void);
+
+    let button = objc_getClass(c"NSButton".as_ptr()) as *mut ObjcClass;
+    add_method(button, "mouseDown:", button_mouse_down as *const c_void);
+    add_method(button, "mouseUp:", button_mouse_up as *const c_void);
+    add_method(button, "highlight:", button_highlight as *const c_void);
+    obuntu_abi_foundation::props::property(button, "highlighted", obuntu_abi_foundation::props::Kind::Int, Some("isHighlighted"), 0);
+
+    let field = objc_getClass(c"NSTextField".as_ptr()) as *mut ObjcClass;
+    obuntu_abi_foundation::props::bool_is_properties(field, &[("editable", true), ("selectable", true)]);
+    add_method(field, "acceptsFirstResponder", field_accepts_first_responder as *const c_void);
+    add_method(field, "keyDown:", field_key_down as *const c_void);
+    add_method(field, "insertText:", field_insert_text as *const c_void);
+    add_method(field, "deleteBackward:", field_delete_backward as *const c_void);
+    add_method(field, "insertNewline:", field_insert_newline as *const c_void);
+
+    let event = objc_getClass(c"NSEvent".as_ptr()) as *mut ObjcClass;
+    add_class_method(event, "modifierFlags", ev_cls_modifier_flags as *const c_void);
+    add_class_method(event, "pressedMouseButtons", ev_cls_pressed_buttons as *const c_void);
+    add_class_method(event, "mouseLocation", ev_cls_mouse_location as *const c_void);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use obuntu_abi_objc::runtime::objc_alloc_init;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn drain() {
+        let app = crate::app::shared_application();
+        loop {
+            let ev = crate::events::take_queued_event(u64::MAX, true);
+            if ev.is_null() {
+                break;
+            }
+            crate::events::app_send_event(app, std::ptr::null(), ev);
+        }
+    }
+
+    fn key(code: u32, text: &str, pressed: bool) -> WaylandEvent {
+        WaylandEvent::Key(KeyInput { keycode: code, pressed, text: text.into(), text_unmodified: text.into(), keysym: 0, repeats: false })
+    }
+
+    #[test]
+    fn clicks_reach_buttons_and_typing_edits_the_focused_field() {
+        static CLICKS: AtomicUsize = AtomicUsize::new(0);
+        extern "C" fn on_click(_: *mut c_void, _: *const c_char, _: usize) {
+            CLICKS.fetch_add(1, Ordering::SeqCst);
+        }
+        crate::init_appkit_classes();
+        let tcls = obuntu_abi_objc::runtime::objc_allocateClassPair(objc_getClass(c"NSObject".as_ptr()), c"OBInputTestTarget".as_ptr(), 0);
+        obuntu_abi_objc::runtime::class_addMethod(tcls, intern_sel("clicked:"), on_click as *const c_void, std::ptr::null());
+        obuntu_abi_objc::runtime::objc_registerClassPair(tcls);
+        let target = objc_alloc_init(tcls);
+
+        let win = objc_alloc_init(objc_getClass(c"NSWindow".as_ptr()));
+        let content = crate::views::make_view_with_frame(CGRect::new(0.0, 0.0, 300.0, 200.0));
+        send(win, "setContentView:", content as usize);
+        let btn = crate::views::make_button("Go", CGRect::new(20.0, 20.0, 100.0, 30.0));
+        send(btn, "setTarget:", target as usize);
+        send(btn, "setAction:", intern_sel("clicked:") as usize);
+        send(content, "addSubview:", btn as usize);
+        let field = crate::views::make_text_field("", CGRect::new(20.0, 100.0, 200.0, 24.0));
+        send(content, "addSubview:", field as usize);
+
+        // Cocoa y = content height - surface y.
+        let h = crate::window::windows().lock().unwrap().get(&(win as usize)).map(|w| w.frame.size.height).unwrap();
+        let cf = crate::state::store().lock().unwrap().views.get(&(content as usize)).map(|v| v.frame).unwrap();
+        assert_eq!(cf.size.height, h);
+        let sy = |cocoa_y: f64| h - cocoa_y;
+        handle(win as usize, h, &WaylandEvent::PointerEnter { x: 50.0, y: sy(35.0) });
+        handle(win as usize, h, &WaylandEvent::PointerButton { button: 0x110, pressed: true });
+        handle(win as usize, h, &WaylandEvent::PointerButton { button: 0x110, pressed: false });
+        drain();
+        assert_eq!(CLICKS.load(Ordering::SeqCst), 1);
+
+        handle(win as usize, h, &WaylandEvent::PointerMotion { x: 60.0, y: sy(112.0) });
+        handle(win as usize, h, &WaylandEvent::PointerButton { button: 0x110, pressed: true });
+        handle(win as usize, h, &WaylandEvent::PointerButton { button: 0x110, pressed: false });
+        drain();
+        assert_eq!(first_responder(win), field);
+        for (c, t) in [(35, "h"), (23, "i"), (2, "!")] {
+            handle(win as usize, h, &key(c, t, true));
+            handle(win as usize, h, &key(c, t, false));
+        }
+        handle(win as usize, h, &key(14, "\u{8}", true));
+        drain();
+        assert_eq!(field_text(field), "hi");
+    }
+
+    #[test]
+    fn keycodes_characters_and_modifiers_follow_macos() {
+        assert_eq!(mac_keycode(30), 0x00); // A
+        assert_eq!(mac_keycode(28), 0x24); // Return
+        assert_eq!(mac_keycode(103), 0x7E); // Up
+        assert_eq!(special_characters(103), char::from_u32(0xF700));
+        assert_eq!(special_characters(14), Some('\u{7f}'));
+        let m = Modifiers { control: true, shift: true, ..Default::default() };
+        if !physical_keys() {
+            assert_eq!(flags_for(m), FLAG_COMMAND | FLAG_SHIFT);
+        }
+    }
+}

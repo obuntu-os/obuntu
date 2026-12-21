@@ -67,6 +67,21 @@ pub fn add_method(cls: *mut ObjcClass, sel: &str, imp: *const c_void) {
     class_addMethod(cls, intern_sel(sel), imp, std::ptr::null());
 }
 
+/// Installs `imp` for `sel`, replacing an implementation the class already has (for
+/// modules that supersede an earlier, less complete one).
+pub fn override_method(cls: *mut ObjcClass, sel: &str, imp: *const c_void) {
+    obuntu_abi_objc::runtime::class_replaceMethod(cls, intern_sel(sel), imp, std::ptr::null());
+}
+
+/// Class-method counterpart of `override_method`.
+pub fn override_class_method(cls: *mut ObjcClass, sel: &str, imp: *const c_void) {
+    if cls.is_null() {
+        return;
+    }
+    let meta = unsafe { (*cls).isa as *mut ObjcClass };
+    obuntu_abi_objc::runtime::class_replaceMethod(meta, intern_sel(sel), imp, std::ptr::null());
+}
+
 pub fn add_class_method(cls: *mut ObjcClass, sel: &str, imp: *const c_void) {
     class_add_class_method(cls, intern_sel(sel), imp);
 }

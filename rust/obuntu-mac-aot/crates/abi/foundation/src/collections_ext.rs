@@ -9,7 +9,7 @@ use crate::collections::{
     nsarray_from_vec, nsarray_to_vec, nsdict_from_pairs, nsdict_to_pairs, ns_array_class, ns_dict_class, ArrayPayload,
     DictPayload,
 };
-use crate::payload::{add_class_method, add_method, alloc_with_payload, get_class, objc_objects_equal, payload_ref};
+use crate::payload::{override_class_method as add_class_method, override_method as add_method, alloc_with_payload, get_class, objc_objects_equal, payload_ref};
 use crate::strings::{nsstring_from_str, nsstring_to_string};
 use obuntu_abi_objc::dispatch::{objc_autorelease, objc_msgSend, objc_release, objc_retain};
 use obuntu_abi_objc::runtime::ObjcClass;

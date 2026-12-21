@@ -1618,7 +1618,11 @@ extern "C" fn view_set_bg_color(obj: *mut c_void, _: *const c_char, col_ptr: usi
 
 extern "C" fn textfield_label_with_string(_cls: *mut c_void, _: *const c_char, s: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let text = extract_string(s as *const c_void);
-    make_text_field(&text, CGRect::new(0.0, 0.0, 260.0, 28.0))
+    let field = make_text_field(&text, CGRect::new(0.0, 0.0, 260.0, 28.0));
+    // Labels are neither editable nor selectable.
+    obuntu_abi_foundation::props::store(field, "editable", obuntu_abi_foundation::props::Kind::Int, 0);
+    obuntu_abi_foundation::props::store(field, "selectable", obuntu_abi_foundation::props::Kind::Int, 0);
+    field
 }
 
 extern "C" fn button_with_title(_cls: *mut c_void, _: *const c_char, title: usize, target: usize, action: usize, _: usize) -> *mut c_void {
@@ -1654,6 +1658,14 @@ pub fn make_text_field(text: &str, frame: CGRect) -> *mut c_void {
     let mut v = ViewState::new(ViewKind::TextField, frame);
     v.text = text.to_owned();
     store().lock().unwrap().views.insert(inst as usize, v);
+    inst
+}
+
+/// A plain `NSView` with `frame`.
+pub fn make_view_with_frame(frame: CGRect) -> *mut c_void {
+    let cls = objc_getClass(b"NSView\0".as_ptr() as *const c_char);
+    let inst = class_createInstance(cls, 0);
+    store().lock().unwrap().views.insert(inst as usize, ViewState::new(ViewKind::Plain, frame));
     inst
 }
 
