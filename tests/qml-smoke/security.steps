@@ -1,0 +1,9 @@
+# sec-overview
+security open overview
+# sec-firewall
+security open firewall
+# sec-updates
+security open updates
+# sec-fix-confirm
+security open firewall
+security fixall
