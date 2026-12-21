@@ -150,6 +150,72 @@ fn make_stub(name: &str) -> u64 {
     STUB_AREA.write(idx * STUB_SIZE, &code)
 }
 
+// ---------------------------------------------------------------- call census (developer tool)
+
+/// `OBUNTU_MAC_CENSUS=<file>`: every Swift entry the program binds goes through a small
+/// trampoline that marks it called, and the names of the called ones are written to `<file>`
+/// once a second. A reverse-engineering aid for finding which APIs an app really reaches; off
+/// unless the variable is set.
+mod census {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::{Mutex, OnceLock};
+
+    const MAX: usize = 65536;
+    const SIZE: u64 = 48;
+    static FLAGS: [AtomicU8; MAX] = [const { AtomicU8::new(0) }; MAX];
+    static NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static AREA: crate::wx::CodeArea = crate::wx::CodeArea::new(SIZE as usize * MAX);
+
+    fn path() -> Option<&'static str> {
+        static P: OnceLock<Option<String>> = OnceLock::new();
+        P.get_or_init(|| std::env::var("OBUNTU_MAC_CENSUS").ok()).as_deref()
+    }
+
+    pub fn wrap(name: &str, addr: u64) -> u64 {
+        let Some(out) = path() else { return addr };
+        if !crate::rosetta::bridge::is_swift_entry(addr) {
+            return addr;
+        }
+        let mut names = NAMES.lock().unwrap();
+        let idx = names.len();
+        if idx >= MAX {
+            return addr;
+        }
+        if idx == 0 {
+            std::thread::spawn(move || writer(out));
+        }
+        names.push(name.to_string());
+        drop(names);
+        let flag = FLAGS[idx].as_ptr() as u64;
+        let mut code = Vec::with_capacity(SIZE as usize);
+        code.push(0x50); // push rax
+        code.extend([0x48, 0xb8]);
+        code.extend(flag.to_le_bytes()); // mov rax, flag
+        code.extend([0xc6, 0x00, 0x01]); // mov byte [rax], 1
+        code.push(0x58); // pop rax
+        code.extend([0x49, 0xbb]);
+        code.extend(addr.to_le_bytes()); // mov r11, target
+        code.extend([0x41, 0xff, 0xe3]); // jmp r11
+        let t = AREA.write(idx as u64 * SIZE, &code);
+        crate::rosetta::bridge::note_swift_entry(t);
+        t
+    }
+
+    fn writer(out: &'static str) {
+        let mut last = 0usize;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            let names = NAMES.lock().unwrap();
+            let called: Vec<&str> =
+                names.iter().enumerate().filter(|(i, _)| FLAGS[*i].load(Ordering::Relaxed) != 0).map(|(_, n)| n.as_str()).collect();
+            if called.len() != last {
+                last = called.len();
+                let _ = std::fs::write(out, called.join("\n"));
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- symbol resolution
 
 fn linux(name: &str) -> u64 {
@@ -208,7 +274,7 @@ const MATH: &[&str] = &[
 
 pub fn resolve(mac_name: &str, weak: bool, missing: &mut Vec<String>) -> u64 {
     if let Some(a) = crate::frameworks::resolve(mac_name) {
-        return a;
+        return census::wrap(mac_name, a);
     }
     let Some(c) = mac_name.strip_prefix('_') else {
         return if mac_name == "dyld_stub_binder" { make_stub(mac_name) } else { unknown(mac_name, weak, missing) };
@@ -811,6 +877,7 @@ pub(crate) extern "C" fn mac_realloc(p: *mut c_void, n: usize) -> *mut c_void {
 }
 extern "C" fn mac_malloc_size(p: *mut c_void) -> usize {
     if p.is_null() { return 0; }
+    if let Some(n) = crate::frameworks::swift::heap::guarded_size(p as u64) { return n; }
     let z = zone_of(p); let f: extern "C" fn(Zone, *mut c_void) -> usize = unsafe { zfn(z, 2) }; f(z, p)
 }
 extern "C" fn mac_posix_memalign(out: *mut *mut c_void, a: usize, n: usize) -> c_int {

@@ -110,6 +110,16 @@ fn swift_guard_enabled() -> bool {
 }
 const GUARD_MAGIC: u64 = 0x5A5A_CAFE_BABE_1337;
 
+/// With `OBUNTU_MAC_SWIFT_GUARD`, the size requested for a block `swift_slowAlloc` returned:
+/// `malloc_size` must report that rather than the block's real size, which includes the guard
+/// words, or Swift arrays (which size their capacity by `malloc_size`) would write over them.
+pub fn guarded_size(p: u64) -> Option<usize> {
+    if !swift_guard_enabled() {
+        return None;
+    }
+    SWIFT_GUARD_MAP.get()?.lock().ok()?.get(&p).map(|e| e.0)
+}
+
 pub extern "C" fn swift_slowAlloc(size: usize, align_mask: usize) -> u64 {
     let guard = swift_guard_enabled();
     let req = if guard { size.max(1).saturating_add(16) } else { size.max(1) };
@@ -163,6 +173,7 @@ fn check_guard_tail(p: u64, ctx: &str) {
             let f24 = if sz >= 32 { rd64(p + 24) } else { 0 };
             let f32 = if sz >= 40 { rd64(p + 32) } else { 0 };
             eprintln!("!!! SWIFT HEAP OVERFLOW ({ctx}) p={p:#x} sz={sz} md={md:#x} ({tn}) g0={g0n}(s={s0}) g1={g1n}(s={s1}) +16={f16:#x} +24={f24:#x} +32={f32:#x} tail=[{m0:#x}, {m1:#x}] !!!");
+            eprintln!("{}", std::backtrace::Backtrace::force_capture());
         }
     } else {
         let lr = crate::rosetta::current_guest_lr();

@@ -1560,6 +1560,13 @@ pub fn install_crash_report() {
     static mut ALT_STACK: [u8; 65536] = [0; 65536];
     let mut ss = [0u8; 24];
     unsafe {
+        // glibc's backtrace() loads its unwinder on first use, which allocates; do that now,
+        // so the SIGABRT report (raised with the malloc lock held) can call it safely.
+        extern "C" {
+            fn backtrace(buf: *mut *mut std::ffi::c_void, size: i32) -> i32;
+        }
+        let mut warm = [std::ptr::null_mut(); 4];
+        backtrace(warm.as_mut_ptr(), 4);
         let ptr = std::ptr::addr_of_mut!(ALT_STACK) as u64;
         ss[0..8].copy_from_slice(&ptr.to_le_bytes());
         ss[8..12].copy_from_slice(&0i32.to_le_bytes()); // ss_flags = 0
@@ -1722,7 +1729,15 @@ fn per_app_ipc_dir() {
     if std::env::var_os("OBUNTU_MAC_IPC_RUNTIME_DIR").is_some() {
         return; // inherited from the parent app, or set explicitly
     }
-    let id = crate::frameworks::corefoundation::cf::bridge::bundle_identifier_string()
+    // Read the identifier straight from Info.plist. Building the main CFBundle here would
+    // create its CF objects before the Objective-C classes they bridge to exist, and the app
+    // would then see an Info dictionary whose arrays and strings fail `isKindOfClass:`.
+    let exe = std::path::PathBuf::from(crate::libsystem::executable_path());
+    let id = exe
+        .ancestors()
+        .find(|a| a.extension().is_some_and(|e| e == "app"))
+        .and_then(|app| std::fs::read(app.join("Contents/Info.plist")).ok())
+        .and_then(|data| crate::frameworks::corefoundation::cf::plist_top_string(&data, "CFBundleIdentifier"))
         .unwrap_or_else(|| {
             std::path::Path::new(&crate::libsystem::executable_path())
                 .file_name()
