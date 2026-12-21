@@ -6,7 +6,8 @@ timer. Every finding says what it means, whether Obuntu is already handling it i
 fix, exactly what the fix changes (sentences for people, the commands for those who want them). Nothing here changes
 the computer: fixes run through `obuntu-security fix-all` (or one fix with `--only ID`) after the person approves.
 
-  obuntu-security center [--json]
+  obuntu-security center [--json]          the report (read-only)
+  obuntu-security center open [AREA]       open the Security Center window on an area (overview, updates, malware, ...)
 """
 from __future__ import annotations
 
@@ -37,27 +38,27 @@ AREAS = [
 
 # What each check is about, for someone who is not a security expert: (title, why it matters)
 PLAIN = {
-    "OS-01": ("Genuine Ubuntu 26.04", "Obuntu's protections assume the official Ubuntu base."),
-    "OS-02": ("No leftover desktops", "Unused GNOME/XFCE parts would only add things to patch."),
-    "CE-01": ("Updates straight from Ubuntu", "Security fixes arrive without a mirror's delay."),
+    "OS-01": ("Ubuntu base", "Obuntu's protections assume the official Ubuntu base."),
+    "OS-02": ("Leftover desktops", "Unused GNOME/XFCE parts would only add things to patch."),
+    "CE-01": ("Update source", "Security fixes arrive without a mirror's delay."),
     "CE-02": ("Automatic security updates", "Fixes install on their own, every 4 hours, without you doing anything."),
-    "CE-03": ("Security updates installed", "Known holes stay open until the fix is installed."),
+    "CE-03": ("Security updates", "Known holes stay open until the fix is installed."),
     "CE-04": ("Firewall", "Blocks connections from other computers that you did not allow."),
     "CE-05": ("App confinement (AppArmor)", "Limits what a compromised app can reach."),
     "CE-06": ("Secure Boot", "Stops tampered start-up software from loading before Obuntu."),
     "CE-07": ("Disk encryption", "A lost or stolen laptop does not give away your files."),
-    "CE-08": ("Admin password required", "Nothing can become admin without your password."),
+    "CE-08": ("Admin password", "Nothing can become admin without your password."),
     "QL-01": ("Qualys agent (organisation)", "Your organisation's vulnerability scanner reports this computer."),
-    "PR-01": ("No telemetry", "Ubuntu, browser and tool telemetry is blocked."),
+    "PR-01": ("Telemetry", "Ubuntu, browser and tool telemetry is blocked."),
     "DE-01": ("Obuntu desktop", "The Obuntu desktop and shell are installed."),
-    "SY-01": ("System services running", "A stopped service can mean a protection is not running."),
-    "SY-02": ("Install finished cleanly", "Every optional install step completed."),
-    "AV-01": ("Malware protection working", "Signatures are fresh and the scanner runs."),
-    "VS-01": ("Fixes not locked behind Ubuntu Pro", "Some fixes ship only in Ubuntu Pro; Obuntu backports them."),
-    "VS-02": ("Every app source updated", "Apps from other repositories get their updates too."),
-    "VS-03": ("Nothing held back", "A held package never receives its fixes."),
-    "VS-04": ("No old kernels", "Kernels you no longer boot still count as exposed."),
-    "VS-05": ("Every package has an update source", "Hand-installed packages are never patched by apt."),
+    "SY-01": ("System services", "A stopped service can mean a protection is not running."),
+    "SY-02": ("Obuntu install", "Every optional install step completed."),
+    "AV-01": ("Malware protection", "Signatures are fresh and the scanner runs."),
+    "VS-01": ("Fixes only in Ubuntu Pro", "Some fixes ship only in Ubuntu Pro; Obuntu backports them."),
+    "VS-02": ("App sources", "Apps from other repositories get their updates too."),
+    "VS-03": ("Held-back packages", "A held package never receives its fixes."),
+    "VS-04": ("Old kernels", "Kernels you no longer boot still count as exposed."),
+    "VS-05": ("Hand-installed packages", "Hand-installed packages are never patched by apt."),
     "TRIVY": ("Vulnerability scan (Trivy)", "Known weaknesses in installed software, checked against public lists."),
 }
 
@@ -267,7 +268,26 @@ def collect() -> dict:
     return build(diag, malware, trivy, auto_by if ce02.get("pass") else None, reboot_pkgs)
 
 
+QML = pathlib.Path(os.environ.get("OBUNTU_SECURITY_QML") or "/usr/share/obuntu/quickshell/security-center.qml")
+
+
+def open_window(area: str = "") -> int:
+    """Bring the window up (or start it: its own Quickshell process that ends when the window closes)."""
+    area = area or "overview"
+    try:
+        if subprocess.run(["qs", "-p", str(QML), "ipc", "call", "security", "open", area], capture_output=True, timeout=5).returncode == 0:
+            return 0
+        subprocess.Popen(["qs", "-p", str(QML)], env=dict(os.environ, OBUNTU_SECURITY_AREA=area, OBUNTU_SECURITY_QUIT_ON_CLOSE="1"),
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except (OSError, subprocess.SubprocessError) as e:
+        print("obuntu-security center: cannot start the window: %s" % e, file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["open"]:
+        return open_window(argv[1] if len(argv) > 1 else "")
     rep = collect()
     if "--json" in argv:
         print(json.dumps(rep))
