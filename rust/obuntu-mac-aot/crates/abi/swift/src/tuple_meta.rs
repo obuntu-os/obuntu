@@ -368,6 +368,11 @@ fn host_enum_info(meta: *const c_void) -> Option<(Vec<usize>, u32, usize)> {
     host_enums().lock().unwrap().get(&(meta as usize)).map(|e| (e.payloads.clone(), e.num_empty, e.payload_size))
 }
 
+/// `(payload size, number of payload cases)` of a host enum; its tag byte follows the payload.
+pub fn host_enum_layout(meta: *const c_void) -> Option<(usize, u32)> {
+    host_enum_info(meta).map(|(payloads, _, size)| (size, payloads.len() as u32))
+}
+
 /// The case index stored in a host enum value.
 pub fn host_enum_case(val: *const c_void, meta: *const c_void) -> u32 {
     let Some((_, _, size)) = host_enum_info(meta) else { return 0 };
@@ -514,4 +519,31 @@ pub fn host_enum_metadata(desc: *const c_void, args: &[usize], payloads: &[usize
 /// Payload types of a host enum, in case order.
 pub fn host_enum_payloads(meta: *const c_void) -> Vec<usize> {
     host_enum_info(meta).map(|(p, _, _)| p).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metadata::{alloc_nominal_descriptor, swift_getEnumCaseMultiPayload, swift_storeEnumTagMultiPayload};
+
+    /// Storing the tag of a runtime-defined enum's second payload case must keep the
+    /// payload (it was once taken for an empty case and zeroed).
+    #[test]
+    fn multi_payload_tag_keeps_the_payload_of_later_cases() {
+        let int = crate::metadata::lookup_known_mangled_type("Si").expect("Int metadata") as usize;
+        let desc = alloc_nominal_descriptor(0x52, "Either") as *const c_void;
+        let meta = host_enum_metadata(desc, &[], &[int, int], 1);
+        for case in 0..2u32 {
+            let mut value = [0x1122_3344_5566_7788u64, 0];
+            let ptr = value.as_mut_ptr() as *mut c_void;
+            swift_storeEnumTagMultiPayload(ptr, meta, case);
+            assert_eq!(swift_getEnumCaseMultiPayload(ptr, meta), case);
+            assert_eq!(host_enum_case(ptr, meta), case);
+            assert_eq!(value[0], 0x1122_3344_5566_7788);
+        }
+        let mut value = [0u64; 2];
+        let ptr = value.as_mut_ptr() as *mut c_void;
+        swift_storeEnumTagMultiPayload(ptr, meta, 2);
+        assert_eq!(swift_getEnumCaseMultiPayload(ptr, meta), 2);
+    }
 }
