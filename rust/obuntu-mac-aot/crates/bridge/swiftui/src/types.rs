@@ -73,6 +73,9 @@ fn key_requirements(mangled: &str) -> &'static [(usize, &'static str)] {
             &[(0, VIEW)]
         }
         "7SwiftUI10_ShapeViewV" => &[(0, SHAPE), (1, STYLE)],
+        "7SwiftUI13_StrokedShapeV" => &[(0, SHAPE)],
+        "7SwiftUI15StrokeShapeViewV" => &[(0, SHAPE), (1, STYLE), (2, VIEW)],
+        "7SwiftUI21StrokeBorderShapeViewV" => &[(0, "7SwiftUI15InsettableShapeP"), (1, STYLE), (2, VIEW)],
         "7SwiftUI11_ClipEffectV" | "7SwiftUI21_ContentShapeModifierV" => &[(0, SHAPE)],
         "7SwiftUI24_BackgroundStyleModifierV" | "7SwiftUI24_ForegroundStyleModifierV" | "7SwiftUI18_OpacityShapeStyleV" => {
             &[(0, STYLE)]

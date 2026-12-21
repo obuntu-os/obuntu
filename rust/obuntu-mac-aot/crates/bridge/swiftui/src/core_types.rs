@@ -66,6 +66,17 @@ pub const MASK_ALIGNMENT: &str = "7SwiftUI20_MaskAlignmentEffectV";
 pub const ANIMATION_MODIFIER: &str = "7SwiftUI18_AnimationModifierV";
 pub const VALUE_ACTION: &str = "7SwiftUI20_ValueActionModifierV";
 
+pub const CONTRAST: &str = "7SwiftUI15_ContrastEffectV";
+pub const BRIGHTNESS: &str = "7SwiftUI17_BrightnessEffectV";
+pub const SATURATION: &str = "7SwiftUI17_SaturationEffectV";
+pub const GRAYSCALE: &str = "7SwiftUI16_GrayscaleEffectV";
+pub const HUE_ROTATION: &str = "7SwiftUI18_HueRotationEffectV";
+pub const COLOR_INVERT: &str = "7SwiftUI18_ColorInvertEffectV";
+pub const COLOR_MULTIPLY: &str = "7SwiftUI20_ColorMultiplyEffectV";
+pub const STROKE_VIEW: &str = "7SwiftUI15StrokeShapeViewV";
+pub const STROKE_STYLE: &str = "7SwiftUI11StrokeStyleV";
+pub const STROKED_SHAPE: &str = "7SwiftUI13_StrokedShapeV";
+pub const STROKE_BORDER_VIEW: &str = "7SwiftUI21StrokeBorderShapeViewV";
 pub const RECTANGLE: &str = "7SwiftUI9RectangleV";
 pub const ROUNDED_RECTANGLE: &str = "7SwiftUI16RoundedRectangleV";
 pub const CIRCLE: &str = "7SwiftUI6CircleV";
@@ -254,6 +265,18 @@ pub fn define_all() {
     define(BACKGROUND, "_BackgroundModifier", Layout::Generic(1, |a| vec![a[0], alignment_t()]));
     define(OVERLAY, "_OverlayModifier", Layout::Generic(1, |a| vec![a[0], alignment_t()]));
     define(SHAPE_VIEW, "_ShapeView", Layout::Generic(2, |a| vec![a[0], a[1], pod(2, 1)]));
+    define(STROKED_SHAPE, "_StrokedShape", Layout::Generic(1, |a| vec![a[0], crate::types::meta(STROKE_STYLE)]));
+    define(CONTRAST, "_ContrastEffect", Layout::Pod(8, 8, 0));
+    define(BRIGHTNESS, "_BrightnessEffect", Layout::Pod(8, 8, 0));
+    define(SATURATION, "_SaturationEffect", Layout::Pod(8, 8, 0));
+    define(GRAYSCALE, "_GrayscaleEffect", Layout::Pod(8, 8, 0));
+    define(HUE_ROTATION, "_HueRotationEffect", Layout::Pod(8, 8, 0));
+    define(COLOR_INVERT, "_ColorInvertEffect", Layout::Pod(0, 1, 0));
+    define(COLOR_MULTIPLY, "_ColorMultiplyEffect", Layout::Fields(|| vec![color_t()]));
+    // Shape, stroke style, style, antialiasing, background view.
+    for (mangled, name) in [(STROKE_BORDER_VIEW, "StrokeBorderShapeView"), (STROKE_VIEW, "StrokeShapeView")] {
+        define(mangled, name, Layout::Generic(3, |a| vec![a[0], crate::types::meta(STROKE_STYLE), a[1], bool_t(), a[2]]));
+    }
     define(CLIP, "_ClipEffect", Layout::Generic(1, |a| vec![a[0], pod(2, 1)]));
     define(ENV_WRITER, "_EnvironmentKeyWritingModifier", Layout::Generic(1, |a| vec![object_t(), a[0]]));
     define(ENV_TRANSFORM, "_EnvironmentKeyTransformModifier", Layout::Generic(1, |_| vec![object_t(), closure_t()]));

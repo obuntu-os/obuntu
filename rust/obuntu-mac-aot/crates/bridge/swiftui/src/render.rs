@@ -260,6 +260,7 @@ pub fn draw(ctx: &mut CGContext, items: &[Item]) {
                 ctx.set_alpha(a * *o as f32);
             }
             Item::Masked { content, mask } => draw_masked(ctx, content, mask),
+            Item::Filtered { content, filter } => draw_filtered(ctx, content, filter),
             Item::Blended { content, mode } => draw_blended(ctx, content, *mode),
             Item::Pop => {
                 if depth > 0 {
@@ -304,6 +305,55 @@ fn draw_masked(ctx: &mut CGContext, content: &[Item], mask: &[Item]) {
             }
             let c = [bp[ob] as f32 / 255.0, bp[ob + 1] as f32 / 255.0, bp[ob + 2] as f32 / 255.0, ca as f32 / 255.0];
             ctx.blend_pixel(x as i32, y as i32, c, ma as f32 / 255.0);
+        }
+    }
+}
+
+/// Draws `content` into a layer, changes its colours and composites it onto `ctx`.
+fn draw_filtered(ctx: &mut CGContext, content: &[Item], filter: &crate::model::ColorFilter) {
+    use crate::model::ColorFilter as F;
+    let mut layer = CGContext::new(ctx.width, ctx.height);
+    layer.gstate = ctx.gstate;
+    layer.gstate.alpha = 1.0;
+    draw(&mut layer, content);
+    const LUM: [f32; 3] = [0.2126, 0.7152, 0.0722];
+    // Rows of a matrix that moves colours `s` of the way from gray, turned by an angle.
+    let hue = |a: f32| {
+        let (sin, cos) = a.sin_cos();
+        [
+            [0.213 + cos * 0.787 - sin * 0.213, 0.715 - cos * 0.715 - sin * 0.715, 0.072 - cos * 0.072 + sin * 0.928],
+            [0.213 - cos * 0.213 + sin * 0.143, 0.715 + cos * 0.285 + sin * 0.140, 0.072 - cos * 0.072 - sin * 0.283],
+            [0.213 - cos * 0.213 - sin * 0.787, 0.715 - cos * 0.715 + sin * 0.715, 0.072 + cos * 0.928 + sin * 0.072],
+        ]
+    };
+    let turn = if let F::HueRotation(a) = filter { hue(*a as f32) } else { [[0.0; 3]; 3] };
+    let tint = if let F::Multiply(p) = filter { resolve(p) } else { [1.0; 4] };
+    let bpr = layer.bytes_per_row;
+    let px = layer.pixels();
+    for y in 0..ctx.height as usize {
+        for x in 0..ctx.width as usize {
+            let o = y * bpr + x * 4;
+            if px[o + 3] == 0 {
+                continue;
+            }
+            let c = [px[o], px[o + 1], px[o + 2]].map(|v| v as f32 / 255.0);
+            let mut a = px[o + 3] as f32 / 255.0;
+            let c = match filter {
+                F::Contrast(k) => c.map(|v| (v - 0.5) * *k as f32 + 0.5),
+                F::Brightness(b) => c.map(|v| v + *b as f32),
+                F::Saturation(s) => {
+                    let l = c[0] * LUM[0] + c[1] * LUM[1] + c[2] * LUM[2];
+                    c.map(|v| l + (v - l) * *s as f32)
+                }
+                F::HueRotation(_) => turn.map(|r| r[0] * c[0] + r[1] * c[1] + r[2] * c[2]),
+                F::Invert => c.map(|v| 1.0 - v),
+                F::Multiply(_) => {
+                    a *= tint[3];
+                    [c[0] * tint[0], c[1] * tint[1], c[2] * tint[2]]
+                }
+            }
+            .map(|v| v.clamp(0.0, 1.0));
+            ctx.blend_pixel(x as i32, y as i32, [c[0], c[1], c[2], a], 1.0);
         }
     }
 }

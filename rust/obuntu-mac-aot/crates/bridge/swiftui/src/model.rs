@@ -193,6 +193,8 @@ pub enum Modifier {
     OnHover(Rc<Closure>),
     /// Ties the text fields of the content to a `@FocusState`.
     Focus(Rc<FocusSpec>),
+    /// Changes the colours of everything the content draws.
+    ColorFilter(ColorFilter),
     /// Composites the content onto what is behind it with a blend mode
     /// (`BlendMode` case index).
     Blend(u8),
@@ -222,6 +224,18 @@ pub enum Modifier {
     Metadata,
     ButtonStyle(ButtonStyle),
     KeyboardShortcut(String, u64),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ColorFilter {
+    Contrast(f64),
+    Brightness(f64),
+    /// 1 leaves colours alone, 0 is gray (`grayscale(x)` is a saturation of `1 - x`).
+    Saturation(f64),
+    /// Radians.
+    HueRotation(f64),
+    Invert,
+    Multiply(Paint),
 }
 
 /// `focused(_:)` / `focused(_:equals:)`: the field has focus exactly when the focus

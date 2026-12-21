@@ -249,6 +249,30 @@ extern "C" fn gradient_stops(f: &mut SwiftFrame) {
     f.ret1(gradient_word(stops));
 }
 
+/// `StrokeStyle(lineWidth:lineCap:lineJoin:miterLimit:dash:dashPhase:)`: numbers in FP
+/// registers, cap, join, dash array (owned); frozen, through the indirect result.
+extern "C" fn stroke_style(f: &mut SwiftFrame) {
+    let d = f.indirect as usize;
+    unsafe {
+        *(d as *mut f64) = f.f64_arg(0);
+        *((d + 8) as *mut u32) = f.arg(0) as u32;
+        *((d + 12) as *mut u32) = f.arg(1) as u32;
+        *((d + 16) as *mut f64) = f.f64_arg(1);
+        *((d + 24) as *mut u64) = f.arg(2);
+        *((d + 32) as *mut f64) = f.f64_arg(2);
+    }
+}
+
+/// `_StrokedShape(shape:style:)`: shape (by address, owned), style (by address), `S`.
+extern "C" fn stroked_shape(f: &mut SwiftFrame) {
+    let shape = f.arg(2) as usize;
+    let result = crate::types::generic(crate::core_types::STROKED_SHAPE, &[shape]);
+    let offs = crate::core_types::field_offsets(result);
+    let style = crate::types::meta(crate::core_types::STROKE_STYLE);
+    obuntu_abi_swift::metadata::value_take(shape as *const c_void, (f.indirect as usize + offs[0]) as *mut u8, f.arg(0) as *mut u8);
+    obuntu_abi_swift::metadata::value_copy(style as *const c_void, (f.indirect as usize + offs[1]) as *mut u8, f.arg(1) as *const u8);
+}
+
 /// `Gradient.Stop(color:location:)`.
 extern "C" fn gradient_stop(f: &mut SwiftFrame) {
     crate::swift::retain_object(f.arg(0) as usize);
@@ -428,6 +452,8 @@ crate::swift_fns! {
     "_$s7SwiftUI9UnitPointV4zeroACvgZ" => obuntu_sui_up_zero: up_zero,
     "_$s7SwiftUI10EdgeInsetsV4_allAC12CoreGraphics7CGFloatV_tcfC" => obuntu_sui_insets_all: edge_insets_all,
     "_$s7SwiftUI20RectangleCornerRadiiV7topLeft0F5Right06bottomH00iG0AC12CoreGraphics7CGFloatV_A3JtcfC" => obuntu_sui_corner_radii: corner_radii,
+    "_$s7SwiftUI11StrokeStyleV9lineWidth0E3Cap0E4Join10miterLimit4dash0K5PhaseAC12CoreGraphics7CGFloatV_So06CGLineG0VSo0pH0VALSayALGALtcfC" => obuntu_sui_stroke_style: stroke_style,
+    "_$s7SwiftUI13_StrokedShapeV5shape5styleACyxGx_AA11StrokeStyleVtcfC" => obuntu_sui_stroked_shape: stroked_shape,
     "_$s7SwiftUI8GradientV6colorsACSayAA5ColorVG_tcfC" => obuntu_sui_gradient_colors: gradient_colors,
     "_$s7SwiftUI8GradientV5stopsACSayAC4StopVG_tcfC" => obuntu_sui_gradient_stops: gradient_stops,
     "_$s7SwiftUI8GradientV4StopV5color8locationAeA5ColorV_12CoreGraphics7CGFloatVtcfC" => obuntu_sui_gradient_stop: gradient_stop,
