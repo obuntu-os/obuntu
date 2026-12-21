@@ -1,0 +1,280 @@
+//! The SwiftUI types, with Apple's layouts for the frozen ones.
+
+use crate::types::{
+    array_t, bool_t, cgfloat, closure_t, define, object_t, opt_cgfloat, opt_closure_t, pod, string_t, Layout,
+};
+use obuntu_abi_swift::metadata::{alloc_nominal_descriptor, make_optional_metadata};
+use obuntu_abi_swift::tuple_meta::host_enum_metadata;
+use std::ffi::c_void;
+use std::sync::OnceLock;
+
+pub const TEXT: &str = "7SwiftUI4TextV";
+pub const COLOR: &str = "7SwiftUI5ColorV";
+pub const FONT: &str = "7SwiftUI4FontV";
+pub const IMAGE: &str = "7SwiftUI5ImageV";
+pub const ANY_VIEW: &str = "7SwiftUI7AnyViewV";
+pub const EMPTY_VIEW: &str = "7SwiftUI9EmptyViewV";
+pub const SPACER: &str = "7SwiftUI6SpacerV";
+pub const DIVIDER: &str = "7SwiftUI7DividerV";
+pub const MODIFIED: &str = "7SwiftUI15ModifiedContentV";
+pub const TUPLE_VIEW: &str = "7SwiftUI9TupleViewV";
+pub const VSTACK: &str = "7SwiftUI6VStackV";
+pub const HSTACK: &str = "7SwiftUI6HStackV";
+pub const ZSTACK: &str = "7SwiftUI6ZStackV";
+pub const GROUP: &str = "7SwiftUI5GroupV";
+pub const CONDITIONAL: &str = "7SwiftUI19_ConditionalContentV";
+pub const CONDITIONAL_STORAGE: &str = "7SwiftUI19_ConditionalContentV7StorageO";
+pub const VARIADIC_TREE: &str = "7SwiftUI13_VariadicViewO4TreeV";
+pub const VSTACK_LAYOUT: &str = "7SwiftUI13_VStackLayoutV";
+pub const HSTACK_LAYOUT: &str = "7SwiftUI13_HStackLayoutV";
+pub const ZSTACK_LAYOUT: &str = "7SwiftUI13_ZStackLayoutV";
+pub const VIEW_MODIFIER_CONTENT: &str = "7SwiftUI21_ViewModifier_ContentV";
+/// The modifier type behind every runtime-implemented `View` modifier's `some View`.
+pub const OB_MODIFIER: &str = "7SwiftUI11_OBModifierV";
+/// The view type behind runtime-implemented views whose type apps never name.
+pub const OB_VIEW: &str = "7SwiftUI7_OBViewV";
+
+pub const PADDING: &str = "7SwiftUI14_PaddingLayoutV";
+pub const FRAME: &str = "7SwiftUI12_FrameLayoutV";
+pub const FLEX_FRAME: &str = "7SwiftUI16_FlexFrameLayoutV";
+pub const OPACITY: &str = "7SwiftUI14_OpacityEffectV";
+pub const OFFSET: &str = "7SwiftUI13_OffsetEffectV";
+pub const SCALE: &str = "7SwiftUI12_ScaleEffectV";
+pub const ROTATION: &str = "7SwiftUI15_RotationEffectV";
+pub const SHADOW: &str = "7SwiftUI13_ShadowEffectV";
+pub const BLUR: &str = "7SwiftUI11_BlurEffectV";
+pub const POSITION: &str = "7SwiftUI15_PositionLayoutV";
+pub const FIXED_SIZE: &str = "7SwiftUI16_FixedSizeLayoutV";
+pub const ASPECT_RATIO: &str = "7SwiftUI18_AspectRatioLayoutV";
+pub const HIDDEN: &str = "7SwiftUI15_HiddenModifierV";
+pub const HIT_TESTING: &str = "7SwiftUI25_AllowsHitTestingModifierV";
+pub const APPEARANCE_ACTION: &str = "7SwiftUI25_AppearanceActionModifierV";
+pub const BACKGROUND: &str = "7SwiftUI19_BackgroundModifierV";
+pub const OVERLAY: &str = "7SwiftUI16_OverlayModifierV";
+pub const SHAPE_VIEW: &str = "7SwiftUI10_ShapeViewV";
+pub const CLIP: &str = "7SwiftUI11_ClipEffectV";
+pub const ENV_WRITER: &str = "7SwiftUI30_EnvironmentKeyWritingModifierV";
+
+pub const RECTANGLE: &str = "7SwiftUI9RectangleV";
+pub const ROUNDED_RECTANGLE: &str = "7SwiftUI16RoundedRectangleV";
+pub const CIRCLE: &str = "7SwiftUI6CircleV";
+pub const ELLIPSE: &str = "7SwiftUI7EllipseV";
+pub const CAPSULE: &str = "7SwiftUI7CapsuleV";
+
+pub const EDGE_INSETS: &str = "7SwiftUI10EdgeInsetsV";
+pub const ALIGNMENT: &str = "7SwiftUI9AlignmentV";
+pub const H_ALIGNMENT: &str = "7SwiftUI19HorizontalAlignmentV";
+pub const V_ALIGNMENT: &str = "7SwiftUI17VerticalAlignmentV";
+
+/// Resilient views and helper types whose values are one runtime-object reference.
+const OBJECT_TYPES: &[(&str, &str, usize)] = &[
+    (COLOR, "Color", 0),
+    (FONT, "Font", 0),
+    (IMAGE, "Image", 0),
+    (ANY_VIEW, "AnyView", 0),
+    (OB_MODIFIER, "_OBModifier", 0),
+    (OB_VIEW, "_OBView", 0),
+    (DIVIDER, "Divider", 0),
+    ("7SwiftUI8AnyShapeV", "AnyShape", 0),
+    ("7SwiftUI13AnyShapeStyleV", "AnyShapeStyle", 0),
+    ("7SwiftUI9AnimationV", "Animation", 0),
+    ("7SwiftUI11TransactionV", "Transaction", 0),
+    ("7SwiftUI9AnyLayoutV", "AnyLayout", 0),
+    ("7SwiftUI17EnvironmentValuesV", "EnvironmentValues", 0),
+    ("7SwiftUI18LocalizedStringKeyV0D13InterpolationV", "StringInterpolation", 0),
+    ("7SwiftUI10ButtonRoleV", "ButtonRole", 0),
+    ("7SwiftUI16KeyboardShortcutV", "KeyboardShortcut", 0),
+    ("7SwiftUI13KeyEquivalentV", "KeyEquivalent", 0),
+    ("7SwiftUI13OpenURLActionV", "OpenURLAction", 0),
+    ("7SwiftUI13DismissActionV", "DismissAction", 0),
+    ("7SwiftUI13GeometryProxyV", "GeometryProxy", 0),
+    ("7SwiftUI6ButtonV", "Button", 1),
+    ("7SwiftUI6ToggleV", "Toggle", 1),
+    ("7SwiftUI9TextFieldV", "TextField", 1),
+    ("7SwiftUI11SecureFieldV", "SecureField", 1),
+    ("7SwiftUI4LinkV", "Link", 1),
+    ("7SwiftUI12ProgressViewV", "ProgressView", 2),
+    ("7SwiftUI10ScrollViewV", "ScrollView", 1),
+    ("7SwiftUI4ListV", "List", 2),
+    ("7SwiftUI4FormV", "Form", 1),
+    ("7SwiftUI7ForEachV", "ForEach", 3),
+    ("7SwiftUI5LabelV", "Label", 2),
+    ("7SwiftUI14GeometryReaderV", "GeometryReader", 1),
+    ("7SwiftUI10LazyVStackV", "LazyVStack", 1),
+    ("7SwiftUI10LazyHStackV", "LazyHStack", 1),
+    ("7SwiftUI14LabeledContentV", "LabeledContent", 2),
+    ("7SwiftUI15DisclosureGroupV", "DisclosureGroup", 2),
+    ("7SwiftUI6PickerV", "Picker", 3),
+    ("7SwiftUI4MenuV", "Menu", 2),
+    ("7SwiftUI10TextEditorV", "TextEditor", 0),
+];
+
+fn edge_insets_t() -> usize {
+    crate::types::meta(EDGE_INSETS)
+}
+
+fn alignment_t() -> usize {
+    crate::types::meta(ALIGNMENT)
+}
+
+fn color_t() -> usize {
+    crate::types::meta(COLOR)
+}
+
+/// `Text.Storage`: `verbatim(String)` or `anyTextStorage(AnyTextStorage)`, tag byte at 16.
+fn text_storage_t() -> usize {
+    static M: OnceLock<usize> = OnceLock::new();
+    *M.get_or_init(|| {
+        let desc = alloc_nominal_descriptor(0x52, "Storage") as *const c_void;
+        host_enum_metadata(desc, &[], &[string_t(), object_t()], 0) as usize
+    })
+}
+
+pub fn define_all() {
+    // Geometry and plain values first: other layouts are built from them.
+    define(EDGE_INSETS, "EdgeInsets", Layout::Pod(32, 8, 0));
+    define(H_ALIGNMENT, "HorizontalAlignment", Layout::Pod(8, 8, 0));
+    define(V_ALIGNMENT, "VerticalAlignment", Layout::Pod(8, 8, 0));
+    define(ALIGNMENT, "Alignment", Layout::Pod(16, 8, 0));
+    define("7SwiftUI9UnitPointV", "UnitPoint", Layout::Pod(16, 8, 0));
+    define("7SwiftUI5AngleV", "Angle", Layout::Pod(8, 8, 0));
+    define("7SwiftUI11ContentModeO", "ContentMode", Layout::Cases(2));
+    define("7SwiftUI12VerticalEdgeO", "VerticalEdge", Layout::Cases(2));
+    define("7SwiftUI4EdgeO", "Edge", Layout::Cases(4));
+    define("7SwiftUI11ColorSchemeO", "ColorScheme", Layout::Cases(2));
+    define("7SwiftUI11ControlSizeO", "ControlSize", Layout::Cases(6));
+    define("7SwiftUI18RoundedCornerStyleO", "RoundedCornerStyle", Layout::Cases(2));
+    define("7SwiftUI9NamespaceV2IDV", "ID", Layout::Pod(8, 8, 0));
+    define("7SwiftUI20RectangleCornerRadiiV", "RectangleCornerRadii", Layout::Pod(32, 8, 0));
+    define("7SwiftUI19EmptyAnimatableDataV", "EmptyAnimatableData", Layout::Pod(0, 1, 0));
+
+    for &(mangled, name, cases) in crate::values::RESILIENT_ENUMS {
+        define(mangled, name, Layout::Cases(cases));
+    }
+    for &(mangled, name, params) in OBJECT_TYPES {
+        if params == 0 {
+            define(mangled, name, Layout::Object);
+        } else {
+            define(mangled, name, Layout::Generic(params, |_| vec![object_t()]));
+        }
+    }
+
+    define(TEXT, "Text", Layout::Fields(|| vec![text_storage_t(), array_t()]));
+    define(EMPTY_VIEW, "EmptyView", Layout::Pod(0, 1, 0));
+    define(SPACER, "Spacer", Layout::Fields(|| vec![opt_cgfloat()]));
+    define(
+        PADDING,
+        "_PaddingLayout",
+        Layout::Fields(|| vec![pod(1, 1), make_optional_metadata(edge_insets_t() as *const c_void) as usize]),
+    );
+    define(FRAME, "_FrameLayout", Layout::Fields(|| vec![opt_cgfloat(), opt_cgfloat(), alignment_t()]));
+    define(
+        FLEX_FRAME,
+        "_FlexFrameLayout",
+        Layout::Fields(|| {
+            let mut v = vec![opt_cgfloat(); 6];
+            v.push(alignment_t());
+            v
+        }),
+    );
+    define(OPACITY, "_OpacityEffect", Layout::Pod(8, 8, 0));
+    define(OFFSET, "_OffsetEffect", Layout::Pod(16, 8, 0));
+    define(SCALE, "_ScaleEffect", Layout::Pod(32, 8, 0));
+    define(ROTATION, "_RotationEffect", Layout::Pod(24, 8, 0));
+    define(SHADOW, "_ShadowEffect", Layout::Fields(|| vec![color_t(), cgfloat(), pod(16, 8)]));
+    define(BLUR, "_BlurEffect", Layout::Fields(|| vec![cgfloat(), bool_t()]));
+    define(POSITION, "_PositionLayout", Layout::Pod(16, 8, 0));
+    define(FIXED_SIZE, "_FixedSizeLayout", Layout::Pod(2, 1, 0));
+    define(ASPECT_RATIO, "_AspectRatioLayout", Layout::Fields(|| vec![opt_cgfloat(), pod(1, 1)]));
+    define(HIDDEN, "_HiddenModifier", Layout::Pod(0, 1, 0));
+    define(HIT_TESTING, "_AllowsHitTestingModifier", Layout::Pod(1, 1, 0));
+    define(APPEARANCE_ACTION, "_AppearanceActionModifier", Layout::Fields(|| vec![opt_closure_t(), opt_closure_t()]));
+    define("7SwiftUI17_FlipForRTLEffectV", "_FlipForRTLEffect", Layout::Pod(1, 1, 0));
+    define("7SwiftUI23_CompositingGroupEffectV", "_CompositingGroupEffect", Layout::Pod(0, 1, 0));
+    define("7SwiftUI20_GeometryGroupEffectV", "_GeometryGroupEffect", Layout::Pod(0, 1, 0));
+    define("7SwiftUI30_SafeAreaRegionsIgnoringLayoutV", "_SafeAreaRegionsIgnoringLayout", Layout::Fields(|| vec![pod(8, 8), pod(1, 1)]));
+    define("7SwiftUI25_AlignmentWritingModifierV", "_AlignmentWritingModifier", Layout::Fields(|| vec![pod(8, 8), closure_t()]));
+    define("7SwiftUI20_TransactionModifierV", "_TransactionModifier", Layout::Fields(|| vec![closure_t()]));
+
+    define(RECTANGLE, "Rectangle", Layout::Pod(0, 1, 0));
+    define(CIRCLE, "Circle", Layout::Pod(0, 1, 0));
+    define(ELLIPSE, "Ellipse", Layout::Pod(0, 1, 0));
+    define(CAPSULE, "Capsule", Layout::Pod(1, 1, 0));
+    define(ROUNDED_RECTANGLE, "RoundedRectangle", Layout::Fields(|| vec![pod(16, 8), pod(1, 1)]));
+    define("7SwiftUI9RectangleV6_InsetV", "_Inset", Layout::Pod(8, 8, 0));
+    define("7SwiftUI7CapsuleV6_InsetV", "_Inset", Layout::Fields(|| vec![cgfloat(), pod(1, 1)]));
+    define(
+        "7SwiftUI11StrokeStyleV",
+        "StrokeStyle",
+        Layout::Fields(|| vec![cgfloat(), pod(4, 4), pod(4, 4), cgfloat(), array_t(), cgfloat()]),
+    );
+    define("7SwiftUI8GradientV", "Gradient", Layout::Fields(|| vec![array_t()]));
+    define("7SwiftUI8GradientV4StopV", "Stop", Layout::Fields(|| vec![color_t(), cgfloat()]));
+    define("7SwiftUI14LinearGradientV", "LinearGradient", Layout::Fields(|| vec![array_t(), pod(16, 8), pod(16, 8)]));
+    define("7SwiftUI15AngularGradientV", "AngularGradient", Layout::Fields(|| vec![array_t(), pod(16, 8), pod(8, 8), pod(8, 8)]));
+    define("7SwiftUI22HierarchicalShapeStyleV", "HierarchicalShapeStyle", Layout::Pod(4, 4, 0));
+    define("7SwiftUI25PlaceholderTextShapeStyleV", "PlaceholderTextShapeStyle", Layout::Pod(0, 1, 0));
+
+    define(VSTACK_LAYOUT, "_VStackLayout", Layout::Fields(|| vec![crate::types::meta(H_ALIGNMENT), opt_cgfloat()]));
+    define(HSTACK_LAYOUT, "_HStackLayout", Layout::Fields(|| vec![crate::types::meta(V_ALIGNMENT), opt_cgfloat()]));
+    define(ZSTACK_LAYOUT, "_ZStackLayout", Layout::Fields(|| vec![alignment_t()]));
+    define("7SwiftUI12VStackLayoutV", "VStackLayout", Layout::Fields(|| vec![crate::types::meta(VSTACK_LAYOUT)]));
+    define("7SwiftUI12HStackLayoutV", "HStackLayout", Layout::Fields(|| vec![crate::types::meta(HSTACK_LAYOUT)]));
+
+    // Generic frozen containers.
+    define(MODIFIED, "ModifiedContent", Layout::Generic(2, |a| vec![a[0], a[1]]));
+    define(TUPLE_VIEW, "TupleView", Layout::Generic(1, |a| vec![a[0]]));
+    define(GROUP, "Group", Layout::Generic(1, |a| vec![a[0]]));
+    define(VARIADIC_TREE, "Tree", Layout::Generic(2, |a| vec![a[0], a[1]]));
+    define(VSTACK, "VStack", Layout::Generic(1, |a| vec![crate::types::meta(VSTACK_LAYOUT), a[0]]));
+    define(HSTACK, "HStack", Layout::Generic(1, |a| vec![crate::types::meta(HSTACK_LAYOUT), a[0]]));
+    define(ZSTACK, "ZStack", Layout::Generic(1, |a| vec![crate::types::meta(ZSTACK_LAYOUT), a[0]]));
+    define(CONDITIONAL_STORAGE, "Storage", Layout::GenericEnum(2, |a| vec![a[0], a[1]], 0));
+    define(
+        CONDITIONAL,
+        "_ConditionalContent",
+        Layout::Generic(2, |a| vec![crate::types::generic(CONDITIONAL_STORAGE, a)]),
+    );
+    define(VIEW_MODIFIER_CONTENT, "_ViewModifier_Content", Layout::Generic(1, |_| Vec::new()));
+    define(BACKGROUND, "_BackgroundModifier", Layout::Generic(1, |a| vec![a[0], alignment_t()]));
+    define(OVERLAY, "_OverlayModifier", Layout::Generic(1, |a| vec![a[0], alignment_t()]));
+    define(SHAPE_VIEW, "_ShapeView", Layout::Generic(2, |a| vec![a[0], a[1], pod(2, 1)]));
+    define(CLIP, "_ClipEffect", Layout::Generic(1, |a| vec![a[0], pod(2, 1)]));
+    define(ENV_WRITER, "_EnvironmentKeyWritingModifier", Layout::Generic(1, |a| vec![object_t(), a[0]]));
+}
+
+/// Stored-property offsets of a struct metadata built by the type registry.
+pub fn field_offsets(meta: usize) -> Vec<usize> {
+    obuntu_abi_swift::tuple_meta::host_struct_field_offsets(meta as *const c_void)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use obuntu_abi_swift::metadata::metadata_size;
+
+    fn size(m: &str) -> usize {
+        metadata_size(crate::types::meta(m) as *const c_void)
+    }
+
+    #[test]
+    fn frozen_layouts_match_swiftui() {
+        crate::init_for_tests();
+        assert_eq!(size(TEXT), 32);
+        assert_eq!(size(EDGE_INSETS), 32);
+        assert_eq!(size(PADDING), 41);
+        assert_eq!(size(FRAME), 48);
+        assert_eq!(size(FLEX_FRAME), 112);
+        assert_eq!(size(SPACER), 9);
+        assert_eq!(size(COLOR), 8);
+        assert_eq!(size(VSTACK_LAYOUT), 17);
+        assert_eq!(field_offsets(crate::types::meta(TEXT)), vec![0, 24]);
+        let text = crate::types::meta(TEXT);
+        let color = crate::types::meta(COLOR);
+        let mc = crate::types::generic(MODIFIED, &[text, color]);
+        assert_eq!(field_offsets(mc), vec![0, 32]);
+        let vs = crate::types::generic(VSTACK, &[text]);
+        assert_eq!(field_offsets(vs), vec![0, 24]);
+        assert_eq!(metadata_size(vs as *const c_void), 56);
+    }
+}

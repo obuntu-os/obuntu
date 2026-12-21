@@ -315,3 +315,173 @@ pub fn host_struct_field_offsets(meta: *const c_void) -> Vec<usize> {
 pub fn host_struct_field_types(meta: *const c_void) -> Vec<*const c_void> {
     elements_of(tuple_twin(meta)).iter().map(|e| e.meta).collect()
 }
+
+// --- Host-defined multi-payload enums ---
+//
+// Layout of a runtime-defined enum whose cases carry payloads of arbitrary (generic) types:
+// the payload area is as large as the largest payload, followed by one tag byte that holds
+// the case index (payload cases first, then empty cases). This is the layout Swift uses for
+// enums whose payload layouts depend on generic arguments.
+
+struct HostEnum {
+    payloads: Vec<usize>,
+    num_empty: u32,
+    payload_size: usize,
+}
+
+fn host_enums() -> &'static Mutex<HashMap<usize, HostEnum>> {
+    static MAP: OnceLock<Mutex<HashMap<usize, HostEnum>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn host_enum_info(meta: *const c_void) -> Option<(Vec<usize>, u32, usize)> {
+    host_enums().lock().unwrap().get(&(meta as usize)).map(|e| (e.payloads.clone(), e.num_empty, e.payload_size))
+}
+
+/// The case index stored in a host enum value.
+pub fn host_enum_case(val: *const c_void, meta: *const c_void) -> u32 {
+    let Some((_, _, size)) = host_enum_info(meta) else { return 0 };
+    unsafe { *(val as *const u8).add(size) as u32 }
+}
+
+fn enum_payload_meta(val: *const c_void, meta: *const c_void) -> Option<(*const c_void, usize)> {
+    let (payloads, _, size) = host_enum_info(meta)?;
+    let case = unsafe { *(val as *const u8).add(size) } as usize;
+    payloads.get(case).map(|&p| (p as *const c_void, size))
+}
+
+extern "C" fn enum_destroy(val: *mut c_void, meta: *const c_void) {
+    if let Some((p, _)) = enum_payload_meta(val, meta) {
+        if let Some(v) = vwt_of(p) {
+            let f = v.destroy as usize;
+            if f != pod_destroy_fn_addr() {
+                let _ = invoke_generic_callback(f, val as usize, p as usize, 0);
+            }
+        }
+    }
+}
+
+fn enum_copy(dst: *mut c_void, src: *mut c_void, meta: *const c_void, pick: fn(&ValueWitnessTable) -> usize) -> *mut c_void {
+    let Some((_, _, size)) = host_enum_info(meta) else { return dst };
+    match enum_payload_meta(src, meta) {
+        Some((p, _)) => {
+            let f = vwt_of(p).map(pick).unwrap_or(0);
+            run_copy_witness(f, dst as *mut u8, src as *mut u8, p);
+        }
+        None => unsafe { std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, size) },
+    }
+    unsafe { *(dst as *mut u8).add(size) = *(src as *const u8).add(size) };
+    dst
+}
+
+extern "C" fn enum_init_copy(dst: *mut c_void, src: *mut c_void, meta: *const c_void) -> *mut c_void {
+    enum_copy(dst, src, meta, |v| v.initialize_with_copy as usize)
+}
+extern "C" fn enum_init_take(dst: *mut c_void, src: *mut c_void, meta: *const c_void) -> *mut c_void {
+    enum_copy(dst, src, meta, |v| v.initialize_with_take as usize)
+}
+extern "C" fn enum_assign_copy(dst: *mut c_void, src: *mut c_void, meta: *const c_void) -> *mut c_void {
+    if dst != src {
+        enum_destroy(dst, meta);
+        enum_init_copy(dst, src, meta);
+    }
+    dst
+}
+extern "C" fn enum_assign_take(dst: *mut c_void, src: *mut c_void, meta: *const c_void) -> *mut c_void {
+    if dst != src {
+        enum_destroy(dst, meta);
+        enum_init_take(dst, src, meta);
+    }
+    dst
+}
+extern "C" fn enum_init_buffer(dst: *mut c_void, src: *mut c_void, meta: *const c_void) -> *mut c_void {
+    let flags = vwt_of(meta).map(|v| v.flags).unwrap_or(0);
+    if flags & VWF_IS_NON_INLINE != 0 {
+        return pod_init_buf_copy_fn()(dst, src, meta);
+    }
+    enum_init_copy(dst, src, meta)
+}
+
+/// Extra inhabitants live in the tag byte: values past the last case.
+fn enum_tag_count(meta: *const c_void) -> u32 {
+    host_enum_info(meta).map(|(p, e, _)| p.len() as u32 + e).unwrap_or(1)
+}
+extern "C" fn enum_get_xi_tag(val: *const c_void, _num_empty: u32, meta: *const c_void) -> u32 {
+    let Some((_, _, size)) = host_enum_info(meta) else { return 0 };
+    let tag = unsafe { *(val as *const u8).add(size) } as u32;
+    let cases = enum_tag_count(meta);
+    if tag >= cases { tag - cases + 1 } else { 0 }
+}
+extern "C" fn enum_store_xi_tag(val: *mut c_void, which: u32, _num_empty: u32, meta: *const c_void) {
+    let Some((_, _, size)) = host_enum_info(meta) else { return };
+    let cases = enum_tag_count(meta);
+    if which > 0 {
+        unsafe { *(val as *mut u8).add(size) = (cases + which - 1) as u8 };
+    }
+}
+extern "C" fn enum_get_enum_tag_sp(val: *const c_void, empty: u32, meta: *const c_void) -> u32 {
+    swift_getEnumTagSinglePayloadGeneric(val, empty, meta, Some(enum_get_xi_tag))
+}
+extern "C" fn enum_store_enum_tag_sp(val: *mut c_void, which: u32, empty: u32, meta: *const c_void) {
+    swift_storeEnumTagSinglePayloadGeneric(val, which, empty, meta, Some(enum_store_xi_tag));
+}
+extern "C" fn enum_get_tag(val: *const c_void, meta: *const c_void) -> u32 {
+    host_enum_case(val, meta)
+}
+extern "C" fn enum_project(_val: *mut c_void, _meta: *const c_void) {}
+extern "C" fn enum_inject(val: *mut c_void, tag: u32, meta: *const c_void) {
+    if let Some((_, _, size)) = host_enum_info(meta) {
+        unsafe { *(val as *mut u8).add(size) = tag as u8 };
+    }
+}
+
+/// Builds enum metadata for a runtime-defined enum `desc` with generic arguments `args`,
+/// payload cases of types `payloads` (in case order) and `num_empty` cases without payload.
+pub fn host_enum_metadata(desc: *const c_void, args: &[usize], payloads: &[usize], num_empty: u32) -> *const c_void {
+    let (mut size, mut align_mask, mut flags) = (0usize, 0usize, 0u32);
+    for &p in payloads {
+        let v = vwt_of(p as *const c_void);
+        let (psize, pflags) = v.map(|v| (v.size, v.flags)).unwrap_or((8, 7));
+        size = size.max(psize);
+        align_mask = align_mask.max((pflags & VWF_ALIGN_MASK) as usize);
+        flags |= pflags & (VWF_IS_NON_POD | VWF_IS_NON_BITWISE_TAKABLE);
+    }
+    let cases = payloads.len() as u32 + num_empty;
+    let total = size + 1;
+    let stride = ((total + align_mask) & !align_mask).max(1);
+    let non_inline = total > INLINE_BUFFER_BYTES || align_mask > 7 || flags & VWF_IS_NON_BITWISE_TAKABLE != 0;
+    flags |= align_mask as u32 | if non_inline { VWF_IS_NON_INLINE } else { 0 } | 0x0020_0000; // HasEnumWitnesses
+    let vwt = Box::into_raw(Box::new(ValueWitnessTable {
+        initialize_buffer_with_copy_of_buffer: enum_init_buffer,
+        destroy: enum_destroy,
+        initialize_with_copy: enum_init_copy,
+        assign_with_copy: enum_assign_copy,
+        initialize_with_take: enum_init_take,
+        assign_with_take: enum_assign_take,
+        get_enum_tag_single_payload: enum_get_enum_tag_sp,
+        store_enum_tag_single_payload: enum_store_enum_tag_sp,
+        size: total,
+        stride,
+        flags,
+        extra_inhabitant_count: 256u32.saturating_sub(cases),
+        get_enum_tag: enum_get_tag,
+        destructive_project_enum_data: enum_project,
+        destructive_inject_enum_tag: enum_inject,
+    }));
+    let mut words = vec![0usize; 3 + args.len()];
+    words[0] = vwt as usize;
+    words[1] = crate::metadata::KIND_ENUM;
+    words[2] = desc as usize;
+    words[3..].copy_from_slice(args);
+    let meta = unsafe { Box::leak(words.into_boxed_slice()).as_ptr().add(1) } as usize;
+    host_enums()
+        .lock()
+        .unwrap()
+        .insert(meta, HostEnum { payloads: payloads.to_vec(), num_empty, payload_size: size });
+    meta as *const c_void
+}
+
+/// Payload types of a host enum, in case order.
+pub fn host_enum_payloads(meta: *const c_void) -> Vec<usize> {
+    host_enum_info(meta).map(|(p, _, _)| p).unwrap_or_default()
+}

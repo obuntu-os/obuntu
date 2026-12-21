@@ -102,6 +102,7 @@ pub fn symbol_table() -> &'static HashMap<&'static str, usize> {
         obuntu_bridge_audio::register_symbols(&mut syms);
         obuntu_bridge_webkit::register_symbols(&mut syms);
         obuntu_bridge_security::register_symbols(&mut syms);
+        obuntu_bridge_swiftui::register_symbols(&mut syms);
         syms.insert("__NSGetExecutablePath", crate::linker::dyld_ns_get_executable_path as *const () as usize);
         syms.insert("__dyld_image_count", crate::linker::dyld_image_count as *const () as usize);
         syms.insert("__dyld_get_image_name", crate::linker::dyld_get_image_name as *const () as usize);
@@ -258,7 +259,8 @@ pub fn resolve_symbol(raw: &str) -> Option<usize> {
     // code still name their types: bind them to descriptors that carry that name, so type
     // names referring to them resolve to whatever metadata the runtime has for the type.
     if raw.starts_with("_$s") {
-        return obuntu_abi_swift::metadata::named_descriptor_for_symbol(raw);
+        return obuntu_bridge_swiftui::resolve_symbol(raw)
+            .or_else(|| obuntu_abi_swift::metadata::named_descriptor_for_symbol(raw));
     }
 
     let cache = DYNAMIC_CACHE.get_or_init(|| Mutex::new(HashMap::new()));

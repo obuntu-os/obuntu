@@ -1629,6 +1629,17 @@ impl<'a> RecursiveLinker<'a> {
                 } else if seg.name == "__TEXT" && sec.sectname == "__eh_frame" && sec.size > 0 {
                     eh_frame = Some((sec.addr.wrapping_add(slide as u64), sec.size as usize));
                 }
+                if seg.name == "__TEXT" && sec.size > 0 {
+                    // Swift reflection records: conformances, type descriptors, protocols.
+                    let begin = sec.addr.wrapping_add(slide as u64) as *const c_void;
+                    let end = sec.addr.wrapping_add(slide as u64).wrapping_add(sec.size) as *const c_void;
+                    match sec.sectname.as_str() {
+                        "__swift5_proto" => obuntu_abi_swift::metadata::swift_registerProtocolConformances(begin, end),
+                        "__swift5_types" => obuntu_abi_swift::metadata::swift_registerTypeMetadataRecords(begin, end),
+                        "__swift5_protos" => obuntu_abi_swift::metadata::swift_registerProtocols(begin, end),
+                        _ => {}
+                    }
+                }
                 if sec.sectname.starts_with("__objc_") && sec.size > 0 {
                     objc_sections.push(obuntu_abi_objc::macho_init::MachoSection {
                         segname: seg.name.clone(),
@@ -2411,6 +2422,31 @@ fn invoke_host_c_from_arm64(c: &mut Arm64Context, fn_addr: usize, symbol: &str) 
             return;
         }
         _ => {}
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    if let Some(body) = obuntu_abi_swift::swiftcc::swift_entry_body(fn_addr) {
+        // Runtime-implemented Swift functions take the arm64 registers as they are: all
+        // eight integer and FP argument registers, the stack, and four return registers.
+        let mut f = obuntu_abi_swift::swiftcc::SwiftFrame {
+            gpr: [c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5]],
+            indirect: c.x[8],
+            self_: c.x[20],
+            error: c.x[21],
+            async_ctx: c.x[22],
+            xmm: [0, 1, 2, 3, 4, 5, 6, 7].map(|i| c.v[i][0]),
+            stack: c.x[31],
+            gpr_ext: [c.x[6], c.x[7]],
+            arch: 1,
+            ..Default::default()
+        };
+        body(&mut f);
+        c.x[..4].copy_from_slice(&f.ret);
+        for i in 0..4 {
+            c.v[i] = [f.fret[i], 0];
+        }
+        c.x[21] = f.error;
+        return;
     }
 
     #[cfg(target_arch = "x86_64")]

@@ -96,6 +96,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "obuntu-bridge-swiftui"
+version = "0.1.0"
+dependencies = [
+ "obuntu-abi-darwin",
+ "obuntu-abi-foundation",
+ "obuntu-abi-objc",
+ "obuntu-abi-swift",
+ "obuntu-bridge-appkit",
+ "obuntu-bridge-cg",
+]
+
+[[package]]
 name = "obuntu-bridge-wayland"
 version = "0.1.0"
 dependencies = [
@@ -149,6 +161,7 @@ dependencies = [
  "obuntu-bridge-cg",
  "obuntu-bridge-gpu",
  "obuntu-bridge-security",
+ "obuntu-bridge-swiftui",
  "obuntu-bridge-wayland",
  "obuntu-bridge-webkit",
  "obuntu-macho",

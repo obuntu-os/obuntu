@@ -1,0 +1,17 @@
+[package]
+name = "obuntu-bridge-swiftui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Linux-native SwiftUI: view evaluation, layout and rendering through Obuntu's AppKit/CoreGraphics/Wayland stack"
+
+[dependencies]
+obuntu-abi-darwin = { path = "../../abi/darwin" }
+obuntu-abi-foundation = { path = "../../abi/foundation" }
+obuntu-abi-objc = { path = "../../abi/objc" }
+obuntu-abi-swift = { path = "../../abi/swift" }
+obuntu-bridge-appkit = { path = "../appkit" }
+obuntu-bridge-cg = { path = "../cg" }
+
+[lints]
+workspace = true

@@ -17,6 +17,7 @@ obuntu-bridge-audio = { path = "../../bridge/audio" }
 obuntu-bridge-cg = { path = "../../bridge/cg" }
 obuntu-bridge-gpu = { path = "../../bridge/gpu" }
 obuntu-bridge-security = { path = "../../bridge/security" }
+obuntu-bridge-swiftui = { path = "../../bridge/swiftui" }
 obuntu-bridge-wayland = { path = "../../bridge/wayland" }
 obuntu-bridge-webkit = { path = "../../bridge/webkit" }
 obuntu-macho = { path = "../macho" }
