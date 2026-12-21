@@ -742,5 +742,25 @@ class CloudScreenshotGuardProviderTests(unittest.TestCase):
         self.assertEqual(out.screenshot_b64, FAKE_PNG)
 
 
+class ActionSchemaOrderTests(unittest.TestCase):
+    """Grammar-constrained decoding writes properties in schema order and required keys first; the
+    actors are trained to write their arguments before the "say" caption."""
+
+    def test_arguments_before_caption_and_only_action_required(self) -> None:
+        for mode in ("pixels", "elements"):
+            sc = jsonplan.action_schema(mode, ["e1"])
+            keys = list(sc["properties"])
+            self.assertEqual(sc["required"], ["action"], mode)
+            self.assertEqual(keys[0], "action", mode)
+            self.assertEqual(keys[-1], "say", mode)
+            for arg in ("target", "capability", "value", "text"):
+                self.assertIn(arg, keys, (mode, arg))
+                self.assertLess(keys.index(arg), keys.index("say"), (mode, arg))
+            self.assertEqual(keys, [k for k in jsonplan.TRAINED_KEY_ORDER if k in keys], mode)
+
+    def test_pixels_mode_can_name_an_app(self) -> None:
+        self.assertIn("target", jsonplan.action_schema("pixels")["properties"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
