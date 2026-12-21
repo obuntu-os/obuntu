@@ -2853,6 +2853,13 @@ Scope {
                     }
                     ObRow {
                         icon: "󰒃"
+                        label: "Security Center"
+                        sublabel: "Every finding in plain words, its fix and what the fix changes"
+                        chevron: true
+                        onClicked: { qp.close(); Quickshell.execDetached(["obuntu-security", "center", "open", "overview"]); }
+                    }
+                    ObRow {
+                        icon: "󰒃"
                         label: "Secure Boot"
                         sublabel: "Check it and set it up in one click"
                         chevron: true
@@ -2939,7 +2946,7 @@ Scope {
                                     else if (id === "SY-01") qp.runTask("Fixing failed services", ["obuntu-security", "fix-all"], { doneHint: "Failed services fixed." });
                                     else if (id === "CE-02" || id === "CE-04" || id === "CE-05" || id === "VS-01" || id === "VS-04")
                                         qp.runTask("Fixing security issues", ["obuntu-security", "fix-all"], { doneHint: "Security fixes finished." });
-                                    else { qp.close(); qp.run("obuntu-security"); }
+                                    else { qp.close(); Quickshell.execDetached(["obuntu-security", "center", "open", "overview"]); }
                                 }
                             }
                             // Secondary action: the row itself still goes straight to the fix
@@ -2971,8 +2978,9 @@ Scope {
                         }
                         Item { Layout.fillWidth: true }
                         ObButton {
-                            kind: "ghost"; icon: "󰒃"; text: "Security centre"
-                            onClicked: { qp.close(); qp.run("obuntu-security"); }
+                            kind: "ghost"; icon: "󰒃"; text: "Security Center"
+                            accessibleName: "Open the Security Center: every finding, its fix and what the fix changes"
+                            onClicked: { qp.close(); Quickshell.execDetached(["obuntu-security", "center", "open", "overview"]); }
                         }
                     }
                 }
