@@ -349,6 +349,11 @@ impl Evaluator {
                 Node::Shape { kind, .. } => m(Modifier::Clip(kind)),
                 _ => content,
             },
+            Some(BACKGROUND_STYLE) => {
+                let paint = crate::styles::read_shape_style(ptr, arg(meta, 0));
+                m(Modifier::Background(Rc::new(Node::Paint(paint)), Alignment::CENTER))
+            }
+            Some(FOREGROUND_STYLE) => m(Modifier::Foreground(crate::styles::read_shape_style(ptr, arg(meta, 0)))),
             Some(HIT_TESTING) | Some(SCALE) | Some(ROTATION) | Some(BLUR) | Some(ENV_WRITER) => content,
             Some(_) => content,
             None => self.apply_app_modifier(content, ptr, meta),

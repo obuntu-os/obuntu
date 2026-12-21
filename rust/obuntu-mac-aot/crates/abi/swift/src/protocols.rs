@@ -585,13 +585,11 @@ extern "C" fn body_string_reflecting(f: &mut SwiftFrame) {
 extern "C" fn body_string_guts_grow(_f: &mut SwiftFrame) {}
 
 extern "C" fn body_string_guts_copy_utf8(f: &mut SwiftFrame) {
+    // `self` (`_StringGuts`, two words) follows the buffer `(start, count)` as plain
+    // arguments: a multi-word `self` is not passed in the context register.
     let buf_ptr = f.arg(0) as *mut u8;
     let buf_cap = f.arg(1) as usize;
-    let s = if valid_ptr(f.self_) {
-        unsafe { *(f.self_ as *const SwiftString) }.to_utf8_string()
-    } else {
-        String::new()
-    };
+    let s = SwiftString { count_and_flags: f.arg(2), object: f.arg(3) }.to_utf8_string();
     let bytes = s.as_bytes();
     if buf_ptr.is_null() || bytes.len() > buf_cap {
         f.ret2(0, 1); // Optional<Int>.none

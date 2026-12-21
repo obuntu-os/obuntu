@@ -1223,9 +1223,15 @@ impl<'e> Resolver<'e> {
         if self.depth > 64 {
             return None;
         }
-        let r = self.metadata_inner(node);
+        let r = self.metadata_inner(node).filter(|&m| valid(m));
         self.depth -= 1;
-        r.filter(|&m| valid(m))
+        if r.is_none() && trace() {
+            let d = describe(node);
+            if d.len() < 300 {
+                eprintln!("[types]   unresolved part: {d}");
+            }
+        }
+        r
     }
 
     fn metadata_inner(&mut self, node: &TypeNode) -> Option<usize> {

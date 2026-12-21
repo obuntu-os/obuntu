@@ -17,12 +17,14 @@ pub mod demangle;
 pub mod dispatch_overlay;
 pub mod foundation_overlay;
 pub mod heap;
+pub mod keypath;
 pub mod metadata;
 pub mod network;
 pub mod os_overlay;
 pub mod overlays;
 pub mod protocols;
 pub mod stdlib;
+pub mod stdlib_collections;
 pub mod string_overlay;
 pub mod swiftcc;
 pub mod tipkit;
@@ -226,6 +228,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     concurrency::register_task_local_symbols(syms);
     async_stream::register_concurrency_overlay_symbols(syms);
     protocols::register_protocol_thunk_symbols(syms);
+    stdlib_collections::register_symbols(syms);
+    keypath::register_symbols(syms);
     collections::register_collection_storage_symbols(syms);
     foundation_overlay::register_foundation_overlay_symbols(syms);
     #[cfg(target_arch = "x86_64")]

@@ -156,6 +156,12 @@ extern "C" fn tuple_get_xi_tag(val: *const c_void, num_empty: u32, meta: *const 
 
 extern "C" fn tuple_store_xi_tag(val: *mut c_void, which: u32, num_empty: u32, meta: *const c_void) {
     let Some((e, v)) = xi_element(meta) else { return };
+    if std::env::var_os("OBUNTU_MAC_TRACE_TYPES").is_some() {
+        let size = vwt_of(meta).map(|v| v.size).unwrap_or(0);
+        if e.offset >= size.max(1) {
+            eprintln!("[types] tuple {meta:?} (size {size}) extra-inhabitant element at offset {} of type {:?}", e.offset, e.meta);
+        }
+    }
     let p = unsafe { (val as *mut u8).add(e.offset) };
     let _ = invoke_generic_callback4(
         v.store_enum_tag_single_payload as usize,
@@ -270,6 +276,30 @@ extern "C" fn struct_get_enum_tag_sp(val: *const c_void, empty: u32, meta: *cons
     tuple_get_enum_tag_sp(val, empty, tuple_twin(meta))
 }
 extern "C" fn struct_store_enum_tag_sp(val: *mut c_void, which: u32, empty: u32, meta: *const c_void) {
+    if std::env::var_os("OBUNTU_MAC_TRACE_TYPES").is_some() {
+        let align = vwt_of(meta).map(|v| (v.flags & VWF_ALIGN_MASK) as usize + 1).unwrap_or(1);
+        if (val as usize) % align != 0 {
+            let d = crate::metadata::swift_getTypeContextDescriptor(meta) as usize;
+            let fields: Vec<String> = elements_of(tuple_twin(meta))
+                .iter()
+                .map(|e| {
+                    let d = crate::metadata::swift_getTypeContextDescriptor(e.meta) as usize;
+                    format!("{:?}@{}", crate::type_names::descriptor_name(d), e.offset)
+                })
+                .collect();
+            eprintln!("[types] misaligned {:?} value {val:?} (align {align}): fields {}", crate::type_names::descriptor_name(d), fields.join(", "));
+            let mut fp: usize;
+            unsafe { std::arch::asm!("mov {}, rbp", out(reg) fp) };
+            for _ in 0..40 {
+                if fp < 0x1000 || fp & 7 != 0 {
+                    break;
+                }
+                let ret = unsafe { *((fp + 8) as *const usize) };
+                eprintln!("[types]   return {ret:#x}");
+                fp = unsafe { *(fp as *const usize) };
+            }
+        }
+    }
     tuple_store_enum_tag_sp(val, which, empty, tuple_twin(meta))
 }
 

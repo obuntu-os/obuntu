@@ -54,6 +54,12 @@ pub const OVERLAY: &str = "7SwiftUI16_OverlayModifierV";
 pub const SHAPE_VIEW: &str = "7SwiftUI10_ShapeViewV";
 pub const CLIP: &str = "7SwiftUI11_ClipEffectV";
 pub const ENV_WRITER: &str = "7SwiftUI30_EnvironmentKeyWritingModifierV";
+pub const BACKGROUND_STYLE: &str = "7SwiftUI24_BackgroundStyleModifierV";
+pub const FOREGROUND_STYLE: &str = "7SwiftUI24_ForegroundStyleModifierV";
+pub const CONTENT_SHAPE: &str = "7SwiftUI21_ContentShapeModifierV";
+pub const MASK: &str = "7SwiftUI11_MaskEffectV";
+pub const ANIMATION_MODIFIER: &str = "7SwiftUI18_AnimationModifierV";
+pub const VALUE_ACTION: &str = "7SwiftUI20_ValueActionModifierV";
 
 pub const RECTANGLE: &str = "7SwiftUI9RectangleV";
 pub const ROUNDED_RECTANGLE: &str = "7SwiftUI16RoundedRectangleV";
@@ -82,7 +88,6 @@ const OBJECT_TYPES: &[(&str, &str, usize)] = &[
     ("7SwiftUI9AnyLayoutV", "AnyLayout", 0),
     ("7SwiftUI17EnvironmentValuesV", "EnvironmentValues", 0),
     ("7SwiftUI18LocalizedStringKeyV0D13InterpolationV", "StringInterpolation", 0),
-    ("7SwiftUI10ButtonRoleV", "ButtonRole", 0),
     ("7SwiftUI16KeyboardShortcutV", "KeyboardShortcut", 0),
     ("7SwiftUI13KeyEquivalentV", "KeyEquivalent", 0),
     ("7SwiftUI13OpenURLActionV", "OpenURLAction", 0),
@@ -161,6 +166,7 @@ pub fn define_all() {
 
     define(TEXT, "Text", Layout::Fields(|| vec![text_storage_t(), array_t()]));
     define(EMPTY_VIEW, "EmptyView", Layout::Pod(0, 1, 0));
+    define("7SwiftUI10ButtonRoleV", "ButtonRole", Layout::Pod(1, 1, 0));
     define(SPACER, "Spacer", Layout::Fields(|| vec![opt_cgfloat()]));
     define(
         PADDING,
@@ -241,6 +247,14 @@ pub fn define_all() {
     define(SHAPE_VIEW, "_ShapeView", Layout::Generic(2, |a| vec![a[0], a[1], pod(2, 1)]));
     define(CLIP, "_ClipEffect", Layout::Generic(1, |a| vec![a[0], pod(2, 1)]));
     define(ENV_WRITER, "_EnvironmentKeyWritingModifier", Layout::Generic(1, |a| vec![object_t(), a[0]]));
+    define(BACKGROUND_STYLE, "_BackgroundStyleModifier", Layout::Generic(1, |a| vec![a[0], pod(1, 1)]));
+    define(FOREGROUND_STYLE, "_ForegroundStyleModifier", Layout::Generic(1, |a| vec![a[0]]));
+    define(CONTENT_SHAPE, "_ContentShapeModifier", Layout::Generic(1, |a| vec![a[0], bool_t()]));
+    define(MASK, "_MaskEffect", Layout::Generic(1, |a| vec![a[0]]));
+    define(ANIMATION_MODIFIER, "_AnimationModifier", Layout::Generic(1, |a| vec![object_t(), a[0]]));
+    define(VALUE_ACTION, "_ValueActionModifier", Layout::Generic(1, |a| vec![a[0], closure_t()]));
+    define("7SwiftUI13_TaskModifierV", "_TaskModifier", Layout::Object);
+    define("7SwiftUI14_TaskModifier2V", "_TaskModifier2", Layout::Object);
 }
 
 /// Stored-property offsets of a struct metadata built by the type registry.
