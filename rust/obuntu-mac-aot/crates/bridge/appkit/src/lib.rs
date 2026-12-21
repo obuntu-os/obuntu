@@ -10,6 +10,7 @@ pub mod extra_classes;
 pub mod extra_controls;
 pub mod font;
 pub mod image;
+pub mod input;
 pub mod nib;
 pub mod state;
 pub mod storyboard;
@@ -68,6 +69,7 @@ pub fn init_appkit_classes() -> &'static AppKitClasses {
         storyboard::register_storyboard_classes();
         events::register(objc_getClass(c"NSEvent".as_ptr()) as *mut ObjcClass);
         appkit_ext::register();
+        input::register();
         constants::init_string_constants();
         obuntu_bridge_gpu::register_present_callback(window::present_metal_layer_frame);
         AppKitClasses {
@@ -89,7 +91,10 @@ pub fn init_appkit_classes() -> &'static AppKitClasses {
     })
 }
 
-pub extern "C" fn ns_beep() {}
+/// `NSBeep()`: the system alert sound.
+pub extern "C" fn ns_beep() {
+    extra_classes::beep();
+}
 
 const APPKIT_CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSApplication", "_OBJC_CLASS_$_NSApplication", "_OBJC_METACLASS_$_NSApplication"),
@@ -1317,7 +1322,9 @@ mod tests {
         assert!(objc_msgSend(ws, intern_sel("URLForApplicationToOpenURL:"), 0, 0, 0, 0).is_null());
 
         let ev_cls = syms["_OBJC_CLASS_$_NSEvent"] as *mut c_void;
-        let tok = objc_msgSend(ev_cls, intern_sel("addLocalMonitorForEventsMatchingMask:handler:"), 0xff, 0, 0, 0);
+        let handler = obuntu_abi_objc::blocks::host_block(1, |_| {});
+        let tok = objc_msgSend(ev_cls, intern_sel("addLocalMonitorForEventsMatchingMask:handler:"), 0xff, handler as usize, 0, 0);
+        obuntu_abi_objc::blocks::block_release(handler);
         assert!(!tok.is_null());
         objc_msgSend(ev_cls, intern_sel("removeMonitor:"), tok as usize, 0, 0, 0);
 

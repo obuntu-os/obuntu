@@ -5,7 +5,7 @@
 //! value), `NSDiacriticInsensitiveSearch` (128) and `NSWidthInsensitiveSearch` (256).
 //! The `localized` variants use the same rules as Foundation's root locale.
 
-use crate::payload::{add_class_method, add_method, get_class, payload_ref, set_payload};
+use crate::payload::{override_class_method as add_class_method, override_method as add_method, get_class, payload_ref, set_payload};
 use crate::strings::nsstring_to_string;
 use obuntu_abi_objc::dispatch::objc_autorelease;
 use obuntu_abi_objc::runtime::ObjcClass;

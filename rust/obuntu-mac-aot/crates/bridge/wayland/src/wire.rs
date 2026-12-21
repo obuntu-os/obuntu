@@ -46,9 +46,21 @@ pub const WL_SEAT_GET_KEYBOARD: u16 = 1;
 pub const WL_SEAT_EV_CAPABILITIES: u16 = 0;
 pub const WL_SEAT_CAP_POINTER: u32 = 1;
 pub const WL_SEAT_CAP_KEYBOARD: u32 = 2;
+pub const WL_POINTER_EV_ENTER: u16 = 0;
+pub const WL_POINTER_EV_LEAVE: u16 = 1;
 pub const WL_POINTER_EV_MOTION: u16 = 2;
 pub const WL_POINTER_EV_BUTTON: u16 = 3;
+pub const WL_POINTER_EV_AXIS: u16 = 4;
+pub const WL_POINTER_EV_FRAME: u16 = 5;
+pub const WL_POINTER_EV_AXIS_SOURCE: u16 = 6;
+pub const WL_POINTER_EV_AXIS_DISCRETE: u16 = 8;
+pub const WL_POINTER_SET_CURSOR: u16 = 0;
+pub const WL_KEYBOARD_EV_KEYMAP: u16 = 0;
+pub const WL_KEYBOARD_EV_ENTER: u16 = 1;
+pub const WL_KEYBOARD_EV_LEAVE: u16 = 2;
 pub const WL_KEYBOARD_EV_KEY: u16 = 3;
+pub const WL_KEYBOARD_EV_MODIFIERS: u16 = 4;
+pub const WL_KEYBOARD_EV_REPEAT_INFO: u16 = 5;
 
 #[repr(C)]
 struct IoVec {
@@ -254,6 +266,17 @@ pub fn poll_readable(sock_fd: RawFd, timeout_ms: i32) -> io::Result<bool> {
 
 /// Receive available bytes (draining and closing any ancillary FDs such as keymap FDs).
 pub fn recv_wire(sock_fd: RawFd, out: &mut Vec<u8>) -> io::Result<usize> {
+    let mut fds = Vec::new();
+    let n = recv_wire_fds(sock_fd, out, &mut fds)?;
+    for fd in fds {
+        unsafe { close(fd) };
+    }
+    Ok(n)
+}
+
+/// Receive available bytes, appending any file descriptors passed with them to `fds_out`
+/// (in order; the caller owns them).
+pub fn recv_wire_fds(sock_fd: RawFd, out: &mut Vec<u8>, fds_out: &mut Vec<RawFd>) -> io::Result<usize> {
     let mut tmp = [0u8; 4096];
     let mut iov = IoVec { iov_base: tmp.as_mut_ptr() as *mut c_void, iov_len: tmp.len() };
     let mut cmsg_buf = [0u64; 16];
@@ -281,7 +304,7 @@ pub fn recv_wire(sock_fd: RawFd, out: &mut Vec<u8>) -> io::Result<usize> {
                 let fds = unsafe { base.add(off + std::mem::size_of::<CMsgHdr>()) as *const c_int };
                 for i in 0..fd_count {
                     let rfd = unsafe { *fds.add(i) };
-                    if rfd >= 0 { unsafe { close(rfd); } }
+                    if rfd >= 0 { fds_out.push(rfd); }
                 }
             }
             let step = (cmsg.cmsg_len + 7) & !7;

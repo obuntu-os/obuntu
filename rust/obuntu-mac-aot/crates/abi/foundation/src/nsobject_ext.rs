@@ -5,7 +5,7 @@
 //! or `+cancelPreviousPerformRequestsWithTarget:` removes it. Main-thread performs go
 //! through the main queue (serviced by the main run loop), synchronously when asked to wait.
 
-use crate::payload::{add_class_method, add_method, get_class};
+use crate::payload::{get_class, override_class_method as add_class_method, override_method as add_method};
 use crate::strings::nsstring_from_str;
 use obuntu_abi_darwin::runloop;
 use obuntu_abi_objc::dispatch::{objc_autorelease, objc_msgSend, objc_release, objc_retain};

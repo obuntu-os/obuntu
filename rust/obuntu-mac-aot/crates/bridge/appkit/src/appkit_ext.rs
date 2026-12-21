@@ -4,7 +4,7 @@
 //! accessibility attributes and Services registration; `NSRunningApplication`
 //! architecture.
 
-use crate::extra_classes::add_method;
+use crate::extra_classes::override_method as add_method;
 use obuntu_abi_foundation::props::{bool_is_properties, load, properties, property, store, Kind};
 use obuntu_abi_foundation::strings::nsstring_from_str;
 use obuntu_abi_objc::dispatch::{objc_autorelease, objc_release};

@@ -5,7 +5,7 @@
 //! `-nextEventMatchingMask:untilDate:inMode:dequeue:`, and `-sendEvent:` routes events
 //! through local monitors to their window, as AppKit does.
 
-use crate::extra_classes::{add_class_method, add_method};
+use crate::extra_classes::{override_class_method as add_class_method, override_method as add_method};
 use obuntu_abi_foundation::props::{load, properties, property, store, Kind};
 use obuntu_abi_objc::blocks::{block_copy, block_release};
 use obuntu_abi_objc::dispatch::{objc_autorelease, objc_release, objc_retain};
@@ -191,6 +191,11 @@ fn timing() -> &'static InputTiming {
             .map(|ms| ms as f64 / 1000.0)
             .unwrap_or(0.033),
     })
+}
+
+/// Seconds within which a second click counts as a double click.
+pub fn double_click_interval() -> f64 {
+    timing().double_click
 }
 
 extern "C" fn ev_double_click_interval(_: *mut c_void, _: *const c_char) -> f64 {

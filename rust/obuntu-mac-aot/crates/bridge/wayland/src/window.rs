@@ -9,14 +9,58 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// A key press or release, translated through the compositor's keymap.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyInput {
+    /// Linux evdev key code.
+    pub keycode: u32,
+    pub pressed: bool,
+    /// Text the key produces with the current modifiers / with none.
+    pub text: String,
+    pub text_unmodified: String,
+    pub keysym: u32,
+    pub repeats: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum WaylandEvent {
     Configure { width: u32, height: u32, serial: u32 },
     Close,
+    /// Pointer entered the surface at surface-local coordinates (top-left origin).
+    PointerEnter { x: f64, y: f64 },
+    PointerLeave,
     PointerMotion { x: f64, y: f64 },
+    /// Linux button code (`BTN_LEFT` 0x110, `BTN_RIGHT` 0x111, `BTN_MIDDLE` 0x112, ...).
     PointerButton { button: u32, pressed: bool },
-    Key { keycode: u32, pressed: bool },
+    /// Scroll in surface units (positive = content moves up/left); `discrete` for wheels.
+    Scroll { dx: f64, dy: f64, discrete: bool },
+    KeyboardEnter,
+    KeyboardLeave,
+    Key(KeyInput),
+    Modifiers(crate::keyboard::Modifiers),
+    /// Characters per second and delay before repeating (ms); rate 0 disables repeat.
+    RepeatInfo { rate: i32, delay: i32 },
     Ping(u32),
+}
+
+extern "C" {
+    #[link_name = "close"]
+    fn libc_close(fd: i32) -> i32;
+    fn mmap(addr: *mut std::ffi::c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut std::ffi::c_void;
+    fn munmap(addr: *mut std::ffi::c_void, len: usize) -> i32;
+}
+
+/// Reads the XKB keymap text the compositor shares through a file descriptor.
+fn read_keymap(fd: i32, size: usize) -> Option<String> {
+    let p = unsafe { mmap(std::ptr::null_mut(), size, 1, 2, fd, 0) }; // PROT_READ, MAP_PRIVATE
+    if p as isize == -1 || p.is_null() {
+        return None;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(p as *const u8, size) };
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(size);
+    let text = String::from_utf8_lossy(&bytes[..end]).into_owned();
+    unsafe { munmap(p, size) };
+    Some(text)
 }
 
 #[derive(Default)]
@@ -37,6 +81,9 @@ struct WlIds {
 /// Real native Hyprland Wayland top-level window backed by `memfd_create` `wl_shm` buffers.
 pub struct NativeWaylandWindow {
     stream: UnixStream, recv_buf: Vec<u8>, next_id: u32, ids: WlIds,
+    recv_fds: std::collections::VecDeque<i32>,
+    keyboard: Option<crate::keyboard::Keyboard>,
+    scroll: (f64, f64, bool),
     shm: Option<ShmBuffer>, rgba_cache: Vec<u8>,
     pub title: String, pub width: u32, pub height: u32,
     pending_width: u32, pending_height: u32,
@@ -83,6 +130,9 @@ impl NativeWaylandWindow {
         let mut win = Self {
             stream,
             recv_buf: Vec::with_capacity(4096),
+            recv_fds: std::collections::VecDeque::new(),
+            keyboard: None,
+            scroll: (0.0, 0.0, false),
             next_id: 2,
             ids: WlIds::default(),
             shm: None,
@@ -267,7 +317,9 @@ impl NativeWaylandWindow {
         if !poll_readable(self.stream.as_raw_fd(), timeout_ms).map_err(|e| format!("poll: {e}"))? {
             return Ok(events);
         }
-        let n = recv_wire(self.stream.as_raw_fd(), &mut self.recv_buf).map_err(|e| format!("recv: {e}"))?;
+        let mut fds = Vec::new();
+        let n = recv_wire_fds(self.stream.as_raw_fd(), &mut self.recv_buf, &mut fds).map_err(|e| format!("recv: {e}"))?;
+        self.recv_fds.extend(fds);
         if n == 0 {
             self.closed = true;
             events.push(WaylandEvent::Close);
@@ -329,16 +381,94 @@ impl NativeWaylandWindow {
                 let _ = self.send(gk);
             }
         } else if self.ids.pointer != 0 && msg.object_id == self.ids.pointer {
-            if msg.opcode == WL_POINTER_EV_MOTION {
-                let _ = r.read_u32();
-                if let (Some(x), Some(y)) = (r.read_fixed(), r.read_fixed()) { events.push(WaylandEvent::PointerMotion { x, y }); }
-            } else if msg.opcode == WL_POINTER_EV_BUTTON {
-                let (_, _) = (r.read_u32(), r.read_u32());
-                if let (Some(button), Some(st)) = (r.read_u32(), r.read_u32()) { events.push(WaylandEvent::PointerButton { button, pressed: st != 0 }); }
+            match msg.opcode {
+                WL_POINTER_EV_ENTER => {
+                    let (_serial, _surface) = (r.read_u32(), r.read_u32());
+                    if let (Some(x), Some(y)) = (r.read_fixed(), r.read_fixed()) {
+                        events.push(WaylandEvent::PointerEnter { x, y });
+                    }
+                }
+                WL_POINTER_EV_LEAVE => events.push(WaylandEvent::PointerLeave),
+                WL_POINTER_EV_MOTION => {
+                    let _ = r.read_u32();
+                    if let (Some(x), Some(y)) = (r.read_fixed(), r.read_fixed()) {
+                        events.push(WaylandEvent::PointerMotion { x, y });
+                    }
+                }
+                WL_POINTER_EV_BUTTON => {
+                    let (_, _) = (r.read_u32(), r.read_u32());
+                    if let (Some(button), Some(st)) = (r.read_u32(), r.read_u32()) {
+                        events.push(WaylandEvent::PointerButton { button, pressed: st != 0 });
+                    }
+                }
+                WL_POINTER_EV_AXIS => {
+                    let _time = r.read_u32();
+                    if let (Some(axis), Some(v)) = (r.read_u32(), r.read_fixed()) {
+                        if axis == 0 { self.scroll.1 += v } else { self.scroll.0 += v }
+                    }
+                }
+                WL_POINTER_EV_AXIS_SOURCE => {
+                    self.scroll.2 = r.read_u32() == Some(0); // wheel
+                }
+                WL_POINTER_EV_AXIS_DISCRETE => {}
+                WL_POINTER_EV_FRAME => {
+                    let (dx, dy, discrete) = std::mem::take(&mut self.scroll);
+                    if dx != 0.0 || dy != 0.0 {
+                        events.push(WaylandEvent::Scroll { dx, dy, discrete });
+                    }
+                }
+                _ => {}
             }
-        } else if self.ids.keyboard != 0 && msg.object_id == self.ids.keyboard && msg.opcode == WL_KEYBOARD_EV_KEY {
-            let (_, _) = (r.read_u32(), r.read_u32());
-            if let (Some(keycode), Some(st)) = (r.read_u32(), r.read_u32()) { events.push(WaylandEvent::Key { keycode, pressed: st != 0 }); }
+        } else if self.ids.keyboard != 0 && msg.object_id == self.ids.keyboard {
+            match msg.opcode {
+                WL_KEYBOARD_EV_KEYMAP => {
+                    let format = r.read_u32().unwrap_or(0);
+                    let size = r.read_u32().unwrap_or(0) as usize;
+                    if let Some(fd) = self.recv_fds.pop_front() {
+                        if format == 1 && size > 0 {
+                            if let Some(text) = read_keymap(fd, size) {
+                                self.keyboard = crate::keyboard::Keyboard::from_keymap_text(&text);
+                            }
+                        }
+                        unsafe { libc_close(fd) };
+                    }
+                }
+                WL_KEYBOARD_EV_ENTER => events.push(WaylandEvent::KeyboardEnter),
+                WL_KEYBOARD_EV_LEAVE => events.push(WaylandEvent::KeyboardLeave),
+                WL_KEYBOARD_EV_KEY => {
+                    let (_, _) = (r.read_u32(), r.read_u32());
+                    if let (Some(keycode), Some(st)) = (r.read_u32(), r.read_u32()) {
+                        if self.keyboard.is_none() {
+                            self.keyboard = crate::keyboard::Keyboard::system_default();
+                        }
+                        let kb = self.keyboard.as_ref();
+                        events.push(WaylandEvent::Key(KeyInput {
+                            keycode,
+                            pressed: st != 0,
+                            text: kb.map(|k| k.text(keycode)).unwrap_or_default(),
+                            text_unmodified: kb.map(|k| k.text_unmodified(keycode)).unwrap_or_default(),
+                            keysym: kb.map(|k| k.keysym(keycode)).unwrap_or(0),
+                            repeats: kb.map(|k| k.repeats(keycode)).unwrap_or(true),
+                        }));
+                    }
+                }
+                WL_KEYBOARD_EV_MODIFIERS => {
+                    let _serial = r.read_u32();
+                    let (d, l, k, g) = (r.read_u32().unwrap_or(0), r.read_u32().unwrap_or(0), r.read_u32().unwrap_or(0), r.read_u32().unwrap_or(0));
+                    if self.keyboard.is_none() {
+                        self.keyboard = crate::keyboard::Keyboard::system_default();
+                    }
+                    if let Some(kb) = self.keyboard.as_mut() {
+                        kb.update_modifiers(d, l, k, g);
+                        events.push(WaylandEvent::Modifiers(kb.modifiers()));
+                    }
+                }
+                WL_KEYBOARD_EV_REPEAT_INFO => {
+                    let (rate, delay) = (r.read_i32().unwrap_or(25), r.read_i32().unwrap_or(600));
+                    events.push(WaylandEvent::RepeatInfo { rate, delay });
+                }
+                _ => {}
+            }
         }
         Ok(())
     }
