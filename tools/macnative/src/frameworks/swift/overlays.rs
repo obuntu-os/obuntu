@@ -392,6 +392,8 @@ fn t_plist_decoder() -> (u64, u64) {
     *T.get_or_init(|| make_swift_class_type("Foundation", "PropertyListDecoder"))
 }
 
+pub fn md_json_encoder() -> u64 { t_json_encoder().1 }
+pub fn md_json_decoder() -> u64 { t_json_decoder().1 }
 pub fn md_plist_encoder() -> u64 { t_plist_encoder().1 }
 pub fn md_plist_decoder() -> u64 { t_plist_decoder().1 }
 

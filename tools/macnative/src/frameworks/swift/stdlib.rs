@@ -4098,6 +4098,8 @@ extern "C" fn body_iter_next_thunk(f: &mut abi::Frame) {
 crate::swift_entry!(obuntu_iter_next_thunk, body_iter_next_thunk);
 
 // Collection.isEmpty default implementation
+
+// Array's own `isEmpty` witness: self is the array buffer word.
 extern "C" fn body_col_is_empty(f: &mut abi::Frame) {
     let arr = if f.self_ != 0 { rd64(f.self_) } else { f.arg(0) };
     f.ret1((array_count_of(arr) == 0) as u64);
@@ -7060,7 +7062,6 @@ pub fn resolve(name: &str) -> Option<u64> {
         "_$ss23CustomStringConvertibleP11descriptionSSvgTj" => crate::entry_addr!(obuntu_csc_desc_thunk),
         "_$sST12makeIterator0B0QzyFTj" => crate::entry_addr!(obuntu_seq_make_iter_thunk),
         "_$sSt4next7ElementQzSgyFTj" => crate::entry_addr!(obuntu_iter_next_thunk),
-        "_$sSlsE7isEmptySbvg" => crate::entry_addr!(obuntu_col_is_empty),
         // Hasher methods
         "_$ss6HasherV5_seedABSi_tcfC" => crate::entry_addr!(obuntu_hasher_init_seed),
         "_$ss6HasherV8_combineyySuF" | "_$ss6HasherV8_combineyys6UInt64VF" => crate::entry_addr!(obuntu_hasher_combine_uint),

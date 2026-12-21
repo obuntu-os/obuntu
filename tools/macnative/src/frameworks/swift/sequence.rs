@@ -17,42 +17,42 @@ use std::sync::OnceLock;
 // ---------------------------------------------------------------- scratch values
 
 /// An uninitialized buffer for one value of type `ty`.
-struct Slot {
-    p: u64,
-    ty: u64,
+pub(crate) struct Slot {
+    pub(crate) p: u64,
+    pub(crate) ty: u64,
 }
 impl Slot {
-    fn new(ty: u64) -> Slot {
+    pub(crate) fn new(ty: u64) -> Slot {
         Slot { p: heap::swift_slowAlloc(metadata::size_of(ty).max(16) + 8, metadata::align_mask_of(ty).max(15)), ty }
     }
-    fn copy_of(ty: u64, from: u64) -> Slot {
+    pub(crate) fn copy_of(ty: u64, from: u64) -> Slot {
         let s = Slot::new(ty);
         metadata::vwt_init_with_copy(ty, s.p, from);
         s
     }
-    fn free(self) {
+    pub(crate) fn free(self) {
         heap::swift_slowDealloc(self.p, 0, 0);
     }
-    fn destroy(self) {
+    pub(crate) fn destroy(self) {
         metadata::vwt_destroy(self.ty, self.p);
         self.free();
     }
 }
 
 /// Values on their way into an array.
-struct Values {
-    ty: u64,
-    slots: Vec<Slot>,
+pub(crate) struct Values {
+    pub(crate) ty: u64,
+    pub(crate) slots: Vec<Slot>,
 }
 impl Values {
-    fn new(ty: u64) -> Values {
+    pub(crate) fn new(ty: u64) -> Values {
         Values { ty, slots: Vec::new() }
     }
-    fn push_copy(&mut self, from: u64) {
+    pub(crate) fn push_copy(&mut self, from: u64) {
         self.slots.push(Slot::copy_of(self.ty, from));
     }
     /// `[Element]` storage holding the values, +1.
-    fn into_array(self) -> u64 {
+    pub(crate) fn into_array(self) -> u64 {
         let n = self.slots.len();
         let (storage, mut at) = stdlib::alloc_array_storage(self.ty, n, n);
         for s in self.slots {
@@ -62,14 +62,14 @@ impl Values {
         }
         storage
     }
-    fn destroy(self) {
+    pub(crate) fn destroy(self) {
         self.slots.into_iter().for_each(|s| s.destroy());
     }
 }
 
 // ---------------------------------------------------------------- witness access
 
-fn witness(table: u64, protocol: u64, requirement: &str) -> u64 {
+pub(crate) fn witness(table: u64, protocol: u64, requirement: &str) -> u64 {
     let r = protocols::requirement(requirement).unwrap_or(0);
     rd64(table + (r - desc::protocol_requirements_base(protocol)))
 }
@@ -118,7 +118,7 @@ fn each_stored(storage: u64, ty: u64, f: &mut dyn FnMut(u64) -> bool) -> bool {
 }
 
 /// Visit the elements of the sequence at `p`, passing each by address, until `f` returns false.
-pub fn for_each(p: u64, ty: u64, table: u64, f: &mut dyn FnMut(u64) -> bool) {
+pub(crate) fn for_each(p: u64, ty: u64, table: u64, f: &mut dyn FnMut(u64) -> bool) {
     let d = generic::descriptor_of(ty);
     let arg = |i: u64| rd64(generic::generic_args_ptr(ty) + 8 * i);
     if is_contiguous(d) {
@@ -285,7 +285,7 @@ fn each_by_witness(p: u64, ty: u64, table: u64, f: &mut dyn FnMut(u64) -> bool) 
 // ---------------------------------------------------------------- closures
 
 /// Call a closure with arguments by address; `Err` carries what it threw.
-fn call(func: u64, context: u64, args: &[u64], out: u64) -> Result<u64, u64> {
+pub(crate) fn call(func: u64, context: u64, args: &[u64], out: u64) -> Result<u64, u64> {
     let mut c = abi::SwiftCall { func, self_: context, indirect: out, ..Default::default() };
     c.gpr[..args.len()].copy_from_slice(args);
     abi::invoke(&mut c);
@@ -305,7 +305,7 @@ fn visit(f: &mut Frame, ty: u64, table: u64, body: &mut dyn FnMut(u64) -> Result
     f.error = error;
 }
 
-fn store_optional(out: u64, ty: u64, value: Option<Slot>) {
+pub(crate) fn store_optional(out: u64, ty: u64, value: Option<Slot>) {
     match value {
         Some(s) => {
             metadata::vwt_init_with_take(ty, out, s.p);
@@ -339,7 +339,7 @@ extern "C" fn body_flat_map(f: &mut Frame) {
 }
 crate::swift_entry!(obuntu_seq_flat_map, body_flat_map);
 
-fn finish_array(f: &mut Frame, v: Values) {
+pub(crate) fn finish_array(f: &mut Frame, v: Values) {
     if f.error != 0 {
         v.destroy();
     } else {
@@ -411,7 +411,7 @@ extern "C" fn body_reduce_into(f: &mut Frame) {
 }
 crate::swift_entry!(obuntu_seq_reduce_into, body_reduce_into);
 
-fn finish_value(f: &mut Frame, v: Slot) {
+pub(crate) fn finish_value(f: &mut Frame, v: Slot) {
     if f.error != 0 {
         v.destroy();
     } else {
@@ -449,7 +449,7 @@ extern "C" fn body_contains(f: &mut Frame) {
 }
 crate::swift_entry!(obuntu_seq_contains, body_contains);
 
-fn equal(a: u64, b: u64, ty: u64, equatable: u64) -> bool {
+pub(crate) fn equal(a: u64, b: u64, ty: u64, equatable: u64) -> bool {
     abi::call_self(rd64(equatable + 8), ty, &[a, b, ty, equatable]).0 & 1 != 0
 }
 
@@ -478,7 +478,7 @@ extern "C" fn body_for_each(f: &mut Frame) {
 }
 crate::swift_entry!(obuntu_seq_for_each, body_for_each);
 
-fn collect(p: u64, ty: u64, table: u64) -> Values {
+pub(crate) fn collect(p: u64, ty: u64, table: u64) -> Values {
     let mut v = Values::new(element_type(ty, table));
     for_each(p, ty, table, &mut |e| {
         v.push_copy(e);
@@ -488,7 +488,7 @@ fn collect(p: u64, ty: u64, table: u64) -> Values {
 }
 
 /// Stable sort by `less`, which may throw.
-fn sort(v: &mut Values, less: &mut dyn FnMut(u64, u64) -> Result<bool, u64>) -> u64 {
+pub(crate) fn sort(v: &mut Values, less: &mut dyn FnMut(u64, u64) -> Result<bool, u64>) -> u64 {
     let mut error = 0;
     v.slots.sort_by(|a, b| {
         if error != 0 {
@@ -518,7 +518,7 @@ extern "C" fn body_sorted_by(f: &mut Frame) {
 }
 crate::swift_entry!(obuntu_seq_sorted_by, body_sorted_by);
 
-fn less_than(a: u64, b: u64, ty: u64, comparable: u64) -> bool {
+pub(crate) fn less_than(a: u64, b: u64, ty: u64, comparable: u64) -> bool {
     let lt = witness(comparable, stdlib::proto_comparable(), "_$sSL1loiySbx_xtFZTq");
     abi::call_self(lt, ty, &[a, b, ty, comparable]).0 & 1 != 0
 }

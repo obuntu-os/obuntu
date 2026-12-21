@@ -3495,7 +3495,6 @@ pub fn resolve(name: &str) -> Option<u64> {
         "_$s7SwiftUI7AnyViewVN" => t_any_view().1,
         "_$s7SwiftUI7AnyViewVMa" => ma_sui::<12> as *const () as u64,
         "_$s7SwiftUI7AnyViewVAA0C0AAMc" => stdlib::make_conformance_desc(proto_view(), t_any_view().0, &[]),
-        "_$s7SwiftUI7AnyViewVyACxcAA0C0RzlufC" => crate::entry_addr!(obuntu_sui_anyview_init),
         "_$s7SwiftUI16_FlexFrameLayoutVAA12ViewModifierAAMc" => stdlib::make_conformance_desc(proto_view_modifier(), t_flex_frame().0, &[]),
         "_$s7SwiftUI15ModifiedContentVMn" => desc_modified_content(),
         "_$s7SwiftUI15ModifiedContentVMa" => ma_gen2::<0> as *const () as u64,
