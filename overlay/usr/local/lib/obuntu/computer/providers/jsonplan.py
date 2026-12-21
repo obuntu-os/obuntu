@@ -288,7 +288,14 @@ def to_action(obj: dict[str, Any], obs: Observation, *, mode: str, tars_scale: f
             raise ProviderError("key action without keys")
         return PilotAction(kind="key", keys=combo, repeat=int(obj.get("repeat") or 1), say=say)
     if a in ("open_app", "focus_window", "switch_tab", "recipe", "macro"):
-        return PilotAction(kind=a, target=target or text, text=text if target else "", say=say)
+        tgt = target or text
+        if a == "open_app" and not tgt:
+            from ..app_resolve import infer_app_target  # "Opening the browser" -> "browser"
+            tgt = infer_app_target(say)
+            if not tgt:
+                raise ProviderError('open_app needs "target": the app name (e.g. "firefox", "files", "settings"); '
+                                    "for a setting use the set action")
+        return PilotAction(kind=a, target=tgt, text=text if target else "", say=say)
     if a == "open_url":
         return PilotAction(kind="open_url", text=text or target, say=say)
     if a == "extract_text":
