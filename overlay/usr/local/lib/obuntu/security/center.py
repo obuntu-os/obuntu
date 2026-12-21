@@ -8,6 +8,7 @@ the computer: fixes run through `obuntu-security fix-all` (or one fix with `--on
 
   obuntu-security center [--json]          the report (read-only)
   obuntu-security center open [AREA]       open the Security Center window on an area (overview, updates, malware, ...)
+  obuntu-security center notify            (root, after the background update check) notify only when something needs you
 """
 from __future__ import annotations
 
@@ -24,6 +25,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 from security import fix_all  # noqa: E402
 
 REBOOT_PKGS = pathlib.Path("/run/reboot-required.pkgs")
+NOTIFY_STATE = pathlib.Path("/var/lib/obuntu/security-notify.json")
+BOOT_ID = pathlib.Path("/proc/sys/kernel/random/boot_id")
 
 # Areas, in the order they are shown. Each check id belongs to one.
 AREAS = [
@@ -285,9 +288,74 @@ def open_window(area: str = "") -> int:
     return 0
 
 
+def to_notify(rep: dict, seen: dict, boot: str) -> tuple[list[tuple[str, str]], dict]:
+    """What to tell the person after a background run, and the new memory. Quiet unless something needs them: a restart
+    that became necessary (once per boot), or a finding that newly needs them (once, until it is fixed and comes back).
+    Things Obuntu is handling itself (updates installing, backports pending) never notify."""
+    msgs: list[tuple[str, str]] = []
+    acts = {f["id"] + "|" + f["title"]: f for a in rep["areas"] for f in a["findings"] if f["state"] == "action"}
+    new = [f for k, f in acts.items() if k not in set(seen.get("actions") or [])]
+    if new:
+        f = new[0]
+        more = len(new) - 1
+        msgs.append(("Security: %s needs you" % f["title"] if not more else "Security: %d things need you" % len(new),
+                     (f["text"] + ". " if f["text"] and not more else "") + "Open the Security Center to see the fix and what it changes."))
+    if rep["reboot"]["required"] and seen.get("reboot_boot") != boot:
+        pk = rep["reboot"]["packages"]
+        msgs.append(("Restart to finish security updates",
+                     "Installed updates%s take effect after a restart. Save your work, then restart when it suits you."
+                     % ((" for " + ", ".join(pk[:3])) if pk else "")))
+    return msgs, {"actions": sorted(acts), "reboot_boot": boot if rep["reboot"]["required"] else seen.get("reboot_boot", "")}
+
+
+def notify(say=print) -> int:
+    """Run as root after the background update check (obuntu-instant-update.service)."""
+    rep = collect()
+    try:
+        seen = json.loads(NOTIFY_STATE.read_text())
+    except (OSError, ValueError):
+        seen = {}
+    try:
+        boot = BOOT_ID.read_text().strip()
+    except OSError:
+        boot = ""
+    msgs, new_seen = to_notify(rep, seen if isinstance(seen, dict) else {}, boot)
+    for title, body in msgs:
+        _notify_users(title, body)
+        say(title)
+    try:
+        NOTIFY_STATE.parent.mkdir(parents=True, exist_ok=True)
+        NOTIFY_STATE.write_text(json.dumps(new_seen))
+    except OSError:
+        pass
+    return 0
+
+
+def _notify_users(title: str, body: str) -> None:
+    """A notification for everyone logged in that opens the Security Center when clicked."""
+    try:
+        from security import malware as mw
+        env = mw.Env()
+        names = {u["uid"]: u["name"] for u in mw.human_users(env)}
+        dirs = sorted(pathlib.Path("/run/user").iterdir())
+    except Exception:
+        return
+    for d in dirs:
+        try:
+            uid = int(d.name)
+        except ValueError:
+            continue
+        if uid in names and (d / "bus").exists():
+            _run(["runuser", "-u", names[uid], "--", "env", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%d/bus" % uid,
+                  "notify-send", "-a", "Obuntu Security", "-u", "normal", "-i", "security-high",
+                  "-h", "string:desktop-entry:dev.obuntu.security", title, body], timeout=15)
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["open"]:
         return open_window(argv[1] if len(argv) > 1 else "")
+    if argv[:1] == ["notify"]:
+        return notify()
     rep = collect()
     if "--json" in argv:
         print(json.dumps(rep))
