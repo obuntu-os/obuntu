@@ -179,54 +179,9 @@ pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 
-/// Encodes straight RGBA8 pixels as a PNG (stored deflate blocks: valid for every reader,
-/// uncompressed).
+/// Encodes straight RGBA8 pixels as a PNG.
 pub fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
-    fn crc(data: &[u8]) -> u32 {
-        let mut c = 0xffff_ffffu32;
-        for &b in data {
-            c ^= b as u32;
-            for _ in 0..8 {
-                c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
-            }
-        }
-        !c
-    }
-    fn chunk(out: &mut Vec<u8>, ty: &[u8], data: &[u8]) {
-        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-        let mut body = ty.to_vec();
-        body.extend_from_slice(data);
-        out.extend_from_slice(&body);
-        out.extend_from_slice(&crc(&body).to_be_bytes());
-    }
-    let mut raw = Vec::new();
-    for row in rgba.chunks(w as usize * 4).take(h as usize) {
-        raw.push(0);
-        raw.extend_from_slice(row);
-    }
-    let (mut a, mut b) = (1u32, 0u32);
-    for &x in &raw {
-        a = (a + x as u32) % 65521;
-        b = (b + a) % 65521;
-    }
-    let mut z = vec![0x78, 0x01];
-    let blocks: Vec<&[u8]> = raw.chunks(65535).collect();
-    for (i, blk) in blocks.iter().enumerate() {
-        z.push((i + 1 == blocks.len()) as u8);
-        z.extend_from_slice(&(blk.len() as u16).to_le_bytes());
-        z.extend_from_slice(&(!(blk.len() as u16)).to_le_bytes());
-        z.extend_from_slice(blk);
-    }
-    z.extend_from_slice(&((b << 16) | a).to_be_bytes());
-    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-    let mut ihdr = Vec::new();
-    ihdr.extend_from_slice(&w.to_be_bytes());
-    ihdr.extend_from_slice(&h.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
-    chunk(&mut png, b"IHDR", &ihdr);
-    chunk(&mut png, b"IDAT", &z);
-    chunk(&mut png, b"IEND", &[]);
-    png
+    obuntu_bridge_wayland::png_bytes(w, h, rgba)
 }
 
 #[cfg(test)]

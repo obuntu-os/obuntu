@@ -289,6 +289,40 @@ extern "C" fn objc_terminate() {
     }
 }
 
+/// Hook that reports an exception which escaped a callout of the application's run loop
+/// (`-[NSApplication reportException:]`); returns false when no run loop is reporting.
+pub type RunLoopExceptionReporter = fn(obj: *mut c_void) -> bool;
+
+static RUNLOOP_REPORTER: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_runloop_exception_reporter(f: RunLoopExceptionReporter) {
+    RUNLOOP_REPORTER.store(f as usize, Ordering::Release);
+}
+
+/// Policy for an exception that escaped a top-level callout (a queue's block, a timer):
+/// inside the application's run loop AppKit reports it and keeps running (its default,
+/// `NSApplicationCrashOnExceptions` off); anywhere else it is uncaught.
+pub fn handle_escaped_exception(thrown: *mut c_void, tinfo: *const c_void) {
+    let is_objc = !tinfo.is_null() && unsafe { (*(tinfo as *const ObjcTypeinfo)).vtable } == vtable_address();
+    if !is_objc {
+        eprintln!("libc++abi: terminating due to uncaught exception of foreign type");
+        std::process::abort();
+    }
+    let obj = unsafe { (*(thrown as *const ObjcException)).obj };
+    let r = RUNLOOP_REPORTER.load(Ordering::Acquire);
+    if r != 0 {
+        let r: RunLoopExceptionReporter = unsafe { std::mem::transmute(r) };
+        if r(obj) {
+            return;
+        }
+    }
+    let h = UNCAUGHT_HANDLER.load(Ordering::Acquire);
+    if h != 0 {
+        obuntu_abi_darwin::guest_call::call_c(h, &[obj as u64]);
+    }
+    std::process::abort();
+}
+
 /// Installs `objc_terminate` as libc++abi's terminate handler (once).
 pub fn install_terminate_handler() {
     static ONCE: std::sync::Once = std::sync::Once::new();

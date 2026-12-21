@@ -1,5 +1,5 @@
-//! `libswiftAppKit` overlay entry points that wrap Objective-C AppKit API with Swift
-//! types (`String` instead of `NSString`).
+//! `libswiftAppKit`/`libswiftFoundation` overlay entry points that wrap Objective-C API
+//! with Swift types (`String` instead of `NSString`, `Int` constants).
 
 use crate::stdlib::SwiftString;
 use crate::swiftcc::SwiftFrame;
@@ -24,7 +24,13 @@ extern "C" fn body_menu_item_section_header(f: &mut SwiftFrame) {
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_menu_item_section_header, body_menu_item_section_header);
 
+/// `Foundation.NSNotFound: Int` (the overlay's getter): `Int.max`, as in ObjC.
+extern "C" fn ns_not_found() -> isize {
+    isize::MAX
+}
+
 pub fn register_appkit_overlay_symbols(syms: &mut HashMap<&'static str, usize>) {
+    syms.insert("_$s10Foundation10NSNotFoundSivg", ns_not_found as *const () as usize);
     #[cfg(target_arch = "x86_64")]
     syms.insert(
         "_$sSo10NSMenuItemC6AppKitE13sectionHeader5titleABSS_tFZ",

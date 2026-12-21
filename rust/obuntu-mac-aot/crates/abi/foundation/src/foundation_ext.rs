@@ -9,7 +9,7 @@ use crate::payload::{add_class_method, add_method, define_class, get_class, payl
 use crate::props::{load, store, Kind};
 use crate::strings::{nsstring_from_str, nsstring_to_string};
 use crate::url_date::nsurl_to_path;
-use crate::values::{nsdata_from_bytes, nsdata_to_vec, nsnumber_int};
+use crate::values::{nsdata_from_bytes, nsdata_to_vec, nsnumber_int, DataPayload};
 use obuntu_abi_objc::dispatch::{objc_autorelease, objc_msgSend, objc_release, objc_retain};
 use obuntu_abi_objc::runtime::ObjcClass;
 use obuntu_abi_objc::selector::intern_sel;
@@ -394,6 +394,237 @@ extern "C" fn url_appending_path_extension(obj: *mut c_void, _: *const c_char, e
     url
 }
 
+// --- NSMutableData ---
+
+/// `-replaceBytesInRange:withBytes:length:`: replaces `range` with `len` bytes, growing
+/// or shrinking the data.
+extern "C" fn mdata_replace_bytes(obj: *mut c_void, _: *const c_char, loc: usize, rlen: usize, bytes: *const u8, len: usize) {
+    let Some(d) = (unsafe { payload_ref::<DataPayload>(obj) }) else { return };
+    let mut g = d.0.lock().unwrap();
+    let start = loc.min(g.len());
+    let end = loc.saturating_add(rlen).min(g.len());
+    let new: Vec<u8> = if bytes.is_null() || len == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec() };
+    if loc > g.len() {
+        g.resize(loc, 0);
+    }
+    g.splice(start..end, new);
+}
+
+extern "C" fn mdata_replace_bytes_short(obj: *mut c_void, sel: *const c_char, loc: usize, rlen: usize, bytes: *const u8) {
+    mdata_replace_bytes(obj, sel, loc, rlen, bytes, rlen);
+}
+
+extern "C" fn mdata_reset_bytes(obj: *mut c_void, _: *const c_char, loc: usize, rlen: usize) {
+    let Some(d) = (unsafe { payload_ref::<DataPayload>(obj) }) else { return };
+    let mut g = d.0.lock().unwrap();
+    let end = loc.saturating_add(rlen);
+    if end > g.len() {
+        g.resize(end, 0);
+    }
+    g[loc..end].fill(0);
+}
+
+// --- NSFileManager ---
+
+/// `-subpathsOfDirectoryAtPath:error:`: every path below the directory, relative to it,
+/// without following symbolic links.
+extern "C" fn fm_subpaths(_: *mut c_void, _: *const c_char, path: *mut c_void, err: *mut *mut c_void) -> *mut c_void {
+    let root = nsstring_to_string(path).unwrap_or_default();
+    fn walk(dir: &std::path::Path, rel: &str, out: &mut Vec<String>) -> std::io::Result<()> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)?.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let r = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+            out.push(r.clone());
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                let _ = walk(&e.path(), &r, out);
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    if let Err(e) = walk(std::path::Path::new(&root), "", &mut out) {
+        let code = if e.kind() == std::io::ErrorKind::NotFound { 260 } else { 256 };
+        set_error_out(err, make_error("NSCocoaErrorDomain", code, &e.to_string()));
+        return std::ptr::null_mut();
+    }
+    let items: Vec<*mut c_void> = out.iter().map(|p| nsstring_from_str(p)).collect();
+    let arr = nsarray_from_vec(items.clone());
+    for i in items {
+        objc_release(i);
+    }
+    objc_autorelease(arr)
+}
+
+extern "C" fn fm_subpaths_noerr(obj: *mut c_void, sel: *const c_char, path: *mut c_void) -> *mut c_void {
+    fm_subpaths(obj, sel, path, std::ptr::null_mut())
+}
+
+// --- NSURL / NSString file contents ---
+
+extern "C" fn url_resolving_symlinks(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+    match nsurl_to_path(obj).and_then(|p| std::fs::canonicalize(&p).ok()) {
+        Some(p) => objc_autorelease(crate::url_date::nsurl_file_path(&p.to_string_lossy())),
+        None => obj,
+    }
+}
+
+/// Reads text guessing its encoding as Foundation does: a UTF-16 BOM, else UTF-8, else
+/// Latin-1. Reports the encoding used (`NSUTF8StringEncoding` 4, `NSUnicodeStringEncoding`
+/// 10, `NSISOLatin1StringEncoding` 5).
+fn read_text_guessing(bytes: &[u8]) -> (String, usize) {
+    if bytes.len() >= 2 && (bytes[..2] == [0xff, 0xfe] || bytes[..2] == [0xfe, 0xff]) {
+        let le = bytes[0] == 0xff;
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
+            .collect();
+        return (String::from_utf16_lossy(&units), 10);
+    }
+    let body = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    match std::str::from_utf8(body) {
+        Ok(s) => (s.to_string(), 4),
+        Err(_) => (body.iter().map(|&b| b as char).collect(), 5),
+    }
+}
+
+fn init_string_from_path(obj: *mut c_void, path: Option<String>, enc_out: *mut usize, err: *mut *mut c_void) -> *mut c_void {
+    let Some(path) = path else {
+        set_error_out(err, make_error("NSCocoaErrorDomain", 262, "The file couldn’t be opened."));
+        objc_release(obj);
+        return std::ptr::null_mut();
+    };
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            let (text, enc) = read_text_guessing(&bytes);
+            if !enc_out.is_null() {
+                unsafe { *enc_out = enc };
+            }
+            let s = nsstring_from_str(&text);
+            objc_msgSend(obj, intern_sel("initWithString:"), s as usize, 0, 0, 0) as *mut c_void
+        }
+        Err(e) => {
+            let code = if e.kind() == std::io::ErrorKind::NotFound { 260 } else { 256 };
+            set_error_out(err, make_error("NSCocoaErrorDomain", code, &format!("The file “{path}” couldn’t be opened.")));
+            objc_release(obj);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+extern "C" fn str_init_url_used_enc(obj: *mut c_void, _: *const c_char, url: *mut c_void, enc: *mut usize, err: *mut *mut c_void) -> *mut c_void {
+    init_string_from_path(obj, nsurl_to_path(url), enc, err)
+}
+
+extern "C" fn str_init_file_used_enc(obj: *mut c_void, _: *const c_char, path: *mut c_void, enc: *mut usize, err: *mut *mut c_void) -> *mut c_void {
+    init_string_from_path(obj, nsstring_to_string(path), enc, err)
+}
+
+extern "C" fn str_cls_url_used_enc(cls: *mut c_void, _: *const c_char, url: *mut c_void, enc: *mut usize, err: *mut *mut c_void) -> *mut c_void {
+    let obj = send(cls, "alloc", 0, 0);
+    let r = init_string_from_path(obj, nsurl_to_path(url), enc, err);
+    if r.is_null() { r } else { objc_autorelease(r) }
+}
+
+// --- NSError ---
+
+fn error_info_value(err: *mut c_void, key: &str) -> *mut c_void {
+    let info = send(err, "userInfo", 0, 0);
+    if info.is_null() {
+        return std::ptr::null_mut();
+    }
+    let k = nsstring_from_str(key);
+    let v = send(info, "objectForKey:", k as usize, 0);
+    objc_release(k);
+    v
+}
+
+extern "C" fn err_failure_reason(err: *mut c_void, _: *const c_char) -> *mut c_void {
+    error_info_value(err, "NSLocalizedFailureReason")
+}
+extern "C" fn err_recovery_suggestion(err: *mut c_void, _: *const c_char) -> *mut c_void {
+    error_info_value(err, "NSLocalizedRecoverySuggestion")
+}
+extern "C" fn err_recovery_options(err: *mut c_void, _: *const c_char) -> *mut c_void {
+    error_info_value(err, "NSLocalizedRecoveryOptions")
+}
+extern "C" fn err_recovery_attempter(err: *mut c_void, _: *const c_char) -> *mut c_void {
+    error_info_value(err, "NSRecoveryAttempter")
+}
+extern "C" fn err_help_anchor(err: *mut c_void, _: *const c_char) -> *mut c_void {
+    error_info_value(err, "NSHelpAnchor")
+}
+
+// --- NSThread call stacks ---
+
+/// Return addresses of the calling thread's frames (frame-pointer chain), as NSNumbers.
+fn return_addresses() -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut fp: usize;
+    unsafe { std::arch::asm!("mov {}, rbp", out(reg) fp, options(nomem, nostack)) };
+    for _ in 0..128 {
+        if fp < 0x1000 || fp & 7 != 0 {
+            break;
+        }
+        let (next, ret) = unsafe { (*(fp as *const usize), *((fp + 8) as *const usize)) };
+        if ret == 0 {
+            break;
+        }
+        out.push(ret);
+        if next <= fp || next - fp > 8 << 20 {
+            break;
+        }
+        fp = next;
+    }
+    out
+}
+
+extern "C" fn thread_return_addresses(_: *mut c_void, _: *const c_char) -> *mut c_void {
+    let nums: Vec<*mut c_void> = return_addresses().into_iter().map(|a| crate::values::nsnumber_int(a as i64)).collect();
+    let arr = nsarray_from_vec(nums.clone());
+    for n in nums {
+        objc_release(n);
+    }
+    objc_autorelease(arr)
+}
+
+extern "C" fn thread_call_stack_symbols(_: *mut c_void, _: *const c_char) -> *mut c_void {
+    let lines: Vec<*mut c_void> = return_addresses()
+        .into_iter()
+        .enumerate()
+        .map(|(i, a)| nsstring_from_str(&format!("{i:<4}??? 0x{a:016x}")))
+        .collect();
+    let arr = nsarray_from_vec(lines.clone());
+    for l in lines {
+        objc_release(l);
+    }
+    objc_autorelease(arr)
+}
+
+// --- NSProcessInfo termination ---
+
+/// Automatic/sudden termination are macOS's "may kill this app when idle" opt-ins; apps
+/// here are never terminated behind their back, so only the counters are kept.
+static AUTO_TERMINATION_DISABLED: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static SUDDEN_TERMINATION_DISABLED: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+extern "C" fn pi_disable_auto_termination(_: *mut c_void, _: *const c_char, _reason: *mut c_void) {
+    AUTO_TERMINATION_DISABLED.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+extern "C" fn pi_enable_auto_termination(_: *mut c_void, _: *const c_char, _reason: *mut c_void) {
+    AUTO_TERMINATION_DISABLED.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+}
+extern "C" fn pi_disable_sudden_termination(_: *mut c_void, _: *const c_char) {
+    SUDDEN_TERMINATION_DISABLED.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+extern "C" fn pi_enable_sudden_termination(_: *mut c_void, _: *const c_char) {
+    SUDDEN_TERMINATION_DISABLED.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+}
+extern "C" fn pi_automatic_termination_support(_: *mut c_void, _: *const c_char) -> bool {
+    false
+}
+
 // --- NSProcessInfo activities ---
 
 const NS_ACTIVITY_IDLE_DISPLAY_SLEEP_DISABLED: u64 = 1 << 40;
@@ -690,7 +921,37 @@ pub fn register() {
     add_method(url, "URLByDeletingPathExtension", url_deleting_path_extension as *const c_void);
     add_method(url, "URLByAppendingPathExtension:", url_appending_path_extension as *const c_void);
 
+    let mdata = get_class("NSMutableData") as *mut ObjcClass;
+    add_method(mdata, "replaceBytesInRange:withBytes:length:", mdata_replace_bytes as *const c_void);
+    add_method(mdata, "replaceBytesInRange:withBytes:", mdata_replace_bytes_short as *const c_void);
+    add_method(mdata, "resetBytesInRange:", mdata_reset_bytes as *const c_void);
+
+    let fm = get_class("NSFileManager") as *mut ObjcClass;
+    add_method(fm, "subpathsOfDirectoryAtPath:error:", fm_subpaths as *const c_void);
+    add_method(fm, "subpathsAtPath:", fm_subpaths_noerr as *const c_void);
+
+    add_method(url, "URLByResolvingSymlinksInPath", url_resolving_symlinks as *const c_void);
+    add_method(string, "initWithContentsOfURL:usedEncoding:error:", str_init_url_used_enc as *const c_void);
+    add_method(string, "initWithContentsOfFile:usedEncoding:error:", str_init_file_used_enc as *const c_void);
+    add_class_method(string, "stringWithContentsOfURL:usedEncoding:error:", str_cls_url_used_enc as *const c_void);
+
+    let err = get_class("NSError") as *mut ObjcClass;
+    add_method(err, "localizedFailureReason", err_failure_reason as *const c_void);
+    add_method(err, "localizedRecoverySuggestion", err_recovery_suggestion as *const c_void);
+    add_method(err, "localizedRecoveryOptions", err_recovery_options as *const c_void);
+    add_method(err, "recoveryAttempter", err_recovery_attempter as *const c_void);
+    add_method(err, "helpAnchor", err_help_anchor as *const c_void);
+
+    let thread = get_class("NSThread") as *mut ObjcClass;
+    add_class_method(thread, "callStackReturnAddresses", thread_return_addresses as *const c_void);
+    add_class_method(thread, "callStackSymbols", thread_call_stack_symbols as *const c_void);
+
     let pi = get_class("NSProcessInfo") as *mut ObjcClass;
+    add_method(pi, "disableAutomaticTermination:", pi_disable_auto_termination as *const c_void);
+    add_method(pi, "enableAutomaticTermination:", pi_enable_auto_termination as *const c_void);
+    add_method(pi, "disableSuddenTermination", pi_disable_sudden_termination as *const c_void);
+    add_method(pi, "enableSuddenTermination", pi_enable_sudden_termination as *const c_void);
+    add_method(pi, "automaticTerminationSupportEnabled", pi_automatic_termination_support as *const c_void);
     add_method(pi, "beginActivityWithOptions:reason:", pi_begin_activity as *const c_void);
     add_method(pi, "endActivity:", pi_end_activity as *const c_void);
     add_method(pi, "performActivityWithOptions:reason:usingBlock:", pi_perform_activity as *const c_void);

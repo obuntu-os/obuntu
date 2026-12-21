@@ -102,13 +102,32 @@ pub extern "C" fn dispatch_group_async_block(group: *mut c_void, queue: *mut c_v
     }
 }
 
-extern "C" fn run_copied_block(block: *mut c_void) {
+/// Invokes an asynchronously submitted block. Nothing above a queue's callout can catch,
+/// so an exception escaping the block goes to the process's uncaught-exception policy.
+fn invoke_top_level_block(block: *mut c_void) {
+    unsafe extern "C-unwind" fn tramp(block: *mut c_void) {
+        let b = unsafe { &*(block as *const AppleBlock) };
+        if let Some(f) = b.invoke {
+            let f: unsafe extern "C-unwind" fn(*mut c_void) = unsafe { std::mem::transmute(f) };
+            unsafe { f(block) };
+        }
+    }
+    if block.is_null() {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    crate::guest_call::call_catching(tramp, block);
+    #[cfg(not(target_arch = "x86_64"))]
     invoke_apple_block(block);
+}
+
+extern "C" fn run_copied_block(block: *mut c_void) {
+    invoke_top_level_block(block);
     crate::sync::block_release(block);
 }
 
 extern "C" fn run_unowned_block(block: *mut c_void) {
-    invoke_apple_block(block);
+    invoke_top_level_block(block);
 }
 
 pub extern "C" fn dispatch_async_block(queue: *mut c_void, block: *mut c_void) {

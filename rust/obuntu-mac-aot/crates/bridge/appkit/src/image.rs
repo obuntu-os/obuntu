@@ -5,6 +5,7 @@ use crate::extra_classes::{add_class_method, add_method, reg_class};
 use crate::state::{extract_string, store};
 use obuntu_abi_foundation::collections::nsarray_from_vec;
 use obuntu_abi_foundation::init_foundation_classes;
+use obuntu_abi_foundation::strings::nsstring_from_str;
 use obuntu_abi_foundation::values::{nsdata_from_bytes, nsdata_to_vec};
 use obuntu_abi_objc::runtime::{
     class_createInstance, objc_getClass, objc_msgSend, ObjcClass,
@@ -517,36 +518,72 @@ fn path_from_url_or_string(ptr: *const c_void) -> String {
 
 // --- NSImage ObjC IMPs ---
 
-extern "C" fn img_image_named(_cls: *mut c_void, _sel: *const c_char, name: *const c_void) -> *mut c_void {
-    let name_str = extract_string(name);
-    let cls = objc_getClass(b"NSImage\0".as_ptr() as *const c_char);
-    let inst = class_createInstance(cls, 0);
-    if !name_str.is_empty() {
-        if let Ok(bytes) = std::fs::read(&name_str) {
-            if !bytes.is_empty() {
-                init_image_from_bytes(inst, bytes);
-                if let Some(st) = img_store().lock().unwrap().images.get_mut(&(inst as usize)) {
-                    st.name = Some(name_str);
-                }
-                return inst;
+/// Images loaded by `+imageNamed:`, kept for the life of the process as AppKit does.
+fn named_images() -> &'static Mutex<HashMap<String, usize>> {
+    static N: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    N.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Finds the file for an image name in the main bundle's resources: the name as given if
+/// it has an extension, else each image type AppKit loads (preferring `@2x` artwork).
+fn named_image_path(name: &str) -> Option<String> {
+    if name.starts_with('/') {
+        return std::path::Path::new(name).is_file().then(|| name.to_string());
+    }
+    let bundle_cls = objc_getClass(c"NSBundle".as_ptr()) as *mut c_void;
+    let bundle = objc_msgSend(bundle_cls, intern_sel("mainBundle"), 0, 0, 0, 0);
+    if bundle.is_null() {
+        return None;
+    }
+    let lookup = |stem: &str, ext: &str| -> Option<String> {
+        let (s, e) = (nsstring_from_str(stem), nsstring_from_str(ext));
+        let p = objc_msgSend(bundle, intern_sel("pathForResource:ofType:"), s as usize, e as usize, 0, 0);
+        obuntu_abi_objc::dispatch::objc_release(s);
+        obuntu_abi_objc::dispatch::objc_release(e);
+        let path = extract_string(p);
+        (!p.is_null() && !path.is_empty()).then_some(path)
+    };
+    let path = std::path::Path::new(name);
+    if let (Some(stem), Some(ext)) = (path.file_stem(), path.extension()) {
+        return lookup(&stem.to_string_lossy(), &ext.to_string_lossy());
+    }
+    for ext in ["png", "tiff", "tif", "pdf", "jpg", "jpeg", "gif", "icns", "heic", "bmp", "webp", "svg"] {
+        for stem in [format!("{name}@2x"), name.to_string()] {
+            if let Some(p) = lookup(&stem, ext) {
+                return Some(p);
             }
         }
     }
-    let mut rep_state = ImageRepState::new_rgba(16, 16, Vec::new(), None);
-    let cg = rep_state.ensure_cg_image();
-    let rep = create_bitmap_rep_with_state(rep_state);
-    img_store().lock().unwrap().images.insert(
-        inst as usize,
-        ImageState {
-            name: if name_str.is_empty() { None } else { Some(name_str) },
-            size: CGSize { width: 16.0, height: 16.0 },
-            is_template: false,
-            raw_bytes: Vec::new(),
-            representations: vec![rep as usize],
-            cg_image: cg as usize,
-        },
-    );
-    store().lock().unwrap().images.insert(inst as usize, (16.0, 16.0));
+    None
+}
+
+/// `+imageNamed:`: the cached image of that name; else the application icon for
+/// `NSApplicationIcon`, or the named file in the main bundle's resources; else nil.
+/// (Images compiled into asset catalogs, `Assets.car`, are not read.)
+extern "C" fn img_image_named(cls: *mut c_void, _sel: *const c_char, name: *const c_void) -> *mut c_void {
+    let name_str = extract_string(name);
+    if name_str.is_empty() {
+        return std::ptr::null_mut();
+    }
+    if let Some(&img) = named_images().lock().unwrap().get(&name_str) {
+        return img as *mut c_void;
+    }
+    if name_str == "NSApplicationIcon" {
+        let app_cls = objc_getClass(c"NSApplication".as_ptr()) as *mut c_void;
+        let app = objc_msgSend(app_cls, intern_sel("sharedApplication"), 0, 0, 0, 0);
+        return objc_msgSend(app, intern_sel("applicationIconImage"), 0, 0, 0, 0);
+    }
+    let Some(path) = named_image_path(&name_str) else { return std::ptr::null_mut() };
+    let Ok(bytes) = std::fs::read(&path) else { return std::ptr::null_mut() };
+    let cls = if cls.is_null() { objc_getClass(c"NSImage".as_ptr()) } else { cls as *const ObjcClass };
+    let inst = class_createInstance(cls, 0);
+    if init_image_from_bytes(inst, bytes).is_null() {
+        return std::ptr::null_mut();
+    }
+    if let Some(st) = img_store().lock().unwrap().images.get_mut(&(inst as usize)) {
+        st.name = Some(name_str.clone());
+    }
+    named_images().lock().unwrap().insert(name_str, inst as usize);
     inst
 }
 

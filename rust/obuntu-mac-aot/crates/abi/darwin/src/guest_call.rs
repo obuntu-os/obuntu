@@ -3,6 +3,7 @@
 //! x86_64 guest code is native and is called directly. Apple Silicon guest code runs through the
 //! translator, so the runtime installs an invoker that recognises arm64 code addresses.
 
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Runs `fn_addr(args...)` if it is foreign-architecture guest code; `None` otherwise.
@@ -74,4 +75,133 @@ pub fn call_c_with_rect(fn_addr: usize, ints: &[u64], rect: GuestRect) -> u64 {
             f(a(0), a(1), rect)
         }
     }
+}
+
+// --- Catching guest exceptions at top-level callouts ---
+
+/// Called with a caught exception (`__cxa_begin_catch` already done): the thrown object
+/// and its C++ type info. The catch is ended when it returns.
+pub type CaughtExceptionHandler = fn(thrown: *mut c_void, type_info: *const c_void);
+
+static CAUGHT_HANDLER: AtomicUsize = AtomicUsize::new(0);
+
+/// Installs the policy for exceptions that escape a top-level callout (the ObjC runtime
+/// installs AppKit's: report and continue inside the application run loop, otherwise the
+/// uncaught-exception path).
+pub fn set_caught_exception_handler(h: CaughtExceptionHandler) {
+    CAUGHT_HANDLER.store(h as usize, Ordering::Release);
+}
+
+/// The host C++ ABI routine used for guest exceptions (`libc++abi`/`libstdc++`).
+fn cxx_abi(name: &std::ffi::CStr) -> usize {
+    extern "C" {
+        fn dlsym(h: *mut c_void, s: *const std::ffi::c_char) -> *mut c_void;
+    }
+    unsafe { dlsym(std::ptr::null_mut(), name.as_ptr()) as usize }
+}
+
+/// Personality for the catching trampoline: the host C++ personality, so the trampoline's
+/// catch-all clause matches exceptions thrown through `__cxa_throw`.
+#[cfg(target_arch = "x86_64")]
+extern "C" fn obuntu_try_personality(version: i32, actions: i32, class: u64, ue: *mut c_void, ctx: *mut c_void) -> i32 {
+    static P: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let p = *P.get_or_init(|| cxx_abi(c"__gxx_personality_v0"));
+    if p == 0 {
+        return 8; // _URC_CONTINUE_UNWIND: nothing here can handle it
+    }
+    let f: extern "C" fn(i32, i32, u64, *mut c_void, *mut c_void) -> i32 = unsafe { std::mem::transmute(p) };
+    f(version, actions, class, ue, ctx)
+}
+
+// `obuntu_try_call(f, ctx)`: calls `f(ctx)`; returns 0, or the `_Unwind_Exception*` of an
+// exception that unwound out of `f` (a catch-all landing pad, as `catch (...)`).
+#[cfg(target_arch = "x86_64")]
+std::arch::global_asm!(
+    ".text",
+    ".globl obuntu_try_call",
+    ".type obuntu_try_call,@function",
+    "obuntu_try_call:",
+    ".cfi_startproc",
+    ".cfi_personality 0x9b, obuntu_try_personality_ref",
+    ".cfi_lsda 0x1b, .Lobuntu_try_lsda",
+    "push rbp",
+    ".cfi_def_cfa_offset 16",
+    ".cfi_offset rbp, -16",
+    "mov rbp, rsp",
+    ".cfi_def_cfa_register rbp",
+    "mov rax, rdi",
+    "mov rdi, rsi",
+    ".Lobuntu_try_begin:",
+    "call rax",
+    ".Lobuntu_try_end:",
+    "xor eax, eax",
+    ".Lobuntu_try_ret:",
+    "pop rbp",
+    ".cfi_def_cfa rsp, 8",
+    "ret",
+    ".cfi_def_cfa rbp, 16",
+    ".Lobuntu_try_pad:",
+    "jmp .Lobuntu_try_ret",
+    ".cfi_endproc",
+    ".size obuntu_try_call, . - obuntu_try_call",
+    ".section .gcc_except_table,\"a\",@progbits",
+    ".p2align 2",
+    ".Lobuntu_try_lsda:",
+    ".byte 0xff",          // @LPStart: omitted (function start)
+    ".byte 0x9b",          // @TType: indirect pcrel sdata4
+    ".uleb128 .Lobuntu_try_tt - .Lobuntu_try_ttref",
+    ".Lobuntu_try_ttref:",
+    ".byte 0x01",          // call sites: uleb128
+    ".uleb128 .Lobuntu_try_cs_end - .Lobuntu_try_cs",
+    ".Lobuntu_try_cs:",
+    ".uleb128 .Lobuntu_try_begin - obuntu_try_call",
+    ".uleb128 .Lobuntu_try_end - .Lobuntu_try_begin",
+    ".uleb128 .Lobuntu_try_pad - obuntu_try_call",
+    ".byte 0x01",          // action 1
+    ".Lobuntu_try_cs_end:",
+    ".byte 0x01",          // action: type filter 1 ...
+    ".byte 0x00",          // ... no further actions
+    ".p2align 2",
+    ".long 0",             // type 1: catch-all
+    ".Lobuntu_try_tt:",
+    ".section .data.rel.ro.obuntu_try_personality_ref,\"aw\",@progbits",
+    ".p2align 3",
+    "obuntu_try_personality_ref:",
+    ".quad {personality}",
+    ".text",
+    personality = sym obuntu_try_personality,
+);
+
+/// Runs `f(ctx)` as a top-level callout: an exception escaping it is handed to the
+/// installed handler instead of unwinding into frames that cannot unwind. Returns false
+/// if an exception was caught.
+#[cfg(target_arch = "x86_64")]
+pub fn call_catching(f: unsafe extern "C-unwind" fn(*mut c_void), ctx: *mut c_void) -> bool {
+    extern "C-unwind" {
+        fn obuntu_try_call(f: unsafe extern "C-unwind" fn(*mut c_void), ctx: *mut c_void) -> *mut c_void;
+    }
+    let exc = unsafe { obuntu_try_call(f, ctx) };
+    if exc.is_null() {
+        return true;
+    }
+    let (begin, end, ty) = (cxx_abi(c"__cxa_begin_catch"), cxx_abi(c"__cxa_end_catch"), cxx_abi(c"__cxa_current_exception_type"));
+    if begin == 0 || end == 0 {
+        return false;
+    }
+    let begin: extern "C" fn(*mut c_void) -> *mut c_void = unsafe { std::mem::transmute(begin) };
+    let end: extern "C" fn() = unsafe { std::mem::transmute(end) };
+    let thrown = begin(exc);
+    let tinfo = if ty != 0 {
+        let ty: extern "C" fn() -> *const c_void = unsafe { std::mem::transmute(ty) };
+        ty()
+    } else {
+        std::ptr::null()
+    };
+    let h = CAUGHT_HANDLER.load(Ordering::Acquire);
+    if h != 0 {
+        let h: CaughtExceptionHandler = unsafe { std::mem::transmute(h) };
+        h(thrown, tinfo);
+    }
+    end();
+    false
 }

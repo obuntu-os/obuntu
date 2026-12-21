@@ -1398,8 +1398,33 @@ extern "C" fn view_effective_appearance(_: *mut c_void, _: *const c_char, _: usi
 }
 
 extern "C" fn view_set_needs_display(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if let Some(v) = store().lock().unwrap().views.get_mut(&(obj as usize)) { v.needs_display = flag != 0; }
+    if let Some(v) = store().lock().unwrap().views.get_mut(&(obj as usize)) { v.needs_display = flag & 0xff != 0; }
+    if flag & 0xff != 0 {
+        mark_window_of_view_dirty(obj as usize);
+    }
     std::ptr::null_mut()
+}
+
+/// Schedules a redraw of the window that shows `view` (the window whose content view is
+/// the root of the view's superview chain).
+pub fn mark_window_of_view_dirty(view: usize) {
+    let mut root = view;
+    {
+        let st = store().lock().unwrap();
+        for _ in 0..256 {
+            match st.views.get(&root).map(|v| v.superview) {
+                Some(sup) if sup != 0 => root = sup,
+                _ => break,
+            }
+        }
+    }
+    if let Ok(mut wins) = crate::window::windows().lock() {
+        for ws in wins.values_mut() {
+            if ws.content_view == root {
+                ws.dirty = true;
+            }
+        }
+    }
 }
 
 extern "C" fn view_set_hidden(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -1787,6 +1812,7 @@ pub fn register_view_classes() -> ViewClasses {
     add_method(view, "updateLayer", view_noop as *const c_void);
     add_method(view, "wantsUpdateLayer", view_wants_update_layer as *const c_void);
     add_method(view, "setNeedsDisplay:", view_set_needs_display as *const c_void);
+    add_method(view, "drawRect:", crate::state::view_draw_rect_base as *const c_void);
     add_method(view, "setHidden:", view_set_hidden as *const c_void);
     add_method(view, "isHidden", view_is_hidden as *const c_void);
     add_method(view, "isHiddenOrHasHiddenAncestor", view_is_hidden_or_has_hidden_ancestor as *const c_void);
