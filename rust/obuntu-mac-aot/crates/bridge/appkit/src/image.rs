@@ -430,7 +430,10 @@ fn ensure_image_rep_and_cg(img_ptr: usize) -> (usize, *mut c_void, CGSize) {
 /// Decodes encoded image data into a bitmap representation; nil for data no decoder reads.
 fn init_image_from_bytes(obj: *mut c_void, bytes: Vec<u8>) -> *mut c_void {
     let Some(img) = obuntu_bridge_cg::image_decode::decode_image(&bytes) else {
-        return std::ptr::null_mut();
+        let scale = ARTWORK_SCALE as f64;
+        let Some(art) = obuntu_bridge_assets::vector::render(&bytes, scale) else { return std::ptr::null_mut() };
+        let size = CGSize { width: art.width as f64 / scale, height: art.height as f64 / scale };
+        return init_image_from_rgba(obj, art.width, art.height, art.rgba, size);
     };
     let (w, h) = (img.width, img.height);
     let sz = CGSize { width: w as f64, height: h as f64 };
@@ -519,6 +522,43 @@ fn path_from_url_or_string(ptr: *const c_void) -> String {
 // --- NSImage ObjC IMPs ---
 
 /// Images loaded by `+imageNamed:`, kept for the life of the process as AppKit does.
+/// The compiled asset catalog in a bundle's resources.
+pub(crate) fn bundle_catalog(bundle: *mut c_void) -> Option<std::sync::Arc<obuntu_bridge_assets::Catalog>> {
+    if bundle.is_null() {
+        return None;
+    }
+    let dir = extract_string(objc_msgSend(bundle, intern_sel("resourcePath"), 0, 0, 0, 0));
+    (!dir.is_empty()).then(|| obuntu_bridge_assets::catalog(&std::path::Path::new(&dir).join("Assets.car"))).flatten()
+}
+
+/// Artwork is taken at two pixels per point, so it stays sharp on scaled displays.
+const ARTWORK_SCALE: u16 = 2;
+
+/// A new image (+1) for the asset `name` of `bundle`'s catalog, or null.
+pub(crate) fn catalog_image(bundle: *mut c_void, name: &str) -> *mut c_void {
+    let Some(catalog) = bundle_catalog(bundle) else { return std::ptr::null_mut() };
+    let dark = crate::color::is_dark_appearance();
+    let new = || class_createInstance(objc_getClass(c"NSImage".as_ptr()), 0);
+    let img = if let Some(a) = catalog.image(name, ARTWORK_SCALE, dark) {
+        let size = CGSize { width: a.width as f64 / a.scale, height: a.height as f64 / a.scale };
+        let img = init_image_from_rgba(new(), a.width, a.height, a.rgba, size);
+        if a.intent == obuntu_bridge_assets::RenderingIntent::Template {
+            objc_msgSend(img, intern_sel("setTemplate:"), 1, 0, 0, 0);
+        }
+        img
+    } else if let Some((file, scale)) = catalog.encoded_image(name, ARTWORK_SCALE, dark) {
+        let Some(d) = obuntu_bridge_cg::image_decode::decode_image(&file) else { return std::ptr::null_mut() };
+        let size = CGSize { width: d.width as f64 / scale, height: d.height as f64 / scale };
+        init_image_from_rgba(new(), d.width, d.height, d.rgba, size)
+    } else {
+        return std::ptr::null_mut();
+    };
+    if let Some(st) = img_store().lock().unwrap().images.get_mut(&(img as usize)) {
+        st.name = Some(name.to_owned());
+    }
+    img
+}
+
 fn named_images() -> &'static Mutex<HashMap<String, usize>> {
     static N: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
     N.get_or_init(|| Mutex::new(HashMap::new()))
@@ -558,8 +598,8 @@ fn named_image_path(name: &str) -> Option<String> {
 }
 
 /// `+imageNamed:`: the cached image of that name; else the application icon for
-/// `NSApplicationIcon`, or the named file in the main bundle's resources; else nil.
-/// (Images compiled into asset catalogs, `Assets.car`, are not read.)
+/// `NSApplicationIcon`, the main bundle's asset catalog, or the named file in its
+/// resources; else nil.
 extern "C" fn img_image_named(cls: *mut c_void, _sel: *const c_char, name: *const c_void) -> *mut c_void {
     let name_str = extract_string(name);
     if name_str.is_empty() {
@@ -572,6 +612,12 @@ extern "C" fn img_image_named(cls: *mut c_void, _sel: *const c_char, name: *cons
         let app_cls = objc_getClass(c"NSApplication".as_ptr()) as *mut c_void;
         let app = objc_msgSend(app_cls, intern_sel("sharedApplication"), 0, 0, 0, 0);
         return objc_msgSend(app, intern_sel("applicationIconImage"), 0, 0, 0, 0);
+    }
+    let main = objc_msgSend(objc_getClass(c"NSBundle".as_ptr()) as *mut c_void, intern_sel("mainBundle"), 0, 0, 0, 0);
+    let from_catalog = catalog_image(main, &name_str);
+    if !from_catalog.is_null() {
+        named_images().lock().unwrap().insert(name_str, from_catalog as usize);
+        return from_catalog;
     }
     let Some(path) = named_image_path(&name_str) else { return std::ptr::null_mut() };
     let Ok(bytes) = std::fs::read(&path) else { return std::ptr::null_mut() };

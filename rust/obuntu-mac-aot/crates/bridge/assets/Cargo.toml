@@ -1,0 +1,12 @@
+[package]
+name = "obuntu-bridge-assets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Reader for compiled asset catalogs (Assets.car): bitmaps, packed atlases, vector artwork and named colours"
+
+[dependencies]
+lzfse_rust = "0.2"
+
+[lints]
+workspace = true

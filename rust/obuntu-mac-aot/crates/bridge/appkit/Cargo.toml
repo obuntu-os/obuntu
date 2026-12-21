@@ -9,6 +9,7 @@ description = "Linux-native AppKit (NSApplication, NSWindow, NSView, controls, m
 obuntu-abi-darwin = { path = "../../abi/darwin" }
 obuntu-abi-foundation = { path = "../../abi/foundation" }
 obuntu-abi-objc = { path = "../../abi/objc" }
+obuntu-bridge-assets = { path = "../assets" }
 obuntu-bridge-cg = { path = "../cg" }
 obuntu-bridge-gpu = { path = "../gpu" }
 obuntu-bridge-wayland = { path = "../wayland" }

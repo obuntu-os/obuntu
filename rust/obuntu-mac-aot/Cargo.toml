@@ -18,6 +18,7 @@ members = [
     "crates/bridge/webkit",
     "crates/bridge/security",
     "crates/bridge/swiftui",
+    "crates/bridge/assets",
     "crates/pkg",
     "crates/cli",
 ]

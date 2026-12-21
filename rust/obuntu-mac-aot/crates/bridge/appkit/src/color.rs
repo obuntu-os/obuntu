@@ -33,7 +33,7 @@ fn color_rgba_for(this: *mut c_void) -> [f32; 4] {
         .unwrap_or([0.15, 0.16, 0.18, 1.0])
 }
 
-fn is_dark_appearance() -> bool {
+pub(crate) fn is_dark_appearance() -> bool {
     let ap = current_appearance();
     if ap.is_null() {
         return true;
@@ -222,6 +222,34 @@ extern "C" fn color_unemphasized_selected_text(_: *mut c_void, _: *const c_char)
 extern "C" fn color_accent(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_color(0.18, 0.48, 0.96, 1.0)
 }
+/// `+colorNamed:`: the colour of that name in the main bundle's asset catalog, or nil.
+extern "C" fn color_named(cls: *mut c_void, sel: *const c_char, name: *mut c_void) -> *mut c_void {
+    color_named_in(cls, sel, name, std::ptr::null_mut())
+}
+
+/// `+colorNamed:bundle:`: the named catalog colour for the current appearance, or nil. A
+/// colour that stands for a system colour follows that one.
+extern "C" fn color_named_in(cls: *mut c_void, _: *const c_char, name: *mut c_void, bundle: *mut c_void) -> *mut c_void {
+    let bundle = if bundle.is_null() {
+        let bundles = objc_getClass(c"NSBundle".as_ptr()) as *mut c_void;
+        objc_msgSend(bundles, intern_sel("mainBundle"), 0, 0, 0, 0)
+    } else {
+        bundle
+    };
+    let name = extract_string(name);
+    let Some(c) = crate::image::bundle_catalog(bundle).and_then(|cat| cat.color(&name, is_dark_appearance())) else {
+        return std::ptr::null_mut();
+    };
+    if let Some(system) = &c.system {
+        let sel = intern_sel(system);
+        if !objc_msgSend(cls, intern_sel("respondsToSelector:"), sel as usize, 0, 0, 0).is_null() {
+            return objc_msgSend(cls, sel, 0, 0, 0, 0);
+        }
+    }
+    let [r, g, b, a] = c.rgba;
+    make_color(r, g, b, a)
+}
+
 extern "C" fn color_selected_control(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.25, 0.39, 0.55, 1.0], [0.70, 0.84, 1.0, 1.0])
 }
@@ -433,8 +461,8 @@ pub fn register_color_class(ns_obj: *const ObjcClass) -> *const ObjcClass {
     add_class_method(color, "colorWithGenericGamma22White:alpha:", color_white_alpha as *const c_void);
     add_class_method(color, "colorWithCGColor:", color_with_cg_color as *const c_void);
     add_class_method(color, "colorWithCatalogName:colorName:", color_with_catalog as *const c_void);
-    add_class_method(color, "colorNamed:", color_accent as *const c_void);
-    add_class_method(color, "colorNamed:bundle:", color_accent as *const c_void);
+    add_class_method(color, "colorNamed:", color_named as *const c_void);
+    add_class_method(color, "colorNamed:bundle:", color_named_in as *const c_void);
 
     // Basic colors
     add_class_method(color, "whiteColor", color_white as *const c_void);
