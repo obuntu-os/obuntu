@@ -9,6 +9,7 @@
 
 mod access;
 mod app;
+pub use app::scene_phase;
 pub mod appearance;
 mod backend;
 pub(crate) mod car;

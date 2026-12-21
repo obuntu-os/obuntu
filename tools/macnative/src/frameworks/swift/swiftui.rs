@@ -116,6 +116,13 @@ pub enum UiNode {
         height: Option<f64>,
         child: Box<UiNode>,
     },
+    /// `_FlexFrameLayout`: `frame(minWidth:idealWidth:maxWidth:minHeight:idealHeight:maxHeight:alignment:)`.
+    FlexFramed {
+        spec: FlexSpec,
+        align_h: u8,
+        align_v: u8,
+        child: Box<UiNode>,
+    },
     Background {
         rgba: (f64, f64, f64, f64),
         corner_radius: f64,
@@ -123,6 +130,79 @@ pub enum UiNode {
     },
     Divider,
     NativeView(u64),
+}
+
+/// The six optional bounds of a flexible frame, in points.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FlexSpec {
+    pub min_w: Option<f64>,
+    pub ideal_w: Option<f64>,
+    pub max_w: Option<f64>,
+    pub min_h: Option<f64>,
+    pub ideal_h: Option<f64>,
+    pub max_h: Option<f64>,
+}
+
+impl FlexSpec {
+    /// Reads the bounds from `(bits, is_none)` word pairs, the order `_FlexFrameLayout` and
+    /// `View.frame(minWidth:...)` take them in. Negative and NaN bounds are dropped as SwiftUI does
+    /// (it logs "Invalid frame dimension" and ignores them).
+    pub fn from_pairs(words: &[u64; 12]) -> FlexSpec {
+        let pick = |i: usize| -> Option<f64> {
+            if words[i * 2 + 1] & 1 != 0 {
+                return None;
+            }
+            let v = f64::from_bits(words[i * 2]);
+            (v >= 0.0).then_some(v)
+        };
+        FlexSpec { min_w: pick(0), ideal_w: pick(1), max_w: pick(2), min_h: pick(3), ideal_h: pick(4), max_h: pick(5) }
+    }
+
+    pub fn is_unconstrained(&self) -> bool {
+        *self == FlexSpec::default()
+    }
+
+    /// Size proposed to the child: the parent's proposal clamped into `[min, max]`; an unbounded
+    /// proposal falls back to the ideal size.
+    pub fn propose(&self, avail_w: f64, avail_h: f64) -> (f64, f64) {
+        fn axis(p: f64, mn: Option<f64>, ideal: Option<f64>, mx: Option<f64>) -> f64 {
+            let mut v = if p.is_finite() { p } else { ideal.unwrap_or(p) };
+            if let Some(m) = mx {
+                v = v.min(m);
+            }
+            if let Some(m) = mn {
+                v = v.max(m);
+            }
+            v
+        }
+        (axis(avail_w, self.min_w, self.ideal_w, self.max_w), axis(avail_h, self.min_h, self.ideal_h, self.max_h))
+    }
+
+    /// The frame's own size given the child's size and the parent's proposal (SwiftUI rule: the
+    /// child's size, raised towards the proposal up to `max` and never below `min`).
+    pub fn resolve(&self, child: (f64, f64), avail_w: f64, avail_h: f64) -> (f64, f64) {
+        fn axis(c: f64, p: f64, mn: Option<f64>, mx: Option<f64>) -> f64 {
+            let mut r = c;
+            if let Some(m) = mn {
+                r = m.max(r.min(p));
+            }
+            if let Some(m) = mx {
+                r = m.min(r.max(p));
+            }
+            r
+        }
+        (axis(child.0, avail_w, self.min_w, self.max_w), axis(child.1, avail_h, self.min_h, self.max_h))
+    }
+}
+
+/// Offset of a child of size `inner` in a box of size `outer` for alignment 0 (leading/top),
+/// 1 (center) or 2 (trailing/bottom).
+fn align_offset(align: u8, outer: f64, inner: f64) -> f64 {
+    match align {
+        0 => 0.0,
+        2 => (outer - inner).max(0.0),
+        _ => ((outer - inner) * 0.5).max(0.0),
+    }
 }
 
 fn ui_node_store() -> &'static Mutex<HashMap<u64, UiNode>> {
@@ -377,6 +457,29 @@ thread_local! {
     static CURRENT_HOST_SIZE: Cell<(f64, f64)> = const { Cell::new((720.0, 440.0)) };
 }
 
+thread_local! {
+    /// How many times each `(host, closure)` call site has been seen in the current evaluation
+    /// pass, so a modifier inside `ForEach` keeps a separate identity per row.
+    static PASS_ORDINALS: std::cell::RefCell<HashMap<(u64, u64), u64>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// Starts a root evaluation of a hosting view's tree.
+fn begin_pass() {
+    PASS_ORDINALS.with(|m| m.borrow_mut().clear());
+}
+
+/// Identity of a lifecycle call site in the current pass: `(host, closure, ordinal)`.
+pub(crate) fn call_site(func: u64) -> (u64, u64, u64) {
+    let host = ACTIVE_HOST.with(|c| c.get());
+    let n = PASS_ORDINALS.with(|m| {
+        let mut m = m.borrow_mut();
+        let e = m.entry((host, func)).or_insert(0);
+        *e += 1;
+        *e - 1
+    });
+    (host, func, n)
+}
+
 pub(crate) fn current_host_size() -> (f64, f64) {
     CURRENT_HOST_SIZE.with(|c| c.get())
 }
@@ -493,7 +596,13 @@ pub fn recompute_all_hosts() {
         let prev_host = ACTIVE_HOST.with(|c| c.replace(host_obj));
         let prev_size = CURRENT_HOST_SIZE.with(|c| c.replace((w, h)));
         let node = super::combine::with_observation_tracking(
-            || evaluate_view(content_ty, buf, 0),
+            || {
+                begin_pass();
+                if let Some(d) = std::env::var("OBUNTU_MAC_DUMP_VALUE").ok().and_then(|v| v.parse().ok()) {
+                    super::mirror::debug_dump(buf, content_ty, d);
+                }
+                evaluate_view(content_ty, buf, 0)
+            },
             || schedule_recompute_all(),
         );
         CURRENT_HOST_SIZE.with(|c| c.set(prev_size));
@@ -593,6 +702,10 @@ pub fn measure_node(node: &UiNode, avail_w: f64, avail_h: f64) -> (f64, f64) {
                 h += ch + if count > 0 { *spacing } else { 0.0 };
                 count += 1;
             }
+            // A spacer takes every point the stack is offered along its axis.
+            if avail_h.is_finite() && children.iter().any(|c| is_flex_spacer(c, true)) {
+                h = h.max(avail_h);
+            }
             (w, h)
         }
         UiNode::HStack { spacing, children, .. } => {
@@ -617,6 +730,9 @@ pub fn measure_node(node: &UiNode, avail_w: f64, avail_h: f64) -> (f64, f64) {
                 w += cw + if count > 0 { *spacing } else { 0.0 };
                 h = h.max(ch);
                 count += 1;
+            }
+            if avail_w.is_finite() && children.iter().any(|c| is_flex_spacer(c, false)) {
+                w = w.max(avail_w);
             }
             (w, h)
         }
@@ -650,6 +766,11 @@ pub fn measure_node(node: &UiNode, avail_w: f64, avail_h: f64) -> (f64, f64) {
             };
             (out_w, out_h)
         }
+        UiNode::FlexFramed { spec, child, .. } => {
+            let (pw, ph) = spec.propose(avail_w, avail_h);
+            let c = measure_node(child, pw, ph);
+            spec.resolve(c, avail_w, avail_h)
+        }
         UiNode::Background { child, .. } => measure_node(child, avail_w, avail_h),
         UiNode::Divider => (avail_w.max(1.0), 1.0),
         UiNode::NativeView(_) => (avail_w.max(40.0), avail_h.max(40.0)),
@@ -665,6 +786,9 @@ fn node_is_flexible(node: &UiNode) -> bool {
         | UiNode::Scroll { .. }
         | UiNode::NativeView(_) => true,
         UiNode::ZStack { children, .. } => children.iter().any(node_is_flexible),
+        UiNode::FlexFramed { spec, .. } => {
+            spec.max_w.is_some_and(f64::is_infinite) || spec.max_h.is_some_and(f64::is_infinite)
+        }
         UiNode::Padded { child, .. }
         | UiNode::Framed { child, .. }
         | UiNode::Background { child, .. }
@@ -730,6 +854,7 @@ fn node_has_visible_content(node: &UiNode) -> bool {
         UiNode::ShapeFill(FillSpec::Solid { rgba, .. }) => rgba.3 > 0.005,
         UiNode::Padded { child, .. }
         | UiNode::Framed { child, .. }
+        | UiNode::FlexFramed { child, .. }
         | UiNode::Background { child, .. }
         | UiNode::Offset { child, .. }
         | UiNode::Scroll { child } => node_has_visible_content(child),
@@ -741,6 +866,9 @@ fn is_flex_spacer(node: &UiNode, vertical: bool) -> bool {
         UiNode::Spacer => true,
         UiNode::Framed { width, height, child } => {
             matches!(child.as_ref(), UiNode::Spacer) && if vertical { height.is_none() } else { width.is_none() }
+        }
+        UiNode::FlexFramed { spec, child, .. } => {
+            matches!(child.as_ref(), UiNode::Spacer) && if vertical { spec.max_h.is_none_or(|m| m > 0.0) } else { spec.max_w.is_none_or(|m| m > 0.0) }
         }
         _ => false,
     }
@@ -1025,6 +1153,7 @@ pub fn materialize_into_nsview(parent_view: u64, node: &UiNode, x: f64, y: f64, 
                 }
                 let child_w = if matches!(c, UiNode::HStack { .. } | UiNode::VStack { .. } | UiNode::ZStack { .. } | UiNode::Padded { .. } | UiNode::Background { .. })
                     || matches!(c, UiNode::Framed { width: Some(fw), .. } if fw.is_infinite())
+                    || matches!(c, UiNode::FlexFramed { spec, .. } if spec.max_w.is_some_and(f64::is_infinite))
                 {
                     w
                 } else {
@@ -1136,19 +1265,53 @@ pub fn materialize_into_nsview(parent_view: u64, node: &UiNode, x: f64, y: f64, 
             )
         }
         UiNode::Framed { width, height, child } => {
+            // An axis the frame leaves open takes the child's own size there, as in SwiftUI.
+            let open = if width.is_none() || height.is_none() {
+                let pw = width.map(|v| if v.is_infinite() { w } else { v.min(w) }).unwrap_or(w);
+                let ph = height.map(|v| if v.is_infinite() { h } else { v.min(h) }).unwrap_or(h);
+                let flexible = node_is_flexible(child);
+                let (cw, ch) = measure_node(child, pw, ph);
+                // Fills and stacks that stretch keep the whole proposal on an open axis.
+                if flexible && !matches!(child.as_ref(), UiNode::VStack { .. } | UiNode::HStack { .. } | UiNode::ZStack { .. }) {
+                    (pw, ph)
+                } else {
+                    (cw.min(pw), ch.min(ph))
+                }
+            } else {
+                (w, h)
+            };
             let fw = match width {
                 Some(v) if v.is_infinite() => w,
                 Some(v) => v.min(w),
-                None => w,
+                None => open.0,
             };
             let fh = match height {
                 Some(v) if v.is_infinite() => h,
                 Some(v) => v.min(h),
-                None => h,
+                None => open.1,
             };
             let fx = x + ((w - fw) * 0.5).max(0.0);
             let fy = y + ((h - fh) * 0.5).max(0.0);
             materialize_into_nsview(parent_view, child, fx, fy, fw, fh)
+        }
+        UiNode::FlexFramed { spec, align_h, align_v, child } => {
+            // The frame takes its resolved size inside the rect it was given, and places the
+            // child at the child's own size inside the frame by the frame's alignment.
+            let (pw, ph) = spec.propose(w, h);
+            let (cw, ch) = measure_node(child, pw, ph);
+            let (fw, fh) = spec.resolve((cw, ch), w, h);
+            let (fw, fh) = (fw.min(w), fh.min(h));
+            let fx = x + ((w - fw) * 0.5).max(0.0);
+            let fy = y + ((h - fh) * 0.5).max(0.0);
+            let (cw, ch) = (cw.min(fw), ch.min(fh));
+            materialize_into_nsview(
+                parent_view,
+                child,
+                fx + align_offset(*align_h, fw, cw),
+                fy + align_offset(*align_v, fh, ch),
+                cw,
+                ch,
+            )
         }
         UiNode::Background { rgba, corner_radius, child } => {
             if !node_has_visible_content(child) {
@@ -1312,7 +1475,7 @@ fn t_frame_layout() -> (u64, u64) {
 }
 fn t_flex_frame() -> (u64, u64) {
     static T: OnceLock<(u64, u64)> = OnceLock::new();
-    *T.get_or_init(|| stdlib::make_value_type("SwiftUI", "_FlexFrameLayout", false, metadata::make_vwt(metadata::pod_spec(64, 7))))
+    *T.get_or_init(|| stdlib::make_value_type("SwiftUI", "_FlexFrameLayout", false, metadata::make_vwt(metadata::pod_spec(FLEX_FRAME_SIZE as usize, 7))))
 }
 fn t_fixed_size() -> (u64, u64) {
     static T: OnceLock<(u64, u64)> = OnceLock::new();
@@ -1381,6 +1544,9 @@ extern "C" fn comp_overlay_or_bg(md: u64, _ctx: u64, _pat: u64) -> generic::Meta
 extern "C" fn vw_mp_project_enum(_value: u64, _md: u64) {}
 
 extern "C" fn vw_mp_inject_enum(value: u64, tag: u32, md: u64) {
+    if std::env::var_os("OBUNTU_MAC_SUI_TRACE").is_some() {
+        eprintln!("obuntu-mac: [sui] inject cond tag={tag} at={value:#x} size={}", metadata::size_of(md));
+    }
     generic::swift_storeEnumTagMultiPayload(value, md, tag);
 }
 
@@ -2145,12 +2311,8 @@ pub fn evaluate_view(ty: u64, val_ptr: u64, depth: usize) -> UiNode {
                     None
                 }
             };
-            // Stored as [minW, minW_none, idealW, idealW_none, maxW, maxW_none, ...]
-            let w = pick_flex(32).or_else(|| pick_flex(16)).or_else(|| pick_flex(0));
-            if w.is_some() {
-                return UiNode::Framed { width: w, height: None, child: Box::new(child) };
-            }
-            return child;
+            let _ = pick_flex;
+            return flex_framed_node(mp, child);
         }
         if mod_ty == t_padding_layout().1 {
             let mp = val_ptr + mod_off;
@@ -2280,9 +2442,13 @@ pub fn evaluate_view(ty: u64, val_ptr: u64, depth: usize) -> UiNode {
             let tag = generic::swift_getEnumCaseMultiPayload(val_ptr, ty);
             if dbg {
                 eprintln!(
-                    "obuntu-mac: [sui] cond depth={depth} tag={tag} first={} second={}",
+                    "obuntu-mac: [sui] cond depth={depth} tag={tag} first={} second={} size={} sizes={}/{} bytes={}",
                     generic::type_name(first_ty, true),
-                    generic::type_name(second_ty, true)
+                    generic::type_name(second_ty, true),
+                    metadata::size_of(ty),
+                    metadata::size_of(first_ty),
+                    metadata::size_of(second_ty),
+                    (0..metadata::size_of(ty).min(160)).map(|i| format!("{:02x}", abi::rd8(val_ptr + i as u64))).collect::<String>()
                 );
             }
             return if tag == 0 {
@@ -2361,7 +2527,10 @@ fn materialize_stored_root(host_obj: u64, hv: u64, w: f64, h: f64) {
     let prev_host = ACTIVE_HOST.with(|c| c.replace(host_obj));
     let prev_size = CURRENT_HOST_SIZE.with(|c| c.replace((w, h)));
     let node = super::combine::with_observation_tracking(
-        || evaluate_view(content_ty, buf, 0),
+        || {
+            begin_pass();
+            evaluate_view(content_ty, buf, 0)
+        },
         || schedule_recompute_all(),
     );
     CURRENT_HOST_SIZE.with(|c| c.set(prev_size));
@@ -2992,16 +3161,37 @@ crate::swift_entry!(obuntu_sui_frame_layout_init, body_frame_layout_init);
 // _FlexFrameLayout(minWidth:idealWidth:maxWidth:minHeight:idealHeight:maxHeight:alignment:)
 // Darwin ABI passes Optional<CGFloat> as (bits: u64, is_none: u8) in GPR pairs:
 // arg0..1=minW, arg2..3=idealW, arg4..5=maxW
+// arg6..11 = minH, idealH, maxH pairs; arg12, arg13 = alignment (horizontal, vertical).
 extern "C" fn body_flex_frame_init(f: &mut abi::Frame) {
     if f.indirect >= 0x1000 {
-        unsafe { std::ptr::write_bytes(f.indirect as *mut u8, 0, 64) };
-        wr64(f.indirect, f.arg(0));
-        wr64(f.indirect + 8, f.arg(1) & 1);
-        wr64(f.indirect + 16, f.arg(2));
-        wr64(f.indirect + 24, f.arg(3) & 1);
-        wr64(f.indirect + 32, f.arg(4));
-        wr64(f.indirect + 40, f.arg(5) & 1);
+        for i in 0..14 {
+            let v = f.arg(i);
+            wr64(f.indirect + i as u64 * 8, if i < 12 && i % 2 == 1 { v & 1 } else { v });
+        }
     }
+}
+
+/// `_FlexFrameLayout` storage: six `(bits, is_none)` pairs then the alignment's two keys.
+pub const FLEX_FRAME_SIZE: u64 = 112;
+
+fn clamp_align(v: u64) -> u8 {
+    if v <= 2 { v as u8 } else { 1 }
+}
+
+/// The flexible frame stored at `mp` around `child`.
+pub fn flex_framed_node(mp: u64, child: UiNode) -> UiNode {
+    let mut words = [0u64; 12];
+    for (i, w) in words.iter_mut().enumerate() {
+        *w = rd64(mp + i as u64 * 8);
+    }
+    flex_node(FlexSpec::from_pairs(&words), clamp_align(rd64(mp + 96)), clamp_align(rd64(mp + 104)), child)
+}
+
+pub fn flex_node(spec: FlexSpec, align_h: u8, align_v: u8, child: UiNode) -> UiNode {
+    if spec.is_unconstrained() {
+        return child;
+    }
+    UiNode::FlexFramed { spec, align_h, align_v, child: Box::new(child) }
 }
 crate::swift_entry!(obuntu_sui_flex_frame_init, body_flex_frame_init);
 
@@ -3519,6 +3709,42 @@ pub fn resolve(name: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flexible_frames_follow_swiftui_sizing() {
+        let inf = f64::INFINITY;
+        // .frame(maxWidth: .infinity, maxHeight: .infinity) fills the proposal.
+        let fill = FlexSpec { max_w: Some(inf), max_h: Some(inf), ..Default::default() };
+        assert_eq!(fill.resolve((48.0, 48.0), 960.0, 720.0), (960.0, 720.0));
+        // minWidth raises a small child but never beyond the proposal.
+        let min = FlexSpec { min_w: Some(200.0), ..Default::default() };
+        assert_eq!(min.resolve((50.0, 20.0), 960.0, 720.0), (200.0, 20.0));
+        assert_eq!(min.resolve((50.0, 20.0), 120.0, 720.0), (200.0, 20.0));
+        // maxWidth caps the proposal handed down and the result.
+        let max = FlexSpec { max_w: Some(300.0), ..Default::default() };
+        assert_eq!(max.propose(960.0, 720.0), (300.0, 720.0));
+        assert_eq!(max.resolve((500.0, 10.0), 960.0, 720.0), (300.0, 10.0));
+        // min == max acts as a fixed frame.
+        let fixed = FlexSpec { min_w: Some(80.0), max_w: Some(80.0), ..Default::default() };
+        assert_eq!(fixed.resolve((10.0, 10.0), 960.0, 720.0).0, 80.0);
+        // A centred logo inside a full-window flexible frame lands in the middle.
+        let tree = flex_node(fill, 1, 1, UiNode::VStack { spacing: 12.0, alignment: 1, children: vec![UiNode::Framed { width: Some(48.0), height: Some(48.0), child: Box::new(UiNode::Empty) }] });
+        assert_eq!(measure_node(&tree, 960.0, 720.0), (960.0, 720.0));
+        assert_eq!(align_offset(1, 720.0, 48.0), 336.0);
+        // Pairs decode with is_none flags and drop negative bounds.
+        let mut w = [0u64; 12];
+        for i in 0..6 {
+            w[i * 2 + 1] = 1;
+        }
+        w[4] = inf.to_bits();
+        w[5] = 0;
+        w[6] = (-1.0f64).to_bits();
+        w[7] = 0;
+        let spec = FlexSpec::from_pairs(&w);
+        assert_eq!(spec.max_w, Some(inf));
+        assert_eq!(spec.min_h, None);
+        assert!(FlexSpec::from_pairs(&[0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1]).is_unconstrained());
+    }
 
     #[test]
     fn bindable_binding_and_nshosting_controller_abi() {

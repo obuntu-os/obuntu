@@ -1275,6 +1275,38 @@ extern "C" fn body_with_animation(f: &mut abi::Frame) {
 }
 crate::swift_entry!(obuntu_sui_with_animation, body_with_animation);
 
+// withAnimation(_ animation: Animation?, completionCriteria: AnimationCompletionCriteria,
+//               _ body: () throws -> Result, completion: @escaping () -> Void) rethrows -> Result
+// arg0=animation, arg1=criteria, arg2/3=body, arg4/5=completion, arg6=Result
+// The body's state changes land in this update; views here re-evaluate without interpolating, so
+// the animation is complete (logically and in removal) once that update has been applied, which
+// is when the completion runs.
+extern "C" fn body_with_animation_completion(f: &mut abi::Frame) {
+    let (body_fn, body_ctx, done_fn, done_ctx) = (f.arg(2), f.arg(3), f.arg(4), f.arg(5));
+    if body_fn >= 0x1000 {
+        let mut sc = abi::SwiftCall { func: body_fn, self_: body_ctx, indirect: f.indirect, ..Default::default() };
+        abi::invoke(&mut sc);
+        f.ret = sc.ret;
+        f.error = sc.error;
+    }
+    if done_fn < 0x1000 || f.error != 0 {
+        return;
+    }
+    if done_ctx >= 0x10000 && (done_ctx & 7) == 0 {
+        heap::swift_retain(done_ctx);
+    }
+    swiftui::schedule_recompute_all();
+    crate::frameworks::dispatch::run_on_main(move || {
+        let mut sc = abi::SwiftCall { func: done_fn, self_: done_ctx, ..Default::default() };
+        abi::invoke(&mut sc);
+        if done_ctx >= 0x10000 && (done_ctx & 7) == 0 {
+            heap::swift_release(done_ctx);
+        }
+        swiftui::schedule_recompute_all();
+    });
+}
+crate::swift_entry!(obuntu_sui_with_animation_completion, body_with_animation_completion);
+
 // ---------------------------------------------------------------- View Extension Modifiers (`ViewPAAE*`)
 
 fn is_canon_ptr(p: u64, align_mask: u64) -> bool {
@@ -1362,9 +1394,10 @@ crate::swift_entry!(obuntu_sui_view_mod_copy_self, body_view_mod_copy_self);
 
 // View.frame(width:height:alignment:) -> some View (AnyView)
 extern "C" fn body_view_frame(f: &mut abi::Frame) {
-    let w = if (f.arg(0) & 1) == 0 { Some(f64::from_bits(f.xmm[0])) } else { None };
-    let h = if (f.arg(1) & 1) == 0 { Some(f64::from_bits(f.xmm[1])) } else { None };
-    let self_md = if is_view_md(f.arg(4)) { f.arg(4) } else { find_self_view_md(f) };
+    // `CGFloat?` lowers to (bits, is_none) word pairs: w, h, then the alignment, then `Self`.
+    let w = if (f.arg(1) & 1) == 0 { Some(f64::from_bits(f.arg(0))).filter(|v| *v >= 0.0) } else { None };
+    let h = if (f.arg(3) & 1) == 0 { Some(f64::from_bits(f.arg(2))).filter(|v| *v >= 0.0) } else { None };
+    let self_md = if is_view_md(f.arg(6)) { f.arg(6) } else { find_self_view_md(f) };
     let child = evaluate_view(self_md, f.self_, 1);
     let id = store_ui_node(UiNode::Framed { width: w, height: h, child: Box::new(child) });
     if f.indirect >= 0x1000 {
@@ -1376,29 +1409,21 @@ crate::swift_entry!(obuntu_sui_view_frame, body_view_frame);
 
 // View.frame(minWidth:idealWidth:maxWidth:minHeight:idealHeight:maxHeight:alignment:) -> some View
 extern "C" fn body_view_flex_frame(f: &mut abi::Frame) {
-    let self_md = find_self_view_md(f);
+    // Six `CGFloat?` as (bits, is_none) pairs, then the alignment, then `Self`'s metadata.
+    let self_md = if is_view_md(f.arg(14)) { f.arg(14) } else { find_self_view_md(f) };
     let child = evaluate_view(self_md, f.self_, 1);
-    let pick = |idx: usize| -> Option<f64> {
-        if (f.arg(idx) & 1) == 0 {
-            let v = f64::from_bits(f.xmm[idx]);
-            if v.is_infinite() && v.is_sign_positive() {
-                Some(f64::INFINITY)
-            } else if v.is_finite() && v > 0.0 && v < 8000.0 {
-                Some(v)
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    };
-    let w = pick(1).or_else(|| pick(0)).or_else(|| pick(2));
-    let h = pick(4).or_else(|| pick(3)).or_else(|| pick(5));
-    let node = if w.is_some() || h.is_some() {
-        UiNode::Framed { width: w, height: h, child: Box::new(child) }
-    } else {
-        child
-    };
+    let mut words = [0u64; 12];
+    for (i, w) in words.iter_mut().enumerate() {
+        *w = f.arg(i);
+    }
+    let ah = f.arg(12);
+    let av = f.arg(13);
+    let node = swiftui::flex_node(
+        swiftui::FlexSpec::from_pairs(&words),
+        if ah <= 2 { ah as u8 } else { 1 },
+        if av <= 2 { av as u8 } else { 1 },
+        child,
+    );
     let id = store_ui_node(node);
     if f.indirect >= 0x1000 {
         wr64(f.indirect, id);
@@ -1497,17 +1522,131 @@ extern "C" fn body_view_on_appear(f: &mut abi::Frame) {
 }
 crate::swift_entry!(obuntu_sui_view_on_appear, body_view_on_appear);
 
-// View.onChange(of:initial:_:) (0-arg closure variant) -> some View
-extern "C" fn body_view_on_change0(f: &mut abi::Frame) {
-    let initial = (f.arg(1) & 1) != 0;
-    let act_fn = f.arg(2);
-    let act_ctx = f.arg(3);
-    if initial && act_fn >= 0x1000 {
-        swiftui::fire_on_appear_once(act_fn, act_ctx);
+/// Last value an `onChange(of:)` call site saw, keyed by `swiftui::call_site`.
+struct SeenValue {
+    md: u64,
+    buf: u64,
+    size: usize,
+    align: usize,
+}
+unsafe impl Send for SeenValue {}
+
+impl Drop for SeenValue {
+    fn drop(&mut self) {
+        metadata::vwt_destroy(self.md, self.buf);
+        heap::swift_slowDealloc(self.buf, self.size, self.align);
     }
+}
+
+fn seen_values() -> &'static Mutex<HashMap<(u64, u64, u64), SeenValue>> {
+    static M: std::sync::OnceLock<Mutex<HashMap<(u64, u64, u64), SeenValue>>> = std::sync::OnceLock::new();
+    M.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn copy_value(md: u64, src: u64) -> SeenValue {
+    let size = metadata::size_of(md).max(1);
+    let align = metadata::align_mask_of(md);
+    let buf = heap::swift_slowAlloc(size, align);
+    metadata::vwt_init_with_copy(md, buf, src);
+    SeenValue { md, buf, size, align }
+}
+
+/// `==` of `V: Equatable` through its witness table.
+fn values_equal(a: u64, b: u64, md: u64, equatable: u64) -> bool {
+    abi::call_self(rd64(equatable + 8), md, &[a, b, md, equatable]).0 & 1 != 0
+}
+
+/// How an `onChange` action takes the values.
+#[derive(Clone, Copy)]
+enum ChangeAction {
+    /// `() -> Void`
+    NoValues,
+    /// `(V) -> Void`, the new value.
+    New,
+    /// `(V, V) -> Void`, old then new.
+    OldAndNew,
+}
+
+/// Records `value` for this call site and, when it differs from what the site saw on the previous
+/// evaluation (or on the first one with `initial`), runs `action` on the main queue the way SwiftUI
+/// does after the update that changed it.
+fn track_change(value: u64, md: u64, equatable: u64, initial: bool, func: u64, ctx: u64, kind: ChangeAction) {
+    if value < 0x1000 || md < 0x1000 || equatable < 0x1000 || func < 0x1000 {
+        return;
+    }
+    let site = swiftui::call_site(func);
+    let now = copy_value(md, value);
+    let old = {
+        let mut m = seen_values().lock().unwrap();
+        let prev = m.remove(&site);
+        let changed = match &prev {
+            Some(p) => p.md != md || !values_equal(p.buf, now.buf, md, equatable),
+            None => initial,
+        };
+        let old_copy = if changed {
+            Some(match &prev {
+                Some(p) if p.md == md => copy_value(md, p.buf),
+                _ => copy_value(md, now.buf),
+            })
+        } else {
+            None
+        };
+        m.insert(site, copy_value(md, now.buf));
+        old_copy
+    };
+    let Some(old) = old else { return };
+    if ctx >= 0x10000 && (ctx & 7) == 0 {
+        heap::swift_retain(ctx);
+    }
+    crate::frameworks::dispatch::run_on_main(move || {
+        let args: Vec<u64> = match kind {
+            ChangeAction::NoValues => vec![],
+            ChangeAction::New => vec![now.buf],
+            ChangeAction::OldAndNew => vec![old.buf, now.buf],
+        };
+        abi::call_self(func, ctx, &args);
+        if ctx >= 0x10000 && (ctx & 7) == 0 {
+            heap::swift_release(ctx);
+        }
+        drop((old, now));
+        swiftui::schedule_recompute_all();
+    });
+}
+
+// View.onChange(of:initial:_: () -> Void) -> some View
+// arg0=&value, arg1=initial, arg2/3=action, arg4=Self, arg5=V, arg6=Self:View, arg7=V:Equatable
+extern "C" fn body_view_on_change0(f: &mut abi::Frame) {
+    track_change(f.arg(0), f.arg(5), f.arg(7), f.arg(1) & 1 != 0, f.arg(2), f.arg(3), ChangeAction::NoValues);
     body_view_opaque_passthrough(f);
 }
 crate::swift_entry!(obuntu_sui_view_on_change0, body_view_on_change0);
+
+// View.onChange(of:initial:_: (V, V) -> Void) -> some View (same argument order as above)
+extern "C" fn body_view_on_change2(f: &mut abi::Frame) {
+    track_change(f.arg(0), f.arg(5), f.arg(7), f.arg(1) & 1 != 0, f.arg(2), f.arg(3), ChangeAction::OldAndNew);
+    body_view_opaque_passthrough(f);
+}
+crate::swift_entry!(obuntu_sui_view_on_change2, body_view_on_change2);
+
+// View.onChange(of:perform: (V) -> Void) -> some View
+// arg0=&value, arg1/2=action, arg3=Self, arg4=V, arg5=Self:View, arg6=V:Equatable
+extern "C" fn body_view_on_change1(f: &mut abi::Frame) {
+    track_change(f.arg(0), f.arg(4), f.arg(6), false, f.arg(1), f.arg(2), ChangeAction::New);
+    body_view_opaque_passthrough(f);
+}
+crate::swift_entry!(obuntu_sui_view_on_change1, body_view_on_change1);
+
+// EnvironmentValues.scenePhase getter -> ScenePhase (tag in the low byte)
+extern "C" fn body_scene_phase(f: &mut abi::Frame) {
+    f.ret1(crate::frameworks::appkit::scene_phase() as u64);
+}
+crate::swift_entry!(obuntu_sui_scene_phase, body_scene_phase);
+
+// `==` of a single-byte enum such as ScenePhase.
+extern "C" fn body_eq_u8(f: &mut abi::Frame) {
+    f.ret1(((f.arg(0) & 0xff) == (f.arg(1) & 0xff)) as u64);
+}
+crate::swift_entry!(obuntu_sui_eq_u8, body_eq_u8);
 
 // _TaskModifier2(name: String, executorPreference: (any TaskExecutor)?, priority: TaskPriority, action: () async -> Void)
 extern "C" fn body_task_mod2_init(f: &mut abi::Frame) {
@@ -1896,6 +2035,9 @@ pub fn resolve(name: &str) -> Option<u64> {
         "_$s7SwiftUI17EnvironmentValuesV9isEnabledSbvg"
         | "_$s7SwiftUI17EnvironmentValuesV13appearsActiveSbvg" => crate::entry_addr!(obuntu_sui_c1),
         "_$s7SwiftUI13withAnimationyxAA0D0VSg_xyKXEtKlF" => crate::entry_addr!(obuntu_sui_with_animation),
+        "_$s7SwiftUI13withAnimation_18completionCriteria_0E0xAA0D0VSg_AA0d10CompletionF0VxyKXEyyctKlF" => {
+            crate::entry_addr!(obuntu_sui_with_animation_completion)
+        }
         // Styles, roles, shortcuts, animations, gestures, hierarchical shape styles, materials
         "_$s7SwiftUI10ButtonRoleV6cancelACvgZ"
         | "_$s7SwiftUI10ButtonRoleV11destructiveACvgZ"
@@ -2049,6 +2191,14 @@ pub fn resolve(name: &str) -> Option<u64> {
         "_$s7SwiftUI4ViewPAAE8onChange2of7initial_Qrqd___SbyyctSQRd__lF" => {
             crate::entry_addr!(obuntu_sui_view_on_change0)
         }
+        "_$s7SwiftUI4ViewPAAE8onChange2of7initial_Qrqd___Sbyqd___qd__tctSQRd__lF" => {
+            crate::entry_addr!(obuntu_sui_view_on_change2)
+        }
+        "_$s7SwiftUI4ViewPAAE8onChange2of7performQrqd___yqd__ctSQRd__lF" => {
+            crate::entry_addr!(obuntu_sui_view_on_change1)
+        }
+        "_$s7SwiftUI17EnvironmentValuesV10scenePhaseAA05SceneF0Ovg" => crate::entry_addr!(obuntu_sui_scene_phase),
+        "_$s7SwiftUI10ScenePhaseO2eeoiySbAC_ACtFZ" => crate::entry_addr!(obuntu_sui_eq_u8),
         "_$s7SwiftUI4ViewPAAE8modifieryAA15ModifiedContentVyxqd__Gqd__lF" => {
             crate::entry_addr!(obuntu_sui_view_modifier)
         }
