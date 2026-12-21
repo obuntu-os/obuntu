@@ -234,6 +234,9 @@ class Protocol(unittest.TestCase):
         self.assertEqual(polkit_agent.program_of({}, message=msg), "apt-get", "pkexec's message names the program; never its arguments")
         self.assertEqual(polkit_agent.program_label({}, "Authentication is required to change system settings"), "", "unknown: the line is left out")
         self.assertEqual(polkit_agent.program_label({"program": "/usr/bin/fwupdmgr"}), "fwupdmgr")
+        self.assertEqual(polkit_agent.program_label({}, "Changing the cooling mode changes the fan", "org.obuntu.cooling.set"), "Obuntu Cooling")
+        self.assertEqual(polkit_agent.program_label({}, "", "org.freedesktop.packagekit.system-update"), "Software updates")
+        self.assertEqual(polkit_agent.program_label({}, "", "com.example.unknown"), "")
 
     def test_agent_registration_xml_is_valid_and_dispatch_replies(self):
         try:
