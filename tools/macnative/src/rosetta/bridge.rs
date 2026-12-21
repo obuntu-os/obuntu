@@ -580,6 +580,11 @@ pub fn note_swift_entry(addr: u64) {
     sym_map().lock().unwrap().insert(addr, (HostKind::SwiftCC, String::new()));
 }
 
+/// Whether `addr` was registered as a Swift-convention host entry.
+pub fn is_swift_entry(addr: u64) -> bool {
+    matches!(sym_map().lock().unwrap().get(&addr), Some((HostKind::SwiftCC, _)))
+}
+
 // ------------------------------------------------------------------ SysV x86-64 va_list adapter
 
 /// Linux x86-64 SysV ABI `struct __va_list_tag`: setting `gp_offset = 48` and

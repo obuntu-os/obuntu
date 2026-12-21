@@ -1685,6 +1685,16 @@ extern "C" fn body_remove_duplicates(f: &mut abi::Frame) {
 crate::swift_entry!(obuntu_combine_remove_duplicates, body_remove_duplicates);
 
 fn make_map_pub(f: &mut abi::Frame, out_md: u64) {
+    if std::env::var_os("OBUNTU_MAC_DEBUG").is_some() {
+        let lr = crate::rosetta::current_guest_lr();
+        eprintln!(
+            "combine: map -> {} ({} bytes) self={} from {}",
+            super::generic::type_name(out_md, true),
+            metadata::size_of(out_md),
+            super::generic::type_name(f.arg(2), true),
+            crate::loader::describe(lr)
+        );
+    }
     let upstream = extract_pub_id(f.self_)
         .unwrap_or_else(|| register_node(PubNode::Empty { complete_immediately: false }));
     let fn_ptr = f.arg(0);
@@ -1710,13 +1720,24 @@ extern "C" fn body_map_pub(f: &mut abi::Frame) {
 }
 crate::swift_entry!(obuntu_combine_map, body_map_pub);
 
-// Publishers.{Map,CompactMap}<Upstream, Output>.map<T>(_:) — generic params: (Upstream=arg2, Output=arg3, T=arg4)
+// Publishers.{Map,CompactMap}<Upstream, Output>.map<T>(_:)
+// arg0/1 = transform, arg2 = Self metadata (it carries Upstream and Output), arg3 = T; self = x20.
 extern "C" fn body_map_pub_chained(f: &mut abi::Frame) {
-    make_map_pub(f, f.arg(4));
+    make_map_pub(f, f.arg(3));
 }
 crate::swift_entry!(obuntu_combine_map_chained, body_map_pub_chained);
 
 fn make_compact_map_pub(f: &mut abi::Frame, out_md: u64) {
+    if std::env::var_os("OBUNTU_MAC_DEBUG").is_some() {
+        let lr = crate::rosetta::current_guest_lr();
+        eprintln!(
+            "combine: compactMap -> {} ({} bytes) self={} from {}",
+            super::generic::type_name(out_md, true),
+            metadata::size_of(out_md),
+            super::generic::type_name(f.arg(2), true),
+            crate::loader::describe(lr)
+        );
+    }
     let upstream = extract_pub_id(f.self_)
         .unwrap_or_else(|| register_node(PubNode::Empty { complete_immediately: false }));
     let fn_ptr = f.arg(0);
@@ -1742,9 +1763,10 @@ extern "C" fn body_compact_map_pub(f: &mut abi::Frame) {
 }
 crate::swift_entry!(obuntu_combine_compact_map, body_compact_map_pub);
 
-// Publishers.CompactMap<Upstream, Output>.compactMap<T>(_:) — generic params: (Upstream=arg2, Output=arg3, T=arg4)
+// Publishers.CompactMap<Upstream, Output>.compactMap<T>(_:)
+// arg0/1 = transform, arg2 = Self metadata (it carries Upstream and Output), arg3 = T; self = x20.
 extern "C" fn body_compact_map_pub_chained(f: &mut abi::Frame) {
-    make_compact_map_pub(f, f.arg(4));
+    make_compact_map_pub(f, f.arg(3));
 }
 crate::swift_entry!(obuntu_combine_compact_map_chained, body_compact_map_pub_chained);
 

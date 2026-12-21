@@ -221,9 +221,29 @@ pub fn describe_fault(rip: u64, gregs: *const u64) -> Option<String> {
             cpu.x[20],
             cpu.x[31],
             guest_backtrace(cpu),
-        ));
+        ) + &saved_regs(cpu));
     }
     None
+}
+
+/// The callee-saved guest registers, for crash reports: they hold the caller's live pointers.
+fn saved_regs(cpu: &Cpu) -> String {
+    let mut s = String::from("\n    guest regs:");
+    for r in 19..29 {
+        s += &format!(" x{r}={:#x}", cpu.x[r]);
+    }
+    // Words at callee-saved registers that point into this thread's guest stack (readable).
+    let sp = cpu.x[31];
+    for r in 19..29 {
+        let p = cpu.x[r];
+        if p >= sp && p < sp + 0x10000 && p & 7 == 0 {
+            s += &format!("\n    [x{r}]:");
+            for i in 0..14u64 {
+                s += &format!(" {:#x}", unsafe { *((p + i * 8) as *const u64) });
+            }
+        }
+    }
+    s
 }
 
 /// Walk the guest frame-pointer chain (`x29` -> {prev x29, saved lr}) for crash reports.
