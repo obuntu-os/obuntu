@@ -191,6 +191,7 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
       SRC: ${{ matrix.source }}
       ACTION: ${{ matrix.action }}
+      KIND: ${{ matrix.kind || 'auto' }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
       - uses: actions/checkout@v4
@@ -206,17 +207,18 @@ jobs:
           R="scripts/security-backports/recipes/$SRC.json"
           if [[ "$ACTION" == build-existing ]]; then echo "route=ok" >> "$GITHUB_OUTPUT"; exit 0; fi
           rm -f "$R.new"
-          python3 -I scripts/security-backports/draft-recipe.py "$SRC" --kind auto --status status.json --out "$R.new" || true
+          python3 -I scripts/security-backports/draft-recipe.py "$SRC" --kind "$KIND" --status status.json --out "$R.new" || true
           if [[ -s "$R.new" ]]; then mv "$R.new" "$R"; echo "route=ok" >> "$GITHUB_OUTPUT"; else echo "route=none" >> "$GITHUB_OUTPUT"; fi
       - name: No route yet -> one issue per package (retried when a newer notice arrives)
         if: steps.draft.outputs.route == 'none'
         run: |
           set -euo pipefail
-          top="$(python3 -I -c 'import json,re,sys; c=[x for x in json.load(open("status.json"))["candidates"] if x["source"]==sys.argv[1]]; print(max(int((re.findall(r"esm(\d+)",x["pro_fixed_version"]) or ["0"])[-1]) for x in c))' "$SRC")"
-          marker="<!-- obuntu-security-backport-stuck:${SRC}:${top} -->"
+          # newest notice and how many of its CVEs have a known fix: either growing retries the package
+          fp="$(python3 -I scripts/security-backports/pipeline.py fingerprint --status status.json "$SRC")"
+          marker="<!-- obuntu-security-backport-stuck:${SRC}:${fp} -->"
           gh label create security-backport-stuck --color D93F0B --description "No automatic backport route yet" 2>/dev/null || true
           msg="$marker
-          No automatic route for **${SRC}**: neither a Debian-fixed release, a same-branch upstream point release nor fix commits that apply were found (run ${GITHUB_RUN_ID}). The fixes need a hand-ported patch, or Ubuntu to publish its own. The pipeline tries again when a newer notice arrives. See docs/SECURITY-BACKPORTS-PIPELINE.md."
+          No automatic route for **${SRC}**: neither a Debian-fixed release, a same-branch upstream point release nor fix commits for even its oldest notice were found (run ${GITHUB_RUN_ID}). The fixes need a hand-ported patch, or Ubuntu to publish its own. The pipeline tries again when a newer notice arrives or a fix commit becomes known. See docs/SECURITY-BACKPORTS-PIPELINE.md."
           old="$(gh issue list --label security-backport-stuck --state open --json number,body -q ".[] | select(.body | contains(\"obuntu-security-backport-stuck:${SRC}:\")) | .number" | head -n1)"
           if [[ -n "$old" ]]; then gh issue edit "$old" --body "$msg"; else gh issue create --label security-backport-stuck --title "No automatic backport route: ${SRC}" --body "$msg"; fi
       - name: Build in a clean container (every gate)

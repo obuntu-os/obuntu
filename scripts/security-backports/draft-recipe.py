@@ -29,6 +29,8 @@ import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from difftools import change_key, is_patch  # noqa: E402
 STATUS = "https://obuntu.dev/security-backports/status.json"
 TEST_GLOBS = ["test/*", "tests/*", "*/test/*", "*/tests/*", "testing/*", "unittest/*", "unittests/*", "*/unittests/*"]
 UA = "obuntu-security-backports"
@@ -51,10 +53,35 @@ def get(url):
 
 
 def patch_url(commit_url):
-    """https://github.com/o/r/commit/<sha> -> .../<sha>.patch (GitLab and cgit-style hosts too)."""
+    """A commit page -> the URL of its plain patch.
+
+    GitHub/GitLab: .../commit/<sha> -> .../commit/<sha>.patch. gitweb: .../commit/<sha> (or
+    ;a=commit;h=<sha>) -> .../patch/<sha>, cgit: /commit/?id=<sha> -> /patch/?id=<sha>: on those hosts
+    "<sha>.patch" is not a patch but an HTML page (git.ffmpeg.org serves a bot check that differs on
+    every request, so its sha256 never matched again at build time)."""
+    m = re.match(r"(https?://[^?#]+/gitweb/[^/?#]+)/commit/([0-9a-fA-F]{7,40})(?:\.patch)?$", commit_url)
+    if m:
+        return f"{m.group(1)}/patch/{m.group(2)}"
+    if re.search(r"[?;]a=commit(?:diff)?(?:;|&|$)", commit_url):
+        return re.sub(r"([?;])a=commit(?:diff)?(?=;|&|$)", r"\1a=patch", commit_url)
+    if "/commit/?id=" in commit_url:
+        return commit_url.replace("/commit/?id=", "/patch/?id=")
     if "/commit/" in commit_url and not commit_url.endswith(".patch"):
         return commit_url + ".patch"
     return commit_url
+
+
+def covered_prefix(notices, missing):
+    """The oldest notices whose every CVE has a fix, in order, up to the first one that does not.
+
+    A partial backport is versioned at the newest of these notices' Pro fix (esmN -> obuntuN), so it
+    stays below every later notice's fixed version and the scanner keeps flagging those."""
+    out = []
+    for c in sorted(notices, key=lambda c: esm_n(c["pro_fixed_version"])):
+        if any(cve in missing for cve in c.get("cves", {})):
+            break
+        out.append(c["usn"])
+    return out
 
 
 def commit_date(data):
@@ -84,11 +111,34 @@ def draft(source, status, debian=(), exclude=TEST_GLOBS, fetch=get, usns=()):
                 missing.append(cve)
             for u in fc:
                 commits[patch_url(u)] = cve
-    patches = []
+    patches, bad, good, seen = [], {}, set(), {}
     for url, cve in commits.items():
-        data = fetch(url)
-        patches.append((commit_date(data), {"name": f"obuntu-{cve}-{url.rsplit('/', 1)[-1][:9]}.patch", "url": url,
+        try:
+            data = fetch(url)
+        except urllib.error.HTTPError as e:
+            if e.code not in (403, 404, 410):
+                raise
+            data = b""
+        if not is_patch(data):
+            print(f"WARNING: {url} is not a patch (HTML page, bot check or error): not used", file=sys.stderr)
+            bad.setdefault(cve, 0)
+            bad[cve] += 1
+            continue
+        sha = re.sub(r"[^0-9a-zA-Z]", "", url.rstrip("/").rsplit("/", 1)[-1].replace(".patch", "").split("=")[-1])[:9]
+        key = change_key(data)
+        if key in seen:
+            print(f"{url}: same change as {seen[key]} (a cherry-pick to another branch): used once", file=sys.stderr)
+            good.add(cve)
+            continue
+        seen[key] = url
+        good.add(cve)
+        patches.append((commit_date(data), {"name": f"obuntu-{cve}-{sha}.patch", "url": url,
                                            "sha256": hashlib.sha256(data).hexdigest(), "exclude": exclude}))
+    # a CVE none of whose fix commits could be fetched as a patch has no fix
+    for cve in bad:
+        if cve not in good and cve not in missing:
+            missing.append(cve)
+            cves[cve] = "fix commit is not available as a patch"
     patches = [p for _, p in sorted(patches, key=lambda x: x[0])]
     for tar_url, member in debian:
         with tempfile.NamedTemporaryFile() as t:
@@ -101,7 +151,37 @@ def draft(source, status, debian=(), exclude=TEST_GLOBS, fetch=get, usns=()):
               "archive_version": top["archive_version"], "anchor_esm_version": top["pro_fixed_version"], "respin": 1,
               "usns": sorted(c["usn"] for c in notices), "cves": dict(sorted(cves.items())),
               "patches": patches, "binaries": binaries}
+    if len(notices) < len([c for c in status["candidates"] if c["source"] == source]):
+        # only some of the package's notices: a version that stays below the later notices' fixes
+        recipe["version_scheme"] = "partial"
     return recipe, missing
+
+
+def draft_patch_route(source, status, debian=(), exclude=TEST_GLOBS, usns=(), fetch=get):
+    """The patch route. Without explicit usns, a notice is only claimed when every one of its CVEs
+    has a fix: if some do not, the recipe covers the oldest fully fixed notices (a partial backport,
+    evidence.partial says what is left) or, when even the oldest is not covered, there is no route.
+
+    Returns (recipe or None, CVEs without a fix among the claimed notices)."""
+    cache = {}
+
+    def cached(u):
+        if u not in cache:
+            cache[u] = fetch(u)
+        return cache[u]
+    recipe, missing = draft(source, status, debian, exclude, fetch=cached, usns=usns)
+    if usns or not missing:
+        return recipe, missing
+    notices = [c for c in status["candidates"] if c["source"] == source]
+    prefix = covered_prefix(notices, missing)
+    if not prefix:
+        return None, missing
+    recipe, still = draft(source, status, debian, exclude, fetch=cached, usns=prefix)
+    later = sorted(c["usn"] for c in notices if c["usn"] not in prefix)
+    recipe["evidence"] = {"route": "patch (partial)",
+                          "partial": {"covered_usns": prefix, "later_usns": later, "uncovered_cves": sorted(missing),
+                                      "seen_top_esm": max(esm_n(c["pro_fixed_version"]) for c in notices)}}
+    return recipe, still
 
 
 def parse_abi_allow(text):
@@ -229,7 +309,15 @@ def main():
             print(f"{a.source}: no point-release route: {plan['why']}", file=sys.stderr)
             if a.kind == "point-release":
                 sys.exit(1)
-        else:
+        elif a.kind == "auto" and recipe["evidence"]["uncovered_cves"] and not a.usn:
+            # a release that is not shown to fix every CVE can never be approved (build-backport.sh
+            # refuses it): fix patches that fully cover at least the oldest notice are better
+            alt, _ = draft_patch_route(a.source, status, exclude=a.exclude or TEST_GLOBS)
+            if alt is not None and alt["patches"]:
+                print(f"{a.source}: point release {recipe['upstream']['version']} does not prove "
+                      f"{len(recipe['evidence']['uncovered_cves'])} CVE(s) fixed; using fix patches instead", file=sys.stderr)
+                return write_patch_recipe(a, alt, [])
+        if recipe is not None:
             text = json.dumps(recipe, indent=2) + "\n"
             if a.out:
                 open(a.out, "w").write(text)
@@ -240,12 +328,22 @@ def main():
             else:
                 sys.stdout.write(text)
             return
-    recipe, missing = draft(a.source, status, list(zip(a.debian_tar, a.debian_member)), a.exclude or TEST_GLOBS, usns=a.usn)
+    recipe, missing = draft_patch_route(a.source, status, list(zip(a.debian_tar, a.debian_member)), a.exclude or TEST_GLOBS,
+                                        usns=a.usn)
+    if recipe is None or not recipe["patches"]:
+        print(f"{a.source}: no route: no point release proves the fixes and no fix commits are known"
+              + (f" (none for {', '.join(sorted(missing))})" if missing else "") + "; needs a hand-ported patch", file=sys.stderr)
+        sys.exit(0 if a.kind == "auto" else 1)
+    write_patch_recipe(a, recipe, missing)
+
+
+def write_patch_recipe(a, recipe, missing):
     if missing:
         print(f"WARNING: no fix commit known for {', '.join(missing)}: a partial backport must not claim the USN", file=sys.stderr)
-    if not recipe["patches"]:
-        print(f"{a.source}: no route: no point release proves the fixes and no fix commits are known; needs a hand-ported patch", file=sys.stderr)
-        sys.exit(0 if a.kind == "auto" else 1)
+    part = recipe.get("evidence", {}).get("partial")
+    if part:
+        print(f"partial backport: covers {', '.join(part['covered_usns'])}; later notices {', '.join(part['later_usns'])} "
+              f"stay open (no fix known for {', '.join(part['uncovered_cves'])})", file=sys.stderr)
     text = json.dumps(recipe, indent=2) + "\n"
     if a.out:
         open(a.out, "w").write(text)
