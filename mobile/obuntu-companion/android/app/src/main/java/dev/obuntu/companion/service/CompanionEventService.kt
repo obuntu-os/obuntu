@@ -21,6 +21,7 @@ import dev.obuntu.companion.model.CompanionCard
 import dev.obuntu.companion.model.ConnectionStatus
 import dev.obuntu.companion.model.PairedHost
 import dev.obuntu.companion.model.SseEvent
+import dev.obuntu.companion.model.DesktopNotification
 import dev.obuntu.companion.net.CompanionApi
 import dev.obuntu.companion.net.CompanionApiException
 import dev.obuntu.companion.security.CompanionStateHolder
@@ -171,6 +172,7 @@ class CompanionEventService : Service() {
             }
             is SseEvent.Notification -> {
                 CompanionStateHolder.setNotifications(event.items)
+                postSecurityAlerts(event.items)
             }
             is SseEvent.Ping -> Unit
         }
@@ -204,7 +206,16 @@ class CompanionEventService : Service() {
         ).apply {
             description = getString(R.string.channel_notes_desc)
         }
-        nm.createNotificationChannels(listOf(connChannel, promptChannel, notesChannel))
+        val securityChannel = NotificationChannel(
+            CHANNEL_SECURITY,
+            getString(R.string.channel_security_name),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = getString(R.string.channel_security_desc)
+            enableVibration(true)
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+        }
+        nm.createNotificationChannels(listOf(connChannel, promptChannel, notesChannel, securityChannel))
     }
 
     private fun buildStatusNotification(text: String): Notification {
@@ -312,6 +323,40 @@ class CompanionEventService : Service() {
         )
     }
 
+    /** A security alert (malware found, failed security check, critical notice) rings on the phone once. */
+    private fun postSecurityAlerts(items: List<DesktopNotification>) {
+        val prefs = getSharedPreferences("obuntu_alerts", Context.MODE_PRIVATE)
+        val lastSeen = prefs.getInt("security_last_id", -1)
+        val newest = items.maxOfOrNull { it.id } ?: return
+        if (lastSeen < 0) {                      // first connection: don't ring for old alerts
+            prefs.edit().putInt("security_last_id", newest).apply()
+            return
+        }
+        val fresh = items.filter { it.id > lastSeen && it.isSecurity }.sortedBy { it.id }.takeLast(3)
+        prefs.edit().putInt("security_last_id", maxOf(lastSeen, newest)).apply()
+        if (fresh.isEmpty()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+        val open = PendingIntent.getActivity(
+            this, 3, Intent(this, MainActivity::class.java).putExtra(EXTRA_OPEN_TAB, 1),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        for (n in fresh) {
+            val b = NotificationCompat.Builder(this, CHANNEL_SECURITY)
+                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                .setContentTitle(n.title.ifBlank { "Security alert" })
+                .setContentText(n.body.ifBlank { n.app })
+                .setStyle(NotificationCompat.BigTextStyle().bigText(n.body))
+                .setSubText(n.app.ifBlank { "Obuntu" })
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_ERROR)
+                .setAutoCancel(true)
+                .setContentIntent(open)
+            runCatching { NotificationManagerCompat.from(this).notify(NOTIF_ID_SECURITY_BASE + (n.id % 1000), b.build()) }
+        }
+    }
+
     private fun cancelPromptNotification() {
         runCatching { NotificationManagerCompat.from(this).cancel(NOTIF_ID_PROMPT) }
     }
@@ -320,6 +365,9 @@ class CompanionEventService : Service() {
         const val CHANNEL_CONNECTION = "obuntu_connection"
         const val CHANNEL_PROMPTS = "obuntu_prompts"
         const val CHANNEL_NOTES = "obuntu_desktop_notes"
+        const val CHANNEL_SECURITY = "obuntu_security_alerts"
+        const val NOTIF_ID_SECURITY_BASE = 48000
+        const val EXTRA_OPEN_TAB = "extra_open_tab"
         const val NOTIF_ID_FOREGROUND = 47800
         const val NOTIF_ID_PROMPT = 47801
         const val ACTION_START = "dev.obuntu.companion.action.START"
