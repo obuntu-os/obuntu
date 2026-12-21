@@ -777,13 +777,7 @@ mod tests {
         }
 
         // Build minimal PNG header (signature + IHDR chunk with 48x32 dimensions)
-        let mut png = Vec::new();
-        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-        png.extend_from_slice(&13u32.to_be_bytes());
-        png.extend_from_slice(b"IHDR");
-        png.extend_from_slice(&48u32.to_be_bytes()); // width = 48
-        png.extend_from_slice(&32u32.to_be_bytes()); // height = 32
-        png.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let png = obuntu_bridge_cg::image_decode::encode_png(48, 32, &vec![90u8; 48 * 32 * 4]);
         let png_data = nsdata_from_bytes(&png);
 
         let img_cls = syms["_OBJC_CLASS_$_NSImage"] as *const ObjcClass;

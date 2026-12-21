@@ -14,6 +14,7 @@ pub mod cg_pdf;
 pub mod context;
 pub mod ct_font;
 pub mod cv_display;
+pub mod image_decode;
 pub mod layer;
 pub mod text;
 pub mod types;

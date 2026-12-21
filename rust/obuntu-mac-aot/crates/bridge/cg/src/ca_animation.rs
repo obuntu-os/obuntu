@@ -600,6 +600,11 @@ thread_local! {
     static IMPLICIT_HANDLERS: RefCell<Vec<(usize, i64)>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Serialises tests that commit transactions: publishing is process-wide, so a commit in
+/// one test is visible to another test's "nothing new was published" check.
+#[cfg(test)]
+pub(crate) static PUBLISH_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// `kCATransactionPhasePostCommit`.
 const PHASE_POST_COMMIT: i64 = 2;
 

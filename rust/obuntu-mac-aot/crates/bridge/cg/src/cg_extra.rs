@@ -713,8 +713,13 @@ fn build_image_source(raw_bytes: Vec<u8>) -> *mut c_void {
     let (width, height, count) = if raw_bytes.is_empty() {
         (0, 0, 0)
     } else {
-        let (w, h) = probe_image_dimensions(&raw_bytes);
-        (w, h, 1)
+        match probe_image_dimensions(&raw_bytes) {
+            (0, 0) | (_, 0) | (0, _) => match crate::image_decode::image_dimensions(&raw_bytes) {
+                Some((w, h)) => (w, h, 1),
+                None => (0, 0, 0),
+            },
+            (w, h) => (w, h, 1),
+        }
     };
     Box::into_raw(Box::new(CGImageSource { width, height, count, raw_bytes })) as *mut c_void
 }
@@ -758,35 +763,11 @@ pub extern "C" fn cg_image_source_create_image_at_index(
     if index >= src.count || src.width == 0 || src.height == 0 {
         return std::ptr::null_mut();
     }
-    let w = src.width.min(8192);
-    let h = src.height.min(8192);
-    let mut rgba = vec![255u8; (w as usize) * (h as usize) * 4];
-    // If uncompressed 24/32-bit BMP, decode pixels directly.
-    if src.raw_bytes.len() >= 54 && &src.raw_bytes[0..2] == b"BM" {
-        let data_off = u32::from_le_bytes([
-            src.raw_bytes[10], src.raw_bytes[11], src.raw_bytes[12], src.raw_bytes[13],
-        ]) as usize;
-        let bpp = u16::from_le_bytes([src.raw_bytes[28], src.raw_bytes[29]]);
-        if (bpp == 24 || bpp == 32) && data_off < src.raw_bytes.len() {
-            let bytes_px = (bpp / 8) as usize;
-            let row_stride = ((w as usize) * bytes_px + 3) & !3;
-            for y in 0..h as usize {
-                let src_row = (h as usize - 1) - y;
-                let row_off = data_off + src_row * row_stride;
-                for x in 0..w as usize {
-                    let p = row_off + x * bytes_px;
-                    if p + bytes_px <= src.raw_bytes.len() {
-                        let dst = (y * w as usize + x) * 4;
-                        rgba[dst] = src.raw_bytes[p + 2];
-                        rgba[dst + 1] = src.raw_bytes[p + 1];
-                        rgba[dst + 2] = src.raw_bytes[p];
-                        rgba[dst + 3] = if bytes_px == 4 { src.raw_bytes[p + 3] } else { 255 };
-                    }
-                }
-            }
-        }
-    }
-    Box::into_raw(Box::new(CGImage { width: w, height: h, rgba })) as *mut c_void
+    // Undecodable data yields no image, as ImageIO returns NULL.
+    let Some(img) = crate::image_decode::decode_image(&src.raw_bytes) else {
+        return std::ptr::null_mut();
+    };
+    Box::into_raw(Box::new(CGImage { width: img.width, height: img.height, rgba: img.rgba })) as *mut c_void
 }
 
 pub extern "C" fn cg_image_source_copy_properties_at_index(

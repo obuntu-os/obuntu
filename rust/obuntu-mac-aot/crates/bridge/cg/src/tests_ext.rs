@@ -187,6 +187,7 @@ fn caspringanimation_damped_harmonic_oscillator_physics() {
 
 #[test]
 fn cabasicanimation_keyframe_and_catransaction_nesting() {
+    let _publish = crate::ca_animation::PUBLISH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let t0 = CACurrentMediaTime();
     let t1 = CACurrentMediaTime();
     assert!(t0 > 0.0 && t1 >= t0);
@@ -643,14 +644,8 @@ fn cg_extra_geometry_color_imageio_events_and_coreimage_work() {
     assert_eq!(cg_image_get_width(cropped), 12);
     assert_eq!(cg_image_get_height(cropped), 10);
 
-    // ImageIO with minimal valid PNG header (64x48)
-    let mut png = Vec::new();
-    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-    png.extend_from_slice(&13u32.to_be_bytes());
-    png.extend_from_slice(b"IHDR");
-    png.extend_from_slice(&64u32.to_be_bytes());
-    png.extend_from_slice(&48u32.to_be_bytes());
-    png.extend_from_slice(&[8, 6, 0, 0, 0]);
+    // ImageIO decodes a real 64x48 PNG
+    let png = crate::image_decode::encode_png(64, 48, &vec![200u8; 64 * 48 * 4]);
     let cf_data = obuntu_abi_darwin::sysctl::cf_data_create(std::ptr::null(), png.as_ptr(), png.len() as isize);
     let isrc = cg_image_source_create_with_data(cf_data, std::ptr::null());
     assert_eq!(cg_image_source_get_count(isrc), 1);
