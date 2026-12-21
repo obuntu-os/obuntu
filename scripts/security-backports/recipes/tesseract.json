@@ -1,0 +1,272 @@
+{
+  "source": "tesseract",
+  "status": "trial",
+  "approved_by": "",
+  "archive_version": "5.5.0-1build1",
+  "anchor_esm_version": "5.5.0-1ubuntu0.1~esm2",
+  "respin": 1,
+  "usns": [
+    "USN-8882-1",
+    "USN-9221-1"
+  ],
+  "cves": {
+    "CVE-2026-119339": "upstream c05342432",
+    "CVE-2026-119340": "upstream 048e92378",
+    "CVE-2026-119341": "upstream 614e97103",
+    "CVE-2026-73066": "upstream 2f4d2f4bf",
+    "CVE-2026-73067": "upstream 55287a94b, 82727cc11",
+    "CVE-2026-88047": "upstream 1bda5079b",
+    "CVE-2026-88048": "upstream 103dc134e",
+    "CVE-2026-88049": "upstream b494ac189",
+    "CVE-2026-88050": "upstream c94a5532e",
+    "CVE-2026-88051": "upstream 56e09ca12",
+    "CVE-2026-88052": "upstream 2d04d640d",
+    "CVE-2026-88053": "upstream 8b0574680",
+    "CVE-2026-88054": "upstream 552771236"
+  },
+  "patches": [
+    {
+      "name": "obuntu-CVE-2026-73067-82727cc11.patch",
+      "path": "patches/tesseract/CVE-2026-73067-82727cc11-5.5.0.patch",
+      "sha256": "3f58d0db7c5fd6bb3f0a0bef90e7e770b9db9585bfc697e07a52f87080a753f6",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*",
+        "Makefile.am"
+      ],
+      "ported_from": {
+        "url": "https://github.com/tesseract-ocr/tesseract/commit/82727cc11c34eaf1249af002d69f6bbae70993b9.patch",
+        "sha256": "953df448ab75b42a765379fda4cd269f70715ba31be47016dd0e0100800fef55",
+        "change": "context only: Ubuntu's 5.5.0 declares RecodedCharID::code_ as a C array (int32_t code_[kMaxCodeLen]), upstream as std::array; the fix lines are unchanged"
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-73067-55287a94b.patch",
+      "url": "https://github.com/tesseract-ocr/tesseract/commit/55287a94b8044c05ce3fd10f5aca6ebbd238e518.patch",
+      "sha256": "6131e3be7c0d8e789c425fbbb31cc5c9108c002cc3dc661645bc787f0eb364e0",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*",
+        "Makefile.am"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-73066-2f4d2f4bf.patch",
+      "url": "https://github.com/tesseract-ocr/tesseract/commit/2f4d2f4bf45c363785d7bf1da29b6628f8939a72.patch",
+      "sha256": "3c9d471d9c261ed641697bceb1ca10280016c8c3d48e624013d6c2254696e27e",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*",
+        "Makefile.am"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-88053-8b0574680.patch",
+      "path": "patches/tesseract/CVE-2026-88053-8b0574680-5.5.0.patch",
+      "sha256": "9ff13cb61ed344f86cd4b3c7bca00e748edde3b6bd0decf9886f5dafc33569d7",
+      "exclude": [],
+      "ported_from": {
+        "url": "https://github.com/tesseract-ocr/tesseract/commit/8b0574680f3b22f246ade6a4c8e3029104255c63.patch",
+        "sha256": "1b80580e4d3e33f9f4d31e3f88cddbf2a7ede75408d2ccc4159ece6acbcd4b46",
+        "change": "hand port: Ubuntu's 5.5.0 differs from upstream where the fix touches it. Classify::InitAdaptiveClassifier still starts with 'if (!classify_enable_adaptive_matcher) return;' (now 'return true;' as upstream). INT_CLASS_STRUCT's constructor still takes MaxNumConfigs and clears ConfigLengths with memset, which cannot work on the std::array the fix introduces: the memset is dropped (the array is value-initialized, as upstream); the destructors get upstream's bounds checks; upstream's unrelated reformatting of those constructors is left out. One more call that 5.5.0 has, AmbigClassifier(..., AdaptedTemplates->Class, ...), passes the array as a pointer and now uses .data(), as upstream does at the other call sites. Every other hunk is upstream's, re-diffed against 5.5.0 (offsets only, fuzz 1-2 in wordrec.h). Makefile.am hunks (new unit tests) left out like the tests."
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-88054-552771236.patch",
+      "path": "patches/tesseract/CVE-2026-88054-552771236-5.5.0.patch",
+      "sha256": "b0f4c94014f8bb436a5d2609f1a59a9cd212c29181be525d6d818caea11efd0e",
+      "exclude": [],
+      "ported_from": {
+        "url": "https://github.com/tesseract-ocr/tesseract/commit/552771236b0d80cbdb0c7dd856120fa21a4672e5.patch",
+        "sha256": "ca37052968d23df294029148d082f57b6287849303e24688dbb7057df11cbeea",
+        "change": "re-diffed against 5.5.0: upstream's hunk applies with fuzz 2 (context lines differ); the code change is unchanged. Makefile.am hunks (new unit tests) left out like the tests."
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-88048-103dc134e.patch",
+      "url": "https://github.com/tesseract-ocr/tesseract/commit/103dc134eb36411ddc6833ec20aa2c76795bd0ff.patch",
+      "sha256": "21af537b323ccfd44501ec07b54476580c8132499de2bd5014ddbff46cc114dd",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*",
+        "Makefile.am"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-88049-b494ac189.patch",
+      "url": "https://github.com/tesseract-ocr/tesseract/commit/b494ac18925f9d9aff9ef5815475de9943ab19bf.patch",
+      "sha256": "b6860ee415aa0f7a5a73d79e8de115f99c09fa66fc010dd7cb7469f4eb10963f",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*",
+        "Makefile.am"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-88050-c94a5532e.patch",
+      "path": "patches/tesseract/CVE-2026-88050-c94a5532e-5.5.0.patch",
+      "sha256": "7f4e8e3d573bf17a5093a3edc90d8be22daa74dad2c396c675ee6cbe01df0821",
+      "exclude": [],
+      "ported_from": {
+        "url": "https://github.com/tesseract-ocr/tesseract/commit/c94a5532ee04db5a4919542832fd94caee5ea58f.patch",
+        "sha256": "b474e6f65e613143df005f92170e049f08f09144bd64bf1babb548a524d54dbb",
+        "change": "re-diffed against 5.5.0: one hunk applies with fuzz 1 (context lines differ); the code change is unchanged. Makefile.am hunks (new unit tests) left out like the tests."
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-88052-2d04d640d.patch",
+      "url": "https://github.com/tesseract-ocr/tesseract/commit/2d04d640db2e8c7e3bab2369d599343b5a8b8443.patch",
+      "sha256": "8bfd76c5dbe80249ad48152d286fc87fcefd8a57129099413a70476321cb7feb",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*",
+        "Makefile.am"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-88051-56e09ca12.patch",
+      "url": "https://github.com/tesseract-ocr/tesseract/commit/56e09ca12e751623fe796ce1554ce704bffd2ef0.patch",
+      "sha256": "fe931cd9ccc6787ef22076d9b12507b6429043e0f7792272bdbc8e3c47cacf41",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*",
+        "Makefile.am"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-88047-1bda5079b.patch",
+      "url": "https://github.com/tesseract-ocr/tesseract/commit/1bda5079b1c8a7e25f523486837426903d29ce84.patch",
+      "sha256": "81cfeadb66eaaa62215963f4eb613212da3b153cac3685e1c8b8b6d19a9e6980",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*",
+        "Makefile.am"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-119341-614e97103.patch",
+      "url": "https://github.com/tesseract-ocr/tesseract/commit/614e971036d2b95d521057ff63d68d6612429b23.patch",
+      "sha256": "6e93bb69ae3ab141eb19b5f86f3d92530ac9cb294b4be767f0986163c67788b1",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*",
+        "Makefile.am"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-119340-048e92378.patch",
+      "url": "https://github.com/tesseract-ocr/tesseract/commit/048e92378f1a34dcdaf94bc515c7552ac01f08ef.patch",
+      "sha256": "403e460a2a9dcc8b15bbda0ba22c60b12c8c9a0551b528d04e97a802c39ba9f9",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*",
+        "Makefile.am"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-119339-c05342432.patch",
+      "path": "patches/tesseract/CVE-2026-119339-c05342432-5.5.0.patch",
+      "sha256": "2bf615fccaea2ec4ccaf7df89d4cf225770d7ba7143d5c4cd35ef2458f7a80b3",
+      "exclude": [],
+      "ported_from": {
+        "url": "https://github.com/tesseract-ocr/tesseract/commit/c053424327352b9d5180aa7540c1f9e67c64f27e.patch",
+        "sha256": "647fd496013b6980186b71bacc89878d0923e70e17f1312e5c96260abbba8399",
+        "change": "re-diffed against 5.5.0: one hunk applies with fuzz 1 (context lines differ); the code change is unchanged. Makefile.am hunks (new unit tests) left out like the tests."
+      }
+    }
+  ],
+  "binaries": [
+    "libtesseract5",
+    "tesseract-ocr"
+  ],
+  "evidence": {
+    "route": "patch on Ubuntu's 5.5.0 (the Debian 5.5.4 rebuild is blocked: it removes exported symbols)",
+    "gates": {
+      "abi": {
+        "result": "pass",
+        "detail": "[abi] 1 shared library compared with Ubuntu's binaries: no removed symbols, SONAMEs unchanged"
+      },
+      "build": {
+        "result": "pass",
+        "detail": "dpkg-buildpackage succeeded"
+      },
+      "closure": {
+        "result": "pass",
+        "detail": "allow-list covers exact-version siblings"
+      },
+      "patches": {
+        "result": "pass",
+        "detail": "every patch applies with fuzz 0"
+      },
+      "smoke": {
+        "result": "pass",
+        "detail": "installs over Ubuntu's, versions right, every .so resolves"
+      },
+      "tests": {
+        "result": "pass",
+        "detail": "the packaging's own test command (override_dh_auto_test) ran and exited cleanly; it prints no summary to count"
+      }
+    },
+    "gates_run": "local build on the owner's PC, rootless podman ubuntu:26.04, 2026-12-21"
+  }
+}
