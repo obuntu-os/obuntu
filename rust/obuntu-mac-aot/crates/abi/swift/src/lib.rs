@@ -23,6 +23,7 @@ pub mod network;
 pub mod os_overlay;
 pub mod overlays;
 pub mod protocols;
+pub mod rtbox;
 pub mod stdlib;
 pub mod stdlib_collections;
 pub mod string_overlay;

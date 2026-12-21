@@ -472,6 +472,21 @@ extern "C" fn host_draw_rect(view: *mut c_void, _sel: *const c_char, _x: f64, _y
     if crate::trace() {
         let kinds: Vec<&str> = items.iter().map(crate::layout::item_kind).collect();
         eprintln!("[swiftui] draw {view:#x}: {} items {:?}", items.len(), kinds.iter().take(40).collect::<Vec<_>>());
+        if std::env::var_os("OBUNTU_MAC_TRACE_SWIFTUI_ITEMS").is_some() {
+            for it in &items {
+                match it {
+                    Item::Text { rect, lines, .. } => {
+                        let t: Vec<String> = lines.iter().flatten().map(|r| format!("{:?} {:?} {:?}", r.text, r.paint, r.font.size)).collect();
+                        eprintln!("[swiftui]   text {rect:?} {t:?}");
+                    }
+                    Item::Image { rect, src, tint, .. } => eprintln!("[swiftui]   image {rect:?} {src:?} {tint:?}"),
+                    Item::Fill { rect, paint, .. } => eprintln!("[swiftui]   fill {rect:?} {paint:?}"),
+                    Item::Bezel { rect, style, .. } => eprintln!("[swiftui]   bezel {rect:?} {style:?}"),
+                    Item::PushOpacity(o) => eprintln!("[swiftui]   opacity {o}"),
+                    other => eprintln!("[swiftui]   {}", crate::layout::item_kind(other)),
+                }
+            }
+        }
     }
     crate::render::draw(unsafe { &mut *ctx }, &items);
 }

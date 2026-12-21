@@ -293,6 +293,12 @@ extern "C" fn focused_equals(f: &mut SwiftFrame) {
     plain(f, 2, Modifier::Focus(Rc::new(spec)));
 }
 
+/// `layoutPriority(_ value: Double)`: value in the first FP register, `Self`.
+extern "C" fn layout_priority(f: &mut SwiftFrame) {
+    let p = f.f64_arg(0);
+    plain(f, 0, Modifier::LayoutPriority(p));
+}
+
 /// `onHover(perform:)`: closure (owned), `Self`.
 extern "C" fn on_hover(f: &mut SwiftFrame) {
     match closure(f, 0) {
@@ -502,7 +508,7 @@ crate::swift_fns! {
     "_$s7SwiftUI4ViewPAAE10monospacedyQrSbF" => obuntu_sui_m_monospaced: inert1,
     "_$s7SwiftUI4ViewPAAE15monospacedDigitQryF" => obuntu_sui_m_monospaced_digit: inert0,
     "_$s7SwiftUI4ViewPAAE16compositingGroupQryF" => obuntu_sui_m_compositing: inert0,
-    "_$s7SwiftUI4ViewPAAE14layoutPriorityyQrSdF" => obuntu_sui_m_layout_priority: inert0,
+    "_$s7SwiftUI4ViewPAAE14layoutPriorityyQrSdF" => obuntu_sui_m_layout_priority: layout_priority,
 }
 
 /// The opaque result type of every modifier above.

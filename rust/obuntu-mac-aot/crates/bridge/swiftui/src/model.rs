@@ -209,6 +209,7 @@ pub enum Modifier {
     Hidden,
     FixedSize(bool, bool),
     LineLimit(Option<usize>),
+    LayoutPriority(f64),
     TextAlignment(f64),
     OnAppear(Rc<Closure>),
     OnDisappear(Rc<Closure>),

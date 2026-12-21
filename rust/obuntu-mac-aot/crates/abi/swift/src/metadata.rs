@@ -3952,19 +3952,25 @@ pub extern "C" fn swift_storeEnumTagSinglePayloadGeneric(
     }
 }
 
+/// `(payload size, tag bytes, number of payload cases)` of a multi-payload enum: one laid
+/// out by the app through `swift_initEnumMetadataMultiPayload`, or one the runtime defines.
+fn multi_payload_layout(enum_meta: *const c_void) -> (usize, usize, u32) {
+    if let Some(i) = meta_reg().lock().unwrap().enums.get(&(enum_meta as usize)).copied() {
+        return (i.payload_size, i.tag_bytes, i.num_payload_cases);
+    }
+    if let Some((payload_size, payload_cases)) = crate::tuple_meta::host_enum_layout(enum_meta) {
+        return (payload_size, 1, payload_cases);
+    }
+    let total = metadata_size(enum_meta);
+    let tag_bytes = if total > 0 { 1 } else { 0 };
+    (total.saturating_sub(tag_bytes), tag_bytes, 1)
+}
+
 pub extern "C" fn swift_getEnumCaseMultiPayload(value: *const c_void, enum_meta: *const c_void) -> u32 {
     if value.is_null() {
         return 0;
     }
-    let info = meta_reg().lock().unwrap().enums.get(&(enum_meta as usize)).copied();
-    let (psize, tag_bytes, npayload) = match info {
-        Some(i) => (i.payload_size, i.tag_bytes, i.num_payload_cases),
-        None => {
-            let total = metadata_size(enum_meta);
-            let tb = if total > 0 { 1 } else { 0 };
-            (total.saturating_sub(tb), tb, 1)
-        }
-    };
+    let (psize, tag_bytes, npayload) = multi_payload_layout(enum_meta);
     let val_bytes = value as *const u8;
     let tag = if tag_bytes > 0 {
         load_le_bytes(unsafe { val_bytes.add(psize) }, tag_bytes)
@@ -3994,15 +4000,7 @@ pub extern "C" fn swift_storeEnumTagMultiPayload(
     if value.is_null() {
         return;
     }
-    let info = meta_reg().lock().unwrap().enums.get(&(enum_meta as usize)).copied();
-    let (psize, tag_bytes, npayload) = match info {
-        Some(i) => (i.payload_size, i.tag_bytes, i.num_payload_cases),
-        None => {
-            let total = metadata_size(enum_meta);
-            let tb = if total > 0 { 1 } else { 0 };
-            (total.saturating_sub(tb), tb, 1)
-        }
-    };
+    let (psize, tag_bytes, npayload) = multi_payload_layout(enum_meta);
     let val_bytes = value as *mut u8;
     if which_case < npayload {
         if tag_bytes > 0 {

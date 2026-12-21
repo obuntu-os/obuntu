@@ -231,6 +231,17 @@ fn is_spacer(n: &Node) -> bool {
     matches!(n, Node::Spacer(_))
 }
 
+/// A stack child's layout priority: `.layoutPriority(_:)` seen through the modifiers
+/// around it (0 by default); spacers only take what everything else leaves.
+fn layout_priority(n: &Node) -> f64 {
+    match n {
+        Node::Spacer(_) => f64::NEG_INFINITY,
+        Node::Modified(_, Modifier::LayoutPriority(p)) => *p,
+        Node::Modified(c, _) => layout_priority(c).max(-f64::MAX),
+        _ => 0.0,
+    }
+}
+
 /// The size a node chooses for a proposal.
 pub fn size(node: &Node, p: Proposal, env: &Env) -> (f64, f64) {
     match node {
@@ -391,26 +402,28 @@ fn stack_size(axis: Axis, spacing: f64, children: &[Node], p: Proposal, env: &En
             }
         }
         Some(total) => {
-            // Least flexible first: each child gets an equal share of what is left.
-            let mut order: Vec<(f64, usize)> = kids
+            // Higher layout priorities first, holding back the minimum size of everything
+            // below them; within a priority, least flexible first, each child gets an equal
+            // share of what is left. Spacers come last of all.
+            let mut order: Vec<(f64, f64, f64, usize)> = kids
                 .iter()
                 .enumerate()
                 .map(|(i, c)| {
                     let lo = main(size(c, prop(Some(0.0), p_cross), env));
                     let hi = main(size(c, prop(Some(f64::INFINITY), p_cross), env)).min(1e6);
                     let flex = if is_spacer(c) { f64::INFINITY } else { hi - lo };
-                    (flex, i)
+                    (layout_priority(c), flex, lo, i)
                 })
                 .collect();
-            order.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            order.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.total_cmp(&b.1)));
             let mut remaining = (total - gaps).max(0.0);
-            let mut left = order.len();
-            for (_, i) in order {
-                let share = remaining / left as f64;
+            for (n, &(priority, _, _, i)) in order.iter().enumerate() {
+                let same = order[n..].iter().take_while(|o| o.0 == priority).count();
+                let reserved: f64 = order[n + same..].iter().map(|o| o.2).sum();
+                let share = (remaining - reserved).max(0.0) / same as f64;
                 let s = size(kids[i], prop(Some(share), p_cross), env);
                 let s = if is_spacer(kids[i]) {
-                    let min = main(s);
-                    let m = share.max(min);
+                    let m = share.max(main(s));
                     if horizontal {
                         (m, 0.0)
                     } else {
@@ -420,7 +433,6 @@ fn stack_size(axis: Axis, spacing: f64, children: &[Node], p: Proposal, env: &En
                     s
                 };
                 remaining = (remaining - main(s)).max(0.0);
-                left -= 1;
                 sizes[i] = s;
             }
         }

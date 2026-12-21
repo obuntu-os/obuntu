@@ -387,7 +387,11 @@ fn copy_text_words(w: [u64; 4]) -> [u64; 4] {
 extern "C" fn text_localized(f: &mut SwiftFrame) {
     let key = string_from_words(f.arg(0), f.arg(1));
     let table = if f.arg(5) == 0 && f.arg(4) == 0 { None } else { Some(string_from_words(f.arg(4), f.arg(5))) };
+    let raw = key.clone();
     let key = key_with_arguments(&key, f.arg(3));
+    if crate::trace() {
+        eprintln!("[swiftui] text key {raw:?} words {:#x} {:#x} args {:#x} -> {key:?} -> {:?} (table {table:?})", f.arg(0), f.arg(1), f.arg(3), localize(&key, table.as_deref(), f.arg(6) as usize));
+    }
     let bundle = f.arg(6) as usize;
     ret_text_content(f, vec![TextContentPart::Localized { key, table, bundle, attrs: Vec::new() }], empty_array());
 }
