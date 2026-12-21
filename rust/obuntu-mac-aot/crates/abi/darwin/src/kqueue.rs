@@ -12,6 +12,11 @@ pub const EVFILT_WRITE: i16 = -2;
 pub const EVFILT_TIMER: i16 = -7;
 pub const EVFILT_MACHPORT: i16 = -8;
 pub const EVFILT_USER: i16 = -10;
+pub const EVFILT_PROC: i16 = -5;
+/// `NOTE_EXIT`: the process exited. `NOTE_EXITSTATUS`: put its wait status in `data`.
+const NOTE_EXIT: u32 = 0x8000_0000;
+const NOTE_EXITSTATUS: u32 = 0x0400_0000;
+const DARWIN_ENOTSUP: i32 = 45;
 
 // Darwin kevent flags
 pub const EV_ADD: u16 = 0x0001;
@@ -166,6 +171,15 @@ struct UserWatch {
     triggered: bool,
 }
 
+/// `EVFILT_PROC` on a pid: a Linux pidfd, readable once the process has exited.
+struct ProcWatch {
+    token: u64,
+    pidfd: c_int,
+    udata: u64,
+    fflags: u32,
+    disabled: bool,
+}
+
 struct MachPortWatch {
     token: u64,
     evfd: c_int,
@@ -179,6 +193,7 @@ struct MachPortWatch {
 
 #[derive(Clone, Copy)]
 enum EpollTarget {
+    Proc(u64),
     Fd(c_int),
     MachPort(u64),
     Timer(u64),
@@ -193,6 +208,7 @@ struct Kq {
     timers: HashMap<u64, TimerWatch>,
     users: HashMap<u64, UserWatch>,
     machports: HashMap<u64, MachPortWatch>,
+    procs: HashMap<u64, ProcWatch>,
     pending: VecDeque<KEvent64>,
 }
 
@@ -206,6 +222,7 @@ impl Kq {
             timers: HashMap::new(),
             users: HashMap::new(),
             machports: HashMap::new(),
+            procs: HashMap::new(),
             pending: VecDeque::new(),
         }
     }
@@ -227,6 +244,9 @@ impl Kq {
             if uw.efd >= 0 {
                 unsafe { close(uw.efd); }
             }
+        }
+        for (_, pw) in self.procs.drain() {
+            unsafe { close(pw.pidfd); }
         }
         self.fds.clear();
         self.machports.clear();
@@ -414,6 +434,97 @@ fn sync_user_epoll(kq: &mut Kq, ident: u64) {
     let mut ev = EpollEvent { events: mask, data: uw.token };
     if unsafe { epoll_ctl(kq.ep, EPOLL_CTL_MOD, uw.efd, &mut ev) } < 0 {
         unsafe { epoll_ctl(kq.ep, EPOLL_CTL_ADD, uw.efd, &mut ev) };
+    }
+}
+
+fn remove_proc_watch(kq: &mut Kq, pid: u64) -> bool {
+    let Some(pw) = kq.procs.remove(&pid) else { return false };
+    kq.tokens.remove(&pw.token);
+    unsafe {
+        epoll_ctl(kq.ep, EPOLL_CTL_DEL, pw.pidfd, std::ptr::null_mut());
+        close(pw.pidfd);
+    }
+    true
+}
+
+fn sync_proc_epoll(kq: &mut Kq, pid: u64) {
+    let Some(pw) = kq.procs.get(&pid) else { return };
+    let mut ev = EpollEvent { events: if pw.disabled { 0 } else { EPOLLIN }, data: pw.token };
+    unsafe { epoll_ctl(kq.ep, EPOLL_CTL_MOD, pw.pidfd, &mut ev) };
+}
+
+/// `EVFILT_PROC`: exit notification (`NOTE_EXIT`, optionally `NOTE_EXITSTATUS`) through a
+/// pidfd. Linux offers no fork/exec notifications per process, so registrations that do not
+/// ask for `NOTE_EXIT` are refused with `ENOTSUP`.
+fn apply_proc_change(kq: &mut Kq, ch: &KEvent64) -> i32 {
+    let pid = ch.ident;
+    let flags = ch.flags;
+    if (flags & EV_DELETE) != 0 {
+        return if remove_proc_watch(kq, pid) { 0 } else { DARWIN_ENOENT };
+    }
+    if (flags & EV_ADD) != 0 {
+        if ch.fflags & NOTE_EXIT == 0 {
+            return DARWIN_ENOTSUP;
+        }
+        let disabled = (flags & EV_DISABLE) != 0 && (flags & EV_ENABLE) == 0;
+        if let Some(pw) = kq.procs.get_mut(&pid) {
+            pw.udata = ch.udata;
+            pw.fflags = ch.fflags;
+            pw.disabled = disabled;
+            sync_proc_epoll(kq, pid);
+            return 0;
+        }
+        const SYS_PIDFD_OPEN: i64 = 434;
+        extern "C" {
+            fn syscall(n: i64, ...) -> i64;
+        }
+        let pidfd = unsafe { syscall(SYS_PIDFD_OPEN, pid as i64, 0i64) } as c_int;
+        if pidfd < 0 {
+            return crate::sysctl::linux_to_darwin_errno(raw_errno());
+        }
+        let token = kq.alloc_token(EpollTarget::Proc(pid));
+        let mut ev = EpollEvent { events: if disabled { 0 } else { EPOLLIN }, data: token };
+        if unsafe { epoll_ctl(kq.ep, EPOLL_CTL_ADD, pidfd, &mut ev) } < 0 {
+            let err = crate::sysctl::linux_to_darwin_errno(raw_errno());
+            kq.tokens.remove(&token);
+            unsafe { close(pidfd) };
+            return err;
+        }
+        kq.procs.insert(pid, ProcWatch { token, pidfd, udata: ch.udata, fflags: ch.fflags, disabled });
+        return 0;
+    }
+    let Some(pw) = kq.procs.get_mut(&pid) else { return DARWIN_ENOENT };
+    if (flags & EV_ENABLE) != 0 {
+        pw.disabled = false;
+    }
+    if (flags & EV_DISABLE) != 0 {
+        pw.disabled = true;
+    }
+    sync_proc_epoll(kq, pid);
+    0
+}
+
+/// The Darwin wait status of an exited process behind `pidfd`, without reaping it (the
+/// program's own `waitpid` still gets it). `0` when it is not our child.
+fn exit_status_of(pidfd: c_int) -> i64 {
+    const P_PIDFD: c_int = 3;
+    const WEXITED: c_int = 4;
+    const WNOHANG: c_int = 1;
+    const WNOWAIT: c_int = 0x0100_0000;
+    extern "C" {
+        fn waitid(idtype: c_int, id: u32, info: *mut u8, options: c_int) -> c_int;
+    }
+    let mut info = [0u8; 128];
+    if unsafe { waitid(P_PIDFD, pidfd as u32, info.as_mut_ptr(), WEXITED | WNOHANG | WNOWAIT) } != 0 {
+        return 0;
+    }
+    let field = |off: usize| i32::from_ne_bytes(info[off..off + 4].try_into().unwrap());
+    let (code, status) = (field(8), field(24));
+    match code {
+        1 => ((status & 0xff) << 8) as i64,                                          // CLD_EXITED
+        2 => crate::dir_sig::linux_to_darwin_sig(status) as i64,                     // CLD_KILLED
+        3 => (crate::dir_sig::linux_to_darwin_sig(status) | 0x80) as i64,            // CLD_DUMPED
+        _ => 0,
     }
 }
 
@@ -743,7 +854,9 @@ fn apply_change(kq: &mut Kq, ch: &KEvent64) -> i32 {
             sync_machport_epoll(kq, ident)
         }
 
-        // Unsupported/benign Darwin filters (e.g. EVFILT_PROC / EVFILT_SIGNAL / EVFILT_VNODE):
+        EVFILT_PROC => apply_proc_change(kq, ch),
+
+        // Unsupported/benign Darwin filters (e.g. EVFILT_SIGNAL / EVFILT_VNODE):
         // acknowledge cleanly so callers don't abort on registration.
         _ => 0,
     }
@@ -1048,6 +1161,30 @@ fn kevent_impl(
                     );
                 }
 
+                EpollTarget::Proc(pid) => {
+                    // XNU delivers NOTE_EXIT with EV_EOF | EV_ONESHOT and drops the knote.
+                    let Some(kq) = map.get_mut(&kqfd) else { continue };
+                    let Some(pw) = kq.procs.get(&pid) else { continue };
+                    if pw.disabled {
+                        continue;
+                    }
+                    let (udata, want) = (pw.udata, pw.fflags);
+                    let data = if want & NOTE_EXITSTATUS != 0 { exit_status_of(pw.pidfd) } else { 0 };
+                    remove_proc_watch(kq, pid);
+                    emit(
+                        &mut map,
+                        KEvent64 {
+                            ident: pid,
+                            filter: EVFILT_PROC,
+                            flags: EV_EOF | EV_ONESHOT,
+                            fflags: NOTE_EXIT | (want & NOTE_EXITSTATUS),
+                            data,
+                            udata,
+                            ext: [0, 0],
+                        },
+                    );
+                }
+
                 EpollTarget::User(ident) => {
                     let info = map.get_mut(&kqfd).and_then(|kq| {
                         let uw = kq.users.get_mut(&ident)?;
@@ -1297,6 +1434,44 @@ pub extern "C" fn darwin_kevent64(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evfilt_proc_reports_child_exit_with_status_without_reaping() {
+        let mut child = std::process::Command::new("sh").args(["-c", "sleep 0.2; exit 3"]).spawn().unwrap();
+        let pid = child.id() as u64;
+        let kq = darwin_kqueue();
+        let ch = KEvent64 {
+            ident: pid,
+            filter: EVFILT_PROC,
+            flags: EV_ADD,
+            fflags: NOTE_EXIT | NOTE_EXITSTATUS,
+            data: 0,
+            udata: 0xfeed,
+            ext: [0, 0],
+        };
+        assert_eq!(darwin_kevent64(kq, &ch, 1, std::ptr::null_mut(), 0, 0, std::ptr::null()), 0);
+        // fork/exec notifications cannot be honoured on Linux: refused, not silently ignored.
+        let fork_only = KEvent64 { fflags: 0x4000_0000, ..ch };
+        let mut err = [KEvent64::default(); 1];
+        assert_eq!(darwin_kevent64(kq, &fork_only, 1, err.as_mut_ptr(), 1, 0, std::ptr::null()), 1);
+        assert_eq!((err[0].flags & EV_ERROR, err[0].data), (EV_ERROR, DARWIN_ENOTSUP as i64));
+
+        let mut evs = [KEvent64::default(); 2];
+        let ts = Timespec { tv_sec: 5, tv_nsec: 0 };
+        let n = darwin_kevent64(kq, std::ptr::null(), 0, evs.as_mut_ptr(), 2, 0, &ts);
+        assert_eq!(n, 1);
+        let ev = evs[0];
+        assert_eq!((ev.ident, ev.filter, ev.udata), (pid, EVFILT_PROC, 0xfeed));
+        assert_eq!(ev.fflags, NOTE_EXIT | NOTE_EXITSTATUS);
+        assert_eq!(ev.flags & (EV_EOF | EV_ONESHOT), EV_EOF | EV_ONESHOT);
+        assert_eq!(ev.data, 3 << 8, "Darwin wait status for exit(3)");
+        // Still reapable by the program, and the one-shot registration is gone.
+        assert_eq!(child.wait().unwrap().code(), Some(3));
+        let del = KEvent64 { flags: EV_DELETE, ..ch };
+        assert_eq!(darwin_kevent64(kq, &del, 1, err.as_mut_ptr(), 1, 0, std::ptr::null()), 1);
+        assert_eq!(err[0].data, DARWIN_ENOENT as i64);
+        crate::posix::darwin_close(kq);
+    }
 
     #[test]
     fn simultaneous_read_write_delete_write_keeps_read_alive() {

@@ -432,13 +432,171 @@ pub extern "C" fn libcxx_cv_notify_one(cv: *mut u8) { darwin_pthread_cond_signal
 pub extern "C" fn libcxx_cv_notify_all(cv: *mut u8) { darwin_pthread_cond_broadcast(cv); }
 pub extern "C" fn libcxx_cv_destroy(cv: *mut u8) { darwin_pthread_cond_destroy(cv); }
 
-pub extern "C" fn libcxx_shared_mutex_ctor(sm: *mut u8) { darwin_pthread_rwlock_init(sm, std::ptr::null()); }
-pub extern "C" fn libcxx_shared_mutex_lock(sm: *mut u8) { darwin_pthread_rwlock_wrlock(sm); }
-pub extern "C" fn libcxx_shared_mutex_try_lock(sm: *mut u8) -> bool { darwin_pthread_rwlock_trywrlock(sm) == 0 }
-pub extern "C" fn libcxx_shared_mutex_unlock(sm: *mut u8) { darwin_pthread_rwlock_unlock(sm); }
-pub extern "C" fn libcxx_shared_mutex_lock_shared(sm: *mut u8) { darwin_pthread_rwlock_rdlock(sm); }
-pub extern "C" fn libcxx_shared_mutex_try_lock_shared(sm: *mut u8) -> bool { darwin_pthread_rwlock_tryrdlock(sm) == 0 }
-pub extern "C" fn libcxx_shared_mutex_unlock_shared(sm: *mut u8) { darwin_pthread_rwlock_unlock(sm); }
+// `std::__1::__shared_mutex_base` (behind `shared_mutex` and `shared_timed_mutex`): not a
+// pthread rwlock but `{ mutex __mut_; condition_variable __gate1_, __gate2_; unsigned __state_; }`
+// (168 bytes on Darwin). Inline code in the program (`shared_timed_mutex::try_lock_until`)
+// touches these members directly, so the layout and algorithm are libc++'s own.
+const SM_MUT: usize = 0;
+const SM_GATE1: usize = 64;
+const SM_GATE2: usize = 112;
+const SM_STATE: usize = 160;
+const SM_WRITE_ENTERED: u32 = 1 << 31;
+const SM_N_READERS: u32 = !SM_WRITE_ENTERED;
+
+struct SharedMutex(*mut u8);
+
+impl SharedMutex {
+    fn lock(&self) {
+        darwin_pthread_mutex_lock(unsafe { self.0.add(SM_MUT) });
+    }
+    fn unlock(&self) {
+        darwin_pthread_mutex_unlock(unsafe { self.0.add(SM_MUT) });
+    }
+    fn wait(&self, gate: usize) {
+        darwin_pthread_cond_wait(unsafe { self.0.add(gate) }, unsafe { self.0.add(SM_MUT) });
+    }
+    fn state(&self) -> u32 {
+        unsafe { (self.0.add(SM_STATE) as *const u32).read() }
+    }
+    fn set_state(&self, v: u32) {
+        unsafe { (self.0.add(SM_STATE) as *mut u32).write(v) }
+    }
+}
+
+pub extern "C" fn libcxx_shared_mutex_ctor(sm: *mut u8) {
+    if sm.is_null() {
+        return;
+    }
+    darwin_pthread_mutex_init(unsafe { sm.add(SM_MUT) }, std::ptr::null());
+    darwin_pthread_cond_init(unsafe { sm.add(SM_GATE1) }, std::ptr::null());
+    darwin_pthread_cond_init(unsafe { sm.add(SM_GATE2) }, std::ptr::null());
+    SharedMutex(sm).set_state(0);
+}
+
+pub extern "C" fn libcxx_shared_mutex_lock(sm: *mut u8) {
+    let m = SharedMutex(sm);
+    m.lock();
+    while m.state() & SM_WRITE_ENTERED != 0 {
+        m.wait(SM_GATE1);
+    }
+    m.set_state(m.state() | SM_WRITE_ENTERED);
+    while m.state() & SM_N_READERS != 0 {
+        m.wait(SM_GATE2);
+    }
+    m.unlock();
+}
+
+pub extern "C" fn libcxx_shared_mutex_try_lock(sm: *mut u8) -> bool {
+    let m = SharedMutex(sm);
+    m.lock();
+    let ok = m.state() == 0;
+    if ok {
+        m.set_state(SM_WRITE_ENTERED);
+    }
+    m.unlock();
+    ok
+}
+
+pub extern "C" fn libcxx_shared_mutex_unlock(sm: *mut u8) {
+    let m = SharedMutex(sm);
+    m.lock();
+    m.set_state(0);
+    m.unlock();
+    darwin_pthread_cond_broadcast(unsafe { sm.add(SM_GATE1) });
+}
+
+pub extern "C" fn libcxx_shared_mutex_lock_shared(sm: *mut u8) {
+    let m = SharedMutex(sm);
+    m.lock();
+    while m.state() & SM_WRITE_ENTERED != 0 || m.state() & SM_N_READERS == SM_N_READERS {
+        m.wait(SM_GATE1);
+    }
+    let readers = (m.state() & SM_N_READERS) + 1;
+    m.set_state((m.state() & !SM_N_READERS) | readers);
+    m.unlock();
+}
+
+pub extern "C" fn libcxx_shared_mutex_try_lock_shared(sm: *mut u8) -> bool {
+    let m = SharedMutex(sm);
+    m.lock();
+    let readers = m.state() & SM_N_READERS;
+    let ok = m.state() & SM_WRITE_ENTERED == 0 && readers != SM_N_READERS;
+    if ok {
+        m.set_state((m.state() & !SM_N_READERS) | (readers + 1));
+    }
+    m.unlock();
+    ok
+}
+
+pub extern "C" fn libcxx_shared_mutex_unlock_shared(sm: *mut u8) {
+    let m = SharedMutex(sm);
+    m.lock();
+    let readers = (m.state() & SM_N_READERS) - 1;
+    m.set_state((m.state() & !SM_N_READERS) | readers);
+    let wake = if m.state() & SM_WRITE_ENTERED != 0 {
+        (readers == 0).then_some(SM_GATE2)
+    } else {
+        (readers == SM_N_READERS - 1).then_some(SM_GATE1)
+    };
+    m.unlock();
+    if let Some(gate) = wake {
+        darwin_pthread_cond_signal(unsafe { sm.add(gate) });
+    }
+}
+
+// `std::__1::timed_mutex`: `{ mutex __m_; condition_variable __cv_; bool __locked_; }` (Darwin
+// offsets 0, 64, 112); `try_lock_for/until` are inline in the program and use these members.
+const TM_MUT: usize = 0;
+const TM_CV: usize = 64;
+const TM_LOCKED: usize = 112;
+
+pub extern "C" fn libcxx_timed_mutex_ctor(tm: *mut u8) {
+    if tm.is_null() {
+        return;
+    }
+    darwin_pthread_mutex_init(unsafe { tm.add(TM_MUT) }, std::ptr::null());
+    darwin_pthread_cond_init(unsafe { tm.add(TM_CV) }, std::ptr::null());
+    unsafe { *tm.add(TM_LOCKED) = 0 };
+}
+
+pub extern "C" fn libcxx_timed_mutex_dtor(tm: *mut u8) {
+    if tm.is_null() {
+        return;
+    }
+    darwin_pthread_cond_destroy(unsafe { tm.add(TM_CV) });
+    darwin_pthread_mutex_destroy(unsafe { tm.add(TM_MUT) });
+}
+
+pub extern "C" fn libcxx_timed_mutex_lock(tm: *mut u8) {
+    let (m, cv, locked) = unsafe { (tm.add(TM_MUT), tm.add(TM_CV), tm.add(TM_LOCKED)) };
+    darwin_pthread_mutex_lock(m);
+    while unsafe { *locked } != 0 {
+        darwin_pthread_cond_wait(cv, m);
+    }
+    unsafe { *locked = 1 };
+    darwin_pthread_mutex_unlock(m);
+}
+
+pub extern "C" fn libcxx_timed_mutex_try_lock(tm: *mut u8) -> bool {
+    let (m, locked) = unsafe { (tm.add(TM_MUT), tm.add(TM_LOCKED)) };
+    if darwin_pthread_mutex_trylock(m) != 0 {
+        return false;
+    }
+    let ok = unsafe { *locked } == 0;
+    if ok {
+        unsafe { *locked = 1 };
+    }
+    darwin_pthread_mutex_unlock(m);
+    ok
+}
+
+pub extern "C" fn libcxx_timed_mutex_unlock(tm: *mut u8) {
+    let (m, cv, locked) = unsafe { (tm.add(TM_MUT), tm.add(TM_CV), tm.add(TM_LOCKED)) };
+    darwin_pthread_mutex_lock(m);
+    unsafe { *locked = 0 };
+    darwin_pthread_mutex_unlock(m);
+    darwin_pthread_cond_signal(cv);
+}
 
 pub extern "C" fn libcxx_call_once(flag: *mut AtomicU64, arg: *mut c_void, func: extern "C" fn(*mut c_void)) {
     if flag.is_null() { return; }
@@ -993,6 +1151,23 @@ pub fn register_pthread_sync_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("__ZNSt3__118condition_variableD1Ev", libcxx_cv_destroy as *const () as usize);
     syms.insert("__ZNSt3__118condition_variableD2Ev", libcxx_cv_destroy as *const () as usize);
     syms.insert("__ZNSt3__119__shared_mutex_baseC1Ev", libcxx_shared_mutex_ctor as *const () as usize);
+    syms.insert("__ZNSt3__119__shared_mutex_baseC2Ev", libcxx_shared_mutex_ctor as *const () as usize);
+    // `shared_timed_mutex` holds a `__shared_mutex_base` as its only member.
+    syms.insert("__ZNSt3__118shared_timed_mutexC1Ev", libcxx_shared_mutex_ctor as *const () as usize);
+    syms.insert("__ZNSt3__118shared_timed_mutexC2Ev", libcxx_shared_mutex_ctor as *const () as usize);
+    syms.insert("__ZNSt3__118shared_timed_mutex4lockEv", libcxx_shared_mutex_lock as *const () as usize);
+    syms.insert("__ZNSt3__118shared_timed_mutex8try_lockEv", libcxx_shared_mutex_try_lock as *const () as usize);
+    syms.insert("__ZNSt3__118shared_timed_mutex6unlockEv", libcxx_shared_mutex_unlock as *const () as usize);
+    syms.insert("__ZNSt3__118shared_timed_mutex11lock_sharedEv", libcxx_shared_mutex_lock_shared as *const () as usize);
+    syms.insert("__ZNSt3__118shared_timed_mutex15try_lock_sharedEv", libcxx_shared_mutex_try_lock_shared as *const () as usize);
+    syms.insert("__ZNSt3__118shared_timed_mutex13unlock_sharedEv", libcxx_shared_mutex_unlock_shared as *const () as usize);
+    syms.insert("__ZNSt3__111timed_mutexC1Ev", libcxx_timed_mutex_ctor as *const () as usize);
+    syms.insert("__ZNSt3__111timed_mutexC2Ev", libcxx_timed_mutex_ctor as *const () as usize);
+    syms.insert("__ZNSt3__111timed_mutexD1Ev", libcxx_timed_mutex_dtor as *const () as usize);
+    syms.insert("__ZNSt3__111timed_mutexD2Ev", libcxx_timed_mutex_dtor as *const () as usize);
+    syms.insert("__ZNSt3__111timed_mutex4lockEv", libcxx_timed_mutex_lock as *const () as usize);
+    syms.insert("__ZNSt3__111timed_mutex8try_lockEv", libcxx_timed_mutex_try_lock as *const () as usize);
+    syms.insert("__ZNSt3__111timed_mutex6unlockEv", libcxx_timed_mutex_unlock as *const () as usize);
     syms.insert("__ZNSt3__119__shared_mutex_base4lockEv", libcxx_shared_mutex_lock as *const () as usize);
     syms.insert("__ZNSt3__119__shared_mutex_base8try_lockEv", libcxx_shared_mutex_try_lock as *const () as usize);
     syms.insert("__ZNSt3__119__shared_mutex_base6unlockEv", libcxx_shared_mutex_unlock as *const () as usize);
@@ -1038,4 +1213,43 @@ pub fn register_pthread_sync_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("__ZNSt3__113shared_futureIvED1Ev", libcxx_future_void_dtor as *const () as usize);
     syms.insert("__ZNSt3__113shared_futureIvED2Ev", libcxx_future_void_dtor as *const () as usize);
     syms.insert("__ZNSt3__113shared_futureIvEaSERKS1_", libcxx_shared_future_void_assign as *const () as usize);
+}
+
+#[cfg(test)]
+mod libcxx_layout_tests {
+    use super::*;
+
+    #[test]
+    fn shared_mutex_stays_inside_its_168_bytes_and_excludes_writers() {
+        let mut buf = [0xa5u8; 168 + 32];
+        let sm = buf.as_mut_ptr();
+        libcxx_shared_mutex_ctor(sm);
+        assert!(buf[168..].iter().all(|&b| b == 0xa5), "constructor wrote past __shared_mutex_base");
+        libcxx_shared_mutex_lock_shared(sm);
+        libcxx_shared_mutex_lock_shared(sm);
+        assert!(!libcxx_shared_mutex_try_lock(sm));
+        libcxx_shared_mutex_unlock_shared(sm);
+        libcxx_shared_mutex_unlock_shared(sm);
+        assert!(libcxx_shared_mutex_try_lock(sm));
+        assert!(!libcxx_shared_mutex_try_lock_shared(sm));
+        libcxx_shared_mutex_unlock(sm);
+        assert!(libcxx_shared_mutex_try_lock_shared(sm));
+        libcxx_shared_mutex_unlock_shared(sm);
+        assert!(buf[168..].iter().all(|&b| b == 0xa5));
+    }
+
+    #[test]
+    fn timed_mutex_uses_the_darwin_layout() {
+        let mut buf = [0xa5u8; 120 + 16];
+        let tm = buf.as_mut_ptr();
+        libcxx_timed_mutex_ctor(tm);
+        assert!(buf[113..].iter().all(|&b| b == 0xa5));
+        libcxx_timed_mutex_lock(tm);
+        assert_eq!(buf[112], 1);
+        assert!(!libcxx_timed_mutex_try_lock(tm));
+        libcxx_timed_mutex_unlock(tm);
+        assert!(libcxx_timed_mutex_try_lock(tm));
+        libcxx_timed_mutex_unlock(tm);
+        libcxx_timed_mutex_dtor(tm);
+    }
 }

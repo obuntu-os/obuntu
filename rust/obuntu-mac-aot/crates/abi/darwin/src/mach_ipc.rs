@@ -272,19 +272,26 @@ pub extern "C" fn mach_port_extract_right(
     }
 }
 
+/// `mach_port_request_notification(task, name, msgid, sync, notify, notify_poly, &previous)`:
+/// `MACH_NOTIFY_NO_SENDERS` (on a receive right) and `MACH_NOTIFY_DEAD_NAME` (on a send
+/// right) are delivered by the broker as kernel notification messages to `notify`.
 pub extern "C" fn mach_port_request_notification(
     _task: u32,
-    _name: u32,
-    _msgid: i32,
-    _sync: u32,
-    _notify: u32,
+    name: u32,
+    msgid: i32,
+    sync: u32,
+    notify: u32,
     _notify_poly: u32,
     previous_out: *mut u32,
 ) -> i32 {
+    let Some(b) = broker() else {
+        return mach_ipc_broker::KERN_FAILURE;
+    };
+    let (rc, previous) = b.port_request_notification(name, msgid, sync, notify);
     if !previous_out.is_null() {
-        unsafe { *previous_out = 0; }
+        unsafe { *previous_out = previous; }
     }
-    KERN_SUCCESS
+    rc
 }
 
 pub extern "C" fn task_get_special_port(_task: u32, which: i32, port_out: *mut u32) -> i32 {
