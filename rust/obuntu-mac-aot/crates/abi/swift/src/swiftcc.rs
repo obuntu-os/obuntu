@@ -328,3 +328,92 @@ pub fn call_swift_thunk_ret4(
     }
     (r0, r1, r2, r3)
 }
+
+/// A complete outbound `swiftcc` call: `swiftself`, the indirect-result pointer, six
+/// integer and four floating-point argument registers.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SwiftCall {
+    pub func: u64,
+    pub self_: u64,
+    pub indirect: u64,
+    pub ints: [u64; 6],
+    pub fps: [f64; 4],
+}
+
+/// The registers a `swiftcc` callee returns: four integer words, four floating-point
+/// values and `swifterror`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SwiftReturn {
+    pub ints: [u64; 4],
+    pub fps: [f64; 4],
+    pub error: u64,
+}
+
+/// Runs a `swiftcc` call in a foreign-architecture image (arm64: `x20` self, `x8`
+/// indirect, `x0..x5`, `v0..v3`, `x21` error); `None` when `func` is not in such an image.
+pub type SwiftCallInvoker = fn(&SwiftCall) -> Option<SwiftReturn>;
+
+static SWIFT_CALL_INVOKER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub fn set_swift_call_invoker(invoker: SwiftCallInvoker) {
+    SWIFT_CALL_INVOKER.store(invoker as usize, std::sync::atomic::Ordering::Release);
+}
+
+/// Calls a compiled Swift function (an app's witness, accessor or closure) with the full
+/// `swiftcc` register set, on whichever architecture the function was compiled for.
+pub fn swift_call(c: &SwiftCall) -> SwiftReturn {
+    if c.func < 0x1000 {
+        return SwiftReturn::default();
+    }
+    let hook = SWIFT_CALL_INVOKER.load(std::sync::atomic::Ordering::Acquire);
+    if hook != 0 {
+        let hook: SwiftCallInvoker = unsafe { std::mem::transmute(hook) };
+        if let Some(r) = hook(c) {
+            return r;
+        }
+    }
+    swift_call_native(c)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn swift_call_native(c: &SwiftCall) -> SwiftReturn {
+    let (mut r0, mut r1, mut r2, mut r3, mut err): (u64, u64, u64, u64, u64);
+    let (mut f0, mut f1, mut f2, mut f3): (f64, f64, f64, f64);
+    unsafe {
+        std::arch::asm!(
+            "push r13",
+            "push r12",
+            "push rbx",
+            "mov rbx, rsp",
+            "and rsp, -16",
+            "mov r13, r10",
+            "xor r12d, r12d",
+            "call r11",
+            "mov rsp, rbx",
+            "mov r10, r12",
+            "pop rbx",
+            "pop r12",
+            "pop r13",
+            inout("r11") c.func => _,
+            inout("r10") c.self_ => err,
+            inout("rax") c.indirect => r0,
+            inout("rdi") c.ints[0] => _,
+            inout("rsi") c.ints[1] => _,
+            inout("rdx") c.ints[2] => r1,
+            inout("rcx") c.ints[3] => r2,
+            inout("r8") c.ints[4] => r3,
+            inout("r9") c.ints[5] => _,
+            inout("xmm0") c.fps[0] => f0,
+            inout("xmm1") c.fps[1] => f1,
+            inout("xmm2") c.fps[2] => f2,
+            inout("xmm3") c.fps[3] => f3,
+            clobber_abi("C"),
+        );
+    }
+    SwiftReturn { ints: [r0, r1, r2, r3], fps: [f0, f1, f2, f3], error: err }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn swift_call_native(_c: &SwiftCall) -> SwiftReturn {
+    SwiftReturn::default()
+}

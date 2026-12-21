@@ -1859,10 +1859,39 @@ fn arm64_swift_closure_invoker(
     Some((ctx.x[0], ctx.x[1], ctx.x[21]))
 }
 
+fn arm64_swift_call_invoker(c: &obuntu_abi_swift::swiftcc::SwiftCall) -> Option<obuntu_abi_swift::swiftcc::SwiftReturn> {
+    let img_id = {
+        let reg = arm64_reg().lock().unwrap();
+        reg.iter().find(|r| c.func >= r.va_start && c.func < r.va_end).map(|r| r.image_id)
+    }?;
+    let mut stack = vec![0u64; 32 * 1024];
+    let sp = ((stack.as_mut_ptr() as u64) + (stack.len() as u64 * 8) - 256) & !0xf;
+    let mut ctx = Arm64Context::default();
+    ctx.x[31] = sp;
+    ctx.x[..6].copy_from_slice(&c.ints);
+    for (i, &f) in c.fps.iter().enumerate() {
+        ctx.v[i] = [f.to_bits(), 0];
+    }
+    ctx.x[8] = c.indirect;
+    ctx.x[20] = c.self_;
+    ctx.x[21] = 0;
+    ctx.svc_dispatch = xnu_syscall::dispatch_arm64_svc as *const () as usize as u64;
+    ctx.abi_call = linker_arm64_abi_call as *const () as usize as u64;
+    ctx.ibr_dispatch = linker_arm64_ibr_dispatch as *const () as usize as u64;
+    ctx.simd_exec = obuntu_aot_arm64::simd_exec::obuntu_a64_simd_exec as *const () as usize as u64;
+    call_arm64_in_image(&mut ctx, img_id, c.func).ok()?;
+    Some(obuntu_abi_swift::swiftcc::SwiftReturn {
+        ints: [ctx.x[0], ctx.x[1], ctx.x[2], ctx.x[3]],
+        fps: [0, 1, 2, 3].map(|i| f64::from_bits(ctx.v[i][0])),
+        error: ctx.x[21],
+    })
+}
+
 fn run_arm64_guest_fn(image_id: usize, target_live_va: u64, sp: u64, args: &[u64]) -> Result<u64, String> {
     obuntu_abi_objc::dispatch::register_guest_imp_hook(arm64_objc_imp_hook);
     obuntu_abi_swift::metadata::set_swift_generic_invoker(arm64_swift_generic_invoker);
     obuntu_abi_swift::swiftcc::set_swift_closure_invoker(arm64_swift_closure_invoker);
+    obuntu_abi_swift::swiftcc::set_swift_call_invoker(arm64_swift_call_invoker);
     obuntu_abi_darwin::guest_call::set_guest_c_invoker(arm64_guest_c_invoker);
     obuntu_abi_darwin::guest_call::set_guest_c_fp_invoker(arm64_guest_c_fp_invoker);
     let mut ctx = Arm64Context::default();
