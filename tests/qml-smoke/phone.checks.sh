@@ -27,6 +27,9 @@ d="$(ipc ui describe)"
 expect "turning it on asks obuntu-phone on" grep -q '\["on"\]' "$CALLS"
 expect "it is on now" grep -q '"enabled":true' <<<"$(pstate)"
 expect "Pair a phone is offered" grep -q '"name":"Pair a phone"' <<<"$d"
+expect "networks are folded under More settings at first" bash -c '! grep -q "Listen on tailscale0" <<<"$0" && grep -q "More settings" <<<"$0"' "$d"
+ipc phone act more on >/dev/null; sleep 0.5
+d="$(ipc ui describe)"
 expect "each private network has its own switch, Tailscale first" bash -c 'grep -q "\"name\":\"Listen on tailscale0\"" <<<"$0" && grep -q "\"name\":\"Listen on wlp9s0\"" <<<"$0"' "$d"
 
 # 3. Pairing: the QR card, never logged
@@ -91,19 +94,24 @@ expect "Tailscale HTTPS: no Fix SSL button" bash -c '! grep -q "Fix SSL on phone
 
 # 5c. Root & permission prompts on the phone, and while the screen is locked (on by default, switchable)
 d="$(ipc ui describe)"
-expect "the Root & permission prompts toggle is there" grep -q 'permission prompts on phone' <<<"$d"
+expect "the password and permission requests toggle is there" grep -q '"name":"Password and permission requests"' <<<"$d"
 expect "off until the person turns it on" grep -q '"polkit":false' <<<"$(pstate)"
 expect "Alerts from every app is there and off (Obuntu's own only)" grep -q '"name":"Alerts from every app",[^}]*"checked":false' <<<"$d"
 : > "$CALLS"; ipc phone act alerts x >/dev/null; sleep 1.8
 expect "it runs obuntu-phone alerts all" grep -q '\["alerts", "all"\]' "$CALLS"
 ipc phone act alerts x >/dev/null; sleep 1.8
 expect "its locked-screen switch is hidden while it is off" bash -c '! grep -q "Also while the screen is locked" <<<"$0"' "$d"
+expect "and so is the Admin commands switch" bash -c '! grep -q "Admin commands (sudo)" <<<"$0"' "$d"
 : > "$CALLS"
 ipc phone act polkit x >/dev/null; sleep 1.8
 expect "the toggle runs obuntu-phone polkit on" grep -q '\["polkit", "on"\]' "$CALLS"
 expect "now on" grep -q '"polkit":true' <<<"$(pstate)"
 d="$(ipc ui describe)"
 expect "the locked-screen switch appears, on by default" bash -c 'grep -q "Also while the screen is locked" <<<"$0" && grep -q "\"whileLocked\":true" <<<"$1"' "$d" "$(pstate)"
+expect "the Admin commands switch appears, off by default" bash -c 'grep -q "\"name\":\"Admin commands (sudo)\",[^}]*\"checked\":false" <<<"$0"' "$d"
+: > "$CALLS"; ipc phone act admin x >/dev/null; sleep 1.8
+expect "the Admin commands switch runs obuntu-phone admin-commands on" grep -q '\["admin-commands", "on"\]' "$CALLS"
+ipc phone act admin x >/dev/null; sleep 1.8
 ipc phone act locked x >/dev/null; sleep 1.8
 expect "turning it off runs obuntu-phone locked off" grep -q '\["locked", "off"\]' "$CALLS"
 expect "and the state follows" grep -q '"whileLocked":false' <<<"$(pstate)"
@@ -115,7 +123,8 @@ touch "$T/home/phone-polkit-off"; ipc phone act refresh x >/dev/null; sleep 1.8
 expect "organisation policy greys it out with the reason" bash -c 'grep -q "\"polkitAllowed\":false" <<<"$0" && grep -q "polkitWhy\":\"Password and permission prompts on phones are turned off by your organisation" <<<"$0"' "$(pstate)"
 rm -f "$T/home/phone-polkit-off"
 
-# 5d. Phone screen & DeX control: install tools, detect Android/iOS, start DeX/Mirror/AirPlay, and stop
+# 5d. Phone screen & DeX control (under More settings): install tools, detect Android/iOS, start DeX/Mirror/AirPlay, and stop
+ipc phone act more on >/dev/null; sleep 0.5
 d="$(ipc ui describe)"
 expect "Phone screen & DeX control section is present" grep -q 'Phone screen & DeX control' <<<"$d"
 expect "Mirror & Control, DeX Desktop and iOS Screen buttons exist" bash -c 'grep -q "\"name\":\"Mirror & Control\"" <<<"$0" && grep -q "\"name\":\"DeX Desktop\"" <<<"$0" && grep -q "\"name\":\"iOS Screen (AirPlay)\"" <<<"$0"' "$d"

@@ -378,6 +378,7 @@ _MANAGED_MAP = {
     "allow_secret_requests": ("computer", "allow_secret_requests"),
     "allow_phone_companion": ("computer", "allow_phone_companion"),
     "allow_phone_polkit": ("computer", "allow_phone_polkit"),
+    "allow_phone_admin_commands": ("computer", "allow_phone_admin_commands"),
     "allow_phone_while_locked": ("computer", "allow_phone_while_locked"),
     "phone_require_post_quantum": ("computer", "phone_require_post_quantum"),
 }
@@ -456,6 +457,7 @@ def load_full_policy() -> dict[str, Any]:
         "allow_secret_requests": True,
         "allow_phone_companion": True,
         "allow_phone_polkit": True,
+        "allow_phone_admin_commands": True,
         "allow_phone_while_locked": True,
         "phone_require_post_quantum": False,
         "browser_cdp": "auto",

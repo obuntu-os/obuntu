@@ -55,14 +55,19 @@ class DeviceStore(context: Context) {
         }.apply()
     }
 
-    /** Alerts the person cleared on this phone (survive restarts). */
-    fun saveCleared(upTo: Int, ids: Set<Int>) {
-        prefs.edit().putInt("alerts_cleared_up_to", upTo).putString("alerts_dismissed", ids.joinToString(",")).apply()
+    /** Alerts the person deleted or archived on this phone (survive restarts). */
+    fun saveCleared(state: CompanionStateHolder.Cleared) {
+        prefs.edit()
+            .putInt("alerts_cleared_up_to", state.upTo)
+            .putString("alerts_dismissed", state.deleted.joinToString(","))
+            .putString("alerts_archived", state.archived.joinToString(","))
+            .apply()
     }
 
-    fun loadCleared(): Pair<Int, Set<Int>> =
-        prefs.getInt("alerts_cleared_up_to", 0) to
-            (prefs.getString("alerts_dismissed", "") ?: "").split(",").mapNotNull { it.toIntOrNull() }.toSet()
+    fun loadCleared(): CompanionStateHolder.Cleared {
+        fun ids(key: String) = (prefs.getString(key, "") ?: "").split(",").mapNotNull { it.toIntOrNull() }.toSet()
+        return CompanionStateHolder.Cleared(prefs.getInt("alerts_cleared_up_to", 0), ids("alerts_dismissed"), ids("alerts_archived"))
+    }
 
     fun setActiveHost(deviceId: String) {
         prefs.edit().putString(KEY_ACTIVE_ID, deviceId).apply()
@@ -121,14 +126,29 @@ object CompanionStateHolder {
         }
     }
 
-    // Alerts cleared on this phone: everything up to a watermark id ("Clear all") plus single dismissed ids.
-    // Phone-only: the computer's own list is not changed.
-    @Volatile private var clearedUpTo = 0
-    private val dismissed = mutableSetOf<Int>()
+    /** What the person tidied away on this phone: everything up to a watermark id ("Clear all"), single deleted ids,
+     *  and archived ids (kept, out of the way, until deleted). Phone-only: the computer's own list is not changed. */
+    data class Cleared(val upTo: Int = 0, val deleted: Set<Int> = emptySet(), val archived: Set<Int> = emptySet())
+
+    @Volatile private var cleared = Cleared()
+    /** The state before the last delete / archive / clear, for Undo (one step). */
+    @Volatile private var beforeLast: Cleared? = null
     private var allNotifications: List<DesktopNotification> = emptyList()
 
+    private val _archived = MutableStateFlow<List<DesktopNotification>>(emptyList())
+    val archived: StateFlow<List<DesktopNotification>> = _archived.asStateFlow()
+
     private fun publish() {
-        _notifications.value = allNotifications.filter { it.id > clearedUpTo && it.id !in dismissed }
+        val c = cleared
+        val kept = allNotifications.filter { it.id !in c.deleted }
+        _notifications.value = kept.filter { it.id > c.upTo && it.id !in c.archived }
+        _archived.value = kept.filter { it.id in c.archived }
+    }
+
+    private fun change(next: Cleared) {
+        beforeLast = cleared
+        cleared = next
+        publish()
     }
 
     fun setNotifications(items: List<DesktopNotification>) {
@@ -136,25 +156,33 @@ object CompanionStateHolder {
         publish()
     }
 
-    fun clearAll(): Int {
-        clearedUpTo = maxOf(clearedUpTo, allNotifications.maxOfOrNull { it.id } ?: 0)
-        dismissed.clear()
+    /** Clears every alert shown now (archived ones stay archived). */
+    fun clearAll() = change(cleared.copy(upTo = maxOf(cleared.upTo, allNotifications.maxOfOrNull { it.id } ?: 0)))
+
+    fun delete(id: Int) = change(cleared.copy(deleted = cleared.deleted + id, archived = cleared.archived - id))
+
+    fun archive(id: Int) = change(cleared.copy(archived = cleared.archived + id))
+
+    fun unarchive(id: Int) = change(cleared.copy(archived = cleared.archived - id))
+
+    fun deleteAllArchived() = change(cleared.copy(deleted = cleared.deleted + cleared.archived, archived = emptySet()))
+
+    /** Puts back what the last delete / archive / clear changed. False when there is nothing to undo. */
+    fun undo(): Boolean {
+        val prev = beforeLast ?: return false
+        beforeLast = null
+        cleared = prev
         publish()
-        return clearedUpTo
+        return true
     }
 
-    fun dismiss(id: Int) {
-        dismissed.add(id)
+    fun restoreCleared(state: Cleared) {
+        cleared = state
+        beforeLast = null
         publish()
     }
 
-    fun restoreCleared(upTo: Int, ids: Set<Int>) {
-        clearedUpTo = upTo
-        dismissed.clear(); dismissed.addAll(ids)
-        publish()
-    }
-
-    fun clearedState(): Pair<Int, Set<Int>> = clearedUpTo to dismissed.toSet()
+    fun clearedState(): Cleared = cleared
 
     fun setNativeInfo(info: NativeInfo?) {
         _nativeInfo.value = info
