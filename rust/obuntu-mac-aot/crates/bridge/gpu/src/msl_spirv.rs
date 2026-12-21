@@ -150,7 +150,17 @@ struct Codegen<'a> {
     inline_depth: u32,
     active_class: Option<String>,
     terminated: bool,
+    /// Kernels: the threadgroup size and the grid size, as specialization constants.
+    group_size: u32,
+    grid_size: u32,
 }
+
+/// Specialization constants of every kernel: Metal gives the threadgroup size and the grid
+/// when dispatching, not when compiling.
+pub const SPEC_GROUP_SIZE: u32 = 9000;
+pub const SPEC_GRID_SIZE: u32 = 9003;
+/// The grid size of a dispatch made of whole threadgroups.
+pub const WHOLE_GROUPS: u32 = u32::MAX;
 
 fn compile_entry_func(
     unit: &ParsedUnit,
@@ -177,10 +187,15 @@ fn compile_entry_func(
         inline_depth: 0,
         active_class: None,
         terminated: false,
+        group_size: 0,
+        grid_size: 0,
     };
 
     let main_id = cg.spv.alloc_id();
     cg.spv.name(main_id, "main");
+    if stage == ShaderStage::Compute {
+        cg.start_kernel();
+    }
 
     // 1. Setup outputs from return type
     cg.setup_outputs(&func.ret_ty)?;
@@ -505,6 +520,21 @@ impl<'a> Codegen<'a> {
             return Ok(());
         }
 
+        // An interpolation qualifier alone (`Barycentric(true)`) is not a coordinate request.
+        if p.attrs.iter().any(|a| matches!(a, Attr::Barycentric(false))) && is_frag {
+            let flat = p.attrs.iter().any(|a| matches!(a, Attr::Barycentric(true)));
+            self.spv.emit_cap(CAP_FRAGMENT_BARYCENTRIC);
+            self.spv.extension("SPV_KHR_fragment_shader_barycentric");
+            let v3 = self.lower_type(&MslType::Vec(ScalarKind::Float, 3), false)?;
+            let var = self.spv.global_var(v3, SC_INPUT, None);
+            self.spv.decorate(var, DEC_BUILTIN, &[if flat { BUILTIN_BARY_COORD_NO_PERSP } else { BUILTIN_BARY_COORD }]);
+            self.interface.push(var);
+            let loaded = self.spv.emit_res(OP_LOAD, v3, &[var]);
+            let val = self.coerce(Val { id: loaded, ty: MslType::Vec(ScalarKind::Float, 3) }, &p.ty)?;
+            self.vars.insert(p.name.clone(), VarBinding::Value(val));
+            return Ok(());
+        }
+
         if p.attrs.iter().any(|a| matches!(a, Attr::FrontFacing)) && is_frag {
             let bty = self.spv.ty_bool();
             let var = self.spv.global_var(bty, SC_INPUT, None);
@@ -512,6 +542,42 @@ impl<'a> Codegen<'a> {
             self.interface.push(var);
             let loaded = self.spv.emit_res(OP_LOAD, bty, &[var]);
             let val = self.coerce(Val { id: loaded, ty: MslType::Bool }, &p.ty)?;
+            self.vars.insert(p.name.clone(), VarBinding::Value(val));
+            return Ok(());
+        }
+
+        if p.attrs.iter().any(|a| matches!(a, Attr::ThreadIndexInGroup)) {
+            let u32_ty = self.spv.ty_int(32, false);
+            let id = self.load_builtin(BUILTIN_LOCAL_INVOCATION_INDEX, u32_ty);
+            let val = self.coerce(Val { id, ty: MslType::Uint }, &p.ty)?;
+            self.vars.insert(p.name.clone(), VarBinding::Value(val));
+            return Ok(());
+        }
+        if p.attrs.iter().any(|a| matches!(a, Attr::ThreadsPerGroup | Attr::GroupsPerGrid | Attr::ThreadsPerGrid)) {
+            let u32_ty = self.spv.ty_int(32, false);
+            let uvec3_ty = self.spv.ty_vec(u32_ty, 3);
+            let id = if p.attrs.iter().any(|a| matches!(a, Attr::ThreadsPerGroup)) {
+                self.group_size
+            } else {
+                let groups = self.load_builtin(BUILTIN_NUM_WORKGROUPS, uvec3_ty);
+                if p.attrs.iter().any(|a| matches!(a, Attr::GroupsPerGrid)) {
+                    groups
+                } else {
+                    // The grid given to the dispatch, or all of its whole threadgroups.
+                    let threads = self.spv.emit_res(OP_IMUL, uvec3_ty, &[groups, self.group_size]);
+                    let ext = self.spv.glsl_ext;
+                    self.spv.emit_res(OP_EXT_INST, uvec3_ty, &[ext, GLSL_UMIN, threads, self.grid_size])
+                }
+            };
+            let (id, ty) = match &p.ty {
+                MslType::Uint | MslType::Int => (self.spv.emit_res(OP_COMPOSITE_EXTRACT, u32_ty, &[id, 0]), MslType::Uint),
+                MslType::Vec(_, 2) => {
+                    let uvec2_ty = self.spv.ty_vec(u32_ty, 2);
+                    (self.spv.emit_res(OP_VECTOR_SHUFFLE, uvec2_ty, &[id, id, 0, 1]), MslType::Vec(ScalarKind::Uint, 2))
+                }
+                _ => (id, MslType::Vec(ScalarKind::Uint, 3)),
+            };
+            let val = self.coerce(Val { id, ty }, &p.ty)?;
             self.vars.insert(p.name.clone(), VarBinding::Value(val));
             return Ok(());
         }
@@ -1312,6 +1378,34 @@ impl<'a> Codegen<'a> {
             }
             _ => false,
         }
+    }
+
+    fn load_builtin(&mut self, builtin: u32, ty: u32) -> u32 {
+        let var = self.spv.global_var(ty, SC_INPUT, None);
+        self.spv.decorate(var, DEC_BUILTIN, &[builtin]);
+        self.interface.push(var);
+        self.spv.emit_res(OP_LOAD, ty, &[var])
+    }
+
+    /// A kernel's first instructions. A grid that is not a whole number of threadgroups is
+    /// dispatched rounded up; the threads outside it, which Metal never starts, return.
+    fn start_kernel(&mut self) {
+        self.group_size = self.spv.spec_uvec3(SPEC_GROUP_SIZE, 1);
+        self.spv.decorate(self.group_size, DEC_BUILTIN, &[BUILTIN_WORKGROUP_SIZE]);
+        self.grid_size = self.spv.spec_uvec3(SPEC_GRID_SIZE, WHOLE_GROUPS);
+        let u32_ty = self.spv.ty_int(32, false);
+        let uvec3_ty = self.spv.ty_vec(u32_ty, 3);
+        let bool_ty = self.spv.ty_bool();
+        let bvec3_ty = self.spv.ty_vec(bool_ty, 3);
+        let position = self.load_builtin(BUILTIN_GLOBAL_INVOCATION_ID, uvec3_ty);
+        let beyond = self.spv.emit_res(OP_UGREATER_THAN_EQUAL, bvec3_ty, &[position, self.grid_size]);
+        let outside = self.spv.emit_res(OP_ANY, bool_ty, &[beyond]);
+        let (leave, inside) = (self.spv.alloc_id(), self.spv.alloc_id());
+        self.spv.emit(OP_SELECTION_MERGE, &[inside, 0]);
+        self.spv.emit(OP_BRANCH_CONDITIONAL, &[outside, leave, inside]);
+        self.spv.emit(OP_LABEL, &[leave]);
+        self.spv.emit(OP_RETURN, &[]);
+        self.spv.emit(OP_LABEL, &[inside]);
     }
 
     fn lower_stmts(&mut self, stmts: &[Stmt]) -> Result<(), String> {

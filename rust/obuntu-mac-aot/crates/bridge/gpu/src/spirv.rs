@@ -31,6 +31,7 @@ pub const DEC_BLOCK: u32 = 2;
 pub const DEC_COL_MAJOR: u32 = 5;
 pub const DEC_ARRAY_STRIDE: u32 = 6;
 pub const DEC_MATRIX_STRIDE: u32 = 7;
+pub const DEC_SPEC_ID: u32 = 1;
 pub const DEC_BUILTIN: u32 = 11;
 pub const DEC_FLAT: u32 = 14;
 pub const DEC_LOCATION: u32 = 30;
@@ -44,11 +45,18 @@ pub const BUILTIN_POINT_SIZE: u32 = 1;
 pub const BUILTIN_FRAG_COORD: u32 = 15;
 pub const BUILTIN_POINT_COORD: u32 = 16;
 pub const BUILTIN_FRONT_FACING: u32 = 17;
+pub const BUILTIN_NUM_WORKGROUPS: u32 = 24;
+pub const BUILTIN_WORKGROUP_SIZE: u32 = 25;
 pub const BUILTIN_WORKGROUP_ID: u32 = 26;
 pub const BUILTIN_LOCAL_INVOCATION_ID: u32 = 27;
 pub const BUILTIN_GLOBAL_INVOCATION_ID: u32 = 28;
+pub const BUILTIN_LOCAL_INVOCATION_INDEX: u32 = 29;
 pub const BUILTIN_VERTEX_INDEX: u32 = 42;
 pub const BUILTIN_INSTANCE_INDEX: u32 = 43;
+/// `SPV_KHR_fragment_shader_barycentric`.
+pub const BUILTIN_BARY_COORD: u32 = 5286;
+pub const BUILTIN_BARY_COORD_NO_PERSP: u32 = 5287;
+pub const CAP_FRAGMENT_BARYCENTRIC: u32 = 5284;
 
 // SPIR-V Opcodes
 pub const OP_NAME: u16 = 5;
@@ -57,6 +65,7 @@ pub const OP_EXT_INST: u16 = 12;
 pub const OP_MEMORY_MODEL: u16 = 14;
 pub const OP_ENTRY_POINT: u16 = 15;
 pub const OP_EXECUTION_MODE: u16 = 16;
+pub const OP_EXTENSION: u16 = 10;
 pub const OP_CAPABILITY: u16 = 17;
 pub const OP_TYPE_VOID: u16 = 19;
 pub const OP_TYPE_BOOL: u16 = 20;
@@ -76,6 +85,8 @@ pub const OP_CONSTANT_TRUE: u16 = 41;
 pub const OP_CONSTANT_FALSE: u16 = 42;
 pub const OP_CONSTANT: u16 = 43;
 pub const OP_CONSTANT_COMPOSITE: u16 = 44;
+pub const OP_SPEC_CONSTANT: u16 = 50;
+pub const OP_SPEC_CONSTANT_COMPOSITE: u16 = 51;
 pub const OP_FUNCTION: u16 = 54;
 pub const OP_FUNCTION_END: u16 = 56;
 pub const OP_VARIABLE: u16 = 59;
@@ -265,6 +276,7 @@ pub struct SpirvBuilder {
     next_id: u32,
     pub glsl_ext: u32,
     capabilities: Vec<u32>,
+    extensions: Vec<u32>,
     entry_points: Vec<u32>,
     exec_modes: Vec<u32>,
     debug: Vec<u32>,
@@ -283,6 +295,7 @@ impl SpirvBuilder {
             next_id: 1,
             glsl_ext: 0,
             capabilities: Vec::new(),
+            extensions: Vec::new(),
             entry_points: Vec::new(),
             exec_modes: Vec::new(),
             debug: Vec::new(),
@@ -312,8 +325,19 @@ impl SpirvBuilder {
         }
     }
 
-    fn emit_cap(&mut self, cap: u32) {
+    pub fn emit_cap(&mut self, cap: u32) {
         push_inst(&mut self.capabilities, OP_CAPABILITY, &[cap]);
+    }
+
+    /// Declares a SPIR-V extension (once).
+    pub fn extension(&mut self, name: &str) {
+        let mut ops = Vec::new();
+        encode_str(&mut ops, name);
+        let mut inst = Vec::new();
+        push_inst(&mut inst, OP_EXTENSION, &ops);
+        if !self.extensions.windows(inst.len()).any(|w| w == inst) {
+            self.extensions.extend(inst);
+        }
     }
 
     pub fn entry_point(&mut self, exec_model: u32, func_id: u32, name: &str, interface: &[u32]) {
@@ -501,6 +525,21 @@ impl SpirvBuilder {
         id
     }
 
+    /// A `uvec3` whose components are specialization constants `first_id..first_id + 3`.
+    pub fn spec_uvec3(&mut self, first_id: u32, default: u32) -> u32 {
+        let ty = self.ty_int(32, false);
+        let v3 = self.ty_vec(ty, 3);
+        let parts: [u32; 3] = std::array::from_fn(|i| {
+            let id = self.alloc_id();
+            push_inst(&mut self.types_consts_globals, OP_SPEC_CONSTANT, &[ty, id, default]);
+            self.decorate(id, DEC_SPEC_ID, &[first_id + i as u32]);
+            id
+        });
+        let id = self.alloc_id();
+        push_inst(&mut self.types_consts_globals, OP_SPEC_CONSTANT_COMPOSITE, &[v3, id, parts[0], parts[1], parts[2]]);
+        id
+    }
+
     pub fn const_i32(&mut self, v: i32) -> u32 {
         let ty = self.ty_int(32, true);
         let k = ConstKey::Scalar32(ty, v as u32);
@@ -623,6 +662,7 @@ impl SpirvBuilder {
         words.push(self.next_id);
         words.push(0);
         words.extend_from_slice(&self.capabilities);
+        words.extend_from_slice(&self.extensions);
         words.extend_from_slice(&ext_import);
         words.extend_from_slice(&mem_model);
         words.extend_from_slice(&self.entry_points);
@@ -729,7 +769,7 @@ pub fn validate_spirv(words: &[u32]) -> Result<(), String> {
             OP_TYPE_SAMPLED_IMAGE => { if !ops.is_empty() { types.insert(ops[0], ValType::SampledImage); } }
             OP_TYPE_POINTER => { if ops.len() >= 3 { types.insert(ops[0], ValType::Ptr(ops[1], ops[2])); } }
             OP_TYPE_FUNCTION => { if !ops.is_empty() { types.insert(ops[0], ValType::Fn); } }
-            OP_CONSTANT_TRUE | OP_CONSTANT_FALSE | OP_CONSTANT | OP_CONSTANT_COMPOSITE => {
+            OP_CONSTANT_TRUE | OP_CONSTANT_FALSE | OP_CONSTANT | OP_CONSTANT_COMPOSITE | OP_SPEC_CONSTANT | OP_SPEC_CONSTANT_COMPOSITE => {
                 if ops.len() >= 2 {
                     val_types.insert(ops[1], ops[0]);
                 }

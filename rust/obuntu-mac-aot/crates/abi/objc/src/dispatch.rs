@@ -38,6 +38,8 @@ thread_local! {
     /// the captured registers. A message sent by the runtime itself passes their bits in
     /// the integer arguments instead.
     static MSG_FROM_APP: Cell<bool> = const { Cell::new(false) };
+    /// See [`msg_has_stack_args`].
+    static MSG_STACK_ARGS: Cell<bool> = const { Cell::new(false) };
     /// The next `objc_msgSend` carries an app's message (set by the arm64 host-call bridge).
     static MSG_APP_PENDING: Cell<bool> = const { Cell::new(false) };
 }
@@ -46,6 +48,12 @@ thread_local! {
 pub fn set_app_msg_fp_and_rect(fp: [f64; 4], rect: [f64; 4]) {
     set_msg_fp_and_rect(fp, rect);
     MSG_APP_PENDING.with(|c| c.set(true));
+}
+
+/// Whether structures the sender passed by value are on the stack (x86_64 app code). Arm64
+/// code and the runtime itself pass large ones by reference.
+pub fn msg_has_stack_args() -> bool {
+    MSG_STACK_ARGS.with(|c| c.get())
 }
 
 /// A `double`/`CGFloat` argument: the `fp_index`th floating-point argument, whose bits are
@@ -232,8 +240,10 @@ pub extern "C" fn objc_msgSend(
     // that is itself in the middle of an app's message.
     let app = MSG_APP_PENDING.with(|c| c.replace(false));
     let outer = MSG_FROM_APP.with(|c| c.replace(app));
+    let outer_stack = MSG_STACK_ARGS.with(|c| c.replace(false));
     let ret = dispatch_imp(imp, target, sel, a0, a1, a2, a3);
     MSG_FROM_APP.with(|c| c.set(outer));
+    MSG_STACK_ARGS.with(|c| c.set(outer_stack));
     ret
 }
 
@@ -268,6 +278,7 @@ fn capture_x64_fp_and_rect(stack_args: *const u64, fp_args: *const [u64; 2]) {
     };
     set_msg_fp_and_rect(fp, rect);
     MSG_FROM_APP.with(|c| c.set(true));
+    MSG_STACK_ARGS.with(|c| c.set(true));
 }
 
 /// Helper called by `objc_msgSend_x64_trampoline` / `objc_msgSend_fpret_x64_trampoline` /

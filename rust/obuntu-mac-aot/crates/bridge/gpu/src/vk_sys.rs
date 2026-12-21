@@ -203,6 +203,57 @@ pub struct VkPhysicalDeviceVulkan13Features {
     pub maintenance4: u32,
 }
 
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2: u32 = 1000059000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR: u32 = 1000203000;
+
+#[repr(C)]
+pub struct VkSpecializationMapEntry {
+    pub constant_id: u32,
+    pub offset: u32,
+    pub size: usize,
+}
+
+#[repr(C)]
+pub struct VkSpecializationInfo {
+    pub map_entry_count: u32,
+    pub p_map_entries: *const VkSpecializationMapEntry,
+    pub data_size: usize,
+    pub p_data: *const c_void,
+}
+
+pub const VK_STRUCTURE_TYPE_MEMORY_BARRIER: u32 = 46;
+pub const VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT: u32 = 0x100;
+
+#[repr(C)]
+pub struct VkMemoryBarrier {
+    pub s_type: u32,
+    pub p_next: *const c_void,
+    pub src_access_mask: u32,
+    pub dst_access_mask: u32,
+}
+
+/// `VkPhysicalDeviceFeatures2`: the core features are 55 `VkBool32`s, the first of which is
+/// `robustBufferAccess`.
+#[repr(C)]
+pub struct VkPhysicalDeviceFeatures2 {
+    pub s_type: u32,
+    pub p_next: *mut c_void,
+    pub features: [u32; 55],
+}
+
+#[repr(C)]
+pub struct VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR {
+    pub s_type: u32,
+    pub p_next: *mut c_void,
+    pub fragment_shader_barycentric: u32,
+}
+
+#[repr(C)]
+pub struct VkExtensionProperties {
+    pub extension_name: [c_char; 256],
+    pub spec_version: u32,
+}
+
 #[repr(C)]
 pub struct VkDeviceQueueCreateInfo {
     pub s_type: u32,

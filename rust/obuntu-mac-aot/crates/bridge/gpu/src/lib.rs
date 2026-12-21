@@ -1,6 +1,8 @@
 //! Zero-copy Metal -> Vulkan 1.3 + real MSL->SPIR-V compiler & disk shader cache +
 //! NVDEC/VA-API VideoToolbox bridge + live Wayland frame presentation hook.
 
+#[cfg(test)]
+mod render_tests;
 pub mod fmt;
 pub mod metal;
 mod metal_props;
@@ -1042,7 +1044,7 @@ mod tests {
         }).expect("msl2 vertex VkGraphicsPipeline must succeed");
         vk.destroy_pipeline(gpipe);
 
-        let cpipe = vk.create_compute_pipeline(&cs_c.spirv)
+        let cpipe = vk.create_compute_pipeline(&cs_c.spirv, [1; 3], [msl_spirv::WHOLE_GROUPS; 3])
             .expect("msl2 image_texture VkComputePipeline must succeed");
         vk.destroy_pipeline(cpipe);
 
@@ -1087,7 +1089,7 @@ mod tests {
                     let shaders = compile_msl_library(&src, &macros)
                         .unwrap_or_else(|e| panic!("{path} (TEX_TYPE={tex_type}, CLEAR={clear}) failed: {e}"));
                     assert!(!shaders.is_empty());
-                    let cp = vk.create_compute_pipeline(&shaders[0].spirv)
+                    let cp = vk.create_compute_pipeline(&shaders[0].spirv, [1; 3], [msl_spirv::WHOLE_GROUPS; 3])
                         .unwrap_or_else(|e| panic!("VkComputePipeline failed for {path} TEX_TYPE={tex_type}: {e}"));
                     vk.destroy_pipeline(cp);
                 }
@@ -1129,8 +1131,8 @@ mod tests {
                         .lock()
                         .unwrap()
                         .compute_pipelines
-                        .get(&(cps as usize))
-                        .map(|p| p.pipeline)
+                        .get_mut(&(cps as usize))
+                        .map(|p| p.pipeline_for([1; 3], [msl_spirv::WHOLE_GROUPS; 3]))
                         .unwrap_or(0);
                     assert_ne!(pipe_handle, 0, "compute_texture_update must produce a real non-zero VkPipeline");
                 }
@@ -1521,7 +1523,7 @@ mod tests {
                     metallib::ShaderStage::Vertex => vs_spirvs.push((path, sh.spirv.clone())),
                     metallib::ShaderStage::Fragment => fs_spirvs.push((path, sh.spirv.clone())),
                     metallib::ShaderStage::Compute => {
-                        let cp = vk.create_compute_pipeline(&sh.spirv)
+                        let cp = vk.create_compute_pipeline(&sh.spirv, [1; 3], [msl_spirv::WHOLE_GROUPS; 3])
                             .unwrap_or_else(|e| panic!("VkComputePipeline failed for {path}: {e}"));
                         vk.destroy_pipeline(cp);
                     }
@@ -1612,7 +1614,7 @@ mod tests {
         "#;
         let cs_c = compile_msl_entry(cs_src, Some("compute_function_entry"), &[])
             .expect("atomicAnd + bitCount compute shader must compile");
-        let cp = vk.create_compute_pipeline(&cs_c.spirv).expect("compute VkPipeline must succeed");
+        let cp = vk.create_compute_pipeline(&cs_c.spirv, [1; 3], [msl_spirv::WHOLE_GROUPS; 3]).expect("compute VkPipeline must succeed");
         vk.destroy_pipeline(cp);
 
         // 3. Cross-format 9-arg copyFromTexture (RGBA8Unorm -> BGRA8Unorm) via x86_64 SysV ABI regs (src, 0, 0, dst)
@@ -2435,14 +2437,16 @@ mod tests {
         assert_eq!(objc_msgSend(dev, intern_sel("isLowPower"), 0, 0, 0, 0) as usize, 0);
         assert_eq!(objc_msgSend(dev, intern_sel("isHeadless"), 0, 0, 0, 0) as usize, 0);
         assert_eq!(objc_msgSend(dev, intern_sel("isRemovable"), 0, 0, 0, 0) as usize, 0);
-        assert_eq!(objc_msgSend(dev, intern_sel("hasUnifiedMemory"), 0, 0, 0, 0) as usize, 1);
+        let vulkan = default_metal_device().vulkan.as_ref().unwrap();
+        let (info, vram) = (&vulkan.info, vulkan.device_local_bytes() as usize);
+        assert_eq!(objc_msgSend(dev, intern_sel("hasUnifiedMemory"), 0, 0, 0, 0) as usize, usize::from(info.device_type != "discrete"));
         assert_eq!(objc_msgSend(dev, intern_sel("isDepth24Stencil8PixelFormatSupported"), 0, 0, 0, 0) as usize, 1);
         assert_eq!(objc_msgSend(dev, intern_sel("supports32BitFloatFiltering"), 0, 0, 0, 0) as usize, 1);
         assert_eq!(objc_msgSend(dev, intern_sel("supports32BitMSAA"), 0, 0, 0, 0) as usize, 1);
         assert_eq!(objc_msgSend(dev, intern_sel("supportsBCTextureCompression"), 0, 0, 0, 0) as usize, 1);
         assert_eq!(objc_msgSend(dev, intern_sel("supportsQueryTextureLOD"), 0, 0, 0, 0) as usize, 1);
         assert_eq!(objc_msgSend(dev, intern_sel("supportsPullModelInterpolation"), 0, 0, 0, 0) as usize, 1);
-        assert_eq!(objc_msgSend(dev, intern_sel("supportsShaderBarycentricCoordinates"), 0, 0, 0, 0) as usize, 0);
+        assert_eq!(objc_msgSend(dev, intern_sel("supportsShaderBarycentricCoordinates"), 0, 0, 0, 0) as usize, usize::from(default_metal_device().vulkan.as_ref().unwrap().fragment_barycentric));
         assert_eq!(objc_msgSend(dev, intern_sel("supportsDynamicLibraries"), 0, 0, 0, 0) as usize, 0);
         assert_eq!(objc_msgSend(dev, intern_sel("supportsRenderDynamicLibraries"), 0, 0, 0, 0) as usize, 0);
         assert_eq!(objc_msgSend(dev, intern_sel("supportsFunctionPointers"), 0, 0, 0, 0) as usize, 0);
@@ -2450,10 +2454,10 @@ mod tests {
         assert_eq!(objc_msgSend(dev, intern_sel("areProgrammableSamplePositionsSupported"), 0, 0, 0, 0) as usize, 0);
         assert_eq!(objc_msgSend(dev, intern_sel("areRasterOrderGroupsSupported"), 0, 0, 0, 0) as usize, 0);
         assert_eq!(objc_msgSend(dev, intern_sel("readWriteTextureSupport"), 0, 0, 0, 0) as usize, 2);
-        assert_eq!(objc_msgSend(dev, intern_sel("argumentBuffersSupport"), 0, 0, 0, 0) as usize, 2);
-        assert_eq!(objc_msgSend(dev, intern_sel("maxBufferLength"), 0, 0, 0, 0) as usize, 256 * 1024 * 1024);
-        assert_eq!(objc_msgSend(dev, intern_sel("recommendedMaxWorkingSetSize"), 0, 0, 0, 0) as usize, 4 * 1024 * 1024 * 1024);
-        assert_eq!(objc_msgSend(dev, intern_sel("maxThreadgroupMemoryLength"), 0, 0, 0, 0) as usize, 32768);
+        assert_eq!(objc_msgSend(dev, intern_sel("argumentBuffersSupport"), 0, 0, 0, 0) as usize, 1);
+        assert_eq!(objc_msgSend(dev, intern_sel("maxBufferLength"), 0, 0, 0, 0) as usize, (info.max_storage_buffer as usize).min(vram) & !15);
+        assert_eq!(objc_msgSend(dev, intern_sel("recommendedMaxWorkingSetSize"), 0, 0, 0, 0) as usize, vram);
+        assert_eq!(objc_msgSend(dev, intern_sel("maxThreadgroupMemoryLength"), 0, 0, 0, 0) as usize, info.max_shared_memory as usize);
 
         for fam in [1001usize, 1007, 2001, 2002, 3001, 3002, 3003, 5001] {
             assert_eq!(objc_msgSend(dev, intern_sel("supportsFamily:"), fam, 0, 0, 0) as usize, 1, "family {fam}");
@@ -2464,7 +2468,7 @@ mod tests {
         }
         assert_eq!(objc_msgSend(dev, intern_sel("supportsTextureSampleCount:"), 16, 0, 0, 0) as usize, 0);
 
-        // 3. Verify maxThreadsPerThreadgroup returns 24-byte MTLSize {1024, 1024, 64} via sret!
+        // 3. Verify maxThreadsPerThreadgroup returns the 24-byte MTLSize via sret!
         let mut tg_size = objc_metal::MtlSizeRet { width: 0, height: 0, depth: 0 };
         objc_msgSend_stret(
             &mut tg_size as *mut _ as *mut c_void,
@@ -2474,7 +2478,7 @@ mod tests {
             0,
             0,
         );
-        assert_eq!(tg_size, objc_metal::MtlSizeRet { width: 1024, height: 1024, depth: 64 });
+        assert_eq!([tg_size.width, tg_size.height, tg_size.depth].map(|v| v as u32), info.max_group_size);
 
         // 4. Verify newLibraryWithData:error: works safely on dispatch_data_t (NOT NSData!) and clears *error = nil
         let fake_mtlb = b"MTLB\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00";

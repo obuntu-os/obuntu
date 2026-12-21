@@ -169,8 +169,21 @@ extern "C" fn mtl_dev_true(_: *mut c_void, _: *const c_char, _: usize, _: usize,
 extern "C" fn mtl_dev_false(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     std::ptr::null_mut()
 }
+/// `MTLArgumentBuffersTier2`, which is 1 (tier 1 is 0).
 extern "C" fn mtl_dev_tier_2(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    1usize as *mut c_void
+}
+/// `MTLReadWriteTextureTier2`: every read-write format.
+extern "C" fn mtl_dev_read_write_tier(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     2usize as *mut c_void
+}
+/// Whether the GPU shares the computer's memory rather than having its own.
+extern "C" fn mtl_dev_unified(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    usize::from(default_metal_device().vulkan.as_ref().is_some_and(|v| v.info.device_type != "discrete")) as *mut c_void
+}
+/// A figure from the GPU's limits.
+fn device_limit(read: impl Fn(&crate::vulkan::VulkanDeviceInfo) -> u32) -> usize {
+    default_metal_device().vulkan.as_ref().map(|v| read(&v.info) as usize).unwrap_or(0)
 }
 extern "C" fn mtl_dev_supports_family(_: *mut c_void, _: *const c_char, family: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let ok = matches!(
@@ -191,17 +204,24 @@ extern "C" fn mtl_dev_supports_sample_count(_: *mut c_void, _: *const c_char, co
     let ok = matches!(count, 1 | 2 | 4 | 8);
     usize::from(ok) as *mut c_void
 }
+/// The GPU's own memory (what `recommendedMaxWorkingSetSize` reports on a Mac's GPU).
 extern "C" fn mtl_dev_vram_bytes(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    (4usize * 1024 * 1024 * 1024) as *mut c_void
+    default_metal_device().vulkan.as_ref().map(|v| v.device_local_bytes()).unwrap_or(0) as usize as *mut c_void
+}
+extern "C" fn mtl_dev_barycentric(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    usize::from(default_metal_device().vulkan.as_ref().is_some_and(|v| v.fragment_barycentric)) as *mut c_void
 }
 extern "C" fn mtl_dev_max_buf(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    (256usize * 1024 * 1024) as *mut c_void
+    // Metal lengths are multiples of 16; Vulkan's limit is often 2^32 - 1.
+    let vram = default_metal_device().vulkan.as_ref().map(|v| v.device_local_bytes()).unwrap_or(0) as usize;
+    (device_limit(|i| i.max_storage_buffer).min(vram) & !15) as *mut c_void
 }
 extern "C" fn mtl_dev_max_tg_mem(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    32768usize as *mut c_void
+    device_limit(|i| i.max_shared_memory) as *mut c_void
 }
 extern "C" fn mtl_dev_max_threads_per_tg(_: *mut c_void, _: *const c_char) -> MtlSizeRet {
-    MtlSizeRet { width: 1024, height: 1024, depth: 64 }
+    let [width, height, depth] = std::array::from_fn(|n| device_limit(|i| i.max_group_size[n]));
+    MtlSizeRet { width: width as _, height: height as _, depth: depth as _ }
 }
 extern "C" fn mtl_dev_cur_alloc_size(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let total: usize = metal_store()
@@ -745,23 +765,12 @@ extern "C" fn mtl_dev_new_rps_opts(_: *mut c_void, _: *const c_char, desc: usize
 fn create_cps_from_fn(fn_ptr: usize) -> *mut c_void {
     let fn_state = metal_store().lock().unwrap().functions.get(&fn_ptr).cloned();
     let vk_ctx = default_metal_device().vulkan.clone();
-    let mut pipeline = 0u64;
-    let mut wg = [1, 1, 1];
-    let mut label = String::new();
-    if let Some(f) = fn_state {
-        wg = f.workgroup_size;
-        label = f.name;
-        if let (Some(ref vk), Some(ref spv)) = (&vk_ctx, &f.spirv) {
-            if let Ok(p) = vk.create_compute_pipeline(spv) {
-                pipeline = p;
-            }
-        }
-    }
+    let (label, spirv) = fn_state.map(|f| (f.name, f.spirv.unwrap_or_default())).unwrap_or_default();
     let cls = objc_getClass(b"ObuntuMTLComputePipelineState\0".as_ptr() as *const c_char);
     let obj = objc_alloc_init(cls);
     metal_store().lock().unwrap().compute_pipelines.insert(
         obj as usize,
-        ComputePipelineObjState { label, pipeline, workgroup_size: wg, vk_ctx },
+        ComputePipelineObjState { label, spirv, pipelines: Default::default(), vk_ctx },
     );
     obj
 }
@@ -963,7 +972,7 @@ extern "C" fn mtl_bin_arch_ok(_: *mut c_void, _: *const c_char, _desc: usize, er
 }
 
 extern "C" fn mtl_cps_max_threads(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    1024usize as *mut c_void
+    device_limit(|i| i.max_group_threads) as *mut c_void
 }
 extern "C" fn mtl_cps_exec_width(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     32usize as *mut c_void
@@ -1865,14 +1874,15 @@ pub fn init_metal_objc_classes() -> &'static [(&'static str, usize, usize)] {
                         add_m(c, "isLowPower", mtl_dev_false);
                         add_m(c, "isHeadless", mtl_dev_false);
                         add_m(c, "isRemovable", mtl_dev_false);
-                        add_m(c, "hasUnifiedMemory", mtl_dev_true);
+                        add_m(c, "hasUnifiedMemory", mtl_dev_unified);
                         add_m(c, "isDepth24Stencil8PixelFormatSupported", mtl_dev_true);
                         add_m(c, "supports32BitFloatFiltering", mtl_dev_true);
                         add_m(c, "supports32BitMSAA", mtl_dev_true);
                         add_m(c, "supportsBCTextureCompression", mtl_dev_true);
                         add_m(c, "supportsQueryTextureLOD", mtl_dev_true);
                         add_m(c, "supportsPullModelInterpolation", mtl_dev_true);
-                        add_m(c, "supportsShaderBarycentricCoordinates", mtl_dev_false);
+                        add_m(c, "supportsShaderBarycentricCoordinates", mtl_dev_barycentric);
+                        add_m(c, "areBarycentricCoordsSupported", mtl_dev_barycentric);
                         add_m(c, "supportsDynamicLibraries", mtl_dev_false);
                         add_m(c, "supportsRenderDynamicLibraries", mtl_dev_false);
                         add_m(c, "supportsFunctionPointers", mtl_dev_false);
@@ -1880,7 +1890,7 @@ pub fn init_metal_objc_classes() -> &'static [(&'static str, usize, usize)] {
                         add_m(c, "supportsCounterSampling:", mtl_dev_false);
                         add_m(c, "areProgrammableSamplePositionsSupported", mtl_dev_false);
                         add_m(c, "areRasterOrderGroupsSupported", mtl_dev_false);
-                        add_m(c, "readWriteTextureSupport", mtl_dev_tier_2);
+                        add_m(c, "readWriteTextureSupport", mtl_dev_read_write_tier);
                         add_m(c, "argumentBuffersSupport", mtl_dev_tier_2);
                         add_m(c, "recommendedMaxWorkingSetSize", mtl_dev_vram_bytes);
                         add_m(c, "maxBufferLength", mtl_dev_max_buf);
