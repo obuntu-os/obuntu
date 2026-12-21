@@ -1352,26 +1352,7 @@ pub extern "C" fn darwin_semaphore_timedwait(sem: u32, sec: u32, nsec: i32) -> c
     0
 }
 
-pub extern "C" fn darwin_pid_for_task(_task: u32, pid_out: *mut c_int) -> c_int {
-    if pid_out.is_null() {
-        return 4; // KERN_INVALID_ARGUMENT
-    }
-    unsafe { *pid_out = std::process::id() as c_int; }
-    0
-}
-
-pub extern "C" fn darwin_task_info(
-    _task: u32,
-    _flavor: u32,
-    info_out: *mut u32,
-    count_inout: *mut u32,
-) -> c_int {
-    if !info_out.is_null() && !count_inout.is_null() {
-        let n = unsafe { *count_inout as usize };
-        unsafe { std::ptr::write_bytes(info_out as *mut u8, 0, n * 4); }
-    }
-    0
-}
+pub use crate::task_ports::{darwin_pid_for_task, darwin_task_info};
 
 pub extern "C" fn darwin_task_threads(
     _target_task: u32,
@@ -2254,8 +2235,6 @@ pub fn register_mach_sys_symbols(syms: &mut std::collections::HashMap<&'static s
     syms.insert("_semaphore_signal_all", darwin_semaphore_signal_all as *const () as usize);
     syms.insert("_semaphore_wait", darwin_semaphore_wait as *const () as usize);
     syms.insert("_semaphore_timedwait", darwin_semaphore_timedwait as *const () as usize);
-    syms.insert("_pid_for_task", darwin_pid_for_task as *const () as usize);
-    syms.insert("_task_info", darwin_task_info as *const () as usize);
     syms.insert("_task_threads", darwin_task_threads as *const () as usize);
     syms.insert("_thread_policy_get", darwin_thread_policy_noop as *const () as usize);
     syms.insert("_thread_policy_set", darwin_thread_policy_noop as *const () as usize);

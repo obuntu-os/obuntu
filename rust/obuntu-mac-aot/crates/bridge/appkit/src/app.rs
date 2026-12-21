@@ -398,7 +398,15 @@ static APP_INSTANCE: AtomicUsize = AtomicUsize::new(0);
 /// (and the delegate's `applicationWillTerminate:`), then process exit, as
 /// `-[NSApplication terminate:]` never returns once termination is approved.
 fn finish_termination(app: *mut c_void) -> ! {
-    trace_app(format_args!("terminating: applicationWillTerminate, exit(0)"));
+    thread_local! {
+        static IN_TERMINATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    let reentered = IN_TERMINATION.with(|c| c.replace(true));
+    trace_app(format_args!(
+        "terminating: applicationWillTerminate, exit(0) (thread {:?}{})",
+        std::thread::current().name().unwrap_or("?"),
+        if reentered { ", re-entered" } else { "" }
+    ));
     TERMINATE_PENDING.store(false, Ordering::Release);
     if !TERMINATING.swap(true, Ordering::AcqRel) {
         let del = APP_DELEGATE.load(Ordering::Acquire) as *mut c_void;

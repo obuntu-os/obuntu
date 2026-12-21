@@ -30,6 +30,27 @@ fn add_class_method(cls: *mut ObjcClass, sel: &str, imp: *const c_void) {
     class_addMethod(target, intern_sel(sel), imp, std::ptr::null());
 }
 
+/// Key for `-[NSResponder setNextResponder:]` (an unretained property in AppKit).
+static NEXT_RESPONDER_KEY: u8 = 0;
+
+extern "C" fn responder_set_next(obj: *mut c_void, _sel: *const c_char, next: *mut c_void) {
+    const OBJC_ASSOCIATION_ASSIGN: usize = 0;
+    obuntu_abi_objc::assoc::objc_setAssociatedObject(obj, &NEXT_RESPONDER_KEY as *const u8 as *const c_void, next, OBJC_ASSOCIATION_ASSIGN);
+}
+
+/// `-nextResponder`: the one set explicitly, else a view's superview (AppKit's default).
+extern "C" fn responder_next(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+    let set = obuntu_abi_objc::assoc::objc_getAssociatedObject(obj, &NEXT_RESPONDER_KEY as *const u8 as *const c_void);
+    if !set.is_null() {
+        return set;
+    }
+    let view_cls = objc_getClass(c"NSView".as_ptr());
+    if !view_cls.is_null() && obuntu_abi_objc::dispatch::objc_opt_isKindOfClass(obj, view_cls) {
+        return objc_msgSend(obj, intern_sel("superview"), 0, 0, 0, 0);
+    }
+    std::ptr::null_mut()
+}
+
 fn reg_class(name: &str, super_cls: *const ObjcClass) -> *mut ObjcClass {
     let cname = CString::new(name).unwrap();
     let cls = objc_allocateClassPair(super_cls, cname.as_ptr(), 0);
@@ -1715,6 +1736,8 @@ pub fn register_view_classes() -> ViewClasses {
 
     let responder = reg_class("NSResponder", ns_obj);
     add_method(responder, "initWithCoder:", responder_init_coder as *const c_void);
+    add_method(responder, "nextResponder", responder_next as *const c_void);
+    add_method(responder, "setNextResponder:", responder_set_next as *const c_void);
     let view = reg_class("NSView", responder);
     add_method(view, "init", view_init as *const c_void);
     add_method(view, "initWithFrame:", view_init as *const c_void);

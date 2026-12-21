@@ -197,6 +197,21 @@ struct DispatchSemaphore {
     cv: Condvar,
 }
 
+/// Time left until a `dispatch_time_t` deadline. Deadlines are absolute: `mach_absolute_time`
+/// nanoseconds from `dispatch_time`, or negated wall-clock nanoseconds from `dispatch_walltime`.
+pub(crate) fn dispatch_timeout_remaining(deadline: u64) -> Duration {
+    let signed = deadline as i64;
+    if signed < 0 {
+        let wall_ns = signed.unsigned_abs();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        return Duration::from_nanos(wall_ns.saturating_sub(now));
+    }
+    Duration::from_nanos(deadline.saturating_sub(crate::mach_ipc::mach_absolute_time()))
+}
+
 pub extern "C" fn dispatch_semaphore_create(value: isize) -> *mut c_void {
     if value < 0 {
         return std::ptr::null_mut();
@@ -236,7 +251,7 @@ pub extern "C" fn dispatch_semaphore_wait(sema: *mut c_void, timeout: u64) -> is
         *c -= 1;
         return 0;
     }
-    let dur = Duration::from_nanos(timeout.min(60_000_000_000));
+    let dur = dispatch_timeout_remaining(timeout);
     let (mut guard, res) = s.cv.wait_timeout_while(c, dur, |v| *v <= 0).unwrap();
     if res.timed_out() && *guard <= 0 {
         return 1;
@@ -535,6 +550,12 @@ pub extern "C" fn dispatch_sync_f(queue: *mut c_void, context: *mut c_void, work
     work(context);
 }
 
+/// `OBUNTU_MAC_TRACE_DISPATCH=1`: logs concurrent-queue work items as they start and end.
+fn trace_dispatch() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_DISPATCH").is_some())
+}
+
 pub extern "C" fn dispatch_async_f(queue: *mut c_void, context: *mut c_void, work: extern "C" fn(*mut c_void)) {
     if is_main_queue(queue) {
         crate::runloop::cf_runloop_enqueue_main_fn(context, work);
@@ -553,11 +574,21 @@ pub extern "C" fn dispatch_async_f(queue: *mut c_void, context: *mut c_void, wor
     let q_addr = queue as usize;
     let ctx_addr = context as usize;
     let fn_addr = work as *const () as usize;
-    let _ = crate::gs_tls::spawn_named("gcd-worker", move || {
+    let trace = trace_dispatch();
+    if trace {
+        eprintln!("[dispatch] async q={q_addr:#x} fn={fn_addr:#x} ctx={ctx_addr:#x}");
+    }
+    let spawned = crate::gs_tls::spawn_named("gcd-worker", move || {
         let f: extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(fn_addr) };
         dispatch_sync_f(q_addr as *mut c_void, ctx_addr as *mut c_void, f);
         dispatch_release(q_addr as *mut c_void);
+        if trace {
+            eprintln!("[dispatch] done  q={q_addr:#x} fn={fn_addr:#x} ctx={ctx_addr:#x}");
+        }
     });
+    if let Err(e) = spawned {
+        eprintln!("[dispatch] could not start a worker thread: {e}");
+    }
 }
 
 pub extern "C" fn dispatch_barrier_sync_f(
@@ -827,7 +858,7 @@ pub extern "C" fn dispatch_group_wait(group: *mut c_void, timeout: u64) -> isize
         }
         return 0;
     }
-    let dur = Duration::from_nanos(timeout.min(60_000_000_000));
+    let dur = dispatch_timeout_remaining(timeout);
     let (guard, res) = g.cv.wait_timeout_while(st, dur, |s| s.pending > 0).unwrap();
     if res.timed_out() && guard.pending > 0 { 1 } else { 0 }
 }

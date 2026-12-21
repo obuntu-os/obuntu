@@ -293,6 +293,9 @@ extern "C" fn sample_main_handler(_sig: c_int, _info: *const u8, _uctx: *const u
     unsafe { prctl(16, tname.as_mut_ptr()) };
     let len = tname.iter().position(|&b| b == 0).unwrap_or(16);
     eprintln!("[sample] thread {}:", String::from_utf8_lossy(&tname[..len]));
+    for ev in obuntu_abi_objc::dispatch::recent_objc_sends(24) {
+        eprintln!("[sample]   sent {ev}");
+    }
     for (i, pc) in frames.iter().take(n).enumerate().skip(1) {
         let pc = *pc as u64;
         let mut d = DlInfo { fname: std::ptr::null(), fbase: std::ptr::null_mut(), sname: std::ptr::null(), saddr: std::ptr::null_mut() };

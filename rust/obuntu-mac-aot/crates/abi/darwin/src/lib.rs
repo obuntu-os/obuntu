@@ -14,6 +14,7 @@ pub mod sigset_jmp;
 pub mod pwd;
 pub mod network_path;
 pub mod exception_ports;
+pub mod task_ports;
 pub mod libkern_atomic;
 pub mod locale;
 pub mod mach_ipc;
@@ -340,6 +341,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     pwd::register(syms);
     network_path::register(syms);
     exception_ports::register(syms);
+    task_ports::register(syms);
     stdio_ext::register(syms);
 }
 
@@ -778,7 +780,7 @@ mod tests {
         sync::dispatch_barrier_sync_f(cq, &mut sync_ran as *mut bool as *mut c_void, set_true);
         assert!(sync_ran);
         sync::dispatch_barrier_async_f(cq, sem, signal_sem);
-        assert_eq!(sync::dispatch_semaphore_wait(sem, 2_000_000_000), 0);
+        assert_eq!(sync::dispatch_semaphore_wait(sem, sync::dispatch_time(0, 2_000_000_000)), 0);
 
         // dispatch_source timer: suspended by default -> resume -> fires -> suspend/cancel
         static TIMER_TICKS: AtomicUsize = AtomicUsize::new(0);
@@ -1248,7 +1250,7 @@ mod tests {
             sync::dispatch_semaphore_signal(ctx);
         }
         sync::dispatch_async_f(sq, done_sem, sig_done);
-        assert_eq!(sync::dispatch_semaphore_wait(done_sem, 5_000_000_000), 0);
+        assert_eq!(sync::dispatch_semaphore_wait(done_sem, sync::dispatch_time(0, 5_000_000_000)), 0);
         let recorded = vec_lock.lock().unwrap().clone();
         let expected: Vec<usize> = (0..100).collect();
         assert_eq!(recorded, expected, "serial DispatchQueue must execute strictly FIFO");

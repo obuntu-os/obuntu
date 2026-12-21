@@ -505,8 +505,9 @@ pub(crate) fn format_nsstring(fmt: *const c_void, args: &[usize]) -> String {
     out
 }
 
-extern "C" fn str_cls_with_format(_cls: *const ObjcClass, _sel: *const c_char, fmt: *const c_void, a0: usize, a1: usize, a2: usize) -> *mut c_void {
-    nsstring_from_str(&format_nsstring(fmt, &[a0, a1, a2]))
+extern "C" fn str_cls_with_format(cls: *const ObjcClass, _sel: *const c_char, fmt: *const c_void, a0: usize, a1: usize, a2: usize) -> *mut c_void {
+    // `[NSMutableString stringWithFormat:]` must produce a mutable string.
+    alloc_with_payload(cls, StringPayload::new(format_nsstring(fmt, &[a0, a1, a2])))
 }
 
 fn count_format_specs(fmt: &str) -> usize {
@@ -901,10 +902,10 @@ extern "C" fn str_init_with_data(_obj: *mut c_void, sel: *const c_char, data: *c
     str_init_with_bytes(_obj, sel, bytes, len, enc)
 }
 
-extern "C" fn str_cls_with_chars(_cls: *const ObjcClass, _sel: *const c_char, chars: *const u16, len: usize) -> *mut c_void {
-    if chars.is_null() || len == 0 { return nsstring_from_str(""); }
+extern "C" fn str_cls_with_chars(cls: *const ObjcClass, _sel: *const c_char, chars: *const u16, len: usize) -> *mut c_void {
+    if chars.is_null() || len == 0 { return alloc_with_payload(cls, StringPayload::new(String::new())); }
     let u16s = unsafe { std::slice::from_raw_parts(chars, len) };
-    nsstring_from_str(&String::from_utf16_lossy(u16s))
+    alloc_with_payload(cls, StringPayload::new(String::from_utf16_lossy(u16s)))
 }
 
 extern "C" fn str_replacing_occurrences(
