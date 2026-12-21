@@ -18,7 +18,12 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -42,6 +47,7 @@ fun DevicesSettingsScreen(
     onRestartService: () -> Unit
 ) {
     val context = LocalContext.current
+    var showTech by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -50,7 +56,7 @@ fun DevicesSettingsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("Paired Computers", style = MaterialTheme.typography.titleLarge)
+        Text("Your computers", style = MaterialTheme.typography.titleLarge)
 
         hosts.forEach { host ->
             val isActive = host.deviceId == activeHost?.deviceId
@@ -65,24 +71,24 @@ fun DevicesSettingsScreen(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
-                    Text("URL: ${host.baseUrl}", style = MaterialTheme.typography.bodySmall, color = ObuntuMuted)
-                    Text("Device ID: ${host.deviceId}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = ObuntuMuted)
+                    if (showTech) Text("Address: ${host.baseUrl}", style = MaterialTheme.typography.bodySmall, color = ObuntuMuted)
+                    if (showTech) Text("Device ID: ${host.deviceId}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = ObuntuMuted)
                     Text(
                         if (host.quantumSafe) "Passwords: quantum-safe (ML-KEM-768 + P-256)" else "Passwords: P-256 + AES-GCM (the computer offers no post-quantum key yet)",
                         style = MaterialTheme.typography.bodySmall,
                         color = ObuntuMuted
                     )
-                    if (host.tlsSpkiPin.isNotBlank()) {
+                    if (showTech && host.tlsSpkiPin.isNotBlank()) {
                         Text("TLS SPKI Pin: ${host.tlsSpkiPin.take(36)}...", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = ObuntuMuted)
                     }
-                    if (host.tlsCertSha256.isNotBlank()) {
+                    if (showTech && host.tlsCertSha256.isNotBlank()) {
                         Text("Leaf SHA-256: ${host.tlsCertSha256.take(24)}...", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = ObuntuMuted)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (!isActive) {
                             Button(onClick = { onSelectHost(host) }) { Text("Connect") }
                         } else {
-                            OutlinedButton(onClick = onRestartService) { Text("Reconnect SSE") }
+                            OutlinedButton(onClick = onRestartService) { Text("Reconnect") }
                         }
                         OutlinedButton(
                             onClick = { onUnpair(host) },
@@ -106,17 +112,21 @@ fun DevicesSettingsScreen(
                 border = BorderStroke(1.dp, ObuntuBorder)
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Capabilities (/api/native-info)", style = MaterialTheme.typography.titleMedium)
-                    Text("Root & polkit prompts: ${if (nativeInfo.polkitEnabled) "Enabled" else "Off"}", style = MaterialTheme.typography.bodySmall, color = ObuntuMuted)
-                    Text("While screen locked: ${if (nativeInfo.allowWhileLocked) "Allowed" else "Off"} (now ${if (nativeInfo.screenLocked) "locked" else "unlocked"})", style = MaterialTheme.typography.bodySmall, color = ObuntuMuted)
-                    Text("SSE stream: ${nativeInfo.ssePath}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = ObuntuMuted)
-                    Text("Card kinds: ${nativeInfo.supportedCardKinds.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = ObuntuMuted)
+                    Text("What this phone can answer", style = MaterialTheme.typography.titleMedium)
+                    Text("Password and admin requests: ${if (nativeInfo.polkitEnabled) "On" else "Off (turn on in the computer's Phone companion panel)"}", style = MaterialTheme.typography.bodyMedium, color = ObuntuMuted)
+                    Text("While the computer is locked: ${if (nativeInfo.allowWhileLocked) "Yes" else "No"}", style = MaterialTheme.typography.bodyMedium, color = ObuntuMuted)
+                    if (showTech) {
+                        Text("Events: ${nativeInfo.ssePath}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = ObuntuMuted)
+                        Text("Card kinds: ${nativeInfo.supportedCardKinds.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = ObuntuMuted)
+                    }
                 }
             }
         }
 
-        // Wireless ADB / Samsung DeX / scrcpy quick-connect helper
-        Card(
+        TextButton(onClick = { showTech = !showTech }) { Text(if (showTech) "Hide technical details" else "Technical details") }
+
+        // Wireless ADB / Samsung DeX / scrcpy quick-connect helper (advanced)
+        if (showTech) Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = ObuntuSurface),
             border = BorderStroke(1.dp, ObuntuBorder)
