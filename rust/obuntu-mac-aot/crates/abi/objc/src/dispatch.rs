@@ -34,6 +34,48 @@ pub fn register_guest_imp_hook(hook: GuestImpHook) {
 thread_local! {
     static MSG_FP_ARGS: Cell<[f64; 4]> = const { Cell::new([0.0; 4]) };
     static MSG_RECT_ARGS: Cell<[f64; 4]> = const { Cell::new([0.0; 4]) };
+    /// The message being handled came from app code, so its floating-point arguments are in
+    /// the captured registers. A message sent by the runtime itself passes their bits in
+    /// the integer arguments instead.
+    static MSG_FROM_APP: Cell<bool> = const { Cell::new(false) };
+    /// The next `objc_msgSend` carries an app's message (set by the arm64 host-call bridge).
+    static MSG_APP_PENDING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Records the floating-point arguments of an app's message about to be sent.
+pub fn set_app_msg_fp_and_rect(fp: [f64; 4], rect: [f64; 4]) {
+    set_msg_fp_and_rect(fp, rect);
+    MSG_APP_PENDING.with(|c| c.set(true));
+}
+
+/// A `double`/`CGFloat` argument: the `fp_index`th floating-point argument, whose bits are
+/// `reg` when the runtime sent the message.
+pub fn msg_f64(fp_index: usize, reg: usize) -> f64 {
+    if MSG_FROM_APP.with(|c| c.get()) {
+        msg_fp_args()[fp_index]
+    } else if reg <= u32::MAX as usize {
+        f32::from_bits(reg as u32) as f64
+    } else {
+        f64::from_bits(reg as u64)
+    }
+}
+
+/// A `float` argument (the low half of its register), as [`msg_f64`].
+pub fn msg_f32(fp_index: usize, reg: usize) -> f32 {
+    if MSG_FROM_APP.with(|c| c.get()) {
+        f32::from_bits(msg_fp_args()[fp_index].to_bits() as u32)
+    } else {
+        msg_f64(fp_index, reg) as f32
+    }
+}
+
+/// A `CGRect` argument (passed on the stack), as [`msg_f64`].
+pub fn msg_rect(regs: [usize; 4]) -> [f64; 4] {
+    if MSG_FROM_APP.with(|c| c.get()) {
+        msg_rect_arg()
+    } else {
+        regs.map(|r| f64::from_bits(r as u64))
+    }
 }
 
 pub fn set_msg_fp_and_rect(fp: [f64; 4], rect: [f64; 4]) {
@@ -186,7 +228,13 @@ pub extern "C" fn objc_msgSend(
         let sname = unsafe { std::ffi::CStr::from_ptr(sel).to_string_lossy() };
         eprintln!("[objc] [{cname} {sname}] imp={imp:p}");
     }
-    dispatch_imp(imp, target, sel, a0, a1, a2, a3)
+    // The handler reads its arguments by who sent the message; restore that for a handler
+    // that is itself in the middle of an app's message.
+    let app = MSG_APP_PENDING.with(|c| c.replace(false));
+    let outer = MSG_FROM_APP.with(|c| c.replace(app));
+    let ret = dispatch_imp(imp, target, sel, a0, a1, a2, a3);
+    MSG_FROM_APP.with(|c| c.set(outer));
+    ret
 }
 
 /// Capture x86_64 caller `xmm0..xmm3` and stack `[rsp+8..+40]` into TLS for legacy host IMPs
@@ -219,6 +267,7 @@ fn capture_x64_fp_and_rect(stack_args: *const u64, fp_args: *const [u64; 2]) {
         [0.0; 4]
     };
     set_msg_fp_and_rect(fp, rect);
+    MSG_FROM_APP.with(|c| c.set(true));
 }
 
 /// Helper called by `objc_msgSend_x64_trampoline` / `objc_msgSend_fpret_x64_trampoline` /
@@ -757,7 +806,7 @@ pub extern "C" fn objc_msgSend_abi(
     let rect = [f64::from_bits(s0), f64::from_bits(s1), f64::from_bits(s2), f64::from_bits(s3)];
     let prev_fp = msg_fp_args();
     let prev_rect = msg_rect_arg();
-    set_msg_fp_and_rect([f0, f1, f2, f3], rect);
+    set_app_msg_fp_and_rect([f0, f1, f2, f3], rect);
     let ret = objc_msgSend(target, sel, a0, a1, a2, a3);
     set_msg_fp_and_rect(prev_fp, prev_rect);
     ret

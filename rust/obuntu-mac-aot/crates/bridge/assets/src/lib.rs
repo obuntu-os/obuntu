@@ -277,10 +277,12 @@ fn atlas_pixels(catalog: &Catalog, block: usize, c: &Csi<'_>) -> Option<Arc<Vec<
     Some(sheets.lock().unwrap().entry(key).or_insert(s).clone())
 }
 
+/// The rendering intent in bits 3.. of the CSI flags: single-colour artwork carries 1 and
+/// is tinted, full-colour artwork carries 2.
 fn intent(flags: u32) -> RenderingIntent {
-    match (flags >> 4) & 0xf {
-        1 => RenderingIntent::Original,
-        2 => RenderingIntent::Template,
+    match (flags >> 3) & 0xf {
+        1 => RenderingIntent::Template,
+        2 => RenderingIntent::Original,
         _ => RenderingIntent::Automatic,
     }
 }
@@ -378,6 +380,13 @@ mod tests {
         assert!(white.iter().all(|v| (v - 1.0).abs() < 1e-3), "{white:?}");
         let red = display_p3_to_srgb([1.0, 0.0, 0.0]);
         assert!((red[0] - 1.0).abs() < 1e-9 && red[1] == 0.0 && red[2] == 0.0, "{red:?}");
+    }
+
+    #[test]
+    fn reads_rendering_intent() {
+        assert_eq!(intent(0x10c), RenderingIntent::Template);
+        assert_eq!(intent(0x114), RenderingIntent::Original);
+        assert_eq!(intent(0x4), RenderingIntent::Automatic);
     }
 
     #[test]

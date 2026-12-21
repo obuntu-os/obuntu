@@ -22,6 +22,7 @@ macro_rules! swift_fns {
 pub mod alignment;
 pub mod boxes;
 pub mod conformances;
+pub mod control_styles;
 pub mod core_types;
 pub mod env_values;
 pub mod environment;
@@ -60,6 +61,7 @@ fn init() {
         misc::define_types();
         representable::define_types();
         modifiers::define_types();
+        control_styles::define_types();
         conformances::register();
     });
 }
@@ -89,6 +91,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     representable::register_swift_fns(syms);
     views::register(syms);
     modifiers::register(syms);
+    control_styles::register(syms);
     host::register(syms);
     alignment::register_swift_fns(syms);
 }

@@ -206,8 +206,7 @@ extern "C" fn player_rate(obj: *mut c_void, _: *const c_char) -> f32 {
     av_state().lock().unwrap().player_rate.get(&(obj as usize)).copied().unwrap_or(0.0)
 }
 extern "C" fn player_set_rate(obj: *mut c_void, _: *const c_char, bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let fp0 = obuntu_abi_objc::dispatch::msg_fp_args()[0] as f32;
-    let r = if fp0 != 0.0 { fp0 } else { f32::from_bits(bits as u32) };
+    let r = obuntu_abi_objc::dispatch::msg_f32(0, bits);
     av_state().lock().unwrap().player_rate.insert(obj as usize, r);
     std::ptr::null_mut()
 }
@@ -215,8 +214,7 @@ extern "C" fn player_volume(obj: *mut c_void, _: *const c_char) -> f32 {
     av_state().lock().unwrap().player_volume.get(&(obj as usize)).copied().unwrap_or(1.0)
 }
 extern "C" fn player_set_volume(obj: *mut c_void, _: *const c_char, bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let fp0 = obuntu_abi_objc::dispatch::msg_fp_args()[0] as f32;
-    let v = if fp0 != 0.0 { fp0 } else { f32::from_bits(bits as u32) };
+    let v = obuntu_abi_objc::dispatch::msg_f32(0, bits);
     av_state().lock().unwrap().player_volume.insert(obj as usize, v);
     std::ptr::null_mut()
 }
@@ -284,8 +282,7 @@ extern "C" fn node_volume(obj: *mut c_void, _: *const c_char) -> f32 {
     av_state().lock().unwrap().node_volume.get(&(obj as usize)).copied().unwrap_or(1.0)
 }
 extern "C" fn node_set_volume(obj: *mut c_void, _: *const c_char, bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let fp0 = obuntu_abi_objc::dispatch::msg_fp_args()[0] as f32;
-    let v = if fp0 != 0.0 { fp0 } else { f32::from_bits(bits as u32) };
+    let v = obuntu_abi_objc::dispatch::msg_f32(0, bits);
     av_state().lock().unwrap().node_volume.insert(obj as usize, v);
     std::ptr::null_mut()
 }
@@ -442,8 +439,7 @@ extern "C" fn audio_player_time(obj: *mut c_void, _: *const c_char) -> f64 {
     av_state().lock().unwrap().audio_player_time.get(&(obj as usize)).copied().unwrap_or(0.0)
 }
 extern "C" fn audio_player_set_time(obj: *mut c_void, _: *const c_char, bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let fp0 = obuntu_abi_objc::dispatch::msg_fp_args()[0];
-    let t = if fp0 != 0.0 { fp0 } else { f64::from_bits(bits as u64) };
+    let t = obuntu_abi_objc::dispatch::msg_f64(0, bits);
     av_state().lock().unwrap().audio_player_time.insert(obj as usize, t);
     std::ptr::null_mut()
 }
@@ -509,8 +505,7 @@ extern "C" fn tp_rate(obj: *mut c_void, _: *const c_char) -> f32 {
     av_state().lock().unwrap().time_pitch_rate.get(&(obj as usize)).copied().unwrap_or(1.0)
 }
 extern "C" fn tp_set_rate(obj: *mut c_void, _: *const c_char, bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let fp0 = obuntu_abi_objc::dispatch::msg_fp_args()[0] as f32;
-    let v = if fp0 != 0.0 { fp0 } else { f32::from_bits(bits as u32) };
+    let v = obuntu_abi_objc::dispatch::msg_f32(0, bits);
     av_state().lock().unwrap().time_pitch_rate.insert(obj as usize, v);
     std::ptr::null_mut()
 }
@@ -518,8 +513,7 @@ extern "C" fn tp_pitch(obj: *mut c_void, _: *const c_char) -> f32 {
     av_state().lock().unwrap().time_pitch_pitch.get(&(obj as usize)).copied().unwrap_or(0.0)
 }
 extern "C" fn tp_set_pitch(obj: *mut c_void, _: *const c_char, bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let fp0 = obuntu_abi_objc::dispatch::msg_fp_args()[0] as f32;
-    let v = if fp0 != 0.0 { fp0 } else { f32::from_bits(bits as u32) };
+    let v = obuntu_abi_objc::dispatch::msg_f32(0, bits);
     av_state().lock().unwrap().time_pitch_pitch.insert(obj as usize, v);
     std::ptr::null_mut()
 }
@@ -527,8 +521,7 @@ extern "C" fn tp_overlap(obj: *mut c_void, _: *const c_char) -> f32 {
     av_state().lock().unwrap().time_pitch_overlap.get(&(obj as usize)).copied().unwrap_or(8.0)
 }
 extern "C" fn tp_set_overlap(obj: *mut c_void, _: *const c_char, bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let fp0 = obuntu_abi_objc::dispatch::msg_fp_args()[0] as f32;
-    let v = if fp0 != 0.0 { fp0 } else { f32::from_bits(bits as u32) };
+    let v = obuntu_abi_objc::dispatch::msg_f32(0, bits);
     av_state().lock().unwrap().time_pitch_overlap.insert(obj as usize, v);
     std::ptr::null_mut()
 }

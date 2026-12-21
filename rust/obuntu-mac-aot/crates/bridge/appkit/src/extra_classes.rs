@@ -1102,8 +1102,7 @@ extern "C" fn bezier_add_pt(obj: *mut c_void, _: *const c_char, _: usize, _: usi
     std::ptr::null_mut()
 }
 extern "C" fn bezier_set_lw(obj: *mut c_void, _: *const c_char, bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let fp0 = obuntu_abi_objc::dispatch::msg_fp_args()[0];
-    let w = if fp0 > 0.0 { fp0 } else { f64::from_bits(bits as u64) };
+    let w = obuntu_abi_objc::dispatch::msg_f64(0, bits);
     extra().lock().unwrap().bezier_widths.insert(obj as usize, w.max(0.5));
     std::ptr::null_mut()
 }
@@ -1134,8 +1133,7 @@ extern "C" fn xform_translate(obj: *mut c_void, _: *const c_char, tx_bits: usize
     std::ptr::null_mut()
 }
 extern "C" fn xform_scale(obj: *mut c_void, _: *const c_char, sx_bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let fp0 = obuntu_abi_objc::dispatch::msg_fp_args()[0];
-    let s = if fp0 != 0.0 { fp0 } else { f64::from_bits(sx_bits as u64) };
+    let s = obuntu_abi_objc::dispatch::msg_f64(0, sx_bits);
     let mut st = extra().lock().unwrap();
     let m = st.transforms.entry(obj as usize).or_default();
     m.a *= s; m.b *= s; m.c *= s; m.d *= s;
@@ -1233,8 +1231,7 @@ extern "C" fn status_bar_new_item(_: *mut c_void, _: *const c_char, len_bits: us
     let item = class_createInstance(cls, 0);
     let btn_cls = objc_getClass(b"NSButton\0".as_ptr() as *const c_char);
     let btn = if btn_cls.is_null() { std::ptr::null_mut() } else { class_createInstance(btn_cls, 0) };
-    let fp0 = obuntu_abi_objc::dispatch::msg_fp_args()[0];
-    let len = if fp0 != 0.0 { fp0 } else { f64::from_bits(len_bits as u64) };
+    let len = obuntu_abi_objc::dispatch::msg_f64(0, len_bits);
     extra().lock().unwrap().status_items.insert(item as usize, (btn as usize, 0, len, true));
     item
 }

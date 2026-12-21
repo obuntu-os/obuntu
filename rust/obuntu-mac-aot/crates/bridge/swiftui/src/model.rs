@@ -294,7 +294,8 @@ pub enum Node {
     Spacer(Option<f64>),
     Divider,
     Modified(Rc<Node>, Modifier),
-    Button { label: Rc<Node>, action: Option<Rc<Closure>> },
+    /// `id` is the button's position, which identifies it across evaluations.
+    Button { label: Rc<Node>, action: Option<Rc<Closure>>, id: Rc<[u32]>, pressed: bool },
     Toggle { label: Rc<Node>, is_on: Binding },
     TextField { text: Binding, prompt: String, secure: bool, on_commit: Option<Rc<Closure>> },
     Link { label: Rc<Node>, url: String },

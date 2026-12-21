@@ -160,35 +160,43 @@ extern "C" fn for_each_range(f: &mut SwiftFrame) {
 extern "C" fn button_action_label(f: &mut SwiftFrame) {
     let action = owned_closure(f, 0);
     let label = build(f, 2, f.arg(4) as usize);
-    ret_view(f, ViewSpec::Button { label, action });
+    ret_view(f, ViewSpec::Button { label, action, role: None });
+}
+
+/// The case of a `ButtonRole?` passed by address.
+fn read_role(ptr: u64) -> Option<u8> {
+    let ty = crate::types::meta("7SwiftUI10ButtonRoleV") as *const std::ffi::c_void;
+    let p = ptr as usize as *const u8;
+    (!p.is_null() && obuntu_abi_swift::metadata::value_enum_tag_single_payload(ty, p, 1) == 0).then(|| unsafe { *p })
 }
 
 /// `Button(role:action:label:)`: role (`ButtonRole?`, by address), action, label, `Label`.
 extern "C" fn button_role_action_label(f: &mut SwiftFrame) {
+    let role = read_role(f.arg(0));
     let action = owned_closure(f, 1);
     let label = build(f, 3, f.arg(5) as usize);
-    ret_view(f, ViewSpec::Button { label, action });
+    ret_view(f, ViewSpec::Button { label, action, role });
 }
 
 /// `Button<Text>(_ title: S, action:)`: title (by address), action, `S`, wt.
 extern "C" fn button_title(f: &mut SwiftFrame) {
     let title = crate::values::read_string_protocol(f.arg(0) as usize, f.arg(3) as usize);
     let action = owned_closure(f, 1);
-    ret_view(f, ViewSpec::Button { label: text_value(&title), action });
+    ret_view(f, ViewSpec::Button { label: text_value(&title), action, role: None });
 }
 
 /// `Button<Text>(_ title: S, role:action:)`.
 extern "C" fn button_title_role(f: &mut SwiftFrame) {
     let title = crate::values::read_string_protocol(f.arg(0) as usize, f.arg(4) as usize);
     let action = owned_closure(f, 2);
-    ret_view(f, ViewSpec::Button { label: text_value(&title), action });
+    ret_view(f, ViewSpec::Button { label: text_value(&title), action, role: None });
 }
 
 /// `Button<Text>(_ titleKey: LocalizedStringKey, action:)`.
 extern "C" fn button_key(f: &mut SwiftFrame) {
     let key = crate::swift::string_from_words(f.arg(0), f.arg(1));
     let action = owned_closure(f, 4);
-    ret_view(f, ViewSpec::Button { label: text_value(&crate::values::localize(&key, None, 0)), action });
+    ret_view(f, ViewSpec::Button { label: text_value(&crate::values::localize(&key, None, 0)), action, role: None });
 }
 
 fn bool_type() -> usize {

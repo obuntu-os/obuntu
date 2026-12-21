@@ -45,6 +45,8 @@ pub struct ObjCLayerState {
     pub shadow_color: usize,
     pub contents: usize,
     pub contents_scale: f64,
+    /// Part of the contents shown, in the unit square.
+    pub contents_rect: CGRect,
     pub geometry_flipped: bool,
     pub autoresizing_mask: u32,
     pub name: String,
@@ -116,6 +118,7 @@ impl Default for ObjCLayerState {
             shadow_color: 0,
             contents: 0,
             contents_scale: 1.0,
+            contents_rect: CGRect::new(0.0, 0.0, 1.0, 1.0),
             geometry_flipped: false,
             autoresizing_mask: 0,
             name: String::new(),
@@ -393,6 +396,75 @@ fn inspect_layer_contents(contents: usize) -> Option<(u32, u32, usize, ContentsP
 
 /// Compute the pixel dimensions of a `CALayer` tree (checking frame, bounds, contents `IOSurface`,
 /// `CAMetalLayer.drawable_size`, and sublayers).
+/// One line per layer of a tree (for traces).
+pub fn describe_layer_tree(root: *const c_void) -> String {
+    fn walk(id: usize, depth: usize, out: &mut String) {
+        let Some(st) = layer_state_snapshot(id as *const c_void) else { return };
+        let (f, b, r) = (&st.frame, &st.bounds, &st.contents_rect);
+        out.push_str(&format!(
+            "    {:indent$}layer frame=({},{} {}x{}) bounds=({},{} {}x{}) scale={} contents={:?} rect=({:.3},{:.3} {:.3}x{:.3}) hidden={} mask={} opacity={} flipped={} transform={:?} host={}\n",
+            "", f.origin.x, f.origin.y, f.size.width, f.size.height, b.origin.x, b.origin.y, b.size.width, b.size.height,
+            st.contents_scale, inspect_layer_contents(st.contents).map(|c| (c.0, c.1)), r.origin.x, r.origin.y, r.size.width, r.size.height,
+            st.hidden, st.masks_to_bounds, st.opacity, st.geometry_flipped,
+            (st.transform.m11, st.transform.m22, st.transform.m41, st.transform.m42), st.context_id, indent = depth * 2
+        ));
+        if depth < 12 {
+            for sub in st.sublayers {
+                walk(sub, depth + 1, out);
+            }
+        }
+    }
+    let mut out = String::new();
+    walk(root as usize, 0, &mut out);
+    out
+}
+
+/// Size in points of everything a layer tree draws right of and below its root's origin,
+/// and the largest contents scale in it.
+pub fn layer_tree_extent(root: *const c_void) -> (f64, f64, f64) {
+    fn walk(id: usize, m: CGAffineTransform, depth: usize, out: &mut (f64, f64, f64)) {
+        if depth > 64 {
+            return;
+        }
+        let Some(st) = layer_state_snapshot(id as *const c_void) else { return };
+        if st.hidden {
+            return;
+        }
+        let scale = st.contents_scale.max(1.0);
+        let (mut w, mut h) = (st.bounds.size.width.max(st.frame.size.width), st.bounds.size.height.max(st.frame.size.height));
+        if w <= 0.0 || h <= 0.0 {
+            if let Some((cw, ch, ..)) = inspect_layer_contents(st.contents) {
+                (w, h) = (cw as f64 / scale, ch as f64 / scale);
+            }
+            w = w.max(st.drawable_size.width / scale);
+            h = h.max(st.drawable_size.height / scale);
+        }
+        let mut m = CGAffineTransform::translation(st.frame.origin.x, st.frame.origin.y).concat(m);
+        if is_valid_non_identity_affine_3d(&st.transform) {
+            let (ax, ay, t) = (w * st.anchor_point.x, h * st.anchor_point.y, &st.transform);
+            let t = CGAffineTransform { a: t.m11, b: t.m12, c: t.m21, d: t.m22, tx: t.m41, ty: t.m42 };
+            m = CGAffineTransform::translation(-ax, -ay).concat(t).concat(CGAffineTransform::translation(ax, ay)).concat(m);
+        }
+        if w > 0.0 && h > 0.0 {
+            for (x, y) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
+                let (px, py) = m.apply(x, y);
+                *out = (out.0.max(px), out.1.max(py), out.2.max(scale));
+            }
+        }
+        // A clipping layer shows nothing outside itself.
+        if st.masks_to_bounds && w > 0.0 {
+            return;
+        }
+        let inner = CGAffineTransform::translation(-st.bounds.origin.x, -st.bounds.origin.y).concat(m);
+        for sub in st.sublayers {
+            walk(sub, inner, depth + 1, out);
+        }
+    }
+    let mut out = (0.0, 0.0, 1.0);
+    walk(root as usize, CGAffineTransform::IDENTITY, 0, &mut out);
+    out
+}
+
 pub fn layer_tree_pixel_size(root: *const c_void) -> (u32, u32) {
     let mut best_w = 0u32;
     let mut best_h = 0u32;
@@ -440,46 +512,22 @@ fn extract_str(ptr: usize) -> String {
 }
 
 fn read_f64(fp_idx: usize, reg_bits: usize) -> f64 {
-    let fp = obuntu_abi_objc::dispatch::msg_fp_args()[fp_idx];
-    if fp != 0.0 && fp.is_finite() {
-        return fp;
-    }
-    if reg_bits == 0 {
-        return 0.0;
-    }
-    if reg_bits <= u32::MAX as usize {
-        let v = f32::from_bits(reg_bits as u32) as f64;
-        if v.is_finite() { v } else { 0.0 }
-    } else {
-        let v = f64::from_bits(reg_bits as u64);
-        if v.is_finite() { v } else { 0.0 }
-    }
+    let v = obuntu_abi_objc::dispatch::msg_f64(fp_idx, reg_bits);
+    if v.is_finite() { v } else { 0.0 }
+}
+
+fn read_f32(fp_idx: usize, reg_bits: usize) -> f32 {
+    let v = obuntu_abi_objc::dispatch::msg_f32(fp_idx, reg_bits);
+    if v.is_nan() { 0.0 } else { v }
 }
 
 fn read_rect(a0: usize, a1: usize, a2: usize, a3: usize) -> CGRect {
-    let r = obuntu_abi_objc::dispatch::msg_rect_arg();
-    if r.iter().any(|&v| v != 0.0 && v.is_finite()) {
-        return CGRect::new(r[0], r[1], r[2], r[3]);
-    }
-    let fp = obuntu_abi_objc::dispatch::msg_fp_args();
-    if fp.iter().any(|&v| v != 0.0 && v.is_finite()) {
-        return CGRect::new(fp[0], fp[1], fp[2], fp[3]);
-    }
-    CGRect::new(
-        f64::from_bits(a0 as u64),
-        f64::from_bits(a1 as u64),
-        f64::from_bits(a2 as u64),
-        f64::from_bits(a3 as u64),
-    )
+    let [x, y, w, h] = obuntu_abi_objc::dispatch::msg_rect([a0, a1, a2, a3]);
+    CGRect::new(x, y, w, h)
 }
 
 fn read_point(a0: usize, a1: usize) -> CGPoint {
-    let fp = obuntu_abi_objc::dispatch::msg_fp_args();
-    if (fp[0] != 0.0 || fp[1] != 0.0) && fp[0].is_finite() && fp[1].is_finite() {
-        CGPoint { x: fp[0], y: fp[1] }
-    } else {
-        CGPoint { x: read_f64(0, a0), y: read_f64(1, a1) }
-    }
+    CGPoint { x: read_f64(0, a0), y: read_f64(1, a1) }
 }
 
 fn cgcolor_rgba(ptr: usize) -> Option<[f32; 4]> {
@@ -578,17 +626,22 @@ pub fn composite_objc_layer(obj: *const c_void, ctx: &mut CGContext) {
             let dw = (x1 - x0) as usize;
             let dh = (y1 - y0) as usize;
             let src_slice = unsafe { std::slice::from_raw_parts(ptr, bpr * (ch as usize)) };
+            // `contentsRect` picks the part of the image that fills the layer. The layer may be
+            // partly outside the context, so samples are placed from its unclipped edges.
+            let (left, top) = (p0x.min(p1x), p0y.min(p1y));
+            let (full_w, full_h) = ((p1x - p0x).abs().max(1e-6), (p1y - p0y).abs().max(1e-6));
+            let part = st.contents_rect;
+            let sample = |pixel: i32, start: f64, full: f64, flip: bool, origin: f64, extent: f64, count: u32| -> usize {
+                let t = (pixel as f64 + 0.5 - start) / full;
+                let t = if flip { 1.0 - t } else { t };
+                ((origin + t * extent) * count as f64).clamp(0.0, count as f64 - 1.0) as usize
+            };
+            let columns: Vec<usize> =
+                (0..dw).map(|dx| sample(x0 + dx as i32, left, full_w, flip_x, part.origin.x, part.size.width, cw)).collect();
             for dy in 0..dh {
-                let mut sy = ((dy as u64 * ch as u64) / dh as u64).min(ch as u64 - 1) as usize;
-                if flip_y {
-                    sy = (ch as usize - 1).saturating_sub(sy);
-                }
+                let sy = sample(y0 + dy as i32, top, full_h, flip_y, part.origin.y, part.size.height, ch);
                 let row_off = sy * bpr;
-                for dx in 0..dw {
-                    let mut sx = ((dx as u64 * cw as u64) / dw as u64).min(cw as u64 - 1) as usize;
-                    if flip_x {
-                        sx = (cw as usize - 1).saturating_sub(sx);
-                    }
+                for (dx, &sx) in columns.iter().enumerate() {
                     let sp = row_off + sx * 4;
                     let col = order.to_rgba_f32(&src_slice[sp..sp + 4]);
                     ctx.blend_pixel(x0 + dx as i32, y0 + dy as i32, col, 1.0);
@@ -842,9 +895,9 @@ extern "C" fn layer_set_z_position(obj: *mut c_void, _: *const c_char, v: usize,
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_z_position(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C" fn layer_z_position(obj: *mut c_void, _: *const c_char) -> f64 {
     let z = store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.z_position).unwrap_or(0.0);
-    z.to_bits() as usize as *mut c_void
+    z
 }
 
 extern "C" fn layer_set_transform(obj: *mut c_void, _: *const c_char, ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -872,13 +925,13 @@ extern "C" fn layer_set_affine_transform(obj: *mut c_void, _: *const c_char, ptr
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_opacity(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let v = store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.opacity as f64).unwrap_or(1.0);
-    v.to_bits() as usize as *mut c_void
+extern "C" fn layer_opacity(obj: *mut c_void, _: *const c_char) -> f32 {
+    let v = store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.opacity).unwrap_or(1.0);
+    v
 }
 
 extern "C" fn layer_set_opacity(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    store().lock().unwrap().layers.entry(obj as usize).or_default().opacity = read_f64(0, v).clamp(0.0, 1.0) as f32;
+    store().lock().unwrap().layers.entry(obj as usize).or_default().opacity = read_f32(0, v).clamp(0.0, 1.0);
     std::ptr::null_mut()
 }
 
@@ -902,9 +955,9 @@ extern "C" fn layer_set_masks_to_bounds(obj: *mut c_void, _: *const c_char, v: u
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_corner_radius(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C" fn layer_corner_radius(obj: *mut c_void, _: *const c_char) -> f64 {
     let r = store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.corner_radius).unwrap_or(0.0);
-    r.to_bits() as usize as *mut c_void
+    r
 }
 
 extern "C" fn layer_set_corner_radius(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -912,9 +965,9 @@ extern "C" fn layer_set_corner_radius(obj: *mut c_void, _: *const c_char, v: usi
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_border_width(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C" fn layer_border_width(obj: *mut c_void, _: *const c_char) -> f64 {
     let w = store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.border_width).unwrap_or(0.0);
-    w.to_bits() as usize as *mut c_void
+    w
 }
 
 extern "C" fn layer_set_border_width(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -940,19 +993,19 @@ extern "C" fn layer_set_background_color(obj: *mut c_void, _: *const c_char, v: 
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_shadow_opacity(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let v = store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.shadow_opacity as f64).unwrap_or(0.0);
-    v.to_bits() as usize as *mut c_void
+extern "C" fn layer_shadow_opacity(obj: *mut c_void, _: *const c_char) -> f32 {
+    let v = store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.shadow_opacity).unwrap_or(0.0);
+    v
 }
 
 extern "C" fn layer_set_shadow_opacity(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    store().lock().unwrap().layers.entry(obj as usize).or_default().shadow_opacity = read_f64(0, v) as f32;
+    store().lock().unwrap().layers.entry(obj as usize).or_default().shadow_opacity = read_f32(0, v);
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_shadow_radius(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C" fn layer_shadow_radius(obj: *mut c_void, _: *const c_char) -> f64 {
     let v = store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.shadow_radius).unwrap_or(3.0);
-    v.to_bits() as usize as *mut c_void
+    v
 }
 
 extern "C" fn layer_set_shadow_radius(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -1086,6 +1139,43 @@ extern "C" fn layer_insert_sublayer_at(obj: *mut c_void, _: *const c_char, sub: 
     if need_retain && sub >= 0x1000 {
         objc_retain(sub as *mut c_void);
     }
+    mark_layer_tree_dirty();
+    std::ptr::null_mut()
+}
+
+/// Inserts `sub` next to `sibling` (`offset` 1 above it, 0 below); without a sibling here,
+/// at the top or the bottom.
+fn insert_beside(obj: *mut c_void, sub: usize, sibling: usize, offset: usize) -> *mut c_void {
+    if sub == sibling {
+        return std::ptr::null_mut();
+    }
+    let index = {
+        let s = store().lock().unwrap();
+        let order: Vec<usize> =
+            s.layers.get(&(obj as usize)).map(|p| p.sublayers.iter().copied().filter(|&id| id != sub).collect()).unwrap_or_default();
+        match order.iter().position(|&id| id == sibling) {
+            Some(i) => i + offset,
+            None => offset * order.len(),
+        }
+    };
+    layer_insert_sublayer_at(obj, std::ptr::null(), sub, index, 0, 0)
+}
+
+extern "C" fn layer_insert_sublayer_above(obj: *mut c_void, _: *const c_char, sub: usize, sibling: usize, _: usize, _: usize) -> *mut c_void {
+    insert_beside(obj, sub, sibling, 1)
+}
+
+extern "C" fn layer_insert_sublayer_below(obj: *mut c_void, _: *const c_char, sub: usize, sibling: usize, _: usize, _: usize) -> *mut c_void {
+    insert_beside(obj, sub, sibling, 0)
+}
+
+extern "C" fn layer_contents_rect(obj: *mut c_void, _: *const c_char) -> CGRect {
+    store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.contents_rect).unwrap_or(CGRect::new(0.0, 0.0, 1.0, 1.0))
+}
+
+extern "C" fn layer_set_contents_rect(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, a2: usize, a3: usize) -> *mut c_void {
+    let rect = read_rect(a0, a1, a2, a3);
+    store().lock().unwrap().layers.entry(obj as usize).or_default().contents_rect = rect;
     mark_layer_tree_dirty();
     std::ptr::null_mut()
 }
@@ -1247,22 +1337,22 @@ extern "C" fn shape_set_stroke_color(obj: *mut c_void, _: *const c_char, v: usiz
     store().lock().unwrap().layers.entry(obj as usize).or_default().stroke_color = v;
     std::ptr::null_mut()
 }
-extern "C" fn shape_line_width(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.line_width).unwrap_or(1.0).to_bits() as usize as *mut c_void
+extern "C" fn shape_line_width(obj: *mut c_void, _: *const c_char) -> f64 {
+    store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.line_width).unwrap_or(1.0)
 }
 extern "C" fn shape_set_line_width(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().line_width = read_f64(0, v).max(0.0);
     std::ptr::null_mut()
 }
-extern "C" fn shape_stroke_start(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.stroke_start).unwrap_or(0.0).to_bits() as usize as *mut c_void
+extern "C" fn shape_stroke_start(obj: *mut c_void, _: *const c_char) -> f64 {
+    store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.stroke_start).unwrap_or(0.0)
 }
 extern "C" fn shape_set_stroke_start(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().stroke_start = read_f64(0, v).clamp(0.0, 1.0);
     std::ptr::null_mut()
 }
-extern "C" fn shape_stroke_end(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.stroke_end).unwrap_or(1.0).to_bits() as usize as *mut c_void
+extern "C" fn shape_stroke_end(obj: *mut c_void, _: *const c_char) -> f64 {
+    store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.stroke_end).unwrap_or(1.0)
 }
 extern "C" fn shape_set_stroke_end(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().stroke_end = read_f64(0, v).clamp(0.0, 1.0);
@@ -1330,8 +1420,8 @@ extern "C" fn text_set_font(obj: *mut c_void, _: *const c_char, v: usize, _: usi
     store().lock().unwrap().layers.entry(obj as usize).or_default().text_font = v;
     std::ptr::null_mut()
 }
-extern "C" fn text_font_size(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.font_size).unwrap_or(36.0).to_bits() as usize as *mut c_void
+extern "C" fn text_font_size(obj: *mut c_void, _: *const c_char) -> f64 {
+    store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.font_size).unwrap_or(36.0)
 }
 extern "C" fn text_set_font_size(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().font_size = read_f64(0, v).max(1.0);
@@ -1412,9 +1502,9 @@ extern "C" fn anim_dealloc(obj: *mut c_void, _: *const c_char, _: usize, _: usiz
     std::ptr::null_mut()
 }
 
-extern "C" fn anim_duration(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C" fn anim_duration(obj: *mut c_void, _: *const c_char) -> f64 {
     let d = store().lock().unwrap().anims.get(&(obj as usize)).map(|a| a.base().duration).unwrap_or(0.25);
-    d.to_bits() as usize as *mut c_void
+    d
 }
 extern "C" fn anim_set_duration(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = object_getClass(obj);
@@ -1422,9 +1512,9 @@ extern "C" fn anim_set_duration(obj: *mut c_void, _: *const c_char, v: usize, _:
     s.anims.entry(obj as usize).or_insert_with(|| default_anim_for_class(cls)).base_mut().duration = read_f64(0, v).max(0.0);
     std::ptr::null_mut()
 }
-extern "C" fn anim_begin_time(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C" fn anim_begin_time(obj: *mut c_void, _: *const c_char) -> f64 {
     let d = store().lock().unwrap().anims.get(&(obj as usize)).map(|a| a.base().begin_time).unwrap_or(0.0);
-    d.to_bits() as usize as *mut c_void
+    d
 }
 extern "C" fn anim_set_begin_time(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = object_getClass(obj);
@@ -1432,24 +1522,24 @@ extern "C" fn anim_set_begin_time(obj: *mut c_void, _: *const c_char, v: usize, 
     s.anims.entry(obj as usize).or_insert_with(|| default_anim_for_class(cls)).base_mut().begin_time = read_f64(0, v);
     std::ptr::null_mut()
 }
-extern "C" fn anim_speed(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let d = store().lock().unwrap().anims.get(&(obj as usize)).map(|a| a.base().speed as f64).unwrap_or(1.0);
-    d.to_bits() as usize as *mut c_void
+extern "C" fn anim_speed(obj: *mut c_void, _: *const c_char) -> f32 {
+    let d = store().lock().unwrap().anims.get(&(obj as usize)).map(|a| a.base().speed).unwrap_or(1.0);
+    d
 }
 extern "C" fn anim_set_speed(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = object_getClass(obj);
     let mut s = store().lock().unwrap();
-    s.anims.entry(obj as usize).or_insert_with(|| default_anim_for_class(cls)).base_mut().speed = read_f64(0, v) as f32;
+    s.anims.entry(obj as usize).or_insert_with(|| default_anim_for_class(cls)).base_mut().speed = read_f32(0, v);
     std::ptr::null_mut()
 }
-extern "C" fn anim_repeat_count(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let d = store().lock().unwrap().anims.get(&(obj as usize)).map(|a| a.base().repeat_count as f64).unwrap_or(0.0);
-    d.to_bits() as usize as *mut c_void
+extern "C" fn anim_repeat_count(obj: *mut c_void, _: *const c_char) -> f32 {
+    let d = store().lock().unwrap().anims.get(&(obj as usize)).map(|a| a.base().repeat_count).unwrap_or(0.0);
+    d
 }
 extern "C" fn anim_set_repeat_count(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = object_getClass(obj);
     let mut s = store().lock().unwrap();
-    s.anims.entry(obj as usize).or_insert_with(|| default_anim_for_class(cls)).base_mut().repeat_count = read_f64(0, v) as f32;
+    s.anims.entry(obj as usize).or_insert_with(|| default_anim_for_class(cls)).base_mut().repeat_count = read_f32(0, v);
     std::ptr::null_mut()
 }
 extern "C" fn anim_autoreverses(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -1557,12 +1647,12 @@ extern "C" fn basic_set_by(obj: *mut c_void, _: *const c_char, v: usize, _: usiz
 
 // --- CASpringAnimation Methods ---
 
-extern "C" fn spring_mass(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C" fn spring_mass(obj: *mut c_void, _: *const c_char) -> f64 {
     let v = match store().lock().unwrap().anims.get(&(obj as usize)) {
         Some(ObjCAnimKind::Spring(sp)) => sp.mass,
         _ => 1.0,
     };
-    v.to_bits() as usize as *mut c_void
+    v
 }
 extern "C" fn spring_set_mass(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut s = store().lock().unwrap();
@@ -1571,12 +1661,12 @@ extern "C" fn spring_set_mass(obj: *mut c_void, _: *const c_char, v: usize, _: u
     }
     std::ptr::null_mut()
 }
-extern "C" fn spring_stiffness(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C" fn spring_stiffness(obj: *mut c_void, _: *const c_char) -> f64 {
     let v = match store().lock().unwrap().anims.get(&(obj as usize)) {
         Some(ObjCAnimKind::Spring(sp)) => sp.stiffness,
         _ => 100.0,
     };
-    v.to_bits() as usize as *mut c_void
+    v
 }
 extern "C" fn spring_set_stiffness(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut s = store().lock().unwrap();
@@ -1585,12 +1675,12 @@ extern "C" fn spring_set_stiffness(obj: *mut c_void, _: *const c_char, v: usize,
     }
     std::ptr::null_mut()
 }
-extern "C" fn spring_damping(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C" fn spring_damping(obj: *mut c_void, _: *const c_char) -> f64 {
     let v = match store().lock().unwrap().anims.get(&(obj as usize)) {
         Some(ObjCAnimKind::Spring(sp)) => sp.damping,
         _ => 10.0,
     };
-    v.to_bits() as usize as *mut c_void
+    v
 }
 extern "C" fn spring_set_damping(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut s = store().lock().unwrap();
@@ -1599,12 +1689,12 @@ extern "C" fn spring_set_damping(obj: *mut c_void, _: *const c_char, v: usize, _
     }
     std::ptr::null_mut()
 }
-extern "C" fn spring_velocity(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C" fn spring_velocity(obj: *mut c_void, _: *const c_char) -> f64 {
     let v = match store().lock().unwrap().anims.get(&(obj as usize)) {
         Some(ObjCAnimKind::Spring(sp)) => sp.initial_velocity,
         _ => 0.0,
     };
-    v.to_bits() as usize as *mut c_void
+    v
 }
 extern "C" fn spring_set_velocity(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut s = store().lock().unwrap();
@@ -1613,12 +1703,12 @@ extern "C" fn spring_set_velocity(obj: *mut c_void, _: *const c_char, v: usize, 
     }
     std::ptr::null_mut()
 }
-extern "C" fn spring_settling_duration(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C" fn spring_settling_duration(obj: *mut c_void, _: *const c_char) -> f64 {
     let v = match store().lock().unwrap().anims.get(&(obj as usize)) {
         Some(ObjCAnimKind::Spring(sp)) => sp.settling_duration(),
         _ => CASpringAnimation::default().settling_duration(),
     };
-    v.to_bits() as usize as *mut c_void
+    v
 }
 
 // --- CAKeyframeAnimation & CAAnimationGroup Methods ---
@@ -1745,8 +1835,8 @@ extern "C" fn tx_flush(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: 
     CATransaction::flush();
     std::ptr::null_mut()
 }
-extern "C" fn tx_duration(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    CATransaction::animation_duration().to_bits() as usize as *mut c_void
+extern "C" fn tx_duration(_: *mut c_void, _: *const c_char) -> f64 {
+    CATransaction::animation_duration()
 }
 extern "C" fn tx_set_duration(_: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     CATransaction::set_animation_duration(read_f64(0, v));
@@ -1797,10 +1887,10 @@ extern "C" fn tf_with_control_points(
     c2y: usize,
 ) -> *mut c_void {
     let tf = CAMediaTimingFunction::new(
-        read_f64(0, c1x),
-        read_f64(1, c1y),
-        read_f64(2, c2x),
-        read_f64(3, c2y),
+        read_f32(0, c1x) as f64,
+        read_f32(1, c1y) as f64,
+        read_f32(2, c2x) as f64,
+        read_f32(3, c2y) as f64,
     );
     let inst = class_createInstance(cls as *const ObjcClass, 0);
     if !inst.is_null() {
@@ -1818,10 +1908,10 @@ extern "C" fn tf_init_control_points(
     c2y: usize,
 ) -> *mut c_void {
     let tf = CAMediaTimingFunction::new(
-        read_f64(0, c1x),
-        read_f64(1, c1y),
-        read_f64(2, c2x),
-        read_f64(3, c2y),
+        read_f32(0, c1x) as f64,
+        read_f32(1, c1y) as f64,
+        read_f32(2, c2x) as f64,
+        read_f32(3, c2y) as f64,
     );
     store().lock().unwrap().timing_fns.insert(obj as usize, tf);
     obj
@@ -2000,6 +2090,10 @@ pub fn init_quartzcore_classes() -> &'static QuartzCoreClasses {
                 ("superlayer", layer_superlayer as *const c_void),
                 ("addSublayer:", layer_add_sublayer as *const c_void),
                 ("insertSublayer:atIndex:", layer_insert_sublayer_at as *const c_void),
+                ("insertSublayer:above:", layer_insert_sublayer_above as *const c_void),
+                ("insertSublayer:below:", layer_insert_sublayer_below as *const c_void),
+                ("contentsRect", layer_contents_rect as *const c_void),
+                ("setContentsRect:", layer_set_contents_rect as *const c_void),
                 ("removeFromSuperlayer", layer_remove_from_superlayer as *const c_void),
                 ("addAnimation:forKey:", layer_add_animation as *const c_void),
                 ("animationForKey:", layer_animation_for_key as *const c_void),

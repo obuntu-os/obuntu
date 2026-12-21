@@ -453,6 +453,12 @@ fn key_index(name: &str) -> usize {
     KEYS.iter().position(|k| k.name == name).expect("environment key")
 }
 
+/// Evaluates `f` with `\\.isEnabled` false.
+pub fn with_disabled<R>(f: impl FnOnce() -> R) -> R {
+    let off = Value::init_with(crate::types::bool_t(), |p| unsafe { *(p as *mut u8) = 0 });
+    with_override(key_index("isEnabled"), std::rc::Rc::new(off), f)
+}
+
 /// Getter of built-in key `K` (self by address).
 extern "C" fn builtin_get<const K: usize>(f: &mut SwiftFrame) {
     let name = KEYS[K].name;

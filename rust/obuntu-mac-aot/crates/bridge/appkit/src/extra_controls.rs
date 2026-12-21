@@ -57,8 +57,7 @@ extern "C" fn get_selected(obj: *mut c_void, _: *const c_char, _: usize, _: usiz
     ctrl_state().lock().unwrap().selected_index.get(&(obj as usize)).copied().unwrap_or(-1) as usize as *mut c_void
 }
 extern "C" fn set_double_val(obj: *mut c_void, _: *const c_char, bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let fp0 = obuntu_abi_objc::dispatch::msg_fp_args()[0];
-    let v = if fp0 != 0.0 { fp0 } else { f64::from_bits(bits as u64) };
+    let v = obuntu_abi_objc::dispatch::msg_f64(0, bits);
     ctrl_state().lock().unwrap().double_val.insert(obj as usize, v);
     std::ptr::null_mut()
 }
@@ -66,8 +65,7 @@ extern "C" fn get_double_val(obj: *mut c_void, _: *const c_char) -> f64 {
     ctrl_state().lock().unwrap().double_val.get(&(obj as usize)).copied().unwrap_or(0.0)
 }
 extern "C" fn set_min_val(obj: *mut c_void, _: *const c_char, bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let fp0 = obuntu_abi_objc::dispatch::msg_fp_args()[0];
-    let v = if fp0 != 0.0 { fp0 } else { f64::from_bits(bits as u64) };
+    let v = obuntu_abi_objc::dispatch::msg_f64(0, bits);
     ctrl_state().lock().unwrap().min_max.entry(obj as usize).or_insert((0.0, 100.0)).0 = v;
     std::ptr::null_mut()
 }
@@ -75,8 +73,7 @@ extern "C" fn get_min_val(obj: *mut c_void, _: *const c_char) -> f64 {
     ctrl_state().lock().unwrap().min_max.get(&(obj as usize)).map(|v| v.0).unwrap_or(0.0)
 }
 extern "C" fn set_max_val(obj: *mut c_void, _: *const c_char, bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let fp0 = obuntu_abi_objc::dispatch::msg_fp_args()[0];
-    let v = if fp0 != 0.0 { fp0 } else { f64::from_bits(bits as u64) };
+    let v = obuntu_abi_objc::dispatch::msg_f64(0, bits);
     ctrl_state().lock().unwrap().min_max.entry(obj as usize).or_insert((0.0, 100.0)).1 = v;
     std::ptr::null_mut()
 }

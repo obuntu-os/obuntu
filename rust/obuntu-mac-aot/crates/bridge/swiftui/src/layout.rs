@@ -106,7 +106,8 @@ pub enum Item {
 
 #[derive(Clone)]
 pub enum HitTarget {
-    Action(Rc<crate::swift::Closure>),
+    /// A button's action and position.
+    Button(Rc<crate::swift::Closure>, Rc<[u32]>),
     Toggle(Binding),
     Link(String),
     Tap(Rc<crate::swift::Closure>, usize),
@@ -497,10 +498,10 @@ pub fn place(node: &Node, r: Rect, env: &Env, out: &mut Vec<Item>) {
             }
         }
         Node::Modified(content, m) => place_modified(content, m, r, env, out),
-        Node::Button { label, action } => {
+        Node::Button { label, action, id, pressed } => {
             let plain = matches!(env.button_style, ButtonStyle::Plain | ButtonStyle::Borderless | ButtonStyle::Link);
             if !plain {
-                out.push(Item::Bezel { rect: r, style: env.button_style, pressed: false, tint: env.tint.clone(), disabled: env.disabled });
+                out.push(Item::Bezel { rect: r, style: env.button_style, pressed: *pressed, tint: env.tint.clone(), disabled: env.disabled });
             }
             let inner = if plain { r } else { r.inset(&Insets { top: 3.0, leading: 8.0, bottom: 3.0, trailing: 8.0 }) };
             let (lw, lh) = size(label, Proposal::new(inner.w, inner.h), env);
@@ -513,7 +514,7 @@ pub fn place(node: &Node, r: Rect, env: &Env, out: &mut Vec<Item>) {
             }
             place(label, lr, &e, out);
             if let (Some(a), false) = (action, env.disabled) {
-                out.push(Item::Hit { rect: r, target: HitTarget::Action(a.clone()) });
+                out.push(Item::Hit { rect: r, target: HitTarget::Button(a.clone(), id.clone()) });
             }
         }
         Node::Toggle { label, is_on } => {
