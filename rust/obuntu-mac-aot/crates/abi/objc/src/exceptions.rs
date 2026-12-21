@@ -364,7 +364,7 @@ mod escape_tests {
     }
 
     unsafe extern "C-unwind" fn raises(obj: *mut c_void) {
-        crate::sync_eh::objc_exception_throw(obj);
+        throw(obj);
     }
 
     #[test]
@@ -372,7 +372,6 @@ mod escape_tests {
         if cxx_abi("__cxa_throw").is_none() {
             return;
         }
-        set_unwinding_enabled(true);
         set_runloop_exception_reporter(reporter);
         obuntu_abi_darwin::guest_call::set_caught_exception_handler(handle_escaped_exception);
         let cls = crate::runtime::objc_getClass(c"NSObject".as_ptr());

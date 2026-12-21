@@ -49,7 +49,9 @@ opt-level = 2
 opt-level = 3
 lto = "thin"
 codegen-units = 1
-panic = "abort"
+# Guest Objective-C/C++ exceptions unwind through runtime frames (objc_exception_throw,
+# message dispatch, block trampolines); with panic=abort every such frame would abort.
+panic = "unwind"
 strip = false
 
 [profile.dev.package.obuntu-bridge-cg]
