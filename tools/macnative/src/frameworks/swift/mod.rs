@@ -44,6 +44,7 @@ pub mod swiftui;
 pub mod swiftui_ext;
 pub mod swiftui_full;
 pub mod swiftui_views;
+pub mod swiftui_env;
 pub mod tipkit;
 #[cfg(test)]
 mod zz_probe;
@@ -149,6 +150,9 @@ pub fn resolve(name: &str) -> Option<u64> {
         return Some(a);
     }
     if let Some(a) = combine::resolve(name) {
+        return Some(a);
+    }
+    if let Some(a) = swiftui_env::resolve(name) {
         return Some(a);
     }
     if let Some(a) = swiftui_views::resolve(name) {
