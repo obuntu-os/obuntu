@@ -65,6 +65,11 @@ extern "C" fn dock_tile_set_content_view(_: *mut c_void, _: *const c_char, view:
     std::ptr::null_mut()
 }
 static APP_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// Whether `-[NSApplication run]` is running its event loop.
+pub fn is_running() -> bool {
+    APP_RUNNING.load(Ordering::Acquire)
+}
 static APP_ACTIVE: AtomicBool = AtomicBool::new(false);
 static APP_FINISHED_LAUNCHING: AtomicBool = AtomicBool::new(false);
 
@@ -352,8 +357,12 @@ extern "C" fn app_run(app: *mut c_void, sel: *const c_char, _: usize, _: usize, 
             let need = map.iter().filter(|(_, w)| w.visible && !w.closed && w.wayland.is_none()).map(|(&id, _)| id).collect();
             (need, first)
         };
-        for id in need_wl {
-            let _ = attach_and_present_wayland(id);
+        // Without a compositor there is nothing to attach to; trying would re-render every
+        // window on every loop pass.
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            for id in need_wl {
+                let _ = attach_and_present_wayland(id);
+            }
         }
         if let (Some(ref p), Some(wid)) = (&shot_path, current_first.or(first_win)) {
             if !shot_saved || last_shot.elapsed() >= Duration::from_millis(750) {
@@ -489,6 +498,7 @@ fn auto_close_tick(app: *mut c_void, elapsed: Duration, limit: Duration) {
     if !REQUESTED.swap(true, Ordering::AcqRel) {
         // Dispatched, not called: NSApplication subclasses (CEF/Chromium apps) override
         // `terminate:` to run their own shutdown before calling super.
+        trace_app(format_args!("auto-close: sending -terminate: after {elapsed:?}"));
         objc_msgSend(app, intern_sel("terminate:"), 0, 0, 0, 0);
         return;
     }

@@ -199,7 +199,30 @@ fn ensure_wayland_app_id() {
     });
 }
 
+/// Windows whose compositor connection failed, and when; retried after a pause rather than
+/// on every pass of the event loop.
+fn attach_failures() -> &'static Mutex<HashMap<usize, Instant>> {
+    static F: OnceLock<Mutex<HashMap<usize, Instant>>> = OnceLock::new();
+    F.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 pub fn attach_and_present_wayland(win_ptr: usize) -> Result<(), String> {
+    let has_surface = windows().lock().unwrap().get(&win_ptr).is_some_and(|w| w.wayland.is_some());
+    if !has_surface {
+        if let Some(t) = attach_failures().lock().unwrap().get(&win_ptr) {
+            if t.elapsed() < Duration::from_secs(2) {
+                return Err("compositor connection failed recently".into());
+            }
+        }
+    }
+    let r = attach_and_present_wayland_inner(win_ptr);
+    if r.is_err() && !has_surface {
+        attach_failures().lock().unwrap().insert(win_ptr, Instant::now());
+    }
+    r
+}
+
+fn attach_and_present_wayland_inner(win_ptr: usize) -> Result<(), String> {
     ensure_wayland_app_id();
     composite_window(win_ptr);
     let mut map = windows().lock().unwrap();
@@ -227,6 +250,19 @@ pub fn window_rgba_snapshot(win_ptr: usize) -> Option<(u32, u32, Vec<u8>)> {
 
 /// Save a composited `NSWindow` frame to PPM or PNG for automated visual verification.
 pub fn save_window_screenshot(win_ptr: usize, path: &Path) -> std::io::Result<()> {
+    if std::env::var_os("OBUNTU_MAC_TRACE_VIEWS").is_some() {
+        let (cv, cvc, wc, title) = windows()
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&win_ptr).map(|w| (w.content_view, w.content_view_controller, w.window_controller, w.title.clone())))
+            .unwrap_or_default();
+        let cname = |o: usize| -> String {
+            let c = obuntu_abi_objc::runtime::object_getClass(o as *const c_void);
+            if o == 0 || c.is_null() { "nil".into() } else { unsafe { std::ffi::CStr::from_ptr(obuntu_abi_objc::runtime::class_getName(c)) }.to_string_lossy().into_owned() }
+        };
+        eprintln!("[views] window {win_ptr:#x} {} \"{title}\" controller={} contentViewController={}:", cname(win_ptr), cname(wc), cname(cvc));
+        crate::state::dump_view_tree(cv, 1);
+    }
     let Some((w, h, rgba)) = window_rgba_snapshot(win_ptr) else {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unknown NSWindow"));
     };

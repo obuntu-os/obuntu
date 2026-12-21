@@ -114,7 +114,17 @@ impl CGContext {
     pub fn clip_to_rect(&mut self, rect: CGRect) {
         let (x0, y0) = self.gstate.ctm.apply(rect.origin.x, rect.origin.y);
         let (x1, y1) = self.gstate.ctm.apply(rect.origin.x + rect.size.width, rect.origin.y + rect.size.height);
-        self.gstate.clip_rect = Some(CGRect::new(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs()));
+        let r = CGRect::new(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs());
+        // Clipping only ever shrinks the clip region (CGContextClipToRect intersects).
+        self.gstate.clip_rect = Some(match self.gstate.clip_rect {
+            Some(c) => {
+                let (l, t) = (c.origin.x.max(r.origin.x), c.origin.y.max(r.origin.y));
+                let rgt = (c.origin.x + c.size.width).min(r.origin.x + r.size.width);
+                let bot = (c.origin.y + c.size.height).min(r.origin.y + r.size.height);
+                CGRect::new(l, t, (rgt - l).max(0.0), (bot - t).max(0.0))
+            }
+            None => r,
+        });
     }
 
     pub fn reset_clip(&mut self) {

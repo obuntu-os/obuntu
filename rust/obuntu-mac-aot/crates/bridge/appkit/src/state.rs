@@ -343,7 +343,83 @@ pub fn extract_string(ptr: *const c_void) -> String {
 }
 
 /// Render an `NSView` hierarchy recursively onto `ctx` using CoreGraphics + FreeType/HarfBuzz.
+/// Composites a window's content view and its subtree into `ctx` (top-left origin,
+/// y down). The root fills the window from its top-left corner.
 pub fn render_view_tree(view_ptr: usize, ctx: &mut CGContext) {
+    render_view(view_ptr, ctx, None);
+}
+
+/// `OBUNTU_MAC_TRACE_VIEWS`: prints a view subtree (class, frame, layer, drawRect override).
+pub fn dump_view_tree(view_ptr: usize, depth: usize) {
+    let v = store().lock().ok().and_then(|st| st.views.get(&view_ptr).cloned());
+    let cls = object_getClass(view_ptr as *const c_void);
+    let name = if cls.is_null() {
+        "?".into()
+    } else {
+        unsafe { CStr::from_ptr(obuntu_abi_objc::runtime::class_getName(cls)) }.to_string_lossy().into_owned()
+    };
+    let imp = if cls.is_null() { 0 } else { obuntu_abi_objc::runtime::class_getMethodImplementation(cls, intern_sel("drawRect:")) as usize };
+    let draws = imp != 0 && imp != view_draw_rect_base as *const () as usize;
+    match v {
+        Some(v) => eprintln!(
+            "[views] {:indent$}{name} {view_ptr:#x} frame=({:.0},{:.0} {:.0}x{:.0}) hidden={} layer={:#x} wantsLayer={} drawRect={draws} subviews={}",
+            "",
+            v.frame.origin.x,
+            v.frame.origin.y,
+            v.frame.size.width,
+            v.frame.size.height,
+            v.hidden,
+            v.objc_layer,
+            v.wants_layer,
+            v.subviews.len(),
+            indent = depth * 2
+        ),
+        None => eprintln!("[views] {:indent$}{name} {view_ptr:#x} (untracked) drawRect={draws}", "", indent = depth * 2),
+    }
+    let subs = store().lock().ok().and_then(|st| st.views.get(&view_ptr).map(|v| v.subviews.clone())).unwrap_or_default();
+    for s in subs {
+        dump_view_tree(s, depth + 1);
+    }
+}
+
+/// `drawRect:` that `NSView` itself implements: drawing nothing.
+pub extern "C" fn view_draw_rect_base(_: *mut c_void, _: *const c_char, _r: CGRect) {}
+
+fn view_is_flipped(view: usize) -> bool {
+    objc_msgSend(view as *mut c_void, intern_sel("isFlipped"), 0, 0, 0, 0) as usize & 0xff != 0
+}
+
+/// Calls the view's own `-drawRect:` (an app override) with an `NSGraphicsContext` for
+/// `ctx` current, in the view's coordinate system: origin at the bottom-left and y up, or
+/// top-left and y down when the view is flipped, clipped to its bounds.
+fn call_draw_rect(view: usize, ctx: &mut CGContext, w: f64, h: f64, flipped: bool) {
+    let sel = intern_sel("drawRect:");
+    let cls = object_getClass(view as *const c_void);
+    if cls.is_null() {
+        return;
+    }
+    let imp = obuntu_abi_objc::runtime::class_getMethodImplementation(cls, sel) as usize;
+    if imp == 0 || imp == view_draw_rect_base as *const () as usize || !class_respondsToSelector(cls, sel) {
+        return;
+    }
+    ctx.save_gstate();
+    ctx.clip_to_rect(CGRect::new(0.0, 0.0, w, h));
+    if !flipped {
+        ctx.translate_ctm(0.0, h);
+        ctx.scale_ctm(1.0, -1.0);
+    }
+    let gfx_cls = objc_getClass(c"NSGraphicsContext".as_ptr()) as *mut c_void;
+    let gfx = objc_msgSend(gfx_cls, intern_sel("graphicsContextWithCGContext:flipped:"), ctx as *mut CGContext as usize, flipped as usize, 0, 0);
+    let prev = objc_msgSend(gfx_cls, intern_sel("currentContext"), 0, 0, 0, 0);
+    objc_msgSend(gfx_cls, intern_sel("setCurrentContext:"), gfx as usize, 0, 0, 0);
+    let rect = obuntu_abi_darwin::guest_call::GuestRect { x: 0.0, y: 0.0, w, h };
+    obuntu_abi_darwin::guest_call::call_c_with_rect(imp, &[view as u64, sel as u64], rect);
+    objc_msgSend(gfx_cls, intern_sel("setCurrentContext:"), prev as usize, 0, 0, 0);
+    ctx.restore_gstate();
+}
+
+/// Renders one view. `parent` is the superview's (height, flipped); `None` for the root.
+fn render_view(view_ptr: usize, ctx: &mut CGContext, parent: Option<(f64, bool)>) {
     let view = {
         let Ok(st) = store().lock() else { return; };
         st.views.get(&view_ptr).cloned()
@@ -352,10 +428,18 @@ pub fn render_view_tree(view_ptr: usize, ctx: &mut CGContext) {
     if v.hidden {
         return;
     }
+    let (w, h) = (v.frame.size.width, v.frame.size.height);
+    // Cocoa frames are in the superview's coordinates: measured from its bottom edge unless
+    // the superview is flipped.
+    let top = match parent {
+        None => 0.0,
+        Some((_, true)) => v.frame.origin.y,
+        Some((ph, false)) => ph - v.frame.origin.y - h,
+    };
 
     ctx.save_gstate();
-    ctx.translate_ctm(v.frame.origin.x, v.frame.origin.y);
-    let local = CGRect::new(0.0, 0.0, v.frame.size.width, v.frame.size.height);
+    ctx.translate_ctm(if parent.is_some() { v.frame.origin.x } else { 0.0 }, top);
+    let local = CGRect::new(0.0, 0.0, w, h);
 
     if let Some(ref layer) = v.layer {
         layer.composite(ctx);
@@ -380,15 +464,15 @@ pub fn render_view_tree(view_ptr: usize, ctx: &mut CGContext) {
 
     match v.kind {
         ViewKind::TextField if !v.text.is_empty() => {
-            let baseline_y = (v.frame.size.height * 0.5 + v.font_size * 0.35).max(v.font_size);
+            let baseline_y = (h * 0.5 + v.font_size * 0.35).max(v.font_size);
             draw_text_in_context(ctx, &v.text, &v.font_family, v.font_size, v.text_color, 4.0, baseline_y);
         }
         ViewKind::Button if !v.text.is_empty() => {
             let font = CTFont::new(&v.font_family, v.font_size);
             let line = CTLine::new(&v.text, font, Some(v.text_color));
             let text_w = line.measure_width();
-            let tx = ((v.frame.size.width - text_w) * 0.5).max(6.0);
-            let ty = (v.frame.size.height * 0.5 + v.font_size * 0.35).max(v.font_size);
+            let tx = ((w - text_w) * 0.5).max(6.0);
+            let ty = (h * 0.5 + v.font_size * 0.35).max(v.font_size);
             line.draw_at(ctx, tx, ty);
         }
         ViewKind::Box if !v.text.is_empty() => {
@@ -397,11 +481,17 @@ pub fn render_view_tree(view_ptr: usize, ctx: &mut CGContext) {
         _ => {}
     }
 
+    let flipped = view_is_flipped(view_ptr);
+    call_draw_rect(view_ptr, ctx, w, h, flipped);
+
+    if v.clips_to_bounds {
+        ctx.clip_to_rect(local);
+    }
     if v.document_view != 0 {
-        render_view_tree(v.document_view, ctx);
+        render_view(v.document_view, ctx, Some((h, flipped)));
     }
     for sub in v.subviews {
-        render_view_tree(sub, ctx);
+        render_view(sub, ctx, Some((h, flipped)));
     }
     ctx.restore_gstate();
 }

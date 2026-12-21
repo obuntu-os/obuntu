@@ -24,6 +24,8 @@ pub struct ObjcEmptyCache([usize; 2]);
 pub static OBJC_EMPTY_CACHE: ObjcEmptyCache = ObjcEmptyCache([0, 0]);
 
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
+    #[cfg(target_arch = "x86_64")]
+    obuntu_abi_darwin::guest_call::set_caught_exception_handler(exceptions::handle_escaped_exception);
     let entries: &[(&'static str, usize)] = &[
         ("_sel_registerName", selector::sel_registerName as *const () as usize),
         ("_sel_getName", selector::sel_getName as *const () as usize),

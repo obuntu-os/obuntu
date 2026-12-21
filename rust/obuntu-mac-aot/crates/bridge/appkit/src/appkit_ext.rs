@@ -47,6 +47,10 @@ extern "C" fn view_set_needs_display_in_rect(obj: *mut c_void, _: *const c_char,
     send(obj, "setNeedsDisplay:", 1);
 }
 
+extern "C" fn view_display(obj: *mut c_void, _: *const c_char) {
+    crate::views::mark_window_of_view_dirty(obj as usize);
+}
+
 extern "C" fn view_set_frame_origin(obj: *mut c_void, _: *const c_char, x: f64, y: f64) {
     let size = {
         let st = crate::state::store().lock().unwrap();
@@ -171,7 +175,51 @@ extern "C" fn app_icon_image(app: *mut c_void, _: *const c_char) -> *mut c_void 
             return img;
         }
     }
+    // A bundle without an icon shows the system's generic application icon.
+    if let Some(path) = generic_app_icon_path() {
+        let p = nsstring_from_str(&path);
+        let img = send(send(image_cls, "alloc", 0), "initWithContentsOfFile:", p as usize);
+        objc_release(p);
+        if !img.is_null() {
+            store(app, "applicationIconImage", Kind::Strong, img as u64);
+            objc_release(img);
+            return load(app, "applicationIconImage") as *mut c_void;
+        }
+    }
     std::ptr::null_mut()
+}
+
+/// The desktop icon theme's generic executable icon (freedesktop icon naming), largest
+/// available rendition first.
+fn generic_app_icon_path() -> Option<String> {
+    let mut themes: Vec<String> = Vec::new();
+    if let Ok(t) = std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "icon-theme"]).output() {
+        let name = String::from_utf8_lossy(&t.stdout).trim().trim_matches('\'').to_string();
+        if !name.is_empty() {
+            themes.push(name);
+        }
+    }
+    themes.extend(["Adwaita", "hicolor"].map(String::from));
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(std::path::Path::new(&home).join(".local/share/icons"));
+    }
+    roots.push("/usr/share/icons".into());
+    for theme in &themes {
+        for root in &roots {
+            for size in ["512x512", "256x256", "scalable", "128x128", "96x96", "64x64", "48x48", "32x32", "16x16"] {
+                for ctx in ["apps", "mimetypes"] {
+                    for ext in ["png", "svg"] {
+                        let p = root.join(theme).join(size).join(ctx).join(format!("application-x-executable.{ext}"));
+                        if p.is_file() {
+                            return Some(p.to_string_lossy().into_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 extern "C" fn app_set_icon_image(app: *mut c_void, _: *const c_char, img: *mut c_void) {
@@ -208,6 +256,290 @@ extern "C" fn app_accessibility_names(_: *mut c_void, _: *const c_char) -> *mut 
 extern "C" fn app_register_services(app: *mut c_void, _: *const c_char, send_types: *mut c_void, return_types: *mut c_void) {
     store(app, "servicesSendTypes", Kind::Copy, send_types as u64);
     store(app, "servicesReturnTypes", Kind::Copy, return_types as u64);
+}
+
+// --- Actions and the responder chain ---
+
+fn responds(obj: *mut c_void, sel: *const c_char) -> bool {
+    if obj.is_null() {
+        return false;
+    }
+    let cls = obuntu_abi_objc::runtime::object_getClass(obj as *const c_void);
+    !cls.is_null() && obuntu_abi_objc::runtime::class_respondsToSelector(cls, sel)
+}
+
+/// The object that handles `action` when no target is given: the key window's first
+/// responder and its `nextResponder` chain, the key window and its delegate, the main
+/// window likewise, then the application and its delegate.
+pub fn target_for_action(action: *const c_char) -> *mut c_void {
+    let app = crate::app::shared_application();
+    let mut seen = Vec::new();
+    for win_sel in ["keyWindow", "mainWindow"] {
+        let win = send(app, win_sel, 0);
+        if win.is_null() || seen.contains(&(win as usize)) {
+            continue;
+        }
+        seen.push(win as usize);
+        let mut r = send(win, "firstResponder", 0);
+        for _ in 0..64 {
+            if r.is_null() {
+                break;
+            }
+            if responds(r, action) {
+                return r;
+            }
+            r = send(r, "nextResponder", 0);
+        }
+        if responds(win, action) {
+            return win;
+        }
+        let del = send(win, "delegate", 0);
+        if responds(del, action) {
+            return del;
+        }
+        let wc = send(win, "windowController", 0);
+        if responds(wc, action) {
+            return wc;
+        }
+    }
+    if responds(app, action) {
+        return app;
+    }
+    let del = send(app, "delegate", 0);
+    if responds(del, action) {
+        return del;
+    }
+    std::ptr::null_mut()
+}
+
+extern "C" fn app_target_for_action(_: *mut c_void, _: *const c_char, action: *const c_char) -> *mut c_void {
+    target_for_action(action)
+}
+
+extern "C" fn app_target_for_action_to_from(_: *mut c_void, _: *const c_char, action: *const c_char, to: *mut c_void, _from: *mut c_void) -> *mut c_void {
+    if !to.is_null() {
+        return if responds(to, action) { to } else { std::ptr::null_mut() };
+    }
+    target_for_action(action)
+}
+
+/// `-sendAction:to:from:`: sends `action` with `sender` to `target`, or along the
+/// responder chain when `target` is nil. Returns whether anyone handled it.
+extern "C" fn app_send_action(_: *mut c_void, _: *const c_char, action: *const c_char, to: *mut c_void, from: *mut c_void) -> bool {
+    if action.is_null() {
+        return false;
+    }
+    let target = if to.is_null() { target_for_action(action) } else { to };
+    if target.is_null() || !responds(target, action) {
+        return false;
+    }
+    objc_msgSend(target, action, from as usize, 0, 0, 0);
+    true
+}
+
+extern "C" fn app_try_to_perform(app: *mut c_void, _: *const c_char, action: *const c_char, obj: *mut c_void) -> bool {
+    for t in [app, send(app, "delegate", 0)] {
+        if responds(t, action) {
+            objc_msgSend(t, action, obj as usize, 0, 0, 0);
+            return true;
+        }
+    }
+    false
+}
+
+// --- Menu validation ---
+
+/// `-[NSMenu update]`: when the menu auto-enables items, enables each item whose action
+/// has a handler that accepts it via `validateMenuItem:` / `validateUserInterfaceItem:`.
+/// (The delegate's `menuNeedsUpdate:` belongs to opening the menu, not to `-update`.)
+extern "C" fn menu_update(menu: *mut c_void, _: *const c_char) {
+    let auto = objc_msgSend(menu, intern_sel("autoenablesItems"), 0, 0, 0, 0) as usize & 0xff != 0;
+    let items = obuntu_abi_foundation::collections::nsarray_to_vec(send(menu, "itemArray", 0)).unwrap_or_default();
+    for item in items {
+        let sub = send(item, "submenu", 0);
+        if !sub.is_null() {
+            menu_update(sub, std::ptr::null());
+        }
+        if !auto {
+            continue;
+        }
+        let action = send(item, "action", 0) as *const c_char;
+        if action.is_null() {
+            continue;
+        }
+        let explicit = send(item, "target", 0);
+        let target = if explicit.is_null() { target_for_action(action) } else { explicit };
+        let mut enabled = !target.is_null() && responds(target, action);
+        if enabled {
+            for v in ["validateMenuItem:", "validateUserInterfaceItem:"] {
+                let vs = intern_sel(v);
+                if responds(target, vs) {
+                    enabled = objc_msgSend(target, vs, item as usize, 0, 0, 0) as usize & 0xff != 0;
+                    break;
+                }
+            }
+        }
+        send(item, "setEnabled:", enabled as usize);
+    }
+}
+
+// --- Modal sessions ---
+
+pub const NS_MODAL_RESPONSE_STOP: isize = -1000;
+pub const NS_MODAL_RESPONSE_ABORT: isize = -1001;
+pub const NS_MODAL_RESPONSE_CONTINUE: isize = -1002;
+
+struct ModalSession {
+    window: usize,
+    response: Option<isize>,
+}
+
+fn modal_stack() -> &'static Mutex<Vec<ModalSession>> {
+    static S: std::sync::OnceLock<Mutex<Vec<ModalSession>>> = std::sync::OnceLock::new();
+    S.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn stop_top_modal(code: isize) {
+    if let Some(top) = modal_stack().lock().unwrap().last_mut() {
+        top.response.get_or_insert(code);
+    }
+}
+
+extern "C" fn app_begin_modal(_: *mut c_void, _: *const c_char, win: *mut c_void) -> *mut c_void {
+    if win.is_null() {
+        return std::ptr::null_mut();
+    }
+    send(win, "center", 0);
+    send(win, "makeKeyAndOrderFront:", 0);
+    let mut st = modal_stack().lock().unwrap();
+    st.push(ModalSession { window: win as usize, response: None });
+    // The session token is the stack depth, which identifies it for runModalSession:.
+    st.len() as *mut c_void
+}
+
+/// Processes pending events and run-loop work once; `NSModalResponseContinue` until the
+/// session is stopped.
+extern "C" fn app_run_modal_session(app: *mut c_void, _: *const c_char, session: *mut c_void) -> isize {
+    pump_events_once(app, 0.0);
+    let st = modal_stack().lock().unwrap();
+    st.get((session as usize).wrapping_sub(1)).and_then(|s| s.response).unwrap_or(NS_MODAL_RESPONSE_CONTINUE)
+}
+
+extern "C" fn app_end_modal(_: *mut c_void, _: *const c_char, session: *mut c_void) {
+    let mut st = modal_stack().lock().unwrap();
+    let depth = session as usize;
+    if depth >= 1 && depth <= st.len() {
+        st.truncate(depth - 1);
+    }
+}
+
+/// Dispatches queued events and services the run loop for up to `wait` seconds.
+fn pump_events_once(app: *mut c_void, wait: f64) {
+    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let until = obuntu_abi_foundation::url_date::nsdate_from_unix_secs(unix + wait);
+    let ev = objc_msgSend(app, intern_sel("nextEventMatchingMask:untilDate:inMode:dequeue:"), usize::MAX, until as usize, 0, 1);
+    objc_release(until);
+    if !ev.is_null() {
+        send(app, "sendEvent:", ev as usize);
+    }
+}
+
+/// `-runModalForWindow:`: shows the window and runs events until `-stopModal`,
+/// `-abortModal` or `-stopModalWithCode:`; returns that code.
+extern "C" fn app_run_modal_for_window(app: *mut c_void, sel: *const c_char, win: *mut c_void) -> isize {
+    let session = app_begin_modal(app, sel, win);
+    if session.is_null() {
+        return NS_MODAL_RESPONSE_ABORT;
+    }
+    let code = loop {
+        let r = app_run_modal_session(app, sel, session);
+        if r != NS_MODAL_RESPONSE_CONTINUE {
+            break r;
+        }
+        pump_events_once(app, 0.016);
+        let gone = send(win, "isVisible", 0) as usize & 0xff == 0;
+        if gone && modal_stack().lock().unwrap().len() >= session as usize {
+            // Closing the window without a response stops the session as -stopModal would.
+            stop_top_modal(NS_MODAL_RESPONSE_STOP);
+        }
+    };
+    app_end_modal(app, sel, session);
+    code
+}
+
+extern "C" fn app_stop_modal(_: *mut c_void, _: *const c_char) {
+    stop_top_modal(NS_MODAL_RESPONSE_STOP);
+}
+extern "C" fn app_abort_modal(_: *mut c_void, _: *const c_char) {
+    stop_top_modal(NS_MODAL_RESPONSE_ABORT);
+}
+extern "C" fn app_stop_modal_with_code(_: *mut c_void, _: *const c_char, code: isize) {
+    stop_top_modal(code);
+}
+extern "C" fn app_modal_window(_: *mut c_void, _: *const c_char) -> *mut c_void {
+    modal_stack().lock().unwrap().last().map(|s| s.window).unwrap_or(0) as *mut c_void
+}
+
+// --- NSBundle images ---
+
+/// `-[NSBundle imageForResource:]`: the named image from the bundle's resources (any image
+/// extension, or an asset), as `+[NSImage imageNamed:]` resolves it for the main bundle.
+extern "C" fn bundle_image_for_resource(bundle: *mut c_void, _: *const c_char, name: *mut c_void) -> *mut c_void {
+    let n = crate::state::extract_string(name);
+    if n.is_empty() {
+        return std::ptr::null_mut();
+    }
+    let image_cls = class("NSImage") as *mut c_void;
+    let base = std::path::Path::new(&n);
+    let candidates: Vec<(String, String)> = if base.extension().is_some() {
+        vec![(base.file_stem().unwrap_or_default().to_string_lossy().into_owned(), base.extension().unwrap_or_default().to_string_lossy().into_owned())]
+    } else {
+        ["png", "pdf", "tiff", "jpg", "icns", "gif", "heic"].iter().map(|e| (n.clone(), e.to_string())).collect()
+    };
+    for (stem, ext) in candidates {
+        let (s, e) = (nsstring_from_str(&stem), nsstring_from_str(&ext));
+        let path = objc_msgSend(bundle, intern_sel("pathForResource:ofType:"), s as usize, e as usize, 0, 0);
+        objc_release(s);
+        objc_release(e);
+        if !path.is_null() {
+            let img = send(send(image_cls, "alloc", 0), "initWithContentsOfFile:", path as usize);
+            if !img.is_null() {
+                return objc_autorelease(img);
+            }
+        }
+    }
+    let main = send(class("NSBundle") as *mut c_void, "mainBundle", 0);
+    if main == bundle {
+        return send(image_cls, "imageNamed:", name as usize);
+    }
+    std::ptr::null_mut()
+}
+
+// --- Exceptions in the run loop ---
+
+/// `-[NSApplication reportException:]`: logs the exception, as AppKit does for exceptions
+/// raised while it runs the event loop.
+extern "C" fn app_report_exception(_: *mut c_void, _: *const c_char, exc: *mut c_void) {
+    let text = |sel: &str| crate::state::extract_string(send(exc, sel, 0));
+    eprintln!("[NSApplication reportException:] *** {}: {}", text("name"), text("reason"));
+}
+
+/// Reporter for exceptions escaping run-loop callouts on the main thread while
+/// `-[NSApplication run]` is active.
+fn report_runloop_exception(obj: *mut c_void) -> bool {
+    extern "C" {
+        fn gettid() -> i32;
+        fn getpid() -> i32;
+    }
+    if unsafe { gettid() != getpid() } || !crate::app::is_running() {
+        return false;
+    }
+    let app = crate::app::shared_application();
+    if app.is_null() {
+        return false;
+    }
+    send(app, "reportException:", obj as usize);
+    true
 }
 
 // --- NSRunningApplication ---
@@ -260,6 +592,9 @@ pub fn register() {
     }
     add_method(view, "setNeedsDisplayInRect:", view_set_needs_display_in_rect as *const c_void);
     add_method(view, "setFrameOrigin:", view_set_frame_origin as *const c_void);
+    for sel in ["display", "displayIfNeeded", "setNeedsLayout:", "layoutSubtreeIfNeeded"] {
+        add_method(view, sel, view_display as *const c_void);
+    }
     properties(view, Kind::Copy, &["identifier", "toolTip"]);
 
     let button = class("NSButton");
@@ -290,6 +625,38 @@ pub fn register() {
     add_method(app, "accessibilityAttributeValue:", app_accessibility_value as *const c_void);
     add_method(app, "accessibilityAttributeNames", app_accessibility_names as *const c_void);
     add_method(app, "registerServicesMenuSendTypes:returnTypes:", app_register_services as *const c_void);
+
+    add_method(app, "reportException:", app_report_exception as *const c_void);
+    obuntu_abi_objc::exceptions::set_runloop_exception_reporter(report_runloop_exception);
+    add_method(app, "targetForAction:", app_target_for_action as *const c_void);
+    add_method(app, "targetForAction:to:from:", app_target_for_action_to_from as *const c_void);
+    add_method(app, "sendAction:to:from:", app_send_action as *const c_void);
+    add_method(app, "tryToPerform:with:", app_try_to_perform as *const c_void);
+    add_method(app, "beginModalSessionForWindow:", app_begin_modal as *const c_void);
+    add_method(app, "runModalSession:", app_run_modal_session as *const c_void);
+    add_method(app, "endModalSession:", app_end_modal as *const c_void);
+    add_method(app, "runModalForWindow:", app_run_modal_for_window as *const c_void);
+    add_method(app, "stopModal", app_stop_modal as *const c_void);
+    add_method(app, "abortModal", app_abort_modal as *const c_void);
+    add_method(app, "stopModalWithCode:", app_stop_modal_with_code as *const c_void);
+    add_method(app, "modalWindow", app_modal_window as *const c_void);
+    add_method(menu, "update", menu_update as *const c_void);
+    add_method(class("NSBundle"), "imageForResource:", bundle_image_for_resource as *const c_void);
+    bool_is_properties(window, &[("movableByWindowBackground", false)]);
+    property(window, "preventsApplicationTerminationWhenModal", Kind::Int, None, 1);
+
+    for name in ["NSURLRequest", "NSMutableURLRequest"] {
+        let req = class(name);
+        property(req, "cachePolicy", Kind::Int, None, 0);
+        property(req, "networkServiceType", Kind::Int, None, 0);
+        property(req, "timeoutInterval", Kind::Real, None, 60.0f64.to_bits());
+        property(req, "HTTPShouldHandleCookies", Kind::Int, None, 1);
+        property(req, "HTTPShouldUsePipelining", Kind::Int, None, 0);
+        property(req, "allowsCellularAccess", Kind::Int, None, 1);
+        property(req, "allowsExpensiveNetworkAccess", Kind::Int, None, 1);
+        property(req, "allowsConstrainedNetworkAccess", Kind::Int, None, 1);
+        properties(req, Kind::Copy, &["mainDocumentURL"]);
+    }
 
     let running = class("NSRunningApplication");
     add_method(running, "executableArchitecture", running_app_arch as *const c_void);

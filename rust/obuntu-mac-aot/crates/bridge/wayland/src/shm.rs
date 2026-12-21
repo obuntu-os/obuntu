@@ -111,6 +111,11 @@ pub fn write_ppm(path: &Path, width: u32, height: u32, rgba: &[u8]) -> io::Resul
 
 /// Write an RGBA8888 pixel buffer to a valid PNG file (pure Rust, stored zlib blocks, zero deps).
 pub fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> io::Result<()> {
+    std::fs::write(path, png_bytes(width, height, rgba))
+}
+
+/// Encodes straight RGBA8888 pixels as a PNG (stored zlib blocks: valid for every reader).
+pub fn png_bytes(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     let row_bytes = (width as usize) * 4;
     let mut raw = Vec::with_capacity((height as usize) * (row_bytes + 1));
     for y in 0..height as usize {
@@ -134,7 +139,7 @@ pub fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> io::Resul
     push_png_chunk(&mut out, b"IHDR", &ihdr);
     push_png_chunk(&mut out, b"IDAT", &zlib);
     push_png_chunk(&mut out, b"IEND", &[]);
-    std::fs::write(path, out)
+    out
 }
 
 fn push_png_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
@@ -145,12 +150,21 @@ fn push_png_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
 }
 
 fn crc32(tag: &[u8; 4], data: &[u8]) -> u32 {
+    static TABLE: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
+    let t = TABLE.get_or_init(|| {
+        let mut t = [0u32; 256];
+        for (i, e) in t.iter_mut().enumerate() {
+            let mut c = i as u32;
+            for _ in 0..8 {
+                c = if (c & 1) != 0 { (c >> 1) ^ 0xedb8_8320 } else { c >> 1 };
+            }
+            *e = c;
+        }
+        t
+    });
     let mut c = 0xffff_ffffu32;
     for &b in tag.iter().chain(data.iter()) {
-        c ^= b as u32;
-        for _ in 0..8 {
-            c = if (c & 1) != 0 { (c >> 1) ^ 0xedb8_8320 } else { c >> 1 };
-        }
+        c = t[((c ^ b as u32) & 0xff) as usize] ^ (c >> 8);
     }
     !c
 }
