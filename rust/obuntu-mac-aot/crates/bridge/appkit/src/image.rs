@@ -1273,3 +1273,10 @@ pub fn register_image_classes(ns_obj: *const ObjcClass) -> *const ObjcClass {
 
     image
 }
+
+/// The point size and bitmap (`CGImage*`) of an `NSImage`, for renderers outside AppKit.
+pub fn image_bitmap(obj: usize) -> Option<((f64, f64), usize)> {
+    let st = img_store().lock().unwrap();
+    let ist = st.images.get(&obj)?;
+    Some(((ist.size.width, ist.size.height), ist.cg_image))
+}

@@ -222,6 +222,7 @@ impl PublishedBox {
             }
         }
         combine_subject_send(self.subject, self.value_ptr as usize);
+        notify_published_change();
     }
 
     fn read_value(&self, dst: *mut u8) {
@@ -953,7 +954,25 @@ extern "C" fn body_published_enclosing_set(f: &mut SwiftFrame) {
     unsafe { (*pbox).write_value(new_val_ptr) };
 }
 
-extern "C" fn published_modify_coro_resume(_buf: *mut c_void, _abort: bool) {}
+extern "C" fn published_modify_coro_resume(_buf: *mut c_void, _abort: bool) {
+    notify_published_change();
+}
+
+static PUBLISHED_OBSERVER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Registers a function called after any `@Published` property changes (UI frameworks
+/// re-evaluate views that read observable objects).
+pub fn set_published_change_observer(observer: fn()) {
+    PUBLISHED_OBSERVER.store(observer as usize, std::sync::atomic::Ordering::Release);
+}
+
+fn notify_published_change() {
+    let f = PUBLISHED_OBSERVER.load(std::sync::atomic::Ordering::Acquire);
+    if f != 0 {
+        let f: fn() = unsafe { std::mem::transmute(f) };
+        f();
+    }
+}
 
 /// `Published<Value>.subscript(_enclosingInstance:wrapped:storage:)` `_modify` coroutine (`...uiMZ`)
 extern "C" fn body_published_enclosing_modify(f: &mut SwiftFrame) {
@@ -2192,7 +2211,7 @@ mod tests {
 
         // 6. DeveloperToolsSupport.ImageResource & ColorResource (24B resilient structs)
         let mut sui_syms = HashMap::new();
-        crate::swiftui::register_swiftui_symbols(&mut sui_syms);
+        crate::developer_tools::register_developer_tools_symbols(&mut sui_syms);
         for name in [
             "_$s21DeveloperToolsSupport13ImageResourceVMa",
             "_$s21DeveloperToolsSupport13ImageResourceVMn",
@@ -2206,13 +2225,11 @@ mod tests {
             "_$s21DeveloperToolsSupport13ColorResourceV4name6bundleACSS_So8NSBundleCtcfC",
             "_$sSo7NSImageC6AppKitE8resourceAB21DeveloperToolsSupport13ImageResourceV_tcfC",
             "_$sSo7NSColorC6AppKitE8resourceAB21DeveloperToolsSupport13ColorResourceV_tcfC",
-            "_$s7SwiftUI5ImageVyAC21DeveloperToolsSupport0C8ResourceVcfC",
-            "_$s7SwiftUI5ColorVyAC21DeveloperToolsSupport0C8ResourceVcfC",
         ] {
             assert!(sui_syms.contains_key(name), "missing DeveloperToolsSupport symbol: {name}");
         }
-        assert_eq!(metadata_size(crate::swiftui::swiftui_types().t_image_resource.meta), 24);
-        assert_eq!(metadata_size(crate::swiftui::swiftui_types().t_color_resource.meta), 24);
+        assert_eq!(metadata_size(sui_syms["_$s21DeveloperToolsSupport13ImageResourceVN"] as *const c_void), 24);
+        assert_eq!(metadata_size(sui_syms["_$s21DeveloperToolsSupport13ColorResourceVN"] as *const c_void), 24);
         let icon_name = crate::stdlib::SwiftString::from_bytes(b"DevIcon");
         let mut res_out = [0u64; 3];
         call_swift_thunk(

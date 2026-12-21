@@ -5,33 +5,59 @@
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
 pub struct SwiftFrame {
-    /// System V integer arguments: `rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9`.
+    /// Integer argument registers: `rdi, rsi, rdx, rcx, r8, r9` (x86_64) or `x0..x5` (arm64).
     pub gpr: [u64; 6],
-    /// Indirect result pointer (`rax` on x86_64 `swiftcc`).
+    /// Indirect result pointer (`rax` / `x8`).
     pub indirect: u64,
-    /// `swiftself` (`r13` on x86_64 `swiftcc`).
+    /// `swiftself` (`r13` / `x20`).
     pub self_: u64,
-    /// `swifterror` (`r12` on x86_64 `swiftcc`).
+    /// `swifterror` (`r12` / `x21`).
     pub error: u64,
-    /// `swiftasync` (`r14` on x86_64 `swiftcc`).
+    /// `swiftasync` (`r14` / `x22`).
     pub async_ctx: u64,
-    /// Integer return values: `rax`, `rdx`, `rcx`, `r8`.
+    /// Integer return values: `rax, rdx, rcx, r8` / `x0..x3`.
     pub ret: [u64; 4],
-    /// Floating-point arguments (`xmm0..xmm3`, raw bits).
-    pub xmm: [u64; 4],
-    /// Floating-point return values (`xmm0..xmm1`, raw bits).
-    pub fret: [u64; 2],
+    /// Floating-point arguments (`xmm0..xmm7` / `v0..v7`, raw bits).
+    pub xmm: [u64; 8],
+    /// Floating-point return values (`xmm0..xmm3` / `v0..v3`, raw bits).
+    pub fret: [u64; 4],
+    /// Address of the first stack-passed argument.
+    pub stack: u64,
+    /// arm64's 7th and 8th integer argument registers (`x6`, `x7`).
+    pub gpr_ext: [u64; 2],
+    /// Calling architecture: 0 = x86_64, 1 = arm64.
+    pub arch: u64,
 }
 
 impl SwiftFrame {
+    /// Integer argument `idx`, including those passed in arm64's extra registers or on the
+    /// stack.
     #[inline]
     pub fn arg(&self, idx: usize) -> u64 {
-        self.gpr[idx]
+        if idx < 6 {
+            return self.gpr[idx];
+        }
+        let regs = if self.arch == 1 { 8 } else { 6 };
+        if idx < regs {
+            return self.gpr_ext[idx - 6];
+        }
+        if self.stack < 0x1000 {
+            return 0;
+        }
+        unsafe { *((self.stack as *const u64).add(idx - regs)) }
     }
 
     #[inline]
     pub fn f64_arg(&self, idx: usize) -> f64 {
-        f64::from_bits(self.xmm[idx])
+        f64::from_bits(self.xmm.get(idx).copied().unwrap_or(0))
+    }
+
+    /// Returns floating-point values in the first FP return registers.
+    #[inline]
+    pub fn ret_f64(&mut self, vals: &[f64]) {
+        for (i, v) in vals.iter().take(4).enumerate() {
+            self.fret[i] = v.to_bits();
+        }
     }
 
     #[inline]
@@ -72,7 +98,7 @@ std::arch::global_asm!(
     "obuntu_aot_swift_inbound:",
     "push rbp",
     "mov rbp, rsp",
-    "sub rsp, 160",
+    "sub rsp, 240",
     "mov [rsp + 0], rdi",
     "mov [rsp + 8], rsi",
     "mov [rsp + 16], rdx",
@@ -92,16 +118,29 @@ std::arch::global_asm!(
     "movq [rsp + 120], xmm1",
     "movq [rsp + 128], xmm2",
     "movq [rsp + 136], xmm3",
-    "mov [rsp + 144], rax",
-    "mov [rsp + 152], rax",
+    "movq [rsp + 144], xmm4",
+    "movq [rsp + 152], xmm5",
+    "movq [rsp + 160], xmm6",
+    "movq [rsp + 168], xmm7",
+    "mov [rsp + 176], rax",
+    "mov [rsp + 184], rax",
+    "mov [rsp + 192], rax",
+    "mov [rsp + 200], rax",
+    "lea r10, [rbp + 16]",
+    "mov [rsp + 208], r10",
+    "mov [rsp + 216], rax",
+    "mov [rsp + 224], rax",
+    "mov [rsp + 232], rax",
     "mov rdi, rsp",
     "call r11",
     "mov rax, [rsp + 80]",
     "mov rdx, [rsp + 88]",
     "mov rcx, [rsp + 96]",
     "mov r8, [rsp + 104]",
-    "movq xmm0, [rsp + 144]",
-    "movq xmm1, [rsp + 152]",
+    "movq xmm0, [rsp + 176]",
+    "movq xmm1, [rsp + 184]",
+    "movq xmm2, [rsp + 192]",
+    "movq xmm3, [rsp + 200]",
     "mov r12, [rsp + 64]",
     "leave",
     "ret",
@@ -416,4 +455,29 @@ fn swift_call_native(c: &SwiftCall) -> SwiftReturn {
 #[cfg(not(target_arch = "x86_64"))]
 fn swift_call_native(_c: &SwiftCall) -> SwiftReturn {
     SwiftReturn::default()
+}
+
+/// The Rust body behind a [`swift_entry!`] trampoline at `addr` (`lea r11, [rip+body]`
+/// followed by `jmp obuntu_aot_swift_inbound`), so callers on another architecture can build
+/// the [`SwiftFrame`] themselves and call the body directly.
+#[cfg(target_arch = "x86_64")]
+pub fn swift_entry_body(addr: usize) -> Option<extern "C" fn(&mut SwiftFrame)> {
+    if addr < 0x1000 {
+        return None;
+    }
+    let code = unsafe { std::slice::from_raw_parts(addr as *const u8, 12) };
+    if code[0..3] != [0x4c, 0x8d, 0x1d] || code[7] != 0xe9 {
+        return None;
+    }
+    let lea_disp = i32::from_le_bytes(code[3..7].try_into().ok()?) as isize;
+    let jmp_disp = i32::from_le_bytes(code[8..12].try_into().ok()?) as isize;
+    let body = (addr + 7).wrapping_add_signed(lea_disp);
+    let jmp_target = (addr + 12).wrapping_add_signed(jmp_disp);
+    extern "C" {
+        fn obuntu_aot_swift_inbound();
+    }
+    if jmp_target != obuntu_aot_swift_inbound as *const () as usize {
+        return None;
+    }
+    Some(unsafe { std::mem::transmute::<usize, extern "C" fn(&mut SwiftFrame)>(body) })
 }

@@ -266,6 +266,33 @@ impl<'a> Parser<'a> {
         (self.stack.is_empty() && top.is_type()).then_some(top)
     }
 
+    /// Parses a protocol conformance mangling (`<type> <protocol> <module>`, optionally
+    /// followed by a conditional generic signature): the conforming type and the
+    /// protocol's name.
+    fn parse_conformance(mut self) -> Option<(TypeNode, String)> {
+        if self.text.starts_with(b"_$s") {
+            self.pos = 3;
+        }
+        while self.pos < self.text.len() {
+            if matches!(self.peek(), b'R' | b'r' | b'l') {
+                break;
+            }
+            let node = self.operator()?;
+            self.stack.push(node);
+        }
+        let ty = self.stack.first()?.clone();
+        if !ty.is_type() {
+            return None;
+        }
+        const MODULES: [&str; 5] = ["SwiftUI", "Swift", "Foundation", "CoreGraphics", "SwiftUICore"];
+        let proto = self.stack[1..].iter().find_map(|n| match n {
+            TypeNode::Ident(s) if !MODULES.contains(&s.as_str()) => Some(s.clone()),
+            TypeNode::Known(k, b'P') => Some((*k).to_owned()),
+            _ => None,
+        })?;
+        Some((ty, proto))
+    }
+
     fn operator(&mut self) -> Option<TypeNode> {
         let c = self.next();
         match c {
@@ -845,6 +872,18 @@ fn standard_concurrency(c: u8) -> Option<TypeNode> {
         _ => return None,
     };
     Some(TypeNode::Known(key, kind))
+}
+
+/// Parses the conformance part of a `…Mc` / `…WP` symbol (without that suffix): the
+/// conforming type and the protocol name.
+pub fn parse_conformance_symbol(text: &[u8]) -> Option<(TypeNode, String)> {
+    Parser { text, base: text.as_ptr() as usize, pos: 0, stack: Vec::new(), subs: Vec::new(), words: Vec::new() }
+        .parse_conformance()
+}
+
+/// Registry key of a nominal type node, if it names one.
+pub fn nominal_key(node: &TypeNode) -> Option<String> {
+    canonical_name(node)
 }
 
 /// Parses a runtime type name. `base` is the address of `text` in memory, needed to follow
@@ -1548,6 +1587,20 @@ mod tests {
 
     fn parse(s: &[u8]) -> Option<TypeNode> {
         parse_type_name(s, s.as_ptr() as usize)
+    }
+
+    #[test]
+    fn parses_conformance_symbols() {
+        let (ty, p) = parse_conformance_symbol(b"_$s7SwiftUI10ScrollViewVyxGAA0D0AA").unwrap();
+        assert!(matches!(ty, TypeNode::Bound { .. }));
+        assert_eq!(p, "View");
+        let (ty, p) = parse_conformance_symbol(b"_$s7SwiftUI4TextVAA4ViewAA").unwrap();
+        assert_eq!(canonical_name(&ty).as_deref(), Some("7SwiftUI4TextV"));
+        assert_eq!(p, "View");
+        let (_, p) = parse_conformance_symbol(b"_$s7SwiftUI15ModifiedContentVyxq_GAA4ViewA2aERzAA0E8ModifierR_rl").unwrap();
+        assert_eq!(p, "View");
+        let (_, p) = parse_conformance_symbol(b"_$s7SwiftUI14_PaddingLayoutVAA12ViewModifierAA").unwrap();
+        assert_eq!(p, "ViewModifier");
     }
 
     #[test]

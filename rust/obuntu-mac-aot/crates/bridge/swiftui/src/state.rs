@@ -1,0 +1,303 @@
+//! View state: `@State`, `Binding`, and the storage that keeps state alive between
+//! evaluations of a view's `body`.
+//!
+//! `State<Value>` is frozen as `{ _value: Value; _location: AnyLocation<Value>? }` and
+//! `Binding<Value>` as `{ transaction: Transaction; location: AnyLocation<Value>; _value:
+//! Value }`. Before a view's `body` runs, every `State` property of the view value is
+//! linked to a location owned by the hosting view and keyed by the view's position in the
+//! tree, so the value survives the view struct being rebuilt. Writes through a location
+//! mark the hosting view for re-evaluation.
+
+use crate::boxes::{get, new_box, retain};
+use crate::swift::{Closure, Value};
+use crate::types::{arg, define, generic, object_t, type_of, Layout};
+use obuntu_abi_swift::swiftcc::SwiftFrame;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+pub const STATE: &str = "7SwiftUI5StateV";
+pub const BINDING: &str = "7SwiftUI7BindingV";
+
+pub fn define_types() {
+    define(STATE, "State", Layout::Generic(1, |a| vec![a[0], object_t()]));
+    define(BINDING, "Binding", Layout::Generic(1, |a| vec![object_t(), object_t(), a[0]]));
+}
+
+/// Where a `State` or `Binding` reads and writes its value.
+pub enum Location {
+    /// Storage owned by a hosting view.
+    Stored { value: RefCell<Value>, host: u64 },
+    /// `Binding(get:set:)`.
+    Computed { get: Closure, set: Closure, value_type: usize },
+    /// `Binding.constant(_:)`.
+    Constant(Value),
+}
+
+/// Monotonic generation bumped by every state write; hosting views re-evaluate when it
+/// moves past what they last drew.
+static GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn dirty_hosts() -> &'static Mutex<Vec<u64>> {
+    static V: OnceLock<Mutex<Vec<u64>>> = OnceLock::new();
+    V.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Marks a hosting view as needing a new evaluation.
+pub fn invalidate(host: u64) {
+    GENERATION.fetch_add(1, Ordering::AcqRel);
+    let mut d = dirty_hosts().lock().unwrap();
+    if !d.contains(&host) {
+        d.push(host);
+    }
+    crate::host::schedule_update(host);
+}
+
+/// Takes the set of hosting views invalidated since the last call.
+pub fn take_dirty() -> Vec<u64> {
+    std::mem::take(&mut *dirty_hosts().lock().unwrap())
+}
+
+impl Location {
+    /// Copies the current value into uninitialized `dst`.
+    pub fn read(&self, dst: usize) {
+        match self {
+            Location::Stored { value, .. } => value.borrow().copy_to(dst),
+            Location::Constant(v) => v.copy_to(dst),
+            Location::Computed { get, .. } => {
+                get.call(dst, &[], &[]);
+            }
+        }
+    }
+
+    /// Stores the value at `src` (copied).
+    pub fn write(&self, src: usize) {
+        match self {
+            Location::Stored { value, host } => {
+                let meta = value.borrow().meta;
+                *value.borrow_mut() = Value::copy_from(meta, src);
+                invalidate(*host);
+            }
+            Location::Constant(_) => {}
+            Location::Computed { set, .. } => {
+                set.call(0, &[src as u64], &[]);
+                crate::host::invalidate_all();
+            }
+        }
+    }
+}
+
+/// Persistent state storage: `(host, view path, field offset)` → location object.
+fn storage() -> &'static Mutex<HashMap<(u64, Vec<u32>, usize), usize>> {
+    static M: OnceLock<Mutex<HashMap<(u64, Vec<u32>, usize), usize>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Drops the state of a hosting view that went away.
+pub fn forget_host(host: u64) {
+    storage().lock().unwrap().retain(|k, _| k.0 != host);
+}
+
+/// The stored properties of an app struct: `(offset, type metadata)`, cached per type.
+fn fields_of(meta: usize) -> Vec<(usize, usize)> {
+    static CACHE: OnceLock<Mutex<HashMap<usize, Vec<(usize, usize)>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(v) = cache.lock().unwrap().get(&meta) {
+        return v.clone();
+    }
+    let v = crate::reflect::struct_fields(meta);
+    cache.lock().unwrap().insert(meta, v.clone());
+    v
+}
+
+/// Links the `State` properties of the app view at `ptr` (type `meta`) at `path` in
+/// `host` to their persistent storage.
+pub fn link_state(host: u64, path: &[u32], ptr: usize, meta: usize) {
+    for (offset, field_meta) in fields_of(meta) {
+        if type_of(field_meta) == Some(crate::observed::STATE_OBJECT) {
+            crate::observed::link_state_object(host, path, offset, ptr + offset);
+            continue;
+        }
+        if type_of(field_meta) != Some(STATE) {
+            continue;
+        }
+        let value_type = arg(field_meta, 0);
+        let offs = crate::core_types::field_offsets(field_meta);
+        let (value_off, loc_off) = (offs[0], offs[1]);
+        let state_ptr = ptr + offset;
+        let key = (host, path.to_vec(), offset);
+        let loc = {
+            let mut st = storage().lock().unwrap();
+            *st.entry(key).or_insert_with(|| {
+                let initial = Value::copy_from(value_type, state_ptr + value_off);
+                new_box(Location::Stored { value: RefCell::new(initial), host })
+            })
+        };
+        let slot = (state_ptr + loc_off) as *mut usize;
+        let old = unsafe { *slot };
+        if old != loc {
+            retain(loc);
+            unsafe { *slot = loc };
+            crate::swift::release_object(old);
+        }
+    }
+}
+
+fn location(obj: usize) -> Option<&'static Location> {
+    get::<Location>(obj)
+}
+
+// --- State ---
+
+/// `State.init(wrappedValue:)` / `init(initialValue:)`: value (indirect, owned), `Value`.
+extern "C" fn state_init(f: &mut SwiftFrame) {
+    let value_type = f.arg(1) as usize;
+    let meta = generic(STATE, &[value_type]);
+    let offs = crate::core_types::field_offsets(meta);
+    obuntu_abi_swift::metadata::value_take(value_type as *const c_void, (f.indirect as usize + offs[0]) as *mut u8, f.arg(0) as *mut u8);
+    unsafe { *((f.indirect as usize + offs[1]) as *mut usize) = 0 };
+}
+
+fn state_parts(f: &SwiftFrame) -> (usize, usize, Option<&'static Location>) {
+    let meta = f.arg_meta_after(0);
+    let offs = crate::core_types::field_offsets(meta);
+    let loc = unsafe { *((f.self_ as usize + offs[1]) as *const usize) };
+    (f.self_ as usize + offs[0], arg(meta, 0), location(loc))
+}
+
+trait MetaArg {
+    fn arg_meta_after(&self, n: usize) -> usize;
+}
+impl MetaArg for SwiftFrame {
+    /// Generic methods of `State`/`Binding` receive `Self`'s metadata after their `n`
+    /// argument words.
+    fn arg_meta_after(&self, n: usize) -> usize {
+        self.arg(n) as usize
+    }
+}
+
+/// `State.wrappedValue` getter: indirect result, self in the context register, `Self`.
+extern "C" fn state_get(f: &mut SwiftFrame) {
+    let (value_ptr, value_type, loc) = state_parts(f);
+    match loc {
+        Some(l) => l.read(f.indirect as usize),
+        None => obuntu_abi_swift::metadata::value_copy(value_type as *const c_void, f.indirect as *mut u8, value_ptr as *const u8),
+    }
+}
+
+/// `State.wrappedValue` setter: new value (indirect, owned), `Self`.
+extern "C" fn state_set(f: &mut SwiftFrame) {
+    let meta = f.arg(1) as usize;
+    let offs = crate::core_types::field_offsets(meta);
+    let loc = unsafe { *((f.self_ as usize + offs[1]) as *const usize) };
+    let value_type = arg(meta, 0);
+    match location(loc) {
+        Some(l) => {
+            l.write(f.arg(0) as usize);
+            obuntu_abi_swift::metadata::value_destroy(value_type as *const c_void, f.arg(0) as *mut u8);
+        }
+        None => {
+            let dst = (f.self_ as usize + offs[0]) as *mut u8;
+            obuntu_abi_swift::metadata::value_destroy(value_type as *const c_void, dst);
+            obuntu_abi_swift::metadata::value_take(value_type as *const c_void, dst, f.arg(0) as *mut u8);
+        }
+    }
+}
+
+/// Fills a `Binding<Value>` at `dst` reading through `loc`.
+fn make_binding(dst: usize, value_type: usize, loc: usize) {
+    let meta = generic(BINDING, &[value_type]);
+    let offs = crate::core_types::field_offsets(meta);
+    unsafe {
+        *((dst + offs[0]) as *mut usize) = 0;
+        *((dst + offs[1]) as *mut usize) = retain(loc);
+    }
+    location(loc).expect("binding location").read(dst + offs[2]);
+}
+
+/// `State.projectedValue` (`$state`): a binding to the state's location.
+extern "C" fn state_projected(f: &mut SwiftFrame) {
+    let (value_ptr, value_type, loc) = state_parts(f);
+    let obj = match loc {
+        Some(_) => {
+            let meta = f.arg(0) as usize;
+            let offs = crate::core_types::field_offsets(meta);
+            unsafe { *((f.self_ as usize + offs[1]) as *const usize) }
+        }
+        None => new_box(Location::Constant(Value::copy_from(value_type, value_ptr))),
+    };
+    make_binding(f.indirect as usize, value_type, obj);
+}
+
+// --- Binding ---
+
+fn binding_location(ptr: usize, meta: usize) -> (usize, usize, Option<&'static Location>) {
+    let offs = crate::core_types::field_offsets(meta);
+    let loc = unsafe { *((ptr + offs[1]) as *const usize) };
+    (ptr + offs[2], arg(meta, 0), location(loc))
+}
+
+/// Reads a `Binding` value's current value into `dst`.
+pub fn binding_read(ptr: usize, meta: usize, dst: usize) {
+    let (value_ptr, value_type, loc) = binding_location(ptr, meta);
+    match loc {
+        Some(l) => l.read(dst),
+        None => obuntu_abi_swift::metadata::value_copy(value_type as *const c_void, dst as *mut u8, value_ptr as *const u8),
+    }
+}
+
+/// Writes through a `Binding` value.
+pub fn binding_write(ptr: usize, meta: usize, src: usize) {
+    if let (_, _, Some(l)) = binding_location(ptr, meta) {
+        l.write(src);
+    }
+}
+
+/// `Binding.init(get:set:)`: two closures (owned), `Value`.
+extern "C" fn binding_init_get_set(f: &mut SwiftFrame) {
+    let value_type = f.arg(4) as usize;
+    let get = Closure { func: f.arg(0) as usize, ctx: f.arg(1) as usize };
+    let set = Closure { func: f.arg(2) as usize, ctx: f.arg(3) as usize };
+    let obj = new_box(Location::Computed { get, set, value_type });
+    make_binding(f.indirect as usize, value_type, obj);
+    crate::swift::release_object(obj);
+}
+
+/// `Binding.constant(_:)`: value (indirect), `Value`.
+extern "C" fn binding_constant(f: &mut SwiftFrame) {
+    let value_type = f.arg(1) as usize;
+    let obj = new_box(Location::Constant(Value::copy_from(value_type, f.arg(0) as usize)));
+    make_binding(f.indirect as usize, value_type, obj);
+    crate::swift::release_object(obj);
+}
+
+extern "C" fn binding_get(f: &mut SwiftFrame) {
+    binding_read(f.self_ as usize, f.arg(0) as usize, f.indirect as usize);
+}
+
+extern "C" fn binding_set(f: &mut SwiftFrame) {
+    let meta = f.arg(1) as usize;
+    binding_write(f.self_ as usize, meta, f.arg(0) as usize);
+    obuntu_abi_swift::metadata::value_destroy(arg(meta, 0) as *const c_void, f.arg(0) as *mut u8);
+}
+
+/// `Binding.projectedValue`: the binding itself.
+extern "C" fn binding_projected(f: &mut SwiftFrame) {
+    let meta = f.arg(0) as usize;
+    obuntu_abi_swift::metadata::value_copy(meta as *const c_void, f.indirect as *mut u8, f.self_ as *const u8);
+}
+
+crate::swift_fns! {
+    "_$s7SwiftUI5StateV12wrappedValueACyxGx_tcfC" => obuntu_sui_state_init: state_init,
+    "_$s7SwiftUI5StateV12initialValueACyxGx_tcfC" => obuntu_sui_state_init_initial: state_init,
+    "_$s7SwiftUI5StateV12wrappedValuexvg" => obuntu_sui_state_get: state_get,
+    "_$s7SwiftUI5StateV12wrappedValuexvs" => obuntu_sui_state_set: state_set,
+    "_$s7SwiftUI5StateV14projectedValueAA7BindingVyxGvg" => obuntu_sui_state_projected: state_projected,
+    "_$s7SwiftUI7BindingV3get3setACyxGxyc_yxctcfC" => obuntu_sui_binding_get_set: binding_init_get_set,
+    "_$s7SwiftUI7BindingV8constantyACyxGxFZ" => obuntu_sui_binding_constant: binding_constant,
+    "_$s7SwiftUI7BindingV12wrappedValuexvg" => obuntu_sui_binding_get: binding_get,
+    "_$s7SwiftUI7BindingV12wrappedValuexvs" => obuntu_sui_binding_set: binding_set,
+    "_$s7SwiftUI7BindingV14projectedValueACyxGvg" => obuntu_sui_binding_projected: binding_projected,
+}

@@ -17,6 +17,7 @@ members = [
     "crates/bridge/audio",
     "crates/bridge/webkit",
     "crates/bridge/security",
+    "crates/bridge/swiftui",
     "crates/pkg",
     "crates/cli",
 ]

@@ -12,6 +12,7 @@ pub mod collections;
 pub mod combine;
 pub mod concurrency;
 pub mod data_overlay;
+pub mod developer_tools;
 pub mod demangle;
 pub mod dispatch_overlay;
 pub mod foundation_overlay;
@@ -24,8 +25,6 @@ pub mod protocols;
 pub mod stdlib;
 pub mod string_overlay;
 pub mod swiftcc;
-pub mod swiftui;
-pub mod swiftui_views;
 pub mod tipkit;
 pub mod tuple_meta;
 pub mod type_names;
@@ -237,7 +236,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     dispatch_overlay::register_dispatch_overlay_symbols(syms);
     network::register_network_overlay_symbols(syms);
     overlays::register_combine_symbols(syms);
-    swiftui::register_swiftui_symbols(syms);
+    developer_tools::register_developer_tools_symbols(syms);
     tipkit::register_tipkit_symbols(syms);
     appintents::register_appintents_symbols(syms);
     appkit_overlay::register_appkit_overlay_symbols(syms);
@@ -249,11 +248,10 @@ mod tests {
     use obuntu_abi_foundation::collections::{nsarray_to_vec, nsdict_to_pairs};
     use obuntu_abi_foundation::strings::{nsstring_from_str, nsstring_to_string};
     use obuntu_abi_objc::runtime::{
-        class_addMethod, objc_allocateClassPair, objc_getClass, objc_msgSend,
-        objc_registerClassPair, ObjcClass,
+        objc_allocateClassPair, objc_getClass, objc_msgSend, objc_registerClassPair, ObjcClass,
     };
     use obuntu_abi_objc::selector::intern_sel;
-    use std::ffi::{c_char, c_void, CString};
+    use std::ffi::{c_void, CString};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static TASK_RAN: AtomicUsize = AtomicUsize::new(0);
@@ -745,23 +743,7 @@ mod tests {
             "_$s10Foundation4UUIDV10uuidStringSSvg",
             "_$s10Foundation14DateComponentsVMa",
             "_$s10Foundation14DateComponentsV8calendar8timeZone3era4year5month3day4hour6minute6second10nanosecond7weekday0O7Ordinal7quarter11weekOfMonth0rS4Year0h7ForWeeksU0AcA8CalendarVSg_AA04TimeF0VSgSiSgA13ZtcfC",
-            "_$s7SwiftUI3AppPAAE4mainyyFZ",
-            "_$s7SwiftUI11WindowGroupVMa",
-            "_$s7SwiftUI4ViewMp",
-            "_$s7SwiftUI4TextVMa",
-            "_$s7SwiftUI6VStackVMa",
-            "_$s7SwiftUI6HStackVMa",
-            "_$s7SwiftUI6ZStackVMa",
-            "_$s7SwiftUI6ButtonVMa",
-            "_$s7SwiftUI5ColorVMa",
-            "_$s7SwiftUI5ImageVMa",
-            "_$s7SwiftUI19NSHostingControllerCMa",
-            "_$s7SwiftUI13NSHostingViewCMa",
-            "_$s7SwiftUI11EnvironmentVMa",
-            "_$s7SwiftUI11StateObjectVMa",
-            "_$s7SwiftUI14ObservedObjectVMa",
             "_$s7Combine9PublishedVMa",
-            "_$s7SwiftUI9PublishedVMa",
         ] {
             assert!(syms.contains_key(required), "missing required symbol: {required}");
             assert_ne!(syms[required], 0, "null address for symbol: {required}");
@@ -817,42 +799,6 @@ mod tests {
         assert_eq!(COMBINE_SUM.load(Ordering::SeqCst), 42);
         overlays::combine_subject_release(subj);
 
-        let vname = CString::new("ContentView").unwrap();
-        let host = overlays::swiftui_hosting_controller_create(vname.as_ptr(), 1280.0, 800.0);
-        assert!(overlays::swiftui_hosting_is_dirty(host));
-        overlays::swiftui_hosting_mark_dirty(host, false);
-        assert!(!overlays::swiftui_hosting_is_dirty(host));
-        overlays::swiftui_hosting_set_size(host, 1440.0, 900.0);
-        assert!(overlays::swiftui_hosting_is_dirty(host));
-        overlays::swiftui_hosting_release(host);
-
-        // SwiftUI.App.main() bootstrapping into ObjC NSApplication
-        static MOCK_APP_RUNS: AtomicUsize = AtomicUsize::new(0);
-        extern "C" fn mock_shared(_cls: *mut c_void, _sel: *const c_char) -> *mut c_void {
-            let cname = CString::new("NSApplication").unwrap();
-            objc_getClass(cname.as_ptr()) as *mut c_void
-        }
-        extern "C" fn mock_run(_app: *mut c_void, _sel: *const c_char) -> *mut c_void {
-            MOCK_APP_RUNS.fetch_add(1, Ordering::SeqCst);
-            std::ptr::null_mut()
-        }
-        let app_cname = CString::new("NSApplication").unwrap();
-        if objc_getClass(app_cname.as_ptr()).is_null() {
-            let cls = objc_allocateClassPair(std::ptr::null(), app_cname.as_ptr(), 0);
-            let meta = obuntu_abi_objc::runtime::object_getClass(cls as *const c_void) as *mut ObjcClass;
-            let target = if meta.is_null() { cls } else { meta };
-            class_addMethod(target, intern_sel("sharedApplication"), mock_shared as *const c_void, std::ptr::null());
-            class_addMethod(cls, intern_sel("sharedApplication"), mock_shared as *const c_void, std::ptr::null());
-            class_addMethod(cls, intern_sel("run"), mock_run as *const c_void, std::ptr::null());
-            class_addMethod(target, intern_sel("run"), mock_run as *const c_void, std::ptr::null());
-            objc_registerClassPair(cls);
-        }
-        let fake_app_meta = 0xfeed_faceusize as *const c_void;
-        let before = swiftui::swiftui_app_launch_count();
-        swiftui::swiftui_app_main(fake_app_meta, std::ptr::null());
-        assert_eq!(swiftui::swiftui_app_launch_count(), before + 1);
-        assert_eq!(swiftui::swiftui_last_launched_app_meta(), fake_app_meta);
-        assert!(MOCK_APP_RUNS.load(Ordering::SeqCst) >= 1);
     }
 
     #[test]
@@ -1905,6 +1851,7 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn protocol_dispatch_thunks_and_string_interpolation_work() {
+        obuntu_abi_foundation::init_foundation_classes();
         let mut syms = HashMap::new();
         register_symbols(&mut syms);
 
@@ -2121,6 +2068,7 @@ mod tests {
 
     #[test]
     fn struct_class_layout_and_generic_completion_work() {
+        obuntu_abi_foundation::init_foundation_classes();
         // 1. swift_initStructMetadata: 3 fields (sizes 16, 8, 17 -> offsets [0, 16, 24], size=41, stride=48)
         let tl0 = metadata::TypeLayout { size: 16, stride: 16, flags: 7, extra_inhabitant_count: 0 };
         let tl1 = metadata::TypeLayout { size: 8, stride: 8, flags: 7, extra_inhabitant_count: 0 };

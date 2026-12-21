@@ -206,11 +206,29 @@ pub extern "C" fn swift_tryRetain(obj: *mut SwiftHeapObject) -> *mut SwiftHeapOb
     swift_retain(obj)
 }
 
+/// Destroys the payload of a runtime-defined heap object before its memory is freed.
+pub type HeapDestroyer = fn(obj: *mut SwiftHeapObject);
+
+fn heap_destroyers() -> &'static Mutex<HashMap<usize, HeapDestroyer>> {
+    static MAP: OnceLock<Mutex<HashMap<usize, HeapDestroyer>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Registers the destroyer for objects allocated with `metadata` (runtime-defined boxes).
+pub fn register_heap_destroyer(metadata: *const c_void, destroy: HeapDestroyer) {
+    heap_destroyers().lock().unwrap().insert(metadata as usize, destroy);
+}
+
 fn finish_strong_release(obj: *mut SwiftHeapObject, prev: u64, dec: u64) {
     let strong = (prev & STRONG_RC_MASK) >> STRONG_RC_SHIFT;
     if strong <= dec {
         std::sync::atomic::fence(Ordering::Acquire);
         clear_swift_weak_refs(obj);
+        let destroyer = heap_destroyers().lock().unwrap().get(&(unsafe { (*obj).metadata } as usize)).copied();
+        if let Some(destroy) = destroyer {
+            unsafe { (*obj).refcounts.fetch_or(DEINITING_BIT, Ordering::AcqRel) };
+            destroy(obj);
+        }
         let after = unsafe { (*obj).refcounts.fetch_or(DEINITING_BIT, Ordering::AcqRel) };
         let unowned = (after & UNOWNED_RC_MASK) >> UNOWNED_RC_SHIFT;
         if unowned == 0 {

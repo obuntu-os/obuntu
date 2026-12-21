@@ -1,0 +1,439 @@
+//! Evaluation: a view value and its type become a resolved [`Node`].
+//!
+//! SwiftUI's own types are read directly from their values; any other type is an app view
+//! whose `body` witness is called (after its `@State` properties are linked to their
+//! storage) and whose body is evaluated in turn.
+
+use crate::core_types::*;
+use crate::model::{Alignment, Axis, ImageOptions, Insets, Modifier, Node, Paint, ShapeKind};
+use crate::protocols::{protocols, view_protocol};
+use crate::swift::{Closure, Value};
+use crate::types::{arg, type_of};
+use obuntu_abi_swift::metadata::{
+    metadata_kind, swift_conformsToProtocol, swift_getAssociatedTypeWitness, value_enum_tag_single_payload, KIND_OPTIONAL,
+    KIND_TUPLE,
+};
+use std::ffi::c_void;
+use std::rc::Rc;
+
+/// What a runtime-implemented view holds (the payload of its runtime object).
+pub enum ViewSpec {
+    Node(Node),
+    /// Another view value, evaluated in place (`AnyView`).
+    Wrapped(Value),
+    Button { label: Value, action: Option<Rc<Closure>> },
+    Toggle { label: Value, is_on: Value },
+    TextField { text: Value, prompt: String, secure: bool, on_commit: Option<Rc<Closure>> },
+    Link { label: Value, url: String },
+    Progress { fraction: Option<f64>, label: Option<Value> },
+    Scroll { axes: (bool, bool), content: Value },
+    Stack { axis: Axis, alignment: Alignment, spacing: Option<f64>, content: Value },
+    Label { title: Value, icon: Value },
+    /// Views from a builder closure evaluated with an argument each (`ForEach`).
+    Each(Vec<Value>),
+    /// A container whose content is laid out like a vertical stack (`List`, `Form`).
+    Container(Value),
+}
+
+/// What a runtime-implemented modifier holds.
+pub enum ModSpec {
+    Plain(Modifier),
+    Background(Value, Alignment),
+    Overlay(Value, Alignment),
+    /// Modifiers that change nothing visible here (accessibility, focus, drag & drop
+    /// registration without a running drop session, ...).
+    Inert,
+}
+
+pub struct Evaluator {
+    pub host: u64,
+    path: Vec<u32>,
+    depth: usize,
+    /// Content of the `ViewModifier` whose body is being evaluated.
+    modifier_content: Vec<Node>,
+}
+
+impl Evaluator {
+    pub fn new(host: u64) -> Self {
+        Evaluator { host, path: Vec::new(), depth: 0, modifier_content: Vec::new() }
+    }
+
+    fn child<R>(&mut self, i: u32, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.path.push(i);
+        let r = f(self);
+        self.path.pop();
+        r
+    }
+
+    /// Evaluates the view value at `ptr` of type `meta`.
+    pub fn eval(&mut self, ptr: usize, meta: usize) -> Node {
+        if meta < 0x1000 || self.depth > 400 {
+            return Node::Empty;
+        }
+        self.depth += 1;
+        let n = self.eval_inner(ptr, meta);
+        self.depth -= 1;
+        n
+    }
+
+    fn eval_inner(&mut self, ptr: usize, meta: usize) -> Node {
+        if metadata_kind(meta as *const c_void) == KIND_OPTIONAL {
+            let wrapped = arg(meta, 0);
+            return if value_enum_tag_single_payload(meta as *const c_void, ptr as *const u8, 1) == 0 {
+                self.child(0, |e| e.eval(ptr, wrapped))
+            } else {
+                Node::Empty
+            };
+        }
+        let offs = || field_offsets(meta);
+        match type_of(meta) {
+            Some(TEXT) => Node::Text(crate::values::read_text(ptr)),
+            Some(EMPTY_VIEW) => Node::Empty,
+            Some(SPACER) => Node::Spacer(read_opt_f64(ptr)),
+            Some(DIVIDER) => Node::Divider,
+            Some(COLOR) => Node::Paint(crate::values::read_color(word(ptr))),
+            Some(IMAGE) => match crate::values::read_image(word(ptr)) {
+                Some((src, opts)) => Node::Image(src, opts),
+                None => Node::Empty,
+            },
+            Some(TUPLE_VIEW) => self.eval_tuple(ptr, arg(meta, 0)),
+            Some(GROUP) => self.child(0, |e| e.eval(ptr, arg(meta, 0))),
+            Some(VSTACK) | Some(HSTACK) | Some(ZSTACK) => {
+                let o = offs();
+                let kind = type_of(meta);
+                let (axis, alignment, spacing) = match kind {
+                    Some(VSTACK) => (Axis::Vertical, Alignment { x: h_align(word(ptr)), y: 0.5 }, read_opt_f64(ptr + 8)),
+                    Some(HSTACK) => (Axis::Horizontal, Alignment { x: 0.5, y: v_align(word(ptr)) }, read_opt_f64(ptr + 8)),
+                    _ => (Axis::Depth, read_alignment(ptr), None),
+                };
+                let content = self.child(0, |e| e.eval(ptr + o[1], arg(meta, 0)));
+                Node::Stack { axis, alignment, spacing, children: Node::flatten(vec![content]) }
+            }
+            Some(MODIFIED) => {
+                let o = offs();
+                let content = self.child(0, |e| e.eval(ptr + o[0], arg(meta, 0)));
+                self.child(1, |e| e.apply_modifier(content, ptr + o[1], arg(meta, 1)))
+            }
+            Some(CONDITIONAL) => {
+                let case = obuntu_abi_swift::tuple_meta::host_enum_case(ptr as *const c_void, crate::types::generic(CONDITIONAL_STORAGE, &[arg(meta, 0), arg(meta, 1)]) as *const c_void);
+                let ty = arg(meta, case.min(1) as usize);
+                self.child(case, |e| e.eval(ptr, ty))
+            }
+            Some(VIEW_MODIFIER_CONTENT) => self.modifier_content.last().cloned().unwrap_or(Node::Empty),
+            Some(RECTANGLE) => shape(ShapeKind::Rectangle),
+            Some(CIRCLE) => shape(ShapeKind::Circle),
+            Some(ELLIPSE) => shape(ShapeKind::Ellipse),
+            Some(CAPSULE) => shape(ShapeKind::Capsule),
+            Some(ROUNDED_RECTANGLE) => shape(ShapeKind::RoundedRectangle(unsafe { *(ptr as *const f64) })),
+            Some(SHAPE_VIEW) => {
+                let o = offs();
+                let kind = match self.eval(ptr + o[0], arg(meta, 0)) {
+                    Node::Shape { kind, .. } => kind,
+                    _ => ShapeKind::Rectangle,
+                };
+                let fill = crate::styles::read_shape_style(ptr + o[1], arg(meta, 1));
+                Node::Shape { kind, fill, stroke: None }
+            }
+            Some(_) => self.eval_runtime_view(word(ptr)),
+            None => self.eval_app_view(ptr, meta),
+        }
+    }
+
+    fn eval_tuple(&mut self, ptr: usize, tuple_meta: usize) -> Node {
+        if metadata_kind(tuple_meta as *const c_void) != KIND_TUPLE {
+            return self.child(0, |e| e.eval(ptr, tuple_meta));
+        }
+        let words = tuple_meta as *const usize;
+        let n = unsafe { *words.add(1) }.min(64);
+        let mut children = Vec::with_capacity(n);
+        for i in 0..n {
+            let (ty, off) = unsafe { (*words.add(3 + 2 * i), *words.add(4 + 2 * i)) };
+            children.push(self.child(i as u32, |e| e.eval(ptr + off, ty)));
+        }
+        Node::List(children)
+    }
+
+    /// Views implemented here whose value is one runtime-object reference.
+    fn eval_runtime_view(&mut self, obj: u64) -> Node {
+        let Some(spec) = crate::boxes::get::<ViewSpec>(obj as usize) else { return Node::Empty };
+        match spec {
+            ViewSpec::Node(n) => n.clone(),
+            ViewSpec::Wrapped(v) => self.child(0, |e| e.eval(v.addr(), v.meta)),
+            ViewSpec::Button { label, action } => Node::Button {
+                label: Rc::new(self.child(0, |e| e.eval(label.addr(), label.meta))),
+                action: action.clone(),
+            },
+            ViewSpec::Toggle { label, is_on } => Node::Toggle {
+                label: Rc::new(self.child(0, |e| e.eval(label.addr(), label.meta))),
+                is_on: crate::model::Binding { value: Rc::new(is_on.clone()), value_type: is_on.meta },
+            },
+            ViewSpec::TextField { text, prompt, secure, on_commit } => Node::TextField {
+                text: crate::model::Binding { value: Rc::new(text.clone()), value_type: text.meta },
+                prompt: prompt.clone(),
+                secure: *secure,
+                on_commit: on_commit.clone(),
+            },
+            ViewSpec::Link { label, url } => Node::Link {
+                label: Rc::new(self.child(0, |e| e.eval(label.addr(), label.meta))),
+                url: url.clone(),
+            },
+            ViewSpec::Progress { fraction, label } => Node::Progress {
+                fraction: *fraction,
+                label: Rc::new(match label {
+                    Some(l) => self.child(0, |e| e.eval(l.addr(), l.meta)),
+                    None => Node::Empty,
+                }),
+            },
+            ViewSpec::Scroll { axes, content } => Node::Scroll {
+                axes: *axes,
+                content: Rc::new(self.child(0, |e| e.eval(content.addr(), content.meta))),
+            },
+            ViewSpec::Stack { axis, alignment, spacing, content } => {
+                let c = self.child(0, |e| e.eval(content.addr(), content.meta));
+                Node::Stack { axis: *axis, alignment: *alignment, spacing: *spacing, children: Node::flatten(vec![c]) }
+            }
+            ViewSpec::Label { title, icon } => {
+                let icon = self.child(0, |e| e.eval(icon.addr(), icon.meta));
+                let title = self.child(1, |e| e.eval(title.addr(), title.meta));
+                Node::Stack {
+                    axis: Axis::Horizontal,
+                    alignment: Alignment::CENTER,
+                    spacing: Some(6.0),
+                    children: Node::flatten(vec![icon, title]),
+                }
+            }
+            ViewSpec::Each(items) => {
+                let children = items.iter().enumerate().map(|(i, v)| self.child(i as u32, |e| e.eval(v.addr(), v.meta))).collect();
+                Node::List(children)
+            }
+            ViewSpec::Container(content) => {
+                let c = self.child(0, |e| e.eval(content.addr(), content.meta));
+                Node::Stack {
+                    axis: Axis::Vertical,
+                    alignment: Alignment { x: 0.0, y: 0.5 },
+                    spacing: Some(8.0),
+                    children: Node::flatten(vec![c]),
+                }
+            }
+        }
+    }
+
+    /// An app view: its `body`, evaluated.
+    fn eval_app_view(&mut self, ptr: usize, meta: usize) -> Node {
+        let wt = swift_conformsToProtocol(meta as *const c_void, view_protocol() as *const c_void) as usize;
+        if wt == 0 {
+            if let Some(n) = crate::representable::eval_representable(self.host, &self.path, ptr, meta) {
+                return n;
+            }
+            if crate::trace() {
+                let d = obuntu_abi_swift::metadata::swift_getTypeContextDescriptor(meta as *const c_void) as usize;
+                eprintln!(
+                    "[swiftui] {} is not a View (metadata {meta:#x} kind {:#x}, descriptor {d:#x}, View {:#x})",
+                    type_name(meta),
+                    metadata_kind(meta as *const c_void),
+                    view_protocol()
+                );
+            }
+            return Node::Empty;
+        }
+        let p = protocols();
+        let (Some(body_slot), Some(_)) = (p.slot("_$s7SwiftUI4ViewP4body4BodyQzvgTq"), p.slot("_$s4Body7SwiftUI4ViewPTl")) else {
+            return Node::Empty;
+        };
+        let body_type = swift_getAssociatedTypeWitness(
+            0,
+            wt as *const c_void,
+            meta as *const c_void,
+            p.base(view_protocol()) as *const c_void,
+            p.requirement("_$s4Body7SwiftUI4ViewPTl") as *const c_void,
+        )
+        .value as usize;
+        let body_fn = unsafe { *((wt as *const usize).add(body_slot)) };
+        if body_type < 0x1000 || body_fn < 0x1000 {
+            if crate::trace() {
+                eprintln!("[swiftui] {}: no body (type {body_type:#x}, witness {body_fn:#x})", type_name(meta));
+            }
+            return Node::Empty;
+        }
+        crate::state::link_state(self.host, &self.path, ptr, meta);
+        if crate::trace() {
+            let words: Vec<String> = (0..1).map(|i| format!("{:#x}", unsafe { *((wt as *const usize).add(i)) })).collect();
+            eprintln!(
+                "[swiftui] {:indent$}{} → body {} (witness {body_fn:#x} at slot {body_slot}, table {wt:#x} [{}])",
+                "",
+                type_name(meta),
+                type_name(body_type),
+                words.join(" "),
+                indent = self.depth
+            );
+        }
+        let body = Value::init_with(body_type, |buf| {
+            crate::swift::call(body_fn, ptr, buf, &[meta as u64, wt as u64]);
+        });
+        self.child(0, |e| e.eval(body.addr(), body.meta))
+    }
+
+    fn apply_modifier(&mut self, content: Node, ptr: usize, meta: usize) -> Node {
+        let m = |m: Modifier| Node::Modified(Rc::new(content.clone()), m);
+        let offs = || field_offsets(meta);
+        match type_of(meta) {
+            Some(OB_MODIFIER) => match crate::boxes::get::<ModSpec>(word(ptr) as usize) {
+                Some(ModSpec::Plain(modifier)) => m(modifier.clone()),
+                Some(ModSpec::Background(v, a)) => {
+                    let bg = self.child(1, |e| e.eval(v.addr(), v.meta));
+                    m(Modifier::Background(Rc::new(bg), *a))
+                }
+                Some(ModSpec::Overlay(v, a)) => {
+                    let ov = self.child(1, |e| e.eval(v.addr(), v.meta));
+                    m(Modifier::Overlay(Rc::new(ov), *a))
+                }
+                Some(ModSpec::Inert) | None => content,
+            },
+            Some(PADDING) => {
+                let edges = unsafe { *(ptr as *const u8) };
+                let has = unsafe { *((ptr + 40) as *const u8) } == 0;
+                let i = if has {
+                    unsafe { *((ptr + 8) as *const [f64; 4]) }
+                } else {
+                    [crate::layout::DEFAULT_PADDING; 4]
+                };
+                let pick = |bit: u8, v: f64| if edges & bit != 0 { v } else { 0.0 };
+                m(Modifier::Padding(Insets { top: pick(1, i[0]), leading: pick(2, i[1]), bottom: pick(4, i[2]), trailing: pick(8, i[3]) }))
+            }
+            Some(FRAME) => m(Modifier::Frame(read_opt_f64(ptr), read_opt_f64(ptr + 16), read_alignment(ptr + 32))),
+            Some(FLEX_FRAME) => {
+                let v = [0, 16, 32, 48, 64, 80].map(|o| read_opt_f64(ptr + o));
+                m(Modifier::FlexFrame(v, read_alignment(ptr + 96)))
+            }
+            Some(OPACITY) => m(Modifier::Opacity(unsafe { *(ptr as *const f64) })),
+            Some(OFFSET) => {
+                let o = unsafe { *(ptr as *const [f64; 2]) };
+                m(Modifier::Offset(o[0], o[1]))
+            }
+            Some(POSITION) => {
+                let o = unsafe { *(ptr as *const [f64; 2]) };
+                m(Modifier::Position(o[0], o[1]))
+            }
+            Some(HIDDEN) => m(Modifier::Hidden),
+            Some(FIXED_SIZE) => {
+                let b = unsafe { *(ptr as *const [u8; 2]) };
+                m(Modifier::FixedSize(b[0] != 0, b[1] != 0))
+            }
+            Some(ASPECT_RATIO) => m(Modifier::AspectRatio(read_opt_f64(ptr), unsafe { *((ptr + 16) as *const u8) } != 0)),
+            Some(SHADOW) => {
+                let color = crate::values::read_color(word(ptr));
+                let w = unsafe { *((ptr + 8) as *const [f64; 3]) };
+                m(Modifier::Shadow(color, w[0], w[1], w[2]))
+            }
+            Some(APPEARANCE_ACTION) => {
+                let mut out = content;
+                if let Some(c) = Closure::read(ptr) {
+                    out = Node::Modified(Rc::new(out), Modifier::OnAppear(Rc::new(c)));
+                }
+                if let Some(c) = Closure::read(ptr + 16) {
+                    out = Node::Modified(Rc::new(out), Modifier::OnDisappear(Rc::new(c)));
+                }
+                out
+            }
+            Some(BACKGROUND) | Some(OVERLAY) => {
+                let o = offs();
+                let v = self.child(1, |e| e.eval(ptr + o[0], arg(meta, 0)));
+                let a = read_alignment(ptr + o[1]);
+                if type_of(meta) == Some(BACKGROUND) {
+                    m(Modifier::Background(Rc::new(v), a))
+                } else {
+                    m(Modifier::Overlay(Rc::new(v), a))
+                }
+            }
+            Some(CLIP) => match self.eval(ptr, arg(meta, 0)) {
+                Node::Shape { kind, .. } => m(Modifier::Clip(kind)),
+                _ => content,
+            },
+            Some(HIT_TESTING) | Some(SCALE) | Some(ROTATION) | Some(BLUR) | Some(ENV_WRITER) => content,
+            Some(_) => content,
+            None => self.apply_app_modifier(content, ptr, meta),
+        }
+    }
+
+    /// An app `ViewModifier`: its `body(content:)`, with `content` standing for the view
+    /// it modifies.
+    fn apply_app_modifier(&mut self, content: Node, ptr: usize, meta: usize) -> Node {
+        let p = protocols();
+        let proto = p.get("7SwiftUI12ViewModifierP");
+        let wt = swift_conformsToProtocol(meta as *const c_void, proto as *const c_void) as usize;
+        let Some(slot) = p.slot("_$s7SwiftUI12ViewModifierP4body7content4BodyQzAA01_cD8_ContentVyxG_tFTq") else {
+            return content;
+        };
+        if wt == 0 {
+            return content;
+        }
+        let body_type = swift_getAssociatedTypeWitness(
+            0,
+            wt as *const c_void,
+            meta as *const c_void,
+            p.base(proto) as *const c_void,
+            p.requirement("_$s4Body7SwiftUI12ViewModifierPTl") as *const c_void,
+        )
+        .value as usize;
+        let body_fn = unsafe { *((wt as *const usize).add(slot)) };
+        if body_type < 0x1000 || body_fn < 0x1000 {
+            return content;
+        }
+        crate::state::link_state(self.host, &self.path, ptr, meta);
+        let placeholder = [0u64; 2];
+        let body = Value::init_with(body_type, |buf| {
+            crate::swift::call(body_fn, ptr, buf, &[placeholder.as_ptr() as u64, meta as u64, wt as u64]);
+        });
+        self.modifier_content.push(content);
+        let n = self.child(0, |e| e.eval(body.addr(), body.meta));
+        self.modifier_content.pop();
+        n
+    }
+}
+
+fn shape(kind: ShapeKind) -> Node {
+    Node::Shape { kind, fill: Paint::Foreground, stroke: None }
+}
+
+fn word(ptr: usize) -> u64 {
+    unsafe { *(ptr as *const u64) }
+}
+
+/// `CGFloat?` stored at `ptr`: value then a tag byte (0 = some).
+pub fn read_opt_f64(ptr: usize) -> Option<f64> {
+    let tag = unsafe { *((ptr + 8) as *const u8) };
+    (tag == 0).then(|| unsafe { *(ptr as *const f64) })
+}
+
+/// Horizontal alignment keys: 1 leading, 2 center, 3 trailing.
+pub fn h_align(key: u64) -> f64 {
+    match key {
+        1 => 0.0,
+        3 => 1.0,
+        _ => 0.5,
+    }
+}
+
+/// Vertical alignment keys: 1 top, 2 center, 3 bottom, 4/5 first/last text baseline.
+pub fn v_align(key: u64) -> f64 {
+    match key {
+        1 | 4 => 0.0,
+        3 | 5 => 1.0,
+        _ => 0.5,
+    }
+}
+
+pub fn read_alignment(ptr: usize) -> Alignment {
+    let w = unsafe { *(ptr as *const [u64; 2]) };
+    Alignment { x: h_align(w[0]), y: v_align(w[1]) }
+}
+
+pub fn type_name(meta: usize) -> String {
+    let d = obuntu_abi_swift::metadata::swift_getTypeContextDescriptor(meta as *const c_void) as usize;
+    obuntu_abi_swift::type_names::descriptor_name(d).unwrap_or_else(|| format!("{meta:#x}"))
+}
+
+/// Image options default for runtime views that show images.
+pub fn default_image_options() -> ImageOptions {
+    ImageOptions::default()
+}

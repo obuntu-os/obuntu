@@ -1109,6 +1109,13 @@ fn apply_resilient_witnesses(conf: usize, wt: *mut usize, wt_words: usize, resil
             let ent = conf + off + 4 + i * 8;
             let req = resolve_rel_indirectable(ent);
             let imp = resolve_rel_direct(ent + 4);
+            if trace_types() {
+                eprintln!(
+                    "[types] resilient witness {i}: requirement {req:#x} (table {:#x}..+{}) impl {imp:#x}",
+                    rp.requirements,
+                    rp.count
+                );
+            }
             if req < rp.requirements || req >= rp.requirements + rp.count * 8 || (req - rp.requirements) % 8 != 0 {
                 continue;
             }
@@ -1527,6 +1534,9 @@ pub extern "C" fn swift_conformsToProtocol(
     let sections: Vec<(usize, usize)> = {
         let reg = meta_reg().lock().unwrap();
         if let Some(&wt) = reg.witnesses.get(&key) {
+            if trace_types() && wt == 0 {
+                eprintln!("[types] cached non-conformance {key:x?}");
+            }
             return wt as *const c_void;
         }
         reg.registered_conformances.clone()
@@ -1534,6 +1544,10 @@ pub extern "C" fn swift_conformsToProtocol(
 
     if !is_valid_user_ptr(type_meta as usize, 8) || !is_valid_user_ptr(proto as usize, 4) {
         return std::ptr::null();
+    }
+    if let Some(wt) = host_conformance_for(type_meta as usize, proto as usize) {
+        meta_reg().lock().unwrap().witnesses.insert(key, wt);
+        return wt as *const c_void;
     }
     // Collect descriptor chain (type itself + Swift class superclasses) to match conformances.
     let mut type_descs = Vec::new();
@@ -1577,6 +1591,13 @@ pub extern "C" fn swift_conformsToProtocol(
             }
             let conf_proto = resolve_rel_indirectable(conf);
             if conf_proto != proto as usize {
+                if trace_types() {
+                    let tref = resolve_rel_direct(conf + 4);
+                    if type_descs.contains(&tref) {
+                        let raw = unsafe { *(conf as *const i32) };
+                        eprintln!("[types]   conformance {conf:#x} of the type is to {conf_proto:#x} (raw {raw:#x})");
+                    }
+                }
                 continue;
             }
             let flags = unsafe { *((conf + 0x0c) as *const u32) };
@@ -1601,6 +1622,14 @@ pub extern "C" fn swift_conformsToProtocol(
                 }
             }
         }
+    }
+    if trace_types() {
+        eprintln!(
+            "[types] {:?} does not conform to {:?} (type descriptors {:x?})",
+            crate::type_names::descriptor_name(type_descs[0]),
+            crate::type_names::descriptor_name(proto as usize),
+            type_descs
+        );
     }
     std::ptr::null()
 }
@@ -2354,11 +2383,45 @@ fn generic_args_ptr_for_metadata(meta: *const c_void) -> *const *const c_void {
 /// Parses `TargetProtocolConformanceDescriptor` at `conformance` (`+0x08` = `WitnessTablePattern`,
 /// `+0x0c` = flags, trailing `TargetGenericWitnessTable`), instantiating a real witness table
 /// with all witness function pointers, base protocol witness tables, and associated type slots.
+/// Provides the witness table of a runtime-defined conformance for a conforming type.
+pub type HostConformance = fn(conformance: usize, type_meta: usize) -> Option<usize>;
+/// Answers `swift_conformsToProtocol` for runtime-defined types: `(type, protocol) -> wt`.
+pub type HostConformanceLookup = fn(type_meta: usize, proto: usize) -> Option<usize>;
+
+fn host_conformances() -> &'static Mutex<HashMap<usize, HostConformance>> {
+    static MAP: OnceLock<Mutex<HashMap<usize, HostConformance>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn host_conformance_lookups() -> &'static Mutex<Vec<HostConformanceLookup>> {
+    static V: OnceLock<Mutex<Vec<HostConformanceLookup>>> = OnceLock::new();
+    V.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Registers a runtime-defined conformance descriptor (`…Mc`).
+pub fn register_host_conformance(conformance: usize, provide: HostConformance) {
+    host_conformances().lock().unwrap().insert(conformance, provide);
+}
+
+/// Registers a lookup consulted by `swift_conformsToProtocol` before image conformances.
+pub fn register_host_conformance_lookup(lookup: HostConformanceLookup) {
+    host_conformance_lookups().lock().unwrap().push(lookup);
+}
+
+fn host_conformance_for(type_meta: usize, proto: usize) -> Option<usize> {
+    let lookups = host_conformance_lookups().lock().unwrap().clone();
+    lookups.into_iter().find_map(|l| l(type_meta, proto))
+}
+
 pub extern "C" fn swift_getWitnessTable(
     conformance: *const c_void,
     type_meta: *const c_void,
     instantiation_args: *const *const c_void,
 ) -> *const c_void {
+    let host = host_conformances().lock().unwrap().get(&(conformance as usize)).copied();
+    if let Some(provide) = host {
+        return provide(conformance as usize, type_meta as usize).unwrap_or(0) as *const c_void;
+    }
     let key = (conformance as usize, type_meta as usize);
     if let Some(&cached) = meta_reg().lock().unwrap().witness_tables.get(&key) {
         return cached as *const c_void;
@@ -2373,7 +2436,10 @@ pub extern "C" fn swift_getWitnessTable(
         let has_resilient_witnesses = (flags & 0x0001_0000) != 0;
         let has_generic_wt = (flags & 0x0002_0000) != 0;
 
-        if is_valid_user_ptr(pat_addr, 8) {
+        // Conformances to resilient protocols may have no pattern at all: the table is just
+        // the conformance descriptor followed by the resilient witnesses.
+        let has_pattern = is_valid_user_ptr(pat_addr, 8);
+        if has_pattern || has_resilient_witnesses {
             if !has_generic_wt && !has_resilient_witnesses {
                 // Non-generic conformance: `WitnessTablePattern` is the complete static witness table.
                 let mut reg = meta_reg().lock().unwrap();
@@ -2405,15 +2471,30 @@ pub extern "C" fn swift_getWitnessTable(
             // A conformance to a resilient protocol only carries the pattern's prefix; the
             // table must have a slot for every requirement.
             let full_words = runtime_protocol_wt_words(conf).map(|w| w.max(wt_size_words)).unwrap_or(wt_size_words);
+            if trace_types() {
+                let words: Vec<String> = if has_pattern {
+                    (0..wt_size_words.min(12)).map(|i| format!("{:#x}", unsafe { *((pat_addr as *const usize).add(i)) })).collect()
+                } else {
+                    Vec::new()
+                };
+                eprintln!(
+                    "[types] witness table for conformance {conf:#x}: flags {flags:#x}, size {wt_size_words}, private {priv_words}, instantiator {instantiator:#x}, pattern [{}]",
+                    words.join(" ")
+                );
+            }
             let copy_words = if has_generic_wt { wt_size_words } else { 1 };
 
             let mut buf = vec![0usize; priv_words + full_words].into_boxed_slice();
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    pat_addr as *const usize,
-                    buf.as_mut_ptr().add(priv_words),
-                    copy_words,
-                );
+            if has_pattern {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        pat_addr as *const usize,
+                        buf.as_mut_ptr().add(priv_words),
+                        copy_words,
+                    );
+                }
+            } else {
+                buf[priv_words] = conf;
             }
             let raw = Box::into_raw(buf) as *mut usize;
             let wt_ptr = unsafe { raw.add(priv_words) as usize };
@@ -4051,5 +4132,64 @@ mod tuple_layout_tests {
         swift_getTupleTypeLayout(&mut out, offs.as_mut_ptr(), 2, ptrs.as_ptr());
         assert_eq!(offs, [0, 16]);
         assert!(out.flags & VWT_IS_NON_INLINE != 0);
+    }
+}
+
+// --- Value operations through a type's value witnesses (any architecture) ---
+
+fn witness(meta: *const c_void, pick: fn(&ValueWitnessTable) -> usize) -> Option<usize> {
+    let v = metadata_vwt(meta);
+    if v.is_null() {
+        return None;
+    }
+    Some(pick(unsafe { &*v }))
+}
+
+/// Copies the value at `src` into uninitialized `dst` (`initializeWithCopy`).
+pub fn value_copy(meta: *const c_void, dst: *mut u8, src: *const u8) {
+    match witness(meta, |v| v.initialize_with_copy as usize) {
+        Some(f) if f != pod_copy as *const () as usize => {
+            if invoke_generic_callback(f, dst as usize, src as usize, meta as usize).is_none() {
+                unsafe { std::ptr::copy_nonoverlapping(src, dst, metadata_size(meta)) };
+            }
+        }
+        _ => unsafe { std::ptr::copy_nonoverlapping(src, dst, metadata_size(meta)) },
+    }
+}
+
+/// Moves the value at `src` into uninitialized `dst` (`initializeWithTake`).
+pub fn value_take(meta: *const c_void, dst: *mut u8, src: *mut u8) {
+    match witness(meta, |v| v.initialize_with_take as usize) {
+        Some(f) if f != pod_copy as *const () as usize => {
+            if invoke_generic_callback(f, dst as usize, src as usize, meta as usize).is_none() {
+                unsafe { std::ptr::copy_nonoverlapping(src, dst, metadata_size(meta)) };
+            }
+        }
+        _ => unsafe { std::ptr::copy_nonoverlapping(src, dst, metadata_size(meta)) },
+    }
+}
+
+/// Destroys the value at `ptr` (`destroy`).
+pub fn value_destroy(meta: *const c_void, ptr: *mut u8) {
+    if let Some(f) = witness(meta, |v| v.destroy as usize) {
+        if f != pod_destroy as *const () as usize {
+            let _ = invoke_generic_callback(f, ptr as usize, meta as usize, 0);
+        }
+    }
+}
+
+/// `getEnumTagSinglePayload`: 0 for a payload, `1..=empty` for the empty cases.
+pub fn value_enum_tag_single_payload(meta: *const c_void, ptr: *const u8, empty: u32) -> u32 {
+    match witness(meta, |v| v.get_enum_tag_single_payload as usize) {
+        Some(f) => invoke_generic_callback(f, ptr as usize, empty as usize, meta as usize).map(|r| r.0 as u32).unwrap_or(0),
+        None => 0,
+    }
+}
+
+/// `getEnumTag` of an enum value (case index).
+pub fn value_enum_tag(meta: *const c_void, ptr: *const u8) -> u32 {
+    match witness(meta, |v| v.get_enum_tag as usize) {
+        Some(f) => invoke_generic_callback(f, ptr as usize, meta as usize, 0).map(|r| r.0 as u32).unwrap_or(0),
+        None => 0,
     }
 }
