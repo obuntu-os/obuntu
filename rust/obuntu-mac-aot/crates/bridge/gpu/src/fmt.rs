@@ -255,3 +255,16 @@ pub fn mtl_sampler_address_mode(m: u32) -> u32 {
 pub fn mtl_sampler_filter(f: u32) -> u32 {
     if f == 1 { 1 } else { 0 } // Linear=1, Nearest=0
 }
+
+/// Whether a Vulkan format has depth and stencil parts.
+pub struct PixelAspects {
+    pub depth: bool,
+    pub stencil: bool,
+}
+
+impl PixelAspects {
+    /// `VK_FORMAT_D16_UNORM` (124) to `VK_FORMAT_D32_SFLOAT_S8_UINT` (130).
+    pub fn of_vk(format: u32) -> PixelAspects {
+        PixelAspects { depth: matches!(format, 124..=126 | 128..=130), stencil: matches!(format, 127..=130) }
+    }
+}

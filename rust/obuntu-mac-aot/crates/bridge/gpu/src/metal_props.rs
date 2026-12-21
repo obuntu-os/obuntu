@@ -1,7 +1,7 @@
 //! Metal descriptor properties beyond the ones the renderer consumes directly: stencil
 //! descriptors, attachment slice/level/plane selection, and pipeline topology flags.
 //! Values are stored with Metal's defaults so descriptors round-trip through apps; the
-//! Vulkan translation does not consume stencil operations or slice/plane selection yet.
+//! Vulkan translation does not consume slice/plane selection yet.
 
 use obuntu_abi_foundation::props::{property, Kind};
 use obuntu_abi_objc::runtime::{objc_getClass, ObjcClass};
@@ -41,9 +41,6 @@ pub fn register() {
     if !stencil_att.is_null() {
         property(stencil_att, "level", Kind::Int, None, 0);
         property(stencil_att, "slice", Kind::Int, None, 0);
-        property(stencil_att, "clearStencil", Kind::Int, None, 0);
-        property(stencil_att, "loadAction", Kind::Int, None, 0);
-        property(stencil_att, "storeAction", Kind::Int, None, 0);
         property(stencil_att, "stencilResolveFilter", Kind::Int, None, 0);
     }
     let rpd = class("MTLRenderPipelineDescriptor");

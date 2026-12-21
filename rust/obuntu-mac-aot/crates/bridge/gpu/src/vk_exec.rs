@@ -184,12 +184,32 @@ impl Default for StageBindingsExec {
     }
 }
 
+/// The stencil test of one face (Metal and Vulkan number the comparisons and operations
+/// alike).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StencilFace {
+    pub fail_op: u32,
+    pub depth_fail_op: u32,
+    pub pass_op: u32,
+    pub compare_op: u32,
+    pub read_mask: u32,
+    pub write_mask: u32,
+}
+
+impl Default for StencilFace {
+    fn default() -> Self {
+        Self { fail_op: 0, depth_fail_op: 0, pass_op: 0, compare_op: 7, read_mask: !0, write_mask: !0 }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct DepthStencilExec {
     pub depth_test_enable: bool,
     pub depth_write_enable: bool,
     pub depth_compare_op: u32,
     pub stencil_test_enable: bool,
+    pub front: StencilFace,
+    pub back: StencilFace,
 }
 
 impl Default for DepthStencilExec {
@@ -199,6 +219,8 @@ impl Default for DepthStencilExec {
             depth_write_enable: false,
             depth_compare_op: 7,
             stencil_test_enable: false,
+            front: StencilFace::default(),
+            back: StencilFace::default(),
         }
     }
 }
@@ -233,7 +255,8 @@ pub struct DrawCallExec {
     pub front_face: u32,
     pub blend_color: [f32; 4],
     pub depth_bias: [f32; 3],
-    pub stencil_ref: u32,
+    /// Reference values of the front and back faces.
+    pub stencil_ref: [u32; 2],
     pub depth_stencil: DepthStencilExec,
     pub vs: StageBindingsExec,
     pub fs: StageBindingsExec,
@@ -256,6 +279,8 @@ pub struct DepthAttachmentExec {
     pub store_op: u32,
     pub clear_depth: f32,
     pub clear_stencil: u32,
+    /// The pass uses the image's stencil, with these load and store operations.
+    pub stencil: Option<(u32, u32)>,
 }
 
 pub struct RenderPassExec {
@@ -673,6 +698,8 @@ impl VulkanContext {
             VK_DYNAMIC_STATE_SCISSOR,
             VK_DYNAMIC_STATE_BLEND_CONSTANTS,
             VK_DYNAMIC_STATE_DEPTH_BIAS,
+            VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
+            VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
             VK_DYNAMIC_STATE_STENCIL_REFERENCE,
             VK_DYNAMIC_STATE_CULL_MODE,
             VK_DYNAMIC_STATE_FRONT_FACE,
@@ -681,6 +708,7 @@ impl VulkanContext {
             VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE,
             VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
             VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE,
+            VK_DYNAMIC_STATE_STENCIL_OP,
         ];
         let dyn_ci = VkPipelineDynamicStateCreateInfo {
             s_type: VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
@@ -1774,6 +1802,13 @@ impl VulkanContext {
                 },
             });
 
+            // Depth and stencil share one image and view; each has its own operations.
+            let stencil_info = pass.depth_attachment.as_ref().and_then(|d| {
+                let (load_op, store_op) = d.stencil?;
+                (d.image.aspect & 4 != 0).then(|| VkRenderingAttachmentInfo { load_op, store_op, ..depth_info.unwrap() })
+            });
+            let depth_info = depth_info.filter(|_| pass.depth_attachment.as_ref().is_some_and(|d| d.image.aspect & 2 != 0));
+
             let rendering_info = VkRenderingInfo {
                 s_type: VK_STRUCTURE_TYPE_RENDERING_INFO,
                 p_next: std::ptr::null(),
@@ -1787,7 +1822,7 @@ impl VulkanContext {
                 color_attachment_count: color_infos.len() as u32,
                 p_color_attachments: if color_infos.is_empty() { std::ptr::null() } else { color_infos.as_ptr() },
                 p_depth_attachment: depth_info.as_ref().map_or(std::ptr::null(), |d| d as *const _),
-                p_stencil_attachment: std::ptr::null(),
+                p_stencil_attachment: stencil_info.as_ref().map_or(std::ptr::null(), |s| s as *const _),
             };
 
             unsafe {
@@ -1849,12 +1884,20 @@ impl VulkanContext {
                     (self.fns.cmd_set_primitive_topology)(cmd, draw.topology);
                     (self.fns.cmd_set_blend_constants)(cmd, draw.blend_color.as_ptr());
                     (self.fns.cmd_set_depth_bias)(cmd, draw.depth_bias[0], draw.depth_bias[2], draw.depth_bias[1]);
-                    (self.fns.cmd_set_stencil_reference)(cmd, 3, draw.stencil_ref);
-                    let has_depth = pass.depth_attachment.is_some();
+                    for (face, f, reference) in [
+                        (VK_STENCIL_FACE_FRONT_BIT, &draw.depth_stencil.front, draw.stencil_ref[0]),
+                        (VK_STENCIL_FACE_BACK_BIT, &draw.depth_stencil.back, draw.stencil_ref[1]),
+                    ] {
+                        (self.fns.cmd_set_stencil_reference)(cmd, face, reference);
+                        (self.fns.cmd_set_stencil_compare_mask)(cmd, face, f.read_mask);
+                        (self.fns.cmd_set_stencil_write_mask)(cmd, face, f.write_mask);
+                        (self.fns.cmd_set_stencil_op)(cmd, face, f.fail_op, f.pass_op, f.depth_fail_op, f.compare_op);
+                    }
+                    let has_depth = depth_info.is_some();
                     (self.fns.cmd_set_depth_test_enable)(cmd, u32::from(has_depth && draw.depth_stencil.depth_test_enable));
                     (self.fns.cmd_set_depth_write_enable)(cmd, u32::from(has_depth && draw.depth_stencil.depth_write_enable));
                     (self.fns.cmd_set_depth_compare_op)(cmd, draw.depth_stencil.depth_compare_op);
-                    (self.fns.cmd_set_stencil_test_enable)(cmd, 0);
+                    (self.fns.cmd_set_stencil_test_enable)(cmd, u32::from(stencil_info.is_some() && draw.depth_stencil.stencil_test_enable));
 
                     for &(binding, buf, off) in vbs {
                         (self.fns.cmd_bind_vertex_buffers)(cmd, binding, 1, &buf, &off);
