@@ -59,7 +59,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = DeviceStore(this)
-        store.loadCleared().let { (upTo, ids) -> CompanionStateHolder.restoreCleared(upTo, ids) }
+        CompanionStateHolder.restoreCleared(store.loadCleared())
         handleIncomingIntent(intent)
         requestNotificationPermissionIfNeeded()
 
@@ -160,19 +160,24 @@ class MainActivity : FragmentActivity() {
                                         }
                                     }
                                 )
-                                1 -> NotificationsScreen(
-                                    items = notifications,
-                                    onClearAll = {
-                                        CompanionStateHolder.clearAll()
-                                        val (upTo, ids) = CompanionStateHolder.clearedState()
-                                        store.saveCleared(upTo, ids)
-                                    },
-                                    onDismiss = { id ->
-                                        CompanionStateHolder.dismiss(id)
-                                        val (upTo, ids) = CompanionStateHolder.clearedState()
-                                        store.saveCleared(upTo, ids)
+                                1 -> {
+                                    val archived by CompanionStateHolder.archived.collectAsState()
+                                    // Every change is saved at once, so a deleted or archived alert stays that way after a restart
+                                    fun tidy(action: () -> Unit) {
+                                        action()
+                                        store.saveCleared(CompanionStateHolder.clearedState())
                                     }
-                                )
+                                    NotificationsScreen(
+                                        items = notifications,
+                                        archived = archived,
+                                        onClearAll = { tidy { CompanionStateHolder.clearAll() } },
+                                        onDelete = { id -> tidy { CompanionStateHolder.delete(id) } },
+                                        onArchive = { id -> tidy { CompanionStateHolder.archive(id) } },
+                                        onUnarchive = { id -> tidy { CompanionStateHolder.unarchive(id) } },
+                                        onDeleteArchived = { tidy { CompanionStateHolder.deleteAllArchived() } },
+                                        onUndo = { tidy { CompanionStateHolder.undo() } }
+                                    )
+                                }
                                 2 -> DevicesSettingsScreen(
                                     hosts = hosts,
                                     activeHost = host,

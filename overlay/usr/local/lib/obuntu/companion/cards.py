@@ -309,15 +309,23 @@ class PermissionBus:
         c = self._live()
         return bool(c and c["card"]["id"] == cid)
 
+    @staticmethod
+    def _may_see(card: dict, dev: dict) -> bool:
+        """Only phones with root & permission prompts on; an admin command (pkexec of any program) also needs that
+        phone's "Admin commands" switch."""
+        if not dev.get("allow_polkit"):
+            return False
+        return card.get("action_id") != core.ADMIN_EXEC_ACTION or bool(dev.get("allow_admin_commands"))
+
     def public(self, dev: dict | None) -> dict[str, Any] | None:
         c = self._live()
-        if not c or not dev or not dev.get("allow_polkit") or not self.gate()[0]:
+        if not c or not dev or not self._may_see(c["card"], dev) or not self.gate()[0]:
             return None
         return {k: v for k, v in c["card"].items()}
 
     def _mine(self, cid: str, seen: str, dev: dict) -> tuple[dict | None, tuple[int, dict] | None]:
         c = self._live()
-        if not c or c["card"]["id"] != cid or not dev.get("allow_polkit") or not self.gate()[0]:
+        if not c or c["card"]["id"] != cid or not self._may_see(c["card"], dev) or not self.gate()[0]:
             return None, (409, {"error": "That prompt is no longer waiting."})
         if str(seen) != c["card"]["seen"]:
             return None, (409, {"error": "The prompt changed. Look again."})
