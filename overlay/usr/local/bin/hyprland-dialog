@@ -4,6 +4,8 @@
 Hyprland runs `hyprland-dialog --title T --text X --buttons "A;B;C"` (CAsyncDialogBox) for "An application is not
 responding" (Terminate / Wait), permission requests (screen capture, keyboard, plugins) and its news dialogs, and reads
 the chosen button's text from stdout. Without the program it shows nothing at all ("cannot create, no hyprland-dialog").
+Hyprland checks for this program only when it starts (its not-responding watcher stays off otherwise), so after
+it is first installed the questions appear from the next sign-in.
 
   hyprland-dialog --title TITLE --text TEXT --buttons "A;B" [--apptitle NAME]
 
