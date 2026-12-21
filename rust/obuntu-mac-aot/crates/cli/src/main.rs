@@ -65,6 +65,12 @@ fn main() {
         usage();
         std::process::exit(1);
     }
+    if args[1] == "__mach-broker" {
+        run_mach_broker_daemon();
+    }
+    if let Ok(exe) = env::current_exe() {
+        obuntu_abi_darwin::mach_ipc_broker::enable_broker_daemon(exe);
+    }
 
     let res = match args[1].as_str() {
         "probe" => cmd_probe(),
@@ -87,6 +93,17 @@ fn main() {
         eprintln!("error: {e}");
         std::process::exit(1);
     }
+}
+
+/// `__mach-broker`: serves the per-user Mach IPC namespace on the listening socket the
+/// starting app passed as fd 3, until no app has been connected for a few seconds.
+fn run_mach_broker_daemon() -> ! {
+    extern "C" {
+        fn prctl(option: i32, arg2: usize, arg3: usize, arg4: usize, arg5: usize) -> i32;
+    }
+    unsafe { prctl(15, c"mach-broker".as_ptr() as usize, 0, 0, 0) };
+    obuntu_abi_darwin::mach_ipc_broker::run_broker_daemon(3, std::time::Duration::from_secs(5));
+    std::process::exit(0);
 }
 
 fn cmd_probe() -> Result<(), String> {

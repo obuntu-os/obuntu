@@ -651,7 +651,14 @@ pub extern "C" fn class_createInstance(cls: *const ObjcClass, extra_bytes: usize
     let cls = crate::macho_init::canonical_objc_class(cls as usize)
         .map(|c| c as *const ObjcClass)
         .unwrap_or(cls);
-    if !is_known_objc_class(cls as usize) { return std::ptr::null_mut(); }
+    if !is_known_objc_class(cls as usize) {
+        if std::env::var_os("OBUNTU_MAC_TRACE_UNRECOGNIZED").is_some() && !cls.is_null() {
+            let isa = unsafe { *(cls as *const usize) };
+            let isa_known = is_known_objc_class(isa);
+            eprintln!("[objc] cannot instantiate unknown class {cls:p} (isa {isa:#x} known={isa_known}); recent sends: {:?}", crate::dispatch::recent_objc_sends(3));
+        }
+        return std::ptr::null_mut();
+    }
     let size = unsafe { (*cls).instance_size.max(std::mem::size_of::<ObjcObject>()) + extra_bytes };
     // Keep 16-byte alignment + 16-byte tail slack inside the raw heap allocation while `cls.instance_size` stays exact.
     let alloc_size = (size.max(16).saturating_add(16) + 15) & !15;

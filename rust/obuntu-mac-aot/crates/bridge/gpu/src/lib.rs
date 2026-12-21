@@ -3,6 +3,7 @@
 
 pub mod fmt;
 pub mod metal;
+mod metal_props;
 pub mod metallib;
 pub mod msl_parse;
 pub mod msl_spirv;
@@ -36,7 +37,8 @@ pub use video::{
     iosurface_get_plane_count, iosurface_get_width, iosurface_get_width_of_plane, iosurface_lock,
     iosurface_lookup_from_mach_port, iosurface_unlock, probe_video_decoders,
     vt_decompression_session_create, vt_decompression_session_decode_frame,
-    vt_decompression_session_invalidate, vt_is_hardware_decode_supported, HwDecoderBackend, IoSurfaceHandle, VTDecompressionSession,
+    vt_decompression_session_invalidate, vt_is_hardware_decode_supported,
+    vt_register_supplemental_video_decoder_if_available, HwDecoderBackend, IoSurfaceHandle, VTDecompressionSession,
     VideoDecoderCaps, IOSURFACE_HANDLE_MAGIC, IOSURFACE_SHM_HEADER_BYTES,
 };
 pub use vulkan::{
@@ -45,7 +47,7 @@ pub use vulkan::{
 };
 
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
-    let entries: [(&'static str, usize); 31] = [
+    let entries: [(&'static str, usize); 32] = [
         ("_MTLCreateSystemDefaultDevice", objc_metal::objc_system_default_metal_device as *const () as usize),
         ("_MTLDeviceNewCommandQueue", mtl_device_new_command_queue as *const () as usize),
         ("_MTLCommandQueueCommandBuffer", mtl_command_queue_command_buffer as *const () as usize),
@@ -58,6 +60,10 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_VTDecompressionSessionDecodeFrame", vt_decompression_session_decode_frame as *const () as usize),
         ("_VTDecompressionSessionInvalidate", vt_decompression_session_invalidate as *const () as usize),
         ("_VTIsHardwareDecodeSupported", vt_is_hardware_decode_supported as *const () as usize),
+        (
+            "_VTRegisterSupplementalVideoDecoderIfAvailable",
+            vt_register_supplemental_video_decoder_if_available as *const () as usize,
+        ),
         ("_IOSurfaceCreate", iosurface_create as *const () as usize),
         ("_IOSurfaceGetWidth", iosurface_get_width as *const () as usize),
         ("_IOSurfaceGetHeight", iosurface_get_height as *const () as usize),

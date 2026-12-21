@@ -663,6 +663,12 @@ pub extern "C" fn vt_is_hardware_decode_supported(_codec_type: u32) -> bool {
     false
 }
 
+/// `VTRegisterSupplementalVideoDecoderIfAvailable(codecType)`: makes an OS-supplied
+/// decoder for a non-built-in codec (VP9, AV1) visible to decompression sessions. The
+/// supplemental decoders are macOS system bundles; none are installed here, so there is
+/// nothing to register and sessions keep reporting the codec as unsupported.
+pub extern "C" fn vt_register_supplemental_video_decoder_if_available(_codec_type: u32) {}
+
 pub extern "C" fn vt_decompression_session_decode_frame(
     session: *mut c_void,
     _sample_buffer: *const c_void,

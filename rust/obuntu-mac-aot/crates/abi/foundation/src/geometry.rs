@@ -226,15 +226,15 @@ const FOUNDATION_STRING_CONSTS: &[(&str, &str)] = &[
     ("_NSKeyValueChangeOldKey", "old"),
     ("_NSKeyValueChangeIndexesKey", "indexes"),
     ("_NSKeyValueChangeNotificationIsPriorKey", "notificationIsPrior"),
+    ("_NSUserActivityTypeBrowsingWeb", "NSUserActivityTypeBrowsingWeb"),
 ];
 
-const NUM_CONSTS: usize = 31;
+const NUM_CONSTS: usize = FOUNDATION_STRING_CONSTS.len();
 static CONST_SLOTS: [AtomicUsize; NUM_CONSTS] = [const { AtomicUsize::new(0) }; NUM_CONSTS];
 static CONST_INIT: OnceLock<()> = OnceLock::new();
 
 fn ensure_string_constants() {
     CONST_INIT.get_or_init(|| {
-        debug_assert_eq!(FOUNDATION_STRING_CONSTS.len(), NUM_CONSTS);
         for (i, &(_, val)) in FOUNDATION_STRING_CONSTS.iter().enumerate() {
             let ptr = pin_immortal(nsstring_from_str(val)) as usize;
             CONST_SLOTS[i].store(ptr, Ordering::Release);

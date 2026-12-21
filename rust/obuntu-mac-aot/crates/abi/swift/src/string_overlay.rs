@@ -902,7 +902,25 @@ extern "C" fn body_cs_with_chars(f: &mut SwiftFrame) {
     f.write_indirect_u64(cs);
 }
 
+/// `static String._fromUTF8Repairing(_: UnsafeBufferPointer<UInt8>) -> (result: String,
+/// repairsMade: Bool)`: decodes UTF-8, replacing each maximal ill-formed subsequence with
+/// U+FFFD (the same substitution policy the Swift stdlib and Rust both use).
+extern "C" fn body_string_from_utf8_repairing(f: &mut SwiftFrame) {
+    let (ptr, len) = (f.arg(0) as *const u8, f.arg(1) as usize);
+    let bytes: &[u8] = if ptr.is_null() || len == 0 { &[] } else { unsafe { std::slice::from_raw_parts(ptr, len) } };
+    let (s, repaired) = match String::from_utf8_lossy(bytes) {
+        std::borrow::Cow::Borrowed(b) => (SwiftString::from_bytes(b.as_bytes()), false),
+        std::borrow::Cow::Owned(o) => (SwiftString::from_bytes(o.as_bytes()), true),
+    };
+    f.ret[0] = s.count_and_flags;
+    f.ret[1] = s.object;
+    f.ret[2] = repaired as u64;
+}
+
 // --- x86_64 `swiftcc` Assembly Entries ---
+
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_string_from_utf8_repairing, body_string_from_utf8_repairing);
 
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_sp_replacing, body_sp_replacing);
@@ -1391,6 +1409,7 @@ pub fn register_string_overlay_symbols(syms: &mut HashMap<&'static str, usize>) 
     let funcs: &[(&'static str, usize)] = &[
         // StringProtocol Foundation extensions (`_$sSy10FoundationE*`)
         ("_$sSy10FoundationE20replacingOccurrences2of4with7options5rangeSSqd___qd_0_So22NSStringCompareOptionsVSnySS5IndexVGSgtSyRd__SyRd_0_r0_lF", crate::swift_entry_addr!(obuntu_aot_sp_replacing)),
+        ("_$sSS18_fromUTF8RepairingySS6result_Sb11repairsMadetSRys5UInt8VGFZ", crate::swift_entry_addr!(obuntu_aot_string_from_utf8_repairing)),
         ("_$sSy10FoundationE18trimmingCharacters2inSSAA12CharacterSetV_tF", crate::swift_entry_addr!(obuntu_aot_sp_trimming)),
         ("_$sSy10FoundationE10components11separatedBySaySSGqd___tSyRd__lF", crate::swift_entry_addr!(obuntu_aot_sp_comp_str)),
         ("_$sSy10FoundationE10components11separatedBySaySSGAA12CharacterSetV_tF", crate::swift_entry_addr!(obuntu_aot_sp_comp_cs)),

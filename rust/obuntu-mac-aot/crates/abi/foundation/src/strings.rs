@@ -505,9 +505,21 @@ pub(crate) fn format_nsstring(fmt: *const c_void, args: &[usize]) -> String {
     out
 }
 
+/// Builds a string for `+stringWithFormat:` (receiver is the class, so
+/// `[NSMutableString stringWithFormat:]` is mutable) or `-initWithFormat:` (receiver is
+/// the freshly allocated instance, which takes the contents).
+fn string_for_receiver(recv: *const ObjcClass, payload: std::sync::Mutex<StringPayload>) -> *mut c_void {
+    if obuntu_abi_objc::runtime::is_known_objc_class(recv as usize) {
+        alloc_with_payload(recv, payload)
+    } else if crate::payload::set_payload(recv as *mut c_void, payload) {
+        recv as *mut c_void
+    } else {
+        std::ptr::null_mut()
+    }
+}
+
 extern "C" fn str_cls_with_format(cls: *const ObjcClass, _sel: *const c_char, fmt: *const c_void, a0: usize, a1: usize, a2: usize) -> *mut c_void {
-    // `[NSMutableString stringWithFormat:]` must produce a mutable string.
-    alloc_with_payload(cls, StringPayload::new(format_nsstring(fmt, &[a0, a1, a2])))
+    string_for_receiver(cls, StringPayload::new(format_nsstring(fmt, &[a0, a1, a2])))
 }
 
 fn count_format_specs(fmt: &str) -> usize {

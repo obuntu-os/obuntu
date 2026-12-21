@@ -10,6 +10,7 @@ name = "obuntu-mac-aot"
 path = "src/main.rs"
 
 [dependencies]
+obuntu-abi-darwin = { path = "../abi/darwin" }
 obuntu-aot-arm64 = { path = "../core/aot-arm64" }
 obuntu-bridge-audio = { path = "../bridge/audio" }
 obuntu-bridge-gpu = { path = "../bridge/gpu" }

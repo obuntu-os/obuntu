@@ -82,6 +82,26 @@ struct FtState {
 
 unsafe impl Send for FtState {}
 
+#[repr(C)]
+pub struct FcFontSet {
+    nfont: c_int,
+    sfont: c_int,
+    fonts: *mut *mut c_void,
+}
+
+/// One installed face: Fontconfig weight (0 thin .. 80 regular .. 200 bold .. 210 black),
+/// slant (0 roman, 100 italic, 110 oblique) and spacing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InstalledFont {
+    pub family: String,
+    pub style: String,
+    pub postscript_name: String,
+    pub weight: i32,
+    pub slant: i32,
+    pub monospace: bool,
+    pub path: String,
+}
+
 pub struct TextEngine {
     fc_lib: *mut c_void,
     ft_lib: *mut c_void,
@@ -171,6 +191,71 @@ impl TextEngine {
             }
         }
         resolved
+    }
+
+    /// Every installed font face Fontconfig knows, sorted by family then style.
+    pub fn installed_fonts(&self) -> Vec<InstalledFont> {
+        if self.fc_lib.is_null() {
+            return Vec::new();
+        }
+        let mut out = unsafe {
+            macro_rules! fc { ($n:literal, $t:ty) => { std::mem::transmute::<_, $t>(dlsym(self.fc_lib, concat!($n, "\0").as_ptr() as *const c_char)) }; }
+            let fc_init = fc!("FcInitLoadConfigAndFonts", extern "C" fn() -> *mut c_void);
+            let fc_pat_create = fc!("FcPatternCreate", extern "C" fn() -> *mut c_void);
+            let fc_os_build = fc!("FcObjectSetCreate", extern "C" fn() -> *mut c_void);
+            let fc_os_add = fc!("FcObjectSetAdd", extern "C" fn(*mut c_void, *const c_char) -> c_int);
+            let fc_font_list = fc!("FcFontList", extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut FcFontSet);
+            let fc_pat_get_str = fc!("FcPatternGetString", extern "C" fn(*mut c_void, *const c_char, c_int, *mut *const c_char) -> c_int);
+            let fc_pat_get_int = fc!("FcPatternGetInteger", extern "C" fn(*mut c_void, *const c_char, c_int, *mut c_int) -> c_int);
+            let fc_set_destroy = fc!("FcFontSetDestroy", extern "C" fn(*mut FcFontSet));
+            let fc_os_destroy = fc!("FcObjectSetDestroy", extern "C" fn(*mut c_void));
+            let fc_pat_destroy = fc!("FcPatternDestroy", extern "C" fn(*mut c_void));
+            let fc_cfg_destroy = fc!("FcConfigDestroy", extern "C" fn(*mut c_void));
+            let cfg = fc_init();
+            if cfg.is_null() {
+                return Vec::new();
+            }
+            let pat = fc_pat_create();
+            let os = fc_os_build();
+            for k in [&b"family\0"[..], b"style\0", b"postscriptname\0", b"weight\0", b"slant\0", b"spacing\0", b"file\0"] {
+                fc_os_add(os, k.as_ptr() as *const c_char);
+            }
+            let set = fc_font_list(cfg, pat, os);
+            let mut fonts = Vec::new();
+            if !set.is_null() {
+                let fs = &*set;
+                for i in 0..fs.nfont.max(0) as usize {
+                    let p = *fs.fonts.add(i);
+                    let get_s = |k: &[u8]| {
+                        let mut v: *const c_char = std::ptr::null();
+                        (fc_pat_get_str(p, k.as_ptr() as *const c_char, 0, &mut v) == 0 && !v.is_null())
+                            .then(|| CStr::from_ptr(v).to_string_lossy().into_owned())
+                    };
+                    let get_i = |k: &[u8], d: c_int| {
+                        let mut v: c_int = d;
+                        if fc_pat_get_int(p, k.as_ptr() as *const c_char, 0, &mut v) == 0 { v } else { d }
+                    };
+                    let Some(family) = get_s(b"family\0") else { continue };
+                    fonts.push(InstalledFont {
+                        style: get_s(b"style\0").unwrap_or_else(|| "Regular".into()),
+                        postscript_name: get_s(b"postscriptname\0").unwrap_or_else(|| family.replace(' ', "")),
+                        family,
+                        weight: get_i(b"weight\0", 80),
+                        slant: get_i(b"slant\0", 0),
+                        monospace: get_i(b"spacing\0", 0) >= 100,
+                        path: get_s(b"file\0").unwrap_or_default(),
+                    });
+                }
+                fc_set_destroy(set);
+            }
+            fc_os_destroy(os);
+            fc_pat_destroy(pat);
+            fc_cfg_destroy(cfg);
+            fonts
+        };
+        out.sort_by(|a, b| a.family.cmp(&b.family).then(a.weight.cmp(&b.weight)).then(a.slant.cmp(&b.slant)).then(a.style.cmp(&b.style)));
+        out.dedup_by(|a, b| a.postscript_name == b.postscript_name);
+        out
     }
 
     /// Shape a UTF-8 string using native HarfBuzz + default sans-serif font.

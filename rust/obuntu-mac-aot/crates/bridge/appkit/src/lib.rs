@@ -2,8 +2,10 @@
 //! backed by `obuntu-bridge-wayland` and `obuntu-bridge-cg`.
 
 pub mod app;
+pub mod appkit_ext;
 pub mod color;
 pub mod constants;
+pub mod events;
 pub mod extra_classes;
 pub mod extra_controls;
 pub mod font;
@@ -64,6 +66,8 @@ pub fn init_appkit_classes() -> &'static AppKitClasses {
         );
         nib::register_nib_classes();
         storyboard::register_storyboard_classes();
+        events::register(objc_getClass(c"NSEvent".as_ptr()) as *mut ObjcClass);
+        appkit_ext::register();
         constants::init_string_constants();
         obuntu_bridge_gpu::register_present_callback(window::present_metal_layer_frame);
         AppKitClasses {

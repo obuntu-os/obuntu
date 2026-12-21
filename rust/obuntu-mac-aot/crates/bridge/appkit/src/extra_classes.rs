@@ -1174,7 +1174,12 @@ extern "C" fn status_bar_new_item(_: *mut c_void, _: *const c_char, len_bits: us
     extra().lock().unwrap().status_items.insert(item as usize, (btn as usize, 0, len, true));
     item
 }
-extern "C" fn status_bar_thickness(_: *mut c_void, _: *const c_char) -> f64 { 24.0 }
+/// Height of the system menu/status bar in points.
+pub const SYSTEM_STATUS_BAR_THICKNESS: f64 = 24.0;
+
+extern "C" fn status_bar_thickness(_: *mut c_void, _: *const c_char) -> f64 {
+    SYSTEM_STATUS_BAR_THICKNESS
+}
 extern "C" fn status_item_button(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().status_items.get(&(obj as usize)).map(|v| v.0).unwrap_or(0) as *mut c_void
 }

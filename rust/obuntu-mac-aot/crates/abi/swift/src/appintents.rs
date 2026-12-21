@@ -1,0 +1,112 @@
+//! Apple `AppIntents.framework`: the protocol descriptors apps conform to (`AppIntent`,
+//! `AppEnum`, `AppShortcutsProvider`, ...) with their requirement descriptors, and the
+//! `AppShortcutsProvider` system hooks.
+//!
+//! Apps declare intents and shortcuts through conformances; the system (Shortcuts,
+//! Spotlight, Siri) reads them out of process. Conformance records in the app point at
+//! these descriptors, so they must exist for `swift_conformsToProtocol` to walk them.
+//! There is no Shortcuts service on Linux, so asking it to refresh an app's shortcut
+//! parameters has nothing to notify and completes immediately.
+
+use crate::metadata::alloc_protocol_descriptor;
+use std::collections::HashMap;
+
+/// AppIntents protocols: (mangled protocol symbol, name, requirement symbols).
+const PROTOCOLS: &[(&str, &str, &[&str])] = &[
+    ("_$s10AppIntents09_SupportsA12DependenciesMp", "_SupportsAppDependencies", &[]),
+    (
+        "_$s10AppIntents0A17ShortcutsProviderMp",
+        "AppShortcutsProvider",
+        &[
+            "_$s10AppIntents0A17ShortcutsProviderP03appC0SayAA0A8ShortcutVGvgZTq",
+            "_$s10AppIntents0A17ShortcutsProviderP17shortcutTileColorAA08ShortcutfG0OvgZTq",
+        ],
+    ),
+    (
+        "_$s10AppIntents0A4EnumMp",
+        "AppEnum",
+        &[
+            "_$s10AppIntents0A4EnumP8RawValueSY_s25LosslessStringConvertibleTn",
+            "_$s10AppIntents0A4EnumPAA0A5ValueTb",
+            "_$s10AppIntents0A4EnumPAA26StaticDisplayRepresentableTb",
+            "_$s10AppIntents0A4EnumPSYTb",
+        ],
+    ),
+    (
+        "_$s10AppIntents0A5ValueMp",
+        "AppValue",
+        &[
+            "_$s10AppIntents0A5ValuePAA07_IntentC0Tb",
+            "_$s10AppIntents0A5ValuePAA24PersistentlyIdentifiableTb",
+            "_$s10AppIntents0A5ValuePAA24TypeDisplayRepresentableTb",
+        ],
+    ),
+    (
+        "_$s10AppIntents0A6IntentMp",
+        "AppIntent",
+        &[
+            "_$s10AppIntents0A6IntentP04openA7WhenRunSbvgZTq",
+            "_$s10AppIntents0A6IntentP11descriptionAA0C11DescriptionVSgvgZTq",
+            "_$s10AppIntents0A6IntentP14isDiscoverableSbvgZTq",
+            "_$s10AppIntents0A6IntentP14supportedModesAA0cE0VvgZTq",
+            "_$s10AppIntents0A6IntentP16parameterSummary0E7ContentQzvgZTq",
+            "_$s10AppIntents0A6IntentP20authenticationPolicyAA0c14AuthenticationE0OvgZTq",
+            "_$s10AppIntents0A6IntentP5title10Foundation23LocalizedStringResourceVvgZTq",
+            "_$s10AppIntents0A6IntentP7perform13PerformResultQzyYaKFTq",
+            "_$s10AppIntents0A6IntentPxycfCTq",
+            "_$s10AppIntents0A6IntentP13PerformResultAC_AA0cE0Tn",
+            "_$s10AppIntents0A6IntentP14SummaryContentAC_AA09ParameterD0Tn",
+            "_$s10AppIntents0A6IntentPAA09_SupportsA12DependenciesTb",
+            "_$s10AppIntents0A6IntentPAA24PersistentlyIdentifiableTb",
+        ],
+    ),
+    ("_$s10AppIntents12IntentResultMp", "IntentResult", &[]),
+    (
+        "_$s10AppIntents12_IntentValueMp",
+        "_IntentValue",
+        &[
+            "_$s10AppIntents12_IntentValueP28defaultResolverSpecification0G0QzvgZTq",
+            "_$s10AppIntents12_IntentValueP0D4TypeAC_AaBTn",
+            "_$s10AppIntents12_IntentValueP13SpecificationAC_AA08ResolverE0Tn",
+            "_$s10AppIntents12_IntentValueP13UnwrappedTypeAC_AaBTn",
+        ],
+    ),
+    ("_$s10AppIntents16ParameterSummaryMp", "ParameterSummary", &[]),
+    (
+        "_$s10AppIntents24CaseDisplayRepresentableMp",
+        "CaseDisplayRepresentable",
+        &["_$s10AppIntents24CaseDisplayRepresentableP04caseD15RepresentationsSDyxAA0D14RepresentationVGvgZTq"],
+    ),
+    (
+        "_$s10AppIntents24PersistentlyIdentifiableMp",
+        "PersistentlyIdentifiable",
+        &["_$s10AppIntents24PersistentlyIdentifiableP20persistentIdentifierSSvgZTq"],
+    ),
+    (
+        "_$s10AppIntents24TypeDisplayRepresentableMp",
+        "TypeDisplayRepresentable",
+        &["_$s10AppIntents24TypeDisplayRepresentableP04typeD14RepresentationAA0cdG0VvgZTq"],
+    ),
+    ("_$s10AppIntents26StaticDisplayRepresentableMp", "StaticDisplayRepresentable", &[]),
+];
+
+/// `static AppShortcutsProvider.updateAppShortcutParameters()`: tells the Shortcuts
+/// service to re-read the provider's parameterised phrases. No such service runs on
+/// Linux, so there is nothing to refresh.
+extern "C" fn update_app_shortcut_parameters() {}
+
+pub fn register_appintents_symbols(syms: &mut HashMap<&'static str, usize>) {
+    for &(sym, name, reqs) in PROTOCOLS {
+        // Requirement descriptors live in the protocol's trailing requirements array.
+        let proto = alloc_protocol_descriptor(name, reqs.len() as u32) as usize;
+        let table = Box::leak(vec![[0u32; 2]; reqs.len().max(1)].into_boxed_slice());
+        syms.insert(sym, proto);
+        for (i, r) in reqs.iter().enumerate() {
+            syms.insert(r, &table[i] as *const [u32; 2] as usize);
+        }
+    }
+    syms.insert(
+        "_$s10AppIntents0A17ShortcutsProviderPAAE06updateA18ShortcutParametersyyFZ",
+        update_app_shortcut_parameters as *const () as usize,
+    );
+}

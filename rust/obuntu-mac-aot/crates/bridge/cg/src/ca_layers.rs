@@ -1715,9 +1715,31 @@ extern "C" fn tx_begin(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: 
     CATransaction::begin();
     std::ptr::null_mut()
 }
+/// Completion blocks run once the transaction's changes are committed; animations in this
+/// renderer are applied at commit, so that is when the block is due. It is delivered on the
+/// main queue as Core Animation does.
 extern "C" fn tx_commit(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let _ = CATransaction::commit();
+    let blk = CATransaction::commit();
+    if blk >= 0x1000 {
+        let q = obuntu_abi_darwin::sync::dispatch_get_main_queue();
+        obuntu_abi_darwin::sync::dispatch_async_f(q, blk as *mut c_void, run_completion_block);
+    }
     std::ptr::null_mut()
+}
+
+extern "C" fn run_completion_block(blk: *mut c_void) {
+    let invoke = unsafe { *((blk as *const usize).add(2)) };
+    if invoke >= 0x1000 {
+        obuntu_abi_darwin::guest_call::call_c(invoke, &[blk as u64]);
+    }
+    obuntu_abi_objc::blocks::block_release(blk);
+}
+
+extern "C" fn tx_add_commit_handler(_: *mut c_void, _: *const c_char, blk: *mut c_void, phase: i64) {
+    if blk.is_null() {
+        return;
+    }
+    CATransaction::add_commit_handler(obuntu_abi_objc::blocks::block_copy(blk) as usize, phase);
 }
 extern "C" fn tx_flush(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     CATransaction::flush();
@@ -1746,7 +1768,12 @@ extern "C" fn tx_completion_block(_: *mut c_void, _: *const c_char, _: usize, _:
     CATransaction::completion_block() as *mut c_void
 }
 extern "C" fn tx_set_completion_block(_: *mut c_void, _: *const c_char, blk: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    CATransaction::set_completion_block(blk);
+    let old = CATransaction::completion_block();
+    let copy = if blk != 0 { obuntu_abi_objc::blocks::block_copy(blk as *const c_void) as usize } else { 0 };
+    CATransaction::set_completion_block(copy);
+    if old >= 0x1000 {
+        obuntu_abi_objc::blocks::block_release(old as *mut c_void);
+    }
     std::ptr::null_mut()
 }
 
@@ -1864,6 +1891,54 @@ fn reg_class(
     cls as *const ObjcClass
 }
 
+extern "C" fn layer_sublayers(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+    let subs: Vec<*mut c_void> = store()
+        .lock()
+        .unwrap()
+        .layers
+        .get(&(obj as usize))
+        .map(|l| l.sublayers.iter().map(|&p| p as *mut c_void).collect())
+        .unwrap_or_default();
+    if subs.is_empty() {
+        return std::ptr::null_mut();
+    }
+    obuntu_abi_objc::dispatch::objc_autorelease(obuntu_abi_foundation::collections::nsarray_from_vec(subs))
+}
+
+/// `-setSublayers:` removes the current sublayers and adds the new ones in order.
+extern "C" fn layer_set_sublayers(obj: *mut c_void, _: *const c_char, arr: *mut c_void) {
+    let old: Vec<usize> = store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.sublayers.clone()).unwrap_or_default();
+    for sub in old {
+        layer_remove_from_superlayer(sub as *mut c_void, std::ptr::null(), 0, 0, 0, 0);
+    }
+    for sub in obuntu_abi_foundation::collections::nsarray_to_vec(arr).unwrap_or_default() {
+        layer_add_sublayer(obj, std::ptr::null(), sub as usize, 0, 0, 0);
+    }
+}
+
+/// Layer properties the compositor does not consume (opacity hints, EDR metadata) are
+/// stored so they read back as set.
+fn register_layer_props(layer: *const ObjcClass) {
+    use obuntu_abi_foundation::props::{bool_is_properties, properties, property, Kind};
+    let layer = layer as *mut ObjcClass;
+    class_addMethod(layer, intern_sel("sublayers"), layer_sublayers as *const c_void, std::ptr::null());
+    class_addMethod(layer, intern_sel("setSublayers:"), layer_set_sublayers as *const c_void, std::ptr::null());
+    bool_is_properties(layer, &[("opaque", false), ("doubleSided", true)]);
+    property(layer, "contentsHeadroom", Kind::Real, None, 0);
+    property(layer, "wantsExtendedDynamicRangeContent", Kind::Int, None, 0);
+    property(layer, "drawsAsynchronously", Kind::Int, None, 0);
+    property(layer, "allowsGroupOpacity", Kind::Int, None, 1);
+    property(layer, "allowsEdgeAntialiasing", Kind::Int, None, 0);
+    property(layer, "edgeAntialiasingMask", Kind::Int, None, 15);
+    property(layer, "needsDisplayOnBoundsChange", Kind::Int, None, 0);
+    property(layer, "rasterizationScale", Kind::Real, None, 1.0f64.to_bits());
+    property(layer, "shouldRasterize", Kind::Int, None, 0);
+    property(layer, "cornerCurve", Kind::Copy, None, 0);
+    property(layer, "maskedCorners", Kind::Int, None, 15);
+    properties(layer, Kind::Copy, &["contentsFormat", "preferredDynamicRange", "toneMapMode", "minificationFilter", "magnificationFilter", "contentsGravity"]);
+    properties(layer, Kind::Strong, &["mask", "filters", "backgroundFilters", "compositingFilter", "style", "actions"]);
+}
+
 /// Initialize and register all QuartzCore Objective-C classes once per process.
 pub fn init_quartzcore_classes() -> &'static QuartzCoreClasses {
     QC_CLASSES.get_or_init(|| {
@@ -1938,6 +2013,7 @@ pub fn init_quartzcore_classes() -> &'static QuartzCoreClasses {
                 ("modelLayer", layer_self_ret as *const c_void),
             ],
         );
+        register_layer_props(ca_layer);
 
         let ca_metal_layer = reg_class(
             "CAMetalLayer",
@@ -2116,6 +2192,7 @@ pub fn init_quartzcore_classes() -> &'static QuartzCoreClasses {
                 ("setAnimationTimingFunction:", tx_set_timing_fn as *const c_void),
                 ("completionBlock", tx_completion_block as *const c_void),
                 ("setCompletionBlock:", tx_set_completion_block as *const c_void),
+                ("addCommitHandler:forPhase:", tx_add_commit_handler as *const c_void),
             ],
             &[],
         );

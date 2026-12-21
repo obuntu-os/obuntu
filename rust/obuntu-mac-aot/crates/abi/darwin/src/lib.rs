@@ -11,6 +11,7 @@ pub mod io_ax;
 pub mod kqueue;
 pub mod libc_extra;
 pub mod sigset_jmp;
+pub mod dispatch_io;
 pub mod pwd;
 pub mod network_path;
 pub mod exception_ports;
@@ -302,6 +303,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_dispatch_queue_get_label", sync::dispatch_queue_get_label as *const () as usize);
     syms.insert("_dispatch_block_create", sync::dispatch_block_create as *const () as usize);
     syms.insert("_dispatch_data_create", sync::dispatch_data_create as *const () as usize);
+    dispatch_io::register_symbols(syms);
     syms.insert("_dispatch_data_get_size", sync::dispatch_data_get_size as *const () as usize);
     syms.insert("_dispatch_data_create_map", sync::dispatch_data_create_map as *const () as usize);
     syms.insert("_dispatch_data_apply", sync::dispatch_data_apply as *const () as usize);

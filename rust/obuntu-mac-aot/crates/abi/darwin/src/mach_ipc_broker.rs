@@ -2098,6 +2098,76 @@ fn raise_nofile_limit() {
     }
 }
 
+/// Connections the broker is serving and whether any client has connected yet.
+static ACTIVE_CLIENTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static EVER_CONNECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Executable that hosts the broker daemon (`<exe> __mach-broker`), set by the CLI.
+static DAEMON_EXE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Lets the broker run as its own process (`exe __mach-broker`) instead of a thread of the
+/// first app, so Mach ports outlive any one app process as they outlive tasks on macOS.
+pub fn enable_broker_daemon(exe: PathBuf) {
+    let _ = DAEMON_EXE.set(exe);
+}
+
+/// Runs the broker on an already-listening socket in this process until no client has
+/// been connected for `idle`, then returns. The `__mach-broker` daemon entry point.
+pub fn run_broker_daemon(listen_fd: c_int, idle: Duration) {
+    use std::sync::atomic::Ordering::Acquire;
+    spawn_broker_listener(listen_fd);
+    let started = std::time::Instant::now();
+    let mut idle_since: Option<std::time::Instant> = None;
+    loop {
+        std::thread::sleep(Duration::from_millis(250));
+        let busy = ACTIVE_CLIENTS.load(Acquire) > 0;
+        if busy {
+            idle_since = None;
+            continue;
+        }
+        let since = *idle_since.get_or_insert_with(std::time::Instant::now);
+        let grace = if EVER_CONNECTED.load(Acquire) { idle } else { idle.max(Duration::from_secs(30)) };
+        if since.elapsed() >= grace && started.elapsed() >= grace {
+            return;
+        }
+    }
+}
+
+/// Starts `exe __mach-broker` with the listening socket as fd 3. Returns false if the
+/// daemon could not be started (the caller then serves in-process).
+fn spawn_broker_daemon(listen_fd: c_int) -> bool {
+    let Some(exe) = DAEMON_EXE.get() else { return false };
+    use std::os::unix::process::CommandExt;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("__mach-broker")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null());
+    unsafe {
+        cmd.pre_exec(move || {
+            extern "C" {
+                fn dup2(old: c_int, new: c_int) -> c_int;
+                fn setsid() -> c_int;
+            }
+            if dup2(listen_fd, 3) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            setsid();
+            Ok(())
+        });
+    }
+    match cmd.spawn() {
+        Ok(child) => {
+            // The daemon is reparented when this process exits; reap it if it exits first.
+            std::thread::spawn(move || {
+                let mut child = child;
+                let _ = child.wait();
+            });
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 fn spawn_broker_listener(listen_fd: c_int) {
     raise_nofile_limit();
     let state = Arc::new(Mutex::new(BrokerState::new()));
@@ -2132,6 +2202,8 @@ fn spawn_broker_listener(listen_fd: c_int) {
             let peer_pid = cred.pid.max(0) as u32;
             let peer_uid = cred.uid;
             let peer_gid = cred.gid;
+            ACTIVE_CLIENTS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            EVER_CONNECTED.store(true, std::sync::atomic::Ordering::Release);
             let _ = crate::gs_tls::spawn_named("mach-ipc-conn", move || {
                 let task_id = st.lock().unwrap().create_task(peer_pid, peer_uid, peer_gid);
                 let mut sock = FrameSock::new(cfd);
@@ -2148,6 +2220,7 @@ fn spawn_broker_listener(listen_fd: c_int) {
                     }
                 }
                 st.lock().unwrap().remove_task(task_id);
+                ACTIVE_CLIENTS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
             });
         }
         unsafe { close(listen_fd); }
@@ -2224,7 +2297,11 @@ fn connect_or_start_at(dir: &Path) -> Option<c_int> {
         return None;
     }
     unsafe { chmod(sock_c.as_ptr(), 0o600); }
-    spawn_broker_listener(lfd);
+    if spawn_broker_daemon(lfd) {
+        unsafe { close(lfd); }
+    } else {
+        spawn_broker_listener(lfd);
+    }
     let client_fd = connect_unix(&sock_str);
     if lock_fd >= 0 {
         unsafe { close(lock_fd); }

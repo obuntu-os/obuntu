@@ -380,12 +380,49 @@ fn synthesize_apple_const_nsstring(raw: &str) -> Option<usize> {
 
 const DARWIN_DL_MAIN_HANDLE: usize = 0x4f42_444c_0000_0001;
 
-pub extern "C" fn darwin_dlopen(path: *const c_char, _mode: c_int) -> *mut c_void {
+pub extern "C" fn darwin_dlopen(path: *const c_char, mode: c_int) -> *mut c_void {
+    let r = darwin_dlopen_inner(path, mode);
+    if std::env::var_os("OBUNTU_MAC_TRACE_DLSYM").is_some() {
+        let name = if path.is_null() { "(null)".into() } else { unsafe { std::ffi::CStr::from_ptr(path).to_string_lossy() } };
+        eprintln!("[dlopen] {name} -> {r:p}");
+    }
+    r
+}
+
+/// macOS system libraries under `/usr/lib` that the runtime implements; their symbols
+/// resolve through the process-wide table.
+const SYSTEM_DYLIBS: &[&str] = &[
+    "libSystem", "libc++", "libc++abi", "libobjc", "libz", "libbz2", "libiconv", "libcharset", "libxml2",
+    "libxslt", "libsqlite3", "libcompression", "libresolv", "libncurses", "libedit", "libcurl", "libbsm",
+    "libutil", "libdl", "libm", "libpthread", "libc.", "libicucore", "libarchive", "liblzma", "libexpat",
+    "libffi", "libnetwork", "libMobileGestalt", "libsandbox", "libswift", "libcups", "libpam",
+    "libapple_nghttp2", "libboringssl", "libcoretls", "libDiagnosticMessagesClient", "libenergytrace",
+];
+
+fn is_system_library(path: &str) -> bool {
+    if path.starts_with("/System/Library/Frameworks/") || path.starts_with("/System/Library/PrivateFrameworks/") {
+        return true;
+    }
+    let name = path.strip_prefix("/usr/lib/").or_else(|| path.strip_prefix("/usr/lib/swift/"));
+    name.is_some_and(|n| SYSTEM_DYLIBS.iter().any(|p| n.starts_with(p)))
+}
+
+fn set_dlerror(msg: String) {
+    if let Ok(c) = std::ffi::CString::new(msg) {
+        DLERROR.with(|e| *e.borrow_mut() = Some(c));
+    }
+}
+
+thread_local! {
+    static DLERROR: std::cell::RefCell<Option<std::ffi::CString>> = const { std::cell::RefCell::new(None) };
+}
+
+fn darwin_dlopen_inner(path: *const c_char, mode: c_int) -> *mut c_void {
     if path.is_null() {
         return DARWIN_DL_MAIN_HANDLE as *mut c_void;
     }
     let s = unsafe { std::ffi::CStr::from_ptr(path).to_string_lossy() };
-    if s.starts_with("/System/Library/") || s.starts_with("/usr/lib/") {
+    if is_system_library(&s) {
         return DARWIN_DL_MAIN_HANDLE as *mut c_void;
     }
     let p = std::path::Path::new(s.as_ref());
@@ -393,14 +430,38 @@ pub extern "C" fn darwin_dlopen(path: *const c_char, _mode: c_int) -> *mut c_voi
         if let Some(handle) = crate::linker::dlopen_macho_image(p) {
             return handle as *mut c_void;
         }
+        set_dlerror(format!("dlopen({s}, {mode}): not a loadable Mach-O image"));
+        return std::ptr::null_mut();
     }
-    if s.ends_with(".dylib") {
-        return DARWIN_DL_MAIN_HANDLE as *mut c_void;
+    // A bare `libfoo.dylib` searches the same places dyld does for a leaf name: the
+    // main executable's directory and its Frameworks folder.
+    if !s.contains('/') {
+        if let Some(main) = crate::linker::main_executable_dir() {
+            for dir in [main.clone(), main.join("../Frameworks")] {
+                let cand = dir.join(s.as_ref());
+                if cand.is_file() {
+                    if let Some(handle) = crate::linker::dlopen_macho_image(&cand) {
+                        return handle as *mut c_void;
+                    }
+                }
+            }
+        }
     }
-    unsafe { dlopen(path, 1) }
+    set_dlerror(format!("dlopen({s}, {mode}): image not found"));
+    std::ptr::null_mut()
 }
 
+/// `dlsym`; `OBUNTU_MAC_TRACE_DLSYM` logs every lookup and its result.
 pub extern "C" fn darwin_dlsym(handle: *mut c_void, sym: *const c_char) -> *mut c_void {
+    let r = darwin_dlsym_inner(handle, sym);
+    if std::env::var_os("OBUNTU_MAC_TRACE_DLSYM").is_some() && !sym.is_null() {
+        let name = unsafe { std::ffi::CStr::from_ptr(sym).to_string_lossy() };
+        eprintln!("[dlsym] {handle:p} {name} -> {r:p}");
+    }
+    r
+}
+
+fn darwin_dlsym_inner(handle: *mut c_void, sym: *const c_char) -> *mut c_void {
     if sym.is_null() {
         return std::ptr::null_mut();
     }
@@ -439,21 +500,60 @@ pub struct DarwinDlInfo {
     pub dli_saddr: *mut c_void,
 }
 
+/// `dladdr`: guest code reports its Mach-O image; addresses in the runtime itself (the
+/// libSystem/framework implementations) report the system library they stand in for.
 pub extern "C" fn darwin_dladdr(addr: *const c_void, info: *mut DarwinDlInfo) -> c_int {
     if addr.is_null() || info.is_null() {
         return 0;
     }
+    if let Some((fname, base, sname, saddr)) = crate::linker::guest_dladdr(addr as usize) {
+        unsafe {
+            (*info).dli_fname = fname;
+            (*info).dli_fbase = base as *mut c_void;
+            (*info).dli_sname = sname;
+            (*info).dli_saddr = saddr as *mut c_void;
+        }
+        return 1;
+    }
+    #[repr(C)]
+    struct HostDlInfo {
+        fname: *const c_char,
+        fbase: *mut c_void,
+        sname: *const c_char,
+        saddr: *mut c_void,
+    }
+    extern "C" {
+        #[link_name = "dladdr"]
+        fn host_dladdr(addr: *const c_void, info: *mut HostDlInfo) -> c_int;
+    }
+    let mut h = HostDlInfo { fname: std::ptr::null(), fbase: std::ptr::null_mut(), sname: std::ptr::null(), saddr: std::ptr::null_mut() };
+    if unsafe { host_dladdr(addr, &mut h) } == 0 {
+        return 0;
+    }
     unsafe {
         (*info).dli_fname = b"/usr/lib/libSystem.B.dylib\0".as_ptr() as *const c_char;
-        (*info).dli_fbase = std::ptr::null_mut();
-        (*info).dli_sname = std::ptr::null();
-        (*info).dli_saddr = addr as *mut c_void;
+        (*info).dli_fbase = h.fbase;
+        (*info).dli_sname = h.sname;
+        (*info).dli_saddr = h.saddr;
     }
     1
 }
 
+/// `dlerror`: the last failure on this thread, cleared once read.
 pub extern "C" fn darwin_dlerror() -> *const c_char {
-    std::ptr::null()
+    static KEEP: std::sync::Mutex<Vec<std::ffi::CString>> = std::sync::Mutex::new(Vec::new());
+    match DLERROR.with(|e| e.borrow_mut().take()) {
+        Some(c) => {
+            let p = c.as_ptr();
+            let mut k = KEEP.lock().unwrap();
+            if k.len() > 16 {
+                k.remove(0);
+            }
+            k.push(c);
+            p
+        }
+        None => std::ptr::null(),
+    }
 }
 
 pub extern "C" fn traced_cxa_throw(exc: *mut c_void, tinfo: *mut c_void, dtor: *mut c_void) -> ! {

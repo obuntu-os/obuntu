@@ -5,6 +5,7 @@ pub mod collections;
 pub mod collections_ext;
 pub mod common_classes;
 pub mod extras;
+pub mod foundation_ext;
 pub mod geometry;
 pub mod json;
 pub mod locks;
@@ -12,12 +13,15 @@ pub mod net_archive;
 pub mod nsobject_ext;
 pub mod operation;
 pub mod payload;
+pub mod props;
 pub mod services;
+pub mod string_constants;
 pub mod strings;
 pub mod strings_ext;
 pub mod system;
 pub mod url_components;
 pub mod url_date;
+pub mod user_activity;
 pub mod values;
 
 use std::collections::HashMap;
@@ -42,6 +46,8 @@ pub fn init_foundation_classes() {
         strings_ext::register();
         operation::register();
         nsobject_ext::register();
+        user_activity::register();
+        foundation_ext::register();
     });
 }
 
@@ -114,6 +120,7 @@ const CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSDirectoryEnumerator", "_OBJC_CLASS_$_NSDirectoryEnumerator", "_OBJC_METACLASS_$_NSDirectoryEnumerator"),
     ("NSLock", "_OBJC_CLASS_$_NSLock", "_OBJC_METACLASS_$_NSLock"),
     ("NSOperation", "_OBJC_CLASS_$_NSOperation", "_OBJC_METACLASS_$_NSOperation"),
+    ("NSUserActivity", "_OBJC_CLASS_$_NSUserActivity", "_OBJC_METACLASS_$_NSUserActivity"),
     ("NSBlockOperation", "_OBJC_CLASS_$_NSBlockOperation", "_OBJC_METACLASS_$_NSBlockOperation"),
     ("NSRecursiveLock", "_OBJC_CLASS_$_NSRecursiveLock", "_OBJC_METACLASS_$_NSRecursiveLock"),
     ("NSCondition", "_OBJC_CLASS_$_NSCondition", "_OBJC_METACLASS_$_NSCondition"),
@@ -182,6 +189,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_NSGetUncaughtExceptionHandler", ns_get_uncaught_exception_handler as *const () as usize);
     syms.insert("_NSSetUncaughtExceptionHandler", ns_set_uncaught_exception_handler as *const () as usize);
     geometry::register_geometry_and_constants(syms);
+    string_constants::register_symbols(syms);
 }
 
 #[cfg(test)]
