@@ -22,6 +22,7 @@ ColumnLayout {
 
     property var info: ({ enabled: false, allowed: true, why_not: "", running: false, urls: [], interfaces: [], devices: [], pairing_seconds: 0,
                           tls_mode: "local-ca", ca_setup_url: "", pair_user: "", polkit_enabled: false, polkit_allowed: true, polkit_why: "",
+                          admin_commands_enabled: false, admin_commands_allowed: true, admin_commands_why: "",
                           allow_while_locked: true, locked_allowed: true, locked_why: "",
                           post_quantum: { offered: false, scheme: "P-256", required: false, required_by_policy: false },
                           screen: { active: false, session: null, tools: { scrcpy: false, adb: false, uxplay: false, idevice_id: false, ideviceinfo: false, android_ready: false, ios_ready: false }, devices: [], capabilities: {} } })
@@ -161,7 +162,7 @@ ColumnLayout {
     }
 
     // What the section shows, and its buttons without a pointer (offscreen smoke test):
-    //   qs -p shell.qml ipc call phone act state|refresh|toggle|pair|cancel|remove ARG
+    //   qs -p shell.qml ipc call phone act state|refresh|toggle|pair|cancel|remove|polkit|admin|more ARG
     IpcHandler {
         target: "phone"
         function act(op: string, arg: string): string {
@@ -172,6 +173,8 @@ ColumnLayout {
             if (op === "ca") { ph.startCa(); return "ok"; }
             if (op === "closeca") { ph.endCa(); return "ok"; }
             if (op === "polkit") { ph.cmd(["polkit", ph.info.polkit_enabled ? "off" : "on"]); return "ok"; }
+            if (op === "admin") { ph.cmd(["admin-commands", ph.info.admin_commands_enabled ? "off" : "on"]); return "ok"; }
+            if (op === "more") { ph.more = arg !== "off"; return "ok"; }
             if (op === "locked") { ph.cmd(["locked", ph.info.allow_while_locked ? "off" : "on"]); return "ok"; }
             if (op === "quantum") { ph.cmd(["quantum-safe", ph.pq.required ? "off" : "on"]); return "ok"; }
             if (op === "remove") { ph.cmd(["remove", arg]); return "ok"; }
@@ -354,6 +357,23 @@ ColumnLayout {
                 text: !ph.info.polkit_allowed ? String(ph.info.polkit_why)
                       : (ph.info.devices || []).length === 0 ? "Pair a phone first."
                       : "Admin password requests and new USB devices also show on your phone. Answer on either: the first answer wins."
+                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+            }
+        }
+        RowLayout {
+            visible: !!ph.info.polkit_enabled
+            Layout.fillWidth: true
+            spacing: 10
+            ObToggle {
+                label: "Admin commands (sudo)"
+                enabled: !!ph.info.admin_commands_allowed && !actProc.running
+                checked: !!ph.info.admin_commands_enabled
+                onToggled: ph.cmd(["admin-commands", checked ? "off" : "on"])
+            }
+            Text {
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                text: !ph.info.admin_commands_allowed ? String(ph.info.admin_commands_why)
+                      : "Commands run as admin, like a system upgrade, also ask on your phone. It shows the exact command first."
                 color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
             }
         }
