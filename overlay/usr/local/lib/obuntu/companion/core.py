@@ -931,10 +931,24 @@ def is_private_addr(a: str, allow_loopback: bool = False) -> bool:
     return any(ip in n for n in PRIVATE_NETS if n.version == ip.version)
 
 
+def pair_link(urls: list[dict[str, Any]], token: str, fp: str) -> str:
+    """The pairing QR's link: the first address, plus the others as `h=` (host:port, comma-separated) so the phone app
+    can reach this computer over Wi-Fi or Tailscale, whichever works. The web page ignores `h`."""
+    first = urls[0]["url"]
+    alts = []
+    for u in urls[1:]:
+        hp = str(u.get("url", "")).removeprefix("https://").rstrip("/")
+        if hp and hp != first.removeprefix("https://").rstrip("/") and hp not in alts:
+            alts.append(hp)
+    link = f"{first}/pair#t={token}&k={fp}"
+    return link + ("&h=" + ",".join(alts[:5]) if alts else "")
+
+
 def select_binds(chosen: list[str], ifaces: list[dict[str, Any]], allow_loopback: bool = False) -> list[tuple[str, str]]:
-    """[(interface, address)] to listen on: only interfaces the person chose (Tailscale when none was chosen and it
-    exists), only private addresses, IPv6 link-local excluded. Never 0.0.0.0 / ::."""
-    names = list(chosen) or [i["name"] for i in ifaces if i["kind"] == "tailscale"][:1]
+    """[(interface, address)] to listen on: only interfaces the person chose (when none was chosen: Tailscale and the
+    home/office network, Wi-Fi or Ethernet, so the phone connects at home and away), only private addresses, IPv6
+    link-local excluded. Never 0.0.0.0 / ::."""
+    names = list(chosen) or [i["name"] for i in ifaces if i["kind"] in ("tailscale", "lan")]
     out = []
     for i in ifaces:
         if i["name"] not in names:

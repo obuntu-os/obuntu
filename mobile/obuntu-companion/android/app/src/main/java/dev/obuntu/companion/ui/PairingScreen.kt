@@ -1,5 +1,23 @@
 package dev.obuntu.companion.ui
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material3.Icon
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -71,74 +89,111 @@ fun PairingScreen(
         }
     }
 
+    var showManual by remember { mutableStateOf(initialQrText.isNotBlank() && parsedQr == null) }
+    var showDetails by remember { mutableStateOf(false) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(horizontal = 24.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text("Pair with Obuntu", style = MaterialTheme.typography.headlineSmall)
-        Text(
-            "Open Super+Space → Connect → Phone companion → Pair a phone on your Obuntu computer, then scan the QR code.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = ObuntuMuted
-        )
-
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            Button(onClick = onLaunchQrScanner, modifier = Modifier.weight(1f), enabled = !busy) {
-                Text("Scan QR Code")
-            }
-            if (onCancel != null) {
-                OutlinedButton(onClick = onCancel, enabled = !busy) {
-                    Text("Cancel")
-                }
-            }
+        if (onCancel != null) {
+            TextButton(onClick = onCancel, enabled = !busy, contentPadding = PaddingValues(0.dp)) { Text("‹ Back") }
+        } else {
+            Spacer(Modifier.height(24.dp))
         }
-
-        OutlinedTextField(
-            value = qrInput,
-            onValueChange = { qrInput = it },
-            label = { Text("QR URI (obp1:// or https://.../pair#...)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
+        Icon(
+            Icons.Default.Computer,
+            contentDescription = null,
+            tint = ObuntuAccent,
+            modifier = Modifier.size(56.dp)
         )
 
-        if (parsedQr != null) {
-            Card(colors = CardDefaults.cardColors(containerColor = ObuntuSurface)) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Computer verified via fingerprint", style = MaterialTheme.typography.labelLarge, color = ObuntuOk)
-                    Text("Host: ${parsedQr!!.baseUrl}", style = MaterialTheme.typography.bodySmall, color = ObuntuMuted)
-                    Text("Key pin: ${parsedQr!!.identityFingerprint}", style = MaterialTheme.typography.bodySmall, color = ObuntuMuted)
+        if (parsedQr == null) {
+            // ---- step 1: scan
+            Text("Connect to your computer", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Approve password and permission requests from your Obuntu computer on this phone.",
+                style = MaterialTheme.typography.bodyLarge,
+                color = ObuntuMuted
+            )
+            StepRow(1, "On your computer press Super+Space, then Connect → Phone companion → Pair a phone.")
+            StepRow(2, "Scan the code it shows.")
+            StepRow(3, "Type your computer password once to confirm it's you.")
+            Spacer(Modifier.height(4.dp))
+            Button(
+                onClick = onLaunchQrScanner,
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth().height(56.dp)
+            ) {
+                Icon(Icons.Default.QrCodeScanner, contentDescription = null)
+                Spacer(Modifier.width(10.dp))
+                Text("Scan the code", style = MaterialTheme.typography.titleMedium)
+            }
+            TextButton(onClick = { showManual = !showManual }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                Text(if (showManual) "Hide" else "Can't scan? Type the link instead")
+            }
+            if (showManual) {
+                OutlinedTextField(
+                    value = qrInput,
+                    onValueChange = { qrInput = it.trim() },
+                    label = { Text("Pairing link") },
+                    placeholder = { Text("https://…/pair#…") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        } else {
+            // ---- step 2: confirm with the computer password
+            Text("Confirm it's you", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = ObuntuSurface),
+                border = BorderStroke(1.dp, ObuntuBorder)
+            ) {
+                Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (verifiedUser != null) {
-                        Text("Account: $verifiedUser", style = MaterialTheme.typography.bodyMedium)
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = ObuntuOk)
+                    } else if (busy) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                    } else {
+                        Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = ObuntuDanger)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            when {
+                                verifiedUser != null -> "Computer found"
+                                busy -> "Looking for your computer…"
+                                else -> "Can't reach your computer"
+                            },
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            if (verifiedUser != null) "Account: $verifiedUser"
+                            else "Make sure this phone is on the same Wi-Fi as the computer, or Tailscale is on.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = ObuntuMuted
+                        )
                     }
                 }
             }
 
             OutlinedTextField(
-                value = deviceName,
-                onValueChange = { deviceName = it.take(32) },
-                label = { Text("Phone name") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            OutlinedTextField(
                 value = loginPassword,
                 onValueChange = { loginPassword = it },
-                label = { Text("Computer login password (${verifiedUser ?: "2FA"})") },
+                label = { Text("Computer password") },
                 visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Password,
-                    autoCorrectEnabled = false
-                ),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                 singleLine = true,
+                enabled = verifiedUser != null && !busy,
                 modifier = Modifier.fillMaxWidth()
             )
-
             Text(
-                "Encrypted on this phone with ECDH P-256 + AES-256-GCM for your computer only. Cleared immediately from memory.",
+                "Sent end-to-end encrypted to your computer only, and never stored on this phone.",
                 style = MaterialTheme.typography.bodySmall,
                 color = ObuntuMuted
             )
@@ -164,19 +219,43 @@ fun PairingScreen(
                     }
                 },
                 enabled = !busy && verifiedUser != null && loginPassword.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().height(56.dp)
             ) {
-                if (busy) {
-                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                } else {
-                    Text("Pair & Pin TLS Certificate")
-                }
+                if (busy) CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                else Text("Connect", style = MaterialTheme.typography.titleMedium)
             }
+
+            TextButton(onClick = { showDetails = !showDetails }) {
+                Text(if (showDetails) "Hide details" else "Details")
+            }
+            if (showDetails) {
+                OutlinedTextField(
+                    value = deviceName,
+                    onValueChange = { deviceName = it.take(32) },
+                    label = { Text("Name this phone") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("Computer: ${parsedQr!!.baseUrl}", style = MaterialTheme.typography.bodySmall, color = ObuntuMuted)
+                Text("Security key: ${parsedQr!!.identityFingerprint}", style = MaterialTheme.typography.bodySmall, color = ObuntuMuted)
+            }
+            TextButton(onClick = { qrInput = ""; showManual = false }, enabled = !busy) { Text("Scan a different code") }
         }
 
         if (errorMsg != null) {
             Text(errorMsg!!, color = ObuntuDanger, style = MaterialTheme.typography.bodyMedium)
         }
         Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun StepRow(n: Int, text: String) {
+    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(
+            modifier = Modifier.size(28.dp).background(ObuntuSurfaceAlt, CircleShape),
+            contentAlignment = Alignment.Center
+        ) { Text("$n", style = MaterialTheme.typography.labelLarge, color = ObuntuAccent) }
+        Text(text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 3.dp))
     }
 }
