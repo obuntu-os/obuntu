@@ -81,6 +81,10 @@ class FixAllTests(unittest.TestCase):
             step_ids = [s["id"] for s in data["steps"]]
             self.assertIn("SY-01", step_ids)
             self.assertIn("CE-03", step_ids)
+            only = subprocess.run(
+                [sys.executable, str(LIB / "security/fix_all.py"), "--dry-run", "--json", "--only", "SY-01", "--diag-json", str(dp),
+                 "--trivy-json", str(pathlib.Path(td) / "none.json")], capture_output=True, text=True, check=True)
+            self.assertEqual({s["id"] for s in json.loads(only.stdout)["steps"]}, {"SY-01"}, "--only runs just that fix")
 
 
 if __name__ == "__main__":
