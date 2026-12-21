@@ -42,11 +42,16 @@ toggle() {  # toggle <DELAY>: run the nightlight action with the stand-ins on PA
   env PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" XDG_STATE_HOME="$T/state" XDG_RUNTIME_DIR="$T/run" \
       WAYLAND_DISPLAY=wayland-test DELAY="$1" bash "$T/obuntu-toggle" nightlight
 }
-running() { pgrep -r R,S,D -f "$T/real/wlsunset" >/dev/null 2>&1; }
+# Only the long-running stand-in itself (its command line starts with its path), never the delaying python3
+# that merely carries that path as an argument.
+running() { pgrep -r R,S,D -f "^$T/real/wlsunset" >/dev/null 2>&1; }
+wait_running() { for _ in $(seq 1 50); do running && return 0; sleep 0.1; done; return 1; }
 
 # 1. a slow first start (1.5 s before the process appears) is reported as enabled
+# (the toggle may see the stand-in's first milliseconds, while its launcher script is still named wlsunset, so wait
+# for the real process before going on: otherwise step 2 would run while it is still starting and start another)
 out="$(toggle 1.5 2>&1)"; rc=$?
-[[ $rc -eq 0 ]] && running && ok "slow start (1.5 s) is enabled" || bad "slow start: rc=$rc out=${out:0:120}"
+[[ $rc -eq 0 ]] && wait_running && ok "slow start (1.5 s) is enabled" || bad "slow start: rc=$rc out=${out:0:120}"
 [[ -e "$T/state/obuntu/toggles/nightlight" ]] && ok "slow start leaves the nightlight state set" \
   || bad "slow start: no state file"
 grep -q "Enabled" "$T/notified" 2>/dev/null && ok "slow start says Enabled" || bad "slow start did not say Enabled"
