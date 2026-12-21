@@ -12,6 +12,7 @@ pub mod kqueue;
 pub mod libc_extra;
 pub mod sigset_jmp;
 pub mod pwd;
+pub mod network_path;
 pub mod libkern_atomic;
 pub mod locale;
 pub mod mach_ipc;
@@ -336,6 +337,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     libc_extra::register(syms);
     sigset_jmp::register(syms);
     pwd::register(syms);
+    network_path::register(syms);
     stdio_ext::register(syms);
 }
 

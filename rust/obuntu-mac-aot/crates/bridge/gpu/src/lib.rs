@@ -3032,6 +3032,7 @@ mod tests {
 
     #[test]
     fn iosurface_memfd_mach_port_zero_copy_shared_memory_works() {
+        obuntu_abi_foundation::init_foundation_classes();
         let props_keys: [*const c_void; 4] = [
             nsstring_from_str("IOSurfaceWidth") as *const c_void,
             nsstring_from_str("IOSurfaceHeight") as *const c_void,

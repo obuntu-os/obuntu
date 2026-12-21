@@ -610,6 +610,24 @@ fn copy_path_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 fn remove_path_any(path: &Path) -> std::io::Result<()> {
+    if std::env::var_os("OBUNTU_MAC_TRACE_FS").is_some() {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        eprintln!("[foundation] remove {path:?} (cwd {cwd:?})");
+        extern "C" {
+            fn backtrace(buf: *mut *mut c_void, size: i32) -> i32;
+        }
+        for ev in obuntu_abi_objc::dispatch::recent_objc_sends(40) {
+            eprintln!("[foundation]   sent {ev}");
+        }
+        let mut frames = [std::ptr::null_mut::<c_void>(); 16];
+        let n = unsafe { backtrace(frames.as_mut_ptr(), 16) }.max(0) as usize;
+        let imgs = LOADED_IMAGES.get().map(|m| m.lock().unwrap().clone()).unwrap_or_default();
+        for pc in frames.iter().take(n).map(|p| *p as usize) {
+            if let Some((lo, _, name)) = imgs.iter().find(|(lo, hi, _)| pc >= *lo && pc < *hi) {
+                eprintln!("[foundation]   {} +{:#x}", name.rsplit('/').next().unwrap_or(name), pc - lo);
+            }
+        }
+    }
     let meta = std::fs::symlink_metadata(path)?;
     if meta.is_dir() {
         std::fs::remove_dir_all(path)
@@ -888,29 +906,158 @@ extern "C" fn fm_cwd(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
 extern "C" fn fm_tmp_dir(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsurl_file_path(&std::env::temp_dir().to_string_lossy())
 }
-fn resolve_search_dir(dir: usize) -> String {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-    let sub = match dir {
-        5 => "Library",
-        9 => "Documents",
-        12 => "Desktop",
-        13 => "Library/Caches",
-        14 => "Library/Application Support",
-        15 => "Downloads",
-        _ => "Library/Application Support",
-    };
-    let full = format!("{home}/{sub}");
-    let _ = std::fs::create_dir_all(&full);
-    full
+/// `NSSearchPathDirectory` values (Foundation/NSPathUtilities.h).
+pub mod search_dir {
+    pub const APPLICATION: usize = 1;
+    pub const LIBRARY: usize = 5;
+    pub const DEVELOPER: usize = 6;
+    pub const USER: usize = 7;
+    pub const DOCUMENT: usize = 9;
+    pub const AUTOSAVED_INFORMATION: usize = 11;
+    pub const DESKTOP: usize = 12;
+    pub const CACHES: usize = 13;
+    pub const APPLICATION_SUPPORT: usize = 14;
+    pub const DOWNLOADS: usize = 15;
+    pub const MOVIES: usize = 17;
+    pub const MUSIC: usize = 18;
+    pub const PICTURES: usize = 19;
+    pub const SHARED_PUBLIC: usize = 21;
+    pub const APPLICATION_SCRIPTS: usize = 23;
+    pub const ITEM_REPLACEMENT: usize = 99;
+    pub const TRASH: usize = 102;
 }
-extern "C" fn fm_urls_for_dir(_obj: *const c_void, _sel: *const c_char, dir: usize, _mask: usize) -> *mut c_void {
-    let u = nsurl_file_path(&resolve_search_dir(dir));
-    let arr = nsarray_from_vec(vec![u]);
-    objc_release(u);
+const NS_USER_DOMAIN_MASK: usize = 1;
+const NS_LOCAL_DOMAIN_MASK: usize = 2;
+const NS_SYSTEM_DOMAIN_MASK: usize = 8;
+
+/// Linux locations of an `NSSearchPathDirectory` in the requested domains, in Apple's order
+/// (user, local, network, system). Directories with no Linux counterpart in a domain are
+/// skipped, never replaced by a fallback such as the home folder: callers may empty or delete
+/// what they get (Trash, caches).
+pub fn search_dir_paths(dir: usize, domain_mask: usize) -> Vec<String> {
+    use search_dir::*;
+    let mut out = Vec::new();
+    if domain_mask & NS_USER_DOMAIN_MASK != 0 {
+        if let Some(home) = std::env::var("HOME").ok().filter(|h| h.starts_with('/')) {
+            let xdg = |var: &str, default: &str| {
+                std::env::var(var).ok().filter(|v| v.starts_with('/')).unwrap_or_else(|| format!("{home}/{default}"))
+            };
+            let data = xdg("XDG_DATA_HOME", ".local/share");
+            let user = match dir {
+                APPLICATION => Some(format!("{home}/Applications")),
+                LIBRARY | APPLICATION_SUPPORT => Some(data.clone()),
+                DEVELOPER => Some(format!("{home}/Developer")),
+                DOCUMENT => Some(format!("{home}/Documents")),
+                AUTOSAVED_INFORMATION => Some(format!("{data}/Autosave Information")),
+                DESKTOP => Some(format!("{home}/Desktop")),
+                CACHES => Some(xdg("XDG_CACHE_HOME", ".cache")),
+                DOWNLOADS => Some(format!("{home}/Downloads")),
+                MOVIES => Some(format!("{home}/Videos")),
+                MUSIC => Some(format!("{home}/Music")),
+                PICTURES => Some(format!("{home}/Pictures")),
+                SHARED_PUBLIC => Some(format!("{home}/Public")),
+                APPLICATION_SCRIPTS => Some(format!("{data}/Application Scripts")),
+                TRASH => Some(format!("{data}/Trash/files")),
+                _ => None,
+            };
+            out.extend(user);
+        }
+    }
+    if domain_mask & NS_LOCAL_DOMAIN_MASK != 0 {
+        // `/Library` on macOS: machine-wide, administrator-installed.
+        out.extend(match dir {
+            APPLICATION => Some("/opt".to_owned()),
+            LIBRARY | APPLICATION_SUPPORT => Some("/usr/local/share".to_owned()),
+            CACHES => Some("/var/cache".to_owned()),
+            USER => Some("/home".to_owned()),
+            _ => None,
+        });
+    }
+    if domain_mask & NS_SYSTEM_DOMAIN_MASK != 0 {
+        out.extend(match dir {
+            LIBRARY | APPLICATION_SUPPORT => Some("/usr/share".to_owned()),
+            CACHES => Some("/var/cache".to_owned()),
+            _ => None,
+        });
+    }
+    if trace_fs() {
+        eprintln!("[foundation] search path dir={dir} domains={domain_mask:#x} -> {out:?}");
+    }
+    out
+}
+
+fn trace_fs() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_FS").is_some())
+}
+
+/// The first location of `dir` in `domain_mask` (see [`search_dir_paths`]).
+pub fn search_dir_path(dir: usize, domain_mask: usize) -> Option<String> {
+    search_dir_paths(dir, domain_mask).into_iter().next()
+}
+
+/// A new, empty directory for `NSItemReplacementDirectory` (safe-save scratch space the
+/// caller deletes when done), on the same filesystem as `near` where possible.
+fn item_replacement_dir(near: Option<&str>) -> Option<String> {
+    let base = near
+        .map(Path::new)
+        .and_then(|p| if p.is_dir() { Some(p) } else { p.parent() })
+        .map(|p| p.join(".TemporaryItems"))
+        .filter(|p| std::fs::create_dir_all(p).is_ok())
+        .unwrap_or_else(|| std::env::temp_dir().join("TemporaryItems"));
+    let _ = std::fs::create_dir_all(&base);
+    let app = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "app".into());
+    for n in 0..10_000u32 {
+        let suffix = if n == 0 { String::new() } else { format!(" {n}") };
+        let dir = base.join(format!("(A Document Being Saved By {app}{suffix})"));
+        if std::fs::create_dir(&dir).is_ok() {
+            return Some(dir.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
+extern "C" fn fm_urls_for_dir(_obj: *const c_void, _sel: *const c_char, dir: usize, mask: usize) -> *mut c_void {
+    let urls: Vec<*mut c_void> = search_dir_paths(dir, mask).iter().map(|p| nsurl_file_path(p)).collect();
+    let arr = nsarray_from_vec(urls.clone());
+    for u in urls {
+        objc_release(u);
+    }
     arr
 }
-extern "C" fn fm_url_for_dir(_obj: *const c_void, _sel: *const c_char, dir: usize, _mask: usize, _app: *const c_void, _create: bool, _err: *mut *mut c_void) -> *mut c_void {
-    nsurl_file_path(&resolve_search_dir(dir))
+extern "C" fn fm_url_for_dir(
+    _obj: *const c_void,
+    _sel: *const c_char,
+    dir: usize,
+    mask: usize,
+    near: *const c_void,
+    create: bool,
+    err: *mut *mut c_void,
+) -> *mut c_void {
+    clear_fm_err(err);
+    let path = if dir == search_dir::ITEM_REPLACEMENT {
+        item_replacement_dir(crate::url_date::nsurl_to_path(near).as_deref())
+    } else {
+        search_dir_path(dir, mask)
+    };
+    let Some(path) = path else {
+        set_fm_err(err, 4, "No such directory for this search path and domain");
+        return std::ptr::null_mut();
+    };
+    if create {
+        if let Err(e) = std::fs::create_dir_all(&path) {
+            set_fm_err(err, 513, &e.to_string());
+            return std::ptr::null_mut();
+        }
+    }
+    nsurl_file_path(&path)
+}
+/// `-[NSFileManager changeCurrentDirectoryPath:]`: the process working directory, as on macOS.
+extern "C" fn fm_change_cwd(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> bool {
+    nsstring_to_string(path).is_some_and(|p| std::env::set_current_dir(p).is_ok())
 }
 extern "C" fn fm_container_url(_obj: *const c_void, _sel: *const c_char, group_id: *const c_void) -> *mut c_void {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
@@ -1876,6 +2023,7 @@ pub fn register_system_classes() {
     add_method(fm, "contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:", fm_contents_dir_url as *const c_void);
     add_method(fm, "contentsAtPath:", fm_contents_at_path as *const c_void);
     add_method(fm, "currentDirectoryPath", fm_cwd as *const c_void);
+    add_method(fm, "changeCurrentDirectoryPath:", fm_change_cwd as *const c_void);
     add_method(fm, "temporaryDirectory", fm_tmp_dir as *const c_void);
     add_method(fm, "URLsForDirectory:inDomains:", fm_urls_for_dir as *const c_void);
     add_method(fm, "URLForDirectory:inDomain:appropriateForURL:create:error:", fm_url_for_dir as *const c_void);
@@ -2415,5 +2563,33 @@ mod os_version_tests {
         assert!(procinfo_is_os_at_least(null, sel, &older, v(99, 0, 0)));
         obuntu_abi_darwin::os_identity::set_guest_arm64(false);
         assert_eq!(procinfo_os_ver_struct(null, sel), v(15, 3, 0));
+    }
+}
+
+#[cfg(test)]
+mod search_path_tests {
+    use super::*;
+
+    #[test]
+    fn search_paths_never_fall_back_to_home_and_scratch_dirs_are_fresh() {
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(search_dir_path(search_dir::DOCUMENT, 1).unwrap(), format!("{home}/Documents"));
+        assert_eq!(search_dir_path(search_dir::MOVIES, 1).unwrap(), format!("{home}/Videos"));
+        assert!(search_dir_path(search_dir::TRASH, 1).unwrap().ends_with("/Trash/files"));
+        // System-only directories, other domains and unknown values have no location.
+        for dir in [2, 3, 4, 8, 10, 16, 20, 22, 100, 101, 12345] {
+            assert_eq!(search_dir_path(dir, 1), None, "directory {dir}");
+        }
+        assert_eq!(search_dir_path(search_dir::DOCUMENT, 8), None);
+        assert_eq!(search_dir_path(search_dir::APPLICATION_SUPPORT, 2).as_deref(), Some("/usr/local/share"));
+        assert_eq!(search_dir_paths(search_dir::LIBRARY, 0xffff).len(), 3);
+
+        let a = item_replacement_dir(None).unwrap();
+        let b = item_replacement_dir(None).unwrap();
+        assert_ne!(a, b);
+        assert!(std::fs::read_dir(&a).unwrap().next().is_none());
+        assert_ne!(Path::new(&a), Path::new(&home));
+        std::fs::remove_dir(&a).unwrap();
+        std::fs::remove_dir(&b).unwrap();
     }
 }

@@ -2036,66 +2036,6 @@ pub extern "C" fn darwin_csr_check(_mask: u32) -> c_int {
     0
 }
 
-#[repr(C)]
-struct NwPathMonitor {
-    magic: u64,
-    handler: *mut c_void,
-    queue: *mut c_void,
-    cancelled: bool,
-}
-
-static NW_SATISFIED_PATH: u64 = 0x4e57_5041_5448_0001;
-
-pub extern "C" fn darwin_nw_path_monitor_create() -> *mut c_void {
-    Box::into_raw(Box::new(NwPathMonitor {
-        magic: 0x4e57_4d4f_4e00_0001,
-        handler: std::ptr::null_mut(),
-        queue: std::ptr::null_mut(),
-        cancelled: false,
-    })) as *mut c_void
-}
-
-pub extern "C" fn darwin_nw_path_monitor_create_with_type(_if_type: c_int) -> *mut c_void {
-    darwin_nw_path_monitor_create()
-}
-
-pub extern "C" fn darwin_nw_path_monitor_set_queue(mon: *mut c_void, q: *mut c_void) {
-    if !mon.is_null() { unsafe { (*(mon as *mut NwPathMonitor)).queue = q; } }
-}
-
-pub extern "C" fn darwin_nw_path_monitor_set_update_handler(mon: *mut c_void, handler: *mut c_void) {
-    if !mon.is_null() { unsafe { (*(mon as *mut NwPathMonitor)).handler = handler; } }
-}
-
-pub extern "C" fn darwin_nw_path_monitor_start(mon: *mut c_void) {
-    if mon.is_null() { return; }
-    let m = unsafe { &*(mon as *const NwPathMonitor) };
-    if !m.handler.is_null() && !m.cancelled {
-        // Apple Block_literal_1 layout: { isa, flags, reserved, invoke(block, path), descriptor }
-        let invoke_ptr = unsafe { *((m.handler as *const usize).add(2)) };
-        if invoke_ptr > 0x1000 {
-            let f: extern "C" fn(*mut c_void, *const c_void) = unsafe { std::mem::transmute(invoke_ptr) };
-            f(m.handler, (&NW_SATISFIED_PATH as *const u64) as *const c_void);
-        }
-    }
-}
-
-pub extern "C" fn darwin_nw_path_monitor_cancel(mon: *mut c_void) {
-    if !mon.is_null() { unsafe { (*(mon as *mut NwPathMonitor)).cancelled = true; } }
-}
-
-pub extern "C" fn darwin_nw_path_get_status(_path: *const c_void) -> c_int {
-    1 // nw_path_status_satisfied
-}
-
-pub extern "C" fn darwin_nw_path_uses_interface_type(_path: *const c_void, if_type: c_int) -> bool {
-    if_type == 1 || if_type == 3 // wifi or wired ethernet
-}
-
-pub extern "C" fn darwin_nw_path_is_expensive(_path: *const c_void) -> bool { false }
-pub extern "C" fn darwin_nw_path_is_constrained(_path: *const c_void) -> bool { false }
-pub extern "C" fn darwin_nw_retain(obj: *mut c_void) -> *mut c_void { obj }
-pub extern "C" fn darwin_nw_release(_obj: *mut c_void) {}
 
 pub extern "C" fn darwin_host_page_size(_host: u32, page_size: *mut usize) -> c_int {
     if !page_size.is_null() { unsafe { *page_size = 4096; } }
@@ -2402,19 +2342,6 @@ pub fn register_mach_sys_symbols(syms: &mut std::collections::HashMap<&'static s
     syms.insert("_sandbox_free_profile", darwin_sandbox_free_profile as *const () as usize);
     syms.insert("_csr_get_active_config", darwin_csr_get_active_config as *const () as usize);
     syms.insert("_csr_check", darwin_csr_check as *const () as usize);
-    syms.insert("_nw_path_monitor_create", darwin_nw_path_monitor_create as *const () as usize);
-    syms.insert("_nw_path_monitor_create_with_type", darwin_nw_path_monitor_create_with_type as *const () as usize);
-    syms.insert("_nw_path_monitor_set_queue", darwin_nw_path_monitor_set_queue as *const () as usize);
-    syms.insert("_nw_path_monitor_set_update_handler", darwin_nw_path_monitor_set_update_handler as *const () as usize);
-    syms.insert("_nw_path_monitor_set_cancel_handler", darwin_nw_path_monitor_set_update_handler as *const () as usize);
-    syms.insert("_nw_path_monitor_start", darwin_nw_path_monitor_start as *const () as usize);
-    syms.insert("_nw_path_monitor_cancel", darwin_nw_path_monitor_cancel as *const () as usize);
-    syms.insert("_nw_path_get_status", darwin_nw_path_get_status as *const () as usize);
-    syms.insert("_nw_path_uses_interface_type", darwin_nw_path_uses_interface_type as *const () as usize);
-    syms.insert("_nw_path_is_expensive", darwin_nw_path_is_expensive as *const () as usize);
-    syms.insert("_nw_path_is_constrained", darwin_nw_path_is_constrained as *const () as usize);
-    syms.insert("_nw_retain", darwin_nw_retain as *const () as usize);
-    syms.insert("_nw_release", darwin_nw_release as *const () as usize);
 }
 
 #[cfg(test)]

@@ -175,6 +175,7 @@ pub fn throw(obj: *mut c_void) -> ! {
     let exc = alloc(std::mem::size_of::<ObjcException>()) as *mut ObjcException;
     let cls = object_getClass(obj) as *const c_void;
     let name = crate::runtime::class_getName(cls as *const _);
+    trace_throw(obj, name);
     unsafe {
         exc.write(ObjcException {
             obj: objc_retain(obj),
@@ -297,4 +298,22 @@ pub fn install_terminate_handler() {
             PREV_TERMINATE.store(set(objc_terminate), Ordering::Release);
         }
     });
+}
+
+/// `OBUNTU_MAC_TRACE_EXCEPTIONS=1`: logs each Objective-C exception as it is thrown.
+fn trace_throw(obj: *mut c_void, class_name: *const c_char) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_EXCEPTIONS").is_some()) {
+        return;
+    }
+    let text = |sel: &str| -> String {
+        let s = crate::dispatch::objc_msgSend(obj, crate::selector::intern_sel(sel), 0, 0, 0, 0);
+        if s.is_null() {
+            return String::new();
+        }
+        let p = crate::dispatch::objc_msgSend(s, crate::selector::intern_sel("UTF8String"), 0, 0, 0, 0) as *const c_char;
+        if p.is_null() { String::new() } else { unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned() }
+    };
+    let cls = if class_name.is_null() { "?".into() } else { unsafe { std::ffi::CStr::from_ptr(class_name) }.to_string_lossy() };
+    eprintln!("[objc] throw {cls} name='{}' reason='{}'", text("name"), text("reason"));
 }
