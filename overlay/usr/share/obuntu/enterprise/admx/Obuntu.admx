@@ -250,6 +250,16 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
+    <policy name="ai_allow_phone_admin_commands" class="Machine" displayName="$(string.ai_allow_phone_admin_commands)" explainText="$(string.ai_allow_phone_admin_commands_Help)" key="Software\Policies\Obuntu\AI" valueName="allow_phone_admin_commands">
+      <parentCategory ref="Obuntu_ai" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
     <policy name="ai_allow_phone_while_locked" class="Machine" displayName="$(string.ai_allow_phone_while_locked)" explainText="$(string.ai_allow_phone_while_locked_Help)" key="Software\Policies\Obuntu\AI" valueName="allow_phone_while_locked">
       <parentCategory ref="Obuntu_ai" />
       <supportedOn ref="SUPPORTED_Obuntu" />
