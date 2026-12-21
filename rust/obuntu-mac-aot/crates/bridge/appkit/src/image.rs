@@ -1320,6 +1320,11 @@ pub fn register_image_classes(ns_obj: *const ObjcClass) -> *const ObjcClass {
     image
 }
 
+/// Whether an `NSImage` is a template (drawn in the current colour).
+pub fn image_is_template(obj: usize) -> bool {
+    img_store().lock().unwrap().images.get(&obj).is_some_and(|s| s.is_template)
+}
+
 /// The point size and bitmap (`CGImage*`) of an `NSImage`, for renderers outside AppKit.
 pub fn image_bitmap(obj: usize) -> Option<((f64, f64), usize)> {
     let st = img_store().lock().unwrap();

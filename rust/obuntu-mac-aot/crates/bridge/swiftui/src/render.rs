@@ -437,6 +437,8 @@ fn draw_bezel(ctx: &mut CGContext, r: &Rect, style: ButtonStyle, pressed: bool, 
 // --- Images ---
 
 struct Bitmap {
+    /// Single-colour artwork (`NSImage.isTemplate`): drawn in the foreground colour.
+    template: bool,
     size: (f64, f64),
     image: Option<CGImage>,
 }
@@ -450,10 +452,10 @@ fn ns_image_bitmap(img: usize) -> Bitmap {
     match obuntu_bridge_appkit::image::image_bitmap(img) {
         Some((size, cgimg)) if cgimg >= 0x1000 => {
             let c = unsafe { &*(cgimg as *const CGImage) };
-            Bitmap { size, image: Some(CGImage { width: c.width, height: c.height, rgba: c.rgba.clone() }) }
+            Bitmap { template: obuntu_bridge_appkit::image::image_is_template(img), size, image: Some(CGImage { width: c.width, height: c.height, rgba: c.rgba.clone() }) }
         }
-        Some((size, _)) => Bitmap { size, image: None },
-        None => Bitmap { size: (0.0, 0.0), image: None },
+        Some((size, _)) => Bitmap { template: false, size, image: None },
+        None => Bitmap { template: false, size: (0.0, 0.0), image: None },
     }
 }
 
@@ -511,7 +513,7 @@ fn load_file_image(path: &std::path::Path) -> Bitmap {
     let p = obuntu_abi_foundation::strings::nsstring_from_str(&path.to_string_lossy());
     let img = objc_msgSend(alloc, intern_sel("initWithContentsOfFile:"), p as usize, 0, 0, 0);
     if img.is_null() {
-        return Bitmap { size: (0.0, 0.0), image: None };
+        return Bitmap { template: false, size: (0.0, 0.0), image: None };
     }
     ns_image_bitmap(img as usize)
 }
@@ -538,14 +540,14 @@ fn bitmap_for(src: &ImageSource) -> std::sync::Arc<Bitmap> {
                 img = objc_msgSend(cls, intern_sel("imageNamed:"), n as usize, 0, 0, 0);
             }
             if img.is_null() {
-                Bitmap { size: (0.0, 0.0), image: None }
+                Bitmap { template: false, size: (0.0, 0.0), image: None }
             } else {
                 ns_image_bitmap(img as usize)
             }
         }
         ImageSource::System(name) => match find_icon(&crate::symbols::icon_names(name)) {
             Some(p) => load_file_image(&p),
-            None => Bitmap { size: (0.0, 0.0), image: None },
+            None => Bitmap { template: false, size: (0.0, 0.0), image: None },
         },
     };
     let bm = std::sync::Arc::new(bm);
@@ -585,7 +587,7 @@ fn draw_image(ctx: &mut CGContext, r: &Rect, src: &ImageSource, opts: &ImageOpti
         }
         return;
     };
-    let template = opts.template || matches!(src, ImageSource::System(_));
+    let template = opts.template || bm.template || matches!(src, ImageSource::System(_));
     if template {
         let mut tinted = CGImage { width: img.width, height: img.height, rgba: img.rgba.clone() };
         for px in tinted.rgba.chunks_exact_mut(4) {

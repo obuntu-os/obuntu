@@ -2103,7 +2103,7 @@ fn invoke_host_c_from_arm64(c: &mut Arm64Context, fn_addr: usize, symbol: &str) 
             ];
             let prev_fp = obuntu_abi_objc::dispatch::msg_fp_args();
             let prev_rect = obuntu_abi_objc::dispatch::msg_rect_arg();
-            obuntu_abi_objc::dispatch::set_msg_fp_and_rect(fp, fp);
+            obuntu_abi_objc::dispatch::set_app_msg_fp_and_rect(fp, fp);
             let sel_name = if c.x[1] >= 0x1000 {
                 unsafe { std::ffi::CStr::from_ptr(c.x[1] as *const c_char).to_str().unwrap_or("") }
             } else {

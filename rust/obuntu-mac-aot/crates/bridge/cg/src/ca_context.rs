@@ -6,7 +6,7 @@
 //! (`cacontext_<cid>.shm`) and blit them 1:1 into the host browser window's `CALayerHost`.
 
 use crate::ca_layers::{
-    composite_objc_layer, hosted_context_ids, layer_state_snapshot, layer_tree_pixel_size,
+    composite_objc_layer, hosted_context_ids, layer_state_snapshot, layer_tree_extent,
     set_layer_host_context_id, set_layer_host_preserves_flip, set_layer_host_renders_async,
 };
 use crate::context::CGContext;
@@ -61,7 +61,9 @@ pub struct CaShmHeader {
     pub stride: AtomicU32,
     pub slot_bytes: AtomicU64,
     pub num_slots: AtomicU32,
-    pub _reserved: [u32; 5],
+    /// Pixels per point of the frame (`f32` bits).
+    pub scale: AtomicU32,
+    pub _reserved: [u32; 4],
 }
 
 const _: () = assert!(std::mem::size_of::<CaShmHeader>() == CA_SHM_HEADER_BYTES);
@@ -281,26 +283,25 @@ pub fn publish_all_ca_contexts() {
     };
 
     for (cid, root_layer, commit_handler) in targets {
-        let (mut w, mut h) = layer_tree_pixel_size(root_layer as *const c_void);
+        // The frame covers everything the tree draws, wherever its layers sit.
+        let (extent_w, extent_h, scale) = layer_tree_extent(root_layer as *const c_void);
+        let (w, h) = ((extent_w * scale).round() as u32, (extent_h * scale).round() as u32);
+        if std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some() {
+            static LAST: Mutex<Option<String>> = Mutex::new(None);
+            let tree = crate::ca_layers::describe_layer_tree(root_layer as *const c_void);
+            let mut last = LAST.lock().unwrap();
+            if last.as_ref() != Some(&tree) {
+                eprintln!("[cacontext] cid={cid} extent {extent_w}x{extent_h}@{scale}\n{tree}");
+                *last = Some(tree);
+            }
+        }
         if w == 0 || h == 0 {
             continue;
         }
-        w = w.min(CA_SHM_MAX_W);
-        h = h.min(CA_SHM_MAX_H);
+        let (w, h) = (w.min(CA_SHM_MAX_W), h.min(CA_SHM_MAX_H));
 
         let mut cg = CGContext::new(w, h);
-        if let Some(root_st) = layer_state_snapshot(root_layer as *const c_void) {
-            let scale = root_st.contents_scale;
-            let logical_w = root_st.frame.size.width.max(root_st.bounds.size.width);
-            let logical_h = root_st.frame.size.height.max(root_st.bounds.size.height);
-            if scale > 1.0 && logical_w > 0.0 && logical_h > 0.0 {
-                let scaled_w = (logical_w * scale).round() as u32;
-                let scaled_h = (logical_h * scale).round() as u32;
-                if scaled_w <= w && scaled_h <= h {
-                    cg.scale_ctm(scale, scale);
-                }
-            }
-        }
+        cg.scale_ctm(scale, scale);
         composite_objc_layer(root_layer as *const c_void, &mut cg);
 
         let stride = (w as usize) * 4;
@@ -333,6 +334,7 @@ pub fn publish_all_ca_contexts() {
                         hdr.width.store(w, Ordering::Release);
                         hdr.height.store(h, Ordering::Release);
                         hdr.stride.store(stride as u32, Ordering::Release);
+                        hdr.scale.store((scale as f32).to_bits(), Ordering::Release);
                         hdr.active_slot.store(next_slot as u32, Ordering::Release);
                         let new_seq = hdr.seq.fetch_add(1, Ordering::Release) + 1;
                         if std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some() && new_seq <= 5 {
@@ -387,7 +389,8 @@ pub fn composite_remote_ca_context(cid: u32, dst: &mut CGContext, rect: CGRect) 
     let eff_rect = if rect.size.width > 0.0 && rect.size.height > 0.0 {
         rect
     } else {
-        CGRect::new(rect.origin.x, rect.origin.y, src_w as f64, src_h as f64)
+        let scale = f32::from_bits(hdr.scale.load(Ordering::Acquire)).max(1.0) as f64;
+        CGRect::new(rect.origin.x, rect.origin.y, src_w as f64 / scale, src_h as f64 / scale)
     };
     let (p0x, p0y) = dst.gstate.ctm.apply(eff_rect.origin.x, eff_rect.origin.y);
     let (p1x, p1y) = dst
@@ -841,22 +844,15 @@ extern "C" fn ca_ctx_set_color_space(
     std::ptr::null_mut()
 }
 
-extern "C" fn ca_ctx_level(
-    obj: *mut c_void,
-    _: *const c_char,
-    _: usize,
-    _: usize,
-    _: usize,
-    _: usize,
-) -> *mut c_void {
+extern "C" fn ca_ctx_level(obj: *mut c_void, _: *const c_char) -> f32 {
     let lvl = ctx_store()
         .lock()
         .unwrap()
         .contexts
         .get(&(obj as usize))
-        .map(|c| c.level as f64)
+        .map(|c| c.level)
         .unwrap_or(0.0);
-    lvl.to_bits() as usize as *mut c_void
+    lvl
 }
 
 extern "C" fn ca_ctx_set_level(
@@ -867,14 +863,7 @@ extern "C" fn ca_ctx_set_level(
     _: usize,
     _: usize,
 ) -> *mut c_void {
-    let fp = obuntu_abi_objc::dispatch::msg_fp_args()[0];
-    let lvl = if fp != 0.0 && fp.is_finite() {
-        fp as f32
-    } else if v <= u32::MAX as usize {
-        f32::from_bits(v as u32)
-    } else {
-        f64::from_bits(v as u64) as f32
-    };
+    let lvl = obuntu_abi_objc::dispatch::msg_f32(0, v);
     if let Some(c) = ctx_store().lock().unwrap().contexts.get_mut(&(obj as usize)) {
         c.level = if lvl.is_finite() { lvl } else { 0.0 };
     }

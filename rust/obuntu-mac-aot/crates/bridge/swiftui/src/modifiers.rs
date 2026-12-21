@@ -8,6 +8,7 @@
 //! the metadata of the method's own generic parameters, and the witness tables.
 
 use crate::boxes::new_box;
+use crate::control_styles::{Kind, Style};
 use crate::core_types::{field_offsets, MODIFIED, OB_MODIFIER};
 use crate::eval::{read_alignment, ModSpec};
 use crate::model::{ButtonStyle, Insets, Modifier, Paint};
@@ -376,6 +377,46 @@ extern "C" fn button_style(f: &mut SwiftFrame) {
     plain(f, 1, Modifier::ButtonStyle(style));
 }
 
+/// `<control>Style<S>(_ style: S)`: style by address, `Self`, `S`, `Self: View`, `S: Style`.
+fn control_style(f: &mut SwiftFrame, kind: Kind) -> bool {
+    match Style::read(kind, f.arg(0) as usize, f.arg(2) as usize, f.arg(4) as usize) {
+        Some(s) => {
+            finish(f, 1, ModSpec::Style(Rc::new(s)));
+            true
+        }
+        None => false,
+    }
+}
+
+extern "C" fn app_button_style(f: &mut SwiftFrame) {
+    if !control_style(f, Kind::Button) {
+        button_style(f);
+    }
+}
+extern "C" fn primitive_button_style(f: &mut SwiftFrame) {
+    if !control_style(f, Kind::PrimitiveButton) {
+        button_style(f);
+    }
+}
+
+macro_rules! control_styles {
+    ($($name:ident => $kind:expr;)*) => {
+        $( extern "C" fn $name(f: &mut SwiftFrame) {
+            // SwiftUI's own styles leave the control's standard look.
+            if !control_style(f, $kind) {
+                finish(f, 1, ModSpec::Inert);
+            }
+        } )*
+    };
+}
+control_styles! {
+    text_field_style => Kind::TextField;
+    toggle_style => Kind::Toggle;
+    label_style => Kind::Label;
+    progress_style => Kind::Progress;
+    labeled_style => Kind::Labeled;
+}
+
 /// `lineLimit(_: Int?)`.
 extern "C" fn line_limit(f: &mut SwiftFrame) {
     let l = (f.arg(1) & 1 == 0).then_some(f.arg(0) as usize);
@@ -482,8 +523,8 @@ crate::swift_fns! {
     "_$s7SwiftUI4ViewPAAE7overlay9alignment7contentQrAA9AlignmentV_qd__yXEtAaBRd__lF" => obuntu_sui_m_overlay_content: overlay_content,
     "_$s7SwiftUI4ViewPAAE10background_20ignoresSafeAreaEdgesQrqd___AA4EdgeO3SetVtAA10ShapeStyleRd__lF" => obuntu_sui_m_background_style: background_style,
     "_$s7SwiftUI4ViewPAAE12onTapGesture5count7performQrSi_yyctF" => obuntu_sui_m_on_tap: on_tap,
-    "_$s7SwiftUI4ViewPAAE11buttonStyleyQrqd__AA06ButtonE0Rd__lF" => obuntu_sui_m_button_style: button_style,
-    "_$s7SwiftUI4ViewPAAE11buttonStyleyQrqd__AA015PrimitiveButtonE0Rd__lF" => obuntu_sui_m_prim_button_style: button_style,
+    "_$s7SwiftUI4ViewPAAE11buttonStyleyQrqd__AA06ButtonE0Rd__lF" => obuntu_sui_m_button_style: app_button_style,
+    "_$s7SwiftUI4ViewPAAE11buttonStyleyQrqd__AA015PrimitiveButtonE0Rd__lF" => obuntu_sui_m_prim_button_style: primitive_button_style,
     "_$s7SwiftUI4ViewPAAE9lineLimityQrSiSgF" => obuntu_sui_m_line_limit: line_limit,
     "_$s7SwiftUI4ViewPAAE22multilineTextAlignmentyQrAA0eF0OF" => obuntu_sui_m_multiline: multiline_alignment,
     "_$s7SwiftUI4ViewPAAE6shadow5color6radius1x1yQrAA5ColorV_12CoreGraphics7CGFloatVA2KtF" => obuntu_sui_m_shadow: shadow,
@@ -493,13 +534,14 @@ crate::swift_fns! {
     "_$s7SwiftUI4ViewPAAE19accessibilityHiddenyAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGSbF" => obuntu_sui_m_ax_hidden: accessibility_bool,
     "_$s7SwiftUI4ViewPAAE18accessibilityLabelyAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGqd__SyRd__lF" => obuntu_sui_m_ax_label: accessibility_generic,
     "_$s7SwiftUI4ViewPAAE12labelsHiddenQryF" => obuntu_sui_m_labels_hidden: inert0,
-    "_$s7SwiftUI4ViewPAAE14textFieldStyleyQrqd__AA04TexteF0Rd__lF" => obuntu_sui_m_tf_style: inert1,
+    "_$s7SwiftUI4ViewPAAE19labeledContentStyleyQrqd__AA07LabeledeF0Rd__lF" => obuntu_sui_m_labeled_style: labeled_style,
+    "_$s7SwiftUI4ViewPAAE14textFieldStyleyQrqd__AA04TexteF0Rd__lF" => obuntu_sui_m_tf_style: text_field_style,
     "_$s7SwiftUI4ViewPAAE11pickerStyleyQrqd__AA06PickerE0Rd__lF" => obuntu_sui_m_picker_style: inert1,
     "_$s7SwiftUI4ViewPAAE9listStyleyQrqd__AA04ListE0Rd__lF" => obuntu_sui_m_list_style: inert1,
     "_$s7SwiftUI4ViewPAAE9formStyleyQrqd__AA04FormE0Rd__lF" => obuntu_sui_m_form_style: inert1,
-    "_$s7SwiftUI4ViewPAAE10labelStyleyQrqd__AA05LabelE0Rd__lF" => obuntu_sui_m_label_style: inert1,
-    "_$s7SwiftUI4ViewPAAE11toggleStyleyQrqd__AA06ToggleE0Rd__lF" => obuntu_sui_m_toggle_style: inert1,
-    "_$s7SwiftUI4ViewPAAE08progressC5StyleyQrqd__AA08ProgresscE0Rd__lF" => obuntu_sui_m_progress_style: inert1,
+    "_$s7SwiftUI4ViewPAAE10labelStyleyQrqd__AA05LabelE0Rd__lF" => obuntu_sui_m_label_style: label_style,
+    "_$s7SwiftUI4ViewPAAE11toggleStyleyQrqd__AA06ToggleE0Rd__lF" => obuntu_sui_m_toggle_style: toggle_style,
+    "_$s7SwiftUI4ViewPAAE08progressC5StyleyQrqd__AA08ProgresscE0Rd__lF" => obuntu_sui_m_progress_style: progress_style,
     "_$s7SwiftUI4ViewPAAE11controlSizeyQrAA07ControlE0OF" => obuntu_sui_m_control_size: inert1,
     "_$s7SwiftUI4ViewPAAE2idyQrqd__SHRd__lF" => obuntu_sui_m_id: inert1,
     "_$s7SwiftUI4ViewPAAE13textSelectionyQrqd__AA17TextSelectabilityRd__lF" => obuntu_sui_m_text_selection: inert1,

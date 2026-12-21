@@ -322,8 +322,14 @@ fn quartzcore_objc_layer_hierarchy_and_animations_work() {
     assert!(objc_opt_isKindOfClass(spring, qc.ca_animation));
     objc_msgSend(spring, intern_sel("setStiffness:"), 250.0f64.to_bits() as usize, 0, 0, 0);
     objc_msgSend(spring, intern_sel("setDamping:"), 18.0f64.to_bits() as usize, 0, 0, 0);
-    let settle_bits = objc_msgSend(spring, intern_sel("settlingDuration"), 0, 0, 0, 0) as usize;
-    let settle = f64::from_bits(settle_bits as u64);
+    // A `CFTimeInterval` result comes back in a floating-point register.
+    let settling_duration: extern "C" fn(*mut c_void, *const c_char) -> f64 = unsafe {
+        std::mem::transmute(obuntu_abi_objc::runtime::class_getMethodImplementation(
+            obuntu_abi_objc::runtime::object_getClass(spring),
+            intern_sel("settlingDuration"),
+        ))
+    };
+    let settle = settling_duration(spring, intern_sel("settlingDuration"));
     assert!(settle > 0.3 && settle < 2.0, "ObjC settlingDuration out of range: {settle}");
     assert!(matches!(animation_state_snapshot(spring), Some(ObjCAnimKind::Spring(_))));
 
@@ -997,4 +1003,30 @@ fn cg_drawing_text_rasterization_bitmap_path_pdf_and_iosurface_work() {
 
     cg_font_release(cg_font);
     cg_context_release(ctx_ptr);
+}
+
+/// `float` and `CGRect` arguments of an app's message are read exactly, including zeros
+/// (`setOpacity: 1` was once taken for a tiny double, which hid every such layer).
+#[test]
+fn layer_setters_read_app_float_arguments() {
+    use obuntu_abi_objc::dispatch::set_app_msg_fp_and_rect;
+    let _publish = crate::ca_animation::PUBLISH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let qc = crate::ca_layers::init_quartzcore_classes();
+    let layer = objc_msgSend(qc.ca_layer as *mut c_void, intern_sel("layer"), 0, 0, 0, 0);
+    let junk = 0x4400_0000usize;
+    let send = |sel: &str, fp: [f64; 4], rect: [f64; 4]| {
+        set_app_msg_fp_and_rect(fp, rect);
+        objc_msgSend(layer, intern_sel(sel), junk, junk, junk, junk);
+    };
+    let float = |v: f32| [f64::from_bits(v.to_bits() as u64), 0.0, 0.0, 0.0];
+    let state = || crate::ca_layers::layer_state_snapshot(layer).unwrap();
+    send("setOpacity:", float(0.5), [0.0; 4]);
+    assert_eq!(state().opacity, 0.5);
+    send("setOpacity:", float(1.0), [0.0; 4]);
+    assert_eq!(state().opacity, 1.0);
+    send("setPosition:", [0.0; 4], [0.0; 4]);
+    assert_eq!((state().position.x, state().position.y), (0.0, 0.0));
+    send("setContentsRect:", [0.0; 4], [0.0, 0.25, 0.5, 0.75]);
+    let r = state().contents_rect;
+    assert_eq!((r.origin.x, r.origin.y, r.size.width, r.size.height), (0.0, 0.25, 0.5, 0.75));
 }

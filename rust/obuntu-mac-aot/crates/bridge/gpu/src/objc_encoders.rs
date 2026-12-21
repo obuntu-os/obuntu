@@ -1870,7 +1870,11 @@ pub fn register_render_encoder_methods(c: *mut ObjcClass) {
 pub fn register_blit_encoder_methods(c: *mut ObjcClass) {
     add_m_raw(c, "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", benc_copy_buf_to_buf as *const c_void);
     add_m_raw(c, "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", benc_copy_buf_to_tex as *const c_void);
+    // `options:` only selects one plane of combined depth-stencil and PVRTC textures; it
+    // follows the other arguments on the stack.
+    add_m_raw(c, "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:options:", benc_copy_buf_to_tex as *const c_void);
     add_m_raw(c, "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:", benc_copy_tex_to_buf as *const c_void);
+    add_m_raw(c, "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:options:", benc_copy_tex_to_buf as *const c_void);
     add_m_raw(c, "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", benc_copy_tex_to_tex_9 as *const c_void);
     add_m(c, "copyFromTexture:sourceSlice:sourceLevel:toTexture:destinationSlice:destinationLevel:sliceCount:levelCount:", benc_copy_tex_to_tex_sl);
     add_m(c, "copyFromTexture:toTexture:", benc_copy_tex_to_tex_simple);

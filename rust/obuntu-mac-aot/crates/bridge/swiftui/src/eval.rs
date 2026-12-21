@@ -4,6 +4,7 @@
 //! whose `body` witness is called (after its `@State` properties are linked to their
 //! storage) and whose body is evaluated in turn.
 
+use crate::control_styles::{Configuration, Kind, Style};
 use crate::core_types::*;
 use crate::model::{Alignment, Axis, ImageOptions, Insets, Modifier, Node, Paint, ShapeKind};
 use crate::protocols::{protocols, view_protocol};
@@ -21,7 +22,7 @@ pub enum ViewSpec {
     Node(Node),
     /// Another view value, evaluated in place (`AnyView`).
     Wrapped(Value),
-    Button { label: Value, action: Option<Rc<Closure>> },
+    Button { label: Value, action: Option<Rc<Closure>>, role: Option<u8> },
     Toggle { label: Value, is_on: Value },
     TextField { text: Value, prompt: String, secure: bool, on_commit: Option<Rc<Closure>> },
     Link { label: Value, url: String },
@@ -41,6 +42,8 @@ pub enum ModSpec {
     Background(Value, Alignment),
     Overlay(Value, Alignment),
     Mask(Value, Alignment),
+    /// An app-defined control style for the content.
+    Style(Rc<Style>),
     /// Modifiers that change nothing visible here (accessibility, focus, drag & drop
     /// registration without a running drop session, ...).
     Inert,
@@ -52,14 +55,21 @@ pub struct Evaluator {
     depth: usize,
     /// Content of the `ViewModifier` whose body is being evaluated.
     modifier_content: Vec<Node>,
+    /// Control styles in effect, innermost last; `None` puts a kind back to its own look.
+    pub styles: Vec<(Kind, Option<Rc<Style>>)>,
 }
 
 impl Evaluator {
     pub fn new(host: u64) -> Self {
-        Evaluator { host, path: Vec::new(), depth: 0, modifier_content: Vec::new() }
+        Evaluator { host, path: Vec::new(), depth: 0, modifier_content: Vec::new(), styles: Vec::new() }
     }
 
-    fn child<R>(&mut self, i: u32, f: impl FnOnce(&mut Self) -> R) -> R {
+    /// Position of the view being evaluated.
+    pub fn path(&self) -> &[u32] {
+        &self.path
+    }
+
+    pub fn child<R>(&mut self, i: u32, f: impl FnOnce(&mut Self) -> R) -> R {
         self.path.push(i);
         let r = f(self);
         self.path.pop();
@@ -135,6 +145,27 @@ impl Evaluator {
                             self.child(0, |e| e.eval(ptr + o[0], arg(meta, 0)))
                         });
                     }
+                    Some(OB_MODIFIER) => match crate::boxes::get::<ModSpec>(word(mptr) as usize) {
+                        Some(ModSpec::Style(style)) => {
+                            self.styles.push((style.kind, Some(style.clone())));
+                            let n = self.child(0, |e| e.eval(ptr + o[0], arg(meta, 0)));
+                            self.styles.pop();
+                            return n;
+                        }
+                        // SwiftUI's own button styles replace an app one from further out.
+                        Some(ModSpec::Plain(m @ Modifier::ButtonStyle(_))) => {
+                            self.styles.push((Kind::Button, None));
+                            let n = self.child(0, |e| e.eval(ptr + o[0], arg(meta, 0)));
+                            self.styles.pop();
+                            return Node::Modified(Rc::new(n), m.clone());
+                        }
+                        // `\.isEnabled` is false for everything inside `.disabled(true)`.
+                        Some(ModSpec::Plain(m @ Modifier::Disabled(true))) => {
+                            let n = crate::env_values::with_disabled(|| self.child(0, |e| e.eval(ptr + o[0], arg(meta, 0))));
+                            return Node::Modified(Rc::new(n), m.clone());
+                        }
+                        _ => {}
+                    },
                     _ => {}
                 }
                 let content = self.child(0, |e| e.eval(ptr + o[0], arg(meta, 0)));
@@ -185,31 +216,70 @@ impl Evaluator {
         match spec {
             ViewSpec::Node(n) => n.clone(),
             ViewSpec::Wrapped(v) => self.child(0, |e| e.eval(v.addr(), v.meta)),
-            ViewSpec::Button { label, action } => Node::Button {
-                label: Rc::new(self.child(0, |e| e.eval(label.addr(), label.meta))),
-                action: action.clone(),
-            },
-            ViewSpec::Toggle { label, is_on } => Node::Toggle {
-                label: Rc::new(self.child(0, |e| e.eval(label.addr(), label.meta))),
-                is_on: crate::model::Binding { value: Rc::new(is_on.clone()), value_type: is_on.meta },
-            },
-            ViewSpec::TextField { text, prompt, secure, on_commit } => Node::TextField {
-                text: crate::model::Binding { value: Rc::new(text.clone()), value_type: text.meta },
-                prompt: prompt.clone(),
-                secure: *secure,
-                on_commit: on_commit.clone(),
-            },
+            ViewSpec::Button { label, action, role } => {
+                let id: Rc<[u32]> = self.path.as_slice().into();
+                let pressed = crate::host::is_pressed(self.host, &id);
+                if let Some(style) = self.style_for(&[Kind::Button, Kind::PrimitiveButton]) {
+                    let c = Configuration {
+                        parts: [Some(label.clone()), None],
+                        pressed,
+                        role: *role,
+                        action: action.clone(),
+                        ..Default::default()
+                    };
+                    if let Some(look) = self.styled(&style, c) {
+                        // A primitive style triggers the action itself.
+                        let action = (style.kind == Kind::Button).then(|| action.clone()).flatten();
+                        let button = Node::Button { label: Rc::new(look), action, id, pressed };
+                        return Node::Modified(Rc::new(button), Modifier::ButtonStyle(crate::model::ButtonStyle::Plain));
+                    }
+                }
+                Node::Button { label: Rc::new(self.child(0, |e| e.eval(label.addr(), label.meta))), action: action.clone(), id, pressed }
+            }
+            ViewSpec::Toggle { label, is_on } => {
+                if let Some(style) = self.style_for(&[Kind::Toggle]) {
+                    let c = Configuration { parts: [Some(label.clone()), None], is_on: Some(is_on.clone()), ..Default::default() };
+                    if let Some(look) = self.styled(&style, c) {
+                        return look;
+                    }
+                }
+                Node::Toggle {
+                    label: Rc::new(self.child(0, |e| e.eval(label.addr(), label.meta))),
+                    is_on: crate::model::Binding { value: Rc::new(is_on.clone()), value_type: is_on.meta },
+                }
+            }
+            ViewSpec::TextField { text, prompt, secure, on_commit } => {
+                if let Some(style) = self.style_for(&[Kind::TextField]) {
+                    if let Some(look) = self.styled_text_field(&style, obj) {
+                        return look;
+                    }
+                }
+                Node::TextField {
+                    text: crate::model::Binding { value: Rc::new(text.clone()), value_type: text.meta },
+                    prompt: prompt.clone(),
+                    secure: *secure,
+                    on_commit: on_commit.clone(),
+                }
+            }
             ViewSpec::Link { label, url } => Node::Link {
                 label: Rc::new(self.child(0, |e| e.eval(label.addr(), label.meta))),
                 url: url.clone(),
             },
-            ViewSpec::Progress { fraction, label } => Node::Progress {
-                fraction: *fraction,
-                label: Rc::new(match label {
-                    Some(l) => self.child(0, |e| e.eval(l.addr(), l.meta)),
-                    None => Node::Empty,
-                }),
-            },
+            ViewSpec::Progress { fraction, label } => {
+                if let Some(style) = self.style_for(&[Kind::Progress]) {
+                    let c = Configuration { parts: [label.clone(), None], fraction: *fraction, ..Default::default() };
+                    if let Some(look) = self.styled(&style, c) {
+                        return look;
+                    }
+                }
+                Node::Progress {
+                    fraction: *fraction,
+                    label: Rc::new(match label {
+                        Some(l) => self.child(0, |e| e.eval(l.addr(), l.meta)),
+                        None => Node::Empty,
+                    }),
+                }
+            }
             ViewSpec::Scroll { axes, content } => Node::Scroll {
                 axes: *axes,
                 content: Rc::new(self.child(0, |e| e.eval(content.addr(), content.meta))),
@@ -219,6 +289,12 @@ impl Evaluator {
                 Node::Stack { axis: *axis, alignment: *alignment, spacing: *spacing, children: Node::flatten(vec![c]) }
             }
             ViewSpec::Label { title, icon } => {
+                if let Some(style) = self.style_for(&[Kind::Label]) {
+                    let c = Configuration { parts: [Some(title.clone()), Some(icon.clone())], ..Default::default() };
+                    if let Some(look) = self.styled(&style, c) {
+                        return look;
+                    }
+                }
                 let icon = self.child(0, |e| e.eval(icon.addr(), icon.meta));
                 let title = self.child(1, |e| e.eval(title.addr(), title.meta));
                 Node::Stack {
@@ -318,7 +394,7 @@ impl Evaluator {
                     let mask = self.child(1, |e| e.eval(v.addr(), v.meta));
                     m(Modifier::Mask(Rc::new(mask), *a))
                 }
-                Some(ModSpec::Inert) | None => content,
+                Some(ModSpec::Style(_)) | Some(ModSpec::Inert) | None => content,
             },
             Some(PADDING) => {
                 let edges = unsafe { *(ptr as *const u8) };

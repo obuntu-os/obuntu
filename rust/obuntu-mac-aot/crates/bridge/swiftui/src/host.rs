@@ -538,8 +538,13 @@ fn hit_at(view: usize, x: f64, y: f64) -> Option<(usize, HitTarget)> {
 
 extern "C" fn host_mouse_down(view: *mut c_void, _sel: *const c_char, ev: *mut c_void) {
     let (x, y) = local_point(view as usize, ev);
-    let hit = hit_at(view as usize, x, y).map(|h| h.0);
-    with_host(view as usize, |h| h.pressed = hit);
+    let hit = hit_at(view as usize, x, y);
+    with_host(view as usize, |h| h.pressed = hit.as_ref().map(|h| h.0));
+    if let Some((_, HitTarget::Button(_, id))) = hit {
+        // The button redraws pressed, and an app style sees `configuration.isPressed`.
+        PRESSED.with(|p| *p.borrow_mut() = Some((view as u64, id)));
+        schedule_update(view as u64);
+    }
 }
 
 /// Calls hover actions whose area the pointer entered or left; `None` means it left the view.
@@ -584,6 +589,16 @@ extern "C" fn host_mouse_exited(view: *mut c_void, _sel: *const c_char, _ev: *mu
     update_hover(view as usize, None);
 }
 
+thread_local! {
+    /// The button the mouse is held down on: hosting view and position.
+    static PRESSED: std::cell::RefCell<Option<(u64, std::rc::Rc<[u32]>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether the mouse is held down on the button at position `id` of `host`.
+pub fn is_pressed(host: u64, id: &[u32]) -> bool {
+    PRESSED.with(|p| p.borrow().as_ref().is_some_and(|(h, i)| *h == host && **i == *id))
+}
+
 /// `performKeyEquivalent:`: runs the action of a `.keyboardShortcut` matching the event.
 extern "C" fn host_perform_key_equivalent(view: *mut c_void, _sel: *const c_char, ev: *mut c_void) -> bool {
     let view = view as usize;
@@ -610,7 +625,7 @@ extern "C" fn host_perform_key_equivalent(view: *mut c_void, _sel: *const c_char
 
 fn run_target(target: HitTarget) {
     match target {
-        HitTarget::Action(c) | HitTarget::Tap(c, _) => c.call0(),
+        HitTarget::Button(c, _) | HitTarget::Tap(c, _) => c.call0(),
         HitTarget::Toggle(b) => {
             let on = crate::render::read_bool_binding(&b);
             crate::render::write_bool_binding(&b, !on);
@@ -623,8 +638,18 @@ extern "C" fn host_mouse_up(view: *mut c_void, _sel: *const c_char, ev: *mut c_v
     let view = view as usize;
     let (x, y) = local_point(view, ev);
     let pressed = with_host(view, |h| h.pressed.take()).flatten();
+    let button = PRESSED.with(|p| p.borrow_mut().take());
+    if button.is_some() {
+        schedule_update(view as u64);
+    }
     let Some((i, target)) = hit_at(view, x, y) else { return };
-    if pressed != Some(i) {
+    // Items move when the pressed look differs, so buttons are matched by position.
+    let same = match (&button, &target) {
+        (Some((_, down)), HitTarget::Button(_, up)) => down == up,
+        (None, HitTarget::Button(..)) | (Some(_), _) => false,
+        _ => pressed == Some(i),
+    };
+    if !same {
         return;
     }
     run_target(target);
