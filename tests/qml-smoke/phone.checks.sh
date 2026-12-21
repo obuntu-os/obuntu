@@ -93,6 +93,10 @@ expect "Tailscale HTTPS: no Fix SSL button" bash -c '! grep -q "Fix SSL on phone
 d="$(ipc ui describe)"
 expect "the Root & permission prompts toggle is there" grep -q 'permission prompts on phone' <<<"$d"
 expect "off until the person turns it on" grep -q '"polkit":false' <<<"$(pstate)"
+expect "Alerts from every app is there and off (Obuntu's own only)" grep -q '"name":"Alerts from every app",[^}]*"checked":false' <<<"$d"
+: > "$CALLS"; ipc phone act alerts x >/dev/null; sleep 1.8
+expect "it runs obuntu-phone alerts all" grep -q '\["alerts", "all"\]' "$CALLS"
+ipc phone act alerts x >/dev/null; sleep 1.8
 expect "its locked-screen switch is hidden while it is off" bash -c '! grep -q "Also while the screen is locked" <<<"$0"' "$d"
 : > "$CALLS"
 ipc phone act polkit x >/dev/null; sleep 1.8
