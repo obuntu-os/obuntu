@@ -23,6 +23,8 @@ public struct PairKeyInfo: Sendable {
     public let srvPubRaw: Data
     public let encPubRaw: Data
     public var kemPubRaw: Data? = nil
+    /// The address that answered (the QR's first, or one of its others).
+    public var baseUrl: String = ""
 }
 
 /// The computer's ML-KEM-768 key from a reply, only when its identity key signed it; nil when none is offered.
@@ -67,20 +69,37 @@ public final class CompanionClient: ObservableObject {
 
     // ---- Pairing
 
+    /// Asks the computer for its keys at each address in the QR (Wi-Fi, Tailscale, ...) until one answers. Only an
+    /// unreachable address moves on to the next: a wrong key or a refusal stops at once.
     public func fetchPairKey(qr: QrPairingPayload) async throws -> PairKeyInfo {
-        guard PinnedSessionDelegate.isPrivateOrTailscaleURL(qr.baseUrl) else {
+        let urls = qr.allBaseUrls.filter { PinnedSessionDelegate.isPrivateOrTailscaleURL($0) }
+        guard !urls.isEmpty else {
             throw CompanionClientError(status: 400, message: "Refusing to pair over a non-private network address.")
         }
+        var lastError: Error = CompanionClientError(status: 0, message: "Could not reach computer.")
+        for url in urls {
+            do {
+                return try await fetchPairKey(qr: qr, at: url, timeout: urls.count > 1 ? 4 : 15)
+            } catch let err as URLError {
+                lastError = err
+            }
+        }
+        throw lastError
+    }
+
+    private func fetchPairKey(qr: QrPairingPayload, at baseUrl: String, timeout: TimeInterval) async throws -> PairKeyInfo {
         let session = makeSession(pin: TlsPinSpec(
             expectedSpkiPin: qr.spkiPinB64u,
             expectedIdentityFingerprint: qr.identityFingerprint
         ))
         defer { session.finishTasksAndInvalidate() }
 
-        guard let url = URL(string: qr.baseUrl + "/api/pairkey") else {
+        guard let url = URL(string: baseUrl + "/api/pairkey") else {
             throw CompanionClientError(status: 400, message: "Invalid host URL")
         }
-        let (data, response) = try await session.data(from: url)
+        var keyReq = URLRequest(url: url)
+        keyReq.timeoutInterval = timeout
+        let (data, response) = try await session.data(for: keyReq)
         let http = response as? HTTPURLResponse
         guard http?.statusCode == 200 else {
             throw CompanionClientError(status: http?.statusCode ?? 0, message: "Could not reach computer.")
@@ -99,7 +118,7 @@ public final class CompanionClient: ObservableObject {
             throw CompanionClientError(status: 502, message: "This is not the computer in the QR code.")
         }
         return PairKeyInfo(user: (obj["user"] as? String) ?? "", srvPubRaw: srvPub, encPubRaw: encPub,
-                           kemPubRaw: try trustedKem(srvPubRaw: srvPub, obj))
+                           kemPubRaw: try trustedKem(srvPubRaw: srvPub, obj), baseUrl: baseUrl)
     }
 
     public func pair(qr: QrPairingPayload, deviceName: String, loginPassword: String) async throws -> PairedHost {
@@ -129,7 +148,7 @@ public final class CompanionClient: ObservableObject {
         let session = makeSession(pin: TlsPinSpec(expectedSpkiPin: qr.spkiPinB64u, expectedIdentityPubRaw: pk.srvPubRaw))
         defer { session.finishTasksAndInvalidate() }
 
-        var req = URLRequest(url: URL(string: qr.baseUrl + "/api/pair")!)
+        var req = URLRequest(url: URL(string: pk.baseUrl + "/api/pair")!)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = body
@@ -170,13 +189,14 @@ public final class CompanionClient: ObservableObject {
         var host = PairedHost(
             deviceId: devId,
             deviceName: (obj["name"] as? String) ?? finalName,
-            baseUrl: qr.baseUrl,
+            baseUrl: pk.baseUrl,
             keyTag: keyTag,
             srvPubB64u: srvB64,
             encPubB64u: encB64,
             tlsSpkiPin: qr.spkiPinB64u ?? "",
             loginUser: pk.user,
-            kemPubB64u: (try trustedKem(srvPubRaw: srvPub, obj)).map { ObuntuCrypto.b64u($0) }
+            kemPubB64u: (try trustedKem(srvPubRaw: srvPub, obj)).map { ObuntuCrypto.b64u($0) },
+            altBaseUrls: qr.allBaseUrls.filter { $0 != pk.baseUrl && PinnedSessionDelegate.isPrivateOrTailscaleURL($0) }
         )
         hosts.removeAll { $0.deviceId == host.deviceId }
         hosts.append(host)
@@ -200,13 +220,14 @@ public final class CompanionClient: ObservableObject {
 
     public func startEventStream() {
         streamTask?.cancel()
-        guard let host = activeHost else {
+        guard let first = activeHost else {
             status = .disconnected
             statusDetail = "No paired computer"
             return
         }
         streamTask = Task { [weak self] in
             guard let self else { return }
+            var host = first
             var backoffNs: UInt64 = 1_000_000_000
             while !Task.isCancelled {
                 do {
@@ -225,6 +246,19 @@ public final class CompanionClient: ObservableObject {
                     self.status = .unpaired
                     self.statusDetail = "Unpaired on computer"
                     return
+                } catch let err as URLError {
+                    if Task.isCancelled { return }
+                    // Can't reach it at this address: try its other one next (Wi-Fi <-> Tailscale), so leaving home
+                    // or switching networks just works. The identity key and TLS pin are the same at every address.
+                    if let moved = host.nextAddress() {
+                        host = moved
+                        self.hosts = self.hosts.map { $0.deviceId == moved.deviceId ? moved : $0 }
+                        if self.activeHost?.deviceId == moved.deviceId { self.activeHost = moved }
+                        self.store.saveHosts(self.hosts)
+                        backoffNs = 1_000_000_000
+                    }
+                    self.status = .error
+                    self.statusDetail = err.code == .cancelled ? "Reconnecting..." : "Can't reach your computer right now"
                 } catch {
                     if Task.isCancelled { return }
                     self.status = .error
