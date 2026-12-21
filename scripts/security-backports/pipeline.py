@@ -33,6 +33,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -313,6 +314,24 @@ def launchpad_versions(sources, fetch=None):
 
 # --- publishing ------------------------------------------------------------------------------------
 
+def read_index(src, fetch=None):
+    """Text of the published suite's Packages index (a file or a URL).
+
+    Only "not found" means nothing is published yet. Any other failure raises: treating an
+    unreadable index as empty would ask to publish every approved recipe again, and an
+    owner-approved publish waits for a reviewer and holds up every later pipeline run."""
+    if os.path.exists(src):
+        return open(src).read()
+    fetch = fetch or (lambda u: urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "obuntu-security-backports"}),
+                                                       timeout=60).read())
+    try:
+        return fetch(src).decode()
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return ""
+        raise
+
+
 def unpublished(recipes, index_text):
     """Approved recipes whose version is not in the published suite's Packages index yet.
 
@@ -404,9 +423,10 @@ def main(argv=None):
         print(json.dumps(todo))
     elif a.cmd == "unpublished":
         try:
-            text = open(a.index).read() if os.path.exists(a.index) else urllib.request.urlopen(a.index, timeout=60).read().decode()
-        except Exception:
-            text = ""                                            # nothing published yet: everything approved is unpublished
+            text = read_index(a.index)
+        except Exception as e:
+            print(f"cannot read the published suite's index ({e}): publishing nothing this run", file=sys.stderr)
+            return 1
         print(json.dumps(unpublished(load_recipes(a.recipes), text)))
     elif a.cmd == "files-ok":
         ok, bad = files_ok(a.files)

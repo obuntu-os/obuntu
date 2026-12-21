@@ -221,6 +221,20 @@ class Publishing(unittest.TestCase):
         self.assertEqual(pl.unpublished({"foo": auto}, "Package: libfoo1\nVersion: 1.2.3-0~obuntu1\n"), {"auto": [], "owner": []})
         self.assertEqual(pl.unpublished({"foo": auto}, "")["auto"], ["foo"])
 
+    def test_read_index_only_404_means_empty(self):
+        import urllib.error
+
+        def fails(code):
+            def f(url):
+                raise urllib.error.HTTPError(url, code, "x", {}, None)
+            return f
+        self.assertEqual(pl.read_index("https://example.invalid/Packages", fails(404)), "")
+        with self.assertRaises(urllib.error.HTTPError):          # e.g. a CDN refusing the client
+            pl.read_index("https://example.invalid/Packages", fails(403))
+        with self.assertRaises(OSError):
+            pl.read_index("https://example.invalid/Packages", lambda u: (_ for _ in ()).throw(OSError("timeout")))
+        self.assertEqual(pl.read_index("https://example.invalid/Packages", lambda u: b"Package: a\n"), "Package: a\n")
+
 
 class AllowList(unittest.TestCase):
     def pin_for(self, **statuses):

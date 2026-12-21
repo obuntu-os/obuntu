@@ -37,14 +37,17 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: security-backports-${{ github.ref }}
-  cancel-in-progress: false
+# No workflow-wide concurrency group: a publish that waits for a reviewer on the
+# security-backports environment used to hold it, which queued (and then cancelled) every later
+# daily run, so new notices were never planned or built. Each job has its own group instead.
 
 jobs:
   watch:
     if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.publish
     runs-on: ubuntu-latest
+    concurrency:
+      group: security-backports-watch-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: read
       issues: write
@@ -132,6 +135,9 @@ jobs:
     needs: watch
     if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.publish && vars.BACKPORTS_PIPELINE != 'off'
     runs-on: ubuntu-latest
+    concurrency:
+      group: security-backports-plan-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: read
       pull-requests: read
@@ -171,6 +177,9 @@ jobs:
       max-parallel: 1
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ubuntu-latest
+    concurrency:
+      group: security-backports-build-${{ matrix.source }}
+      cancel-in-progress: false
     timeout-minutes: 360
     permissions:
       contents: write
@@ -306,6 +315,9 @@ jobs:
     needs: watch
     if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.publish && vars.BACKPORTS_PIPELINE != 'off'
     runs-on: ubuntu-latest
+    concurrency:
+      group: security-backports-retire-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write
       pull-requests: write
@@ -394,6 +406,9 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    concurrency:
+      group: security-backports-publish-owner-${{ matrix.arch }}
+      cancel-in-progress: false
     env:
       SOURCES: ${{ needs.select.outputs.owner }}
     steps:
@@ -440,6 +455,9 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    concurrency:
+      group: security-backports-publish-auto-${{ matrix.arch }}
+      cancel-in-progress: false
     env:
       SOURCES: ${{ needs.select.outputs.auto }}
     steps:
