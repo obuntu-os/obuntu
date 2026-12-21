@@ -16,7 +16,12 @@ known = {"debian-rebuild", "debian-patch", "upstream-point-release", "upstream-p
 assert set(p["auto_approve_routes"]) <= known, "unknown route in policy.json"
 assert set(p["require_gates"]) >= {"patches", "build", "tests", "closure", "abi", "smoke"}, "policy must require every gate"
 assert isinstance(p["enabled"], bool) and isinstance(p["max_new_per_run"], int)
-assert all(isinstance(v, str) and len(v) > 20 for v in p.get("blocked", {}).values()), "a blocked package needs the reason written down"
+for v in p.get("blocked", {}).values():
+    # a string blocks the package; {"routes": [...], "reason": ...} blocks only those routes
+    reason = v.get("reason", "") if isinstance(v, dict) else v
+    assert isinstance(reason, str) and len(reason) > 20, "a blocked package needs the reason written down"
+    if isinstance(v, dict):
+        assert v.get("routes") and set(v["routes"]) <= known, "blocked routes must be known routes"
 PY
 python3 -I "$SB/tools_tests.py" >/dev/null 2>&1 || { echo "FAIL: difftools / draft-recipe tests"; python3 -I "$SB/tools_tests.py" 2>&1 | tail -15; fail=1; }
 for f in "$SB"/*.sh "$ROOT/overlay/usr/local/bin/obuntu-security"; do bash -n "$f" || { echo "FAIL: syntax $f"; fail=1; }; done
@@ -33,10 +38,19 @@ assert r["status"] in ("trial", "approved", "retired"), r["status"]
 assert re.search(r"esm\d+", r["anchor_esm_version"]), "anchor must be the USN's ESM version"
 for p in r["patches"]:
     assert re.fullmatch(r"[0-9a-f]{64}", p["sha256"]), f"{p['name']}: sha256 must be pinned"
-    assert p["url"].startswith("https://"), p["url"]
+    if p.get("path"):   # hand-ported, kept in the repository, with what was changed and why
+        assert p["path"].startswith("patches/") and ".." not in p["path"], p["path"]
+        assert p.get("ported_from", {}).get("url", "").startswith("https://") and len(p["ported_from"].get("change", "")) > 20, \
+            f"{p['name']}: ported_from needs the upstream url and what was changed"
+    else:
+        assert p["url"].startswith("https://"), p["url"]
     assert isinstance(p.get("exclude", []), list), "exclude must be a list of globs"
 if r["status"] == "retired":
     assert r.get("retired_on") and r.get("retired_reason"), "retired recipes keep the date and the reason"
+assert r.get("version_scheme", "full") in ("full", "partial"), r.get("version_scheme")
+if r.get("version_scheme") == "partial":
+    part = r.get("evidence", {}).get("partial", {})
+    assert part.get("later_usns") and part.get("uncovered_cves"), "a partial backport says what stays open"
 kind = r.get("kind", "patch")
 assert kind in ("patch", "point-release"), kind
 if kind == "point-release":
