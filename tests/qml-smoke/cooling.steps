@@ -4,6 +4,10 @@ panel open power
 ! echo restart > "$HOME/.fake-cooling"
 panel close
 panel open power
+# cooling-switched
+! echo switched > "$HOME/.fake-cooling"
+panel close
+panel open power
 # cooling-quiet
 ! echo quiet > "$HOME/.fake-cooling"
 panel close
