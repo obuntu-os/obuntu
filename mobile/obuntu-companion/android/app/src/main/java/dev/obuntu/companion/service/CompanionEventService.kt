@@ -96,7 +96,7 @@ class CompanionEventService : Service() {
                 }
                 val api = CompanionApi(host, kp)
                 try {
-                    CompanionStateHolder.setStatus(ConnectionStatus.CONNECTING, "Connecting to ${host.baseUrl}")
+                    CompanionStateHolder.setStatus(ConnectionStatus.CONNECTING, "Connecting to ${host.deviceName}…")
                     updateStatusNotification("Connecting to ${host.deviceName}...")
 
                     // Fetch /api/native-info to refresh TLS pin & polkit/lock-screen capability state.
@@ -130,6 +130,14 @@ class CompanionEventService : Service() {
                         return@launch
                     }
                     CompanionStateHolder.setStatus(ConnectionStatus.ERROR, e.message ?: "Connection error")
+                } catch (e: java.io.IOException) {
+                    // Can't reach it at this address: try its other one next (Wi-Fi <-> Tailscale), so leaving home or
+                    // switching networks just works. The identity key and TLS pin are the same at every address.
+                    host.nextAddress()?.let { moved ->
+                        store.saveHost(moved, setActive = true)
+                        backoffMs = 1_000L
+                    }
+                    CompanionStateHolder.setStatus(ConnectionStatus.ERROR, "Can't reach your computer right now")
                 } catch (e: Exception) {
                     CompanionStateHolder.setStatus(ConnectionStatus.ERROR, e.message ?: "Offline")
                 }

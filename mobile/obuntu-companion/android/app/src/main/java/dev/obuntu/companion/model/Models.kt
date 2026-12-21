@@ -11,9 +11,21 @@ data class QrPairingPayload(
     val baseUrl: String,
     val token: String,
     val identityFingerprint: String,
-    val spkiPinB64u: String? = null
+    val spkiPinB64u: String? = null,
+    /** The computer's other addresses (Wi-Fi, Tailscale, ...), from the QR's `h` list: tried when the first one is unreachable. */
+    val altBaseUrls: List<String> = emptyList()
 ) {
+    /** Every address to try, the QR's own first. */
+    fun allBaseUrls(): List<String> = (listOf(baseUrl) + altBaseUrls).distinct()
+
     companion object {
+        /** `h` = comma-separated host:port list ("192.168.1.5:47800,100.64.0.5:47800,[fd7a::1]:47800"): private addresses only. */
+        internal fun parseAlternates(h: String?): List<String> =
+            h.orEmpty().split(",").map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull { hp ->
+                val url = "https://" + hp.trimEnd('/')
+                runCatching { URI(url) }.getOrNull()?.takeIf { it.host != null }?.let { url }
+            }.take(6)
+
         fun parse(raw: String): QrPairingPayload? {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) return null
@@ -27,7 +39,7 @@ data class QrPairingPayload(
                         val k = params["k"] ?: return null
                         val pin = params["pin"]?.takeIf { it.isNotBlank() }
                         if (!u.startsWith("https://") || t.length < 8 || k.length < 16) return null
-                        QrPairingPayload(baseUrl = u, token = t, identityFingerprint = k, spkiPinB64u = pin)
+                        QrPairingPayload(baseUrl = u, token = t, identityFingerprint = k, spkiPinB64u = pin, altBaseUrls = parseAlternates(params["h"]))
                     }
                     "https" -> {
                         val frag = parseQuery(uri.rawFragment.orEmpty())
@@ -40,7 +52,8 @@ data class QrPairingPayload(
                             baseUrl = "https://$formattedHost$portPart",
                             token = t,
                             identityFingerprint = k,
-                            spkiPinB64u = frag["pin"]?.takeIf { it.isNotBlank() }
+                            spkiPinB64u = frag["pin"]?.takeIf { it.isNotBlank() },
+                            altBaseUrls = parseAlternates(frag["h"])
                         )
                     }
                     else -> null
@@ -75,9 +88,18 @@ data class PairedHost(
     val loginUser: String = "",
     /** The computer's ML-KEM-768 key (signature-checked), empty when it offers only P-256. Once set it may never go away
      *  (a reply without it would be a downgrade). */
-    val kemPubB64u: String = ""
+    val kemPubB64u: String = "",
+    /** The computer's other addresses (Wi-Fi / Tailscale): the app switches to one when [baseUrl] stops answering. */
+    val altBaseUrls: List<String> = emptyList()
 ) {
     val quantumSafe: Boolean get() = kemPubB64u.isNotEmpty()
+
+    /** The same computer reached at its next address (round robin over baseUrl + altBaseUrls). */
+    fun nextAddress(): PairedHost? {
+        val all = (listOf(baseUrl) + altBaseUrls).distinct()
+        if (all.size < 2) return null
+        return copy(baseUrl = all[1], altBaseUrls = all.drop(2) + all[0])
+    }
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("deviceId", deviceId)
@@ -90,6 +112,7 @@ data class PairedHost(
         put("tlsSpkiPin", tlsSpkiPin)
         put("loginUser", loginUser)
         put("kemPubB64u", kemPubB64u)
+        put("altBaseUrls", JSONArray(altBaseUrls))
     }
 
     companion object {
@@ -103,6 +126,7 @@ data class PairedHost(
             tlsCertSha256 = o.optString("tlsCertSha256", ""),
             tlsSpkiPin = o.optString("tlsSpkiPin", ""),
             loginUser = o.optString("loginUser", ""),
+            altBaseUrls = o.optJSONArray("altBaseUrls")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
             kemPubB64u = o.optString("kemPubB64u", "")
         )
     }

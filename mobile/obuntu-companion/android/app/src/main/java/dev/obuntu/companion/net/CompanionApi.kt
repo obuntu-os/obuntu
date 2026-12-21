@@ -29,7 +29,9 @@ data class PairKeyResult(
     val user: String,
     val srvPubRaw: ByteArray,
     val encPubRaw: ByteArray,
-    val kemPubRaw: ByteArray? = null
+    val kemPubRaw: ByteArray? = null,
+    /** The address that answered (the QR's first, or one of its alternates) */
+    val baseUrl: String = ""
 )
 
 /** The computer's ML-KEM-768 key from a reply, only when its identity key signed it; null when none is offered. */
@@ -274,17 +276,32 @@ class CompanionApi(
     }
 
     companion object {
+        /** Finds the computer at the first of the QR's addresses that answers (Wi-Fi or Tailscale, whichever works). */
         suspend fun fetchPairKey(qr: QrPairingPayload): PairKeyResult = withContext(Dispatchers.IO) {
-            require(PinnedTlsClient.isPrivateOrTailscaleUrl(qr.baseUrl)) {
-                "Refusing to pair over a non-private address."
+            var last: Exception? = null
+            for (base in qr.allBaseUrls()) {
+                if (!PinnedTlsClient.isPrivateOrTailscaleUrl(base)) continue
+                try {
+                    return@withContext fetchPairKeyAt(qr, base)
+                } catch (e: CompanionApiException) {
+                    if (e.status == 502) throw e          // reached the wrong computer: never try to work around that
+                    last = e
+                } catch (e: Exception) {
+                    last = e
+                }
             }
+            throw CompanionApiException(503, "Can't reach your computer. Make sure this phone is on the same Wi-Fi, or Tailscale is on." +
+                (last?.message?.let { " ($it)" } ?: ""))
+        }
+
+        private fun fetchPairKeyAt(qr: QrPairingPayload, base: String): PairKeyResult {
             val client = PinnedTlsClient.build(
                 TlsPinSpec(
                     expectedSpkiPin = qr.spkiPinB64u,
                     expectedIdentityFingerprint = qr.identityFingerprint
                 )
-            )
-            val req = Request.Builder().url(qr.baseUrl.trimEnd('/') + "/api/pairkey").get().build()
+            ).newBuilder().connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS).build()
+            val req = Request.Builder().url(base.trimEnd('/') + "/api/pairkey").get().build()
             client.newCall(req).execute().use { resp ->
                 if (resp.code != 200) throw CompanionApiException(resp.code, "Could not reach computer (${resp.code})")
                 val j = JSONObject(resp.body?.string().orEmpty())
@@ -296,7 +313,8 @@ class CompanionApi(
                 ) {
                     throw CompanionApiException(502, "Computer identity does not match the QR code.")
                 }
-                PairKeyResult(user = j.optString("user", ""), srvPubRaw = srvPub, encPubRaw = encPub, kemPubRaw = trustedKem(srvPub, j))
+                return PairKeyResult(user = j.optString("user", ""), srvPubRaw = srvPub, encPubRaw = encPub,
+                    kemPubRaw = trustedKem(srvPub, j), baseUrl = base)
             }
         }
 
@@ -326,7 +344,7 @@ class CompanionApi(
                 TlsPinSpec(expectedSpkiPin = qr.spkiPinB64u, expectedIdentityPubRaw = pk.srvPubRaw)
             )
             val req = Request.Builder()
-                .url(qr.baseUrl.trimEnd('/') + "/api/pair")
+                .url(pk.baseUrl.ifEmpty { qr.baseUrl }.trimEnd('/') + "/api/pair")
                 .post(payload.toString().toByteArray(StandardCharsets.UTF_8).toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
 
@@ -357,7 +375,8 @@ class CompanionApi(
                 var host = PairedHost(
                     deviceId = j.getString("device"),
                     deviceName = j.optString("name", cleanName),
-                    baseUrl = qr.baseUrl,
+                    baseUrl = pk.baseUrl.ifEmpty { qr.baseUrl },
+                    altBaseUrls = qr.allBaseUrls().filter { it != pk.baseUrl.ifEmpty { qr.baseUrl } },
                     keyAlias = keyAlias,
                     srvPubB64u = j.getString("srv_pub"),
                     encPubB64u = j.getString("enc_pub"),

@@ -318,16 +318,24 @@ class CoreRules(unittest.TestCase):
                {"name": "wlan0", "kind": "lan", "addrs": ["192.168.1.9", "203.0.113.5", "0.0.0.0", "::"]},
                {"name": "docker0", "kind": "other", "addrs": ["172.17.0.1"]},
                {"name": "eth9", "kind": "lan", "addrs": ["8.8.8.8", "127.0.0.1"]}]
-        self.assertEqual(core.select_binds([], ifs), [("tailscale0", "100.64.1.2"), ("tailscale0", "fd7a:115c:a1e0::1")],
-                         "default is Tailscale only, never the LAN, never link-local")
+        self.assertEqual(core.select_binds([], ifs), [("tailscale0", "100.64.1.2"), ("tailscale0", "fd7a:115c:a1e0::1"), ("wlan0", "192.168.1.9")],
+                         "default is Tailscale and the home network (private addresses only), never docker, never link-local")
         self.assertEqual(core.select_binds(["wlan0"], ifs), [("wlan0", "192.168.1.9")], "a chosen LAN: its private address only")
         self.assertEqual(core.select_binds(["eth9"], ifs), [], "public and loopback addresses are never bound")
         self.assertEqual(core.select_binds(["eth9"], ifs, allow_loopback=True), [("eth9", "127.0.0.1")])
         self.assertEqual(core.select_binds(["nonexistent"], ifs), [])
-        self.assertEqual(core.select_binds([], [i for i in ifs if i["kind"] != "tailscale"]), [], "nothing chosen and no Tailscale: not listening at all")
+        self.assertEqual(core.select_binds([], [i for i in ifs if i["kind"] != "tailscale"]), [("wlan0", "192.168.1.9")], "no Tailscale: the home network only")
+        self.assertEqual(core.select_binds([], [i for i in ifs if i["kind"] == "other"]), [], "nothing usable: not listening at all")
+
         for binds in (core.select_binds(n, ifs, True) for n in ([], ["wlan0"], ["eth9"], ["docker0"], ["tailscale0", "wlan0"])):
             self.assertNotIn("0.0.0.0", [a for _, a in binds])
             self.assertNotIn("::", [a for _, a in binds])
+
+    def test_pair_link_lists_every_address(self):
+        urls = [{"url": "https://192.168.1.9:47800"}, {"url": "https://100.64.1.2:47800"}, {"url": "https://[fd7a:115c:a1e0::1]:47800"}]
+        link = core.pair_link(urls, "TOK", "FP")
+        self.assertEqual(link, "https://192.168.1.9:47800/pair#t=TOK&k=FP&h=100.64.1.2:47800,[fd7a:115c:a1e0::1]:47800")
+        self.assertEqual(core.pair_link(urls[:1], "TOK", "FP"), "https://192.168.1.9:47800/pair#t=TOK&k=FP", "one address: no h")
 
     def test_listing_interfaces_parses_ip_json(self):
         sample = json.dumps([{"ifname": "lo", "addr_info": [{"family": "inet", "local": "127.0.0.1"}]},
