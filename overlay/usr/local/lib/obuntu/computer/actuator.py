@@ -793,30 +793,7 @@ class WaylandActuator:
         if ok:
             return True, f"already running -> {msg}"
 
-        alias_map = {
-            "browser": "obuntu-launch browser",
-            "web": "obuntu-launch browser",
-            "brave": f"{A11Y_ENV_PREFIX} brave-browser --force-renderer-accessibility",
-            "firefox": f"{A11Y_ENV_PREFIX} firefox",
-            "chrome": f"{A11Y_ENV_PREFIX} google-chrome-stable --force-renderer-accessibility",
-            "chromium": f"{A11Y_ENV_PREFIX} chromium-browser --force-renderer-accessibility",
-            "terminal": "footclient || foot",
-            "foot": "footclient || foot",
-            "files": "obuntu-launch files",
-            "file manager": "obuntu-launch files",
-            "flea": "flea --gui",
-            "thunar": f"{A11Y_ENV_PREFIX} thunar",
-            "editor": "footclient -e nvim",
-            "nvim": "footclient -e nvim",
-            "vscode": f"{A11Y_ENV_PREFIX} code --force-renderer-accessibility",
-            "code": f"{A11Y_ENV_PREFIX} code --force-renderer-accessibility",
-            "settings": "obuntu-menu setup",
-            "menu": "obuntu-menu",
-            "ai hub": "obuntu-ai panel",
-            "monitor": "footclient --app-id=obuntu-float -e btop",
-            "btop": "footclient --app-id=obuntu-float -e btop",
-        }
-        exec_cmd = alias_map.get(q)
+        exec_cmd = APP_ALIASES.get(q)
 
         # Restrict app launches to curated aliases + installed GUI .desktop files (never arbitrary PATH binaries!)
         if not exec_cmd:
@@ -825,7 +802,8 @@ class WaylandActuator:
                 exec_cmd = f"{A11Y_ENV_PREFIX} {desk}"
 
         if not exec_cmd:
-            return False, f"could not find desktop app '{name}'"
+            from .app_resolve import not_an_app_message
+            return False, not_an_app_message(name, windows)
         if self.dry_run:
             return True, f"[dry-run] open_app({exec_cmd})"
 
@@ -948,6 +926,54 @@ class WaylandActuator:
                 except Exception:
                     continue
         return None
+
+
+# Curated launch commands for generic app names the models use ("browser", "settings", "terminal" ...).
+APP_ALIASES: dict[str, str] = {
+    "browser": "obuntu-launch browser",
+    "web": "obuntu-launch browser",
+    "brave": f"{A11Y_ENV_PREFIX} brave-browser --force-renderer-accessibility",
+    "firefox": f"{A11Y_ENV_PREFIX} firefox",
+    "chrome": f"{A11Y_ENV_PREFIX} google-chrome-stable --force-renderer-accessibility",
+    "chromium": f"{A11Y_ENV_PREFIX} chromium-browser --force-renderer-accessibility",
+    "terminal": "footclient || foot",
+    "foot": "footclient || foot",
+    "files": "obuntu-launch files",
+    "file manager": "obuntu-launch files",
+    "flea": "flea --gui",
+    "thunar": f"{A11Y_ENV_PREFIX} thunar",
+    "editor": "footclient -e nvim",
+    "nvim": "footclient -e nvim",
+    "vscode": f"{A11Y_ENV_PREFIX} code --force-renderer-accessibility",
+    "code": f"{A11Y_ENV_PREFIX} code --force-renderer-accessibility",
+    "settings": "obuntu-menu setup",
+    "menu": "obuntu-menu",
+    "ai hub": "obuntu-ai panel",
+    "monitor": "footclient --app-id=obuntu-float -e btop",
+    "btop": "footclient --app-id=obuntu-float -e btop",
+}
+
+
+def resolve_app_command(query: str) -> tuple[str, str] | None:
+    """Shell command + label for `query`: installed-app intents (apps.resolve), then the curated aliases,
+    then installed GUI .desktop entries. Never arbitrary PATH binaries. Shared by the foreground and the
+    background (out-of-sight) Pilot so both understand "browser", "settings", "mail", ..."""
+    q = str(query or "").strip().lower()
+    if not q:
+        return None
+    try:
+        from .apps import resolve as _resolve_app
+        choice = _resolve_app(q)
+    except Exception:
+        choice = None
+    if choice is not None and choice.kind in ("app", "webapp", "command"):
+        return f"{A11Y_ENV_PREFIX} {choice.shell()}", choice.label
+    if q in APP_ALIASES:
+        return APP_ALIASES[q], q
+    desk = WaylandActuator._find_desktop_exec(q)
+    if desk:
+        return f"{A11Y_ENV_PREFIX} {desk}", q
+    return None
 
 
 # ---- Pilot's own input never counts as the person taking over ---------------------------
