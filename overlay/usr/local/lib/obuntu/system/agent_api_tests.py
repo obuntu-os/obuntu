@@ -6,6 +6,10 @@ Every command goes to a fake runner that simulates the desktop; nothing on this 
 from or changed (no wpctl, nmcli, hyprctl or obuntu-* CLI is ever started).
 """
 from __future__ import annotations
+import pathlib as _pl  # noqa: E402  test sandbox first: temp HOME/XDG_*, never the live session
+import sys as _sys  # noqa: E402
+_sys.path.insert(0, str(next(p for p in _pl.Path(__file__).resolve().parents if (p / "obuntu_testenv.py").is_file())))
+import obuntu_testenv  # noqa: E402,F401
 
 import json
 import os
@@ -469,6 +473,43 @@ class ApplyTests(Base):
         self.assertIn(["obuntu-theme-set", "--mode", "light"], self.fake.calls)
         self.assertFalse(res["verified"])
         self.assertEqual(A.apply("appearance.mode", "toggle", dry_run=True, ctx=self.fake.ctx())["value"], "light")
+
+
+class DefaultTerminalTests(Base):
+    """apps.default_terminal: readable on a fresh account (the effective default), settable."""
+
+    def _ctx_with(self, *binaries: str) -> A.Ctx:
+        bindir = self.tmp / "bin"
+        bindir.mkdir(exist_ok=True)
+        for b in binaries:
+            f = bindir / b
+            f.write_text("#!/bin/sh\n")
+            f.chmod(0o755)
+        ctx = self.fake.ctx()
+        ctx.env["PATH"] = str(bindir)
+        return ctx
+
+    def test_fresh_account_reads_installed_ghostty(self):
+        ctx = self._ctx_with("ghostty", "foot")
+        self.assertEqual(A.read("apps.default_terminal", ctx=ctx)["value"], "com.mitchellh.ghostty.desktop")
+
+    def test_foot_is_the_default_when_ghostty_is_missing(self):
+        self.assertEqual(A.read("apps.default_terminal", ctx=self._ctx_with("foot"))["value"], "foot.desktop")
+
+    def test_no_supported_terminal_is_unavailable(self):
+        e = A.read("apps.default_terminal", ctx=self._ctx_with("xterm"))
+        self.assertFalse(e["available"])
+        self.assertIn("no default terminal", e["reason"])
+
+    def test_saved_choice_beats_the_fallback(self):
+        (self.tmp / "config/obuntu").mkdir(parents=True)
+        (self.tmp / "config/obuntu/defaults.json").write_text('{"terminal": "foot.desktop"}')
+        self.assertEqual(A.read("apps.default_terminal", ctx=self._ctx_with("ghostty"))["value"], "foot.desktop")
+
+    def test_setter_is_wired_on_a_fresh_account(self):
+        ctx = self._ctx_with("ghostty", "foot")
+        A.apply("apps.default_terminal", "foot", ctx=ctx)
+        self.assertIn(["obuntu-default-apps", "set", "terminal", "foot.desktop"], self.fake.calls)
 
 
 class IntentAndSummaryTests(Base):

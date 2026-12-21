@@ -133,22 +133,22 @@ step 4 "Desktop packages"
 UBUNTU_PKGS=(
   linux-firmware ubuntu-drivers-common mesa-vulkan-drivers libva-drm2 va-driver-all bolt tpm2-tools
   network-manager wpasupplicant pipewire pipewire-pulse wireplumber libspa-0.2-bluetooth bluez
-  hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent
+  hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent wlsunset pulseaudio-utils x11-xserver-utils
   xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
   greetd tuigreet qt6-wayland waybar mako-notifier fuzzel foot ghostty neovim
   bash-completion starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq
   grim slurp wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng python3-pyzbar qrencode
   at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w
-  thunar thunar-archive-plugin xarchiver tumbler gvfs-backends gvfs-fuse sshfs imv zathura mpv librsvg2-bin librsvg2-common
+  expect gvfs-backends gvfs-fuse sshfs poppler-utils imv zathura mpv librsvg2-bin librsvg2-common
   fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
   ufw apparmor apparmor-utils auditd fail2ban libpam-pwquality btrfs-progs snapper
   unattended-upgrades apt-listchanges update-notifier-common fwupd
   power-profiles-daemon brightnessctl playerctl upower pciutils usbutils systemd-zram-generator systemd-oomd
   libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin
   gnome-keyring libpam-gnome-keyring bubblewrap libfuse2t64 squashfs-tools
-  git python3 python3-yaml python3-venv curl ca-certificates gnupg desktop-file-utils plymouth plymouth-theme-spinner
+  git python3 python3-yaml python3-venv curl ca-certificates gnupg cpio desktop-file-utils plymouth plymouth-theme-spinner
 )
-OBUNTU_PKGS=(obuntu-core obuntu-desktop obuntu-security obuntu-ai obuntu-workstation quickshell waypilot-core)
+OBUNTU_PKGS=(obuntu-core obuntu-desktop obuntu-security obuntu-ai obuntu-workstation quickshell waypilot-core obuntu-doctor obuntu-flea)
 installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed'; }
 
 MISSING=(); for p in "${UBUNTU_PKGS[@]}"; do installed "$p" || MISSING+=("$p"); done

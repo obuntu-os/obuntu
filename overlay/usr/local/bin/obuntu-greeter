@@ -65,13 +65,19 @@ fi
 
 # Users, sessions, per-user themes and last login -> one JSON file for the QML greeter
 python3 -I - "$WORK/greeter.json" "$PUBLISHED" "$STATE_DIR/state.json" "$GREETING" <<'PY' || fallback_tui "cannot build greeter data"
-import json, os, pathlib, pwd, socket, stat, sys, tomllib
+import json, os, pathlib, pwd, re, socket, stat, sys, tomllib
 
 out, published, state_file, greeting = sys.argv[1:5]
 published = pathlib.Path(published)
 THEMES = pathlib.Path("/usr/share/obuntu/themes")
 DEFAULT_THEME = "obuntu-obsidian"
 NOLOGIN = ("nologin", "false", "sync", "halt", "shutdown")
+USER_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.@\\$-]{0,255}$")
+ICON_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,255}$")
+
+def valid_username(name):
+    return (isinstance(name, str) and bool(USER_RE.fullmatch(name))
+            and ".." not in name and name.count("\\") <= 1 and not name.endswith("\\"))
 
 def system_theme(name):
     d = THEMES / name
@@ -90,6 +96,16 @@ def owned_by(path, uid):
     except OSError:
         return False
     return stat.S_ISREG(st.st_mode) and st.st_uid == uid and st.st_size < 32 * 1024 * 1024
+
+def user_avatar(pw_name, pw_uid):
+    cands = []
+    if ICON_NAME_RE.fullmatch(pw_name) and ".." not in pw_name:
+        cands.append(f"/var/lib/AccountsService/icons/{pw_name}")
+    cands.append(str(published / f"{pw_uid}-avatar.png"))
+    for cand in cands:
+        if os.access(cand, os.R_OK) and (not cand.startswith(str(published)) or owned_by(cand, pw_uid)):
+            return cand
+    return ""
 
 def user_theme(uid):
     meta = published / f"{uid}.json"
@@ -114,13 +130,8 @@ for pw in sorted(pwd.getpwall(), key=lambda p: p.pw_uid):
     if not (1000 <= pw.pw_uid < 60000) or pw.pw_shell.rsplit("/", 1)[-1] in NOLOGIN:
         continue
     gecos = pw.pw_gecos.split(",")[0].strip()
-    avatar = ""
-    for cand in (f"/var/lib/AccountsService/icons/{pw.pw_name}", str(published / f"{pw.pw_uid}-avatar.png")):
-        if os.access(cand, os.R_OK) and (not cand.startswith(str(published)) or owned_by(cand, pw.pw_uid)):
-            avatar = cand
-            break
     users.append({"name": pw.pw_name, "uid": pw.pw_uid, "realName": gecos or pw.pw_name,
-                  "avatar": avatar, "theme": user_theme(pw.pw_uid) or default})
+                  "avatar": user_avatar(pw.pw_name, pw.pw_uid), "theme": user_theme(pw.pw_uid) or default})
 
 sessions = []
 for d in ("/usr/share/wayland-sessions",):
@@ -151,22 +162,49 @@ if not sessions:
 
 state = {}
 try:
-    state = json.loads(pathlib.Path(state_file).read_text())
+    loaded = json.loads(pathlib.Path(state_file).read_text())
+    if isinstance(loaded, dict):
+        state = loaded
 except Exception:
     pass
-last_user = state.get("user") if any(u["name"] == state.get("user") for u in users) else \
-    (users[0]["name"] if len(users) == 1 else "")
+# Directory accounts (Active Directory, FreeIPA, LDAP through SSSD) are not listed by
+# getpwall() and often have UIDs far above 60000, so the last one to sign in would be
+# forgotten: look the remembered name up through NSS and offer it again.
+raw_user = state.get("user")
+remembered = raw_user.strip() if isinstance(raw_user, str) else ""
+matched_user = ""
+if valid_username(remembered):
+    if any(u["name"] == remembered for u in users):
+        matched_user = remembered
+    else:
+        try:
+            pw = pwd.getpwnam(remembered)
+        except (KeyError, OSError):
+            pw = None
+        if pw and pw.pw_uid >= 1000 and pw.pw_uid != 65534 and pw.pw_shell.rsplit("/", 1)[-1] not in NOLOGIN \
+                and valid_username(pw.pw_name):
+            if any(u["name"] == pw.pw_name for u in users):
+                matched_user = pw.pw_name
+            else:
+                gecos = pw.pw_gecos.split(",")[0].strip()
+                users.append({"name": pw.pw_name, "uid": pw.pw_uid, "realName": gecos or pw.pw_name,
+                              "avatar": user_avatar(pw.pw_name, pw.pw_uid), "directory": True,
+                              "theme": user_theme(pw.pw_uid) or default})
+                matched_user = pw.pw_name
+last_user = matched_user if matched_user else (users[0]["name"] if len(users) == 1 else "")
+last_session = state.get("session") if isinstance(state.get("session"), str) else "obuntu"
 
-json.dump({
-    "hostname": socket.gethostname(),
-    "greeting": greeting,
-    "users": users,
-    "sessions": sessions,
-    "lastUser": last_user,
-    "lastSession": state.get("session", "obuntu"),
-    "defaultTheme": default,
-    "stateFile": state_file,
-}, open(out, "w"), indent=1)
+with open(out, "w") as fh:
+    json.dump({
+        "hostname": socket.gethostname(),
+        "greeting": greeting,
+        "users": users,
+        "sessions": sessions,
+        "lastUser": last_user,
+        "lastSession": last_session,
+        "defaultTheme": default,
+        "stateFile": state_file,
+    }, fh, indent=1)
 PY
 
 # Locked-down compositor: no keybinds, no terminal, no exec except the greeter.

@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "_comment": "Windows apps Obuntu can fetch for you. Every entry is an official download pinned by SHA-256: Obuntu refuses the file if the hash differs. Nothing here is a Windows image, a key or a cracked program. 'verified_by' says where the pinned hash was cross-checked (none = pinned when the entry was added; the file was not checked against a hash the maker publishes). Organisations can add entries in /etc/obuntu/winapps/catalog.d/*.json (same fields).",
+  "apps": [
+    {
+      "id": "7zip",
+      "name": "7-Zip",
+      "description": "File archiver for .7z, .zip, .rar and more",
+      "version": "26.06",
+      "url": "https://www.7-zip.org/a/7z2606-x64.exe",
+      "sha256": "9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec",
+      "verified_by": "none (7-zip.org publishes no hashes; pinned when added)",
+      "size": 1659704,
+      "kind": "installer",
+      "silent": ["/S"],
+      "exe": "C:\\Program Files\\7-Zip\\7zFM.exe",
+      "prefer": "wine",
+      "categories": ["Utility", "Archiving"],
+      "mime": ["application/x-7z-compressed", "application/zip", "application/vnd.rar", "application/x-tar"]
+    },
+    {
+      "id": "notepadpp",
+      "name": "Notepad++",
+      "description": "Source-code and text editor",
+      "version": "8.9.9.1",
+      "url": "https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.9.9.1/npp.8.9.9.1.Installer.x64.exe",
+      "sha256": "ce3267f5c4e7e42f847e00f4b20234da6150647203033cdde34a69593efc3152",
+      "verified_by": "GitHub release asset digest",
+      "size": 7048536,
+      "kind": "installer",
+      "silent": ["/S"],
+      "exe": "C:\\Program Files\\Notepad++\\notepad++.exe",
+      "prefer": "wine",
+      "categories": ["Development", "TextEditor"],
+      "mime": ["text/plain", "text/x-c", "text/x-python", "text/html", "text/markdown"]
+    },
+    {
+      "id": "putty",
+      "name": "PuTTY",
+      "description": "SSH and serial terminal client",
+      "version": "0.85",
+      "url": "https://the.earth.li/~sgtatham/putty/0.85/w64/putty.exe",
+      "sha256": "d01fdb5aae8f112526040a39b0bfb9e27d813003178645e65f8d1cfdb2a26c87",
+      "verified_by": "sha256sums published by the maker",
+      "size": 1706136,
+      "kind": "portable",
+      "exe": "C:\\Program Files\\PuTTY\\putty.exe",
+      "prefer": "wine",
+      "categories": ["Network", "RemoteAccess"],
+      "mime": []
+    }
+  ]
+}

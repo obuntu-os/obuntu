@@ -26,6 +26,12 @@ PanelWindow {
     property string activeAskModel: "auto"
     property string activePilotModel: "auto"
 
+    // "Ask AI" about a problem (obuntu-ai explain): the card shows exactly what would be shared
+    // and where it goes; nothing is sent before Send. explainPv = the card's data (JSON), null = none.
+    property var explainPv: null
+    property bool explainExpanded: false
+    property bool explainEditing: false
+
     property int askGen: 0
     property int activeAskGen: 0
     property var pendingAskCmd: null
@@ -48,6 +54,7 @@ PanelWindow {
 
     onOpenChanged: {
         if (!open) {
+            aiOverlay.explainCancel();
             aiOverlay.askGen++;
             aiOverlay.pendingAskCmd = null;
             if (askProc.running) askProc.running = false;
@@ -64,7 +71,7 @@ PanelWindow {
     }
     color: "transparent"
     WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
     function refreshIdentity() {
         if (!statusProc.running) {
@@ -97,7 +104,7 @@ PanelWindow {
                     aiOverlay.lastResponseBackend = resolvedBackend;
                     aiOverlay.backendLabel = resolvedBackend;
                 }
-                aiOverlay.answer = res.response || "";
+                aiOverlay.answer = res.response || res.error || "";
                 aiOverlay.proposedCmd = res.command || "";
                 return;
             } catch (e) {
@@ -106,6 +113,41 @@ PanelWindow {
             }
         }
         aiOverlay.answer = errTxt || ("No response from AI (exit " + aiOverlay.askExitCode + ").");
+    }
+
+    function openExplain(id) {
+        if (!/^[0-9a-f]{12}$/.test(id || "")) return;
+        explainProc.packId = id;
+        explainProc.command = ["obuntu-ai", "explain", "--preview", id, "--json"];
+        explainProc.running = true;
+    }
+
+    function explainCancel() {
+        const pv = aiOverlay.explainPv;
+        aiOverlay.explainPv = null;
+        aiOverlay.explainExpanded = false;
+        aiOverlay.explainEditing = false;
+        if (pv && pv.id) Quickshell.execDetached(["obuntu-ai", "explain", "--cancel", pv.id]);
+    }
+
+    // Send: only now does anything leave this card. An edited text goes as it is (obuntu-ai redacts it again).
+    function explainSend() {
+        const pv = aiOverlay.explainPv;
+        if (!pv || !pv.route || !pv.route.ok) return;
+        const cmd = ["obuntu-ai", "explain", "--send", pv.id, "--json"].concat(aiOverlay.explainEditing ? ["--text", explainEditor.text] : []);
+        aiOverlay.explainPv = null;
+        aiOverlay.explainExpanded = false;
+        aiOverlay.explainEditing = false;
+        aiOverlay.mode = "ask";
+        promptInput.text = "";
+        aiOverlay.query = pv.title || "";
+        aiOverlay.askGen++;
+        aiOverlay.loading = true;
+        aiOverlay.answer = "Thinking (PII redacted)...";
+        aiOverlay.proposedCmd = "";
+        aiOverlay.lastResponseBackend = "";
+        if (askProc.running) { aiOverlay.pendingAskCmd = cmd; askProc.running = false; }
+        else { aiOverlay.pendingAskCmd = null; aiOverlay.launchAsk(cmd); }
     }
 
     function setMode(nextMode) {
@@ -119,6 +161,7 @@ PanelWindow {
     }
 
     function openWithQuery(initial) {
+        aiOverlay.explainCancel();
         const raw = initial || "";
         const q = raw.trim();
         aiOverlay.answer = "";
@@ -228,18 +271,52 @@ PanelWindow {
     FileView {
         id: aiTrigger
         path: "/tmp/obuntu-qs-ai.trigger"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
             try {
                 const msg = JSON.parse(text());
                 if (msg && msg.ts && Math.abs((Date.now() / 1000) - msg.ts) > 5) return;
+                if (msg && msg.explain) { aiOverlay.openExplain(String(msg.explain)); return; }
                 if (aiOverlay.open && (!msg.query || msg.query.length === 0)) {
                     aiOverlay.open = false;
                 } else {
                     aiOverlay.openWithQuery(msg.query || "");
                 }
             } catch (e) {}
+        }
+    }
+
+    Process {
+        id: explainProc
+        property string packId: ""
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const pv = JSON.parse(this.text.trim());
+                    if (!pv || !pv.id || pv.id !== explainProc.packId) return;
+                    aiOverlay.openWithQuery("");          // reset the card, then show the preview over it
+                    aiOverlay.explainPv = pv;
+                    aiOverlay.explainExpanded = false;
+                    aiOverlay.explainEditing = false;
+                    explainSendBtn.forceActiveFocus();
+                } catch (e) {}
+            }
+        }
+    }
+
+    IpcHandler {
+        target: "askai"
+        function explain(id: string): void { aiOverlay.openExplain(id); }
+        function expand(): void { aiOverlay.explainExpanded = !aiOverlay.explainExpanded; }
+        function edit(): void { aiOverlay.explainEditing = true; aiOverlay.explainExpanded = true; }
+        function send(): void { aiOverlay.explainSend(); }
+        function cancel(): void { aiOverlay.open = false; }
+        function state(): string {
+            const pv = aiOverlay.explainPv;
+            return JSON.stringify({ open: aiOverlay.open, card: !!pv, expanded: aiOverlay.explainExpanded, editing: aiOverlay.explainEditing,
+                                    title: pv ? pv.title : "", note: pv && pv.route ? pv.route.note : "", answer: aiOverlay.answer });
         }
     }
 
@@ -300,19 +377,34 @@ PanelWindow {
         onClicked: aiOverlay.open = false
     }
     // A click on another app or monitor closes it too (Hyprland focus grab)
-    HyprlandFocusGrab { windows: [aiOverlay]; active: aiOverlay.open; onCleared: aiOverlay.open = false }
+    // Closes on Esc, a click on another monitor or app, another panel opening,
+    // focus / workspace changes and password prompts (PopupDismiss).
+    PopupDismiss {
+        id: dismiss
+        name: "AiOverlay"
+        active: aiOverlay.open
+        screen: aiOverlay.screen
+        backdrop: false            // full-screen: its own scrim takes outside clicks
+        windows: [aiOverlay]
+        onDismissed: aiOverlay.open = false
+    }
+
+    // A click anywhere outside the card closes it (the card swallows its own clicks)
+    MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onPressed: aiOverlay.open = false }
 
     Rectangle {
         id: card
         width: Math.min(640, Math.max(300, parent.width - 40))
         height: aiOverlay.answer.length > 0
-            ? Math.max(108, Math.min(parent.height - 80, Math.min(480, 152 + answerText.implicitHeight + (aiOverlay.proposedCmd ? 26 : 0))))
+            ? Math.max(108, Math.min(parent.height - 80, Math.min(520, 152 + answerRich.implicitHeight + (aiOverlay.proposedCmd ? 26 : 0))))
             : 108
+        visible: aiOverlay.explainPv === null
         anchors.centerIn: parent
         radius: 2
         color: aiOverlay.theme.bg
         border.color: aiOverlay.modeAccent
         border.width: 1
+        MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons }
         Accessible.role: Accessible.Dialog
         Accessible.name: "Ask AI"
         // Escape closes from any control (keys bubble up here)
@@ -380,8 +472,8 @@ PanelWindow {
                             anchors.centerIn: parent
                             text: modelData.label
                             color: selected ? aiOverlay.modeAccent : aiOverlay.theme.muted
-                            font.family: "JetBrains Mono"
-                            font.pixelSize: 10
+                            font.family: Theme.mono
+                            font.pixelSize: Theme.textXs
                             font.bold: selected
                         }
                         MouseArea {
@@ -403,9 +495,9 @@ PanelWindow {
                     Accessible.name: "Stop computer pilot"
                     Accessible.onPressAction: Quickshell.execDetached(["obuntu-computer-esc", "--stop"])
                     FocusRing {}
-                    color: aiOverlay.theme.red
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 10
+                    color: Theme.redText
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.textXs
                     font.bold: true
                     MouseArea {
                         anchors.fill: parent
@@ -423,8 +515,8 @@ PanelWindow {
                     Accessible.onPressAction: aiOverlay.openHub()
                     FocusRing {}
                     color: hubBtnMa.containsMouse ? aiOverlay.theme.cyan : aiOverlay.theme.muted
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 10
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.textXs
                     MouseArea {
                         id: hubBtnMa
                         anchors.fill: parent
@@ -443,8 +535,8 @@ PanelWindow {
                 Text {
                     text: aiOverlay.loading ? "◌" : (aiOverlay.mode === "guide" ? "◈" : (aiOverlay.mode === "pilot" ? "@" : (aiOverlay.mode === "cmd" ? "!" : "✦")))
                     color: aiOverlay.modeAccent
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 15
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.textLg
                     font.bold: true
                 }
 
@@ -458,8 +550,8 @@ PanelWindow {
                         : aiOverlay.mode === "guide" ? "Ask for a visual guide"
                         : aiOverlay.mode === "cmd" ? "Describe a shell command" : "Ask AI"
                     color: aiOverlay.theme.fg
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 13
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.text
                     clip: true
                     onTextChanged: {
                         const t = text;
@@ -502,8 +594,8 @@ PanelWindow {
                             return "Ask AI...  (or click 🎙 for local Voice Pilot)";
                         }
                         color: aiOverlay.theme.muted
-                        font.family: "JetBrains Mono"
-                        font.pixelSize: 12
+                        font.family: Theme.mono
+                        font.pixelSize: Theme.textMd
                         elide: Text.ElideRight
                         visible: promptInput.text.length === 0
                     }
@@ -532,7 +624,7 @@ PanelWindow {
                         anchors.centerIn: parent
                         text: parent.hasText ? "↑" : "🎙"
                         color: parent.hasText ? aiOverlay.modeAccent : (actBtnMa.containsMouse ? aiOverlay.theme.cyan : aiOverlay.theme.muted)
-                        font.family: "JetBrains Mono"
+                        font.family: Theme.mono
                         font.pixelSize: parent.hasText ? 13 : 12
                         font.bold: true
                     }
@@ -562,7 +654,7 @@ PanelWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: aiOverlay.answer.length > 0
-                contentHeight: answerText.implicitHeight
+                contentHeight: answerRich.implicitHeight
                 clip: true
                 // Tab here to read / scroll the answer: Up/Down, Page Up/Down, Home/End
                 activeFocusOnTab: true
@@ -589,14 +681,13 @@ PanelWindow {
                     radius: 2
                 }
 
-                Text {
-                    id: answerText
+                RichMessage {
+                    id: answerRich
                     width: parent.width
                     text: aiOverlay.answer
-                    color: aiOverlay.theme.fg
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 12
-                    wrapMode: Text.Wrap
+                    textColor: aiOverlay.theme.fg
+                    textSize: Theme.textMd
+                    compact: true
                 }
             }
 
@@ -613,9 +704,9 @@ PanelWindow {
                     Accessible.name: "Model " + aiOverlay.activeModelShown + ", " + aiOverlay.policyMode + ". Open AI Hub"
                     Accessible.onPressAction: aiOverlay.openHub()
                     FocusRing {}
-                    color: idMa.containsMouse ? aiOverlay.theme.cyan : (aiOverlay.policyMode === "local" ? aiOverlay.theme.green : aiOverlay.theme.yellow)
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 10
+                    color: idMa.containsMouse ? aiOverlay.theme.cyan : (aiOverlay.policyMode === "local" ? Theme.greenText : Theme.yellowText)
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.textXs
                     elide: Text.ElideRight
                     Layout.maximumWidth: 260
                     MouseArea {
@@ -636,9 +727,9 @@ PanelWindow {
                     Accessible.name: "Run command in terminal: " + aiOverlay.proposedCmd
                     Accessible.onPressAction: aiOverlay.runProposed()
                     FocusRing {}
-                    color: aiOverlay.theme.green
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 11
+                    color: Theme.greenText
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.textSm
                     font.bold: true
                     MouseArea {
                         anchors.fill: parent
@@ -657,8 +748,8 @@ PanelWindow {
                     Accessible.onPressAction: aiOverlay.copyResult()
                     FocusRing {}
                     color: aiOverlay.theme.cyan
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 11
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.textSm
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
@@ -671,8 +762,126 @@ PanelWindow {
                 Text {
                     text: "Esc to close"
                     color: aiOverlay.theme.muted
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 10
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.textXs
+                }
+            }
+        }
+    }
+
+    // ----- What will be shared (Ask AI about a problem): Send / Edit / Cancel -----
+    Rectangle {
+        id: explainCard
+        visible: aiOverlay.explainPv !== null
+        width: Math.min(640, Math.max(300, parent.width - 40))
+        height: Math.min(parent.height - 80, explainCol.implicitHeight + 24)
+        anchors.centerIn: parent
+        radius: 2
+        color: aiOverlay.theme.bg
+        border.color: aiOverlay.explainPv && aiOverlay.explainPv.route && aiOverlay.explainPv.route.local ? Theme.greenText : Theme.yellowText
+        border.width: 1
+        MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons }
+        Accessible.role: Accessible.Dialog
+        Accessible.name: "Ask AI: what will be shared"
+        Keys.onEscapePressed: aiOverlay.open = false
+
+        ColumnLayout {
+            id: explainCol
+            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
+            spacing: 8
+
+            Text {
+                Layout.fillWidth: true
+                text: aiOverlay.explainPv ? aiOverlay.explainPv.title : ""
+                textFormat: Text.PlainText
+                color: aiOverlay.theme.fg
+                font.family: Theme.font; font.pixelSize: Theme.textMd; font.bold: true
+                elide: Text.ElideRight
+            }
+            // Where it goes: this computer, or which provider (the AI policy decides)
+            Text {
+                Layout.fillWidth: true
+                text: aiOverlay.explainPv && aiOverlay.explainPv.route ? aiOverlay.explainPv.route.note : ""
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                color: aiOverlay.explainPv && aiOverlay.explainPv.route && aiOverlay.explainPv.route.ok
+                       ? (aiOverlay.explainPv.route.local ? Theme.greenText : Theme.yellowText) : Theme.redText
+                font.family: Theme.font; font.pixelSize: Theme.textSm
+            }
+            Text {
+                Layout.fillWidth: true
+                text: aiOverlay.explainPv
+                      ? "Shares: " + aiOverlay.explainPv.sections.join(", ").toLowerCase() + " (" + Math.max(1, Math.round(aiOverlay.explainPv.bytes / 100) / 10) + " KB"
+                        + (aiOverlay.explainPv.truncated ? ", shortened" : "") + "). Names, addresses and keys are hidden."
+                      : ""
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                color: aiOverlay.theme.muted
+                font.family: Theme.font; font.pixelSize: Theme.textSm
+            }
+            ObButton {
+                kind: "ghost"
+                icon: aiOverlay.explainExpanded ? "󰅀" : "󰅂"
+                text: aiOverlay.explainExpanded ? "Hide what is shared" : "Show exactly what is shared"
+                onClicked: aiOverlay.explainExpanded = !aiOverlay.explainExpanded
+            }
+            Rectangle {
+                visible: aiOverlay.explainExpanded
+                Layout.fillWidth: true
+                implicitHeight: 190
+                radius: Theme.radiusSm
+                color: aiOverlay.theme.surface
+                border.width: explainEditor.activeFocus ? Theme.focusWidth : 1
+                border.color: explainEditor.activeFocus ? Theme.focusRing : aiOverlay.theme.border
+                clip: true
+                Flickable {
+                    id: explainFlick
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    contentWidth: width
+                    contentHeight: explainEditor.implicitHeight
+                    boundsBehavior: Flickable.StopAtBounds
+                    TextEdit {
+                        id: explainEditor
+                        width: explainFlick.width
+                        readOnly: !aiOverlay.explainEditing
+                        activeFocusOnTab: true
+                        selectByMouse: true
+                        wrapMode: TextEdit.Wrap
+                        textFormat: TextEdit.PlainText
+                        text: aiOverlay.explainPv ? aiOverlay.explainPv.text : ""
+                        color: aiOverlay.theme.fg
+                        font.family: Theme.mono; font.pixelSize: Theme.textXs
+                        Accessible.role: Accessible.EditableText
+                        Accessible.name: aiOverlay.explainEditing ? "What will be shared (editable)" : "What will be shared"
+                        Accessible.readOnly: !aiOverlay.explainEditing
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                ObButton {
+                    id: explainSendBtn
+                    kind: "primary"; icon: "󰒊"; text: "Send"
+                    enabled_: !!(aiOverlay.explainPv && aiOverlay.explainPv.route && aiOverlay.explainPv.route.ok)
+                    accessibleName: aiOverlay.explainPv && aiOverlay.explainPv.route && !aiOverlay.explainPv.route.local ? "Send to the cloud AI" : "Send"
+                    onClicked: aiOverlay.explainSend()
+                }
+                ObButton {
+                    kind: "secondary"; icon: "󰏫"; text: "Edit"
+                    visible: !aiOverlay.explainEditing
+                    onClicked: { aiOverlay.explainEditing = true; aiOverlay.explainExpanded = true; explainEditor.forceActiveFocus(); }
+                }
+                ObButton {
+                    kind: "ghost"; icon: "󰅖"; text: "Cancel"
+                    onClicked: aiOverlay.open = false
+                }
+                Item { Layout.fillWidth: true }
+                Text {
+                    text: "Nothing is sent until you press Send"
+                    color: aiOverlay.theme.muted
+                    font.family: Theme.mono; font.pixelSize: Theme.textXs
                 }
             }
         }

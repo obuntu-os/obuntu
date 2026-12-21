@@ -4,7 +4,7 @@
 
 A thread is a dict; its conversation and history is an append-only list of events
 {seq, ts, kind, text, data}, kind in: user, assistant, tool, diff, swap, needs_user,
-status, error (docs/AI-THREADS-API.md). No tokens or environment are ever stored.
+status, error, child (a sub-thread's result handed back) (docs/AI-THREADS-API.md). No tokens or environment are ever stored.
 Pure stdlib; small on purpose so it can be ported behind the same CLI later.
 """
 from __future__ import annotations
@@ -23,9 +23,19 @@ from ai import usage as au
 
 TASKS_DIR = au.STATE_DIR / "ai-tasks"
 MAX_EVENTS = 1500
-EVENT_KINDS = ("user", "assistant", "tool", "diff", "swap", "needs_user", "status", "error")
+EVENT_KINDS = ("user", "assistant", "tool", "diff", "swap", "needs_user", "status", "error", "child")
 RUNNING = ("preparing", "starting", "running", "handing_off")
 ACTIVE = RUNNING + ("queued",)
+# A thread that started sub-threads and finished its own turn is "waiting" until they report back.
+# Front ends show four states: running | waiting | done | failed (see `state_of`).
+STATE_OF = {"preparing": "running", "starting": "running", "running": "running", "handing_off": "running",
+            "queued": "waiting", "waiting": "waiting", "limited": "waiting", "stopped": "waiting",
+            "done": "done", "failed": "failed"}
+TERMINAL = ("done", "failed", "stopped", "limited")
+
+
+def state_of(t: dict[str, Any]) -> str:
+    return STATE_OF.get(t.get("status") or "", "waiting")
 SECRET_RX = re.compile(r"(sk-(?:ant-)?[A-Za-z0-9_\-]{16,}|ya29\.[A-Za-z0-9_\-]{16,}|"
                        r"eyJ[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}|"
                        r"gh[pousr]_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_\-]{30,})")
@@ -96,13 +106,42 @@ def set_status(t: dict[str, Any], status: str, reason: str = "", **data: Any) ->
 
 
 def pending_user(t: dict[str, Any]) -> list[str]:
-    return [e["text"] for e in t.get("events", []) if e["kind"] == "user" and e["data"].get("pending")]
+    """Text the AI hasn't seen yet: your new messages and sub-thread results."""
+    return [e["text"] for e in t.get("events", []) if e["kind"] in ("user", "child") and e["data"].get("pending")]
 
 
 def mark_sent(t: dict[str, Any]) -> None:
     for e in t.get("events", []):
-        if e["kind"] == "user" and e["data"].get("pending"):
+        if e["kind"] in ("user", "child") and e["data"].get("pending"):
             e["data"]["pending"] = False
+
+
+# Messages for a thread that is running right now go through an append-only inbox, so the
+# helper stays the only writer of task.json while it runs (queue, steer, sub-thread results).
+def inbox_push(tid: str, item: dict[str, Any]) -> None:
+    append_private(task_dir(tid) / "inbox.jsonl", json.dumps(item) + "\n")
+
+
+def inbox_pop(tid: str) -> list[dict[str, Any]]:
+    src = task_dir(tid) / "inbox.jsonl"
+    tmp = task_dir(tid) / f"inbox.{os.getpid()}.reading"
+    try:
+        os.replace(src, tmp)
+    except OSError:
+        return []
+    out = []
+    try:
+        for ln in tmp.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                d = json.loads(ln)
+                if isinstance(d, dict):
+                    out.append(d)
+            except ValueError:
+                continue
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+    return out
 
 
 def pid_alive(pid: int | None, marker: str = "") -> bool:

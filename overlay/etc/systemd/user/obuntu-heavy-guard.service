@@ -1,0 +1,9 @@
+[Unit]
+Description=Obuntu heavy-work guard: pause background work above 90 C, resume below 80 C
+After=dbus.socket
+
+[Service]
+ExecStart=/usr/local/bin/obuntu-heavy guard
+# Thaws the slice on the way out, so nothing stays frozen
+Restart=on-failure
+Nice=5

@@ -7,25 +7,40 @@
 #   Vulkan/VA-API, NetworkManager Wi-Fi/VPN, PipeWire audio, Bluetooth) + Hyprland + Quickshell.
 set -euo pipefail
 
-# Packages the provisioner installs, in three tiers:
-#  - core:   the "Bare" set: everything needed to boot into a working Obuntu desktop (drivers,
-#            network, audio, Hyprland, greeter, Quickshell, obuntu-*, Thunar, Ghostty, security
-#            baseline) plus what Obuntu's own tools call (tesseract, foot...).
-#            This is all that's installed unless more is chosen.
-#  - extras: NOT installed by default. The "Standard" set and the Developer add-on, bundled on
-#            the ISO so they install offline when chosen. Must equal
-#            "obuntu-apps-setup packages standard dev" (tests/test-installer.sh checks it).
+# apt-get update that survives an Ubuntu mirror mid-sync ("File has unexpected size",
+# "Hash Sum mismatch"): retry a few times with a pause instead of failing the install.
+apt_update() {
+  local i
+  for i in 1 2 3 4 5; do
+    if apt-get -o Acquire::Retries=3 update "$@"; then return 0; fi
+    echo "[obuntu] Package index download failed (mirror syncing?), retry ${i}/5 in 30 s..." >&2
+    sleep 30
+  done
+  return 1
+}
+
+# Packages the provisioner installs, in four tiers:
+#  - core:     the "Bare" set: everything needed to boot into a working Obuntu desktop (drivers,
+#              network, audio, Hyprland, greeter, Quickshell, obuntu-*, Thunar, Ghostty, security
+#              baseline) plus what Obuntu's own tools call (tesseract, foot...).
+#              This is all that's installed unless more is chosen.
+#  - extras:   NOT installed by default. The "Standard" set, the Developer add-on and the optional
+#              antivirus add-on, bundled on the ISO so they install offline when chosen. Must equal
+#              "obuntu-apps-setup packages standard dev malware-full thunar" (tests/test-installer.sh checks it).
 #  - ondemand: NOT installed by any set. Bundled in the offline pool only, because an Obuntu
-#            tool installs it on first use (wf-recorder: obuntu-capture record*). Keeps the
-#            whole FFmpeg stack out of Bare.
+#              tool installs it on first use (wf-recorder: obuntu-capture record*). Keeps the
+#              whole FFmpeg stack out of Bare.
+#  - live-gui: NOT installed into the target /target OS. Bundled ONLY in /cdrom/obuntu-offline so
+#              the live ISO can launch the Wayland graphical setup wizard (cage + quickshell +
+#              qt6-wayland) offline with zero bloat on the installed target OS.
 # What else gets installed (Standard, add-ons, the browser) comes from /etc/obuntu/setup-choices,
 # written by the guided installer, and is installed by obuntu-apps-setup install-system.
-# scripts/build-offline-pool.sh bundles core + extras + ondemand on the ISO (via --print-packages), so the
-# install works with no internet. Anything that still can't be installed is queued and installed
-# automatically on the first boot that has internet; the install itself never halts.
+# scripts/build-offline-pool.sh bundles core + extras + ondemand + live-gui on the ISO (via
+# --print-packages), so the install works with no internet. Anything that still can't be installed
+# is queued and installed automatically on the first boot that has internet; the install itself never halts.
 obuntu_package_list() {
   local arch="${1:-$(dpkg --print-architecture 2>/dev/null || uname -m)}" cpu_vendor="${2:-}" tier="${3:-all}"
-  local -a core=() extras=() ondemand=(wf-recorder)
+  local -a core=() extras=() ondemand=(wf-recorder) live_gui=(cage)
   case "${arch}" in
     amd64|x86_64)
       case "${cpu_vendor}" in
@@ -39,19 +54,19 @@ obuntu_package_list() {
   core+=(
     linux-firmware ubuntu-drivers-common mesa-vulkan-drivers libva-drm2 va-driver-all
     bolt tpm2-tools
-    network-manager wpasupplicant pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill ubuntu-pro-client
-    hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent
+    network-manager wpasupplicant iputils-ping pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill ubuntu-pro-client
+    hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent pkexec
     xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
-    greetd tuigreet wlsunset hyprland-plugin-hyprbars
-    quickshell qt6-wayland waypilot-core obuntu-workstation waybar mako-notifier fuzzel
+    greetd tuigreet wlsunset pulseaudio-utils x11-xserver-utils hyprland-plugin-hyprbars
+    quickshell qt6-wayland waypilot-core obuntu-doctor obuntu-flea obuntu-workstation waybar mako-notifier fuzzel
     # Ghostty is the terminal people use; foot stays as a hidden helper (drop-down terminal,
     # sign-in windows, obuntu-task fallback). Its menu entries are hidden by
     # /usr/local/share/applications/foot*.desktop.
     ghostty foot
     bash-completion less starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq
     grim slurp wl-clipboard cliphist wtype wlrctl python3-pyzbar qrencode zenity
-    at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w
-    thunar tumbler gvfs-backends gvfs-fuse sshfs librsvg2-bin librsvg2-common
+    at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w python3-cryptography
+    expect gvfs-backends gvfs-fuse sshfs librsvg2-bin librsvg2-common poppler-utils
     locales fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
     ufw apparmor apparmor-utils auditd fail2ban libpam-pwquality
     btrfs-progs snapper
@@ -60,7 +75,7 @@ obuntu_package_list() {
     systemd-zram-generator systemd-oomd
     libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin
     gnome-keyring libpam-gnome-keyring bubblewrap libfuse2t64 squashfs-tools
-    git python3 python3-yaml python3-venv curl ca-certificates gnupg
+    git python3 python3-yaml python3-venv curl ca-certificates gnupg cpio
     desktop-file-utils plymouth plymouth-theme-spinner
     # Used by Obuntu's own tools (OCR / AI screen reading) and firmware updates.
     # wf-recorder (screen recording) is "ondemand": obuntu-capture installs it on first use.
@@ -68,20 +83,26 @@ obuntu_package_list() {
   )
   extras+=(
     # Standard set
-    mpv imv zathura zathura-pdf-poppler xarchiver thunar-archive-plugin
+    mpv imv zathura zathura-pdf-poppler xarchiver
+    # Optional Thunar alternative (bundled in ISO offline pool so users can pick Thunar during install)
+    thunar tumbler thunar-archive-plugin
     # Developer tools add-on (ffmpeg CLI too; obuntu-transcode / obuntu-gpu install it on first use)
     neovim gh build-essential podman podman-compose ffmpeg
+    # Optional antivirus add-on (Light / Full): ClamAV + rkhunter from Ubuntu. The signatures
+    # (~300 MB) are not bundled: freshclam fetches them when there is internet.
+    clamav clamav-freshclam clamav-daemon clamdscan rkhunter
   )
   case "${tier}" in
     core) printf '%s\n' "${core[@]}" ;;
     extras) printf '%s\n' "${extras[@]}" ;;
     ondemand) printf '%s\n' "${ondemand[@]}" ;;
-    *) printf '%s\n' "${core[@]}" "${extras[@]}" "${ondemand[@]}" ;;
+    live-gui) printf '%s\n' "${live_gui[@]}" ;;
+    *) printf '%s\n' "${core[@]}" "${extras[@]}" "${ondemand[@]}" "${live_gui[@]}" ;;
   esac
 }
 
 if [[ "${1:-}" == "--print-packages" ]]; then
-  # Usage: install-obuntu-overlay.sh --print-packages <arch> [intel|amd|all] [core|extras|ondemand|all]
+  # Usage: install-obuntu-overlay.sh --print-packages <arch> [intel|amd|all] [core|extras|ondemand|live-gui|all]
   obuntu_package_list "${2:-}" "${3:-all}" "${4:-all}"
   exit 0
 fi
@@ -203,7 +224,7 @@ echo "[obuntu 2/7] Configuring GPG-signed Obuntu APT repo (obuntu-*, quickshell,
 # The Obuntu repo is HTTPS-only: without a CA bundle apt fails with "certificate verify failed"
 # (minimal/container installs ship without ca-certificates).
 if [[ ! -s /etc/ssl/certs/ca-certificates.crt ]]; then
-  apt-get update || true
+  apt_update || true
   apt-get install -y --no-install-recommends ca-certificates curl || true
 fi
 mkdir -p /etc/apt/keyrings /etc/obuntu /var/lib/obuntu /var/log/obuntu /run/obuntu
@@ -252,7 +273,7 @@ EOF
 
 command -v add-apt-repository >/dev/null 2>&1 && add-apt-repository -y -n universe || true
 # Offline, the internet sources fail to refresh; that's expected, the local pools still index fine.
-apt-get update || echo "[obuntu] Some APT sources could not be refreshed (offline?); continuing with local sources."
+apt_update || echo "[obuntu] Some APT sources could not be refreshed (offline?); continuing with local sources."
 
 echo "[obuntu 3/7] Installing official Ubuntu 26.04 LTS desktop drivers, Hyprland, desktop tools & CE+ security + Obuntu APT packages..."
 CPU_VENDOR=""
@@ -286,7 +307,7 @@ fi
 # obuntu-finish-install. obuntu-webapp uses a Chromium-based browser when one is installed and
 # otherwise opens web apps in the default browser.
 if [[ ! -f /etc/obuntu/setup-choices ]]; then
-  printf 'SET=bare\nBROWSER=zen\nADDONS=\nASKED=default\n' > /etc/obuntu/setup-choices
+  printf 'SET=bare\nFILES=flea\nBROWSER=zen\nADDONS=\nASKED=default\n' > /etc/obuntu/setup-choices
 fi
 chmod 0644 /etc/obuntu/setup-choices
 APPS_INCOMPLETE=/var/lib/obuntu/apps-setup-incomplete
@@ -369,8 +390,8 @@ if command -v systemctl >/dev/null 2>&1; then
   disable_units gdm3 gdm lightdm sddm systemd-networkd-wait-online \
     multipathd apport whoopsie motd-news.timer cloud-init cloud-config cloud-final
   enable_units NetworkManager greetd ufw apparmor auditd fail2ban systemd-oomd \
-    thermald bolt fstrim.timer obuntu-hardware-tune.service \
-    obuntu-instant-update.timer obuntu-diagnostics.timer obuntu-monitor.timer
+    thermald bolt fstrim.timer obuntu-hardware-tune.service obuntu-cooling.service \
+    obuntu-instant-update.timer obuntu-diagnostics.timer obuntu-monitor.timer obuntu-fail2ban-ssh.path
 fi
 
 # Never finish an install on stale packages: when online, bring every installed
@@ -379,7 +400,7 @@ fi
 mkdir -p /var/lib/obuntu
 if [[ "${ONLINE}" -eq 1 ]]; then
   echo "[obuntu] Bringing everything up to date (latest versions of all installed packages)..."
-  if apt-get update && apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+  if apt_update && apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
        --no-install-recommends full-upgrade; then
     apt-get -y autoremove --purge || true
   else
@@ -400,23 +421,35 @@ if [[ "${ONLINE}" -eq 0 || -s "${PENDING_FILE}" || -f "${APPS_INCOMPLETE}" || -f
 # Completes an Obuntu install that was done without internet. Retries every boot until it succeeds.
 set -uo pipefail
 export DEBIAN_FRONTEND=noninteractive
-PENDING_FILE=/var/lib/obuntu/pending-packages
+PENDING_FILE="${OBUNTU_PENDING_FILE:-/var/lib/obuntu/pending-packages}"
+NEEDS_UPGRADE="${OBUNTU_NEEDS_FULL_UPGRADE:-/var/lib/obuntu/needs-full-upgrade}"
+APPS_SETUP="${OBUNTU_APPS_SETUP:-/usr/local/bin/obuntu-apps-setup}"
+apt_update() {
+  local i
+  for i in 1 2 3; do
+    if apt-get -o Acquire::Retries=3 update "$@"; then return 0; fi
+    sleep 10
+  done
+  return 1
+}
 ok=1
-apt-get update || ok=0
+apt_update || ok=0
 if [[ -s "${PENDING_FILE}" ]]; then
-  mapfile -t pkgs < "${PENDING_FILE}"
-  apt-get install -y --no-install-recommends "${pkgs[@]}" && : > "${PENDING_FILE}" || ok=0
+  mapfile -t pkgs < <(awk 'NF && !seen[$0]++' "${PENDING_FILE}")
+  if [[ ${#pkgs[@]} -gt 0 ]]; then
+    apt-get install -y --no-install-recommends "${pkgs[@]}" && : > "${PENDING_FILE}" || ok=0
+  fi
 fi
 # The chosen browser and add-ons (idempotent: only what's missing is installed)
-if [[ -x /usr/local/bin/obuntu-apps-setup ]]; then
-  /usr/local/bin/obuntu-apps-setup install-system || ok=0
+if [[ -x "${APPS_SETUP}" ]]; then
+  "${APPS_SETUP}" install-system || ok=0
 fi
 command -v ubuntu-drivers >/dev/null 2>&1 && { ubuntu-drivers install || ok=0; }
 # Offline install: everything on the media may be months old, so upgrade it all
-if [[ "${ok}" -eq 1 && -f /var/lib/obuntu/needs-full-upgrade ]]; then
+if [[ "${ok}" -eq 1 && -f "${NEEDS_UPGRADE}" ]]; then
   if apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
        --no-install-recommends full-upgrade; then
-    rm -f /var/lib/obuntu/needs-full-upgrade
+    rm -f "${NEEDS_UPGRADE}"
     command -v flatpak >/dev/null 2>&1 && { flatpak update -y --noninteractive || true; }
   else
     ok=0

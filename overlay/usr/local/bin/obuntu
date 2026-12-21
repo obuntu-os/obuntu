@@ -17,7 +17,7 @@ Commands:
   privacy [action]   Manage zero-telemetry privacy shields (status, harden, toggle)
   appimage [args]    Add, run, sync or remove AppImages with automatic icon extraction
   remote [action]    One-toggle Remote Phone Dev Mode (AC stay-awake + Tailscale + lock)
-  connect [action]   Browse Tailscale peers, SMB/SFTP shares & pin to Thunar sidebar
+  connect [action]   Browse Tailscale peers, SMB/SFTP shares & pin to Files sidebar
   sync [action]      Encrypted 30-second workstation state backup & restore
   project [list]     Instant fuzzy git repo switcher (Super+P)
   clipboard [action] Pick history, redact secrets/PII, or wipe clipboard

@@ -117,3 +117,37 @@ fn missing_backend_is_a_clear_error() {
     }
     assert!(matches!(b.watch(), Err(BackendError::NotInstalled(_))));
 }
+
+
+#[test]
+fn mock_orchestration_and_import() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((b, state)) = mock("orch") else { return };
+    let parent = "th-7f3a";
+    let c = b.delegate(parent, "update the changelog", "small").unwrap();
+    assert!(!c.id.is_empty());
+    let list = b.list_threads().unwrap();
+    let kid = list.iter().find(|t| t.id == c.id).unwrap();
+    assert_eq!(kid.parent, parent);
+    assert_eq!(kid.tier, "small");
+    assert!(list.iter().find(|t| t.id == parent).unwrap().children.contains(&c.id));
+    let rows = thread_tree(&list);
+    let pos = |id: &str| rows.iter().position(|r| matches!(r, TreeRow::Thread { index, .. } if list[*index].id == id)).unwrap();
+    assert_eq!(pos(&c.id), pos(parent) + 1, "the sub-thread is listed right under its parent");
+    b.queue_or_steer("queue", parent, "and the docs").unwrap();
+    b.queue_or_steer("steer", parent, "actually stop").unwrap();
+    b.set_group(parent, "Release").unwrap();
+    assert_eq!(b.list_threads().unwrap().iter().find(|t| t.id == parent).unwrap().group, "Release");
+    b.orchestrate("cancel", parent).unwrap();
+    assert_eq!(b.show_thread(&c.id).unwrap().summary.status, "stopped");
+    b.orchestrate("settle", c.id.as_str()).unwrap();
+    assert!(b.list_threads().unwrap().iter().all(|t| t.id != c.id), "settled threads leave the list");
+
+    let l = b.import_list("claude").unwrap();
+    assert_eq!(l.sessions.len(), 2);
+    assert!(!l.sessions[0].imported);
+    let r = b.import_sessions("claude", &["imp-1".to_string()]).unwrap();
+    assert_eq!(r.imported.len(), 1);
+    assert!(b.import_list("claude").unwrap().sessions[0].imported);
+    let _ = std::fs::remove_dir_all(state);
+}

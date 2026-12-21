@@ -13,6 +13,22 @@ fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// True while `agent-typing` (an expiry in ms since the epoch, written by Pilot's actuator) is in the future.
+fn agent_typing(dir: &Path, now_ms: u64) -> bool {
+    let p = dir.join("agent-typing");
+    if !is_regular_file(&p) {
+        return false;
+    }
+    let mut s = String::new();
+    let ok = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW)
+        .open(&p)
+        .and_then(|mut f| f.read_to_string(&mut s))
+        .is_ok();
+    ok && s.trim().parse::<u64>().map(|until| now_ms <= until).unwrap_or(false)
+}
+
 fn trigger_stop(dir: &Path, reason: &str) -> Result<(), String> {
     let ms = now_unix_ms();
     let ts_sec = (ms as f64) / 1000.0;
@@ -106,6 +122,11 @@ pub fn run_esc(stop_only: bool) -> Result<(), String> {
     }
 
     let now_ms = now_unix_ms();
+    // Pilot's own wtype keystrokes: wtype's keymap puts the first typed key on keycode 9, which
+    // Hyprland's `bindn = , Escape` reports as Escape. Ignore Escape until agent-typing expires.
+    if agent_typing(&dir, now_ms) {
+        return Ok(());
+    }
     let last_path = dir.join("last-esc");
     let prev_ms: u64 = OpenOptions::new()
         .read(true)
@@ -132,5 +153,24 @@ pub fn run_esc(stop_only: bool) -> Result<(), String> {
     } else {
         atomic_write_0600(&last_path, format!("{now_ms}\n").as_bytes())
             .map_err(|e| format!("write last-esc failed: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_typing_expiry() {
+        let d = std::env::temp_dir().join(format!("wp-esc-test-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        assert!(!agent_typing(&d, 1000));
+        fs::write(d.join("agent-typing"), "2000\n").unwrap();
+        assert!(agent_typing(&d, 1500));
+        assert!(agent_typing(&d, 2000));
+        assert!(!agent_typing(&d, 2001));
+        fs::write(d.join("agent-typing"), "garbage").unwrap();
+        assert!(!agent_typing(&d, 1));
+        let _ = fs::remove_dir_all(&d);
     }
 }

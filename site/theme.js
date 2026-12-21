@@ -1,6 +1,56 @@
 (function(){
   "use strict";
 
+  /* Responsive mobile navigation drawer (<= 780px) */
+  document.querySelectorAll(".nav").forEach(function(nav, idx){
+    var right = nav.querySelector(".nav-right");
+    var ul = right && right.querySelector("ul");
+    if (!right || !ul || nav.querySelector(".nav-toggle")) return;
+    if (!ul.id) ul.id = "site-nav-menu" + (idx ? "-" + idx : "");
+
+    var cta = ul.querySelector("a.nav-cta");
+    var controls = document.createElement("div");
+    controls.className = "nav-mobile-controls";
+
+    if (cta) {
+      if (cta.parentElement && cta.parentElement.tagName === "LI") {
+        cta.parentElement.classList.add("nav-cta-item");
+      }
+      var mobileCta = cta.cloneNode(true);
+      mobileCta.classList.add("nav-cta-mobile");
+      controls.appendChild(mobileCta);
+    }
+
+    var toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "nav-toggle";
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.setAttribute("aria-controls", ul.id);
+    toggle.setAttribute("aria-label", "Toggle navigation menu");
+    toggle.innerHTML = '<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2.5 4.5h13M2.5 9h13M2.5 13.5h13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Menu</span>';
+    controls.appendChild(toggle);
+    nav.insertBefore(controls, right);
+    nav.classList.add("has-mobile-nav");
+
+    function setOpen(open){
+      nav.classList.toggle("nav-open", open);
+      toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+    toggle.addEventListener("click", function(ev){
+      ev.stopPropagation();
+      setOpen(!nav.classList.contains("nav-open"));
+    });
+    ul.querySelectorAll("a").forEach(function(a){
+      a.addEventListener("click", function(){ setOpen(false); });
+    });
+    document.addEventListener("click", function(ev){
+      if (nav.classList.contains("nav-open") && !nav.contains(ev.target)) setOpen(false);
+    });
+    document.addEventListener("keydown", function(ev){
+      if (ev.key === "Escape" && nav.classList.contains("nav-open")) { setOpen(false); toggle.focus(); }
+    });
+  });
+
   /* Copy buttons */
   document.querySelectorAll(".copy").forEach(function(b){
     b.addEventListener("click", function(){
@@ -45,10 +95,15 @@
     });
   });
 
-  /* Generic accessible tab groups */
+  /* Generic accessible tab groups. Groups may nest: each tab and panel belongs to its nearest [data-tabs]. */
   document.querySelectorAll("[data-tabs]").forEach(function(group){
-    var tabs = group.querySelectorAll('[role="tab"]');
-    var panels = group.querySelectorAll('[role="tabpanel"]');
+    var own = function(sel){
+      return Array.prototype.filter.call(group.querySelectorAll(sel), function(el){
+        return el.parentNode.closest("[data-tabs]") === group;
+      });
+    };
+    var tabs = own('[role="tab"]');
+    var panels = own('[role="tabpanel"]');
     function activate(id){
       tabs.forEach(function(t){
         var on = t.dataset.tab === id;
@@ -59,9 +114,22 @@
         p.hidden = p.dataset.panel !== id;
       });
     }
-    tabs.forEach(function(t){
+    tabs.forEach(function(t, i){
       t.addEventListener("click", function(){ activate(t.dataset.tab); });
+      t.addEventListener("keydown", function(e){
+        var n = tabs.length, j = -1;
+        if (e.key === "ArrowRight" || e.key === "ArrowDown") j = (i + 1) % n;
+        else if (e.key === "ArrowLeft" || e.key === "ArrowUp") j = (i - 1 + n) % n;
+        else if (e.key === "Home") j = 0;
+        else if (e.key === "End") j = n - 1;
+        if (j < 0) return;
+        e.preventDefault();
+        activate(tabs[j].dataset.tab);
+        tabs[j].focus();
+      });
     });
+    var current = tabs.filter(function(t){ return t.getAttribute("aria-selected") === "true"; })[0] || tabs[0];
+    if (current) activate(current.dataset.tab);
   });
 
   /* OS + architecture detection for ISO buttons and native Try runner tabs */

@@ -55,7 +55,7 @@ ShellRoot {
         path: Quickshell.env("OBUNTU_GREETER_DATA") || ""
         blockLoading: true
     }
-    FileView { id: stateFile; path: root.cfg.stateFile || ""; printErrors: false }
+    FileView { id: stateFile; path: root.cfg.stateFile || ""; blockWrites: true; printErrors: false }
     FileView { id: markerFile; path: Quickshell.env("OBUNTU_GREETER_MARKER") || ""; blockWrites: true }
 
     Component.onCompleted: {

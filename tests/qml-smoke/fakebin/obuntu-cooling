@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Offscreen harness stand-in for obuntu-cooling: example readings, changes nothing.
+The scene comes from $HOME/.fake-cooling (cool | quiet | restart | capped | switched | held | none); default cool.
+Every `set` is appended to $HOME/cooling-calls.log."""
+import json, os, pathlib, sys
+home = pathlib.Path(os.environ.get("HOME", "/nonexistent"))
+scene = (home / ".fake-cooling")
+scene = scene.read_text().strip() if scene.exists() else "cool"
+opts = [{"id": "cool", "label": "Cool", "text": "Fans work earlier to keep the laptop cooler. Best for long, heavy work.", "available": True},
+        {"id": "balanced", "label": "Balanced", "text": "The maker's everyday setting: a mix of quiet and cool.", "available": True},
+        {"id": "quiet", "label": "Quiet", "text": "Fans stay low and the laptop runs slower. It gets warmer under load.", "available": True},
+        {"id": "performance", "label": "Performance", "text": "Full speed, loudest fans and the warmest laptop.", "available": True}]
+if sys.argv[1:2] == ["status"]:
+    with (home / "cooling-status.log").open("a") as f:
+        f.write("1\n")
+    mode = {"quiet": "quiet", "switched": "performance", "held": "performance"}.get(scene, "cool")
+    print(json.dumps({"supported": scene != "none", "mode": mode, "chosen": "", "platform": "cool", "ppd": "balanced",
+                      "options": opts, "bios": {"present": True, "driver": "dell-wmi-sysman", "attr": "ThermalManagement", "admin_pw": False, "value": ""},
+                      "restart": scene == "restart", "temps": {"cpu": 61.4, "skin": 38.2},
+                      "fans": [{"label": "Fan 1", "rpm": 2415}, {"label": "Fan 2", "rpm": 2610}],
+                      "cpu_perf_pct": 60 if scene == "capped" else 100,
+                      "changed": {"from": "cool", "from_label": "Cool", "to": "performance", "at": 1766257560, "why": "power profile"} if scene == "switched" else None,
+                      "held_by": {"app": "bench.py", "reason": "GPU benchmark", "back_to": "Cool"} if scene == "held" else None,
+                      "background": {"level": "normal", "label": "Normal", "quota": "400%"}}))
+elif sys.argv[1:2] == ["set"]:
+    with (home / "cooling-calls.log").open("a") as f:
+        f.write(" ".join(sys.argv[1:]) + "\n")
+    print(json.dumps({"ok": True, "mode": sys.argv[2], "restart": False, "notes": []}))

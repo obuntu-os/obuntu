@@ -2,6 +2,10 @@
 No microphone, no speaker model and nothing is run: a fake embedding backend turns synthetic
 tones into embeddings (each "person" speaks at their own pitch), WAVs are generated here."""
 from __future__ import annotations
+import pathlib as _pl  # noqa: E402  test sandbox first: temp HOME/XDG_*, never the live session
+import sys as _sys  # noqa: E402
+_sys.path.insert(0, str(next(p for p in _pl.Path(__file__).resolve().parents if (p / "obuntu_testenv.py").is_file())))
+import obuntu_testenv  # noqa: E402,F401
 
 import math
 import os
@@ -580,6 +584,192 @@ class SessionIdentifyTests(Base):
         self.assertNotIn("Kubernetes", s.vocab)
         self.assertEqual(s._identify(tone(900))["known"], False)
         s.hud.set.assert_called_with(speaker="Guest")
+
+
+class TuneLightTests(Base):
+    """On-device tuning without PyTorch (voice/tune_light.py): synthetic WAVs, a fake recogniser,
+    no network, no microphone. Learn on train prompts, judge on held-out ones, roll back if not better."""
+
+    def record_all(self, name: str = "Priya", total: int = 70) -> dict:
+        p = vp.create(name)
+        prog = en.start(p["id"], count=total)
+        n = 0
+        while prog.get("next"):
+            wav = write_wav(self.dir / f"t{n}.wav", tone(150 + n % 7, 2.6))
+            take = en.record_prompt(p["id"], prog["next"]["id"], source_wav=wav)
+            self.assertEqual(take["status"], "ok", take["quality"])
+            prog = take["progress"]
+            n += 1
+        return p
+
+    def fake(self, pid: str, mode: str):
+        from collections import Counter
+        takes = en.good_takes(pid)
+        text_of = {str(w): p["text"] for w, p in takes}
+        train_c = Counter(w for _p, m in takes if m.get("split") != "heldout"
+                          for w in m["text"].lower().split() if len(w) > 3 and w.isalpha())
+        held_c = Counter(w for _p, m in takes if m.get("split") == "heldout"
+                         for w in m["text"].lower().split() if len(w) > 3 and w.isalpha())
+        shared = [w for w, n in train_c.most_common() if n >= 2 and held_c.get(w, 0) >= 1]
+        if shared:
+            word = shared[0]
+        else:
+            # Fallback if a random prompt draw shares no >3-char alpha word across splits:
+            # pick the most common alpha word of length >= 2 present in both train (>=2) and heldout (>=1).
+            t2 = Counter(w for _p, m in takes if m.get("split") != "heldout"
+                         for w in m["text"].lower().split() if len(w) >= 2 and w.isalpha())
+            h2 = Counter(w for _p, m in takes if m.get("split") == "heldout"
+                         for w in m["text"].lower().split() if len(w) >= 2 and w.isalpha())
+            word = next((w for w, n in t2.most_common() if n >= 2 and h2.get(w, 0) >= 1),
+                        t2.most_common(1)[0][0])
+        calls = {"n": 0}
+
+        def transcribe(path, prompt=""):
+            t = text_of[str(path)]
+            if mode == "perfect":
+                return t
+            if mode == "systematic":     # always mishears one word, unless the prompt carries it
+                return t if word in prompt.split() or word + "," in prompt.split() else \
+                    " ".join("zzq" if w.lower() == word else w for w in t.split())
+            calls["n"] += 1              # random, never repeating mistakes
+            return " ".join(f"junk{calls['n']}_{i}" if i % 3 == 0 else w for i, w in enumerate(t.split()))
+        return transcribe, word
+
+    def test_end_to_end_improves_and_is_adopted(self):
+        from voice import tune_light as tl
+        from voice import tune_asr as ta
+        p = self.record_all()
+        pid = p["id"]
+        self.assertTrue(ta.readiness(pid)["ready"], ta.readiness(pid))
+        tr, word = self.fake(pid, "systematic")
+        res = tl.run(pid, tr)
+        self.assertEqual(res["state"], "done", res)
+        self.assertGreater(res["wer_before"], res["wer_after"])
+        self.assertTrue(res["adopted"])
+        st = ta.status(pid)
+        self.assertEqual(st["state"], "done")
+        self.assertEqual({st["wer_before"], st["wer_after"]}, {res["wer_before"], res["wer_after"]})
+        asr = vp.get(pid)["asr"]
+        self.assertEqual(asr["corrections"].get("zzq"), word)
+        speaker = vp._speaker_from(vp.get(pid), 0.9, 0.5, 0.5)
+        self.assertEqual(vp.apply_corrections("a zzq here", speaker["corrections"]), f"a {word} here")
+        self.assertEqual(vp.apply_corrections("zzqx stays", speaker["corrections"]), "zzqx stays")
+
+    def test_no_improvement_rolls_back(self):
+        from voice import tune_light as tl
+        from voice import tune_asr as ta
+        pid = self.record_all()["id"]
+        vp.update(pid, vocab=["Keep"], corrections={"foo": "bar"})
+        before = vp.get(pid)
+        for mode in ("perfect", "random"):
+            tr, _w = self.fake(pid, mode)
+            res = tl.run(pid, tr)
+            self.assertEqual(res["state"], "not-better", (mode, res))
+            self.assertFalse(res["adopted"])
+            self.assertEqual(ta.status(pid)["state"], "not-better")
+            self.assertEqual(vp.get(pid)["asr"], before["asr"])          # profile untouched
+
+    def test_not_enough_recordings_is_an_error_not_a_change(self):
+        from voice import tune_light as tl
+        from voice import tune_asr as ta
+        pid = self.enrol("Sam", 200)["id"]
+        res = tl.run(pid, lambda *_a: self.fail("must not transcribe"))
+        self.assertEqual(res["state"], "error")
+        self.assertEqual(ta.status(pid)["state"], "error")
+        self.assertIn("minutes", ta.status(pid)["message"])
+
+    def test_recordings_are_private_and_delete_wipes_everything(self):
+        from voice import tune_light as tl
+        pid = self.record_all()["id"]
+        root = vp.ROOT / pid
+        self.assertEqual(stat.S_IMODE(os.stat(root / "enrol").st_mode), 0o700)
+        wavs = list((root / "enrol").rglob("*.wav"))
+        self.assertTrue(wavs)
+        self.assertTrue(all(stat.S_IMODE(os.stat(w).st_mode) == 0o600 for w in wavs[:5]))
+        tr, _w = self.fake(pid, "systematic")
+        tl.run(pid, tr)
+        self.assertEqual(stat.S_IMODE(os.stat(root / "tune").st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(os.stat(root / "tune/status.json").st_mode), 0o600)
+        self.assertTrue(vp.delete(pid))
+        self.assertFalse(root.exists())
+
+    def test_rerecording_a_prompt_replaces_the_take(self):
+        pid = vp.create("Priya")["id"]
+        prog = en.start(pid)
+        first = prog["next"]["id"]
+        bad = en.record_prompt(pid, first, source_wav=write_wav(self.dir / "b.wav", b"\0\0" * RATE * 2))
+        self.assertEqual(bad["status"], "rerecord")
+        good = en.record_prompt(pid, first, source_wav=write_wav(self.dir / "g.wav", tone(150)))
+        self.assertEqual(good["status"], "ok")
+        again = en.record_prompt(pid, first, source_wav=write_wav(self.dir / "g2.wav", tone(160, 2.4)))   # re-record a good one
+        self.assertEqual(again["status"], "ok")
+        self.assertEqual(len([1 for _w, p in en.good_takes(pid) if p["id"] == first]), 1)
+
+    def test_launch_falls_back_to_light_without_nvidia_or_torch(self):
+        from voice import tune_asr as ta
+        pid = self.record_all()["id"]
+        with mock.patch.object(ta, "nvidia_available", return_value=False), \
+                mock.patch.object(ta, "find_light_python", return_value=None), \
+                mock.patch("subprocess.Popen") as popen:
+            res = ta.launch(pid)
+            self.assertFalse(res["ok"])
+            self.assertIn("faster-whisper", res["message"])
+            popen.assert_not_called()
+        with mock.patch.object(ta, "nvidia_available", return_value=False), \
+                mock.patch.object(ta, "find_light_python", return_value="/usr/bin/python3"), \
+                mock.patch("subprocess.Popen") as popen:
+            res = ta.launch(pid)
+            self.assertTrue(res["ok"], res)
+            argv = popen.call_args[0][0]
+            self.assertTrue(any(a.endswith("tune_light.py") for a in argv))
+            self.assertEqual(ta.status(pid)["state"], "running")
+
+    def test_recorder_fallbacks_and_missing_tools(self):
+        def which(avail):
+            return lambda n: f"/usr/bin/{n}" if n in avail else None
+        with mock.patch("shutil.which", which({"arecord", "ffmpeg"})):
+            self.assertEqual(en.recorder_cmd()[0], "arecord")
+        with mock.patch("shutil.which", which({"ffmpeg"})):
+            self.assertEqual(en.recorder_cmd()[0], "ffmpeg")
+        with mock.patch("shutil.which", which({"pw-record", "arecord"})):
+            self.assertEqual(en.recorder_cmd()[0], "pw-record")
+        pid = vp.create("Priya")["id"]
+        first = en.start(pid)["next"]["id"]
+        with mock.patch("shutil.which", which(set())):
+            with self.assertRaises(RuntimeError) as cm:
+                en.record_prompt(pid, first)
+            self.assertIn("no recording tool", str(cm.exception))
+        import json as _json
+        self.assertEqual(_json.loads(en.LEVEL_FILE.read_text())["state"], "error")
+        self.assertEqual(en.progress(pid)["done"], 0)
+
+    def test_launcher_and_menu_entry_are_shipped(self):
+        root = next((p for p in pathlib.Path(__file__).resolve().parents if (p / "scripts/build-obuntu-debs.sh").is_file()), None)
+        if root is not None:
+            script = root / "overlay/usr/local/bin/obuntu-voice-profiles"
+            self.assertIn('"usr/local/bin/obuntu-voice-profiles"', (root / "scripts/build-obuntu-debs.sh").read_text())
+            menu = (root / "overlay/usr/share/obuntu/menu/obuntu-menu.json").read_text()
+        else:
+            script = pathlib.Path("/usr/local/bin/obuntu-voice-profiles")
+            menu = pathlib.Path("/usr/share/obuntu/menu/obuntu-menu.json").read_text()
+        self.assertTrue(os.access(script, os.X_OK), f"missing executable {script}")
+        self.assertIn("Train Obuntu on my voice", menu)
+
+    def test_tune_asr_no_longer_points_at_missing_training_tools(self):
+        here = pathlib.Path(__file__).parent
+        for name in ("tune_asr.py", "tune_light.py", "profiles.py", "enrol.py"):
+            code = (here / name).read_text(encoding="utf-8")
+            for line in code.splitlines():
+                if "train_asr_adapter.py" in line:
+                    self.assertTrue(line.lstrip().startswith(("Same method", "#")), line)    # docs only, never a path to run
+
+    def test_learn_ignores_one_off_slips(self):
+        from voice import tune_light as tl
+        vocab, corr = tl.learn([("open the browser", "open the brouser"), ("close it", "close it")])
+        self.assertEqual(corr, {})
+        self.assertIn("browser", vocab)
+        _v, corr = tl.learn([("open the browser", "open the brouser")] * 2)
+        self.assertEqual(corr, {"brouser": "browser"})
 
 
 class FeatureTests(unittest.TestCase):

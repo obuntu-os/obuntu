@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
-"""obuntu-window: minimise and restore windows (Hyprland has no minimise of its own).
+"""obuntu-window: window management helpers for Hyprland (layouts, snapping, minimise).
 
 Minimised windows live on the hidden special:minimized workspace.
+  obuntu-window layout [freedom|stacked|tiling|master|cycle|status|write] [--json] [--quiet]
+                                     switch, cycle or inspect the persistent window layout
+  obuntu-window snap <left|right|maximize|center|top-left|top-right|bottom-left|bottom-right|restore> [address]
+                                     float & snap the active (or given) window cleanly
+  obuntu-window maximize [address]   toggle maximise cleanly (floating: full work-area without fullscreen 1; tiled: fullscreen 1)
+  obuntu-window gestures [start|stop|status|set <key> <value>] [--json]
+                                     manage Aero Snap & Aero Shake gesture daemon and settings
+  obuntu-window shake [address] [--json] [--quiet]
+                                     toggle Aero Shake (minimise/restore other windows on workspace)
   obuntu-window minimise [address]   minimise the active (or given) window
   obuntu-window restore [address]    bring back the given window, else the last minimised
   obuntu-window restore-all          bring every minimised window back here
-  obuntu-window desktop              show the desktop: minimise every window on this
-                                     workspace; run again to bring them back
+  obuntu-window desktop              show the desktop (an empty workspace; the windows
+                                     stay as they are); run again to go back
   obuntu-window list                 minimised windows as JSON
   obuntu-window float-pin [address]  pop the window out: float it, pin it on every
                                      workspace and keep it above; run again to put it back
@@ -20,8 +29,19 @@ made minimise look broken and put new windows inside it), it is closed first.
 """
 import json
 import os
+import shutil
+import signal
 import subprocess
 import sys
+import time
+
+_REPO_LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib", "obuntu")
+for _p in (_REPO_LIB, "/usr/local/lib/obuntu"):
+    if os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from desktop import window_gestures as wg  # noqa: E402
+from desktop import window_layout as wl  # noqa: E402
 
 WS = "special:minimized"
 
@@ -60,28 +80,43 @@ def state_file() -> str:
     return os.path.join(d, "obuntu-show-desktop.json")
 
 
+DESK = "obuntu-desktop"   # empty named workspace per monitor (not one of the bar's 1-10)
+
+
 def show_desktop() -> int:
+    """First press: switch this monitor to an empty workspace of its own; the windows
+    stay exactly where they are. Second press: switch back (anything opened meanwhile
+    comes along). Moving windows out and back rebuilt Hyprland's tiling, so the
+    arrangement changed (stacked top/bottom came back side by side)."""
     close_overlay()
-    ws = current_ws()
+    mon = next((m for m in hj("monitors") or [] if m.get("focused")), None)
+    if not mon:
+        return 1
+    mname, cur = mon["name"], mon["activeWorkspace"]
+    desk = f"{DESK}-{mname}"
     try:
         with open(state_file()) as f:
             st = json.load(f)
     except (OSError, ValueError):
         st = {}
-    hidden = {c["address"] for c in minimised()}
-    mine = [x for x in st.get(ws, []) if x in hidden]
-    here = [c for c in hj("clients") or [] if str(c["workspace"]["id"]) == ws and c.get("mapped", True)]
-    if mine and not here:
-        # Second press: bring back exactly what we hid, oldest first so focus ends on the last used.
-        for addr in reversed(mine):
-            disp("movetoworkspacesilent", f"{ws},address:{addr}")
-        disp("focuswindow", f"address:{mine[0]}")
-        st.pop(ws, None)
+    clients = hj("clients") or []
+    if cur.get("name") == desk:
+        back = str(st.pop(mname, "") or "1")
+        for c in clients:     # opened while the desktop was showing: comes back too
+            if c["workspace"]["name"] == desk:
+                disp("movetoworkspacesilent", f"{back},address:{c['address']}")
+        disp("workspace", back)
     else:
-        order = sorted(here, key=lambda c: c.get("focusHistoryID", 0))
-        for c in order:
-            disp("movetoworkspacesilent", f"{WS},address:{c['address']}")
-        st[ws] = [c["address"] for c in order]
+        legacy = [x for x in st.get(str(cur["id"]), []) if x in {c["address"] for c in minimised()}] \
+            if isinstance(st.get(str(cur["id"])), list) else []
+        here = [c for c in clients if c["workspace"]["id"] == cur["id"] and c.get("mapped", True)]
+        if legacy and not here:   # hidden by the older minimise-everything version
+            for addr in reversed(legacy):
+                disp("movetoworkspacesilent", f"{cur['id']},address:{addr}")
+            st.pop(str(cur["id"]), None)
+        elif here:
+            st[mname] = cur["id"]
+            disp("workspace", f"name:{desk}")
     with open(state_file(), "w") as f:
         json.dump(st, f)
     return 0
@@ -253,9 +288,334 @@ def close_window(addr: str | None) -> int:
     return 0
 
 
+def snap(side: str, addr: str | None = None) -> int:
+    raw_side = (side or "").strip().lower()
+    try:
+        target = wl.normalize_snap(side)
+    except ValueError as e:
+        print(f"obuntu-window snap: {e}", file=sys.stderr)
+        return 2
+    c = client(addr)
+    if not c or not c.get("address"):
+        return 1
+    a = c["address"]
+    fs = int(c.get("fullscreen") or 0)
+    if fs == 1:
+        disp("fullscreen", "1")
+    elif fs:
+        disp("fullscreen", "0")
+    if c.get("grouped"):
+        disp("focuswindow", f"address:{a}")
+        disp("moveoutofgroup")
+    if not c.get("floating"):
+        disp("setfloating", f"address:{a}")
+    area = monitor_area(c)
+    tb_h = wl.active_titlebar_height(dict(c, floating=True, grouped=[]))
+    if raw_side == "restore":
+        saved = wg.pop_snap_state(a)
+        if (
+            saved
+            and isinstance(saved.get("prev_at"), list)
+            and len(saved["prev_at"]) == 2
+            and isinstance(saved.get("prev_size"), list)
+            and len(saved["prev_size"]) == 2
+        ):
+            mx, my, mw, mh = area
+            pw = max(240, min(int(saved["prev_size"][0]), mw))
+            ph = max(180, min(int(saved["prev_size"][1]), max(180, mh - tb_h)))
+            px = max(mx, min(mx + mw - pw, int(saved["prev_at"][0])))
+            py = max(my + tb_h, min(my + mh - ph, int(saved["prev_at"][1])))
+            place(a, px, py, pw, ph)
+        else:
+            rx, ry, rw, rh = wl.compute_snap_rect(area, "center", titlebar_h=tb_h)
+            place(a, rx, ry, rw, rh)
+    elif target == "center":
+        wg.pop_snap_state(a)
+        rx, ry, rw, rh = wl.compute_snap_rect(area, target, titlebar_h=tb_h)
+        place(a, rx, ry, rw, rh)
+    else:
+        rx, ry, rw, rh = wl.compute_snap_rect(area, target, titlebar_h=tb_h)
+        prev_at = c.get("at")
+        prev_size = c.get("size")
+        if (
+            isinstance(prev_at, (list, tuple))
+            and len(prev_at) == 2
+            and isinstance(prev_size, (list, tuple))
+            and len(prev_size) == 2
+        ):
+            wg.record_snap_state(a, target, prev_at, prev_size, (rx, ry, rw, rh))
+        place(a, rx, ry, rw, rh)
+    disp("focuswindow", f"address:{a}")
+    disp("alterzorder", f"top,address:{a}")
+    return 0
+
+
+def _rect_matches(at, sz, rect, tol: int = 24) -> bool:
+    if not (
+        isinstance(at, (list, tuple))
+        and len(at) == 2
+        and isinstance(sz, (list, tuple))
+        and len(sz) == 2
+        and isinstance(rect, (list, tuple))
+        and len(rect) == 4
+    ):
+        return False
+    return (
+        abs(int(at[0]) - int(rect[0])) <= tol
+        and abs(int(at[1]) - int(rect[1])) <= tol
+        and abs(int(sz[0]) - int(rect[2])) <= tol
+        and abs(int(sz[1]) - int(rect[3])) <= tol
+    )
+
+
+def maximize_window(addr: str | None = None) -> int:
+    """Toggle window maximise cleanly without Hyprland floating fullscreen-1 click-through."""
+    c = client(addr)
+    if not c or not c.get("address"):
+        return 1
+    a = c["address"]
+    # Exit Hyprland maximize-fullscreen (fullscreen == 1) cleanly first
+    if int(c.get("fullscreen") or 0) == 1:
+        if addr:
+            disp("focuswindow", f"address:{a}")
+        disp("fullscreen", "1")
+        return 0
+    if c.get("floating"):
+        area = monitor_area(c)
+        tb_h = wl.active_titlebar_height(c)
+        max_rect = wl.compute_snap_rect(area, "maximize", titlebar_h=tb_h)
+        at = c.get("at")
+        sz = c.get("size")
+        saved = wg.load_snap_state().get(a)
+        saved_rect = (
+            saved.get("snapped_rect")
+            if isinstance(saved, dict) and saved.get("zone") == "maximize"
+            else None
+        )
+        is_maximized = _rect_matches(at, sz, max_rect, 24) or (
+            saved_rect is not None and _rect_matches(at, sz, saved_rect, 24)
+        )
+        if is_maximized:
+            return snap("restore", a)
+        if isinstance(saved, dict) and saved.get("zone") == "maximize":
+            # Window was moved/resized away from maximised geometry; record its current
+            # floating bounds as the new pre-maximise state instead of keeping stale coords.
+            wg.pop_snap_state(a)
+        return snap("maximize", a)
+    if addr:
+        disp("focuswindow", f"address:{a}")
+    disp("fullscreen", "1")
+    return 0
+
+
+GESTURES_SERVICE = "obuntu-window-gestures.service"
+
+
+def _can_use_systemd_user() -> bool:
+    if os.environ.get("OBUNTU_TESTING") == "1":
+        return False
+    if not shutil.which("systemctl"):
+        return False
+    rt = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return os.path.exists(os.path.join(rt, "systemd", "private")) or os.path.exists(os.path.join(rt, "bus"))
+
+
+def _systemctl_user(*args: str):
+    try:
+        return subprocess.run(
+            ["systemctl", "--user", *args],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def shake_cmd(args: list[str]) -> int:
+    as_json = "--json" in args
+    quiet = "--quiet" in args
+    pos = [x for x in args if not x.startswith("--")]
+    addr = pos[0] if pos else None
+    c = client(addr)
+    if not c or not c.get("address"):
+        return 1
+    a = c["address"]
+    ws_id = (c.get("workspace") or {}).get("id")
+
+    def _batch(cmds: list[str]) -> None:
+        for line in cmds:
+            parts = line.split(None, 2)
+            if len(parts) >= 2 and parts[0] == "dispatch":
+                if len(parts) == 3:
+                    disp(parts[1], parts[2])
+                else:
+                    disp(parts[1])
+
+    res = wg.toggle_shake_minimize(
+        a,
+        ws_id,
+        query_fn=hj,
+        batch_fn=_batch,
+        notify_fn=None if quiet else notify,
+    )
+    if as_json:
+        print(json.dumps(res, indent=2))
+    return 0
+
+
+def gestures_cmd(args: list[str]) -> int:
+    as_json = "--json" in args
+    fg = "--foreground" in args
+    pos = [x for x in args if not x.startswith("--")]
+    sub = pos[0].lower() if pos else "status"
+
+    if sub in ("status", "get", "show"):
+        st = wg.daemon_status()
+        if as_json:
+            print(json.dumps(st, indent=2))
+        else:
+            state_txt = f"running (pid {st['pid']})" if st["running"] else "stopped"
+            cfg = st["config"]
+            print(
+                f"{state_txt} | edge_snap={cfg['edge_snap']} shake_minimize={cfg['shake_minimize']} "
+                f"threshold={cfg['snap_threshold_px']}px corner={cfg['corner_band_px']}px "
+                f"only_in_freedom={cfg['only_in_freedom']}"
+            )
+        return 0
+
+    if sub == "start":
+        if fg:
+            return wg.run_daemon()
+        started_via_systemd = False
+        if wg.running_pid() is None and _can_use_systemd_user():
+            r = _systemctl_user("start", GESTURES_SERVICE)
+            if (r is None or r.returncode != 0) and (
+                os.path.exists(f"/etc/systemd/user/{GESTURES_SERVICE}")
+                or os.path.exists(os.path.expanduser(f"~/.config/systemd/user/{GESTURES_SERVICE}"))
+            ):
+                _systemctl_user("daemon-reload")
+                r = _systemctl_user("start", GESTURES_SERVICE)
+            if r is not None and r.returncode == 0:
+                started_via_systemd = True
+        if wg.running_pid() is None and not started_via_systemd:
+            env = os.environ.copy()
+            lib_dir = _REPO_LIB if os.path.isdir(_REPO_LIB) else "/usr/local/lib/obuntu"
+            prev_pp = env.get("PYTHONPATH", "")
+            env["PYTHONPATH"] = f"{lib_dir}:{prev_pp}" if prev_pp else lib_dir
+            subprocess.Popen(
+                [sys.executable, "-m", "desktop.window_gestures", "daemon"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                env=env,
+            )
+        if as_json:
+            for _ in range(10):
+                if wg.running_pid() is not None:
+                    break
+                time.sleep(0.05)
+            print(json.dumps(wg.daemon_status(), indent=2))
+        return 0
+
+    if sub == "stop":
+        stopped = False
+        if _can_use_systemd_user():
+            active = _systemctl_user("is-active", "--quiet", GESTURES_SERVICE)
+            if active is not None and active.returncode == 0:
+                r = _systemctl_user("stop", GESTURES_SERVICE)
+                if r is not None and r.returncode == 0:
+                    stopped = True
+        if wg.stop_daemon():
+            stopped = True
+        if as_json:
+            print(json.dumps({"stopped": stopped, **wg.daemon_status()}, indent=2))
+        return 0
+
+    if sub == "set":
+        if len(pos) < 3:
+            print("Usage: obuntu-window gestures set <key> <value>", file=sys.stderr)
+            return 2
+        try:
+            cfg = wg.set_config_value(pos[1], pos[2])
+        except ValueError as e:
+            print(f"obuntu-window gestures: {e}", file=sys.stderr)
+            return 2
+        pid = wg.running_pid()
+        if pid is not None:
+            try:
+                os.kill(pid, signal.SIGUSR1)
+            except OSError:
+                pass
+        if as_json:
+            print(json.dumps(wg.daemon_status(), indent=2))
+        else:
+            print(json.dumps(cfg))
+        return 0
+
+    print("Usage: obuntu-window gestures [start|stop|status|set <key> <value>] [--json]", file=sys.stderr)
+    return 2
+
+
+def layout_cmd(args: list[str]) -> int:
+    as_json = "--json" in args
+    quiet = "--quiet" in args
+    no_reload = "--no-reload" in args
+    pos = [x for x in args if not x.startswith("--")]
+    sub = pos[0].lower() if pos else "status"
+
+    if sub in ("status", "get", "show"):
+        data = wl.status_payload()
+        print(json.dumps(data, indent=2) if as_json else data["layout"])
+        return 0
+    if sub == "write":
+        wl.ensure_layout_conf()
+        if as_json:
+            print(json.dumps(wl.status_payload(), indent=2))
+        return 0
+    if sub == "cycle":
+        target = wl.next_layout(wl.read_layout())
+    else:
+        try:
+            target = wl.normalize_layout(sub)
+        except ValueError as e:
+            print(f"obuntu-window layout: {e}", file=sys.stderr)
+            return 2
+
+    res = wl.set_layout(
+        target,
+        reload_live=not no_reload,
+        quiet=quiet,
+        hj=hj,
+        disp=disp,
+        notify_fn=notify,
+    )
+    if as_json:
+        print(json.dumps(res, indent=2))
+    return 0
+
+
 def main(a: list[str]) -> int:
     cmd = a[0] if a else "minimise"
-    if cmd in ("minimise", "minimize"):
+    if cmd == "layout":
+        return layout_cmd(a[1:])
+    elif cmd == "snap":
+        if len(a) < 2:
+            print(
+                "Usage: obuntu-window snap <left|right|maximize|center|top-left|top-right|bottom-left|bottom-right|restore> [address]",
+                file=sys.stderr,
+            )
+            return 2
+        return snap(a[1], a[2] if len(a) > 2 else None)
+    elif cmd in ("maximize", "maximise"):
+        return maximize_window(a[1] if len(a) > 1 else None)
+    elif cmd == "gestures":
+        return gestures_cmd(a[1:])
+    elif cmd == "shake":
+        return shake_cmd(a[1:])
+    elif cmd in ("minimise", "minimize"):
         close_overlay()
         addr = a[1] if len(a) > 1 else (hj("activewindow") or {}).get("address")
         if not addr:

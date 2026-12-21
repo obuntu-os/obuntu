@@ -56,6 +56,7 @@ GPU_CACHE = STATE_DIR / "gpu-caps.json"          # shared with ai/llm_engine.py
 GPU_VRAM_CACHE = STATE_DIR / "gpu-vram-mb"       # shared with ai/llm_engine.py
 
 ROLES = ("dictation", "cleanup", "assistant")
+EXTRA_ROLES = ("speech",)     # optional extras: not downloaded by `setup`, not part of the per-PC plan (spoken replies)
 HF = "https://huggingface.co"
 
 # The 25 languages Ribbon 1 / Parakeet TDT v3 transcribe (from the model card)
@@ -114,6 +115,20 @@ CATALOG: list[dict[str, Any]] = [
                    "name": "sherpa-onnx-ribbon-1-clean-hybrid-int8.tar.bz2", "size": 508476137,
                    "sha256": "a54417bd25b97572cf54699f306ad8e3cbddd0d3fb33dbc5ef271eb912e9e44e",
                    "extract": "sherpa-onnx-ribbon-1-clean-hybrid-int8"}],
+        "usage": {"model_type": "nemo_transducer", "encoder": "encoder.int8.onnx", "decoder": "decoder.int8.onnx",
+                  "joiner": "joiner.int8.onnx", "tokens": "tokens.txt"},
+    },
+    {
+        "id": "parakeet-tdt-0.6b-v3", "name": "Parakeet TDT 0.6B v3", "role": "dictation",
+        "runtime": "sherpa-onnx", "languages": EU25, "licence": "CC-BY-4.0",
+        "note": "Fast speech to text in 25 European languages (NVIDIA Parakeet, no copyleft licence)",
+        "detail": "NVIDIA Parakeet-TDT 0.6B v3, int8 export by k2-fsa/sherpa-onnx. Licence CC-BY-4.0: credit NVIDIA "
+                  "(huggingface.co/nvidia/parakeet-tdt-0.6b-v3). The same engine as Ribbon 1 (which is a fine-tune of it).",
+        "card": f"{HF}/nvidia/parakeet-tdt-0.6b-v3", "mem_gb": 1.8, "quality": 89,
+        "files": [{"url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
+                   "name": "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2", "size": 488251891,
+                   "sha256": "a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1",
+                   "extract": "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"}],
         "usage": {"model_type": "nemo_transducer", "encoder": "encoder.int8.onnx", "decoder": "decoder.int8.onnx",
                   "joiner": "joiner.int8.onnx", "tokens": "tokens.txt"},
     },
@@ -268,6 +283,19 @@ CATALOG: list[dict[str, Any]] = [
         "files": [{"url": _hf("bartowski/Qwen_Qwen3.5-9B-GGUF", "182be2fd6c7bc44887d88a91cb03ff009cc9f549", "Qwen_Qwen3.5-9B-Q4_K_M.gguf"),
                    "name": "Qwen_Qwen3.5-9B-Q4_K_M.gguf", "size": 6169341984,
                    "sha256": "d784ce9eda1a5a7b51e8f705a9e6310844bf4f173654d115823c775fdea56d43"}],
+    },
+    # ---------------- speech (spoken replies; optional) ----------------
+    {
+        "id": "kokoro-v1.0-int8", "name": "Kokoro 82M (spoken replies)", "role": "speech",
+        "runtime": "sherpa-onnx", "languages": ["en"], "licence": "Apache-2.0",
+        "note": "A natural voice for the assistant's answers, made on this computer (off until you turn it on)",
+        "detail": "Kokoro-82M v1.0 (hexgrad, Apache-2.0), int8 export for sherpa-onnx; 15 English voices to choose from",
+        "card": f"{HF}/hexgrad/Kokoro-82M", "mem_gb": 0.6, "quality": 85,
+        "files": [{"url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2",
+                   "name": "kokoro-int8-multi-lang-v1_0.tar.bz2", "size": 132353410,
+                   "sha256": "72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653",
+                   "extract": "kokoro-int8-multi-lang-v1_0"}],
+        "usage": {"kind": "tts", "model": "model.int8.onnx", "voices": "voices.bin", "tokens": "tokens.txt"},
     },
 ]
 
@@ -924,8 +952,11 @@ def plan(hw: dict[str, Any] | None = None, rt: dict[str, Any] | None = None) -> 
     eu = all(l in EU25 for l in langs)
     dict_pick = None
     if eu and _runtime_possible("sherpa-onnx", rt):
-        dict_pick = find_model("openwhispr-ribbon-1")
-        why["dictation"] = (f"Ribbon 1 covers your language ({', '.join(langs)}); it is OpenWhispr's pick for every PC "
+        # Ribbon 1 (a Parakeet fine-tune, AGPL-3.0) by default; the plain NVIDIA Parakeet (CC-BY-4.0) when the user or an
+        # organisation wants permissive licences only ("permissive_licences_only": true in the voice-models config)
+        permissive = bool(load_config().get("permissive_licences_only"))
+        dict_pick = find_model("parakeet-tdt-0.6b-v3" if permissive else "openwhispr-ribbon-1")
+        why["dictation"] = (f"{'Parakeet TDT v3 (permissive licence)' if permissive else 'Ribbon 1'} covers your language ({', '.join(langs)}); it is OpenWhispr's pick for every PC "
                             "and transcribes ~50x real time on the processor, leaving the GPU to the text models")
     else:
         fw_cuda = _gpu_backend_for("faster-whisper", hw, rt)[0] == "cuda" and (gpu or {}).get("vram_gb", 0) >= 4
@@ -1089,7 +1120,7 @@ def list_models(hw: dict[str, Any] | None = None, rt: dict[str, Any] | None = No
     rt = rt or probe_runtimes()
     rec = plan(hw, rt)
     chosen = effective_choice()
-    roles: dict[str, list] = {r: [] for r in ROLES}
+    roles: dict[str, list] = {r: [] for r in ROLES + EXTRA_ROLES}
     for m in all_models():
         p, src = installed_path(m)
         fits, why = _fits(m, hw, rt)
@@ -1141,6 +1172,9 @@ def effective_choice() -> dict[str, str | None]:
     for r in ROLES:
         v = cfg.get(r)
         out[r] = v if isinstance(v, str) and v and v != "none" else None
+    for r in EXTRA_ROLES:
+        v = cfg.get(r)
+        out[r] = v if isinstance(v, str) and v and v != "none" else None
     if not out["dictation"]:
         out["dictation"] = _legacy_dictation_id()
     return out
@@ -1157,8 +1191,8 @@ def role_path(role: str) -> str | None:
 
 
 def use(role: str, mid: str) -> str:
-    if role not in ROLES:
-        raise ValueError(f"unknown role {role!r} (dictation|cleanup|assistant)")
+    if role not in ROLES + EXTRA_ROLES:
+        raise ValueError(f"unknown role {role!r} (dictation|cleanup|assistant|speech)")
     if mid in ("none", "", "off"):
         if role == "dictation":
             raise ValueError("dictation cannot be turned off; pick another model")

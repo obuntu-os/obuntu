@@ -102,7 +102,9 @@ def apply_mono(family: str, size: int):
     GHOSTTY_FONT.parent.mkdir(parents=True, exist_ok=True)
     GHOSTTY_FONT.write_text(f"# Managed by obuntu-font (Appearance > Fonts)\nfont-family = \"{family}\"\nfont-size = {size}\n")
     gdir = ap.CFG / "ghostty"
-    gcfg = gdir / ("config" if (gdir / "config").exists() and not (gdir / "config.ghostty").exists() else "config.ghostty")
+    # Use config.ghostty only when that is the file the user already has; otherwise (including a fresh
+    # profile with neither) create the classic `config`, which every Ghostty version reads.
+    gcfg = gdir / ("config.ghostty" if (gdir / "config.ghostty").exists() and not (gdir / "config").exists() else "config")
     try:
         existing = gcfg.read_text() if gcfg.exists() else ""
         if "obuntu/ghostty-font.conf" not in existing:
@@ -110,8 +112,8 @@ def apply_mono(family: str, size: int):
             gcfg.write_text(existing + ("" if existing.endswith("\n") or not existing else "\n")
                             + "# Obuntu font (managed by obuntu-font)\n"
                             + f"config-file = ?{GHOSTTY_FONT}\n")
-    except OSError:
-        pass
+    except OSError as e:
+        print(f"obuntu-font: could not update {gcfg}: {e}", file=sys.stderr)
     ap.gsettings("org.gnome.desktop.interface", "monospace-font-name", f"{family} {size}")
     ap.quiet("pkill", "-USR2", "-x", "ghostty")          # Ghostty reloads its config
     # foot --server reads its config once; restart it if no terminal is using it

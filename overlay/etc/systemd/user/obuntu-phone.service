@@ -1,0 +1,27 @@
+[Unit]
+Description=Obuntu phone companion: answer Obuntu's cards from a paired phone (optional; Super+Space, Connect, Phone companion)
+Documentation=file:///usr/local/bin/obuntu-phone
+# Off by default: only `obuntu-phone on` enables it. ExecCondition also stops it when it is turned off or
+# organisation policy forbids it, without a failed unit.
+
+[Service]
+Type=simple
+ExecCondition=/usr/local/bin/obuntu-phone allowed
+ExecStart=/usr/local/bin/obuntu-phone serve
+Restart=on-failure
+RestartSec=5
+UMask=0077
+MemoryHigh=96M
+MemoryMax=192M
+TasksMax=64
+# NO sandboxing directives on purpose. pairing checks the login password with PAM, and pam_unix runs the setgid-shadow
+# helper unix_chkpwd as this unprivileged user. In a systemd --user instance EVERY sandbox/seccomp directive
+# (ProtectSystem, PrivateTmp, ProtectKernel*, ProtectControlGroups, Restrict*, LockPersonality, SystemCallArchitectures...)
+# implicitly sets no_new_privs, which makes exec ignore that setgid bit so every correct password fails ("403 password").
+# The service already runs as the unprivileged user, binds only the chosen interface, and has the resource limits above.
+RuntimeDirectory=obuntu
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+
+[Install]
+WantedBy=default.target

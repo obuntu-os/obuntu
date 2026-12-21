@@ -6,6 +6,10 @@ Fake HUD, fake actuator, synthetic screen state, recorded provider replies. No n
 screen capture, no input injection, no Hyprland calls.
 """
 from __future__ import annotations
+import pathlib as _pl  # noqa: E402  test sandbox first: temp HOME/XDG_*, never the live session
+import sys as _sys  # noqa: E402
+_sys.path.insert(0, str(next(p for p in _pl.Path(__file__).resolve().parents if (p / "obuntu_testenv.py").is_file())))
+import obuntu_testenv  # noqa: E402,F401
 
 import atexit
 import json
@@ -187,6 +191,42 @@ class NativeLoopTests(unittest.TestCase):
         self.assertTrue(any("took over" in h for h in res["history"]))
         self.assertTrue(any(u.get("status") == "paused" for u in hud.updates))
 
+    def test_lock_screen_pauses_the_task_then_it_resumes_after_unlock(self):
+        import lockstate
+        lockstate.FAKE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        lockstate.FAKE_PATH.write_text("1\n")
+        lockstate.forget()
+        self.addCleanup(lambda: (lockstate.FAKE_PATH.unlink(missing_ok=True), lockstate.forget()))
+        threading.Timer(0.3, lambda: (lockstate.FAKE_PATH.unlink(missing_ok=True), lockstate.forget())).start()
+        rec = Recorder({"content": [tool("t1", "left_click", {"coordinate": [250, 115]})], "stop_reason": "tool_use"}, END)
+        be = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
+        t0 = time.monotonic()
+        res, hud, act = run(be)
+        self.assertEqual(res["status"], "done", res)
+        self.assertGreaterEqual(time.monotonic() - t0, 0.25, "it waited for the unlock")
+        self.assertEqual([c[0] for c in act.calls], ["click"], "and then did the step")
+        paused = [u for u in hud.updates if u.get("status") == "paused"]
+        self.assertTrue(paused and paused[0]["caption"] == "Paused: screen locked", hud.updates)
+        self.assertEqual(len(rec.calls), 2, "the model was not asked anything while locked")
+
+    def test_screen_locking_while_the_model_thinks_drops_the_action(self):
+        import lockstate
+
+        def on_call(n):
+            if n == 1:
+                lockstate.FAKE_PATH.parent.mkdir(parents=True, exist_ok=True)
+                lockstate.FAKE_PATH.write_text("1\n")
+                lockstate.forget()
+                threading.Timer(0.2, lambda: (lockstate.FAKE_PATH.unlink(missing_ok=True), lockstate.forget())).start()
+        self.addCleanup(lambda: (lockstate.FAKE_PATH.unlink(missing_ok=True), lockstate.forget()))
+        rec = Recorder({"content": [tool("t1", "type", {"text": "my password"})], "stop_reason": "tool_use"}, END, on_call=on_call)
+        be = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
+        res, hud, act = run(be)
+        self.assertEqual(act.calls, [], "nothing was typed into the lock screen")
+        block = rec.calls[1]["messages"][2]["content"][0]
+        self.assertTrue(block["is_error"] and "locked" in block["content"], block)
+        self.assertEqual(res["status"], "done")
+
     def test_terminal_command_is_gated_for_text_planner(self):
         replies = iter(['{"action":"type","element_id":"e1","text":"rm -rf ~/build","submit":true,"say":"Cleaning"}',
                         '{"action":"done","text":"Cleaned","say":"Done"}'])
@@ -196,6 +236,20 @@ class NativeLoopTests(unittest.TestCase):
         self.assertEqual(act.calls[0][0], "type_into_element")
         self.assertEqual(res["status"], "done")
 
+    @staticmethod
+    def _reply_when_asked(hud, text):
+        def worker():
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                if hud.extra.get("paused_reason") == "question":
+                    PL.reply(text)
+                    return
+                time.sleep(0.01)
+            PL.reply(text)
+        th = threading.Thread(target=worker, daemon=True)
+        th.start()
+        return th
+
     def test_question_waits_for_reply(self):
         replies = iter(['{"action":"ask_user","text":"Which account?","say":"Need input"}',
                         '{"action":"done","text":"Used work","say":"Done"}'])
@@ -204,9 +258,11 @@ class NativeLoopTests(unittest.TestCase):
         def complete(m, s, sc):
             seen.append(m[0]["content"])
             return next(replies), "ollama:qwen3"
-        threading.Timer(0.1, lambda: PL.reply("the work one")).start()
+        hud = FakeHud()
+        th = self._reply_when_asked(hud, "the work one")
         be = P.TextOnlyPlanner(complete=complete)
-        res, _hud, _act = run(be, pol=policy(mode="local", shots=False))
+        res, _hud, _act = run(be, hud=hud, pol=policy(mode="local", shots=False))
+        th.join(2)
         self.assertEqual(res["status"], "done")
         self.assertIn("the work one", seen[1])
 
@@ -214,8 +270,20 @@ class NativeLoopTests(unittest.TestCase):
         replies = iter(['{"action":"key","text":"Ctrl+S","say":"Saving"}'])
         be = P.TextOnlyPlanner(complete=lambda m, s, sc: (next(replies), "ollama:qwen3"))
         monitor = HumanOverrideMonitor(enable_mouse_takeover=False, pause_on_takeover=True)
-        threading.Timer(0.2, lambda: monitor.trigger_abort("test stop")).start()
-        res, hud, act = run(be, monitor=monitor, pol=policy(mode="local", shots=False), background=True)
+        hud = FakeHud()
+
+        def abort_once_paused():
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                if any("foreground" in str(u.get("caption", "")).lower() for u in hud.updates):
+                    break
+                time.sleep(0.02)
+            monitor.trigger_abort("test stop")
+
+        t = threading.Thread(target=abort_once_paused, daemon=True)
+        t.start()
+        res, hud, act = run(be, hud=hud, monitor=monitor, pol=policy(mode="local", shots=False), background=True)
+        t.join(timeout=2.0)
         self.assertEqual(act.calls, [])
         self.assertTrue(any("foreground" in str(u.get("caption", "")).lower() for u in hud.updates))
         self.assertEqual(res["status"], "aborted")
@@ -233,7 +301,7 @@ class NativeLoopTests(unittest.TestCase):
 
 
     # ---- hand-offs: "Something needs you" -------------------------------------------------
-    def _auto_continue(self, accept=True, delay=0.05):
+    def _auto_continue(self, accept=True, delay=0.05, hud=None):
         """Plays the person: waits for a hand-off, presses "I'll handle it", then Continue."""
         seen = {}
 
@@ -249,7 +317,14 @@ class NativeLoopTests(unittest.TestCase):
                     seen.setdefault("reasons", []).append(d.get("detail", ""))
                     if accept:
                         self.assertTrue(PL.accept_handoff())
-                        time.sleep(delay)
+                        if hud is not None:
+                            wait_end = time.time() + 1.5
+                            while time.time() < wait_end and not any(
+                                str(u.get("caption", "")).startswith("Your turn") for u in list(hud.updates)
+                            ):
+                                time.sleep(0.01)
+                        else:
+                            time.sleep(delay)
                         seen["accepted"] = json.loads(PAUSE_FLAG_PATH.read_text()).get("accepted")
                     PL.handback()
                     return
@@ -273,7 +348,8 @@ class NativeLoopTests(unittest.TestCase):
         def complete(m, s, sc):
             seen_msgs.append(m[0]["content"])
             return next(replies), "ollama:qwen3"
-        seen, th = self._auto_continue()
+        hud = FakeHud()
+        seen, th = self._auto_continue(hud=hud)
         orig_handback = PL.handback
 
         def handback_and_sign_in():
@@ -281,7 +357,6 @@ class NativeLoopTests(unittest.TestCase):
             return orig_handback()
         PL.handback = handback_and_sign_in
         try:
-            hud = FakeHud()
             res = PL.run_native_task("send the mail", P.TextOnlyPlanner(complete=complete), "", hud=hud,
                                      monitor=HumanOverrideMonitor(enable_mouse_takeover=False, pause_on_takeover=True),
                                      actuator=FakeActuator(), policy=policy(mode="local", shots=False), steps_limit=1,
@@ -370,14 +445,18 @@ class NativeLoopTests(unittest.TestCase):
             if n["i"] > 3:
                 return '{"action":"done","text":"finished","say":"Done"}', "ollama:qwen3"
             return '{"action":"scroll","direction":"down","say":"Scroll %d"}' % n["i"], "ollama:qwen3"
-        threading.Timer(0.2, lambda: PL.reply("yes keep going")).start()
-        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), pol=policy(mode="local", shots=False), steps=2)
+        hud = FakeHud()
+        th = self._reply_when_asked(hud, "yes keep going")
+        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), hud=hud, pol=policy(mode="local", shots=False), steps=2)
+        th.join(2)
         self.assertEqual(res["status"], "done")
 
     def test_step_limit_no_stops_with_clear_message(self):
         complete = lambda m, s, sc: ('{"action":"scroll","direction":"down","say":"Scroll"}', "ollama:qwen3")
-        threading.Timer(0.2, lambda: PL.reply("no")).start()
-        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), pol=policy(mode="local", shots=False), steps=2)
+        hud = FakeHud()
+        th = self._reply_when_asked(hud, "no")
+        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), hud=hud, pol=policy(mode="local", shots=False), steps=2)
+        th.join(2)
         self.assertEqual(res["status"], "max_steps")
         self.assertIn("step limit (2)", res["summary"])
 
@@ -391,6 +470,58 @@ class NativeLoopTests(unittest.TestCase):
                             st=st, pol=policy(mode="local", shots=False))
         self.assertEqual(res["status"], "done")
         self.assertEqual(len(hud.confirms), 1)                  # typing on a sign-in page still asks; the click didn't
+
+
+class VerifierLoopTests(unittest.TestCase):
+    """The cheap verifier (computer.verifier) inside the loop: fewer model calls, notes only when something is wrong."""
+
+    def setUp(self):
+        PAUSE_FLAG_PATH.unlink(missing_ok=True)
+        (PL.RUNTIME_DIR / "abort").unlink(missing_ok=True)
+
+    def _run(self, goal, replies, states, steps=4):
+        seen = []
+        it = iter(replies)
+
+        def complete(m, s, sc):
+            seen.append(m[-1]["content"] if isinstance(m[-1]["content"], str) else str(m[-1]["content"]))
+            return next(it), "ollama:qwen3"
+        seq = list(states)
+
+        def observe(**_k):
+            return seq.pop(0) if len(seq) > 1 else seq[0]
+        hud = FakeHud()
+        res = PL.run_native_task(goal, P.TextOnlyPlanner(complete=complete), "", hud=hud,
+                                 monitor=HumanOverrideMonitor(enable_mouse_takeover=False, pause_on_takeover=True),
+                                 actuator=FakeActuator(), policy=policy(mode="local", shots=False), steps_limit=steps,
+                                 confirm_enabled=True, observe_override=observe, sleep=lambda s: time.sleep(min(s, 0.01)))
+        return res, seen
+
+    def test_open_only_goal_finishes_without_asking_the_model_again(self):
+        before = state("kitty")
+        after = state("firefox")
+        after.windows = before.windows + after.windows
+        res, seen = self._run("open firefox", ['{"action":"open_app","target":"firefox","say":"Opening Firefox"}'], [before, after])
+        self.assertEqual(res["status"], "done", res)
+        self.assertEqual(len(seen), 1)                      # one model call, not two
+        self.assertIn("in front", res["summary"])
+
+    def test_longer_goal_still_asks_the_model_to_confirm(self):
+        before, after = state("kitty"), state("firefox")
+        res, seen = self._run("open firefox and search for cats",
+                              ['{"action":"open_app","target":"firefox","say":"Opening Firefox"}',
+                               '{"action":"done","text":"ok","say":"Done"}'], [before, after])
+        self.assertEqual(res["status"], "done", res)
+        self.assertEqual(len(seen), 2)
+
+    def test_an_action_that_changed_nothing_gets_a_note_and_a_look(self):
+        rich = state()
+        rich.elements.append(UIElement(id="e3", role="label", name="Inbox", rect=Rect(100, 300, 80, 20)))
+        res, seen = self._run("send the mail",
+                              ['{"action":"click","element_id":"e1","say":"Click search"}', '{"action":"done","text":"ok","say":"Done"}'],
+                              [rich, rich])
+        self.assertEqual(res["status"], "done", res)
+        self.assertIn("changed nothing", seen[1])
 
 
 class ChangeOfPlanTests(unittest.TestCase):
@@ -509,12 +640,26 @@ class TakeoverThresholdTests(unittest.TestCase):
 
     def test_brief_flick_is_ignored_but_deliberate_move_counts(self):
         m = HumanOverrideMonitor(pause_on_takeover=True)
+        self.assertEqual(m.threshold_px, 180.0)
+        self.assertEqual(m.sustain_polls, 5)
+        exp = (500, 500)
+        # 85 px casual nudge over many polls must never trigger takeover
+        for i in range(10):
+            self.assertEqual(m._judge_movement((585, 500), exp, 1.0 + i * 0.04), 0)
+        # Brief flick >= 180 px that returns before sustain_polls resets cleanly
+        self.assertEqual(m._judge_movement((700, 500), exp, 2.0), 0)
+        self.assertEqual(m._judge_movement((500, 500), exp, 2.04), 0)   # flick back: reset
+        # Deliberate sustained >= 180 px move across 5 consecutive polls triggers takeover
+        for i in range(4):
+            self.assertEqual(m._judge_movement((700 + i * 10, 520), exp, 2.08 + i * 0.04), 0)
+        self.assertGreaterEqual(m._judge_movement((740, 520), exp, 2.24), 180)
+
+    def test_explicit_threshold_constructor_remains_compatible(self):
+        m = HumanOverrideMonitor(threshold_px=40.0, sustain_polls=3, pause_on_takeover=True)
         exp = (500, 500)
         self.assertEqual(m._judge_movement((560, 500), exp, 1.0), 0)
-        self.assertEqual(m._judge_movement((500, 500), exp, 1.04), 0)   # flick back: reset
-        self.assertEqual(m._judge_movement((600, 500), exp, 1.08), 0)
-        self.assertEqual(m._judge_movement((640, 500), exp, 1.12), 0)
-        self.assertGreaterEqual(m._judge_movement((700, 520), exp, 1.16), 40)
+        self.assertEqual(m._judge_movement((570, 500), exp, 1.04), 0)
+        self.assertGreaterEqual(m._judge_movement((580, 500), exp, 1.08), 40)
 
 
 
@@ -600,9 +745,18 @@ class ControlOwnerTests(unittest.TestCase):
         mon = HumanOverrideMonitor(enable_mouse_takeover=False, pause_on_takeover=True)
         mon.request_pause("takeover", "You moved the mouse")
         hud = FakeHud()
-        threading.Timer(0.1, PL.handback).start()
+        def handback_once_paused():
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if any("Hand back when ready" in str(u.get("caption", "")) for u in list(hud.updates)):
+                    break
+                time.sleep(0.01)
+            PL.handback()
+        th = threading.Thread(target=handback_once_paused, daemon=True)
+        th.start()
         t0 = time.monotonic()
         note = PL.wait_paused(mon, hud, None, 1, 5, sleep=lambda s: time.sleep(0.01))
+        th.join(2)
         self.assertLess(time.monotonic() - t0, 0.5)
         self.assertIn("took over", note)
         self.assertEqual(self.CT.read()["owner"], "pilot")
@@ -648,7 +802,7 @@ class FalseTakeoverTests(unittest.TestCase):
         m._follow_until = 0
         m._ai_moving_until = 0
         later = time.monotonic() + 3
-        got = [m._poll(later + i * 0.04, (900, 640)) for i in range(4)]
+        got = [m._poll(later + i * 0.04, (980, 640)) for i in range(6)]
         self.assertTrue(any(got))      # but a deliberate move afterwards is a real take-over
 
     def test_pause_requested_on_real_takeover_hands_control_to_the_person(self):
@@ -679,6 +833,118 @@ class TaskReapTests(unittest.TestCase):
         self.assertEqual(json.loads(PL.TASK_INDEX.read_text())[0]["status"], "aborted")
         PL.TASK_INDEX.unlink()
 
+class TokenSavingTests(unittest.TestCase):
+    """Token-frugal Pilot: counts per task, pictures only when needed, unchanged screens flagged."""
+
+    class Seen(P.PilotProvider):
+        id = "fake-sub"
+        kind = "subscription"
+        route_provider = "fake-sub"
+        needs_screenshot = False
+        coordinate_space = "elements"
+
+        def __init__(self, replies, usage):
+            super().__init__(model="small")
+            self.replies, self.usage, self.seen = list(replies), usage, []
+
+        def _step(self, session, obs):
+            self.seen.append(obs.screen_unchanged)
+            a = self.replies.pop(0)
+            res = P.StepResult(actions=[] if a == "done" else [P.PilotAction("key", text="Ctrl+L")],
+                               label="fake", done=a == "done", message="ok")
+            res.usage = dict(self.usage)
+            return res
+
+    def test_tokens_per_task_on_row_and_in_usage_log(self):
+        from ai import usage as au
+        be = self.Seen(["key", "key", "done"], {"input_tokens": 100, "cache_read_input_tokens": 400,
+                                                 "output_tokens": 20})
+        res, _hud, _act = run(be)
+        self.assertTrue(res["ok"], res)
+        row = next(t for t in PL.load_tasks(reap=False) if t["id"] == res["task_id"])
+        self.assertEqual(row["tokens"], {"in": 1500, "out": 60, "cached": 1200, "calls": 3, "estimated": False})
+        mine = [r for r in au.read_log() if r.get("session") == res["task_id"]]
+        self.assertEqual(len(mine), 3)
+        self.assertEqual({(r["provider"], r["job"], r["src"], r["in"], r["out"]) for r in mine},
+                         {("fake-sub", "computer", "pilot", 500, 20)})
+        self.assertFalse(any("text" in r or "prompt" in r for r in mine))   # counts only
+        self.assertEqual(be.seen, [False, True, True])                      # same screen each step
+
+    def test_failed_step_moves_the_task_to_a_bigger_model(self):
+        class Esc(self.Seen):
+            def __init__(self, *a):
+                super().__init__(*a)
+                self.why = []
+
+            def escalate(self, session, why=""):
+                self.why.append(why)
+                return len(self.why) == 1
+        be = Esc(["key", "done"], {})
+        act = FakeActuator()
+        act.press_key = lambda *a, **k: (False, "the key did nothing")
+        res, _h, _a = run(be, act=act)
+        self.assertEqual(be.why[:1], ["step failed"])
+        steps = (PL.TASKS_DIR / res["task_id"] / "steps.jsonl").read_text()
+        self.assertIn("stronger model", steps)
+
+    def test_opt_in_training_keeps_only_obuntu_ui_steps(self):
+        from computer import trainrec
+        trainrec.delete_all()
+        trainrec.set_enabled(True)
+        try:
+            st = state()
+            st.elements.append(UIElement(id="u1", role="page tab", name="Usage & tools", rect=Rect(800, 160, 110, 30),
+                                         source="obuntu-ui"))
+            replies = iter(['{"action":"click","element_id":"u1","say":"Open usage"}',
+                            '{"action":"click","element_id":"b2","say":"Send"}',
+                            '{"action":"done","text":"ok","say":"Done"}'])
+            be = P.TextOnlyPlanner(complete=lambda m, s_, sc: (next(replies), "ollama:qwen3"))
+            res, _h, _a = run(be, st=st)
+            rows = trainrec.episodes()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual([x["action"]["target"]["name"] for x in rows[0]["steps"]], ["Usage & tools"])
+            self.assertNotIn("Mail", json.dumps(rows[0]))          # the app's window title never kept
+        finally:
+            trainrec.set_enabled(False)
+            trainrec.delete_all()
+
+    def test_text_planner_usage_is_not_logged_twice(self):
+        replies = iter(['{"action":"done","text":"ok","say":"Done"}'])
+        be = P.TextOnlyPlanner(complete=lambda m, s, sc: (next(replies), "ollama:qwen3"))
+        be._injected = False          # as in real use: chat_complete has logged the call already
+        be._ready = lambda: (True, "ready")   # don't depend on a real local model being installed (CI has none)
+        from ai import usage as au
+        before = len(au.read_log())
+        res, _h, _a = run(be)
+        row = next(t for t in PL.load_tasks(reap=False) if t["id"] == res["task_id"])
+        self.assertIn("tokens", row, {"result": res, "row": row})   # shows why if a step never reached the model
+        self.assertTrue(row["tokens"]["estimated"])
+        self.assertGreater(row["tokens"]["in"], 0)
+        self.assertEqual(len(au.read_log()), before)
+
+    def test_picture_only_when_the_tree_is_thin(self):
+        sub = P.ClaudeSubscription()
+        rich = state()
+        rich.elements = [UIElement(id=f"e{i}", role="push button", name=f"B{i}", rect=Rect(i * 40, 0, 30, 30))
+                         for i in range(10)]
+        thin = state()
+        shots = policy(shots=True)
+        self.assertFalse(PL._wants_image(sub, shots, rich))                         # tree says enough
+        self.assertTrue(PL._wants_image(sub, shots, thin))                          # 2 elements: look
+        self.assertTrue(PL._wants_image(sub, shots, rich, need_look=True))          # last step failed
+        self.assertTrue(PL._wants_image(sub, shots, rich, sticky=True))             # keep one session mode
+        self.assertFalse(PL._wants_image(sub, policy(shots=False), thin))           # policy wins
+        self.assertTrue(PL._wants_image(P.AnthropicComputerUse(), shots, rich))     # native tool needs it
+        self.assertFalse(PL._wants_image(P.TextOnlyPlanner(), shots, thin))
+        self.assertTrue(PL._wants_image(P.LocalVisionPilot(), policy(shots=False), thin))  # on-device
+
+    def test_screen_signature(self):
+        a = PL.screen_signature("<screen>x</screen>", "ab")
+        self.assertEqual(a, PL.screen_signature("<screen>x</screen>", "ab"))
+        self.assertNotEqual(a, PL.screen_signature("<screen>x</screen>", "ac"))
+        self.assertNotEqual(a, PL.screen_signature("<screen>y</screen>", "ab"))
+
+
 class ResolveTests(unittest.TestCase):
     def test_auto_without_route_uses_semantic_loop(self):
         self.assertEqual(PL.resolve_backend(None, None, None, policy())[0], None)
@@ -701,6 +967,206 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(PL.privacy_label(P.TextOnlyPlanner(route_provider="anthropic")), "text to cloud")
         self.assertEqual(PL.privacy_label(P.LocalVisionPilot()), "on this computer")
         self.assertEqual(PL.privacy_label(P.GeminiComputerUse()), "screenshots to cloud")
+
+
+class CloudScreenshotGuardTests(unittest.TestCase):
+    """Teams, chat, mail and password managers on the captured workspace: no picture and no text
+    from them ever reaches a cloud backend, even with allow_cloud_screenshots = true."""
+
+    PNG = None
+
+    class Cloud(P.PilotProvider):
+        id = "fake-sub"
+        kind = "subscription"
+        route_provider = "fake-sub"
+        needs_screenshot = False
+        coordinate_space = "elements"
+
+        def __init__(self):
+            super().__init__(model="small")
+            self.images, self.texts, self.blocked = [], [], []
+
+        def _step(self, session, obs):
+            self.images.append(obs.screenshot_b64)
+            self.texts.append(obs.a11y_text)
+            self.blocked.append(list(obs.blocked_apps))
+            return P.StepResult(actions=[], label="fake", done=True, message="ok")
+
+    class Local(Cloud):
+        id = "fake-local"
+        kind = "local"
+        route_provider = ""
+
+    @classmethod
+    def setUpClass(cls):
+        from PIL import Image
+        cls.PNG = str(pathlib.Path(_TMP) / "shot.png")
+        Image.new("RGB", (64, 64), (200, 30, 30)).save(cls.PNG)
+
+    def setUp(self):
+        PAUSE_FLAG_PATH.unlink(missing_ok=True)
+        (PL.RUNTIME_DIR / "abort").unlink(missing_ok=True)
+        self.captures = 0
+        # the learned "text-only first" shortcut must not decide whether a screenshot is attempted here
+        pat = unittest.mock.patch("ai.cascade.config", return_value={"enabled": False, "verify": False})
+        pat.start()
+        self.addCleanup(pat.stop)
+        # sign-in / password-manager windows also trigger the separate hand-off pause; this class tests the guard
+        pat2 = unittest.mock.patch.object(PL, "detect_handoff", return_value=None)
+        pat2.start()
+        self.addCleanup(pat2.stop)
+
+    def capture(self, _mon):
+        self.captures += 1
+        fresh = str(pathlib.Path(_TMP) / f"cap{self.captures}-{time.monotonic_ns()}.png")   # the loop deletes what it captured
+        shutil.copy(self.PNG, fresh)
+        return fresh, Rect(0, 0, 64, 64)
+
+    @staticmethod
+    def win(addr, cls, title, ws="1", focused=False):
+        return {"address": addr, "class": cls, "title": title, "pid": 1, "workspace": ws,
+                "x": 0, "y": 0, "w": 900, "h": 900, "focused": focused}
+
+    def scene(self, active, *others):
+        st = state()
+        st.windows = [dict(active, focused=True)] + [dict(o) for o in others]
+        st.active_window = dict(active)
+        st.monitors[0]["workspace"] = "1"
+        return st
+
+    def go(self, be, st, pol=None):
+        # a real Pilot capture path is exercised (capture=...), so a leak would put bytes on obs
+        return run(be, st=st, pol=pol or policy(), capture=self.capture)
+
+    def assertNoTeams(self, text):
+        for needle in ("Teams", "teams", "Microsoft", "Chat |"):
+            self.assertNotIn(needle, text)
+
+    def test_teams_webapp_focused_blocks_image_and_text(self):
+        be = self.Cloud()
+        st = self.scene(self.win("0x1", "chrome-teams.microsoft.com__-Default", "Chat | Microsoft Teams"))
+        res, hud, _ = self.go(be, st)
+        self.assertEqual(res["status"], "done", res)
+        self.assertEqual(be.images, [""])
+        self.assertEqual(self.captures, 0)
+        self.assertNoTeams(be.texts[0].replace("blocked sensitive app visible: Microsoft Teams", ""))
+        self.assertIn("blocked sensitive app visible: Microsoft Teams", be.texts[0])
+        self.assertNotIn("Search", be.texts[0])          # the Teams window's elements are withheld
+        self.assertTrue(any("Cloud screenshot blocked (Microsoft Teams visible) — using text only"
+                            in str(u.get("caption", "")) for u in hud.updates), hud.updates)
+
+    def test_teams_for_linux_and_title_only_are_blocked(self):
+        for cls, title in (("teams-for-linux", "Calendar"), ("firefox", "Chat | Microsoft Teams"),
+                           ("Microsoft Teams - Preview", ""), ("ms-teams", "x")):
+            with self.subTest(cls=cls, title=title):
+                be = self.Cloud()
+                res, _h, _a = self.go(be, self.scene(self.win("0x1", cls, title)))
+                self.assertEqual(res["status"], "done", res)
+                self.assertEqual((be.images, self.captures), ([""], 0))
+                self.assertEqual(be.blocked, [["Microsoft Teams"]])
+                self.assertNotIn("Chat |", be.texts[0])
+                self.assertNotIn("teams-for-linux", be.texts[0])
+
+    def test_teams_visible_in_another_tiled_window_blocks_the_picture(self):
+        be = self.Cloud()
+        st = self.scene(self.win("0x1", "foot", "terminal"),
+                        self.win("0x2", "chrome-teams.microsoft.com__-Default", "Chat | Microsoft Teams"))
+        res, _h, _a = self.go(be, st)
+        self.assertEqual(res["status"], "done", res)
+        self.assertEqual((be.images, self.captures), ([""], 0))
+        self.assertEqual(be.blocked, [["Microsoft Teams"]])
+        self.assertNoTeams(be.texts[0].replace("blocked sensitive app visible: Microsoft Teams", ""))
+        self.assertIn("foot", be.texts[0])                 # the safe window is still described
+        self.assertIn("Search", be.texts[0])               # and its elements are kept: the task continues
+
+    def test_teams_on_another_workspace_does_not_block(self):
+        be = self.Cloud()
+        st = self.scene(self.win("0x1", "foot", "terminal"),
+                        self.win("0x2", "teams-for-linux", "Chat | Microsoft Teams", ws="2"))
+        res, _h, _a = self.go(be, st)
+        self.assertEqual(res["status"], "done", res)
+        self.assertTrue(be.images[0])                      # a normal screenshot goes out
+        self.assertEqual((self.captures, be.blocked), (1, [[]]))
+
+    def test_other_workspace_normal_apps_still_get_screenshots(self):
+        for cls in ("foot", "code", "firefox"):
+            with self.subTest(cls=cls):
+                be = self.Cloud()
+                self.captures = 0
+                res, _h, _a = self.go(be, self.scene(self.win("0x1", cls, "work")))
+                self.assertTrue(be.images[0], cls)
+                self.assertEqual(self.captures, 1)
+
+    def test_local_backend_still_sees_everything(self):
+        be = self.Local()
+        st = self.scene(self.win("0x1", "foot", "terminal"),
+                        self.win("0x2", "teams-for-linux", "Chat | Microsoft Teams"))
+        res, _h, _a = self.go(be, st)
+        self.assertEqual(res["status"], "done", res)
+        self.assertTrue(be.images[0])
+        self.assertEqual(be.blocked, [[]])
+        self.assertIn("teams-for-linux", be.texts[0])
+
+    def test_password_chat_and_mail_apps_are_blocked_too(self):
+        cases = {"org.keepassxc.KeePassXC": "KeePassXC", "Bitwarden": "Bitwarden", "1password": "1Password",
+                 "proton-pass": "Proton Pass", "Slack": "Slack", "discord": "Discord", "whatsapp-for-linux": "WhatsApp",
+                 "org.signal.Signal": "Signal", "org.telegram.desktop": "Telegram", "thunderbird": "Thunderbird",
+                 "evolution": "Evolution", "chrome-outlook.office.com__-Default": "Mail",
+                 "chrome-mail.google.com__-Default": "Mail", "pinentry-gtk-2": "Authentication prompt",
+                 "hyprpolkitagent": "Authentication prompt", "hyprlock": "Lock screen"}
+        for cls, label in cases.items():
+            with self.subTest(cls=cls):
+                be = self.Cloud()
+                self.captures = 0
+                res, _h, _a = self.go(be, self.scene(self.win("0x1", "foot", "t"), self.win("0x2", cls, "secret inbox")))
+                self.assertEqual((be.images, self.captures), ([""], 0), cls)
+                self.assertEqual(be.blocked, [[label]])
+                body = "\n".join(l for l in be.texts[0].splitlines() if not l.startswith("PRIVACY:"))
+                self.assertNotIn("secret inbox", body)
+                self.assertNotIn(cls, body)
+
+    def test_extra_apps_from_org_policy_and_user_prefs(self):
+        be = self.Cloud()
+        pol = policy()
+        pol["computer"]["cloud_screenshot_block_apps"] = ["acme-vault"]
+        res, _h, _a = self.go(be, self.scene(self.win("0x1", "foot", "t"), self.win("0x2", "acme-vault", "Keys")), pol)
+        self.assertEqual((be.images, self.captures), ([""], 0))
+        from computer import cloud_guard
+        be2 = self.Cloud()
+        with unittest.mock.patch.object(cloud_guard, "load_prefs", return_value={"cloud_screenshot_block_apps": ["Internal Wiki"]}):
+            self.go(be2, self.scene(self.win("0x1", "foot", "t"), self.win("0x2", "firefox", "Internal Wiki - home")))
+        self.assertEqual(be2.images, [""])
+
+    def test_native_cloud_backend_never_gets_a_request_with_teams_visible(self):
+        def no_net(*_a, **_k):
+            raise AssertionError("a request must not be sent while Teams is visible")
+        be = P.AnthropicComputerUse(transport=no_net, key_lookup=keys)
+        st = self.scene(self.win("0x1", "foot", "t"), self.win("0x2", "teams-for-linux", "Chat | Microsoft Teams"))
+        res, _h, act = self.go(be, st)
+        self.assertEqual(res["status"], "needs_user", res)
+        self.assertIn("Cloud screenshot blocked (Microsoft Teams visible)", res["summary"])
+        self.assertEqual((act.calls, self.captures), ([], 0))
+
+    def test_cloud_text_planner_gets_redacted_text(self):
+        seen = []
+
+        def complete(messages, system, schema):
+            seen.append(messages[0]["content"])
+            return json.dumps({"action": "done", "message": "ok", "element_id": "none"}), "fake"
+        be = P.TextOnlyPlanner(route_provider="anthropic", complete=complete)
+        st = self.scene(self.win("0x1", "chrome-teams.microsoft.com__-Default", "Chat | Microsoft Teams"))
+        res, _h, _a = self.go(be, st)
+        self.assertTrue(seen, res)
+        self.assertNotIn("Chat |", seen[0])
+        self.assertNotIn("chrome-teams", seen[0])
+        self.assertIn("blocked sensitive app visible: Microsoft Teams", seen[0])
+
+    def test_provider_layer_strips_image_even_if_loop_sent_one(self):
+        be = self.Cloud()
+        obs = P.Observation(a11y_text="x", screenshot_b64="AAAA",
+                            active_window={"class": "teams-for-linux", "title": "t"})
+        out = be.guard_observation(obs, policy())
+        self.assertEqual(out.screenshot_b64, "")
 
 
 if __name__ == "__main__":

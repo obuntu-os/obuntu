@@ -174,6 +174,38 @@ impl Backend {
     pub fn diff(&self, id: &str) -> Result<Diff> {
         self.ai(&s(&["threads", "diff", id, "--json"]), None)
     }
+    /// Start a sub-thread of `parent`; `size` is auto|local|small|medium|large.
+    pub fn delegate(&self, parent: &str, prompt: &str, size: &str) -> Result<NewThread> {
+        let mut a = s(&["threads", "delegate", parent, "--prompt", "-"]);
+        if !size.is_empty() {
+            a.extend(s(&["--tier", size]));
+        }
+        a.push("--json".into());
+        self.ai(&a, Some(prompt))
+    }
+    /// `queue` (after the current run ends) or `steer` (interrupt now).
+    pub fn queue_or_steer(&self, verb: &str, id: &str, prompt: &str) -> Result<()> {
+        let _: Value = self.ai(&s(&["threads", verb, id, "--prompt", "-", "--json"]), Some(prompt))?;
+        Ok(())
+    }
+    /// cancel (with sub-threads) / retry (one model size up) / archive / unarchive / settle.
+    pub fn orchestrate(&self, verb: &str, id: &str) -> Result<()> {
+        self.ai_ok(&s(&["threads", verb, id, "--json"]))
+    }
+    pub fn set_group(&self, id: &str, name: &str) -> Result<()> {
+        self.ai_ok(&s(&["threads", "group", id, name, "--json"]))
+    }
+    /// What a tool has that can be imported (read-only listing).
+    pub fn import_list(&self, source: &str) -> Result<ImportList> {
+        self.ai(&s(&["threads", "import", "--from", source, "--list", "--limit", "100"]), None)
+    }
+    pub fn import_sessions(&self, source: &str, ids: &[String]) -> Result<ImportResult> {
+        let mut a = s(&["threads", "import", "--from", source]);
+        for i in ids {
+            a.extend(s(&["--id", i]));
+        }
+        self.ai(&a, None)
+    }
     pub fn accounts(&self) -> Result<Vec<Account>> {
         self.ai(&s(&["accounts", "--json"]), None)
     }

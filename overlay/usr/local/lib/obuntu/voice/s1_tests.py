@@ -1,5 +1,9 @@
 """Tests for voice/s1.py (no model, no ONNX Runtime needed: a fake `obuntu-s1 serve`)."""
 from __future__ import annotations
+import pathlib as _pl  # noqa: E402  test sandbox first: temp HOME/XDG_*, never the live session
+import sys as _sys  # noqa: E402
+_sys.path.insert(0, str(next(p for p in _pl.Path(__file__).resolve().parents if (p / "obuntu_testenv.py").is_file())))
+import obuntu_testenv  # noqa: E402,F401
 
 import json
 import os
@@ -27,7 +31,7 @@ BIND = {"id": "bind.x", "source": "bind", "label": "Zoom", "safety": "safe", "ar
 ACTIONS = {a["id"]: a for a in (VOL, MUTE, FF, BIND)}
 
 
-def pred(route="act", intent="os.volume_step", p=0.9):
+def pred(route="act", intent="os.volume_step", p=0.97):
     return {"route": {"label": route, "p": 0.99}, "intent": {"label": intent, "p": p}}
 
 
@@ -115,13 +119,63 @@ class PilotFastRouteTests(unittest.TestCase):
         from computer import agent
         act = {"type": "quick", "argv": ["obuntu-osd", "brightness", "up"], "say": "Brightness up", "via": "s1",
                "action_id": "os.brightness"}
-        with unittest.mock.patch.object(s1, "suggest", lambda t: act):
+        from ai import cascade
+        dec = lambda t, **k: cascade.Decision(mode="act", quick=act)   # noqa: E731
+        none = lambda t, **k: cascade.Decision()   # noqa: E731
+        with unittest.mock.patch.object(cascade, "decide", dec), unittest.mock.patch.object(cascade, "record", lambda *a, **k: None):
             r = agent.try_deterministic_route("make the screen brighter")
             self.assertEqual(r["kind"], "command")
             self.assertEqual(r["argv"], act["argv"])
             self.assertIsNone(agent.try_deterministic_route("open my mail and then reply to the last message"))
-        with unittest.mock.patch.object(s1, "suggest", lambda t: None):
+        with unittest.mock.patch.object(cascade, "decide", none):
             self.assertIsNone(agent.try_deterministic_route("make the screen brighter"))
+
+
+class ZeroCloudTokenTests(unittest.TestCase):
+    """Token saving: everyday commands never reach any AI model, local or cloud."""
+
+    PHRASES = ("turn the volume up", "mute", "open firefox", "make the screen brighter", "next song",
+               "go to workspace 3", "pause the music", "lock the screen", "take a screenshot")
+
+    def test_simple_commands_use_rules_with_no_model_call(self):
+        from ai import providers as ap
+        from computer import agent
+
+        def no_ai(*a, **k):
+            raise AssertionError("a simple command must not call an AI model")
+        with unittest.mock.patch.object(ap, "chat_complete", no_ai), \
+                unittest.mock.patch.object(s1, "suggest", no_ai), \
+                unittest.mock.patch.object(vr, "QUICK_MODEL", None):
+            for t in self.PHRASES:
+                a = vr.instant_action(t)
+                self.assertTrue(a and a.get("argv"), t)
+            for t in ("mute", "open firefox", "go to workspace 3",
+                      "take a screenshot"):          # Pilot's own no-model route (S1 adds more when installed)
+                self.assertIsNotNone(agent.try_deterministic_route(t), t)
+
+
+class AiRouterJobTests(unittest.TestCase):
+    """The AI router asks S1's job head only when its own rules have no answer."""
+
+    def test_job_from_pred(self):
+        self.assertEqual(s1.job_from_pred({"job": {"label": "summarize", "p": 0.99}}), "summarize")
+        self.assertIsNone(s1.job_from_pred({"job": {"label": "summarize", "p": 0.5}}))
+        self.assertIsNone(s1.job_from_pred({"job": {"label": "none", "p": 0.99}}))
+        self.assertIsNone(s1.job_from_pred(None))
+
+    def test_guess_job_rules_first_then_s1(self):
+        from ai.tasks import route
+        with unittest.mock.patch.object(s1, "job", lambda t: "deep"):
+            self.assertEqual(route.guess_job("summarise this file"), "fast")       # rule wins
+            self.assertEqual(route.guess_job("fix the failing test"), "coding")    # rule wins
+            self.assertEqual(route.guess_job("what changed in the kernel lately"), "deep")
+        with unittest.mock.patch.object(s1, "job", lambda t: "fast"):
+            self.assertEqual(route.guess_job("what is the capital of france"), "fast")
+        with unittest.mock.patch.object(s1, "job", lambda t: None):
+            self.assertEqual(route.guess_job("what is the capital of france"), "coding")
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_S1_OFF": "1"}), \
+                unittest.mock.patch.object(s1, "job", lambda t: "fast"):
+            self.assertEqual(route.guess_job("what is the capital of france"), "coding")
 
 
 class ProcessTests(unittest.TestCase):
@@ -137,11 +191,14 @@ class ProcessTests(unittest.TestCase):
                             "    t = line.strip()\n"
                             "    if t == 'boom': sys.exit(1)\n"
                             "    print(json.dumps({'route': {'label': 'act', 'p': 1.0},"
-                            " 'intent': {'label': 'os.volume_step', 'p': 0.9}, 'text': t}), flush=True)\n")
+                            " 'intent': {'label': 'os.volume_step', 'p': 0.97}, 'text': t}), flush=True)\n")
             fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
             m = s1.S1(d, str(fake))
             try:
-                with unittest.mock.patch.object(s1.shutil, "which", which_all):
+                # A loaded CI box can take more than the 2 s answer budget just to start the
+                # fake (a fresh Python); give the plumbing test room, the budget isn't under test.
+                with unittest.mock.patch.object(s1.shutil, "which", which_all), \
+                        unittest.mock.patch.object(s1, "TIMEOUT_S", 15.0):
                     self.assertEqual(m.suggest("volume down")["argv"][-1], "10%-")
                     self.assertIsNone(m.predict("boom"))            # child died: no answer, no crash
                     self.assertEqual(m.suggest("volume up")["argv"][-1], "10%+")  # restarted
@@ -153,6 +210,75 @@ class ProcessTests(unittest.TestCase):
              unittest.mock.patch.object(s1, "_shared", None), unittest.mock.patch.object(s1, "_shared_failed", False), \
              unittest.mock.patch.object(s1.shutil, "which", lambda n: None):
             self.assertIsNone(s1.suggest("volume up"))
+
+
+class DaemonClientTests(unittest.TestCase):
+    """The shared per-user daemon: answered over its unix socket, no process started per command."""
+
+    def setUp(self):
+        import socket
+        import threading
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = pathlib.Path(self.tmp.name)
+        (self.dir / "actions.jsonl").write_text("\n".join(json.dumps(a) for a in ACTIONS.values()))
+        self.sock = self.dir / "s1.sock"
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(str(self.sock))
+        self.sock.chmod(0o600)
+        self.srv.listen(4)
+        self.seen: list[str] = []
+        self.stop = False
+
+        def serve():
+            while not self.stop:
+                try:
+                    c, _ = self.srv.accept()
+                except OSError:
+                    return
+                with c:
+                    line = c.makefile().readline().strip()
+                    self.seen.append(line)
+                    if line.startswith('{"op"'):
+                        c.sendall(b'{"ok": true}\n')
+                    else:
+                        c.sendall(json.dumps({"route": {"label": "act", "p": 1.0}, "text": line,
+                                              "intent": {"label": "os.volume_step", "p": 0.97}}).encode() + b"\n")
+        self.t = threading.Thread(target=serve, daemon=True)
+        self.t.start()
+        self.env = unittest.mock.patch.dict(os.environ, {"OBUNTU_S1_SOCKET": str(self.sock)})
+        self.env.start()
+
+    def tearDown(self):
+        self.stop = True
+        self.env.stop()
+        self.srv.close()
+        self.tmp.cleanup()
+
+    def test_answers_come_from_the_daemon_without_starting_a_process(self):
+        m = s1.S1(self.dir, "/nonexistent/obuntu-s1", daemon=True)   # would fail if it spawned anything
+        with unittest.mock.patch.object(s1.shutil, "which", which_all):
+            self.assertEqual(m.suggest("volume up")["argv"][-1], "10%+")
+        self.assertEqual(self.seen, ["volume up"])
+        self.assertIsNone(m._proc)
+
+    def test_a_socket_others_can_reach_is_not_trusted(self):
+        self.sock.chmod(0o666)
+        m = s1.S1(self.dir, "/nonexistent/obuntu-s1", daemon=True)
+        self.assertIsNone(m.predict("volume up"))
+        self.assertEqual(self.seen, [])
+
+    def test_missing_daemon_and_binary_is_harmless_and_does_not_retry_every_call(self):
+        self.sock.unlink()
+        m = s1.S1(self.dir, "/nonexistent/obuntu-s1", daemon=True)
+        self.assertIsNone(m.predict("volume up"))
+        first = m._daemon_failed_at
+        self.assertGreater(first, 0)
+        self.assertIsNone(m.predict("volume down"))
+        self.assertEqual(m._daemon_failed_at, first)                    # inside the retry back-off
+
+    def test_off_by_default_for_direct_construction(self):
+        m = s1.S1(self.dir, "/nonexistent/obuntu-s1")
+        self.assertFalse(m.daemon)
 
 
 if __name__ == "__main__":

@@ -26,21 +26,34 @@ PanelWindow {
     property bool discardHint: false
     property bool grabArm: true
     readonly property bool dirty: open && (filter !== "" || JSON.stringify(values) !== pristine)
+    // A password form (or one that asks to stay) never closes on an outside click: clicking away to
+    // check something must not throw away a polkit / sudo request (it would be refused as "dismissed").
+    readonly property bool sticky: !!(spec && (spec.keep_open || (spec.fields || []).some(f => f && f.type === "password")))
     function outsideClick() {
-        if (!form.dirty) { form.finish(false); return; }
+        if (!form.dirty && !form.sticky) { form.finish(false); return; }
         form.discardHint = true;
         hintTimer.restart();
     }
     Timer { id: hintTimer; interval: 4000; onTriggered: form.discardHint = false }
     HyprlandFocusGrab {
         windows: [form]
-        active: form.open && form.grabArm
+        active: form.shown && form.grabArm
         onCleared: {
             form.outsideClick();
             if (form.open) { form.grabArm = false; Qt.callLater(() => form.grabArm = true); }   // still open: re-arm
         }
     }
     readonly property var fields: (spec && spec.fields) || []
+    // spec.icon is a glyph, or one of these names (callers outside the shell can't type Nerd Font glyphs);
+    // an unknown plain word is not drawn as text
+    readonly property var iconNames: ({ lock: "󰌾", key: "󰌋", password: "󰌋", warning: "󰀦", info: "󰋼", question: "󰘥",
+                                        phone: "󰏲", shield: "󰒃", usb: "󰕓", trash: "󰆴", download: "󰇚" })
+    readonly property string iconGlyph: {
+        const i = spec && spec.icon ? String(spec.icon) : "";
+        if (i === "") return "";
+        if (iconNames[i] !== undefined) return iconNames[i];
+        return /^[A-Za-z0-9_-]+$/.test(i) ? "" : i;
+    }
     // A form whose only question is one choice (e.g. "Add a VPN: pick a type")
     // commits on the first click / Enter / Space: no separate OK press.
     // Off for danger forms, or with "quick_pick": false in the spec.
@@ -54,13 +67,19 @@ PanelWindow {
         if (form.quickPick) form.finish(true);
     }
 
-    visible: open
+    // A password prompt (polkit, keyring, pinentry) always wins: the form hides and
+    // lets go of the keyboard while it is up, then comes back with its answers intact.
+    readonly property bool shown: open && !FocusGuard.authOpen
+    readonly property bool exclusive: true         // other panels close when it shows
+    onShownChanged: if (shown) { FocusGuard.popupOpened(form); focusRetry.step = 0; focusRetry.restart(); }
+    visible: shown
     anchors { top: true; bottom: true; left: true; right: true }
     color: "transparent"
     exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "obuntu-form"
-    WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    // Pending answers wait: the lock screen (and the moment after unlocking) is not interrupted
+    WlrLayershell.keyboardFocus: (shown && !FocusGuard.keysBlocked) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
     function optsOf(f) {
         return (f.options || []).map(o => typeof o === "object" ? o : ({ value: String(o), label: String(o) }));
@@ -89,6 +108,31 @@ PanelWindow {
         form.pristine = JSON.stringify(v);
         form.discardHint = false;
         focusTimer.restart();
+        focusRetry.step = 0;
+        focusRetry.restart();
+    }
+
+    // The layer's keyboard focus arrives a moment after it maps (the compositor grants it
+    // asynchronously), so the first Esc could go nowhere. Re-assert focus on the form at
+    // 50 / 150 / 350 ms, but only if nothing inside it holds focus: never steal it from
+    // a text box (or button) the person already clicked or tabbed to.
+    function reassertFocus() {
+        if (!form.open) return;
+        const cur = keys.Window.activeFocusItem;
+        if (cur && cur !== keys && cur !== form.contentItem) return;   // a control already has focus
+        const first = fieldCol.firstInput() || Theme.firstFocusable(card);
+        if (first) first.forceActiveFocus(Qt.TabFocusReason); else keys.forceActiveFocus();
+    }
+    Timer {
+        id: focusRetry
+        property int step: 0
+        readonly property var delays: [50, 100, 200]      // cumulative 50 / 150 / 350 ms
+        interval: delays[Math.min(step, 2)]
+        onTriggered: {
+            form.reassertFocus();
+            step += 1;
+            if (step < delays.length && form.open) restart();
+        }
     }
 
     function setValue(id, val) {
@@ -171,10 +215,10 @@ PanelWindow {
                 Layout.fillWidth: true
                 spacing: 12
                 Rectangle {
-                    visible: !!(form.spec && form.spec.icon)
+                    visible: form.iconGlyph !== ""
                     width: 36; height: 36; radius: Theme.radius
                     color: Theme.alpha(form.spec && form.spec.danger ? Theme.c.red : Theme.c.accent, 0.16)
-                    Text { anchors.centerIn: parent; text: (form.spec && form.spec.icon) || ""; color: form.spec && form.spec.danger ? Theme.c.red : Theme.c.accent; font.family: Theme.mono; font.pixelSize: 18 }
+                    Text { anchors.centerIn: parent; text: form.iconGlyph; color: form.spec && form.spec.danger ? Theme.redText : Theme.c.accent; font.family: Theme.mono; font.pixelSize: 18 }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true

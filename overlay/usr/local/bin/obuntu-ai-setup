@@ -2,7 +2,7 @@
 # obuntu-ai-setup: one click to install an AI coding CLI and sign in to it.
 #
 #   obuntu-ai-setup                 pick a tool from a list
-#   obuntu-ai-setup <tool>          claude | codex | gemini | copilot | cursor | opencode | antigravity | kiro
+#   obuntu-ai-setup <tool>          claude | codex | gemini | grok | copilot | cursor | opencode | antigravity | kiro
 #   obuntu-ai-setup <tool> --account ID   sign in to an extra account (obuntu-ai-accounts)
 #
 # 1. Installs the CLI for you (into ~/.local, no password) with progress in the top bar.
@@ -19,6 +19,7 @@ TOOLS=(
   "claude|Claude Code|claude-code|claude|claude auth login|claude-sub"
   "codex|OpenAI Codex|codex-cli|codex|codex login|codex-sub"
   "gemini|Google Gemini CLI|gemini-cli|gemini|gemini|gemini-sub"
+  "grok|xAI Grok|grok-cli|grok|grok login|grok-sub"
   "copilot|GitHub Copilot CLI|copilot-cli|copilot|copilot|copilot-sub"
   "cursor|Cursor Agent|cursor-cli|cursor-agent|cursor-agent login|cursor-sub"
   "opencode|OpenCode|opencode|opencode|opencode auth login|opencode-sub"
@@ -34,6 +35,7 @@ signed_in() {   # best-effort check; unknown counts as "not signed in"
     claude)  claude auth status --json 2>/dev/null | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("loggedIn") else 1)' ;;
     codex)   codex login status >/dev/null 2>&1 ;;
     gemini)  [[ -s "$HOME/.gemini/oauth_creds.json" ]] ;;
+    grok)    [[ -s "${GROK_HOME:-$HOME/.grok}/auth.json" ]] ;;
     cursor)  cursor-agent status 2>/dev/null | grep -qi 'logged in' && ! cursor-agent status 2>/dev/null | grep -qi 'not logged in' ;;
     antigravity) agy login --status >/dev/null 2>&1 ;;
     opencode) opencode auth list 2>/dev/null | grep -qiE 'oauth|api' ;;
@@ -84,7 +86,7 @@ if [[ -z "$id" ]]; then
   id="$(pick_tool)" || exit 0
   [[ -n "$id" ]] || exit 0
 fi
-row="$(lookup "$id")" || { echo "Unknown tool: $id (try: claude, codex, gemini, copilot, cursor, opencode, antigravity, kiro)" >&2; exit 2; }
+row="$(lookup "$id")" || { echo "Unknown tool: $id (try: claude, codex, gemini, grok, copilot, cursor, opencode, antigravity, kiro)" >&2; exit 2; }
 label="$(field "$row" 1)"; item="$(field "$row" 2)"; cli="$(field "$row" 3)"; login="$(field "$row" 4)"; hub="$(field "$row" 5)"
 acct=""; [[ "${2:-}" == "--account" ]] && acct="${3:-}"
 acct_arg=""; [[ -n "$acct" ]] && acct_arg=" --account '$acct'"

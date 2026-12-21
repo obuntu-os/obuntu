@@ -161,6 +161,20 @@ def summary(t):
     return {k: v for k, v in t.items() if k != "events"}
 
 
+STATE_OF = {"running": "running", "queued": "waiting", "waiting": "waiting", "stopped": "waiting", "limited": "waiting",
+            "done": "done", "applied": "done", "discarded": "done", "failed": "failed"}
+
+
+def with_tree(s, t, events=False):
+    """The orchestration fields of the contract, derived like the real backend does."""
+    x = dict(t) if events else summary(t)
+    x.setdefault("state", STATE_OF.get(t["status"], "waiting"))
+    x["children"] = [c["id"] for c in s["threads"] if c.get("parent") == t["id"]]
+    x.setdefault("tokens", {"in": 1500, "out": 400, "estimated": False})
+    x["tokens_total"] = x["tokens"]
+    return x
+
+
 ACCOUNTS = [
     {"id": "claude", "provider": "claude", "label": "Claude", "signed_in": True, "kind": "subscription",
      "models": ["opus", "sonnet", "haiku"]},
@@ -216,7 +230,29 @@ def threads(args):
     cmd, rest = args[0], args[1:]
     s = load()
     if cmd == "list":
-        out(sorted((summary(t) for t in s["threads"]), key=lambda t: t["updated_at"], reverse=True))
+        out(sorted((with_tree(s, t) for t in s["threads"] if "--all" in rest or not t.get("archived")),
+                   key=lambda t: t["updated_at"], reverse=True))
+    if cmd == "import":
+        src = opt(rest, "--from", "claude")
+        if "--list" in rest:
+            out({"source": src, "label": src, "found": True, "sessions": [
+                {"id": "imp-1", "title": "Fix the login bug", "project": "/home/demo/app", "updated": "2026-12-14T09:00:00Z",
+                 "messages": 14, "model": "sonnet", "imported": any(t.get("imported", {}).get("id") == "imp-1" for t in s["threads"])},
+                {"id": "imp-2", "title": "Explain the build", "project": "/home/demo/other", "updated": "2026-12-10T09:00:00Z",
+                 "messages": 4, "model": "sonnet", "imported": False}]})
+        done = []
+        for i, sid in enumerate(a for j, a in enumerate(rest) if j and rest[j - 1] == "--id"):
+            s["n"] += 1
+            t = {"id": f"th-{s['n']:04x}", "title": "Imported " + sid, "project": "/home/demo/app", "provider": "claude-sub",
+                 "provider_label": "Claude", "account": "claude", "model": "sonnet", "status": "done", "state": "done",
+                 "updated_at": now(), "sandbox": False, "needs_user": None, "pinned": None, "group": "Imported",
+                 "imported": {"from": src, "id": sid}, "events": []}
+            add(t, "user", "imported question")
+            add(t, "assistant", "imported answer")
+            s["threads"].append(t)
+            done.append({"id": t["id"], "title": t["title"], "messages": 2, "redacted": 1})
+        save(s)
+        out({"source": src, "imported": done, "failed": []})
     if cmd == "watch":
         seen = {t["id"]: (t["events"][-1]["seq"] if t["events"] else 0) for t in s["threads"]}
         mt = 0.0
@@ -256,7 +292,39 @@ def threads(args):
         fail(f"threads {cmd}: missing thread id")
     t = find(s, rest[0])
     if cmd == "show":
-        out(t)
+        out(with_tree(s, t, events=True))
+    if cmd == "delegate":
+        s["n"] += 1
+        c = {"id": f"th-{s['n']:04x}", "title": (prompt_arg(rest).strip().splitlines() or ["Sub-thread"])[0][:60], "project": t["project"],
+             "provider": "claude-sub", "provider_label": "Claude", "account": "claude", "model": "haiku", "status": "running",
+             "state": "running", "updated_at": now(), "sandbox": True, "needs_user": None, "pinned": None, "parent": t["id"],
+             "group": t.get("group"), "tier": opt(rest, "--tier", "auto"), "tokens": {"in": 800, "out": 120, "estimated": True},
+             "events": []}
+        add(c, "user", prompt_arg(rest))
+        s["threads"].append(c)
+        save(s)
+        out({"id": c["id"], "parent": t["id"], "tier": c["tier"]})
+    if cmd in ("queue", "steer"):
+        add(t, "user", prompt_arg(rest), {"queued": cmd == "queue"})
+        save(s)
+        out({"ok": True, "queued" if cmd == "queue" else "steered": True})
+    if cmd in ("cancel", "retry", "archive", "unarchive", "settle"):
+        if cmd == "archive" or cmd == "settle":
+            t["archived"] = True
+        if cmd == "unarchive":
+            t["archived"] = False
+        if cmd == "cancel":
+            t["status"], t["state"] = "stopped", "waiting"
+            for c in s["threads"]:
+                if c.get("parent") == t["id"]:
+                    c["status"], c["state"] = "stopped", "waiting"
+        add(t, "status", f"{cmd} (mock)")
+        save(s)
+        out({"ok": True})
+    if cmd == "group":
+        t["group"] = (rest[1] if len(rest) > 1 and not rest[1].startswith("--") else "") or None
+        save(s)
+        out({"ok": True, "group": t["group"], "threads": [t["id"]]})
     if cmd == "send":
         add(t, "user", prompt_arg(rest))
         add(t, "assistant", "(mock backend) Got it.")

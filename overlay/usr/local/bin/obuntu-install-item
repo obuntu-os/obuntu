@@ -127,6 +127,11 @@ install_action() {
       npm_user_install @google/gemini-cli
       obuntu-ai agents sync-mcp 2>/dev/null || true
       ;;
+    grok-cli)
+      echo "Installing xAI Grok Build CLI (sign in with your Grok account in the browser, or use an xAI API key)..."
+      as_desktop_user 'curl -fsSL https://x.ai/cli/install.sh | bash'
+      obuntu-ai agents sync-mcp 2>/dev/null || true
+      ;;
     opencode)
       echo "Installing OpenCode multi-provider CLI agent..."
       as_desktop_user 'curl -fsSL https://opencode.ai/install | bash'
@@ -289,6 +294,14 @@ install_action() {
     kotlin)
       echo "Installing Java 21 + Kotlin with mise for your user..."
       mise_user "java@temurin-21 kotlin@latest"
+      ;;
+    malware|malware-light)
+      echo "Turning on malware protection (Light): ClamAV + rkhunter from Ubuntu, scheduled scans..."
+      obuntu-malware mode light
+      ;;
+    malware-full)
+      echo "Turning on malware protection (Full): ClamAV daemon + on-access scanning of Downloads and USB drives..."
+      obuntu-malware mode full
       ;;
     hyprscrolling)
       echo "Installing the scrolling window layout plugin for Hyprland..."

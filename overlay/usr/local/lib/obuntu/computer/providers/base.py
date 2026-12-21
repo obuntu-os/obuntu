@@ -123,6 +123,12 @@ class Observation:
     geometry: Geometry = dataclasses.field(default_factory=Geometry)
     url: str = ""
     cursor: tuple[int, int] | None = None
+    # Same accessibility text (and picture) as the previous step: adapters that keep the
+    # conversation (one CLI per task) send a one-line "unchanged" note instead of it again.
+    screen_unchanged: bool = False
+    # Confidential apps visible on the captured workspace (cloud_guard). Set by the loop; the
+    # adapters re-check the active window too, so a picture can never leave with one of them on it.
+    blocked_apps: list[str] = dataclasses.field(default_factory=list)
 
     @property
     def has_image(self) -> bool:
@@ -232,6 +238,49 @@ class StepResult:
         return [a for a in self.actions if a.approval_reason]
 
 
+def _num(d: Any, *path: str) -> int:
+    for k in path:
+        if not isinstance(d, dict):
+            return 0
+        d = d.get(k)
+    try:
+        return max(0, int(d or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def normalize_usage(usage: dict[str, Any] | None) -> dict[str, Any]:
+    """Token counts from any provider's usage block -> {in, out, cached, estimated}; {} if none.
+    Anthropic (input/output/cache_read_input_tokens, also the claude CLI's result event), OpenAI
+    Responses and Chat (input/prompt, output/completion, *_details.cached_tokens), Gemini
+    (usageMetadata) and Ollama (prompt_eval_count/eval_count). Counts only, never content."""
+    u = usage or {}
+    if not isinstance(u, dict) or not u:
+        return {}
+    if "promptTokenCount" in u or "candidatesTokenCount" in u:
+        tin, tout, cached = _num(u, "promptTokenCount"), _num(u, "candidatesTokenCount"), _num(u, "cachedContentTokenCount")
+    elif "prompt_eval_count" in u or "eval_count" in u:
+        tin, tout, cached = _num(u, "prompt_eval_count"), _num(u, "eval_count"), 0
+    elif "prompt_tokens" in u or "completion_tokens" in u:
+        tin, tout = _num(u, "prompt_tokens"), _num(u, "completion_tokens")
+        cached = _num(u, "prompt_tokens_details", "cached_tokens")
+    elif "input_tokens" in u or "output_tokens" in u or "in" in u:
+        if "in" in u:
+            tin, tout, cached = _num(u, "in"), _num(u, "out"), _num(u, "cached")
+        else:
+            tout = _num(u, "output_tokens")
+            cached = _num(u, "cache_read_input_tokens") or _num(u, "input_tokens_details", "cached_tokens")
+            tin = _num(u, "input_tokens")
+            if "cache_read_input_tokens" in u or "cache_creation_input_tokens" in u:
+                # Anthropic counts cache reads/writes outside input_tokens; OpenAI includes them.
+                tin += _num(u, "cache_read_input_tokens") + _num(u, "cache_creation_input_tokens")
+    else:
+        return {}
+    if not (tin or tout):
+        return {}
+    return {"in": tin, "out": tout, "cached": min(cached, tin), "estimated": bool(u.get("estimated"))}
+
+
 @dataclasses.dataclass
 class ActionOutcome:
     """What happened when the loop ran one PilotAction; fed back on the next step."""
@@ -295,6 +344,14 @@ def policy_allows_kind(provider_id: str, kind: str, policy: dict[str, Any]) -> t
     if approved and provider_id not in approved and provider_id.split("-")[0] not in approved:
         return False, f"{provider_id} is not on the approved provider list."
     return True, "allowed"
+
+
+def _guard_hits(obs: Observation, policy: dict[str, Any]) -> list[str]:
+    try:
+        from .. import cloud_guard
+        return cloud_guard.blocked_apps([], obs.active_window or {}, policy=policy)
+    except Exception:
+        return []
 
 
 def cloud_screenshots_allowed(policy: dict[str, Any]) -> bool:
@@ -442,6 +499,13 @@ class PilotProvider:
 
     def guard_observation(self, obs: Observation, policy: dict[str, Any]) -> Observation:
         """Strip or refuse the screenshot according to policy. Called before every request."""
+        if self.sends_screenshots_off_device():
+            hits = list(obs.blocked_apps) or _guard_hits(obs, policy)
+            if hits:
+                if self.needs_screenshot:
+                    raise PrivacyBlocked(f"{self.label}: no screenshot sent, blocked sensitive app visible: "
+                                         f"{', '.join(hits)}")
+                return dataclasses.replace(obs, screenshot_b64="", blocked_apps=hits) if obs.has_image else obs
         if obs.has_image and self.sends_screenshots_off_device() and not cloud_screenshots_allowed(policy):
             if self.needs_screenshot:
                 raise PrivacyBlocked(f"{self.label}: screenshots may not leave this computer (policy)")
@@ -451,6 +515,14 @@ class PilotProvider:
     # --- lifecycle -------------------------------------------------------------
     def start(self, goal: str) -> Session:
         return Session(goal=goal, provider_id=self.id, model=self.model)
+
+    def escalate(self, session: Session, why: str = "") -> bool:
+        """A step failed or kept repeating: move the rest of this task to a bigger model, if this
+        backend picked a small one itself. True when it changed."""
+        return False
+
+    def close(self, session: Session) -> None:
+        """End of task: release anything kept for the session (e.g. a persistent CLI). Idempotent."""
 
     def step(self, session: Session, obs: Observation, policy: dict[str, Any] | None = None) -> StepResult:
         policy = policy or default_policy()

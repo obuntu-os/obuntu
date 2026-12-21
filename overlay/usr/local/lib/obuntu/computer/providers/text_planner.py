@@ -78,4 +78,8 @@ class TextOnlyPlanner(PilotProvider):
         el = str(obj.get("element_id") or "")
         if el and el != "none" and obs.element_ids and el not in obs.element_ids:
             raise ProviderError(f"model picked {el!r}, which is not on screen")
-        return _single(jsonplan.to_action(obj, obs, mode="elements"), label)
+        res = _single(jsonplan.to_action(obj, obs, mode="elements"), label)
+        # chat_complete already wrote this call to the usage log; the loop only adds it to the task.
+        res.usage = {"in": (len(prompt) + len(jsonplan.ELEMENTS_SYSTEM)) // 4, "out": len(raw) // 4,
+                     "estimated": True, "recorded": not self._injected}
+        return res

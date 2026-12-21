@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Stand-in for obuntu-privacy in the offscreen QML smoke test: tracks camera mode in $HOME/camera-mode."""
+import json
+import os
+import pathlib
+import sys
+
+state_file = pathlib.Path(os.environ.get("HOME", "/tmp")) / "camera-mode"
+log_file = pathlib.Path(os.environ.get("HOME", "/tmp")) / "calls-obuntu-privacy.log"
+
+
+def get_mode() -> str:
+    try:
+        m = state_file.read_text().strip()
+        if m in ("on", "off", "kept_off"):
+            return m
+    except OSError:
+        pass
+    return "on"
+
+
+a = sys.argv[1:]
+if a[:2] == ["camera", "mode"]:
+    print(get_mode())
+elif a[:2] == ["camera", "status"]:
+    m = get_mode()
+    if "--json" in a:
+        print(json.dumps({"camera": "on" if m == "on" else "off", "kept_off": m == "kept_off"}))
+    else:
+        print("on" if m == "on" else "off")
+elif a[:2] == ["camera", "on"]:
+    state_file.write_text("on\n")
+    with log_file.open("a") as f:
+        f.write(" ".join(a) + "\n")
+elif a[:2] == ["camera", "off"]:
+    state_file.write_text("kept_off\n" if "--keep" in a else "off\n")
+    with log_file.open("a") as f:
+        f.write(" ".join(a) + "\n")
+else:
+    sys.exit(0)

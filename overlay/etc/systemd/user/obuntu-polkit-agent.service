@@ -1,0 +1,36 @@
+[Unit]
+Description=Obuntu polkit authentication agent: root and permission prompts at the desk and on a paired phone (optional; obuntu-phone polkit on)
+Documentation=file:///usr/local/bin/obuntu-polkit-agent
+After=graphical-session.target
+PartOf=graphical-session.target
+# Off by default: only `obuntu-phone polkit on` enables it. ExecCondition also stops it when phone prompts are switched off or
+# organisation policy forbids them, without a failed unit. hyprpolkitagent steps aside while this runs and ExecStopPost
+# starts it again however this ends (stop, crash, kill): the desk is never left without a password prompt.
+StartLimitIntervalSec=60
+StartLimitBurst=4
+
+[Service]
+Type=simple
+ExecCondition=/usr/local/bin/obuntu-polkit-agent allowed
+ExecStart=/usr/local/bin/obuntu-polkit-agent run
+ExecStopPost=-/usr/local/bin/obuntu-polkit-agent restore
+Restart=on-failure
+RestartSec=3
+UMask=0077
+LimitCORE=0
+MemoryMax=128M
+TasksMax=48
+# no NoNewPrivileges: the agent runs polkit's setuid helper
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=-%h/.config/obuntu -%h/.local/state/obuntu
+
+[Install]
+WantedBy=graphical-session.target

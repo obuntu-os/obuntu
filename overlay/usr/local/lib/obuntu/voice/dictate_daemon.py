@@ -37,6 +37,7 @@ import signal
 import socket
 import subprocess
 import sys
+import shutil
 import threading
 import time
 
@@ -45,8 +46,11 @@ if not __package__:  # run as a file: import voice.* from lib/obuntu, not from t
 from voice import dictate_live as dl  # noqa: E402  (focus detection, voice edits, typing)
 from voice import engine as ve  # noqa: E402  (Obuntu Voice: models, cleanup, actions)
 from voice import router as vr  # noqa: E402
+from voice import onekey as ok  # noqa: E402  (one key, no modes: type / edit / act / Pilot in one local step)
 from voice import store as vs  # noqa: E402
 from voice import profiles as vp  # noqa: E402  (who is speaking; per-person replies and permissions)
+from voice import turn as vt  # noqa: E402  (end-of-turn detection: optional)
+from voice import duck as vd  # noqa: E402  (turn other apps down while listening: optional)
 from computer import amend as am  # noqa: E402  (change of plan while Pilot works)
 
 try:  # fast on-device command model (Experimental; off unless obuntu-s1 + its model are installed)
@@ -76,10 +80,24 @@ def on_ac_power() -> bool:
     return any((p / "online").exists() and (p / "online").read_text().strip() == "1" for p in mains)
 
 
+def focus_ctx(focus: dict) -> dict:
+    """The one-key context from a focus reading: text box? password box? terminal? is the screen locked?"""
+    locked = False
+    try:
+        import lockstate
+        locked = bool(lockstate.is_locked())
+    except Exception:  # noqa: BLE001
+        pass
+    return {"editable": bool(focus.get("editable")), "password": bool(focus.get("password")),
+            "app": focus.get("app", ""), "locked": locked,
+            "app_kind": vr.app_kind(focus.get("window_class") or focus.get("app", ""))}
+
+
 class Hud:
     def __init__(self):
         self.state = {"state": "idle", "level": 0.0, "levels": [], "seconds": 0, "text": "",
-                      "app": "", "target": "", "device": "", "message": ""}
+                      "app": "", "target": "", "device": "", "message": "",
+                      "decision": "", "label": "", "can_undo": False, "can_stop": False}
         self.lock = threading.Lock()
         self.last_write = 0.0
 
@@ -176,7 +194,8 @@ class Dictation:
         import numpy as np
         audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
         try:
-            return (self._adapter_model(speaker) or self.model).transcribe(audio, vocab)
+            return vp.apply_corrections((self._adapter_model(speaker) or self.model).transcribe(audio, vocab),
+                                        (speaker or {}).get("corrections"))
         except Exception as e:  # noqa: BLE001
             print(f"dictate_daemon: transcribe failed: {e}", file=sys.stderr)
             return ""
@@ -247,36 +266,42 @@ class Dictation:
                     return "approval"
         if focus is None:
             focus = ve.focus_context()
-        ctx = {"editable": bool(focus.get("editable")) and not focus.get("password"), "app": focus.get("app", ""),
-               "app_kind": vr.app_kind(focus.get("window_class") or focus.get("app", ""))}
+        flipped = ok.flip_phrase(text)
+        if flipped and self.last and time.monotonic() - self.last.get("t", 0) <= 30 and not self.last.get("pending"):
+            return self._flip_by_voice(flipped)
+        ctx = self._ctx(focus)
         self.cleaner.llm.warm()
         self.hud.set(force=True, state="thinking", mode="voice", text=text[-120:], message="Thinking…",
-                     route="", answer="", can_flip=False, level=0.0)
+                     route="", answer="", can_flip=False, level=0.0, decision="", label="", can_undo=False, can_stop=False)
         if ve.setting("assistant_enabled") is False:
             r = {"kind": "text", "payload": text, "action": None, "forced": True, "score": -1.0, "text": text,
-                 "reason": "voice commands are off"}
+                 "reason": "voice commands are off", "decision": "type", "label": "Typed", "edit": "", "s1": "", "ms": 0}
         else:
-            r = vr.route(text, ctx, classify=ve.make_classifier(self.assistant))
+            r = ok.decide(text, ctx)
         print(f"obuntu-voice: {source}: {r['kind']} ({r['reason']}) {text!r}", file=sys.stderr, flush=True)
         if r["kind"] in ("ignore", "stop"):
+            if r["kind"] == "stop":
+                try:
+                    from voice import speak as vsp
+                    vsp.stop_all()                                   # "stop" also silences a spoken reply
+                except Exception:  # noqa: BLE001
+                    pass
             self.hud.set(force=True, state="done", route="", message="Didn't catch that" if r["kind"] == "ignore" else "Stopped")
             self._idle_later(2.0)
             return r["kind"]
         if r["kind"] == "wake":
             threading.Thread(target=lambda: self.start(mode="voice", autostop=True), daemon=True).start()
             return "wake"
+        if r["kind"] == "refuse":
+            self.hud.set(force=True, state="error", route="", answer="", can_flip=False, decision="refuse",
+                         label=r.get("label", ""), message=(r.get("note") or "Not done")[:200])
+            self._idle_later(4.0)
+            return "refused"
+        if r["kind"] == "edit":
+            return self._edit(r["edit"], focus, r)
         if r["kind"] == "text":
             return self._type(r["payload"], focus, r, speaker)
-        # a command: unsure ones get a short "Type instead" window first
-        unsure = not r["forced"] and r["score"] < 0.75
-        if unsure and ctx["editable"]:
-            self.flip_ev.clear()
-            self.last = {"pending": True, "route": r, "focus": focus, "t": time.monotonic()}
-            self.hud.set(force=True, state="pending", route="command", can_flip=True,
-                         message=ve.describe(r) + " — Alt+Space to type it instead")
-            if self.flip_ev.wait(float(ve.setting("grace_seconds"))):
-                self.last = {}
-                return self._type(text, focus, {**r, "kind": "text", "forced": True}, speaker)
+        # a command: no question asked, the pill says what was decided and "Type it instead" flips it
         self.last = {"pending": False, "kind": "command", "route": r, "focus": focus, "t": time.monotonic(), "text": text,
                      "speaker": speaker}
         res = self._run_command(r, speaker)
@@ -290,6 +315,8 @@ class Dictation:
                         "result": (res.get("say") or "")[:600], "ok": res.get("ok"), "source": source,
                         "app": ctx.get("app", ""), "reason": r["reason"], **vp.history_tag(speaker)})
         self.hud.set(force=True, state="answer" if answer else ("done" if res["ok"] else "error"), route="command",
+                     decision=r.get("decision", ""), label=r.get("label", ""),
+                     can_stop=bool(res.get("ok") and (r.get("action") or {}).get("type") == "agent" and not res.get("dry_run")),
                      message=vp.personalise(res["say"], speaker, bool(res["ok"]), "answer" if answer else "quick")[:200],
                      answer=answer[:600], can_flip=bool(ctx["editable"] and not r["forced"]),
                      speaker=(speaker or {}).get("display_name") or "")
@@ -322,7 +349,12 @@ class Dictation:
 
     def _type(self, words: str, focus: dict, r: dict, speaker: dict | None = None) -> str:
         # Never type into a different window than the one you were talking to
-        editable = bool(focus.get("editable")) and not focus.get("password") and ve.same_window(focus)
+        if focus.get("password"):                 # never typed, never copied
+            self.hud.set(force=True, state="error", route="", answer="", can_flip=False, decision="refuse",
+                         label="Not typed: password field", message="Won't type into a password field", text="")
+            self._idle_later(4.0)
+            return "refused"
+        editable = bool(focus.get("editable")) and ve.same_window(focus)
         edited = dl.apply_voice_edits(words)
         self.hud.set(force=True, state="thinking", route="text", message="Cleaning up…" if self.cleaner and self.cleaner.llm.available else "Typing…")
         cleaned, how = self.cleaner.clean(edited) if self.cleaner else (ve.rule_cleanup(edited), "rules")
@@ -346,12 +378,74 @@ class Dictation:
                         **vp.history_tag(speaker)})
         self.last = {"pending": False, "kind": "text", "typed": out if editable else "", "text": words, "speaker": speaker,
                      "focus": focus, "t": time.monotonic(), "route": r}
+        if editable and out and not DRY_RUN:
+            self.typed_stack = (getattr(self, "typed_stack", []) + [(out, focus, time.monotonic())])[-8:]
         msg = ("Test run: nothing typed" if DRY_RUN else vp.personalise(f"Typed ({how})", speaker) if editable
                else "No text box focused: copied, paste with Ctrl+V")
         self.hud.set(force=True, state="done", route="text", text=out.strip()[-120:], message=msg,
-                     can_flip=not r.get("forced"))
+                     decision="type" if editable else "copy", label="Typed" if editable else "Copied",
+                     can_undo=bool(editable and not DRY_RUN), can_stop=False, can_flip=not r.get("forced"))
         self._idle_later(6.0 if not r.get("forced") else 2.5)
         return "text"
+
+    # ---- one key: context, editing phrases, undo, stop, "no, type it" ----
+    def _ctx(self, focus: dict) -> dict:
+        return focus_ctx(focus)
+
+    def _edit(self, op: str, focus: dict, r: dict) -> str:
+        """An editing phrase acts inside the text box: new line, new paragraph, send, delete that."""
+        if op == "undo_last":
+            res = self.undo()
+            self.hud.set(force=True, state="done", route="text", decision="edit", label=r.get("label", ""), message=res,
+                         can_undo=bool(getattr(self, "typed_stack", [])), can_flip=False)
+            self._idle_later(3.0)
+            return "edit"
+        if ve.same_window(focus) and not DRY_RUN and shutil.which("wtype"):
+            time.sleep(0.15)
+            keys = {"newline": [["-M", "shift", "-k", "Return", "-m", "shift"]],
+                    "paragraph": [["-M", "shift", "-k", "Return", "-m", "shift"]] * 2,
+                    "send": [["-k", "Return"]]}.get(op, [])
+            for k in keys:
+                subprocess.run(["wtype", *k], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.hud.set(force=True, state="done", route="text", decision="edit", label=r.get("label", ""),
+                     message="Test run: nothing typed" if DRY_RUN else r.get("label", "Done"), can_undo=False, can_flip=False)
+        self._idle_later(2.5)
+        return "edit"
+
+    def undo(self) -> str:
+        """Take back the last text typed (pill Undo, "delete that"): only in the window it went into."""
+        stack = getattr(self, "typed_stack", [])
+        if not stack or time.monotonic() - stack[-1][2] > 600:
+            return "Nothing to undo"
+        out, focus, _t = stack[-1]
+        if not ve.same_window(focus):
+            return "That window isn't in front any more"
+        stack.pop()
+        if not DRY_RUN:
+            dl.emit_diff_wtype(len(out), "")
+        self.last = {}
+        self.hud.set(force=True, can_undo=bool(stack))
+        return "Took back what I typed"
+
+    def stop_action(self) -> str:
+        """Stop what the last request started (the Pilot task)."""
+        try:
+            am.post("cancel", "cancel")
+        except Exception:  # noqa: BLE001
+            pass
+        exe = shutil.which("obuntu-computer")
+        if exe and not DRY_RUN:
+            subprocess.Popen([exe, "stop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.hud.set(force=True, state="done", can_stop=False, decision="", label="", message="Stopped")
+        self._idle_later(2.0)
+        return "stopped"
+
+    def _flip_by_voice(self, want: str) -> str:
+        """"no, type it" after an action / "no, do it" after typing."""
+        kind = self.last.get("kind")
+        if want == "type" and kind == "command" or want == "do" and kind == "text":
+            return self.flip()
+        return "nothing to flip"
 
     def flip(self) -> str:
         """'I meant the other one' for the last voice result."""
@@ -365,6 +459,8 @@ class Dictation:
             typed = last.get("typed", "")
             if typed and not DRY_RUN and ve.same_window(last.get("focus", {})):
                 dl.emit_diff_wtype(len(typed), "")
+                if getattr(self, "typed_stack", []):
+                    self.typed_stack.pop()
             r = vr._command(last["text"], {"payload": last["text"], "text": last["text"], "score": 1.0}, forced=True, reason="you said it was a command")
             self.last = {}
             res = self._run_command(r, last.get("speaker"))
@@ -378,6 +474,8 @@ class Dictation:
             return "ran as command"
         if last.get("kind") == "command":
             self.last = {}
+            if (last.get("route", {}).get("action") or {}).get("type") == "agent":
+                self.stop_action()                 # it was already handed to the Pilot: stop that first
             self._type(last["text"], last["focus"], {"forced": True}, last.get("speaker"))
             return "typed instead"
         return "nothing to flip"
@@ -476,6 +574,7 @@ class Session:
         if self.mode == "voice":
             self.d._llms()
             self.d.cleaner.llm.warm()            # ready by the time you stop talking
+            threading.Thread(target=ok.warm, daemon=True).start()   # so is the decision model
         self.focus = ve.focus_context() if self.mode == "voice" else dl.detect_focused_input()
         if self.focus.get("password") and self.mode != "voice":
             self.hud.set(force=True, state="error", message="Won't dictate into a password field", text="")
@@ -498,7 +597,8 @@ class Session:
         self.hud.set(force=True, state="loading" if loading else "listening", text="", seconds=0,
                      app=self.focus.get("app", ""), target="field" if self.editable else "clipboard",
                      device=self.d.device, message="Loading voice model…" if loading else "", levels=[], level=0.0,
-                     mode=self.mode, route="", answer="", can_flip=False, speaker="", approval_token="")
+                     mode=self.mode, route="", answer="", can_flip=False, speaker="", approval_token="",
+                     decision="", label="", can_undo=False, can_stop=False)
         dl.write_live_state(True, "daemon", self.focus.get("app", ""), 0)   # top bar dot
         if self.mode == "voice":
             threading.Thread(target=self._worker, daemon=True).start()
@@ -549,6 +649,11 @@ class Session:
             if dec:
                 d.approval.decide(dec)
                 return
+        flipped = ok.flip_phrase(text)
+        if flipped and d is not None and getattr(d, "last", None) and not self.pending:
+            if time.monotonic() - d.last.get("t", 0) <= 30:
+                self._dispatch_flip(flipped)                   # "no, type it" / "no, do it" right after a decision
+                return
         kind = am.classify(text)
         owner = vp.task_owner() if speaker is not None else None
         foreign = not vp.may_amend(speaker, owner, text)    # someone else's running task
@@ -577,8 +682,9 @@ class Session:
             self.pending = ""
             self.stop_ev.set()
             return
-        if not self.pending and vr.instant_action(text):
-            # an instant command never types into a text box, whatever has focus
+        if not self.pending and vr.instant_action(text) and (
+                not self.focus.get("editable") or ok.decide(text, focus_ctx(self.focus))["kind"] == "command"):
+            # an instant command never types into a text box; in a text box it needs the one-key rule to say "clear command"
             self._dispatch(text, {**self.focus, "editable": False})
             return
         prev = getattr(self, "pending_speaker", None)
@@ -593,6 +699,10 @@ class Session:
             pend, self.pending = self.pending, ""
             self.task_started = True
             self._dispatch(pend, {**self.focus, "editable": False}, getattr(self, "pending_speaker", None))
+
+    def _dispatch_flip(self, want: str):
+        self.acted = True
+        threading.Thread(target=lambda: self.d._flip_by_voice(want), daemon=True).start()
 
     def _flush_pending(self):
         if self.pending:
@@ -661,6 +771,17 @@ class Session:
         voice = self.mode == "voice"
         pause_commit = float(ve.setting("voice_pause") or PAUSE_COMMIT) if voice else PAUSE_COMMIT
         followup = float(ve.setting("followup_seconds") or 0) if voice else 0.0
+        # Silero VAD + Smart Turn when installed (voice sessions only): waits through a pause mid-sentence, answers fast at a real end.
+        eot = vt.EndOfTurn.load() if voice and ve.setting("turn_detection") != "off" else None
+        if voice and vs.get("speak_replies"):
+            try:
+                from voice import speak as vsp
+                vsp.warm()                                           # load the voice while you are still talking
+            except Exception:  # noqa: BLE001
+                pass
+        ducker = vd.Ducker.from_settings() if voice else None       # setting duck_media (off by default)
+        if ducker is not None:
+            ducker.duck()
         assert self.proc and self.proc.stdout
         try:
             while not self.stop_ev.is_set() and time.monotonic() - t0 < MAX_SEC:
@@ -676,7 +797,14 @@ class Session:
                 level = min(1.0, math.log10(1 + rms / 30) / 3)
                 self.levels = (self.levels + [round(level, 3)])[-28:]
                 now = time.monotonic()
+                if ducker is not None:
+                    ducker.refresh()
                 speaking = rms >= floor
+                if eot is not None:
+                    try:
+                        speaking = eot.feed(buf) or (speaking and not eot.heard)    # the VAD decides once it has heard speech
+                    except Exception:  # noqa: BLE001
+                        eot = None                                                 # a broken model never stops listening
                 if speaking:
                     last_voice, heard = now, True
                     if voice and now - self.last_speak_note > 0.5:
@@ -692,7 +820,8 @@ class Session:
                                  seconds=int(now - t0), device=self.d.device,
                                  message=("" if ready else "Loading voice model… keep talking")
                                  or ("Listening for the next thing…" if self.acted else ""))
-                if voice and self.pending and not self.phrase and now - last_voice >= 1.2:
+                if voice and self.pending and not self.phrase and (
+                        eot.done(legacy_pause=1.2) if eot is not None and not speaking else now - last_voice >= 1.2):
                     self._flush_pending()           # a longer request is finished: run it, keep listening
                 if self.autostop and not self.stop_ev.is_set():
                     if followup > 0 and self.acted:
@@ -706,7 +835,7 @@ class Session:
                         self.stop_ev.set()
                 if not ready or not self.phrase:
                     continue
-                if now - last_voice >= pause_commit and not speaking:
+                if not speaking and (eot.done(legacy_pause=pause_commit) if eot is not None else now - last_voice >= pause_commit):
                     said = self._commit_phrase()
                     heard = False
                     if voice:
@@ -718,6 +847,8 @@ class Session:
                     self._type_phrase((sep + preview) if preview else "")
                     self.hud.set(text=(self.committed + (sep + preview if preview else ""))[-120:])
         finally:
+            if ducker is not None:
+                ducker.restore()
             if voice:
                 am.set_speaking(False)
             vs.play_cue("stop")
@@ -782,6 +913,18 @@ class Session:
         threading.Timer(2.2, lambda: (not (self.d.session and self.d.session.alive())) and self.hud.set(force=True, state="idle")).start()
 
 
+def unlink_socket_if_ours(path, ino: int) -> bool:
+    """Remove the socket file only if it is still the one this daemon bound. A daemon that is replaced
+    (another one bound the same path) must not delete the newcomer's socket on its way out."""
+    try:
+        if os.stat(path).st_ino != ino:
+            return False
+        os.unlink(path)
+        return True
+    except OSError:
+        return False
+
+
 def serve():
     RUNTIME.mkdir(parents=True, exist_ok=True)
     try:
@@ -791,6 +934,7 @@ def serve():
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(str(SOCK))
     os.chmod(SOCK, 0o600)
+    my_ino = os.stat(SOCK).st_ino
     srv.listen(4)
     srv.settimeout(5)
     d = Dictation()
@@ -842,6 +986,7 @@ def serve():
                 continue
             reply = {"start": d.start, "stop": d.stop, "toggle": d.toggle, "status": d.status,
                      "cancel": lambda: d.stop(cancel=True), "vtoggle": d.vtoggle, "flip": d.flip,
+                     "undo": d.undo, "stop-action": d.stop_action,
                      "vstart": lambda: d.start(mode="voice", autostop=(arg == "wake"))}.get(cmd)
             if cmd in ("approve", "deny"):          # the owner's approval card (voice profiles)
                 try:
@@ -859,10 +1004,7 @@ def serve():
     if d.session and d.session.alive():
         d.session.finish()
         d.session.done.wait(10)
-    try:
-        SOCK.unlink()
-    except FileNotFoundError:
-        pass
+    unlink_socket_if_ours(SOCK, my_ino)
     for llm in (d.cleaner.llm if d.cleaner else None, d.assistant):
         if llm:
             llm.close()           # stop a llama-server we started (frees GPU memory)

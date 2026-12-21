@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Generate a multi-arch (amd64 + arm64) GPG-signed APT repository (Ubuntu 26.04 resolute)
 # shipping Obuntu's own APT packages (obuntu-core, obuntu-desktop, obuntu-security, obuntu-ai,
-# obuntu-workstation) plus compiled quickshell & waypilot-core. All base OS & security packages
+# obuntu-phone [optional], obuntu-workstation) plus compiled quickshell & waypilot-core. All base OS & security packages
 # stay 100% genuine official Ubuntu 26.04 LTS.
 set -euo pipefail
 
@@ -12,7 +12,7 @@ KEY_DIR="${ROOT_DIR}/build/gpg"
 
 mkdir -p "${REPO_DIR}" "${KEY_DIR}" "${DEBS_DIR}" "${ROOT_DIR}/build/security-backports/published"
 
-# Build the 5 signed-ready obuntu-* Debian packages directly from overlay/
+# Build the 6 signed-ready obuntu-* Debian packages directly from overlay/
 "${ROOT_DIR}/scripts/build-obuntu-debs.sh" "${DEBS_DIR}"
 
 tar -czf "${REPO_DIR}/obuntu-overlay.tar.gz" -C "${ROOT_DIR}" overlay
@@ -33,10 +33,10 @@ docker run --rm \
   -v "${KEY_DIR}:/gpg" \
   -v "${ROOT_DIR}/build/security-backports/published:/secbp:ro" \
   -v "${ROOT_DIR}/scripts/security-backports:/sb:ro" \
-  ubuntu:26.04 bash -lc '
+  ${OBUNTU_BASE_IMAGE:-public.ecr.aws/docker/library/ubuntu:26.04} bash -lc '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
+    for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=3 update -qq && break; echo "apt index retry $i" >&2; sleep 30; done
     apt-get install -y -qq --no-install-recommends apt-utils gnupg >/dev/null
 
     export GNUPGHOME=/gpg/gnupg
@@ -99,11 +99,27 @@ EOF
     if [[ ${#s1_debs[@]} -eq 0 ]]; then
       echo "WARNING: no obuntu-s1_*.deb in /debs; the on-device command model runner will not be in this repo" >&2
     fi
-    if [[ ${#ob_debs[@]} -lt 5 ]]; then
-      echo "ERROR: expected 5 obuntu-*.deb packages in /debs, found ${#ob_debs[@]}" >&2
+    # obuntu-doctor (native Doctor) is a hard Depends of obuntu-core, so a repo without it could not install obuntu-core.
+    # The obuntu-*.deb glob above already picks it up; the explicit check is there to fail loudly when it is missing.
+    doc_debs=(/debs/obuntu-doctor_*.deb)
+    if [[ ${#doc_debs[@]} -eq 0 ]]; then
+      echo "ERROR: no obuntu-doctor_*.deb in /debs (obuntu-core depends on it; build it with scripts/build-ai-studio-deb.sh)" >&2
       exit 1
     fi
-    cp -a "${qs_debs[@]}" "${wp_debs[@]}" "${ob_debs[@]}" /repo/pool/main/
+    flea_debs=(/debs/obuntu-flea_*.deb)
+    if [[ ${#flea_debs[@]} -eq 0 ]]; then
+      echo "WARNING: no obuntu-flea_*.deb in /debs; Flea file manager will not be in this repo (build it with scripts/build-flea-deb.sh)" >&2
+    fi
+    phone_debs=(/debs/obuntu-phone_*.deb)
+    if [[ ${#phone_debs[@]} -eq 0 ]]; then
+      echo "ERROR: no obuntu-phone_*.deb in /debs (build it with scripts/build-obuntu-debs.sh)" >&2
+      exit 1
+    fi
+    if [[ ${#ob_debs[@]} -lt 6 ]]; then
+      echo "ERROR: expected at least 6 obuntu-*.deb packages in /debs, found ${#ob_debs[@]}" >&2
+      exit 1
+    fi
+    cp -a "${qs_debs[@]}" "${wp_debs[@]}" "${ob_debs[@]}" /repo/pool/main/   # ob_debs includes obuntu-ai-studio, obuntu-s1 and obuntu-doctor
 
     cd /repo
     apt-ftparchive --arch amd64 packages pool/main > dists/resolute/main/binary-amd64/Packages

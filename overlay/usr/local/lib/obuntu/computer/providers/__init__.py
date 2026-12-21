@@ -29,6 +29,7 @@ from .base import (
     Session,
     StepResult,
     default_policy,
+    normalize_usage,
 )
 from .gemini import GeminiComputerUse
 from .local_vlm import LocalVisionPilot
@@ -38,7 +39,7 @@ from .text_planner import TextOnlyPlanner
 __all__ = [
     "ActionOutcome", "Geometry", "Observation", "PilotAction", "PilotProvider", "PrivacyBlocked",
     "ProviderError", "ProviderUnavailable", "Session", "StepResult", "BACKENDS", "make", "choose",
-    "list_backends", "for_route",
+    "list_backends", "for_route", "normalize_usage",
 ]
 
 BACKENDS: dict[str, type[PilotProvider]] = {

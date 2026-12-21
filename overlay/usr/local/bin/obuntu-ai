@@ -33,7 +33,7 @@ Subcommands:
   obuntu-ai set-model <model>
   obuntu-ai status [--json]
   obuntu-ai panel
-  obuntu-ai threads [list|show|new|send|switch|pin|stop|apply|discard|delete|diff|watch|providers|open]
+  obuntu-ai threads [list|show|new|send|switch|pin|stop|apply|discard|delete|diff|watch|providers|open|delegate|queue|steer|cancel|retry|group|groups|archive|settle|import]
   obuntu-ai accounts [--json]
 """
 import argparse
@@ -297,6 +297,8 @@ def cmd_providers(cfg: dict, as_json: bool = False):
             "allow_cloud_providers": bool(cfg.get("allow_cloud_providers", False)),
             "allow_subscriptions": bool(cfg.get("allow_subscriptions", False)),
             "redact_pii": bool(cfg.get("redact_pii", True)),
+            # Organisation-managed settings (/etc/obuntu/managed/ai.json): {"org", "keys"} or null
+            "managed": ap.load_full_policy().get("managed"),
         },
         "routes": routes,
         "providers": items,
@@ -346,7 +348,7 @@ def cmd_providers(cfg: dict, as_json: bool = False):
 
 
 # Subscription CLIs whose sign-in obuntu-ai-setup / obuntu-ai-signin run without a terminal
-_SIGNIN_TOOLS = ("claude", "codex", "gemini", "copilot", "cursor", "opencode", "antigravity", "kiro")
+_SIGNIN_TOOLS = ("claude", "codex", "gemini", "grok", "copilot", "cursor", "opencode", "antigravity", "kiro")
 
 
 def _connect_gui(args, cfg: dict) -> bool:
@@ -782,6 +784,10 @@ def cmd_policy(mode: str | None):
     if mode not in ("local", "hybrid", "cloud"):
         print("Usage: obuntu-ai policy [status|local|hybrid|cloud]", file=sys.stderr)
         sys.exit(1)
+    lock = ap.managed_label("ai.mode", full)
+    if lock:
+        print(f"Not changed: the AI mode is s{lock[1:]} ({full['ai'].get('mode')}).", file=sys.stderr)
+        sys.exit(3)
 
     text = POLICY_PATH.read_text() if POLICY_PATH.is_file() else ""
     allow_cloud = "true" if mode in ("hybrid", "cloud") else "false"
@@ -822,6 +828,7 @@ def cmd_agents(args):
         ("claude", "claude-code", "Claude Code (Claude Pro/Max, Anthropic API, or local Ollama)"),
         ("codex", "codex-cli", "OpenAI Codex CLI (ChatGPT Plus/Pro, OpenAI API, or local Ollama)"),
         ("gemini", "gemini-cli", "Google Gemini CLI (Google account or Gemini API)"),
+        ("grok", "grok-cli", "xAI Grok Build CLI (Grok account sign-in or xAI API key)"),
         ("opencode", "opencode", "OpenCode (Multi-provider / Local / Zen)"),
         ("cursor-agent", "cursor-cli", "Cursor Agent CLI (Cursor Pro/Business subscription)"),
         ("kiro-cli", "kiro-cli", "AWS Kiro CLI (Kiro subscription)"),
@@ -1530,6 +1537,49 @@ def cmd_panel(cfg: dict, force_tui: bool = False):
         cmd_usage(cfg)
 
 
+def cmd_explain(args, cfg: dict):
+    """Ask AI about a problem (notification / failed task / Security check). Builds a redacted
+    context pack and shows it on a card first; nothing is sent until Send (--send)."""
+    from ai import explain as ex
+    def out(obj):
+        print(json.dumps(obj))
+    try:
+        if args.send:
+            pack = ex.load_pack(args.send)
+            text = args.text if args.text is not None else (sys.stdin.read() if args.stdin else ex.render(pack))
+            res = ex.send(text, cfg)
+            ex.discard_pack(args.send)
+            out(res) if args.json else print(res.get("response") or res.get("error") or "")
+            return 0 if res.get("ok") else 1
+        if args.cancel:
+            ex.discard_pack(args.cancel)
+            return 0
+        if args.preview:
+            out(ex.preview(ex.load_pack(args.preview), cfg))
+            return 0
+        if not args.source:
+            print("obuntu-ai explain --from notification|task|check [--id ID]", file=sys.stderr)
+            return 2
+        pack = ex.build_pack(args.source, args.id or "", title=args.title or "", body=args.body or "",
+                             component=args.component or "", log=args.log or "")
+        ex.save_pack(pack)
+        pv = ex.preview(pack, cfg)
+        if args.json:
+            out(pv)
+        elif os.environ.get("WAYLAND_DISPLAY") and _proc_running("quickshell"):
+            QS_AI_TRIGGER.write_text(json.dumps({"explain": pack["id"], "ts": time.time()}) + "\n")
+        else:
+            print(f"{pv['title']}\n{pv['route']['note']}\n\n--- What would be shared ({pv['bytes']} bytes) ---\n{pv['text']}\n")
+            if sys.stdin.isatty() and pv["route"]["ok"] and input("Send? [y/N] ").strip().lower() == "y":
+                res = ex.send(ex.render(pack), cfg)
+                print(res.get("response") or res.get("error") or "")
+            ex.discard_pack(pack["id"])
+        return 0
+    except (ValueError, OSError) as e:
+        print(f"explain: {e}", file=sys.stderr)
+        return 1
+
+
 def main():
     if len(sys.argv) > 1 and sys.argv[1] in ("threads", "tasks", "accounts"):
         # Obuntu AI threads (lib/obuntu/ai/tasks; contract in docs/AI-THREADS-API.md)
@@ -1631,6 +1681,20 @@ def main():
     p_st.add_argument("--json", action="store_true")
     sub.add_parser("threads", help="Obuntu AI threads: several AI coding threads at once, routed and sandboxed (obuntu-ai threads --help)")
     sub.add_parser("accounts", help="AI accounts per provider (--json)")
+    p_ex = sub.add_parser("explain", help="Ask AI about a problem: shows exactly what will be shared first (nothing is sent before Send)")
+    p_ex.add_argument("--from", dest="source", choices=("notification", "task", "check"))
+    p_ex.add_argument("--id", default="", help="notification id, or the Security check id (e.g. CE-03)")
+    p_ex.add_argument("--title", default="")
+    p_ex.add_argument("--body", default="")
+    p_ex.add_argument("--component", default="", help="the program or service that reported it")
+    p_ex.add_argument("--log", default="", help="its recent output (the end of a task log)")
+    p_ex.add_argument("--json", action="store_true")
+    p_ex.add_argument("--preview", metavar="PACK", help="print a prepared pack's card (JSON)")
+    p_ex.add_argument("--send", metavar="PACK", help="send a prepared pack (text on stdin with --stdin = the edited text)")
+    p_ex.add_argument("--stdin", action="store_true")
+    p_ex.add_argument("--text", default=None, help="with --send: the edited text to send instead of the prepared pack")
+    p_ex.add_argument("--cancel", metavar="PACK")
+
     p_pan = sub.add_parser("panel", help="Interactive AI Hub (Quickshell visual dashboard or terminal fallback)")
     p_pan.add_argument("--tui", action="store_true", help="Open terminal AI Hub instead of Quickshell overlay")
 
@@ -1665,6 +1729,8 @@ def main():
             print(json.dumps({"backend": backend, "response": ans, "command": cmd_line}))
         else:
             print(ans)
+    elif cmd == "explain":
+        sys.exit(cmd_explain(args, cfg))
     elif cmd == "providers":
         cmd_providers(cfg, as_json=args.json)
     elif cmd == "connect":

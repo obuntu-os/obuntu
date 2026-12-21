@@ -29,14 +29,16 @@ Item {
         anchors.fill: parent
         radius: height / 2
         color: t.checked ? Theme.c.accent : Theme.c.surface
-        border.color: t.checked ? Theme.c.accent : Theme.c.border
+        border.color: t.checked ? Theme.c.accent : Theme.c.muted     // off: a track outline that shows on light and dark
         Behavior on color { ColorAnimation { duration: Theme.fast } }
         Rectangle {
-            width: 16; height: 16; radius: 8
+            width: 16; height: 16; radius: width / 2
             y: 2
             x: t.checked ? parent.width - width - 2 : 2
-            color: "#ffffff"
-            Behavior on x { NumberAnimation { duration: Theme.normal; easing.type: Easing.OutCubic } }
+            // on: reads against the accent; off: the muted tone, never white-on-white
+            color: t.checked ? Theme.onAccent : Theme.c.muted
+            Behavior on x { NumberAnimation { duration: Theme.normal; easing.type: Theme.easing } }
+            Behavior on color { ColorAnimation { duration: Theme.fast } }
         }
     }
     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: t.toggled() }

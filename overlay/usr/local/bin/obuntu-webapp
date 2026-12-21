@@ -76,6 +76,57 @@ EOF
   echo "Installed Web App: ${name} -> ${desk}"
 }
 
+# Calling web apps need the mic (and camera) on every origin the service hops
+# between: Teams signs personal accounts into teams.live.com and work accounts
+# into teams.microsoft.com / teams.cloud.microsoft. A grant on one origin does
+# not carry to the others, and in an --app window the request is easy to miss,
+# so the call connects but nobody hears you. Pre-allow those origins in the web
+# app's own isolated profile only (never the user's main browser). An explicit
+# choice the user already made for an origin (allow or block) is left alone.
+declare -A MEDIA_ORIGINS=(
+  [teams]="https://teams.microsoft.com https://teams.live.com https://teams.cloud.microsoft"
+  [zoom]="https://app.zoom.us"
+  [slack]="https://app.slack.com"
+  [discord]="https://discord.com"
+  [whatsapp]="https://web.whatsapp.com"
+)
+
+seed_media_permissions() {
+  local slug="$1" pdir="$2" origins="${MEDIA_ORIGINS[$1]:-}"
+  [[ -n "$origins" ]] || return 0
+  # Chrome rewrites Preferences on exit: only touch it while the profile is closed.
+  [[ -L "$pdir/SingletonLock" ]] && return 0
+  # shellcheck disable=SC2086
+  python3 - "$pdir/Default/Preferences" $origins <<'PY' || true
+import json, os, sys, time
+path, origins = sys.argv[1], sys.argv[2:]
+try:
+    with open(path) as f:
+        prefs = json.load(f)
+except FileNotFoundError:
+    prefs = {}
+except (OSError, ValueError):
+    sys.exit(0)
+now = str(int((time.time() + 11644473600) * 1_000_000))  # Chrome epoch, microseconds
+exc = prefs.setdefault("profile", {}).setdefault("content_settings", {}).setdefault("exceptions", {})
+changed = False
+for kind in ("media_stream_mic", "media_stream_camera"):
+    table = exc.setdefault(kind, {})
+    for origin in origins:
+        key = f"{origin}:443,*"
+        if key not in table:
+            table[key] = {"last_modified": now, "setting": 1}
+            changed = True
+if changed:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".obuntu-tmp"
+    with open(tmp, "w") as f:
+        json.dump(prefs, f)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+PY
+}
+
 launch_webapp() {
   local slug="$1"
   local entry="${PRESETS[$slug]:-}"
@@ -83,6 +134,7 @@ launch_webapp() {
   [[ -z "$url" ]] && { echo "Unknown webapp: $slug" >&2; exit 1; }
   local pdir="${PROFILE_ROOT}/${slug}"
   mkdir -p "$pdir"
+  seed_media_permissions "$slug" "$pdir"
   # GPU video decode/encode flags for this machine's GPU (VA-API on Intel/AMD; none on NVIDIA-only)
   local gpu_flags=()
   command -v obuntu-gpu >/dev/null 2>&1 && mapfile -t gpu_flags < <(obuntu-gpu chromium-flags 2>/dev/null || true)
@@ -114,15 +166,108 @@ case "${1:-menu}" in
     obuntu_notify "Web App installed" "${PRESETS[$slug]%%|*} is in the app launcher"
     ;;
   remove)
-    sel="$(ls "$APP_DIR"/obuntu-webapp-*.desktop 2>/dev/null | xargs -r -n1 basename | ( [[ -n "${WAYLAND_DISPLAY:-}" ]] && fuzzel --dmenu --prompt="Remove WebApp ❯ " || fzf ))" || exit 0
+    if [[ -n "${2:-}" ]]; then
+      sel="${2#obuntu-webapp-}"
+      sel="obuntu-webapp-${sel%.desktop}.desktop"
+      [[ -f "${APP_DIR}/${sel}" ]] || { echo "Web app not found: ${sel}" >&2; exit 1; }
+    else
+      shopt -s nullglob
+      installed=("$APP_DIR"/obuntu-webapp-*.desktop)
+      shopt -u nullglob
+      if [[ ${#installed[@]} -eq 0 ]]; then
+        if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v obuntu-form >/dev/null 2>&1; then
+          obuntu_info "Remove web app" "No installed web apps found." || true
+        else
+          echo "No installed web apps found."
+        fi
+        exit 0
+      fi
+      sel=""
+      if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v obuntu-form >/dev/null 2>&1; then
+        spec="$(python3 - "${installed[@]}" <<'PY'
+import json, pathlib, sys
+opts = []
+for p in sorted(sys.argv[1:]):
+    path = pathlib.Path(p)
+    name = path.stem.replace("obuntu-webapp-", "", 1)
+    try:
+        for ln in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if ln.startswith("Name="):
+                name = ln.split("=", 1)[1].strip() or name
+                break
+    except OSError:
+        pass
+    slug = path.stem.replace("obuntu-webapp-", "", 1)
+    opts.append({"value": path.name, "label": name, "hint": slug})
+print(json.dumps({
+    "title": "Remove a web app",
+    "icon": "󰆴",
+    "ok": "Remove",
+    "danger": True,
+    "text": "Choose a web app launcher to remove. Your browser profile and personal data are kept.",
+    "fields": [{"id": "sel", "type": "choice", "label": "Web app", "value": opts[0]["value"], "options": opts}],
+}))
+PY
+)"
+        rc=0
+        sel="$(obuntu-form --get sel "$spec")" || rc=$?
+        if (( rc == 0 )); then
+          [[ -n "$sel" ]] || exit 0
+        elif (( rc == 2 )); then
+          sel=""
+        else
+          exit 0
+        fi
+      fi
+      if [[ -z "$sel" ]]; then
+        sel="$(ls "$APP_DIR"/obuntu-webapp-*.desktop 2>/dev/null | xargs -r -n1 basename | ( if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v fuzzel >/dev/null 2>&1; then fuzzel --dmenu --prompt="Remove WebApp ❯ "; else fzf; fi ))" || exit 0
+      fi
+    fi
+    sel="$(basename -- "$sel")"
+    [[ -n "$sel" && -f "${APP_DIR}/${sel}" ]] || exit 0
+    app_name="$(awk -F= '/^Name=/{print $2; exit}' "${APP_DIR}/${sel}" 2>/dev/null || true)"
+    app_name="${app_name:-$sel}"
+    confirm_msg="Remove the ${app_name} launcher entry? Your browser profile and personal data are kept."
+    if [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0 2>/dev/null || true)" == /dev/tty[0-9]* ) ]]; then
+      obuntu_confirm "Remove web app?" "$confirm_msg" "Remove" || exit 0
+    else
+      printf '%s\nProceed? [y/N] ' "$confirm_msg"
+      read -r ans || exit 0
+      [[ "$ans" == [yY]* ]] || exit 0
+    fi
     rm -f "${APP_DIR}/${sel}"
-    obuntu_notify "Web App Removed" "$sel"
+    obuntu_notify "Web App Removed" "${app_name} removed (browser profile and data kept)"
     ;;
   launch)
     launch_webapp "${2:?Webapp slug required}"
     ;;
   menu)
-    sel="$(for k in "${!PRESETS[@]}"; do echo "$k — ${PRESETS[$k]%%|*}"; done | sort | ( [[ -n "${WAYLAND_DISPLAY:-}" ]] && fuzzel --dmenu --prompt="Web Apps ❯ " || fzf ))" || exit 0
+    if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v obuntu-form >/dev/null 2>&1; then
+      spec="$(for k in "${!PRESETS[@]}"; do printf '%s\t%s\t%s\n' "$k" "${PRESETS[$k]%%|*}" "${PRESETS[$k]#*|}"; done | sort | python3 -c '
+import json, sys
+opts = []
+for ln in sys.stdin:
+    parts = ln.rstrip("\n").split("\t")
+    if len(parts) == 3:
+        opts.append({"value": parts[0], "label": parts[1], "hint": parts[2]})
+print(json.dumps({
+    "title": "Web Apps",
+    "icon": "󰖟",
+    "ok": "Open",
+    "text": "Choose a web app to open in its own isolated browser window.",
+    "fields": [{"id": "slug", "type": "choice", "label": "Web app", "value": opts[0]["value"] if opts else "", "options": opts}],
+}))')"
+      rc=0
+      slug="$(obuntu-form --get slug "$spec")" || rc=$?
+      if (( rc == 0 )); then
+        [[ -n "$slug" ]] && launch_webapp "$slug"
+        exit 0
+      elif (( rc != 2 )); then
+        exit 0
+      fi
+    fi
+    sel="$(for k in "${!PRESETS[@]}"; do echo "$k — ${PRESETS[$k]%%|*}"; done | sort | ( if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v fuzzel >/dev/null 2>&1; then fuzzel --dmenu --prompt="Web Apps ❯ "; else fzf; fi ))" || exit 0
+    [[ -n "$sel" ]] || exit 0
     launch_webapp "$(awk '{print $1}' <<<"$sel")"
     ;;
   *)

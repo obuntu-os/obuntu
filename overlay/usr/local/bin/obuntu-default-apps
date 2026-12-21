@@ -20,6 +20,7 @@ import configparser
 import json
 import os
 import pathlib
+import shlex
 import shutil
 import subprocess
 import sys
@@ -90,6 +91,25 @@ def desktop_entries() -> dict[str, tuple[pathlib.Path, dict]]:
     return seen
 
 
+def runnable(e: dict) -> bool:
+    """False when the entry's program is missing (a stale .desktop left behind by an
+    uninstalled or half-installed app): TryExec, else the first word of Exec."""
+    def found(prog: str) -> bool:
+        if os.path.isabs(prog):
+            return os.path.isfile(prog) and os.access(prog, os.X_OK)
+        return shutil.which(prog) is not None
+    try_exec = e.get("TryExec", "").strip()
+    if try_exec:
+        return found(try_exec)
+    try:
+        words = shlex.split(e.get("Exec", ""))
+    except ValueError:
+        return True   # unparsable: don't hide it
+    while words and (words[0] == "env" or "=" in words[0].split("/")[0]):
+        words.pop(0)   # `env FOO=1 prog` / `FOO=1 prog`
+    return not words or found(words[0])
+
+
 def candidates(kind: str, entries=None) -> list[tuple[str, str]]:
     entries = entries if entries is not None else desktop_entries()
     cats, key = KINDS[kind][1], KEY_MIME.get(kind)
@@ -97,7 +117,7 @@ def candidates(kind: str, entries=None) -> list[tuple[str, str]]:
     for did, (_, e) in entries.items():
         if e.get("Type", "Application") != "Application" or e.get("Hidden", "").lower() == "true":
             continue
-        if e.get("NoDisplay", "").lower() == "true":
+        if e.get("NoDisplay", "").lower() == "true" or not runnable(e):
             continue
         ecats = set(filter(None, e.get("Categories", "").split(";")))
         mimes = set(filter(None, e.get("MimeType", "").split(";")))
@@ -161,7 +181,9 @@ def sync(dry: bool = False, kinds=None) -> dict:
     return changes
 
 
-def apply(kind: str, did: str, dry: bool) -> list[list[str]]:
+def apply(kind: str, did: str, dry: bool, errors: list | None = None) -> list[list[str]]:
+    """Make `did` the default for `kind`. A failing xdg-settings / xdg-mime is reported in
+    `errors` (one readable line each), never swallowed."""
     cmds = []
     if kind == "browser":
         cmds.append(["xdg-settings", "set", "default-web-browser", did])
@@ -172,7 +194,10 @@ def apply(kind: str, did: str, dry: bool) -> list[list[str]]:
         if dry:
             print("would run:", " ".join(c))
         elif shutil.which(c[0]):
-            subprocess.run(c, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            r = subprocess.run(c, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            if r.returncode != 0 and errors is not None:
+                why = (r.stderr or "").strip().splitlines()
+                errors.append(f"{' '.join(c[:2])} failed (exit {r.returncode})" + (f": {why[-1]}" if why else ""))
     if kind == "terminal":
         # xdg-terminal-exec reads this list (first entry wins)
         tl = CFG / "xdg-terminals.list"
@@ -266,8 +291,18 @@ def menu(dry: bool) -> int:
     if str(vals.get("browser", "")).startswith("install:"):
         to_install = vals.pop("browser")[len("install:"):]
     changes = {k: v for k, v in vals.items() if k in KINDS and v and v != cur_of.get(k)}
+    failed = []
+    errs: list[str] = []
     for k, v in changes.items():
-        apply(k, v, dry)
+        n = len(errs)
+        apply(k, v, dry, errs)
+        if len(errs) > n:
+            failed.append(k)
+    changes = {k: v for k, v in changes.items() if k not in failed}
+    for e in errs:
+        print(f"obuntu-default-apps: {e}", file=sys.stderr)
+    if errs:
+        notify("Couldn't set a default app", errs[0])
     if changes:
         save(changes, dry)
         if not dry:
@@ -275,7 +310,7 @@ def menu(dry: bool) -> int:
                                                    for k, v in changes.items()))
     if to_install:
         install_and_set(to_install, dry)
-    return 0
+    return 1 if errs else 0
 
 
 def find_path(did: str) -> str:
@@ -319,6 +354,9 @@ def main(a: list[str]) -> int:
         sync(kinds=[a[1]])
         did = load().get(a[1], "")
         p = find_path(did) if did else ""
+        if not p and a[1] == "terminal":
+            # Nothing chosen: Ghostty is Obuntu's terminal, so report it rather than an empty default
+            p = find_path("com.mitchellh.ghostty.desktop")
         if p:
             print(p)
             return 0
@@ -331,7 +369,12 @@ def main(a: list[str]) -> int:
         if not find_path(did):
             print(f"No installed app called {did}", file=sys.stderr)
             return 1
-        apply(a[1], did, dry)
+        errs: list[str] = []
+        apply(a[1], did, dry, errs)
+        if errs:
+            for e in errs:
+                print(f"obuntu-default-apps: {e}", file=sys.stderr)
+            return 1   # nothing saved: the system default did not change
         save({a[1]: did}, dry)
         return 0
     print(__doc__.strip(), file=sys.stderr)

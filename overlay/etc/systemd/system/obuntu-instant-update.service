@@ -5,7 +5,12 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/apt-get -q update
+# Obuntu's signed security backports (fixes Ubuntu ships only in Ubuntu Pro) are on unless Ubuntu Pro
+# is attached or you turned them off; then the public index is cached for obuntu-diag.
+ExecStartPre=-/usr/local/bin/obuntu-security backports auto
+# "-": one unreachable or broken repository must not stop the security updates from the rest
+ExecStart=-/usr/bin/apt-get -q update
+ExecStartPost=-/usr/local/bin/obuntu-security backports refresh
 ExecStart=/usr/bin/unattended-upgrade
 # Zen Browser lives outside apt (/opt/zen); keep it patched too
 ExecStart=-/bin/sh -c '[ -f /opt/zen/.obuntu-version ] && /usr/local/bin/obuntu-zen update || true'
@@ -13,3 +18,5 @@ ExecStart=-/bin/sh -c '[ -f /opt/zen/.obuntu-version ] && /usr/local/bin/obuntu-
 ExecStart=-/usr/local/lib/obuntu/sh/update-user-tools.sh
 # --refresh writes /run/obuntu/diagnostics.json without printing the JSON into the journal
 ExecStartPost=-/usr/local/bin/obuntu-diag --refresh
+# Tell the person only what needs them: a restart that became necessary, or a new problem (security/center.py)
+ExecStartPost=-/usr/local/bin/obuntu-security center notify

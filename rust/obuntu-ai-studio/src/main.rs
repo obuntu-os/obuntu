@@ -10,6 +10,7 @@
 
 mod app;
 mod input;
+mod rich;
 mod single;
 mod theme;
 

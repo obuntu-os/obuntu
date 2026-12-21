@@ -8,9 +8,10 @@ import qs.controls
 import qs.theme
 
 // Notification history drop-down (mako keeps the history; obuntu-notify-ctl reads it).
-// Bell in the top bar, or:  qs ipc call notifications toggle   (obuntu-notify-ctl center)
+// Bell in the top bar, or:  qs -p /usr/share/obuntu/quickshell/shell.qml ipc call notifications toggle   (obuntu-notify-ctl center)
 Scope {
     id: nc
+    readonly property var uiWindow: win   // for UiDescribe (qs -p shell.qml ipc call ui describe)
 
     property bool open: false
     property var targetScreen: null
@@ -19,7 +20,7 @@ Scope {
     property bool dnd: false
 
     function toggle(scr, x) {
-        if (grabShut.running && (!scr || grabShut.screen === scr)) return;   // that click already closed it
+        if (dismiss.justClosed(scr)) return;   // that click already closed it
         if (open && (!scr || targetScreen === scr)) { open = false; return; }
         targetScreen = scr || Quickshell.screens[0];
         anchorX = (x === undefined || x === null) ? -1 : x;
@@ -34,8 +35,34 @@ Scope {
 
     onOpenChanged: if (open) refresh()
 
+    // Ask AI on any app's error: a critical pop-up, or one whose title or text names a failure
+    // ("Zyxqa stopped", "terminating due to uncaught exception"). The words match ai/explain.py ERROR_RX.
+    readonly property var errorRx: /\b(stopped|stops|crash(?:ed|es)?|failed|failure|fail|errors?|exceptions?|terminat(?:ing|ed)|aborted|segfault|segmentation fault|fatal|panic|not responding|couldn'?t|unable to)\b/i
+    function isError(n) {
+        if (!n) return false;
+        if ((n.urgency || 1) >= 2) return true;
+        return nc.errorRx.test((n.summary || "") + "\n" + (n.body || "").replace(/<[^>]*>/g, " "));
+    }
+    // The notification's own text goes along, so it works for any app and after the pop-up is gone
+    // A click (or Enter) on a notification opens what it is about: an Obuntu Doctor problem in the Problems
+    // window, the pop-up's own action, or the app that sent it (obuntu-notify-ctl open). The panel closes.
+    function openItem(n) {
+        if (!nc.opensSomething(n)) return;
+        nc.ctl(["open", String(n.id)]);
+        nc.open = false;
+    }
+    function opensSomething(n) { return !!n && (n.app === "Obuntu Doctor" || n.on_screen || (n.desktop_entry || "") !== ""); }
+    function askAi(n) {
+        Quickshell.execDetached(["obuntu-ai", "explain", "--from", "notification", "--id", String(n.id),
+                                 "--title", n.summary || "", "--body", (n.body || "").replace(/<[^>]*>/g, " "),
+                                 "--component", n.app || ""]);
+        nc.open = false;
+    }
+
     IpcHandler {
         target: "notifications"
+        function askai(id: string): void { const n = nc.items.find(x => String(x.id) === id); if (n) nc.askAi(n); }
+        function openitem(id: string): void { const n = nc.items.find(x => String(x.id) === id); if (n) nc.openItem(n); }
         function toggle(): void { nc.toggle(nc.targetScreen || Quickshell.screens[0], -1); }
         function open(): void { nc.targetScreen = nc.targetScreen || Quickshell.screens[0]; nc.anchorX = -1; nc.open = true; }
         function close(): void { nc.open = false; }
@@ -57,25 +84,16 @@ Scope {
     Timer { interval: nc.open ? 3000 : 20000; running: true; repeat: true; triggeredOnStart: true
             onTriggered: { if (nc.open) nc.refresh(); else if (!dndProc.running) dndProc.running = true; } }
 
-    PanelWindow {
-        id: ncBackdrop
-        visible: nc.open
-        screen: nc.targetScreen
-        color: "transparent"
-        anchors { top: true; bottom: true; left: true; right: true }
-        WlrLayershell.layer: WlrLayer.Top
-        WlrLayershell.exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "obuntu-panel-backdrop"
-        MouseArea { anchors.fill: parent; onClicked: nc.open = false }
-    }
-    // A click on other apps, the dock or another monitor closes it too (Hyprland focus grab).
-    // grabShut stops the bell click whose press ended the grab from reopening it.
-    HyprlandFocusGrab {
-        windows: [ncBackdrop, win]
+    // Closes on a click outside (this monitor, other apps, the dock, other monitors),
+    // Esc, another panel opening, focus or workspace changes and password prompts.
+    PopupDismiss {
+        id: dismiss
+        name: "notifications"
         active: nc.open
-        onCleared: { grabShut.screen = nc.targetScreen; grabShut.restart(); nc.open = false; }
+        screen: nc.targetScreen
+        windows: [win]
+        onDismissed: nc.open = false
     }
-    Timer { id: grabShut; interval: 400; property var screen: null }
 
     PanelWindow {
         id: win
@@ -89,19 +107,19 @@ Scope {
             left: nc.anchorX < 0 ? win.sw - win.implicitWidth - 8
                 : Math.max(8, Math.min(win.sw - win.implicitWidth - 8, Math.round(nc.anchorX - win.implicitWidth / 2)))
         }
-        implicitWidth: 360
+        implicitWidth: Theme.panelW
         implicitHeight: body.implicitHeight + 28
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "obuntu-panel"
         // Keyboard while open (outside clicks close it); starts on the first control
-        WlrLayershell.keyboardFocus: nc.open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+        WlrLayershell.keyboardFocus: dismiss.focusMode
         onVisibleChanged: if (visible) ncFocus.restart()
         Timer { id: ncFocus; interval: 50; onTriggered: { const f = Theme.firstFocusable(ncCard); if (f) f.forceActiveFocus(); else ncCard.forceActiveFocus(); } }
 
         Rectangle {
             id: ncCard
             anchors.fill: parent
-            radius: 10
+            radius: Theme.radius
             color: Theme.c.bg
             border.color: Theme.c.border
             border.width: 1
@@ -122,18 +140,18 @@ Scope {
                     Layout.fillWidth: true
                     spacing: 10
                     Text { Layout.fillWidth: true; text: "Notifications"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: 14; font.bold: true }
-                    Text { text: "Do not disturb"; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: 11 }
+                    Text { text: "Do not disturb"; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
                     ObToggle { checked: nc.dnd; label: "Do not disturb"; onToggled: nc.setDnd(!nc.dnd) }
                 }
 
-                Text {
+                ObState {
                     visible: nc.items.length === 0
-                    Layout.fillWidth: true
-                    Layout.topMargin: 10
-                    Layout.bottomMargin: 10
-                    horizontalAlignment: Text.AlignHCenter
-                    text: nc.dnd ? "Nothing new. Pop-ups are paused." : "Nothing new."
-                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: 12
+                    kind: "empty"
+                    icon: nc.dnd ? "󰂛" : "󰂜"
+                    title: "Nothing new"
+                    hint: nc.dnd ? "Pop-ups are paused." : ""
+                    Layout.topMargin: Theme.space2
+                    Layout.bottomMargin: Theme.space2
                 }
 
                 Flickable {
@@ -158,7 +176,7 @@ Scope {
                                 required property int index
                                 Layout.fillWidth: true
                                 implicitHeight: col.implicitHeight + 14
-                                radius: 8
+                                radius: Theme.radiusMd
                                 activeFocusOnTab: true
                                 Keys.onPressed: ev => {
                                     const k = ev.key, n = noteRep.count;
@@ -167,6 +185,7 @@ Scope {
                                     else if (k === Qt.Key_Up) to = index - 1;
                                     else if (k === Qt.Key_Home) to = 0;
                                     else if (k === Qt.Key_End) to = n - 1;
+                                    else if (k === Qt.Key_Return || k === Qt.Key_Enter || k === Qt.Key_Space) { nc.openItem(modelData); ev.accepted = true; return; }
                                     else return;
                                     const it = noteRep.itemAt(Math.max(0, Math.min(n - 1, to)));
                                     if (it) it.forceActiveFocus();
@@ -174,11 +193,15 @@ Scope {
                                 }
                                 Accessible.role: Accessible.ListItem
                                 Accessible.name: (modelData.app || "Notification") + ": " + (modelData.summary || "")
-                                Accessible.description: (modelData.body || "").replace(/<[^>]*>/g, "")
+                                Accessible.description: (modelData.body || "").replace(/<[^>]*>/g, "") + (nc.opensSomething(modelData) ? " Press Enter to open." : "")
                                 Accessible.focusable: true
                                 FocusRing { gap: -Theme.focusWidth }
                                 color: itMa.containsMouse ? Theme.c.surface : "transparent"
-                                MouseArea { id: itMa; anchors.fill: parent; hoverEnabled: true }
+                                MouseArea {
+                                    id: itMa; anchors.fill: parent; hoverEnabled: true
+                                    cursorShape: nc.opensSomething(modelData) ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                    onClicked: if (nc.opensSomething(modelData)) nc.openItem(modelData)
+                                }
                                 Rectangle {
                                     visible: modelData.urgency >= 2
                                     width: 2; radius: 1
@@ -191,16 +214,16 @@ Scope {
                                     spacing: 1
                                     Text {
                                         Layout.fillWidth: true
-                                        text: modelData.app || "Notification"
+                                        text: (modelData.app || "Notification") + (modelData.on_screen ? "  ·  on screen" : "")
                                         textFormat: Text.PlainText
-                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: 10
+                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
                                         elide: Text.ElideRight
                                     }
                                     Text {
                                         Layout.fillWidth: true
-                                        text: modelData.summary
+                                        text: modelData.summary + (itMa.containsMouse && nc.opensSomething(modelData) ? "  ›" : "")
                                         textFormat: Text.PlainText
-                                        color: Theme.c.fg; font.family: Theme.font; font.pixelSize: 12; font.weight: Font.DemiBold
+                                        color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd; font.weight: Font.DemiBold
                                         elide: Text.ElideRight
                                     }
                                     Text {
@@ -211,7 +234,16 @@ Scope {
                                         wrapMode: Text.WordWrap
                                         maximumLineCount: 2
                                         elide: Text.ElideRight
-                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: 11
+                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                                    }
+                                    // Errors (any app's critical or failure-looking notification) can be put to
+                                    // the AI: it gets the details itself, after a card shows what would be shared
+                                    ObButton {
+                                        visible: nc.isError(modelData)
+                                        Layout.topMargin: 2
+                                        kind: "ghost"; icon: "󰧑"; text: "Ask AI"
+                                        accessibleName: "Ask AI about: " + (modelData.summary || "this notification")
+                                        onClicked: nc.askAi(modelData)
                                     }
                                 }
                             }

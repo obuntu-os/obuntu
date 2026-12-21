@@ -62,6 +62,13 @@ SCHEMA = {
     "wake_model": ("str", "", None, "Speech model for hands-free wake listening (CPU); empty = automatic"),
     "speaker_id": ("bool", True, None, "Recognise who is speaking and answer them their way (needs enrolled voices)"),
     "sound_feedback": ("bool", False, None, "Play a short sound when listening starts and stops"),
+    "turn_detection": ("enum", "auto", ["auto", "off"], "Know when you have finished speaking (waits through a pause mid-sentence, answers fast at the end); needs the turn models, otherwise a fixed pause"),
+    "talk_over": ("bool", False, None, "Talk over the assistant: cancel its own voice from the microphone so you can interrupt it (needs obuntu-voice-duplex on)"),
+    "duck_media": ("bool", False, None, "Turn other apps' sound down while the assistant listens or speaks, then put it back exactly"),
+    "corner_effect": ("bool", True, None, "A thin monochrome line in the screen corner while Obuntu listens, thinks or speaks (click-through, hidden on the lock screen)"),
+    "speak_replies": ("bool", False, None, "Speak the assistant's replies aloud (local text to speech)"),
+    "speak_voice": ("str", "", None, "Voice for spoken replies (empty = the default of the installed speech model)"),
+    "speak_speed": ("float", 1.0, None, "Speed of spoken replies (0.7 slow .. 1.4 fast)"),
     "openwhispr_autostart": ("bool", True, None, "Start OpenWhispr hidden in the tray at login when it's installed (its own Ctrl+Super shortcuts need it running)"),
 }
 
@@ -324,6 +331,12 @@ def record_cmd(rate: int = 16000) -> list[str]:
     """pw-record command for the chosen microphone."""
     cmd = ["pw-record", "--format=s16", f"--rate={rate}", "--channels=1"]
     m = get("mic") or "default"
+    if get("talk_over"):                                  # echo-cancelled microphone (voice/duplex.py), only if it exists
+        try:
+            from voice import duplex
+            m = duplex.record_target() or m
+        except Exception:  # noqa: BLE001
+            pass
     if m != "default":
         cmd.append(f"--target={m}")
     return cmd + ["-"]

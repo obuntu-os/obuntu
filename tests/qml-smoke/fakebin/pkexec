@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Stand-in for pkexec: records what was approved, runs nothing.
+echo "pkexec $*" >> "$HOME/pkexec.log"
+echo "approved and ran (fake): $*"

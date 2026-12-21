@@ -18,6 +18,8 @@ Usage:
   obuntu-voice test-file <wav> [--text-box|--no-text-box] [--app CLASS] [--json]
   obuntu-voice listen-test <wav> [--realtime] [--json]     hands-free pipeline on a file (dry run)
   obuntu-voice autostart                                    login: start hands-free if it's on
+  obuntu-voice say "<text>"                 speak a sentence with the spoken-replies voice (off until: set speak_replies on)
+  obuntu-voice voices [--json]              the voices to choose from for spoken replies
   obuntu-voice self-test [-v]
 
 AI Hub endpoints (all take --json):
@@ -27,6 +29,7 @@ AI Hub endpoints (all take --json):
   obuntu-voice mics | mic-test [--seconds 3]
   obuntu-voice transcribe <audio/video file> [--cleanup]   file to text (kept in history)
   obuntu-voice key-down | key-up            Alt+Space press/release (tap = toggle, hold = push-to-talk)
+  obuntu-voice undo | stop-action           the pill's Undo (take back typed text) / Stop (stop the Pilot task)
 
 Voice profiles (who is speaking; the Voices panel uses these, all take --json):
   obuntu-voice profile list
@@ -101,7 +104,8 @@ def ctx_from(args) -> dict:
     if getattr(args, "live_context", False):
         return ve.focus_context()
     app = args.app or ("org.gnome.texteditor" if args.text_box else "")
-    return {"editable": bool(args.text_box), "app": app, "app_kind": vr.app_kind(app)}
+    return {"editable": bool(args.text_box), "password": bool(getattr(args, "password", False)), "app": app,
+            "app_kind": vr.app_kind(app)}
 
 
 def show(res: dict, as_json: bool) -> None:
@@ -111,6 +115,8 @@ def show(res: dict, as_json: bool) -> None:
     r = res["route"]
     print(f"heard:   {res.get('heard', r['text'])}")
     print(f"route:   {r['kind']}  ({r['reason']}; score {r['score']:+.2f}{', forced' if r['forced'] else ''})")
+    if r.get("label"):
+        print(f"pill:    {r['label']}   [{r.get('decision', '')}; decided in {r.get('ms', 0)} ms; model {r.get('s1') or 'off'}]")
     if "cleaned" in res:
         print(f"cleaned: {res['cleaned']}  [{res['cleanup']}]")
     print(f"would:   {res['plan']}")
@@ -131,8 +137,8 @@ def cmd_route(args) -> int:
         print(reply or "Obuntu Voice service isn't running")
         return 0 if reply else 1
     ctx = ctx_from(args)
-    classify = ve.make_classifier() if args.model else None
-    r = vr.route(args.text, ctx, classify=classify)
+    from voice import onekey as ok
+    r = ok.decide(args.text, ctx)          # the very same decision Alt+Space makes
     res = {"route": r, "context": ctx, "plan": ve.describe(r)}
     if r["kind"] == "text":
         from voice import dictate_live as dl
@@ -167,7 +173,8 @@ def cmd_test_file(args) -> int:
     heard = model.transcribe(load_wav(args.wav), vs.vocab_prompt())
     t2 = time.monotonic()
     ctx = ctx_from(args)
-    r = vr.route(heard, ctx, classify=ve.make_classifier())
+    from voice import onekey as ok
+    r = ok.decide(heard, ctx)
     res = {"heard": heard, "route": r, "context": ctx, "plan": ve.describe(r), "model": name,
            "device": dev, "runtime": model.kind,
            "timing": {"load_s": round(t1 - t0, 2), "transcribe_s": round(t2 - t1, 2)}}
@@ -552,7 +559,7 @@ def cmd_profile(args) -> int:
 def main() -> int:
     p = argparse.ArgumentParser(prog="obuntu-voice", description="Obuntu Voice: one key for dictation and computer control")
     sub = p.add_subparsers(dest="cmd")
-    for c in ("toggle", "start", "stop", "cancel", "flip", "autostart", "key-down", "key-up"):
+    for c in ("toggle", "start", "stop", "cancel", "flip", "undo", "stop-action", "autostart", "key-down", "key-up"):
         sub.add_parser(c)
     s = sub.add_parser("history")
     s.add_argument("action", nargs="?", default="list", choices=("list", "get", "delete", "clear", "copy", "recleanup"))
@@ -590,6 +597,7 @@ def main() -> int:
     for name in ("route", "test-file"):
         s = sub.add_parser(name)
         s.add_argument("text" if name == "route" else "wav")
+        s.add_argument("--password", action="store_true", help="pretend a password box has focus")
         s.add_argument("--dry-run", action="store_true")
         g = s.add_mutually_exclusive_group()
         g.add_argument("--text-box", dest="text_box", action="store_true", default=False)
@@ -614,6 +622,10 @@ def main() -> int:
     for name in ("approve", "deny"):
         s = sub.add_parser(name)
         s.add_argument("token")
+    s = sub.add_parser("say")
+    s.add_argument("text", nargs="+")
+    s = sub.add_parser("voices")
+    s.add_argument("--json", action="store_true")
     s = sub.add_parser("self-test")
     s.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
@@ -630,7 +642,7 @@ def main() -> int:
                             "The voice service didn't start. Open the Voice panel to check the setup."])
             return 1
         return 0
-    if cmd in ("stop", "cancel", "flip"):
+    if cmd in ("stop", "cancel", "flip", "undo", "stop-action"):
         from voice import engine as ve
         print(ve.daemon_send(cmd) or "not running")
         return 0
@@ -669,6 +681,24 @@ def main() -> int:
         need_whisper()
         from voice import listen as vl
         return vl.run(args.wav, args.realtime, True, args.json)
+    if cmd == "say":
+        from voice import speak
+        if not speak.speak_text(" ".join(args.text)):
+            print("Spoken replies are off or no voice is installed (obuntu-voice set speak_replies on; "
+                  "obuntu-voice-models download kokoro-v1.0-int8)", file=sys.stderr)
+            return 1
+        return 0
+    if cmd == "voices":
+        from voice import speak
+        from voice import store as vs
+        cur = vs.get("speak_voice") or speak.DEFAULT_VOICE
+        rows = [{"id": k, "label": v[1], "selected": k == cur} for k, v in speak.VOICES.items()]
+        if args.json:
+            print(json.dumps({"voices": rows, "speak_replies": bool(vs.get("speak_replies")), "installed": speak.find_model() is not None}))
+        else:
+            for r in rows:
+                print(f"{'*' if r['selected'] else ' '} {r['id']:<12} {r['label']}")
+        return 0
     if cmd == "self-test":
         return cmd_self_test(args)
     if cmd == "profile":

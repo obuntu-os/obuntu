@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""obuntu-app: where an installed app came from, and removing it cleanly.
+
+  obuntu-app info <id|file.desktop> [--plan]     JSON: source, package, version, size, removable (or why not)
+  obuntu-app uninstall <id> [--dry-run]          remove it (apt, snap, Flatpak, AppImage, web app or a launcher entry)
+
+Used by the right-click menu on an app in Super+Space (App info, Uninstall...). --plan also asks apt
+what else a removal would take along. Core apps (file manager, terminal, settings, Obuntu's own tools
+and anything Obuntu depends on) are refused with a plain reason. Root is asked for with pkexec, and only
+for sources that need it (apt, snap, system Flatpak).
+"""
+import configparser
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+
+HOME = pathlib.Path(os.environ.get("HOME", "/root"))
+DATA_HOME = pathlib.Path(os.environ.get("XDG_DATA_HOME", str(HOME / ".local/share")))
+SNAP_DIR = pathlib.Path("/var/lib/snapd/desktop/applications")
+
+# Same list as obuntu-remove-apps: packages that are never removed, whatever apt would like to take along.
+PROTECT_RE = re.compile(
+    r"^(obuntu-.*|quickshell|waypilot-core|hyprland|hyprlock|hypridle|hyprpaper|greetd|tuigreet|foot|flea|thunar|"
+    r"network-manager|pipewire|wireplumber|bluez|ufw|apparmor|auditd|fail2ban|polkitd|linux-.*|systemd.*|sudo|"
+    r"apt|dpkg|libc6|python3|bash|grub.*|cryptsetup.*|lvm2|nvidia-.*|ubuntu-minimal|ubuntu-standard|"
+    r"mako-notifier|fuzzel|xdg-desktop-portal.*)$")
+# Desktop ids that are part of Obuntu or the basics of the desktop: file manager, terminal, settings.
+CORE_RE = re.compile(
+    r"^(obuntu[-.].*|dev\.obuntu\..*|com\.thisisgm\.flea.*|flea|(org\.xfce\.)?thunar.*|foot(client|-server)?|org\.codeberg\.dnkl\.foot.*|"
+    r"nm-connection-editor|blueman-manager|xdg-desktop-portal.*)$", re.I)
+KIND_OF = (
+    (re.compile(r"^(com\.thisisgm\.flea|flea|(org\.xfce\.)?thunar)", re.I), "the file manager"),
+    (re.compile(r"^(foot|org\.codeberg\.dnkl\.foot)", re.I), "the terminal"),
+    (re.compile(r"^(nm-connection-editor|blueman-manager)", re.I), "part of the network and Bluetooth settings"),
+)
+SOURCE_LABEL = {"apt": "apt package", "snap": "Snap", "flatpak": "Flatpak", "appimage": "AppImage",
+                "webapp": "Web app", "user": "Launcher entry", "unknown": "Unknown"}
+USER_DATA_NOTE = "Your personal files, settings, and project folders are kept."
+
+
+def run(argv, timeout=8):
+    """(exit code, stdout). Never raises; the tests replace this."""
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, p.stdout
+    except Exception:
+        return 127, ""
+
+
+def app_dirs():
+    dirs = [DATA_HOME / "applications"]
+    for d in os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":"):
+        if d:
+            dirs.append(pathlib.Path(d) / "applications")
+    dirs += [SNAP_DIR, pathlib.Path("/var/lib/flatpak/exports/share/applications"),
+             DATA_HOME / "flatpak/exports/share/applications"]
+    return dirs
+
+
+def find_desktop(ident):
+    p = pathlib.Path(ident)
+    if p.suffix == ".desktop" and p.is_file():
+        return p
+    stem = ident[:-8] if ident.endswith(".desktop") else ident
+    for d in app_dirs():
+        f = d / f"{stem}.desktop"
+        if f.is_file():
+            return f
+        if "-" in stem:  # an entry in a sub-folder is named with dashes (kde-foo.desktop)
+            g = d / (stem.replace("-", "/", 1) + ".desktop")
+            if g.is_file():
+                return g
+    return None
+
+
+def read_entry(path):
+    cp = configparser.ConfigParser(interpolation=None, strict=False)
+    cp.optionxform = str
+    try:
+        cp.read_string(path.read_text(encoding="utf-8", errors="ignore"))
+    except Exception:
+        return {}
+    return dict(cp["Desktop Entry"]) if "Desktop Entry" in cp else {}
+
+
+def human(n):
+    n = float(n)
+    for u in ("B", "KB", "MB", "GB"):
+        if n < 1024 or u == "GB":
+            return f"{n:.0f} {u}" if u == "B" else f"{n:.1f} {u}"
+        n /= 1024
+
+
+def classify(path, entry):
+    """Which installer owns this launcher: {source, package, ...}."""
+    stem = path.stem
+    sp = str(path)
+    if stem.startswith("obuntu-webapp-"):
+        return {"source": "webapp", "package": stem[len("obuntu-webapp-"):]}
+    if stem.startswith("obuntu-appimage-"):
+        return {"source": "appimage", "package": stem[len("obuntu-appimage-"):], "binary": entry.get("X-Obuntu-AppImage", "")}
+    if "X-SnapInstanceName" in entry or sp.startswith(str(SNAP_DIR)):
+        return {"source": "snap", "package": entry.get("X-SnapInstanceName") or stem.split("_")[0]}
+    if "flatpak/exports" in sp or "X-Flatpak" in entry:
+        return {"source": "flatpak", "package": entry.get("X-Flatpak") or stem,
+                "scope": "user" if sp.startswith(str(HOME)) else "system"}
+    if sp.startswith(str(DATA_HOME)) or sp.startswith(str(HOME)):
+        return {"source": "user", "package": ""}
+    rc, out = run(["dpkg", "-S", sp])
+    if rc == 0 and out.strip():
+        pkg = out.splitlines()[0].split(":")[0].strip()
+        return {"source": "apt", "package": pkg}
+    return {"source": "unknown", "package": ""}
+
+
+def core_reason(ident, name, entry, src):
+    """A plain sentence when this app must not be removed, else ''."""
+    if src["source"] in ("webapp", "appimage"):
+        return ""
+    pkg = src.get("package", "")
+    ident = ident[:-8] if ident.endswith(".desktop") else ident
+    if CORE_RE.match(ident) or CORE_RE.match(pathlib.Path(ident).name):
+        if re.match(r"^(obuntu[-.]|dev\.obuntu\.)", ident, re.I):
+            return f"{name} is part of Obuntu itself, so it can't be removed here."
+        for rx, what in KIND_OF:
+            if rx.match(ident):
+                return f"{name} is {what} Obuntu is built around, so it can't be removed."
+        return f"{name} is a core part of the desktop, so it can't be removed."
+    if src["source"] == "apt" and pkg and PROTECT_RE.match(pkg):
+        return f"{name} belongs to {pkg}, a core package Obuntu depends on, so it can't be removed."
+    cats = entry.get("Categories", "")
+    if src["source"] == "apt" and re.search(r"(^|;)Settings(;|$)", cats):
+        return f"{name} is one of the system settings apps, so it can't be removed."
+    return ""
+
+
+def apt_details(pkg):
+    rc, out = run(["dpkg-query", "-W", "-f=${Version}\t${Installed-Size}", pkg])
+    if rc != 0 or "\t" not in out:
+        return "", None
+    v, kib = out.split("\t", 1)
+    return v.strip(), int(kib) * 1024 if kib.strip().isdigit() else None
+
+
+def apt_plan(pkg):
+    """Packages apt would remove with it: (list, blocking reason)."""
+    rc, out = run(["env", "LC_ALL=C", "apt-get", "-s", "remove", pkg], timeout=30)
+    if rc != 0:
+        return [], "apt could not plan this removal."
+    removed = [ln.split()[1] for ln in out.splitlines() if ln.startswith(("Remv ", "Purg "))]
+    bad = [p for p in removed if PROTECT_RE.match(p)]
+    if bad:
+        return removed, "Removing it would also remove " + ", ".join(bad) + ", which Obuntu needs."
+    return removed, ""
+
+
+def details(src, entry):
+    """(version, size in bytes or None) for the shown info; best effort."""
+    s, pkg = src["source"], src.get("package", "")
+    if s == "apt":
+        return apt_details(pkg)
+    if s == "snap":
+        rc, out = run(["snap", "list", pkg])
+        rows = out.strip().splitlines()
+        return (rows[1].split()[1] if rc == 0 and len(rows) > 1 and len(rows[1].split()) > 1 else ""), None
+    if s == "flatpak":
+        rc, out = run(["flatpak", "info", pkg])
+        ver = next((ln.split(":", 1)[1].strip() for ln in out.splitlines() if ln.strip().startswith("Version:")), "")
+        return ver, None
+    if s == "appimage" and src.get("binary") and pathlib.Path(src["binary"]).is_file():
+        return "", pathlib.Path(src["binary"]).stat().st_size
+    return "", None
+
+
+def uninstall_cmd(src, path):
+    """(argv to run, needs root, one-line description of what goes)."""
+    s, pkg = src["source"], src.get("package", "")
+    if s == "apt":
+        return ["pkexec", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "remove", "-y", pkg], True, f"the apt package {pkg}"
+    if s == "snap":
+        return ["pkexec", "snap", "remove", pkg], True, f"the Snap {pkg}"
+    if s == "flatpak":
+        sysw = src.get("scope") == "system"
+        return ["flatpak", "uninstall", "-y", "--system" if sysw else "--user", pkg], sysw, f"the Flatpak {pkg}"
+    if s == "appimage":
+        return ["obuntu-appimage", "remove", pkg], False, f"the AppImage {pkg} (its file, launcher and icon)"
+    if s == "webapp":
+        return None, False, f"the web app {pkg} (its launcher and icon; saved sign-ins stay in your data folder)"
+    if s == "user":
+        return None, False, f"the launcher entry {path.name} (the program it starts is left alone)"
+    return None, False, ""
+
+
+def info(ident, plan=False):
+    path = find_desktop(ident)
+    if path is None:
+        return {"id": ident, "found": False, "removable": False, "reason": "That app could not be found.",
+                "preserves_user_data": True, "data_note": USER_DATA_NOTE}
+    entry = read_entry(path)
+    name = entry.get("Name", path.stem)
+    src = classify(path, entry)
+    ver, size = details(src, entry)
+    argv, root, what = uninstall_cmd(src, path)
+    reason = core_reason(path.stem, name, entry, src)
+    also = []
+    if not reason and not what:
+        reason = f"{name} was not installed by a tool Obuntu can remove it with."
+    if not reason and plan and src["source"] == "apt":
+        also, reason = apt_plan(src["package"])
+        also = [p for p in also if p != src["package"]]
+    out = {"id": path.stem, "found": True, "name": name, "desktop": str(path), "source": src["source"],
+           "source_label": SOURCE_LABEL[src["source"]], "package": src.get("package", ""), "version": ver,
+           "size": size, "size_text": human(size) if size else "", "needs_root": root, "removable": not reason,
+           "reason": reason, "what": what, "also": also,
+           "preserves_user_data": True, "data_note": USER_DATA_NOTE}
+    if src.get("scope"):
+        out["scope"] = src["scope"]
+    return out
+
+
+def uninstall(ident, dry=False):
+    i = info(ident, plan=True)
+    if not i["found"] or not i["removable"]:
+        print(i["reason"], file=sys.stderr)
+        return 1
+    path = pathlib.Path(i["desktop"])
+    entry = read_entry(path)
+    src = classify(path, entry)
+    argv, _root, what = uninstall_cmd(src, path)
+    print(f"Removing {what}" + (f" (also: {', '.join(i['also'])})" if i["also"] else "") + f". {USER_DATA_NOTE}")
+    if dry:
+        print("Plan: " + (" ".join(argv) if argv else f"delete {path}") + "\n(dry run: nothing changed)")
+        return 0
+    if argv:
+        rc = subprocess.call(argv)
+        if rc != 0:
+            print(f"Not removed (exit {rc}).", file=sys.stderr)
+            return rc
+    else:
+        try:
+            path.unlink()
+            if src["source"] == "webapp":
+                for icon in (DATA_HOME / "obuntu/webapp-icons").glob(f"{src['package']}.*"):
+                    icon.unlink()
+        except OSError as e:
+            print(f"Not removed: {e}", file=sys.stderr)
+            return 1
+    run(["obuntu-dock", "unpin", i["id"] + ".desktop"])
+    run(["update-desktop-database", str(DATA_HOME / "applications")])
+    print(f"Removed {i['name']}.")
+    return 0
+
+
+def main(argv):
+    if len(argv) < 2 or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    cmd, ident, flags = argv[0], argv[1], argv[2:]
+    if cmd == "info":
+        print(json.dumps(info(ident, plan="--plan" in flags)))
+        return 0
+    if cmd == "uninstall":
+        return uninstall(ident, dry="--dry-run" in flags)
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,2 +1,14 @@
-# Optimal zero-overhead I/O scheduler for PCIe NVMe SSDs (Samsung PM9A1, Crucial P310, etc.)
-ACTION=="add|change", KERNEL=="nvme[0-9]n[0-9]", ATTR{queue/scheduler}="none"
+# Block I/O scheduler & NVMe APST latency tuning (Ubuntu 26.04 LTS):
+# - NVMe drives are left on the kernel default (`none` for multi-queue NVMe,
+#   `mq-deadline` for single-queue): forcing `kyber` throttles parallel NVMe
+#   queue depth, and forcibly writing `queue/scheduler` on `nvme*` races across
+#   shared-tagset NVMe namespaces (e.g. Apple Silicon ANS2).
+# - Non-rotational SATA, MMC, and virtual whole disks (`sd*`, `mmcblk*`, `vd*`)
+#   use `kyber` so interactive reads stay responsive during sustained writes.
+#   Whole disks only (`ENV{DEVTYPE}=="disk"`); partitions and zram are ignored.
+ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="sd*|mmcblk*|vd*", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="kyber"
+
+# - NVMe APST PM QoS latency cap (15ms): only lowers the 100000us kernel default
+#   so explicit user kernel parameters are respected. Keeps PS3 idle power savings
+#   and full S0ix sleep while preventing 50-100ms PS4 wake stalls on desktop I/O.
+ACTION=="add|change", SUBSYSTEM=="nvme", KERNEL=="nvme[0-9]*", TEST=="power/pm_qos_latency_tolerance_us", ATTR{power/pm_qos_latency_tolerance_us}=="100000", ATTR{power/pm_qos_latency_tolerance_us}="15000"

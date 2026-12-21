@@ -15,6 +15,7 @@ Features:
 import argparse
 import configparser
 import ctypes.util
+import json
 import os
 import pathlib
 import re
@@ -466,6 +467,32 @@ def sync_apps_dir():
 def pick_option(prompt: str, options: list[str]) -> str | None:
     if not options:
         return None
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("obuntu-form"):
+        title = prompt.rstrip(" >❯:").strip() or "AppImage"
+        spec = {
+            "title": title,
+            "icon": "󰀻",
+            "ok": "Choose",
+            "fields": [
+                {
+                    "id": "v",
+                    "type": "choice",
+                    "label": "Select an option",
+                    "value": options[0],
+                    "options": options,
+                }
+            ],
+        }
+        res = subprocess.run(
+            ["obuntu-form", "--get", "v", json.dumps(spec)],
+            text=True,
+            capture_output=True,
+        )
+        if res.returncode == 0:
+            val = res.stdout.strip()
+            return val or None
+        if res.returncode != 2:
+            return None
     payload = "\n".join(options) + "\n"
     if os.environ.get("WAYLAND_DISPLAY") and shutil.which("fuzzel"):
         cmd = ["fuzzel", "--dmenu", f"--prompt={prompt} ", "--width=54", f"--lines={min(len(options), 14)}"]

@@ -33,7 +33,7 @@ run_installer() {
 echo "--- Guided install (encrypted, whole disk) ---"
 cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
 # welcome, keyboard (search + pick), time zone (search + pick), name, username,
-# hostname, password x2, disk, encryption, apps (set, browser, add-ons), review, ERASE
+# hostname, password x2, disk, encryption, apps (set, files, dock, browser, add-ons, antivirus), review, ERASE
 cat >"${WORK}/answers" <<'EOF'
 1
 
@@ -47,15 +47,19 @@ secret123
 secret123
 1
 1
+1
 2
+1
+1
 3
 1,3
+2
 1
 ERASE
 EOF
 run_installer "${WORK}/answers"
 
-grep -q 'Standard, browser: Firefox, add-ons: AI tools, developer tools' "${WORK}/out.txt" \
+grep -q 'Standard, files: Flea, browser: Firefox, add-ons: AI tools, developer tools, antivirus (Light)' "${WORK}/out.txt" \
   && pass "review shows the app choices" || fail "app choices missing from review"
 grep -q '\[dry-run\] wipefs -af /dev/fakedisk0' "${WORK}/out.txt" \
   && pass "wipes the whole chosen disk" || { cat "${WORK}/out.txt"; fail "no whole-disk wipe"; }
@@ -87,13 +91,50 @@ assert any("install-obuntu-overlay.sh" in c for c in cfg["late-commands"])
 # App choices reach the installed system before the provisioner runs.
 first = cfg["late-commands"][0]
 assert "/target/etc/obuntu/setup-choices" in first, first
-assert "SET=standard" in first and "BROWSER=firefox" in first and "ADDONS=ai,dev" in first, first
+assert "SET=standard" in first and "FILES=flea" in first and "BROWSER=firefox" in first and "ADDONS=ai,dev,malware-light" in first, first
 assert sum("setup-choices" in c for c in cfg["late-commands"]) == 1
 assert any("launch.sh" in c for c in cfg["early-commands"])
 print("  [PASS] autoinstall rewritten for an unattended LVM + LUKS install")
 PY
 head -n1 "${WORK}/autoinstall.yaml" | grep -qx '#cloud-config' && pass "keeps #cloud-config header" || fail "lost #cloud-config header"
 [[ "$(stat -c %a "${WORK}/autoinstall.yaml")" == "600" ]] && pass "autoinstall is mode 600" || fail "autoinstall not private"
+
+echo "--- Btrfs with snapshots (write-config) ---"
+for enc in 1 0; do
+  cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+  OBUNTU_AUTOINSTALL="${WORK}/autoinstall.yaml" OBI_USERNAME=bt OBI_HOSTNAME=bt-box OBI_PASSWORD_HASH='$6$x$y' \
+    OBI_DISK=/dev/fakedisk0 OBI_ENCRYPT="${enc}" OBI_LUKS_PASSWORD=secret123 OBI_FS=btrfs OBI_APP_SET=bare \
+    bash "${INSTALLER}" write-config || fail "write-config btrfs (encrypt=${enc})"
+  python3 - "${WORK}/autoinstall.yaml" "${enc}" <<'PY' || fail "btrfs storage config wrong (encrypt=${enc})"
+import sys, yaml
+cfg = yaml.safe_load(open(sys.argv[1]))["autoinstall"]
+enc = sys.argv[2] == "1"
+acts = cfg["storage"]["config"]
+assert "layout" not in cfg["storage"]
+by = {a["id"]: a for a in acts}
+assert by["disk0"]["path"] == "/dev/fakedisk0" and by["disk0"]["ptable"] == "gpt"
+assert by["esp-fs"]["fstype"] == "fat32" and by["boot-fs"]["fstype"] == "ext4"
+assert by["rootpart"]["size"] == -1, "Btrfs root must use the rest of the drive"
+assert by["root-fs"]["fstype"] == "btrfs"
+if enc:
+    assert by["rootcrypt"]["key"] == "secret123" and by["root-fs"]["volume"] == "rootcrypt"
+else:
+    assert "rootcrypt" not in by and by["root-fs"]["volume"] == "rootpart"
+mounts = {a["path"]: a["device"] for a in acts if a["type"] == "mount"}
+assert mounts == {"/": "root-fs", "/boot": "boot-fs", "/boot/efi": "esp-fs"}, mounts
+late = cfg["late-commands"]
+assert "btrfs-layout.sh /target" in late[0], late[0]          # subvolumes before anything writes /target
+assert "/target/etc/obuntu/setup-choices" in late[1], late[1]
+assert late[-2:] == ["curtin in-target --target=/target -- update-grub",
+                     "curtin in-target --target=/target -- update-initramfs -u -k all"], late[-2:]
+assert sum("btrfs-layout.sh" in str(c) for c in late) == 1
+PY
+done
+pass "Btrfs: ESP + ext4 /boot + whole-drive Btrfs (LUKS2 when encrypted), subvolumes first, boot files rebuilt last"
+cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+OBUNTU_AUTOINSTALL="${WORK}/autoinstall.yaml" OBI_USERNAME=bt OBI_HOSTNAME=b OBI_PASSWORD_HASH=x OBI_DISK=/dev/x OBI_FS=zfs \
+  bash "${INSTALLER}" write-config 2>/dev/null && fail "accepted an unknown filesystem" || pass "rejects unknown filesystems"
+sh -n "${ROOT_DIR}/iso/installer/btrfs-layout.sh" && pass "btrfs-layout.sh parses" || fail "btrfs-layout.sh syntax"
 
 echo "--- Unencrypted, with a typo'd password and reserved username first ---"
 cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
@@ -115,7 +156,11 @@ password1
 2
 1
 1
+1
+1
+1
 
+1
 1
 ERASE
 EOF
@@ -128,7 +173,7 @@ assert cfg["timezone"] == "geoip", cfg.get("timezone")
 assert cfg["identity"]["username"] == "sam"
 assert cfg["identity"]["hostname"] == "obuntu"
 assert "password" not in cfg["storage"]["layout"], "unexpected LUKS password"
-assert "SET=bare" in cfg["late-commands"][0] and "BROWSER=zen" in cfg["late-commands"][0], cfg["late-commands"][0]
+assert "SET=bare" in cfg["late-commands"][0] and "FILES=flea" in cfg["late-commands"][0] and "BROWSER=zen" in cfg["late-commands"][0], cfg["late-commands"][0]
 assert "ADDONS=\\n" in cfg["late-commands"][0], cfg["late-commands"][0]
 print("  [PASS] unencrypted install, validation re-prompts work")
 PY
@@ -154,14 +199,18 @@ secret123
 1
 2
 1
+1
+2
+1
 2
 
+1
 1
 ERASE
 EOF
 OBUNTU_INSTALLER_FAKE_WIFI=wlan9 OBUNTU_INSTALLER_FAKE_WIRED=0 run_installer "${WORK}/answers"
 grep -q 'Wi-Fi: HomeNet' "${WORK}/out.txt" && pass "review shows the Wi-Fi network" || fail "Wi-Fi not in review"
-grep -q 'Bare, browser: Ladybird, add-ons: none' "${WORK}/out.txt" && pass "Ladybird can be the browser" || fail "Ladybird not offered/shown"
+grep -q 'Bare, files: Thunar, browser: Ladybird, add-ons: none' "${WORK}/out.txt" && pass "Ladybird & Thunar swap can be chosen during install" || fail "Ladybird/Thunar not offered/shown"
 grep -q 'install offline' "${WORK}/out.txt" && fail "still offers an offline install" || pass "no offline-install promise"
 python3 - "${WORK}/autoinstall.yaml" <<'PY' || fail "Wi-Fi check failed"
 import sys, yaml
@@ -170,7 +219,7 @@ wifi = cfg["network"]["wifis"]["wlan9"]
 assert wifi["access-points"] == {"HomeNet": {"password": "wifi-pass-1"}}, wifi
 assert wifi["dhcp4"] is True
 assert cfg["identity"]["username"] == "wifi"
-assert "BROWSER=ladybird" in cfg["late-commands"][0], cfg["late-commands"][0]
+assert "FILES=thunar" in cfg["late-commands"][0] and "BROWSER=ladybird" in cfg["late-commands"][0], cfg["late-commands"][0]
 print("  [PASS] Wi-Fi network written to the autoinstall")
 PY
 
@@ -193,7 +242,11 @@ secret123
 2
 1
 1
+1
+1
+1
 
+1
 1
 ERASE
 EOF
@@ -232,7 +285,11 @@ hunter22
 1
 1
 1
+1
+1
+1
 
+1
 1
 erase
 x
@@ -247,14 +304,14 @@ cmp -s "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml" \
 echo "--- App sets: install lists and obuntu-apps-setup (dry-run) ---"
 APPS="${ROOT_DIR}/overlay/usr/local/bin/obuntu-apps-setup"
 PROV="${ROOT_DIR}/scripts/install-obuntu-overlay.sh"
-diff <(bash "${PROV}" --print-packages amd64 intel extras | sort) <(bash "${APPS}" packages standard dev | sort) >/dev/null \
-  && pass "offline-pool extras == Standard + Developer groups" || fail "install-obuntu-overlay.sh extras out of sync with obuntu-apps-setup"
+diff <(bash "${PROV}" --print-packages amd64 intel extras | sort) <(bash "${APPS}" packages standard dev malware-full thunar | sort) >/dev/null \
+  && pass "offline-pool extras == Standard + Developer + antivirus + optional Thunar groups" || fail "install-obuntu-overlay.sh extras out of sync with obuntu-apps-setup"
 core="$(bash "${PROV}" --print-packages amd64 intel core)"
-for p in ghostty foot thunar; do grep -qx "$p" <<<"${core}" || fail "Bare is missing ${p}"; done
-for p in mpv imv zathura xarchiver libreoffice-writer gimp neovim brave-browser; do
+for p in ghostty foot obuntu-flea expect gvfs-backends gvfs-fuse; do grep -qx "$p" <<<"${core}" || fail "Bare is missing ${p}"; done
+for p in thunar mpv imv zathura xarchiver libreoffice-writer gimp neovim brave-browser; do
   grep -qx "$p" <<<"${core}" && fail "Bare installs ${p}"
 done
-pass "Bare = desktop + Thunar + Ghostty, no extra apps"
+pass "Bare = desktop + Flea + Ghostty, no Thunar or extra apps"
 export OBUNTU_SETUP_CHOICES="${WORK}/setup-choices" OBUNTU_PENDING_FILE="${WORK}/pending" OBUNTU_APPS_INCOMPLETE="${WORK}/incomplete"
 printf 'SET=standard\nBROWSER=firefox\nADDONS=office,bogus,dev\nASKED=installer\nX=$(touch %s/pwned)\n' "${WORK}" > "${OBUNTU_SETUP_CHOICES}"
 out="$(bash "${APPS}" show)"
@@ -267,7 +324,15 @@ grep -q 'everyday viewers' <<<"${out}" && grep -q 'add-on: office' <<<"${out}" \
   && pass "install-system plans Standard + add-ons" || fail "install-system plan: ${out}"
 [[ ! -e "${WORK}/incomplete" ]] && pass "dry-run changes nothing" || fail "dry-run wrote state"
 bash "${APPS}" system --set mega --browser zen --dry-run >/dev/null 2>&1 && fail "accepted an unknown set" || pass "rejects unknown sets"
+bash "${APPS}" system --set bare --files nautilus --browser zen --dry-run >/dev/null 2>&1 && fail "accepted an unknown file manager" || pass "rejects unknown file managers"
 bash "${APPS}" system --set bare --browser netscape --dry-run >/dev/null 2>&1 && fail "accepted an unknown browser" || pass "rejects unknown browsers"
+# File manager swap: Flea (default) vs Thunar
+out_flea="$(OBUNTU_SYS_MIMEAPPS="${WORK}/mimeapps.list" bash "${APPS}" system --set bare --files flea --browser none --dry-run 2>&1)"
+grep -q 'Installing file manager: Flea' <<<"${out_flea}" && grep -q '^inode/directory=com.thisisgm.flea.desktop$' <<<"${out_flea}" \
+  && pass "FILES=flea installs Flea and sets system inode/directory" || fail "FILES=flea plan: ${out_flea}"
+out_thunar="$(OBUNTU_SYS_MIMEAPPS="${WORK}/mimeapps.list" bash "${APPS}" system --set bare --files thunar --browser none --dry-run 2>&1)"
+grep -q 'Installing file manager: Thunar' <<<"${out_thunar}" && grep -q '^inode/directory=thunar.desktop$' <<<"${out_thunar}" \
+  && pass "FILES=thunar installs Thunar and sets system inode/directory" || fail "FILES=thunar plan: ${out_thunar}"
 # Ladybird: the Ladybird project's own APT repo with a pinned key, and the chosen browser
 # becomes the system-wide default (each user's default is set at login by user-steps)
 grep -q '4F3D5DFE64EBD9BB35D58FBDCF9EF7324C4B27AE' "${APPS}" && grep -q 'https://apt.ladybird.org/' "${APPS}" \
@@ -284,5 +349,253 @@ out="$(XDG_DATA_HOME="${WORK}/data" XDG_STATE_HOME="${WORK}/state" XDG_CONFIG_HO
   bash "${APPS}" user-steps --dry-run 2>&1 || true)"
 grep -q 'obuntu-default-apps set browser org.ladybird.Ladybird.desktop' <<<"${out}" \
   && pass "the new user's default browser (xdg-settings, mimeapps, defaults.json) is Ladybird" || fail "user-steps: ${out}"
+
+echo "--- Optional antivirus add-on ---"
+for av in malware-light malware-full "dev,malware-full"; do
+  cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+  OBUNTU_AUTOINSTALL="${WORK}/autoinstall.yaml" OBI_USERNAME=av OBI_HOSTNAME=av-box OBI_PASSWORD_HASH='$6$x$y' \
+    OBI_DISK=/dev/fakedisk0 OBI_FS=ext4 OBI_APP_SET=bare OBI_ADDONS="${av}" bash "${INSTALLER}" write-config \
+    && grep -q "ADDONS=${av}" "${WORK}/autoinstall.yaml" && pass "installer passes the add-on ${av} to the installed system" || fail "write-config rejected add-on ${av}"
+done
+cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+OBUNTU_AUTOINSTALL="${WORK}/autoinstall.yaml" OBI_USERNAME=av OBI_HOSTNAME=av-box OBI_PASSWORD_HASH='$6$x$y' \
+  OBI_DISK=/dev/fakedisk0 OBI_FS=ext4 OBI_APP_SET=bare OBI_ADDONS="malware-max" bash "${INSTALLER}" write-config >/dev/null 2>&1 \
+  && fail "accepted an unknown antivirus level" || pass "rejects unknown antivirus levels"
+grep -q 'Antivirus & malware protection (optional)' "${INSTALLER}" && grep -q 'Off: nothing installed (default)' "${INSTALLER}" \
+  && pass "the guided installer asks about antivirus, Off first" || fail "no antivirus question in the installer"
+printf 'SET=bare\nBROWSER=none\nADDONS=\nASKED=installer\n' > "${OBUNTU_SETUP_CHOICES}"
+out="$(OBUNTU_MALWARE_MODE_FILE="${WORK}/none" bash "${APPS}" install-system --dry-run 2>&1)"
+grep -qi 'clamav\|obuntu-malware' <<<"${out}" && fail "antivirus planned without being chosen: ${out}" || pass "antivirus is off unless chosen"
+printf 'SET=bare\nBROWSER=none\nADDONS=malware-light\nASKED=installer\n' > "${OBUNTU_SETUP_CHOICES}"
+out="$(OBUNTU_MALWARE_MODE_FILE="${WORK}/none" bash "${APPS}" install-system --dry-run 2>&1)"
+grep -q 'install -y --no-install-recommends clamav clamav-freshclam rkhunter' <<<"${out}" && ! grep -q clamav-daemon <<<"${out}" \
+  && grep -q 'obuntu-malware root-mode light' <<<"${out}" && pass "Light installs ClamAV + rkhunter without the daemon, then switches Light on" || fail "Light plan: ${out}"
+printf 'SET=bare\nBROWSER=none\nADDONS=malware-light,malware-full\nASKED=installer\n' > "${OBUNTU_SETUP_CHOICES}"
+out="$(OBUNTU_MALWARE_MODE_FILE="${WORK}/none" bash "${APPS}" install-system --dry-run 2>&1)"
+grep -q 'clamav-daemon' <<<"${out}" && grep -q 'obuntu-malware root-mode full' <<<"${out}" && ! grep -q 'root-mode light' <<<"${out}" \
+  && pass "Full wins when both are set" || fail "Full plan: ${out}"
+echo malware-light-on > "${WORK}/mode-now"; echo light > "${WORK}/mode-now"
+printf 'SET=bare\nBROWSER=none\nADDONS=malware-light\nASKED=installer\n' > "${OBUNTU_SETUP_CHOICES}"
+out="$(OBUNTU_MALWARE_MODE_FILE="${WORK}/mode-now" bash "${APPS}" install-system --dry-run 2>&1)"
+grep -q 'root-mode' <<<"${out}" && fail "re-ran the mode switch although Light is already on" || pass "already-on antivirus is not reinstalled"
+
+echo "--- Offline finish-install queue & customizer self-copy guard ---"
+FINISH_SCRIPT="${WORK}/obuntu-finish-install"
+awk '/^  cat > \/usr\/local\/sbin\/obuntu-finish-install <<'\''EOF'\''$/{flag=1; next} flag && /^EOF$/{exit} flag{print}' "${PROV}" > "${FINISH_SCRIPT}"
+[[ -s "${FINISH_SCRIPT}" ]] && pass "extracted obuntu-finish-install from install-obuntu-overlay.sh" || fail "could not extract obuntu-finish-install"
+bash -n "${FINISH_SCRIPT}" && pass "obuntu-finish-install syntax valid" || fail "obuntu-finish-install syntax error"
+grep -q '^apt_update()' "${FINISH_SCRIPT}" && pass "obuntu-finish-install defines its own apt_update()" || fail "obuntu-finish-install calls undefined apt_update"
+
+MOCKBIN="${WORK}/mockbin"
+mkdir -p "${MOCKBIN}"
+MOCKLOG="${WORK}/finish.log"
+: > "${MOCKLOG}"
+cat > "${MOCKBIN}/apt-get" <<EOF
+#!/usr/bin/env bash
+echo "apt-get \$*" >> "${MOCKLOG}"
+exit 0
+EOF
+cat > "${MOCKBIN}/systemctl" <<EOF
+#!/usr/bin/env bash
+echo "systemctl \$*" >> "${MOCKLOG}"
+exit 0
+EOF
+cat > "${MOCKBIN}/ubuntu-drivers" <<EOF
+#!/usr/bin/env bash
+echo "ubuntu-drivers \$*" >> "${MOCKLOG}"
+exit 0
+EOF
+cat > "${MOCKBIN}/obuntu-apps-setup" <<EOF
+#!/usr/bin/env bash
+echo "obuntu-apps-setup \$*" >> "${MOCKLOG}"
+exit 0
+EOF
+chmod +x "${MOCKBIN}/apt-get" "${MOCKBIN}/systemctl" "${MOCKBIN}/ubuntu-drivers" "${MOCKBIN}/obuntu-apps-setup"
+printf 'pkg-alpha\n\npkg-beta\npkg-alpha\n' > "${WORK}/pending-finish"
+touch "${WORK}/needs-full-upgrade"
+PATH="${MOCKBIN}:/usr/bin:/bin" \
+  OBUNTU_PENDING_FILE="${WORK}/pending-finish" \
+  OBUNTU_NEEDS_FULL_UPGRADE="${WORK}/needs-full-upgrade" \
+  OBUNTU_APPS_SETUP="${MOCKBIN}/obuntu-apps-setup" \
+  bash "${FINISH_SCRIPT}"
+grep -q 'apt-get -o Acquire::Retries=3 update' "${MOCKLOG}" && pass "obuntu-finish-install runs apt-get update" || fail "no apt-get update: $(cat "${MOCKLOG}")"
+grep -q 'apt-get install -y --no-install-recommends pkg-alpha pkg-beta' "${MOCKLOG}" && pass "obuntu-finish-install deduplicates and installs queued packages" || fail "bad queued install: $(cat "${MOCKLOG}")"
+[[ ! -s "${WORK}/pending-finish" ]] && pass "obuntu-finish-install clears pending-packages queue" || fail "pending queue not cleared"
+[[ ! -e "${WORK}/needs-full-upgrade" ]] && pass "obuntu-finish-install clears needs-full-upgrade marker after full-upgrade" || fail "needs-full-upgrade still present"
+grep -q 'systemctl disable obuntu-finish-install.service' "${MOCKLOG}" && pass "obuntu-finish-install disables itself once complete" || fail "did not disable service: $(cat "${MOCKLOG}")"
+
+bash -n "${ROOT_DIR}/scripts/obuntu-customize.sh" && pass "obuntu-customize.sh syntax valid" || fail "obuntu-customize.sh syntax error"
+grep -q 'readlink -f "${LOCAL_REPO}"' "${ROOT_DIR}/scripts/obuntu-customize.sh" \
+  && pass "obuntu-customize.sh guards against copying --local-repo onto itself" || fail "missing same-dir local-repo guard"
+grep -q -- '--force-confold' "${ROOT_DIR}/scripts/obuntu-customize.sh" \
+  && pass "obuntu-customize.sh sets noninteractive dpkg conffile policy (--force-confold)" || fail "missing --force-confold in obuntu-customize.sh"
+
+FOOT_MIG="${ROOT_DIR}/overlay/usr/share/obuntu/migrations/20261217140000-foot-clipboard-keys.sh"
+bash -n "${FOOT_MIG}" && pass "foot clipboard migration syntax valid" || fail "foot clipboard migration syntax error"
+mkdir -p "${WORK}/footcfg/foot" "${WORK}/footcfg/obuntu/current"
+: > "${WORK}/footcfg/obuntu/current/foot-colors.ini"
+printf 'background = #111111\n' > "${WORK}/footcfg/obuntu/current/ghostty.conf"
+printf 'include=%s/footcfg/obuntu/current/foot-colors.ini\n\n[main]\nfont=JetBrains Mono:size=11\n' "${WORK}" > "${WORK}/footcfg/foot/foot.ini"
+XDG_CONFIG_HOME="${WORK}/footcfg" bash "${FOOT_MIG}"
+grep -q '^clipboard-copy=Control+Shift+c XF86Copy Control+Insert$' "${WORK}/footcfg/foot/foot.ini" \
+  && grep -q '^clipboard-paste=Control+Shift+v XF86Paste Shift+Insert$' "${WORK}/footcfg/foot/foot.ini" \
+  && grep -q '^primary-paste=none$' "${WORK}/footcfg/foot/foot.ini" \
+  && pass "foot migration adds Super+C/Super+V clipboard bindings to existing foot.ini" || fail "foot migration did not append bindings"
+grep -q '^keybind = shift+insert=paste_from_clipboard$' "${WORK}/footcfg/obuntu/current/ghostty.conf" \
+  && grep -q '^keybind = ctrl+insert=copy_to_clipboard$' "${WORK}/footcfg/obuntu/current/ghostty.conf" \
+  && grep -q 'obuntu/current/ghostty.conf' "${WORK}/footcfg/ghostty/config" \
+  && pass "terminal migration adds Super+C/Super+V clipboard bindings to Ghostty config" || fail "ghostty migration did not update config"
+before_lines="$(wc -l < "${WORK}/footcfg/foot/foot.ini")"
+before_glines="$(wc -l < "${WORK}/footcfg/obuntu/current/ghostty.conf")"
+XDG_CONFIG_HOME="${WORK}/footcfg" bash "${FOOT_MIG}"
+after_lines="$(wc -l < "${WORK}/footcfg/foot/foot.ini")"
+after_glines="$(wc -l < "${WORK}/footcfg/obuntu/current/ghostty.conf")"
+[[ "${before_lines}" == "${after_lines}" && "${before_glines}" == "${after_glines}" ]] \
+  && pass "terminal clipboard migration is idempotent" || fail "terminal migration duplicated lines"
+if command -v foot >/dev/null 2>&1; then
+  foot --check-config -c "${WORK}/footcfg/foot/foot.ini" && pass "migrated foot.ini passes foot --check-config" || fail "migrated foot.ini rejected by foot"
+fi
+if command -v ghostty >/dev/null 2>&1; then
+  ghostty +validate-config --config-file="${WORK}/footcfg/obuntu/current/ghostty.conf" \
+    && pass "migrated ghostty.conf passes ghostty +validate-config" || fail "migrated ghostty.conf rejected by ghostty"
+fi
+
+echo "--- Declarative --apply-json & optional phone/android/window_layout ---"
+cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+cat >"${WORK}/choices-custom.json" <<'EOF'
+{
+  "schema_version": 1,
+  "mode": "install",
+  "profile": "custom",
+  "app_set": "standard",
+  "window_layout": "tiling",
+  "theme": "tokyo-night",
+  "dock_style": "spacedock",
+  "bar_style": "minimal",
+  "file_manager": "flea",
+  "browser": "brave",
+  "modules": {
+    "phone_companion": true,
+    "android_apps": true,
+    "windows_apps": false,
+    "local_ai": false,
+    "developer": true,
+    "office": false,
+    "media": false,
+    "antivirus": "off",
+    "enterprise": false
+  },
+  "install": {
+    "disk": "/dev/fakedisk0",
+    "encrypt": true,
+    "filesystem": "ext4",
+    "realname": "Json User",
+    "username": "jsonuser",
+    "hostname": "json-box",
+    "password": "json-password-1",
+    "keyboard": "gb",
+    "timezone": "Europe/London"
+  }
+}
+EOF
+OBUNTU_AUTOINSTALL="${WORK}/autoinstall.yaml" bash "${INSTALLER}" --apply-json "${WORK}/choices-custom.json" --dry-run >"${WORK}/json-out.txt" 2>&1 \
+  && pass "--apply-json --dry-run succeeds" || { cat "${WORK}/json-out.txt" >&2; fail "--apply-json failed"; }
+grep -q 'SET=standard' "${WORK}/autoinstall.yaml" \
+  && grep -q 'BROWSER=brave' "${WORK}/autoinstall.yaml" \
+  && grep -q 'WINDOW_LAYOUT=tiling' "${WORK}/autoinstall.yaml" \
+  && grep -q 'THEME=tokyo-night' "${WORK}/autoinstall.yaml" \
+  && grep -q 'phone' "${WORK}/autoinstall.yaml" \
+  && grep -q 'android' "${WORK}/autoinstall.yaml" \
+  && grep -q 'setup-choices.json' "${WORK}/autoinstall.yaml" \
+  && pass "--apply-json writes declarative layout, theme, phone & android modules to autoinstall" \
+  || fail "--apply-json missing expected fields in autoinstall"
+cat > "${MOCKBIN}/dpkg-query" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+chmod +x "${MOCKBIN}/dpkg-query"
+out_phone="$(PATH="${MOCKBIN}:/usr/bin:/bin" bash "${APPS}" system --set bare --files flea --browser none --addons phone --dry-run 2>&1)"
+grep -q 'Installing add-on: phone' <<<"${out_phone}" && grep -q 'obuntu-phone' <<<"${out_phone}" \
+  && pass "obuntu-apps-setup installs optional obuntu-phone only when opted in" || fail "phone add-on plan: ${out_phone}"
+
+echo "--- TUI SpaceDock selection & obuntu-apps-setup SpaceDock dry-run ---"
+cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+cat >"${WORK}/answers-spacedock" <<'EOF'
+1
+
+1
+London
+1
+Space User
+
+space-box
+secret123
+secret123
+1
+2
+1
+1
+1
+2
+1
+
+1
+1
+ERASE
+EOF
+run_installer "${WORK}/answers-spacedock"
+grep -q 'Dock:.*SpaceDock (floating workspace dock + live window previews)' "${WORK}/out.txt" \
+  && pass "TUI review displays SpaceDock choice" || fail "SpaceDock missing from TUI review"
+python3 - "${WORK}/autoinstall.yaml" <<'PY' || fail "TUI SpaceDock autoinstall check failed"
+import base64, json, re, sys, yaml
+cfg = yaml.safe_load(open(sys.argv[1]))["autoinstall"]
+first = cfg["late-commands"][0]
+assert "DOCK_STYLE=spacedock" in first, first
+m = re.search(r"printf '%s' '([A-Za-z0-9+/=]+)' \| base64 -d > /target/etc/obuntu/setup-choices\.json", first)
+assert m is not None, first
+decl = json.loads(base64.b64decode(m.group(1)).decode("utf-8"))
+assert decl["dock_style"] == "spacedock", decl
+print("  [PASS] TUI SpaceDock choice wired to DOCK_STYLE=spacedock and setup-choices.json")
+PY
+
+out_sd_sys="$(bash "${APPS}" system --set bare --files flea --browser none --dock-style spacedock --dry-run 2>&1)"
+grep -q '\[dry-run\] obuntu-spacedock install --system' <<<"${out_sd_sys}" \
+  && pass "obuntu-apps-setup install-system pre-installs SpaceDock system-wide when selected" || fail "SpaceDock system plan: ${out_sd_sys}"
+
+printf 'SET=bare\nFILES=flea\nBROWSER=none\nADDONS=\nASKED=installer\nDOCK_STYLE=spacedock\n' > "${OBUNTU_SETUP_CHOICES}"
+out_sd_usr="$(XDG_DATA_HOME="${WORK}/data" XDG_STATE_HOME="${WORK}/state-sd" XDG_CONFIG_HOME="${WORK}/config-sd" \
+  bash "${APPS}" user-steps --dry-run 2>&1)"
+grep -q '\[dry-run\] obuntu-dock set style spacedock' <<<"${out_sd_usr}" \
+  && grep -q '\[dry-run\] obuntu-dock set previews on' <<<"${out_sd_usr}" \
+  && pass "obuntu-apps-setup user-steps enables SpaceDock + live window previews" || fail "SpaceDock user-steps plan: ${out_sd_usr}"
+
+echo "--- Live ISO graphical boot (cage offline-only, GRUB, launch.sh, pre-seed) ---"
+sh -n "${ROOT_DIR}/iso/installer/launch.sh" && pass "iso/installer/launch.sh parses" || fail "launch.sh syntax"
+bash -n "${ROOT_DIR}/iso/installer/obuntu-installer-gui" && pass "iso/installer/obuntu-installer-gui parses" || fail "obuntu-installer-gui syntax"
+bash "${PROV}" --print-packages amd64 all live-gui | grep -qx 'cage' \
+  && bash "${PROV}" --print-packages amd64 all all | grep -qx 'cage' \
+  && ! bash "${PROV}" --print-packages amd64 all core | grep -qx 'cage' \
+  && pass "cage is bundled ONLY in ISO offline pool (live-gui), never in target core" \
+  || fail "cage tier mismatch in --print-packages"
+for p in quickshell qt6-wayland python3; do
+  bash "${PROV}" --print-packages amd64 all core | grep -qx "$p" \
+    || fail "ISO offline pool missing ${p}"
+done
+pass "quickshell, qt6-wayland & python3 present for offline live ISO GUI"
+grep -q 'Install Obuntu (Graphical Setup — Ubuntu 26.04.1 LTS + Hyprland + LUKS2 + CE+)' "${ROOT_DIR}/iso/grub/grub.cfg" \
+  && grep -q 'obuntu.installer=tui' "${ROOT_DIR}/iso/grub/grub.cfg" \
+  && grep -q 'obuntu.installer=classic' "${ROOT_DIR}/iso/grub/grub.cfg" \
+  && pass "iso/grub/grub.cfg has Graphical default, TUI, and Classic entries" \
+  || fail "iso/grub/grub.cfg missing expected entries"
+mkdir -p "${WORK}/preseed-home" "${WORK}/preseed-skel"
+printf 'SET=bare\nFILES=flea\nBROWSER=none\nADDONS=\nASKED=installer\nWINDOW_LAYOUT=stacked\nTHEME=obuntu-spacedock-dark\nDOCK_STYLE=spacedock\nBAR_STYLE=minimal\n' > "${OBUNTU_SETUP_CHOICES}"
+out_preseed="$(OBUNTU_PRESEED_HOMES="${WORK}/preseed-home" OBUNTU_SKEL_DIR="${WORK}/preseed-skel" \
+  bash "${APPS}" install-system --dry-run 2>&1)"
+grep -q 'pre-seed .*: window-layout=stacked' <<<"${out_preseed}" \
+  && grep -q 'pre-seed .*: dock-style=spacedock (previews=on)' <<<"${out_preseed}" \
+  && grep -q 'pre-seed .*: bar-style=minimal' <<<"${out_preseed}" \
+  && grep -q 'pre-seed .*: theme=obuntu-spacedock-dark' <<<"${out_preseed}" \
+  && grep -q 'pre-seed .*: apps-setup-asked' <<<"${out_preseed}" \
+  && pass "install-system plans user & skel pre-seeding for first boot" || fail "pre-seed plan: ${out_preseed}"
 
 echo "=== GUIDED INSTALLER TESTS PASSED ==="

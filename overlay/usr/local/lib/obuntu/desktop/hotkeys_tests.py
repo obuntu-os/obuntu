@@ -8,6 +8,10 @@ Each test uses a temp HOME with its own hyprland.conf and a fake `hyprctl` that 
 talks to a real Hyprland.
 """
 from __future__ import annotations
+import pathlib as _pl  # noqa: E402  test sandbox first: temp HOME/XDG_*, never the live session
+import sys as _sys  # noqa: E402
+_sys.path.insert(0, str(next(p for p in _pl.Path(__file__).resolve().parents if (p / "obuntu_testenv.py").is_file())))
+import obuntu_testenv  # noqa: E402,F401
 
 import json
 import os
@@ -444,11 +448,22 @@ class CaptureGuardTests(Base):
         try:
             import time
             t = time.monotonic()
-            hk.capture_guard(timeout=5, poll=0.05)
+            hk.capture_guard(timeout=5, poll=0.05, grace=0.3)
             self.assertLess(time.monotonic() - t, 2)
         finally:
             os.environ.pop("FAKE_HYPR_LAYERS", None)
         self.assertEqual(self.env.calls()[-1], "dispatch submap reset")
+
+    def test_panel_still_opening_is_not_gone(self):
+        # The panel's layer maps a moment after the capture starts: the guard must not reset early
+        import time
+        os.environ["FAKE_HYPR_LAYERS"] = str(self.env.root / "none.json")
+        try:
+            t = time.monotonic()
+            hk.capture_guard(timeout=0.6, poll=0.05, grace=5)
+            self.assertGreaterEqual(time.monotonic() - t, 0.5)
+        finally:
+            os.environ.pop("FAKE_HYPR_LAYERS", None)
 
     def test_end_token_resets(self):
         import threading

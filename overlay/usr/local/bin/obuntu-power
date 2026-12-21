@@ -28,30 +28,37 @@ current_zram() {
 
 set_zram() {
   local algo="${1:?Usage: obuntu-power zram <lz4|zstd|off>}"
+  local total_kib size_expr
+  total_kib="$(awk '$1 == "MemTotal:" { print $2; exit }' /proc/meminfo 2>/dev/null || echo 33554432)"
+  if (( total_kib <= 17825792 )); then
+    size_expr="ram"
+  else
+    size_expr="min(ram / 2, 16384)"
+  fi
   case "$algo" in
     lz4|zstd)
       sudo tee "$ZRAM_CONF" >/dev/null <<EOF
-# Managed by obuntu-power zram ${algo}
+# Managed by obuntu-power zram ${algo} (applies cleanly on next boot)
 [zram0]
-zram-size = min(ram / 2, 16384)
+zram-size = ${size_expr}
 compression-algorithm = ${algo}
 swap-priority = 100
+options = discard=pages
 EOF
+      # Do not swapoff/restart dev-zram0.swap live: live zram resize races with udev
+      # and can leave the system with no swap until reboot.
       sudo systemctl daemon-reload 2>/dev/null || true
-      sudo swapoff /dev/zram0 2>/dev/null || true
-      sudo systemctl restart systemd-zram-setup@zram0.service 2>/dev/null || true
-      echo "ZRAM compression set to: ${algo}"
-      obuntu_notify "Performance / ZRAM" "ZRAM compression switched to ${algo^^}"
+      echo "ZRAM compression set to: ${algo} (size=${size_expr}, applies on next boot)"
+      obuntu_notify "Performance / ZRAM" "ZRAM compression set to ${algo^^} (applies on next boot)"
       ;;
     off)
       sudo tee "$ZRAM_CONF" >/dev/null <<'EOF'
-# ZRAM disabled by obuntu-power zram off (pure uncompressed RAM only)
+# ZRAM disabled by obuntu-power zram off (pure uncompressed RAM only; applies on next boot)
 EOF
-      sudo swapoff /dev/zram0 2>/dev/null || true
-      sudo systemctl stop systemd-zram-setup@zram0.service 2>/dev/null || true
+      sudo rm -f /etc/systemd/zram-generator.conf.d/95-obuntu-memory.conf 2>/dev/null || true
       sudo systemctl daemon-reload 2>/dev/null || true
-      echo "ZRAM disabled (pure uncompressed RAM only)."
-      obuntu_notify "Performance / ZRAM" "ZRAM disabled — pure uncompressed RAM mode"
+      echo "ZRAM disabled (takes effect on next boot)."
+      obuntu_notify "Performance / ZRAM" "ZRAM disabled — takes effect on next boot"
       ;;
     *)
       echo "Invalid ZRAM mode: ${algo} (expected: lz4, zstd, or off)" >&2
@@ -175,7 +182,7 @@ show_menu() {
   local m z
   m="$(current_mode)"
   z="$(current_zram)"
-  if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]] && command -v obuntu-form >/dev/null 2>&1; then
+  if [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) ]] && command -v obuntu-form >/dev/null 2>&1; then
     show_form && return 0
   fi
   local items=(
@@ -215,10 +222,33 @@ show_menu() {
 case "${1:-status}" in
   status)    show_status ;;
   menu)      show_menu ;;
-  mode)      set_perf_mode "${2:-}" ;;
-  zram)      set_zram "${2:-}" ;;
+  mode)
+    if [[ "${2:-}" == "status" || "${2:-}" == "get" ]]; then
+      current_mode | tr '[:upper:]' '[:lower:]'
+    else
+      set_perf_mode "${2:-}"
+    fi
+    ;;
+  zram)
+    if [[ "${2:-}" == "status" || "${2:-}" == "get" ]]; then
+      z="$(current_zram | tr '[:upper:]' '[:lower:]')"
+      echo "${z:-off}"
+    else
+      set_zram "${2:-}"
+    fi
+    ;;
   set)       powerprofilesctl set "${2:?Profile required: power-saver|balanced|performance}" && echo "Power profile set to: $2" ;;
+  cooling)   shift; exec obuntu-cooling "$@" ;;
+  ai-work)   shift; exec obuntu-heavy level "$@" ;;
   threshold)
+    if [[ "${2:-}" == "status" || "${2:-}" == "get" ]]; then
+      cap=""
+      for f in /sys/class/power_supply/BAT*/charge_control_end_threshold; do
+        [[ -r "$f" ]] && { cap="$(tr -d '[:space:]' < "$f" 2>/dev/null || true)"; break; }
+      done
+      echo "${cap:-?}"
+      exit 0
+    fi
     pct="${2:?Percentage required (e.g. 80, 90, 100)}"
     applied=0
     for f in /sys/class/power_supply/BAT*/charge_control_end_threshold; do
@@ -232,6 +262,6 @@ case "${1:-status}" in
     [[ "$applied" -eq 1 ]] || echo "Battery charge threshold not supported by this hardware."
     ;;
   *)
-    echo "Usage: obuntu-power {status|menu|mode <hyper|balanced|quiet>|zram <lz4|zstd|off>|set <power-saver|balanced|performance>|threshold <80|90|100>}"
+    echo "Usage: obuntu-power {status|menu|mode <hyper|balanced|quiet|status>|zram <lz4|zstd|off|status>|set <power-saver|balanced|performance>|threshold <80|90|100|status>|cooling status|set <cool|balanced|quiet|performance>|ai-work <light|normal|full>}"
     ;;
 esac

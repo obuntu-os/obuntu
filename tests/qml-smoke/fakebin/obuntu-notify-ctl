@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""Stand-in for obuntu-notify-ctl in the offscreen QML smoke test: one made-up error and one made-up note."""
+import json
+import os
+import pathlib
+import sys
+
+a = sys.argv[1:]
+with (pathlib.Path(os.environ.get("HOME", "/tmp")) / "notify-calls.log").open("a") as f:
+    f.write(json.dumps(a) + "\n")
+if a[:1] == ["history"]:
+    print(json.dumps([
+        {"id": 10, "app": "Obuntu Doctor", "summary": "Zyxqa Player stopped unexpectedly", "body": "It crashed. Obuntu Doctor can look into it.", "urgency": 1, "on_screen": False},
+        {"id": 7, "app": "Obuntu", "summary": "Zyxqa capture failed", "body": "No screen found", "urgency": 2, "on_screen": False},
+        {"id": 9, "app": "Zyxqa App", "icon": "", "summary": "Zyxqa App stopped", "body": "libc++abi: terminating due to uncaught exception of type std::runtime_error", "urgency": 1, "on_screen": False},
+        {"id": 8, "app": "Zyxqa Chat", "icon": "", "summary": "Mia", "body": "see you at lunch", "urgency": 1, "on_screen": False},
+        {"id": 6, "app": "Obuntu", "summary": "Zyxqa saved a file", "body": "", "urgency": 1, "on_screen": False}]))
+elif a[:1] == ["dnd"]:
+    print("off")
+elif a[:1] == ["quiet"]:
+    if len(a) < 2 or a[1] == "status":
+        print("normal")

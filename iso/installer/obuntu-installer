@@ -25,8 +25,9 @@
 #   OBUNTU_INSTALLER_FAKE_WIFI   "none" = pretend there is no Wi-Fi, or an interface name to pretend exists
 #   OBUNTU_INSTALLER_FAKE_WIRED  1/0 = pretend a network cable is / is not connected
 #
-# Subcommand (used by tests, no UI):
-#   obuntu-installer write-config   reads OBI_* variables and rewrites the autoinstall
+# Subcommands (used by tests and obuntu-setup-gui, no TUI):
+#   obuntu-installer write-config                        reads OBI_* variables and rewrites the autoinstall
+#   obuntu-installer --apply-json FILE [--dry-run]       validates declarative choices JSON, wipes disk & rewrites autoinstall
 set -uo pipefail
 
 AUTOINSTALL="${OBUNTU_AUTOINSTALL:-/autoinstall.yaml}"
@@ -56,7 +57,7 @@ run() {
 # --------------------------------------------------------------------------
 write_config() {
   python3 - "${AUTOINSTALL}" <<'PY'
-import os, sys, yaml
+import base64, json, os, re, sys, yaml
 
 path = sys.argv[1]
 with open(path) as fp:
@@ -101,6 +102,50 @@ if env("OBI_ENCRYPT") == "1":
     storage_layout["password"] = env("OBI_LUKS_PASSWORD")
 cfg["storage"] = {"layout": storage_layout}
 
+# Btrfs with snapshots (optional; ext4 on LVM stays the default). subiquity has no guided
+# Btrfs layout, so the partitions are spelled out: ESP, an ext4 /boot (GRUB never reads the
+# encrypted or Btrfs volume) and the rest of the drive as Btrfs, inside LUKS2 when encrypted.
+# btrfs-layout.sh (first late-command) then makes the @, @home and @snapshots subvolumes.
+fs_choice = env("OBI_FS", "ext4").strip() or "ext4"
+if fs_choice not in ("ext4", "btrfs"):
+    sys.exit("obuntu-installer: bad filesystem " + fs_choice)
+if fs_choice == "btrfs":
+    acts = [
+        {"type": "disk", "id": "disk0", "path": env("OBI_DISK"), "ptable": "gpt",
+         "wipe": "superblock-recursive", "preserve": False, "grub_device": False},
+        {"type": "partition", "id": "esp", "device": "disk0", "number": 1, "size": "1G",
+         "flag": "boot", "grub_device": True, "wipe": "superblock", "preserve": False},
+        {"type": "format", "id": "esp-fs", "volume": "esp", "fstype": "fat32", "preserve": False},
+        {"type": "partition", "id": "bootpart", "device": "disk0", "number": 2, "size": "2G",
+         "wipe": "superblock", "preserve": False},
+        {"type": "format", "id": "boot-fs", "volume": "bootpart", "fstype": "ext4", "preserve": False},
+        {"type": "partition", "id": "rootpart", "device": "disk0", "number": 3, "size": -1,
+         "wipe": "superblock", "preserve": False},
+    ]
+    root_vol = "rootpart"
+    if env("OBI_ENCRYPT") == "1":
+        # Keep strictly to valid Subiquity DM_Crypt / Curtin CURTIN-DMCRYPT schema keys
+        # (additionalProperties: false rejects cipher/keysize/hash/pbkdf). Ubuntu 26.04
+        # cryptsetup natively formats LUKS2 with aes-xts-plain64, 512-bit XTS key
+        # (128-bit Grover-resistant PQ symmetric strength), and argon2id PBKDF, verified
+        # in late-commands.
+        acts.append({"type": "dm_crypt", "id": "rootcrypt", "volume": "rootpart", "dm_name": "dm_crypt-0",
+                     "key": env("OBI_LUKS_PASSWORD"), "preserve": False})
+        root_vol = "rootcrypt"
+    acts += [
+        {"type": "format", "id": "root-fs", "volume": root_vol, "fstype": "btrfs", "preserve": False},
+        {"type": "mount", "id": "root-mnt", "device": "root-fs", "path": "/"},
+        {"type": "mount", "id": "boot-mnt", "device": "boot-fs", "path": "/boot"},
+        {"type": "mount", "id": "esp-mnt", "device": "esp-fs", "path": "/boot/efi"},
+    ]
+    cfg["storage"] = {"config": acts}
+    layout_cmd = "sh /cdrom/obuntu-installer/btrfs-layout.sh /target"
+    late = [c for c in (cfg.get("late-commands") or []) if "btrfs-layout.sh" not in str(c)]
+    # After everything else: the boot menu and initramfs must know / is now subvolume @
+    tail = ["curtin in-target --target=/target -- update-grub",
+            "curtin in-target --target=/target -- update-initramfs -u -k all"]
+    cfg["late-commands"] = [layout_cmd] + [c for c in late if c not in tail] + tail
+
 ssid = env("OBI_WIFI_SSID", "")
 wifi_if = env("OBI_WIFI_IFACE", "")
 network = {
@@ -128,10 +173,9 @@ if ssid and wifi_if:
     }
 cfg["network"] = network
 
-# Apps (Bare/Standard, browser, add-ons): a late-command writes them to the installed
-# system's /etc/obuntu/setup-choices before install-obuntu-overlay.sh runs, which installs
-# exactly that (obuntu-apps-setup install-system). Values are whitelisted, so they are
-# safe to put in a shell command.
+# Apps & desktop customizer selections: a single late-command writes /target/etc/obuntu/setup-choices
+# AND the sanitized declarative /target/etc/obuntu/setup-choices.json before install-obuntu-overlay.sh runs.
+# Values are strictly whitelisted, and secrets/passwords are never written to setup-choices*.
 app_set = env("OBI_APP_SET", "").strip()
 if app_set:
     if app_set not in ("bare", "standard"):
@@ -139,17 +183,83 @@ if app_set:
     browser = env("OBI_BROWSER", "zen").strip() or "zen"
     if browser not in ("zen", "ladybird", "firefox", "chromium", "brave", "chrome", "none"):
         sys.exit("obuntu-installer: bad browser " + browser)
+    files = env("OBI_FILES", "flea").strip() or "flea"
+    if files not in ("flea", "thunar", "none"):
+        sys.exit("obuntu-installer: bad file manager " + files)
+    allowed_addons = (
+        "ai", "ai-app", "office", "dev", "media", "gaming",
+        "malware-light", "malware-full",
+        "phone", "android", "winapp", "enterprise",
+    )
     addons = [a for a in env("OBI_ADDONS", "").replace(" ", "").split(",") if a]
-    bad = [a for a in addons if a not in ("ai", "ai-app", "office", "dev", "media", "gaming")]
+    bad = [a for a in addons if a not in allowed_addons]
     if bad:
         sys.exit("obuntu-installer: bad add-on " + ",".join(bad))
-    body = "SET=%s\\nBROWSER=%s\\nADDONS=%s\\nASKED=installer\\n" % (app_set, browser, ",".join(addons))
-    choices_cmd = "mkdir -p /target/etc/obuntu && printf '" + body + "' > /target/etc/obuntu/setup-choices"
+    profile = env("OBI_PROFILE", "").strip()
+    if profile and profile not in ("bare", "standard", "developer", "ai", "custom"):
+        sys.exit("obuntu-installer: bad profile " + profile)
+    window_layout = env("OBI_WINDOW_LAYOUT", "").strip()
+    if window_layout and window_layout not in ("freedom", "stacked", "tiling", "master"):
+        sys.exit("obuntu-installer: bad window layout " + window_layout)
+    theme = env("OBI_THEME", "").strip()
+    if theme and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", theme):
+        sys.exit("obuntu-installer: bad theme " + theme)
+    dock_style = env("OBI_DOCK_STYLE", "").strip()
+    if dock_style and dock_style not in ("obuntu", "spacedock", "autohide", "hidden"):
+        sys.exit("obuntu-installer: bad dock style " + dock_style)
+    bar_style = env("OBI_BAR_STYLE", "").strip()
+    if bar_style and bar_style not in ("default", "minimal", "autohide", "hidden"):
+        sys.exit("obuntu-installer: bad bar style " + bar_style)
+
+    body = "SET=%s\\nFILES=%s\\nBROWSER=%s\\nADDONS=%s\\nASKED=installer\\n" % (app_set, files, browser, ",".join(addons))
+    if profile:
+        body += "PROFILE=%s\\n" % profile
+    if window_layout:
+        body += "WINDOW_LAYOUT=%s\\n" % window_layout
+    if theme:
+        body += "THEME=%s\\n" % theme
+    if dock_style:
+        body += "DOCK_STYLE=%s\\n" % dock_style
+    if bar_style:
+        body += "BAR_STYLE=%s\\n" % bar_style
+
+    addon_set = set(addons)
+    av_mode = "full" if "malware-full" in addon_set else "light" if "malware-light" in addon_set else "off"
+    declarative = {
+        "schema_version": 1,
+        "profile": profile or app_set,
+        "app_set": app_set,
+        "file_manager": files,
+        "browser": browser,
+        "window_layout": window_layout or "freedom",
+        "theme": theme or "obuntu-obsidian",
+        "dock_style": dock_style or "obuntu",
+        "bar_style": bar_style or "default",
+        "modules": {
+            "phone_companion": "phone" in addon_set,
+            "android_apps": "android" in addon_set,
+            "windows_apps": "winapp" in addon_set,
+            "local_ai": "ai" in addon_set,
+            "ai_window": "ai-app" in addon_set,
+            "developer": "dev" in addon_set,
+            "office": "office" in addon_set,
+            "media": "media" in addon_set,
+            "antivirus": av_mode,
+            "enterprise": "enterprise" in addon_set,
+        },
+    }
+    decl_b64 = base64.b64encode((json.dumps(declarative, indent=2) + "\n").encode("utf-8")).decode("ascii")
+    choices_cmd = (
+        "mkdir -p /target/etc/obuntu && printf '" + body + "' > /target/etc/obuntu/setup-choices"
+        + " && printf '%s' '" + decl_b64 + "' | base64 -d > /target/etc/obuntu/setup-choices.json"
+    )
     late = [c for c in (cfg.get("late-commands") or []) if "/target/etc/obuntu/setup-choices" not in str(c)]
-    cfg["late-commands"] = [choices_cmd] + late
+    # (after btrfs-layout.sh, which must see the freshly installed system first)
+    lead = [c for c in late[:1] if "btrfs-layout.sh" in str(c)]
+    cfg["late-commands"] = lead + [choices_cmd] + late[len(lead):]
 
 missing = [k for k in ("username", "hostname", "password") if not cfg["identity"].get(k)]
-if not storage_layout["match"]["path"]:
+if not env("OBI_DISK"):
     missing.append("disk")
 if missing:
     sys.exit("obuntu-installer: missing " + ", ".join(missing))
@@ -167,6 +277,199 @@ if [[ "${1:-}" == "write-config" ]]; then
   write_config
   exit $?
 fi
+
+# --------------------------------------------------------------------------
+# Declarative JSON apply mode (used by obuntu-setup-gui and automated tests).
+# Usage: obuntu-installer --apply-json <choices.json> [--dry-run] [--no-wipe]
+# --------------------------------------------------------------------------
+apply_json() {
+  local json_path="$1" no_wipe="${2:-0}"
+  [[ -r "${json_path}" ]] || { echo "obuntu-installer: cannot read choices JSON: ${json_path}" >&2; return 1; }
+
+  local env_exports
+  env_exports="$(python3 - "${json_path}" <<'PY'
+import json, re, shlex, sys
+
+RESERVED = {
+    "root", "daemon", "bin", "sys", "sync", "games", "man", "lp", "mail", "news",
+    "uucp", "proxy", "www-data", "backup", "list", "irc", "gnats", "nobody",
+    "systemd-network", "systemd-resolve", "messagebus", "syslog", "admin", "sudo",
+    "ubuntu", "obuntu",
+}
+
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+if not isinstance(data, dict):
+    sys.exit("obuntu-installer: choices JSON must be an object")
+
+profile = str(data.get("profile") or "bare").strip().lower()
+if profile not in ("bare", "standard", "developer", "ai", "custom"):
+    sys.exit("obuntu-installer: bad profile " + profile)
+
+app_set = str(data.get("app_set") or ("bare" if profile == "bare" else "standard")).strip().lower()
+if app_set not in ("bare", "standard"):
+    sys.exit("obuntu-installer: bad app_set " + app_set)
+
+files = str(data.get("file_manager") or "flea").strip().lower()
+if files not in ("flea", "thunar", "none"):
+    sys.exit("obuntu-installer: bad file_manager " + files)
+
+browser = str(data.get("browser") or "zen").strip().lower()
+if browser not in ("zen", "ladybird", "firefox", "chromium", "brave", "chrome", "none"):
+    sys.exit("obuntu-installer: bad browser " + browser)
+
+window_layout = str(data.get("window_layout") or "freedom").strip().lower()
+if window_layout not in ("freedom", "stacked", "tiling", "master"):
+    sys.exit("obuntu-installer: bad window_layout " + window_layout)
+
+theme = str(data.get("theme") or "obuntu-obsidian").strip()
+if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", theme):
+    sys.exit("obuntu-installer: bad theme " + theme)
+
+dock_style = str(data.get("dock_style") or "obuntu").strip().lower()
+if dock_style not in ("obuntu", "spacedock", "autohide", "hidden"):
+    sys.exit("obuntu-installer: bad dock_style " + dock_style)
+
+bar_style = str(data.get("bar_style") or "default").strip().lower()
+if bar_style not in ("default", "minimal", "autohide", "hidden"):
+    sys.exit("obuntu-installer: bad bar_style " + bar_style)
+
+mods = data.get("modules") or {}
+if not isinstance(mods, dict):
+    sys.exit("obuntu-installer: modules must be an object")
+
+addons = []
+flag_map = (
+    ("local_ai", "ai"),
+    ("ai_window", "ai-app"),
+    ("office", "office"),
+    ("developer", "dev"),
+    ("media", "media"),
+    ("phone_companion", "phone"),
+    ("android_apps", "android"),
+    ("windows_apps", "winapp"),
+    ("enterprise", "enterprise"),
+)
+for key, addon in flag_map:
+    if mods.get(key) is True:
+        addons.append(addon)
+
+av = str(mods.get("antivirus") or "off").strip().lower()
+if av not in ("off", "light", "full"):
+    sys.exit("obuntu-installer: bad modules.antivirus " + av)
+if av == "light":
+    addons.append("malware-light")
+elif av == "full":
+    addons.append("malware-full")
+
+inst = data.get("install") or {}
+if not isinstance(inst, dict):
+    sys.exit("obuntu-installer: install must be an object")
+
+disk = str(inst.get("disk") or "").strip()
+username = str(inst.get("username") or "").strip()
+hostname = str(inst.get("hostname") or "obuntu").strip()
+realname = str(inst.get("realname") or "").strip()
+password = str(inst.get("password") or "")
+password_hash = str(inst.get("password_hash") or "").strip()
+encrypt = "1" if inst.get("encrypt", True) else "0"
+fs_choice = str(inst.get("filesystem") or "ext4").strip().lower()
+if fs_choice not in ("ext4", "btrfs"):
+    sys.exit("obuntu-installer: bad install.filesystem " + fs_choice)
+
+keyboard = str(inst.get("keyboard") or "gb").strip()
+keyboard_variant = str(inst.get("keyboard_variant") or "").strip()
+timezone = str(inst.get("timezone") or "geoip").strip()
+wifi_iface = str(inst.get("wifi_iface") or "").strip()
+wifi_ssid = str(inst.get("wifi_ssid") or "").strip()
+wifi_password = str(inst.get("wifi_password") or "")
+
+if not disk:
+    sys.exit("obuntu-installer: missing install.disk")
+if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", username) or username in RESERVED:
+    sys.exit("obuntu-installer: bad install.username " + username)
+if not re.fullmatch(r"[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", hostname):
+    sys.exit("obuntu-installer: bad install.hostname " + hostname)
+if not password and not password_hash:
+    sys.exit("obuntu-installer: missing install.password or install.password_hash")
+
+vals = {
+    "OBI_PROFILE": profile,
+    "OBI_APP_SET": app_set,
+    "OBI_FILES": files,
+    "OBI_BROWSER": browser,
+    "OBI_WINDOW_LAYOUT": window_layout,
+    "OBI_THEME": theme,
+    "OBI_DOCK_STYLE": dock_style,
+    "OBI_BAR_STYLE": bar_style,
+    "OBI_ADDONS": ",".join(addons),
+    "OBI_DISK": disk,
+    "OBI_ENCRYPT": encrypt,
+    "OBI_FS": fs_choice,
+    "OBI_REALNAME": realname,
+    "OBI_USERNAME": username,
+    "OBI_HOSTNAME": hostname,
+    "OBI_PASSWORD": password,
+    "OBI_PASSWORD_HASH": password_hash,
+    "OBI_KEYBOARD": keyboard,
+    "OBI_KEYBOARD_VARIANT": keyboard_variant,
+    "OBI_TIMEZONE": timezone,
+    "OBI_WIFI_IFACE": wifi_iface,
+    "OBI_WIFI_SSID": wifi_ssid,
+    "OBI_WIFI_PASSWORD": wifi_password,
+}
+for k, v in vals.items():
+    print(f"{k}={shlex.quote(v)}")
+PY
+)" || return 1
+
+  eval "${env_exports}"
+
+  if [[ -z "${OBI_PASSWORD_HASH}" ]]; then
+    if ! OBI_PASSWORD_HASH="$(hash_password "${OBI_PASSWORD}")"; then
+      echo "obuntu-installer: failed to hash password" >&2
+      return 1
+    fi
+  fi
+
+  local luks_pw="${OBI_PASSWORD}"
+  if [[ "${OBI_ENCRYPT}" == "1" && -z "${luks_pw}" ]]; then
+    luks_pw="${OBI_LUKS_PASSWORD:-}"
+  fi
+
+  if [[ "${no_wipe}" != "1" ]]; then
+    if [[ -b "${OBI_DISK}" || "${DRY_RUN}" == "1" ]]; then
+      wipe_disk "${OBI_DISK}" || return 1
+    else
+      echo "obuntu-installer: not a block device: ${OBI_DISK}" >&2
+      return 1
+    fi
+  fi
+
+  OBI_PROFILE="${OBI_PROFILE}" \
+  OBI_APP_SET="${OBI_APP_SET}" \
+  OBI_FILES="${OBI_FILES}" \
+  OBI_BROWSER="${OBI_BROWSER}" \
+  OBI_WINDOW_LAYOUT="${OBI_WINDOW_LAYOUT}" \
+  OBI_THEME="${OBI_THEME}" \
+  OBI_DOCK_STYLE="${OBI_DOCK_STYLE}" \
+  OBI_BAR_STYLE="${OBI_BAR_STYLE}" \
+  OBI_ADDONS="${OBI_ADDONS}" \
+  OBI_KEYBOARD="${OBI_KEYBOARD}" \
+  OBI_KEYBOARD_VARIANT="${OBI_KEYBOARD_VARIANT}" \
+  OBI_TIMEZONE="${OBI_TIMEZONE}" \
+  OBI_REALNAME="${OBI_REALNAME}" \
+  OBI_USERNAME="${OBI_USERNAME}" \
+  OBI_HOSTNAME="${OBI_HOSTNAME}" \
+  OBI_PASSWORD_HASH="${OBI_PASSWORD_HASH}" \
+  OBI_DISK="${OBI_DISK}" \
+  OBI_ENCRYPT="${OBI_ENCRYPT}" \
+  OBI_FS="${OBI_FS}" \
+  OBI_LUKS_PASSWORD="${luks_pw}" \
+  OBI_WIFI_IFACE="${OBI_WIFI_IFACE}" \
+  OBI_WIFI_SSID="${OBI_WIFI_SSID}" \
+  OBI_WIFI_PASSWORD="${OBI_WIFI_PASSWORD}" \
+    write_config
+}
 
 # --------------------------------------------------------------------------
 # UI helpers: gum when available (the bundled static binary), plain prompts
@@ -710,6 +1013,7 @@ step_disk() {
   done
 }
 
+OBI_FS="ext4"
 OBI_ENCRYPT="1"
 step_encryption() {
   STEP=6
@@ -717,12 +1021,18 @@ step_encryption() {
   local c
   c="$(choose "Encrypt the drive?" "Encrypt with my password (recommended)" "Don't encrypt")" || return 1
   if [[ "${c}" == Encrypt* ]]; then OBI_ENCRYPT="1"; else OBI_ENCRYPT="0"; fi
+  c="$(choose "Filesystem" \
+    "ext4 (recommended, simplest)" \
+    "Btrfs with snapshots (undo a bad update from the boot menu)")" || return 1
+  if [[ "${c}" == Btrfs* ]]; then OBI_FS="btrfs"; else OBI_FS="ext4"; fi
 }
 
 # What to install on top of the desktop. Everything here can be changed later from the
 # menu (Setup > Defaults > Apps & Browser, obuntu-apps-setup). Gaming isn't offered: installs get the
 # Enterprise profile, which blocks it.
 OBI_APP_SET="bare"
+OBI_FILES="flea"
+OBI_DOCK_STYLE="obuntu"
 OBI_BROWSER="zen"
 OBI_ADDONS=""
 step_apps() {
@@ -733,6 +1043,24 @@ step_apps() {
     "Bare: desktop, Files, Ghostty terminal, settings (no extra apps)" \
     "Standard: Bare + video player, image viewer, PDF viewer, archive manager")" || return 1
   if [[ "${c}" == Standard* ]]; then OBI_APP_SET="standard"; else OBI_APP_SET="bare"; fi
+
+  c="$(choose "File manager" \
+    "Flea (Recommended — fast native Rust/GPUI, Quick Look, SMB/SFTP & Tailscale)" \
+    "Thunar (classic lightweight GTK file manager)" \
+    "None (terminal only — smallest footprint)")" || return 1
+  case "${c}" in
+    Thunar*) OBI_FILES="thunar" ;;
+    None*)   OBI_FILES="none" ;;
+    *)       OBI_FILES="flea" ;;
+  esac
+
+  c="$(choose "Dock" \
+    "Obuntu Dock (compact bottom dock with live window previews — default)" \
+    "SpaceDock (floating workspace dock + live window previews)")" || return 1
+  case "${c}" in
+    SpaceDock*) OBI_DOCK_STYLE="spacedock" ;;
+    *) OBI_DOCK_STYLE="obuntu" ;;
+  esac
 
   c="$(choose "Default web browser" \
     "Zen (Firefox-based, privacy-first)" \
@@ -758,7 +1086,10 @@ step_apps() {
     "Office: LibreOffice Writer, Calc, Impress" \
     "Developer tools: Neovim, GitHub CLI, compilers, Podman, FFmpeg" \
     "Media & creative: GIMP, Inkscape, Audacity, OBS Studio" \
-    "Obuntu AI window: native app for AI coding threads (light, Rust)")" || return 1
+    "Obuntu AI window: native app for AI coding threads (light, Rust)" \
+    "Phone Companion (optional): pair your phone over encrypted LAN/Tailscale" \
+    "Android APK support (optional): install and run Android apps via Waydroid" \
+    "Windows apps (optional): run Windows apps via Wine or a lightweight VM")" || return 1
   while IFS= read -r line; do
     case "${line}" in
       AI*) addons+="${addons:+,}ai" ;;
@@ -766,19 +1097,35 @@ step_apps() {
       Office*) addons+="${addons:+,}office" ;;
       Developer*) addons+="${addons:+,}dev" ;;
       Media*) addons+="${addons:+,}media" ;;
+      "Phone Companion"*) addons+="${addons:+,}phone" ;;
+      "Android APK"*) addons+="${addons:+,}android" ;;
+      "Windows apps"*) addons+="${addons:+,}winapp" ;;
     esac
   done <<<"${picked}"
+  # Optional antivirus: its own question, because it is a choice of three (off by default)
+  c="$(choose "Antivirus & malware protection (optional)" \
+    "Off: nothing installed (default)" \
+    "Light: scheduled low-priority scans on mains power when idle, no background program" \
+    "Full: Light + on-access scanning of Downloads and USB drives (about 1 GB of memory all the time)")" || return 1
+  case "${c}" in
+    Light*) addons+="${addons:+,}malware-light" ;;
+    Full*) addons+="${addons:+,}malware-full" ;;
+  esac
   OBI_ADDONS="${addons}"
 }
 
 apps_summary() {
-  local set="Bare" b="${OBI_BROWSER}" a="${OBI_ADDONS:-none}"
+  local set="Bare" fm="Flea" b="${OBI_BROWSER}" a="${OBI_ADDONS:-none}"
   [[ "${OBI_APP_SET}" == "standard" ]] && set="Standard"
+  [[ "${OBI_FILES}" == "thunar" ]] && fm="Thunar"
   case "${b}" in zen) b="Zen" ;; ladybird) b="Ladybird" ;; firefox) b="Firefox" ;; chromium) b="Chromium" ;; brave) b="Brave" ;; chrome) b="Google Chrome" ;; none) b="None" ;; esac
   # ai-app before ai, and ai only as a whole item, so "ai-app" isn't mangled.
   a=",${a//ai-app/Obuntu AI window},"; a="${a//dev/developer tools}"; a="${a//,ai,/,AI tools,}"
+  a="${a//,phone,/,Phone Companion,}"; a="${a//,android,/,Android APK support,}"
+  a="${a//,winapp,/,Windows apps,}"; a="${a//,enterprise,/,Enterprise,}"
+  a="${a//malware-light/antivirus (Light)}"; a="${a//malware-full/antivirus (Full)}"
   a="${a#,}"; a="${a%,}"; a="${a//,/, }"
-  printf '%s, browser: %s, add-ons: %s' "${set}" "${b}" "${a}"
+  printf '%s, files: %s, browser: %s, add-ons: %s' "${set}" "${fm}" "${b}" "${a}"
 }
 
 step_review() {
@@ -800,7 +1147,8 @@ step_review() {
     "Network:     ${net}" \
     "Drive:       ${OBI_DISK_LABEL}" \
     "Encryption:  ${enc}" \
-    "Filesystem:  ext4 on LVM (whole drive)" \
+    "Filesystem:  $( [[ "${OBI_FS}" == btrfs ]] && echo "Btrfs with snapshots (whole drive)" || echo "ext4 on LVM (whole drive)")" \
+    "Dock:        $( [[ "${OBI_DOCK_STYLE}" == spacedock ]] && echo "SpaceDock (floating workspace dock + live window previews)" || echo "Obuntu Dock" )" \
     "Apps:        $(apps_summary)"
   echo
   note "ALL DATA ON ${OBI_DISK} WILL BE PERMANENTLY ERASED." "${DANGER}"
@@ -915,11 +1263,14 @@ apply() {
      OBI_PASSWORD_HASH="${hash}" \
      OBI_DISK="${OBI_DISK}" \
      OBI_ENCRYPT="${OBI_ENCRYPT}" \
+     OBI_FS="${OBI_FS}" \
      OBI_LUKS_PASSWORD="${OBI_PASSWORD}" \
      OBI_WIFI_IFACE="${OBI_WIFI_IFACE}" \
      OBI_WIFI_SSID="${OBI_WIFI_SSID}" \
      OBI_WIFI_PASSWORD="${OBI_WIFI_PASSWORD}" \
      OBI_APP_SET="${OBI_APP_SET}" \
+     OBI_FILES="${OBI_FILES}" \
+     OBI_DOCK_STYLE="${OBI_DOCK_STYLE}" \
      OBI_BROWSER="${OBI_BROWSER}" \
      OBI_ADDONS="${OBI_ADDONS}" \
      write_config 2>>"${LOG}"; then
@@ -1025,6 +1376,22 @@ case "${1:-}" in
     # Internal: run by apply() under a spinner.
     [[ -b "${2:-}" || "${DRY_RUN}" == "1" ]] || { echo "not a block device: ${2:-}" >&2; exit 1; }
     wipe_disk "$2"
+    exit $?
+    ;;
+  --apply-json)
+    shift
+    json_file="${1:-}"
+    shift || true
+    no_wipe=0
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --dry-run) DRY_RUN=1 ;;
+        --no-wipe) no_wipe=1 ;;
+        *) echo "obuntu-installer: unknown option: $1" >&2; exit 2 ;;
+      esac
+      shift
+    done
+    apply_json "${json_file}" "${no_wipe}"
     exit $?
     ;;
 esac

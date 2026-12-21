@@ -1,28 +1,34 @@
 #!/usr/bin/env bash
 # Obuntu Capture, Screen Recording (with or without desktop audio), Colour Picker, Local OCR & QR Scanner
 #
-#   obuntu-capture region [--edit]   pick a region (window outlines are hinted; a bare click
-#                                    takes the window or screen under the pointer) over a
-#                                    frozen screen, save + copy, notification with Open / Edit
-#   obuntu-capture window [--edit]   the active window       obuntu-capture monitor [--edit]
-#   obuntu-capture edit [file]       open a capture (default: the newest) in the editor
-#   obuntu-capture record* | color | ocr | qr | purge   (see the usage line at the bottom)
+#   obuntu-capture region [--edit] [--save]   pick a region over a frozen screen; copies to
+#                                             clipboard in RAM by default (add --save or set
+#                                             SAVE_FILES=1 to also save PNGs to Pictures)
+#   obuntu-capture window [--edit] [--save]   the active window
+#   obuntu-capture monitor [--edit] [--save]  the focused monitor
+#   obuntu-capture edit [file]                open a capture (default: newest RAM or saved) in the editor
+#   obuntu-capture save-mode [status|clipboard|save]  get/set default screenshot storage mode
+#   obuntu-capture record* | color | ocr | qr | purge  (see the usage line at the bottom)
 #
 # Settings (optional) in ~/.config/obuntu/capture.conf, shell syntax:
+#   SAVE_FILES=0    0 = RAM/clipboard-only (default, nothing written to Pictures); 1 = save PNGs to Pictures
 #   FREEZE=1        freeze the screen while you pick a region (hyprpicker); 0 = live
-#   ACTIONS=1       Open / Edit buttons on the "captured" notification; 0 = plain notification
+#   ACTIONS=1       action buttons on the "captured" notification; 0 = plain notification
 #   EDITOR=auto     auto (satty, else swappy) | satty | swappy | none
 #   AUTO_EDIT=0     1 = always open the editor straight after a region screenshot
 # Every run, cancel and failure is logged to the journal: journalctl --user -t obuntu-capture
 set -euo pipefail
-source /usr/local/lib/obuntu/sh/common.sh
+_COMMON="${OBUNTU_COMMON_SH:-/usr/local/lib/obuntu/sh/common.sh}"
+[[ -f "$_COMMON" ]] || _COMMON="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/obuntu/sh/common.sh"
+# shellcheck disable=SC1090
+source "$_COMMON"
 
 CAP_DIR="${XDG_PICTURES_DIR:-$HOME/Pictures}/Obuntu-Captures"
 REC_PID="/tmp/obuntu-recorder.pid"
 RT="${XDG_RUNTIME_DIR:-/tmp}"
-mkdir -p "$CAP_DIR"
+RAM_CAP_DIR="${RT}/obuntu-capture"
 
-FREEZE=1; ACTIONS=1; EDITOR=auto; AUTO_EDIT=0
+SAVE_FILES=0; FREEZE=1; ACTIONS=1; EDITOR=auto; AUTO_EDIT=0
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/capture.conf"
 # shellcheck disable=SC1090
 [[ -f "$CONF" ]] && source "$CONF" 2>/dev/null || true
@@ -30,7 +36,40 @@ CONF="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/capture.conf"
 ts="$(date +%Y%m%d-%H%M%S)"
 mode="${1:-region}"
 want_edit=0
-for a in "$@"; do [[ "$a" == "--edit" ]] && want_edit=1; done
+want_save=0
+want_yes=0
+for a in "$@"; do
+  case "$a" in
+    --edit) want_edit=1 ;;
+    --save) want_save=1 ;;
+    --yes|-y) want_yes=1 ;;
+  esac
+done
+
+saving_enabled() { (( want_save )) || [[ "${SAVE_FILES:-0}" == 1 ]]; }
+
+ensure_ram_dir() {
+  ( umask 077; mkdir -p "$RAM_CAP_DIR" )
+  chmod 700 "$RAM_CAP_DIR" 2>/dev/null || true
+}
+
+set_save_mode_conf() {
+  local val="$1" dir tmp
+  dir="$(dirname "$CONF")"
+  mkdir -p "$dir"
+  tmp="$(mktemp "${CONF}.XXXXXX")"
+  if [[ -f "$CONF" ]]; then
+    awk -v v="$val" '
+      BEGIN { done = 0 }
+      /^[[:space:]]*SAVE_FILES=/ { print "SAVE_FILES=" v; done = 1; next }
+      { print }
+      END { if (!done) print "SAVE_FILES=" v }
+    ' "$CONF" > "$tmp"
+  else
+    printf 'SAVE_FILES=%s\n' "$val" > "$tmp"
+  fi
+  mv "$tmp" "$CONF"
+}
 
 log() { logger -t obuntu-capture -p "user.${2:-info}" -- "$1" 2>/dev/null || true; }
 fail() {   # fail "<what went wrong, for people>" [detail for the journal]
@@ -39,6 +78,11 @@ fail() {   # fail "<what went wrong, for people>" [detail for the journal]
   exit 1
 }
 log "start mode=${mode} parent=$(ps -o comm= -p "$PPID" 2>/dev/null || echo ?)"
+
+# Tell the shell a capture is running: open popups (Network, Sound, …) stay visible so
+# they can be captured, and stop catching the first click of the area drag.
+SHELL_QML="${OBUNTU_SHELL_QML:-/usr/share/obuntu/quickshell/shell.qml}"
+shell_capture() { command -v qs >/dev/null 2>&1 && timeout 1 qs -p "$SHELL_QML" ipc call capture "$1" >/dev/null 2>&1 || true; }
 
 need() {   # need <command> <package> [what needs it]: offer to install a missing tool (GUI
            # confirm + panel progress, offline from the install media), else fail visibly
@@ -58,25 +102,76 @@ settle() {
   [[ "$p" == Hyprland || "$gp" == Hyprland ]] || sleep 0.3
 }
 
-# --- screen freeze while picking (hyprpicker draws the frozen frame; we capture that) ---
+# --- screen freeze while picking (native RAM freeze or hyprpicker fallback) ---
 FREEZE_PID=""
+PICKED=""
+PICKED_MON=""
+PICKED_LX=""
+PICKED_LY=""
+PICKED_LW=""
+PICKED_LH=""
+PICKED_MON_W=""
+PICKED_MON_H=""
+PICKED_MODE=""
+PICKED_FREEZE_PATH=""
+NATIVE_REQ_ID=""
+NATIVE_REQ_FILE=""
+NATIVE_RES_FILE=""
+NATIVE_FREEZE_FILES=()
+
+native_cleanup() {
+  local f
+  for f in "${NATIVE_FREEZE_FILES[@]}"; do
+    [[ -n "$f" ]] && rm -f "$f" 2>/dev/null || true
+  done
+  NATIVE_FREEZE_FILES=()
+  if [[ -n "$NATIVE_RES_FILE" ]]; then
+    rm -f "$NATIVE_RES_FILE" "${NATIVE_RES_FILE}".tmp.* 2>/dev/null || true
+    NATIVE_RES_FILE=""
+  fi
+  if [[ -n "$NATIVE_REQ_FILE" && -f "$NATIVE_REQ_FILE" ]]; then
+    if [[ -z "$NATIVE_REQ_ID" ]] || grep -qF "\"${NATIVE_REQ_ID}\"" "$NATIVE_REQ_FILE" 2>/dev/null; then
+      rm -f "$NATIVE_REQ_FILE" 2>/dev/null || true
+    fi
+    NATIVE_REQ_FILE=""
+  fi
+  NATIVE_REQ_ID=""
+}
+
 freeze_start() {
   [[ "${FREEZE}" == 1 ]] && command -v hyprpicker >/dev/null 2>&1 || return 0
   hyprpicker -r -z >/dev/null 2>&1 &
   FREEZE_PID=$!
   echo "$FREEZE_PID" > "${RT}/obuntu-capture-freeze.pid" 2>/dev/null || true
-  sleep 0.1
-  kill -0 "$FREEZE_PID" 2>/dev/null || { log "screen freeze (hyprpicker) didn't start; picking live" warning; FREEZE_PID=""; }
+  # Poll hyprctl layers -j up to 0.6s until hyprpicker is actually mapped, eliminating z-order races with slurp
+  local i mapped=0
+  for i in $(seq 1 20); do
+    kill -0 "$FREEZE_PID" 2>/dev/null || break
+    if hyprctl layers -j 2>/dev/null | jq -e '[.[] | .levels[] | .[] | select(.namespace == "hyprpicker")] | length > 0' >/dev/null 2>&1; then
+      mapped=1
+      break
+    fi
+    sleep 0.03
+  done
+  if ! kill -0 "$FREEZE_PID" 2>/dev/null; then
+    log "screen freeze (hyprpicker) didn't start; picking live" warning
+    FREEZE_PID=""
+  elif (( ! mapped )); then
+    log "screen freeze (hyprpicker) mapped timeout; continuing" warning
+  fi
 }
 freeze_stop() {
   [[ -n "$FREEZE_PID" ]] && kill "$FREEZE_PID" 2>/dev/null || true
   FREEZE_PID=""
   rm -f "${RT}/obuntu-capture-freeze.pid" 2>/dev/null || true
 }
-trap freeze_stop EXIT
+trap 'native_cleanup; freeze_stop; shell_capture end' EXIT
 
 # A previous pick left on screen (second Print press, or one that got stuck): clear it.
 clear_stale() {
+  if command -v qs >/dev/null 2>&1 && [[ "${OBUNTU_CAPTURE_BACKEND:-auto}" != "slurp" ]]; then
+    timeout 1 qs -p "$SHELL_QML" ipc call capturePicker cancel >/dev/null 2>&1 || true
+  fi
   pkill -x slurp 2>/dev/null && log "closed a region picker that was still open" warning || true
   local f="${RT}/obuntu-capture-freeze.pid" p
   if [[ -f "$f" ]]; then
@@ -95,26 +190,321 @@ rects() {
   hyprctl clients -j 2>/dev/null | jq -r --argjson ws "$ws" \
     '[.[] | select(.workspace.id as $i | ($ws | index($i)) != null and .hidden != true and .mapped != false)
       | "\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"] | unique[]' 2>/dev/null || true
+  # Obuntu's open popups and panels too, so a single click captures just that popup
+  hyprctl layers -j 2>/dev/null | jq -r '[.[] | .levels[] | .[]
+      | select((.namespace | startswith("obuntu-")) and (.namespace | test("backdrop|desktop|capture|hotcorner|computer-hud|osd") | not) and .w > 0 and .h > 0)
+      | "\(.x),\(.y) \(.w)x\(.h)"] | unique[]' 2>/dev/null || true
   hyprctl monitors -j 2>/dev/null | jq -r "${JQ_MON} .[] | select((.mirrorOf // \"none\") == \"none\") | geo" 2>/dev/null || true
 }
 focused_monitor_geo() {
   hyprctl monitors -j 2>/dev/null | jq -r "${JQ_MON} .[] | select(.focused) | geo" | head -1
 }
 
-# pick [--freeze]: sets PICKED="X,Y WxH" (not $(...): the freeze must outlive it) or exits (a visible note on cancel, an error on failure)
-pick() {
+native_picker_ready() {
+  [[ "${OBUNTU_CAPTURE_BACKEND:-auto}" != "slurp" ]] || return 1
+  command -v qs >/dev/null 2>&1 || return 1
+  command -v python3 >/dev/null 2>&1 || return 1
+  if [[ "${OBUNTU_CAPTURE_BACKEND:-auto}" != "native" ]]; then
+    pgrep -x quickshell >/dev/null 2>&1 || return 1
+  fi
+  local r
+  r="$(timeout 1 qs -p "$SHELL_QML" ipc call capturePicker isReady 2>/dev/null | tr -d '"\r\n ' || true)"
+  [[ "$r" == "true" ]]
+}
+
+# pick_native [--freeze]: native Quickshell CaptureOverlay picker with optional RAM-only screen freeze.
+# Returns 0 when a selection was made, exits 0 on explicit cancel, returns 1 if unavailable (fallback to slurp).
+pick_native() {
+  local want_freeze=0
+  [[ "${1:-}" == --freeze && "${FREEZE}" == 1 ]] && want_freeze=1
+  if (( want_freeze )); then
+    need grim grim
+  fi
+  clear_stale
+  shell_capture begin
+  ensure_ram_dir
+
+  local monitors_json clients_json layers_json
+  monitors_json="$(hyprctl monitors -j 2>/dev/null || echo '[]')"
+  clients_json="$(hyprctl clients -j 2>/dev/null || echo '[]')"
+  layers_json="$(hyprctl layers -j 2>/dev/null || echo '{}')"
+
+  local mon_names=()
+  mapfile -t mon_names < <(python3 -c '
+import json, sys
+try:
+    mons = json.loads(sys.argv[1])
+except Exception:
+    mons = []
+for m in mons:
+    if (m.get("mirrorOf") or "none") == "none" and m.get("name"):
+        print(m["name"])
+' "$monitors_json" 2>/dev/null || true)
+
+  if (( ${#mon_names[@]} == 0 )); then
+    return 1
+  fi
+
+  NATIVE_REQ_ID="$$-$(date +%s%N 2>/dev/null || date +%s)"
+  NATIVE_REQ_FILE="${RAM_CAP_DIR}/pick-req.json"
+  NATIVE_RES_FILE="${RAM_CAP_DIR}/pick-res-${NATIVE_REQ_ID}.json"
+  rm -f "$NATIVE_RES_FILE" 2>/dev/null || true
+
+  local freeze_map_file
+  freeze_map_file="$(umask 077; mktemp "${RAM_CAP_DIR}/freeze-map-XXXXXX")"
+  NATIVE_FREEZE_FILES+=("$freeze_map_file")
+
+  if (( want_freeze )); then
+    local m safe_m fpath pids=()
+    for m in "${mon_names[@]}"; do
+      safe_m="${m//[^A-Za-z0-9_.-]/_}"
+      fpath="${RAM_CAP_DIR}/freeze-${NATIVE_REQ_ID}-${safe_m}.png"
+      NATIVE_FREEZE_FILES+=("$fpath")
+      ( umask 077; grim -l 0 -o "$m" "$fpath" >/dev/null 2>&1 && chmod 600 "$fpath" 2>/dev/null ) &
+      pids+=($!)
+      printf '%s\t%s\n' "$m" "$fpath" >> "$freeze_map_file"
+    done
+    local p
+    for p in "${pids[@]}"; do
+      wait "$p" 2>/dev/null || true
+    done
+  fi
+
+  if ! python3 - "$NATIVE_REQ_FILE" "$NATIVE_REQ_ID" "$want_freeze" "$mode" "$RAM_CAP_DIR" "$freeze_map_file" "$monitors_json" "$clients_json" "$layers_json" <<'PY'
+import json, math, os, re, sys
+
+req_file, req_id, want_freeze_s, cap_mode, res_dir, fmap_file, mons_s, clients_s, layers_s = sys.argv[1:10]
+want_freeze = want_freeze_s == "1"
+
+fmap = {}
+if os.path.isfile(fmap_file):
+    with open(fmap_file, "r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.rstrip("\n")
+            if "\t" in line:
+                m, fp = line.split("\t", 1)
+                if os.path.isfile(fp) and os.path.getsize(fp) > 0:
+                    fmap[m] = fp
+
+try:
+    mons_raw = json.loads(mons_s)
+except Exception:
+    mons_raw = []
+try:
+    clients_raw = json.loads(clients_s)
+except Exception:
+    clients_raw = []
+try:
+    layers_raw = json.loads(layers_s)
+except Exception:
+    layers_raw = {}
+
+monitors = {}
+active_ws = set()
+for m in mons_raw:
+    if (m.get("mirrorOf") or "none") != "none":
+        continue
+    name = m.get("name")
+    if not name:
+        continue
+    scale = float(m.get("scale") or 1.0)
+    if scale <= 0:
+        scale = 1.0
+    lw = math.floor(float(m.get("width") or 0) / scale)
+    lh = math.floor(float(m.get("height") or 0) / scale)
+    if int(m.get("transform") or 0) % 2 == 1:
+        lw, lh = lh, lw
+    monitors[name] = {
+        "x": int(m.get("x") or 0),
+        "y": int(m.get("y") or 0),
+        "w": int(lw),
+        "h": int(lh),
+        "scale": scale,
+        "freezePath": fmap.get(name, "") if want_freeze else "",
+    }
+    ws = (m.get("activeWorkspace") or {}).get("id")
+    if ws is not None:
+        active_ws.add(ws)
+
+if not monitors:
+    sys.exit(1)
+
+boxes = []
+seen = set()
+for c in clients_raw:
+    ws_id = (c.get("workspace") or {}).get("id")
+    if ws_id not in active_ws:
+        continue
+    if c.get("hidden") is True or c.get("mapped") is False:
+        continue
+    at = c.get("at") or [0, 0]
+    sz = c.get("size") or [0, 0]
+    bx, by, bw, bh = int(at[0]), int(at[1]), int(sz[0]), int(sz[1])
+    if bw < 8 or bh < 8:
+        continue
+    key = (bx, by, bw, bh)
+    if key in seen:
+        continue
+    seen.add(key)
+    label = str(c.get("title") or c.get("class") or "").strip()[:48]
+    boxes.append({"x": bx, "y": by, "w": bw, "h": bh, "label": label})
+
+skip_ns = re.compile(r"backdrop|desktop|capture|hotcorner|computer-hud|osd")
+if isinstance(layers_raw, dict):
+    for mon_obj in layers_raw.values():
+        levels = (mon_obj or {}).get("levels") or {}
+        if not isinstance(levels, dict):
+            continue
+        for surf_list in levels.values():
+            if not isinstance(surf_list, list):
+                continue
+            for s in surf_list:
+                ns = str(s.get("namespace") or "")
+                if not ns.startswith("obuntu-") or skip_ns.search(ns):
+                    continue
+                bx, by, bw, bh = int(s.get("x") or 0), int(s.get("y") or 0), int(s.get("w") or 0), int(s.get("h") or 0)
+                if bw < 8 or bh < 8:
+                    continue
+                key = (bx, by, bw, bh)
+                if key in seen:
+                    continue
+                seen.add(key)
+                boxes.append({"x": bx, "y": by, "w": bw, "h": bh, "label": ns})
+
+payload = {
+    "id": req_id,
+    "freeze": want_freeze,
+    "mode": cap_mode,
+    "resultDir": res_dir,
+    "monitors": monitors,
+    "boxes": boxes,
+}
+tmp = f"{req_file}.tmp.{os.getpid()}"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.write(fd, json.dumps(payload).encode("utf-8"))
+os.close(fd)
+os.replace(tmp, req_file)
+PY
+  then
+    native_cleanup
+    return 1
+  fi
+
+  local open_rc=0 open_out=""
+  open_out="$(timeout 2 qs -p "$SHELL_QML" ipc call capturePicker open "$NATIVE_REQ_FILE" 2>/dev/null | tr -d '"\r\n ')" || open_rc=$?
+  if [[ $open_rc -ne 0 || "$open_out" != "true" ]]; then
+    log "capturePicker open failed (rc=${open_rc} out=${open_out})" warning
+    native_cleanup
+    return 1
+  fi
+
+  # Poll result file every 30ms up to 120s (4000 ticks); abort cleanly if Quickshell exits
+  local tick=0 got_res=0
+  while (( tick < 4000 )); do
+    if [[ -s "$NATIVE_RES_FILE" ]]; then
+      got_res=1
+      break
+    fi
+    if (( tick > 0 && tick % 35 == 0 )) && [[ "${OBUNTU_CAPTURE_BACKEND:-auto}" != "native" ]]; then
+      if ! pgrep -x quickshell >/dev/null 2>&1; then
+        log "quickshell exited while native capture picker was open" warning
+        native_cleanup
+        return 1
+      fi
+    fi
+    sleep 0.03
+    tick=$((tick + 1))
+  done
+
+  if (( ! got_res )); then
+    timeout 1 qs -p "$SHELL_QML" ipc call capturePicker cancel >/dev/null 2>&1 || true
+    log "cancelled (${mode}) reason=native-timeout"
+    exit 0
+  fi
+
+  local parsed_lines=()
+  mapfile -t parsed_lines < <(python3 - "$NATIVE_RES_FILE" "$NATIVE_REQ_FILE" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    res = json.load(fh)
+req = {}
+try:
+    with open(sys.argv[2], "r", encoding="utf-8") as fh:
+        req = json.load(fh)
+except Exception:
+    pass
+mon_name = str(res.get("monitor") or "")
+mon_info = (req.get("monitors") or {}).get(mon_name) or {}
+fields = [
+    str(res.get("status") or ""),
+    str(res.get("geom") or ""),
+    mon_name,
+    str(res.get("localX", "")),
+    str(res.get("localY", "")),
+    str(res.get("localW", "")),
+    str(res.get("localH", "")),
+    str(res.get("mode") or ""),
+    str(res.get("reason") or ""),
+    str(mon_info.get("freezePath") or ""),
+    str(mon_info.get("w") or ""),
+    str(mon_info.get("h") or ""),
+]
+for f in fields:
+    print(f.replace("\n", " "))
+PY
+  2>/dev/null || true)
+
+  local status="${parsed_lines[0]:-}"
+  local geom="${parsed_lines[1]:-}"
+  local pmon="${parsed_lines[2]:-}"
+  local plx="${parsed_lines[3]:-}"
+  local ply="${parsed_lines[4]:-}"
+  local plw="${parsed_lines[5]:-}"
+  local plh="${parsed_lines[6]:-}"
+  local pmode="${parsed_lines[7]:-}"
+  local preason="${parsed_lines[8]:-}"
+  local pfpath="${parsed_lines[9]:-}"
+  local pmw="${parsed_lines[10]:-}"
+  local pmh="${parsed_lines[11]:-}"
+
+  if [[ "$status" != "ok" || -z "$geom" ]]; then
+    log "cancelled (${mode}) reason=native-${preason:-esc}"
+    if [[ "$preason" != "locked" && "$preason" != "superseded" ]]; then
+      notify-send -a Obuntu -u low -t 1500 -h string:x-canonical-private-synchronous:obuntu-capture \
+        "Capture cancelled" "Nothing was saved." 2>/dev/null || true
+    fi
+    exit 0
+  fi
+
+  PICKED="$geom"
+  PICKED_MON="$pmon"
+  PICKED_LX="$plx"
+  PICKED_LY="$ply"
+  PICKED_LW="$plw"
+  PICKED_LH="$plh"
+  PICKED_MODE="$pmode"
+  PICKED_FREEZE_PATH="$pfpath"
+  PICKED_MON_W="$pmw"
+  PICKED_MON_H="$pmh"
+  log "picked ${PICKED} (native mode=${pmode:-region})"
+  return 0
+}
+
+# pick_slurp [--freeze]: hardened slurp fallback picker
+pick_slurp() {
   need slurp slurp
   clear_stale
+  shell_capture begin
   local boxes err sel rc=0
   boxes="$(rects)"
   [[ "${1:-}" == --freeze ]] && freeze_start
   err="$(mktemp "${RT}/obuntu-slurp-XXXXXX")"
-  sel="$(printf '%s\n' "$boxes" | slurp 2>"$err")" || rc=$?
+  sel="$(printf '%s\n' "$boxes" | slurp -d 2>"$err")" || rc=$?
   local msg; msg="$(tr '\n' ' ' < "$err")"; rm -f "$err"
   if [[ $rc -ne 0 || -z "$sel" ]]; then
     freeze_stop
     if [[ "$msg" == *ancel* || ( $rc -eq 1 && -z "$msg" ) ]]; then
-      log "cancelled (${mode})"
+      log "cancelled (${mode}) rc=${rc} msg=${msg}"
       notify-send -a Obuntu -u low -t 1500 -h string:x-canonical-private-synchronous:obuntu-capture \
         "Capture cancelled" "Nothing was saved." 2>/dev/null || true
       exit 0
@@ -135,16 +525,87 @@ pick() {
   PICKED="$sel"
   log "picked ${sel}"
 }
-PICKED=""
 
-# shoot <file> [grim args...]: capture (while the freeze, if any, still shows the same frame)
+# pick [--freeze]: sets PICKED="X,Y WxH" (prefers native Quickshell CaptureOverlay, falls back to hardened slurp)
+pick() {
+  PICKED=""; PICKED_MON=""; PICKED_LX=""; PICKED_LY=""; PICKED_LW=""; PICKED_LH=""
+  PICKED_MON_W=""; PICKED_MON_H=""; PICKED_MODE=""; PICKED_FREEZE_PATH=""
+  if native_picker_ready; then
+    if pick_native "$@"; then
+      return 0
+    fi
+    log "native capture picker unavailable; falling back to slurp" warning
+  fi
+  pick_slurp "$@"
+}
+
+# shoot <file> [grim args...]: capture (crops RAM freeze PNG directly when available, else grim)
 shoot() {
   local file="$1"; shift
+  local is_ram=0
+  if [[ "$file" == "$RAM_CAP_DIR/"* ]]; then
+    is_ram=1
+    ensure_ram_dir
+  else
+    mkdir -p "$(dirname "$file")"
+  fi
+
+  # Pixel-exact crop from the RAM-only frozen monitor PNG captured by pick_native --freeze
+  if [[ -n "$PICKED_FREEZE_PATH" && -s "$PICKED_FREEZE_PATH" && "${1:-}" == "-g" ]] \
+     && [[ -n "$PICKED_LX" && -n "$PICKED_LY" && -n "$PICKED_LW" && -n "$PICKED_LH" ]]; then
+    if python3 - "$PICKED_FREEZE_PATH" "$file" "$PICKED_LX" "$PICKED_LY" "$PICKED_LW" "$PICKED_LH" "$PICKED_MON_W" "$PICKED_MON_H" "$is_ram" <<'PY' 2>/dev/null
+import os, sys
+from PIL import Image
+
+src, dst = sys.argv[1], sys.argv[2]
+lx, ly, lw, lh = float(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5]), float(sys.argv[6])
+mw, mh = float(sys.argv[7] or 0), float(sys.argv[8] or 0)
+is_ram = sys.argv[9] == "1"
+
+with Image.open(src) as img:
+    iw, ih = img.size
+    sx = (iw / mw) if mw > 0 else 1.0
+    sy = (ih / mh) if mh > 0 else 1.0
+    x0 = max(0, min(iw - 1, int(round(lx * sx))))
+    y0 = max(0, min(ih - 1, int(round(ly * sy))))
+    x1 = max(x0 + 1, min(iw, int(round((lx + lw) * sx))))
+    y1 = max(y0 + 1, min(ih, int(round((ly + lh) * sy))))
+    cropped = img.crop((x0, y0, x1, y1))
+    tmp = f"{dst}.tmp.{os.getpid()}"
+    cropped.save(tmp, format="PNG")
+    if is_ram:
+        os.chmod(tmp, 0o600)
+    os.replace(tmp, dst)
+PY
+    then
+      if [[ -s "$file" ]]; then
+        PICKED_FREEZE_PATH=""
+        native_cleanup
+        freeze_stop
+        return 0
+      fi
+    fi
+    log "frozen PNG crop unavailable; falling back to grim" warning
+  fi
+
+  PICKED_FREEZE_PATH=""
+  native_cleanup
+  # If native overlay just closed in live mode (no freeze), let compositor unmap cleanly before grim
+  [[ -n "$PICKED_MODE" ]] && sleep 0.05
+
   need grim grim
   local err
-  if ! err="$(grim "$@" "$file" 2>&1)" || [[ ! -s "$file" ]]; then
-    freeze_stop; rm -f "$file"
-    fail "Couldn't capture the screen (grim). Details are in the journal: journalctl --user -t obuntu-capture" "$err"
+  if (( is_ram )); then
+    if ! err="$(umask 077; grim "$@" "$file" 2>&1)" || [[ ! -s "$file" ]]; then
+      freeze_stop; rm -f "$file"
+      fail "Couldn't capture the screen (grim). Details are in the journal: journalctl --user -t obuntu-capture" "$err"
+    fi
+    chmod 600 "$file" 2>/dev/null || true
+  else
+    if ! err="$(grim "$@" "$file" 2>&1)" || [[ ! -s "$file" ]]; then
+      freeze_stop; rm -f "$file"
+      fail "Couldn't capture the screen (grim). Details are in the journal: journalctl --user -t obuntu-capture" "$err"
+    fi
   fi
   freeze_stop
 }
@@ -178,33 +639,89 @@ edit_file() {
     open_file "$f"
   fi
 }
+edit_ram_file() {
+  local f="$1" c
+  c="$(edit_cmd "$f")"
+  if [[ -z "$c" && "${EDITOR}" != none ]]; then
+    local rc=0
+    obuntu-need swappy swappy "Editing screenshots" --then "$(printf 'obuntu-capture edit %q' "$f")" || rc=$?
+    [[ $rc -eq 0 ]] && c="$(edit_cmd "$f")"
+    [[ $rc -eq 3 ]] && return 0
+  fi
+  if [[ -n "$c" ]]; then
+    log "edit-ram ${f##*/}"
+    setsid -f bash -c "$c; [[ -s \"\$1\" ]] && command -v wl-copy >/dev/null 2>&1 && wl-copy --type image/png < \"\$1\" 2>/dev/null || true; rm -f \"\$1\"" _ "$f" >/dev/null 2>&1 </dev/null
+  else
+    setsid -f bash -c 'if command -v imv >/dev/null 2>&1; then imv "$1"; else xdg-open "$1"; fi; rm -f "$1"' _ "$f" >/dev/null 2>&1 </dev/null
+  fi
+}
 open_file() {
   local f="$1"
   if command -v imv >/dev/null 2>&1; then setsid -f imv "$f" >/dev/null 2>&1 </dev/null
   else setsid -f xdg-open "$f" >/dev/null 2>&1 </dev/null; fi
 }
 
-# Saved: copy, then tell the person, with Open / Edit on the notification (click = Open).
+# Copy to clipboard, then notify (RAM-only by default; save-to-disk only when SAVE_FILES=1 or --save).
 finish() {
-  local file="$1" title="$2"
+  local file="$1" title_saved="$2" title_copied="$3"
   if command -v wl-copy >/dev/null 2>&1; then
     wl-copy --type image/png < "$file" 2>/dev/null || log "copy to clipboard failed" warning
   fi
+
+  if ! saving_enabled; then
+    log "copied (ram-only) ${file}"
+    if (( want_edit )) || [[ "$AUTO_EDIT" == 1 && "$mode" == region ]]; then
+      obuntu_notify "$title_copied" "Copied to clipboard (not saved to disk)"
+      edit_ram_file "$file"
+      return 0
+    fi
+    if [[ "$ACTIONS" != 1 || -z "${WAYLAND_DISPLAY:-}" ]] || ! command -v notify-send >/dev/null 2>&1; then
+      obuntu_notify "$title_copied" "Copied to clipboard (not saved to disk)"
+      rm -f "$file"
+      return 0
+    fi
+    # Waits (in the background) up to 120s for a click on Save / Edit, then removes the RAM file.
+    (
+      act="$(timeout 120 notify-send -a Obuntu -i "$file" -h "string:image-path:${file}" \
+        -A "save=Save to Pictures" -A "edit=Edit" --wait \
+        "$title_copied" "Copied to clipboard (not saved to disk)" 2>/dev/null || true)"
+      case "$act" in
+        save)
+          mkdir -p "$CAP_DIR"
+          dest="${CAP_DIR}/$(basename "$file")"
+          if cp -f "$file" "$dest" 2>/dev/null; then
+            obuntu_notify "Screenshot Saved" "Saved to Pictures/Obuntu-Captures/$(basename "$file")"
+          fi
+          rm -f "$file"
+          ;;
+        edit)
+          edit_ram_file "$file"
+          ;;
+        *)
+          rm -f "$file"
+          ;;
+      esac
+    ) >/dev/null 2>&1 </dev/null &
+    disown 2>/dev/null || true
+    return 0
+  fi
+
   log "saved ${file}"
   if (( want_edit )) || [[ "$AUTO_EDIT" == 1 && "$mode" == region ]]; then
-    obuntu_notify "$title" "Saved & copied: $(basename "$file")"
+    obuntu_notify "$title_saved" "Saved & copied: $(basename "$file")"
     edit_file "$file"
     return 0
   fi
   if [[ "$ACTIONS" != 1 || -z "${WAYLAND_DISPLAY:-}" ]] || ! command -v notify-send >/dev/null 2>&1; then
-    obuntu_notify "$title" "Saved & copied: $(basename "$file")"
+    obuntu_notify "$title_saved" "Saved & copied: $(basename "$file")"
     return 0
   fi
-  # Waits (in the background) for a click on the notification.
+  # Waits (in the background) for a click on the notification: at most 10 minutes, so
+  # each screenshot doesn't leave a process waiting forever on a notification in history.
   (
-    act="$(notify-send -a Obuntu -i "$file" -h "string:image-path:${file}" \
+    act="$(timeout 600 notify-send -a Obuntu -i "$file" -h "string:image-path:${file}" \
       -A "default=Open" -A "edit=Edit" -A "folder=Show in folder" --wait \
-      "$title" "Saved & copied: $(basename "$file")" 2>/dev/null || true)"
+      "$title_saved" "Saved & copied: $(basename "$file")" 2>/dev/null || true)"
     case "$act" in
       default) open_file "$file" ;;
       edit)    edit_file "$file" ;;
@@ -214,34 +731,72 @@ finish() {
   disown 2>/dev/null || true
 }
 
+capture_path() {
+  local name="$1"
+  if saving_enabled; then
+    printf '%s/%s\n' "$CAP_DIR" "$name"
+  else
+    printf '%s/%s\n' "$RAM_CAP_DIR" "$name"
+  fi
+}
+
 case "$mode" in
   region)
     settle
     pick --freeze; geom="$PICKED"
-    file="${CAP_DIR}/shot-${ts}.png"
+    file="$(capture_path "shot-${ts}.png")"
     shoot "$file" -g "$geom"
-    finish "$file" "Screenshot Captured"
+    finish "$file" "Screenshot Captured" "Screenshot Copied"
     ;;
   monitor)
     settle
-    file="${CAP_DIR}/monitor-${ts}.png"
+    file="$(capture_path "monitor-${ts}.png")"
     mon="$(hyprctl monitors -j 2>/dev/null | jq -r '.[] | select(.focused) | .name' | head -1)"
     if [[ -n "$mon" ]]; then shoot "$file" -o "$mon"; else shoot "$file"; fi
-    finish "$file" "Monitor Captured"
+    finish "$file" "Monitor Captured" "Monitor Copied"
     ;;
   window)
     settle
     geom="$(hyprctl activewindow -j 2>/dev/null | jq -r 'select(.at != null) | "\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"')"
     [[ -n "$geom" ]] || fail "There's no active window to capture."
-    file="${CAP_DIR}/window-${ts}.png"
+    file="$(capture_path "window-${ts}.png")"
     shoot "$file" -g "$geom"
-    finish "$file" "Window Captured"
+    finish "$file" "Window Captured" "Window Copied"
     ;;
   edit)
     f="${2:-}"
-    [[ -n "$f" ]] || f="$(ls -t "$CAP_DIR"/*.png 2>/dev/null | head -1 || true)"
+    if [[ -z "$f" ]]; then
+      f="$(ls -t "$RAM_CAP_DIR"/*.png 2>/dev/null | head -1 || true)"
+      [[ -n "$f" ]] || f="$(ls -t "$CAP_DIR"/*.png 2>/dev/null | head -1 || true)"
+    fi
     [[ -n "$f" && -f "$f" ]] || fail "No screenshot to edit yet."
-    edit_file "$f"
+    if [[ "$f" == "$RAM_CAP_DIR/"* ]]; then
+      edit_ram_file "$f"
+    else
+      edit_file "$f"
+    fi
+    ;;
+  save-mode)
+    sub="${2:-status}"
+    case "$sub" in
+      status)
+        if [[ "${SAVE_FILES:-0}" == 1 ]]; then echo "save"; else echo "clipboard"; fi
+        ;;
+      clipboard)
+        set_save_mode_conf 0
+        log "save-mode set to clipboard"
+        echo "clipboard"
+        ;;
+      save)
+        set_save_mode_conf 1
+        log "save-mode set to save"
+        echo "save"
+        ;;
+      *)
+        echo "Usage: obuntu-capture save-mode [status|clipboard|save]" >&2
+        exit 2
+        ;;
+    esac
     ;;
   record|record-no-audio|record-mic|record-webcam)
     # obuntu-capture record-mic      region + desktop audio and microphone mixed (pactl), or
@@ -324,6 +879,7 @@ case "$mode" in
       [[ "$mode" == record-webcam ]] && echo "webcam: mpv av://v4l2:/dev/video0 (bottom-right, pinned)"
       exit 0
     fi
+    mkdir -p "$CAP_DIR"
     nohup wf-recorder "${enc[@]}" "${args[@]}" >/tmp/obuntu-rec.log 2>&1 &
     echo $! > "$REC_PID"
     if (( ${#enc[@]} )); then
@@ -374,7 +930,8 @@ case "$mode" in
     ;;
   ocr)
     pick --freeze; geom="$PICKED"
-    tmp="$(mktemp /tmp/obuntu-ocr-XXXXXX.png)"
+    ensure_ram_dir
+    tmp="$(umask 077; mktemp "${RAM_CAP_DIR}/obuntu-ocr-XXXXXX.png")"
     shoot "$tmp" -g "$geom"
     text="$(tesseract "$tmp" stdout -l eng --psm 6 2>/dev/null || true)"
     rm -f "$tmp"
@@ -383,7 +940,8 @@ case "$mode" in
     ;;
   qr)
     pick --freeze; geom="$PICKED"
-    tmp="$(mktemp /tmp/obuntu-qr-XXXXXX.png)"
+    ensure_ram_dir
+    tmp="$(umask 077; mktemp "${RAM_CAP_DIR}/obuntu-qr-XXXXXX.png")"
     shoot "$tmp" -g "$geom"
     # pyzbar + Pillow (no ImageMagick dependency); zbarimg only if pyzbar is missing
     if python3 -c 'import pyzbar.pyzbar, PIL' 2>/dev/null; then
@@ -400,11 +958,14 @@ case "$mode" in
     fi
     ;;
   purge)
-    obuntu_confirm "Delete all captures?" "Every screenshot and recording in ${CAP_DIR} will be deleted. This can't be undone." "Delete" || exit 0
-    rm -rf "${CAP_DIR:?}/"*
-    obuntu_notify "Captures Purged" "Cleared ${CAP_DIR} (CE+ hygiene)"
+    if (( ! want_yes )); then
+      obuntu_confirm "Delete all captures?" "Every temporary RAM capture and saved file in ${CAP_DIR} will be deleted. This can't be undone." "Delete" || exit 0
+    fi
+    [[ -d "$RAM_CAP_DIR" ]] && find "$RAM_CAP_DIR" -mindepth 1 -delete 2>/dev/null || true
+    [[ -d "$CAP_DIR" ]] && find "$CAP_DIR" -mindepth 1 -delete 2>/dev/null || true
+    obuntu_notify "Captures Purged" "Cleared RAM captures and ${CAP_DIR} (CE+ hygiene)"
     ;;
   *)
-    echo "Usage: obuntu-capture {region|monitor|window [--edit]|edit [file]|record|record-no-audio|record-mic|record-webcam|color|ocr|qr|purge}"
+    echo "Usage: obuntu-capture {region|monitor|window [--edit] [--save]|edit [file]|save-mode [status|clipboard|save]|record|record-no-audio|record-mic|record-webcam|color|ocr|qr|purge}"
     ;;
 esac

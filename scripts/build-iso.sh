@@ -63,7 +63,7 @@ tar -xzf "${CACHE_DIR}/${GUM_TARBALL}" -C "${INSTALLER_STAGE}/bin" --strip-compo
   "gum_${GUM_VERSION}_Linux_${GUM_ARCH}/gum" "gum_${GUM_VERSION}_Linux_${GUM_ARCH}/LICENSE"
 mv "${INSTALLER_STAGE}/bin/gum" "${INSTALLER_STAGE}/bin/gum-${ARCH}"
 mv "${INSTALLER_STAGE}/bin/LICENSE" "${INSTALLER_STAGE}/bin/gum-LICENSE"
-chmod 0755 "${INSTALLER_STAGE}/obuntu-installer" "${INSTALLER_STAGE}/launch.sh" "${INSTALLER_STAGE}/bin/gum-${ARCH}"
+chmod 0755 "${INSTALLER_STAGE}/obuntu-installer" "${INSTALLER_STAGE}/obuntu-installer-gui" "${INSTALLER_STAGE}/launch.sh" "${INSTALLER_STAGE}/bin/gum-${ARCH}"
 
 if [[ ! -f "${REPO_DIR}/dists/resolute/InRelease" ]]; then
   echo "[obuntu:${ARCH}] Signed APT repository missing; building multi-arch repo..."
@@ -91,10 +91,10 @@ docker run --rm \
   -v "${INSTALLER_STAGE}:/obuntu-installer:ro" \
   -v "${ROOT_DIR}/scripts/install-obuntu-overlay.sh:/install-obuntu-overlay.sh:ro" \
   -v "${DIST_DIR}:/dist" \
-  ubuntu:26.04 bash -lc '
+  ${OBUNTU_BASE_IMAGE:-public.ecr.aws/docker/library/ubuntu:26.04} bash -lc '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
+    for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=3 update -qq && break; echo "apt index retry $i" >&2; sleep 30; done
     apt-get install -y -qq --no-install-recommends xorriso >/dev/null
 
     # Strip unused offline /pool/restricted (headless nvidia-*-server drivers, ~930 MiB)

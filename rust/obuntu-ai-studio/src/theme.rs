@@ -16,12 +16,29 @@ pub struct Theme {
     pub red: Hsla,
     pub green: Hsla,
     pub yellow: Hsla,
+    pub is_dark: bool,
+    pub bg_hex: String,
+    pub surface_hex: String,
+    pub fg_hex: String,
+    pub border_hex: String,
+    pub accent_hex: String,
     pub font: SharedString,
     pub mono: SharedString,
 }
 
 fn c(v: u32) -> Hsla {
     rgb(v).into()
+}
+
+fn hex(v: u32) -> String {
+    format!("#{:06x}", v & 0x00ff_ffff)
+}
+
+fn is_dark_rgb(v: u32) -> bool {
+    let r = ((v >> 16) & 0xff) as f32 / 255.0;
+    let g = ((v >> 8) & 0xff) as f32 / 255.0;
+    let b = (v & 0xff) as f32 / 255.0;
+    (0.2126 * r + 0.7152 * g + 0.0722 * b) < 0.5
 }
 
 impl Theme {
@@ -44,6 +61,12 @@ impl Theme {
             red: c(p.red),
             green: c(p.green),
             yellow: c(p.yellow),
+            is_dark: is_dark_rgb(p.bg),
+            bg_hex: hex(p.bg),
+            surface_hex: hex(p.surface),
+            fg_hex: hex(p.fg),
+            border_hex: hex(p.border),
+            accent_hex: hex(p.accent),
             font: pick(&p.font, &["Inter", "Noto Sans", "DejaVu Sans", "Liberation Sans"]),
             mono: pick(&p.mono, &["JetBrains Mono", "JetBrainsMono Nerd Font", "Noto Sans Mono", "DejaVu Sans Mono"]),
         }
@@ -56,6 +79,7 @@ impl Theme {
             StatusClass::Done => self.green,
             StatusClass::Failed => self.red,
             StatusClass::Idle => self.muted.opacity(0.6),
+            StatusClass::Waiting => self.yellow.opacity(0.55),
         }
     }
 
@@ -64,7 +88,15 @@ impl Theme {
     }
 
     pub fn selected(&self) -> Hsla {
-        self.fg.opacity(0.09)
+        self.accent.opacity(if self.is_dark { 0.16 } else { 0.12 })
+    }
+
+    pub fn user_bubble_bg(&self) -> Hsla {
+        self.accent.opacity(if self.is_dark { 0.19 } else { 0.13 })
+    }
+
+    pub fn user_bubble_border(&self) -> Hsla {
+        self.accent.opacity(if self.is_dark { 0.36 } else { 0.28 })
     }
 
     /// Thin bordered button; keyboard focus shows an accent ring.
@@ -81,7 +113,7 @@ impl Theme {
             .gap_1()
             .h(px(26.))
             .px(px(10.))
-            .rounded(px(6.))
+            .rounded(px(7.))
             .border_1()
             .border_color(self.border)
             .text_size(px(12.))
@@ -101,8 +133,38 @@ impl Theme {
     }
 
     pub fn primary(&self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-        let fg = self.fg;
-        self.button_with_hover(id, label, fg).bg(fg.opacity(0.92)).text_color(self.bg).border_color(fg)
+        let accent = self.accent;
+        let text_col: Hsla = if is_dark_rgb(u32::from_str_radix(self.accent_hex.trim_start_matches('#'), 16).unwrap_or(0x3b6dff)) {
+            rgb(0xffffff).into()
+        } else {
+            rgb(0x0b0e14).into()
+        };
+        self.button_with_hover(id, label, accent.opacity(0.88))
+            .bg(accent)
+            .text_color(text_col)
+            .border_color(accent)
+    }
+
+    pub fn mini_action(&self, id: impl Into<ElementId>, label: impl Into<SharedString>, active: bool) -> Stateful<Div> {
+        let hover = self.hover();
+        let active_bg = self.accent.opacity(0.18);
+        let active_border = self.accent.opacity(0.45);
+        div()
+            .id(id)
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .h(px(22.))
+            .px(px(8.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(if active { active_border } else { gpui::transparent_black() })
+            .when(active, |d| d.bg(active_bg))
+            .text_size(px(11.))
+            .text_color(if active { self.fg } else { self.muted })
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .child(label.into())
     }
 
     pub fn dot(&self, color: Hsla) -> Div {

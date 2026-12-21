@@ -1,0 +1,258 @@
+{
+  "source": "mbedtls",
+  "kind": "point-release",
+  "status": "approved",
+  "approved_by": "repository owner via PR #15 (2026-12-16)",
+  "archive_version": "3.6.5-0.1ubuntu2",
+  "anchor_esm_version": "3.6.5-0.1ubuntu2+esm3",
+  "respin": 1,
+  "usns": [
+    "USN-9281-1",
+    "USN-9785-1",
+    "USN-9795-1"
+  ],
+  "cves": {
+    "CVE-2026-115489": "fixed in 3.6.8 (release notes 3.6.8)",
+    "CVE-2026-115490": "fixed in 3.6.8 (release notes 3.6.8)",
+    "CVE-2026-115491": "fixed in 3.6.8 (release notes 3.6.8)",
+    "CVE-2026-115493": "fixed in 3.6.8 (release notes 3.6.8)",
+    "CVE-2026-116375": "fixed in 3.6.8 (release notes 3.6.8)",
+    "CVE-2026-116462": "fixed in 3.6.8 (release notes 3.6.8)",
+    "CVE-2026-25832": "fixed in 3.6.7 (Debian 3.6.7-2)",
+    "CVE-2026-25834": "fixed in 3.6.6 (Debian 3.6.6-0.1)",
+    "CVE-2026-25835": "fixed in 3.6.6 (Debian 3.6.6-0.1)",
+    "CVE-2026-34871": "fixed in 3.6.6 (Debian 3.6.6-0.1)",
+    "CVE-2026-34872": "fixed in 3.6.6 (Debian 3.6.6-0.1)",
+    "CVE-2026-34873": "fixed in 3.6.6 (Debian 3.6.6-0.1)",
+    "CVE-2026-34874": "fixed in 3.6.6 (Debian 3.6.6-0.1)",
+    "CVE-2026-34875": "fixed in 3.6.6 (Debian 3.6.6-0.1)",
+    "CVE-2026-34876": "fixed in 3.6.6 (Debian 3.6.6-0.1)",
+    "CVE-2026-34877": "fixed in 3.6.6 (Debian 3.6.6-0.1)",
+    "CVE-2026-35336": "fixed in 3.6.7 (Debian 3.6.7-2)",
+    "CVE-2026-49300": "fixed in 3.6.7 (Debian 3.6.7-2)",
+    "CVE-2026-50579": "fixed in 3.6.7 (Debian 3.6.7-2)",
+    "CVE-2026-50581": "fixed in 3.6.7 (Debian 3.6.7-2)",
+    "CVE-2026-50582": "fixed in 3.6.8 (release notes 3.6.8)",
+    "CVE-2026-50584": "fixed in 3.6.7 (Debian 3.6.7-2)",
+    "CVE-2026-50585": "fixed in 3.6.7 (Debian 3.6.7-2)",
+    "CVE-2026-50586": "fixed in 3.6.7 (Debian 3.6.7-2)",
+    "CVE-2026-50587": "fixed in 3.6.7 (Debian 3.6.7-2)",
+    "CVE-2026-50640": "fixed in 3.6.7 (Debian 3.6.7-2)",
+    "CVE-2026-50713": "fixed in 3.6.7 (Debian 3.6.7-2)",
+    "CVE-2026-54435": "fixed in 3.6.7 (Debian 3.6.7-2)",
+    "CVE-2026-54441": "fixed in 3.6.7 (Debian 3.6.7-2)",
+    "CVE-2026-73064": "fixed in 3.6.7 (Debian 3.6.7-1)",
+    "CVE-2026-90470": "fixed in 3.6.8 (release notes 3.6.8)",
+    "CVE-2026-90475": "fixed in 3.6.8 (release notes 3.6.8)",
+    "CVE-2026-93776": "fixed in 3.6.8 (release notes 3.6.8)",
+    "CVE-2026-93777": "fixed in 3.6.8 (release notes 3.6.8)",
+    "CVE-2026-93831": "fixed in 3.6.8 (release notes 3.6.8)",
+    "CVE-2026-93833": "fixed in 3.6.8 (release notes 3.6.8)",
+    "CVE-2026-93835": "fixed in 3.6.8 (release notes 3.6.8)",
+    "CVE-2026-93842": "fixed in 3.6.8 (release notes 3.6.8)",
+    "CVE-2026-93843": "fixed in 3.6.8 (release notes 3.6.8)"
+  },
+  "upstream": {
+    "version": "3.6.8",
+    "origin": "upstream",
+    "tarball": {
+      "url": "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2",
+      "sha256": "bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b"
+    }
+  },
+  "drop_patches": [
+    "668.patch"
+  ],
+  "tests": "run",
+  "patches": [],
+  "binaries": [
+    "libmbedcrypto16",
+    "libmbedtls21",
+    "libmbedx509-7"
+  ],
+  "evidence": {
+    "route": "point-release (upstream)",
+    "release": "3.6.8",
+    "releases_between": [
+      "3.6.6",
+      "3.6.7",
+      "3.6.8"
+    ],
+    "cves": {
+      "CVE-2026-115489": {
+        "fixed_in": "3.6.8",
+        "by": "release notes 3.6.8"
+      },
+      "CVE-2026-115490": {
+        "fixed_in": "3.6.8",
+        "by": "release notes 3.6.8"
+      },
+      "CVE-2026-115491": {
+        "fixed_in": "3.6.8",
+        "by": "release notes 3.6.8"
+      },
+      "CVE-2026-115493": {
+        "fixed_in": "3.6.8",
+        "by": "release notes 3.6.8"
+      },
+      "CVE-2026-116375": {
+        "fixed_in": "3.6.8",
+        "by": "release notes 3.6.8"
+      },
+      "CVE-2026-116462": {
+        "fixed_in": "3.6.8",
+        "by": "release notes 3.6.8"
+      },
+      "CVE-2026-25832": {
+        "fixed_in": "3.6.7",
+        "by": "Debian 3.6.7-2"
+      },
+      "CVE-2026-25834": {
+        "fixed_in": "3.6.6",
+        "by": "Debian 3.6.6-0.1"
+      },
+      "CVE-2026-25835": {
+        "fixed_in": "3.6.6",
+        "by": "Debian 3.6.6-0.1"
+      },
+      "CVE-2026-34871": {
+        "fixed_in": "3.6.6",
+        "by": "Debian 3.6.6-0.1"
+      },
+      "CVE-2026-34872": {
+        "fixed_in": "3.6.6",
+        "by": "Debian 3.6.6-0.1"
+      },
+      "CVE-2026-34873": {
+        "fixed_in": "3.6.6",
+        "by": "Debian 3.6.6-0.1"
+      },
+      "CVE-2026-34874": {
+        "fixed_in": "3.6.6",
+        "by": "Debian 3.6.6-0.1"
+      },
+      "CVE-2026-34875": {
+        "fixed_in": "3.6.6",
+        "by": "Debian 3.6.6-0.1"
+      },
+      "CVE-2026-34876": {
+        "fixed_in": "3.6.6",
+        "by": "Debian 3.6.6-0.1"
+      },
+      "CVE-2026-34877": {
+        "fixed_in": "3.6.6",
+        "by": "Debian 3.6.6-0.1"
+      },
+      "CVE-2026-35336": {
+        "fixed_in": "3.6.7",
+        "by": "Debian 3.6.7-2"
+      },
+      "CVE-2026-49300": {
+        "fixed_in": "3.6.7",
+        "by": "Debian 3.6.7-2"
+      },
+      "CVE-2026-50579": {
+        "fixed_in": "3.6.7",
+        "by": "Debian 3.6.7-2"
+      },
+      "CVE-2026-50581": {
+        "fixed_in": "3.6.7",
+        "by": "Debian 3.6.7-2"
+      },
+      "CVE-2026-50582": {
+        "fixed_in": "3.6.8",
+        "by": "release notes 3.6.8"
+      },
+      "CVE-2026-50584": {
+        "fixed_in": "3.6.7",
+        "by": "Debian 3.6.7-2"
+      },
+      "CVE-2026-50585": {
+        "fixed_in": "3.6.7",
+        "by": "Debian 3.6.7-2"
+      },
+      "CVE-2026-50586": {
+        "fixed_in": "3.6.7",
+        "by": "Debian 3.6.7-2"
+      },
+      "CVE-2026-50587": {
+        "fixed_in": "3.6.7",
+        "by": "Debian 3.6.7-2"
+      },
+      "CVE-2026-50640": {
+        "fixed_in": "3.6.7",
+        "by": "Debian 3.6.7-2"
+      },
+      "CVE-2026-50713": {
+        "fixed_in": "3.6.7",
+        "by": "Debian 3.6.7-2"
+      },
+      "CVE-2026-54435": {
+        "fixed_in": "3.6.7",
+        "by": "Debian 3.6.7-2"
+      },
+      "CVE-2026-54441": {
+        "fixed_in": "3.6.7",
+        "by": "Debian 3.6.7-2"
+      },
+      "CVE-2026-73064": {
+        "fixed_in": "3.6.7",
+        "by": "Debian 3.6.7-1"
+      },
+      "CVE-2026-90470": {
+        "fixed_in": "3.6.8",
+        "by": "release notes 3.6.8"
+      },
+      "CVE-2026-90475": {
+        "fixed_in": "3.6.8",
+        "by": "release notes 3.6.8"
+      },
+      "CVE-2026-93776": {
+        "fixed_in": "3.6.8",
+        "by": "release notes 3.6.8"
+      },
+      "CVE-2026-93777": {
+        "fixed_in": "3.6.8",
+        "by": "release notes 3.6.8"
+      },
+      "CVE-2026-93831": {
+        "fixed_in": "3.6.8",
+        "by": "release notes 3.6.8"
+      },
+      "CVE-2026-93833": {
+        "fixed_in": "3.6.8",
+        "by": "release notes 3.6.8"
+      },
+      "CVE-2026-93835": {
+        "fixed_in": "3.6.8",
+        "by": "release notes 3.6.8"
+      },
+      "CVE-2026-93842": {
+        "fixed_in": "3.6.8",
+        "by": "release notes 3.6.8"
+      },
+      "CVE-2026-93843": {
+        "fixed_in": "3.6.8",
+        "by": "release notes 3.6.8"
+      }
+    },
+    "uncovered_cves": [],
+    "abi": "checked by the build: SONAMEs unchanged and no exported symbol removed versus Ubuntu's binaries",
+    "tests": "the package's own test suite must run and pass in the build (recipe tests=run)",
+    "ubuntu_patches": {
+      "100-fix-gcc14-build.patch": "keep",
+      "cmake-disable-3rdparty.patch": "keep",
+      "668.patch": "partial"
+    },
+    "review": [
+      "668.patch: only part of it is in the release; drop_patches assumes the rest is test-only"
+    ]
+  },
+  "abi_allow_removed": [
+    {
+      "library": "libmbedtls.so.21",
+      "symbol": "mbedtls_ssl_tls13_key_schedule_stage_early",
+      "reason": "Internal TLS 1.3 helper: declared only in library/ssl_tls13_keys.h (a private header that is not installed) in 3.6.5; upstream removed it in 3.6.7/3.6.8"
+    }
+  ]
+}

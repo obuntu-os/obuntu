@@ -36,6 +36,28 @@ if [[ ! -f "${CFG}/hypr/obuntu-keys.conf" ]]; then
 EOF
 fi
 
+# Window layout config (hyprland.conf sources it, so it must exist on first login)
+if [[ ! -f "${CFG}/obuntu/window-layout.conf" ]]; then
+  if command -v obuntu-window >/dev/null 2>&1; then
+    obuntu-window layout write >/dev/null 2>&1 || true
+  fi
+  if [[ ! -f "${CFG}/obuntu/window-layout.conf" ]]; then
+    mkdir -p "${CFG}/obuntu"
+    cat > "${CFG}/obuntu/window-layout.conf" <<'EOF'
+# obuntu-layout: tiling
+# Managed by `obuntu-window layout`. User overrides belong in ~/.config/hypr/user.conf
+
+general {
+    layout = dwindle
+}
+
+group {
+    auto_group = false
+}
+EOF
+  fi
+fi
+
 # Sync system keyboard layout (/etc/default/keyboard) into Hyprland so UK/US/ISO/ANSI baremetal keyboards work cleanly
 if [[ ! -f "${CFG}/hypr/keyboard.conf" ]] || grep -q '^# auto-synced from /etc/default/keyboard' "${CFG}/hypr/keyboard.conf" 2>/dev/null; then
   k_lay="gb"; k_var=""; k_opt=""
@@ -66,6 +88,11 @@ link_or_copy_default "/usr/share/obuntu/waybar/style.css" "${CFG}/waybar/style.c
 link_or_copy_default "/usr/share/obuntu/mako/config" "${CFG}/mako/config"
 link_or_copy_default "/usr/share/obuntu/fuzzel/fuzzel.ini" "${CFG}/fuzzel/fuzzel.ini"
 link_or_copy_default "/usr/share/obuntu/thunar/uca.xml" "${CFG}/Thunar/uca.xml"
+
+# Flea file manager: install/enable Obuntu plugins (AppImage + Tailscale shares), set default & picker
+if command -v obuntu-flea-setup >/dev/null 2>&1; then
+  obuntu-flea-setup >/dev/null 2>&1 || true
+fi
 
 # Ensure ~/Applications exists, register AppImage double-click handler & zero-RAM PathChanged watcher
 mkdir -p "${HOME}/Applications"

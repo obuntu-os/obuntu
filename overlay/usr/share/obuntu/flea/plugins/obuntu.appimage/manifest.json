@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "id": "obuntu.appimage",
+  "name": "Obuntu AppImage Actions",
+  "version": "1.0.0",
+  "author": "Obuntu",
+  "license": "MIT",
+  "description": "Add AppImage files to Applications (with icon) or run them in an offline Bubblewrap sandbox.",
+  "kinds": ["menu-action"],
+  "menuActions": [
+    {
+      "id": "add",
+      "label": "Add AppImage to Applications (with Icon)",
+      "glyph": "plus",
+      "when": {
+        "minItems": 1,
+        "maxItems": 1,
+        "folders": false,
+        "mime": ["application/vnd.appimage", "application/x-iso9660-appimage"]
+      }
+    },
+    {
+      "id": "sandbox",
+      "label": "Run AppImage in Offline Sandbox",
+      "glyph": "lock",
+      "when": {
+        "minItems": 1,
+        "maxItems": 1,
+        "folders": false,
+        "mime": ["application/vnd.appimage", "application/x-iso9660-appimage"]
+      }
+    }
+  ],
+  "access": ["selection"],
+  "entryPoints": {
+    "run": "run.py"
+  }
+}

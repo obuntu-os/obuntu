@@ -1,0 +1,10 @@
+[Unit]
+Description=Obuntu heavy background work (practice VMs, model training, local models): never cooks the laptop
+Documentation=man:systemd.resource-control(5)
+
+# Everything started with `obuntu-heavy run` (or by Obuntu's own VM, training and local-model
+# tools) lives here. The CPU cap follows "Background AI work" (Light 25% / Normal 50% / Full: none
+# of all cores) and is set when a job starts; obuntu-heavy-guard freezes the slice above 90 °C.
+[Slice]
+CPUWeight=10
+IOWeight=10
