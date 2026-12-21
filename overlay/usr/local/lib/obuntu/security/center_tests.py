@@ -68,6 +68,28 @@ class Center(unittest.TestCase):
         self.assertIsNone(f["fix"], "turning backports on again would change nothing")
         self.assertIn("USN-1 (ffmpeg): 2 CVEs", f["detail"])
 
+    def test_pro_only_fixes_say_what_obuntu_does_per_package(self):
+        po = {"suite_enabled": True, "open": [
+            {"usn": "USN-1", "source": "ffmpeg", "state": "no-backport-yet", "cves": 15, "confined_by": "obuntu-mpv",
+             "progress": {"state": "no-public-fix", "note": "no public fix exists yet for CVE-1"}},
+            {"usn": "USN-2", "source": "qt6-base", "state": "no-backport-yet", "cves": 1,
+             "progress": {"state": "in-review", "note": "Obuntu's backport is built and tested; it waits for review"}},
+            {"usn": "USN-4", "source": "libgme", "state": "no-backport-yet", "cves": 1,
+             "progress": {"state": "build-failed", "note": "the automatic build failed"}},
+            {"usn": "USN-3", "source": "tesseract", "state": "no-backport-yet", "cves": 3, "confined_by": "obuntu-tesseract",
+             "progress": {"state": "blocked", "note": "held back: accepted risk"}}]}
+        r = center.build(diag(chk("VS-01", False, "4 without an Obuntu backport yet"), vulnscan={"pro_only": po}))
+        f = next(f for a in r["areas"] for f in a["findings"] if f["id"] == "VS-01")
+        self.assertEqual(f["state"], "auto")
+        self.assertIn("4 fixes for ffmpeg, libgme, qt6-base, tesseract exist only in Ubuntu Pro so far.", f["text"])
+        self.assertIn("1 fix (libgme) needs work by hand", f["text"])
+        self.assertIn("signed copies of 1 fix (qt6-base)", f["text"])
+        self.assertIn("1 fix (ffmpeg) has no public patch for Ubuntu's version yet", f["text"])
+        self.assertIn("1 fix (tesseract) is held back", f["text"])
+        self.assertIn("ffmpeg, tesseract are confined by AppArmor", f["text"])
+        self.assertIn("USN-1 (ffmpeg): 15 CVEs: no public fix exists yet for CVE-1", f["detail"])
+        self.assertIn("USN-2 (qt6-base): 1 CVE: Obuntu's backport", f["detail"])
+
     def test_rootkit_findings_and_trivy(self):
         mw = {"mode": "full", "quarantine_count": 0, "last_rootkit": {"explained": [
             {"level": "expected", "title": "New user account 'clamav'", "text": "x", "detail": []},

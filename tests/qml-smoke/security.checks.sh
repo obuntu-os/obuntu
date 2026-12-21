@@ -11,6 +11,8 @@ ipc security open updates >/dev/null; sleep 0.8
 d="$(ipc ui describe)"
 expect "waiting updates are being installed automatically, not a failure" grep -q 'Installing automatically by' <<<"$d"
 expect "Ubuntu-Pro-only fixes are waiting for Obuntu's backport" grep -q '2 fixes for ffmpeg, qt6-base exist only in Ubuntu Pro' <<<"$d"
+# (ui describe shortens labels to ~80 characters; center_tests.py checks the whole text)
+expect "and say what Obuntu does about them" grep -q 'exist only in Ubuntu Pro so far. Obuntu is preparin' <<<"$d"
 expect "a handled item can be done now" grep -q '"name":"Do it now"' <<<"$d"
 ipc security open firewall >/dev/null; sleep 0.8
 d="$(ipc ui describe)"

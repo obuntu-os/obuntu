@@ -24,6 +24,8 @@ were only partly in the new release, feature releases, or a disabled policy all 
   pipeline.py retire   [--recipes DIR] [--archive-versions FILE] [--apply] [--today YYYY-MM-DD]
   pipeline.py unpublished --index FILE|URL     (approved recipes not in the published suite yet, split auto / owner)
   pipeline.py files-ok FILE...
+  pipeline.py progress --status status.json [--open-branches a,b] [--stuck s:N:K,..] [--failed s,..]
+                       (adds obuntu_progress {state, note} to every notice, in place)
   pipeline.py fingerprint --status status.json SOURCE   (the "stuck" marker: newest esm and CVEs with a known fix)
 """
 import argparse
@@ -420,6 +422,82 @@ def unpublished(recipes, index_text):
     return out
 
 
+# --- progress per notice (shown on every Obuntu machine) -------------------------------------------
+
+PROGRESS_NOTES = {
+    "published": "Obuntu's signed backport is published",
+    "publishing": "Obuntu's backport is approved and goes out with the next suite build",
+    "in-review": "Obuntu's backport is built and tested; it waits for review",
+    "no-public-fix": "no public fix exists yet for {missing}; Ubuntu Pro uses its own, unpublished patch",
+    "newer-release-only": "{missing} {is_are} fixed only in a newer release line ({where}); no patch for Ubuntu's version "
+                          "is public yet (Ubuntu Pro uses its own)",
+    "blocked": "held back: {reason}",
+    "build-failed": "the automatic build failed; it needs work by hand (Obuntu's maintainers have been told)",
+    "no-route": "needs a hand-ported fix",
+    "queued": "queued: Obuntu builds a signed backport",
+}
+
+
+def _upstream(v):
+    v = v.split(":", 1)[-1]
+    return v.rsplit("-", 1)[0] if "-" in v else v
+
+
+def newer_fixes(c, cve, cmp=None):
+    """Debian releases that fix the CVE with an upstream version newer than Ubuntu's (an older one
+    belongs to another package line, e.g. Qt 5's qtbase for qt6-base)."""
+    cmp = cmp or dpkg_cmp
+    ours = _upstream(c.get("archive_version") or "0")
+    return {k: v for k, v in (c["cves"][cve].get("debian") or {}).items() if v and cmp(_upstream(v), "gt", ours)}
+
+
+def progress(status, recipes, policy=None, open_branches=(), stuck=(), failed=(), cmp=None):
+    """Annotate every candidate in the watcher's status.json with "obuntu_progress": {"state", "note"},
+    so `obuntu-security vulns`, obuntu-diag and the Security Center can say, per notice, what Obuntu is
+    doing about it instead of promising a backport that cannot be built (yet)."""
+    policy = policy if policy is not None else load_policy()
+    blocked = policy.get("blocked", {})
+    stuck_src = {x.split(":")[0] for x in stuck}
+    for c in status.get("candidates", []):
+        src, r = c["source"], recipes.get(c["source"]) or {}
+        missing = sorted(cve for cve, info in c.get("cves", {}).items() if not info.get("fix_commits"))
+        entry = blocked.get(src)
+        if c.get("covered_by_backport"):
+            state = "published"
+        elif r.get("status") == "approved" and c["usn"] in r.get("usns", []):
+            state = "publishing"
+        elif entry is not None and blocked_kind(entry) is None:
+            state = "blocked"
+        elif missing and not (r.get("kind") == "point-release" and c["usn"] in r.get("usns", [])):
+            fixed_elsewhere = {cve: newer_fixes(c, cve, cmp) for cve in missing}
+            state = "newer-release-only" if all(fixed_elsewhere.values()) else "no-public-fix"
+        elif f"backport/{src}" in set(open_branches):
+            state = "in-review"
+        elif src in set(failed):
+            state = "build-failed"
+        elif src in stuck_src:
+            state = "no-route"
+        else:
+            state = "queued"
+        reason = entry.get("reason", "") if isinstance(entry, dict) else str(entry or "")
+        reason = re.split(r"(?<=[.:])\s", reason, maxsplit=1)[0].rstrip(".:") or "accepted risk"
+        def _list(xs):
+            return ", ".join(xs[:3]) + (f" and {len(xs) - 3} more" if len(xs) > 3 else "")
+        nothing = [cve for cve in missing if state == "no-public-fix" and not newer_fixes(c, cve, cmp)]
+        shown = _list(nothing if state == "no-public-fix" else missing)
+        where = ""
+        if state == "newer-release-only":
+            seen = sorted({f"{k.replace(':', ' ')} {v.split(':')[-1]}" for cve in missing
+                           for k, v in newer_fixes(c, cve, cmp).items()})
+            where = ", ".join(seen[:3])
+        note = PROGRESS_NOTES[state].format(missing=shown, reason=reason, where=where, is_are="is" if len(missing) == 1 else "are")
+        later = [cve for cve in missing if cve not in nothing] if state == "no-public-fix" else []
+        if later:
+            note += f"; {_list(later)} {'is' if len(later) == 1 else 'are'} fixed only in a newer release line"
+        c["obuntu_progress"] = {"state": state, "note": note}
+    return status
+
+
 # --- what a pipeline PR may touch -----------------------------------------------------------------
 
 def files_ok(files):
@@ -447,6 +525,9 @@ def main(argv=None):
                                                                                        help="file or URL of the suite's Packages index")
     p = sub.add_parser("files-ok"); p.add_argument("files", nargs="*")
     p = sub.add_parser("fingerprint"); p.add_argument("--status", required=True); p.add_argument("source")
+    p = sub.add_parser("progress"); p.add_argument("--status", required=True); p.add_argument("--recipes", default=RECIPES)
+    p.add_argument("--policy", default=POLICY); p.add_argument("--open-branches", default="")
+    p.add_argument("--stuck", default=""); p.add_argument("--failed", default="")
     a = ap.parse_args(argv)
 
     if a.cmd == "plan":
@@ -495,6 +576,14 @@ def main(argv=None):
             print(f"cannot read the published suite's index ({e}): publishing nothing this run", file=sys.stderr)
             return 1
         print(json.dumps(unpublished(load_recipes(a.recipes), text)))
+    elif a.cmd == "progress":
+        st = progress(json.load(open(a.status)), load_recipes(a.recipes), load_policy(a.policy),
+                      [b for b in a.open_branches.split(",") if b], [x for x in a.stuck.split(",") if x],
+                      [x for x in a.failed.split(",") if x])
+        tmp = a.status + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(st, f, indent=2)
+        os.replace(tmp, a.status)
     elif a.cmd == "fingerprint":
         print(fingerprint(json.load(open(a.status)), a.source))
     elif a.cmd == "files-ok":
