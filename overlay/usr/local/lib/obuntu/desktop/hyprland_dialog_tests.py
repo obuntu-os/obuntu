@@ -43,10 +43,21 @@ class HyprlandDialog(unittest.TestCase):
         self.assertEqual(hd.ask(hd.parse(ANR), run=run, which=lambda n: "/x/" + n), "Terminate")
         spec = json.loads(calls[0][1])
         self.assertEqual(calls[0][0], "obuntu-form")
-        self.assertEqual((spec["ok"], spec["cancel"], spec["danger"]), ("Terminate", "Wait", True))
+        self.assertEqual((spec["ok"], spec["cancel"], spec["danger"]), ("Force quit", "Wait", True),
+                         "plain words on the card; Hyprland still gets 'Terminate' back")
         self.assertEqual(spec["title"], "An app isn't responding")
+        self.assertEqual(spec["text"], "Foo has stopped responding. Wait for it to catch up, or force it to quit: "
+                                       "anything unsaved in it will be lost.")
         run, _ = fake(1)
         self.assertEqual(hd.ask(hd.parse(ANR), run=run, which=lambda n: "/x/" + n), "Wait", "Esc / Cancel never terminates")
+
+    def test_window_named_plainly(self):
+        t = lambda x: hd.plain_text({"text": x})
+        self.assertTrue(t("An application Inbox - Mozilla Thunderbird - thunderbird is not responding.\nWhat?")
+                        .startswith("Inbox - Mozilla Thunderbird has stopped responding."), "class already in the title")
+        self.assertTrue(t("Application report.odt - libreoffice-writer is not responding.").startswith(
+            "report.odt (libreoffice-writer) has stopped"))
+        self.assertEqual(t("Something else entirely"), "Something else entirely")
 
     def test_three_buttons_quick_pick(self):
         run, calls = fake(0, json.dumps({"ok": True, "values": {"b": "Allow once"}}))
