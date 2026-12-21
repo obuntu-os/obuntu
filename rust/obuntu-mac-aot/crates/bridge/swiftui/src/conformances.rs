@@ -69,6 +69,15 @@ const MODIFIER_TYPES: &[&str] = &[
     crate::core_types::CLIP,
     crate::core_types::ENV_WRITER,
     crate::core_types::OB_MODIFIER,
+    crate::core_types::BACKGROUND_STYLE,
+    crate::core_types::FOREGROUND_STYLE,
+    crate::core_types::CONTENT_SHAPE,
+    crate::core_types::MASK,
+    crate::core_types::ANIMATION_MODIFIER,
+    crate::core_types::VALUE_ACTION,
+    "7SwiftUI13_TaskModifierV",
+    "7SwiftUI14_TaskModifier2V",
+    "7SwiftUI31AccessibilityAttachmentModifierV",
 ];
 
 /// `swift_conformsToProtocol` for SwiftUI's own types: modifiers conform to

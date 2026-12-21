@@ -18,7 +18,7 @@ pub fn read_shape_style(ptr: usize, meta: usize) -> Paint {
             _ => Paint::Semantic(Semantic::Quaternary),
         },
         Some("7SwiftUI25PlaceholderTextShapeStyleV") => Paint::Semantic(Semantic::Placeholder),
-        Some("7SwiftUI13AnyShapeStyleV") => {
+        Some("7SwiftUI13AnyShapeStyleV") | Some(crate::misc::MATERIAL) => {
             crate::boxes::get::<Paint>(unsafe { *(ptr as *const usize) }).cloned().unwrap_or(Paint::Foreground)
         }
         Some("7SwiftUI14LinearGradientV") => {

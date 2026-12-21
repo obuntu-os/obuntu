@@ -79,6 +79,8 @@ macro_rules! keys {
     };
 }
 
+const KEY_NAMES: &[&str] = &["colorScheme", "controlSize", "appearsActive", "isEnabled", "isSearching", "allowsTightening", "accessibilityReduceMotion", "accessibilityShowButtonShapes", "accessibilityVoiceOverEnabled", "accessibilityReduceTransparency", "font", "foregroundColor", "accentColor", "tintColor", "tint", "lineLimit", "lineSpacing", "minimumScaleFactor", "displayScale", "pixelLength", "defaultMinListRowHeight", "multilineTextAlignment", "truncationMode", "layoutDirection", "dynamicTypeSize", "scenePhase", "controlActiveState", "horizontalSizeClass", "verticalSizeClass", "menuIndicatorVisibility", "textContentType", "openURL", "locale"];
+
 static KEYS: &[Key] = keys! {
     "colorScheme", "_$s7SwiftUI17EnvironmentValuesV11colorSchemeAA05ColorF0OvpMV", || meta("7SwiftUI11ColorSchemeO"), |d| write::<u8>(d, dark_appearance() as u8);
     "controlSize", "_$s7SwiftUI17EnvironmentValuesV11controlSizeAA07ControlF0OvpMV", || meta("7SwiftUI11ControlSizeO"), |d| write::<u8>(d, 2);
@@ -189,6 +191,31 @@ pub fn key_value_type(index: usize) -> usize {
     (KEYS[index].value_type)()
 }
 
+/// Reads a key path to an app-defined `EnvironmentValues` property: its pattern's first
+/// component is computed (discriminator 2) and its getter (relative pointer after the
+/// component id) reads the value from an `EnvironmentValues` — which for custom keys calls
+/// back into `subscript(_: K.Type)`.
+fn read_computed_keypath(kp: usize, dst: usize) -> bool {
+    if kp < 0x1000 {
+        return false;
+    }
+    let pattern = unsafe { (*(kp as *const obuntu_abi_swift::cast::SwiftKeyPathObject)).pattern } as usize;
+    if pattern < 0x1000 {
+        return false;
+    }
+    let header = unsafe { *((pattern + 20) as *const u32) };
+    if (header >> 24) & 0x7f != 2 {
+        return false;
+    }
+    let slot = pattern + 28;
+    let rel = unsafe { std::ptr::read_unaligned(slot as *const i32) };
+    let getter = slot.wrapping_add_signed(rel as isize);
+    let env = [current_values()];
+    crate::swift::call(getter, 0, dst, &[env.as_ptr() as u64, 0, 0]);
+    crate::swift::release_object(env[0]);
+    true
+}
+
 /// Resolves the `Environment` property at `ptr` (type `meta`) to `.value(current)`.
 pub fn link_environment(ptr: usize, meta_env: usize) {
     let value_type = arg(meta_env, 0);
@@ -198,14 +225,25 @@ pub fn link_environment(ptr: usize, meta_env: usize) {
         return;
     }
     let kp = unsafe { *(ptr as *const usize) };
-    let Some(key) = key_of_keypath(kp) else {
-        if crate::trace() {
-            eprintln!("[swiftui] environment key path {kp:#x} names no known environment value");
+    match key_of_keypath(kp) {
+        Some(key) => {
+            crate::swift::release_object(kp);
+            read_key(key, ptr);
         }
-        return;
-    };
-    crate::swift::release_object(kp);
-    read_key(key, ptr);
+        None => {
+            let mut tmp = Value::init_with(value_type, |_| {});
+            if !read_computed_keypath(kp, tmp.ptr()) {
+                if crate::trace() {
+                    eprintln!("[swiftui] environment key path {kp:#x} names no known environment value");
+                }
+                std::mem::forget(tmp);
+                return;
+            }
+            crate::swift::release_object(kp);
+            obuntu_abi_swift::metadata::value_take(value_type as *const c_void, ptr as *mut u8, tmp.ptr() as *mut u8);
+            std::mem::forget(tmp);
+        }
+    }
     let size = obuntu_abi_swift::metadata::metadata_size(content_meta as *const c_void);
     unsafe { *((ptr + size - 1) as *mut u8) = 1 };
 }
@@ -234,7 +272,9 @@ extern "C" fn environment_get(f: &mut SwiftFrame) {
     let kp = unsafe { *(f.self_ as *const usize) };
     match key_of_keypath(kp) {
         Some(key) => read_key(key, f.indirect as usize),
-        None => unsafe { std::ptr::write_bytes(f.indirect as *mut u8, 0, obuntu_abi_swift::metadata::metadata_size(value_type as *const c_void)) },
+        None => {
+            read_computed_keypath(kp, f.indirect as usize);
+        }
     }
 }
 
@@ -244,15 +284,255 @@ extern "C" fn open_url_call(f: &mut SwiftFrame) {
     crate::environment::open_url(&url);
 }
 
+mod wrapper {
+    use super::*;
 crate::swift_fns! {
     "_$s7SwiftUI11EnvironmentVyACyxGs7KeyPathCyAA0C6ValuesVxGcfC" => obuntu_sui_env_init: environment_init,
     "_$s7SwiftUI11EnvironmentV12wrappedValuexvg" => obuntu_sui_env_get: environment_get,
     "_$s7SwiftUI13OpenURLActionV14callAsFunctionyy10Foundation3URLVF" => obuntu_sui_open_url: open_url_call,
 }
+}
 
 pub fn register(syms: &mut HashMap<&'static str, usize>) {
+    wrapper::register_swift_fns(syms);
     register_swift_fns(syms);
+    register_builtin_accessors(syms);
     for (i, k) in KEYS.iter().enumerate() {
         syms.insert(k.descriptor_symbol, descriptor_of(i));
     }
+}
+
+// --- EnvironmentValues instances ---
+//
+// An `EnvironmentValues` value is one reference to a runtime object holding the values set
+// on it: built-in keys by index, custom `EnvironmentKey`s by the key type's metadata.
+
+#[derive(Default)]
+pub struct EnvBox {
+    builtin: RefCell<HashMap<usize, std::rc::Rc<Value>>>,
+    custom: RefCell<HashMap<usize, std::rc::Rc<Value>>>,
+}
+
+fn env_box(ptr: usize) -> Option<&'static EnvBox> {
+    if ptr < 0x1000 {
+        return None;
+    }
+    crate::boxes::get::<EnvBox>(unsafe { *(ptr as *const usize) })
+}
+
+/// A new `EnvironmentValues` reflecting the current environment, as a one-word value.
+pub fn current_values() -> usize {
+    let b = EnvBox::default();
+    OVERRIDES.with(|o| {
+        for (k, v) in o.borrow().iter() {
+            b.builtin.borrow_mut().insert(*k, v.clone());
+        }
+    });
+    CUSTOM_OVERRIDES.with(|o| {
+        for (k, v) in o.borrow().iter() {
+            b.custom.borrow_mut().insert(*k, v.clone());
+        }
+    });
+    new_box(b)
+}
+
+thread_local! {
+    /// Custom keys set by enclosing `.environment(_:_:)` modifiers (key type → value).
+    static CUSTOM_OVERRIDES: RefCell<Vec<(usize, std::rc::Rc<Value>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `EnvironmentValues()`.
+extern "C" fn values_init(f: &mut SwiftFrame) {
+    unsafe { *(f.indirect as *mut usize) = new_box(EnvBox::default()) };
+}
+
+/// Reads built-in key `index` of the `EnvironmentValues` at `ptr` into `dst`.
+fn read_builtin(ptr: usize, index: usize, dst: usize) {
+    match env_box(ptr).and_then(|b| b.builtin.borrow().get(&index).cloned()) {
+        Some(v) => v.copy_to(dst),
+        None => read_key(index, dst),
+    }
+}
+
+fn write_builtin(ptr: usize, index: usize, src: usize) {
+    let v = std::rc::Rc::new(Value::take_from(key_value_type(index), src));
+    if let Some(b) = env_box(ptr) {
+        b.builtin.borrow_mut().insert(index, v);
+    }
+}
+
+/// How a built-in key's value crosses the call boundary.
+#[derive(Clone, Copy)]
+enum Lowering {
+    /// One or two integer registers (`Bool`, `Color?`, `Font?`, `String?`, `Int?`).
+    Direct(usize),
+    /// One `Double`.
+    Float,
+    /// Through memory (resilient types).
+    Indirect,
+}
+
+fn lowering(name: &str) -> Lowering {
+    match name {
+        "appearsActive" | "isEnabled" | "isSearching" | "font" | "foregroundColor" | "tintColor" | "accentColor" => Lowering::Direct(1),
+        "textContentType" | "lineLimit" => Lowering::Direct(2),
+        "lineSpacing" | "minimumScaleFactor" | "displayScale" | "pixelLength" => Lowering::Float,
+        _ => Lowering::Indirect,
+    }
+}
+
+fn key_index(name: &str) -> usize {
+    KEYS.iter().position(|k| k.name == name).expect("environment key")
+}
+
+/// Getter of built-in key `K` (self by address).
+extern "C" fn builtin_get<const K: usize>(f: &mut SwiftFrame) {
+    let name = KEYS[K].name;
+    let mut buf = [0u64; 4];
+    match lowering(name) {
+        Lowering::Indirect => read_builtin(f.self_ as usize, K, f.indirect as usize),
+        Lowering::Float => {
+            read_builtin(f.self_ as usize, K, buf.as_mut_ptr() as usize);
+            f.ret_f64(&[f64::from_bits(buf[0])]);
+        }
+        Lowering::Direct(n) => {
+            read_builtin(f.self_ as usize, K, buf.as_mut_ptr() as usize);
+            if n == 1 {
+                f.ret1(buf[0]);
+            } else {
+                f.ret2(buf[0], buf[1]);
+            }
+        }
+    }
+}
+
+/// Setter of built-in key `K`: new value (owned) then self by address.
+extern "C" fn builtin_set<const K: usize>(f: &mut SwiftFrame) {
+    let name = KEYS[K].name;
+    match lowering(name) {
+        Lowering::Indirect => write_builtin(f.self_ as usize, K, f.arg(0) as usize),
+        Lowering::Float => {
+            let buf = [f.xmm[0]];
+            write_builtin(f.self_ as usize, K, buf.as_ptr() as usize);
+        }
+        Lowering::Direct(_) => {
+            let buf = [f.arg(0), f.arg(1)];
+            write_builtin(f.self_ as usize, K, buf.as_ptr() as usize);
+        }
+    }
+}
+
+/// `subscript<K: EnvironmentKey>(key: K.Type) -> K.Value` getter: indirect result, the key
+/// type (metatype) and `K`, wt; self by address. Unset keys read `K.defaultValue`.
+extern "C" fn custom_get(f: &mut SwiftFrame) {
+    let (key_type, wt) = (f.arg(1) as usize, f.arg(2) as usize);
+    let set = env_box(f.self_ as usize).and_then(|b| b.custom.borrow().get(&key_type).cloned());
+    let over = CUSTOM_OVERRIDES.with(|o| o.borrow().iter().rev().find(|(k, _)| *k == key_type).map(|(_, v)| v.clone()));
+    match set.or(over) {
+        Some(v) => v.copy_to(f.indirect as usize),
+        None => default_value(key_type, wt, f.indirect as usize),
+    }
+}
+
+/// Calls `K.defaultValue` (a static requirement of `EnvironmentKey`).
+fn default_value(key_type: usize, wt: usize, dst: usize) {
+    let p = crate::protocols::protocols();
+    let Some(slot) = p.slot("_$s7SwiftUI14EnvironmentKeyP12defaultValue0F0QzvgZTq") else { return };
+    let witness = unsafe { *((wt as *const usize).add(slot)) };
+    crate::swift::call(witness, key_type, dst, &[key_type as u64, wt as u64]);
+}
+
+/// `subscript<K: EnvironmentKey>(key:)` setter: new value (owned), key type, `K`, wt.
+extern "C" fn custom_set(f: &mut SwiftFrame) {
+    let key_type = f.arg(2) as usize;
+    let value_type = value_type_of_key(key_type, f.arg(3) as usize);
+    let v = std::rc::Rc::new(Value::take_from(value_type, f.arg(0) as usize));
+    if let Some(b) = env_box(f.self_ as usize) {
+        b.custom.borrow_mut().insert(key_type, v);
+    }
+}
+
+/// `K.Value` for an `EnvironmentKey` conformance.
+fn value_type_of_key(key_type: usize, wt: usize) -> usize {
+    let p = crate::protocols::protocols();
+    let proto = p.get("7SwiftUI14EnvironmentKeyP");
+    obuntu_abi_swift::metadata::swift_getAssociatedTypeWitness(
+        0,
+        wt as *const c_void,
+        key_type as *const c_void,
+        p.base(proto) as *const c_void,
+        p.requirement("_$s5Value7SwiftUI14EnvironmentKeyPTl") as *const c_void,
+    )
+    .value as usize
+}
+
+macro_rules! builtin_accessors {
+    ($($name:literal: $get:literal => $gl:ident, $set:literal => $sl:ident;)*) => {
+        $(
+            obuntu_abi_swift::swift_entry!($gl, builtin_get::<{ key_const($name) }>);
+            obuntu_abi_swift::swift_entry!($sl, builtin_set::<{ key_const($name) }>);
+        )*
+        fn register_builtin_accessors(syms: &mut HashMap<&'static str, usize>) {
+            $(
+                debug_assert_eq!(key_index($name), key_const($name));
+                syms.insert($get, obuntu_abi_swift::swift_entry_addr!($gl));
+                syms.insert($set, obuntu_abi_swift::swift_entry_addr!($sl));
+            )*
+        }
+    };
+}
+
+/// Index of a built-in key, at compile time.
+const fn key_const(name: &str) -> usize {
+    let names = KEY_NAMES;
+    let mut i = 0;
+    while i < names.len() {
+        if str_eq(names[i], name) {
+            return i;
+        }
+        i += 1;
+    }
+    panic!("unknown environment key")
+}
+
+const fn str_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+builtin_accessors! {
+    "colorScheme": "_$s7SwiftUI17EnvironmentValuesV11colorSchemeAA05ColorF0Ovg" => obuntu_sui_ev_cs_get, "_$s7SwiftUI17EnvironmentValuesV11colorSchemeAA05ColorF0Ovs" => obuntu_sui_ev_cs_set;
+    "controlSize": "_$s7SwiftUI17EnvironmentValuesV11controlSizeAA07ControlF0Ovg" => obuntu_sui_ev_csz_get, "_$s7SwiftUI17EnvironmentValuesV11controlSizeAA07ControlF0Ovs" => obuntu_sui_ev_csz_set;
+    "appearsActive": "_$s7SwiftUI17EnvironmentValuesV13appearsActiveSbvg" => obuntu_sui_ev_aa_get, "_$s7SwiftUI17EnvironmentValuesV13appearsActiveSbvs" => obuntu_sui_ev_aa_set;
+    "truncationMode": "_$s7SwiftUI17EnvironmentValuesV14truncationModeAA4TextV010TruncationF0Ovg" => obuntu_sui_ev_tm_get, "_$s7SwiftUI17EnvironmentValuesV14truncationModeAA4TextV010TruncationF0Ovs" => obuntu_sui_ev_tm_set;
+    "foregroundColor": "_$s7SwiftUI17EnvironmentValuesV15foregroundColorAA0F0VSgvg" => obuntu_sui_ev_fc_get, "_$s7SwiftUI17EnvironmentValuesV15foregroundColorAA0F0VSgvs" => obuntu_sui_ev_fc_set;
+    "textContentType": "_$s7SwiftUI17EnvironmentValuesV15textContentTypeSSSgvg" => obuntu_sui_ev_tct_get, "_$s7SwiftUI17EnvironmentValuesV15textContentTypeSSSgvs" => obuntu_sui_ev_tct_set;
+    "multilineTextAlignment": "_$s7SwiftUI17EnvironmentValuesV22multilineTextAlignmentAA0fG0Ovg" => obuntu_sui_ev_mta_get, "_$s7SwiftUI17EnvironmentValuesV22multilineTextAlignmentAA0fG0Ovs" => obuntu_sui_ev_mta_set;
+    "font": "_$s7SwiftUI17EnvironmentValuesV4fontAA4FontVSgvg" => obuntu_sui_ev_font_get, "_$s7SwiftUI17EnvironmentValuesV4fontAA4FontVSgvs" => obuntu_sui_ev_font_set;
+    "tint": "_$s7SwiftUI17EnvironmentValuesV4tintAA13AnyShapeStyleVSgvg" => obuntu_sui_ev_tint_get, "_$s7SwiftUI17EnvironmentValuesV4tintAA13AnyShapeStyleVSgvs" => obuntu_sui_ev_tint_set;
+    "openURL": "_$s7SwiftUI17EnvironmentValuesV7openURLAA13OpenURLActionVvg" => obuntu_sui_ev_ou_get, "_$s7SwiftUI17EnvironmentValuesV7openURLAA13OpenURLActionVvs" => obuntu_sui_ev_ou_set;
+    "isEnabled": "_$s7SwiftUI17EnvironmentValuesV9isEnabledSbvg" => obuntu_sui_ev_ie_get, "_$s7SwiftUI17EnvironmentValuesV9isEnabledSbvs" => obuntu_sui_ev_ie_set;
+    "lineLimit": "_$s7SwiftUI17EnvironmentValuesV9lineLimitSiSgvg" => obuntu_sui_ev_ll_get, "_$s7SwiftUI17EnvironmentValuesV9lineLimitSiSgvs" => obuntu_sui_ev_ll_set;
+    "tintColor": "_$s7SwiftUI17EnvironmentValuesV9tintColorAA0F0VSgvg" => obuntu_sui_ev_tc_get, "_$s7SwiftUI17EnvironmentValuesV9tintColorAA0F0VSgvs" => obuntu_sui_ev_tc_set;
+    "lineSpacing": "_$s7SwiftUI17EnvironmentValuesV11lineSpacing12CoreGraphics7CGFloatVvg" => obuntu_sui_ev_ls_get, "_$s7SwiftUI17EnvironmentValuesV11lineSpacing12CoreGraphics7CGFloatVvs" => obuntu_sui_ev_ls_set;
+    "displayScale": "_$s7SwiftUI17EnvironmentValuesV12displayScale12CoreGraphics7CGFloatVvg" => obuntu_sui_ev_ds_get, "_$s7SwiftUI17EnvironmentValuesV12displayScale12CoreGraphics7CGFloatVvs" => obuntu_sui_ev_ds_set;
+    "layoutDirection": "_$s7SwiftUI17EnvironmentValuesV15layoutDirectionAA06LayoutF0Ovg" => obuntu_sui_ev_ld_get, "_$s7SwiftUI17EnvironmentValuesV15layoutDirectionAA06LayoutF0Ovs" => obuntu_sui_ev_ld_set;
+    "scenePhase": "_$s7SwiftUI17EnvironmentValuesV10scenePhaseAA05SceneF0Ovg" => obuntu_sui_ev_sp_get, "_$s7SwiftUI17EnvironmentValuesV10scenePhaseAA05SceneF0Ovs" => obuntu_sui_ev_sp_set;
+    "locale": "_$s7SwiftUI17EnvironmentValuesV6locale10Foundation6LocaleVvg" => obuntu_sui_ev_loc_get, "_$s7SwiftUI17EnvironmentValuesV6locale10Foundation6LocaleVvs" => obuntu_sui_ev_loc_set;
+}
+
+crate::swift_fns! {
+    "_$s7SwiftUI17EnvironmentValuesVACycfC" => obuntu_sui_ev_init: values_init,
+    "_$s7SwiftUI17EnvironmentValuesVy5ValueQzxmcAA0C3KeyRzluig" => obuntu_sui_ev_custom_get: custom_get,
+    "_$s7SwiftUI17EnvironmentValuesVy5ValueQzxmcAA0C3KeyRzluis" => obuntu_sui_ev_custom_set: custom_set,
 }
