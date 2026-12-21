@@ -92,10 +92,18 @@ pub fn set_caught_exception_handler(h: CaughtExceptionHandler) {
     CAUGHT_HANDLER.store(h as usize, Ordering::Release);
 }
 
-/// The host C++ ABI routine used for guest exceptions (`libc++abi`/`libstdc++`).
+/// The host C++ ABI routine used for guest exceptions: `libc++abi`, the runtime the guest's
+/// `__cxa_throw` goes to (its personality and catch routines must match the thrower's).
 fn cxx_abi(name: &std::ffi::CStr) -> usize {
     extern "C" {
+        fn dlopen(f: *const std::ffi::c_char, flags: i32) -> *mut c_void;
         fn dlsym(h: *mut c_void, s: *const std::ffi::c_char) -> *mut c_void;
+    }
+    static H: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let h = *H.get_or_init(|| unsafe { dlopen(c"libc++abi.so.1".as_ptr(), 0x101) } as usize);
+    let p = if h != 0 { unsafe { dlsym(h as *mut c_void, name.as_ptr()) } } else { std::ptr::null_mut() };
+    if !p.is_null() {
+        return p as usize;
     }
     unsafe { dlsym(std::ptr::null_mut(), name.as_ptr()) as usize }
 }
@@ -204,4 +212,38 @@ pub fn call_catching(f: unsafe extern "C-unwind" fn(*mut c_void), ctx: *mut c_vo
     }
     end();
     false
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod catch_tests {
+    use super::*;
+
+    static SEEN: AtomicUsize = AtomicUsize::new(0);
+
+    fn record(thrown: *mut c_void, _tinfo: *const c_void) {
+        SEEN.store(unsafe { *(thrown as *const i32) } as usize, Ordering::SeqCst);
+    }
+
+    unsafe extern "C-unwind" fn throws(_: *mut c_void) {
+        let alloc: extern "C" fn(usize) -> *mut c_void = unsafe { std::mem::transmute(cxx_abi(c"__cxa_allocate_exception")) };
+        let throw: extern "C-unwind" fn(*mut c_void, *const c_void, *const c_void) -> ! =
+            unsafe { std::mem::transmute(cxx_abi(c"__cxa_throw")) };
+        let e = alloc(4) as *mut i32;
+        unsafe { *e = 42 };
+        throw(e.cast(), cxx_abi(c"_ZTIi") as *const c_void, std::ptr::null());
+    }
+
+    unsafe extern "C-unwind" fn returns(_: *mut c_void) {}
+
+    #[test]
+    fn exceptions_escaping_a_callout_are_caught() {
+        if cxx_abi(c"__cxa_throw") == 0 || cxx_abi(c"_ZTIi") == 0 {
+            eprintln!("libc++abi not installed; skipping");
+            return;
+        }
+        set_caught_exception_handler(record);
+        assert!(call_catching(returns, std::ptr::null_mut()));
+        assert!(!call_catching(throws, std::ptr::null_mut()));
+        assert_eq!(SEEN.load(Ordering::SeqCst), 42);
+    }
 }
