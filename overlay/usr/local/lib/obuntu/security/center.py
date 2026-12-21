@@ -138,38 +138,29 @@ def _plural(n: int, one: str, many: str) -> str:
     return "%d %s" % (n, one if n == 1 else many)
 
 
-def _names(items: list[dict]) -> str:
-    srcs = sorted({o.get("source", "") for o in items if o.get("source")})
-    return ", ".join(srcs[:6]) + (" and others" if len(srcs) > 6 else "")
-
-
 def _pro_only_text(waiting: list[dict]) -> str:
-    """Fixes Ubuntu ships only in Ubuntu Pro, by what Obuntu can do about each: never promise a backport that
-    cannot be built yet (no public fix exists, or the owner held it back)."""
-    by: dict[str, list[dict]] = {}
+    """Fixes Ubuntu ships only in Ubuntu Pro, counted by what Obuntu can do about each: never promise a backport
+    that cannot be built yet. Kept to two lines in the window; the packages and reasons are in the details."""
+    by: dict[str, int] = {}
     for o in waiting:
-        by.setdefault((o.get("progress") or {}).get("state") or "queued", []).append(o)
-    nofix, held = by.pop("no-public-fix", []) + by.pop("newer-release-only", []), by.pop("blocked", [])
-    by_hand = by.pop("build-failed", []) + by.pop("no-route", [])
-    coming = [o for v in by.values() for o in v]
-    parts = ["%s for %s %s only in Ubuntu Pro so far." % (_plural(len(waiting), "fix", "fixes"), _names(waiting),
-                                                          "exists" if len(waiting) == 1 else "exist")]
-    if coming:
-        parts.append("Obuntu is preparing signed copies of %s (%s); they install automatically when ready."
-                     % (_plural(len(coming), "fix", "fixes"), _names(coming)))
-    if by_hand:
-        parts.append("%s (%s) %s work by hand; Obuntu's maintainers have been told." % (
-            _plural(len(by_hand), "fix", "fixes"), _names(by_hand), "needs" if len(by_hand) == 1 else "need"))
-    if nofix:
-        parts.append("%s (%s) %s no public patch for Ubuntu's version yet: Ubuntu Pro uses its own. Obuntu builds a copy as soon "
-                     "as one is published." % (_plural(len(nofix), "fix", "fixes"), _names(nofix), "has" if len(nofix) == 1 else "have"))
-    if held:
-        parts.append("%s (%s) %s held back for now." % (_plural(len(held), "fix", "fixes"), _names(held), "is" if len(held) == 1 else "are"))
-    confined = sorted({o.get("source", "") for o in nofix + held if o.get("confined_by")})
+        st = (o.get("progress") or {}).get("state") or "queued"
+        kind = {"no-public-fix": "nofix", "newer-release-only": "nofix", "blocked": "held",
+                "build-failed": "hand", "no-route": "hand"}.get(st, "coming")
+        by[kind] = by.get(kind, 0) + 1
+    parts = [t % by[k] for k, t in (("coming", "%d on the way as signed Obuntu copies"), ("nofix", "%d with no public patch for this version yet"),
+                                    ("hand", "%d needing work by hand"), ("held", "%d held back")) if by.get(k)]
+    return "%s only in Ubuntu Pro so far: %s. Nothing for you to do; copies install automatically when ready." % (
+        _plural(len(waiting), "fix exists", "fixes exist"), ", ".join(parts))
+
+
+def _pro_only_detail(waiting: list[dict]) -> str:
+    lines = [_pro_only_line(o) for o in waiting[:20]]
+    if len(waiting) > 20:
+        lines.append("... and %d more (obuntu-security backports status)" % (len(waiting) - 20))
+    confined = sorted({o.get("source", "") for o in waiting if o.get("confined_by")})
     if confined:
-        parts.append("Meanwhile %s %s confined by AppArmor, so a malicious file can do less." % (
-            ", ".join(confined), "is" if len(confined) == 1 else "are"))
-    return " ".join(parts)
+        lines.append("Limited by AppArmor meanwhile: %s." % ", ".join(confined))
+    return "\n".join(lines)
 
 
 def _pro_only_line(o: dict) -> str:
@@ -204,7 +195,7 @@ def _finding(c: dict, steps: list[dict], manual: dict[str, str], diag: dict, aut
         if po.get("suite_enabled") and not ready:
             # Backports are on and nothing is ready to install: say, per package, what Obuntu is doing about it
             f.update(state="auto", fix=None, manual="", text=_pro_only_text(waiting),
-                     detail="\n".join(_pro_only_line(o) for o in waiting[:20]))
+                     detail=_pro_only_detail(waiting))
     if cid == "VS-05":
         pk = ((diag.get("vulnscan") or {}).get("local_debs") or [])
         f.update(state="info", text="Installed by hand, so they are not updated automatically: %s. Update them from where "

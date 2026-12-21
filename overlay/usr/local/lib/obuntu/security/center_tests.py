@@ -81,12 +81,10 @@ class Center(unittest.TestCase):
         r = center.build(diag(chk("VS-01", False, "4 without an Obuntu backport yet"), vulnscan={"pro_only": po}))
         f = next(f for a in r["areas"] for f in a["findings"] if f["id"] == "VS-01")
         self.assertEqual(f["state"], "auto")
-        self.assertIn("4 fixes for ffmpeg, libgme, qt6-base, tesseract exist only in Ubuntu Pro so far.", f["text"])
-        self.assertIn("1 fix (libgme) needs work by hand", f["text"])
-        self.assertIn("signed copies of 1 fix (qt6-base)", f["text"])
-        self.assertIn("1 fix (ffmpeg) has no public patch for Ubuntu's version yet", f["text"])
-        self.assertIn("1 fix (tesseract) is held back", f["text"])
-        self.assertIn("ffmpeg, tesseract are confined by AppArmor", f["text"])
+        self.assertEqual(f["text"], "4 fixes exist only in Ubuntu Pro so far: 1 on the way as signed Obuntu copies, 1 with no public "
+                                    "patch for this version yet, 1 needing work by hand, 1 held back. Nothing for you to do; copies install "
+                                    "automatically when ready.")
+        self.assertIn("Limited by AppArmor meanwhile: ffmpeg, tesseract.", f["detail"])
         self.assertIn("USN-1 (ffmpeg): 15 CVEs: no public fix exists yet for CVE-1", f["detail"])
         self.assertIn("USN-2 (qt6-base): 1 CVE: Obuntu's backport", f["detail"])
 

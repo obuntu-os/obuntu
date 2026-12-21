@@ -235,6 +235,8 @@ class Progress(unittest.TestCase):
                                "rev": "in-review", "fail": "build-failed", "stk": "no-route", "new": "queued", "rblk": "queued",
                                "later": "newer-release-only", "qt": "no-public-fix"})
         notes = {c["source"]: c["obuntu_progress"]["note"] for c in out["candidates"]}
+        again = pl.progress(json.loads(json.dumps(st)), recipes, pol, open_branches=["backport/blk"])
+        self.assertEqual({c["source"]: c["obuntu_progress"]["state"] for c in again["candidates"]}["blk"], "in-review")
         self.assertIn("Owner decision 2026-12-16, accepted risk", notes["blk"])
         self.assertIn("CVE-4-0, CVE-4-1, CVE-4-2 and 2 more", notes["nofix"])
         self.assertTrue(notes["qt"].startswith("no public fix exists yet for CVE-11;"), notes["qt"])
