@@ -92,7 +92,7 @@ fun PromptsScreen(
         if (card == null) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = ObuntuSurface),
+                colors = CardDefaults.cardColors(containerColor = ObuntuSurface, contentColor = ObuntuText),
                 border = BorderStroke(1.dp, ObuntuBorder)
             ) {
                 Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -115,7 +115,7 @@ fun PromptsScreen(
 
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = ObuntuSurface),
+            colors = CardDefaults.cardColors(containerColor = ObuntuSurface, contentColor = ObuntuText),
             border = BorderStroke(1.5.dp, borderColor)
         ) {
             Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -344,7 +344,7 @@ private fun ConnectionBanner(
     }
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = ObuntuSurface),
+        colors = CardDefaults.cardColors(containerColor = ObuntuSurface, contentColor = ObuntuText),
         border = BorderStroke(1.dp, ObuntuBorder)
     ) {
         Row(

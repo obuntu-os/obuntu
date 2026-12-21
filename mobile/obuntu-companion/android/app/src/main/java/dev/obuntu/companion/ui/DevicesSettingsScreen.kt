@@ -62,7 +62,7 @@ fun DevicesSettingsScreen(
             val isActive = host.deviceId == activeHost?.deviceId
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = ObuntuSurface),
+                colors = CardDefaults.cardColors(containerColor = ObuntuSurface, contentColor = ObuntuText),
                 border = BorderStroke(1.dp, if (isActive) ObuntuAccent else ObuntuBorder)
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -108,7 +108,7 @@ fun DevicesSettingsScreen(
         if (nativeInfo != null) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = ObuntuSurface),
+                colors = CardDefaults.cardColors(containerColor = ObuntuSurface, contentColor = ObuntuText),
                 border = BorderStroke(1.dp, ObuntuBorder)
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -128,7 +128,7 @@ fun DevicesSettingsScreen(
         // Wireless ADB / Samsung DeX / scrcpy quick-connect helper (advanced)
         if (showTech) Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = ObuntuSurface),
+            colors = CardDefaults.cardColors(containerColor = ObuntuSurface, contentColor = ObuntuText),
             border = BorderStroke(1.dp, ObuntuBorder)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
