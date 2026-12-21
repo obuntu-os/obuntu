@@ -466,8 +466,8 @@ def progress(status, recipes, policy=None, open_branches=(), stuck=(), failed=()
             state = "published"
         elif r.get("status") == "approved" and c["usn"] in r.get("usns", []):
             state = "publishing"
-        elif entry is not None and blocked_kind(entry) is None:
-            state = "blocked"
+        elif entry is not None and blocked_kind(entry) is None and f"backport/{src}" not in set(open_branches):
+            state = "blocked"                             # (an open pull request asks the owner to lift the block)
         elif missing and not (r.get("kind") == "point-release" and c["usn"] in r.get("usns", [])):
             fixed_elsewhere = {cve: newer_fixes(c, cve, cmp) for cve in missing}
             state = "newer-release-only" if all(fixed_elsewhere.values()) else "no-public-fix"

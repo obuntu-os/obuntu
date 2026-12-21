@@ -332,7 +332,7 @@ FloatingWindow {
                                             visible: card.modelData.detail !== ""
                                             Layout.fillWidth: true
                                             text: card.modelData.detail
-                                            color: Theme.c.muted; font.family: Theme.mono; font.pixelSize: Theme.textXs; wrapMode: Text.WrapAnywhere
+                                            color: Theme.c.muted; font.family: Theme.mono; font.pixelSize: Theme.textXs; wrapMode: Text.Wrap
                                         }
                                         Text { visible: !!card.modelData.fix; text: "What the fix changes"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm; font.weight: Font.DemiBold }
                                         Repeater {
