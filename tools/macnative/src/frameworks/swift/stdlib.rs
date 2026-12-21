@@ -1617,6 +1617,7 @@ extern "C" fn instantiate_array_col_wt(wt: u64, ty: u64, _inst_args: u64) {
     set("_$sSl5index5after5IndexQzAD_tFTq", crate::entry_addr!(obuntu_array_wt_index_after));
     set("_$sSl5countSivgTq", crate::entry_addr!(obuntu_array_wt_end_index));
     set("_$sSl7isEmptySbvgTq", crate::entry_addr!(obuntu_col_is_empty));
+    set("_$sSly11SubSequenceQzSny5IndexQzGcigTq", super::collections::array_range_get());
 }
 
 fn cd_array_col() -> u64 {
@@ -3823,6 +3824,7 @@ pub fn ensure() {
         suspending_clock_wt(),
         cd_array_seq(),
         cd_array_col(),
+        super::collections::array_conformances(),
         cd_set_seq(),
         cd_indexing_iterator_st(),
     );
@@ -4522,7 +4524,7 @@ fn array_elements_base(obj: u64, am: usize) -> u64 {
 // Dictionary.merge(_ other: [Key: Value], uniquingKeysWith combine: (Value, Value) throws -> Value) rethrows
 // self (mutating &Dictionary) in f.self_, other in arg(0), combine_fn in arg(1), combine_ctx in arg(2),
 // Key in arg(3), Value in arg(4), Key:Hashable wt in arg(5)
-fn dict_merge_into(
+pub(crate) fn dict_merge_into(
     self_slot: u64,
     other: u64,
     combine_fn: u64,
@@ -4770,7 +4772,7 @@ pub fn array_lvalue_elem(a: u64) -> u64 {
 }
 
 /// `(Element, Element: Hashable)` of a mutating Set/_NativeSet method.
-fn set_lvalue_types(a: u64, b: u64) -> (u64, u64) {
+pub(crate) fn set_lvalue_types(a: u64, b: u64) -> (u64, u64) {
     if a >= 0x10000 && metadata::kind(a) == metadata::K_STRUCT {
         let d = rd64(a + 8);
         if d == desc_set() || d == desc_native_set() {

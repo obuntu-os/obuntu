@@ -215,6 +215,50 @@ fn mangle(module: &str, name: &str) -> String {
     format!("_$s{}{module}{}{name}", module.len(), name.len())
 }
 
+
+// ---------------------------------------------------------------- default witnesses
+
+/// Standard library protocol requirements whose default implementation (the protocol extension
+/// the stdlib ships) a conformance gets when it does not implement the requirement itself:
+/// `(requirement, default implementation)`. Both follow the witness calling convention.
+const DEFAULTS: &[(&str, &str)] = &[
+    ("_$sSl5countSivgTq", "_$sSlsE5countSivg"),
+    ("_$sSl7isEmptySbvgTq", "_$sSlsE7isEmptySbvg"),
+    ("_$sSl5index_8offsetBy07limitedC05IndexQzSgAE_SiAEtFTq", "_$sSlsE5index_8offsetBy07limitedC05IndexQzSgAE_SiAEtF"),
+    ("_$sSl9formIndex5aftery0B0Qzz_tFTq", "_$sSlsE9formIndex5aftery0B0Qzz_tF"),
+    ("_$sSK5index_8offsetBy07limitedC05IndexQzSgAE_SiAEtFTq", "_$sSKsE5index_8offsetBy07limitedC05IndexQzSgAE_SiAEtF"),
+    ("_$sSK9formIndex6beforey0B0Qzz_tFTq", "_$sSKsE9formIndex6beforey0B0Qzz_tF"),
+    ("_$sST22_copyToContiguousArrays0cD0Vy7ElementQzGyFTq", "_$sSTsE22_copyToContiguousArrays0cD0Vy7ElementQzGyF"),
+    ("_$sSM6swapAtyy5IndexSlQz_ADtFTq", "_$sSMsE6swapAtyy5IndexSlQz_ADtF"),
+    ("_$sSm6appendyy7ElementQznFTq", "_$sSmsE6appendyy7ElementQznF"),
+    ("_$sSm6append10contentsOfyqd__n_tSTRd__7ElementQyd__ACRtzlFTq", "_$sSmsE6append10contentsOfyqd__n_tSTRd__7ElementQyd__ACRtzlF"),
+    ("_$sSm6insert_2aty7ElementQzn_5IndexQztFTq", "_$sSmsE6insert_2aty7ElementQzn_5IndexQztF"),
+    ("_$sSm6insert10contentsOf2atyqd__n_5IndexQztSlRd__7ElementQyd__AFRtzlFTq", "_$sSmsE6insert10contentsOf2atyqd__n_5IndexQztSlRd__7ElementQyd__AFRtzlF"),
+    ("_$sSm6remove2at7ElementQz5IndexQz_tFTq", "_$sSmsE6remove2at7ElementQz5IndexQz_tF"),
+    ("_$sSm11removeFirst7ElementQzyFTq", "_$sSmsE11removeFirst7ElementQzyF"),
+    ("_$sSm11removeFirstyySiFTq", "_$sSmsE11removeFirstyySiF"),
+    ("_$sSm14removeSubrangeyySny5IndexQzGFTq", "_$sSmsE14removeSubrangeyySny5IndexQzGF"),
+    ("_$sSm9removeAll15keepingCapacityySb_tFTq", "_$sSmsE9removeAll15keepingCapacityySb_tF"),
+    ("_$sSm9removeAll5whereySb7ElementQzKXE_tKFTq", "_$sSmsE9removeAll5whereySb7ElementQzKXE_tKF"),
+    ("_$sSm17_customRemoveLast7ElementQzSgyFTq", "_$sSmsE17_customRemoveLast7ElementQzSgyF"),
+    ("_$sSm17_customRemoveLastySbSiFTq", "_$sSmsE17_customRemoveLastySbSiF"),
+    ("_$sSm15reserveCapacityyySiFTq", "_$sSmsE15reserveCapacityyySiF"),
+    ("_$sSm9repeating5countx7ElementQz_SitcfCTq", "_$sSmsE9repeating5countx7ElementQz_SitcfC"),
+    ("_$sSmyxqd__cSTRd__7ElementQyd__AARtzlufCTq", "_$sSmsEyxqd__cSTRd__7ElementQyd__AARtzlufC"),
+];
+
+/// Default implementation for the requirement descriptor at `req`, if the stdlib has one.
+pub fn default_witness(req: u64) -> u64 {
+    static MAP: OnceLock<HashMap<u64, u64>> = OnceLock::new();
+    let map = MAP.get_or_init(|| {
+        DEFAULTS
+            .iter()
+            .filter_map(|(r, imp)| Some((requirement(r)?, super::resolve(imp)?)))
+            .collect()
+    });
+    map.get(&req).copied().unwrap_or(0)
+}
+
 // ---------------------------------------------------------------- slots
 
 /// Slots the runtime reads by number.
