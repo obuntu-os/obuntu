@@ -383,6 +383,8 @@ mod tests {
 
     static INNER_DISPOSED: AtomicUsize = AtomicUsize::new(0);
     static BYREF_KEPT: AtomicUsize = AtomicUsize::new(0);
+    /// The byref tests count copy/dispose helper calls in shared counters; run them one at a time.
+    static BYREF_COUNTER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     static BYREF_DISPOSED: AtomicUsize = AtomicUsize::new(0);
 
     extern "C" fn inner_dispose(_blk: *mut c_void) {
@@ -514,6 +516,7 @@ mod tests {
 
     #[test]
     fn block_byref_promotion_forwarding_and_dispose_work() {
+        let _serial = BYREF_COUNTER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut stack_byref = IntByrefWithCopy {
             hdr: BlockByref {
                 isa: std::ptr::null_mut(),
@@ -587,6 +590,7 @@ mod tests {
 
     #[test]
     fn async_byref_outlives_stack_scope_and_weak_field_flags_work() {
+        let _serial = BYREF_COUNTER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Exact Teams WebView2 scenario:
         // 1. Stack frame allocates `__block` variable and dispatches a single async block capturing it.
         // 2. Stack frame immediately exits (`_Block_object_dispose(&stack_byref, BLOCK_FIELD_IS_BYREF)`).
