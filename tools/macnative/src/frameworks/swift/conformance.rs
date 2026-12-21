@@ -272,7 +272,10 @@ pub extern "C" fn swift_getWitnessTable(cd: u64, ty: u64, inst_args: u64) -> u64
             let req = reqs_start + 8 * i;
             let slot = wt + 8 * (1 + i);
             if rd64(slot) == 0 {
-                let def = desc::requirement_default_impl(req);
+                let mut def = desc::requirement_default_impl(req);
+                if def == 0 {
+                    def = super::protocols::default_witness(req);
+                }
                 if def != 0 {
                     wr64(slot, def);
                 }

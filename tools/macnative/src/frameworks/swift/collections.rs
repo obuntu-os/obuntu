@@ -12,6 +12,7 @@
 use super::abi::{self, rd64, wr64, Frame};
 use super::sequence::{self, call, collect, element_type, equal, finish_array, for_each, store_optional, witness, Slot, Values};
 use super::{conformance, generic, metadata, stdlib};
+use std::sync::OnceLock;
 
 const START: &str = "_$sSl10startIndex0B0QzvgTq";
 const END: &str = "_$sSl8endIndex0B0QzvgTq";
@@ -917,6 +918,344 @@ extern "C" fn body_partition(f: &mut Frame) {
 }
 crate::swift_entry!(obuntu_mc_partition, body_partition);
 
+
+// ---------------------------------------------------------------- hashed storage
+
+/// First occupied bucket at or after `from`, or the bucket count when there is none.
+fn occupied_from(words: u64, mask: u64, from: u64) -> u64 {
+    let n = mask + 1;
+    let mut b = from;
+    while b < n {
+        let w = rd64(words + (b >> 6) * 8) >> (b & 63);
+        if w == 0 {
+            b = (b | 63) + 1;
+            continue;
+        }
+        b += w.trailing_zeros() as u64;
+        return b.min(n);
+    }
+    n
+}
+
+// _HashTable.startBucket   self = (words, bucketMask)
+extern "C" fn body_hash_start_bucket(f: &mut Frame) {
+    f.ret1(occupied_from(f.arg(0), f.arg(1), 0));
+}
+crate::swift_entry!(obuntu_hashtable_start_bucket, body_hash_start_bucket);
+
+// _HashTable.occupiedBucket(after:)   (bucket, words, bucketMask)
+extern "C" fn body_hash_occupied_after(f: &mut Frame) {
+    f.ret1(occupied_from(f.arg(1), f.arg(2), f.arg(0) + 1));
+}
+crate::swift_entry!(obuntu_hashtable_occupied_after, body_hash_occupied_after);
+
+// Set.update(with: __owned Element) -> Element?   [mutating]  (&new, Set<Element>) self=&set
+// Replaces an equal member with the new one and returns the old one, or inserts and returns nil.
+extern "C" fn body_set_update(f: &mut Frame) {
+    let new = f.arg(0);
+    let (el, hashable) = stdlib::set_lvalue_types(f.arg(1), f.arg(2));
+    let old = Slot::new(el);
+    // `insert` leaves an equal member in place and copies it out; swap the new one in then.
+    let keep = Slot::copy_of(el, new);
+    let inserted = stdlib::set_insert_element(f.self_, el, hashable, new, old.p);
+    if inserted {
+        metadata::vwt_destroy(el, old.p);
+        old.free();
+        keep.destroy();
+        store_optional(f.indirect, el, None);
+        return;
+    }
+    let storage = rd64(f.self_);
+    let (b, found) = stdlib::hashed_find(storage, el, hashable, keep.p);
+    if found {
+        let at = rd64(storage + 48) + b as u64 * metadata::stride_of(el) as u64;
+        metadata::vwt_assign_with_take(el, at, keep.p);
+        keep.free();
+    } else {
+        keep.destroy();
+    }
+    store_optional(f.indirect, el, Some(old));
+}
+crate::swift_entry!(obuntu_set_update, body_set_update);
+
+// Set.isSubset<S: Sequence>(of: S) where S.Element == Element   (&s, self raw, Element, S, Hashable, S wt)
+extern "C" fn body_set_is_subset(f: &mut Frame) {
+    let (other, raw, el, s_md, hashable, s_wt) = (f.arg(0), f.arg(1), f.arg(2), f.arg(3), f.arg(4), f.arg(5));
+    let mut set = Values::new(el);
+    for_each(other, s_md, s_wt, &mut |e| {
+        set.push_copy(e);
+        true
+    });
+    let mut all = true;
+    let set_md = {
+        let args = [el, hashable];
+        generic::swift_getGenericMetadata(metadata::STATE_COMPLETE, args.as_ptr() as u64, stdlib::desc_set()).value
+    };
+    let mine = Slot::new(set_md);
+    wr64(mine.p, raw);
+    for_each(mine.p, set_md, conforms(set_md, stdlib::proto_sequence()), &mut |e| {
+        all = set.slots.iter().any(|s| equal(s.p, e, el, conforms(el, stdlib::proto_equatable())));
+        all
+    });
+    mine.free();
+    set.destroy();
+    f.ret1(all as u64);
+}
+crate::swift_entry!(obuntu_set_is_subset, body_set_is_subset);
+
+// Set.union<S: Sequence>(_ other: __owned S) -> Set   (&s, self raw, Element, S, Hashable, S wt)
+extern "C" fn body_set_union(f: &mut Frame) {
+    let (other, raw, el, s_md, hashable, s_wt) = (f.arg(0), f.arg(1), f.arg(2), f.arg(3), f.arg(4), f.arg(5));
+    let mut out = super::heap::swift_retain(raw);
+    let slot = &mut out as *mut u64 as u64;
+    for_each(other, s_md, s_wt, &mut |e| {
+        let c = Slot::copy_of(el, e);
+        stdlib::set_insert_element(slot, el, hashable, c.p, 0);
+        c.free();
+        true
+    });
+    metadata::vwt_destroy(s_md, other);
+    f.ret1(out);
+}
+crate::swift_entry!(obuntu_set_union, body_set_union);
+
+// Dictionary.merge<S: Sequence>(_ other: __owned S, uniquingKeysWith:) where S.Element == (Key, Value)
+// (&s, fn, ctx, Key, Value, S, Hashable, S wt) self=&dict
+extern "C" fn body_dict_merge_sequence(f: &mut Frame) {
+    let (other, func, ctx) = (f.arg(0), f.arg(1), f.arg(2));
+    let a3 = f.arg(3);
+    let (k, v, kwt, s_md, s_wt) = if a3 >= 0x1000 && metadata::kind(a3) == metadata::K_STRUCT && rd64(a3 + 8) == stdlib::desc_dictionary() {
+        (rd64(a3 + 16), rd64(a3 + 24), rd64(a3 + 32), f.arg(4), f.arg(5))
+    } else {
+        (a3, f.arg(4), f.arg(6), f.arg(5), f.arg(7))
+    };
+    let pair = metadata::tuple_metadata(&[k, v], 0);
+    let voff = metadata::tuple_elt(pair, 1).1 as u64;
+    let mut error = 0;
+    for_each(other, s_md, s_wt, &mut |e| {
+        let one = stdlib::alloc_dict_storage(k, v, 1);
+        let h = stdlib::hash_swift_key(e, k, kwt, rd64(one + 40));
+        stdlib::dict_storage_insert(one, k, v, e, e + voff, h, false);
+        error = stdlib::dict_merge_into(f.self_, one, func, ctx, k, v, kwt);
+        super::heap::swift_release(one);
+        error == 0
+    });
+    metadata::vwt_destroy(s_md, other);
+    f.error = error;
+}
+crate::swift_entry!(obuntu_dict_merge_sequence, body_dict_merge_sequence);
+
+
+// formIndex(after:) / formIndex(before:)   (&i inout, Self, wt)
+extern "C" fn body_form_index_after(f: &mut Frame) {
+    let c = coll(f, f.arg(1));
+    let n = c.after(f.arg(0));
+    metadata::vwt_assign_with_take(c.index, f.arg(0), n.p);
+    n.free();
+}
+crate::swift_entry!(obuntu_col_form_index_after, body_form_index_after);
+extern "C" fn body_form_index_before(f: &mut Frame) {
+    let c = coll(f, f.arg(1));
+    let n = c.before(f.arg(0)).unwrap_or_else(|| abi::fatal("index(before:) on a collection that is not bidirectional"));
+    metadata::vwt_assign_with_take(c.index, f.arg(0), n.p);
+    n.free();
+}
+crate::swift_entry!(obuntu_col_form_index_before, body_form_index_before);
+
+// MutableCollection.swapAt(_:_:)   (&i, &j, Self, wt)
+extern "C" fn body_swap_at(f: &mut Frame) {
+    let (i, j) = (f.arg(0), f.arg(1));
+    let c = coll(f, f.arg(2));
+    if c.same(i, j) {
+        return;
+    }
+    let idx = c.indices();
+    let pos = |x: u64| idx.iter().position(|s| c.same(s.p, x)).unwrap_or_else(|| abi::fatal("Index out of range"));
+    let (pi, pj) = (pos(i), pos(j));
+    idx.into_iter().for_each(Slot::destroy);
+    let (a, b) = (nth(&c, pi).unwrap(), nth(&c, pj).unwrap());
+    c.set(i, &b);
+    c.set(j, &a);
+    a.destroy();
+    b.destroy();
+}
+crate::swift_entry!(obuntu_mc_swap_at, body_swap_at);
+
+// RangeReplaceableCollection._customRemoveLast(_ n:) -> Bool: the stdlib default has no fast path
+extern "C" fn body_custom_remove_last_n(f: &mut Frame) {
+    f.ret1(0);
+}
+crate::swift_entry!(obuntu_rr_custom_remove_last_n, body_custom_remove_last_n);
+
+// RangeReplaceableCollection.reserveCapacity(_:): the stdlib default does nothing (capacity is
+// only a hint; storage grows as elements are added).
+extern "C" fn body_reserve_capacity(_f: &mut Frame) {}
+crate::swift_entry!(obuntu_rr_reserve_capacity, body_reserve_capacity);
+
+// ---------------------------------------------------------------- Array's own witnesses
+
+fn array_elem(md: u64) -> u64 {
+    rd64(generic::generic_args_ptr(md))
+}
+
+/// Native storage of the array value at `slot`, unique and +0 (copying shared or bridged storage).
+fn array_unique(slot: u64, el: u64) -> u64 {
+    let raw = rd64(slot);
+    let native = raw != 0 && raw != stdlib::empty_array_storage() && !super::heap::bridge_is_objc(raw);
+    if native && super::heap::swift_isUniquelyReferenced_native(super::heap::bridge_pointer(raw)) {
+        return super::heap::bridge_pointer(raw);
+    }
+    let md = array_type(el).0;
+    let v = collect(slot, md, conforms(md, stdlib::proto_sequence()));
+    let fresh = v.into_array();
+    if raw != 0 && raw != stdlib::empty_array_storage() {
+        super::heap::swift_bridgeObjectRelease(raw);
+    }
+    wr64(slot, fresh);
+    fresh
+}
+
+// Collection.subscript(bounds: Range<Int>) -> Array (SubSequence)   (&range, Self, wt)
+extern "C" fn body_array_range_get(f: &mut Frame) {
+    let el = array_elem(f.arg(1));
+    let (lo, hi) = (rd64(f.arg(0)) as usize, rd64(f.arg(0) + 8) as usize);
+    let raw = rd64(f.self_);
+    let n = stdlib::array_count_of(raw);
+    if lo > hi || hi > n {
+        abi::fatal("Array index is out of range");
+    }
+    let md = f.arg(1);
+    let all = collect(f.self_, md, conforms(md, stdlib::proto_sequence()));
+    let mut part = Values::new(el);
+    for s in &all.slots[lo..hi] {
+        part.push_copy(s.p);
+    }
+    all.destroy();
+    wr64(f.indirect, part.into_array());
+}
+crate::swift_entry!(obuntu_coll_array_range_get, body_array_range_get);
+
+// BidirectionalCollection.index(before:)   (&i, Self, wt) -> Int
+extern "C" fn body_array_index_before(f: &mut Frame) {
+    let i = rd64(f.arg(0)).wrapping_sub(1);
+    if f.indirect >= 0x1000 {
+        wr64(f.indirect, i);
+    }
+    f.ret1(i);
+}
+crate::swift_entry!(obuntu_coll_array_index_before, body_array_index_before);
+
+// MutableCollection.subscript(position:) setter   (&newValue owned, &i, Self, wt)
+extern "C" fn body_array_set(f: &mut Frame) {
+    let el = array_elem(f.arg(2));
+    let i = rd64(f.arg(1)) as usize;
+    let n = stdlib::array_count_of(rd64(f.self_));
+    if i >= n {
+        abi::fatal("Index out of range");
+    }
+    let storage = array_unique(f.self_, el);
+    let at = stdlib::array_storage_elems(storage, el) + (i * metadata::stride_of(el)) as u64;
+    metadata::vwt_assign_with_take(el, at, f.arg(0));
+}
+crate::swift_entry!(obuntu_coll_array_set, body_array_set);
+
+// RangeReplaceableCollection.init()   self=metatype, (Self, wt) -> indirect Array
+extern "C" fn body_array_init_empty(f: &mut Frame) {
+    let e = stdlib::empty_array_storage();
+    super::heap::swift_retain(e);
+    if f.indirect >= 0x1000 {
+        wr64(f.indirect, e);
+    }
+    f.ret1(e);
+}
+crate::swift_entry!(obuntu_coll_array_init_empty, body_array_init_empty);
+
+// RangeReplaceableCollection.replaceSubrange(_:with:)   (&range, &newElements owned, C, C wt, Self, wt)
+extern "C" fn body_array_replace(f: &mut Frame) {
+    let (range, src, c_md, c_wt, md) = (f.arg(0), f.arg(1), f.arg(2), f.arg(3), f.arg(4));
+    let el = array_elem(md);
+    let (lo, hi) = (rd64(range) as usize, rd64(range + 8) as usize);
+    let n = stdlib::array_count_of(rd64(f.self_));
+    if lo > hi || hi > n {
+        abi::fatal("Array replace: subrange extends past the end");
+    }
+    let all = collect(f.self_, md, conforms(md, stdlib::proto_sequence()));
+    let new = collect(src, c_md, conforms(c_md, stdlib::proto_sequence()));
+    let _ = c_wt;
+    metadata::vwt_destroy(c_md, src);
+    let mut out = Values::new(el);
+    for s in &all.slots[..lo] {
+        out.push_copy(s.p);
+    }
+    for s in &new.slots {
+        out.push_copy(s.p);
+    }
+    for s in &all.slots[hi..] {
+        out.push_copy(s.p);
+    }
+    all.destroy();
+    new.destroy();
+    let old = rd64(f.self_);
+    wr64(f.self_, out.into_array());
+    if old != 0 && old != stdlib::empty_array_storage() {
+        super::heap::swift_bridgeObjectRelease(old);
+    }
+}
+crate::swift_entry!(obuntu_coll_array_replace, body_array_replace);
+
+/// Writes `(requirement, witness)` pairs into the witness table `wt` of `proto`.
+fn fill(wt: u64, proto: u64, entries: &[(&str, u64)]) {
+    let base = super::desc::protocol_requirements_start(proto);
+    for (sym, val) in entries {
+        if let Some(req) = super::protocols::requirement(sym) {
+            wr64(wt + 8 + (req - base), *val);
+        }
+    }
+}
+
+extern "C" fn inst_array_bidi(wt: u64, ty: u64, _: u64) {
+    fill(wt, stdlib::proto_bidirectional_collection(), &[
+        ("_$sSKSlTb", conforms(ty, stdlib::proto_collection())),
+        ("_$sSK5index6before5IndexQzAD_tFTq", crate::entry_addr!(obuntu_coll_array_index_before)),
+    ]);
+}
+extern "C" fn inst_array_random(wt: u64, ty: u64, _: u64) {
+    fill(wt, stdlib::proto_random_access_collection(), &[("_$sSkSKTb", conforms(ty, stdlib::proto_bidirectional_collection()))]);
+}
+extern "C" fn inst_array_mutable(wt: u64, ty: u64, _: u64) {
+    fill(wt, stdlib::proto_mutable_collection(), &[
+        ("_$sSMSlTb", conforms(ty, stdlib::proto_collection())),
+        ("_$sSMy7ElementQz5IndexQzcisTq", crate::entry_addr!(obuntu_coll_array_set)),
+    ]);
+}
+extern "C" fn inst_array_rr(wt: u64, ty: u64, _: u64) {
+    fill(wt, stdlib::proto_range_replaceable_collection(), &[
+        ("_$sSmSlTb", conforms(ty, stdlib::proto_collection())),
+        ("_$sSmxycfCTq", crate::entry_addr!(obuntu_coll_array_init_empty)),
+        (RR_REPLACE, crate::entry_addr!(obuntu_coll_array_replace)),
+    ]);
+}
+
+/// Array's `BidirectionalCollection`, `RandomAccessCollection`, `MutableCollection` and
+/// `RangeReplaceableCollection` conformances, as the stdlib declares them.
+pub fn array_conformances() -> [u64; 4] {
+    static C: OnceLock<[u64; 4]> = OnceLock::new();
+    *C.get_or_init(|| {
+        let d = stdlib::desc_array();
+        [
+            stdlib::make_generic_conformance_desc(stdlib::proto_bidirectional_collection(), d, inst_array_bidi),
+            stdlib::make_generic_conformance_desc(stdlib::proto_random_access_collection(), d, inst_array_random),
+            stdlib::make_generic_conformance_desc(stdlib::proto_mutable_collection(), d, inst_array_mutable),
+            stdlib::make_generic_conformance_desc(stdlib::proto_range_replaceable_collection(), d, inst_array_rr),
+        ]
+    })
+}
+
+/// The range subscript Array's `Collection` conformance answers with.
+pub fn array_range_get() -> u64 {
+    crate::entry_addr!(obuntu_coll_array_range_get)
+}
+
 pub fn resolve(name: &str) -> Option<u64> {
     macro_rules! e {
         ($n:ident) => {
@@ -974,6 +1313,91 @@ pub fn resolve(name: &str) -> Option<u64> {
         "SMsSkRzrlE4sort2byySb7ElementSTQz_ADtKXE_tKF" => e!(obuntu_mc_sort_by),
         "SMsSkRzrlE7shuffle5usingyqd__z_tSGRd__lF" => e!(obuntu_mc_shuffle),
         "SMsSKRzrlE9partition2by5IndexSlQzSb7ElementSTQzKXE_tKF" => e!(obuntu_mc_partition),
+        "SlsE9formIndex5aftery0B0Qzz_tF" => e!(obuntu_col_form_index_after),
+        "SKsE9formIndex6beforey0B0Qzz_tF" => e!(obuntu_col_form_index_before),
+        "SMsE6swapAtyy5IndexSlQz_ADtF" => e!(obuntu_mc_swap_at),
+        "SmsE17_customRemoveLastySbSiF" => e!(obuntu_rr_custom_remove_last_n),
+        "SmsE15reserveCapacityyySiF" => e!(obuntu_rr_reserve_capacity),
+        "SmsE9removeAll5whereySb7ElementQzKXE_tKF" => e!(obuntu_rr_remove_all_where),
+        "s10_HashTableV11startBucketAB0D0Vvg" => e!(obuntu_hashtable_start_bucket),
+        "s10_HashTableV14occupiedBucket5afterAB0D0VAF_tF" => e!(obuntu_hashtable_occupied_after),
+        "Sh6update4withxSgxn_tF" => e!(obuntu_set_update),
+        "Sh8isSubset2ofSbqd___t7ElementQyd__RszSTRd__lF" => e!(obuntu_set_is_subset),
+        "Sh5unionyShyxGqd__n7ElementQyd__RszSTRd__lF" => e!(obuntu_set_union),
+        "SD5merge_16uniquingKeysWithyqd__n_q_q__q_tKXEtKSTRd__x_q_t7ElementRtd__lF" => e!(obuntu_dict_merge_sequence),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ints(v: &[i64]) -> u64 {
+        let (s, p) = stdlib::alloc_array_storage(stdlib::md_int(), v.len(), v.len());
+        for (i, x) in v.iter().enumerate() {
+            wr64(p + 8 * i as u64, *x as u64);
+        }
+        s
+    }
+    fn read(arr: u64) -> Vec<i64> {
+        let n = stdlib::array_count_of(arr);
+        let p = stdlib::array_storage_elems(arr, stdlib::md_int());
+        (0..n as u64).map(|i| rd64(p + 8 * i) as i64).collect()
+    }
+    fn run(sym: &str, self_: u64, args: &[u64], out: u64) -> abi::SwiftCall {
+        let mut c = abi::SwiftCall { func: resolve(sym).unwrap(), self_, indirect: out, ..Default::default() };
+        c.gpr[..args.len()].copy_from_slice(args);
+        abi::invoke(&mut c);
+        c
+    }
+
+    #[test]
+    fn hash_table_buckets_walk_the_bitmap() {
+        let words = [0b1010_0000u64, 0, 1 << 3];
+        let w = words.as_ptr() as u64;
+        assert_eq!(occupied_from(w, 191, 0), 5);
+        assert_eq!(occupied_from(w, 191, 6), 7);
+        assert_eq!(occupied_from(w, 191, 8), 131);
+        assert_eq!(occupied_from(w, 191, 132), 192);
+    }
+
+    #[test]
+    fn generic_collection_defaults_work_on_arrays() {
+        super::super::ensure();
+        let (md, wt) = array_type(stdlib::md_int());
+        let mut arr = ints(&[3, 1, 2]);
+        let a = &mut arr as *mut u64 as u64;
+        assert_eq!(run("_$sSlsE5countSivg", a, &[md, wt], 0).ret[0], 3);
+        assert_eq!(run("_$sSlsE7isEmptySbvg", a, &[md, wt], 0).ret[0], 0);
+        let mut opt = [0u64; 4];
+        run("_$sSlsE5first7ElementQzSgvg", a, &[md, wt], opt.as_mut_ptr() as u64);
+        let opt = std::hint::black_box(opt);
+        assert_eq!((opt[0], opt[1] & 1), (3, 0));
+        let two = 2i64;
+        let eq = conforms(stdlib::md_int(), stdlib::proto_equatable());
+        let mut idx = [0u64; 4];
+        run("_$sSlsSQ7ElementRpzrlE10firstIndex2of0C0QzSgAB_tF", a, &[&two as *const i64 as u64, md, wt, eq], idx.as_mut_ptr() as u64);
+        let idx = std::hint::black_box(idx);
+        assert_eq!((idx[0], idx[1] & 1), (2, 0));
+        let four = 4i64;
+        let rwt = conforms(md, stdlib::proto_range_replaceable_collection());
+        run("_$sSmsE6appendyy7ElementQznF", a, &[&four as *const i64 as u64, md, rwt], 0);
+        assert_eq!(read(arr), vec![3, 1, 2, 4]);
+        let mut first = [0u64; 2];
+        run("_$sSmsE11removeFirst7ElementQzyF", a, &[md, rwt], first.as_mut_ptr() as u64);
+        let first = std::hint::black_box(first);
+        assert_eq!(first[0], 3);
+        assert_eq!(read(arr), vec![1, 2, 4]);
+        let cmp = conforms(stdlib::md_int(), stdlib::proto_comparable());
+        let mwt = conforms(md, stdlib::proto_mutable_collection());
+        run("_$sSMsSKRzrlE7reverseyyF", a, &[md, mwt, 0], 0);
+        assert_eq!(read(arr), vec![4, 2, 1]);
+        run("_$sSMsSkRzSL7ElementSTRpzrlE4sortyyF", a, &[md, mwt, 0, cmp], 0);
+        assert_eq!(read(arr), vec![1, 2, 4]);
+        let mut last = [0u64; 2];
+        run("_$sSKsE4last7ElementQzSgvg", a, &[md, wt], last.as_mut_ptr() as u64);
+        let last = std::hint::black_box(last);
+        assert_eq!((last[0], last[1] & 1), (4, 0));
+    }
 }

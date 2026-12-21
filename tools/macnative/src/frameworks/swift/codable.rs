@@ -1604,8 +1604,8 @@ pub fn decode_any_value(
             c.gpr[1] = ty_md;
             c.gpr[2] = wt;
             abi::invoke(&mut c);
-            // Note: Swift `init(from:)` takes `decoder` @guaranteed (caller owns existential).
-            heap::swift_release(dec_box);
+            // Initializer arguments are passed owned: `init(from:)` consumes the decoder
+            // existential (and releases the box), so there is nothing left to release here.
             if c.error != 0 {
                 return Err(c.error);
             }
