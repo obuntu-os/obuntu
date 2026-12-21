@@ -276,7 +276,7 @@ impl SerialFifo {
         if !st.worker_started {
             st.worker_started = true;
             let worker_fifo = Arc::clone(self);
-            let _ = std::thread::Builder::new().name("gcd-serial".into()).spawn(move || {
+            let _ = crate::gs_tls::spawn_named("gcd-serial", move || {
                 {
                     let mut s = worker_fifo.state.lock().unwrap();
                     s.worker_tid = Some(std::thread::current().id());
@@ -553,7 +553,7 @@ pub extern "C" fn dispatch_async_f(queue: *mut c_void, context: *mut c_void, wor
     let q_addr = queue as usize;
     let ctx_addr = context as usize;
     let fn_addr = work as *const () as usize;
-    let _ = std::thread::Builder::new().name("gcd-worker".into()).spawn(move || {
+    let _ = crate::gs_tls::spawn_named("gcd-worker", move || {
         let f: extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(fn_addr) };
         dispatch_sync_f(q_addr as *mut c_void, ctx_addr as *mut c_void, f);
         dispatch_release(q_addr as *mut c_void);
@@ -608,7 +608,7 @@ pub extern "C" fn dispatch_barrier_async_f(
     let q_addr = queue as usize;
     let ctx_addr = context as usize;
     let fn_addr = work as *const () as usize;
-    let _ = std::thread::Builder::new().name("gcd-barrier".into()).spawn(move || {
+    let _ = crate::gs_tls::spawn_named("gcd-barrier", move || {
         let f: extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(fn_addr) };
         dispatch_barrier_sync_f(q_addr as *mut c_void, ctx_addr as *mut c_void, f);
         dispatch_release(q_addr as *mut c_void);
@@ -1109,7 +1109,7 @@ pub extern "C" fn dispatch_after_f(when: u64, queue: *mut c_void, context: *mut 
     let q_addr = queue as usize;
     let ctx_addr = context as usize;
     let fn_addr = work as *const () as usize;
-    let _ = std::thread::Builder::new().name("gcd-timer".into()).spawn(move || {
+    let _ = crate::gs_tls::spawn_named("gcd-timer", move || {
         if delay_ns > 0 {
             std::thread::sleep(Duration::from_nanos(delay_ns.min(10_000_000_000)));
         }
@@ -1306,7 +1306,7 @@ impl Drop for DispatchSource {
 }
 
 fn spawn_source_timer_worker(src: Arc<DispatchSource>) {
-    let _ = std::thread::Builder::new().name("gcd-source-timer".into()).spawn(move || {
+    let _ = crate::gs_tls::spawn_named("gcd-source-timer", move || {
         let mut last_gen: u64 = 0;
         let mut next_fire_ns: u64 = 0;
         let mut one_shot_fired = false;
@@ -1382,7 +1382,7 @@ fn spawn_source_io_worker(src: Arc<DispatchSource>) {
         DispatchSourceKind::Write => "gcd-fd-write",
         _ => "gcd-fd-read",
     };
-    let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
+    let _ = crate::gs_tls::spawn_named(name, move || {
         let mut owned_mach_fd: c_int = -1;
 
         loop {
@@ -1494,7 +1494,7 @@ fn spawn_source_io_worker(src: Arc<DispatchSource>) {
 }
 
 fn spawn_source_data_worker(src: Arc<DispatchSource>) {
-    let _ = std::thread::Builder::new().name("gcd-source-data".into()).spawn(move || {
+    let _ = crate::gs_tls::spawn_named("gcd-source-data", move || {
         loop {
             if src.cancelled.load(Ordering::Acquire) {
                 break;

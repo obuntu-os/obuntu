@@ -6,6 +6,7 @@ license.workspace = true
 description = "Thin Objective-C 2.0 runtime (libobjc.A.dylib), selector/IMP cache, ARC, tagged pointers, and Blocks ABI"
 
 [dependencies]
+obuntu-abi-darwin = { path = "../darwin" }
 
 [lints]
 workspace = true

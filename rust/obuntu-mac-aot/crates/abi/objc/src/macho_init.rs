@@ -111,6 +111,7 @@ fn realize_macho_class(
         return None;
     }
     let name = read_cstr(rd_u64(ro + 24), lo, hi)?;
+    crate::introspection::record_image_class(lo, hi, &name);
     let raw_super = rd_u64(raw_cls + 8);
     let super_cls: *const ObjcClass = if raw_super != 0 && raw_super != raw_cls {
         if let Some(&sc) = realized.get(&raw_super) {

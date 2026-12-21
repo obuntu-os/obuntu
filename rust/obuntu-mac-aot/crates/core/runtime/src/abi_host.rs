@@ -62,6 +62,7 @@ fn host_libs() -> &'static [usize] {
             b"libGL.so.1\0",
             b"libEGL.so.1\0",
             b"libopenal.so.1\0",
+            b"libcups.so.2\0",
             b"libm.so.6\0",
             b"libc.so.6\0",
         ];
@@ -70,6 +71,15 @@ fn host_libs() -> &'static [usize] {
             let h = unsafe { dlopen(name.as_ptr() as *const c_char, 0x101) }; // RTLD_LAZY | RTLD_GLOBAL
             if !h.is_null() {
                 handles.push(h as usize);
+            }
+        }
+        if let Some(major) = icu_major() {
+            for lib in ["libicuuc", "libicui18n"] {
+                let Ok(name) = CString::new(format!("{lib}.so.{major}")) else { continue };
+                let h = unsafe { dlopen(name.as_ptr(), 0x101) };
+                if !h.is_null() {
+                    handles.push(h as usize);
+                }
             }
         }
         handles
@@ -84,6 +94,7 @@ pub fn symbol_table() -> &'static HashMap<&'static str, usize> {
         obuntu_abi_objc::register_symbols(&mut syms);
         obuntu_abi_foundation::register_symbols(&mut syms);
         obuntu_abi_swift::register_symbols(&mut syms);
+        obuntu_abi_accelerate::register_symbols(&mut syms);
         obuntu_bridge_wayland::register_symbols(&mut syms);
         obuntu_bridge_cg::register_symbols(&mut syms);
         obuntu_bridge_appkit::register_symbols(&mut syms);
@@ -137,6 +148,28 @@ pub fn symbol_name_for_addr(addr: usize) -> Option<&'static str> {
     rev.get(&addr).copied()
 }
 
+/// Major version of the host's ICU (`libicuuc.so.<major>`), found by probing the loader.
+fn icu_major() -> Option<u32> {
+    static MAJOR: OnceLock<Option<u32>> = OnceLock::new();
+    *MAJOR.get_or_init(|| {
+        (60..=120).rev().find(|m| {
+            let Ok(name) = CString::new(format!("libicuuc.so.{m}")) else { return false };
+            let h = unsafe { dlopen(name.as_ptr(), 0x101) };
+            !h.is_null()
+        })
+    })
+}
+
+/// ICU C API names (`u_charDirection`, `ucol_open`, `ubrk_next`, ...). Linux ICU exports them
+/// with a version suffix (`u_charDirection_78`), Apple's libicucore without one.
+fn is_icu_c_api(name: &str) -> bool {
+    let Some((prefix, rest)) = name.split_once('_') else { return false };
+    !rest.is_empty()
+        && prefix.starts_with('u')
+        && prefix.len() <= 9
+        && prefix.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
 fn resolve_via_host_so(darwin_base: &str) -> Option<usize> {
     // Mach-O C/C++ symbols carry one extra leading underscore compared to Linux ELF.
     let linux_name = darwin_base.strip_prefix('_').unwrap_or(darwin_base);
@@ -146,15 +179,17 @@ fn resolve_via_host_so(darwin_base: &str) -> Option<usize> {
     if DARWIN_INCOMPATIBLE_LIBC.contains(&linux_name) {
         return None;
     }
-    let cname = CString::new(linux_name).ok()?;
-    let libs = host_libs();
-    for &h in libs.iter() {
-        let p = unsafe { dlsym(h as *mut c_void, cname.as_ptr()) };
-        if !p.is_null() {
-            return Some(p as usize);
-        }
-    }
-    None
+    let lookup = |name: &str| -> Option<usize> {
+        let cname = CString::new(name).ok()?;
+        host_libs().iter().find_map(|&h| {
+            let p = unsafe { dlsym(h as *mut c_void, cname.as_ptr()) };
+            (!p.is_null()).then_some(p as usize)
+        })
+    };
+    lookup(linux_name).or_else(|| {
+        let major = icu_major().filter(|_| is_icu_c_api(linux_name))?;
+        lookup(&format!("{linux_name}_{major}"))
+    })
 }
 
 /// Resolve an imported Mach-O symbol name across:
@@ -177,6 +212,14 @@ pub fn resolve_symbol(raw: &str) -> Option<usize> {
         if let Some(&addr) = table.get(stripped) {
             return Some(addr);
         }
+    }
+
+    // Objective-C exception type infos for runtime-provided classes (`@catch (NSException *e)`)
+    if let Some(cls_name) = raw.strip_prefix("_OBJC_EHTYPE_$_") {
+        return Some(obuntu_abi_objc::exceptions::ehtype_for(Some(cls_name)));
+    }
+    if raw == "_OBJC_EHTYPE_id" {
+        return Some(obuntu_abi_objc::exceptions::ehtype_for(None));
     }
 
     // Check live ObjC class registry for dynamically registered classes
@@ -409,7 +452,43 @@ pub extern "C" fn traced_cxa_throw(exc: *mut c_void, tinfo: *mut c_void, dtor: *
         "?".into()
     };
     crate::linker::dump_guest_frames(&format!("__cxa_throw({tname})"), rbp);
+    if tname.contains("system_error") && !exc.is_null() {
+        // libc++ std::system_error: { vptr, __libcpp_refstring (char*), error_code { int, category* } }
+        let what = unsafe { *((exc as usize + 8) as *const *const c_char) };
+        let code = unsafe { *((exc as usize + 16) as *const i32) };
+        let msg = if what.is_null() { String::new() } else { unsafe { std::ffi::CStr::from_ptr(what) }.to_string_lossy().into_owned() };
+        eprintln!("[obuntu-mac-aot]   system_error code={code}: {msg}");
+    }
+    extern "C" {
+        fn backtrace(buf: *mut *mut c_void, size: c_int) -> c_int;
+    }
+    let mut frames = [std::ptr::null_mut::<c_void>(); 24];
+    let n = unsafe { backtrace(frames.as_mut_ptr(), frames.len() as c_int) };
+    for (i, pc) in frames.iter().take(n.max(0) as usize).enumerate() {
+        eprintln!("[obuntu-mac-aot]   #{i} {}", crate::linker::describe_pc(*pc as u64));
+    }
     let real = resolve_via_host_so("___cxa_throw").expect("host __cxa_throw");
     let f: extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> ! = unsafe { std::mem::transmute(real) };
     f(exc, tinfo, dtor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icu_and_cups_resolve_to_working_host_functions() {
+        assert!(is_icu_c_api("u_charDirection") && is_icu_c_api("ucol_open") && is_icu_c_api("ubrk_next"));
+        assert!(!is_icu_c_api("uname") && !is_icu_c_api("strlen") && !is_icu_c_api("u_"));
+        if icu_major().is_some() {
+            let dir = resolve_symbol("_u_charDirection").expect("ICU u_charDirection");
+            let f: extern "C" fn(i32) -> i32 = unsafe { std::mem::transmute(dir) };
+            assert_eq!(f('A' as i32), 0, "U_LEFT_TO_RIGHT");
+            assert_eq!(f(0x05D0), 1, "U_RIGHT_TO_LEFT (Hebrew alef)");
+        }
+        if let Some(server) = resolve_symbol("_cupsServer") {
+            let f: extern "C" fn() -> *const c_char = unsafe { std::mem::transmute(server) };
+            assert!(!f().is_null());
+        }
+    }
 }

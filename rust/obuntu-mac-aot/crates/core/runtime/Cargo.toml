@@ -10,6 +10,7 @@ obuntu-abi-darwin = { path = "../../abi/darwin" }
 obuntu-abi-foundation = { path = "../../abi/foundation" }
 obuntu-abi-objc = { path = "../../abi/objc" }
 obuntu-abi-swift = { path = "../../abi/swift" }
+obuntu-abi-accelerate = { path = "../../abi/accelerate" }
 obuntu-aot-arm64 = { path = "../aot-arm64" }
 obuntu-bridge-appkit = { path = "../../bridge/appkit" }
 obuntu-bridge-audio = { path = "../../bridge/audio" }

@@ -732,6 +732,9 @@ pub extern "C" fn darwin_uname(buf: *mut u8) -> c_int {
     if buf.is_null() {
         return -1;
     }
+    extern "C" {
+        fn gethostname(name: *mut c_char, len: usize) -> c_int;
+    }
     unsafe {
         std::ptr::write_bytes(buf, 0, 5 * 256);
         let write_field = |off: usize, s: &[u8]| {
@@ -739,10 +742,11 @@ pub extern "C" fn darwin_uname(buf: *mut u8) -> c_int {
             std::ptr::copy_nonoverlapping(s.as_ptr(), buf.add(off), n);
         };
         write_field(0, b"Darwin");
-        write_field(256, b"obuntu");
-        write_field(512, b"24.3.0");
-        write_field(768, b"Darwin Kernel Version 24.3.0: Mon Jan 13 2025; root:xnu-11215.81.4~3/RELEASE_X86_64");
-        write_field(1024, b"x86_64");
+        gethostname(buf.add(256) as *mut c_char, 255);
+        write_field(512, crate::os_identity::DARWIN_RELEASE.as_bytes());
+        write_field(768, crate::os_identity::DARWIN_KERNEL_VERSION.as_bytes());
+        let machine: &[u8] = if crate::os_identity::guest_is_arm64() { b"arm64" } else { b"x86_64" };
+        write_field(1024, machine);
     }
     0
 }
@@ -768,30 +772,87 @@ pub extern "C" fn darwin_csops_audittoken(
     darwin_csops(pid, ops, useraddr, usersize)
 }
 
+/// Darwin `<unistd.h>` `_SC_*` names mapped to glibc's numbering.
+const DARWIN_TO_LINUX_SC: &[(c_int, c_int)] = &[
+    (1, 0),     // _SC_ARG_MAX
+    (2, 1),     // _SC_CHILD_MAX
+    (3, 2),     // _SC_CLK_TCK
+    (4, 3),     // _SC_NGROUPS_MAX
+    (5, 4),     // _SC_OPEN_MAX
+    (6, 7),     // _SC_JOB_CONTROL
+    (7, 8),     // _SC_SAVED_IDS
+    (8, 29),    // _SC_VERSION
+    (9, 36),    // _SC_BC_BASE_MAX
+    (10, 37),   // _SC_BC_DIM_MAX
+    (11, 38),   // _SC_BC_SCALE_MAX
+    (12, 39),   // _SC_BC_STRING_MAX
+    (13, 40),   // _SC_COLL_WEIGHTS_MAX
+    (14, 42),   // _SC_EXPR_NEST_MAX
+    (15, 43),   // _SC_LINE_MAX
+    (16, 44),   // _SC_RE_DUP_MAX
+    (17, 46),   // _SC_2_VERSION
+    (18, 47),   // _SC_2_C_BIND
+    (19, 48),   // _SC_2_C_DEV
+    (20, 95),   // _SC_2_CHAR_TERM
+    (21, 49),   // _SC_2_FORT_DEV
+    (22, 50),   // _SC_2_FORT_RUN
+    (23, 52),   // _SC_2_LOCALEDEF
+    (24, 51),   // _SC_2_SW_DEV
+    (25, 97),   // _SC_2_UPE
+    (26, 5),    // _SC_STREAM_MAX
+    (27, 6),    // _SC_TZNAME_MAX
+    (28, 12),   // _SC_ASYNCHRONOUS_IO
+    (29, 30),   // _SC_PAGESIZE
+    (30, 17),   // _SC_MEMLOCK
+    (31, 18),   // _SC_MEMLOCK_RANGE
+    (32, 19),   // _SC_MEMORY_PROTECTION
+    (33, 20),   // _SC_MESSAGE_PASSING
+    (34, 13),   // _SC_PRIORITIZED_IO
+    (35, 10),   // _SC_PRIORITY_SCHEDULING
+    (36, 9),    // _SC_REALTIME_SIGNALS
+    (37, 21),   // _SC_SEMAPHORES
+    (38, 15),   // _SC_FSYNC
+    (39, 22),   // _SC_SHARED_MEMORY_OBJECTS
+    (40, 14),   // _SC_SYNCHRONIZED_IO
+    (41, 11),   // _SC_TIMERS
+    (42, 23),   // _SC_AIO_LISTIO_MAX
+    (43, 24),   // _SC_AIO_MAX
+    (44, 25),   // _SC_AIO_PRIO_DELTA_MAX
+    (45, 26),   // _SC_DELAYTIMER_MAX
+    (46, 27),   // _SC_MQ_OPEN_MAX
+    (47, 16),   // _SC_MAPPED_FILES
+    (48, 31),   // _SC_RTSIG_MAX
+    (49, 32),   // _SC_SEM_NSEMS_MAX
+    (50, 33),   // _SC_SEM_VALUE_MAX
+    (51, 34),   // _SC_SIGQUEUE_MAX
+    (52, 35),   // _SC_TIMER_MAX
+    (56, 60),   // _SC_IOV_MAX
+    (57, 83),   // _SC_NPROCESSORS_CONF
+    (58, 84),   // _SC_NPROCESSORS_ONLN
+    (70, 69),   // _SC_GETGR_R_SIZE_MAX
+    (71, 70),   // _SC_GETPW_R_SIZE_MAX
+    (72, 180),  // _SC_HOST_NAME_MAX
+    (73, 71),   // _SC_LOGIN_NAME_MAX
+    (74, 149),  // _SC_MONOTONIC_CLOCK
+    (86, 74),   // _SC_THREAD_KEYS_MAX
+    (93, 75),   // _SC_THREAD_STACK_MIN
+    (94, 76),   // _SC_THREAD_THREADS_MAX
+    (101, 72),  // _SC_TTY_NAME_MAX
+    (200, 85),  // _SC_PHYS_PAGES
+];
+
+/// Darwin `sysconf`: translates the name to glibc's numbering and returns the host's answer.
 pub extern "C" fn darwin_sysconf(name: c_int) -> c_long {
-    match name {
-        1 => 1_048_576, // _SC_ARG_MAX
-        4 => 100,       // _SC_CLK_TCK
-        5 => 10240,     // _SC_OPEN_MAX
-        11 => 1024,     // _SC_IOV_MAX
-        29 => 4096,     // Darwin _SC_PAGESIZE (29 != Linux 30!)
-        57 | 58 => std::thread::available_parallelism().map(|n| n.get() as c_long).unwrap_or(4), // _SC_NPROCESSORS_CONF/ONLN
-        70 | 71 => 4096, // _SC_GETGR_R_SIZE_MAX / _SC_GETPW_R_SIZE_MAX
-        132 => 255,     // _SC_HOST_NAME_MAX
-        200 => {
-            // _SC_PHYS_PAGES
-            let mut mem = 0u64;
-            let mut len = 8usize;
-            let _ = crate::sysctl::darwin_sysctlbyname(
-                b"hw.memsize\0".as_ptr() as *const c_char,
-                &mut mem as *mut u64 as *mut c_void,
-                &mut len,
-                std::ptr::null_mut(),
-                0,
-            );
-            (mem / 4096).max(1_048_576) as c_long
+    extern "C" {
+        fn sysconf(name: c_int) -> c_long;
+        fn __errno_location() -> *mut c_int;
+    }
+    match DARWIN_TO_LINUX_SC.iter().find(|(d, _)| *d == name) {
+        Some(&(_, linux)) => unsafe { sysconf(linux) },
+        None => {
+            unsafe { *__errno_location() = 22 }; // EINVAL
+            -1
         }
-        _ => -1,
     }
 }
 
@@ -2173,6 +2234,9 @@ pub fn set_darwin_argc_argv(argc: c_int, argv: *mut *mut c_char) {
 /// Publishes the guest program's `argv` (Mach-O path + arguments) for `_NSGetArgc` /
 /// `_NSGetArgv`, replacing the host runtime's own command line.
 pub fn set_guest_argv(args: &[String]) {
+    if let Some(first) = args.first() {
+        crate::libc_extra::set_progname_from_path(first);
+    }
     let _g = ARGC_ARGV_LOCK.lock().unwrap();
     let mut ptrs: Vec<*mut c_char> = args
         .iter()

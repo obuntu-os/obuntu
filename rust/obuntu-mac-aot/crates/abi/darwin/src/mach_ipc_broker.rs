@@ -1853,7 +1853,7 @@ fn raise_nofile_limit() {
 fn spawn_broker_listener(listen_fd: c_int) {
     raise_nofile_limit();
     let state = Arc::new(Mutex::new(BrokerState::new()));
-    let _ = std::thread::Builder::new().name("mach-ipc-broker".into()).spawn(move || {
+    let _ = crate::gs_tls::spawn_named("mach-ipc-broker", move || {
         let my_uid = unsafe { getuid() };
         loop {
             let cfd = unsafe { accept4(listen_fd, std::ptr::null_mut(), std::ptr::null_mut(), SOCK_CLOEXEC) };
@@ -1884,7 +1884,7 @@ fn spawn_broker_listener(listen_fd: c_int) {
             let peer_pid = cred.pid.max(0) as u32;
             let peer_uid = cred.uid;
             let peer_gid = cred.gid;
-            let _ = std::thread::Builder::new().name("mach-ipc-conn".into()).spawn(move || {
+            let _ = crate::gs_tls::spawn_named("mach-ipc-conn", move || {
                 let task_id = st.lock().unwrap().create_task(peer_pid, peer_uid, peer_gid);
                 let mut sock = FrameSock::new(cfd);
                 while let Some((req, in_fds)) = sock.recv_frame() {
@@ -1984,6 +1984,14 @@ fn connect_or_start_at(dir: &Path) -> Option<c_int> {
     client_fd
 }
 
+/// Reports the first Mach IPC broker failure of this process (later ones repeat the cause).
+fn report_broker_failure(why: &str) {
+    static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("[obuntu-mac-aot] Mach IPC broker unavailable in pid {}: {why}", std::process::id());
+    }
+}
+
 // --- Client Handle ---
 
 struct ClientConn {
@@ -2004,7 +2012,14 @@ impl BrokerClient {
 
     pub fn connect_at(dir: &Path) -> Option<Self> {
         raise_nofile_limit();
-        let fd = connect_or_start_at(dir)?;
+        let Some(fd) = connect_or_start_at(dir) else {
+            report_broker_failure(&format!(
+                "cannot reach or start the broker at {} ({})",
+                dir.join("mach-broker.sock").display(),
+                std::io::Error::last_os_error()
+            ));
+            return None;
+        };
         Some(Self {
             dir: dir.to_path_buf(),
             conn: Mutex::new(ClientConn {
@@ -2032,13 +2047,19 @@ impl BrokerClient {
                     }
                 }
             } else {
+                report_broker_failure(&format!("reconnect after fork failed ({})", std::io::Error::last_os_error()));
                 return None;
             }
         }
         if !c.sock.send_frame(req, fds) {
+            report_broker_failure(&format!("send failed ({})", std::io::Error::last_os_error()));
             return None;
         }
-        c.sock.recv_frame()
+        let reply = c.sock.recv_frame();
+        if reply.is_none() {
+            report_broker_failure(&format!("no reply ({})", std::io::Error::last_os_error()));
+        }
+        reply
     }
 
     fn store_evfd(&self, name: u32, fd: c_int) {

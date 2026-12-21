@@ -135,7 +135,7 @@ pub extern "C" fn darwin_ungetc(c: c_int, fp: *mut c_void) -> c_int {
     r
 }
 
-fn wrap_file(real: *mut c_void, owned: bool) -> *mut DarwinFile {
+pub(crate) fn wrap_file(real: *mut c_void, owned: bool) -> *mut DarwinFile {
     if real.is_null() {
         return std::ptr::null_mut();
     }
@@ -188,7 +188,7 @@ pub fn unwrap_file(fp: *mut c_void) -> *mut c_void {
 }
 
 #[inline]
-fn sync_file(fp: *mut c_void) {
+pub(crate) fn sync_file(fp: *mut c_void) {
     if !is_darwin_file(fp) {
         return;
     }
@@ -242,17 +242,23 @@ pub extern "C" fn darwin_fdopen(fd: c_int, mode: *const c_char) -> *mut c_void {
     wrap_file(unsafe { glibc::fdopen(fd, mode) }, true) as *mut c_void
 }
 
-pub extern "C" fn darwin_fclose(fp: *mut c_void) -> c_int {
-    if is_darwin_file(fp) {
-        let df = unsafe { &mut *(fp as *mut DarwinFile) };
-        let rc = unsafe { glibc::fclose(df.real) };
-        if df.owned != 0 {
-            unsafe { drop(Box::from_raw(fp as *mut DarwinFile)); }
-        }
-        rc
-    } else {
-        unsafe { glibc::fclose(fp) }
+/// Releases a Darwin `FILE` wrapper (if this layer owns it) and returns the real stream.
+pub(crate) fn forget_darwin_file(fp: *mut c_void) -> *mut c_void {
+    if !is_darwin_file(fp) {
+        return fp;
     }
+    let df = unsafe { &mut *(fp as *mut DarwinFile) };
+    let real = df.real;
+    if df.owned != 0 {
+        unsafe { drop(Box::from_raw(fp as *mut DarwinFile)); }
+    }
+    real
+}
+
+pub extern "C" fn darwin_fclose(fp: *mut c_void) -> c_int {
+    let real = forget_darwin_file(fp);
+    crate::stdio_ext::forget_stream(real);
+    unsafe { glibc::fclose(real) }
 }
 
 pub extern "C" fn darwin_fread(ptr: *mut c_void, size: usize, nmemb: usize, fp: *mut c_void) -> usize {

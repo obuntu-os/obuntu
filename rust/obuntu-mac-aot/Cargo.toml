@@ -9,6 +9,7 @@ members = [
     "crates/abi/objc",
     "crates/abi/foundation",
     "crates/abi/swift",
+    "crates/abi/accelerate",
     "crates/bridge/wayland",
     "crates/bridge/cg",
     "crates/bridge/appkit",
@@ -52,4 +53,7 @@ panic = "abort"
 strip = false
 
 [profile.dev.package.obuntu-bridge-cg]
+opt-level = 2
+
+[profile.dev.package.obuntu-abi-accelerate]
 opt-level = 2
