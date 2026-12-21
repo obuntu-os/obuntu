@@ -858,6 +858,76 @@ pub fn make_optional_metadata(wrapped: *const c_void) -> *const c_void {
     entry as *const c_void
 }
 
+fn named_descriptors() -> &'static Mutex<HashMap<String, usize>> {
+    static MAP: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Mangled type names of descriptors made by [`named_descriptor_for_symbol`].
+fn descriptor_mangled_names() -> &'static Mutex<HashMap<usize, String>> {
+    static MAP: OnceLock<Mutex<HashMap<usize, String>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// A nominal type descriptor (`<type>Mn`) or protocol descriptor (`<proto>Mp`) for a Swift
+/// symbol no loaded code defines. The descriptor records the type's mangled name; metadata
+/// for it is whatever the runtime registered under that name, and protocols resolve by name.
+pub fn named_descriptor_for_symbol(symbol: &str) -> Option<usize> {
+    let mangled = symbol.strip_prefix("_$s")?;
+    let (ty, is_proto) = if let Some(t) = mangled.strip_suffix("Mn") {
+        (t, false)
+    } else if let Some(t) = mangled.strip_suffix("Mp") {
+        (t, true)
+    } else {
+        return None;
+    };
+    let kind = ty.as_bytes().last().copied()?;
+    if !matches!(kind, b'V' | b'O' | b'C' | b'P') || (kind == b'P') != is_proto {
+        return None;
+    }
+    if let Some(&d) = named_descriptors().lock().unwrap().get(symbol) {
+        return Some(d);
+    }
+    let text = ty.as_bytes();
+    let node = crate::type_names::parse_type_name(text, text.as_ptr() as usize)?;
+    let simple: &'static str = Box::leak(crate::type_names::simple_name(&node)?.into_boxed_str());
+    let desc = if is_proto {
+        let p = alloc_protocol_descriptor(simple, 0);
+        register_known_protocol(ty, p);
+        p as usize
+    } else {
+        let flags = match kind {
+            b'C' => 0x50,
+            b'O' => 0x52,
+            _ => 0x51,
+        };
+        alloc_nominal_descriptor(flags, simple) as usize
+    };
+    descriptor_mangled_names().lock().unwrap().insert(desc, ty.to_owned());
+    named_descriptors().lock().unwrap().insert(symbol.to_owned(), desc);
+    Some(desc)
+}
+
+/// The mangled type name a named descriptor stands for.
+pub fn named_descriptor_type(desc: usize) -> Option<String> {
+    descriptor_mangled_names().lock().unwrap().get(&desc).cloned()
+}
+
+/// The name recorded in a descriptor made by [`alloc_nominal_descriptor`] or
+/// [`alloc_protocol_descriptor`] (whose relative name field is unused).
+pub fn host_descriptor_name(desc: usize) -> Option<String> {
+    let kind = unsafe { *(desc as *const u32) } & 0x1f;
+    let name_ptr = if kind == 3 {
+        unsafe { (*(desc as *const ProtocolDescriptor)).name_ptr }
+    } else {
+        unsafe { (*(desc as *const NominalTypeDescriptor)).name_ptr }
+    };
+    if !is_valid_user_ptr(name_ptr as usize, 1) {
+        return None;
+    }
+    Some(unsafe { std::ffi::CStr::from_ptr(name_ptr) }.to_string_lossy().into_owned())
+}
+
 pub fn alloc_nominal_descriptor(kind_flags: u32, name: &'static str) -> *const NominalTypeDescriptor {
     let cstr = std::ffi::CString::new(name).unwrap_or_else(|_| std::ffi::CString::new("").unwrap());
     let name_ptr = cstr.into_raw() as *const c_char;
@@ -871,6 +941,202 @@ pub fn alloc_nominal_descriptor(kind_flags: u32, name: &'static str) -> *const N
         field_offset_vector_offset: 0,
         name_ptr,
     }))
+}
+
+/// Requirement kinds (`ProtocolRequirementFlags`).
+pub const REQ_BASE_PROTOCOL: u32 = 0;
+pub const REQ_METHOD: u32 = 1;
+pub const REQ_INIT: u32 = 2;
+pub const REQ_GETTER: u32 = 3;
+pub const REQ_SETTER: u32 = 4;
+pub const REQ_READ_COROUTINE: u32 = 5;
+pub const REQ_MODIFY_COROUTINE: u32 = 6;
+pub const REQ_ASSOCIATED_TYPE: u32 = 7;
+pub const REQ_ASSOCIATED_CONFORMANCE: u32 = 8;
+pub const REQ_INSTANCE: u32 = 0x10;
+
+/// A protocol this runtime defines: its requirement array (8-byte descriptors, in
+/// witness-table order) and the default implementations requirements have.
+struct RuntimeProtocol {
+    requirements: usize,
+    count: usize,
+    defaults: Vec<usize>,
+    assoc_names: Vec<String>,
+}
+
+fn runtime_protocols() -> &'static Mutex<HashMap<usize, RuntimeProtocol>> {
+    static P: OnceLock<Mutex<HashMap<usize, RuntimeProtocol>>> = OnceLock::new();
+    P.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Defines a resilient protocol with `reqs` = `(flags, default implementation or 0)` in
+/// witness-table order. Returns the descriptor and each requirement descriptor's address
+/// (the `Tq`/`Tl`/`Tn` symbols conformances and callers refer to); the base descriptor
+/// (`TL`) is the address of the first requirement.
+pub fn alloc_protocol_with_requirements(
+    name: &'static str,
+    reqs: &[(u32, usize)],
+    assoc_names: &[&str],
+) -> (*const ProtocolDescriptor, Vec<usize>) {
+    let proto = alloc_protocol_descriptor(name, reqs.len() as u32);
+    let table: &'static mut [[u32; 2]] = Box::leak(reqs.iter().map(|&(f, _)| [f, 0u32]).collect::<Vec<_>>().into_boxed_slice());
+    let base = table.as_ptr() as usize;
+    let addrs = (0..reqs.len()).map(|i| base + i * 8).collect();
+    runtime_protocols().lock().unwrap().insert(
+        proto as usize,
+        RuntimeProtocol {
+            requirements: base,
+            count: reqs.len(),
+            defaults: reqs.iter().map(|&(_, d)| d).collect(),
+            assoc_names: assoc_names.iter().map(|s| (*s).to_owned()).collect(),
+        },
+    );
+    (proto, addrs)
+}
+
+/// Fills a witness table for a conformance to a runtime-defined (resilient) protocol: the
+/// conformance's resilient witnesses go to their requirements' slots, and requirements it
+/// does not implement get the protocol's default implementations.
+/// The requirement array of a protocol descriptor emitted by the Swift compiler (an app's
+/// own or a bundled framework's protocol): after the 24-byte header and the requirement
+/// signature, `numRequirements` 8-byte descriptors whose second word is the default
+/// implementation.
+fn compiled_protocol(proto: usize) -> Option<RuntimeProtocol> {
+    if !is_valid_user_ptr(proto, 24) {
+        return None;
+    }
+    let flags = unsafe { *(proto as *const u32) };
+    if flags & 0x1f != 3 {
+        return None; // not a protocol context descriptor
+    }
+    let num_sig = unsafe { *((proto + 12) as *const u32) } as usize;
+    let count = unsafe { *((proto + 16) as *const u32) } as usize;
+    if num_sig > 256 || count > 512 {
+        return None;
+    }
+    let base = proto + 24 + num_sig * 12;
+    let defaults = (0..count).map(|i| resolve_rel_direct(base + i * 8 + 4)).collect();
+    let names_ptr = resolve_rel_direct(proto + 20);
+    let assoc_names = if is_valid_user_ptr(names_ptr, 1) {
+        unsafe { std::ffi::CStr::from_ptr(names_ptr as *const c_char) }
+            .to_string_lossy()
+            .split(' ')
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Some(RuntimeProtocol { requirements: base, count, defaults, assoc_names })
+}
+
+/// What resolving an associated type needs to know about a protocol.
+pub struct ProtocolRequirementsInfo {
+    /// Address of the first requirement descriptor (the `TL` symbol is one before it).
+    pub requirements: usize,
+    pub assoc_names: Vec<String>,
+    /// Associated-type requirement descriptors, in the order of `assoc_names`.
+    pub assoc_type_requirements: Vec<usize>,
+}
+
+/// Requirements of a protocol defined by the runtime or compiled into an image.
+pub fn protocol_requirements_info(proto: usize) -> Option<ProtocolRequirementsInfo> {
+    let rp = match runtime_protocols().lock().unwrap().get(&proto) {
+        Some(rp) => RuntimeProtocol {
+            requirements: rp.requirements,
+            count: rp.count,
+            defaults: Vec::new(),
+            assoc_names: rp.assoc_names.clone(),
+        },
+        None => compiled_protocol(proto)?,
+    };
+    let assoc_type_requirements = (0..rp.count)
+        .map(|i| rp.requirements + i * 8)
+        .filter(|&r| unsafe { *(r as *const u32) } & 0x0f == REQ_ASSOCIATED_TYPE)
+        .collect();
+    Some(ProtocolRequirementsInfo { requirements: rp.requirements, assoc_names: rp.assoc_names, assoc_type_requirements })
+}
+
+/// Whether a protocol only admits classes (`AnyObject`-constrained), from its descriptor
+/// flags (`ProtocolClassConstraint` bit 16: 0 = class, 1 = any).
+pub fn protocol_is_class_bound(proto: usize) -> bool {
+    is_valid_user_ptr(proto, 4) && (unsafe { *(proto as *const u32) } >> 16) & 1 == 0
+}
+
+fn known_protocols() -> &'static Mutex<HashMap<String, usize>> {
+    static MAP: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Registers a protocol descriptor under its mangled name (`SQ`, `7SwiftUI4ViewP`).
+pub fn register_known_protocol(key: &str, proto: *const ProtocolDescriptor) {
+    known_protocols().lock().unwrap().insert(key.to_owned(), proto as usize);
+}
+
+pub fn lookup_known_protocol(key: &str) -> Option<usize> {
+    known_protocols().lock().unwrap().get(key).copied()
+}
+
+/// Calls a metadata accessor (`(request, args...) -> MetadataResponse`) on any architecture.
+pub fn call_metadata_accessor(f: usize, args: &[usize]) -> Option<usize> {
+    let mut ints = [0u64; 6];
+    for (i, &a) in args.iter().take(5).enumerate() {
+        ints[i + 1] = a as u64;
+    }
+    let r = crate::swiftcc::swift_call(&crate::swiftcc::SwiftCall { func: f as u64, ints, ..Default::default() });
+    let m = r.ints[0] as usize;
+    is_valid_user_ptr(m, 8).then_some(m)
+}
+
+fn apply_resilient_witnesses(conf: usize, wt: *mut usize, wt_words: usize, resilient_off: Option<usize>) {
+    let proto = resolve_rel_indirectable(conf);
+    let reg = runtime_protocols().lock().unwrap();
+    let compiled;
+    let rp = match reg.get(&proto) {
+        Some(rp) => rp,
+        None => match compiled_protocol(proto) {
+            Some(c) => {
+                compiled = c;
+                &compiled
+            }
+            None => return,
+        },
+    };
+    let mut filled = vec![false; rp.count];
+    if let Some(off) = resilient_off {
+        let n = (unsafe { *((conf + off) as *const u32) } as usize).min(256);
+        for i in 0..n {
+            let ent = conf + off + 4 + i * 8;
+            let req = resolve_rel_indirectable(ent);
+            let imp = resolve_rel_direct(ent + 4);
+            if req < rp.requirements || req >= rp.requirements + rp.count * 8 || (req - rp.requirements) % 8 != 0 {
+                continue;
+            }
+            let idx = (req - rp.requirements) / 8;
+            // Associated type and conformance witnesses are mangled names, stored tagged
+            // with the low bit until first use resolves them.
+            let kind = unsafe { *(req as *const u32) } & 0x0f;
+            let witness = if kind == REQ_ASSOCIATED_TYPE || kind == REQ_ASSOCIATED_CONFORMANCE { imp | 1 } else { imp };
+            if 1 + idx < wt_words {
+                unsafe { *wt.add(1 + idx) = witness };
+                filled[idx] = true;
+            }
+        }
+    }
+    for (idx, &d) in rp.defaults.iter().enumerate() {
+        if !filled[idx] && d != 0 && 1 + idx < wt_words && unsafe { *wt.add(1 + idx) } == 0 {
+            unsafe { *wt.add(1 + idx) = d };
+        }
+    }
+}
+
+/// Number of witness-table words a conformance to a runtime protocol needs.
+fn runtime_protocol_wt_words(conf: usize) -> Option<usize> {
+    let proto = resolve_rel_indirectable(conf);
+    if let Some(p) = runtime_protocols().lock().unwrap().get(&proto) {
+        return Some(p.count + 1);
+    }
+    compiled_protocol(proto).map(|p| p.count + 1)
 }
 
 pub fn alloc_protocol_descriptor(name: &'static str, num_requirements: u32) -> *const ProtocolDescriptor {
@@ -1505,6 +1771,9 @@ pub(crate) fn resolve_descriptor_metadata(desc: *const c_void) -> Option<*const 
     if let Some(&cached) = meta_reg().lock().unwrap().desc_to_meta.get(&addr) {
         return Some(cached as *const c_void);
     }
+    if let Some(name) = named_descriptor_type(addr) {
+        return lookup_known_mangled_type(&name);
+    }
     let flags = unsafe { *(addr as *const u32) };
     let ctx_kind = flags & 0x1f;
     let is_generic = (flags & 0x80) != 0;
@@ -1732,11 +2001,60 @@ fn populate_generic_class_vtable(meta_base: *mut u8, description: *const c_void)
     }
 }
 
+/// Instantiates metadata for a runtime-defined generic type from its generic arguments.
+pub type HostGenericInstantiator = fn(desc: *const c_void, args: &[usize]) -> *const c_void;
+
+struct HostGenericType {
+    num_args: usize,
+    instantiate: HostGenericInstantiator,
+    cache: HashMap<Vec<usize>, usize>,
+}
+
+fn host_generic_types() -> &'static Mutex<HashMap<usize, HostGenericType>> {
+    static MAP: OnceLock<Mutex<HashMap<usize, HostGenericType>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Registers a generic type whose metadata the runtime builds itself (a framework type
+/// implemented here): `swift_getGenericMetadata` on `desc` with `num_args` generic arguments
+/// calls `instantiate` once per distinct argument list.
+pub fn register_host_generic_type(desc: *const c_void, num_args: usize, instantiate: HostGenericInstantiator) {
+    host_generic_types().lock().unwrap().insert(
+        desc as usize,
+        HostGenericType { num_args, instantiate, cache: HashMap::new() },
+    );
+}
+
+/// Whether `desc` was registered with [`register_host_generic_type`].
+pub fn is_host_generic_type(desc: *const c_void) -> bool {
+    host_generic_types().lock().unwrap().contains_key(&(desc as usize))
+}
+
+fn host_generic_metadata(args: *const *const c_void, description: *const c_void) -> Option<*const c_void> {
+    let (num_args, instantiate) = {
+        let map = host_generic_types().lock().unwrap();
+        let t = map.get(&(description as usize))?;
+        (t.num_args, t.instantiate)
+    };
+    let key: Vec<usize> = (0..num_args).map(|i| unsafe { *args.add(i) } as usize).collect();
+    if let Some(&m) = host_generic_types().lock().unwrap().get(&(description as usize)).and_then(|t| t.cache.get(&key)) {
+        return Some(m as *const c_void);
+    }
+    // Instantiate outside the lock: field types may themselves be host generic types.
+    let meta = instantiate(description, &key);
+    let mut map = host_generic_types().lock().unwrap();
+    let t = map.get_mut(&(description as usize))?;
+    Some(*t.cache.entry(key).or_insert(meta as usize) as *const c_void)
+}
+
 pub extern "C" fn swift_getGenericMetadata(
     _request: usize,
     args: *const *const c_void,
     description: *const c_void,
 ) -> MetadataResponse {
+    if let Some(value) = host_generic_metadata(args, description) {
+        return MetadataResponse { value, state: 0 };
+    }
     let parsed = parse_generic_type_descriptor(description);
     let fallback = default_pod_metadata() as usize;
 
@@ -2069,6 +2387,7 @@ pub extern "C" fn swift_getWitnessTable(
                 off += 4;
             }
             off += num_cond_reqs * 12;
+            let resilient_off = has_resilient_witnesses.then_some(off);
             if has_resilient_witnesses {
                 let num_resilient = (unsafe { *((conf + off) as *const u32) } as usize).min(256);
                 off += 4 + num_resilient * 8;
@@ -2083,17 +2402,22 @@ pub extern "C" fn swift_getWitnessTable(
             } else {
                 (16usize, 0usize, 0usize)
             };
+            // A conformance to a resilient protocol only carries the pattern's prefix; the
+            // table must have a slot for every requirement.
+            let full_words = runtime_protocol_wt_words(conf).map(|w| w.max(wt_size_words)).unwrap_or(wt_size_words);
+            let copy_words = if has_generic_wt { wt_size_words } else { 1 };
 
-            let mut buf = vec![0usize; priv_words + wt_size_words].into_boxed_slice();
+            let mut buf = vec![0usize; priv_words + full_words].into_boxed_slice();
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     pat_addr as *const usize,
                     buf.as_mut_ptr().add(priv_words),
-                    wt_size_words,
+                    copy_words,
                 );
             }
             let raw = Box::into_raw(buf) as *mut usize;
             let wt_ptr = unsafe { raw.add(priv_words) as usize };
+            apply_resilient_witnesses(conf, wt_ptr as *mut usize, full_words, resilient_off);
 
             {
                 let mut reg = meta_reg().lock().unwrap();
@@ -2140,14 +2464,15 @@ pub extern "C" fn swift_getAssociatedTypeWitness(
         };
     }
 
-    // Try reading real witness slot `wtable[1 + (assoc_type - req_base) / 8]`.
+    // The requirements base descriptor (`TL`) sits one requirement before the first, so
+    // the witness for a requirement is `wtable[(requirement - req_base) / 8]`.
     if is_valid_user_ptr(wtable as usize, 8)
         && is_valid_user_ptr(req_base as usize, 4)
         && (assoc_type as usize) >= (req_base as usize)
     {
         let diff = (assoc_type as usize) - (req_base as usize);
-        if diff.is_multiple_of(8) && diff / 8 < 128 {
-            let slot = 1 + (diff / 8);
+        if diff.is_multiple_of(8) && diff >= 8 && diff / 8 < 512 {
+            let slot = diff / 8;
             let entry = unsafe { *((wtable as *const usize).add(slot)) };
             let resolved: Option<usize> = if entry == 0 {
                 None
@@ -2210,6 +2535,56 @@ pub extern "C" fn swift_getAssociatedTypeWitness(
     }
 }
 
+/// Resolves a tagged associated-conformance witness: an accessor reached through a
+/// (possibly indirect) relative pointer, or a mangled conformance resolved by looking up
+/// the associated type's conformance to the requirement's protocol.
+fn resolve_associated_conformance(
+    name: usize,
+    wtable: *const c_void,
+    conforming_type: *const c_void,
+    assoc_type: *const c_void,
+    assoc_conformance: *const c_void,
+) -> Option<usize> {
+    let tag = unsafe { *(name as *const u8) };
+    if tag == 0x07 || tag == 0x08 {
+        let rel = unsafe { std::ptr::read_unaligned((name + 1) as *const i32) } as isize;
+        let mut target = (name as isize + 1 + rel) as usize;
+        if tag == 0x08 {
+            if !is_valid_user_ptr(target, 8) {
+                return None;
+            }
+            target = unsafe { *(target as *const usize) };
+        }
+        let ret = crate::swiftcc::swift_call(&crate::swiftcc::SwiftCall {
+            func: target as u64,
+            ints: [assoc_type as u64, conforming_type as u64, wtable as u64, 0, 0, 0],
+            ..Default::default()
+        });
+        let wt = ret.ints[0] as usize;
+        return is_valid_user_ptr(wt, 8).then_some(wt);
+    }
+    runtime_associated_conformance(assoc_type, assoc_conformance)
+}
+
+/// The conformance of `assoc_type` to the protocol an associated-conformance requirement
+/// of a runtime-defined protocol names.
+fn runtime_associated_conformance(assoc_type: *const c_void, assoc_conformance: *const c_void) -> Option<usize> {
+    let proto = *runtime_assoc_protocols().lock().unwrap().get(&(assoc_conformance as usize))?;
+    let wt = swift_conformsToProtocol(assoc_type, proto as *const c_void) as usize;
+    (wt != 0).then_some(wt)
+}
+
+fn runtime_assoc_protocols() -> &'static Mutex<HashMap<usize, usize>> {
+    static MAP: OnceLock<Mutex<HashMap<usize, usize>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Records that the associated-conformance requirement at `requirement` requires a
+/// conformance to `proto` (used for runtime-defined protocols such as `SwiftUI.View`).
+pub fn set_associated_conformance_protocol(requirement: usize, proto: *const ProtocolDescriptor) {
+    runtime_assoc_protocols().lock().unwrap().insert(requirement, proto as usize);
+}
+
 pub extern "C" fn swift_getAssociatedConformanceWitness(
     wtable: *const c_void,
     conforming_type: *const c_void,
@@ -2222,18 +2597,33 @@ pub extern "C" fn swift_getAssociatedConformanceWitness(
         return cached as *const c_void;
     }
 
-    // If `wtable` has a real witness table entry at `1 + (assoc_conformance - req_base) / 8`, use it.
+    // The witness is at `wtable[(assoc_conformance - req_base) / 8]`: a witness table once
+    // resolved, otherwise (low bit set) a mangled name; `\x07`/`\x08` + a relative pointer
+    // name an associated conformance accessor `(assocType, conformingType, wtable)`.
     if is_valid_user_ptr(wtable as usize, 8)
         && is_valid_user_ptr(req_base as usize, 4)
         && (assoc_conformance as usize) >= (req_base as usize)
     {
         let diff = (assoc_conformance as usize) - (req_base as usize);
-        if diff.is_multiple_of(8) && diff / 8 < 128 {
-            let slot = 1 + (diff / 8);
+        if diff.is_multiple_of(8) && diff >= 8 && diff / 8 < 512 {
+            let slot = diff / 8;
             let entry = unsafe { *((wtable as *const usize).add(slot)) };
             if is_valid_user_ptr(entry, 8) && (entry & 1) == 0 {
                 meta_reg().lock().unwrap().assoc_confs.insert(key, entry);
                 return entry as *const c_void;
+            }
+            let resolved = if entry & 1 == 1 && is_valid_user_ptr(entry & !1, 5) {
+                resolve_associated_conformance(entry & !1, wtable, conforming_type, assoc_type, assoc_conformance)
+            } else {
+                runtime_associated_conformance(assoc_type, assoc_conformance)
+            };
+            if let Some(wt) = resolved {
+                let mut reg = meta_reg().lock().unwrap();
+                if reg.mutable_witness_tables.contains(&(wtable as usize)) {
+                    unsafe { *((wtable as *mut usize).add(slot)) = wt };
+                }
+                reg.assoc_confs.insert(key, wt);
+                return wt as *const c_void;
             }
         }
     }
@@ -2251,12 +2641,87 @@ pub extern "C" fn swift_getAssociatedConformanceWitness(
     ptr as *const c_void
 }
 
+/// Resolves the underlying type (or conformance) `index` of a runtime-defined opaque type.
+pub type HostOpaqueResolver = fn(desc: usize, args: &[usize], index: usize) -> Option<usize>;
+
+fn host_opaque_types() -> &'static Mutex<HashMap<usize, (usize, HostOpaqueResolver)>> {
+    static MAP: OnceLock<Mutex<HashMap<usize, (usize, HostOpaqueResolver)>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Registers an opaque type descriptor defined by the runtime (a framework function's
+/// `some P` result) with `num_key_args` generic key arguments.
+pub fn register_host_opaque_type(desc: usize, num_key_args: usize, resolve: HostOpaqueResolver) {
+    host_opaque_types().lock().unwrap().insert(desc, (num_key_args, resolve));
+}
+
+fn opaque_cache() -> &'static Mutex<HashMap<(usize, Vec<usize>, usize), usize>> {
+    static MAP: OnceLock<Mutex<HashMap<(usize, Vec<usize>, usize), usize>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn opaque_key_args(desc: usize, arguments: *const *const c_void) -> Vec<usize> {
+    let n = if let Some(&(n, _)) = host_opaque_types().lock().unwrap().get(&desc) {
+        n
+    } else {
+        crate::type_names::generic_counts(desc).map(|c| c.2).unwrap_or(0)
+    };
+    if arguments.is_null() {
+        return Vec::new();
+    }
+    (0..n).map(|i| unsafe { *arguments.add(i) } as usize).collect()
+}
+
+/// The underlying type argument `index` of opaque type `desc` (a type, or for a conformance
+/// entry a witness table), instantiated with the key arguments `args`.
+pub fn opaque_type_metadata(desc: usize, args: &[usize], index: usize) -> Option<usize> {
+    let key = (desc, args.to_vec(), index);
+    if let Some(&m) = opaque_cache().lock().unwrap().get(&key) {
+        return Some(m);
+    }
+    let host = host_opaque_types().lock().unwrap().get(&desc).copied();
+    let resolved = if let Some((_, resolve)) = host {
+        resolve(desc, args, index)
+    } else {
+        if !is_valid_user_ptr(desc, 4) || unsafe { *(desc as *const u32) } & 0x1f != 4 {
+            return None;
+        }
+        let flags = unsafe { *(desc as *const u32) };
+        let num_underlying = (flags >> 16) as usize;
+        if index >= num_underlying {
+            return None;
+        }
+        let names = match crate::type_names::generic_counts(desc) {
+            Some((_, num_reqs, _, _, reqs)) => reqs + num_reqs * 12,
+            None => desc + 8,
+        };
+        let name = resolve_rel_direct(names + index * 4) as *const u8;
+        let len = crate::type_names::mangled_name_len(name);
+        crate::type_names::resolve_type_name(name, len, desc, args.as_ptr() as *const *const c_void)
+    };
+    let m = resolved.filter(|&m| is_valid_user_ptr(m, 8))?;
+    opaque_cache().lock().unwrap().insert(key, m);
+    Some(m)
+}
+
+fn trace_types() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_TYPES").is_some())
+}
+
 pub extern "C" fn swift_getOpaqueTypeMetadata2(
     _request: usize,
     arguments: *const *const c_void,
     descriptor: *const c_void,
     index: usize,
 ) -> MetadataResponse {
+    let key_args = opaque_key_args(descriptor as usize, arguments);
+    if let Some(m) = opaque_type_metadata(descriptor as usize, &key_args, index) {
+        return MetadataResponse { value: m as *const c_void, state: 0 };
+    }
+    if trace_types() {
+        eprintln!("[types] unresolved opaque type {:#x}[{index}]", descriptor as usize);
+    }
     let arg0 = if arguments.is_null() { 0 } else { unsafe { *arguments as usize } };
     let mut reg = meta_reg().lock().unwrap();
     if let Some(&exact) = reg.opaque_types.get(&(descriptor as usize, index, arg0)) {
@@ -2299,6 +2764,13 @@ pub extern "C" fn swift_getOpaqueTypeConformance2(
     descriptor: *const c_void,
     index: usize,
 ) -> *const c_void {
+    let key_args = opaque_key_args(descriptor as usize, arguments);
+    if let Some(wt) = opaque_type_metadata(descriptor as usize, &key_args, index) {
+        return wt as *const c_void;
+    }
+    if trace_types() {
+        eprintln!("[types] unresolved opaque conformance {:#x}[{index}]", descriptor as usize);
+    }
     let arg0 = if arguments.is_null() { 0 } else { unsafe { *arguments as usize } };
     let key = (descriptor as usize, index, arg0);
     let mut reg = meta_reg().lock().unwrap();

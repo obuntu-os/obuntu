@@ -28,6 +28,7 @@ pub mod swiftui;
 pub mod swiftui_views;
 pub mod tipkit;
 pub mod tuple_meta;
+pub mod type_names;
 #[cfg(target_arch = "x86_64")]
 pub mod url_components_overlay;
 
@@ -426,17 +427,21 @@ mod tests {
         assert!(!gc.is_null() && !gv.is_null());
         assert_eq!(metadata::metadata_size(gv), 32);
 
-        let opaque_desc = 0x6000usize as *const c_void;
-        let op1 = metadata::swift_getOpaqueTypeMetadata2(0, args.as_ptr(), opaque_desc, 0);
-        let op2 = metadata::swift_getOpaqueTypeMetadata(0, args.as_ptr(), opaque_desc, 0);
+        // A runtime-defined opaque type resolves through its registered resolver, for both
+        // the underlying type and its conformance.
+        fn resolve_opaque(_desc: usize, args: &[usize], index: usize) -> Option<usize> {
+            Some(if index == 0 { args[0] } else { args[0] + 8 })
+        }
+        let opaque_desc = Box::leak(Box::new([4u32, 0, 0, 0])).as_ptr() as usize;
+        metadata::register_host_opaque_type(opaque_desc, 1, resolve_opaque);
+        let op1 = metadata::swift_getOpaqueTypeMetadata2(0, args.as_ptr(), opaque_desc as *const c_void, 0);
+        let op2 = metadata::swift_getOpaqueTypeMetadata(0, args.as_ptr(), opaque_desc as *const c_void, 0);
         assert_eq!(op1.value, op2.value);
-        let oc1 = metadata::swift_getOpaqueTypeConformance2(args.as_ptr(), opaque_desc, 0);
-        let oc2 = metadata::swift_getOpaqueTypeConformance(args.as_ptr(), opaque_desc, 0);
+        assert_eq!(op1.value, args[0]);
+        let oc1 = metadata::swift_getOpaqueTypeConformance2(args.as_ptr(), opaque_desc as *const c_void, 1);
+        let oc2 = metadata::swift_getOpaqueTypeConformance(args.as_ptr(), opaque_desc as *const c_void, 1);
         assert_eq!(oc1, oc2);
-
-        let assoc_t = metadata::swift_getAssociatedTypeWitness(0, oc1, int_meta, std::ptr::null(), desc);
-        let assoc_c = metadata::swift_getAssociatedConformanceWitness(oc1, int_meta, assoc_t.value, std::ptr::null(), desc);
-        assert!(!assoc_t.value.is_null() && !assoc_c.is_null());
+        assert_eq!(oc1 as usize, args[0] as usize + 8);
 
         let mut offsets = [0usize; 2];
         metadata::swift_initClassMetadata2(
@@ -2396,10 +2401,11 @@ mod tests {
         assert_eq!(unsafe { *((wt as *const usize).add(4)) }, fake_witness_fn2);
 
         // Associated type 0 ("yt" -> Void) and associated type 1 ("x" -> generic arg0 = Int)
+        // `req_base` is the requirements base descriptor (`TL`), one before the first.
         let req_table = [0u64; 4];
         let req_base = req_table.as_ptr() as *const c_void;
-        let req0 = req_base;
-        let req1 = unsafe { (req_base as *const u8).add(8) as *const c_void };
+        let req0 = unsafe { (req_base as *const u8).add(8) as *const c_void };
+        let req1 = unsafe { (req_base as *const u8).add(16) as *const c_void };
         let at0 = metadata::swift_getAssociatedTypeWitness(0, wt, conforming_meta, req_base, req0);
         let at1 = metadata::swift_getAssociatedTypeWitness(0, wt, conforming_meta, req_base, req1);
         assert_eq!(at0.value, metadata::lookup_known_mangled_type("yt").unwrap());

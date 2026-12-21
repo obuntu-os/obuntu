@@ -229,3 +229,89 @@ pub fn tuple_metadata(elems: &[usize]) -> *const c_void {
     cache.insert(elems.to_vec(), meta);
     meta as *const c_void
 }
+
+// --- Host-defined structs laid out like tuples ---
+//
+// A struct's stored properties are laid out exactly like a tuple of the same types, so a
+// struct defined by the runtime (a frozen framework type such as `SwiftUI.ModifiedContent`)
+// reuses the tuple witnesses. The struct metadata keeps its tuple twin one word before its
+// value witness table: `[-16] tuple metadata, [-8] vwt, [0] kind, [8] description,
+// [16..] generic arguments, then the u32 field offset vector`.
+
+fn tuple_twin(meta: *const c_void) -> *const c_void {
+    unsafe { *(meta as *const *const c_void).sub(2) }
+}
+
+fn twin_vwt(meta: *const c_void) -> (&'static ValueWitnessTable, *const c_void) {
+    let t = tuple_twin(meta);
+    (vwt_of(t).expect("tuple twin has a value witness table"), t)
+}
+
+extern "C" fn struct_destroy(val: *mut c_void, meta: *const c_void) {
+    let (_, t) = twin_vwt(meta);
+    tuple_destroy(val, t)
+}
+extern "C" fn struct_init_copy(dst: *mut c_void, src: *mut c_void, meta: *const c_void) -> *mut c_void {
+    tuple_init_copy(dst, src, tuple_twin(meta))
+}
+extern "C" fn struct_init_take(dst: *mut c_void, src: *mut c_void, meta: *const c_void) -> *mut c_void {
+    tuple_init_take(dst, src, tuple_twin(meta))
+}
+extern "C" fn struct_assign_copy(dst: *mut c_void, src: *mut c_void, meta: *const c_void) -> *mut c_void {
+    tuple_assign_copy(dst, src, tuple_twin(meta))
+}
+extern "C" fn struct_assign_take(dst: *mut c_void, src: *mut c_void, meta: *const c_void) -> *mut c_void {
+    tuple_assign_take(dst, src, tuple_twin(meta))
+}
+extern "C" fn struct_init_buffer(dst: *mut c_void, src: *mut c_void, meta: *const c_void) -> *mut c_void {
+    tuple_init_buffer(dst, src, tuple_twin(meta))
+}
+extern "C" fn struct_get_enum_tag_sp(val: *const c_void, empty: u32, meta: *const c_void) -> u32 {
+    tuple_get_enum_tag_sp(val, empty, tuple_twin(meta))
+}
+extern "C" fn struct_store_enum_tag_sp(val: *mut c_void, which: u32, empty: u32, meta: *const c_void) {
+    tuple_store_enum_tag_sp(val, which, empty, tuple_twin(meta))
+}
+
+/// Builds struct metadata for a runtime-defined struct type `desc` with generic arguments
+/// `args` and stored properties of types `fields` (in declaration order), laid out and
+/// copied exactly as the compiler would. Not uniqued: callers cache per argument list.
+pub fn host_struct_metadata(desc: *const c_void, args: &[usize], fields: &[usize]) -> *const c_void {
+    let t = tuple_metadata(fields);
+    let tv = vwt_of(t).expect("tuple metadata has a value witness table");
+    let vwt = Box::into_raw(Box::new(ValueWitnessTable {
+        initialize_buffer_with_copy_of_buffer: struct_init_buffer,
+        destroy: struct_destroy,
+        initialize_with_copy: struct_init_copy,
+        assign_with_copy: struct_assign_copy,
+        initialize_with_take: struct_init_take,
+        assign_with_take: struct_assign_take,
+        get_enum_tag_single_payload: struct_get_enum_tag_sp,
+        store_enum_tag_single_payload: struct_store_enum_tag_sp,
+        ..*tv
+    }));
+    let offsets: Vec<u32> = elements_of(t).iter().map(|e| e.offset as u32).collect();
+    let offset_words = offsets.len().div_ceil(2);
+    let mut words = vec![0usize; 4 + args.len() + offset_words];
+    words[0] = t as usize;
+    words[1] = vwt as usize;
+    words[2] = crate::metadata::KIND_STRUCT;
+    words[3] = desc as usize;
+    words[4..4 + args.len()].copy_from_slice(args);
+    let base = Box::leak(words.into_boxed_slice()).as_mut_ptr();
+    let offs = unsafe { base.add(4 + args.len()) } as *mut u32;
+    for (i, &o) in offsets.iter().enumerate() {
+        unsafe { *offs.add(i) = o };
+    }
+    unsafe { base.add(2) as *const c_void }
+}
+
+/// Offsets of the stored properties of a struct built by [`host_struct_metadata`].
+pub fn host_struct_field_offsets(meta: *const c_void) -> Vec<usize> {
+    elements_of(tuple_twin(meta)).iter().map(|e| e.offset).collect()
+}
+
+/// Field types of a struct built by [`host_struct_metadata`].
+pub fn host_struct_field_types(meta: *const c_void) -> Vec<*const c_void> {
+    elements_of(tuple_twin(meta)).iter().map(|e| e.meta).collect()
+}

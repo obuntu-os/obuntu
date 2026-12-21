@@ -745,11 +745,18 @@ fn mangled_cache() -> &'static Mutex<HashMap<(Vec<u8>, usize), usize>> {
 pub fn resolve_mangled_type(
     name: *const u8,
     name_len: usize,
-    _context: *const c_void,
+    context: *const c_void,
     generic_args: *const *const c_void,
 ) -> *const c_void {
     if name.is_null() || name_len == 0 {
         return std::ptr::null();
+    }
+    if let Some(m) = crate::type_names::resolve_type_name(name, name_len, context as usize, generic_args) {
+        return m as *const c_void;
+    }
+    if std::env::var_os("OBUNTU_MAC_TRACE_TYPES").is_some() {
+        let bytes = unsafe { std::slice::from_raw_parts(name, name_len) };
+        eprintln!("[types] heuristic fallback for {:?}", String::from_utf8_lossy(bytes));
     }
     let slice = unsafe { std::slice::from_raw_parts(name, name_len) };
 

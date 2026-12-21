@@ -1483,6 +1483,19 @@ crate::swift_entry!(swiftcc_set_algebra_init_seq, swiftcc_set_algebra_init_seq_i
 
 pub fn register_stdlib_symbols(syms: &mut HashMap<&'static str, usize>) {
     let st = stdlib_types();
+    for (key, proto) in [
+        ("s5ErrorP", st.p_error),
+        ("SH", st.p_hashable),
+        ("SQ", st.p_equatable),
+        ("SL", st.p_comparable),
+        ("s23CustomStringConvertibleP", st.p_custom_string),
+        ("SE", st.p_encodable),
+        ("Se", st.p_decodable),
+        ("s8SendableP", st.p_sendable),
+        ("s12IdentifiableP", st.p_identifiable),
+    ] {
+        crate::metadata::register_known_protocol(key, proto);
+    }
 
     // Empty collection singletons
     let arr_s = empty_array_storage_ptr() as usize;
