@@ -147,19 +147,41 @@ extern "C" fn cmd_render_encoder(obj: *mut c_void, _: *const c_char, desc_ptr: u
         }
         if rpd.depth_att_obj != 0 {
             if let Some(da) = st.render_pass_depth_atts.get(&rpd.depth_att_obj).cloned() {
-                if da.texture != 0 {
-                    if let Some(tex) = st.textures.get(&da.texture) {
-                        if width == 0 { width = tex.desc.width; }
-                        if height == 0 { height = tex.desc.height; }
-                        if let Some(ref img) = tex.vk_image {
-                            depth_att = Some(DepthAttachmentExec {
-                                image: img.clone(),
-                                load_op: mtl_load_action_to_vk(da.load_action),
-                                store_op: mtl_store_action_to_vk(da.store_action),
-                                clear_depth: da.clear_depth as f32,
-                                clear_stencil: 0,
-                            });
-                        }
+                if let Some(tex) = st.textures.get(&da.texture) {
+                    if width == 0 { width = tex.desc.width; }
+                    if height == 0 { height = tex.desc.height; }
+                    if let Some(ref img) = tex.vk_image {
+                        depth_att = Some(DepthAttachmentExec {
+                            image: img.clone(),
+                            load_op: mtl_load_action_to_vk(da.load_action),
+                            store_op: mtl_store_action_to_vk(da.store_action),
+                            clear_depth: da.clear_depth as f32,
+                            clear_stencil: 0,
+                            // A combined image is attached whole, as the pipelines for this
+                            // pass expect; without a stencil attachment its stencil is kept.
+                            stencil: (img.aspect & 4 != 0).then_some((0, 0)),
+                        });
+                    }
+                }
+            }
+        }
+        if rpd.stencil_att_obj != 0 {
+            if let Some(sa) = st.render_pass_stencil_atts.get(&rpd.stencil_att_obj).cloned() {
+                if let Some(tex) = st.textures.get(&sa.texture) {
+                    if width == 0 { width = tex.desc.width; }
+                    if height == 0 { height = tex.desc.height; }
+                    if let Some(ref img) = tex.vk_image {
+                        let ops = (mtl_load_action_to_vk(sa.load_action), mtl_store_action_to_vk(sa.store_action));
+                        let att = depth_att.get_or_insert_with(|| DepthAttachmentExec {
+                            image: img.clone(),
+                            load_op: 0,
+                            store_op: 0,
+                            clear_depth: 1.0,
+                            clear_stencil: 0,
+                            stencil: None,
+                        });
+                        att.stencil = Some(ops);
+                        att.clear_stencil = sa.clear_stencil;
                     }
                 }
             }
@@ -186,7 +208,7 @@ extern "C" fn cmd_render_encoder(obj: *mut c_void, _: *const c_char, desc_ptr: u
             front_face: 1, // CW default in Metal
             blend_color: [0.0; 4],
             depth_bias: [0.0; 3],
-            stencil_ref: 0,
+            stencil_ref: [0; 2],
             vs: StageBindingsExec::default(),
             fs: StageBindingsExec::default(),
             label: String::new(),
@@ -493,7 +515,15 @@ extern "C" fn renc_set_depth_bias(obj: *mut c_void, _: *const c_char, a0: usize,
 
 extern "C" fn renc_set_stencil_ref(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)) {
-        enc.stencil_ref = v as u32;
+        enc.stencil_ref = [v as u32; 2];
+    }
+    std::ptr::null_mut()
+}
+
+/// `setStencilFrontReferenceValue:backReferenceValue:`.
+extern "C" fn renc_set_stencil_refs(obj: *mut c_void, _: *const c_char, front: usize, back: usize, _: usize, _: usize) -> *mut c_void {
+    if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)) {
+        enc.stencil_ref = [front as u32, back as u32];
     }
     std::ptr::null_mut()
 }
@@ -1835,7 +1865,7 @@ pub fn register_render_encoder_methods(c: *mut ObjcClass) {
     add_m(c, "setDepthBias:slopeScale:clamp:", renc_set_depth_bias);
     add_m(c, "setDepthClipMode:", mtl_noop);
     add_m(c, "setStencilReferenceValue:", renc_set_stencil_ref);
-    add_m(c, "setStencilFrontReferenceValue:backReferenceValue:", renc_set_stencil_ref);
+    add_m(c, "setStencilFrontReferenceValue:backReferenceValue:", renc_set_stencil_refs);
     add_m(c, "setBlendColorRed:green:blue:alpha:", renc_set_blend_color);
     add_m(c, "setVertexBuffer:offset:atIndex:", renc_set_vs_buf);
     add_m(c, "setVertexBufferOffset:atIndex:", renc_set_vs_buf_off);

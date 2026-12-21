@@ -102,6 +102,8 @@ pub const VK_DYNAMIC_STATE_VIEWPORT: u32 = 0;
 pub const VK_DYNAMIC_STATE_SCISSOR: u32 = 1;
 pub const VK_DYNAMIC_STATE_BLEND_CONSTANTS: u32 = 4;
 pub const VK_DYNAMIC_STATE_DEPTH_BIAS: u32 = 5;
+pub const VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK: u32 = 6;
+pub const VK_DYNAMIC_STATE_STENCIL_WRITE_MASK: u32 = 7;
 pub const VK_DYNAMIC_STATE_STENCIL_REFERENCE: u32 = 8;
 pub const VK_DYNAMIC_STATE_CULL_MODE: u32 = 1000267000;
 pub const VK_DYNAMIC_STATE_FRONT_FACE: u32 = 1000267001;
@@ -110,6 +112,9 @@ pub const VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE: u32 = 1000267006;
 pub const VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE: u32 = 1000267007;
 pub const VK_DYNAMIC_STATE_DEPTH_COMPARE_OP: u32 = 1000267008;
 pub const VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE: u32 = 1000267010;
+pub const VK_DYNAMIC_STATE_STENCIL_OP: u32 = 1000267011;
+pub const VK_STENCIL_FACE_FRONT_BIT: u32 = 1;
+pub const VK_STENCIL_FACE_BACK_BIT: u32 = 2;
 
 // Pipeline stage & access masks
 pub const VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT: u32 = 0x0001;
@@ -577,6 +582,7 @@ pub struct VkClearDepthStencilValue {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct VkRenderingAttachmentInfo {
     pub s_type: u32,
     pub p_next: *const c_void,

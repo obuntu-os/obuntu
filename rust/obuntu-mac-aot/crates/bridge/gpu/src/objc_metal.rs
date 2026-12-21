@@ -820,9 +820,28 @@ extern "C" fn cpd_set_fn(o: *mut c_void, _: *const c_char, v: usize, _: usize, _
     std::ptr::null_mut()
 }
 
+/// The test an `MTLStencilDescriptor` describes; without one, the face always passes and
+/// keeps the stencil.
+fn stencil_face(desc: usize) -> crate::vk_exec::StencilFace {
+    if desc < 0x1000 {
+        return Default::default();
+    }
+    let get = |key: &str| objc_msgSend(desc as *mut c_void, intern_sel(key), 0, 0, 0, 0) as usize as u32;
+    crate::vk_exec::StencilFace {
+        fail_op: crate::fmt::mtl_stencil_op(get("stencilFailureOperation")),
+        depth_fail_op: crate::fmt::mtl_stencil_op(get("depthFailureOperation")),
+        pass_op: crate::fmt::mtl_stencil_op(get("depthStencilPassOperation")),
+        compare_op: mtl_compare_func(get("stencilCompareFunction")),
+        read_mask: get("readMask"),
+        write_mask: get("writeMask"),
+    }
+}
+
 extern "C" fn mtl_dev_new_dss(_: *mut c_void, _: *const c_char, desc_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"ObuntuMTLDepthStencilState\0".as_ptr() as *const c_char);
     let obj = objc_alloc_init(cls);
+    let faces = metal_store().lock().unwrap().depth_stencil_descs.get(&desc_ptr).map(|d| (d.front_face_stencil, d.back_face_stencil));
+    let (front, back) = faces.map(|(f, b)| (stencil_face(f), stencil_face(b))).unwrap_or_default();
     let mut st = metal_store().lock().unwrap();
     let ds = if let Some(d) = st.depth_stencil_descs.get(&desc_ptr) {
         DepthStencilExec {
@@ -830,6 +849,8 @@ extern "C" fn mtl_dev_new_dss(_: *mut c_void, _: *const c_char, desc_ptr: usize,
             depth_write_enable: d.depth_write_enabled,
             depth_compare_op: mtl_compare_func(d.depth_compare_fn),
             stencil_test_enable: d.front_face_stencil != 0 || d.back_face_stencil != 0,
+            front,
+            back,
         }
     } else {
         DepthStencilExec::default()
@@ -1561,12 +1582,40 @@ extern "C" fn dsd_set_write(o: *mut c_void, _: *const c_char, v: usize, _: usize
     metal_store().lock().unwrap().depth_stencil_descs.entry(o as usize).or_default().depth_write_enabled = (v & 0xff) != 0;
     std::ptr::null_mut()
 }
+/// The face's stencil descriptor, made on first use so it can be edited in place.
+fn dsd_face(o: *mut c_void, pick: fn(&mut crate::objc_state::DepthStencilDescState) -> &mut usize) -> *mut c_void {
+    let existing = *pick(metal_store().lock().unwrap().depth_stencil_descs.entry(o as usize).or_default());
+    if existing != 0 {
+        return existing as *mut c_void;
+    }
+    let made = objc_alloc_init(objc_getClass(c"MTLStencilDescriptor".as_ptr()));
+    *pick(metal_store().lock().unwrap().depth_stencil_descs.entry(o as usize).or_default()) = made as usize;
+    made
+}
+extern "C" fn dsd_front(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    dsd_face(o, |d| &mut d.front_face_stencil)
+}
+extern "C" fn dsd_back(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    dsd_face(o, |d| &mut d.back_face_stencil)
+}
 extern "C" fn dsd_set_front(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    metal_store().lock().unwrap().depth_stencil_descs.entry(o as usize).or_default().front_face_stencil = v;
+    if v >= 0x1000 {
+        obuntu_abi_objc::dispatch::objc_retain(v as *mut c_void);
+    }
+    let old = std::mem::replace(&mut metal_store().lock().unwrap().depth_stencil_descs.entry(o as usize).or_default().front_face_stencil, v);
+    if old >= 0x1000 {
+        obuntu_abi_objc::dispatch::objc_release(old as *mut c_void);
+    }
     std::ptr::null_mut()
 }
 extern "C" fn dsd_set_back(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    metal_store().lock().unwrap().depth_stencil_descs.entry(o as usize).or_default().back_face_stencil = v;
+    if v >= 0x1000 {
+        obuntu_abi_objc::dispatch::objc_retain(v as *mut c_void);
+    }
+    let old = std::mem::replace(&mut metal_store().lock().unwrap().depth_stencil_descs.entry(o as usize).or_default().back_face_stencil, v);
+    if old >= 0x1000 {
+        obuntu_abi_objc::dispatch::objc_release(old as *mut c_void);
+    }
     std::ptr::null_mut()
 }
 
@@ -2096,6 +2145,8 @@ pub fn init_metal_objc_classes() -> &'static [(&'static str, usize, usize)] {
                     "MTLDepthStencilDescriptor" => {
                         add_m(c, "setDepthCompareFunction:", dsd_set_cmp);
                         add_m(c, "setDepthWriteEnabled:", dsd_set_write);
+                        add_m(c, "frontFaceStencil", dsd_front);
+                        add_m(c, "backFaceStencil", dsd_back);
                         add_m(c, "setFrontFaceStencil:", dsd_set_front);
                         add_m(c, "setBackFaceStencil:", dsd_set_back);
                         add_m(c, "label", mtl_label_get);

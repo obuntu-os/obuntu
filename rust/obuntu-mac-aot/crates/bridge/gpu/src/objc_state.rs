@@ -466,7 +466,10 @@ impl RenderPipelineObjState {
                 }
             }
         }
-        s.depth_vk_format = depth_fmt;
+        // One format serves both: a pass with a combined image attaches its stencil too.
+        let info = crate::fmt::PixelAspects::of_vk(depth_fmt);
+        s.depth_vk_format = if info.depth { depth_fmt } else { 0 };
+        s.stencil_vk_format = if info.stencil { depth_fmt } else { 0 };
         match vk.create_graphics_pipeline(&s) {
             Ok(p) => {
                 self.pipelines.insert(key, p);
@@ -628,7 +631,7 @@ pub struct RenderEncoderObjState {
     pub front_face: u32,
     pub blend_color: [f32; 4],
     pub depth_bias: [f32; 3],
-    pub stencil_ref: u32,
+    pub stencil_ref: [u32; 2],
     pub vs: StageBindingsExec,
     pub fs: StageBindingsExec,
     pub label: String,
