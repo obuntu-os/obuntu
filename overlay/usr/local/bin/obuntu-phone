@@ -9,7 +9,7 @@ or a private network you choose. Super+Space, Connect, "Phone companion" (a pane
   obuntu-phone status [--json]       on/off, where it listens, paired phones, whether a pairing QR is live
   obuntu-phone on | off              turn it on (starts the per-user service) / off (stops it; phones stay paired)
   obuntu-phone interfaces            private networks it could listen on
-  obuntu-phone interface add|remove NAME    choose where it listens (Tailscale when none is chosen)
+  obuntu-phone interface add|remove NAME    choose where it listens (Tailscale and Wi-Fi/Ethernet when none is chosen)
   obuntu-phone firewall allow|remove NAME   let the phone through this computer's firewall on that network (asks for your password)
   obuntu-phone pair [--json]         a one-time pairing QR (2 minutes, one phone); scan it with the phone's camera
   obuntu-phone pair-cancel           drop an unused pairing QR now
@@ -438,7 +438,7 @@ def main(argv: list[str]) -> int:
         from companion import server
         st = server.read_status()
         token, exp = core.new_pairing()
-        url = f"{s['urls'][0]['url']}/pair#t={token}&k={st.get('fp', '')}"
+        url = core.pair_link(s["urls"], token, st.get("fp", ""))
         out = {"url": url, "expires_in": int(core.PAIR_TTL_S), "qr": core.qr_matrix(url), "urls": [u["url"] for u in s["urls"]],
                "trusted": s["urls"][0].get("trusted", "local-ca"), "user": core.login_user(), "needs_password": True}
         if js:

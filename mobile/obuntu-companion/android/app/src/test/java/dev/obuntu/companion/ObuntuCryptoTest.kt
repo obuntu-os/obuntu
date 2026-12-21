@@ -227,4 +227,28 @@ class ObuntuCryptoTest {
         val classical = ObuntuCrypto.encryptPasswordFor(encPub, null, "hunter2".toCharArray(), "card")
         assertEquals(0x04.toByte(), classical[0])
     }
+
+    @Test
+    fun pairingLinkCarriesEveryAddressAndTheAppCanSwitch() {
+        val qr = QrPairingPayload.parse("https://192.168.1.9:47800/pair#t=TOKEN12345&k=abcdefghijklmnopqrstuv&h=100.64.1.2:47800,[fd7a:115c:a1e0::1]:47800")
+        assertNotNull(qr)
+        assertEquals(
+            listOf("https://192.168.1.9:47800", "https://100.64.1.2:47800", "https://[fd7a:115c:a1e0::1]:47800"),
+            qr!!.allBaseUrls()
+        )
+        val noAlt = QrPairingPayload.parse("https://192.168.1.9:47800/pair#t=TOKEN12345&k=abcdefghijklmnopqrstuv")
+        assertEquals(listOf("https://192.168.1.9:47800"), noAlt!!.allBaseUrls())
+
+        val host = dev.obuntu.companion.model.PairedHost(
+            deviceId = "0123456789abcdef", deviceName = "PC", baseUrl = "https://192.168.1.9:47800", keyAlias = "k",
+            srvPubB64u = "s", encPubB64u = "e", altBaseUrls = listOf("https://100.64.1.2:47800")
+        )
+        val moved = host.nextAddress()!!
+        assertEquals("https://100.64.1.2:47800", moved.baseUrl)
+        assertEquals(listOf("https://192.168.1.9:47800"), moved.altBaseUrls)
+        assertEquals("https://192.168.1.9:47800", moved.nextAddress()!!.baseUrl)
+        assertNull(host.copy(altBaseUrls = emptyList()).nextAddress())
+        // survives saving
+        assertEquals(host, dev.obuntu.companion.model.PairedHost.fromJson(host.toJson()))
+    }
 }

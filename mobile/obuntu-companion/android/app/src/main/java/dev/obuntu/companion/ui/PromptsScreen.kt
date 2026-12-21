@@ -96,9 +96,9 @@ fun PromptsScreen(
                 border = BorderStroke(1.dp, ObuntuBorder)
             ) {
                 Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("No active prompt", style = MaterialTheme.typography.titleMedium)
+                    Text("Nothing to approve", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Connected over encrypted SSE (/api/events). Permission requests, USB device prompts, and administrator password prompts will wake this screen immediately.",
+                        "When your computer needs your password or your OK, it shows up here and as a notification. You can answer here or at the computer — whichever is first.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = ObuntuMuted
                     )
@@ -353,14 +353,21 @@ private fun ConnectionBanner(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(status.name.lowercase().replaceFirstChar { it.uppercase() }, color = dotColor, fontWeight = FontWeight.SemiBold)
+                Text(
+                    when (status) {
+                        ConnectionStatus.CONNECTED -> "Connected to your computer"
+                        ConnectionStatus.CONNECTING -> "Connecting…"
+                        else -> "Not connected"
+                    },
+                    color = dotColor, fontWeight = FontWeight.SemiBold
+                )
                 Text(detail, style = MaterialTheme.typography.bodySmall, color = ObuntuMuted)
                 if (nativeInfo != null && !nativeInfo.promptsActive && nativeInfo.promptsReason.isNotBlank()) {
                     Text(nativeInfo.promptsReason, style = MaterialTheme.typography.bodySmall, color = ObuntuWarn)
                 }
             }
             OutlinedButton(onClick = onRefresh) {
-                Text("Sync")
+                Text("Refresh")
             }
         }
     }
