@@ -176,6 +176,28 @@ Item {
                 Keys.onEscapePressed: { text = ""; g.resetAuth(); g.errorText = "" }
             }
 
+            Rectangle {
+                visible: g.capsOn
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: capsText.implicitWidth + 32
+                height: 34
+                radius: 17
+                color: alpha(g.bg, 0.8)
+                border.width: 1
+                border.color: g.yellow
+                Text {
+                    id: capsText
+                    anchors.centerIn: parent
+                    text: "⇪  Caps Lock is on"
+                    color: g.yellow
+                    font.family: "Inter"
+                    font.weight: Font.DemiBold
+                    font.pixelSize: 14
+                    Accessible.role: Accessible.AlertMessage
+                    Accessible.name: "Caps Lock is on"
+                }
+            }
+
             Text {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter

@@ -260,6 +260,7 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-cursor",
         "usr/local/bin/obuntu-first-boot",
         "usr/local/bin/obuntu-greeter",
+        "usr/local/bin/obuntu-capslock",          # "Caps Lock is on" on the login and lock screens
         "usr/local/bin/obuntu-hotkeys",
         "usr/local/bin/obuntu-launch",
         "usr/local/bin/obuntu-menu",
