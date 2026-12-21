@@ -52,6 +52,11 @@ def get(url):
         time.sleep(3 * (attempt + 1))
 
 
+# Upstreams whose own git web sometimes answers with a bot check: the same commits from their
+# official GitHub mirror.
+MIRRORS = {"https://git.ffmpeg.org/gitweb/ffmpeg.git": "https://github.com/FFmpeg/FFmpeg"}
+
+
 def patch_url(commit_url):
     """A commit page -> the URL of its plain patch.
 
@@ -59,6 +64,10 @@ def patch_url(commit_url):
     ;a=commit;h=<sha>) -> .../patch/<sha>, cgit: /commit/?id=<sha> -> /patch/?id=<sha>: on those hosts
     "<sha>.patch" is not a patch but an HTML page (git.ffmpeg.org serves a bot check that differs on
     every request, so its sha256 never matched again at build time)."""
+    for web, mirror in MIRRORS.items():         # official GitHub mirrors: stable patches, no bot check
+        m = re.match(re.escape(web) + r"/commit/([0-9a-fA-F]{7,40})(?:\.patch)?$", commit_url)
+        if m:
+            return f"{mirror}/commit/{m.group(1)}.patch"
     m = re.match(r"(https?://[^?#]+/gitweb/[^/?#]+)/commit/([0-9a-fA-F]{7,40})(?:\.patch)?$", commit_url)
     if m:
         return f"{m.group(1)}/patch/{m.group(2)}"
