@@ -489,6 +489,10 @@ extern "C" fn bundle_image_for_resource(bundle: *mut c_void, _: *const c_char, n
     if n.is_empty() {
         return std::ptr::null_mut();
     }
+    let asset = crate::image::catalog_image(bundle, &n);
+    if !asset.is_null() {
+        return objc_autorelease(asset);
+    }
     let image_cls = class("NSImage") as *mut c_void;
     let base = std::path::Path::new(&n);
     let candidates: Vec<(String, String)> = if base.extension().is_some() {

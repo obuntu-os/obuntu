@@ -3,6 +3,12 @@
 version = 4
 
 [[package]]
+name = "lzfse_rust"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5edeac3ec657925dececc672bdd58fa2212291886ddcb3e08aa46924c78340c6"
+
+[[package]]
 name = "obuntu-abi-accelerate"
 version = "0.1.0"
 
@@ -54,10 +60,18 @@ dependencies = [
  "obuntu-abi-darwin",
  "obuntu-abi-foundation",
  "obuntu-abi-objc",
+ "obuntu-bridge-assets",
  "obuntu-bridge-cg",
  "obuntu-bridge-gpu",
  "obuntu-bridge-wayland",
  "obuntu-telemetry",
+]
+
+[[package]]
+name = "obuntu-bridge-assets"
+version = "0.1.0"
+dependencies = [
+ "lzfse_rust",
 ]
 
 [[package]]
