@@ -12,6 +12,7 @@ import os
 import pathlib
 import re
 import shutil
+import subprocess
 import time
 from typing import Any
 
@@ -223,10 +224,81 @@ def find_llama_server() -> tuple[str, dict[str, str]]:
     return "", {}
 
 
-def _actor_quant_rank(path: pathlib.Path) -> tuple[int, int, str]:
+_GIB = 1024 ** 3
+
+
+def _probe_vram_gb() -> float:
+    """Total VRAM of the largest NVIDIA GPU in GiB (0.0 when none or nvidia-smi is missing)."""
+    smi = shutil.which("nvidia-smi")
+    if not smi:
+        return 0.0
+    try:
+        out = subprocess.run(
+            [smi, "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=5, check=False,
+        ).stdout
+        vals = [float(x) for x in out.split() if x.strip().replace(".", "", 1).isdigit()]
+        return round(max(vals) / 1024.0, 1) if vals else 0.0
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return 0.0
+
+
+def _probe_ram_gb() -> float:
+    try:
+        for line in pathlib.Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                return round(int(line.split()[1]) * 1024 / _GIB, 1)
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0.0
+
+
+PILOT_TIERS = ("gpu", "small-gpu", "cpu")
+
+
+def pilot_profile(*, vram_gb: float | None = None, ram_gb: float | None = None,
+                  cpus: int | None = None) -> dict[str, Any]:
+    """Pick llama-server settings for the local pilot that fit this machine.
+
+    Most of a pilot step is prefilling the screenshot's image tokens, so smaller machines get the
+    2B actor, fewer image tokens, and all of their CPU threads instead of the 4B defaults.
+    `OBUNTU_PILOT_TIER` (gpu | small-gpu | cpu) overrides the probe.
+    """
+    vram = _probe_vram_gb() if vram_gb is None else float(vram_gb)
+    ram = _probe_ram_gb() if ram_gb is None else float(ram_gb)
+    if cpus is None:
+        try:
+            cpus = len(os.sched_getaffinity(0))
+        except (AttributeError, OSError):
+            cpus = os.cpu_count() or 4
+    forced = os.environ.get("OBUNTU_PILOT_TIER", "").strip().lower()
+    if forced in PILOT_TIERS:
+        tier = forced
+    elif vram >= 6.0:
+        tier = "gpu"
+    elif vram >= 3.0:
+        tier = "small-gpu"
+    else:
+        tier = "cpu"
+    if tier == "gpu":
+        prof = {"prefer_pro": True, "gpu_layers": 99, "image_min_tokens": 1024, "image_max_tokens": 2116,
+                "threads": 4, "flash_attn": True}
+    elif tier == "small-gpu":
+        prof = {"prefer_pro": False, "gpu_layers": 99, "image_min_tokens": 512, "image_max_tokens": 1024,
+                "threads": 4, "flash_attn": True}
+    else:
+        # CPU prefill is ~20-50x slower than GPU: keep the picture small and use the cores.
+        prof = {"prefer_pro": False, "gpu_layers": 0, "image_min_tokens": 256, "image_max_tokens": 768,
+                "threads": max(2, min(int(cpus), 16)), "flash_attn": False}
+    prof.update({"tier": tier, "vram_gb": vram, "ram_gb": ram, "cpus": int(cpus)})
+    return prof
+
+
+def _actor_quant_rank(path: pathlib.Path, *, prefer_pro: bool = True) -> tuple[int, int, str]:
     low = path.name.lower()
-    # Prefer obuntu-actor-pro (4B MIT) when installed alongside 2B obuntu-actor
-    tier = 0 if "actor-pro" in low else 1
+    # Prefer obuntu-actor-pro (4B MIT) on machines that can run it, else the 2B obuntu-actor
+    is_pro = "actor-pro" in low
+    tier = 0 if is_pro == prefer_pro else 1
     for idx, q in enumerate(("q8_0", "q6_k", "q5_k_m", "q4_k_m", "iq4_xs", "q4_0")):
         if q in low:
             return (tier, idx, path.name)
@@ -235,7 +307,8 @@ def _actor_quant_rank(path: pathlib.Path) -> tuple[int, int, str]:
     return (tier, 50, path.name)
 
 
-def _pick_actor_in_dir(directory: pathlib.Path, *, allow_any_gguf: bool = False) -> pathlib.Path | None:
+def _pick_actor_in_dir(directory: pathlib.Path, *, allow_any_gguf: bool = False,
+                      prefer_pro: bool = True) -> pathlib.Path | None:
     if not directory.is_dir():
         return None
     cands = [
@@ -249,7 +322,7 @@ def _pick_actor_in_dir(directory: pathlib.Path, *, allow_any_gguf: bool = False)
         ]
     if not cands:
         return None
-    return sorted(cands, key=_actor_quant_rank)[0]
+    return sorted(cands, key=lambda c: _actor_quant_rank(c, prefer_pro=prefer_pro))[0]
 
 
 _QUANT_SUFFIX_RE = re.compile(r"[-_.](?:i?q\d[\w]*|f16|bf16|f32)$", re.IGNORECASE)
@@ -355,8 +428,14 @@ def _s2_search_dirs(env_pilot: pathlib.Path | None) -> list[pathlib.Path]:
     return deduped
 
 
-def find_pilot_model() -> dict[str, Any]:
-    """Discover installed local obuntu-actor GGUF + mmproj and optional obuntu-s2 planner GGUF."""
+def find_pilot_model(*, prefer_pro: bool | None = None) -> dict[str, Any]:
+    """Discover installed local obuntu-actor GGUF + mmproj and optional obuntu-s2 planner GGUF.
+
+    `prefer_pro` picks the 4B actor-pro over the 2B actor when both are installed; by default it
+    follows `pilot_profile()` for this machine.
+    """
+    if prefer_pro is None:
+        prefer_pro = bool(pilot_profile()["prefer_pro"])
     actor_path: pathlib.Path | None = None
     mmproj_path: pathlib.Path | None = None
     partial_actor: pathlib.Path | None = None
@@ -379,7 +458,7 @@ def find_pilot_model() -> dict[str, Any]:
             else:
                 partial_actor, partial_source = env_pilot, "env"
         elif env_pilot.is_dir():
-            ac = _pick_actor_in_dir(env_pilot, allow_any_gguf=True)
+            ac = _pick_actor_in_dir(env_pilot, allow_any_gguf=True, prefer_pro=prefer_pro)
             mm = explicit_mmproj or _pick_mmproj_in_dir(env_pilot, ac)
             if ac is not None and mm is not None:
                 actor_path, mmproj_path, source = ac, mm, "env"
@@ -391,7 +470,7 @@ def find_pilot_model() -> dict[str, Any]:
 
     if actor_path is None or mmproj_path is None:
         for src_label, root_dir in _pilot_search_roots():
-            ac = _pick_actor_in_dir(root_dir)
+            ac = _pick_actor_in_dir(root_dir, prefer_pro=prefer_pro)
             mm = explicit_mmproj or _pick_mmproj_in_dir(root_dir, ac)
             if ac is not None and mm is not None:
                 actor_path, mmproj_path, source = ac, mm, src_label
@@ -448,16 +527,22 @@ def find_pilot_model() -> dict[str, Any]:
     }
 
 
-def pilot_server_argv(port: int = 8099, threads: int = 4, *, info: dict[str, Any] | None = None) -> list[str]:
-    """Return loopback-only (--host 127.0.0.1) llama-server command for discovered obuntu-pilot GGUF + --mmproj."""
+def pilot_server_argv(port: int = 8099, threads: int | None = None, *, info: dict[str, Any] | None = None,
+                      profile: dict[str, Any] | None = None) -> list[str]:
+    """Return loopback-only (--host 127.0.0.1) llama-server command for discovered obuntu-pilot GGUF + --mmproj.
+
+    Flags follow `pilot_profile()` (GPU layers, image-token budget, threads) unless `profile` is given;
+    an explicit `threads` wins over the profile.
+    """
     p = int(port)
     if not (1024 <= p <= 65535):
         raise ValueError(f"Invalid loopback port {port} (expected 1024..65535)")
-    t = int(threads)
+    prof = profile if profile is not None else pilot_profile()
+    t = int(threads) if threads is not None else int(prof["threads"])
     if t < 1:
         raise ValueError(f"Invalid thread count {threads} (expected >= 1)")
 
-    resolved = info if info is not None else find_pilot_model()
+    resolved = info if info is not None else find_pilot_model(prefer_pro=bool(prof["prefer_pro"]))
     actor = str(resolved.get("actor_gguf") or resolved.get("model") or "").strip()
     mmproj = str(resolved.get("mmproj_gguf") or resolved.get("mmproj") or "").strip()
     if not resolved.get("ready") or not actor or not mmproj:
@@ -465,7 +550,7 @@ def pilot_server_argv(port: int = 8099, threads: int = 4, *, info: dict[str, Any
             str(resolved.get("hint") or "Obuntu Pilot model (obuntu-actor GGUF + mmproj) is not installed.")
         )
 
-    return [
+    argv = [
         "llama-server",
         "-m", actor,
         "--mmproj", mmproj,
@@ -473,5 +558,13 @@ def pilot_server_argv(port: int = 8099, threads: int = 4, *, info: dict[str, Any
         "--port", str(p),
         "--threads", str(t),
         "--ctx-size", "4096",
+        "--parallel", "1",
+        "--n-gpu-layers", str(int(prof["gpu_layers"])),
+        "--image-min-tokens", str(int(prof["image_min_tokens"])),
+        "--image-max-tokens", str(int(prof["image_max_tokens"])),
         "--jinja",
     ]
+    if prof.get("flash_attn"):
+        # Quantised KV only pays off (and is only supported for V) with flash attention.
+        argv += ["--flash-attn", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    return argv
