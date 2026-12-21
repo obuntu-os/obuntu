@@ -146,7 +146,13 @@ def draft(source, status, debian=(), exclude=TEST_GLOBS, fetch=get, usns=()):
             data = tarfile.open(t.name).extractfile(member).read()
         patches.append({"name": "obuntu-" + os.path.basename(member), "url": tar_url, "member": member,
                         "sha256": hashlib.sha256(data).hexdigest(), "exclude": exclude})
-    binaries = sorted({b for c in notices for b in c.get("installed_binaries", [])})
+    # Every runtime package of the source, not only the ones the scanned install has: the fix may be
+    # in a library this install lacks (qt6-base: QtXml), and a sibling left on Ubuntu's version would
+    # break strict "= version" dependencies (ffmpeg's -extra alternatives). apt only upgrades what is installed.
+    import routes
+    dsc = routes.ubuntu_dsc(source, top["archive_version"], fetch)
+    binaries = sorted({b for c in notices for b in c.get("installed_binaries", [])}
+                      | set(routes.runtime_binaries(dsc) if dsc else []))
     recipe = {"source": source, "status": "trial", "approved_by": "",
               "archive_version": top["archive_version"], "anchor_esm_version": top["pro_fixed_version"], "respin": 1,
               "usns": sorted(c["usn"] for c in notices), "cves": dict(sorted(cves.items())),

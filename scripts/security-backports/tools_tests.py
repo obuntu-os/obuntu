@@ -80,6 +80,17 @@ class Draft(unittest.TestCase):
         self.assertEqual(r["patches"][0]["sha256"], hashlib.sha256(BODIES[r["patches"][0]["url"]]).hexdigest())
         self.assertEqual(r["binaries"], ["libfoo1"])
 
+    def test_patch_recipes_allow_list_every_runtime_package(self):
+        dsc = ("Format: 3.0 (quilt)\nSource: foo\nPackage-List:\n libfoo1 deb libs optional arch=any\n"
+               " libfoo-extra1 deb libs optional arch=any\n libfoo-dev deb libdevel optional arch=any\n"
+               " foo-doc deb doc optional arch=all\n")
+        bodies = dict(BODIES)
+        bodies["http://archive.ubuntu.com/ubuntu/pool/main/f/foo/foo_1.0-1.dsc"] = dsc.encode()
+        r, _ = dr.draft("foo", STATUS, fetch=lambda u: bodies[u] if u in bodies else (_ for _ in ()).throw(KeyError(u)))
+        self.assertEqual(r["binaries"], ["libfoo-extra1", "libfoo1"])           # no -dev/-doc
+        r, _ = dr.draft("foo", STATUS, fetch=BODIES.__getitem__)                  # archive unreachable: installed ones
+        self.assertEqual(r["binaries"], ["libfoo1"])
+
     def test_partial_by_usn(self):
         r, missing = dr.draft("foo", STATUS, fetch=BODIES.__getitem__, usns=["USN-1-1"])
         self.assertEqual(r["anchor_esm_version"], "1.0-1ubuntu0.1~esm1")      # stays below the later notice's fix
