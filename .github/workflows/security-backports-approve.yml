@@ -24,6 +24,7 @@ jobs:
       contents: write
       pull-requests: write
       actions: write
+      checks: read
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -62,11 +63,8 @@ jobs:
           git add "$recipe" overlay/etc/apt/preferences.d/60-obuntu-security-backports
           git commit -q -m "Security backport approved by the owner (PR #$PR)"
           git push -q origin "HEAD:$HEAD_REF"
-      - name: Merge and publish
+      - name: Merge and publish (after master's required check passed on the approved commit)
         run: |
           set -euo pipefail
-          if gh pr merge "$PR" --squash --delete-branch; then
-            gh workflow run security-backports.yml --ref "$DEFAULT_BRANCH" -f publish=true
-          else
-            gh pr merge "$PR" --squash --auto --delete-branch || true
-          fi
+          # the approval commit was pushed with the workflow token, which starts no checks by itself
+          GITHUB_REPOSITORY="$REPO" ./base/scripts/security-backports/merge-when-verified.sh "$PR"

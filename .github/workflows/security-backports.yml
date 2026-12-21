@@ -186,6 +186,7 @@ jobs:
       pull-requests: write
       issues: write
       actions: write
+      checks: read
     env:
       GH_TOKEN: ${{ github.token }}
       GITHUB_TOKEN: ${{ github.token }}
@@ -303,13 +304,9 @@ jobs:
         if: steps.pr.outputs.url != '' && steps.decide.outputs.decision == 'auto-approve'
         run: |
           set -euo pipefail
-          if gh pr merge "${{ steps.pr.outputs.url }}" --squash --delete-branch; then
-            # pushes made with the workflow token do not start other workflows: ask for the publish run
-            gh workflow run security-backports.yml --ref "$DEFAULT_BRANCH" -f publish=true
-          else
-            gh pr merge "${{ steps.pr.outputs.url }}" --squash --auto --delete-branch || true
-            echo "Could not merge right away (branch protection?); the daily run publishes it once it is merged."
-          fi
+          # master requires verify-and-package, which a pull request made with the workflow token never
+          # starts by itself: dispatch it, wait for it on this commit, merge, then ask for the publish run
+          ./scripts/security-backports/merge-when-verified.sh "${{ steps.pr.outputs.url }}" 
 
   retire:
     # Ubuntu shipped its own fix: drop the recipe from the allow-list (the recipe file stays as
@@ -324,6 +321,7 @@ jobs:
       contents: write
       pull-requests: write
       actions: write
+      checks: read
     env:
       GH_TOKEN: ${{ github.token }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -357,7 +355,7 @@ jobs:
           url="$(gh pr create --base "$DEFAULT_BRANCH" --head "$branch" --label security-backport-pr \
                    --title "Retire security backport: $names" \
                    --body "Ubuntu's archive now has a version of $names at least as new as ours, so apt takes Ubuntu's package and our entry leaves the allow-list. The recipe files stay as history (status retired). Packages of these recipes are removed from the suite by the next APT repository build.")"
-          gh pr merge "$url" --squash --delete-branch || gh pr merge "$url" --squash --auto --delete-branch || true
+          ./scripts/security-backports/merge-when-verified.sh "$url" || { echo "retirement not merged; see the pull request"; exit 1; }
           # prune the retired packages from the release the suite is assembled from
           for b in $(python3 -I -c 'import json,sys; [print(b) for s in json.loads(sys.argv[1]) for b in json.load(open(f"scripts/security-backports/recipes/{s[\"source\"]}.json"))["binaries"]]' '${{ steps.retire.outputs.todo }}'); do
             for a in $(gh release view security-backports --json assets -q '.assets[].name' 2>/dev/null | grep -E "^${b}_" || true); do
