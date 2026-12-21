@@ -15,7 +15,10 @@ PPD only knows power-saver / balanced / performance, so "Cool" and "Balanced" sh
 "balanced". A small root daemon (`obuntu-cooling daemon`, obuntu-cooling.service) keeps the
 chosen mode: it re-applies the platform profile after PPD or a restart reset it, and when the
 person changes PPD's own profile it adopts that as the new mode (power-saver -> Quiet,
-performance -> Performance) instead of overriding them.
+performance -> Performance) instead of overriding them. It says so: the switch is logged and
+saved as "changed", and the Power panel names it. An app that only holds a profile for a while
+(`powerprofilesctl launch`, a game or a benchmark) is followed for that while and never saved
+as the person's choice.
 
 Everything goes through `Env` (filesystem root + command runner) so tests use a fake sysfs.
 """
@@ -26,6 +29,7 @@ import json
 import os
 import pathlib
 import subprocess
+import sys
 import threading
 import time
 
@@ -128,6 +132,36 @@ def ppd_get(env: Env) -> str:
 
 def ppd_set(env: Env, profile: str) -> bool:
     return env.run(["powerprofilesctl", "set", profile])[0] == 0
+
+
+PPD_BUS = ["busctl", "--system", "--json=short", "get-property", "org.freedesktop.UPower.PowerProfiles",
+           "/org/freedesktop/UPower/PowerProfiles", "org.freedesktop.UPower.PowerProfiles", "ActiveProfileHolds"]
+
+
+def ppd_holds(env: Env) -> list[dict]:
+    """Apps holding a PPD profile for now: [{"profile", "app", "reason"}]. Empty when none or unknown."""
+    rc, out, _ = env.run(PPD_BUS)
+    if rc != 0:
+        return []
+    try:
+        data = json.loads(out).get("data") or []
+    except (ValueError, AttributeError):
+        return []
+    holds = []
+    for h in data if isinstance(data, list) else []:
+        if not isinstance(h, dict):
+            continue
+        val = lambda k: str((h.get(k) or {}).get("data", "")) if isinstance(h.get(k), dict) else ""
+        holds.append({"profile": val("Profile"), "app": val("ApplicationId") or "An app", "reason": val("Reason")})
+    return holds
+
+
+def _log(msg: str) -> None:
+    """One line for the journal (the daemon's stderr)."""
+    try:
+        print("obuntu-cooling: " + msg, file=sys.stderr, flush=True)
+    except OSError:
+        pass
 
 
 def adopt_ppd(mode: str, ppd: str) -> str:
@@ -314,7 +348,27 @@ def status(env: Env) -> dict:
         bool(fw.get("pending_flag")) or (bool(st.get("bios_changed")) and st.get("boot_id") == boot_id(env)))
     return {"supported": bool(choices) or bool(ppd), "mode": mode, "chosen": chosen, "platform": plat,
             "ppd": ppd, "options": options, "bios": bios, "restart": pending,
-            "temps": temps(env), "fans": fans(env), "cpu_perf_pct": cpu_perf_pct(env)}
+            "temps": temps(env), "fans": fans(env), "cpu_perf_pct": cpu_perf_pct(env),
+            "changed": _changed_note(st, mode), "held_by": _held_note(env, st, ppd, chosen)}
+
+
+def _changed_note(st: dict, mode: str) -> dict | None:
+    """The last switch Cooling made on its own, while it is still the live mode."""
+    ch = st.get("changed")
+    if not isinstance(ch, dict) or ch.get("to") != mode or ch.get("from") not in MODES:
+        return None
+    return {"from": ch["from"], "from_label": INFO[ch["from"]]["label"], "to": mode,
+            "at": int(ch.get("at") or 0), "why": str(ch.get("why") or "power profile")}
+
+
+def _held_note(env: Env, st: dict, ppd: str, chosen: str) -> dict | None:
+    """An app holding the power profile for now, and the mode that comes back after."""
+    if not st.get("held") or not chosen:
+        return None
+    holds = [h for h in ppd_holds(env) if h["profile"] == ppd]
+    if not holds:
+        return None
+    return {"app": holds[0]["app"], "reason": holds[0]["reason"], "back_to": INFO[chosen]["label"]}
 
 
 # ---------------------------------------------------------------- set
@@ -358,6 +412,8 @@ def apply_root(env: Env, mode: str) -> dict:
     st = load_state(env)
     fw = fw_thermal(env)
     st["mode"] = mode
+    st.pop("changed", None)                       # the person chose it themselves
+    st.pop("held", None)
     if p["bios_skipped"]:
         res["notes"].append("The BIOS thermal mode is protected by a BIOS administrator password; it was left as it is.")
     elif p["bios_value"] and fw:
@@ -377,7 +433,7 @@ def apply_root(env: Env, mode: str) -> dict:
 
 # ---------------------------------------------------------------- daemon: keep the mode, never fight PPD
 def reconcile(env: Env) -> str:
-    """One daemon tick. Returns what it did: '', 'reapplied', 'adopted:<mode>', or 'perf:<pct>'."""
+    """One daemon tick. Returns what it did: '', 'reapplied', 'adopted:<mode>', 'held:<app>' or 'perf:<pct>'."""
     st = load_state(env)
     mode = st.get("mode")
     if mode not in MODES:
@@ -385,13 +441,33 @@ def reconcile(env: Env) -> str:
         return thermal_step(env, live) if live in MODES else ""
     want = platform_for(mode, platform_choices(env))
     if want and platform_profile(env) != want:
-        new = adopt_ppd(mode, ppd_get(env))
-        if new != mode:                           # the person changed PPD's profile: follow it
+        ppd = ppd_get(env)
+        new = adopt_ppd(mode, ppd)
+        if new != mode:
+            holds = [h for h in ppd_holds(env) if h["profile"] == ppd]
+            if holds:                             # an app holds it for a while: follow, never save
+                if st.get("held") != holds[0]["app"]:
+                    _log("%s asked for %s for now (%s); %s comes back when it lets go" % (
+                        holds[0]["app"], INFO[new]["label"], holds[0]["reason"] or "no reason given",
+                        INFO[mode]["label"]))
+                    st["held"] = holds[0]["app"]
+                    save_state(env, st)
+                thermal_step(env, new)
+                return "held:" + holds[0]["app"]
+            # the power profile itself was changed (power menu, obuntu-power, a script): follow it,
+            # and say so, so a hotter laptop is never a mystery
+            _log("the power profile was changed to %s outside Cooling: following it, %s -> %s" % (
+                ppd, INFO[mode]["label"], INFO[new]["label"]))
             st["mode"] = new
+            st["changed"] = {"from": mode, "to": new, "at": int(time.time()), "why": "power profile"}
+            st.pop("held", None)
             save_state(env, st)
             thermal_step(env, new)
             return "adopted:" + new
         if _write(env.path(PLATFORM), want):
+            if st.pop("held", None):
+                _log("the app let go; back to " + INFO[mode]["label"])
+                save_state(env, st)
             thermal_step(env, mode)
             return "reapplied"
     return thermal_step(env, mode)

@@ -1,5 +1,7 @@
 """Tests for power/cooling.py: profile mapping, PPD coordination, firmware attribute detection on a
 fake sysfs, the root half and the daemon. No real sysfs, no pkexec, no powerprofilesctl."""
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -29,6 +31,7 @@ class Fake:
         self.tmp = tempfile.TemporaryDirectory()
         self.root = pathlib.Path(self.tmp.name)
         self.ppd = ppd
+        self.holds = []                                         # [(profile, app, reason)]
         self.calls = []
         if choices is not None:
             w(self.root, c.PLATFORM, platform)
@@ -62,6 +65,10 @@ class Fake:
             plat = {"power-saver": "quiet", "balanced": "balanced", "performance": "performance"}[argv[2]]
             w(self.root, c.PLATFORM, plat)                     # PPD writes the platform profile itself
             return 0, "", ""
+        if argv[:1] == ["busctl"] and argv[-1] == "ActiveProfileHolds":
+            data = [{"Profile": {"type": "s", "data": p}, "ApplicationId": {"type": "s", "data": a},
+                     "Reason": {"type": "s", "data": r}} for p, a, r in self.holds]
+            return 0, json.dumps({"type": "aa{sv}", "data": data}), ""
         return 127, "", "no such command"
 
     def fwval(self):
@@ -243,6 +250,41 @@ class Daemon(unittest.TestCase):
         self.assertEqual(c.load_state(f.env)["mode"], "quiet")
         f.run(["powerprofilesctl", "set", "performance"])
         self.assertEqual(c.reconcile(f.env), "adopted:performance")
+        f.close()
+
+    def test_a_switch_it_follows_is_logged_and_named(self):
+        f = Fake(platform="cool", ppd="balanced")
+        c.save_state(f.env, {"mode": "cool"})
+        f.run(["powerprofilesctl", "set", "performance"])          # a script or the power menu
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(c.reconcile(f.env), "adopted:performance")
+        self.assertIn("changed to performance outside Cooling", err.getvalue())
+        ch = c.status(f.env)["changed"]
+        self.assertEqual((ch["from"], ch["to"], ch["from_label"]), ("cool", "performance", "Cool"))
+        with contextlib.redirect_stderr(io.StringIO()):
+            c.apply_root(f.env, "cool")                            # choosing it again clears the note
+        self.assertIsNone(c.status(f.env)["changed"])
+        f.close()
+
+    def test_an_app_holding_performance_is_followed_but_never_saved(self):
+        f = Fake(platform="cool", ppd="balanced")
+        c.save_state(f.env, {"mode": "cool"})
+        f.holds = [("performance", "bench.py", "GPU benchmark")]
+        f.run(["powerprofilesctl", "set", "performance"])
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(c.reconcile(f.env), "held:bench.py")
+            self.assertEqual(c.reconcile(f.env), "held:bench.py")
+        self.assertEqual(err.getvalue().count("asked for Performance"), 1)   # said once, not every tick
+        self.assertEqual(c.load_state(f.env)["mode"], "cool")
+        self.assertEqual(f.plat(), "performance")                  # not fought while held
+        self.assertEqual(c.status(f.env)["held_by"]["back_to"], "Cool")
+        f.holds = []
+        f.run(["powerprofilesctl", "set", "balanced"])             # PPD drops the hold
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(c.reconcile(f.env), "reapplied")
+        self.assertEqual(f.plat(), "cool")
+        self.assertNotIn("held", c.load_state(f.env))
         f.close()
 
     def test_idle_without_a_saved_mode(self):
