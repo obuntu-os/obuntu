@@ -48,5 +48,23 @@ def filter_diff(text, exclude):
     return header + "".join(kept)
 
 
+def is_patch(data):
+    """True for a unified diff (git format-patch or plain), False for an HTML page, a bot check or
+    an error text: those must never be pinned as a fix patch."""
+    head = data.lstrip()[:512].lower()
+    if head.startswith(b"<") or b"<html" in head or b"<!doctype" in head:
+        return False
+    return (bool(re.search(rb"^(diff --git |--- \S)", data, re.M)) and bool(re.search(rb"^\+\+\+ \S", data, re.M))
+            and bool(re.search(rb"^@@ ", data, re.M)))
+
+
+def change_key(data):
+    """What a patch changes (its added and removed lines), ignoring headers, hunk positions and
+    context: the same fix cherry-picked to two branches has the same key."""
+    import hashlib
+    lines = [l for l in data.splitlines() if l[:1] in (b"+", b"-") and not l.startswith((b"+++ ", b"--- "))]
+    return hashlib.sha256(b"\n".join(lines)).hexdigest()
+
+
 if __name__ == "__main__":
     sys.stdout.write(filter_diff(sys.stdin.read(), sys.argv[1:]))

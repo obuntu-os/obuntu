@@ -24,6 +24,7 @@ were only partly in the new release, feature releases, or a disabled policy all 
   pipeline.py retire   [--recipes DIR] [--archive-versions FILE] [--apply] [--today YYYY-MM-DD]
   pipeline.py unpublished --index FILE|URL     (approved recipes not in the published suite yet, split auto / owner)
   pipeline.py files-ok FILE...
+  pipeline.py fingerprint --status status.json SOURCE   (the "stuck" marker: newest esm and CVEs with a known fix)
 """
 import argparse
 import datetime
@@ -43,7 +44,9 @@ REQUIRED_GATES = ("patches", "build", "tests", "closure", "abi", "smoke")
 DEFAULT_POLICY = {"enabled": True, "blocked": {}, "auto_approve_routes": [], "auto_retire": True, "max_new_per_run": 3,
                   "require_gates": list(REQUIRED_GATES)}
 ALLOWED_PR_FILES = (re.compile(r"^scripts/security-backports/recipes/[a-z0-9][a-z0-9+.\-]*\.json$"),
-                    re.compile(r"^overlay/etc/apt/preferences\.d/60-obuntu-security-backports$"))
+                    re.compile(r"^overlay/etc/apt/preferences\.d/60-obuntu-security-backports$"),
+                    # a hand-ported patch the recipe names (data, never run; the owner reads it in the pull request)
+                    re.compile(r"^scripts/security-backports/patches/[a-z0-9][a-z0-9+.\-]*/[A-Za-z0-9][A-Za-z0-9+._\-]*\.patch$"))
 
 
 def load_policy(path=POLICY):
@@ -89,11 +92,46 @@ def route_label(recipe):
 
 # --- plan ---------------------------------------------------------------------------------------
 
+def known_fixes(notices):
+    """CVEs of these notices with a known fix commit."""
+    return {cve for c in notices for cve, info in c.get("cves", {}).items() if info.get("fix_commits")}
+
+
+def fingerprint(status, source):
+    """"<newest esm>:<CVEs with a known fix>" for a package: the stuck marker. A stuck package is
+    tried again when either number grows (a newer notice, or a fix commit for a CVE turned up)."""
+    notices = [c for c in status.get("candidates", []) if c["source"] == source and not c.get("covered_by_backport")]
+    top = max([esm_n(c["pro_fixed_version"]) for c in notices] or [0])
+    return f"{top}:{len(known_fixes(notices))}"
+
+
+def _stuck(source, top, known, stuck):
+    for x in stuck:
+        parts = x.split(":")
+        if parts[0] != source or len(parts) < 2:
+            continue
+        n = int(parts[1] or 0)
+        k = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else None
+        if top <= n and (k is None or known <= k):
+            return True
+    return False
+
+
+def blocked_kind(entry):
+    """policy.json "blocked": a string blocks the package; {"routes": [...], "reason": ...} blocks only
+    those routes. When only point-release routes are blocked, the patch route may still be tried."""
+    if isinstance(entry, dict) and entry.get("routes"):
+        if set(entry["routes"]) <= {"debian-rebuild", "upstream-point-release"}:
+            return "patch"
+    return None
+
+
 def plan(status, recipes, open_branches=(), policy=None, stuck=()):
     """Packages to build now. status: the watcher's status.json; recipes: {source: recipe}.
 
-    stuck: ["source:N", ...] packages whose last attempt found no route at notice esm<N>; they are
-    left alone until a newer notice arrives (otherwise they would use up every run)."""
+    stuck: ["source:N[:K]", ...] packages whose last attempt found no route at notice esm<N> with K
+    CVEs that had a known fix; they are left alone until a newer notice or a new fix turns up
+    (otherwise they would use up every run)."""
     policy = policy or load_policy()
     pending = {}
     for c in status.get("candidates", []):
@@ -102,27 +140,44 @@ def plan(status, recipes, open_branches=(), policy=None, stuck=()):
     work = []
     blocked = policy.get("blocked", {})
     for source in sorted(pending):
+        kind = None
         if source in blocked:
-            continue                                      # the owner decided (policy.json "blocked"): not built again until removed
+            kind = blocked_kind(blocked[source])
+            if kind is None:
+                continue                                  # the owner decided (policy.json "blocked"): not built again until removed
         notices = pending[source]
         top = max(esm_n(c["pro_fixed_version"]) for c in notices)
+        known = known_fixes(notices)
         r = recipes.get(source)
         if f"backport/{source}" in set(open_branches):
             continue                                      # one pull request per package at a time
-        if f"{source}:{top}" in set(stuck) or any(x.startswith(source + ":") and int(x.split(":")[1] or 0) >= top for x in stuck):
+        if _stuck(source, top, len(known), stuck):
             continue
+        part = (r or {}).get("evidence", {}).get("partial") if (r or {}).get("version_scheme") == "partial" else None
         if r is None:
             action, reason = "draft", "new Pro-only notice, no recipe yet"
         elif r.get("status") == "retired":
             action, reason = "draft", "a new Pro-only notice appeared after the recipe was retired"
+        elif part and top <= int(part.get("seen_top_esm", 0)) and not (known & set(part.get("uncovered_cves", []))):
+            # a partial backport: the later notices still have CVEs without a known fix
+            if r.get("status") == "trial":
+                action, reason = "build-existing", "trial recipe not built by the pipeline yet"
+            else:
+                continue
+        elif part and known & set(part.get("uncovered_cves", [])):
+            action, reason = "redraft", ("a fix is now known for " + ", ".join(sorted(known & set(part["uncovered_cves"])))
+                                         + " (the partial backport can cover more)")
         elif esm_n(r["anchor_esm_version"]) < top:
             action, reason = "redraft", f"a newer notice (esm{top}) than the recipe covers (esm{esm_n(r['anchor_esm_version'])})"
         elif r.get("status") == "trial":
             action, reason = "build-existing", "trial recipe not built by the pipeline yet"
         else:
             continue                                      # approved and current: the publish job owns it
-        work.append({"source": source, "action": action, "reason": reason,
-                     "usns": sorted(c["usn"] for c in notices)})
+        item = {"source": source, "action": action, "reason": reason, "usns": sorted(c["usn"] for c in notices)}
+        if kind:
+            item["kind"] = kind
+            item["reason"] += f" (point-release routes blocked in policy.json: {kind} route only)"
+        work.append(item)
     return work[: int(policy.get("max_new_per_run", 3))]
 
 
@@ -169,6 +224,8 @@ def decide(recipe, gates, policy):
                        + ", ".join(a.get("symbol") or a.get("symbol_regex") for a in recipe["abi_allow_removed"]))
     if ev.get("feature_release"):
         reasons.append("feature release, not a point release: " + ev["feature_release"])
+    if any(p.get("path") or p.get("ported_from") for p in recipe.get("patches", [])):
+        reasons.append("a hand-ported patch is part of the recipe (a person reads it)")
     if recipe.get("tests") == "none":
         reasons.append("recipe says the package has no test suite")
     if recipe.get("status") == "approved":
@@ -228,6 +285,15 @@ def body(recipe, gates, decision, reasons):
             lines.append(f"* **Internal symbol removed (reviewed in the recipe):** `{a['library']}` `{a.get('symbol') or a.get('symbol_regex')}`: {a['reason']}")
     else:
         lines.append("* **Patches:** " + ", ".join(f"`{p['name']}`" for p in recipe.get("patches", [])))
+        for p in recipe.get("patches", []):
+            if p.get("ported_from"):
+                lines.append(f"* **Hand-ported:** `{p['name']}` from {p['ported_from']['url']}: {p['ported_from']['change']}")
+    lines.append(f"* **Obuntu version:** `{our_version(recipe)}`")
+    part = ev.get("partial") if recipe.get("version_scheme") == "partial" else None
+    if part:
+        lines.append(f"* **Partial backport:** fixes {', '.join(part['covered_usns'])}. Still open (no fix known for "
+                     f"{', '.join(part['uncovered_cves'])}): {', '.join(part['later_usns'])}. The version stays below "
+                     "those notices' fixed versions, so `obuntu-security vulns` and scanners keep reporting them.")
     lines += ["", "### Decision", ""]
     if decision == "auto-approve":
         lines.append("All gates passed and the policy allows this route to approve itself: this pull request is approved "
@@ -262,7 +328,7 @@ def our_version(recipe):
         return pointrelease.point_version(recipe["archive_version"], recipe["upstream"]["version"], recipe.get("respin", 1))
     sys.path.insert(0, HERE)
     import obvers
-    return obvers.backport_version(recipe["anchor_esm_version"], recipe.get("respin", 1))
+    return obvers.make_version(recipe["anchor_esm_version"], recipe.get("respin", 1), recipe.get("version_scheme", "full"))
 
 
 def retire_plan(recipes, archive_versions, cmp=dpkg_cmp):
@@ -380,6 +446,7 @@ def main(argv=None):
     p = sub.add_parser("unpublished"); p.add_argument("--recipes", default=RECIPES); p.add_argument("--index", required=True,
                                                                                        help="file or URL of the suite's Packages index")
     p = sub.add_parser("files-ok"); p.add_argument("files", nargs="*")
+    p = sub.add_parser("fingerprint"); p.add_argument("--status", required=True); p.add_argument("source")
     a = ap.parse_args(argv)
 
     if a.cmd == "plan":
@@ -428,6 +495,8 @@ def main(argv=None):
             print(f"cannot read the published suite's index ({e}): publishing nothing this run", file=sys.stderr)
             return 1
         print(json.dumps(unpublished(load_recipes(a.recipes), text)))
+    elif a.cmd == "fingerprint":
+        print(fingerprint(json.load(open(a.status)), a.source))
     elif a.cmd == "files-ok":
         ok, bad = files_ok(a.files)
         if not ok:

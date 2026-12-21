@@ -33,6 +33,26 @@ def backport_version(esm_version: str, respin: int = 1) -> str:
     return esm_version[: last.start()] + token + esm_version[last.end():]
 
 
+def partial_version(esm_version: str, respin: int = 1) -> str:
+    """A PARTIAL backport: it fixes the notices up to this ESM version, but a later notice of the
+    same package is not fixed yet. "+obuntuN" after the whole ESM version sorts just above it and
+    below the next ESM version (~esm1+obuntu1 < ~esm2), so the later notice stays flagged.
+    (backport_version would be wrong here: "~obuntu1" sorts above "~esm2", 'o' > 'e'.)"""
+    if not re.search(r"esm\d+", esm_version):
+        raise ValueError(f"not an ESM version: {esm_version}")
+    return f"{esm_version}+obuntu{respin}"
+
+
+def next_esm(esm_version: str) -> str:
+    """The version a later notice's ESM fix would have (esmN -> esmN+1)."""
+    m = list(re.finditer(r"esm(\d+)", esm_version))[-1]
+    return esm_version[: m.start(1)] + str(int(m.group(1)) + 1) + esm_version[m.end(1):]
+
+
+def make_version(esm_version: str, respin: int = 1, scheme: str = "full") -> str:
+    return partial_version(esm_version, respin) if scheme == "partial" else backport_version(esm_version, respin)
+
+
 def _cmp(a: str, op: str, b: str) -> bool:
     return subprocess.run(["dpkg", "--compare-versions", a, op, b]).returncode == 0
 
@@ -54,8 +74,11 @@ def future_archive_versions(archive_version: str, esm_version: str):
     return sorted(out)
 
 
-def check(archive_version: str, esm_version: str, ours: str):
+def check(archive_version: str, esm_version: str, ours: str, scheme: str = "full"):
     problems = []
+    if scheme == "partial" and not _cmp(ours, "lt", next_esm(esm_version)):
+        problems.append(f"{ours} is a partial backport but sorts above the next notice's fix {next_esm(esm_version)} "
+                        "(it would hide a notice it does not fix)")
     if not _cmp(ours, "gt", archive_version):
         problems.append(f"{ours} is not above archive {archive_version}")
     if not _cmp(ours, "ge", esm_version):
@@ -71,9 +94,10 @@ def check(archive_version: str, esm_version: str, ours: str):
 if __name__ == "__main__":
     if len(sys.argv) >= 3 and sys.argv[1] == "make":
         esm = sys.argv[2]
-        print(backport_version(esm, int(sys.argv[3]) if len(sys.argv) > 3 else 1))
+        print(make_version(esm, int(sys.argv[3]) if len(sys.argv) > 3 else 1, sys.argv[4] if len(sys.argv) > 4 else "full"))
     elif len(sys.argv) >= 4 and sys.argv[1] == "check":
-        probs = check(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else backport_version(sys.argv[3]))
+        scheme = sys.argv[5] if len(sys.argv) > 5 else "full"
+        probs = check(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else make_version(sys.argv[3], 1, scheme), scheme)
         for p in probs:
             print("FAIL:", p)
         sys.exit(1 if probs else 0)
@@ -90,10 +114,15 @@ if __name__ == "__main__":
         ]
         bad = 0
         for arch, esm in cases:
-            ours = backport_version(esm)
-            probs = check(arch, esm, ours)
-            print(("ok  " if not probs else "FAIL"), arch, "|", esm, "->", ours, *probs)
-            bad += bool(probs)
+            for scheme in ("full", "partial"):
+                ours = make_version(esm, 1, scheme)
+                probs = check(arch, esm, ours, scheme)
+                print(("ok  " if not probs else "FAIL"), scheme, arch, "|", esm, "->", ours, *probs)
+                bad += bool(probs)
+            # a full backport claims every later notice too; that is why partial ones need their own scheme
+            if not _cmp(backport_version(esm), "gt", next_esm(esm)):
+                print("FAIL full scheme no longer sorts above the next ESM version: revisit partial_version")
+                bad += 1
         sys.exit(1 if bad else 0)
     else:
         print("usage: obvers.py make <esm-version> [respin] | check <archive> <esm> [ours] | selftest", file=sys.stderr)
