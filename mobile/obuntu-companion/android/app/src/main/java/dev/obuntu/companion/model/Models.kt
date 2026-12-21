@@ -249,7 +249,17 @@ data class DesktopNotification(
             urgency = o.optInt("urgency", 1),
             onScreen = o.optBoolean("on_screen", false)
         )
+
+        private val SECURITY_WORDS = Regex(
+            "malware|virus|threat|quarantin|rootkit|security|vulnerab|exploit|attack|intrusion|breach|firewall|" +
+                "unauthori[sz]ed|failed login|failed sign|suspicious|ransom|phishing",
+            RegexOption.IGNORE_CASE
+        )
     }
+
+    /** Security alerts (malware found, failed security checks, critical notifications) also ring on the phone. */
+    val isSecurity: Boolean
+        get() = urgency >= 2 || SECURITY_WORDS.containsMatchIn("$app $title $body")
 }
 
 data class NativeInfo(
