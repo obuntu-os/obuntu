@@ -43,6 +43,38 @@ pub enum Location {
     Computed { get: Closure, set: Closure, value_type: usize },
     /// `Binding.constant(_:)`.
     Constant(Value),
+    /// `$model.property`: a property of a reference-type model, through a key path.
+    ObjectMember { object: usize, keypath: usize, value_type: usize },
+    /// `$binding.property`: part of another location's value, through a key path.
+    Member { parent: usize, parent_type: usize, keypath: usize, value_type: usize },
+}
+
+impl Drop for Location {
+    fn drop(&mut self) {
+        match self {
+            Location::ObjectMember { object, keypath, .. } => {
+                crate::swift::release_object(*object);
+                crate::swift::release_object(*keypath);
+            }
+            Location::Member { parent, keypath, .. } => {
+                crate::swift::release_object(*parent);
+                crate::swift::release_object(*keypath);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Reads through key path `kp` from the root at `root` into `dst`. A key path the runtime
+/// cannot follow leaves a zeroed value and says so in the trace.
+fn keypath_read(kp: usize, root: usize, root_is_object: bool, dst: usize, value_type: usize) {
+    if !obuntu_abi_swift::keypath::read(kp, root, root_is_object, dst, value_type) {
+        if crate::trace() {
+            eprintln!("[swiftui] key path {kp:#x} could not be read");
+        }
+        let size = obuntu_abi_swift::metadata::metadata_size(value_type as *const c_void);
+        unsafe { std::ptr::write_bytes(dst as *mut u8, 0, size) };
+    }
 }
 
 /// Monotonic generation bumped by every state write; hosting views re-evaluate when it
@@ -78,6 +110,14 @@ impl Location {
             Location::Computed { get, .. } => {
                 get.call(dst, &[], &[]);
             }
+            Location::ObjectMember { object, keypath, value_type } => {
+                let root = [*object];
+                keypath_read(*keypath, root.as_ptr() as usize, true, dst, *value_type);
+            }
+            Location::Member { parent, parent_type, keypath, value_type } => {
+                let mut whole = Value::init_with(*parent_type, |p| location(*parent).expect("parent location").read(p));
+                keypath_read(*keypath, whole.ptr(), false, dst, *value_type);
+            }
         }
     }
 
@@ -93,6 +133,23 @@ impl Location {
             Location::Computed { set, .. } => {
                 set.call(0, &[src as u64], &[]);
                 crate::host::invalidate_all();
+            }
+            Location::ObjectMember { object, keypath, value_type } => {
+                let root = [*object];
+                let mut v = Value::copy_from(*value_type, src);
+                if obuntu_abi_swift::keypath::write(*keypath, root.as_ptr() as usize, true, v.ptr(), *value_type) {
+                    v.discard();
+                }
+                crate::host::invalidate_all();
+            }
+            Location::Member { parent, parent_type, keypath, value_type } => {
+                let Some(p) = location(*parent) else { return };
+                let mut whole = Value::init_with(*parent_type, |w| p.read(w));
+                let mut v = Value::copy_from(*value_type, src);
+                if obuntu_abi_swift::keypath::write(*keypath, whole.ptr(), false, v.ptr(), *value_type) {
+                    v.discard();
+                    p.write(whole.ptr());
+                }
             }
         }
     }
@@ -299,6 +356,31 @@ extern "C" fn focus_projected(f: &mut SwiftFrame) {
     obuntu_abi_swift::metadata::value_copy(meta as *const c_void, f.indirect as *mut u8, f.self_ as *const u8);
 }
 
+/// Reads the value of the `FocusState<V>.Binding` at `ptr` (type `binding_meta`).
+pub fn focus_binding_read(ptr: usize, binding_meta: usize, dst: usize) {
+    let state_meta = generic(FOCUS_STATE, &[arg(binding_meta, 0)]);
+    let (value_ptr, value_type, loc) = focus_parts(ptr, state_meta);
+    match loc {
+        Some(l) => l.read(dst),
+        None => obuntu_abi_swift::metadata::value_copy(value_type as *const c_void, dst as *mut u8, value_ptr as *const u8),
+    }
+}
+
+/// Writes (copies) `src` through the `FocusState<V>.Binding` at `ptr`.
+pub fn focus_binding_write(ptr: usize, binding_meta: usize, src: usize) {
+    let state_meta = generic(FOCUS_STATE, &[arg(binding_meta, 0)]);
+    if let (_, _, Some(l)) = focus_parts(ptr, state_meta) {
+        l.write(src);
+    }
+}
+
+/// Stores the focus state's reset value (`false` / `nil`: nothing focused).
+pub fn focus_binding_reset(ptr: usize, binding_meta: usize) {
+    let state_meta = generic(FOCUS_STATE, &[arg(binding_meta, 0)]);
+    let offs = crate::core_types::field_offsets(state_meta);
+    focus_binding_write(ptr, binding_meta, ptr + offs[2]);
+}
+
 /// `FocusState.Binding.wrappedValue` get/set: through the wrapped state.
 extern "C" fn focus_binding_get(f: &mut SwiftFrame) {
     let state_meta = generic(FOCUS_STATE, &[arg(f.arg(0) as usize, 0)]);
@@ -434,6 +516,35 @@ extern "C" fn binding_init_get_set(f: &mut SwiftFrame) {
     crate::swift::release_object(obj);
 }
 
+/// `ObservedObject.Wrapper[dynamicMember:]` / `Bindable[dynamicMember:]` getter: a binding
+/// to a property of the model object. Key path, `Self`, `Subject`; the object is `self`.
+extern "C" fn object_member_binding(f: &mut SwiftFrame) {
+    let (kp, value_type, object) = (f.arg(0) as usize, f.arg(2) as usize, f.self_ as usize);
+    crate::swift::retain_object(kp);
+    crate::swift::retain_object(object);
+    let obj = new_box(Location::ObjectMember { object, keypath: kp, value_type });
+    make_binding(f.indirect as usize, value_type, obj);
+    crate::swift::release_object(obj);
+}
+
+/// `Binding[dynamicMember:]` getter: a binding to part of this binding's value. Key path,
+/// `Self` (`Binding<Value>`), `Subject`; self by address.
+extern "C" fn binding_member(f: &mut SwiftFrame) {
+    let (kp, self_meta, value_type) = (f.arg(0) as usize, f.arg(1) as usize, f.arg(2) as usize);
+    let offs = crate::core_types::field_offsets(self_meta);
+    let parent_type = arg(self_meta, 0);
+    let parent = unsafe { *((f.self_ as usize + offs[1]) as *const usize) };
+    let parent = if location(parent).is_some() {
+        retain(parent)
+    } else {
+        new_box(Location::Constant(Value::copy_from(parent_type, f.self_ as usize + offs[2])))
+    };
+    crate::swift::retain_object(kp);
+    let obj = new_box(Location::Member { parent, parent_type, keypath: kp, value_type });
+    make_binding(f.indirect as usize, value_type, obj);
+    crate::swift::release_object(obj);
+}
+
 /// `Binding.constant(_:)`: value (indirect), `Value`.
 extern "C" fn binding_constant(f: &mut SwiftFrame) {
     let value_type = f.arg(1) as usize;
@@ -459,6 +570,9 @@ extern "C" fn binding_projected(f: &mut SwiftFrame) {
 }
 
 crate::swift_fns! {
+    "_$s7SwiftUI14ObservedObjectV7WrapperV13dynamicMemberAA7BindingVyqd__Gs24ReferenceWritableKeyPathCyxqd__G_tcluig" => obuntu_sui_obs_member: object_member_binding,
+    "_$s7SwiftUI8BindableVAARlzClE13dynamicMemberAA7BindingVyqd__Gs24ReferenceWritableKeyPathCyxqd__G_tcluig" => obuntu_sui_bindable_member: object_member_binding,
+    "_$s7SwiftUI7BindingV13dynamicMemberACyqd__Gs15WritableKeyPathCyxqd__G_tcluig" => obuntu_sui_binding_member: binding_member,
     "_$s7SwiftUI5StateV12wrappedValueACyxGx_tcfC" => obuntu_sui_state_init: state_init,
     "_$s7SwiftUI9LazyStateV12wrappedValueACyxGxyXA_tcfC" => obuntu_sui_lazy_init: lazy_state_init,
     "_$s7SwiftUI10FocusStateVACySbGycSbRszrlufC" => obuntu_sui_focus_init_bool: focus_init_bool,

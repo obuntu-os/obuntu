@@ -47,7 +47,7 @@ pub fn define_types() {
     define("7SwiftUI8GridItemV4SizeO", "Size", Layout::Object);
     define("7SwiftUI8GridItemV", "GridItem", Layout::Object);
     define("7SwiftUI18ColorRenderingModeO", "ColorRenderingMode", Layout::Cases(3));
-    define("7SwiftUI9BlendModeO", "BlendMode", Layout::Cases(24));
+    define("7SwiftUI9BlendModeO", "BlendMode", Layout::Cases(21));
     define("7SwiftUI8KeyPressV6ResultO", "Result", Layout::Cases(2));
     define("7SwiftUI13DropOperationO", "DropOperation", Layout::Cases(4));
     define("7SwiftUI15AsyncImagePhaseO", "AsyncImagePhase", Layout::Object);
@@ -268,6 +268,38 @@ extern "C" fn linear_gradient(f: &mut SwiftFrame) {
     }
 }
 
+/// `RadialGradient(gradient:center:startRadius:endRadius:)`: gradient word, `UnitPoint`,
+/// two radii.
+extern "C" fn radial_gradient(f: &mut SwiftFrame) {
+    crate::swift::retain_object(f.arg(0) as usize);
+    let d = f.indirect as *mut u64;
+    unsafe {
+        *d = f.arg(0);
+        for i in 0..4 {
+            *d.add(1 + i) = f.f64_arg(i).to_bits();
+        }
+    }
+}
+
+/// `AngularGradient(gradient:center:angle:)`: a full turn starting at `angle` (radians).
+extern "C" fn angular_gradient(f: &mut SwiftFrame) {
+    crate::swift::retain_object(f.arg(0) as usize);
+    let start = f.f64_arg(2);
+    let d = f.indirect as *mut u64;
+    unsafe {
+        *d = f.arg(0);
+        *d.add(1) = f.f64_arg(0).to_bits();
+        *d.add(2) = f.f64_arg(1).to_bits();
+        *d.add(3) = start.to_bits();
+        *d.add(4) = (start + std::f64::consts::TAU).to_bits();
+    }
+}
+
+/// `AngularGradient(gradient:center:startAngle:endAngle:)`.
+extern "C" fn angular_gradient_range(f: &mut SwiftFrame) {
+    radial_gradient(f);
+}
+
 /// `AnyShapeStyle(_ style: S)`: style (owned, by address), `S`.
 extern "C" fn any_shape_style(f: &mut SwiftFrame) {
     let paint = crate::styles::read_shape_style(f.arg(0) as usize, f.arg(1) as usize);
@@ -400,6 +432,9 @@ crate::swift_fns! {
     "_$s7SwiftUI8GradientV5stopsACSayAC4StopVG_tcfC" => obuntu_sui_gradient_stops: gradient_stops,
     "_$s7SwiftUI8GradientV4StopV5color8locationAeA5ColorV_12CoreGraphics7CGFloatVtcfC" => obuntu_sui_gradient_stop: gradient_stop,
     "_$s7SwiftUI14LinearGradientV8gradient10startPoint03endG0AcA0D0V_AA04UnitG0VAJtcfC" => obuntu_sui_linear_gradient: linear_gradient,
+    "_$s7SwiftUI14RadialGradientV8gradient6center11startRadius03endH0AcA0D0V_AA9UnitPointV12CoreGraphics7CGFloatVANtcfC" => obuntu_sui_radial_gradient: radial_gradient,
+    "_$s7SwiftUI15AngularGradientV8gradient6center5angleAcA0D0V_AA9UnitPointVAA5AngleVtcfC" => obuntu_sui_angular_gradient: angular_gradient,
+    "_$s7SwiftUI15AngularGradientV8gradient6center10startAngle03endH0AcA0D0V_AA9UnitPointVAA0H0VAMtcfC" => obuntu_sui_angular_gradient_range: angular_gradient_range,
     "_$s7SwiftUI13AnyShapeStyleVyACxcAA0dE0RzlufC" => obuntu_sui_any_shape_style: any_shape_style,
     "_$s7SwiftUI8MaterialV7regularACvgZ" => obuntu_sui_material_regular: material_regular,
     "_$s7SwiftUI8MaterialV9ultraThinACvgZ" => obuntu_sui_material_thin: material_thin,
@@ -434,9 +469,28 @@ const CASES: &[(&str, u32)] = &[
     ("_$s7SwiftUI18ColorRenderingModeO9nonLinearyA2CmFWC", 0),
     ("_$s7SwiftUI18RoundedCornerStyleO8circularyA2CmFWC", 0),
     ("_$s7SwiftUI18RoundedCornerStyleO10continuousyA2CmFWC", 1),
+    // `BlendMode`, in declaration order (the renderer reads these indices).
+    ("_$s7SwiftUI9BlendModeO6normalyA2CmFWC", 0),
     ("_$s7SwiftUI9BlendModeO8multiplyyA2CmFWC", 1),
-    ("_$s7SwiftUI9BlendModeO10plusDarkeryA2CmFWC", 16),
-    ("_$s7SwiftUI9BlendModeO11plusLighteryA2CmFWC", 17),
+    ("_$s7SwiftUI9BlendModeO6screenyA2CmFWC", 2),
+    ("_$s7SwiftUI9BlendModeO7overlayyA2CmFWC", 3),
+    ("_$s7SwiftUI9BlendModeO6darkenyA2CmFWC", 4),
+    ("_$s7SwiftUI9BlendModeO7lightenyA2CmFWC", 5),
+    ("_$s7SwiftUI9BlendModeO10colorDodgeyA2CmFWC", 6),
+    ("_$s7SwiftUI9BlendModeO9colorBurnyA2CmFWC", 7),
+    ("_$s7SwiftUI9BlendModeO9softLightyA2CmFWC", 8),
+    ("_$s7SwiftUI9BlendModeO9hardLightyA2CmFWC", 9),
+    ("_$s7SwiftUI9BlendModeO10differenceyA2CmFWC", 10),
+    ("_$s7SwiftUI9BlendModeO9exclusionyA2CmFWC", 11),
+    ("_$s7SwiftUI9BlendModeO3hueyA2CmFWC", 12),
+    ("_$s7SwiftUI9BlendModeO10saturationyA2CmFWC", 13),
+    ("_$s7SwiftUI9BlendModeO5coloryA2CmFWC", 14),
+    ("_$s7SwiftUI9BlendModeO10luminosityyA2CmFWC", 15),
+    ("_$s7SwiftUI9BlendModeO10sourceAtopyA2CmFWC", 16),
+    ("_$s7SwiftUI9BlendModeO15destinationOveryA2CmFWC", 17),
+    ("_$s7SwiftUI9BlendModeO14destinationOutyA2CmFWC", 18),
+    ("_$s7SwiftUI9BlendModeO10plusDarkeryA2CmFWC", 19),
+    ("_$s7SwiftUI9BlendModeO11plusLighteryA2CmFWC", 20),
     ("_$s7SwiftUI8KeyPressV6ResultO7handledyA2EmFWC", 0),
     ("_$s7SwiftUI8KeyPressV6ResultO7ignoredyA2EmFWC", 1),
     ("_$s7SwiftUI13DropOperationO4moveyA2CmFWC", 2),

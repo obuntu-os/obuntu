@@ -2039,8 +2039,14 @@ fn populate_generic_class_vtable(meta_base: *mut u8, description: *const c_void)
 /// Instantiates metadata for a runtime-defined generic type from its generic arguments.
 pub type HostGenericInstantiator = fn(desc: *const c_void, args: &[usize]) -> *const c_void;
 
+/// The witness tables a host generic type keeps after its type arguments (one per
+/// protocol requirement on its generic parameters), computed from the type arguments.
+pub type HostKeyWitnesses = fn(desc: *const c_void, type_args: &[usize]) -> Vec<usize>;
+
 struct HostGenericType {
     num_args: usize,
+    num_witnesses: usize,
+    witnesses: Option<HostKeyWitnesses>,
     instantiate: HostGenericInstantiator,
     cache: HashMap<Vec<usize>, usize>,
 }
@@ -2056,8 +2062,67 @@ fn host_generic_types() -> &'static Mutex<HashMap<usize, HostGenericType>> {
 pub fn register_host_generic_type(desc: *const c_void, num_args: usize, instantiate: HostGenericInstantiator) {
     host_generic_types().lock().unwrap().insert(
         desc as usize,
-        HostGenericType { num_args, instantiate, cache: HashMap::new() },
+        HostGenericType { num_args, num_witnesses: 0, witnesses: None, instantiate, cache: HashMap::new() },
     );
+}
+
+/// Like [`register_host_generic_type`] for a type whose generic parameters have protocol
+/// requirements: its key arguments (what metadata accessors and `swift_getGenericMetadata`
+/// receive, and what its metadata stores before the field offsets) are the `num_args` type
+/// arguments followed by `num_witnesses` witness tables, which `witnesses` computes when
+/// only the types are known.
+pub fn register_host_generic_type_with_witnesses(
+    desc: *const c_void,
+    num_args: usize,
+    num_witnesses: usize,
+    witnesses: HostKeyWitnesses,
+    instantiate: HostGenericInstantiator,
+) {
+    host_generic_types().lock().unwrap().insert(
+        desc as usize,
+        HostGenericType { num_args, num_witnesses, witnesses: Some(witnesses), instantiate, cache: HashMap::new() },
+    );
+}
+
+/// Number of key arguments (type arguments, then witness tables) of a host generic type.
+pub fn host_generic_key_count(desc: *const c_void) -> Option<usize> {
+    host_generic_types().lock().unwrap().get(&(desc as usize)).map(|t| t.num_args + t.num_witnesses)
+}
+
+/// The full key arguments of host generic type `desc` given its type arguments (or the
+/// complete key arguments, which are returned as they are).
+pub fn host_generic_key_args(desc: *const c_void, type_args: &[usize]) -> Option<Vec<usize>> {
+    let (n, w, witnesses) = {
+        let map = host_generic_types().lock().unwrap();
+        let t = map.get(&(desc as usize))?;
+        (t.num_args, t.num_witnesses, t.witnesses)
+    };
+    if type_args.len() >= n + w {
+        return Some(type_args[..n + w].to_vec());
+    }
+    let mut key: Vec<usize> = type_args.iter().copied().chain(std::iter::repeat(0)).take(n).collect();
+    if let Some(f) = witnesses {
+        let mut wts = f(desc, &key);
+        wts.resize(w, 0);
+        key.extend(wts);
+    }
+    Some(key)
+}
+
+fn host_generic_names() -> &'static Mutex<HashMap<String, usize>> {
+    static MAP: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Names a host generic type by its mangled nominal name (`s6ResultO`), so type names
+/// that spell it out (rather than referencing its descriptor) bind it too.
+pub fn register_host_generic_name(mangled: &str, desc: *const c_void) {
+    host_generic_names().lock().unwrap().insert(mangled.to_string(), desc as usize);
+}
+
+/// The descriptor of a host generic type registered under `mangled`.
+pub fn host_generic_by_name(mangled: &str) -> Option<usize> {
+    host_generic_names().lock().unwrap().get(mangled).copied()
 }
 
 /// Whether `desc` was registered with [`register_host_generic_type`].
@@ -2069,7 +2134,7 @@ fn host_generic_metadata(args: *const *const c_void, description: *const c_void)
     let (num_args, instantiate) = {
         let map = host_generic_types().lock().unwrap();
         let t = map.get(&(description as usize))?;
-        (t.num_args, t.instantiate)
+        (t.num_args + t.num_witnesses, t.instantiate)
     };
     let key: Vec<usize> = (0..num_args).map(|i| unsafe { *args.add(i) } as usize).collect();
     if let Some(&m) = host_generic_types().lock().unwrap().get(&(description as usize)).and_then(|t| t.cache.get(&key)) {
@@ -2345,27 +2410,13 @@ pub extern "C" fn swift_allocateGenericValueMetadata(
     meta
 }
 
-/// Compute length of a Swift symbolic mangled type name (null-terminated, where `0x01`..`0x1f`
-/// symbolic reference escapes carry a 4-byte or 8-byte payload that may contain zero bytes).
+/// Length of a Swift mangled type name (null-terminated; symbolic reference escapes carry
+/// payloads that may contain zero bytes).
 fn symbolic_mangled_name_len(ptr: *const u8) -> usize {
     if !is_valid_user_ptr(ptr as usize, 1) {
         return 0;
     }
-    let mut i = 0usize;
-    while i < 512 {
-        let b = unsafe { *ptr.add(i) };
-        if b == 0 {
-            break;
-        }
-        if (0x01..=0x17).contains(&b) {
-            i += 5; // 1B tag + 4B relative offset
-        } else if (0x18..=0x1f).contains(&b) {
-            i += 9; // 1B tag + 8B absolute pointer
-        } else {
-            i += 1;
-        }
-    }
-    i
+    crate::type_names::mangled_name_len(ptr)
 }
 
 /// Extract the generic arguments pointer (`*const *const c_void`) from a conforming type's metadata.

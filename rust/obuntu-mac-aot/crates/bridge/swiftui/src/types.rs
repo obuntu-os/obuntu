@@ -52,6 +52,75 @@ fn registry() -> &'static Mutex<Registry> {
     R.get_or_init(|| Mutex::new(Registry { entries: Vec::new(), by_mangled: HashMap::new(), by_desc: HashMap::new() }))
 }
 
+/// The protocol requirements on a generic type's parameters, in signature order:
+/// `(parameter index, protocol)`. Each contributes a witness table to the type's key
+/// arguments, stored in its metadata after the type arguments (inlined frozen code reads
+/// field offsets past them).
+fn key_requirements(mangled: &str) -> &'static [(usize, &'static str)] {
+    const VIEW: &str = "7SwiftUI4ViewP";
+    const SHAPE: &str = "7SwiftUI5ShapeP";
+    const STYLE: &str = "7SwiftUI10ShapeStyleP";
+    const HASHABLE: &str = "SH";
+    const EQUATABLE: &str = "SQ";
+    const OBSERVABLE: &str = "7Combine16ObservableObjectP";
+    match mangled {
+        "7SwiftUI13_VariadicViewO4TreeV" => &[(0, "7SwiftUI18_VariadicView_RootP")],
+        "7SwiftUI6VStackV" | "7SwiftUI6HStackV" | "7SwiftUI6ZStackV" | "7SwiftUI10LazyVStackV" | "7SwiftUI10LazyHStackV" => {
+            &[(0, VIEW)]
+        }
+        "7SwiftUI21_ViewModifier_ContentV" => &[(0, "7SwiftUI12ViewModifierP")],
+        "7SwiftUI19_BackgroundModifierV" | "7SwiftUI16_OverlayModifierV" | "7SwiftUI11_MaskEffectV" | "7SwiftUI20_MaskAlignmentEffectV" => {
+            &[(0, VIEW)]
+        }
+        "7SwiftUI10_ShapeViewV" => &[(0, SHAPE), (1, STYLE)],
+        "7SwiftUI11_ClipEffectV" | "7SwiftUI21_ContentShapeModifierV" => &[(0, SHAPE)],
+        "7SwiftUI24_BackgroundStyleModifierV" | "7SwiftUI24_ForegroundStyleModifierV" | "7SwiftUI18_OpacityShapeStyleV" => {
+            &[(0, STYLE)]
+        }
+        "7SwiftUI18_AnimationModifierV" | "7SwiftUI20_ValueActionModifierV" => &[(0, EQUATABLE)],
+        "7SwiftUI14ObservedObjectV" | "7SwiftUI11StateObjectV" | "7SwiftUI11StateObjectV7StorageO" => &[(0, OBSERVABLE)],
+        "7SwiftUI10FocusStateV" | "7SwiftUI10FocusStateV7BindingV" => &[(0, HASHABLE)],
+        "7SwiftUI26NSViewRepresentableContextV" => &[(0, "7SwiftUI19NSViewRepresentableP")],
+        "7SwiftUI36NSViewControllerRepresentableContextV" => &[(0, "7SwiftUI29NSViewControllerRepresentableP")],
+        "7SwiftUI6ButtonV" | "7SwiftUI6ToggleV" | "7SwiftUI9TextFieldV" | "7SwiftUI11SecureFieldV" | "7SwiftUI4LinkV" => &[(0, VIEW)],
+        "7SwiftUI10ScrollViewV" | "7SwiftUI4FormV" | "7SwiftUI14GeometryReaderV" => &[(0, VIEW)],
+        "7SwiftUI12ProgressViewV" | "7SwiftUI5LabelV" | "7SwiftUI15DisclosureGroupV" | "7SwiftUI4MenuV" => &[(0, VIEW), (1, VIEW)],
+        "7SwiftUI4ListV" => &[(0, HASHABLE), (1, VIEW)],
+        "7SwiftUI7ForEachV" => &[(0, "Sk"), (1, HASHABLE)],
+        "7SwiftUI6PickerV" => &[(0, VIEW), (1, HASHABLE), (2, VIEW)],
+        _ => &[],
+    }
+}
+
+/// A protocol descriptor by mangled name: SwiftUI's own, or a known runtime protocol.
+fn protocol_descriptor(mangled: &str) -> usize {
+    match crate::protocols::protocols().get(mangled) {
+        0 => obuntu_abi_swift::metadata::lookup_known_protocol(mangled).unwrap_or(0),
+        p => p,
+    }
+}
+
+/// The witness tables of a generic SwiftUI type's key arguments.
+fn key_witnesses(desc: *const c_void, type_args: &[usize]) -> Vec<usize> {
+    let mangled = {
+        let r = registry().lock().unwrap();
+        match r.by_desc.get(&(desc as usize)) {
+            Some(&i) => r.entries[i].mangled,
+            None => return Vec::new(),
+        }
+    };
+    key_requirements(mangled)
+        .iter()
+        .map(|&(param, proto)| {
+            let (ty, p) = (type_args.get(param).copied().unwrap_or(0), protocol_descriptor(proto));
+            if ty < 0x1000 || p == 0 {
+                return 0;
+            }
+            obuntu_abi_swift::metadata::swift_conformsToProtocol(ty as *const c_void, p as *const c_void) as usize
+        })
+        .collect()
+}
+
 fn kind_flags(mangled: &str) -> u32 {
     match mangled.as_bytes().last() {
         Some(b'O') => 0x52,
@@ -90,7 +159,19 @@ pub fn define(mangled: &'static str, name: &'static str, layout: Layout) -> usiz
         Layout::Fields(fields) => host_struct_metadata(desc as *const c_void, &[], &fields()) as usize,
         Layout::Cases(n) => host_enum_metadata(desc as *const c_void, &[], &[], n) as usize,
         Layout::Generic(n, _) | Layout::GenericEnum(n, _, _) => {
-            register_host_generic_type(desc as *const c_void, n, instantiate);
+            let w = key_requirements(mangled).len();
+            if w == 0 {
+                register_host_generic_type(desc as *const c_void, n, instantiate);
+            } else {
+                obuntu_abi_swift::metadata::register_host_generic_type_with_witnesses(
+                    desc as *const c_void,
+                    n,
+                    w,
+                    key_witnesses,
+                    instantiate,
+                );
+            }
+            obuntu_abi_swift::metadata::register_host_generic_name(mangled, desc as *const c_void);
             0
         }
     };
@@ -123,7 +204,8 @@ pub fn generic(mangled: &str, args: &[usize]) -> usize {
     if d == 0 {
         return 0;
     }
-    let ptrs: Vec<*const c_void> = args.iter().map(|&a| a as *const c_void).collect();
+    let key = obuntu_abi_swift::metadata::host_generic_key_args(d as *const c_void, args).unwrap_or_else(|| args.to_vec());
+    let ptrs: Vec<*const c_void> = key.iter().map(|&a| a as *const c_void).collect();
     obuntu_abi_swift::metadata::swift_getGenericMetadata(0, ptrs.as_ptr(), d as *const c_void).value as usize
 }
 
@@ -201,10 +283,9 @@ extern "C" fn ma<const I: usize>(_request: usize, a0: usize, a1: usize, a2: usiz
     if meta != 0 {
         return MetadataResponse { value: meta as *const c_void, state: 0 };
     }
-    let n = match layout {
-        Layout::Generic(n, _) | Layout::GenericEnum(n, _, _) => n,
-        _ => 0,
-    };
+    let _ = layout;
+    // Accessors receive the key arguments: up to three directly, more through a buffer.
+    let n = obuntu_abi_swift::metadata::host_generic_key_count(desc as *const c_void).unwrap_or(0);
     let direct = [a0, a1, a2];
     let ptr: *const *const c_void =
         if n <= 3 { direct.as_ptr() as *const *const c_void } else { a0 as *const *const c_void };

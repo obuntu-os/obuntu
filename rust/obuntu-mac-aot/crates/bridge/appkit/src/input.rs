@@ -465,6 +465,7 @@ extern "C" fn win_send_event(win: *mut c_void, _: *const c_char, ev: *mut c_void
     let ty = crate::events::event_type(ev);
     let Some(sel) = mouse_selectors(ty) else { return };
     match ty {
+        KEY_DOWN if offers_key_equivalent(win, ev) && view_perform_key_equivalent_in(win, ev) => {}
         KEY_DOWN | KEY_UP | FLAGS_CHANGED => {
             let r = first_responder(win);
             send(if r.is_null() { win } else { r }, sel, ev as usize);
@@ -623,6 +624,32 @@ extern "C" fn resp_no_arg(_: *mut c_void, _: *const c_char, _: *mut c_void) -> b
 /// `-[NSApplication noResponderFor:]` sounds the alert for an unhandled key press.
 extern "C" fn app_no_responder(_: *mut c_void, _: *const c_char, _sel: *const c_char) {
     crate::extra_classes::beep();
+}
+
+/// Whether a key-down is first offered to the window's views as a key equivalent: with
+/// Command or Control held, and Return / Escape (default and cancel buttons) unless a
+/// text view is taking the keystroke.
+fn offers_key_equivalent(win: *mut c_void, ev: *mut c_void) -> bool {
+    const COMMAND: usize = 1 << 20;
+    const CONTROL: usize = 1 << 18;
+    let flags = send(ev, "modifierFlags", 0) as usize;
+    if flags & (COMMAND | CONTROL) != 0 {
+        return true;
+    }
+    let chars = send(ev, "charactersIgnoringModifiers", 0);
+    let c = obuntu_abi_foundation::strings::nsstring_to_string(chars).unwrap_or_default();
+    if c != "\r" && c != "\u{1b}" {
+        return false;
+    }
+    let r = first_responder(win);
+    let text_view = obuntu_abi_objc::runtime::objc_getClass(c"NSTextView".as_ptr());
+    r.is_null() || text_view.is_null() || !truthy(send(r, "isKindOfClass:", text_view as usize))
+}
+
+/// Offers `ev` to the content view hierarchy of `win` as a key equivalent.
+fn view_perform_key_equivalent_in(win: *mut c_void, ev: *mut c_void) -> bool {
+    let content = send(win, "contentView", 0);
+    !content.is_null() && truthy(send(content, "performKeyEquivalent:", ev as usize))
 }
 
 /// `-[NSView performKeyEquivalent:]`: offered to every subview until one handles it.

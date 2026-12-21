@@ -223,6 +223,121 @@ extern "C" fn overlay_content(f: &mut SwiftFrame) {
     finish(f, 4, ModSpec::Overlay(v, a));
 }
 
+/// Writes `ModifiedContent<Self, modifier>` with a copy of `self` and returns the address
+/// of the (uninitialized) modifier field.
+fn modified_with(f: &mut SwiftFrame, self_meta: usize, modifier: usize) -> usize {
+    let result = generic(MODIFIED, &[self_meta, modifier]);
+    let offs = field_offsets(result);
+    obuntu_abi_swift::metadata::value_copy(self_meta as *const c_void, f.indirect as *mut u8, f.self_ as *const u8);
+    f.indirect as usize + offs[1]
+}
+
+/// `environment<V>(_ keyPath: WritableKeyPath<EnvironmentValues, V>, _ value: V)`:
+/// key path, value (by address), `Self`, `V`.
+extern "C" fn environment_value(f: &mut SwiftFrame) {
+    let (kp, value, self_meta, value_type) = (f.arg(0) as usize, f.arg(1) as usize, f.arg(2) as usize, f.arg(3) as usize);
+    let modifier = generic(crate::core_types::ENV_WRITER, &[value_type]);
+    let m = modified_with(f, self_meta, modifier);
+    let mo = field_offsets(modifier);
+    crate::swift::retain_object(kp);
+    unsafe { *((m + mo[0]) as *mut usize) = kp };
+    obuntu_abi_swift::metadata::value_copy(value_type as *const c_void, (m + mo[1]) as *mut u8, value as *const u8);
+}
+
+/// `transformEnvironment<V>(_ keyPath:, transform: (inout V) -> Void)`: key path,
+/// closure, `Self`, `V`.
+extern "C" fn transform_environment(f: &mut SwiftFrame) {
+    let (kp, func, ctx, self_meta, value_type) = (f.arg(0) as usize, f.arg(1), f.arg(2) as usize, f.arg(3) as usize, f.arg(4) as usize);
+    let modifier = generic(crate::core_types::ENV_TRANSFORM, &[value_type]);
+    let m = modified_with(f, self_meta, modifier);
+    let mo = field_offsets(modifier);
+    crate::swift::retain_object(kp);
+    crate::swift::retain_object(ctx);
+    unsafe {
+        *((m + mo[0]) as *mut usize) = kp;
+        *((m + mo[1]) as *mut u64) = func;
+        *((m + mo[1] + 8) as *mut usize) = ctx;
+    }
+}
+
+/// `focused(_ condition: FocusState<Bool>.Binding)`: the binding exploded `(value,
+/// location, resetValue)`, `Self`.
+extern "C" fn focused_bool(f: &mut SwiftFrame) {
+    let bool_t = crate::types::bool_t();
+    let binding_meta = generic("7SwiftUI10FocusStateV7BindingV", &[bool_t]);
+    let state_meta = generic(crate::state::FOCUS_STATE, &[bool_t]);
+    let offs = field_offsets(state_meta);
+    let (value, loc, reset) = (f.arg(0), f.arg(1) as usize, f.arg(2));
+    crate::swift::retain_object(loc);
+    let binding = Value::init_with(binding_meta, |p| unsafe {
+        *((p + offs[0]) as *mut u8) = value as u8 & 1;
+        *((p + offs[1]) as *mut usize) = loc;
+        *((p + offs[2]) as *mut u8) = reset as u8 & 1;
+    });
+    let equals = Value::init_with(bool_t, |p| unsafe { *(p as *mut u8) = 1 });
+    let spec = crate::model::FocusSpec { binding, equals, equatable: 0 };
+    plain(f, 3, Modifier::Focus(Rc::new(spec)));
+}
+
+/// `focused<V: Hashable>(_ binding: FocusState<V>.Binding, equals value: V)`: both by
+/// address, `Self`, `V`, `Self: View`, `V: Hashable`.
+extern "C" fn focused_equals(f: &mut SwiftFrame) {
+    let value_type = f.arg(3) as usize;
+    let binding_meta = generic("7SwiftUI10FocusStateV7BindingV", &[value_type]);
+    let binding = Value::copy_from(binding_meta, f.arg(0) as usize);
+    let equals = Value::copy_from(value_type, f.arg(1) as usize);
+    let equatable = obuntu_abi_swift::metadata::lookup_known_protocol("SQ")
+        .map(|p| obuntu_abi_swift::metadata::swift_conformsToProtocol(value_type as *const c_void, p as *const c_void) as usize)
+        .unwrap_or(0);
+    let spec = crate::model::FocusSpec { binding, equals, equatable };
+    plain(f, 2, Modifier::Focus(Rc::new(spec)));
+}
+
+/// `onHover(perform:)`: closure (owned), `Self`.
+extern "C" fn on_hover(f: &mut SwiftFrame) {
+    match closure(f, 0) {
+        Some(c) => plain(f, 2, Modifier::OnHover(c)),
+        None => finish(f, 2, ModSpec::Inert),
+    }
+}
+
+/// `keyboardShortcut(_ shortcut: KeyboardShortcut)`: the shortcut object, `Self`.
+extern "C" fn keyboard_shortcut(f: &mut SwiftFrame) {
+    match crate::misc::read_shortcut(f.arg(0) as usize) {
+        Some((key, mods)) => plain(f, 1, Modifier::KeyboardShortcut(key, mods)),
+        None => finish(f, 1, ModSpec::Inert),
+    }
+}
+
+/// `keyboardShortcut(_ key: KeyEquivalent, modifiers: EventModifiers)`: key (a
+/// `Character`, two words), modifiers, `Self`.
+extern "C" fn keyboard_shortcut_key(f: &mut SwiftFrame) {
+    let key = crate::swift::string_from_words(f.arg(0), f.arg(1));
+    let mods = f.arg(2);
+    plain(f, 3, Modifier::KeyboardShortcut(key, mods));
+}
+
+/// `blendMode(_:)`: the case index.
+extern "C" fn blend_mode(f: &mut SwiftFrame) {
+    let mode = f.arg(0) as u8;
+    let self_meta = f.arg(1) as usize;
+    let m = modified_with(f, self_meta, meta(crate::core_types::BLEND_MODE));
+    unsafe { *(m as *mut u8) = mode };
+}
+
+/// `mask<M: View>(_ mask: M)`.
+extern "C" fn mask_view(f: &mut SwiftFrame) {
+    let v = Value::copy_from(f.arg(2) as usize, f.arg(0) as usize);
+    finish(f, 1, ModSpec::Mask(v, crate::model::Alignment::CENTER));
+}
+
+/// `mask<M: View>(alignment:_:)`: the mask comes from a builder closure.
+extern "C" fn mask_content(f: &mut SwiftFrame) {
+    let a = read_alignment([f.arg(0), f.arg(1)].as_ptr() as usize);
+    let v = build(f, 2, f.arg(5) as usize);
+    finish(f, 4, ModSpec::Mask(v, a));
+}
+
 /// `background<S: ShapeStyle>(_ style: S, ignoresSafeAreaEdges: Edge.Set)`: a fill.
 extern "C" fn background_style(f: &mut SwiftFrame) {
     let paint = crate::styles::read_shape_style(f.arg(0) as usize, f.arg(3) as usize);
@@ -346,6 +461,17 @@ crate::swift_fns! {
     "_$s7SwiftUI4ViewPAAE12cornerRadius_11antialiasedQr12CoreGraphics7CGFloatV_SbtF" => obuntu_sui_m_corner_radius: corner_radius,
     "_$s7SwiftUI4ViewPAAE10background_9alignmentQrqd___AA9AlignmentVtAaBRd__lF" => obuntu_sui_m_background: background_view,
     "_$s7SwiftUI4ViewPAAE10background9alignment7contentQrAA9AlignmentV_qd__yXEtAaBRd__lF" => obuntu_sui_m_background_content: background_content,
+    "_$s7SwiftUI4ViewPAAE11environmentyQrs15WritableKeyPathCyAA17EnvironmentValuesVqd__G_qd__tlF" => obuntu_sui_m_environment: environment_value,
+    "_$s7SwiftUI4ViewPAAE20transformEnvironment_0D0Qrs15WritableKeyPathCyAA0E6ValuesVqd__G_yqd__zctlF" => obuntu_sui_m_transform_environment: transform_environment,
+    "_$s7SwiftUI4ViewPAAE9blendModeyQrAA05BlendE0OF" => obuntu_sui_m_blend_mode: blend_mode,
+    "_$s7SwiftUI4ViewPAAE7onHover7performQrySbc_tF" => obuntu_sui_m_on_hover: on_hover,
+    "_$s7SwiftUI4ViewPAAE16keyboardShortcutyQrAA08KeyboardE0VF" => obuntu_sui_m_shortcut: keyboard_shortcut,
+    "_$s7SwiftUI4ViewPAAE16keyboardShortcutyQrAA08KeyboardE0VSgF" => obuntu_sui_m_shortcut_opt: keyboard_shortcut,
+    "_$s7SwiftUI4ViewPAAE16keyboardShortcut_9modifiersQrAA13KeyEquivalentV_AA14EventModifiersVtF" => obuntu_sui_m_shortcut_key: keyboard_shortcut_key,
+    "_$s7SwiftUI4ViewPAAE7focusedyQrAA10FocusStateV7BindingVySb_GF" => obuntu_sui_m_focused: focused_bool,
+    "_$s7SwiftUI4ViewPAAE7focused_6equalsQrAA10FocusStateV7BindingVyqd___G_qd__tSHRd__lF" => obuntu_sui_m_focused_equals: focused_equals,
+    "_$s7SwiftUI4ViewPAAE4maskyQrqd__AaBRd__lF" => obuntu_sui_m_mask: mask_view,
+    "_$s7SwiftUI4ViewPAAE4mask9alignment_QrAA9AlignmentV_qd__yXEtAaBRd__lF" => obuntu_sui_m_mask_content: mask_content,
     "_$s7SwiftUI4ViewPAAE7overlay_9alignmentQrqd___AA9AlignmentVtAaBRd__lF" => obuntu_sui_m_overlay: overlay_view,
     "_$s7SwiftUI4ViewPAAE7overlay9alignment7contentQrAA9AlignmentV_qd__yXEtAaBRd__lF" => obuntu_sui_m_overlay_content: overlay_content,
     "_$s7SwiftUI4ViewPAAE10background_20ignoresSafeAreaEdgesQrqd___AA4EdgeO3SetVtAA10ShapeStyleRd__lF" => obuntu_sui_m_background_style: background_style,
@@ -390,6 +516,52 @@ fn opaque_resolver(_desc: usize, args: &[usize], index: usize) -> Option<usize> 
     }
 }
 
+/// Opaque result of the environment modifiers: `ModifiedContent<Self, M<V>>`. Key
+/// arguments: `Self`, `V`, then `Self: View`.
+fn env_resolver(modifier: &'static str) -> fn(usize, &[usize], usize) -> Option<usize> {
+    fn resolve(modifier: &str, args: &[usize], index: usize) -> Option<usize> {
+        let result = generic(MODIFIED, &[*args.first()?, generic(modifier, &[*args.get(1)?])]);
+        match index {
+            0 => Some(result),
+            1 => Some(crate::conformances::witness_table(crate::protocols::view_protocol(), result)),
+            _ => None,
+        }
+    }
+    fn writer(_d: usize, a: &[usize], i: usize) -> Option<usize> {
+        resolve(crate::core_types::ENV_WRITER, a, i)
+    }
+    fn transform(_d: usize, a: &[usize], i: usize) -> Option<usize> {
+        resolve(crate::core_types::ENV_TRANSFORM, a, i)
+    }
+    if modifier == crate::core_types::ENV_WRITER {
+        writer
+    } else {
+        transform
+    }
+}
+
+/// Modifiers whose result is not `ModifiedContent<Self, _OBModifier>`: symbol, number of
+/// generic key arguments, resolver.
+fn special_opaque(sym: &str) -> Option<(usize, fn(usize, &[usize], usize) -> Option<usize>)> {
+    match sym {
+        "_$s7SwiftUI4ViewPAAE11environmentyQrs15WritableKeyPathCyAA17EnvironmentValuesVqd__G_qd__tlF" => {
+            Some((3, env_resolver(crate::core_types::ENV_WRITER)))
+        }
+        "_$s7SwiftUI4ViewPAAE20transformEnvironment_0D0Qrs15WritableKeyPathCyAA0E6ValuesVqd__G_yqd__zctlF" => {
+            Some((3, env_resolver(crate::core_types::ENV_TRANSFORM)))
+        }
+        "_$s7SwiftUI4ViewPAAE9blendModeyQrAA05BlendE0OF" => Some((2, |_d, a, i| {
+            let result = generic(MODIFIED, &[*a.first()?, meta(crate::core_types::BLEND_MODE)]);
+            match i {
+                0 => Some(result),
+                1 => Some(crate::conformances::witness_table(crate::protocols::view_protocol(), result)),
+                _ => None,
+            }
+        })),
+        _ => None,
+    }
+}
+
 pub fn define_types() {
     crate::types::define(ACCESSIBILITY, "AccessibilityAttachmentModifier", crate::types::Layout::Object);
     let _ = Paint::Foreground;
@@ -404,8 +576,9 @@ pub fn register(syms: &mut HashMap<&'static str, usize>) {
             // Generic key arguments: `Self` plus one per generic parameter of the method,
             // and a witness table for each.
             let params = 1 + sym.matches("qd__").count().min(1) + sym.matches("qd_0_").count().min(1);
+            let (key_args, resolver) = special_opaque(sym).unwrap_or((params * 2, opaque_resolver));
             let desc = Box::leak(Box::new([4u32 | (2 << 16), 0, 0, 0])).as_ptr() as usize;
-            obuntu_abi_swift::metadata::register_host_opaque_type(desc, params * 2, opaque_resolver);
+            obuntu_abi_swift::metadata::register_host_opaque_type(desc, key_args, resolver);
             syms.insert(Box::leak(format!("{sym}QOMQ").into_boxed_str()), desc);
         }
     }

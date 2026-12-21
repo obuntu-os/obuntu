@@ -40,6 +40,7 @@ pub enum ModSpec {
     Plain(Modifier),
     Background(Value, Alignment),
     Overlay(Value, Alignment),
+    Mask(Value, Alignment),
     /// Modifiers that change nothing visible here (accessibility, focus, drag & drop
     /// registration without a running drop session, ...).
     Inert,
@@ -71,6 +72,11 @@ impl Evaluator {
             return Node::Empty;
         }
         self.depth += 1;
+        if crate::trace() && std::env::var_os("OBUNTU_MAC_TRACE_SWIFTUI_EVAL").is_some() {
+            let size = obuntu_abi_swift::metadata::metadata_size(meta as *const c_void);
+            let words: Vec<String> = (0..size.div_ceil(8).min(4)).map(|i| format!("{:#x}", unsafe { *((ptr + i * 8) as *const u64) })).collect();
+            eprintln!("[swiftui] {:indent$}eval {} @{ptr:#x} size {size} [{}]", "", type_name(meta), words.join(" "), indent = self.depth);
+        }
         let n = self.eval_inner(ptr, meta);
         self.depth -= 1;
         n
@@ -111,6 +117,26 @@ impl Evaluator {
             }
             Some(MODIFIED) => {
                 let o = offs();
+                let (mptr, mmeta) = (ptr + o[1], arg(meta, 1));
+                // Environment modifiers set values for the content they wrap.
+                match type_of(mmeta) {
+                    Some(ENV_WRITER) => {
+                        let mo = field_offsets(mmeta);
+                        let kp = word(mptr + mo[0]) as usize;
+                        return crate::env_values::with_keypath_value(kp, arg(mmeta, 0), mptr + mo[1], || {
+                            self.child(0, |e| e.eval(ptr + o[0], arg(meta, 0)))
+                        });
+                    }
+                    Some(ENV_TRANSFORM) => {
+                        let mo = field_offsets(mmeta);
+                        let kp = word(mptr + mo[0]) as usize;
+                        let transform = Closure::read(mptr + mo[1]);
+                        return crate::env_values::with_transformed_value(kp, arg(mmeta, 0), transform, || {
+                            self.child(0, |e| e.eval(ptr + o[0], arg(meta, 0)))
+                        });
+                    }
+                    _ => {}
+                }
                 let content = self.child(0, |e| e.eval(ptr + o[0], arg(meta, 0)));
                 self.child(1, |e| e.apply_modifier(content, ptr + o[1], arg(meta, 1)))
             }
@@ -220,11 +246,12 @@ impl Evaluator {
 
     /// An app view: its `body`, evaluated.
     fn eval_app_view(&mut self, ptr: usize, meta: usize) -> Node {
+        // Representables are `View`s whose `body` is `Never`: their platform view stands in.
+        if let Some(n) = crate::representable::eval_representable(self.host, &self.path, ptr, meta) {
+            return n;
+        }
         let wt = swift_conformsToProtocol(meta as *const c_void, view_protocol() as *const c_void) as usize;
         if wt == 0 {
-            if let Some(n) = crate::representable::eval_representable(self.host, &self.path, ptr, meta) {
-                return n;
-            }
             if crate::trace() {
                 let d = obuntu_abi_swift::metadata::swift_getTypeContextDescriptor(meta as *const c_void) as usize;
                 eprintln!(
@@ -287,6 +314,10 @@ impl Evaluator {
                     let ov = self.child(1, |e| e.eval(v.addr(), v.meta));
                     m(Modifier::Overlay(Rc::new(ov), *a))
                 }
+                Some(ModSpec::Mask(v, a)) => {
+                    let mask = self.child(1, |e| e.eval(v.addr(), v.meta));
+                    m(Modifier::Mask(Rc::new(mask), *a))
+                }
                 Some(ModSpec::Inert) | None => content,
             },
             Some(PADDING) => {
@@ -344,6 +375,23 @@ impl Evaluator {
                 } else {
                     m(Modifier::Overlay(Rc::new(v), a))
                 }
+            }
+            Some(HOVER_REGION) => match Closure::read(ptr) {
+                Some(c) => m(Modifier::OnHover(Rc::new(c))),
+                None => content,
+            },
+            Some(BLEND_MODE) => match unsafe { *(ptr as *const u8) } {
+                0 => content,
+                mode => m(Modifier::Blend(mode)),
+            },
+            Some(MASK) => {
+                let v = self.child(1, |e| e.eval(ptr, arg(meta, 0)));
+                m(Modifier::Mask(Rc::new(v), Alignment::CENTER))
+            }
+            Some(MASK_ALIGNMENT) => {
+                let o = offs();
+                let v = self.child(1, |e| e.eval(ptr + o[0], arg(meta, 0)));
+                m(Modifier::Mask(Rc::new(v), read_alignment(ptr + o[1])))
             }
             Some(CLIP) => match self.eval(ptr, arg(meta, 0)) {
                 Node::Shape { kind, .. } => m(Modifier::Clip(kind)),

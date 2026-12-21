@@ -60,7 +60,7 @@ fn write_stack(f: &mut SwiftFrame, kind: &str, layout_words: &[u64], content_typ
         }
     }
     obuntu_abi_swift::metadata::value_take(content_type as *const c_void, (dst + offs[1]) as *mut u8, content.addr() as *mut u8);
-    std::mem::forget(content);
+    content.discard();
 }
 
 /// `VStack(alignment:spacing:content:)`: alignment, `CGFloat?` (2 words), builder, `Content`.
@@ -106,7 +106,7 @@ extern "C" fn group_init(f: &mut SwiftFrame) {
     let content_type = f.arg(2) as usize;
     let content = build(f, 0, content_type);
     obuntu_abi_swift::metadata::value_take(content_type as *const c_void, f.indirect as *mut u8, content.addr() as *mut u8);
-    std::mem::forget(content);
+    content.discard();
 }
 
 /// `AnyView(_ view: V)`: view (owned, by address), `V`, wt. The value is one word.

@@ -31,6 +31,8 @@ pub enum TypeNode {
     Nominal { kind: u8, ctx: Box<TypeNode>, name: Box<TypeNode> },
     /// A context descriptor reached through a symbolic reference.
     Symbolic(usize),
+    /// An extension of `base` declared in `module` (a context for the types it declares).
+    Extension { base: Box<TypeNode>, module: String },
     /// An accessor function reached through a symbolic reference.
     Accessor(usize),
     Bound { base: Box<TypeNode>, args: Vec<TypeNode> },
@@ -82,6 +84,7 @@ impl TypeNode {
             TypeNode::Module(_)
                 | TypeNode::Ident(_)
                 | TypeNode::PrivateName(..)
+                | TypeNode::Extension { .. }
                 | TypeNode::EmptyList
                 | TypeNode::FirstElement
                 | TypeNode::Variadic
@@ -162,8 +165,9 @@ pub fn mangled_name_len(ptr: *const u8) -> usize {
     if !valid(ptr as usize) {
         return 0;
     }
+    // SwiftUI view types routinely mangle to several kilobytes.
     let mut i = 0usize;
-    while i < 4096 {
+    while i < 1 << 16 {
         match unsafe { *ptr.add(i) } {
             0 => break,
             0x01..=0x17 => i += 5,
@@ -258,12 +262,36 @@ impl<'a> Parser<'a> {
             self.pos = 2;
         }
         while self.pos < self.text.len() {
-            let node = self.operator()?;
+            let at = self.pos;
+            let Some(node) = self.operator() else {
+                if trace() {
+                    let show = |b: &[u8]| b.iter().map(|&c| if (0x20..0x7f).contains(&c) { (c as char).to_string() } else { format!("\\x{c:02x}") }).collect::<String>();
+                    eprintln!(
+                        "[types]   parse stopped at byte {at} ({:?} | {:?}), stack {}",
+                        show(&self.text[at.saturating_sub(24)..at]),
+                        show(&self.text[at..(at + 24).min(self.text.len())]),
+                        self.stack.iter().rev().take(3).map(describe).collect::<Vec<_>>().join(" ; ")
+                    );
+                }
+                return None;
+            };
             self.stack.push(node);
         }
         // A type mangling may end with an explicit `D` (type mangling) marker.
         let top = self.stack.pop()?;
-        (self.stack.is_empty() && top.is_type()).then_some(top)
+        if !(self.stack.is_empty() && top.is_type()) {
+            if trace() {
+                eprintln!(
+                    "[types]   parse left {} extra node(s): {} ; top {}",
+                    self.stack.len(),
+                    self.stack.iter().map(|n| describe(n).chars().take(150).collect::<String>()).collect::<Vec<_>>().join(" | "),
+                    describe(&top).chars().take(200).collect::<String>()
+                );
+                eprintln!("[types]   name hex {}", self.text.iter().map(|b| format!("{b:02x}")).collect::<String>());
+            }
+            return None;
+        }
+        Some(top)
     }
 
     /// Parses a protocol conformance mangling (`<type> <protocol> <module>`, optionally
@@ -301,6 +329,12 @@ impl<'a> Parser<'a> {
             b'A' => self.multi_substitution(),
             b'B' => self.builtin(),
             b'C' | b'O' | b'P' | b'V' | b'a' => self.nominal(c),
+            // `<extended context> <module> E`: an extension declared in another module.
+            b'E' => {
+                let TypeNode::Ident(module) = self.pop()? else { return None };
+                let base = self.pop_context()?;
+                Some(TypeNode::Extension { base: Box::new(base), module })
+            }
             b'D' => self.pop_type(),
             b'G' => self.bound_generic(),
             b'K' => Some(TypeNode::Throws),
@@ -435,6 +469,7 @@ impl<'a> Parser<'a> {
                 _ => None,
             },
             TypeNode::Module(_)
+            | TypeNode::Extension { .. }
             | TypeNode::Nominal { .. }
             | TypeNode::Symbolic(_)
             | TypeNode::Known(..)
@@ -1122,8 +1157,9 @@ fn bind_known_generic(base: *const c_void, args: &[usize]) -> *const c_void {
         return args.first().map(|&a| make_optional_metadata(a as *const c_void)).unwrap_or(std::ptr::null());
     }
     let desc = swift_getTypeContextDescriptor(base);
-    if valid(desc as usize) && unsafe { *(desc as *const u32) } & 0x80 != 0 {
-        let ptrs: Vec<*const c_void> = args.iter().map(|&a| a as *const c_void).collect();
+    if valid(desc as usize) && (unsafe { *(desc as *const u32) } & 0x80 != 0 || is_host_generic_type(desc)) {
+        let key = crate::metadata::host_generic_key_args(desc, args).unwrap_or_else(|| args.to_vec());
+        let ptrs: Vec<*const c_void> = key.iter().map(|&a| a as *const c_void).collect();
         return swift_getGenericMetadata(0, ptrs.as_ptr(), desc).value;
     }
     let key = (base as usize, args.to_vec());
@@ -1159,6 +1195,7 @@ fn canonical_name(node: &TypeNode) -> Option<String> {
         TypeNode::Module(m) if m == "Swift" => Some("s".into()),
         TypeNode::Module(m) if m == "__C" => Some("So".into()),
         TypeNode::Module(m) => Some(format!("{}{}", m.len(), m)),
+        TypeNode::Extension { base, module } => Some(format!("{}{}{module}E", canonical_name(base)?, module.len())),
         TypeNode::Nominal { kind, ctx, name } => {
             let TypeNode::Ident(n) = name.as_ref() else { return None };
             let ctx = canonical_name(ctx)?;
@@ -1270,8 +1307,20 @@ impl<'e> Resolver<'e> {
                 }
                 match base.as_ref() {
                     TypeNode::Symbolic(desc) => self.descriptor_metadata(*desc, &metas),
+                    other @ TypeNode::Nominal { .. }
+                        if canonical_name(other).and_then(|k| crate::metadata::host_generic_by_name(&k)).is_some() =>
+                    {
+                        let desc = canonical_name(other).and_then(|k| crate::metadata::host_generic_by_name(&k))?;
+                        self.descriptor_metadata(desc, &metas)
+                    }
                     other => {
                         let base_meta = self.metadata(other)?;
+                        if crate::metadata::is_host_generic_type(swift_getTypeContextDescriptor(base_meta as *const c_void)) {
+                            // A runtime-defined generic type named through a metadata
+                            // (not a descriptor): instantiate it properly.
+                            let desc = swift_getTypeContextDescriptor(base_meta as *const c_void) as usize;
+                            return self.descriptor_metadata(desc, &metas);
+                        }
                         let m = bind_known_generic(base_meta as *const c_void, &metas) as usize;
                         valid(m).then_some(m)
                     }
@@ -1492,8 +1541,8 @@ fn intern_labels(c: std::ffi::CString) -> std::ffi::CString {
 /// The key-argument buffer for instantiating `desc` with `type_args`: the generic
 /// parameters followed by a witness table for every conformance requirement.
 pub fn gather_key_args(desc: usize, type_args: &[usize]) -> Option<Vec<usize>> {
-    if is_host_generic_type(desc as *const c_void) {
-        return Some(type_args.to_vec());
+    if let Some(key) = crate::metadata::host_generic_key_args(desc as *const c_void, type_args) {
+        return Some(key);
     }
     let Some(shape) = generic_shape(desc) else {
         return Some(type_args.to_vec());
@@ -1545,7 +1594,18 @@ pub fn resolve_type_name(name: *const u8, len: usize, desc: usize, args: *const 
     if r.is_none() && trace() {
         eprintln!("[types] cannot resolve {}", describe(&node));
     }
+    if let Some(m) = r {
+        if trace_resolved() {
+            eprintln!("[types] {} -> {m:#x} (size {})", describe(&node), crate::metadata::metadata_size(m as *const c_void));
+        }
+    }
     r
+}
+
+/// `OBUNTU_MAC_TRACE_TYPES=all` also lists every resolved name.
+fn trace_resolved() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OBUNTU_MAC_TRACE_TYPES").is_ok_and(|v| v == "all"))
 }
 
 fn trace() -> bool {

@@ -38,6 +38,9 @@ pub const PADDING: &str = "7SwiftUI14_PaddingLayoutV";
 pub const FRAME: &str = "7SwiftUI12_FrameLayoutV";
 pub const FLEX_FRAME: &str = "7SwiftUI16_FlexFrameLayoutV";
 pub const OPACITY: &str = "7SwiftUI14_OpacityEffectV";
+pub const OPACITY_STYLE: &str = "7SwiftUI18_OpacityShapeStyleV";
+pub const BLEND_MODE: &str = "7SwiftUI16_BlendModeEffectV";
+pub const HOVER_REGION: &str = "7SwiftUI20_HoverRegionModifierV";
 pub const OFFSET: &str = "7SwiftUI13_OffsetEffectV";
 pub const SCALE: &str = "7SwiftUI12_ScaleEffectV";
 pub const ROTATION: &str = "7SwiftUI15_RotationEffectV";
@@ -54,10 +57,12 @@ pub const OVERLAY: &str = "7SwiftUI16_OverlayModifierV";
 pub const SHAPE_VIEW: &str = "7SwiftUI10_ShapeViewV";
 pub const CLIP: &str = "7SwiftUI11_ClipEffectV";
 pub const ENV_WRITER: &str = "7SwiftUI30_EnvironmentKeyWritingModifierV";
+pub const ENV_TRANSFORM: &str = "7SwiftUI32_EnvironmentKeyTransformModifierV";
 pub const BACKGROUND_STYLE: &str = "7SwiftUI24_BackgroundStyleModifierV";
 pub const FOREGROUND_STYLE: &str = "7SwiftUI24_ForegroundStyleModifierV";
 pub const CONTENT_SHAPE: &str = "7SwiftUI21_ContentShapeModifierV";
 pub const MASK: &str = "7SwiftUI11_MaskEffectV";
+pub const MASK_ALIGNMENT: &str = "7SwiftUI20_MaskAlignmentEffectV";
 pub const ANIMATION_MODIFIER: &str = "7SwiftUI18_AnimationModifierV";
 pub const VALUE_ACTION: &str = "7SwiftUI20_ValueActionModifierV";
 
@@ -184,6 +189,9 @@ pub fn define_all() {
         }),
     );
     define(OPACITY, "_OpacityEffect", Layout::Pod(8, 8, 0));
+    define(OPACITY_STYLE, "_OpacityShapeStyle", Layout::Generic(1, |a| vec![a[0], pod(4, 4)]));
+    define(BLEND_MODE, "_BlendModeEffect", Layout::Pod(1, 1, 0));
+    define(HOVER_REGION, "_HoverRegionModifier", Layout::Fields(|| vec![closure_t()]));
     define(OFFSET, "_OffsetEffect", Layout::Pod(16, 8, 0));
     define(SCALE, "_ScaleEffect", Layout::Pod(32, 8, 0));
     define(ROTATION, "_RotationEffect", Layout::Pod(24, 8, 0));
@@ -217,6 +225,7 @@ pub fn define_all() {
     define("7SwiftUI8GradientV", "Gradient", Layout::Fields(|| vec![array_t()]));
     define("7SwiftUI8GradientV4StopV", "Stop", Layout::Fields(|| vec![color_t(), cgfloat()]));
     define("7SwiftUI14LinearGradientV", "LinearGradient", Layout::Fields(|| vec![array_t(), pod(16, 8), pod(16, 8)]));
+    define("7SwiftUI14RadialGradientV", "RadialGradient", Layout::Fields(|| vec![array_t(), pod(16, 8), cgfloat(), cgfloat()]));
     define("7SwiftUI15AngularGradientV", "AngularGradient", Layout::Fields(|| vec![array_t(), pod(16, 8), pod(8, 8), pod(8, 8)]));
     define("7SwiftUI22HierarchicalShapeStyleV", "HierarchicalShapeStyle", Layout::Pod(4, 4, 0));
     define("7SwiftUI25PlaceholderTextShapeStyleV", "PlaceholderTextShapeStyle", Layout::Pod(0, 1, 0));
@@ -247,10 +256,12 @@ pub fn define_all() {
     define(SHAPE_VIEW, "_ShapeView", Layout::Generic(2, |a| vec![a[0], a[1], pod(2, 1)]));
     define(CLIP, "_ClipEffect", Layout::Generic(1, |a| vec![a[0], pod(2, 1)]));
     define(ENV_WRITER, "_EnvironmentKeyWritingModifier", Layout::Generic(1, |a| vec![object_t(), a[0]]));
+    define(ENV_TRANSFORM, "_EnvironmentKeyTransformModifier", Layout::Generic(1, |_| vec![object_t(), closure_t()]));
     define(BACKGROUND_STYLE, "_BackgroundStyleModifier", Layout::Generic(1, |a| vec![a[0], pod(1, 1)]));
     define(FOREGROUND_STYLE, "_ForegroundStyleModifier", Layout::Generic(1, |a| vec![a[0]]));
     define(CONTENT_SHAPE, "_ContentShapeModifier", Layout::Generic(1, |a| vec![a[0], bool_t()]));
     define(MASK, "_MaskEffect", Layout::Generic(1, |a| vec![a[0]]));
+    define(MASK_ALIGNMENT, "_MaskAlignmentEffect", Layout::Generic(1, |a| vec![a[0], alignment_t()]));
     define(ANIMATION_MODIFIER, "_AnimationModifier", Layout::Generic(1, |a| vec![object_t(), a[0]]));
     define(VALUE_ACTION, "_ValueActionModifier", Layout::Generic(1, |a| vec![a[0], closure_t()]));
     define("7SwiftUI13_TaskModifierV", "_TaskModifier", Layout::Object);

@@ -31,6 +31,13 @@ struct Host {
     fields: Vec<(usize, String)>,
     platform: HashSet<usize>,
     appeared: HashSet<usize>,
+    /// Per native text field with a focus binding: (had focus, focus state wanted it) at
+    /// the last sync.
+    focus: HashMap<usize, (bool, bool)>,
+    /// Hover actions (closure function, context) the pointer is currently inside.
+    hovered: HashSet<(usize, usize)>,
+    /// Whether the view tracks the pointer (made once it has hover areas).
+    tracking: bool,
 }
 
 thread_local! {
@@ -64,14 +71,18 @@ fn base_class() -> usize {
         let sup = objc_getClass(c"NSView".as_ptr());
         let cls = objc_allocateClassPair(sup, c"SwiftUI.NSHostingView".as_ptr(), 0) as *mut ObjcClass;
         let add = |sel: &str, imp: usize| {
-            let s = CString::new(sel).unwrap();
-            class_addMethod(cls, s.as_ptr(), imp as *const c_void, std::ptr::null());
+            // Selectors are unique pointers: methods must be keyed by the interned one.
+            class_addMethod(cls, intern_sel(sel), imp as *const c_void, std::ptr::null());
         };
         add("drawRect:", host_draw_rect as *const () as usize);
         add("isFlipped", host_is_flipped as *const () as usize);
         add("mouseDown:", host_mouse_down as *const () as usize);
         add("mouseUp:", host_mouse_up as *const () as usize);
         add("acceptsFirstMouse:", host_is_flipped as *const () as usize);
+        add("performKeyEquivalent:", host_perform_key_equivalent as *const () as usize);
+        add("mouseMoved:", host_mouse_moved as *const () as usize);
+        add("mouseEntered:", host_mouse_moved as *const () as usize);
+        add("mouseExited:", host_mouse_exited as *const () as usize);
         objc_registerClassPair(cls);
         cls as usize
     })
@@ -179,6 +190,9 @@ fn install_root(view: usize, root: Value) {
                 fields: Vec::new(),
                 platform: HashSet::new(),
                 appeared: HashSet::new(),
+                focus: HashMap::new(),
+                hovered: HashSet::new(),
+                tracking: false,
             },
         )
     });
@@ -327,6 +341,13 @@ fn update(view: usize) {
 /// Places app `NSView`s and native text fields where layout put them.
 fn sync_subviews(view: usize) {
     let items = with_host(view, |h| h.items.clone()).unwrap_or_default();
+    if items.iter().any(|i| matches!(i, Item::Hover { .. })) && with_host(view, |h| !std::mem::replace(&mut h.tracking, true)).unwrap_or(false) {
+        // NSTrackingMouseEnteredAndExited | MouseMoved | ActiveAlways | InVisibleRect.
+        let cls = objc_getClass(c"NSTrackingArea".as_ptr()) as *mut c_void;
+        let area = objc_msgSend(cls, intern_sel("alloc"), 0, 0, 0, 0);
+        let area = objc_msgSend(area, intern_sel("initWithRect:options:owner:userInfo:"), 0x01 | 0x02 | 0x80 | 0x200, view, 0, 0);
+        objc_msgSend(view as *mut c_void, intern_sel("addTrackingArea:"), area as usize, 0, 0, 0);
+    }
     let mut field_index = 0usize;
     for it in &items {
         match it {
@@ -337,7 +358,7 @@ fn sync_subviews(view: usize) {
                 }
                 obuntu_bridge_appkit::views::set_view_frame(*sub as *mut c_void, CGRect::new(rect.x, rect.y, rect.w, rect.h));
             }
-            Item::TextInput { rect, binding, prompt, .. } => {
+            Item::TextInput { rect, binding, prompt, focus, .. } => {
                 let current = read_string_binding(binding);
                 let existing = with_host(view, |h| h.fields.get(field_index).cloned()).flatten();
                 let field = match existing {
@@ -363,11 +384,50 @@ fn sync_subviews(view: usize) {
                     }
                 };
                 obuntu_bridge_appkit::views::set_view_frame(field as *mut c_void, CGRect::new(rect.x, rect.y, rect.w, rect.h));
+                if let Some(spec) = focus {
+                    sync_focus(view, field, spec);
+                }
                 field_index += 1;
             }
             _ => {}
         }
     }
+}
+
+/// Whether native text field `field` is being edited (it, or the field editor working for
+/// it, is its window's first responder).
+fn field_has_focus(field: usize) -> bool {
+    let win = objc_msgSend(field as *mut c_void, intern_sel("window"), 0, 0, 0, 0);
+    if win.is_null() {
+        return false;
+    }
+    let fr = objc_msgSend(win, intern_sel("firstResponder"), 0, 0, 0, 0) as usize;
+    if fr == field {
+        return true;
+    }
+    if fr == 0 || objc_msgSend(fr as *mut c_void, intern_sel("respondsToSelector:"), intern_sel("delegate") as usize, 0, 0, 0).is_null() {
+        return false;
+    }
+    objc_msgSend(fr as *mut c_void, intern_sel("delegate"), 0, 0, 0, 0) as usize == field
+}
+
+/// Keeps a text field's focus and its `@FocusState` in step: focus the user moves is
+/// stored in the state; focus the app assigns moves the field.
+fn sync_focus(view: usize, field: usize, spec: &crate::model::FocusSpec) {
+    let native = field_has_focus(field);
+    let wanted = spec.is_focused();
+    let (last_native, last_wanted) = with_host(view, |h| h.focus.get(&field).copied()).flatten().unwrap_or((native, !wanted));
+    if native != last_native {
+        spec.set_focused(native);
+    } else if wanted != last_wanted && wanted != native {
+        let win = objc_msgSend(field as *mut c_void, intern_sel("window"), 0, 0, 0, 0);
+        if !win.is_null() {
+            let target = if wanted { field } else { 0 };
+            objc_msgSend(win, intern_sel("makeFirstResponder:"), target, 0, 0, 0);
+        }
+    }
+    let state = (field_has_focus(field), spec.is_focused());
+    with_host(view, |h| h.focus.insert(field, state));
 }
 
 fn field_text(field: usize) -> String {
@@ -409,6 +469,10 @@ extern "C" fn host_draw_rect(view: *mut c_void, _sel: *const c_char, _x: f64, _y
         return;
     }
     let items = with_host(view, |h| h.items.clone()).unwrap_or_default();
+    if crate::trace() {
+        let kinds: Vec<&str> = items.iter().map(crate::layout::item_kind).collect();
+        eprintln!("[swiftui] draw {view:#x}: {} items {:?}", items.len(), kinds.iter().take(40).collect::<Vec<_>>());
+    }
     crate::render::draw(unsafe { &mut *ctx }, &items);
 }
 
@@ -463,14 +527,73 @@ extern "C" fn host_mouse_down(view: *mut c_void, _sel: *const c_char, ev: *mut c
     with_host(view as usize, |h| h.pressed = hit);
 }
 
-extern "C" fn host_mouse_up(view: *mut c_void, _sel: *const c_char, ev: *mut c_void) {
-    let view = view as usize;
-    let (x, y) = local_point(view, ev);
-    let pressed = with_host(view, |h| h.pressed.take()).flatten();
-    let Some((i, target)) = hit_at(view, x, y) else { return };
-    if pressed != Some(i) {
+/// Calls hover actions whose area the pointer entered or left; `None` means it left the view.
+fn update_hover(view: usize, point: Option<(f64, f64)>) {
+    let areas: Vec<(Rect, std::rc::Rc<crate::swift::Closure>)> = with_host(view, |h| {
+        h.items.iter().filter_map(|i| match i {
+            Item::Hover { rect, action } => Some((*rect, action.clone())),
+            _ => None,
+        }).collect()
+    })
+    .unwrap_or_default();
+    let mut changes = Vec::new();
+    with_host(view, |h| {
+        for (rect, action) in &areas {
+            let key = (action.func, action.ctx);
+            let inside = point.is_some_and(|(x, y)| rect.contains(x, y));
+            if inside != h.hovered.contains(&key) {
+                if inside {
+                    h.hovered.insert(key);
+                } else {
+                    h.hovered.remove(&key);
+                }
+                changes.push((action.clone(), inside));
+            }
+        }
+    });
+    if changes.is_empty() {
         return;
     }
+    for (action, inside) in changes {
+        action.call(0, &[inside as u64], &[]);
+    }
+    schedule_update(view as u64);
+}
+
+extern "C" fn host_mouse_moved(view: *mut c_void, _sel: *const c_char, ev: *mut c_void) {
+    let p = local_point(view as usize, ev);
+    update_hover(view as usize, Some(p));
+}
+
+extern "C" fn host_mouse_exited(view: *mut c_void, _sel: *const c_char, _ev: *mut c_void) {
+    update_hover(view as usize, None);
+}
+
+/// `performKeyEquivalent:`: runs the action of a `.keyboardShortcut` matching the event.
+extern "C" fn host_perform_key_equivalent(view: *mut c_void, _sel: *const c_char, ev: *mut c_void) -> bool {
+    let view = view as usize;
+    let chars = objc_msgSend(ev, intern_sel("charactersIgnoringModifiers"), 0, 0, 0, 0);
+    let key = obuntu_abi_foundation::strings::nsstring_to_string(chars).unwrap_or_default().to_lowercase();
+    let flags = objc_msgSend(ev, intern_sel("modifierFlags"), 0, 0, 0, 0) as u64;
+    // `EventModifiers`: shift 2, control 4, option 8, command 16.
+    let held = [(1u64 << 17, 2u64), (1 << 18, 4), (1 << 19, 8), (1 << 20, 16)]
+        .iter()
+        .filter(|(ns, _)| flags & ns != 0)
+        .fold(0, |m, (_, sw)| m | sw);
+    let target = with_host(view, |h| {
+        h.items.iter().find_map(|it| match it {
+            Item::Shortcut { key: k, modifiers, target } if k.to_lowercase() == key && modifiers & 0x1e == held => Some(target.clone()),
+            _ => None,
+        })
+    })
+    .flatten();
+    let Some(target) = target else { return false };
+    run_target(target);
+    schedule_update(view as u64);
+    true
+}
+
+fn run_target(target: HitTarget) {
     match target {
         HitTarget::Action(c) | HitTarget::Tap(c, _) => c.call0(),
         HitTarget::Toggle(b) => {
@@ -479,6 +602,17 @@ extern "C" fn host_mouse_up(view: *mut c_void, _sel: *const c_char, ev: *mut c_v
         }
         HitTarget::Link(url) => crate::environment::open_url(&url),
     }
+}
+
+extern "C" fn host_mouse_up(view: *mut c_void, _sel: *const c_char, ev: *mut c_void) {
+    let view = view as usize;
+    let (x, y) = local_point(view, ev);
+    let pressed = with_host(view, |h| h.pressed.take()).flatten();
+    let Some((i, target)) = hit_at(view, x, y) else { return };
+    if pressed != Some(i) {
+        return;
+    }
+    run_target(target);
     schedule_update(view as u64);
 }
 

@@ -1,9 +1,9 @@
 //! Key-path projection: reading and writing a value through a `KeyPath` object.
 //!
 //! A key path object keeps its compiler-emitted pattern and generic arguments
-//! (`swift_getKeyPath`). The pattern is a header — cache slot, root and leaf type
-//! references, KVC string, each a 32-bit relative pointer — then a buffer header (`u32`
-//! size and flags) and components. Between components a 32-bit relative reference names
+//! (`swift_getKeyPath`). The pattern is a header — a pointer-sized cache slot, then root
+//! and leaf type references and the KVC string, each a 32-bit relative pointer — then a
+//! buffer header at `+20` (`u32` size and flags) and components from `+24`. Between components a 32-bit relative reference names
 //! the intermediate type. Component headers keep a discriminator in bits 24..30:
 //! external (0), struct stored (1), computed (2), class stored (3), optional (4).
 
@@ -18,7 +18,8 @@ const CLASS: u32 = 3;
 const OPTIONAL: u32 = 4;
 
 const OFFSET_OUT_OF_LINE: u32 = 0x00ff_ffff;
-const COMPUTED_SETTABLE: u32 = 0x0080_0000;
+/// `_SwiftKeyPathComponentHeader_ComputedSettableFlag` (`0x0080_0000` is the mutating flag).
+const COMPUTED_SETTABLE: u32 = 0x0040_0000;
 const COMPUTED_HAS_ARGUMENTS: u32 = 0x0008_0000;
 
 fn rel(slot: usize) -> usize {
@@ -60,9 +61,9 @@ fn parse(kp: usize, leaf_type: usize) -> Option<Parsed> {
     if pattern < 0x1000 || pattern & 3 != 0 || obj.header.metadata as usize != pattern {
         return None;
     }
-    let buffer = unsafe { *((pattern + 16) as *const u32) };
+    let buffer = unsafe { *((pattern + 20) as *const u32) };
     let size = (buffer & 0x00ff_ffff) as usize;
-    let mut pos = pattern + 20;
+    let mut pos = pattern + 24;
     let end = pos + size;
     let mut steps = Vec::new();
     while pos < end {
@@ -171,7 +172,8 @@ pub fn read(kp: usize, root: usize, root_is_object: bool, dst: usize, leaf_type:
     false
 }
 
-/// Writes the value at `src` through a writable key path into the root at `root`.
+/// Writes the value at `src` through a writable key path into the root at `root`. The
+/// value is consumed when the write succeeds (it stays the caller's otherwise).
 pub fn write(kp: usize, root: usize, root_is_object: bool, src: usize, leaf_type: usize) -> bool {
     let Some(p) = parse(kp, leaf_type) else { return false };
     let mut base = root;
@@ -184,7 +186,7 @@ pub fn write(kp: usize, root: usize, root_is_object: bool, src: usize, leaf_type
                 let addr = if class { (unsafe { *(base as *const usize) }) + offset } else { base + offset };
                 if last {
                     crate::metadata::value_destroy(ty as *const c_void, addr as *mut u8);
-                    value_copy(ty as *const c_void, addr as *mut u8, src as *const u8);
+                    crate::metadata::value_take(ty as *const c_void, addr as *mut u8, src as *mut u8);
                     return true;
                 }
                 base = addr;
