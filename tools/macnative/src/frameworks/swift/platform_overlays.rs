@@ -8,7 +8,7 @@
 #![allow(non_snake_case, dead_code)]
 
 use super::abi::{self, rd64, wr32, wr64};
-use super::{arena, combine, concurrency, heap, metadata, stdlib, swiftui, swiftui_ext};
+use super::{arena, concurrency, heap, metadata, observation, stdlib, swiftui, swiftui_ext};
 use crate::frameworks::corefoundation::cf::bridge;
 use crate::frameworks::coregraphics;
 use crate::frameworks::objc;
@@ -544,7 +544,7 @@ extern "C" fn body_obs_with_tracking(f: &mut abi::Frame) {
             abi::invoke(&mut sc);
         }
     };
-    let ret = combine::with_observation_tracking(
+    let ret = observation::with_observation_tracking(
         || {
             if apply_fn >= 0x1000 {
                 let mut sc = abi::SwiftCall {

@@ -1605,27 +1605,6 @@ extern "C" fn body_ns_appending_format(f: &mut abi::Frame) {
 }
 crate::swift_entry!(obuntu_fex_ns_appending_format, body_ns_appending_format);
 
-extern "C" fn body_sched_now(f: &mut abi::Frame) {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs_f64() - 978307200.0)
-        .unwrap_or(0.0);
-    f.fret[0] = secs.to_bits();
-    f.ret1(secs.to_bits());
-}
-crate::swift_entry!(obuntu_fex_sched_now, body_sched_now);
-
-extern "C" fn body_sched_run_action(f: &mut abi::Frame) {
-    // Run Combine Scheduler closure (scan for fn_ptr, ctx)
-    let (act_fn, act_ctx) = (f.arg(1), f.arg(2));
-    if act_fn >= 0x1000 {
-        let mut c = abi::SwiftCall { func: act_fn, self_: act_ctx, ..Default::default() };
-        abi::invoke(&mut c);
-    }
-    f.ret1(0);
-}
-crate::swift_entry!(obuntu_fex_sched_run, body_sched_run_action);
-
 extern "C" fn body_coro_noop_resume(f: &mut abi::Frame) {
     let _ = f;
 }
@@ -1704,10 +1683,6 @@ pub fn resolve(name: &str) -> Option<u64> {
         "_$sSo8NSStringC10FoundationE15appendingFormatyA2B_s7CVarArg_pdtF" => crate::entry_addr!(obuntu_fex_ns_appending_format),
         "_$s10Foundation10URLRequestV8httpBodyAA4DataVSgvM"
         | "_$s10Foundation11JSONEncoderC16outputFormattingAC06OutputD0VvMTj" => crate::entry_addr!(obuntu_fex_coro_modify_zero),
-        "_$sSo16NSOperationQueueC10FoundationE3nowAbCE17SchedulerTimeTypeVvg"
-        | "_$sSo9NSRunLoopC10FoundationE3nowAbCE17SchedulerTimeTypeVvg" => crate::entry_addr!(obuntu_fex_sched_now),
-        "_$sSo16NSOperationQueueC10FoundationE8schedule7options_yAbCE16SchedulerOptionsVSg_yyctF"
-        | "_$sSo9NSRunLoopC10FoundationE8schedule7options_yAbCE16SchedulerOptionsVSg_yyctF" => crate::entry_addr!(obuntu_fex_sched_run),
         "_$s10Foundation13ParseStrategyPA2A4DateV18ISO8601FormatStyleVRszrlE7iso8601AGvgZ"
         | "_$s10Foundation4DateV18ISO8601FormatStyleV13timeSeparatoryA2E04TimeG0OF"
         | "_$s10Foundation8IndexSetV9rangeViewAC05RangeE0Vvg"
@@ -1725,15 +1700,7 @@ pub fn resolve(name: &str) -> Option<u64> {
         | "_$sSo5NSSetC10FoundationE12arrayLiteralABypd_tcfC"
         | "_$sSo9NSScannerC10FoundationE18scanUpToCharacters4fromSSSgAC12CharacterSetV_tF"
         | "_$sSM10FoundationSkRzrlE4sort5usingyqd___tAA14SortComparatorRd__8ComparedQyd__7ElementSTRtzlF"
-        | "_$sSy10FoundationE19enumerateSubstrings2in7options_yqd___So26NSStringEnumerationOptionsVySSSg_SnySS5IndexVGAJSbztctSXRd__AI5BoundRtd__lF"
-        | "_$sSo16NSOperationQueueC10FoundationE16minimumToleranceAbCE17SchedulerTimeTypeV6StrideVvg"
-        | "_$sSo16NSOperationQueueC10FoundationE17SchedulerTimeTypeVyAeC4DateVcfC"
-        | "_$sSo16NSOperationQueueC10FoundationE8schedule5after8interval9tolerance7options_7Combine11Cancellable_pAbCE17SchedulerTimeTypeV_AL6StrideVAnbCE0K7OptionsVSgyyctF"
-        | "_$sSo16NSOperationQueueC10FoundationE8schedule5after9tolerance7options_yAbCE17SchedulerTimeTypeV_AI6StrideVAbCE0H7OptionsVSgyyctF"
-        | "_$sSo9NSRunLoopC10FoundationE16minimumToleranceAbCE17SchedulerTimeTypeV6StrideVvg"
-        | "_$sSo9NSRunLoopC10FoundationE17SchedulerTimeTypeVyAeC4DateVcfC"
-        | "_$sSo9NSRunLoopC10FoundationE8schedule5after8interval9tolerance7options_7Combine11Cancellable_pAbCE17SchedulerTimeTypeV_AL6StrideVAnbCE0K7OptionsVSgyyctF"
-        | "_$sSo9NSRunLoopC10FoundationE8schedule5after9tolerance7options_yAbCE17SchedulerTimeTypeV_AI6StrideVAbCE0H7OptionsVSgyyctF" => {
+        | "_$sSy10FoundationE19enumerateSubstrings2in7options_yqd___So26NSStringEnumerationOptionsVySSSg_SnySS5IndexVGAJSbztctSXRd__AI5BoundRtd__lF" => {
             crate::entry_addr!(obuntu_fex_zero)
         }
         "_$s10Foundation8URLErrorV4CodeV8timedOutAEvgZ" => crate::entry_addr!(obuntu_fex_url_timed_out),

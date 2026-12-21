@@ -119,6 +119,11 @@ pub fn current_guest_lr() -> u64 {
     if p.is_null() { 0 } else { interp::strip_pac(unsafe { (*p).x[30] }) }
 }
 
+pub fn current_guest_pc() -> u64 {
+    let p = LAST_CPU_PTR.with(|c| c.get());
+    if p.is_null() { 0 } else { unsafe { (*p).pc } }
+}
+
 pub fn last_guest_regs() -> Option<(u64, u64, u64, u64)> {
     if !is_active() {
         return None;
@@ -207,11 +212,12 @@ pub fn describe_fault(rip: u64, gregs: *const u64) -> Option<String> {
         let pc = cpu.pc;
         let lr = interp::strip_pac(cpu.x[30]);
         return Some(format!(
-            "rosetta thread (host_rip={:#x} {}) guest_pc={} ({:#x}) lr={} ({:#x}) x0={:#x} x1={:#x} x2={:#x} x8={:#x} x20={:#x} sp={:#x}{}",
+            "rosetta thread (host_rip={:#x} {}) guest_pc={} ({:#x} {}) lr={} ({:#x}) x0={:#x} x1={:#x} x2={:#x} x8={:#x} x20={:#x} sp={:#x}{}",
             rip,
             crate::loader::host_offset(rip),
             crate::loader::describe_mac_only(pc),
             pc,
+            crate::loader::host_offset(pc),
             crate::loader::describe_mac_only(lr),
             lr,
             cpu.x[0],

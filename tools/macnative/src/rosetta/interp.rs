@@ -49,8 +49,23 @@ pub unsafe fn rd(a: u64, n: u32) -> u64 {
         _ => (a as *const u64).read_unaligned(),
     }
 }
+/// `OBUNTU_MAC_WATCH_STORE=<hex low bits>`: report guest stores of a value whose low 20 bits
+/// match into memory away from it (a stack address escaping into the heap). Interpreter mode.
+fn watch_store(a: u64, v: u64) {
+    static W: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let Some(bits) = *W.get_or_init(|| std::env::var("OBUNTU_MAC_WATCH_STORE").ok().and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())) else { return };
+    if v & 0xfffff == bits && v >> 40 == 0x7f || (v & 0xfffff == bits && (v >> 44) == 7) {
+        if a.abs_diff(v) > (1 << 20) {
+            let pc = super::current_guest_pc();
+            eprintln!("watch: store {v:#x} to {a:#x} at {}", crate::loader::describe(pc));
+        }
+    }
+}
 #[inline]
 pub unsafe fn wr(a: u64, n: u32, v: u64) {
+    if n == 8 {
+        watch_store(a, v);
+    }
     match n {
         1 => *(a as *mut u8) = v as u8,
         2 => (a as *mut u16).write_unaligned(v as u16),
@@ -64,6 +79,8 @@ pub unsafe fn rd128(a: u64) -> u128 {
 }
 #[inline]
 pub unsafe fn wr128(a: u64, v: u128) {
+    watch_store(a, v as u64);
+    watch_store(a + 8, (v >> 64) as u64);
     (a as *mut u128).write_unaligned(v)
 }
 

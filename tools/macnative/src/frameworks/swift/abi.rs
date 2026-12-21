@@ -331,6 +331,9 @@ extern "C" {
 }
 
 pub fn invoke(c: &mut SwiftCall) {
+    if c.func < 0x1000 {
+        fatal(&format!("the runtime was about to call a missing Swift function ({:#x})\n{}", c.func, std::backtrace::Backtrace::force_capture()));
+    }
     if crate::rosetta::is_guest_code(c.func) {
         crate::rosetta::call_guest_swift(c);
         return;

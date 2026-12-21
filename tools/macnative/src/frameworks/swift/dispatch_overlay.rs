@@ -797,38 +797,6 @@ extern "C" fn body_dgroup_wait_timeout(f: &mut abi::Frame) {
 }
 crate::swift_entry!(obuntu_dgroup_wait_timeout, body_dgroup_wait_timeout);
 
-extern "C" fn body_dq_sched_now(f: &mut abi::Frame) {
-    let now = crate::frameworks::mach::resolve("_mach_absolute_time")
-        .map(|a| {
-            let func: unsafe extern "C" fn() -> u64 = unsafe { std::mem::transmute(a) };
-            unsafe { func() }
-        })
-        .unwrap_or(0);
-    f.ret1(now);
-}
-crate::swift_entry!(obuntu_dq_sched_now, body_dq_sched_now);
-
-extern "C" fn body_dq_sched_min_tol(f: &mut abi::Frame) {
-    f.ret1(0);
-}
-crate::swift_entry!(obuntu_dq_sched_min_tol, body_dq_sched_min_tol);
-
-extern "C" fn body_dq_sched_run(f: &mut abi::Frame) {
-    let act_fn = f.arg(1);
-    let act_ctx = f.arg(2);
-    if act_fn >= 0x1000 {
-        let mut c = abi::SwiftCall { func: act_fn, self_: act_ctx, ..Default::default() };
-        abi::invoke(&mut c);
-    }
-    f.ret1(0);
-}
-crate::swift_entry!(obuntu_dq_sched_run, body_dq_sched_run);
-
-extern "C" fn body_dq_sched_after_noop(f: &mut abi::Frame) {
-    f.ret1(0);
-}
-crate::swift_entry!(obuntu_dq_sched_after_noop, body_dq_sched_after_noop);
-
 pub fn resolve(name: &str) -> Option<u64> {
     if !name.starts_with("_$s") || !(name.contains("ispatch") || name.starts_with("_$s2os") || name.contains("OS_os_log") || name.contains("os_signpost_type") || name.contains("os_log_type")) {
         return None;
@@ -899,13 +867,6 @@ pub fn resolve(name: &str) -> Option<u64> {
         "_$sSo17OS_dispatch_queueC8DispatchE11setSpecific3key5valueyAC0dF3KeyCyxG_xSgtlF" => crate::entry_addr!(obuntu_dq_set_specific),
         "_$sSo17OS_dispatch_queueC8DispatchE11getSpecific3keyxSgAC0dF3KeyCyxG_tlFZ" => crate::entry_addr!(obuntu_dq_get_specific),
         "_$sSo17OS_dispatch_groupC8DispatchE4wait7timeoutAC0D13TimeoutResultOAC0D4TimeV_tF" => crate::entry_addr!(obuntu_dgroup_wait_timeout),
-        "_$sSo17OS_dispatch_queueC8DispatchE3nowAbCE17SchedulerTimeTypeVvg" => crate::entry_addr!(obuntu_dq_sched_now),
-        "_$sSo17OS_dispatch_queueC8DispatchE16minimumToleranceAbCE17SchedulerTimeTypeV6StrideVvg" => crate::entry_addr!(obuntu_dq_sched_min_tol),
-        "_$sSo17OS_dispatch_queueC8DispatchE8schedule7options_yAbCE16SchedulerOptionsVSg_yyctF" => crate::entry_addr!(obuntu_dq_sched_run),
-        "_$sSo17OS_dispatch_queueC8DispatchE8schedule5after9tolerance7options_yAbCE17SchedulerTimeTypeV_AI6StrideVAbCE0I7OptionsVSgyyctF"
-        | "_$sSo17OS_dispatch_queueC8DispatchE8schedule5after8interval9tolerance7options_7Combine11Cancellable_pAbCE17SchedulerTimeTypeV_AL6StrideVAnbCE0L7OptionsVSgyyctF" => {
-            crate::entry_addr!(obuntu_dq_sched_after_noop)
-        }
         "_$sSo33OS_dispatch_queue_serial_executorC8DispatchE23asUnownedSerialExecutorSceyF" => crate::entry_addr!(obuntu_dq_serial_exec),
         "_$sSo21OS_dispatch_semaphoreC8DispatchE6signalSiyF" => crate::entry_addr!(obuntu_dsem_signal),
         "_$sSo21OS_dispatch_semaphoreC8DispatchE4waityyF" => crate::entry_addr!(obuntu_dsem_wait),

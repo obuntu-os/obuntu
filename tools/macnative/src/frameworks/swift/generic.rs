@@ -118,6 +118,39 @@ pub fn descriptor_of(md: u64) -> u64 {
 }
 
 /// Human-readable name for any type metadata (used in errors, Mirror, `String(describing:)`).
+/// `type_name` with generic arguments spelled out (`Optional<(Optional<Int>, Any)>`), for
+/// diagnostics.
+pub fn full_type_name(md: u64) -> String {
+    fn go(md: u64, depth: u32) -> String {
+        if md < 0x1000 || depth > 6 {
+            return type_name(md, true);
+        }
+        let name = go_inner(md, depth);
+        format!("{name}[{}@{md:#x}]", metadata::size_of(md))
+    }
+    fn go_inner(md: u64, depth: u32) -> String {
+        match metadata::kind(md) {
+            metadata::K_STRUCT | metadata::K_ENUM | metadata::K_OPTIONAL => {
+                let d = rd64(md + 8);
+                let n = if d != 0 { desc::num_generic_params(d) } else { 0 };
+                let base = type_name(md, true);
+                if n == 0 {
+                    return base;
+                }
+                let ga = generic_args_ptr(md);
+                let args: Vec<String> = (0..n.min(6)).map(|i| go(rd64(ga + 8 * i as u64), depth + 1)).collect();
+                format!("{base}<{}>", args.join(", "))
+            }
+            metadata::K_TUPLE => {
+                let parts: Vec<String> = (0..metadata::tuple_count(md)).map(|i| go(metadata::tuple_elt(md, i).0, depth + 1)).collect();
+                format!("({})", parts.join(", "))
+            }
+            _ => type_name(md, true),
+        }
+    }
+    go(md, 0)
+}
+
 pub fn type_name(md: u64, qualified: bool) -> String {
     if md == 0 {
         return "<null>".into();

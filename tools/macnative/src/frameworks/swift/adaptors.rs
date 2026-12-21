@@ -19,18 +19,19 @@ fn conforms(ty: u64, p: u64) -> u64 {
     conformance::swift_conformsToProtocol2(ty, p)
 }
 
-/// Layout of each field: metadata's type layout, or a builtin value-witness table's.
+/// Type of each field: a metadata, or the opaque metadata of a builtin value-witness table.
 fn layout_of_md(md: u64) -> u64 {
     generic::swift_checkMetadataState(0, md);
-    metadata::vwt_of(md) + 64
+    md
 }
 fn layout_of_vwt(vwt: u64) -> u64 {
-    vwt + 64
+    metadata::opaque_metadata(vwt)
 }
 
-/// Lays out a generic struct's fields; offsets go into the vector after its key arguments.
-fn init_fields(md: u64, key_args: u64, layouts: &[u64]) -> generic::MetadataDependency {
-    generic::swift_initStructMetadata(md, 0, layouts.len(), layouts.as_ptr() as u64, md + 8 * (2 + key_args));
+/// Lays out a generic struct's fields (offsets go into the vector after its key arguments) and
+/// gives it value witnesses that copy and destroy each field with its own type's.
+fn init_fields(md: u64, key_args: u64, fields: &[u64]) -> generic::MetadataDependency {
+    metadata::init_generic_struct(md, 2 + key_args, fields);
     generic::MetadataDependency { metadata: 0, required_state: 0 }
 }
 

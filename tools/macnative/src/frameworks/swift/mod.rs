@@ -11,6 +11,7 @@ pub mod cast;
 pub mod codable;
 pub mod collections;
 pub mod combine;
+pub mod observation;
 pub mod concurrency;
 pub mod conformance;
 pub mod cryptokit;
@@ -35,6 +36,8 @@ pub mod platform_overlays;
 pub mod protocols;
 pub mod regex_engine;
 pub mod sections;
+pub mod container_eq;
+pub mod gtype;
 pub mod sequence;
 pub mod stdlib;
 pub mod stdlib_ext;
@@ -117,6 +120,9 @@ pub fn resolve(name: &str) -> Option<u64> {
         return Some(a);
     }
     if let Some(a) = adaptors::resolve(name) {
+        return Some(a);
+    }
+    if let Some(a) = container_eq::resolve(name) {
         return Some(a);
     }
     if let Some(a) = sequence::resolve(name) {
@@ -652,35 +658,48 @@ mod tests {
         crate::frameworks::appkit::ensure();
         ensure();
 
-        // Combine CurrentValueSubject + AnyCancellable
-        let subj = combine::create_current_value_subject(&10i64.to_le_bytes());
-        let seen = Arc::new(std::sync::Mutex::new(Vec::<i64>::new()));
-        let s2 = seen.clone();
-        let canc = combine::subject_subscribe(subj, move |b| {
-            let v = i64::from_le_bytes(b[..8].try_into().unwrap());
-            s2.lock().unwrap().push(v);
-        });
-        combine::subject_send(subj, &20i64.to_le_bytes());
-        combine::cancel_cancellable(canc);
-        combine::subject_send(subj, &30i64.to_le_bytes());
-        assert_eq!(*seen.lock().unwrap(), vec![10, 20]);
-        heap::swift_release(canc);
-        heap::swift_release(subj);
+        // Combine CurrentValueSubject: the current value first, then sends, nothing after cancel
+        {
+            use combine::core::{Completion, Demand, Subscriber, Subscription, Val, UNLIMITED};
+            struct Collect(Arc<std::sync::Mutex<Vec<i64>>>, std::sync::Mutex<Option<Arc<dyn Subscription>>>);
+            impl Subscriber for Collect {
+                fn receive_subscription(&self, s: Arc<dyn Subscription>) {
+                    s.request(UNLIMITED);
+                    *self.1.lock().unwrap() = Some(s);
+                }
+                fn receive(&self, v: Val) -> Demand {
+                    self.0.lock().unwrap().push(abi::rd64(v.p) as i64);
+                    0
+                }
+                fn receive_completion(&self, _c: Completion) {}
+            }
+            let int = stdlib::md_int();
+            let mk = |n: i64| Val::copy(int, &n as *const i64 as u64);
+            let core = combine::classes::Core::new(true, Some(mk(10)));
+            let seen = Arc::new(std::sync::Mutex::new(Vec::<i64>::new()));
+            let sub = Arc::new(Collect(seen.clone(), std::sync::Mutex::new(None)));
+            core.subscribe(sub.clone());
+            core.send(mk(20));
+            let s = sub.1.lock().unwrap().take().unwrap();
+            s.cancel();
+            core.send(mk(30));
+            assert_eq!(*seen.lock().unwrap(), vec![10, 20]);
+        }
 
         // Observation tracking
-        let reg = combine::observation_registrar_new();
+        let reg = observation::observation_registrar_new();
         let changed = Arc::new(AtomicBool::new(false));
         let c2 = changed.clone();
-        let val = combine::with_observation_tracking(
+        let val = observation::with_observation_tracking(
             || {
-                combine::observation_access(reg, 0x100);
+                observation::observation_access(reg, 0x100);
                 42
             },
             move || c2.store(true, Ordering::SeqCst),
         );
         assert_eq!(val, 42);
         assert!(!changed.load(Ordering::SeqCst));
-        combine::observation_will_set(reg, 0x100);
+        observation::observation_will_set(reg, 0x100);
         assert!(changed.load(Ordering::SeqCst));
 
         // SwiftUI hosting view on AppKit + CGPath rounded rect
