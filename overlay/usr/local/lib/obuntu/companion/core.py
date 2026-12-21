@@ -253,9 +253,17 @@ def policy_allows_admin_commands(c: dict[str, Any] | None = None) -> tuple[bool,
     return True, ""
 
 
-def command_for_phone(details: dict[str, str]) -> str:
-    """The command pkexec will run, for the phone's card: secrets redacted, at most 120 characters."""
+_RUN_CMD_RE = re.compile(r"to run [`'\"](.+?)[`'\"] as ")
+
+
+def command_for_phone(details: dict[str, str], message: str = "") -> str:
+    """The command pkexec will run, for the phone's card: secrets redacted, at most 120 characters. polkit does not
+    always pass pkexec's program and command line as details; its message always names the whole command
+    ("Authentication is needed to run `/usr/bin/apt-get upgrade' as the super user")."""
     cmd = (details.get("command_line") or details.get("program") or "").strip()
+    if not cmd:
+        m = _RUN_CMD_RE.search(message or "")
+        cmd = m.group(1).strip() if m else ""
     cmd = redact_text(cmd)
     return cmd if len(cmd) <= 120 else cmd[:117] + "..."
 
