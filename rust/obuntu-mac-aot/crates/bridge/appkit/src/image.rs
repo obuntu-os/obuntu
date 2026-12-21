@@ -426,10 +426,14 @@ fn ensure_image_rep_and_cg(img_ptr: usize) -> (usize, *mut c_void, CGSize) {
     (first_rep, cg, ist.size)
 }
 
+/// Decodes encoded image data into a bitmap representation; nil for data no decoder reads.
 fn init_image_from_bytes(obj: *mut c_void, bytes: Vec<u8>) -> *mut c_void {
-    let (w, h) = parse_image_dimensions(&bytes);
+    let Some(img) = obuntu_bridge_cg::image_decode::decode_image(&bytes) else {
+        return std::ptr::null_mut();
+    };
+    let (w, h) = (img.width, img.height);
     let sz = CGSize { width: w as f64, height: h as f64 };
-    let mut rep_state = ImageRepState::new_rgba(w, h, bytes.clone(), None);
+    let mut rep_state = ImageRepState::new_rgba(w, h, bytes.clone(), Some(img.rgba));
     let cg = rep_state.ensure_cg_image();
     let rep = create_bitmap_rep_with_state(rep_state);
     let ist = ImageState {
@@ -906,8 +910,10 @@ extern "C" fn bmp_init_with_data(obj: *mut c_void, _sel: *const c_char, data: *c
     if bytes.is_empty() {
         return std::ptr::null_mut();
     }
-    let (w, h) = parse_image_dimensions(&bytes);
-    let mut rep_state = ImageRepState::new_rgba(w, h, bytes, None);
+    let Some(img) = obuntu_bridge_cg::image_decode::decode_image(&bytes) else {
+        return std::ptr::null_mut();
+    };
+    let mut rep_state = ImageRepState::new_rgba(img.width, img.height, bytes, Some(img.rgba));
     let _ = rep_state.ensure_cg_image();
     img_store().lock().unwrap().reps.insert(obj as usize, rep_state);
     obj

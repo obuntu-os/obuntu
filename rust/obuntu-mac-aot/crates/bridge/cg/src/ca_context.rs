@@ -1140,6 +1140,7 @@ mod tests {
 
     #[test]
     fn cacontext_publish_mmap_and_calayerhost_composite_exact_pixel_match() {
+        let _publish = crate::ca_animation::PUBLISH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut syms = HashMap::new();
         crate::register_symbols(&mut syms);
         for req in [
@@ -1272,6 +1273,7 @@ mod tests {
 
     #[test]
     fn calayer_geometry_autoresizing_and_hidpi_cacontext_selectors_work() {
+        let _publish = crate::ca_animation::PUBLISH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use crate::types::{CGPoint, CGSize};
         use obuntu_abi_objc::runtime::{class_getMethodImplementation, object_getClass};
 
