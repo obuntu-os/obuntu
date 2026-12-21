@@ -126,9 +126,16 @@ class Request:
         self.cancel = threading.Event()
 
 
-def program_of(details: dict[str, str], readlink: Callable[[str], str] = os.readlink) -> str:
-    """The program that asked, as a plain name (never its arguments): pkexec's `program`, else the caller process."""
+_RUN_RE = __import__("re").compile(r"run [`'\"]?(/[^`'\"\s]+)")
+
+
+def program_of(details: dict[str, str], readlink: Callable[[str], str] = os.readlink, message: str = "") -> str:
+    """The program that asked, as a plain name (never its arguments): pkexec's `program`, else the caller process,
+    else the program named in polkit's own message ("... needed to run `/usr/bin/apt-get ...` as the super user")."""
     prog = details.get("program", "")
+    if not prog:
+        m = _RUN_RE.search(message or "")
+        prog = m.group(1) if m else ""
     if not prog:
         pid = str(details.get("polkit.caller-pid", ""))
         if pid.isdigit():
@@ -139,6 +146,12 @@ def program_of(details: dict[str, str], readlink: Callable[[str], str] = os.read
     words = prog.split(" (deleted)")[0].split()           # never the arguments: they may hold secrets
     name = os.path.basename(words[0]) if words else ""
     return name[:60] or "an unknown program"
+
+
+def program_label(details: dict[str, str], message: str = "") -> str:
+    """For the cards: the program, or "" when nothing names it (then the line is left out, not "unknown")."""
+    p = program_of(details, message=message)
+    return "" if p == "an unknown program" else p
 
 
 def choose_user(identities: list[tuple[str, dict]], uid: int | None = None, groups: list[int] | None = None) -> tuple[int, str] | None:
@@ -206,7 +219,7 @@ class Authenticator:
             desk.cancel()
 
     def _session(self, helper: Helper, req: Request, user: str, desk: DeskPrompt, client: BusClient | None, notice: str) -> tuple[str, str]:
-        prog = program_of(req.details)
+        prog = program_label(req.details, req.message)
         message = core.redact_text(req.message)[:160]
         key = self._enc_key()
         last: Answer | None = None
@@ -232,7 +245,7 @@ class Authenticator:
             card = {"kind": "system-auth", "id": bound, "summary": message, "action_id": req.action_id[:120], "program": prog,
                     "account": user, "notice": notice, "deadline": time.time() + PHONE_CARD_S}
             label = (text or "Password").rstrip(": ") or "Password"
-            body = f"{message}\n\nAsked by: {prog}\nAccount: {user}" + (f"\n\n{notice}" if notice else "")
+            body = f"{message}\n\n" + (f"Asked by: {prog}\n" if prog else "") + f"Account: {user}" + (f"\n\n{notice}" if notice else "")
             ans = permission.ask_round(card=card if client else None, desk_fn=lambda d: d.password("Authentication required", body, label),
                                        desk=desk, client=client, cancel=req.cancel, locked=self.locked, locked_ok=self.locked_ok,
                                        decrypt=lambda ct: self._open(key, ct, bound), poll=self.poll)

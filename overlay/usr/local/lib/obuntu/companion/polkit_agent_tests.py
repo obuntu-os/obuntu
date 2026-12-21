@@ -230,6 +230,10 @@ class Protocol(unittest.TestCase):
         self.assertNotIn("abc", polkit_agent.program_of({"program": "/usr/bin/x"}))
         self.assertEqual(polkit_agent.program_of({"polkit.caller-pid": "42"}, readlink=lambda p: "/usr/bin/gnome-control-center"), "gnome-control-center")
         self.assertEqual(polkit_agent.program_of({}), "an unknown program")
+        msg = "Authentication is needed to run `/usr/bin/apt-get install -y -q scrcpy adb' as the super user"
+        self.assertEqual(polkit_agent.program_of({}, message=msg), "apt-get", "pkexec's message names the program; never its arguments")
+        self.assertEqual(polkit_agent.program_label({}, "Authentication is required to change system settings"), "", "unknown: the line is left out")
+        self.assertEqual(polkit_agent.program_label({"program": "/usr/bin/fwupdmgr"}), "fwupdmgr")
 
     def test_agent_registration_xml_is_valid_and_dispatch_replies(self):
         try:
