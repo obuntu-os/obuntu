@@ -55,6 +55,15 @@ class DeviceStore(context: Context) {
         }.apply()
     }
 
+    /** Alerts the person cleared on this phone (survive restarts). */
+    fun saveCleared(upTo: Int, ids: Set<Int>) {
+        prefs.edit().putInt("alerts_cleared_up_to", upTo).putString("alerts_dismissed", ids.joinToString(",")).apply()
+    }
+
+    fun loadCleared(): Pair<Int, Set<Int>> =
+        prefs.getInt("alerts_cleared_up_to", 0) to
+            (prefs.getString("alerts_dismissed", "") ?: "").split(",").mapNotNull { it.toIntOrNull() }.toSet()
+
     fun setActiveHost(deviceId: String) {
         prefs.edit().putString(KEY_ACTIVE_ID, deviceId).apply()
     }
@@ -112,9 +121,40 @@ object CompanionStateHolder {
         }
     }
 
-    fun setNotifications(items: List<DesktopNotification>) {
-        _notifications.value = items
+    // Alerts cleared on this phone: everything up to a watermark id ("Clear all") plus single dismissed ids.
+    // Phone-only: the computer's own list is not changed.
+    @Volatile private var clearedUpTo = 0
+    private val dismissed = mutableSetOf<Int>()
+    private var allNotifications: List<DesktopNotification> = emptyList()
+
+    private fun publish() {
+        _notifications.value = allNotifications.filter { it.id > clearedUpTo && it.id !in dismissed }
     }
+
+    fun setNotifications(items: List<DesktopNotification>) {
+        allNotifications = items
+        publish()
+    }
+
+    fun clearAll(): Int {
+        clearedUpTo = maxOf(clearedUpTo, allNotifications.maxOfOrNull { it.id } ?: 0)
+        dismissed.clear()
+        publish()
+        return clearedUpTo
+    }
+
+    fun dismiss(id: Int) {
+        dismissed.add(id)
+        publish()
+    }
+
+    fun restoreCleared(upTo: Int, ids: Set<Int>) {
+        clearedUpTo = upTo
+        dismissed.clear(); dismissed.addAll(ids)
+        publish()
+    }
+
+    fun clearedState(): Pair<Int, Set<Int>> = clearedUpTo to dismissed.toSet()
 
     fun setNativeInfo(info: NativeInfo?) {
         _nativeInfo.value = info
