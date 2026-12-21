@@ -21,7 +21,7 @@ ColumnLayout {
     spacing: Theme.space2
 
     property var info: ({ enabled: false, allowed: true, why_not: "", running: false, urls: [], interfaces: [], devices: [], pairing_seconds: 0,
-                          tls_mode: "local-ca", ca_setup_url: "", pair_user: "", polkit_enabled: false, polkit_allowed: true, polkit_why: "",
+                          tls_mode: "local-ca", ca_setup_url: "", pair_user: "", polkit_enabled: false, polkit_allowed: true, polkit_why: "", all_alerts: false,
                           allow_while_locked: true, locked_allowed: true, locked_why: "",
                           post_quantum: { offered: false, scheme: "P-256", required: false, required_by_policy: false },
                           screen: { active: false, session: null, tools: { scrcpy: false, adb: false, uxplay: false, idevice_id: false, ideviceinfo: false, android_ready: false, ios_ready: false }, devices: [], capabilities: {} } })
@@ -171,6 +171,7 @@ ColumnLayout {
             if (op === "toggle") { ph.cmd([ph.info.enabled ? "off" : "on"]); return "ok"; }
             if (op === "ca") { ph.startCa(); return "ok"; }
             if (op === "closeca") { ph.endCa(); return "ok"; }
+            if (op === "alerts") { ph.cmd(["alerts", ph.info.all_alerts ? "obuntu" : "all"]); return "ok"; }
             if (op === "polkit") { ph.cmd(["polkit", ph.info.polkit_enabled ? "off" : "on"]); return "ok"; }
             if (op === "locked") { ph.cmd(["locked", ph.info.allow_while_locked ? "off" : "on"]); return "ok"; }
             if (op === "quantum") { ph.cmd(["quantum-safe", ph.pq.required ? "off" : "on"]); return "ok"; }
@@ -340,6 +341,22 @@ ColumnLayout {
 
         // ---------------- prompts on the phone
         ObSection { text: "On your phone" }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
+            ObToggle {
+                label: "Alerts from every app"
+                enabled: (ph.info.devices || []).length > 0 && !actProc.running
+                checked: !!ph.info.all_alerts
+                onToggled: ph.cmd(["alerts", checked ? "obuntu" : "all"])
+            }
+            Text {
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                text: ph.info.all_alerts ? "Every app's alerts also go to your phone, chat and mail included."
+                      : "Off: your phone gets Obuntu's own alerts only (security, malware, updates, requests)."
+                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+            }
+        }
         RowLayout {
             Layout.fillWidth: true
             spacing: 10

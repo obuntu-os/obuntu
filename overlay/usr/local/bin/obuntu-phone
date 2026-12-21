@@ -19,6 +19,8 @@ or a private network you choose. Super+Space, Connect, "Phone companion" (a pane
   obuntu-phone ca-qr [--json]        the QR of the certificate setup page (install the CA on the phone: no more SSL warning)
   obuntu-phone polkit on|off [ID|NAME]   "Root & permission prompts on phone": polkit / pkexec, GUI sudo and USB prompts
                                      also go to the phone (off by default; per phone or for all)
+  obuntu-phone alerts obuntu|all     which alerts the phone gets: Obuntu's own (default: system, Doctor, security and
+                                     malware checks, updates, requests) or every app's
   obuntu-phone locked on|off         keep asking the phone while this screen is locked (on by default; the screen stays locked)
   obuntu-phone quantum-safe on|off   only accept passwords encrypted with the post-quantum hybrid (ML-KEM-768 + P-256);
                                      phone apps too old for it are refused instead of falling back (off by default)
@@ -101,6 +103,7 @@ def _status() -> dict:
         "tls_mode": _tls_mode(st.get("urls", [])), "ca_setup_url": _setup_url(st),
         "pair_user": core.login_user(),
         "polkit_enabled": any(d.get("allow_polkit") for d in devs), "polkit_allowed": pol_ok, "polkit_why": pol_why,
+        "all_alerts": bool(prefs.get("all_alerts", False)),
         "allow_while_locked": prefs["allow_while_locked"], "locked_allowed": lock_pol_ok, "locked_why": lock_pol_why,
         "post_quantum": _pq_status(prefs),
         "screen": scr,
@@ -477,6 +480,13 @@ def main(argv: list[str]) -> int:
         elif not anyon:
             _systemctl("disable", "--now", AGENT_UNIT)
         _say({"ok": True, "polkit_enabled": anyon}, js, f"Root & permission prompts on phone: {'on' if anyon else 'off'}.")
+        return 0
+    if cmd == "alerts" and rest[:1] in (["obuntu"], ["all"]) and len(rest) == 1:
+        prefs = core.load_prefs()
+        prefs["all_alerts"] = rest[0] == "all"
+        core.save_prefs(prefs)
+        _say({"ok": True, "all_alerts": prefs["all_alerts"]}, js,
+             "Phone alerts: " + ("every app's." if prefs["all_alerts"] else "Obuntu's own only (system, security, updates, requests)."))
         return 0
     if cmd == "locked" and rest[:1] in (["on"], ["off"]) and len(rest) == 1:
         prefs = core.load_prefs()
