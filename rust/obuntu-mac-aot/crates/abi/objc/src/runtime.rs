@@ -374,6 +374,8 @@ fn registry() -> &'static RwLock<ClassRegistry> {
             m.insert(intern_sel("isKindOfClass:") as usize, nsobject_is_kind_of as *const () as usize);
             m.insert(intern_sel("isMemberOfClass:") as usize, nsobject_is_member_of as *const () as usize);
             m.insert(intern_sel("respondsToSelector:") as usize, nsobject_responds_to as *const () as usize);
+            // NSObject (NSNibAwaking): subclasses call `[super awakeFromNib]`; the root does nothing.
+            m.insert(intern_sel("awakeFromNib") as usize, nsobject_awake_from_nib as *const () as usize);
             m.insert(intern_sel("conformsToProtocol:") as usize, nsobject_conforms_to as *const () as usize);
             m.insert(intern_sel("copy") as usize, nsobject_init as *const () as usize);
             m.insert(intern_sel("mutableCopy") as usize, nsobject_init as *const () as usize);
@@ -424,6 +426,7 @@ extern "C" fn nsobject_copy_with_zone(obj: *mut c_void, _sel: *const c_char, _zo
     objc_retain(obj)
 }
 extern "C" fn nsobject_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void { obj }
+extern "C" fn nsobject_awake_from_nib(_obj: *mut c_void, _sel: *const c_char) {}
 pub(crate) extern "C" fn nsobject_dealloc(_obj: *mut c_void, _sel: *const c_char) {}
 pub(crate) extern "C" fn nsobject_new(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     let inst = class_createInstance(cls, 0);

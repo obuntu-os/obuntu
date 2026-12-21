@@ -133,41 +133,29 @@ pub extern "C" fn ns_string_from_class(cls: *const ObjcClass) -> *mut c_void {
     nsstring_from_str(&s)
 }
 
-/// Map macOS `NSSearchPathDirectory` to Linux XDG / Home paths and return an `NSArray<NSString *>`.
+/// `NSSearchPathForDirectoriesInDomains`: the directory's locations in the requested domains
+/// (see `obuntu_abi_foundation::system::search_dir_paths`); empty when it has none.
 pub extern "C" fn ns_search_path_for_directories_in_domains(
     directory: usize,
-    _domain_mask: usize,
+    domain_mask: usize,
     expand_tilde: u8,
 ) -> *mut c_void {
     init_foundation_classes();
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_owned());
-    let xdg_data = std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{home}/.local/share"));
-    let xdg_cache = std::env::var("XDG_CACHE_HOME").unwrap_or_else(|_| format!("{home}/.cache"));
-    let resolved = match directory {
-        1 => format!("{xdg_data}/applications"), // NSApplicationDirectory
-        5 => xdg_data,                           // NSLibraryDirectory
-        9 => format!("{home}/Documents"),        // NSDocumentDirectory
-        12 => format!("{home}/Desktop"),         // NSDesktopDirectory
-        13 => xdg_cache,                         // NSCachesDirectory
-        14 => xdg_data,                          // NSApplicationSupportDirectory
-        15 => format!("{home}/Downloads"),       // NSDownloadsDirectory
-        16 => format!("{home}/Videos"),          // NSMoviesDirectory
-        17 => format!("{home}/Music"),           // NSMusicDirectory
-        18 => format!("{home}/Pictures"),        // NSPicturesDirectory
-        _ => home.clone(),
-    };
-    let final_path = if expand_tilde == 0 {
-        if let Some(rest) = resolved.strip_prefix(&home) {
-            format!("~{rest}")
-        } else {
-            resolved
-        }
-    } else {
-        resolved
-    };
-    let s = nsstring_from_str(&final_path);
-    let arr = nsarray_from_vec(vec![s]);
-    objc_release(s);
+    let home = std::env::var("HOME").unwrap_or_default();
+    let items: Vec<*mut c_void> = obuntu_abi_foundation::system::search_dir_paths(directory, domain_mask)
+        .into_iter()
+        .map(|resolved| {
+            let shown = match resolved.strip_prefix(&home) {
+                Some(rest) if expand_tilde == 0 && !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => format!("~{rest}"),
+                _ => resolved,
+            };
+            nsstring_from_str(&shown)
+        })
+        .collect();
+    let arr = nsarray_from_vec(items.clone());
+    for s in items {
+        objc_release(s);
+    }
     arr
 }
 

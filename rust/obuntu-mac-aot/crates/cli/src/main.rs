@@ -433,7 +433,8 @@ fn cmd_exec(args: &[String]) -> Result<(), String> {
         }
     }
 
-    let macho_path = if detect_format(target) == PackageFormat::AppBundle {
+    let is_app = detect_format(target) == PackageFormat::AppBundle;
+    let macho_path = if is_app {
         let insp = inspect_app_bundle(target).map_err(|e| e.to_string())?;
         insp.main_executable
     } else {
@@ -442,6 +443,21 @@ fn cmd_exec(args: &[String]) -> Result<(), String> {
     if !link_only {
         identity::adopt(&macho_path);
     }
+    // Apps start in `/`, as launchd starts them on macOS: an app that treats "the current
+    // directory" as its own scratch space must never be pointed at the user's files.
+    // Command-line Mach-O tools keep the caller's directory.
+    let macho_path = if is_app && !link_only {
+        let abs = std::fs::canonicalize(&macho_path).map_err(|e| format!("{}: {e}", macho_path.display()))?;
+        for dir in lib_dirs.iter_mut() {
+            if let Ok(d) = std::fs::canonicalize(&*dir) {
+                *dir = d;
+            }
+        }
+        std::env::set_current_dir("/").map_err(|e| format!("chdir /: {e}"))?;
+        abs
+    } else {
+        macho_path
+    };
 
     let tel = TelemetrySink::new();
     let prog = load_macho_program(&macho_path, pref, &lib_dirs, &tel)?;

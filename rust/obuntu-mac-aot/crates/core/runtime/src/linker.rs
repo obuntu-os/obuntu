@@ -847,7 +847,17 @@ pub fn load_macho_program(
     {
         let mut info = loaded_img_info().lock().unwrap();
         info.clear();
+        let trace = std::env::var_os("OBUNTU_MAC_TRACE_IMAGES").is_some();
         for img in &loader.images {
+            if trace {
+                eprintln!(
+                    "[image] {:#x}-{:#x} slide={:#x} {}",
+                    img.base_ptr as usize,
+                    img.base_ptr as usize + img.span_size,
+                    img.slide,
+                    img.path.display()
+                );
+            }
             info.push((img.path.display().to_string(), img.base_ptr as usize, img.span_size, img.slide));
         }
         let mut gexp = global_exports().lock().unwrap();

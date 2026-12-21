@@ -60,6 +60,7 @@ pub(crate) fn dispatch_imp(
     a3: usize,
 ) -> *mut c_void {
     if imp.is_null() {
+        report_unrecognized(target, sel);
         return std::ptr::null_mut();
     }
     let hook_ptr = GUEST_IMP_HOOK.load(Ordering::Acquire);
@@ -1141,4 +1142,25 @@ pub extern "C" fn objc_opt_isKindOfClass(obj: *const c_void, target_cls: *const 
 
 pub extern "C" fn objc_opt_respondsToSelector(obj: *const c_void, sel: *const c_char) -> bool {
     !obj.is_null() && class_respondsToSelector(object_getClass(obj), sel)
+}
+
+/// `OBUNTU_MAC_TRACE_UNRECOGNIZED=1`: reports each `-[Class selector]` with no implementation
+/// once. Such sends return nil/0 here, where macOS raises `NSInvalidArgumentException`, so
+/// they mark ABI gaps (an unimplemented Foundation/AppKit method silently doing nothing).
+fn report_unrecognized(target: *mut c_void, sel: *const c_char) {
+    use std::sync::{Mutex, OnceLock};
+    static ON: OnceLock<bool> = OnceLock::new();
+    static SEEN: OnceLock<Mutex<std::collections::HashSet<(usize, usize)>>> = OnceLock::new();
+    if target.is_null() || sel.is_null() || !*ON.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_UNRECOGNIZED").is_some()) {
+        return;
+    }
+    let cls = crate::runtime::object_getClass(target as *const c_void);
+    let Ok(mut seen) = SEEN.get_or_init(|| Mutex::new(Default::default())).lock() else { return };
+    if !seen.insert((cls as usize, sel as usize)) {
+        return;
+    }
+    drop(seen);
+    let name = |p: *const c_char| if p.is_null() { "?".into() } else { unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy() };
+    let cname = if cls.is_null() { std::ptr::null() } else { crate::runtime::class_getName(cls) };
+    eprintln!("[objc] unrecognized selector -[{} {}]", name(cname), name(sel));
 }
