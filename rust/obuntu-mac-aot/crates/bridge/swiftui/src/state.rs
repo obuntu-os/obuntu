@@ -21,8 +21,12 @@ use std::sync::{Mutex, OnceLock};
 pub const STATE: &str = "7SwiftUI5StateV";
 pub const BINDING: &str = "7SwiftUI7BindingV";
 
+pub const LAZY_STATE: &str = "7SwiftUI9LazyStateV";
+
 pub fn define_types() {
     define(STATE, "State", Layout::Generic(1, |a| vec![a[0], object_t()]));
+    define(LAZY_STATE, "LazyState", Layout::Generic(1, |_| vec![object_t()]));
+    define("7SwiftUI9LazyStateV7StorageO", "Storage", Layout::GenericEnum(1, |a| vec![a[0], crate::types::closure_t()], 0));
     define(BINDING, "Binding", Layout::Generic(1, |a| vec![object_t(), object_t(), a[0]]));
 }
 
@@ -116,8 +120,16 @@ fn fields_of(meta: usize) -> Vec<(usize, usize)> {
 /// `host` to their persistent storage.
 pub fn link_state(host: u64, path: &[u32], ptr: usize, meta: usize) {
     for (offset, field_meta) in fields_of(meta) {
+        if type_of(field_meta) == Some(crate::env_values::ENVIRONMENT) {
+            crate::env_values::link_environment(ptr + offset, field_meta);
+            continue;
+        }
         if type_of(field_meta) == Some(crate::observed::STATE_OBJECT) {
             crate::observed::link_state_object(host, path, offset, ptr + offset);
+            continue;
+        }
+        if type_of(field_meta) == Some(LAZY_STATE) {
+            link_lazy_state(host, path, offset, ptr + offset, arg(field_meta, 0));
             continue;
         }
         if type_of(field_meta) != Some(STATE) {
@@ -147,6 +159,84 @@ pub fn link_state(host: u64, path: &[u32], ptr: usize, meta: usize) {
 
 fn location(obj: usize) -> Option<&'static Location> {
     get::<Location>(obj)
+}
+
+// --- LazyState ---
+//
+// `@State` with an initial value expression: a runtime object holding the closure that
+// makes the first value, and once linked, the location the value lives in.
+
+pub struct LazyState {
+    initial: Closure,
+    location: std::cell::Cell<usize>,
+}
+
+fn lazy(ptr: usize) -> Option<&'static LazyState> {
+    get::<LazyState>(unsafe { *(ptr as *const usize) })
+}
+
+fn link_lazy_state(host: u64, path: &[u32], offset: usize, ptr: usize, value_type: usize) {
+    let Some(ls) = lazy(ptr) else { return };
+    if ls.location.get() != 0 {
+        return;
+    }
+    let key = (host, path.to_vec(), offset);
+    let loc = {
+        let existing = storage().lock().unwrap().get(&key).copied();
+        match existing {
+            Some(l) => l,
+            None => {
+                let initial = Value::init_with(value_type, |buf| {
+                    ls.initial.call(buf, &[], &[]);
+                });
+                let l = new_box(Location::Stored { value: RefCell::new(initial), host });
+                storage().lock().unwrap().insert(key, l);
+                l
+            }
+        }
+    };
+    ls.location.set(retain(loc));
+}
+
+/// `LazyState(wrappedValue:)`: the initial-value autoclosure (owned), `Value`.
+extern "C" fn lazy_state_init(f: &mut SwiftFrame) {
+    let initial = Closure { func: f.arg(0) as usize, ctx: f.arg(1) as usize };
+    let obj = new_box(LazyState { initial, location: std::cell::Cell::new(0) });
+    unsafe { *(f.indirect as *mut usize) = obj };
+}
+
+/// The location of a lazy state, made on first use when the view was never linked.
+fn lazy_location(ptr: usize, value_type: usize) -> Option<&'static Location> {
+    let ls = lazy(ptr)?;
+    if ls.location.get() == 0 {
+        let initial = Value::init_with(value_type, |buf| {
+            ls.initial.call(buf, &[], &[]);
+        });
+        ls.location.set(new_box(Location::Constant(initial)));
+    }
+    location(ls.location.get())
+}
+
+extern "C" fn lazy_state_get(f: &mut SwiftFrame) {
+    let value_type = arg(f.arg(0) as usize, 0);
+    if let Some(l) = lazy_location(f.self_ as usize, value_type) {
+        l.read(f.indirect as usize);
+    }
+}
+
+extern "C" fn lazy_state_set(f: &mut SwiftFrame) {
+    let value_type = arg(f.arg(1) as usize, 0);
+    if let Some(l) = lazy_location(f.self_ as usize, value_type) {
+        l.write(f.arg(0) as usize);
+    }
+    obuntu_abi_swift::metadata::value_destroy(value_type as *const c_void, f.arg(0) as *mut u8);
+}
+
+extern "C" fn lazy_state_projected(f: &mut SwiftFrame) {
+    let value_type = arg(f.arg(0) as usize, 0);
+    let _ = lazy_location(f.self_ as usize, value_type);
+    let loc = lazy(f.self_ as usize).map(|l| l.location.get()).unwrap_or(0);
+    make_binding(f.indirect as usize, value_type, loc);
 }
 
 // --- State ---
@@ -291,6 +381,10 @@ extern "C" fn binding_projected(f: &mut SwiftFrame) {
 
 crate::swift_fns! {
     "_$s7SwiftUI5StateV12wrappedValueACyxGx_tcfC" => obuntu_sui_state_init: state_init,
+    "_$s7SwiftUI9LazyStateV12wrappedValueACyxGxyXA_tcfC" => obuntu_sui_lazy_init: lazy_state_init,
+    "_$s7SwiftUI9LazyStateV12wrappedValuexvg" => obuntu_sui_lazy_get: lazy_state_get,
+    "_$s7SwiftUI9LazyStateV12wrappedValuexvs" => obuntu_sui_lazy_set: lazy_state_set,
+    "_$s7SwiftUI9LazyStateV14projectedValueAA7BindingVyxGvg" => obuntu_sui_lazy_projected: lazy_state_projected,
     "_$s7SwiftUI5StateV12initialValueACyxGx_tcfC" => obuntu_sui_state_init_initial: state_init,
     "_$s7SwiftUI5StateV12wrappedValuexvg" => obuntu_sui_state_get: state_get,
     "_$s7SwiftUI5StateV12wrappedValuexvs" => obuntu_sui_state_set: state_set,

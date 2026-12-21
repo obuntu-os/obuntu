@@ -798,6 +798,14 @@ pub const ENUM_CASES: &[(&str, u32)] = &[
     ("_$s7SwiftUI4TextV14TruncationModeO6middleyA2EmFWC", 2),
     ("_$s7SwiftUI4TextV4CaseO9uppercaseyA2EmFWC", 0),
     ("_$s7SwiftUI4TextV4CaseO9lowercaseyA2EmFWC", 1),
+    ("_$s7SwiftUI9LazyStateV7StorageO5valueyAEyx_GxcAGmlFWC", 0),
+    ("_$s7SwiftUI11ColorSchemeO5lightyA2CmFWC", 0),
+    ("_$s7SwiftUI11ColorSchemeO4darkyA2CmFWC", 1),
+    ("_$s7SwiftUI11ControlSizeO4miniyA2CmFWC", 0),
+    ("_$s7SwiftUI11ControlSizeO5smallyA2CmFWC", 1),
+    ("_$s7SwiftUI11ControlSizeO7regularyA2CmFWC", 2),
+    ("_$s7SwiftUI11ControlSizeO5largeyA2CmFWC", 3),
+    ("_$s7SwiftUI11ControlSizeO10extraLargeyA2CmFWC", 4),
 ];
 
 /// Resilient enums with only empty cases (one tag byte), with their case counts.

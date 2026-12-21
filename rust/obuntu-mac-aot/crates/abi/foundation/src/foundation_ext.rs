@@ -46,7 +46,7 @@ pub fn write_file(path: &str, bytes: &[u8], atomic: bool) -> std::io::Result<()>
 }
 
 /// Creates `NSError(domain, code)` with a description, autoreleased.
-fn make_error(domain: &str, code: isize, desc: &str) -> *mut c_void {
+pub(crate) fn make_error(domain: &str, code: isize, desc: &str) -> *mut c_void {
     let cls = get_class("NSError") as *mut c_void;
     if cls.is_null() {
         return std::ptr::null_mut();
