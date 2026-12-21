@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""Offscreen harness stand-in for obuntu-share-picker (list --json / forget / forget-all) on $HOME/.fake-share.json."""
+import json, os, pathlib, sys
+f = pathlib.Path(os.environ.get("HOME", "/nonexistent")) / ".fake-share.json"
+apps = json.loads(f.read_text()) if f.exists() else [
+    {"app": "zyxqa-recent", "screen": "eDP-1", "since": "2026-12-16 10:00"}, {"app": "exe:zyxqc-core", "screen": "HDMI-A-1", "since": "2026-12-15 09:30"}]
+a = sys.argv[1:]
+if a[:2] == ["list", "--json"]:
+    print(json.dumps(apps))
+elif a[:1] == ["forget"] and len(a) == 2:
+    f.write_text(json.dumps([x for x in apps if x["app"] != a[1]]))
+elif a[:1] == ["forget-all"]:
+    f.write_text("[]")

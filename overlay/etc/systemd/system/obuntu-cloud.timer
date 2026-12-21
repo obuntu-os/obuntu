@@ -1,0 +1,11 @@
+[Unit]
+Description=Obuntu Cloud check-in and policy fetch, hourly (Experimental)
+ConditionPathExists=/etc/obuntu/enterprise/cloud.json
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=1h
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

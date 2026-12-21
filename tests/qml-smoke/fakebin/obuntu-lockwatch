@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Stand-in for obuntu-lockwatch in the offscreen QML smoke test: "locked" while $XDG_RUNTIME_DIR/fake-lock exists.
+f="$XDG_RUNTIME_DIR/fake-lock"
+last=""
+while :; do
+  if [[ -e "$f" ]]; then cur=locked; else cur=unlocked; fi
+  if [[ "$cur" != "$last" ]]; then echo "$cur"; last="$cur"; fi
+  sleep 0.1
+done

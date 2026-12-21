@@ -8,7 +8,7 @@ source /usr/local/lib/obuntu/sh/common.sh
 REM_FILE="${OBUNTU_USER_STATE}/reminders.log"
 mkdir -p "$(dirname "$REM_FILE")"
 
-gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" && -z "${OBUNTU_IN_PANEL:-}" ]] && command -v obuntu-form >/dev/null 2>&1; }
+gui() { [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) && -z "${OBUNTU_IN_PANEL:-}" ]] && command -v obuntu-form >/dev/null 2>&1; }
 
 schedule() {
   local when="$1" msg="$2" spec
@@ -67,7 +67,7 @@ case "${1:-show}" in
       fi
     fi
     if [[ -z "$when" || -z "$msg" ]]; then
-      if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; then
+      if [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) ]]; then
         obuntu_term_run "Set Reminder" bash -lc 'obuntu-reminder set; echo; read -rp "Press Enter..."'
         exit 0
       fi

@@ -25,7 +25,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from . import Rect, ScreenState, UIElement, get_runtime_dir, waypilot_bin
 from .hypr_ipc import hypr_request
@@ -90,13 +90,8 @@ def _quickshell_pids() -> set[int]:
     return pids
 
 
-def get_hyprland_context() -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], tuple[int, int]]:
-    monitors = hypr_request("monitors", as_json=True) or []
-    clients = hypr_request("clients", as_json=True) or []
-    active = hypr_request("activewindow", as_json=True) or {}
-    cpos = hypr_request("cursorpos", as_json=True) or {}
-    cursor = (int(cpos.get("x", 0)), int(cpos.get("y", 0))) if isinstance(cpos, dict) else (0, 0)
-
+def compact_monitors(monitors: Any) -> list[dict[str, Any]]:
+    """Hyprland `j/monitors` -> logical-pixel monitor rects (rotation and scale applied)."""
     compact_mons = []
     for m in monitors if isinstance(monitors, list) else []:
         scale = float(m.get("scale", 1.0) or 1.0)
@@ -112,29 +107,37 @@ def get_hyprland_context() -> tuple[list[dict[str, Any]], list[dict[str, Any]], 
             "h": int(round(raw_h / scale)),
             "scale": scale,
             "focused": bool(m.get("focused", False)),
+            "workspace": str((m.get("activeWorkspace") or {}).get("name", "")),   # what is on this monitor now
         })
+    return compact_mons
 
-    compact_wins = []
-    for c in clients if isinstance(clients, list) else []:
-        at = c.get("at") or [0, 0]
-        sz = c.get("size") or [0, 0]
-        ws = c.get("workspace") or {}
-        compact_wins.append({
-            "address": c.get("address", ""),
-            "class": c.get("class", ""),
-            "title": c.get("title", ""),
-            "pid": int(c.get("pid", 0) or 0),
-            "workspace": ws.get("name", str(ws.get("id", ""))),
-            "x": int(at[0]),
-            "y": int(at[1]),
-            "w": int(sz[0]),
-            "h": int(sz[1]),
-            "focused": bool(c.get("address") and c.get("address") == (active.get("address") if isinstance(active, dict) else "")),
-        })
 
-    at = (active.get("at") or [0, 0]) if isinstance(active, dict) else [0, 0]
-    sz = (active.get("size") or [0, 0]) if isinstance(active, dict) else [0, 0]
-    active_info = {
+def compact_client(c: dict[str, Any], active_addr: str = "") -> dict[str, Any]:
+    """One Hyprland client (from `j/clients`) in the shape the rest of Pilot uses."""
+    at = c.get("at") or [0, 0]
+    sz = c.get("size") or [0, 0]
+    ws = c.get("workspace") or {}
+    return {
+        "address": c.get("address", ""),
+        "class": c.get("class", ""),
+        "title": c.get("title", ""),
+        "pid": int(c.get("pid", 0) or 0),
+        "workspace": ws.get("name", str(ws.get("id", ""))),
+        "x": int(at[0]),
+        "y": int(at[1]),
+        "w": int(sz[0]),
+        "h": int(sz[1]),
+        "focused": bool(c.get("address") and c.get("address") == active_addr),
+    }
+
+
+def compact_active(active: Any) -> dict[str, Any]:
+    """Hyprland `j/activewindow` -> the active-window dict ({} when nothing is focused)."""
+    if not isinstance(active, dict) or not active:
+        return {}
+    at = active.get("at") or [0, 0]
+    sz = active.get("size") or [0, 0]
+    return {
         "address": active.get("address", ""),
         "class": active.get("class", ""),
         "title": active.get("title", ""),
@@ -144,9 +147,48 @@ def get_hyprland_context() -> tuple[list[dict[str, Any]], list[dict[str, Any]], 
         "y": int(at[1]),
         "w": int(sz[0]),
         "h": int(sz[1]),
-    } if isinstance(active, dict) and active else {}
+    }
 
-    return compact_mons, compact_wins, active_info, cursor
+
+def _agentd_snapshot(
+    *, elements: bool, max_elements: int = 65, redact_pii: bool = True,
+) -> tuple[tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], tuple[int, int]], list[UIElement] | None] | None:
+    """The Hyprland context (and, with elements=True, the focused window's AT-SPI elements in global
+    coordinates) from obuntu-agentd's live model when the agent layer is on; None means use the
+    direct path (daemon off, unreachable or answering an error)."""
+    try:
+        from . import agentd_client
+        if not agentd_client.available():
+            return None
+        d = agentd_client.call("snapshot", elements=elements, max_elements=max_elements,
+                               redact=redact_pii, timeout=2.5 if elements else 0.5)
+        if not d.get("ok"):
+            return None
+        cur = d.get("cursor") or [0, 0]
+        active = dict(d.get("active") or {})
+        if isinstance(d.get("settled_ms"), (int, float)):
+            active["_settled_ms"] = int(d["settled_ms"])   # popped by observe_desktop
+        ctx = (d.get("monitors") or [], d.get("windows") or [], active, (int(cur[0]), int(cur[1])))
+        els = [agentd_client.element_from_wire(e) for e in d.get("elements") or []] if elements else None
+        return ctx, els
+    except Exception:
+        return None
+
+
+def get_hyprland_context() -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], tuple[int, int]]:
+    via_daemon = _agentd_snapshot(elements=False)
+    if via_daemon is not None:
+        ctx = via_daemon[0]
+        ctx[2].pop("_settled_ms", None)
+        return ctx
+    monitors = hypr_request("monitors", as_json=True) or []
+    clients = hypr_request("clients", as_json=True) or []
+    active = hypr_request("activewindow", as_json=True) or {}
+    cpos = hypr_request("cursorpos", as_json=True) or {}
+    cursor = (int(cpos.get("x", 0)), int(cpos.get("y", 0))) if isinstance(cpos, dict) else (0, 0)
+    active_addr = active.get("address", "") if isinstance(active, dict) else ""
+    compact_wins = [compact_client(c, active_addr) for c in (clients if isinstance(clients, list) else [])]
+    return compact_monitors(monitors), compact_wins, compact_active(active), cursor
 
 
 def focused_monitor_rect(monitors: list[dict[str, Any]]) -> Rect:
@@ -496,6 +538,24 @@ def _atspi_grab_focus(node: Any) -> bool:
         return False
 
 
+def _agentd_call_act(params: dict[str, Any]) -> dict[str, Any] | None:
+    """Runs an action through obuntu-agentd (agent layer on); None when it is off or unreachable."""
+    try:
+        from . import agentd_client
+        if not agentd_client.available():
+            return None
+        return agentd_client.call("act", timeout=3.0, **params)
+    except Exception:
+        return None
+
+
+def _agentd_act(params: dict[str, Any]) -> tuple[bool, str]:
+    d = _agentd_call_act(params)
+    if d is None:
+        return False, "agentd unavailable"
+    return bool(d.get("ok")), str(d.get("msg") or d.get("error") or "agentd act")
+
+
 def atspi_invoke_click(el: UIElement | None) -> tuple[bool, str]:
     """
     Directly invokes a widget's semantic AT-SPI2 Action (click/press/activate/toggle)
@@ -504,6 +564,10 @@ def atspi_invoke_click(el: UIElement | None) -> tuple[bool, str]:
     """
     if el is None or el.source != "atspi" or el.sensitive:
         return False, "no direct AT-SPI node"
+    if el._agentd_ref:
+        ok, msg = _agentd_act({"op": "invoke", "ref": el._agentd_ref})
+        if ok:
+            return True, f"{msg} on {el.name} [{el.id}]"
     if el._atspi_ref is not None:
         wp = waypilot_bin()
         if wp:
@@ -564,6 +628,10 @@ def atspi_set_text(el: UIElement | None, text: str, *, focus: bool = False) -> t
     if "\n" in (text or "") or "\r" in (text or ""):
         return "noop", "multiline text uses focus-checked wtype", False
     clean = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text or "")
+    if el._agentd_ref:
+        d = _agentd_call_act({"op": "set_text", "ref": el._agentd_ref, "text": clean, "focus": bool(focus)})
+        if d is not None and d.get("status") in ("ok", "mutated"):
+            return str(d["status"]), f"{d.get('msg', 'agentd set_text')} in {el.name} [{el.id}]", bool(d.get("focused"))
     if el._atspi_ref is not None:
         wp = waypilot_bin()
         if wp:
@@ -631,6 +699,53 @@ def capture_screenshot(region: Rect | None = None, out_path: str | None = None) 
         pass
     pathlib.Path(out_path).unlink(missing_ok=True)
     return "", origin
+
+
+# Hyprland keeps drawing a closing layer (AI Hub, launcher, a panel) or window for its fade/popin
+# animation (fade 300 ms, windows 400 ms in hyprland.conf) after `hyprctl layers`/`clients` stop
+# listing it. A capture inside that window OCRs a screen that no longer exists.
+SETTLE_MS = 450
+CONFIRM_GAP_S = 0.15
+CONFIRM_MAX_SHOTS = 4
+CONFIRM_SAME_BITS = 2
+
+
+def capture_settled(
+    region: Rect | None = None,
+    *,
+    settled_ms: int | None = None,
+    capture: Callable[[Rect | None], tuple[str, Rect]] | None = None,
+    dhash: Callable[[str], str] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[str, Rect]:
+    """A screenshot of a screen that has stopped changing.
+
+    settled_ms (from obuntu-agentd: ms since the last open/close/move/focus/layer event) known:
+    wait out the rest of SETTLE_MS, then one capture. Unknown (agent layer off): capture until two
+    shots a short gap apart have the same dHash (at most CONFIRM_MAX_SHOTS), keep the newest."""
+    capture = capture or capture_screenshot
+    dhash = dhash or compute_dhash
+    if settled_ms is not None:
+        if 0 <= settled_ms < SETTLE_MS:
+            sleep((SETTLE_MS - settled_ms) / 1000.0)
+        return capture(region)
+    path, origin = capture(region)
+    if not path:
+        return path, origin
+    prev = dhash(path)
+    for _ in range(CONFIRM_MAX_SHOTS - 1):
+        sleep(CONFIRM_GAP_S)
+        nxt, n_origin = capture(region)
+        if not nxt:
+            break
+        pathlib.Path(path).unlink(missing_ok=True)
+        path, origin = nxt, n_origin
+        cur = dhash(path)
+        dist = dhash_distance(prev, cur)
+        if dist is None or dist <= CONFIRM_SAME_BITS:
+            break
+        prev = cur
+    return path, origin
 
 
 def encode_image_for_vlm(image_path: str, *, max_edge: int = 800, quality: int = 78) -> str:
@@ -965,8 +1080,18 @@ def observe_desktop(
     redact_pii: bool = True,
     max_elements: int = 65,
     hud: Any = None,
+    include_clipboard: bool = False,
 ) -> ScreenState:
-    monitors, windows, active, cursor = get_hyprland_context()
+    # Agent layer on: one call to obuntu-agentd returns the Hyprland context and the cached,
+    # event-refreshed AT-SPI elements (no fresh tree walk). Off or unreachable: the direct path.
+    daemon_els: list[UIElement] | None = None
+    via_daemon = _agentd_snapshot(elements=tier in ("auto", "atspi", "full"), max_elements=max_elements,
+                                  redact_pii=redact_pii)
+    if via_daemon is not None:
+        (monitors, windows, active, cursor), daemon_els = via_daemon
+    else:
+        monitors, windows, active, cursor = get_hyprland_context()
+    settled_ms: int | None = active.pop("_settled_ms", None) if isinstance(active, dict) else None
     tiers: list[str] = ["hyprland"]
     elements: list[UIElement] = []
     browser_tabs: list[dict[str, Any]] = []
@@ -995,7 +1120,7 @@ def observe_desktop(
     def _capture_worker(region: Rect) -> None:
         res = ("", region)
         try:
-            res = capture_screenshot(region)
+            res = capture_settled(region, settled_ms=settled_ms)
         finally:
             _restore_hud()
             with cap_lock:
@@ -1004,6 +1129,19 @@ def observe_desktop(
                         pathlib.Path(res[0]).unlink(missing_ok=True)
                 else:
                     cap_result.append(res)
+
+    # Tier 0: Obuntu's own panels first (exact rects); the bar and dock after the app's elements.
+    ui_panels: list[UIElement] = []
+    ui_chrome: list[UIElement] = []
+    if tier in ("auto", "atspi", "full"):
+        try:
+            ui_panels, ui_chrome = obuntu_ui_elements(describe_obuntu_ui(), hypr_request("layers", as_json=True),
+                                                      redact_pii=redact_pii)
+        except Exception:
+            ui_panels, ui_chrome = [], []
+        if ui_panels or ui_chrome:
+            tiers.append("obuntu-ui")
+        elements.extend(ui_panels)
 
     try:
         if eager_capture:
@@ -1035,7 +1173,8 @@ def observe_desktop(
                 pass
 
         if tier in ("auto", "atspi", "full"):
-            atspi_els = collect_atspi_elements(active, max_elements=max_elements, redact_pii=redact_pii)
+            atspi_els = daemon_els if daemon_els is not None else \
+                collect_atspi_elements(active, max_elements=max_elements, redact_pii=redact_pii)
             if atspi_els:
                 tiers.append("atspi")
                 for ael in atspi_els:
@@ -1067,12 +1206,13 @@ def observe_desktop(
         if cap_result:
             shot_path, cap_region = cap_result[0]
 
-    need_ocr = tier in ("ocr", "full") or (tier == "auto" and len(elements) < 8)
+    elements.extend(ui_chrome)
+    need_ocr = tier in ("ocr", "full") or (tier == "auto" and len(elements) - len(ui_chrome) < 8)
     if (need_ocr or need_som or need_dhash) and not eager_capture:
         if hud is not None:
             hud.hide_for_capture(True)
         try:
-            shot_path, cap_region = capture_screenshot(cap_region)
+            shot_path, cap_region = capture_settled(cap_region, settled_ms=settled_ms)
         finally:
             if hud is not None:
                 hud.hide_for_capture(False)
@@ -1081,6 +1221,19 @@ def observe_desktop(
         dhash = compute_dhash(shot_path)
     if need_ocr and shot_path:
         ocr_els = collect_ocr_elements(shot_path, cap_region, elements, redact_pii=redact_pii)
+        # Almost no accessibility tree (games, canvas/Electron apps, remote desktops): the optional
+        # on-device element detector adds buttons/fields/tabs with a role. Missing model or
+        # onnxruntime = nothing happens (computer/screen_det.py).
+        if sum(1 for e in elements if e.source in ("atspi", "cdp")) < 3:
+            try:
+                from . import screen_det
+                det_els = screen_det.detect_elements(shot_path, cap_region, existing=elements, text_els=ocr_els)
+            except Exception:
+                det_els = []
+            if det_els:
+                tiers.append("detector")
+                det_els, ocr_els = screen_det.merge_with_ocr(det_els, ocr_els)
+                elements = elements + det_els
         if ocr_els:
             tiers.append("ocr")
             # Reserve slice for OCR on tier='full' so dense CDP+AT-SPI trees never drop OCR labels!
@@ -1093,15 +1246,7 @@ def observe_desktop(
         som_path = render_som_image(shot_path, cap_region, elements, out_path=som_out_path, include_grid=include_grid, max_width=som_w)
         tiers.append("som")
 
-    clip_preview = ""
-    if shutil.which("wl-paste") and os.environ.get("WAYLAND_DISPLAY"):
-        try:
-            r = subprocess.run(["wl-paste", "--type", "text/plain", "--no-newline"], capture_output=True, text=True, timeout=0.6)
-            if r.returncode == 0 and r.stdout:
-                raw_c = r.stdout.strip()[:120]
-                clip_preview = ap.redact_text(raw_c) if redact_pii else raw_c
-        except Exception:
-            pass
+    clip_info, clip_preview = clipboard_state(include_text=include_clipboard, redact_pii=redact_pii)
 
     return ScreenState(
         timestamp=time.time(),
@@ -1115,8 +1260,219 @@ def observe_desktop(
         som_image_path=som_path,
         dhash=dhash,
         clipboard_preview=clip_preview,
+        clipboard_info=clip_info,
         browser_tabs=browser_tabs,
     )
+
+
+def clipboard_state(*, include_text: bool = False, redact_pii: bool = True,
+                    run: Callable[..., Any] | None = None) -> tuple[str, str]:
+    """(info, text). By default the clipboard's CONTENTS are never read: only its MIME types, so a
+    model learns "has text" and nothing more. include_text (one call asked AND the owner turned on
+    [computer] allow_clipboard_read) reads up to 120 chars, PII-redacted unless redaction is off."""
+    run = run or subprocess.run
+    if not shutil.which("wl-paste") or not os.environ.get("WAYLAND_DISPLAY"):
+        return "", ""
+    try:
+        r = run(["wl-paste", "--list-types"], capture_output=True, text=True, timeout=0.6)
+    except Exception:
+        return "", ""
+    types = [t.strip() for t in (r.stdout or "").splitlines() if t.strip()] if r.returncode == 0 else []
+    if not types:
+        return "empty", ""
+    if not any(t.startswith("text/") or t in ("UTF8_STRING", "STRING", "TEXT") for t in types):
+        return ("has an image" if any(t.startswith("image/") for t in types) else "has data"), ""
+    if not include_text:
+        return "has text", ""
+    try:
+        r = run(["wl-paste", "--type", "text/plain", "--no-newline"], capture_output=True, text=True, timeout=0.6)
+    except Exception:
+        return "has text", ""
+    raw_c = (r.stdout or "").strip() if r.returncode == 0 else ""
+    if not raw_c:
+        return "has text", ""
+    clipped = raw_c[:120]
+    return f"has text, {len(raw_c)} chars", (ap.redact_text(clipped) if redact_pii else clipped)
+
+
+# ---------------------------------------------------------------------------
+# Tier 0: Obuntu's own shell UI (Quickshell layer surfaces give no usable AT-SPI tree)
+# ---------------------------------------------------------------------------
+
+UI_INTERACTIVE = {"button", "check box", "radio button", "entry", "page tab", "menu item", "list item",
+                  "slider", "combo box", "link", "spin button"}
+CHROME_NAMESPACES = {"obuntu-dock"}          # always on screen: listed after the app's own elements
+
+
+def _shell_qml() -> str:
+    user = pathlib.Path.home() / ".config/quickshell/obuntu/shell.qml"
+    return str(user if user.is_file() else pathlib.Path("/usr/share/obuntu/quickshell/shell.qml"))
+
+
+def describe_obuntu_ui(run: Callable[..., Any] | None = None) -> dict[str, Any] | None:
+    """`qs -p shell.qml ipc call ui describe` (overlays/UiDescribe.qml): every visible Obuntu shell window and
+    its controls. None when Quickshell isn't reachable."""
+    run = run or subprocess.run
+    if not shutil.which("qs") or not os.environ.get("WAYLAND_DISPLAY"):
+        return None
+    try:
+        r = run(["qs", "-p", _shell_qml(), "ipc", "call", "ui", "describe"], capture_output=True, text=True, timeout=1.5)
+        d = json.loads((r.stdout or "").strip() or "null") if r.returncode == 0 else None
+    except Exception:
+        return None
+    return d if isinstance(d, dict) and isinstance(d.get("windows"), list) else None
+
+
+def keyboard_focus(desc: dict[str, Any] | None = None, active: dict[str, Any] | None = None,
+                   *, describe: Callable[[], dict[str, Any] | None] | None = None) -> dict[str, Any]:
+    """Where the NEXT key press goes. An Obuntu panel (layer surface) that holds the keyboard wins
+    over Hyprland's active window, which stays the app underneath while a panel is focused:
+      {"kind": "obuntu-ui", "ns", "name", "role"}   a control in an Obuntu panel
+      {"kind": "obuntu-layer", "ns"}                 an Obuntu panel, no control focused
+      {"kind": "window", "address", "class"}          an app window
+      {"kind": "none"}"""
+    if desc is None:
+        desc = (describe or describe_obuntu_ui)()
+    for w in (desc or {}).get("windows") or []:
+        for c in w.get("controls") or []:
+            if c.get("focused"):
+                return {"kind": "obuntu-ui", "ns": w.get("ns", ""), "name": str(c.get("name", ""))[:80],
+                        "role": c.get("role", ""), "secret": bool(c.get("sensitive"))}
+    for w in (desc or {}).get("windows") or []:
+        if w.get("keyboard"):
+            return {"kind": "obuntu-layer", "ns": w.get("ns", "")}
+    if active is None:
+        a = hypr_request("activewindow", as_json=True)
+        active = a if isinstance(a, dict) else {}
+    if active.get("address"):
+        return {"kind": "window", "address": active.get("address", ""), "class": active.get("class", "")}
+    return {"kind": "none"}
+
+
+def focus_label(f: dict[str, Any]) -> str:
+    k = f.get("kind")
+    if k == "obuntu-ui":
+        return f"the Obuntu control \"{f.get('name') or f.get('role')}\""
+    if k == "obuntu-layer":
+        return "an Obuntu panel"
+    if k == "window":
+        return f"the {f.get('class') or 'app'} window"
+    return "nothing"
+
+
+DESTRUCTIVE_KEYS = {"ctrl+a", "ctrl+x", "ctrl+w", "ctrl+q", "ctrl+shift+w", "ctrl+shift+q", "alt+f4", "delete",
+                    "backspace", "ctrl+backspace", "ctrl+delete", "shift+delete", "ctrl+shift+delete", "ctrl+d",
+                    "ctrl+k", "ctrl+u"}
+
+
+def _norm_combo(keys: str) -> str:
+    parts = [p.strip().lower() for p in re.split(r"[+\s]+", keys or "") if p.strip()]
+    alias = {"control": "ctrl", "del": "delete", "bksp": "backspace", "back_space": "backspace", "return": "enter"}
+    parts = [alias.get(p, p) for p in parts]
+    mods = sorted(p for p in parts if p in ("ctrl", "alt", "shift", "super"))
+    rest = [p for p in parts if p not in ("ctrl", "alt", "shift", "super")]
+    return "+".join(mods + rest)
+
+
+def focus_target_of(el: UIElement | None, active: dict[str, Any] | None) -> dict[str, Any] | None:
+    """What an agent aimed its last click/type at, in keyboard_focus() terms."""
+    if el is not None and el.source == "obuntu-ui":
+        return {"kind": "obuntu-ui", "name": el.name, "role": el.role}
+    if active and active.get("address"):
+        return {"kind": "window", "address": active.get("address", ""), "class": active.get("class", "")}
+    return None
+
+
+def keyboard_refusal(target: dict[str, Any] | None, focus: dict[str, Any], keys: str = "") -> str:
+    """'' when keys/text may go ahead, else a plain refusal. Keys go only where the agent aimed:
+    the Obuntu control it clicked (focus still in an Obuntu panel) or the app window it worked in.
+    Destructive combos (select-all, delete, close...) need such a target, never a guess."""
+    destructive = bool(keys) and _norm_combo(keys) in DESTRUCTIVE_KEYS
+    if target is None:
+        if destructive:
+            return (f"Refused: '{keys}' could delete or close something and nothing was clicked or named first. "
+                    f"Keyboard focus is on {focus_label(focus)}. Click the field first.")
+        return ""
+    fk = focus.get("kind")
+    if target.get("kind") == "obuntu-ui":
+        if fk in ("obuntu-ui", "obuntu-layer"):
+            return ""
+    elif target.get("kind") == "window":
+        if fk == "window" and focus.get("address") == target.get("address"):
+            return ""
+    return (f"Refused: keyboard focus is on {focus_label(focus)}, not {focus_label(target)}. "
+            "Nothing was typed. Click the target again first.")
+
+
+def _layer_rects(layers: Any) -> list[dict[str, Any]]:
+    out = []
+    for mon_name, mon in (layers or {}).items() if isinstance(layers, dict) else []:
+        for lvl in ((mon or {}).get("levels") or {}).values():
+            for l in lvl or []:
+                if isinstance(l, dict):
+                    out.append({"monitor": mon_name, "ns": str(l.get("namespace", "")), "x": int(l.get("x", 0)),
+                                "y": int(l.get("y", 0)), "w": int(l.get("w", 0)), "h": int(l.get("h", 0))})
+    return out
+
+
+def obuntu_ui_elements(desc: dict[str, Any] | None, layers: Any, *, redact_pii: bool = True,
+                       start: int = 1) -> tuple[list[UIElement], list[UIElement]]:
+    """(panel elements, chrome elements) in global coordinates. Each described window is placed on
+    the Hyprland layer with the same namespace and size (and monitor, when known)."""
+    if not desc:
+        return [], []
+    placed = _layer_rects(layers)
+    panels: list[UIElement] = []
+    chrome: list[UIElement] = []
+    used: set[int] = set()
+    n = start
+    for win in desc.get("windows") or []:
+        ns, ww, wh = str(win.get("ns", "")), int(win.get("w", 0)), int(win.get("h", 0))
+        cands = [i for i, l in enumerate(placed) if i not in used and l["ns"] == ns
+                 and abs(l["w"] - ww) <= 2 and abs(l["h"] - wh) <= 2]
+        cands.sort(key=lambda i: placed[i]["monitor"] != win.get("screen"))
+        if not cands:
+            continue                                     # can't place it: never guess coordinates
+        used.add(cands[0])
+        lay = placed[cands[0]]
+        is_chrome = ns in CHROME_NAMESPACES or (wh <= 48 and ww >= 600)
+        for c in win.get("controls") or []:
+            role = str(c.get("role", ""))
+            name = str(c.get("name", ""))[:80]
+            sens = bool(c.get("sensitive"))
+            val = "" if sens else str(c.get("value", ""))[:60]
+            if redact_pii:
+                name = ap.redact_text(name)[:80]
+                val = ap.redact_text(val)[:60] if val else ""
+            el = UIElement(
+                id=f"u{n}", role=role, name=name,
+                rect=Rect(lay["x"] + int(c.get("x", 0)), lay["y"] + int(c.get("y", 0)),
+                          max(1, int(c.get("w", 1))), max(1, int(c.get("h", 1)))),
+                source="obuntu-ui", value=val, focused=bool(c.get("focused")), checked=c.get("checked"),
+                sensitive=sens, editable=bool(c.get("editable")), clickable=role in UI_INTERACTIVE,
+                score=1.0,
+            )
+            n += 1
+            (chrome if is_chrome else panels).append(el)
+    return panels, chrome
+
+
+# Obuntu's own windows (titles are ours, not the owner's): dev.obuntu.*, obuntu-*, quickshell.
+OBUNTU_CLASS_RE = re.compile(r"^(?:dev\.obuntu\.|org\.obuntu\.|obuntu|quickshell$)", re.I)
+
+
+def window_title_for_model(win: dict[str, Any], *, active: bool, redact: bool = True, limit: int = 80) -> str:
+    """Titles of the owner's own apps leak what they're doing (mail subjects, chats, documents).
+    With redaction on: the focused (target) window's title goes through the PII redactor, other
+    windows show their app class only; Obuntu's own windows keep their titles."""
+    title = str(win.get("title", "") or "")
+    if not redact:
+        return title[:limit]
+    if OBUNTU_CLASS_RE.match(str(win.get("class", "") or "")):
+        return title[:limit]
+    if not active:
+        return ""
+    return ap.redact_text(title)[:limit]
 
 
 def cleanup_state_files(state: ScreenState | None) -> None:
@@ -1385,30 +1741,33 @@ def format_for_model(
     goal_hint: str = "",
     elements: list[UIElement] | None = None,
     system_state: str = "",
+    redact: bool = True,
 ) -> str:
     lines: list[str] = ["<screen untrusted>"]
 
     aw = state.active_window
     if aw:
         lines.append(
-            f"ACTIVE WINDOW: {aw.get('class', '?')} — \"{aw.get('title', '')[:80]}\" "
+            f"ACTIVE WINDOW: {aw.get('class', '?')} — \"{window_title_for_model(aw, active=True, redact=redact)}\" "
             f"(ws:{aw.get('workspace', '?')}, rect:{aw.get('x', 0)},{aw.get('y', 0)} {aw.get('w', 0)}x{aw.get('h', 0)})"
         )
     else:
         lines.append("ACTIVE WINDOW: none")
 
     if state.windows:
-        win_brief = [
-            f"{w['class']}(\"{w['title'][:30]}\",ws:{w['workspace']})"
-            for w in state.windows[:8]
-        ]
+        win_brief = []
+        for w in state.windows[:8]:
+            is_active = bool(aw) and (w.get("focused") or (aw.get("address") and w.get("address") == aw.get("address")))
+            t = window_title_for_model(w, active=bool(is_active), redact=redact, limit=30)
+            win_brief.append(f"{w.get('class', '?')}(" + (f"\"{t}\"," if t else "") + f"ws:{w.get('workspace', '?')})")
         lines.append("OPEN WINDOWS: " + " | ".join(win_brief))
 
     if system_state:  # Obuntu Agent API: settings the model can read and change with "set"
         lines.append(system_state[:400])
 
     if state.browser_tabs:
-        tab_brief = [f"#{t['index']} \"{t['title'][:28]}\"" for t in state.browser_tabs[:6]]
+        tab_brief = [f"#{t['index']} \"{(ap.redact_text(t['title']) if redact else t['title'])[:28]}\""
+                     for t in state.browser_tabs[:6]]
         lines.append("BROWSER TABS (CDP): " + " | ".join(tab_brief))
 
     els = list(elements) if elements is not None else select_model_elements(state, compact=compact, goal_hint=goal_hint)
@@ -1434,8 +1793,10 @@ def format_for_model(
     else:
         lines.append("ELEMENTS: (none exposed — use open_app, open_url, key shortcuts, or locate_visual)")
 
-    if state.clipboard_preview:
-        lines.append(f"CLIPBOARD: \"{state.clipboard_preview[:70]}\"")
+    if state.clipboard_preview:      # only when one call asked for it and policy allows it
+        lines.append(f"CLIPBOARD ({state.clipboard_info or 'text'}): \"{state.clipboard_preview[:70]}\"")
+    elif state.clipboard_info:
+        lines.append(f"CLIPBOARD: {state.clipboard_info} (contents not shared)")
     try:
         from .recipes import list_recipes_for_window
         recs = list_recipes_for_window(str(aw.get("class", "")))

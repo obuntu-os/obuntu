@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # obuntu-gliff: Gliff (github.com/omacom/gliff, MIT), a remote desktop for Hyprland over
 # ssh, packaged for Obuntu as an optional app. Built from a pinned upstream tag whose
 # commit is checked, with the locked dependency set (cargo --locked).
@@ -8,7 +7,7 @@
 # built from source (openh264-sys2 "source" feature; Gliff 0.5.1 can't load Cisco's
 # prebuilt libopenh264 without patching). Cisco's H.264 patent licence covers only
 # Cisco's own binaries, so it does not cover this build.
-FROM ubuntu:26.04
+FROM public.ecr.aws/docker/library/ubuntu:26.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 ARG GLIFF_TAG=v0.5.1
@@ -16,7 +15,7 @@ ARG GLIFF_COMMIT=fc8cb3bf7e940ac8820ca16efb3735c150283061
 ARG CARGO_BUILD_JOBS=4
 
 # Ubuntu 26.04's own Rust (1.93 at the time of writing) is newer than Gliff's minimum (1.87).
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN (for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=3 update && break; sleep 30; done) && apt-get install -y --no-install-recommends \
     ca-certificates git cargo rustc pkg-config nasm g++ make dpkg-dev \
     libgtk-4-dev libadwaita-1-dev libva-dev libdrm-dev libxkbcommon-dev \
     libwayland-dev libvulkan-dev libdbus-1-dev libgbm-dev \

@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Stand-in for `obuntu-phone` in the offscreen QML smoke test: made-up state in $HOME/phone-state.json, every call logged
+to $HOME/phone-calls.log. Nothing is paired, listened on or sent."""
+import json
+import os
+import pathlib
+import sys
+
+H = pathlib.Path(os.environ["HOME"])
+ST = H / "phone-state.json"
+S = json.loads(ST.read_text()) if ST.exists() else {"enabled": False, "devices": []}
+SCR = S.setdefault("screen", {
+    "active": False,
+    "session": None,
+    "tools": {"scrcpy": False, "adb": False, "uxplay": False, "idevice_id": False, "ideviceinfo": False, "android_ready": False, "ios_ready": False},
+    "devices": [],
+    "capabilities": {"android": {"mirror": True, "control": True, "dex": True, "audio": True},
+                     "ios": {"mirror": True, "control": False, "dex": False, "audio": True}},
+})
+a = sys.argv[1:]
+with (H / "phone-calls.log").open("a") as f:
+    f.write(json.dumps(a) + "\n")
+
+
+def save():
+    ST.write_text(json.dumps(S))
+
+
+if a[:1] == ["status"]:
+    off = (H / "phone-policy-off").exists()
+    print(json.dumps({"enabled": S["enabled"] and not off, "allowed": not off,
+                      "why_not": "The phone companion is turned off by your organisation." if off else "",
+                      "running": S["enabled"], "port": 47800,
+                      "urls": [{"iface": "tailscale0", "url": "https://100.64.0.5:47800", "trusted": "pinned"}] if S["enabled"] else [],
+                      "interfaces": [{"name": "tailscale0", "kind": "tailscale", "addrs": ["100.64.0.5"], "chosen": False, "usable": True},
+                                     {"name": "wlp9s0", "kind": "lan", "addrs": ["192.168.1.5"], "chosen": False, "usable": True}],
+                      "default_interface": "tailscale0", "devices": S["devices"], "pairing_seconds": 0,
+                      "tls_mode": S.get("tls", "local-ca"), "ca_setup_url": "http://100.64.0.5:47801/setup" if S["enabled"] else "",
+                      "pair_user": "zyxqa", "polkit_enabled": S.get("polkit", False) and bool(S["devices"]), "polkit_allowed": not (H / "phone-polkit-off").exists(),
+                      "polkit_why": "Password and permission prompts on phones are turned off by your organisation.",
+                      "all_alerts": S.get("all_alerts", False),
+                      "admin_commands_enabled": S.get("admin", False) and S.get("polkit", False), "admin_commands_allowed": True,
+                      "admin_commands_why": "",
+                      "allow_while_locked": S.get("locked", True), "locked_allowed": not (H / "phone-locked-off").exists(),
+                      "locked_why": "Phone prompts while the screen is locked are turned off by your organisation.",
+                      "post_quantum": {"offered": True, "scheme": "ML-KEM-768 + P-256", "required": S.get("pq", False), "required_by_policy": False},
+                      "screen": SCR}))
+elif a[:1] in (["on"], ["off"]):
+    S["enabled"] = a[0] == "on"
+    save()
+elif a[:2] == ["pair", "--json"]:
+    n = 29
+    print(json.dumps({"url": "https://100.64.0.5:47800/pair#t=SMOKETOKEN&k=FP", "expires_in": 120,
+                      "qr": [[1 if (x * y + x + y) % 3 == 0 or x in (0, n - 1) or y in (0, n - 1) else 0 for x in range(n)] for y in range(n)],
+                      "urls": ["https://100.64.0.5:47800"], "trusted": "pinned"}))
+elif a[:2] == ["ca-qr", "--json"]:
+    n = 25
+    print(json.dumps({"url": "http://100.64.0.5:47801/setup", "tls_mode": S.get("tls", "local-ca"),
+                      "qr": [[1 if (x * y + x) % 4 == 0 or x in (0, n - 1) or y in (0, n - 1) else 0 for x in range(n)] for y in range(n)]}))
+elif a[:1] == ["alerts"] and len(a) >= 2:
+    S["all_alerts"] = a[1] == "all"
+    save()
+elif a[:1] == ["admin-commands"] and len(a) >= 2:
+    S["admin"] = a[1] == "on"
+    if S["admin"]:
+        S["polkit"] = True
+    save()
+elif a[:1] == ["polkit"] and len(a) >= 2:
+    S["polkit"] = a[1] == "on"
+    save()
+elif a[:1] == ["quantum-safe"] and len(a) == 2:
+    S["pq"] = a[1] == "on"
+    save()
+elif a[:1] == ["locked"] and len(a) == 2:
+    S["locked"] = a[1] == "on"
+    save()
+elif a[:1] == ["remove"] and len(a) == 2:
+    S["devices"] = [d for d in S["devices"] if d["id"] != a[1]]
+    save()
+elif a[:1] == ["screen"] and len(a) >= 2:
+    sub = a[1]
+    if sub == "install":
+        SCR["tools"].update(scrcpy=True, adb=True, uxplay=True, idevice_id=True, ideviceinfo=True, android_ready=True, ios_ready=True)
+        save()
+    elif sub in ("start", "dex"):
+        ser = a[a.index("--serial") + 1] if "--serial" in a and a.index("--serial") + 1 < len(a) else ""
+        SCR["active"] = True
+        SCR["session"] = {"pid": 4242, "mode": "dex" if sub == "dex" else "mirror", "platform": "android",
+                          "serial": ser, "title": "Obuntu Phone DeX" if sub == "dex" else "Obuntu Phone",
+                          "resolution": "1920x1080" if sub == "dex" else "", "dpi": 240 if sub == "dex" else 0}
+        save()
+    elif sub == "ios":
+        SCR["active"] = True
+        SCR["session"] = {"pid": 5151, "mode": "ios", "platform": "ios", "serial": "", "title": "Obuntu", "resolution": "", "dpi": 0}
+        save()
+    elif sub == "stop":
+        SCR["active"] = False
+        SCR["session"] = None
+        save()

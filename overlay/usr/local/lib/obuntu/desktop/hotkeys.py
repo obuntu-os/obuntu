@@ -1036,6 +1036,15 @@ def actions() -> list[dict]:
         for mid, node in (menu.get("menus") or {}).items():
             title = re.sub(r"\.\.\.$|…$", "", node.get("title", mid))
             for it in node.get("items", []):
+                if it.get("choices"):
+                    for ch in it["choices"]:
+                        act = ch.get("cmd", "")
+                        if not act or act in seen or "\n" in act:
+                            continue
+                        seen.add(act)
+                        out.append({"label": f"{it.get('label', '')}: {ch.get('label', act)}", "dispatcher": "exec", "arg": act,
+                                    "category": "Your shortcuts", "group": f"Menu: {title}"})
+                    continue
                 act = it.get("action", "")
                 if not act or act in seen or "\n" in act:
                     continue
@@ -1068,7 +1077,9 @@ def actions() -> list[dict]:
             except OSError:
                 continue
             if name and not nodisp:
-                apps.append({"label": f"Open {name}", "dispatcher": "exec", "arg": f"gtk-launch {f.stem}",
+                # Ghostty via its (DBusActivatable) desktop entry never opens a window
+                arg = "obuntu-launch terminal" if "ghostty" in f.stem.lower() else f"gtk-launch {f.stem}"
+                apps.append({"label": f"Open {name}", "dispatcher": "exec", "arg": arg,
                              "category": "Apps", "group": "Apps"})
     apps.sort(key=lambda a: a["label"].lower())
     return out + apps
@@ -1102,11 +1113,13 @@ def layer_open() -> bool | None:
     return walk(data)
 
 
-def capture_guard(timeout: float = 10.0, poll: float = 0.2) -> int:
+def capture_guard(timeout: float = 10.0, poll: float = 0.2, grace: float = 3.0) -> int:
     """Enter the empty key mode, then ALWAYS leave it: when the panel ends the capture
     (token removed), when the panel's surface goes away (closed or crashed), or after
     `timeout` seconds, whichever comes first. Runs detached from the shell, so a shell
-    crash can't leave the keyboard in the empty mode."""
+    crash can't leave the keyboard in the empty mode. A panel that is still opening (the
+    launcher's "Assign keyboard shortcut…" starts the capture as the panel appears) has no
+    layer surface yet, so "gone" only counts once it was seen, or after `grace` seconds."""
     tok = capture_token()
     tok.parent.mkdir(parents=True, exist_ok=True)
     mine = f"{os.getpid()} {time.time()}"
@@ -1118,12 +1131,16 @@ def capture_guard(timeout: float = 10.0, poll: float = 0.2) -> int:
             return 1
         deadline = time.monotonic() + timeout
         misses = 0
+        seen = False
+        grace_end = time.monotonic() + grace
         while time.monotonic() < deadline:
             time.sleep(poll)
             if read_or_none(tok) != mine:
                 break                                   # ended (or a newer capture took over)
             st = layer_open()
-            misses = misses + 1 if st is False else 0
+            if st:
+                seen = True
+            misses = misses + 1 if (st is False and (seen or time.monotonic() >= grace_end)) else 0
             if misses >= 2:
                 break                                   # panel closed or the shell died
         return 0

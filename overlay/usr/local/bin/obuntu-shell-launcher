@@ -56,12 +56,28 @@ if [[ -f "$SUP_PIDFILE" ]]; then
   kill "$(cat "$SUP_PIDFILE")" 2>/dev/null || true
   rm -f "$SUP_PIDFILE"
 fi
+ours_running() {
+  local name="$1" pid
+  for pid in $(pgrep -u "$(id -u)" -x "$name" 2>/dev/null); do
+    tr '\0' '\n' < "/proc/${pid}/environ" 2>/dev/null | grep -qx "WAYLAND_DISPLAY=${WL}" && return 0
+  done
+  return 1
+}
+if command -v obuntu-spacedock >/dev/null 2>&1; then
+  obuntu-spacedock stop >/dev/null 2>&1 || true
+fi
 kill_ours quickshell
 kill_ours waybar
-kill_ours mako
 
 # Quickshell has no notification server: mako handles notifications in both modes.
-nohup mako >"$MAKO_LOG" 2>&1 &
+# A mako that already runs for this display is kept (reloaded), so restarting the
+# shell (theme change, restart helpers) doesn't wipe the notification history.
+if ours_running mako && makoctl reload >/dev/null 2>&1; then
+  :
+else
+  kill_ours mako
+  nohup mako >"$MAKO_LOG" 2>&1 &
+fi
 
 # Wait (up to ~10s) until the compositor answers IPC, i.e. it has finished
 # initialising its globals and outputs.
@@ -73,6 +89,9 @@ if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null 
 fi
 
 start_waybar() {
+  # Without the Obuntu shell nothing asks for passwords: bring the fallback polkit agent up
+  # (its ExecCondition lets it run because the shell's prompt never registered).
+  systemctl --user start --no-block hyprpolkitagent.service >/dev/null 2>&1 || true
   nohup waybar -c "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/config.jsonc" -s "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/style.css" >"$WB_LOG" 2>&1 &
 }
 
@@ -120,3 +139,11 @@ fi
 ) >/dev/null 2>&1 &
 echo $! >"$SUP_PIDFILE"
 disown
+
+# If the user chose Spacedock (priard/spacedock), launch its Quickshell host too
+if command -v obuntu-spacedock >/dev/null 2>&1; then
+  _dock_style="$(jq -r '.style // "obuntu"' "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dock-settings.json" 2>/dev/null || echo obuntu)"
+  if [[ "$_dock_style" == "spacedock" ]]; then
+    obuntu-spacedock start >/dev/null 2>&1 || true
+  fi
+fi

@@ -6,6 +6,7 @@ import QtQuick
 import QtQuick.Layouts
 import qs.controls
 import qs.theme
+import "BatteryHelper.js" as BatteryHelper
 
 // Razor-thin 24px flush edge-to-edge Obuntu top bar
 // Zero pill boxes, pure monochrome Nerd Font glyphs, silent-until-needed status dots
@@ -64,6 +65,7 @@ PanelWindow {
     property var cfg: bar.cfgDefaults
     FileView {
         path: Quickshell.env("HOME") + "/.config/obuntu/bar.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -130,12 +132,16 @@ PanelWindow {
     property string netText: ""
     property string volText: ""
     property string batText: ""
+    property int batPct: -1
+    property string batStatus: ""
+    property int batWarnTier: 100
     property bool dictateActive: false
     // Obuntu Voice hands-free listening ($XDG_RUNTIME_DIR/obuntu/voice-listen.json, lib/obuntu/voice/listen.py)
     property var voiceListen: ({ on: false, listening: false, paused: "" })
     FileView {
         id: voiceListenFile
         path: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/obuntu/voice-listen.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: { try { const j = JSON.parse(text()); if (j) bar.voiceListen = j; } catch (e) {} }
@@ -159,6 +165,7 @@ PanelWindow {
     }
     property string awakeLabel: ""
     property string tsState: ""          // "" = not installed, else Running / Stopped / NeedsLogin ...
+    property bool vpnUp: false            // a VPN or WireGuard connection is up (green dot + "VPN")
     // Live CPU / memory / every GPU (NVIDIA, AMD, Intel) every 3 s; obuntu-monitor (1 min) is only the fallback
     property var live: ({})
     Process {
@@ -182,16 +189,81 @@ PanelWindow {
 
     readonly property int aiCount: (bar.monState.ai && bar.monState.ai.active_count) ? bar.monState.ai.active_count : 0
     readonly property int trivyCritHigh: ((bar.trivyState && bar.trivyState.critical) || 0) + ((bar.trivyState && bar.trivyState.high) || 0)
-    readonly property bool hasAlert: (bar.monState.status && bar.monState.status !== "OK") || ((bar.diagState.pending_security || 0) > 0)
+    // Security updates install by themselves every 4 hours: waiting ones are only worth showing when automatic updates are
+    // off. A restart that updates need is always shown. Both open the Security Center.
+    readonly property bool autoUpdates: !!(bar.diagState.checks && bar.diagState.checks.some(c => c.id === "CE-02" && c.pass))
+    readonly property int secWaiting: bar.autoUpdates ? 0 : (bar.diagState.pending_security || 0)
+    readonly property bool needsRestart: !!bar.diagState.reboot_required
+    readonly property bool secAlert: bar.secWaiting > 0 || bar.needsRestart
+    readonly property bool hasAlert: (bar.monState.status && bar.monState.status !== "OK") || bar.secAlert
     readonly property int ramPct: bar.live.mem !== undefined ? bar.live.mem
         : Math.round((bar.monState.memory && bar.monState.memory.used_pct) || 0)
+
+    // Security alerts open the Security Center (what needs you, the fix and what it changes); other alerts the panel
+    function openSecurity(it) {
+        if (bar.secAlert) Quickshell.execDetached(["obuntu-security", "center", "open", "overview"]);
+        else bar.openPanel("security", "obuntu-security", it);
+    }
+
+    function updateBattery(pctVal, statusVal) {
+        const raw = (pctVal === undefined || pctVal === null) ? "" : String(pctVal).trim();
+        const parsed = /^\d+$/.test(raw) ? parseInt(raw, 10) : -1;
+        bar.batPct = (parsed >= 0 && parsed <= 100) ? parsed : -1;
+        bar.batStatus = (statusVal === undefined || statusVal === null) ? "" : String(statusVal).trim();
+        bar.batText = bar.batPct >= 0 ? (bar.batPct + "%") : "";
+        const w = BatteryHelper.nextWarning(bar.batPct, bar.batStatus, bar.batWarnTier);
+        bar.batWarnTier = w.newLastTier;
+        if (w.tier > 0) {
+            Quickshell.execDetached([
+                "notify-send",
+                "-a", "Obuntu",
+                "-i", "battery-caution",
+                "-u", w.urgency,
+                "-h", "string:x-canonical-private-synchronous:obuntu-battery-low",
+                w.title,
+                w.body
+            ]);
+        }
+        return w;
+    }
+
+    function batteryDebugState() {
+        return {
+            pct: bar.batPct,
+            status: bar.batStatus,
+            state: batChip.state,
+            fillWidth: batChip.fillWidth,
+            warnTier: bar.batWarnTier
+        };
+    }
 
     Timer {
         interval: 5000
         running: bar.visible
         repeat: true
         triggeredOnStart: true
-        onTriggered: statusProc.running = true
+        onTriggered: if (!statusProc.running) statusProc.running = true
+    }
+
+    // Keep low-battery monitoring alive when the top bar is hidden (zero extra daemons)
+    Timer {
+        id: batHiddenTimer
+        interval: 15000
+        running: !bar.visible
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: if (!batMonitorProc.running) batMonitorProc.running = true
+    }
+
+    Process {
+        id: batMonitorProc
+        command: ["bash", "-lc", "bat=$(cat /sys/class/power_supply/BAT*/capacity 2>/dev/null | head -n1); bat_st=$(cat /sys/class/power_supply/BAT*/status 2>/dev/null | head -n1); printf '%s|%s' \"${bat:-}\" \"${bat_st:-}\""]
+        stdout: SplitParser {
+            onRead: data => {
+                const parts = data.trim().split("|");
+                bar.updateBattery(parts[0] || "", parts.length > 1 ? parts[1] : "");
+            }
+        }
     }
 
     Process {
@@ -201,11 +273,13 @@ PanelWindow {
             vol=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk '{if($3==\"[MUTED]\") print \"MUTE\"; else printf \"%d%%\", $2*100}');
             net=$(nmcli -t -f ACTIVE,SSID dev wifi 2>/dev/null | awk -F: '$1==\"yes\"{print $2; exit}'); [ -z \"$net\" ] && nmcli -t -f TYPE,STATE dev 2>/dev/null | grep -q '^ethernet:connected' && net=Wired;
             bat=$(cat /sys/class/power_supply/BAT*/capacity 2>/dev/null | head -n1);
+            bat_st=$(cat /sys/class/power_supply/BAT*/status 2>/dev/null | head -n1);
             dic=$( (test -f /tmp/obuntu-dictate.pid || test -f /tmp/obuntu-dictate-capture.pid || grep -qs 'state.: .listening' \"${XDG_RUNTIME_DIR:-/tmp}/obuntu/dictate-hud.json\") && echo 1 || echo 0);
             ail=$(test -f /tmp/obuntu-ai-active.json && echo 1 || echo 0);
             awk_lbl=$(cat /tmp/obuntu-awake.active 2>/dev/null | head -n1);
             ts=; command -v tailscale >/dev/null 2>&1 && { ts=$(timeout 2 tailscale status --json --peers=false 2>/dev/null | jq -r '.BackendState // empty' 2>/dev/null); ts=${ts:-Stopped}; };
-            printf '%s|%s|%s|%s|%s|%s|%s' \"${vol:-}\" \"${net:-}\" \"${bat:-}\" \"$dic\" \"$ail\" \"${awk_lbl:-}\" \"${ts:-}\"
+            vpn=$(nmcli -t -f TYPE,STATE connection show --active 2>/dev/null | grep -cE '^(vpn|wireguard):activated');
+            printf '%s|%s|%s|%s|%s|%s|%s|%s|%s' \"${vol:-}\" \"${net:-}\" \"${bat:-}\" \"$dic\" \"$ail\" \"${awk_lbl:-}\" \"${ts:-}\" \"${vpn:-0}\" \"${bat_st:-}\"
         "]
         stdout: SplitParser {
             onRead: data => {
@@ -213,11 +287,12 @@ PanelWindow {
                 if (parts.length >= 6) {
                     bar.volText = parts[0];
                     bar.netText = parts[1];
-                    bar.batText = parts[2] ? (parts[2] + "%") : "";
+                    bar.updateBattery(parts[2], parts.length > 8 ? parts[8] : "");
                     bar.dictateActive = parts[3] === "1";
                     bar.aiLive = parts[4] === "1";
                     bar.awakeLabel = parts[5] || "";
                     bar.tsState = parts[6] || "";
+                    bar.vpnUp = (parseInt(parts[7]) || 0) > 0;
                 }
             }
         }
@@ -228,12 +303,12 @@ PanelWindow {
     }
 
     // ---- Keyboard access ----------------------------------------------
-    // `qs ipc call shell bar` (shell.qml) focuses this bar on the focused monitor:
+    // `qs -p /usr/share/obuntu/quickshell/shell.qml ipc call shell bar` (shell.qml) focuses this bar on the focused monitor:
     // Tab/Left/Right/Home/End move between items, Enter/Space click, Shift+F10 or
     // the Menu key is the right-click, Escape leaves. The bar holds the keyboard
     // only in this mode and lets go after 20 s without a key.
     property bool kbActive: false
-    WlrLayershell.keyboardFocus: kbActive ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: (kbActive && !FocusGuard.locked) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
     function kbFocus() {
         if (!bar.visible) return;
         Theme.keyed();                   // reached from a key binding: show the ring
@@ -258,6 +333,13 @@ PanelWindow {
         if (fi && fi !== barRow) barRow.forceActiveFocus();
         bar.kbActive = false;
     }
+    // Keyboard mode lets go when a password prompt opens or focus moves to an app
+    Connections {
+        target: FocusGuard
+        function onAuthOpenChanged() { if (FocusGuard.authOpen && bar.kbActive) bar.kbRelease(); }
+        function onFocusEpochChanged() { if (bar.kbActive) bar.kbRelease(); }
+        function onScreenLocked() { if (bar.kbActive) bar.kbRelease(); }   // the lock screen always gets the keyboard
+    }
     Timer { id: kbRegrab; interval: 30; onTriggered: bar.kbActive = true }
     Timer { id: kbFocusTimer; interval: 60; onTriggered: if (bar.kbActive) logoMark.forceActiveFocus(Qt.TabFocusReason) }
     Timer { id: kbIdle; interval: 20000; onTriggered: bar.kbRelease() }
@@ -279,15 +361,21 @@ PanelWindow {
         color: bar.theme.border
     }
 
-    // Right-click any empty part of the bar: Top bar settings
+    // Right-click any empty part of the bar: Top bar settings. A left click on an
+    // empty part closes whatever popup is open (the bar is let through popups'
+    // focus grabs so its icons switch panels in one click; see FocusGuard).
     MouseArea {
         anchors.fill: parent
-        acceptedButtons: Qt.RightButton
-        onClicked: {
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onPressed: mouse => { if (mouse.button === Qt.LeftButton) FocusGuard.barPressed(bar); }
+        onClicked: mouse => {
+            if (mouse.button !== Qt.RightButton) return;
             if (bar.barPanel) bar.barPanel.toggle(bar.screen);
             else bar.runCmd("obuntu-bar settings");
         }
     }
+    Component.onCompleted: FocusGuard.addPassWindow(bar)
+    Component.onDestruction: FocusGuard.removePassWindow(bar)
 
     RowLayout {
         id: barRow
@@ -359,8 +447,8 @@ PanelWindow {
                         anchors.centerIn: parent
                         text: wsId === 10 ? "0" : wsId.toString()
                         color: isFocused ? bar.theme.fg : bar.theme.muted
-                        font.family: "JetBrains Mono"
-                        font.pixelSize: 11
+                        font.family: Theme.mono
+                        font.pixelSize: Theme.textSm
                         font.bold: isFocused
                     }
                     Rectangle {
@@ -409,7 +497,7 @@ PanelWindow {
                     horizontalAlignment: Text.AlignHCenter
                     text: modelData.glyph
                     color: ctlMa.containsMouse ? bar.theme[modelData.hot] : bar.theme.muted
-                    font.family: "JetBrains Mono"
+                    font.family: Theme.mono
                     font.pixelSize: modelData.size
                     font.bold: modelData.glyph === "×"
                     activeFocusOnTab: bar.kbActive
@@ -439,7 +527,7 @@ PanelWindow {
                             color: bar.theme.bg
                             border.width: 1
                             border.color: bar.theme.border
-                            Text { id: ctlTip; anchors.centerIn: parent; text: ctl.modelData.tip; color: bar.theme.fg; font.family: "JetBrains Mono"; font.pixelSize: 11 }
+                            Text { id: ctlTip; anchors.centerIn: parent; text: ctl.modelData.tip; color: bar.theme.fg; font.family: Theme.mono; font.pixelSize: Theme.textSm }
                         }
                     }
                 }
@@ -453,8 +541,8 @@ PanelWindow {
                 elide: Text.ElideRight
                 text: activeWin.winTitle
                 color: bar.theme.muted
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 MouseArea {
                     anchors.fill: parent
                     onDoubleClicked: Hyprland.dispatch("fullscreen 1")
@@ -466,9 +554,9 @@ PanelWindow {
         Text {
             visible: bar.dictateActive
             text: "● DICT"
-            color: bar.theme.red
-            font.family: "JetBrains Mono"
-            font.pixelSize: 11
+            color: Theme.redText
+            font.family: Theme.mono
+            font.pixelSize: Theme.textSm
             font.bold: true
             activeFocusOnTab: bar.kbActive
             Keys.onPressed: ev => bar.itemKey(ev, it => bar.runCmd("obuntu-dictate capture-stop; obuntu-dictate stop"), null)
@@ -486,9 +574,9 @@ PanelWindow {
         Text {
             visible: bar.voiceListen.on === true && bar.voiceListen.listening === true
             text: "󰍬 Hey Obuntu"
-            color: bar.theme.red
-            font.family: "JetBrains Mono"
-            font.pixelSize: 11
+            color: Theme.redText
+            font.family: Theme.mono
+            font.pixelSize: Theme.textSm
             font.bold: true
             activeFocusOnTab: bar.kbActive
             Keys.onPressed: ev => bar.itemKey(ev, it => bar.runCmd("obuntu-voice always-on off"), null)
@@ -516,15 +604,15 @@ PanelWindow {
             }
             TextMetrics {
                 id: pilotBaseMetrics
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 font.bold: true
                 text: pilotBox.baseLabel
             }
             TextMetrics {
                 id: pilotStopMetrics
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 font.bold: true
                 text: "× STOP PILOT"
             }
@@ -541,8 +629,8 @@ PanelWindow {
                     if (bar.pilotStatus === "guide") return bar.theme.green;
                     return bar.theme.cyan;
                 }
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 font.bold: true
             }
             activeFocusOnTab: bar.kbActive
@@ -561,54 +649,21 @@ PanelWindow {
 
         Item { Layout.fillWidth: true }
 
-        // CENTRE: Bare crisp clock (+ optional muted world clock)
-        Text {
-            visible: bar.worldText !== ""
-            text: bar.worldLabel + " " + bar.worldText
-            color: bar.theme.muted
-            font.family: "JetBrains Mono"
-            font.pixelSize: 11
-            activeFocusOnTab: bar.kbActive
-            Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("calendar", "obuntu-quick-actions", it), null)
-            Accessible.role: Accessible.Button
-            Accessible.name: "World clock, " + bar.worldLabel + " " + bar.worldText
-            FocusRing {}
-            MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: bar.openPanel("calendar", "obuntu-quick-actions", parent)
-            }
-        }
-        Text {
-            text: bar.clockText
-            color: bar.theme.fg
-            font.family: "JetBrains Mono"
-            font.pixelSize: 11
-            font.bold: true
-            activeFocusOnTab: bar.kbActive
-            Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("calendar", "obuntu-quick-actions", it), null)
-            Accessible.role: Accessible.Button
-            Accessible.name: "Clock and calendar, " + bar.clockText
-            FocusRing {}
-            MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: bar.openPanel("calendar", "obuntu-quick-actions", parent)
-            }
-        }
-
-        Item { Layout.fillWidth: true }
-
         // RIGHT: Minimal monochrome glyphs + silent-until-needed AI & System alert dots
         Row {
+            id: rightRow
             spacing: 12
+            height: 24
+            Layout.preferredHeight: 24
+            Layout.alignment: Qt.AlignVCenter
 
             // Keep-Awake indicator (left-click: menu/pick app, right-click: manual stay-awake toggle)
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 text: bar.awakeLabel !== "" ? ("󰅶 " + bar.awakeLabel) : "󰅶"
                 color: bar.awakeLabel !== "" ? bar.theme.accent : bar.theme.muted
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 font.bold: bar.awakeLabel !== ""
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.runCmd("obuntu-awake menu"), it => bar.runCmd("obuntu-awake force toggle"))
@@ -659,8 +714,8 @@ PanelWindow {
                         visible: bar.aiLimits.level === "warn" || bar.aiLimits.level === "crit"     // number only when it matters
                         text: bar.aiLimits.text || ""
                         color: aiGauge.tone
-                        font.family: "JetBrains Mono"
-                        font.pixelSize: 11
+                        font.family: Theme.mono
+                        font.pixelSize: Theme.textSm
                     }
                 }
                 MouseArea {
@@ -673,20 +728,40 @@ PanelWindow {
 
             // Active AI / Local Model / Computer Pilot indicator
             // Left: Ask/@ Pilot (Super+A) · Right: AI Hub (Super+Ctrl+X) · Middle: Voice Pilot (Super+Alt+V)
-            Text {
+            Item {
+                id: aiStatusBtn
+                anchors.verticalCenter: parent.verticalCenter
                 readonly property bool busy: bar.aiLive || bar.aiCount > 0 || bar.pilotActive
-                text: busy
-                    ? ("✦ " + Math.max(1, bar.aiCount))
-                    : "✦"
-                color: busy ? bar.theme.cyan : bar.theme.muted
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
-                font.bold: busy
+                implicitWidth: aiIndRow.implicitWidth
+                implicitHeight: 14
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => Quickshell.execDetached(["obuntu-ai", "overlay"]), it => Quickshell.execDetached(["obuntu-ai", "panel"]))
                 Accessible.role: Accessible.Button
                 Accessible.name: "AI assistant" + (busy ? ", " + Math.max(1, bar.aiCount) + " active" : "")
                 FocusRing {}
+                Row {
+                    id: aiIndRow
+                    anchors.centerIn: parent
+                    spacing: 4
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.verticalCenterOffset: 1
+                        text: "✦"
+                        color: aiStatusBtn.busy ? bar.theme.cyan : bar.theme.muted
+                        font.family: Theme.mono
+                        font.pixelSize: Theme.textSm
+                        font.bold: aiStatusBtn.busy
+                    }
+                    Text {
+                        visible: aiStatusBtn.busy
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: String(Math.max(1, bar.aiCount))
+                        color: bar.theme.cyan
+                        font.family: Theme.mono
+                        font.pixelSize: Theme.textSm
+                        font.bold: true
+                    }
+                }
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
@@ -701,11 +776,12 @@ PanelWindow {
 
             // Silent-until-needed Trivy CVE alert (only visible when Critical or High CVEs found)
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 visible: bar.trivyCritHigh > 0
                 text: "󰒃 " + bar.trivyCritHigh + " CVE"
-                color: ((bar.trivyState && bar.trivyState.critical) || 0) > 0 ? bar.theme.red : bar.theme.yellow
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                color: ((bar.trivyState && bar.trivyState.critical) || 0) > 0 ? Theme.redText : Theme.yellowText
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 font.bold: true
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.runCmd("obuntu-trivy dashboard"), it => bar.runCmd("obuntu-trivy menu"))
@@ -725,35 +801,37 @@ PanelWindow {
 
             // Silent-until-needed Security / System Alert dot (click -> AI Triage / Security)
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 visible: bar.hasAlert
-                text: (bar.diagState.pending_security || 0) > 0
-                    ? ("● " + bar.diagState.pending_security + " sec")
+                text: bar.needsRestart ? "● restart"
+                    : bar.secWaiting > 0 ? ("● " + bar.secWaiting + " sec")
                     : "● alert"
-                color: bar.theme.yellow
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                color: Theme.yellowText
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 font.bold: true
                 activeFocusOnTab: bar.kbActive
-                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("security", "obuntu-security", it), null)
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openSecurity(it), null)
                 Accessible.role: Accessible.Button
-                Accessible.name: "Security alert, " + text.replace("● ", "")
+                Accessible.name: bar.needsRestart ? "Restart needed to finish security updates" : "Security alert, " + text.replace("● ", "")
                 FocusRing {}
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.openPanel("security", "obuntu-security", parent)
+                    onClicked: bar.openSecurity(parent)
                 }
             }
 
             // CPU + GPU + memory (muted normally, red when CPU/memory >= 85%) -> Performance panel
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 readonly property bool hot: bar.ramPct >= 85 || bar.cpuPct >= 85
                 // CPU always; GPU whenever one is awake; memory only joins in when it's getting full
                 text: "󰻠 " + bar.cpuPct + "%" + (bar.gpuPct >= 0 ? "  󰢮 " + bar.gpuPct + "%" : "")
                     + (bar.ramPct >= 70 ? "  󰍛 " + bar.ramPct + "%" : "")
-                color: hot ? bar.theme.red : bar.theme.muted
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                color: hot ? Theme.redText : bar.theme.muted
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 font.bold: hot
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("perf", "obuntu-setup mem", it), null)
@@ -769,11 +847,12 @@ PanelWindow {
 
             // Audio
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 visible: bar.volText !== ""
                 text: (bar.volText === "MUTE" ? "󰖁 " : "󰕾 ") + bar.volText
                 color: bar.volText === "MUTE" ? bar.theme.muted : bar.theme.fg
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("audio", "obuntu-setup audio", it), null)
                 Accessible.role: Accessible.Button
@@ -787,31 +866,129 @@ PanelWindow {
                 }
             }
 
-            // Network
-            Text {
-                text: bar.netText ? ("󰖩 " + bar.netText) : "󰖪"
-                color: bar.netText ? bar.theme.fg : bar.theme.muted
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
-                activeFocusOnTab: bar.kbActive
-                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("network", "obuntu-setup network", it), null)
+            // Progress chip: installs, downloads, VPN connects ("Installing Brave · 62%").
+            // Never takes the keyboard (only the bar's own keyboard mode reaches it), so a
+            // password prompt for that install always gets the keys. Click: details.
+            // Success: a 4-second toast. Failure: stays red until someone looks.
+            Item {
+                id: taskChip
+                anchors.verticalCenter: parent.verticalCenter
+                readonly property var c: bar.panel ? bar.panel.chip : ({ show: false })
+                readonly property bool show: !!c.show
+                visible: show
+                implicitWidth: show ? chipRow.implicitWidth : 0
+                implicitHeight: 16
+                Layout.maximumWidth: 260
+                clip: true
+                readonly property color tone: c.state === "failed" ? bar.theme.red : c.state === "done" ? bar.theme.green
+                    : c.state === "asking" ? bar.theme.yellow : bar.theme.fg
+                readonly property string label: !show ? "" : c.title
+                    + (c.state === "running" && c.pct >= 0 ? " · " + Math.round(c.pct) + "%" : "")
+                    + (c.queue ? "  +" + c.queue : "")
+                activeFocusOnTab: bar.kbActive && show
+                Keys.onPressed: ev => bar.itemKey(ev, it => taskChip.open(it), null)
                 Accessible.role: Accessible.Button
-                Accessible.name: "Network, " + (bar.netText || "disconnected")
+                Accessible.name: label + ". Show details"
                 FocusRing {}
+                function open(from) {
+                    if (!bar.panel) return;
+                    const x = from ? from.mapToItem(null, from.width / 2, 0).x : -1;
+                    bar.panel.openChip(bar.screen, x);
+                }
+                RowLayout {
+                    id: chipRow
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 5
+                    Text {
+                        text: taskChip.c.state === "failed" ? "󰀦" : taskChip.c.state === "done" ? "󰄬"
+                            : taskChip.c.state === "asking" ? "󰌾" : taskChip.c.kind === "vpn" ? "󰖂" : "󰇚"
+                        color: taskChip.tone
+                        font.family: Theme.mono; font.pixelSize: Theme.textSm
+                    }
+                    Text {
+                        text: taskChip.label
+                        color: taskChip.tone
+                        font.family: Theme.mono; font.pixelSize: Theme.textSm
+                        elide: Text.ElideMiddle
+                        Layout.maximumWidth: 200
+                    }
+                    // Mini bar: how far along (a slow pulse when the task doesn't say)
+                    Rectangle {
+                        visible: taskChip.c.state === "running"
+                        implicitWidth: 34; implicitHeight: 3; radius: 2
+                        color: bar.theme.border
+                        Rectangle {
+                            height: 3; radius: 2; color: bar.theme.accent
+                            width: taskChip.c.pct >= 0 ? parent.width * taskChip.c.pct / 100 : parent.width
+                            SequentialAnimation on opacity {
+                                running: taskChip.visible && taskChip.c.state === "running" && taskChip.c.pct < 0 && !Theme.reduceMotion
+                                loops: Animation.Infinite
+                                NumberAnimation { to: 0.25; duration: Theme.pulse / 2; easing.type: Easing.InOutSine }
+                                NumberAnimation { to: 1; duration: Theme.pulse / 2; easing.type: Easing.InOutSine }
+                            }
+                        }
+                    }
+                }
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.openPanel("network", "obuntu-setup network", parent)
+                    onClicked: taskChip.open(taskChip)
+                }
+            }
+
+            // Network chip: "Wi-Fi" (or Wired / Offline), plus a green dot and "VPN" while a
+            // VPN is up. Opens the Network panel (Wi-Fi | VPN | Tailscale | Wired).
+            Item {
+                id: netChip
+                anchors.verticalCenter: parent.verticalCenter
+                readonly property bool wired: bar.netText === "Wired"
+                implicitWidth: netRow.implicitWidth
+                implicitHeight: 16
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("network", "obuntu-network", it), null)
+                Accessible.role: Accessible.Button
+                Accessible.name: "Network, " + (bar.netText ? (netChip.wired ? "wired" : "Wi-Fi " + bar.netText) : "disconnected")
+                    + (bar.vpnUp ? ", VPN connected" : "")
+                FocusRing {}
+                RowLayout {
+                    id: netRow
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 4
+                    Text {
+                        text: !bar.netText ? "󰖪 Offline" : netChip.wired ? "󰈀 Wired" : "󰖩 Wi-Fi"
+                        color: bar.netText ? bar.theme.fg : bar.theme.muted
+                        font.family: Theme.mono
+                        font.pixelSize: Theme.textSm
+                    }
+                    Rectangle {
+                        visible: bar.vpnUp
+                        implicitWidth: 6; implicitHeight: 6; radius: 3
+                        color: bar.theme.green
+                        Layout.leftMargin: 2
+                    }
+                    Text {
+                        visible: bar.vpnUp
+                        text: "VPN"
+                        color: bar.theme.fg
+                        font.family: Theme.mono
+                        font.pixelSize: Theme.textSm
+                    }
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: bar.openPanel("network", "obuntu-network", parent)
                 }
             }
 
             // Tailscale (only once installed; lit while connected)
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 visible: bar.tsState !== ""
                 text: "󰖂"
                 color: bar.tsState === "Running" ? bar.theme.accent : bar.theme.muted
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("tailscale", "obuntu-tailscale menu", it), null)
                 Accessible.role: Accessible.Button
@@ -826,10 +1003,11 @@ PanelWindow {
 
             // Bluetooth
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 text: "󰂯"
                 color: bar.theme.muted
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("bluetooth", "obuntu-setup bluetooth", it), null)
                 Accessible.role: Accessible.Button
@@ -844,11 +1022,12 @@ PanelWindow {
 
             // Notification history (bell; slashed while Do not disturb is on)
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 visible: bar.cfg.notifications !== false && bar.notifyPanel !== null
                 text: (bar.notifyPanel && bar.notifyPanel.dnd) ? "󰂛" : "󰂚"
                 color: bellMa.containsMouse ? bar.theme.fg : bar.theme.muted
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.notifyPanel.toggle(bar.screen, it.mapToItem(null, it.width / 2, 0).x), it => bar.notifyPanel.setDnd(!bar.notifyPanel.dnd))
                 Accessible.role: Accessible.Button
@@ -867,20 +1046,88 @@ PanelWindow {
                 }
             }
 
-            // Battery (only on laptops; percentage optional)
-            Text {
-                visible: bar.batText !== ""
-                text: bar.cfg.battery_pct === false ? "󰁹" : ("󰁹 " + bar.batText)
-                color: bar.theme.fg
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
-                activeFocusOnTab: bar.kbActive
+            // Battery (only on laptops; horizontal vector shell whose fill shrinks with level)
+            Item {
+                id: batChip
+                visible: bar.batPct >= 0
+                implicitWidth: batRow.implicitWidth
+                implicitHeight: Math.max(16, batRow.implicitHeight)
+                anchors.verticalCenter: parent.verticalCenter
+                readonly property string state: BatteryHelper.levelState(bar.batPct, bar.batStatus)
+                readonly property color iconColor: state === "critical" ? bar.theme.red
+                    : (state === "low" ? bar.theme.yellow
+                    : (state === "charging" ? bar.theme.green : bar.theme.fg))
+                readonly property color textColor: state === "critical" ? Theme.redText
+                    : (state === "low" ? Theme.yellowText
+                    : (state === "charging" ? Theme.greenText : bar.theme.fg))
+                readonly property int fillWidth: Math.max(bar.batPct > 0 ? 1 : 0, Math.round(14 * BatteryHelper.fillRatio(bar.batPct)))
+                activeFocusOnTab: bar.kbActive && visible
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("power", "obuntu-setup power", it), null)
                 Accessible.role: Accessible.Button
-                Accessible.name: "Battery " + bar.batText
+                Accessible.name: "Battery " + bar.batPct + "%"
+                    + (state === "charging" ? ", charging"
+                    : (state === "critical" ? ", critical"
+                    : (state === "low" ? ", low" : "")))
                 FocusRing {}
+                Row {
+                    id: batRow
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 4
+                    Row {
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 1
+                        Rectangle {
+                            id: batShell
+                            width: 18
+                            height: 10
+                            radius: 2
+                            border.width: 1
+                            border.color: batChip.iconColor
+                            color: "transparent"
+                            anchors.verticalCenter: parent.verticalCenter
+                            Rectangle {
+                                id: batFill
+                                anchors.left: parent.left
+                                anchors.leftMargin: 2
+                                anchors.top: parent.top
+                                anchors.topMargin: 2
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: 2
+                                width: batChip.fillWidth
+                                radius: 1
+                                color: batChip.iconColor
+                            }
+                        }
+                        Rectangle {
+                            id: batNub
+                            width: 2
+                            height: 4
+                            radius: 1
+                            color: batChip.iconColor
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                    }
+                    Text {
+                        visible: batChip.state === "charging"
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "󱐋"
+                        color: batChip.textColor
+                        font.family: Theme.mono
+                        font.pixelSize: Theme.textXs
+                    }
+                    Text {
+                        visible: bar.cfg.battery_pct !== false
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: bar.batPct + "%"
+                        color: batChip.textColor
+                        font.family: Theme.mono
+                        font.pixelSize: Theme.textSm
+                        font.bold: batChip.state === "critical"
+                    }
+                }
                 MouseArea {
                     anchors.fill: parent
+                    anchors.margins: -3
                     cursorShape: Qt.PointingHandCursor
                     onClicked: bar.openPanel("power", "obuntu-setup power", parent)
                 }
@@ -888,10 +1135,11 @@ PanelWindow {
 
             // Power glyph
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 text: "󰐥"
-                color: pwrMa.containsMouse ? bar.theme.red : bar.theme.muted
-                font.family: "JetBrains Mono"
-                font.pixelSize: 12
+                color: pwrMa.containsMouse ? Theme.redText : bar.theme.muted
+                font.family: Theme.mono
+                font.pixelSize: Theme.textMd
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("session", "obuntu-menu system", it), null)
                 Accessible.role: Accessible.Button
@@ -904,6 +1152,52 @@ PanelWindow {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: bar.openPanel("session", "obuntu-menu system", parent)
                 }
+            }
+        }
+    }
+
+    // CENTRE: True screen-centered crisp clock (+ optional muted world clock)
+    Row {
+        id: centerClock
+        visible: bar.shown
+        anchors.centerIn: parent
+        height: 24
+        spacing: 8
+        z: 1
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            visible: bar.worldText !== ""
+            text: bar.worldLabel + " " + bar.worldText
+            color: bar.theme.muted
+            font.family: Theme.mono
+            font.pixelSize: Theme.textSm
+            activeFocusOnTab: bar.kbActive
+            Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("calendar", "obuntu-quick-actions", it), null)
+            Accessible.role: Accessible.Button
+            Accessible.name: "World clock, " + bar.worldLabel + " " + bar.worldText
+            FocusRing {}
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: bar.openPanel("calendar", "obuntu-quick-actions", parent)
+            }
+        }
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            text: bar.clockText
+            color: bar.theme.fg
+            font.family: Theme.mono
+            font.pixelSize: Theme.textSm
+            font.bold: true
+            activeFocusOnTab: bar.kbActive
+            Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("calendar", "obuntu-quick-actions", it), null)
+            Accessible.role: Accessible.Button
+            Accessible.name: "Clock and calendar, " + bar.clockText
+            FocusRing {}
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: bar.openPanel("calendar", "obuntu-quick-actions", parent)
             }
         }
     }

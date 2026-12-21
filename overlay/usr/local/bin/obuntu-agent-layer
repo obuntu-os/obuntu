@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""obuntu-agent-layer: turn Obuntu's optional agent layer on or off (Experimental; off by default).
+
+  obuntu-agent-layer status [--json]   what is on: daemon, toolkit accessibility, env file, uinput rule
+  obuntu-agent-layer on                start obuntu-agentd (live desktop model for AI agents) and turn on
+                                       toolkit accessibility (GTK, Qt, Chromium/Electron) for this user
+  obuntu-agent-layer off               stop the daemon and put back exactly what "on" changed
+  sudo obuntu-agent-layer uinput on|off  optional: /dev/uinput access for the obuntu-agent group (ACL)
+
+Trade-offs (performance, privacy) are documented in docs/agent-layer.md in the Obuntu source.
+"""
+import json
+import pathlib
+import sys
+
+for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
+    if (_lib / "system/agent_layer.py").is_file() and str(_lib) not in sys.path:
+        sys.path.append(str(_lib))
+
+from system import agent_layer  # noqa: E402
+
+
+def main(argv: list[str]) -> int:
+    cmd = argv[0] if argv else "status"
+    layer = agent_layer.Layer()
+    if cmd in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    if cmd == "status":
+        d = layer.status()
+        if "--json" in argv:
+            print(json.dumps(d, indent=1))
+            return 0
+        print(f"Agent layer: {'on' if d['on'] else 'off'}")
+        print(f"  obuntu-agentd: {d['daemon_enabled']}, {d['daemon_active']}")
+        if d.get("daemon"):
+            ds = d["daemon"]
+            print(f"    pid {ds['pid']}, {ds['rss_kb']} kB, back-off level {ds['backoff']}, "
+                  f"{ds['walks']} walks (avg {ds['walk_ms_avg']} ms)")
+        print(f"  GTK accessibility (gsettings): {d['toolkit_accessibility']}")
+        print(f"  Qt/Chromium env file: {d['env_file'] or 'not present'}")
+        print(f"  uinput rule: {'installed' if d['uinput_rule'] else 'not installed'}")
+        if d["blocked_by_policy"]:
+            print(f"  Blocked: {d['blocked_by_policy']}")
+        return 0
+    if cmd in ("on", "off"):
+        ok, msgs = layer.on() if cmd == "on" else layer.off()
+    elif cmd == "uinput" and len(argv) > 1:
+        ok, msgs = layer.uinput(argv[1])
+    else:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    for m in msgs:
+        print(m)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

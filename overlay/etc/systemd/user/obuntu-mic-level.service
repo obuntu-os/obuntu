@@ -1,0 +1,11 @@
+[Unit]
+Description=Obuntu: keep the built-in microphone's hardware level steady
+After=wireplumber.service
+Wants=wireplumber.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/obuntu-mic-level apply
+
+[Install]
+WantedBy=default.target

@@ -214,7 +214,9 @@ apt-get install -y --no-install-recommends curl ca-certificates gnupg
 
 if [[ -n "${LOCAL_REPO}" && -d "${LOCAL_REPO}" ]]; then
   mkdir -p /var/lib/obuntu/local-repo
-  cp -a "${LOCAL_REPO}/." /var/lib/obuntu/local-repo/
+  if [[ "$(readlink -f "${LOCAL_REPO}")" != "$(readlink -f /var/lib/obuntu/local-repo)" ]]; then
+    cp -a "${LOCAL_REPO}/." /var/lib/obuntu/local-repo/
+  fi
   cp /var/lib/obuntu/local-repo/obuntu-archive-keyring.gpg /etc/apt/keyrings/obuntu-archive-keyring.gpg
   cat > /etc/apt/sources.list.d/obuntu-local.sources <<'EOF'
 Types: deb
@@ -249,18 +251,18 @@ fi
 if [[ "$OPT_DESKTOP" -eq 1 ]]; then
   PKGS+=(
     obuntu-desktop
-    network-manager wpasupplicant pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill ubuntu-pro-client
-    hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent
+    network-manager wpasupplicant iputils-ping pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill ubuntu-pro-client
+    hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent pkexec
     xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
     quickshell qt6-wayland waybar mako-notifier fuzzel foot ghostty neovim
     bash-completion less starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv
     grim slurp wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng python3-pyzbar qrencode
-    thunar thunar-archive-plugin xarchiver tumbler gvfs-backends gvfs-fuse sshfs imv zathura mpv librsvg2-bin librsvg2-common
-    locales wlsunset fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
+    obuntu-flea expect gvfs-backends gvfs-fuse sshfs poppler-utils imv zathura mpv librsvg2-bin librsvg2-common
+    locales wlsunset pulseaudio-utils x11-xserver-utils fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
     power-profiles-daemon brightnessctl playerctl upower pciutils usbutils
     libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin desktop-file-utils
     plymouth plymouth-theme-spinner
-    gnome-keyring libpam-gnome-keyring libfuse2t64 squashfs-tools
+    gnome-keyring libpam-gnome-keyring libfuse2t64 squashfs-tools cpio
   )
   if [[ "$OPT_STRIP_GNOME" -eq 1 ]]; then
     PKGS+=(greetd tuigreet)
@@ -288,11 +290,11 @@ if [[ "$OPT_ROLLBACK" -eq 1 ]]; then
 fi
 
 if [[ "$OPT_AI_TOOLS" -eq 1 ]]; then
-  PKGS+=(obuntu-ai waypilot-core bubblewrap at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz wlrctl libsecret-tools python3-tomli-w)
+  PKGS+=(obuntu-ai waypilot-core bubblewrap at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz wlrctl libsecret-tools python3-tomli-w python3-cryptography)
 fi
 
 echo "[obuntu-customize] Installing selected official Ubuntu & GPG-signed Obuntu APT packages..."
-apt-get install -y --no-install-recommends "${PKGS[@]}"
+apt-get install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --no-install-recommends "${PKGS[@]}"
 
 # Ensure at least one native Wayland browser is available if DESKTOP=1 and none installed yet (pinned GPG fingerprint)
 if [[ "$OPT_DESKTOP" -eq 1 ]] && ! command -v brave-browser >/dev/null 2>&1 && ! command -v firefox >/dev/null 2>&1 && ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1; then
@@ -302,7 +304,7 @@ if [[ "$OPT_DESKTOP" -eq 1 ]] && ! command -v brave-browser >/dev/null 2>&1 && !
        "DBF1A116C220B8C7164F98230686B78420038257" 2>/dev/null; then
     echo 'deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main' \
       > /etc/apt/sources.list.d/brave-browser-release.list
-    apt-get update -qq && apt-get install -y --no-install-recommends brave-browser || true
+    apt-get update -qq && apt-get install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --no-install-recommends brave-browser || true
   fi
 fi
 
@@ -399,7 +401,7 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
     else enable_units NetworkManager; fi
   fi
   [[ "$OPT_CEPLUS" -eq 1 ]] && enable_units ufw apparmor auditd fail2ban obuntu-instant-update.timer obuntu-diagnostics.timer
-  [[ "$OPT_HARDWARE" -eq 1 ]] && enable_units systemd-oomd thermald bolt fstrim.timer obuntu-hardware-tune.service obuntu-monitor.timer
+  [[ "$OPT_HARDWARE" -eq 1 ]] && enable_units systemd-oomd thermald bolt fstrim.timer obuntu-hardware-tune.service obuntu-monitor.timer obuntu-cooling.service
   true
 fi
 

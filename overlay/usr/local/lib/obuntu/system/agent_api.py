@@ -236,7 +236,8 @@ REGISTRY: dict[str, Capability] = {}
 ALIASES = {"night_light": "display.night_light", "nightlight": "display.night_light",
            "wallpaper": "appearance.wallpaper", "theme": "appearance.theme", "dark_mode": "appearance.mode",
            "volume": "audio.volume", "mute": "audio.mute", "brightness": "display.brightness",
-           "dnd": "notifications.dnd", "do_not_disturb": "notifications.dnd"}
+           "dnd": "notifications.dnd", "do_not_disturb": "notifications.dnd",
+           "layout": "windows.layout", "window_layout": "windows.layout"}
 
 
 def register(cap: Capability) -> Capability:
@@ -717,7 +718,7 @@ register(Capability(
     {"type": "boolean"}, _get_dnd,
     _cli(lambda v: ["obuntu-notify-ctl", "dnd", "on" if v else "off"], 6)))
 
-DOCK_DEFAULTS = {"size": "small", "autohide": "off"}   # obuntu-dock DEFAULTS
+DOCK_DEFAULTS = {"size": "small", "autohide": "off", "previews": "on"}   # obuntu-dock DEFAULTS
 
 
 def _dock(ctx: Ctx) -> dict[str, Any]:
@@ -734,6 +735,11 @@ register(Capability(
     {"type": "string", "enum": ["off", "on", "smart"], "x-toggle": ["off", "on"],
      "x-aliases": {"true": "on", "false": "off", "yes": "on", "no": "off"}},
     lambda ctx: _dock(ctx)["autohide"], _cli(lambda v: ["obuntu-dock", "set", "autohide", v])))
+register(Capability(
+    "dock.previews", "Dock window previews: hover a running app for live thumbnails of its windows (off = titles only).",
+    {"type": "string", "enum": ["on", "off"], "x-toggle": ["off", "on"],
+     "x-aliases": {"true": "on", "false": "off", "yes": "on", "no": "off"}},
+    lambda ctx: _dock(ctx)["previews"], _cli(lambda v: ["obuntu-dock", "set", "previews", v])))
 
 
 def _dock_visible(ctx: Ctx) -> bool:
@@ -851,6 +857,29 @@ register(Capability(
     "windows.focused", "The focused window ({} when none).", {"type": "object"}, _focused, redact=_redact_titles))
 
 
+def _window_layout(ctx: Ctx) -> str:
+    txt = ctx.read_text(ctx.obuntu_config / "window-layout.conf") or ""
+    m = re.search(r"^\s*#\s*obuntu-layout\s*:\s*([a-zA-Z0-9_-]+)", txt, re.M)
+    if m and m.group(1).lower() in ("freedom", "stacked", "tiling", "master"):
+        return m.group(1).lower()
+    if "obuntu-layout-freedom" in txt:
+        return "freedom"
+    if re.search(r"^\s*auto_group\s*=\s*(true|yes|on|1)\b", txt, re.M):
+        return "stacked"
+    if re.search(r"^\s*layout\s*=\s*master\b", txt, re.M):
+        return "master"
+    return "tiling"
+
+
+register(Capability(
+    "windows.layout", "Window layout mode: freedom (floating overlays), stacked (tabbed), tiling (splits) or master.",
+    {"type": "string", "enum": ["freedom", "stacked", "tiling", "master"],
+     "x-aliases": {"floating": "freedom", "float": "freedom", "overlay": "freedom",
+                   "tabbed": "stacked", "tabs": "stacked", "stack": "stacked",
+                   "dwindle": "tiling", "tile": "tiling", "splits": "tiling"}},
+    _window_layout, _cli(lambda v: ["obuntu-window", "layout", v, "--quiet"], 10), settle=3.0))
+
+
 def _active_ws(ctx: Ctx) -> int:
     ws = _hypr_json(ctx, "activeworkspace")
     if not isinstance(ws, dict) or "id" not in ws:
@@ -943,6 +972,19 @@ def _mimeapps_default(ctx: Ctx, mime: str) -> str:
     return ""
 
 
+# Terminals Obuntu opens, best first: obuntu-launch starts Ghostty for a plain window and foot (a
+# hidden helper) only when Ghostty is missing. With no saved choice, the first one installed is the
+# effective default, so a fresh account reads as Ghostty.
+TERMINAL_FALLBACKS = [("com.mitchellh.ghostty.desktop", "ghostty"), ("foot.desktop", "foot")]
+
+
+def _effective_terminal(ctx: Ctx) -> str:
+    for did, binary in TERMINAL_FALLBACKS:
+        if shutil.which(binary, path=ctx.env.get("PATH")):
+            return did
+    return ""
+
+
 def _default_app(kind: str) -> Callable[[Ctx], str]:
     def get(ctx: Ctx) -> str:
         mime = DEFAULT_KINDS[kind]
@@ -952,6 +994,8 @@ def _default_app(kind: str) -> Callable[[Ctx], str]:
                 return v
         d = ctx.read_json(ctx.obuntu_config / "defaults.json")
         v = (d if isinstance(d, dict) else {}).get(kind, "")
+        if not v and kind == "terminal":
+            v = _effective_terminal(ctx)
         if not v:
             raise Unavailable(f"no default {kind} chosen")
         return str(v)
@@ -1386,6 +1430,8 @@ _INTENTS: list[tuple[re.Pattern[str], Callable[[re.Match[str]], tuple[str, Any]]
     (re.compile(r"^(?:switch to |use |set )?(power[- ]saver|balanced|performance) (?:mode|profile)$"),
      lambda m: ("power.profile", m.group(1).replace(" ", "-"))),
     (re.compile(r"^(?:go to |switch to )?workspace (\d{1,2})$"), lambda m: ("workspace.active", int(m.group(1)))),
+    (re.compile(r"^(?:switch to |use |set )?(freedom|stacked|tiling|master) (?:window )?layout$"),
+     lambda m: ("windows.layout", m.group(1))),
 ]
 
 

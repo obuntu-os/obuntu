@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""obuntu-cooling: how hard the fans work (Power panel > Cooling). Also `obuntu-power cooling ...`.
+
+  obuntu-cooling status [--json]      mode, CPU and skin temperature, fan speeds, BIOS thermal mode
+  obuntu-cooling set cool|balanced|quiet|performance
+                                      platform profile + power-profiles-daemon + (where the firmware
+                                      allows it) the BIOS thermal mode. One password prompt, and only
+                                      when something needs root. A BIOS change applies after a restart.
+  obuntu-cooling daemon               (obuntu-cooling.service, root) keeps the chosen mode after PPD
+                                      or a restart reset it; follows a PPD profile change
+  obuntu-cooling root-set MODE        the root half that pkexec runs
+
+Cool: fans work earlier. Balanced: the maker's default. Quiet: low fans, warmer. Performance: full speed.
+"""
+import json
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import threading
+
+for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
+    if (_lib / "power/cooling.py").is_file() and str(_lib) not in sys.path:
+        sys.path.insert(0, str(_lib))
+        break
+
+from power import cooling as c  # noqa: E402
+
+SELF = "/usr/local/bin/obuntu-cooling"
+
+
+def say_status(as_json: bool) -> int:
+    env = c.Env()
+    st = c.status(env)
+    try:
+        from power import heavy
+        st["background"] = heavy.status()
+    except Exception:
+        pass
+    if as_json:
+        print(json.dumps(st))
+        return 0
+    t = st["temps"]
+    f = lambda v: "%.0f °C" % v if v is not None else "unknown"
+    print("Cooling: %s%s" % (c.INFO[st["mode"]]["label"] if st["mode"] else "unknown",
+                              " (restart to fully apply)" if st["restart"] else ""))
+    print("CPU %s, skin %s" % (f(t["cpu"]), f(t["skin"])))
+    if st.get("cpu_perf_pct") is not None and st["cpu_perf_pct"] < 100:
+        print("CPU boost cap: %d%% (thermal protection)" % st["cpu_perf_pct"])
+    for fan in st["fans"]:
+        print("%s: %d rpm" % (fan["label"], fan["rpm"]))
+    if st["bios"]["present"]:
+        print("BIOS thermal mode (%s): %s%s" % (st["bios"]["driver"], st["bios"]["value"] or "unknown",
+                                               ", protected by a BIOS password" if st["bios"]["admin_pw"] else ""))
+    return 0
+
+
+def do_set(mode: str, as_json: bool) -> int:
+    env = c.Env()
+    if mode not in c.MODES:
+        print(json.dumps({"ok": False, "error": "unknown cooling mode"}) if as_json else "unknown cooling mode", file=sys.stderr)
+        return 2
+    c.set_ppd(env, mode)                       # no password: PPD's own D-Bus policy
+    res = {"ok": True, "mode": mode, "restart": False, "notes": []}
+    if c.plan(env, mode)["needs_root"]:        # re-planned: PPD may already have moved the platform profile
+        if os.geteuid() == 0:
+            res = c.apply_root(env, mode)
+        else:
+            r = subprocess.run(["pkexec", SELF, "root-set", mode], capture_output=True, text=True)
+            try:
+                res = json.loads(r.stdout.strip().splitlines()[-1])
+            except (ValueError, IndexError):
+                res = {"ok": False, "error": "The password was not accepted." if r.returncode in (126, 127) else
+                       "Could not change the cooling mode.", "notes": []}
+    print(json.dumps(res) if as_json else ("Cooling set to %s%s" % (c.INFO[mode]["label"], ". Restart to fully apply." if res.get("restart") else "")
+                                           if res.get("ok") else res.get("error", "Failed")))
+    return 0 if res.get("ok") else 1
+
+
+def main(argv: list[str]) -> int:
+    cmd = argv[0] if argv else "status"
+    as_json = "--json" in argv
+    rest = [a for a in argv[1:] if a != "--json"]
+    if cmd == "status":
+        return say_status(as_json)
+    if cmd == "set" and len(rest) == 1:
+        return do_set(rest[0], as_json)
+    if cmd == "root-set" and len(rest) == 1:
+        if os.geteuid() != 0:
+            print("root-set runs through pkexec (use: obuntu-cooling set MODE).", file=sys.stderr)
+            return 2
+        if rest[0] not in c.MODES:
+            return 2
+        print(json.dumps(c.apply_root(c.Env(), rest[0])))
+        return 0
+    if cmd == "daemon":
+        stop_event = threading.Event()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, lambda *_: stop_event.set())
+        c.daemon(
+            stop=stop_event.is_set,
+            stop_event=stop_event,
+            interval=float(os.environ.get("OBUNTU_COOLING_INTERVAL", "15")),
+        )
+        return 0
+    print(__doc__)
+    return 0 if cmd in ("-h", "--help", "help") else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+"""Obuntu's screen-sharing picker.
+
+xdg-desktop-portal-hyprland runs this instead of its own Qt picker
+(screencopy:custom_picker_binary in ~/.config/hypr/xdph.conf). When an app asks to share:
+  * an app you approved before (you ticked "Remember for <app>") gets the same screen again
+    without asking, even after either side restarts;
+  * anything else opens Obuntu's own picker in the shell: Screens, Windows or Region, with live
+    thumbnails that exist only while it is open (never saved), the asking app named, and a
+    "Remember for <app>" box. Esc / Cancel shares nothing;
+  * with no Obuntu shell running, a plain menu (fuzzel, wofi or bemenu) lists the screens, windows
+    and a region instead. The Qt picker that ships inside the portal package is never used.
+Only whole-screen choices are skipped next time (windows and regions change every time).
+
+  obuntu-share-picker list [--json]     apps that may share without asking
+  obuntu-share-picker forget APP_ID     ask that app again next time
+  obuntu-share-picker forget-all
+"""
+import base64
+import json
+import os
+import pathlib
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+STORE = pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or pathlib.Path.home() / ".config") / "obuntu" / "screen-share.json"
+SHELL_CFG = "/usr/share/obuntu/quickshell/shell.qml"
+ASK_TIMEOUT = 900          # a share request nobody answers is cancelled after 15 minutes
+MENUS = (["fuzzel", "--dmenu", "--prompt=Share ❯ ", "--width=60"], ["wofi", "--dmenu", "--prompt", "Share"],
+         ["bemenu", "-p", "Share"])
+
+
+def load() -> dict:
+    try:
+        d = json.loads(STORE.read_text())
+        return d if isinstance(d.get("apps"), dict) else {"apps": {}}
+    except (OSError, ValueError, AttributeError):
+        return {"apps": {}}
+
+
+def save(d: dict):
+    STORE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STORE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(d, indent=2) + "\n")
+    os.chmod(tmp, 0o600)
+    tmp.replace(STORE)
+
+
+def requesting_app() -> str:
+    """Who is asking. The portal logs it just before starting the picker, but the journal can
+    lag by a moment, so look a few times (up to ~1.5 s) before giving up."""
+    for _ in range(8):
+        app = _requesting_app_once()
+        if app:
+            return app
+        time.sleep(0.2)
+    return ""
+
+
+def _log(msg: str) -> None:
+    """One line per decision (app id and outcome only) for troubleshooting."""
+    try:
+        d = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "obuntu"
+        d.mkdir(parents=True, exist_ok=True)
+        with open(d / "share-picker.log", "a") as f:
+            f.write(time.strftime("%H:%M:%S ") + msg + "\n")
+    except OSError:
+        pass
+
+
+def _requesting_app_once() -> str:
+    """The program asking right now. The portal's frontend keeps a Request object on the session bus
+    for exactly as long as a request is pending, so that names the asker (never a stale log line);
+    the portal's journal then supplies its app id (sandboxed apps), else the program name."""
+    senders = _pending_senders()
+    if senders is None:                       # no way to ask the bus: the journal alone
+        return app_from_log(_journal())
+    if len(senders) != 1:
+        return ""                             # nobody pending yet, or several at once: not sure, so ask
+    sender = senders[0]
+    ids = log_appids(_journal())
+    if ids.get(sender):
+        return ids[sender]
+    return _app_of_sender(sender)
+
+
+def _journal() -> str:
+    try:
+        return subprocess.run(["journalctl", "--user", "-u", "xdg-desktop-portal-hyprland.service",
+                               "--since", "-10s", "-o", "cat", "--no-pager"],
+                              capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def _pending_senders():
+    """D-Bus connections with a portal request pending ('1_234' for ':1.234'); None if the bus can't say."""
+    try:
+        out = subprocess.run(["busctl", "--user", "tree", "org.freedesktop.portal.Desktop", "--list"],
+                             capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if out.returncode != 0:
+        return None
+    return sorted(set(re.findall(r"/portal/desktop/request/(\d+_\d+)/", out.stdout)))
+
+
+def log_appids(out: str) -> dict:
+    """sender -> app id from the portal's log (each request's lines name its sender, then 'appid:')."""
+    ids, sender = {}, ""
+    for line in out.splitlines():
+        m = re.search(r"/portal/desktop/request/(\d+_\d+)/", line)
+        if m:
+            sender = m.group(1)
+        m = re.search(r"\|[ \t]*appid:[ \t]*(\S*)", line)
+        if m and m.group(1) and sender:
+            ids[sender] = m.group(1)
+    return ids
+
+
+def app_from_log(out: str) -> str:
+    """The portal's own 'appid:' line (last one wins; blank ids are skipped), else the program that
+    sent the last request."""
+    ids = [i for i in re.findall(r"\|[ \t]*appid:[ \t]*(\S*)", out) if i]
+    if ids:
+        return ids[-1]
+    senders = re.findall(r"/portal/desktop/request/(\d+_\d+)/", out)
+    return _app_of_sender(senders[-1]) if senders else ""
+
+
+def _app_of_sender(sender: str) -> str:
+    """Program behind a D-Bus connection ('1_234'): its systemd app id when it has one, else exe:<name>."""
+    try:
+        r = subprocess.run(["busctl", "--user", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                            "org.freedesktop.DBus", "GetConnectionUnixProcessID", "s", ":" + sender.replace("_", ".")],
+                           capture_output=True, text=True, timeout=3).stdout.split()
+        pid = int(r[1])
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return ""
+    try:
+        m = re.search(r"/app-(?:flatpak-|snap\.)?([A-Za-z0-9_-]+?(?:\.[A-Za-z0-9_-]+?)+?)(?:-\d+)?\.scope",
+                      pathlib.Path(f"/proc/{pid}/cgroup").read_text())
+        if m:
+            return m.group(1)
+        name = pathlib.Path(f"/proc/{pid}/comm").read_text().strip()
+    except OSError:
+        return ""
+    return "exe:" + name if name else ""
+
+
+def app_label(app: str) -> str:
+    """A readable fallback name when the shell can't find the app's launcher entry."""
+    a = app[4:] if app.startswith("exe:") else app
+    a = a.removesuffix(".desktop").rsplit(".", 1)[-1] if a.count(".") >= 2 else a.removesuffix(".desktop")
+    return a.replace("-", " ").replace("_", " ").strip() or "An app"
+
+
+# ---- what the portal tells us ------------------------------------------------------------------
+
+def hypr_monitors() -> list:
+    try:
+        out = subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True, text=True, timeout=3).stdout
+        return json.loads(out)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return []
+
+
+def screens_from(monitors: list) -> list:
+    """Screens for the picker with logical sizes (what the region coordinates are in)."""
+    out = []
+    for m in monitors:
+        if not isinstance(m, dict) or not m.get("name"):
+            continue
+        sc = float(m.get("scale") or 1) or 1.0
+        w, h = float(m.get("width") or 0) / sc, float(m.get("height") or 0) / sc
+        if int(m.get("transform") or 0) % 2:
+            w, h = h, w
+        out.append({"name": str(m["name"]), "desc": str(m.get("description") or ""), "w": round(w), "h": round(h),
+                    "x": int(m.get("x") or 0), "y": int(m.get("y") or 0), "focused": bool(m.get("focused"))})
+    return out
+
+
+def parse_window_list(raw: str) -> list:
+    """XDPH_WINDOW_SHARING_LIST: '<handle>[HC>]<class>[HT>]<title>[HE>]<address>[HA>]' repeated.
+    The address is Hyprland's window address in decimal; the shell wants it in hex to find the
+    window for a thumbnail."""
+    out = []
+    for m in re.finditer(r"(\d+)\[HC>\](.*?)\[HT>\](.*?)\[HE>\](.*?)\[HA>\]", raw or "", re.S):
+        addr = m.group(4).strip()
+        out.append({"handle": int(m.group(1)), "class": m.group(2).strip(), "title": m.group(3).strip(),
+                    "addr": format(int(addr), "x") if addr.isdigit() and int(addr) else ""})
+    return out
+
+
+def format_selection(kind: str, remember: bool = False, screen: str = "", handle: int = 0, region: dict = None) -> str:
+    """The line the portal reads: '<flags>/<type>:<value>' ('r' = let the app keep a restore token).
+    A region is relative to its screen: '<screen>@x,y,w,h'. The portal reads a screen name up to the
+    line break, so the caller prints the result with a newline."""
+    flags = "r" if remember else ""
+    if kind == "screen" and screen:
+        return f"{flags}/screen:{screen}"
+    if kind == "window" and int(handle) > 0:
+        return f"{flags}/window:{int(handle)}"
+    if kind == "region" and screen and region:
+        x, y, w, h = (int(region[k]) for k in ("x", "y", "w", "h"))
+        if w > 0 and h > 0:
+            return f"{flags}/region:{screen}@{max(0, x)},{max(0, y)},{w},{h}"
+    return ""
+
+
+def remembered(app: str, screens: list) -> str:
+    """The saved selection (e.g. 'r/screen:eDP-1') if that screen still exists."""
+    if not app:
+        return ""
+    sel = load()["apps"].get(app, {}).get("selection", "")
+    m = re.fullmatch(r"r?/screen:(.+)", sel)
+    return sel if m and m.group(1) in {s["name"] for s in screens} else ""
+
+
+# ---- the picker in the shell -------------------------------------------------------------------
+
+def shell_cfg() -> str:
+    user = pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or pathlib.Path.home() / ".config") / "quickshell/obuntu/shell.qml"
+    return str(user) if user.is_file() else SHELL_CFG
+
+
+def _qs(*args) -> subprocess.CompletedProcess:
+    return subprocess.run(["qs", "-p", shell_cfg(), "ipc", "call", "sharepicker", *args],
+                          capture_output=True, text=True, timeout=10)
+
+
+def ask_shell(spec: dict, timeout: int = ASK_TIMEOUT):
+    """Show the picker in the shell and wait for the answer. Returns the answer dict, {'ok': False}
+    for Cancel, or None when the shell isn't there (then the plain menu is used)."""
+    if not os.environ.get("WAYLAND_DISPLAY") or not shutil.which("qs"):
+        return None
+    rt = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / "obuntu"
+    rt.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, path = tempfile.mkstemp(prefix="share-", suffix=".json", dir=rt)
+    os.close(fd)
+    os.unlink(path)
+    nonce = base64.urlsafe_b64encode(os.urandom(12)).decode()
+    spec = dict(spec, nonce=nonce, result=path)
+    try:
+        r = _qs("ask", "b64:" + base64.b64encode(json.dumps(spec).encode()).decode())
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    p = pathlib.Path(path)
+    end = time.monotonic() + timeout
+    nextcheck = time.monotonic() + 4
+    try:
+        while time.monotonic() < end:
+            if p.exists():
+                try:
+                    out = json.loads(p.read_text())
+                except ValueError:
+                    time.sleep(0.05)
+                    continue
+                if isinstance(out, dict) and out.get("nonce") == nonce:
+                    return out
+                return {"ok": False}                      # not the answer to this request
+            time.sleep(0.1)
+            if time.monotonic() >= nextcheck:             # is the picker still ours and still open?
+                nextcheck = time.monotonic() + 4
+                try:
+                    r = _qs("active")
+                except (OSError, subprocess.TimeoutExpired):
+                    return None
+                if r.returncode != 0:
+                    return None                           # the shell went away mid-request
+                if r.stdout.strip().strip('"') != nonce and not p.exists():
+                    return {"ok": False}                  # replaced by another request
+        cancel_shell(nonce)
+        return {"ok": False}
+    finally:
+        p.unlink(missing_ok=True)
+
+
+def cancel_shell(nonce: str = "") -> None:
+    try:
+        _qs("cancel", nonce)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+# ---- no shell: a plain menu --------------------------------------------------------------------
+
+def menu_entries(spec: dict, have_slurp: bool) -> list:
+    """(label, answer) pairs for the plain menu."""
+    rows = []
+    for s in spec.get("screens", []):
+        rows.append((f"Screen: {s['name']}" + (f"  {s['desc']}" if s.get("desc") else "") + f"  ({s['w']}×{s['h']})",
+                     {"kind": "screen", "screen": s["name"]}))
+    for w in spec.get("windows", []):
+        rows.append((f"Window: {w['title'] or '(untitled)'}  [{w['class'] or '?'}]", {"kind": "window", "handle": w["handle"]}))
+    if have_slurp:
+        rows.append(("Region: drag an area…", {"kind": "region"}))
+    return rows
+
+
+def slurp_region(screens: list):
+    """A dragged area on screen via slurp, as screen-relative coordinates."""
+    try:
+        out = subprocess.run(["slurp", "-f", "%o %x %y %w %h"], capture_output=True, text=True, timeout=120).stdout.split()
+        name, x, y, w, h = out[0], int(out[1]), int(out[2]), int(out[3]), int(out[4])
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return None
+    s = next((s for s in screens if s["name"] == name), None)
+    if not s:
+        return None
+    return {"screen": name, "x": x - s["x"], "y": y - s["y"], "w": w, "h": h}
+
+
+def ask_menu(spec: dict):
+    tool = next((m for m in MENUS if shutil.which(m[0])), None)
+    if not tool or not os.environ.get("WAYLAND_DISPLAY"):
+        return {"ok": False}
+    rows = menu_entries(spec, bool(shutil.which("slurp")))
+    if not rows:
+        return {"ok": False}
+    try:
+        r = subprocess.run(tool, input="\n".join(l for l, _ in rows) + "\n", capture_output=True, text=True, timeout=ASK_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        return {"ok": False}
+    pick = r.stdout.rstrip("\n")
+    ans = next((a for l, a in rows if l == pick), None)
+    if r.returncode != 0 or not ans:
+        return {"ok": False}
+    ans = dict(ans, ok=True, remember=bool(spec.get("remember")) and bool(spec.get("app")))
+    if ans["kind"] == "region":
+        reg = slurp_region(spec.get("screens", []))
+        if not reg:
+            return {"ok": False}
+        ans.update(screen=reg["screen"], region=reg)
+    return ans
+
+
+# ---- the portal's side -------------------------------------------------------------------------
+
+def selection_from_answer(ans: dict) -> str:
+    if not ans or not ans.get("ok"):
+        return ""
+    return format_selection(ans.get("kind", ""), bool(ans.get("remember")), ans.get("screen", ""),
+                            ans.get("handle") or 0, ans.get("region"))
+
+
+def role_blocks_sharing() -> bool:
+    """Organisation permissions (obuntu-enterprise permissions): this person's role may not share the screen."""
+    try:
+        if "/usr/local/lib/obuntu" not in sys.path:
+            sys.path.append("/usr/local/lib/obuntu")
+        from enterprise import permissions
+        return not permissions.allowed("screen_sharing")
+    except Exception:
+        return False
+
+
+def pick(argv: list = None, environ: dict = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    environ = os.environ if environ is None else environ
+    app = requesting_app()
+    if role_blocks_sharing():
+        _log(f"app={app or '?'} refused: the organisation does not allow this role to share the screen")
+        return 1
+    screens = screens_from(hypr_monitors())
+    sel = remembered(app, screens)
+    _log(f"app={app or '?'} remembered={'yes' if sel else 'no'}")
+    if sel:
+        print("[SELECTION]" + sel, flush=True)
+        return 0
+    spec = {"app": app, "appLabel": app_label(app) if app else "", "screens": screens,
+            "windows": parse_window_list(environ.get("XDPH_WINDOW_SHARING_LIST", "")),
+            "remember": "--allow-token" in argv, "rememberable": bool(app)}
+    signal.signal(signal.SIGTERM, lambda *_: (cancel_shell(), sys.exit(1)))
+    ans = ask_shell(spec)
+    via = "shell"
+    if ans is None:
+        via = "menu"
+        ans = ask_menu(spec)
+    sel = selection_from_answer(ans)
+    _log(f"app={app or '?'} via={via} result={ans.get('kind', 'none') if sel else 'cancelled'}" + (f" sel={sel}" if sel else ""))
+    if not sel:
+        return 1
+    print("[SELECTION]" + sel, flush=True)
+    # "Remember for <app>" + a whole screen = skip the picker for that app next time
+    if app and ans.get("remember") and ans.get("kind") == "screen":
+        d = load()
+        d["apps"][app] = {"selection": sel, "since": time.strftime("%Y-%m-%d %H:%M")}
+        save(d)
+    return 0
+
+
+def main() -> int:
+    a = sys.argv[1:]
+    if a[:1] == ["list"]:
+        apps = load()["apps"]
+        if "--json" in a:
+            print(json.dumps([{"app": k, "screen": v.get("selection", "").split(":", 1)[-1], "since": v.get("since", "")}
+                              for k, v in sorted(apps.items())]))
+            return 0
+        if not apps:
+            print("No app may share the screen without asking.")
+        for k, v in sorted(apps.items()):
+            print(f"{k}  {v.get('selection', '').split(':', 1)[-1]}  (since {v.get('since', '?')})")
+        return 0
+    if a[:1] == ["forget"] and len(a) == 2:
+        d = load()
+        d["apps"].pop(a[1], None)
+        save(d)
+        return 0
+    if a[:1] == ["forget-all"]:
+        save({"apps": {}})
+        return 0
+    if a[:1] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    return pick()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

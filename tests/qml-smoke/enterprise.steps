@@ -1,0 +1,47 @@
+# user-overview
+center open overview
+# user-join
+center open join
+# user-policy
+center open policy
+# user-compliance
+center open compliance
+# user-devices
+center open devices
+# user-users
+center open users
+# user-updates
+center open updates
+# user-network
+center open network
+# user-remote
+center open remote
+# user-apps
+center open apps
+# user-diagnostics
+center open diagnostics
+# admin-on
+center admin true
+# admin-overview
+center open overview
+# admin-join
+center open join
+# admin-policy
+center open policy
+# admin-compliance
+center open compliance
+# admin-devices
+center open devices
+# admin-users
+center open users
+# admin-updates
+center open updates
+# admin-network
+center open network
+# admin-remote
+center open remote
+# admin-apps
+center open apps
+# admin-diagnostics
+center open diagnostics
+center close

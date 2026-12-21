@@ -110,7 +110,7 @@ ALIASES = {
     "firefox": "Firefox", "code": "VS Code", "electron": "Electron", "ghostty": "Ghostty",
     "foot": "Foot", "quickshell": "Obuntu shell", "qs": "Obuntu shell", "Hyprland": "Hyprland",
     "claude": "Claude", "node": "Node.js", "python3": "Python", "ollama": "Ollama",
-    "open-whispr": "OpenWhispr", "thunar": "Files", "Xwayland": "XWayland",
+    "open-whispr": "OpenWhispr", "flea": "Files", "flea-gui": "Files", "thunar": "Files", "Xwayland": "XWayland",
 }
 
 # Executable path -> app (checked before the process name: Brave's processes are called "chrome")
@@ -119,6 +119,22 @@ EXE_RULES = [
     ("firefox", "Firefox"), ("OpenWhispr", "OpenWhispr"), ("/code/", "VS Code"),
     ("ghostty", "Ghostty"), ("quickshell", "Obuntu shell"), ("/qs", "Obuntu shell"),
 ]
+
+# The desktop itself: ending one of these from the panel would end the session
+# (black screen, no bar, no sound or no password prompts), so they get no "End app".
+ESSENTIAL_COMMS = {"Hyprland", "Xwayland", "quickshell", "qs", "systemd", "dbus-daemon", "dbus-broker",
+                   "pipewire", "pipewire-pulse", "wireplumber", "mako", "hyprpolkitagent", "greetd",
+                   "obuntu-session", "uwsm", "gnome-keyring-daemon", "gcr-ssh-agent", "at-spi-bus-launcher",
+                   "at-spi2-registryd", "hypridle", "hyprpaper", "swaybg", "xdg-document-portal",
+                   "xdg-permission-store"}
+ESSENTIAL_NAMES = {"Hyprland", "XWayland", "Obuntu shell", "systemd"}
+
+
+def is_essential(p, name):
+    comm = p["comm"]
+    return (name in ESSENTIAL_NAMES or comm in ESSENTIAL_COMMS or comm.startswith("xdg-desktop-portal")
+            or os.path.basename(p["exe"] or "") in ESSENTIAL_COMMS)
+
 
 _desktop_names = None
 INTERPRETERS = {"python3", "python", "node", "perl", "ruby", "bun", "deno"}
@@ -293,7 +309,25 @@ def temp_c():
     return best
 
 
-def meminfo():
+def _load_mem_stats():
+    try:
+        from system import mem_stats
+        return mem_stats
+    except ImportError:
+        try:
+            import mem_stats
+            return mem_stats
+        except ImportError:
+            return None
+
+
+def meminfo(all_gpus=None, table=None):
+    ms = _load_mem_stats()
+    if ms is not None:
+        try:
+            return ms.quick_perf_mem(gpustat_gpus=all_gpus, proc_table=table)
+        except Exception:
+            pass
     m = {}
     with open("/proc/meminfo") as f:
         for line in f:
@@ -337,8 +371,8 @@ def main():
         g["_kb"] += mem_kb
         g["count"] += 1
         g["procs"].append({"pid": pid, "label": proc_label(p, pid == root), "cpu": pc, "rss_mb": mem_kb // 1024})
-        # Only the user's own processes can be ended from the panel
-        if p["uid"] == me:
+        # Only the user's own processes can be ended from the panel, and never the desktop itself
+        if p["uid"] == me and not is_essential(table.get(root, p), name) and not is_essential(p, name):
             g["pids"].append(pid)
             g["mine"] = True
 
@@ -364,7 +398,7 @@ def main():
 
     print(json.dumps({
         "cpu": max(0, min(100, cpu)), "cpus": NCPU, "load": load, "uptime_s": up,
-        "temp_c": temp_c(), "mem": meminfo(), "gpus": _g, "gpu": gpu(_g),
+        "temp_c": temp_c(), "mem": meminfo(all_gpus=_g, table=table), "gpus": _g, "gpu": gpu(_g),
         "disk": {"pct": round(100 * du.used / du.total), "free_gb": round(du.free / 1e9, 1)},
         "apps": top,
     }), flush=True)

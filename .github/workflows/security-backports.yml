@@ -1,15 +1,28 @@
 name: Security backports (watch, build, publish)
 
 # Daily: find Ubuntu 26.04 security fixes that exist only in Ubuntu Pro for packages an
-# Obuntu install contains, and open ONE issue per notice for a human to decide. Nothing is
-# built or published from the watcher. A backport ships only after a human merges a recipe
-# (scripts/security-backports/recipes/<source>.json, "status": "approved") and approves the
-# protected "security-backports" environment for the publish job.
+# Obuntu install contains (watch), then run the pipeline for every NEW notice:
+#   plan -> draft a recipe (route: Debian fixed source > upstream point release > patch)
+#        -> build in a clean container with the automatic gates (patches apply, build, package
+#           tests, SONAME/symbol ABI check, install + smoke test)
+#        -> one pull request per package with the evidence
+#        -> approved by scripts/security-backports/policy.json only for the routes it names
+#           (default: debian-rebuild), merged and published; everything else waits for the owner
+#           (label "approve-backport" on the pull request).
+# When Ubuntu ships its own fix, retire drops the recipe from the allow-list (history kept).
+# Switch the whole pipeline off with the repository variable BACKPORTS_PIPELINE=off; switch
+# automatic approval off by emptying auto_approve_routes in policy.json. See
+# docs/SECURITY-BACKPORTS-PIPELINE.md.
 
 on:
   schedule:
     - cron: '17 5 * * *'
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Only publish approved recipes that are not in the suite yet (used after a merge)'
+        type: boolean
+        default: false
   pull_request:
     paths:
       - 'scripts/security-backports/**'
@@ -24,14 +37,17 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: security-backports-${{ github.ref }}
-  cancel-in-progress: false
+# No workflow-wide concurrency group: a publish that waits for a reviewer on the
+# security-backports environment used to hold it, which queued (and then cancelled) every later
+# daily run, so new notices were never planned or built. Each job has its own group instead.
 
 jobs:
   watch:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.publish
     runs-on: ubuntu-latest
+    concurrency:
+      group: security-backports-watch-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: read
       issues: write
@@ -93,6 +109,8 @@ jobs:
       - name: Version scheme, pin file, AppArmor profiles parse
         run: |
           python3 -I scripts/security-backports/obvers.py selftest
+          python3 -I scripts/security-backports/tools_tests.py
+          python3 -I scripts/security-backports/pipeline_tests.py
           python3 -I scripts/security-backports/make-pin.py --check
           sudo apt-get install -y -qq apparmor >/dev/null
           for f in overlay/etc/apparmor.d/obuntu.*; do
@@ -113,10 +131,270 @@ jobs:
           path: build/security-backports/
           if-no-files-found: ignore
 
+  plan:
+    needs: watch
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.publish && vars.BACKPORTS_PIPELINE != 'off'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: security-backports-plan-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      any: ${{ steps.plan.outputs.any }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: security-backports-status
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          branches="$(gh pr list --state open --limit 200 --json headRefName -q '.[].headRefName' | paste -sd, - || true)"
+          stuck="$(gh issue list --label security-backport-stuck --state open --limit 200 --json body -q '.[].body' \
+                   | grep -oE 'obuntu-security-backport-stuck:[^ ]+' | sed 's/^obuntu-security-backport-stuck://' | paste -sd, - || true)"
+          work="$(python3 -I scripts/security-backports/pipeline.py plan --status status.json --open-branches "$branches" --stuck "$stuck")"
+          echo "$work"
+          # source names come from public data: refuse anything that is not a plain Debian source name
+          python3 -I -c 'import json,re,sys; [sys.exit("bad source name: "+w["source"]) for w in json.loads(sys.argv[1]) if not re.fullmatch(r"[a-z0-9][a-z0-9+.\-]*", w["source"])]' "$work"
+          echo "matrix={\"include\":$work}" >> "$GITHUB_OUTPUT"
+          echo "any=$([[ "$work" != "[]" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  build:
+    # One job per package: draft (or reuse) the recipe, build it in a clean container with every
+    # gate, and open a pull request with the evidence. The recipe is approved here only when
+    # policy.json (read from the default branch, so a pull request cannot loosen its own rules)
+    # allows the route AND every gate passed.
+    needs: plan
+    if: needs.plan.outputs.any == 'true'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: security-backports-build-${{ matrix.source }}
+      cancel-in-progress: false
+    timeout-minutes: 360
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      checks: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+      SRC: ${{ matrix.source }}
+      ACTION: ${{ matrix.action }}
+      KIND: ${{ matrix.kind || 'auto' }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: security-backports-status
+      - name: Draft the recipe (route + evidence) or reuse the trial recipe
+        id: draft
+        run: |
+          set -uo pipefail
+          R="scripts/security-backports/recipes/$SRC.json"
+          if [[ "$ACTION" == build-existing ]]; then echo "route=ok" >> "$GITHUB_OUTPUT"; exit 0; fi
+          rm -f "$R.new"
+          python3 -I scripts/security-backports/draft-recipe.py "$SRC" --kind "$KIND" --status status.json --out "$R.new" || true
+          if [[ -s "$R.new" ]]; then mv "$R.new" "$R"; echo "route=ok" >> "$GITHUB_OUTPUT"; else echo "route=none" >> "$GITHUB_OUTPUT"; fi
+      - name: No route yet -> one issue per package (retried when a newer notice arrives)
+        if: steps.draft.outputs.route == 'none'
+        run: |
+          set -euo pipefail
+          # newest notice and how many of its CVEs have a known fix: either growing retries the package
+          fp="$(python3 -I scripts/security-backports/pipeline.py fingerprint --status status.json "$SRC")"
+          marker="<!-- obuntu-security-backport-stuck:${SRC}:${fp} -->"
+          gh label create security-backport-stuck --color D93F0B --description "No automatic backport route yet" 2>/dev/null || true
+          msg="$marker
+          No automatic route for **${SRC}**: neither a Debian-fixed release, a same-branch upstream point release nor fix commits for even its oldest notice were found (run ${GITHUB_RUN_ID}). The fixes need a hand-ported patch, or Ubuntu to publish its own. The pipeline tries again when a newer notice arrives or a fix commit becomes known. See docs/SECURITY-BACKPORTS-PIPELINE.md."
+          old="$(gh issue list --label security-backport-stuck --state open --json number,body -q ".[] | select(.body | contains(\"obuntu-security-backport-stuck:${SRC}:\")) | .number" | head -n1)"
+          if [[ -n "$old" ]]; then gh issue edit "$old" --body "$msg"; else gh issue create --label security-backport-stuck --title "No automatic backport route: ${SRC}" --body "$msg"; fi
+      - name: Build in a clean container (every gate)
+        id: build
+        if: steps.draft.outputs.route == 'ok'
+        run: |
+          set -uo pipefail
+          out="build/security-backports/pipeline/$SRC"
+          mkdir -p "$out"
+          if ./scripts/security-backports/build-backport.sh "scripts/security-backports/recipes/$SRC.json" "$out" 2>&1 | tee "build/$SRC.log"; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.draft.outputs.route == 'ok'
+        with:
+          name: backport-${{ matrix.source }}-build
+          path: |
+            build/security-backports/pipeline/${{ matrix.source }}/gates.tsv
+            build/security-backports/pipeline/${{ matrix.source }}/build.log
+            build/security-backports/pipeline/${{ matrix.source }}/BACKPORT-REPORT.txt
+            build/${{ matrix.source }}.log
+          if-no-files-found: ignore
+      - name: Build or a gate failed -> one issue per package, no pull request
+        if: steps.build.outputs.ok == 'false' || steps.decide.outputs.decision == 'blocked'
+        run: |
+          set -euo pipefail
+          marker="<!-- obuntu-security-backport-build-failed:${SRC} -->"
+          gh label create security-backport-failed --color B60205 --description "Automatic backport build failed" 2>/dev/null || true
+          g="build/security-backports/pipeline/$SRC/gates.tsv"
+          msg="$marker
+          The automatic build of **${SRC}** failed a gate (run ${GITHUB_RUN_ID}). Nothing was approved or published.
+
+          \`\`\`
+          $(cat "$g" 2>/dev/null | cut -f2- | head -n 20)
+          \`\`\`
+          Last lines of the build:
+          \`\`\`
+          $(tail -n 25 "build/$SRC.log" 2>/dev/null)
+          \`\`\`"
+          old="$(gh issue list --label security-backport-failed --state open --json number,body -q ".[] | select(.body | contains(\"obuntu-security-backport-build-failed:${SRC} \")) | .number" | head -n1)"
+          if [[ -n "$old" ]]; then gh issue edit "$old" --body "$msg"; else gh issue create --label security-backport-failed --title "Automatic backport build failed: ${SRC}" --body "$msg"; fi
+      - name: Decide (policy.json from the default branch), approve if allowed
+        id: decide
+        if: steps.build.outputs.ok == 'true'
+        run: |
+          set -euo pipefail
+          git show "origin/$DEFAULT_BRANCH:scripts/security-backports/policy.json" > /tmp/policy.json
+          R="scripts/security-backports/recipes/$SRC.json"
+          G="build/security-backports/pipeline/$SRC/gates.tsv"
+          res="$(python3 -I scripts/security-backports/pipeline.py evaluate --recipe "$R" --gates "$G" --policy /tmp/policy.json)"
+          echo "$res"
+          decision="$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])["decision"])' "$res")"
+          route="$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])["route"])' "$res")"
+          python3 -I scripts/security-backports/pipeline.py record --recipe "$R" --gates "$G" --run-id "$GITHUB_RUN_ID"
+          python3 -I scripts/security-backports/pipeline.py body --recipe "$R" --gates "$G" --policy /tmp/policy.json > build/pr.md
+          if [[ "$decision" == auto-approve ]]; then
+            python3 -I scripts/security-backports/pipeline.py approve --recipe "$R" --by "policy:auto-approve ($route)"
+            python3 -I scripts/security-backports/make-pin.py
+          fi
+          echo "decision=$decision" >> "$GITHUB_OUTPUT"
+      - name: Pull request with the evidence
+        id: pr
+        if: steps.build.outputs.ok == 'true' && steps.decide.outputs.decision != 'blocked'
+        run: |
+          set -euo pipefail
+          git config user.name "Obuntu security backports"
+          git config user.email "security@obuntu.local"
+          branch="backport/$SRC"
+          git checkout -b "$branch"
+          git add "scripts/security-backports/recipes/$SRC.json" overlay/etc/apt/preferences.d/60-obuntu-security-backports
+          python3 -I scripts/security-backports/pipeline.py files-ok $(git diff --cached --name-only)
+          git commit -q -m "Security backport: $SRC ($(python3 -I -c 'import json,sys; print(", ".join(json.load(open(sys.argv[1]))["usns"]))' "scripts/security-backports/recipes/$SRC.json"))"
+          git push -q origin "$branch"
+          gh label create security-backport-pr --color 0E8A16 --description "Automatic security backport" 2>/dev/null || true
+          gh label create approve-backport --color 1D76DB --description "Owner approval: merges and publishes the backport" 2>/dev/null || true
+          url="$(gh pr create --base "$DEFAULT_BRANCH" --head "$branch" --label security-backport-pr \
+                   --title "Security backport: $SRC" --body-file build/pr.md)"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+      - name: Merge and publish (only when the policy approved it)
+        if: steps.pr.outputs.url != '' && steps.decide.outputs.decision == 'auto-approve'
+        run: |
+          set -euo pipefail
+          # master requires verify-and-package, which a pull request made with the workflow token never
+          # starts by itself: dispatch it, wait for it on this commit, merge, then ask for the publish run
+          ./scripts/security-backports/merge-when-verified.sh "${{ steps.pr.outputs.url }}" 
+
+  retire:
+    # Ubuntu shipped its own fix: drop the recipe from the allow-list (the recipe file stays as
+    # history) and prune its packages from the suite. Only ever shrinks what Obuntu serves.
+    needs: watch
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.publish && vars.BACKPORTS_PIPELINE != 'off'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: security-backports-retire-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      checks: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Which approved recipes has Ubuntu's own archive overtaken?
+        id: retire
+        run: |
+          set -euo pipefail
+          git show "origin/$DEFAULT_BRANCH:scripts/security-backports/policy.json" > /tmp/policy.json
+          todo="$(python3 -I scripts/security-backports/pipeline.py retire --apply --policy /tmp/policy.json)"
+          echo "$todo"
+          python3 -I scripts/security-backports/make-pin.py
+          echo "todo=$todo" >> "$GITHUB_OUTPUT"
+          echo "any=$([[ "$todo" != "[]" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: Pull request, merge, prune the suite
+        if: steps.retire.outputs.any == 'true'
+        run: |
+          set -euo pipefail
+          git config user.name "Obuntu security backports"
+          git config user.email "security@obuntu.local"
+          branch="backport-retire/$(date +%Y%m%d)"
+          git checkout -b "$branch"
+          git add scripts/security-backports/recipes overlay/etc/apt/preferences.d/60-obuntu-security-backports
+          python3 -I scripts/security-backports/pipeline.py files-ok $(git diff --cached --name-only)
+          names="$(python3 -I -c 'import json,sys; print(", ".join(t["source"] for t in json.loads(sys.argv[1])))' '${{ steps.retire.outputs.todo }}')"
+          git commit -q -m "Security backports: retire $names (Ubuntu's own package now has the fix)"
+          git push -q origin "$branch"
+          url="$(gh pr create --base "$DEFAULT_BRANCH" --head "$branch" --label security-backport-pr \
+                   --title "Retire security backport: $names" \
+                   --body "Ubuntu's archive now has a version of $names at least as new as ours, so apt takes Ubuntu's package and our entry leaves the allow-list. The recipe files stay as history (status retired). Packages of these recipes are removed from the suite by the next APT repository build.")"
+          ./scripts/security-backports/merge-when-verified.sh "$url" || { echo "retirement not merged; see the pull request"; exit 1; }
+          # prune the retired packages from the release the suite is assembled from
+          for b in $(python3 -I -c 'import json,sys; [print(b) for s in json.loads(sys.argv[1]) for b in json.load(open(f"scripts/security-backports/recipes/{s[\"source\"]}.json"))["binaries"]]' '${{ steps.retire.outputs.todo }}'); do
+            for a in $(gh release view security-backports --json assets -q '.assets[].name' 2>/dev/null | grep -E "^${b}_" || true); do
+              gh release delete-asset security-backports "$a" -y || true
+            done
+          done
+          gh workflow run upstream-apt-release.yml --ref "$DEFAULT_BRANCH" || true
+
+  select:
+    # Approved recipes that are not in the published suite yet, split by who approved them.
+    if: >-
+      github.event_name == 'push' || github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-latest
+    outputs:
+      auto: ${{ steps.sel.outputs.auto }}
+      owner: ${{ steps.sel.outputs.owner }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: sel
+        run: |
+          set -euo pipefail
+          res="$(python3 -I scripts/security-backports/pipeline.py unpublished \
+                 --index https://obuntu.dev/dists/resolute-security-backports/main/binary-amd64/Packages)"
+          echo "$res"
+          python3 -I - "$res" >> "$GITHUB_OUTPUT" <<'PY'
+          import json, re, sys
+          r = json.loads(sys.argv[1])
+          for k in ("auto", "owner"):
+              for s in r[k]:
+                  assert re.fullmatch(r"[a-z0-9][a-z0-9+.\-]*", s), s
+              print(f"{k}={' '.join(r[k])}")
+          PY
+
   publish:
-    # Runs only on master after a recipe change, and waits for a required reviewer on the
-    # "security-backports" environment (configure it in Settings -> Environments).
-    if: github.event_name == 'push'
+    # Recipes a person approved: waits for a required reviewer on the "security-backports"
+    # environment (Settings -> Environments).
+    needs: select
+    if: needs.select.outputs.owner != ''
     environment: security-backports
     permissions:
       contents: write
@@ -128,28 +406,82 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    concurrency:
+      group: security-backports-publish-owner-${{ matrix.arch }}
+      cancel-in-progress: false
+    env:
+      SOURCES: ${{ needs.select.outputs.owner }}
     steps:
       - uses: actions/checkout@v4
       - name: Build approved recipes
         run: |
           set -euo pipefail
-          for r in scripts/security-backports/recipes/*.json; do
-            [[ "$(jq -r .status "$r")" == approved ]] || continue
-            ./scripts/security-backports/build-backport.sh "$r" build/security-backports/out
+          for s in $SOURCES; do
+            ./scripts/security-backports/build-backport.sh "scripts/security-backports/recipes/$s.json" build/security-backports/out
           done
       - name: Attach to the security-backports release (build-apt-repo.sh picks them up)
         env:
           GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
         run: |
           shopt -s nullglob
           files=(build/security-backports/out/*.deb)
           # Source once (amd64); the arm64 build's changelog timestamp differs.
-          if [[ "${{ matrix.arch }}" == amd64 ]]; then
+          if [[ "$ARCH" == amd64 ]]; then
             files+=(build/security-backports/out/*.dsc build/security-backports/out/*.debian.tar.* \
-                    build/security-backports/out/*.orig.tar.*)
+                    build/security-backports/out/*.orig.tar.* build/security-backports/out/*.orig-*.tar.*)
           fi
           [[ ${#files[@]} -gt 0 ]] || { echo "No approved recipes."; exit 0; }
           gh release view security-backports >/dev/null 2>&1 || \
             gh release create security-backports --title "Obuntu security backports" --prerelease \
               --notes "Signed into https://obuntu.dev resolute-security-backports by the APT pipeline. Recipes: scripts/security-backports/recipes/."
           gh release upload security-backports "${files[@]}" --clobber
+
+  publish-auto:
+    # Recipes the policy approved (approved_by starts with "policy:"): the same build, no reviewer
+    # step. Give the "security-backports-auto" environment no required reviewers; to stop
+    # automatic publishing, add one, or empty auto_approve_routes in policy.json.
+    needs: select
+    if: needs.select.outputs.auto != ''
+    environment: security-backports-auto
+    permissions:
+      contents: write
+      actions: write
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    concurrency:
+      group: security-backports-publish-auto-${{ matrix.arch }}
+      cancel-in-progress: false
+    env:
+      SOURCES: ${{ needs.select.outputs.auto }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build approved recipes
+        run: |
+          set -euo pipefail
+          for s in $SOURCES; do
+            ./scripts/security-backports/build-backport.sh "scripts/security-backports/recipes/$s.json" build/security-backports/out
+          done
+      - name: Attach to the security-backports release, then rebuild the suite
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          shopt -s nullglob
+          files=(build/security-backports/out/*.deb)
+          if [[ "$ARCH" == amd64 ]]; then
+            files+=(build/security-backports/out/*.dsc build/security-backports/out/*.debian.tar.* \
+                    build/security-backports/out/*.orig.tar.* build/security-backports/out/*.orig-*.tar.*)
+          fi
+          [[ ${#files[@]} -gt 0 ]] || { echo "No approved recipes."; exit 0; }
+          gh release view security-backports >/dev/null 2>&1 || \
+            gh release create security-backports --title "Obuntu security backports" --prerelease \
+              --notes "Signed into https://obuntu.dev resolute-security-backports by the APT pipeline. Recipes: scripts/security-backports/recipes/."
+          gh release upload security-backports "${files[@]}" --clobber
+          [[ "$ARCH" == amd64 ]] && gh workflow run upstream-apt-release.yml --ref "${{ github.event.repository.default_branch }}" || true

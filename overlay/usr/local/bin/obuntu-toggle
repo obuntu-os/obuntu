@@ -10,9 +10,9 @@ action="${1:-menu}"
 
 case "$action" in
   layout)
-    # obuntu-toggle layout            cycle dwindle -> master -> scrolling (if available) -> dwindle
+    # obuntu-toggle layout            cycle freedom -> stacked -> tiling -> master (via obuntu-window layout)
     # obuntu-toggle layout floating   this workspace: every window floats (run again to tile)
-    # obuntu-toggle layout <name>     set dwindle|master|scrolling directly
+    # obuntu-toggle layout <name>     set freedom|stacked|tiling|master|dwindle|scrolling directly
     sub="${2:-cycle}"
     if [[ "$sub" == "floating" || "$sub" == "float" ]]; then
       ws="$(hyprctl activeworkspace -j 2>/dev/null | jq -r '.name')"
@@ -27,8 +27,13 @@ case "$action" in
         obuntu_notify "Workspace ${ws}" "Tiling again"
       else
         # Remember which windows we floated so tiling again leaves the user's own floats alone
-        hyprctl clients -j | jq -r --arg w "$ws" '.[] | select(.workspace.name == $w and (.floating | not)) | .address' > "$flag"
-        while read -r a; do hyprctl dispatch setfloating "address:$a" >/dev/null; done < "$flag"
+        tiled="$(hyprctl clients -j | jq -c --arg w "$ws" '[.[] | select(.workspace.name == $w and (.floating | not))]')"
+        jq -r '.[].address' <<<"$tiled" > "$flag"
+        # Each window floats where it was tiled, at the same size: left alone, Hyprland
+        # used the window's own floating size (could be full-screen and partly off-screen)
+        while read -r a x y w h; do
+          hyprctl --batch "dispatch setfloating address:$a; dispatch resizewindowpixel exact $w $h,address:$a; dispatch movewindowpixel exact $x $y,address:$a" >/dev/null
+        done < <(jq -r '.[] | "\(.address) \(.at[0]) \(.at[1]) \(.size[0]) \(.size[1])"' <<<"$tiled")
         # Windows opened here later float too: a small watcher on Hyprland's event socket,
         # which exits by itself once no workspace is in floating mode.
         if ! pgrep -u "$(id -u)" -f obuntu-floating-ws-watch >/dev/null 2>&1; then
@@ -59,6 +64,13 @@ PY
         obuntu_notify "Workspace ${ws}" "Floating: every window here floats (toggle again to tile)"
       fi
       exit 0
+    fi
+    if [[ "$sub" != "scrolling" ]] && command -v obuntu-window >/dev/null 2>&1; then
+      case "$sub" in
+        freedom|stacked|tiling|master|dwindle|cycle|status)
+          exec obuntu-window layout "$sub" "${@:3}"
+          ;;
+      esac
     fi
     # Scrolling needs the hyprscrolling plugin (hyprpm or a distro package). Load it if it's
     # installed but not loaded; never build or download anything here.
@@ -95,7 +107,9 @@ PY
     obuntu_notify "Layout Switched" "Active layout: ${next}"
     ;;
   nightlight)
-    if pgrep -x gammastep >/dev/null 2>&1 || pgrep -x wlsunset >/dev/null 2>&1 || pgrep -x hyprsunset >/dev/null 2>&1; then
+    # Live processes only (-r): a stopped tool left as a zombie must not count as "on"
+    if pgrep -r R,S,D -x gammastep >/dev/null 2>&1 || pgrep -r R,S,D -x wlsunset >/dev/null 2>&1 \
+       || pgrep -r R,S,D -x hyprsunset >/dev/null 2>&1; then
       pkill -u "$(id -u)" -x 'hyprsunset|gammastep|wlsunset' 2>/dev/null || true
       rm -f "${STATE_DIR}/nightlight"
       obuntu_notify "Night-Light" "Disabled (neutral colour temperature)"
@@ -111,9 +125,14 @@ PY
         obuntu_notify "Night-Light" "Not available: wlsunset is not installed (sudo apt install wlsunset)"
         exit 1
       fi
-      sleep 0.5
-      if ! pgrep -x "$tool" >/dev/null 2>&1; then
-        obuntu_notify "Night-Light" "Could not start ${tool}"
+      # A slow first start can take a second or more: poll for up to 3 s before giving up
+      up=0
+      for _ in $(seq 1 30); do
+        if pgrep -r R,S,D -u "$(id -u)" -x "$tool" >/dev/null 2>&1; then up=1; break; fi
+        sleep 0.1
+      done
+      if (( ! up )); then
+        obuntu_notify "Night-Light" "Could not start ${tool}: it was not running after 3 s"
         exit 1
       fi
       touch "${STATE_DIR}/nightlight"
@@ -121,29 +140,57 @@ PY
     fi
     ;;
   presentation|dnd)
-    if [[ -f "${STATE_DIR}/presentation" ]]; then
-      rm -f "${STATE_DIR}/presentation"
-      makoctl mode -r do-not-disturb 2>/dev/null || true
-      if ! pgrep -x hypridle >/dev/null 2>&1; then
-        nohup hypridle >/dev/null 2>&1 &
+    want="${2:-toggle}"
+    if [[ "$want" == "status" ]]; then
+      [[ -f "${STATE_DIR}/presentation" ]] && echo on || echo off
+      exit 0
+    fi
+    if [[ "$want" == "off" || ( "$want" == "toggle" && -f "${STATE_DIR}/presentation" ) ]]; then
+      if [[ -f "${STATE_DIR}/presentation" ]]; then
+        rm -f "${STATE_DIR}/presentation"
+        makoctl mode -r do-not-disturb 2>/dev/null || true
+        if ! pgrep -x hypridle >/dev/null 2>&1; then
+          nohup obuntu-idle-lock start >/dev/null 2>&1 &
+        fi
+        obuntu_notify "Presentation / DND" "Disabled (CE+ screen lock & notifications restored)"
       fi
-      obuntu_notify "Presentation / DND" "Disabled (CE+ screen lock & notifications restored)"
-    else
+    elif [[ "$want" == "on" || "$want" == "toggle" ]]; then
       touch "${STATE_DIR}/presentation"
       makoctl mode -a do-not-disturb 2>/dev/null || true
       obuntu_notify "Presentation / DND" "Enabled (notifications silenced; CE+ idle lock remains active in Enterprise profile)"
-      if [[ "$(obuntu_profile)" != "enterprise" ]]; then
+      if [[ "$(obuntu_profile)" != "enterprise" ]] && ! obuntu-idle-lock managed >/dev/null 2>&1; then
         pkill -x hypridle 2>/dev/null || true
       fi
+    else
+      echo "Usage: obuntu-toggle presentation [on|off|toggle|status]" >&2
+      exit 2
     fi
     ;;
   animations)
     cur="$(hyprctl getoption animations:enabled -j 2>/dev/null | jq -r '.int' || echo 1)"
+    # The shell's own panels follow the same switch: appearance.json "reduce_motion"
+    # (Theme.qml watches it and drops every shell animation to zero).
+    rm_set() {
+      python3 - "${OBUNTU_USER_CONFIG}/appearance.json" "$1" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+try:
+    d = json.loads(p.read_text()); d = d if isinstance(d, dict) else {}
+except Exception:
+    d = {}
+if sys.argv[2] == "1": d["reduce_motion"] = True
+else: d.pop("reduce_motion", None)
+p.parent.mkdir(parents=True, exist_ok=True)
+p.write_text(json.dumps(d, indent=2) + "\n")
+PY
+    }
     if [[ "$cur" == "1" ]]; then
       hyprctl keyword animations:enabled 0 >/dev/null 2>&1 || true
+      rm_set 1
       obuntu_notify "Animations" "Disabled (maximum snappiness)"
     else
       hyprctl keyword animations:enabled 1 >/dev/null 2>&1 || true
+      rm_set 0
       obuntu_notify "Animations" "Enabled"
     fi
     ;;

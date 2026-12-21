@@ -1,7 +1,7 @@
-# syntax=docker/dockerfile:1
-# obuntu-ai-studio: the optional native "Obuntu AI" window (Rust + GPUI).
-# Build context: rust/ (cargo workspace with obuntu-ai-core + obuntu-ai-studio).
-FROM ubuntu:26.04
+# obuntu-ai-studio: the optional native "Obuntu AI" window (Rust + GPUI), obuntu-s1 (on-device command model runner)
+# and obuntu-doctor (native crash/failed-service watcher, a hard dependency of obuntu-core).
+# Build context: rust/ (cargo workspace with obuntu-ai-core + obuntu-ai-studio + obuntu-s1 + obuntu-doctor).
+FROM public.ecr.aws/docker/library/ubuntu:26.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 ARG AI_STUDIO_VERSION=0.1.0
@@ -12,11 +12,11 @@ ARG RUSTUP_VERSION=1.29.3
 ARG RUSTUP_SHA256_AMD64=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
 ARG RUSTUP_SHA256_ARM64=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN (for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=3 update && break; sleep 30; done) && apt-get install -y --no-install-recommends \
     ca-certificates curl \
     gcc g++ make cmake pkg-config libc6-dev dpkg-dev \
     libxkbcommon-dev libwayland-dev libfontconfig-dev libfreetype-dev libvulkan-dev \
-    python3-minimal \
+    python3-minimal git \
     && rm -rf /var/lib/apt/lists/*
 
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
@@ -37,10 +37,11 @@ COPY Cargo.toml Cargo.lock ./
 COPY obuntu-ai-core ./obuntu-ai-core
 COPY obuntu-ai-studio ./obuntu-ai-studio
 COPY obuntu-s1 ./obuntu-s1
+COPY obuntu-doctor ./obuntu-doctor
 
 # Unit + contract tests (mock backend, headless GPUI test platform: no GPU, no compositor).
 RUN cargo test --locked --workspace
-RUN cargo build --release --locked -p obuntu-ai-studio -p obuntu-s1
+RUN cargo build --release --locked -p obuntu-ai-studio -p obuntu-s1 -p obuntu-doctor
 RUN ./target/release/obuntu-ai-studio --version \
     && OBUNTU_AI_MOCK_DIR=/tmp/mock OBUNTU_AI_BIN=/src/obuntu-ai-studio/dev/obuntu-ai \
        OBUNTU_AI_USAGE_BIN=/src/obuntu-ai-studio/dev/obuntu-ai-usage \
@@ -110,6 +111,38 @@ Description: Obuntu S1: tiny on-device command model runner (experimental)
 EOF
 dpkg-deb --root-owner-group --build $Q "/out/obuntu-s1_${PKG_VER}_${ARCH}.deb"
 dpkg-deb -I "/out/obuntu-s1_${PKG_VER}_${ARCH}.deb"
+
+# obuntu-doctor: native replacement for the Python Doctor (~2 MB idle instead of ~30 MB, CLI in milliseconds).
+# curl delivers the opt-in push webhooks (URL, signature and body go over its stdin, never on a command line);
+# systemd provides journalctl / coredumpctl / systemctl for the watcher.
+D=/pkg-doctor
+mkdir -p $D/usr/bin $D/usr/share/doc/obuntu-doctor $D/DEBIAN
+install -m 0755 target/release/obuntu-doctor $D/usr/bin/obuntu-doctor
+DOCTOR_VER="$(./target/release/obuntu-doctor --version)"
+echo "${DOCTOR_VER}"
+DOCTOR_PKG_VER="${DOCTOR_VER##* }-1obuntu1~26.04"
+printf 'obuntu-doctor: notices crashes and failed services, explains them (known fixes first, local AI second) and drafts a report you approve.\nSource: https://github.com/obuntu-os/obuntu (rust/obuntu-doctor). MIT.\n' \
+  > $D/usr/share/doc/obuntu-doctor/copyright
+printf 'Source: obuntu-doctor\n\nPackage: obuntu-doctor\nArchitecture: any\n' > /tmp/shlibs/debian/control
+DOCLIBS="$(cd /tmp/shlibs && dpkg-shlibdeps -O $D/usr/bin/obuntu-doctor | sed 's/^shlibs:Depends=//')"
+cat > $D/DEBIAN/control <<EOF
+Package: obuntu-doctor
+Version: ${DOCTOR_PKG_VER}
+Section: utils
+Priority: optional
+Architecture: ${ARCH}
+Maintainer: Obuntu Maintainers <security@obuntu.local>
+Depends: ${DOCLIBS}, curl, systemd
+Suggests: obuntu-ai
+Description: Obuntu Doctor: notices crashes and failed services, explains them (native)
+ Watches the journal for crashes and failed units, keeps a small private
+ history, offers safe known fixes that only run after you approve them, and
+ drafts a redacted bug report you read before anything is sent. A native Rust
+ program: about 2 MB of memory while idle and no Python in the background.
+ Optional zero-PII push webhooks are off until you add one.
+EOF
+dpkg-deb --root-owner-group --build $D "/out/obuntu-doctor_${DOCTOR_PKG_VER}_${ARCH}.deb"
+dpkg-deb -I "/out/obuntu-doctor_${DOCTOR_PKG_VER}_${ARCH}.deb"
 SCRIPT
 
-CMD ["sh", "-c", "rm -f /export/obuntu-ai-studio_*_$(dpkg --print-architecture).deb /export/obuntu-s1_*_$(dpkg --print-architecture).deb && cp -v /out/*.deb /export/"]
+CMD ["sh", "-c", "rm -f /export/obuntu-ai-studio_*_$(dpkg --print-architecture).deb /export/obuntu-s1_*_$(dpkg --print-architecture).deb /export/obuntu-doctor_*_$(dpkg --print-architecture).deb && cp -v /out/*.deb /export/"]

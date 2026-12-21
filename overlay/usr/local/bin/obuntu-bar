@@ -2,6 +2,8 @@
 """obuntu-bar: top bar settings (the bar reloads them live).
 
   obuntu-bar get [key]                    settings as JSON (or one value)
+  obuntu-bar visibility [status|always|autohide|off]
+                                          read or set overall top bar visibility
   obuntu-bar set <key> <value>            change one setting
   obuntu-bar toggle | show | hide         show/hide the top bar (bind to a key)
   obuntu-bar settings                     open the Top bar settings panel
@@ -178,6 +180,29 @@ def main(argv: list[str]) -> int:
             set_key(argv[1], " ".join(argv[2:]))
         elif cmd == "set" and len(argv) == 2 and argv[1] in ("world_tz", "world_label"):
             set_key(argv[1], "")
+        elif cmd == "visibility":
+            sub = argv[1] if len(argv) > 1 else "status"
+            data = load()
+            if sub == "status":
+                if not data["visible"]:
+                    print("off")
+                elif data["autohide"]:
+                    print("autohide")
+                else:
+                    print("always")
+            elif sub == "always":
+                data["visible"] = True
+                data["autohide"] = False
+                save(data)
+            elif sub == "autohide":
+                data["visible"] = True
+                data["autohide"] = True
+                save(data)
+            elif sub == "off":
+                data["visible"] = False
+                save(data)
+            else:
+                raise ValueError(f"visibility must be status|always|autohide|off, got {sub!r}")
         elif cmd == "toggle":
             set_key("visible", "toggle")
         elif cmd in ("show", "hide"):

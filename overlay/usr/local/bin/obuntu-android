@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""obuntu-android: native Android APK app support on Obuntu (Waydroid + binderfs + Wayland multi-window).
+See docs/ANDROID-APPS.md. Run with --help for CLI usage, or Super+Space -> Apps -> Android apps."""
+import os
+import pathlib
+import sys
+
+_env_lib = os.environ.get("OBUNTU_LIB")
+_sibling = pathlib.Path(__file__).resolve().parent.parent / "lib" / "obuntu"
+_lib = pathlib.Path(_env_lib) if _env_lib else (_sibling if (_sibling / "android").is_dir() else pathlib.Path("/usr/local/lib/obuntu"))
+sys.path.insert(0, str(_lib))
+
+from android import cli  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(cli.main(sys.argv[1:]))

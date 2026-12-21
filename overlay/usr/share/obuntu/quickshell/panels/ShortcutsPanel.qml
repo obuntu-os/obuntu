@@ -7,7 +7,7 @@ import QtQuick.Layouts
 import qs.controls
 import qs.theme
 
-// Keyboard Shortcuts panel (Super+K / `obuntu-hotkeys` / `qs ipc call shortcuts toggle`).
+// Keyboard Shortcuts panel (Super+K / `obuntu-hotkeys` / `qs -p /usr/share/obuntu/quickshell/shell.qml ipc call shortcuts toggle`).
 // Lists the LIVE Hyprland binds (obuntu-hotkeys list --json: hyprctl binds -j + the
 // "# @desc" words), grouped, searchable, with keycaps and clashes. Pick one and press
 // Enter to record new keys; changes go to ~/.config/hypr/obuntu-keys.conf through the same
@@ -53,7 +53,7 @@ PanelWindow {
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "obuntu-shortcuts"
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
-    WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
     function focusedScreen() {
         const mon = Hyprland.focusedMonitor;
@@ -65,6 +65,7 @@ PanelWindow {
         const s = sp.focusedScreen();
         if (s) sp.screen = s;
         sp.query = "";
+        sp.pendingAssign = false;
         sp.mode = "browse";
         sp.toast = "";
         sp.kbSel = false;
@@ -78,6 +79,30 @@ PanelWindow {
         sp.open = false;
     }
     function toggle() { if (sp.open) sp.hide(); else sp.show(); }
+    // "Assign keyboard shortcut…" in the launcher's options menu: the panel opens already asking for the
+    // new keys for that action (command runs as an exec bind), same as Add a shortcut > pick an action.
+    function assign(label, command) {
+        if (!command) return;
+        sp.show();
+        sp.target = { add: true, action: { label: label || command, dispatcher: "exec", arg: command, category: "Your shortcuts" } };
+        sp.startCapture();
+        // The launcher is closing as we open (focus moves, the list reload lands): re-assert once things settle,
+        // so the panel never sits in browse mode for a request that asked for key capture.
+        sp.pendingAssign = true;
+        assignSettle.restart();
+    }
+    property bool pendingAssign: false
+    Timer {
+        id: assignSettle
+        interval: 250
+        onTriggered: {
+            if (!sp.pendingAssign) return;
+            sp.pendingAssign = false;
+            if (!sp.target || !sp.target.add || !sp.target.action) return;
+            if (!sp.open) sp.show();
+            if (sp.mode === "browse") sp.startCapture();
+        }
+    }
 
     IpcHandler {
         target: "shortcuts"
@@ -85,6 +110,10 @@ PanelWindow {
         function open(): void { sp.show(); }
         function close(): void { sp.hide(); }
         function search(text: string): void { sp.show(); sp.query = text; searchField.text = text; }
+        // Pre-filled "add a shortcut" for one launcher action: opens on the key-recording step
+        function assign(label: string, command: string): void { sp.assign(label, command); }
+        // For tests: "<open>|<mode>|<label>|<command>" of the shortcut being added
+        function state(): string { return sp.open + "|" + sp.mode + "|" + (sp.target && sp.target.action ? sp.target.action.label + "|" + sp.target.action.arg : "|"); }
         // For tests: visible rows as "kind|label|combo"
         function rows(): string { return sp.results.map(r => r.kind + "|" + (r.label || "") + "|" + (r.combo || "")).join("\n"); }
     }
@@ -215,7 +244,7 @@ PanelWindow {
     readonly property var current: sp.results[sp.sel] || null
     readonly property var currentRow: sp.current ? (sp.current.row || null) : null
     function selectable(i) { const r = sp.results[i]; return !!r && r.kind !== "header" && r.kind !== "hint"; }
-    function firstSelectable() { for (let i = 0; i < sp.results.length; i++) if (selectable(i)) return i; return 0; }
+    function firstSelectable() { for (let i = 0; i < (sp.results || []).length; i++) if (selectable(i)) return i; return 0; }
     function move(d) {
         sp.kbSel = true;
         Theme.keyed();
@@ -227,7 +256,7 @@ PanelWindow {
         list.positionViewAtIndex(sp.sel, ListView.Contain);
     }
     onQueryChanged: sel = firstSelectable()
-    onHkChanged: if (sel >= results.length || !selectable(sel)) sel = firstSelectable()
+    onHkChanged: if (!results || sel >= results.length || !selectable(sel)) sel = firstSelectable()
 
     // ---------- actions ----------
     function activate(it) {
@@ -281,9 +310,18 @@ PanelWindow {
         sp.countdown = 10;
         sp.guarded = false;
         sp.mode = "capture";
+        sp.captureStarted = Date.now();
         Quickshell.execDetached(["obuntu-hotkeys", "capture-guard", "--timeout", "10"]);
         capTimer.restart();
         capturer.forceActiveFocus();
+    }
+    property double captureStarted: 0
+    // The Return that chose "Assign keyboard shortcut…" in the launcher (its repeat, or its key-up arriving as a press at
+    // this panel once focus moved) must never be taken as the new keys: that bound a bare Return and closed the panel.
+    function strayConfirmKey(ev) {
+        if (ev.isAutoRepeat) return true;
+        const bare = ev.key === Qt.Key_Return || ev.key === Qt.Key_Enter;
+        return bare && sp.modsOf(ev).length === 0 && Date.now() - sp.captureStarted < 600;
     }
     function stopCapture() {
         capTimer.stop();
@@ -359,6 +397,7 @@ PanelWindow {
         const mods = sp.modsOf(ev);
         if (sp.isModifierKey(ev.key)) { sp.held = mods.map(m => sp.modLabel[m]).join(" + "); return; }
         if (ev.key === Qt.Key_Escape && mods.length === 0) { sp.cancelCapture("Cancelled."); return; }
+        if (sp.strayConfirmKey(ev)) return;
         const key = sp.hyprKey(ev);
         if (!key) return;
         sp.stopCapture();
@@ -386,6 +425,20 @@ PanelWindow {
         });
     }
     readonly property bool clashLocked: !!sp.clash && sp.clash.conflicts.some(c => !c.editable)
+
+    // Closes on Esc, a click on another monitor or app, another panel opening,
+    // focus / workspace changes and password prompts (PopupDismiss).
+    PopupDismiss {
+        id: dismiss
+        name: "ShortcutsPanel"
+        active: sp.open
+        screen: sp.screen
+        backdrop: false            // full-screen: its own scrim takes outside clicks
+        windows: [sp]
+        grab: sp.mode !== "capture"
+        closeOnFocusChange: sp.mode !== "capture"
+        onDismissed: sp.hide()
+    }
 
     // ---------- UI ----------
     MouseArea { anchors.fill: parent; onClicked: if (sp.mode !== "capture") sp.hide() }
@@ -418,7 +471,7 @@ PanelWindow {
                     text: (sp.hk.rows || []).filter(r => !r.release).length + " shortcuts"
                         + ((sp.hk.conflicts || []).length ? " · " + sp.hk.conflicts.length + " clash" + (sp.hk.conflicts.length > 1 ? "es" : "") : "")
                         + (sp.hk.live === false ? " · from the config (Hyprland not reachable)" : "")
-                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textMd
                 }
                 Item { Layout.fillWidth: true }
                 ObButton { text: "Add shortcut…"; icon: "+"; kind: "ghost"; onClicked: sp.startAdd(); description: "Ctrl+N" }
@@ -448,7 +501,7 @@ PanelWindow {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 text: "Your first change also adds obuntu-keys.conf to hyprland.conf, so changes stick."
-                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.text
             }
 
             ListView {
@@ -480,7 +533,7 @@ PanelWindow {
                         anchors.bottom: parent.bottom; anchors.bottomMargin: 6
                         text: modelData.label
                         color: Theme.c.muted
-                        font.family: Theme.font; font.pixelSize: Theme.textSm; font.weight: Font.DemiBold
+                        font.family: Theme.font; font.pixelSize: Theme.textMd; font.weight: Font.DemiBold
                     }
                     Rectangle {
                         visible: !rowItem.isHeader
@@ -512,15 +565,15 @@ PanelWindow {
                                 Layout.fillWidth: true
                                 visible: !!modelData.sub
                                 text: modelData.sub || ""
-                                color: rowItem.r && rowItem.r.conflict ? Theme.c.yellow : Theme.c.muted
-                                font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                                color: rowItem.r && rowItem.r.conflict ? Theme.yellowText : Theme.c.muted
+                                font.family: Theme.font; font.pixelSize: Theme.textMd
                                 elide: Text.ElideRight
                             }
                         }
                         Text {
                             visible: modelData.kind === "quick" && !rowItem.r
                             text: "No shortcut yet: Enter to add one"
-                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textMd
                         }
                         Row {
                             spacing: 4
@@ -539,7 +592,7 @@ PanelWindow {
                                         anchors.centerIn: parent
                                         text: parent.modelData
                                         color: Theme.c.fg
-                                        font.family: Theme.font; font.pixelSize: Theme.textSm
+                                        font.family: Theme.font; font.pixelSize: Theme.textMd
                                     }
                                 }
                             }
@@ -565,8 +618,8 @@ PanelWindow {
                 Text {
                     Layout.fillWidth: true
                     elide: Text.ElideRight
-                    color: sp.toast ? (sp.toastBad ? Theme.c.red : Theme.c.fg) : Theme.c.muted
-                    font.family: Theme.font; font.pixelSize: Theme.textSm
+                    color: sp.toast ? (sp.toastBad ? Theme.redText : Theme.c.fg) : Theme.c.muted
+                    font.family: Theme.font; font.pixelSize: Theme.textMd
                     text: sp.toast !== "" ? sp.toast
                         : sp.loading ? "Reading your shortcuts…"
                         : sp.currentRow && !sp.currentRow.editable ? sp.currentRow.why_not
@@ -620,7 +673,7 @@ PanelWindow {
                 Text {
                     Layout.alignment: Qt.AlignHCenter
                     text: sp.target ? (sp.target.add ? sp.target.action.label : sp.target.desc) : ""
-                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.text
                 }
                 Text {
                     Layout.alignment: Qt.AlignHCenter
@@ -630,7 +683,7 @@ PanelWindow {
                 Text {
                     Layout.alignment: Qt.AlignHCenter
                     text: "Esc to cancel · " + sp.countdown + " s" + (sp.guarded ? "" : " · other shortcuts may still run")
-                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textMd
                 }
             }
         }
@@ -658,7 +711,7 @@ PanelWindow {
                     wrapMode: Text.WordWrap
                     text: sp.clashLocked ? "That one is set in a file read after your changes, so pick other keys."
                         : (sp.target && sp.target.add ? "Replace turns the other one off." : "Swap gives it your old keys. Replace turns it off.")
-                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.text
                 }
                 RowLayout {
                     spacing: Theme.gap
@@ -709,7 +762,7 @@ PanelWindow {
                         anchors.leftMargin: 10
                         spacing: 0
                         Text { text: modelData.label; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.text; elide: Text.ElideRight; Layout.fillWidth: true }
-                        Text { text: modelData.group; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1 }
+                        Text { text: modelData.group; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textMd }
                     }
                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: sp.pick(modelData) }
                 }

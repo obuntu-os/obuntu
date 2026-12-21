@@ -41,7 +41,7 @@ import urllib.request
 
 SCHEMA = 1
 MAX_BUNDLE = 1024 * 1024
-SOURCES = ("file", "server")          # merge order: later wins
+SOURCES = ("file", "server", "directory", "directory-group")   # merge order: later wins
 FUTURE_SKEW = dt.timedelta(minutes=10)
 
 # --------------------------------------------------------------------------- paths
@@ -215,6 +215,9 @@ ENUMS = {
     ("usb", "storage"): ("allow", "audit", "block"),
     ("firewall", "default_incoming"): ("deny", "reject", "allow"),
     ("ai", "mode"): ("local", "hybrid", "cloud"),
+    ("wifi_8021x", "eap"): ("peap", "ttls"),
+    ("wifi_8021x", "phase2"): ("mschapv2", "pap"),
+    ("laps", "backend"): ("ldap", "directory", "vault"),
 }
 # section -> key -> type ("bool", "int", "str", "list[str]", "enum", "table", "rules", "sources", "url")
 SCHEMA_KEYS: dict[str, dict[str, str]] = {
@@ -224,18 +227,39 @@ SCHEMA_KEYS: dict[str, dict[str, str]] = {
     "firewall": {"enabled": "bool", "default_incoming": "enum", "allow": "rules"},
     "apt": {"sources": "sources", "allowed_origins": "list[str]", "remove_unlisted": "bool"},
     "ai": {"mode": "enum", "allow_cloud_providers": "bool", "approved_cloud_providers": "list[str]",
-           "allow_subscriptions": "bool", "computer_control": "bool", "allow_mcp_control": "bool",
-           "allow_cloud_screenshots": "bool"},
+           "allow_subscriptions": "bool", "computer_control": "bool", "allow_mcp_control": "bool", "allow_remembered_grants": "bool", "allow_secret_requests": "bool", "allow_phone_companion": "bool",
+           "allow_phone_polkit": "bool", "allow_phone_admin_commands": "bool", "allow_phone_while_locked": "bool",
+           "allow_cloud_screenshots": "bool", "cloud_screenshot_block_apps": "list[str]", "allow_problem_reports": "bool"},
     "voice": {"cloud_dictation": "bool"},
+    # Application allow-lists (Obuntu Cloud v0.2.0 schema; also valid in any signed bundle).
+    "flatpak": {"enabled": "bool", "allowed_remotes": "list[str]", "allowed_apps": "list[str]", "remove_unlisted": "bool"},
+    "snap": {"enabled": "bool", "allowed_snaps": "list[str]", "block_unlisted": "bool"},
     "browser": {"homepage": "url", "chromium_extension_allowlist": "list[str]",
                 "firefox_extension_allowlist": "list[str]", "block_other_extensions": "bool",
                 "chromium_policies": "table", "firefox_policies": "table"},
+    # Enterprise Wi-Fi (WPA2/WPA3-Enterprise). Passwords are never in a policy: NetworkManager
+    # asks the user. ca_cert_pem and server_name are required so the server is always verified.
+    # Roles from domain groups (Directory) or Cloud assignment; deep checks in permissions.validate.
+    "permissions": {"groups": "table", "members": "table", "roles": "table", "helpdesk_actions": "list[str]",
+                    "ssh_login_groups": "list[str]", "rdp_login_groups": "list[str]", "ssh_keep_local_admins": "bool"},
+    # Local Admin Password Rotation (obuntu-laps). allow_root and the token path are local-only, never policy.
+    "laps": {"enabled": "bool", "account": "str", "rotate_days": "int", "password_length": "int",
+             "backend": "enum", "ldap_uri": "str", "computer_dn": "str", "directory_url": "url"},
+    "wifi_8021x": {"ssid": "ssid", "eap": "enum", "phase2": "enum", "ca_cert_pem": "pem",
+                   "server_name": "hostname", "anonymous_identity": "identity"},
 }
 # Recognised from the design but not enforced in this release (reported, never applied).
-FUTURE_SECTIONS = ("privacy", "admins", "ssh", "wifi_8021x")
+FUTURE_SECTIONS = ("privacy", "admins", "ssh")
 TOP_KEYS = {"schema", "org", "serial", "issued", "expires", "targets", "description"}
+SSID_RE = re.compile(r"^[\w .:@#()+,-]{1,32}$")
+HOSTNAME_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
+IDENTITY_RE = re.compile(r"^[\w.@+-]{1,64}$")
+PEM_RE = re.compile(r"^-----BEGIN CERTIFICATE-----\n(?:[A-Za-z0-9+/=]{1,128}\n)+-----END CERTIFICATE-----\n?$")
 USB_ID = re.compile(r"^[0-9a-f]{4}:([0-9a-f]{4}|\*)$")
 PROVIDER = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
+FLATPAK_APP = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_-]+)+(\.\*)?$")          # org.mozilla.firefox, org.gnome.*
+FLATPAK_REMOTE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]{0,63}|https://[A-Za-z0-9._~:/?#@!$&()*+,;=%-]{1,250})$")
+SNAP_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 
 
 def parse_bundle(data: bytes, name: str = "policy.toml") -> dict:
@@ -274,6 +298,8 @@ def _check_value(sec: str, key: str, kind: str, v, errors: list[str]):
         errors.append(f"{where} must be true or false")
     elif kind == "int" and (not isinstance(v, int) or isinstance(v, bool)):
         errors.append(f"{where} must be a whole number")
+    elif kind == "str" and not isinstance(v, str):
+        errors.append(f"{where} must be text")
     elif kind == "list[str]" and not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
         errors.append(f"{where} must be a list of strings")
     elif kind == "enum" and v not in ENUMS[(sec, key)]:
@@ -285,6 +311,14 @@ def _check_value(sec: str, key: str, kind: str, v, errors: list[str]):
             errors.append(f"{where} is too large")
     elif kind == "url" and not (isinstance(v, str) and v.startswith("https://") and " " not in v):
         errors.append(f"{where} must be an https:// URL")
+    elif kind == "ssid" and not (isinstance(v, str) and SSID_RE.match(v)):
+        errors.append(f"{where} must be a network name of 1-32 letters, digits, spaces or . : @ # ( ) + , -")
+    elif kind == "hostname" and not (isinstance(v, str) and HOSTNAME_RE.match(v)):
+        errors.append(f"{where} must be a host name such as radius.example.com")
+    elif kind == "identity" and not (isinstance(v, str) and IDENTITY_RE.match(v)):
+        errors.append(f"{where} must be a short identity such as anonymous@example.com")
+    elif kind == "pem" and not (isinstance(v, str) and len(v) <= 16384 and PEM_RE.match(v.replace("\r\n", "\n"))):
+        errors.append(f"{where} must be one PEM certificate (-----BEGIN CERTIFICATE-----)")
     elif kind == "rules":
         if not isinstance(v, list):
             errors.append(f"{where} must be a list of rules")
@@ -404,6 +438,17 @@ def validate(policy: dict, now: dt.datetime | None = None) -> tuple[dict, list[s
             _check_value(sec, k, kind, v, errors)
             clean[k] = v
         out[sec] = clean
+    if "permissions" in out:
+        from enterprise import permissions as _perm
+        errors += _perm.validate(out["permissions"])
+    if "laps" in out:
+        from enterprise import laps as _laps
+        errors += _laps.validate_config({**out["laps"], "allow_root": False})
+    w = out.get("wifi_8021x")
+    if w is not None:
+        for need in ("ssid", "ca_cert_pem", "server_name"):
+            if not w.get(need):
+                errors.append(f"wifi_8021x.{need} is required (the server must always be verified)")
     sc = out.get("screen", {}).get("lock_after_seconds")
     if isinstance(sc, int) and not 30 <= sc <= 86400:
         errors.append("screen.lock_after_seconds must be between 30 and 86400")
@@ -413,6 +458,13 @@ def validate(policy: dict, now: dt.datetime | None = None) -> tuple[dict, list[s
     for p in out.get("ai", {}).get("approved_cloud_providers", []) or []:
         if isinstance(p, str) and not PROVIDER.match(p):
             errors.append(f"ai.approved_cloud_providers entry {p!r} is not a provider id")
+    for sec, key, rx, what in (("flatpak", "allowed_apps", FLATPAK_APP, "a reverse-DNS app ID such as org.mozilla.firefox"),
+                               ("flatpak", "allowed_remotes", FLATPAK_REMOTE, "a remote name or an https:// URL"),
+                               ("snap", "allowed_snaps", SNAP_NAME, "a lowercase snap package name")):
+        vals = out.get(sec, {}).get(key)
+        for x in vals if isinstance(vals, list) else []:
+            if isinstance(x, str) and not rx.fullmatch(x):
+                errors.append(f"{sec}.{key} entry {x!r} must be {what}")
     for g in out.get("lock", {}).get("keys", []) or []:
         if isinstance(g, str) and not re.fullmatch(r"[a-z0-9_]+(\.[a-z0-9_*]+)*|[a-z0-9_]+\.\*|\*", g):
             errors.append(f"lock key {g!r} must look like screen.* or ai.mode")
@@ -532,6 +584,15 @@ def short_hostname() -> str:
     return socket.gethostname().split(".")[0]
 
 
+def source_trust(cfg: dict, source: str) -> tuple[list[str], str]:
+    """(pubkeys, org) a bundle from this source must match. Normally the single pinned organisation; a computer that
+    is ALSO paired with Obuntu Cloud while joined to a directory pins the cloud tenant for the `server` source only
+    (`source_pubkeys` / `source_orgs`), so neither organisation's key can sign the other's bundles."""
+    keys = (cfg.get("source_pubkeys") or {}).get(source) or cfg.get("pubkeys", [])
+    org = (cfg.get("source_orgs") or {}).get(source) or cfg.get("org")
+    return keys, org
+
+
 def accept_bundle(raw: bytes, sig_text: str, name: str, source: str, paths: Paths,
                   now: dt.datetime | None = None, hostname: str | None = None) -> tuple[dict, list[str], dict]:
     """Full gate for one bundle: signature -> parse -> validate -> freshness -> target.
@@ -540,13 +601,15 @@ def accept_bundle(raw: bytes, sig_text: str, name: str, source: str, paths: Path
     """
     now = now or now_utc()
     cfg = load_source_cfg(paths)
-    info = verify_signature(raw, sig_text, cfg.get("pubkeys", []))
+    keys, want_org = source_trust(cfg, source)
+    info = verify_signature(raw, sig_text, keys)
     policy, warnings = validate(parse_bundle(raw, name), now)
-    if cfg.get("org") and cfg["org"] != policy["org"]:
-        raise PolicyError(f"bundle is for {policy['org']!r}, this computer is enrolled with {cfg['org']!r}")
+    if want_org and want_org != policy["org"]:
+        raise PolicyError(f"bundle is for {policy['org']!r}, this computer is enrolled with {want_org!r}")
     st = load_state(paths)
     check_freshness(policy, raw, st["sources"].get(source), now)
-    if not targeted(policy, hostname or short_hostname(), cfg.get("host_groups", [])):
+    groups = (cfg.get("source_host_groups") or {}).get(source, cfg.get("host_groups", []))
+    if not targeted(policy, hostname or short_hostname(), groups):
         raise PolicyError("this policy does not target this computer (see targets)")
     return policy, warnings, info
 
@@ -565,6 +628,15 @@ def store_bundle(raw: bytes, sig_text: str, name: str, source: str, policy: dict
     save_state(paths, st)
 
 
+def drop_bundle(source: str, paths: Paths):
+    """Forget a stored bundle (the directory stopped publishing it)."""
+    for old in paths.bundles.glob(f"{source}.*") if paths.bundles.is_dir() else []:
+        old.unlink()
+    st = load_state(paths)
+    st["sources"].pop(source, None)
+    save_state(paths, st)
+
+
 def cached_bundles(paths: Paths, now: dt.datetime | None = None) -> tuple[dict[str, dict], list[str]]:
     """Re-verify the stored bundles (no network). Expired ones stay applied but are flagged stale."""
     out, notes = {}, []
@@ -578,7 +650,7 @@ def cached_bundles(paths: Paths, now: dt.datetime | None = None) -> tuple[dict[s
         sig = f.with_name(f.name + ".minisig")
         try:
             raw = f.read_bytes()
-            verify_signature(raw, sig.read_text(), cfg.get("pubkeys", []))
+            verify_signature(raw, sig.read_text(), source_trust(cfg, src)[0])
             pol, _ = validate(parse_bundle(raw, f.name))
         except (OSError, PolicyError) as e:
             notes.append(f"{src}: stored bundle rejected: {e}")

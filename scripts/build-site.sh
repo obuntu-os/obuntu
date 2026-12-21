@@ -29,7 +29,7 @@ cp "$ROOT_DIR/site/index.html" "$ROOT_DIR/site/style.css" "$ROOT_DIR/site/theme.
   "$ROOT_DIR/site/robots.txt" "$ROOT_DIR/site/sitemap.xml" "$ROOT_DIR/site/site.webmanifest" \
   "$ROOT_DIR"/site/obuntu-logo.svg "$ROOT_DIR"/site/obuntu-logo-512.png \
   "$ROOT_DIR"/site/obuntu-wordmark-light.svg "$ROOT_DIR"/site/obuntu-wordmark-dark.svg "$OUT/"
-for sub in desktop security download share status img fonts; do
+for sub in desktop security enterprise download share status img fonts; do
   if [ -d "$ROOT_DIR/site/$sub" ]; then
     rm -rf "$OUT/$sub" && cp -a "$ROOT_DIR/site/$sub" "$OUT/$sub"
   fi
@@ -39,6 +39,7 @@ cp "$ROOT_DIR/site/try/index.html" "$OUT/try/index.html"
 #   curl -fsSL obuntu.dev/fix | sudo bash
 cp "$ROOT_DIR/scripts/obuntu-repair.sh" "$OUT/fix"
 cp "$ROOT_DIR/scripts/obuntu-repair.sh" "$OUT/repair.sh"
+[ -f "$ROOT_DIR/site/404.html" ] && cp "$ROOT_DIR/site/404.html" "$OUT/404.html"
 
 fetch() { # name version -> extracted dir
   local name=$1 ver=$2 dir="$CACHE/${1//\//-}-$2"

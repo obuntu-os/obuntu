@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""obuntu-polkit-agent: Obuntu's polkit authentication agent and `sudo -A` helper, answerable from the paired phone as
+well as at the desk. Off unless the phone companion is on and a phone has "Root & permission prompts on phone" switched on
+(`obuntu-phone polkit on`); then it replaces hyprpolkitagent, which systemd brings back whenever this agent stops.
+
+  obuntu-polkit-agent run            the agent itself (systemctl --user, obuntu-polkit-agent.service)
+  obuntu-polkit-agent allowed        exit 0 while it should be running (the unit's ExecCondition)
+  obuntu-polkit-agent phone-ready    exit 0 when phone prompts are switched on (used by the sudo askpass helper)
+  obuntu-polkit-agent restore        start the desk's own polkit agent again (the unit's ExecStopPost)
+  obuntu-polkit-agent askpass PROMPT print a password for `sudo -A` (desk prompt and phone card; first answer wins)
+
+See docs/PHONE-COMPANION-PHASE2.md.
+"""
+import os
+import pathlib
+import sys
+
+_lib = pathlib.Path(os.environ.get("OBUNTU_LIB", "/usr/local/lib/obuntu"))
+if not _lib.is_dir():
+    _lib = pathlib.Path(__file__).resolve().parent.parent / "lib" / "obuntu"
+sys.path.insert(0, str(_lib))
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help", "help"):
+        print(__doc__)
+        sys.exit(0)
+    from companion import polkit_agent
+    sys.exit(polkit_agent.main(sys.argv))

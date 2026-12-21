@@ -62,12 +62,13 @@ Item {
     implicitWidth: 280
     implicitHeight: height_
 
-    readonly property real radius: Theme.radiusSm + 2     // for the focus ring
+    readonly property real radius: Theme.radiusMd     // for the focus ring
     FocusRing { gap: -Theme.focusWidth }     // drawn on the row edge so list clipping never cuts it
     Rectangle {
         anchors.fill: parent
-        radius: Theme.radiusSm + 2
+        radius: Theme.radiusMd
         color: r.active || r.selected ? Theme.alpha(Theme.c.accent, r.active ? 0.18 : 0.13)
+             : ma.pressed ? Theme.alpha(Theme.c.fg, Theme.pressAlpha / 2)
              : (ma.containsMouse ? Theme.c.surface : "transparent")
         Behavior on color { ColorAnimation { duration: Theme.fast } }
     }
@@ -133,7 +134,7 @@ Item {
             text: "󰅂"
             color: Theme.c.muted
             font.family: Theme.mono
-            font.pixelSize: 13
+            font.pixelSize: Theme.text
         }
     }
     MouseArea {

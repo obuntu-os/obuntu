@@ -1,0 +1,771 @@
+#!/usr/bin/env python3
+"""obuntu-directory: your organisation's own directory (Samba Active Directory) and the join for its PCs. Experimental.
+
+On the server (an optional add-on, never installed by default):
+  obuntu-directory                       the Directory window (setup the first time, then users / groups / computers /
+                                         join codes / policy / health / backup)
+  obuntu-directory setup [--dry-run]     set up the directory (form, or --domain D --ip IP --lan CIDR --org NAME ...)
+  obuntu-directory status|health [--json]
+  obuntu-directory users|groups|computers [--json]
+  obuntu-directory user add NAME [--given-name N] [--surname N] [--mail M] | passwd NAME | enable|disable|delete NAME
+  obuntu-directory group add|delete NAME | members NAME | addmember GROUP USER | removemember GROUP USER
+  obuntu-directory computer delete NAME
+  obuntu-directory join-code [--minutes N] [--group G] [--label TEXT] [--qr]    codes | revoke ID
+  obuntu-directory policy status | show [SCOPE] | publish FILE [--scope S] [--bump] [--sig FILE] | remove SCOPE
+  obuntu-directory backup | backups
+On a PC that should join:
+  obuntu-directory join [--code CODE] [--domain D] [--computer-name NAME] [--dry-run]
+
+Passwords are read from stdin (--password-stdin) or asked for privately; they never appear on a command line.
+Every change is made by /usr/local/lib/obuntu/directory/directory-admin through pkexec.
+"""
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import os
+import pathlib
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+
+for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
+    if _lib.is_dir() and str(_lib) not in sys.path:
+        sys.path.insert(0, str(_lib))
+
+from directory import client, core, forms  # noqa: E402
+from directory.core import DirectoryError  # noqa: E402
+from enterprise import join as oe  # noqa: E402
+
+ICON = "󰒃"
+HELPERS = ("/usr/local/lib/obuntu/directory/directory-admin",
+           str(pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu/directory/directory-admin"))
+ENT_HELPERS = ("/usr/local/lib/obuntu/enterprise/enterprise-apply",
+               str(pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu/enterprise/enterprise-apply"))
+
+
+def helper(cands=HELPERS) -> str:
+    return next((h for h in cands if os.access(h, os.X_OK)), cands[0])
+
+
+# --------------------------------------------------------------------------- talking to the root helper
+
+
+def admin(opname: str, args: dict | None = None, password: str = "", timeout: int = 3600, stream=None) -> dict:
+    """Run one operation through directory-admin (pkexec unless already root). Raises DirectoryError."""
+    req = json.dumps({"op": opname, "args": args or {}, "password": password}) + "\n"
+    argv = [helper(), "run"] if os.geteuid() == 0 else ["pkexec", helper(), "run"]
+    try:
+        p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    except OSError as e:
+        raise DirectoryError(f"cannot run the directory helper: {e}") from None
+    out, err = p.communicate(req, timeout=timeout)
+    res = None
+    for ln in out.splitlines():
+        if ln.startswith("RESULT "):
+            res = json.loads(ln[7:])
+        elif ln.startswith("# ") and stream:
+            stream(ln[2:])
+    if res is None:
+        raise DirectoryError(("The directory helper did not answer: " + " ".join(err.split())[-200:]) if err.strip() else
+                             "The administrator password was refused, or the helper did not answer")
+    if not res.get("ok", True) and "error" in res:
+        raise DirectoryError(res["error"])
+    return res
+
+
+def is_server() -> bool:
+    return pathlib.Path(core.PUBLIC_JSON).is_file()
+
+
+def public_info() -> dict:
+    try:
+        return json.loads(pathlib.Path(core.PUBLIC_JSON).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+# --------------------------------------------------------------------------- GUI plumbing (obuntu-form, same as obuntu-enterprise)
+
+
+class NoShell(Exception):
+    pass
+
+
+def gui() -> bool:
+    return (not sys.stdin.isatty()) and bool(os.environ.get("WAYLAND_DISPLAY")) and bool(shutil.which("obuntu-form"))
+
+
+def form(spec: dict) -> dict | None:
+    spec.setdefault("icon", ICON)
+    r = subprocess.run(["obuntu-form", json.dumps(spec)], capture_output=True, text=True)
+    if r.returncode == 2:
+        raise NoShell()
+    if r.returncode != 0:
+        return None
+    try:
+        return json.loads(r.stdout).get("values", {})
+    except ValueError:
+        return None
+
+
+def info(title: str, text: str, mono: str = "", icon: str = ""):
+    fields = [{"id": "o", "type": "info", "mono": True, "value": mono}] if mono else []
+    form({"title": title, "text": text, "ok": "OK", "cancel": "", "fields": fields, **({"icon": icon} if icon else {})})
+
+
+def fail(e) -> None:
+    info("That did not work", str(e), icon="󰀦")
+
+
+def _t(id_, label, value="", placeholder="", help_=""):
+    return {"id": id_, "type": "text", "label": label, "value": value, "placeholder": placeholder, "help": help_}
+
+
+def _pw(id_, label, help_=""):
+    return {"id": id_, "type": "password", "label": label, "help": help_}
+
+
+def _tog(id_, label, value=False, help_=""):
+    return {"id": id_, "type": "toggle", "label": label, "value": value, "help": help_}
+
+
+def _choice(id_, label, options, value=""):
+    return {"id": id_, "type": "choice", "label": label, "value": value or options[0]["value"], "options": options}
+
+
+def _opt(value, label, hint=""):
+    return {"value": value, "label": label, "hint": hint}
+
+
+def checks_text(checks: list[dict]) -> str:
+    return "\n".join(f"[{ {'ok': 'ok  ', 'warn': 'warn', 'fail': 'FAIL'}.get(c['status'], c['status']) }] {c['label']}"
+                     + (f": {c['detail']}" if c.get("detail") else "") for c in checks)
+
+
+def runtime_dir() -> pathlib.Path:
+    d = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / "obuntu"
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return d
+
+
+# --------------------------------------------------------------------------- setup
+
+
+def detect_ip() -> tuple[str, str]:
+    """(ip, network) of the default route's interface, to pre-fill the form."""
+    try:
+        r = subprocess.run(["ip", "-4", "-o", "route", "get", "1.1.1.1"], capture_output=True, text=True, timeout=5)
+        ip = r.stdout.split(" src ")[1].split()[0]
+        dev = r.stdout.split(" dev ")[1].split()[0]
+        a = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", dev], capture_output=True, text=True, timeout=5).stdout
+        cidr = [x for x in a.split() if x.startswith(ip + "/")][0]
+        import ipaddress
+        return ip, str(ipaddress.ip_network(cidr, strict=False))
+    except (OSError, IndexError, ValueError, subprocess.SubprocessError):
+        return "", ""
+
+
+def setup_gui() -> int:
+    ip, lan = detect_ip()
+    values: dict = {"ip": ip, "lan": lan, "dc_name": "dc1"}
+    while True:
+        fields = [_t("org", "Organisation name", values.get("org", ""), "Example Ltd"),
+                  _t("domain", "Domain name", values.get("domain", ""), "corp.example",
+                     "Pick a name you own or a private one like ad.example.org. Do not use .local."),
+                  _t("dc_name", "This server's computer name", values.get("dc_name", "dc1")),
+                  _t("ip", "This server's fixed address", values.get("ip", ""), "10.0.0.5"),
+                  _t("lan", "Network the PCs are on", values.get("lan", ""), "10.0.0.0/24",
+                     "Only this network can reach the directory's ports."),
+                  _t("dns_forwarder", "DNS server for outside names (optional)", values.get("dns_forwarder", ""), "9.9.9.9"),
+                  _t("ssh_from", "Allow SSH from (optional network)", values.get("ssh_from", ""), "10.0.0.0/24"),
+                  _pw("pw1", "Administrator password (12+ characters)", "The directory's all-powerful account. It is passed "
+                      "privately to the setup and never stored or logged."),
+                  _pw("pw2", "Type it again")]
+        v = form({"title": "Set up an Obuntu Directory", "ok": "Check", "text": "Your own Active Directory on this "
+                  "computer: sign-in for your PCs, groups, DNS, time and signed policy. Use a dedicated, always-on "
+                  "computer with a fixed address. Nothing changes until you review the plan.", "fields": fields})
+        if v is None:
+            return 0
+        values = {k: v.get(k, "") for k in ("org", "domain", "dc_name", "ip", "lan", "dns_forwarder", "ssh_from")}
+        if v.get("pw1") != v.get("pw2"):
+            info("Passwords differ", "Type the same password twice.")
+            continue
+        try:
+            core.check_password(v.get("pw1"), "Administrator password")
+            res = admin("plan", {"params": values})
+        except DirectoryError as e:
+            fail(e)
+            continue
+        bad = any(c["status"] == "fail" for c in res["checks"])
+        r = form({"title": "Pre-flight found problems" if bad else "Review the plan", "icon": "󰀦" if bad else ICON,
+                  "ok": "Back" if bad else "Set up", "cancel": "Close", "danger": not bad,
+                  "text": "Fix the items marked FAIL." if bad else "This is everything that will happen. It takes about "
+                  "five minutes. You'll be asked for this computer's admin password once.",
+                  "fields": [{"id": "p", "type": "info", "mono": True, "value": res["plan"]}]})
+        if r is None:
+            return 0
+        if bad:
+            continue
+        return launch_setup(values, v["pw1"])
+
+
+def launch_setup(values: dict, password: str) -> int:
+    """pkexec directory-admin run < request (0600 file, unlinked before pkexec asks), shown in a task window."""
+    fd, path = tempfile.mkstemp(prefix="directory-", dir=runtime_dir())
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps({"op": "setup", "args": {"params": values}, "password": password}) + "\n")
+    q = shlex.quote(path)
+    pk = "" if os.geteuid() == 0 else "pkexec "
+    cmd = f"exec 3<{q}; rm -f {q}; {pk}{shlex.quote(helper())} run <&3 | sed -u -e 's/^# //' -e 's/^RESULT .*/(finished)/'"
+    if gui():
+        os.execvp("obuntu-task", ["obuntu-task", "--show", "Setting up the Obuntu Directory", cmd])
+    return subprocess.call(["bash", "-o", "pipefail", "-c", cmd])
+
+
+# --------------------------------------------------------------------------- the Directory window
+
+
+def home() -> int:
+    inf = public_info()
+    while True:
+        v = form({"title": f"Obuntu Directory: {inf.get('domain', '')}", "ok": "Open", "cancel": "Close",
+                  "text": f"{inf.get('org', '')}. Server {inf.get('dc', '')} ({inf.get('ip', '')}).",
+                  "fields": [_choice("act", "What do you want to do?", [
+                      _opt("users", "Users", "Add people, reset passwords, disable or enable accounts"),
+                      _opt("groups", "Groups", "Who is in which group"),
+                      _opt("computers", "Computers", "PCs that joined; remove one"),
+                      _opt("codes", "Join codes", "Make a one-time code to add a PC"),
+                      _opt("policy", "Policy", "Settings every PC enforces and the user can't change"),
+                      _opt("health", "Health", "Is the directory working? Keys, certificate, time"),
+                      _opt("backup", "Backup", "Take a backup now"),
+                      _opt("about", "Server details", "Address, organisation key, certificate authority")])]})
+        if v is None:
+            return 0
+        try:
+            {"users": users_gui, "groups": groups_gui, "computers": computers_gui, "codes": codes_gui,
+             "policy": policy_gui, "health": health_gui, "backup": backup_gui, "about": about_gui}[v["act"]]()
+        except DirectoryError as e:
+            fail(e)
+
+
+def pick(title: str, text: str, rows: list[dict], extra: list[dict], label="Choose") -> str | None:
+    opts = extra + [_opt(r["value"], r["label"], r.get("hint", "")) for r in rows]
+    v = form({"title": title, "text": text, "ok": "Open", "cancel": "Back", "fields": [_choice("x", label, opts)]})
+    return None if v is None else v["x"]
+
+
+def users_gui():
+    while True:
+        users = admin("list_users")["items"]
+        rows = [{"value": u["name"], "label": u["name"] + ("" if u["enabled"] else "  (disabled)"),
+                 "hint": " ".join(filter(None, [u["display"], u["mail"], ", ".join(g for g in u["groups"] if g != "Domain Users")]))}
+                for u in users]
+        x = pick("Users", f"{len(users)} users", rows, [_opt("__new", "New user…", "Create an account")])
+        if x is None:
+            return
+        try:
+            user_new_gui() if x == "__new" else user_gui(next(u for u in users if u["name"] == x))
+        except DirectoryError as e:
+            fail(e)
+
+
+def user_new_gui():
+    v = form({"title": "New user", "ok": "Create", "fields": [
+        _t("user", "User name", "", "alice", "Up to 20 letters, digits . _ -"), _t("given_name", "First name"),
+        _t("surname", "Last name"), _t("mail", "Email (optional)"), _pw("pw", "Starting password (12+ characters)"),
+        _tog("must_change", "They must choose a new password when they first sign in", True),
+        _t("groups", "Add to groups (optional, comma separated)", "Obuntu Users", help_="Members of 'Obuntu Users' may sign in at the PCs.")]})
+    if v is None:
+        return
+    r = admin("user_create", {k: v.get(k) for k in ("user", "given_name", "surname", "mail", "must_change")} | {"password": v.get("pw", "")})
+    for g in [x.strip() for x in (v.get("groups") or "").split(",") if x.strip()]:
+        admin("group_addmembers", {"group": g, "members": [v["user"]]})
+    info("User created", r["message"])
+
+
+def user_gui(u: dict):
+    v = form({"title": u["name"], "text": " ".join(filter(None, [u["display"], u["mail"]])) or "No details",
+              "ok": "Go", "cancel": "Back", "fields": [
+                  {"id": "s", "type": "info", "mono": True,
+                   "value": f"Account   {'enabled' if u['enabled'] else 'DISABLED'}\nGroups    {', '.join(u['groups']) or '-'}\nCreated   {u['created']}"},
+                  _choice("act", "Action", [_opt("pw", "Reset password…", "They choose a new one at next sign-in"),
+                                            _opt("toggle", "Enable account" if not u["enabled"] else "Disable account",
+                                                 "A disabled user cannot sign in, even with a cached password"),
+                                            _opt("groups", "Groups…", "Add to or remove from a group"),
+                                            _opt("delete", "Delete user…", "Cannot be undone")])]})
+    if v is None:
+        return
+    act = v["act"]
+    if act == "pw":
+        r = form({"title": f"New password for {u['name']}", "ok": "Reset", "fields": [
+            _pw("p1", "New password (12+ characters)"), _pw("p2", "Type it again"),
+            _tog("must_change", "They must choose their own at next sign-in", True)]})
+        if r is None:
+            return
+        if r.get("p1") != r.get("p2"):
+            raise DirectoryError("The two passwords differ")
+        info("Done", admin("user_setpassword", {"user": u["name"], "password": r["p1"], "must_change": r.get("must_change", True)})["message"])
+    elif act == "toggle":
+        info("Done", admin("user_enable" if not u["enabled"] else "user_disable", {"user": u["name"]})["message"])
+    elif act == "groups":
+        groups = admin("list_groups")["items"]
+        r = form({"title": f"Groups for {u['name']}", "ok": "Apply", "fields": [
+            _choice("g", "Group", [_opt(g["name"], g["name"], "member" if u["name"] in g["members"] else "") for g in groups]),
+            _choice("do", "Do", [_opt("add", "Add to this group"), _opt("remove", "Remove from this group")])]})
+        if r:
+            info("Done", admin("group_addmembers" if r["do"] == "add" else "group_removemembers",
+                               {"group": r["g"], "members": [u["name"]]})["message"])
+    elif act == "delete":
+        r = form({"title": f"Delete {u['name']}?", "danger": True, "ok": "Delete", "icon": "󰀦",
+                  "text": "The account and its sign-in are removed from the directory. Files in their home folders on PCs stay.", "fields": []})
+        if r is not None:
+            info("Done", admin("user_delete", {"user": u["name"]})["message"])
+
+
+def groups_gui():
+    while True:
+        groups = admin("list_groups")["items"]
+        rows = [{"value": g["name"], "label": g["name"], "hint": f"{len(g['members'])} members"} for g in groups]
+        x = pick("Groups", f"{len(groups)} groups", rows, [_opt("__new", "New group…")])
+        if x is None:
+            return
+        try:
+            if x == "__new":
+                v = form({"title": "New group", "ok": "Create", "fields": [_t("g", "Name"), _t("d", "Description (optional)")]})
+                if v:
+                    info("Done", admin("group_create", {"group": v["g"], "description": v.get("d", "")})["message"])
+                continue
+            g = next(g for g in groups if g["name"] == x)
+            v = form({"title": g["name"], "ok": "Go", "cancel": "Back", "fields": [
+                {"id": "m", "type": "info", "mono": True, "value": "\n".join(g["members"]) or "(no members)"},
+                _choice("act", "Action", [_opt("add", "Add a member…"), _opt("remove", "Remove a member…"), _opt("delete", "Delete group…")])]})
+            if v is None:
+                continue
+            if v["act"] == "delete":
+                if form({"title": f"Delete {g['name']}?", "danger": True, "ok": "Delete", "fields": []}) is not None:
+                    info("Done", admin("group_delete", {"group": g["name"]})["message"])
+                continue
+            who = admin("list_users")["items"] if v["act"] == "add" else [{"name": m} for m in g["members"]]
+            r = form({"title": g["name"], "ok": "Apply", "fields": [_choice("u", "User", [_opt(u["name"], u["name"]) for u in who] or [_opt("", "(nobody)")])]})
+            if r and r["u"]:
+                info("Done", admin("group_addmembers" if v["act"] == "add" else "group_removemembers",
+                                   {"group": g["name"], "members": [r["u"]]})["message"])
+        except DirectoryError as e:
+            fail(e)
+
+
+def computers_gui():
+    while True:
+        comps = admin("list_computers")["items"]
+        rows = [{"value": c["name"], "label": c["name"], "hint": c["dns"]} for c in comps]
+        x = pick("Computers", f"{len(comps)} PCs joined", rows, [])
+        if x is None:
+            return
+        if form({"title": f"Remove {x}?", "danger": True, "ok": "Remove", "icon": "󰀦",
+                 "text": "Its computer account is deleted. The PC can no longer use the directory until it joins again.",
+                 "fields": []}) is not None:
+            try:
+                info("Done", admin("computer_delete", {"computer": x})["message"])
+            except DirectoryError as e:
+                fail(e)
+
+
+def qr_text(data: str) -> str:
+    if shutil.which("qrencode"):
+        r = subprocess.run(["qrencode", "-t", "UTF8", "-m", "1", "-o", "-", data], capture_output=True, text=True)
+        if r.returncode == 0:
+            return r.stdout
+    return ""
+
+
+def show_code(res: dict, with_qr: bool = True):
+    mins = max(1, (res["expires"] - int(time.time())) // 60)
+    mono = f"Short code:  {res['short']}\n(on the PC: Join an Obuntu Directory → type the code and the domain)\n\n" \
+           f"Long code (with the server and the organisation key):\n{res['long']}"
+    q = qr_text(res["long"]) if with_qr else ""
+    form({"title": "Join code", "ok": "Done", "cancel": "", "text": f"Works once, for {mins} minutes.",
+          "fields": [{"id": "c", "type": "info", "mono": True, "value": mono + (("\n\n" + q) if q else "")}]})
+
+
+def codes_gui():
+    while True:
+        toks = admin("token_list")["tokens"]
+        act = [t for t in toks if t["status"] == "active"]
+        rows = [{"value": t["id"], "label": f"{t['id'].upper()}  ({t['minutes_left']} min left)",
+                 "hint": " ".join(filter(None, [t["label"], t["group"]]))} for t in act]
+        x = pick("Join codes", f"{len(act)} unused", rows, [_opt("__new", "New join code…", "For one PC")])
+        if x is None:
+            return
+        try:
+            if x == "__new":
+                v = form({"title": "New join code", "ok": "Make code", "fields": [
+                    _choice("minutes", "Valid for", [_opt("30", "30 minutes"), _opt("120", "2 hours"), _opt("1440", "24 hours"), _opt("10", "10 minutes")]),
+                    _t("group", "Host group (optional)", "", "kiosks", "PCs with this group also get the policy 'group:kiosks'."),
+                    _t("label", "Note (optional)", "", "front desk")]})
+                if v:
+                    show_code(admin("token_create", {"minutes": int(v["minutes"]), "group": v.get("group", ""), "label": v.get("label", "")}))
+            elif form({"title": f"Revoke code {x.upper()}?", "ok": "Revoke", "danger": True, "fields": []}) is not None:
+                info("Done", admin("token_revoke", {"id": x})["message"])
+        except DirectoryError as e:
+            fail(e)
+
+
+def policy_gui():
+    while True:
+        rows = [{"value": p["scope"], "label": p["scope"], "hint": f"serial {p.get('serial', '?')}, {p.get('days_left', '?')} days left"
+                 + ("" if p["ok"] else "  PROBLEM")} for p in admin("policy_status")["policies"]]
+        x = pick("Policy", "Signed settings the PCs download and enforce", rows,
+                 [_opt("__new", "New policy for a host group…", "Applies to PCs that joined with that group")])
+        if x is None:
+            return
+        try:
+            scope = x
+            if x == "__new":
+                v = form({"title": "Policy for a host group", "ok": "Next", "fields": [_t("g", "Host group name", "", "kiosks")]})
+                if not v:
+                    continue
+                scope = "group:" + v["g"]
+            cur = {}
+            text = admin("policy_text", {"scope": scope}).get("text", "")
+            if text:
+                cur = tomllib.loads(text)
+            v = form({"title": f"Policy: {scope}", "ok": "Sign and publish", "text": "Choose what to set. 'Leave alone' keeps "
+                      "the PC's own choice. Every PC verifies the signature before applying anything.",
+                      "fields": forms.form_fields(cur) + [_tog("lock", "Users cannot change these in Obuntu settings (show 'Managed by')",
+                                                               forms.current_lock(cur))]})
+            if v is None:
+                continue
+            settings, locks = forms.apply_form(cur, v)
+            org = public_info().get("org", "")
+            serial = int(cur.get("serial", 0)) + 1
+            new = core.policy_toml(org, settings, locks, serial=serial, days=30, targets=cur.get("targets", []))
+            info("Published", admin("policy_publish", {"scope": scope, "text": new})["message"] +
+                 ".\nPCs pick it up within the hour (or run 'obuntu-policy sync' on a PC).")
+        except (DirectoryError, op_error()) as e:
+            fail(e)
+
+
+def op_error():
+    from enterprise.policy import PolicyError
+    return PolicyError
+
+
+def health_gui():
+    r = admin("health")
+    bad = any(c["status"] == "fail" for c in r["checks"])
+    info("Health: needs attention" if bad else "Health: all good", "", checks_text(r["checks"]), icon="󰀦" if bad else "󰋼")
+
+
+def backup_gui():
+    r = form({"title": "Back up now?", "ok": "Back up", "text": "Takes a consistent copy of the directory and of this server's keys. "
+              "Copy the files to another computer afterwards.", "fields": []})
+    if r is not None:
+        info("Backup done", admin("backup")["message"])
+
+
+def about_gui():
+    st = admin("status")
+    i = st["info"]
+    info("Server details", "These are what a PC trusts when it joins.", "\n".join([
+        f"Organisation    {i.get('org')}", f"Domain          {i.get('domain')}  (realm {i.get('realm')})",
+        f"Server          {i.get('dc')} at {i.get('ip')}", f"Clients         {i.get('lan')}",
+        f"Policy key      {i.get('key_fingerprint')}", f"Created         {i.get('created')}",
+        "", "Certificate authority and the public policy key are published to every PC in the share",
+        f"\\\\{i.get('dc')}\\sysvol\\{i.get('domain')}\\obuntu"]))
+
+
+# --------------------------------------------------------------------------- client: Join an Obuntu Directory
+
+
+def join_params(code: str, domain: str, server: str, computer_name: str, host_group: str = "") -> tuple[dict, str]:
+    try:
+        got = client.params_from_code(code, domain, server)
+    except DirectoryError as e:
+        raise oe.EnterpriseError(str(e)) from None
+    p = dict(got["params"], computer_name=computer_name)
+    if host_group:
+        p["host_groups"] = [host_group]
+    return oe.validate_params("obuntu", p), got["password"]
+
+
+def launch_join(params: dict, secret: str) -> int:
+    fd, path = tempfile.mkstemp(prefix="enterprise-", dir=runtime_dir())
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps({"kind": params["kind"], "params": params}) + "\n" + secret + "\n")
+    q = shlex.quote(path)
+    pk = "" if os.geteuid() == 0 else "pkexec "
+    cmd = f"exec 3<{q}; rm -f {q}; {pk}{shlex.quote(helper(ENT_HELPERS))} join <&3"
+    if gui():
+        os.execvp("obuntu-task", ["obuntu-task", "--show", f"Joining {params['domain']}", cmd])
+    return subprocess.call(["bash", "-c", cmd])
+
+
+def run_preflight(params: dict) -> list[dict]:
+    try:
+        return oe.preflight(params)
+    except Exception as e:                                   # never leave the user without an answer
+        return [{"id": "error", "label": "Pre-flight", "status": "fail", "detail": str(e)}]
+
+
+def join_gui() -> int:
+    values: dict = {}
+    while True:
+        fields = [_t("code", "Join code", values.get("code", ""), "K7QM-2XPD-9TNA-4HWB, or a long code starting obd1.",
+                     "From your administrator (Obuntu Directory → Join codes). It works once, for a short time."),
+                  _t("domain", "Domain (only for the short code)", values.get("domain", ""), "corp.example"),
+                  _t("computer_name", "Name for this computer (optional, up to 15 characters)", values.get("computer_name", ""))]
+        v = form({"title": "Join an Obuntu Directory", "ok": "Check", "fields": fields,
+                  "text": "Your organisation runs its own directory. The code sets up the server address, the time, "
+                          "sign-in and the organisation's policy. You can type a short code, or paste the long one."})
+        if v is None:
+            return 0
+        values = v
+        try:
+            params, secret = join_params(v.get("code", ""), v.get("domain", ""), "", v.get("computer_name", ""))
+        except oe.EnterpriseError as e:
+            info("Please check the join code", str(e))
+            continue
+        checks = run_preflight(params)
+        failed = any(c["status"] == "fail" for c in checks)
+        plan = oe.plan_text(params, checks, oe.build_steps(params))
+        r = form({"title": "Pre-flight found problems" if failed else "Review the plan", "icon": "󰀦" if failed else ICON,
+                  "ok": "Back" if failed else "Join", "cancel": "Close", "danger": not failed,
+                  "text": "Fix the items marked FAIL, then check again." if failed else
+                  "This is everything that will happen. You'll be asked for this computer's admin password once.",
+                  "fields": [{"id": "p", "type": "info", "mono": True, "value": plan}]})
+        if r is None:
+            return 0
+        if not failed:
+            return launch_join(params, secret)
+
+
+# --------------------------------------------------------------------------- command line
+
+
+def read_password(a, prompt="Password: ") -> str:
+    if getattr(a, "password_stdin", False) or not sys.stdin.isatty():
+        pw = sys.stdin.readline().rstrip("\n")
+        if pw:
+            return pw
+        if not getattr(a, "password_stdin", False) and gui():
+            res = form({
+                "title": "Directory password",
+                "subtitle": prompt.rstrip(": "),
+                "submit": "Continue",
+                "fields": [
+                    _pw("pw", prompt.rstrip(": ")),
+                    _pw("pw2", "Confirm password"),
+                ],
+            })
+            if res is None:
+                raise DirectoryError("cancelled")
+            pw = str(res.get("pw") or "")
+            if not pw:
+                raise DirectoryError("password cannot be empty")
+            if pw != str(res.get("pw2") or ""):
+                raise DirectoryError("The two passwords differ")
+            return pw
+        raise DirectoryError("no password on stdin")
+    pw = getpass.getpass(prompt)
+    if pw != getpass.getpass("Again: "):
+        raise DirectoryError("The two passwords differ")
+    return pw
+
+
+def table(rows: list[list[str]], head: list[str]) -> str:
+    rows = [head] + rows
+    w = [max(len(str(r[i])) for r in rows) for i in range(len(head))]
+    return "\n".join("  ".join(str(c).ljust(w[i]) for i, c in enumerate(r)).rstrip() for r in rows)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="obuntu-directory", add_help=False)
+    ap.add_argument("cmd", nargs="?")
+    ap.add_argument("rest", nargs="*")
+    for o in ("domain", "ip", "lan", "org", "dc-name", "dns-forwarder", "ssh-from", "code", "computer-name", "server",
+              "given-name", "surname", "mail", "minutes", "group", "label", "scope", "sig", "host-group"):
+        ap.add_argument(f"--{o}")
+    for f in ("json", "dry-run", "password-stdin", "qr", "bump", "yes", "help", "h", "must-change"):
+        ap.add_argument(f"--{f}", action="store_true")
+    ap.add_argument("-h", action="store_true", dest="h2")
+    return ap
+
+
+def emit(a, data, text):
+    print(json.dumps(data, indent=2) if a.json else text)
+
+
+def main(argv: list[str]) -> int:
+    a = build_parser().parse_args(argv)
+    if a.help or a.h or a.h2 or a.cmd == "help":
+        print(__doc__.strip())
+        return 0
+    try:
+        return dispatch(a)
+    except (DirectoryError, oe.EnterpriseError) as e:
+        print(f"obuntu-directory: {e}", file=sys.stderr)
+        return 2
+    except NoShell:
+        print("The Obuntu shell is not running; use the command line (obuntu-directory --help).", file=sys.stderr)
+        return 2
+
+
+def dispatch(a) -> int:
+    c, r = a.cmd, a.rest
+    if c is None:
+        if gui():
+            try:
+                return home() if is_server() else (join_gui() if form({"title": "Obuntu Directory", "ok": "Next", "cancel": "Close",
+                    "text": "Run your own directory, or join one.", "fields": [_choice("how", "What do you want to do?", [
+                        _opt("join", "Join my organisation's directory", "You have a join code"),
+                        _opt("setup", "Set up a directory server on this computer", "Needs a dedicated, always-on computer")])]}) == {"how": "join"}
+                    else setup_gui())
+            except NoShell:
+                pass
+        print(__doc__.strip())
+        return 0
+    if c == "join":
+        code = a.code or (r[0] if r else "")
+        if not code:
+            if gui():
+                return join_gui()
+            raise DirectoryError("give the join code: obuntu-directory join --code CODE [--domain D]")
+        params, secret = join_params(code, a.domain or "", a.server or "", a.computer_name or "", a.host_group or "")
+        checks = run_preflight(params)
+        print(oe.plan_text(params, checks, oe.build_steps(params)))
+        if a.dry_run:
+            print("\n(dry run: nothing was changed)")
+            return 0
+        if any(x["status"] == "fail" for x in checks):
+            print("\nPre-flight failed; fix the FAIL items first.", file=sys.stderr)
+            return 1
+        return launch_join(params, secret)
+    if c == "setup":
+        if not (a.domain and a.ip and a.org) and gui() and not a.dry_run:
+            return setup_gui()
+        p = {"domain": a.domain, "ip": a.ip, "lan": a.lan, "org": a.org, "dc_name": a.dc_name or "dc1",
+             "dns_forwarder": a.dns_forwarder or "", "ssh_from": a.ssh_from or ""}
+        core.validate_setup(p)
+        res = admin("plan", {"params": p})
+        print(res["plan"])
+        if a.dry_run:
+            print("\n(dry run: nothing was changed)")
+            return 0
+        if any(x["status"] == "fail" for x in res["checks"]):
+            print("\nPre-flight failed.", file=sys.stderr)
+            for x in res["checks"]:
+                if x["status"] == "fail":
+                    print(f"  FAIL {x['label']}: {x.get('detail', '')}", file=sys.stderr)
+            return 1
+        pw = read_password(a, "Administrator password: ")
+        ok = admin("setup", {"params": p}, pw, stream=lambda ln: print(ln, flush=True))["ok"]
+        return 0 if ok else 1
+    if c in ("status", "health"):
+        res = admin(c)
+        if c == "health":
+            emit(a, res, checks_text(res["checks"]))
+            return 1 if any(x["status"] == "fail" for x in res["checks"]) else 0
+        i = res["info"]
+        emit(a, res, f"{i.get('org')}: {i.get('domain')} on {i.get('dc')} ({i.get('ip')}), policy key {i.get('key_fingerprint')}\n"
+             + "\n".join(f"policy {p['scope']}: serial {p.get('serial', '?')}, {p.get('days_left', '?')} days left"
+                         f"{'' if p['ok'] else '  PROBLEM ' + p.get('error', '')}" for p in res["policies"])
+             + f"\njoin codes unused: {len([t for t in res['tokens'] if t['status'] == 'active'])}")
+        return 0
+    if c in ("users", "groups", "computers"):
+        items = admin("list_" + c)["items"]
+        if c == "users":
+            txt = table([[u["name"], "yes" if u["enabled"] else "DISABLED", u["display"], ", ".join(u["groups"])] for u in items],
+                        ["NAME", "ENABLED", "DISPLAY", "GROUPS"])
+        elif c == "groups":
+            txt = table([[g["name"], len(g["members"]), ", ".join(g["members"])] for g in items], ["GROUP", "N", "MEMBERS"])
+        else:
+            txt = table([[x["name"], x["dns"], "yes" if x["enabled"] else "DISABLED", x["created"]] for x in items],
+                        ["COMPUTER", "DNS", "ENABLED", "CREATED"])
+        emit(a, items, txt)
+        return 0
+    if c == "user":
+        sub = r[0] if r else ""
+        name = r[1] if len(r) > 1 else ""
+        if sub == "add":
+            res = admin("user_create", {"user": name, "given_name": a.given_name, "surname": a.surname, "mail": a.mail,
+                                        "must_change": a.must_change, "password": read_password(a)})
+        elif sub == "passwd":
+            res = admin("user_setpassword", {"user": name, "password": read_password(a, "New password: "),
+                                             "must_change": a.must_change or sys.stdin.isatty()})
+        elif sub in ("enable", "disable", "delete"):
+            res = admin("user_" + sub, {"user": name})
+        else:
+            raise DirectoryError("user add|passwd|enable|disable|delete NAME")
+        print(res["message"])
+        return 0
+    if c == "group":
+        sub = r[0] if r else ""
+        if sub in ("add", "delete"):
+            print(admin("group_" + ("create" if sub == "add" else "delete"), {"group": r[1] if len(r) > 1 else ""})["message"])
+        elif sub == "members":
+            print(admin("group_members", {"group": r[1] if len(r) > 1 else ""})["output"].strip())
+        elif sub in ("addmember", "removemember") and len(r) == 3:
+            print(admin(f"group_{sub}s", {"group": r[1], "members": [r[2]]})["message"])
+        else:
+            raise DirectoryError("group add|delete NAME | members NAME | addmember GROUP USER | removemember GROUP USER")
+        return 0
+    if c == "computer":
+        if r[:1] != ["delete"] or len(r) < 2:
+            raise DirectoryError("computer delete NAME")
+        print(admin("computer_delete", {"computer": r[1]})["message"])
+        return 0
+    if c in ("join-code", "codes", "revoke"):
+        if c == "codes":
+            toks = admin("token_list")["tokens"]
+            emit(a, toks, table([[t["id"].upper(), t["status"], t["minutes_left"], t["group"], t["label"], t["computer"]] for t in toks],
+                                ["ID", "STATUS", "MIN LEFT", "GROUP", "NOTE", "USED BY"]))
+            return 0
+        if c == "revoke":
+            print(admin("token_revoke", {"id": (r[0] if r else "").lower()})["message"])
+            return 0
+        res = admin("token_create", {"minutes": int(a.minutes or 30), "group": a.group or "", "label": a.label or ""})
+        if a.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(f"Short code:  {res['short']}  (type it on the PC with --domain)\nLong code:   {res['long']}\n{res['message']}")
+            if a.qr:
+                print(qr_text(res["long"]) or "(install qrencode to show a QR code)")
+        return 0
+    if c == "policy":
+        sub = r[0] if r else "status"
+        if sub == "status":
+            pol = admin("policy_status")["policies"]
+            emit(a, pol, table([[p["scope"], p.get("serial", "?"), p.get("expires", "?"), p.get("days_left", "?"),
+                                 "ok" if p["ok"] else "PROBLEM"] for p in pol], ["SCOPE", "SERIAL", "EXPIRES", "DAYS", "STATE"]))
+        elif sub == "show":
+            print(admin("policy_text", {"scope": r[1] if len(r) > 1 else "default"})["text"], end="")
+        elif sub == "publish":
+            if len(r) < 2:
+                raise DirectoryError("policy publish FILE [--scope default|group:NAME] [--bump] [--sig FILE]")
+            text = pathlib.Path(r[1]).read_text()
+            sig = pathlib.Path(a.sig).read_text() if a.sig else ""
+            res = admin("policy_publish", {"scope": a.scope or "default", "text": text, "sig": sig, "bump_days": 30 if a.bump else 0})
+            print(res["message"])
+        elif sub == "remove":
+            print(admin("policy_remove", {"scope": r[1] if len(r) > 1 else ""})["message"])
+        else:
+            raise DirectoryError("policy status | show [SCOPE] | publish FILE | remove SCOPE")
+        return 0
+    if c == "backup":
+        print(admin("backup")["message"])
+        return 0
+    if c == "backups":
+        bk = admin("backups")["backups"]
+        emit(a, bk, table([[b["name"], b["size"], f"{b['age_days']} days"] for b in bk], ["FILE", "BYTES", "AGE"]))
+        return 0
+    raise DirectoryError(f"unknown command {c!r} (see --help)")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

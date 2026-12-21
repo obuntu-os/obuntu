@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Name=Obuntu AI
+GenericName=AI Hub and threads
+Comment=Your AIs in one window: providers, models, usage, voice and coding threads that can start sub-threads
+Exec=obuntu-ai panel
+Icon=applications-development
+Terminal=false
+Categories=Development;Utility;
+Keywords=AI;Claude;Codex;Gemini;Grok;OpenAI;Ollama;agent;threads;hub;
+StartupWMClass=dev.obuntu.ai
+SingleMainWindow=true
+Actions=threads;usage;
+
+[Desktop Action threads]
+Name=Threads
+Exec=obuntu-ai threads open
+
+[Desktop Action usage]
+Name=Usage and limits
+Exec=qs -p /usr/share/obuntu/quickshell/shell.qml ipc call aihub open usage

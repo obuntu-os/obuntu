@@ -1,0 +1,4 @@
+#!/bin/sh
+# Offscreen harness stand-in for obuntu-heavy: records `level X` to $HOME/heavy-calls.log, changes nothing.
+echo "$*" >> "${HOME:-/nonexistent}/heavy-calls.log"
+echo normal

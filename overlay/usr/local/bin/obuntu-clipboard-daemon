@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Clipboard history (cliphist) for Super+Ctrl+V. History is kept in RAM only
 # ($XDG_RUNTIME_DIR), so nothing you copy is written to disk; see
-# obuntu_cliphist_env in common.sh. Passwords copied from password managers that
-# mark them sensitive are skipped by wl-paste/cliphist.
+# obuntu_cliphist_env in common.sh. Sensitive items (text + local OCR images)
+# expire automatically after sensitive_ttl_sec (default 45s), and password
+# manager copies (x-kde-passwordManagerHint=secret) are skipped completely.
 set -euo pipefail
 source /usr/local/lib/obuntu/sh/common.sh
 obuntu_cliphist_env
 
 pkill -f "wl-paste.*cliphist" 2>/dev/null || true
-wl-paste --type text --watch cliphist -max-items 300 store &
-wl-paste --type image --watch cliphist -max-items 300 store &
+pkill -f "wl-paste.*obuntu-clipboard" 2>/dev/null || true
+wl-paste --type text --watch obuntu-clipboard watch-store --type text &
+wl-paste --type image --watch obuntu-clipboard watch-store --type image &

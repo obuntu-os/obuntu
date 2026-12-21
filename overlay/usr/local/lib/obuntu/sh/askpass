@@ -1,4 +1,14 @@
 #!/bin/sh
 # SUDO_ASKPASS helper: graphical password prompt for Obuntu tools started from
 # the desktop (panel buttons, menus) where there is no terminal to type into.
-exec zenity --password --title="Obuntu" --text="${1:-Enter your password to continue}" 2>/dev/null
+#
+# When the phone companion is on and a paired phone has "Root & permission prompts on phone" switched on, the same
+# prompt is also offered to the phone (first answer wins; the password is end-to-end encrypted). Otherwise, or when
+# anything about that is unavailable, it is the plain desk prompt below, exactly as before.
+prompt="${1:-Enter your password to continue}"
+if command -v obuntu-polkit-agent >/dev/null 2>&1 && obuntu-polkit-agent phone-ready >/dev/null 2>&1; then
+    obuntu-polkit-agent askpass "$prompt"
+    rc=$?
+    case "$rc" in 0|1) exit "$rc" ;; esac      # answered, or cancelled by the person: do not ask twice
+fi
+exec zenity --password --title="Obuntu" --text="$prompt" 2>/dev/null

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Stand-in for obuntu-open in the offscreen QML smoke test: logs its arguments, does nothing else
+printf '%s\n' "$*" >> "$HOME/calls-obuntu-open.log"

@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Per-user Flea file manager integration for Obuntu:
+# - Installs and enables Obuntu's AppImage context-menu and Tailscale sidebar plugins
+#   (once per plugin, respecting if the user later disables or removes them).
+# - Sets Flea (com.thisisgm.flea.desktop) as default inode/directory handler when
+#   currently unset or still pointing at Thunar (never clobbers custom choices).
+# - Ensures ~/.config/flea/colors.toml is synced to the active Obuntu theme.
+set -euo pipefail
+
+command -v flea >/dev/null 2>&1 || exit 0
+
+CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/obuntu"
+PLUGIN_SRC="/usr/share/obuntu/flea/plugins"
+mkdir -p "${STATE}"
+
+# 1. Install & enable Obuntu's Flea plugins once (AppImage actions + Tailscale shares rail)
+install_plugin() {
+  local id="$1"
+  local src="${PLUGIN_SRC}/${id}"
+  local stamp="${STATE}/flea-plugin-${id}.init"
+  [[ -d "${src}" ]] || return 0
+  if [[ ! -f "${stamp}" ]]; then
+    if ! flea plugin list --json 2>/dev/null | grep -q "\"id\"[[:space:]]*:[[:space:]]*\"${id}\""; then
+      flea plugin add "${src}" >/dev/null 2>&1 || true
+    fi
+    flea plugin enable "${id}" >/dev/null 2>&1 || true
+    touch "${stamp}"
+  fi
+}
+
+install_plugin "obuntu.appimage"
+install_plugin "obuntu.android"
+install_plugin "obuntu.tailscale"
+
+# 2. Register Flea as default file manager (inode/directory) unless user picked another
+if [[ ! -f "${STATE}/flea-default.init" ]]; then
+  if command -v xdg-mime >/dev/null 2>&1 && [[ -f /usr/share/applications/com.thisisgm.flea.desktop ]]; then
+    cur="$(xdg-mime query default inode/directory 2>/dev/null || true)"
+    case "${cur}" in
+      ""|thunar.desktop|org.xfce.thunar.desktop|com.thisisgm.flea.desktop)
+        xdg-mime default com.thisisgm.flea.desktop inode/directory 2>/dev/null || true
+        ;;
+    esac
+  fi
+  # Register Flea's FileChooser portal once if not already overridden
+  flea --picker >/dev/null 2>&1 || true
+  touch "${STATE}/flea-default.init"
+fi
+
+# 3. Ensure live Flea theme palette exists
+if [[ ! -f "${CFG}/flea/colors.toml" ]] && command -v obuntu-theme-set >/dev/null 2>&1; then
+  cur_theme="obuntu-obsidian"
+  [[ -f "${STATE}/current-theme" ]] && cur_theme="$(tr -d '[:space:]' < "${STATE}/current-theme")"
+  obuntu-theme-set --no-reload "${cur_theme}" >/dev/null 2>&1 || true
+fi

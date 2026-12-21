@@ -31,7 +31,7 @@ hangul|fcitx5-hangul|hangul|Korean: Hangul
 unikey|fcitx5-unikey|unikey|Vietnamese: Unikey
 m17n|fcitx5-m17n||Many more (Hindi, Bengali, Tamil, Thai, Amharic...) via m17n"
 
-gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; }
+gui() { [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) ]]; }
 eng_field() { awk -F'|' -v e="$1" -v n="$2" '$1==e {print $n}' <<<"$ENGINES"; }
 installed() { dpkg-query -W -f='${db:Status-Abbrev}' "$1" 2>/dev/null | grep -q '^ii'; }
 

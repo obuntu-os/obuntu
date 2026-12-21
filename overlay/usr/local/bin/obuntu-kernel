@@ -17,7 +17,7 @@ source /usr/local/lib/obuntu/sh/common.sh
 SOURCES=/etc/apt/sources.list.d/obuntu-upstream.sources
 VER="$(. /etc/os-release; echo "${VERSION_ID:-26.04}")"
 HWE_META="linux-generic-hwe-${VER}"
-gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; }
+gui() { [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) ]]; }
 say() { if gui; then obuntu_info "$1" "$2" || true; else printf '%s\n\n%s\n' "$1" "$2"; fi; }
 
 installed() { [[ "$(dpkg-query -W -f='${db:Status-Abbrev}' "$1" 2>/dev/null)" == ii* ]]; }

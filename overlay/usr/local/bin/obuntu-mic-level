@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""obuntu-mic-level: keep my microphone level steady (Sound settings).
+
+  obuntu-mic-level status [--json]   built-in microphone, codec, chosen gain, on/off
+  obuntu-mic-level on | off          turn it on (default for built-in mics) or off (stays off)
+  obuntu-mic-level toggle            for the Sound panel switch
+  obuntu-mic-level apply             login hook (obuntu-mic-level.service): keep the WirePlumber
+                                     drop-in current and set the fixed hardware gain
+  obuntu-mic-level test [--seconds N] [--json]
+                                     "Test my mic": one JSON line per 0.1 s ({"level","rms","clipped"})
+                                     while recording, then a summary line with a plain verdict
+
+Built-in laptop microphones only (never USB headsets or webcams). No root needed.
+"""
+import argparse
+import json
+import pathlib
+import sys
+
+for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
+    if (_lib / "system/mic_level.py").is_file() and str(_lib) not in sys.path:
+        sys.path.insert(0, str(_lib))
+        break
+
+from system import mic_level as ml  # noqa: E402
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="obuntu-mic-level", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd")
+    p = sub.add_parser("status"); p.add_argument("--json", action="store_true")
+    for c in ("on", "off", "toggle", "apply"):
+        p = sub.add_parser(c); p.add_argument("--json", action="store_true")
+    p = sub.add_parser("test"); p.add_argument("--seconds", type=float, default=5.0)
+    p.add_argument("--json", action="store_true")
+    a = ap.parse_args()
+    cmd = a.cmd or "status"
+    if cmd == "status":
+        st = ml.status()
+        if a.json:
+            print(json.dumps(st))
+        else:
+            if not st["available"]:
+                print("No built-in microphone found.")
+            for c in st["cards"]:
+                print(f"Built-in microphone: {c['codec'] or c['name']} (card {c['card']}, {c['bus']})"
+                      f", fixed gain {c['gain_db']:g} dB")
+            print("Keep my microphone level steady:", "on" if st["enabled"] else "off")
+        return 0
+    if cmd == "test":
+        res = ml.meter(a.seconds, emit=(print if a.json else (lambda _l: None)))
+        print(json.dumps(res) if a.json else res.get("text", ""))
+        return 0 if res.get("ok") else 1
+    if cmd == "toggle":
+        cmd = "off" if ml.enabled() else "on"
+    res = {"on": ml.turn_on, "off": ml.turn_off, "apply": ml.apply_login}[cmd]()
+    print(json.dumps(res) if getattr(a, "json", False) else res.get("text", ""))
+    return 0 if res.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

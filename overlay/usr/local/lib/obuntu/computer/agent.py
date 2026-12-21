@@ -299,8 +299,11 @@ def try_deterministic_route(goal: str, active_class: str = "") -> dict[str, Any]
     #    is confident about with every detail understood. Never for anything that sounds multi-step.
     if not MULTISTEP_RE.search(raw) and not re.search(r"\b(?:and|then|after|before|also|afterwards)\b|[,;]", low):
         try:
-            from voice import s1 as _s1  # type: ignore
-            act = _s1.suggest(raw)
+            from ai import cascade as _cascade  # type: ignore
+            _d = _cascade.decide(raw, count=False)       # calibrated threshold (ai/cascade.py); S1 missing -> "none"
+            act = _d.quick if _d.mode == "act" else None
+            if act:
+                _cascade.record("act")                   # answered with no model call
         except Exception:  # noqa: BLE001
             act = None
         if act and act.get("argv"):
@@ -1248,10 +1251,19 @@ def run_computer_task(
                     actuator.task_goal = goal
                 except Exception:
                     pass
+            import lockstate as _lockstate
             from . import control as _control
             from .pilot_loop import wait_for_control
             _owns_control = llm_override is None
             for step in range(1, steps_limit + 1):
+                if not dry_run and _lockstate.is_locked(0):      # locked screen: pause, carry on after unlock
+                    def _locked_now(step=step) -> None:
+                        hud.extra["paused_reason"] = "locked"
+                        hud.update(status="paused", caption=_lockstate.PAUSED_TEXT, step=step, max_steps=steps_limit)
+                    _lockstate.wait_while_locked(on_locked=_locked_now, should_stop=lambda: bool(monitor.aborted))
+                    hud.extra["paused_reason"] = ""
+                    hud.update(status="active", caption="Screen unlocked: carrying on", step=step, max_steps=steps_limit)
+                    monitor.sync_cursor_baseline()
                 if _owns_control and not monitor.is_paused():  # takes control, or waits while someone else has it
                     if not wait_for_control(monitor, hud, task_rec, step, steps_limit):
                         final_status = "aborted"
@@ -1308,7 +1320,8 @@ def run_computer_task(
 
                     compact_mode = not use_vision
                     selected_els = select_model_elements(state, compact=compact_mode, goal_hint=goal)
-                    state_txt = format_for_model(state, compact=compact_mode, goal_hint=goal, elements=selected_els)
+                    state_txt = format_for_model(state, compact=compact_mode, goal_hint=goal, elements=selected_els,
+                                                 redact=bool(ai_cfg.get("redact_pii", True)))
                     step_schema = build_step_schema(selected_els, strict_ids=True)
 
                     coach_hint = ""

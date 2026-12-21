@@ -9,15 +9,22 @@
                                       with no FILE, re-check the stored bundles and drift
   obuntu-policy apply [--dry-run]     enforce the stored bundles again (repairs drift)
   obuntu-policy sync [--dry-run]      fetch from the policy URL (HTTPS), verify, apply
-  obuntu-policy import FILE [--sig SIG] [--dry-run]
+  obuntu-policy import FILE [--sig SIG] [--source file|server] [--dry-run]
                                       apply a bundle from a file or USB stick
   obuntu-policy configure --org NAME --pubkey KEY|--pubkey-file F [--url HTTPS-URL]
+                          [--directory-server FQDN --directory-domain DOMAIN]   (policy from an Obuntu Directory)
                 [--host-group G ...] [--dry-run]     trust an organisation's policy key
   obuntu-policy unenrol [--dry-run]   remove all managed policy and its enforcement
   obuntu-policy receipts [--json]     list apply receipts
   obuntu-policy rollback [ID|last] [--dry-run]
                                       put back the files a receipt changed
   obuntu-policy locked KEY [--json]   exit 0 + "Managed by <Org>" if KEY (e.g. ai.mode) is locked
+  obuntu-policy admx export [--out DIR]
+                                      write Obuntu.admx + en-US/Obuntu.adml (Windows Group Policy templates)
+  obuntu-policy admx import-pol FILE.pol --org ORG [--serial N] [--days N] [--out FILE.json] [--json]
+                                      convert a GPO Registry.pol into an unsigned policy bundle (JSON) to sign
+  obuntu-policy admx verify [ADMX [ADML]]
+                                      check the templates: XML, references, coverage of the policy schema
   obuntu-policy self-test             run the offline tests
 
 Changing anything needs root (pkexec). Every change is backed up in
@@ -36,9 +43,12 @@ import subprocess
 import sys
 import urllib.parse
 
-for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
-    if _lib.is_dir() and str(_lib) not in sys.path:
-        sys.path.insert(0, str(_lib))
+for _lib in (pathlib.Path("/usr/local/lib/obuntu"), pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu"):
+    if _lib.is_dir():
+        _s = str(_lib)
+        if _s in sys.path:
+            sys.path.remove(_s)
+        sys.path.insert(0, _s)
 
 from enterprise import policy as op            # noqa: E402
 from enterprise import enforcers as pe         # noqa: E402
@@ -66,11 +76,18 @@ def locked_run(paths: op.Paths, dry_run: bool):
 # --------------------------------------------------------------------------- core pipeline
 
 
-def plan(paths: op.Paths, new: tuple[str, dict] | None = None, which=shutil.which):
-    """Build every action for the stored bundles (+ an incoming one). Returns (plan dict, merged, bundles, notes)."""
+def _news(new) -> list:
+    """`new` is one incoming bundle (source, policy, (raw, sig, name)), a list of them, or None."""
+    return [] if not new else ([new] if isinstance(new, tuple) else list(new))
+
+
+def plan(paths: op.Paths, new=None, which=shutil.which, drop: tuple = ()):
+    """Build every action for the stored bundles (+ incoming ones). Returns (plan dict, merged, bundles, notes)."""
     bundles, notes = op.cached_bundles(paths)
-    if new:
-        bundles[new[0]] = new[1]
+    for src in drop:
+        bundles.pop(src, None)
+    for n in _news(new):
+        bundles[n[0]] = n[1]
     merged = op.merge(bundles)
     stale = any(n for n in notes if "expired" in n)
     st = op.load_state(paths)
@@ -90,8 +107,9 @@ def plan(paths: op.Paths, new: tuple[str, dict] | None = None, which=shutil.whic
     return steps, merged, bundles, notes
 
 
-def run_plan(paths: op.Paths, dry_run: bool, label: str, new=None, runner=None, which=shutil.which) -> dict:
-    steps, merged, bundles, notes = plan(paths, new, which)
+def run_plan(paths: op.Paths, dry_run: bool, label: str, new=None, runner=None, which=shutil.which,
+             drop: tuple = ()) -> dict:
+    steps, merged, bundles, notes = plan(paths, new, which, drop)
     eng = pe.Engine(paths, dry_run=dry_run, runner=runner)
     eng.begin(label)
     report = {"dry_run": dry_run, "org": merged["org"], "enforcers": {}, "notes": list(notes), "ok": True}
@@ -106,9 +124,11 @@ def run_plan(paths: op.Paths, dry_run: bool, label: str, new=None, runner=None, 
             report["rolled_back"] = pe.rollback(paths, eng.receipt["id"], dry_run=False)
         return report
     if not dry_run:
-        if new:
-            raw, sig, name = new[2]
-            op.store_bundle(raw, sig, name, new[0], new[1], paths)
+        for n in _news(new):
+            raw, sig, name = n[2]
+            op.store_bundle(raw, sig, name, n[0], n[1], paths)
+        for src in drop:
+            op.drop_bundle(src, paths)
         st = op.load_state(paths)
         st["enforcers"]["firewall"] = pe.firewall_state(merged["settings"])
         st["last_apply"] = {"at": op.now_utc().isoformat(), "ok": True,
@@ -124,6 +144,48 @@ def run_plan(paths: op.Paths, dry_run: bool, label: str, new=None, runner=None, 
 def incoming(raw: bytes, sig: str, name: str, source: str, paths: op.Paths):
     pol, warnings, info = op.accept_bundle(raw, sig, name, source, paths)
     return (source, pol, (raw, sig, name)), warnings, info
+
+
+def directory_sync(a, paths: op.Paths, cfg: dict) -> int:
+    """Fetch the signed policies from the Obuntu Directory's SYSVOL share, verify each, apply the merge."""
+    from directory import client
+    try:
+        got = client.fetch_policies(cfg)
+    except (OSError, op.PolicyError) as e:
+        if not a.dry_run:
+            st = op.load_state(paths)
+            st["last_fetch"] = {"at": op.now_utc().isoformat(), "ok": False, "error": str(e)}
+            op.save_state(paths, st)
+            with locked_run(paths, False):          # directory unreachable: keep enforcing what we have
+                run_plan(paths, False, "apply (directory unreachable)")
+        raise op.PolicyError(f"could not read the policy from the directory: {e}")
+    news, warnings, errors = [], [], []
+    with locked_run(paths, a.dry_run):
+        state = op.load_state(paths)["sources"]
+        for source, (raw, sig, name) in got["bundles"].items():
+            if state.get(source, {}).get("sha256") == __import__("hashlib").sha256(raw).hexdigest():
+                continue
+            try:
+                n, w, _ = incoming(raw, sig, name, source, paths)
+                news.append(n)
+                warnings += w
+            except op.PolicyError as e:
+                errors.append(f"{source}: {e}")
+        # a policy that was removed from the directory stops being enforced (only if the fetch itself worked)
+        drop = tuple(s for s in ("directory", "directory-group") if s in state and s not in got["bundles"]
+                     and not errors and got["complete"])
+        rep = run_plan(paths, a.dry_run, f"sync directory {cfg['directory'].get('server', '')}", new=news, drop=drop)
+        if not a.dry_run:
+            st = op.load_state(paths)
+            st["last_fetch"] = {"at": op.now_utc().isoformat(), "ok": not errors, "url": "directory",
+                                **({"error": "; ".join(errors)} if errors else {})}
+            op.save_state(paths, st)
+    rep["warnings"] = warnings + errors
+    if errors:
+        rep["ok"] = False
+    if not a.quiet or not rep["ok"]:
+        print_report(rep, a.json)
+    return 0 if rep["ok"] else 5
 
 
 # --------------------------------------------------------------------------- output
@@ -229,6 +291,16 @@ def gui_status(paths: op.Paths) -> int:
 # --------------------------------------------------------------------------- main
 
 
+def read_file(path: pathlib.Path, what: str) -> bytes:
+    """Read a bundle or signature; a missing or unreadable file is a clean error, not a traceback."""
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        raise op.PolicyError(f"{what} not found: {path}")
+    except OSError as e:
+        raise op.PolicyError(f"cannot read {what} {path}: {e.strerror or e}")
+
+
 def main(argv: list[str]) -> int:
     paths = op.Paths()
     if not argv:
@@ -241,12 +313,18 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--sig")
+    ap.add_argument("--source", choices=("file", "server"), default="file")
     ap.add_argument("--url")
+    ap.add_argument("--directory-server", help="Obuntu Directory: the domain controller's full name")
+    ap.add_argument("--directory-domain", help="Obuntu Directory: the domain (corp.example)")
     ap.add_argument("--org")
     ap.add_argument("--pubkey")
     ap.add_argument("--pubkey-file")
     ap.add_argument("--host-group", action="append", default=[])
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--out", help="admx: output directory (export) or file (import-pol)")
+    ap.add_argument("--serial", type=int, default=1, help="admx import-pol: bundle serial")
+    ap.add_argument("--days", type=int, default=365, help="admx import-pol: days until the bundle expires")
     ap.add_argument("-h", "--help", action="store_true")
     a = ap.parse_args(argv)
     if a.help or a.cmd in ("help",):
@@ -260,6 +338,64 @@ def main(argv: list[str]) -> int:
         else:
             print(f"obuntu-policy: {e}", file=sys.stderr)
         return 3
+
+
+def admx_cmd(a) -> int:
+    """`obuntu-policy admx export|import-pol|verify`: Windows Group Policy templates and Registry.pol."""
+    from enterprise import admx
+    sub, rest = (a.args or [""])[0], (a.args or [""])[1:]
+    if sub == "export":
+        out = pathlib.Path(a.out or ".")
+        (out / "en-US").mkdir(parents=True, exist_ok=True)
+        (out / "Obuntu.admx").write_text(admx.generate_admx(), encoding="utf-8")
+        (out / "en-US" / "Obuntu.adml").write_text(admx.generate_adml("en-US"), encoding="utf-8")
+        print(f"wrote {out / 'Obuntu.admx'} and {out / 'en-US' / 'Obuntu.adml'}")
+        print("Copy them to C:\\Windows\\PolicyDefinitions (or the domain's SYSVOL PolicyDefinitions folder).")
+        return 0
+    if sub == "import-pol":
+        if len(rest) != 1 or not a.org:
+            raise op.PolicyError("usage: obuntu-policy admx import-pol FILE.pol --org ORG [--serial N] [--out FILE.json]")
+        try:
+            data = pathlib.Path(rest[0]).read_bytes()
+        except OSError as e:
+            raise op.PolicyError(f"cannot read {rest[0]}: {e.strerror}") from None
+        pol, notes = admx.convert_pol(data, a.org, a.serial, a.days)
+        text = op.dumps(pol)
+        if a.out:
+            pathlib.Path(a.out).write_text(text, encoding="utf-8")
+        if a.json:
+            print(op.dumps({"ok": True, "policy": pol, "notes": notes, "out": a.out or ""}), end="")
+        else:
+            for n in notes:
+                print(f"note: {n}", file=sys.stderr)
+            if a.out:
+                print(f"wrote {a.out}: {pol['org']} serial {pol['serial']}, "
+                      f"{', '.join(k for k in pol if k in op.SCHEMA_KEYS)}. Sign it, then: obuntu-policy import")
+            else:
+                print(text, end="")
+        return 0
+    if sub == "verify":
+        here = pathlib.Path(__file__).resolve().parent.parent.parent / "share/obuntu/enterprise/admx"
+        d = here if here.is_dir() else pathlib.Path("/usr/share/obuntu/enterprise/admx")
+        f_admx = pathlib.Path(rest[0]) if rest else d / "Obuntu.admx"
+        f_adml = pathlib.Path(rest[1]) if len(rest) > 1 else (d / "en-US/Obuntu.adml" if not rest else
+                                                               f_admx.parent / "en-US" / (f_admx.stem + ".adml"))
+        try:
+            x = f_admx.read_text(encoding="utf-8")
+            m = f_adml.read_text(encoding="utf-8") if f_adml.is_file() else None
+        except OSError as e:
+            raise op.PolicyError(f"cannot read {e.filename}: {e.strerror}") from None
+        errors = admx.verify_admx(x, m)
+        if m is None:
+            errors.append(f"{f_adml} not found (language file not checked)")
+        if a.json:
+            print(op.dumps({"ok": not errors, "errors": errors}), end="")
+        elif errors:
+            print("\n".join(f"error: {e}" for e in errors))
+        else:
+            print(f"OK: {f_admx.name} and {f_adml.name} are valid and cover the policy schema")
+        return 0 if not errors else 4
+    raise op.PolicyError("usage: obuntu-policy admx export|import-pol|verify (see obuntu-policy --help)")
 
 
 def dispatch(a, paths: op.Paths) -> int:
@@ -295,14 +431,14 @@ def dispatch(a, paths: op.Paths) -> int:
         if a.args:
             f = pathlib.Path(a.args[0])
             sig = pathlib.Path(a.args[1] if len(a.args) > 1 else (a.sig or str(f) + ".minisig"))
-            raw = f.read_bytes()
+            raw = read_file(f, "policy file")
             cfg = op.load_source_cfg(paths)
             keys = cfg.get("pubkeys", [])
             if a.pubkey_file:
                 keys = [pathlib.Path(a.pubkey_file).read_text()]
             elif a.pubkey:
                 keys = [a.pubkey]
-            info = op.verify_signature(raw, sig.read_text(), keys)
+            info = op.verify_signature(raw, read_file(sig, "signature file").decode("utf-8", "replace"), keys)
             pol, warnings = op.validate(op.parse_bundle(raw, f.name), op.now_utc())
             rep = {"ok": True, "org": pol["org"], "serial": pol["serial"], "expires": pol["expires"],
                    "signed_by": info["key_id"], "trusted_comment": info["trusted_comment"], "warnings": warnings}
@@ -331,19 +467,22 @@ def dispatch(a, paths: op.Paths) -> int:
             raise op.PolicyError("usage: obuntu-policy import FILE [--sig SIG]")
         need_root(a.dry_run)
         f = pathlib.Path(a.args[0])
-        raw = f.read_bytes()
-        sig = pathlib.Path(a.sig or str(f) + ".minisig").read_text()
+        raw = read_file(f, "policy file")
+        sig = read_file(pathlib.Path(a.sig or str(f) + ".minisig"), "signature file").decode("utf-8", "replace")
         with locked_run(paths, a.dry_run):
-            new, warnings, info = incoming(raw, sig, f.name, "file", paths)
+            new, warnings, info = incoming(raw, sig, f.name, a.source, paths)
             rep = run_plan(paths, a.dry_run, f"import {f.name}", new=new)
         rep["warnings"] = warnings
         rep["signed_by"] = info["key_id"]
-        print_report(rep, a.json)
+        if not a.quiet or not rep["ok"]:
+            print_report(rep, a.json)
         return 0 if rep["ok"] else 5
     if a.cmd in ("sync", "fetch"):
         need_root(a.dry_run)
         cfg = op.load_source_cfg(paths)
         url = cfg.get("url")
+        if cfg.get("directory"):
+            return directory_sync(a, paths, cfg)
         if not url:                                # file-import only: just repair drift
             with locked_run(paths, a.dry_run):
                 rep = run_plan(paths, a.dry_run, "apply (no policy URL)")
@@ -351,6 +490,8 @@ def dispatch(a, paths: op.Paths) -> int:
                 print_report(rep, a.json)
             return 0 if rep["ok"] else 5
         st = op.load_state(paths)
+        if cfg.get("directory"):                   # an Obuntu Directory: policy comes from SYSVOL
+            return directory_sync(a, paths, cfg)
         try:
             raw = op.fetch(url)
             sig = op.fetch(cfg.get("sig_url") or url + ".minisig", 4096).decode("ascii", "replace")
@@ -388,6 +529,9 @@ def dispatch(a, paths: op.Paths) -> int:
             raise op.PolicyError("the policy URL must be https://")
         line = [ln for ln in key.strip().splitlines() if not ln.lower().startswith("untrusted comment:")][0].strip()
         cfg = {"org": a.org, "url": a.url or "", "pubkeys": [line], "host_groups": a.host_group}
+        if a.directory_server:
+            from directory import client
+            cfg["directory"] = client.directory_cfg(a.directory_server, a.directory_domain or "")
         if a.dry_run:
             print(f"would write {paths.source_cfg}:\n{op.dumps(cfg)}key fingerprint: {fp}")
             return 0
@@ -428,14 +572,17 @@ def dispatch(a, paths: op.Paths) -> int:
                 raise op.PolicyError("no receipts")
             rid = ids[-1]
         for line in pe.rollback(paths, rid, a.dry_run):
-            print(("would " if a.dry_run else "") + line)
+            print(line if line.startswith("note:") else ("would " if a.dry_run else "") + line)
         return 0
+    if a.cmd == "admx":
+        return admx_cmd(a)
     if a.cmd == "self-test":
         import unittest
         from enterprise import enterprise_tests
         from enterprise import policy_tests
+        from enterprise import admx_tests
         suite = unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromModule(m)
-                                    for m in (policy_tests, enterprise_tests)])
+                                    for m in (policy_tests, enterprise_tests, admx_tests)])
         r = unittest.TextTestRunner(verbosity=1).run(suite)
         return 0 if r.wasSuccessful() else 1
     raise op.PolicyError(f"unknown command {a.cmd!r} (see obuntu-policy --help)")

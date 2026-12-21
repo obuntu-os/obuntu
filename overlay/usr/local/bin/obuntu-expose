@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""obuntu-expose: Obuntu Exposé & Mission Control CLI and hot-corner dispatcher.
+
+Usage:
+  obuntu-expose [toggle|all|app|close]
+  obuntu-expose status [--json]
+  obuntu-expose set <key> <value>
+  obuntu-expose corner <topLeft|topRight|bottomLeft|bottomRight> <all|app|desktop|apps|notifications|lock|off>
+  obuntu-expose trigger-corner <topLeft|topRight|bottomLeft|bottomRight>
+  obuntu-expose settings
+
+Settings keys:
+  livePreviews                   true | false
+  workspaceStrip                 true | false
+  defaultScope                   all | workspace
+  showCloseButton                true | false
+  hotCornerDelayMs               0..1000
+  disableHotCornersInFullscreen  true | false
+
+Config file: ${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/expose.json
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+
+_REPO_LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib", "obuntu")
+for _p in ("/usr/local/lib/obuntu", _REPO_LIB):
+    if os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from desktop import expose  # noqa: E402
+
+
+def cmd_settings() -> int:
+    if expose.is_session_locked():
+        return 0
+    cfg = expose.load_config()
+    spec = expose.build_settings_form_spec(cfg)
+    try:
+        r = subprocess.run(
+            ["obuntu-form", json.dumps(spec)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        print("obuntu-expose settings: obuntu-form not found; use `obuntu-expose set` / `obuntu-expose corner`.", file=sys.stderr)
+        return 2
+
+    if r.returncode == 2:
+        print("obuntu-expose settings: Obuntu shell is not running; use `obuntu-expose set` / `obuntu-expose corner`.", file=sys.stderr)
+        return 2
+    if r.returncode != 0:
+        return 0
+
+    try:
+        resp = json.loads(r.stdout)
+    except ValueError:
+        print("obuntu-expose settings: invalid form response", file=sys.stderr)
+        return 1
+    if not resp.get("ok"):
+        return 0
+
+    try:
+        expose.apply_settings_form_values(resp.get("values") or {})
+    except ValueError as e:
+        print(f"obuntu-expose settings: {e}", file=sys.stderr)
+        subprocess.run(["notify-send", "-a", "Obuntu", "Exposé settings", str(e)], stderr=subprocess.DEVNULL, check=False)
+        return 2
+
+    expose.reload_shell()
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        cmd = "toggle"
+        rest: list[str] = []
+    else:
+        cmd = argv[0]
+        rest = argv[1:]
+
+    if cmd in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+
+    if cmd in expose.EXPOSE_MODES:
+        res = expose.dispatch_mode(cmd)
+        if res["reason"] == "locked":
+            return 0
+        if not res["dispatched"] and res["returncode"] != 0:
+            if res["reason"]:
+                print(f"obuntu-expose: {res['reason']}", file=sys.stderr)
+            return res["returncode"]
+        return 0
+
+    if cmd == "status":
+        as_json = "--json" in rest
+        bad = [x for x in rest if x != "--json"]
+        if bad:
+            print(f"obuntu-expose status: unknown option {bad[0]}", file=sys.stderr)
+            return 2
+        payload = expose.status_payload()
+        if as_json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(expose.format_status(payload))
+        return 0
+
+    if cmd == "set":
+        if len(rest) != 2:
+            print("Usage: obuntu-expose set <key> <value>", file=sys.stderr)
+            return 2
+        try:
+            cfg = expose.set_setting(rest[0], rest[1])
+        except ValueError as e:
+            print(f"obuntu-expose set: {e}", file=sys.stderr)
+            return 2
+        expose.reload_shell()
+        print(f"{rest[0]} = {json.dumps(cfg[rest[0]])}")
+        return 0
+
+    if cmd == "corner":
+        if len(rest) != 2:
+            print("Usage: obuntu-expose corner <topLeft|topRight|bottomLeft|bottomRight> <all|app|desktop|apps|notifications|lock|off>", file=sys.stderr)
+            return 2
+        try:
+            cfg = expose.set_corner(rest[0], rest[1])
+        except ValueError as e:
+            print(f"obuntu-expose corner: {e}", file=sys.stderr)
+            return 2
+        expose.reload_shell()
+        print(f"{rest[0]} = {cfg['hotCorners'][rest[0]]}")
+        return 0
+
+    if cmd == "trigger-corner":
+        if len(rest) != 1:
+            print("Usage: obuntu-expose trigger-corner <topLeft|topRight|bottomLeft|bottomRight>", file=sys.stderr)
+            return 2
+        try:
+            res = expose.trigger_corner(rest[0])
+        except ValueError as e:
+            print(f"obuntu-expose trigger-corner: {e}", file=sys.stderr)
+            return 2
+        if res["reason"] in ("ok", "off", "locked", "fullscreen"):
+            return 0
+        if res.get("reason"):
+            print(f"obuntu-expose trigger-corner: {res['reason']}", file=sys.stderr)
+        return int(res.get("returncode", 1))
+
+    if cmd == "settings":
+        return cmd_settings()
+
+    print(f"obuntu-expose: unknown command {cmd!r}\n\n{__doc__.strip()}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Scoped Obuntu bridge for `omarchy-shell` called by priard/spacedock.
+set -euo pipefail
+quiet=0
+if [[ "${1:-}" == "-q" ]]; then
+  quiet=1
+  shift
+fi
+target="${1:-}"
+shift || true
+if [[ "$target" == "spacedock" ]]; then
+  host="${OBUNTU_SPACEDOCK_HOST:-/usr/share/obuntu/quickshell/spacedock/shell.qml}"
+  if command -v qs >/dev/null 2>&1; then
+    if (( quiet )); then
+      exec qs -p "$host" ipc call spacedock "$@" >/dev/null 2>&1
+    else
+      exec qs -p "$host" ipc call spacedock "$@"
+    fi
+  fi
+fi
+exit 0

@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Stand-in for obuntu-enterprise in the Enterprise Center smoke test. `center data SECTION [--admin] --json` runs the REAL
+section builders (enterprise/center.py) against made-up CLI answers and files; actions print canned text. Scenario in
+$HOME/center-scenario: cloud (default) | none (not managed, no directory tools) | nodir (managed, directory tools missing)."""
+import datetime as dt
+import json
+import os
+import pathlib
+import sys
+
+REPO = pathlib.Path(os.environ.get("OBUNTU_REPO", pathlib.Path(__file__).resolve().parents[3]))
+sys.path.insert(0, str(REPO / "overlay/usr/local/lib/obuntu"))
+from enterprise import center  # noqa: E402
+
+HOME = pathlib.Path(os.environ["HOME"])
+SC = (HOME / "center-scenario").read_text().strip() if (HOME / "center-scenario").exists() else "cloud"
+now = dt.datetime.now(dt.timezone.utc)
+iso = lambda m: (now - dt.timedelta(minutes=m)).isoformat()
+CLOUD = SC in ("cloud", "nodir")
+CHECKS = [
+    {"id": "CE-04", "area": "Firewall", "name": "UFW host firewall enabled", "pass": True, "detail": "Enabled"},
+    {"id": "CE-05", "area": "MAC", "name": "AppArmor", "pass": True, "detail": "Enforcing"},
+    {"id": "CE-06", "area": "Boot", "name": "UEFI Secure Boot", "pass": True, "detail": "Enabled"},
+    {"id": "CE-07", "area": "Storage", "name": "LUKS2 disk encryption", "pass": False, "detail": "Not detected"},
+    {"id": "CE-01", "area": "Updates", "name": "Ubuntu security repos", "pass": True, "detail": "Direct archive"},
+    {"id": "CE-03", "area": "Updates", "name": "Zero pending security patches", "pass": False, "detail": "2 security / 9 total pending"},
+    {"id": "CE-08", "area": "Privilege", "name": "Passwordless sudo disabled", "pass": True, "detail": ""},
+]
+FILES = {"/etc/os-release": 'PRETTY_NAME="Obuntu Test 26.04"\n', "/proc/uptime": "7200 1\n",
+         "/etc/machine-id": "0123456789abcdef0123456789abcdef\n"}
+if SC != "none":
+    FILES["/run/obuntu/diagnostics.json"] = json.dumps({"timestamp": iso(30), "ce_status": "ATTENTION", "checks": CHECKS})
+if SC == "cloud":
+    FILES["/etc/obuntu/directory/server.json"] = json.dumps({"domain": "example.test", "org": "Example Ltd"})
+FILES["/var/run/reboot-required"] = ""
+
+
+class Fake(center.Ctx):
+    def read(self, p): return FILES.get(p)
+    def exists(self, p): return p in FILES
+    def listdir(self, p): return []
+
+
+def answers(argv, timeout=20):
+    a = " ".join(argv)
+    j = lambda o: (0, json.dumps(o))
+    if a == "id -nG": return 0, "alex sudo users\n"
+    if a == "obuntu-enterprise status --json":
+        return j({"enrolled": True, "org": "Example Ltd", "url": "https://cloud.example.org", "ring": "stable", "revoked": False,
+                  "last_sync": {"at": iso(5), "ok": True}, "last_checkin": {"at": iso(5), "ok": True}} if CLOUD else
+                 {"enrolled": False, "joined": False, "kind": "", "domain": "", "org": ""})
+    if a in ("obuntu-enterprise permissions show --json", "obuntu-enterprise permissions mine --json"):
+        if not CLOUD:
+            return j({"managed": False})
+        eff = {"user": "alex", "role": "helpdesk", "role_label": "Helpdesk",
+               "via": "you are in the group “Obuntu Helpdesk”", "sudo": "approved",
+               "helpdesk_actions": ["diagnostics", "updates"],
+               "caps": {"apps": {"label": "Install and remove apps", "allowed": True, "how": "enforced by polkit",
+                                 "why": "Helpdesk role allows this."},
+                        "secure_boot": {"label": "Change Secure Boot and firmware configuration", "allowed": False,
+                                        "how": "enforced by polkit",
+                                        "why": "Your organisation does not allow the helpdesk role to do this."}}}
+        model = {"groups": {"admin": "Obuntu Admins", "helpdesk": "Obuntu Helpdesk", "user": "Users"},
+                 "members": {"admin": [], "helpdesk": ["alex"]},
+                 "roles": {"admin": {"sudo": "full"}, "helpdesk": {"sudo": "approved"}, "user": {"sudo": "none"}}}
+        return j({"managed": True, "org": "Example Ltd", "serial": 7, "effective": eff,
+                  **({"model": model} if "show" in a else {})})
+    if a == "obuntu-policy status --json":
+        return j({"enrolled": CLOUD, "managed": CLOUD, "org": "Example Ltd" if CLOUD else "", "serial": 7, "expires": "2027-01-30T00:00:00+00:00",
+                  "stale": False, "pending_changes": 2, "last_apply": {"at": iso(40)}, "last_fetch": {"at": iso(5)}, "notes": []} if CLOUD else
+                 {"enrolled": False, "managed": False, "org": "", "pending_changes": 0})
+    if a == "obuntu-policy show --json":
+        return j({"org": "Example Ltd", "settings": {"screen": {"lock_after_seconds": 300}, "usb": {"storage": "block"},
+                  "ai": {"mode": "local", "allow_cloud_providers": False, "allow_phone_companion": False, "computer_control": True},
+                  "firewall": {"enabled": True, "default_incoming": "deny", "allow": [{"port": 22}]},
+                  "browser": {"homepage": "https://intranet.example.org", "block_other_extensions": True},
+                  "apt": {"allowed_origins": ["Ubuntu"]},
+                  "windows_apps": {"enabled": True, "allow_wine": True, "allow_vm": False, "allow_own_installers": False,
+                                   "allowed_apps": ["7zip"]}}} if CLOUD else {})
+    if a.startswith("obuntu-security backports"):
+        return j({"backports_suite_enabled": False, "index": "cached (offline)", "notices": [{"state": "no-backport-yet"}, {"state": "backport-available"}]})
+    if a == "obuntu-vpn status --json": return j({"active": [], "all": [{"name": "Office VPN", "type": "wireguard", "active": False}]})
+    if a == "obuntu-remote status --json": return j({"active": False})
+    if a == "obuntu-phone status --json": return j({"enabled": False, "devices": []})
+    if a == "obuntu-winapp list --json": return j([{"id": "7zip", "name": "7-Zip", "backend": "wine", "runs_with": "wine", "allowed": True}])
+    if a == "obuntu-winapp doctor --json": return j([{"id": "wine", "status": "ok", "message": "Wine is installed (wine-9.0)"}])
+    if a.startswith("lpstat"): return 0, "printer Front-Desk is idle.  enabled since Mon\nsystem default destination: Front-Desk\n"
+    if a.startswith("systemctl is-active ssh"): return 0, "active\n"
+    if a.startswith("lsblk"): return 0, "disk\npart\n"
+    if a.startswith("uname"): return 0, "7.0.0-test\n"
+    if a in ("obuntu-directory users --json", "pkexec obuntu-directory users --json"):
+        return j([{"name": "robin", "enabled": True, "display": "Robin Example", "groups": ["staff"]},
+                  {"name": "sam", "enabled": False, "display": "Sam Example", "groups": []}])
+    if a in ("obuntu-directory groups --json", "pkexec obuntu-directory groups --json"): return j([{"name": "staff", "members": ["robin"]}])
+    if a in ("obuntu-directory computers --json", "pkexec obuntu-directory computers --json"):
+        return j([{"name": "PC-001", "dns": "pc-001.example.test", "os": "Obuntu 26.04", "enabled": True, "created": "2026-12-01"}])
+    return 127, ""
+
+
+def which(n):
+    if SC == "none" and n in ("obuntu-directory", "obuntu-winapp"): return None
+    if SC == "nodir" and n in ("obuntu-directory", "obuntu-winapp"): return None
+    return "/fake/" + n
+
+
+def main(argv):
+    if argv[:2] == ["center", "data"]:
+        sec = argv[2]
+        ctx = Fake(run=answers, which=which, home=str(HOME), env={"USER": "alex"}, admin="--admin" in argv)
+        print(json.dumps(center.build(sec, ctx)))
+        return 0
+    if argv[:2] == ["center", "evidence"]:
+        print("Evidence exported to: /home/alex/obuntu-evidence-test")
+        return 0
+    if argv[:2] == ["center", "lookup"]:
+        print("Person: " + (argv[2] if len(argv) > 2 else "?") + "  (Alex Example)\nGroups: users, sudo")
+        return 0
+    if argv[:1] == ["leave"]:
+        print("left the organisation (fake)")
+        return 0
+    print("obuntu-enterprise (fake): " + " ".join(argv))
+    return 0
+
+
+sys.exit(main(sys.argv[1:]))

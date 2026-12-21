@@ -15,7 +15,7 @@ source /usr/local/lib/obuntu/sh/common.sh
 SELF="/usr/local/bin/obuntu-formats"
 [[ -x "$SELF" ]] || SELF="$(readlink -f "$0")"
 VARS=(LC_TIME LC_NUMERIC LC_MONETARY LC_PAPER LC_MEASUREMENT)
-gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; }
+gui() { [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) ]]; }
 
 # Current system locale as VAR=value lines (from localectl, falling back to /etc/default/locale)
 current() {

@@ -25,11 +25,19 @@ SELF="/usr/local/bin/obuntu-hibernate"
 [[ -x "$SELF" ]] || SELF="$(readlink -f "$0")"
 GRUB_CFG=/etc/default/grub.d/obuntu-hibernate.cfg
 INITRAMFS_CFG=/etc/initramfs-tools/conf.d/resume
+# Ubuntu 26.04 builds the initramfs with dracut, which ignores initramfs-tools' RESUME= and,
+# for a host-only image, leaves its resume module out while the running kernel has no resume
+# device: without this file the PC would never resume from hibernation.
+DRACUT_CFG=/etc/dracut.conf.d/90-obuntu-hibernate.conf
 STATE=/var/lib/obuntu/hibernate.env          # size before setup (for remove)
 RESUME_STATE=/var/lib/obuntu/hibernate-resume.env  # file/inode/offset written by setup (world-readable)
 LOG=/var/log/obuntu/hibernate.log
 DEFAULT_SWAPFILE=/swapfile
 MARGIN_GB=2   # keep this much free on / after growing the swap file
+
+uses_dracut() { command -v dracut >/dev/null 2>&1; }
+# The file that puts resume into this system's initramfs
+initramfs_cfg() { if uses_dracut; then echo "$DRACUT_CFG"; else echo "$INITRAMFS_CFG"; fi; }
 
 gib() { echo $(( ($1 + 1073741823) / 1073741824 )); }
 
@@ -131,7 +139,7 @@ collect() {
   fi
   CUR_RESUME=$(cmdline_arg resume); CUR_OFFSET=$(cmdline_arg resume_offset)
   SYS_RESUME=$(cat /sys/power/resume 2>/dev/null || echo 0:0)
-  CONFIGURED=no; [[ -f "$GRUB_CFG" && -f "$INITRAMFS_CFG" ]] && CONFIGURED=yes
+  CONFIGURED=no; [[ -f "$GRUB_CFG" && -f "$(initramfs_cfg)" ]] && CONFIGURED=yes
   BLOCKED=""
   if [[ "$LOCKDOWN" != none ]]; then
     local why=""; [[ "$SB" == enabled ]] && why=", because Secure Boot is enabled"
@@ -176,7 +184,7 @@ PY
   echo "Free on /:        $(( ROOT_FREE / 1073741824 )) GB"
   echo "Root filesystem:  ${ROOT_FSTYPE} UUID=${ROOT_UUID}"
   echo "resume_offset:    ${OFFSET:-n/a} (boot now uses: resume=${CUR_RESUME:-unset} resume_offset=${CUR_OFFSET:-unset})"
-  echo "Boot/initramfs:   $( [[ "$CONFIGURED" == yes ]] && echo "configured ($GRUB_CFG, $INITRAMFS_CFG)" || echo "not configured")"
+  echo "Boot/initramfs:   $( [[ "$CONFIGURED" == yes ]] && echo "configured ($GRUB_CFG, $(initramfs_cfg))" || echo "not configured")"
   nvidia_note | sed 's/^/NVIDIA:           /'
   if [[ -n "$BLOCKED" ]]; then
     echo; echo "Blocked: $BLOCKED"
@@ -217,7 +225,11 @@ plan_setup() {
   fi
   echo "  2. resume=UUID=${ROOT_UUID} resume_offset=<first extent of ${file} after step 1$( [[ -n "$OFFSET" && $grow -eq 0 ]] && echo ", now ${OFFSET}")>"
   echo "     written to ${GRUB_CFG} (appended to GRUB_CMDLINE_LINUX_DEFAULT), then update-grub"
-  echo "  3. RESUME=UUID=${ROOT_UUID} written to ${INITRAMFS_CFG}, then update-initramfs -u -k all"
+  if uses_dracut; then
+    echo "  3. dracut's resume module added in ${DRACUT_CFG}, then update-initramfs -u -k all"
+  else
+    echo "  3. RESUME=UUID=${ROOT_UUID} written to ${INITRAMFS_CFG}, then update-initramfs -u -k all"
+  fi
   if grep -q '^nvidia ' /proc/modules; then
     echo "  4. NVIDIA: make sure nvidia-hibernate.service is enabled (saves video memory)"
   fi
@@ -275,6 +287,11 @@ root_setup() {
     echo "r_size=$(file_size "$f")"; echo "r_offset=${off}"; } > "$RESUME_STATE"
   chmod 644 "$RESUME_STATE"
   mkdir -p "$(dirname "$GRUB_CFG")" "$(dirname "$INITRAMFS_CFG")"
+  if uses_dracut; then
+    mkdir -p "$(dirname "$DRACUT_CFG")"
+    printf '%s\n' "# Written by obuntu-hibernate setup: resume from the swap file (resume= on the kernel command line)" \
+      'add_dracutmodules+=" resume "' > "$DRACUT_CFG"
+  fi
   cat > "$GRUB_CFG" <<EOF
 # Obuntu: resume from hibernation (swap file ${f} on the encrypted root).
 # Written by obuntu-hibernate setup; remove with: obuntu-hibernate remove
@@ -301,6 +318,7 @@ root_remove() {
   local changed=0
   if [[ -f "$GRUB_CFG" ]]; then rm -f "$GRUB_CFG"; changed=1; log "Removed ${GRUB_CFG}."; fi
   if [[ -f "$INITRAMFS_CFG" ]]; then rm -f "$INITRAMFS_CFG"; changed=1; log "Removed ${INITRAMFS_CFG}."; fi
+  if [[ -f "$DRACUT_CFG" ]]; then rm -f "$DRACUT_CFG"; changed=1; log "Removed ${DRACUT_CFG}."; fi
   if (( changed )); then
     update-grub 2>&1 | tail -3
     update-initramfs -u -k all 2>&1 | tail -3
@@ -325,6 +343,7 @@ plan_remove() {
   echo "Hibernation remove plan"
   [[ -f "$GRUB_CFG" ]] && echo "  - delete ${GRUB_CFG}, update-grub" || echo "  - ${GRUB_CFG}: not present"
   [[ -f "$INITRAMFS_CFG" ]] && echo "  - delete ${INITRAMFS_CFG}, update-initramfs -u -k all" || echo "  - ${INITRAMFS_CFG}: not present"
+  [[ -f "$DRACUT_CFG" ]] && echo "  - delete ${DRACUT_CFG}, update-initramfs -u -k all"
   if [[ -r "$STATE" ]]; then
     # shellcheck disable=SC1090
     ( source "$STATE"; echo "  - swap file back to ${ORIG_SWAPFILE:-none (delete ${DEFAULT_SWAPFILE})} $( [[ -n "${ORIG_SWAPFILE:-}" ]] && echo "at $(gib "${ORIG_SIZE:-0}") GB")" )

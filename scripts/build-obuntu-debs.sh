@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Builds the 5 GPG-signable Obuntu Debian packages (Architecture: all) directly from overlay/:
+# Builds the 6 GPG-signable Obuntu Debian packages (Architecture: all) directly from overlay/:
 #   - obuntu-core        : base CLI, hardware tuning, memory/ZRAM, recovery, sync, project
-#   - obuntu-desktop     : Hyprland/Quickshell QML, 25 themes, appimage, connect, cursors, Plymouth splash, menu, hotkeys, greetd
+#   - obuntu-desktop     : Hyprland/Quickshell QML, 27 themes, appimage, connect, cursors, Plymouth splash, menu, hotkeys, greetd, setup GUI
 #   - obuntu-security    : obuntu-privacy, obuntu-trivy, obuntu-diag, qualys-check, telemetry pins, CE+ hardening
 #   - obuntu-ai          : obuntu-ai, obuntu-llm, obuntu-mcp, obuntu-computer*, obuntu-state/-do, obuntu-dictate, skills, llm-native
-#   - obuntu-workstation : meta-package pulling in all four (sudo apt install obuntu-workstation)
+#   - obuntu-phone       : OPTIONAL opt-in phone companion & polkit approval agent (NOT installed by default)
+#   - obuntu-workstation : meta-package pulling in core, desktop, security & AI (Suggests: obuntu-phone only)
 #
 # Preserves 100% genuine Ubuntu 26.04 LTS /etc/os-release and never overwrites official Ubuntu base files.
 set -euo pipefail
@@ -47,9 +48,12 @@ fi
 RELEASE_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["."])' "${ROOT_DIR}/.release-please-manifest.json" 2>/dev/null || true)"
 
 mkdir -p "${OUT_DIR}"
-# Remove any stale obuntu-*.deb before rebuilding (not obuntu-ai-studio / obuntu-s1: those are
-# built separately by build-ai-studio-deb.sh / build-gliff-deb.sh and land in the same folder)
-find "${OUT_DIR}" -maxdepth 1 -name 'obuntu-*.deb' ! -name 'obuntu-ai-studio_*' ! -name 'obuntu-s1_*' ! -name 'obuntu-gliff_*' -delete
+# Remove only stale copies of the 6 packages built by this script so separately
+# built or fetched companion packages in OUT_DIR (obuntu-ai-studio, obuntu-s1, obuntu-doctor,
+# obuntu-gliff, obuntu-console, obuntu-os/obuntu-ai model packages, etc.) stay intact.
+for pkg in obuntu-core obuntu-desktop obuntu-security obuntu-ai obuntu-phone obuntu-workstation; do
+  rm -f "${OUT_DIR}/${pkg}_"*.deb
+done
 
 python3 - "${OVERLAY_DIR}" "${OUT_DIR}" "${PKG_VERSION}" "${TRACKED_LIST}" "${RELEASE_VERSION}" <<'PY'
 import os
@@ -83,6 +87,35 @@ def classify(rel: str) -> str | None:
     if rel in POSTINST_MANAGED:
         return None
 
+    # --- obuntu-phone (standalone OPTIONAL opt-in package; never pulled in by default) ---
+    phone_exact = {
+        "usr/local/bin/obuntu-phone",
+        "usr/local/bin/obuntu-polkit-agent",
+        "etc/systemd/user/obuntu-phone.service",
+        "etc/systemd/user/obuntu-polkit-agent.service",
+    }
+    phone_prefixes = (
+        "usr/local/lib/obuntu/companion/",
+        "usr/share/obuntu/phone/",
+    )
+    if rel in phone_exact or rel.startswith(phone_prefixes):
+        return "obuntu-phone"
+
+    # --- obuntu-core explicit overrides (PQC crypto & Kernel 7.0 hardening shipped in core) ---
+    core_exact = {
+        "etc/ssl/obuntu-pqc.cnf",
+        "etc/ssh/ssh_config.d/99-obuntu-pqc.conf",
+        "etc/ssh/sshd_config.d/99-obuntu-pqc.conf",
+        "etc/modprobe.d/99-obuntu-hardening.conf",
+        "etc/default/grub.d/99-obuntu-hardening.cfg",
+        "usr/local/bin/obuntu-crypto",
+        "usr/local/lib/obuntu/security/pqc_crypto.py",
+        "usr/local/lib/obuntu/security/pqc_crypto_tests.py",
+        "usr/local/lib/obuntu/security/pqc_vpn_luks_tests.py",
+    }
+    if rel in core_exact:
+        return "obuntu-core"
+
     # --- obuntu-ai ---
     ai_exact = {
         "etc/obuntu/ai-policy.toml",
@@ -106,8 +139,10 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-ai-accounts",
         "usr/local/bin/obuntu-voice-models",
         "usr/local/bin/obuntu-voice",
+        "usr/local/bin/obuntu-voice-profiles",
         "etc/systemd/user/obuntu-voice-listen.service",
         "etc/systemd/user/obuntu-dictate.service",
+        "etc/systemd/user/obuntu-doctor.service",
     }
     ai_prefixes = (
         "etc/obuntu/llm-profiles/",
@@ -116,6 +151,7 @@ def classify(rel: str) -> str | None:
         "usr/local/lib/obuntu/voice/",
         "usr/share/obuntu/llm-native/",
         "usr/share/obuntu/skills/",
+        "usr/share/obuntu/ai/",
     )
     if rel in ai_exact or rel.startswith(ai_prefixes):
         return "obuntu-ai"
@@ -127,14 +163,28 @@ def classify(rel: str) -> str | None:
         "etc/apparmor.d/obuntu.tesseract",
         "etc/apparmor.d/obuntu.tumblerd",
         "etc/apparmor.d/obuntu.imv",
+        "etc/apparmor.d/obuntu.polkit-agent",
         "etc/apparmor.d/abstractions/obuntu-decoder-secrets",
         "etc/apt/preferences.d/60-obuntu-security-backports",
         "etc/apt/sources.list.d/obuntu-security-backports.sources",
         "usr/local/lib/obuntu/sh/obuntu-confine",
         "usr/local/bin/obuntu-enterprise",
+        "usr/local/bin/obuntu-enterprise-center",
         "usr/local/bin/obuntu-policy",
+        "usr/local/bin/obuntu-laps",
+        "usr/local/bin/obuntu-directory",
+        "usr/share/polkit-1/actions/org.obuntu.directory.policy",
+        "etc/systemd/system/obuntu-directory-sweep.service",
+        "etc/systemd/system/obuntu-directory-sweep.timer",
+        "etc/systemd/system/obuntu-directory-maintenance.service",
+        "etc/systemd/system/obuntu-directory-maintenance.timer",
+        "usr/local/bin/obuntu-tunnel",
         "etc/systemd/system/obuntu-policy.service",
         "etc/systemd/system/obuntu-policy.timer",
+        "etc/systemd/system/obuntu-laps.service",
+        "etc/systemd/system/obuntu-laps.timer",
+        "etc/systemd/system/obuntu-cloud.service",
+        "etc/systemd/system/obuntu-cloud.timer",
         "etc/apt/apt.conf.d/51obuntu-instant-upgrades",
         "etc/apt/apt.conf.d/52obuntu-auto-upgrades",
         "etc/apt/apt.conf.d/85obuntu-trivy-watch",
@@ -164,6 +214,17 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-clipboard",
         "usr/local/bin/obuntu-clipboard-daemon",
         "usr/local/bin/obuntu-diag",
+        # Optional antivirus (Off by default; nothing here is enabled until a mode is chosen)
+        "usr/local/bin/obuntu-malware",
+        "usr/local/bin/obuntu-malware-scan",
+        "usr/share/polkit-1/actions/org.obuntu.malware.policy",
+        "etc/systemd/system/obuntu-malware-onaccess.service",
+        "etc/systemd/system/obuntu-malware-rootkit.service",
+        "etc/systemd/system/obuntu-malware-rootkit.timer",
+        "etc/systemd/system/obuntu-malware-scan.service",
+        "etc/systemd/system/obuntu-malware-scan.timer",
+        "etc/systemd/system/obuntu-malware-update.service",
+        "etc/systemd/system/obuntu-malware-update.timer",
         "usr/local/bin/obuntu-privacy",
         "usr/local/bin/obuntu-qualys-check",
         "usr/local/bin/obuntu-security",
@@ -171,6 +232,7 @@ def classify(rel: str) -> str | None:
     }
     sec_prefixes = (
         "usr/local/lib/obuntu/enterprise/",
+        "usr/local/lib/obuntu/directory/",
         "usr/local/lib/obuntu/security/",
         "usr/share/obuntu/enterprise/",
         "etc/brave/policies/",
@@ -206,6 +268,8 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-reminder",
         "usr/local/bin/obuntu-session",
         "usr/local/bin/obuntu-setup",
+        "usr/local/bin/obuntu-setup-gui",
+        "usr/share/applications/obuntu-setup-gui.desktop",
         "usr/local/lib/obuntu/sh/pro-attach",
         "usr/local/lib/obuntu/sh/update-user-tools.sh",
         "usr/local/bin/obuntu-share",
@@ -218,6 +282,8 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-bar",
         "usr/local/bin/obuntu-notify-ctl",
         "usr/local/bin/obuntu-screensaver",
+        "usr/local/bin/obuntu-lockwatch",
+        "usr/local/bin/obuntu-idle-lock",
         "usr/local/bin/obuntu-wallpaper",
         "usr/local/bin/obuntu-font",
         "usr/local/bin/obuntu-icons",
@@ -229,6 +295,15 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-toggle",
         "usr/local/bin/obuntu-transcode",
         "usr/local/bin/obuntu-webapp",
+        "usr/local/bin/obuntu-android",
+        "usr/share/applications/obuntu-apk-install.desktop",
+        "usr/local/bin/obuntu-winapp",
+        "usr/share/applications/obuntu-winapp-install.desktop",
+        "usr/share/applications/obuntu-winapp-open.desktop",
+        "etc/systemd/system/obuntu-winvm.service",
+        "etc/systemd/system/obuntu-winvm-idle.service",
+        "etc/polkit-1/rules.d/50-obuntu-winvm.rules",
+        "usr/share/polkit-1/actions/org.obuntu.winapp.policy",
         "usr/local/lib/obuntu/sh/apply-branding.sh",
         "usr/local/lib/obuntu/sh/init-user.sh",
         "usr/local/lib/obuntu/sh/session-env.sh",
@@ -237,21 +312,32 @@ def classify(rel: str) -> str | None:
         "usr/local/lib/obuntu/sh/network-handover.sh",
         "usr/share/applications/obuntu-appimage-handler.desktop",
         "usr/share/applications/obuntu-deb-install.desktop",
+        "usr/share/applications/dev.obuntu.ai.desktop",
         "usr/share/applications/zen.desktop",
         "usr/local/bin/obuntu-zen",
         "usr/local/bin/obuntu-display",
         "usr/local/bin/obuntu-form",
         "usr/local/bin/obuntu-task",
         "usr/local/bin/obuntu-dock",
+        "usr/local/bin/obuntu-spacedock",
         "usr/local/bin/obuntu-window",
+        "etc/systemd/user/obuntu-window-gestures.service",
+        "usr/local/bin/obuntu-expose",
         "etc/systemd/user/obuntu-tailscale-places.service",
         "etc/systemd/user/obuntu-tailscale-places.timer",
         "usr/local/bin/obuntu-deb-install",
+        "usr/local/bin/xdg-terminal-exec",
+        "usr/local/bin/obuntu-flea-setup",
         "usr/share/mime/packages/obuntu-appimage.xml",
         "usr/share/wayland-sessions/obuntu.desktop",
     }
     desk_prefixes = (
         "usr/local/lib/obuntu/desktop/",
+        "usr/local/lib/obuntu/installer/",
+        "usr/local/lib/obuntu/spacedock/",
+        "usr/local/lib/obuntu/android/",
+        "usr/local/lib/obuntu/winapp/",
+        "usr/share/obuntu/winapp/",
         "usr/share/obuntu/migrations/",
         "usr/local/share/fonts/",
         "usr/share/icons/",
@@ -266,6 +352,7 @@ def classify(rel: str) -> str | None:
         "usr/share/obuntu/menu/",
         "usr/share/obuntu/quickshell/",
         "usr/share/obuntu/themes/",
+        "usr/share/obuntu/flea/",
         "usr/share/obuntu/thunar/",
         "usr/share/obuntu/waybar/",
     )
@@ -304,13 +391,25 @@ def enable_units_sh(*units: str) -> str:
 
 PACKAGES = {
     "obuntu-core": {
-        "depends": "bash, python3, jq, curl",
+        # obuntu-doctor: the native (Rust) Doctor, built by scripts/build-ai-studio-deb.sh and served from the same APT
+        # repo, so every fresh install and `apt upgrade` gets /usr/bin/obuntu-doctor.
+        # cpio: Ubuntu 26.04 satisfies dracut-core with 3cpio, leaving /usr/bin/cpio absent even though
+        # /usr/lib/dracut/dracut-initramfs-restore invokes `cpio -id` on shutdown (breaking LUKS2 pivot-root).
+        "depends": "bash, python3, jq, curl, cpio, obuntu-doctor",
         "description": "Obuntu core CLI, adaptive hardware tuning, ZRAM/OOMD memory & recovery tools\n"
                        " Genuine Ubuntu 26.04 LTS userland utilities maintained via Obuntu signed APT.",
         "postinst": """#!/bin/sh
 set -e
 if [ "$1" = "configure" ]; then
-""" + enable_units_sh("obuntu-hardware-tune.service", "obuntu-monitor.timer") + """fi
+  # Clean up old multi-user.target symlink that caused an ordering cycle with power-profiles-daemon
+  rm -f /etc/systemd/system/multi-user.target.wants/obuntu-cooling.service
+""" + enable_units_sh("obuntu-hardware-tune.service", "obuntu-monitor.timer", "obuntu-cooling.service", "obuntu-fail2ban-ssh.path") + """  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl is-enabled --quiet obuntu-cooling.service 2>/dev/null && systemctl restart obuntu-cooling.service 2>/dev/null || true
+    command -v sysctl >/dev/null 2>&1 && sysctl --system >/dev/null 2>&1 || true
+    command -v systemd-tmpfiles >/dev/null 2>&1 && systemd-tmpfiles --create /etc/tmpfiles.d/obuntu-zswap.conf >/dev/null 2>&1 || true
+    command -v udevadm >/dev/null 2>&1 && udevadm control --reload-rules >/dev/null 2>&1 || true
+  fi
+fi
 exit 0
 """,
     },
@@ -318,15 +417,15 @@ exit 0
         "depends": (
             f"obuntu-core (= {version}), quickshell, qt6-wayland, mako-notifier, zenity, qrencode, wl-clipboard, brightnessctl, libnotify-bin, "
             # Runtime tools the shell/scripts call; listed here so `apt upgrade` machines get them too.
-            "alsa-utils, alsa-ucm-conf, locales, less, rfkill, wlsunset, xdg-desktop-portal-hyprland, hyprpolkitagent, "
+            "alsa-utils, alsa-ucm-conf, locales, less, rfkill, wlsunset, pulseaudio-utils, x11-xserver-utils, xdg-desktop-portal-hyprland, hyprpolkitagent, pkexec, "
             "wtype, grim, slurp, jq, python3-dbus"
         ),
         # Window title bars (obuntu-titlebars); optional, the desktop works without it
         # Kept lean ("Bare"): title bars, QR decode, pactl (mic+desktop audio, OpenWhispr) and Ghostty.
-        "recommends": "hyprland-plugin-hyprbars, python3-pil, pulseaudio-utils, ghostty, x11-xserver-utils, network-manager-openvpn, libsecret-tools, vainfo",
+        "recommends": "obuntu-flea, hyprland-plugin-hyprbars, python3-pil, pulseaudio-utils, ghostty, network-manager-openvpn, libsecret-tools, vainfo",
         # Used when present: webcam overlay (mpv), monitor brightness (ddcutil), rootless Podman (uidmap)
         "suggests": "mpv, ddcutil, uidmap",
-        "description": "Obuntu Hyprland + Quickshell desktop shell, 25 themes, cursors & Plymouth splash\n"
+        "description": "Obuntu Hyprland + Quickshell desktop shell, 27 themes, cursors & Plymouth splash\n"
                        " Zero-GNOME, zero-XFCE Wayland desktop layer for genuine Ubuntu 26.04 LTS.",
         "postinst": """#!/bin/sh
 set -e
@@ -354,10 +453,14 @@ exit 0
     },
     "obuntu-security": {
         "depends": f"obuntu-core (= {version}), python3, jq",
-        "recommends": "python3-cryptography",
+        "recommends": "python3-cryptography, mokutil, openssl",
         # Installed on demand by obuntu-enterprise, so Bare installs stay lean
         "suggests": "realmd, sssd, sssd-ad, sssd-ipa, sssd-ldap, sssd-tools, libnss-sss, libpam-sss, adcli, "
-                    "samba-common-bin, krb5-user, freeipa-client, usbguard, minisign",
+                    "samba-common-bin, krb5-user, freeipa-client, usbguard, minisign, smbclient, "
+                    # Obuntu Directory server (optional; the setup wizard installs these on the server only)
+                    "samba-ad-dc, samba-ad-provision, samba-dsdb-modules, ldb-tools, chrony, qrencode, "
+                    # optional antivirus (obuntu-malware installs them only when Light/Full is chosen)
+                    "clamav, clamav-freshclam, clamav-daemon, clamdscan, rkhunter",
         "description": "Obuntu zero-telemetry privacy controls, Trivy/USN/KEV scanner & CE+ diagnostics\n"
                        " Turns off known Canonical, browser and CLI telemetry and Cyber Essentials Plus checks.",
         "postinst": """#!/bin/sh
@@ -377,18 +480,39 @@ if [ "$1" = "configure" ]; then
   fi
   mkdir -p /etc/obuntu/managed
   [ -e /etc/obuntu/managed/hypridle.conf ] || printf '# No managed screen-lock policy.\\n' > /etc/obuntu/managed/hypridle.conf
-""" + enable_units_sh("obuntu-instant-update.timer", "obuntu-diagnostics.timer", "obuntu-policy.timer") + """fi
+""" + enable_units_sh("obuntu-instant-update.timer", "obuntu-diagnostics.timer", "obuntu-policy.timer", "obuntu-cloud.timer") + """fi
 exit 0
 """,
     },
     "obuntu-ai": {
-        "depends": f"obuntu-core (= {version}), waypilot-core, python3",
+        "depends": f"obuntu-core (= {version}), waypilot-core, python3, python3-cryptography",
+        # agentd's event loop (GLib), the accessibility reader (AT-SPI) and the optional
+        # agent input device rule (setfacl) — the agent layer itself stays off by default;
+        # python3-onnxruntime (+ numpy) runs the on-device screen element detector (without it that
+        # Pilot source is silently off), libonnxruntime1.23 the S1 command model
+        "recommends": "python3-gi, gir1.2-atspi-2.0, acl, python3-onnxruntime, python3-numpy, systemd-coredump",
         "description": "Obuntu local AI hub, obuntu-llm 4-tier GGUF splitter, MCP server & Wayland computer control\n"
                        " Includes hardware-tuned LLM profiles, native C/C++ microbench, OpenWhisper & skills.",
         "postinst": """#!/bin/sh
 set -e
 if [ "$1" = "configure" ]; then
   find /usr/local/lib/obuntu -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
+fi
+exit 0
+""",
+    },
+    "obuntu-phone": {
+        "depends": f"obuntu-core (= {version}), python3, python3-cryptography",
+        "recommends": "qrencode, python3-gi",
+        "breaks": f"obuntu-ai (<< {version})",
+        "replaces": f"obuntu-ai (<< {version})",
+        "description": "Obuntu optional phone companion & remote approval agent (opt-in)\n"
+                       " Pair a phone over encrypted LAN/Tailscale for status, quick actions & polkit approvals.\n"
+                       " Optional package: not installed by default on Bare or Workstation installs.",
+        "postinst": """#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+  find /usr/local/lib/obuntu/companion -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
 fi
 exit 0
 """,
@@ -400,6 +524,7 @@ exit 0
             f"obuntu-security (= {version}), "
             f"obuntu-ai (= {version})"
         ),
+        "suggests": "obuntu-phone",
         "description": "Obuntu complete workstation metapackage (core, desktop, security, AI)\n"
                        " Installs the full Obuntu workstation suite on genuine Ubuntu 26.04 LTS.",
         "postinst": None,
@@ -473,6 +598,7 @@ with tempfile.TemporaryDirectory(prefix="obuntu-debs-") as td:
                 if (
                     rel_s.startswith("usr/local/bin/obuntu")
                     or rel_s == "etc/grub.d/41_obuntu_snapshots"
+                    or rel_s.startswith("usr/lib/systemd/system-sleep/")
                     # lib/obuntu scripts and modules (not computer/, not package __init__.py)
                     or (rel_s.startswith("usr/local/lib/obuntu/") and not rel_s.startswith("usr/local/lib/obuntu/computer/")
                         and not rel_s.endswith("/__init__.py") and (rel_s.endswith(".sh") or rel_s.endswith(".py")))
@@ -500,6 +626,8 @@ with tempfile.TemporaryDirectory(prefix="obuntu-debs-") as td:
             f"Depends: {meta['depends']}\n"
             + (f"Recommends: {meta['recommends']}\n" if meta.get("recommends") else "")
             + (f"Suggests: {meta['suggests']}\n" if meta.get("suggests") else "")
+            + (f"Breaks: {meta['breaks']}\n" if meta.get("breaks") else "")
+            + (f"Replaces: {meta['replaces']}\n" if meta.get("replaces") else "")
             + f"Description: {meta['description']}\n"
         )
         (debian_dir / "control").write_text(control, encoding="utf-8")
@@ -534,5 +662,5 @@ with tempfile.TemporaryDirectory(prefix="obuntu-debs-") as td:
 
 if skipped_untracked:
     print(f"[obuntu-debs] Left out {skipped_untracked} untracked overlay file(s).", file=sys.stderr)
-print(f"[obuntu-debs] Built 5 signed-ready packages from {total_files} overlay files ({skipped_postinst} managed via postinst).")
+print(f"[obuntu-debs] Built {len(PACKAGES)} signed-ready packages from {total_files} overlay files ({skipped_postinst} managed via postinst).")
 PY

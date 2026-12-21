@@ -7,10 +7,76 @@
 #   obuntu-osd fine-steps [on|off|toggle|status]     1% brightness steps instead of 5%
 # Pop-ups replace each other and stay out of the notification history.
 set -euo pipefail
-source /usr/local/lib/obuntu/sh/common.sh
+_COMMON_SH="/usr/local/lib/obuntu/sh/common.sh"
+[[ -f "$_COMMON_SH" ]] || _COMMON_SH="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/obuntu/sh/common.sh"
+# shellcheck source=/dev/null
+source "$_COMMON_SH"
 
 OSD_CONF="${OBUNTU_USER_CONFIG}/osd.conf"
 RUNTIME="${XDG_RUNTIME_DIR:-/tmp}/obuntu"
+
+is_headphone_sink() {
+  local hint="${OBUNTU_OSD_PORT_HINT:-}"
+  if [[ -n "$hint" ]]; then
+    [[ "${hint,,}" =~ headphone|headset|earpiece|handsfree|hands-free ]]
+    return $?
+  fi
+
+  local sink="" info="" active_port="" form_factor="" icon_name=""
+  if command -v pactl >/dev/null 2>&1; then
+    sink="$(pactl get-default-sink 2>/dev/null || true)"
+    if [[ -n "$sink" ]]; then
+      info="$(pactl list sinks 2>/dev/null | awk -v target="$sink" '
+        /^Sink #[0-9]+/ { in_sink = 0; next }
+        /^[[:space:]]*Name:[[:space:]]*/ {
+          sub(/^[[:space:]]*Name:[[:space:]]*/, "")
+          in_sink = ($0 == target)
+          next
+        }
+        !in_sink { next }
+        /^[[:space:]]*Active Port:[[:space:]]*/ {
+          sub(/^[[:space:]]*Active Port:[[:space:]]*/, "")
+          port = $0
+          next
+        }
+        /device\.form_factor[[:space:]]*=/ {
+          v = $0; sub(/^.*=[[:space:]]*"?/, "", v); sub(/"?[[:space:]]*$/, "", v)
+          ff = v
+          next
+        }
+        /device\.icon_name[[:space:]]*=/ {
+          v = $0; sub(/^.*=[[:space:]]*"?/, "", v); sub(/"?[[:space:]]*$/, "", v)
+          icon = v
+          next
+        }
+        END { printf "%s\037%s\037%s\n", port, ff, icon }
+      ' || true)"
+      IFS=$'\x1f' read -r active_port form_factor icon_name <<<"$info"
+      if [[ "${active_port,,}" =~ headphone|headset|earpiece|handsfree|hands-free ]]; then
+        return 0
+      fi
+      if [[ "$sink" == bluez_output* ]] && \
+         [[ "${form_factor,,}" =~ headphone|headset|earpiece|handsfree|hands-free || "${icon_name,,}" =~ headphone|headset ]]; then
+        return 0
+      fi
+      return 1
+    fi
+  fi
+
+  if command -v wpctl >/dev/null 2>&1; then
+    info="$(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null || true)"
+    if [[ -n "$info" ]]; then
+      sink="$(awk -F'"' '/node\.name[[:space:]]*=/{print $2; exit}' <<<"$info")"
+      form_factor="$(awk -F'"' '/device\.form_factor[[:space:]]*=/{print $2; exit}' <<<"$info")"
+      icon_name="$(awk -F'"' '/device\.icon-name[[:space:]]*=/{print $2; exit}' <<<"$info")"
+      if [[ "$sink" == bluez_output* ]] && \
+         [[ "${form_factor,,}" =~ headphone|headset|earpiece|handsfree|hands-free || "${icon_name,,}" =~ headphone|headset ]]; then
+        return 0
+      fi
+    fi
+  fi
+  return 1
+}
 
 osd_notify() {
   # osd_notify <tag> <title> <body> [percent]
@@ -18,7 +84,13 @@ osd_notify() {
   # Prefer the shell's own OSD: click-through, never takes focus, so repeated key
   # presses don't fight with pop-ups. Fall back to a notification without the shell.
   local cfg=/usr/share/obuntu/quickshell/shell.qml kind="$tag"
-  [[ "$tag" == volume && "$body" == *[Mm]uted* ]] && kind=mute
+  if [[ "$tag" == volume ]]; then
+    if is_headphone_sink; then
+      [[ "$body" == *[Mm]uted* ]] && kind=headphones_mute || kind=headphones
+    else
+      [[ "$body" == *[Mm]uted* ]] && kind=mute
+    fi
+  fi
   [[ "$tag" == mic && "$body" == *[Mm]uted* ]] && kind=micmute
   if command -v qs >/dev/null 2>&1 && pgrep -u "$(id -u)" -f "quickshell.*shell.qml|qs .*shell.qml" >/dev/null 2>&1; then
     local p=-1; [[ "$pct" =~ ^[0-9]+$ ]] && p="$pct"
@@ -41,6 +113,22 @@ step_for() {
 }
 
 has_backlight() { brightnessctl -c backlight -m >/dev/null 2>&1 && [[ -n "$(brightnessctl -c backlight -m 2>/dev/null)" ]]; }
+
+# Set a backlight/LED level as the signed-in user. logind lets the active session's user
+# change it without being in the "video" group; brightnessctl alone needs that group (or
+# root) and fails silently, so the brightness keys did nothing. Order: direct write when
+# allowed, then logind, then brightnessctl.
+set_level() {   # set_level CLASS DEVICE VALUE
+  local cls="$1" dev="$2" val="$3"
+  if [[ -w "/sys/class/${cls}/${dev}/brightness" ]] && echo "$val" > "/sys/class/${cls}/${dev}/brightness" 2>/dev/null; then
+    return 0
+  fi
+  if command -v busctl >/dev/null 2>&1 && busctl call org.freedesktop.login1 /org/freedesktop/login1/session/auto \
+       org.freedesktop.login1.Session SetBrightness ssu "$cls" "$dev" "$val" >/dev/null 2>&1; then
+    return 0
+  fi
+  brightnessctl -q -c "$cls" -d "$dev" set "$val" >/dev/null 2>&1
+}
 
 # ---- external monitors (DDC/CI); silently skipped without ddcutil or i2c access ----
 ddc_displays() {
@@ -85,15 +173,42 @@ brightness_show() {
   fi
 }
 
+brightness_set() {
+  local pct="${1:-}" quiet=0
+  shift || true
+  for _a in "$@"; do [[ "$_a" == "--quiet" ]] && quiet=1; done
+  [[ "$pct" =~ ^[0-9]+$ ]] || { echo "Usage: obuntu-osd brightness set <1-100> [--quiet]" >&2; return 2; }
+  (( pct < 1 )) && pct=1
+  (( pct > 100 )) && pct=100
+  if has_backlight; then
+    local line name max min new
+    line="$(brightnessctl -c backlight -m 2>/dev/null | head -n1)"
+    name="$(cut -d, -f1 <<<"$line")"; max="$(cut -d, -f5 <<<"$line")"
+    [[ -n "$name" && "$max" =~ ^[0-9]+$ && "$max" -gt 0 ]] || return 1
+    min=$(( max / 100 > 1 ? max / 100 : 1 ))
+    new=$(( (max * pct + 50) / 100 ))
+    (( new < min )) && new=$min
+    (( new > max )) && new=$max
+    set_level backlight "$name" "$new" || return 1
+    (( quiet )) || brightness_show
+  fi
+}
+
 brightness_change() {
   local dir="$1"; shift
   local step sign ext pct max
   step="$(step_for "$@")"
   sign="+"; [[ "$dir" == "down" ]] && sign="-"
   if has_backlight; then
-    max="$(brightnessctl -c backlight max 2>/dev/null || echo 100)"
+    local line name cur min new
+    line="$(brightnessctl -c backlight -m 2>/dev/null | head -n1)"
+    name="$(cut -d, -f1 <<<"$line")"; cur="$(cut -d, -f3 <<<"$line")"; max="$(cut -d, -f5 <<<"$line")"
     # Never go fully black: keep at least 1% of the panel's range
-    brightnessctl -q -c backlight --min-value="$(( max / 100 > 1 ? max / 100 : 1 ))" set "${step}%${sign}" >/dev/null 2>&1 || true
+    min=$(( max / 100 > 1 ? max / 100 : 1 ))
+    new=$(( cur ${sign} max * step / 100 ))
+    (( new < min )) && new=$min
+    (( new > max )) && new=$max
+    set_level backlight "$name" "$new" || true
     brightness_show
     # External monitors follow in the background (DDC is slow)
     if command -v ddcutil >/dev/null 2>&1; then
@@ -129,27 +244,38 @@ external_change() {
 
 kbd() {
   local dev=(-d '*kbd_backlight*')
-  local line cur max pct
+  local line cur max pct quiet=0
+  for _a in "$@"; do [[ "$_a" == "--quiet" ]] && quiet=1; done
   line="$(brightnessctl "${dev[@]}" -m 2>/dev/null | head -n1)"
   if [[ -z "$line" ]]; then
-    osd_notify kbd "Keyboard Backlight" "No keyboard backlight found"
+    (( quiet )) || osd_notify kbd "Keyboard Backlight" "No keyboard backlight found"
     return 0
   fi
+  local name
+  name="$(cut -d, -f1 <<<"$line")"
   max="$(cut -d, -f5 <<<"$line")"
   cur="$(cut -d, -f3 <<<"$line")"
   case "${1:-}" in
-    up)   brightnessctl -q "${dev[@]}" set 1+ >/dev/null 2>&1 || true ;;
-    down) brightnessctl -q "${dev[@]}" -n 0 set 1- >/dev/null 2>&1 || true ;;
+    up)   set_level leds "$name" "$(( cur + 1 > max ? max : cur + 1 ))" || true ;;
+    down) set_level leds "$name" "$(( cur - 1 < 0 ? 0 : cur - 1 ))" || true ;;
+    set)
+      local lvl="${2:-0}"
+      [[ "$lvl" =~ ^[0-9]+$ ]] || { echo "Usage: obuntu-osd kbd set <level> [--quiet]" >&2; return 2; }
+      (( lvl < 0 )) && lvl=0
+      (( lvl > max )) && lvl=$max
+      set_level leds "$name" "$lvl" || return 1
+      ;;
     toggle)
       mkdir -p -m 0700 "$RUNTIME"
       if [[ "$cur" -gt 0 ]]; then
         echo "$cur" > "${RUNTIME}/kbd-backlight.last"
-        brightnessctl -q "${dev[@]}" -n 0 set 0 >/dev/null 2>&1 || true
+        set_level leds "$name" 0 || true
       else
-        brightnessctl -q "${dev[@]}" set "$(cat "${RUNTIME}/kbd-backlight.last" 2>/dev/null || echo "$max")" >/dev/null 2>&1 || true
+        set_level leds "$name" "$(cat "${RUNTIME}/kbd-backlight.last" 2>/dev/null || echo "$max")" || true
       fi
       ;;
   esac
+  (( quiet )) && return 0
   line="$(brightnessctl "${dev[@]}" -m 2>/dev/null | head -n1)"
   cur="$(cut -d, -f3 <<<"$line")"
   pct="$(cut -d, -f4 <<<"$line" | tr -d '%')"
@@ -192,11 +318,12 @@ case "$kind" in
   brightness)
     case "${2:-}" in
       up|down) brightness_change "$2" "${@:3}" ;;
+      set)     brightness_set "${3:-}" "${@:4}" ;;
       *) brightness_show ;;
     esac
     ;;
   kbd|keyboard|kbd-backlight)
-    kbd "${2:-}"
+    kbd "${@:2}"
     ;;
   external|monitor|ddc)
     external_change "${2:-}" "${@:3}"

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
 Obuntu Unified Command Menu (Super + Space)
-Renders the Obuntu Go... command hierarchy (Apps, Appearance,
-Trigger, Setup, Install, Remove, Update, Learn, System) with breadcrumb
-navigation (<- Back) via Fuzzel / FZF or native Quickshell IPC.
+Renders the Obuntu menu: nine job groups (Apps, Connect, Look & feel, AI & voice,
+Capture, Devices, Privacy & security, System, Help) with breadcrumb navigation
+(<- Back) via Fuzzel / FZF or the native Quickshell launcher. Old menu ids
+(setup, trigger.capture, setup.security...) still work through "aliases".
 """
 import json
 import os
@@ -18,6 +19,14 @@ QS_TRIGGER = pathlib.Path("/tmp/obuntu-qs-menu.trigger")
 
 def load_menus():
     return json.loads(MENU_FILE.read_text())["menus"]
+
+
+def resolve(menu_id: str) -> str:
+    """Old menu ids (key bindings, scripts) open the group that took their place."""
+    data = json.loads(MENU_FILE.read_text())
+    if menu_id in data["menus"]:
+        return menu_id
+    return data.get("aliases", {}).get(menu_id, menu_id)
 
 
 def pick_line(prompt: str, lines: list[str]) -> str | None:
@@ -35,8 +44,11 @@ def pick_line(prompt: str, lines: list[str]) -> str | None:
     return r.stdout.strip()
 
 
-def run_action(action: str):
-    subprocess.Popen(["bash", "-lc", action])
+def run_action(action: str, terminal: bool = False):
+    if terminal and shutil.which("obuntu-launch"):
+        subprocess.Popen(["obuntu-launch", "terminal", "--float", "--", "bash", "-lc", action])
+    else:
+        subprocess.Popen(["bash", "-lc", action])
 
 
 def navigate(start_id: str = "root"):
@@ -58,7 +70,17 @@ def navigate(start_id: str = "root"):
             row_map[back_lbl] = {"submenu": parent}
 
         for it in items:
-            suffix = "  ›" if "submenu" in it else ""
+            if it.get("choices"):
+                icon = it.get("icon", "•")
+                for ch in it["choices"]:
+                    cmd = ch.get("cmd", "")
+                    if not cmd:
+                        continue
+                    lbl = f"{icon}  {it['label']} — {ch['label']}"
+                    display_rows.append(lbl)
+                    row_map[lbl] = {"action": cmd, "terminal": bool(ch.get("terminal"))}
+                continue
+            suffix = "  ›" if "submenu" in it else (f"  ({it['hint']})" if it.get("hint") else "")
             lbl = f"{it.get('icon', '•')}  {it['label']}{suffix}"
             display_rows.append(lbl)
             row_map[lbl] = it
@@ -72,12 +94,105 @@ def navigate(start_id: str = "root"):
         if "submenu" in chosen:
             current = chosen["submenu"]
         elif "action" in chosen:
-            run_action(chosen["action"])
+            run_action(chosen["action"], terminal=bool(chosen.get("terminal")))
             return
+
+
+USAGE = """usage: obuntu-menu [MENU-ID | apps | grid | themes | emoji | about]
+       obuntu-menu search TEXT     open the launcher with TEXT in the search box
+       obuntu-menu grid            open All apps: the icon grid with search and categories
+       obuntu-menu style [status|full|compact]
+                                   read or set launcher style (full menu vs compact Spotlight bar)
+       obuntu-menu --dump          list every menu id with its title and item count
+       obuntu-menu MENU-ID --dmenu use Fuzzel/fzf instead of the Obuntu launcher
+
+Opens the Obuntu menu (Super+Space): nine job groups, then their actions.
+With no MENU-ID it opens the top level. Old ids (setup, trigger.capture, ...) still work.
+The launcher is also scriptable: qs -p /usr/share/obuntu/quickshell/shell.qml ipc call launcher open MENU-ID"""
+
+
+def launcher_config_path() -> pathlib.Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = pathlib.Path(xdg) if xdg else (pathlib.Path.home() / ".config")
+    return base / "obuntu" / "launcher.json"
+
+
+def load_launcher_config() -> dict:
+    p = launcher_config_path()
+    try:
+        data = json.loads(p.read_text())
+        if isinstance(data, dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"compact": False}
+
+
+def save_launcher_config(data: dict) -> None:
+    p = launcher_config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(p)
+
+
+def handle_style(args: list[str]) -> int:
+    sub = args[0].strip().lower() if args else "status"
+    cfg = load_launcher_config()
+    if sub == "status":
+        print("compact" if bool(cfg.get("compact")) else "full")
+        return 0
+    if sub == "full":
+        cfg["compact"] = False
+        save_launcher_config(cfg)
+        return 0
+    if sub == "compact":
+        cfg["compact"] = True
+        save_launcher_config(cfg)
+        return 0
+    if sub == "toggle":
+        cfg["compact"] = not bool(cfg.get("compact"))
+        save_launcher_config(cfg)
+        return 0
+    print(f"obuntu-menu: style must be status|full|compact|toggle, got {sub!r}", file=sys.stderr)
+    return 2
+
+
+def is_session_locked() -> bool:
+    """True while hyprlock is running for this user (never open menus behind the lock screen)."""
+    override = os.environ.get("OBUNTU_LOCK_CHECK_CMD", "").strip()
+    if override:
+        r = subprocess.run(["sh", "-c", override], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        return r.returncode == 0
+    if not shutil.which("pgrep"):
+        return False
+    r = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "hyprlock"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    return r.returncode == 0
 
 
 def main():
     arg = sys.argv[1] if len(sys.argv) > 1 else "root"
+
+    if arg in ("-h", "--help", "help"):
+        print(USAGE)
+        return
+    if arg.startswith("-") and arg not in ("--dump", "--dmenu"):
+        print(f"obuntu-menu: unknown option {arg}\n\n{USAGE}", file=sys.stderr)
+        sys.exit(2)
+    if arg == "--dump":
+        menus = load_menus()
+        for mid, node in menus.items():
+            print(f"[{mid}] {node.get('title')} ({len(node.get('items', []))} items)")
+        return
+    if arg == "style":
+        sys.exit(handle_style(sys.argv[2:]))
+
+    if is_session_locked():
+        return
+
+    if arg == "--dmenu":
+        arg = sys.argv[2] if len(sys.argv) > 2 else "root"
 
     # obuntu-menu search <text>: open the launcher with the search filled in
     if arg == "search" and os.environ.get("WAYLAND_DISPLAY") and shutil.which("qs"):
@@ -85,14 +200,17 @@ def main():
                         " ".join(sys.argv[2:])], check=False)
         return
 
-    if arg == "--dump":
-        menus = load_menus()
-        for mid, node in menus.items():
-            print(f"[{mid}] {node.get('title')} ({len(node.get('items', []))} items)")
-        return
+    # obuntu-menu grid: the All apps icon grid (falls back to the app list without the shell)
+    if arg == "grid":
+        if os.environ.get("WAYLAND_DISPLAY") and shutil.which("qs") \
+           and subprocess.run(["qs", "-p", "/usr/share/obuntu/quickshell/shell.qml", "ipc", "call", "appgrid", "toggle"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode == 0:
+            return
+        arg = "apps"
 
     # Keybinding names that aren't menu ids (Super+Ctrl+C/H/O were silently broken)
     arg = {"capture": "trigger.capture", "hardware": "trigger.hardware", "toggles": "trigger.toggle"}.get(arg, arg)
+    arg = resolve(arg)
 
     # Native launcher: apps and every menu id open in the Quickshell overlay
     if (arg == "apps" or arg in load_menus()) \

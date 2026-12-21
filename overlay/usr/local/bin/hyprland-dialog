@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""hyprland-dialog: Obuntu's stand-in for hyprland-qtutils' dialog, so Hyprland's own questions appear as Obuntu cards.
+
+Hyprland runs `hyprland-dialog --title T --text X --buttons "A;B;C"` (CAsyncDialogBox) for "An application is not
+responding" (Terminate / Wait), permission requests (screen capture, keyboard, plugins) and its news dialogs, and reads
+the chosen button's text from stdout. Without the program it shows nothing at all ("cannot create, no hyprland-dialog").
+Hyprland checks for this program only when it starts (its not-responding watcher stays off otherwise), so after
+it is first installed the questions appear from the next sign-in.
+
+  hyprland-dialog --title TITLE --text TEXT --buttons "A;B" [--apptitle NAME]
+
+Shows Obuntu's form (obuntu-form) and prints the chosen button. Esc, Cancel or an outside click pick the safe answer
+(Wait / Deny / Close / ...). Without the Obuntu shell: zenity when installed, else the safe answer.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+
+SAFE_WORDS = ("wait", "deny", "cancel", "no", "close", "dismiss", "later", "ignore", "not now", "keep", "ok")
+DANGER_WORDS = ("terminate", "kill", "force", "quit", "end")
+
+
+def parse(argv: list[str]) -> dict:
+    out = {"title": "Hyprland", "text": "", "buttons": ["OK"], "apptitle": ""}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        key, val = (a.split("=", 1) + [None])[:2] if a.startswith("--") and "=" in a else (a, None)
+        if key in ("--title", "--text", "--buttons", "--apptitle"):
+            if val is None:
+                i += 1
+                val = argv[i] if i < len(argv) else ""
+            name = key[2:]
+            if name == "buttons":
+                out[name] = [b.strip() for b in val.split(";") if b.strip()] or ["OK"]
+            else:
+                out[name] = val
+        i += 1
+    return out
+
+
+def safe_button(buttons: list[str]) -> str:
+    """The answer for Esc / Cancel / no shell: never the destructive one."""
+    for word in SAFE_WORDS:
+        for b in buttons:
+            if b.lower() == word or b.lower().startswith(word + " "):
+                return b
+    harmless = [b for b in buttons if not re.search(r"\b(" + "|".join(DANGER_WORDS) + r")\b", b.lower())]
+    return (harmless or buttons)[-1]
+
+
+def plain_title(spec: dict) -> str:
+    t = spec["title"].strip()
+    if "not responding" in (t + spec["text"]).lower():
+        return "An app isn't responding"
+    if "permission" in (t + spec["text"]).lower():
+        return "Permission request"
+    return t or "Hyprland"
+
+
+# Plain words on the card; Hyprland still gets back its own button text.
+SHOWN = {"terminate": "Force quit", "kill": "Force quit"}
+ANR_RE = re.compile(r"^\s*(?:An\s+)?application\s+(?P<who>.+?)\s+is not responding\b", re.I)
+
+
+def shown(button: str) -> str:
+    return SHOWN.get(button.strip().lower(), button)
+
+
+def plain_text(spec: dict) -> str:
+    """Hyprland's not-responding text in plain words, naming the window; anything else unchanged."""
+    m = ANR_RE.match(spec["text"])
+    if not m:
+        return spec["text"]
+    who = m.group("who").strip()
+    title, _, cls = who.rpartition(" - ")
+    if title and cls and cls.lower() not in title.lower():
+        who = f"{title} ({cls})"
+    elif title:
+        who = title
+    return (f"{who} has stopped responding. Wait for it to catch up, or force it to quit: "
+            "anything unsaved in it will be lost.")
+
+
+def form_spec(spec: dict) -> tuple[dict, str, list[str]]:
+    """(obuntu-form spec, safe answer, other buttons). Two buttons: OK / Cancel. More: one quick-pick choice."""
+    buttons = spec["buttons"]
+    safe = safe_button(buttons)
+    others = [b for b in buttons if b != safe]
+    danger = bool(re.search(r"\b(" + "|".join(DANGER_WORDS) + r")\b", " ".join(others).lower()))
+    base = {"title": plain_title(spec), "text": plain_text(spec), "icon": "󰀦" if danger else "󰋼", "danger": danger}
+    if len(buttons) == 1:
+        return {**base, "ok": shown(buttons[0]), "cancel": shown(buttons[0]), "fields": []}, safe, others
+    if len(others) == 1:
+        return {**base, "ok": shown(others[0]), "cancel": shown(safe), "fields": []}, safe, others
+    return ({**base, "ok": "Choose", "cancel": shown(safe), "quick_pick": True,
+             "fields": [{"id": "b", "type": "choice", "label": "", "value": others[0], "options": others}]}, safe, others)
+
+
+def ask(spec: dict, run=subprocess.run, which=shutil.which) -> str:
+    fs, safe, others = form_spec(spec)
+    if which("obuntu-form"):
+        r = run(["obuntu-form", json.dumps(fs)], capture_output=True, text=True, timeout=3600)
+        if r.returncode in (0, 1):
+            if r.returncode == 1:
+                return safe
+            try:
+                res = json.loads(r.stdout or "{}")
+            except ValueError:
+                return safe
+            if not res.get("ok"):
+                return safe
+            if len(spec["buttons"]) == 1:
+                return spec["buttons"][0]
+            if len(others) == 1:
+                return others[0]
+            choice = str((res.get("values") or {}).get("b", ""))
+            return choice if choice in others else safe
+    if which("zenity") and len(others) == 1:
+        r = run(["zenity", "--question", f"--title={fs['title']}", f"--text={fs['text']}",
+                 f"--ok-label={shown(others[0])}", f"--cancel-label={shown(safe)}"], capture_output=True, text=True, timeout=3600)
+        return others[0] if r.returncode == 0 else safe
+    return safe
+
+
+def main(argv: list[str]) -> int:
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    spec = parse(argv)
+    try:
+        answer = ask(spec)
+    except Exception:
+        answer = safe_button(spec["buttons"])
+    print(answer)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

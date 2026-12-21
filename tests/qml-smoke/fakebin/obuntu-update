@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+echo "obuntu-update $*" >> "$HOME/update.log"; echo "all up to date (fake)"

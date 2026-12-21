@@ -38,7 +38,7 @@ cmd="${1:-menu}"
 shift || true
 
 # Launched from the menu (no terminal): show progress in the top-bar panel.
-in_gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" && -z "${OBUNTU_IN_PANEL:-}" ]]; }
+in_gui() { [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) && -z "${OBUNTU_IN_PANEL:-}" ]]; }
 
 case "$cmd" in
   install)
@@ -83,11 +83,27 @@ case "$cmd" in
     ;;
   receive)
     command -v tailscale >/dev/null 2>&1 || { echo "Tailscale not installed" >&2; exit 1; }
-    dest="${HOME}/Downloads/Taildrop"
-    mkdir -p "$dest"
-    sudo tailscale file get "$dest"
-    sudo chown -R "$USER:$USER" "$dest"
-    obuntu_notify "Taildrop Received" "Saved incoming files to ${dest}"
+    downloads="${OBUNTU_TAILDROP_DOWNLOADS:-${HOME}/Downloads}"
+    staging="${downloads}/.obuntu-taildrop"
+    mkdir -p "$staging" && chmod 700 "$staging"
+    if ! tailscale file get "$staging" 2>/dev/null; then
+      sudo tailscale file get "$staging"
+      sudo chown -R "$USER:$USER" "$staging"
+    fi
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    clip_py="${OBUNTU_CLIPBOARD_SHARE_PY:-}"
+    if [[ -z "$clip_py" ]]; then
+      if [[ -f "${script_dir}/../lib/obuntu/desktop/clipboard_share.py" ]]; then
+        clip_py="${script_dir}/../lib/obuntu/desktop/clipboard_share.py"
+      else
+        clip_py="/usr/local/lib/obuntu/desktop/clipboard_share.py"
+      fi
+    fi
+    dest_arg=()
+    if [[ -n "${1:-}" ]]; then
+      dest_arg=(--dest "$1")
+    fi
+    python3 "$clip_py" receive --staging "$staging" --downloads "$downloads" "${dest_arg[@]}"
     ;;
   exit-node)
     command -v tailscale >/dev/null 2>&1 || { echo "Tailscale not installed" >&2; exit 1; }

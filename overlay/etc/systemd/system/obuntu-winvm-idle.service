@@ -1,0 +1,10 @@
+[Unit]
+Description=Obuntu Windows VM idle watcher (pauses, then stops the VM when no Windows app is open)
+PartOf=obuntu-winvm.service
+After=obuntu-winvm.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/obuntu-winapp root-vm-idle
+Nice=10
+Restart=no

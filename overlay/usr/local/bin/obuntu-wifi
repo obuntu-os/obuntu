@@ -18,7 +18,7 @@ SELF="/usr/local/bin/obuntu-wifi"
 # Must sort after Ubuntu's default-wifi-powersave-on.conf (NM reads conf.d in name order).
 DROPIN=/etc/NetworkManager/conf.d/zz-obuntu-wifi-powersave.conf
 PORTAL_URL="http://neverssl.com"
-gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; }
+gui() { [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) ]]; }
 
 wifi_con() {  # TYPE first: names may contain ':' (escaped as '\:' in terse output)
   nmcli -t -f TYPE,NAME connection show --active 2>/dev/null \
@@ -67,8 +67,16 @@ powersave() {
   local want="${1:-status}" dry="${2:-}"
   case "$want" in
     status) status; return 0 ;;
+    state)
+      case "$(global_value)" in
+        2) echo off ;;
+        3) echo on ;;
+        *) echo "?" ;;
+      esac
+      return 0
+      ;;
     on|off) ;;
-    *) echo "Usage: obuntu-wifi powersave on|off|status" >&2; exit 2 ;;
+    *) echo "Usage: obuntu-wifi powersave on|off|status|state" >&2; exit 2 ;;
   esac
   local c; c="$(wifi_con)"
   if [[ "$dry" == --dry-run ]]; then

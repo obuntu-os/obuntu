@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Stand-in for obuntu-hotkeys in the offscreen QML smoke test: logs its arguments, does nothing else
+printf '%s\n' "$*" >> "$HOME/calls-obuntu-hotkeys.log"

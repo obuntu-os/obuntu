@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Obuntu Setup Customizer
+GenericName=Customize Obuntu
+Comment=Customize window layout, theme, file manager, browser, and optional modules
+Exec=obuntu-setup-gui
+Icon=obuntu
+Terminal=false
+Categories=System;Settings;
+Keywords=setup;installer;customize;layout;theme;apps;modules;phone;android;windows;
+StartupWMClass=dev.obuntu.setup
+SingleMainWindow=true

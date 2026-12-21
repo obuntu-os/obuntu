@@ -55,6 +55,7 @@ class Context:
     state: dict = dataclasses.field(default_factory=dict)       # per-enforcer state from state.json
     which: object = shutil.which
     locks: list = dataclasses.field(default_factory=list)
+    probe: object = None            # (argv) -> str | None: read-only look at the system (tests inject it)
 
     def real(self, path: str) -> pathlib.Path:
         return self.paths.p(path)
@@ -86,8 +87,10 @@ def plan_screen(settings: dict, ctx: Context):
         return [_rm(LOGIND_DROPIN, "screen lock no longer managed"),
                 _w(HYPRIDLE_MANAGED, "# No managed screen-lock policy.\n")], notes
     logind = (ctx.header() + "[Login]\nIdleAction=lock\n" f"IdleActionSec={int(secs)}s\n")
+    # Lock directly with hyprlock: `loginctl lock-session` needs $XDG_SESSION_ID (which hypridle
+    # does not have, so it exits 0 without locking), and `lock-sessions` is refused by polkit.
     hypr = (ctx.header() + "# Sourced by the Obuntu hypridle.conf. Lock after the organisation's timeout.\n"
-            "listener {\n" f"    timeout = {int(secs)}\n" "    on-timeout = loginctl lock-session\n}\n")
+            "listener {\n" f"    timeout = {int(secs)}\n" "    on-timeout = pidof hyprlock || hyprlock\n}\n")
     if s.get("require_password_on_resume") is False:
         notes.append("screen.require_password_on_resume=false is ignored: hyprlock always asks for a password")
     return [_w(LOGIND_DROPIN, logind, f"logind locks idle sessions after {secs}s"),
@@ -262,6 +265,12 @@ def plan_ai(settings: dict, ctx: Context):
         "subscriptions_allowed": ai.get("allow_subscriptions"),
         "computer_control_allowed": ai.get("computer_control"),
         "mcp_control_allowed": ai.get("allow_mcp_control"),
+        "remembered_grants_allowed": ai.get("allow_remembered_grants"),
+        "secret_requests_allowed": ai.get("allow_secret_requests"),
+        "phone_companion_allowed": ai.get("allow_phone_companion"),
+        "phone_polkit_allowed": ai.get("allow_phone_polkit"),
+        "phone_admin_commands_allowed": ai.get("allow_phone_admin_commands"),
+        "phone_while_locked_allowed": ai.get("allow_phone_while_locked"),
         "cloud_screenshots_allowed": ai.get("allow_cloud_screenshots"),
         "cloud_voice_allowed": voice.get("cloud_dictation"),
     }
@@ -333,6 +342,218 @@ def plan_browser(settings: dict, ctx: Context):
     return acts, notes
 
 
+# --------------------------------------------------------------------------- 802.1X Wi-Fi
+
+NM_DIR = "/etc/NetworkManager/system-connections"
+WIFI_KEYFILE = NM_DIR + "/obuntu-policy-wifi.nmconnection"
+WIFI_CA = "/etc/obuntu/managed/8021x-ca.pem"
+
+
+def plan_wifi_8021x(settings: dict, ctx: Context):
+    """A managed enterprise Wi-Fi profile. The password is not stored: NetworkManager asks the user
+    (password-flags=1) and its secret agent keeps it in the user's keyring."""
+    w = settings.get("wifi_8021x") or {}
+    reload_cmd = Action("run", argv=["nmcli", "connection", "reload"], dest=WIFI_KEYFILE,
+                        why="NetworkManager reads the new profile")
+    if not w:
+        return [_rm(WIFI_KEYFILE, "enterprise Wi-Fi no longer managed"), _rm(WIFI_CA), reload_cmd], []
+    eap = w.get("eap", "peap")
+    phase2 = w.get("phase2", "mschapv2")
+    ssid = w["ssid"]
+    key = [
+        ctx.header(),
+        "[connection]\n",
+        f"id={ctx.org or 'Organisation'} Wi-Fi ({ssid})\n",
+        "type=wifi\nautoconnect=true\nautoconnect-priority=10\n",
+        f"\n[wifi]\nmode=infrastructure\nssid={ssid}\n",
+        "\n[wifi-security]\nkey-mgmt=wpa-eap\n",
+        f"\n[802-1x]\neap={eap};\nphase2-auth={phase2}\n",
+        f"ca-cert={WIFI_CA}\ndomain-suffix-match={w['server_name']}\n",
+    ]
+    if w.get("anonymous_identity"):
+        key.append(f"anonymous-identity={w['anonymous_identity']}\n")
+    key.append("password-flags=1\n\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n")
+    pem = w["ca_cert_pem"].replace("\r\n", "\n")
+    if not pem.endswith("\n"):
+        pem += "\n"
+    return [_w(WIFI_CA, pem, "the CA certificate that must have signed the RADIUS server's certificate"),
+            _w(WIFI_KEYFILE, "".join(key), f"enterprise Wi-Fi '{ssid}' ({eap.upper()}/{phase2})", 0o600),
+            reload_cmd], ["the user is asked for their username and password the first time they connect"]
+
+
+# --------------------------------------------------------------------------- Flatpak / Snap allow-lists
+
+FLATPAK_POLKIT = "/etc/polkit-1/rules.d/50-obuntu-policy-flatpak.rules"
+SNAP_POLKIT = "/etc/polkit-1/rules.d/50-obuntu-policy-snap.rules"
+SNAP_MANAGED = "/etc/obuntu/managed/snap.json"
+FLATPAK_MANAGED = "/etc/obuntu/managed/flatpak.json"
+FLATPAK_ACTIONS = ("org.freedesktop.Flatpak.app-install", "org.freedesktop.Flatpak.runtime-install",
+                   "org.freedesktop.Flatpak.app-update", "org.freedesktop.Flatpak.runtime-update",
+                   "org.freedesktop.Flatpak.install-bundle", "org.freedesktop.Flatpak.configure-remote",
+                   "org.freedesktop.Flatpak.modify-repo")
+SNAP_ACTIONS = ("io.snapcraft.snapd.manage",)
+# Never removed by block_unlisted: the snap runtime and the shared content snaps desktop apps need.
+SNAP_PROTECTED = re.compile(r"^(snapd|core|core\d+|bare|snapd-desktop-integration|gnome-\d+-\d+(-.*)?|gtk-common-themes|mesa-.*|kf\d+-.*|qt\d+-.*|firmware-updater)$")
+
+
+def _probe(ctx: Context, argv: list[str]) -> str:
+    """Read-only look at the system. Empty on a test root or when the tool is missing, so dry-runs are safe."""
+    if ctx.probe is not None:
+        return ctx.probe(argv) or ""
+    if str(ctx.paths.root) != "/" or not ctx.which(argv[0]):
+        return ""
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=60, env=dict(os.environ, LC_ALL="C"))
+        return r.stdout if r.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def _polkit_rule(ctx: Context, actions, deny_js: str) -> str:
+    """A polkit rule file. Every policy value reaches it through json.dumps, never raw string pasting."""
+    return (ctx.header("//") + "polkit.addRule(function(action, subject) {\n"
+            f"    var managed = {json.dumps(list(actions))};\n"
+            "    if (managed.indexOf(action.id) < 0) { return polkit.Result.NOT_HANDLED; }\n"
+            + deny_js + "    return polkit.Result.NOT_HANDLED;\n});\n")
+
+
+def flatpak_ref_allowed(allowed_apps: list[str], ref: str) -> bool:
+    """app/ID/arch/branch is matched on ID; org.example.* matches by prefix. Runtimes are never blocked by the app list."""
+    parts = ref.split("/")
+    if parts[0] != "app" or len(parts) < 2:
+        return True
+    ident = parts[1]
+    return any(ident == a or (a.endswith(".*") and ident.startswith(a[:-1])) for a in allowed_apps)
+
+
+def plan_flatpak(settings: dict, ctx: Context):
+    f = settings.get("flatpak") or {}
+    if not f:
+        return [_rm(FLATPAK_POLKIT, "Flatpak not managed"), _rm(FLATPAK_MANAGED)], []
+    apps = sorted(set(f.get("allowed_apps") or []))
+    remotes = sorted(set(f.get("allowed_remotes") or []))
+    for a in apps:
+        if not op.FLATPAK_APP.fullmatch(a):
+            raise op.PolicyError(f"flatpak.allowed_apps entry {a!r} is not an app ID")
+    for r in remotes:
+        if not op.FLATPAK_REMOTE.fullmatch(r):
+            raise op.PolicyError(f"flatpak.allowed_remotes entry {r!r} is not a remote name or https URL")
+    notes, acts = [], []
+    if f.get("enabled") is False:
+        js = "    return polkit.Result.NO;\n"
+        notes.append("flatpak.enabled=false: installing, updating and changing Flatpak remotes needs an administrator-approved exception")
+    else:
+        conds = []
+        if apps:
+            conds.append(f"    var apps = {json.dumps(apps)};\n"
+                         "    var ref = String(action.lookup(\"ref\") || \"\");\n"
+                         "    var p = ref.split(\"/\");\n"
+                         "    if (p[0] === \"app\" && p.length > 1) {\n"
+                         "        var ok = apps.some(function(a) { return a === p[1] || (a.slice(-2) === \".*\" && p[1].indexOf(a.slice(0, -1)) === 0); });\n"
+                         "        if (!ok) { return polkit.Result.NO; }\n    }\n")
+        if remotes:
+            conds.append(f"    var remotes = {json.dumps(remotes)};\n"
+                         "    var origin = String(action.lookup(\"origin\") || \"\");\n"
+                         "    if (origin !== \"\" && remotes.indexOf(origin) < 0) { return polkit.Result.NO; }\n")
+        js = "".join(conds)
+    if not js:
+        acts.append(_rm(FLATPAK_POLKIT, "no Flatpak restrictions in policy"))
+    else:
+        acts.append(_w(FLATPAK_POLKIT, _polkit_rule(ctx, FLATPAK_ACTIONS, js), "polkit: Flatpak allow-list for installs and remotes"))
+    acts.append(_w(FLATPAK_MANAGED, op.dumps({"schema": 1, "managed": True, "org": ctx.org, "serial": ctx.serial,
+                                              "enabled": f.get("enabled", True), "allowed_apps": apps,
+                                              "allowed_remotes": remotes}), "read by software centres"))
+    if f.get("remove_unlisted"):
+        if not apps:
+            notes.append("flatpak.remove_unlisted needs allowed_apps: nothing is removed from an empty list")
+        else:
+            out = _probe(ctx, ["flatpak", "list", "--system", "--app", "--columns=application"])
+            for line in sorted({ln.strip() for ln in out.splitlines()}):
+                if op.FLATPAK_APP.fullmatch(line) and not flatpak_ref_allowed(apps, "app/" + line):
+                    acts.append(Action("run", argv=["flatpak", "uninstall", "--system", "--noninteractive", "-y", line],
+                                       why="not on the Flatpak allow-list"))
+    elif apps:
+        notes.append("flatpak.allowed_apps blocks new installs; already installed apps stay (set flatpak.remove_unlisted to remove them)")
+    if not ctx.which("flatpak"):
+        notes.append("flatpak is not installed: the rule is in place for when it is")
+    return acts, notes
+
+
+def plan_snap(settings: dict, ctx: Context):
+    s = settings.get("snap") or {}
+    if not s:
+        return [_rm(SNAP_POLKIT, "Snap not managed"), _rm(SNAP_MANAGED)], []
+    snaps = sorted(set(s.get("allowed_snaps") or []))
+    for n in snaps:
+        if not op.SNAP_NAME.fullmatch(n):
+            raise op.PolicyError(f"snap.allowed_snaps entry {n!r} is not a snap name")
+    notes, acts = [], []
+    if s.get("enabled") is False:
+        acts.append(_w(SNAP_POLKIT, _polkit_rule(ctx, SNAP_ACTIONS, "    return polkit.Result.NO;\n"),
+                       "polkit: installing, removing and refreshing snaps needs an administrator-approved exception"))
+        notes.append("snap.enabled=false: snaps already installed keep running; only changes are blocked")
+    else:
+        acts.append(_rm(SNAP_POLKIT, "snap changes are allowed"))
+    acts.append(_w(SNAP_MANAGED, op.dumps({"schema": 1, "managed": True, "org": ctx.org, "serial": ctx.serial,
+                                           "enabled": s.get("enabled", True), "allowed_snaps": snaps,
+                                           "block_unlisted": bool(s.get("block_unlisted"))}), "read by software centres"))
+    if s.get("block_unlisted"):
+        if not snaps:
+            notes.append("snap.block_unlisted needs allowed_snaps: nothing is removed from an empty list")
+        else:
+            out = _probe(ctx, ["snap", "list"])
+            for ln in out.splitlines()[1:]:
+                cols = ln.split()
+                if not cols or not op.SNAP_NAME.fullmatch(cols[0]):
+                    continue
+                name, flags = cols[0], cols[-1] if len(cols) > 5 else ""
+                if name in snaps or SNAP_PROTECTED.match(name) or "base" in flags or "snapd" in flags:
+                    continue
+                acts.append(Action("run", argv=["snap", "remove", name], why="not on the Snap allow-list"))
+    if not ctx.which("snap"):
+        notes.append("snapd is not installed: the managed record is written for when it is")
+    return acts, notes
+
+
+def plan_permissions(settings: dict, ctx: Context):
+    from enterprise import permissions          # roles from domain groups / Cloud assignment: see permissions.py
+    return permissions.plan(settings, ctx)
+
+
+LAPS_CONF = "/etc/obuntu/enterprise/laps.json"
+LAPS_TIMER = "obuntu-laps.timer"
+
+
+def plan_laps(settings: dict, ctx: Context):
+    """Managed LAPS config (no secrets, 0600) and the rotation timer. A config an admin made locally is left alone."""
+    from enterprise import laps
+    s = settings.get("laps") or {}
+    if not s:
+        cur = op.read_json(ctx.real(LAPS_CONF), {}) or {}
+        if cur.get("managed"):
+            return [_rm(LAPS_CONF, "LAPS no longer managed"),
+                    Action("run", argv=["systemctl", "disable", "--now", LAPS_TIMER], why="stop password rotation")], []
+        return [], []
+    cfg = {**laps.DEFAULTS, **s, "allow_root": False}
+    errs = laps.validate_config(cfg)
+    if errs:
+        raise op.PolicyError("; ".join(errs))
+    body = {k: cfg[k] for k in ("enabled", "account", "rotate_days", "password_length", "backend", "ldap_uri",
+                                "computer_dn", "directory_url", "use_starttls", "vault_path", "allow_root", "legacy_attrs")}
+    body.update(schema=1, managed=True, org=ctx.org, serial=ctx.serial)
+    acts = [_w(LAPS_CONF, op.dumps(body), "LAPS settings (contain no password)", mode=0o600)]
+    notes = []
+    if cfg["enabled"]:
+        acts.append(Action("run", argv=["systemctl", "enable", "--now", LAPS_TIMER], why="rotate the admin password on schedule"))
+        if cfg["backend"] == "vault":
+            notes.append("laps.backend=vault keeps passwords on this PC only: use ldap or directory for real escrow")
+    else:
+        acts.append(Action("run", argv=["systemctl", "disable", "--now", LAPS_TIMER], why="laps.enabled=false"))
+    return acts, notes
+
+
+enforce_laps = plan_laps
+
 ENFORCERS = {
     "screen": plan_screen,
     "usb": plan_usb,
@@ -340,6 +561,11 @@ ENFORCERS = {
     "apt": plan_apt,
     "ai": plan_ai,
     "browser": plan_browser,
+    "wifi_8021x": plan_wifi_8021x,
+    "flatpak": plan_flatpak,
+    "snap": plan_snap,
+    "permissions": plan_permissions,
+    "laps": plan_laps,
 }
 
 

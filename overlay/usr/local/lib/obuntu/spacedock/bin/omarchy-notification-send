@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Scoped Obuntu bridge for `omarchy-notification-send` called by priard/spacedock.
+set -euo pipefail
+if command -v notify-send >/dev/null 2>&1; then
+  exec notify-send -a "Spacedock" "$@"
+fi
+exit 0

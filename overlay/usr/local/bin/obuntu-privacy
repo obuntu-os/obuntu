@@ -38,7 +38,7 @@ BROWSER_FILES=(
 require_root() {
   if [[ "$(id -u)" -ne 0 ]]; then
     # No terminal (menu/panel): ask for the password graphically.
-    if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]] && command -v pkexec >/dev/null 2>&1; then
+    if [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) ]] && command -v pkexec >/dev/null 2>&1; then
       exec pkexec env OBUNTU_PRIV_ACCEPTED="${OBUNTU_PRIV_ACCEPTED:-}" "$(readlink -f "$0")" "$@"
     fi
     exec sudo -E "$0" "$@"
@@ -281,7 +281,7 @@ big_fat_warning() {
   local area="$1" recipient="$2" what="$3"
   # Already accepted before re-running as root.
   [[ "${OBUNTU_PRIV_ACCEPTED:-}" == "1" ]] && return 0
-  if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]] && command -v obuntu-form >/dev/null 2>&1; then
+  if [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) ]] && command -v obuntu-form >/dev/null 2>&1; then
     local spec reply rc=0
     spec="$(python3 -c '
 import json, sys
@@ -496,19 +496,45 @@ cmd_toggle() {
   fi
 }
 
-# ---------- Camera privacy switch (unloads / reloads the USB webcam driver) ----------
+# ---------- Camera privacy switch ----------
+# Off = the camera's USB device is de-authorised (the kernel forgets it: no app can open it),
+# which works whether its driver is a module or built in, touches no kernel module and keeps
+# Secure Boot intact. Cameras that aren't on USB fall back to unloading their driver.
+# "camera bios off|on" also switches it off in the firmware (Dell), so it stays off for good.
 CAM_MOD="uvcvideo"
+CAM_STATE="/run/obuntu-camera-off"          # USB devices we switched off (root-owned, cleared on boot)
+FW_CAM="/sys/class/firmware-attributes/dell-wmi-sysman/attributes/Camera"
+CAM_KEEP="/etc/obuntu/camera-off"           # "keep off after a restart" (udev rule 70-obuntu-camera-off)
+export PATH="$PATH:/usr/sbin:/sbin"         # lsmod/modprobe live there; GUI sessions often lack it
 
 as_root() {
   if [[ "$(id -u)" -eq 0 ]]; then "$@"
-  elif [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]] && command -v pkexec >/dev/null 2>&1; then pkexec "$@"
+  elif [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) ]] && command -v pkexec >/dev/null 2>&1; then pkexec "$@"
   else sudo "$@"
   fi
 }
 
-cam_on() { [[ -d "/sys/module/${CAM_MOD}" ]]; }
+# USB device directories (e.g. /sys/bus/usb/devices/1-3) of the cameras the kernel knows now
+cam_usb_devs() {
+  local v d
+  for v in /sys/class/video4linux/video*; do
+    [[ -e "$v/device" ]] || continue
+    d="$(readlink -f "$v/device")"
+    while [[ "$d" == /sys/devices/* && ! ( -e "$d/authorized" && -e "$d/idVendor" ) ]]; do d="$(dirname "$d")"; done
+    [[ -e "$d/authorized" && -e "$d/idVendor" ]] && echo "$d"
+  done | sort -u
+}
 
-# Names of programs that have a camera open (only your own unless run as root)
+# On = some camera device exists that apps may open (nodes locked to mode 0000 count as off)
+cam_on() {
+  local v
+  for v in /dev/video*; do
+    [[ -e "$v" ]] || continue
+    [[ "$(stat -c %a "$v" 2>/dev/null)" != 0 ]] && return 0
+  done
+  return 1
+}
+
 cam_users() {
   local devs=() pid names=""
   for d in /dev/video*; do [[ -e "$d" ]] && devs+=("$d"); done
@@ -516,7 +542,6 @@ cam_users() {
   for pid in $(fuser "${devs[@]}" 2>/dev/null | tr -s ' ' '\n' | grep -E '^[0-9]+$' | sort -u); do
     names+="$(ps -o comm= -p "$pid" 2>/dev/null) "
   done
-  # Others' processes are invisible to fuser; the driver's use count still shows them
   if [[ -z "${names// /}" && "$(cat "/sys/module/${CAM_MOD}/refcnt" 2>/dev/null || echo 0)" -gt 0 ]]; then
     names="another program"
   fi
@@ -528,13 +553,16 @@ cam_say() {
   echo "$1"
 }
 
+cam_fw() { [[ -r "$FW_CAM/current_value" || -e "$FW_CAM/possible_values" ]]; }
+
 cmd_camera() {
-  local sub="${1:-status}" users
+  local sub="${1:-status}" users devs
   case "$sub" in
     status)
       if [[ "${2:-}" == "--json" ]]; then
-        printf '{"camera_enabled":%s,"in_use":%s}\n' "$(cam_on && echo true || echo false)" \
-          "$( [[ -n "$(cam_on && cam_users)" ]] && echo true || echo false)"
+        printf '{"camera_enabled":%s,"in_use":%s,"firmware_switch":%s,"kept_off":%s}\n' "$(cam_on && echo true || echo false)" \
+          "$( [[ -n "$(cam_on && cam_users)" ]] && echo true || echo false)" "$(cam_fw && echo true || echo false)" \
+          "$( [[ -e "$CAM_KEEP" ]] && echo true || echo false)"
       elif cam_on; then
         users="$(cam_users)"
         echo "on${users:+ (in use by: ${users})}"
@@ -542,38 +570,105 @@ cmd_camera() {
         echo "off"
       fi
       ;;
+    mode)
+      if cam_on; then
+        echo "on"
+      elif [[ -e "$CAM_KEEP" ]]; then
+        echo "kept_off"
+      else
+        echo "off"
+      fi
+      ;;
     off|disable|block)
-      if ! cam_on; then cam_say "The camera is already off." low; return 0; fi
-      if ! lsmod | grep -q "^${CAM_MOD} "; then
-        cam_say "This camera's driver is built into the kernel; it can't be switched off here." critical
-        return 1
+      local keep=0; [[ "${2:-}" == --keep ]] && keep=1
+      if ! cam_on; then
+        if (( keep )) && [[ -e "$CAM_KEEP" ]]; then
+          cam_say "The camera is already kept off." low; return 0
+        elif (( ! keep )) && [[ ! -e "$CAM_KEEP" ]]; then
+          cam_say "The camera is already off." low; return 0
+        elif (( ! keep )) && [[ -e "$CAM_KEEP" ]]; then
+          as_root rm -f "$CAM_KEEP" 2>/dev/null
+          if [[ ! -e "$CAM_KEEP" ]]; then
+            cam_say "Camera stays off for now, and will turn back on after a restart."
+            return 0
+          else
+            cam_say "Couldn't change camera restart setting (cancelled)." critical
+            return 1
+          fi
+        fi
       fi
       users="$(cam_users)"
       if [[ -n "$users" ]]; then
         cam_say "The camera is in use by ${users}. Close it first, then turn the camera off." critical
         return 1
       fi
-      if as_root modprobe -r "$CAM_MOD" 2>/dev/null && ! cam_on; then
-        cam_say "Camera off. No app can use it until you turn it back on (or restart)."
+      devs="$(cam_usb_devs)"
+      # One root step: remember the USB devices and de-authorise them; lock any other camera's
+      # device files; with --keep also arm the boot-time rule
+      as_root sh -c '
+        printf "%s\n" "$1" > "$2"
+        for d in $1; do echo 0 > "$d/authorized"; done
+        for v in /dev/video* /dev/media*; do [ -e "$v" ] && chmod 0000 "$v"; done
+        if [ "$4" = 1 ]; then mkdir -p "$(dirname "$3")"; echo "camera kept off by the owner" > "$3"; else rm -f "$3"; fi
+      ' _ "$devs" "$CAM_STATE" "$CAM_KEEP" "$keep" 2>/dev/null
+      sleep 0.5
+      if ! cam_on; then
+        if [[ -e "$CAM_KEEP" ]]; then cam_say "Camera off, and it stays off after a restart until you turn it back on."
+        else cam_say "Camera off. No app can use it until you turn it back on (or restart)."; fi
       else
-        cam_on && cam_say "Couldn't turn the camera off (cancelled, or an app grabbed it)." critical
+        cam_say "Couldn't turn the camera off (cancelled, or an app grabbed it)." critical
         return 1
       fi
       ;;
     on|enable|unblock)
       if cam_on; then cam_say "The camera is already on." low; return 0; fi
-      if as_root modprobe "$CAM_MOD" 2>/dev/null && cam_on; then
+      # Disarm the boot rule, re-authorise USB cameras (devices and their video interfaces), and let
+      # udev restore the normal permissions on every camera device file
+      as_root sh -c '
+        rm -f "$2"
+        # Every USB device that has a video interface (plus the ones we switched off): reconnect it
+        # cleanly (off, then on) so all its parts come back together and the driver binds normally
+        devs="$(cat "$1" 2>/dev/null)"
+        for i in /sys/bus/usb/devices/*:*; do
+          [ "$(cat "$i/bInterfaceClass" 2>/dev/null)" = 0e ] && devs="$devs $(dirname "$(readlink -f "$i")")"
+        done
+        for d in $(printf "%s\n" $devs | sort -u); do
+          [ -e "$d/authorized" ] || continue
+          echo 0 > "$d/authorized"; sleep 0.3; echo 1 > "$d/authorized"
+        done
+        rm -f "$1"
+        modprobe uvcvideo 2>/dev/null
+        udevadm trigger --subsystem-match=video4linux --subsystem-match=media 2>/dev/null; udevadm settle -t 5 2>/dev/null
+      ' _ "$CAM_STATE" "$CAM_KEEP" 2>/dev/null
+      for _ in $(seq 1 20); do cam_on && break; sleep 0.3; done
+      if cam_on; then
         cam_say "Camera on."
+      elif cam_fw && [[ "$(cat "$FW_CAM/current_value" 2>/dev/null)" == Disabled ]]; then
+        cam_say "The camera is switched off in the firmware: turn it back on with Camera › Turn on in firmware, then restart." critical
+        return 1
       else
         cam_say "Couldn't turn the camera back on." critical
         return 1
       fi
       ;;
     toggle)
-      if cam_on; then cmd_camera off; else cmd_camera on; fi
+      if cam_on; then cmd_camera off "${2:-}"; else cmd_camera on; fi
+      ;;
+    keep-toggle)
+      # Menu switch "Keep the camera off after a restart": on = off now and after every restart
+      if [[ -e "$CAM_KEEP" ]]; then cmd_camera on; else cmd_camera off --keep; fi
+      ;;
+    bios|firmware)
+      # Permanent: the firmware hides the camera from every operating system (takes effect after a restart)
+      cam_fw || { cam_say "This computer's firmware has no camera switch Obuntu can change." critical; return 1; }
+      case "${2:-}" in
+        off) as_root sh -c 'echo Disabled > "$1/current_value"' _ "$FW_CAM" && cam_say "Camera off in the firmware: restart to apply. It stays off until you turn it back on here." ;;
+        on)  as_root sh -c 'echo Enabled > "$1/current_value"' _ "$FW_CAM" && cam_say "Camera on in the firmware: restart to apply." ;;
+        *)   echo "Usage: obuntu-privacy camera bios on|off" >&2; return 2 ;;
+      esac
       ;;
     *)
-      echo "Usage: obuntu-privacy camera on|off|toggle|status [--json]" >&2
+      echo "Usage: obuntu-privacy camera on|off [--keep]|toggle|status [--json]|bios on|off" >&2
       return 2
       ;;
   esac

@@ -85,7 +85,16 @@ case "$target" in
     done
     (( float )) && [[ -z "$class" ]] && class=dev.obuntu.float
     # The terminal chosen in Default apps can't be given a command: only a plain window uses it
-    [[ $# -eq 0 && -z "$class$title$cwd" && $wait -eq 0 ]] && launch_default terminal
+    # (Ghostty is started directly below instead: launched through its desktop entry it
+    # D-Bus-activates a background instance that, in Ghostty 1.3, never opens a window.)
+    if [[ $# -eq 0 && -z "$class$title$cwd" && $wait -eq 0 ]] \
+      && ! [[ "$(obuntu-default-apps get terminal 2>/dev/null)" == *ghostty* ]]; then
+      launch_default terminal
+    fi
+    # A plain new window is its own process: a background single-instance Ghostty left
+    # by a desktop-entry launch would swallow the request without showing anything.
+    [[ $# -eq 0 && -z "$class$title$cwd" && $wait -eq 0 ]] && command -v ghostty >/dev/null 2>&1 \
+      && exec ghostty --gtk-single-instance=false
     st=""
     if (( wait )) && [[ $# -gt 0 ]]; then
       # Terminals don't pass the command's exit code on: the command writes it to a file
@@ -129,7 +138,8 @@ case "$target" in
     ;;
   files)
     launch_default files
-    if command -v thunar >/dev/null 2>&1; then exec thunar
+    if command -v flea >/dev/null 2>&1; then exec flea --gui
+    elif command -v thunar >/dev/null 2>&1; then exec thunar
     elif command -v yazi >/dev/null 2>&1; then exec "$0" terminal yazi
     else exec "$0" terminal
     fi

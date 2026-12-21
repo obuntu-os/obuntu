@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """obuntu-dock: dock size, auto-hide and pinned apps.
 
-  obuntu-dock get                         settings as JSON
+  obuntu-dock get [key]                   settings as JSON (or one value)
+  obuntu-dock visibility [status|always|autohide|smart|off]
+                                          read or set overall dock visibility
   obuntu-dock set size small|medium|large
   obuntu-dock set autohide off|on|smart|toggle   smart = hide while windows are open
+  obuntu-dock set previews on|off|toggle  hover a running app for live window previews (off = titles only)
+  obuntu-dock set style obuntu|spacedock|toggle  switch between Obuntu dock and priard/spacedock
   obuntu-dock pin <app.desktop | app id>  add an installed app to the dock
   obuntu-dock unpin <name | app.desktop>
   obuntu-dock pinned <app.desktop>        exit 0 if pinned
@@ -21,17 +25,18 @@ import sys
 HOME = pathlib.Path.home()
 CFG = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", str(HOME / ".config"))) / "obuntu"
 SETTINGS = CFG / "dock-settings.json"
+HIDDEN = CFG / "dock-hidden"
 PINS = CFG / "dock.json"
-DEFAULTS = {"size": "small", "autohide": "off"}
-ALLOWED = {"size": ("small", "medium", "large"), "autohide": ("off", "on", "smart")}
+DEFAULTS = {"size": "small", "autohide": "off", "previews": "on", "style": "obuntu"}
+ALLOWED = {"size": ("small", "medium", "large"), "autohide": ("off", "on", "smart"), "previews": ("on", "off"), "style": ("obuntu", "spacedock")}
 
 # Same as Dock.qml's built-in pins (used until the first pin change)
 DEFAULT_PINS = [
     {"name": "Terminal", "hint": "Super+↵", "glyph": "terminal", "cmd": "obuntu-launch terminal", "appIds": ["com.mitchellh.ghostty", "foot", "footclient", "obuntu-welcome"]},
     {"name": "Browser", "hint": "Super+Shift+B", "glyph": "browser", "cmd": "obuntu-launch browser", "appIds": ["zen", "brave-browser", "chromium", "org.chromium.Chromium", "google-chrome", "firefox"]},
-    {"name": "Files", "hint": "Super+Shift+F", "glyph": "files", "cmd": "obuntu-launch files", "appIds": ["thunar", "Thunar"]},
+    {"name": "Files", "hint": "Super+Shift+F", "glyph": "files", "cmd": "obuntu-launch files", "appIds": ["com.thisisgm.flea", "flea", "flea-gui", "thunar", "Thunar"]},
     {"name": "Monitor", "hint": "Super+Shift+T", "glyph": "monitor", "cmd": "obuntu-launch terminal --float btop", "appIds": ["obuntu-float", "dev.obuntu.float"]},
-    {"name": "Ask AI", "hint": "Super+A", "glyph": "ai", "cmd": "obuntu-ai overlay", "appIds": ["obuntu-ai", "dev.obuntu.ai"]},
+    {"name": "AI", "hint": "Super+Ctrl+X", "glyph": "ai", "cmd": "obuntu-ai panel", "appIds": ["obuntu-ai", "dev.obuntu.ai"]},
     {"name": "Setup", "hint": "Super+Ctrl+Alt+S", "glyph": "settings", "cmd": "obuntu-menu setup", "appIds": []},
 ]
 
@@ -120,22 +125,79 @@ def cmd_unpin(ref: str) -> int:
     return 0
 
 
+def is_hidden() -> bool:
+    try:
+        return HIDDEN.read_text().strip() == "1"
+    except Exception:
+        return False
+
+
+def set_hidden(hide: bool) -> None:
+    HIDDEN.parent.mkdir(parents=True, exist_ok=True)
+    HIDDEN.write_text("1\n" if hide else "0\n")
+
+
+def visibility_status() -> str:
+    if is_hidden():
+        return "off"
+    ah = settings().get("autohide", "off")
+    if ah == "on":
+        return "autohide"
+    if ah == "smart":
+        return "smart"
+    return "always"
+
+
 def main(a: list[str]) -> int:
     if not a or a[0] in ("-h", "--help"):
         print(__doc__.strip())
         return 0
     if a[0] == "get":
-        print(json.dumps(settings()))
+        s = settings()
+        if len(a) > 1:
+            print(s.get(a[1], "?"))
+        else:
+            print(json.dumps(s))
+    elif a[0] == "visibility":
+        sub = a[1] if len(a) > 1 else "status"
+        if sub == "status":
+            print(visibility_status())
+        elif sub == "off":
+            set_hidden(True)
+        elif sub in ("always", "autohide", "smart"):
+            set_hidden(False)
+            s = settings()
+            s["autohide"] = {"always": "off", "autohide": "on", "smart": "smart"}[sub]
+            write_json(SETTINGS, s)
+        else:
+            print("usage: obuntu-dock visibility status|always|autohide|smart|off", file=sys.stderr)
+            return 2
     elif a[0] == "set" and len(a) == 3:
         k, v = a[1], a[2]
         if k == "autohide" and v == "toggle":
             v = "off" if settings().get("autohide", "off") != "off" else "on"
+        if k == "previews" and v == "toggle":
+            v = "off" if settings().get("previews", "on") != "off" else "on"
+        if k == "style" and v == "toggle":
+            v = "obuntu" if settings().get("style", "obuntu") == "spacedock" else "spacedock"
         if k not in ALLOWED or v not in ALLOWED[k]:
-            print(f"usage: obuntu-dock set size {'|'.join(ALLOWED['size'])} | autohide {'|'.join(ALLOWED['autohide'])}", file=sys.stderr)
+            print(f"usage: obuntu-dock set size {'|'.join(ALLOWED['size'])} | autohide {'|'.join(ALLOWED['autohide'])} | previews {'|'.join(ALLOWED['previews'])} | style {'|'.join(ALLOWED['style'])}", file=sys.stderr)
             return 2
         s = settings()
         s[k] = v
         write_json(SETTINGS, s)
+        if k == "style" and os.environ.get("OBUNTU_DOCK_NO_SPAWN") != "1":
+            import shutil, subprocess
+            sd = shutil.which("obuntu-spacedock")
+            if sd:
+                if v == "spacedock":
+                    r = subprocess.run([sd, "start", "--auto-install"])
+                    if r.returncode != 0:
+                        s["style"] = "obuntu"
+                        write_json(SETTINGS, s)
+                        return r.returncode
+                else:
+                    subprocess.run([sd, "stop"])
     elif a[0] == "pin" and len(a) == 2:
         return cmd_pin(a[1])
     elif a[0] == "unpin" and len(a) == 2:

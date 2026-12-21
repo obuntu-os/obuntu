@@ -19,7 +19,9 @@ PanelWindow {
     property bool shown: false
 
     readonly property var glyphs: ({
-        brightness: "󰃠", kbd: "󰌌", volume: "󰕾", mute: "󰝟", mic: "󰍬", micmute: "󰍭"
+        brightness: "󰃠", kbd: "󰌌", volume: "󰕾", mute: "󰝟",
+        headphones: "󰋋", headphones_mute: "󰟎",
+        mic: "󰍬", micmute: "󰍭"
     })
 
     function show(k, p, t) {
@@ -59,12 +61,12 @@ PanelWindow {
     Rectangle {
         id: card
         anchors.fill: parent
-        radius: 10
+        radius: Theme.radius
         color: Theme.c.bg
         border.width: 1
         border.color: Theme.c.border
         opacity: osd.shown ? 0.96 : 0
-        Behavior on opacity { NumberAnimation { id: fade; duration: 160 } }
+        Behavior on opacity { NumberAnimation { id: fade; duration: Theme.normal } }
 
         Row {
             anchors.fill: parent
@@ -90,7 +92,7 @@ PanelWindow {
                     height: parent.height
                     radius: 2
                     color: Theme.c.accent
-                    Behavior on width { NumberAnimation { duration: 90 } }
+                    Behavior on width { NumberAnimation { duration: Theme.fast } }
                 }
             }
             Text {
@@ -98,7 +100,7 @@ PanelWindow {
                 anchors.verticalCenter: parent.verticalCenter
                 text: osd.pct >= 0 ? osd.pct + "%" : osd.label
                 color: Theme.c.muted
-                font.pixelSize: 12
+                font.pixelSize: Theme.textMd
                 width: osd.pct >= 0 ? 34 : Math.min(200, implicitWidth)
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideRight

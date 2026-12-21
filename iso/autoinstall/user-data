@@ -10,6 +10,13 @@ autoinstall:
   # Storage default: ext4 on LVM. The 26.04.1 subiquity has no "btrfs" guided
   # layout (unknown names silently become an unencrypted "direct" install); the
   # guided installer adds a password here for LUKS2 (lvm -> LVM_LUKS).
+  # Post-quantum disk encryption note: Subiquity's DM_Crypt model and Curtin's
+  # CURTIN-DMCRYPT schema enforce additionalProperties: false (accepting only
+  # id, type, volume, dm_name, key/keyfile, path, preserve), so cipher/keysize
+  # keys must not be injected into dm_crypt blocks. Ubuntu 26.04 cryptsetup
+  # natively formats LUKS2 with aes-xts-plain64, 512-bit XTS key (256-bit AES =
+  # 128-bit Grover-resistant PQ symmetric strength), and argon2id PBKDF, which
+  # we verify explicitly in late-commands below.
   # The guided installer (early-commands below) asks keyboard, time zone, Wi-Fi,
   # account, drive and encryption, wipes the whole drive, then removes
   # interactive-sections so the rest runs unattended. If it is skipped (classic
@@ -48,3 +55,6 @@ autoinstall:
     - umount /target/tmp/obuntu-install/offline 2>/dev/null || true
     - rm -rf /target/tmp/obuntu-install
     - curtin in-target --target=/target -- /usr/local/bin/obuntu-diag --json || true
+    # Audit LUKS2 post-quantum symmetric parameters (aes-xts-plain64, 512-bit XTS key = 128-bit PQ, argon2id)
+    - sh -c 'mkdir -p /target/var/log; { for dm in /sys/block/dm-*; do [ -r "$dm/dm/uuid" ] || continue; uuid=$(cat "$dm/dm/uuid" 2>/dev/null); case "$uuid" in CRYPT-LUKS2-*) name=$(cat "$dm/dm/name" 2>/dev/null || basename "$dm"); echo "=== $name ($uuid) ==="; status=$(cryptsetup status "$name" 2>/dev/null || true); printf "%s\n" "$status"; dev=$(printf "%s\n" "$status" | awk "/device:/ {print \$2; exit}"); [ -n "$dev" ] && cryptsetup luksDump "$dev" 2>/dev/null | grep -E "Version:|PBKDF:|Hash:|Cipher:|Key:|cipher:" || true;; esac; done; } > /target/var/log/obuntu-luks2-pqc-audit.log 2>&1 || true'
+    - curtin in-target --target=/target -- sh -c '/usr/local/bin/obuntu-crypto audit --json > /var/log/obuntu-pqc-install-audit.json' || true

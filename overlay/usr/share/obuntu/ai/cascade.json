@@ -1,0 +1,30 @@
+{
+ "act_min_p": 0.93,
+ "act_min_p_destructive": 0.97,
+ "act_min_p_screen": 0.95,
+ "act_min_route_p": 0.5,
+ "hint_min_p": 0.15,
+ "_calibrated_on": "s1_dev + real request dev split + voice traps/chat dev (no test, no benchmark, training texts removed); per risk tier",
+ "_targets": {
+  "reversible": {
+   "precision": 0.97,
+   "false_act_real": 0.01,
+   "false_act_voice": 0.01
+  },
+  "destructive": {
+   "precision": 0.99,
+   "false_act_real": 0.002,
+   "false_act_voice": 0.0
+  },
+  "screen": {
+   "precision": 0.98,
+   "false_act_real": 0.005,
+   "false_act_voice": 0.005
+  }
+ },
+ "_dev_rows": {
+  "obuntu": 928,
+  "real": 2980,
+  "voice": 890
+ }
+}
