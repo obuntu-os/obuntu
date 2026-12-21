@@ -109,21 +109,17 @@ fun PairingScreen(
             Icons.Default.Computer,
             contentDescription = null,
             tint = ObuntuAccent,
-            modifier = Modifier.size(56.dp)
+            modifier = Modifier.size(44.dp)
         )
 
         if (parsedQr == null) {
             // ---- step 1: scan
             Text("Connect to your computer", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
             Text(
-                "Approve password and permission requests from your Obuntu computer on this phone.",
+                "Answer your computer's password and permission requests from this phone.",
                 style = MaterialTheme.typography.bodyLarge,
                 color = ObuntuMuted
             )
-            StepRow(1, "On your computer press Super+Space, then Connect → Phone companion → Pair a phone.")
-            StepRow(2, "Scan the code it shows.")
-            StepRow(3, "Type your computer password once to confirm it's you.")
-            Spacer(Modifier.height(4.dp))
             Button(
                 onClick = onLaunchQrScanner,
                 enabled = !busy,
@@ -132,6 +128,18 @@ fun PairingScreen(
                 Icon(Icons.Default.QrCodeScanner, contentDescription = null)
                 Spacer(Modifier.width(10.dp))
                 Text("Scan the code", style = MaterialTheme.typography.titleMedium)
+            }
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = ObuntuSurface, contentColor = ObuntuText),
+                border = BorderStroke(1.dp, ObuntuBorder)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("How to get the code", style = MaterialTheme.typography.titleMedium)
+                    StepRow(1, "On your computer press Super+Space")
+                    StepRow(2, "Open Connect → Phone companion")
+                    StepRow(3, "Click Pair a phone, then scan it here")
+                }
             }
             TextButton(onClick = { showManual = !showManual }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
                 Text(if (showManual) "Hide" else "Can't scan? Type the link instead")
@@ -151,7 +159,7 @@ fun PairingScreen(
             Text("Confirm it's you", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = ObuntuSurface),
+                colors = CardDefaults.cardColors(containerColor = ObuntuSurface, contentColor = ObuntuText),
                 border = BorderStroke(1.dp, ObuntuBorder)
             ) {
                 Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -256,6 +264,6 @@ private fun StepRow(n: Int, text: String) {
             modifier = Modifier.size(28.dp).background(ObuntuSurfaceAlt, CircleShape),
             contentAlignment = Alignment.Center
         ) { Text("$n", style = MaterialTheme.typography.labelLarge, color = ObuntuAccent) }
-        Text(text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 3.dp))
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = ObuntuText, modifier = Modifier.padding(top = 4.dp))
     }
 }
