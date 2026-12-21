@@ -189,9 +189,21 @@ PanelWindow {
 
     readonly property int aiCount: (bar.monState.ai && bar.monState.ai.active_count) ? bar.monState.ai.active_count : 0
     readonly property int trivyCritHigh: ((bar.trivyState && bar.trivyState.critical) || 0) + ((bar.trivyState && bar.trivyState.high) || 0)
-    readonly property bool hasAlert: (bar.monState.status && bar.monState.status !== "OK") || ((bar.diagState.pending_security || 0) > 0)
+    // Security updates install by themselves every 4 hours: waiting ones are only worth showing when automatic updates are
+    // off. A restart that updates need is always shown. Both open the Security Center.
+    readonly property bool autoUpdates: !!(bar.diagState.checks && bar.diagState.checks.some(c => c.id === "CE-02" && c.pass))
+    readonly property int secWaiting: bar.autoUpdates ? 0 : (bar.diagState.pending_security || 0)
+    readonly property bool needsRestart: !!bar.diagState.reboot_required
+    readonly property bool secAlert: bar.secWaiting > 0 || bar.needsRestart
+    readonly property bool hasAlert: (bar.monState.status && bar.monState.status !== "OK") || bar.secAlert
     readonly property int ramPct: bar.live.mem !== undefined ? bar.live.mem
         : Math.round((bar.monState.memory && bar.monState.memory.used_pct) || 0)
+
+    // Security alerts open the Security Center (what needs you, the fix and what it changes); other alerts the panel
+    function openSecurity(it) {
+        if (bar.secAlert) Quickshell.execDetached(["obuntu-security", "center", "open", "overview"]);
+        else bar.openPanel("security", "obuntu-security", it);
+    }
 
     function updateBattery(pctVal, statusVal) {
         const raw = (pctVal === undefined || pctVal === null) ? "" : String(pctVal).trim();
@@ -791,22 +803,22 @@ PanelWindow {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: bar.hasAlert
-                text: (bar.diagState.pending_security || 0) > 0
-                    ? ("● " + bar.diagState.pending_security + " sec")
+                text: bar.needsRestart ? "● restart"
+                    : bar.secWaiting > 0 ? ("● " + bar.secWaiting + " sec")
                     : "● alert"
                 color: Theme.yellowText
                 font.family: Theme.mono
                 font.pixelSize: Theme.textSm
                 font.bold: true
                 activeFocusOnTab: bar.kbActive
-                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("security", "obuntu-security", it), null)
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openSecurity(it), null)
                 Accessible.role: Accessible.Button
-                Accessible.name: "Security alert, " + text.replace("● ", "")
+                Accessible.name: bar.needsRestart ? "Restart needed to finish security updates" : "Security alert, " + text.replace("● ", "")
                 FocusRing {}
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.openPanel("security", "obuntu-security", parent)
+                    onClicked: bar.openSecurity(parent)
                 }
             }
 
