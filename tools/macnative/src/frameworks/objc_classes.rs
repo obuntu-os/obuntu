@@ -181,25 +181,6 @@ unsafe extern "C" fn pa_all_objects(this: u64, _: u64) -> u64 {
     objc::push_autorelease(bridge::arr_new(&items, false) as u64)
 }
 
-// NSAlert / NSOpenPanel / NSSavePanel
-unsafe extern "C" fn alert_set_msg(this: u64, _: u64, s: u64) { prop_set_obj(this, "messageText", s); }
-unsafe extern "C" fn alert_get_msg(this: u64, _: u64) -> u64 { let v = prop_get(this, "messageText"); if v != 0 { v } else { empty_str(0, 0) } }
-unsafe extern "C" fn alert_set_info(this: u64, _: u64, s: u64) { prop_set_obj(this, "informativeText", s); }
-unsafe extern "C" fn alert_get_info(this: u64, _: u64) -> u64 { let v = prop_get(this, "informativeText"); if v != 0 { v } else { empty_str(0, 0) } }
-unsafe extern "C" fn alert_run_modal(_: u64, _: u64) -> i64 { 1000 } // NSAlertFirstButtonReturn
-unsafe extern "C" fn panel_run_modal(_: u64, _: u64) -> i64 { 0 }    // NSModalResponseCancel
-unsafe extern "C" fn panel_begin_sheet(_: u64, _: u64, _win: u64, handler: u64) {
-    if handler != 0 {
-        let fp = unsafe { ((handler as *const u8).add(16) as *const u64).read_unaligned() };
-        if fp != 0 {
-            let f: extern "C" fn(u64, i64) = unsafe { std::mem::transmute(crate::rosetta::bridge::ensure_host_callable(fp)) };
-            f(handler, 0);
-        }
-    }
-}
-unsafe extern "C" fn panel_set_url(this: u64, _: u64, u: u64) { prop_set_obj(this, "URL", u); }
-unsafe extern "C" fn panel_get_url(this: u64, _: u64) -> u64 { prop_get(this, "URL") }
-
 // NSTextView / NSTextStorage / NSLayoutManager / NSTextContainer
 unsafe extern "C" fn tv_set_string(this: u64, _: u64, s: u64) { prop_set_obj(this, "string", s); }
 unsafe extern "C" fn tv_get_string(this: u64, _: u64) -> u64 { let v = prop_get(this, "string"); if v != 0 { v } else { empty_str(0, 0) } }
@@ -395,27 +376,6 @@ pub fn ensure() {
         }
 
         // 3. AppKit Panels / Alerts / Popovers / Views / TextKit / Controls / Printing / Sharing
-        let c = def("NSAlert", "NSObject");
-        add(c, "setMessageText:", alert_set_msg as *const (), "v@:@", false);
-        add(c, "messageText", alert_get_msg as *const (), "@@:", false);
-        add(c, "setInformativeText:", alert_set_info as *const (), "v@:@", false);
-        add(c, "informativeText", alert_get_info as *const (), "@@:", false);
-        add(c, "addButtonWithTitle:", ret_zero as *const (), "@@:@", false);
-        add(c, "setAlertStyle:", noop1 as *const (), "v@:Q", false);
-        add(c, "runModal", alert_run_modal as *const (), "q@:", false);
-        add(c, "beginSheetModalForWindow:completionHandler:", panel_begin_sheet as *const (), "v@:@@?", false);
-
-        let sp = def("NSSavePanel", "NSPanel");
-        add(sp, "savePanel", cls_new as *const (), "@@:", true);
-        add(sp, "runModal", panel_run_modal as *const (), "q@:", false);
-        add(sp, "beginSheetModalForWindow:completionHandler:", panel_begin_sheet as *const (), "v@:@@?", false);
-        add(sp, "URL", panel_get_url as *const (), "@@:", false);
-        add(sp, "setDirectoryURL:", panel_set_url as *const (), "v@:@", false);
-
-        let op = def("NSOpenPanel", "NSSavePanel");
-        add(op, "openPanel", cls_new as *const (), "@@:", true);
-        add(op, "URLs", empty_arr as *const (), "@@:", false);
-
         let c = def("NSPopover", "NSResponder");
         add(c, "showRelativeToRect:ofView:preferredEdge:", noop3 as *const (), "v@:{CGRect=dddd}@I", false);
         add(c, "close", noop as *const (), "v@:", false);
