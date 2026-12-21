@@ -186,17 +186,57 @@ for deb in /out/*.deb; do
     echo "FAIL: Ubuntu's archive already has $pkg $cand, not older than ours ($NEW_V): retire this recipe"; fail=1
   fi
 done
-apt_retry install -y -qq --no-install-recommends /out/*.deb >/dev/null
-for deb in /out/*.deb; do
-  pkg="$(dpkg-deb -f "$deb" Package)"
-  v="$(dpkg-query -W -f='${Version}' "$pkg")"
-  ok=ok
-  [[ "$v" == "$NEW_V" ]] || { echo "FAIL: $pkg installed as $v, expected $NEW_V"; fail=1; ok=FAILED; }
-  while read -r f; do
-    [[ "$f" == *.so* && -f "$f" && ! -L "$f" ]] || continue
-    if ldd "$f" 2>&1 | grep -q 'not found'; then echo "FAIL: unresolved libs in $f"; fail=1; ok=FAILED; fi
-  done < <(dpkg -L "$pkg")
-  echo "[smoke] $pkg $v $ok"
+# A source can build alternatives that conflict with each other (ffmpeg: libavcodec62 and
+# libavcodec-extra62). They cannot all be installed at once: install the main set (every package
+# that conflicts with none of the others, or is the allow-listed one), then each alternative on
+# its own, replacing its sibling, exactly as apt would on a machine that uses it.
+mapfile -t groups < <(python3 - "$BINARIES" /out/*.deb <<'PY'
+import re, subprocess, sys
+allow = set(sys.argv[1].split(","))
+debs = sys.argv[2:]
+
+def field(d, k):
+    return subprocess.run(["dpkg-deb", "-f", d, k], capture_output=True, text=True).stdout.strip()
+
+def names_in(rel):        # "a (>= 1) | b, c:any" -> {a, b, c}
+    return {re.split(r"[\s(:]", x.strip())[0] for x in re.split(r"[,|]", rel) if x.strip()}
+
+name = {d: field(d, "Package") for d in debs}
+conflicts = {d: names_in(field(d, "Conflicts")) for d in debs}
+depends = {d: names_in(field(d, "Depends") + "," + field(d, "Pre-Depends")) for d in debs}
+alts = [d for d in debs if name[d] not in allow
+        and any(o != d and (name[o] in conflicts[d] or name[d] in conflicts[o]) for o in debs)]
+groups, used = [], set(alts)
+for a in alts:                     # an alternative goes with the packages that need it
+    g = [a] + [x for x in debs if x not in used and name[a] in depends[x]]
+    used.update(g)
+    groups.append(g)
+print(" ".join(d for d in debs if d not in used))
+for g in groups:
+    print(" ".join(g))
+PY
+)
+smoke_check() {
+  for deb in "$@"; do
+    pkg="$(dpkg-deb -f "$deb" Package)"
+    v="$(dpkg-query -W -f='${Version}' "$pkg")"
+    ok=ok
+    [[ "$v" == "$NEW_V" ]] || { echo "FAIL: $pkg installed as $v, expected $NEW_V"; fail=1; ok=FAILED; }
+    while read -r f; do
+      [[ "$f" == *.so* && -f "$f" && ! -L "$f" ]] || continue
+      if ldd "$f" 2>&1 | grep -q 'not found'; then echo "FAIL: unresolved libs in $f"; fail=1; ok=FAILED; fi
+    done < <(dpkg -L "$pkg")
+    echo "[smoke] $pkg $v $ok"
+  done
+}
+read -r -a main_set <<<"${groups[0]}"
+apt_retry install -y -qq --no-install-recommends "${main_set[@]}" >/dev/null || fail=1
+smoke_check "${main_set[@]}"
+for g in "${groups[@]:1}"; do
+  read -r -a alt_set <<<"$g"
+  echo "[smoke] alternative $(dpkg-deb -f "${alt_set[0]}" Package): installed on its own"
+  apt_retry install -y -qq --no-install-recommends "${alt_set[@]}" >/dev/null || fail=1
+  smoke_check "${alt_set[@]}"
 done
 dpkg --compare-versions "$NEW_V" gt "$ARCHIVE_V" || { echo "FAIL: version order"; fail=1; }
 if [[ $fail -eq 0 ]]; then gate smoke pass "installs over Ubuntu's, versions right, every .so resolves"; else gate smoke fail "see the log"; fi
