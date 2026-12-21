@@ -17,6 +17,10 @@ pub const KERN_FAILURE: i32 = 5;
 pub const KERN_NOT_IN_SET: i32 = 12;
 pub const KERN_INVALID_NAME: i32 = 15;
 pub const KERN_INVALID_RIGHT: i32 = 17;
+pub const KERN_INVALID_VALUE: i32 = 18;
+/// `<mach/notify.h>` message ids.
+pub const MACH_NOTIFY_NO_SENDERS: i32 = 0o106;
+pub const MACH_NOTIFY_DEAD_NAME: i32 = 0o110;
 pub const BOOTSTRAP_UNKNOWN_SERVICE: i32 = 1102;
 
 pub const MACH_MSG_SUCCESS: i32 = 0;
@@ -108,6 +112,7 @@ const OP_GET_MEMORY_ENTRY: u16 = 22;
 const OP_MAKE_FILEPORT: u16 = 23;
 const OP_GET_FILEPORT: u16 = 24;
 const OP_PEEK_READY: u16 = 25;
+const OP_REQUEST_NOTIFICATION: u16 = 26;
 
 #[repr(C)]
 struct PollFd {
@@ -569,10 +574,26 @@ impl Drop for QueuedMsg {
     }
 }
 
+/// A dead-name notification request: `task_id` named this port `name` and wants
+/// `MACH_NOTIFY_DEAD_NAME` on `notify` when its receive right is destroyed.
+#[derive(Clone, Copy)]
+struct DeadNameReq {
+    task_id: u32,
+    name: u32,
+    notify: u64,
+}
+
 struct BrokerPort {
     notify_fd: c_int,
     qlimit: usize,
     queue: VecDeque<QueuedMsg>,
+    /// Make-send count (`mach_port_mscount_t`).
+    mscount: u32,
+    /// `MACH_NOTIFY_NO_SENDERS` request: notify port and the sync threshold.
+    no_senders: Option<(u64, u32)>,
+    dead_name_reqs: Vec<DeadNameReq>,
+    /// The receive right was destroyed: sends fail with `MACH_SEND_INVALID_DEST`.
+    dead: bool,
     mem_entry: Option<(c_int, u64, i32)>,
     file_fd: Option<c_int>,
 }
@@ -705,6 +726,12 @@ impl BrokerState {
 
     fn remove_task(&mut self, task_id: u32) {
         if let Some(task) = self.tasks.remove(&task_id) {
+            for p in self.ports.values_mut() {
+                p.dead_name_reqs.retain(|q| q.task_id != task_id);
+            }
+            // The exiting task's rights die with it: watched ports get their no-senders and
+            // dead-name notifications.
+            self.process_notifications(true);
             let mut pids: Vec<u64> = task.names.values().map(|e| e.port_id).collect();
             pids.sort_unstable();
             pids.dedup();
@@ -779,6 +806,144 @@ impl BrokerState {
         }
     }
 
+    /// Queues `msg` on `dest` and wakes its receiver (and port sets containing it).
+    fn deliver(&mut self, dest: u64, msg: QueuedMsg) -> bool {
+        let Some(port) = self.ports.get_mut(&dest) else { return false };
+        if port.dead {
+            return false;
+        }
+        port.queue.push_back(msg);
+        notify_poke(port.notify_fd);
+        for task in self.tasks.values() {
+            if let Some((&local_name, _)) = task.names.iter().find(|(_, e)| e.port_id == dest && e.recv) {
+                for pset in task.port_sets.values() {
+                    if pset.members.contains(&local_name) {
+                        notify_poke(pset.notify_fd);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Holders of the receive right: a task, or a message carrying it.
+    fn has_receiver(&self, port_id: u64) -> bool {
+        // Kernel objects (memory entries, fileports) have no receive right and never die.
+        if self.ports.get(&port_id).is_some_and(|p| p.mem_entry.is_some() || p.file_fd.is_some()) {
+            return true;
+        }
+        if self.services.values().any(|&p| p == port_id) {
+            return true;
+        }
+        if self.tasks.values().any(|t| t.names.values().any(|e| e.port_id == port_id && e.recv)) {
+            return true;
+        }
+        self.ports.values().any(|p| {
+            p.queue.iter().any(|m| {
+                m.local_reply.is_some_and(|h| h.port_id == port_id && h.kind == RightKind::Recv)
+                    || m.port_descs.iter().any(|(_, h)| h.port_id == port_id && h.kind == RightKind::Recv)
+            })
+        })
+    }
+
+    /// Send rights to `port_id` held by tasks or carried by queued messages.
+    fn sender_count(&self, port_id: u64) -> u64 {
+        let held: u64 = self
+            .tasks
+            .values()
+            .flat_map(|t| t.names.values())
+            .filter(|e| e.port_id == port_id)
+            .map(|e| e.send_refs as u64)
+            .sum();
+        let in_flight: u64 = self
+            .ports
+            .values()
+            .flat_map(|p| p.queue.iter())
+            .map(|m| {
+                let one = |h: &PortHold| u64::from(h.port_id == port_id && h.kind == RightKind::Send);
+                m.local_reply.as_ref().map_or(0, one)
+                    + m.port_descs.iter().map(|(_, h)| one(h)).sum::<u64>()
+                    + m.ool_port_descs.iter().flat_map(|(_, hs)| hs.iter()).map(one).sum::<u64>()
+            })
+            .sum();
+        held + in_flight
+    }
+
+    /// A kernel notification message (`mach_msg_header_t` + `NDR_record_t` + one 32-bit
+    /// field), as received after the broker swaps header dispositions: local part
+    /// `MACH_MSG_TYPE_PORT_SEND_ONCE`, no reply port.
+    fn notification(id: i32, value: u32) -> QueuedMsg {
+        let mut b = vec![0u8; 36];
+        wr_u32(&mut b, 0, MACH_MSG_TYPE_MOVE_SEND_ONCE); // becomes the local disposition on receive
+        wr_u32(&mut b, 4, 36);
+        wr_u32(&mut b, 20, id as u32);
+        b[24 + 4] = 1; // NDR int_rep: little endian
+        wr_u32(&mut b, 32, value);
+        QueuedMsg {
+            bytes: b,
+            local_reply: None,
+            port_descs: Vec::new(),
+            ool_descs: Vec::new(),
+            ool_port_descs: Vec::new(),
+            sender_pid: 0,
+            sender_uid: 0,
+            sender_gid: 0,
+        }
+    }
+
+    /// Fires due notifications: `MACH_NOTIFY_NO_SENDERS` for watched ports whose last send
+    /// right went away, `MACH_NOTIFY_DEAD_NAME` (and dead-port semantics) for ports whose
+    /// receive right was destroyed. Repeats until stable, since destroying queued messages
+    /// can release further rights.
+    /// `full`: also sweep ports without requests (after receive rights may have been
+    /// destroyed), so sends to them fail instead of queueing forever.
+    fn process_notifications(&mut self, full: bool) {
+        loop {
+            let mut changed = false;
+            let ids: Vec<u64> = self
+                .ports
+                .iter()
+                .filter(|(_, p)| !p.dead && (p.no_senders.is_some() || !p.dead_name_reqs.is_empty() || (full && !p.queue.is_empty())))
+                .map(|(&id, _)| id)
+                .collect();
+            for id in ids {
+                if !self.has_receiver(id) {
+                    changed = true;
+                    let (reqs, queue) = {
+                        let p = self.ports.get_mut(&id).unwrap();
+                        p.dead = true;
+                        p.no_senders = None;
+                        (std::mem::take(&mut p.dead_name_reqs), std::mem::take(&mut p.queue))
+                    };
+                    drop(queue);
+                    for r in reqs {
+                        if self.tasks.contains_key(&r.task_id) {
+                            self.deliver(r.notify, Self::notification(MACH_NOTIFY_DEAD_NAME, r.name));
+                        }
+                    }
+                    continue;
+                }
+                if let Some((notify, sync)) = self.ports.get(&id).and_then(|p| p.no_senders) {
+                    let mscount = self.ports.get(&id).map_or(0, |p| p.mscount);
+                    if self.sender_count(id) == 0 && mscount >= sync {
+                        if let Some(p) = self.ports.get_mut(&id) {
+                            p.no_senders = None;
+                        }
+                        self.deliver(notify, Self::notification(MACH_NOTIFY_NO_SENDERS, mscount));
+                        changed = true;
+                    }
+                }
+            }
+            let dead: Vec<u64> = self.ports.iter().filter(|(_, p)| p.dead).map(|(&id, _)| id).collect();
+            for id in dead {
+                self.gc_port(id);
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
     fn create_port(&mut self) -> (u64, c_int) {
         self.create_port_with_qlimit(QUEUE_LIMIT)
     }
@@ -794,6 +959,10 @@ impl BrokerState {
                 notify_fd: evfd,
                 qlimit: qlimit.clamp(1, QUEUE_LIMIT),
                 queue: VecDeque::new(),
+                mscount: 0,
+                no_senders: None,
+                dead_name_reqs: Vec::new(),
+                dead: false,
                 mem_entry: None,
                 file_fd: None,
             },
@@ -822,8 +991,16 @@ impl BrokerState {
                 RightKind::SendOnce
             }
             MACH_MSG_TYPE_MAKE_SEND_ONCE => RightKind::SendOnce,
-            _ => RightKind::Send, // COPY_SEND / MAKE_SEND
+            MACH_MSG_TYPE_MAKE_SEND => {
+                if let Some(p) = self.ports.get_mut(&port_id) {
+                    p.mscount = p.mscount.wrapping_add(1);
+                }
+                RightKind::Send
+            }
+            _ => RightKind::Send, // COPY_SEND
         };
+        let task = self.tasks.get_mut(&task_id)?;
+        let entry = task.names.get_mut(&local_name)?;
         if !entry.recv && entry.send_refs == 0 && entry.send_once_refs == 0 {
             task.names.remove(&local_name);
         }
@@ -834,6 +1011,13 @@ impl BrokerState {
     }
 
     fn handle_rpc(&mut self, task_id: u32, req: &[u8], in_fds: Vec<c_int>) -> (Vec<u8>, Vec<c_int>) {
+        let op = req.get(..2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+        let out = self.handle_rpc_op(task_id, req, in_fds);
+        self.process_notifications(matches!(op, OP_MOD_REFS | OP_DESTROY | OP_DESTRUCT | OP_DEALLOC));
+        out
+    }
+
+    fn handle_rpc_op(&mut self, task_id: u32, req: &[u8], in_fds: Vec<c_int>) -> (Vec<u8>, Vec<c_int>) {
         let mut r = WireR::new(req);
         let mut resp = Vec::new();
         let mut out_fds = Vec::new();
@@ -1133,6 +1317,11 @@ impl BrokerState {
                             }
                             _ => {
                                 e.send_refs = e.send_refs.saturating_add(1);
+                                if poly_poly == MACH_MSG_TYPE_MAKE_SEND {
+                                    if let Some(p) = self.ports.get_mut(&e.port_id) {
+                                        p.mscount = p.mscount.wrapping_add(1);
+                                    }
+                                }
                             }
                         }
                     }
@@ -1419,7 +1608,7 @@ impl BrokerState {
                     .map(|t| (t.pid, t.uid, t.gid))
                     .unwrap_or((0, 0, 0));
 
-                if let Some(port) = self.ports.get_mut(&dest_pid) {
+                if let Some(port) = self.ports.get_mut(&dest_pid).filter(|p| !p.dead) {
                     if port.queue.len() >= port.qlimit {
                         for (_, _, fd) in ool_descs {
                             if fd >= 0 { unsafe { close(fd); } }
@@ -1464,6 +1653,57 @@ impl BrokerState {
                     }
                     resp.extend_from_slice(&MACH_SEND_INVALID_DEST.to_le_bytes());
                 }
+            }
+            OP_REQUEST_NOTIFICATION => {
+                for fd in in_fds {
+                    if fd >= 0 {
+                        unsafe { close(fd); }
+                    }
+                }
+                let name = r.u32().unwrap_or(0);
+                let msgid = r.i32().unwrap_or(0);
+                let sync = r.u32().unwrap_or(0);
+                let notify_name = r.u32().unwrap_or(0);
+                let entry = self.tasks.get(&task_id).and_then(|t| t.names.get(&name)).map(|e| (e.port_id, e.recv));
+                let notify = if notify_name == 0 {
+                    None
+                } else {
+                    self.tasks.get(&task_id).and_then(|t| t.names.get(&notify_name)).map(|e| e.port_id)
+                };
+                let rc = match (entry, msgid) {
+                    (None, _) => KERN_INVALID_NAME,
+                    (Some(_), _) if notify_name != 0 && notify.is_none() => KERN_INVALID_ARGUMENT,
+                    (Some((port_id, recv)), MACH_NOTIFY_NO_SENDERS) => {
+                        if !recv {
+                            KERN_INVALID_RIGHT
+                        } else {
+                            if let Some(p) = self.ports.get_mut(&port_id) {
+                                p.no_senders = notify.map(|n| (n, sync));
+                            }
+                            KERN_SUCCESS
+                        }
+                    }
+                    (Some((port_id, _)), MACH_NOTIFY_DEAD_NAME) => {
+                        if let Some(p) = self.ports.get_mut(&port_id) {
+                            p.dead_name_reqs.retain(|q| !(q.task_id == task_id && q.name == name));
+                            match notify {
+                                Some(n) if p.dead && sync != 0 => {
+                                    // Already dead: XNU notifies at once when `sync` is set.
+                                    let msg = Self::notification(MACH_NOTIFY_DEAD_NAME, name);
+                                    self.deliver(n, msg);
+                                }
+                                Some(n) => p.dead_name_reqs.push(DeadNameReq { task_id, name, notify: n }),
+                                None => {}
+                            }
+                        }
+                        KERN_SUCCESS
+                    }
+                    // PORT_DESTROYED, SEND_ONCE and SEND_POSSIBLE requests are not supported.
+                    _ => KERN_INVALID_VALUE,
+                };
+                resp.extend_from_slice(&rc.to_le_bytes());
+                // `previous`: no previously registered send-once right is handed back.
+                resp.extend_from_slice(&0u32.to_le_bytes());
             }
             OP_RECV => {
                 for fd in in_fds {
@@ -1689,6 +1929,10 @@ impl BrokerState {
                         notify_fd: -1,
                         qlimit: 1,
                         queue: VecDeque::new(),
+                        mscount: 0,
+                        no_senders: None,
+                        dead_name_reqs: Vec::new(),
+                        dead: false,
                         mem_entry: Some((memfd, size, max_prot)),
                         file_fd: None,
                     },
@@ -1744,6 +1988,10 @@ impl BrokerState {
                         notify_fd: -1,
                         qlimit: 1,
                         queue: VecDeque::new(),
+                        mscount: 0,
+                        no_senders: None,
+                        dead_name_reqs: Vec::new(),
+                        dead: false,
                         mem_entry: None,
                         file_fd: Some(file_fd),
                     },
@@ -2189,6 +2437,22 @@ impl BrokerClient {
         self.rpc(&req, &[])
             .and_then(|(resp, _)| WireR::new(&resp).i32())
             .unwrap_or(KERN_SUCCESS)
+    }
+
+    /// `mach_port_request_notification`: returns the kern status and the previous notify name.
+    pub fn port_request_notification(&self, name: u32, msgid: i32, sync: u32, notify: u32) -> (i32, u32) {
+        let mut req = Vec::with_capacity(18);
+        req.extend_from_slice(&OP_REQUEST_NOTIFICATION.to_le_bytes());
+        req.extend_from_slice(&name.to_le_bytes());
+        req.extend_from_slice(&msgid.to_le_bytes());
+        req.extend_from_slice(&sync.to_le_bytes());
+        req.extend_from_slice(&notify.to_le_bytes());
+        self.rpc(&req, &[])
+            .and_then(|(resp, _)| {
+                let mut r = WireR::new(&resp);
+                Some((r.i32()?, r.u32().unwrap_or(0)))
+            })
+            .unwrap_or((KERN_FAILURE, 0))
     }
 
     pub fn port_insert_member(&self, member: u32, pset: u32) -> i32 {
@@ -2756,5 +3020,72 @@ impl Drop for BrokerClient {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::*;
+
+    fn request(st: &mut BrokerState, task: u32, name: u32, msgid: i32, notify: u32) -> i32 {
+        let mut req = Vec::new();
+        req.extend_from_slice(&OP_REQUEST_NOTIFICATION.to_le_bytes());
+        for v in [name, msgid as u32, 0, notify] {
+            req.extend_from_slice(&v.to_le_bytes());
+        }
+        let (resp, _) = st.handle_rpc(task, &req, Vec::new());
+        WireR::new(&resp).i32().unwrap()
+    }
+
+    fn front_id(st: &BrokerState, port: u64) -> Option<(i32, u32)> {
+        let m = st.ports.get(&port)?.queue.front()?;
+        Some((rd_u32(&m.bytes, 20)? as i32, rd_u32(&m.bytes, 32)?))
+    }
+
+    #[test]
+    fn task_exit_sends_no_senders_and_dead_name_notifications() {
+        let mut st = BrokerState::new();
+        let (a, b) = (st.create_task(1, 0, 0), st.create_task(2, 0, 0));
+
+        // A receives on P; B holds the only send right (a Mojo channel's peer).
+        let (p, _) = st.create_port();
+        let a_p = st.tasks.get_mut(&a).unwrap().grant(p, RightKind::Recv);
+        st.tasks.get_mut(&b).unwrap().grant(p, RightKind::Send);
+        st.ports.get_mut(&p).unwrap().mscount = 1;
+        assert_eq!(request(&mut st, a, a_p, MACH_NOTIFY_NO_SENDERS, a_p), KERN_SUCCESS);
+        assert!(front_id(&st, p).is_none(), "B still holds a send right");
+
+        // B receives on Q; A holds a send right and watches for its death.
+        let (q, _) = st.create_port();
+        st.tasks.get_mut(&b).unwrap().grant(q, RightKind::Recv);
+        let a_q = st.tasks.get_mut(&a).unwrap().grant(q, RightKind::Send);
+        let (n, _) = st.create_port();
+        let a_n = st.tasks.get_mut(&a).unwrap().grant(n, RightKind::Recv);
+        assert_eq!(request(&mut st, a, a_q, MACH_NOTIFY_DEAD_NAME, a_n), KERN_SUCCESS);
+
+        // Requests on names A does not hold, or kinds we cannot deliver, are refused.
+        assert_eq!(request(&mut st, a, 0x7777, MACH_NOTIFY_NO_SENDERS, a_p), KERN_INVALID_NAME);
+        assert_eq!(request(&mut st, a, a_q, MACH_NOTIFY_NO_SENDERS, a_n), KERN_INVALID_RIGHT);
+        assert_eq!(request(&mut st, a, a_p, 0o105, a_n), KERN_INVALID_VALUE);
+
+        st.remove_task(b);
+        assert_eq!(front_id(&st, p), Some((MACH_NOTIFY_NO_SENDERS, 1)));
+        assert_eq!(front_id(&st, n), Some((MACH_NOTIFY_DEAD_NAME, a_q)));
+        assert!(st.ports.get(&q).is_none_or(|port| port.dead), "Q lost its receiver");
+
+        // Sending to the dead name fails like on XNU.
+        let mut msg = vec![0u8; 24];
+        wr_u32(&mut msg, 0, MACH_MSG_TYPE_COPY_SEND);
+        wr_u32(&mut msg, 4, 24);
+        wr_u32(&mut msg, 8, a_q);
+        let mut req = Vec::new();
+        req.extend_from_slice(&OP_SEND.to_le_bytes());
+        req.extend_from_slice(&0u32.to_le_bytes());
+        req.extend_from_slice(&(msg.len() as u32).to_le_bytes());
+        req.extend_from_slice(&msg);
+        req.extend_from_slice(&0u32.to_le_bytes());
+        req.extend_from_slice(&0u32.to_le_bytes());
+        let (resp, _) = st.handle_rpc(a, &req, Vec::new());
+        assert_eq!(WireR::new(&resp).i32().unwrap(), MACH_SEND_INVALID_DEST);
     }
 }

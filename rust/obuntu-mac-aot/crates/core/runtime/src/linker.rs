@@ -272,6 +272,79 @@ fn abort_backtrace_without_malloc() {
     }
 }
 
+/// `OBUNTU_MAC_SAMPLE_MAIN_AT=<secs>[,<secs>...]`: at each time, prints where the main thread
+/// is (PC and frame-pointer chain, guest images by unslid address) and lets it continue.
+/// Uses a real-time signal, which Chromium-based apps leave alone (they take SIGALRM etc.).
+extern "C" fn sample_main_handler(_sig: c_int, _info: *const u8, _uctx: *const u8) {
+    #[repr(C)]
+    struct DlInfo { fname: *const c_char, fbase: *mut c_void, sname: *const c_char, saddr: *mut c_void }
+    extern "C" {
+        fn backtrace(buf: *mut *mut c_void, size: c_int) -> c_int;
+        fn dladdr(addr: *const c_void, info: *mut DlInfo) -> c_int;
+    }
+    let mut frames = [std::ptr::null_mut::<c_void>(); 48];
+    let n = unsafe { backtrace(frames.as_mut_ptr(), frames.len() as c_int) }.max(0) as usize;
+    let mut own = DlInfo { fname: std::ptr::null(), fbase: std::ptr::null_mut(), sname: std::ptr::null(), saddr: std::ptr::null_mut() };
+    unsafe { dladdr(sample_main_handler as *const c_void, &mut own) };
+    let mut tname = [0u8; 16];
+    extern "C" {
+        fn prctl(op: c_int, ...) -> c_int;
+    }
+    unsafe { prctl(16, tname.as_mut_ptr()) };
+    let len = tname.iter().position(|&b| b == 0).unwrap_or(16);
+    eprintln!("[sample] thread {}:", String::from_utf8_lossy(&tname[..len]));
+    for (i, pc) in frames.iter().take(n).enumerate().skip(1) {
+        let pc = *pc as u64;
+        let mut d = DlInfo { fname: std::ptr::null(), fbase: std::ptr::null_mut(), sname: std::ptr::null(), saddr: std::ptr::null_mut() };
+        let in_self = unsafe { dladdr(pc as *const c_void, &mut d) } != 0 && d.fbase == own.fbase;
+        if in_self {
+            eprintln!("[sample]   #{i} runtime+{:#x}", pc - own.fbase as u64);
+        } else {
+            eprintln!("[sample]   #{i} {}", describe_pc(pc));
+        }
+    }
+}
+
+fn install_main_sampler() {
+    let Ok(spec) = std::env::var("OBUNTU_MAC_SAMPLE_MAIN_AT") else { return };
+    let times: Vec<f64> = spec.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+    extern "C" {
+        fn gettid() -> c_int;
+        fn getpid() -> c_int;
+        fn tgkill(tgid: c_int, tid: c_int, sig: c_int) -> c_int;
+        fn __libc_current_sigrtmin() -> c_int;
+    }
+    let sig = unsafe { __libc_current_sigrtmin() } + 7;
+    let mut sa = [0u8; 152];
+    sa[0..8].copy_from_slice(&(sample_main_handler as *const () as usize as u64).to_le_bytes());
+    let flags: i32 = 4 | 0x1000_0000; // SA_SIGINFO | SA_RESTART
+    sa[136..140].copy_from_slice(&flags.to_le_bytes());
+    unsafe { sigaction(sig, sa.as_ptr(), std::ptr::null_mut()) };
+    let (pid, tid) = unsafe { (getpid(), gettid()) };
+    let start = std::time::Instant::now();
+    let _ = std::thread::Builder::new().name("main-sampler".into()).spawn(move || {
+        for t in times {
+            let at = std::time::Duration::from_secs_f64(t);
+            if let Some(wait) = at.checked_sub(start.elapsed()) {
+                std::thread::sleep(wait);
+            }
+            if std::env::var_os("OBUNTU_MAC_SAMPLE_ALL_THREADS").is_some() {
+                let me = unsafe { gettid() };
+                if let Ok(rd) = std::fs::read_dir("/proc/self/task") {
+                    for t in rd.flatten().filter_map(|e| e.file_name().to_str().and_then(|n| n.parse::<c_int>().ok())) {
+                        if t != me {
+                            unsafe { tgkill(pid, t, sig) };
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
+                    }
+                }
+            } else {
+                unsafe { tgkill(pid, tid, sig) };
+            }
+        }
+    });
+}
+
 fn install_crash_reporter() {
     #[repr(C)]
     struct StackT { ss_sp: *mut c_void, ss_flags: c_int, ss_size: usize }
@@ -1070,6 +1143,7 @@ impl LinkedProgram {
         match self.arch {
             Arch::X86_64 => {
                 install_crash_reporter();
+                install_main_sampler();
                 if self.images.iter().any(|i| i.has_raw_x64_syscalls) {
                     xnu_syscall::install_x64_xnu_seccomp_filter();
                 }

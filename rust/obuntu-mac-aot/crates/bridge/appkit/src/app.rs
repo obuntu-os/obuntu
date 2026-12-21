@@ -292,7 +292,18 @@ extern "C" fn app_finish_launching(app: *mut c_void, _: *const c_char, _: usize,
     std::ptr::null_mut()
 }
 
+/// `OBUNTU_MAC_TRACE_APP=1`: logs the application lifecycle (run, stop, terminate protocol).
+fn trace_app(what: std::fmt::Arguments) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    static T0: OnceLock<Instant> = OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_APP").is_some()) {
+        let t = T0.get_or_init(Instant::now).elapsed().as_secs_f32();
+        eprintln!("[appkit] {t:8.3}s {what}");
+    }
+}
+
 extern "C" fn app_run(app: *mut c_void, sel: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    trace_app(format_args!("-run (nested={})", APP_RUNNING.load(Ordering::Acquire)));
     APP_RUNNING.store(true, Ordering::Release);
     instantiate_nib_app_delegate(app);
     let rl = obuntu_abi_darwin::runloop::cf_runloop_get_current();
@@ -320,7 +331,7 @@ extern "C" fn app_run(app: *mut c_void, sel: *const c_char, _: usize, _: usize, 
     let mut shot_saved = false;
     let mut last_shot = Instant::now() - Duration::from_secs(10);
     let mut had_active_window = false;
-    let started = Instant::now();
+    let started = *EVENT_LOOP_STARTED.get_or_init(Instant::now);
 
     while APP_RUNNING.load(Ordering::Acquire) {
         let cf_work = obuntu_abi_darwin::runloop::cf_runloop_pump_current(16);
@@ -362,10 +373,12 @@ extern "C" fn app_run(app: *mut c_void, sel: *const c_char, _: usize, _: usize, 
     }
     obuntu_abi_darwin::runloop::cf_runloop_notify_observers(rl, obuntu_abi_darwin::runloop::K_CF_RUN_LOOP_EXIT);
     APP_RUNNING.store(false, Ordering::Release);
+    trace_app(format_args!("-run returns"));
     std::ptr::null_mut()
 }
 
 extern "C" fn app_stop(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    trace_app(format_args!("-stop:"));
     APP_RUNNING.store(false, Ordering::Release);
     std::ptr::null_mut()
 }
@@ -385,6 +398,7 @@ static APP_INSTANCE: AtomicUsize = AtomicUsize::new(0);
 /// (and the delegate's `applicationWillTerminate:`), then process exit, as
 /// `-[NSApplication terminate:]` never returns once termination is approved.
 fn finish_termination(app: *mut c_void) -> ! {
+    trace_app(format_args!("terminating: applicationWillTerminate, exit(0)"));
     TERMINATE_PENDING.store(false, Ordering::Release);
     if !TERMINATING.swap(true, Ordering::AcqRel) {
         let del = APP_DELEGATE.load(Ordering::Acquire) as *mut c_void;
@@ -411,6 +425,7 @@ fn finish_termination(app: *mut c_void) -> ! {
 /// Cancel returns, Later defers to `replyToApplicationShouldTerminate:`, Now exits.
 extern "C" fn app_terminate(app: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if TERMINATING.load(Ordering::Acquire) || TERMINATE_PENDING.load(Ordering::Acquire) {
+        trace_app(format_args!("-terminate: ignored (termination already in progress)"));
         return std::ptr::null_mut();
     }
     APP_INSTANCE.store(app as usize, Ordering::Release);
@@ -423,6 +438,7 @@ extern "C" fn app_terminate(app: *mut c_void, _: *const c_char, _: usize, _: usi
             reply = objc_msgSend(del, sel, app as usize, 0, 0, 0) as usize;
         }
     }
+    trace_app(format_args!("-terminate: applicationShouldTerminate: -> {reply}"));
     match reply {
         NS_TERMINATE_CANCEL => std::ptr::null_mut(),
         NS_TERMINATE_LATER => {
@@ -435,6 +451,7 @@ extern "C" fn app_terminate(app: *mut c_void, _: *const c_char, _: usize, _: usi
 
 /// `-[NSApplication replyToApplicationShouldTerminate:]`.
 extern "C" fn app_reply_should_terminate(app: *mut c_void, _: *const c_char, should: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    trace_app(format_args!("-replyToApplicationShouldTerminate:{}", should & 0xff));
     if !TERMINATE_PENDING.swap(false, Ordering::AcqRel) {
         return std::ptr::null_mut();
     }

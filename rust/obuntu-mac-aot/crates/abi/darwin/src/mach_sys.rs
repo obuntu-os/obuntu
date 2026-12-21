@@ -1373,60 +1373,6 @@ pub extern "C" fn darwin_task_info(
     0
 }
 
-pub extern "C" fn darwin_task_exception_ports_noop(
-    _task: u32,
-    _mask: u32,
-    _a: usize,
-    _b: usize,
-    _c: usize,
-    _d: usize,
-) -> c_int {
-    0
-}
-
-pub extern "C" fn darwin_task_swap_exception_ports(
-    _task: u32,
-    _exception_mask: u32,
-    _new_port: u32,
-    _behavior: c_int,
-    _new_flavor: c_int,
-    _masks: *mut u32,
-    masks_cnt: *mut u32,
-    _old_handlers: *mut u32,
-    _old_behaviors: *mut c_int,
-    _old_flavors: *mut c_int,
-) -> c_int {
-    if !masks_cnt.is_null() {
-        unsafe { *masks_cnt = 0; }
-    }
-    0
-}
-
-pub extern "C" fn darwin_thread_get_exception_ports(
-    _thread: u32,
-    _exception_mask: u32,
-    _masks: *mut u32,
-    masks_cnt: *mut u32,
-    _old_handlers: *mut u32,
-    _old_behaviors: *mut c_int,
-    _old_flavors: *mut c_int,
-) -> c_int {
-    if !masks_cnt.is_null() {
-        unsafe { *masks_cnt = 0; }
-    }
-    0
-}
-
-pub extern "C" fn darwin_thread_set_exception_ports(
-    _thread: u32,
-    _exception_mask: u32,
-    _new_port: u32,
-    _behavior: c_int,
-    _new_flavor: c_int,
-) -> c_int {
-    0
-}
-
 pub extern "C" fn darwin_task_threads(
     _target_task: u32,
     act_list: *mut *mut u32,
@@ -2258,8 +2204,6 @@ pub fn register_mach_sys_symbols(syms: &mut std::collections::HashMap<&'static s
     syms.insert("_swtch_pri", darwin_swtch_pri as *const () as usize);
     syms.insert("_swtch", darwin_swtch as *const () as usize);
     syms.insert("_thread_info", darwin_thread_info as *const () as usize);
-    syms.insert("_thread_get_exception_ports", darwin_thread_get_exception_ports as *const () as usize);
-    syms.insert("_thread_set_exception_ports", darwin_thread_set_exception_ports as *const () as usize);
     syms.insert("_os_signpost_id_generate", darwin_os_signpost_id_generate as *const () as usize);
     syms.insert("_os_signpost_id_make_with_pointer", darwin_os_signpost_id_make_with_pointer as *const () as usize);
     syms.insert("_os_signpost_enabled", darwin_os_signpost_enabled as *const () as usize);
@@ -2313,9 +2257,6 @@ pub fn register_mach_sys_symbols(syms: &mut std::collections::HashMap<&'static s
     syms.insert("_pid_for_task", darwin_pid_for_task as *const () as usize);
     syms.insert("_task_info", darwin_task_info as *const () as usize);
     syms.insert("_task_threads", darwin_task_threads as *const () as usize);
-    syms.insert("_task_get_exception_ports", darwin_task_exception_ports_noop as *const () as usize);
-    syms.insert("_task_set_exception_ports", darwin_task_exception_ports_noop as *const () as usize);
-    syms.insert("_task_swap_exception_ports", darwin_task_swap_exception_ports as *const () as usize);
     syms.insert("_thread_policy_get", darwin_thread_policy_noop as *const () as usize);
     syms.insert("_thread_policy_set", darwin_thread_policy_noop as *const () as usize);
     syms.insert("_task_policy_get", darwin_thread_policy_noop as *const () as usize);
