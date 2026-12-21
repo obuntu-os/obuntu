@@ -343,6 +343,20 @@ fn activate(app: u64) {
         s.active = true;
     }
     notify(d, "applicationDidBecomeActive:", "NSApplicationDidBecomeActiveNotification", app);
+    crate::frameworks::swift::swiftui::schedule_recompute_all();
+}
+
+/// SwiftUI `ScenePhase` of the app as its tag (`background` 0, `inactive` 1, `active` 2): active
+/// while the app is frontmost, inactive while it has a visible window but no focus, and
+/// background when hidden or windowless.
+pub fn scene_phase() -> u8 {
+    let Some(s) = app_state() else { return 0 };
+    let visible = !s.hidden && window::all().into_iter().any(|w| window::ws(w).map(|ws| ws.visible).unwrap_or(false));
+    match (visible, s.active) {
+        (false, _) => 0,
+        (true, false) => 1,
+        (true, true) => 2,
+    }
 }
 
 fn deactivate(app: u64) {
@@ -356,6 +370,7 @@ fn deactivate(app: u64) {
         s.active = false;
     }
     notify(d, "applicationDidResignActive:", "NSApplicationDidResignActiveNotification", app);
+    crate::frameworks::swift::swiftui::schedule_recompute_all();
 }
 
 pub fn activate_for_window() {
@@ -973,6 +988,7 @@ unsafe extern "C" fn a_hide(this: u64, _: u64, _: u64) {
         }
     }
     notify(d, "applicationDidHide:", "NSApplicationDidHideNotification", this);
+    crate::frameworks::swift::swiftui::schedule_recompute_all();
 }
 unsafe extern "C" fn a_unhide(this: u64, _: u64, _: u64) {
     let d = delegate();
@@ -981,6 +997,7 @@ unsafe extern "C" fn a_unhide(this: u64, _: u64, _: u64) {
         s.hidden = false;
     }
     notify(d, "applicationDidUnhide:", "NSApplicationDidUnhideNotification", this);
+    crate::frameworks::swift::swiftui::schedule_recompute_all();
 }
 unsafe extern "C" fn a_unhide0(this: u64, s: u64) { unsafe { a_unhide(this, s, 0) } }
 unsafe extern "C" fn a_run(this: u64, _: u64) {

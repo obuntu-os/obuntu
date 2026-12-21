@@ -672,3 +672,51 @@ mod tests {
         heap::swift_release(m);
     }
 }
+
+/// Developer aid (`OBUNTU_MAC_DUMP_VALUE`): prints a value's stored properties as a tree, with the
+/// enum case of every enum, to stderr. Nothing calls it unless that switch is set.
+pub fn debug_dump(val_ptr: u64, ty: u64, max_depth: usize) {
+    fn walk(val_ptr: u64, ty: u64, depth: usize, max_depth: usize, seen: &mut Vec<u64>) {
+        let pad = "  ".repeat(depth);
+        let (kids, kind) = reflect_fields(val_ptr, ty);
+        let extra = match metadata::kind(ty) {
+            metadata::K_ENUM | metadata::K_OPTIONAL => {
+                let tag = metadata::vwt_get_enum_tag(ty, val_ptr);
+                let d = rd64(ty + 8);
+                let name = if d >= 0x10000 {
+                    let recs = desc::field_records(desc::fields(d));
+                    recs.get(tag as usize).map(|r| r.name.clone()).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                format!(" case={tag} {name}")
+            }
+            _ => format!(" word0={:#x}", if val_ptr >= 0x1000 { rd64(val_ptr) } else { 0 }),
+        };
+        eprintln!("obuntu-mac: [dump] {pad}{} kind={kind}{extra}", generic::type_name(ty, true));
+        if depth >= max_depth {
+            return;
+        }
+        if kind == 1 {
+            let obj = rd64(val_ptr);
+            if seen.contains(&obj) {
+                return;
+            }
+            seen.push(obj);
+        }
+        if kids.is_empty() && kind == 0 && metadata::kind(ty) == metadata::K_STRUCT {
+            // Property-wrapper boxes this runtime defines without field records (`Bindable`,
+            // `State`, ...) hold the wrapped reference in their first word.
+            let arg = rd64(generic::generic_args_ptr(ty));
+            if arg >= 0x10000 && metadata::kind(arg) == metadata::K_CLASS {
+                eprintln!("obuntu-mac: [dump] {pad} .wrappedValue:");
+                walk(val_ptr, arg, depth + 1, max_depth, seen);
+            }
+        }
+        for k in kids {
+            eprintln!("obuntu-mac: [dump] {pad} .{}:", k.label.as_deref().unwrap_or("_"));
+            walk(k.ptr, k.ty, depth + 1, max_depth, seen);
+        }
+    }
+    walk(val_ptr, ty, 0, max_depth, &mut Vec::new());
+}
