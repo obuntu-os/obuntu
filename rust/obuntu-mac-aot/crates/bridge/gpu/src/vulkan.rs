@@ -14,6 +14,10 @@ pub struct VulkanDeviceInfo {
     pub device_type: &'static str,
     pub api_major: u32,
     pub api_minor: u32,
+    pub max_storage_buffer: u32,
+    pub max_shared_memory: u32,
+    pub max_group_threads: u32,
+    pub max_group_size: [u32; 3],
 }
 
 #[derive(Debug, Clone)]
@@ -117,6 +121,10 @@ pub(crate) struct VkFns {
     pub cmd_draw: unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32),
     pub cmd_draw_indexed: unsafe extern "C" fn(*mut c_void, u32, u32, u32, i32, u32),
     pub cmd_dispatch: unsafe extern "C" fn(*mut c_void, u32, u32, u32),
+    /// Argument buffer and offset; the draws also take a count and stride.
+    pub cmd_dispatch_indirect: unsafe extern "C" fn(*mut c_void, u64, u64),
+    pub cmd_draw_indirect: unsafe extern "C" fn(*mut c_void, u64, u64, u32, u32),
+    pub cmd_draw_indexed_indirect: unsafe extern "C" fn(*mut c_void, u64, u64, u32, u32),
 }
 
 /// Live Vulkan 1.3 logical device, graphics/compute queue, dynamic rendering, and allocator.
@@ -128,6 +136,8 @@ pub struct VulkanContext {
     pub queue_family_index: u32,
     pub info: VulkanDeviceInfo,
     pub(crate) mem_props: VkPhysicalDeviceMemoryProperties,
+    /// Fragment shaders can read barycentric coordinates.
+    pub fragment_barycentric: bool,
     pub(crate) fns: VkFns,
     pub(crate) cmd_pool: u64,
     pub(crate) desc_set_layout: u64,
@@ -139,6 +149,14 @@ pub struct VulkanContext {
     pub(crate) dummy_img_view: u64,
     pub(crate) dummy_sampler: u64,
     pub(crate) exec_lock: Mutex<()>,
+}
+
+impl VulkanContext {
+    /// Bytes of the GPU's own memory.
+    pub fn device_local_bytes(&self) -> u64 {
+        let heaps = &self.mem_props.memory_heaps[..self.mem_props.memory_heap_count.min(16) as usize];
+        heaps.iter().filter(|h| h.flags & 1 != 0).map(|h| h.size).max().unwrap_or(0)
+    }
 }
 
 unsafe impl Send for VulkanContext {}
@@ -259,21 +277,49 @@ impl VulkanContext {
                 queue_count: 1,
                 p_queue_priorities: &prio,
             };
+            // The device is created with every core and 1.3 feature it reports, plus the
+            // extensions Metal features map to.
+            const BARYCENTRIC: &std::ffi::CStr = c"VK_KHR_fragment_shader_barycentric";
+            let vk_enum_ext = vk_fn!(lib, "vkEnumerateDeviceExtensionProperties", extern "C" fn(*mut c_void, *const c_char, *mut u32, *mut VkExtensionProperties) -> i32);
+            let vk_get_features = vk_fn!(lib, "vkGetPhysicalDeviceFeatures2", extern "C" fn(*mut c_void, *mut VkPhysicalDeviceFeatures2));
+            let mut ext_count = 0u32;
+            vk_enum_ext(chosen, std::ptr::null(), &mut ext_count, std::ptr::null_mut());
+            let mut exts: Vec<VkExtensionProperties> = Vec::with_capacity(ext_count as usize);
+            if vk_enum_ext(chosen, std::ptr::null(), &mut ext_count, exts.as_mut_ptr()) >= 0 {
+                exts.set_len((ext_count as usize).min(exts.capacity()));
+            }
+            let has_barycentric_ext = exts.iter().any(|e| std::ffi::CStr::from_ptr(e.extension_name.as_ptr()) == BARYCENTRIC);
+
+            let mut bary_feats: VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR = std::mem::zeroed();
+            bary_feats.s_type = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR;
             let mut v13_feats: VkPhysicalDeviceVulkan13Features = std::mem::zeroed();
             v13_feats.s_type = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
-            v13_feats.dynamic_rendering = 1;
-            v13_feats.synchronization2 = 1;
+            if has_barycentric_ext {
+                v13_feats.p_next = &mut bary_feats as *mut _ as *mut c_void;
+            }
+            let mut feats: VkPhysicalDeviceFeatures2 = std::mem::zeroed();
+            feats.s_type = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            feats.p_next = &mut v13_feats as *mut _ as *mut c_void;
+            vk_get_features(chosen, &mut feats);
+            if v13_feats.dynamic_rendering == 0 || v13_feats.synchronization2 == 0 {
+                vk_destroy_inst(instance, std::ptr::null());
+                return Err("the GPU driver lacks Vulkan 1.3 dynamic rendering or synchronization2".into());
+            }
+            // Bounds-checked buffer access costs speed and Metal does not promise it.
+            feats.features[0] = 0;
+            let fragment_barycentric = has_barycentric_ext && bary_feats.fragment_shader_barycentric != 0;
+            let ext_names: Vec<*const c_char> = fragment_barycentric.then_some(BARYCENTRIC.as_ptr()).into_iter().collect();
 
             let dci = VkDeviceCreateInfo {
                 s_type: VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-                p_next: &v13_feats as *const VkPhysicalDeviceVulkan13Features as *const c_void,
+                p_next: &feats as *const VkPhysicalDeviceFeatures2 as *const c_void,
                 flags: 0,
                 queue_create_info_count: 1,
                 p_queue_create_infos: &qci,
                 enabled_layer_count: 0,
                 pp_enabled_layer_names: std::ptr::null(),
-                enabled_extension_count: 0,
-                pp_enabled_extension_names: std::ptr::null(),
+                enabled_extension_count: ext_names.len() as u32,
+                pp_enabled_extension_names: ext_names.as_ptr(),
                 p_enabled_features: std::ptr::null(),
             };
             let mut device: *mut c_void = std::ptr::null_mut();
@@ -361,6 +407,9 @@ impl VulkanContext {
                 cmd_draw: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkCmdDraw", _),
                 cmd_draw_indexed: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkCmdDrawIndexed", _),
                 cmd_dispatch: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkCmdDispatch", _),
+                cmd_dispatch_indirect: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkCmdDispatchIndirect", _),
+                cmd_draw_indirect: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkCmdDrawIndirect", _),
+                cmd_draw_indexed_indirect: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkCmdDrawIndexedIndirect", _),
             };
 
             // Command pool
@@ -571,6 +620,7 @@ impl VulkanContext {
                 queue_family_index: qf_idx,
                 info: chosen_info,
                 mem_props,
+                fragment_barycentric,
                 fns,
                 cmd_pool,
                 desc_set_layout,
@@ -703,7 +753,8 @@ unsafe fn alloc_buffer_raw(
             | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
             | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
             | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
-            | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+            | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+            | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
         sharing_mode: 0,
         queue_family_index_count: 0,
         p_queue_family_indices: std::ptr::null(),
@@ -800,7 +851,16 @@ unsafe fn read_device_info(
         4 => "cpu",
         _ => "other",
     };
+    // A `u32` of `VkPhysicalDeviceLimits`, which is 8-aligned and so starts 4 bytes in.
+    let limit = |offset: usize| {
+        let at = 4 + offset;
+        u32::from_ne_bytes(props._limits_and_sparse[at..at + 4].try_into().unwrap())
+    };
     VulkanDeviceInfo {
+        max_storage_buffer: limit(28),
+        max_shared_memory: limit(216),
+        max_group_threads: limit(232),
+        max_group_size: [limit(236), limit(240), limit(244)],
         name,
         vendor_id: props.vendor_id,
         device_id: props.device_id,

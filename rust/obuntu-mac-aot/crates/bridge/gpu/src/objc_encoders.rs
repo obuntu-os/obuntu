@@ -5,6 +5,7 @@
 use crate::fmt::pixel_format_info;
 use crate::metal::default_metal_device;
 use crate::objc_state::*;
+use crate::vk_exec::Groups;
 use crate::vk_exec::{
     BufferBind, ColorAttachmentExec, ComputeDispatchExec, DepthAttachmentExec, DepthStencilExec,
     DrawCallExec, DrawKind, RenderPassExec, StageBindingsExec, MAX_STAGE_BUFFERS,
@@ -805,7 +806,7 @@ extern "C" fn renc_draw_prim_3(obj: *mut c_void, _: *const c_char, prim: usize, 
 }
 
 extern "C" fn renc_draw_prim_4(obj: *mut c_void, _: *const c_char, prim: usize, vstart: usize, vcount: usize, icount: usize) -> *mut c_void {
-    let instances = if icount == 0 { 1 } else { icount as u32 };
+    let instances = icount as u32;
     record_draw_call(
         obj as usize,
         prim as u32,
@@ -828,7 +829,7 @@ extern "C" fn renc_draw_prim_5(
     icount: usize,
     base_inst: usize,
 ) -> *mut c_void {
-    let instances = if icount == 0 { 1 } else { icount as u32 };
+    let instances = icount as u32;
     let bi = if base_inst < 10_000_000 { base_inst as u32 } else { 0 };
     record_draw_call(
         obj as usize,
@@ -862,7 +863,7 @@ fn record_indexed_inner(
         .map(|b| (b.vk_buffer(), b.length))
         .unwrap_or((0, 0));
     let safe_off = if ibuf_off < buf_len { ibuf_off as u64 } else { 0 };
-    let safe_inst = if inst_count >= 1 && inst_count <= 1_000_000 { inst_count as u32 } else { 1 };
+    let safe_inst = inst_count as u32;
     let safe_bv = if (-10_000_000..=10_000_000).contains(&base_vertex) { base_vertex as i32 } else { 0 };
     let safe_bi = if base_instance < 10_000_000 { base_instance as u32 } else { 0 };
     record_draw_call(
@@ -919,6 +920,44 @@ extern "C" fn renc_draw_indexed_8(
     base_instance: usize,
 ) -> *mut c_void {
     record_indexed_inner(obj, prim, icount, itype, ibuf, ibuf_off, inst_count, base_vertex, base_instance)
+}
+
+/// `drawPrimitives:indirectBuffer:indirectBufferOffset:`.
+extern "C" fn renc_draw_indirect(obj: *mut c_void, _: *const c_char, prim: usize, buf: usize, offset: usize, _: usize) -> *mut c_void {
+    let arguments = metal_store().lock().unwrap().buffers.get(&buf).map(|b| b.vk_buffer()).unwrap_or(0);
+    if arguments != 0 {
+        record_draw_call(obj as usize, prim as u32, DrawKind::Indirect { arguments, offset: offset as u64 });
+    }
+    std::ptr::null_mut()
+}
+
+/// `drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:`.
+extern "C" fn renc_draw_indexed_indirect(
+    obj: *mut c_void,
+    _: *const c_char,
+    prim: usize,
+    index_type: usize,
+    index_buf: usize,
+    index_offset: usize,
+    buf: usize,
+    offset: usize,
+) -> *mut c_void {
+    let (index_buffer, arguments) = {
+        let st = metal_store().lock().unwrap();
+        let vk = |b: usize| st.buffers.get(&b).map(|b| b.vk_buffer()).unwrap_or(0);
+        (vk(index_buf), vk(buf))
+    };
+    if index_buffer != 0 && arguments != 0 {
+        let kind = DrawKind::IndexedIndirect {
+            index_buffer,
+            index_offset: index_offset as u64,
+            index_type: u32::from(index_type == 1),
+            arguments,
+            offset: offset as u64,
+        };
+        record_draw_call(obj as usize, prim as u32, kind);
+    }
+    std::ptr::null_mut()
 }
 
 extern "C" fn renc_end_encoding(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -1308,21 +1347,65 @@ extern "C" fn cenc_set_samp(obj: *mut c_void, _: *const c_char, samp: usize, idx
     std::ptr::null_mut()
 }
 
-extern "C" fn cenc_dispatch(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, a2: usize, _: usize) -> *mut c_void {
-    let groups = read_mtl_size(a0, a1, a2);
+/// The `MTLSize` arguments of a dispatch: by value on the stack from x86_64 code, by
+/// reference (`refs`) from arm64 code and the runtime itself.
+fn dispatch_sizes(stack: [MtlSize; 2], refs: [usize; 2]) -> [[u32; 3]; 2] {
+    let read = |i: usize| {
+        let s = if obuntu_abi_objc::dispatch::msg_has_stack_args() {
+            stack[i]
+        } else if refs[i] >= 0x1000 {
+            unsafe { *(refs[i] as *const MtlSize) }
+        } else {
+            MtlSize { width: 0, height: 0, depth: 0 }
+        };
+        [s.width as u32, s.height as u32, s.depth as u32]
+    };
+    [read(0), read(1)]
+}
+
+fn record_dispatch(obj: *mut c_void, groups: Groups, group: [u32; 3], grid: [u32; 3]) {
+    if group.contains(&0) || matches!(groups, Groups::Direct(g) if g.contains(&0)) {
+        return;
+    }
     let mut st = metal_store().lock().unwrap();
     let pso_obj = match st.compute_encoders.get(&(obj as usize)) {
         Some(e) if !e.ended => e.pipeline_obj,
-        _ => return std::ptr::null_mut(),
+        _ => return,
     };
-    let vk_pipe = st.compute_pipelines.get(&pso_obj).map(|p| p.pipeline).unwrap_or(0);
+    let pipeline = st.compute_pipelines.get_mut(&pso_obj).map(|p| p.pipeline_for(group, grid)).unwrap_or(0);
     if let Some(enc) = st.compute_encoders.get_mut(&(obj as usize)) {
-        let dispatch = ComputeDispatchExec {
-            pipeline: vk_pipe,
-            groups,
-            bindings: enc.bindings.clone(),
-        };
-        enc.dispatches.push(dispatch);
+        enc.dispatches.push(ComputeDispatchExec { pipeline, groups, bindings: enc.bindings.clone() });
+    }
+}
+
+const WHOLE: [u32; 3] = [crate::msl_spirv::WHOLE_GROUPS; 3];
+
+/// `dispatchThreadgroups:threadsPerThreadgroup:`.
+extern "C" fn cenc_dispatch_groups(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, _: usize, _: usize, s0: MtlSize, s1: MtlSize) -> *mut c_void {
+    let [groups, group] = dispatch_sizes([s0, s1], [a0, a1]);
+    record_dispatch(obj, Groups::Direct(groups), group, WHOLE);
+    std::ptr::null_mut()
+}
+
+/// `dispatchThreads:threadsPerThreadgroup:`: a grid of threads, not necessarily a whole
+/// number of threadgroups.
+extern "C" fn cenc_dispatch_threads(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, _: usize, _: usize, s0: MtlSize, s1: MtlSize) -> *mut c_void {
+    let [grid, group] = dispatch_sizes([s0, s1], [a0, a1]);
+    if group.contains(&0) {
+        return std::ptr::null_mut();
+    }
+    let groups = std::array::from_fn(|i| grid[i].div_ceil(group[i]));
+    let whole = (0..3).all(|i| grid[i].is_multiple_of(group[i]));
+    record_dispatch(obj, Groups::Direct(groups), group, if whole { WHOLE } else { grid });
+    std::ptr::null_mut()
+}
+
+/// `dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:`.
+extern "C" fn cenc_dispatch_indirect(obj: *mut c_void, _: *const c_char, buf: usize, offset: usize, a2: usize, _: usize, s0: MtlSize) -> *mut c_void {
+    let [group, _] = dispatch_sizes([s0, s0], [a2, a2]);
+    let arguments = metal_store().lock().unwrap().buffers.get(&buf).map(|b| b.vk_buffer()).unwrap_or(0);
+    if arguments != 0 {
+        record_dispatch(obj, Groups::Indirect { arguments, offset: offset as u64 }, group, WHOLE);
     }
     std::ptr::null_mut()
 }
@@ -1886,6 +1969,12 @@ pub fn register_render_encoder_methods(c: *mut ObjcClass) {
     add_m(c, "drawPrimitives:vertexStart:vertexCount:", renc_draw_prim_3);
     add_m(c, "drawPrimitives:vertexStart:vertexCount:instanceCount:", renc_draw_prim_4);
     add_m_raw(c, "drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", renc_draw_prim_5 as *const c_void);
+    add_m(c, "drawPrimitives:indirectBuffer:indirectBufferOffset:", renc_draw_indirect);
+    add_m_raw(
+        c,
+        "drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:",
+        renc_draw_indexed_indirect as *const c_void,
+    );
     add_m_raw(c, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:", renc_draw_indexed_5 as *const c_void);
     add_m_raw(c, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:", renc_draw_indexed_6 as *const c_void);
     add_m_raw(c, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:", renc_draw_indexed_8 as *const c_void);
@@ -1927,8 +2016,9 @@ pub fn register_compute_encoder_methods(c: *mut ObjcClass) {
     add_m(c, "setTexture:atIndex:", cenc_set_tex);
     add_m(c, "setSamplerState:atIndex:", cenc_set_samp);
     add_m(c, "setThreadgroupMemoryLength:atIndex:", mtl_noop);
-    add_m(c, "dispatchThreadgroups:threadsPerThreadgroup:", cenc_dispatch);
-    add_m(c, "dispatchThreads:threadsPerThreadgroup:", cenc_dispatch);
+    add_m_raw(c, "dispatchThreadgroups:threadsPerThreadgroup:", cenc_dispatch_groups as *const c_void);
+    add_m_raw(c, "dispatchThreads:threadsPerThreadgroup:", cenc_dispatch_threads as *const c_void);
+    add_m_raw(c, "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:", cenc_dispatch_indirect as *const c_void);
     add_m(c, "endEncoding", cenc_end_encoding);
     add_m(c, "pushDebugGroup:", mtl_noop);
     add_m(c, "popDebugGroup", mtl_noop);

@@ -497,15 +497,41 @@ impl Drop for RenderPipelineObjState {
 
 pub struct ComputePipelineObjState {
     pub label: String,
-    pub pipeline: u64,
-    pub workgroup_size: [u32; 3],
+    /// The kernel; its pipelines are made for each threadgroup (and partial grid) size used.
+    pub spirv: Vec<u32>,
+    pub pipelines: HashMap<([u32; 3], [u32; 3]), u64>,
     pub vk_ctx: Option<Arc<VulkanContext>>,
+}
+
+impl ComputePipelineObjState {
+    /// The pipeline for a dispatch, or 0 if the kernel cannot run.
+    pub fn pipeline_for(&mut self, group: [u32; 3], grid: [u32; 3]) -> u64 {
+        if let Some(&p) = self.pipelines.get(&(group, grid)) {
+            return p;
+        }
+        let Some(vk) = &self.vk_ctx else { return 0 };
+        if self.spirv.is_empty() {
+            return 0;
+        }
+        match vk.create_compute_pipeline(&self.spirv, group, grid) {
+            Ok(p) => {
+                self.pipelines.insert((group, grid), p);
+                p
+            }
+            Err(e) => {
+                eprintln!("[obuntu-mac-aot] compute pipeline {:?} for {group:?} threads: {e}", self.label);
+                0
+            }
+        }
+    }
 }
 
 impl Drop for ComputePipelineObjState {
     fn drop(&mut self) {
         if let Some(ref vk) = self.vk_ctx {
-            vk.destroy_pipeline(self.pipeline);
+            for &p in self.pipelines.values() {
+                vk.destroy_pipeline(p);
+            }
         }
     }
 }
@@ -830,18 +856,6 @@ pub fn read_mtl_region(ptr: usize, default_w: u32, default_h: u32) -> (u32, u32,
 }
 
 /// Read `MTLSize` (`[usize; 3]`) passed either by pointer (`>= 0x10000`) or by scalar registers.
-pub fn read_mtl_size(a0: usize, a1: usize, a2: usize) -> [u32; 3] {
-    if a0 >= 0x10000 {
-        let raw = unsafe { *(a0 as *const [usize; 3]) };
-        return [
-            (raw[0] as u32).max(1),
-            (raw[1] as u32).max(1),
-            (raw[2] as u32).max(1),
-        ];
-    }
-    [(a0 as u32).max(1), (a1 as u32).max(1), (a2 as u32).max(1)]
-}
-
 pub fn mtl_load_action_to_vk(action: u32) -> u32 {
     match action {
         0 => VK_ATTACHMENT_LOAD_OP_DONT_CARE,

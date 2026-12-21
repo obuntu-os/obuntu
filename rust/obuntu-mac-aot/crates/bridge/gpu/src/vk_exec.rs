@@ -242,6 +242,16 @@ pub enum DrawKind {
         base_vertex: i32,
         base_instance: u32,
     },
+    /// Counts read by the GPU from a buffer; Metal's and Vulkan's layouts are the same.
+    Indirect { arguments: u64, offset: u64 },
+    IndexedIndirect { index_buffer: u64, index_offset: u64, index_type: u32, arguments: u64, offset: u64 },
+}
+
+/// How many threadgroups a dispatch runs.
+#[derive(Clone, Copy, Debug)]
+pub enum Groups {
+    Direct([u32; 3]),
+    Indirect { arguments: u64, offset: u64 },
 }
 
 #[derive(Clone)]
@@ -294,7 +304,7 @@ pub struct RenderPassExec {
 #[derive(Clone)]
 pub struct ComputeDispatchExec {
     pub pipeline: u64,
-    pub groups: [u32; 3],
+    pub groups: Groups,
     pub bindings: StageBindingsExec,
 }
 
@@ -778,8 +788,22 @@ impl VulkanContext {
     }
 
     /// Create a Vulkan 1.3 compute pipeline using the shared descriptor pipeline layout.
-    pub fn create_compute_pipeline(&self, spirv: &[u32]) -> Result<u64, String> {
+    /// A kernel's pipeline for threadgroups of `group` threads. `grid` is the size of a grid
+    /// that is not a whole number of them, or `WHOLE_GROUPS` in each dimension.
+    pub fn create_compute_pipeline(&self, spirv: &[u32], group: [u32; 3], grid: [u32; 3]) -> Result<u64, String> {
         let cs_mod = self.create_shader_module(spirv)?;
+        let values = [group[0], group[1], group[2], grid[0], grid[1], grid[2]];
+        let entries: [VkSpecializationMapEntry; 6] = std::array::from_fn(|i| VkSpecializationMapEntry {
+            constant_id: if i < 3 { crate::msl_spirv::SPEC_GROUP_SIZE + i as u32 } else { crate::msl_spirv::SPEC_GRID_SIZE + i as u32 - 3 },
+            offset: i as u32 * 4,
+            size: 4,
+        });
+        let specialization = VkSpecializationInfo {
+            map_entry_count: entries.len() as u32,
+            p_map_entries: entries.as_ptr(),
+            data_size: std::mem::size_of_val(&values),
+            p_data: values.as_ptr() as *const c_void,
+        };
         let entry = b"main\0";
         let cp = VkComputePipelineCreateInfo {
             s_type: VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
@@ -792,7 +816,7 @@ impl VulkanContext {
                 stage: VK_SHADER_STAGE_COMPUTE_BIT,
                 module: cs_mod,
                 p_name: entry.as_ptr() as *const c_char,
-                p_specialization_info: std::ptr::null(),
+                p_specialization_info: &specialization as *const VkSpecializationInfo as *const _,
             },
             layout: self.pipeline_layout,
             base_pipeline_handle: 0,
@@ -1909,6 +1933,11 @@ impl VulkanContext {
                                 (self.fns.cmd_draw)(cmd, vertex_count, instance_count, vertex_start, base_instance);
                             }
                         }
+                        DrawKind::Indirect { arguments, offset } => (self.fns.cmd_draw_indirect)(cmd, arguments, offset, 1, 16),
+                        DrawKind::IndexedIndirect { index_buffer, index_offset, index_type, arguments, offset } => {
+                            (self.fns.cmd_bind_index_buffer)(cmd, index_buffer, index_offset, index_type);
+                            (self.fns.cmd_draw_indexed_indirect)(cmd, arguments, offset, 1, 20);
+                        }
                         DrawKind::Indexed {
                             index_buffer,
                             index_offset,
@@ -2030,7 +2059,29 @@ impl VulkanContext {
                         0,
                         std::ptr::null(),
                     );
-                    (self.fns.cmd_dispatch)(cmd, d.groups[0].max(1), d.groups[1].max(1), d.groups[2].max(1));
+                    match d.groups {
+                        Groups::Direct([x, y, z]) => (self.fns.cmd_dispatch)(cmd, x, y, z),
+                        Groups::Indirect { arguments, offset } => (self.fns.cmd_dispatch_indirect)(cmd, arguments, offset),
+                    }
+                    // Metal runs an encoder's dispatches in order, each seeing the last one's writes.
+                    let barrier = VkMemoryBarrier {
+                        s_type: VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                        p_next: std::ptr::null(),
+                        src_access_mask: VK_ACCESS_MEMORY_WRITE_BIT,
+                        dst_access_mask: VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+                    };
+                    (self.fns.cmd_pipeline_barrier)(
+                        cmd,
+                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                        0,
+                        1,
+                        &barrier as *const VkMemoryBarrier as *const c_void,
+                        0,
+                        std::ptr::null(),
+                        0,
+                        std::ptr::null(),
+                    );
                 }
             }
             Ok(())
