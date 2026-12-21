@@ -62,6 +62,9 @@ gradle :app:testDebugUnitTest
 # Build debug APK
 gradle :app:assembleDebug
 # Output: app/build/outputs/apk/debug/app-debug.apk
+# Debug builds are signed with the fixed, public key in app/debug.keystore (password "android"),
+# so a newer test build installs over an older one and the phone stays paired.
+# Never use that key for a release.
 
 # Or build release APK (configure your keystore signingConfig in app/build.gradle.kts)
 gradle :app:assembleRelease
