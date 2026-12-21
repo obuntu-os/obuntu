@@ -156,6 +156,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_objc_setProperty_nonatomic_copy", sync_eh::objc_setProperty_copy as *const () as usize),
         ("_objc_enumerationMutation", sync_eh::objc_enumerationMutation as *const () as usize),
         ("_objc_exception_throw", sync_eh::objc_exception_throw as *const () as usize),
+        ("_objc_setUncaughtExceptionHandler", exceptions::objc_set_uncaught_exception_handler as *const () as usize),
         ("_objc_setExceptionPreprocessor", exceptions::objc_set_exception_preprocessor as *const () as usize),
         ("_objc_ehtype_vtable", exceptions::vtable_address() as usize - 2 * std::mem::size_of::<usize>()),
         ("_objc_exception_rethrow", sync_eh::objc_exception_rethrow as *const () as usize),
@@ -179,6 +180,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         syms.insert(k, v);
     }
     introspection::register(syms);
+    blocks::register_block_classes();
 }
 
 #[cfg(test)]

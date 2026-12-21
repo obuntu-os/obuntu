@@ -65,6 +65,11 @@ pub fn canonical_non_swift_objc_class(raw_cls: usize) -> Option<usize> {
     }
 }
 
+/// Makes objects whose `isa` is `raw` (a static class-shaped symbol) belong to `canon`.
+pub(crate) fn map_raw_class(raw: usize, canon: usize) {
+    insert_realized_raw(raw, canon);
+}
+
 fn insert_realized_raw(raw: usize, canon: usize) {
     global_realized().write().unwrap().insert(raw, canon);
     global_canon_to_raw().write().unwrap().entry(canon).or_insert(raw);

@@ -10,6 +10,8 @@ pub mod guest_call;
 pub mod io_ax;
 pub mod kqueue;
 pub mod libc_extra;
+pub mod sigset_jmp;
+pub mod pwd;
 pub mod libkern_atomic;
 pub mod locale;
 pub mod mach_ipc;
@@ -332,6 +334,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     apple_events::register_apple_events_symbols(syms);
     libkern_atomic::register(syms);
     libc_extra::register(syms);
+    sigset_jmp::register(syms);
+    pwd::register(syms);
     stdio_ext::register(syms);
 }
 

@@ -7,7 +7,7 @@ use obuntu_abi_foundation::init_foundation_classes;
 use obuntu_abi_foundation::strings::nsstring_from_str;
 use obuntu_abi_objc::runtime::{
     class_addMethod, class_createInstance, objc_allocateClassPair, objc_getClass, objc_msgSend,
-    objc_registerClassPair, object_getClass, ObjcClass,
+    class_respondsToSelector, objc_registerClassPair, object_getClass, ObjcClass,
 };
 use obuntu_abi_objc::selector::intern_sel;
 use std::ffi::{c_char, c_int, c_void, CString};
@@ -346,10 +346,7 @@ extern "C" fn app_run(app: *mut c_void, sel: *const c_char, _: usize, _: usize, 
             }
         }
         if let Some(limit) = auto_close {
-            if started.elapsed() >= limit {
-                app_terminate(app, sel, 0, 0, 0, 0);
-                break;
-            }
+            auto_close_tick(app, started.elapsed(), limit);
         }
         if active == 0 && !cf_work {
             if had_active_window && auto_close.is_none() {
@@ -373,10 +370,30 @@ extern "C" fn app_stop(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: 
     std::ptr::null_mut()
 }
 
-extern "C" fn app_terminate(app: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let del = APP_DELEGATE.load(Ordering::Acquire) as *mut c_void;
-    if !del.is_null() {
-        objc_msgSend(del, intern_sel("applicationWillTerminate:"), app as usize, 0, 0, 0);
+/// `NSApplicationTerminateReply` values returned by `applicationShouldTerminate:`.
+const NS_TERMINATE_CANCEL: usize = 0;
+const NS_TERMINATE_LATER: usize = 2;
+
+/// Set while the delegate answered `NSTerminateLater` and the run loop keeps
+/// running until `replyToApplicationShouldTerminate:` arrives.
+static TERMINATE_PENDING: AtomicBool = AtomicBool::new(false);
+/// Guards against re-entrant `terminate:` while the will-terminate phase runs.
+static TERMINATING: AtomicBool = AtomicBool::new(false);
+static APP_INSTANCE: AtomicUsize = AtomicUsize::new(0);
+
+/// Final phase of Cocoa termination: `NSApplicationWillTerminateNotification`
+/// (and the delegate's `applicationWillTerminate:`), then process exit, as
+/// `-[NSApplication terminate:]` never returns once termination is approved.
+fn finish_termination(app: *mut c_void) -> ! {
+    TERMINATE_PENDING.store(false, Ordering::Release);
+    if !TERMINATING.swap(true, Ordering::AcqRel) {
+        let del = APP_DELEGATE.load(Ordering::Acquire) as *mut c_void;
+        post_notification_and_delegate(
+            "NSApplicationWillTerminateNotification",
+            app,
+            del,
+            "applicationWillTerminate:",
+        );
     }
     APP_RUNNING.store(false, Ordering::Release);
     let ids: Vec<usize> = windows().lock().unwrap().keys().copied().collect();
@@ -387,7 +404,66 @@ extern "C" fn app_terminate(app: *mut c_void, _: *const c_char, _: usize, _: usi
             ws.wayland = None;
         }
     }
+    std::process::exit(0)
+}
+
+/// `-[NSApplication terminate:]`: asks the delegate `applicationShouldTerminate:`;
+/// Cancel returns, Later defers to `replyToApplicationShouldTerminate:`, Now exits.
+extern "C" fn app_terminate(app: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    if TERMINATING.load(Ordering::Acquire) || TERMINATE_PENDING.load(Ordering::Acquire) {
+        return std::ptr::null_mut();
+    }
+    APP_INSTANCE.store(app as usize, Ordering::Release);
+    let del = APP_DELEGATE.load(Ordering::Acquire) as *mut c_void;
+    let mut reply = 1usize;
+    if !del.is_null() {
+        let sel = intern_sel("applicationShouldTerminate:");
+        let cls = object_getClass(del as *const c_void);
+        if !cls.is_null() && class_respondsToSelector(cls, sel) {
+            reply = objc_msgSend(del, sel, app as usize, 0, 0, 0) as usize;
+        }
+    }
+    match reply {
+        NS_TERMINATE_CANCEL => std::ptr::null_mut(),
+        NS_TERMINATE_LATER => {
+            TERMINATE_PENDING.store(true, Ordering::Release);
+            std::ptr::null_mut()
+        }
+        _ => finish_termination(app),
+    }
+}
+
+/// `-[NSApplication replyToApplicationShouldTerminate:]`.
+extern "C" fn app_reply_should_terminate(app: *mut c_void, _: *const c_char, should: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    if !TERMINATE_PENDING.swap(false, Ordering::AcqRel) {
+        return std::ptr::null_mut();
+    }
+    if should & 0xff != 0 {
+        let app = if app.is_null() { APP_INSTANCE.load(Ordering::Acquire) as *mut c_void } else { app };
+        finish_termination(app);
+    }
     std::ptr::null_mut()
+}
+
+/// Test-harness auto close (`OBUNTU_MAC_AUTO_CLOSE_MS`): requests a normal
+/// `terminate:` once, then lets the app finish its deferred shutdown; only if
+/// it never replies within the grace period is termination completed for it.
+fn auto_close_tick(app: *mut c_void, elapsed: Duration, limit: Duration) {
+    static REQUESTED: AtomicBool = AtomicBool::new(false);
+    const GRACE: Duration = Duration::from_secs(20);
+    if elapsed < limit {
+        return;
+    }
+    if !REQUESTED.swap(true, Ordering::AcqRel) {
+        // Dispatched, not called: NSApplication subclasses (CEF/Chromium apps) override
+        // `terminate:` to run their own shutdown before calling super.
+        objc_msgSend(app, intern_sel("terminate:"), 0, 0, 0, 0);
+        return;
+    }
+    if elapsed >= limit + GRACE && TERMINATE_PENDING.load(Ordering::Acquire) {
+        eprintln!("[appkit] auto-close: no replyToApplicationShouldTerminate: within {GRACE:?}; finishing termination");
+        finish_termination(app);
+    }
 }
 
 extern "C" fn app_is_running(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -397,7 +473,7 @@ extern "C" fn app_is_running(_: *mut c_void, _: *const c_char, _: usize, _: usiz
 static EVENT_LOOP_STARTED: OnceLock<Instant> = OnceLock::new();
 static EVENT_LOOP_SHOT_SAVED: AtomicBool = AtomicBool::new(false);
 
-extern "C" fn app_next_event(app: *mut c_void, sel: *const c_char, _mask: usize, _until: usize, _mode: usize, _deq: usize) -> *mut c_void {
+extern "C" fn app_next_event(app: *mut c_void, _sel: *const c_char, _mask: usize, _until: usize, _mode: usize, _deq: usize) -> *mut c_void {
     let started = EVENT_LOOP_STARTED.get_or_init(Instant::now);
     let _ = obuntu_abi_darwin::runloop::cf_runloop_pump_current(16);
     // Ensure any visible NSWindows are attached to live native Wayland surfaces
@@ -423,10 +499,7 @@ extern "C" fn app_next_event(app: *mut c_void, sel: *const c_char, _mask: usize,
     }
     if let Ok(ms_s) = std::env::var("OBUNTU_MAC_AUTO_CLOSE_MS") {
         if let Ok(ms) = ms_s.parse::<u64>() {
-            if started.elapsed() >= Duration::from_millis(ms) {
-                app_terminate(app, sel, 0, 0, 0, 0);
-                std::process::exit(0);
-            }
+            auto_close_tick(app, started.elapsed(), Duration::from_millis(ms));
         }
     }
     std::ptr::null_mut()
@@ -547,7 +620,7 @@ pub fn register_application_class(responder: *const ObjcClass) -> *const ObjcCla
     let meta = object_getClass(cls as *const c_void) as *mut ObjcClass;
     let class_target = if meta.is_null() { cls } else { meta };
     class_addMethod(class_target, intern_sel("sharedApplication"), app_shared as *const c_void, std::ptr::null());
-    let methods: [(&str, *const c_void); 15] = [
+    let methods: [(&str, *const c_void); 16] = [
         ("sharedApplication", app_shared as *const c_void),
         ("setActivationPolicy:", app_set_policy as *const c_void),
         ("activationPolicy", app_get_policy as *const c_void),
@@ -560,6 +633,7 @@ pub fn register_application_class(responder: *const ObjcClass) -> *const ObjcCla
         ("run", app_run as *const c_void),
         ("stop:", app_stop as *const c_void),
         ("terminate:", app_terminate as *const c_void),
+        ("replyToApplicationShouldTerminate:", app_reply_should_terminate as *const c_void),
         ("isRunning", app_is_running as *const c_void),
         ("keyWindow", app_key_window as *const c_void),
         ("nextEventMatchingMask:untilDate:inMode:dequeue:", app_next_event as *const c_void),
@@ -638,35 +712,18 @@ pub fn register_application_class(responder: *const ObjcClass) -> *const ObjcCla
 
 /// Instantiate the main NIB's menus and `AppDelegate` (from `Info.plist` `NSMainNibFile` or
 /// registered guest delegate class) just like macOS `NSApplicationMain` does before `[NSApp run]`.
+/// Loads the bundle's main nib (`NSMainNibFile`) once, as `NSApplicationMain` does before the
+/// first `-run`; its app delegate connection is awoken. Nested `-run` calls (CEF/Chromium
+/// shutdown loops) and apps that set their delegate in code are left untouched.
 fn instantiate_nib_app_delegate(app: *mut c_void) {
+    static MAIN_NIB_LOADED: AtomicBool = AtomicBool::new(false);
+    if MAIN_NIB_LOADED.swap(true, Ordering::AcqRel) {
+        return;
+    }
     let existing = APP_DELEGATE.load(Ordering::Acquire) as *mut c_void;
     if let Some(loaded) = crate::nib::load_main_nib_for_app(app, existing) {
         if existing.is_null() && !loaded.delegate.is_null() {
             objc_msgSend(loaded.delegate, intern_sel("awakeFromNib"), 0, 0, 0, 0);
-            return;
-        }
-    }
-    if APP_DELEGATE.load(Ordering::Acquire) != 0 {
-        return;
-    }
-    let candidates = ["AppDelegate", "NSAppDelegate", "AppController", "ApplicationDelegate", "SPTAppDelegate"];
-    for name in candidates {
-        if let Ok(cs) = CString::new(name) {
-            let cls = objc_getClass(cs.as_ptr());
-            if !cls.is_null() {
-                let raw = objc_msgSend(cls as *mut c_void, intern_sel("alloc"), 0, 0, 0, 0);
-                let del = if raw.is_null() {
-                    class_createInstance(cls, 0)
-                } else {
-                    objc_msgSend(raw, intern_sel("init"), 0, 0, 0, 0)
-                };
-                if !del.is_null() {
-                    APP_DELEGATE.store(del as usize, Ordering::Release);
-                    objc_msgSend(app, intern_sel("setDelegate:"), del as usize, 0, 0, 0);
-                    objc_msgSend(del, intern_sel("awakeFromNib"), 0, 0, 0, 0);
-                    return;
-                }
-            }
         }
     }
 }

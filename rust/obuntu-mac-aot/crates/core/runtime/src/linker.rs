@@ -43,6 +43,25 @@ extern "C" fn crash_sigsegv_handler(sig: c_int, info: *const u8, uctx: *const u8
     let r15 = if uctx.is_null() { 0u64 } else { unsafe { *(uctx.add(40 + 7 * 8) as *const u64) } };
     let r14 = if uctx.is_null() { 0u64 } else { unsafe { *(uctx.add(40 + 6 * 8) as *const u64) } };
     let ret0_imm = if rsp >= 0x1000 { unsafe { *(rsp as *const u64) } } else { 0 };
+    {
+        // Thread name first (no allocation): crashes during teardown are often on helpers.
+        extern "C" {
+            fn prctl(op: c_int, ...) -> c_int;
+            fn write(fd: c_int, buf: *const c_void, n: usize) -> isize;
+        }
+        let mut name = [0u8; 16];
+        unsafe { prctl(16 /* PR_GET_NAME */, name.as_mut_ptr()) };
+        let len = name.iter().position(|&b| b == 0).unwrap_or(16);
+        let pre = b"[obuntu-mac-aot] crashing thread: ";
+        unsafe {
+            write(2, pre.as_ptr().cast(), pre.len());
+            write(2, name.as_ptr().cast(), len);
+            write(2, b"\n".as_ptr().cast(), 1);
+        }
+    }
+    if sig == 6 {
+        abort_backtrace_without_malloc();
+    }
     eprintln!("[obuntu-mac-aot] CRASH sig={sig} rip={rip:#018x} ret0={ret0_imm:#018x} si_addr={si_addr:#018x} rsp={rsp:#018x} r14={r14:#018x} r15={r15:#018x}");
     if let Ok(imgs) = loaded_img_info().try_lock() {
         crate::diag::emit_crash_diagnostics(sig, si_addr, uctx, &imgs);
@@ -201,6 +220,58 @@ extern "C" fn crash_sigsegv_handler(sig: c_int, info: *const u8, uctx: *const u8
     std::process::abort();
 }
 
+/// Fixed-buffer formatter: abort() from inside malloc (heap corruption) holds the arena
+/// lock, so this report must not allocate.
+struct StackFmt {
+    buf: [u8; 512],
+    len: usize,
+}
+
+impl std::fmt::Write for StackFmt {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let n = s.len().min(self.buf.len() - self.len);
+        self.buf[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
+        self.len += n;
+        Ok(())
+    }
+}
+
+/// Prints the aborting thread's DWARF backtrace (guest Mach-O images by unslid VA, host
+/// objects by file offset) without touching the heap.
+fn abort_backtrace_without_malloc() {
+    use std::fmt::Write as _;
+    #[repr(C)]
+    struct DlInfo { fname: *const c_char, fbase: *mut c_void, sname: *const c_char, saddr: *mut c_void }
+    extern "C" {
+        fn backtrace(buf: *mut *mut c_void, size: c_int) -> c_int;
+        fn dladdr(addr: *const c_void, info: *mut DlInfo) -> c_int;
+        fn write(fd: c_int, buf: *const c_void, n: usize) -> isize;
+    }
+    let mut frames = [std::ptr::null_mut::<c_void>(); 40];
+    let n = unsafe { backtrace(frames.as_mut_ptr(), frames.len() as c_int) }.max(0) as usize;
+    let imgs = loaded_img_info().try_lock().ok();
+    for (i, pc) in frames.iter().take(n).enumerate() {
+        let pc = *pc as u64;
+        let mut f = StackFmt { buf: [0; 512], len: 0 };
+        let _ = write!(f, "[obuntu-mac-aot]   abort#{i} {pc:#x}");
+        let guest = imgs.as_ref().and_then(|v| {
+            v.iter().find(|(_, base, span, _)| pc >= *base as u64 && pc < (*base + *span) as u64)
+        });
+        if let Some((name, _, _, slide)) = guest {
+            let short = name.rsplit('/').next().unwrap_or(name);
+            let _ = write!(f, " {short} unslid_va={:#x}", pc.wrapping_sub(*slide as u64));
+        } else {
+            let mut dli = DlInfo { fname: std::ptr::null(), fbase: std::ptr::null_mut(), sname: std::ptr::null(), saddr: std::ptr::null_mut() };
+            if unsafe { dladdr(pc as *const c_void, &mut dli) } != 0 && !dli.fname.is_null() {
+                let fname = unsafe { std::ffi::CStr::from_ptr(dli.fname) }.to_str().unwrap_or("?");
+                let _ = write!(f, " {fname}+{:#x}", pc.wrapping_sub(dli.fbase as u64));
+            }
+        }
+        let _ = f.write_str("\n");
+        unsafe { write(2, f.buf.as_ptr().cast(), f.len) };
+    }
+}
+
 fn install_crash_reporter() {
     #[repr(C)]
     struct StackT { ss_sp: *mut c_void, ss_flags: c_int, ss_size: usize }
@@ -229,6 +300,10 @@ fn install_crash_reporter() {
             sigaction(4, sa.as_ptr(), std::ptr::null_mut()); // SIGILL  -> ud2 traps
         }
         if std::env::var_os("OBUNTU_MAC_TRACE_ABORT").is_some() {
+            // The first backtrace() loads libgcc_s (allocates): do it now, not in the handler.
+            extern "C" { fn backtrace(buf: *mut *mut c_void, size: c_int) -> c_int; }
+            let mut warm = [std::ptr::null_mut::<c_void>(); 4];
+            backtrace(warm.as_mut_ptr(), 4);
             sigaction(6, sa.as_ptr(), std::ptr::null_mut()); // SIGABRT -> dump exact C++ exception caller!
         }
         if let Some(secs) = std::env::var("OBUNTU_MAC_ALARM_SECS").ok().and_then(|s| s.parse::<u32>().ok()) {
