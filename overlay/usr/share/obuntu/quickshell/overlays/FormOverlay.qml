@@ -26,8 +26,11 @@ PanelWindow {
     property bool discardHint: false
     property bool grabArm: true
     readonly property bool dirty: open && (filter !== "" || JSON.stringify(values) !== pristine)
+    // A password form (or one that asks to stay) never closes on an outside click: clicking away to
+    // check something must not throw away a polkit / sudo request (it would be refused as "dismissed").
+    readonly property bool sticky: !!(spec && (spec.keep_open || (spec.fields || []).some(f => f && f.type === "password")))
     function outsideClick() {
-        if (!form.dirty) { form.finish(false); return; }
+        if (!form.dirty && !form.sticky) { form.finish(false); return; }
         form.discardHint = true;
         hintTimer.restart();
     }
@@ -41,6 +44,16 @@ PanelWindow {
         }
     }
     readonly property var fields: (spec && spec.fields) || []
+    // spec.icon is a glyph, or one of these names (callers outside the shell can't type Nerd Font glyphs);
+    // an unknown plain word is not drawn as text
+    readonly property var iconNames: ({ lock: "󰌾", key: "󰌋", password: "󰌋", warning: "󰀦", info: "󰋼", question: "󰘥",
+                                        phone: "󰏲", shield: "󰒃", usb: "󰕓", trash: "󰆴", download: "󰇚" })
+    readonly property string iconGlyph: {
+        const i = spec && spec.icon ? String(spec.icon) : "";
+        if (i === "") return "";
+        if (iconNames[i] !== undefined) return iconNames[i];
+        return /^[A-Za-z0-9_-]+$/.test(i) ? "" : i;
+    }
     // A form whose only question is one choice (e.g. "Add a VPN: pick a type")
     // commits on the first click / Enter / Space: no separate OK press.
     // Off for danger forms, or with "quick_pick": false in the spec.
@@ -202,10 +215,10 @@ PanelWindow {
                 Layout.fillWidth: true
                 spacing: 12
                 Rectangle {
-                    visible: !!(form.spec && form.spec.icon)
+                    visible: form.iconGlyph !== ""
                     width: 36; height: 36; radius: Theme.radius
                     color: Theme.alpha(form.spec && form.spec.danger ? Theme.c.red : Theme.c.accent, 0.16)
-                    Text { anchors.centerIn: parent; text: (form.spec && form.spec.icon) || ""; color: form.spec && form.spec.danger ? Theme.redText : Theme.c.accent; font.family: Theme.mono; font.pixelSize: 18 }
+                    Text { anchors.centerIn: parent; text: form.iconGlyph; color: form.spec && form.spec.danger ? Theme.redText : Theme.c.accent; font.family: Theme.mono; font.pixelSize: 18 }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
