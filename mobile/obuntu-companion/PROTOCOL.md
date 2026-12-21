@@ -9,6 +9,7 @@ All deterministic test vectors live in [`test-vectors.json`](./test-vectors.json
 ## 1. Transport & Network Policy
 
 - **Private networks only**: The server binds strictly to private addresses chosen by the user (Tailscale `100.64.0.0/10`, RFC 1918, IPv6 ULA `fc00::/7`, or `.ts.net` DNS names). Never `0.0.0.0` or public internet endpoints.
+- **Every address in one QR**: when the computer listens on more than one network (Wi-Fi and Tailscale, say), the pairing link adds the others as `h=host:port,host:port` (at most six; web pages ignore it). The Android and iOS apps pair over the first address that answers, keep the rest, and move to the next when the current one stops answering. The identity key and TLS pin are the same at every address, so switching never weakens the check.
 - **Default port**: `47800` (HTTPS, TLS 1.2+).
 - **Zero telemetry**: Native apps communicate strictly with paired Obuntu host(s) on the local LAN or Tailscale mesh. No third-party push servers (no FCM, no APNs relay, no cloud broker).
 - **Direct TLS Pinning (No CA Import / `.mobileconfig` Required)**:
