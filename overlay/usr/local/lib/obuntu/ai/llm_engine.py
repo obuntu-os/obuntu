@@ -32,7 +32,7 @@ import urllib.request
 from typing import Any
 
 _THIS_FILE = pathlib.Path(__file__).resolve()
-_REPO_OVERLAY = _THIS_FILE.parents[4] if len(_THIS_FILE.parents) >= 5 and (_THIS_FILE.parents[4] / "etc/obuntu").is_dir() else None
+_REPO_OVERLAY = _THIS_FILE.parents[5] if len(_THIS_FILE.parents) >= 6 and (_THIS_FILE.parents[5] / "etc/obuntu").is_dir() else None  # overlay/ in a checkout
 
 
 def _resolve_dir(sys_path: str, rel_overlay: str) -> pathlib.Path:
@@ -48,6 +48,19 @@ def _resolve_dir(sys_path: str, rel_overlay: str) -> pathlib.Path:
 
 SYS_PROFILES_DIR = _resolve_dir("/etc/obuntu/llm-profiles", "etc/obuntu/llm-profiles")
 NATIVE_SRC_DIR = _resolve_dir("/usr/share/obuntu/llm-native", "usr/share/obuntu/llm-native")
+# Source patches for llama.cpp that a plain build lacks. Each is pinned to the release it was checked against;
+# its apply.sh refuses any other version of the files it touches.
+LLAMA_PATCH_SETS: dict[str, dict[str, str]] = {
+    # Engram n-gram memory for the `llama` architecture (obuntu-ai tools/llamacpp/engram, parity-checked vs PyTorch)
+    "engram": {"tag": "b13018", "dir": "llama-patches/engram"},
+}
+
+
+def llama_patch_dir(name: str) -> pathlib.Path:
+    """The installed patch set, or the repo overlay's copy when running from a checkout."""
+    rel = f"usr/share/obuntu/llm-native/{LLAMA_PATCH_SETS[name]['dir']}"
+    return _resolve_dir(f"/{rel}", rel)
+
 USER_CFG_DIR = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", pathlib.Path.home() / ".config")) / "obuntu"
 USER_PROFILES_DIR = USER_CFG_DIR / "llm-profiles"
 USER_PEERS_FILE = USER_CFG_DIR / "llm-peers.toml"
@@ -1816,8 +1829,18 @@ def validate_and_save_profile(toml_text: str, profile_id: str | None = None) -> 
     return out_path, data
 
 
-def build_engine_recipe(engine: str, profile: dict[str, Any], install_dir: pathlib.Path, portable: bool = False) -> dict[str, Any]:
+def build_engine_recipe(engine: str, profile: dict[str, Any], install_dir: pathlib.Path, portable: bool = False,
+                        patch_sets: list[str] | None = None) -> dict[str, Any]:
     b = profile.get("build", {})
+    patches = list(dict.fromkeys([*(b.get("llama_cpp_patch_sets") or []), *(patch_sets or [])]))
+    for name in patches:
+        if name not in LLAMA_PATCH_SETS:
+            raise ValueError(f"Unknown llama.cpp patch set '{name}'. Known: {', '.join(sorted(LLAMA_PATCH_SETS))}.")
+    if patches and engine != "llama.cpp":
+        raise ValueError(f"Patch sets ({', '.join(patches)}) apply to llama.cpp only, not {engine}.")
+    tags = {LLAMA_PATCH_SETS[n]["tag"] for n in patches}
+    if len(tags) > 1:
+        raise ValueError(f"Patch sets {patches} are pinned to different llama.cpp releases: {sorted(tags)}.")
     g = profile.get("gpu", {})
     c = profile.get("cpu", {})
     jobs = max(2, int(c.get("prefill_threads", os.cpu_count() or 4)))
@@ -1837,8 +1860,11 @@ def build_engine_recipe(engine: str, profile: dict[str, Any], install_dir: pathl
             if not any("CMAKE_CUDA_ARCHITECTURES" in f for f in flags):
                 flags.append(f"-DCMAKE_CUDA_ARCHITECTURES={arch_val}")
         prefix = "ik-" if is_ik else ""
+        branch = f"--branch {tags.pop()} " if patches else ""
         steps = [
-            f"git clone --depth 1 {repo_url} {shlex.quote(str(install_dir))}",
+            f"git clone --depth 1 {branch}{repo_url} {shlex.quote(str(install_dir))}",
+            *(f"bash {shlex.quote(str(llama_patch_dir(n) / 'apply.sh'))} {shlex.quote(str(install_dir))}"
+              for n in patches),
             f"cd {shlex.quote(str(install_dir))} && CFLAGS={shlex.quote(cflags)} CXXFLAGS={shlex.quote(cflags)} "
             f"cmake -B build {' '.join(shlex.quote(f) for f in flags)}",
             f"cmake --build {shlex.quote(str(install_dir / 'build'))} -j{jobs} --target llama-server llama-cli llama-bench rpc-server",
@@ -1847,7 +1873,8 @@ def build_engine_recipe(engine: str, profile: dict[str, Any], install_dir: pathl
             f"ln -sf {shlex.quote(str(install_dir / 'build/bin/llama-bench'))} ~/.local/bin/{prefix}llama-bench",
             f"ln -sf {shlex.quote(str(install_dir / 'build/bin/rpc-server'))} ~/.local/bin/{prefix}rpc-server",
         ]
-        return {"engine": engine, "install_dir": str(install_dir), "cmake_flags": flags, "steps": steps}
+        return {"engine": engine, "install_dir": str(install_dir), "cmake_flags": flags, "steps": steps,
+                "patch_sets": patches}
 
     if engine == "xolotl":
         flags = list(b.get("xolotl_cmake_flags", ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_GGML_CUDA=ON", "-DSTRATA_MMQ_KQUANTS=ON"]))
@@ -2264,6 +2291,31 @@ def run_self_test(test_native: bool = True) -> dict[str, Any]:
 
         dplan = build_disk_plan(hw)
         assert "nvme_drives" in dplan and "example_commands" in dplan
+
+    # llama.cpp patch sets: opt-in only, pinned clone, apply.sh before cmake, refused elsewhere
+    with tempfile.TemporaryDirectory(prefix="obuntu-llm-patch-") as td:
+        plain_r = build_engine_recipe("llama.cpp", {}, pathlib.Path(td) / "lc")
+        assert plain_r["patch_sets"] == [] and "--branch" not in plain_r["steps"][0]
+        assert not any("apply.sh" in st for st in plain_r["steps"])
+        eng_r = build_engine_recipe("llama.cpp", {}, pathlib.Path(td) / "lc", patch_sets=["engram"])
+        assert eng_r["patch_sets"] == ["engram"] and "--branch b13018 " in eng_r["steps"][0]
+        assert "llama-patches/engram/apply.sh" in eng_r["steps"][1] and eng_r["steps"][2].startswith("cd ")
+        assert build_engine_recipe("llama.cpp", {"build": {"llama_cpp_patch_sets": ["engram"]}},
+                                   pathlib.Path(td) / "lc", patch_sets=["engram"])["patch_sets"] == ["engram"]
+        for bad in (("ik_llama.cpp", ["engram"]), ("llama.cpp", ["nope"])):
+            try:
+                build_engine_recipe(bad[0], {}, pathlib.Path(td) / "x", patch_sets=bad[1])
+                raise AssertionError(f"patch set {bad} accepted")
+            except ValueError:
+                pass
+        apply_sh = llama_patch_dir("engram") / "apply.sh"
+        assert apply_sh.is_file() and (apply_sh.parent / "engram-llama.patch").is_file()
+        fake = pathlib.Path(td) / "fake" / "src" / "models"
+        fake.mkdir(parents=True)
+        (fake / "llama.cpp").write_text("// not b13018\n")
+        rc, _, _ = _run_cmd(["bash", str(apply_sh), str(fake.parents[1])], timeout=20)
+        assert rc == 3, f"apply.sh accepted a foreign llama.cpp (rc={rc})"
+    results["llama_patch_sets"] = sorted(LLAMA_PATCH_SETS)
 
     results["synthetic_plans"] = {
         "dense_8b": plan_dense["tier"],
