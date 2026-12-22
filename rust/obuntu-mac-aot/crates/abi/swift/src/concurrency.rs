@@ -462,6 +462,7 @@ pub extern "C" fn ma_task_local(_req: usize, val_meta: *const c_void) -> Metadat
     }
     let args = [val_meta, std::ptr::null()];
     let meta = swift_allocateGenericClassMetadata(tl.desc as *const c_void, args.as_ptr(), std::ptr::null());
+    unsafe { *((meta as *mut u8).add(0x30) as *mut u32) = std::mem::size_of::<TaskLocalObject>() as u32 };
     MetadataResponse { value: meta as *const c_void, state: 0 }
 }
 

@@ -16,6 +16,7 @@ pub mod developer_tools;
 pub mod demangle;
 pub mod dispatch_overlay;
 pub mod foundation_overlay;
+pub mod generic_class;
 pub mod heap;
 pub mod keypath;
 pub mod metadata;
@@ -31,6 +32,7 @@ pub mod swiftcc;
 pub mod tipkit;
 pub mod tuple_meta;
 pub mod type_names;
+pub mod value_witness;
 #[cfg(target_arch = "x86_64")]
 pub mod url_components_overlay;
 
@@ -418,12 +420,16 @@ mod tests {
         assert_eq!(metadata::metadata_size(mt), 8);
         assert_eq!(metadata::metadata_size(emt), 16);
 
-        let desc = 0x5000usize as *const c_void;
+        // Array's descriptor has no generic signature: its registered metadata is the template.
+        let desc = stdlib::stdlib_types().t_array.desc as *const c_void;
         let args = [int_meta, bool_meta];
         let g1 = metadata::swift_getGenericMetadata(0, args.as_ptr(), desc);
         let g2 = metadata::swift_getGenericMetadata(0, args.as_ptr(), desc);
         assert_eq!(g1.value, g2.value);
         assert_eq!(metadata::swift_getTypeContextDescriptor(g1.value), desc);
+        assert_eq!(metadata::metadata_size(g1.value), 8, "[Int] is one reference");
+        // Something that is not a generic type has no instances.
+        assert!(metadata::swift_getGenericMetadata(0, args.as_ptr(), 0x5000usize as *const c_void).value.is_null());
 
         let gc = metadata::swift_allocateGenericClassMetadata(desc, args.as_ptr(), std::ptr::null());
         let gv = metadata::swift_allocateGenericValueMetadata(desc, args.as_ptr(), std::ptr::null(), 32);
@@ -849,18 +855,21 @@ mod tests {
             (arg, size)
         };
 
+        // A generic type an app defines, which the runtime knows once its image is loaded.
+        let ud_desc = metadata::alloc_nominal_descriptor(0x51, "UserDefault");
+        let ud_template = metadata::alloc_type_metadata(metadata::KIND_STRUCT, 24, 8, ud_desc as *const c_void, 0, 0);
+        let by_name = |n: &[u8]| {
+            metadata::swift_getTypeByMangledNameInContextInMetadataState(0, n.as_ptr(), n.len(), std::ptr::null(), std::ptr::null())
+        };
+        assert!(by_name(b"12BCFoundation11UserDefaultVySbG").is_null(), "an unknown type is not made up");
+        metadata::register_mangled_type("12BCFoundation11UserDefaultV", ud_template);
+
         // 1. UserDefault<Bool> (`12BCFoundation11UserDefaultVySbG`)
-        let ud_bool = b"12BCFoundation11UserDefaultVySbG";
-        let ud_meta = metadata::swift_getTypeByMangledNameInContextInMetadataState(
-            0,
-            ud_bool.as_ptr(),
-            ud_bool.len(),
-            std::ptr::null(),
-            std::ptr::null(),
-        );
+        let ud_meta = by_name(b"12BCFoundation11UserDefaultVySbG");
         let (ud_arg0, ud_sz) = read_arg_vwt_size(ud_meta, 0x10);
         assert_eq!(ud_arg0, bool_meta);
         assert_eq!(ud_sz, 1);
+        assert_eq!(metadata::metadata_size(ud_meta), 24, "and keeps the type's own layout");
 
         // 2. Optional<String> (`SSSg`)
         let opt_str = metadata::swift_getTypeByMangledNameInContext(
@@ -875,8 +884,8 @@ mod tests {
 
         // 3. Dictionary<String, Int> (`SDySS_SiG`) and Array<URL> (`Say10Foundation3URLVG`)
         let dict_meta = metadata::swift_getTypeByMangledNameInContext(
-            b"SDySS_SiG".as_ptr(),
-            9,
+            b"SDySSSiG".as_ptr(),
+            8,
             std::ptr::null(),
             std::ptr::null(),
         );
@@ -915,6 +924,8 @@ mod tests {
         });
         let desc_addr = &fixture.desc as *const metadata::NominalTypeDescriptor as usize;
         fixture.got_slot = desc_addr;
+        let template = metadata::alloc_type_metadata(metadata::KIND_STRUCT, 16, 8, desc_addr as *const c_void, 0, 0);
+        metadata::register_mangled_type("7Fixture4TypeV", template);
         let field_addr = unsafe { fixture.mangled.as_ptr().add(1) } as usize;
         let rel_direct = (desc_addr as isize - field_addr as isize) as i32;
         fixture.mangled[0] = 0x01;
@@ -955,22 +966,10 @@ mod tests {
         );
         assert_eq!(read_arg_vwt_size(ud_x_meta, 0x10), (bool_meta, 1));
 
-        // 7. Unknown/opaque synthesized type + null-arg swift_getGenericMetadata still have valid VWTs
-        let opaque = b"9UnknownMod12OpaqueWidgetV";
-        let opaque_meta = metadata::swift_getTypeByMangledNameInContext(
-            opaque.as_ptr(),
-            opaque.len(),
-            std::ptr::null(),
-            std::ptr::null(),
-        );
-        for off in [0x10usize, 0x18, 0x20, 0x28] {
-            let (_, sz) = read_arg_vwt_size(opaque_meta, off);
-            assert!(sz > 0);
-        }
-
-        let null_gen = metadata::swift_getGenericMetadata(0, std::ptr::null(), 0x7000usize as *const c_void);
-        let (_, gen_sz) = read_arg_vwt_size(null_gen.value, 0x10);
-        assert!(gen_sz > 0);
+        // 7. Unknown types, and generic types without arguments, are null.
+        assert!(by_name(b"9UnknownMod12OpaqueWidgetV").is_null());
+        assert!(by_name(b"Say9UnknownMod12OpaqueWidgetVG").is_null(), "nor is an array of one");
+        assert!(metadata::swift_getGenericMetadata(0, std::ptr::null(), 0x7000usize as *const c_void).value.is_null());
     }
 
     #[test]
@@ -3418,6 +3417,10 @@ mod tests {
             _pad: [0; 3],
             mangled: [0x01, 0, 0, 0, 0],
         };
+        metadata::register_mangled_type(
+            "7Fixture5ClassC",
+            metadata::intern_mangled_type("7Fixture5ClassC", metadata::KIND_CLASS, 16, 8, &bundle.desc_flags as *const u32 as *const c_void).0,
+        );
         let rel = (&bundle.desc_flags as *const u32 as isize) - (&bundle.mangled[1] as *const u8 as isize);
         bundle.mangled[1..5].copy_from_slice(&(rel as i32).to_le_bytes());
         let resolved = demangle::resolve_mangled_type(

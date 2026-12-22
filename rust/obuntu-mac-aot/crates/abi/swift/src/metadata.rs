@@ -166,11 +166,43 @@ extern "C" fn pod_init_buf_copy(
 }
 
 extern "C" fn pod_get_enum_tag(val: *const c_void, empty: u32, meta: *const c_void) -> u32 {
-    swift_getEnumTagSinglePayloadGeneric(val, empty, meta, None)
+    swift_getEnumTagSinglePayloadGeneric(val, empty, meta, Some(pod_xi_get))
+}
+
+/// Spare values of trivial types: one-byte types use the values above their cases (`Bool`:
+/// 2, 3, ...); pointers use the invalid addresses from null up.
+extern "C" fn pod_xi_get(val: *const c_void, num_empty: u32, meta: *const c_void) -> u32 {
+    let size = metadata_size(meta);
+    let xi = metadata_extra_inhabitants(meta);
+    let index = match size {
+        1 => (unsafe { *(val as *const u8) } as u32).checked_sub(256 - xi.min(255)),
+        2..=7 => None,
+        _ => Some(unsafe { *(val as *const usize) }).filter(|&w| w < 0x1000).map(|w| w as u32),
+    };
+    match index {
+        Some(i) if i < num_empty.min(xi) => i + 1,
+        _ => 0,
+    }
+}
+
+extern "C" fn pod_xi_store(val: *mut c_void, which: u32, _num_empty: u32, meta: *const c_void) {
+    if which == 0 {
+        return;
+    }
+    let size = metadata_size(meta);
+    if size == 1 {
+        let xi = metadata_extra_inhabitants(meta).min(255);
+        unsafe { *(val as *mut u8) = (256 - xi + which - 1) as u8 };
+    } else if size >= 8 {
+        unsafe {
+            std::ptr::write_bytes(val as *mut u8, 0, size);
+            *(val as *mut usize) = which as usize - 1;
+        }
+    }
 }
 
 extern "C" fn pod_store_enum_tag(val: *mut c_void, tag: u32, empty: u32, meta: *const c_void) {
-    swift_storeEnumTagSinglePayloadGeneric(val, tag, empty, meta, None);
+    swift_storeEnumTagSinglePayloadGeneric(val, tag, empty, meta, Some(pod_xi_store));
 }
 
 extern "C" fn pod_enum_get_tag(val: *const c_void, meta: *const c_void) -> u32 {
@@ -435,10 +467,7 @@ extern "C" fn class_ex_get_enum_tag(
     if val.is_null() {
         return if empty_cases > 0 { 1 } else { 0 };
     }
-    if empty_cases == 0 {
-        return 0;
-    }
-    if unsafe { *(val as *const usize) } == 0 { 1 } else { 0 }
+    crate::value_witness::reference_tag(unsafe { *(val as *const usize) }, empty_cases)
 }
 
 extern "C" fn class_ex_store_enum_tag(
@@ -449,7 +478,7 @@ extern "C" fn class_ex_store_enum_tag(
 ) {
     if !val.is_null() && empty_cases > 0 && which_case != 0 {
         unsafe {
-            *(val as *mut usize) = 0;
+            *(val as *mut usize) = crate::value_witness::reference_word_for_tag(which_case);
         }
     }
 }
@@ -591,33 +620,31 @@ pub(crate) fn optional_is_none(val: *const c_void, elem_meta: *const c_void) -> 
     if elem_vwt.is_null() {
         return false;
     }
-    let elem_size = unsafe { (*elem_vwt).size };
-    let elem_xi = unsafe { (*elem_vwt).extra_inhabitant_count };
-    if elem_xi == 0 {
-        unsafe { *(val as *const u8).add(elem_size) != 0 }
-    } else {
-        let get_tag_fn = unsafe { (*elem_vwt).get_enum_tag_single_payload as usize };
-        if get_tag_fn == opaque_ex_get_enum_tag as *const () as usize {
-            opaque_ex_get_enum_tag(val, 1, elem_meta) != 0
-        } else if get_tag_fn == class_ex_get_enum_tag as *const () as usize {
-            class_ex_get_enum_tag(val, 1, elem_meta) != 0
-        } else if get_tag_fn == pod_get_enum_tag as *const () as usize {
-            // Host POD type with extra inhabitants (e.g. Bool xi=254, pointer/String/Array xi=0x7fffffff)
-            if elem_size == 1 {
-                unsafe { *(val as *const u8) > 1 }
-            } else if elem_size >= 8 {
-                unsafe { *(val as *const usize) == 0 }
-            } else {
-                false
-            }
-        } else if let Some((tag, _)) =
-            invoke_generic_callback(get_tag_fn, val as usize, 1, elem_meta as usize)
-        {
-            (tag as u32) != 0
-        } else {
-            false
-        }
+    value_enum_tag_single_payload(elem_meta, val as *const u8, 1) != 0
+}
+
+/// Spare values of `Optional<T>`: `T`'s, after the one `nil` uses.
+extern "C" fn optional_xi_get(val: *const c_void, num_empty: u32, opt_meta: *const c_void) -> u32 {
+    value_enum_tag_single_payload(optional_elem_meta(opt_meta), val as *const u8, num_empty + 1).saturating_sub(1)
+}
+
+extern "C" fn optional_xi_store(val: *mut c_void, which: u32, num_empty: u32, opt_meta: *const c_void) {
+    if which != 0 {
+        value_store_enum_tag_single_payload(optional_elem_meta(opt_meta), val as *mut u8, which + 1, num_empty + 1);
     }
+}
+
+extern "C" fn optional_get_enum_tag_sp(val: *const c_void, empty: u32, opt_meta: *const c_void) -> u32 {
+    swift_getEnumTagSinglePayloadGeneric(val, empty, opt_meta, Some(optional_xi_get))
+}
+
+extern "C" fn optional_store_enum_tag_sp(val: *mut c_void, which: u32, empty: u32, opt_meta: *const c_void) {
+    swift_storeEnumTagSinglePayloadGeneric(val, which, empty, opt_meta, Some(optional_xi_store));
+}
+
+/// `destructiveInjectEnumTag` of `Optional<T>`: 0 = some, 1 = none.
+extern "C" fn optional_enum_inject_tag(val: *mut c_void, tag: u32, opt_meta: *const c_void) {
+    value_store_enum_tag_single_payload(optional_elem_meta(opt_meta), val as *mut u8, tag, 1);
 }
 
 extern "C" fn optional_destroy(val: *mut c_void, opt_meta: *const c_void) {
@@ -784,11 +811,11 @@ extern "C" fn optional_enum_get_tag(val: *const c_void, opt_meta: *const c_void)
 /// Canonical cached `Optional<T>` type metadata with real delegating `ValueWitnessTable`
 /// (calling `T`'s `initialize_with_copy`/`destroy`/`initialize_with_take` on `.some` values).
 pub fn make_optional_metadata(wrapped: *const c_void) -> *const c_void {
-    let elem = if is_valid_user_ptr(wrapped as usize, 8) {
-        wrapped
-    } else {
-        default_pod_metadata()
-    };
+    if !is_valid_user_ptr(wrapped as usize, 8) {
+        report_type_error("Optional of an invalid type", &format!("{wrapped:p}"));
+        return std::ptr::null();
+    }
+    let elem = wrapped;
     if let Some(&cached) = meta_reg().lock().unwrap().optionals.get(&(elem as usize)) {
         return cached as *const c_void;
     }
@@ -824,26 +851,25 @@ pub fn make_optional_metadata(wrapped: *const c_void) -> *const c_void {
         assign_with_copy: optional_assign_with_copy,
         initialize_with_take: optional_initialize_with_take,
         assign_with_take: optional_assign_with_take,
-        get_enum_tag_single_payload: pod_get_enum_tag,
-        store_enum_tag_single_payload: pod_store_enum_tag,
+        get_enum_tag_single_payload: optional_get_enum_tag_sp,
+        store_enum_tag_single_payload: optional_store_enum_tag_sp,
         size: opt_sz,
         stride: opt_stride,
         flags: opt_flags,
         extra_inhabitant_count: opt_xi,
         get_enum_tag: optional_enum_get_tag,
         destructive_project_enum_data: pod_enum_project_data,
-        destructive_inject_enum_tag: pod_enum_inject_tag,
+        destructive_inject_enum_tag: optional_enum_inject_tag,
     }));
 
     let opt_desc = lookup_known_mangled_type("Sq")
         .map(|m| swift_getTypeContextDescriptor(m))
         .unwrap_or(std::ptr::null());
-    let fb = default_pod_metadata() as usize;
     let meta = alloc_type_metadata_with_vwt_args(
         vwt,
         KIND_OPTIONAL,
         opt_desc,
-        [elem as usize, fb, fb, fb],
+        [elem as usize, 0, 0, 0],
     );
     let mut reg = meta_reg().lock().unwrap();
     reg.enums.insert(
@@ -1074,18 +1100,34 @@ pub fn register_known_protocol(key: &str, proto: *const ProtocolDescriptor) {
 }
 
 pub fn lookup_known_protocol(key: &str) -> Option<usize> {
+    static STANDARD: std::sync::Once = std::sync::Once::new();
+    STANDARD.call_once(crate::stdlib::register_known_protocols);
     known_protocols().lock().unwrap().get(key).copied()
 }
 
-/// Calls a metadata accessor (`(request, args...) -> MetadataResponse`) on any architecture.
+/// Calls a metadata accessor on any architecture: `(request, arguments...)` with up to three
+/// generic key arguments, or `(request, pointer to the arguments)` with more.
 pub fn call_metadata_accessor(f: usize, args: &[usize]) -> Option<usize> {
     let mut ints = [0u64; 6];
-    for (i, &a) in args.iter().take(5).enumerate() {
-        ints[i + 1] = a as u64;
+    if args.len() > 3 {
+        ints[1] = args.as_ptr() as u64;
+    } else {
+        for (i, &a) in args.iter().enumerate() {
+            ints[i + 1] = a as u64;
+        }
     }
     let r = crate::swiftcc::swift_call(&crate::swiftcc::SwiftCall { func: f as u64, ints, ..Default::default() });
     let m = r.ints[0] as usize;
     is_valid_user_ptr(m, 8).then_some(m)
+}
+
+/// The key arguments a metadata accessor was called with (see [`call_metadata_accessor`]).
+pub fn accessor_arguments(num_key_args: usize, registers: [usize; 3]) -> Vec<usize> {
+    if num_key_args > 3 {
+        (0..num_key_args).map(|i| unsafe { *(registers[0] as *const usize).add(i) }).collect()
+    } else {
+        registers[..num_key_args].to_vec()
+    }
 }
 
 fn apply_resilient_witnesses(conf: usize, wt: *mut usize, wt_words: usize, resilient_off: Option<usize>) {
@@ -1320,7 +1362,7 @@ struct MetadataRegistry {
     opaque_types: HashMap<(usize, usize, usize), usize>,
     opaque_confs: HashMap<(usize, usize, usize), usize>,
     foreign: HashMap<usize, usize>,
-    functions: HashMap<(usize, Vec<usize>, usize), usize>,
+    functions: HashMap<(usize, Vec<usize>, Vec<u32>, usize), usize>,
     metatypes: HashMap<usize, usize>,
     existential_metatypes: HashMap<usize, usize>,
     existentials: HashMap<(i32, usize, Vec<usize>), usize>,
@@ -1364,7 +1406,7 @@ fn meta_reg() -> &'static Mutex<MetadataRegistry> {
         let int_meta = alloc_type_metadata(KIND_STRUCT, 8, 8, std::ptr::null(), 0, 0) as usize;
         let bool_meta = alloc_type_metadata_args_xi(KIND_STRUCT, 1, 1, 254, std::ptr::null(), [0; 4]) as usize;
         let fb = [int_meta; 4];
-        let mut mangled = HashMap::new();
+        let mut mangled: HashMap<String, usize> = HashMap::new();
         mangled.insert("Si".into(), int_meta);
         mangled.insert("Sb".into(), bool_meta);
         mangled.insert("SS".into(), alloc_type_metadata_args_xi(KIND_STRUCT, 16, 8, 0x7fff_ffff, std::ptr::null(), fb) as usize);
@@ -1405,6 +1447,19 @@ fn meta_reg() -> &'static Mutex<MetadataRegistry> {
         mangled.insert("10Foundation4DataV".into(), alloc_type_metadata_args_xi(KIND_STRUCT, 16, 8, 0x7fff_ffff, std::ptr::null(), fb) as usize);
         mangled.insert("10Foundation4DateV".into(), alloc_type_metadata_args(KIND_STRUCT, 8, 8, std::ptr::null(), fb) as usize);
         mangled.insert("10Foundation4UUIDV".into(), alloc_type_metadata_args(KIND_STRUCT, 16, 8, std::ptr::null(), fb) as usize);
+        // Values that hold references copy through witnesses that retain them.
+        for (key, vwt) in [
+            ("SS", crate::value_witness::string_vwt()),
+            ("Ss", crate::value_witness::substring_vwt()),
+            ("Sa", crate::value_witness::collection_vwt()),
+            ("SD", crate::value_witness::collection_vwt()),
+            ("Sh", crate::value_witness::collection_vwt()),
+            ("__thick_fn", crate::value_witness::closure_vwt()),
+            ("10Foundation4DataV", crate::value_witness::data_vwt()),
+        ] {
+            let m: usize = mangled[key];
+            unsafe { *(m as *mut usize).sub(1) = vwt as usize };
+        }
         Mutex::new(MetadataRegistry {
             witnesses: HashMap::new(),
             generics: HashMap::new(),
@@ -1431,6 +1486,16 @@ fn meta_reg() -> &'static Mutex<MetadataRegistry> {
             registered_type_records: Vec::new(),
         })
     })
+}
+
+/// Reports a type the runtime cannot describe (once per type). Callers answer with null:
+/// inventing a type instead would give its values the wrong size and copy rules.
+pub fn report_type_error(what: &str, which: &str) {
+    static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let line = format!("{what}: {which}");
+    if SEEN.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap().insert(line.clone()) {
+        eprintln!("[swift] {line}");
+    }
 }
 
 /// Safe fallback POD metadata (`Int`, 8 bytes, valid VWT at `-8`) used to populate
@@ -1673,15 +1738,6 @@ pub(crate) fn is_valid_user_ptr(addr: usize, align: usize) -> bool {
     addr >= MIN_VALID_USER_ADDR && addr < MAX_VALID_USER_ADDR && addr.is_multiple_of(align)
 }
 
-#[inline]
-fn valid_generic_arg(addr: usize, fallback: usize) -> usize {
-    if addr >= 0x1000 && addr < MAX_VALID_USER_ADDR && (addr & 0x7) == 0 {
-        addr
-    } else {
-        fallback
-    }
-}
-
 /// Optional host hook installed by the runtime to invoke foreign-architecture (e.g. ARM64)
 /// Swift generic instantiation / completion functions. Returns `Some((r0, r1))` when handled.
 pub type SwiftGenericInvoker = fn(
@@ -1698,32 +1754,46 @@ pub fn set_swift_generic_invoker(invoker: SwiftGenericInvoker) {
     SWIFT_GENERIC_INVOKER.store(invoker as usize, Ordering::Release);
 }
 
+/// Whether `addr` is in this executable's own code.
+#[cfg(target_arch = "x86_64")]
+fn is_host_code(addr: usize) -> bool {
+    extern "C" {
+        static __executable_start: u8;
+        static etext: u8;
+    }
+    (&raw const __executable_start as usize..&raw const etext as usize).contains(&addr)
+}
+
+/// Whether one instruction word is typical of an arm64 function's first two instructions.
+#[cfg(target_arch = "x86_64")]
+fn arm64_prologue_word(w: u32) -> bool {
+    w == 0xd503_237f // pacibsp
+        || (w & 0x3fc0_03e0) == 0x2980_03e0 // stp ..., [sp, ...]!
+        || (w & 0x3fc0_03e0) == 0x2900_03e0 // stp ..., [sp, ...]
+        || (w & 0xff00_03ff) == 0xd100_03ff // sub sp, sp, #imm
+        || (w & 0x7f80_0000) == 0x5280_0000 // movz
+        || (w & 0xfc00_0000) == 0x1400_0000 // b
+        || (w & 0xfc00_0000) == 0x9400_0000 // bl
+        || (w & 0x1f00_0000) == 0x1000_0000 // adr, adrp
+        || (w & 0x7fe0_ffe0) == 0x2a00_03e0 // mov
+        || (w & 0x1f00_0000) == 0x1100_0000 // add/sub immediate
+        || (w & 0x3b00_0000) == 0x3900_0000 // ldr/str unsigned offset
+        || w == 0xd65f_03c0 // ret
+}
+
+/// Whether the function at `addr` can be called directly. Everything the program loads is
+/// Intel code except arm64 images, whose functions the runtime's hooks run instead; without
+/// a hook for one, two arm64 instructions in a row give it away.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn looks_like_native_x86_64_code(addr: usize) -> bool {
     if !is_valid_user_ptr(addr, 1) {
         return false;
     }
-    let b = unsafe { std::slice::from_raw_parts(addr as *const u8, 4) };
-    let w = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-    // Reject common ARM64 function prologues (`pacibsp`, `stp ... [sp, ...]`, `sub sp, sp, #imm`,
-    // `movz w3/x3, #imm`, unconditional `b imm26`) when an ARM64 Mach-O runs without an invoker hook.
-    if w == 0xd503_237f
-        || (w & 0x3fc0_03e0) == 0x2980_03e0
-        || (w & 0x3fc0_03e0) == 0x2900_03e0
-        || (w & 0xff00_03ff) == 0xd100_03ff
-        || (w & 0x7f80_001f) == 0x5280_0003
-        || (w & 0xfc00_0000) == 0x1400_0000
-        || (w & 0x9f00_0000) == 0x9000_0000
-    {
-        return false;
+    if is_host_code(addr) || addr & 3 != 0 {
+        return true;
     }
-    // Accept standard x86_64 prologues (`push rbp/rbx/rsi/rdi`, `endbr64`, REX prefix, `mov imm32`,
-    // `jmp rel32`, `xor`, `mov`, `ret`).
-    matches!(
-        b[0],
-        0x55 | 0x53 | 0x56 | 0x57 | 0x41 | 0x48 | 0x49 | 0x4c | 0x4d
-            | 0xb8..=0xbf | 0xe9 | 0x31 | 0x33 | 0x89 | 0x8b | 0xc3
-    ) || (b[0] == 0xf3 && b[1] == 0x0f && b[2] == 0x1e && b[3] == 0xfa)
+    let w = unsafe { std::ptr::read_unaligned(addr as *const [u32; 2]) };
+    !(arm64_prologue_word(w[0]) && arm64_prologue_word(w[1]))
 }
 
 pub(crate) fn invoke_generic_callback(fn_addr: usize, a0: usize, a1: usize, a2: usize) -> Option<(usize, usize)> {
@@ -1846,7 +1916,6 @@ struct ParsedGenericTypeDescriptor {
     num_fields: u32,
     field_offset_vector_offset: u32,
     num_key_args: u16,
-    num_extra_args: u16,
     pattern: *const c_void,
     instantiation_fn: usize,
     completion_fn: usize,
@@ -1912,12 +1981,11 @@ fn parse_generic_type_descriptor(description: *const c_void) -> Option<ParsedGen
     // `TargetTypeGenericContextDescriptorHeader` at `base + tail_off`:
     //   +0x00: InstantiationCache (i32 rel)
     //   +0x04: DefaultInstantiationPattern (i32 rel)
-    //   +0x08: num_params: u16, num_reqs: u16, num_key_args: u16, num_extra_args: u16
+    //   +0x08: num_params: u16, num_reqs: u16, num_key_args: u16, flags: u16
     let hdr = base + tail_off;
     let num_params = unsafe { *((hdr + 0x08) as *const u16) };
     let num_key_args = unsafe { *((hdr + 0x0c) as *const u16) };
-    let num_extra_args = unsafe { *((hdr + 0x0e) as *const u16) };
-    if num_params > 32 || num_key_args > 32 || num_extra_args > 32 {
+    if num_params > 256 || num_key_args > 1024 {
         return None;
     }
 
@@ -1933,10 +2001,9 @@ fn parse_generic_type_descriptor(description: *const c_void) -> Option<ParsedGen
 
     Some(ParsedGenericTypeDescriptor {
         ctx_kind,
-        num_fields: num_fields.min(256),
-        field_offset_vector_offset: field_offset_vector_offset.min(256),
+        num_fields,
+        field_offset_vector_offset,
         num_key_args,
-        num_extra_args,
         pattern,
         instantiation_fn,
         completion_fn,
@@ -1944,96 +2011,35 @@ fn parse_generic_type_descriptor(description: *const c_void) -> Option<ParsedGen
     })
 }
 
-fn make_mutable_vwt_from_pattern(
-    pattern: *const c_void,
-    fallback_size: usize,
-) -> *const ValueWitnessTable {
+/// Bytes of a value witness table without and with the enum witnesses.
+const VWT_BYTES: usize = 0x58;
+const ENUM_VWT_BYTES: usize = 0x70;
+const VWT_HAS_ENUM_WITNESSES: u32 = 0x0020_0000;
+
+/// A private copy of value witness table `v`, whose layout can then be filled in.
+fn copy_vwt(v: *const ValueWitnessTable) -> *mut ValueWitnessTable {
+    let copy = Box::into_raw(Box::new(unsafe { *make_pod_vwt(0, 1) }));
+    let bytes = if unsafe { (*v).flags } & VWT_HAS_ENUM_WITNESSES != 0 { ENUM_VWT_BYTES } else { VWT_BYTES };
+    unsafe { std::ptr::copy_nonoverlapping(v as *const u8, copy as *mut u8, bytes) };
+    copy
+}
+
+/// Value witnesses for a new instance of a generic value type. The compiler's own (which
+/// copy and destroy each field) come with the metadata pattern; their layout is completed by
+/// `swift_initStructMetadata` / `swift_initEnumMetadata*`.
+fn vwt_from_pattern(pattern: *const c_void, fallback_size: usize) -> *const ValueWitnessTable {
     let pat = pattern as usize;
     if is_valid_user_ptr(pat, 4) {
-        let tpl = resolve_rel_indirectable(pat + 0x0c);
-        if is_valid_user_ptr(tpl, 8) {
-            let v = unsafe { &*(tpl as *const ValueWitnessTable) };
-            if v.size > 0 && v.size <= (1 << 20) && v.stride >= v.size && v.stride <= (1 << 20) {
-                let align = (((v.flags & 0xff) as usize) + 1).clamp(1, 64);
-                return make_pod_vwt_with_xi(v.size, align, v.extra_inhabitant_count);
-            }
+        let v = resolve_rel_indirectable(pat + 0x0c);
+        if is_valid_user_ptr(v, 8) {
+            return copy_vwt(v as *const ValueWitnessTable);
         }
     }
     make_pod_vwt(fallback_size.max(16), 8)
 }
 
-fn apply_fallback_field_offsets(meta: *mut c_void, info: &ParsedGenericTypeDescriptor) {
-    if !is_valid_user_ptr(meta as usize, 8)
-        || info.num_fields == 0
-        || info.field_offset_vector_offset == 0
-    {
-        return;
-    }
-    let nf = info.num_fields as usize;
-    let fov_bytes = (info.field_offset_vector_offset as usize) * std::mem::size_of::<usize>();
-    if info.ctx_kind == 17 {
-        // Struct: `u32` field offset vector at `meta + fov_bytes`
-        let out = unsafe { (meta as *mut u8).add(fov_bytes) as *mut u32 };
-        for i in 0..nf {
-            unsafe { *out.add(i) = (i * 8) as u32; }
-        }
-        let sz = nf * 8;
-        let vwt = make_pod_vwt_with_xi(sz, 8, 0);
-        unsafe { *((meta as *mut usize).sub(1)) = vwt as usize; }
-    } else if info.ctx_kind == 16 {
-        // Class: `usize` field offset vector at `meta + fov_bytes`
-        let out = unsafe { (meta as *mut u8).add(fov_bytes) as *mut usize };
-        for i in 0..nf {
-            unsafe { *out.add(i) = 16 + i * 8; }
-        }
-        let inst_sz = (16 + nf * 8) as u32;
-        unsafe {
-            *((meta as *mut u8).add(0x30) as *mut u32) = inst_sz;
-            *((meta as *mut u8).add(0x34) as *mut u16) = 7;
-        }
-    }
-}
-
 pub(crate) fn generic_type_num_key_args(desc: *const c_void) -> Option<usize> {
     parse_generic_type_descriptor(desc).map(|p| p.num_key_args as usize)
-}
-
-fn populate_generic_class_vtable(meta_base: *mut u8, description: *const c_void) {
-    let base = description as usize;
-    if !is_valid_user_ptr(base, 4) {
-        return;
-    }
-    let flags = unsafe { *(base as *const u32) };
-    if (flags & 0x1f) != 16 || (flags & 0x80) == 0 || (flags & 0x8000_0000) == 0 {
-        return;
-    }
-    let has_resilient_super = ((flags >> 16) & 0x2000) != 0;
-    let hdr = base + 0x2c + if has_resilient_super { 4 } else { 0 };
-    let num_params = unsafe { *((hdr + 0x08) as *const u16) } as usize;
-    let num_reqs = unsafe { *((hdr + 0x0a) as *const u16) } as usize;
-    if num_params > 32 || num_reqs > 64 {
-        return;
-    }
-    // TargetTypeGenericContextDescriptorHeader (16B) + aligned GenericParamDescriptors + GenericRequirementDescriptors (12B each)
-    let vtable_hdr = hdr + 16 + ((num_params + 3) & !3) + num_reqs * 12;
-    if !is_valid_user_ptr(vtable_hdr, 4) {
-        return;
-    }
-    let vtable_off = unsafe { *(vtable_hdr as *const u32) } as usize;
-    let vtable_sz = unsafe { *((vtable_hdr + 4) as *const u32) } as usize;
-    if vtable_off < 10 || vtable_off > 60 || vtable_sz == 0 || vtable_sz > 64 {
-        return;
-    }
-    for i in 0..vtable_sz {
-        let entry_slot = vtable_hdr + 8 + i * 8;
-        let impl_addr = resolve_rel_direct(entry_slot + 4);
-        let byte_off = (vtable_off + i) * std::mem::size_of::<usize>();
-        if byte_off + 8 <= 0x200 && is_valid_user_ptr(impl_addr, 1) {
-            unsafe {
-                *(meta_base.add(byte_off) as *mut usize) = impl_addr;
-            }
-        }
-    }
 }
 
 /// Instantiates metadata for a runtime-defined generic type from its generic arguments.
@@ -2155,148 +2161,103 @@ pub extern "C" fn swift_getGenericMetadata(
     if let Some(value) = host_generic_metadata(args, description) {
         return MetadataResponse { value, state: 0 };
     }
-    let parsed = parse_generic_type_descriptor(description);
-    let fallback = default_pod_metadata() as usize;
-
-    let key_args: Vec<usize> = if let Some(info) = parsed {
-        let n = (info.num_key_args as usize).min(16);
-        let mut v = Vec::with_capacity(n);
-        for i in 0..n {
-            let raw = if args.is_null() { 0 } else { unsafe { *args.add(i) as usize } };
-            v.push(raw);
-        }
-        v
-    } else {
-        let raw_a0 = if args.is_null() { 0 } else { unsafe { *args as usize } };
-        let raw_a1 = if args.is_null() { 0 } else { unsafe { *args.add(1) as usize } };
-        let a0 = valid_generic_arg(raw_a0, fallback);
-        let a1 = if args.is_null() { 0 } else { valid_generic_arg(raw_a1, 0) };
-        vec![a0, a1]
+    let Some(info) = parse_generic_type_descriptor(description) else {
+        return MetadataResponse { value: bind_host_template(description, args), state: 0 };
     };
-
-    let key = (description as usize, key_args.clone());
+    if args.is_null() && info.num_key_args != 0 {
+        report_type_error("generic type instantiated without arguments", &describe_descriptor(description));
+        return MetadataResponse { value: std::ptr::null(), state: 0 };
+    }
+    let key_args: Vec<usize> = (0..info.num_key_args as usize).map(|i| unsafe { *args.add(i) as usize }).collect();
+    let key = (description as usize, key_args);
     if let Some(&cached) = meta_reg().lock().unwrap().generics.get(&key) {
-        return MetadataResponse {
-            value: cached as *const c_void,
-            state: 0,
-        };
+        return MetadataResponse { value: cached as *const c_void, state: 0 };
     }
 
-    let meta_ptr: *mut c_void = if let Some(info) = parsed {
-        // Step 1: Allocate metadata via `instantiation_fn` (when native/invoker) or runtime allocator.
-        let allocated = if info.instantiation_fn != 0 {
-            invoke_generic_callback(
-                info.instantiation_fn,
-                description as usize,
-                args as usize,
-                info.pattern as usize,
-            )
-            .map(|(r0, _)| r0 as *mut c_void)
-            .filter(|p| is_valid_user_ptr(*p as usize, 8))
-        } else {
-            None
-        };
-        let meta = allocated.unwrap_or_else(|| {
-            if info.ctx_kind == 16 {
-                swift_allocateGenericClassMetadata(description, args, info.pattern)
-            } else {
-                let total_args = (info.num_key_args as usize) + (info.num_extra_args as usize);
-                let min_extra = ((total_args + info.num_fields as usize + 4) * 8).max(64);
-                swift_allocateGenericValueMetadata(description, args, info.pattern, min_extra)
-            }
-        });
-
-        // Cache before running completion so recursive generic types terminate cleanly.
-        {
-            let mut reg = meta_reg().lock().unwrap();
-            if let Some(&existing) = reg.generics.get(&key) {
-                return MetadataResponse {
-                    value: existing as *const c_void,
-                    state: 0,
-                };
-            }
-            reg.generics.insert(key.clone(), meta as usize);
-        }
-
-        // Step 2: Run completion function (which calls `swift_initStructMetadata` /
-        // `swift_initClassMetadata2` / `swift_initEnumMetadata*`), or synthesize clean offsets.
-        if info.completion_fn != 0 {
-            let mut comp_ctx = [0usize; 4];
-            let ran = invoke_generic_callback(
-                info.completion_fn,
-                meta as usize,
-                comp_ctx.as_mut_ptr() as usize,
-                info.pattern as usize,
-            );
-            if ran.is_none() {
-                apply_fallback_field_offsets(meta, &info);
-            }
-        }
-        meta
+    // The instantiation function allocates the metadata and stores the arguments.
+    let allocated = if info.instantiation_fn != 0 {
+        invoke_generic_callback(info.instantiation_fn, description as usize, args as usize, info.pattern as usize)
+            .map(|(r0, _)| r0)
+            .filter(|&p| is_valid_user_ptr(p, 8))
     } else {
-        let desc_is_class = is_valid_user_ptr(description as usize, 4)
-            && ((unsafe { *(description as *const u32) } & 0x1f) == 16);
-        let meta = if desc_is_class {
-            swift_allocateGenericClassMetadata(description, args, std::ptr::null())
-        } else {
-            let a0 = key_args.first().copied().unwrap_or(fallback);
-            let a1 = key_args.get(1).copied().unwrap_or(0);
-            alloc_type_metadata_args(KIND_STRUCT, 16, 8, description, [a0, a1, 0, 0]) as *mut c_void
-        };
-        let mut reg = meta_reg().lock().unwrap();
-        let ptr = *reg.generics.entry(key).or_insert(meta as usize);
-        ptr as *mut c_void
+        None
     };
+    let meta = allocated.unwrap_or_else(|| {
+        if info.ctx_kind == 16 {
+            swift_allocateGenericClassMetadata(description, args, info.pattern) as usize
+        } else {
+            let extra = (info.num_key_args as usize + info.num_fields as usize) * 8 + 32;
+            swift_allocateGenericValueMetadata(description, args, info.pattern, extra) as usize
+        }
+    });
 
-    MetadataResponse {
-        value: meta_ptr as *const c_void,
-        state: 0,
+    // Cached before completion, so recursive generic types find themselves.
+    let entry = *meta_reg().lock().unwrap().generics.entry(key.clone()).or_insert(meta);
+    if entry != meta {
+        return MetadataResponse { value: entry as *const c_void, state: 0 };
     }
+
+    // The completion function resolves the field types and lays the type out.
+    if info.completion_fn != 0 {
+        let mut context = [0usize; 4];
+        let ran = invoke_generic_callback(info.completion_fn, meta, context.as_mut_ptr() as usize, info.pattern as usize);
+        if ran.is_none() {
+            report_type_error("generic type could not be completed", &describe_descriptor(description));
+            meta_reg().lock().unwrap().generics.remove(&key);
+            return MetadataResponse { value: std::ptr::null(), state: 0 };
+        }
+    } else if info.ctx_kind == 16 {
+        crate::generic_class::install_superclass(meta);
+    }
+    MetadataResponse { value: meta as *const c_void, state: 0 }
+}
+
+fn describe_descriptor(description: *const c_void) -> String {
+    crate::type_names::descriptor_name(description as usize).unwrap_or_else(|| format!("{description:p}"))
+}
+
+/// Metadata of a runtime-defined generic type described without a generic signature
+/// (collection storage classes, `Array`, ...): its registered metadata is a template whose
+/// layout and value witnesses hold for every argument, and `args` (up to a null) are bound.
+fn bind_host_template(description: *const c_void, args: *const *const c_void) -> *const c_void {
+    let template = meta_reg().lock().unwrap().desc_to_meta.get(&(description as usize)).copied();
+    let Some(template) = template else {
+        report_type_error("not a generic type", &format!("{description:p}"));
+        return std::ptr::null();
+    };
+    if args.is_null() {
+        return template as *const c_void;
+    }
+    let bound: Vec<usize> = (0..2).map(|i| unsafe { *args.add(i) } as usize).take_while(|&a| a != 0).collect();
+    let key = (description as usize, bound.clone());
+    if let Some(&m) = meta_reg().lock().unwrap().generics.get(&key) {
+        return m as *const c_void;
+    }
+    let meta = if metadata_kind(template as *const c_void) == KIND_CLASS {
+        swift_allocateGenericClassMetadata(description, args, std::ptr::null()) as usize
+    } else {
+        let mut words = [0usize; 4];
+        words[..bound.len()].copy_from_slice(&bound);
+        let template = template as *const c_void;
+        alloc_type_metadata_with_vwt_args(metadata_vwt(template), metadata_kind(template), description, words) as usize
+    };
+    *meta_reg().lock().unwrap().generics.entry(key).or_insert(meta) as *const c_void
 }
 
 pub extern "C" fn swift_allocateGenericClassMetadata(
     description: *const c_void,
     args: *const *const c_void,
-    _pattern: *const c_void,
+    pattern: *const c_void,
 ) -> *mut c_void {
-    let parsed = parse_generic_type_descriptor(description);
-    let num_args = parsed
-        .map(|p| ((p.num_key_args as usize) + (p.num_extra_args as usize)).min(16))
-        .unwrap_or_else(|| if args.is_null() { 0 } else { 2 });
-
-    // Allocate zeroed class metadata block: 8B VWT pointer at -8 + 0x200B class metadata
-    // (0x50B Darwin TargetClassMetadata header + generic args at +0x50 + field offsets + vtable).
-    // Every Swift class reference is an 8-byte pointer with `extra_inhabitant_count = 0x7fffffff`
-    // (so `Optional<SomeClass>` is 8 bytes, NOT 9 bytes!) and retains/releases via Swift ARC.
-    let words = 1 + (0x200 / std::mem::size_of::<usize>());
-    let mut buf = vec![0usize; words].into_boxed_slice();
-    let vwt = make_class_existential_vwt(8);
-    buf[0] = vwt as usize;
-    let raw = Box::into_raw(buf) as *mut usize;
-    let meta = unsafe { raw.add(1) as *mut c_void };
+    // Runtime-defined classes list at most two arguments and keep a few offsets after them.
+    let (num_args, extra) = match parse_generic_type_descriptor(description) {
+        Some(p) => (p.num_key_args as usize, p.num_fields as usize),
+        None if args.is_null() => (0, 16),
+        None => (2, 16),
+    };
+    let meta = crate::generic_class::allocate(description as usize, args, num_args, pattern as usize, extra);
     let base = meta as *mut u8;
-
     unsafe {
-        *(base.add(0x00) as *mut usize) = KIND_CLASS;
-        *(base.add(0x08) as *mut usize) = 0; // superclass
-        *(base.add(0x20) as *mut usize) = 0x2; // Swift class data bit
-        *(base.add(0x30) as *mut u32) = 64; // safe initial instance_size (updated by initClassMetadata2 if run)
-        *(base.add(0x34) as *mut u16) = 7; // initial instance_align_mask
-        *(base.add(0x38) as *mut u32) = 0x200; // class_size
-        *(base.add(0x40) as *mut usize) = description as usize;
-        // Copy ONLY actual generic arguments starting at Darwin TargetClassMetadata +0x50.
-        if !args.is_null() {
-            let fallback = default_pod_metadata() as usize;
-            let dst = base.add(0x50) as *mut usize;
-            for i in 0..num_args {
-                let raw_arg = *args.add(i) as usize;
-                *dst.add(i) = if parsed.is_none() && i > 0 && raw_arg == 0 {
-                    0
-                } else {
-                    valid_generic_arg(raw_arg, fallback)
-                };
-            }
-        }
         // Spec-accurate Apple Swift 5/6 `ManagedBuffer<Header, Element>` class metadata layout:
         //   +0x30: instance_size = header_off + size(Header)
         //   +0x34: instance_align_mask = max(align(Header), align(Element), 8) - 1
@@ -2332,8 +2293,7 @@ pub extern "C" fn swift_allocateGenericClassMetadata(
             *(base.add(0x60) as *mut usize) = header_off;
         }
     }
-    populate_generic_class_vtable(base, description);
-    meta
+    meta as *mut c_void
 }
 
 pub extern "C" fn swift_allocateGenericValueMetadata(
@@ -2359,15 +2319,15 @@ pub extern "C" fn swift_allocateGenericValueMetadata(
         }
     };
     let num_args = parsed
-        .map(|p| ((p.num_key_args as usize) + (p.num_extra_args as usize)).min(16))
+        .map(|p| p.num_key_args as usize)
         .unwrap_or_else(|| if args.is_null() { 0 } else { 1 });
 
     // Allocate zeroed metadata block: 8B VWT ptr at -8 + 16B (kind, description) + >= 256B extra.
-    let alloc_extra = extra_data_size.max(256);
+    let alloc_extra = extra_data_size.max(num_args * 8 + 256);
     let total_bytes = 8 + 16 + ((alloc_extra + 7) & !7);
     let words = total_bytes / std::mem::size_of::<usize>();
     let mut buf = vec![0usize; words].into_boxed_slice();
-    let vwt = make_mutable_vwt_from_pattern(pattern, extra_data_size);
+    let vwt = vwt_from_pattern(pattern, extra_data_size);
     buf[0] = vwt as usize;
     buf[1] = kind;
     buf[2] = description as usize;
@@ -2375,10 +2335,8 @@ pub extern "C" fn swift_allocateGenericValueMetadata(
     // Copy ONLY the `num_args` actual generic arguments at +0x10..; leave trailing bytes
     // (such as field_offset_vector at +0x18 / +0x20) cleanly zero-initialized!
     if !args.is_null() && num_args > 0 {
-        let fallback = default_pod_metadata() as usize;
         for i in 0..num_args {
-            let raw_arg = unsafe { *args.add(i) as usize };
-            buf[3 + i] = valid_generic_arg(raw_arg, fallback);
+            buf[3 + i] = unsafe { *args.add(i) as usize };
         }
     }
 
@@ -2428,10 +2386,11 @@ fn generic_args_ptr_for_metadata(meta: *const c_void) -> *const *const c_void {
     if matches!(k, KIND_STRUCT | KIND_ENUM | KIND_OPTIONAL) {
         return unsafe { (meta as *const u8).add(0x10) as *const *const c_void };
     }
-    // Swift TargetClassMetadata places generic arguments at +0x50 when Swift data bit is set
+    // A class keeps them after the members it inherits.
     let data_bits = unsafe { *((meta as *const usize).add(4)) };
     if (data_bits & 0x2) != 0 {
-        return unsafe { (meta as *const u8).add(0x50) as *const *const c_void };
+        let desc = swift_getTypeContextDescriptor(meta) as usize;
+        return (meta as usize + crate::generic_class::immediate_members_offset(desc)) as *const *const c_void;
     }
     unsafe { (meta as *const u8).add(0x10) as *const *const c_void }
 }
@@ -2580,13 +2539,8 @@ pub extern "C" fn swift_getWitnessTable(
         }
     }
 
-    // Fallback for synthetic/unit-test conformance pointers.
-    let mut reg = meta_reg().lock().unwrap();
-    let ptr = *reg.witness_tables.entry(key).or_insert_with(|| {
-        let wt = Box::into_raw(Box::new([conformance as usize, type_meta as usize, 0usize, 0usize]));
-        wt as usize
-    });
-    ptr as *const c_void
+    report_type_error("cannot build the witness table of conformance", &format!("{conf:#x}"));
+    std::ptr::null()
 }
 
 pub extern "C" fn swift_getAssociatedTypeWitness(
@@ -2665,14 +2619,11 @@ pub extern "C" fn swift_getAssociatedTypeWitness(
         }
     }
 
-    let mut reg = meta_reg().lock().unwrap();
-    let ptr = *reg.assoc_types.entry(key).or_insert_with(|| {
-        alloc_type_metadata(KIND_OPAQUE, 16, 8, assoc_type, conforming_type as usize, 0) as usize
-    });
-    MetadataResponse {
-        value: ptr as *const c_void,
-        state: 0,
-    }
+    report_type_error(
+        "cannot resolve an associated type of",
+        &describe_descriptor(swift_getTypeContextDescriptor(conforming_type)),
+    );
+    MetadataResponse { value: std::ptr::null(), state: 0 }
 }
 
 /// Resolves a tagged associated-conformance witness: an accessor reached through a
@@ -3033,39 +2984,39 @@ pub extern "C" fn swift_getTupleTypeLayout(
     }
 }
 
+/// The element labels passed to the tuple metadata functions.
+fn tuple_labels(labels: *const c_char) -> String {
+    if !is_valid_user_ptr(labels as usize, 1) {
+        return String::new();
+    }
+    unsafe { std::ffi::CStr::from_ptr(labels) }.to_string_lossy().into_owned()
+}
+
 pub extern "C" fn swift_getTupleTypeMetadata(
     _request: usize,
     flags: usize,
     elements: *const *const c_void,
-    _labels: *const c_char,
+    labels: *const c_char,
     _proposed_witnesses: *const ValueWitnessTable,
 ) -> MetadataResponse {
-    let num_elements = flags & 0xffff;
-    let mut elems = Vec::with_capacity(num_elements);
-    if !elements.is_null() {
-        for i in 0..num_elements {
-            elems.push(unsafe { *elements.add(i) as usize });
-        }
+    let n = if elements.is_null() { 0 } else { flags & 0xffff };
+    if n == 0 {
+        // `()` has one metadata record, the one `_$sytN` names.
+        return MetadataResponse { value: lookup_known_mangled_type("yt").unwrap_or(std::ptr::null()), state: 0 };
     }
-    let ptr = crate::tuple_meta::tuple_metadata(&elems);
-    MetadataResponse {
-        value: ptr as *const c_void,
-        state: 0,
-    }
+    let elems: Vec<usize> = (0..n).map(|i| unsafe { *elements.add(i) as usize }).collect();
+    MetadataResponse { value: crate::tuple_meta::labelled_tuple_metadata(&elems, &tuple_labels(labels)), state: 0 }
 }
 
 pub extern "C" fn swift_getTupleTypeMetadata2(
     _request: usize,
     elt0: *const c_void,
     elt1: *const c_void,
-    _labels: *const c_char,
+    labels: *const c_char,
     _proposed_witnesses: *const ValueWitnessTable,
 ) -> MetadataResponse {
-    let ptr = crate::tuple_meta::tuple_metadata(&[elt0 as usize, elt1 as usize]);
-    MetadataResponse {
-        value: ptr as *const c_void,
-        state: 0,
-    }
+    let value = crate::tuple_meta::labelled_tuple_metadata(&[elt0 as usize, elt1 as usize], &tuple_labels(labels));
+    MetadataResponse { value, state: 0 }
 }
 
 pub extern "C" fn swift_getTupleTypeMetadata3(
@@ -3073,44 +3024,61 @@ pub extern "C" fn swift_getTupleTypeMetadata3(
     elt0: *const c_void,
     elt1: *const c_void,
     elt2: *const c_void,
-    _labels: *const c_char,
+    labels: *const c_char,
     _proposed_witnesses: *const ValueWitnessTable,
 ) -> MetadataResponse {
-    let ptr = crate::tuple_meta::tuple_metadata(&[elt0 as usize, elt1 as usize, elt2 as usize]);
-    MetadataResponse {
-        value: ptr as *const c_void,
-        state: 0,
-    }
+    let elems = [elt0 as usize, elt1 as usize, elt2 as usize];
+    MetadataResponse { value: crate::tuple_meta::labelled_tuple_metadata(&elems, &tuple_labels(labels)), state: 0 }
 }
 
-fn get_function_meta_impl(flags: usize, params: Vec<usize>, result: *const c_void) -> *const c_void {
-    let key = (flags, params, result as usize);
+const FN_NUM_PARAMS: usize = 0xffff;
+const FN_HAS_PARAM_FLAGS: usize = 0x0200_0000;
+
+/// `FunctionTypeMetadata`: kind, flags, result, parameter types, then parameter flags. The
+/// value is `{ function, context }` for Swift closures, a block object, or a bare pointer.
+fn get_function_meta_impl(flags: usize, params: Vec<usize>, param_flags: Vec<u32>, result: *const c_void) -> *const c_void {
+    let key = (flags, params, param_flags, result as usize);
     let mut reg = meta_reg().lock().unwrap();
-    let ptr = *reg.functions.entry(key).or_insert_with(|| {
-        // Thick Swift function value = { fn_ptr: usize, context_ptr: usize } = 16 bytes
-        alloc_type_metadata(KIND_FUNCTION, 16, 8, result, flags, 0) as usize
-    });
-    ptr as *const c_void
+    if let Some(&m) = reg.functions.get(&key) {
+        return m as *const c_void;
+    }
+    let vwt = match (flags >> 16) & 0xff {
+        0 => crate::value_witness::closure_vwt(),
+        1 => make_class_existential_vwt(8),
+        _ => make_pod_vwt_with_xi(8, 8, 1),
+    };
+    let (params, param_flags) = (&key.1, &key.2);
+    let mut words = vec![0usize; 4 + params.len() + param_flags.len().div_ceil(2)];
+    words[0] = vwt as usize;
+    words[1] = KIND_FUNCTION;
+    words[2] = flags;
+    words[3] = result as usize;
+    words[4..4 + params.len()].copy_from_slice(params);
+    let base = Box::leak(words.into_boxed_slice()).as_mut_ptr();
+    let tail = unsafe { base.add(4 + params.len()) } as *mut u32;
+    for (i, &f) in param_flags.iter().enumerate() {
+        unsafe { *tail.add(i) = f };
+    }
+    let meta = unsafe { base.add(1) } as usize;
+    reg.functions.insert(key, meta);
+    meta as *const c_void
 }
 
 pub extern "C" fn swift_getFunctionTypeMetadata(
     flags: usize,
     parameters: *const *const c_void,
-    _param_flags: *const u32,
+    param_flags: *const u32,
     result: *const c_void,
 ) -> *const c_void {
-    let num_params = flags & 0xffff;
-    let mut params = Vec::with_capacity(num_params);
-    if !parameters.is_null() {
-        for i in 0..num_params {
-            params.push(unsafe { *parameters.add(i) as usize });
-        }
-    }
-    get_function_meta_impl(flags, params, result)
+    let n = if parameters.is_null() { 0 } else { flags & FN_NUM_PARAMS };
+    let params = (0..n).map(|i| unsafe { *parameters.add(i) as usize }).collect();
+    let with_flags = flags & FN_HAS_PARAM_FLAGS != 0 && !param_flags.is_null();
+    let param_flags = if with_flags { (0..n).map(|i| unsafe { *param_flags.add(i) }).collect() } else { Vec::new() };
+    get_function_meta_impl(flags, params, param_flags, result)
 }
 
 pub extern "C" fn swift_getFunctionTypeMetadata0(flags: usize, result: *const c_void) -> *const c_void {
-    get_function_meta_impl(flags, Vec::new(), result)
+    get_function_meta_impl(flags, Vec::new(), Vec::new(), result)
 }
 
 pub extern "C" fn swift_getFunctionTypeMetadata1(
@@ -3118,7 +3086,7 @@ pub extern "C" fn swift_getFunctionTypeMetadata1(
     arg0: *const c_void,
     result: *const c_void,
 ) -> *const c_void {
-    get_function_meta_impl(flags, vec![arg0 as usize], result)
+    get_function_meta_impl(flags, vec![arg0 as usize], Vec::new(), result)
 }
 
 pub extern "C" fn swift_getFunctionTypeMetadata2(
@@ -3127,7 +3095,7 @@ pub extern "C" fn swift_getFunctionTypeMetadata2(
     arg1: *const c_void,
     result: *const c_void,
 ) -> *const c_void {
-    get_function_meta_impl(flags, vec![arg0 as usize, arg1 as usize], result)
+    get_function_meta_impl(flags, vec![arg0 as usize, arg1 as usize], Vec::new(), result)
 }
 
 pub extern "C" fn swift_getFunctionTypeMetadata3(
@@ -3137,7 +3105,7 @@ pub extern "C" fn swift_getFunctionTypeMetadata3(
     arg2: *const c_void,
     result: *const c_void,
 ) -> *const c_void {
-    get_function_meta_impl(flags, vec![arg0 as usize, arg1 as usize, arg2 as usize], result)
+    get_function_meta_impl(flags, vec![arg0 as usize, arg1 as usize, arg2 as usize], Vec::new(), result)
 }
 
 pub extern "C" fn swift_getMetatypeMetadata(instance_type: *const c_void) -> *const c_void {
@@ -3173,6 +3141,9 @@ pub fn lookup_existential_info(meta: *const c_void) -> Option<ExistentialTypeInf
         .cloned()
 }
 
+/// Marks an Objective-C protocol in a list of protocol references.
+pub const OBJC_PROTOCOL_BIT: usize = 1;
+
 pub extern "C" fn swift_getExistentialTypeMetadata(
     class_constraint: i32,
     superclass: *const c_void,
@@ -3187,16 +3158,20 @@ pub extern "C" fn swift_getExistentialTypeMetadata(
     }
     let key = (class_constraint, superclass as usize, protos.clone());
     let mut reg = meta_reg().lock().unwrap();
+    // `Any` has one metadata record, the one `_$sypN` names.
+    if class_constraint != 0 && superclass.is_null() && protos.is_empty() {
+        let any = reg.mangled["yp"];
+        reg.existential_info.entry(any).or_insert(ExistentialTypeInfo { class_constraint, superclass: 0, protocols: protos });
+        return any as *const c_void;
+    }
     if let Some(&existing) = reg.existentials.get(&key) {
         return existing as *const c_void;
     }
     // Class-constrained existential (`class_constraint == 0`): 1 object word + N witness words.
     // Opaque existential (`class_constraint != 0`): 3 value words + metadata word + N witness words.
-    let words = if class_constraint == 0 {
-        1 + num_protocols
-    } else {
-        4 + num_protocols
-    };
+    // Objective-C protocols (marked with the low bit) have no witness table.
+    let tables = protos.iter().filter(|&&p| p & OBJC_PROTOCOL_BIT == 0).count();
+    let words = if class_constraint == 0 { 1 + tables } else { 4 + tables };
     let size = words * std::mem::size_of::<usize>();
     let proto0 = protos.first().copied().unwrap_or(0);
     let vwt = if class_constraint == 0 {
@@ -3333,6 +3308,14 @@ fn read_type_layout_xi(ptr: *const c_void) -> u32 {
     tl.extra_inhabitant_count.min(0x7fff_ffff)
 }
 
+fn read_type_layout_flags(ptr: *const c_void) -> u32 {
+    if is_valid_user_ptr(ptr as usize, 8) {
+        unsafe { (*(ptr as *const TypeLayout)).flags }
+    } else {
+        0
+    }
+}
+
 /// Read `(size, align)` for class metadata field layout, accepting both Swift 5
 /// `*const TypeLayout` (`VWT + 0x40`) and legacy `*const Metadata` pointers.
 fn read_class_field_layout_safe(ptr: *const c_void) -> (usize, usize) {
@@ -3425,7 +3408,8 @@ pub extern "C" fn swift_initStructMetadata(
     // A struct inherits the largest extra-inhabitant count of its fields (Swift ABI), which is
     // what lets `Optional<Struct>` reuse a field's spare values instead of adding a tag byte.
     let mut max_xi = 0u32;
-    let nf = num_fields.min(1024);
+    let mut field_flags = 0u32;
+    let nf = num_fields;
     for i in 0..nf {
         let ftype = if field_types.is_null() {
             std::ptr::null()
@@ -3434,6 +3418,7 @@ pub extern "C" fn swift_initStructMetadata(
         };
         let (f_size, f_align) = read_type_layout_safe(ftype);
         max_xi = max_xi.max(read_type_layout_xi(ftype));
+        field_flags |= read_type_layout_flags(ftype);
         offset = (offset + f_align - 1) & !(f_align - 1);
         if is_valid_user_ptr(offsets_out as usize, 4) {
             unsafe {
@@ -3444,7 +3429,7 @@ pub extern "C" fn swift_initStructMetadata(
         max_align = max_align.max(f_align);
     }
     let stride = if offset == 0 {
-        0
+        1
     } else {
         (offset + max_align - 1) & !(max_align - 1)
     };
@@ -3477,7 +3462,9 @@ pub extern "C" fn swift_initStructMetadata(
                 );
             }
         }
-        let preserved_flags = tbl.flags & !0x0042_00ff; // clear Incomplete (0x400000), IsNonInline (0x20000), align_mask (0xff)
+        // clear Incomplete (0x400000), IsNonInline (0x20000), align_mask (0xff)
+        let preserved_flags = tbl.flags & !0x0042_00ff
+            | field_flags & (VWT_IS_NON_POD | VWT_IS_NON_BITWISE_TAKABLE | VWT_IS_NON_BITWISE_BORROWABLE | VWT_IS_NON_COPYABLE);
         let non_inline = offset > 24 || max_align > 8 || (preserved_flags & 0x0010_0000) != 0;
         if tbl.initialize_buffer_with_copy_of_buffer as *const () as usize
             == pod_copy as *const () as usize
@@ -3543,11 +3530,12 @@ fn layout_class_metadata_fields(
     field_types: *const *const c_void,
     field_offsets: *mut usize,
 ) -> MetadataResponse {
+    crate::generic_class::install_superclass(self_meta as usize);
     let (mut offset, mut max_align) = superclass_layout(self_meta);
     if obuntu_abi_objc::macho_init::canonical_objc_class(self_meta as usize).is_some() {
         offset = offset.max(std::mem::size_of::<obuntu_abi_objc::runtime::ObjcObject>());
     }
-    let nf = num_fields.min(1024);
+    let nf = num_fields;
     let mut computed_offsets = Vec::with_capacity(nf);
     for i in 0..nf {
         let ftype = if field_types.is_null() {
@@ -3655,11 +3643,33 @@ fn store_le_bytes(ptr: *mut u8, val: u32, len: usize) {
     }
 }
 
-fn update_metadata_vwt(meta: *mut c_void, size: usize, align: usize, xi: u32) {
+/// Completes an enum's value witnesses with its layout. The witnesses themselves stay the
+/// compiler's, which know which payload each case holds; an enum without any is trivial.
+fn complete_enum_vwt(meta: *mut c_void, size: usize, align: usize, xi: u32, payload_flags: u32) {
     if (meta as usize) < 0x1000 {
         return;
     }
-    let vwt = make_pod_vwt_with_xi(size, align, xi);
+    let old = metadata_vwt(meta);
+    let compiled = !old.is_null() && unsafe { (*old).destroy as usize } != pod_destroy as *const () as usize;
+    let vwt = if compiled {
+        let v = copy_vwt(old);
+        let non_inline = size > INLINE_BUFFER_SIZE || align > 8 || payload_flags & VWT_IS_NON_BITWISE_TAKABLE != 0;
+        let kept = payload_flags
+            & (VWT_IS_NON_POD | VWT_IS_NON_BITWISE_TAKABLE | VWT_IS_NON_BITWISE_BORROWABLE | VWT_IS_NON_COPYABLE);
+        unsafe {
+            (*v).size = size;
+            (*v).stride = ((size + align - 1) & !(align - 1)).max(1);
+            (*v).extra_inhabitant_count = xi;
+            (*v).flags = (align - 1) as u32
+                | kept
+                | (*old).flags & VWT_IS_NON_POD
+                | VWT_HAS_ENUM_WITNESSES
+                | if non_inline { VWT_IS_NON_INLINE } else { 0 };
+        }
+        v as *const ValueWitnessTable
+    } else {
+        make_pod_vwt_with_xi(size, align, xi)
+    };
     unsafe {
         *((meta as *mut usize).sub(1)) = vwt as usize;
     }
@@ -3673,13 +3683,13 @@ pub extern "C" fn swift_initEnumMetadataSingleCase(
     if self_meta.is_null() {
         return;
     }
-    let (psize, palign, pxi) = if payload_layout.is_null() {
-        (0, 1, 0)
+    let (psize, palign, pxi, pflags) = if payload_layout.is_null() {
+        (0, 1, 0, 0)
     } else {
         let tl = unsafe { *payload_layout };
-        (tl.size, ((tl.flags & 0xff) as usize) + 1, tl.extra_inhabitant_count)
+        (tl.size, ((tl.flags & 0xff) as usize) + 1, tl.extra_inhabitant_count, tl.flags)
     };
-    update_metadata_vwt(self_meta, psize, palign, pxi);
+    complete_enum_vwt(self_meta, psize, palign, pxi, pflags);
     meta_reg().lock().unwrap().enums.insert(
         self_meta as usize,
         EnumLayoutInfo {
@@ -3699,11 +3709,11 @@ pub extern "C" fn swift_initEnumMetadataSinglePayload(
     if self_meta.is_null() {
         return;
     }
-    let (psize, palign, pxi) = if payload_layout.is_null() {
-        (0, 1, 0)
+    let (psize, palign, pxi, pflags) = if payload_layout.is_null() {
+        (0, 1, 0, 0)
     } else {
         let tl = unsafe { *payload_layout };
-        (tl.size, ((tl.flags & 0xff) as usize) + 1, tl.extra_inhabitant_count)
+        (tl.size, ((tl.flags & 0xff) as usize) + 1, tl.extra_inhabitant_count, tl.flags)
     };
     let (size, xi, tag_bytes) = if empty_cases <= pxi {
         (psize, pxi - empty_cases, 0)
@@ -3712,7 +3722,7 @@ pub extern "C" fn swift_initEnumMetadataSinglePayload(
         let tb = enum_tag_byte_count(psize, extra, 1);
         (psize + tb, 0, tb)
     };
-    update_metadata_vwt(self_meta, size, palign, xi);
+    complete_enum_vwt(self_meta, size, palign, xi, pflags);
     meta_reg().lock().unwrap().enums.insert(
         self_meta as usize,
         EnumLayoutInfo {
@@ -3734,6 +3744,7 @@ pub extern "C" fn swift_initEnumMetadataMultiPayload(
     }
     let mut psize = 0usize;
     let mut palign = 1usize;
+    let mut pflags = 0u32;
     if is_valid_user_ptr(payload_layouts as usize, 8) {
         for i in 0..num_payloads.min(256) {
             let tl_ptr = unsafe { *payload_layouts.add(i) };
@@ -3741,6 +3752,7 @@ pub extern "C" fn swift_initEnumMetadataMultiPayload(
                 let tl = unsafe { *tl_ptr };
                 if tl.size <= (1 << 24) {
                     psize = psize.max(tl.size);
+                    pflags |= tl.flags;
                     palign = palign.max((((tl.flags & 0xff) as usize) + 1).clamp(1, 64));
                 }
             }
@@ -3769,7 +3781,7 @@ pub extern "C" fn swift_initEnumMetadataMultiPayload(
         4 => 0x7fff_ffff,
         n => ((1u32 << (n * 8)).saturating_sub(used_tags)).min(0x7fff_ffff),
     };
-    update_metadata_vwt(self_meta, psize + tag_bytes, palign, xi);
+    complete_enum_vwt(self_meta, psize + tag_bytes, palign, xi, pflags);
     meta_reg().lock().unwrap().enums.insert(
         self_meta as usize,
         EnumLayoutInfo {
@@ -3823,8 +3835,6 @@ pub extern "C" fn swift_getEnumTagSinglePayloadGeneric(
                 if xi_idx > 0 {
                     return xi_idx;
                 }
-            } else if optional_is_none(value, payload_meta) {
-                return 1;
             }
         }
         return 0;
@@ -3922,14 +3932,6 @@ pub extern "C" fn swift_storeEnumTagSinglePayloadGeneric(
                 empty_cases.min(pxi) as usize,
                 payload_meta as usize,
             );
-        } else if psize == 1 && pxi == 254 {
-            unsafe {
-                *val_bytes = (2 + empty_index) as u8;
-            }
-        } else if psize > 0 {
-            unsafe {
-                std::ptr::write_bytes(val_bytes, 0, psize);
-            }
         }
         return;
     }
@@ -4240,6 +4242,13 @@ pub fn value_enum_tag_single_payload(meta: *const c_void, ptr: *const u8, empty:
     match witness(meta, |v| v.get_enum_tag_single_payload as usize) {
         Some(f) => invoke_generic_callback(f, ptr as usize, empty as usize, meta as usize).map(|r| r.0 as u32).unwrap_or(0),
         None => 0,
+    }
+}
+
+/// `storeEnumTagSinglePayload`: marks the value at `ptr` as a payload (0) or empty case `which`.
+pub fn value_store_enum_tag_single_payload(meta: *const c_void, ptr: *mut u8, which: u32, empty: u32) {
+    if let Some(f) = witness(meta, |v| v.store_enum_tag_single_payload as usize) {
+        let _ = invoke_generic_callback4(f, ptr as usize, which as usize, empty as usize, meta as usize);
     }
 }
 

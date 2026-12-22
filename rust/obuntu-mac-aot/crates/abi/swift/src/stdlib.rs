@@ -1497,9 +1497,9 @@ fn result_descriptor() -> usize {
     })
 }
 
-pub fn register_stdlib_symbols(syms: &mut HashMap<&'static str, usize>) {
+/// Makes the standard library's protocols known to type names that spell them out.
+pub fn register_known_protocols() {
     let st = stdlib_types();
-    syms.insert("_$ss6ResultOMn", result_descriptor());
     for (key, proto) in [
         ("s5ErrorP", st.p_error),
         ("SH", st.p_hashable),
@@ -1513,6 +1513,12 @@ pub fn register_stdlib_symbols(syms: &mut HashMap<&'static str, usize>) {
     ] {
         crate::metadata::register_known_protocol(key, proto);
     }
+}
+
+pub fn register_stdlib_symbols(syms: &mut HashMap<&'static str, usize>) {
+    let st = stdlib_types();
+    syms.insert("_$ss6ResultOMn", result_descriptor());
+    register_known_protocols();
     crate::metadata::register_known_protocol(
         "7Combine16ObservableObjectP",
         crate::combine::combine_types().p_observable_object,
