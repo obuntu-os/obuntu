@@ -1630,6 +1630,9 @@ pub fn gather_key_args(desc: usize, type_args: &[usize]) -> Option<Vec<usize>> {
         let subject = Resolver::new(&env).metadata(&r.param)?;
         let wt = swift_conformsToProtocol(subject as *const c_void, r.proto as *const c_void) as usize;
         if !valid(wt) {
+            let needs = crate::metadata::protocol_name(r.proto);
+            let of = descriptor_name(desc).unwrap_or_default();
+            crate::metadata::report_type_error("type does not conform", &format!("{of} needs {} to be {needs}", metadata_name(subject)));
             return None;
         }
         if k < key.len() {
@@ -1758,6 +1761,36 @@ pub fn descriptor_name(desc: usize) -> Option<String> {
         return crate::metadata::host_descriptor_name(desc);
     }
     Some(unsafe { std::ffi::CStr::from_ptr(p as *const std::ffi::c_char) }.to_string_lossy().into_owned())
+}
+
+/// A type's name with the module and types it is declared in: `Module.Outer.Name`.
+pub fn qualified_name(md: usize) -> String {
+    const MODULE: u32 = 0;
+    let own = metadata_name(md);
+    let mut desc = if valid(md) { swift_getTypeContextDescriptor(md as *const c_void) as usize } else { 0 };
+    let mut outer = Vec::new();
+    for _ in 0..16 {
+        let Some(kind) = context_kind(desc) else { break };
+        if kind == MODULE {
+            break;
+        }
+        let rel = unsafe { std::ptr::read_unaligned((desc + 4) as *const i32) };
+        if rel == 0 {
+            break;
+        }
+        let at = (desc + 4).wrapping_add_signed((rel & !1) as isize);
+        desc = if rel & 1 != 0 && valid(at) { unsafe { *(at as *const usize) } } else { at };
+        // Private and local declarations have nameless contexts between.
+        if matches!(context_kind(desc), Some(MODULE | KIND_CLASS_CTX | KIND_STRUCT_CTX | KIND_ENUM_CTX)) {
+            let name = rel_direct(desc + 8);
+            if valid(name) {
+                outer.push(unsafe { std::ffi::CStr::from_ptr(name as *const std::ffi::c_char) }.to_string_lossy().into_owned());
+            }
+        }
+    }
+    outer.reverse();
+    outer.push(own);
+    outer.join(".")
 }
 
 #[cfg(test)]

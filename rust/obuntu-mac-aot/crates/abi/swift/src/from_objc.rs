@@ -207,7 +207,36 @@ pub fn bridge(object: u64, ty: u64, out: u64) -> bool {
         wr64(out + 8, d.w1);
         return true;
     }
+    if is("10Foundation4UUIDV") && is_kind(object, c"NSUUID") {
+        objc_msgSend(object as *mut c_void, intern_sel("getUUIDBytes:"), out as usize, 0, 0, 0);
+        return true;
+    }
+    if let Some(class) = object_backed_class(ty) {
+        if !is_kind(object, class) {
+            return false;
+        }
+        // Mutable ones are values once they are in Swift, so they get a copy of their own.
+        let copies = class == c"NSURLComponents";
+        let own = if copies { objc_msgSend(object as *mut c_void, intern_sel("copy"), 0, 0, 0, 0) as u64 } else { retain(object) };
+        wr64(out, own);
+        return true;
+    }
     through_conformance(object, ty, out)
+}
+
+/// Foundation's Swift structs that hold just the object they are bridged to.
+const OBJECT_BACKED: [(&str, &CStr); 6] = [
+    ("10Foundation12URLQueryItemV", c"NSURLQueryItem"),
+    ("10Foundation13URLComponentsV", c"NSURLComponents"),
+    ("10Foundation8CalendarV", c"NSCalendar"),
+    ("10Foundation8TimeZoneV", c"NSTimeZone"),
+    ("10Foundation6LocaleV", c"NSLocale"),
+    ("10Foundation12CharacterSetV", c"NSCharacterSet"),
+];
+
+/// The Objective-C class behind such a struct.
+pub fn object_backed_class(ty: u64) -> Option<&'static CStr> {
+    OBJECT_BACKED.iter().find(|(name, _)| metadata::lookup_known_mangled_type(name).is_some_and(|t| t as u64 == ty)).map(|&(_, c)| c)
 }
 
 /// Bridges through the type's own `_ObjectiveCBridgeable` conformance (apps carry those of

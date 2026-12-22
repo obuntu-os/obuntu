@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{c_int, c_void};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -144,6 +144,10 @@ struct CfRunLoopObserver {
 }
 
 static BEFORE_WAITING_HOOKS: OnceLock<Mutex<Vec<fn()>>> = OnceLock::new();
+
+/// Counts writes to any shared picture (`IOSurface`) in this process. What is drawn from one
+/// can land after the app has handed it over, so a new count means drawing again.
+pub static SURFACE_WRITES: AtomicU64 = AtomicU64::new(0);
 
 /// Register a process-wide hook invoked on every `kCFRunLoopBeforeWaiting` transition
 /// (e.g. for `obuntu-bridge-cg` to flush implicit `CATransaction` / `publish_all_ca_contexts()`).

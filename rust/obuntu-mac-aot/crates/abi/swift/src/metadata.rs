@@ -1121,6 +1121,12 @@ pub fn register_known_protocol(key: &str, proto: *const ProtocolDescriptor) {
     known_protocols().lock().unwrap().insert(key.to_owned(), proto as usize);
 }
 
+/// A protocol's name for messages: ours by the name they are looked up with.
+pub fn protocol_name(p: usize) -> String {
+    let ours = known_protocols().lock().unwrap().iter().find(|(_, &v)| v == p).map(|(k, _)| k.to_string());
+    ours.or_else(|| crate::type_names::descriptor_name(p)).unwrap_or_else(|| format!("protocol {p:#x}"))
+}
+
 pub fn lookup_known_protocol(key: &str) -> Option<usize> {
     static STANDARD: std::sync::Once = std::sync::Once::new();
     STANDARD.call_once(|| {
@@ -2449,6 +2455,21 @@ fn host_conformance_for(type_meta: usize, proto: usize) -> Option<usize> {
     lookups.into_iter().find_map(|l| l(type_meta, proto))
 }
 
+type ImportName = fn(slot: usize) -> Option<String>;
+static IMPORT_NAME: OnceLock<ImportName> = OnceLock::new();
+
+/// Tells what an unresolved import slot was meant to hold (the loader knows).
+pub fn set_import_name_lookup(f: ImportName) {
+    let _ = IMPORT_NAME.set(f);
+}
+
+/// The import an indirect relative reference at `at` goes through, for messages.
+fn missing_import(at: usize) -> String {
+    let rel = unsafe { *(at as *const i32) } as isize;
+    let slot = (at as isize + (rel & !3)) as usize;
+    IMPORT_NAME.get().and_then(|f| f(slot)).map(|n| format!(" ({n})")).unwrap_or_default()
+}
+
 pub extern "C" fn swift_getWitnessTable(
     conformance: *const c_void,
     type_meta: *const c_void,
@@ -2559,7 +2580,15 @@ pub extern "C" fn swift_getWitnessTable(
         }
     }
 
-    report_type_error("cannot build the witness table of conformance", &format!("{conf:#x}"));
+    let protocol = if !is_valid_user_ptr(conf, 4) {
+        "an unresolved conformance".to_owned()
+    } else {
+        match resolve_rel_indirectable(conf) {
+            0 => format!("a protocol nothing defines{}", missing_import(conf)),
+            p => protocol_name(p),
+        }
+    };
+    report_type_error("cannot build the witness table of conformance", &format!("{}: {protocol}", crate::type_names::metadata_name(type_meta as usize)));
     std::ptr::null()
 }
 

@@ -261,6 +261,45 @@ extern "C" fn body_error_code(f: &mut SwiftFrame) {
     f.ret1(1);
 }
 
+/// The domain of an error that gives none: its type's full name.
+pub fn default_error_domain(ty: u64) -> String {
+    crate::type_names::qualified_name(ty as usize)
+}
+
+/// The code of an error that gives none: which case it is, or 1 for a type without cases.
+pub fn default_error_code(value: u64, ty: u64) -> i64 {
+    use crate::metadata::{metadata_kind, metadata_vwt, KIND_ENUM};
+    const HAS_ENUM_WITNESSES: u32 = 0x0020_0000;
+    let ty = ty as *const c_void;
+    if metadata_kind(ty) != KIND_ENUM {
+        return 1;
+    }
+    let vwt = metadata_vwt(ty);
+    if vwt.is_null() || unsafe { (*vwt).flags } & HAS_ENUM_WITNESSES == 0 {
+        return 1;
+    }
+    let f = unsafe { (*vwt).get_enum_tag } as usize;
+    crate::metadata::invoke_generic_callback(f, value as usize, ty as usize, 0).map_or(1, |(tag, _)| tag as u32 as i64)
+}
+
+extern "C" fn body_error_default_domain(f: &mut SwiftFrame) {
+    let sw = SwiftString::from_bytes(default_error_domain(f.arg(0)).as_bytes());
+    f.ret2(sw.count_and_flags, sw.object);
+}
+
+extern "C" fn body_error_default_code(f: &mut SwiftFrame) {
+    let code = default_error_code(f.self_, f.arg(0));
+    f.ret1(code as u64);
+}
+
+/// What an error's own conformance says its domain and code are.
+pub fn error_domain_and_code(value: u64, ty: u64, wt: u64) -> (String, i64) {
+    let call = |offset| witness_slot(wt, offset, 0).map(|imp| crate::swiftcc::call_swift_thunk(imp, value, 0, ty, wt, 0, 0));
+    let domain = call(8).map(|(a, b, _)| SwiftString { count_and_flags: a, object: b }.to_utf8_string());
+    let code = call(16).map(|(a, ..)| a as i64);
+    (domain.unwrap_or_else(|| default_error_domain(ty)), code.unwrap_or_else(|| default_error_code(value, ty)))
+}
+
 extern "C" fn body_error_nil_obj(f: &mut SwiftFrame) {
     f.ret1(0);
 }
@@ -468,6 +507,8 @@ crate::swift_entry!(obuntu_aot_err_domain_thunk, body_error_domain);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_err_code_thunk, body_error_code);
 #[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_err_default_domain, body_error_default_domain);
+crate::swift_entry!(obuntu_aot_err_default_code, body_error_default_code);
 crate::swift_entry!(obuntu_aot_err_nil_obj, body_error_nil_obj);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_err_loc_desc, body_error_localized_desc);
@@ -589,9 +630,9 @@ pub fn register_protocol_thunk_symbols(syms: &mut HashMap<&'static str, usize>) 
         ("_$ss25LosslessStringConvertiblePyABSgSS_tcfCTj", crate::swift_entry_addr!(obuntu_aot_lossless_init_thunk)),
         // Error & LocalizedError
         ("_$ss5ErrorP7_domainSSvgTj", crate::swift_entry_addr!(obuntu_aot_err_domain_thunk)),
-        ("_$ss5ErrorPsE7_domainSSvg", crate::swift_entry_addr!(obuntu_aot_err_domain_thunk)),
+        ("_$ss5ErrorPsE7_domainSSvg", crate::swift_entry_addr!(obuntu_aot_err_default_domain)),
         ("_$ss5ErrorP5_codeSivgTj", crate::swift_entry_addr!(obuntu_aot_err_code_thunk)),
-        ("_$ss5ErrorPsE5_codeSivg", crate::swift_entry_addr!(obuntu_aot_err_code_thunk)),
+        ("_$ss5ErrorPsE5_codeSivg", crate::swift_entry_addr!(obuntu_aot_err_default_code)),
         ("_$ss5ErrorP9_userInfoyXlSgvgTj", crate::swift_entry_addr!(obuntu_aot_err_nil_obj)),
         ("_$ss5ErrorP19_getEmbeddedNSErroryXlSgyFTj", crate::swift_entry_addr!(obuntu_aot_err_nil_obj)),
         ("_$ss5ErrorPsE19_getEmbeddedNSErroryXlSgyF", crate::swift_entry_addr!(obuntu_aot_err_nil_obj)),

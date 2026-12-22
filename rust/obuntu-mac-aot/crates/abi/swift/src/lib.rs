@@ -683,7 +683,8 @@ mod tests {
         let nserr = stdlib::swift_convert_error_to_nserror(ep.object as *mut c_void);
         assert!(!nserr.is_null());
         let code_back = objc_msgSend(nserr, intern_sel("code"), 0, 0, 0, 0) as isize;
-        assert_eq!(code_back, 503);
+        // Only an enum's cases have codes of their own.
+        assert_eq!(code_back, 1);
         let back_err = stdlib::swift_convert_nserror_to_error(nserr);
         assert_eq!(back_err, nserr);
 

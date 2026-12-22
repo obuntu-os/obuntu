@@ -556,6 +556,10 @@ pub fn dump_guest_frames(tag: &str, mut fp: u64) {
 
 static UNRESOLVED_SLOTS: OnceLock<Mutex<HashMap<u64, String>>> = OnceLock::new();
 
+fn import_name(slot: usize) -> Option<String> {
+    unresolved_slots().lock().unwrap().get(&(slot as u64)).cloned()
+}
+
 fn unresolved_slots() -> &'static Mutex<HashMap<u64, String>> {
     UNRESOLVED_SLOTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
@@ -640,6 +644,7 @@ pub fn dlopen_macho_image(path: &Path) -> Option<usize> {
                     if in_image_bounds(img, slot_addr) {
                         unsafe { std::ptr::write_unaligned(slot_addr as *mut u64, 0); }
                     }
+                    obuntu_abi_swift::metadata::set_import_name_lookup(import_name);
                     unresolved_slots().lock().unwrap().insert(slot_addr, b.symbol.clone());
                     if std::env::var_os("OBUNTU_MAC_TRACE_UNRESOLVED").is_some() {
                         eprintln!("[link] unresolved {} ({})", b.symbol, path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
@@ -1091,6 +1096,7 @@ pub fn load_macho_program(
                 if img.arch == Arch::X86_64 && in_image_bounds(img, slot_addr) {
                     unsafe { std::ptr::write_unaligned(slot_addr as *mut u64, 0); }
                 }
+                obuntu_abi_swift::metadata::set_import_name_lookup(import_name);
                 unresolved_slots().lock().unwrap().insert(slot_addr, b.symbol.clone());
                 if std::env::var_os("OBUNTU_MAC_TRACE_UNRESOLVED").is_some() && !unresolved_set.contains(&b.symbol) {
                     eprintln!("[link] unresolved {} ({})", b.symbol, img.path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
@@ -1923,6 +1929,7 @@ fn run_arm64_guest_fn(image_id: usize, target_live_va: u64, sp: u64, args: &[u64
     obuntu_abi_swift::metadata::set_swift_generic_invoker(arm64_swift_generic_invoker);
     obuntu_abi_swift::metadata::set_arm64_code_test(is_arm64_code);
     obuntu_abi_swift::swiftcc::set_swift_closure_invoker(arm64_swift_closure_invoker);
+
     obuntu_abi_swift::swiftcc::set_swift_call_invoker(arm64_swift_call_invoker);
     obuntu_abi_darwin::guest_call::set_guest_c_invoker(arm64_guest_c_invoker);
     obuntu_abi_darwin::guest_call::set_guest_c_fp_invoker(arm64_guest_c_fp_invoker);

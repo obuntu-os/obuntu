@@ -319,6 +319,7 @@ pub fn iosurface_cpu_gen(surf_ptr: usize) -> u64 {
 }
 
 pub fn iosurface_bump_cpu_gen(surf_ptr: usize) -> u64 {
+    obuntu_abi_darwin::runloop::SURFACE_WRITES.fetch_add(1, Ordering::Release);
     if surf_ptr < 0x1000 {
         return 0;
     }

@@ -20,7 +20,7 @@ use obuntu_abi_objc::runtime::{
 use obuntu_abi_objc::selector::intern_sel;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::ffi::{c_char, c_void, CString};
+use std::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -715,35 +715,41 @@ pub extern "C" fn swift_bridge_anything_to_objc(
         objc_retain(candidate);
         return candidate;
     }
+    if crate::from_objc::object_backed_class(type_meta as u64).is_some() {
+        return objc_retain(unsafe { *(value_ptr as *const *mut c_void) });
+    }
+    if crate::metadata::lookup_known_mangled_type("10Foundation4UUIDV").is_some_and(|t| t as *const c_void == type_meta) {
+        let new = objc_msgSend(objc_getClass(c"NSUUID".as_ptr()) as *mut c_void, intern_sel("alloc"), 0, 0, 0, 0);
+        return objc_msgSend(new, intern_sel("initWithUUIDBytes:"), value_ptr as usize, 0, 0, 0);
+    }
     let desc = swift_stdlib_getDescription(value_ptr, type_meta);
     nsstring_from_str(&desc.to_utf8_string())
 }
 
+/// A Swift error as an `NSError`: itself when it is one, else one with the domain and code
+/// its type gives. Returns it with a reference for the caller.
 pub extern "C" fn swift_convert_error_to_nserror(err: *mut c_void) -> *mut c_void {
     init_foundation_classes();
     if err.is_null() {
         return std::ptr::null_mut();
     }
-    if is_objc_instance(err) {
-        objc_retain(err);
-        return err;
+    if !is_native_error_box(err) {
+        return if is_objc_instance(err) { objc_retain(err) } else { std::ptr::null_mut() };
     }
-    let cls_name = CString::new("NSError").unwrap();
-    let cls = objc_getClass(cls_name.as_ptr()) as *mut c_void;
-    let domain = nsstring_from_str("SwiftErrorDomain");
-    let code: isize = if is_native_error_box(err) {
-        unsafe { *((err as *const u8).add(32) as *const isize) }
-    } else {
-        1
-    };
-    objc_msgSend(
-        cls,
-        intern_sel("errorWithDomain:code:userInfo:"),
-        domain as usize,
-        code as usize,
-        0,
-        0,
-    )
+    let word = |at: usize| unsafe { *((err as *const u8).add(at) as *const u64) };
+    let (domain, code) = crate::protocols::error_domain_and_code(err as u64 + 32, word(16), word(24));
+    let domain = nsstring_from_str(&domain);
+    let cls = objc_getClass(c"NSError".as_ptr()) as *mut c_void;
+    let e = objc_msgSend(cls, intern_sel("errorWithDomain:code:userInfo:"), domain as usize, code as usize, 0, 0);
+    obuntu_abi_objc::dispatch::objc_release(domain);
+    e
+}
+
+/// `_swift_stdlib_bridgeErrorToNSError`: as above, taking over the caller's reference.
+extern "C" fn swift_bridge_error_to_nserror(err: *mut c_void) -> *mut c_void {
+    let e = swift_convert_error_to_nserror(err);
+    swift_errorRelease(err as *mut SwiftHeapObject);
+    e
 }
 
 pub extern "C" fn swift_convert_nserror_to_error(ns_err: *mut c_void) -> *mut c_void {
@@ -1280,6 +1286,7 @@ pub fn register_stdlib_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_$ss27_bridgeAnythingToObjectiveCyyXlxlF", crate::bridge_values::bridge_value_at as *const () as usize),
         ("_$ss38_bridgeAnythingNonVerbatimToObjectiveCyyXlxnlF", swift_bridge_anything_consuming as *const () as usize),
         ("_$ss018_bridgeAnyObjectToB0yypyXlSgF", crate::swift_entry_addr!(swiftcc_bridge_any_object_to_any)),
+        ("__swift_stdlib_bridgeErrorToNSError", swift_bridge_error_to_nserror as *const () as usize),
         ("_$s10Foundation22_convertErrorToNSErrorySo0E0Cs0C0_pF", swift_convert_error_to_nserror as *const () as usize),
         ("_$s10Foundation22_convertNSErrorToErrorys0C0_pSo0B0CSgF", swift_convert_nserror_to_error as *const () as usize),
         ("_$s10Foundation22_convertNSErrorToErrorys0E0_pSo0C0CSgF", swift_convert_nserror_to_error as *const () as usize),

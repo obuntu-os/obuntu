@@ -1064,15 +1064,16 @@ pub(crate) fn mark_layer_tree_dirty() {
     LAYER_TREE_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
 }
 
-/// Counts changes to any layer in this process.
+/// Counts changes to any layer in this process, and to the pictures layers show.
 pub fn layer_tree_generation() -> u64 {
-    LAYER_TREE_GEN.load(std::sync::atomic::Ordering::Acquire)
+    let read = |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Acquire);
+    read(&LAYER_TREE_GEN).wrapping_add(read(&obuntu_abi_darwin::runloop::SURFACE_WRITES))
 }
 
 /// Returns `true` if any in-process `CALayer` (contents, sublayers, frame, background)
 /// mutated since the previous call — used by AppKit's frame pump to repaint native Wayland windows.
 pub fn take_layer_tree_dirty() -> bool {
-    let cur = LAYER_TREE_GEN.load(std::sync::atomic::Ordering::Acquire);
+    let cur = layer_tree_generation();
     let prev = LAYER_TREE_CONSUMED_GEN.swap(cur, std::sync::atomic::Ordering::AcqRel);
     cur != prev
 }

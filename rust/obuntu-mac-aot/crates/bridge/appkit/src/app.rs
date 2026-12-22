@@ -376,7 +376,9 @@ extern "C" fn app_run(app: *mut c_void, sel: *const c_char, _: usize, _: usize, 
             }
         }
         if let (Some(ref p), Some(wid)) = (&shot_path, current_first.or(first_win)) {
-            if !shot_saved || last_shot.elapsed() >= Duration::from_millis(750) {
+            // An app that has been asked to quit is taking its windows down.
+            let quitting = auto_close.is_some_and(|limit| started.elapsed() >= limit);
+            if !quitting && (!shot_saved || last_shot.elapsed() >= Duration::from_millis(750)) {
                 if save_window_screenshot(wid, Path::new(p)).is_ok() {
                     shot_saved = true;
                     last_shot = Instant::now();
