@@ -134,6 +134,32 @@ pub fn synthetic_type(win_num: i64, text: &str) -> bool {
     window::synthetic_type(win_num, text)
 }
 
+/// `diag window <pid> <number> show|hide|close|layers|frame [x y w h]`, on the main thread.
+pub fn window_command(num: i64, what: &str, r: [f64; 4]) -> bool {
+    let what = what.to_string();
+    if !matches!(what.as_str(), "show" | "hide" | "close" | "frame" | "layers") {
+        return false;
+    }
+    crate::frameworks::dispatch::run_on_main(move || {
+        let w = window::by_number(num);
+        if w == 0 {
+            return;
+        }
+        match what.as_str() {
+            "show" => unsafe { crate::frameworks::objc::msg_send(w, "makeKeyAndOrderFront:", &[0]); },
+            "hide" => unsafe { crate::frameworks::objc::msg_send(w, "orderOut:", &[0]); },
+            "close" => window::on_close_request(w),
+            "layers" => window::log_layers(w),
+            _ => window::set_frame(w, rect(r[0], r[1], r[2], r[3]), true, false),
+        }
+    });
+    true
+}
+
+pub fn class_name_of(obj: u64) -> String {
+    support::class_name(obj)
+}
+
 pub fn reopen_app() -> bool {
     app::reopen_app()
 }

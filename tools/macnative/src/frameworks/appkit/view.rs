@@ -3221,6 +3221,9 @@ unsafe extern "C" fn v_dealloc(this: u64, sel: u64) {
     let (layer, tracks, cstrs, guides, app) = vs(this)
         .map(|v| (v.layer, v.tracking.clone(), v.constraints.clone(), v.layout_guides.clone(), v.appearance))
         .unwrap_or_default();
+    if layer != 0 {
+        unsafe { objc::msg_send(layer, "setDelegate:", &[0]) }; // that is this view
+    }
     release_obj(layer);
     release_obj(app);
     for t in tracks {

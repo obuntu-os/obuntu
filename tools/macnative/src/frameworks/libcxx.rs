@@ -781,8 +781,30 @@ fn fpos_wrapper(c: &str) -> Option<u64> {
     Some(a)
 }
 
+/// `std::filesystem::status`, which finds an app's own files whatever their case. Its
+/// result has a destructor, so it is returned through `out`; its first byte is the type.
+extern "C" fn fs_status(out: *mut i8, path: *const u64, ec: *mut c_void) -> *mut i8 {
+    let f: extern "C" fn(*mut i8, *const u64, *mut c_void) -> *mut i8 =
+        unsafe { std::mem::transmute(real("_ZNSt3__14__fs10filesystem8__statusERKNS1_4pathEPNS_10error_codeE")) };
+    f(out, path, ec);
+    const NOT_FOUND: i8 = -1;
+    if unsafe { *out } != NOT_FOUND || path.is_null() {
+        return out;
+    }
+    // A path is one std::string: short ones are stored in place, long ones by pointer.
+    let long = unsafe { *path } & 1 != 0;
+    let text = if long { unsafe { *path.add(2) as *const c_char } } else { unsafe { (path as *const c_char).add(1) } };
+    if let Some(found) = crate::frameworks::libc_shim::bundle_case(text) {
+        let n = found.as_bytes().len() as u64;
+        let other = [(n + 2) & !1 | 1, n, found.as_ptr() as u64];
+        f(out, other.as_ptr(), ec);
+    }
+    out
+}
+
 fn sync_wrapper(c: &str) -> Option<u64> {
     let a = match c {
+        "_ZNSt3__14__fs10filesystem8__statusERKNS1_4pathEPNS_10error_codeE" => fs_status as *const () as u64,
         "_ZNSt3__15mutex4lockEv" => mutex_lock as *const () as u64,
         "_ZNSt3__15mutex8try_lockEv" => mutex_try_lock as *const () as u64,
         "_ZNSt3__15mutex6unlockEv" => mutex_unlock as *const () as u64,

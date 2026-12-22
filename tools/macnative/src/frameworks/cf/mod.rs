@@ -400,7 +400,7 @@ fn destroy(p: CFTypeRef) {
     }
 }
 
-pub(super) fn retain_count(p: CFTypeRef) -> CFIndex {
+pub fn retain_count(p: CFTypeRef) -> CFIndex {
     if p.is_null() {
         return 0;
     }
