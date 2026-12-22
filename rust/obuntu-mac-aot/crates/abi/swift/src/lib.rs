@@ -3,6 +3,7 @@
 //! `libswiftFoundation` + `Combine` + `SwiftUI` overlays).
 
 pub mod appintents;
+pub mod arena;
 pub mod appkit_overlay;
 pub mod async_stream;
 pub mod bridge_values;
@@ -17,6 +18,7 @@ pub mod demangle;
 pub mod dispatch_overlay;
 pub mod foundation_overlay;
 pub mod generic_class;
+pub mod gtype;
 pub mod heap;
 pub mod keypath;
 pub mod metadata;
@@ -24,6 +26,7 @@ pub mod network;
 pub mod os_overlay;
 pub mod overlays;
 pub mod protocols;
+pub mod rt;
 pub mod rtbox;
 pub mod stdlib;
 pub mod stdlib_collections;
@@ -152,7 +155,6 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_swift_dynamicCastUnknownClass", cast::swift_dynamicCastUnknownClass as *const () as usize),
         ("_swift_dynamicCastUnknownClassUnconditional", cast::swift_dynamicCastUnknownClassUnconditional as *const () as usize),
         ("_swift_getDynamicType", cast::swift_getDynamicType as *const () as usize),
-        ("_swift_getKeyPath", cast::swift_getKeyPath as *const () as usize),
         ("_swift_copyKeyPathTrivialIndices", cast::swift_copyKeyPathTrivialIndices as *const () as usize),
         // Stdlib runtime & String/Array/Dictionary bridges
         ("_swift_slowAlloc", stdlib::swift_slowAlloc as *const () as usize),
@@ -573,10 +575,7 @@ mod tests {
             0,
         ));
 
-        // KeyPath allocation & trivial index copy
-        let kp = cast::swift_getKeyPath(0x9000usize as *const c_void, std::ptr::null());
-        assert!(!kp.is_null());
-        heap::swift_release(kp);
+        // Trivial index copy
         let idx_src = [1u8, 2, 3, 4];
         let mut idx_dst = [0u8; 4];
         cast::swift_copyKeyPathTrivialIndices(idx_src.as_ptr() as *const c_void, idx_dst.as_mut_ptr() as *mut c_void, 4);

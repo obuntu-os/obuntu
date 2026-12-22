@@ -1198,6 +1198,14 @@ pub fn hasher_mix_u64(hasher: *mut SwiftHasher, val: u64) {
     }
 }
 
+/// The hash of one word with a table's `seed`, as `Hasher(_seed:)` and `_finalize` give it.
+pub fn hash_u64(seed: u64, v: u64) -> u64 {
+    let mut h = SwiftHasher { state: [0; 9] };
+    swift_hasher_init_seed(&mut h, seed as usize);
+    hasher_mix(&mut h, v);
+    h.state[0]
+}
+
 #[inline]
 fn swiftself_r13() -> *mut SwiftHasher {
     #[cfg(target_arch = "x86_64")]
