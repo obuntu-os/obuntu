@@ -147,6 +147,169 @@ extern "C" fn ev_other_event(
     })
 }
 
+fn text_argument(s: *const c_void) -> Option<String> {
+    obuntu_abi_foundation::strings::nsstring_to_string(s)
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "C" fn ev_key_event(
+    _: *mut c_void,
+    _: *const c_char,
+    ty: usize,
+    loc: CGPoint,
+    flags: usize,
+    ts: f64,
+    window_number: isize,
+    _ctx: usize,
+    characters: *const c_void,
+    unmodified: *const c_void,
+    is_repeat: bool,
+    key_code: u16,
+) -> *mut c_void {
+    make_event(&EventSpec {
+        ty,
+        location: (loc.x, loc.y),
+        modifier_flags: flags,
+        timestamp: Some(ts),
+        window_number,
+        window: window_for_number(window_number),
+        characters: text_argument(characters),
+        characters_ignoring_modifiers: text_argument(unmodified),
+        is_repeat,
+        key_code,
+        ..Default::default()
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "C" fn ev_mouse_event(
+    _: *mut c_void,
+    _: *const c_char,
+    ty: usize,
+    loc: CGPoint,
+    flags: usize,
+    ts: f64,
+    window_number: isize,
+    _ctx: usize,
+    event_number: isize,
+    click_count: isize,
+    pressure: f32,
+) -> *mut c_void {
+    let ev = make_event(&EventSpec {
+        ty,
+        location: (loc.x, loc.y),
+        modifier_flags: flags,
+        timestamp: Some(ts),
+        window_number,
+        window: window_for_number(window_number),
+        click_count,
+        ..Default::default()
+    });
+    store(ev, "eventNumber", Kind::Int, event_number as u64);
+    store(ev, "pressure", Kind::Real, (pressure as f64).to_bits());
+    ev
+}
+
+// CGEventField
+const FIELD_CLICK_STATE: u32 = 1;
+const FIELD_BUTTON: u32 = 3;
+const FIELD_KEY_REPEAT: u32 = 8;
+const FIELD_KEY_CODE: u32 = 9;
+const FIELD_SCROLL_LINES_Y: u32 = 11;
+const FIELD_SCROLL_LINES_X: u32 = 12;
+const FIELD_SCROLL_CONTINUOUS: u32 = 88;
+const FIELD_SCROLL_POINTS_Y: u32 = 96;
+const FIELD_SCROLL_POINTS_X: u32 = 97;
+/// Quartz puts the screen's origin at its top, AppKit at its bottom.
+fn screen_height() -> f64 {
+    obuntu_bridge_cg::cg_display_bounds(obuntu_bridge_cg::cg_main_display_id()).size.height
+}
+
+fn window_origin(win: usize) -> (f64, f64) {
+    crate::window::windows().lock().unwrap().get(&win).map_or((0.0, 0.0), |w| (w.frame.origin.x, w.frame.origin.y))
+}
+
+fn is_key(ty: usize) -> bool {
+    matches!(ty, crate::input::KEY_DOWN | crate::input::KEY_UP)
+}
+
+/// `-CGEvent`: the same event as Quartz describes it.
+extern "C" fn ev_cg_event(ev: *mut c_void, _: *const c_char) -> *mut c_void {
+    let made = load(ev, "cgEvent");
+    if made != 0 {
+        return made as *mut c_void;
+    }
+    let real = |k| f64::from_bits(load(ev, k));
+    let (ox, oy) = window_origin(load(ev, "window") as usize);
+    let ty = event_type(ev);
+    let mut e = obuntu_bridge_cg::cg_extra::CGEvent {
+        event_type: ty as u32,
+        flags: load(ev, "modifierFlags"),
+        timestamp: (real("timestamp") * 1e9) as u64,
+        location: CGPoint { x: ox + real("locationX"), y: screen_height() - (oy + real("locationY")) },
+        ..Default::default()
+    };
+    let mut set = |f, v: i64| {
+        e.int_fields.insert(f, v);
+    };
+    if is_key(ty) {
+        set(FIELD_KEY_CODE, load(ev, "keyCode") as i64);
+        set(FIELD_KEY_REPEAT, load(ev, "isARepeat") as i64);
+        let text = load(ev, "characters") as *const c_void;
+        e.text = text_argument(text).unwrap_or_default().encode_utf16().collect();
+    } else if ty == crate::input::SCROLL_WHEEL {
+        let (x, y) = (real("scrollingDeltaX"), real("scrollingDeltaY"));
+        let continuous = load(ev, "hasPreciseScrollingDeltas") != 0;
+        set(FIELD_SCROLL_CONTINUOUS, continuous as i64);
+        set(FIELD_SCROLL_LINES_X, real("deltaX").round() as i64);
+        set(FIELD_SCROLL_LINES_Y, real("deltaY").round() as i64);
+        set(FIELD_SCROLL_POINTS_X, x.round() as i64);
+        set(FIELD_SCROLL_POINTS_Y, y.round() as i64);
+    } else {
+        set(FIELD_CLICK_STATE, load(ev, "clickCount") as i64);
+        set(FIELD_BUTTON, load(ev, "buttonNumber") as i64);
+    }
+    let made = Box::into_raw(Box::new(e)) as u64;
+    store(ev, "cgEvent", Kind::Int, made);
+    made as *mut c_void
+}
+
+/// `+eventWithCGEvent:`: for the key window, whose coordinates it is given in.
+extern "C" fn ev_from_cg_event(_: *mut c_void, _: *const c_char, cg: *const obuntu_bridge_cg::cg_extra::CGEvent) -> *mut c_void {
+    let Some(e) = (unsafe { cg.as_ref() }) else { return std::ptr::null_mut() };
+    let win = objc_msgSend(crate::app::shared_application(), intern_sel("keyWindow"), 0, 0, 0, 0);
+    let (ox, oy) = window_origin(win as usize);
+    let field = |f| e.int_fields.get(&f).copied().unwrap_or(0);
+    let ty = e.event_type as usize;
+    let mut spec = EventSpec {
+        ty,
+        location: (e.location.x - ox, screen_height() - e.location.y - oy),
+        modifier_flags: e.flags as usize,
+        timestamp: (e.timestamp != 0).then_some(e.timestamp as f64 / 1e9),
+        window: win as usize,
+        window_number: if win.is_null() { 0 } else { objc_msgSend(win, intern_sel("windowNumber"), 0, 0, 0, 0) as isize },
+        ..Default::default()
+    };
+    if is_key(ty) {
+        spec.key_code = field(FIELD_KEY_CODE) as u16;
+        spec.is_repeat = field(FIELD_KEY_REPEAT) != 0;
+        let modifiers = obuntu_bridge_cg::input_state::carbon_modifiers(e.flags) >> 8;
+        const SHIFT_AND_CAPS: u32 = 0x6;
+        let typed = |m| crate::keyboard_layout::text_of_key(spec.key_code, m);
+        let text = if e.text.is_empty() { typed(modifiers) } else { String::from_utf16_lossy(&e.text) };
+        spec.characters_ignoring_modifiers = Some(typed(modifiers & SHIFT_AND_CAPS));
+        spec.characters = Some(text);
+    } else if ty == crate::input::SCROLL_WHEEL {
+        spec.precise_scrolling = field(FIELD_SCROLL_CONTINUOUS) != 0;
+        let (x, y) = if spec.precise_scrolling { (FIELD_SCROLL_POINTS_X, FIELD_SCROLL_POINTS_Y) } else { (FIELD_SCROLL_LINES_X, FIELD_SCROLL_LINES_Y) };
+        spec.delta = (field(x) as f64, field(y) as f64);
+    } else {
+        spec.click_count = field(FIELD_CLICK_STATE) as isize;
+        spec.button_number = field(FIELD_BUTTON) as isize;
+    }
+    make_event(&spec)
+}
+
 /// The window whose `windowNumber` matches, if it is still open.
 pub fn window_for_number(n: isize) -> usize {
     if n <= 0 {
@@ -441,6 +604,18 @@ pub fn register(event: *mut ObjcClass) {
         "otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
         ev_other_event as *const c_void,
     );
+    add_class_method(
+        event,
+        "keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
+        ev_key_event as *const c_void,
+    );
+    add_class_method(
+        event,
+        "mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
+        ev_mouse_event as *const c_void,
+    );
+    add_class_method(event, "eventWithCGEvent:", ev_from_cg_event as *const c_void);
+    add_method(event, "CGEvent", ev_cg_event as *const c_void);
     add_class_method(event, "doubleClickInterval", ev_double_click_interval as *const c_void);
     add_class_method(event, "keyRepeatDelay", ev_key_repeat_delay as *const c_void);
     add_class_method(event, "keyRepeatInterval", ev_key_repeat_interval as *const c_void);
@@ -476,4 +651,29 @@ pub fn register(event: *mut ObjcClass) {
     add_method(event, "context", ev_context as *const c_void);
     add_method(event, "characters", ev_characters as *const c_void);
     add_method(event, "charactersIgnoringModifiers", ev_characters_ignoring as *const c_void);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_event_survives_the_trip_through_quartz() {
+        crate::init_appkit_classes();
+        let ev = make_event(&EventSpec {
+            ty: crate::input::KEY_DOWN,
+            location: (12.0, 34.0),
+            modifier_flags: crate::input::FLAG_SHIFT,
+            characters: Some("\u{c9}".into()),
+            key_code: 0x0E,
+            is_repeat: true,
+            ..Default::default()
+        });
+        let cg = objc_msgSend(ev, intern_sel("CGEvent"), 0, 0, 0, 0);
+        assert_eq!(objc_msgSend(ev, intern_sel("CGEvent"), 0, 0, 0, 0), cg);
+        let back = objc_msgSend(event_class() as *mut c_void, intern_sel("eventWithCGEvent:"), cg as usize, 0, 0, 0);
+        assert_eq!(event_type(back), crate::input::KEY_DOWN);
+        assert_eq!((load(back, "keyCode"), load(back, "isARepeat")), (0x0E, 1));
+        assert_eq!(text_argument(load(back, "characters") as *const c_void).as_deref(), Some("\u{c9}"));
+    }
 }

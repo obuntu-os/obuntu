@@ -212,6 +212,14 @@ const STRING_CONST_SPECS: &[(&str, &str)] = &[
     ("_NSURLIsWritableKey", "NSURLIsWritableKey"),
     ("_kTISPropertyInputSourceIsASCIICapable", "TISPropertyInputSourceIsASCIICapable"),
     ("_kTISPropertyUnicodeKeyLayoutData", "TISPropertyUnicodeKeyLayoutData"),
+    ("_kTISPropertyInputSourceCategory", "TISPropertyInputSourceCategory"),
+    ("_kTISPropertyInputSourceType", "TISPropertyInputSourceType"),
+    ("_kTISPropertyInputSourceIsEnableCapable", "TISPropertyInputSourceIsEnableCapable"),
+    ("_kTISPropertyInputSourceIsSelectCapable", "TISPropertyInputSourceIsSelectCapable"),
+    ("_kTISPropertyInputSourceIsEnabled", "TISPropertyInputSourceIsEnabled"),
+    ("_kTISPropertyInputSourceIsSelected", "TISPropertyInputSourceIsSelected"),
+    ("_kTISCategoryKeyboardInputSource", "TISCategoryKeyboardInputSource"),
+    ("_kTISTypeKeyboardLayout", "TISTypeKeyboardLayout"),
     ("_NSFontDescriptorSystemDesignDefault", "NSFontDescriptorSystemDesignDefault"),
     ("_NSFontDescriptorSystemDesignMonospaced", "NSFontDescriptorSystemDesignMonospaced"),
     ("_NSFontDescriptorSystemDesignRounded", "NSFontDescriptorSystemDesignRounded"),
@@ -292,28 +300,8 @@ const STRING_CONST_SPECS: &[(&str, &str)] = &[
 static STRING_CONST_SLOTS: [AtomicUsize; STRING_CONST_SPECS.len()] = [const { AtomicUsize::new(0) }; STRING_CONST_SPECS.len()];
 static STRING_CONST_INIT: OnceLock<()> = OnceLock::new();
 
-pub extern "C" fn carbon_get_current_event_button_state() -> u32 { 0 }
 pub extern "C" fn carbon_ua_zoom_enabled() -> u8 { 0 }
 pub extern "C" fn carbon_ua_zoom_change_focus(_rect: *const c_void, _highlight: *const c_void, _change_type: u32) -> i32 { 0 }
-pub extern "C" fn carbon_lm_get_kbd_type() -> u8 { 40 } // ANSI keyboard
-pub extern "C" fn carbon_tis_copy_input_source() -> *mut c_void { std::ptr::null_mut() }
-pub extern "C" fn carbon_tis_get_prop(_src: *mut c_void, _key: *const c_void) -> *mut c_void { std::ptr::null_mut() }
-pub extern "C" fn carbon_uc_key_translate(
-    _layout: *const c_void,
-    _vkey: u16,
-    _action: u16,
-    _mods: u32,
-    _kbd_type: u32,
-    _opts: u32,
-    _dead: *mut u32,
-    _max_len: usize,
-    actual_len: *mut usize,
-    _out_chars: *mut u16,
-) -> i32 {
-    if !actual_len.is_null() { unsafe { *actual_len = 0; } }
-    0
-}
-
 pub fn init_string_constants() {
     STRING_CONST_INIT.get_or_init(|| {
         init_foundation_classes();
@@ -428,12 +416,7 @@ pub fn register_constant_symbols(syms: &mut HashMap<&'static str, usize>) {
         syms.insert(ck, cls as usize);
         syms.insert(mk, meta);
     }
-    syms.insert("_GetCurrentEventButtonState", carbon_get_current_event_button_state as *const () as usize);
-    syms.insert("_LMGetKbdType", carbon_lm_get_kbd_type as *const () as usize);
-    syms.insert("_TISCopyCurrentKeyboardInputSource", carbon_tis_copy_input_source as *const () as usize);
-    syms.insert("_TISCopyCurrentKeyboardLayoutInputSource", carbon_tis_copy_input_source as *const () as usize);
-    syms.insert("_TISGetInputSourceProperty", carbon_tis_get_prop as *const () as usize);
-    syms.insert("_UCKeyTranslate", carbon_uc_key_translate as *const () as usize);
+    syms.extend(crate::keyboard_layout::symbols());
     syms.insert("_UAZoomEnabled", carbon_ua_zoom_enabled as *const () as usize);
     syms.insert("_UAZoomChangeFocus", carbon_ua_zoom_change_focus as *const () as usize);
     let entries: [(&'static str, usize); 26] = [

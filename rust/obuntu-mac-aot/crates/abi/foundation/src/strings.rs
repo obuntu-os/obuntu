@@ -920,6 +920,80 @@ extern "C" fn str_cls_with_chars(cls: *const ObjcClass, _sel: *const c_char, cha
     alloc_with_payload(cls, StringPayload::new(String::from_utf16_lossy(u16s)))
 }
 
+extern "C" fn str_init_with_chars(_obj: *mut c_void, _sel: *const c_char, chars: *const u16, len: usize) -> *mut c_void {
+    let units = if chars.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(chars, len) } };
+    nsstring_from_str(&String::from_utf16_lossy(units))
+}
+
+extern "C" fn str_init_with_chars_nocopy(obj: *mut c_void, sel: *const c_char, chars: *mut u16, len: usize, free_when_done: bool) -> *mut c_void {
+    let s = str_init_with_chars(obj, sel, chars, len);
+    if free_when_done {
+        obuntu_abi_darwin::mach_sys::darwin_free(chars as *mut c_void);
+    }
+    s
+}
+
+extern "C" fn str_get_characters_range(obj: *const c_void, _sel: *const c_char, out: *mut u16, start: usize, len: usize) {
+    if out.is_null() {
+        return;
+    }
+    for (i, u) in nsstring_to_string(obj).unwrap_or_default().encode_utf16().skip(start).take(len).enumerate() {
+        unsafe { *out.add(i) = u };
+    }
+}
+
+extern "C" fn str_get_characters(obj: *const c_void, sel: *const c_char, out: *mut u16) {
+    str_get_characters_range(obj, sel, out, 0, usize::MAX);
+}
+
+/// Unicode normalization forms, in the order GLib numbers them.
+#[derive(Clone, Copy)]
+pub enum Normalization {
+    Decomposed = 0,
+    Composed = 1,
+    CompatibilityDecomposed = 2,
+    CompatibilityComposed = 3,
+}
+
+/// `text` in a normalization form, by GLib's Unicode tables; unchanged when they are missing.
+pub fn normalize(text: &str, form: Normalization) -> String {
+    type NormalizeFn = extern "C" fn(*const c_char, isize, i32) -> *mut c_char;
+    type FreeFn = extern "C" fn(*mut c_char);
+    unsafe extern "C" {
+        fn dlopen(name: *const c_char, flags: i32) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    static GLIB: std::sync::OnceLock<Option<(NormalizeFn, FreeFn)>> = std::sync::OnceLock::new();
+    let glib = GLIB.get_or_init(|| unsafe {
+        const RTLD_NOW: i32 = 2;
+        let h = dlopen(c"libglib-2.0.so.0".as_ptr(), RTLD_NOW);
+        if h.is_null() {
+            return None;
+        }
+        let (n, f) = (dlsym(h, c"g_utf8_normalize".as_ptr()), dlsym(h, c"g_free".as_ptr()));
+        (!n.is_null() && !f.is_null()).then(|| (std::mem::transmute::<*mut c_void, NormalizeFn>(n), std::mem::transmute::<*mut c_void, FreeFn>(f)))
+    });
+    let Some((normalize, free)) = glib.filter(|_| !text.is_ascii()) else { return text.to_owned() };
+    let out = normalize(text.as_ptr() as *const c_char, text.len() as isize, form as i32);
+    if out.is_null() {
+        return text.to_owned();
+    }
+    let s = unsafe { CStr::from_ptr(out) }.to_string_lossy().into_owned();
+    free(out);
+    s
+}
+
+extern "C" fn str_normalized<const FORM: u8>(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+    let form = match FORM {
+        0 => Normalization::Decomposed,
+        1 => Normalization::Composed,
+        2 => Normalization::CompatibilityDecomposed,
+        _ => Normalization::CompatibilityComposed,
+    };
+    let s = nsstring_from_str(&normalize(&nsstring_to_string(obj).unwrap_or_default(), form));
+    obuntu_abi_objc::dispatch::objc_autorelease(s)
+}
+
 extern "C" fn str_replacing_occurrences(
     obj: *const c_void,
     _sel: *const c_char,
@@ -1206,6 +1280,14 @@ pub fn register_string_classes() {
     add_method(ns_str, "stringByStandardizingPath", str_standardizing_path as *const c_void);
     add_method(ns_str, "stringByResolvingSymlinksInPath", str_resolving_symlinks as *const c_void);
     add_method(ns_str, "length", str_length as *const c_void);
+    add_method(ns_str, "initWithCharacters:length:", str_init_with_chars as *const c_void);
+    add_method(ns_str, "initWithCharactersNoCopy:length:freeWhenDone:", str_init_with_chars_nocopy as *const c_void);
+    add_method(ns_str, "getCharacters:", str_get_characters as *const c_void);
+    add_method(ns_str, "getCharacters:range:", str_get_characters_range as *const c_void);
+    add_method(ns_str, "decomposedStringWithCanonicalMapping", str_normalized::<0> as *const c_void);
+    add_method(ns_str, "precomposedStringWithCanonicalMapping", str_normalized::<1> as *const c_void);
+    add_method(ns_str, "decomposedStringWithCompatibilityMapping", str_normalized::<2> as *const c_void);
+    add_method(ns_str, "precomposedStringWithCompatibilityMapping", str_normalized::<3> as *const c_void);
     add_method(ns_str, "characterAtIndex:", str_char_at_index as *const c_void);
     add_method(ns_str, "lengthOfBytesUsingEncoding:", str_length_bytes as *const c_void);
     add_method(ns_str, "maximumLengthOfBytesUsingEncoding:", str_max_length_bytes as *const c_void);
@@ -1396,5 +1478,27 @@ mod tests {
         assert_eq!(rem_small, NSRange { location: 5, length: utf16_count - 5 });
 
         objc_release(s);
+    }
+}
+
+#[cfg(test)]
+mod character_tests {
+    use super::*;
+    use obuntu_abi_objc::{runtime::objc_msgSend, selector::intern_sel};
+
+    #[test]
+    fn strings_go_to_and_from_characters_and_normal_forms() {
+        crate::init_foundation_classes();
+        let units: Vec<u16> = "e\u{301}\u{1F600}".encode_utf16().collect();
+        let s = objc_msgSend(nsstring_from_str(""), intern_sel("initWithCharacters:length:"), units.as_ptr() as usize, units.len(), 0, 0);
+        let mut back = [0u16; 4];
+        objc_msgSend(s, intern_sel("getCharacters:"), back.as_mut_ptr() as usize, 0, 0, 0);
+        assert_eq!(back[..], units[..]);
+        let mut last = [0u16; 2];
+        objc_msgSend(s, intern_sel("getCharacters:range:"), last.as_mut_ptr() as usize, 2, 2, 0);
+        assert_eq!(last[..], units[2..]);
+        let form = |sel: &str| nsstring_to_string(objc_msgSend(s, intern_sel(sel), 0, 0, 0, 0)).unwrap();
+        assert_eq!(form("precomposedStringWithCanonicalMapping"), "\u{e9}\u{1F600}");
+        assert_eq!(form("decomposedStringWithCanonicalMapping"), "e\u{301}\u{1F600}");
     }
 }
