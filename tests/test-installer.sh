@@ -571,6 +571,12 @@ grep -q '\[dry-run\] obuntu-dock set style spacedock' <<<"${out_sd_usr}" \
 
 echo "--- Live ISO graphical boot (cage offline-only, GRUB, launch.sh, pre-seed) ---"
 sh -n "${ROOT_DIR}/iso/installer/launch.sh" && pass "iso/installer/launch.sh parses" || fail "launch.sh syntax"
+# The live system mounts /run noexec: programs staged there never start, which silently gave everyone
+# the bare text prompts instead of the graphical wizard.
+for f in launch.sh obuntu-installer-gui; do
+  grep -q '^RUN_DIR="${OBUNTU_RUN_DIR:-/var/lib/obuntu-installer}"' "${ROOT_DIR}/iso/installer/${f}" \
+    && pass "${f} stages programs outside /run" || fail "${f}: RUN_DIR must not be on a noexec mount such as /run"
+done
 bash -n "${ROOT_DIR}/iso/installer/obuntu-installer-gui" && pass "iso/installer/obuntu-installer-gui parses" || fail "obuntu-installer-gui syntax"
 bash "${PROV}" --print-packages amd64 all live-gui | grep -qx 'cage' \
   && bash "${PROV}" --print-packages amd64 all all | grep -qx 'cage' \

@@ -15,7 +15,7 @@
 set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-RUN_DIR="${OBUNTU_RUN_DIR:-/run/obuntu-installer}"
+RUN_DIR="${OBUNTU_RUN_DIR:-/var/lib/obuntu-installer}"   # not /run: noexec on the live system
 STAGE_DIR="${RUN_DIR}/stage"
 CMDLINE_FILE="${OBUNTU_CMDLINE_FILE:-/proc/cmdline}"
 DRI_DIR="${OBUNTU_DRI_DIR:-/dev/dri}"
