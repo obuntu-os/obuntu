@@ -305,3 +305,35 @@ Offered when `/api/native-info` carries `security_path` and `ask_path`. All call
 - `POST /api/ask` `{ask}`: sends that preview, once. Answers: `GET /api/ask` -> `{answers: [{id, title, state, text}]}`, with
   `state` `thinking`, `done` or `failed`; each phone sees only its own.
 - SSE `insight` `{answers}`: a fix or an answer moved on.
+
+## 9. The computer's screen
+
+Offered when `/api/native-info` carries `view_path`; `view` says what this phone may do now: `off`, `watch` or `control`. It is
+off until it is turned on for a phone on the computer (`obuntu-phone view`), and an organisation policy can forbid it.
+
+**Start** (`POST /api/view/start`, signed): `{ec, kem, quality}`. `ec` is a new P-256 public key (65 bytes), `kem` a new ML-KEM-768
+public key (1184 bytes), both base64url and used for this session only. `quality` is `auto`, `sharp`, `balanced` or `saver`.
+Answer: `{ec, ct, session, control}`. Refusals: 403 `off`, 409 `locked` or `busy`, 503 `pq`, `screen` or `missing`, each with a
+`message` to show. There is no weaker fallback without ML-KEM.
+
+```
+salt = SHA-256(phone_ec || phone_kem || computer_ec || ct)
+key  = HKDF-SHA256(ecdh || mlkem_shared, salt, info = "obuntu-phone/view/v1|" + session, 64 bytes)
+video key = key[0:32], input key = key[32:64]
+```
+
+**Records**, both ways: `u32 length (big endian) || AES-256-GCM(type byte || payload)`, nonce = record number as 12 bytes, big endian,
+from 0, separately for each direction; associated data = `session`. A missing, repeated, changed or reordered record ends the session.
+
+**Video** (`GET /api/view/stream`, header `X-View: <session>`, signed with an empty body, within 15 seconds of the start; `X-Srv-Sig`
+covers the body `obuntu-view`). Types: `0` `{w, h, quality, control}` (start a new decoder), `1` a whole H.264 picture with its
+parameter sets, `2` a change to it, `3` `{reason}` the end, `4` nothing (at least every 4 seconds).
+Reasons: `locked`, `stopped`, `off`, `privacy`, `screen`, `replaced`, `tampered`, `closed`.
+
+**Input** (`POST /api/view/input`, same headers, `Transfer-Encoding: chunked`, open for the whole session; only with `control`). Type `0` is a
+JSON event, any other type a sign of life, which is due at least every 10 seconds. Places are 0 to 1 across the picture.
+`{t: move|down|up, x, y}`, `{t: click, x, y, b: left|right|middle, n: 1|2}`, `{t: scroll, y, x2}` (steps, down and right are positive),
+`{t: text, s}`, `{t: key, k, m: [ctrl, alt, shift]}`, `{t: action, a: apps|overview|close|next|previous}`.
+
+Private windows (chat, mail, password managers) and Obuntu's own password cards are black before the picture is made. Nothing is typed
+while the computer is locked, and locking it ends the session. Test vectors: `screen_view` in `test-vectors.json`.
