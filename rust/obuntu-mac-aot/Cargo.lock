@@ -137,6 +137,8 @@ dependencies = [
  "obuntu-abi-objc",
  "obuntu-abi-swift",
  "obuntu-aot-arm64",
+ "obuntu-bridge-appkit",
+ "obuntu-bridge-cg",
 ]
 
 [[package]]
