@@ -201,6 +201,7 @@ jobs:
       issues: write
       actions: write
       checks: read
+      statuses: write
     env:
       GH_TOKEN: ${{ github.token }}
       GITHUB_TOKEN: ${{ github.token }}
@@ -336,6 +337,7 @@ jobs:
       pull-requests: write
       actions: write
       checks: read
+      statuses: write
     env:
       GH_TOKEN: ${{ github.token }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
