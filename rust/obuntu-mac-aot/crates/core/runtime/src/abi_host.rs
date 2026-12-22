@@ -100,6 +100,7 @@ pub fn symbol_table() -> &'static HashMap<&'static str, usize> {
         obuntu_bridge_appkit::register_symbols(&mut syms);
         obuntu_bridge_gpu::register_symbols(&mut syms);
         obuntu_bridge_audio::register_symbols(&mut syms);
+        obuntu_bridge_media::register_symbols(&mut syms);
         obuntu_bridge_webkit::register_symbols(&mut syms);
         obuntu_bridge_security::register_symbols(&mut syms);
         obuntu_bridge_swiftui::register_symbols(&mut syms);
