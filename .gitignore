@@ -9,6 +9,7 @@ __pycache__/
 
 .wrangler/
 rust/target/
+tools/macnative/target/
 rust/*/target/
 
 # Phone app build output (contains local paths)
