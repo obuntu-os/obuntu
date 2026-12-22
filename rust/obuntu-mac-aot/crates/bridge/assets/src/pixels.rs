@@ -14,6 +14,7 @@
 //! Large images come as several blocks of whole rows.
 
 use crate::bom::{u16le, u32le};
+use obuntu_mac_pkg::lzfse;
 
 const COMPRESSION_NONE: u32 = 0;
 const COMPRESSION_LZFSE: u32 = 4;
@@ -62,7 +63,7 @@ pub fn decode(content: &[u8], width: usize, height: usize, format: &[u8; 4]) -> 
         match compression {
             COMPRESSION_NONE => raw.extend_from_slice(bytes),
             COMPRESSION_LZFSE => {
-                lzfse_rust::decode_bytes(bytes, &mut raw).ok()?;
+                lzfse::decompress_into(bytes, &mut raw)?;
             }
             _ => return None,
         }
@@ -125,18 +126,11 @@ fn half_to_f32(h: u16) -> f32 {
 
 /// An LZFSE stream, or the bare LZVN payload used for very small images.
 fn decompress(bytes: &[u8], expected: usize) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
     if bytes.starts_with(b"bvx") {
-        lzfse_rust::decode_bytes(bytes, &mut out).ok()?;
-        return Some(out);
+        lzfse::decompress(bytes)
+    } else {
+        lzfse::decompress_lzvn(bytes, expected)
     }
-    let mut framed = b"bvxn".to_vec();
-    framed.extend((expected as u32).to_le_bytes());
-    framed.extend((bytes.len() as u32).to_le_bytes());
-    framed.extend_from_slice(bytes);
-    framed.extend(b"bvx$");
-    lzfse_rust::decode_bytes(&framed, &mut out).ok()?;
-    Some(out)
 }
 
 fn deepmap2(b: &[u8], width: usize, height: usize, format: Format) -> Option<Vec<u8>> {
