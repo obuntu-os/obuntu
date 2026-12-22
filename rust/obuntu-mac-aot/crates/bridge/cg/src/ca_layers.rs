@@ -202,9 +202,28 @@ impl ObjCAnimKind {
     }
 }
 
+/// Every layer by address. Reaching in to change one marks the layer tree as changed, so no
+/// setter can forget to.
+#[derive(Default)]
+struct Layers(HashMap<usize, ObjCLayerState>);
+
+impl std::ops::Deref for Layers {
+    type Target = HashMap<usize, ObjCLayerState>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Layers {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        mark_layer_tree_dirty();
+        &mut self.0
+    }
+}
+
 #[derive(Default)]
 struct CAStore {
-    layers: HashMap<usize, ObjCLayerState>,
+    layers: Layers,
     anims: HashMap<usize, ObjCAnimKind>,
     timing_fns: HashMap<usize, CAMediaTimingFunction>,
 }
@@ -1043,6 +1062,11 @@ static LAYER_TREE_CONSUMED_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic
 #[inline]
 pub(crate) fn mark_layer_tree_dirty() {
     LAYER_TREE_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
+}
+
+/// Counts changes to any layer in this process.
+pub fn layer_tree_generation() -> u64 {
+    LAYER_TREE_GEN.load(std::sync::atomic::Ordering::Acquire)
 }
 
 /// Returns `true` if any in-process `CALayer` (contents, sublayers, frame, background)

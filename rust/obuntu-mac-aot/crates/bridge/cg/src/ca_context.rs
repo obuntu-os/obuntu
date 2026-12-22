@@ -282,7 +282,17 @@ pub fn publish_all_ca_contexts() {
             .collect()
     };
 
+    // Taken before drawing: a change made meanwhile counts for the next time.
+    let generation = crate::ca_layers::layer_tree_generation();
+    // What another process draws into a hosted layer changes without telling us.
+    let hosts_others = !targets.is_empty() && !hosted_context_ids().is_empty();
     for (cid, root_layer, commit_handler) in targets {
+        static PUBLISHED: Mutex<Option<HashMap<u32, (usize, u64)>>> = Mutex::new(None);
+        let state = (root_layer, generation);
+        let before = PUBLISHED.lock().unwrap().get_or_insert_with(HashMap::new).insert(cid, state);
+        if before == Some(state) && !hosts_others && commit_handler == 0 {
+            continue;
+        }
         // The frame covers everything the tree draws, wherever its layers sit.
         let (extent_w, extent_h, scale) = layer_tree_extent(root_layer as *const c_void);
         let (w, h) = ((extent_w * scale).round() as u32, (extent_h * scale).round() as u32);
