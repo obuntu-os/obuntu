@@ -9,6 +9,7 @@ use crate::time::{self, CMTime};
 use crate::{block, format};
 use obuntu_bridge_audio::args::swift_entry_addr;
 use obuntu_bridge_audio::{ff, guest};
+use std::collections::VecDeque;
 use std::sync::Mutex;
 
 pub const PROPERTIES: &[Spec] = &[
@@ -48,6 +49,8 @@ impl Drop for Pending {
 }
 
 struct State {
+    /// Numbers and presentation times of the newest pictures.
+    times: VecDeque<(i64, CMTime)>,
     enc: Option<Encoder>,
     scaler: Scaler,
     seq: i64,
@@ -119,6 +122,25 @@ fn color_code(key: &str, value: &str) -> Option<i64> {
     })
 }
 const COLOR_PROPS: [&str; 3] = ["ColorPrimaries", "TransferFunction", "YCbCrMatrix"];
+
+/// Pictures an encoder may hold back.
+const MAX_DELAY: usize = 64;
+
+impl State {
+    /// Encoder timestamps count pictures, so a decode time is when an earlier picture was
+    /// presented, or that many pictures before the first one.
+    fn decode_time(&self, tag: i64) -> CMTime {
+        let Some((first, start)) = self.times.front().copied() else { return time::INVALID };
+        if let Some((_, t)) = self.times.iter().find(|(n, _)| *n == tag) {
+            return *t;
+        }
+        let step = match self.times.get(1) {
+            Some((_, second)) => time::CMTimeSubtract(*second, start),
+            None => self.frame_dur,
+        };
+        time::CMTimeAdd(start, time::CMTimeMultiply(step, (tag - first) as i32))
+    }
+}
 
 impl Session {
     pub fn accepts(&self, key: &str, value: CFTypeRef) -> bool {
@@ -254,8 +276,7 @@ impl Session {
             self.describe(st, sets);
             let Some(pend) = st.pending.remove(&p.pts) else { continue };
             let dur = if pend.dur.is_valid() { pend.dur } else { st.frame_dur };
-            // Encoder timestamps count frames, so a decode time is some frames before its picture.
-            let dts = if p.dts == p.pts || !dur.is_numeric() { pend.pts } else { time::CMTimeAdd(pend.pts, time::CMTimeMultiply(dur, (p.dts - p.pts) as i32)) };
+            let dts = if p.dts == p.pts { pend.pts } else { st.decode_time(p.dts) };
             let blk = block::from_bytes(&data);
             let timing = Timing { duration: dur, pts: pend.pts, dts };
             let sb = sample::create(blk, std::ptr::null(), st.desc as CFTypeRef, 1, vec![timing], vec![data.len()], true, (0, 0));
@@ -314,6 +335,10 @@ impl Session {
             }
             return ERR_ENCODER_MALFUNCTION;
         }
+        st.times.push_back((tag, pts));
+        if st.times.len() > MAX_DELAY {
+            st.times.pop_front();
+        }
         st.pending.insert(tag, Pending { refcon, pts, dur, handler: guest::copy_block(handler) });
         let done = self.collect(&mut st, packets);
         drop(st);
@@ -361,7 +386,7 @@ pub unsafe extern "C" fn VTCompressionSessionCreate(_a: CFTypeRef, w: i32, h: i3
         callback: (callback, refcon),
         mode,
         low_latency: cf::bool_of(cf::dict_get_text(spec, "EnableLowLatencyRateControl")),
-        st: Mutex::new(State { enc: None, scaler: Scaler::new(), seq: 0, pending: HashMap::new(), desc: 0, sets: Vec::new(), frame_dur: time::INVALID, pool: 0, invalid: false }),
+        st: Mutex::new(State { enc: None, scaler: Scaler::new(), seq: 0, pending: HashMap::new(), times: VecDeque::new(), desc: 0, sets: Vec::new(), frame_dur: time::INVALID, pool: 0, invalid: false }),
     };
     *out = obj::new(Kind::CompressionSession, session);
     0
@@ -453,4 +478,18 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.extend(entries.iter().map(|&(name, f)| (name, f as usize)));
     syms.insert("_VTCompressionSessionEncodeFrame", swift_entry_addr!(obuntu_vt_encode_frame));
     syms.insert("_VTCompressionSessionEncodeFrameWithOutputHandler", swift_entry_addr!(obuntu_vt_encode_frame_with_handler));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_times_follow_the_pictures_without_durations() {
+        let mut st = State { enc: None, scaler: Scaler::new(), seq: 0, pending: HashMap::new(), times: VecDeque::new(), desc: 0, sets: Vec::new(), frame_dur: time::INVALID, pool: 0, invalid: false };
+        st.times = [(1, 0), (2, 40), (3, 100)].map(|(n, ms)| (n, CMTime::new(ms, 1000))).into();
+        // Two pictures of delay, at an uneven rate.
+        let times: Vec<i64> = (-1..=3).map(|n| st.decode_time(n).value).collect();
+        assert_eq!(times, [-80, -40, 0, 40, 100]);
+    }
 }

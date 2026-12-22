@@ -600,6 +600,10 @@ impl Encoder {
                         if p.realtime {
                             ff.opt(priv_, "tune", "zerolatency");
                         }
+                        if name == "libx265" {
+                            // It reports to the app's terminal by default.
+                            ff.opt(priv_, "x265-params", "log-level=error");
+                        }
                     }
                 }
             }

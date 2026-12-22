@@ -27,26 +27,32 @@ pub fn value_time(v: u64) -> Option<CMTime> {
 
 // --- format descriptions of streams ---
 
+/// libavcodec's identifiers of the codecs CoreMedia has codes for.
+const CODECS: [(i32, u32); 16] = [
+    (codec::H264, CODEC_H264),
+    (codec::HEVC, CODEC_HEVC),
+    (codec::VP8, CODEC_VP8),
+    (codec::VP9, CODEC_VP9),
+    (codec::AV1, CODEC_AV1),
+    (codec::MJPEG, CODEC_JPEG),
+    (codec::AAC, F_AAC),
+    (codec::MP3, F_MP3),
+    (codec::MP2, F_MP2),
+    (codec::OPUS, F_OPUS),
+    (codec::FLAC, F_FLAC),
+    (codec::ALAC, F_ALAC),
+    (codec::AC3, F_AC3),
+    (codec::EAC3, F_EAC3),
+    (codec::PCM_MULAW, F_ULAW),
+    (codec::PCM_ALAW, F_ALAW),
+];
 fn four_cc(codec_id: i32) -> Option<u32> {
-    Some(match codec_id {
-        codec::H264 => CODEC_H264,
-        codec::HEVC => CODEC_HEVC,
-        codec::VP8 => CODEC_VP8,
-        codec::VP9 => CODEC_VP9,
-        codec::AV1 => CODEC_AV1,
-        codec::MJPEG => CODEC_JPEG,
-        codec::AAC => F_AAC,
-        codec::MP3 => F_MP3,
-        codec::MP2 => F_MP2,
-        codec::OPUS => F_OPUS,
-        codec::FLAC => F_FLAC,
-        codec::ALAC => F_ALAC,
-        codec::AC3 => F_AC3,
-        codec::EAC3 => F_EAC3,
-        codec::PCM_MULAW => F_ULAW,
-        codec::PCM_ALAW => F_ALAW,
-        _ => return None,
-    })
+    CODECS.iter().find(|c| c.0 == codec_id).map(|c| c.1)
+}
+pub fn codec_for(four_cc: u32) -> Option<i32> {
+    // HEVC with parameter sets in the stream shares the codec.
+    let four_cc = if four_cc == crate::format::CODEC_HEVC_HEV1 { CODEC_HEVC } else { four_cc };
+    CODECS.iter().find(|c| c.1 == four_cc).map(|c| c.0)
 }
 
 /// The stream's PCM layout, for uncompressed audio (libavcodec's `AV_CODEC_ID_PCM_*`).
