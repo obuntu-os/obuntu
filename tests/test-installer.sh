@@ -667,5 +667,11 @@ for f in grub.cfg grub-server.cfg; do grep -q 'subiquity-storage-version=2' "${R
 ! grep -qiE 'hyprland|graphical' "${ROOT_DIR}/iso/grub/grub-server.cfg" || fail "grub-server.cfg mentions the desktop"
 mkdir -p "${WORK}/isoroot"; echo server >"${WORK}/isoroot/obuntu-edition"
 grep -q 'obuntu-edition' "${ROOT_DIR}/iso/installer/launch.sh" && pass "boot menu and launcher use the text installer" || fail "launch.sh ignores the edition"
+echo "--- fail2ban can really block ---"
+# Its bans run `nft`; the package that has it is only a recommendation, which Obuntu never installs.
+grep -qx nftables <<<"$(bash "${ROOT_DIR}/scripts/install-obuntu-overlay.sh" --print-packages amd64 all core)" || fail "installs fail2ban without nftables"
+grep -qE '^ +"depends": "bash, .*nftables' "${ROOT_DIR}/scripts/build-obuntu-debs.sh" || fail "obuntu-core must bring nftables to machines already installed"
+for f in obuntu-customize.sh obuntu-repair.sh; do grep -q 'fail2ban nftables' "${ROOT_DIR}/scripts/${f}" || fail "${f}: no nftables"; done
+pass "nftables comes with fail2ban everywhere"
 
 echo "=== GUIDED INSTALLER TESTS PASSED ==="
