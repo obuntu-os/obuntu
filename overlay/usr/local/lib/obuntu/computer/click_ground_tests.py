@@ -119,6 +119,11 @@ class GroundTests(unittest.TestCase):
         self.assertEqual(CG.outcome({"effect": "no_effect", "confidence": 0.5}, None, None), ("unknown", "cannot_tell"))
         self.assertEqual(CG.outcome({"effect": "worked", "not_progress": 0.9}, None, None), ("worked", "wrong_effect"))
         self.assertEqual(CG.outcome({"effect": "error"}, None, None), ("error", "actuator"))
+        # element-list-only change, pixels still: not a press (logged "worked" before, on clicks that hit empty space)
+        tree_only = {"effect": "worked", "confidence": 0.8, "signals": {"elements_added": 1, "screen_changed": True}}
+        self.assertEqual(CG.outcome(tree_only, False, False), ("no_effect", "no_change"))
+        self.assertEqual(CG.outcome(tree_only, None, None), ("worked", ""))          # no pixel evidence: trust it
+        self.assertEqual(CG.outcome(dict(tree_only, signals={"title_changed": True}), False, False), ("worked", ""))
 
     def test_region_change(self):
         a = [10] * 256
@@ -213,6 +218,15 @@ class LoopTests(unittest.TestCase):
         self.assertEqual((rows[0]["how"], rows[0]["hit"]["id"], rows[0]["mode"]), ("raw", "b1", "off"))
         self.assertEqual(rows[1]["check"], "no_effect")   # the fake screen never changes
         self.assertEqual(len([c for c in act.calls if c[0] in ("click", "click_element")]), 1, "off never retries")
+
+    def test_every_model_turn_logs_where_its_time_went(self):
+        res, _act, _rows = run_loop(screen(TOOLBAR), [{"content": [tool("t1", "left_click", {"coordinate": [503, 127]})],
+                                                      "stop_reason": "tool_use"}, END], "off")
+        rows = [json.loads(x) for x in (PL.TASKS_DIR / res["task_id"] / "timing.jsonl").read_text().splitlines()]
+        self.assertGreaterEqual(len(rows), 1)
+        self.assertEqual(rows[0]["actions"], 1)
+        for k in ("observe_ms", "think_ms", "act_ms"):
+            self.assertGreaterEqual(rows[0][k], 0)
 
     def test_snap_moves_a_near_miss_onto_the_element(self):
         res, act, rows = run_loop(screen(TOOLBAR), [{"content": [tool("t1", "left_click", {"coordinate": [515, 136]})],
