@@ -5,6 +5,7 @@
 pub mod speech;
 pub mod util;
 pub mod v4l2;
+pub mod writer;
 
 pub mod asset;
 pub mod audioapp;
@@ -16,6 +17,7 @@ pub mod constants;
 pub mod devices;
 pub mod display;
 pub mod flite;
+pub mod mux;
 pub mod photo;
 pub mod privacy;
 pub mod reader;
@@ -65,6 +67,9 @@ const CLASSES: &[(&str, &str)] = &[
     ("_OBJC_CLASS_$_AVSpeechSynthesisVoice", "_OBJC_METACLASS_$_AVSpeechSynthesisVoice"),
     ("_OBJC_CLASS_$_AVSpeechUtterance", "_OBJC_METACLASS_$_AVSpeechUtterance"),
     ("_OBJC_CLASS_$_AVSpeechSynthesizer", "_OBJC_METACLASS_$_AVSpeechSynthesizer"),
+    ("_OBJC_CLASS_$_AVAssetWriter", "_OBJC_METACLASS_$_AVAssetWriter"),
+    ("_OBJC_CLASS_$_AVAssetWriterInput", "_OBJC_METACLASS_$_AVAssetWriterInput"),
+    ("_OBJC_CLASS_$_AVAssetWriterInputPixelBufferAdaptor", "_OBJC_METACLASS_$_AVAssetWriterInputPixelBufferAdaptor"),
 ];
 
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
@@ -77,6 +82,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         reader::register();
         buffers::register();
         speech::register();
+        writer::register();
         devices::register();
         capture::register();
         photo::register();
