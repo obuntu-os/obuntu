@@ -25,7 +25,7 @@ pub mod types;
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub use published::set_published_change_observer;
+pub use published::{notify_change_observer, set_published_change_observer};
 use std::collections::HashMap;
 
 /// Every generic publisher and subscriber struct.
