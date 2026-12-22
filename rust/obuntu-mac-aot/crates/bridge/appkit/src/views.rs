@@ -46,7 +46,9 @@ extern "C" fn responder_next(obj: *mut c_void, _sel: *const c_char) -> *mut c_vo
     }
     let view_cls = objc_getClass(c"NSView".as_ptr());
     if !view_cls.is_null() && obuntu_abi_objc::dispatch::objc_opt_isKindOfClass(obj, view_cls) {
-        return objc_msgSend(obj, intern_sel("superview"), 0, 0, 0, 0);
+        let sup = objc_msgSend(obj, intern_sel("superview"), 0, 0, 0, 0);
+        // After the topmost view comes its window.
+        return if sup.is_null() { resolve_window_for_view(obj as usize) } else { sup };
     }
     std::ptr::null_mut()
 }
@@ -570,7 +572,7 @@ pub(crate) fn resolve_window_for_view(view: usize) -> *mut c_void {
     }
     let wins = crate::window::windows().lock().unwrap();
     for (&wptr, ws) in wins.iter() {
-        if ws.content_view == cur || ws.content_view == view {
+        if ws.frame_view == cur || ws.content_view == cur || ws.content_view == view {
             return wptr as *mut c_void;
         }
     }
@@ -585,6 +587,7 @@ pub(crate) fn attach_content_view_to_window(
     new_view: *mut c_void,
     frame: CGRect,
 ) {
+    let frame_view = crate::window::windows().lock().unwrap().get(&(win as usize)).map_or(0, |w| w.frame_view);
     let will_move_win = intern_sel("viewWillMoveToWindow:");
     let did_move_win = intern_sel("viewDidMoveToWindow");
 
@@ -599,6 +602,12 @@ pub(crate) fn attach_content_view_to_window(
                 if let Some(vs) = st.views.get_mut(&v) {
                     vs.window = 0;
                 }
+            }
+            if let Some(vs) = st.views.get_mut(&old_view) {
+                vs.superview = 0;
+            }
+            if let Some(f) = st.views.get_mut(&frame_view) {
+                f.subviews.retain(|&s| s != old_view);
             }
         }
         for &v in &old_sub {
@@ -624,8 +633,13 @@ pub(crate) fn attach_content_view_to_window(
                     vs.window = win as usize;
                 }
             }
-            if let Some(vs) = st.views.get_mut(&new_ptr) {
-                vs.superview = 0;
+            let from = st.views.get_mut(&new_ptr).map_or(0, |vs| std::mem::replace(&mut vs.superview, frame_view));
+            if let Some(p) = st.views.get_mut(&from) {
+                p.subviews.retain(|&s| s != new_ptr);
+            }
+            if let Some(f) = st.views.get_mut(&frame_view) {
+                // Behind whatever the app put beside it.
+                f.subviews.insert(0, new_ptr);
             }
         }
         change_view_frame(new_view, frame);
@@ -915,6 +929,12 @@ fn view_remove_from_superview_impl(child: *mut c_void) {
         }
         removed
     };
+    if let Some(ws) = crate::window::windows().lock().unwrap().get_mut(&(old_win as usize)) {
+        if ws.content_view == c_ptr {
+            ws.content_view = 0;
+        }
+        ws.dirty = true;
+    }
     objc_msgSend(child, intern_sel("viewDidMoveToSuperview"), 0, 0, 0, 0);
     if !old_win.is_null() {
         let did_move_win = intern_sel("viewDidMoveToWindow");
@@ -1014,27 +1034,63 @@ extern "C" fn view_frame_stret(sret: *mut c_void, obj: *mut c_void, _: *const c_
     sret
 }
 
-fn view_window_origin(view: usize) -> (f64, f64) {
-    if view == 0 {
-        return (0.0, 0.0);
-    }
-    let st = store().lock().unwrap();
-    let mut cur = view;
-    let mut ox = 0.0;
-    let mut oy = 0.0;
-    for _ in 0..64 {
-        let Some(v) = st.views.get(&cur) else { break; };
-        if v.superview == 0 {
-            break;
-        }
-        ox += v.frame.origin.x;
-        oy += v.frame.origin.y;
-        cur = v.superview;
-    }
-    (ox, oy)
+/// How one axis of a view's own coordinates maps to its window's: `window = at + by * local`.
+#[derive(Clone, Copy)]
+struct Axis {
+    at: f64,
+    by: f64,
 }
 
-fn view_bounds_rect(view: usize) -> CGRect {
+impl Axis {
+    const SAME: Self = Self { at: 0.0, by: 1.0 };
+    fn out(self, v: f64) -> f64 {
+        self.at + self.by * v
+    }
+    fn back(self, v: f64) -> f64 {
+        (v - self.at) / self.by
+    }
+    /// `self` seen through the axis it is measured on.
+    fn within(self, outer: Self) -> Self {
+        Self { at: outer.out(self.at), by: self.by * outer.by }
+    }
+}
+
+/// Maps a view's coordinates to its window's (or, outside a window, to those its topmost
+/// superview is placed in), through every frame, bounds and flipped view on the way.
+/// No view stands for the window itself, as in `convertPoint:toView:nil`.
+fn view_to_window(view: usize) -> (Axis, Axis) {
+    let (mut x, mut y) = (Axis::SAME, Axis::SAME);
+    let mut cur = view;
+    while cur != 0 {
+        let Some((f, b, sup)) = store().lock().unwrap().views.get(&cur).map(|v| (v.frame, v.bounds, v.superview)) else { break };
+        let b = b.unwrap_or(CGRect::new(0.0, 0.0, f.size.width, f.size.height));
+        let scale = |f: f64, b: f64| if f > 0.0 && b > 0.0 { f / b } else { 1.0 };
+        let (sx, sy) = (scale(f.size.width, b.size.width), scale(f.size.height, b.size.height));
+        let flipped = crate::state::view_is_flipped(cur);
+        let up_flipped = sup != 0 && crate::state::view_is_flipped(sup);
+        x = x.within(Axis { at: f.origin.x - b.origin.x * sx, by: sx });
+        y = y.within(if flipped == up_flipped {
+            Axis { at: f.origin.y - b.origin.y * sy, by: sy }
+        } else {
+            Axis { at: f.origin.y + f.size.height + b.origin.y * sy, by: -sy }
+        });
+        cur = sup;
+    }
+    (x, y)
+}
+
+pub(crate) fn convert_point(p: CGPoint, from: usize, to: usize) -> CGPoint {
+    let ((fx, fy), (tx, ty)) = (view_to_window(from), view_to_window(to));
+    CGPoint { x: tx.back(fx.out(p.x)), y: ty.back(fy.out(p.y)) }
+}
+
+pub(crate) fn convert_rect(r: CGRect, from: usize, to: usize) -> CGRect {
+    let a = convert_point(r.origin, from, to);
+    let b = convert_point(CGPoint { x: r.origin.x + r.size.width, y: r.origin.y + r.size.height }, from, to);
+    CGRect::new(a.x.min(b.x), a.y.min(b.y), (b.x - a.x).abs(), (b.y - a.y).abs())
+}
+
+pub(crate) fn view_bounds_rect(view: usize) -> CGRect {
     store()
         .lock()
         .unwrap()
@@ -1048,24 +1104,6 @@ fn view_bounds_rect(view: usize) -> CGRect {
             }
         })
         .unwrap_or_else(|| CGRect::new(0.0, 0.0, 1280.0, 720.0))
-}
-
-fn sanitize_convert_rect(r: CGRect, fallback: CGRect) -> CGRect {
-    if r.origin.x.is_finite()
-        && r.origin.y.is_finite()
-        && r.size.width.is_finite()
-        && r.size.height.is_finite()
-        && r.origin.x.abs() <= 32768.0
-        && r.origin.y.abs() <= 32768.0
-        && r.size.width > 0.0
-        && r.size.height > 0.0
-        && r.size.width <= 16384.0
-        && r.size.height <= 16384.0
-    {
-        r
-    } else {
-        fallback
-    }
 }
 
 fn backing_scale_for_view(obj: *mut c_void) -> f64 {
@@ -1087,75 +1125,20 @@ fn backing_scale_for_view(obj: *mut c_void) -> f64 {
     1.0
 }
 
-extern "C" fn view_convert_rect_to_view(
-    obj: *mut c_void,
-    _: *const c_char,
-    rect: CGRect,
-    to_view: *mut c_void,
-) -> CGRect {
-    let r = sanitize_convert_rect(rect, view_bounds_rect(obj as usize));
-    let (wx, wy) = view_window_origin(obj as usize);
-    let (tx, ty) = if to_view.is_null() {
-        (0.0, 0.0)
-    } else {
-        view_window_origin(to_view as usize)
-    };
-    CGRect::new(r.origin.x + wx - tx, r.origin.y + wy - ty, r.size.width, r.size.height)
+extern "C" fn view_convert_rect_to_view(obj: *mut c_void, _: *const c_char, rect: CGRect, to_view: *mut c_void) -> CGRect {
+    convert_rect(rect, obj as usize, to_view as usize)
 }
 
-extern "C" fn view_convert_rect_from_view(
-    obj: *mut c_void,
-    _: *const c_char,
-    rect: CGRect,
-    from_view: *mut c_void,
-) -> CGRect {
-    let fallback = if !from_view.is_null() {
-        view_bounds_rect(from_view as usize)
-    } else {
-        view_bounds_rect(obj as usize)
-    };
-    let r = sanitize_convert_rect(rect, fallback);
-    let (wx, wy) = view_window_origin(obj as usize);
-    let (fx, fy) = if from_view.is_null() {
-        (0.0, 0.0)
-    } else {
-        view_window_origin(from_view as usize)
-    };
-    CGRect::new(r.origin.x + fx - wx, r.origin.y + fy - wy, r.size.width, r.size.height)
+extern "C" fn view_convert_rect_from_view(obj: *mut c_void, _: *const c_char, rect: CGRect, from_view: *mut c_void) -> CGRect {
+    convert_rect(rect, from_view as usize, obj as usize)
 }
 
-extern "C" fn view_convert_point_to_view(
-    obj: *mut c_void,
-    _: *const c_char,
-    pt: CGPoint,
-    to_view: *mut c_void,
-) -> CGPoint {
-    let x = if pt.x.is_finite() { pt.x } else { 0.0 };
-    let y = if pt.y.is_finite() { pt.y } else { 0.0 };
-    let (wx, wy) = view_window_origin(obj as usize);
-    let (tx, ty) = if to_view.is_null() {
-        (0.0, 0.0)
-    } else {
-        view_window_origin(to_view as usize)
-    };
-    CGPoint { x: x + wx - tx, y: y + wy - ty }
+extern "C" fn view_convert_point_to_view(obj: *mut c_void, _: *const c_char, pt: CGPoint, to_view: *mut c_void) -> CGPoint {
+    convert_point(pt, obj as usize, to_view as usize)
 }
 
-extern "C" fn view_convert_point_from_view(
-    obj: *mut c_void,
-    _: *const c_char,
-    pt: CGPoint,
-    from_view: *mut c_void,
-) -> CGPoint {
-    let x = if pt.x.is_finite() { pt.x } else { 0.0 };
-    let y = if pt.y.is_finite() { pt.y } else { 0.0 };
-    let (wx, wy) = view_window_origin(obj as usize);
-    let (fx, fy) = if from_view.is_null() {
-        (0.0, 0.0)
-    } else {
-        view_window_origin(from_view as usize)
-    };
-    CGPoint { x: x + fx - wx, y: y + fy - wy }
+extern "C" fn view_convert_point_from_view(obj: *mut c_void, _: *const c_char, pt: CGPoint, from_view: *mut c_void) -> CGPoint {
+    convert_point(pt, from_view as usize, obj as usize)
 }
 
 extern "C" fn view_convert_rect_to_backing(
@@ -1163,7 +1146,7 @@ extern "C" fn view_convert_rect_to_backing(
     _: *const c_char,
     rect: CGRect,
 ) -> CGRect {
-    let r = sanitize_convert_rect(rect, view_bounds_rect(obj as usize));
+    let r = rect;
     let scale = backing_scale_for_view(obj);
     CGRect::new(r.origin.x * scale, r.origin.y * scale, r.size.width * scale, r.size.height * scale)
 }
@@ -1173,7 +1156,7 @@ extern "C" fn view_convert_rect_from_backing(
     _: *const c_char,
     rect: CGRect,
 ) -> CGRect {
-    let r = sanitize_convert_rect(rect, view_bounds_rect(obj as usize));
+    let r = rect;
     let scale = backing_scale_for_view(obj);
     CGRect::new(r.origin.x / scale, r.origin.y / scale, r.size.width / scale, r.size.height / scale)
 }
@@ -1442,6 +1425,13 @@ extern "C" fn view_subviews_imp(obj: *mut c_void, _: *const c_char, _: usize, _:
     nsarray_from_vec(subs)
 }
 
+/// `-mouse:inRect:`: the top edge counts as inside in a flipped view, the bottom one otherwise.
+extern "C" fn view_mouse_in_rect(obj: *mut c_void, _: *const c_char, p: CGPoint, r: CGRect) -> bool {
+    let (top, bottom) = (r.origin.y, r.origin.y + r.size.height);
+    let y_inside = if crate::state::view_is_flipped(obj as usize) { p.y >= top && p.y < bottom } else { p.y > top && p.y <= bottom };
+    p.x >= r.origin.x && p.x < r.origin.x + r.size.width && y_inside
+}
+
 extern "C" fn view_is_hidden(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let h = store().lock().unwrap().views.get(&(obj as usize)).map(|v| v.hidden).unwrap_or(false);
     usize::from(h) as *mut c_void
@@ -1533,7 +1523,7 @@ pub fn mark_window_of_view_dirty(view: usize) {
     }
     if let Ok(mut wins) = crate::window::windows().lock() {
         for ws in wins.values_mut() {
-            if ws.content_view == root {
+            if ws.frame_view == root || ws.content_view == root {
                 ws.dirty = true;
             }
         }
@@ -1944,6 +1934,7 @@ pub fn register_view_classes() -> ViewClasses {
     add_method(view, "setNeedsDisplay:", view_set_needs_display as *const c_void);
     add_method(view, "drawRect:", crate::state::view_draw_rect_base as *const c_void);
     add_method(view, "setHidden:", view_set_hidden as *const c_void);
+    add_method(view, "mouse:inRect:", view_mouse_in_rect as *const c_void);
     add_method(view, "isHidden", view_is_hidden as *const c_void);
     add_method(view, "isHiddenOrHasHiddenAncestor", view_is_hidden_or_has_hidden_ancestor as *const c_void);
     add_method(view, "postsFrameChangedNotifications", view_posts_frame_changed as *const c_void);
@@ -1995,6 +1986,7 @@ pub fn register_view_classes() -> ViewClasses {
     add_method(ns_box, "setTitle:", view_set_string_or_title as *const c_void);
     add_method(ns_box, "setFillColor:", view_set_bg_color as *const c_void);
 
+    reg_class("NSThemeFrame", view);
     let scroll_view = reg_class("NSScrollView", view);
     add_method(scroll_view, "setDocumentView:", scroll_set_doc as *const c_void);
 

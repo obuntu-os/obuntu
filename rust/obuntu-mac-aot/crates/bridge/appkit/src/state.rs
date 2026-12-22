@@ -387,7 +387,7 @@ pub fn dump_view_tree(view_ptr: usize, depth: usize) {
 /// `drawRect:` that `NSView` itself implements: drawing nothing.
 pub extern "C" fn view_draw_rect_base(_: *mut c_void, _: *const c_char, _r: CGRect) {}
 
-fn view_is_flipped(view: usize) -> bool {
+pub(crate) fn view_is_flipped(view: usize) -> bool {
     objc_msgSend(view as *mut c_void, intern_sel("isFlipped"), 0, 0, 0, 0) as usize & 0xff != 0
 }
 
@@ -488,6 +488,10 @@ fn render_view(view_ptr: usize, ctx: &mut CGContext, parent: Option<(f64, bool)>
 
     if v.clips_to_bounds {
         ctx.clip_to_rect(local);
+    }
+    // Bounds that start elsewhere scroll what is inside.
+    if let Some(b) = v.bounds {
+        ctx.translate_ctm(-b.origin.x, if flipped { -b.origin.y } else { b.origin.y });
     }
     if v.document_view != 0 {
         render_view(v.document_view, ctx, Some((h, flipped)));

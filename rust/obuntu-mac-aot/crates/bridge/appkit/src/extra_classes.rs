@@ -1108,6 +1108,15 @@ extern "C" fn ta_init(obj: *mut c_void, _: *const c_char, opts: usize, owner: us
     extra().lock().unwrap().tracking_areas.insert(obj as usize, (rect, opts, owner, info));
     obj
 }
+pub fn tracking_area_rect(area: usize) -> CGRect {
+    extra().lock().unwrap().tracking_areas.get(&area).map_or(CGRect::new(0.0, 0.0, 0.0, 0.0), |v| v.0)
+}
+extern "C" fn ta_rect(obj: *mut c_void, _: *const c_char) -> CGRect {
+    tracking_area_rect(obj as usize)
+}
+extern "C" fn ta_user_info(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+    extra().lock().unwrap().tracking_areas.get(&(obj as usize)).map_or(0, |v| v.3) as *mut c_void
+}
 extern "C" fn ta_options(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().tracking_areas.get(&(obj as usize)).map(|v| v.1).unwrap_or(0) as *mut c_void
 }
@@ -1479,6 +1488,8 @@ pub fn register_extra_classes(
     let tracking_area = reg_class("NSTrackingArea", ns_obj);
     add_method(tracking_area, "initWithRect:options:owner:userInfo:", ta_init as *const c_void);
     add_method(tracking_area, "options", ta_options as *const c_void);
+    add_method(tracking_area, "rect", ta_rect as *const c_void);
+    add_method(tracking_area, "userInfo", ta_user_info as *const c_void);
     add_method(tracking_area, "owner", ta_owner as *const c_void);
 
     let cursor = reg_class("NSCursor", ns_obj);

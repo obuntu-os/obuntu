@@ -573,6 +573,64 @@ extern "C" fn fm_default(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_
 extern "C" fn fm_exists(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> bool {
     nsstring_to_string(path).is_some_and(|p| Path::new(&p).exists())
 }
+fn can_access(path: *const c_void, mode: i32) -> bool {
+    unsafe extern "C" {
+        fn access(path: *const c_char, mode: i32) -> i32;
+    }
+    nsstring_to_string(path).and_then(|p| std::ffi::CString::new(p).ok()).is_some_and(|p| unsafe { access(p.as_ptr(), mode) } == 0)
+}
+extern "C" fn fm_readable(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> bool {
+    can_access(path, 4)
+}
+extern "C" fn fm_writable(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> bool {
+    can_access(path, 2)
+}
+extern "C" fn fm_executable(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> bool {
+    can_access(path, 1)
+}
+/// Removing an entry takes writing its folder, and in a sticky one owning either.
+extern "C" fn fm_deletable(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some(p) = nsstring_to_string(path) else { return false };
+    let p = Path::new(&p);
+    let parent = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let (Ok(item), Ok(folder)) = (std::fs::symlink_metadata(p), std::fs::metadata(parent)) else { return false };
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    let me = unsafe { geteuid() };
+    let folder_path = nsstring_from_str(&parent.to_string_lossy());
+    let writable = can_access(folder_path, 2 | 1);
+    objc_release(folder_path);
+    writable && (folder.mode() & 0o1000 == 0 || me == 0 || item.uid() == me || folder.uid() == me)
+}
+
+// NSDictionary (NSFileAttributes): named access to what `attributesOfItemAtPath:` returns.
+fn file_attribute(dict: *const c_void, key: &str) -> *mut c_void {
+    let k = nsstring_from_str(key);
+    let v = objc_msgSend(dict as *mut c_void, intern_sel("objectForKey:"), k as usize, 0, 0, 0);
+    objc_release(k);
+    v
+}
+macro_rules! file_attributes {
+    ($($name:ident = $key:literal;)*) => {$(
+        extern "C" fn $name(dict: *const c_void, _sel: *const c_char) -> *mut c_void {
+            file_attribute(dict, $key)
+        }
+    )*};
+}
+file_attributes! {
+    attr_creation_date = "NSFileCreationDate";
+    attr_modification_date = "NSFileModificationDate";
+    attr_type = "NSFileType";
+}
+extern "C" fn attr_size(dict: *const c_void, _sel: *const c_char) -> u64 {
+    objc_msgSend(file_attribute(dict, "NSFileSize"), intern_sel("unsignedLongLongValue"), 0, 0, 0, 0) as u64
+}
+extern "C" fn attr_permissions(dict: *const c_void, _sel: *const c_char) -> usize {
+    objc_msgSend(file_attribute(dict, "NSFilePosixPermissions"), intern_sel("unsignedIntegerValue"), 0, 0, 0, 0) as usize
+}
+
 extern "C" fn fm_exists_dir(_obj: *const c_void, _sel: *const c_char, path: *const c_void, is_dir: *mut bool) -> bool {
     let Some(p) = nsstring_to_string(path) else { return false };
     match std::fs::metadata(&p) {
@@ -2024,6 +2082,16 @@ pub fn register_system_classes() {
     let fm = define_class::<FileManagerData>("NSFileManager", std::ptr::null());
     add_class_method(fm, "defaultManager", fm_default as *const c_void);
     add_method(fm, "fileExistsAtPath:", fm_exists as *const c_void);
+    add_method(fm, "isReadableFileAtPath:", fm_readable as *const c_void);
+    add_method(fm, "isWritableFileAtPath:", fm_writable as *const c_void);
+    add_method(fm, "isExecutableFileAtPath:", fm_executable as *const c_void);
+    add_method(fm, "isDeletableFileAtPath:", fm_deletable as *const c_void);
+    let dict = crate::payload::get_class("NSDictionary") as *mut ObjcClass;
+    add_method(dict, "fileCreationDate", attr_creation_date as *const c_void);
+    add_method(dict, "fileModificationDate", attr_modification_date as *const c_void);
+    add_method(dict, "fileType", attr_type as *const c_void);
+    add_method(dict, "fileSize", attr_size as *const c_void);
+    add_method(dict, "filePosixPermissions", attr_permissions as *const c_void);
     add_method(fm, "fileExistsAtPath:isDirectory:", fm_exists_dir as *const c_void);
     add_method(fm, "createDirectoryAtPath:withIntermediateDirectories:attributes:error:", fm_create_dir as *const c_void);
     add_method(fm, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", fm_create_dir_url as *const c_void);

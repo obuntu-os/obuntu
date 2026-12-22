@@ -13,6 +13,7 @@ pub mod cg_path;
 pub mod cg_pdf;
 pub mod context;
 pub mod glyphs;
+pub mod input_state;
 pub mod pixel_format;
 pub mod raster;
 pub mod ct_font;
@@ -595,10 +596,6 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CGColorSpaceGetName", cg_colorspace::cg_color_space_get_name as *const () as usize),
         ("_CGColorSpaceCopyPropertyList", cg_colorspace::cg_color_space_copy_property_list as *const () as usize),
         ("_CGDisplayModeCopyPixelEncoding", cg_null_1 as *const () as usize),
-        ("_CGEventSourceKeyState", cg_display_false as *const () as usize),
-        ("_CGEventSourceButtonState", cg_display_false as *const () as usize),
-        ("_CGEventSourceFlagsState", cg_display_zero as *const () as usize),
-        ("_CGEventSourceSecondsSinceLastEventType", cg_display_rotation as *const () as usize),
         ("_CGWindowListCopyWindowInfo", cg_null_1 as *const () as usize),
         ("_CGDisplayRotation", cg_display_rotation as *const () as usize),
         ("_CGDisplayCopyColorSpace", cg_display_copy_colorspace as *const () as usize),
@@ -619,6 +616,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CGColorSpaceGetModel", cg_colorspace::cg_color_space_get_model as *const () as usize),
     ];
     for &(k, v) in entries { syms.insert(k, v); }
+    syms.extend(input_state::symbols());
     syms.insert("_CTFontCreateWithName", ct_font_create_with_name as *const () as usize);
     syms.insert("_CTFontCreateUIFontForLanguage", ct_font_create_ui as *const () as usize);
     syms.insert("_CTFontCopyFamilyName", ct_font_copy_name as *const () as usize);

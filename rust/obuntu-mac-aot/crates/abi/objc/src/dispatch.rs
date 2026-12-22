@@ -27,6 +27,11 @@ pub type GuestImpHook = fn(
 
 static GUEST_IMP_HOOK: AtomicUsize = AtomicUsize::new(0);
 
+/// Whether apps' methods run through a hook instead of being called directly (arm64 code).
+pub fn guest_imps_are_hooked() -> bool {
+    GUEST_IMP_HOOK.load(Ordering::Acquire) != 0
+}
+
 pub fn register_guest_imp_hook(hook: GuestImpHook) {
     GUEST_IMP_HOOK.store(hook as usize, Ordering::Release);
 }
@@ -117,7 +122,7 @@ pub(crate) fn dispatch_imp(
 ) -> *mut c_void {
     if imp.is_null() {
         report_unrecognized(target, sel);
-        return std::ptr::null_mut();
+        return crate::forward::forward_from_host(target, sel, [a0, a1, a2, a3]);
     }
     let hook_ptr = GUEST_IMP_HOOK.load(Ordering::Acquire);
     if hook_ptr != 0 {
@@ -325,7 +330,11 @@ extern "C" fn resolve_objc_imp_x64_tagged(
         eprintln!("[{tag}] [{cname} {sname}] imp={imp:p}");
     }
     if imp.is_null() {
-        report_unrecognized(target, sel);
+        let forward = crate::forward::forwarding_imp(cls, is_stret != 0);
+        if forward.is_null() {
+            report_unrecognized(target, sel);
+        }
+        return forward;
     }
     imp
 }
@@ -1214,7 +1223,17 @@ pub extern "C" fn objc_opt_isKindOfClass(obj: *const c_void, target_cls: *const 
 }
 
 pub extern "C" fn objc_opt_respondsToSelector(obj: *const c_void, sel: *const c_char) -> bool {
-    !obj.is_null() && class_respondsToSelector(object_getClass(obj), sel)
+    if obj.is_null() {
+        return false;
+    }
+    let cls = object_getClass(obj);
+    // A proxy answers for the object behind it.
+    let asked = intern_sel("respondsToSelector:");
+    let imp = class_getMethodImplementation(cls, asked);
+    if imp.is_null() || imp == crate::runtime::nsobject_responds_to as *const c_void {
+        return class_respondsToSelector(cls, sel);
+    }
+    objc_msgSend(obj as *mut c_void, asked, sel as usize, 0, 0, 0) as usize & 0xff != 0
 }
 
 /// `OBUNTU_MAC_TRACE_UNRECOGNIZED=1`: reports each `-[Class selector]` with no implementation

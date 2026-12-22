@@ -456,7 +456,7 @@ extern "C" fn nsobject_instance_method_for_selector(cls: *const c_void, _sel: *c
     crate::runtime::class_getMethodImplementation(cls as *const ObjcClass, query) as *mut c_void
 }
 
-extern "C" fn nsobject_responds_to(obj: *const c_void, _sel: *const c_char, query: *const c_char) -> bool {
+pub(crate) extern "C" fn nsobject_responds_to(obj: *const c_void, _sel: *const c_char, query: *const c_char) -> bool {
     let cls = object_getClass(obj);
     let ok = class_respondsToSelector(cls, query);
     static TRACE: OnceLock<bool> = OnceLock::new();
@@ -528,6 +528,18 @@ pub extern "C" fn objc_allocateClassPair(
     if let Ok(mut reg) = registry().write() {
         reg.known_ptrs.insert(meta as usize);
         reg.known_ptrs.insert(cls as usize);
+    }
+    cls
+}
+
+/// A class with no superclass, whose class methods fall back to its instance ones.
+pub fn objc_allocateRootClass(name: *const c_char) -> *mut ObjcClass {
+    let name = unsafe { CStr::from_ptr(name).to_string_lossy().into_owned() };
+    let meta = new_class_box(ns_object_metaclass(), std::ptr::null(), name.clone(), std::mem::size_of::<ObjcClass>(), true);
+    let cls = new_class_box(meta, std::ptr::null(), name, std::mem::size_of::<ObjcObject>(), false);
+    unsafe { (*meta).superclass = cls };
+    if let Ok(mut reg) = registry().write() {
+        reg.known_ptrs.extend([meta as usize, cls as usize]);
     }
     cls
 }

@@ -9,11 +9,11 @@ use crate::payload::{
 };
 use crate::strings::{format_nsstring, nsstring_from_str, nsstring_to_string};
 use crate::url_date::{nsdate_from_unix_secs, nsdate_to_unix_secs};
-use obuntu_abi_objc::runtime::{objc_msgSend, objc_opt_isKindOfClass, objc_release, objc_retain, ObjcClass};
+use obuntu_abi_objc::runtime::{objc_opt_isKindOfClass, objc_release, objc_retain, ObjcClass};
 use obuntu_abi_objc::selector::sel_getName;
 use obuntu_abi_objc::sync_eh::objc_exception_throw;
 use std::collections::HashMap;
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::{c_char, c_void, CStr};
 use std::sync::{Mutex, OnceLock};
 
 static NS_ERROR_CLS: OnceLock<usize> = OnceLock::new();
@@ -24,8 +24,6 @@ static NS_DATECOMP_CLS: OnceLock<usize> = OnceLock::new();
 static NS_CALENDAR_CLS: OnceLock<usize> = OnceLock::new();
 static NS_CHARSET_CLS: OnceLock<usize> = OnceLock::new();
 static NS_DATEFMT_CLS: OnceLock<usize> = OnceLock::new();
-static NS_METHSIG_CLS: OnceLock<usize> = OnceLock::new();
-static NS_INVOCATION_CLS: OnceLock<usize> = OnceLock::new();
 static NS_APPLEEVENT_CLS: OnceLock<usize> = OnceLock::new();
 
 static CURRENT_ASSERTION_HANDLER: OnceLock<usize> = OnceLock::new();
@@ -1038,195 +1036,6 @@ extern "C" fn df_date_from_string(obj: *const c_void, _sel: *const c_char, s: *c
     }
 }
 
-// --- NSMethodSignature & NSInvocation ---
-
-struct MethodSigData {
-    arg_types: Vec<CString>,
-    ret_type: CString,
-}
-
-fn parse_objc_type_encodings(types: &str) -> (CString, Vec<CString>) {
-    let mut parts: Vec<String> = Vec::new();
-    let bytes = types.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_digit() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let start = i;
-        match bytes[i] {
-            b'^' => {
-                i += 1;
-                if i < bytes.len() { i += 1; }
-            }
-            b'{' | b'[' | b'(' => {
-                let open = bytes[i];
-                let close = match open { b'{' => b'}', b'[' => b']', _ => b')' };
-                let mut depth = 1usize;
-                i += 1;
-                while i < bytes.len() && depth > 0 {
-                    if bytes[i] == open { depth += 1; }
-                    else if bytes[i] == close { depth -= 1; }
-                    i += 1;
-                }
-            }
-            _ => i += 1,
-        }
-        parts.push(types[start..i].to_owned());
-    }
-    let ret = parts.first().cloned().unwrap_or_else(|| "v".into());
-    let args: Vec<CString> = parts
-        .into_iter()
-        .skip(1)
-        .map(|p| CString::new(p).unwrap_or_else(|_| CString::new("@").unwrap()))
-        .collect();
-    let ret_c = CString::new(ret).unwrap_or_else(|_| CString::new("v").unwrap());
-    (ret_c, args)
-}
-
-extern "C" fn sig_with_types(cls: *const ObjcClass, _sel: *const c_char, types: *const c_char) -> *mut c_void {
-    let raw = if types.is_null() {
-        "v@:".to_owned()
-    } else {
-        unsafe { CStr::from_ptr(types).to_string_lossy().into_owned() }
-    };
-    let (ret_type, arg_types) = parse_objc_type_encodings(&raw);
-    alloc_with_payload(cls, MethodSigData { arg_types, ret_type })
-}
-extern "C" fn sig_num_args(obj: *const c_void, _sel: *const c_char) -> usize {
-    unsafe { payload_ref::<MethodSigData>(obj) }.map(|s| s.arg_types.len()).unwrap_or(2)
-}
-extern "C" fn sig_ret_len(obj: *const c_void, _sel: *const c_char) -> usize {
-    unsafe { payload_ref::<MethodSigData>(obj) }
-        .map(|s| if s.ret_type.as_bytes() == b"v" { 0 } else { std::mem::size_of::<usize>() })
-        .unwrap_or(0)
-}
-extern "C" fn sig_ret_type(obj: *const c_void, _sel: *const c_char) -> *const c_char {
-    unsafe { payload_ref::<MethodSigData>(obj) }
-        .map(|s| s.ret_type.as_ptr())
-        .unwrap_or(b"v\0".as_ptr() as *const c_char)
-}
-extern "C" fn sig_arg_type(obj: *const c_void, _sel: *const c_char, idx: usize) -> *const c_char {
-    unsafe { payload_ref::<MethodSigData>(obj) }
-        .and_then(|s| s.arg_types.get(idx))
-        .map(|c| c.as_ptr())
-        .unwrap_or(b"@\0".as_ptr() as *const c_char)
-}
-
-#[derive(Default)]
-struct InvocationData {
-    signature: usize,
-    target: usize,
-    selector: usize,
-    args: [usize; 6],
-    ret_val: usize,
-    retained: bool,
-}
-
-impl Drop for InvocationData {
-    fn drop(&mut self) {
-        if self.signature != 0 {
-            objc_release(self.signature as *mut c_void);
-        }
-    }
-}
-
-extern "C" fn inv_with_sig(cls: *const ObjcClass, _sel: *const c_char, sig: *mut c_void) -> *mut c_void {
-    alloc_with_payload(
-        cls,
-        Mutex::new(InvocationData {
-            signature: if sig.is_null() { 0 } else { objc_retain(sig) as usize },
-            ..InvocationData::default()
-        }),
-    )
-}
-extern "C" fn inv_sig(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
-    unsafe { payload_ref::<Mutex<InvocationData>>(obj) }
-        .map(|m| m.lock().unwrap().signature as *mut c_void)
-        .unwrap_or(std::ptr::null_mut())
-}
-extern "C" fn inv_get_sel(obj: *const c_void, _sel: *const c_char) -> *const c_char {
-    unsafe { payload_ref::<Mutex<InvocationData>>(obj) }
-        .map(|m| m.lock().unwrap().selector as *const c_char)
-        .unwrap_or(std::ptr::null())
-}
-extern "C" fn inv_set_sel(obj: *mut c_void, _sel: *const c_char, new_sel: *const c_char) {
-    if let Some(m) = unsafe { payload_init_if_null::<Mutex<InvocationData>>(obj) } {
-        let mut g = m.lock().unwrap();
-        g.selector = new_sel as usize;
-        g.args[1] = new_sel as usize;
-    }
-}
-extern "C" fn inv_get_target(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
-    unsafe { payload_ref::<Mutex<InvocationData>>(obj) }
-        .map(|m| m.lock().unwrap().target as *mut c_void)
-        .unwrap_or(std::ptr::null_mut())
-}
-extern "C" fn inv_set_target(obj: *mut c_void, _sel: *const c_char, target: *mut c_void) {
-    if let Some(m) = unsafe { payload_init_if_null::<Mutex<InvocationData>>(obj) } {
-        let mut g = m.lock().unwrap();
-        g.target = target as usize;
-        g.args[0] = target as usize;
-    }
-}
-extern "C" fn inv_set_arg(obj: *mut c_void, _sel: *const c_char, arg_loc: *const c_void, idx: usize) {
-    if arg_loc.is_null() || idx >= 6 { return; }
-    let val = unsafe { *(arg_loc as *const usize) };
-    if let Some(m) = unsafe { payload_init_if_null::<Mutex<InvocationData>>(obj) } {
-        let mut g = m.lock().unwrap();
-        g.args[idx] = val;
-        if idx == 0 { g.target = val; }
-        else if idx == 1 { g.selector = val; }
-    }
-}
-extern "C" fn inv_get_arg(obj: *const c_void, _sel: *const c_char, arg_loc: *mut c_void, idx: usize) {
-    if arg_loc.is_null() || idx >= 6 { return; }
-    if let Some(m) = unsafe { payload_ref::<Mutex<InvocationData>>(obj) } {
-        let val = m.lock().unwrap().args[idx];
-        unsafe { *(arg_loc as *mut usize) = val; }
-    }
-}
-extern "C" fn inv_get_ret(obj: *const c_void, _sel: *const c_char, ret_loc: *mut c_void) {
-    if ret_loc.is_null() { return; }
-    if let Some(m) = unsafe { payload_ref::<Mutex<InvocationData>>(obj) } {
-        let val = m.lock().unwrap().ret_val;
-        unsafe { *(ret_loc as *mut usize) = val; }
-    }
-}
-extern "C" fn inv_set_ret(obj: *mut c_void, _sel: *const c_char, ret_loc: *const c_void) {
-    if ret_loc.is_null() { return; }
-    let val = unsafe { *(ret_loc as *const usize) };
-    if let Some(m) = unsafe { payload_init_if_null::<Mutex<InvocationData>>(obj) } {
-        m.lock().unwrap().ret_val = val;
-    }
-}
-extern "C" fn inv_retain_args(obj: *mut c_void, _sel: *const c_char) {
-    if let Some(m) = unsafe { payload_init_if_null::<Mutex<InvocationData>>(obj) } {
-        m.lock().unwrap().retained = true;
-    }
-}
-extern "C" fn inv_args_retained(obj: *const c_void, _sel: *const c_char) -> bool {
-    unsafe { payload_ref::<Mutex<InvocationData>>(obj) }.is_some_and(|m| m.lock().unwrap().retained)
-}
-extern "C" fn inv_invoke(obj: *mut c_void, _sel: *const c_char) {
-    let Some(m) = (unsafe { payload_ref::<Mutex<InvocationData>>(obj) }) else { return };
-    let (target, sel, a0, a1, a2, a3) = {
-        let g = m.lock().unwrap();
-        (g.target, g.selector, g.args[2], g.args[3], g.args[4], g.args[5])
-    };
-    if target != 0 && sel != 0 {
-        let ret = objc_msgSend(target as *mut c_void, sel as *const c_char, a0, a1, a2, a3);
-        m.lock().unwrap().ret_val = ret as usize;
-    }
-}
-extern "C" fn inv_invoke_with_target(obj: *mut c_void, sel: *const c_char, target: *mut c_void) {
-    inv_set_target(obj, sel, target);
-    inv_invoke(obj, sel);
-}
-
 // --- NSAppleEventManager ---
 
 #[derive(Default)]
@@ -1367,30 +1176,7 @@ pub fn register_extra_classes() {
     add_method(df, "dateFromString:", df_date_from_string as *const c_void);
     let _ = NS_DATEFMT_CLS.set(df as usize);
 
-    let sig = define_class::<MethodSigData>("NSMethodSignature", std::ptr::null());
-    add_class_method(sig, "signatureWithObjCTypes:", sig_with_types as *const c_void);
-    add_method(sig, "numberOfArguments", sig_num_args as *const c_void);
-    add_method(sig, "methodReturnLength", sig_ret_len as *const c_void);
-    add_method(sig, "methodReturnType", sig_ret_type as *const c_void);
-    add_method(sig, "getArgumentTypeAtIndex:", sig_arg_type as *const c_void);
-    let _ = NS_METHSIG_CLS.set(sig as usize);
-
-    let inv = define_class::<Mutex<InvocationData>>("NSInvocation", std::ptr::null());
-    add_class_method(inv, "invocationWithMethodSignature:", inv_with_sig as *const c_void);
-    add_method(inv, "methodSignature", inv_sig as *const c_void);
-    add_method(inv, "selector", inv_get_sel as *const c_void);
-    add_method(inv, "setSelector:", inv_set_sel as *const c_void);
-    add_method(inv, "target", inv_get_target as *const c_void);
-    add_method(inv, "setTarget:", inv_set_target as *const c_void);
-    add_method(inv, "setArgument:atIndex:", inv_set_arg as *const c_void);
-    add_method(inv, "getArgument:atIndex:", inv_get_arg as *const c_void);
-    add_method(inv, "getReturnValue:", inv_get_ret as *const c_void);
-    add_method(inv, "setReturnValue:", inv_set_ret as *const c_void);
-    add_method(inv, "retainArguments", inv_retain_args as *const c_void);
-    add_method(inv, "argumentsRetained", inv_args_retained as *const c_void);
-    add_method(inv, "invoke", inv_invoke as *const c_void);
-    add_method(inv, "invokeWithTarget:", inv_invoke_with_target as *const c_void);
-    let _ = NS_INVOCATION_CLS.set(inv as usize);
+    crate::invocation::register();
 
     let aem = define_class::<AppleEventManagerData>("NSAppleEventManager", std::ptr::null());
     add_class_method(aem, "sharedAppleEventManager", aem_shared as *const c_void);
