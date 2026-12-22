@@ -15,6 +15,7 @@ members = [
     "crates/bridge/appkit",
     "crates/bridge/gpu",
     "crates/bridge/audio",
+    "crates/bridge/media",
     "crates/bridge/webkit",
     "crates/bridge/security",
     "crates/bridge/swiftui",
