@@ -13,7 +13,7 @@ use std::ffi::c_void;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-fn symbols() -> &'static HashMap<&'static str, usize> {
+pub(crate) fn symbols() -> &'static HashMap<&'static str, usize> {
     static S: OnceLock<HashMap<&'static str, usize>> = OnceLock::new();
     S.get_or_init(|| {
         let mut s = HashMap::new();
@@ -21,23 +21,23 @@ fn symbols() -> &'static HashMap<&'static str, usize> {
         s
     })
 }
-fn sym(name: &str) -> u64 {
+pub(crate) fn sym(name: &str) -> u64 {
     *symbols().get(name).unwrap_or_else(|| panic!("missing {name}")) as u64
 }
 
 /// A calling convention: how many integer arguments travel in registers.
 #[derive(Clone, Copy, Debug)]
-enum Arch {
+pub(crate) enum Arch {
     Intel,
     Arm,
 }
-const BOTH: [Arch; 2] = [Arch::Intel, Arch::Arm];
+pub(crate) const BOTH: [Arch; 2] = [Arch::Intel, Arch::Arm];
 
 impl Arch {
-    fn call(self, name: &str, self_: u64, out: u64, args: &[u64]) -> SwiftReturn {
+    pub(crate) fn call(self, name: &str, self_: u64, out: u64, args: &[u64]) -> SwiftReturn {
         self.call_fp(name, self_, out, args, &[])
     }
-    fn call_fp(self, name: &str, self_: u64, out: u64, args: &[u64], fps: &[f64]) -> SwiftReturn {
+    pub(crate) fn call_fp(self, name: &str, self_: u64, out: u64, args: &[u64], fps: &[f64]) -> SwiftReturn {
         let f = sym(name);
         match self {
             Arch::Intel if args.len() <= 10 => call_fp(f, self_, out, args, fps),
@@ -897,7 +897,7 @@ fn cancellables_live_in_sets_and_arrays() {
         }
         arch.send(subject, 4);
         assert!(all.iter().all(|(_, log)| ints(log) == [4]), "{arch:?}: kept alive by the collections");
-        let stored = crate::set_ops::elements(&set as *const u64 as u64, rd64(all[0].0));
+        let stored = crate::hash_table::set_elements(&set as *const u64 as u64, rd64(all[0].0));
         assert_eq!(stored.len(), 10, "each once");
         let mut found: Vec<u64> = stored.iter().map(|&p| rd64(p)).collect();
         let mut expected: Vec<u64> = all.iter().step_by(2).map(|a| a.0).collect();

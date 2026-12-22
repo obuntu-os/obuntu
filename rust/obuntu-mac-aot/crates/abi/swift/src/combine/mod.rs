@@ -23,7 +23,7 @@ pub mod time;
 pub mod types;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use published::set_published_change_observer;
 use std::collections::HashMap;
