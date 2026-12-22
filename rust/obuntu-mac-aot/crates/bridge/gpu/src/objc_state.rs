@@ -26,7 +26,7 @@ use crate::vk_sys::{
 use crate::vulkan::VulkanContext;
 use obuntu_abi_foundation::strings::nsstring_to_string;
 use obuntu_abi_objc::blocks::BlockLiteral;
-use obuntu_abi_objc::dispatch::{msg_fp_args, msg_rect_arg};
+use obuntu_abi_objc::dispatch::msg_rect_arg;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -795,49 +795,20 @@ pub fn read_nsstring(ptr: usize) -> String {
 }
 
 pub fn read_f64(fp_idx: usize, reg_bits: usize) -> f64 {
-    let fp = msg_fp_args()[fp_idx];
-    let bits = fp.to_bits();
-    if bits != 0 {
-        if (bits >> 32) == 0 {
-            let v = f32::from_bits(bits as u32) as f64;
-            if v.is_finite() {
-                return v;
-            }
-        } else if fp.is_finite() {
-            return fp;
-        }
-    }
-    if reg_bits == 0 {
-        return 0.0;
-    }
-    if reg_bits <= u32::MAX as usize {
-        let v = f32::from_bits(reg_bits as u32) as f64;
-        if v.is_finite() { v } else { 0.0 }
-    } else {
-        let v = f64::from_bits(reg_bits as u64);
-        if v.is_finite() { v } else { 0.0 }
-    }
+    obuntu_abi_objc::dispatch::msg_f64(fp_idx, reg_bits)
 }
 
 pub fn read_f32(fp_idx: usize, reg_bits: usize) -> f32 {
-    read_f64(fp_idx, reg_bits) as f32
+    obuntu_abi_objc::dispatch::msg_f32(fp_idx, reg_bits)
 }
 
 pub fn read_clear_color(a0: usize, a1: usize, a2: usize, a3: usize) -> [f64; 4] {
-    let r = msg_rect_arg();
-    if r.iter().any(|&v| v != 0.0 && v.is_finite()) {
-        return r;
+    // Four doubles by value: on the stack from x86_64 code, in registers from arm64 code.
+    if obuntu_abi_objc::dispatch::msg_has_stack_args() {
+        return msg_rect_arg();
     }
-    let fp = msg_fp_args();
-    if fp.iter().any(|&v| v != 0.0 && v.is_finite()) {
-        return fp;
-    }
-    [
-        f64::from_bits(a0 as u64),
-        f64::from_bits(a1 as u64),
-        f64::from_bits(a2 as u64),
-        f64::from_bits(a3 as u64),
-    ]
+    let arg = obuntu_abi_objc::dispatch::msg_f64;
+    [arg(0, a0), arg(1, a1), arg(2, a2), arg(3, a3)]
 }
 
 /// Read `MTLRegion` (`{ origin: [usize; 3], size: [usize; 3] }`) passed by pointer in `a0`.
@@ -900,10 +871,9 @@ pub fn build_graphics_pipeline_spec(
 ) -> Option<(GraphicsPipelineSpec, Vec<u32>)> {
     let vs = st.functions.get(&desc.vertex_function)?;
     let vs_spirv = vs.spirv.clone()?;
-    let fs_spirv = if desc.fragment_function != 0 {
-        st.functions.get(&desc.fragment_function).and_then(|f| f.spirv.clone())
-    } else {
-        None
+    let fs_spirv = match desc.fragment_function {
+        0 => None,
+        f => Some(st.functions.get(&f)?.spirv.clone()?),
     };
 
     let mut color_attachments = Vec::new();
@@ -1167,6 +1137,27 @@ pub fn commit_command_buffer(cmd_obj: usize) {
                             eprintln!("[metal-vk-err] render pass ({}x{}, draws={}): {e}", rpass.width, rpass.height, rpass.draws.len());
                         }
                     }
+                    // Tracing: one pixel of every attachment after each pass, at `x,y` in 1/1000ths.
+                    if let Some((x, y)) = std::env::var("OBUNTU_MAC_TRACE_PIXEL").ok().and_then(|v| {
+                        let (x, y) = v.split_once(',')?;
+                        Some((x.parse::<u32>().ok()?, y.parse::<u32>().ok()?))
+                    }) {
+                        for (n, att) in rpass.color_attachments.iter().enumerate() {
+                            let img = &att.image;
+                            let px = vk.download_image_region(img, img.width * x / 1000, img.height * y / 1000, 1, 1, 0, 0);
+                            eprintln!(
+                                "[metal-pixel] pass={pass_count} att={n} image={:#x} {}x{} format={} load={} draws={} px={:?} textures={:x?}",
+                                img.image,
+                                img.width,
+                                img.height,
+                                img.vk_format,
+                                att.load_op,
+                                rpass.draws.len(),
+                                px,
+                                rpass.draws.iter().flat_map(|d| d.fs.textures.iter().flatten().map(|t| t.image)).collect::<std::collections::BTreeSet<_>>()
+                            );
+                        }
+                    }
                     // Read back any IOSurface-backed color or MSAA-resolve attachments into IoSurfaceHandle.data.
                     for att in &rpass.color_attachments {
                         if let Some(ref rimg) = att.resolve_image {
@@ -1203,10 +1194,16 @@ pub fn commit_command_buffer(cmd_obj: usize) {
         }
     }
 
+    if trace {
+        for (ptr, words) in std::mem::take(&mut *TRACED_INDIRECT.lock().unwrap()) {
+            let args = unsafe { std::slice::from_raw_parts(ptr as *const u32, words) };
+            eprintln!("[metal-indirect] args={args:?}");
+        }
+    }
     if trace && drawables.is_empty() && (exec_draws > 0 || skipped_draws > 0 || blit_ops > 0 || compute_dispatches > 0) {
         static OFF_CB: AtomicU64 = AtomicU64::new(0);
         let n = OFF_CB.fetch_add(1, Ordering::Relaxed);
-        if n < 25 {
+        if n < 400 {
             eprintln!("[metal-commit] cb={} passes={} draws={} skipped_draws={} blits={} computes={}", n, pass_count, exec_draws, skipped_draws, blit_ops, compute_dispatches);
         }
     }
@@ -1473,3 +1470,6 @@ pub fn make_buffer_bind(st: &ObjcMetalStore, buf_obj: usize, offset: usize) -> O
     let range = (b.length as u64).saturating_sub(off);
     Some(BufferBind::Vk { buffer: vk_buf, offset: off, range, mapped: b.mapped_ptr() })
 }
+
+/// Tracing: the indirect arguments of draws recorded since the last commit, printed after it.
+pub static TRACED_INDIRECT: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());

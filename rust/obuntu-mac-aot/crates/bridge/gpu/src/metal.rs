@@ -2,11 +2,10 @@
 //! `MTLBuffer`, `MTLTexture`, `MTLRenderPipelineState`), disk-backed SPIR-V shader cache,
 //! and live per-layer frame presentation store/callback for Wayland output.
 
-use crate::msl_spirv::compile_msl_entry;
 use crate::spirv::SPIRV_MAGIC;
 use crate::vulkan::{probe_gpu_capabilities, VulkanBufferAlloc, VulkanContext, VulkanImageAlloc};
 use std::collections::HashMap;
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -19,24 +18,6 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     h
-}
-
-/// Compile Metal Shading Language source to SPIR-V 1.3 binary words (real MSL compiler,
-/// falling back to a minimal valid SPIR-V header if no compilable entry point is present).
-pub fn compile_msl_stub_to_spirv(source: &str) -> Vec<u32> {
-    if let Ok(compiled) = compile_msl_entry(source, None, &[]) {
-        return compiled.spirv;
-    }
-    let h = fnv1a_64(source.as_bytes());
-    vec![
-        SPIRV_MAGIC,
-        0x0001_0300, // SPIR-V 1.3
-        0x4f42_4e54, // Obuntu generator ID
-        ((h & 0xffff) as u32).max(4),
-        0,
-        (2 << 16) | 17, 1,       // OpCapability Shader
-        (3 << 16) | 14, 0, 1,    // OpMemoryModel Logical GLSL450
-    ]
 }
 
 /// Disk-backed SPIR-V module cache (`$XDG_CACHE_HOME/obuntu-mac-aot/spirv/`).
@@ -60,22 +41,13 @@ impl SpirvDiskCache {
     }
 
     fn key_path(&self, key: &str) -> PathBuf {
-        // Versioned key prefix so upgraded compiler binaries never read stale stubs.
-        let mut buf = Vec::with_capacity(key.len() + 16);
-        buf.extend_from_slice(b"obuntu-msl-v11:");
+        // Keyed on the compiler's own source too, so a changed compiler never reuses
+        // modules an older one produced.
+        let mut buf = Vec::with_capacity(key.len() + 32);
+        buf.extend_from_slice(env!("OBUNTU_MSL_COMPILER_HASH").as_bytes());
+        buf.push(b':');
         buf.extend_from_slice(key.as_bytes());
         self.dir.join(format!("{:016x}.spv", fnv1a_64(&buf)))
-    }
-
-    /// Look up or compile & persist a SPIR-V module for `msl_source`. Returns `(words, cache_hit)`.
-    pub fn get_or_compile(&self, msl_source: &str) -> (Vec<u32>, bool) {
-        let path = self.key_path(msl_source);
-        if let Some(words) = read_spv_file(&path) {
-            return (words, true);
-        }
-        let words = compile_msl_stub_to_spirv(msl_source);
-        write_spv_file(&self.dir, &path, &words);
-        (words, false)
     }
 
     /// Look up or compile & persist a SPIR-V entry point using `compiler`.
@@ -214,10 +186,6 @@ impl MetalDeviceHandle {
         }
     }
 
-    pub fn new_render_pipeline_state(&self, label: &str, msl_source: &str) -> MTLRenderPipelineState {
-        let (spirv_words, cache_hit) = self.shader_cache.get_or_compile(msl_source);
-        MTLRenderPipelineState { label: label.to_owned(), spirv_words, cache_hit }
-    }
 }
 
 pub struct MTLCommandQueue {
@@ -308,11 +276,6 @@ impl Drop for MTLTexture {
     }
 }
 
-pub struct MTLRenderPipelineState {
-    pub label: String,
-    pub spirv_words: Vec<u32>,
-    pub cache_hit: bool,
-}
 
 static DEFAULT_MTL_DEVICE: OnceLock<Box<MetalDeviceHandle>> = OnceLock::new();
 
@@ -380,10 +343,3 @@ pub extern "C" fn mtl_device_new_texture_2d(dev: *const c_void, w: u32, h: u32, 
     Box::into_raw(Box::new(tex)) as *mut c_void
 }
 
-pub extern "C" fn mtl_device_new_pipeline(dev: *const c_void, label: *const c_char, msl: *const c_char) -> *mut c_void {
-    if dev.is_null() { return std::ptr::null_mut(); }
-    let lbl = if label.is_null() { "default" } else { unsafe { CStr::from_ptr(label).to_str().unwrap_or("default") } };
-    let src = if msl.is_null() { "" } else { unsafe { CStr::from_ptr(msl).to_str().unwrap_or("") } };
-    let pso = unsafe { (*(dev as *const MetalDeviceHandle)).new_render_pipeline_state(lbl, src) };
-    Box::into_raw(Box::new(pso)) as *mut c_void
-}

@@ -1123,9 +1123,7 @@ extern "C" fn xform_new(cls: *mut c_void, _: *const c_char, _: usize, _: usize, 
     inst
 }
 extern "C" fn xform_translate(obj: *mut c_void, _: *const c_char, tx_bits: usize, ty_bits: usize, _: usize, _: usize) -> *mut c_void {
-    let fp = obuntu_abi_objc::dispatch::msg_fp_args();
-    let tx = if fp[0] != 0.0 || fp[1] != 0.0 { fp[0] } else { f64::from_bits(tx_bits as u64) };
-    let ty = if fp[0] != 0.0 || fp[1] != 0.0 { fp[1] } else { f64::from_bits(ty_bits as u64) };
+    let (tx, ty) = (obuntu_abi_objc::dispatch::msg_f64(0, tx_bits), obuntu_abi_objc::dispatch::msg_f64(1, ty_bits));
     let mut st = extra().lock().unwrap();
     let m = st.transforms.entry(obj as usize).or_default();
     m.tx += m.a * tx + m.c * ty;
