@@ -292,6 +292,24 @@ extern "C" fn body_error_default_code(f: &mut SwiftFrame) {
     f.ret1(code as u64);
 }
 
+extern "C" fn body_default_domain(f: &mut SwiftFrame) {
+    let s = SwiftString::from_bytes(default_error_domain(f.arg(0)).as_bytes());
+    f.ret2(s.count_and_flags, s.object);
+}
+crate::swift_entry!(obuntu_aot_default_error_domain, body_default_domain);
+extern "C" fn body_default_code(f: &mut SwiftFrame) {
+    f.ret1(default_error_code(f.self_, f.arg(0)) as u64);
+}
+crate::swift_entry!(obuntu_aot_default_error_code, body_default_code);
+
+/// Makes the types `descriptor` describes errors, with the domain and code every Swift error
+/// has by default; returns the conformance.
+pub fn define_error(descriptor: u64) -> u64 {
+    crate::conformance::define(descriptor, stdlib_types().p_error as u64, None, |_| {
+        vec![(1, crate::swift_entry_addr!(obuntu_aot_default_error_domain) as u64), (2, crate::swift_entry_addr!(obuntu_aot_default_error_code) as u64)]
+    })
+}
+
 /// What an error's own conformance says its domain and code are.
 pub fn error_domain_and_code(value: u64, ty: u64, wt: u64) -> (String, i64) {
     let call = |offset| witness_slot(wt, offset, 0).map(|imp| crate::swiftcc::call_swift_thunk(imp, value, 0, ty, wt, 0, 0));

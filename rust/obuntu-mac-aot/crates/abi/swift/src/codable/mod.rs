@@ -9,6 +9,7 @@ mod enums;
 mod errors;
 mod path;
 pub mod protocols;
+pub mod user_info;
 mod value;
 
 #[cfg(test)]

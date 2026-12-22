@@ -9,9 +9,6 @@ pub use crate::cast::{
     swift_dynamicCastObjCProtocolUnconditional, swift_dynamicCastUnknownClass,
     swift_dynamicCastUnknownClassUnconditional, swift_getDynamicType, swift_getKeyPath,
 };
-pub use crate::concurrency::{
-    swift_task_alloc, swift_task_dealloc, swift_task_enqueueGlobal, swift_task_getCurrent,
-};
 
 use obuntu_abi_objc::macho_init::canonical_objc_class;
 use obuntu_abi_objc::runtime::{
@@ -992,6 +989,7 @@ pub const REQ_MODIFY_COROUTINE: u32 = 6;
 pub const REQ_ASSOCIATED_TYPE: u32 = 7;
 pub const REQ_ASSOCIATED_CONFORMANCE: u32 = 8;
 pub const REQ_INSTANCE: u32 = 0x10;
+pub const REQ_ASYNC: u32 = 0x20;
 
 /// A protocol this runtime defines: its requirement array (8-byte descriptors, in
 /// witness-table order) and the default implementations requirements have.
@@ -1473,9 +1471,6 @@ fn meta_reg() -> &'static Mutex<MetadataRegistry> {
         mangled.insert("10ObjectiveC8SelectorV".into(), alloc_type_metadata_args_xi(KIND_STRUCT, 8, 8, 0x7fff_ffff, std::ptr::null(), fb) as usize);
         mangled.insert("10ObjectiveC8ObjCBoolV".into(), alloc_type_metadata_args_xi(KIND_STRUCT, 1, 1, 254, std::ptr::null(), fb) as usize);
         mangled.insert("Ss".into(), alloc_type_metadata_args_xi(KIND_STRUCT, 32, 8, 0x7fff_ffff, std::ptr::null(), fb) as usize);
-        mangled.insert("ScT".into(), alloc_type_metadata_args_xi(KIND_STRUCT, 8, 8, 0x7fff_ffff, std::ptr::null(), fb) as usize);
-        mangled.insert("ScP".into(), alloc_type_metadata_args(KIND_STRUCT, 1, 1, std::ptr::null(), fb) as usize);
-        mangled.insert("ScM".into(), alloc_type_metadata_args_xi(KIND_CLASS, 8, 8, 0x7fff_ffff, std::ptr::null(), fb) as usize);
         mangled.insert("__thick_fn".into(), alloc_type_metadata_args_xi(KIND_FUNCTION, 16, 8, 0x7fff_ffff, std::ptr::null(), fb) as usize);
         mangled.insert("10Foundation4DataV".into(), alloc_type_metadata_args_xi(KIND_STRUCT, 16, 8, 0x7fff_ffff, std::ptr::null(), fb) as usize);
         mangled.insert("10Foundation4DateV".into(), alloc_type_metadata_args(KIND_STRUCT, 8, 8, std::ptr::null(), fb) as usize);
@@ -2464,7 +2459,7 @@ pub fn set_import_name_lookup(f: ImportName) {
 }
 
 /// The import an indirect relative reference at `at` goes through, for messages.
-fn missing_import(at: usize) -> String {
+pub fn missing_import(at: usize) -> String {
     let rel = unsafe { *(at as *const i32) } as isize;
     let slot = (at as isize + (rel & !3)) as usize;
     IMPORT_NAME.get().and_then(|f| f(slot)).map(|n| format!(" ({n})")).unwrap_or_default()

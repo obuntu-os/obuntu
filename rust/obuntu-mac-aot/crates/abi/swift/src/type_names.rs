@@ -1679,7 +1679,22 @@ pub fn printable(text: &[u8], base: usize) -> String {
     }
     match parse_type_name(text, base) {
         Some(node) => format!("{} ({s})", describe(&node)),
-        None => format!("{s} (not understood)"),
+        None => {
+            // Most often what it refers to is an import nobody provides.
+            let mut missing = String::new();
+            let mut i = 0;
+            while i + 5 <= text.len() {
+                if (1..=0x17).contains(&text[i]) {
+                    if text[i] == 2 {
+                        missing += &crate::metadata::missing_import(base + i + 1);
+                    }
+                    i += 5;
+                } else {
+                    i += 1;
+                }
+            }
+            format!("{s} (not understood){missing}")
+        }
     }
 }
 

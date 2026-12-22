@@ -6,7 +6,6 @@ pub mod any_hashable;
 pub mod appintents;
 pub mod arena;
 pub mod appkit_overlay;
-pub mod async_stream;
 pub mod bridge_values;
 pub mod cast;
 pub mod cf_overlay;
@@ -14,6 +13,7 @@ pub mod codable;
 pub mod collections;
 pub mod combine;
 pub mod concurrency;
+pub mod objects;
 pub mod conformance;
 pub mod container_eq;
 pub mod data_overlay;
@@ -47,6 +47,9 @@ pub mod tipkit;
 pub mod tuple_meta;
 pub mod type_names;
 pub mod value_witness;
+pub mod widgetkit;
+pub mod protocol_table;
+pub mod std_protocols;
 #[cfg(target_arch = "x86_64")]
 pub mod url_components_overlay;
 
@@ -198,52 +201,25 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_$ss27_allocateUninitializedArrayySayxG_BptBwlF", stdlib::swift_allocate_uninitialized_array as *const () as usize),
         ("_$sSa12_endMutationyyF", stdlib::swift_array_end_mutation as *const () as usize),
         // Swift Concurrency
-        ("_swift_task_getCurrent", concurrency::swift_task_getCurrent as *const () as usize),
-        ("_swift_task_alloc", concurrency::swift_task_alloc as *const () as usize),
-        ("_swift_task_dealloc", concurrency::swift_task_dealloc as *const () as usize),
-        ("_swift_task_create", concurrency::swift_task_create as *const () as usize),
-        ("_swift_task_create_common", concurrency::swift_task_create_common as *const () as usize),
-        ("_swift_task_switch", concurrency::swift_task_switch as *const () as usize),
-        ("_swift_task_enqueueGlobal", concurrency::swift_task_enqueueGlobal as *const () as usize),
-        ("_swift_task_enqueueMainExecutor", concurrency::swift_task_enqueueMainExecutor as *const () as usize),
-        ("_swift_task_enqueueGlobalWithDelay", concurrency::swift_task_enqueueGlobalWithDelay as *const () as usize),
-        ("_swift_task_cancel", concurrency::swift_task_cancel as *const () as usize),
-        ("_swift_task_isCancelled", concurrency::swift_task_isCancelled as *const () as usize),
-        ("_swift_task_getMainExecutor", concurrency::swift_task_getMainExecutor as *const () as usize),
-        ("_swift_task_isCurrentExecutor", concurrency::swift_task_isCurrentExecutor as *const () as usize),
-        ("_swift_task_reportUnexpectedExecutor", concurrency::swift_task_reportUnexpectedExecutor as *const () as usize),
-        ("_$sScPMa", concurrency::swift_task_priority_meta as *const () as usize),
-        ("_$sScP8rawValues5UInt8Vvg", concurrency::swift_task_priority_raw_value as *const () as usize),
-        ("_$sScMMa", concurrency::swift_main_actor_meta as *const () as usize),
-        ("_$sScM6sharedScMvgZ", concurrency::swift_main_actor_shared as *const () as usize),
-        ("_$sScMScAsMc", concurrency::main_actor_conformance_ptr()),
-        ("_$sScA15unownedExecutorScevgTj", concurrency::swift_actor_unowned_executor as *const () as usize),
         ("_swift_isaMask", (&concurrency::SWIFT_ISA_MASK as *const usize) as usize),
         ("_swift_getObjectType", concurrency::swift_getObjectType as *const () as usize),
         ("_swift_initStaticObject", concurrency::swift_initStaticObject as *const () as usize),
         ("_swift_initStackObject", concurrency::swift_initStaticObject as *const () as usize),
         ("_swift_setDeallocating", heap::swift_setDeallocating as *const () as usize),
-        ("_swift_coroFrameAlloc", concurrency::swift_task_alloc as *const () as usize),
+        ("_swift_coroFrameAlloc", concurrency::task_alloc as *const () as usize),
         ("_swift_initStructMetadata", concurrency::swift_initStructMetadata as *const () as usize),
         ("_swift_updateClassMetadata2", concurrency::swift_updateClassMetadata2 as *const () as usize),
         ("_swift_lookUpClassMethod", generic_class::swift_lookUpClassMethod as *const () as usize),
         ("_swift_deletedMethodError", concurrency::swift_deletedMethodError as *const () as usize),
-        ("_swift_continuation_init", concurrency::swift_continuation_init as *const () as usize),
-        ("_swift_continuation_resume", concurrency::swift_continuation_resume as *const () as usize),
-        ("_swift_continuation_throwingResume", concurrency::swift_continuation_throwingResume as *const () as usize),
-        ("_swift_continuation_throwingResumeWithError", concurrency::swift_continuation_throwingResumeWithError as *const () as usize),
-        ("_swift_asyncLet_begin", concurrency::swift_asyncLet_begin as *const () as usize),
-        ("_swift_asyncLet_get", concurrency::swift_asyncLet_get as *const () as usize),
-        ("_swift_asyncLet_finish", concurrency::swift_asyncLet_finish as *const () as usize),
-        ("_swift_asyncLet_end", concurrency::swift_asyncLet_end as *const () as usize),
     ];
     for &(k, v) in entries {
         syms.insert(k, v);
     }
 
     stdlib::register_stdlib_symbols(syms);
-    concurrency::register_task_local_symbols(syms);
-    async_stream::register_concurrency_overlay_symbols(syms);
+    std_protocols::register_symbols(syms);
+    concurrency::register_symbols(syms);
+    widgetkit::register_symbols(syms);
     protocols::register_protocol_thunk_symbols(syms);
     stdlib_collections::register_symbols(syms);
     keypath::register_symbols(syms);
@@ -264,6 +240,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     // Equality and hashing, of the types registered above.
     hasher::register_symbols(syms);
     ranges::register_symbols(syms);
+    codable::user_info::register_symbols(syms);
     scalar_eq::register_symbols(syms);
     object_eq::register_symbols(syms);
     container_eq::register_symbols(syms);
@@ -287,16 +264,6 @@ mod tests {
     use obuntu_abi_objc::selector::intern_sel;
     use std::ffi::{c_void, CString};
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static TASK_RAN: AtomicUsize = AtomicUsize::new(0);
-    static CONT_RESUMED: AtomicUsize = AtomicUsize::new(0);
-
-    extern "C" fn test_task_fn(_ctx: *mut c_void) {
-        TASK_RAN.fetch_add(1, Ordering::SeqCst);
-    }
-    extern "C" fn test_cont_cb(val: *mut c_void) {
-        CONT_RESUMED.store(val as usize, Ordering::SeqCst);
-    }
 
     #[test]
     fn swift_heap_weak_unowned_and_unknown_refcounting_work() {
@@ -822,46 +789,6 @@ mod tests {
             assert!(syms.contains_key(required), "missing required symbol: {required}");
             assert_ne!(syms[required], 0, "null address for symbol: {required}");
         }
-
-        // Main executor task + continuation + asyncLet
-        let created = concurrency::swift_task_create(
-            0,
-            std::ptr::null(),
-            std::ptr::null(),
-            test_task_fn as *const c_void,
-            std::ptr::null_mut(),
-        );
-        concurrency::swift_task_enqueueMainExecutor(created.task);
-        assert_eq!(concurrency::drain_main_executor(), 1);
-        assert_eq!(TASK_RAN.load(Ordering::SeqCst), 1);
-
-        let mut cont = concurrency::CheckedContinuation {
-            task: std::ptr::null_mut(),
-            result_ptr: 999usize as *mut c_void,
-            error_ptr: std::ptr::null_mut(),
-            resumed: std::sync::atomic::AtomicBool::new(false),
-            is_error: std::sync::atomic::AtomicBool::new(false),
-            on_resume: Some(test_cont_cb),
-        };
-        concurrency::swift_continuation_init(&mut cont, 0);
-        concurrency::swift_continuation_resume(&mut cont);
-        assert_eq!(CONT_RESUMED.load(Ordering::SeqCst), 999);
-
-        let mut alet = concurrency::AsyncLetSlot {
-            task: std::ptr::null_mut(),
-            result_buf: std::ptr::null_mut(),
-            finished: std::sync::atomic::AtomicBool::new(false),
-        };
-        concurrency::swift_asyncLet_begin(
-            &mut alet,
-            std::ptr::null(),
-            std::ptr::null_mut(),
-            test_task_fn as *const c_void,
-            std::ptr::null_mut(),
-        );
-        concurrency::swift_asyncLet_finish(&mut alet, std::ptr::null_mut());
-        concurrency::swift_asyncLet_end(&mut alet);
-        assert_eq!(TASK_RAN.load(Ordering::SeqCst), 2);
 
         // Combine & SwiftUI overlays
 

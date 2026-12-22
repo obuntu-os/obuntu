@@ -446,6 +446,7 @@ const PROT_READ: i32 = 1;
 const PROT_WRITE: i32 = 2;
 const PROT_EXEC: i32 = 4;
 const MAP_PRIVATE_ANON: i32 = 0x22;
+const MAP_NORESERVE: i32 = 0x4000;
 const MAP_FIXED: i32 = 0x10;
 
 #[inline]
@@ -1780,8 +1781,8 @@ fn arm64_objc_imp_hook(
             .map(|r| r.image_id)
     }?;
     // Allocate a clean 256 KiB stack for re-entrant ARM64 ObjC delegate/IMP callbacks
-    let mut stack = vec![0u64; 32 * 1024];
-    let sp = ((stack.as_mut_ptr() as u64) + (stack.len() as u64 * 8) - 256) & !0xf;
+    let stack = GuestStack::take();
+    let sp = stack.top();
     let args = [target as u64, sel as u64, a0 as u64, a1 as u64, a2 as u64, a3 as u64];
     let ret = run_arm64_guest_fn(img_id, imp as u64, sp, &args).unwrap_or(0);
     Some(ret as *mut c_void)
@@ -1805,8 +1806,8 @@ fn arm64_swift_generic_invoker(
             .find(|r| (fn_addr as u64) >= r.va_start && (fn_addr as u64) < r.va_end)
             .map(|r| r.image_id)
     }?;
-    let mut stack = vec![0u64; 32 * 1024];
-    let sp = ((stack.as_mut_ptr() as u64) + (stack.len() as u64 * 8) - 256) & !0xf;
+    let stack = GuestStack::take();
+    let sp = stack.top();
     let mut ctx = Arm64Context::default();
     ctx.x[31] = sp;
     ctx.x[0] = a0 as u64;
@@ -1829,8 +1830,8 @@ fn arm64_guest_c_invoker(fn_addr: usize, args: &[u64]) -> Option<u64> {
             .find(|r| (fn_addr as u64) >= r.va_start && (fn_addr as u64) < r.va_end)
             .map(|r| r.image_id)
     }?;
-    let mut stack = vec![0u64; 32 * 1024];
-    let sp = ((stack.as_mut_ptr() as u64) + (stack.len() as u64 * 8) - 256) & !0xf;
+    let stack = GuestStack::take();
+    let sp = stack.top();
     let mut ctx = Arm64Context::default();
     ctx.x[31] = sp;
     for (i, &a) in args.iter().take(8).enumerate() {
@@ -1851,8 +1852,8 @@ fn arm64_guest_c_fp_invoker(fn_addr: usize, ints: &[u64], fps: &[f64]) -> Option
             .find(|r| (fn_addr as u64) >= r.va_start && (fn_addr as u64) < r.va_end)
             .map(|r| r.image_id)
     }?;
-    let mut stack = vec![0u64; 32 * 1024];
-    let sp = ((stack.as_mut_ptr() as u64) + (stack.len() as u64 * 8) - 256) & !0xf;
+    let stack = GuestStack::take();
+    let sp = stack.top();
     let mut ctx = Arm64Context::default();
     ctx.x[31] = sp;
     for (i, &a) in ints.iter().take(8).enumerate() {
@@ -1869,6 +1870,53 @@ fn arm64_guest_c_fp_invoker(fn_addr: usize, ints: &[u64], fps: &[f64]) -> Option
     Some(ctx.x[0])
 }
 
+/// A stack for arm64 code the runtime calls. Reserved, and committed as it is used; a page
+/// below it catches overflow. Threads keep theirs for the next call.
+struct GuestStack(usize);
+
+const GUEST_STACK_BYTES: usize = 4 << 20;
+
+thread_local! {
+    static FREE_STACKS: std::cell::RefCell<FreeStacks> = const { std::cell::RefCell::new(FreeStacks(Vec::new())) };
+}
+
+struct FreeStacks(Vec<usize>);
+
+impl Drop for FreeStacks {
+    fn drop(&mut self) {
+        for base in self.0.drain(..) {
+            unsafe { munmap(base as *mut u8, GUEST_STACK_BYTES) };
+        }
+    }
+}
+
+impl GuestStack {
+    fn take() -> GuestStack {
+        if let Ok(Some(base)) = FREE_STACKS.try_with(|f| f.borrow_mut().0.pop()) {
+            return GuestStack(base);
+        }
+        let flags = MAP_PRIVATE_ANON | MAP_NORESERVE;
+        let base = unsafe { mmap(std::ptr::null_mut(), GUEST_STACK_BYTES, PROT_READ | PROT_WRITE, flags, -1, 0) };
+        assert!(base as isize != -1, "no memory for an arm64 stack");
+        unsafe { mprotect(base, 4096, 0) };
+        GuestStack(base as usize)
+    }
+
+    /// Where the stack pointer starts: room above it for arguments passed on the stack.
+    fn top(&self) -> u64 {
+        (self.0 + GUEST_STACK_BYTES - 256) as u64
+    }
+}
+
+impl Drop for GuestStack {
+    fn drop(&mut self) {
+        if FREE_STACKS.try_with(|f| f.borrow_mut().0.push(self.0)).is_err() {
+            // The thread is ending.
+            unsafe { munmap(self.0 as *mut u8, GUEST_STACK_BYTES) };
+        }
+    }
+}
+
 fn arm64_swift_closure_invoker(
     fn_addr: usize,
     context: usize,
@@ -1881,8 +1929,8 @@ fn arm64_swift_closure_invoker(
             .find(|r| (fn_addr as u64) >= r.va_start && (fn_addr as u64) < r.va_end)
             .map(|r| r.image_id)
     }?;
-    let mut stack = vec![0u64; 32 * 1024];
-    let sp = ((stack.as_mut_ptr() as u64) + (stack.len() as u64 * 8) - 256) & !0xf;
+    let stack = GuestStack::take();
+    let sp = stack.top();
     let mut ctx = Arm64Context::default();
     ctx.x[31] = sp;
     ctx.x[0] = arg0 as u64;
@@ -1902,17 +1950,22 @@ fn arm64_swift_call_invoker(c: &obuntu_abi_swift::swiftcc::SwiftCall) -> Option<
         let reg = arm64_reg().lock().unwrap();
         reg.iter().find(|r| c.func >= r.va_start && c.func < r.va_end).map(|r| r.image_id)
     }?;
-    let mut stack = vec![0u64; 32 * 1024];
-    let sp = ((stack.as_mut_ptr() as u64) + (stack.len() as u64 * 8) - 256) & !0xf;
+    let stack = GuestStack::take();
+    let sp = stack.top();
     let mut ctx = Arm64Context::default();
     ctx.x[31] = sp;
     ctx.x[..6].copy_from_slice(&c.ints);
     for (i, &f) in c.fps.iter().enumerate() {
         ctx.v[i] = [f.to_bits(), 0];
     }
+    // Arguments seven and eight are in registers, the rest on the stack.
+    ctx.x[6] = c.more[0];
+    ctx.x[7] = c.more[1];
+    unsafe { std::ptr::copy_nonoverlapping(c.more[2..].as_ptr(), sp as *mut u64, c.more.len() - 2) };
     ctx.x[8] = c.indirect;
     ctx.x[20] = c.self_;
     ctx.x[21] = 0;
+    ctx.x[22] = c.async_ctx;
     ctx.svc_dispatch = xnu_syscall::dispatch_arm64_svc as *const () as usize as u64;
     ctx.abi_call = linker_arm64_abi_call as *const () as usize as u64;
     ctx.ibr_dispatch = linker_arm64_ibr_dispatch as *const () as usize as u64;

@@ -371,19 +371,23 @@ pub fn call_swift_thunk_ret4(
 /// A complete outbound `swiftcc` call: `swiftself`, the indirect-result pointer, six
 /// integer argument registers and the integer arguments after those, and four
 /// floating-point argument registers. `more` goes on the stack of an Intel callee; an arm64
-/// callee expects the first two in `x6` and `x7`.
+/// callee expects the first two in `x6` and `x7`. `async_ctx` is the context of an async
+/// function (`r14` / `x22`).
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SwiftCall {
     pub func: u64,
     pub self_: u64,
     pub indirect: u64,
     pub ints: [u64; 6],
-    pub more: [u64; 4],
+    pub more: [u64; 8],
     pub fps: [f64; 4],
+    pub async_ctx: u64,
 }
 
 /// The registers a `swiftcc` callee returns: four integer words, four floating-point
 /// values and `swifterror`.
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SwiftReturn {
     pub ints: [u64; 4],
@@ -417,47 +421,72 @@ pub fn swift_call(c: &SwiftCall) -> SwiftReturn {
     swift_call_native(c)
 }
 
+// The callee may be one that pops its own stack arguments (async functions do), so the stack
+// pointer is recovered from the frame.
+#[cfg(target_arch = "x86_64")]
+std::arch::global_asm!(
+    ".text",
+    "obuntu_aot_swift_outbound:",
+    "push rbp",
+    "mov rbp, rsp",
+    "push rbx",
+    "push r12",
+    "push r13",
+    "push r14",
+    "push r15",
+    "push rsi",
+    "push [rdi + 128]",
+    "push [rdi + 120]",
+    "push [rdi + 112]",
+    "push [rdi + 104]",
+    "push [rdi + 96]",
+    "push [rdi + 88]",
+    "push [rdi + 80]",
+    "push [rdi + 72]",
+    "movsd xmm0, [rdi + 136]",
+    "movsd xmm1, [rdi + 144]",
+    "movsd xmm2, [rdi + 152]",
+    "movsd xmm3, [rdi + 160]",
+    "mov r11, [rdi]",
+    "mov r13, [rdi + 8]",
+    "mov rax, [rdi + 16]",
+    "mov rsi, [rdi + 32]",
+    "mov rdx, [rdi + 40]",
+    "mov rcx, [rdi + 48]",
+    "mov r8, [rdi + 56]",
+    "mov r9, [rdi + 64]",
+    "mov r14, [rdi + 168]",
+    "mov rdi, [rdi + 24]",
+    "xor r12d, r12d",
+    "call r11",
+    "mov rsi, [rbp - 48]",
+    "mov [rsi], rax",
+    "mov [rsi + 8], rdx",
+    "mov [rsi + 16], rcx",
+    "mov [rsi + 24], r8",
+    "movsd [rsi + 32], xmm0",
+    "movsd [rsi + 40], xmm1",
+    "movsd [rsi + 48], xmm2",
+    "movsd [rsi + 56], xmm3",
+    "mov [rsi + 64], r12",
+    "lea rsp, [rbp - 40]",
+    "pop r15",
+    "pop r14",
+    "pop r13",
+    "pop r12",
+    "pop rbx",
+    "pop rbp",
+    "ret",
+);
+
 #[cfg(target_arch = "x86_64")]
 fn swift_call_native(c: &SwiftCall) -> SwiftReturn {
-    let (mut r0, mut r1, mut r2, mut r3, mut err): (u64, u64, u64, u64, u64);
-    let (mut f0, mut f1, mut f2, mut f3): (f64, f64, f64, f64);
-    unsafe {
-        std::arch::asm!(
-            "push r13",
-            "push r12",
-            "push rbx",
-            "mov rbx, rsp",
-            "and rsp, -16",
-            "push [r14 + 24]",
-            "push [r14 + 16]",
-            "push [r14 + 8]",
-            "push [r14]",
-            "mov r13, r10",
-            "xor r12d, r12d",
-            "call r11",
-            "mov rsp, rbx",
-            "mov r10, r12",
-            "pop rbx",
-            "pop r12",
-            "pop r13",
-            inout("r11") c.func => _,
-            inout("r10") c.self_ => err,
-            inout("r14") c.more.as_ptr() => _,
-            inout("rax") c.indirect => r0,
-            inout("rdi") c.ints[0] => _,
-            inout("rsi") c.ints[1] => _,
-            inout("rdx") c.ints[2] => r1,
-            inout("rcx") c.ints[3] => r2,
-            inout("r8") c.ints[4] => r3,
-            inout("r9") c.ints[5] => _,
-            inout("xmm0") c.fps[0] => f0,
-            inout("xmm1") c.fps[1] => f1,
-            inout("xmm2") c.fps[2] => f2,
-            inout("xmm3") c.fps[3] => f3,
-            clobber_abi("C"),
-        );
+    unsafe extern "C" {
+        fn obuntu_aot_swift_outbound(call: *const SwiftCall, out: *mut SwiftReturn);
     }
-    SwiftReturn { ints: [r0, r1, r2, r3], fps: [f0, f1, f2, f3], error: err }
+    let mut r = SwiftReturn::default();
+    unsafe { obuntu_aot_swift_outbound(c, &mut r) };
+    r
 }
 
 #[cfg(not(target_arch = "x86_64"))]

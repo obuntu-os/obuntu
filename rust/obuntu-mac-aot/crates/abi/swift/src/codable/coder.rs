@@ -57,23 +57,49 @@ fn classes() -> &'static [BoxClass<Coder>; 4] {
     })
 }
 fn coder(obj: u64) -> &'static Coder {
-    classes().iter().find_map(|c| c.get(obj)).unwrap_or_else(|| fatal("a coder lost its settings"))
+    // An app's subclass keeps what we do where we do: its own members come after.
+    match coder_class(rd64(obj)).map(|_| rd64(obj + 16)) {
+        Some(c) if c != 0 => unsafe { &*(c as *const Coder) },
+        _ => fatal("a coder lost its settings"),
+    }
+}
+/// Which of the coder classes `md` is, or descends from.
+fn coder_class(mut md: u64) -> Option<usize> {
+    while md >= 0x1000 && is_class(md) {
+        if let Some(n) = classes().iter().position(|c| c.md == md) {
+            return Some(n);
+        }
+        md = rd64(md + 8);
+    }
+    None
 }
 fn new_coder() -> Coder {
     Coder { options: Mutex::default(), user_info: Box::new(std::cell::UnsafeCell::new(decode::user_info(0))) }
 }
 
-/// The allocating initializer.
+/// The allocating initializer: self = the class, which may be an app's own.
 extern "C" fn create<const N: usize>(f: &mut SwiftFrame) {
-    f.ret1(classes()[N].make(new_coder()));
+    let md = f.self_;
+    if md == classes()[N].md || coder_class(md) != Some(N) {
+        return f.ret1(classes()[N].make(new_coder()));
+    }
+    let size = rd32(md + 0x30) as usize;
+    f.self_ = alloc_object(md, size);
+    initialize(f);
 }
 /// The initializing one: a subclass has allocated the object.
 extern "C" fn initialize(f: &mut SwiftFrame) {
-    if classes().iter().all(|c| c.get(f.self_).is_none()) {
-        fatal("subclasses of Foundation's coders are not supported");
-    }
     if rd64(f.self_ + 16) == 0 {
         wr64(f.self_ + 16, Box::into_raw(Box::new(new_coder())) as u64);
+    }
+    f.ret1(f.self_);
+}
+/// `deinit` of the base class, which a subclass's calls: the object itself stays.
+extern "C" fn deinitialize(f: &mut SwiftFrame) {
+    let c = rd64(f.self_ + 16);
+    if c != 0 {
+        wr64(f.self_ + 16, 0);
+        drop(unsafe { Box::from_raw(c as *mut Coder) });
     }
     f.ret1(f.self_);
 }
@@ -303,6 +329,7 @@ entries! {
     obuntu_codable_set_decode_keys = set_keys::<false>;
     obuntu_codable_set_encode_keys = set_keys::<true>;
     obuntu_codable_set_format = set_format;
+    obuntu_codable_coder_deinit = deinitialize;
     obuntu_codable_coder_user_info = user_info;
     obuntu_codable_change_user_info = change_user_info;
     obuntu_codable_decode_json = decode_json;
@@ -333,6 +360,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         let md = classes()[n].md;
         add(format!("_$s{key}ACycfC"), entries[n]);
         add(format!("_$s{key}ACycfc"), crate::swift_entry_addr!(obuntu_codable_coder_init));
+        add(format!("_$s{key}fd"), crate::swift_entry_addr!(obuntu_codable_coder_deinit));
         add(format!("_$s{key}N"), md as usize);
         add(format!("_$s{key}Mn"), descriptor_of(md) as usize);
         add(format!("_$s{key}Ma"), accessors[n]);

@@ -213,7 +213,7 @@ pub extern "C" fn swift_allocError(
     type_meta: *const c_void,
     conformance: *const c_void,
     initial_val: *mut c_void,
-    _is_take: bool,
+    is_take: bool,
 ) -> ErrorPair {
     let val_sz = metadata_size(type_meta).max(8);
     // Header: 16B HeapObject (metadata = ERROR_BOX_MAGIC) + 8B type_meta + 8B conformance = 32B
@@ -229,7 +229,11 @@ pub extern "C" fn swift_allocError(
         *((obj as *mut u8).add(24) as *mut usize) = conformance as usize;
         let buf = (obj as *mut u8).add(32) as *mut c_void;
         if !initial_val.is_null() {
-            std::ptr::copy_nonoverlapping(initial_val as *const u8, buf as *mut u8, val_sz);
+            if is_take {
+                crate::metadata::value_take(type_meta, buf as *mut u8, initial_val as *mut u8);
+            } else {
+                crate::metadata::value_copy(type_meta, buf as *mut u8, initial_val as *const u8);
+            }
         }
         ErrorPair {
             object: obj,
@@ -1094,6 +1098,14 @@ crate::swift_entry!(swiftcc_set_algebra_init_seq, swiftcc_set_algebra_init_seq_i
 /// `Result<Success, Failure>`: a generic enum whose two cases carry `Success` and
 /// `Failure`. Its metadata is built at run time like any generic multi-payload enum
 /// (payload area, then a tag byte), which is the layout generic code agrees on.
+/// `_typeName(_:qualified:)`: what `String(describing:)` and `String(reflecting:)` say of a type.
+pub extern "C" fn swift_type_name(ty: usize, qualified: bool) -> SwiftString {
+    let name = if qualified { crate::type_names::qualified_name(ty) } else { crate::type_names::metadata_name(ty) };
+    SwiftString::from_bytes(name.as_bytes())
+}
+extern "C" fn result_accessor(_request: usize, a: usize, b: usize, c: usize) -> crate::metadata::MetadataResponse {
+    crate::gtype::access(result_descriptor() as u64, [a, b, c])
+}
 pub(crate) fn result_descriptor() -> usize {
     static D: OnceLock<usize> = OnceLock::new();
     *D.get_or_init(|| {
@@ -1125,6 +1137,8 @@ pub fn register_known_protocols() {
 pub fn register_stdlib_symbols(syms: &mut HashMap<&'static str, usize>) {
     let st = stdlib_types();
     syms.insert("_$ss6ResultOMn", result_descriptor());
+    syms.insert("_$ss6ResultOMa", result_accessor as *const () as usize);
+    syms.insert("_$ss9_typeName_9qualifiedSSypXp_SbtF", swift_type_name as *const () as usize);
     register_known_protocols();
 
     // Empty collection singletons
