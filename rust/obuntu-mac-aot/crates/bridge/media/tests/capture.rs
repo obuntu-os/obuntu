@@ -224,7 +224,9 @@ fn a_chosen_format_and_rate_replace_the_preset() {
     VIDEO.lock().unwrap().clear();
     let got = frames(4);
     assert!(got.iter().all(|f| f.size == (320, 240)), "{got:?}");
-    assert!(got.windows(2).all(|p| p[1].pts - p[0].pts > 0.08), "{got:?}");
+    // Ten a second on average: a frame that comes late is followed by a shorter gap.
+    let span = got.last().unwrap().pts - got[0].pts;
+    assert!(span / (got.len() - 1) as f64 > 0.08, "{got:?}");
     msg!(s.id(), "stopRunning"() -> ());
     msg!(c, "setActiveVideoMinFrameDuration:"(CMTime { value: 0, timescale: 0, flags: 0, epoch: 0 } => CMTime) -> ());
     // A preset takes over again.
