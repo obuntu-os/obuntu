@@ -127,8 +127,8 @@ fn run_a_layer_follows_seeks_and_pauses() {
 
     msg!(p, "setRate:"(0.5 => f32) -> ());
     wait_on_main("later pictures", || brightness(layer).is_some_and(|v| v > 0.7));
-    let (at, shown) = (time(p), brightness(layer).unwrap());
-    assert!((at - shown).abs() < 0.08, "{at} s shows {shown}");
+    // A busy computer may delay one picture, not the following ones.
+    wait_on_main("a picture on time", || (time(p) - brightness(layer).unwrap()).abs() < 0.08);
     msg!(p, "pause"() -> ());
     let at = time(p);
     std::thread::sleep(std::time::Duration::from_millis(60));

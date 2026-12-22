@@ -454,9 +454,9 @@ fn on_change(c: super::pw::Change) {
         }
         DefaultOutput => fire(SYSTEM_OBJECT, &[(fourcc(b"dOut"), SCOPE_GLOBAL, 0), (fourcc(b"sOut"), SCOPE_GLOBAL, 0)]),
         DefaultInput => fire(SYSTEM_OBJECT, &[(fourcc(b"dIn "), SCOPE_GLOBAL, 0)]),
-        // The graph's clock rate and quantum are shared by every device.
+        // The graph's clock rate and quantum are shared by every device on it.
         Settings => {
-            for d in backend::devices() {
+            for d in backend::devices().into_iter().filter(|d| !d.null) {
                 fire(d.id, &[(fourcc(b"nsrt"), SCOPE_GLOBAL, 0), (fourcc(b"fsiz"), SCOPE_GLOBAL, 0)]);
             }
         }
