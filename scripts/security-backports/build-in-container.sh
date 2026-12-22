@@ -119,7 +119,9 @@ chown builder: debian/changelog
 
 # Source + binaries; -sa keeps the orig tarball in the upload so the suite can serve deb-src.
 su builder -c "DEB_BUILD_OPTIONS='${DEB_BUILD_OPTIONS:-}' dpkg-buildpackage -uc -us -sa" > /out/build.log 2>&1 || {
-  gate build fail "dpkg-buildpackage failed (see build.log)"; tail -n 80 /out/build.log; exit 1; }
+  gate build fail "dpkg-buildpackage failed (see build.log)"; tail -n 80 /out/build.log
+  echo "--- error lines in the log:"; grep -anE '(^|[^a-z_])error:|FAILED|\] Error [0-9]+' /out/build.log | cut -c1-300 | head -n 40 || true
+  chmod a+r /out/build.log; exit 1; }
 gate build pass "dpkg-buildpackage succeeded"
 tail -n 5 /out/build.log
 
