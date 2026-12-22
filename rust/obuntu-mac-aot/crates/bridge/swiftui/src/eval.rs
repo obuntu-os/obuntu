@@ -44,12 +44,57 @@ pub enum ModSpec {
     Mask(Value, Alignment),
     /// An app-defined control style for the content.
     Style(Rc<Style>),
+    /// `onChange(of:)`: what to compare with the last evaluation, and what to call.
+    Change { value: Value, equatable: usize, initial: bool, action: Rc<Closure>, takes: Takes },
     /// Modifiers that change nothing visible here (accessibility, focus, drag & drop
     /// registration without a running drop session, ...).
     Inert,
 }
 
+/// What an `onChange` action is given.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Takes {
+    Nothing,
+    New,
+    OldAndNew,
+}
+
+/// A value an `onChange` watches, as of this evaluation.
+pub struct Watched {
+    /// Position in the view tree, which tells it from others.
+    pub path: Vec<u32>,
+    pub value: Value,
+    equatable: usize,
+    initial: bool,
+    action: Rc<Closure>,
+    takes: Takes,
+}
+impl Watched {
+    /// The call to make now that the value was `before` in the last evaluation, if any.
+    pub fn call(&self, before: Option<Value>) -> Option<Box<dyn FnOnce()>> {
+        let changed = match &before {
+            Some(b) => !crate::swift::values_equal(b.addr(), self.value.addr(), self.value.meta, self.equatable),
+            None => self.initial,
+        };
+        if !changed {
+            return None;
+        }
+        let (action, takes, new) = (self.action.clone(), self.takes, self.value.clone());
+        let old = before.unwrap_or_else(|| new.clone());
+        Some(Box::new(move || {
+            let (o, n) = (old.addr() as u64, new.addr() as u64);
+            match takes {
+                Takes::Nothing => action.call(0, &[], &[]),
+                Takes::New => action.call(0, &[n], &[]),
+                Takes::OldAndNew => action.call(0, &[o, n], &[]),
+            };
+        }))
+    }
+}
+
 pub struct Evaluator {
+    /// What the evaluated views' `onChange` modifiers watch.
+    pub watched: Vec<Watched>,
     pub host: u64,
     path: Vec<u32>,
     depth: usize,
@@ -61,7 +106,7 @@ pub struct Evaluator {
 
 impl Evaluator {
     pub fn new(host: u64) -> Self {
-        Evaluator { host, path: Vec::new(), depth: 0, modifier_content: Vec::new(), styles: Vec::new() }
+        Evaluator { watched: Vec::new(), host, path: Vec::new(), depth: 0, modifier_content: Vec::new(), styles: Vec::new() }
     }
 
     /// Position of the view being evaluated.
@@ -429,6 +474,11 @@ impl Evaluator {
                     let mask = self.child(1, |e| e.eval(v.addr(), v.meta));
                     m(Modifier::Mask(Rc::new(mask), *a))
                 }
+                Some(ModSpec::Change { value, equatable, initial, action, takes }) => {
+                    let path = self.path.clone();
+                    self.watched.push(Watched { path, value: value.clone(), equatable: *equatable, initial: *initial, action: action.clone(), takes: *takes });
+                    content
+                }
                 Some(ModSpec::Style(_)) | Some(ModSpec::Inert) | None => content,
             },
             Some(PADDING) => {
@@ -612,4 +662,35 @@ pub fn type_name(meta: usize) -> String {
 /// Image options default for runtime views that show images.
 pub fn default_image_options() -> ImageOptions {
     ImageOptions::default()
+}
+
+#[cfg(test)]
+mod watched_tests {
+    use super::*;
+    use obuntu_abi_swift::swiftcc::SwiftFrame;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+    extern "C" fn action(f: &mut SwiftFrame) {
+        let at = |i: usize| unsafe { *(f.arg(i) as *const u64) };
+        SEEN.store(at(0) * 100 + at(1), Ordering::SeqCst);
+    }
+    obuntu_abi_swift::swift_entry!(obuntu_sui_test_change_action, action);
+
+    #[test]
+    fn an_action_runs_when_the_value_changed() {
+        let int = obuntu_abi_swift::metadata::swift_int_metadata() as usize;
+        let value = |v: u64| Value::copy_from(int, &v as *const u64 as usize);
+        let run = |before: Option<u64>, now: u64, initial: bool| {
+            let action = Rc::new(Closure::new(obuntu_abi_swift::swift_entry_addr!(obuntu_sui_test_change_action), 0));
+            let w = Watched { path: vec![0], value: value(now), equatable: 0, initial, action, takes: Takes::OldAndNew };
+            SEEN.store(0, Ordering::SeqCst);
+            w.call(before.map(value)).into_iter().for_each(|call| call());
+            SEEN.load(Ordering::SeqCst)
+        };
+        assert_eq!(run(Some(3), 4, false), 304);
+        assert_eq!(run(Some(4), 4, true), 0);
+        assert_eq!(run(None, 5, false), 0);
+        assert_eq!(run(None, 5, true), 505);
+    }
 }

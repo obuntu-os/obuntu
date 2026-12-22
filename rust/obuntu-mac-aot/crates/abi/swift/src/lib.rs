@@ -50,6 +50,7 @@ pub mod value_witness;
 pub mod widgetkit;
 pub mod protocol_table;
 pub mod std_protocols;
+pub mod printing;
 pub mod url_request;
 pub mod sequence_algorithms;
 #[cfg(target_arch = "x86_64")]
@@ -222,6 +223,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
 
     stdlib::register_stdlib_symbols(syms);
     std_protocols::register_symbols(syms);
+    printing::register_symbols(syms);
     sequence_algorithms::register_symbols(syms);
     concurrency::register_symbols(syms);
     widgetkit::register_symbols(syms);

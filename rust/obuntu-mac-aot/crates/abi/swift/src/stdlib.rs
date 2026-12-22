@@ -1103,6 +1103,10 @@ crate::swift_entry!(swiftcc_set_algebra_init_seq, swiftcc_set_algebra_init_seq_i
 /// `Result<Success, Failure>`: a generic enum whose two cases carry `Success` and
 /// `Failure`. Its metadata is built at run time like any generic multi-payload enum
 /// (payload area, then a tag byte), which is the layout generic code agrees on.
+/// `Dictionary.init()`.
+extern "C" fn dictionary_init() -> usize {
+    empty_dictionary_singleton_ptr() as usize
+}
 /// `_typeName(_:qualified:)`: what `String(describing:)` and `String(reflecting:)` say of a type.
 pub extern "C" fn swift_type_name(ty: usize, qualified: bool) -> SwiftString {
     let name = if qualified { crate::type_names::qualified_name(ty) } else { crate::type_names::metadata_name(ty) };
@@ -1142,6 +1146,7 @@ pub fn register_known_protocols() {
 pub fn register_stdlib_symbols(syms: &mut HashMap<&'static str, usize>) {
     let st = stdlib_types();
     syms.insert("_$ss6ResultOMn", result_descriptor());
+    syms.insert("_$sS2Dyxq_GycfC", dictionary_init as *const () as usize);
     syms.insert("_$ss6ResultOMa", result_accessor as *const () as usize);
     syms.insert("_$ss9_typeName_9qualifiedSSypXp_SbtF", swift_type_name as *const () as usize);
     register_known_protocols();

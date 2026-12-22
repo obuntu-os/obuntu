@@ -127,7 +127,21 @@ pub fn coordinator_type(context_meta: usize) -> usize {
     arg(context_meta, 0)
 }
 
+/// `makeCoordinator()` of a representable that has no coordinator: `()`.
+extern "C" fn no_coordinator(_: &mut SwiftFrame) {}
+/// `dismantleNSView(_:coordinator:)` of one that has nothing to undo.
+extern "C" fn nothing_to_dismantle(_: &mut SwiftFrame) {}
+/// `sizeThatFits(_:nsView:context:)` of one that leaves its size to the view: nil.
+extern "C" fn no_size(f: &mut SwiftFrame) {
+    f.ret4(0, 0, 1, 0);
+}
+
 crate::swift_fns! {
+    "_$s7SwiftUI19NSViewRepresentablePAAyt11CoordinatorRtzrlE04makeE0yyF" => obuntu_sui_rep_coordinator: no_coordinator,
+    "_$s7SwiftUI29NSViewControllerRepresentablePAAyt11CoordinatorRtzrlE04makeF0yyF" => obuntu_sui_vc_rep_coordinator: no_coordinator,
+    "_$s7SwiftUI19NSViewRepresentablePAAE09dismantleC0_11coordinatory0C4TypeQz_11CoordinatorQztFZ" => obuntu_sui_rep_dismantle: nothing_to_dismantle,
+    "_$s7SwiftUI29NSViewControllerRepresentablePAAE09dismantlecD0_11coordinatory0cD4TypeQz_11CoordinatorQztFZ" => obuntu_sui_vc_rep_dismantle: nothing_to_dismantle,
+    "_$s7SwiftUI19NSViewRepresentablePAAE12sizeThatFits_6nsView7contextSo6CGSizeVSgAA08ProposedI4SizeV_0C4TypeQzAA0cD7ContextVyxGtF" => obuntu_sui_rep_size: no_size,
     "_$s7SwiftUI26NSViewRepresentableContextV11coordinator11CoordinatorQzvg" => obuntu_sui_ctx_coordinator: context_coordinator,
     "_$s7SwiftUI36NSViewControllerRepresentableContextV11coordinator11CoordinatorQzvg" => obuntu_sui_vc_ctx_coordinator: context_coordinator,
 }

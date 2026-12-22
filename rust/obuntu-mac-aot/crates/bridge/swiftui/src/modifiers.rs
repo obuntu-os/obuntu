@@ -10,7 +10,7 @@
 use crate::boxes::new_box;
 use crate::control_styles::{Kind, Style};
 use crate::core_types::{field_offsets, MODIFIED, OB_MODIFIER};
-use crate::eval::{read_alignment, ModSpec};
+use crate::eval::{read_alignment, ModSpec, Takes};
 use crate::model::{ButtonStyle, Insets, Modifier, Paint};
 use crate::swift::{Closure, Value};
 use crate::types::{generic, meta};
@@ -294,6 +294,25 @@ extern "C" fn focused_equals(f: &mut SwiftFrame) {
     plain(f, 2, Modifier::Focus(Rc::new(spec)));
 }
 
+/// The `onChange(of:...)` family: &value, `initial` where it has one, the action (owned),
+/// `Self`, `V`, `Self: View`, `V: Equatable`.
+fn on_change_of(f: &mut SwiftFrame, has_initial: bool, takes: Takes) {
+    let n = 1 + has_initial as usize;
+    let Some(action) = closure(f, n) else { return finish(f, n + 2, ModSpec::Inert) };
+    let value = Value::copy_from(f.arg(n + 3) as usize, f.arg(0) as usize);
+    let (equatable, initial) = (f.arg(n + 5) as usize, has_initial && f.arg(1) & 1 != 0);
+    finish(f, n + 2, ModSpec::Change { value, equatable, initial, action, takes });
+}
+extern "C" fn on_change_old_new(f: &mut SwiftFrame) {
+    on_change_of(f, true, Takes::OldAndNew);
+}
+extern "C" fn on_change_plain(f: &mut SwiftFrame) {
+    on_change_of(f, true, Takes::Nothing);
+}
+extern "C" fn on_change_new(f: &mut SwiftFrame) {
+    on_change_of(f, false, Takes::New);
+}
+
 /// `layoutPriority(_ value: Double)`: value in the first FP register, `Self`.
 extern "C" fn layout_priority(f: &mut SwiftFrame) {
     let p = f.f64_arg(0);
@@ -485,6 +504,9 @@ inert! {
 
 crate::swift_fns! {
     "_$s7SwiftUI4ViewPAAE8onAppear7performQryycSg_tF" => obuntu_sui_m_on_appear: on_appear,
+    "_$s7SwiftUI4ViewPAAE8onChange2of7initial_Qrqd___Sbyqd___qd__tctSQRd__lF" => obuntu_sui_m_on_change2: on_change_old_new,
+    "_$s7SwiftUI4ViewPAAE8onChange2of7initial_Qrqd___SbyyctSQRd__lF" => obuntu_sui_m_on_change0: on_change_plain,
+    "_$s7SwiftUI4ViewPAAE8onChange2of7performQrqd___yqd__ctSQRd__lF" => obuntu_sui_m_on_change1: on_change_new,
     "_$s7SwiftUI4ViewPAAE11onDisappear7performQryycSg_tF" => obuntu_sui_m_on_disappear: on_disappear,
     "_$s7SwiftUI4ViewPAAE5frame5width6height9alignmentQr12CoreGraphics7CGFloatVSg_AkA9AlignmentVtF" => obuntu_sui_m_frame: frame_fixed,
     "_$s7SwiftUI4ViewPAAE5frame8minWidth05idealF003maxF00E6Height0gI00hI09alignmentQr12CoreGraphics7CGFloatVSg_A5oA9AlignmentVtF" => obuntu_sui_m_flex_frame: frame_flexible,

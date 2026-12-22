@@ -31,6 +31,8 @@ struct Host {
     fields: Vec<(usize, String)>,
     platform: HashSet<usize>,
     appeared: HashSet<usize>,
+    /// The values `onChange` modifiers watch, by position, as of the last evaluation.
+    watched: HashMap<Vec<u32>, Value>,
     /// Per native text field with a focus binding: (had focus, focus state wanted it) at
     /// the last sync.
     focus: HashMap<usize, (bool, bool)>,
@@ -190,6 +192,7 @@ fn install_root(view: usize, root: Value) {
                 fields: Vec::new(),
                 platform: HashSet::new(),
                 appeared: HashSet::new(),
+                watched: HashMap::new(),
                 focus: HashMap::new(),
                 hovered: HashSet::new(),
                 tracking: false,
@@ -317,8 +320,13 @@ fn update(view: usize) {
     let mut ev = Evaluator::new(view as u64);
     let node = ev.eval(ptr, meta);
     let items = layout(&node, size.0, size.1);
+    // Views that are gone are forgotten, so that they start afresh when they come back.
+    let mut before = with_host(view, |h| std::mem::take(&mut h.watched)).unwrap_or_default();
+    let changes: Vec<Box<dyn FnOnce()>> = ev.watched.iter().filter_map(|w| w.call(before.remove(&w.path))).collect();
+    let now = ev.watched.into_iter().map(|w| (w.path, w.value)).collect();
     let appear: Vec<std::rc::Rc<crate::swift::Closure>> = with_host(view, |h| {
         h.dirty = false;
+        h.watched = now;
         h.size = size;
         let mut fresh = Vec::new();
         for it in &items {
@@ -336,6 +344,7 @@ fn update(view: usize) {
     for c in appear {
         c.call0();
     }
+    changes.into_iter().for_each(|call| call());
 }
 
 /// Places app `NSView`s and native text fields where layout put them.

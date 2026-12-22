@@ -168,6 +168,28 @@ fn class_bytes(meta: usize) -> usize {
     (rd32(meta + 0x38) as usize).saturating_sub(rd32(meta + 0x3c) as usize)
 }
 
+/// The part of a class pattern that is copied behind each metadata made from it.
+struct ExtraData {
+    /// Words left free before it.
+    offset: usize,
+    words: &'static [usize],
+    /// Word of the class's read-only data, from the start of the extra data (0: none).
+    read_only: usize,
+}
+fn extra_data(pattern: usize) -> Option<ExtraData> {
+    const HAS_EXTRA_DATA: u32 = 1;
+    if !is_valid_user_ptr(pattern, 4) || rd32(pattern + 8) & HAS_EXTRA_DATA == 0 {
+        return None;
+    }
+    let rd16 = |p: usize| unsafe { *(p as *const u16) } as usize;
+    let (from, offset, size) = (rel(pattern + 32), rd16(pattern + 36), rd16(pattern + 38));
+    if !is_valid_user_ptr(from, 8) || size == 0 {
+        return None;
+    }
+    let words = unsafe { std::slice::from_raw_parts(from as *const usize, size) };
+    Some(ExtraData { offset, words, read_only: rd16(pattern + 24) })
+}
+
 /// Allocates metadata for class `description` with `args` as its generic key arguments
 /// (`num_args` of them) and `extra_words` more immediate members after them.
 pub fn allocate(description: usize, args: *const *const c_void, num_args: usize, pattern: usize, extra_words: usize) -> usize {
@@ -179,8 +201,14 @@ pub fn allocate(description: usize, args: *const *const c_void, num_args: usize,
             end = end.max((v.offset + v.count) * 8);
         }
     }
-    // `{ destroy, value witnesses }` come before the address point.
-    let mut words = vec![0usize; 2 + end.div_ceil(8)];
+    // `{ destroy, value witnesses }` come before the address point; what Objective-C needs to
+    // know of the class comes last.
+    let extra = extra_data(pattern);
+    let extra_at = 2 + end.div_ceil(8);
+    let mut words = vec![0usize; extra_at + extra.as_ref().map_or(0, |e| e.offset + e.words.len())];
+    if let Some(e) = &extra {
+        words[extra_at + e.offset..].copy_from_slice(e.words);
+    }
     words[1] = make_class_existential_vwt(8) as usize;
     let meta = unsafe { Box::leak(words.into_boxed_slice()).as_mut_ptr().add(2) } as usize;
     unsafe {
@@ -199,6 +227,10 @@ pub fn allocate(description: usize, args: *const *const c_void, num_args: usize,
                 *((meta + members + i * 8) as *mut usize) = *args.add(i) as usize;
             }
         }
+    }
+    if let Some(e) = extra.filter(|e| e.read_only != 0) {
+        // Its read-only data lists the stored properties with where to keep their offsets.
+        unsafe { *((meta + 0x20) as *mut usize) = meta + (extra_at - 2 + e.read_only) * 8 | SWIFT_CLASS_BIT };
     }
     if is_valid_user_ptr(pattern, 4) {
         // TargetGenericClassMetadataPattern: instantiation, completion, pattern flags,
