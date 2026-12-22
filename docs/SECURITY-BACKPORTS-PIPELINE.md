@@ -15,13 +15,26 @@ Every day (and on demand: Actions -> Security backports -> Run workflow):
 
 1. **watch** finds Pro-only notices for packages an Obuntu install contains (`status.json`).
 2. **plan** (`pipeline.py plan`) picks the packages that need work: a new notice, a recipe older
-   than the newest notice, or a trial recipe nobody has built yet. One open pull request per
-   package, at most `max_new_per_run` per day, and packages with no route are left alone until a
-   newer notice arrives.
+   than the newest notice, a partial backport for which a missing fix has become known, or a trial
+   recipe nobody has built yet. One open pull request per package, at most `max_new_per_run` per
+   day. A package with no route is left alone until a newer notice arrives **or a fix commit for
+   one of its CVEs becomes known** (the stuck marker is `<package>:<newest esm>:<CVEs with a known fix>`,
+   `pipeline.py fingerprint`). A partial backport is not redrafted while nothing changed.
 3. **draft** (`draft-recipe.py --kind auto`) chooses the route and records the evidence per CVE:
    Debian's fixed release (`debian-rebuild`: Debian's own source package rebuilt as it is, so its
    build steps and test data come with it) > the upstream point release of the same branch with
-   Ubuntu's packaging > fix patches. No route: one issue ("No automatic backport route"), no pull request.
+   Ubuntu's packaging > fix patches. A release that is not shown to fix every CVE can never be
+   approved, so then the fix patches are used instead when they cover at least the oldest notice.
+   Fix patches are fetched as real patches (gitweb `/patch/<sha>`, cgit `/patch/?id=`), anything that
+   is not a unified diff (an HTML page, a bot check) is refused, and the same fix cherry-picked to two
+   branches is used once.
+   **Partial backports:** a notice is only claimed when every one of its CVEs has a fix. When a later
+   notice has a CVE without a known fix, the recipe covers the oldest fully fixed notices
+   (`version_scheme: partial`, `evidence.partial`) and is versioned `<ESM version>+obuntuN`, which
+   sorts above that notice's Pro fix but **below the next notice's**, so `obuntu-security vulns`,
+   the Security Center and scanners keep reporting what is still open. (The normal scheme,
+   `esm` -> `obuntu`, sorts above every later ESM version, so it is only used when all notices are fixed.)
+   No route (not even the oldest notice is covered): one issue ("No automatic backport route"), no pull request.
 4. **build** runs `build-backport.sh` in a clean `ubuntu:26.04` container. The gates are:
 
    | gate | meaning |
@@ -65,21 +78,34 @@ Notifications are pull requests and issues only. Nothing is sent anywhere else.
   feature releases, tests that did not run) wait for the owner.
 * The policy is read from the default branch, so a pull request cannot loosen the rules it is
   judged by. A missing or unreadable `policy.json` means nothing auto-approves.
-* A pipeline pull request may only change `recipes/<package>.json` and the generated APT pin
+* A pipeline pull request may only change `recipes/<package>.json`, a hand-ported patch under `patches/<package>/` and the generated APT pin
   (`pipeline.py files-ok`); the owner-approval workflow runs the default branch's scripts on the
   pull request's files, never the pull request's own scripts.
 * Only binaries named in an approved recipe are installable (APT pin priority 1 for everything
   else in the suite); versions stay below any later Ubuntu build; CI builds in a throwaway
   container; the suite is signed with the Obuntu archive key.
 
+## Hand-ported patches
+
+When an upstream fix does not apply to Ubuntu's older source only because of unchanged context,
+the ported patch is kept in `scripts/security-backports/patches/<package>/` and the recipe names it
+with `path` (still pinned by sha256) and `ported_from` (the upstream URL, its sha256 and what was
+changed). Such a recipe is route `hand-patch` and always waits for the owner.
+
 ## Known blocked packages (accepted risk)
 
 A package named in `policy.json` under `blocked` is not built again until the entry is removed.
+An entry can also be `{"routes": ["debian-rebuild", "upstream-point-release"], "reason": ...}`:
+then only those routes are blocked and the pipeline tries the fix-patch route (on Ubuntu's own
+source, so the ABI does not change).
 
-* **Tesseract** (14 scan findings): the fix exists in Debian's 5.5.4 and the build and its tests pass,
-  but `libtesseract.so.5` exports 22 symbols fewer than Ubuntu's 5.5.0 build whose classes the
-  installed `libtesseract-dev` headers name (for example `BlamerBundle`, `ColPartition`). The ABI gate
-  refuses that. Owner decision 2026-12-16: accepted risk until Ubuntu ships its own fix.
+* **Tesseract**, release routes only: Debian's 5.5.4 `libtesseract.so.5` exports 22 symbols fewer than
+  Ubuntu's 5.5.0 whose classes the installed `libtesseract-dev` headers name (for example `BlamerBundle`,
+  `ColPartition`), so the ABI gate refuses it (owner decision 2026-12-16). Since 2026-12-21 the fixes are
+  patches on Ubuntu's own 5.5.0, which keeps the ABI; new notices go through the fix-patch route.
+* **python-pip**, whole package (accepted risk for now, 2026-12-21, issue #144): most of its CVEs are in the
+  libraries pip bundles, and those fixes do not port to Ubuntu's 25.1. Debian's 26.3 would fix all of them, but
+  it upgrades the system pip from 25 to 26 and its build runs no tests.
 
 ## How to turn things off
 
@@ -94,9 +120,12 @@ A package named in `policy.json` under `blocked` is not built again until the en
 ## One-time repository setup
 
 * Settings -> Actions -> General: "Allow GitHub Actions to create and approve pull requests".
-* No required status checks on `backport/*` pull requests (pull requests created with the workflow
-  token do not start other workflows); otherwise the merge waits and the daily run publishes it
-  after it is merged.
+* master requires `verify-and-package` (upstream-apt-release.yml). Pull requests and pushes made
+  with the workflow token start no other workflows, so the pipeline merges through
+  `merge-when-verified.sh`: it dispatches that workflow on the backport branch (its deploy jobs only
+  run on master), waits for the check on the exact commit, then merges it (`--match-head-commit`)
+  and asks for the publish run. A failed check leaves the pull request open with a comment.
+  Repository auto-merge is not needed.
 * Environments: `security-backports` (required reviewer, for owner-approved recipes) and
   `security-backports-auto` (no reviewer, for policy-approved ones).
 
@@ -105,7 +134,9 @@ A package named in `policy.json` under `blocked` is not built again until the en
 | file | job |
 |---|---|
 | `.github/workflows/security-backports.yml` | watch, plan, build, retire, select, publish, publish-auto |
-| `.github/workflows/security-backports-approve.yml` | the `approve-backport` label |
+| `.github/workflows/security-backports-label.yml` | the `approve-backport` label: only starts the approval on the default branch (GitHub blocks `pull_request_target` on public repositories) |
+| `.github/workflows/security-backports-approve.yml`, `scripts/security-backports/check-approval.sh` | the approval: who added the label, approve, merge, publish. Can be started by hand with the pull request number |
+| `scripts/security-backports/merge-when-verified.sh` | every pipeline merge: master's required check on the exact commit first |
 | `scripts/security-backports/pipeline.py` | every decision (plan, evaluate, body, owner-approve, retire, unpublished, files-ok), tested by `pipeline_tests.py` |
 | `scripts/security-backports/policy.json` | which routes may approve themselves |
 | `scripts/security-backports/routes.py`, `upstreams.json`, `draft-recipe.py` | route choice and evidence |
