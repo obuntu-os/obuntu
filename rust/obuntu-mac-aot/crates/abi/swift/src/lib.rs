@@ -2,6 +2,7 @@
 //! Thin Swift 5/6 ABI runtime (`libswiftCore` + `libswift_Concurrency` +
 //! `libswiftFoundation` + `Combine` + `SwiftUI` overlays).
 
+pub mod any_hashable;
 pub mod appintents;
 pub mod arena;
 pub mod appkit_overlay;
@@ -20,17 +21,22 @@ pub mod demangle;
 pub mod dispatch_overlay;
 pub mod dispatch_thunks;
 pub mod foundation_overlay;
+pub mod from_objc;
 pub mod generic_class;
 pub mod gtype;
+pub mod hash_table;
+pub mod hasher;
 pub mod heap;
 pub mod keypath;
 pub mod metadata;
 pub mod network;
+pub mod object_eq;
 pub mod os_overlay;
 pub mod protocols;
+pub mod ranges;
 pub mod rt;
 pub mod rtbox;
-pub mod set_ops;
+pub mod scalar_eq;
 pub mod stdlib;
 pub mod stdlib_collections;
 pub mod string_overlay;
@@ -183,11 +189,9 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_$sSS21_builtinStringLiteral17utf8CodeUnitCount7isASCIISSBp_BwBi1_tcfC", stdlib::swift_string_init_utf8 as *const () as usize),
         ("_$sSS5countSivg", stdlib::swift_string_count as *const () as usize),
         ("_$sSS6appendyySSF", stdlib::swiftcc_string_append_addr()),
-        ("_$sSS2eeoiySbSS_SStFZ", stdlib::swift_string_equal as *const () as usize),
-        ("_$sSS9hashValueSivg", stdlib::swift_string_hash as *const () as usize),
+        ("_$sSS2eeoiySbSS_SStFZ", hasher::swift_string_equal as *const () as usize),
         ("_$ss27_allocateUninitializedArrayySayxG_BptBwlF", stdlib::swift_allocate_uninitialized_array as *const () as usize),
         ("_$sSa12_endMutationyyF", stdlib::swift_array_end_mutation as *const () as usize),
-        ("_$sSD17dictionaryLiteralSDyxq_Gx_q_td_tcfC", stdlib::swift_dict_init_empty as *const () as usize),
         // Swift Concurrency
         ("_swift_task_getCurrent", concurrency::swift_task_getCurrent as *const () as usize),
         ("_swift_task_alloc", concurrency::swift_task_alloc as *const () as usize),
@@ -252,8 +256,19 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     tipkit::register_tipkit_symbols(syms);
     appintents::register_appintents_symbols(syms);
     appkit_overlay::register_appkit_overlay_symbols(syms);
+    // Equality and hashing, of the types registered above.
+    hasher::register_symbols(syms);
+    ranges::register_symbols(syms);
+    scalar_eq::register_symbols(syms);
+    object_eq::register_symbols(syms);
+    container_eq::register_symbols(syms);
+    any_hashable::register_symbols(syms);
+    hash_table::register_symbols(syms);
+    from_objc::register_symbols(syms);
 }
 
+#[cfg(test)]
+mod equality_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,21 +627,31 @@ mod tests {
         // Array <-> NSArray & Dictionary <-> NSDictionary round-trips
         let item_a = nsstring_from_str("alpha");
         let item_b = nsstring_from_str("beta");
-        let arr_alloc = stdlib::swift_allocate_uninitialized_array(2, st.t_any.meta);
+        let object = st.t_any_object_meta;
+        let bridged = |out: &str, from: *mut c_void, types: &[u64]| {
+            let args: Vec<u64> = [&[from as u64], types].concat();
+            combine::tests::Arch::Intel.call(out, 0, 0, &args).ints[0] as *mut heap::SwiftHeapObject
+        };
+        let arr_alloc = stdlib::swift_allocate_uninitialized_array(2, object);
         unsafe {
             let elems = arr_alloc.elem_ptr as *mut *mut c_void;
             *elems = item_a;
             *elems.add(1) = item_b;
         }
-        let ns_arr = stdlib::swift_array_bridge_to_objc(arr_alloc.array_storage, st.t_any.meta);
+        let ns_arr = stdlib::swift_array_bridge_to_objc(arr_alloc.array_storage, object);
         assert_eq!(nsarray_to_vec(ns_arr).unwrap().len(), 2);
-        let back_arr = stdlib::swift_array_bridge_from_objc(ns_arr, st.t_any.meta);
-        let back_ns_arr = stdlib::swift_array_bridge_to_objc(back_arr, st.t_any.meta);
+        let back_arr = bridged("_$sSa10FoundationE36_unconditionallyBridgeFromObjectiveCySayxGSo7NSArrayCSgFZ", ns_arr, &[object as u64]);
+        let back_ns_arr = stdlib::swift_array_bridge_to_objc(back_arr, object);
         assert_eq!(nsarray_to_vec(back_ns_arr).unwrap().len(), 2);
 
+        let string = st.t_string.meta as u64;
         let ns_dict = obuntu_abi_foundation::collections::nsdict_from_pairs(vec![(item_a, item_b)]);
-        let sw_dict = stdlib::swift_dict_bridge_from_objc(ns_dict, st.t_string.meta, st.t_string.meta);
-        let ns_dict2 = stdlib::swift_dict_bridge_to_objc(sw_dict, st.t_string.meta, st.t_string.meta);
+        let sw_dict = bridged(
+            "_$sSD10FoundationE36_unconditionallyBridgeFromObjectiveCySDyxq_GSo12NSDictionaryCSgFZ",
+            ns_dict,
+            &[string, string, hash_table::hashable(string)],
+        );
+        let ns_dict2 = bridge_values::bridge_dict_storage(sw_dict as *const c_void, st.t_string.meta, st.t_string.meta);
         assert_eq!(nsdict_to_pairs(ns_dict2).unwrap().len(), 1);
 
         // Error <-> NSError round-trip
@@ -1683,16 +1708,14 @@ mod tests {
         assert_eq!(hv1, obuntu_abi_darwin::cf_extra::cf_hash(s1) as u64);
 
         // _CFObject.hash(into: inout Hasher) mixes CFHash into SwiftHasher state
-        let mut h1 = stdlib::SwiftHasher { state: [0; 9] };
-        let mut h2 = stdlib::SwiftHasher { state: [0; 9] };
-        stdlib::swift_hasher_init_seed(&mut h1, 42);
-        stdlib::swift_hasher_init_seed(&mut h2, 42);
-        let before = h1.state[0];
+        let mut h1 = hasher::SwiftHasher::new(42);
+        let mut h2 = hasher::SwiftHasher::new(42);
+        let before = hasher::SwiftHasher::new(42).finish();
         swiftcc::test_invoke_swiftcc(
             syms["_$s14CoreFoundation9_CFObjectPAAE4hash4intoys6HasherVz_tF"],
             s1 as u64,
             0,
-            &mut h1 as *mut stdlib::SwiftHasher as u64,
+            &mut h1 as *mut hasher::SwiftHasher as u64,
             0,
             0,
         );
@@ -1700,12 +1723,13 @@ mod tests {
             syms["_$s14CoreFoundation9_CFObjectPAAE4hash4intoys6HasherVz_tF"],
             s2 as u64,
             0,
-            &mut h2 as *mut stdlib::SwiftHasher as u64,
+            &mut h2 as *mut hasher::SwiftHasher as u64,
             0,
             0,
         );
-        assert_ne!(h1.state[0], before);
-        assert_eq!(h1.state[0], h2.state[0]);
+        let after = h1.finish();
+        assert_ne!(after, before);
+        assert_eq!(after, h2.finish());
 
         // _cVarArgEncoding returns 1-element [Int] holding pointer value
         let (cva_arr, _) = swiftcc::test_invoke_swiftcc(
@@ -1937,7 +1961,7 @@ mod tests {
             &a as *const i64 as u64,
             &a as *const i64 as u64,
             st.t_int.meta as u64,
-            0,
+            addr("_$sSiSQsWP"),
         );
         assert_eq!(eq_same & 1, 1);
         let (lt_ab, _, _) = swiftcc::call_swift_thunk(
@@ -1947,31 +1971,31 @@ mod tests {
             &a as *const i64 as u64,
             &b as *const i64 as u64,
             st.t_int.meta as u64,
-            0,
+            addr("_$sSiSLsWP"),
         );
         assert_eq!(lt_ab & 1, 1);
 
-        let mut h1 = stdlib::SwiftHasher { state: [0x11; 9] };
-        let mut h2 = stdlib::SwiftHasher { state: [0x11; 9] };
+        let mut h1 = hasher::SwiftHasher::new(1);
+        let mut h2 = hasher::SwiftHasher::new(1);
         swiftcc::call_swift_thunk(
             addr("_$sSH4hash4intoys6HasherVz_tFTj"),
             &a as *const i64 as u64,
             0,
-            &mut h1 as *mut stdlib::SwiftHasher as u64,
+            &mut h1 as *mut hasher::SwiftHasher as u64,
             st.t_int.meta as u64,
-            0,
+            addr("_$sSiSHsWP"),
             0,
         );
         swiftcc::call_swift_thunk(
             addr("_$sSH4hash4intoys6HasherVz_tFTj"),
             &b as *const i64 as u64,
             0,
-            &mut h2 as *mut stdlib::SwiftHasher as u64,
+            &mut h2 as *mut hasher::SwiftHasher as u64,
             st.t_int.meta as u64,
-            0,
+            addr("_$sSiSHsWP"),
             0,
         );
-        assert_ne!(h1.state[0], h2.state[0]);
+        assert_ne!(h1.finish(), h2.finish());
 
         // 4. DefaultStringInterpolation -> String(stringInterpolation:)
         let (i0, i1, _) = swiftcc::call_swift_thunk(
@@ -2017,15 +2041,15 @@ mod tests {
         assert_eq!(built, "v=42");
 
         // 5. AnyHashable init + == + description
-        let mut ah1 = [0u64; 4];
-        let mut ah2 = [0u64; 4];
+        let mut ah1 = [0u64; 5];
+        let mut ah2 = [0u64; 5];
         swiftcc::call_swift_thunk(
             addr("_$ss11AnyHashableVyABxcSHRzlufC"),
             0,
             ah1.as_mut_ptr() as u64,
             &num as *const i64 as u64,
             st.t_int.meta as u64,
-            0,
+            addr("_$sSiSHsWP"),
             0,
         );
         swiftcc::call_swift_thunk(
@@ -2034,7 +2058,7 @@ mod tests {
             ah2.as_mut_ptr() as u64,
             &num as *const i64 as u64,
             st.t_int.meta as u64,
-            0,
+            addr("_$sSiSHsWP"),
             0,
         );
         let (ah_eq, _, _) = swiftcc::call_swift_thunk(
@@ -2620,10 +2644,6 @@ mod tests {
             "_$ss5NeverOWV",
             "_$ss5NeverOs5ErrorsWP",
             "_$ss5NeverOSHsWP",
-            "_$ss5NeverOSEsWP",
-            "_$ss5NeverO7SwiftUI4ViewACMc",
-            "_$ss5NeverO7SwiftUI4ViewACWP",
-            "_$ss5NeverO16CoreTransferable0C0ACWP",
         ] {
             assert!(syms.contains_key(req), "missing stdlib symbol: {req}");
             assert_ne!(syms[req], 0);
@@ -3555,25 +3575,19 @@ mod tests {
         let raw_same = b"performKeyEquivalent:\0".as_ptr() as *const std::ffi::c_char;
         let raw_diff = b"otherAction:\0".as_ptr() as *const std::ffi::c_char;
 
-        assert!(stdlib::swift_objc_selector_eq(sel1, raw_same));
-        assert!(!stdlib::swift_objc_selector_eq(sel1, raw_diff));
-        assert!(!stdlib::swift_objc_selector_eq(sel1, std::ptr::null()));
-        assert!(stdlib::swift_objc_selector_eq(std::ptr::null(), std::ptr::null()));
-
-        assert_eq!(
-            stdlib::swift_objc_selector_hash_value(sel1),
-            stdlib::swift_objc_selector_hash_value(raw_same)
-        );
-        assert_ne!(
-            stdlib::swift_objc_selector_hash_value(sel1),
-            stdlib::swift_objc_selector_hash_value(raw_diff)
-        );
-
-        let mut h1 = stdlib::SwiftHasher { state: [0; 9] };
-        let mut h2 = stdlib::SwiftHasher { state: [0; 9] };
-        stdlib::swift_objc_selector_hash_into(&mut h1, sel1);
-        stdlib::swift_objc_selector_hash_into(&mut h2, raw_same);
-        assert_eq!(h1.state[0], h2.state[0]);
+        for arch in combine::tests::BOTH {
+            let eq = |a, b| arch.call("_$s10ObjectiveC8SelectorV2eeoiySbAC_ACtFZ", 0, 0, &[a as u64, b as u64]).ints[0] & 1 != 0;
+            assert!(eq(sel1, raw_same) && !eq(sel1, raw_diff) && !eq(sel1, std::ptr::null()));
+            let hash = |s| arch.call("_$s10ObjectiveC8SelectorV9hashValueSivg", 0, 0, &[s as u64]).ints[0];
+            assert_eq!(hash(sel1), hash(raw_same));
+            assert_ne!(hash(sel1), hash(raw_diff));
+            let hash_into = |s| {
+                let mut h = hasher::SwiftHasher::new(0);
+                arch.call("_$s10ObjectiveC8SelectorV4hash4intoys6HasherVz_tF", 0, 0, &[&raw mut h as u64, s as u64]);
+                h.finish()
+            };
+            assert_eq!(hash_into(sel1), hash(raw_same));
+        }
 
         let desc = stdlib::swift_objc_selector_description(sel1).to_utf8_string();
         assert_eq!(desc, "performKeyEquivalent:");

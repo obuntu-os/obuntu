@@ -89,7 +89,6 @@ struct NetworkTypes {
     status_desc: *const NominalTypeDescriptor,
     iface_meta: *const c_void,
     iface_type_meta: *const c_void,
-    status_eq_conf: usize,
 }
 
 unsafe impl Sync for NetworkTypes {}
@@ -155,7 +154,6 @@ fn network_types() -> &'static NetworkTypes {
             iface_type_desc as *const c_void,
         );
 
-        let status_eq_conf = Box::into_raw(Box::new([0usize; 4])) as usize;
 
         NetworkTypes {
             monitor_meta,
@@ -166,7 +164,6 @@ fn network_types() -> &'static NetworkTypes {
             status_desc,
             iface_meta,
             iface_type_meta,
-            status_eq_conf,
         }
     })
 }
@@ -411,7 +408,6 @@ pub fn register_network_overlay_symbols(syms: &mut HashMap<&'static str, usize>)
         ("_$s7Network6NWPathV6StatusOMa", ma_nw_path_status as *const () as usize),
         ("_$s7Network6NWPathV6StatusOMn", nt.status_desc as usize),
         ("_$s7Network6NWPathV6StatusON", nt.status_meta as usize),
-        ("_$s7Network6NWPathV6StatusOSQAAMc", nt.status_eq_conf),
         ("_$s7Network6NWPathV6StatusO9satisfiedyA2EmFWC", (&TAG_STATUS_SATISFIED as *const u32) as usize),
         ("_$s7Network6NWPathV6StatusO11unsatisfiedyA2EmFWC", (&TAG_STATUS_UNSATISFIED as *const u32) as usize),
         ("_$s7Network6NWPathV6StatusO18requiresConnectionyA2EmFWC", (&TAG_STATUS_REQUIRES_CONNECTION as *const u32) as usize),

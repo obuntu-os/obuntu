@@ -846,9 +846,6 @@ crate::swift_entry!(obuntu_aot_ddata_count, body_data_count);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_dsched_time, body_sched_time_init);
 
-fn make_conf_stub(tag: usize, desc: *const NominalTypeDescriptor) -> usize {
-    Box::into_raw(Box::new([tag, desc as usize, 0usize, 0usize])) as usize
-}
 
 fn register_triple(
     syms: &mut HashMap<&'static str, usize>,
@@ -927,26 +924,6 @@ pub fn register_dispatch_overlay_symbols(syms: &mut HashMap<&'static str, usize>
     }
 
     // Protocol conformance descriptors (*Mc)
-    static CONFS: OnceLock<[usize; 6]> = OnceLock::new();
-    let confs = CONFS.get_or_init(|| [
-        make_conf_stub(1, dt.t_time_interval.desc),
-        make_conf_stub(2, dt.t_work_item_flags.desc),
-        make_conf_stub(3, dt.t_queue_attributes.desc),
-        make_conf_stub(4, dt.t_serial_attributes.desc),
-        make_conf_stub(5, dt.t_timer_flags.desc),
-        make_conf_stub(6, dt.t_fs_event.desc),
-    ]);
-    let conf_entries: &[(&'static str, usize)] = &[
-        ("_$s8Dispatch0A12TimeIntervalOSQAAMc", confs[0]),
-        ("_$s8Dispatch0A13WorkItemFlagsVs10SetAlgebraAAMc", confs[1]),
-        ("_$sSo17OS_dispatch_queueC8DispatchE10AttributesVs10SetAlgebraACMc", confs[2]),
-        ("_$sSo24OS_dispatch_queue_serialC8DispatchE10AttributesVs10SetAlgebraACMc", confs[3]),
-        ("_$sSo18OS_dispatch_sourceC8DispatchE10TimerFlagsVs10SetAlgebraACMc", confs[4]),
-        ("_$sSo18OS_dispatch_sourceC8DispatchE15FileSystemEventVs10SetAlgebraACMc", confs[5]),
-    ];
-    for &(k, v) in conf_entries {
-        syms.insert(k, v);
-    }
 
     #[cfg(target_arch = "x86_64")]
     let funcs: &[(&'static str, usize)] = &[

@@ -106,6 +106,31 @@ pub extern "C" fn swift_dynamicCast(
         return swift_dynamicCast(dest, src, src_inner, target_type, flags);
     }
 
+    // The value in an `AnyHashable`, or an `AnyHashable` of any `Hashable` value
+    let any_hashable = crate::any_hashable::any_hashable_type() as *const c_void;
+    if src_type == any_hashable && dst_kind != KIND_EXISTENTIAL && dst_kind != KIND_OPTIONAL {
+        let (value, ty) = crate::any_hashable::project(src as u64);
+        // A box may be shared: copy out of it.
+        if !swift_dynamicCast(dest, value as *mut c_void, ty as *const c_void, target_type, flags & !0x6) {
+            return fail();
+        }
+        if take_on_success {
+            vwt_destroy_value(src, src_type);
+        }
+        return true;
+    }
+    if target_type == any_hashable && src_kind != KIND_EXISTENTIAL {
+        let table = swift_conformsToProtocol(src_type, crate::rt::known_protocol("SH") as *const c_void) as u64;
+        if table != 0 {
+            let ty = src_type as u64;
+            let copy = crate::rt::alloc(metadata_size(src_type).max(1), metadata_align(src_type).saturating_sub(1));
+            vwt_copy_or_take(copy as *mut c_void, src, src_type, take_on_success);
+            crate::any_hashable::wrap(dest as u64, copy, ty, table);
+            crate::rt::dealloc(copy);
+            return true;
+        }
+    }
+
     // 1. Unwrap source existential (`Any` / `any Protocol`) and cast its dynamic concrete value
     if src_kind == KIND_EXISTENTIAL {
         if crate::metadata::is_error_existential(src_type) {
@@ -305,6 +330,17 @@ pub extern "C" fn swift_dynamicCast(
             }
             unsafe {
                 *(dest as *mut *mut c_void) = obj;
+            }
+            return true;
+        }
+    }
+
+    // 6. A Swift value from the Objective-C object it bridges to
+    if src_kind == KIND_CLASS || src_kind >= 0x10000 || src_kind == KIND_OBJC_CLASS_WRAPPER {
+        let obj = unsafe { *(src as *const u64) };
+        if crate::from_objc::bridge(obj, target_type as u64, dest as u64) {
+            if take_on_success {
+                crate::rt::release(obj);
             }
             return true;
         }

@@ -3241,7 +3241,9 @@ pub extern "C" fn swift_getObjCClassMetadata(the_class: *const c_void) -> *const
     if let Some(&existing) = reg.objc_classes.get(&(the_class as usize)) {
         return existing as *const c_void;
     }
-    let wrapper = alloc_type_metadata(KIND_OBJC_CLASS_WRAPPER, 8, 8, the_class, 0, 0) as usize;
+    static VALUES: OnceLock<usize> = OnceLock::new();
+    let vwt = *VALUES.get_or_init(|| make_class_existential_vwt(8) as usize) as *const ValueWitnessTable;
+    let wrapper = alloc_type_metadata_with_vwt(vwt, KIND_OBJC_CLASS_WRAPPER, the_class, 0, 0) as usize;
     reg.objc_classes.insert(the_class as usize, wrapper);
     reg.objc_wrapper_to_class.insert(wrapper, the_class as usize);
     wrapper as *const c_void

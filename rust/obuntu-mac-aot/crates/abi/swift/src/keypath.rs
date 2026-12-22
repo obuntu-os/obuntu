@@ -830,15 +830,15 @@ extern "C" fn eq_witness(f: &mut SwiftFrame) {
 }
 crate::swift_entry!(obuntu_aot_kp_eq_w, eq_witness);
 extern "C" fn hash_into_witness(f: &mut SwiftFrame) {
-    crate::stdlib::hasher_mix_u64(f.arg(0) as *mut _, hash_of(rd64(f.self_)));
+    crate::hasher::hasher_mix_u64(f.arg(0) as *mut _, hash_of(rd64(f.self_)));
 }
 crate::swift_entry!(obuntu_aot_kp_hash_into_w, hash_into_witness);
 extern "C" fn hash_value_witness(f: &mut SwiftFrame) {
-    f.ret1(crate::stdlib::hash_u64(0, hash_of(rd64(f.self_))));
+    f.ret1(crate::hasher::hash_u64(0, hash_of(rd64(f.self_))));
 }
 crate::swift_entry!(obuntu_aot_kp_hash_value_w, hash_value_witness);
 extern "C" fn raw_hash_witness(f: &mut SwiftFrame) {
-    f.ret1(crate::stdlib::hash_u64(f.arg(0), hash_of(rd64(f.self_))));
+    f.ret1(crate::hasher::hash_u64(f.arg(0), hash_of(rd64(f.self_))));
 }
 crate::swift_entry!(obuntu_aot_kp_raw_hash_w, raw_hash_witness);
 
@@ -989,7 +989,7 @@ pub(crate) mod tests {
         let mut out = [9u64; 2];
         get(out.as_mut_ptr() as u64, root.as_ptr() as u64, kp);
         assert_eq!((out[0], out[1] as u8), (6, 0));
-        outer[2] = 0;
+        wr64(outer.as_mut_ptr() as u64 + 16, 0);
         get(out.as_mut_ptr() as u64, root.as_ptr() as u64, kp);
         assert_eq!(out[1] as u8, 1, "nil");
     }

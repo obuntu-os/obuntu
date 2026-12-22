@@ -343,7 +343,7 @@ mod tests {
         let p = v.as_mut_ptr() as *mut u8;
         value_store_enum_tag_single_payload(one, p, 1, 1);
         assert_eq!(value_enum_tag(two, p), 1);
-        v[0] = 0;
+        unsafe { *(p as *mut u64) = 0 };
         assert_eq!((value_enum_tag(two, p), value_enum_tag(one, p)), (0, 1));
     }
 }

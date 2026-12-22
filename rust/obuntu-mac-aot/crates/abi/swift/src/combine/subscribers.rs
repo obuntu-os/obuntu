@@ -9,7 +9,7 @@ use super::types::*;
 use crate::metadata::{self, MetadataResponse};
 use crate::rt::*;
 use crate::swiftcc::SwiftFrame;
-use crate::{collections, conformance, gtype, keypath, set_ops, stdlib};
+use crate::{collections, conformance, gtype, hash_table, keypath};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -122,7 +122,7 @@ crate::swift_entry!(obuntu_aot_comb_cancel_w, body_cancel_w);
 /// Puts the `AnyCancellable` `obj` (+1, taken) into the `Set<AnyCancellable>` at `set`.
 fn store_in_set(set: u64, obj: u64) {
     let v = [obj];
-    set_ops::insert(set, cancellable_type(), v.as_ptr() as u64);
+    hash_table::insert_into_set(set, cancellable_type(), v.as_ptr() as u64);
 }
 // store(in: &Set<AnyCancellable>): self = object, arg0 = &set
 extern "C" fn body_store_set(f: &mut SwiftFrame) {
@@ -157,15 +157,15 @@ extern "C" fn body_reference_eq(f: &mut SwiftFrame) {
 }
 crate::swift_entry!(obuntu_aot_comb_reference_eq, body_reference_eq);
 extern "C" fn body_reference_hash_into(f: &mut SwiftFrame) {
-    stdlib::hasher_mix_u64(f.arg(0) as *mut _, rd64(f.self_));
+    crate::hasher::hasher_mix_u64(f.arg(0) as *mut _, rd64(f.self_));
 }
 crate::swift_entry!(obuntu_aot_comb_reference_hash_into, body_reference_hash_into);
 extern "C" fn body_reference_hash(f: &mut SwiftFrame) {
-    f.ret1(stdlib::hash_u64(0, rd64(f.self_)));
+    f.ret1(crate::hasher::hash_u64(0, rd64(f.self_)));
 }
 crate::swift_entry!(obuntu_aot_comb_reference_hash, body_reference_hash);
 extern "C" fn body_reference_raw_hash(f: &mut SwiftFrame) {
-    f.ret1(stdlib::hash_u64(f.arg(0), rd64(f.self_)));
+    f.ret1(crate::hasher::hash_u64(f.arg(0), rd64(f.self_)));
 }
 crate::swift_entry!(obuntu_aot_comb_reference_raw_hash, body_reference_raw_hash);
 
