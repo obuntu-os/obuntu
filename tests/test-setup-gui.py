@@ -337,6 +337,22 @@ class SetupGuiCliAndLauncherTests(unittest.TestCase):
         self.assertIn("live window previews", dock_meta["spacedock"]["hint"])
         self.assertIn("Obuntu theme sync", dock_meta["spacedock"]["hint"])
 
+    def test_install_alongside_choice_and_state(self):
+        """Keeping Windows: only on request, never with Btrfs, and an unknown mode is an error, not an erase."""
+        self.assertEqual(sb.profile_defaults("bare")["install"]["install_mode"], "erase")
+        raw = {"install": {"disk": "/dev/fakedisk0", "username": "dual", "password": "x", "install_mode": "alongside"}}
+        c = sb.normalize_choices(raw, mode="install")
+        self.assertEqual(c["install"]["install_mode"], "alongside")
+        self.assertEqual(sb.validate_install_fields(c), [])
+        self.assertIn("Alongside existing systems (free space only)", [r["value"] for r in sb.summarize_choices(c, mode="install")])
+        c["install"]["filesystem"] = "btrfs"
+        self.assertTrue(any("Btrfs" in e for e in sb.validate_install_fields(c)))
+        raw["install"]["install_mode"] = "alongsid"
+        with self.assertRaises(ValueError):
+            sb.normalize_choices(raw, mode="install")
+        # A drive that can't be read is never offered for sharing.
+        self.assertFalse(sb.alongside_info("/dev/does-not-exist")["available"])
+
     def test_spacedock_dry_run_enables_previews(self):
         choices = sb.profile_defaults("custom")
         choices["dock_style"] = "spacedock"
