@@ -60,7 +60,7 @@ unsafe extern "C" fn dealloc_imp(this: u64, _: u64) {
         }
         drop(o);
     }
-    objc::call_super_dealloc(this);
+    objc::call_super_dealloc(this, dealloc_imp as *const ());
 }
 
 /// Define (or fetch) a Metal class; its instances drop their Rust state on dealloc.

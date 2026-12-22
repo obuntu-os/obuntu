@@ -643,7 +643,7 @@ unsafe extern "C" fn arch_dealloc(this: u64, _: u64) {
             release_msg(o);
         }
     }
-    objc::call_super_dealloc(this);
+    objc::call_super_dealloc(this, arch_dealloc as *const ());
 }
 
 /// A finished archive of `root` under the key `root`.
@@ -1215,7 +1215,7 @@ unsafe extern "C" fn unarch_dealloc(this: u64, _: u64) {
         }
         release_msg(st.error);
     }
-    objc::call_super_dealloc(this);
+    objc::call_super_dealloc(this, unarch_dealloc as *const ());
 }
 
 /// The `root` object of a keyed archive (+0), or nil with `err` set.

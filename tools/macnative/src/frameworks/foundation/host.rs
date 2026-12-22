@@ -244,5 +244,5 @@ unsafe extern "C" fn host_description(this: u64, _: u64) -> u64 {
 }
 unsafe extern "C" fn host_dealloc(this: u64, _: u64) {
     HOSTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&this);
-    objc::call_super_dealloc(this);
+    objc::call_super_dealloc(this, host_dealloc as *const ());
 }

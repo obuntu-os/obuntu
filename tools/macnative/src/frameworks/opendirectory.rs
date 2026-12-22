@@ -270,7 +270,7 @@ unsafe extern "C" fn rec_details(this: u64, _: u64, _attrs: u64, err: *mut u64) 
 }
 unsafe extern "C" fn rec_dealloc(this: u64, _: u64) {
     RECORDS.lock().unwrap_or_else(|e| e.into_inner()).remove(&this);
-    objc::call_super_dealloc(this);
+    objc::call_super_dealloc(this, rec_dealloc as *const ());
 }
 
 unsafe extern "C" fn query_make(
@@ -300,7 +300,7 @@ unsafe extern "C" fn query_nop(_this: u64, _: u64) {}
 unsafe extern "C" fn query_nop2(_this: u64, _: u64, _: u64, _: u64) {}
 unsafe extern "C" fn query_dealloc(this: u64, _: u64) {
     QUERIES.lock().unwrap_or_else(|e| e.into_inner()).remove(&this);
-    objc::call_super_dealloc(this);
+    objc::call_super_dealloc(this, query_dealloc as *const ());
 }
 
 pub fn ensure() {

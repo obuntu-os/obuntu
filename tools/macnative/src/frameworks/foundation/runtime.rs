@@ -53,7 +53,7 @@ unsafe extern "C" fn pool_dealloc(this: u64, _: u64) {
     if let Some(token) = take_pool(this) {
         objc::pool_pop_token(token);
     }
-    objc::call_super_dealloc(this);
+    objc::call_super_dealloc(this, pool_dealloc as *const ());
 }
 
 fn reg_thread() {
@@ -301,7 +301,7 @@ unsafe extern "C" fn lock_dealloc(this: u64, _: u64) {
             free(s.cond as *mut u8);
         }
     }
-    objc::call_super_dealloc(this);
+    objc::call_super_dealloc(this, lock_dealloc as *const ());
 }
 unsafe extern "C" fn cond_wait(this: u64, _: u64) {
     if let Some((c, m)) = with_lock(this, |s| (s.cond, s.mutex)) {

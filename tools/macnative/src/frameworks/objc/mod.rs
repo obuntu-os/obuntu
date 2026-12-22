@@ -2781,14 +2781,29 @@ pub fn class_metaclass(cls: u64) -> u64 {
     metaclass_of(cls)
 }
 
-/// Run the superclass `-dealloc`, which frees a normal instance.
-pub fn call_super_dealloc(obj: u64) {
+/// The `-dealloc` to run after `mine`, going up from `obj`'s class: the first one above the
+/// classes that use `mine`. Starting from the object's own class instead would find `mine`
+/// again for a subclass (ours or the app's), and never end.
+fn dealloc_after(obj: u64, mine: u64) -> u64 {
     let sel = selector("dealloc");
-    let sup = superclass_of(object_get_class(obj));
-    let imp = rt().find_imp(sup, sel).unwrap_or(fn_addr(ns_dealloc as *const ()));
-    let imp = crate::rosetta::bridge::ensure_host_callable(imp);
+    let mut found_mine = false;
+    let mut cls = object_get_class(obj);
+    while cls != 0 {
+        match rt().find_imp(cls, sel) {
+            Some(imp) if imp == mine => found_mine = true,
+            Some(imp) if found_mine => return imp,
+            _ => {}
+        }
+        cls = superclass_of(cls);
+    }
+    fn_addr(ns_dealloc as *const ())
+}
+
+/// Called by a `-dealloc` written here (`mine`): run the superclass's, which frees the instance.
+pub fn call_super_dealloc(obj: u64, mine: *const ()) {
+    let imp = crate::rosetta::bridge::ensure_host_callable(dealloc_after(obj, mine as u64));
     let f: extern "C" fn(u64, u64) = unsafe { std::mem::transmute(imp) };
-    f(obj, sel);
+    f(obj, selector("dealloc"));
 }
 
 /// `@throw obj`: unwinds to the nearest matching `@catch`. Rust frames on the way are skipped

@@ -1047,7 +1047,7 @@ extern "C" fn wv_dealloc(this: u64, _s: u64) {
         }
     }
     clear_props(this);
-    rt::call_super_dealloc(this);
+    rt::call_super_dealloc(this, wv_dealloc as *const ());
 }
 
 extern "C" fn wv_draw_rect(this: u64, _s: u64, _dirty: ak_sup::NSRect) {
@@ -1894,7 +1894,7 @@ extern "C" fn cfg_dealloc(this: u64, _s: u64) {
         }
     }
     clear_props(this);
-    rt::call_super_dealloc(this);
+    rt::call_super_dealloc(this, cfg_dealloc as *const ());
 }
 
 extern "C" fn ucc_init(this: u64, _s: u64) -> u64 {
@@ -1907,7 +1907,7 @@ extern "C" fn ucc_dealloc(this: u64, _s: u64) {
             release(h.obj);
         }
     }
-    rt::call_super_dealloc(this);
+    rt::call_super_dealloc(this, ucc_dealloc as *const ());
 }
 fn ucc_add_handler(this: u64, handler: u64, name: u64, reply: bool) {
     let n = text(name);

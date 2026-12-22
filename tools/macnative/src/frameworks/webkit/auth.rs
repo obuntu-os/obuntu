@@ -320,7 +320,7 @@ extern "C" fn as_dealloc(this: u64, _s: u64) {
         }
     }
     clear_props(this);
-    rt::call_super_dealloc(this);
+    rt::call_super_dealloc(this, as_dealloc as *const ());
 }
 
 pub fn register() {

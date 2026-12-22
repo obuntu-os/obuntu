@@ -34,7 +34,7 @@ extern "C" fn vc_view(this: u64, s: u64) -> u64 {
 }
 extern "C" fn vc_dealloc(this: u64, _s: u64) {
     clear_props(this);
-    rt::call_super_dealloc(this);
+    rt::call_super_dealloc(this, vc_dealloc as *const ());
 }
 extern "C" fn cfg_init(this: u64, _s: u64) -> u64 {
     this

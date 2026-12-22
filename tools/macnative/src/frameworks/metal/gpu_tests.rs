@@ -1813,3 +1813,13 @@ fn presented_drawables_are_freed() {
         assert!(held <= 5, "{held} frames still held after 30");
     }
 }
+
+/// `MTLSharedEvent` inherits from `MTLEvent`, and both free their state the same way.
+#[test]
+fn a_metal_subclass_can_be_freed() {
+    super::ensure();
+    let e = rt::fresh("MTLSharedEvent");
+    rt::put(e, 7u32);
+    rt::release(e);
+    assert!(rt::get::<u32>(e).is_none());
+}

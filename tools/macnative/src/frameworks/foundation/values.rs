@@ -462,7 +462,7 @@ unsafe extern "C" fn val_copy_z(this: u64, _: u64, _: u64) -> u64 {
 }
 unsafe extern "C" fn val_dealloc(this: u64, _: u64) {
     VALUES.lock().unwrap_or_else(|e| e.into_inner()).remove(&this);
-    objc::call_super_dealloc(this);
+    objc::call_super_dealloc(this, val_dealloc as *const ());
 }
 unsafe extern "C" fn val_equal(this: u64, _: u64, other: u64) -> u64 {
     if this == other {

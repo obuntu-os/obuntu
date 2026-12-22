@@ -512,7 +512,7 @@ extern "C" fn ctx_dealloc(this: u64, _s: u64) {
             st().by_ctx.remove(&(r.ctx as usize));
             JSGlobalContextRelease(r.ctx);
         }
-        rt::call_super_dealloc(this);
+        rt::call_super_dealloc(this, ctx_dealloc as *const ());
     }
 }
 
@@ -795,7 +795,7 @@ extern "C" fn val_dealloc(this: u64, _s: u64) {
                 JSValueUnprotect(c, r.r);
             }
         }
-        rt::call_super_dealloc(this);
+        rt::call_super_dealloc(this, val_dealloc as *const ());
     }
 }
 extern "C" fn val_context(this: u64, _s: u64) -> u64 {

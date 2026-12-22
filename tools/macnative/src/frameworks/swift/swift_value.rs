@@ -229,7 +229,7 @@ unsafe extern "C" fn box_dealloc(this: u64, _: u64) {
         metadata::vwt_destroy(ty, p);
         heap::swift_slowDealloc(p, metadata::size_of(ty), metadata::align_mask_of(ty));
     }
-    objc::call_super_dealloc(this);
+    objc::call_super_dealloc(this, box_dealloc as *const ());
 }
 
 fn hashable(ty: u64) -> u64 {
