@@ -492,9 +492,8 @@ fn darwin_dlsym_inner(handle: *mut c_void, sym: *const c_char) -> *mut c_void {
     if let Some(addr) = resolve_symbol(&prefixed).or_else(|| resolve_symbol(&name)) {
         return addr as *mut c_void;
     }
-    if h != 0 && h != DARWIN_DL_MAIN_HANDLE && h != usize::MAX && h != (usize::MAX - 1) {
-        return unsafe { dlsym(handle, sym) };
-    }
+    // Every handle is one of `darwin_dlopen`'s, none of which mean anything to the host.
+    set_dlerror(format!("dlsym({handle:p}, {name}): symbol not found"));
     std::ptr::null_mut()
 }
 
@@ -613,6 +612,19 @@ mod tests {
         if let Some(server) = resolve_symbol("_cupsServer") {
             let f: extern "C" fn() -> *const c_char = unsafe { std::mem::transmute(server) };
             assert!(!f().is_null());
+        }
+    }
+}
+
+#[cfg(test)]
+mod dlsym_tests {
+    use super::*;
+
+    #[test]
+    fn a_symbol_nobody_has_is_not_found_whatever_the_handle() {
+        let not_a_host_handle = [0xfcf7_d805_b40c_e8b3u64; 64];
+        for handle in [0, DARWIN_DL_MAIN_HANDLE, usize::MAX - 1, not_a_host_handle.as_ptr() as usize] {
+            assert!(darwin_dlsym(handle as *mut c_void, c"obuntu_no_such_symbol".as_ptr()).is_null());
         }
     }
 }
