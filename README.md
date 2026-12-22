@@ -106,7 +106,7 @@ Test machine: Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obunt
 | Desktop | Click to focus or focus follows mouse | Tested | 2026-12-17 on Dell Precision 7680: obuntu-input focus status reported live click-to-focus mode and obuntu-input touchpad status reported on on Precision 7680. |
 | Desktop | Top bar settings | Tested | 2026-12-17 on Dell Precision 7680: obuntu-bar get reported live top-bar settings (visible, 24h clock, long date, battery_pct, notifications) with quickshell active on Precision 7680. |
 | Desktop | Notification history & controls | Tested | 2026-12-17 on Dell Precision 7680: Live makoctl history listed recent desktop notifications and obuntu-notify-ctl dnd status reported off on Precision 7680. |
-| Desktop | Swipe notifications away | Experimental | Not tested end to end yet. |
+| Desktop | Clear one notification | Experimental | Not tested end to end yet. |
 | Desktop | Idle screensaver | Tested | 2026-12-17 on Obuntu test VM: In the test VM, obuntu-screensaver on + preview displayed the obuntu-screensaver layer, both keyboard input and real multi-step pointer movement dismissed it, and off turned it back off. |
 | Desktop | Don't lock while an app is open | Experimental | Not tested end to end yet. |
 | Desktop | Keyboard backlight, external monitor brightness, fine steps | Tested | 2026-12-17 on Dell Precision 7680: obuntu-osd exposed keyboard backlight (dell::kbd_backlight), external ddcutil brightness, and 1% fine-steps status/toggle cleanly on the Precision 7680. |
