@@ -35,6 +35,11 @@ docker run --rm -e "ARCH=${ARCH}" -e "NAME=${NAME}" -e "EDITION=${EDITION}" -v "
   echo "--- El Torito / UEFI Boot Record ---"
   xorriso -indev "/dist/${NAME}" -report_el_torito plain 2>&1 | grep -E "El Torito|EFI|MBR|GPT|eltorito"
 
+  # xorriso -ls succeeds for paths that do not exist, so look in the full list instead.
+  xorriso -indev "/dist/${NAME}" -find / 2>/dev/null | tr -d "\047" > /tmp/paths
+  on_iso() { grep -qxF -- "$1" /tmp/paths; }
+  ! on_iso /this/is/not/there || { echo "  [FAIL] the path check accepts anything" >&2; exit 1; }
+
   echo "--- Required ISO Paths ---"
   for p in \
     /casper/vmlinuz \
@@ -50,7 +55,7 @@ docker run --rm -e "ARCH=${ARCH}" -e "NAME=${NAME}" -e "EDITION=${EDITION}" -v "
     /obuntu-repo/dists/resolute/InRelease \
     /obuntu-repo/obuntu-archive-keyring.gpg \
     $([[ "${EDITION}" == netinstall ]] && echo /obuntu-netinstall || echo /obuntu-offline/dists/resolute/InRelease); do
-    xorriso -indev "/dist/${NAME}" -ls "$p" >/dev/null 2>&1 \
+    on_iso "$p" \
       && echo "  [PASS] $p" \
       || { echo "  [FAIL] Missing $p" >&2; exit 1; }
   done
@@ -73,7 +78,7 @@ docker run --rm -e "ARCH=${ARCH}" -e "NAME=${NAME}" -e "EDITION=${EDITION}" -v "
     grep -qE "^-rws.*squashfs-root/usr/bin/su$" /tmp/files || { echo "  [FAIL] permissions were lost in the base" >&2; exit 1; }
     grep -qE "firmware/.*iwlwifi" /tmp/files || { echo "  [FAIL] no Wi-Fi firmware" >&2; exit 1; }
     ! grep -qE "^-.*firmware/(amdgpu|nvidia/ga102)/" /tmp/files || { echo "  [FAIL] graphics firmware is still in the base" >&2; exit 1; }
-    ! xorriso -indev "/dist/${NAME}" -ls /obuntu-offline >/dev/null 2>&1 || { echo "  [FAIL] carries the offline packages" >&2; exit 1; }
+    ! on_iso /obuntu-offline || { echo "  [FAIL] carries the offline packages" >&2; exit 1; }
     echo "  [PASS] boots and gets online; $(wc -l < /tmp/names) firmware packages come from Ubuntu during the install"
     echo "=== SMALL NETINSTALL ISO (${ARCH}) VERIFICATION PASSED ==="
     exit 0

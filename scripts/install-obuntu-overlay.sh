@@ -57,7 +57,7 @@ obuntu_package_list() {
     bash-completion less starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq
     python3-tomli-w python3-cryptography
     locales
-    ufw apparmor apparmor-utils auditd fail2ban libpam-pwquality
+    ufw apparmor apparmor-utils auditd fail2ban nftables libpam-pwquality
     btrfs-progs snapper
     unattended-upgrades apt-listchanges update-notifier-common
     pciutils usbutils
@@ -247,6 +247,9 @@ PURGE_PATTERNS=(
   # Server-only leftovers from the ubuntu-server-minimal install source
   cloud-init cloud-init-base lxd-installer
 )
+# Nothing in the no-desktop edition uses snaps ("apt install snapd" brings them back). Ubuntu's image comes with
+# three: snapd, core24 and hwctl, a tool that collects hardware details and sends them to Canonical.
+[[ "${EDITION}" == server ]] && PURGE_PATTERNS+=(snapd)
 mapfile -t PURGE_PKGS < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' "${PURGE_PATTERNS[@]}" 2>/dev/null | awk '$1 ~ /^[ih]i/ {print $2}' | sort -u)
 if [[ ${#PURGE_PKGS[@]} -gt 0 ]]; then
   echo "  purging: ${PURGE_PKGS[*]}"
@@ -489,11 +492,8 @@ if command -v systemctl >/dev/null 2>&1; then
   [[ -d /run/systemd/system ]] && { systemctl daemon-reload 2>/dev/null || true; }
   disable_units gdm3 gdm lightdm sddm systemd-networkd-wait-online \
     multipathd apport whoopsie motd-news.timer cloud-init cloud-config cloud-final
-  # Snaps still work: snapd starts when you use one. Obuntu has no networkd hooks to run.
-  [[ "${EDITION}" == server ]] && disable_units snapd snapd.seeded networkd-dispatcher
-  # Ubuntu's image queues three snaps for the first start: snapd, core24 and hwctl, a tool that collects
-  # hardware details and sends them to Canonical. Nothing here uses them.
-  [[ "${EDITION}" == server ]] && rm -rf /var/lib/snapd/seed
+  # Obuntu has no networkd hooks to run.
+  [[ "${EDITION}" == server ]] && disable_units networkd-dispatcher
   enable_units NetworkManager greetd ufw apparmor auditd fail2ban systemd-oomd \
     thermald bolt fstrim.timer obuntu-hardware-tune.service obuntu-cooling.service \
     obuntu-instant-update.timer obuntu-diagnostics.timer obuntu-monitor.timer obuntu-fail2ban-ssh.path
