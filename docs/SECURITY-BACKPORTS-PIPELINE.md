@@ -123,7 +123,8 @@ source, so the ABI does not change).
 * master requires `verify-and-package` (upstream-apt-release.yml). Pull requests and pushes made
   with the workflow token start no other workflows, so the pipeline merges through
   `merge-when-verified.sh`: it dispatches that workflow on the backport branch (its deploy jobs only
-  run on master), waits for the check on the exact commit, then merges it (`--match-head-commit`)
+  run on master), waits for the check on the exact commit, reports its result on that commit (GitHub
+  does not count a dispatched run towards a pull request by itself), then merges it (`--match-head-commit`)
   and asks for the publish run. A failed check leaves the pull request open with a comment.
   Repository auto-merge is not needed.
 * Environments: `security-backports` (required reviewer, for owner-approved recipes) and
