@@ -241,6 +241,21 @@ pub fn read_number(p: CFRef) -> Option<i64> {
     }
 }
 
+/// The value of a boolean proper (a CFBoolean or a boolean NSNumber), not of any number.
+pub fn read_boolean(p: CFRef) -> Option<bool> {
+    if !usable(p) {
+        return None;
+    }
+    match type_of(p) {
+        cf_extra::CF_TYPE_ID_BOOLEAN => Some(cf::cf_boolean_get_value(p)),
+        0 => match values::nsnumber_to_val(p)? {
+            values::NumberVal::Bool(b) => Some(b),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 pub fn read_bool(p: CFRef) -> bool {
     read_number(p).is_some_and(|n| n != 0)
 }

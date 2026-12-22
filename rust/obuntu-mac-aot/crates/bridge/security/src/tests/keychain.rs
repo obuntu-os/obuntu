@@ -113,6 +113,9 @@ fn foundation_dictionaries_work_as_queries() {
     assert_eq!(sec_item_add(attributes as CFRef, std::ptr::null_mut()), status::SUCCESS);
     let mut query = base();
     query.push(ns("r_Data", values::nsnumber_bool(true)));
+    // The defaults an item gets, and a prompt option that is not an attribute.
+    query.push(ns("pdmn", strings::nsstring_from_str("ak")));
+    query.push(ns("u_OpPrompt", strings::nsstring_from_str("Sign in")));
     let query = collections::nsdict_from_pairs(query);
     let mut found = std::ptr::null();
     assert_eq!(sec_item_copy_matching(query as CFRef, &mut found), status::SUCCESS);
@@ -219,6 +222,12 @@ fn keys_certificates_and_identities_are_stored() {
     assert_eq!(certificate::der_of(identity::certificate_of(found).unwrap()).unwrap(), der);
     let private = key::Key::load(identity::key_of(found).unwrap()).unwrap();
     assert!(private.private && private.is_rsa());
+    // What the key may do, and its type as a number, select identities.
+    let signing = |can: bool| {
+        let query = dictionary(&[("class", string("idnt")), ("labl", string("Obuntu Test Identity")), ("sign", boolean(can)), ("type", number(42)), ("r_Ref", boolean(true))]);
+        copy(query).0
+    };
+    assert_eq!((signing(true), signing(false)), (status::SUCCESS, status::ITEM_NOT_FOUND));
 
     // The preferred identity for a name is remembered.
     let name = string("obuntu-test.example");
@@ -292,6 +301,9 @@ fn passwords_from_the_old_file_move_into_the_keyring() {
     legacy::import_file(&path, "/home/someone");
     assert!(!path.exists() && scratch.path("keychain.enc.imported").exists());
 
+    // Listing everything does not claim them.
+    let listing = copy(dictionary(&[("class", string("genp")), ("acct", string("Chromium")), ("r_Attributes", boolean(true))]));
+    assert_eq!(listing.0, status::ITEM_NOT_FOUND);
     let query = || password_query("obuntu-test.old Safe Storage", "Chromium", &[("r_Data", boolean(true))]);
     for _ in 0..2 {
         let (code, found) = copy(query());

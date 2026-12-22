@@ -31,6 +31,9 @@ pub fn owner() -> &'static str {
     OWNER.get_or_init(crate::codesign::code::application_owner)
 }
 
+/// What a key may be used for: attributes of the key half of an identity.
+const KEY_ATTRIBUTES: [&str; 12] = ["sign", "decr", "encr", "vrfy", "drve", "wrap", "unwp", "extr", "perm", "type", "bsiz", "atag"];
+
 /// The attributes that make an item of a class unique.
 fn primary_keys(class: &str) -> &'static [&'static str] {
     match class {
@@ -50,8 +53,8 @@ fn encode(value: CFRef) -> Option<String> {
     if let Some(d) = cf::read_data(value) {
         return Some(format!("x:{}", hex(&d)));
     }
-    if value == cf::boolean(true) || value == cf::boolean(false) {
-        return Some(format!("b:{}", cf::read_number(value)?));
+    if let Some(b) = cf::read_boolean(value) {
+        return Some(format!("b:{}", b as u8));
     }
     if let Some(n) = cf::read_number(value) {
         return Some(format!("i:{n}"));
@@ -176,7 +179,9 @@ impl Query {
                     }
                     _ => {}
                 },
-                "u_AuthCtx" | "u_DataProtectionKeychain" | "acls" => {}
+                // Options about prompting and which keychain: there is one of each here.
+                k if k.starts_with("u_") => {}
+                "acls" => {}
                 "accc" => q.access_control = value,
                 k if k.starts_with("m_") => q.matching.push((k.to_owned(), value)),
                 "sync" if cf::read_string(value).as_deref() == Some("syna") => q.any_synchronizable = true,
@@ -195,6 +200,14 @@ impl Query {
                 Some(Kind::Identity) => Some("idnt".into()),
                 _ => None,
             };
+        }
+        // A key's type is a string here however it was passed.
+        if matches!(q.class.as_deref(), Some("keys" | "idnt")) {
+            for (name, value) in &mut q.attributes {
+                if let ("type", Some(n)) = (name.as_str(), value.strip_prefix("i:")) {
+                    *value = format!("s:{n}");
+                }
+            }
         }
         Ok(q)
     }
@@ -227,13 +240,17 @@ impl Found {
 
 /// Whether an item's attributes satisfy the query's (which the search may not have applied).
 fn attributes_match(found: &[(String, String)], q: &Query) -> bool {
+    attributes_match_these(found, &q.attributes, q)
+}
+
+fn attributes_match_these(found: &[(String, String)], wanted: &[(String, String)], q: &Query) -> bool {
     let fold = q.case_insensitive();
     let same = |name: &str, wanted: &str| {
         lookup(found, &format!("a.{name}")).is_some_and(|have| if fold { have.to_lowercase() == wanted.to_lowercase() } else { have == wanted })
     };
     // Without `kSecAttrSynchronizable` only items that are not synchronizable match.
     let synchronizable = q.any_synchronizable || lookup(&q.attributes, "sync").is_some() || same("sync", "b:0") || lookup(found, "a.sync").is_none();
-    synchronizable && q.attributes.iter().all(|(name, wanted)| same(name, wanted))
+    synchronizable && wanted.iter().all(|(name, value)| same(name, value))
 }
 
 /// The stored items of `class` matching the query, for the given owner.
@@ -276,7 +293,8 @@ fn find(q: &Query) -> Result<Vec<Found>, i32> {
     }
     let class = class.ok_or(status::PARAM)?;
     let mut found = search_class(q, class, owner())?;
-    if found.is_empty() && class == "genp" {
+    // Only a query naming the service claims: listing everything must not.
+    if found.is_empty() && class == "genp" && lookup(&q.attributes, "svce").is_some() {
         // Passwords saved before items had owners go to whoever asks for them first.
         for f in search_class(q, class, UNCLAIMED)? {
             let mut attributes = f.attributes;
@@ -443,13 +461,15 @@ fn find_identities(q: &Query) -> Result<Vec<FoundIdentity>, i32> {
     any.skip_locked = q.skip_locked;
     any.any_synchronizable = true;
     let mut certificates = search_class(&any, "cert", owner())?;
-    // The query's attributes describe the certificate.
-    certificates.retain(|c| attributes_match(&c.attributes, q));
+    // The query's attributes describe the certificate, but for those about the key.
+    let (of_key, of_certificate): (Vec<_>, Vec<_>) = q.attributes.iter().cloned().partition(|(name, _)| KEY_ATTRIBUTES.contains(&name.as_str()));
+    certificates.retain(|c| attributes_match_these(&c.attributes, &of_certificate, q));
     let wanted = identity::certificate_of(q.reference).and_then(certificate::der_of);
     let reference = q.persistent.as_deref().and_then(|p| std::str::from_utf8(p).ok()?.strip_prefix(IDENTITY_REFERENCE));
     let mut identities = Vec::new();
     for found in certificates {
         any.attributes = vec![("klbl".into(), format!("x:{}", found.text("pkhh"))), ("kcls".into(), "s:1".into())];
+        any.attributes.extend(of_key.iter().cloned());
         let Some(key) = search_class(&any, "keys", owner())?.into_iter().next() else { continue };
         if reference.is_some_and(|r| r != format!("{}\n{}", found.item.path(), key.item.path())) {
             continue;
@@ -598,6 +618,14 @@ fn describe_value(q: &Query, class: &str, attributes: &mut Vec<(String, String)>
             put(attributes, "a.type", format!("s:{}", if key.is_rsa() { "42" } else { "73" }));
             put(attributes, "a.kcls", format!("s:{}", if key.private { "1" } else { "0" }));
             put(attributes, "a.bsiz", format!("i:{}", key.bits()));
+            let derives = key.private && !key.is_rsa();
+            let uses = [("sign", key.private), ("decr", key.private), ("vrfy", !key.private), ("encr", !key.private), ("drve", derives), ("perm", true)];
+            for (name, allowed) in uses {
+                let name = format!("a.{name}");
+                if lookup(attributes, &name).is_none() {
+                    put(attributes, &name, format!("b:{}", allowed as u8));
+                }
+            }
             if lookup(attributes, "a.klbl").is_none() {
                 let hash = key.label_hash().ok_or(status::DECODE)?;
                 put(attributes, "a.klbl", format!("x:{}", hex(&hash)));
@@ -627,6 +655,9 @@ fn add_item(q: &Query, class: &str) -> Result<Found, i32> {
         .collect();
     if !secret::search(&identity, q.unlock)?.is_empty() {
         return Err(status::DUPLICATE_ITEM);
+    }
+    if matches!(class, "genp" | "inet") && lookup(&attributes, "a.pdmn").is_none() {
+        put(&mut attributes, "a.pdmn", "s:ak".into());
     }
     if lookup(&attributes, "a.agrp").is_none() {
         put(&mut attributes, "a.agrp", format!("s:{}", owner()));
