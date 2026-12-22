@@ -197,6 +197,8 @@
       fetch(base + f, { method: "HEAD" }).then(function(r){
         var bytes = r.ok ? Number(r.headers.get("content-length")) : 0;
         if (!(bytes > 0)) return;
+        /* Downloads that a release may not have yet stay hidden until the file is really there. */
+        document.querySelectorAll('[data-iso-pending="' + f + '"]').forEach(function(el){ el.hidden = false; });
         byFile[f].forEach(function(el){ el.textContent = (bytes / 1e9).toFixed(1) + "\u00a0GB"; });
       }).catch(function(){});
     });

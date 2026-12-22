@@ -361,8 +361,12 @@ Download a single-file ISO from [the download page](https://obuntu.dev/download/
 |---|---|
 | Intel / AMD 64-bit | `obuntu-26.04.1-amd64.iso` |
 | ARM 64-bit (Apple silicon VM & ARM hardware) | `obuntu-26.04.1-arm64.iso` |
+| No desktop, Intel / AMD | `obuntu-server-26.04.1-amd64.iso` |
+| No desktop, ARM (not tested yet) | `obuntu-server-26.04.1-arm64.iso` |
 
 Pick **Install Obuntu** in the boot menu and the guided installer opens full screen: keyboard, time zone, Wi-Fi, your account, which drive, encryption (LUKS2, unlocked with your password), filesystem (default ext4 on LVM, or optional **Btrfs with snapshots**), and apps (Flea default or Thunar, browser, add-ons). By default it erases the whole chosen drive, including old partitions, LVM, LUKS and other operating systems, after you type `ERASE`, then installs Obuntu and restarts when done. It works without an internet connection (packages come from the ISO's signed offline pool; Zen, Brave and extra GPU drivers are queued until you're online). Both guided and offline install are tracked as `Tested` in [Feature status](#feature-status) above.
+
+**No desktop:** the `obuntu-server` ISO installs the same Ubuntu base, encryption, updates, firewall, privacy settings and command-line tools, without Hyprland or anything graphical. Its text installer asks whether to turn on remote sign-in (SSH). With encryption on, every restart waits for your password at the machine's own keyboard, so choose no encryption for a machine you can't reach. Adding the desktop to it later hasn't been tested, so pick the normal ISO if you may want one.
 
 **Keep Windows (dual boot, experimental):** in Windows, turn off Fast Startup (Control Panel › Power Options), open Disk Management, shrink `C:` by 40 GB or more and leave the space unallocated. Then boot the ISO, start the guided installer, pick the drive and choose **Install alongside**. Nothing on the drive is erased or resized: Obuntu goes into the free space (ext4 on LVM, encrypted if you want), shares the EFI partition and adds Windows to the boot menu. It needs UEFI and a GPT drive, which every PC that came with Windows 11 has. Save Windows' BitLocker recovery key first ([aka.ms/myrecoverykey](https://aka.ms/myrecoverykey)): Windows may ask for it, possibly each time you start it from the boot menu. **Restart into Windows** in Obuntu's power menu starts it directly instead. For any other layout, pick **Install Obuntu (classic Ubuntu installer)** and partition by hand.
 
