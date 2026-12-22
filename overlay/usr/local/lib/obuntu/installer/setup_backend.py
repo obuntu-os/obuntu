@@ -43,6 +43,7 @@ VALID_DOCK_STYLES = ("obuntu", "spacedock", "autohide", "hidden")
 VALID_BAR_STYLES = ("default", "minimal", "autohide", "hidden")
 VALID_ANTIVIRUS = ("off", "light", "full")
 VALID_FILESYSTEMS = ("ext4", "btrfs")
+VALID_INSTALL_MODES = ("erase", "alongside")
 
 PROFILES_META = [
     {
@@ -450,6 +451,25 @@ def _live_disk() -> str:
     return ""
 
 
+def alongside_info(disk: str) -> dict[str, Any]:
+    """Can Obuntu go into this drive's free space? Asks obuntu-installer, the one place that decides."""
+    no: dict[str, Any] = {"available": False, "free_bytes": 0, "windows": False, "unreadable": True,
+                          "reason": "This drive could not be read, so what is on it is unknown."}
+    try:
+        r = subprocess.run(
+            ["bash", str(default_installer_path()), "alongside-info", disk],
+            capture_output=True, text=True, timeout=10,
+        )
+        info = json.loads(r.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return no
+    if not isinstance(info, dict):
+        return no
+    out = {**no, **{k: info[k] for k in no if k in info}}
+    out["free_label"] = _human_size(int(out["free_bytes"]))
+    return out
+
+
 def list_disks() -> list[dict[str, str]]:
     fake = os.environ.get("OBUNTU_INSTALLER_FAKE_DISKS", "").strip()
     if fake:
@@ -537,6 +557,7 @@ def profile_defaults(profile: str) -> dict[str, Any]:
             "disk": "",
             "encrypt": True,
             "filesystem": "ext4",
+            "install_mode": "erase",
             "realname": "",
             "username": "",
             "hostname": "obuntu",
@@ -702,6 +723,11 @@ def normalize_choices(raw: dict[str, Any], mode: str = "customize") -> dict[str,
             if fs not in VALID_FILESYSTEMS:
                 raise ValueError(f"Unknown filesystem: {fs!r}")
             inst["filesystem"] = fs
+        if raw_inst.get("install_mode"):
+            im = str(raw_inst["install_mode"]).strip().lower()
+            if im not in VALID_INSTALL_MODES:
+                raise ValueError(f"Unknown install mode: {im!r}")
+            inst["install_mode"] = im
     return base
 
 
@@ -727,6 +753,8 @@ def validate_install_fields(choices: dict[str, Any]) -> list[str]:
         errs.append("Enter an account password.")
     if fs not in VALID_FILESYSTEMS:
         errs.append(f"Unsupported filesystem: {fs}.")
+    if inst.get("install_mode") == "alongside" and fs == "btrfs":
+        errs.append("Btrfs needs the whole drive. Choose ext4 to install alongside.")
     return errs
 
 
@@ -788,11 +816,13 @@ def summarize_choices(choices: dict[str, Any], mode: str = "customize") -> list[
     ]
     if mode == "install":
         inst = choices.get("install") or {}
-        enc = "LUKS2 full-disk encryption" if inst.get("encrypt", True) else "Unencrypted"
+        enc = "LUKS2 encryption" if inst.get("encrypt", True) else "Unencrypted"
         fs_label = "Btrfs + Snapper snapshots" if inst.get("filesystem") == "btrfs" else "ext4 on LVM"
         rows.extend([
             {"label": "Target drive", "value": str(inst.get("disk") or "(not selected)")},
             {"label": "Storage", "value": f"{fs_label} • {enc}"},
+            {"label": "Drive use", "value": "Alongside existing systems (free space only)"
+             if inst.get("install_mode") == "alongside" else "Erase the whole drive"},
             {"label": "Account", "value": f"{inst.get('username') or '(unset)'}@{inst.get('hostname') or 'obuntu'}"},
             {"label": "Region", "value": f"Keyboard: {inst.get('keyboard', 'gb')} • Timezone: {inst.get('timezone', 'geoip')}"},
         ])
@@ -826,7 +856,10 @@ def detect_current_state(mode: str = "customize") -> dict[str, Any]:
         if w in VALID_LAYOUTS:
             merged["window_layout"] = w
 
-    disks = list_disks()
+    disks: list[dict[str, Any]] = [dict(d) for d in list_disks()]
+    if mode == "install":
+        for d in disks:
+            d["alongside"] = alongside_info(d["path"])
     if disks and not merged["install"]["disk"]:
         merged["install"]["disk"] = disks[0]["path"]
     wifi_ifaces = detect_wifi_ifaces()
