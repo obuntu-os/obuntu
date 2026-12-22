@@ -230,7 +230,7 @@ Scope {
                                 readonly property real goAt: width * 0.33
                                 transform: Translate { x: note.swiped }
                                 opacity: 1 - Math.min(0.7, Math.abs(swiped) / Math.max(1, width))
-                                Behavior on swiped { enabled: !drag.active && !wheelRest.running && !Theme.reduceMotion; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                                Behavior on swiped { enabled: !drag.active && !wheelRest.running && !Theme.reduceMotion; NumberAnimation { duration: Theme.fast; easing.type: Theme.easing } }
                                 function letGo() {
                                     if (Math.abs(note.swiped) >= note.goAt) nc.removeItem(note.modelData);
                                     else note.swiped = 0;
