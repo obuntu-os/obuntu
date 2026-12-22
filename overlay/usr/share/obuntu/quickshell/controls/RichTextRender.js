@@ -266,6 +266,9 @@ function renderInline(text, palette) {
         return "\u0001T" + idx + "T\u0001";
     }
 
+    // 0. Backslash escapes (\\* \\_ \\` ...): the character itself, never a mark
+    s = s.replace(/\\([\\`*_{}\[\]()#+.!|>~-])/g, function (_, ch) { return stash(escapeHtml(ch)); });
+
     // 1. Protect inline code spans `...`
     s = s.replace(/`([^`\n]+)`/g, function (_, code) {
         return stash(
@@ -318,18 +321,20 @@ function renderInline(text, palette) {
         ) + trail;
     });
 
-    // 6. Emphasis & strikethrough
-    s = s.replace(/\*\*\*([^*\n]+)\*\*\*/g, "<b><i>$1</i></b>");
-    s = s.replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
-    s = s.replace(/(^|[\s(>])__([^_\n]+)__(?=[\s.,;:!?<)]|$)/g, "$1<b>$2</b>");
-    s = s.replace(/~~([^~\n]+)~~/g, "<s>$1</s>");
-    s = s.replace(/(^|[\s(>])\*([^*\n]+)\*(?=[\s.,;:!?<)]|$)/g, "$1<i>$2</i>");
-    s = s.replace(/(^|[\s(>])_([^_\n]+)_(?=[\s.,;:!?<)]|$)/g, "$1<i>$2</i>");
+    // 6. Emphasis & strikethrough: only when the marks hug the words ("2 * 3 * 4" and snake_case_name are neither)
+    s = s.replace(/\*\*\*(\S(?:[^\n]*?\S)?)\*\*\*/g, "<b><i>$1</i></b>");
+    s = s.replace(/\*\*(\S(?:[^\n]*?\S)?)\*\*/g, "<b>$1</b>");
+    s = s.replace(/(^|[^\w])__(\S(?:[^\n]*?\S)?)__(?!\w)/g, "$1<b>$2</b>");
+    s = s.replace(/~~(\S(?:[^\n]*?\S)?)~~/g, "<s>$1</s>");
+    s = s.replace(/(^|[^\w*])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?![\w*])/g, "$1<i>$2</i>");
+    s = s.replace(/(^|[^\w])_([^\s_](?:[^_\n]*[^\s_])?)_(?!\w)/g, "$1<i>$2</i>");
 
     // 7. Restore protected tokens
-    s = s.replace(/\u0001T(\d+)T\u0001/g, function (_, idx) {
-        return tokens[parseInt(idx, 10)] || "";
-    });
+    for (let pass = 0; pass < 3 && s.indexOf("\u0001") >= 0; pass++) {
+        s = s.replace(/\u0001T(\d+)T\u0001/g, function (_, idx) {
+            return tokens[parseInt(idx, 10)] || "";
+        });
+    }
     return s;
 }
 
@@ -340,7 +345,7 @@ function isTableSeparator(line) {
     const cells = stripped.split("|");
     if (!cells.length) return false;
     for (let i = 0; i < cells.length; i++) {
-        if (!/^\s*:?-{2,}:?\s*$/.test(cells[i])) return false;
+        if (!/^\s*:?-+:?\s*$/.test(cells[i])) return false;
     }
     return true;
 }
@@ -349,7 +354,8 @@ function splitTableRow(line) {
     let t = line.trim();
     if (t.charAt(0) === "|") t = t.slice(1);
     if (t.charAt(t.length - 1) === "|") t = t.slice(0, -1);
-    return t.split("|").map(function (c) { return c.trim(); });
+    // "\\|" is a bar inside a cell
+    return t.replace(/\\\|/g, "\u0002").split("|").map(function (c) { return c.replace(/\u0002/g, "|").trim(); });
 }
 
 function parseAlignments(sepLine) {
@@ -373,11 +379,35 @@ function looksLikeBlockHtml(line) {
     return t.indexOf(">") > 1;
 }
 
+// Small models often wrap a whole answer in one ```markdown fence: that is an answer, not code
+function unwrapAnswer(text) {
+    const m = String(text).match(/^\s*```(?:markdown|md)[ \t]*\n([\s\S]*?)\n?```\s*$/i);
+    return m ? m[1] : text;
+}
+
+const LIST_ITEM = /^(\s*)(?:([-*+•])|(\d{1,4})[.)])\s+(.*)$/;
+
+// Does line i begin something other than more words of the paragraph or entry before it?
+function startsBlock(lines, i) {
+    const cur = lines[i];
+    return /^\s*(`{3,}|~{3,})/.test(cur) || looksLikeBlockHtml(cur) || isHorizontalRule(cur)
+        || /^\s*#{1,6}\s+/.test(cur) || /^\s*>\s?/.test(cur) || LIST_ITEM.test(cur)
+        || (cur.indexOf("|") >= 0 && i + 1 < lines.length && isTableSeparator(lines[i + 1]));
+}
+
 function parseBlocks(text, palette) {
     const pal = defaultPalette(palette);
-    const lines = String(text == null ? "" : text).replace(/\r\n?/g, "\n").split("\n");
+    const lines = unwrapAnswer(String(text == null ? "" : text).replace(/\r\n?/g, "\n").replace(/\t/g, "    ")).split("\n");
     const blocks = [];
     let richParts = [];
+    let levels = [];            // how far in each open list level starts
+
+    // The level an entry belongs to: deeper than the last one opens a new level, anything less closes levels
+    function depthOf(indent) {
+        while (levels.length && indent < levels[levels.length - 1]) levels.pop();
+        if (!levels.length || indent > levels[levels.length - 1] + 1) levels.push(indent);
+        return levels.length - 1;
+    }
 
     function flushRich() {
         if (!richParts.length) return;
@@ -397,12 +427,13 @@ function parseBlocks(text, palette) {
         }
 
         // 1. Fenced code block (``` or ~~~)
-        const fenceMatch = line.match(/^\s*(`{3,}|~{3,})\s*([a-zA-Z0-9_+#.-]*)\s*$/);
+        const fenceMatch = line.match(/^\s*(`{3,}|~{3,})\s*([a-zA-Z0-9_+#.-]*)[^`]*$/);
         if (fenceMatch) {
             flushRich();
             const fenceChar = fenceMatch[1].charAt(0);
             const fenceLen = fenceMatch[1].length;
             const lang = (fenceMatch[2] || "").toLowerCase();
+            const inset = line.length - line.replace(/^\s+/, "").length;       // code inside a list step is indented with it
             const codeLines = [];
             i++;
             while (i < lines.length) {
@@ -411,7 +442,7 @@ function parseBlocks(text, palette) {
                     i++;
                     break;
                 }
-                codeLines.push(lines[i]);
+                codeLines.push(lines[i].replace(new RegExp("^ {0," + inset + "}"), ""));
                 i++;
             }
             const code = codeLines.join("\n");
@@ -420,6 +451,7 @@ function parseBlocks(text, palette) {
                 type: "code",
                 lang: lang,
                 code: code,
+                depth: inset > 0 ? levels.length : 0,
                 isHtml: isHtml,
                 safePreviewHtml: isHtml ? sanitizeHtml(code, pal) : ""
             });
@@ -464,6 +496,7 @@ function parseBlocks(text, palette) {
         // 3. Horizontal rule
         if (isHorizontalRule(line)) {
             flushRich();
+            levels = [];
             blocks.push({ type: "hr" });
             i++;
             continue;
@@ -501,10 +534,11 @@ function parseBlocks(text, palette) {
             continue;
         }
 
-        // 6. Heading (# .. ####)
-        const headMatch = line.match(/^\s*(#{1,4})\s+(.+?)\s*#*\s*$/);
+        // 6. Heading (# .. ######)
+        const headMatch = line.match(/^\s*(#{1,6})\s+(.+?)\s*#*\s*$/);
         if (headMatch) {
             const lvl = headMatch[1].length;
+            levels = [];
             const sz = lvl === 1 ? pal.textSize + 5 : (lvl === 2 ? pal.textSize + 3 : (lvl === 3 ? pal.textSize + 1 : pal.textSize));
             const topM = richParts.length ? 8 : 0;
             richParts.push(
@@ -515,48 +549,36 @@ function parseBlocks(text, palette) {
             continue;
         }
 
-        // 7. Bullet / task list
-        if (/^\s*[-*+]\s+/.test(line)) {
-            const items = [];
-            while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
-                let itemText = lines[i].replace(/^\s*[-*+]\s+/, "");
-                const taskM = itemText.match(/^\[([ xX])\]\s+(.*)$/);
-                if (taskM) {
-                    const checked = taskM[1].toLowerCase() === "x";
-                    itemText = (checked ? "☑ " : "☐ ") + taskM[2];
-                }
-                items.push("<li style=\"margin-bottom: 2px;\">" + renderInline(itemText, pal) + "</li>");
+        // 7. List entry: its own block, so numbers, nesting and code inside a step stay right
+        const itemMatch = line.match(LIST_ITEM);
+        if (itemMatch) {
+            flushRich();
+            const depth = depthOf(itemMatch[1].length);
+            let marker = itemMatch[3] ? itemMatch[3] + "." : (depth % 2 ? "◦" : "•");
+            let itemText = itemMatch[4];
+            const taskM = itemMatch[3] ? null : itemText.match(/^\[([ xX])\]\s+(.*)$/);
+            if (taskM) {
+                marker = taskM[1] === " " ? "☐" : "☑";
+                itemText = taskM[2];
+            }
+            const parts = [renderInline(itemText, pal)];
+            i++;
+            // Further lines of the same entry (indented, or simply carried on)
+            while (i < lines.length && lines[i].trim() && !startsBlock(lines, i)) {
+                parts.push(renderInline(lines[i].trim(), pal));
                 i++;
             }
-            richParts.push("<ul style=\"margin-top: 3px; margin-bottom: 6px; margin-left: 18px;\">" + items.join("") + "</ul>");
+            blocks.push({ type: "item", depth: depth, marker: marker, html: parts.join("<br/>") });
             continue;
         }
 
-        // 8. Ordered list
-        if (/^\s*\d+[.)]\s+/.test(line)) {
-            const items = [];
-            while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
-                const itemText = lines[i].replace(/^\s*\d+[.)]\s+/, "");
-                items.push("<li style=\"margin-bottom: 2px;\">" + renderInline(itemText, pal) + "</li>");
-                i++;
-            }
-            richParts.push("<ol style=\"margin-top: 3px; margin-bottom: 6px; margin-left: 20px;\">" + items.join("") + "</ol>");
-            continue;
-        }
-
-        // 9. Paragraph (consume consecutive plain lines until next block start)
+        // 8. Paragraph (consume consecutive plain lines until next block start)
+        if (!/^\s/.test(line)) levels = [];
         const pLines = [];
         while (i < lines.length) {
             const cur = lines[i];
             if (!cur.trim()) break;
-            if (/^\s*(`{3,}|~{3,})/.test(cur)) break;
-            if (looksLikeBlockHtml(cur)) break;
-            if (isHorizontalRule(cur)) break;
-            if (/^\s*#{1,4}\s+/.test(cur)) break;
-            if (/^\s*>\s?/.test(cur)) break;
-            if (/^\s*[-*+]\s+/.test(cur)) break;
-            if (/^\s*\d+[.)]\s+/.test(cur)) break;
-            if (cur.indexOf("|") >= 0 && i + 1 < lines.length && isTableSeparator(lines[i + 1])) break;
+            if (pLines.length && startsBlock(lines, i)) break;
             pLines.push(renderInline(cur, pal));
             i++;
         }
@@ -570,4 +592,18 @@ function parseBlocks(text, palette) {
 
     flushRich();
     return blocks;
+}
+
+// The same words without any marks, for places that show one plain line (the voice pill)
+function plainText(text) {
+    function words(html) {
+        return unescapeBasicEntities(String(html).replace(/<br\/>/g, "\n").replace(/<\/p>/g, "\n").replace(/<[^>]*>/g, "").replace(/&nbsp;/g, ""));
+    }
+    return parseBlocks(text).map(function (b) {
+        if (b.type === "code") return b.code;
+        if (b.type === "item") return b.marker + " " + words(b.html);
+        if (b.type === "table") return [b.headers].concat(b.rows).map(function (r) { return r.map(words).map(function (c) { return c.trim(); }).join("  ·  "); }).join("\n");
+        if (b.type === "hr") return "";
+        return words(b.html || b.safeHtml || "").trim();
+    }).filter(function (t) { return t; }).join("\n");
 }
