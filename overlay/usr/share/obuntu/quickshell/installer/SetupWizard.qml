@@ -345,6 +345,12 @@ FloatingWindow {
         return errs;
     }
 
+    // The install button sits where Next was, so the second click of a double-click on Next would start
+    // the install before the review was seen. It wakes up a moment after the page opens.
+    property bool stepSettled: false
+    onStepIndexChanged: { wiz.stepSettled = false; settleTimer.restart(); }
+    Timer { id: settleTimer; interval: 1200; running: true; onTriggered: wiz.stepSettled = true }
+
     function canSubmit() {
         if (wiz.busy) return false;
         if (wiz.mode === "install") {
@@ -1499,7 +1505,7 @@ FloatingWindow {
                                   : (wiz.mode !== "install" ? "Apply Changes"
                                      : wiz.installMode === "alongside" ? "Install Alongside" : "Erase & Install Obuntu")
                             kind: wiz.mode === "install" && wiz.installMode !== "alongside" ? "danger" : "primary"
-                            enabled_: wiz.canSubmit()
+                            enabled_: wiz.stepSettled && wiz.canSubmit()
                             onClicked: wiz.submit()
                         }
                     }
