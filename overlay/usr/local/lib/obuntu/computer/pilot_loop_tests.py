@@ -984,10 +984,11 @@ class CloudScreenshotGuardTests(unittest.TestCase):
 
         def __init__(self):
             super().__init__(model="small")
-            self.images, self.texts, self.blocked = [], [], []
+            self.images, self.texts, self.blocked, self.paths = [], [], [], []
 
         def _step(self, session, obs):
             self.images.append(obs.screenshot_b64)
+            self.paths.append(bool(obs.screenshot_path) and pathlib.Path(obs.screenshot_path).is_file())
             self.texts.append(obs.a11y_text)
             self.blocked.append(list(obs.blocked_apps))
             return P.StepResult(actions=[], label="fake", done=True, message="ok")
@@ -1041,6 +1042,17 @@ class CloudScreenshotGuardTests(unittest.TestCase):
     def assertNoTeams(self, text):
         for needle in ("Teams", "teams", "Microsoft", "Chat |"):
             self.assertNotIn(needle, text)
+
+    def test_full_resolution_capture_goes_to_local_backends_only(self):
+        for cls, want in ((self.Cloud, False), (self.Local, True)):
+            be = cls()
+            be.needs_screenshot = True
+            pol = policy()
+            pol["computer"]["allow_cloud_screenshots"] = True
+            res, _h, _a = self.go(be, self.scene(self.win("0x1", "foot", "terminal")), pol)
+            self.assertEqual(res["status"], "done", res)
+            self.assertTrue(be.images[0])
+            self.assertEqual(be.paths, [want])
 
     def test_teams_webapp_focused_blocks_image_and_text(self):
         be = self.Cloud()
