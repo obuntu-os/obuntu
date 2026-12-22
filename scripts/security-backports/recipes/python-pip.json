@@ -1,0 +1,377 @@
+{
+  "source": "python-pip",
+  "status": "trial",
+  "approved_by": "",
+  "archive_version": "25.1.1+dfsg-1ubuntu2",
+  "anchor_esm_version": "25.1.1+dfsg-1ubuntu2+esm6",
+  "respin": 1,
+  "usns": [
+    "USN-8344-1",
+    "USN-8344-2",
+    "USN-8344-3",
+    "USN-9294-1",
+    "USN-9852-1"
+  ],
+  "cves": {
+    "CVE-2025-66471": "upstream c19571de3",
+    "CVE-2026-13346": "upstream 10dfb6b90",
+    "CVE-2026-133949": "upstream b0c56c145",
+    "CVE-2026-21441": "upstream 8864ac407",
+    "CVE-2026-25645": "upstream 66d21cb07",
+    "CVE-2026-3219": "upstream c4cdbf9b4",
+    "CVE-2026-44431": "upstream 5ec0de499",
+    "CVE-2026-44432": "upstream 2bdcc44d1",
+    "CVE-2026-45409": "upstream c0dda4501, 628fef84d, e1cb465b6",
+    "CVE-2026-6357": "upstream b369bfc96",
+    "CVE-2026-8643": "upstream 8eb178480, 237a92588",
+    "CVE-2026-97688": "upstream ea2ad7b21",
+    "CVE-2026-97689": "upstream cd770b059"
+  },
+  "patches": [
+    {
+      "name": "obuntu-CVE-2026-3219-c4cdbf9b4.patch",
+      "path": "patches/python-pip/CVE-2026-3219-c4cdbf9b4-25.1.1.patch",
+      "sha256": "b30b5415e2dc71e6b6577f5a0248cfa8da2d51e9ec9b225aec15b89179f6a682",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/pypa/pip/commit/c4cdbf9b41e1c9fec452a8b7ae03eee295a94345.patch",
+        "sha256": "aea175f744e1d69637d7c055f24b8fa5c06003a376b46a5ef02ad490cca4bd53",
+        "change": "upstream's merged change as one patch (its .patch file is a series of commits); the changed lines are identical"
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-6357-b369bfc96.patch",
+      "path": "patches/python-pip/CVE-2026-6357-b369bfc96-25.1.1.patch",
+      "sha256": "05d2224fa6d552c178c5cc56890292ee917077ca1d4346d77c36c0ad648febda",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/pypa/pip/commit/b369bfc96cc524e00c267e1693290e6599c36bad.patch",
+        "sha256": "c324449eb85363b3af3580ce8c8e2142978b246eb9ca9e5a3fe1469e39441854",
+        "change": "25.1.1 only needs the order changed: the check for a newer pip runs before the command instead of after it, so its lazy imports cannot load a module that was just installed. Upstream's version also reworks how the prompt is shown (5 files, on code 25.1.1 does not have)."
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-8643-8eb178480.patch",
+      "path": "patches/python-pip/CVE-2026-8643-8eb178480-25.1.1.patch",
+      "sha256": "d7fcd75400c8c0d4bfdddbf1002286fed7aaf811e5961f310ddd188e9eda5e64",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/pypa/pip/commit/8eb178480bd1a2b223f509fc430796b265158dfb.patch",
+        "sha256": "7bcc36de01aff3c7b77aa0cef871ce9ef34fcff6fd993cb1b53f3c323bfc1731",
+        "change": "type annotations only: 25.1.1 writes Optional[...] where upstream uses | None, and has no script template override above the function"
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-8643-237a92588.patch",
+      "path": "patches/python-pip/CVE-2026-8643-237a92588-25.1.1.patch",
+      "sha256": "f418b854983a0c900e76ec74895b3fc4597a6da4b523698440e0025746b1a649",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/pypa/pip/commit/237a9258813636b7b1ead05e2cb0d509b44f67ee.patch",
+        "sha256": "6a88eb00aa67fcd76b820cef239b990522144abf5dcee94c9377edaff9cf522b",
+        "change": "25.1.1's is_within_directory used os.path.commonprefix (upstream had already moved to commonpath); both become upstream's new comparison"
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-13346-10dfb6b90.patch",
+      "path": "patches/python-pip/CVE-2026-13346-10dfb6b90-25.1.1.patch",
+      "sha256": "a82c2ca2b7a8bf80e9f1ecb8842415e42620eb2f6af2c7ac5209142f294dd33f",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/pypa/pip/commit/10dfb6b9005484578b386f64b9f36982e3dc6679.patch",
+        "sha256": "683093fb49e9855d34f92cb468089e91311b49b31a8657dbb70912647c881d28",
+        "change": "same helpers and same checks, placed in 25.1.1's Downloader.__call__ (upstream restructured the downloader later) and with its import style"
+      }
+    },
+    {
+      "name": "obuntu-CVE-2025-66471-c19571de3.patch",
+      "path": "patches/python-pip/CVE-2025-66471-c19571de3-25.1.1.patch",
+      "sha256": "bab873a18e7cd2170e7210a29b99040caccfb41985cf773ed13e843396e785cd",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/urllib3/urllib3/commit/c19571de34c47de3a766541b041637ba5f716ed7.patch",
+        "sha256": "f658462cf94b18431dd5703ecfb5d5ff7a7e4527384121c6492d1c8c28e5d6bb",
+        "change": "urllib3 1.26 port by Red Hat (CentOS Stream 9 python-urllib3, MIT licence like urllib3), moved from 1.26.5 to the 1.26.20 that pip bundles. 1.26.20's helper for very large reads is kept and used by the new reader."
+      }
+    },
+    {
+      "name": "obuntu-CVE-2025-66418-24d7b67ea.patch",
+      "path": "patches/python-pip/CVE-2025-66418-24d7b67ea-25.1.1.patch",
+      "sha256": "0b84eb8c2cfe08b0c592247078a2677f35dcec4d805b9709d8d936366f05fa35",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/urllib3/urllib3/commit/24d7b67eac89f94e11003424bcf0d8f7b72222a8.patch",
+        "sha256": "f691dda2baae6eabbab26446833fc2ccb0ab296c8fe2d98ff4b0b345ab92feb5",
+        "change": "urllib3 1.26 port by Red Hat (CentOS Stream 9 python-urllib3, MIT licence like urllib3), moved from 1.26.5 to the 1.26.20 that pip bundles (a prerequisite: at most 5 chained decoders)"
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-21441-8864ac407.patch",
+      "path": "patches/python-pip/CVE-2026-21441-8864ac407-25.1.1.patch",
+      "sha256": "9c6005698c17331e873f82c37915d3d6aa76b4433d07fa2b833458807841d3f9",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/urllib3/urllib3/commit/8864ac407bba8607950025e0979c4c69bc7abc7b.patch",
+        "sha256": "39cfda1a53875144b963e5255fb2bab999da76ac5d2e5a27e2fae6efce559bdb",
+        "change": "urllib3 1.26 port by Red Hat (CentOS Stream 9 python-urllib3, MIT licence like urllib3), moved from 1.26.5 to the 1.26.20 that pip bundles"
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-44431-5ec0de499.patch",
+      "path": "patches/python-pip/CVE-2026-44431-5ec0de499-25.1.1.patch",
+      "sha256": "f210466b84b2a42f38b8d8ae15c0c42bbc5064cde73ac5df98f8f4828194bcd0",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/urllib3/urllib3/commit/5ec0de499b9166ca71c65ab04f2a7e4eb0d66fcc.patch",
+        "sha256": "c108a480f2dfd01b42ceb204da101ff9f22cf3eb563a60f2f5b1a2f5dab8491c",
+        "change": "urllib3 1.26 port by Red Hat (CentOS Stream 9 python-urllib3, MIT licence like urllib3), moved from 1.26.5 to the 1.26.20 that pip bundles"
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-44432-2bdcc44d1.patch",
+      "path": "patches/python-pip/CVE-2026-44432-2bdcc44d1-25.1.1.patch",
+      "sha256": "db46a19972e532e57b45987bd644818286b2678cd1d12e649f0dc5823bb61dc7",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/urllib3/urllib3/commit/2bdcc44d1e163fb5cc48a8662425e35e15adfe6a.patch",
+        "sha256": "e14222b8d838858cb75a339a59cca85ddb1e25d519dc66b91b13496215521938",
+        "change": "urllib3 1.26 port by Red Hat (CentOS Stream 9 python-urllib3, MIT licence like urllib3), moved from 1.26.5 to the 1.26.20 that pip bundles"
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-97689-cd770b059.patch",
+      "path": "patches/python-pip/CVE-2026-97689-cd770b059-25.1.1.patch",
+      "sha256": "19e4cb27f103fad35cdff1efb8fcb1297e509a8f4f7072403a2d3e4a3c28af39",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/urllib3/urllib3/commit/cd770b059b543be29298ea5c52afb0b1b090f5ed.patch",
+        "sha256": "fc64a3d5318515b1b7b4210da69b6e54fd4a7b985ea4496638f0b666d83fd2cd",
+        "change": "urllib3 1.26 port by Red Hat (CentOS Stream 9 python-urllib3, MIT licence like urllib3), moved from 1.26.5 to the 1.26.20 that pip bundles"
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-97688-ea2ad7b21.patch",
+      "path": "patches/python-pip/CVE-2026-97688-ea2ad7b21-25.1.1.patch",
+      "sha256": "5384847916dd5741bfc7698aecfba00646a76f46c6967cc65d141e22f81f0d2a",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/urllib3/urllib3/commit/ea2ad7b21a80da3632f80016526a18864586077f.patch",
+        "sha256": "79e6c75c25cc2649ba4a992feb9b1e147abf0da5cb121b5ff03ea132f489960b",
+        "change": "the same end-of-stream guard, without type annotations (1.26 supports old Pythons)"
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-45409-c0dda4501.patch",
+      "path": "patches/python-pip/CVE-2026-45409-c0dda4501-25.1.1.patch",
+      "sha256": "df4adc3187127aae4afee9b606cb12d8812c7e7e453ddd739cb73a7783f29d28",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/kjd/idna/commit/c0dda4501df5d91c3181ce6f962dc5de74e82cc1.patch",
+        "sha256": "edad8c5e74bc27a306634c560625d9de495471c57f96097caa52ba91fe72cbdf",
+        "change": "Ubuntu's own port from its free python-idna security update (3.11-1ubuntu0.1), applied to pip's bundled copy"
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-45409-628fef84d.patch",
+      "path": "patches/python-pip/CVE-2026-45409-628fef84d-25.1.1.patch",
+      "sha256": "a9a12fb066fdd8f7d4815be3d345d98c1481521ce129f65a513e17742f4c79bf",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/kjd/idna/commit/628fef84d3eda59321c21127e73dcd873db23ead.patch",
+        "sha256": "6534538ec6f464c1dc15f91e6fa6dde17c6c63d544258e0d040df974c24763b1",
+        "change": "Ubuntu's own port from its free python-idna security update (3.11-1ubuntu0.1), applied to pip's bundled copy"
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-45409-e1cb465b6.patch",
+      "path": "patches/python-pip/CVE-2026-45409-e1cb465b6-25.1.1.patch",
+      "sha256": "168a81ed8293924b103dc96e04445c4c240365e90be754fb13c2557086eb2b60",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/kjd/idna/commit/e1cb465b6376f33306a26f467d197edbcd01c4b9.patch",
+        "sha256": "e3f9b1c924d3bbfc304fc1ecb484735b51c141b52cb816c01c4afc18e91c0034",
+        "change": "Ubuntu's own port from its free python-idna security update (3.11-1ubuntu0.1), applied to pip's bundled copy"
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-25645-66d21cb07.patch",
+      "path": "patches/python-pip/CVE-2026-25645-66d21cb07-25.1.1.patch",
+      "sha256": "b122cedc335b9087c53037b24e74d797143b8939376d475f2d256cea25b639e2",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/psf/requests/commit/66d21cb07bd6255b1280291c4fafb71803cdb3b7.patch",
+        "sha256": "5803ef01882402bfe912acc4a56da657b57f30d99493835459aceb8561b87601",
+        "change": "Ubuntu's own port from its free requests security update (2.32.5+dfsg-1ubuntu1.1), applied to pip's bundled copy"
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-133949-b0c56c145.patch",
+      "path": "patches/python-pip/CVE-2026-133949-b0c56c145-25.1.1.patch",
+      "sha256": "49d4f57cc7b7d946bba2e6b77ce5b83aa99755e64c309a32bf5c4ffcc328a7bd",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/pypa/pip/commit/b0c56c14579ea421d4825dfbc8a3bd819322d81f.patch",
+        "sha256": "74a4754b6b16f782bd62f151daefa885daf2c39bf77a62e62a0e7707128fb8ac",
+        "change": "removes only the emSign root that upstream's certifi 2026.10.19 no longer has. Debian's pip uses the system's certificates and never reads this file, so nothing else is updated."
+      }
+    }
+  ],
+  "binaries": [
+    "python3-pip",
+    "python3-pip-whl"
+  ],
+  "tests": "none"
+}
