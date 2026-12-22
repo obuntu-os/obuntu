@@ -210,6 +210,16 @@ impl<'a> PayloadReader<'a> {
         self.read_i32().map(|v| (v as f64) / 256.0)
     }
 
+    /// A `wl_array`, as its bytes.
+    pub fn read_array(&mut self) -> Option<&'a [u8]> {
+        let len = self.read_u32()? as usize;
+        let padded = (len + 3) & !3;
+        if self.pos + padded > self.data.len() { return None; }
+        let slice = &self.data[self.pos..self.pos + len];
+        self.pos += padded;
+        Some(slice)
+    }
+
     pub fn read_string(&mut self) -> Option<String> {
         let len = self.read_u32()? as usize;
         if len == 0 { return Some(String::new()); }

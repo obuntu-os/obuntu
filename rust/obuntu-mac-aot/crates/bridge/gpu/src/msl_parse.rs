@@ -19,6 +19,108 @@ pub enum MslType {
     Struct(String),
     Ptr(Box<MslType>),
     Ref(Box<MslType>),
+    /// A scalar or vector as it is stored in memory, where that differs from the value a
+    /// shader computes with (see [`MemTy`]).
+    Mem(MemTy),
+}
+
+/// The scalar types Metal stores that are not 32 bits wide, and the 32-bit ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemScalar {
+    Bool,
+    I8,
+    U8,
+    I16,
+    U16,
+    F16,
+    I32,
+    U32,
+    F32,
+    I64,
+    U64,
+}
+
+impl MemScalar {
+    pub fn bytes(self) -> u32 {
+        match self {
+            Self::Bool | Self::I8 | Self::U8 => 1,
+            Self::I16 | Self::U16 | Self::F16 => 2,
+            Self::I32 | Self::U32 | Self::F32 => 4,
+            Self::I64 | Self::U64 => 8,
+        }
+    }
+
+    pub fn value_kind(self) -> ScalarKind {
+        match self {
+            Self::Bool => ScalarKind::Bool,
+            Self::I8 | Self::I16 | Self::I32 | Self::I64 => ScalarKind::Int,
+            Self::U8 | Self::U16 | Self::U32 | Self::U64 => ScalarKind::Uint,
+            Self::F16 | Self::F32 => ScalarKind::Float,
+        }
+    }
+}
+
+/// `n` scalars in memory. A `packed_` vector is only aligned to its scalar, and its three
+/// component form is not padded to four.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemTy {
+    pub scalar: MemScalar,
+    pub n: u32,
+    pub packed: bool,
+}
+
+impl MemTy {
+    /// The memory form of a type name whose values are computed with in another form.
+    fn from_name(name: &str) -> Option<MemTy> {
+        let (packed, base) = match name.strip_prefix("packed_") {
+            Some(b) => (true, b),
+            None => (false, name),
+        };
+        let (base, n) = match base.as_bytes().last() {
+            Some(c @ b'2'..=b'4') => (&base[..base.len() - 1], u32::from(c - b'0')),
+            _ => (base, 1),
+        };
+        let scalar = match base {
+            "bool" | "bvec" => MemScalar::Bool,
+            "char" | "int8_t" => MemScalar::I8,
+            "uchar" | "uint8_t" => MemScalar::U8,
+            "short" | "int16_t" => MemScalar::I16,
+            "ushort" | "uint16_t" => MemScalar::U16,
+            "half" => MemScalar::F16,
+            "int" => MemScalar::I32,
+            "uint" => MemScalar::U32,
+            "float" => MemScalar::F32,
+            "long" | "int64_t" => MemScalar::I64,
+            "ulong" | "uint64_t" | "size_t" => MemScalar::U64,
+            _ => return None,
+        };
+        (scalar.bytes() != 4 || packed).then_some(MemTy { scalar, n, packed: packed && n > 1 })
+    }
+
+    /// The type a shader computes with after loading this.
+    pub fn value(self) -> MslType {
+        match (self.scalar.value_kind(), self.n) {
+            (ScalarKind::Bool, 1) => MslType::Bool,
+            (ScalarKind::Int, 1) => MslType::Int,
+            (ScalarKind::Uint, 1) => MslType::Uint,
+            (ScalarKind::Float, 1) => MslType::Float,
+            (kind, n) => MslType::Vec(kind, n),
+        }
+    }
+
+    pub fn component(self) -> MemTy {
+        MemTy { n: 1, packed: false, ..self }
+    }
+}
+
+impl MslType {
+    /// Itself, or for a type in memory the type of its value.
+    pub fn value(&self) -> MslType {
+        match self {
+            MslType::Mem(m) => m.value(),
+            t => t.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,12 +224,16 @@ pub enum Stmt {
     Return(Option<Expr>),
     Discard,
     Break,
+    Continue,
     Block(Vec<Stmt>),
     Multi(Vec<Stmt>),
     If { cond: Expr, then_branch: Vec<Stmt>, else_branch: Vec<Stmt> },
     While { cond: Expr, body: Vec<Stmt> },
+    DoWhile { body: Vec<Stmt>, cond: Expr },
     For { init: Option<Box<Stmt>>, cond: Option<Expr>, step: Option<Expr>, body: Vec<Stmt> },
-    Switch { expr: Expr, cases: Vec<(Option<i64>, Vec<Stmt>)> },
+    /// Cases in source order: their labels (`None` is `default`) and statements, which fall
+    /// through into the next case unless they end in `break`.
+    Switch { expr: Expr, cases: Vec<(Vec<Option<i64>>, Vec<Stmt>)> },
 }
 
 #[derive(Clone, Debug)]
@@ -928,6 +1034,10 @@ struct Parser {
     structs: HashMap<String, StructDef>,
     classes: HashMap<String, ClassDef>,
     typedefs: HashMap<String, MslType>,
+    /// Memory forms of typedefs, for those whose values take another form.
+    mem_typedefs: HashMap<String, MslType>,
+    /// The memory form of the type `parse_type` last read, if it has one of its own.
+    mem_form: Option<MslType>,
     enum_consts: HashMap<String, i64>,
     func_consts: HashMap<String, (u32, MslType)>,
 }
@@ -1254,6 +1364,8 @@ impl Parser {
             name
         };
 
+        self.mem_form = MemTy::from_name(&name).map(MslType::Mem).or_else(|| self.mem_typedefs.get(&name).cloned());
+        let mem_form = self.mem_form.clone();
         let mut ty = if let Some(bt) = Self::builtin_type_name(&name) {
             bt
         } else if name == "vec" && self.eat(&Tok::Lt) {
@@ -1327,16 +1439,20 @@ impl Parser {
             MslType::Struct(name)
         };
 
+        // What a pointer points at is in memory; a type by itself is a value, and callers that
+        // declare memory (struct fields) take `mem_form`.
+        let mut pointee = mem_form.clone();
         loop {
             self.skip_qualifiers();
             if self.eat(&Tok::Star) {
-                ty = MslType::Ptr(Box::new(ty));
+                ty = MslType::Ptr(Box::new(pointee.take().unwrap_or(ty)));
             } else if self.eat(&Tok::And) {
-                ty = MslType::Ref(Box::new(ty));
+                ty = MslType::Ref(Box::new(pointee.take().unwrap_or(ty)));
             } else {
                 break;
             }
         }
+        self.mem_form = if matches!(ty, MslType::Ptr(_) | MslType::Ref(_)) { None } else { mem_form };
         Ok(ty)
     }
 
@@ -1501,7 +1617,8 @@ impl Parser {
                 self.bump();
                 continue;
             }
-            let base_ty = self.parse_type()?;
+            let value_ty = self.parse_type()?;
+            let base_ty = self.mem_form.take().unwrap_or(value_ty);
             loop {
                 let mut fty = base_ty.clone();
                 let fname = self.parse_ident()?;
@@ -1556,7 +1673,9 @@ impl Parser {
             }
         }
         if let Ok(ty) = self.parse_type() {
+            let mem_form = self.mem_form.take();
             if let Ok(alias) = self.parse_ident() {
+                self.typedef_mem_form(scope_prefix, &alias, mem_form);
                 self.typedefs.insert(alias.clone(), ty.clone());
                 if let Some(p) = scope_prefix {
                     self.typedefs.insert(format!("{p}::{alias}"), ty);
@@ -1567,10 +1686,27 @@ impl Parser {
         Ok(())
     }
 
+    fn typedef_mem_form(&mut self, scope_prefix: Option<&str>, alias: &str, mem_form: Option<MslType>) {
+        if let Some(m) = mem_form {
+            if let Some(p) = scope_prefix {
+                self.mem_typedefs.insert(format!("{p}::{alias}"), m.clone());
+            }
+            self.mem_typedefs.insert(alias.to_string(), m);
+        }
+    }
+
+    /// A struct declared in a class is one type whether it is named `Class::Name` or, inside
+    /// the class, `Name`; both names lower to the same SPIR-V type so values copy between them.
     fn register_struct(&mut self, scope_prefix: Option<&str>, name: String, fields: Vec<StructField>) {
         if let Some(p) = scope_prefix {
             let qname = format!("{p}::{name}");
-            self.structs.insert(qname.clone(), StructDef { name: qname, fields: fields.clone() });
+            let same = |d: &StructDef| format!("{:?}", d.fields) == format!("{fields:?}");
+            if self.structs.get(&name).is_some_and(|d| !same(d)) {
+                // A different top-level struct already has the plain name.
+                self.structs.insert(qname.clone(), StructDef { name: qname, fields });
+                return;
+            }
+            self.typedefs.insert(qname, MslType::Struct(name.clone()));
         }
         self.structs.insert(name.clone(), StructDef { name, fields });
     }
@@ -1714,6 +1850,8 @@ impl Parser {
         if let Ok(alias) = self.parse_ident() {
             if self.eat(&Tok::Eq) {
                 if let Ok(ty) = self.parse_type() {
+                    let mem_form = self.mem_form.take();
+                    self.typedef_mem_form(scope_prefix, &alias, mem_form);
                     self.typedefs.insert(alias.clone(), ty.clone());
                     if let Some(p) = scope_prefix {
                         self.typedefs.insert(format!("{p}::{alias}"), ty);
@@ -1992,6 +2130,21 @@ impl Parser {
             let _ = self.eat(&Tok::Semi);
             return Ok(Stmt::Break);
         }
+        if self.eat_ident("continue") {
+            let _ = self.eat(&Tok::Semi);
+            return Ok(Stmt::Continue);
+        }
+        if self.eat_ident("do") {
+            let body = self.parse_stmt_as_vec()?;
+            if !self.eat_ident("while") {
+                return Err("`do` without `while`".into());
+            }
+            let _ = self.eat(&Tok::LParen);
+            let cond = self.parse_expr()?;
+            let _ = self.eat(&Tok::RParen);
+            let _ = self.eat(&Tok::Semi);
+            return Ok(Stmt::DoWhile { body, cond });
+        }
         if self.eat_ident("if") {
             let _ = self.eat(&Tok::LParen);
             let cond = self.parse_expr()?;
@@ -2030,7 +2183,7 @@ impl Parser {
             let expr = self.parse_expr()?;
             let _ = self.eat(&Tok::RParen);
             let _ = self.eat(&Tok::LBrace);
-            let mut cases: Vec<(Option<i64>, Vec<Stmt>)> = Vec::new();
+            let mut cases: Vec<(Vec<Option<i64>>, Vec<Stmt>)> = Vec::new();
             let mut pending_labels: Vec<Option<i64>> = Vec::new();
             while self.peek() != &Tok::RBrace && self.peek() != &Tok::Eof {
                 if self.eat_ident("case") {
@@ -2052,14 +2205,11 @@ impl Parser {
                         if self.eat(&Tok::Semi) { continue; }
                         stmts.push(self.parse_stmt()?);
                     }
-                    if pending_labels.is_empty() {
-                        cases.push((None, stmts));
-                    } else {
-                        for lbl in pending_labels.drain(..) {
-                            cases.push((lbl, stmts.clone()));
-                        }
-                    }
+                    cases.push((std::mem::take(&mut pending_labels), stmts));
                 }
+            }
+            if !pending_labels.is_empty() {
+                cases.push((pending_labels, Vec::new()));
             }
             let _ = self.eat(&Tok::RBrace);
             return Ok(Stmt::Switch { expr, cases });
@@ -2620,6 +2770,11 @@ impl Parser {
     }
 }
 
+/// The value type a built-in type name stands for.
+pub fn builtin_type_name(name: &str) -> Option<MslType> {
+    Parser::builtin_type_name(name)
+}
+
 pub fn parse_msl(source: &str, user_macros: &[(String, String)]) -> Result<ParsedUnit, String> {
     let pp = preprocess(source, user_macros);
     let toks = lex(&pp);
@@ -2628,6 +2783,8 @@ pub fn parse_msl(source: &str, user_macros: &[(String, String)]) -> Result<Parse
         pos: 0,
         structs: HashMap::new(),
         classes: HashMap::new(),
+        mem_typedefs: HashMap::new(),
+        mem_form: None,
         typedefs: HashMap::new(),
         enum_consts: HashMap::new(),
         func_consts: HashMap::new(),

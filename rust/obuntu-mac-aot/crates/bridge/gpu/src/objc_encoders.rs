@@ -13,7 +13,7 @@ use crate::vk_exec::{
 };
 use obuntu_abi_foundation::strings::nsstring_from_str;
 use obuntu_abi_objc::blocks::block_copy;
-use obuntu_abi_objc::dispatch::{msg_fp_args, msg_rect_arg};
+use obuntu_abi_objc::dispatch::msg_rect_arg;
 use obuntu_abi_objc::runtime::{
     class_addMethod, objc_alloc_init, objc_getClass, objc_msgSend, ObjcClass,
 };
@@ -922,9 +922,19 @@ extern "C" fn renc_draw_indexed_8(
     record_indexed_inner(obj, prim, icount, itype, ibuf, ibuf_off, inst_count, base_vertex, base_instance)
 }
 
+fn trace_indirect(buf: usize, offset: usize, words: usize) {
+    if std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some() {
+        let ptr = metal_store().lock().unwrap().buffers.get(&buf).map(|b| b.mapped_ptr()).unwrap_or(0);
+        if ptr != 0 {
+            TRACED_INDIRECT.lock().unwrap().push((ptr + offset, words));
+        }
+    }
+}
+
 /// `drawPrimitives:indirectBuffer:indirectBufferOffset:`.
 extern "C" fn renc_draw_indirect(obj: *mut c_void, _: *const c_char, prim: usize, buf: usize, offset: usize, _: usize) -> *mut c_void {
     let arguments = metal_store().lock().unwrap().buffers.get(&buf).map(|b| b.vk_buffer()).unwrap_or(0);
+    trace_indirect(buf, offset, 4);
     if arguments != 0 {
         record_draw_call(obj as usize, prim as u32, DrawKind::Indirect { arguments, offset: offset as u64 });
     }
@@ -947,6 +957,7 @@ extern "C" fn renc_draw_indexed_indirect(
         let vk = |b: usize| st.buffers.get(&b).map(|b| b.vk_buffer()).unwrap_or(0);
         (vk(index_buf), vk(buf))
     };
+    trace_indirect(buf, offset, 5);
     if index_buffer != 0 && arguments != 0 {
         let kind = DrawKind::IndexedIndirect {
             index_buffer,
@@ -1364,6 +1375,9 @@ fn dispatch_sizes(stack: [MtlSize; 2], refs: [usize; 2]) -> [[u32; 3]; 2] {
 }
 
 fn record_dispatch(obj: *mut c_void, groups: Groups, group: [u32; 3], grid: [u32; 3]) {
+    if std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some() {
+        eprintln!("[metal-dispatch] enc={obj:?} groups={groups:?} group={group:?} grid={grid:?} stack={}", obuntu_abi_objc::dispatch::msg_has_stack_args());
+    }
     if group.contains(&0) || matches!(groups, Groups::Direct(g) if g.contains(&0)) {
         return;
     }
@@ -1782,18 +1796,7 @@ extern "C" fn tex_new_view(obj: *mut c_void, _: *const c_char, pixel_fmt: usize,
 // ---- CAMetalLayer & ObuntuCAMetalDrawable ----
 
 pub extern "C" fn mtl_layer_set_drawable_size(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, _: usize, _: usize) -> *mut c_void {
-    let fp = msg_fp_args();
-    let (w, h) = if (fp[0] > 0.0 || fp[1] > 0.0) && fp[0].is_finite() && fp[1].is_finite() {
-        (fp[0].round().max(1.0) as u32, fp[1].round().max(1.0) as u32)
-    } else {
-        let w = read_f64(0, a0);
-        let h = read_f64(1, a1);
-        if w > 0.0 && h > 0.0 {
-            (w.round().max(1.0) as u32, h.round().max(1.0) as u32)
-        } else {
-            ((a0 as u32).max(1), (a1 as u32).max(1))
-        }
-    };
+    let (w, h) = (read_f64(0, a0).round().max(1.0) as u32, read_f64(1, a1).round().max(1.0) as u32);
     metal_store().lock().unwrap().layer_sizes.insert(obj as usize, (w, h));
     std::ptr::null_mut()
 }
@@ -1998,6 +2001,9 @@ pub fn register_blit_encoder_methods(c: *mut ObjcClass) {
     add_m(c, "copyFromTexture:sourceSlice:sourceLevel:toTexture:destinationSlice:destinationLevel:sliceCount:levelCount:", benc_copy_tex_to_tex_sl);
     add_m(c, "copyFromTexture:toTexture:", benc_copy_tex_to_tex_simple);
     add_m(c, "synchronizeResource:", mtl_noop);
+    // Vulkan images are always in the GPU's own tiled layout; there is nothing to reorder.
+    add_m(c, "optimizeContentsForGPUAccess:", mtl_noop);
+    add_m(c, "optimizeContentsForGPUAccess:slice:level:", mtl_noop);
     add_m(c, "synchronizeTexture:slice:level:", mtl_noop);
     add_m(c, "generateMipmapsForTexture:", benc_gen_mipmaps);
     add_m(c, "fillBuffer:range:value:", benc_fill_buffer);
@@ -2016,6 +2022,10 @@ pub fn register_compute_encoder_methods(c: *mut ObjcClass) {
     add_m(c, "setTexture:atIndex:", cenc_set_tex);
     add_m(c, "setSamplerState:atIndex:", cenc_set_samp);
     add_m(c, "setThreadgroupMemoryLength:atIndex:", mtl_noop);
+    // Every dispatch already ends with a full memory barrier (see `vk_exec`), so the
+    // writes these order are visible to the next dispatch.
+    add_m(c, "memoryBarrierWithScope:", mtl_noop);
+    add_m(c, "memoryBarrierWithResources:count:", mtl_noop);
     add_m_raw(c, "dispatchThreadgroups:threadsPerThreadgroup:", cenc_dispatch_groups as *const c_void);
     add_m_raw(c, "dispatchThreads:threadsPerThreadgroup:", cenc_dispatch_threads as *const c_void);
     add_m_raw(c, "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:", cenc_dispatch_indirect as *const c_void);

@@ -50,7 +50,7 @@ impl Drop for ErrorData {
     }
 }
 
-pub(crate) fn nserror_new(domain: &str, code: isize, desc: &str) -> *mut c_void {
+pub fn nserror_new(domain: &str, code: isize, desc: &str) -> *mut c_void {
     let k = nsstring_from_str("NSLocalizedDescription");
     let v = nsstring_from_str(desc);
     let info = nsdict_from_pairs(vec![(k, v)]);

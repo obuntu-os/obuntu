@@ -950,20 +950,8 @@ pub fn ci_image_state_snapshot(obj: *const c_void) -> Option<CIImageState> {
 }
 
 fn ci_read_rect(a0: usize, a1: usize, a2: usize, a3: usize) -> CGRect {
-    let r = obuntu_abi_objc::dispatch::msg_rect_arg();
-    if r.iter().any(|&v| v != 0.0 && v.is_finite()) {
-        return CGRect::new(r[0], r[1], r[2], r[3]);
-    }
-    let fp = obuntu_abi_objc::dispatch::msg_fp_args();
-    if fp.iter().any(|&v| v != 0.0 && v.is_finite()) {
-        return CGRect::new(fp[0], fp[1], fp[2], fp[3]);
-    }
-    CGRect::new(
-        f64::from_bits(a0 as u64),
-        f64::from_bits(a1 as u64),
-        f64::from_bits(a2 as u64),
-        f64::from_bits(a3 as u64),
-    )
+    let [x, y, w, h] = obuntu_abi_objc::dispatch::msg_rect([a0, a1, a2, a3]);
+    CGRect::new(x, y, w, h)
 }
 
 fn ci_state_from_cgimage(cg_img: usize) -> CIImageState {

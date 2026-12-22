@@ -277,7 +277,7 @@ impl VulkanContext {
                 queue_count: 1,
                 p_queue_priorities: &prio,
             };
-            // The device is created with every core and 1.3 feature it reports, plus the
+            // The device is created with every core, 1.1, 1.2 and 1.3 feature it reports, plus the
             // extensions Metal features map to.
             const BARYCENTRIC: &std::ffi::CStr = c"VK_KHR_fragment_shader_barycentric";
             let vk_enum_ext = vk_fn!(lib, "vkEnumerateDeviceExtensionProperties", extern "C" fn(*mut c_void, *const c_char, *mut u32, *mut VkExtensionProperties) -> i32);
@@ -299,7 +299,13 @@ impl VulkanContext {
             }
             let mut feats: VkPhysicalDeviceFeatures2 = std::mem::zeroed();
             feats.s_type = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-            feats.p_next = &mut v13_feats as *mut _ as *mut c_void;
+            let mut v11_feats: VkPhysicalDeviceVulkanFeatures<12> = std::mem::zeroed();
+            v11_feats.s_type = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+            v11_feats.p_next = &mut v13_feats as *mut _ as *mut c_void;
+            let mut v12_feats: VkPhysicalDeviceVulkanFeatures<47> = std::mem::zeroed();
+            v12_feats.s_type = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+            v12_feats.p_next = &mut v11_feats as *mut _ as *mut c_void;
+            feats.p_next = &mut v12_feats as *mut _ as *mut c_void;
             vk_get_features(chosen, &mut feats);
             if v13_feats.dynamic_rendering == 0 || v13_feats.synchronization2 == 0 {
                 vk_destroy_inst(instance, std::ptr::null());

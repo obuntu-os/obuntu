@@ -2,7 +2,7 @@
 
 use crate::metallib::ShaderStage;
 use crate::msl_parse::{
-    parse_msl, Attr, BinOp, Expr, FuncDef, MslType, ParsedUnit, ScalarKind, Stmt, UnOp,
+    parse_msl, MemScalar, MemTy, StructField, Attr, BinOp, Expr, FuncDef, MslType, ParsedUnit, ScalarKind, Stmt, UnOp,
 };
 use crate::spirv::*;
 use std::collections::{HashMap, HashSet};
@@ -125,6 +125,13 @@ enum OutputTarget {
     None,
 }
 
+/// Where `break` and `continue` go.
+#[derive(Clone, Copy, Debug)]
+enum Breakable {
+    Loop { merge: u32, cont: u32 },
+    Switch { merge: u32 },
+}
+
 #[derive(Clone, Debug)]
 struct InlineReturnCtx {
     ret_flag_ptr: u32,
@@ -148,6 +155,9 @@ struct Codegen<'a> {
     output: OutputTarget,
     inline_ret: Option<InlineReturnCtx>,
     inline_depth: u32,
+    /// The loops and switches being lowered in the current function, innermost last.
+    breakables: Vec<Breakable>,
+    builtin_inputs: HashMap<u32, u32>,
     active_class: Option<String>,
     terminated: bool,
     /// Kernels: the threadgroup size and the grid size, as specialization constants.
@@ -185,6 +195,8 @@ fn compile_entry_func(
         output: OutputTarget::None,
         inline_ret: None,
         inline_depth: 0,
+        breakables: Vec::new(),
+        builtin_inputs: HashMap::new(),
         active_class: None,
         terminated: false,
         group_size: 0,
@@ -397,7 +409,7 @@ impl<'a> Codegen<'a> {
                         fields.push((f.name.clone(), Some(var), f.ty.clone()));
                         continue;
                     }
-                    let spv_ty = self.lower_struct_field_type(&f.ty)?;
+                    let spv_ty = self.lower_type(&Self::io_type(&f.ty), false)?;
                     let var = self.spv.global_var(spv_ty, SC_OUTPUT, None);
                     self.interface.push(var);
                     if f.attrs.iter().any(|a| matches!(a, Attr::Position)) {
@@ -413,7 +425,7 @@ impl<'a> Codegen<'a> {
                             .unwrap_or(next_loc);
                         next_loc = next_loc.max(loc + 1);
                         self.spv.decorate(var, DEC_LOCATION, &[loc]);
-                        if is_int_type(&f.ty) || matches!(f.ty, MslType::Bool) || f.attrs.iter().any(|a| matches!(a, Attr::Flat)) {
+                        if is_int_type(&Self::io_type(&f.ty)) || f.attrs.iter().any(|a| matches!(a, Attr::Flat)) {
                             self.spv.decorate(var, DEC_FLAT, &[]);
                         }
                     }
@@ -438,7 +450,7 @@ impl<'a> Codegen<'a> {
                 let mut fields = Vec::new();
                 let mut next_col = 0u32;
                 for f in &sdef.fields {
-                    let spv_ty = self.lower_struct_field_type(&f.ty)?;
+                    let spv_ty = self.lower_type(&Self::io_type(&f.ty), false)?;
                     let var = self.spv.global_var(spv_ty, SC_OUTPUT, None);
                     let loc = f
                         .attrs
@@ -592,10 +604,7 @@ impl<'a> Codegen<'a> {
             };
             let u32_ty = self.spv.ty_int(32, false);
             let uvec3_ty = self.spv.ty_vec(u32_ty, 3);
-            let var = self.spv.global_var(uvec3_ty, SC_INPUT, None);
-            self.spv.decorate(var, DEC_BUILTIN, &[builtin]);
-            self.interface.push(var);
-            let loaded = self.spv.emit_res(OP_LOAD, uvec3_ty, &[var]);
+            let loaded = self.load_builtin(builtin, uvec3_ty);
             let val = match &p.ty {
                 MslType::Uint | MslType::Int => {
                     let x = self.spv.emit_res(OP_COMPOSITE_EXTRACT, u32_ty, &[loaded, 0]);
@@ -626,10 +635,11 @@ impl<'a> Codegen<'a> {
                 let mut field_vals = Vec::with_capacity(sdef.fields.len());
                 for f in &sdef.fields {
                     if f.attrs.iter().any(|a| matches!(a, Attr::PointSize)) {
-                        field_vals.push(self.zero_val_for_struct_field(&f.ty)?);
+                        field_vals.push(self.zero_val(&f.ty)?.id);
                         continue;
                     }
-                    let fspv_ty = self.lower_struct_field_type(&f.ty)?;
+                    let io_ty = Self::io_type(&f.ty);
+                    let fspv_ty = self.lower_type(&io_ty, false)?;
                     let gvar = self.spv.global_var(fspv_ty, SC_INPUT, None);
                     self.interface.push(gvar);
                     if is_frag && f.attrs.iter().any(|a| matches!(a, Attr::Position)) {
@@ -645,12 +655,12 @@ impl<'a> Codegen<'a> {
                             .unwrap_or(next_loc);
                         next_loc = next_loc.max(loc + 1);
                         self.spv.decorate(gvar, DEC_LOCATION, &[loc]);
-                        if is_frag && (is_int_type(&f.ty) || f.attrs.iter().any(|a| matches!(a, Attr::Flat))) {
+                        if is_frag && (is_int_type(&io_ty) || f.attrs.iter().any(|a| matches!(a, Attr::Flat))) {
                             self.spv.decorate(gvar, DEC_FLAT, &[]);
                         }
                     }
-                    let v = self.spv.emit_res(OP_LOAD, fspv_ty, &[gvar]);
-                    field_vals.push(v);
+                    let id = self.spv.emit_res(OP_LOAD, fspv_ty, &[gvar]);
+                    field_vals.push(self.coerce(Val { id, ty: io_ty }, &f.ty)?.id);
                 }
                 let constructed = self.spv.emit_res(OP_COMPOSITE_CONSTRUCT, spv_struct_ty, &field_vals);
                 self.spv.emit(OP_STORE, &[local_ptr, constructed]);
@@ -674,11 +684,12 @@ impl<'a> Codegen<'a> {
                     if let MslType::Array(elem, 1) = inner.as_ref() {
                         // Tint runtime-sized SSBO array: `const device array<uint, 1>*` -> `Block { OpTypeRuntimeArray(uint) }`
                         let elem_spv = self.lower_type(elem, true)?;
-                        let stride = self.std430_stride(elem);
+                        let stride = self.mem_size(elem);
                         let rarr = self.spv.ty_runtime_array(elem_spv, stride);
                         let blk = self.spv.ty_struct(&[rarr]);
                         self.spv.decorate(blk, DEC_BLOCK, &[]);
                         self.spv.member_decorate(blk, 0, DEC_OFFSET, &[0]);
+                    self.decorate_matrix(blk, 0, elem);
                         let var = self.spv.global_var(blk, SC_STORAGE_BUFFER, None);
                         self.spv.decorate(var, DEC_DESCRIPTOR_SET, &[0]);
                         self.spv.decorate(var, DEC_BINDING, &[binding]);
@@ -703,11 +714,12 @@ impl<'a> Codegen<'a> {
                             );
                         } else {
                             let elem_spv = self.lower_type(inner, true)?;
-                            let stride = self.std430_stride(inner);
+                            let stride = self.mem_size(inner);
                             let rarr = self.spv.ty_runtime_array(elem_spv, stride);
                             let blk = self.spv.ty_struct(&[rarr]);
                             self.spv.decorate(blk, DEC_BLOCK, &[]);
                             self.spv.member_decorate(blk, 0, DEC_OFFSET, &[0]);
+                    self.decorate_matrix(blk, 0, inner);
                             let var = self.spv.global_var(blk, SC_STORAGE_BUFFER, None);
                             self.spv.decorate(var, DEC_DESCRIPTOR_SET, &[0]);
                             self.spv.decorate(var, DEC_BINDING, &[binding]);
@@ -718,11 +730,12 @@ impl<'a> Codegen<'a> {
                         }
                     } else {
                         let elem_spv = self.lower_type(inner, true)?;
-                        let stride = self.std430_stride(inner);
+                        let stride = self.mem_size(inner);
                         let rarr = self.spv.ty_runtime_array(elem_spv, stride);
                         let blk = self.spv.ty_struct(&[rarr]);
                         self.spv.decorate(blk, DEC_BLOCK, &[]);
                         self.spv.member_decorate(blk, 0, DEC_OFFSET, &[0]);
+                    self.decorate_matrix(blk, 0, inner);
                         let var = self.spv.global_var(blk, SC_STORAGE_BUFFER, None);
                         self.spv.decorate(var, DEC_DESCRIPTOR_SET, &[0]);
                         self.spv.decorate(var, DEC_BINDING, &[binding]);
@@ -737,6 +750,7 @@ impl<'a> Codegen<'a> {
                     let blk = self.spv.ty_struct(&[inner_spv]);
                     self.spv.decorate(blk, DEC_BLOCK, &[]);
                     self.spv.member_decorate(blk, 0, DEC_OFFSET, &[0]);
+                    self.decorate_matrix(blk, 0, inner);
                     let var = self.spv.global_var(blk, SC_STORAGE_BUFFER, None);
                     self.spv.decorate(var, DEC_DESCRIPTOR_SET, &[0]);
                     self.spv.decorate(var, DEC_BINDING, &[binding]);
@@ -750,6 +764,7 @@ impl<'a> Codegen<'a> {
                     let blk = self.spv.ty_struct(&[inner_spv]);
                     self.spv.decorate(blk, DEC_BLOCK, &[]);
                     self.spv.member_decorate(blk, 0, DEC_OFFSET, &[0]);
+                    self.decorate_matrix(blk, 0, other);
                     let var = self.spv.global_var(blk, SC_STORAGE_BUFFER, None);
                     self.spv.decorate(var, DEC_DESCRIPTOR_SET, &[0]);
                     self.spv.decorate(var, DEC_BINDING, &[binding]);
@@ -859,27 +874,17 @@ impl<'a> Codegen<'a> {
             if idx == last_idx {
                 if let MslType::Array(inner, 1) = &f.ty {
                     let elem_spv = self.lower_type(inner, true)?;
-                    let stride = self.std430_stride(inner);
+                    let stride = self.mem_size(inner);
                     rarr_spv = self.spv.ty_runtime_array(elem_spv, stride);
                     m_ids.push(rarr_spv);
                     continue;
                 }
             }
-            m_ids.push(self.lower_struct_field_type(&f.ty)?);
+            m_ids.push(self.lower_type(&f.ty, true)?);
         }
         let blk = self.spv.ty_struct(&m_ids);
         self.spv.decorate(blk, DEC_BLOCK, &[]);
-        let mut off = 0u32;
-        for (idx, f) in sdef.fields.iter().enumerate() {
-            let a = self.std430_align(&f.ty);
-            off = (off + a - 1) & !(a - 1);
-            self.spv.member_decorate(blk, idx as u32, DEC_OFFSET, &[off]);
-            if matches!(f.ty, MslType::Mat(_, _)) {
-                self.spv.member_decorate(blk, idx as u32, DEC_COL_MAJOR, &[]);
-                self.spv.member_decorate(blk, idx as u32, DEC_MATRIX_STRIDE, &[16]);
-            }
-            off += self.std430_size(&f.ty);
-        }
+        self.decorate_layout(blk, &sdef.fields);
         self.ssbo_runtime_block_structs.insert(sname.to_string(), (blk, last_idx, rarr_spv));
         Ok(blk)
     }
@@ -1023,67 +1028,126 @@ impl<'a> Codegen<'a> {
         Ok(VarBinding::ClassInstance { class_name: sname.to_string(), fields })
     }
 
-    fn std430_align(&self, ty: &MslType) -> u32 {
+    /// Metal's alignment of a type in memory.
+    fn mem_align(&self, ty: &MslType) -> u32 {
         match ty {
-            MslType::Bool | MslType::Int | MslType::Uint | MslType::Float => 4,
-            MslType::Vec(_, 2) => 8,
-            MslType::Vec(_, 3) | MslType::Vec(_, 4) | MslType::Mat(_, _) => 16,
-            MslType::Array(inner, _) => self.std430_align(inner),
+            MslType::Bool | MslType::Vec(ScalarKind::Bool, _) => self.mem_size(ty),
+            MslType::Int | MslType::Uint | MslType::Float => 4,
+            MslType::Vec(_, 2) | MslType::Mat(_, 2) => 8,
+            MslType::Vec(..) | MslType::Mat(..) => 16,
+            MslType::Mem(m) if m.packed => m.scalar.bytes(),
+            MslType::Mem(_) => self.mem_size(ty),
+            MslType::Array(inner, _) => self.mem_align(inner),
             MslType::Struct(name) => self
                 .unit
                 .structs
                 .get(name)
-                .map(|s| s.fields.iter().map(|f| self.std430_align(&f.ty)).max().unwrap_or(4))
+                .map(|s| s.fields.iter().map(|f| self.mem_align(&f.ty)).max().unwrap_or(1))
                 .unwrap_or(4),
+            MslType::Ptr(_) | MslType::Ref(_) => 8,
             _ => 4,
         }
     }
 
-    fn std430_size(&self, ty: &MslType) -> u32 {
+    /// Metal's `sizeof`: unpacked three-component vectors take the room of four.
+    fn mem_size(&self, ty: &MslType) -> u32 {
+        let padded = |n: u32| if n == 3 { 4 } else { n };
         match ty {
-            MslType::Bool | MslType::Int | MslType::Uint | MslType::Float => 4,
-            MslType::Vec(_, 2) => 8,
-            MslType::Vec(_, 3) => 12,
-            MslType::Vec(_, 4) => 16,
-            MslType::Mat(cols, _) => cols * 16,
-            MslType::Array(inner, len) => self.std430_stride(inner) * (*len),
+            MslType::Bool => 1,
+            MslType::Int | MslType::Uint | MslType::Float => 4,
+            MslType::Vec(ScalarKind::Bool, n) => padded(*n),
+            MslType::Vec(_, n) => 4 * padded(*n),
+            MslType::Mem(m) if m.packed => m.scalar.bytes() * m.n,
+            MslType::Mem(m) => m.scalar.bytes() * padded(m.n),
+            MslType::Mat(cols, rows) => cols * 4 * padded(*rows),
+            MslType::Array(inner, len) => self.mem_size(inner) * (*len),
             MslType::Struct(name) => {
-                if let Some(s) = self.unit.structs.get(name) {
-                    let mut off = 0u32;
-                    let mut max_a = 4u32;
-                    for f in &s.fields {
-                        let a = self.std430_align(&f.ty);
-                        max_a = max_a.max(a);
-                        off = (off + a - 1) & !(a - 1);
-                        off += self.std430_size(&f.ty);
-                    }
-                    (off + max_a - 1) & !(max_a - 1)
-                } else {
-                    16
-                }
+                let Some(s) = self.unit.structs.get(name) else { return 16 };
+                let end = s.fields.iter().fold(0u32, |off, f| off.next_multiple_of(self.mem_align(&f.ty)) + self.mem_size(&f.ty));
+                end.next_multiple_of(self.mem_align(ty)).max(1)
             }
+            MslType::Ptr(_) | MslType::Ref(_) => 8,
             _ => 4,
         }
     }
 
-    fn std430_stride(&self, ty: &MslType) -> u32 {
-        let a = self.std430_align(ty);
-        let sz = self.std430_size(ty);
-        ((sz + a - 1) & !(a - 1)).max(4)
-    }
-
-    /// Lower a struct field type: `Bool` becomes `i32` because SPIR-V 1.3 forbids `OpTypeBool` in SSBO blocks.
-    fn lower_struct_field_type(&mut self, ty: &MslType) -> Result<u32, String> {
-        match ty {
-            MslType::Bool => Ok(self.spv.ty_int(32, true)),
-            other => self.lower_type(other, true),
+    /// Lays out a structure's fields as Metal does.
+    fn decorate_layout(&mut self, sid: u32, fields: &[StructField]) {
+        let mut off = 0u32;
+        for (idx, f) in fields.iter().enumerate() {
+            off = off.next_multiple_of(self.mem_align(&f.ty));
+            self.spv.member_decorate(sid, idx as u32, DEC_OFFSET, &[off]);
+            self.decorate_matrix(sid, idx as u32, &f.ty);
+            off += self.mem_size(&f.ty);
         }
     }
 
-    fn zero_val_for_struct_field(&mut self, ty: &MslType) -> Result<u32, String> {
-        match ty {
-            MslType::Bool => Ok(self.spv.const_i32(0)),
-            other => Ok(self.zero_val(other)?.id),
+    /// Lays out the matrices a structure's member is made of, if any.
+    fn decorate_matrix(&mut self, sid: u32, member: u32, mut ty: &MslType) {
+        while let MslType::Array(inner, _) = ty {
+            ty = inner;
+        }
+        if let MslType::Mat(_, rows) = ty {
+            self.spv.member_decorate(sid, member, DEC_COL_MAJOR, &[]);
+            self.spv.member_decorate(sid, member, DEC_MATRIX_STRIDE, &[if *rows == 2 { 8 } else { 16 }]);
+        }
+    }
+
+    /// The SPIR-V type of a type in memory, and its scalar's.
+    fn lower_mem(&mut self, m: MemTy) -> (u32, u32) {
+        let bits = m.scalar.bytes() * 8;
+        let scalar = match m.scalar.value_kind() {
+            ScalarKind::Float => self.spv.ty_float(bits),
+            kind => self.spv.ty_int(bits, kind == ScalarKind::Int),
+        };
+        (if m.n > 1 { self.spv.ty_vec(scalar, m.n) } else { scalar }, scalar)
+    }
+
+    fn mem_const(&mut self, m: MemTy, v: u32) -> u32 {
+        let (ty, scalar) = self.lower_mem(m);
+        let c = self.spv.const_width(scalar, m.scalar.bytes() * 8, v);
+        if m.n > 1 { self.spv.const_composite(ty, &vec![c; m.n as usize]) } else { c }
+    }
+
+    /// The value of something loaded from memory in its stored form.
+    fn from_mem(&mut self, id: u32, m: MemTy) -> Result<Val, String> {
+        let ty = m.value();
+        let spv_ty = self.lower_type(&ty, false)?;
+        let id = match m.scalar {
+            MemScalar::Bool => {
+                let zero = self.mem_const(m, 0);
+                self.spv.emit_res(OP_INOT_EQUAL, spv_ty, &[id, zero])
+            }
+            MemScalar::F16 => self.spv.emit_res(OP_F_CONVERT, spv_ty, &[id]),
+            MemScalar::I8 | MemScalar::I16 | MemScalar::I64 => self.spv.emit_res(OP_S_CONVERT, spv_ty, &[id]),
+            MemScalar::U8 | MemScalar::U16 | MemScalar::U64 => self.spv.emit_res(OP_U_CONVERT, spv_ty, &[id]),
+            MemScalar::I32 | MemScalar::U32 | MemScalar::F32 => id,
+        };
+        Ok(Val { id, ty })
+    }
+
+    /// A value converted to the form it is stored in.
+    fn to_mem(&mut self, val: Val, m: MemTy) -> Result<Val, String> {
+        let v = self.coerce(val, &m.value())?;
+        let (ty, _) = self.lower_mem(m);
+        let id = match m.scalar {
+            MemScalar::Bool => {
+                let (one, zero) = (self.mem_const(m, 1), self.mem_const(m, 0));
+                self.spv.emit_res(OP_SELECT, ty, &[v.id, one, zero])
+            }
+            MemScalar::F16 => self.spv.emit_res(OP_F_CONVERT, ty, &[v.id]),
+            MemScalar::I8 | MemScalar::I16 | MemScalar::I64 => self.spv.emit_res(OP_S_CONVERT, ty, &[v.id]),
+            MemScalar::U8 | MemScalar::U16 | MemScalar::U64 => self.spv.emit_res(OP_U_CONVERT, ty, &[v.id]),
+            MemScalar::I32 | MemScalar::U32 | MemScalar::F32 => v.id,
+        };
+        Ok(Val { id, ty: MslType::Mem(m) })
+    }
+
+    /// The type a shader stage passes a structure field as.
+    fn io_type(ty: &MslType) -> MslType {
+        match ty.value() {
+            MslType::Bool => MslType::Int,
+            t => t,
         }
     }
 
@@ -1110,13 +1174,11 @@ impl<'a> Codegen<'a> {
             }
             MslType::Array(inner, len) => {
                 let elem = self.lower_type(inner, ssbo_layout)?;
-                let arr = self.spv.ty_array(elem, (*len).max(1));
-                if ssbo_layout {
-                    let stride = self.std430_stride(inner);
-                    self.spv.decorate(arr, DEC_ARRAY_STRIDE, &[stride]);
-                }
-                arr
+                // Arrays of the booleans shaders compute with have no memory form.
+                let stride = if matches!(**inner, MslType::Bool | MslType::Vec(ScalarKind::Bool, _)) { 0 } else { self.mem_size(inner) };
+                self.spv.ty_array(elem, (*len).max(1), stride)
             }
+            MslType::Mem(m) => self.lower_mem(*m).0,
             MslType::Struct(name) => {
                 if let Some(&id) = self.struct_spv_types.get(name) {
                     return Ok(id);
@@ -1129,20 +1191,10 @@ impl<'a> Codegen<'a> {
                     .clone();
                 let mut m_ids = Vec::with_capacity(sdef.fields.len());
                 for f in &sdef.fields {
-                    m_ids.push(self.lower_struct_field_type(&f.ty)?);
+                    m_ids.push(self.lower_type(&f.ty, true)?);
                 }
                 let sid = self.spv.ty_struct(&m_ids);
-                let mut off = 0u32;
-                for (idx, f) in sdef.fields.iter().enumerate() {
-                    let a = self.std430_align(&f.ty);
-                    off = (off + a - 1) & !(a - 1);
-                    self.spv.member_decorate(sid, idx as u32, DEC_OFFSET, &[off]);
-                    if matches!(f.ty, MslType::Mat(_, _)) {
-                        self.spv.member_decorate(sid, idx as u32, DEC_COL_MAJOR, &[]);
-                        self.spv.member_decorate(sid, idx as u32, DEC_MATRIX_STRIDE, &[16]);
-                    }
-                    off += self.std430_size(&f.ty);
-                }
+                self.decorate_layout(sid, &sdef.fields);
                 self.struct_spv_types.insert(name.clone(), sid);
                 sid
             }
@@ -1184,11 +1236,12 @@ impl<'a> Codegen<'a> {
                 let sdef = self.unit.structs.get(name).cloned().ok_or_else(|| format!("unknown struct {name}"))?;
                 let mut fz = Vec::with_capacity(sdef.fields.len());
                 for f in &sdef.fields {
-                    fz.push(self.zero_val_for_struct_field(&f.ty)?);
+                    fz.push(self.zero_val(&f.ty)?.id);
                 }
                 let sty = self.lower_type(ty, false)?;
                 self.spv.const_composite(sty, &fz)
             }
+            MslType::Mem(m) => self.mem_const(*m, 0),
             _ => self.spv.const_f32(0.0),
         };
         Ok(Val { id, ty: ty.clone() })
@@ -1197,6 +1250,13 @@ impl<'a> Codegen<'a> {
     fn coerce(&mut self, val: Val, target: &MslType) -> Result<Val, String> {
         if &val.ty == target {
             return Ok(val);
+        }
+        if let MslType::Mem(m) = val.ty {
+            let v = self.from_mem(val.id, m)?;
+            return self.coerce(v, target);
+        }
+        if let MslType::Mem(m) = target {
+            return self.to_mem(val, *m);
         }
         match (&val.ty, target) {
             (MslType::Int, MslType::Uint) => {
@@ -1370,7 +1430,7 @@ impl<'a> Codegen<'a> {
                 then_branch.iter().any(Self::stmt_contains_return)
                     || else_branch.iter().any(Self::stmt_contains_return)
             }
-            Stmt::While { body, .. } | Stmt::For { body, .. } => {
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::For { body, .. } => {
                 body.iter().any(Self::stmt_contains_return)
             }
             Stmt::Switch { cases, .. } => {
@@ -1380,10 +1440,18 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// Loads an input builtin; each builtin has one variable however often it is read.
     fn load_builtin(&mut self, builtin: u32, ty: u32) -> u32 {
-        let var = self.spv.global_var(ty, SC_INPUT, None);
-        self.spv.decorate(var, DEC_BUILTIN, &[builtin]);
-        self.interface.push(var);
+        let var = match self.builtin_inputs.get(&builtin) {
+            Some(&var) => var,
+            None => {
+                let var = self.spv.global_var(ty, SC_INPUT, None);
+                self.spv.decorate(var, DEC_BUILTIN, &[builtin]);
+                self.interface.push(var);
+                self.builtin_inputs.insert(builtin, var);
+                var
+            }
+        };
         self.spv.emit_res(OP_LOAD, ty, &[var])
     }
 
@@ -1532,7 +1600,25 @@ impl<'a> Codegen<'a> {
                 self.spv.emit(OP_KILL, &[]);
                 self.terminated = true;
             }
-            Stmt::Break => {}
+            Stmt::Break => {
+                if let Some(b) = self.breakables.last() {
+                    let merge = match *b {
+                        Breakable::Loop { merge, .. } | Breakable::Switch { merge } => merge,
+                    };
+                    self.spv.emit(OP_BRANCH, &[merge]);
+                    self.terminated = true;
+                }
+            }
+            Stmt::Continue => {
+                let cont = self.breakables.iter().rev().find_map(|b| match *b {
+                    Breakable::Loop { cont, .. } => Some(cont),
+                    Breakable::Switch { .. } => None,
+                });
+                if let Some(cont) = cont {
+                    self.spv.emit(OP_BRANCH, &[cont]);
+                    self.terminated = true;
+                }
+            }
             Stmt::Return(expr) => {
                 if let Some(ctx) = self.inline_ret.clone() {
                     if let Some(e) = expr {
@@ -1544,6 +1630,14 @@ impl<'a> Codegen<'a> {
                     }
                     let t = self.spv.const_bool(true);
                     self.spv.emit(OP_STORE, &[ctx.ret_flag_ptr, t]);
+                    // Inside a loop or switch: leave it (see `lower_loop`).
+                    if let Some(b) = self.breakables.last() {
+                        let merge = match *b {
+                            Breakable::Loop { merge, .. } | Breakable::Switch { merge } => merge,
+                        };
+                        self.spv.emit(OP_BRANCH, &[merge]);
+                        self.terminated = true;
+                    }
                     return Ok(());
                 }
                 if let Some(e) = expr {
@@ -1560,9 +1654,10 @@ impl<'a> Codegen<'a> {
                         OutputTarget::StructFields(fields) => {
                             for (idx, (_fname, var_opt, fty)) in fields.iter().enumerate() {
                                 if let Some(var_id) = var_opt {
-                                    let fspv = self.lower_struct_field_type(fty)?;
-                                    let ex = self.spv.emit_res(OP_COMPOSITE_EXTRACT, fspv, &[val.id, idx as u32]);
-                                    self.spv.emit(OP_STORE, &[*var_id, ex]);
+                                    let fspv = self.lower_type(fty, true)?;
+                                    let id = self.spv.emit_res(OP_COMPOSITE_EXTRACT, fspv, &[val.id, idx as u32]);
+                                    let out = self.coerce(Val { id, ty: fty.clone() }, &Self::io_type(fty))?;
+                                    self.spv.emit(OP_STORE, &[*var_id, out.id]);
                                 }
                             }
                         }
@@ -1624,103 +1719,125 @@ impl<'a> Codegen<'a> {
                 self.terminated = false;
             }
             Stmt::Switch { expr, cases } => {
-                // Lower switch(expr) into clean nested if/else-if/else chain (100% structured SPIR-V!)
                 let sv = self.eval_expr_typed(expr, Some(&MslType::Int))?;
-                let si = self.coerce(sv, &MslType::Int)?;
-                let tmp_name = format!("__sw_{}", self.spv.alloc_id());
-                let i32_ty = self.spv.ty_int(32, true);
-                let tmp_ptr = self.spv.local_var(i32_ty);
-                self.spv.emit(OP_STORE, &[tmp_ptr, si.id]);
-                self.vars.insert(
-                    tmp_name.clone(),
-                    VarBinding::Local { ptr: tmp_ptr, ty: MslType::Int, sc: SC_FUNCTION },
-                );
-
-                let mut default_body: Vec<Stmt> = Vec::new();
-                let mut numbered: Vec<(i64, Vec<Stmt>)> = Vec::new();
-                for (lbl, body) in cases {
-                    match lbl {
-                        Some(v) => numbered.push((*v, body.clone())),
-                        None => default_body = body.clone(),
+                let selector = self.coerce(sv, &MslType::Int)?;
+                let merge_lbl = self.spv.alloc_id();
+                let labels: Vec<u32> = cases.iter().map(|_| self.spv.alloc_id()).collect();
+                let default = cases.iter().position(|(l, _)| l.contains(&None)).map_or(merge_lbl, |i| labels[i]);
+                let mut ops = vec![selector.id, default];
+                for ((values, _), &lbl) in cases.iter().zip(&labels) {
+                    for v in values.iter().flatten() {
+                        ops.extend([*v as i32 as u32, lbl]);
                     }
                 }
-                let mut cur_else = default_body;
-                for (val, body) in numbered.into_iter().rev() {
-                    let cond = Expr::Binary(
-                        BinOp::Eq,
-                        Box::new(Expr::Ident(tmp_name.clone())),
-                        Box::new(Expr::IntLit(val, false)),
-                    );
-                    cur_else = vec![Stmt::If {
-                        cond,
-                        then_branch: body,
-                        else_branch: cur_else,
-                    }];
+                self.spv.emit(OP_SELECTION_MERGE, &[merge_lbl, 0]);
+                self.spv.emit(OP_SWITCH, &ops);
+                self.breakables.push(Breakable::Switch { merge: merge_lbl });
+                for (n, (_, body)) in cases.iter().enumerate() {
+                    self.spv.label(labels[n]);
+                    self.terminated = false;
+                    let saved = self.vars.clone();
+                    self.lower_stmts(body)?;
+                    self.restore_outer_vars(saved);
+                    if !self.terminated {
+                        // Falls through into the next case.
+                        self.spv.emit(OP_BRANCH, &[labels.get(n + 1).copied().unwrap_or(merge_lbl)]);
+                    }
                 }
-                self.lower_stmts(&cur_else)?;
-            }
-            Stmt::While { cond, body } => {
-                let hdr = self.spv.alloc_id();
-                let body_lbl = self.spv.alloc_id();
-                let cont_lbl = self.spv.alloc_id();
-                let merge_lbl = self.spv.alloc_id();
-
-                self.spv.emit(OP_BRANCH, &[hdr]);
-                self.spv.label(hdr);
-                self.spv.emit(OP_LOOP_MERGE, &[merge_lbl, cont_lbl, 0]);
-                let cv = self.eval_expr_typed(cond, Some(&MslType::Bool))?;
-                let cb = self.coerce(cv, &MslType::Bool)?;
-                self.spv.emit(OP_BRANCH_CONDITIONAL, &[cb.id, body_lbl, merge_lbl]);
-
-                self.spv.label(body_lbl);
-                self.terminated = false;
-                let saved = self.vars.clone();
-                self.lower_stmts(body)?;
-                self.restore_outer_vars(saved);
-                if !self.terminated {
-                    self.spv.emit(OP_BRANCH, &[cont_lbl]);
-                }
-                self.spv.label(cont_lbl);
-                self.spv.emit(OP_BRANCH, &[hdr]);
+                self.breakables.pop();
                 self.spv.label(merge_lbl);
                 self.terminated = false;
+            }
+            Stmt::While { cond, body } => {
+                let saved = self.vars.clone();
+                self.lower_loop(None, Some(cond), None, body, false)?;
+                self.restore_outer_vars(saved);
+            }
+            Stmt::DoWhile { body, cond } => {
+                let saved = self.vars.clone();
+                self.lower_loop(None, Some(cond), None, body, true)?;
+                self.restore_outer_vars(saved);
             }
             Stmt::For { init, cond, step, body } => {
                 let saved = self.vars.clone();
-                if let Some(i) = init {
-                    self.lower_stmt(i)?;
-                }
-                let hdr = self.spv.alloc_id();
-                let body_lbl = self.spv.alloc_id();
-                let cont_lbl = self.spv.alloc_id();
-                let merge_lbl = self.spv.alloc_id();
-
-                self.spv.emit(OP_BRANCH, &[hdr]);
-                self.spv.label(hdr);
-                self.spv.emit(OP_LOOP_MERGE, &[merge_lbl, cont_lbl, 0]);
-                if let Some(c) = cond {
-                    let cv = self.eval_expr_typed(c, Some(&MslType::Bool))?;
-                    let cb = self.coerce(cv, &MslType::Bool)?;
-                    self.spv.emit(OP_BRANCH_CONDITIONAL, &[cb.id, body_lbl, merge_lbl]);
-                } else {
-                    self.spv.emit(OP_BRANCH, &[body_lbl]);
-                }
-                self.spv.label(body_lbl);
-                self.terminated = false;
-                self.lower_stmts(body)?;
-                if !self.terminated {
-                    self.spv.emit(OP_BRANCH, &[cont_lbl]);
-                }
-                self.spv.label(cont_lbl);
-                if let Some(s) = step {
-                    let _ = self.eval_expr_typed(s, None)?;
-                }
-                self.spv.emit(OP_BRANCH, &[hdr]);
-                self.spv.label(merge_lbl);
-                self.terminated = false;
+                self.lower_loop(init.as_deref(), cond.as_ref(), step.as_ref(), body, false)?;
                 self.restore_outer_vars(saved);
             }
         }
+        Ok(())
+    }
+
+    /// A structured loop: header (merge declaration), condition block, body, continue block
+    /// (the step, or a `do`/`while` condition), merge.
+    fn lower_loop(&mut self, init: Option<&Stmt>, cond: Option<&Expr>, step: Option<&Expr>, body: &[Stmt], test_after: bool) -> Result<(), String> {
+        if let Some(i) = init {
+            self.lower_stmt(i)?;
+        }
+        let (hdr, cond_lbl, body_lbl, cont_lbl, merge_lbl) =
+            (self.spv.alloc_id(), self.spv.alloc_id(), self.spv.alloc_id(), self.spv.alloc_id(), self.spv.alloc_id());
+        // A `return` inside an inlined function's loop leaves through the loop's merge; every
+        // enclosing loop of that function then stops at its next test.
+        let returned = self
+            .inline_ret
+            .clone()
+            .filter(|_| body.iter().any(Self::stmt_contains_return))
+            .map(|ctx| ctx.ret_flag_ptr);
+        let test = |cg: &mut Self| -> Result<Option<u32>, String> {
+            let bty = cg.spv.ty_bool();
+            let c = match cond {
+                Some(c) => {
+                    let v = cg.eval_expr_typed(c, Some(&MslType::Bool))?;
+                    Some(cg.coerce(v, &MslType::Bool)?.id)
+                }
+                None => None,
+            };
+            let not_returned = returned.map(|flag| {
+                let r = cg.spv.emit_res(OP_LOAD, bty, &[flag]);
+                cg.spv.emit_res(OP_LOGICAL_NOT, bty, &[r])
+            });
+            Ok(match (c, not_returned) {
+                (Some(c), Some(n)) => Some(cg.spv.emit_res(OP_LOGICAL_AND, bty, &[c, n])),
+                (c, n) => c.or(n),
+            })
+        };
+        self.spv.emit(OP_BRANCH, &[hdr]);
+        self.spv.label(hdr);
+        self.spv.emit(OP_LOOP_MERGE, &[merge_lbl, cont_lbl, 0]);
+        if test_after {
+            self.spv.emit(OP_BRANCH, &[body_lbl]);
+        } else {
+            self.spv.emit(OP_BRANCH, &[cond_lbl]);
+            self.spv.label(cond_lbl);
+            match test(self)? {
+                Some(c) => self.spv.emit(OP_BRANCH_CONDITIONAL, &[c, body_lbl, merge_lbl]),
+                None => self.spv.emit(OP_BRANCH, &[body_lbl]),
+            }
+        }
+        self.spv.label(body_lbl);
+        self.terminated = false;
+        self.breakables.push(Breakable::Loop { merge: merge_lbl, cont: cont_lbl });
+        let saved = self.vars.clone();
+        self.lower_stmts(body)?;
+        self.restore_outer_vars(saved);
+        self.breakables.pop();
+        if !self.terminated {
+            self.spv.emit(OP_BRANCH, &[cont_lbl]);
+        }
+        self.spv.label(cont_lbl);
+        self.terminated = false;
+        if let Some(s) = step {
+            self.eval_expr_typed(s, None)?;
+        }
+        if test_after {
+            match test(self)? {
+                Some(c) => self.spv.emit(OP_BRANCH_CONDITIONAL, &[c, hdr, merge_lbl]),
+                None => self.spv.emit(OP_BRANCH, &[hdr]),
+            }
+        } else {
+            self.spv.emit(OP_BRANCH, &[hdr]);
+        }
+        self.spv.label(merge_lbl);
+        self.terminated = false;
         Ok(())
     }
 
@@ -1834,6 +1951,7 @@ impl<'a> Codegen<'a> {
                     MslType::Array(inner, _) => (*inner).clone(),
                     MslType::Vec(sk, _) => scalar_to_type(sk),
                     MslType::Mat(_, rows) => MslType::Vec(ScalarKind::Float, rows),
+                    MslType::Mem(m) if m.n > 1 => MslType::Mem(m.component()),
                     other => return Err(format!("cannot index type {other:?}")),
                 };
                 let elem_spv = self.lower_type(&elem_ty, is_ssbo)?;
@@ -1881,29 +1999,32 @@ impl<'a> Codegen<'a> {
                             .enumerate()
                             .find(|(_, f)| &f.name == field)
                             .ok_or_else(|| format!("struct `{sname}` has no field `{field}`"))?;
-                        let bool_as_i32 = matches!(fdef.ty, MslType::Bool);
                         let fspv = if is_ssbo {
                             if let Some(&(_, r_idx, rarr_spv)) = self.ssbo_runtime_block_structs.get(&sname) {
                                 if fidx == r_idx && rarr_spv != 0 {
                                     rarr_spv
                                 } else {
-                                    self.lower_struct_field_type(&fdef.ty)?
+                                    self.lower_type(&fdef.ty, true)?
                                 }
                             } else {
-                                self.lower_struct_field_type(&fdef.ty)?
+                                self.lower_type(&fdef.ty, true)?
                             }
                         } else {
-                            self.lower_struct_field_type(&fdef.ty)?
+                            self.lower_type(&fdef.ty, true)?
                         };
                         let ptr_ty = self.spv.ty_ptr(sc, fspv);
                         let cidx = self.spv.const_i32(fidx as i32);
                         let ptr = self.spv.emit_res(OP_ACCESS_CHAIN, ptr_ty, &[bptr, cidx]);
-                        Ok((ptr, fdef.ty.clone(), sc, bool_as_i32))
+                        Ok((ptr, fdef.ty.clone(), sc, false))
                     }
-                    MslType::Vec(sk, _) if field.len() == 1 => {
+                    MslType::Vec(..) | MslType::Mem(MemTy { n: 2.., .. }) if field.len() == 1 => {
                         let c = swizzle_index(field.as_bytes()[0])
                             .ok_or_else(|| format!("invalid swizzle `{field}`"))?;
-                        let sty = scalar_to_type(sk);
+                        let sty = match bty {
+                            MslType::Vec(sk, _) => scalar_to_type(sk),
+                            MslType::Mem(m) => MslType::Mem(m.component()),
+                            _ => unreachable!(),
+                        };
                         let sspv = self.lower_type(&sty, is_ssbo)?;
                         let ptr_ty = self.spv.ty_ptr(sc, sspv);
                         let cidx = self.spv.const_i32(c as i32);
@@ -1984,47 +2105,46 @@ impl<'a> Codegen<'a> {
         // Multi-component vector swizzle store (`fragColor.rgb = ...`, `masks.zx = ...`)
         if let Expr::Member(base, field) = lhs {
             if field.len() > 1 {
-                if let Ok((bptr, MslType::Vec(sk, n), sc, _)) = self.eval_lvalue(base) {
+                let vector = self.eval_lvalue(base).ok().and_then(|(ptr, ty, sc, _)| match ty.value() {
+                    MslType::Vec(sk, n) => Some((ptr, ty, sc, sk, n)),
+                    _ => None,
+                });
+                if let Some((bptr, stored, sc, sk, n)) = vector {
                     let indices: Option<Vec<u32>> = field.bytes().map(swizzle_index).collect();
                     if let Some(idxs) = indices {
                         let target_vty = MslType::Vec(sk, idxs.len() as u32);
                         let r = self.coerce(rhs, &target_vty)?;
                         let vec_spv = self.lower_type(&MslType::Vec(sk, n), sc == SC_STORAGE_BUFFER)?;
                         let scalar_spv = self.lower_type(&scalar_to_type(sk), sc == SC_STORAGE_BUFFER)?;
-                        let mut cur = self.spv.emit_res(OP_LOAD, vec_spv, &[bptr]);
+                        let mut cur = self.load_lvalue(bptr, stored.clone(), sc)?.id;
                         for (i, &dst_comp) in idxs.iter().enumerate() {
                             let comp = self.spv.emit_res(OP_COMPOSITE_EXTRACT, scalar_spv, &[r.id, i as u32]);
                             cur = self.spv.emit_res(OP_COMPOSITE_INSERT, vec_spv, &[comp, cur, dst_comp]);
                         }
-                        self.spv.emit(OP_STORE, &[bptr, cur]);
+                        let new = self.coerce(Val { id: cur, ty: MslType::Vec(sk, n) }, &stored)?;
+                        self.spv.emit(OP_STORE, &[bptr, new.id]);
                         return Ok(r);
                     }
                 }
             }
         }
-        let (ptr, l_ty, _sc, bool_as_i32) = self.eval_lvalue(lhs)?;
-        let coerced = self.coerce(rhs, &l_ty)?;
-        let store_id = if bool_as_i32 {
-            self.coerce(coerced.clone(), &MslType::Int)?.id
-        } else {
-            coerced.id
-        };
-        self.spv.emit(OP_STORE, &[ptr, store_id]);
-        Ok(coerced)
+        let (ptr, l_ty, _sc, _) = self.eval_lvalue(lhs)?;
+        let value = self.coerce(rhs, &l_ty.value())?;
+        let stored = self.coerce(value.clone(), &l_ty)?;
+        self.spv.emit(OP_STORE, &[ptr, stored.id]);
+        Ok(value)
     }
 
-    fn load_lvalue(&mut self, ptr: u32, ty: MslType, sc: u32, bool_as_i32: bool) -> Result<Val, String> {
-        if bool_as_i32 {
-            let i32_ty = self.spv.ty_int(32, true);
-            let raw = self.spv.emit_res(OP_LOAD, i32_ty, &[ptr]);
-            return self.coerce(Val { id: raw, ty: MslType::Int }, &MslType::Bool);
-        }
+    fn load_lvalue(&mut self, ptr: u32, ty: MslType, sc: u32) -> Result<Val, String> {
         let spv_ty = self.lower_type(&ty, sc == SC_STORAGE_BUFFER)?;
         let id = self.spv.emit_res(OP_LOAD, spv_ty, &[ptr]);
-        Ok(Val { id, ty })
+        let value = ty.value();
+        self.coerce(Val { id, ty }, &value)
     }
 
     fn eval_expr_typed(&mut self, expr: &Expr, hint: Option<&MslType>) -> Result<Val, String> {
+        let hint = hint.map(MslType::value);
+        let hint = hint.as_ref();
         match expr {
             Expr::BoolLit(b) => Ok(Val { id: self.spv.const_bool(*b), ty: MslType::Bool }),
             Expr::IntLit(v, unsigned) => {
@@ -2051,7 +2171,7 @@ impl<'a> Codegen<'a> {
                 if let Some(binding) = self.vars.get(name).cloned() {
                     return match binding {
                         VarBinding::Value(v) => Ok(v),
-                        VarBinding::Local { ptr, ty, sc } => self.load_lvalue(ptr, ty, sc, false),
+                        VarBinding::Local { ptr, ty, sc } => self.load_lvalue(ptr, ty, sc),
                         VarBinding::SsboSingle { var_id, ty, direct_block } => {
                             let spv_ty = self.lower_type(&ty, true)?;
                             let ptr = if direct_block {
@@ -2112,14 +2232,9 @@ impl<'a> Codegen<'a> {
                 for (i, f) in sdef.fields.iter().enumerate() {
                     if let Some(e) = by_idx[i] {
                         let v = self.eval_expr_typed(e, Some(&f.ty))?;
-                        let c = self.coerce(v, &f.ty)?;
-                        if matches!(f.ty, MslType::Bool) {
-                            vals.push(self.coerce(c, &MslType::Int)?.id);
-                        } else {
-                            vals.push(c.id);
-                        }
+                        vals.push(self.coerce(v, &f.ty)?.id);
                     } else {
-                        vals.push(self.zero_val_for_struct_field(&f.ty)?);
+                        vals.push(self.zero_val(&f.ty)?.id);
                     }
                 }
                 let target = MslType::Struct(resolved_name);
@@ -2149,14 +2264,9 @@ impl<'a> Codegen<'a> {
                         for (i, f) in sdef.fields.iter().enumerate() {
                             if let Some(e) = elems.get(i) {
                                 let v = self.eval_expr_typed(e, Some(&f.ty))?;
-                                let c = self.coerce(v, &f.ty)?;
-                                if matches!(f.ty, MslType::Bool) {
-                                    vals.push(self.coerce(c, &MslType::Int)?.id);
-                                } else {
-                                    vals.push(c.id);
-                                }
+                                vals.push(self.coerce(v, &f.ty)?.id);
                             } else {
-                                vals.push(self.zero_val_for_struct_field(&f.ty)?);
+                                vals.push(self.zero_val(&f.ty)?.id);
                             }
                         }
                         let sty = self.lower_type(&target, false)?;
@@ -2234,8 +2344,8 @@ impl<'a> Codegen<'a> {
                 self.emit_select_val(cb, tv, fv)
             }
             Expr::Index(base, idx_expr) => {
-                if let Ok((ptr, ety, sc, bool_i32)) = self.eval_lvalue(expr) {
-                    return self.load_lvalue(ptr, ety, sc, bool_i32);
+                if let Ok((ptr, ety, sc, _)) = self.eval_lvalue(expr) {
+                    return self.load_lvalue(ptr, ety, sc);
                 }
                 let bv = self.eval_expr_typed(base, None)?;
                 let idx_const = match idx_expr.as_ref() {
@@ -2266,12 +2376,11 @@ impl<'a> Codegen<'a> {
                 let espv = self.lower_type(&ety, false)?;
                 let pty = self.spv.ty_ptr(SC_FUNCTION, espv);
                 let ptr = self.spv.emit_res(OP_ACCESS_CHAIN, pty, &[tmp, iv.id]);
-                let id = self.spv.emit_res(OP_LOAD, espv, &[ptr]);
-                Ok(Val { id, ty: ety })
+                self.load_lvalue(ptr, ety, SC_FUNCTION)
             }
             Expr::Member(base, field) => {
-                if let Ok((ptr, fty, sc, bool_i32)) = self.eval_lvalue(expr) {
-                    return self.load_lvalue(ptr, fty, sc, bool_i32);
+                if let Ok((ptr, fty, sc, _)) = self.eval_lvalue(expr) {
+                    return self.load_lvalue(ptr, fty, sc);
                 }
                 let bv = self.eval_expr_typed(base, None)?;
                 match &bv.ty {
@@ -2283,13 +2392,9 @@ impl<'a> Codegen<'a> {
                             .enumerate()
                             .find(|(_, f)| &f.name == field)
                             .ok_or_else(|| format!("struct `{sname}` has no field `{field}`"))?;
-                        let fspv = self.lower_struct_field_type(&fdef.ty)?;
+                        let fspv = self.lower_type(&fdef.ty, true)?;
                         let id = self.spv.emit_res(OP_COMPOSITE_EXTRACT, fspv, &[bv.id, fidx as u32]);
-                        if matches!(fdef.ty, MslType::Bool) {
-                            self.coerce(Val { id, ty: MslType::Int }, &MslType::Bool)
-                        } else {
-                            Ok(Val { id, ty: fdef.ty.clone() })
-                        }
+                        self.coerce(Val { id, ty: fdef.ty.clone() }, &fdef.ty.value())
                     }
                     MslType::Vec(sk, _) => {
                         let idxs: Vec<u32> = field
@@ -2332,7 +2437,7 @@ impl<'a> Codegen<'a> {
                 if let Some(v) = self.try_special_class_assign(lhs, rhs)? {
                     return Ok(v);
                 }
-                let l_ty = self.eval_lvalue(lhs).map(|t| t.1).unwrap_or(MslType::Float);
+                let l_ty = self.eval_lvalue(lhs).map(|t| t.1.value()).unwrap_or(MslType::Float);
                 let rv = self.eval_expr_typed(rhs, Some(&l_ty))?;
                 return self.assign_lvalue(lhs, rv);
             }
@@ -2638,6 +2743,7 @@ impl<'a> Codegen<'a> {
         }
 
         let saved_vars = self.vars.clone();
+        let saved_breakables = std::mem::take(&mut self.breakables);
         let saved_ret = self.inline_ret.clone();
         let saved_cls = self.active_class.clone();
         let saved_term = self.terminated;
@@ -2675,6 +2781,7 @@ impl<'a> Codegen<'a> {
         self.lower_stmts(&helper.body)?;
 
         self.vars = saved_vars;
+        self.breakables = saved_breakables;
         self.inline_ret = saved_ret;
         self.active_class = saved_cls;
         self.terminated = saved_term;
@@ -3204,6 +3311,17 @@ impl<'a> Codegen<'a> {
             return self.zero_val(&td_ty);
         }
 
+        // Constructors of the smaller types (`ushort2(...)`), which compute as 32-bit values.
+        if let Some(ty) = crate::msl_parse::builtin_type_name(name) {
+            if let MslType::Vec(kind, n) = ty {
+                return self.construct_vec(kind, n, args);
+            }
+            if let (true, Some(a)) = (is_scalar(&ty), args.first()) {
+                let v = self.eval_expr_typed(a, Some(&ty))?;
+                return self.coerce(v, &ty);
+            }
+        }
+
         // Struct constructor fallback
         if self.unit.structs.contains_key(name) {
             return self.eval_expr_typed(&Expr::InitList(args.to_vec()), Some(&MslType::Struct(name.to_string())));
@@ -3254,7 +3372,12 @@ impl<'a> Codegen<'a> {
         best.map(|(f, _)| f.clone())
     }
 
+    /// The type of an expression's value, where that is plain from its form.
     fn infer_expr_type_hint(&self, expr: &Expr) -> Option<MslType> {
+        self.infer_stored_type(expr).map(|t| t.value())
+    }
+
+    fn infer_stored_type(&self, expr: &Expr) -> Option<MslType> {
         match expr {
             Expr::FloatLit(_) => Some(MslType::Float),
             Expr::IntLit(_, u) => Some(if *u { MslType::Uint } else { MslType::Int }),

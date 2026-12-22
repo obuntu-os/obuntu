@@ -2,7 +2,6 @@
 //! `PassthroughSubject`, `CurrentValueSubject`, `AnyPublisher`, `AnyCancellable`, `Just`, `Empty`,
 //! `Publisher` operators, and `Publishers.*` metadata/conformance descriptors).
 
-use crate::cast::SwiftKeyPathObject;
 use crate::heap::{is_swift_allocated_object, swift_allocObject, swift_retain, SwiftHeapObject};
 use crate::metadata::{
     alloc_nominal_descriptor, alloc_protocol_descriptor, alloc_type_metadata_with_vwt,
@@ -217,6 +216,9 @@ impl PublishedBox {
 
     fn write_value(&mut self, src: *const u8) {
         if valid_ptr(src as u64) && !self.value_ptr.is_null() && self.value_size > 0 {
+            if valid_ptr(self.value_meta as u64) {
+                crate::metadata::value_destroy(self.value_meta, self.value_ptr);
+            }
             unsafe {
                 std::ptr::copy_nonoverlapping(src, self.value_ptr, self.value_size);
             }
@@ -298,14 +300,9 @@ pub struct KvoObservationObject {
 }
 
 static OBSERVABLE_PUBLISHERS: OnceLock<Mutex<HashMap<usize, usize>>> = OnceLock::new();
-static ENCLOSING_PUBLISHED: OnceLock<Mutex<HashMap<(usize, usize), usize>>> = OnceLock::new();
 
 fn observable_publishers() -> &'static Mutex<HashMap<usize, usize>> {
     OBSERVABLE_PUBLISHERS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn enclosing_published() -> &'static Mutex<HashMap<(usize, usize), usize>> {
-    ENCLOSING_PUBLISHED.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 // --- Combine Type Metadata & Protocol Descriptors ---
@@ -764,63 +761,23 @@ fn extract_publisher_subject(raw: u64) -> *mut CombineSubject {
     std::ptr::null_mut()
 }
 
-/// Try to extract a class stored-property byte offset from a Swift `KeyPath` object's pattern.
-fn try_keypath_class_field_offset(kp_raw: u64) -> Option<usize> {
-    if !valid_ptr(kp_raw) {
-        return None;
-    }
-    let kp = unsafe { &*(kp_raw as *const SwiftKeyPathObject) };
-    let pat = kp.pattern as usize;
-    if !valid_ptr(pat as u64) {
-        return None;
-    }
-    let comp_hdr = unsafe { *((pat + 0x14) as *const u32) };
-    let kind = (comp_hdr >> 24) & 0x3f;
-    // Kind 0x01 (struct) or 0x03 (class) stored property
-    if kind == 1 || kind == 3 {
-        let payload = (comp_hdr & 0x00ff_ffff) as usize;
-        if payload < 0x00ff_fffe {
-            return Some(payload);
-        } else if payload == 0x00ff_ffff {
-            let off = unsafe { *((pat + 0x18) as *const u32) } as usize;
-            return Some(off);
+/// The storage of the `@Published` property that `storage_kp`, a
+/// `ReferenceWritableKeyPath<Object, Published<Value>>`, names in `enclosing`. Callers pass
+/// no type arguments: `Value` comes from the key path, as `Published<Value>` is its leaf.
+fn enclosing_published_box(enclosing: u64, storage_kp: u64) -> &'static mut PublishedBox {
+    let root = [enclosing];
+    let slot = crate::keypath::stored_address(storage_kp as usize, root.as_ptr() as usize);
+    let found = slot.map(|s| unsafe { *(s as *const u64) }).filter(|&b| is_known_combine_box(b));
+    match found {
+        Some(b) if unsafe { (*(b as *const PublishedBox)).magic } == PUBLISHED_BOX_MAGIC => unsafe { &mut *(b as *mut PublishedBox) },
+        _ => {
+            eprintln!(
+                "[obuntu-mac-aot] Combine: no @Published storage at key path {storage_kp:#x} of object {enclosing:#x} (slot {slot:x?}, holds {:x?})",
+                slot.map(|s| unsafe { *(s as *const [u64; 2]) })
+            );
+            std::process::abort()
         }
     }
-    None
-}
-
-fn resolve_enclosing_published_box(
-    enclosing: u64,
-    storage_kp: u64,
-    value_meta: *const c_void,
-) -> *mut PublishedBox {
-    // 1. Check direct class stored property offset via storage KeyPath
-    if valid_ptr(enclosing) {
-        if let Some(off) = try_keypath_class_field_offset(storage_kp) {
-            if off >= 16 && off < 4096 {
-                let slot = (enclosing as usize + off) as *mut [u64; 2];
-                let candidate = unsafe { (*slot)[0] };
-                if is_known_combine_box(candidate) {
-                    let b = candidate as *mut PublishedBox;
-                    if unsafe { (*b).magic } == PUBLISHED_BOX_MAGIC {
-                        return b;
-                    }
-                }
-                let created = PublishedBox::alloc_with_value(std::ptr::null(), value_meta);
-                unsafe {
-                    (*slot)[0] = created as u64;
-                    (*slot)[1] = value_meta as u64;
-                }
-                return created;
-            }
-        }
-    }
-    // 2. Fallback table keyed by (enclosing_instance, storage_kp)
-    let mut map = enclosing_published().lock().unwrap();
-    let entry = map
-        .entry((enclosing as usize, storage_kp as usize))
-        .or_insert_with(|| PublishedBox::alloc_with_value(std::ptr::null(), value_meta) as usize);
-    *entry as *mut PublishedBox
 }
 
 // --- `swiftcc` Bodies ---
@@ -914,47 +871,19 @@ extern "C" fn body_publisher_assign_to_published(f: &mut SwiftFrame) {
 
 /// `Published<Value>.subscript(_enclosingInstance:wrapped:storage:)` getter (`...uigZ`)
 extern "C" fn body_published_enclosing_get(f: &mut SwiftFrame) {
-    let enclosing = f.arg(0);
-    let storage_kp = f.arg(2);
-    let val_meta = if valid_ptr(f.arg(4)) {
-        f.arg(4) as *const c_void
-    } else if valid_ptr(f.arg(3)) {
-        f.arg(3) as *const c_void
-    } else {
-        std::ptr::null()
-    };
-    let pbox = resolve_enclosing_published_box(enclosing, storage_kp, val_meta);
-    let b = unsafe { &*pbox };
-    if valid_ptr(f.indirect) {
-        b.read_value(f.indirect as *mut u8);
-    }
-    let ret_word = if !b.value_ptr.is_null() && b.value_size >= 8 {
-        unsafe { *(b.value_ptr as *const u64) }
-    } else if !b.value_ptr.is_null() && b.value_size >= 1 {
-        unsafe { *b.value_ptr as u64 }
-    } else {
-        0
-    };
-    f.ret1(ret_word);
+    enclosing_published_box(f.arg(0), f.arg(2)).read_value(f.indirect as *mut u8);
 }
 
 /// `Published<Value>.subscript(_enclosingInstance:wrapped:storage:)` setter (`...uisZ`)
+/// (the new value is consumed).
 extern "C" fn body_published_enclosing_set(f: &mut SwiftFrame) {
-    let new_val_ptr = f.arg(0) as *const u8;
-    let enclosing = f.arg(1);
-    let storage_kp = f.arg(3);
-    let val_meta = if valid_ptr(f.arg(5)) {
-        f.arg(5) as *const c_void
-    } else if valid_ptr(f.arg(4)) {
-        f.arg(4) as *const c_void
-    } else {
-        std::ptr::null()
-    };
-    let pbox = resolve_enclosing_published_box(enclosing, storage_kp, val_meta);
-    unsafe { (*pbox).write_value(new_val_ptr) };
+    enclosing_published_box(f.arg(1), f.arg(3)).write_value(f.arg(0) as *const u8);
 }
 
-extern "C" fn published_modify_coro_resume(_buf: *mut c_void, _abort: bool) {
+/// Ends a modification: `buf` is what the coroutine was started with.
+extern "C" fn published_modify_coro_resume(buf: *mut c_void, _abort: bool) {
+    let b = unsafe { &*(*(buf as *const usize) as *const PublishedBox) };
+    combine_subject_send(b.subject, b.value_ptr as usize);
     notify_published_change();
 }
 
@@ -976,16 +905,9 @@ fn notify_published_change() {
 
 /// `Published<Value>.subscript(_enclosingInstance:wrapped:storage:)` `_modify` coroutine (`...uiMZ`)
 extern "C" fn body_published_enclosing_modify(f: &mut SwiftFrame) {
-    let enclosing = f.arg(1);
-    let storage_kp = f.arg(3);
-    let val_meta = if valid_ptr(f.arg(5)) {
-        f.arg(5) as *const c_void
-    } else {
-        std::ptr::null()
-    };
-    let pbox = resolve_enclosing_published_box(enclosing, storage_kp, val_meta);
-    let ptr = unsafe { (*pbox).value_ptr as u64 };
-    f.ret2(published_modify_coro_resume as *const () as u64, ptr);
+    let b = enclosing_published_box(f.arg(1), f.arg(3));
+    unsafe { *(f.arg(0) as *mut usize) = b as *mut PublishedBox as usize };
+    f.ret2(published_modify_coro_resume as *const () as u64, b.value_ptr as u64);
 }
 
 /// `ObservableObject.objectWillChange.getter` default extension (`...E06objecteF0AEvg`)

@@ -62,6 +62,10 @@ pub struct ObjCLayerState {
     pub framebuffer_only: bool,
     pub drawable_size: CGSize,
     pub presents_with_transaction: bool,
+    /// `CAMetalLayer.colorspace` (a retained `CGColorSpaceRef`, or 0 for none).
+    pub colorspace: usize,
+    /// `CAMetalLayer.allowsNextDrawableTimeout`.
+    pub allows_next_drawable_timeout: bool,
     pub maximum_drawable_count: usize,
     pub display_sync_enabled: bool,
     // CAShapeLayer fields
@@ -133,6 +137,8 @@ impl Default for ObjCLayerState {
             framebuffer_only: true,
             drawable_size: CGSize::default(),
             presents_with_transaction: false,
+            colorspace: 0,
+            allows_next_drawable_timeout: true,
             maximum_drawable_count: 3,
             display_sync_enabled: true,
             shape_path: 0,
@@ -1292,6 +1298,24 @@ extern "C" fn metal_set_drawable_size(obj: *mut c_void, _: *const c_char, a0: us
         CGSize { width: pt.x.max(1.0), height: pt.y.max(1.0) };
     std::ptr::null_mut()
 }
+extern "C" fn metal_colorspace(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+    store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.colorspace).unwrap_or(0) as *mut c_void
+}
+extern "C" fn metal_set_colorspace(obj: *mut c_void, _: *const c_char, space: *mut c_void) {
+    if !space.is_null() {
+        crate::cg_drawing::cg_color_space_retain(space);
+    }
+    let old = std::mem::replace(&mut store().lock().unwrap().layers.entry(obj as usize).or_default().colorspace, space as usize);
+    if old != 0 {
+        crate::cg_color_space_release(old as *mut c_void);
+    }
+}
+extern "C" fn metal_allows_timeout(obj: *mut c_void, _: *const c_char) -> bool {
+    store().lock().unwrap().layers.get(&(obj as usize)).is_none_or(|l| l.allows_next_drawable_timeout)
+}
+extern "C" fn metal_set_allows_timeout(obj: *mut c_void, _: *const c_char, v: bool) {
+    store().lock().unwrap().layers.entry(obj as usize).or_default().allows_next_drawable_timeout = v;
+}
 extern "C" fn metal_presents_tx(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     usize::from(store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.presents_with_transaction).unwrap_or(false)) as *mut c_void
 }
@@ -2122,6 +2146,10 @@ pub fn init_quartzcore_classes() -> &'static QuartzCoreClasses {
                 ("setFramebufferOnly:", metal_set_fb_only as *const c_void),
                 ("setDrawableSize:", metal_set_drawable_size as *const c_void),
                 ("presentsWithTransaction", metal_presents_tx as *const c_void),
+                ("colorspace", metal_colorspace as *const c_void),
+                ("setColorspace:", metal_set_colorspace as *const c_void),
+                ("allowsNextDrawableTimeout", metal_allows_timeout as *const c_void),
+                ("setAllowsNextDrawableTimeout:", metal_set_allows_timeout as *const c_void),
                 ("setPresentsWithTransaction:", metal_set_presents_tx as *const c_void),
                 ("maximumDrawableCount", metal_max_drawables as *const c_void),
                 ("setMaximumDrawableCount:", metal_set_max_drawables as *const c_void),
