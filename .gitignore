@@ -9,4 +9,5 @@ __pycache__/
 
 .wrangler/
 rust/target/
+tools/macnative/target/
 rust/*/target/

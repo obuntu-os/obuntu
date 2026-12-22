@@ -73,7 +73,41 @@ print(json.dumps({"title": "Send clipboard via Taildrop", "ok": "Send", "fields"
 cmd="${1:-pick}"
 shift || true
 
+# The window being typed in, before our own window takes the keyboard. An address only: never a title.
+active_window() { hyprctl activewindow -j 2>/dev/null | jq -r '.address // empty' 2>/dev/null | grep -xE '0x[0-9a-f]+' || true; }
+
+# Paste into that window, and only if it is still the one with the keyboard: never into whatever came up meanwhile.
+paste_into() {
+  [[ "$1" =~ ^0x[0-9a-f]+$ ]] || return 1
+  local _i
+  for _i in 1 2 3 4 5 6 7 8 9 10; do
+    if pgrep -x hyprlock >/dev/null 2>&1; then return 1; fi
+    if [[ "$(active_window)" == "$1" ]]; then
+      hyprctl dispatch sendshortcut "SHIFT, Insert, address:$1" >/dev/null 2>&1
+      return
+    fi
+    sleep 0.05
+  done
+  return 1
+}
+
 case "$cmd" in
+  paste-into) paste_into "${1:-}" ;;
+  pick-paste)
+    # Super+V: history, then paste the pick where you were typing. With no window to paste into it is the plain picker.
+    if pgrep -x hyprlock >/dev/null 2>&1; then exit 0; fi
+    win="$(active_window)"
+    if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v qs >/dev/null 2>&1; then
+      cfg="/usr/share/obuntu/quickshell/shell.qml"
+      user_cfg="${XDG_CONFIG_HOME:-$HOME/.config}/quickshell/obuntu/shell.qml"
+      [[ -f "$user_cfg" ]] && cfg="$user_cfg"
+      if qs -p "$cfg" ipc call clipboard paste "$win" >/dev/null 2>&1; then exit 0; fi
+    fi
+    sel="$(cliphist list | fuzzel --dmenu --prompt="Paste ❯ " --width=64 --lines=15)" || exit 0
+    [[ -n "$sel" ]] || exit 0
+    printf '%s' "$sel" | cliphist decode | wl-copy
+    [[ -n "$win" ]] && paste_into "$win"
+    ;;
   pick)
     # CE+ lock-screen guard: never open clipboard history over hyprlock
     if pgrep -x hyprlock >/dev/null 2>&1; then

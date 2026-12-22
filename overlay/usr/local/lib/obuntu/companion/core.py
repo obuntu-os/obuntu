@@ -255,9 +255,17 @@ def policy_allows_admin_commands(c: dict[str, Any] | None = None) -> tuple[bool,
     return True, ""
 
 
-def command_for_phone(details: dict[str, str]) -> str:
-    """The command pkexec will run, for the phone's card: secrets redacted, at most 120 characters."""
+_RUN_CMD_RE = re.compile(r"to run [`'\"](.+?)[`'\"] as ")
+
+
+def command_for_phone(details: dict[str, str], message: str = "") -> str:
+    """The command pkexec will run, for the phone's card: secrets redacted, at most 120 characters. polkit does not
+    always pass pkexec's program and command line as details; its message always names the whole command
+    ("Authentication is needed to run `/usr/bin/apt-get upgrade' as the super user")."""
     cmd = (details.get("command_line") or details.get("program") or "").strip()
+    if not cmd:
+        m = _RUN_CMD_RE.search(message or "")
+        cmd = m.group(1).strip() if m else ""
     cmd = redact_text(cmd)
     return cmd if len(cmd) <= 120 else cmd[:117] + "..."
 
@@ -1026,12 +1034,25 @@ _FALLBACK = [
 ]
 
 
+_names: tuple[float, list[str]] = (float("-inf"), [])
+
+
+def _private_names(explain: Any, ttl: float = 60.0) -> list[str]:
+    """The names to hide (this person, computer, Wi-Fi and VPN connections), looked up once a minute: the lookup starts
+    nmcli, and it used to run for every line of every alert."""
+    global _names
+    now = time.monotonic()
+    if now - _names[0] > ttl:
+        _names = (now, explain.private_names())
+    return _names[1]
+
+
 def redact_text(text: str) -> str:
     """The same redaction as "Ask AI" (ai/explain.py) so a phone never sees more than a cloud AI would; a
     conservative built-in pass when that module cannot load."""
     try:
         from ai import explain
-        return explain.redact(text)
+        return explain.redact(text, _private_names(explain))
     except Exception:
         for rx, rep in _FALLBACK:
             text = rx.sub(rep, text)

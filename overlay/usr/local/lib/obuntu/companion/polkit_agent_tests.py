@@ -446,6 +446,8 @@ class DeskAndPhone(unittest.TestCase):
         self.assertTrue(core.policy_allows_admin_commands({"allow_phone_admin_commands": False})[0] is False)
         self.assertTrue(core.policy_allows_admin_commands({"allow_phone_polkit": False})[0] is False)
         self.assertTrue(core.policy_allows_admin_commands({})[0])
+        msg = "Authentication is needed to run `/usr/bin/apt-get upgrade -y' as the super user"
+        self.assertEqual(core.command_for_phone({}, msg), "/usr/bin/apt-get upgrade -y", "from polkit's message when no details")
 
     def test_phone_prompts_off_policy_or_no_phone_switched_on_means_desk_only(self):
         for label, tweak in (("org policy allow_phone_polkit=false", lambda r: r.env.state.update(polkit_policy=(False, "off by org"))),

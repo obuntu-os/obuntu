@@ -281,7 +281,7 @@ class Authenticator:
             card = {"kind": "system-auth", "id": bound, "summary": message, "action_id": req.action_id[:120], "program": prog,
                     "account": user, "notice": notice, "deadline": time.time() + PHONE_CARD_S}
             if req.action_id == core.ADMIN_EXEC_ACTION:                # show exactly what will run, and as whom
-                card["details"] = [{"label": "Command", "value": core.command_for_phone(req.details)},
+                card["details"] = [{"label": "Command", "value": core.command_for_phone(req.details, req.message)},
                                    {"label": "Runs as", "value": (req.details.get("user") or "root")[:30]}]
                 card["warn"] = "This runs a command with full control of the computer. Approve only if you started it."
             label = (text or "Password").rstrip(": ") or "Password"
