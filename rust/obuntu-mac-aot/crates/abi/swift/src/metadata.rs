@@ -1399,6 +1399,9 @@ struct MetadataRegistry {
     enums: HashMap<usize, EnumLayoutInfo>,
     registered_protocols: Vec<(usize, usize)>,
     registered_conformances: Vec<(usize, usize)>,
+    /// Types found not to conform, with how many sections and known tables there were then:
+    /// more of either may change the answer.
+    non_conformances: HashMap<(usize, usize), (usize, usize)>,
     registered_type_records: Vec<(usize, usize)>,
 }
 
@@ -1506,6 +1509,7 @@ fn meta_reg() -> &'static Mutex<MetadataRegistry> {
             enums: HashMap::new(),
             registered_protocols: Vec::new(),
             registered_conformances: Vec::new(),
+            non_conformances: HashMap::new(),
             registered_type_records: Vec::new(),
         })
     })
@@ -1629,6 +1633,7 @@ pub extern "C" fn swift_conformsToProtocol(
         }
         reg.registered_conformances.clone()
     };
+    let scanned = sections.len();
 
     if !is_valid_user_ptr(type_meta as usize, 8) || !is_valid_user_ptr(proto as usize, 4) {
         return std::ptr::null();
@@ -1662,6 +1667,12 @@ pub extern "C" fn swift_conformsToProtocol(
     }
     if type_descs.is_empty() {
         return std::ptr::null();
+    }
+    {
+        let reg = meta_reg().lock().unwrap();
+        if reg.non_conformances.get(&key) == Some(&(scanned, reg.witnesses.len())) {
+            return std::ptr::null();
+        }
     }
 
     // Conformances are only usable when the runtime knows the protocol's requirement
@@ -1725,6 +1736,9 @@ pub extern "C" fn swift_conformsToProtocol(
             type_descs
         );
     }
+    let mut reg = meta_reg().lock().unwrap();
+    let known = reg.witnesses.len();
+    reg.non_conformances.insert(key, (scanned, known));
     std::ptr::null()
 }
 

@@ -614,10 +614,12 @@ mod tests {
         assert_eq!(idx_dst, idx_src);
 
         // Registration hooks
-        let dummy = [0u8; 16];
-        metadata::swift_registerProtocols(dummy.as_ptr() as *const c_void, unsafe { dummy.as_ptr().add(16) } as *const c_void);
-        metadata::swift_registerProtocolConformances(dummy.as_ptr() as *const c_void, unsafe { dummy.as_ptr().add(16) } as *const c_void);
-        metadata::swift_registerTypeMetadataRecords(dummy.as_ptr() as *const c_void, unsafe { dummy.as_ptr().add(16) } as *const c_void);
+        // Sections belong to images, which stay loaded.
+        static DUMMY: [u32; 4] = [0; 4];
+        let (begin, end) = (DUMMY.as_ptr_range().start as *const c_void, DUMMY.as_ptr_range().end as *const c_void);
+        metadata::swift_registerProtocols(begin, end);
+        metadata::swift_registerProtocolConformances(begin, end);
+        metadata::swift_registerTypeMetadataRecords(begin, end);
         let (p_cnt, c_cnt, t_cnt) = metadata::registered_record_counts();
         assert!(p_cnt >= 1 && c_cnt >= 1 && t_cnt >= 1);
     }
