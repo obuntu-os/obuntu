@@ -118,10 +118,12 @@ impl Drop for Decode {
     }
 }
 
-struct Source {
+/// One track being read.
+pub struct Source {
     demux: Demux,
     decode: Decode,
-    ended: bool,
+    /// Nothing is left in the file.
+    pub ended: bool,
 }
 
 #[derive(Default)]
@@ -151,7 +153,8 @@ extern "C" fn decoded(ready: u64, _frame: u64, status: i32, _flags: u32, image: 
     lock(ready).decoded.push((at, s as usize));
 }
 
-fn open(track: &Track, settings: u64, path: &str) -> Result<Source, (i64, &'static str)> {
+/// Opens a file to read one track, as it is or decoded as `settings` say.
+pub fn open(track: &Track, settings: u64, path: &str) -> Result<Source, (i64, &'static str)> {
     let demux = Demux::open(path).ok_or((ERR_FILE_FORMAT, "The file could not be opened."))?;
     let no_decoder = (ERR_DECODER_NOT_FOUND, "There is no decoder for this track.");
     let decode = if settings == 0 {
@@ -185,8 +188,15 @@ fn open(track: &Track, settings: u64, path: &str) -> Result<Source, (i64, &'stat
 }
 
 impl Source {
+    /// Moves a newly opened source to the last key frame at or before `t`.
+    pub fn seek(&mut self, track: &Track, t: CMTime) -> bool {
+        let base = track.stream.time_base;
+        let ticks = t.seconds() * base.den as f64 / base.num.max(1) as f64;
+        ticks.is_finite() && self.demux.seek(track.stream.index, ticks as i64)
+    }
+
     /// The next sample buffer (a new reference), or null at the end.
-    fn next(&mut self, track: &Track) -> CFTypeRef {
+    pub fn next(&mut self, track: &Track) -> CFTypeRef {
         loop {
             if let Decode::Video { ready, .. } = &self.decode {
                 if let Some(s) = lock(ready).next() {

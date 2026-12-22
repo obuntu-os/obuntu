@@ -3,7 +3,6 @@
 use super::buffers::{buffer, new_buffer, new_format, standard};
 use super::flite::{self, Speech, Voice};
 use super::util::*;
-use obuntu_abi_darwin::sync::dispatch_get_main_queue;
 use obuntu_abi_objc::dispatch::msg_f32;
 use obuntu_bridge_audio::args::swift_entry_addr;
 use obuntu_bridge_audio::backend::{self, OpenSpec, StreamIo};
@@ -187,7 +186,7 @@ fn tell(this: &Strong, s: &Synthesizer, selector: &'static str, utterance: &Stro
     if !responds(delegate.id(), selector) {
         return;
     }
-    run_on(dispatch_get_main_queue() as u64, move || {
+    on_main(move || {
         let args = match range {
             Some((at, len)) => vec![this.id(), at as u64, len as u64, utterance.id()],
             None => vec![this.id(), utterance.id()],

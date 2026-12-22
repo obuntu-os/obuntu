@@ -285,10 +285,13 @@ extern "C" fn audio_error(this: u64, _s: u64) -> u64 {
     lock(&AUDIO.of(this).set).error.id()
 }
 extern "C" fn audio_volume(this: u64, _s: u64) -> f32 {
-    lock(&AUDIO.of(this).set).volume
+    volume(this)
 }
 extern "C" fn audio_set_volume(this: u64, _s: u64, v: usize) {
     set_volume(this, msg_f32(0, v));
+}
+pub fn volume(renderer: u64) -> f32 {
+    lock(&AUDIO.of(renderer).set).volume
 }
 pub fn set_volume(renderer: u64, v: f32) {
     lock(&AUDIO.of(renderer).set).volume = v.clamp(0.0, 1.0);

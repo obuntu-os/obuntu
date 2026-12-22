@@ -68,6 +68,11 @@ pub fn movie() -> PathBuf {
     generate("movie.mp4", "-f lavfi -i testsrc=size=160x120:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 1 -c:v libx264 -bf 2 -pix_fmt yuv420p -c:a aac").expect("ffmpeg")
 }
 
+/// A movie whose brightness is the time: black at 0 s, white at 1 s.
+pub fn ramp() -> PathBuf {
+    generate("ramp.mp4", "-f lavfi -i color=black:s=64x64:r=25,format=yuv420p,geq=lum='16+T*219':cb=128:cr=128 -t 1 -c:v libx264 -bf 2").expect("ffmpeg")
+}
+
 pub fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
     let start = std::time::Instant::now();
     while !ready() {
@@ -104,6 +109,30 @@ pub fn block(invoke: usize, ctx: usize) -> TestBlock {
 impl TestBlock {
     pub fn id(&self) -> u64 {
         self as *const TestBlock as u64
+    }
+}
+
+/// Runs a test on the one thread that owns the main queue.
+pub fn on_main_thread(test: fn()) {
+    use std::sync::mpsc::{channel, Sender};
+    type Job = (fn(), Sender<std::thread::Result<()>>);
+    static MAIN: Mutex<Option<Sender<Job>>> = Mutex::new(None);
+    let (done, result) = channel();
+    let mut main = MAIN.lock().unwrap_or_else(|e| e.into_inner());
+    let jobs = main.get_or_insert_with(|| {
+        let (tx, rx) = channel::<Job>();
+        std::thread::spawn(move || {
+            obuntu_abi_darwin::runloop::mark_main_thread();
+            for (test, done) in rx {
+                let _ = done.send(std::panic::catch_unwind(test));
+            }
+        });
+        tx
+    });
+    jobs.send((test, done)).unwrap();
+    drop(main);
+    if let Err(e) = result.recv().unwrap() {
+        std::panic::resume_unwind(e);
     }
 }
 

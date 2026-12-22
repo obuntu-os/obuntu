@@ -100,6 +100,22 @@ fn a_reader_hands_out_compressed_and_decoded_video() {
 }
 
 #[test]
+fn every_picture_has_its_own_time() {
+    let bgra = u32::from_be_bytes(*b"BGRA");
+    let frames = read_all(asset(&ramp()), "vide", dict(&[("PixelFormatType", number(bgra as i64))]));
+    let seen: Vec<(f64, f64)> = frames
+        .iter()
+        .map(|s| {
+            let image = sample_fn::<u64>("_CMSampleBufferGetImageBuffer", *s);
+            let at = sample_fn::<usize>("_CVPixelBufferGetBaseAddress", image) + 32 * sample_fn::<usize>("_CVPixelBufferGetBytesPerRow", image) + 4 * 32;
+            (pts(*s), unsafe { *(at as *const u8) } as f64 / 255.0)
+        })
+        .collect();
+    assert!(seen.iter().all(|(t, v)| (t - v).abs() < 0.03), "{seen:?}");
+    free(frames);
+}
+
+#[test]
 fn a_reader_decodes_sound_to_the_asked_layout() {
     let a = asset(&movie());
     let settings = dict(&[("AVFormatIDKey", number(u32::from_be_bytes(*b"lpcm") as i64)), ("AVLinearPCMBitDepthKey", number(16)), ("AVNumberOfChannelsKey", number(1)), ("AVSampleRateKey", number(24000))]);

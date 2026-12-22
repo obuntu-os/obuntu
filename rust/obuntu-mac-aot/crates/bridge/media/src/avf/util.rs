@@ -305,6 +305,17 @@ pub fn notify(name: &str, object: u64, info: u64) {
     send(center, "postNotificationName:object:userInfo:", &[ns(name), object, info]);
 }
 
+/// Runs `f` on the main queue, where apps expect to hear about changes.
+pub fn on_main(f: impl FnOnce() + Send + 'static) {
+    run_on(obuntu_abi_darwin::sync::dispatch_get_main_queue() as u64, f);
+}
+/// Changes a property others may be observing.
+pub fn change(o: u64, key: &str, f: impl FnOnce()) {
+    send(o, "willChangeValueForKey:", &[ns(key)]);
+    f();
+    send(o, "didChangeValueForKey:", &[ns(key)]);
+}
+
 /// Prints a trace line when `OBUNTU_MAC_TRACE_MEDIA` is set.
 pub fn trace(message: impl FnOnce() -> String) {
     if std::env::var_os("OBUNTU_MAC_TRACE_MEDIA").is_some() {

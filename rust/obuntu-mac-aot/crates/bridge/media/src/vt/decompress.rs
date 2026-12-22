@@ -11,6 +11,8 @@ use obuntu_bridge_audio::guest;
 use std::sync::Mutex;
 
 struct Pending {
+    /// Number of the sample, in decoding order.
+    seq: i64,
     refcon: u64,
     pts: CMTime,
     dur: CMTime,
@@ -160,6 +162,8 @@ fn split(total: usize, n: usize, sizes: &[usize]) -> Vec<(usize, usize)> {
 /// Frames a decoder may still be holding back; older ones never produce a picture
 /// (VP9's invisible reference frames).
 const MAX_DELAY: i64 = 64;
+/// The time base decoders are opened with.
+const TAGS_PER_SECOND: f64 = 1_000_000.0;
 
 fn decode(d: &Session, sbuf: CFTypeRef, refcon: u64, handler: u64) -> i32 {
     let Some((blk, fmt, n, timing, sizes)) = sample::with(sbuf, |b| (b.block, b.fmt, b.n.max(1), b.timing.clone(), b.sizes.clone())) else { return ERR_PARAMETER };
@@ -191,9 +195,15 @@ fn decode(d: &Session, sbuf: CFTypeRef, refcon: u64, handler: u64) -> i32 {
         let t = timing.get(if timing.len() == 1 { 0 } else { i }).copied().unwrap_or(none);
         let pts = if timing.len() == 1 && i > 0 { time::CMTimeAdd(t.pts, time::CMTimeMultiply(t.duration, i as i32)) } else { t.pts };
         st.seq += 1;
-        let tag = st.seq;
-        st.pending.retain(|k, _| *k >= tag - MAX_DELAY);
-        st.pending.insert(tag, Pending { refcon, pts, dur: t.duration, handler: guest::copy_block(handler) });
+        let seq = st.seq;
+        st.pending.retain(|_, p| p.seq >= seq - MAX_DELAY);
+        // Hardware decoders put the timestamps they are given in order, so a frame can only
+        // be recognised by a number that rises with its presentation time.
+        let mut tag = if pts.is_numeric() { (pts.seconds() * TAGS_PER_SECOND).round() as i64 } else { seq };
+        while st.pending.contains_key(&tag) {
+            tag += 1;
+        }
+        st.pending.insert(tag, Pending { seq, refcon, pts, dur: t.duration, handler: guest::copy_block(handler) });
         let st = &mut *st;
         let payload = if d.codec <= hw::HEVC {
             let key = codec::is_key_avcc(bytes, st.nal_len.max(1), d.codec == hw::HEVC);

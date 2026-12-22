@@ -19,6 +19,9 @@ pub mod display;
 pub mod flite;
 pub mod mux;
 pub mod photo;
+pub mod player;
+pub mod playeritem;
+pub mod playerlayer;
 pub mod privacy;
 pub mod reader;
 pub mod renderers;
@@ -70,6 +73,11 @@ const CLASSES: &[(&str, &str)] = &[
     ("_OBJC_CLASS_$_AVAssetWriter", "_OBJC_METACLASS_$_AVAssetWriter"),
     ("_OBJC_CLASS_$_AVAssetWriterInput", "_OBJC_METACLASS_$_AVAssetWriterInput"),
     ("_OBJC_CLASS_$_AVAssetWriterInputPixelBufferAdaptor", "_OBJC_METACLASS_$_AVAssetWriterInputPixelBufferAdaptor"),
+    ("_OBJC_CLASS_$_AVPlayerItem", "_OBJC_METACLASS_$_AVPlayerItem"),
+    ("_OBJC_CLASS_$_AVPlayer", "_OBJC_METACLASS_$_AVPlayer"),
+    ("_OBJC_CLASS_$_AVQueuePlayer", "_OBJC_METACLASS_$_AVQueuePlayer"),
+    ("_OBJC_CLASS_$_AVPlayerLooper", "_OBJC_METACLASS_$_AVPlayerLooper"),
+    ("_OBJC_CLASS_$_AVPlayerLayer", "_OBJC_METACLASS_$_AVPlayerLayer"),
 ];
 
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
@@ -83,6 +91,9 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         buffers::register();
         speech::register();
         writer::register();
+        playeritem::register();
+        player::register();
+        playerlayer::register();
         devices::register();
         capture::register();
         photo::register();
@@ -98,4 +109,5 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     constants::register_symbols(syms);
     cmio::register_symbols(syms);
     speech::register_symbols(syms);
+    playerlayer::register_symbols(syms);
 }

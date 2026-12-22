@@ -15,7 +15,8 @@ use std::sync::Mutex;
 
 static VALUES: States<Mutex<Option<CMTimeRange>>> = States::new();
 
-fn boxed(range: CMTimeRange) -> u64 {
+/// An autoreleased `NSValue` with a time range.
+pub fn boxed(range: CMTimeRange) -> u64 {
     let v = new_object("NSValue");
     *lock(&VALUES.of(v.id())) = Some(range);
     autorelease(v.into_owned())

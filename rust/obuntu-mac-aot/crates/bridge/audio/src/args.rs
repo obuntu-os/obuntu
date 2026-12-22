@@ -51,7 +51,7 @@ impl<'f> Args<'f> {
         (a, this)
     }
 
-    fn arm64(&self) -> bool {
+    pub fn arm64(&self) -> bool {
         self.f.arch == 1
     }
 
