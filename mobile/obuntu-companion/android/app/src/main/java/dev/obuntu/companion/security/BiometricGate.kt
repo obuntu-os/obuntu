@@ -52,4 +52,42 @@ object BiometricGate {
         cont.invokeOnCancellation { prompt.cancelAuthentication() }
         prompt.authenticate(info)
     }
+
+    /** True when a strong biometric (fingerprint / face) is set up: needed to keep a password for fingerprint approval. */
+    fun canUseStrong(activity: FragmentActivity): Boolean =
+        BiometricManager.from(activity).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+            BiometricManager.BIOMETRIC_SUCCESS
+
+    /**
+     * Fingerprint / face only, unlocking [cipher] (a key in the phone's secure hardware) for one use.
+     * [negative] is the button that leaves the prompt (e.g. "Type password").
+     */
+    suspend fun authenticateCrypto(
+        activity: FragmentActivity,
+        title: String,
+        subtitle: String,
+        negative: String,
+        cipher: javax.crypto.Cipher
+    ): Result<javax.crypto.Cipher> = suspendCancellableCoroutine { cont ->
+        val executor = ContextCompat.getMainExecutor(activity)
+        val callback = object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                val c = result.cryptoObject?.cipher
+                if (cont.isActive) cont.resume(if (c != null) Result.success(c) else Result.failure(SecurityException("No key")))
+            }
+
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                if (cont.isActive) cont.resume(Result.failure(SecurityException(errString.toString())))
+            }
+        }
+        val prompt = BiometricPrompt(activity, executor, callback)
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setNegativeButtonText(negative)
+            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+            .build()
+        cont.invokeOnCancellation { prompt.cancelAuthentication() }
+        prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
+    }
 }
