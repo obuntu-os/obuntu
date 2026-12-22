@@ -200,7 +200,12 @@ mod tests {
         let module = module_descriptor("GTypeTest");
         // struct Pair<A, B> where A: Hashable, B: Error { b: B; a: A }
         let d = struct_descriptor(module, "Pair", 2, &[(0, hashable), (1, error)], 2, build);
-        let (int, string) = (known_type("Si"), known_type("SS"));
+        let word = known_type("Si") as usize;
+        let own = |name, fields: &[usize]| {
+            let d = plain_descriptor(module, name, false) as *const c_void;
+            crate::tuple_meta::host_struct_metadata(d, &[], fields) as u64
+        };
+        let (int, string) = (own("Code", &[word]), own("Name", &[word, word]));
         // Four key arguments: the accessor gets their address. The tables stand for
         // conformances only the caller knows.
         let args = [string, int, 0x7000_0000_1000, 0x7000_0000_2000u64];
@@ -208,6 +213,11 @@ mod tests {
         assert_eq!((0..4).map(|i| rd64(md + 16 + 8 * i)).collect::<Vec<_>>(), args);
         assert_eq!((field_offset(md, 0), field_offset(md, 1), size_of(md)), (0, 8, 24));
         assert_eq!(instantiate(d, &[string, int]), md, "the same type by its arguments alone");
+        // Where the runtime knows the conformance, every caller gets the same type.
+        crate::combine::tests::symbols();
+        let known = [known_type("SS"), int, 0x7000_0000_3000, args[3]];
+        let md = access(d, [known.as_ptr() as usize, 0, 0]).value as u64;
+        assert_eq!(rd64(md + 32), conforms(known[0], hashable));
         assert_eq!(crate::type_names::descriptor_name(d as usize).as_deref(), Some("Pair"));
         let shape = crate::type_names::generic_shape(d as usize).unwrap();
         assert_eq!(shape.num_key_args, 4);
