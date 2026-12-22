@@ -820,6 +820,13 @@
       "verified": "Live makoctl history listed recent desktop notifications and obuntu-notify-ctl dnd status reported off on Precision 7680."
     },
     {
+      "id": "notification-swipe",
+      "name": "Swipe notifications away",
+      "description": "In the notification list, swipe one sideways with two fingers, drag it, or press Delete to remove it, with Undo.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
       "id": "screensaver",
       "name": "Idle screensaver",
       "description": "Off by default. When turned on (obuntu-screensaver on), a calm full-screen clock with slowly drifting theme-coloured glows appears just before the idle lock; any key, click or mouse move closes it.",
