@@ -6,7 +6,7 @@
 
 **Built for you. Ready for work.**
 
-Obuntu isn't a fork and it isn't a stripped-back shell. You get genuine Ubuntu 26.04 LTS underneath so work vulnerability scanners see standard Ubuntu, with Hyprland, zero telemetry, full-disk encryption, dev tools and optional local AI on top.
+Obuntu is our own light, fast Hyprland desktop, built on top of Ubuntu 26.04 LTS. It leaves your machine's memory for your work, removes telemetry, encrypts your disk and brings your dev tools and optional AI. Ubuntu's kernel and base packages stay unmodified underneath, so work vulnerability scanners see standard Ubuntu.
 
 > **Honest status:** every shipped feature is tracked in [Feature status](#feature-status) with the exact test date, hardware (Dell Precision 7680 or Obuntu test VM), and what was verified. All previously planned features are now built (`0 not available yet`).
 
@@ -20,12 +20,12 @@ Obuntu isn't a fork and it isn't a stripped-back shell. You get genuine Ubuntu 2
 
 | How | Runner | What you get |
 |---|---|---|
-| **macOS (Apple Silicon M1-M5, macOS 14+)** | `brew install --cask obuntu-os/obuntu/try-obuntu` or [Try-Obuntu-macOS-arm64.dmg](https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-macOS-arm64.dmg) (`109 KB`) | Native Swift app on Apple's `Virtualization.framework`. No UTM or QEMU needed. Homebrew strips quarantine so there is no Gatekeeper popup. Retina VirtIO GPU, audio and real `Super`/Command keys. The host also offers a shared clipboard and a `~/ObuntuShared` folder, but the guest does not set them up yet (untested). |
-| **Windows 10/11 (x64)** | [Try-Obuntu-Windows-x64.exe](https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.exe) (`20 KB`), [Try-Obuntu-Windows-x64.msix](https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.msix) (`20 KB`), or `irm https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.ps1 \| iex` | Uses Windows' built-in .NET 4.8 (no runtime downloads). Pick **Boot Desktop VM** (WHPX + UEFI + auto QEMU via `winget`) or **Install Obuntu in WSL2** (`-WSL` installs Canonical Ubuntu 26.04.1 LTS with Obuntu's CLI, AI, LLM, MCP and zero-telemetry stack). |
+| **macOS (Apple Silicon M1-M5, macOS 14+)** | `brew install --cask obuntu-os/obuntu/try-obuntu` or [Try-Obuntu-macOS-arm64.dmg](https://github.com/obuntu-os/obuntu/releases/download/rolling/Try-Obuntu-macOS-arm64.dmg) (`109 KB`) | Native Swift app on Apple's `Virtualization.framework`. No UTM or QEMU needed. Homebrew strips quarantine so there is no Gatekeeper popup. Retina VirtIO GPU, audio and real `Super`/Command keys. The host also offers a shared clipboard and a `~/ObuntuShared` folder, but the guest does not set them up yet (untested). |
+| **Windows 10/11 (x64)** | [Try-Obuntu-Windows-x64.exe](https://github.com/obuntu-os/obuntu/releases/download/rolling/Try-Obuntu-Windows-x64.exe) (`20 KB`), [Try-Obuntu-Windows-x64.msix](https://github.com/obuntu-os/obuntu/releases/download/rolling/Try-Obuntu-Windows-x64.msix) (`20 KB`), or `irm https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.ps1 \| iex` | Uses Windows' built-in .NET 4.8 (no runtime downloads). Pick **Boot Desktop VM** (WHPX + UEFI + auto QEMU via `winget`) or **Install Obuntu in WSL2** (`-WSL` installs Canonical Ubuntu 26.04.1 LTS with Obuntu's CLI, AI, LLM, MCP and zero-telemetry stack). |
 | **Linux (x64 / ARM64)** | `curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.sh \| bash` (`4 KB`) | Native KVM + QEMU hardware VM with VirGL 3D GPU (`virtio-vga-gl`), OVMF UEFI, PipeWire audio and SHA-256 verification. |
 | **Browser preview (no install)** | [Boot in this tab](https://obuntu.dev/try/?boot=1) | WebAssembly Linux kernel booting real Ubuntu 26.04.1 with Hyprland, dock, Thunar and Foot locally over WebGL. Streams the demo image on first boot (size varies). |
 
-Checksums and signing: [SHA256SUMS-try-apps](https://github.com/obuntu-os/obuntu/releases/latest/download/SHA256SUMS-try-apps) · [Code Signing Policy](docs/CODE-SIGNING-POLICY.md) · [MIT Licence](LICENSE). Each desktop runner downloads the official Obuntu ISO, checks it against `SHA256SUMS` and refuses to boot an ISO that can't be verified, then installs onto a thin 32 GB sparse disk. (The Homebrew cask itself tracks the rolling release and is not checksum-pinned.)
+Checksums and signing: [SHA256SUMS-try-apps](https://github.com/obuntu-os/obuntu/releases/download/rolling/SHA256SUMS-try-apps) · [Code Signing Policy](docs/CODE-SIGNING-POLICY.md) · [MIT Licence](LICENSE). Each desktop runner downloads the official Obuntu ISO, checks it against `SHA256SUMS` and refuses to boot an ISO that can't be verified, then installs onto a thin 32 GB sparse disk. (The Homebrew cask itself tracks the rolling release and is not checksum-pinned.)
 
 ---
 

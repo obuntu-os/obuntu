@@ -62,7 +62,7 @@
         {
           "@type": "Question",
           "name": "Is Obuntu a separate Linux distro?",
-          "acceptedAnswer": { "@type": "Answer", "text": "No. It is genuine Ubuntu 26.04 LTS: we never edit /etc/os-release or replace Ubuntu's kernel or base packages, so scanners match straight to Ubuntu Security Notices. Obuntu adds its own 7 GPG-signed APT packages (obuntu-core, obuntu-desktop, obuntu-security, obuntu-ai, obuntu-workstation, quickshell and waypilot-core) plus APT pins that keep telemetry and GNOME out, so sudo apt upgrade updates both Ubuntu and Obuntu." }
+          "acceptedAnswer": { "@type": "Answer", "text": "Not in the usual sense. The desktop is ours, but Ubuntu 26.04 LTS underneath is left as it comes: we never edit /etc/os-release or replace Ubuntu's kernel or base packages, so scanners match straight to Ubuntu Security Notices. Obuntu adds its own 7 GPG-signed APT packages (obuntu-core, obuntu-desktop, obuntu-security, obuntu-ai, obuntu-workstation, quickshell and waypilot-core) plus APT pins that keep telemetry and GNOME out, so sudo apt upgrade updates both Ubuntu and Obuntu." }
         },
         {
           "@type": "Question",
@@ -107,19 +107,75 @@
   <header class="page-head">
     <p class="eyebrow">Get Obuntu</p>
     <h1>Download Obuntu</h1>
-    <p class="lede">Run a tiny native Try Obuntu app before touching your drive, or grab a direct single-file ISO for PC, Apple silicon or ARM64 with no GitHub detour.</p>
+    <p class="lede">One file with everything needed to install, even with no internet connection. Or try it in a window first.</p>
     <div class="page-actions">
-      <a class="btn" href="#try-native">Try Obuntu native</a>
-      <a class="btn btn-ghost" href="#install">Download Obuntu ISOs</a>
-      <a class="btn btn-ghost" href="../try/?boot=1">Boot Obuntu in browser</a>
+      <a class="btn" href="#install">Choose a download</a>
+      <a class="btn btn-ghost" href="#try-native">Try it in a window</a>
+      <a class="btn btn-ghost" href="../try/?boot=1">Try it in your browser</a>
     </div>
   </header>
+
+  <section class="sec" id="install">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">02 · Install on Real Hardware <span class="fs-badge fs-tested fs-hidden" data-feature="guided-install" hidden></span></p>
+        <h2>Install Obuntu</h2>
+        <p class="intro">Flash to USB, drop onto Ventoy, or convert an existing Ubuntu 26.04 machine in place without losing your files. It installs without an internet connection too (offline install <span class="fs-badge fs-vm" data-feature="offline-install" title="Tested 2026-12-17 in Obuntu test VM (real hardware test pending)">VM tested</span>). See <a href="../status/">feature status</a> for full test coverage.</p>
+      </div>
+    </div>
+
+    <div class="dl-hero-box">
+      <div>
+        <strong style="font-size:17px">Recommended ISO for this machine</strong>
+        <p id="dl-hint">Obuntu Intel &amp; AMD 64-bit ISO. Pick another build below if you need ARM64 or Apple silicon.</p>
+      </div>
+      <a class="btn" id="dl-primary" href="https://assets.obuntu.dev/iso/latest/obuntu-26.04.1-amd64.iso" download>Download Obuntu (PC) <span class="sz" data-iso-size="obuntu-26.04.1-amd64.iso">2.6&nbsp;GB</span></a>
+    </div>
+
+    <ul class="dl" aria-label="All ISO and conversion options">
+      <li data-arch="x86">
+        <div><h3>PC or laptop (Intel / AMD)</h3><p>ThinkPads, Dell, Framework and custom desktops. Should also boot in VirtualBox, VMware, Hyper-V and GNOME Boxes (untested).</p></div>
+        <a class="getit" href="https://assets.obuntu.dev/iso/latest/obuntu-26.04.1-amd64.iso" download>Download amd64 ISO <span class="sz" data-iso-size="obuntu-26.04.1-amd64.iso">2.6&nbsp;GB</span></a>
+      </li>
+      <li data-arch="mac">
+        <div><h3>Mac with Apple silicon (VM)</h3><p>M1 to M5 Macs. Use the <a href="#try-native">109&nbsp;KB Try Obuntu Mac app</a> below for one-click boot, or open this ISO directly in UTM, Parallels Desktop or VMware Fusion.</p></div>
+        <a class="getit" href="https://assets.obuntu.dev/iso/latest/obuntu-26.04.1-arm64.iso" download>Download arm64 ISO <span class="sz" data-iso-size="obuntu-26.04.1-arm64.iso">2.8&nbsp;GB</span></a>
+      </li>
+      <li data-arch="arm">
+        <div><h3>ARM64 server or VM</h3><p>Generic 64-bit UEFI ARM servers and VMs (Ampere, Graviton; untested). Snapdragon X laptops aren't supported yet.</p></div>
+        <a class="getit" href="https://assets.obuntu.dev/iso/latest/obuntu-26.04.1-arm64.iso" download>Download arm64 ISO <span class="sz" data-iso-size="obuntu-26.04.1-arm64.iso">2.8&nbsp;GB</span></a>
+      </li>
+      <li id="convert-row">
+        <div>
+          <h3>Convert an existing Ubuntu 26.04 install <span class="fs-badge fs-vm" data-feature="convert-ubuntu" title="Tested 2026-12-17 in Obuntu test VM (real hardware test pending)">VM tested</span></h3>
+          <p>Adds Obuntu's GPG-signed APT repo and installs <code>obuntu-workstation</code> (<code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>quickshell</code> and <code>waypilot-core</code>) so <code>sudo apt upgrade</code> keeps everything current. It keeps your files, browsers, snaps and Ubuntu identity. By default it also removes GNOME and its bundled apps (including LibreOffice and Thunderbird), switches the login screen to greetd and turns on the <code>ufw</code> firewall; untick STRIP_GNOME to keep GNOME. Pick each part interactively, or run it unattended with <code>| sudo bash -s -- --defaults</code>.</p>
+          <div class="term"><pre id="convert">curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/obuntu-customize.sh | sudo bash</pre><button class="copy" type="button" data-copy="convert">Copy</button></div>
+        </div>
+      </li>
+    </ul>
+
+    <div class="bento bento-2" style="margin-top:16px">
+      <article class="cell">
+        <span class="cell-k">VERIFY</span>
+        <h3>Check SHA-256 sums before flashing</h3>
+        <div class="term"><pre id="verify">curl -fLO https://assets.obuntu.dev/iso/latest/SHA256SUMS
+sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button" data-copy="verify">Copy</button></div>
+        <p class="small"><a href="https://assets.obuntu.dev/iso/latest/SHA256SUMS" download>SHA256SUMS (ISOs)</a> · <a href="https://github.com/obuntu-os/obuntu/releases/download/rolling/SHA256SUMS-try-apps" download>SHA256SUMS (Try apps)</a> · <a href="https://github.com/obuntu-os/obuntu/releases/latest/download/obuntu-overlay.tar.gz" download>overlay archive</a> · <a href="https://github.com/obuntu-os/obuntu/releases/latest/download/obuntu-overlay.tar.gz.asc" download>GPG signature</a> · <a href="../obuntu-archive-keyring.gpg" download>signing key</a> · <a href="https://github.com/obuntu-os/obuntu/blob/master/docs/CODE-SIGNING-POLICY.md">Code Signing Policy</a> · <a href="https://github.com/obuntu-os/obuntu/blob/master/LICENSE">MIT Licence</a></p>
+      </article>
+      <article class="cell">
+        <span class="cell-k">BOOTABLE USB</span>
+        <h3>Flash and keep Secure Boot on</h3>
+        <p>Use any 4&nbsp;GB+ USB stick with <a href="https://etcher.balena.io/">balenaEtcher</a> (macOS, Windows, Linux), <a href="https://rufus.ie/">Rufus</a> (Windows), or drop the ISO onto a <a href="https://www.ventoy.net/">Ventoy</a> drive.</p>
+        <p>Leave UEFI Secure Boot on. Internet is optional during install; when online, the installer also installs every available update before first boot. The guided installer sets up keyboard layout, Wi-Fi, your account, your apps and browser, and LUKS2-encrypted LVM with ext4 (default) or optional Btrfs with bootable Snapper rollback snapshots.</p>
+      </article>
+    </div>
+  </section>
 
   <section class="sec" id="try-native">
     <div class="sec-head">
       <div class="sec-head-copy">
         <p class="eyebrow">01 · Try Before Installing <span class="fs-badge fs-tested fs-hidden" data-feature="try-native" hidden></span></p>
-        <h2>Full-speed native Try Obuntu apps.</h2>
+        <h2>Try it in a window first</h2>
         <p class="intro">Much faster than the <a href="../try/?boot=1">browser preview</a>, with real <kbd>Super</kbd> keys, audio and shared folders. Each runner downloads and SHA-256 verifies the official Obuntu ISO onto a thin 32&nbsp;GB sparse disk automatically.</p>
       </div>
       <a class="btn btn-ghost btn-sm" href="https://github.com/obuntu-os/obuntu/releases/download/rolling/SHA256SUMS-try-apps" download>SHA256SUMS-try-apps</a>
@@ -156,67 +212,11 @@
     </div>
   </section>
 
-  <section class="sec" id="install">
-    <div class="sec-head">
-      <div class="sec-head-copy">
-        <p class="eyebrow">02 · Install on Real Hardware <span class="fs-badge fs-tested fs-hidden" data-feature="guided-install" hidden></span></p>
-        <h2>Direct ISOs &amp; Ubuntu 26.04 converter.</h2>
-        <p class="intro">Flash to USB, drop onto Ventoy, or convert an existing Ubuntu 26.04 machine in place without losing your files. It installs without an internet connection too (offline install <span class="fs-badge fs-vm" data-feature="offline-install" title="Tested 2026-12-17 in Obuntu test VM (real hardware test pending)">VM tested</span>). See <a href="../status/">feature status</a> for full test coverage.</p>
-      </div>
-    </div>
-
-    <div class="dl-hero-box">
-      <div>
-        <strong style="font-size:17px">Recommended ISO for this machine</strong>
-        <p id="dl-hint">Obuntu Intel &amp; AMD 64-bit ISO. Pick another build below if you need ARM64 or Apple silicon.</p>
-      </div>
-      <a class="btn" id="dl-primary" href="https://assets.obuntu.dev/iso/latest/obuntu-26.04.1-amd64.iso" download>Download Obuntu (PC) <span class="sz" data-iso-size="obuntu-26.04.1-amd64.iso">2.6&nbsp;GB</span></a>
-    </div>
-
-    <ul class="dl" aria-label="All ISO and conversion options">
-      <li data-arch="x86">
-        <div><h3>PC or laptop (Intel / AMD)</h3><p>ThinkPads, Dell, Framework and custom desktops. Should also boot in VirtualBox, VMware, Hyper-V and GNOME Boxes (untested).</p></div>
-        <a class="getit" href="https://assets.obuntu.dev/iso/latest/obuntu-26.04.1-amd64.iso" download>Download amd64 ISO <span class="sz" data-iso-size="obuntu-26.04.1-amd64.iso">2.6&nbsp;GB</span></a>
-      </li>
-      <li data-arch="mac">
-        <div><h3>Mac with Apple silicon (VM)</h3><p>M1 to M5 Macs. Use the <a href="#try-native">109&nbsp;KB Try Obuntu Mac app</a> above for one-click boot, or open this ISO directly in UTM, Parallels Desktop or VMware Fusion.</p></div>
-        <a class="getit" href="https://assets.obuntu.dev/iso/latest/obuntu-26.04.1-arm64.iso" download>Download arm64 ISO <span class="sz" data-iso-size="obuntu-26.04.1-arm64.iso">2.8&nbsp;GB</span></a>
-      </li>
-      <li data-arch="arm">
-        <div><h3>ARM64 server or VM</h3><p>Generic 64-bit UEFI ARM servers and VMs (Ampere, Graviton; untested). Snapdragon X laptops aren't supported yet.</p></div>
-        <a class="getit" href="https://assets.obuntu.dev/iso/latest/obuntu-26.04.1-arm64.iso" download>Download arm64 ISO <span class="sz" data-iso-size="obuntu-26.04.1-arm64.iso">2.8&nbsp;GB</span></a>
-      </li>
-      <li id="convert-row">
-        <div>
-          <h3>Convert an existing Ubuntu 26.04 install <span class="fs-badge fs-vm" data-feature="convert-ubuntu" title="Tested 2026-12-17 in Obuntu test VM (real hardware test pending)">VM tested</span></h3>
-          <p>Adds Obuntu's GPG-signed APT repo and installs <code>obuntu-workstation</code> (<code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>quickshell</code> and <code>waypilot-core</code>) so <code>sudo apt upgrade</code> keeps everything current. It keeps your files, browsers, snaps and Ubuntu identity. By default it also removes GNOME and its bundled apps (including LibreOffice and Thunderbird), switches the login screen to greetd and turns on the <code>ufw</code> firewall; untick STRIP_GNOME to keep GNOME. Pick each part interactively, or run it unattended with <code>| sudo bash -s -- --defaults</code>.</p>
-          <div class="term"><pre id="convert">curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/obuntu-customize.sh | sudo bash</pre><button class="copy" type="button" data-copy="convert">Copy</button></div>
-        </div>
-      </li>
-    </ul>
-
-    <div class="bento bento-2" style="margin-top:16px">
-      <article class="cell">
-        <span class="cell-k">VERIFY</span>
-        <h3>Check SHA-256 sums before flashing</h3>
-        <div class="term"><pre id="verify">curl -fLO https://assets.obuntu.dev/iso/latest/SHA256SUMS
-sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button" data-copy="verify">Copy</button></div>
-        <p class="small"><a href="https://assets.obuntu.dev/iso/latest/SHA256SUMS" download>SHA256SUMS (ISOs)</a> · <a href="https://github.com/obuntu-os/obuntu/releases/download/rolling/SHA256SUMS-try-apps" download>SHA256SUMS (Try apps)</a> · <a href="https://github.com/obuntu-os/obuntu/releases/latest/download/obuntu-overlay.tar.gz" download>overlay archive</a> · <a href="https://github.com/obuntu-os/obuntu/releases/latest/download/obuntu-overlay.tar.gz.asc" download>GPG signature</a> · <a href="../obuntu-archive-keyring.gpg" download>signing key</a> · <a href="https://github.com/obuntu-os/obuntu/blob/master/docs/CODE-SIGNING-POLICY.md">Code Signing Policy</a> · <a href="https://github.com/obuntu-os/obuntu/blob/master/LICENSE">MIT Licence</a></p>
-      </article>
-      <article class="cell">
-        <span class="cell-k">BOOTABLE USB</span>
-        <h3>Flash and keep Secure Boot on</h3>
-        <p>Use any 4&nbsp;GB+ USB stick with <a href="https://etcher.balena.io/">balenaEtcher</a> (macOS, Windows, Linux), <a href="https://rufus.ie/">Rufus</a> (Windows), or drop the ISO onto a <a href="https://www.ventoy.net/">Ventoy</a> drive.</p>
-        <p>Leave UEFI Secure Boot on. Internet is optional during install; when online, the installer also installs every available update before first boot. The guided installer sets up keyboard layout, Wi-Fi, your account, your apps and browser, and LUKS2-encrypted LVM with ext4 (default) or optional Btrfs with bootable Snapper rollback snapshots.</p>
-      </article>
-    </div>
-  </section>
-
   <section class="sec" id="installed-share">
     <div class="cta-band">
       <div style="flex:1 1 320px">
         <p class="eyebrow" style="margin:0 0 8px">Just installed Obuntu?</p>
-        <h2>Make your "Just installed" card in 5 seconds.</h2>
+        <h2>Just installed it? Make a card</h2>
         <p>Type your name below to generate a 1200x630 PNG card for X, LinkedIn, Bluesky or Discord. 100% local in your browser with zero tracking.</p>
         <div class="share-inline-row" style="margin-top:14px">
           <label class="vh" for="dl-name">Your name or handle</label>
@@ -231,7 +231,7 @@ sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button"
     <div class="sec-head">
       <div class="sec-head-copy">
         <p class="eyebrow">FAQ</p>
-        <h2>Straight answers.</h2>
+        <h2>Good questions</h2>
       </div>
     </div>
     <details>
@@ -240,7 +240,7 @@ sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button"
     </details>
     <details>
       <summary>Is Obuntu a separate Linux distro?</summary>
-      <p>No. It is genuine Ubuntu 26.04 LTS: we never edit <code>/etc/os-release</code> or replace Ubuntu's kernel or base packages, so scanners match straight to Ubuntu Security Notices. Obuntu adds its own 7 GPG-signed APT packages (<code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>obuntu-workstation</code>, <code>quickshell</code> and <code>waypilot-core</code>) plus APT pins that keep telemetry and GNOME out, so <code>sudo apt upgrade</code> updates both Ubuntu and Obuntu while Ubuntu support, scanner signatures and docs all still apply.</p>
+      <p>Not in the usual sense. The desktop is ours, but Ubuntu 26.04 LTS underneath is left as it comes: we never edit <code>/etc/os-release</code> or replace Ubuntu's kernel or base packages, so scanners match straight to Ubuntu Security Notices. Obuntu adds its own 7 GPG-signed APT packages (<code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>obuntu-workstation</code>, <code>quickshell</code> and <code>waypilot-core</code>) plus APT pins that keep telemetry and GNOME out, so <code>sudo apt upgrade</code> updates both Ubuntu and Obuntu while Ubuntu support, scanner signatures and docs all still apply.</p>
     </details>
     <details>
       <summary>Do snaps, AppImages, printers and normal GUI apps still work?</summary>
