@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""ISO links on the site point at the server that hosts them, and sizes are never typed in by hand."""
+"""Site downloads point at the right server, sizes and versions update themselves, and search data is sound."""
 import importlib.util
+import json
 import pathlib
 import re
 import unittest
+from html import unescape
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("stamp", ROOT / "scripts" / "stamp-iso-sizes.py")
+spec = importlib.util.spec_from_file_location("stamp", ROOT / "scripts" / "stamp-site.py")
 stamp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(stamp)
-PAGES = [ROOT / "site/index.html", ROOT / "site/download/index.html"]
+PAGES = [ROOT / "site/release/index.html", ROOT / "site/download/index.html"]
 
 
 class SiteDownloads(unittest.TestCase):
@@ -31,6 +33,33 @@ class SiteDownloads(unittest.TestCase):
         html = '<i data-iso-size="a.iso">1.9&nbsp;GB</i><i data-iso-size="b.iso">2.0&nbsp;GB</i>'
         self.assertEqual(stamp.stamp(html, {"a.iso": 4_160_000_000}),
                          '<i data-iso-size="a.iso">4.2&nbsp;GB</i><i data-iso-size="b.iso">2.0&nbsp;GB</i>')
+
+    def test_version_is_stamped(self):
+        self.assertEqual(stamp.stamp_version('<b data-obuntu-version>1.0.0</b> "softwareVersion": "1.0.0"', "2.3.4"),
+                         '<b data-obuntu-version>2.3.4</b> "softwareVersion": "2.3.4"')
+
+    def test_search_data(self):
+        """Unique titles, sane lengths, real share cards, valid structured data, canonical pages in the sitemap."""
+        sitemap = (ROOT / "site/sitemap.xml").read_text()
+        titles = set()
+        for page in sorted((ROOT / "site").glob("**/index.html")):
+            rel = page.relative_to(ROOT / "site").parent.as_posix()
+            url = "https://obuntu.dev/" + ("" if rel == "." else rel + "/")
+            html = page.read_text()
+            with self.subTest(page=rel):
+                title = unescape(re.search(r"<title>(.*?)</title>", html)[1])
+                desc = unescape(re.search(r'<meta name="description" content="([^"]*)"', html)[1])
+                self.assertNotIn(title, titles)
+                titles.add(title)
+                self.assertLessEqual(len(title), 62)
+                self.assertTrue(70 <= len(desc) <= 175, len(desc))
+                self.assertEqual(html.count("<h1"), 1)
+                card = re.search(r'property="og:image" content="https://obuntu\.dev/([^"]+)"', html)[1]
+                self.assertTrue((ROOT / "site" / card).is_file(), card)
+                for block in re.findall(r'<script type="application/ld\+json">(.*?)</script>', html, re.S):
+                    json.loads(block)
+                canonical = re.search(r'rel="canonical" href="([^"]+)"', html)[1]
+                self.assertEqual(f"<loc>{url}</loc>" in sitemap, canonical == url)
 
 
 if __name__ == "__main__":
