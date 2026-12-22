@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# obuntu-restart-windows: restart straight into Windows, once (dual-boot computers).
+#   obuntu-restart-windows           choose Windows for the next start only, then restart
+#   obuntu-restart-windows ready     exit 0 when the firmware has a Windows entry
+#   obuntu-restart-windows set-next  (root) only choose Windows for the next start
+# The firmware starts Windows itself, without going through Obuntu's boot menu, so BitLocker sees the
+# start it expects and does not ask for the recovery key.
+set -euo pipefail
+
+windows_entry() {
+  command -v efibootmgr >/dev/null 2>&1 || return 0
+  LC_ALL=C efibootmgr 2>/dev/null | sed -nE 's/^Boot([0-9A-Fa-f]{4})\*? Windows Boot Manager([[:space:]].*)?$/\1/p' | head -n 1
+}
+
+no_windows() {
+  echo "obuntu-restart-windows: this computer's firmware has no Windows entry" >&2
+  exit 1
+}
+
+case "${1:-now}" in
+  ready) [[ -n "$(windows_entry)" ]] ;;
+  set-next)
+    [[ ${EUID} -eq 0 ]] || { echo "obuntu-restart-windows: set-next needs root" >&2; exit 1; }
+    id="$(windows_entry)"
+    [[ -n "${id}" ]] || no_windows
+    efibootmgr --quiet --bootnext "${id}"
+    ;;
+  now)
+    [[ -n "$(windows_entry)" ]] || no_windows
+    if [[ ${EUID} -eq 0 ]]; then "$0" set-next; else pkexec /usr/local/bin/obuntu-restart-windows set-next; fi
+    systemctl reboot
+    ;;
+  -h|--help) sed -n '2,7s/^# \{0,1\}//p' "$0" ;;
+  *) echo "usage: obuntu-restart-windows [ready|set-next]" >&2; exit 2 ;;
+esac

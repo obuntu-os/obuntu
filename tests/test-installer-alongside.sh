@@ -11,7 +11,10 @@ trap 'rm -rf "${WORK}"' EXIT
 pass() { echo "  [PASS] $*"; }
 fail() { echo "  [FAIL] $*" >&2; exit 1; }
 command -v sfdisk >/dev/null 2>&1 || PATH="${PATH}:/usr/sbin:/sbin"
-command -v sfdisk >/dev/null 2>&1 || { echo "  [SKIP] sfdisk not installed"; exit 0; }
+command -v sfdisk >/dev/null 2>&1 || {
+  [[ -z "${CI:-}" ]] || fail "sfdisk is missing, so none of these checks would run (install fdisk)"
+  echo "  [SKIP] sfdisk not installed"; exit 0
+}
 
 export OBUNTU_INSTALLER_DRY_RUN=1 OBUNTU_GUM=none TERM=dumb
 export OBUNTU_INSTALLER_LOG="${WORK}/installer.log" OBUNTU_AUTOINSTALL="${WORK}/autoinstall.yaml"
@@ -56,10 +59,16 @@ want "$(info "${WORK}/blank.img")" 'not d["available"] and not d["windows"]' && 
 want "$(info "${WORK}/noesp.img")" 'not d["available"] and "EFI" in d["reason"]' && pass "no EFI partition: refused" || fail "noesp"
 want "$(info "${WORK}/mbr.img")" 'not d["available"] and "MBR" in d["reason"]' && pass "MBR drive: refused" || fail "mbr"
 want "$(info "${WORK}/blank.img")" 'not d["unreadable"] and "no partitions" in d["reason"]' && pass "blank drive is called empty" || fail "blank reason"
+truncate -s 64M "${WORK}/wholefs.img" && mkfs.ext4 -q -F "${WORK}/wholefs.img"
+want "$(info "${WORK}/wholefs.img")" 'not d["available"] and "has files on it" in d["reason"]' \
+  && pass "a drive formatted without partitions is not called empty" || fail "whole-drive filesystem"
 mkdir -p "${WORK}/nosf"; printf '#!/bin/sh\nexit 127\n' >"${WORK}/nosf/sfdisk"; chmod +x "${WORK}/nosf/sfdisk"
 want "$(PATH="${WORK}/nosf:${PATH}" info "${WORK}/full.img")" 'd["unreadable"] and not d["available"] and "could not be read" in d["reason"]' \
   && pass "sfdisk failing is never reported as an empty drive" || fail "failing sfdisk"
 want "$(info /dev/does-not-exist)" 'not d["available"] and d["unreadable"] and "could not be read" in d["reason"]' && pass "unreadable drive: refused" || fail "missing drive"
+
+[[ "$(grep -c 'linux .*autoinstall' "${ROOT_DIR}/iso/grub/grub.cfg")" == "$(grep -c 'linux .*autoinstall.* subiquity-storage-version=2 ' "${ROOT_DIR}/iso/grub/grub.cfg")" ]] \
+  && pass "every guided boot entry lets the installer use free space" || fail "a boot entry lacks subiquity-storage-version=2"
 
 echo "--- Guided install, alongside ---"
 answers() { # disk mode, then the rest
@@ -145,6 +154,36 @@ grep -q 'fs-uuid --set=root 1A2B-3C4D' "${WORK}/entry.cfg" && grep -q 'chainload
 if command -v grub-script-check >/dev/null 2>&1; then
   grub-script-check "${WORK}/entry.cfg" && pass "entry passes grub-script-check" || fail "entry rejected by GRUB"
 fi
+grep -qx 'menuentry "Windows" --class windows --class os {' "${WORK}/entry.cfg" && grep -qx 'menu=ok' "${WORK}/t2/etc/obuntu/dual-boot" \
+  && grep -qx 'bitlocker=no' "${WORK}/t2/etc/obuntu/dual-boot" && pass "success recorded for the first login" || fail "state file"
+grep -qx 'GRUB_DISABLE_OS_PROBER=true' "${WORK}/t2/etc/default/grub.d/95-obuntu-dual-boot.cfg" && pass "os-prober can't list Windows twice" || fail "os-prober"
+[[ "$(sed -n 3p "${WORK}/t2/etc/adjtime")" == "LOCAL" ]] && pass "clock kept in local time, like Windows" || fail "adjtime"
+mkdir -p "${WORK}/t3/boot/efi/EFI/Microsoft/Boot"; touch "${WORK}/t3/boot/efi/EFI/Microsoft/Boot/bootmgfw.efi"
+OBUNTU_FAKE_BITLOCKER=1 OBUNTU_ESP_UUID=1A2B-3C4D sh "${MENU}" "${WORK}/t3"
+grep -q 'may ask for the BitLocker recovery key' "${WORK}/t3/etc/grub.d/42_obuntu_windows" && grep -qx 'bitlocker=yes' "${WORK}/t3/etc/obuntu/dual-boot" \
+  && pass "BitLocker: the entry warns about the recovery key" || fail "BitLocker entry"
 OBUNTU_ESP_UUID='$(reboot)' sh "${MENU}" "${WORK}/t2" 2>/dev/null && fail "accepted a bad UUID" || pass "bad UUID refused"
+grep -qx 'menu=failed' "${WORK}/t2/etc/obuntu/dual-boot" && pass "failure recorded for the first login" || fail "failure not recorded"
+# The first-login text for each outcome (the function alone; the rest of the script needs a desktop)
+note="$(sed -n '/^windows_note() {/,/^}/p' "${ROOT_DIR}/overlay/usr/local/bin/obuntu-first-boot")"
+say() { bash -c "${note}"$'\nwindows_note' ; }
+[[ "$(OBUNTU_DUAL_BOOT_FILE="${WORK}/t2/etc/obuntu/dual-boot" say)" == *"could not be added"* ]] && pass "first login: explains a failed menu entry" || fail "failed note"
+[[ "$(OBUNTU_DUAL_BOOT_FILE="${WORK}/t3/etc/obuntu/dual-boot" say)" == *"Pick it in the menu"*"recovery key"* ]] && pass "first login: how to start Windows" || fail "ok note"
+[[ -z "$(OBUNTU_DUAL_BOOT_FILE="${WORK}/none" say)" ]] && pass "first login: silent without Windows" || fail "note without Windows"
+
+echo "--- Restart into Windows ---"
+RW="${ROOT_DIR}/overlay/usr/local/bin/obuntu-restart-windows"
+mkdir -p "${WORK}/fw"
+firmware() { printf '#!/bin/sh\n[ $# -eq 0 ] || { echo "$*" >>"%s"; exit 0; }\ncat <<X\n%s\nX\n' "${WORK}/fw.log" "$1" >"${WORK}/fw/efibootmgr"; chmod +x "${WORK}/fw/efibootmgr"; }
+printf '#!/bin/sh\nshift; echo "pkexec $*" >>"%s"\n' "${WORK}/fw.log" >"${WORK}/fw/pkexec"
+printf '#!/bin/sh\necho "systemctl $*" >>"%s"\n' "${WORK}/fw.log" >"${WORK}/fw/systemctl"
+chmod +x "${WORK}/fw/pkexec" "${WORK}/fw/systemctl"
+rw() { PATH="${WORK}/fw:${PATH}" bash "${RW}" "$@"; }
+firmware $'BootCurrent: 0001\nBoot0001* Ubuntu\tHD(1)\nBoot0002* My Windows Boot Manager copy\tHD(2)'
+rw ready && fail "found Windows without an entry" || pass "no Windows entry: hidden from the menu"
+rw 2>/dev/null && fail "restarted without Windows" || [[ ! -e "${WORK}/fw.log" ]] && pass "no Windows entry: does not restart" || fail "did something"
+firmware $'BootCurrent: 0001\nBoot0001* Ubuntu\tHD(1)\nBoot000A* Windows Boot Manager\tHD(1,GPT)/File(bootmgfw.efi)'
+rw ready && pass "Windows entry found" || fail "entry not found"
+rw && [[ "$(tail -n 1 "${WORK}/fw.log")" == "systemctl reboot" ]] && grep -qE 'set-next|bootnext 000A' "${WORK}/fw.log" && pass "chooses Windows once, then restarts" || fail "restart"
 
 echo "=== INSTALL ALONGSIDE TESTS PASSED ==="
