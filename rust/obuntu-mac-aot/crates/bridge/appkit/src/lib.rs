@@ -5,6 +5,7 @@ pub mod app;
 pub mod appkit_ext;
 pub mod color;
 pub mod constants;
+pub mod cursor;
 pub mod events;
 pub mod extra_classes;
 pub mod extra_controls;

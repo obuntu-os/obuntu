@@ -664,6 +664,9 @@ extern "C" fn win_send_event(win: *mut c_void, _: *const c_char, ev: *mut c_void
                 send(if r.is_null() { win } else { r }, sel, ev as usize);
             }
             update_tracking_areas(win, ev);
+            let (x, y) = location_in_window(ev);
+            let at = CGPoint { x, y };
+            crate::cursor::pointer_moved(call_hit_test(frame_view(win), at), at);
         }
         MOUSE_ENTERED | MOUSE_EXITED => update_tracking_areas(win, ev),
         _ => {}

@@ -69,6 +69,7 @@ struct GlobalIds {
     shm: Option<(u32, u32)>,
     xdg_wm_base: Option<(u32, u32)>,
     seat: Option<(u32, u32)>,
+    cursor_shapes: Option<(u32, u32)>,
 }
 
 #[derive(Default)]
@@ -76,6 +77,7 @@ struct WlIds {
     registry: u32, compositor: u32, shm: u32, xdg_wm_base: u32,
     seat: u32, pointer: u32, keyboard: u32, surface: u32,
     xdg_surface: u32, xdg_toplevel: u32, shm_pool: u32, buffer: u32,
+    cursor_shapes: u32, cursor_device: u32,
 }
 
 /// How small and how large a window may be, in pixels; 0 is no limit.
@@ -108,6 +110,47 @@ pub struct NativeWaylandWindow {
     /// The user is dragging an edge (`xdg_toplevel` state `resizing`), pending and current.
     pending_resizing: bool, pub resizing: bool,
     pub configured: bool, pub closed: bool, buffer_busy: bool, last_frame: Instant,
+    /// Serial of the pointer's last entry, while it is inside, and the cursor given to it.
+    pointer_serial: Option<u32>, cursor_shown: Option<Cursor>,
+}
+
+/// What the pointer looks like, with the numbers of `wp_cursor_shape_device_v1`.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cursor {
+    Hidden = 0,
+    Arrow = 1,
+    ContextMenu = 2,
+    PointingHand = 4,
+    Crosshair = 8,
+    Text = 9,
+    VerticalText = 10,
+    Link = 11,
+    Copy = 12,
+    NotAllowed = 15,
+    OpenHand = 16,
+    ClosedHand = 17,
+    Right = 18,
+    Up = 19,
+    Down = 22,
+    Left = 25,
+    LeftRight = 26,
+    UpDown = 27,
+    DiagonalUp = 28,
+    DiagonalDown = 29,
+    ZoomIn = 33,
+    ZoomOut = 34,
+}
+
+static CURSOR: std::sync::Mutex<Cursor> = std::sync::Mutex::new(Cursor::Arrow);
+
+/// Sets how the pointer looks over this app's windows, from the next event pump on.
+pub fn set_cursor(c: Cursor) {
+    *CURSOR.lock().unwrap() = c;
+}
+
+pub fn cursor() -> Cursor {
+    *CURSOR.lock().unwrap()
 }
 
 static APP_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -170,6 +213,8 @@ impl NativeWaylandWindow {
             closed: false,
             buffer_busy: false,
             last_frame: Instant::now(),
+            pointer_serial: None,
+            cursor_shown: None,
         };
         win.bind_globals()?;
         win.setup_xdg_surface(title)?;
@@ -222,6 +267,7 @@ impl NativeWaylandWindow {
                                 "wl_shm" => globals.shm = Some((name, ver.min(1))),
                                 "xdg_wm_base" => globals.xdg_wm_base = Some((name, ver.min(2))),
                                 "wl_seat" => globals.seat = Some((name, ver.min(5))),
+                                "wp_cursor_shape_manager_v1" => globals.cursor_shapes = Some((name, 1)),
                                 _ => {}
                             }
                         }
@@ -239,6 +285,9 @@ impl NativeWaylandWindow {
         self.ids.xdg_wm_base = self.bind_global(xn, "xdg_wm_base", xv)?;
         if let Some((seat_n, seat_v)) = globals.seat {
             self.ids.seat = self.bind_global(seat_n, "wl_seat", seat_v)?;
+        }
+        if let Some((n, v)) = globals.cursor_shapes {
+            self.ids.cursor_shapes = self.bind_global(n, "wp_cursor_shape_manager_v1", v)?;
         }
         Ok(())
     }
@@ -362,7 +411,28 @@ impl NativeWaylandWindow {
         Ok(())
     }
 
+    /// Gives the pointer the app's current cursor while it is inside this window.
+    fn show_cursor(&mut self) -> Result<(), String> {
+        let (Some(serial), want) = (self.pointer_serial, cursor()) else { return Ok(()) };
+        if self.cursor_shown == Some(want) {
+            return Ok(());
+        }
+        if want == Cursor::Hidden {
+            let mut hide = WireEncoder::new(self.ids.pointer, WL_POINTER_SET_CURSOR);
+            hide.push_u32(serial).push_u32(0).push_u32(0).push_u32(0);
+            self.send(hide)?;
+        } else if self.ids.cursor_device != 0 {
+            const SET_SHAPE: u16 = 1;
+            let mut shape = WireEncoder::new(self.ids.cursor_device, SET_SHAPE);
+            shape.push_u32(serial).push_u32(want as u32);
+            self.send(shape)?;
+        }
+        self.cursor_shown = Some(want);
+        Ok(())
+    }
+
     pub fn pump_events(&mut self, timeout_ms: i32) -> Result<Vec<WaylandEvent>, String> {
+        self.show_cursor()?;
         let mut events = Vec::new();
         if !poll_readable(self.stream.as_raw_fd(), timeout_ms).map_err(|e| format!("poll: {e}"))? {
             return Ok(events);
@@ -430,6 +500,13 @@ impl NativeWaylandWindow {
                 let mut gp = WireEncoder::new(self.ids.seat, WL_SEAT_GET_POINTER);
                 gp.push_u32(self.ids.pointer);
                 let _ = self.send(gp);
+                if self.ids.cursor_shapes != 0 {
+                    const GET_POINTER: u16 = 1;
+                    self.ids.cursor_device = self.alloc_id();
+                    let mut gd = WireEncoder::new(self.ids.cursor_shapes, GET_POINTER);
+                    gd.push_u32(self.ids.cursor_device).push_u32(self.ids.pointer);
+                    let _ = self.send(gd);
+                }
             }
             if (caps & WL_SEAT_CAP_KEYBOARD) != 0 && self.ids.keyboard == 0 {
                 self.ids.keyboard = self.alloc_id();
@@ -440,12 +517,18 @@ impl NativeWaylandWindow {
         } else if self.ids.pointer != 0 && msg.object_id == self.ids.pointer {
             match msg.opcode {
                 WL_POINTER_EV_ENTER => {
-                    let (_serial, _surface) = (r.read_u32(), r.read_u32());
+                    let (serial, _surface) = (r.read_u32(), r.read_u32());
+                    // The pointer has no shape of ours until we give it one.
+                    self.pointer_serial = serial;
+                    self.cursor_shown = None;
                     if let (Some(x), Some(y)) = (r.read_fixed(), r.read_fixed()) {
                         events.push(WaylandEvent::PointerEnter { x, y });
                     }
                 }
-                WL_POINTER_EV_LEAVE => events.push(WaylandEvent::PointerLeave),
+                WL_POINTER_EV_LEAVE => {
+                    self.pointer_serial = None;
+                    events.push(WaylandEvent::PointerLeave);
+                }
                 WL_POINTER_EV_MOTION => {
                     let _ = r.read_u32();
                     if let (Some(x), Some(y)) = (r.read_fixed(), r.read_fixed()) {

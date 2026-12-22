@@ -161,7 +161,6 @@ static SHARED_WORKSPACE: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_APPEARANCE: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_GL_CONTEXT: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_GFX_CONTEXT: AtomicUsize = AtomicUsize::new(0);
-static ARROW_CURSOR: AtomicUsize = AtomicUsize::new(0);
 static SYSTEM_STATUS_BAR: AtomicUsize = AtomicUsize::new(0);
 static DEFAULT_PARAGRAPH_STYLE: AtomicUsize = AtomicUsize::new(0);
 
@@ -1119,9 +1118,6 @@ extern "C" fn ta_options(obj: *mut c_void, _: *const c_char, _: usize, _: usize,
 extern "C" fn ta_owner(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().tracking_areas.get(&(obj as usize)).map(|v| v.2).unwrap_or(0) as *mut c_void
 }
-extern "C" fn cursor_singleton(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    singleton(&ARROW_CURSOR, b"NSCursor\0")
-}
 
 // --- NSBezierPath / NSAffineTransform / NSGraphicsContext ---
 
@@ -1488,18 +1484,6 @@ pub fn register_extra_classes(
     add_method(tracking_area, "owner", ta_owner as *const c_void);
 
     let cursor = reg_class("NSCursor", ns_obj);
-    for sel in [
-        "arrowCursor", "IBeamCursor", "pointingHandCursor", "closedHandCursor",
-        "openHandCursor", "crosshairCursor", "resizeLeftRightCursor", "resizeUpDownCursor",
-        "currentCursor",
-    ] {
-        add_class_method(cursor, sel, cursor_singleton as *const c_void);
-    }
-    add_class_method(cursor, "hide", noop_method as *const c_void);
-    add_class_method(cursor, "unhide", noop_method as *const c_void);
-    add_class_method(cursor, "pop", noop_method as *const c_void);
-    add_method(cursor, "set", noop_method as *const c_void);
-    add_method(cursor, "push", noop_method as *const c_void);
 
     let bezier = reg_class("NSBezierPath", ns_obj);
     add_class_method(bezier, "bezierPath", bezier_new as *const c_void);

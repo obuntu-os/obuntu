@@ -655,4 +655,5 @@ pub fn register() {
     let running = class("NSRunningApplication");
     add_method(running, "executableArchitecture", running_app_arch as *const c_void);
     crate::running_apps::register();
+    crate::cursor::register();
 }
