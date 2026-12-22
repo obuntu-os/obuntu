@@ -3208,7 +3208,7 @@ Scope {
                         Layout.fillWidth: true
                         Layout.topMargin: 6
                         wrapMode: Text.WordWrap
-                        text: "Keys: Super+L layout · Super+Ctrl+arrows snap · Super+T float · Super+G tabs · Super+F fullscreen"
+                        text: "Keys: Super+Shift+L layout · Super+Ctrl+arrows snap · Super+T float · Super+G tabs · Super+F fullscreen"
                         color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
                     }
                 }
