@@ -3,10 +3,13 @@ name = "obuntu-bridge-security"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Security.framework, CommonCrypto, and CryptoKit bridge backed directly by OpenSSL 3 (libcrypto.so.3) and libsecret"
+description = "Security.framework and CommonCrypto over OpenSSL 3 (libcrypto.so.3) and the Secret Service (libsecret)"
 
 [dependencies]
 obuntu-abi-darwin = { path = "../../abi/darwin" }
+obuntu-abi-objc = { path = "../../abi/objc" }
+obuntu-abi-foundation = { path = "../../abi/foundation" }
+obuntu-macho = { path = "../../core/macho" }
 
 [lints]
 workspace = true

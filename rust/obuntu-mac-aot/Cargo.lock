@@ -101,6 +101,9 @@ name = "obuntu-bridge-security"
 version = "0.1.0"
 dependencies = [
  "obuntu-abi-darwin",
+ "obuntu-abi-foundation",
+ "obuntu-abi-objc",
+ "obuntu-macho",
 ]
 
 [[package]]
