@@ -1,7 +1,7 @@
 {
   "source": "tesseract",
-  "status": "trial",
-  "approved_by": "",
+  "status": "approved",
+  "approved_by": "owner via PR #206",
   "archive_version": "5.5.0-1build1",
   "anchor_esm_version": "5.5.0-1ubuntu0.1~esm2",
   "respin": 1,
