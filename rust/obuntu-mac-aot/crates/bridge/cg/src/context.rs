@@ -4,6 +4,8 @@ pub use crate::types::{
     CGAffineTransform, CGColor, CGColorSpace, CGImage, CGPoint, CGRect, CGSize, GState,
 };
 
+use crate::raster::{FillRule, StrokeStyle, Subpath};
+
 #[derive(Debug, Clone, Copy)]
 enum PathCmd {
     MoveTo(f64, f64),
@@ -88,7 +90,7 @@ impl CGContext {
     pub fn restore_gstate(&mut self) { if let Some(s) = self.gstate_stack.pop() { self.gstate = s; } }
     pub fn set_rgb_fill_color(&mut self, r: f32, g: f32, b: f32, a: f32) { self.gstate.fill_color = [r, g, b, a]; }
     pub fn set_rgb_stroke_color(&mut self, r: f32, g: f32, b: f32, a: f32) { self.gstate.stroke_color = [r, g, b, a]; }
-    pub fn set_line_width(&mut self, w: f64) { self.gstate.line_width = w.max(0.5); }
+    pub fn set_line_width(&mut self, w: f64) { self.gstate.line_width = w.max(0.0); }
     pub fn set_alpha(&mut self, a: f32) { self.gstate.alpha = a.clamp(0.0, 1.0); }
 
     pub fn concat_ctm(&mut self, transform: CGAffineTransform) {
@@ -142,16 +144,16 @@ impl CGContext {
 
     pub fn draw_path(&mut self, mode: i32) {
         // kCGPathFill=0, kCGPathEOFill=1, kCGPathStroke=2, kCGPathFillStroke=3, kCGPathEOFillStroke=4
+        let rule = if matches!(mode, 1 | 4) { FillRule::EvenOdd } else { FillRule::NonZero };
         match mode {
-            0 | 1 => self.fill_path(),
             2 => self.stroke_path(),
             3 | 4 => {
                 let saved = self.path.clone();
-                self.fill_path();
+                self.fill_path_with_rule(rule);
                 self.path = saved;
                 self.stroke_path();
             }
-            _ => self.fill_path(),
+            _ => self.fill_path_with_rule(rule),
         }
     }
 
@@ -456,7 +458,7 @@ impl CGContext {
     }
 
     pub fn fill_rounded_rect(&mut self, rect: CGRect, radius: f64) {
-        let r = radius.min(rect.size.width * 0.5).min(rect.size.height * 0.5).max(0.0);
+        let r = radius.min(rect.size.width * 0.5).min(rect.size.height * 0.5).max(0.0) * self.scale();
         if r <= 0.5 {
             self.fill_rect(rect);
             return;
@@ -503,63 +505,62 @@ impl CGContext {
     pub fn add_line_to(&mut self, x: f64, y: f64) { self.path.push(PathCmd::LineTo(x, y)); }
     pub fn close_path(&mut self) { self.path.push(PathCmd::Close); }
 
-    pub fn stroke_path(&mut self) {
-        let cmds = std::mem::take(&mut self.path);
-        let color = self.gstate.stroke_color;
-        let radius = (self.gstate.line_width * 0.5).max(0.5);
-        let mut start = None;
-        let mut cur = None;
-        for cmd in cmds {
+    /// How many device pixels one unit is.
+    pub fn scale(&self) -> f64 {
+        let m = &self.gstate.ctm;
+        (m.a * m.d - m.b * m.c).abs().sqrt()
+    }
+
+    /// Takes the current path, in device pixels.
+    fn take_device_path(&mut self) -> Vec<Subpath> {
+        let mut out: Vec<Subpath> = Vec::new();
+        for cmd in std::mem::take(&mut self.path) {
             match cmd {
-                PathCmd::MoveTo(x, y) => {
-                    let p = self.gstate.ctm.apply(x, y);
-                    start = Some(p);
-                    cur = Some(p);
-                }
+                PathCmd::MoveTo(x, y) => out.push(Subpath { points: vec![self.gstate.ctm.apply(x, y)], closed: false }),
                 PathCmd::LineTo(x, y) => {
-                    let next = self.gstate.ctm.apply(x, y);
-                    if let Some(prev) = cur { self.draw_segment(prev, next, radius, color); }
-                    cur = Some(next);
+                    let p = self.gstate.ctm.apply(x, y);
+                    match out.last_mut() {
+                        // After a close, drawing goes on from the subpath's start.
+                        Some(s) if s.closed => {
+                            let start = s.points[0];
+                            out.push(Subpath { points: vec![start, p], closed: false });
+                        }
+                        Some(s) => s.points.push(p),
+                        None => out.push(Subpath { points: vec![p], closed: false }),
+                    }
                 }
                 PathCmd::Close => {
-                    if let (Some(prev), Some(st)) = (cur, start) { self.draw_segment(prev, st, radius, color); }
-                    cur = start;
+                    if let Some(s) = out.last_mut() {
+                        s.closed = true;
+                    }
                 }
             }
         }
+        out
+    }
+
+    fn fill_polygons(&mut self, polygons: &[Subpath], rule: FillRule, color: [f32; 4]) {
+        let (w, h) = (self.width, self.height);
+        crate::raster::fill(polygons, rule, w, h, |x, y, c| self.blend_pixel(x, y, color, c));
+    }
+
+    pub fn stroke_path(&mut self) {
+        let path = self.take_device_path();
+        let g = &self.gstate;
+        // The thinnest line is one device pixel.
+        let style = StrokeStyle { width: (g.line_width * self.scale()).max(1.0), cap: g.line_cap, join: g.line_join, miter_limit: g.miter_limit };
+        let color = g.stroke_color;
+        self.fill_polygons(&crate::raster::stroke_outline(&path, style), FillRule::NonZero, color);
     }
 
     pub fn fill_path(&mut self) {
-        let cmds = std::mem::take(&mut self.path);
-        let mut pts = Vec::new();
-        for cmd in cmds {
-            match cmd {
-                PathCmd::MoveTo(x, y) | PathCmd::LineTo(x, y) => pts.push(self.gstate.ctm.apply(x, y)),
-                PathCmd::Close => {}
-            }
-        }
-        if pts.len() < 3 { return; }
-        let min_y = pts.iter().map(|p| p.1).fold(f64::INFINITY, f64::min).floor() as i32;
-        let max_y = pts.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max).ceil() as i32;
+        self.fill_path_with_rule(FillRule::NonZero);
+    }
+
+    pub fn fill_path_with_rule(&mut self, rule: FillRule) {
+        let path = self.take_device_path();
         let color = self.gstate.fill_color;
-        let mut xs = Vec::new();
-        for y in min_y.max(0)..max_y.min(self.height as i32) {
-            let fy = y as f64 + 0.5;
-            xs.clear();
-            for i in 0..pts.len() {
-                let (x0, y0) = pts[i];
-                let (x1, y1) = pts[(i + 1) % pts.len()];
-                if (y0 <= fy && y1 > fy) || (y1 <= fy && y0 > fy) {
-                    xs.push(x0 + (fy - y0) * (x1 - x0) / (y1 - y0));
-                }
-            }
-            xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-            for pair in xs.chunks_exact(2) {
-                for x in (pair[0].floor() as i32).max(0)..(pair[1].ceil() as i32).min(self.width as i32) {
-                    self.blend_pixel(x, y, color, 1.0);
-                }
-            }
-        }
+        self.fill_polygons(&path, rule, color);
     }
 
     pub fn draw_image(&mut self, rect: CGRect, img: &CGImage) {
@@ -605,23 +606,6 @@ impl CGContext {
         let ix1 = (x0.max(x1).ceil() as i32).min(self.width as i32);
         let iy1 = (y0.max(y1).ceil() as i32).min(self.height as i32);
         (ix0, iy0, ix1, iy1)
-    }
-
-    fn draw_segment(&mut self, p0: (f64, f64), p1: (f64, f64), radius: f64, color: [f32; 4]) {
-        let steps = ((p1.0 - p0.0).hypot(p1.1 - p0.1).ceil() as i32).max(1);
-        let r_i = radius.ceil() as i32;
-        for i in 0..=steps {
-            let t = i as f64 / steps as f64;
-            let cx = p0.0 + (p1.0 - p0.0) * t;
-            let cy = p0.1 + (p1.1 - p0.1) * t;
-            for dy in -r_i..=r_i {
-                for dx in -r_i..=r_i {
-                    if ((dx * dx + dy * dy) as f64).sqrt() <= radius {
-                        self.blend_pixel(cx.round() as i32 + dx, cy.round() as i32 + dy, color, 1.0);
-                    }
-                }
-            }
-        }
     }
 }
 
