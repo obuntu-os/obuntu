@@ -135,6 +135,7 @@ class MainActivity : FragmentActivity() {
                                     statusDetail = statusDetail,
                                     nativeInfo = nativeInfo,
                                     card = activeCard,
+                                    hostId = host.deviceId,
                                     onAnswer = { card, decision, scopes, rememberChoice ->
                                         runCatching {
                                             val api = buildApi(host)

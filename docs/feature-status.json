@@ -830,9 +830,16 @@
       "verified": "In the test VM, obuntu-screensaver on + preview displayed the obuntu-screensaver layer, both keyboard input and real multi-step pointer movement dismissed it, and off turned it back off."
     },
     {
+      "id": "keep-awake-no-lock",
+      "name": "Don't lock while an app is open",
+      "description": "Keep-Awake can also keep the screen on and unlocked while a chosen app has an open window and the PC is plugged in. Off until you choose an app; Super+L and closing the lid still lock, and an organisation lock policy always wins.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
       "id": "lock-screen-keyboard-ai-pause",
       "name": "Lock screen always gets the keyboard; AI control pauses while locked",
-      "description": "When the screen locks (idle, lid, Super+Ctrl+L, the Lock button), every Obuntu popup closes (launcher, panels, menus, dock previews, bar and dock keyboard mode, screensaver) and nothing of Obuntu's holds the keyboard or catches clicks, so the password you type always reaches the lock screen. Approval and password cards keep their pending state and take the keyboard back a moment after you unlock. AI control pauses the moment the screen locks instead of being stopped: computer actions (Pilot, MCP agents, obuntu-computer, private-password typing) are refused with \"paused: screen locked\" and never type into the lock screen, the Pilot waits with \"Paused: screen locked\" on its pill and carries on a few seconds after you unlock. Idle lock is never held off by AI activity unless you turn on \"Don't lock while an AI agent is actively working\" (off by default, at most 30 minutes, never with the lid closed, ignored under an organisation lock timeout; obuntu-idle-lock). Tested with unit tests, an offscreen shell test and the real hyprlock in the practice VM.",
+      "description": "When the screen locks (idle, lid, Super+L, the Lock button), every Obuntu popup closes (launcher, panels, menus, dock previews, bar and dock keyboard mode, screensaver) and nothing of Obuntu's holds the keyboard or catches clicks, so the password you type always reaches the lock screen. Approval and password cards keep their pending state and take the keyboard back a moment after you unlock. AI control pauses the moment the screen locks instead of being stopped: computer actions (Pilot, MCP agents, obuntu-computer, private-password typing) are refused with \"paused: screen locked\" and never type into the lock screen, the Pilot waits with \"Paused: screen locked\" on its pill and carries on a few seconds after you unlock. Idle lock is never held off by AI activity unless you turn on \"Don't lock while an AI agent is actively working\" (off by default, at most 30 minutes, never with the lid closed, ignored under an organisation lock timeout; obuntu-idle-lock). Tested with unit tests, an offscreen shell test and the real hyprlock in the practice VM.",
       "area": "Security",
       "status": "tested",
       "tested_on": "2026-12-17",
@@ -1048,6 +1055,13 @@
       "tested_on": "2026-12-17",
       "hardware": "precision-7680",
       "verified": "tests/test-connect-remote.sh passed 5/5 SMB/SFTP/SSH connection tests."
+    },
+    {
+      "id": "mac-app-compatibility",
+      "name": "Mac app compatibility",
+      "description": "Optional obuntu-mac package: runs macOS apps natively, with no virtual machine and no Wine. The Mac program's own Intel (x86_64) code runs directly on the CPU, and Obuntu supplies its own Rust implementation of the macOS libraries it uses (no third-party code; Ubuntu system libraries such as LLVM libc++ are used where Apple's ABI matches). Opens Mac .pkg/.dmg installers itself, loads Mac programs and their frameworks like macOS does, and sends web links to your default browser. Not installed by default: tick it in the installer or add it later from Apps › Get apps › Mac apps (remove it from Remove). Intel/AMD PCs only. Work in progress: real Spotify and Teams Mac programs load and run their own start-up code, but no Mac app opens a window yet.",
+      "area": "Apps",
+      "status": "experimental"
     },
     {
       "id": "remote-desktop-gliff",
@@ -1989,12 +2003,19 @@
     {
       "id": "universal-copy-paste",
       "name": "Universal copy/paste",
-      "description": "Super+C / Super+V copy and paste in any app, including terminals.",
+      "description": "Super+C copies and Super+Shift+V pastes in any app, including terminals.",
       "area": "Desktop",
       "status": "tested",
       "tested_on": "2026-12-17",
       "hardware": "obuntu-vm",
       "verified": "In the test VM, Hyprland Super+C/Super+V bindings (sendshortcut CTRL/SHIFT,Insert,) and obuntu-migrate terminal bindings worked live: clipboard-only Super+V (primary cleared) and Super+C copy verified via kernel uinput in Foot, and Super+C/Super+V verified live in Ghostty with ghostty +validate-config and foot --check-config passing."
+    },
+    {
+      "id": "super-v-clipboard",
+      "name": "Super+V clipboard history",
+      "description": "Super+V in any app opens your clipboard history; pick an item and it is pasted where you were typing. Press Super+V twice to paste the newest.",
+      "area": "Desktop",
+      "status": "experimental"
     },
     {
       "id": "window-groups",

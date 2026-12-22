@@ -223,9 +223,21 @@ def runtime_binaries(dsc_text):
     out = []
     for line in (sec.group(1).splitlines() if sec else []):
         f = line.split()
-        if len(f) >= 2 and f[1] == "deb" and not re.search(r"-(dev|doc|dbg|dbgsym|examples)$", f[0]):
+        if len(f) >= 2 and f[1] == "deb" and not re.search(r"-(dev|doc|doc-html|dbg|dbgsym|examples)$", f[0]):
             out.append(f[0])
     return sorted(out)
+
+
+def ubuntu_dsc(source, archive_version, fetch_fn=fetch):
+    """Text of Ubuntu's .dsc for this exact version, or None when the archive does not have it."""
+    ver = archive_version.split(":", 1)[-1]
+    prefix = source[:4] if source.startswith("lib") else source[0]
+    for comp in ("main", "universe"):
+        try:
+            return fetch_fn(f"http://archive.ubuntu.com/ubuntu/pool/{comp}/{prefix}/{source}/{source}_{ver}.dsc").decode()
+        except Exception:
+            continue
+    return None
 
 
 def ubuntu_source(source, archive_version, dest, fetch_fn=fetch):

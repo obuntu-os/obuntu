@@ -52,6 +52,11 @@ def get(url):
         time.sleep(3 * (attempt + 1))
 
 
+# Upstreams whose own git web sometimes answers with a bot check: the same commits from their
+# official GitHub mirror.
+MIRRORS = {"https://git.ffmpeg.org/gitweb/ffmpeg.git": "https://github.com/FFmpeg/FFmpeg"}
+
+
 def patch_url(commit_url):
     """A commit page -> the URL of its plain patch.
 
@@ -59,6 +64,10 @@ def patch_url(commit_url):
     ;a=commit;h=<sha>) -> .../patch/<sha>, cgit: /commit/?id=<sha> -> /patch/?id=<sha>: on those hosts
     "<sha>.patch" is not a patch but an HTML page (git.ffmpeg.org serves a bot check that differs on
     every request, so its sha256 never matched again at build time)."""
+    for web, mirror in MIRRORS.items():         # official GitHub mirrors: stable patches, no bot check
+        m = re.match(re.escape(web) + r"/commit/([0-9a-fA-F]{7,40})(?:\.patch)?$", commit_url)
+        if m:
+            return f"{mirror}/commit/{m.group(1)}.patch"
     m = re.match(r"(https?://[^?#]+/gitweb/[^/?#]+)/commit/([0-9a-fA-F]{7,40})(?:\.patch)?$", commit_url)
     if m:
         return f"{m.group(1)}/patch/{m.group(2)}"
@@ -146,7 +155,13 @@ def draft(source, status, debian=(), exclude=TEST_GLOBS, fetch=get, usns=()):
             data = tarfile.open(t.name).extractfile(member).read()
         patches.append({"name": "obuntu-" + os.path.basename(member), "url": tar_url, "member": member,
                         "sha256": hashlib.sha256(data).hexdigest(), "exclude": exclude})
-    binaries = sorted({b for c in notices for b in c.get("installed_binaries", [])})
+    # Every runtime package of the source, not only the ones the scanned install has: the fix may be
+    # in a library this install lacks (qt6-base: QtXml), and a sibling left on Ubuntu's version would
+    # break strict "= version" dependencies (ffmpeg's -extra alternatives). apt only upgrades what is installed.
+    import routes
+    dsc = routes.ubuntu_dsc(source, top["archive_version"], fetch)
+    binaries = sorted({b for c in notices for b in c.get("installed_binaries", [])}
+                      | set(routes.runtime_binaries(dsc) if dsc else []))
     recipe = {"source": source, "status": "trial", "approved_by": "",
               "archive_version": top["archive_version"], "anchor_esm_version": top["pro_fixed_version"], "respin": 1,
               "usns": sorted(c["usn"] for c in notices), "cves": dict(sorted(cves.items())),

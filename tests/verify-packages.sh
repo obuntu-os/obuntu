@@ -17,11 +17,12 @@ print(f"  [PASS] Valid YAML: {p}")
 PY
 
 echo "[test] Running full end-to-end pure-Ubuntu install & verification in official ubuntu:26.04..."
+BASE_IMAGE="$("${ROOT_DIR}/scripts/base-image.sh")"
 docker run --rm \
   -v "${ROOT_DIR}/build/apt-repo:/obuntu-repo:ro" \
   -v "${ROOT_DIR}/overlay:/obuntu-overlay:ro" \
   -v "${ROOT_DIR}/scripts/install-obuntu-overlay.sh:/install-obuntu-overlay.sh:ro" \
-  ${OBUNTU_BASE_IMAGE:-public.ecr.aws/docker/library/ubuntu:26.04} bash -lc '
+  "${BASE_IMAGE}" bash -lc '
     set -Eeuo pipefail
     trap "echo \"verify-packages: FAILED at: \$BASH_COMMAND\" >&2" ERR   # name the exact check that failed
     export DEBIAN_FRONTEND=noninteractive
