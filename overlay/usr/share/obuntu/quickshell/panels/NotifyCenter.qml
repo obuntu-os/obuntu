@@ -52,7 +52,7 @@ Scope {
         nc.open = false;
     }
     function opensSomething(n) { return !!n && (n.app === "Obuntu Doctor" || n.on_screen || (n.desktop_entry || "") !== ""); }
-    // Swiped away: two fingers sideways on the touchpad, a sideways drag, or Delete. Undo stays for a few seconds.
+    // Swiped away: two fingers sideways on the touchpad. With a mouse: Clear, shown while pointing at it, or a middle click. Keyboard: Delete. Undo stays for a few seconds.
     property var undoItem: null
     property var gone: ({})                // removed here: a refresh that was already running must not bring one back
     function removeItem(n) {
@@ -224,23 +224,16 @@ Scope {
                                 Accessible.description: (modelData.body || "").replace(/<[^>]*>/g, "") + (nc.opensSomething(modelData) ? " Press Enter to open." : "") + " Press Delete to remove."
                                 Accessible.focusable: true
                                 FocusRing { gap: -Theme.focusWidth }
-                                color: itMa.containsMouse || swiped !== 0 ? Theme.c.surface : "transparent"
+                                color: noteHover.hovered || swiped !== 0 ? Theme.c.surface : "transparent"
                                 // How far it has been pushed sideways; past a third of its width it goes
                                 property real swiped: 0
                                 readonly property real goAt: width * 0.33
                                 transform: Translate { x: note.swiped }
                                 opacity: 1 - Math.min(0.7, Math.abs(swiped) / Math.max(1, width))
-                                Behavior on swiped { enabled: !drag.active && !wheelRest.running && !Theme.reduceMotion; NumberAnimation { duration: Theme.fast; easing.type: Theme.easing } }
+                                Behavior on swiped { enabled: !wheelRest.running && !Theme.reduceMotion; NumberAnimation { duration: Theme.fast; easing.type: Theme.easing } }
                                 function letGo() {
                                     if (Math.abs(note.swiped) >= note.goAt) nc.removeItem(note.modelData);
                                     else note.swiped = 0;
-                                }
-                                DragHandler {
-                                    id: drag
-                                    target: null
-                                    yAxis.enabled: false
-                                    onTranslationChanged: if (active) note.swiped = translation.x
-                                    onActiveChanged: if (!active) note.letGo()
                                 }
                                 WheelHandler {
                                     orientation: Qt.Horizontal
@@ -256,7 +249,21 @@ Scope {
                                 MouseArea {
                                     id: itMa; anchors.fill: parent; hoverEnabled: true
                                     cursorShape: nc.opensSomething(modelData) ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                    onClicked: if (nc.opensSomething(modelData)) nc.openItem(modelData)
+                                    acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+                                    onClicked: ev => {
+                                        if (ev.button === Qt.MiddleButton) nc.removeItem(note.modelData);
+                                        else if (nc.opensSomething(modelData)) nc.openItem(modelData);
+                                    }
+                                }
+                                HoverHandler { id: noteHover }
+                                ObButton {
+                                    z: 1
+                                    visible: noteHover.hovered || note.activeFocus || activeFocus
+                                    anchors { right: parent.right; top: parent.top; rightMargin: 6; topMargin: 5 }
+                                    kind: "ghost"; implicitHeight: 22
+                                    text: "Clear"
+                                    accessibleName: "Clear: " + (note.modelData.summary || "this notification")
+                                    onClicked: nc.removeItem(note.modelData)
                                 }
                                 Rectangle {
                                     visible: modelData.urgency >= 2
@@ -277,7 +284,7 @@ Scope {
                                     }
                                     Text {
                                         Layout.fillWidth: true
-                                        text: modelData.summary + (itMa.containsMouse && nc.opensSomething(modelData) ? "  ›" : "")
+                                        text: modelData.summary + (noteHover.hovered && nc.opensSomething(modelData) ? "  ›" : "")
                                         textFormat: Text.PlainText
                                         color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd; font.weight: Font.DemiBold
                                         elide: Text.ElideRight
