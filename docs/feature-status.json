@@ -111,7 +111,7 @@
     {
       "id": "appearance-mode",
       "name": "Dark / light mode and theme picker",
-      "description": "Appearance panel with a Dark/Light switch (brings back your last theme of that kind) and a visual grid of the 25 themes.",
+      "description": "Appearance panel with a Dark/Light switch (brings back your last theme of that kind) and a visual grid of the 27 themes.",
       "area": "Desktop",
       "status": "tested",
       "tested_on": "2026-12-16",
@@ -224,7 +224,7 @@
     },
     {
       "id": "themes",
-      "name": "25 themes + 10 wallpapers",
+      "name": "27 themes + 10 wallpapers",
       "description": "obuntu-theme-set switches Hyprland borders, Quickshell, dock, GTK, Foot, Ghostty, Neovim, tmux, Mako and wallpaper together.",
       "area": "Desktop",
       "status": "tested",
