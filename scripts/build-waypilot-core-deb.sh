@@ -7,8 +7,10 @@ OUT_DIR="${ROOT_DIR}/build/debs"
 mkdir -p "${OUT_DIR}"
 
 echo "[obuntu] Building waypilot-core ${WAYPILOT_VERSION} .deb on official ubuntu:26.04..."
+BASE_IMAGE="$("${ROOT_DIR}/scripts/base-image.sh")"
 docker build \
   --load \
+  --build-arg "BASE_IMAGE=${BASE_IMAGE}" \
   --build-arg "WAYPILOT_VERSION=${WAYPILOT_VERSION}" \
   -f "${ROOT_DIR}/docker/Dockerfile.waypilot-core" \
   -t "obuntu-waypilot-core-builder:${WAYPILOT_VERSION}" \

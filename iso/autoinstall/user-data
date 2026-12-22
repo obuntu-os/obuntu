@@ -18,7 +18,8 @@ autoinstall:
   # 128-bit Grover-resistant PQ symmetric strength), and argon2id PBKDF, which
   # we verify explicitly in late-commands below.
   # The guided installer (early-commands below) asks keyboard, time zone, Wi-Fi,
-  # account, drive and encryption, wipes the whole drive, then removes
+  # account, drive and encryption, wipes the drive (or, for "install
+  # alongside", keeps it and uses its free space), then removes
   # interactive-sections so the rest runs unattended. If it is skipped (classic
   # GRUB entry, or "Classic Ubuntu installer" on its welcome screen), these
   # sections stay interactive in Ubuntu's own installer.
