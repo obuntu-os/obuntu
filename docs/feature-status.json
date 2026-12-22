@@ -605,7 +605,7 @@
     {
       "id": "install-alongside",
       "name": "Install alongside Windows (dual boot)",
-      "description": "The guided installer can keep everything on a drive and install Obuntu into its unallocated space (40 GB or more, UEFI and GPT drives, ext4), sharing the EFI partition and adding Windows to the boot menu. Shrink C: in Windows' Disk Management first; the installer never resizes or erases Windows on this path. Checked against made-up Windows drive layouts; not yet installed on a real computer or in the test VM.",
+      "description": "The guided installer can keep everything on a drive and install Obuntu into its unallocated space (40 GB or more, UEFI and GPT drives, ext4), sharing the EFI partition and adding Windows to the boot menu. Shrink C: in Windows' Disk Management first; the installer never resizes or erases Windows on this path. \"Restart into Windows\" in the power menu starts Windows directly, for BitLocker. Installed in the test VM, encrypted and not, next to a stand-in for Windows; not yet next to a real Windows, BitLocker or on a real computer.",
       "area": "Install",
       "status": "experimental"
     },
