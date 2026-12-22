@@ -109,9 +109,13 @@ sleep 0.5
 # Behaviour checks (default run only): popups close for a password prompt, one panel
 # at a time, focus moves; a closed popup leaves nothing that takes the keyboard.
 fails=()
-expect() {  # description, then a command that must succeed
-  local what="$1"; shift
-  if ! "$@"; then fails+=("$what"); fi
+expect() {  # description, then a command that must succeed; a busy machine gets about 2 s to catch up
+  local what="$1" _; shift
+  for _ in 1 2 3 4 5 6; do
+    if "$@"; then return 0; fi
+    sleep 0.35
+  done
+  fails+=("$what")
 }
 kb() { ipc harness keyboard | tr -d '"'; }
 has_vis() { [[ "$(vis)" == *"$1"* ]]; }

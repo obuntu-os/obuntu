@@ -54,7 +54,8 @@ def get(url):
 
 # Upstreams whose own git web sometimes answers with a bot check: the same commits from their
 # official GitHub mirror.
-MIRRORS = {"https://git.ffmpeg.org/gitweb/ffmpeg.git": "https://github.com/FFmpeg/FFmpeg"}
+MIRRORS = {"https://git.ffmpeg.org/gitweb/ffmpeg.git": "https://github.com/FFmpeg/FFmpeg",
+           "https://code.ffmpeg.org/FFmpeg/FFmpeg": "https://github.com/FFmpeg/FFmpeg"}
 
 
 def patch_url(commit_url):
@@ -227,7 +228,8 @@ def draft_point(source, status, usns=(), verify=True, fetch=get):
     cves = {}
     for c in notices:
         for cve, info in c.get("cves", {}).items():
-            cves.setdefault(cve, []).extend(info.get("fix_commits") or [])
+            # as patch addresses: a gitweb page is HTML, and then the fix's title cannot be read
+            cves.setdefault(cve, []).extend(patch_url(u) for u in info.get("fix_commits") or [])
     ubuntu_up = pointrelease.split_version(top["archive_version"])[1]
     ubuntu_up = re.sub(r"[+~](dfsg|ds)\d*$", "", ubuntu_up)
     plan = routes.plan_route(source, cves, ubuntu_up, fetch_fn=fetch)
@@ -254,7 +256,8 @@ def draft_point(source, status, usns=(), verify=True, fetch=get):
                 "uncovered_cves": plan["uncovered_cves"],
                 **({"feature_release": plan["feature_release"]} if plan.get("feature_release") else {}),
                 "abi": "checked by the build: SONAMEs unchanged and no exported symbol removed versus Ubuntu's binaries",
-                "tests": "the package's own test suite must run and pass in the build (recipe tests=run)"}
+                "tests": "the package's own test suite must run and pass in the build (recipe tests=run)",
+                **({"review": plan["review"]} if plan.get("review") else {})}
     drop, all_runtime = [], []
     if verify and not debian_source:
         tmp = tempfile.mkdtemp(prefix="obuntu-draft-")
@@ -276,7 +279,7 @@ def draft_point(source, status, usns=(), verify=True, fetch=get):
             if any(v == "conflict" for v in result.values()):
                 evidence["blocking"] = [k for k, v in result.items() if v == "conflict"]
             if any(v == "partial" for v in result.values()):
-                evidence["review"] = [f"{k}: only part of it is in the release; drop_patches assumes the rest is test-only"
+                evidence["review"] = evidence.get("review", []) + [f"{k}: only part of it is in the release; drop_patches assumes the rest is test-only"
                                       for k, v in result.items() if v == "partial"]
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
