@@ -389,6 +389,21 @@ def _record_tokens(be: PilotProvider, task: "TaskRecorder", res: StepResult, ms:
         pass
 
 
+def _log_timing(task: "TaskRecorder", step: int, t_turn: float, t_seen: float, t_think: float, t_thought: float,
+                res: StepResult, shot_path: str) -> None:
+    """One row per model turn in the task folder's timing.jsonl: where the turn's time went (observe = screen
+    read, last action's check and screenshot; think = the model call; act = running its actions). Counts only."""
+    try:
+        u = normalize_usage(res.usage) or {}
+        row = {"n": step, "observe_ms": round((t_seen - t_turn) * 1000), "think_ms": round((t_thought - t_think) * 1000),
+               "act_ms": round((time.monotonic() - t_thought) * 1000), "image": bool(shot_path),
+               "actions": len(res.actions), "tok_in": u.get("in"), "tok_out": u.get("out")}
+        with (task.dir / "timing.jsonl").open("a") as f:
+            f.write(json.dumps(row) + "\n")
+    except Exception:
+        pass
+
+
 def element_at(state: ScreenState, x: int | None, y: int | None) -> UIElement | None:
     if x is None or y is None:
         return None
@@ -735,6 +750,7 @@ def run_native_task(
                 break
 
             # --- observe -------------------------------------------------------------
+            t_turn = time.monotonic()
             state = _observe(obs_fn, background, bg_window, redact, hud if observe_override is None else None)
             ho = detect_handoff(state.active_window, state.elements, state.windows)
             if ho:
@@ -833,6 +849,7 @@ def run_native_task(
                 obs.screen_unchanged = bool(prev_screen) and sig == prev_screen
                 prev_screen = sig
 
+                t_seen = time.monotonic()
                 # --- did last turn's click do anything? one retry on a nearby element if not --------------
                 if click_check is not None:
                     cc, click_check = click_check, None
@@ -873,6 +890,7 @@ def run_native_task(
                     continue
                 retries = 0
                 _record_tokens(be, task, res, (time.monotonic() - t_think) * 1000)
+                t_thought = time.monotonic()
                 if stopped() or monitor.is_paused() or lockstate.is_locked():
                     # Late reply after Stop / take over / the screen locking: drop it (the provider sees the actions as not run).
                     why_not = "the screen locked" if lockstate.is_locked() and not stopped() else "the user took over"
@@ -939,6 +957,7 @@ def run_native_task(
                                      for a in res.actions[i + 1:]]
                         break
                 session.record(outcomes)
+                _log_timing(task, step, t_turn, t_seen, t_think, t_thought, res, shot_path)
                 if verify_cfg.get("verify", True) and not dry_run and not background:
                     ran = [(a, o) for a, o in zip(res.actions, outcomes) if not o.skipped]
                     if ran:
