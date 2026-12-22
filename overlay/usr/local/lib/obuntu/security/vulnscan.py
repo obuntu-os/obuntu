@@ -218,7 +218,8 @@ def scan(offline=True):
         res["pro_only"] = {"checked": _index is not None, "index": summary["index"], "suite_enabled": summary["backports_suite_enabled"],
                            "pro_enabled": pro,
                            "open": [{"usn": r["usn"], "source": r["source"], "state": r["state"],
-                                     "fixed": r["pro_fixed_version"], "cves": r["cves"]} for r in rows]}
+                                     "fixed": r["pro_fixed_version"], "cves": r["cves"],
+                                     "progress": r.get("progress"), "confined_by": r.get("confined_by")} for r in rows]}
     except Exception as e:  # a missing index must never break the audit
         res["pro_only"] = {"checked": False, "index": f"error: {e}", "open": [], "suite_enabled": None, "pro_enabled": None}
     res["uncovered_sources"] = uncovered_sources(_run(["apt-cache", "policy"]), _conf_text())
@@ -237,12 +238,22 @@ def findings(r):
     n = len(po["open"])
     no_bp = sum(1 for x in po["open"] if x["state"] == "no-backport-yet")
     srcs = ", ".join(sorted({x["source"] for x in po["open"]})[:8])
+    # what Obuntu is doing about the ones without a backport (from the published index)
+    words = {"no-public-fix": "no public fix yet", "newer-release-only": "fixed only in newer releases", "in-review": "in review", "publishing": "being published",
+             "blocked": "held back", "build-failed": "build being fixed", "no-route": "need a hand port", "queued": "queued"}
+    counts = {}
+    for x in po["open"]:
+        if x["state"] == "no-backport-yet":
+            k = words.get(((x.get("progress") or {}).get("state")) or "", "")
+            if k:
+                counts[k] = counts.get(k, 0) + 1
+    why = (" (" + ", ".join(f"{v} {k}" for k, v in sorted(counts.items(), key=lambda kv: -kv[1])) + ")") if counts else ""
     return [
         ("VS-01", n == 0 if po.get("checked") else None, "No security fix is stuck behind Ubuntu Pro",
          "Security fixes are only available in Ubuntu Pro",
          "Not checked yet: no backports index cached (obuntu-security backports refresh)" if not po.get("checked") else
          "None" if n == 0 else
-         f"{n} notice(s) for installed packages ({srcs}): {no_bp} without an Obuntu backport yet, {n - no_bp} with one to install"
+         f"{n} notice(s) for installed packages ({srcs}): {no_bp} without an Obuntu backport yet{why}, {n - no_bp} with one to install"
          + ("" if po.get("suite_enabled") else "; the Obuntu backports suite is off (obuntu-security backports enable)")),
         ("VS-02", not r["uncovered_sources"], "Every app repository is updated automatically",
          "Some app repositories are never updated automatically",

@@ -134,6 +134,44 @@ def _fix_for(cid: str, steps: list[dict], diag: dict) -> dict | None:
             "commands": [" ".join(s["cmd"]) for s in mine], "needs_admin": True}
 
 
+def _plural(n: int, one: str, many: str) -> str:
+    return "%d %s" % (n, one if n == 1 else many)
+
+
+def _pro_only_text(waiting: list[dict]) -> str:
+    """Fixes Ubuntu ships only in Ubuntu Pro, counted by what Obuntu can do about each: never promise a backport
+    that cannot be built yet. Kept to two lines in the window; the packages and reasons are in the details."""
+    by: dict[str, int] = {}
+    for o in waiting:
+        st = (o.get("progress") or {}).get("state") or ""
+        kind = {"no-public-fix": "nofix", "newer-release-only": "nofix", "blocked": "held",
+                "build-failed": "hand", "no-route": "hand", "": "unknown"}.get(st, "coming")
+        by[kind] = by.get(kind, 0) + 1
+    head = _plural(len(waiting), "fix exists", "fixes exist") + " only in Ubuntu Pro so far"
+    if by.get("unknown") == len(waiting):                 # the published list does not say yet: promise nothing
+        return head + ". Obuntu publishes its own signed copies where it can; they install automatically."
+    parts = [t % by[k] for k, t in (("coming", "%d on the way as signed Obuntu copies"), ("nofix", "%d with no public patch for this version yet"),
+                                    ("hand", "%d needing work by hand"), ("held", "%d held back"), ("unknown", "%d not looked at yet")) if by.get(k)]
+    return "%s: %s. Nothing for you to do; copies install automatically when ready." % (head, ", ".join(parts))
+
+
+def _pro_only_detail(waiting: list[dict]) -> str:
+    lines = [_pro_only_line(o) for o in waiting[:20]]
+    if len(waiting) > 20:
+        lines.append("... and %d more (obuntu-security backports status)" % (len(waiting) - 20))
+    confined = sorted({o.get("source", "") for o in waiting if o.get("confined_by")})
+    if confined:
+        lines.append("Limited by AppArmor meanwhile: %s." % ", ".join(confined))
+    return "\n".join(lines)
+
+
+def _pro_only_line(o: dict) -> str:
+    n = int(o.get("cves") or 0)
+    line = "%s (%s): %s" % (o.get("usn", ""), o.get("source", ""), _plural(n, "CVE", "CVEs"))
+    note = (o.get("progress") or {}).get("note")
+    return line + (": " + note if note else "")
+
+
 def _finding(c: dict, steps: list[dict], manual: dict[str, str], diag: dict, auto_by: int | None) -> dict:
     cid = c.get("id", "")
     title, why = PLAIN.get(cid, (c.get("name") or cid, ""))
@@ -166,13 +204,9 @@ def _finding(c: dict, steps: list[dict], manual: dict[str, str], diag: dict, aut
             if auto_by:
                 f.update(state="auto", text=f["text"].replace(" ready.", " ready and installs automatically by %s." % _hhmm(auto_by), 1))
         elif po.get("suite_enabled"):
-            # Backports are on and nothing is ready to install: Obuntu is waiting for its own signed copies
-            srcs = sorted({o.get("source", "") for o in waiting if o.get("source")})
-            f.update(state="auto", fix=None, manual="",
-                     text="%d fix%s for %s exist only in Ubuntu Pro so far. Obuntu builds signed copies; they install "
-                          "automatically when ready." % (len(waiting), "" if len(waiting) == 1 else "es", ", ".join(srcs[:6]) or "some packages"),
-                     detail="\n".join("%s (%s): %d CVE%s" % (o.get("usn", ""), o.get("source", ""), int(o.get("cves") or 0),
-                                                            "" if int(o.get("cves") or 0) == 1 else "s") for o in waiting[:20]))
+            # Backports are on and nothing is ready to install: say, per package, what Obuntu is doing about it
+            f.update(state="auto", fix=None, manual="", text=_pro_only_text(waiting),
+                     detail=_pro_only_detail(waiting))
     if cid == "VS-05":
         pk = ((diag.get("vulnscan") or {}).get("local_debs") or [])
         versions = diag.get("_pkg_versions") or {}
