@@ -11,6 +11,7 @@ use obuntu_abi_darwin::runloop::{cf_runloop_perform_block, cf_runloop_wake_up};
 use obuntu_abi_objc::blocks::host_block;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
+use std::thread::ThreadId;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -91,6 +92,8 @@ struct Aq {
     level: [f32; 2],
     timelines: Vec<(u64, f64, bool)>,
     dead: bool,
+    /// Threads inside one of the app's callbacks.
+    in_callback: Vec<ThreadId>,
 }
 unsafe impl Send for Aq {}
 
@@ -98,6 +101,9 @@ struct Shared {
     m: Mutex<Aq>,
     cv: Condvar,
 }
+
+/// Longest wait for a running callback when a queue is disposed.
+const DISPOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 static QUEUES: Mutex<Option<HashMap<u64, Arc<Shared>>>> = Mutex::new(None);
 static NEXT: AtomicU64 = AtomicU64::new(0x6100_0000);
@@ -179,8 +185,13 @@ fn deliver(s: &Arc<Shared>, h: u64, output: bool, cb: Callback, buf: u64, n_pack
     let first = if cb.block != 0 { cb.block } else { cb.user };
     let s = s.clone();
     let run = move || {
-        if lock(&s.m).dead {
-            return;
+        let me = std::thread::current().id();
+        {
+            let mut g = lock(&s.m);
+            if g.dead {
+                return;
+            }
+            g.in_callback.push(me);
         }
         let ts = AudioTimeStamp::now(0.0);
         let mut args = vec![first, h, buf];
@@ -190,6 +201,14 @@ fn deliver(s: &Arc<Shared>, h: u64, output: bool, cb: Callback, buf: u64, n_pack
         }
         let entry = if cb.block != 0 { guest::block_entry(cb.block) } else { cb.func };
         guest::call(entry, &args);
+        let mut g = lock(&s.m);
+        if let Some(i) = g.in_callback.iter().position(|t| *t == me) {
+            g.in_callback.swap_remove(i);
+        }
+        let bufs = unused_buffers(&mut g);
+        drop(g);
+        s.cv.notify_all();
+        bufs.into_iter().for_each(|b| unsafe { free_buffer(b) });
     };
     if cb.block != 0 && cb.queue != 0 {
         guest::run_on(cb.queue, run);
@@ -201,6 +220,16 @@ fn deliver(s: &Arc<Shared>, h: u64, output: bool, cb: Callback, buf: u64, n_pack
     } else {
         run();
     }
+}
+
+/// The buffers of a disposed queue, once no callback can be using them.
+fn unused_buffers(g: &mut Aq) -> Vec<u64> {
+    if g.dead && g.in_callback.is_empty() { std::mem::take(&mut g.buffers) } else { Vec::new() }
+}
+unsafe fn free_buffer(b: u64) {
+    free(bget64(b, B_DATA) as *mut c_void);
+    free(bget64(b, B_PDS) as *mut c_void);
+    free(b as *mut c_void);
 }
 
 fn create(output: bool, fmt: *const Asbd, cb: Callback, out: *mut u64) -> OSStatus {
@@ -249,6 +278,7 @@ fn create(output: bool, fmt: *const Asbd, cb: Callback, out: *mut u64) -> OSStat
         level: [0.0; 2],
         timelines: Vec::new(),
         dead: false,
+        in_callback: Vec::new(),
     };
     let h = NEXT.fetch_add(0x10, Ordering::SeqCst);
     let sh = Arc::new(Shared { m: Mutex::new(aq), cv: Condvar::new() });
@@ -299,10 +329,12 @@ pub unsafe extern "C" fn AudioQueueFreeBuffer(h: u64, buf: u64) -> OSStatus {
     let Some(pos) = g.buffers.iter().position(|b| *b == buf) else { return AQ_INVALID_BUFFER };
     g.buffers.remove(pos);
     g.queue.retain(|e| e.buf != buf);
+    g.done.retain(|d| d.0 != buf);
+    if g.cur.as_ref().is_some_and(|(e, _)| e.buf == buf) {
+        g.cur = None;
+    }
     drop(g);
-    free(bget64(buf, B_DATA) as *mut c_void);
-    free(bget64(buf, B_PDS) as *mut c_void);
-    free(buf as *mut c_void);
+    free_buffer(buf);
     NO_ERR
 }
 
@@ -714,17 +746,19 @@ pub unsafe extern "C" fn AudioQueueDispose(h: u64, immediate: u8) -> OSStatus {
     AudioQueueStop(h, 1);
     let removed = lock(&QUEUES).as_mut().and_then(|m| m.remove(&h));
     drop(removed);
-    let bufs = {
-        let mut g = lock(&s.m);
-        g.dead = true;
-        std::mem::take(&mut g.buffers)
-    };
+    let mut g = lock(&s.m);
+    g.dead = true;
     s.cv.notify_all();
-    for b in bufs {
-        free(bget64(b, B_DATA) as *mut c_void);
-        free(bget64(b, B_PDS) as *mut c_void);
-        free(b as *mut c_void);
+    // The app may free what its callback uses as soon as this returns, so wait for one that is
+    // running. When disposing from the callback itself, or if the callback waits for this
+    // thread, the buffers go when the callback returns.
+    let me = std::thread::current().id();
+    if !g.in_callback.contains(&me) {
+        g = s.cv.wait_timeout_while(g, DISPOSE_WAIT, |g| !g.in_callback.is_empty()).unwrap_or_else(|e| e.into_inner()).0;
     }
+    let bufs = unused_buffers(&mut g);
+    drop(g);
+    bufs.into_iter().for_each(|b| free_buffer(b));
     NO_ERR
 }
 
@@ -1059,5 +1093,60 @@ mod tests {
         assert!(got.len() >= 12000, "got {}", got.len());
         assert!((got[8] - samples[8]).abs() < 1e-3, "{} vs {}", got[8], samples[8]);
         assert!((got[1234] - samples[1234]).abs() < 1e-3);
+    }
+
+    use std::sync::atomic::AtomicUsize;
+    static USED_AFTER: AtomicUsize = AtomicUsize::new(0);
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    static DISPOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// Takes its time; with a user value it disposes its own queue.
+    extern "C" fn slow_cb(user: u64, q: u64, buf: u64) {
+        unsafe {
+            if user == 1 {
+                assert_eq!(AudioQueueDispose(q, 1), 0);
+            }
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            if user == 0 && DISPOSED.load(Ordering::SeqCst) {
+                USED_AFTER.fetch_add(1, Ordering::SeqCst);
+            }
+            // The buffer must still be there.
+            assert_eq!(*(bget64(buf, B_DATA) as *const i16), 77);
+        }
+    }
+
+    #[test]
+    fn disposing_waits_for_a_running_callback() {
+        backend::force_null();
+        let dev = backend::null_device("aq dispose", false);
+        for user in [0u64, 1] {
+            CALLS.store(0, Ordering::SeqCst);
+            let fmt = Asbd::pcm_s16(48000.0, 1, true);
+            let mut q = 0u64;
+            unsafe {
+                assert_eq!(AudioQueueNewOutput(&fmt, slow_cb as *const () as u64, user, 0, 0, 0, &mut q), 0);
+                let v = cf::str_new(&backend::device(dev).unwrap().uid) as u64;
+                AudioQueueSetProperty(q, P_CURRENT_DEVICE, &v as *const u64 as *const u8, 8);
+                for _ in 0..3 {
+                    let mut b = 0u64;
+                    AudioQueueAllocateBuffer(q, 64, &mut b);
+                    *(bget64(b, B_DATA) as *mut i16) = 77;
+                    bset32(b, B_SIZE, 64);
+                    AudioQueueEnqueueBuffer(q, b, 0, std::ptr::null());
+                }
+                assert_eq!(AudioQueueStart(q, std::ptr::null()), 0);
+                let t0 = std::time::Instant::now();
+                while CALLS.load(Ordering::SeqCst) == 0 && t0.elapsed().as_secs() < 10 {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                if user == 0 {
+                    assert_eq!(AudioQueueDispose(q, 1), 0);
+                    DISPOSED.store(true, Ordering::SeqCst);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert_eq!(CALLS.load(Ordering::SeqCst), 1, "no callback after disposal");
+        }
+        assert_eq!(USED_AFTER.load(Ordering::SeqCst), 0);
     }
 }

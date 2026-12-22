@@ -329,11 +329,16 @@ impl Player {
         if let Some(picture) = p.due(now) {
             self.show(Some(picture));
         }
-        let wanted = lock(&self.core).rate as f64;
-        let rate = if primed || self.clock.rate() != 0.0 { wanted } else { 0.0 };
-        if self.clock.rate() != rate {
-            self.clock.set_rate(rate);
-        }
+        let (wanted, rate) = {
+            // Decided and applied under one lock, so a pause is never undone.
+            let c = lock(&self.core);
+            let wanted = c.rate as f64;
+            let rate = if primed || self.clock.rate() != 0.0 { wanted } else { 0.0 };
+            if self.clock.rate() != rate {
+                self.clock.set_rate(rate);
+            }
+            (wanted, rate)
+        };
         self.set_time_status(player, if wanted == 0.0 { PAUSED } else if rate == 0.0 { WAITING } else { PLAYING });
         if rate > 0.0 && p.at_end(now) {
             p.ended = true;
@@ -452,11 +457,14 @@ fn play_at(this: u64, rate: f32) {
         return trace(|| "player: playing backwards is not supported".into());
     }
     let p = PLAYERS.of(this);
-    change(this, "rate", || lock(&p.core).rate = rate);
-    if rate == 0.0 {
-        // Pausing takes effect before the call returns.
-        p.clock.set_rate(0.0);
-    }
+    change(this, "rate", || {
+        let mut c = lock(&p.core);
+        c.rate = rate;
+        if rate == 0.0 {
+            // Pausing takes effect before the call returns.
+            p.clock.set_rate(0.0);
+        }
+    });
     p.wake.notify_all();
 }
 extern "C" fn set_rate(this: u64, _s: u64, v: usize) {
