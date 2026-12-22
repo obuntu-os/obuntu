@@ -27,7 +27,7 @@ choice="$(printf '%s\n' \
   "📸  Screenshot Region + Annotate             [Print]" \
   "🔤  Local Offline OCR -> Clipboard           [Super+Ctrl+Print]" \
   "🎥  Start / Stop Screen Recording            [Alt+Print]" \
-  "🔒  Lock Screen Immediately                  [Super+Ctrl+L]" \
+  "🔒  Lock Screen Immediately                  [Super+L]" \
   "🔄  Snapshot Current Desktop Config" \
   | pick)" || exit 0
 

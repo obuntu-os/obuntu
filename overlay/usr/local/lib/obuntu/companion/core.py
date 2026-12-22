@@ -142,12 +142,13 @@ def save_config(cfg: dict[str, Any], path: pathlib.Path | None = None) -> None:
 def load_prefs(path: pathlib.Path | None = None) -> dict[str, Any]:
     """Small switches kept apart from phone.json: allow_while_locked (default ON: prompts still reach a paired phone while
     this computer's screen is locked; the screen itself stays locked) and require_pq (default OFF: refuse passwords
-    from a phone that are not post-quantum encrypted, i.e. phone apps too old for the ML-KEM-768 hybrid)."""
-    prefs = {"allow_while_locked": True, "require_pq": False}
+    from a phone that are not post-quantum encrypted, i.e. phone apps too old for the ML-KEM-768 hybrid) and all_alerts
+    (default OFF: the phone gets only Obuntu's own alerts, never every app's, see is_obuntu_alert)."""
+    prefs = {"allow_while_locked": True, "require_pq": False, "all_alerts": False}
     try:
         raw = json.loads((path or config_dir() / "prefs.json").read_text())
         if isinstance(raw, dict):
-            for k in ("allow_while_locked", "require_pq"):
+            for k in ("allow_while_locked", "require_pq", "all_alerts"):
                 if isinstance(raw.get(k), bool):
                     prefs[k] = raw[k]
     except (OSError, ValueError):
@@ -159,7 +160,8 @@ def save_prefs(prefs: dict[str, Any], path: pathlib.Path | None = None) -> None:
     p = path or config_dir() / "prefs.json"
     with _Lock(p):
         write_private(p, json.dumps({"allow_while_locked": bool(prefs.get("allow_while_locked", True)),
-                                     "require_pq": bool(prefs.get("require_pq", False))}, indent=1).encode())
+                                     "require_pq": bool(prefs.get("require_pq", False)),
+                                     "all_alerts": bool(prefs.get("all_alerts", False))}, indent=1).encode())
 
 
 def require_pq(prefs: dict[str, Any] | None = None) -> bool:
@@ -231,6 +233,41 @@ def policy_allows_polkit(c: dict[str, Any] | None = None) -> tuple[bool, str]:
     if c.get("allow_phone_polkit", True) is False:
         return False, "Password and permission prompts on phones are turned off by your organisation."
     return True, ""
+
+
+ADMIN_EXEC_ACTION = "org.freedesktop.policykit.exec"
+
+
+def policy_allows_admin_commands(c: dict[str, Any] | None = None) -> tuple[bool, str]:
+    """Organisation policy [computer] allow_phone_admin_commands = false forbids admin commands (pkexec of any program)
+    on phones; also forbidden whenever phone polkit prompts are. Unset: allowed, behind the per-phone switch."""
+    if c is None:
+        try:
+            from ai import providers as ap
+            c = ap.load_full_policy()["computer"]
+        except Exception:
+            return False, "Obuntu could not read the policy."
+    ok, why = policy_allows_polkit(c)
+    if not ok:
+        return ok, why
+    if c.get("allow_phone_admin_commands", True) is False:
+        return False, "Admin commands on phones are turned off by your organisation."
+    return True, ""
+
+
+_RUN_CMD_RE = re.compile(r"to run [`'\"](.+?)[`'\"] as ")
+
+
+def command_for_phone(details: dict[str, str], message: str = "") -> str:
+    """The command pkexec will run, for the phone's card: secrets redacted, at most 120 characters. polkit does not
+    always pass pkexec's program and command line as details; its message always names the whole command
+    ("Authentication is needed to run `/usr/bin/apt-get upgrade' as the super user")."""
+    cmd = (details.get("command_line") or details.get("program") or "").strip()
+    if not cmd:
+        m = _RUN_CMD_RE.search(message or "")
+        cmd = m.group(1).strip() if m else ""
+    cmd = redact_text(cmd)
+    return cmd if len(cmd) <= 120 else cmd[:117] + "..."
 
 
 def policy_allows() -> tuple[bool, str]:
@@ -677,7 +714,7 @@ class Devices:
                 return None
             d = {"id": secrets.token_hex(8), "name": clean_name(name), "pub": b64u(pub),
                  "added": datetime.datetime.fromtimestamp(now or time.time(), datetime.timezone.utc).isoformat(timespec="seconds"),
-                 "last_seen": "", "allow_polkit": False}
+                 "last_seen": "", "allow_polkit": False, "allow_admin_commands": False}
             self._save(devs + [d])
             return d
 
@@ -692,12 +729,19 @@ class Devices:
 
     def set_polkit(self, value: bool, key: str | None = None) -> int:
         """Allow (or stop) root / permission prompts on one phone (id or name) or on every phone; returns how many."""
+        return self._set_flag("allow_polkit", value, key)
+
+    def set_admin_commands(self, value: bool, key: str | None = None) -> int:
+        """Allow (or stop) admin commands (pkexec / GUI sudo of any program, the command shown) on one phone or all."""
+        return self._set_flag("allow_admin_commands", value, key)
+
+    def _set_flag(self, flag: str, value: bool, key: str | None) -> int:
         with _Lock(self.path):
             devs = self.list()
             n = 0
             for d in devs:
                 if key is None or d["id"] == key or d["name"] == key:
-                    d["allow_polkit"] = bool(value)
+                    d[flag] = bool(value)
                     n += 1
             if n:
                 self._save(devs)
@@ -931,10 +975,24 @@ def is_private_addr(a: str, allow_loopback: bool = False) -> bool:
     return any(ip in n for n in PRIVATE_NETS if n.version == ip.version)
 
 
+def pair_link(urls: list[dict[str, Any]], token: str, fp: str) -> str:
+    """The pairing QR's link: the first address, plus the others as `h=` (host:port, comma-separated) so the phone app
+    can reach this computer over Wi-Fi or Tailscale, whichever works. The web page ignores `h`."""
+    first = urls[0]["url"]
+    alts = []
+    for u in urls[1:]:
+        hp = str(u.get("url", "")).removeprefix("https://").rstrip("/")
+        if hp and hp != first.removeprefix("https://").rstrip("/") and hp not in alts:
+            alts.append(hp)
+    link = f"{first}/pair#t={token}&k={fp}"
+    return link + ("&h=" + ",".join(alts[:5]) if alts else "")
+
+
 def select_binds(chosen: list[str], ifaces: list[dict[str, Any]], allow_loopback: bool = False) -> list[tuple[str, str]]:
-    """[(interface, address)] to listen on: only interfaces the person chose (Tailscale when none was chosen and it
-    exists), only private addresses, IPv6 link-local excluded. Never 0.0.0.0 / ::."""
-    names = list(chosen) or [i["name"] for i in ifaces if i["kind"] == "tailscale"][:1]
+    """[(interface, address)] to listen on: only interfaces the person chose (when none was chosen: Tailscale and the
+    home/office network, Wi-Fi or Ethernet, so the phone connects at home and away), only private addresses, IPv6
+    link-local excluded. Never 0.0.0.0 / ::."""
+    names = list(chosen) or [i["name"] for i in ifaces if i["kind"] in ("tailscale", "lan")]
     out = []
     for i in ifaces:
         if i["name"] not in names:
@@ -976,12 +1034,25 @@ _FALLBACK = [
 ]
 
 
+_names: tuple[float, list[str]] = (float("-inf"), [])
+
+
+def _private_names(explain: Any, ttl: float = 60.0) -> list[str]:
+    """The names to hide (this person, computer, Wi-Fi and VPN connections), looked up once a minute: the lookup starts
+    nmcli, and it used to run for every line of every alert."""
+    global _names
+    now = time.monotonic()
+    if now - _names[0] > ttl:
+        _names = (now, explain.private_names())
+    return _names[1]
+
+
 def redact_text(text: str) -> str:
     """The same redaction as "Ask AI" (ai/explain.py) so a phone never sees more than a cloud AI would; a
     conservative built-in pass when that module cannot load."""
     try:
         from ai import explain
-        return explain.redact(text)
+        return explain.redact(text, _private_names(explain))
     except Exception:
         for rx, rep in _FALLBACK:
             text = rx.sub(rep, text)
@@ -995,10 +1066,22 @@ def _int(v: Any, default: int = 0) -> int:
         return default
 
 
-def clean_notifications(rows: Any, redactor: Callable[[str], str] = redact_text, limit: int = 30) -> list[dict[str, Any]]:
+def is_obuntu_alert(row: dict[str, Any]) -> bool:
+    """Obuntu's own alerts: the system, Doctor, security and malware checks, updates, backups, password and permission
+    requests. They are sent as "Obuntu ..." (obuntu_notify, obuntu-doctor) or by an obuntu-* program. App messages
+    (chat, mail, browsers) are not: the phone has its own apps for those."""
+    app = str(row.get("app", "")).strip().lower()
+    entry = str(row.get("desktop_entry", "")).strip().lower()
+    return app.startswith("obuntu") or entry.startswith("obuntu") or entry.startswith("dev.obuntu")
+
+
+def clean_notifications(rows: Any, redactor: Callable[[str], str] = redact_text, limit: int = 30,
+                        all_apps: bool = False) -> list[dict[str, Any]]:
     out = []
-    for r in (rows if isinstance(rows, list) else [])[:limit]:
-        if not isinstance(r, dict):
+    for r in (rows if isinstance(rows, list) else []):
+        if len(out) >= limit:
+            break
+        if not isinstance(r, dict) or not (all_apps or is_obuntu_alert(r)):
             continue
         out.append({"id": _int(r.get("id")),
                     "app": redactor(str(r.get("app", "")))[:60],

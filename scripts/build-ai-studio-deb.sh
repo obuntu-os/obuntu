@@ -10,8 +10,10 @@ OUT_DIR="${ROOT_DIR}/build/debs"
 mkdir -p "${OUT_DIR}"
 
 echo "[obuntu] Building obuntu-ai-studio ${AI_STUDIO_VERSION} .deb on official ubuntu:26.04..."
+BASE_IMAGE="$("${ROOT_DIR}/scripts/base-image.sh")"
 docker build \
   --load \
+  --build-arg "BASE_IMAGE=${BASE_IMAGE}" \
   --build-arg "AI_STUDIO_VERSION=${AI_STUDIO_VERSION}" \
   -f "${ROOT_DIR}/docker/Dockerfile.ai-studio" \
   -t "obuntu-ai-studio-builder:${AI_STUDIO_VERSION}" \

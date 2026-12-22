@@ -126,9 +126,16 @@ class Request:
         self.cancel = threading.Event()
 
 
-def program_of(details: dict[str, str], readlink: Callable[[str], str] = os.readlink) -> str:
-    """The program that asked, as a plain name (never its arguments): pkexec's `program`, else the caller process."""
+_RUN_RE = __import__("re").compile(r"run [`'\"]?(/[^`'\"\s]+)")
+
+
+def program_of(details: dict[str, str], readlink: Callable[[str], str] = os.readlink, message: str = "") -> str:
+    """The program that asked, as a plain name (never its arguments): pkexec's `program`, else the caller process,
+    else the program named in polkit's own message ("... needed to run `/usr/bin/apt-get ...` as the super user")."""
     prog = details.get("program", "")
+    if not prog:
+        m = _RUN_RE.search(message or "")
+        prog = m.group(1) if m else ""
     if not prog:
         pid = str(details.get("polkit.caller-pid", ""))
         if pid.isdigit():
@@ -139,6 +146,46 @@ def program_of(details: dict[str, str], readlink: Callable[[str], str] = os.read
     words = prog.split(" (deleted)")[0].split()           # never the arguments: they may hold secrets
     name = os.path.basename(words[0]) if words else ""
     return name[:60] or "an unknown program"
+
+
+_ACTION_NAMES = (
+    ("org.obuntu.", None),                                   # org.obuntu.cooling.set -> "Obuntu Cooling"
+    ("org.freedesktop.packagekit.", "Software updates"),
+    ("org.freedesktop.NetworkManager.", "Network settings"),
+    ("org.freedesktop.login1.", "Power and sessions"),
+    ("org.freedesktop.systemd1.", "System services"),
+    ("org.freedesktop.udisks2.", "Disks"),
+    ("org.freedesktop.fwupd.", "Firmware updates"),
+    ("org.opensuse.cupspkhelper.", "Printers"),
+    ("org.freedesktop.timedate1.", "Date and time"),
+    ("org.freedesktop.locale1.", "Language and keyboard"),
+    ("org.freedesktop.hostname1.", "Computer name"),
+    ("org.freedesktop.accounts.", "User accounts"),
+    ("org.freedesktop.policykit.exec", None),
+)
+
+
+def action_owner(action_id: str) -> str:
+    """Who is asking, from the polkit action when nothing else names it: Obuntu's own tools by name, the system
+    parts by what they are. "" when unknown."""
+    a = str(action_id or "")
+    for prefix, name in _ACTION_NAMES:
+        if a.startswith(prefix):
+            if name:
+                return name
+            if prefix == "org.obuntu.":
+                part = a[len(prefix):].split(".")[0].replace("-", " ").replace("_", " ").strip()
+                return ("Obuntu " + part.title()) if part else "Obuntu"
+    return ""
+
+
+def program_label(details: dict[str, str], message: str = "", action_id: str = "") -> str:
+    """For the cards: the program, else who the action belongs to, else "" (then the line is left out, never
+    "an unknown program")."""
+    p = program_of(details, message=message)
+    if p != "an unknown program":
+        return p
+    return action_owner(action_id)
 
 
 def choose_user(identities: list[tuple[str, dict]], uid: int | None = None, groups: list[int] | None = None) -> tuple[int, str] | None:
@@ -168,12 +215,13 @@ class Authenticator:
 
     def __init__(self, *, open_helper: Callable[[str, str], Helper] = open_helper, desk_factory: Callable[[], DeskPrompt] = DeskPrompt,
                  client_factory: Callable[[], BusClient] = BusClient, enc_key: Callable[[], Any] | None = None,
-                 phone_enabled: Callable[[], bool] | None = None, locked: Callable[[], bool] = core.screen_locked,
+                 phone_enabled: Callable[[], bool] | None = None, admin_enabled: Callable[[], bool] | None = None, locked: Callable[[], bool] = core.screen_locked,
                  locked_ok: Callable[[], tuple[bool, str]] = core.locked_prompts_allowed, max_tries: int = MAX_TRIES,
                  uid: int | None = None, groups: list[int] | None = None, poll: float = 0.1) -> None:
         self.open_helper, self.desk_factory, self.client_factory = open_helper, desk_factory, client_factory
         self._enc_key = enc_key or (lambda: core.load_enc_keys())
         self.phone_enabled = phone_enabled or phone_ready
+        self.admin_enabled = admin_enabled or admin_phone_ready
         self.locked, self.locked_ok, self.max_tries, self.uid, self.groups, self.poll = locked, locked_ok, max_tries, uid, groups, poll
 
     def authenticate(self, req: Request) -> str:
@@ -183,7 +231,8 @@ class Authenticator:
             return "failed"
         _uid, user = who
         client: BusClient | None = None
-        if permission.phone_allowed_action(req.action_id) and self.phone_enabled():
+        admin = req.action_id == core.ADMIN_EXEC_ACTION
+        if (permission.phone_allowed_action(req.action_id) and self.phone_enabled()) or (admin and self.admin_enabled()):
             c = self.client_factory()
             client = c if c.connect() else None
         desk = self.desk_factory()
@@ -206,7 +255,7 @@ class Authenticator:
             desk.cancel()
 
     def _session(self, helper: Helper, req: Request, user: str, desk: DeskPrompt, client: BusClient | None, notice: str) -> tuple[str, str]:
-        prog = program_of(req.details)
+        prog = program_label(req.details, req.message, req.action_id)
         message = core.redact_text(req.message)[:160]
         key = self._enc_key()
         last: Answer | None = None
@@ -231,9 +280,13 @@ class Authenticator:
             bound = core.bind_id(nonce, req.action_id, req.cookie)       # what the phone's ciphertext is bound to
             card = {"kind": "system-auth", "id": bound, "summary": message, "action_id": req.action_id[:120], "program": prog,
                     "account": user, "notice": notice, "deadline": time.time() + PHONE_CARD_S}
+            if req.action_id == core.ADMIN_EXEC_ACTION:                # show exactly what will run, and as whom
+                card["details"] = [{"label": "Command", "value": core.command_for_phone(req.details, req.message)},
+                                   {"label": "Runs as", "value": (req.details.get("user") or "root")[:30]}]
+                card["warn"] = "This runs a command with full control of the computer. Approve only if you started it."
             label = (text or "Password").rstrip(": ") or "Password"
-            body = f"{message}\n\nAsked by: {prog}\nAccount: {user}" + (f"\n\n{notice}" if notice else "")
-            ans = permission.ask_round(card=card if client else None, desk_fn=lambda d: d.password("Authentication required", body, label),
+            body = f"{message}\n\nAccount: {user}" + (f"\n\n{notice}" if notice else "")
+            ans = permission.ask_round(card=card if client else None, desk_fn=lambda d: d.password(f"{prog} needs your password" if prog else "Your password is needed", body, label),
                                        desk=desk, client=client, cancel=req.cancel, locked=self.locked, locked_ok=self.locked_ok,
                                        decrypt=lambda ct: self._open(key, ct, bound), poll=self.poll)
             if ans.kind != "value" or ans.value is None:
@@ -252,6 +305,16 @@ class Authenticator:
             return core.decrypt_password(key, core.unb64u(ct), bound, require_pq=rq)
         except Exception:
             return None
+
+
+def admin_phone_ready() -> bool:
+    """Can an admin command (pkexec of any program) go to a phone: phone prompts ready, organisation allows it and a
+    paired phone has both switches on."""
+    try:
+        return phone_ready() and core.policy_allows_admin_commands()[0] and any(
+            d.get("allow_polkit") and d.get("allow_admin_commands") for d in core.Devices().list())
+    except Exception:
+        return False
 
 
 def phone_ready() -> bool:

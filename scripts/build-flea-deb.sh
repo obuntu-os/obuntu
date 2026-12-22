@@ -5,15 +5,15 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-FLEA_TAG="${FLEA_TAG:-v0.5.1}"
+FLEA_TAG="${FLEA_TAG:-v0.5.2}"
 FLEA_VER="${FLEA_TAG#v}"
 FLEA_PKG_REV="${FLEA_PKG_REV:-1}"
 OUT_DIR="${1:-${ROOT_DIR}/build/debs}"
 mkdir -p "${OUT_DIR}"
 
-# Pinned upstream SHASUMS256.txt digests for thisisgm/flea v0.5.1
-FLEA_SHA256_AMD64="${FLEA_SHA256_AMD64:-8ff40cf8294240dea18ade97cb680d6e4fca71d2ca2eabfcd6991059f9f43573}"
-FLEA_SHA256_ARM64="${FLEA_SHA256_ARM64:-5311cbe8b517956b90856e6120bf1b69146f2578912892bc05b3641af2dd683c}"
+# Pinned upstream SHASUMS256.txt digests for thisisgm/flea v0.5.2
+FLEA_SHA256_AMD64="${FLEA_SHA256_AMD64:-fae75c90fd3976439b9aa5bb1dd863b0a05d094affcd5b207231a3defff6a8b3}"
+FLEA_SHA256_ARM64="${FLEA_SHA256_ARM64:-ff6c26da470afe1a985edf5b6b41ed78f4ece9a19538514aa8396035080e55e3}"
 
 raw_arch="${FLEA_ARCH:-$(dpkg --print-architecture 2>/dev/null || uname -m)}"
 case "${raw_arch}" in

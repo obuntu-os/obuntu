@@ -40,6 +40,10 @@ def _run_json(argv: list[str]) -> Any:
         return []
 
 
+CLEAN_KEEP = 600.0
+NOTES_LIMIT = 30
+
+
 class Desk:
     def __init__(self, *, req_path: pathlib.Path | None = None, resp_path: pathlib.Path | None = None,
                  broker_submit: Callable[[str, str], bool] | None = None,
@@ -54,6 +58,8 @@ class Desk:
         self._audit = audit or self._audit_file
         self._rows = notify_rows or (lambda: _run_json(["obuntu-notify-ctl", "history", "--json"]))
         self.redactor = redactor
+        self._clean: dict[str, list[dict[str, Any]]] = {}
+        self._clean_since = time.monotonic()
 
     # ---- reading
     def pending(self) -> dict[str, Any] | None:
@@ -98,7 +104,20 @@ class Desk:
         return card
 
     def notifications(self) -> list[dict[str, Any]]:
-        return core.clean_notifications(self._rows(), self.redactor)
+        """Asked for every few seconds while a phone is connected: an alert is cleaned once, then remembered."""
+        rows, all_apps = self._rows(), bool(core.load_prefs().get("all_alerts", False))
+        now = time.monotonic()
+        if now - self._clean_since > CLEAN_KEEP:      # names to hide can change (a new Wi-Fi network): start again now and then
+            self._clean, self._clean_since = {}, now
+        out, used = [], {}
+        for r in rows if isinstance(rows, list) else []:
+            if len(out) >= NOTES_LIMIT:
+                break
+            key = json.dumps([r, all_apps], sort_keys=True, default=str)
+            used[key] = self._clean[key] if key in self._clean else core.clean_notifications([r], self.redactor, all_apps=all_apps)
+            out += used[key]
+        self._clean = used
+        return [dict(n) for n in out]
 
     # ---- answering
     def _write_resp(self, payload: dict) -> bool:
@@ -309,15 +328,23 @@ class PermissionBus:
         c = self._live()
         return bool(c and c["card"]["id"] == cid)
 
+    @staticmethod
+    def _may_see(card: dict, dev: dict) -> bool:
+        """Only phones with root & permission prompts on; an admin command (pkexec of any program) also needs that
+        phone's "Admin commands" switch."""
+        if not dev.get("allow_polkit"):
+            return False
+        return card.get("action_id") != core.ADMIN_EXEC_ACTION or bool(dev.get("allow_admin_commands"))
+
     def public(self, dev: dict | None) -> dict[str, Any] | None:
         c = self._live()
-        if not c or not dev or not dev.get("allow_polkit") or not self.gate()[0]:
+        if not c or not dev or not self._may_see(c["card"], dev) or not self.gate()[0]:
             return None
         return {k: v for k, v in c["card"].items()}
 
     def _mine(self, cid: str, seen: str, dev: dict) -> tuple[dict | None, tuple[int, dict] | None]:
         c = self._live()
-        if not c or c["card"]["id"] != cid or not dev.get("allow_polkit") or not self.gate()[0]:
+        if not c or c["card"]["id"] != cid or not self._may_see(c["card"], dev) or not self.gate()[0]:
             return None, (409, {"error": "That prompt is no longer waiting."})
         if str(seen) != c["card"]["seen"]:
             return None, (409, {"error": "The prompt changed. Look again."})

@@ -230,6 +230,13 @@ class Protocol(unittest.TestCase):
         self.assertNotIn("abc", polkit_agent.program_of({"program": "/usr/bin/x"}))
         self.assertEqual(polkit_agent.program_of({"polkit.caller-pid": "42"}, readlink=lambda p: "/usr/bin/gnome-control-center"), "gnome-control-center")
         self.assertEqual(polkit_agent.program_of({}), "an unknown program")
+        msg = "Authentication is needed to run `/usr/bin/apt-get install -y -q scrcpy adb' as the super user"
+        self.assertEqual(polkit_agent.program_of({}, message=msg), "apt-get", "pkexec's message names the program; never its arguments")
+        self.assertEqual(polkit_agent.program_label({}, "Authentication is required to change system settings"), "", "unknown: the line is left out")
+        self.assertEqual(polkit_agent.program_label({"program": "/usr/bin/fwupdmgr"}), "fwupdmgr")
+        self.assertEqual(polkit_agent.program_label({}, "Changing the cooling mode changes the fan", "org.obuntu.cooling.set"), "Obuntu Cooling")
+        self.assertEqual(polkit_agent.program_label({}, "", "org.freedesktop.packagekit.system-update"), "Software updates")
+        self.assertEqual(polkit_agent.program_label({}, "", "com.example.unknown"), "")
 
     def test_agent_registration_xml_is_valid_and_dispatch_replies(self):
         try:
@@ -403,11 +410,44 @@ class DeskAndPhone(unittest.TestCase):
             self.assertTrue(permission.phone_allowed_action(action), action)
         rig = Rig(self)
         rig.desk.script = [USER_PW.encode()]
-        t, out = rig.run(rig.auth(), rig.request(action="org.freedesktop.policykit.exec"))
+        t, out = rig.run(rig.auth(admin_enabled=lambda: False), rig.request(action="org.freedesktop.policykit.exec"))
         t.join(5)
         self.assertEqual(out, ["ok"])
         self.assertIsNone(rig.bus.cur, "nothing was ever posted to the phone")
         self.assertEqual(rig.bus.public(rig.dev), None)
+
+    def test_admin_commands_go_only_to_a_phone_with_that_switch_and_show_the_command(self):
+        rig = Rig(self)
+        req = rig.request(action=core.ADMIN_EXEC_ACTION,
+                          details={"program": "/usr/bin/apt-get", "command_line": "/usr/bin/apt-get upgrade -y", "user": "root"})
+        t, out = rig.run(rig.auth(admin_enabled=lambda: True), req)
+        for _ in range(250):
+            if rig.bus.cur:
+                break
+            time.sleep(0.02)
+        self.assertIsNotNone(rig.bus.cur, "the admin command was offered to the phone")
+        card = rig.bus.cur["card"]
+        self.assertEqual(card["details"], [{"label": "Command", "value": "/usr/bin/apt-get upgrade -y"},
+                                           {"label": "Runs as", "value": "root"}])
+        self.assertIn("full control", card["warn"])
+        plain = dict(rig.dev, allow_admin_commands=False)
+        self.assertIsNone(rig.bus.public(plain), "a phone without the Admin commands switch never sees it")
+        self.assertIsNotNone(rig.bus.public(dict(rig.dev, allow_admin_commands=True)))
+        req.cancel.set()
+        t.join(5)
+
+    def test_command_for_phone_is_redacted_and_short(self):
+        self.assertEqual(core.command_for_phone({"program": "/usr/bin/true"}), "/usr/bin/true")
+        long = core.command_for_phone({"command_line": "/usr/bin/apt-get install " + " ".join(["libfoo-dev"] * 40)})
+        self.assertEqual(len(long), 120)
+        self.assertTrue(long.endswith("..."))
+        tok = core.command_for_phone({"command_line": "/usr/bin/curl -H Authorization: Bearer " + "Zx9" * 20})
+        self.assertNotIn("Zx9Zx9Zx9", tok, "secrets in the command line never reach the phone")
+        self.assertTrue(core.policy_allows_admin_commands({"allow_phone_admin_commands": False})[0] is False)
+        self.assertTrue(core.policy_allows_admin_commands({"allow_phone_polkit": False})[0] is False)
+        self.assertTrue(core.policy_allows_admin_commands({})[0])
+        msg = "Authentication is needed to run `/usr/bin/apt-get upgrade -y' as the super user"
+        self.assertEqual(core.command_for_phone({}, msg), "/usr/bin/apt-get upgrade -y", "from polkit's message when no details")
 
     def test_phone_prompts_off_policy_or_no_phone_switched_on_means_desk_only(self):
         for label, tweak in (("org policy allow_phone_polkit=false", lambda r: r.env.state.update(polkit_policy=(False, "off by org"))),

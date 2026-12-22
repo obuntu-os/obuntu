@@ -179,6 +179,7 @@ class PilotDiscoveryTests(unittest.TestCase):
                 "OBUNTU_PILOT_MODEL": "",
                 "OBUNTU_PILOT_MMPROJ": "",
                 "OBUNTU_S2_MODEL": "",
+                "OBUNTU_PILOT_TIER": "gpu",
             },
         )
         self.env_patch.start()
@@ -221,6 +222,45 @@ class PilotDiscoveryTests(unittest.TestCase):
         self.assertTrue(info["ready"])
         self.assertTrue(info["actor_gguf"].endswith("obuntu-actor-pro-IQ4_XS.gguf"))
         self.assertTrue(info["mmproj_gguf"].endswith("obuntu-actor-pro-mmproj-q8_0.gguf"))
+
+    def test_small_machines_get_2b_actor_and_matching_mmproj(self) -> None:
+        d = self.xdg_data / "obuntu/models/pilot"
+        d.mkdir(parents=True, exist_ok=True)
+        for name in ("obuntu-actor-Q5_K_M.gguf", "obuntu-actor-mmproj-q8_0.gguf",
+                     "obuntu-actor-pro-IQ4_XS.gguf", "obuntu-actor-pro-mmproj-q8_0.gguf"):
+            (d / name).write_bytes(b"GGUF")
+        for tier in ("small-gpu", "cpu"):
+            with unittest.mock.patch.dict(os.environ, {"OBUNTU_PILOT_TIER": tier}):
+                info = local_models.find_pilot_model()
+                self.assertTrue(info["actor_gguf"].endswith("obuntu-actor-Q5_K_M.gguf"), tier)
+                self.assertTrue(info["mmproj_gguf"].endswith("obuntu-actor-mmproj-q8_0.gguf"), tier)
+
+    def test_pilot_profile_tiers_from_hardware(self) -> None:
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_PILOT_TIER": ""}):
+            self.assertEqual(local_models.pilot_profile(vram_gb=8.0, ram_gb=32, cpus=8)["tier"], "gpu")
+            self.assertEqual(local_models.pilot_profile(vram_gb=4.0, ram_gb=16, cpus=8)["tier"], "small-gpu")
+            cpu = local_models.pilot_profile(vram_gb=0.0, ram_gb=8, cpus=6)
+        self.assertEqual(cpu["tier"], "cpu")
+        self.assertEqual(cpu["gpu_layers"], 0)
+        self.assertEqual(cpu["threads"], 6)
+        self.assertFalse(cpu["prefer_pro"])
+        self.assertLess(cpu["image_max_tokens"], 1024)
+
+    def test_server_argv_follows_profile(self) -> None:
+        actor, mm = self._populate_pilot_dir(self.xdg_data / "obuntu/models/pilot")
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_PILOT_TIER": "cpu"}):
+            cpu = local_models.pilot_profile(vram_gb=0.0, ram_gb=8, cpus=6)
+            argv = local_models.pilot_server_argv(port=8123, profile=cpu)
+        self.assertEqual(argv[argv.index("--n-gpu-layers") + 1], "0")
+        self.assertEqual(argv[argv.index("--threads") + 1], "6")
+        self.assertEqual(argv[argv.index("--image-max-tokens") + 1], str(cpu["image_max_tokens"]))
+        self.assertNotIn("--flash-attn", argv)
+        gpu = local_models.pilot_profile(vram_gb=8.0, ram_gb=32, cpus=8)
+        argv = local_models.pilot_server_argv(port=8123, threads=3, profile=gpu)
+        self.assertEqual(argv[argv.index("--n-gpu-layers") + 1], "99")
+        self.assertEqual(argv[argv.index("--threads") + 1], "3")
+        self.assertIn("--flash-attn", argv)
+        self.assertEqual(argv.count("--image-min-tokens"), 1)
 
     def test_actor_never_paired_with_other_family_mmproj(self) -> None:
         d = self.xdg_data / "obuntu/models/pilot"

@@ -15,13 +15,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 
 /** Encrypted local store for paired Obuntu host metadata and TLS pins (keys remain inside AndroidKeyStore). */
-class DeviceStore(context: Context) {
+class DeviceStore(private val appContext: Context) {
     private val prefs by lazy {
-        val masterKey = MasterKey.Builder(context.applicationContext)
+        val masterKey = MasterKey.Builder(appContext.applicationContext)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
             .build()
         EncryptedSharedPreferences.create(
-            context.applicationContext,
+            appContext.applicationContext,
             "obuntu_companion_hosts",
             masterKey,
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
@@ -55,6 +55,20 @@ class DeviceStore(context: Context) {
         }.apply()
     }
 
+    /** Alerts the person deleted or archived on this phone (survive restarts). */
+    fun saveCleared(state: CompanionStateHolder.Cleared) {
+        prefs.edit()
+            .putInt("alerts_cleared_up_to", state.upTo)
+            .putString("alerts_dismissed", state.deleted.joinToString(","))
+            .putString("alerts_archived", state.archived.joinToString(","))
+            .apply()
+    }
+
+    fun loadCleared(): CompanionStateHolder.Cleared {
+        fun ids(key: String) = (prefs.getString(key, "") ?: "").split(",").mapNotNull { it.toIntOrNull() }.toSet()
+        return CompanionStateHolder.Cleared(prefs.getInt("alerts_cleared_up_to", 0), ids("alerts_dismissed"), ids("alerts_archived"))
+    }
+
     fun setActiveHost(deviceId: String) {
         prefs.edit().putString(KEY_ACTIVE_ID, deviceId).apply()
     }
@@ -63,6 +77,7 @@ class DeviceStore(context: Context) {
         val current = listHosts()
         val removed = current.firstOrNull { it.deviceId == deviceId }
         removed?.let { ObuntuCrypto.deleteKeystoreKey(it.keyAlias) }
+        PasswordVault.forget(appContext, deviceId)         // a password kept for fingerprint approval goes with the pairing
         val kept = current.filterNot { it.deviceId == deviceId }
         val arr = JSONArray()
         kept.forEach { arr.put(it.toJson()) }
@@ -112,9 +127,63 @@ object CompanionStateHolder {
         }
     }
 
-    fun setNotifications(items: List<DesktopNotification>) {
-        _notifications.value = items
+    /** What the person tidied away on this phone: everything up to a watermark id ("Clear all"), single deleted ids,
+     *  and archived ids (kept, out of the way, until deleted). Phone-only: the computer's own list is not changed. */
+    data class Cleared(val upTo: Int = 0, val deleted: Set<Int> = emptySet(), val archived: Set<Int> = emptySet())
+
+    @Volatile private var cleared = Cleared()
+    /** The state before the last delete / archive / clear, for Undo (one step). */
+    @Volatile private var beforeLast: Cleared? = null
+    private var allNotifications: List<DesktopNotification> = emptyList()
+
+    private val _archived = MutableStateFlow<List<DesktopNotification>>(emptyList())
+    val archived: StateFlow<List<DesktopNotification>> = _archived.asStateFlow()
+
+    private fun publish() {
+        val c = cleared
+        val kept = allNotifications.filter { it.id !in c.deleted }
+        _notifications.value = kept.filter { it.id > c.upTo && it.id !in c.archived }
+        _archived.value = kept.filter { it.id in c.archived }
     }
+
+    private fun change(next: Cleared) {
+        beforeLast = cleared
+        cleared = next
+        publish()
+    }
+
+    fun setNotifications(items: List<DesktopNotification>) {
+        allNotifications = items
+        publish()
+    }
+
+    /** Clears every alert shown now (archived ones stay archived). */
+    fun clearAll() = change(cleared.copy(upTo = maxOf(cleared.upTo, allNotifications.maxOfOrNull { it.id } ?: 0)))
+
+    fun delete(id: Int) = change(cleared.copy(deleted = cleared.deleted + id, archived = cleared.archived - id))
+
+    fun archive(id: Int) = change(cleared.copy(archived = cleared.archived + id))
+
+    fun unarchive(id: Int) = change(cleared.copy(archived = cleared.archived - id))
+
+    fun deleteAllArchived() = change(cleared.copy(deleted = cleared.deleted + cleared.archived, archived = emptySet()))
+
+    /** Puts back what the last delete / archive / clear changed. False when there is nothing to undo. */
+    fun undo(): Boolean {
+        val prev = beforeLast ?: return false
+        beforeLast = null
+        cleared = prev
+        publish()
+        return true
+    }
+
+    fun restoreCleared(state: Cleared) {
+        cleared = state
+        beforeLast = null
+        publish()
+    }
+
+    fun clearedState(): Cleared = cleared
 
     fun setNativeInfo(info: NativeInfo?) {
         _nativeInfo.value = info

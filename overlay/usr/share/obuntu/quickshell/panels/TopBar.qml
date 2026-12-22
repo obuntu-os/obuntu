@@ -189,9 +189,21 @@ PanelWindow {
 
     readonly property int aiCount: (bar.monState.ai && bar.monState.ai.active_count) ? bar.monState.ai.active_count : 0
     readonly property int trivyCritHigh: ((bar.trivyState && bar.trivyState.critical) || 0) + ((bar.trivyState && bar.trivyState.high) || 0)
-    readonly property bool hasAlert: (bar.monState.status && bar.monState.status !== "OK") || ((bar.diagState.pending_security || 0) > 0)
+    // Security updates install by themselves every 4 hours: waiting ones are only worth showing when automatic updates are
+    // off. A restart that updates need is always shown. Both open the Security Center.
+    readonly property bool autoUpdates: !!(bar.diagState.checks && bar.diagState.checks.some(c => c.id === "CE-02" && c.pass))
+    readonly property int secWaiting: bar.autoUpdates ? 0 : (bar.diagState.pending_security || 0)
+    readonly property bool needsRestart: !!bar.diagState.reboot_required
+    readonly property bool secAlert: bar.secWaiting > 0 || bar.needsRestart
+    readonly property bool hasAlert: (bar.monState.status && bar.monState.status !== "OK") || bar.secAlert
     readonly property int ramPct: bar.live.mem !== undefined ? bar.live.mem
         : Math.round((bar.monState.memory && bar.monState.memory.used_pct) || 0)
+
+    // Security alerts open the Security Center (what needs you, the fix and what it changes); other alerts the panel
+    function openSecurity(it) {
+        if (bar.secAlert) Quickshell.execDetached(["obuntu-security", "center", "open", "overview"]);
+        else bar.openPanel("security", "obuntu-security", it);
+    }
 
     function updateBattery(pctVal, statusVal) {
         const raw = (pctVal === undefined || pctVal === null) ? "" : String(pctVal).trim();
@@ -285,6 +297,9 @@ PanelWindow {
             }
         }
     }
+
+    // How many pixels the right side reaches past the space beside a centred clock (0 = it fits)
+    readonly property int crowding: Math.max(0, Math.round(rightRow.width + 26 - (bar.width - centerClock.width) / 2))
 
     function runCmd(cmd) {
         Quickshell.execDetached(["bash", "-lc", cmd]);
@@ -525,7 +540,8 @@ PanelWindow {
                 leftPadding: 4
                 // Never wider than about a quarter of the bar, so a long title can't
                 // run into the clock, status icons or buttons
-                width: Math.min(implicitWidth, 400, Math.max(80, bar.width * 0.25))
+                // ...and it gives way before it reaches the clock, whatever else is on the left
+                width: Math.max(0, Math.min(implicitWidth, 400, bar.width * 0.25, bar.width / 2 - centerClock.width / 2 - 24 - activeWin.x - 22))
                 elide: Text.ElideRight
                 text: activeWin.winTitle
                 color: bar.theme.muted
@@ -645,21 +661,33 @@ PanelWindow {
             Layout.preferredHeight: 24
             Layout.alignment: Qt.AlignVCenter
 
-            // Keep-Awake indicator (left-click: menu/pick app, right-click: manual stay-awake toggle)
+            // Keep-Awake (left-click: menu, right-click: manual toggle). Shown only while on; an open padlock beside it
+            // means the screen won't lock. Which app it is for is in the tip, not in the bar.
             Text {
+                id: awakeItem
                 anchors.verticalCenter: parent.verticalCenter
-                text: bar.awakeLabel !== "" ? ("󰅶 " + bar.awakeLabel) : "󰅶"
-                color: bar.awakeLabel !== "" ? bar.theme.accent : bar.theme.muted
+                visible: bar.awakeLabel !== ""
+                readonly property bool lockOff: / · lock off$/.test(bar.awakeLabel)
+                readonly property string appName: {
+                    const id = bar.awakeLabel.replace(/ · lock off$/, "");
+                    if (id === "manual") return "";
+                    const e = DesktopEntries.heuristicLookup(id);
+                    return (e && e.name) ? e.name : id.split(".").pop();
+                }
+                readonly property string say: "Staying awake" + (appName !== "" ? " while " + appName + " is open" : "") + (lockOff ? ". The screen won't lock" : "")
+                text: lockOff ? "󰅶 󰌿" : "󰅶"
+                color: bar.theme.accent
                 font.family: Theme.mono
                 font.pixelSize: Theme.textSm
-                font.bold: bar.awakeLabel !== ""
-                activeFocusOnTab: bar.kbActive
+                activeFocusOnTab: bar.kbActive && visible
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.runCmd("obuntu-awake menu"), it => bar.runCmd("obuntu-awake force toggle"))
                 Accessible.role: Accessible.Button
-                Accessible.name: "Keep awake" + (bar.awakeLabel !== "" ? ", on for " + bar.awakeLabel : ", off")
+                Accessible.name: say
                 FocusRing {}
                 MouseArea {
+                    id: awakeMa
                     anchors.fill: parent
+                    hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                     onClicked: mouse => {
@@ -667,66 +695,40 @@ PanelWindow {
                         else bar.runCmd("obuntu-awake menu");
                     }
                 }
-            }
-
-            // AI quota gauge: tightest subscription window. Muted when fine (bar only),
-            // yellow under 25 %, red under 10 % (with the number). Click: AI Hub > Usage.
-            Item {
-                id: aiGauge
-                visible: bar.aiLimits.show === true
-                implicitWidth: aiRow.implicitWidth
-                implicitHeight: aiRow.implicitHeight
-                anchors.verticalCenter: parent.verticalCenter
-                readonly property color tone: bar.aiLimits.level === "crit" ? bar.theme.red
-                                             : (bar.aiLimits.level === "warn" ? bar.theme.yellow : bar.theme.muted)
-                activeFocusOnTab: bar.kbActive
-                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openAiUsage(), null)
-                Accessible.role: Accessible.Button
-                Accessible.name: "AI quota" + (bar.aiLimits.short ? ", " + bar.aiLimits.short : "") + (bar.aiLimits.text ? " " + bar.aiLimits.text + " left" : "")
-                Accessible.description: bar.aiLimits.tooltip || ""
-                FocusRing {}
-                Row {
-                    id: aiRow
-                    spacing: 4
-                    Rectangle {
-                        width: 18; height: 4; radius: 2
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: bar.theme.border
-                        Rectangle {
-                            width: parent.width * Math.max(0, Math.min(1, (bar.aiLimits.pct || 0) / 100))
-                            height: parent.height; radius: 2
-                            color: aiGauge.tone
-                        }
-                    }
-                    Text {
-                        visible: bar.aiLimits.level === "warn" || bar.aiLimits.level === "crit"     // number only when it matters
-                        text: bar.aiLimits.text || ""
-                        color: aiGauge.tone
-                        font.family: Theme.mono
-                        font.pixelSize: Theme.textSm
-                    }
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    anchors.margins: -4
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.openAiUsage()
-                }
+                BarTip { anchorItem: awakeItem; text: awakeItem.say; shown: awakeMa.containsMouse || awakeItem.activeFocus }
             }
 
             // Active AI / Local Model / Computer Pilot indicator
             // Left: Ask/@ Pilot (Super+A) · Right: AI Hub (Super+Ctrl+X) · Middle: Voice Pilot (Super+Alt+V)
+            // A thin line under it appears only when an AI plan is running low; then a left click opens Usage.
             Item {
                 id: aiStatusBtn
                 anchors.verticalCenter: parent.verticalCenter
                 readonly property bool busy: bar.aiLive || bar.aiCount > 0 || bar.pilotActive
+                readonly property bool low: bar.aiLimits.show === true && (bar.aiLimits.level === "warn" || bar.aiLimits.level === "crit")
+                readonly property color lowTone: bar.aiLimits.level === "crit" ? bar.theme.red : bar.theme.yellow
+                readonly property string say: (busy ? Math.max(1, bar.aiCount) + " AI " + (Math.max(1, bar.aiCount) === 1 ? "task" : "tasks") + " running" : "Ask AI")
+                    + (low ? ". " + (bar.aiLimits.short || "An AI plan") + ": " + (bar.aiLimits.text || "little") + " left" : "")
+                function open() {
+                    if (low) bar.openAiUsage();
+                    else Quickshell.execDetached(["obuntu-ai", "overlay"]);
+                }
                 implicitWidth: aiIndRow.implicitWidth
                 implicitHeight: 14
                 activeFocusOnTab: bar.kbActive
-                Keys.onPressed: ev => bar.itemKey(ev, it => Quickshell.execDetached(["obuntu-ai", "overlay"]), it => Quickshell.execDetached(["obuntu-ai", "panel"]))
+                Keys.onPressed: ev => bar.itemKey(ev, it => aiStatusBtn.open(), it => Quickshell.execDetached(["obuntu-ai", "panel"]))
                 Accessible.role: Accessible.Button
-                Accessible.name: "AI assistant" + (busy ? ", " + Math.max(1, bar.aiCount) + " active" : "")
+                Accessible.name: say
                 FocusRing {}
+                Rectangle {
+                    visible: aiStatusBtn.low
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.top: parent.bottom
+                    anchors.topMargin: 1
+                    width: Math.max(10, parent.width); height: 2; radius: 1
+                    color: aiStatusBtn.lowTone
+                }
+                BarTip { anchorItem: aiStatusBtn; text: aiStatusBtn.say; shown: aiMa.containsMouse || aiStatusBtn.activeFocus }
                 Row {
                     id: aiIndRow
                     anchors.centerIn: parent
@@ -751,13 +753,15 @@ PanelWindow {
                     }
                 }
                 MouseArea {
+                    id: aiMa
                     anchors.fill: parent
+                    hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                     onClicked: mouse => {
                         if (mouse.button === Qt.RightButton) Quickshell.execDetached(["obuntu-ai", "panel"]);
                         else if (mouse.button === Qt.MiddleButton) Quickshell.execDetached(["obuntu-computer", "voice"]);
-                        else Quickshell.execDetached(["obuntu-ai", "overlay"]);
+                        else aiStatusBtn.open();
                     }
                 }
             }
@@ -791,53 +795,61 @@ PanelWindow {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: bar.hasAlert
-                text: (bar.diagState.pending_security || 0) > 0
-                    ? ("● " + bar.diagState.pending_security + " sec")
+                text: bar.needsRestart ? "● restart"
+                    : bar.secWaiting > 0 ? ("● " + bar.secWaiting + " sec")
                     : "● alert"
                 color: Theme.yellowText
                 font.family: Theme.mono
                 font.pixelSize: Theme.textSm
                 font.bold: true
                 activeFocusOnTab: bar.kbActive
-                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("security", "obuntu-security", it), null)
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openSecurity(it), null)
                 Accessible.role: Accessible.Button
-                Accessible.name: "Security alert, " + text.replace("● ", "")
+                Accessible.name: bar.needsRestart ? "Restart needed to finish security updates" : "Security alert, " + text.replace("● ", "")
                 FocusRing {}
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.openPanel("security", "obuntu-security", parent)
+                    onClicked: bar.openSecurity(parent)
                 }
             }
 
-            // CPU + GPU + memory (muted normally, red when CPU/memory >= 85%) -> Performance panel
+            // Performance: one figure, the processor's, unless memory or the graphics card is what's under strain. All three
+            // are in the tip and the panel. Red only when the computer is really short of something (a busy graphics card
+            // is not a problem by itself).
             Text {
+                id: perfItem
                 anchors.verticalCenter: parent.verticalCenter
-                readonly property bool hot: bar.ramPct >= 85 || bar.cpuPct >= 85
-                // CPU always; GPU whenever one is awake; memory only joins in when it's getting full
-                text: "󰻠 " + bar.cpuPct + "%" + (bar.gpuPct >= 0 ? "  󰢮 " + bar.gpuPct + "%" : "")
-                    + (bar.ramPct >= 70 ? "  󰍛 " + bar.ramPct + "%" : "")
-                color: hot ? Theme.redText : bar.theme.muted
+                readonly property bool memTight: bar.ramPct >= 85
+                readonly property bool cpuTight: bar.cpuPct >= 90
+                readonly property bool gpuBusiest: bar.gpuPct >= 80 && bar.cpuPct < 50
+                readonly property string say: "Processor " + bar.cpuPct + "%" + (bar.gpuPct >= 0 ? ", graphics " + bar.gpuPct + "%" : "") + ", memory " + bar.ramPct + "%"
+                text: memTight ? "󰍛 " + bar.ramPct + "%" : gpuBusiest ? "󰢮 " + bar.gpuPct + "%" : "󰻠 " + bar.cpuPct + "%"
+                color: memTight || cpuTight ? Theme.redText : bar.theme.muted
                 font.family: Theme.mono
                 font.pixelSize: Theme.textSm
-                font.bold: hot
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("perf", "obuntu-setup mem", it), null)
                 Accessible.role: Accessible.Button
-                Accessible.name: "Performance, CPU " + bar.cpuPct + " percent" + (bar.gpuPct >= 0 ? ", GPU " + bar.gpuPct + " percent" : "") + ", memory " + bar.ramPct + " percent"
+                Accessible.name: say
                 FocusRing {}
                 MouseArea {
+                    id: perfMa
                     anchors.fill: parent
+                    hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: bar.openPanel("perf", "obuntu-setup mem", parent)
                 }
+                BarTip { anchorItem: perfItem; text: perfItem.say; shown: perfMa.containsMouse || perfItem.activeFocus }
             }
 
-            // Audio
+            // Sound: the icon follows the level; the number is in the tip and shows on screen when it changes. Scroll to change it.
             Text {
+                id: volItem
                 anchors.verticalCenter: parent.verticalCenter
                 visible: bar.volText !== ""
-                text: (bar.volText === "MUTE" ? "󰖁 " : "󰕾 ") + bar.volText
+                readonly property int level: parseInt(bar.volText) || 0
+                text: bar.volText === "MUTE" ? "󰖁" : level < 34 ? "󰕿" : level < 67 ? "󰖀" : "󰕾"
                 color: bar.volText === "MUTE" ? bar.theme.muted : bar.theme.fg
                 font.family: Theme.mono
                 font.pixelSize: Theme.textSm
@@ -849,9 +861,12 @@ PanelWindow {
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
+                    id: volMa
+                    hoverEnabled: true
                     onClicked: bar.openPanel("audio", "obuntu-setup audio", parent)
                     onWheel: w => Quickshell.execDetached(["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", w.angleDelta.y > 0 ? "5%+" : "5%-"])
                 }
+                BarTip { anchorItem: volItem; text: bar.volText === "MUTE" ? "Sound is off" : "Volume " + bar.volText; shown: volMa.containsMouse || volItem.activeFocus }
             }
 
             // Progress chip: installs, downloads, VPN connects ("Installing Brave · 62%").
@@ -898,7 +913,7 @@ PanelWindow {
                         color: taskChip.tone
                         font.family: Theme.mono; font.pixelSize: Theme.textSm
                         elide: Text.ElideMiddle
-                        Layout.maximumWidth: 200
+                        Layout.maximumWidth: Math.max(60, Math.min(200, 200 - bar.crowding))
                     }
                     // Mini bar: how far along (a slow pulse when the task doesn't say)
                     Rectangle {
@@ -924,69 +939,51 @@ PanelWindow {
                 }
             }
 
-            // Network chip: "Wi-Fi" (or Wired / Offline), plus a green dot and "VPN" while a
-            // VPN is up. Opens the Network panel (Wi-Fi | VPN | Tailscale | Wired).
+            // Network: Wi-Fi or cable, with one dot while a VPN or Tailscale is connected. Words only when offline.
+            // Opens the Network panel (Wi-Fi | VPN | Tailscale | Wired).
             Item {
                 id: netChip
                 anchors.verticalCenter: parent.verticalCenter
                 readonly property bool wired: bar.netText === "Wired"
+                readonly property bool tunnel: bar.vpnUp || bar.tsState === "Running"
+                readonly property string say: (bar.netText ? (wired ? "Connected by cable" : "Wi-Fi: " + bar.netText) : "Offline")
+                    + (bar.vpnUp ? ", VPN on" : "") + (bar.tsState === "Running" ? ", Tailscale on" : bar.tsState !== "" ? ", Tailscale off" : "")
                 implicitWidth: netRow.implicitWidth
                 implicitHeight: 16
                 activeFocusOnTab: bar.kbActive
-                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("network", "obuntu-network", it), null)
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("network", "obuntu-network", it), it => bar.openPanel("tailscale", "obuntu-tailscale menu", it))
                 Accessible.role: Accessible.Button
-                Accessible.name: "Network, " + (bar.netText ? (netChip.wired ? "wired" : "Wi-Fi " + bar.netText) : "disconnected")
-                    + (bar.vpnUp ? ", VPN connected" : "")
+                Accessible.name: say
                 FocusRing {}
                 RowLayout {
                     id: netRow
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 4
+                    spacing: 3
                     Text {
-                        text: !bar.netText ? "󰖪 Offline" : netChip.wired ? "󰈀 Wired" : "󰖩 Wi-Fi"
-                        color: bar.netText ? bar.theme.fg : bar.theme.muted
+                        text: !bar.netText ? "󰖪 Offline" : netChip.wired ? "󰈀" : "󰖩"
+                        color: bar.netText ? bar.theme.fg : Theme.yellowText
                         font.family: Theme.mono
                         font.pixelSize: Theme.textSm
                     }
                     Rectangle {
-                        visible: bar.vpnUp
-                        implicitWidth: 6; implicitHeight: 6; radius: 3
+                        visible: netChip.tunnel
+                        implicitWidth: 5; implicitHeight: 5; radius: 2.5
                         color: bar.theme.green
-                        Layout.leftMargin: 2
-                    }
-                    Text {
-                        visible: bar.vpnUp
-                        text: "VPN"
-                        color: bar.theme.fg
-                        font.family: Theme.mono
-                        font.pixelSize: Theme.textSm
+                        Layout.alignment: Qt.AlignVCenter
                     }
                 }
                 MouseArea {
+                    id: netMa
                     anchors.fill: parent
+                    hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.openPanel("network", "obuntu-network", parent)
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onClicked: mouse => {
+                        if (mouse.button === Qt.RightButton && bar.tsState !== "") bar.openPanel("tailscale", "obuntu-tailscale menu", parent);
+                        else bar.openPanel("network", "obuntu-network", parent);
+                    }
                 }
-            }
-
-            // Tailscale (only once installed; lit while connected)
-            Text {
-                anchors.verticalCenter: parent.verticalCenter
-                visible: bar.tsState !== ""
-                text: "󰖂"
-                color: bar.tsState === "Running" ? bar.theme.accent : bar.theme.muted
-                font.family: Theme.mono
-                font.pixelSize: Theme.textSm
-                activeFocusOnTab: bar.kbActive
-                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("tailscale", "obuntu-tailscale menu", it), null)
-                Accessible.role: Accessible.Button
-                Accessible.name: "Tailscale, " + bar.tsState
-                FocusRing {}
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.openPanel("tailscale", "obuntu-tailscale menu", parent)
-                }
+                BarTip { anchorItem: netChip; text: netChip.say; shown: netMa.containsMouse || netChip.activeFocus }
             }
 
             // Bluetooth
@@ -1148,7 +1145,9 @@ PanelWindow {
     Row {
         id: centerClock
         visible: bar.shown
-        anchors.centerIn: parent
+        // Centred on the screen while there is room; when the right side is long it slides left, just clear of it
+        anchors.verticalCenter: parent.verticalCenter
+        x: Math.round(Math.min((bar.width - width) / 2, bar.width - 10 - rightRow.width - 16 - width))
         height: 24
         spacing: 8
         z: 1

@@ -55,7 +55,7 @@ class Env:
         self.broker_ok = True
         self.announced: list[tuple[str, str]] = []
         self.audit: list[dict] = []
-        self.rows = [{"id": 3, "app": "Mail", "summary": "Mail from bob@example.com", "body": "Your code is token=abc123def456ghi from 10.1.2.3", "urgency": 1, "on_screen": True}]
+        self.rows = [{"id": 3, "app": "Obuntu Backup", "summary": "Mail from bob@example.com", "body": "Your code is token=abc123def456ghi from 10.1.2.3", "urgency": 1, "on_screen": True}]
         self.state = {"enabled": enabled, "policy": policy, "polkit_policy": (True, ""), "locked": False,
                       "prefs": {"allow_while_locked": True, "require_pq": require_pq},
                       "locked_policy": (True, "")}
@@ -318,16 +318,24 @@ class CoreRules(unittest.TestCase):
                {"name": "wlan0", "kind": "lan", "addrs": ["192.168.1.9", "203.0.113.5", "0.0.0.0", "::"]},
                {"name": "docker0", "kind": "other", "addrs": ["172.17.0.1"]},
                {"name": "eth9", "kind": "lan", "addrs": ["8.8.8.8", "127.0.0.1"]}]
-        self.assertEqual(core.select_binds([], ifs), [("tailscale0", "100.64.1.2"), ("tailscale0", "fd7a:115c:a1e0::1")],
-                         "default is Tailscale only, never the LAN, never link-local")
+        self.assertEqual(core.select_binds([], ifs), [("tailscale0", "100.64.1.2"), ("tailscale0", "fd7a:115c:a1e0::1"), ("wlan0", "192.168.1.9")],
+                         "default is Tailscale and the home network (private addresses only), never docker, never link-local")
         self.assertEqual(core.select_binds(["wlan0"], ifs), [("wlan0", "192.168.1.9")], "a chosen LAN: its private address only")
         self.assertEqual(core.select_binds(["eth9"], ifs), [], "public and loopback addresses are never bound")
         self.assertEqual(core.select_binds(["eth9"], ifs, allow_loopback=True), [("eth9", "127.0.0.1")])
         self.assertEqual(core.select_binds(["nonexistent"], ifs), [])
-        self.assertEqual(core.select_binds([], [i for i in ifs if i["kind"] != "tailscale"]), [], "nothing chosen and no Tailscale: not listening at all")
+        self.assertEqual(core.select_binds([], [i for i in ifs if i["kind"] != "tailscale"]), [("wlan0", "192.168.1.9")], "no Tailscale: the home network only")
+        self.assertEqual(core.select_binds([], [i for i in ifs if i["kind"] == "other"]), [], "nothing usable: not listening at all")
+
         for binds in (core.select_binds(n, ifs, True) for n in ([], ["wlan0"], ["eth9"], ["docker0"], ["tailscale0", "wlan0"])):
             self.assertNotIn("0.0.0.0", [a for _, a in binds])
             self.assertNotIn("::", [a for _, a in binds])
+
+    def test_pair_link_lists_every_address(self):
+        urls = [{"url": "https://192.168.1.9:47800"}, {"url": "https://100.64.1.2:47800"}, {"url": "https://[fd7a:115c:a1e0::1]:47800"}]
+        link = core.pair_link(urls, "TOK", "FP")
+        self.assertEqual(link, "https://192.168.1.9:47800/pair#t=TOK&k=FP&h=100.64.1.2:47800,[fd7a:115c:a1e0::1]:47800")
+        self.assertEqual(core.pair_link(urls[:1], "TOK", "FP"), "https://192.168.1.9:47800/pair#t=TOK&k=FP", "one address: no h")
 
     def test_listing_interfaces_parses_ip_json(self):
         sample = json.dumps([{"ifname": "lo", "addr_info": [{"family": "inet", "local": "127.0.0.1"}]},
@@ -346,17 +354,34 @@ class CoreRules(unittest.TestCase):
             self.assertFalse(core.client_allowed(bad), bad)
         self.assertTrue(core.client_allowed("127.0.0.1", allow_loopback=True))
 
+    def test_the_phone_gets_only_obuntus_own_alerts_unless_asked_for_all(self):
+        rows = [{"id": 1, "app": "Microsoft Teams", "desktop_entry": "teams", "summary": "New message"},
+                {"id": 2, "app": "Obuntu Doctor", "summary": "Malware scan found 1 threat", "urgency": 2},
+                {"id": 3, "app": "Google Chrome", "desktop_entry": "google-chrome", "summary": "Download done"},
+                {"id": 4, "app": "Obuntu", "summary": "Updates installed"},
+                {"id": 5, "app": "", "desktop_entry": "obuntu-security", "summary": "Firewall turned on"}]
+        self.assertEqual([r["id"] for r in core.clean_notifications(rows)], [2, 4, 5])
+        self.assertEqual([r["id"] for r in core.clean_notifications(rows, all_apps=True)], [1, 2, 3, 4, 5])
+        # app alerts never push Obuntu's own out of the 30 it sends
+        flood = [{"id": i, "app": "Chat", "summary": "x"} for i in range(100)] + [{"id": 999, "app": "Obuntu", "summary": "y"}]
+        self.assertEqual([r["id"] for r in core.clean_notifications(flood)], [999])
+        with tempfile.TemporaryDirectory() as t:
+            p = pathlib.Path(t) / "prefs.json"
+            self.assertFalse(core.load_prefs(p)["all_alerts"], "Obuntu's own only by default")
+            core.save_prefs(dict(core.load_prefs(p), all_alerts=True), p)
+            self.assertTrue(core.load_prefs(p)["all_alerts"])
+
     def test_notifications_are_redacted_like_ask_ai(self):
         rows = [{"id": 1, "app": "Mail", "summary": "From bob@example.com", "body": "password=hunter22 at 10.0.0.7 and Authorization: Bearer abcdefghijklmnop", "urgency": 2},
                 "junk", {"id": "x"}]
-        out = core.clean_notifications(rows)
+        out = core.clean_notifications(rows, all_apps=True)
         text = json.dumps(out)
         for leak in ("bob@example.com", "hunter22", "10.0.0.7", "abcdefghijklmnop"):
             self.assertNotIn(leak, text)
         self.assertEqual(out[0]["urgency"], 2)
-        self.assertEqual(len(core.clean_notifications([{"id": i, "summary": "x"} for i in range(100)])), 30)
+        self.assertEqual(len(core.clean_notifications([{"id": i, "summary": "x", "app": "Obuntu"} for i in range(100)])), 30)
         self.assertEqual(core.clean_notifications("nope"), [])
-        long = core.clean_notifications([{"id": 1, "summary": "s" * 999, "body": "b" * 999}])[0]
+        long = core.clean_notifications([{"id": 1, "app": "Obuntu", "summary": "s" * 999, "body": "b" * 999}])[0]
         self.assertLessEqual(len(long["title"]), 160)
         self.assertLessEqual(len(long["body"]), 400)
         with mock.patch.dict(sys.modules, {"ai": None, "ai.explain": None}):
@@ -444,6 +469,38 @@ class CoreRules(unittest.TestCase):
                             for dx in range(4):
                                 img.putpixel(((x + 4) * 4 + dx, (y + 4) * 4 + dy), 0)
             self.assertEqual(decode(img)[0].data.decode(), "https://100.64.0.1:47800/pair#t=abc&k=def")
+
+
+class IdleCost(unittest.TestCase):
+    """A connected phone asks for alerts all day: an unchanged list must not be cleaned again (it cost most of a CPU core)."""
+
+    def test_an_alert_is_cleaned_once(self):
+        seen = []
+        rows = [{"id": i, "app": "Obuntu", "summary": "s%d" % i, "body": "b", "urgency": 1} for i in range(5)]
+        d = cards.Desk(req_path=pathlib.Path("/nonexistent/a"), resp_path=pathlib.Path("/nonexistent/b"), notify_rows=lambda: list(rows),
+                       redactor=lambda t: seen.append(t) or t)
+        first = d.notifications()
+        n = len(seen)
+        self.assertGreater(n, 0)
+        self.assertEqual(d.notifications(), first)
+        self.assertEqual(len(seen), n, "nothing changed: nothing cleaned again")
+        rows.insert(0, {"id": 9, "app": "Obuntu", "summary": "new", "body": "b", "urgency": 1})
+        self.assertEqual([x["id"] for x in d.notifications()], [9, 0, 1, 2, 3, 4])
+        self.assertEqual(len(seen), n + 3, "only the new one")
+
+    def test_other_apps_stay_out_and_the_list_stays_short(self):
+        rows = [{"id": 1, "app": "Chat", "summary": "private"}] + [{"id": i, "app": "Obuntu", "summary": "x"} for i in range(2, 60)]
+        d = cards.Desk(req_path=pathlib.Path("/nonexistent/a"), resp_path=pathlib.Path("/nonexistent/b"), notify_rows=lambda: rows, redactor=str)
+        out = d.notifications()
+        self.assertEqual((len(out), out[0]["id"]), (30, 2))
+
+    def test_names_to_hide_are_looked_up_once_for_many_lines(self):
+        calls = []
+        fake = mock.Mock(private_names=lambda: calls.append(1) or ["zed"])
+        with mock.patch.object(core, "_names", (float("-inf"), [])):
+            for _ in range(20):
+                self.assertEqual(core._private_names(fake), ["zed"])
+        self.assertEqual(len(calls), 1)
 
 
 class AppRules(unittest.TestCase):

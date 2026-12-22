@@ -19,6 +19,14 @@ notes, the CVE text, fix commits found in the release. A CVE without evidence is
 `evidence.uncovered_cves`; such a recipe cannot be approved. Packages are only configured for the
 point-release route in `upstreams.json` (branch regex = the only versions Obuntu may move to).
 
+## Partial backports and hand-ported patches
+
+A notice is only claimed when every one of its CVEs has a fix. If a later notice has a CVE with no
+known fix, `draft-recipe.py` covers the oldest fully fixed notices only (`version_scheme: partial`):
+the version is `<ESM version>+obuntuN` (`obvers.py make ESM N partial`), above that notice's Pro fix
+and below the next one's, and `obvers.py check ... partial` proves it. A patch that needs a small,
+context-only port lives in `patches/<source>/` and is named with `path` + `ported_from` in the recipe.
+
 ## Gates a point-release must pass (`build-in-container.sh`, clean ubuntu:26.04 container)
 
 1. the new tarball matches the sha256 in the recipe;

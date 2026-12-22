@@ -149,9 +149,99 @@ class Plan(unittest.TestCase):
         self.assertEqual([w["source"] for w in pl.plan(st, {}, policy=AUTO, stuck=["a:2"])], ["b"])
         self.assertEqual([w["source"] for w in pl.plan(st, {}, policy=AUTO, stuck=["a:1"])], ["a", "b"])   # a newer notice came
 
+    def test_stuck_packages_retry_when_a_fix_turns_up(self):
+        st = self.status(("a", "USN-1-1", "1-1~esm2", False))
+        st["candidates"][0]["cves"] = {"CVE-1": {"fix_commits": []}, "CVE-2": {"fix_commits": []}}
+        self.assertEqual(pl.fingerprint(st, "a"), "2:0")
+        self.assertEqual(pl.plan(st, {}, policy=AUTO, stuck=["a:2:0"]), [])
+        st["candidates"][0]["cves"]["CVE-2"]["fix_commits"] = ["https://github.com/o/r/commit/abc"]
+        self.assertEqual([w["source"] for w in pl.plan(st, {}, policy=AUTO, stuck=["a:2:0"])], ["a"])
+        self.assertEqual(pl.plan(st, {}, policy=AUTO, stuck=["a:2"]), [])        # old markers: only a newer notice
+
+    def test_partial_backport_is_not_redrafted_every_day(self):
+        st = self.status(("p", "USN-1-1", "1-1~esm1", True), ("p", "USN-1-2", "1-1~esm2", False))
+        st["candidates"][1]["cves"] = {"CVE-3": {"fix_commits": []}}
+        r = {"source": "p", "status": "approved", "anchor_esm_version": "1-1~esm1", "version_scheme": "partial",
+             "evidence": {"partial": {"covered_usns": ["USN-1-1"], "later_usns": ["USN-1-2"],
+                                      "uncovered_cves": ["CVE-3"], "seen_top_esm": 2}}}
+        self.assertEqual(pl.plan(st, {"p": r}, policy=AUTO), [])
+        self.assertEqual(pl.plan(st, {"p": dict(r, status="trial")}, policy=AUTO)[0]["action"], "build-existing")
+        st["candidates"][1]["cves"]["CVE-3"]["fix_commits"] = ["https://github.com/o/r/commit/abc"]
+        w = pl.plan(st, {"p": r}, policy=AUTO)
+        self.assertEqual((w[0]["action"], "CVE-3" in w[0]["reason"]), ("redraft", True))
+        st["candidates"][1]["cves"]["CVE-3"]["fix_commits"] = []
+        st["candidates"].append({"source": "p", "usn": "USN-1-3", "pro_fixed_version": "1-1~esm3", "covered_by_backport": False})
+        self.assertEqual(pl.plan(st, {"p": r}, policy=AUTO)[0]["action"], "redraft")   # a newer notice
+
+    def test_partial_backport_version_stays_below_later_notices(self):
+        r = {"source": "p", "anchor_esm_version": "1-1ubuntu0.1~esm1", "version_scheme": "partial"}
+        self.assertEqual(pl.our_version(r), "1-1ubuntu0.1~esm1+obuntu1")
+        self.assertTrue(pl.dpkg_cmp(pl.our_version(r), "lt", "1-1ubuntu0.1~esm2"))
+        self.assertEqual(pl.our_version({"anchor_esm_version": "1-1ubuntu0.1~esm1"}), "1-1ubuntu0.1~obuntu1")
+
+    def test_partial_and_hand_ported_show_in_the_pull_request(self):
+        r = {"source": "p", "usns": ["USN-1-1"], "archive_version": "1-1", "anchor_esm_version": "1-1ubuntu0.1~esm1",
+             "version_scheme": "partial", "cves": {"CVE-1": "upstream abc"},
+             "patches": [{"name": "x.patch", "path": "patches/p/x.patch", "sha256": "0",
+                          "ported_from": {"url": "https://github.com/o/r/commit/abc.patch", "sha256": "1", "change": "context only"}}],
+             "evidence": {"partial": {"covered_usns": ["USN-1-1"], "later_usns": ["USN-1-2"], "uncovered_cves": ["CVE-3"], "seen_top_esm": 2}}}
+        d, why = pl.decide(r, gates(), dict(AUTO, auto_approve_routes=["hand-patch"]))
+        self.assertEqual(d, "needs-owner")
+        self.assertTrue(any("hand-ported" in w for w in why))
+        b = pl.body(r, gates(), d, why)
+        self.assertIn("Partial backport", b)
+        self.assertIn("USN-1-2", b)
+        self.assertIn("1-1ubuntu0.1~esm1+obuntu1", b)
+        self.assertIn("Hand-ported", b)
+
+    def test_route_blocks_leave_the_patch_route(self):
+        st = self.status(("t", "USN-1-1", "1-1~esm2", False))
+        pol = dict(AUTO, blocked={"t": {"routes": ["debian-rebuild", "upstream-point-release"], "reason": "ABI"}})
+        w = pl.plan(st, {}, policy=pol)
+        self.assertEqual((w[0]["source"], w[0]["kind"]), ("t", "patch"))
+        pol = dict(AUTO, blocked={"t": {"routes": ["upstream-patch"], "reason": "x"}})
+        self.assertEqual(pl.plan(st, {}, policy=pol), [])                          # anything else: the whole package
+
     def test_retired_recipe_with_new_notice_is_redrafted(self):
         st = self.status(("x", "USN-9-1", "1-1~esm4", False))
         self.assertEqual(pl.plan(st, {"x": {"source": "x", "status": "retired", "anchor_esm_version": "1-1~esm1"}}, policy=AUTO)[0]["action"], "draft")
+
+
+class Progress(unittest.TestCase):
+    def test_every_notice_says_what_obuntu_does(self):
+        st = {"candidates": [
+            {"source": "pub", "usn": "USN-1-1", "covered_by_backport": True, "cves": {}},
+            {"source": "appr", "usn": "USN-2-1", "covered_by_backport": False, "cves": {"CVE-2": {"fix_commits": ["u"]}}},
+            {"source": "blk", "usn": "USN-3-1", "covered_by_backport": False, "cves": {"CVE-3": {"fix_commits": ["u"]}}},
+            {"source": "nofix", "usn": "USN-4-1", "covered_by_backport": False,
+             "cves": {f"CVE-4-{i}": {"fix_commits": []} for i in range(5)}},
+            {"source": "rev", "usn": "USN-5-1", "covered_by_backport": False, "cves": {"CVE-5": {"fix_commits": ["u"]}}},
+            {"source": "fail", "usn": "USN-6-1", "covered_by_backport": False, "cves": {"CVE-6": {"fix_commits": ["u"]}}},
+            {"source": "stk", "usn": "USN-7-1", "covered_by_backport": False, "cves": {"CVE-7": {"fix_commits": ["u"]}}},
+            {"source": "new", "usn": "USN-8-1", "covered_by_backport": False, "cves": {"CVE-8": {"fix_commits": ["u"]}}},
+            {"source": "rblk", "usn": "USN-9-1", "covered_by_backport": False, "cves": {"CVE-9": {"fix_commits": ["u"]}}},
+            {"source": "later", "usn": "USN-10-1", "covered_by_backport": False, "archive_version": "7:7.1.1-1",
+             "cves": {"CVE-10": {"fix_commits": [], "debian": {"Debian:13": "7:7.1.6-0+deb13u1", "Debian:14": None}}}},
+            {"source": "qt", "usn": "USN-11-1", "covered_by_backport": False, "archive_version": "6.10.2+dfsg-7",
+             "cves": {"CVE-11": {"fix_commits": [], "debian": {"Debian:14": "5.15.19+dfsg-7"}},
+                      "CVE-12": {"fix_commits": [], "debian": {"Debian:14": "6.11.2+dfsg-5"}}}},
+        ]}
+        recipes = {"appr": {"source": "appr", "status": "approved", "usns": ["USN-2-1"]}}
+        pol = dict(AUTO, blocked={"blk": "Owner decision 2026-12-16, accepted risk: details. More.",
+                                  "rblk": {"routes": ["debian-rebuild"], "reason": "ABI"}})
+        out = pl.progress(st, recipes, pol, open_branches=["backport/rev"], stuck=["stk:1:0"], failed=["fail"])
+        got = {c["source"]: c["obuntu_progress"]["state"] for c in out["candidates"]}
+        self.assertEqual(got, {"pub": "published", "appr": "publishing", "blk": "blocked", "nofix": "no-public-fix",
+                               "rev": "in-review", "fail": "build-failed", "stk": "no-route", "new": "queued", "rblk": "queued",
+                               "later": "newer-release-only", "qt": "no-public-fix"})
+        notes = {c["source"]: c["obuntu_progress"]["note"] for c in out["candidates"]}
+        again = pl.progress(json.loads(json.dumps(st)), recipes, pol, open_branches=["backport/blk"])
+        self.assertEqual({c["source"]: c["obuntu_progress"]["state"] for c in again["candidates"]}["blk"], "in-review")
+        self.assertIn("Owner decision 2026-12-16, accepted risk", notes["blk"])
+        self.assertIn("CVE-4-0, CVE-4-1, CVE-4-2 and 2 more", notes["nofix"])
+        self.assertTrue(notes["qt"].startswith("no public fix exists yet for CVE-11;"), notes["qt"])
+        self.assertIn("; CVE-12 is fixed only in a newer release line", notes["qt"])
+        self.assertIn("CVE-10 is fixed only in a newer release line (Debian 13 7.1.6-0+deb13u1)", notes["later"])
 
 
 class Retire(unittest.TestCase):
@@ -221,6 +311,20 @@ class Publishing(unittest.TestCase):
         self.assertEqual(pl.unpublished({"foo": auto}, "Package: libfoo1\nVersion: 1.2.3-0~obuntu1\n"), {"auto": [], "owner": []})
         self.assertEqual(pl.unpublished({"foo": auto}, "")["auto"], ["foo"])
 
+    def test_read_index_only_404_means_empty(self):
+        import urllib.error
+
+        def fails(code):
+            def f(url):
+                raise urllib.error.HTTPError(url, code, "x", {}, None)
+            return f
+        self.assertEqual(pl.read_index("https://example.invalid/Packages", fails(404)), "")
+        with self.assertRaises(urllib.error.HTTPError):          # e.g. a CDN refusing the client
+            pl.read_index("https://example.invalid/Packages", fails(403))
+        with self.assertRaises(OSError):
+            pl.read_index("https://example.invalid/Packages", lambda u: (_ for _ in ()).throw(OSError("timeout")))
+        self.assertEqual(pl.read_index("https://example.invalid/Packages", lambda u: b"Package: a\n"), "Package: a\n")
+
 
 class AllowList(unittest.TestCase):
     def pin_for(self, **statuses):
@@ -254,10 +358,15 @@ class PullRequestFiles(unittest.TestCase):
                                      "overlay/etc/apt/preferences.d/60-obuntu-security-backports"])[0])
         for bad in ("scripts/security-backports/policy.json", ".github/workflows/security-backports.yml",
                     "scripts/security-backports/build-in-container.sh", "scripts/security-backports/recipes/../policy.json",
-                    "overlay/usr/local/bin/obuntu-update"):
+                    "overlay/usr/local/bin/obuntu-update", "scripts/security-backports/patches/../pipeline.py",
+                    "scripts/security-backports/patches/x/run.sh", "scripts/security-backports/patches/x/y/z.patch"):
             ok, files = pl.files_ok(["scripts/security-backports/recipes/a.json", bad])
             self.assertFalse(ok, bad)
             self.assertEqual(files, [bad])
+
+    def test_a_hand_ported_patch_may_come_with_its_recipe(self):
+        self.assertTrue(pl.files_ok(["scripts/security-backports/recipes/game-music-emu.json",
+                                     "scripts/security-backports/patches/game-music-emu/CVE-2026-1-abc-0.6.4.patch"])[0])
 
 
 class Gates(unittest.TestCase):
