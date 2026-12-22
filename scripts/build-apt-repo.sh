@@ -26,6 +26,7 @@ if [[ -n "${OBUNTU_GPG_PRIVATE_KEY:-}" ]]; then
   chmod 0600 "${KEY_DIR}/ci-signing.key"
 fi
 
+BASE_IMAGE="$("${ROOT_DIR}/scripts/base-image.sh")"
 docker run --rm \
   -v "${DEBS_DIR}:/debs:ro" \
   -v "${REPO_DIR}:/repo" \
@@ -33,7 +34,7 @@ docker run --rm \
   -v "${KEY_DIR}:/gpg" \
   -v "${ROOT_DIR}/build/security-backports/published:/secbp:ro" \
   -v "${ROOT_DIR}/scripts/security-backports:/sb:ro" \
-  ${OBUNTU_BASE_IMAGE:-public.ecr.aws/docker/library/ubuntu:26.04} bash -lc '
+  "${BASE_IMAGE}" bash -lc '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
     for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=3 update -qq && break; echo "apt index retry $i" >&2; sleep 30; done
