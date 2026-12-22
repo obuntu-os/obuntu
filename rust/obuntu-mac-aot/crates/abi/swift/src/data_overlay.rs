@@ -143,6 +143,7 @@ fn data_overlay_types() -> &'static DataOverlayTypes {
             8,
             repr_desc as *const c_void,
         );
+        unsafe { *(repr_meta as *mut usize).sub(1) = crate::value_witness::data_vwt() as usize };
 
         let dealloc_desc = alloc_nominal_descriptor(0x0000_0052, "Deallocator");
         let (dealloc_meta, _) = intern_mangled_type(
