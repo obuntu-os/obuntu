@@ -103,6 +103,9 @@ jobs:
       - name: Build obuntu-gliff (optional Gliff remote desktop, pinned upstream tag; amd64 only) .deb
         run: ./scripts/build-gliff-deb.sh
 
+      - name: Build obuntu-mac (optional Mac app compatibility; amd64 only) .deb
+        run: ./scripts/build-obuntu-mac-deb.sh
+
       - name: Build obuntu-flea (Flea native Rust/GPUI file manager, pinned upstream tag, SHA-256 verified) .deb (${{ matrix.arch }})
         run: ./scripts/build-flea-deb.sh
 
@@ -117,6 +120,7 @@ jobs:
             build/debs/obuntu-s1_*.deb
             build/debs/obuntu-doctor_*.deb
             build/debs/obuntu-gliff_*.deb
+            build/debs/obuntu-mac_*.deb
             build/debs/obuntu-flea_*.deb
 
   build-and-release-isos:
