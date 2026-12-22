@@ -1,6 +1,7 @@
 //! 100% Linux-native Hyprland Wayland client, FreeType/HarfBuzz/Fontconfig text shaping &
 //! glyph rasterization, and `xdg-desktop-portal` bridge for Obuntu Mac AOT.
 
+pub mod display;
 pub mod keyboard;
 pub mod shm;
 pub mod text;
@@ -15,21 +16,9 @@ pub use shm::{png_bytes, write_png, write_ppm, ShmBuffer};
 pub use text::{InstalledFont, RasterizedGlyph, ShapedGlyph, TextEngine};
 pub use wayland::{NativeSurfaceDesc, WaylandCapabilities, WaylandSession};
 pub use keyboard::Modifiers;
-pub use window::{app_id, set_app_id, KeyInput, NativeWaylandWindow, WaylandEvent};
+pub use window::{app_id, set_app_id, KeyInput, NativeWaylandWindow, SizeLimits, WaylandEvent};
+pub use display::{displays, main_display, window_scale, Display};
 pub use wire::{WireEncoder, WireMessage};
-
-/// CoreGraphics / AppKit display entry points backed by native Wayland surfaces.
-pub extern "C" fn cg_main_display_id() -> u32 {
-    1
-}
-
-pub extern "C" fn cg_display_pixels_wide(_display: u32) -> usize {
-    1920
-}
-
-pub extern "C" fn cg_display_pixels_high(_display: u32) -> usize {
-    1080
-}
 
 pub extern "C" fn ct_font_create_with_name(name: *const c_void, size: f64, _matrix: *const c_void) -> *mut c_void {
     let eng = TextEngine::global();
@@ -39,9 +28,6 @@ pub extern "C" fn ct_font_create_with_name(name: *const c_void, size: f64, _matr
 }
 
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
-    syms.insert("_CGMainDisplayID", cg_main_display_id as *const () as usize);
-    syms.insert("_CGDisplayPixelsWide", cg_display_pixels_wide as *const () as usize);
-    syms.insert("_CGDisplayPixelsHigh", cg_display_pixels_high as *const () as usize);
     syms.insert("_CTFontCreateWithName", ct_font_create_with_name as *const () as usize);
 }
 

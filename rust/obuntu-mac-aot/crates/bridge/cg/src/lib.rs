@@ -12,6 +12,7 @@ pub mod cg_extra;
 pub mod cg_path;
 pub mod cg_pdf;
 pub mod context;
+pub mod raster;
 pub mod ct_font;
 pub mod cv_display;
 pub mod image_decode;
@@ -201,22 +202,80 @@ pub extern "C" fn cg_image_release(img: *mut c_void) {
     }
 }
 
-pub extern "C" fn cg_main_display_id() -> u32 { 1 }
-pub extern "C" fn cg_display_pixels_wide(_display: u32) -> usize { 1920 }
-pub extern "C" fn cg_display_pixels_high(_display: u32) -> usize { 1080 }
-pub extern "C" fn cg_display_bounds(_display: u32) -> CGRect { CGRect::new(0.0, 0.0, 1920.0, 1080.0) }
+use obuntu_bridge_wayland::{displays, main_display, Display};
+
+pub extern "C" fn cg_main_display_id() -> u32 {
+    main_display().id
+}
+
+/// The display with an id, if there is one.
+fn display(id: u32) -> Option<Display> {
+    displays().into_iter().find(|d| d.id == id)
+}
+
+pub extern "C" fn cg_display_pixels_wide(id: u32) -> usize {
+    display(id).map_or(0, |d| d.width as usize)
+}
+pub extern "C" fn cg_display_pixels_high(id: u32) -> usize {
+    display(id).map_or(0, |d| d.height as usize)
+}
+pub extern "C" fn cg_display_bounds(id: u32) -> CGRect {
+    display(id).map_or(CGRect::new(0.0, 0.0, 0.0, 0.0), |d| CGRect::new(d.x as f64, d.y as f64, d.width as f64, d.height as f64))
+}
+/// `CGGetActiveDisplayList` / `CGGetOnlineDisplayList`: up to `max` ids, main display
+/// first; without a list, how many there are.
 pub extern "C" fn cg_get_online_display_list(max: u32, list: *mut u32, count: *mut u32) -> i32 {
-    if !list.is_null() && max >= 1 { unsafe { *list = 1; } }
-    if !count.is_null() { unsafe { *count = 1; } }
+    let all = displays();
+    let n = if list.is_null() { all.len() } else { all.len().min(max as usize) };
+    if !list.is_null() {
+        for (i, d) in all.iter().take(n).enumerate() {
+            unsafe { *list.add(i) = d.id };
+        }
+    }
+    if !count.is_null() {
+        unsafe { *count = n as u32 };
+    }
     0
 }
-pub extern "C" fn cg_display_screen_size(_display: u32) -> CGSize { CGSize { width: 344.0, height: 215.0 } }
-pub extern "C" fn cg_display_copy_mode(_display: u32) -> *mut c_void { Box::into_raw(Box::new([1920usize, 1080usize])) as *mut c_void }
-pub extern "C" fn cg_display_mode_width(_m: *const c_void) -> usize { 1920 }
-pub extern "C" fn cg_display_mode_height(_m: *const c_void) -> usize { 1080 }
-pub extern "C" fn cg_display_mode_refresh(_m: *const c_void) -> f64 { 60.0 }
-pub extern "C" fn cg_display_mode_retain(m: *mut c_void) -> *mut c_void { m }
-pub extern "C" fn cg_display_mode_release(_m: *mut c_void) {}
+/// Millimetres; as Apple does, assumes 72 dots to the inch when the display does not say.
+pub extern "C" fn cg_display_screen_size(id: u32) -> CGSize {
+    let Some(d) = display(id) else { return CGSize { width: 0.0, height: 0.0 } };
+    let mm = |known: u32, points: u32| if known > 0 { known as f64 } else { points as f64 / 72.0 * 25.4 };
+    CGSize { width: mm(d.mm.0, d.width), height: mm(d.mm.1, d.height) }
+}
+
+/// A `CGDisplayMode`: a display as it was set when the mode was copied.
+pub struct DisplayMode {
+    references: std::sync::atomic::AtomicUsize,
+    display: Display,
+}
+
+pub extern "C" fn cg_display_copy_mode(id: u32) -> *mut c_void {
+    let Some(display) = display(id) else { return std::ptr::null_mut() };
+    Box::into_raw(Box::new(DisplayMode { references: 1.into(), display })) as *mut c_void
+}
+fn mode<T: Default>(m: *const c_void, get: impl FnOnce(&Display) -> T) -> T {
+    if m.is_null() { T::default() } else { get(unsafe { &(*(m as *const DisplayMode)).display }) }
+}
+pub extern "C" fn cg_display_mode_width(m: *const c_void) -> usize { mode(m, |d| d.width as usize) }
+pub extern "C" fn cg_display_mode_height(m: *const c_void) -> usize { mode(m, |d| d.height as usize) }
+pub extern "C" fn cg_display_mode_pixel_width(m: *const c_void) -> usize { mode(m, |d| (d.width * d.backing_scale()) as usize) }
+pub extern "C" fn cg_display_mode_pixel_height(m: *const c_void) -> usize { mode(m, |d| (d.height * d.backing_scale()) as usize) }
+pub extern "C" fn cg_display_mode_refresh(m: *const c_void) -> f64 { mode(m, |d| d.refresh_hz) }
+pub extern "C" fn cg_display_mode_retain(m: *mut c_void) -> *mut c_void {
+    if !m.is_null() {
+        unsafe { (*(m as *const DisplayMode)).references.fetch_add(1, std::sync::atomic::Ordering::Relaxed) };
+    }
+    m
+}
+pub extern "C" fn cg_display_mode_release(m: *mut c_void) {
+    if !m.is_null() && unsafe { (*(m as *const DisplayMode)).references.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) } == 1 {
+        drop(unsafe { Box::from_raw(m as *mut DisplayMode) });
+    }
+}
+pub extern "C" fn cg_display_is_built_in(id: u32) -> u32 { display(id).is_some_and(|d| d.is_built_in()) as u32 }
+pub extern "C" fn cg_display_exists(id: u32) -> u32 { display(id).is_some() as u32 }
+pub extern "C" fn cg_display_is_main(id: u32) -> u32 { (id == main_display().id) as u32 }
 pub extern "C" fn cg_display_true(_d: u32) -> u32 { 1 }
 pub extern "C" fn cg_display_false(_d: u32) -> u32 { 0 }
 pub extern "C" fn cg_display_one(_d: u32) -> u32 { 1 }
@@ -507,15 +566,15 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CGDisplayCopyDisplayMode", cg_display_copy_mode as *const () as usize),
         ("_CGDisplayModeGetWidth", cg_display_mode_width as *const () as usize),
         ("_CGDisplayModeGetHeight", cg_display_mode_height as *const () as usize),
-        ("_CGDisplayModeGetPixelWidth", cg_display_mode_width as *const () as usize),
-        ("_CGDisplayModeGetPixelHeight", cg_display_mode_height as *const () as usize),
+        ("_CGDisplayModeGetPixelWidth", cg_display_mode_pixel_width as *const () as usize),
+        ("_CGDisplayModeGetPixelHeight", cg_display_mode_pixel_height as *const () as usize),
         ("_CGDisplayModeGetRefreshRate", cg_display_mode_refresh as *const () as usize),
         ("_CGDisplayModeRelease", cg_display_mode_release as *const () as usize),
         ("_CGDisplayModeRetain", cg_display_mode_retain as *const () as usize),
-        ("_CGDisplayIsBuiltin", cg_display_true as *const () as usize),
-        ("_CGDisplayIsOnline", cg_display_true as *const () as usize),
-        ("_CGDisplayIsActive", cg_display_true as *const () as usize),
-        ("_CGDisplayIsMain", cg_display_true as *const () as usize),
+        ("_CGDisplayIsBuiltin", cg_display_is_built_in as *const () as usize),
+        ("_CGDisplayIsOnline", cg_display_exists as *const () as usize),
+        ("_CGDisplayIsActive", cg_display_exists as *const () as usize),
+        ("_CGDisplayIsMain", cg_display_is_main as *const () as usize),
         ("_CGDisplayIsAsleep", cg_display_false as *const () as usize),
         ("_CGDisplayMirrorsDisplay", cg_display_zero as *const () as usize),
         ("_CGDisplayPrimaryDisplay", cg_display_one as *const () as usize),

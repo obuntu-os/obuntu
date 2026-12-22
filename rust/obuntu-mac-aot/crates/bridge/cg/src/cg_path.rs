@@ -556,20 +556,6 @@ pub fn is_mouse_cursor_associated() -> bool {
     MOUSE_ASSOCIATED.load(Ordering::Acquire)
 }
 
-pub extern "C" fn cg_get_active_display_list(
-    max_displays: u32,
-    active_displays: *mut u32,
-    display_count: *mut u32,
-) -> i32 {
-    if !active_displays.is_null() && max_displays >= 1 {
-        unsafe { *active_displays = 1 };
-    }
-    if !display_count.is_null() {
-        unsafe { *display_count = if active_displays.is_null() || max_displays >= 1 { 1 } else { 0 } };
-    }
-    0 // kCGErrorSuccess
-}
-
 pub extern "C" fn cg_display_create_uuid_from_display_id(display: u32) -> *mut c_void {
     let b = display.to_be_bytes();
     let uuid = CGDisplayUUID {
@@ -635,7 +621,6 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_kCGColorSpaceGenericGrayGamma2_2", &kCGColorSpaceGenericGrayGamma2_2 as *const _ as usize),
         ("_kCGColorSpaceLinearSRGB", &kCGColorSpaceLinearSRGB as *const _ as usize),
         ("_kCGColorSpaceExtendedSRGB", &kCGColorSpaceExtendedSRGB as *const _ as usize),
-        ("_CGGetActiveDisplayList", cg_get_active_display_list as *const () as usize),
         ("_CGDisplayCreateUUIDFromDisplayID", cg_display_create_uuid_from_display_id as *const () as usize),
         ("_CGDisplayUnitNumber", cg_display_unit_number as *const () as usize),
         ("_CGDisplayMoveCursorToPoint", cg_display_move_cursor_to_point as *const () as usize),

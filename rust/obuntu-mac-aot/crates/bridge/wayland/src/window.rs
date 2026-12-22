@@ -78,6 +78,20 @@ struct WlIds {
     xdg_surface: u32, xdg_toplevel: u32, shm_pool: u32, buffer: u32,
 }
 
+/// How small and how large a window may be, in pixels; 0 is no limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SizeLimits {
+    pub min: (u32, u32),
+    pub max: (u32, u32),
+}
+
+impl SizeLimits {
+    fn clamp(&self, w: u32, h: u32) -> (u32, u32) {
+        let one = |v: u32, min: u32, max: u32| if v == 0 { 0 } else { v.max(min).min(if max == 0 { u32::MAX } else { max.max(min) }) };
+        (one(w, self.min.0, self.max.0), one(h, self.min.1, self.max.1))
+    }
+}
+
 /// Real native Hyprland Wayland top-level window backed by `memfd_create` `wl_shm` buffers.
 pub struct NativeWaylandWindow {
     stream: UnixStream, recv_buf: Vec<u8>, next_id: u32, ids: WlIds,
@@ -87,6 +101,10 @@ pub struct NativeWaylandWindow {
     shm: Option<ShmBuffer>, rgba_cache: Vec<u8>,
     pub title: String, pub width: u32, pub height: u32,
     pending_width: u32, pending_height: u32,
+    /// Smallest and largest sizes the window may take; 0 is no limit.
+    limits: SizeLimits,
+    /// Buffer pixels per point, as last told to the compositor.
+    buffer_scale: u32,
     /// The user is dragging an edge (`xdg_toplevel` state `resizing`), pending and current.
     pending_resizing: bool, pub resizing: bool,
     pub configured: bool, pub closed: bool, buffer_busy: bool, last_frame: Instant,
@@ -124,7 +142,7 @@ impl NativeWaylandWindow {
         Ok(PathBuf::from(runtime).join(display))
     }
 
-    pub fn create(title: &str, width: u32, height: u32) -> Result<Self, String> {
+    pub fn create(title: &str, width: u32, height: u32, limits: SizeLimits) -> Result<Self, String> {
         let path = Self::socket_path()?;
         let stream = UnixStream::connect(&path)
             .map_err(|e| format!("failed to connect to Wayland socket {}: {e}", path.display()))?;
@@ -144,6 +162,8 @@ impl NativeWaylandWindow {
             height: h,
             pending_width: 0,
             pending_height: 0,
+            limits,
+            buffer_scale: 1,
             pending_resizing: false,
             resizing: false,
             configured: false,
@@ -156,9 +176,10 @@ impl NativeWaylandWindow {
         Ok(win)
     }
 
-    pub fn open_and_present(title: &str, width: u32, height: u32, rgba: &[u8]) -> Result<Self, String> {
-        let mut win = Self::create(title, width, height)?;
-        win.present_rgba(rgba, width, height)?;
+    /// Opens a window showing a frame; see [`Self::present_rgba`] for its size.
+    pub fn open_and_present(title: &str, width: u32, height: u32, scale: u32, limits: SizeLimits, rgba: &[u8]) -> Result<Self, String> {
+        let mut win = Self::create(title, width / scale, height / scale, limits)?;
+        win.present_rgba(rgba, width, height, scale)?;
         Ok(win)
     }
 
@@ -250,6 +271,7 @@ impl NativeWaylandWindow {
         let mut app = WireEncoder::new(self.ids.xdg_toplevel, XDG_TOPLEVEL_SET_APP_ID);
         app.push_string(&app_id());
         self.send(app)?;
+        self.send_size_limits()?;
         self.send(WireEncoder::new(self.ids.surface, WL_SURFACE_COMMIT))?;
 
         let deadline = Instant::now() + Duration::from_millis(1500);
@@ -264,6 +286,24 @@ impl NativeWaylandWindow {
         if self.ids.xdg_toplevel != 0 {
             let mut enc = WireEncoder::new(self.ids.xdg_toplevel, XDG_TOPLEVEL_SET_TITLE);
             enc.push_string(title);
+            self.send(enc)?;
+        }
+        Ok(())
+    }
+
+    /// Tells the compositor how the window may be resized (applied with the next frame).
+    pub fn set_size_limits(&mut self, limits: SizeLimits) -> Result<(), String> {
+        if limits != self.limits {
+            self.limits = limits;
+            self.send_size_limits()?;
+        }
+        Ok(())
+    }
+
+    fn send_size_limits(&self) -> Result<(), String> {
+        for (request, (w, h)) in [(XDG_TOPLEVEL_SET_MIN_SIZE, self.limits.min), (XDG_TOPLEVEL_SET_MAX_SIZE, self.limits.max)] {
+            let mut enc = WireEncoder::new(self.ids.xdg_toplevel, request);
+            enc.push_i32(w as i32).push_i32(h as i32);
             self.send(enc)?;
         }
         Ok(())
@@ -289,14 +329,20 @@ impl NativeWaylandWindow {
         self.ids.shm_pool = pool_id;
         self.ids.buffer = buf_id;
         self.shm = Some(shm);
-        self.width = width;
-        self.height = height;
         Ok(())
     }
 
-    pub fn present_rgba(&mut self, rgba: &[u8], width: u32, height: u32) -> Result<(), String> {
+    /// Shows a frame of `width` by `height` pixels, `scale` of them to a point.
+    pub fn present_rgba(&mut self, rgba: &[u8], width: u32, height: u32, scale: u32) -> Result<(), String> {
         let (w, h) = (width.max(1), height.max(1));
         self.ensure_shm_buffer(w, h)?;
+        (self.width, self.height) = (w / scale, h / scale);
+        if scale != self.buffer_scale {
+            let mut enc = WireEncoder::new(self.ids.surface, WL_SURFACE_SET_BUFFER_SCALE);
+            enc.push_i32(scale as i32);
+            self.send(enc)?;
+            self.buffer_scale = scale;
+        }
         if let Some(shm) = &mut self.shm { shm.write_rgba(rgba); }
         let expected = (w as usize) * (h as usize) * 4;
         self.rgba_cache.resize(expected, 0);
@@ -306,7 +352,7 @@ impl NativeWaylandWindow {
         let mut att = WireEncoder::new(self.ids.surface, WL_SURFACE_ATTACH);
         att.push_u32(self.ids.buffer).push_i32(0).push_i32(0);
         self.send(att)?;
-        let mut dmg = WireEncoder::new(self.ids.surface, WL_SURFACE_DAMAGE);
+        let mut dmg = WireEncoder::new(self.ids.surface, WL_SURFACE_DAMAGE_BUFFER);
         dmg.push_i32(0).push_i32(0).push_i32(w as i32).push_i32(h as i32);
         self.send(dmg)?;
         self.send(WireEncoder::new(self.ids.surface, WL_SURFACE_COMMIT))?;
@@ -367,8 +413,10 @@ impl NativeWaylandWindow {
                 let mut ack = WireEncoder::new(self.ids.xdg_surface, XDG_SURFACE_ACK_CONFIGURE);
                 ack.push_u32(serial);
                 self.send(ack)?;
-                if self.pending_width > 0 { self.width = self.pending_width; }
-                if self.pending_height > 0 { self.height = self.pending_height; }
+                // The compositor only suggests a size; one outside the app's limits is not taken.
+                let (w, h) = self.limits.clamp(self.pending_width, self.pending_height);
+                if w > 0 { self.width = w; }
+                if h > 0 { self.height = h; }
                 self.resizing = self.pending_resizing;
                 self.configured = true;
                 events.push(WaylandEvent::Configure { width: self.width, height: self.height, serial });
@@ -483,12 +531,12 @@ impl NativeWaylandWindow {
     }
 
     pub fn write_ppm_screenshot(&self, path: &Path) -> std::io::Result<()> {
-        shm::write_ppm(path, self.width, self.height, &self.rgba_cache)
+        shm::write_ppm(path, self.width * self.buffer_scale, self.height * self.buffer_scale, &self.rgba_cache)
     }
 
     pub fn write_png_or_ppm(&self, path: &Path) -> std::io::Result<()> {
         let is_png = path.extension().and_then(|s| s.to_str()).map(|e| e.eq_ignore_ascii_case("png")).unwrap_or(false);
-        if is_png { shm::write_png(path, self.width, self.height, &self.rgba_cache) } else { shm::write_ppm(path, self.width, self.height, &self.rgba_cache) }
+        if is_png { shm::write_png(path, self.width * self.buffer_scale, self.height * self.buffer_scale, &self.rgba_cache) } else { shm::write_ppm(path, self.width * self.buffer_scale, self.height * self.buffer_scale, &self.rgba_cache) }
     }
 }
 
