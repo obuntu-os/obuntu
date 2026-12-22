@@ -7,9 +7,17 @@
 # start it expects and does not ask for the recovery key.
 set -euo pipefail
 
+# The number of the firmware's Windows entry. One whose partition is gone (Windows was erased, or its
+# drive was taken out) does not count: firmware keeps such entries for years.
 windows_entry() {
   command -v efibootmgr >/dev/null 2>&1 || return 0
-  LC_ALL=C efibootmgr 2>/dev/null | sed -nE 's/^Boot([0-9A-Fa-f]{4})\*? Windows Boot Manager([[:space:]].*)?$/\1/p' | head -n 1
+  local line part
+  while IFS= read -r line; do
+    part="$(sed -nE 's/.*HD\([0-9]+,GPT,([0-9A-Fa-f-]{36}),.*/\1/p' <<<"${line}")"
+    if [[ -n "${part}" && ! -e "${OBUNTU_PARTUUID_DIR:-/dev/disk/by-partuuid}/${part,,}" ]]; then continue; fi
+    sed -nE 's/^Boot([0-9A-Fa-f]{4}).*/\1/p' <<<"${line}"
+    return 0
+  done < <(LC_ALL=C efibootmgr 2>/dev/null | grep -E '^Boot[0-9A-Fa-f]{4}\*? Windows Boot Manager([[:space:]]|$)')
 }
 
 no_windows() {

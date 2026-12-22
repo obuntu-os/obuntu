@@ -50,7 +50,6 @@ touch "$MARKER"
 # Wait briefly for Quickshell & foot --server to settle on very first boot
 sleep 1.5
 
-# Native welcome window (no terminal). Returns 2 if the shell never came up.
 # Installed next to Windows (iso/installer/dual-boot-menu.sh leaves this file): how to start it.
 windows_note() {
   local f="${OBUNTU_DUAL_BOOT_FILE:-/etc/obuntu/dual-boot}"
@@ -65,6 +64,7 @@ windows_note() {
   fi
 }
 
+# Native welcome window (no terminal). Returns 2 if the shell never came up.
 gui_welcome() {
   local status keys spec choice rc tries=0
   status="$( { obuntu-hardware-tune status 2>/dev/null || true; echo; obuntu-recovery status 2>/dev/null || true; } \
@@ -79,10 +79,7 @@ Super + K          All keyboard shortcuts"
   spec="$(python3 -c '
 import json, sys
 status, keys, windows = sys.argv[1:4]
-fields = []
-if windows:
-    fields.append({"id": "windows", "type": "info", "label": "Windows", "value": windows})
-fields += [{"id": "keys", "type": "info", "label": "Handy shortcuts", "mono": True, "value": keys}]
+fields = [{"id": "keys", "type": "info", "label": "Handy shortcuts", "mono": True, "value": keys}]
 if status.strip():
     fields.append({"id": "status", "type": "info", "label": "This computer", "mono": True, "value": status.strip()})
 fields.append({"id": "next", "type": "choice", "label": "Optional one-click setup (you can do these later from the menu)", "value": "none", "options": [
@@ -94,7 +91,8 @@ fields.append({"id": "next", "type": "choice", "label": "Optional one-click setu
     {"value": "ollama", "label": "Ollama", "hint": "Run AI models offline"},
     {"value": "audit", "label": "Security check", "hint": "Cyber Essentials Plus readiness report"},
     {"value": "share", "label": "Share", "hint": "Make a card saying you installed Obuntu"}]})
-print(json.dumps({"title": "Welcome to Obuntu", "icon": "󰣭", "text": "Ubuntu 26.04 LTS with Hyprland. Everything is set up and ready to go.",
+print(json.dumps({"title": "Welcome to Obuntu", "icon": "󰣭", "text": "Ubuntu 26.04 LTS with Hyprland. Everything is set up and ready to go."
+                  + (" " + windows if windows else ""),
                   "ok": "Get started", "cancel": "Close", "fields": fields}))
 ' "$status" "$keys" "$(windows_note)")"
   while :; do

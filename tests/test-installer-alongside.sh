@@ -182,7 +182,10 @@ rw() { PATH="${WORK}/fw:${PATH}" bash "${RW}" "$@"; }
 firmware $'BootCurrent: 0001\nBoot0001* Ubuntu\tHD(1)\nBoot0002* My Windows Boot Manager copy\tHD(2)'
 rw ready && fail "found Windows without an entry" || pass "no Windows entry: hidden from the menu"
 rw 2>/dev/null && fail "restarted without Windows" || [[ ! -e "${WORK}/fw.log" ]] && pass "no Windows entry: does not restart" || fail "did something"
-firmware $'BootCurrent: 0001\nBoot0001* Ubuntu\tHD(1)\nBoot000A* Windows Boot Manager\tHD(1,GPT)/File(bootmgfw.efi)'
+firmware $'BootCurrent: 0001\nBoot0001* Ubuntu\tHD(1)\nBoot000A* Windows Boot Manager\tHD(1,GPT,F3C9FDDF-2a8d-4f0e-85c7-ab19de9e14bf,0x800,0x32000)/\\EFI\\Microsoft\\Boot\\bootmgfw.efi'
+export OBUNTU_PARTUUID_DIR="${WORK}/partuuid"; mkdir -p "${OBUNTU_PARTUUID_DIR}"
+rw ready && fail "offered Windows after its partition was erased" || pass "entry left behind by an erased Windows: not offered"
+touch "${OBUNTU_PARTUUID_DIR}/f3c9fddf-2a8d-4f0e-85c7-ab19de9e14bf"
 rw ready && pass "Windows entry found" || fail "entry not found"
 rw && [[ "$(tail -n 1 "${WORK}/fw.log")" == "systemctl reboot" ]] && grep -qE 'set-next|bootnext 000A' "${WORK}/fw.log" && pass "chooses Windows once, then restarts" || fail "restart"
 
