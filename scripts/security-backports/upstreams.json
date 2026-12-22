@@ -20,6 +20,7 @@
   },
   "ffmpeg": {
     "repo": "FFmpeg/FFmpeg",
+    "web": "https://code.ffmpeg.org/FFmpeg/FFmpeg",
     "tag": "n{v}",
     "branch": "^8\\.0\\.\\d+$",
     "tarball": "https://ffmpeg.org/releases/ffmpeg-{v}.tar.xz",
@@ -55,6 +56,6 @@
     "debian_orig": null,
     "notes": false,
     "tests": "run",
-    "why_not": "no fixed release or fix commit is known for the one open CVE"
+    "why_not": "no fixed release of the 1.86 line: the fix is a commit after 1.87.0 (known-fixes.json)"
   }
 }
