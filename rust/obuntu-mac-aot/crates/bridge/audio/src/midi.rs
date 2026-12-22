@@ -1615,6 +1615,8 @@ const STRINGS: &[(&str, &str)] = &[
 ];
 
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
+    // The constants among them are strings.
+    obuntu_abi_foundation::init_foundation_classes();
     consts::register_strings(syms, STRINGS);
     let entries: &[(&'static str, *const ())] = &[
         ("_MIDIClientCreate", MIDIClientCreate as *const ()),

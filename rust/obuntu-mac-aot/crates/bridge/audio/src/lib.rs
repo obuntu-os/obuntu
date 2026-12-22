@@ -34,6 +34,8 @@ extern "C" fn host_time_to_nanos(host_time: u64) -> u64 {
 }
 
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
+    // The constants among them are strings.
+    obuntu_abi_foundation::init_foundation_classes();
     hal::register_symbols(syms);
     unit::register_symbols(syms);
     converter::register_symbols(syms);
