@@ -99,8 +99,16 @@ jobs:
 
   verify-and-package:
     needs: [build-quickshell, unit-tests]
+    # Always run: this is master's only required check, and GitHub counts a skipped one as passed, so a
+    # pull request with failing tests could be merged.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
+      - name: The builds and unit tests must have passed
+        if: needs.build-quickshell.result != 'success' || needs.unit-tests.result != 'success'
+        run: |
+          echo "::error::build-quickshell: ${{ needs.build-quickshell.result }}, unit-tests: ${{ needs.unit-tests.result }}"
+          exit 1
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
