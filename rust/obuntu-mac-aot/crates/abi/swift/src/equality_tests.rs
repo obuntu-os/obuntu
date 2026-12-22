@@ -223,6 +223,25 @@ fn dictionaries_and_sets_are_equal_in_any_order() {
     assert_eq!(hash(ints, &a), hash(ints, &b));
 }
 
+/// Code compiled into apps looks for a set's occupancy bitmap at 0x38, 8 bytes before a
+/// dictionary's. A set that grows past one bitmap word must keep every element there.
+#[test]
+fn a_growing_set_marks_its_buckets_where_apps_look() {
+    let empty = hash_table::Table::new(int(), 0, hash_table_of(int()), 0);
+    let set = empty.storage;
+    for i in 0u64..200 {
+        assert!(hash_table::insert_into_set(at(&set), int(), at(&i)));
+        assert!(!hash_table::insert_into_set(at(&set), int(), at(&i)), "{i} is there already");
+    }
+    let set = rd64(at(&set)); // it moved as it grew
+    let buckets = 1u64 << rd8(set + 0x20);
+    let marked: u32 = (0..buckets.div_ceil(64)).map(|w| rd64(set + 0x38 + 8 * w).count_ones()).sum();
+    assert_eq!(marked, 200);
+    let mut all: Vec<u64> = hash_table::set_elements(at(&set), int()).into_iter().map(rd64).collect();
+    all.sort_unstable();
+    assert_eq!(all, (0..200).collect::<Vec<u64>>());
+}
+
 #[test]
 fn ranges_have_the_layout_and_equality_of_their_bounds() {
     let (words, bytes) = (ranges::range_of(int()), ranges::range_of(known_type("s5UInt8V")));
