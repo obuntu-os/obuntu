@@ -466,7 +466,7 @@ def wait_paused(monitor: Any, hud: Any, task: "TaskRecorder | None", step: int, 
     if task:
         task.update(status=status, question=detail if reason == "handoff" else "")
     hud.update(status="paused", caption=captions.get(reason, "Pilot is waiting and keeps its plan. Hand back when ready")[:160], step=step, max_steps=steps_limit)
-    accepted = bool(info.get("accepted"))
+    accepted = False   # also when the answer came before this wait began: the loop announces it once
     reminded = False
     private_note = ""
     asked_private = False
@@ -813,6 +813,8 @@ def run_native_task(
                         try:
                             b64, iw, ih, mime = _encode_for_backend(shot_path, be)
                             obs.screenshot_b64, obs.screenshot_mime = b64, mime
+                            if not be.sends_screenshots_off_device():
+                                obs.screenshot_path = shot_path
                             obs.geometry = Geometry(region.x, region.y, region.w, region.h, iw, ih)
                         except Exception:
                             pass
