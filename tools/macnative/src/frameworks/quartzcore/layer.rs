@@ -1492,6 +1492,9 @@ unsafe extern "C" fn next_drawable(this: u64, _: u64) -> u64 {
     let surf = crate::frameworks::iokit::create_surface(w as usize, h as usize, 4, (w as usize) * 4, fourcc);
     let tex = crate::frameworks::metal::obj::make_tex_iosurface(w, h, pf, surf as u64);
     crate::frameworks::corefoundation::cf::release(surf);
+    if tex == 0 {
+        return 0;
+    }
     let id = unsafe { objc::msg_send(objc::class_by_name("CAMetalDrawable"), "new", &[]) };
     let evicted: Vec<u64> = {
         let mut ds = DRAWABLES.lock().unwrap_or_else(|e| e.into_inner());

@@ -157,13 +157,9 @@ fn msl_compute_dispatch_function_constants_and_cache() {
         assert!((got - expected).abs() < 1e-4, "elem {i}: got {got}, expected {expected}");
     }
 
-    // Verify on-disk cache exists in ~/.cache/obuntu-mac/shaders/
-    let cached_files = std::fs::read_dir(gpu::cache_dir())
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_name().to_string_lossy().starts_with("msl-"))
-        .count();
-    assert!(cached_files > 0, "expected on-disk msl-*.spv cache file");
+    // The compiled library is on disk for the next launch
+    let stored = std::fs::read_dir(gpu::cache_dir().join(format!("c-{}", env!("OBUNTU_MAC_SHADER_COMPILER")))).unwrap().count();
+    assert!(stored > 0, "expected a stored shader");
 
     // Verify async `newLibraryWithSource:options:completionHandler:` delivers a valid MTLLibrary
     static ASYNC_LIB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

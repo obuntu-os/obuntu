@@ -846,10 +846,12 @@ pub unsafe extern "C" fn CTLineDraw(line: CFTypeRef, ctx: CFTypeRef) {
     let Some(l) = line_body(line) else { return };
     let pos = unsafe { context::CGContextGetTextPosition(ctx) };
     let mut pen = pos.x;
+    let scale = context::ctm_scale(ctx);
     for r in &l.runs {
         let Some(run) = run_body(*r) else { continue };
+        let dev_size = (run.font.size * scale).clamp(1.0, 512.0);
         for g in &run.glyphs {
-            if let Some(bm) = run.font.face.render(g.id, run.font.size) {
+            if let Some(bm) = run.font.face.render(g.id, dev_size) {
                 context::blit_mask(ctx, pen + g.x, pos.y, bm.left, bm.top, bm.width, bm.rows, &bm.pixels, run.color);
             }
         }
@@ -966,8 +968,9 @@ pub unsafe extern "C" fn CTRunGetStatus(_run: CFTypeRef) -> u32 {
 pub unsafe extern "C" fn CTRunDraw(run: CFTypeRef, ctx: CFTypeRef, _range: cf::CFRange) {
     let Some(r) = run_body(run) else { return };
     let pos = unsafe { context::CGContextGetTextPosition(ctx) };
+    let dev_size = (r.font.size * context::ctm_scale(ctx)).clamp(1.0, 512.0);
     for g in &r.glyphs {
-        if let Some(bm) = r.font.face.render(g.id, r.font.size) {
+        if let Some(bm) = r.font.face.render(g.id, dev_size) {
             context::blit_mask(ctx, pos.x + g.x, pos.y, bm.left, bm.top, bm.width, bm.rows, &bm.pixels, r.color);
         }
     }
@@ -1296,6 +1299,37 @@ pub fn resolve(name: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On a 2x window glyphs are drawn twice as tall, not just spaced twice as far apart.
+    #[test]
+    fn line_and_run_glyphs_follow_the_context_scale() {
+        let font = unsafe { CTFontCreateWithName(string::from_str("Helvetica Neue"), 20.0, std::ptr::null()) };
+        let units: Vec<u16> = "HHH".encode_utf16().collect();
+        let f = font_body(font).unwrap();
+        let arc = Arc::new(CtFont { face: f.face.clone(), size: f.size, name: f.name.clone(), traits: f.traits });
+        let line = line_from_units(&units, &arc, [1.0, 1.0, 1.0, 1.0]);
+        let run = line_body(line).unwrap().runs[0];
+        let height = |scale: f64, whole_line: bool| {
+            let (w, h) = (200usize, 100usize);
+            let ctx = unsafe { context::CGBitmapContextCreate(std::ptr::null_mut(), w, h, 8, w * 4, std::ptr::null(), 1) };
+            unsafe {
+                context::CGContextScaleCTM(ctx, scale, scale);
+                context::CGContextSetTextPosition(ctx, 5.0, 10.0);
+                if whole_line { CTLineDraw(line, ctx) } else { CTRunDraw(run, ctx, cf::CFRange { location: 0, length: 0 }) }
+                let px = std::slice::from_raw_parts(context::CGBitmapContextGetData(ctx), w * h * 4);
+                let rows = px.chunks_exact(w * 4).filter(|r| r.iter().any(|v| *v > 128)).count();
+                cf::release(ctx);
+                rows as i64
+            }
+        };
+        for whole_line in [true, false] {
+            let (one, two) = (height(1.0, whole_line), height(2.0, whole_line));
+            assert!(one > 8, "drew {one} rows");
+            assert!((two - 2 * one).abs() <= 2, "1x: {one} rows, 2x: {two} rows");
+        }
+        cf::release(line);
+        cf::release(font);
+    }
 
     #[test]
     fn helvetica_maps_and_draws() {

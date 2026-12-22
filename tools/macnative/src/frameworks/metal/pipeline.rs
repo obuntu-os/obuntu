@@ -159,9 +159,7 @@ fn build_vk_compute_pipeline(name: &str, words: usize, module: u64, layout: u64,
         eprintln!("obuntu-mac mtl: vkCreateComputePipelines DONE rc={rc}");
     }
     gpu::check(rc, "vkCreateComputePipelines")?;
-    if words >= 20_000 {
-        gpu::save_pipeline_cache();
-    }
+    gpu::pipeline_cache_changed();
     Ok(pipeline)
 }
 
@@ -450,11 +448,7 @@ impl RenderPipeline {
             eprintln!("obuntu-mac mtl: vkCreateGraphicsPipelines DONE rc={rc}");
         }
         gpu::check(rc, "vkCreateGraphicsPipelines")?;
-        let total_words = self.desc.vs.spirv.len()
-            + self.desc.fs.as_ref().map(|f| f.spirv.len()).unwrap_or(0);
-        if total_words >= 20_000 {
-            gpu::save_pipeline_cache();
-        }
+        gpu::pipeline_cache_changed();
         Ok(pipe)
     }
 }

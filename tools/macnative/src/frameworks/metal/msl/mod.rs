@@ -17,11 +17,11 @@ pub mod types;
 
 use super::abi::{CompiledFunc, ConstMap};
 use super::gpu;
-use std::path::PathBuf;
+use super::shader_cache;
 
-const CACHE_VER: &[u8] = b"obuntu-msl-spv-v27\0";
+const CACHE_VER: &[u8] = b"msl\0";
 
-fn sha256(data: &[u8]) -> [u8; 32] {
+pub fn sha256(data: &[u8]) -> [u8; 32] {
     #[link(name = "crypto")]
     extern "C" {
         fn SHA256(d: *const u8, n: usize, md: *mut u8) -> *mut u8;
@@ -29,12 +29,6 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     let mut o = [0u8; 32];
     unsafe { SHA256(data.as_ptr(), data.len(), o.as_mut_ptr()) };
     o
-}
-
-fn cache_file(key: &[u8]) -> PathBuf {
-    let sum = sha256(key);
-    let hex: String = sum.iter().map(|b| format!("{b:02x}")).collect();
-    gpu::cache_dir().join(format!("msl-{hex}.spv"))
 }
 
 fn default_defines(user: &[(String, String)]) -> Vec<(String, String)> {
@@ -148,53 +142,22 @@ fn cache_key_for(src: &str, defines: &[(String, String)], entry: &str, consts: &
     key
 }
 
-fn read_cached_spv(path: &PathBuf) -> Option<Vec<u32>> {
-    let bytes = std::fs::read(path).ok()?;
-    if bytes.len() < 20 || bytes.len() % 4 != 0 || bytes[0..4] != 0x0723_0203u32.to_le_bytes() {
-        return None;
-    }
-    Some(bytes.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect())
-}
-
-fn write_cached_spv(path: &PathBuf, spirv: &[u32]) {
-    let bytes: Vec<u8> = spirv.iter().flat_map(|w| w.to_le_bytes()).collect();
-    let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, &bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
-    }
-}
-
 /// Compile every entry point (`vertex`, `fragment`, `kernel`) in `src`.
 pub fn compile_library(src: &str, defines: &[(String, String)], consts: &ConstMap) -> Result<Vec<CompiledFunc>, String> {
-    let items = parse_source(src, defines)?;
-    let mut unit = types::Unit::from_items(&items, consts)?;
-    let entries = unit.entry_names();
-    let mut out = Vec::with_capacity(entries.len());
-    for name in entries {
-        let key = cache_key_for(src, defines, &name, consts);
-        let path = cache_file(&key);
-        let mut cf = unit.compile_entry(&name)?;
-        if let Some(cached) = read_cached_spv(&path) {
-            cf.spirv = cached;
-        } else {
-            write_cached_spv(&path, &cf.spirv);
-        }
-        out.push(cf);
-    }
-    Ok(out)
+    // No entry point can have an empty name, so this key can't meet a single-entry one.
+    shader_cache::get_or_compile(&cache_key_for(src, defines, "", consts), || {
+        let items = parse_source(src, defines)?;
+        let mut unit = types::Unit::from_items(&items, consts)?;
+        unit.entry_names().iter().map(|name| unit.compile_entry(name)).collect()
+    })
 }
 
 /// Compile a single named entry point with specialized `consts`.
 pub fn compile_entry(src: &str, defines: &[(String, String)], entry: &str, consts: &ConstMap) -> Result<CompiledFunc, String> {
-    let items = parse_source(src, defines)?;
-    let mut unit = types::Unit::from_items(&items, consts)?;
-    let key = cache_key_for(src, defines, entry, consts);
-    let path = cache_file(&key);
-    let mut cf = unit.compile_entry(entry)?;
-    if let Some(cached) = read_cached_spv(&path) {
-        cf.spirv = cached;
-    } else {
-        write_cached_spv(&path, &cf.spirv);
-    }
-    Ok(cf)
+    let mut found = shader_cache::get_or_compile(&cache_key_for(src, defines, entry, consts), || {
+        let items = parse_source(src, defines)?;
+        let mut unit = types::Unit::from_items(&items, consts)?;
+        Ok(vec![unit.compile_entry(entry)?])
+    })?;
+    found.pop().ok_or_else(|| format!("no shader function {entry}"))
 }

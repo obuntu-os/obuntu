@@ -4,7 +4,27 @@
 //! Headers (`/usr/include/quickjs`) are not needed: the FFI is hand-written.
 use std::path::Path;
 
+/// A hash of the shader compiler's source, naming its on-disk cache: when the compiler
+/// changes, shaders it compiled before are not reused.
+fn shader_compiler_version() {
+    let mut files = vec![std::path::PathBuf::from("src/frameworks/metal/abi.rs"), "src/frameworks/metal/spirv_builder.rs".into(), "src/frameworks/metal/spirv.rs".into()];
+    for dir in ["src/frameworks/metal/msl", "src/frameworks/metal/air"] {
+        println!("cargo:rerun-if-changed={dir}");
+        files.extend(std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()));
+    }
+    files.sort();
+    let mut h = 0xcbf2_9ce4_8422_2325u64; // FNV-1a
+    for f in &files {
+        println!("cargo:rerun-if-changed={}", f.display());
+        for b in std::fs::read(f).unwrap() {
+            h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    println!("cargo:rustc-env=OBUNTU_MAC_SHADER_COMPILER={h:016x}");
+}
+
 fn main() {
+    shader_compiler_version();
     println!("cargo:rerun-if-env-changed=QUICKJS_DIR");
     println!("cargo:rerun-if-changed=build.rs");
     let mut dirs: Vec<String> = Vec::new();

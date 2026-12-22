@@ -232,15 +232,9 @@ pub fn translate_to_compiled(func: &MetalFunc) -> Result<CompiledFunc, String> {
             key.extend_from_slice(func.name.as_bytes());
             key.push(func.kind);
             key.extend_from_slice(&func.bitcode);
-            let sum = sha256(&key);
-            let path = cache_path(&sum);
-            let mut cf = lower::lower_module(&m, &func.name, func.kind, func.local)?;
-            if let Some(cached) = read_spv_file(&path) {
-                cf.spirv = cached;
-            } else {
-                write_spv_file(&path, &cf.spirv);
-            }
-            return Ok(cf);
+            key.extend_from_slice(&func.local.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+            let mut found = super::shader_cache::get_or_compile(&key, || Ok(vec![lower::lower_module(&m, &func.name, func.kind, func.local)?]))?;
+            return found.pop().ok_or_else(|| format!("no shader function {}", func.name));
         }
     }
     // Legacy minimal untyped bitcode path (`encode_add_kernel`).

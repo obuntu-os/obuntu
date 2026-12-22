@@ -615,11 +615,12 @@ fn composite_layers_fast_direct(win: u64, fv: u64, fsize: NSSize, force_full: bo
         return FastLayerResult::NotApplicable;
     }
     let stride = (pw as usize) * 4;
-    match crate::frameworks::quartzcore::composite_incremental(
+    match crate::frameworks::quartzcore::composite_incremental_scaled(
         win,
         layer,
         pw as u32,
         ph as u32,
+        scale,
         None,
         &mut w.px,
         stride,
@@ -669,6 +670,7 @@ fn composite_layers(win: u64, fv: u64, fsize: NSSize) {
         let target = crate::frameworks::quartzcore::RenderTarget {
             width: pw,
             height: ph,
+            scale,
             stride: pw * 4,
             pixels: w.layer_scratch.as_mut_ptr(),
             vk_image: 0,
