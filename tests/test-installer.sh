@@ -604,4 +604,11 @@ grep -q 'pre-seed .*: window-layout=stacked' <<<"${out_preseed}" \
   && grep -q 'pre-seed .*: apps-setup-asked' <<<"${out_preseed}" \
   && pass "install-system plans user & skel pre-seeding for first boot" || fail "pre-seed plan: ${out_preseed}"
 
+echo "--- fail2ban can really block ---"
+# Its bans run `nft`; the package that has it is only a recommendation, which Obuntu never installs.
+grep -qx nftables <<<"$(bash "${ROOT_DIR}/scripts/install-obuntu-overlay.sh" --print-packages amd64 all core)" || fail "installs fail2ban without nftables"
+grep -qE '^ +"depends": "bash, .*nftables' "${ROOT_DIR}/scripts/build-obuntu-debs.sh" || fail "obuntu-core must bring nftables to machines already installed"
+for f in obuntu-customize.sh obuntu-repair.sh; do grep -q 'fail2ban nftables' "${ROOT_DIR}/scripts/${f}" || fail "${f}: no nftables"; done
+pass "nftables comes with fail2ban everywhere"
+
 echo "=== GUIDED INSTALLER TESTS PASSED ==="
