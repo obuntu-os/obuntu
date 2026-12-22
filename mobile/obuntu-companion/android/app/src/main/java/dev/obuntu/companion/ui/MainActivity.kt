@@ -79,7 +79,12 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         store = DeviceStore(this)
         CompanionStateHolder.restoreCleared(store.loadCleared())
-        handleIncomingIntent(intent)
+        // Turning the phone starts this again with the same intent: a used pairing link must not come back
+        if (savedInstanceState == null) handleIncomingIntent(intent) else {
+            selectedTab = savedInstanceState.getInt("tab")
+            incomingQrUri = savedInstanceState.getString("pairing", "")        // empty once pairing is done
+            showPairing = savedInstanceState.getBoolean("showPairing")
+        }
         requestNotificationPermissionIfNeeded()
 
         if (store.activeHost() != null) {
@@ -270,6 +275,13 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("tab", selectedTab)
+        outState.putString("pairing", incomingQrUri)
+        outState.putBoolean("showPairing", showPairing)
     }
 
     override fun onNewIntent(intent: Intent) {

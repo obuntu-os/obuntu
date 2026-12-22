@@ -43,7 +43,8 @@ INFO = b"obuntu-phone/view/v1|"
 # Record types, phone-bound. Every record: u32 length | AES-256-GCM(type byte + payload), nonce = a counter
 T_INFO, T_KEY, T_DELTA, T_END, T_PING = 0, 1, 2, 3, 4
 MAX_INPUT = 4096
-QUEUE_BYTES = 3_000_000        # more than this waiting = the connection is too slow for this quality
+QUEUE_BYTES = 3_000_000        # more than this waiting, or a picture waiting this long, = the connection is too slow for this quality
+QUEUE_SECONDS = 1.2
 START_TIMEOUT = 15.0           # the phone must open the stream this soon after starting
 UNIT = "obuntu-phone-view"
 SHARP, BALANCED, SAVER = "sharp", "balanced", "saver"
@@ -566,6 +567,8 @@ class Viewer:
                             s.hands.close()
                             s.hands = self._hands(s.mon)
                         break
+                if why:
+                    break                                    # tell the phone first, then clear up: stopping the recorder takes seconds
                 reader.stop()
                 cap = None
                 if reloaded or watch.hit():
@@ -627,6 +630,8 @@ class _Reader:
         self._cap, self._frames = cap, Frames()
         self._q: collections.deque[tuple[bool, bytes]] = collections.deque(self._frames.feed(first))
         self._bytes = sum(len(p) for _k, p in self._q)
+        self._since = time.monotonic()                   # when the oldest waiting picture came
+        self._late = False
         self._cv = threading.Condition()
         self._over = False
         self._stop = False
@@ -636,6 +641,8 @@ class _Reader:
     def _put(self, pics: list[tuple[bool, bytes]]) -> None:
         if pics:
             with self._cv:
+                if not self._q:
+                    self._since = time.monotonic()
                 self._q.extend(pics)
                 self._bytes += sum(len(p) for _k, p in pics)
                 self._cv.notify()
@@ -665,13 +672,14 @@ class _Reader:
             if not self._q and not self._over:
                 self._cv.wait(timeout)
             out = list(self._q)
+            self._late = bool(out) and time.monotonic() - self._since > QUEUE_SECONDS
             self._q.clear()
             self._bytes = 0
             return out
 
     def behind(self) -> bool:
         with self._cv:
-            return self._bytes > QUEUE_BYTES
+            return self._late or self._bytes > QUEUE_BYTES
 
     def over(self) -> bool:
         with self._cv:

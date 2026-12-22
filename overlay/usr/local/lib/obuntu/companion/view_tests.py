@@ -347,6 +347,31 @@ class Watching(unittest.TestCase):
         it.close()
         self.assertEqual(self.opened[:2], [view.SHARP, view.BALANCED])
 
+    def test_a_thin_stream_that_falls_behind_counts_as_slow_too(self) -> None:
+        cap = FakeCapture([P(0), P(1), P(2)])
+        r = view._Reader(cap, SPS + IDR)
+        with mock.patch.object(view, "QUEUE_SECONDS", 0.2):
+            time.sleep(0.5)
+            self.assertTrue(r.get(1))
+            self.assertTrue(r.behind())
+            cap.chunks += [P(3), P(4)]
+            self.assertTrue(r.get(1))
+            self.assertFalse(r.behind())                                  # caught up
+        r.stop()
+
+    def test_the_phone_hears_the_end_before_the_recorder_is_stopped(self) -> None:
+        c = self.phone("watch")
+        c.start()
+        c.stream()
+        c.until(view.T_KEY)
+        real = self.cap.close
+        with mock.patch.object(self.cap, "close", lambda: (time.sleep(3), real())):
+            t = time.monotonic()
+            (self.env.run / "view.json").unlink()
+            c.until(view.T_END)
+            self.assertLess(time.monotonic() - t, 2)
+            self.ended()
+
     # ---- using it
     def test_watching_never_allows_input(self) -> None:
         c = self.phone("watch")

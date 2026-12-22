@@ -182,6 +182,7 @@ class CompanionApi(
             .build()
 
         val call = sseClient.newCall(req)
+        events = call
         call.execute().use { resp ->
             if (resp.code == 401) {
                 val errBody = resp.body?.string().orEmpty()
@@ -292,6 +293,13 @@ class CompanionApi(
             throw CompanionApiException(resp.code, err)
         }
         return resp
+    }
+
+    @Volatile private var events: Call? = null
+
+    /** Ends [streamEvents] at once, wherever it is waiting. Not on the main thread. */
+    fun closeEvents() {
+        events?.cancel()
     }
 
     private suspend fun ensureSession(): String {

@@ -921,7 +921,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         try:
             if method == "GET":
                 self.request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                self.request.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 256 * 1024)     # a slow phone must be felt early
+                self.request.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 128 * 1024)     # a slow phone must be felt early
                 answer(200, h, b"", False)
                 try:
                     for rec in got:

@@ -76,6 +76,15 @@ class ScreenViewTest {
     }
 
     @Test
+    fun theKeyboardDoesNotShrinkThePicture() {
+        val v = Viewport(picW = 1600, picH = 1000).resized(2000f, 1000f, 1000f, keyboard = false, lookAt = 0.5f)
+        val typing = v.resized(2000f, 300f, 1000f, keyboard = true, lookAt = 0.8f)
+        assertEquals(v.width, typing.width, 0f)
+        assertEquals(0.8f, typing.pointAt(1000f, 150f)!!.second, 0.001f)      // what was tapped is in view
+        assertEquals(v, typing.resized(2000f, 1000f, 1000f, keyboard = false, lookAt = 0.8f))
+    }
+
+    @Test
     fun keyboardCorrectionsBecomeBackspaces() {
         val out = StringBuilder()
         val c = Composer({ out.append(it) }, { n -> repeat(n) { out.append('<') } })

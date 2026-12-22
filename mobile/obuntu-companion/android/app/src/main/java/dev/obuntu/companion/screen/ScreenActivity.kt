@@ -20,17 +20,23 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -109,7 +115,7 @@ class ScreenActivity : FragmentActivity() {
     private var refused by mutableStateOf("")
     private var quality by mutableStateOf("auto")
     private lateinit var keyboard: KeyboardView
-    private var typing by mutableStateOf(false)
+    private var lastTapY = 0.5f
     private var ctrl by mutableStateOf(false)
     private var alt by mutableStateOf(false)
     private val prefs by lazy { getSharedPreferences("screen", Context.MODE_PRIVATE) }
@@ -199,18 +205,17 @@ class ScreenActivity : FragmentActivity() {
         connect()
     }
 
-    private fun keyboard(on: Boolean) {
-        typing = on
-        keyboard.show(on)
-    }
-
     // ------------------------------------------------------------------ what it looks like
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
     private fun Content() {
+        val typing = WindowInsets.isImeVisible
         val now = link
         val state: ScreenState = now?.state?.collectAsState()?.value ?: ScreenState.Connecting
         val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
         var bar by remember { mutableStateOf(true) }
+        var whole by remember { mutableStateOf(0f) }
+        val barHeight = with(LocalDensity.current) { 48.dp.toPx() }
         val control = (state as? ScreenState.Showing)?.control == true
 
         LaunchedEffect(wide) {
@@ -218,9 +223,10 @@ class ScreenActivity : FragmentActivity() {
             bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             if (wide) bars.hide(WindowInsetsCompat.Type.systemBars()) else bars.show(WindowInsetsCompat.Type.systemBars())
         }
-        Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().imePadding()) {
+        Column(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
+            .onSizeChanged { whole = it.height.toFloat() }.imePadding()) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                Picture(state, control) { bar = !bar }
+                Picture(state, control, typing, whole - barHeight) { bar = !bar }
                 when {
                     refused.isNotEmpty() -> Notice("Not opened", refused, "Try again", { begin() })
                     state is ScreenState.Ended -> {
@@ -234,30 +240,32 @@ class ScreenActivity : FragmentActivity() {
                     }
                 }
                 AndroidView(factory = { keyboard }, modifier = Modifier.size(1.dp))
-                if (wide && !bar && state is ScreenState.Showing) {
+                if (wide && !bar && !typing && state is ScreenState.Showing) {
                     BarButton(Icons.Outlined.MoreVert, "Show the buttons", Modifier.align(Alignment.BottomEnd)) { bar = true }
                 }
             }
             if (typing && control) KeyRow()
-            if (!wide || bar) Buttons(state, control, wide) { bar = false }
+            if (if (wide) bar && !typing else true) Buttons(state, control, wide, typing) { bar = false }
         }
     }
 
     @Composable
-    private fun Picture(state: ScreenState, control: Boolean, onTapWatching: () -> Unit) {
+    private fun Picture(state: ScreenState, control: Boolean, typing: Boolean, full: Float, onTapWatching: () -> Unit) {
         val showing = state as? ScreenState.Showing
         var view by remember { mutableStateOf(Viewport()) }
         LaunchedEffect(showing?.width, showing?.height) {
             if (showing != null) view = view.copy(picW = showing.width, picH = showing.height).kept()
         }
         val canUse by rememberUpdatedState(control)
+        val room by rememberUpdatedState(full)
+        val keys by rememberUpdatedState(typing)
         val haptic = LocalHapticFeedback.current
         val step = with(LocalDensity.current) { 22.dp.toPx() }
         val density = LocalDensity.current
 
         Box(
             Modifier.fillMaxSize().clipToBounds()
-                .onSizeChanged { view = view.copy(boxW = it.width.toFloat(), boxH = it.height.toFloat()).kept() }
+                .onSizeChanged { view = view.resized(it.width.toFloat(), it.height.toFloat(), room, keys, lastTapY) }
                 .pointerInput(Unit) {
                     val slop = viewConfiguration.touchSlop
                     awaitEachGesture {
@@ -285,7 +293,7 @@ class ScreenActivity : FragmentActivity() {
                         }
                         if (mode == "tap") {
                             if (!canUse) onTapWatching()
-                            else view.pointAt(start.x, start.y)?.let { (x, y) -> link?.click(x, y) }
+                            else view.pointAt(start.x, start.y)?.let { (x, y) -> lastTapY = y; link?.click(x, y) }
                             return@awaitEachGesture
                         }
                         if (mode == "scroll" && canUse) view.pointAt(start.x, start.y)?.let { (x, y) -> link?.move(x, y) }
@@ -367,8 +375,8 @@ class ScreenActivity : FragmentActivity() {
                     translationY = view.dy
                 }
             )
-            // Not alpha on the picture itself: a view that is not drawn never gets its surface
-            if (!seen) Box(Modifier.fillMaxSize().background(Color.Black))
+            // Nothing yet, or over: no old picture stays up. (Not alpha on the picture: a view that is not drawn gets no surface)
+            if (!seen || state is ScreenState.Ended) Box(Modifier.fillMaxSize().background(Color.Black))
         }
     }
 
@@ -401,7 +409,7 @@ class ScreenActivity : FragmentActivity() {
     }
 
     @Composable
-    private fun Buttons(state: ScreenState, control: Boolean, wide: Boolean, onHide: () -> Unit) {
+    private fun Buttons(state: ScreenState, control: Boolean, wide: Boolean, typing: Boolean, onHide: () -> Unit) {
         var menu by remember { mutableStateOf(false) }
         Row(
             Modifier.fillMaxWidth().background(ObuntuSurface).padding(horizontal = 4.dp),
@@ -409,7 +417,7 @@ class ScreenActivity : FragmentActivity() {
         ) {
             BarButton(Icons.Outlined.Close, "Stop seeing this screen") { finish() }
             if (control) {
-                BarButton(Icons.Outlined.Keyboard, if (typing) "Hide the keyboard" else "Type", on = typing) { keyboard(!typing) }
+                BarButton(Icons.Outlined.Keyboard, if (typing) "Hide the keyboard" else "Type", on = typing) { keyboard.show(!typing) }
                 BarButton(Icons.Outlined.Apps, "Open apps") { link?.action("apps") }
                 BarButton(Icons.Outlined.GridView, "See every window") { link?.action("overview") }
                 BarButton(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Previous workspace") { link?.action("previous") }
