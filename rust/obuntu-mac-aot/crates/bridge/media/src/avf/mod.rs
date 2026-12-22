@@ -3,11 +3,17 @@
 
 #[macro_use]
 pub mod util;
+pub mod v4l2;
 
 pub mod asset;
 pub mod audioapp;
+pub mod camera;
+pub mod capture;
+pub mod cmio;
 pub mod constants;
+pub mod devices;
 pub mod display;
+pub mod photo;
 pub mod privacy;
 pub mod reader;
 pub mod renderers;
@@ -31,6 +37,22 @@ const CLASSES: &[(&str, &str)] = &[
     ("_OBJC_CLASS_$_AVAssetReader", "_OBJC_METACLASS_$_AVAssetReader"),
     ("_OBJC_CLASS_$_AVAssetReaderOutput", "_OBJC_METACLASS_$_AVAssetReaderOutput"),
     ("_OBJC_CLASS_$_AVAssetReaderTrackOutput", "_OBJC_METACLASS_$_AVAssetReaderTrackOutput"),
+    ("_OBJC_CLASS_$_AVCaptureDevice", "_OBJC_METACLASS_$_AVCaptureDevice"),
+    ("_OBJC_CLASS_$_AVCaptureDeviceFormat", "_OBJC_METACLASS_$_AVCaptureDeviceFormat"),
+    ("_OBJC_CLASS_$_AVFrameRateRange", "_OBJC_METACLASS_$_AVFrameRateRange"),
+    ("_OBJC_CLASS_$_AVCaptureDeviceDiscoverySession", "_OBJC_METACLASS_$_AVCaptureDeviceDiscoverySession"),
+    ("_OBJC_CLASS_$_AVCaptureInput", "_OBJC_METACLASS_$_AVCaptureInput"),
+    ("_OBJC_CLASS_$_AVCaptureDeviceInput", "_OBJC_METACLASS_$_AVCaptureDeviceInput"),
+    ("_OBJC_CLASS_$_AVCaptureSession", "_OBJC_METACLASS_$_AVCaptureSession"),
+    ("_OBJC_CLASS_$_AVCaptureConnection", "_OBJC_METACLASS_$_AVCaptureConnection"),
+    ("_OBJC_CLASS_$_AVCaptureOutput", "_OBJC_METACLASS_$_AVCaptureOutput"),
+    ("_OBJC_CLASS_$_AVCaptureVideoDataOutput", "_OBJC_METACLASS_$_AVCaptureVideoDataOutput"),
+    ("_OBJC_CLASS_$_AVCaptureAudioDataOutput", "_OBJC_METACLASS_$_AVCaptureAudioDataOutput"),
+    ("_OBJC_CLASS_$_AVCapturePhotoOutput", "_OBJC_METACLASS_$_AVCapturePhotoOutput"),
+    ("_OBJC_CLASS_$_AVCapturePhotoSettings", "_OBJC_METACLASS_$_AVCapturePhotoSettings"),
+    ("_OBJC_CLASS_$_AVCaptureResolvedPhotoSettings", "_OBJC_METACLASS_$_AVCaptureResolvedPhotoSettings"),
+    ("_OBJC_CLASS_$_AVCapturePhoto", "_OBJC_METACLASS_$_AVCapturePhoto"),
+    ("_OBJC_CLASS_$_AVCaptureVideoPreviewLayer", "_OBJC_METACLASS_$_AVCaptureVideoPreviewLayer"),
 ];
 
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
@@ -41,6 +63,9 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         display::register();
         asset::register();
         reader::register();
+        devices::register();
+        capture::register();
+        photo::register();
     });
     for (class_symbol, metaclass_symbol) in CLASSES {
         let name = class_symbol.trim_start_matches("_OBJC_CLASS_$_");
@@ -51,4 +76,5 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         }
     }
     constants::register_symbols(syms);
+    cmio::register_symbols(syms);
 }

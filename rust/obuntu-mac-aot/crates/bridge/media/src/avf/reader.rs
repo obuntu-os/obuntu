@@ -63,6 +63,21 @@ pub fn drain(conv: &mut Conv) -> (Vec<u8>, usize) {
     (bytes, n)
 }
 
+/// Everything a converter has ready as one sample buffer starting at `pts`, and its length in
+/// frames; `None` when there is nothing. `desc` describes the converter's output.
+pub fn pcm_sample(conv: &mut Conv, desc: CFTypeRef, pts: CMTime) -> Option<(CFTypeRef, usize)> {
+    let (bytes, n) = drain(conv);
+    if n == 0 {
+        return None;
+    }
+    let blk = block::from_bytes(&bytes);
+    let size = conv.dst.bytes_per_frame as usize * conv.dst.n_buffers() as usize;
+    let timing = Timing { duration: CMTime::new(1, conv.dst.rate as i32), pts, dts: time::INVALID };
+    let s = sample::create(blk, std::ptr::null(), desc, n, vec![timing], vec![size], true, (0, 0));
+    cf::release(blk);
+    Some((s, n))
+}
+
 /// Pictures leave the decoder in decoding order and are handed out in presentation order.
 #[derive(Default)]
 struct Reorder {
@@ -247,17 +262,10 @@ impl Source {
 
     fn take_audio(&mut self) -> Option<CFTypeRef> {
         let Decode::Audio { conv, desc, first, frames } = &mut self.decode else { return None };
-        let (bytes, n) = drain(conv);
-        if n == 0 {
-            return None;
-        }
         let rate = conv.dst.rate as i32;
         let pts = time::CMTimeAdd(first.unwrap_or(time::ZERO), CMTime::new(*frames, rate));
+        let (s, n) = pcm_sample(conv, *desc as CFTypeRef, pts)?;
         *frames += n as i64;
-        let blk = block::from_bytes(&bytes);
-        let size = conv.dst.bytes_per_frame as usize * conv.dst.n_buffers() as usize;
-        let s = sample::create(blk, std::ptr::null(), *desc as CFTypeRef, n, vec![Timing { duration: CMTime::new(1, rate), pts, dts: time::INVALID }], vec![size], true, (0, 0));
-        cf::release(blk);
         Some(s)
     }
 }
