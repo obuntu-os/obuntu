@@ -81,10 +81,11 @@ PY
   fi
 }
 
+# "policy" leaves hwctl out: until snapd is up it can still be there, and that is not the owner's choice.
 state_canonical() {
   local blocked=1 pkg="" st=""
   [[ -f "$APT_PIN" ]] || blocked=0
-  hwctl_present && blocked=0
+  if [[ "${1:-}" != policy ]] && hwctl_present; then blocked=0; fi
   for pkg in apport whoopsie ubuntu-report popularity-contest kerneloops; do
     st="$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true)"
     if [[ "$st" == *"install ok installed"* ]]; then
@@ -138,7 +139,7 @@ write_state_conf() {
   mkdir -p /etc/obuntu
   cat > "$PRIV_CONF" <<EOF
 # Obuntu Privacy Policy State (managed by obuntu-privacy)
-CANONICAL_TELEMETRY=$( [[ "$(state_canonical)" == "1" ]] && echo off || echo on )
+CANONICAL_TELEMETRY=$( [[ "$(state_canonical policy)" == "1" ]] && echo off || echo on )
 CONNECTIVITY_PROBE=$( [[ "$(state_network)" == "1" ]] && echo off || echo on )
 BROWSER_TELEMETRY=$( [[ "$(state_browsers)" == "1" ]] && echo off || echo on )
 CLI_TELEMETRY=$( [[ "$(state_cli)" == "1" ]] && echo off || echo on )
