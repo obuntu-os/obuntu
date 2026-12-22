@@ -143,14 +143,16 @@ def _pro_only_text(waiting: list[dict]) -> str:
     that cannot be built yet. Kept to two lines in the window; the packages and reasons are in the details."""
     by: dict[str, int] = {}
     for o in waiting:
-        st = (o.get("progress") or {}).get("state") or "queued"
+        st = (o.get("progress") or {}).get("state") or ""
         kind = {"no-public-fix": "nofix", "newer-release-only": "nofix", "blocked": "held",
-                "build-failed": "hand", "no-route": "hand"}.get(st, "coming")
+                "build-failed": "hand", "no-route": "hand", "": "unknown"}.get(st, "coming")
         by[kind] = by.get(kind, 0) + 1
+    head = _plural(len(waiting), "fix exists", "fixes exist") + " only in Ubuntu Pro so far"
+    if by.get("unknown") == len(waiting):                 # the published list does not say yet: promise nothing
+        return head + ". Obuntu publishes its own signed copies where it can; they install automatically."
     parts = [t % by[k] for k, t in (("coming", "%d on the way as signed Obuntu copies"), ("nofix", "%d with no public patch for this version yet"),
-                                    ("hand", "%d needing work by hand"), ("held", "%d held back")) if by.get(k)]
-    return "%s only in Ubuntu Pro so far: %s. Nothing for you to do; copies install automatically when ready." % (
-        _plural(len(waiting), "fix exists", "fixes exist"), ", ".join(parts))
+                                    ("hand", "%d needing work by hand"), ("held", "%d held back"), ("unknown", "%d not looked at yet")) if by.get(k)]
+    return "%s: %s. Nothing for you to do; copies install automatically when ready." % (head, ", ".join(parts))
 
 
 def _pro_only_detail(waiting: list[dict]) -> str:

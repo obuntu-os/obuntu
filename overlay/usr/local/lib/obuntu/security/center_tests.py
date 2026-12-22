@@ -67,6 +67,8 @@ class Center(unittest.TestCase):
         self.assertEqual(f["state"], "auto")
         self.assertIsNone(f["fix"], "turning backports on again would change nothing")
         self.assertIn("USN-1 (ffmpeg): 2 CVEs", f["detail"])
+        self.assertEqual(f["text"], "1 fix exists only in Ubuntu Pro so far. Obuntu publishes its own signed copies where it can; they "
+                                    "install automatically.", "an index without progress data must not promise a copy")
 
     def test_pro_only_fixes_say_what_obuntu_does_per_package(self):
         po = {"suite_enabled": True, "open": [
