@@ -297,9 +297,9 @@ fn passwords_from_the_old_file_move_into_the_keyring() {
 
     // The wrong key leaves the file as it is.
     legacy::import_file(&path, "/home/someone-else");
-    assert!(path.exists());
+    assert!(!scratch.path("keychain.enc.imported").exists());
     legacy::import_file(&path, "/home/someone");
-    assert!(!path.exists() && scratch.path("keychain.enc.imported").exists());
+    assert!(path.exists() && scratch.path("keychain.enc.imported").exists(), "the old file stays");
 
     // Listing everything does not claim them.
     let listing = copy(dictionary(&[("class", string("genp")), ("acct", string("Chromium")), ("r_Attributes", boolean(true))]));
@@ -312,4 +312,7 @@ fn passwords_from_the_old_file_move_into_the_keyring() {
     let left = secret::search(&[("obuntu.app".into(), "unclaimed".into()), ("a.svce".into(), "s:obuntu-test.old Safe Storage".into())], true).unwrap();
     assert!(left.is_empty(), "the app that asked now owns it");
     assert_eq!(delete(password_query("obuntu-test.old Safe Storage", "Chromium", &[])), status::SUCCESS);
+    // A later start does not bring a deleted password back.
+    legacy::import_file(&path, "/home/someone");
+    assert_eq!(copy(query()).0, status::ITEM_NOT_FOUND);
 }
