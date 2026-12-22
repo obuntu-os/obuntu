@@ -88,7 +88,8 @@ jobs:
           # Ubuntu's mirrors can be mid-sync (Hash Sum mismatch): retry instead of failing the run
           for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=3 update -qq && break; echo "apt index retry $i"; sleep 30; done
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            python3 python3-yaml python3-pil python3-gi gir1.2-glib-2.0 make git ca-certificates bash coreutils procps jq python3-cryptography
+            python3 python3-yaml python3-pil python3-gi gir1.2-glib-2.0 make git ca-certificates bash coreutils procps jq python3-cryptography \
+            fdisk e2fsprogs
       - uses: actions/checkout@v4
       - name: Run all unit tests
         # As a normal user, like a real desktop session (the desktop and Pilot code never runs as root)
