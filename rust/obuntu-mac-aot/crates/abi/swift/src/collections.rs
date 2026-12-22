@@ -10,7 +10,7 @@
 //! - `+0x20`: `_scale: u8`, `+0x21`: `_reservedScale: u8`, `+0x22`: `_extra: u16`, `+0x24`: `_age: u32`
 //! - `+0x28`: `_seed: u64`
 //! - `+0x30`: `_rawKeys: *mut u8` (aligned immediately after bitmap)
-//! - `+0x38`: `_rawValues: *mut u8` (Dictionary: aligned after keys; Set: `0`)
+//! - `+0x38`: `_rawValues: *mut u8` (Dictionary only: aligned after keys; a Set's bitmap starts here)
 //! - `+0x40..`: `_bitmap: [u64; bucket_count.div_ceil(64)]` (all words zero-initialized
 //!   per Swift `_HashTable.clear()`).
 
@@ -94,14 +94,18 @@ pub fn dict_bucket_count(scale: u8) -> usize {
     }
 }
 
-/// Zero all `_bitmap` words at `obj + 0x40` (`_HashTable.Word.empty == 0`), matching
-/// Apple's Swift 5/6 `_HashTable.clear()`.
-pub fn clear_hash_bitmap(obj: *mut u8, nbuckets: usize) {
-    let words = nbuckets.div_ceil(64);
-    for w in 0..words {
-        unsafe {
-            *(obj.add(0x40 + w * 8) as *mut u64) = 0;
-        }
+/// Where a table's occupancy bitmap starts: right after its last stored property, which a
+/// set has one fewer of (no values).
+pub const fn hash_bitmap_offset(is_set: bool) -> usize {
+    if is_set { 0x38 } else { 0x40 }
+}
+
+/// Marks every bucket empty. In a table of less than one word the bits past its last bucket
+/// stay set: a search for a hole stops there and wraps round to the first bucket.
+pub fn clear_hash_bitmap(obj: *mut u8, nbuckets: usize, is_set: bool) {
+    let bits = unsafe { obj.add(hash_bitmap_offset(is_set)) as *mut u64 };
+    for w in 0..nbuckets.div_ceil(64) {
+        unsafe { *bits.add(w) = if nbuckets < 64 { u64::MAX << nbuckets } else { 0 } };
     }
 }
 
@@ -201,7 +205,7 @@ pub fn alloc_hash_storage_with_scale(
         safe_type_stride_align(val_meta)
     };
 
-    let keys_off = (0x40 + bitmap_words * 8 + kam) & !kam;
+    let keys_off = (hash_bitmap_offset(is_set) + bitmap_words * 8 + kam) & !kam;
     let vals_off = if is_set {
         keys_off + nbuckets * kstride
     } else {
@@ -234,13 +238,11 @@ pub fn alloc_hash_storage_with_scale(
         *(raw.add(0x24) as *mut u32) = age; // _age
         *(raw.add(0x28) as *mut u64) = if seed != 0 { seed } else { DEFAULT_HASH_SEED }; // _seed
         *(raw.add(0x30) as *mut *mut u8) = raw.add(keys_off); // _rawKeys
-        *(raw.add(0x38) as *mut *mut u8) = if is_set {
-            std::ptr::null_mut()
-        } else {
-            raw.add(vals_off)
-        }; // _rawValues
+        if !is_set {
+            *(raw.add(0x38) as *mut *mut u8) = raw.add(vals_off); // _rawValues
+        }
     }
-    clear_hash_bitmap(raw, nbuckets);
+    clear_hash_bitmap(raw, nbuckets, is_set);
     obj
 }
 
@@ -615,7 +617,7 @@ extern "C" fn body_native_values(f: &mut SwiftFrame) {
     f.ret1(rd64(storage + 0x38));
 }
 
-extern "C" fn body_native_remove_all(f: &mut SwiftFrame) {
+extern "C" fn body_native_remove_all<const IS_SET: bool>(f: &mut SwiftFrame) {
     let slot = f.self_;
     if !valid_ptr(slot) {
         return;
@@ -631,10 +633,9 @@ extern "C" fn body_native_remove_all(f: &mut SwiftFrame) {
         unsafe {
             *((storage + 0x10) as *mut usize) = 0;
         }
-        clear_hash_bitmap(storage as *mut u8, nbuckets);
+        clear_hash_bitmap(storage as *mut u8, nbuckets, IS_SET);
     } else {
-        let is_set = rd64(storage + 0x38) == 0;
-        let empty = if is_set {
+        let empty = if IS_SET {
             empty_set_singleton_ptr() as u64
         } else {
             empty_dictionary_singleton_ptr() as u64
@@ -1559,7 +1560,8 @@ crate::swift_entry!(obuntu_aot_native_keys, body_native_keys);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_native_values, body_native_values);
 #[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_native_remove_all, body_native_remove_all);
+crate::swift_entry!(obuntu_aot_native_dict_remove_all, body_native_remove_all::<false>);
+crate::swift_entry!(obuntu_aot_native_set_remove_all, body_native_remove_all::<true>);
 
 pub fn register_collection_storage_symbols(syms: &mut HashMap<&'static str, usize>) {
     let ct = collection_types();
@@ -1615,8 +1617,8 @@ pub fn register_collection_storage_symbols(syms: &mut HashMap<&'static str, usiz
         ("_$ss17_NativeDictionaryV5_keysSpyxGvg", crate::swift_entry_addr!(obuntu_aot_native_keys)),
         ("_$ss10_NativeSetV9_elementsSpyxGvg", crate::swift_entry_addr!(obuntu_aot_native_keys)),
         ("_$ss17_NativeDictionaryV7_valuesSpyq_Gvg", crate::swift_entry_addr!(obuntu_aot_native_values)),
-        ("_$ss17_NativeDictionaryV9removeAll8isUniqueySb_tF", crate::swift_entry_addr!(obuntu_aot_native_remove_all)),
-        ("_$ss10_NativeSetV9removeAll8isUniqueySb_tF", crate::swift_entry_addr!(obuntu_aot_native_remove_all)),
+        ("_$ss17_NativeDictionaryV9removeAll8isUniqueySb_tF", crate::swift_entry_addr!(obuntu_aot_native_dict_remove_all)),
+        ("_$ss10_NativeSetV9removeAll8isUniqueySb_tF", crate::swift_entry_addr!(obuntu_aot_native_set_remove_all)),
         // Array._createNewBuffer, _makeUniqueAndReserveCapacityIfNotUnique, _ArrayBuffer, _CocoaArrayWrapper
         ("_$sSa16_createNewBuffer14bufferIsUnique15minimumCapacity13growForAppendySb_SiSbtFyXl_Ts5", crate::swift_entry_addr!(obuntu_aot_arr_create_new_anyobj)),
         ("_$sSa16_createNewBuffer14bufferIsUnique15minimumCapacity13growForAppendySb_SiSbtFSS_Ts5", crate::swift_entry_addr!(obuntu_aot_arr_create_new_str)),

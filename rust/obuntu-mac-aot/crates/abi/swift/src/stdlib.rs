@@ -37,7 +37,7 @@ extern "C" {
 /// 16-byte aligned 128-byte immortal header matching Darwin's `__swiftEmptyArrayStorage`,
 /// `__swiftEmptyDictionarySingleton`, and `__swiftEmptySetSingleton` (`__RawSetStorage` /
 /// `__RawDictionaryStorage` with zeroed `_rawKeys`/`_rawValues` at `+0x30`/`+0x38` and
-/// zeroed `_bitmap` words at `+0x40..+0x80`).
+/// `_bitmap` from `+0x40`; the empty tables have one bucket, with every bit past it set).
 #[repr(C, align(16))]
 pub struct SwiftEmptyCollectionStorage {
     pub metadata: usize,
@@ -81,7 +81,7 @@ pub static EMPTY_DICTIONARY_SINGLETON: SwiftEmptyCollectionStorage = SwiftEmptyC
     seed: 0,
     raw_keys: 0,
     raw_values: 0,
-    bitmap: [0; 8],
+    bitmap: [!1, 0, 0, 0, 0, 0, 0, 0],
 };
 
 pub static EMPTY_SET_SINGLETON: SwiftEmptyCollectionStorage = SwiftEmptyCollectionStorage {
@@ -95,7 +95,8 @@ pub static EMPTY_SET_SINGLETON: SwiftEmptyCollectionStorage = SwiftEmptyCollecti
     age: 0,
     seed: 0,
     raw_keys: 0,
-    raw_values: 0,
+    // A set has no values: its bitmap starts here.
+    raw_values: !1,
     bitmap: [0; 8],
 };
 
@@ -620,7 +621,7 @@ pub extern "C" fn swift_allocate_uninitialized_array(
             elem_ptr: unsafe { (empty as *mut u8).add(32) as *mut c_void },
         };
     }
-    let elem_sz = metadata_size(elem_meta).max(8);
+    let elem_sz = crate::metadata::metadata_stride(elem_meta).max(1);
     // 16B HeapObject + 8B count + 8B capacity + elements
     let obj = swift_allocObject(elem_meta, 32 + count * elem_sz, 15);
     let elem_ptr = if obj.is_null() {
@@ -628,7 +629,7 @@ pub extern "C" fn swift_allocate_uninitialized_array(
     } else {
         unsafe {
             *((obj as *mut u8).add(16) as *mut usize) = count;
-            *((obj as *mut u8).add(24) as *mut usize) = count;
+            *((obj as *mut u8).add(24) as *mut usize) = count << 1; // capacity, then a flag bit
             (obj as *mut u8).add(32) as *mut c_void
         }
     };

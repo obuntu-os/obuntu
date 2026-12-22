@@ -349,15 +349,18 @@ mod tests {
             assert_eq!(header.count, 0);
             assert_eq!(header.capacity_and_flags, 0);
             assert_eq!(header.raw_keys, 0);
-            assert_eq!(header.raw_values, 0);
-            assert_eq!(header.bitmap, [0u64; 8]);
+            // One bucket, and every bit past it set. A set's bitmap is where a dictionary keeps
+            // the address of its values.
+            let (values, first) = match pa {
+                p if p == stdlib::empty_set_singleton_ptr() as usize => (!1, 0),
+                p if p == stdlib::empty_dictionary_singleton_ptr() as usize => (0, !1),
+                _ => (0, 0),
+            };
+            assert_eq!(header.raw_values as u64, values);
+            assert_eq!(header.bitmap, [first, 0, 0, 0, 0, 0, 0, 0]);
             // Verify exact raw Darwin offsets +0x30 (_rawKeys), +0x38 (_rawValues), +0x40..+0x80 (_bitmap)
             let raw = pa as *const u8;
             assert_eq!(unsafe { *(raw.add(0x30) as *const u64) }, 0);
-            assert_eq!(unsafe { *(raw.add(0x38) as *const u64) }, 0);
-            for w in 0..8usize {
-                assert_eq!(unsafe { *(raw.add(0x40 + w * 8) as *const u64) }, 0);
-            }
         }
     }
 
@@ -1813,7 +1816,7 @@ mod tests {
         assert_eq!(raw_keys, (d_ptr as usize) + 0x48);
         assert_eq!(raw_vals, raw_keys + 8 * 16); // 8 buckets * sizeof(String=16)
         // Small table (< 64 buckets): low 8 bits empty (0), upper 56 bits sentinel (1)
-        assert_eq!(unsafe { *(raw.add(0x40) as *const u64) }, 0);
+        assert_eq!(unsafe { *(raw.add(0x40) as *const u64) }, u64::MAX << 8);
 
         // 2. Resize existing storage to larger capacity (60 -> 128 buckets, scale=7, 2 bitmap words all 0)
         let (d_big, _) = swiftcc::test_invoke_swiftcc(
@@ -1845,7 +1848,7 @@ mod tests {
         assert_eq!(unsafe { *(raw_copy.add(0x24) as *const u32) }, 1);
         assert_eq!(unsafe { *(raw_copy.add(0x28) as *const u64) }, seed);
 
-        // 4. _SetStorage<String>.allocate(capacity: 3) -> scale=2 (4 buckets), _rawValues == 0
+        // 4. _SetStorage<String>.allocate(capacity: 3) -> scale=2 (4 buckets), bitmap at +0x38
         let (s_ptr, _) = swiftcc::test_invoke_swiftcc(
             syms["_$ss11_SetStorageC8allocate8capacityAByxGSi_tFZ"],
             set_cls,
@@ -1858,8 +1861,7 @@ mod tests {
         assert_eq!(unsafe { *raw_s.add(0x20) }, 2);
         assert_eq!(unsafe { *(raw_s.add(0x18) as *const usize) }, 3);
         assert_ne!(unsafe { *(raw_s.add(0x30) as *const usize) }, 0);
-        assert_eq!(unsafe { *(raw_s.add(0x38) as *const usize) }, 0);
-        assert_eq!(unsafe { *(raw_s.add(0x40) as *const u64) }, 0);
+        assert_eq!(unsafe { *(raw_s.add(0x38) as *const u64) }, u64::MAX << 4);
 
         // Release allocated storages cleanly
         heap::swift_release(d_ptr as *mut heap::SwiftHeapObject);
