@@ -52,6 +52,22 @@ Scope {
         nc.open = false;
     }
     function opensSomething(n) { return !!n && (n.app === "Obuntu Doctor" || n.on_screen || (n.desktop_entry || "") !== ""); }
+    // Swiped away: two fingers sideways on the touchpad, a sideways drag, or Delete. Undo stays for a few seconds.
+    property var undoItem: null
+    function removeItem(n) {
+        if (!n) return;
+        nc.items = nc.items.filter(x => x.id !== n.id);
+        nc.undoItem = n;
+        undoTimer.restart();
+        Quickshell.execDetached(["obuntu-notify-ctl", "remove", String(n.id)]);
+    }
+    function undoRemove() {
+        if (!nc.undoItem) return;
+        Quickshell.execDetached(["obuntu-notify-ctl", "unremove", String(nc.undoItem.id)]);
+        nc.items = nc.items.concat([Object.assign({}, nc.undoItem, { on_screen: false })]).sort((a, b) => b.id - a.id);
+        nc.undoItem = null;
+    }
+    Timer { id: undoTimer; interval: 6000; onTriggered: nc.undoItem = null }
     function askAi(n) {
         Quickshell.execDetached(["obuntu-ai", "explain", "--from", "notification", "--id", String(n.id),
                                  "--title", n.summary || "", "--body", (n.body || "").replace(/<[^>]*>/g, " "),
@@ -63,6 +79,8 @@ Scope {
         target: "notifications"
         function askai(id: string): void { const n = nc.items.find(x => String(x.id) === id); if (n) nc.askAi(n); }
         function openitem(id: string): void { const n = nc.items.find(x => String(x.id) === id); if (n) nc.openItem(n); }
+        function removeitem(id: string): void { nc.removeItem(nc.items.find(x => String(x.id) === id)); }
+        function undoremove(): void { nc.undoRemove(); }
         function toggle(): void { nc.toggle(nc.targetScreen || Quickshell.screens[0], -1); }
         function open(): void { nc.targetScreen = nc.targetScreen || Quickshell.screens[0]; nc.anchorX = -1; nc.open = true; }
         function close(): void { nc.open = false; }
@@ -185,6 +203,13 @@ Scope {
                                     else if (k === Qt.Key_Up) to = index - 1;
                                     else if (k === Qt.Key_Home) to = 0;
                                     else if (k === Qt.Key_End) to = n - 1;
+                                    else if (k === Qt.Key_Delete || k === Qt.Key_Backspace) {
+                                        const next = Math.min(index, n - 2);
+                                        nc.removeItem(modelData);
+                                        Qt.callLater(() => { const it = noteRep.itemAt(next); if (it) it.forceActiveFocus(); });
+                                        ev.accepted = true;
+                                        return;
+                                    }
                                     else if (k === Qt.Key_Return || k === Qt.Key_Enter || k === Qt.Key_Space) { nc.openItem(modelData); ev.accepted = true; return; }
                                     else return;
                                     const it = noteRep.itemAt(Math.max(0, Math.min(n - 1, to)));
@@ -193,10 +218,38 @@ Scope {
                                 }
                                 Accessible.role: Accessible.ListItem
                                 Accessible.name: (modelData.app || "Notification") + ": " + (modelData.summary || "")
-                                Accessible.description: (modelData.body || "").replace(/<[^>]*>/g, "") + (nc.opensSomething(modelData) ? " Press Enter to open." : "")
+                                Accessible.description: (modelData.body || "").replace(/<[^>]*>/g, "") + (nc.opensSomething(modelData) ? " Press Enter to open." : "") + " Press Delete to remove."
                                 Accessible.focusable: true
                                 FocusRing { gap: -Theme.focusWidth }
-                                color: itMa.containsMouse ? Theme.c.surface : "transparent"
+                                color: itMa.containsMouse || swiped !== 0 ? Theme.c.surface : "transparent"
+                                // How far it has been pushed sideways; past a third of its width it goes
+                                property real swiped: 0
+                                readonly property real goAt: width * 0.33
+                                transform: Translate { x: note.swiped }
+                                opacity: 1 - Math.min(0.7, Math.abs(swiped) / Math.max(1, width))
+                                Behavior on swiped { enabled: !drag.active && !wheelRest.running && !Theme.reduceMotion; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                                function letGo() {
+                                    if (Math.abs(note.swiped) >= note.goAt) nc.removeItem(note.modelData);
+                                    else note.swiped = 0;
+                                }
+                                DragHandler {
+                                    id: drag
+                                    target: null
+                                    yAxis.enabled: false
+                                    onTranslationChanged: if (active) note.swiped = translation.x
+                                    onActiveChanged: if (!active) note.letGo()
+                                }
+                                WheelHandler {
+                                    orientation: Qt.Horizontal
+                                    acceptedDevices: PointerDevice.TouchPad | PointerDevice.Mouse
+                                    onWheel: ev => {
+                                        const dx = ev.pixelDelta.x !== 0 ? ev.pixelDelta.x : ev.angleDelta.x / 4;
+                                        note.swiped += dx;
+                                        wheelRest.restart();
+                                        if (Math.abs(note.swiped) >= note.goAt) { wheelRest.stop(); note.letGo(); }
+                                    }
+                                }
+                                Timer { id: wheelRest; interval: 180; onTriggered: note.letGo() }
                                 MouseArea {
                                     id: itMa; anchors.fill: parent; hoverEnabled: true
                                     cursorShape: nc.opensSomething(modelData) ? Qt.PointingHandCursor : Qt.ArrowCursor
@@ -255,7 +308,8 @@ Scope {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 6
-                    ObButton { text: "Show last"; icon: "󰑐"; kind: "ghost"; implicitHeight: 28; onClicked: nc.ctl(["restore"]) }
+                    ObButton { visible: nc.undoItem !== null; text: "Undo"; icon: "󰕌"; kind: "secondary"; implicitHeight: 28; accessibleName: "Put the removed notification back"; onClicked: nc.undoRemove() }
+                    ObButton { visible: nc.undoItem === null; text: "Show last"; icon: "󰑐"; kind: "ghost"; implicitHeight: 28; onClicked: nc.ctl(["restore"]) }
                     ObButton { text: "Close pop-ups"; kind: "ghost"; implicitHeight: 28; onClicked: nc.ctl(["dismiss-all"]) }
                     Item { Layout.fillWidth: true }
                     ObButton { text: "Clear"; kind: "secondary"; implicitHeight: 28; enabled_: nc.items.length > 0; onClicked: { nc.items = []; nc.ctl(["clear"]); } }
