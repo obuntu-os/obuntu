@@ -99,10 +99,13 @@ An entry can also be `{"routes": ["debian-rebuild", "upstream-point-release"], "
 then only those routes are blocked and the pipeline tries the fix-patch route (on Ubuntu's own
 source, so the ABI does not change).
 
-* **Tesseract** (14 scan findings): the fix exists in Debian's 5.5.4 and the build and its tests pass,
-  but `libtesseract.so.5` exports 22 symbols fewer than Ubuntu's 5.5.0 build whose classes the
-  installed `libtesseract-dev` headers name (for example `BlamerBundle`, `ColPartition`). The ABI gate
-  refuses that. Owner decision 2026-12-16: accepted risk until Ubuntu ships its own fix.
+* **Tesseract**, release routes only: Debian's 5.5.4 `libtesseract.so.5` exports 22 symbols fewer than
+  Ubuntu's 5.5.0 whose classes the installed `libtesseract-dev` headers name (for example `BlamerBundle`,
+  `ColPartition`), so the ABI gate refuses it (owner decision 2026-12-16). Since 2026-12-21 the fixes are
+  patches on Ubuntu's own 5.5.0, which keeps the ABI; new notices go through the fix-patch route.
+* **python-pip**, whole package (accepted risk for now, 2026-12-21, issue #144): most of its CVEs are in the
+  libraries pip bundles, and those fixes do not port to Ubuntu's 25.1. Debian's 26.3 would fix all of them, but
+  it upgrades the system pip from 25 to 26 and its build runs no tests.
 
 ## How to turn things off
 
