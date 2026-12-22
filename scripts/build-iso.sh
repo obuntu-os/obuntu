@@ -79,6 +79,7 @@ fi
 echo "[obuntu:${ARCH}] Repacking zero-GNOME Ubuntu 26.04.1 (${ARCH}) ISO with Secure Boot..."
 rm -f "${OUT_ISO}" "${OUT_ISO}.sha256"
 
+BASE_IMAGE="$("${ROOT_DIR}/scripts/base-image.sh")"
 docker run --rm \
   -e "UBUNTU_ISO_NAME=${UBUNTU_ISO_NAME}" \
   -e "OUT_NAME=obuntu-26.04.1-${ARCH}.iso" \
@@ -91,7 +92,7 @@ docker run --rm \
   -v "${INSTALLER_STAGE}:/obuntu-installer:ro" \
   -v "${ROOT_DIR}/scripts/install-obuntu-overlay.sh:/install-obuntu-overlay.sh:ro" \
   -v "${DIST_DIR}:/dist" \
-  ${OBUNTU_BASE_IMAGE:-public.ecr.aws/docker/library/ubuntu:26.04} bash -lc '
+  "${BASE_IMAGE}" bash -lc '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
     for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=3 update -qq && break; echo "apt index retry $i" >&2; sleep 30; done
