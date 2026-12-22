@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Obuntu</vendor>
+  <!-- No password for the person at the computer: they can already restart it and pick Windows in the
+       boot menu. The program only ever chooses an existing Windows entry, for one start. -->
+  <action id="org.obuntu.restart-windows">
+    <description>Start Windows at the next restart</description>
+    <message>Restarting into Windows changes what this computer starts next, once</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/obuntu-restart-windows</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">false</annotate>
+  </action>
+</policyconfig>

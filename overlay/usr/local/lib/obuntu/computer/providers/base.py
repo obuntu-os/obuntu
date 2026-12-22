@@ -120,6 +120,9 @@ class Observation:
     active_window: dict[str, Any] = dataclasses.field(default_factory=dict)
     screenshot_b64: str = ""
     screenshot_mime: str = "image/png"
+    # Full-resolution capture on disk (sensitive areas already blacked out). The loop sets it only for
+    # on-device backends, which zoom into it; screenshot_b64 may be a much smaller copy.
+    screenshot_path: str = ""
     geometry: Geometry = dataclasses.field(default_factory=Geometry)
     url: str = ""
     cursor: tuple[int, int] | None = None

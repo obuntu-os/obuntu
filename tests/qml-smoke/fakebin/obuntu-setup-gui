@@ -12,7 +12,7 @@ REPO = pathlib.Path(os.environ.get("OBUNTU_REPO", pathlib.Path(__file__).resolve
 os.environ["OBUNTU_TESTING"] = "1"
 os.environ["OBUNTU_SETUP_DRY_RUN"] = "1"
 os.environ["OBUNTU_THEMES_DIR"] = str(REPO / "overlay/usr/share/obuntu/themes")
-os.environ["OBUNTU_INSTALLER_FAKE_DISKS"] = "/dev/fakedisk0|512 GB  Fake NVMe (nvme)  /dev/fakedisk0  [empty]"
+os.environ["OBUNTU_INSTALLER_FAKE_DISKS"] = "/dev/fakedisk0|512 GB  Fake NVMe (nvme)  /dev/fakedisk0  [empty];/dev/fakewin|1 TB  Fake Windows drive  /dev/fakewin"
 os.environ["OBUNTU_INSTALLER_BIN"] = str(REPO / "iso/installer/obuntu-installer")
 
 sys.path.insert(0, str(REPO / "overlay/usr/local/lib/obuntu"))
@@ -25,6 +25,12 @@ loader = importlib.machinery.SourceFileLoader("obuntu_setup_gui_cli", str(bin_pa
 spec = importlib.util.spec_from_loader(loader.name, loader)
 mod = importlib.util.module_from_spec(spec)
 loader.exec_module(mod)
+
+# A drive whose Windows can't be kept (C: was not shrunk); the other one can't be read
+_real_info = mod.sb.alongside_info
+mod.sb.alongside_info = lambda disk: {
+    "available": False, "free_bytes": 0, "free_label": "0 B", "windows": True, "unreadable": False,
+    "reason": "In Windows, open Disk Management and shrink C: first."} if disk == "/dev/fakewin" else _real_info(disk)
 
 argv = list(sys.argv[1:])
 if "--apply" in argv and "--dry-run" not in argv:

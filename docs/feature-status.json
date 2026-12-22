@@ -1,7 +1,7 @@
 {
   "_comment": "Single source of truth for Obuntu feature status. Edit this file, then run `make feature-status` (or `python3 scripts/gen-feature-status.py`) to refresh README.md, docs/ARCHITECTURE-AND-FEATURES.md, site/status/index.html and every status badge on the site. Status values: tested (verified end to end on real hardware: needs tested_on, hardware and verified), experimental (shipped but not yet tested end to end; the default), not-available (advertised before but not in this release: needs reason).",
   "release": "26.04.1",
-  "updated": "2026-12-18",
+  "updated": "2026-12-21",
   "hardware": {
     "precision-7680": "Dell Precision 7680 (Intel Raptor Lake, NVIDIA RTX 2000 Ada, Realtek ALC289 audio, LUKS2 + LVM + ext4)",
     "obuntu-vm": "Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obuntu installed from the release ISO, demo data only; tools/vm)"
@@ -601,6 +601,13 @@
       "tested_on": "2026-12-17",
       "hardware": "obuntu-vm",
       "verified": "In the test VM under unshare --net (zero network), signed local APT update passed with gpgv Good signature; on return online, obuntu-finish-install deferred safely across a dpkg lock then installed the queued package, emptied /var/lib/obuntu/pending-packages, and exited 0 alongside 58/58 tests/test-installer.sh checks."
+    },
+    {
+      "id": "install-alongside",
+      "name": "Install alongside Windows (dual boot)",
+      "description": "The guided installer can keep everything on a drive and install Obuntu into its unallocated space (40 GB or more, UEFI and GPT drives, ext4), sharing the EFI partition and adding Windows to the boot menu. Shrink C: in Windows' Disk Management first; the installer never resizes or erases Windows on this path. \"Restart into Windows\" in the power menu starts Windows directly, for BitLocker. Installed in the test VM, encrypted and not, next to a stand-in for Windows; not yet next to a real Windows, BitLocker or on a real computer.",
+      "area": "Install",
+      "status": "experimental"
     },
     {
       "id": "convert-ubuntu",
@@ -1916,6 +1923,26 @@
       "tested_on": "2026-12-17",
       "hardware": "precision-7680",
       "verified": "tests/test-security-backports.sh passed all pipeline decision, recipe, pinning, and policy checks cleanly."
+    },
+    {
+      "id": "backports-partial",
+      "name": "Partial security backports and hand-ported fixes",
+      "description": "When only some of a package's Ubuntu Pro-only notices have a public fix, Obuntu backports the oldest fully fixed ones and leaves the rest reported: a partial backport's version sorts above the notices it fixes and below the next one's, so obuntu-security, the Security Center and scanners such as Qualys still flag what is open. A fix that differs from Ubuntu's older source only in unchanged context is ported by hand, kept in the repository with what was changed, and always waits for the owner. The pipeline refuses anything that is not a real patch (an HTML page, a bot check), uses a fix cherry-picked to two branches once, and retries a package as soon as a fix for one of its CVEs becomes known.",
+      "area": "Security",
+      "status": "tested",
+      "tested_on": "2026-12-21",
+      "hardware": "precision-7680",
+      "verified": "Unit tests (tools_tests 38, pipeline_tests 37, obvers selftest 16/16). Real drafts against the live index; game-music-emu built in a clean ubuntu:26.04 container (every gate passed, tests none: no test suite), installed on the Precision 7680 with ffmpeg using it, then Ubuntu's package restored."
+    },
+    {
+      "id": "backports-progress",
+      "name": "Why a Pro-only fix has no backport yet",
+      "description": "For every Ubuntu Pro-only notice, the daily pipeline records what Obuntu is doing about it: published, being published, built and waiting for review, queued, needs work by hand, held back by the owner, fixed only in a newer release line, or no public fix yet. obuntu-security backports status, obuntu-diag and the Security Center show it per package instead of promising a backport that cannot be built yet, and say which affected apps AppArmor confines meanwhile.",
+      "area": "Security",
+      "status": "experimental",
+      "tested_on": "2026-12-21",
+      "hardware": "precision-7680",
+      "verified": "Unit tests and the offscreen Security Center smoke test pass; obuntu-security backports status and the Security Center report showed the right text on the Precision 7680 from an index annotated with the live GitHub state. Experimental until the daily workflow has published an annotated index and the window has been read on screen."
     },
     {
       "id": "vulnerability-self-check",
