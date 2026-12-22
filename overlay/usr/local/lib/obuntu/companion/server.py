@@ -64,8 +64,10 @@ SSE_MAX_PER_DEVICE = 2
 PQ_NEEDED = ("This computer only accepts quantum-safe passwords. Update the Obuntu app on this phone "
              "(the web page cannot do post-quantum encryption yet).")
 SSE_PING_INTERVAL = 25.0
-SSE_POLL_INTERVAL = 0.05
-SSE_NOTIFY_INTERVAL = 2.0
+# Password and permission cards wake the stream at once (EventHub.wake). These two only cover what cannot: an AI approval
+# card (a file) and the alert list. They run all day while a phone is connected, so they must stay rare and cheap.
+SSE_POLL_INTERVAL = 0.5
+SSE_NOTIFY_INTERVAL = 5.0
 
 
 def format_sse(event: str, data: dict[str, Any], event_id: int | None = None) -> bytes:

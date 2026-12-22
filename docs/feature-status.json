@@ -1064,6 +1064,13 @@
       "verified": "tests/test-connect-remote.sh passed 5/5 SMB/SFTP/SSH connection tests."
     },
     {
+      "id": "mac-app-compatibility",
+      "name": "Mac app compatibility",
+      "description": "Optional obuntu-mac package: runs macOS apps natively, with no virtual machine and no Wine. The Mac program's own Intel (x86_64) code runs directly on the CPU, and Obuntu supplies its own Rust implementation of the macOS libraries it uses (no third-party code; Ubuntu system libraries such as LLVM libc++ are used where Apple's ABI matches). Opens Mac .pkg/.dmg installers itself, loads Mac programs and their frameworks like macOS does, and sends web links to your default browser. Not installed by default: tick it in the installer or add it later from Apps › Get apps › Mac apps (remove it from Remove). Intel/AMD PCs only. Work in progress: real Spotify and Teams Mac programs load and run their own start-up code, but no Mac app opens a window yet.",
+      "area": "Apps",
+      "status": "experimental"
+    },
+    {
       "id": "remote-desktop-gliff",
       "name": "Remote desktop (Gliff)",
       "description": "Optional obuntu-gliff package (Gliff by omacom, MIT, built by Obuntu from the pinned v0.5.1 release): see and use another Hyprland computer's desktop over plain ssh, with no open ports or accounts. Pick a Tailscale computer by name (or type an address) in the Remote desktop form (Setup › Network, Connect to a computer, or the app launcher); it installs Gliff here on first use, offers a private screen sized to the window, and explains that the other computer needs Hyprland and Gliff too (ssh key or Tailscale SSH, no password box). GPU video with Vulkan + VA-API on Intel/AMD, CPU elsewhere (NVIDIA). Not installed by default; x86_64 only. Includes OpenH264 built from source, which Cisco's H.264 patent licence does not cover. The package builds reproducibly and its CPU video path passes Gliff's own round-trip check (gliff-probe) in the build container; live streaming between two physical computers not yet exercised.",
