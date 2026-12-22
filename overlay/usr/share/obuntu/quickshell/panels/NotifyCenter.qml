@@ -54,8 +54,10 @@ Scope {
     function opensSomething(n) { return !!n && (n.app === "Obuntu Doctor" || n.on_screen || (n.desktop_entry || "") !== ""); }
     // Swiped away: two fingers sideways on the touchpad, a sideways drag, or Delete. Undo stays for a few seconds.
     property var undoItem: null
+    property var gone: ({})                // removed here: a refresh that was already running must not bring one back
     function removeItem(n) {
         if (!n) return;
+        nc.gone[n.id] = true;
         nc.items = nc.items.filter(x => x.id !== n.id);
         nc.undoItem = n;
         undoTimer.restart();
@@ -64,6 +66,7 @@ Scope {
     function undoRemove() {
         if (!nc.undoItem) return;
         Quickshell.execDetached(["obuntu-notify-ctl", "unremove", String(nc.undoItem.id)]);
+        delete nc.gone[nc.undoItem.id];
         nc.items = nc.items.concat([Object.assign({}, nc.undoItem, { on_screen: false })]).sort((a, b) => b.id - a.id);
         nc.undoItem = null;
     }
@@ -89,7 +92,7 @@ Scope {
     Process {
         id: histProc
         command: ["obuntu-notify-ctl", "history", "--json"]
-        stdout: StdioCollector { onStreamFinished: { try { nc.items = JSON.parse(this.text) || []; } catch (e) { nc.items = []; } } }
+        stdout: StdioCollector { onStreamFinished: { try { nc.items = (JSON.parse(this.text) || []).filter(x => !nc.gone[x.id]); } catch (e) { nc.items = []; } } }
     }
     Process {
         id: dndProc
