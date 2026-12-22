@@ -208,10 +208,17 @@ fn singleton(name: &str) -> u64 {
 }
 
 fn path_of(obj: u64) -> String {
-    if let Some(p) = bridge::url_fs_path(obj as _) {
-        return rewrite_mac_path(&p);
+    let p = match bridge::url_fs_path(obj as _) {
+        Some(p) => rewrite_mac_path(&p),
+        None => rewrite_mac_path(&text(obj)),
+    };
+    if p.contains(".app/Contents/") && !Path::new(&p).exists() {
+        let c = std::ffi::CString::new(p.as_str()).ok();
+        if let Some(found) = c.and_then(|c| crate::frameworks::libc_shim::bundle_case(c.as_ptr())) {
+            return found.to_string_lossy().into_owned();
+        }
     }
-    rewrite_mac_path(&text(obj))
+    p
 }
 
 unsafe extern "C" fn fm_default(_c: u64, _: u64) -> u64 {
@@ -233,10 +240,12 @@ unsafe extern "C" fn fm_writable(_t: u64, _: u64, path: u64) -> u64 {
     let parent = Path::new(&p).parent().unwrap_or(Path::new("/"));
     yes(parent.exists() || Path::new(&p).exists())
 }
-unsafe extern "C" fn fm_mkdir(_t: u64, _: u64, path: u64, inter: u64, _attrs: u64, err: *mut u64) -> u64 {
+unsafe extern "C" fn fm_mkdir(_t: u64, _: u64, path: u64, inter: u64, attrs: u64, err: *mut u64) -> u64 {
     let p = path_of(path);
+    let new = !Path::new(&p).exists();
     let r = if inter != 0 { std::fs::create_dir_all(&p) } else { std::fs::create_dir(&p) };
     match r {
+        Ok(()) if new && attrs != 0 => fm_set_attrs(0, 0, attrs, path, err),
         Ok(()) => 1,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => 1,
         Err(e) => {
@@ -676,7 +685,8 @@ unsafe extern "C" fn fm_attrs(_t: u64, _: u64, path: u64, err: *mut u64) -> u64 
         Ok(m) => {
             let ty = ns_kept(file_type(&m));
             let size = bridge::num_i64(m.len() as i64);
-            let perm = bridge::num_i64(0o644);
+            use std::os::unix::fs::PermissionsExt;
+            let perm = bridge::num_i64((m.permissions().mode() & 0o7777) as i64);
             let keys = [ns_kept("NSFileType"), ns_kept("NSFileSize"), ns_kept("NSFilePosixPermissions")];
             let vals = [ty as bridge::Obj, size, perm];
             let d = bridge::dict_from(&keys.map(|k| k as bridge::Obj), &vals, false);

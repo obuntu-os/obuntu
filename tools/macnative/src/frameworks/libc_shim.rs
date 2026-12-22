@@ -256,10 +256,48 @@ unsafe fn maybe_sys_plist_cstr(p: *const c_char) -> Option<std::ffi::CString> {
     None
 }
 
+/// Mac disks ignore case in file names, and apps rely on it for their own files (Teams
+/// opens `en-gb/desktop.json`, which it ships as `en-GB`). For a path inside an app
+/// bundle that does not exist as written, the one that differs only in case.
+pub(crate) fn bundle_case(p: *const c_char) -> Option<CString> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    if p.is_null() {
+        return None;
+    }
+    let path = unsafe { std::ffi::CStr::from_ptr(p) }.to_bytes();
+    let mark = b".app/Contents/";
+    let start = path.windows(mark.len()).position(|w| w == mark)? + mark.len();
+    let mut at = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&path[..start]));
+    let mut changed = false;
+    for part in path[start..].split(|b| *b == b'/').filter(|c| !c.is_empty() && *c != b".") {
+        let next = at.join(std::ffi::OsStr::from_bytes(part));
+        if part == b".." || next.symlink_metadata().is_ok() {
+            at = next;
+            continue;
+        }
+        let same = |e: &std::fs::DirEntry| e.file_name().as_bytes().eq_ignore_ascii_case(part);
+        at = std::fs::read_dir(&at).ok()?.flatten().find(same)?.path();
+        changed = true;
+    }
+    if changed { CString::new(at.into_os_string().into_vec()).ok() } else { None }
+}
+/// `call(path)`, and again with the right case if the file was not there.
+fn any_case<T>(p: *const c_char, missing: impl Fn(&T) -> bool, call: impl Fn(*const c_char) -> T) -> T {
+    let r = call(p);
+    if missing(&r) && std::io::Error::last_os_error().raw_os_error() == Some(2) {
+        if let Some(c) = bundle_case(p) {
+            return call(c.as_ptr());
+        }
+        unsafe { *lin_errno() = 2 };
+    }
+    r
+}
+extern "C" { #[link_name = "__errno_location"] fn lin_errno() -> *mut i32; }
+
 pub(crate) extern "C" fn w_open(p: *const c_char, flags: i32, mode: u32) -> i32 {
     let redir = unsafe { maybe_sys_plist_cstr(p) };
     let actual = redir.as_ref().map(|c| c.as_ptr()).unwrap_or(p);
-    let fd = unsafe { sys_openat(-100, actual, abi::mac_open_to_linux(flags), mode) };
+    let fd = any_case(actual, |r| *r < 0 && flags & 0x200 == 0, |p| unsafe { sys_openat(-100, p, abi::mac_open_to_linux(flags), mode) });
     if fd < 0 {
         abi::capture_errno();
         return -1;
@@ -303,7 +341,7 @@ extern "C" fn w_dup2(a: i32, b: i32) -> i32 { neg_i32(unsafe { lin::dup2(a, b) }
 extern "C" fn w_pipe(p: *mut i32) -> i32 { neg_i32(unsafe { lin::pipe(p) }) }
 extern "C" fn w_fsync(fd: i32) -> i32 { neg_i32(unsafe { lin::fsync(fd) }) }
 extern "C" fn w_ftruncate(fd: i32, n: i64) -> i32 { neg_i32(unsafe { lin::ftruncate(fd, n) }) }
-extern "C" fn w_access(p: *const c_char, m: i32) -> i32 { neg_i32(unsafe { lin::access(p, m) }) }
+extern "C" fn w_access(p: *const c_char, m: i32) -> i32 { neg_i32(any_case(p, |r| *r < 0, |p| unsafe { lin::access(p, m) })) }
 extern "C" fn w_unlink(p: *const c_char) -> i32 { neg_i32(unsafe { lin::unlink(p) }) }
 extern "C" fn w_unlinkat(d: i32, p: *const c_char, f: i32) -> i32 {
     let d = if d == -2 { -100 } else { d };
@@ -357,14 +395,16 @@ fn copy_stat(dst: *mut u8, raw: &[u8]) {
 }
 pub(crate) extern "C" fn w_stat(p: *const c_char, b: *mut u8) -> i32 {
     let mut raw = [0u8; 256];
-    let r = unsafe { lin::stat(p, raw.as_mut_ptr()) };
+    let b2 = raw.as_mut_ptr();
+    let r = any_case(p, |r| *r < 0, |p| unsafe { lin::stat(p, b2) });
     if r < 0 { abi::capture_errno(); return -1; }
     copy_stat(b, &raw);
     0
 }
 pub(crate) extern "C" fn w_lstat(p: *const c_char, b: *mut u8) -> i32 {
     let mut raw = [0u8; 256];
-    let r = unsafe { lin::lstat(p, raw.as_mut_ptr()) };
+    let b2 = raw.as_mut_ptr();
+    let r = any_case(p, |r| *r < 0, |p| unsafe { lin::lstat(p, b2) });
     if r < 0 { abi::capture_errno(); return -1; }
     copy_stat(b, &raw);
     0
@@ -489,7 +529,7 @@ fn dir_store() -> std::sync::MutexGuard<'static, HashMap<usize, Vec<u8>>> {
     D.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner())
 }
 extern "C" fn w_opendir(p: *const c_char) -> *mut c_void {
-    let d = unsafe { lin::opendir(p) };
+    let d = any_case(p, |d: &*mut c_void| d.is_null(), |p| unsafe { lin::opendir(p) });
     if d.is_null() { abi::capture_errno(); }
     d
 }
@@ -1981,7 +2021,7 @@ extern "C" fn w_strerror_r(e: i32, buf: *mut c_char, n: usize) -> i32 {
 extern "C" fn w_utimes(p: *const c_char, t: *const c_void) -> i32 { neg_i32(unsafe { lin::utimes(p, t) }) }
 extern "C" fn w_futimes(fd: i32, t: *const c_void) -> i32 { neg_i32(unsafe { lin::futimes(fd, t) }) }
 extern "C" fn w_realpath(p: *const c_char, r: *mut c_char) -> *mut c_char {
-    let x = unsafe { lin::realpath(p, r) };
+    let x = any_case(p, |x: &*mut c_char| x.is_null(), |p| unsafe { lin::realpath(p, r) });
     if x.is_null() { abi::capture_errno(); }
     x
 }
@@ -5336,7 +5376,8 @@ extern "C" fn w_fopen(path: *const c_char, mode: *const c_char) -> *mut c_void {
     let f: extern "C" fn(*const c_char, *const c_char) -> *mut c_void = unsafe {
         std::mem::transmute(abi::dlsym_c("fopen"))
     };
-    let p = f(actual, mode);
+    let reads = !mode.is_null() && unsafe { *mode } as u8 == b'r';
+    let p = any_case(actual, |p: &*mut c_void| p.is_null() && reads, |path| f(path, mode));
     if p.is_null() {
         abi::capture_errno();
     }
@@ -6128,5 +6169,35 @@ mod sigset_tests {
         mac_mc.rip = 0x1000_9999;
         unsafe { mac_to_linux_ucontext(&mac_mc, linux_uc.as_mut_ptr() as *mut c_void) };
         assert_eq!(unsafe { gregs.add(16).read_unaligned() }, 0x1000_9999);
+    }
+}
+
+#[cfg(test)]
+mod bundle_case_tests {
+    use super::*;
+
+    #[test]
+    fn an_apps_own_files_are_found_whatever_their_case() {
+        let root = std::env::temp_dir().join(format!("obuntu-case-{}", std::process::id()));
+        let dir = root.join("Some App.app/Contents/Resources/en-GB");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Desktop.json"), b"{}").unwrap();
+        std::fs::write(root.join("Outside.txt"), b"").unwrap();
+        let c = |s: &str| CString::new(root.join(s).to_str().unwrap()).unwrap();
+        let odd = c("Some App.app/Contents/resources/en-gb/desktop.json");
+        assert_eq!(bundle_case(odd.as_ptr()).unwrap(), c("Some App.app/Contents/Resources/en-GB/Desktop.json"));
+        let mut st = [0u8; 256];
+        assert_eq!((w_access(odd.as_ptr(), 0), w_stat(odd.as_ptr(), st.as_mut_ptr())), (0, 0));
+        let fd = w_open(odd.as_ptr(), 0, 0);
+        assert!(fd >= 0);
+        unsafe { lin::close(fd) };
+        assert_eq!(w_access(c("Some App.app/Contents/Resources/fr/desktop.json").as_ptr(), 0), -1);
+        assert_eq!(w_access(c("outside.txt").as_ptr(), 0), -1, "only inside app bundles");
+        // Making a new file never picks another one.
+        let new = c("Some App.app/Contents/Resources/en-GB/desktop.json");
+        let fd = w_open(new.as_ptr(), 0x201, 0o600);
+        assert!(fd >= 0 && dir.join("desktop.json").exists());
+        unsafe { lin::close(fd) };
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

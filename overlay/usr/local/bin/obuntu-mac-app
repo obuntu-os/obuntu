@@ -318,6 +318,50 @@ def reopen_running_instance(m: str, app: pathlib.Path, bundle_id: str | None, ap
     return False
 
 
+def launch_processes(tag: str) -> dict[int, str]:
+    """Every process started by one launch of an app (pid -> its second argument)."""
+    mark = f"OBUNTU_MAC_LAUNCH={tag}".encode()
+    found = {}
+    for p in pathlib.Path("/proc").iterdir():
+        if not p.name.isdigit() or int(p.name) == os.getpid():
+            continue
+        try:
+            if mark in (p / "environ").read_bytes().split(b"\0"):
+                args = (p / "cmdline").read_bytes().split(b"\0")
+                found[int(p.name)] = args[1].decode("utf-8", "replace") if len(args) > 1 else ""
+        except OSError:
+            continue
+    return found
+
+
+def end_launch(tag: str, crashed: bool) -> None:
+    """The app is gone: end what it left running (web pages, calls, its message service).
+
+    After a crash or a force quit nothing else will, and a call would go on without a window.
+    After a normal quit its helpers finish by themselves (an updater may take its time),
+    or belong to a copy it restarted; only the message service is left to end.
+    """
+    left = launch_processes(tag)
+    while not crashed and not set(left.values()) <= {"bootstrapd"}:
+        if "open" in left.values():
+            return  # it restarted itself
+        time.sleep(0.5)
+        left = launch_processes(tag)
+    # The message service goes last: a helper that loses it first crashes while it stops.
+    helpers = {p for p, a in left.items() if a != "bootstrapd"}
+    for group in (helpers, set(left) - helpers):
+        for sig, wait in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 0.5)):
+            for pid in group:
+                try:
+                    os.kill(pid, sig)
+                except OSError:
+                    pass
+            deadline = time.monotonic() + wait
+            while group and time.monotonic() < deadline:
+                time.sleep(0.05)
+                group = group & set(launch_processes(tag))
+
+
 def cmd_open(app_id: str, args: list[str]):
     a = app_entry(app_id)
     m = runtime()
@@ -338,6 +382,7 @@ def cmd_open(app_id: str, args: list[str]):
         except OSError:
             pass
     terminated_by_signal = False
+    tag = f"{os.getpid()}-{time.time_ns()}"
     with open(log, "a+") as f:
         f.seek(0, os.SEEK_END)
         start_off = f.tell()
@@ -349,7 +394,7 @@ def cmd_open(app_id: str, args: list[str]):
             stdout=f,
             stderr=subprocess.STDOUT,
             start_new_session=True,
-            env=dict(os.environ, OBUNTU_MAC_MISSING=str(LOGS / f"{app_id}.missing")),
+            env=dict(os.environ, OBUNTU_MAC_MISSING=str(LOGS / f"{app_id}.missing"), OBUNTU_MAC_LAUNCH=tag),
         )
 
         def _forward_stop(_signum, _frame):
@@ -384,23 +429,18 @@ def cmd_open(app_id: str, args: list[str]):
         finally:
             signal.signal(signal.SIGTERM, prev_term)
             signal.signal(signal.SIGINT, prev_int)
+    ran = time.monotonic() - started
+    end_launch(tag, crashed=rc != 0 or terminated_by_signal)
     # Clean signal stop (e.g. obuntu-window close, session end, or hidden-instance replacement).
     if terminated_by_signal or rc in (-15, 143):
         sys.exit(0)
-    # If the main app crashed or exited non-zero, reap any orphaned helper processes left
-    # in its dedicated session/process group so GPU/audio/CDM helpers don't leak.
-    if rc != 0:
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-        except OSError:
-            pass
     # Clean exit 0 shortly after launch (e.g. an in-app relauncher/updater handing off to a new instance):
     # only notify if no error happened AND nothing relaunched.
-    if rc == 0 and time.monotonic() - started < 5:
+    if rc == 0 and ran < 5:
         time.sleep(1.5)
         if find_running_app_pid(app, app_id) is not None or focus_running_instance(app, bid, app_id):
             sys.exit(0)
-    if rc != 0 or time.monotonic() - started < 5:
+    if rc != 0 or ran < 5:
         with open(log, "rb") as rf:
             rf.seek(start_off)
             chunk = rf.read().replace(b"\x00", b"").decode("utf-8", "replace")
