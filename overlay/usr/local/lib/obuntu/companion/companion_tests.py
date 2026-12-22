@@ -471,6 +471,38 @@ class CoreRules(unittest.TestCase):
             self.assertEqual(decode(img)[0].data.decode(), "https://100.64.0.1:47800/pair#t=abc&k=def")
 
 
+class IdleCost(unittest.TestCase):
+    """A connected phone asks for alerts all day: an unchanged list must not be cleaned again (it cost most of a CPU core)."""
+
+    def test_an_alert_is_cleaned_once(self):
+        seen = []
+        rows = [{"id": i, "app": "Obuntu", "summary": "s%d" % i, "body": "b", "urgency": 1} for i in range(5)]
+        d = cards.Desk(req_path=pathlib.Path("/nonexistent/a"), resp_path=pathlib.Path("/nonexistent/b"), notify_rows=lambda: list(rows),
+                       redactor=lambda t: seen.append(t) or t)
+        first = d.notifications()
+        n = len(seen)
+        self.assertGreater(n, 0)
+        self.assertEqual(d.notifications(), first)
+        self.assertEqual(len(seen), n, "nothing changed: nothing cleaned again")
+        rows.insert(0, {"id": 9, "app": "Obuntu", "summary": "new", "body": "b", "urgency": 1})
+        self.assertEqual([x["id"] for x in d.notifications()], [9, 0, 1, 2, 3, 4])
+        self.assertEqual(len(seen), n + 3, "only the new one")
+
+    def test_other_apps_stay_out_and_the_list_stays_short(self):
+        rows = [{"id": 1, "app": "Chat", "summary": "private"}] + [{"id": i, "app": "Obuntu", "summary": "x"} for i in range(2, 60)]
+        d = cards.Desk(req_path=pathlib.Path("/nonexistent/a"), resp_path=pathlib.Path("/nonexistent/b"), notify_rows=lambda: rows, redactor=str)
+        out = d.notifications()
+        self.assertEqual((len(out), out[0]["id"]), (30, 2))
+
+    def test_names_to_hide_are_looked_up_once_for_many_lines(self):
+        calls = []
+        fake = mock.Mock(private_names=lambda: calls.append(1) or ["zed"])
+        with mock.patch.object(core, "_names", (float("-inf"), [])):
+            for _ in range(20):
+                self.assertEqual(core._private_names(fake), ["zed"])
+        self.assertEqual(len(calls), 1)
+
+
 class AppRules(unittest.TestCase):
     def test_off_means_nothing_answers(self):
         env = Env(self, enabled=False)
