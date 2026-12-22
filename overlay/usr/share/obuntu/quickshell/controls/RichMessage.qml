@@ -17,7 +17,16 @@ ColumnLayout {
     property int monoSize: Theme.textMd
     property bool compact: false
 
-    spacing: root.compact ? Theme.space1 : Theme.space2
+    spacing: 0        // each block says how far it stands from the one above (gapAbove)
+
+    // List entries keep together; a heading, code or a table gets air around it
+    function gapAbove(i) {
+        if (i === 0) return 0;
+        const cur = root.blocks[i].type, prev = root.blocks[i - 1].type;
+        if (cur === "item" && (prev === "item" || prev === "rich")) return root.compact ? 2 : Theme.space1;
+        return root.compact ? Theme.space2 - 2 : Theme.space2 + 2;
+    }
+    readonly property int indentStep: 22
 
     readonly property var palette: ({
         fg: String(root.textColor),
@@ -116,8 +125,12 @@ ColumnLayout {
         delegate: Item {
             id: blk
             required property var modelData
+            required property int index
             Layout.fillWidth: true
+            Layout.topMargin: root.gapAbove(index)
+            Layout.leftMargin: (blk.modelData.depth || 0) * root.indentStep
             implicitHeight: blockLoader.implicitHeight
+            implicitWidth: blockLoader.item ? blockLoader.item.naturalWidth || 0 : 0
 
             Loader {
                 id: blockLoader
@@ -125,6 +138,7 @@ ColumnLayout {
                 sourceComponent: {
                     const k = blk.modelData.type;
                     if (k === "code") return codeBlockComp;
+                    if (k === "item") return itemBlockComp;
                     if (k === "html") return htmlBlockComp;
                     if (k === "table") return tableBlockComp;
                     if (k === "quote") return quoteBlockComp;
@@ -140,6 +154,7 @@ ColumnLayout {
     Component {
         id: richBlockComp
         Text {
+            readonly property real naturalWidth: implicitWidth
             width: parent ? parent.width : 0
             text: itemData.html || ""
             textFormat: Text.RichText
@@ -154,6 +169,46 @@ ColumnLayout {
                 anchors.fill: parent
                 acceptedButtons: Qt.NoButton
                 cursorShape: parent.hoveredLink ? Qt.PointingHandCursor : Qt.ArrowCursor
+            }
+        }
+    }
+
+    // One list entry: its number, dot or tick box, and the words beside it
+    Component {
+        id: itemBlockComp
+        Item {
+            readonly property real naturalWidth: root.indentStep + itemTxt.implicitWidth
+            width: parent ? parent.width : 0
+            implicitHeight: itemTxt.implicitHeight
+            Text {
+                readonly property string box: itemData.marker === "☑" ? "󰄲" : (itemData.marker === "☐" ? "󰄱" : "")
+                width: root.indentStep - 6
+                horizontalAlignment: /^\d/.test(itemData.marker || "") ? Text.AlignRight : Text.AlignHCenter
+                text: box || itemData.marker || ""
+                textFormat: Text.PlainText
+                color: itemData.marker === "☑" ? Theme.greenText : Theme.c.muted
+                font.family: box ? Theme.mono : Theme.font
+                font.pixelSize: root.textSize
+                lineHeight: 1.38
+            }
+            Text {
+                id: itemTxt
+                x: root.indentStep
+                width: parent.width - x
+                text: itemData.html || ""
+                textFormat: Text.RichText
+                wrapMode: Text.Wrap
+                color: root.textColor
+                linkColor: Theme.c.accent
+                font.family: Theme.font
+                font.pixelSize: root.textSize
+                lineHeight: 1.38
+                onLinkActivated: link => root.openSafeUrl(link)
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.NoButton
+                    cursorShape: parent.hoveredLink ? Qt.PointingHandCursor : Qt.ArrowCursor
+                }
             }
         }
     }
@@ -178,6 +233,7 @@ ColumnLayout {
         id: quoteBlockComp
         Rectangle {
             width: parent ? parent.width : 0
+            readonly property real naturalWidth: qTxt.implicitWidth + Theme.space3 * 2 + 2
             implicitHeight: qTxt.implicitHeight + Theme.space3
             radius: Theme.radiusSm
             color: Theme.alpha(Theme.c.surface, 0.55)
@@ -215,6 +271,7 @@ ColumnLayout {
         id: tableBlockComp
         Rectangle {
             id: tblCard
+            readonly property real naturalWidth: 480
             width: parent ? parent.width : 0
             implicitHeight: tblCol.implicitHeight + 2
             radius: Theme.radiusMd
@@ -319,6 +376,7 @@ ColumnLayout {
         id: codeBlockComp
         Rectangle {
             id: codeCard
+            readonly property real naturalWidth: Math.min(560, codeTxt.implicitWidth + Theme.space4 * 2)
             property bool previewMode: false
             property bool copied: false
             width: parent ? parent.width : 0
