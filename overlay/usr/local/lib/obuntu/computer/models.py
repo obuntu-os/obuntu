@@ -461,7 +461,7 @@ def build_model_catalog_report(cfg: dict[str, Any] | None = None) -> dict[str, A
             m["installed"] = bool(vision_info["ready"])
             m["active_roles"] = ["grounder"] if vision_info["ready"] else []
             m["active"] = bool(vision_info["ready"])
-            m["install_cmd"] = "obuntu-model-fetch vision --from-local ~/obuntu-models"
+            m["install_cmd"] = "obuntu-model-fetch vision"
             m["hf_url"] = ""
         else:
             spec = f"{m['hf_repo']}:{m['quant']}"
@@ -576,9 +576,10 @@ def pull_and_route_ollama(spec: str, *, set_route: bool = True) -> tuple[bool, s
     entry = lookup_catalog_model(raw)
     if entry and entry["engine"] in ("obuntu-local", "obuntu-onnx"):
         target = entry.get("fetch_target", entry["id"])
+        source = "" if entry["engine"] == "obuntu-onnx" else " --from-local PATH"   # only the actor has no download yet
         return False, (
             f"'{entry['id']}' is a first-party local Obuntu model. "
-            f"Install it with `obuntu-model-fetch {target} --from-local PATH`."
+            f"Install it with `obuntu-model-fetch {target}{source}`."
         )
     if entry and entry["engine"] != "ollama":
         return False, (

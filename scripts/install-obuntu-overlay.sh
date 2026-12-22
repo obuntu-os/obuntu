@@ -57,7 +57,7 @@ obuntu_package_list() {
     bash-completion less starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq
     python3-tomli-w python3-cryptography
     locales
-    ufw apparmor apparmor-utils auditd fail2ban libpam-pwquality
+    ufw apparmor apparmor-utils auditd fail2ban nftables libpam-pwquality
     btrfs-progs snapper
     unattended-upgrades apt-listchanges update-notifier-common
     pciutils usbutils
