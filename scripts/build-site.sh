@@ -37,6 +37,8 @@ for sub in desktop security enterprise download share status img fonts; do
     rm -rf "$OUT/$sub" && cp -a "$ROOT_DIR/site/$sub" "$OUT/$sub"
   fi
 done
+# Stamp today's real ISO sizes into the pages (theme.js also checks them live).
+python3 "$ROOT_DIR/scripts/stamp-iso-sizes.py" "$OUT"
 cp "$ROOT_DIR/site/try/index.html" "$OUT/try/index.html"
 # Short repair one-liner for broken installs, typed by hand at a TTY:
 #   curl -fsSL obuntu.dev/fix | sudo bash
