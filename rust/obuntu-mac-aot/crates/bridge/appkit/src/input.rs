@@ -348,7 +348,9 @@ pub fn handle(win: usize, height: f64, ev: &WaylandEvent) {
         WaylandEvent::KeyboardLeave => {
             st.held = None;
             obuntu_bridge_cg::input_state::release_keys();
+            crate::running_apps::set_frontmost(false);
         }
+        WaylandEvent::KeyboardEnter => crate::running_apps::set_frontmost(true),
         WaylandEvent::Key(k) => {
             let k = &KeyInput { keycode: key_position(k), ..k.clone() };
             if is_modifier_key(k.keycode) {

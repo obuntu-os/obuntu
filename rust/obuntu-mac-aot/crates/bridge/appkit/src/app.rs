@@ -260,6 +260,7 @@ extern "C" fn app_finish_launching(app: *mut c_void, _: *const c_char, _: usize,
     if APP_FINISHED_LAUNCHING.swap(true, Ordering::AcqRel) {
         return std::ptr::null_mut();
     }
+    crate::running_apps::announce();
     let existing_del = APP_DELEGATE.load(Ordering::Acquire) as *mut c_void;
     let _ = crate::nib::load_main_nib_for_app(app, existing_del);
     APP_ACTIVE.store(true, Ordering::Release);
@@ -338,7 +339,13 @@ extern "C" fn app_run(app: *mut c_void, sel: *const c_char, _: usize, _: usize, 
     let mut had_active_window = false;
     let started = *EVENT_LOOP_STARTED.get_or_init(Instant::now);
 
+    quit_on_sigterm();
+
     while APP_RUNNING.load(Ordering::Acquire) {
+        if QUIT_REQUESTED.load(Ordering::Acquire) && !QUIT_SENT.swap(true, Ordering::AcqRel) {
+            trace_app(format_args!("SIGTERM: sending -terminate:"));
+            objc_msgSend(app, intern_sel("terminate:"), 0, 0, 0, 0);
+        }
         loop {
             let ev = crate::events::take_queued_event(u64::MAX, true);
             if ev.is_null() {
@@ -401,6 +408,51 @@ extern "C" fn app_stop(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: 
     trace_app(format_args!("-stop:"));
     APP_RUNNING.store(false, Ordering::Release);
     std::ptr::null_mut()
+}
+
+/// Set by SIGTERM, which is how a Linux desktop asks programs to quit when the user logs out.
+static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+static QUIT_SENT: AtomicBool = AtomicBool::new(false);
+const SIGTERM: i32 = 15;
+
+/// glibc's `struct sigaction`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SigAction {
+    handler: usize,
+    mask: [u64; 16],
+    flags: i32,
+    restorer: usize,
+}
+
+unsafe extern "C" {
+    fn sigaction(sig: i32, new: *const SigAction, old: *mut SigAction) -> i32;
+    fn raise(sig: i32) -> i32;
+}
+
+static APPS_OWN_SIGTERM: OnceLock<SigAction> = OnceLock::new();
+
+extern "C" fn on_sigterm(_: i32) {
+    if QUIT_REQUESTED.swap(true, Ordering::AcqRel) {
+        // Asked again: the app is not getting round to quitting. What it does about the
+        // signal itself, or the default, is next, once this handler returns.
+        if let Some(own) = APPS_OWN_SIGTERM.get() {
+            unsafe {
+                sigaction(SIGTERM, own, std::ptr::null_mut());
+                raise(SIGTERM);
+            }
+        }
+    }
+}
+
+/// Makes the first SIGTERM quit the app as its Quit command does, so it can save what it
+/// needs to. macOS logs out in this order too: a request to quit first, signals after.
+fn quit_on_sigterm() {
+    let ours = SigAction { handler: on_sigterm as *const () as usize, mask: [0; 16], flags: 0, restorer: 0 };
+    let mut before = SigAction { handler: 0, ..ours };
+    if unsafe { sigaction(SIGTERM, &ours, &mut before) } == 0 && before.handler != ours.handler {
+        let _ = APPS_OWN_SIGTERM.set(before);
+    }
 }
 
 /// `NSApplicationTerminateReply` values returned by `applicationShouldTerminate:`.
