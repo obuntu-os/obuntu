@@ -72,6 +72,15 @@ fn codec_id(idx: usize) -> i32 {
 impl Decoder {
     pub fn open(idx: usize, w: i32, h: i32, mode: HwMode) -> Result<Decoder, String> {
         let ff = ff::get().ok_or("libavcodec is not available")?;
+        // A small picture is decoded in less time than it takes to set the graphics card up,
+        // which a busy one can put off for seconds.
+        const SMALL: i64 = 640 * 360;
+        let small = w > 0 && h > 0 && w as i64 * h as i64 <= SMALL;
+        if small && mode == HwMode::Auto {
+            if let Ok(d) = Self::open_one(ff, idx, w, h, "software") {
+                return Ok(d);
+            }
+        }
         let caps = hw::caps();
         // NVIDIA's vp9_cuvid drops/reorders invisible alt-ref superframe timestamps
         // when fed raw VP9 frames without a superframe-split bitstream filter.

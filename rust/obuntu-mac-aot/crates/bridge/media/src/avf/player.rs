@@ -39,6 +39,8 @@ struct Core {
     /// Counts the times an item was made current, so the same one can be played again.
     turn: u64,
     seek: Option<Seek>,
+    /// Where the seek being carried out goes: the clock is not there yet.
+    seeking: Option<CMTime>,
     at_end: i64,
     minimize_stalling: bool,
     status: i64,
@@ -75,7 +77,10 @@ pub fn current(player: u64) -> u64 {
 }
 pub fn now(player: u64) -> CMTime {
     let p = PLAYERS.of(player);
-    let pending = lock(&p.core).seek.as_ref().map(|s| s.to);
+    let pending = {
+        let c = lock(&p.core);
+        c.seek.as_ref().map(|s| s.to).or(c.seeking)
+    };
     pending.unwrap_or_else(|| p.clock.now())
 }
 pub fn seek(player: u64, to: CMTime, handler: u64) {
@@ -239,7 +244,9 @@ impl Player {
                 if c.stopped || player.id() == 0 {
                     return;
                 }
-                (c.item.clone(), c.turn, c.seek.take())
+                let seek = c.seek.take();
+                c.seeking = seek.as_ref().map(|s| s.to);
+                (c.item.clone(), c.turn, seek)
             };
             if playing.as_ref().map_or(0, |p| p.turn) != turn {
                 self.halt();
@@ -253,6 +260,7 @@ impl Player {
                     let it = p.item.clone();
                     on_main(move || notify("AVPlayerItemTimeJumpedNotification", it.id(), 0));
                 }
+                lock(&self.core).seeking = None;
                 let there = playing.is_some();
                 on_main(move || {
                     s.handler.call(&[there as u64]);
