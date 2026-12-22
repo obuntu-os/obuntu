@@ -285,6 +285,19 @@ pub extern "C" fn cg_display_exists(id: u32) -> u32 { display(id).is_some() as u
 pub extern "C" fn cg_display_is_main(id: u32) -> u32 { (id == main_display().id) as u32 }
 pub extern "C" fn cg_display_true(_d: u32) -> u32 { 1 }
 pub extern "C" fn cg_display_false(_d: u32) -> u32 { 0 }
+/// `CGWindowLevelForKey`: how high each kind of window sits.
+pub extern "C" fn cg_window_level_for_key(key: i32) -> i32 {
+    const MINIMUM: i32 = i32::MIN + 1;
+    const DESKTOP: i32 = MINIMUM + 20;
+    const MAXIMUM: i32 = i32::MAX - 16;
+    // By CGWindowLevelKey: base, minimum, desktop, backstop menu, normal, floating, torn-off
+    // menu, dock, main menu, status, modal panel, pop-up menu, dragging, screen saver, maximum,
+    // overlay, help, utility, desktop icon, cursor, assistive.
+    const LEVELS: [i32; 21] = [
+        i32::MIN, MINIMUM, DESKTOP, -20, 0, 3, 3, 20, 24, 25, 8, 101, 500, 1000, MAXIMUM, 102, 200, 19, DESKTOP + 20, MAXIMUM - 1, 1500,
+    ];
+    usize::try_from(key).ok().and_then(|k| LEVELS.get(k)).copied().unwrap_or(0)
+}
 pub extern "C" fn cg_display_one(_d: u32) -> u32 { 1 }
 pub extern "C" fn cg_display_zero(_d: u32) -> u32 { 0 }
 pub extern "C" fn cg_display_rotation(_d: u32) -> f64 { 0.0 }
@@ -563,6 +576,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CGImageGetWidth", cg_image_get_width as *const () as usize),
         ("_CGImageGetHeight", cg_image_get_height as *const () as usize),
         ("_CGImageRelease", cg_image_release as *const () as usize),
+        ("_CGWindowLevelForKey", cg_window_level_for_key as *const () as usize),
         ("_CGMainDisplayID", cg_main_display_id as *const () as usize),
         ("_CGGetOnlineDisplayList", cg_get_online_display_list as *const () as usize),
         ("_CGGetActiveDisplayList", cg_get_online_display_list as *const () as usize),

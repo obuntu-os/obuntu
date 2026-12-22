@@ -351,6 +351,16 @@ extern "C" fn dict_cls_with_dict(cls: *const ObjcClass, _sel: *const c_char, oth
     autoreleased(alloc_with_payload(cls, DictPayload(Mutex::new(entries))))
 }
 
+extern "C" fn dict_init_with_dict(obj: *mut c_void, _sel: *const c_char, other: *const c_void) -> *mut c_void {
+    let obj = objc_msgSend(obj, intern_sel("init"), 0, 0, 0, 0);
+    if let Some(d) = unsafe { crate::payload::payload_ref::<DictPayload>(obj) } {
+        let entries: Vec<(usize, usize)> =
+            pairs(other).into_iter().map(|(k, v)| (objc_retain(k) as usize, objc_retain(v) as usize)).collect();
+        *d.0.lock().unwrap() = entries;
+    }
+    obj
+}
+
 extern "C" fn dict_init_capacity(obj: *mut c_void, _sel: *const c_char, _cap: usize) -> *mut c_void {
     objc_msgSend(obj, intern_sel("init"), 0, 0, 0, 0)
 }
@@ -416,6 +426,7 @@ pub fn register() {
     add_method(marr, "sortUsingSelector:", marr_sort_selector as *const c_void);
     add_method(marr, "sortUsingDescriptors:", marr_sort_descriptors as *const c_void);
 
+    add_method(dict, "initWithDictionary:", dict_init_with_dict as *const c_void);
     add_class_method(dict, "dictionaryWithDictionary:", dict_cls_with_dict as *const c_void);
     add_method(dict, "isEqualToDictionary:", dict_is_equal_dict as *const c_void);
     add_method(dict, "copy", dict_copy as *const c_void);

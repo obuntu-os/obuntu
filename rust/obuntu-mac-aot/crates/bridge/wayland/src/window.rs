@@ -485,6 +485,7 @@ impl NativeWaylandWindow {
                         if format == 1 && size > 0 {
                             if let Some(text) = read_keymap(fd, size) {
                                 self.keyboard = crate::keyboard::Keyboard::from_keymap_text(&text);
+                                crate::keyboard::set_desktop_keymap(text.trim_end_matches('\0'));
                             }
                         }
                         unsafe { libc_close(fd) };
@@ -517,6 +518,7 @@ impl NativeWaylandWindow {
                     }
                     if let Some(kb) = self.keyboard.as_mut() {
                         kb.update_modifiers(d, l, k, g);
+                        crate::keyboard::set_desktop_group(g);
                         events.push(WaylandEvent::Modifiers(kb.modifiers()));
                     }
                 }

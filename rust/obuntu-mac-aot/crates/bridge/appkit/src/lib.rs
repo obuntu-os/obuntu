@@ -11,6 +11,7 @@ pub mod extra_controls;
 pub mod font;
 pub mod image;
 pub mod input;
+pub mod keyboard_layout;
 pub mod nib;
 pub mod state;
 pub mod storyboard;

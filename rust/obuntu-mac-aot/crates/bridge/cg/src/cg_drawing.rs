@@ -1217,6 +1217,7 @@ pub extern "C" fn cg_event_create_from_data(_alloc: *const c_void, data: *const 
             y: f64::from_le_bytes(b[28..36].try_into().unwrap()),
         },
         int_fields: HashMap::new(),
+        ..Default::default()
     };
     Box::into_raw(Box::new(ev)) as *mut c_void
 }
@@ -1234,6 +1235,7 @@ pub extern "C" fn cg_event_create_keyboard_event(
         timestamp: 0,
         location: CGPoint::default(),
         int_fields: fields,
+        ..Default::default()
     };
     Box::into_raw(Box::new(ev)) as *mut c_void
 }
@@ -1252,6 +1254,7 @@ pub extern "C" fn cg_event_create_scroll_wheel_event(
         timestamp: 0,
         location: CGPoint::default(),
         int_fields: fields,
+        ..Default::default()
     };
     Box::into_raw(Box::new(ev)) as *mut c_void
 }
