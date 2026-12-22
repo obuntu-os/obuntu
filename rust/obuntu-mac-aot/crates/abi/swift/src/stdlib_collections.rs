@@ -419,6 +419,15 @@ extern "C" fn array_offset_limited(f: &mut SwiftFrame) {
     }
 }
 
+/// The `init(rawValue:)` in a `RawRepresentable` table: `(raw value, Self, table)`.
+pub fn raw_value_init(table: u64) -> u64 {
+    crate::rt::rd64(table + 8 * 2)
+}
+/// The `rawValue` getter in a `RawRepresentable` table.
+pub fn raw_value_getter(table: u64) -> u64 {
+    crate::rt::rd64(table + 8 * 3)
+}
+
 extern "C" fn array_underestimated(f: &mut SwiftFrame) {
     f.ret1(self_count(f) as u64);
 }

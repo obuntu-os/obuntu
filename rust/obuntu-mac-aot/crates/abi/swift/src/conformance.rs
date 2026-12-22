@@ -115,8 +115,14 @@ fn lookup(ty: u64, protocol: u64) -> Option<u64> {
         if let Some(c) = find(descriptor_of(t)) {
             return table(&c, t);
         }
+        let class = t;
         t = rd64(t + 8);
         if t < 0x1000 {
+            return None;
+        }
+        if !metadata::is_valid_user_ptr(t as usize, 8) {
+            let what = format!("{} ({class:#x}) has {t:#x} for a superclass", crate::rt::type_name(class));
+            metadata::report_type_error("a class was used before it was set up", &what);
             return None;
         }
     }

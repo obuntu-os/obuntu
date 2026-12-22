@@ -10,6 +10,7 @@ pub mod async_stream;
 pub mod bridge_values;
 pub mod cast;
 pub mod cf_overlay;
+pub mod codable;
 pub mod collections;
 pub mod combine;
 pub mod concurrency;
@@ -146,6 +147,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_swift_getEnumTagSinglePayloadGeneric", metadata::swift_getEnumTagSinglePayloadGeneric as *const () as usize),
         ("_swift_getEnumCaseMultiPayload", metadata::swift_getEnumCaseMultiPayload as *const () as usize),
         ("_swift_storeEnumTagMultiPayload", metadata::swift_storeEnumTagMultiPayload as *const () as usize),
+        ("_swift_getMultiPayloadEnumTagSinglePayload", metadata::swift_getMultiPayloadEnumTagSinglePayload as *const () as usize),
+        ("_swift_storeMultiPayloadEnumTagSinglePayload", metadata::swift_storeMultiPayloadEnumTagSinglePayload as *const () as usize),
         ("_swift_checkMetadataState", metadata::swift_checkMetadataState as *const () as usize),
         ("_swift_getSingletonMetadata", metadata::swift_getSingletonMetadata as *const () as usize),
         ("_swift_getCanonicalSpecializedMetadata", metadata::swift_getGenericMetadata as *const () as usize),
@@ -219,11 +222,11 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_swift_getObjectType", concurrency::swift_getObjectType as *const () as usize),
         ("_swift_initStaticObject", concurrency::swift_initStaticObject as *const () as usize),
         ("_swift_initStackObject", concurrency::swift_initStaticObject as *const () as usize),
-        ("_swift_setDeallocating", concurrency::swift_setDeallocating as *const () as usize),
+        ("_swift_setDeallocating", heap::swift_setDeallocating as *const () as usize),
         ("_swift_coroFrameAlloc", concurrency::swift_task_alloc as *const () as usize),
         ("_swift_initStructMetadata", concurrency::swift_initStructMetadata as *const () as usize),
         ("_swift_updateClassMetadata2", concurrency::swift_updateClassMetadata2 as *const () as usize),
-        ("_swift_lookUpClassMethod", concurrency::swift_lookUpClassMethod as *const () as usize),
+        ("_swift_lookUpClassMethod", generic_class::swift_lookUpClassMethod as *const () as usize),
         ("_swift_deletedMethodError", concurrency::swift_deletedMethodError as *const () as usize),
         ("_swift_continuation_init", concurrency::swift_continuation_init as *const () as usize),
         ("_swift_continuation_resume", concurrency::swift_continuation_resume as *const () as usize),
@@ -267,6 +270,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     any_hashable::register_symbols(syms);
     hash_table::register_symbols(syms);
     from_objc::register_symbols(syms);
+    codable::register_symbols(syms);
     observation::register_symbols(syms);
 }
 
@@ -440,7 +444,7 @@ mod tests {
         let mt = metadata::swift_getMetatypeMetadata(int_meta);
         let emt = metadata::swift_getExistentialMetatypeMetadata(int_meta);
         assert_eq!(metadata::metadata_size(mt), 8);
-        assert_eq!(metadata::metadata_size(emt), 16);
+        assert_eq!(metadata::metadata_size(emt), 8); // no protocols, so no witness tables
 
         // Array's descriptor has no generic signature: its registered metadata is the template.
         let desc = stdlib::stdlib_types().t_array.desc as *const c_void;
@@ -565,6 +569,18 @@ mod tests {
             metadata::swift_storeEnumTagMultiPayload(mp_buf.as_mut_ptr() as *mut c_void, mp_meta, case_tag);
             assert_eq!(metadata::swift_getEnumCaseMultiPayload(mp_buf.as_ptr() as *const c_void, mp_meta), case_tag);
         }
+
+        // Its optional uses the unused tags, through witnesses the runtime itself supplies.
+        let witnesses = unsafe { &*metadata::metadata_vwt(mp_meta) };
+        assert_eq!(witnesses.extra_inhabitant_count, 254);
+        for case in [1u32, 2, 254, 255, 300] {
+            let mut opt = [0u8; 32];
+            let ptr = opt.as_mut_ptr() as *mut c_void;
+            (witnesses.store_enum_tag_single_payload)(ptr, case, 300, mp_meta);
+            assert_eq!((witnesses.get_enum_tag_single_payload)(ptr, 300, mp_meta), case);
+        }
+        metadata::swift_storeEnumTagMultiPayload(mp_buf.as_mut_ptr() as *mut c_void, mp_meta, 1);
+        assert_eq!((witnesses.get_enum_tag_single_payload)(mp_buf.as_ptr() as *const c_void, 1, mp_meta), 0);
 
         // Dynamic cast: Int -> Any -> Int (and fail to Bool)
         let mut src_val: i64 = 123456;

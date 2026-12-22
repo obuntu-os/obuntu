@@ -288,8 +288,6 @@ pub extern "C" fn swift_initStaticObject(meta: *const c_void, obj: *mut c_void) 
     obj
 }
 
-pub extern "C" fn swift_setDeallocating(_obj: *mut c_void) {}
-
 pub extern "C" fn swift_initStructMetadata(
     meta: *mut c_void,
     layout: usize,
@@ -309,7 +307,6 @@ pub extern "C" fn swift_updateClassMetadata2(
 ) -> crate::metadata::MetadataResponse {
     crate::metadata::swift_updateClassMetadata2(meta, layout, num_fields, types, offsets)
 }
-pub extern "C" fn swift_lookUpClassMethod(_meta: *const c_void, _method: *const c_void, _desc: *const c_void) -> *const c_void { std::ptr::null() }
 pub extern "C" fn swift_deletedMethodError() -> ! { std::process::abort() }
 
 // --- Continuations ---

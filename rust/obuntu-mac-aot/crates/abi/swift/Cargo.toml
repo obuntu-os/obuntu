@@ -9,6 +9,7 @@ description = "Thin Swift 5/6 ABI runtime (libswiftCore + Concurrency): heap ref
 obuntu-abi-darwin = { path = "../darwin" }
 obuntu-abi-foundation = { path = "../foundation" }
 obuntu-abi-objc = { path = "../objc" }
+obuntu-macho = { path = "../../core/macho" }
 
 [lints]
 workspace = true

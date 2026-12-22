@@ -3143,12 +3143,14 @@ pub extern "C" fn swift_getMetatypeMetadata(instance_type: *const c_void) -> *co
 pub extern "C" fn swift_getExistentialMetatypeMetadata(
     instance_type: *const c_void,
 ) -> *const c_void {
+    // The type, then a witness table for each of the protocols (Objective-C's have none).
+    let tables = lookup_existential_info(instance_type).map_or(0, |i| i.protocols.iter().filter(|&&p| p & OBJC_PROTOCOL_BIT == 0).count());
     let mut reg = meta_reg().lock().unwrap();
     let ptr = *reg
         .existential_metatypes
         .entry(instance_type as usize)
         .or_insert_with(|| {
-            alloc_type_metadata(KIND_EXISTENTIAL_METATYPE, 16, 8, instance_type, 0, 0) as usize
+            alloc_type_metadata(KIND_EXISTENTIAL_METATYPE, 8 + 8 * tables, 8, instance_type, 0, 0) as usize
         });
     ptr as *const c_void
 }
@@ -3805,13 +3807,25 @@ pub extern "C" fn swift_initEnumMetadataMultiPayload(
         }
     }
     let tag_bytes = enum_tag_byte_count(psize, empty_cases, np.max(1));
-    let used_tags = np.max(1).saturating_add(if empty_cases > 0 { 1 } else { 0 });
+    let tags_for_empty = if psize >= 4 {
+        (empty_cases > 0) as u32
+    } else {
+        empty_cases.div_ceil(1u32 << (psize * 8))
+    };
+    let used_tags = np.saturating_add(tags_for_empty);
     let xi = match tag_bytes {
         0 => 0,
         4 => 0x7fff_ffff,
         n => ((1u32 << (n * 8)).saturating_sub(used_tags)).min(0x7fff_ffff),
     };
     complete_enum_vwt(self_meta, psize + tag_bytes, palign, xi, pflags);
+    // The compiler's own single-payload witnesses for an enum laid out at run time only call
+    // themselves again; the runtime always supplies these two.
+    unsafe {
+        let vwt = metadata_vwt(self_meta) as *mut ValueWitnessTable;
+        (*vwt).get_enum_tag_single_payload = swift_getMultiPayloadEnumTagSinglePayload;
+        (*vwt).store_enum_tag_single_payload = swift_storeMultiPayloadEnumTagSinglePayload;
+    }
     meta_reg().lock().unwrap().enums.insert(
         self_meta as usize,
         EnumLayoutInfo {
@@ -3820,6 +3834,45 @@ pub extern "C" fn swift_initEnumMetadataMultiPayload(
             tag_bytes,
         },
     );
+}
+
+/// Spare values of a multi-payload enum are its unused tags, counted down from all ones.
+extern "C" fn multi_payload_xi_get(value: *const c_void, num_empty: u32, enum_meta: *const c_void) -> u32 {
+    let (psize, tag_bytes, _) = multi_payload_layout(enum_meta);
+    if tag_bytes == 0 {
+        return 0;
+    }
+    let tag = load_le_bytes(unsafe { (value as *const u8).add(psize) }, tag_bytes);
+    let index = !tag & (u32::MAX >> (32 - tag_bytes * 8));
+    if index < num_empty.min(metadata_extra_inhabitants(enum_meta)) {
+        index + 1
+    } else {
+        0
+    }
+}
+
+extern "C" fn multi_payload_xi_store(value: *mut c_void, which: u32, _num_empty: u32, enum_meta: *const c_void) {
+    let (psize, tag_bytes, _) = multi_payload_layout(enum_meta);
+    if which != 0 && tag_bytes != 0 {
+        store_le_bytes(unsafe { (value as *mut u8).add(psize) }, !(which - 1), tag_bytes);
+    }
+}
+
+pub extern "C" fn swift_getMultiPayloadEnumTagSinglePayload(
+    value: *const c_void,
+    empty_cases: u32,
+    enum_meta: *const c_void,
+) -> u32 {
+    swift_getEnumTagSinglePayloadGeneric(value, empty_cases, enum_meta, Some(multi_payload_xi_get))
+}
+
+pub extern "C" fn swift_storeMultiPayloadEnumTagSinglePayload(
+    value: *mut c_void,
+    which_case: u32,
+    empty_cases: u32,
+    enum_meta: *const c_void,
+) {
+    swift_storeEnumTagSinglePayloadGeneric(value, which_case, empty_cases, enum_meta, Some(multi_payload_xi_store));
 }
 
 pub extern "C" fn swift_getEnumTagSinglePayloadGeneric(

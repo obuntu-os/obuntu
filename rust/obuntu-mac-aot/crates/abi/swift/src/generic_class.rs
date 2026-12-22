@@ -141,12 +141,25 @@ fn install_vtable(meta: usize, desc: usize) {
     for i in 0..n.min(1 << 14) {
         let e = v.end + 4 + i * 12;
         let (class, method, imp) = (rel_indirectable(e), rel_indirectable(e + 4), rel(e + 8));
-        let Some(t) = vtable(class) else { continue };
-        if method < t.methods || method >= t.methods + t.count * 8 {
-            continue;
+        if let Some(slot) = method_slot(meta, class, method) {
+            put(slot, imp);
         }
-        let base = if rd32(class) & HAS_RESILIENT_SUPERCLASS != 0 { immediate_members_offset(class) } else { 0 };
-        put(meta + base + (t.offset + (method - t.methods) / 8) * 8, imp);
+    }
+}
+
+/// Slot in class metadata of the method that descriptor `method` declares in class `desc`.
+fn method_slot(meta: usize, desc: usize, method: usize) -> Option<usize> {
+    let v = vtable(desc).filter(|v| method >= v.methods && method < v.methods + v.count * 8)?;
+    let base = if rd32(desc) & HAS_RESILIENT_SUPERCLASS != 0 { immediate_members_offset(desc) } else { 0 };
+    Some(meta + base + (v.offset + (method - v.methods) / 8) * 8)
+}
+
+/// `swift_lookUpClassMethod`: what class `meta` runs for a method declared by its ancestor
+/// (or itself) `desc`.
+pub extern "C" fn swift_lookUpClassMethod(meta: usize, method: usize, desc: usize) -> usize {
+    match method_slot(meta, desc, method) {
+        Some(slot) => rd(slot),
+        None => crate::rt::fatal(&format!("class descriptor {desc:#x} does not declare method {method:#x}")),
     }
 }
 

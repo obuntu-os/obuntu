@@ -426,6 +426,10 @@ extern "C" fn ma_data_iterator(_req: usize) -> MetadataResponse {
 
 const B64_ENC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
+pub fn base64(input: &[u8]) -> String {
+    base64_encode(input)
+}
+
 fn base64_encode(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
@@ -449,7 +453,7 @@ fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-fn base64_decode(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64_decode(s: &str) -> Option<Vec<u8>> {
     let mut vals = Vec::with_capacity(s.len());
     for b in s.bytes() {
         let v = match b {

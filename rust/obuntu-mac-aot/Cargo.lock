@@ -37,6 +37,7 @@ dependencies = [
  "obuntu-abi-darwin",
  "obuntu-abi-foundation",
  "obuntu-abi-objc",
+ "obuntu-macho",
 ]
 
 [[package]]

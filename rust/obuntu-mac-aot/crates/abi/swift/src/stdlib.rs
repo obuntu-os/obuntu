@@ -892,8 +892,8 @@ pub fn stdlib_types() -> &'static StdlibTypes {
         p_comparable: crate::stdlib_collections::protocol("SL"),
         p_custom_string: alloc_protocol_descriptor("CustomStringConvertible", 1),
         p_codable: alloc_protocol_descriptor("Codable", 2),
-        p_encodable: alloc_protocol_descriptor("Encodable", 1),
-        p_decodable: alloc_protocol_descriptor("Decodable", 1),
+        p_encodable: crate::codable::protocols::encodable().descriptor as *const ProtocolDescriptor,
+        p_decodable: crate::codable::protocols::decodable().descriptor as *const ProtocolDescriptor,
         p_sendable: alloc_protocol_descriptor("Sendable", 0),
         p_identifiable: alloc_protocol_descriptor("Identifiable", 2),
     })

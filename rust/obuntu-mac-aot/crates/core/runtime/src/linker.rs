@@ -1093,7 +1093,8 @@ pub fn load_macho_program(
                 total_resolved += 1;
             } else {
                 let slot_addr = b.address.wrapping_add(img.slide as u64);
-                if img.arch == Arch::X86_64 && in_image_bounds(img, slot_addr) {
+                // Never the raw link entry: nothing would tell it from an address.
+                if in_image_bounds(img, slot_addr) {
                     unsafe { std::ptr::write_unaligned(slot_addr as *mut u64, 0); }
                 }
                 obuntu_abi_swift::metadata::set_import_name_lookup(import_name);
@@ -1984,6 +1985,12 @@ fn call_arm64_in_image(ctx: &mut Arm64Context, image_id: usize, target_live_va: 
     Ok(())
 }
 
+/// Whether every call from arm64 code is traced (read once: this is on the path of each call).
+fn trace_arm64_calls() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE").is_some())
+}
+
 /// Cross-image & Host ABI call bridge for ARM64 AOT binaries.
 /// Handles:
 /// 1. Cross-image ARM64 -> ARM64 dylib calls (e.g., `jq` -> `libjq.1.dylib` -> `libonig.5.dylib`)
@@ -1995,16 +2002,20 @@ extern "C" fn linker_arm64_abi_call(ctx: *mut Arm64Context, import_idx: u32) {
     }
     let c = unsafe { &mut *ctx };
     let cur_image_id = c.got_ptr as usize;
-    let resolved = {
+    let slot = {
         let reg = arm64_reg().lock().unwrap();
         reg.iter()
             .find(|r| r.image_id == cur_image_id)
             .and_then(|r| r.got_slots.get(import_idx as usize))
-            .and_then(|s| s.target.clone())
+            .map(|s| (s.symbol.clone(), s.target.clone()))
     };
-    let Some(target) = resolved else {
-        c.x[0] = 0;
-        return;
+    let target = match slot {
+        Some((_, Some(target))) => target,
+        missing => {
+            let symbol = missing.map_or_else(|| format!("import {import_idx}"), |(s, _)| s);
+            eprintln!("[obuntu-mac-aot] the app called {symbol}, which this version does not provide (image {cur_image_id})");
+            std::process::abort();
+        }
     };
     crate::diag::record_event(|| {
         let sym = match &target {
@@ -2014,7 +2025,7 @@ extern "C" fn linker_arm64_abi_call(ctx: *mut Arm64Context, import_idx: u32) {
         };
         format!("arm64_abi img={cur_image_id} {sym} x0={:#x} x1={:#x} x2={:#x}", c.x[0], c.x[1], c.x[2])
     });
-    if std::env::var_os("OBUNTU_MAC_TRACE").is_some() {
+    if trace_arm64_calls() {
         let sym = match &target {
             ResolvedTarget::HostNative { symbol, .. } => symbol.as_str(),
             ResolvedTarget::GuestArm64 { image_id, .. } => if *image_id == 1 { "libjq" } else { "arm64_dylib" },
@@ -2587,7 +2598,7 @@ extern "C" fn linker_arm64_ibr_dispatch(ctx: *mut Arm64Context, target_va: u64) 
             c.x[30], c.x[20], c.x[0], c.x[1]
         )
     });
-    if std::env::var_os("OBUNTU_MAC_TRACE").is_some() {
+    if trace_arm64_calls() {
         let vma_hint = crate::diag::read_proc_maps()
             .into_iter()
             .find(|v| target_va >= v.start && target_va < v.end)

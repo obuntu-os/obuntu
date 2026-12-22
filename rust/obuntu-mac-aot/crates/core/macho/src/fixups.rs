@@ -189,6 +189,7 @@ fn parse_chained_fixups(
                     let done = (entry & 0x8000) != 0;
                     let chain_off = (entry & 0x7fff) as u64;
                     walk_chain(
+                        img,
                         data,
                         preferred_base,
                         segment_offset + (page_idx as u64) * page_size + chain_off,
@@ -203,6 +204,7 @@ fn parse_chained_fixups(
                 }
             } else {
                 walk_chain(
+                    img,
                     data,
                     preferred_base,
                     segment_offset + (page_idx as u64) * page_size + (page_start as u64),
@@ -216,10 +218,13 @@ fn parse_chained_fixups(
     Ok(())
 }
 
+/// Follows a chain from `vm_off`, an offset from where the image is loaded. Segments with
+/// more memory than file contents put later ones at other offsets in the file.
 fn walk_chain(
+    img: &MachOImage,
     data: &[u8],
     preferred_base: u64,
-    mut file_off: u64,
+    mut vm_off: u64,
     pointer_format: u16,
     imports: &[ChainedImport],
     out: &mut FixupAnalysis,
@@ -231,12 +236,15 @@ fn walk_chain(
         _ => 4,
     };
     let mut guard = 0usize;
-    while (file_off as usize) + 8 <= data.len() && guard < 65_536 {
+    while guard < 65_536 {
         guard += 1;
-        let Ok(raw) = read_u64_le(data, file_off as usize) else {
+        let va = preferred_base.wrapping_add(vm_off);
+        let Some(seg) = img.segments.iter().find(|s| va >= s.vmaddr && va - s.vmaddr + 8 <= s.filesize) else {
             break;
         };
-        let va = preferred_base.wrapping_add(file_off);
+        let Ok(raw) = read_u64_le(data, (seg.fileoff + (va - seg.vmaddr)) as usize) else {
+            break;
+        };
         let next: u64;
 
         match pointer_format {
@@ -312,7 +320,7 @@ fn walk_chain(
         if next == 0 {
             break;
         }
-        file_off = file_off.wrapping_add(next * stride);
+        vm_off = vm_off.wrapping_add(next * stride);
     }
 }
 

@@ -137,6 +137,14 @@ pub extern "C" fn swift_deallocObject(
     free_if_swift_allocated(obj);
 }
 
+/// Marks an object as being destroyed: it can no longer be retained or weakly referenced.
+pub extern "C" fn swift_setDeallocating(obj: *mut SwiftHeapObject) {
+    if is_valid_heap_ptr(obj) && is_swift_allocated_object(obj as *const c_void) {
+        clear_swift_weak_refs(obj);
+        unsafe { (*obj).refcounts.fetch_or(DEINITING_BIT, Ordering::AcqRel) };
+    }
+}
+
 pub extern "C" fn swift_deallocPartialClassInstance(
     obj: *mut SwiftHeapObject,
     _instance_meta: *const c_void,
