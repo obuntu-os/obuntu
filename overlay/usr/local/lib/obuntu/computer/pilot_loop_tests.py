@@ -374,6 +374,24 @@ class NativeLoopTests(unittest.TestCase):
         self.assertTrue(any(str(u.get("caption", "")).startswith("Your turn") for u in hud.updates))
         self.assertEqual(hud.confirms, [])
 
+    def test_your_turn_is_shown_when_accepted_before_the_wait_begins(self):
+        # "I'll handle it" pressed before the pause loop first looked: it used to count as already announced
+        hud = FakeHud()
+
+        class Accepted:
+            aborted = False
+            looks = 0
+
+            def pause_info(self):
+                return {"reason": "handoff", "detail": "sign in", "accepted": True}
+
+            def is_paused(self):
+                self.looks += 1
+                return self.looks < 3
+        PL.wait_paused(Accepted(), hud, None, 1, 3, sleep=lambda s: None)
+        self.assertEqual([u["caption"] for u in hud.updates if "caption" in u],
+                         ["Something needs you: sign in", "Your turn: sign in"])
+
     def test_same_window_is_not_handed_off_twice(self):
         pw = UIElement(id="e3", role="password text", name="Password", rect=Rect(100, 200, 300, 30), editable=True, sensitive=True)
         st = state()
@@ -984,10 +1002,11 @@ class CloudScreenshotGuardTests(unittest.TestCase):
 
         def __init__(self):
             super().__init__(model="small")
-            self.images, self.texts, self.blocked = [], [], []
+            self.images, self.texts, self.blocked, self.paths = [], [], [], []
 
         def _step(self, session, obs):
             self.images.append(obs.screenshot_b64)
+            self.paths.append(bool(obs.screenshot_path) and pathlib.Path(obs.screenshot_path).is_file())
             self.texts.append(obs.a11y_text)
             self.blocked.append(list(obs.blocked_apps))
             return P.StepResult(actions=[], label="fake", done=True, message="ok")
@@ -1041,6 +1060,17 @@ class CloudScreenshotGuardTests(unittest.TestCase):
     def assertNoTeams(self, text):
         for needle in ("Teams", "teams", "Microsoft", "Chat |"):
             self.assertNotIn(needle, text)
+
+    def test_full_resolution_capture_goes_to_local_backends_only(self):
+        for cls, want in ((self.Cloud, False), (self.Local, True)):
+            be = cls()
+            be.needs_screenshot = True
+            pol = policy()
+            pol["computer"]["allow_cloud_screenshots"] = True
+            res, _h, _a = self.go(be, self.scene(self.win("0x1", "foot", "terminal")), pol)
+            self.assertEqual(res["status"], "done", res)
+            self.assertTrue(be.images[0])
+            self.assertEqual(be.paths, [want])
 
     def test_teams_webapp_focused_blocks_image_and_text(self):
         be = self.Cloud()

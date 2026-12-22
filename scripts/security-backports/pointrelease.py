@@ -323,6 +323,39 @@ def closure_problems(built, allowed):
     return problems
 
 
+# --- smoke test: which built packages can be installed together -----------------------------------
+
+def _dep_names(rel, single=False):
+    """Package names in a relation field; single: only hard dependencies (no "a | b")."""
+    out = set()
+    for dep in re.split(r"\s*,\s*", rel or ""):
+        alts = [re.split(r"[\s(:]", a.strip())[0] for a in dep.split("|") if a.strip()]
+        if alts and not (single and len(alts) > 1):
+            out.update(alts)
+    return out
+
+
+def smoke_groups(info):
+    """info: {package: (Conflicts, Depends)} of the built packages -> [main set, alternative, ...].
+
+    A source can build alternatives that cannot be installed together (ffmpeg: libavcodec-extra62
+    conflicts with libavcodec62). The one that declares the conflict is the alternative (when both
+    do, the later name); it is installed on its own, with the packages that need it by name. Whether
+    a package is on the recipe's allow-list says nothing about this: alternatives are on it too."""
+    con = {n: _dep_names(c) - {n} for n, (c, _) in info.items()}
+    alts = [n for n in sorted(info) if any(o in con[n] and (n not in con[o] or n > o) for o in info)]
+    groups, used = [], set(alts)
+    for a in alts:
+        g = [a]
+        for member in g:                              # grows: packages that need a member, transitively
+            for n in sorted(info):
+                if n not in used and member in _dep_names(info[n][1], single=True):
+                    used.add(n)
+                    g.append(n)
+        groups.append(g)
+    return [[n for n in sorted(info) if n not in used]] + groups
+
+
 # --- the package's own tests --------------------------------------------------------------------
 
 PASS_MARKERS = [
@@ -439,6 +472,14 @@ def main(argv):
         for p in probs:
             print("ALLOW-LIST FAIL:", p)
         return 1 if probs else 0
+    if cmd == "smoke-groups":                         # one line of .deb paths per group, the main set first
+        def field(deb, name):
+            return subprocess.run(["dpkg-deb", "-f", deb, name], capture_output=True, text=True, check=True).stdout.strip()
+        path = {field(d, "Package"): d for d in argv[1:]}
+        for g in smoke_groups({n: (field(d, "Conflicts"), field(d, "Depends") + ", " + field(d, "Pre-Depends"))
+                               for n, d in path.items()}):
+            print(" ".join(path[n] for n in g))
+        return 0
     if cmd == "tests":
         status, detail = tests_evidence(open(argv[1], errors="replace").read())
         print(f"{status}\t{detail}")

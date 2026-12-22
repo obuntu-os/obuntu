@@ -38,8 +38,16 @@ sys.path.insert(0, sys.argv[3])
 import difftools
 series = []
 for p in recipe.get("patches", []):
-    req = urllib.request.Request(p["url"], headers={"User-Agent": "obuntu-security-backports"})
-    data = urllib.request.urlopen(req, timeout=120).read()
+    if p.get("path"):
+        # a hand-ported patch kept in this repository (scripts/security-backports/patches/...),
+        # reviewed like any other change; still pinned by sha256 in the recipe
+        rel = os.path.normpath(p["path"])
+        if os.path.isabs(rel) or not rel.startswith("patches" + os.sep) or ".." in rel.split(os.sep):
+            sys.exit(f"patch path must be under scripts/security-backports/patches/: {p['path']}")
+        data = open(os.path.join(sys.argv[3], rel), "rb").read()
+    else:
+        req = urllib.request.Request(p["url"], headers={"User-Agent": "obuntu-security-backports"})
+        data = urllib.request.urlopen(req, timeout=120).read()
     if p.get("member"):
         with tempfile.NamedTemporaryFile() as t:
             t.write(data); t.flush()
@@ -48,6 +56,8 @@ for p in recipe.get("patches", []):
     got = hashlib.sha256(data).hexdigest()
     if got != p["sha256"]:
         sys.exit(f"sha256 mismatch for {p['name']}: got {got}, recipe pins {p['sha256']}")
+    if not difftools.is_patch(data):
+        sys.exit(f"{p['name']} is not a patch (an HTML page or error text): fix the recipe's URL")
     if p.get("exclude"):   # e.g. test files that differ in the older Ubuntu source
         data = difftools.filter_diff(data.decode(), p["exclude"]).encode()
         print(f"[backport] excluded {p['exclude']} from {p['name']}")
@@ -109,8 +119,9 @@ if [[ "$KIND" == point-release ]]; then
   NEW_V="$(python3 -I "${HERE}/pointrelease.py" version "$ARCHIVE_V" "$NEW_UP" "$RESPIN")"
   python3 -I "${HERE}/pointrelease.py" check "$ARCHIVE_V" "$ESM_V" "$NEW_UP" "$RESPIN"
 else
-  NEW_V="$(python3 -I "${HERE}/obvers.py" make "$ESM_V" "$RESPIN")"
-  python3 -I "${HERE}/obvers.py" check "$ARCHIVE_V" "$ESM_V" "$NEW_V"
+  SCHEME="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version_scheme","full"))' "$RECIPE")"
+  NEW_V="$(python3 -I "${HERE}/obvers.py" make "$ESM_V" "$RESPIN" "$SCHEME")"
+  python3 -I "${HERE}/obvers.py" check "$ARCHIVE_V" "$ESM_V" "$NEW_V" "$SCHEME"
 fi
 CVES="$(python3 -I -c 'import json,sys; print(", ".join(json.load(open(sys.argv[1]))["cves"]))' "$RECIPE")"
 USNS="$(python3 -I -c 'import json,sys; print(", ".join(json.load(open(sys.argv[1]))["usns"]))' "$RECIPE")"
