@@ -443,9 +443,10 @@ rm -f /etc/sudoers.d/90-cloud-init-users /etc/sudoers.d/*nopasswd*
 
 ufw default deny incoming >/dev/null 2>&1 || true
 ufw default allow outgoing >/dev/null 2>&1 || true
-# Remote sign-in was asked for in the installer: let it in, but slow down anyone guessing passwords.
+# Remote sign-in was asked for in the installer: let it in. sshd and fail2ban stop password guessing; ufw's own
+# "limit" would also stop deploy scripts and editors, which open more than 6 connections in 30 seconds.
 if [[ "${EDITION}" == server && -x /usr/sbin/sshd ]]; then
-  try_step "ufw allow ssh" ufw limit 22/tcp comment "SSH (remote sign-in)"
+  try_step "ufw allow ssh" ufw allow 22/tcp comment "SSH (remote sign-in)"
 fi
 try_step "ufw enable" ufw --force enable
 sysctl --system >/dev/null 2>&1 || true
@@ -459,6 +460,9 @@ if command -v systemctl >/dev/null 2>&1; then
     multipathd apport whoopsie motd-news.timer cloud-init cloud-config cloud-final
   # Snaps still work: snapd starts when you use one. Obuntu has no networkd hooks to run.
   [[ "${EDITION}" == server ]] && disable_units snapd snapd.seeded networkd-dispatcher
+  # Ubuntu's image queues three snaps for the first start: snapd, core24 and hwctl, a tool that collects
+  # hardware details and sends them to Canonical. Nothing here uses them.
+  [[ "${EDITION}" == server ]] && rm -rf /var/lib/snapd/seed
   enable_units NetworkManager greetd ufw apparmor auditd fail2ban systemd-oomd \
     thermald bolt fstrim.timer obuntu-hardware-tune.service obuntu-cooling.service \
     obuntu-instant-update.timer obuntu-diagnostics.timer obuntu-monitor.timer obuntu-fail2ban-ssh.path
@@ -514,7 +518,9 @@ fi
 if [[ -x "${APPS_SETUP}" ]] && ! grep -qx server /etc/obuntu/edition 2>/dev/null; then
   "${APPS_SETUP}" install-system || ok=0
 fi
-command -v ubuntu-drivers >/dev/null 2>&1 && { ubuntu-drivers install || ok=0; }
+if command -v ubuntu-drivers >/dev/null 2>&1 && ! grep -qx server /etc/obuntu/edition 2>/dev/null; then
+  ubuntu-drivers install || ok=0
+fi
 # Offline install: everything on the media may be months old, so upgrade it all
 if [[ "${ok}" -eq 1 && -f "${NEEDS_UPGRADE}" ]]; then
   if apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
