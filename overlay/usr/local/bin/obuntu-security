@@ -58,7 +58,8 @@ if [[ "$act" == "fix-all" ]]; then
   for _a in "$@"; do [[ "$_a" == "--dry-run" ]] && dry=1; done
   if [[ "$dry" -eq 0 && "$(id -u)" -ne 0 ]]; then
     if command -v pkexec >/dev/null 2>&1; then
-      exec pkexec /usr/bin/python3 /usr/local/lib/obuntu/security/fix_all.py "$@"
+      # org.obuntu.security.fix (polkit action): the card says "Obuntu Security needs your password", not "python3"
+      exec pkexec /usr/local/lib/obuntu/security/fix_all.py "$@"
     fi
     exec sudo /usr/bin/python3 /usr/local/lib/obuntu/security/fix_all.py "$@"
   fi
