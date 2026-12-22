@@ -340,11 +340,11 @@ install_action() {
       fi
       echo "Adding Mac app compatibility (Experimental): Mac apps run natively, no virtual machine and no Wine."
       obuntu-pkg install obuntu-mac
-      echo "Done. Remove it any time from Remove › Mac App Compatibility."
+      echo "Done. Remove it any time from Apps › Remove apps › Mac apps."
       ;;
     mac-apps-remove)
       obuntu-pkg remove obuntu-mac
-      echo "Mac app compatibility removed. Add it back any time from Install › Mac App Compatibility."
+      echo "Mac app compatibility removed. Add it back any time from Apps › Get apps › Mac apps."
       ;;
     mac-spotify|mac-teams|mac-blender|mac-sketch|mac-chatgpt)
       # Supported Mac apps (Experimental): official vendor download, unpacked by obuntu-mac,
