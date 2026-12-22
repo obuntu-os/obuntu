@@ -1,33 +1,56 @@
 {
   "source": "ffmpeg",
-  "status": "approved",
-  "approved_by": "owner via PR #205",
+  "kind": "point-release",
+  "status": "trial",
+  "approved_by": "",
   "archive_version": "7:8.0.1-3ubuntu2",
-  "anchor_esm_version": "7:8.0.1-3ubuntu2+esm1",
+  "anchor_esm_version": "7:8.0.1-3ubuntu2+esm5",
   "respin": 1,
   "usns": [
-    "USN-8469-1"
+    "USN-8469-1",
+    "USN-8716-2",
+    "USN-8738-1",
+    "USN-8915-1"
   ],
   "cves": {
-    "CVE-2026-40962": "upstream 78c944bdb, b07fdedf9"
+    "CVE-2026-38344": "fixed in 8.0.4 (fix commit in 8.0.4: avcodec/utils: fix duration computation based on frame_bytes; swscale/utils: initialize chroma when luma switched to cascade; swscale/output: Fixes integer overflow in yuv2planeX_8_c)",
+    "CVE-2026-38346": "fixed in 8.0.4 (fix commit in 8.0.4: avcodec/utils: fix duration computation based on frame_bytes; swscale/utils: initialize chroma when luma switched to cascade; swscale/output: Fixes integer overflow in yuv2planeX_8_c)",
+    "CVE-2026-38348": "fixed in 8.0.4 (fix commit in 8.0.4: avcodec/utils: fix duration computation based on frame_bytes; swscale/utils: initialize chroma when luma switched to cascade; swscale/output: Fixes integer overflow in yuv2planeX_8_c; avfilter/vf_scale: Fix integer overflow in config_props(); swscale/utils: Check *Inc; swscale/output: Fix integer overflow in alpha in yuv2rgba64_1_c_template())",
+    "CVE-2026-38349": "fixed in 8.0.4 (fix commit in 8.0.4: avcodec/utils: fix duration computation based on frame_bytes; swscale/utils: initialize chroma when luma switched to cascade; swscale/output: Fixes integer overflow in yuv2planeX_8_c; avfilter/vf_scale: Fix integer overflow in config_props(); swscale/utils: Check *Inc; swscale/output: Fix integer overflow in alpha in yuv2rgba64_1_c_template())",
+    "CVE-2026-40962": "fixed in 8.0.4 (fix commit in 8.0.4: avformat/mov: use 64bit in CENC subsample bounds checks; avformat/mov: use 64bit in CENC subsample bounds checks)",
+    "CVE-2026-64830": "fixed in 8.0.4 (fix commit in 8.0.4: avformat/vobsub: reuse subtitle streams and bound the stream count)",
+    "CVE-2026-64831": "fixed in 8.0.4 (fix commit in 8.0.4: avcodec/vulkan_hevc: reject too many VPS HRD parameter sets)",
+    "CVE-2026-64832": "fixed in 8.0.4 (fix commit in 8.0.4: avcodec/nvdec: don't double free the fdd-owned context on the sep_ref error path)",
+    "CVE-2026-64833": "fixed in 8.0.4 (fix commit in 8.0.4: avformat/spdifenc: bound DTS core_size against the packet size in the HD path)",
+    "CVE-2026-64834": "fixed in 8.0.4 (fix commit in 8.0.4: avformat/rtpdec_asf: reject ASF objects smaller than their header)",
+    "CVE-2026-64835": "fixed in 8.0.4 (fix commit in 8.0.4: avcodec/adx: sync decoder channel state on NEW_EXTRADATA)",
+    "CVE-2026-65703": "fixed in 8.0.4 (fix commit in 8.0.4: avcodec/tdsc: unref the reference frame before reallocating on size change; fd3ee52fa)",
+    "CVE-2026-65704": "fixed in 8.0.4 (fix commit in 8.0.4: avformat/ty: don't let the Series2 AC3 trim underflow the packet size; de771bd52)",
+    "CVE-2026-65705": "fixed in 8.0.4 (fix commit in 8.0.4: avfilter/vf_floodfill: size the point stack for the current frame; avfilter/vf_floodfill: remove unneeded variables; f186c50cf)",
+    "CVE-2026-65706": "fixed in 8.0.4 (fix commit in 8.0.4: avfilter/vf_swaprect: size the temp row buffer for the widest plane; a7e38b617)",
+    "CVE-2026-66036": "fixed in 8.0.4 (fix commit in 8.0.4: avfilter/vf_hqdn3d: reject unsupported frame parameter changes)",
+    "CVE-2026-66038": "fixed in 8.0.4 (fix commit in 8.0.4: avcodec/lcldec: zero the not-decoded tail to avoid heap disclosure; e7cbfd1c5)",
+    "CVE-2026-66039": "fixed in 8.0.4 (fix commit in 8.0.4: avcodec/mace: reject sample counts that overflow int; aafb5c655)",
+    "CVE-2026-70628": "fixed in 8.0.4 (fix commit in 8.0.4: avcodec/dvbsub_parser: avoid signed overflow in the capacity check)",
+    "CVE-2026-70632": "fixed in 8.0.4 (fix commit in 8.0.4: avcodec/cfhd: reject transform-2 output wider than the plane)",
+    "CVE-2026-75141": "fixed in 8.0.4 (fix commit in 8.0.4: avformat/hevc: reject hvcC NAL arrays that overflow the 16-bit count)",
+    "CVE-2026-75142": "fixed in 8.0.4 (fix commit in 8.0.4: avformat/mpegenc: pass buffer size into put_system_header(); avformat/mpegenc: reject stream counts that overflow the system header)",
+    "CVE-2026-75143": "fixed in 8.0.4 (fix commit in 8.0.4: avformat/librist: honor the caller buffer size in librist_read)",
+    "CVE-2026-75144": "fixed in 8.0.4 (fix commit in 8.0.4: avformat/rtpenc_vc2hq: reject data units larger than the RTP payload buffer)",
+    "CVE-2026-75146": "fixed in 8.0.4 (fix commit in 8.0.4: avformat/dashdec: reject a negative fragment index)",
+    "CVE-2026-75147": "fixed in 8.0.4 (fix commit in 8.0.4: avformat/rtpenc_av1: bound OBU size in the keyframe search loop)"
   },
-  "patches": [
-    {
-      "name": "obuntu-CVE-2026-40962-78c944bdb.patch",
-      "url": "https://github.com/FFmpeg/FFmpeg/commit/78c944bdb170d8dcece166115d92b45379b040f4.patch",
-      "sha256": "59ecf6a543d1e3754c2b7a19353e5001b0f983519268e8c58ae5271f7a689c4b",
-      "exclude": [
-        "test/*",
-        "tests/*",
-        "*/test/*",
-        "*/tests/*",
-        "testing/*",
-        "unittest/*",
-        "unittests/*",
-        "*/unittests/*"
-      ]
+  "upstream": {
+    "version": "8.0.4",
+    "origin": "upstream",
+    "tarball": {
+      "url": "https://ffmpeg.org/releases/ffmpeg-8.0.4.tar.xz",
+      "sha256": "4ac09a40b68b0d5328c195b264ed92021d821bfc26dfba80c3be25c47aec2e3a"
     }
-  ],
+  },
+  "drop_patches": [],
+  "tests": "run",
+  "patches": [],
   "binaries": [
     "ffmpeg",
     "libavcodec-extra",
@@ -44,73 +67,127 @@
     "libswresample6",
     "libswscale9"
   ],
-  "version_scheme": "partial",
   "evidence": {
-    "route": "patch (partial)",
-    "partial": {
-      "covered_usns": [
-        "USN-8469-1"
-      ],
-      "later_usns": [
-        "USN-8716-2",
-        "USN-8738-1",
-        "USN-8915-1"
-      ],
-      "uncovered_cves": [
-        "CVE-2026-38344",
-        "CVE-2026-38346",
-        "CVE-2026-38348",
-        "CVE-2026-38349",
-        "CVE-2026-64830",
-        "CVE-2026-64831",
-        "CVE-2026-64832",
-        "CVE-2026-64833",
-        "CVE-2026-64834",
-        "CVE-2026-64835",
-        "CVE-2026-65703",
-        "CVE-2026-65704",
-        "CVE-2026-65705",
-        "CVE-2026-65706",
-        "CVE-2026-66036",
-        "CVE-2026-66038",
-        "CVE-2026-66039",
-        "CVE-2026-70628",
-        "CVE-2026-70632",
-        "CVE-2026-75141",
-        "CVE-2026-75142",
-        "CVE-2026-75143",
-        "CVE-2026-75144",
-        "CVE-2026-75146",
-        "CVE-2026-75147"
-      ],
-      "seen_top_esm": 5
-    },
-    "gates": {
-      "abi": {
-        "result": "pass",
-        "detail": "[abi] 10 shared libraries compared with Ubuntu's binaries: no removed symbols, SONAMEs unchanged"
+    "route": "point-release (upstream)",
+    "release": "8.0.4",
+    "releases_between": [
+      "8.0.2",
+      "8.0.3",
+      "8.0.4"
+    ],
+    "cves": {
+      "CVE-2026-38344": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avcodec/utils: fix duration computation based on frame_bytes; swscale/utils: initialize chroma when luma switched to cascade; swscale/output: Fixes integer overflow in yuv2planeX_8_c"
       },
-      "build": {
-        "result": "pass",
-        "detail": "dpkg-buildpackage succeeded"
+      "CVE-2026-38346": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avcodec/utils: fix duration computation based on frame_bytes; swscale/utils: initialize chroma when luma switched to cascade; swscale/output: Fixes integer overflow in yuv2planeX_8_c"
       },
-      "closure": {
-        "result": "pass",
-        "detail": "allow-list covers exact-version siblings"
+      "CVE-2026-38348": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avcodec/utils: fix duration computation based on frame_bytes; swscale/utils: initialize chroma when luma switched to cascade; swscale/output: Fixes integer overflow in yuv2planeX_8_c; avfilter/vf_scale: Fix integer overflow in config_props(); swscale/utils: Check *Inc; swscale/output: Fix integer overflow in alpha in yuv2rgba64_1_c_template()"
       },
-      "patches": {
-        "result": "pass",
-        "detail": "every patch applies with fuzz 0"
+      "CVE-2026-38349": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avcodec/utils: fix duration computation based on frame_bytes; swscale/utils: initialize chroma when luma switched to cascade; swscale/output: Fixes integer overflow in yuv2planeX_8_c; avfilter/vf_scale: Fix integer overflow in config_props(); swscale/utils: Check *Inc; swscale/output: Fix integer overflow in alpha in yuv2rgba64_1_c_template()"
       },
-      "smoke": {
-        "result": "pass",
-        "detail": "installs over Ubuntu's, versions right, every .so resolves"
+      "CVE-2026-40962": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avformat/mov: use 64bit in CENC subsample bounds checks; avformat/mov: use 64bit in CENC subsample bounds checks"
       },
-      "tests": {
-        "result": "pass",
-        "detail": "the packaging's own test command (override_dh_auto_test) ran and exited cleanly; it prints no summary to count"
+      "CVE-2026-64830": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avformat/vobsub: reuse subtitle streams and bound the stream count"
+      },
+      "CVE-2026-64831": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avcodec/vulkan_hevc: reject too many VPS HRD parameter sets"
+      },
+      "CVE-2026-64832": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avcodec/nvdec: don't double free the fdd-owned context on the sep_ref error path"
+      },
+      "CVE-2026-64833": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avformat/spdifenc: bound DTS core_size against the packet size in the HD path"
+      },
+      "CVE-2026-64834": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avformat/rtpdec_asf: reject ASF objects smaller than their header"
+      },
+      "CVE-2026-64835": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avcodec/adx: sync decoder channel state on NEW_EXTRADATA"
+      },
+      "CVE-2026-65703": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avcodec/tdsc: unref the reference frame before reallocating on size change; fd3ee52fa"
+      },
+      "CVE-2026-65704": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avformat/ty: don't let the Series2 AC3 trim underflow the packet size; de771bd52"
+      },
+      "CVE-2026-65705": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avfilter/vf_floodfill: size the point stack for the current frame; avfilter/vf_floodfill: remove unneeded variables; f186c50cf"
+      },
+      "CVE-2026-65706": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avfilter/vf_swaprect: size the temp row buffer for the widest plane; a7e38b617"
+      },
+      "CVE-2026-66036": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avfilter/vf_hqdn3d: reject unsupported frame parameter changes"
+      },
+      "CVE-2026-66038": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avcodec/lcldec: zero the not-decoded tail to avoid heap disclosure; e7cbfd1c5"
+      },
+      "CVE-2026-66039": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avcodec/mace: reject sample counts that overflow int; aafb5c655"
+      },
+      "CVE-2026-70628": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avcodec/dvbsub_parser: avoid signed overflow in the capacity check"
+      },
+      "CVE-2026-70632": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avcodec/cfhd: reject transform-2 output wider than the plane"
+      },
+      "CVE-2026-75141": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avformat/hevc: reject hvcC NAL arrays that overflow the 16-bit count"
+      },
+      "CVE-2026-75142": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avformat/mpegenc: pass buffer size into put_system_header(); avformat/mpegenc: reject stream counts that overflow the system header"
+      },
+      "CVE-2026-75143": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avformat/librist: honor the caller buffer size in librist_read"
+      },
+      "CVE-2026-75144": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avformat/rtpenc_vc2hq: reject data units larger than the RTP payload buffer"
+      },
+      "CVE-2026-75146": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avformat/dashdec: reject a negative fragment index"
+      },
+      "CVE-2026-75147": {
+        "fixed_in": "8.0.4",
+        "by": "fix commit in 8.0.4: avformat/rtpenc_av1: bound OBU size in the keyframe search loop"
       }
     },
-    "gates_run": "local build on the owner's PC, rootless podman ubuntu:26.04, 2026-12-21"
+    "uncovered_cves": [],
+    "abi": "checked by the build: SONAMEs unchanged and no exported symbol removed versus Ubuntu's binaries",
+    "tests": "the package's own test suite must run and pass in the build (recipe tests=run)",
+    "review": [
+      "CVE-2026-40962: not every listed commit is in 8.0.4: 948acf359",
+      "CVE-2026-66036: not every listed commit is in 8.0.4: avfilter/vf_hqdn3d: support dynamic frame sizes; avfilter/vf_hqdn3d: support dynamic frame sizes"
+    ],
+    "ubuntu_patches": {}
   }
 }
