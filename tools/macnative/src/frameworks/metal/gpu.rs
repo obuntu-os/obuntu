@@ -163,7 +163,15 @@ pub fn alloc(type_index: u32, size: u64, align: u64, image: bool, ded_image: u64
             return Ok(Alloc { memory: b.memory, offset: off, size, ptr, type_index, block: Some(bi), dedicated: false });
         }
     }
-    let (memory, ptr) = raw_alloc(type_index, BLOCK, 0, 0)?;
+    let (memory, ptr) = match raw_alloc(type_index, BLOCK, 0, 0) {
+        Ok(got) => got,
+        Err(_) => {
+            // No room for a whole block: this allocation alone may still fit.
+            let (memory, ptr) = raw_alloc(type_index, size, 0, 0)?;
+            ALLOCATED.fetch_add(size, Ordering::Relaxed);
+            return Ok(Alloc { memory, offset: 0, size, ptr, type_index, block: None, dedicated: true });
+        }
+    };
     let mut blk = Block { memory, size: BLOCK, ptr, type_index, image, free: vec![(0, BLOCK)], used: 0 };
     let off = take_range(&mut blk.free, size, align).ok_or("block too small")?;
     blk.used += size;
@@ -182,6 +190,27 @@ pub fn alloc(type_index: u32, size: u64, align: u64, image: bool, ded_image: u64
     ALLOCATED.fetch_add(size, Ordering::Relaxed);
     let p = if ptr.is_null() { std::ptr::null_mut() } else { unsafe { ptr.add(off as usize) } };
     Ok(Alloc { memory, offset: off, size, ptr: p, type_index, block: Some(bi), dedicated: false })
+}
+
+/// Memory types an image may use, graphics memory first.
+fn image_types(bits: u32) -> Vec<u32> {
+    let flags = g().memory_type_flags();
+    let mut t: Vec<u32> = (0..flags.len() as u32).filter(|i| bits & (1 << i) != 0).collect();
+    t.sort_by_key(|i| flags[*i as usize] & MEM_DEVICE == 0);
+    t
+}
+
+/// Memory for an image. When the graphics card is full it goes to system memory, which is
+/// slower but works, as on a Mac where both are the same.
+pub fn alloc_image(bits: u32, size: u64, align: u64) -> Result<Alloc, String> {
+    let mut last = "no usable memory type".to_string();
+    for t in image_types(bits) {
+        match alloc(t, size, align, true, 0, 0) {
+            Ok(a) => return Ok(a),
+            Err(e) => last = e,
+        }
+    }
+    Err(format!("no memory for a {size}-byte image ({last})"))
 }
 
 fn take_range(free: &mut Vec<(u64, u64)>, size: u64, align: u64) -> Option<u64> {
@@ -1062,8 +1091,34 @@ pub fn pipeline_cache() -> u64 {
     })
 }
 
+/// A pipeline was built. The cache goes to disk from its own thread, once building has
+/// paused for a second (or has gone on for ten), so creating pipelines never waits for the disk.
+pub fn pipeline_cache_changed() {
+    use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+    use std::time::{Duration, Instant};
+    static TX: OnceLock<Mutex<Sender<()>>> = OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = channel::<()>();
+        std::thread::spawn(move || {
+            while rx.recv().is_ok() {
+                let started = Instant::now();
+                while started.elapsed() < Duration::from_secs(10) {
+                    match rx.recv_timeout(Duration::from_secs(1)) {
+                        Ok(()) => {}
+                        Err(RecvTimeoutError::Timeout) => break,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+                save_pipeline_cache();
+            }
+        });
+        Mutex::new(tx)
+    });
+    let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
+}
+
 /// Write the pipeline cache back to disk.
-pub fn save_pipeline_cache() {
+fn save_pipeline_cache() {
     let gpu = g();
     let c = pipeline_cache();
     let f: unsafe extern "C" fn(u64, u64, *mut usize, *mut u8) -> i32 = gpu.f("vkGetPipelineCacheData");
@@ -1077,7 +1132,7 @@ pub fn save_pipeline_cache() {
     }
     data.truncate(n);
     let path = cache_dir().join(format!("pipelines-{:08x}-{:08x}.bin", gpu.info.device_id, gpu.caps.driver_version));
-    let tmp = path.with_extension("tmp");
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     if std::fs::write(&tmp, &data).is_ok() {
         let _ = std::fs::rename(&tmp, &path);
     }
@@ -1098,3 +1153,33 @@ pub fn now_ns() -> u64 {
 }
 
 pub type Shared<T> = Arc<Mutex<T>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The memory a full graphics card falls back to really can hold a render target.
+    #[test]
+    fn images_can_live_in_system_memory() {
+        if super::super::vk::gpu().is_none() {
+            eprintln!("no Vulkan device; skipping");
+            return;
+        }
+        let d = ImageDesc { ty: 1, format: 44, w: 64, h: 64, d: 1, mips: 1, layers: 1, samples: 1, usage: 0x17, flags: 0 };
+        let (image, size, align, bits) = create_image(&d).unwrap();
+        let types = image_types(bits);
+        let flags = g().memory_type_flags();
+        assert!(flags[types[0] as usize] & MEM_DEVICE != 0, "graphics memory is tried first");
+        let Some(system) = types.iter().copied().find(|t| flags[*t as usize] & MEM_DEVICE == 0) else {
+            destroy_image(image); // one memory for everything
+            return;
+        };
+        let a = alloc(system, size, align, true, 0, 0).unwrap();
+        bind_image(image, a.memory, a.offset).unwrap();
+        let view = create_view(image, 1, 44, [0; 4], 1, 0, 1, 0, 1, 0, 0.0).unwrap();
+        assert_ne!(view, 0);
+        destroy_view(view);
+        destroy_image(image);
+        free(&a);
+    }
+}

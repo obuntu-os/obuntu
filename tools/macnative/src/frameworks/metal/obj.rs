@@ -1581,15 +1581,13 @@ fn create_texture_from_desc(desc: u64, iosurface: u64, plane: usize, heap: Optio
                 }
             }
             if !bound {
-                if let Some(t) = gpu::type_for(bits, Place::Device).or_else(|| gpu::type_for(bits, Place::Shared)) {
-                    if let Ok(a) = gpu::alloc(t, req_sz, req_al, true, 0, 0) {
-                        if gpu::bind_image(img, a.memory, a.offset).is_ok() {
-                            bound = true;
-                            own_alloc = Some(a);
-                        } else {
-                            gpu::free(&a);
-                        }
+                match gpu::alloc_image(bits, req_sz, req_al) {
+                    Ok(a) if gpu::bind_image(img, a.memory, a.offset).is_ok() => {
+                        bound = true;
+                        own_alloc = Some(a);
                     }
+                    Ok(a) => gpu::free(&a),
+                    Err(e) => eprintln!("obuntu-mac: Metal: {w}x{h} texture: {e}"),
                 }
             }
             if bound {
@@ -1620,6 +1618,9 @@ fn create_texture_from_desc(desc: u64, iosurface: u64, plane: usize, heap: Optio
         (0, None, None, 0, 0, 0, 0)
     };
 
+    if vk::gpu().is_some() && image == 0 {
+        return 0; // as Metal: no texture rather than one that can't be drawn to
+    }
     if iosurface != 0 {
         cf::retain(iosurface as CFTypeRef);
     }
@@ -2198,7 +2199,12 @@ unsafe extern "C" fn dev_new_heap(_: u64, _: u64, desc: u64) -> u64 {
     let htype = rt::u(desc, "type");
     let place = if storage == 2 { Place::Device } else { Place::Shared };
     let alloc = if vk::gpu().is_some() {
-        gpu::type_for(u32::MAX, place).and_then(|t| gpu::alloc(t, size, 4096, false, 0, 0).ok())
+        let got = [place, Place::Shared].into_iter().find_map(|p| gpu::type_for(u32::MAX, p).and_then(|t| gpu::alloc(t, size, 4096, false, 0, 0).ok()));
+        if got.is_none() {
+            eprintln!("obuntu-mac: Metal: no memory for a {size}-byte heap");
+            return 0;
+        }
+        got
     } else {
         None
     };

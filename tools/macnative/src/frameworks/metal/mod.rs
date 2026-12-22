@@ -18,6 +18,7 @@ pub mod msl;
 pub mod obj;
 pub mod pipeline;
 pub mod rt;
+pub mod shader_cache;
 pub mod spirv;
 pub mod spirv_builder;
 pub mod vk;

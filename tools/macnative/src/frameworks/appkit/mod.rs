@@ -20,6 +20,7 @@ pub(crate) mod car;
 mod controls;
 mod cursor;
 mod dialogs;
+mod docclose;
 pub(crate) mod event;
 mod font;
 pub(crate) mod graphics;
@@ -72,6 +73,7 @@ pub fn ensure() {
         cursor::register();
         app::register();
         dialogs::register();
+        docclose::register();
         nib::register();
     });
 }

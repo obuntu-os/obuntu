@@ -634,6 +634,7 @@ pub fn register() {
         .inst("isRunning", a_running as *const (), "B@:")
         .inst("stop:", a_stop as *const (), "v@:@")
         .inst("terminate:", a_terminate as *const (), "v@:@")
+        .inst("_documentController:didReviewAll:contextInfo:", a_did_review as *const (), "v@:@B^v")
         .inst("replyToApplicationShouldTerminate:", a_reply_terminate as *const (), "v@:B")
         .inst("setMainMenu:", a_set_menu as *const (), "v@:@")
         .inst("mainMenu", a_menu as *const (), "@@:")
@@ -778,10 +779,7 @@ pub fn register() {
         .inst("removeWindowController:", doc_rm_wc as *const (), "v@:@")
         .inst("makeWindowControllers", nop as *const (), "v@:")
         .inst("showWindows", doc_show_windows as *const (), "v@:")
-        .inst("close", doc_close as *const (), "v@:")
-        .inst("isDocumentEdited", ret_no as *const (), "B@:")
-        .inst("hasUnautosavedChanges", ret_no as *const (), "B@:")
-        .inst("updateChangeCount:", nop1 as *const (), "v@:q");
+        .inst("close", doc_close as *const (), "v@:");
 
     let _ = sub("NSDocumentController", "NSObject")
         .meta("sharedDocumentController", dc_shared as *const (), "@@:")
@@ -1061,8 +1059,15 @@ unsafe extern "C" fn a_terminate(this: u64, _: u64, _: u64) {
             2 => return,  // NSTerminateLater: replyToApplicationShouldTerminate: decides
             _ => {}
         }
+    } else if super::docclose::review_before_quit(this) {
+        return; // answered through _documentController:didReviewAll:contextInfo:
     }
     really_terminate(this);
+}
+unsafe extern "C" fn a_did_review(this: u64, _: u64, _dc: u64, all: u64, _ctx: u64) {
+    if all & 0xff != 0 {
+        really_terminate(this);
+    }
 }
 unsafe extern "C" fn a_reply_terminate(this: u64, _: u64, yes_: u64) {
     if yes_ & 0xff != 0 {
@@ -1615,7 +1620,8 @@ static SHARED_DC: AtomicU64 = AtomicU64::new(0);
 static DC_DOCS: std::sync::LazyLock<Mutex<Vec<u64>>> = std::sync::LazyLock::new(Default::default);
 
 unsafe extern "C" fn doc_init(this: u64, _: u64) -> u64 {
-    DOC_STATES.lock().unwrap_or_else(|e| e.into_inner()).entry(this).or_default();
+    DOC_STATES.lock().unwrap_or_else(|e| e.into_inner()).insert(this, DocState::default());
+    super::docclose::forget(this); // a freed document may have had this address
     this
 }
 unsafe extern "C" fn doc_init_type(this: u64, _: u64, ty: u64, _err: u64) -> u64 {
@@ -1694,7 +1700,17 @@ unsafe extern "C" fn doc_show_windows(this: u64, _: u64) {
 }
 unsafe extern "C" fn doc_close(this: u64, _: u64) {
     let dc = dc_shared(class("NSDocumentController"), 0);
-    dc_rm(dc, 0, this);
+    let open = DC_DOCS.lock().unwrap_or_else(|e| e.into_inner()).contains(&this);
+    if open {
+        retain_obj(this);
+        dc_rm(dc, 0, this);
+        let wcs = DOC_STATES.lock().unwrap_or_else(|e| e.into_inner()).get(&this).map(|d| d.wcs.clone()).unwrap_or_default();
+        for wc in wcs {
+            objc::msg_send(wc, "close", &[]);
+        }
+        super::docclose::forget(this);
+        release_obj(this);
+    }
 }
 unsafe extern "C" fn dc_init(this: u64, _: u64) -> u64 {
     // On macOS, the first NSDocumentController (and any app subclass like Sketch's

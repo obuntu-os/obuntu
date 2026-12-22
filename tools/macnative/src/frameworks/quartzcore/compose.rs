@@ -12,6 +12,8 @@ use crate::frameworks::metal::vk;
 pub struct RenderTarget {
     pub width: u32,
     pub height: u32,
+    /// Pixels per point: the window's backing scale. Layer geometry is in points.
+    pub scale: f64,
     /// Bytes from one row to the next. Zero means `width * 4`.
     pub stride: u32,
     /// RGBA8, top row first. Null if the caller only wants the Vulkan image filled.
@@ -205,10 +207,10 @@ pub fn render_to(root: u64, target: &RenderTarget) -> bool {
         let stride = if target.stride == 0 { target.width * 4 } else { target.stride } as usize;
         let total = stride.saturating_mul(target.height as usize);
         let dst = unsafe { std::slice::from_raw_parts_mut(target.pixels, total) };
-        composite_into(root, target.width, target.height, dst, stride);
+        composite_into(root, target.width, target.height, target.scale, dst, stride);
         return false;
     }
-    let (px, gpu) = composite(root, target.width, target.height);
+    let (px, gpu) = composite(root, target.width, target.height, target.scale);
     if !target.pixels.is_null() && target.width > 0 && target.height > 0 {
         let stride = if target.stride == 0 { target.width * 4 } else { target.stride };
         for y in 0..target.height as usize {
@@ -355,7 +357,7 @@ fn collect_fast(
         return;
     }
     let (x, y, mut w, mut h, csx, csy, child_ox, child_oy) = layer_geom(&l, ox, oy, sx, sy);
-    let radius = anim::presentation(id, "cornerRadius", l.corner, now).max(0.0) as f32;
+    let radius = (anim::presentation(id, "cornerRadius", l.corner, now).max(0.0) * csx.abs()) as f32;
     let mut color = match l.kind {
         Kind::Shape if l.fill[3] > 0.0 => l.fill,
         Kind::Text => l.bg,
@@ -1492,19 +1494,6 @@ fn composite_draws_in_rect(draws: &[FastDraw], width: u32, height: u32, dst: &mu
 /// and when only a sub-rectangle changed, re-blends only layers intersecting that
 /// dirty rectangle (preserving untouched pixels from `prev_px` or in-place in `dst`).
 #[allow(clippy::too_many_arguments)]
-pub fn composite_incremental(
-    cache_key: u64,
-    root: u64,
-    width: u32,
-    height: u32,
-    prev_px: Option<&[u8]>,
-    dst: &mut [u8],
-    stride: usize,
-    force_full: bool,
-) -> CompositeOutcome {
-    composite_incremental_scaled(cache_key, root, width, height, 1.0, prev_px, dst, stride, force_full)
-}
-
 /// Composite a layer tree whose geometry is in points into a `width`x`height` pixel
 /// buffer at `scale` pixels per point (the host window's backing scale), so a
 /// remote (CAContext) tree fills a 2x host exactly like it does on a Retina Mac.
@@ -1585,15 +1574,15 @@ pub fn composite_incremental_scaled(
     ])
 }
 
-pub fn composite_into(root: u64, width: u32, height: u32, dst: &mut [u8], stride: usize) {
+pub fn composite_into(root: u64, width: u32, height: u32, scale: f64, dst: &mut [u8], stride: usize) {
     let mut draws = Vec::new();
-    collect_fast(root, 0.0, 0.0, 1.0, 1.0, 1.0, Some([0, 0, width as i32, height as i32]), &mut draws, 0);
+    collect_fast(root, 0.0, 0.0, scale, scale, 1.0, Some([0, 0, width as i32, height as i32]), &mut draws, 0);
     composite_draws_in_rect(&draws, width, height, dst, stride, [0, 0, width as i32, height as i32]);
 }
 
-pub fn composite(root: u64, width: u32, height: u32) -> (Vec<u8>, bool) {
+pub fn composite(root: u64, width: u32, height: u32, scale: f64) -> (Vec<u8>, bool) {
     let mut draws = Vec::new();
-    collect(root, 0.0, 0.0, 1.0, 1.0, 1.0, Some([0, 0, width as i32, height as i32]), &mut draws, 0);
+    collect(root, 0.0, 0.0, scale, scale, 1.0, Some([0, 0, width as i32, height as i32]), &mut draws, 0);
     let can_gpu = !draws.iter().any(|d| {
         d.x < 0
             || d.y < 0
@@ -1640,7 +1629,7 @@ fn collect(
         return;
     }
     let (x, y, mut w, mut h, csx, csy, child_ox, child_oy) = layer_geom(&l, ox, oy, sx, sy);
-    let radius = anim::presentation(id, "cornerRadius", l.corner, now).max(0.0) as f32;
+    let radius = (anim::presentation(id, "cornerRadius", l.corner, now).max(0.0) * csx.abs()) as f32;
     let mut color = match l.kind {
         Kind::Shape if l.fill[3] > 0.0 => l.fill,
         Kind::Text => l.bg,
@@ -2058,10 +2047,10 @@ mod tests {
         let key = 0xfeed_cafe_0001u64;
         invalidate_composite_cache(key);
         let mut buf = vec![0u8; 64 * 64 * 4];
-        let r1 = composite_incremental(key, root, 64, 64, None, &mut buf, 64 * 4, false);
+        let r1 = composite_incremental_scaled(key, root, 64, 64, 1.0, None, &mut buf, 64 * 4, false);
         assert_eq!(r1, CompositeOutcome::Updated([0, 0, 64, 64]));
         // Second call with zero changes MUST skip completely.
-        let r2 = composite_incremental(key, root, 64, 64, None, &mut buf, 64 * 4, false);
+        let r2 = composite_incremental_scaled(key, root, 64, 64, 1.0, None, &mut buf, 64 * 4, false);
         assert_eq!(r2, CompositeOutcome::Unchanged);
         // Move only the 10x10 child slightly and change its color -> partial dirty rect,
         // and output MUST be bit-for-bit identical to a fresh full composite!
@@ -2069,10 +2058,10 @@ mod tests {
             l.position = CGPoint { x: 20.0, y: 15.0 };
             l.bg = [0.0, 1.0, 0.0, 1.0];
         });
-        let r3 = composite_incremental(key, root, 64, 64, None, &mut buf, 64 * 4, false);
+        let r3 = composite_incremental_scaled(key, root, 64, 64, 1.0, None, &mut buf, 64 * 4, false);
         assert_eq!(r3, CompositeOutcome::Updated([10, 10, 15, 10]));
         let mut full_buf = vec![0u8; 64 * 64 * 4];
-        composite_into(root, 64, 64, &mut full_buf, 64 * 4);
+        composite_into(root, 64, 64, 1.0, &mut full_buf, 64 * 4);
         assert_eq!(buf, full_buf);
         invalidate_composite_cache(key);
     }
@@ -2112,7 +2101,7 @@ mod tests {
             l.contents = surf as u64;
         });
         let mut out = vec![0u8; 4 * 4 * 4];
-        composite_into(layer, 4, 4, &mut out, 16);
+        composite_into(layer, 4, 4, 1.0, &mut out, 16);
         assert!(out[0] >= 245 && out[1] >= 245 && out[2] >= 245 && out[3] == 255, "expected bright white P010 pixel, got {:?}", &out[0..4]);
         cf::release(surf);
     }
@@ -2169,12 +2158,32 @@ mod tests {
             l.contents = surf as u64;
         });
         let mut out = vec![0u8; 4 * 4 * 4];
-        composite_into(root, 4, 4, &mut out, 16);
+        composite_into(root, 4, 4, 1.0, &mut out, 16);
         // y=0 is clipped out (transparent); y=1 must be yellow (255,255,0), y=2 green (0,255,0), y=3 blue (0,0,255).
         assert_eq!(&out[0..4], &[0, 0, 0, 0]);
         assert_eq!(&out[16..20], &[255, 255, 0, 255], "y=1 must be yellow, not shifted red");
         assert_eq!(&out[32..36], &[0, 255, 0, 255], "y=2 must be green");
         assert_eq!(&out[48..52], &[0, 0, 255, 255], "y=3 must be blue");
         cf::release(surf);
+    }
+
+    /// Layer geometry is in points: on a 2x window a 4x4 layer covers 8x8 pixels.
+    #[test]
+    fn layer_tree_fills_a_scaled_window() {
+        use crate::frameworks::coregraphics::cg::geom::{CGPoint, CGRect, CGSize};
+        use crate::frameworks::objc;
+        super::super::ensure();
+        let layer = unsafe { objc::msg_send(objc::class_by_name("CALayer"), "layer", &[]) };
+        layer::with_mut(layer, |l| {
+            l.bounds = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: 4.0, height: 4.0 } };
+            l.position = CGPoint { x: 2.0, y: 2.0 };
+            l.bg = [1.0, 0.0, 0.0, 1.0];
+        });
+        for (scale, covered) in [(1.0, 4), (2.0, 8)] {
+            let mut out = vec![0u8; 8 * 8 * 4];
+            composite_into(layer, 8, 8, scale, &mut out, 32);
+            let red = out.chunks_exact(4).filter(|p| p[0] == 255 && p[3] == 255).count();
+            assert_eq!(red, covered * covered, "at scale {scale}");
+        }
     }
 }

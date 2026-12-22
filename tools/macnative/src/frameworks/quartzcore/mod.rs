@@ -14,7 +14,7 @@ use crate::frameworks::objc;
 use std::sync::Once;
 
 pub use anim::has_seen_transaction_commit;
-pub use compose::{composite_incremental, invalidate_composite_cache, render_to, CompositeOutcome, RenderTarget};
+pub use compose::{composite_incremental_scaled, invalidate_composite_cache, render_to, CompositeOutcome, RenderTarget};
 pub use layer::{
     drawable_texture, flush_ca_contexts, has_hosted_layers, has_renderable_content,
     is_attached_iosurface, poll_hosted_updates, set_all_hosted_sizes, set_hosted_sizes_for_roots, superlayer_of,
@@ -73,7 +73,7 @@ mod tests {
             l.anchor = crate::frameworks::coregraphics::cg::geom::CGPoint { x: 0.5, y: 0.5 };
         });
         unsafe { objc::msg_send(root, "addSublayer:", &[child]) };
-        let (px, gpu) = compose::composite(root, 64, 64);
+        let (px, gpu) = compose::composite(root, 64, 64, 1.0);
         if crate::frameworks::metal::gpu_name().is_some() {
             assert!(gpu, "vulkan device present but composite stayed on the CPU");
             eprintln!("composited on {}", crate::frameworks::metal::gpu_name().unwrap());
