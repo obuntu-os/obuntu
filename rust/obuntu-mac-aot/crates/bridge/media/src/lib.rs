@@ -2,6 +2,8 @@
 
 #![allow(non_snake_case, unsafe_op_in_unsafe_fn, clippy::missing_safety_doc)]
 
+#[macro_use]
+pub mod avf;
 pub mod block;
 pub mod clock;
 pub mod cv;
@@ -27,4 +29,5 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     format::register_symbols(syms);
     sample::register_symbols(syms);
     vt::register_symbols(syms);
+    avf::register_symbols(syms);
 }

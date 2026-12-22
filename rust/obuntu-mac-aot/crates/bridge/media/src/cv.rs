@@ -107,6 +107,11 @@ pub fn release(b: CFTypeRef) {
     call!("_CVPixelBufferRelease", fn(CFTypeRef), b);
 }
 
+/// The surface layers draw (owned by the buffer), or null.
+pub fn iosurface(b: CFTypeRef) -> CFTypeRef {
+    call!("_CVPixelBufferGetIOSurface", fn(CFTypeRef) -> CFTypeRef, b).unwrap_or(std::ptr::null())
+}
+
 /// A new pixel buffer, or null when CoreVideo cannot store `format`.
 pub fn create(w: usize, h: usize, format: u32) -> CFTypeRef {
     let mut out: CFTypeRef = std::ptr::null();

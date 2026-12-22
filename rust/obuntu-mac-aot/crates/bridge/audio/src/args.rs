@@ -16,16 +16,39 @@ pub struct Args<'f> {
     fps: usize,
     stack_words: usize,
     result: u64,
+    /// Structures arrive as pointers (AAPCS64, or a method called by the runtime).
+    by_pointer: bool,
+    /// Floating-point arguments were captured by the message dispatcher.
+    captured_fps: bool,
 }
 
 impl<'f> Args<'f> {
     /// `returns_struct`: the function returns a structure over 16 bytes.
     pub fn new(f: &'f mut SwiftFrame, returns_struct: bool) -> Self {
-        let mut a = Args { f, ints: 0, fps: 0, stack_words: 0, result: 0 };
+        let by_pointer = f.arch == 1;
+        let mut a = Args { f, ints: 0, fps: 0, stack_words: 0, result: 0, by_pointer, captured_fps: false };
         if returns_struct {
             a.result = if a.arm64() { a.f.indirect } else { a.int() };
         }
         a
+    }
+
+    /// Arguments of an Objective-C method; returns them with the receiver. x86_64 apps jump
+    /// straight to the method; other senders come through the runtime, which passes
+    /// structures by reference and has the floating-point registers.
+    pub fn method(f: &'f mut SwiftFrame, returns_struct: bool) -> (Self, u64) {
+        use obuntu_abi_objc::{dispatch::msg_has_stack_args, selector::is_known_sel};
+        // A structure result shifts the receiver and selector by one register. A sender that
+        // did not provide for one gets no result rather than a write through its receiver.
+        let has_result = returns_struct && !is_known_sel(f.gpr[1] as usize) && is_known_sel(f.gpr[2] as usize);
+        let native = msg_has_stack_args();
+        let mut a = Args { f, ints: 0, fps: 0, stack_words: 0, result: 0, by_pointer: !native, captured_fps: !native };
+        if has_result {
+            a.result = a.int();
+        }
+        let this = a.int();
+        a.int(); // the selector
+        (a, this)
     }
 
     fn arm64(&self) -> bool {
@@ -56,6 +79,9 @@ impl<'f> Args<'f> {
     /// The next `double` argument.
     pub fn f64(&mut self) -> f64 {
         self.fps += 1;
+        if self.captured_fps {
+            return obuntu_abi_objc::dispatch::msg_fp_args().get(self.fps - 1).copied().unwrap_or(0.0);
+        }
         self.f.f64_arg(self.fps - 1)
     }
 
@@ -67,7 +93,7 @@ impl<'f> Args<'f> {
     /// The next structure argument (over 16 bytes).
     pub fn val<T: Copy>(&mut self) -> T {
         let words = std::mem::size_of::<T>().div_ceil(8);
-        let p = if self.arm64() {
+        let p = if self.by_pointer {
             self.int() as *const T
         } else {
             let p = self.stack_word() as *const T;
@@ -98,9 +124,24 @@ impl<'f> Args<'f> {
     }
 }
 
-/// Declares entry points `name(args) => body`; `big` marks those returning a structure.
+/// Declares entry points as `name: |args| { ... }`, or `name: big |args| { ... }` for those
+/// returning a structure. After `@method`, declares Objective-C methods: `name: |args, this|`.
 #[macro_export]
 macro_rules! by_value {
+    (@returns) => { false };
+    (@method $( $entry:ident : $($kind:ident)? |$a:ident, $this:ident| $body:block )*) => { $(
+        mod $entry {
+            #[allow(unused_imports)]
+            use super::*;
+            pub extern "C" fn body(f: &mut $crate::args::SwiftFrame) {
+                let (mut args, $this) = $crate::args::Args::method(f, $crate::by_value!(@returns $($kind)?));
+                let $a = &mut args;
+                $body
+            }
+        }
+        $crate::args::swift_entry!($entry, $entry::body);
+    )* };
+    (@returns big) => { true };
     ($( $entry:ident : $($kind:ident)? |$a:ident| $body:block )*) => { $(
         mod $entry {
             #[allow(unused_imports)]
@@ -113,8 +154,6 @@ macro_rules! by_value {
         }
         $crate::args::swift_entry!($entry, $entry::body);
     )* };
-    (@returns) => { false };
-    (@returns big) => { true };
 }
 
 #[cfg(test)]
