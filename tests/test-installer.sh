@@ -604,4 +604,59 @@ grep -q 'pre-seed .*: window-layout=stacked' <<<"${out_preseed}" \
   && grep -q 'pre-seed .*: apps-setup-asked' <<<"${out_preseed}" \
   && pass "install-system plans user & skel pre-seeding for first boot" || fail "pre-seed plan: ${out_preseed}"
 
+echo "--- No-desktop edition ---"
+export OBUNTU_EDITION=server
+for want in 1 2; do   # remote sign-in: yes, then no
+  cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+  # welcome, keyboard, time zone, name, username, hostname, password x2, disk, encryption, filesystem, remote sign-in, review, ERASE
+  printf '%s\n' 1 "" 1 London 1 "Test User" "" my-box secret123 secret123 1 1 1 "${want}" 1 ERASE >"${WORK}/answers"
+  run_installer "${WORK}/answers"
+  python3 - "${WORK}/autoinstall.yaml" "${want}" <<'PY' || fail "no-desktop install plan"
+import sys, yaml
+cfg = yaml.safe_load(open(sys.argv[1]))["autoinstall"]
+on = sys.argv[2] == "1"
+assert cfg["ssh"] == {"install-server": on, "allow-pw": on}, cfg["ssh"]
+assert cfg["source"]["search_drivers"] is False
+assert not any("setup-choices" in str(c) for c in cfg["late-commands"]), "asked about desktop apps"
+assert any("/cdrom/obuntu-edition" in str(c) for c in cfg["late-commands"])
+assert cfg["identity"]["username"] and cfg["storage"]["layout"]["password"]
+PY
+  ! grep -qiE 'web browser|file manager|dock' "${WORK}/out.txt" || fail "no-desktop installer asked a desktop question"
+done
+unset OBUNTU_EDITION
+pass "asks about remote sign-in instead of apps, and only turns SSH on when told to"
+
+server="$(bash "${PROV}" --print-packages amd64 all server)"
+for p in hyprland quickshell greetd pipewire ghostty obuntu-desktop obuntu-workstation network-manager mesa-vulkan-drivers; do
+  ! grep -qx "${p}" <<<"${server}" || fail "no-desktop edition would install ${p}"
+done
+for p in obuntu-core obuntu-security obuntu-ai ufw apparmor fail2ban unattended-upgrades wpasupplicant cpio; do
+  grep -qx "${p}" <<<"${server}" || fail "no-desktop edition is missing ${p}"
+done
+pass "installs the security and command-line set, and nothing from the desktop"
+
+NET="${ROOT_DIR}/overlay/usr/local/lib/obuntu/sh/server-network.sh"
+net() { mkdir -p "${WORK}/$1/netplan" "${WORK}/$1/cloud"; PATH="${WORK}/nosystemctl:${PATH}" NETPLAN_DIR="${WORK}/$1/netplan" CLOUD_DIR="${WORK}/$1/cloud" bash "${NET}" >/dev/null || fail "server-network.sh ($1)"; }
+mkdir -p "${WORK}/nosystemctl" "${WORK}/n1/cloud" "${WORK}/n2/netplan"
+printf '#!/bin/sh\nexit 0\n' >"${WORK}/nosystemctl/systemctl"; chmod +x "${WORK}/nosystemctl/systemctl"
+printf 'network:\n  version: 2\n  wifis:\n    wlan0:\n      dhcp4: true\n      access-points: {Home: {password: hunter22}}\n' >"${WORK}/n1/cloud/90-installer-network.cfg"
+printf 'network:\n  version: 2\n  ethernets: {eno1: {addresses: [10.0.0.5/24]}}\n' >"${WORK}/n2/netplan/00-installer-config.yaml"
+net n1; net n2; net n3
+python3 - "${WORK}" <<'PY' || fail "network settings after cloud-init goes"
+import os, sys, yaml
+w = sys.argv[1]
+load = lambda p: yaml.safe_load(open(p))["network"]
+wifi = f"{w}/n1/netplan/50-obuntu.yaml"
+assert load(wifi)["wifis"]["wlan0"]["access-points"]["Home"]["password"] == "hunter22"
+assert load(wifi)["renderer"] == "networkd"
+assert os.stat(wifi).st_mode & 0o077 == 0, "Wi-Fi password readable by others"
+assert os.listdir(f"{w}/n2/netplan") == ["00-installer-config.yaml"], "a fixed address must be kept as it is"
+assert load(f"{w}/n3/netplan/50-obuntu.yaml")["ethernets"]["wired"]["dhcp4"] is True
+PY
+pass "keeps Wi-Fi and fixed addresses from the installer, and falls back to DHCP"
+for f in grub.cfg grub-server.cfg; do grep -q 'subiquity-storage-version=2' "${ROOT_DIR}/iso/grub/${f}" || fail "${f}"; done
+! grep -qiE 'hyprland|graphical' "${ROOT_DIR}/iso/grub/grub-server.cfg" || fail "grub-server.cfg mentions the desktop"
+mkdir -p "${WORK}/isoroot"; echo server >"${WORK}/isoroot/obuntu-edition"
+grep -q 'obuntu-edition' "${ROOT_DIR}/iso/installer/launch.sh" && pass "boot menu and launcher use the text installer" || fail "launch.sh ignores the edition"
+
 echo "=== GUIDED INSTALLER TESTS PASSED ==="
