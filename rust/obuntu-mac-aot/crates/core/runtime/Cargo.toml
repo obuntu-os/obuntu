@@ -14,6 +14,7 @@ obuntu-abi-accelerate = { path = "../../abi/accelerate" }
 obuntu-aot-arm64 = { path = "../aot-arm64" }
 obuntu-bridge-appkit = { path = "../../bridge/appkit" }
 obuntu-bridge-audio = { path = "../../bridge/audio" }
+obuntu-bridge-media = { path = "../../bridge/media" }
 obuntu-bridge-cg = { path = "../../bridge/cg" }
 obuntu-bridge-gpu = { path = "../../bridge/gpu" }
 obuntu-bridge-security = { path = "../../bridge/security" }
