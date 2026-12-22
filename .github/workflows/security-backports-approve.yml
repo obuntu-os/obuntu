@@ -1,24 +1,31 @@
 name: Security backports (owner approval)
 
-# The owner approves a pipeline pull request by adding the label "approve-backport" (only people
-# with write access count). The recipe is marked approved, the pull request merged and the
-# package published. It cannot override a failed gate: the evidence recorded in the recipe must
-# show every gate passed. Scripts run from the default branch, never from the pull request.
+# The owner approves a backport pull request by adding the label "approve-backport" (only people
+# with write access count). security-backports-label.yml then starts this workflow, which always
+# runs from the default branch: it checks the label and who added it (check-approval.sh), marks the
+# recipe approved, merges the pull request once master's required check passed, and asks for the
+# publish run. It cannot override a failed gate: the evidence recorded in the recipe must show
+# every gate passed. Scripts run from the default branch, never from the pull request.
+# By hand (after a failed attempt): Actions -> this workflow -> Run workflow, with the number.
 
 on:
-  pull_request_target:
-    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: 'Number of the labelled backport pull request'
+        type: string
+        required: true
 
 permissions:
   contents: read
 
+concurrency:
+  group: security-backports-approve-${{ inputs.pr }}
+  cancel-in-progress: false
+
 jobs:
   approve:
-    if: >-
-      github.event.label.name == 'approve-backport' &&
-      startsWith(github.event.pull_request.head.ref, 'backport/') &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      vars.BACKPORTS_PIPELINE != 'off'
+    if: github.ref_name == github.event.repository.default_branch && vars.BACKPORTS_PIPELINE != 'off'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -27,39 +34,44 @@ jobs:
       checks: read
     env:
       GH_TOKEN: ${{ github.token }}
-      REPO: ${{ github.repository }}
-      ACTOR: ${{ github.event.sender.login }}
-      PR: ${{ github.event.pull_request.number }}
-      HEAD_REF: ${{ github.event.pull_request.head.ref }}
+      PR: ${{ inputs.pr }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
-      - name: Only people with write access can approve
-        run: |
-          set -euo pipefail
-          perm="$(gh api "repos/$REPO/collaborators/$ACTOR/permission" -q .permission)"
-          case "$perm" in admin|maintain|write) ;; *) echo "not allowed ($perm)"; gh pr edit "$PR" --remove-label approve-backport; exit 1 ;; esac
       - uses: actions/checkout@v4
         with:
           path: base
           ref: ${{ github.event.repository.default_branch }}
+      - name: Labelled by someone with write access
+        id: check
+        run: |
+          set -euo pipefail
+          ref="$(./base/scripts/security-backports/check-approval.sh "$PR")"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           path: pr
-          ref: ${{ github.event.pull_request.head.ref }}
+          ref: ${{ steps.check.outputs.ref }}
           fetch-depth: 0
       - name: Approve (default branch scripts, pull request files)
+        env:
+          HEAD_REF: ${{ steps.check.outputs.ref }}
         run: |
           set -euo pipefail
           cd pr
+          git config user.name "Obuntu security backports"
+          git config user.email "security@obuntu.local"
           git fetch -q origin "$DEFAULT_BRANCH"
           files="$(git diff --name-only "origin/$DEFAULT_BRANCH"...HEAD)"
           python3 -I ../base/scripts/security-backports/pipeline.py files-ok $files
           recipe="$(grep -E '^scripts/security-backports/recipes/[^/]+\.json$' <<<"$files" || true)"
           [[ "$(wc -l <<<"$recipe")" -eq 1 && -n "$recipe" ]] || { echo "expected exactly one recipe in the pull request"; exit 1; }
+          if [[ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("approved_by",""))' "$recipe")" == "owner via PR #$PR" ]]; then
+            echo "already approved by an earlier run: only merging"; exit 0
+          fi
+          # the allow-list is generated from every approved recipe: start from what is on the default branch now
+          git merge -q --no-edit "origin/$DEFAULT_BRANCH"
           python3 -I ../base/scripts/security-backports/pipeline.py owner-approve --recipe "$recipe" --pr "$PR"
           python3 -I ../base/scripts/security-backports/make-pin.py --root .
-          git config user.name "Obuntu security backports"
-          git config user.email "security@obuntu.local"
           git add "$recipe" overlay/etc/apt/preferences.d/60-obuntu-security-backports
           git commit -q -m "Security backport approved by the owner (PR #$PR)"
           git push -q origin "HEAD:$HEAD_REF"
@@ -67,4 +79,4 @@ jobs:
         run: |
           set -euo pipefail
           # the approval commit was pushed with the workflow token, which starts no checks by itself
-          GITHUB_REPOSITORY="$REPO" ./base/scripts/security-backports/merge-when-verified.sh "$PR"
+          ./base/scripts/security-backports/merge-when-verified.sh "$PR"
