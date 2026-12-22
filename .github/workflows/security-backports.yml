@@ -37,14 +37,17 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: security-backports-${{ github.ref }}
-  cancel-in-progress: false
+# No workflow-wide concurrency group: a publish that waits for a reviewer on the
+# security-backports environment used to hold it, which queued (and then cancelled) every later
+# daily run, so new notices were never planned or built. Each job has its own group instead.
 
 jobs:
   watch:
     if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.publish
     runs-on: ubuntu-latest
+    concurrency:
+      group: security-backports-watch-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: read
       issues: write
@@ -132,6 +135,9 @@ jobs:
     needs: watch
     if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.publish && vars.BACKPORTS_PIPELINE != 'off'
     runs-on: ubuntu-latest
+    concurrency:
+      group: security-backports-plan-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: read
       pull-requests: read
@@ -171,17 +177,23 @@ jobs:
       max-parallel: 1
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ubuntu-latest
+    concurrency:
+      group: security-backports-build-${{ matrix.source }}
+      cancel-in-progress: false
     timeout-minutes: 360
     permissions:
       contents: write
       pull-requests: write
       issues: write
       actions: write
+      checks: read
+      statuses: write
     env:
       GH_TOKEN: ${{ github.token }}
       GITHUB_TOKEN: ${{ github.token }}
       SRC: ${{ matrix.source }}
       ACTION: ${{ matrix.action }}
+      KIND: ${{ matrix.kind || 'auto' }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
       - uses: actions/checkout@v4
@@ -197,17 +209,18 @@ jobs:
           R="scripts/security-backports/recipes/$SRC.json"
           if [[ "$ACTION" == build-existing ]]; then echo "route=ok" >> "$GITHUB_OUTPUT"; exit 0; fi
           rm -f "$R.new"
-          python3 -I scripts/security-backports/draft-recipe.py "$SRC" --kind auto --status status.json --out "$R.new" || true
+          python3 -I scripts/security-backports/draft-recipe.py "$SRC" --kind "$KIND" --status status.json --out "$R.new" || true
           if [[ -s "$R.new" ]]; then mv "$R.new" "$R"; echo "route=ok" >> "$GITHUB_OUTPUT"; else echo "route=none" >> "$GITHUB_OUTPUT"; fi
       - name: No route yet -> one issue per package (retried when a newer notice arrives)
         if: steps.draft.outputs.route == 'none'
         run: |
           set -euo pipefail
-          top="$(python3 -I -c 'import json,re,sys; c=[x for x in json.load(open("status.json"))["candidates"] if x["source"]==sys.argv[1]]; print(max(int((re.findall(r"esm(\d+)",x["pro_fixed_version"]) or ["0"])[-1]) for x in c))' "$SRC")"
-          marker="<!-- obuntu-security-backport-stuck:${SRC}:${top} -->"
+          # newest notice and how many of its CVEs have a known fix: either growing retries the package
+          fp="$(python3 -I scripts/security-backports/pipeline.py fingerprint --status status.json "$SRC")"
+          marker="<!-- obuntu-security-backport-stuck:${SRC}:${fp} -->"
           gh label create security-backport-stuck --color D93F0B --description "No automatic backport route yet" 2>/dev/null || true
           msg="$marker
-          No automatic route for **${SRC}**: neither a Debian-fixed release, a same-branch upstream point release nor fix commits that apply were found (run ${GITHUB_RUN_ID}). The fixes need a hand-ported patch, or Ubuntu to publish its own. The pipeline tries again when a newer notice arrives. See docs/SECURITY-BACKPORTS-PIPELINE.md."
+          No automatic route for **${SRC}**: neither a Debian-fixed release, a same-branch upstream point release nor fix commits for even its oldest notice were found (run ${GITHUB_RUN_ID}). The fixes need a hand-ported patch, or Ubuntu to publish its own. The pipeline tries again when a newer notice arrives or a fix commit becomes known. See docs/SECURITY-BACKPORTS-PIPELINE.md."
           old="$(gh issue list --label security-backport-stuck --state open --json number,body -q ".[] | select(.body | contains(\"obuntu-security-backport-stuck:${SRC}:\")) | .number" | head -n1)"
           if [[ -n "$old" ]]; then gh issue edit "$old" --body "$msg"; else gh issue create --label security-backport-stuck --title "No automatic backport route: ${SRC}" --body "$msg"; fi
       - name: Build in a clean container (every gate)
@@ -232,25 +245,6 @@ jobs:
             build/security-backports/pipeline/${{ matrix.source }}/BACKPORT-REPORT.txt
             build/${{ matrix.source }}.log
           if-no-files-found: ignore
-      - name: Build or a gate failed -> one issue per package, no pull request
-        if: steps.build.outputs.ok == 'false' || steps.decide.outputs.decision == 'blocked'
-        run: |
-          set -euo pipefail
-          marker="<!-- obuntu-security-backport-build-failed:${SRC} -->"
-          gh label create security-backport-failed --color B60205 --description "Automatic backport build failed" 2>/dev/null || true
-          g="build/security-backports/pipeline/$SRC/gates.tsv"
-          msg="$marker
-          The automatic build of **${SRC}** failed a gate (run ${GITHUB_RUN_ID}). Nothing was approved or published.
-
-          \`\`\`
-          $(cat "$g" 2>/dev/null | cut -f2- | head -n 20)
-          \`\`\`
-          Last lines of the build:
-          \`\`\`
-          $(tail -n 25 "build/$SRC.log" 2>/dev/null)
-          \`\`\`"
-          old="$(gh issue list --label security-backport-failed --state open --json number,body -q ".[] | select(.body | contains(\"obuntu-security-backport-build-failed:${SRC} \")) | .number" | head -n1)"
-          if [[ -n "$old" ]]; then gh issue edit "$old" --body "$msg"; else gh issue create --label security-backport-failed --title "Automatic backport build failed: ${SRC}" --body "$msg"; fi
       - name: Decide (policy.json from the default branch), approve if allowed
         id: decide
         if: steps.build.outputs.ok == 'true'
@@ -270,6 +264,25 @@ jobs:
             python3 -I scripts/security-backports/make-pin.py
           fi
           echo "decision=$decision" >> "$GITHUB_OUTPUT"
+      - name: Build or a gate failed -> one issue per package, no pull request
+        if: steps.build.outputs.ok == 'false' || steps.decide.outputs.decision == 'blocked'
+        run: |
+          set -euo pipefail
+          marker="<!-- obuntu-security-backport-build-failed:${SRC} -->"
+          gh label create security-backport-failed --color B60205 --description "Automatic backport build failed" 2>/dev/null || true
+          g="build/security-backports/pipeline/$SRC/gates.tsv"
+          msg="$marker
+          The automatic build of **${SRC}** failed a gate (run ${GITHUB_RUN_ID}). Nothing was approved or published.
+
+          \`\`\`
+          $(cat "$g" 2>/dev/null | cut -f2- | head -n 20)
+          \`\`\`
+          Last lines of the build:
+          \`\`\`
+          $(tail -n 25 "build/$SRC.log" 2>/dev/null)
+          \`\`\`"
+          old="$(gh issue list --label security-backport-failed --state open --json number,body -q ".[] | select(.body | contains(\"obuntu-security-backport-build-failed:${SRC} \")) | .number" | head -n1)"
+          if [[ -n "$old" ]]; then gh issue edit "$old" --body "$msg"; else gh issue create --label security-backport-failed --title "Automatic backport build failed: ${SRC}" --body "$msg"; fi
       - name: Pull request with the evidence
         id: pr
         if: steps.build.outputs.ok == 'true' && steps.decide.outputs.decision != 'blocked'
@@ -292,13 +305,9 @@ jobs:
         if: steps.pr.outputs.url != '' && steps.decide.outputs.decision == 'auto-approve'
         run: |
           set -euo pipefail
-          if gh pr merge "${{ steps.pr.outputs.url }}" --squash --delete-branch; then
-            # pushes made with the workflow token do not start other workflows: ask for the publish run
-            gh workflow run security-backports.yml --ref "$DEFAULT_BRANCH" -f publish=true
-          else
-            gh pr merge "${{ steps.pr.outputs.url }}" --squash --auto --delete-branch || true
-            echo "Could not merge right away (branch protection?); the daily run publishes it once it is merged."
-          fi
+          # master requires verify-and-package, which a pull request made with the workflow token never
+          # starts by itself: dispatch it, wait for it on this commit, merge, then ask for the publish run
+          ./scripts/security-backports/merge-when-verified.sh "${{ steps.pr.outputs.url }}" 
 
   retire:
     # Ubuntu shipped its own fix: drop the recipe from the allow-list (the recipe file stays as
@@ -306,10 +315,15 @@ jobs:
     needs: watch
     if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.publish && vars.BACKPORTS_PIPELINE != 'off'
     runs-on: ubuntu-latest
+    concurrency:
+      group: security-backports-retire-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write
       pull-requests: write
       actions: write
+      checks: read
+      statuses: write
     env:
       GH_TOKEN: ${{ github.token }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -343,7 +357,7 @@ jobs:
           url="$(gh pr create --base "$DEFAULT_BRANCH" --head "$branch" --label security-backport-pr \
                    --title "Retire security backport: $names" \
                    --body "Ubuntu's archive now has a version of $names at least as new as ours, so apt takes Ubuntu's package and our entry leaves the allow-list. The recipe files stay as history (status retired). Packages of these recipes are removed from the suite by the next APT repository build.")"
-          gh pr merge "$url" --squash --delete-branch || gh pr merge "$url" --squash --auto --delete-branch || true
+          ./scripts/security-backports/merge-when-verified.sh "$url" || { echo "retirement not merged; see the pull request"; exit 1; }
           # prune the retired packages from the release the suite is assembled from
           for b in $(python3 -I -c 'import json,sys; [print(b) for s in json.loads(sys.argv[1]) for b in json.load(open(f"scripts/security-backports/recipes/{s[\"source\"]}.json"))["binaries"]]' '${{ steps.retire.outputs.todo }}'); do
             for a in $(gh release view security-backports --json assets -q '.assets[].name' 2>/dev/null | grep -E "^${b}_" || true); do
@@ -394,6 +408,9 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    concurrency:
+      group: security-backports-publish-owner-${{ matrix.arch }}
+      cancel-in-progress: false
     env:
       SOURCES: ${{ needs.select.outputs.owner }}
     steps:
@@ -440,6 +457,9 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    concurrency:
+      group: security-backports-publish-auto-${{ matrix.arch }}
+      cancel-in-progress: false
     env:
       SOURCES: ${{ needs.select.outputs.auto }}
     steps:

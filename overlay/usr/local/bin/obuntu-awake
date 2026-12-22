@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Obuntu Smart Keep-Awake Manager (AC-only by default, CE+ screen lock stays active!)
+# Obuntu Smart Keep-Awake Manager (AC-only by default; the screen still locks unless you say otherwise per app)
 # Keeps the machine awake (with locked screen & display off, even with lid closed on AC)
 # whenever any configured app (e.g. t3-code, ollama, docker, etc.) is running or placed
 # in the Keep-Awake drop zone (special:awake). Works with ANY app, not tied to Tailscale!
@@ -9,6 +9,9 @@
 #   obuntu-awake zone               Send active window to Keep-Awake drop zone & save its app class
 #   obuntu-awake add <app>          Add window class or process name to ~/.config/obuntu/keep-awake-apps.conf
 #   obuntu-awake remove <app>       Remove app from Keep-Awake list
+#   obuntu-awake nolock <app> [on|off|toggle]  Also keep the screen on and unlocked while <app> has an open window.
+#                                   Off for every app until you choose it. Super+L and closing the lid still lock,
+#                                   and it's refused when your organisation sets the screen lock.
 #   obuntu-awake list               Show configured Keep-Awake apps & live status
 #   obuntu-awake force [on|off|toggle]  Manual stay-awake override
 #   obuntu-awake mode <ac|always>   Require AC power (default, bag-safe) or allow battery
@@ -24,6 +27,8 @@ MODE_FILE="${CFG_DIR}/keep-awake-mode"
 ACTIVE_FILE="/tmp/obuntu-awake.active"
 FORCE_FILE="/tmp/obuntu-awake.force"
 PID_FILE="/tmp/obuntu-awake.inhibit.pid"
+NOLOCK_FILE="${CFG_DIR}/keep-awake-nolock.conf"   # exact window classes, one per line
+NOLOCK_UNIT="obuntu-awake-nolock"
 
 ensure_defaults() {
   mkdir -p "$CFG_DIR"
@@ -69,7 +74,7 @@ add_rule() {
   ensure_defaults
   if ! grep -iqFx "$app" "$APPS_FILE" 2>/dev/null; then
     echo "$app" >> "$APPS_FILE"
-    obuntu_notify "Keep-Awake Added" "'${app}' will keep this PC awake on AC (screen still locks for CE+)"
+    obuntu_notify "Keep-Awake Added" "'${app}' will keep this PC awake on AC"
     echo "Added '${app}' to ${APPS_FILE}"
   else
     echo "'${app}' is already in ${APPS_FILE}"
@@ -82,6 +87,7 @@ remove_rule() {
   ensure_defaults
   grep -ivFx "$app" "$APPS_FILE" > "${APPS_FILE}.tmp" || true
   mv "${APPS_FILE}.tmp" "$APPS_FILE"
+  nolock_forget "$app"
   obuntu_notify "Keep-Awake Removed" "Removed '${app}' from Keep-Awake list"
   echo "Removed '${app}'"
   sync_inhibit
@@ -162,7 +168,7 @@ hold_inhibit() {
     nohup systemd-inhibit \
       --what=sleep:handle-lid-switch \
       --who="Obuntu Keep-Awake" \
-      --why="App '${reason}' active (screen lock still enforced for CE+)" \
+      --why="App '${reason}' active" \
       --mode=block \
       sleep infinity >/dev/null 2>&1 &
     echo $! > "$PID_FILE"
@@ -175,15 +181,115 @@ sync_inhibit() {
   mode="$(cat "$MODE_FILE" 2>/dev/null || echo ac)"
   if [[ "$mode" == "ac" ]] && ! is_on_ac; then
     release_inhibit
+    nolock_sync || true
     return 0
   fi
 
   local matched=""
   if matched="$(detect_matched_app)"; then
     hold_inhibit "$matched"
+    # Say so in the top bar: an unlocked screen should never be a surprise
+    if nolock_sync; then printf '%s\n' "${matched} · lock off" > "$ACTIVE_FILE"; fi
   else
     release_inhibit
+    nolock_sync || true
   fi
+}
+
+# --- Don't lock while an app is open -------------------------------------------------------------
+# Holds a systemd "idle" inhibitor, which hypridle honours (no dim, lock, screen-off or idle suspend).
+# Stricter than Keep-Awake on purpose: only an open window of exactly that class counts, never a
+# process name or a window title, which any web page or script could imitate.
+
+# Same rule as "Don't lock while an AI agent is actively working": only a real organisation policy forbids it
+lock_is_managed() { obuntu-idle-lock managed >/dev/null 2>&1; }
+
+nolock_rules() { grep -Ev '^[[:space:]]*(#|$)' "$NOLOCK_FILE" 2>/dev/null || true; }
+nolock_has() { nolock_rules | grep -iqFx -- "$1"; }
+nolock_forget() {
+  [[ -f "$NOLOCK_FILE" ]] || return 0
+  { grep -ivFx -- "$1" "$NOLOCK_FILE" || true; } > "${NOLOCK_FILE}.tmp"
+  mv "${NOLOCK_FILE}.tmp" "$NOLOCK_FILE"
+}
+
+# Prints the app that keeps the screen unlocked right now; fails when the normal lock applies.
+nolock_app() {
+  [[ -s "$NOLOCK_FILE" ]] || return 1
+  [[ "$(cat "$MODE_FILE" 2>/dev/null || echo ac)" == "always" ]] || is_on_ac || return 1
+  # Already locked (Super+L, lid): let the display switch off as usual
+  ! pidof hyprlock >/dev/null 2>&1 || return 1
+  ! lock_is_managed || return 1
+  local classes cls
+  classes="$(hyprctl clients -j 2>/dev/null | jq -r '.[].class // empty' 2>/dev/null)" || return 1
+  while IFS= read -r cls; do
+    [[ -n "$cls" ]] || continue
+    if grep -iqFx -- "$cls" <<<"$classes"; then echo "$cls"; return 0; fi
+  done < <(nolock_rules)
+  return 1
+}
+
+# The unit watches the app itself, so the lock comes back even if the top bar isn't running.
+nolock_sync() {
+  local app
+  if ! app="$(nolock_app)"; then
+    systemctl --user stop "${NOLOCK_UNIT}.service" >/dev/null 2>&1 || true
+    return 1
+  fi
+  systemctl --user is-active -q "${NOLOCK_UNIT}.service" 2>/dev/null && return 0
+  systemd-run --user --quiet --collect --unit="$NOLOCK_UNIT" \
+    --description="Obuntu: screen stays unlocked while ${app} is open" \
+    --setenv=HYPRLAND_INSTANCE_SIGNATURE="${HYPRLAND_INSTANCE_SIGNATURE:-}" \
+    systemd-inhibit --what=idle --mode=block --who="Obuntu Keep-Awake" \
+    --why="Screen stays unlocked while ${app} is open" "$0" nolock-watch >/dev/null 2>&1
+}
+
+set_nolock() {
+  local app="${1:-}" want="${2:-on}"
+  ensure_defaults
+  [[ -n "$app" ]] || { echo "Usage: obuntu-awake nolock <app> [on|off|toggle]" >&2; return 2; }
+  if [[ "$want" == "toggle" ]]; then nolock_has "$app" && want=off || want=on; fi
+  case "$want" in
+    on)
+      if lock_is_managed; then
+        obuntu_notify "Screen lock" "Your organisation sets the screen lock, so it can't be turned off for an app."
+        echo "Your organisation sets the screen lock." >&2
+        return 1
+      fi
+      grep -iqFx -- "$app" "$APPS_FILE" || echo "$app" >> "$APPS_FILE"
+      nolock_has "$app" || echo "$app" >> "$NOLOCK_FILE"
+      sync_inhibit
+      obuntu_notify "Screen won't lock" "While ${app} is open and you're plugged in, the screen stays on and unlocked. Super+L still locks."
+      ;;
+    off)
+      nolock_forget "$app"
+      sync_inhibit
+      obuntu_notify "Screen lock back on" "The screen locks as usual while ${app} is open."
+      ;;
+    *) echo "Use on, off or toggle" >&2; return 2 ;;
+  esac
+}
+
+# After picking an app: sleep only, or keep it unlocked too?
+ask_nolock() {
+  [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v fuzzel >/dev/null 2>&1 && ! lock_is_managed || return 0
+  local sel
+  sel="$(printf '%s\n' "󰌾  Stop sleep, still lock the screen (safer)" "󰌿  Stop sleep and don't lock while it's open" \
+    | fuzzel --dmenu --prompt="While ${1} is open ❯ " --width=56 --lines=2 || true)"
+  case "$sel" in
+    *"don't lock"*) set_nolock "$1" on ;;
+    *"still lock"*) if nolock_has "$1"; then set_nolock "$1" off; fi ;;
+  esac
+}
+
+pick_nolock() {
+  local rows="" r sel
+  while IFS= read -r r; do
+    [[ -n "$r" ]] || continue
+    rows+="$(nolock_has "$r" && echo "󰌿  Doesn't lock" || echo "󰌾  Locks")  —  ${r}"$'\n'
+  done < <(read_rules)
+  [[ -n "$rows" ]] || { obuntu_notify "Keep-Awake" "Pick an app first, then choose if the screen may lock."; return 0; }
+  sel="$(printf '%s' "$rows" | fuzzel --dmenu --prompt="Lock while open? (Enter to switch) ❯ " --width=60 --lines=10 || true)"
+  [[ -n "$sel" ]] && set_nolock "${sel#*  —  }" toggle
 }
 
 pick_window() {
@@ -203,6 +309,7 @@ pick_window() {
   [[ -n "$sel" ]] || return 0
   local cls="${sel%%  —  *}"
   add_rule "$cls"
+  ask_nolock "$cls"
 }
 
 send_to_zone() {
@@ -215,6 +322,7 @@ send_to_zone() {
   if [[ -n "$cls" ]]; then
     hyprctl dispatch movetoworkspace special:awake >/dev/null 2>&1 || true
     add_rule "$cls"
+    ask_nolock "$cls"
   else
     hyprctl dispatch togglespecialworkspace awake >/dev/null 2>&1 || true
   fi
@@ -230,6 +338,7 @@ show_menu() {
   local items=(
     "󰅶  Pick Open App Window (Save to Keep-Awake)"
     "󰖯  Toggle Keep-Awake Drop Zone (special:awake)"
+    "󰌿  Don't Lock While an App Is Open"
     "⚡  Toggle Manual Stay-Awake ($(test -f "$FORCE_FILE" && echo ON || echo OFF))"
     "󰁹  Power Mode: ${mode^^} (switch AC-only / Always)"
     "󰆴  Remove an App from Keep-Awake List"
@@ -237,7 +346,7 @@ show_menu() {
   )
   local sel
   if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v fuzzel >/dev/null 2>&1; then
-    sel="$(printf '%s\n' "${items[@]}" | fuzzel --dmenu --prompt="Keep-Awake [${state}] ❯ " --width=56 --lines=7 || true)"
+    sel="$(printf '%s\n' "${items[@]}" | fuzzel --dmenu --prompt="Keep-Awake [${state}] ❯ " --width=56 --lines=8 || true)"
   else
     obuntu-awake list
     return 0
@@ -245,6 +354,7 @@ show_menu() {
   case "$sel" in
     *"Pick Open App"*)   pick_window ;;
     *"Drop Zone"*)       hyprctl dispatch togglespecialworkspace awake >/dev/null 2>&1 || true ;;
+    *"Don't Lock"*)      pick_nolock ;;
     *"Manual Stay"*)     obuntu-awake force toggle ;;
     *"Power Mode"*)
       if [[ "$mode" == "ac" ]]; then obuntu-awake mode always; else obuntu-awake mode ac; fi
@@ -266,6 +376,8 @@ case "${1:-menu}" in
   zone)    send_to_zone ;;
   add)     add_rule "${2:-}" ;;
   remove)  remove_rule "${2:-}" ;;
+  nolock)  set_nolock "${2:-}" "${3:-on}" ;;
+  nolock-watch)  while nolock_app >/dev/null; do sleep 10; done ;;
   force)
     case "${2:-toggle}" in
       on)  touch "$FORCE_FILE" ;;
@@ -303,18 +415,21 @@ case "${1:-menu}" in
   list)
     ensure_defaults
     sync_inhibit
-    echo "=== Obuntu Keep-Awake Apps (Locked-Screen Stay-Awake) ==="
+    echo "=== Obuntu Keep-Awake Apps ==="
     echo "Status:     $(test -f "$ACTIVE_FILE" && echo "ACTIVE ($(cat "$ACTIVE_FILE"))" || echo "idle")"
     echo "Power Mode: $(cat "$MODE_FILE" 2>/dev/null || echo ac) | AC Connected: $(is_on_ac && echo yes || echo no)"
     echo "Config:     ${APPS_FILE}"
     echo
     echo "Configured Apps:"
-    read_rules | sed 's/^/  - /'
+    while IFS= read -r app; do
+      [[ -n "$app" ]] || continue
+      echo "  - ${app}$(nolock_has "$app" && echo "  (screen doesn't lock while it's open)" || true)"
+    done < <(read_rules)
     ;;
   menu)
     show_menu
     ;;
   *)
-    echo "Usage: obuntu-awake {menu|pick|zone|add <app>|remove <app>|list|force [on|off|toggle]|mode <ac|always>|sync|status}"
+    echo "Usage: obuntu-awake {menu|pick|zone|add <app>|remove <app>|nolock <app> [on|off|toggle]|list|force [on|off|toggle]|mode <ac|always>|sync|status}"
     ;;
 esac

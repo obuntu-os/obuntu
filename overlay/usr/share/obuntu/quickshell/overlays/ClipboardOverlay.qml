@@ -20,6 +20,9 @@ PanelWindow {
     property var entries: []
     property int selectedIndex: 0
     property var inbox: []
+    property string pasteInto: ""          // Super+V: window that gets the picked entry; "" = only copy
+    property bool pasteWhenLoaded: false
+    property int downBeforeLoad: 0         // Down pressed before the list is there: applied when it is
 
     // Current preview state
     property var currentPreview: null
@@ -140,8 +143,25 @@ PanelWindow {
         focusTimer.restart();
     }
 
+    // Super+V: pick an entry and it goes straight into the window you were typing in (`pasteInto` = its Hyprland address).
+    // Pressed again while open, it pastes the selected entry, so Super+V twice pastes the newest one.
+    function showForPaste(address) {
+        if (overlay.open) {
+            if (overlay.pasteInto) overlay.copySelected();
+            else overlay.close();
+            return;
+        }
+        overlay.entries = [];                  // never paste from the list of last time while the new one loads
+        overlay.show();
+        overlay.pasteInto = overlay.open ? String(address || "") : "";
+        overlay.pasteWhenLoaded = false;
+        overlay.downBeforeLoad = 0;
+    }
+
     function close() {
         overlay.open = false;
+        overlay.pasteInto = "";
+        overlay.pasteWhenLoaded = false;
         overlay.previewRevealed = false;
         overlay.peerDrawerOpen = false;
         overlay.imageSendConfirmed = false;
@@ -213,7 +233,10 @@ PanelWindow {
     }
 
     function copySelected() {
-        if (!overlay.selectedId) return;
+        if (!overlay.selectedId) {
+            overlay.pasteWhenLoaded = overlay.pasteInto !== "" && overlay.entries.length === 0;   // Super+V twice, faster than the list
+            return;
+        }
         actionProc.mode = "copy";
         actionProc.command = ["obuntu-clipboard", "copy", overlay.selectedId, "--json"];
         actionProc.running = true;
@@ -309,6 +332,8 @@ PanelWindow {
             } else if (overlay.filteredEntries.length > 0) {
                 overlay.selectedIndex = Math.min(overlay.filteredEntries.length - 1, overlay.selectedIndex + 1);
                 historyList.positionViewAtIndex(overlay.selectedIndex, ListView.Contain);
+            } else if (overlay.pasteInto && overlay.entries.length === 0) {
+                overlay.downBeforeLoad += 1;
             }
             ev.accepted = true;
             return;
@@ -417,7 +442,15 @@ PanelWindow {
                         overlay.entries = parsed;
                         if (overlay.selectedIndex >= overlay.filteredEntries.length)
                             overlay.selectedIndex = Math.max(0, overlay.filteredEntries.length - 1);
+                        if (overlay.downBeforeLoad > 0) {
+                            overlay.selectedIndex = Math.max(0, Math.min(overlay.filteredEntries.length - 1, overlay.downBeforeLoad));
+                            overlay.downBeforeLoad = 0;
+                        }
                         overlay.schedulePreview();
+                        if (overlay.pasteWhenLoaded) {
+                            overlay.pasteWhenLoaded = false;
+                            overlay.copySelected();
+                        }
                     }
                 } catch (e) {
                     overlay.entries = [];
@@ -536,6 +569,8 @@ PanelWindow {
         onExited: overlay.qrLoading = false
     }
 
+    Process { id: pasteProc }
+
     Process {
         id: actionProc
         property string mode: ""
@@ -543,7 +578,14 @@ PanelWindow {
             onStreamFinished: {
                 const m = actionProc.mode;
                 if (m === "copy") {
+                    const target = overlay.pasteInto;
+                    let ok = true;
+                    try { ok = JSON.parse(this.text || "{}").ok !== false; } catch (e) {}
                     overlay.close();
+                    if (target && ok) {
+                        pasteProc.command = ["obuntu-clipboard", "paste-into", target];
+                        pasteProc.running = true;
+                    }
                 } else if (m === "delete") {
                     overlay.flashStatus("Removed entry", "ok");
                     overlay.refreshHistory();
@@ -866,7 +908,10 @@ PanelWindow {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: overlay.selectedIndex = index
+                                onClicked: {
+                                    overlay.selectedIndex = index;
+                                    if (overlay.pasteInto) overlay.copySelected();
+                                }
                                 onDoubleClicked: {
                                     overlay.selectedIndex = index;
                                     overlay.copySelected();
@@ -1407,7 +1452,7 @@ PanelWindow {
                 spacing: Theme.space2
 
                 ObButton {
-                    text: "Copy"
+                    text: overlay.pasteInto ? "Paste" : "Copy"
                     icon: "󰆏"
                     kind: "primary"
                     enabled_: overlay.selectedId.length > 0
@@ -1466,7 +1511,7 @@ PanelWindow {
             // ---- Keyboard Hints Strip ----
             Text {
                 Layout.fillWidth: true
-                text: "Enter Copy · Ctrl+Enter Send · Ctrl+R Redact · Ctrl+Q QR · Del Delete · Ctrl+Shift+Del Wipe · Esc Close"
+                text: (overlay.pasteInto ? "Enter or Super+V Paste" : "Enter Copy") + " · Ctrl+Enter Send · Ctrl+R Redact · Ctrl+Q QR · Del Delete · Ctrl+Shift+Del Wipe · Esc Close"
                 elide: Text.ElideRight
                 color: Theme.c.muted
                 font.family: Theme.font

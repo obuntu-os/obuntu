@@ -78,7 +78,7 @@ class _LiveEnv:
         self.rows: list[dict[str, Any]] = [
             {
                 "id": 1,
-                "app": "Mail",
+                "app": "Obuntu Backup",
                 "summary": "Message from alice@example.com",
                 "body": "Secret token=abcdef1234567890 from 10.2.3.4",
                 "urgency": 1,
@@ -468,7 +468,7 @@ class SseEventsTests(unittest.TestCase):
         self.assertNotIn("abcdef1234567890", n1["items"][0]["body"])
 
         # Appending a new notification pushes an updated notification event
-        env.rows.append({"id": 2, "app": "Updates", "summary": "Kernel update ready", "body": "Reboot later", "urgency": 1, "on_screen": True})
+        env.rows.append({"id": 2, "app": "Obuntu Updates", "summary": "Kernel update ready", "body": "Reboot later", "urgency": 1, "on_screen": True})
         env.app.events.wake()
         _, n2, _ = stream.read_until("notification", timeout=2.0)
         self.assertEqual(len(n2["items"]), 2)

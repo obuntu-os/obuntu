@@ -15,13 +15,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 
 /** Encrypted local store for paired Obuntu host metadata and TLS pins (keys remain inside AndroidKeyStore). */
-class DeviceStore(context: Context) {
+class DeviceStore(private val appContext: Context) {
     private val prefs by lazy {
-        val masterKey = MasterKey.Builder(context.applicationContext)
+        val masterKey = MasterKey.Builder(appContext.applicationContext)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
             .build()
         EncryptedSharedPreferences.create(
-            context.applicationContext,
+            appContext.applicationContext,
             "obuntu_companion_hosts",
             masterKey,
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
@@ -77,6 +77,7 @@ class DeviceStore(context: Context) {
         val current = listHosts()
         val removed = current.firstOrNull { it.deviceId == deviceId }
         removed?.let { ObuntuCrypto.deleteKeystoreKey(it.keyAlias) }
+        PasswordVault.forget(appContext, deviceId)         // a password kept for fingerprint approval goes with the pairing
         val kept = current.filterNot { it.deviceId == deviceId }
         val arr = JSONArray()
         kept.forEach { arr.put(it.toJson()) }

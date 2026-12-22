@@ -335,6 +335,7 @@ ShellRoot {
         target: "clipboard"
         function toggle(): void { if (!FocusGuard.locked) clipboardOverlay.toggle(); }
         function open(): void { if (!FocusGuard.locked) clipboardOverlay.show(); }
+        function paste(address: string): void { if (!FocusGuard.locked) clipboardOverlay.showForPaste(address); }
         function close(): void { clipboardOverlay.close(); }
         function isOpen(): bool { return clipboardOverlay.open; }
     }
