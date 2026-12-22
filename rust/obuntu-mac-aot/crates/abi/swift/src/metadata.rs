@@ -2378,7 +2378,7 @@ fn symbolic_mangled_name_len(ptr: *const u8) -> usize {
 }
 
 /// Extract the generic arguments pointer (`*const *const c_void`) from a conforming type's metadata.
-fn generic_args_ptr_for_metadata(meta: *const c_void) -> *const *const c_void {
+pub(crate) fn generic_args_ptr_for_metadata(meta: *const c_void) -> *const *const c_void {
     if !is_valid_user_ptr(meta as usize, 8) {
         return std::ptr::null();
     }

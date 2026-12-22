@@ -582,30 +582,7 @@ pub extern "C" fn swift_getDynamicType(
 
 // --- KeyPath Runtime ---
 
-#[repr(C)]
-pub struct SwiftKeyPathObject {
-    pub header: SwiftHeapObject,
-    pub pattern: *const c_void,
-    pub args: *const c_void,
-    pub buffer_header: u32,
-    pub _pad: u32,
-}
-
-pub extern "C" fn swift_getKeyPath(
-    pattern: *const c_void,
-    arguments: *const c_void,
-) -> *mut SwiftHeapObject {
-    let obj = swift_allocObject(pattern, std::mem::size_of::<SwiftKeyPathObject>(), 15);
-    if !obj.is_null() {
-        let kp = obj as *mut SwiftKeyPathObject;
-        unsafe {
-            (*kp).pattern = pattern;
-            (*kp).args = arguments;
-            (*kp).buffer_header = 0;
-        }
-    }
-    obj
-}
+pub use crate::keypath::{swift_getKeyPath, SwiftKeyPathObject};
 
 pub extern "C" fn swift_copyKeyPathTrivialIndices(
     src: *const c_void,
