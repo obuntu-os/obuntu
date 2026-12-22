@@ -374,6 +374,24 @@ class NativeLoopTests(unittest.TestCase):
         self.assertTrue(any(str(u.get("caption", "")).startswith("Your turn") for u in hud.updates))
         self.assertEqual(hud.confirms, [])
 
+    def test_your_turn_is_shown_when_accepted_before_the_wait_begins(self):
+        # "I'll handle it" pressed before the pause loop first looked: it used to count as already announced
+        hud = FakeHud()
+
+        class Accepted:
+            aborted = False
+            looks = 0
+
+            def pause_info(self):
+                return {"reason": "handoff", "detail": "sign in", "accepted": True}
+
+            def is_paused(self):
+                self.looks += 1
+                return self.looks < 3
+        PL.wait_paused(Accepted(), hud, None, 1, 3, sleep=lambda s: None)
+        self.assertEqual([u["caption"] for u in hud.updates if "caption" in u],
+                         ["Something needs you: sign in", "Your turn: sign in"])
+
     def test_same_window_is_not_handed_off_twice(self):
         pw = UIElement(id="e3", role="password text", name="Password", rect=Rect(100, 200, 300, 30), editable=True, sensitive=True)
         st = state()
