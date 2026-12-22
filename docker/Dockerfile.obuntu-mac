@@ -30,8 +30,15 @@ WORKDIR /src/macnative
 COPY . .
 ENV SOURCE_DATE_EPOCH=1765843200 RUSTFLAGS="--remap-path-prefix=/src/macnative=."
 RUN cargo build --release --locked --offline
-# One at a time: the tests share process-wide runtime state
-RUN cargo test --release --locked --offline -- --test-threads=1
+# What the tests need besides the runtime: sample clips, English text recognition, a session bus.
+RUN (for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=3 update && break; sleep 30; done) \
+    && apt-get install -y --no-install-recommends ffmpeg tesseract-ocr-eng dbus-daemon \
+    && rm -rf /var/lib/apt/lists/*
+# One at a time: the tests share process-wide runtime state. The two skipped tests talk to
+# logind and the desktop's Secret Service, which a container does not have; run them on a desktop.
+RUN dbus-run-session -- cargo test --release --locked --offline -- --test-threads=1 \
+    --skip iokit::tests::keep_awake_inhibit_roundtrip \
+    --skip security::item::tests::secret_service_add_find_update_delete
 RUN ./target/release/obuntu-mac 2>&1 | grep -q usage
 
 RUN <<'SCRIPT'
@@ -49,7 +56,7 @@ Version: ${PKG_VER}
 Architecture: ${ARCH}
 Maintainer: Obuntu <noreply@obuntu.dev>
 Depends: $(echo ${RUNTIME_DEPS} | sed 's/ /, /g')
-Recommends: $(echo ${RUNTIME_EXTRAS} | sed 's/ /, /g')
+Recommends: $(echo ${RUNTIME_EXTRAS} | sed 's/ /, /g'), tesseract-ocr-eng
 Section: otherosfs
 Priority: optional
 Description: Obuntu Mac app compatibility (Experimental)
