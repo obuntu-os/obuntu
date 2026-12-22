@@ -52,6 +52,9 @@ expect "install mode has 6 steps" [ "$(ST | jget stepCount)" = "6" ]
 ipc setup step 4 >/dev/null; sleep 0.4
 expect "step 4 in install mode is Disk & Account" [ "$(ST | jget stepId)" = "disk" ]
 ipc setup setInstallField disk /dev/fakedisk0 >/dev/null
+# This made-up drive can't be shared, so asking for "alongside" must stay on erase (which needs ERASE typed)
+ipc setup setInstallField install_mode alongside >/dev/null
+expect "alongside is refused on a drive that can't be shared" [ "$(CH | jget install.install_mode)" = "erase" ]
 ipc setup setInstallField filesystem btrfs >/dev/null
 ipc setup setInstallField encrypt true >/dev/null
 ipc setup setInstallField realname "Ada Lovelace" >/dev/null
