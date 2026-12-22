@@ -78,8 +78,10 @@ dependencies = [
 name = "obuntu-bridge-audio"
 version = "0.1.0"
 dependencies = [
+ "obuntu-abi-darwin",
  "obuntu-abi-foundation",
  "obuntu-abi-objc",
+ "obuntu-abi-swift",
 ]
 
 [[package]]
@@ -100,6 +102,18 @@ dependencies = [
  "obuntu-abi-darwin",
  "obuntu-abi-foundation",
  "obuntu-abi-objc",
+]
+
+[[package]]
+name = "obuntu-bridge-media"
+version = "0.1.0"
+dependencies = [
+ "obuntu-abi-darwin",
+ "obuntu-abi-foundation",
+ "obuntu-abi-objc",
+ "obuntu-abi-swift",
+ "obuntu-bridge-audio",
+ "obuntu-bridge-cg",
 ]
 
 [[package]]
@@ -174,6 +188,7 @@ dependencies = [
  "obuntu-bridge-audio",
  "obuntu-bridge-cg",
  "obuntu-bridge-gpu",
+ "obuntu-bridge-media",
  "obuntu-bridge-security",
  "obuntu-bridge-swiftui",
  "obuntu-bridge-wayland",
