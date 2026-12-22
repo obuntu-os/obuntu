@@ -87,6 +87,8 @@ pub struct NativeWaylandWindow {
     shm: Option<ShmBuffer>, rgba_cache: Vec<u8>,
     pub title: String, pub width: u32, pub height: u32,
     pending_width: u32, pending_height: u32,
+    /// The user is dragging an edge (`xdg_toplevel` state `resizing`), pending and current.
+    pending_resizing: bool, pub resizing: bool,
     pub configured: bool, pub closed: bool, buffer_busy: bool, last_frame: Instant,
 }
 
@@ -142,6 +144,8 @@ impl NativeWaylandWindow {
             height: h,
             pending_width: 0,
             pending_height: 0,
+            pending_resizing: false,
+            resizing: false,
             configured: false,
             closed: false,
             buffer_busy: false,
@@ -351,6 +355,10 @@ impl NativeWaylandWindow {
             let (w, h) = (r.read_i32().unwrap_or(0).max(0) as u32, r.read_i32().unwrap_or(0).max(0) as u32);
             if w > 0 { self.pending_width = w; }
             if h > 0 { self.pending_height = h; }
+            const XDG_TOPLEVEL_STATE_RESIZING: u32 = 3;
+            self.pending_resizing = r
+                .read_array()
+                .is_some_and(|a| a.chunks_exact(4).any(|s| u32::from_ne_bytes(s.try_into().unwrap()) == XDG_TOPLEVEL_STATE_RESIZING));
         } else if msg.object_id == self.ids.xdg_toplevel && msg.opcode == XDG_TOPLEVEL_EV_CLOSE {
             self.closed = true;
             events.push(WaylandEvent::Close);
@@ -361,6 +369,7 @@ impl NativeWaylandWindow {
                 self.send(ack)?;
                 if self.pending_width > 0 { self.width = self.pending_width; }
                 if self.pending_height > 0 { self.height = self.pending_height; }
+                self.resizing = self.pending_resizing;
                 self.configured = true;
                 events.push(WaylandEvent::Configure { width: self.width, height: self.height, serial });
             }

@@ -714,6 +714,7 @@ pub fn register_application_class(responder: *const ObjcClass) -> *const ObjcCla
     ];
     class_addMethod(cls, intern_sel("postEvent:atStart:"), crate::events::app_post_event as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("discardEventsMatchingMask:beforeEvent:"), crate::events::app_discard_events as *const c_void, std::ptr::null());
+    class_addMethod(cls, intern_sel("currentEvent"), crate::events::app_current_event as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("sendEvent:"), crate::events::app_send_event as *const c_void, std::ptr::null());
     for (sel, imp) in methods {
         class_addMethod(cls, intern_sel(sel), imp, std::ptr::null());

@@ -44,6 +44,12 @@ pub struct WindowState {
     pub released_when_closed: bool,
     pub movable: bool,
     pub first_responder: usize,
+    /// The view made first responder when the window is first shown.
+    pub initial_first_responder: usize,
+    /// Pasteboard types the window accepts dropped on it.
+    pub dragged_types: Vec<String>,
+    /// The user is resizing the window by dragging its edge.
+    pub live_resize: bool,
     pub standard_buttons: HashMap<usize, usize>,
     pub content_min_size: CGSize,
     pub content_max_size: CGSize,
@@ -125,6 +131,9 @@ pub fn create_window_for_class(
         released_when_closed: false,
         movable: true,
         first_responder: 0,
+        initial_first_responder: 0,
+        dragged_types: Vec::new(),
+        live_resize: false,
         standard_buttons: HashMap::new(),
         content_min_size: CGSize { width: 0.0, height: 0.0 },
         content_max_size: CGSize { width: 10_000.0, height: 10_000.0 },
@@ -294,6 +303,7 @@ pub fn pump_all_windows(timeout_ms: i32) -> usize {
     let ids: Vec<usize> = windows().lock().unwrap().keys().copied().collect();
     let mut active_wayland = 0usize;
     let mut resized_events: Vec<(usize, usize, usize, u32, u32)> = Vec::new();
+    let mut live_resize_events: Vec<(usize, usize, usize, bool)> = Vec::new();
     for id in ids {
         let needs_composite = {
             let mut map = windows().lock().unwrap();
@@ -321,6 +331,10 @@ pub fn pump_all_windows(timeout_ms: i32) -> usize {
                         }
                     }
                 }
+                if wl.resizing != ws.live_resize {
+                    ws.live_resize = wl.resizing;
+                    live_resize_events.push((id, ws.content_view, ws.delegate, wl.resizing));
+                }
                 if !ws.closed { active_wayland += 1; }
             }
             ws.visible && ws.dirty && !ws.closed
@@ -340,6 +354,13 @@ pub fn pump_all_windows(timeout_ms: i32) -> usize {
             }
         }
     }
+    // A live resize starts before the first new size and ends after the last.
+    let (starts, ends): (Vec<_>, Vec<_>) = live_resize_events.into_iter().partition(|e| e.3);
+    for (id, content_view, delegate, _) in starts {
+        post_notification_and_delegate("NSWindowWillStartLiveResizeNotification", id as *mut c_void, delegate as *mut c_void, "windowWillStartLiveResize:");
+        crate::views::send_to_subtree(content_view, "viewWillStartLiveResize");
+    }
+    let finished = ends;
     for (id, content_view, delegate, width, height) in resized_events {
         if content_view != 0 {
             crate::views::set_view_frame(
@@ -354,7 +375,16 @@ pub fn pump_all_windows(timeout_ms: i32) -> usize {
             "windowDidResize:",
         );
     }
+    for (id, content_view, delegate, _) in finished {
+        crate::views::send_to_subtree(content_view, "viewDidEndLiveResize");
+        post_notification_and_delegate("NSWindowDidEndLiveResizeNotification", id as *mut c_void, delegate as *mut c_void, "windowDidEndLiveResize:");
+    }
     active_wayland
+}
+
+/// Whether the user is resizing the window by dragging its edge.
+pub fn window_in_live_resize(win: usize) -> bool {
+    windows().lock().unwrap().get(&win).is_some_and(|w| w.live_resize)
 }
 
 fn view_subtree_owns_layer(root: usize, layer_ptr: usize) -> bool {
@@ -471,6 +501,9 @@ extern "C" fn win_init_rect(obj: *mut c_void, _: *const c_char, style: usize, _:
         released_when_closed: false,
         movable: true,
         first_responder: 0,
+        initial_first_responder: 0,
+        dragged_types: Vec::new(),
+        live_resize: false,
         standard_buttons: HashMap::new(),
         content_min_size: CGSize { width: 0.0, height: 0.0 },
         content_max_size: CGSize { width: 10_000.0, height: 10_000.0 },
@@ -516,6 +549,9 @@ extern "C" fn win_init_coder(obj: *mut c_void, _: *const c_char, _coder: usize, 
             released_when_closed: false,
             movable: true,
             first_responder: 0,
+        initial_first_responder: 0,
+        dragged_types: Vec::new(),
+        live_resize: false,
             standard_buttons: HashMap::new(),
             content_min_size: CGSize { width: 0.0, height: 0.0 },
             content_max_size: CGSize { width: 10_000.0, height: 10_000.0 },
@@ -715,6 +751,16 @@ extern "C" fn win_make_key_front(obj: *mut c_void, _: *const c_char, _: usize, _
             (false, std::ptr::null_mut())
         }
     };
+    let initial = windows()
+        .lock()
+        .unwrap()
+        .get(&(obj as usize))
+        .filter(|w| w.first_responder == 0)
+        .map(|w| w.initial_first_responder)
+        .unwrap_or(0);
+    if initial != 0 {
+        objc_msgSend(obj, intern_sel("makeFirstResponder:"), initial, 0, 0, 0);
+    }
     composite_window(obj as usize);
     if needs_wl && std::env::var_os("WAYLAND_DISPLAY").is_some() {
         let _ = attach_and_present_wayland(obj as usize);
@@ -1137,6 +1183,52 @@ extern "C" fn win_order_window(obj: *mut c_void, sel: *const c_char, place: usiz
     }
 }
 
+/// `setFrameOrigin:`: moves the window, keeping its size.
+extern "C" fn win_set_frame_origin(obj: *mut c_void, _: *const c_char, x: usize, y: usize) {
+    let (x, y) = (obuntu_abi_objc::dispatch::msg_f64(0, x), obuntu_abi_objc::dispatch::msg_f64(1, y));
+    if !(x.is_finite() && y.is_finite()) {
+        return;
+    }
+    let moved = {
+        let mut map = windows().lock().unwrap();
+        map.get_mut(&(obj as usize)).filter(|w| (w.frame.origin.x, w.frame.origin.y) != (x, y)).map(|w| {
+            w.frame.origin.x = x;
+            w.frame.origin.y = y;
+            w.delegate
+        })
+    };
+    if let Some(delegate) = moved {
+        post_notification_and_delegate("NSWindowDidMoveNotification", obj, delegate as *mut c_void, "windowDidMove:");
+    }
+}
+
+extern "C" fn win_set_initial_first_responder(obj: *mut c_void, _: *const c_char, view: usize) {
+    if let Some(w) = windows().lock().unwrap().get_mut(&(obj as usize)) {
+        w.initial_first_responder = view;
+    }
+}
+
+extern "C" fn win_initial_first_responder(obj: *mut c_void, _: *const c_char) -> usize {
+    windows().lock().unwrap().get(&(obj as usize)).map(|w| w.initial_first_responder).unwrap_or(0)
+}
+
+extern "C" fn win_register_dragged_types(obj: *mut c_void, _: *const c_char, types: *mut c_void) {
+    let names = crate::views::string_array(types);
+    if let Some(w) = windows().lock().unwrap().get_mut(&(obj as usize)) {
+        for n in names {
+            if !w.dragged_types.contains(&n) {
+                w.dragged_types.push(n);
+            }
+        }
+    }
+}
+
+extern "C" fn win_unregister_dragged_types(obj: *mut c_void, _: *const c_char) {
+    if let Some(w) = windows().lock().unwrap().get_mut(&(obj as usize)) {
+        w.dragged_types.clear();
+    }
+}
+
 extern "C" fn win_set_frame(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let r = obuntu_abi_objc::dispatch::msg_rect_arg();
     if r[2].is_finite() && r[3].is_finite() && r[2] >= 32.0 && r[3] >= 32.0 && r[2] <= 8192.0 && r[3] <= 8192.0 {
@@ -1273,6 +1365,11 @@ pub fn register_window_class(responder: *const ObjcClass) -> *const ObjcClass {
     class_addMethod(cls, intern_sel("orderWindow:relativeTo:"), win_order_window as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("isOnActiveSpace"), win_true as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("setFrame:display:"), win_set_frame as *const c_void, std::ptr::null());
+    class_addMethod(cls, intern_sel("setFrameOrigin:"), win_set_frame_origin as *const c_void, std::ptr::null());
+    class_addMethod(cls, intern_sel("setInitialFirstResponder:"), win_set_initial_first_responder as *const c_void, std::ptr::null());
+    class_addMethod(cls, intern_sel("initialFirstResponder"), win_initial_first_responder as *const c_void, std::ptr::null());
+    class_addMethod(cls, intern_sel("registerForDraggedTypes:"), win_register_dragged_types as *const c_void, std::ptr::null());
+    class_addMethod(cls, intern_sel("unregisterDraggedTypes"), win_unregister_dragged_types as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("setFrame:display:animate:"), win_set_frame as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("collectionBehavior"), win_collection_behavior as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("setCollectionBehavior:"), win_set_collection_behavior as *const c_void, std::ptr::null());

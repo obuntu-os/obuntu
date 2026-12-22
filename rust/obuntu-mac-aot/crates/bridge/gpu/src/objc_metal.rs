@@ -362,27 +362,51 @@ extern "C" fn mtl_dev_new_tex_iosurface(
     obj
 }
 
-extern "C" fn mtl_dev_new_default_lib(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let cls = objc_getClass(b"ObuntuMTLLibrary\0".as_ptr() as *const c_char);
-    let obj = objc_alloc_init(cls);
-    metal_store().lock().unwrap().libraries.insert(
-        obj as usize,
-        LibraryObjState {
-            source: String::new(),
-            macros: Vec::new(),
-            compiled: HashMap::new(),
-            metallib_funcs: HashMap::new(),
-            label: "default".into(),
-        },
-    );
-    obj
+/// Fails a Metal call that takes an `NSError **`: sets the error, logs it, and returns nil.
+fn metal_error(err_out: usize, domain: &str, code: isize, message: &str) -> *mut c_void {
+    eprintln!("[obuntu-mac-aot] Metal: {message}");
+    if err_out >= 0x1000 {
+        let e = obuntu_abi_foundation::extras::nserror_new(domain, code, message);
+        unsafe { *(err_out as *mut *mut c_void) = obuntu_abi_objc::dispatch::objc_autorelease(e) };
+    }
+    std::ptr::null_mut()
 }
 
-extern "C" fn mtl_dev_new_default_lib_bundle(o: *mut c_void, s: *const c_char, _: usize, err_out: usize, _: usize, _: usize) -> *mut c_void {
+fn library_error(err_out: usize, code: isize, message: &str) -> *mut c_void {
+    metal_error(err_out, "MTLLibraryErrorDomain", code, message)
+}
+
+/// Pipelines that cannot be made: `AGXMetal` errors are domain-specific, so this uses the
+/// code apps see for a shader the driver rejects.
+fn pipeline_error(err_out: usize, message: &str) -> *mut c_void {
+    metal_error(err_out, "CompilerError", 1, message)
+}
+
+/// The library an app's `default.metallib` holds, or nil if it has none.
+extern "C" fn mtl_dev_new_default_lib(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    let bundle = objc_msgSend(objc_getClass(c"NSBundle".as_ptr()) as *mut c_void, intern_sel("mainBundle"), 0, 0, 0, 0);
+    default_library_of(bundle, 0)
+}
+
+fn default_library_of(bundle: *mut c_void, err_out: usize) -> *mut c_void {
+    let (name, ext) = (nsstring_from_str("default"), nsstring_from_str("metallib"));
+    let path = if bundle.is_null() {
+        std::ptr::null_mut()
+    } else {
+        objc_msgSend(bundle, intern_sel("pathForResource:ofType:"), name as usize, ext as usize, 0, 0)
+    };
+    if path.is_null() {
+        // MTLLibraryErrorFileNotFound
+        return library_error(err_out, 6, "the bundle has no default.metallib");
+    }
+    mtl_dev_new_lib_file(std::ptr::null_mut(), std::ptr::null(), path as usize, err_out, 0, 0)
+}
+
+extern "C" fn mtl_dev_new_default_lib_bundle(_: *mut c_void, _: *const c_char, bundle: usize, err_out: usize, _: usize, _: usize) -> *mut c_void {
     if err_out >= 0x1000 {
         unsafe { *(err_out as *mut usize) = 0; }
     }
-    mtl_dev_new_default_lib(o, s, 0, 0, 0, 0)
+    default_library_of(bundle as *mut c_void, err_out)
 }
 
 extern "C" fn mtl_dev_new_lib_source(_: *mut c_void, _: *const c_char, src_ptr: usize, opts_ptr: usize, err_out: usize, _: usize) -> *mut c_void {
@@ -398,6 +422,13 @@ extern "C" fn mtl_dev_new_lib_source(_: *mut c_void, _: *const c_char, src_ptr: 
         .map(|o| o.macros.clone())
         .unwrap_or_default();
 
+    // Tracing: every library's source, to compare with what the GPU then does.
+    if let Ok(dir) = std::env::var("OBUNTU_MAC_DUMP_ALL_MSL") {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(format!("{dir}/lib_{n:04}.metal"), format!("// macros: {macros:?}\n{source}"));
+    }
     let mut compiled = HashMap::new();
     let cache = &default_metal_device().shader_cache;
     match compile_msl_library(&source, &macros) {
@@ -426,6 +457,8 @@ extern "C" fn mtl_dev_new_lib_source(_: *mut c_void, _: *const c_char, src_ptr: 
                 let preview: String = source.chars().take(120).collect();
                 eprintln!("[metal-msl] ERR ({}B): {e} | src={:?}", source.len(), preview);
             }
+            // MTLLibraryErrorCompileFailure
+            return library_error(err_out, 3, &format!("program_source: error: {e}"));
         }
     }
 
@@ -515,10 +548,14 @@ extern "C" fn mtl_dev_new_lib_file(_: *mut c_void, _: *const c_char, path_ptr: u
         }
     }
     let mut metallib_funcs = HashMap::new();
-    if let Ok(raw) = std::fs::read(&path) {
-        for f in parse_metallib(&raw) {
-            metallib_funcs.insert(f.name.clone(), f);
+    match std::fs::read(&path) {
+        Ok(raw) => {
+            for f in parse_metallib(&raw) {
+                metallib_funcs.insert(f.name.clone(), f);
+            }
         }
+        // MTLLibraryErrorFileNotFound
+        Err(e) => return library_error(err_out, 6, &format!("cannot read library {path}: {e}")),
     }
     let cls = objc_getClass(b"ObuntuMTLLibrary\0".as_ptr() as *const c_char);
     let obj = objc_alloc_init(cls);
@@ -536,113 +573,59 @@ extern "C" fn mtl_dev_new_lib_file(_: *mut c_void, _: *const c_char, path_ptr: u
 }
 
 extern "C" fn mtl_lib_new_fn(lib: *mut c_void, _: *const c_char, name_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    mtl_lib_new_fn_inner(lib, name_ptr, 0)
+    mtl_lib_new_fn_inner(lib, name_ptr, 0, 0)
 }
 
 extern "C" fn mtl_lib_new_fn_err(lib: *mut c_void, _: *const c_char, name_ptr: usize, consts_ptr: usize, err_out: usize, _: usize) -> *mut c_void {
     if err_out >= 0x1000 {
         unsafe { *(err_out as *mut usize) = 0; }
     }
-    mtl_lib_new_fn_inner(lib, name_ptr, consts_ptr)
+    mtl_lib_new_fn_inner(lib, name_ptr, consts_ptr, err_out)
 }
 
-fn mtl_lib_new_fn_inner(lib: *mut c_void, name_ptr: usize, consts_ptr: usize) -> *mut c_void {
+fn mtl_lib_new_fn_inner(lib: *mut c_void, name_ptr: usize, consts_ptr: usize, err_out: usize) -> *mut c_void {
     let fn_name = read_nsstring(name_ptr);
-    let (fc_map, fc_named, lib_src_macros, existing_compiled, existing_mtlb) = {
+    let (indexed, named, library) = {
         let st = metal_store().lock().unwrap();
-        let fc_map = st.func_const_values.get(&consts_ptr).cloned().unwrap_or_default();
-        let fc_named = st.func_const_named.get(&consts_ptr).cloned().unwrap_or_default();
-        if let Some(l) = st.libraries.get(&(lib as usize)) {
-            (
-                fc_map,
-                fc_named,
-                Some((l.source.clone(), l.macros.clone())),
-                l.compiled.get(&fn_name).cloned(),
-                l.metallib_funcs.get(&fn_name).cloned(),
-            )
-        } else {
-            (fc_map, fc_named, None, None, None)
-        }
+        (
+            st.func_const_values.get(&consts_ptr).cloned().unwrap_or_default(),
+            st.func_const_named.get(&consts_ptr).cloned().unwrap_or_default(),
+            st.libraries
+                .get(&(lib as usize))
+                .map(|l| (l.source.clone(), l.macros.clone(), l.compiled.get(&fn_name).cloned(), l.metallib_funcs.get(&fn_name).cloned())),
+        )
     };
-
-    let fn_state = if !fc_map.is_empty() || !fc_named.is_empty() {
-        if let Some((ref src, ref macros)) = lib_src_macros {
-            if !src.is_empty() {
-                let mut sorted_fc: Vec<(u32, u64)> = fc_map.iter().map(|(&k, &v)| (k, v)).collect();
-                sorted_fc.sort_by_key(|&(k, _)| k);
-                let mut sorted_nm: Vec<(&String, u64)> = fc_named.iter().map(|(k, &v)| (k, v)).collect();
-                sorted_nm.sort_by_key(|&(k, _)| k);
-                let cache = &default_metal_device().shader_cache;
-                let key = format!("fc::{fn_name}::{src}::{macros:?}::{sorted_fc:?}::{sorted_nm:?}");
-                if let Ok(mut sh) = compile_msl_entry_with_named_consts(src, Some(&fn_name), macros, &fc_map, &fc_named) {
-                    if let Ok((spv, _)) = cache.get_or_compile_entry(&key, || Ok(sh.spirv.clone())) {
-                        sh.spirv = spv;
-                    }
-                    FunctionObjState {
-                        name: sh.name,
-                        stage: sh.stage,
-                        spirv: Some(sh.spirv),
-                        workgroup_size: sh.workgroup_size,
-                        label: String::new(),
-                    }
-                } else if let Some(sh) = existing_compiled {
-                    FunctionObjState {
-                        name: sh.name,
-                        stage: sh.stage,
-                        spirv: Some(sh.spirv),
-                        workgroup_size: sh.workgroup_size,
-                        label: String::new(),
-                    }
-                } else {
-                    FunctionObjState {
-                        name: fn_name,
-                        stage: ShaderStage::Vertex,
-                        spirv: None,
-                        workgroup_size: [1, 1, 1],
-                        label: String::new(),
-                    }
-                }
-            } else {
-                FunctionObjState {
-                    name: fn_name,
-                    stage: ShaderStage::Vertex,
-                    spirv: None,
-                    workgroup_size: [1, 1, 1],
-                    label: String::new(),
-                }
-            }
-        } else {
-            FunctionObjState {
-                name: fn_name,
-                stage: ShaderStage::Vertex,
-                spirv: None,
-                workgroup_size: [1, 1, 1],
-                label: String::new(),
-            }
-        }
-    } else if let Some(sh) = existing_compiled {
-        FunctionObjState {
-            name: sh.name,
-            stage: sh.stage,
-            spirv: Some(sh.spirv),
-            workgroup_size: sh.workgroup_size,
-            label: String::new(),
-        }
-    } else if let Some(mf) = existing_mtlb {
-        FunctionObjState {
-            name: mf.name,
-            stage: mf.stage,
-            spirv: None,
-            workgroup_size: [1, 1, 1],
-            label: String::new(),
-        }
+    let Some((source, macros, compiled, precompiled)) = library else {
+        return library_error(err_out, 5, "not a Metal library");
+    };
+    let from_shader = |sh: crate::msl_spirv::CompiledShader| FunctionObjState {
+        name: sh.name,
+        stage: sh.stage,
+        spirv: Some(sh.spirv),
+        workgroup_size: sh.workgroup_size,
+        label: String::new(),
+    };
+    let fn_state = if let Some(f) = precompiled {
+        FunctionObjState { name: f.name, stage: f.stage, spirv: None, workgroup_size: [1, 1, 1], label: String::new() }
+    } else if let (true, Some(sh)) = (indexed.is_empty() && named.is_empty(), compiled) {
+        from_shader(sh)
     } else {
-        FunctionObjState {
-            name: fn_name,
-            stage: ShaderStage::Vertex,
-            spirv: None,
-            workgroup_size: [1, 1, 1],
-            label: String::new(),
+        // Specialized with constants, or a function that failed when the library was compiled
+        // without them.
+        let mut sorted: Vec<(u32, u64)> = indexed.iter().map(|(&k, &v)| (k, v)).collect();
+        sorted.sort_unstable();
+        let mut sorted_named: Vec<(&String, u64)> = named.iter().map(|(k, &v)| (k, v)).collect();
+        sorted_named.sort_unstable();
+        match compile_msl_entry_with_named_consts(&source, Some(&fn_name), &macros, &indexed, &named) {
+            Ok(mut sh) => {
+                let key = format!("fc::{fn_name}::{source}::{macros:?}::{sorted:?}::{sorted_named:?}");
+                if let Ok((spirv, _)) = default_metal_device().shader_cache.get_or_compile_entry(&key, || Ok(sh.spirv.clone())) {
+                    sh.spirv = spirv;
+                }
+                from_shader(sh)
+            }
+            // MTLLibraryErrorFunctionNotFound
+            Err(e) => return library_error(err_out, 5, &format!("function {fn_name:?}: {e}")),
         }
     };
 
@@ -690,7 +673,28 @@ extern "C" fn mtl_fn_type(obj: *mut c_void, _: *const c_char, _: usize, _: usize
     t as *mut c_void
 }
 
-fn create_rps_from_desc(desc_ptr: usize) -> *mut c_void {
+/// Why a function has no code to run, for pipeline errors.
+fn missing_code(st: &ObjcMetalStore, function: usize) -> Option<String> {
+    match st.functions.get(&function) {
+        None => Some("no function".into()),
+        Some(f) if f.spirv.is_none() => Some(format!("function {:?} is precompiled AIR, which cannot be translated yet", f.name)),
+        Some(_) => None,
+    }
+}
+
+fn create_rps_from_desc(desc_ptr: usize, err_out: usize) -> *mut c_void {
+    let problem = {
+        let st = metal_store().lock().unwrap();
+        match st.render_pipe_descs.get(&desc_ptr) {
+            None => Some("no descriptor".to_string()),
+            Some(d) => missing_code(&st, d.vertex_function)
+                .map(|e| format!("vertex {e}"))
+                .or_else(|| (d.fragment_function != 0).then(|| missing_code(&st, d.fragment_function)).flatten().map(|e| format!("fragment {e}"))),
+        }
+    };
+    if let Some(e) = problem {
+        return pipeline_error(err_out, &format!("render pipeline: {e}"));
+    }
     let (label, spec_and_binds) = {
         let st = metal_store().lock().unwrap();
         if let Some(desc) = st.render_pipe_descs.get(&desc_ptr) {
@@ -711,9 +715,7 @@ fn create_rps_from_desc(desc_ptr: usize) -> *mut c_void {
                         pipelines.insert((spec.topology, cfmts, spec.depth_vk_format, spec.sample_count.max(1)), p);
                     }
                     Err(e) => {
-                        if std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some() {
-                            eprintln!("[metal-pso-err] label={:?} err={}", label, e);
-                        }
+                        return pipeline_error(err_out, &format!("render pipeline {label:?}: {e}"));
                     }
                 }
             }
@@ -741,7 +743,7 @@ extern "C" fn mtl_dev_new_rps(_: *mut c_void, _: *const c_char, desc: usize, err
     if err_out >= 0x1000 {
         unsafe { *(err_out as *mut usize) = 0; }
     }
-    let pso = create_rps_from_desc(desc);
+    let pso = create_rps_from_desc(desc, err_out);
     if std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some() {
         eprintln!("[metal-rps] desc=0x{:x} -> pso=0x{:x}", desc, pso as usize);
     }
@@ -755,14 +757,18 @@ extern "C" fn mtl_dev_new_rps_opts(_: *mut c_void, _: *const c_char, desc: usize
     if err_out >= 0x1000 {
         unsafe { *(err_out as *mut usize) = 0; }
     }
-    let pso = create_rps_from_desc(desc);
+    let pso = create_rps_from_desc(desc, err_out);
     if std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some() {
         eprintln!("[metal-rps-opts] desc=0x{:x} -> pso=0x{:x}", desc, pso as usize);
     }
     pso
 }
 
-fn create_cps_from_fn(fn_ptr: usize) -> *mut c_void {
+fn create_cps_from_fn(fn_ptr: usize, err_out: usize) -> *mut c_void {
+    let problem = missing_code(&metal_store().lock().unwrap(), fn_ptr);
+    if let Some(e) = problem {
+        return pipeline_error(err_out, &format!("compute pipeline: {e}"));
+    }
     let fn_state = metal_store().lock().unwrap().functions.get(&fn_ptr).cloned();
     let vk_ctx = default_metal_device().vulkan.clone();
     let (label, spirv) = fn_state.map(|f| (f.name, f.spirv.unwrap_or_default())).unwrap_or_default();
@@ -779,7 +785,7 @@ extern "C" fn mtl_dev_new_cps(_: *mut c_void, _: *const c_char, fn_ptr: usize, e
     if err_out >= 0x1000 {
         unsafe { *(err_out as *mut usize) = 0; }
     }
-    let pso = create_cps_from_fn(fn_ptr);
+    let pso = create_cps_from_fn(fn_ptr, err_out);
     if std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some() {
         eprintln!("[metal-cps] fn=0x{:x} -> pso=0x{:x}", fn_ptr, pso as usize);
     }
@@ -793,7 +799,7 @@ extern "C" fn mtl_dev_new_cps_opts(_: *mut c_void, _: *const c_char, fn_ptr: usi
     if err_out >= 0x1000 {
         unsafe { *(err_out as *mut usize) = 0; }
     }
-    let pso = create_cps_from_fn(fn_ptr);
+    let pso = create_cps_from_fn(fn_ptr, err_out);
     if std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some() {
         eprintln!("[metal-cps-opts] fn=0x{:x} -> pso=0x{:x}", fn_ptr, pso as usize);
     }
@@ -814,7 +820,7 @@ extern "C" fn mtl_dev_new_cps_desc_opts(_: *mut c_void, _: *const c_char, desc_p
         .get(&desc_ptr)
         .copied()
         .unwrap_or(0);
-    let pso = create_cps_from_fn(fn_ptr);
+    let pso = create_cps_from_fn(fn_ptr, err_out);
     if std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some() {
         eprintln!("[metal-cps-desc] desc=0x{:x} fn=0x{:x} -> pso=0x{:x}", desc_ptr, fn_ptr, pso as usize);
     }
