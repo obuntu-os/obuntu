@@ -674,5 +674,17 @@ assert "linux-firmware-misc" not in drop
 PY
 grep -q 'obuntu-netinstall' "${ROOT_DIR}/iso/installer/launch.sh" || fail "launch.sh would start the graphical wizard"
 pass "keeps network firmware, restores the rest, and needs the internet before it changes anything"
+mkdir -p "${WORK}/fakedpkg"
+cat >"${WORK}/fakedpkg/dpkg" <<'EOF'
+#!/bin/bash
+# "whole" is complete; any other package is missing thousands of files, as in the small ISO
+[[ "$2" == whole ]] && exit 0
+for i in {1..20000}; do echo "missing     /usr/lib/firmware/$2/file-$i.bin.zst"; done
+exit 1
+EOF
+chmod +x "${WORK}/fakedpkg/dpkg"; printf '%s\n' gpu whole sound >"${WORK}/reinstall"
+found="$(sed -n '/^incomplete_packages() {/,/^}/p' "${PROV}" | PATH="${WORK}/fakedpkg:${PATH}" REINSTALL_LIST="${WORK}/reinstall" bash -c 'set -euo pipefail; source /dev/stdin; incomplete_packages' | tr '\n' ' ')"
+[[ "${found}" == "gpu sound " ]] && pass "finds every package with files left out" || fail "incomplete packages: ${found}"
+
 
 echo "=== GUIDED INSTALLER TESTS PASSED ==="
