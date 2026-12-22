@@ -813,6 +813,8 @@ def run_native_task(
                         try:
                             b64, iw, ih, mime = _encode_for_backend(shot_path, be)
                             obs.screenshot_b64, obs.screenshot_mime = b64, mime
+                            if not be.sends_screenshots_off_device():
+                                obs.screenshot_path = shot_path
                             obs.geometry = Geometry(region.x, region.y, region.w, region.h, iw, ih)
                         except Exception:
                             pass
