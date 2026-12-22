@@ -163,7 +163,6 @@ static CURRENT_GL_CONTEXT: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_GFX_CONTEXT: AtomicUsize = AtomicUsize::new(0);
 static ARROW_CURSOR: AtomicUsize = AtomicUsize::new(0);
 static SYSTEM_STATUS_BAR: AtomicUsize = AtomicUsize::new(0);
-static CURRENT_RUNNING_APP: AtomicUsize = AtomicUsize::new(0);
 static DEFAULT_PARAGRAPH_STYLE: AtomicUsize = AtomicUsize::new(0);
 
 fn extra() -> &'static Mutex<ExtraState> {
@@ -879,9 +878,6 @@ extern "C" fn ws_notif_center(_: *mut c_void, _: *const c_char, _: usize, _: usi
     let cls = objc_getClass(b"NSNotificationCenter\0".as_ptr() as *const c_char);
     if cls.is_null() { std::ptr::null_mut() } else { objc_msgSend(cls as *mut c_void, intern_sel("defaultCenter"), 0, 0, 0, 0) }
 }
-extern "C" fn ws_running_apps(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    nsarray_from_vec(Vec::new())
-}
 extern "C" fn ws_bool_no(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     std::ptr::null_mut()
 }
@@ -1415,7 +1411,6 @@ pub fn register_extra_classes(
     let workspace = reg_class("NSWorkspace", ns_obj);
     add_class_method(workspace, "sharedWorkspace", ws_shared as *const c_void);
     add_method(workspace, "notificationCenter", ws_notif_center as *const c_void);
-    add_method(workspace, "runningApplications", ws_running_apps as *const c_void);
     add_method(workspace, "openURL:", noop_method as *const c_void);
     add_method(workspace, "openFile:", noop_method as *const c_void);
     add_method(workspace, "URLForApplicationWithBundleIdentifier:", ws_url_for_bundle_id as *const c_void);
@@ -1565,27 +1560,8 @@ pub fn register_extra_classes(
     add_method(status_bar, "removeStatusItem:", noop_method as *const c_void);
     add_method(status_bar, "thickness", status_bar_thickness as *const c_void);
 
-extern "C" fn running_app_current(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    singleton(&CURRENT_RUNNING_APP, b"NSRunningApplication\0")
-}
-extern "C" fn running_app_pid(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    std::process::id() as usize as *mut c_void
-}
-extern "C" fn running_app_bundle_id(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let cls = objc_getClass(b"NSBundle\0".as_ptr() as *const c_char);
-    if !cls.is_null() {
-        let b = objc_msgSend(cls as *mut c_void, intern_sel("mainBundle"), 0, 0, 0, 0);
-        if !b.is_null() {
-            return objc_msgSend(b, intern_sel("bundleIdentifier"), 0, 0, 0, 0);
-        }
-    }
-    nsstring_from_str("org.obuntu.mac.aot")
-}
-extern "C" fn running_app_true(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C" fn always_true(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     1usize as *mut c_void
-}
-extern "C" fn running_app_list(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    nsarray_from_vec(vec![singleton(&CURRENT_RUNNING_APP, b"NSRunningApplication\0")])
 }
 extern "C" fn para_default(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     singleton(&DEFAULT_PARAGRAPH_STYLE, b"NSParagraphStyle\0")
@@ -1610,7 +1586,7 @@ extern "C" fn layout_constraints_visual(_: *mut c_void, _: *const c_char, _: usi
     add_class_method(layout_constraint, "constraintWithItem:attribute:relatedBy:toItem:attribute:multiplier:constant:", layout_new as *const c_void);
     add_class_method(layout_constraint, "constraintsWithVisualFormat:options:metrics:views:", layout_constraints_visual as *const c_void);
     add_method(layout_constraint, "setActive:", noop_method as *const c_void);
-    add_method(layout_constraint, "isActive", running_app_true as *const c_void);
+    add_method(layout_constraint, "isActive", always_true as *const c_void);
 
     let para_style = reg_class("NSParagraphStyle", ns_obj);
     add_class_method(para_style, "defaultParagraphStyle", para_default as *const c_void);
@@ -1620,14 +1596,6 @@ extern "C" fn layout_constraints_visual(_: *mut c_void, _: *const c_char, _: usi
     add_method(mut_para_style, "setLineSpacing:", noop_method as *const c_void);
 
     let running_app = reg_class("NSRunningApplication", ns_obj);
-    add_class_method(running_app, "currentApplication", running_app_current as *const c_void);
-    add_class_method(running_app, "runningApplicationsWithBundleIdentifier:", running_app_list as *const c_void);
-    add_class_method(running_app, "runningApplicationWithProcessIdentifier:", running_app_current as *const c_void);
-    add_method(running_app, "processIdentifier", running_app_pid as *const c_void);
-    add_method(running_app, "bundleIdentifier", running_app_bundle_id as *const c_void);
-    add_method(running_app, "isActive", running_app_true as *const c_void);
-    add_method(running_app, "isFinishedLaunching", running_app_true as *const c_void);
-    add_method(running_app, "activateWithOptions:", running_app_true as *const c_void);
 
     vec![
         ("NSViewController", view_controller),
