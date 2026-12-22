@@ -158,6 +158,7 @@ Test machine: Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obunt
 | Apps | Terminal apps in the launcher | Tested | 2026-12-17 on Obuntu test VM: In the test VM, obuntu-tui add created a valid .desktop entry, gio launch opened the terminal app window, and remove cleaned it up. |
 | Apps | More apps to install | Tested | 2026-12-17 on Obuntu test VM: In the test VM, obuntu-install-item provided Signal, Slack, Dropbox, Bitwarden, Notion, and Heroic, and blocked gaming items (heroic) when switched to the enterprise profile. |
 | Apps | Remove preinstalled apps | Tested | 2026-12-17 on Obuntu test VM: In the test VM, obuntu-remove-apps listed the 10 optional apps, simulated mpv purge with --dry-run, and refused core system/Obuntu packages. |
+| Apps | Mac app compatibility | Experimental | Not tested end to end yet. |
 | Apps | Set up your Obuntu (apps & browser) | Tested | 2026-12-17 on Obuntu test VM: In the test VM, the native obuntu-form opened cleanly and Esc dismissed it reliably 3/3 times. |
 | Apps | Pick your default browser | Tested | 2026-12-17 on Obuntu test VM: In the test VM, obuntu-default-apps filtered out stale .desktop entries whose binary was absent, returned non-zero on invalid browser choices, and switched valid browsers cleanly. |
 | Apps | Hardware video in browsers | Tested | 2026-12-17 on Dell Precision 7680: Verified media.hardware-video-decoding.enabled and media.ffmpeg.vaapi.enabled policies applied in /opt/zen/distribution/policies.json alongside verified VA-API iHD acceleration. |
