@@ -32,6 +32,7 @@ from . import Rect, ScreenState, UIElement
 MODES = ("off", "a11y", "snap", "retry")
 DEFAULT_MODE = "off"   # logging only until the Gym A/B says otherwise (tools/gym/clicks.py compare)
 DEFAULT_SNAP_PX = 30
+ALT_PX = 160   # how far a named retry target may be from the model's point
 
 TREE_SOURCES = frozenset({"atspi", "cdp", "obuntu-ui"})
 VISION_SOURCES = frozenset({"detector", "ocr"})
@@ -156,10 +157,11 @@ def ground(state: ScreenState, x: int, y: int, *, mode_: str = "off", radius: in
         g.nearest, g.nearest_px = outside[0][3], round(outside[0][0], 1)
     elif inside:
         g.nearest, g.nearest_px = inside[0][3], 0.0
-    # Alternates for a retry: the next distinct controls around the point, nearest first.
-    near = [t[3] for t in ranked if t[0] <= max(radius, 1) * 2]
+    # Alternates for a retry: the controls around the point, nearest first. A retry only goes to one whose name the
+    # model's caption names (retry_target), so this can reach further than a snap.
+    near = [t[3] for t in ranked if t[0] <= ALT_PX]
     if mode_ == "off":
-        g.alternates = near[:4]
+        g.alternates = near[:6]
         return g
     tree_inside = [t for t in inside if t[3].source in TREE_SOURCES]
     if tree_inside:
@@ -174,7 +176,7 @@ def ground(state: ScreenState, x: int, y: int, *, mode_: str = "off", radius: in
         g.y = int(min(max(y, el.rect.y + min(4, el.rect.h // 2)), el.rect.y + el.rect.h - 1 - min(4, el.rect.h // 2)))
         if el.source in TREE_SOURCES or el.rect.w <= 48:
             g.x, g.y = el.rect.cx, el.rect.cy
-    g.alternates = [e for e in near if e is not g.el and e is not g.hit][:4]
+    g.alternates = [e for e in near if e is not g.el and e is not g.hit][:6]
     return g
 
 
