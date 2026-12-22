@@ -64,7 +64,8 @@ static CHANGE_OBSERVER: AtomicUsize = AtomicUsize::new(0);
 pub fn set_published_change_observer(observer: fn()) {
     CHANGE_OBSERVER.store(observer as usize, Ordering::Release);
 }
-fn notify_change_observer() {
+/// Calls that function: something an interface may show has changed.
+pub fn notify_change_observer() {
     let f = CHANGE_OBSERVER.load(Ordering::Acquire);
     if f != 0 {
         unsafe { std::mem::transmute::<usize, fn()>(f)() };

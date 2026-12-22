@@ -31,6 +31,7 @@ pub mod keypath;
 pub mod metadata;
 pub mod network;
 pub mod object_eq;
+pub mod observation;
 pub mod os_overlay;
 pub mod protocols;
 pub mod ranges;
@@ -265,6 +266,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     any_hashable::register_symbols(syms);
     hash_table::register_symbols(syms);
     from_objc::register_symbols(syms);
+    observation::register_symbols(syms);
 }
 
 #[cfg(test)]
