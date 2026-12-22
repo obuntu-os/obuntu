@@ -38,6 +38,7 @@ docker run --rm -e "ARCH=${ARCH}" -v "${DIST_DIR}:/dist:ro" "${OBUNTU_BASE_IMAGE
     /install-obuntu-overlay.sh \
     /obuntu-installer/launch.sh \
     /obuntu-installer/obuntu-installer \
+    /obuntu-installer/dual-boot-menu.sh \
     "/obuntu-installer/bin/gum-${ARCH}" \
     /obuntu-overlay/usr/local/bin/obuntu-menu \
     /obuntu-repo/dists/resolute/InRelease \
