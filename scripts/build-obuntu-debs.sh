@@ -222,6 +222,7 @@ def classify(rel: str) -> str | None:
         "etc/systemd/system/obuntu-malware-onaccess.service",
         "etc/systemd/system/obuntu-malware-rootkit.service",
         "etc/systemd/system/obuntu-malware-rootkit.timer",
+        "etc/systemd/system/obuntu-hwctl-removal.service",
         "etc/systemd/system/obuntu-malware-scan.service",
         "etc/systemd/system/obuntu-malware-scan.timer",
         "etc/systemd/system/obuntu-malware-update.service",
@@ -486,7 +487,7 @@ if [ "$1" = "configure" ]; then
   fi
   mkdir -p /etc/obuntu/managed
   [ -e /etc/obuntu/managed/hypridle.conf ] || printf '# No managed screen-lock policy.\\n' > /etc/obuntu/managed/hypridle.conf
-""" + enable_units_sh("obuntu-instant-update.timer", "obuntu-diagnostics.timer", "obuntu-policy.timer", "obuntu-cloud.timer") + """fi
+""" + enable_units_sh("obuntu-instant-update.timer", "obuntu-diagnostics.timer", "obuntu-policy.timer", "obuntu-cloud.timer", "obuntu-hwctl-removal.service") + """fi
 exit 0
 """,
     },
