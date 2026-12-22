@@ -618,6 +618,7 @@ keep, install = s.index("apt-mark manual netplan.io"), s.index('"${PKGS[@]}"; th
 clean = s.index("apt-get autoremove --purge -y", install)
 assert keep < install < clean < s.index("command -v netplan"), "netplan must survive, and clean-up must follow the install"
 PY
+grep -q '== server ]] && PURGE_PATTERNS+=(snapd)' "${PROV}" || fail "the no-desktop edition keeps Ubuntu's snaps"
 pass "keeps netplan, and cleans up only after its packages are installed"
 
 NET="${ROOT_DIR}/overlay/usr/local/lib/obuntu/sh/server-network.sh"
@@ -643,6 +644,12 @@ for f in grub.cfg grub-server.cfg grub-netinstall.cfg; do grep -q 'subiquity-sto
 ! grep -qiE 'hyprland|graphical' "${ROOT_DIR}/iso/grub/grub-server.cfg" || fail "grub-server.cfg mentions the desktop"
 mkdir -p "${WORK}/isoroot"; echo server >"${WORK}/isoroot/obuntu-edition"
 grep -q 'obuntu-edition' "${ROOT_DIR}/iso/installer/launch.sh" && pass "boot menu and launcher use the text installer" || fail "launch.sh ignores the edition"
+echo "--- fail2ban can really block ---"
+# Its bans run `nft`; the package that has it is only a recommendation, which Obuntu never installs.
+grep -qx nftables <<<"$(bash "${ROOT_DIR}/scripts/install-obuntu-overlay.sh" --print-packages amd64 all core)" || fail "installs fail2ban without nftables"
+grep -qE '^ +"depends": "bash, .*nftables' "${ROOT_DIR}/scripts/build-obuntu-debs.sh" || fail "obuntu-core must bring nftables to machines already installed"
+for f in obuntu-customize.sh obuntu-repair.sh; do grep -q 'fail2ban nftables' "${ROOT_DIR}/scripts/${f}" || fail "${f}: no nftables"; done
+pass "nftables comes with fail2ban everywhere"
 
 echo "--- Small netinstall ISO ---"
 python3 - "${ROOT_DIR}" <<'PY' || fail "netinstall ISO"
@@ -651,7 +658,7 @@ root = sys.argv[1]
 read = lambda p: open(f"{root}/{p}").read()
 for line in re.findall(r"^\s*linux .*", read("iso/grub/grub-netinstall.cfg"), re.M):
     before, _, after = line.partition("---")
-    assert " nomodeset " in before and "nomodeset" not in after, f"nomodeset must stay with the installer: {line}"
+    assert "modprobe.blacklist=amdgpu,radeon,nouveau,i915,xe" in before and "blacklist" not in after, f"graphics drivers: only the installer goes without: {line}"
 late = [str(c) for c in yaml.safe_load(read("iso/autoinstall/user-data"))["autoinstall"]["late-commands"]]
 copy = next(i for i, c in enumerate(late) if "/cdrom/obuntu-netinstall" in c)
 assert "/target/var/lib/obuntu/reinstall-packages" in late[copy]

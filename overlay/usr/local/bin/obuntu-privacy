@@ -45,9 +45,46 @@ require_root() {
   fi
 }
 
+# hwctl: a snap Ubuntu's 26.04.1 image installs on the first start. It collects hardware details and sends
+# them to Canonical's certification server (hw.ubuntu.com) when something asks it to. Nothing in Obuntu does.
+SNAP_ROOT="${OBUNTU_SNAPD_DIR:-/var/lib/snapd}"
+
+hwctl_present() {
+  compgen -G "$SNAP_ROOT/snaps/hwctl_*.snap" >/dev/null || grep -qs 'name: hwctl' "$SNAP_ROOT/seed/seed.yaml"
+}
+
+remove_hwctl() {
+  hwctl_present || return 0
+  # New install: the snap is still only queued for the first start. Take it out of the queue.
+  if [[ -f "$SNAP_ROOT/seed/seed.yaml" ]]; then
+    python3 - "$SNAP_ROOT/seed" <<'PY' || true
+import os, sys, yaml
+seed = sys.argv[1]
+path = os.path.join(seed, "seed.yaml")
+with open(path) as fp:
+    doc = yaml.safe_load(fp) or {}
+drop = [s for s in doc.get("snaps", []) if s.get("name") == "hwctl"]
+if drop:
+    doc["snaps"] = [s for s in doc["snaps"] if s.get("name") != "hwctl"]
+    with open(path + ".tmp", "w") as fp:
+        yaml.safe_dump(doc, fp, sort_keys=False)
+    os.replace(path + ".tmp", path)
+    for s in drop:
+        for f in (os.path.join(seed, "snaps", s["file"]), os.path.join(seed, "assertions", s["file"].replace(".snap", ".assert"))):
+            if os.path.exists(f):
+                os.remove(f)
+PY
+  fi
+  # Already installed: snapd removes it in its own time, so a package upgrade never waits for it.
+  if compgen -G "$SNAP_ROOT/snaps/hwctl_*.snap" >/dev/null && command -v snap >/dev/null 2>&1; then
+    timeout 60 snap remove --purge --no-wait hwctl >/dev/null 2>&1 || true
+  fi
+}
+
 state_canonical() {
   local blocked=1 pkg="" st=""
   [[ -f "$APT_PIN" ]] || blocked=0
+  hwctl_present && blocked=0
   for pkg in apport whoopsie ubuntu-report popularity-contest kerneloops; do
     st="$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true)"
     if [[ "$st" == *"install ok installed"* ]]; then
@@ -122,6 +159,8 @@ EOF
 
   export DEBIAN_FRONTEND=noninteractive
   apt-get purge -y apport apport-gtk apport-noui whoopsie ubuntu-report popularity-contest kerneloops >/dev/null 2>&1 || true
+
+  remove_hwctl
 
   if command -v pro >/dev/null 2>&1; then
     pro config set apt_news=false >/dev/null 2>&1 || true
@@ -458,6 +497,7 @@ cmd_disable_telemetry() {
   require_root disable-telemetry "$target"
   case "$target" in
     canonical) apply_canonical_block ;;
+    hwctl)     remove_hwctl ;;
     network)   apply_network_block ;;
     browsers)  apply_browser_block ;;
     cli)       apply_cli_block ;;
