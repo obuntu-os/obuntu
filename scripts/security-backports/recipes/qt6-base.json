@@ -1,7 +1,7 @@
 {
   "source": "qt6-base",
-  "status": "trial",
-  "approved_by": "",
+  "status": "approved",
+  "approved_by": "owner via PR #210",
   "archive_version": "6.10.2+dfsg-7",
   "anchor_esm_version": "6.10.2+dfsg-7ubuntu0.1~esm1",
   "respin": 1,
