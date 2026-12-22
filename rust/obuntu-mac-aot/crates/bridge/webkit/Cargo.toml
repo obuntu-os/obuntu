@@ -3,11 +3,15 @@ name = "obuntu-bridge-webkit"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "WKWebView & JavaScriptCore bridge onto native Linux Wayland subsurfaces and script message channels"
+description = "JavaScriptCore on QuickJS and WebKit on the user's own browser, for Mac apps"
+build = "build.rs"
 
 [dependencies]
-obuntu-abi-objc = { path = "../../abi/objc" }
+obuntu-abi-darwin = { path = "../../abi/darwin" }
 obuntu-abi-foundation = { path = "../../abi/foundation" }
+obuntu-abi-objc = { path = "../../abi/objc" }
+obuntu-abi-swift = { path = "../../abi/swift" }
+obuntu-aot-arm64 = { path = "../../core/aot-arm64" }
 
 [lints]
 workspace = true

@@ -132,8 +132,11 @@ dependencies = [
 name = "obuntu-bridge-webkit"
 version = "0.1.0"
 dependencies = [
+ "obuntu-abi-darwin",
  "obuntu-abi-foundation",
  "obuntu-abi-objc",
+ "obuntu-abi-swift",
+ "obuntu-aot-arm64",
 ]
 
 [[package]]
