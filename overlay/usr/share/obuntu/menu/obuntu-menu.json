@@ -184,6 +184,12 @@
           "action": "obuntu-deb-install"
         },
         {
+          "id": "inst_mac",
+          "icon": "󰀵",
+          "label": "Mac apps (Experimental)",
+          "submenu": "install.mac"
+        },
+        {
           "id": "inst_appimg",
           "icon": "󰀻",
           "label": "Add an AppImage",
@@ -874,6 +880,12 @@
           "icon": "󰆴",
           "label": "Remove a package",
           "action": "obuntu-pkg interactive-remove"
+        },
+        {
+          "id": "rem_mac",
+          "icon": "󰀵",
+          "label": "Mac apps",
+          "submenu": "remove.mac"
         },
         {
           "id": "rem_appimg",
@@ -2942,6 +2954,90 @@
               "cmd": "obuntu-task 'Memory compression: off' 'obuntu-power zram off'"
             }
           ]
+        }
+      ]
+    },
+    "install.mac": {
+      "title": "Mac apps (Experimental)",
+      "parent": "apps.get",
+      "items": [
+        {
+          "id": "mac_compat",
+          "icon": "󰀵",
+          "label": "Mac app compatibility",
+          "action": "obuntu-install-item mac-apps"
+        },
+        {
+          "id": "mac_spotify",
+          "icon": "󰓇",
+          "label": "Spotify",
+          "action": "obuntu-install-item mac-spotify"
+        },
+        {
+          "id": "mac_teams",
+          "icon": "󰊻",
+          "label": "Microsoft Teams",
+          "action": "obuntu-install-item mac-teams"
+        },
+        {
+          "id": "mac_blender",
+          "icon": "󰂫",
+          "label": "Blender",
+          "action": "obuntu-install-item mac-blender"
+        },
+        {
+          "id": "mac_sketch",
+          "icon": "󰏘",
+          "label": "Sketch",
+          "action": "obuntu-install-item mac-sketch"
+        },
+        {
+          "id": "mac_chatgpt",
+          "icon": "󰚩",
+          "label": "ChatGPT / OpenAI Desktop (doesn't open yet)",
+          "action": "obuntu-install-item mac-chatgpt"
+        }
+      ]
+    },
+    "remove.mac": {
+      "title": "Remove Mac apps",
+      "parent": "apps.remove",
+      "items": [
+        {
+          "id": "rem_mac_compat",
+          "icon": "󰀵",
+          "label": "Mac app compatibility",
+          "action": "obuntu-install-item mac-apps-remove"
+        },
+        {
+          "id": "rem_mac_spotify",
+          "icon": "󰓇",
+          "label": "Spotify",
+          "action": "obuntu-install-item mac-spotify-remove"
+        },
+        {
+          "id": "rem_mac_teams",
+          "icon": "󰊻",
+          "label": "Microsoft Teams",
+          "action": "obuntu-install-item mac-teams-remove"
+        },
+        {
+          "id": "rem_mac_blender",
+          "icon": "󰂫",
+          "label": "Blender",
+          "action": "obuntu-install-item mac-blender-remove"
+        },
+        {
+          "id": "rem_mac_sketch",
+          "icon": "󰏘",
+          "label": "Sketch",
+          "action": "obuntu-install-item mac-sketch-remove"
+        },
+        {
+          "id": "rem_mac_chatgpt",
+          "icon": "󰚩",
+          "label": "ChatGPT / OpenAI Desktop",
+          "action": "obuntu-install-item mac-chatgpt-remove"
         }
       ]
     }

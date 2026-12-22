@@ -32,38 +32,61 @@ FloatingWindow {
         if (!visible && open) open = false;
         if (!visible && Quickshell.env("OBUNTU_SECURITY_QUIT_ON_CLOSE") === "1") Qt.quit();
     }
-    onOpenChanged: if (open) sc.reload()
+    onOpenChanged: if (open) sc.reload(false)
 
     readonly property var areaList: sc.rep ? sc.rep.areas : []
     readonly property var current: sc.areaList.find(a => a.id === sc.area) || null
+    readonly property var order: ["action", "auto", "info", "ok"]
+    // The overview starts with what needs you and what Obuntu is handling, from every area, before the area tiles
+    readonly property var overviewItems: {
+        const out = [];
+        for (const a of sc.areaList) for (const f of a.findings) if (f.state === "action" || f.state === "auto") out.push(f);
+        return out.sort((x, y) => sc.order.indexOf(x.state) - sc.order.indexOf(y.state));
+    }
+    readonly property var shownFindings: sc.area === "overview" ? sc.overviewItems
+        : (sc.current ? sc.current.findings.slice().sort((a, b) => sc.order.indexOf(a.state) - sc.order.indexOf(b.state)) : [])
     function stateColor(s) { return s === "action" ? Theme.c.yellow : s === "auto" ? Theme.c.accent : s === "info" ? Theme.c.muted : Theme.c.green; }
     function stateText(s) { return s === "action" ? Theme.yellowText : s === "auto" ? Theme.c.accent : s === "info" ? Theme.c.muted : Theme.greenText; }
     function stateIcon(s) { return s === "action" ? "󰀦" : s === "auto" ? "󰑐" : s === "info" ? "󰋼" : "󰄬"; }
     function stateWord(s) { return s === "action" ? "Needs you" : s === "auto" ? "Obuntu is on it" : s === "info" ? "Note" : "All good"; }
 
-    function show(a) { sc.area = a && a !== "" ? a : sc.area; if (sc.open) sc.reload(); else sc.open = true; }
+    function show(a) { sc.area = a && a !== "" ? a : sc.area; if (sc.open) sc.reload(true); else sc.open = true; }
     property int serial: 0
-    function reload() {
+    property bool checking: false          // a fresh system check runs behind what is shown
+    // Opening shows the last background check at once (--cached, well under a second), then checks again behind it.
+    // "Check again" skips straight to the fresh check (~6 s), keeping the current report on screen meanwhile.
+    function reload(fresh) {
         sc.serial++;
         loader.running = false;
         loader.forSerial = sc.serial;
-        sc.loading = true;
+        loader.fresh = !!fresh;
+        sc.loading = !sc.rep;
+        sc.checking = loader.fresh;
         sc.error = "";
+        loader.command = ["obuntu-security", "center", "--json"].concat(loader.fresh ? [] : ["--cached"]);
         loader.running = true;
     }
     Process {
         id: loader
         property int forSerial: 0
-        command: ["obuntu-security", "center", "--json"]
+        property bool fresh: false
         stdout: StdioCollector {
             onStreamFinished: {
                 if (loader.forSerial !== sc.serial) return;          // an older check that was replaced
                 sc.loading = false;
-                try { const d = JSON.parse(text); if (d && d.areas) { sc.rep = d; return; } } catch (e) {}
+                let ok = false;
+                try { const d = JSON.parse(text); if (d && d.areas) { sc.rep = d; ok = true; } } catch (e) {}
+                if (!ok && !sc.rep) sc.error = "The security report could not be read.";
+                if (!loader.fresh) Qt.callLater(() => sc.reload(true));   // now the fresh check, behind the shown one
+                else sc.checking = false;
+            }
+        }
+        onExited: code => {
+            if (code !== 0 && loader.forSerial === sc.serial) {
+                sc.loading = false; sc.checking = false;
                 if (!sc.rep) sc.error = "The security report could not be read.";
             }
         }
-        onExited: code => { if (code !== 0 && loader.forSerial === sc.serial && sc.loading) { sc.loading = false; if (!sc.rep) sc.error = "The security report could not be read."; } }
     }
 
     // ---- fixes: confirm (what will change) -> run -> done
@@ -98,7 +121,7 @@ FloatingWindow {
         if (sc.pending && sc.pending.step === "running") return;
         const refresh = sc.pending && sc.pending.step === "done";
         sc.pending = null;
-        if (refresh) sc.reload();
+        if (refresh) sc.reload(true);
     }
 
     RowLayout {
@@ -184,13 +207,13 @@ FloatingWindow {
                         }
                     }
                     ObButton {
-                        visible: sc.allFixes().length > 0 && sc.area === "overview"
-                        text: "Fix " + sc.allFixes().length
+                        visible: sc.allFixes().length > 1 && sc.area === "overview"      // with one, its own Fix button is right below
+                        text: "Fix all " + sc.allFixes().length
                         icon: "󰁨"
                         kind: "primary"
                         onClicked: sc.askFix(sc.allFixes(), "Fix everything that can be fixed")
                     }
-                    ObButton { text: "Check again"; icon: "󰑐"; kind: "ghost"; onClicked: sc.reload() }
+                    ObButton { text: sc.checking ? "Checking…" : "Check again"; icon: "󰑐"; kind: "ghost"; enabled_: !sc.checking; onClicked: sc.reload(true) }
                 }
 
                 // restart banner
@@ -217,7 +240,7 @@ FloatingWindow {
                 }
 
                 ObState { visible: sc.loading && !sc.rep; kind: "loading"; title: "Checking this computer" }
-                ObState { visible: !sc.loading && sc.error !== ""; kind: "error"; title: sc.error; action: "Try again"; onActivated: sc.reload() }
+                ObState { visible: !sc.loading && sc.error !== ""; kind: "error"; title: sc.error; action: "Try again"; onActivated: sc.reload(true) }
 
                 Flickable {
                     id: scroller
@@ -232,44 +255,16 @@ FloatingWindow {
                         width: scroller.width
                         spacing: Theme.space2
 
-                        // Overview: one tile per area
-                        GridLayout {
-                            visible: sc.area === "overview"
+                        Text {
+                            visible: sc.area === "overview" && sc.overviewItems.length === 0
                             Layout.fillWidth: true
-                            columns: Math.max(1, Math.floor(scroller.width / 300))
-                            columnSpacing: Theme.space2; rowSpacing: Theme.space2
-                            Repeater {
-                                model: sc.area === "overview" ? sc.areaList : []
-                                delegate: Rectangle {
-                                    id: tile
-                                    required property var modelData
-                                    Layout.fillWidth: true
-                                    implicitHeight: 76
-                                    radius: Theme.radiusMd
-                                    color: tileMa.containsMouse ? Theme.alpha(Theme.c.accent, 0.08) : Theme.c.surface
-                                    border.width: 1
-                                    border.color: modelData.state === "action" ? Theme.alpha(Theme.c.yellow, 0.6) : Theme.c.border
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: modelData.title + ": " + modelData.summary
-                                    RowLayout {
-                                        anchors.fill: parent; anchors.margins: Theme.space3
-                                        spacing: Theme.space3
-                                        Text { text: modelData.icon; color: sc.stateText(modelData.state); font.family: Theme.mono; font.pixelSize: 22 }
-                                        ColumnLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 2
-                                            Text { text: modelData.title; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.text; font.weight: Font.DemiBold }
-                                            Text { text: modelData.summary; color: sc.stateText(modelData.state); font.family: Theme.font; font.pixelSize: Theme.textSm }
-                                        }
-                                    }
-                                    MouseArea { id: tileMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: sc.area = tile.modelData.id }
-                                }
-                            }
+                            text: "Nothing needs you, and nothing is waiting. Every area is checked below."
+                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.text; wrapMode: Text.WordWrap
+                            Accessible.role: Accessible.StaticText; Accessible.name: text
                         }
-
-                        // An area: its findings, the ones that need you first
+                        // The findings: an area's, or (overview) what needs you and what Obuntu is handling everywhere
                         Repeater {
-                            model: sc.current ? sc.current.findings.slice().sort((a, b) => ["action", "auto", "info", "ok"].indexOf(a.state) - ["action", "auto", "info", "ok"].indexOf(b.state)) : []
+                            model: sc.shownFindings
                             delegate: Rectangle {
                                 id: card
                                 required property var modelData
@@ -290,7 +285,7 @@ FloatingWindow {
                                     RowLayout {
                                         Layout.fillWidth: true
                                         spacing: Theme.space3
-                                        Text { Layout.alignment: Qt.AlignTop; text: sc.stateIcon(card.modelData.state); color: sc.stateText(card.modelData.state); font.family: Theme.mono; font.pixelSize: Theme.icon }
+                                        Text { Layout.alignment: Qt.AlignTop; Layout.preferredWidth: Theme.icon + 4; horizontalAlignment: Text.AlignHCenter; text: sc.stateIcon(card.modelData.state); color: sc.stateText(card.modelData.state); font.family: Theme.mono; font.pixelSize: Theme.icon }
                                         ColumnLayout {
                                             Layout.fillWidth: true
                                             spacing: 2
@@ -349,6 +344,50 @@ FloatingWindow {
                                 }
                             }
                         }
+                        // Overview: one tile per area, after what needs you
+                        Text {
+                            visible: sc.area === "overview"
+                            Layout.topMargin: Theme.space2
+                            text: "Every area"
+                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; font.weight: Font.DemiBold
+                        }
+                        GridLayout {
+                            visible: sc.area === "overview"
+                            Layout.fillWidth: true
+                            columns: Math.max(1, Math.floor(scroller.width / 300))
+                            columnSpacing: Theme.space2; rowSpacing: Theme.space2
+                            Repeater {
+                                model: sc.area === "overview" ? sc.areaList : []
+                                delegate: Rectangle {
+                                    id: tile
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    implicitHeight: 76
+                                    radius: Theme.radiusMd
+                                    color: tileMa.containsMouse ? Theme.alpha(Theme.c.accent, 0.08) : Theme.c.surface
+                                    border.width: 1
+                                    border.color: modelData.state === "action" ? Theme.alpha(Theme.c.yellow, 0.6) : Theme.c.border
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: modelData.title + ": " + modelData.summary
+                                    RowLayout {
+                                        anchors.fill: parent; anchors.margins: Theme.space3
+                                        spacing: Theme.space3
+                                        Item {
+                                            Layout.preferredWidth: 32; Layout.preferredHeight: 32
+                                            Text { anchors.centerIn: parent; text: tile.modelData.icon; color: sc.stateText(tile.modelData.state); font.family: Theme.mono; font.pixelSize: 22 }
+                                        }
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 2
+                                            Text { Layout.fillWidth: true; text: modelData.title; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.text; font.weight: Font.DemiBold; elide: Text.ElideRight }
+                                            Text { Layout.fillWidth: true; text: modelData.summary; color: sc.stateText(modelData.state); font.family: Theme.font; font.pixelSize: Theme.textSm; elide: Text.ElideRight }
+                                        }
+                                    }
+                                    MouseArea { id: tileMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: sc.area = tile.modelData.id }
+                                }
+                            }
+                        }
+
                         Item { Layout.preferredHeight: Theme.space4 }
                     }
                 }

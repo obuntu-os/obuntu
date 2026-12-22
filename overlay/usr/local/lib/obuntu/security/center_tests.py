@@ -68,6 +68,20 @@ class Center(unittest.TestCase):
         self.assertIsNone(f["fix"], "turning backports on again would change nothing")
         self.assertIn("USN-1 (ffmpeg): 2 CVEs", f["detail"])
 
+    def test_a_ready_obuntu_backport_installs_itself(self):
+        po = {"suite_enabled": True, "open": [{"usn": "USN-1", "source": "ffmpeg", "state": "no-backport-yet", "cves": 2},
+                                              {"usn": "USN-2", "source": "game-music-emu", "state": "backport-available", "cves": 4}]}
+        d = diag(chk("VS-01", False, "x", "Security fixes are only available in Ubuntu Pro"), vulnscan={"pro_only": po})
+        f = next(f for a in center.build(d, auto_by=1_800_000_000)["areas"] for f in a["findings"] if f["id"] == "VS-01")
+        self.assertEqual(f["state"], "auto")
+        self.assertRegex(f["text"], r"^Obuntu's own signed fix for game-music-emu is ready and installs automatically by \d\d:\d\d\. 1 more is waiting for a copy\.$")
+        f = next(f for a in center.build(d, auto_by=None)["areas"] for f in a["findings"] if f["id"] == "VS-01")
+        self.assertEqual(f["state"], "action", "nothing installs it by itself, so it needs the person")
+
+    def test_the_line_under_the_headline_never_contradicts_it(self):
+        r = center.build(diag(chk("CE-06", False, "SecureBoot disabled", "Secure Boot is off")))
+        self.assertEqual((r["headline"], r["subline"]), ("1 thing needs you", "Everything else is good."))
+
     def test_rootkit_findings_and_trivy(self):
         mw = {"mode": "full", "quarantine_count": 0, "last_rootkit": {"explained": [
             {"level": "expected", "title": "New user account 'clamav'", "text": "x", "detail": []},
