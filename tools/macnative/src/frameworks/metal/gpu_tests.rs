@@ -1776,3 +1776,40 @@ fn msl_eevee_type_traits_dim_workgroup_constexpr_and_quad_user_fn() {
     rt::release(ab);
     rt::release(ae);
 }
+
+/// A window drawing frame after frame reuses its memory: old frames are let go.
+#[test]
+fn presented_drawables_are_freed() {
+    super::ensure();
+    crate::frameworks::quartzcore::ensure();
+    if super::vk::gpu().is_none() {
+        eprintln!("no Vulkan device; skipping");
+        return;
+    }
+    let surfaces = || std::fs::read_to_string("/proc/self/maps").unwrap().matches("memfd:iosurface").count();
+    let dev = crate::frameworks::metal::obj::system_device();
+    let layer = rt::fresh("CAMetalLayer");
+    unsafe {
+        let queue = objc::msg_send(dev, "newCommandQueue", &[]);
+        objc::msg_send(layer, "setDevice:", &[dev]);
+        let before = surfaces();
+        for _ in 0..30 {
+            let pool = objc::pool_push_token();
+            let drawable = objc::msg_send(layer, "nextDrawable", &[]);
+            let pass = objc::msg_send(objc::class_by_name("MTLRenderPassDescriptor"), "renderPassDescriptor", &[]);
+            let color = objc::msg_send(objc::msg_send(pass, "colorAttachments", &[]), "objectAtIndexedSubscript:", &[0]);
+            objc::msg_send(color, "setTexture:", &[objc::msg_send(drawable, "texture", &[])]);
+            objc::msg_send(color, "setLoadAction:", &[2]);
+            objc::msg_send(color, "setStoreAction:", &[1]);
+            let cmd = objc::msg_send(queue, "commandBuffer", &[]);
+            let enc = objc::msg_send(cmd, "renderCommandEncoderWithDescriptor:", &[pass]);
+            objc::msg_send(enc, "endEncoding", &[]);
+            objc::msg_send(cmd, "presentDrawable:", &[drawable]);
+            objc::msg_send(cmd, "commit", &[]);
+            objc::msg_send(cmd, "waitUntilCompleted", &[]);
+            objc::pool_pop_token(pool);
+        }
+        let held = surfaces().saturating_sub(before);
+        assert!(held <= 5, "{held} frames still held after 30");
+    }
+}

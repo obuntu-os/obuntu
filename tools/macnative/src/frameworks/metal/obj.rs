@@ -1785,6 +1785,14 @@ pub fn clear_iosurface_dirty(surf: u64) {
     }
 }
 
+/// `tex_id` will never be shown again: drop its pending GPU->CPU copy, if any.
+pub fn forget_pending_copy(tex_id: u64) {
+    let Some(ts) = rt::get::<TextureState>(tex_id) else { return };
+    if ts.iosurface != 0 {
+        clear_iosurface_dirty(ts.iosurface);
+    }
+}
+
 /// Flush a batch of dirty `IOSurface` GPU textures in ONE Vulkan command buffer
 /// and ONE fence wait, eliminating per-tile `vkQueueWaitIdle` stalls during
 /// CoreAnimation compositing.

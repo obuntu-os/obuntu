@@ -541,7 +541,8 @@ fn run_in_mode(rlp: CFTypeRef, mode: CFTypeRef, seconds: f64, return_after: bool
         }
         let now = super::date::absolute_now();
         let elapsed = now - start;
-        if !forever && elapsed >= seconds {
+        // Even a zero-second run makes one pass over timers, sources and the main queue.
+        if spins > 1 && !forever && elapsed >= seconds {
             break RUN_TIMED_OUT;
         }
         emit(rlp, &name, ACT_BEFORE_TIMERS);
@@ -1545,6 +1546,23 @@ mod tests {
         if activity == ACT_BEFORE_TIMERS {
             OBS_HITS.fetch_add(1, AtomicOrdering::SeqCst);
         }
+    }
+
+    /// Apps that poll run the loop for zero seconds; due timers must still fire.
+    #[test]
+    fn a_zero_second_run_makes_one_pass() {
+        static HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        extern "C" fn hit(_: CFTypeRef, _: *mut c_void) {
+            HITS.fetch_add(1, AtomicOrdering::SeqCst);
+        }
+        let mode = default_mode();
+        let past = super::super::date::absolute_now() - 1.0;
+        unsafe {
+            let timer = cf_run_loop_timer_create(std::ptr::null(), past, 0.0, 0, 0, Some(hit), std::ptr::null());
+            cf_run_loop_add_timer(cf_run_loop_get_current(), timer, mode);
+            cf_run_loop_run_in_mode(mode, 0.0, 1);
+        }
+        assert_eq!(HITS.load(AtomicOrdering::SeqCst), 1);
     }
 
     #[test]
