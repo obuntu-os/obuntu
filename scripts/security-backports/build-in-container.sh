@@ -90,7 +90,8 @@ chown -R builder: .
 # (status 2 = every patch is already applied, which is what dpkg-source -x leaves for a source package whose patches we do not add to)
 su builder -c 'QUILT_PATCHES=debian/patches quilt push -a --fuzz=0' || [[ $? -eq 2 ]] || { gate patches fail "an Ubuntu or recipe patch does not apply"; exit 1; }
 gate patches pass "every patch applies with fuzz 0"
-su builder -c 'QUILT_PATCHES=debian/patches quilt pop -a' >/dev/null
+# (status 2 = nothing was applied: a new release rebuilt with packaging that carries no patches, such as ffmpeg's)
+su builder -c 'QUILT_PATCHES=debian/patches quilt pop -a' >/dev/null || [[ $? -eq 2 ]]
 
 {
   echo "${SRC} (${NEW_V}) resolute; urgency=medium"

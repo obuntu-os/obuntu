@@ -31,6 +31,7 @@ mkdir -p "$REPO/pool/security-backports" \
   "$REPO/dists/$SUITE/main/source"
 # Binaries plus full source (the libraries are (L)GPL: source must be offered alongside).
 cp -a "$BP"/*.deb "$BP"/*.dsc "$BP"/*.debian.tar.* "$BP"/*.orig.tar.* "$BP"/*.orig-*.tar.* "$REPO/pool/security-backports/" 2>/dev/null || true
+bash "$(dirname "${BASH_SOURCE[0]}")/restore-source-names.sh" "$REPO/pool/security-backports"
 
 cd "$REPO"
 for arch in amd64 arm64; do
@@ -39,6 +40,10 @@ for arch in amd64 arm64; do
 done
 apt-ftparchive sources pool/security-backports > "dists/$SUITE/main/source/Sources"
 gzip -9kf "dists/$SUITE/main/source/Sources"
+# The source has to be on offer with the packages built from it: stop when one is missing from the index.
+dscs=(pool/security-backports/*.dsc)
+[[ "$(grep -c '^Package: ' "dists/$SUITE/main/source/Sources")" == "${#dscs[@]}" ]] \
+  || { echo "[security-backports] a .dsc is missing from the source index (see the errors above)" >&2; exit 1; }
 
 cat > /tmp/aptftp-secbp.conf <<EOF
 APT::FTPArchive::Release {

@@ -383,6 +383,30 @@ class Routes(unittest.TestCase):
         self.assertEqual(r["route"], "manual")
         self.assertIn("not in a release of this branch", r["why"])
 
+    MBOX = ("From " + "a" * 40 + " Mon Sep 17 00:00:00 2001\nFrom: X <x@y>\nSubject: [PATCH 1/2] lib/x: bound the\n count\n\nbody\n---\n"
+            "From " + "b" * 40 + " Mon Sep 17 00:00:00 2001\nSubject: [PATCH 2/2] lib/x: new feature\n\n---\n")
+
+    def test_fix_found_by_title_when_debian_fixed_it_in_another_branch(self):
+        base = fake_fetch({"CVE-2026-1": TRACKER.format(v="9.1-3")}, {}, {"https://x/p-1.2.4.tar.gz"})
+        page1 = [{"sha": f"{i:040x}", "commit": {"message": f"other {i}"}} for i in range(100)]
+        page2 = [{"sha": "c" * 40, "commit": {"message": "lib/x: bound the count\n\nSigned-off-by: X"}}]
+
+        def fetch(url):
+            if "/compare/" in url:
+                return json.dumps({"total_commits": 101, "commits": page2 if url.endswith("&page=2") else page1}).encode()
+            return self.MBOX.encode() if url.endswith("/pulls/7.patch") else base(url)
+        r = routes.plan_route("p", {"CVE-2026-1": ["https://code.x.org/o/p/pulls/7.patch"]}, "1.2.1", fetch_fn=fetch,
+                              tags_fn=lambda x: self.tags, cfgs=CFG)
+        self.assertEqual((r["route"], r["target"], r["uncovered_cves"]), ("point-release", "1.2.4", []))
+        self.assertIn("bound the count", r["cves"]["CVE-2026-1"]["by"])
+        self.assertIn("new feature", r["review"][0])                     # the part that is missing is shown to a person
+
+    def test_a_fix_that_is_not_in_the_release_is_not_claimed(self):
+        msgs = [("d" * 40, "something else\n\n(cherry picked from commit " + "e" * 40 + ")")]
+        self.assertEqual(routes.fixes_in_release(["https://github.com/o/p/commit/" + "e" * 40], msgs, None)[0], ["e" * 9])
+        found, absent = routes.fixes_in_release(["https://code.x.org/o/p/pulls/7.patch"], msgs, lambda u: self.MBOX.encode())
+        self.assertEqual((found, len(absent)), ([], 2))
+
     def test_unconfigured_and_no_newer(self):
         self.assertEqual(routes.plan_route("zzz", {}, "1", cfgs=CFG)["route"], "manual")
         r = routes.plan_route("p", {"CVE-2026-1": []}, "1.2.4", fetch_fn=fake_fetch({}, {}, set()), tags_fn=lambda x: self.tags, cfgs=CFG)
@@ -409,6 +433,56 @@ class Routes(unittest.TestCase):
                 continue
             self.assertTrue(cfg.get("why_not") or cfg.get("tarball"), src)
             self.assertIn("{v}", cfg["tag"], src)
+
+
+class UbuntuTracker(unittest.TestCase):
+    TEXT = """References:
+ https://github.com/evil/poc/commit/1111111111
+Patches_other:
+ upstream: https://github.com/o/other/commit/2222222222
+Patches_qt6-base:
+ upstream: https://github.com/qt/qtbase/commit/3e7d4da8138f8f86c169e41aa75afd32c920458c (6.12)
+ upstream: https://code.x.org/o/p/pulls/22365
+ upstream: https://github.com/pypa/pip/pull/13870
+ debdiff: https://launchpad.net/x/commit/3333333333
+upstream_qt6-base: released (6.12.1)
+"""
+
+    def setUp(self):
+        s = importlib.util.spec_from_file_location("watch", os.path.join(HERE, "watch.py"))
+        self.w = importlib.util.module_from_spec(s)
+        s.loader.exec_module(self.w)
+
+    def test_only_this_packages_upstream_fixes(self):
+        self.assertEqual(self.w.tracker_patches(self.TEXT, "qt6-base"), [
+            "https://github.com/qt/qtbase/commit/3e7d4da8138f8f86c169e41aa75afd32c920458c",
+            "https://code.x.org/o/p/pulls/22365.patch", "https://github.com/pypa/pip/pull/13870.patch"])
+        self.assertEqual(self.w.tracker_patches("Patches_a:\nupstream_a: needed\n", "a"), [])
+
+    def test_references_only_count_for_the_projects_own_repository(self):
+        text = """References:
+ https://github.com/evil/poc/commit/1111111111
+ https://code.ffmpeg.org/FFmpeg/FFmpeg/issues/21583
+ https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/23657
+Patches_ffmpeg:
+upstream_ffmpeg: released (9.0)
+"""
+        own = self.w.own_repositories("ffmpeg")
+        self.assertEqual(self.w.tracker_patches(text, "ffmpeg", own), ["https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/23657.patch"])
+        self.assertEqual(self.w.tracker_patches(text, "ffmpeg"), [])
+
+    def test_the_same_commit_is_listed_once(self):
+        full = "https://github.com/o/p/commit/" + "a" * 40
+        self.assertEqual(self.w.merge_fixes([full], ["https://github.com/o/p/commit/" + "a" * 10], [full + "", "https://x/pulls/1.patch"]),
+                         [full, "https://x/pulls/1.patch"])
+
+    def test_known_fixes_file(self):
+        for cve, entry in self.w.known_fixes().items():
+            self.assertRegex(cve, r"^CVE-\d{4}-\d+$")
+            self.assertTrue(entry["why"])
+            for source, urls in entry.items():
+                if source != "why":
+                    self.assertTrue(urls and all(self.w.COMMIT_URL.fullmatch(u) for u in urls), cve)
 
 
 class PatchVersionScheme(unittest.TestCase):

@@ -163,7 +163,7 @@
 
     var opts = {
       x86: ["obuntu-26.04.1-amd64.iso", "Download Obuntu (PC)", "Obuntu Intel & AMD 64-bit ISO. Pick another build below if you need ARM64 or Apple silicon."],
-      mac: ["obuntu-26.04.1-arm64.iso", "Download Obuntu (Mac)", "Obuntu ARM64 ISO for Apple silicon VMs, or use the 109 KB native Try Obuntu Mac app above."],
+      mac: ["obuntu-26.04.1-arm64.iso", "Download Obuntu (Mac)", "Obuntu ARM64 ISO for Apple silicon VMs, or use the 109 KB native Try Obuntu Mac app below."],
       arm: ["obuntu-26.04.1-arm64.iso", "Download Obuntu (ARM64)", "Obuntu for 64-bit UEFI ARM laptops, servers and VMs."]
     }[kind];
 
