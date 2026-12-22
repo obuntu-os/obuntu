@@ -555,13 +555,13 @@ for f in launch.sh obuntu-installer-gui; do
     && pass "${f} stages programs outside /run" || fail "${f}: RUN_DIR must not be on a noexec mount such as /run"
 done
 bash -n "${ROOT_DIR}/iso/installer/obuntu-installer-gui" && pass "iso/installer/obuntu-installer-gui parses" || fail "obuntu-installer-gui syntax"
-bash "${PROV}" --print-packages amd64 all live-gui | grep -qx 'cage' \
-  && bash "${PROV}" --print-packages amd64 all all | grep -qx 'cage' \
-  && ! bash "${PROV}" --print-packages amd64 all core | grep -qx 'cage' \
+grep -qx 'cage' <<<"$(bash "${PROV}" --print-packages amd64 all live-gui)" \
+  && grep -qx 'cage' <<<"$(bash "${PROV}" --print-packages amd64 all all)" \
+  && ! grep -qx 'cage' <<<"$(bash "${PROV}" --print-packages amd64 all core)" \
   && pass "cage is bundled ONLY in ISO offline pool (live-gui), never in target core" \
   || fail "cage tier mismatch in --print-packages"
 for p in quickshell qt6-wayland python3; do
-  bash "${PROV}" --print-packages amd64 all core | grep -qx "$p" \
+  grep -qx "$p" <<<"$(bash "${PROV}" --print-packages amd64 all core)" \
     || fail "ISO offline pool missing ${p}"
 done
 pass "quickshell, qt6-wayland & python3 present for offline live ISO GUI"

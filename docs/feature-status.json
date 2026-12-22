@@ -614,7 +614,10 @@
       "name": "Obuntu without a desktop",
       "description": "A second, smaller ISO (obuntu-server-26.04.1) for servers, small machines and terminal users: the same Ubuntu base, encryption, updates, firewall, privacy settings and command-line tools, with no Hyprland, shell, sound or graphics packages. The text installer asks whether to allow remote sign-in (SSH) and is off unless you say yes; wrong password guesses are blocked. ARM64 is built but not tested.",
       "area": "Install",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-22",
+      "hardware": "obuntu-vm",
+      "verified": "Installed from the ISO in the test VM with and without internet: no desktop packages, snaps or failed services; network up; firewall, fail2ban, AppArmor and auditd running. Signed in over SSH with a password; an address that kept guessing wrong was blocked and could sign in again after an unban. ARM64, Wi-Fi and disk encryption not tested on this edition."
     },
     {
       "id": "install-alongside",
