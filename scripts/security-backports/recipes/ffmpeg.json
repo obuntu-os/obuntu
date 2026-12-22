@@ -1,7 +1,7 @@
 {
   "source": "ffmpeg",
-  "status": "trial",
-  "approved_by": "",
+  "status": "approved",
+  "approved_by": "owner via PR #205",
   "archive_version": "7:8.0.1-3ubuntu2",
   "anchor_esm_version": "7:8.0.1-3ubuntu2+esm1",
   "respin": 1,
