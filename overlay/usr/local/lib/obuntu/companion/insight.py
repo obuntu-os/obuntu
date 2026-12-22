@@ -49,7 +49,7 @@ def send_question(pack: dict[str, Any], text: str) -> dict[str, Any]:
     """`obuntu-ai explain --send`, exactly what the desktop card runs on Send: the AI policy decides again there."""
     ex = _explain()
     ex.save_pack(pack)
-    _rc, out = in_own_unit(["obuntu-ai", "explain", "--send", pack["id"], "--stdin", "--json"], text, timeout=300)
+    _rc, out = in_own_unit(["obuntu-ai", "explain", "--send", pack["id"], "--stdin", "--json"], text, timeout=400)
     try:
         r = json.loads(out.strip().splitlines()[-1])
         return r if isinstance(r, dict) else {"ok": False}

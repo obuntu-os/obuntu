@@ -265,5 +265,26 @@ class Files(unittest.TestCase):
                     ex.load_pack(bad)
 
 
+class NamedService(unittest.TestCase):
+    """A service named in the problem brings its own last words, also one in your session, also from yesterday."""
+
+    def test_its_log_is_part_of_the_question(self):
+        asked = []
+
+        def runner(argv):
+            asked.append(argv)
+            return "Dec 22 notes[1]: size=0 is wrong\n-- No entries --\n" if "--user" in argv and "notes.service" in argv else ""
+        p = ex.build_pack("task", "", title="notes.service failed", component="notes.service", runner=runner, names=[])
+        self.assertIn("size=0 is wrong", ex.render(p))
+        self.assertFalse(any("--since" in a for a in asked))
+
+    def test_no_answer_is_not_an_answer(self):
+        for said, word in (("[AI unavailable: ollama: timed out]\nLocal AI: ...", "too long"), ("[AI unavailable: x]", "did not answer"), ("", "did not answer")):
+            with unittest.mock.patch.object(ex, "route_note", lambda cfg=None: {"ok": True, "local": True, "provider": "p", "model": None}):
+                r = ex.send("why", {}, infer=lambda *a, **k: (said, "none"))
+            self.assertFalse(r["ok"])
+            self.assertIn(word, r["error"])
+
+
 if __name__ == "__main__":
     unittest.main()

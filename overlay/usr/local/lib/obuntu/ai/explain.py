@@ -253,6 +253,19 @@ def journal_lines(units: list[str], component: str, runner: Callable[[list[str]]
     return "\n".join(out)
 
 
+def unit_log(title: str, body: str, component: str, runner: Callable[[list[str]], str] = _run) -> str:
+    """What the services named in the problem last said, system-wide or in your own session, however long ago that was."""
+    out: list[str] = []
+    for u in list(dict.fromkeys(re.findall(r"(?<![\w/])[A-Za-z0-9@_][A-Za-z0-9@_.:-]{1,78}\.service\b", "\n".join((component or "", title or "", body or "")))))[:2]:
+        for scope in ([], ["--user"]):
+            got = [ln for ln in runner(["journalctl", *scope, "-u", u, "-n", str(CAP_JOURNAL_LINES), "--no-pager", "-o", "short"]).splitlines()
+                   if ln.strip() and not ln.startswith("-- ")]
+            if got:
+                out += got
+                break
+    return "\n".join(out)
+
+
 def find_check(check_id: str, diag_file: pathlib.Path = DIAG_FILE) -> dict[str, Any] | None:
     try:
         data = json.loads(pathlib.Path(diag_file).read_text())
@@ -333,7 +346,9 @@ def build_pack(kind: str, ident: str = "", *, title: str = "", body: str = "", c
     add("Where it came from", ("App: " + component) if foreign else component, chars=CAP_COMPONENT)
     add("Recent output", log, CAP_OUTPUT_LINES, CAP_OUTPUT_CHARS)
     add("Check result", check_text, chars=CAP_CHECK)
-    jr = journal_lines(units, component, runner, app=foreign)
+    ul = unit_log(title, body, component, runner) if kind != "check" else ""
+    add("Log of the service", ul, CAP_JOURNAL_LINES, CAP_JOURNAL_CHARS)
+    jr = "" if ul else journal_lines(units, component, runner, app=foreign)
     add(f"System log (last {JOURNAL_MINUTES} min)", jr, CAP_JOURNAL_LINES, CAP_JOURNAL_CHARS)
     # Total cap: trim the biggest sections (the end of a log is kept) until it fits
     while sum(len(s["text"]) for s in sections) > CAP_TOTAL:
@@ -443,7 +458,7 @@ def preview(pack: dict[str, Any], cfg: dict[str, Any] | None = None) -> dict[str
 SYSTEM_PROMPT = ("You are Obuntu's helper on Ubuntu 26.04 LTS + Hyprland. The user pressed 'Ask AI' on a problem. "
                  "Explain in plain words what went wrong, then give the safest fix as short numbered steps. "
                  "Prefer Obuntu's menu/panel actions; give a shell command only if needed, and never a destructive one. "
-                 "Names and addresses in the context are hidden on purpose.")
+                 "Names and addresses in the context are hidden on purpose. At most 120 words.")
 
 
 def send(text: str, cfg: dict[str, Any] | None = None, infer: Callable[..., tuple[str, str]] | None = None) -> dict[str, Any]:
@@ -455,6 +470,10 @@ def send(text: str, cfg: dict[str, Any] | None = None, infer: Callable[..., tupl
     if not r["ok"]:
         return {"ok": False, "error": r["note"], "route": r}
     clean = redact(text)[:CAP_TOTAL + 400]
-    fn = infer or (lambda p, s, **kw: ap.chat_complete([{"role": "user", "content": p}], system_prompt=s, cfg=cfg, task="explain", **kw))
+    fn = infer or (lambda p, s, **kw: ap.chat_complete([{"role": "user", "content": p}], system_prompt=s, cfg=cfg, task="explain", timeout=300, think=False, max_tokens=500, **kw))
     ans, backend = fn(clean, SYSTEM_PROMPT, role="default", provider=r["provider"], model=r["model"])
+    if not (ans or "").strip() or ans.startswith("[AI unavailable"):          # its long help text is no answer
+        slow = "timed out" in (ans or "")
+        return {"ok": False, "route": r, "error": "The AI took too long: this computer is very busy. Try again in a while." if slow
+                else "The AI did not answer. Look in the AI Hub whether it is ready."}
     return {"ok": True, "backend": backend, "response": ans, "route": r, "sent_chars": len(clean)}
