@@ -45,6 +45,10 @@ FloatingWindow {
 
     // Install-only storage & account fields
     property string diskPath: ""
+    // "erase" (whole drive) or "alongside" (free space only). Any change of drive goes back to
+    // "erase", which still needs ERASE typed, so a stale "alongside" can't carry over.
+    property string installMode: "erase"
+    onDiskPathChanged: wiz.installMode = "erase"
     property bool encryptDisk: true
     property string filesystem: "ext4"
     property string realname: ""
@@ -304,6 +308,32 @@ FloatingWindow {
         return wiz.browser;
     }
 
+    function alongsideInfo() {
+        for (const d of wiz.disksList) if (d.path === wiz.diskPath) return d.alongside || ({});
+        return ({});
+    }
+
+    // What someone should know before erasing: Windows is here, or the drive couldn't be read.
+    function eraseNote() {
+        const a = alongsideInfo();
+        if (a.unreadable === true)
+            return "This drive could not be read, so the installer can't tell whether Windows or your files are on it.";
+        if (a.windows === true)
+            return a.available === true
+                ? "Windows is on this drive. To keep it, go back and choose Install alongside."
+                : "Windows is on this drive and can't be kept as things are. " + (a.reason || "");
+        return "";
+    }
+
+    function setInstallMode(m) {
+        if (m === "alongside" && alongsideInfo().available === true) {
+            wiz.installMode = "alongside";
+            wiz.filesystem = "ext4";   // Btrfs needs the whole drive
+        } else {
+            wiz.installMode = "erase";
+        }
+    }
+
     function installValidationErrors() {
         if (wiz.mode !== "install") return [];
         const errs = [];
@@ -315,11 +345,17 @@ FloatingWindow {
         return errs;
     }
 
+    // The install button sits where Next was, so the second click of a double-click on Next would start
+    // the install before the review was seen. It wakes up a moment after the page opens.
+    property bool stepSettled: false
+    onStepIndexChanged: { wiz.stepSettled = false; settleTimer.restart(); }
+    Timer { id: settleTimer; interval: 1200; running: true; onTriggered: wiz.stepSettled = true }
+
     function canSubmit() {
         if (wiz.busy) return false;
         if (wiz.mode === "install") {
             if (installValidationErrors().length > 0) return false;
-            if (!wiz.dryRun && wiz.outputPath === "" && wiz.eraseConfirm.trim() !== "ERASE") return false;
+            if (wiz.installMode !== "alongside" && !wiz.dryRun && wiz.outputPath === "" && wiz.eraseConfirm.trim() !== "ERASE") return false;
         }
         return true;
     }
@@ -354,6 +390,7 @@ FloatingWindow {
                 disk: wiz.diskPath.trim(),
                 encrypt: wiz.encryptDisk,
                 filesystem: wiz.filesystem,
+                install_mode: wiz.installMode,
                 realname: wiz.realname.trim(),
                 username: wiz.username.trim(),
                 hostname: wiz.hostname.trim(),
@@ -1033,7 +1070,7 @@ FloatingWindow {
                             Layout.fillWidth: true
                             spacing: Theme.space3
 
-                            ObSection { text: "Target drive (whole disk will be erased)" }
+                            ObSection { text: "Target drive" }
                             Repeater {
                                 model: wiz.disksList
                                 delegate: OptionCard {
@@ -1041,8 +1078,6 @@ FloatingWindow {
                                     icon: "󰋊"
                                     title: modelData.path
                                     summary: modelData.label
-                                    badge: "Whole drive"
-                                    badgeTone: "warn"
                                     selected: wiz.diskPath === modelData.path
                                     onClicked: wiz.diskPath = modelData.path
                                 }
@@ -1064,6 +1099,33 @@ FloatingWindow {
                                 onTextChanged: wiz.diskPath = text
                             }
 
+                            ObSection { text: "How to use this drive" }
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: 2
+                                columnSpacing: Theme.space2
+                                OptionCard {
+                                    icon: "󰋊"
+                                    title: "Install alongside"
+                                    badge: "Keeps Windows & files"
+                                    summary: wiz.alongsideInfo().available === true
+                                             ? "Uses the " + wiz.alongsideInfo().free_label + " of free space. Nothing on the drive is erased."
+                                             : (wiz.alongsideInfo().reason || "Not available on this drive.")
+                                    enabled_: wiz.alongsideInfo().available === true
+                                    selected: wiz.installMode === "alongside"
+                                    onClicked: wiz.setInstallMode("alongside")
+                                }
+                                OptionCard {
+                                    icon: "󰆴"
+                                    title: "Erase the whole drive"
+                                    badge: "Deletes everything"
+                                    badgeTone: "warn"
+                                    summary: "Removes every file and operating system on it, including Windows."
+                                    selected: wiz.installMode === "erase"
+                                    onClicked: wiz.setInstallMode("erase")
+                                }
+                            }
+
                             ObSection { text: "Encryption & filesystem" }
                             Rectangle {
                                 Layout.fillWidth: true
@@ -1081,7 +1143,7 @@ FloatingWindow {
                                         Layout.fillWidth: true
                                         spacing: Theme.space1
                                         Text {
-                                            text: "LUKS2 full-disk encryption"
+                                            text: "LUKS2 encryption"
                                             color: Theme.c.fg
                                             font.family: Theme.font
                                             font.pixelSize: Theme.text
@@ -1098,7 +1160,7 @@ FloatingWindow {
                                     }
                                     ObToggle {
                                         checked: wiz.encryptDisk
-                                        label: "LUKS2 full-disk encryption"
+                                        label: "LUKS2 encryption"
                                         onToggled: wiz.encryptDisk = !wiz.encryptDisk
                                     }
                                 }
@@ -1120,7 +1182,10 @@ FloatingWindow {
                                     icon: "󰁯"
                                     title: "Btrfs + Snapper"
                                     badge: "Snapshots"
-                                    summary: "Bootable snapshots to roll back bad updates from GRUB."
+                                    summary: wiz.installMode === "alongside"
+                                             ? "Needs the whole drive, so it can't be used alongside."
+                                             : "Bootable snapshots to roll back bad updates from GRUB."
+                                    enabled_: wiz.installMode !== "alongside"
                                     selected: wiz.filesystem === "btrfs"
                                     onClicked: wiz.filesystem = "btrfs"
                                 }
@@ -1263,6 +1328,7 @@ FloatingWindow {
                                             ];
                                             if (wiz.mode === "install") {
                                                 rows.push({ k: "Target drive", v: wiz.diskPath || "(not selected)" });
+                                                rows.push({ k: "Drive use", v: wiz.installMode === "alongside" ? "Alongside existing systems (free space only)" : "Erase the whole drive" });
                                                 rows.push({ k: "Storage", v: (wiz.filesystem === "btrfs" ? "Btrfs + Snapper" : "ext4 on LVM") + " • " + (wiz.encryptDisk ? "LUKS2 encrypted" : "Unencrypted") });
                                                 rows.push({ k: "Account", v: (wiz.username || "(unset)") + "@" + (wiz.hostname || "obuntu") });
                                                 rows.push({ k: "Region", v: "Keyboard: " + wiz.keyboardCode + "  •  Timezone: " + wiz.timezone });
@@ -1297,9 +1363,21 @@ FloatingWindow {
                                 }
                             }
 
+                            Text {
+                                visible: wiz.mode === "install" && wiz.installMode === "alongside"
+                                Layout.fillWidth: true
+                                text: "Existing partitions on " + wiz.diskPath + " are kept. Before you continue: save Windows' BitLocker recovery key (aka.ms/myrecoverykey) if it has one. Windows may ask for it, possibly each time it's started from the boot menu. \"Restart into Windows\" in Obuntu's power menu avoids that. Also turn off Fast Startup in Windows and shut it down fully, or its drive isn't safe to use from Obuntu."
+                                color: Theme.c.fg
+                                font.family: Theme.font
+                                font.pixelSize: Theme.text
+                                wrapMode: Text.WordWrap
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: text
+                            }
+
                             // Disk wipe warning in Install mode
                             Rectangle {
-                                visible: wiz.mode === "install"
+                                visible: wiz.mode === "install" && wiz.installMode !== "alongside"
                                 Layout.fillWidth: true
                                 implicitHeight: warnCol.implicitHeight + 2 * Theme.space3
                                 radius: Theme.radius
@@ -1314,11 +1392,22 @@ FloatingWindow {
                                     spacing: Theme.space2
                                     Text {
                                         Layout.fillWidth: true
-                                        text: "Warning: ALL DATA ON " + (wiz.diskPath || "THE SELECTED DRIVE") + " WILL BE PERMANENTLY ERASED."
+                                        text: "Warning: ALL DATA ON " + (wiz.diskPath || "THE SELECTED DRIVE") + (wiz.alongsideInfo().windows === true ? ", INCLUDING WINDOWS," : "") + " WILL BE PERMANENTLY ERASED."
                                         color: Theme.redText
                                         font.family: Theme.font
                                         font.pixelSize: Theme.text
                                         font.weight: Font.DemiBold
+                                        wrapMode: Text.WordWrap
+                                        Accessible.role: Accessible.AlertMessage
+                                        Accessible.name: text
+                                    }
+                                    Text {
+                                        visible: text !== ""
+                                        Layout.fillWidth: true
+                                        text: wiz.eraseNote()
+                                        color: Theme.c.fg
+                                        font.family: Theme.font
+                                        font.pixelSize: Theme.text
                                         wrapMode: Text.WordWrap
                                         Accessible.role: Accessible.AlertMessage
                                         Accessible.name: text
@@ -1413,9 +1502,10 @@ FloatingWindow {
                             visible: wiz.currentStepId === "review"
                             text: wiz.busy
                                   ? "Working…"
-                                  : (wiz.mode === "install" ? "Erase & Install Obuntu" : "Apply Changes")
-                            kind: wiz.mode === "install" ? "danger" : "primary"
-                            enabled_: wiz.canSubmit()
+                                  : (wiz.mode !== "install" ? "Apply Changes"
+                                     : wiz.installMode === "alongside" ? "Install Alongside" : "Erase & Install Obuntu")
+                            kind: wiz.mode === "install" && wiz.installMode !== "alongside" ? "danger" : "primary"
+                            enabled_: wiz.stepSettled && wiz.canSubmit()
                             onClicked: wiz.submit()
                         }
                     }
@@ -1446,6 +1536,7 @@ FloatingWindow {
             if (key === "disk") wiz.diskPath = val;
             else if (key === "encrypt") wiz.encryptDisk = (val === "true" || val === "1");
             else if (key === "filesystem") wiz.filesystem = val;
+            else if (key === "install_mode") wiz.setInstallMode(val);
             else if (key === "realname") wiz.realname = val;
             else if (key === "username") wiz.username = val;
             else if (key === "hostname") wiz.hostname = val;

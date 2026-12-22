@@ -2667,6 +2667,14 @@
           "action": "systemctl reboot"
         },
         {
+          "id": "sys_windows",
+          "icon": "󰖳",
+          "label": "Restart into Windows",
+          "keywords": "dual boot bitlocker",
+          "action": "obuntu-restart-windows",
+          "when": "obuntu-restart-windows ready"
+        },
+        {
           "id": "sys_bios",
           "icon": "󰘚",
           "label": "Restart to firmware settings (BIOS / UEFI)",

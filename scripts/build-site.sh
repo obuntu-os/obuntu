@@ -23,6 +23,9 @@ UNKERNEL_VERSION="0.3.0-261211-8c60aa6"
 XTERM_VERSION="6.0.0"
 XTERM_FIT_VERSION="0.11.0"
 
+# The committed pages can carry an old total after two pull requests merged; publish the right one.
+python3 "$ROOT_DIR/scripts/gen-feature-status.py"
+
 mkdir -p "$OUT/try/vendor" "$CACHE"
 cp "$ROOT_DIR/site/index.html" "$ROOT_DIR/site/style.css" "$ROOT_DIR/site/theme.js" \
   "$ROOT_DIR/site/coi-serviceworker.js" "$ROOT_DIR/site/_headers" \

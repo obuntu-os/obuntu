@@ -23,8 +23,11 @@ elif a[:1] == ["center"] and "--json" in a:
     checks.append(ok("CE-04", "Enabled") if scene != "action" else bad("CE-04", "The firewall is off", "Disabled"))
     diag = {"checks": checks, "pending_security": 5, "pending_total": 11, "pending_security_pkgs": ["libkrb5-3", "krb5-locales"],
             "reboot_required": scene == "reboot",
-            "vulnscan": {"pro_only": {"suite_enabled": True, "open": [{"usn": "USN-8469-1", "source": "ffmpeg", "state": "no-backport-yet", "cves": 1},
-                                                                         {"usn": "USN-8470-1", "source": "qt6-base", "state": "no-backport-yet", "cves": 3}]}}}
+            "vulnscan": {"pro_only": {"suite_enabled": True, "open": [
+                {"usn": "USN-8469-1", "source": "ffmpeg", "state": "no-backport-yet", "cves": 1,
+                 "progress": {"state": "in-review", "note": "Obuntu's backport is built and tested; it waits for review"}},
+                {"usn": "USN-8470-1", "source": "qt6-base", "state": "no-backport-yet", "cves": 3, "confined_by": None,
+                 "progress": {"state": "no-public-fix", "note": "no public fix exists yet for CVE-2026-124650; Ubuntu Pro uses its own, unpublished patch"}}]}}}
     mw = {"mode": "full", "quarantine_count": 0, "last_rootkit": {"warnings": 0, "explained": [
         {"level": "expected", "title": "New user account 'clamav'", "text": "Obuntu's malware scanner (ClamAV) made it when malware protection was turned on.", "detail": []}]}}
     tv = {"installed": True, "critical": 0, "high": 0, "kev": 0, "unfixable_critical_high": 443, "timestamp": "2026-12-15T12:58"}
