@@ -278,6 +278,11 @@ class NamedService(unittest.TestCase):
         self.assertIn("size=0 is wrong", ex.render(p))
         self.assertFalse(any("--since" in a for a in asked))
 
+    def test_the_form_becomes_a_readable_answer(self):
+        self.assertEqual(ex.from_form('{"what_went_wrong": "Size is 0.", "steps": ["1. Open `a`", "", "Set it"]}'), "Size is 0.\n\n1. Open `a`\n2. Set it")
+        for other in ("Just words", '{"x": 1}', "{broken"):
+            self.assertEqual(ex.from_form(other), other)
+
     def test_no_answer_is_not_an_answer(self):
         for said, word in (("[AI unavailable: ollama: timed out]\nLocal AI: ...", "too long"), ("[AI unavailable: x]", "did not answer"), ("", "did not answer")):
             with unittest.mock.patch.object(ex, "route_note", lambda cfg=None: {"ok": True, "local": True, "provider": "p", "model": None}):

@@ -461,6 +461,21 @@ SYSTEM_PROMPT = ("You are Obuntu's helper on Ubuntu 26.04 LTS + Hyprland. The us
                  "Names and addresses in the context are hidden on purpose. At most 120 words.")
 
 
+# Small local models think out loud when they may write freely: a form to fill in keeps the answer short and to the point
+FORM = {"type": "object", "additionalProperties": False, "required": ["what_went_wrong", "steps"], "properties": {
+    "what_went_wrong": {"type": "string", "maxLength": 320}, "steps": {"type": "array", "maxItems": 5, "items": {"type": "string", "maxLength": 200}}}}
+
+
+def from_form(ans: str) -> str:
+    """The filled-in form as Markdown; anything else as it is."""
+    try:
+        d = json.loads(ans[ans.index("{"):ans.rindex("}") + 1])
+        what, steps = str(d["what_went_wrong"]).strip(), [re.sub(r"^\s*(?:\d+[.)]|[-*])\s+", "", str(x)).strip() for x in d["steps"]]
+    except (ValueError, KeyError, TypeError):
+        return ans
+    return "\n\n".join(x for x in (what, "\n".join("%d. %s" % (i, x) for i, x in enumerate((x for x in steps if x), 1))) if x)
+
+
 def send(text: str, cfg: dict[str, Any] | None = None, infer: Callable[..., tuple[str, str]] | None = None) -> dict[str, Any]:
     """Send the (possibly edited) text. Redacts and caps it again, because the user could have
     typed a secret into it, then asks the first provider the policy allows: no fallback to another."""
@@ -470,10 +485,12 @@ def send(text: str, cfg: dict[str, Any] | None = None, infer: Callable[..., tupl
     if not r["ok"]:
         return {"ok": False, "error": r["note"], "route": r}
     clean = redact(text)[:CAP_TOTAL + 400]
-    fn = infer or (lambda p, s, **kw: ap.chat_complete([{"role": "user", "content": p}], system_prompt=s, cfg=cfg, task="explain", timeout=300, think=False, max_tokens=500, **kw))
+    fn = infer or (lambda p, s, **kw: ap.chat_complete([{"role": "user", "content": p}], system_prompt=s, cfg=cfg, task="explain", timeout=300, max_tokens=500 if r["local"] else None,
+                                                                    **({"think": False, "json_schema": FORM} if r["local"] else {}), **kw))
     ans, backend = fn(clean, SYSTEM_PROMPT, role="default", provider=r["provider"], model=r["model"])
     if not (ans or "").strip() or ans.startswith("[AI unavailable"):          # its long help text is no answer
         slow = "timed out" in (ans or "")
         return {"ok": False, "route": r, "error": "The AI took too long: this computer is very busy. Try again in a while." if slow
                 else "The AI did not answer. Look in the AI Hub whether it is ready."}
+    ans = from_form(ans) if r["local"] else ans
     return {"ok": True, "backend": backend, "response": ans, "route": r, "sent_chars": len(clean)}
