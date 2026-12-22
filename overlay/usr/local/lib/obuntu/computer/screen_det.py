@@ -83,27 +83,34 @@ def decode(heat_logits: Any, size: Any, offset: Any, *, stride: int, thresh: flo
     """CenterNet decode, same maths as tools/training/screen/detect.py:decode, for one image.
     heat_logits (C,H,W), size (2,H,W) log w/h in stride units, offset (2,H,W).
     Returns [(x1, y1, x2, y2, class, score)] in model-input pixels, best first."""
+    import math
+
     import numpy as np
-    hm = 1.0 / (1.0 + np.exp(-np.asarray(heat_logits, dtype=np.float32)))
-    C, H, W = hm.shape
-    pad = np.pad(hm, ((0, 0), (1, 1), (1, 1)), constant_values=-1.0)
-    win = np.max(np.stack([pad[:, dy:dy + H, dx:dx + W] for dy in range(3) for dx in range(3)]), axis=0)
-    hm = np.where(hm == win, hm, 0.0)               # 3x3 max-pool peak keep
-    flat = hm.reshape(-1)
-    k = min(k, flat.size)
-    idx = np.argpartition(-flat, k - 1)[:k]
-    idx = idx[np.argsort(-flat[idx])]
+    logits = np.asarray(heat_logits, dtype=np.float32)
+    C, H, W = logits.shape
+
+    def prob(v: Any) -> Any:
+        return 1.0 / (1.0 + np.exp(-v))
+    # Only the few cells near or above the threshold can be a result, so the 3x3 peak test runs on those alone.
+    t = min(max(float(thresh), 1e-6), 1 - 1e-6)
+    c, y, x = np.nonzero(logits > math.log(t / (1 - t)) - 1e-3)
+    score = prob(logits[c, y, x])
+    around = np.full((len(c), 9), -1.0, dtype=np.float32)
+    for n, (dy, dx) in enumerate((dy, dx) for dy in (-1, 0, 1) for dx in (-1, 0, 1)):
+        ny, nx = y + dy, x + dx
+        ok = (ny >= 0) & (ny < H) & (nx >= 0) & (nx < W)
+        around[ok, n] = prob(logits[c[ok], ny[ok], nx[ok]])
+    peak = (score > thresh) & (score >= around.max(axis=1, initial=-1.0))
+    c, y, x, score = c[peak], y[peak], x[peak], score[peak]
+    best = np.argsort(-score, kind="stable")[:k]
     wh = np.asarray(size, dtype=np.float32).reshape(2, -1)
     off = np.asarray(offset, dtype=np.float32).reshape(2, -1)
     out = []
-    for i in idx:
-        s = float(flat[i])
-        if s <= thresh:
-            break
-        cls, pix = divmod(int(i), H * W)
-        y, x = divmod(pix, W)
+    for i in best:
+        s, cls, cy0, cx0 = float(score[i]), int(c[i]), int(y[i]), int(x[i])
+        pix = cy0 * W + cx0
         bw, bh = float(np.exp(wh[0, pix]) * stride), float(np.exp(wh[1, pix]) * stride)
-        cx, cy = (x + float(off[0, pix])) * stride, (y + float(off[1, pix])) * stride
+        cx, cy = (cx0 + float(off[0, pix])) * stride, (cy0 + float(off[1, pix])) * stride
         out.append((cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2, cls, s))
     return out
 
@@ -129,12 +136,15 @@ def _iou(a: tuple, b: tuple) -> float:
 def to_elements(dets: list[tuple[float, float, float, float, int, float]], *, scale: float, origin: Rect,
                 classes: list[str], text_els: list[UIElement] | None = None,
                 existing: list[UIElement] | None = None, limit: int = MAX_DETECTIONS,
-                reader: Callable[[float, float, float, float], str] | None = None) -> list[UIElement]:
+                reader: Callable[[float, float, float, float], str] | None = None,
+                read_map: Callable[..., Any] = map) -> list[UIElement]:
     """Detections (model pixels) -> UIElements in desktop coordinates. A detection that contains an
     OCR phrase takes its words as the name; boxes already covered by an accessibility/OCR element of
     the same place are skipped. A box with no OCR words is handed to `reader` (model-pixel box -> text,
-    Obuntu's own text reader) when given, at most MAX_READS per screen."""
+    Obuntu's own text reader) when given, at most MAX_READS per screen.
+    `read_map` runs the readings (a thread pool's map reads several boxes at once); the result is the same."""
     out: list[UIElement] = []
+    todo: list[tuple[Rect, str, str, float, tuple[float, float, float, float] | None]] = []
     text_els = text_els or []
     existing = existing or []
     reads = 0
@@ -148,16 +158,23 @@ def to_elements(dets: list[tuple[float, float, float, float, int, float]], *, sc
             continue
         words = [t.name for t in text_els if _inside(t.rect, r)]
         name = " ".join(words)[:80]
+        read = None
         if not name and reader is not None and cls != "icon" and reads < MAX_READS and screen_ocr.one_line(x2 - x1, y2 - y1):
             reads += 1
-            name = reader(x1, y1, x2, y2)[:80]
-        if cls in ("text", "other", "image") and not name:
-            continue                     # unnamed non-controls only add noise for the planner
-        out.append(UIElement(id=f"d{len(out) + 1}", role=ROLE.get(cls, "panel"), name=name or f"({cls})",
-                             rect=r, source="detector", clickable=cls in CLICKABLE,
-                             editable=cls == "text_field", score=round(s, 3)))
-        if len(out) >= limit:
-            break
+            read = (x1, y1, x2, y2)
+        todo.append((r, cls, name, s, read))
+    # Never more at a time than elements still wanted, so no box is read that one-by-one reading would have skipped.
+    while todo and len(out) < limit:
+        part, todo = todo[:limit - len(out)], todo[limit - len(out):]
+        texts = iter(list(read_map(lambda b: reader(*b), [b for *_, b in part if b])) if reader is not None else [])
+        for r, cls, name, s, read in part:
+            if read:
+                name = next(texts)[:80]
+            if cls in ("text", "other", "image") and not name:
+                continue                 # unnamed non-controls only add noise for the planner
+            out.append(UIElement(id=f"d{len(out) + 1}", role=ROLE.get(cls, "panel"), name=name or f"({cls})",
+                                 rect=r, source="detector", clickable=cls in CLICKABLE,
+                                 editable=cls == "text_field", score=round(s, 3)))
     return out
 
 
@@ -204,12 +221,12 @@ class Detector:
         except ValueError:
             return int(self.meta["size"])
 
-    def preprocess(self, image_path: str) -> tuple[Any, float]:
+    def preprocess(self, image: Any) -> tuple[Any, float]:
+        """`image`: a file path, or an already opened PIL picture."""
         import numpy as np
         from PIL import Image  # type: ignore
         S = self.input_size()
-        with Image.open(image_path) as im:
-            img = im.convert("RGB")
+        img = (open_image(image) if isinstance(image, (str, os.PathLike)) else image).convert("RGB")
         w, h = img.size
         scale = S / max(w, h)
         nw, nh = max(32, int(w * scale)), max(32, int(h * scale))
@@ -221,15 +238,21 @@ class Detector:
         x = (np.asarray(canvas, dtype=np.float32) / 255.0 - float(self.meta["mean"])) / float(self.meta["std"])
         return x.transpose(2, 0, 1)[None], scale
 
-    def detect(self, image_path: str) -> tuple[list[tuple[float, float, float, float, int, float]], float, int]:
+    def detect(self, image: Any) -> tuple[list[tuple[float, float, float, float, int, float]], float, int]:
         """Returns (detections in model pixels, model-pixels-per-image-pixel, image width)."""
-        from PIL import Image  # type: ignore
-        x, scale = self.preprocess(image_path)
+        img = open_image(image) if isinstance(image, (str, os.PathLike)) else image
+        x, scale = self.preprocess(img)
         heat, size, off = self.session.run(None, {self.input: x})
         dets = decode(heat[0], size[0], off[0], stride=int(self.meta["stride"]), thresh=float(self.meta["thresh"]))
-        with Image.open(image_path) as im:
-            iw = im.size[0]
-        return nms(dets), scale, iw
+        return nms(dets), scale, img.size[0]
+
+
+def open_image(path: Any) -> Any:
+    """Read a picture once, fully decoded (decoding a full-HD PNG takes about as long as reading ten boxes)."""
+    from PIL import Image  # type: ignore
+    with Image.open(path) as im:
+        im.load()
+        return im.copy() if im.mode == "RGB" else im.convert("RGB")
 
 
 _lock = threading.Lock()
@@ -281,13 +304,14 @@ def detect_elements(image_path: str, origin: Rect, *, existing: list[UIElement] 
     if det is None:
         return []
     try:
-        dets, scale, iw = det.detect(image_path)
+        img = open_image(image_path)
+        dets, scale, iw = det.detect(img)
     except Exception:  # noqa: BLE001
         return []
     # model px -> image px (scale) -> desktop px (image may be HiDPI: iw physical vs origin.w logical)
     phys = iw / max(1, origin.w)
     return to_elements(dets, scale=scale * phys, origin=origin, classes=list(det.meta["classes"]),
-                       text_els=text_els, existing=existing, reader=_box_reader(image_path, scale))
+                       text_els=text_els, existing=existing, reader=_box_reader(img, scale), read_map=_read_map())
 
 
 def detect_image(image_path: str) -> list[UIElement]:
@@ -303,17 +327,28 @@ def detect_image(image_path: str) -> list[UIElement]:
     return detect_elements(image_path, Rect(0, 0, iw, ih))
 
 
-def _box_reader(image_path: str, scale: float) -> Callable[[float, float, float, float], str] | None:
+_pool: Any = None
+
+
+def _read_map() -> Callable[..., Any]:
+    """map() over a few threads. The text reader is a one-thread model, so boxes are read side by side: half the cores,
+    at most 4 (8 was slower again on a busy laptop). Plain map on a small CPU."""
+    global _pool
+    n = min(4, (os.cpu_count() or 2) // 2)
+    if n < 2:
+        return map
+    with _lock:
+        if _pool is None:
+            from concurrent.futures import ThreadPoolExecutor
+            _pool = ThreadPoolExecutor(n, thread_name_prefix="obuntu-ocr")
+        return _pool.map
+
+
+def _box_reader(img: Any, scale: float) -> Callable[[float, float, float, float], str] | None:
     """Reads text inside a detection (model pixels) with Obuntu's own text reader (screen_ocr.py), or None when
     that model/runtime is missing. Never raises: a failed reading is just no name."""
     rd = screen_ocr.shared()
     if rd is None:
-        return None
-    try:
-        from PIL import Image  # type: ignore
-        img = Image.open(image_path)
-        img.load()
-    except Exception:  # noqa: BLE001
         return None
 
     def read(x1: float, y1: float, x2: float, y2: float) -> str:
