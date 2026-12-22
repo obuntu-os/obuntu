@@ -68,7 +68,23 @@ struct S1 {
     session: Session,
     tok: Tokenizer,
     labels: Labels,
-    _env: ort::environment::Environment,
+}
+
+/// The process's one ONNX Runtime environment. ort allows a single one per process, so a second model
+/// (the daemon after an update) has to share it.
+fn runtime() -> Result<ort::environment::Environment, String> {
+    static ENV: Mutex<Option<ort::environment::Environment>> = Mutex::new(None);
+    let mut env = ENV.lock().map_err(|_| "ONNX Runtime: failed to start earlier")?;
+    if let Some(e) = env.as_ref() {
+        return Ok(e.clone());
+    }
+    let lib = ort_library().ok_or("ONNX Runtime not found: install libonnxruntime1.23 (or set ORT_DYLIB_PATH)")?;
+    let new = ort::init_from(&lib)
+        .map_err(|e| format!("could not load ONNX Runtime from {}: {e}", lib.display()))?
+        .with_name("obuntu-s1")
+        .build()
+        .map_err(|e| format!("ONNX Runtime: {e}"))?;
+    Ok(env.insert(new).clone())
 }
 
 /// $OBUNTU_S1_DIR, else the user's own copy (~/.local/share/obuntu/models/s1, what `obuntu-model-fetch s1`
@@ -145,12 +161,7 @@ impl Drop for QuietStderr {
 impl S1 {
     fn load(dir: &Path) -> Result<Self, String> {
         let _quiet = if std::env::var_os("OBUNTU_S1_DEBUG").is_some() { None } else { Some(QuietStderr::new()) };
-        let lib = ort_library().ok_or("ONNX Runtime not found: install libonnxruntime1.23 (or set ORT_DYLIB_PATH)")?;
-        let env = ort::init_from(&lib)
-            .map_err(|e| format!("could not load ONNX Runtime from {}: {e}", lib.display()))?
-            .with_name("obuntu-s1")
-            .build()
-            .map_err(|e| format!("ONNX Runtime: {e}"))?;
+        let env = runtime()?;
         let labels: Labels = serde_json::from_slice(
             &std::fs::read(dir.join("labels.json")).map_err(|e| format!("{}: {e}", dir.join("labels.json").display()))?,
         )
@@ -168,7 +179,7 @@ impl S1 {
             .map_err(s)?
             .commit_from_file(dir.join("s1.int8.onnx"))
             .map_err(|e| format!("s1.int8.onnx: {e}"))?;
-        Ok(S1 { session, tok, labels, _env: env })
+        Ok(S1 { session, tok, labels })
     }
 
     fn classify(&mut self, text: &str) -> Result<Output, String> {
@@ -255,14 +266,37 @@ fn ask_daemon(sock: &Path, text: &str) -> Option<String> {
     (!line.trim().is_empty() && !line.contains("\"error\"")).then(|| line.trim().to_string())
 }
 
-struct Shared {
-    s1: S1,
-    dir: PathBuf,
-    stamp: Option<SystemTime>,
+/// When each file of the bundle last changed.
+type Stamp = [Option<SystemTime>; 3];
+
+fn model_stamp(dir: &Path) -> Stamp {
+    ["s1.int8.onnx", "labels.json", "tokenizer.json"]
+        .map(|f| std::fs::metadata(dir.join(f)).and_then(|m| m.modified()).ok())
 }
 
-fn model_stamp(dir: &Path) -> Option<SystemTime> {
-    std::fs::metadata(dir.join("s1.int8.onnx")).and_then(|m| m.modified()).ok()
+/// A loaded model that follows its folder: an update is picked up without restarting the daemon.
+struct Shared<M> {
+    model: M,
+    dir: PathBuf,
+    stamp: Stamp,
+}
+
+impl<M> Shared<M> {
+    /// Load the model again if its files changed. If that fails the old one stays, the reason goes to the
+    /// log, and the next try is when the files change again (not on every request).
+    fn refresh(&mut self, load: impl Fn(&Path) -> Result<M, String>) {
+        let now = model_stamp(&self.dir);
+        if now == self.stamp || now.contains(&None) {
+            return;
+        }
+        self.stamp = now;
+        match load(&self.dir) {
+            Ok(m) => self.model = m,
+            Err(e) => {
+                let _ = writeln!(std::io::stderr(), "obuntu-s1: new model not loaded, keeping the old one: {e}");
+            }
+        }
+    }
 }
 
 fn run_daemon(args: &[String]) -> Result<(), String> {
@@ -284,12 +318,13 @@ fn run_daemon(args: &[String]) -> Result<(), String> {
         let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
     }
     let dir = model_dir();
+    let stamp = model_stamp(&dir); // before loading, so a change during the load is noticed
     let loaded = S1::load(&dir)?;
     if ask_daemon(&sock, r#"{"op":"ping"}"#).is_some() {
         return Ok(()); // another one won the race while the model was loading
     }
     let _ = std::fs::remove_file(&sock);
-    let shared = Arc::new(Mutex::new(Shared { s1: loaded, stamp: model_stamp(&dir), dir }));
+    let shared = Arc::new(Mutex::new(Shared { model: loaded, dir, stamp }));
     // SAFETY: umask is process-wide and only changed before the socket exists, so it is created 0600.
     let old = unsafe { libc::umask(0o177) };
     let listener = UnixListener::bind(&sock).map_err(|e| format!("{}: {e}", sock.display()));
@@ -327,15 +362,8 @@ fn run_daemon(args: &[String]) -> Result<(), String> {
                 }
                 let reply = match shared.lock() {
                     Ok(mut g) => {
-                        let now = model_stamp(&g.dir);
-                        if now.is_some() && now != g.stamp {
-                            // model file replaced (an update): load the new one, keep the old if it fails
-                            if let Ok(n) = S1::load(&g.dir) {
-                                g.s1 = n;
-                                g.stamp = now;
-                            }
-                        }
-                        answer_line(&mut g.s1, &line)
+                        g.refresh(S1::load);
+                        answer_line(&mut g.model, &line)
                     }
                     Err(_) => serde_json::json!({"error": "daemon state poisoned"}).to_string(),
                 };
@@ -464,6 +492,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_changed_model_is_loaded_once_and_a_broken_one_keeps_the_old() {
+        let dir = std::env::temp_dir().join(format!("obuntu-s1-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |text: &str, secs: u64| {
+            for f in ["s1.int8.onnx", "labels.json", "tokenizer.json"] {
+                std::fs::write(dir.join(f), text).unwrap();
+                let f = std::fs::File::options().write(true).open(dir.join(f)).unwrap();
+                f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)).unwrap();
+            }
+        };
+        let tries = std::cell::Cell::new(0);
+        let load = |d: &Path| {
+            tries.set(tries.get() + 1);
+            let t = std::fs::read_to_string(d.join("s1.int8.onnx")).unwrap();
+            if t == "broken" { Err(t) } else { Ok(t) }
+        };
+        write("one", 2000);
+        let mut s = Shared { model: "one".to_string(), stamp: model_stamp(&dir), dir: dir.clone() };
+        s.refresh(load);
+        assert_eq!((s.model.as_str(), tries.get()), ("one", 0));
+        write("two", 1000); // a release archive can carry an older date than the installed file
+        s.refresh(load);
+        s.refresh(load);
+        assert_eq!((s.model.as_str(), tries.get()), ("two", 1));
+        write("broken", 3000);
+        s.refresh(load);
+        s.refresh(load);
+        assert_eq!((s.model.as_str(), tries.get()), ("two", 2));
+        write("three", 4000);
+        s.refresh(load);
+        assert_eq!((s.model.as_str(), tries.get()), ("three", 3));
+        std::fs::remove_dir_all(&dir).unwrap();
+        s.refresh(load); // folder gone in the middle of an update
+        assert_eq!((s.model.as_str(), tries.get()), ("three", 3));
+    }
+
     /// Runs only where the trained model and the system ONNX Runtime are present (never in CI).
     #[test]
     fn real_model_when_available() {
@@ -472,7 +537,8 @@ mod tests {
         if ort_library().is_none() {
             return;
         }
-        let mut s1 = S1::load(&dir).expect("load");
+        drop(S1::load(&dir).expect("load"));
+        let mut s1 = S1::load(&dir).expect("a second load in the same process");
         let o = s1.classify("turn the volume up").expect("classify");
         assert_eq!(o.route.label, "act");
         assert!(o.intent.label.contains("volume"), "{:?}", o.intent);
