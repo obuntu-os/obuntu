@@ -201,6 +201,15 @@ class FallbackTests(unittest.TestCase):
         meta = sd.load_meta(m)
         self.assertEqual((meta["thresh"], meta["size"], meta["stride"]), (0.5, 512, 4))
 
+    def test_threads_come_from_the_card(self):
+        with unittest.mock.patch.object(sd.os, "cpu_count", return_value=28), unittest.mock.patch.dict(os.environ):
+            os.environ.pop("OBUNTU_SCREEN_DET_THREADS", None)
+            self.assertEqual([sd.thread_count(m) for m in ({}, {"threads": 4}, {"threads": "x"}, {"threads": 1})], [8, 4, 8, 2])
+            os.environ["OBUNTU_SCREEN_DET_THREADS"] = "3"
+            self.assertEqual(sd.thread_count({"threads": 4}), 3)
+        with unittest.mock.patch.object(sd.os, "cpu_count", return_value=4):
+            self.assertEqual(sd.thread_count({"threads": 4}), 2)
+
     def test_detector_failure_mid_run_returns_nothing(self):
         class Boom:
             meta = sd.DEFAULT_META
