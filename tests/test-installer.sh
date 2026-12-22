@@ -630,10 +630,18 @@ server="$(bash "${PROV}" --print-packages amd64 all server)"
 for p in hyprland quickshell greetd pipewire ghostty obuntu-desktop obuntu-workstation network-manager mesa-vulkan-drivers; do
   ! grep -qx "${p}" <<<"${server}" || fail "no-desktop edition would install ${p}"
 done
-for p in obuntu-core obuntu-security obuntu-ai ufw apparmor fail2ban unattended-upgrades wpasupplicant cpio; do
+for p in obuntu-core obuntu-security obuntu-ai ufw apparmor fail2ban unattended-upgrades wpasupplicant cpio netplan.io netplan-generator; do
   grep -qx "${p}" <<<"${server}" || fail "no-desktop edition is missing ${p}"
 done
 pass "installs the security and command-line set, and nothing from the desktop"
+python3 - "${PROV}" <<'PY' || fail "no-desktop clean-up order"
+import sys
+s = open(sys.argv[1]).read()
+keep, install = s.index("apt-mark manual netplan.io"), s.index('"${PKGS[@]}"; then')
+clean = s.index("apt-get autoremove --purge -y", install)
+assert keep < install < clean < s.index("command -v netplan"), "netplan must survive, and clean-up must follow the install"
+PY
+pass "keeps netplan, and cleans up only after its packages are installed"
 
 NET="${ROOT_DIR}/overlay/usr/local/lib/obuntu/sh/server-network.sh"
 net() { mkdir -p "${WORK}/$1/netplan" "${WORK}/$1/cloud"; PATH="${WORK}/nosystemctl:${PATH}" NETPLAN_DIR="${WORK}/$1/netplan" CLOUD_DIR="${WORK}/$1/cloud" bash "${NET}" >/dev/null || fail "server-network.sh ($1)"; }

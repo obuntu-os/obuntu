@@ -67,7 +67,7 @@ obuntu_package_list() {
     fwupd
   )
   # The no-desktop edition: the tools above, our own packages and an SSH server (asked for in the installer).
-  server+=(obuntu-core obuntu-security obuntu-ai obuntu-doctor openssh-server)
+  server+=(netplan.io netplan-generator systemd-resolved obuntu-core obuntu-security obuntu-ai obuntu-doctor openssh-server)
   core+=(
     "${cli[@]}"
     ubuntu-drivers-common mesa-vulkan-drivers libva-drm2 va-driver-all
@@ -247,7 +247,14 @@ if [[ ${#PURGE_PKGS[@]} -gt 0 ]]; then
 fi
 # cloud-init must never run again on this machine even if something pulls it back
 mkdir -p /etc/cloud && touch /etc/cloud/cloud-init.disabled
-apt-get autoremove --purge -y 2>/dev/null || true
+if [[ "${EDITION}" == server ]]; then
+  # cloud-init pulled these in, and without a desktop nothing else asks for them: no netplan, no network.
+  # The clean-up itself waits until our packages are in (step 3): offline, anything it removed now could
+  # not come back, because the bundled pool leaves out what Ubuntu's base already has.
+  apt-mark manual netplan.io netplan-generator systemd-resolved fdisk >/dev/null || true
+else
+  apt-get autoremove --purge -y 2>/dev/null || true
+fi
 
 cat > /etc/apt/preferences.d/99-obuntu-no-gnome <<'EOF'
 Package: ubuntu-desktop ubuntu-desktop-minimal ubuntu-session gnome-shell gdm3 mutter xubuntu-desktop xubuntu-desktop-minimal xubuntu-core xfce4 xfce4-session xfce4-panel xfwm4 xfdesktop4 lightdm
@@ -344,6 +351,11 @@ if ! apt-get install -y --no-install-recommends "${PKGS[@]}"; then
   if [[ -s "${PENDING_FILE}" ]]; then
     echo "[obuntu] Queued for when the internet is available: $(tr '\n' ' ' < "${PENDING_FILE}")"
   fi
+fi
+
+if [[ "${EDITION}" == server ]]; then
+  apt-get autoremove --purge -y 2>/dev/null || true
+  command -v netplan >/dev/null 2>&1 || { echo "ERROR: netplan is missing; this machine would start with no network." >&2; exit 1; }
 fi
 
 # The apps chosen in the guided installer (Bare/Standard, add-ons, default browser). Without
@@ -445,6 +457,8 @@ if command -v systemctl >/dev/null 2>&1; then
   [[ -d /run/systemd/system ]] && { systemctl daemon-reload 2>/dev/null || true; }
   disable_units gdm3 gdm lightdm sddm systemd-networkd-wait-online \
     multipathd apport whoopsie motd-news.timer cloud-init cloud-config cloud-final
+  # Snaps still work: snapd starts when you use one. Obuntu has no networkd hooks to run.
+  [[ "${EDITION}" == server ]] && disable_units snapd snapd.seeded networkd-dispatcher
   enable_units NetworkManager greetd ufw apparmor auditd fail2ban systemd-oomd \
     thermald bolt fstrim.timer obuntu-hardware-tune.service obuntu-cooling.service \
     obuntu-instant-update.timer obuntu-diagnostics.timer obuntu-monitor.timer obuntu-fail2ban-ssh.path
