@@ -5,6 +5,7 @@ pub mod archive;
 pub mod brew;
 pub mod compress;
 pub mod dmg;
+pub mod lzfse;
 pub mod pkg;
 
 use obuntu_macho::fat::parse_slices;
