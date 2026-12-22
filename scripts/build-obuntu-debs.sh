@@ -218,6 +218,7 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-malware",
         "usr/local/bin/obuntu-malware-scan",
         "usr/share/polkit-1/actions/org.obuntu.malware.policy",
+        "usr/share/polkit-1/actions/org.obuntu.security.policy",   # Security Center fixes: a named password card
         "etc/systemd/system/obuntu-malware-onaccess.service",
         "etc/systemd/system/obuntu-malware-rootkit.service",
         "etc/systemd/system/obuntu-malware-rootkit.timer",
