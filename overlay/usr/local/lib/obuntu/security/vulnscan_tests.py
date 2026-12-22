@@ -225,5 +225,17 @@ class BackportsAuto(unittest.TestCase):
         self.assertFalse(self.enabled())
 
 
+class ProOnlyProgress(unittest.TestCase):
+    def test_detail_says_why_there_is_no_backport(self):
+        r = {"pro_only": {"checked": True, "suite_enabled": True, "open": [
+                {"usn": "USN-1", "source": "ffmpeg", "state": "no-backport-yet", "progress": {"state": "no-public-fix"}},
+                {"usn": "USN-2", "source": "ffmpeg", "state": "no-backport-yet", "progress": {"state": "no-public-fix"}},
+                {"usn": "USN-3", "source": "qt6-base", "state": "no-backport-yet", "progress": {"state": "in-review"}},
+                {"usn": "USN-4", "source": "libgme", "state": "no-backport-yet"}]},
+             "uncovered_sources": [], "held": [], "kept_back": [], "old_kernels": [], "local_debs": []}
+        d = vs.findings(r)[0][4]
+        self.assertIn("4 without an Obuntu backport yet (2 no public fix yet, 1 in review)", d)
+
+
 if __name__ == "__main__":
     unittest.main()

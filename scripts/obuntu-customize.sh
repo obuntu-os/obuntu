@@ -65,6 +65,7 @@ OPT_TRIVY=0
 OPT_TAILSCALE=0
 OPT_OLLAMA=0
 OPT_WHISPER=0
+OPT_MAC_APPS=0
 
 run_selector() {
   if [[ "$AUTO_DEFAULTS" -eq 1 ]] || [[ ! -r /dev/tty ]]; then
@@ -75,7 +76,7 @@ run_selector() {
     local choices
     choices="$(whiptail --title "Obuntu Customizer (Official Ubuntu 26.04 LTS)" \
       --checklist "Space = toggle, Enter = apply. Full Obuntu stack is selected by default.\nUnchecking STRIP_GNOME keeps GNOME alongside Obuntu; checking it strips GNOME/XFCE." \
-      23 82 11 \
+      24 82 12 \
       "DESKTOP"         "Obuntu Desktop (Hyprland, Quickshell, 25 themes + 10 artworks, Obuntu splash)" ON \
       "STRIP_GNOME"     "Uninstall GNOME & XFCE desktop bloat & switch login to greetd + Obuntu graphical greeter" ON \
       "STRIP_TELEMETRY" "Zero-telemetry baseline (purge/pin apport, whoopsie, browser/CLI opt-outs)" ON \
@@ -87,10 +88,11 @@ run_selector() {
       "TAILSCALE"       "Optional: Install Tailscale Mesh VPN now" OFF \
       "OLLAMA"          "Optional: Install Ollama offline LLM engine now" OFF \
       "WHISPER"         "Optional: Install OpenWhisper local dictation now" OFF \
+      "MAC_APPS"        "Optional: Mac app compatibility (Experimental, Intel PCs; add later from Install)" OFF \
       3>&1 1>&2 2>&3 </dev/tty)" || { echo "Cancelled by user."; exit 0; }
 
     OPT_DESKTOP=0; OPT_STRIP_GNOME=0; OPT_STRIP_TELEMETRY=0; OPT_CEPLUS=0
-    OPT_HARDWARE=0; OPT_ROLLBACK=0; OPT_AI_TOOLS=0; OPT_TRIVY=0; OPT_TAILSCALE=0; OPT_OLLAMA=0; OPT_WHISPER=0
+    OPT_HARDWARE=0; OPT_ROLLBACK=0; OPT_AI_TOOLS=0; OPT_TRIVY=0; OPT_TAILSCALE=0; OPT_OLLAMA=0; OPT_WHISPER=0; OPT_MAC_APPS=0
     for tag in $choices; do
       tag="${tag//\"/}"
       case "$tag" in
@@ -105,6 +107,7 @@ run_selector() {
         TAILSCALE)       OPT_TAILSCALE=1 ;;
         OLLAMA)          OPT_OLLAMA=1 ;;
         WHISPER)         OPT_WHISPER=1 ;;
+        MAC_APPS)        OPT_MAC_APPS=1 ;;
       esac
     done
     return 0
@@ -130,8 +133,9 @@ run_selector() {
   9) [$(mark $OPT_TAILSCALE)] Optional: Install Tailscale Mesh VPN now
  10) [$(mark $OPT_OLLAMA)] Optional: Install Ollama local LLM engine now
  11) [$(mark $OPT_WHISPER)] Optional: Install OpenWhisper local dictation now
+ 12) [$(mark $OPT_MAC_APPS)] Optional: Mac app compatibility (Experimental, Intel PCs)
 
-Enter number (1-11) to toggle, [a] Apply now, or [q] Quit:
+Enter number (1-12) to toggle, [a] Apply now, or [q] Quit:
 EOF
     read -r -p "> " ans </dev/tty
     case "$ans" in
@@ -146,6 +150,7 @@ EOF
       9)  OPT_TAILSCALE=$((1 - OPT_TAILSCALE)) ;;
       10) OPT_OLLAMA=$((1 - OPT_OLLAMA)) ;;
       11) OPT_WHISPER=$((1 - OPT_WHISPER)) ;;
+      12) OPT_MAC_APPS=$((1 - OPT_MAC_APPS)) ;;
       a|A|"") break ;;
       q|Q) echo "Cancelled."; exit 0 ;;
     esac
@@ -404,6 +409,7 @@ fi
 [[ "$OPT_TRIVY" -eq 1 ]] && /usr/local/bin/obuntu-trivy install || true
 [[ "$OPT_TAILSCALE" -eq 1 ]] && /usr/local/bin/obuntu-tailscale install || true
 [[ "$OPT_OLLAMA" -eq 1 ]] && /usr/local/bin/obuntu-install-item ollama --inline || true
+[[ "$OPT_MAC_APPS" -eq 1 ]] && /usr/local/bin/obuntu-install-item mac-apps --inline || true
 if [[ "$OPT_WHISPER" -eq 1 && -n "${SUDO_USER:-}" ]]; then
   su - "$SUDO_USER" -c "/usr/local/bin/obuntu-install-item whisper --inline" || true
 fi

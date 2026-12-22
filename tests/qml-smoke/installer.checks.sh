@@ -52,6 +52,9 @@ expect "install mode has 6 steps" [ "$(ST | jget stepCount)" = "6" ]
 ipc setup step 4 >/dev/null; sleep 0.4
 expect "step 4 in install mode is Disk & Account" [ "$(ST | jget stepId)" = "disk" ]
 ipc setup setInstallField disk /dev/fakedisk0 >/dev/null
+# This made-up drive can't be shared, so asking for "alongside" must stay on erase (which needs ERASE typed)
+ipc setup setInstallField install_mode alongside >/dev/null
+expect "alongside is refused on a drive that can't be shared" [ "$(CH | jget install.install_mode)" = "erase" ]
 ipc setup setInstallField filesystem btrfs >/dev/null
 ipc setup setInstallField encrypt true >/dev/null
 ipc setup setInstallField realname "Ada Lovelace" >/dev/null
@@ -75,3 +78,9 @@ expect "install choicesJson emits install.wifi_ssid=ObuntuLab" [ "$(jget install
 uid="$(ipc ui describe)"
 expect "UiDescribe exposes SetupWizard controls" grep -q '"name":"Obuntu Setup"' <<<"$uid"
 expect "UiDescribe exposes disk wipe warning in install review" grep -q 'PERMANENTLY ERASED' <<<"$uid"
+
+# 7. Erasing a drive with Windows on it: the box names Windows and says why it can't be kept
+ipc setup setInstallField disk /dev/fakewin >/dev/null; sleep 0.4
+uid="$(ipc ui describe)"
+expect "erase box names Windows" grep -q 'INCLUDING WINDOWS' <<<"$uid"
+expect "erase box says why Windows can't be kept" grep -q "can't be kept as things are. In Windows, open Disk" <<<"$uid"
