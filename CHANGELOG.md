@@ -1,5 +1,70 @@
 # Changelog
 
+## [1.6.0](https://github.com/obuntu-os/obuntu/compare/v1.5.0...v1.6.0) (2026-12-22)
+
+
+### Features
+
+* **clipboard:** Super+V picks from history and pastes in place; fix the history window hanging after a copy ([46332c2](https://github.com/obuntu-os/obuntu/commit/46332c2e477b6f274488d0e90928fc23acf2f6c4))
+* **clipboard:** Super+V picks from history and pastes where you're typing ([42822d3](https://github.com/obuntu-os/obuntu/commit/42822d3b02de6fa5781eddae4c7efa5f22b12431))
+* **computer:** size the local pilot to the machine ([#165](https://github.com/obuntu-os/obuntu/issues/165)) ([9410802](https://github.com/obuntu-os/obuntu/commit/9410802e129350bf79d9d066d2eeb222d1f198c9))
+* **iso:** install alongside Windows from the guided installer ([a48eb4f](https://github.com/obuntu-os/obuntu/commit/a48eb4fbf472ee9bc5cb1682968ae8d83da5c569))
+* **iso:** install alongside Windows from the guided installer ([6619bf7](https://github.com/obuntu-os/obuntu/commit/6619bf766163a214fb4436d9a5739439ddbef227))
+* **keep-awake:** don't lock the screen while a chosen app is open ([a71a91c](https://github.com/obuntu-os/obuntu/commit/a71a91c7077c3376e24237f93af550300087a367))
+* **keep-awake:** don't lock the screen while a chosen app is open ([ed15be4](https://github.com/obuntu-os/obuntu/commit/ed15be4c53948df157dd091de21200fd853e8e08))
+* **mac-native:** native macOS compatibility layer (obuntu-mac) ([d11175c](https://github.com/obuntu-os/obuntu/commit/d11175c5fed64a555b391657b9b4e61a044472e9))
+
+
+### Bug Fixes
+
+* **bar:** fewer, merged top bar items that never overlap the clock ([57183f0](https://github.com/obuntu-os/obuntu/commit/57183f0fe03d5c67a1534219230da7d99c12e7f6))
+* **bar:** merge top bar items and never overlap the clock ([698d503](https://github.com/obuntu-os/obuntu/commit/698d503432748453e963ad84bf185677197c9276))
+* **ci:** a wrong feature total no longer fails master; the site build puts it right ([b950b40](https://github.com/obuntu-os/obuntu/commit/b950b4070b7e149a15fbb9cefdd24ca4c93cd8dc))
+* **ci:** a wrong feature total no longer fails master; the site build puts it right ([042bbe4](https://github.com/obuntu-os/obuntu/commit/042bbe4b875ef67f9ef1f6a3412ff0c03470f09d))
+* **computer:** action schema in the actors' trained key order, only action required ([#180](https://github.com/obuntu-os/obuntu/issues/180)) ([9ee6be8](https://github.com/obuntu-os/obuntu/commit/9ee6be89430eea5052c2584add39976935c8fa0d))
+* **computer:** make local pilot serve start again ([#154](https://github.com/obuntu-os/obuntu/issues/154)) ([a4f2e17](https://github.com/obuntu-os/obuntu/commit/a4f2e17ef1c14d7b4d0a60f443046cc9f1ac2d0a))
+* **computer:** open_app understands settings, generic names and missing targets ([#173](https://github.com/obuntu-os/obuntu/issues/173)) ([a32fb2f](https://github.com/obuntu-os/obuntu/commit/a32fb2f623bdbea453fe6299f129f6819df7ce38))
+* **dual-boot:** no offer to start an erased Windows; the welcome note is always visible ([32fda8c](https://github.com/obuntu-os/obuntu/commit/32fda8c428000f78aeeb5853c156355e5c3799b9))
+* **installer:** a double-click on Next no longer starts the install ([7a06b9b](https://github.com/obuntu-os/obuntu/commit/7a06b9b8b36db9a856a77ee5d1916d141150bee7))
+* **iso:** alongside install can use the free space; BitLocker, clock, os-prober and clearer erase warnings ([4a7a3a0](https://github.com/obuntu-os/obuntu/commit/4a7a3a0b9ee46e32caac7dd0ef1d52d06d28395c))
+* **iso:** the graphical installer shows its icons ([4475d33](https://github.com/obuntu-os/obuntu/commit/4475d33ef5f760d0a62b4e0bb9512e2448281e86))
+* **iso:** the graphical installer starts; /run is noexec on the live system ([7c7c47a](https://github.com/obuntu-os/obuntu/commit/7c7c47a9a4729276ed922d33f1f9516e2553c19d))
+* **keys:** Super+L locks the screen; layout switch moves to Super+Shift+L ([7ae98da](https://github.com/obuntu-os/obuntu/commit/7ae98da21b88aebb1ef46338647239fb910cfc89))
+* **keys:** Super+L locks the screen; layout switch moves to Super+Shift+L ([885c918](https://github.com/obuntu-os/obuntu/commit/885c9183ee17cdff568ea611c4dd60574842f453))
+* **macnative:** crash reports survive app crash handlers and name the Mac image ([29a64aa](https://github.com/obuntu-os/obuntu/commit/29a64aa7d773c3fd1ef63f0483f3881f44644369))
+* **macnative:** one Mach broker per Mac app; tests never use the live broker ([be56d95](https://github.com/obuntu-os/obuntu/commit/be56d95fdc6b224a5acc97a00fd65bfc9b7b0374))
+* **macnative:** raise open-file limit per Mac process, whole-number backing scale, package types from app declarations ([10b3b5d](https://github.com/obuntu-os/obuntu/commit/10b3b5dace63e53d1a464676f6ba6150a6bc5d28))
+* **macnative:** remote CALayer trees render at the host's backing scale; honest stop alerts ([77c83d6](https://github.com/obuntu-os/obuntu/commit/77c83d6fcbfd75d02245ba6f09968bb9e98e998e))
+* **perf:** name apps that share a launcher program by their arguments ([3ca3c8a](https://github.com/obuntu-os/obuntu/commit/3ca3c8ae0989759a5f8e2889544a7a1e5ed34dd7))
+* **perf:** name apps that share a launcher program by their arguments ([08f2ca6](https://github.com/obuntu-os/obuntu/commit/08f2ca64e239649c158e6aae766c080c24a0e69d))
+* **perf:** name macOS app bundles by their Info.plist, never show inline code as an app ([990a4ee](https://github.com/obuntu-os/obuntu/commit/990a4eef6b5ce237c3dbfe84a508c90d40070414))
+* **pilot:** show "Your turn" however fast the person answers; the required check fails when tests fail ([d8a2a39](https://github.com/obuntu-os/obuntu/commit/d8a2a391198eab64c0c36efea22cb45944c61088))
+* **pilot:** zoom into the full-resolution capture, so GroundCascade actually runs ([db5a5a4](https://github.com/obuntu-os/obuntu/commit/db5a5a415a110377c289273e7d92a1f8c107c172))
+* **pilot:** zoom into the full-resolution capture, so GroundCascade actually runs ([a061076](https://github.com/obuntu-os/obuntu/commit/a0610764a19ccc09bb1d741cd11fd831e3025df0))
+* **security-center:** a ready Obuntu backport installs itself; no contradictory headline or duplicate Fix button ([512d65a](https://github.com/obuntu-os/obuntu/commit/512d65a39af6bec69b2b4ec9087faca9ac3e2b19))
+
+
+### Performance Improvements
+
+* **phone:** stop using most of a CPU core while a phone is connected ([5a4b24a](https://github.com/obuntu-os/obuntu/commit/5a4b24a3556b78aecdc5c08be3795c55f76315e0))
+* **phone:** stop using most of a CPU core while a phone is connected ([2bdcf37](https://github.com/obuntu-os/obuntu/commit/2bdcf375ddcc34e6359cde1e27b421cc5196402e))
+* **screen:** read detected boxes side by side, decode the screenshot once ([13b2af6](https://github.com/obuntu-os/obuntu/commit/13b2af63f813d5e5d52ed370e4dde042f060799a))
+* **screen:** read detected boxes side by side, decode the screenshot once ([997eb31](https://github.com/obuntu-os/obuntu/commit/997eb319563e2aa980b2b6c8882371c2788eb5f6))
+* **screen:** take the detector's thread count from its model card ([cf84460](https://github.com/obuntu-os/obuntu/commit/cf8446024187e64b692bd7bf99cb7f14f75bf1b9))
+* **screen:** take the detector's thread count from its model card ([f938e73](https://github.com/obuntu-os/obuntu/commit/f938e736a7432429f954090d4e991bd5c524ced9))
+
+
+### Security
+
+* quiet until something needs you or a restart is due ([9965c99](https://github.com/obuntu-os/obuntu/commit/9965c99767263f2e29d054c58ad391bc4272af16))
+
+
+### Documentation
+
+* bring the generated status pages back in step ([453510c](https://github.com/obuntu-os/obuntu/commit/453510c908bfce1a7f6cbdfbeaeb4a9da799295f))
+* bring the generated status pages back in step ([60f84e5](https://github.com/obuntu-os/obuntu/commit/60f84e5d14e2f4de4f1e6c3f107d363bec8b3c5e))
+* what install alongside has been tested with ([655b3ab](https://github.com/obuntu-os/obuntu/commit/655b3abf58dba246c76ee0becb438522e24ad979))
+
 ## [1.5.0](https://github.com/obuntu-os/obuntu/compare/v1.4.0...v1.5.0) (2026-12-18)
 
 
