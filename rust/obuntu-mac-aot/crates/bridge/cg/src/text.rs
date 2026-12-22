@@ -76,7 +76,8 @@ impl CTLine {
     /// Draw shaped & rasterized FreeType glyphs into `ctx` at baseline `(baseline_x, baseline_y)`.
     pub fn draw_at(&self, ctx: &mut CGContext, baseline_x: f64, baseline_y: f64) {
         let eng = TextEngine::global();
-        let run = eng.render_text_run(&self.font.font_path, &self.text, self.font.size_pt);
+        // Glyphs are drawn at the size they have in device pixels.
+        let run = eng.render_text_run(&self.font.font_path, &self.text, self.font.size_pt * ctx.scale());
         let (bx, by) = ctx.gstate.ctm.apply(baseline_x, baseline_y);
         let (bx_i, by_i) = (bx.round() as i32, by.round() as i32);
 

@@ -82,6 +82,73 @@ fn special_characters(evdev: u32) -> Option<char> {
     char::from_u32(c)
 }
 
+/// The position on a standard keyboard of the key that means `keysym`, for keys known by
+/// what they do rather than the character they type.
+fn position_of_keysym(keysym: u32) -> Option<u32> {
+    Some(match keysym {
+        0xff08 => 14,
+        0xff09 | 0xfe20 => 15,
+        0xff0d => 28,
+        0xff1b => 1,
+        0xff50..=0xff57 => [102, 105, 103, 106, 108, 104, 109, 107][(keysym - 0xff50) as usize],
+        0xff63 => 110,
+        0xffff => 111,
+        0xff7f => 69,
+        0xff8d => 96,
+        // The keypad: its keys as digits, then what they do without Num Lock.
+        0xffb0..=0xffb9 => [82, 79, 80, 81, 75, 76, 77, 71, 72, 73][(keysym - 0xffb0) as usize],
+        0xff95..=0xff9f => [71, 75, 72, 77, 80, 73, 81, 79, 76, 82, 83][(keysym - 0xff95) as usize],
+        0xffaa => 55,
+        0xffab => 78,
+        0xffad => 74,
+        0xffae => 83,
+        0xffaf => 98,
+        0xffbd => 117,
+        0xffbe..=0xffc7 => 59 + (keysym - 0xffbe),
+        0xffc8 => 87,
+        0xffc9 => 88,
+        0xffca..=0xffcc => 183 + (keysym - 0xffca),
+        0xffe1 => 42,
+        0xffe2 => 54,
+        0xffe3 => 29,
+        0xffe4 => 97,
+        0xffe5 => 58,
+        0xffe7 | 0xffe9 => 56,
+        0xffe8 | 0xffea | 0xfe03 => 100,
+        0xffeb => 125,
+        0xffec => 126,
+        _ => return None,
+    })
+}
+
+/// The standard position of the key that types `c`.
+fn position_of_character(c: char) -> Option<u32> {
+    const ROWS: [(&str, u32); 4] = [("1234567890-=", 2), ("qwertyuiop[]", 16), ("asdfghjkl;'`", 30), ("\\zxcvbnm,./", 43)];
+    let c = c.to_ascii_lowercase();
+    if c == ' ' {
+        return Some(57);
+    }
+    ROWS.iter().find_map(|(row, first)| row.find(c).map(|i| first + i as u32))
+}
+
+/// The standard position of a pressed key. A key number only says where a key is on an
+/// ordinary keyboard: virtual keyboards number keys freely and layouts move Escape or
+/// Control, so what the keymap says the key means comes first.
+fn key_position(k: &KeyInput) -> u32 {
+    if k.keysym == 0 {
+        return k.keycode;
+    }
+    if let Some(p) = position_of_keysym(k.keysym) {
+        return p;
+    }
+    let types_text = |e: u32| matches!(e, 2..=13 | 16..=27 | 30..=41 | 43..=53 | 57 | 86);
+    if types_text(k.keycode) {
+        return k.keycode;
+    }
+    // 0 is no key: the character still arrives, with no position to report.
+    k.text_unmodified.chars().next().and_then(position_of_character).unwrap_or(0)
+}
+
 fn is_function_key(evdev: u32) -> bool {
     matches!(evdev, 59..=68 | 87 | 88 | 103 | 105 | 106 | 108 | 102 | 104 | 107 | 109 | 110 | 111 | 183..=185)
 }
@@ -273,6 +340,7 @@ pub fn handle(win: usize, height: f64, ev: &WaylandEvent) {
             st.held = None;
         }
         WaylandEvent::Key(k) => {
+            let k = &KeyInput { keycode: key_position(k), ..k.clone() };
             if is_modifier_key(k.keycode) {
                 // Modifier keys arrive as flagsChanged: from the modifiers event.
                 return;
@@ -1003,6 +1071,23 @@ mod tests {
         handle(win as usize, h, &key(14, "\u{8}", true));
         drain();
         assert_eq!(field_text(field), "hi");
+    }
+
+    #[test]
+    fn keys_are_known_by_what_they_mean() {
+        let k = |keycode, keysym, t: &str| {
+            key_position(&KeyInput { keycode, pressed: true, text: t.into(), text_unmodified: t.into(), keysym, repeats: false })
+        };
+        // A virtual keyboard that numbers its keys from 1.
+        assert_eq!(k(1, 't' as u32, "t"), 20);
+        assert_eq!(k(14, '@' as u32, "@"), 0);
+        assert_eq!(k(3, 0xff0d, "\r"), 28);
+        // An ordinary keyboard: a French layout's A stays where it is.
+        assert_eq!(k(16, 'a' as u32, "a"), 16);
+        assert_eq!(k(1, 0xff1b, "\u{1b}"), 1);
+        // Caps Lock made to be Escape.
+        assert_eq!(k(58, 0xff1b, "\u{1b}"), 1);
+        assert_eq!(k(103, 0xff52, ""), 103);
     }
 
     #[test]

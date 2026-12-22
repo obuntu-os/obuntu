@@ -11,7 +11,7 @@ use obuntu_abi_objc::runtime::{
 use obuntu_abi_objc::selector::intern_sel;
 use obuntu_bridge_cg::{CGContext, CGPoint, CGRect, CGSize};
 use obuntu_bridge_gpu::mtl_create_system_default_device;
-use obuntu_bridge_wayland::{write_png, write_ppm, NativeWaylandWindow, WaylandEvent};
+use obuntu_bridge_wayland::{window_scale, write_png, write_ppm, NativeWaylandWindow, SizeLimits, WaylandEvent};
 use obuntu_telemetry::global as telemetry;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CString};
@@ -62,6 +62,52 @@ pub struct WindowState {
     pub closed: bool,
     pub context: CGContext,
     pub wayland: Option<NativeWaylandWindow>,
+}
+
+/// The bitmap of a window `w` by `h` points large, at the displays' scale.
+fn window_context(w: u32, h: u32) -> CGContext {
+    let scale = window_scale();
+    CGContext::new(w * scale, h * scale)
+}
+
+impl WindowState {
+    /// The window's size in points.
+    fn points(&self) -> (u32, u32) {
+        (self.frame.size.width.round().max(1.0) as u32, self.frame.size.height.round().max(1.0) as u32)
+    }
+
+    /// Pixels per point of the window's bitmap.
+    fn scale(&self) -> u32 {
+        (self.context.width / self.points().0).max(1)
+    }
+
+    /// Shows the window's bitmap.
+    fn present(&mut self) -> Result<(), String> {
+        let (w, h, scale) = (self.context.width, self.context.height, self.scale());
+        match self.wayland {
+            Some(ref mut wl) => wl.present_rgba(self.context.pixels(), w, h, scale),
+            None => Ok(()),
+        }
+    }
+
+    /// Opens the window on the desktop, showing its bitmap.
+    fn open(&mut self) -> Result<(), String> {
+        let (w, h, scale) = (self.context.width, self.context.height, self.scale());
+        self.wayland = Some(NativeWaylandWindow::open_and_present(&self.title, w, h, scale, self.size_limits(), self.context.pixels())?);
+        Ok(())
+    }
+
+    /// The sizes the user may give the window: its own only, unless it is resizable.
+    fn size_limits(&self) -> SizeLimits {
+        const STYLE_RESIZABLE: usize = 1 << 3;
+        let own = self.points();
+        if self.style_mask & STYLE_RESIZABLE == 0 {
+            return SizeLimits { min: own, max: own };
+        }
+        let px = |v: f64| if v >= 10_000.0 { 0 } else { v.max(0.0).round() as u32 };
+        let size = |s: CGSize| (px(s.width), px(s.height));
+        SizeLimits { min: size(self.content_min_size), max: size(self.content_max_size) }
+    }
 }
 
 static WINDOWS: OnceLock<Mutex<HashMap<usize, WindowState>>> = OnceLock::new();
@@ -144,7 +190,7 @@ pub fn create_window_for_class(
         level: 0,
         dirty: true,
         closed: false,
-        context: CGContext::new(w, h),
+        context: window_context(w, h),
         wayland: None,
     };
     windows().lock().unwrap().insert(win as usize, state);
@@ -169,9 +215,12 @@ pub fn composite_window(win_ptr: usize) -> bool {
     let (bg, content_view, w, h) = {
         let Ok(map) = windows().lock() else { return false; };
         let Some(ws) = map.get(&win_ptr) else { return false; };
-        (ws.background_color, ws.content_view, ws.context.width, ws.context.height)
+        let (w, h) = ws.points();
+        (ws.background_color, ws.content_view, w, h)
     };
-    let mut ctx = CGContext::new(w, h);
+    let mut ctx = window_context(w, h);
+    let scale = ctx.width as f64 / w as f64;
+    ctx.scale_ctm(scale, scale);
     ctx.set_rgb_fill_color(bg[0], bg[1], bg[2], bg[3]);
     ctx.fill_rect(CGRect::new(0.0, 0.0, w as f64, h as f64));
     if content_view != 0 {
@@ -236,14 +285,10 @@ fn attach_and_present_wayland_inner(win_ptr: usize) -> Result<(), String> {
     composite_window(win_ptr);
     let mut map = windows().lock().unwrap();
     let ws = map.get_mut(&win_ptr).ok_or("unknown NSWindow pointer")?;
-    let w = ws.context.width;
-    let h = ws.context.height;
-    let pixels = ws.context.pixels().to_vec();
     if ws.wayland.is_none() {
-        let wl = NativeWaylandWindow::open_and_present(&ws.title, w, h, &pixels)?;
-        ws.wayland = Some(wl);
-    } else if let Some(ref mut wl) = ws.wayland {
-        wl.present_rgba(&pixels, w, h)?;
+        ws.open()?;
+    } else {
+        ws.present()?;
     }
     ws.visible = true;
     Ok(())
@@ -312,17 +357,21 @@ pub fn pump_all_windows(timeout_ms: i32) -> usize {
             if remote_updated && ws.visible {
                 ws.dirty = true;
             }
+            let limits = ws.size_limits();
+            let mut points = ws.points();
             if let Some(ref mut wl) = ws.wayland {
+                let _ = wl.set_size_limits(limits);
                 if let Ok(events) = wl.pump_events(timeout_ms) {
                     for ev in events {
                         crate::input::handle(id, ws.frame.size.height, &ev);
                         match ev {
                             WaylandEvent::Close => { ws.closed = true; ws.visible = false; }
                             WaylandEvent::Configure { width, height, .. } if width > 0 && height > 0 => {
-                                if ws.context.width != width || ws.context.height != height {
+                                if points != (width, height) {
+                                    points = (width, height);
                                     ws.frame.size.width = width as f64;
                                     ws.frame.size.height = height as f64;
-                                    ws.context = CGContext::new(width, height);
+                                    ws.context = window_context(width, height);
                                     ws.dirty = true;
                                     resized_events.push((id, ws.content_view, ws.delegate, width, height));
                                 }
@@ -346,10 +395,7 @@ pub fn pump_all_windows(timeout_ms: i32) -> usize {
             let mut map = windows().lock().unwrap();
             if let Some(ws) = map.get_mut(&id) {
                 let (w, h) = (ws.context.width, ws.context.height);
-                if let Some(ref mut wl) = ws.wayland {
-                    let px = ws.context.pixels().to_vec();
-                    let _ = wl.present_rgba(&px, w, h);
-                }
+                let _ = ws.present();
                 trace_frame(id, w, h, composite_time, t0.elapsed());
             }
         }
@@ -440,11 +486,17 @@ pub fn present_metal_layer_frame(layer_ptr: usize, width: u32, height: u32, rgba
     let Some(wptr) = target_win else { return; };
     let mut map = windows().lock().unwrap();
     let Some(ws) = map.get_mut(&wptr) else { return; };
-    if ws.context.width != width || ws.context.height != height {
-        ws.context = CGContext::new(width, height);
-    }
     let n = (width as usize) * (height as usize) * 4;
-    ws.context.pixels_mut()[..n].copy_from_slice(&rgba[..n]);
+    let (w, h) = ws.points();
+    ws.context = window_context(w, h);
+    if (ws.context.width, ws.context.height) == (width, height) {
+        ws.context.pixels_mut()[..n].copy_from_slice(&rgba[..n]);
+    } else {
+        // Drawn at another scale than the window's.
+        let img = obuntu_bridge_cg::CGImage { width, height, rgba: rgba[..n].to_vec() };
+        let all = CGRect::new(0.0, 0.0, ws.context.width as f64, ws.context.height as f64);
+        ws.context.draw_image(all, &img);
+    }
     ws.dirty = false;
     static FRAME_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let fno = FRAME_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -463,12 +515,9 @@ pub fn present_metal_layer_frame(layer_ptr: usize, width: u32, height: u32, rgba
     }
     if ws.wayland.is_none() && std::env::var_os("WAYLAND_DISPLAY").is_some() {
         ensure_wayland_app_id();
-        if let Ok(wl) = NativeWaylandWindow::open_and_present(&ws.title, width, height, &rgba[..n]) {
-            ws.wayland = Some(wl);
-            ws.visible = true;
-        }
-    } else if let Some(ref mut wl) = ws.wayland {
-        let _ = wl.present_rgba(&rgba[..n], width, height);
+        ws.visible |= ws.open().is_ok();
+    } else {
+        let _ = ws.present();
     }
 }
 
@@ -514,7 +563,7 @@ extern "C" fn win_init_rect(obj: *mut c_void, _: *const c_char, style: usize, _:
         level: 0,
         dirty: true,
         closed: false,
-        context: CGContext::new(w, h),
+        context: window_context(w, h),
         wayland: None,
     });
     obj
@@ -562,7 +611,7 @@ extern "C" fn win_init_coder(obj: *mut c_void, _: *const c_char, _coder: usize, 
             level: 0,
             dirty: true,
             closed: false,
-            context: CGContext::new(800, 600),
+            context: window_context(800, 600),
             wayland: None,
         });
     }
@@ -911,7 +960,19 @@ extern "C" fn win_frame_stret(sret: *mut c_void, obj: *mut c_void, _: *const c_c
 }
 
 extern "C" fn win_backing_scale(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> f64 {
-    1.0
+    window_scale() as f64
+}
+
+/// `convertRectToBacking:`: points to pixels.
+extern "C" fn win_rect_to_backing(_: *mut c_void, _: *const c_char, r: CGRect) -> CGRect {
+    let s = window_scale() as f64;
+    CGRect::new(r.origin.x * s, r.origin.y * s, r.size.width * s, r.size.height * s)
+}
+
+/// `convertRectFromBacking:`: pixels to points.
+extern "C" fn win_rect_from_backing(_: *mut c_void, _: *const c_char, r: CGRect) -> CGRect {
+    let s = window_scale() as f64;
+    CGRect::new(r.origin.x / s, r.origin.y / s, r.size.width / s, r.size.height / s)
 }
 
 extern "C" fn win_convert_point_from_screen(obj: *mut c_void, _: *const c_char, x: f64, y: f64) -> CGPoint {
@@ -971,9 +1032,7 @@ extern "C" fn win_display(obj: *mut c_void, _: *const c_char, _: usize, _: usize
     composite_window(obj as usize);
     let mut map = windows().lock().unwrap();
     if let Some(ws) = map.get_mut(&(obj as usize)) {
-        let (w, h) = (ws.context.width, ws.context.height);
-        let px = ws.context.pixels().to_vec();
-        if let Some(ref mut wl) = ws.wayland { let _ = wl.present_rgba(&px, w, h); }
+        let _ = ws.present();
     }
     std::ptr::null_mut()
 }
@@ -1237,7 +1296,7 @@ extern "C" fn win_set_frame(obj: *mut c_void, _: *const c_char, _: usize, _: usi
         let (content_view, delegate, resized) = {
             let mut map = windows().lock().unwrap();
             if let Some(ws) = map.get_mut(&(obj as usize)) {
-                let changed = ws.context.width != w || ws.context.height != h;
+                let changed = ws.points() != (w, h);
                 ws.frame = CGRect::new(
                     if r[0].is_finite() { r[0] } else { 0.0 },
                     if r[1].is_finite() { r[1] } else { 0.0 },
@@ -1245,7 +1304,7 @@ extern "C" fn win_set_frame(obj: *mut c_void, _: *const c_char, _: usize, _: usi
                     h as f64,
                 );
                 if changed {
-                    ws.context = CGContext::new(w, h);
+                    ws.context = window_context(w, h);
                     ws.dirty = true;
                 }
                 (ws.content_view, ws.delegate as *mut c_void, changed)
@@ -1335,8 +1394,8 @@ pub fn register_window_class(responder: *const ObjcClass) -> *const ObjcClass {
         class_addMethod(meta, intern_sel("setAllowsAutomaticWindowTabbing:"), win_set_allows_tabbing as *const c_void, std::ptr::null());
         class_addMethod(meta, intern_sel("allowsAutomaticWindowTabbing"), win_allows_tabbing as *const c_void, std::ptr::null());
     }
-    class_addMethod(cls, intern_sel("convertRectToBacking:"), win_frame_stret as *const c_void, std::ptr::null());
-    class_addMethod(cls, intern_sel("convertRectFromBacking:"), win_frame_stret as *const c_void, std::ptr::null());
+    class_addMethod(cls, intern_sel("convertRectToBacking:"), win_rect_to_backing as *const c_void, std::ptr::null());
+    class_addMethod(cls, intern_sel("convertRectFromBacking:"), win_rect_from_backing as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("convertRectFromScreen:"), win_frame_stret as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("convertRectToScreen:"), win_frame_stret as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("convertPointFromScreen:"), win_convert_point_from_screen as *const c_void, std::ptr::null());

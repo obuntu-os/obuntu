@@ -236,8 +236,9 @@ mod tests {
         objc_msgSend(win, intern_sel("makeKeyAndOrderFront:"), 0, 0, 0, 0);
 
         let (w, h, rgba) = window_rgba_snapshot(win as usize).expect("window snapshot");
-        assert_eq!((w, h), (420, 240));
-        assert_eq!(rgba.len(), 420 * 240 * 4);
+        let scale = obuntu_bridge_wayland::window_scale();
+        assert_eq!((w, h), (420 * scale, 240 * scale));
+        assert_eq!(rgba.len(), (w * h * 4) as usize);
 
         // Verify distinct pixel colors: dark background, blue button accent, and bright text glyphs
         let blue_button_pixels = rgba
@@ -254,7 +255,7 @@ mod tests {
         let ppm = std::env::temp_dir().join("obuntu_appkit_render_test.ppm");
         save_window_screenshot(win as usize, &ppm).expect("save PPM screenshot");
         let ppm_data = std::fs::read(&ppm).unwrap();
-        assert!(ppm_data.starts_with(b"P6\n420 240\n255\n"));
+        assert!(ppm_data.starts_with(format!("P6\n{w} {h}\n255\n").as_bytes()));
         let _ = std::fs::remove_file(&ppm);
 
         objc_msgSend(win, intern_sel("close"), 0, 0, 0, 0);
@@ -1106,9 +1107,11 @@ mod tests {
 
         assert!(!objc_msgSend(main_scr, intern_sel("colorSpace"), 0, 0, 0, 0).is_null());
         assert_eq!(objc_msgSend(main_scr, intern_sel("maximumFramesPerSecond"), 0, 0, 0, 0) as isize, 60);
+        let main = obuntu_bridge_wayland::main_display();
+        let screen_name = if main.is_built_in() { "Built-in Display".to_string() } else { main.description };
         assert_eq!(
             nsstring_to_string(objc_msgSend(main_scr, intern_sel("localizedName"), 0, 0, 0, 0)).as_deref(),
-            Some("Built-in Display")
+            Some(screen_name.as_str())
         );
 
         let scr_inst_cls = object_getClass(main_scr as *const c_void);
