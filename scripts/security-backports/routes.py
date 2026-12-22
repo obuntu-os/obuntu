@@ -98,12 +98,50 @@ def release_notes(repo, tag_fmt, versions, fetch=fetch):
 
 
 def commit_messages(repo, base_tag, head_tag, fetch=fetch):
-    """[(sha, message)] of the commits between two tags (first 250)."""
-    try:
-        d = json.loads(fetch(f"https://api.github.com/repos/{repo}/compare/{base_tag}...{head_tag}?per_page=250"))
-        return [(c["sha"], c["commit"]["message"]) for c in d.get("commits", [])]
-    except Exception:
-        return []
+    """[(sha, message)] of all commits between two tags (100 per page; at most 40 pages)."""
+    out = []
+    for page in range(1, 41):
+        try:
+            d = json.loads(fetch(f"https://api.github.com/repos/{repo}/compare/{base_tag}...{head_tag}?per_page=100&page={page}"))
+        except Exception as e:
+            print(f"warning: commits {base_tag}...{head_tag} page {page}: {e}", file=sys.stderr)
+            break
+        got = [(c["sha"], c["commit"]["message"]) for c in d.get("commits", [])]
+        out += [m for m in got if m not in out[-100:]]
+        if len(got) < 100 or len(out) >= d.get("total_commits", 0):
+            break
+    return out
+
+
+def patch_subjects(data):
+    """Commit titles in a ".patch" file (one per commit), unfolded and without "[PATCH n/m]"."""
+    text = data.decode("utf-8", "replace") if isinstance(data, bytes) else data
+    found = re.findall(r"^From [0-9a-f]{40} .*?^Subject: (.*?)(?=\n\S|\n\n)", text, re.M | re.S)
+    return [re.sub(r"^\[PATCH[^\]]*\]\s*", "", re.sub(r"\s+", " ", s).strip()) for s in found]
+
+
+def fixes_in_release(urls, msgs, fetch_fn=fetch):
+    """(fix titles or ids found in the release, those not found) for a CVE's fix URLs.
+
+    A fix is in the release when a commit there is it or names its id (cherry-pick trailer), or has
+    exactly its title: a maintenance branch gets a new id for every fix, and a pull request's own ids
+    are not the ones that were merged."""
+    titles = {re.sub(r"\s+", " ", m.split("\n", 1)[0]).strip() for _, m in msgs}
+    found, absent = [], []
+    for url in urls:
+        sha = url.rstrip("/").rsplit("/", 1)[-1].removesuffix(".patch")
+        if "/commit/" in url and any(sid.startswith(sha) or sha in msg for sid, msg in msgs):
+            found.append(sha[:9])
+            continue
+        try:
+            subjects = patch_subjects(fetch_fn(url if url.endswith(".patch") else url + ".patch"))
+        except Exception:
+            subjects = []
+        if not subjects:
+            absent.append(sha[:9])
+        for s in subjects:
+            (found if s in titles else absent).append(s)
+    return found, absent
 
 
 def plan_route(source, cves, ubuntu_up, fetch_fn=fetch, tags_fn=git_tags, cfgs=None):
@@ -126,7 +164,7 @@ def plan_route(source, cves, ubuntu_up, fetch_fn=fetch, tags_fn=git_tags, cfgs=N
         for c in set(re.findall(r"CVE-\d{4}-\d+", notes.get(v, ""))):
             from_notes.setdefault(c, v)
     msgs = None
-    ev, uncovered = {}, []
+    ev, uncovered, review = {}, [], []
     for cve, commits in sorted(cves.items()):
         fixed_in, by = None, None
         try:
@@ -142,12 +180,15 @@ def plan_route(source, cves, ubuntu_up, fetch_fn=fetch, tags_fn=git_tags, cfgs=N
             d = description_fixed(page)
             if d:
                 fixed_in, by = d, "CVE text"
-        if not fixed_in and commits:
+        # Debian often fixes a CVE with a release of another branch, while the fix is in ours as well
+        if commits and (not fixed_in or not re.match(cfg["branch"], fixed_in)):
             if msgs is None:
                 msgs = commit_messages(cfg["repo"], cfg["tag"].format(v=ubuntu_up), cfg["tag"].format(v=latest), fetch_fn)
-            shas = [u.rstrip("/").rsplit("/", 1)[-1].removesuffix(".patch") for u in commits]
-            if any(s == m[0] or s in m[1] for s in shas for m in msgs):
-                fixed_in, by = latest, f"fix commit in {latest} (cherry-pick trailer)"
+            found, absent = fixes_in_release(commits, msgs, fetch_fn)
+            if found:
+                fixed_in, by = latest, f"fix commit in {latest}: " + "; ".join(found)
+                if absent:
+                    review.append(f"{cve}: not every listed commit is in {latest}: " + "; ".join(absent))
         if fixed_in and re.match(cfg["branch"], fixed_in) is None and vkey(fixed_in) <= vkey(ubuntu_up):
             fixed_in, by = None, None            # fixed before Ubuntu's own version: not this notice
         if fixed_in and not re.match(cfg["branch"], fixed_in):
@@ -190,7 +231,7 @@ def plan_route(source, cves, ubuntu_up, fetch_fn=fetch, tags_fn=git_tags, cfgs=N
                 "latest_release": latest}
     return {"route": "point-release", "origin": origin, "target": target, "tarball_url": None if origin == "debian" else url, "dsc_url": url if origin == "debian" else None,
             "debian_version": deb[0] if deb else None,
-            "versions_between": versions, "cves": ev, "uncovered_cves": sorted(uncovered), "tests": cfg.get("tests", "run"),
+            "versions_between": versions, "cves": ev, "uncovered_cves": sorted(uncovered), "review": review, "tests": cfg.get("tests", "run"),
             "feature_release": cfg.get("why_feature")}
 
 
