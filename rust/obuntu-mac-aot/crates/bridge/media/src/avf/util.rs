@@ -103,6 +103,9 @@ impl<T: Default + Send + Sync> States<T> {
     pub fn get(&self, this: u64) -> Option<Arc<T>> {
         lock(&self.map).as_ref()?.get(&this).cloned()
     }
+    pub fn all(&self) -> Vec<(u64, Arc<T>)> {
+        lock(&self.map).iter().flatten().map(|(o, t)| (*o, t.clone())).collect()
+    }
     pub fn forget(&self, this: u64) {
         let old = lock(&self.map).as_mut().and_then(|m| m.remove(&this));
         drop(old);
@@ -279,6 +282,7 @@ pub fn setting_i64(d: u64, keys: &[&str]) -> Option<i64> {
 // --- errors and notifications ---
 
 pub const ERR_UNKNOWN: i64 = -11800;
+pub const ERR_SESSION_NOT_RUNNING: i64 = -11803;
 pub const ERR_DEVICE_NOT_CONNECTED: i64 = -11814;
 pub const ERR_DECODE_FAILED: i64 = -11821;
 pub const ERR_FILE_FORMAT: i64 = -11828;
