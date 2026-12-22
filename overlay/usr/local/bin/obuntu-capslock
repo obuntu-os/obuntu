@@ -1,0 +1,29 @@
+#!/bin/bash
+# obuntu-capslock: is Caps Lock on? Read from the keyboards' own lights (any keyboard), so it works on the login and
+# lock screens, where nothing else may read the keyboard.
+#   obuntu-capslock           prints "on" or "off"
+#   obuntu-capslock --label   the lock screen's notice, or a space when it is off
+#   obuntu-capslock --watch   prints "on" / "off" now and at every change, until the program that started it ends
+caps_on() {
+  local f v
+  for f in /sys/class/leds/*::capslock/brightness; do
+    [[ -r "$f" ]] || continue
+    v=0
+    read -r v < "$f" 2>/dev/null
+    [[ "${v:-0}" != 0 ]] && return 0
+  done
+  return 1
+}
+
+case "${1:-}" in
+  --label) if caps_on; then echo "⇪  Caps Lock is on"; else echo " "; fi ;;
+  --watch)
+    exec 3<> <(:)                 # never has anything to read: a pause without starting a program each time
+    last=""
+    while [[ -d "/proc/$PPID" ]]; do
+      if caps_on; then now=on; else now=off; fi
+      if [[ "$now" != "$last" ]]; then echo "$now" || exit 0; last="$now"; fi
+      read -r -t 0.25 -u 3
+    done ;;
+  *) if caps_on; then echo on; else echo off; fi ;;
+esac

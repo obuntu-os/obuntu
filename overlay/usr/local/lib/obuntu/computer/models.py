@@ -18,7 +18,7 @@ import sys
 from typing import Any
 
 from ai import providers as ap
-from . import local_models, waypilot_bin  # noqa: E402
+from . import local_models, pilot_engine, waypilot_bin  # noqa: E402
 
 
 # Curated open-source Computer-Use & GUI-Grounding models, hardware-tiered.
@@ -701,8 +701,8 @@ def serve_hf_gui_model(spec: str, *, port: int = 8080, dry_run: bool = False) ->
     try:
         run_env = dict(os.environ)
         run_env.update(llama_env)
-        r = subprocess.run(cmd, env=run_env)
-        return (r.returncode == 0), f"llama-server exited with code {r.returncode}"
+        code, engine = pilot_engine.run_server(cmd, run_env)
+        return (code == 0), f"{engine} exited with code {code}"
     except KeyboardInterrupt:
         print()
         return True, "Stopped llama-server."

@@ -51,6 +51,10 @@ Use this skill whenever tuning local LLM performance on an Obuntu machine (this 
    obuntu-llm build-engine llama.cpp --dry-run
    obuntu-llm build-engine xolotl --dry-run
    ```
+   Dense Llama GGUFs that carry Engram n-gram memory (`per_layer_token_embd` + `blk.N.engram_*`, from obuntu-ai's
+   `convert_engram_gguf.py`) need `obuntu-llm build-engine llama.cpp --patch engram`. This clones the pinned b13018
+   release and applies `llm-native/llama-patches/engram` before cmake. A stock llama.cpp refuses these files
+   ("wrong number of tensors") instead of running them without the memory.
 5. **Inspect NVMe XFS layout, calibrate real silicon tok/s, and use thermal EPP mode**:
    ```bash
    obuntu-llm disk-plan

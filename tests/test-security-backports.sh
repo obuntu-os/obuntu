@@ -100,5 +100,15 @@ fi
 # (its install check looks at every .deb in it), copied into the shared one afterwards.
 grep -q 'WORK/stage:/out' "$SB/build-backport.sh" || { echo "FAIL: build-backport.sh must build into a per-recipe stage directory"; fail=1; }
 
+# GitHub turns "~" in asset names into ".": the names a .dsc lists must come back, or "apt source" fails.
+src="$(mktemp -d)"
+h=0000000000000000000000000000000000000000000000000000000000000000
+printf 'Checksums-Sha256:\n %s 1 a_1~esm1.debian.tar.xz\n %s 1 a_1.orig.tar.xz\nFiles:\n' "$h" "$h" > "$src/a_1.esm1.dsc"
+echo d > "$src/a_1.esm1.debian.tar.xz"; echo o > "$src/a_1.orig.tar.xz"
+bash "$SB/restore-source-names.sh" "$src"
+[[ -f "$src/a_1~esm1.debian.tar.xz" && -f "$src/a_1.orig.tar.xz" && ! -e "$src/a_1.esm1.debian.tar.xz" ]] \
+  || { echo "FAIL: source file names not restored"; fail=1; }
+rm -rf "$src"
+
 [[ $fail -eq 0 ]] && echo "security-backports: all checks passed"
 exit "$fail"
