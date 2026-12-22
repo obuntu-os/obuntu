@@ -18,6 +18,7 @@ mod object;
 mod ossl;
 mod secret;
 mod sha2;
+mod ssl;
 mod status;
 mod trust;
 
@@ -245,6 +246,25 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         "_AuthorizationRightGet" => authorization::authorization_right_get,
         "_AuthorizationRightSet" => authorization::authorization_right_set,
         "_AuthorizationRightRemove" => authorization::authorization_right_remove,
+
+        "_SSLContextGetTypeID" => ssl::ssl_context_get_type_id,
+        "_SSLCreateContext" => ssl::ssl_create_context,
+        "_SSLSetIOFuncs" => ssl::ssl_set_io_funcs,
+        "_SSLSetConnection" => ssl::ssl_set_connection,
+        "_SSLSetPeerDomainName" => ssl::ssl_set_peer_domain_name,
+        "_SSLSetPeerID" => ssl::ssl_set_peer_id,
+        "_SSLSetProtocolVersionMin" => ssl::ssl_set_protocol_version_min,
+        "_SSLSetProtocolVersionMax" => ssl::ssl_set_protocol_version_max,
+        "_SSLGetNegotiatedProtocolVersion" => ssl::ssl_get_negotiated_protocol_version,
+        "_SSLSetSessionOption" => ssl::ssl_set_session_option,
+        "_SSLSetClientSideAuthenticate" => ssl::ssl_set_client_side_authenticate,
+        "_SSLSetCertificate" => ssl::ssl_set_certificate,
+        "_SSLHandshake" => ssl::ssl_handshake,
+        "_SSLGetSessionState" => ssl::ssl_get_session_state,
+        "_SSLRead" => ssl::ssl_read,
+        "_SSLWrite" => ssl::ssl_write,
+        "_SSLClose" => ssl::ssl_close,
+        "_SSLCopyPeerTrust" => ssl::ssl_copy_peer_trust,
 
         "_CC_MD4" => cc::cc_md4,
         "_CC_MD4_Init" => cc::cc_md4_init,
