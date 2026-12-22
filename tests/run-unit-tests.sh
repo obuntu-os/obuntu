@@ -101,6 +101,7 @@ run "qml-smoke-installer" bash "$ROOT/tests/qml-smoke-installer.sh"
 
 run "feature-status --check" python3 "$ROOT/scripts/gen-feature-status.py" --check
 run "test-site-badges.py" python3 "$ROOT/tests/test-site-badges.py"
+run "test-site-downloads.py" python3 "$ROOT/tests/test-site-downloads.py"
 run "test-feature-status-totals.py" python3 "$ROOT/tests/test-feature-status-totals.py"
 
 echo
