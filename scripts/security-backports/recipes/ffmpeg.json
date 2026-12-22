@@ -1,0 +1,116 @@
+{
+  "source": "ffmpeg",
+  "status": "approved",
+  "approved_by": "owner via PR #205",
+  "archive_version": "7:8.0.1-3ubuntu2",
+  "anchor_esm_version": "7:8.0.1-3ubuntu2+esm1",
+  "respin": 1,
+  "usns": [
+    "USN-8469-1"
+  ],
+  "cves": {
+    "CVE-2026-40962": "upstream 78c944bdb, b07fdedf9"
+  },
+  "patches": [
+    {
+      "name": "obuntu-CVE-2026-40962-78c944bdb.patch",
+      "url": "https://github.com/FFmpeg/FFmpeg/commit/78c944bdb170d8dcece166115d92b45379b040f4.patch",
+      "sha256": "59ecf6a543d1e3754c2b7a19353e5001b0f983519268e8c58ae5271f7a689c4b",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    }
+  ],
+  "binaries": [
+    "ffmpeg",
+    "libavcodec-extra",
+    "libavcodec-extra62",
+    "libavcodec62",
+    "libavdevice62",
+    "libavfilter-extra",
+    "libavfilter-extra11",
+    "libavfilter11",
+    "libavformat-extra",
+    "libavformat-extra62",
+    "libavformat62",
+    "libavutil60",
+    "libswresample6",
+    "libswscale9"
+  ],
+  "version_scheme": "partial",
+  "evidence": {
+    "route": "patch (partial)",
+    "partial": {
+      "covered_usns": [
+        "USN-8469-1"
+      ],
+      "later_usns": [
+        "USN-8716-2",
+        "USN-8738-1",
+        "USN-8915-1"
+      ],
+      "uncovered_cves": [
+        "CVE-2026-38344",
+        "CVE-2026-38346",
+        "CVE-2026-38348",
+        "CVE-2026-38349",
+        "CVE-2026-64830",
+        "CVE-2026-64831",
+        "CVE-2026-64832",
+        "CVE-2026-64833",
+        "CVE-2026-64834",
+        "CVE-2026-64835",
+        "CVE-2026-65703",
+        "CVE-2026-65704",
+        "CVE-2026-65705",
+        "CVE-2026-65706",
+        "CVE-2026-66036",
+        "CVE-2026-66038",
+        "CVE-2026-66039",
+        "CVE-2026-70628",
+        "CVE-2026-70632",
+        "CVE-2026-75141",
+        "CVE-2026-75142",
+        "CVE-2026-75143",
+        "CVE-2026-75144",
+        "CVE-2026-75146",
+        "CVE-2026-75147"
+      ],
+      "seen_top_esm": 5
+    },
+    "gates": {
+      "abi": {
+        "result": "pass",
+        "detail": "[abi] 10 shared libraries compared with Ubuntu's binaries: no removed symbols, SONAMEs unchanged"
+      },
+      "build": {
+        "result": "pass",
+        "detail": "dpkg-buildpackage succeeded"
+      },
+      "closure": {
+        "result": "pass",
+        "detail": "allow-list covers exact-version siblings"
+      },
+      "patches": {
+        "result": "pass",
+        "detail": "every patch applies with fuzz 0"
+      },
+      "smoke": {
+        "result": "pass",
+        "detail": "installs over Ubuntu's, versions right, every .so resolves"
+      },
+      "tests": {
+        "result": "pass",
+        "detail": "the packaging's own test command (override_dh_auto_test) ran and exited cleanly; it prints no summary to count"
+      }
+    },
+    "gates_run": "local build on the owner's PC, rootless podman ubuntu:26.04, 2026-12-21"
+  }
+}
