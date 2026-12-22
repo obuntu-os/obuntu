@@ -9,8 +9,11 @@ The agent layer is optional and OFF by default. "on" turns on, for this user onl
        - Qt: QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1, Chromium/Electron: ACCESSIBILITY_ENABLED=1,
          both in ~/.config/environment.d/60-obuntu-agent-layer.conf (apps started after the next
          login) and in the systemd user manager's environment (services started from now on).
-     Chromium's --force-renderer-accessibility is only passed where Obuntu already launches the
-     browser with flags (obuntu-launch browser with browser control on); no new flag files.
+  3. Chromium-family browsers: ACCESSIBILITY_ENABLED=1 alone does not make Chromium put a page on the AT-SPI bus
+     (measured in the Gym VM, Brave: 0 page elements with the variable, 61 with the variable plus
+     --force-renderer-accessibility), and Hyprland started outside systemd does not pass environment.d on. So "on"
+     also writes a per-user launcher override (~/.local/share/applications/<browser>.desktop, marked as ours) whose
+     Exec lines run the installed command as `env ACCESSIBILITY_ENABLED=1 <cmd> --force-renderer-accessibility`. It applies the next time the browser starts.
 "off" reverts exactly what "on" changed and nothing else. State: ~/.local/state/obuntu/agent-layer.json.
 
 "uinput on|off" (root only, separate and optional) gives the obuntu-agent group rw access to
@@ -34,9 +37,13 @@ GSCHEMA, GKEY = "org.gnome.desktop.interface", "toolkit-accessibility"
 UINPUT_GROUP = "obuntu-agent"
 UINPUT_RULE_SRC = pathlib.Path("/usr/share/obuntu/agent-layer/70-obuntu-agent-uinput.rules")
 UINPUT_RULE_DST = pathlib.Path("/etc/udev/rules.d/70-obuntu-agent-uinput.rules")
-CHROMIUM_NOTE = ("Chromium/Electron: ACCESSIBILITY_ENABLED=1 for apps started after the next login; "
-                 "obuntu-launch already adds --force-renderer-accessibility when browser control is on. "
-                 "No other browser flag files are written.")
+CHROMIUM_NOTE = ("Chromium/Electron: ACCESSIBILITY_ENABLED=1 for apps started after the next login; Chromium-family "
+                 "browser launchers get --force-renderer-accessibility through a per-user override "
+                 "(next browser start).")
+CHROMIUM_DESKTOP = ("brave-browser.desktop", "chromium.desktop", "chromium-browser.desktop", "google-chrome.desktop",
+                    "vivaldi-stable.desktop")
+A11Y_FLAG = "--force-renderer-accessibility"
+DESKTOP_MARK = "# Written by obuntu-agent-layer: adds --force-renderer-accessibility. `obuntu-agent-layer off` removes it."
 
 Runner = Callable[[list[str]], tuple[int, str]]
 
@@ -60,6 +67,10 @@ class Layer:
         cfg = pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
         st = pathlib.Path(os.environ.get("XDG_STATE_HOME") or home / ".local/state")
         self.env_file = cfg / "environment.d" / ENV_NAME
+        data = pathlib.Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
+        self.apps_dir = data / "applications"
+        self.system_apps = [pathlib.Path(d) / "applications" for d in
+                            (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":") if d]
         self.state_file = st / "obuntu" / "agent-layer.json"
         self.policy = policy or _computer_policy
         self.daemon_status = daemon_status or _daemon_status
@@ -104,6 +115,51 @@ class Layer:
             return "the agent layer is disabled in /etc/obuntu/ai-policy.toml ([computer].agent_layer = false)"
         return ""
 
+    # -- Chromium launchers ------------------------------------------------
+    @staticmethod
+    def _with_flag(text: str) -> str:
+        out = [DESKTOP_MARK]
+        for line in text.splitlines():
+            if line.startswith("Exec=") and A11Y_FLAG not in line:
+                # the variable too: a compositor started outside systemd does not pass environment.d to its apps
+                cmd, _, rest = line[5:].partition(" ")
+                line = f"Exec=env ACCESSIBILITY_ENABLED=1 {cmd} {A11Y_FLAG}" + (f" {rest}" if rest else "")
+            out.append(line)
+        return "\n".join(out) + "\n"
+
+    def _ours(self, p: pathlib.Path) -> bool:
+        try:
+            return p.read_text(errors="replace").startswith(DESKTOP_MARK)
+        except OSError:
+            return False
+
+    def browser_overrides_on(self) -> list[str]:
+        done: list[str] = []
+        for name in CHROMIUM_DESKTOP:
+            src = next((d / name for d in self.system_apps if (d / name).is_file()), None)
+            dst = self.apps_dir / name
+            if src is None or (dst.exists() and not self._ours(dst)):
+                continue
+            try:
+                self.apps_dir.mkdir(parents=True, exist_ok=True)
+                tmp = dst.with_suffix(".tmp")
+                tmp.write_text(self._with_flag(src.read_text(errors="replace")))
+                os.chmod(tmp, 0o644)
+                os.replace(tmp, dst)
+                done.append(name)
+            except OSError:
+                pass
+        return done
+
+    def browser_overrides_off(self) -> list[str]:
+        gone = []
+        for name in CHROMIUM_DESKTOP:
+            dst = self.apps_dir / name
+            if self._ours(dst):
+                dst.unlink(missing_ok=True)
+                gone.append(name)
+        return gone
+
     # -- commands -------------------------------------------------------
     def on(self) -> tuple[bool, list[str]]:
         why = self.blocked()
@@ -137,6 +193,10 @@ class Layer:
             os.replace(tmp, self.env_file)
             msgs.append("Qt/Chromium/Electron accessibility: on for apps started after the next login")
         self.r(["systemctl", "--user", "set-environment", *[f"{k}={v}" for k, v in ENV.items()]])
+        bro = self.browser_overrides_on()
+        if bro:
+            msgs.append("Chromium page accessibility: on for " + ", ".join(b.removesuffix(".desktop") for b in bro)
+                        + " (from the next browser start)")
 
         rc, out = self.r(["systemctl", "--user", "enable", "--now", UNIT])
         if rc != 0:
@@ -159,6 +219,9 @@ class Layer:
             self.env_file.unlink()
             msgs.append("Qt/Chromium/Electron accessibility variables: removed (apps started after the next login)")
         self.r(["systemctl", "--user", "unset-environment", *ENV])
+        gone = self.browser_overrides_off()
+        if gone:
+            msgs.append("Chromium launcher overrides: removed (" + ", ".join(gone) + ")")
         st = self.state()
         prev = (st.get("saved") or {}).get("toolkit_accessibility")
         if prev == "false" and self._gget() == "true":
@@ -179,6 +242,7 @@ class Layer:
             "daemon_active": active.strip() or "unknown",
             "toolkit_accessibility": self._gget(),
             "env_file": str(self.env_file) if self.env_file_ours() else None,
+            "browser_overrides": [n for n in CHROMIUM_DESKTOP if self._ours(self.apps_dir / n)],
             "blocked_by_policy": self.blocked() or None,
             "uinput_rule": UINPUT_RULE_DST.exists(),
             "chromium": CHROMIUM_NOTE,
