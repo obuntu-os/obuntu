@@ -1996,12 +1996,19 @@
     {
       "id": "universal-copy-paste",
       "name": "Universal copy/paste",
-      "description": "Super+C / Super+V copy and paste in any app, including terminals.",
+      "description": "Super+C copies and Super+Shift+V pastes in any app, including terminals.",
       "area": "Desktop",
       "status": "tested",
       "tested_on": "2026-12-17",
       "hardware": "obuntu-vm",
       "verified": "In the test VM, Hyprland Super+C/Super+V bindings (sendshortcut CTRL/SHIFT,Insert,) and obuntu-migrate terminal bindings worked live: clipboard-only Super+V (primary cleared) and Super+C copy verified via kernel uinput in Foot, and Super+C/Super+V verified live in Ghostty with ghostty +validate-config and foot --check-config passing."
+    },
+    {
+      "id": "super-v-clipboard",
+      "name": "Super+V clipboard history",
+      "description": "Super+V in any app opens your clipboard history; pick an item and it is pasted where you were typing. Press Super+V twice to paste the newest.",
+      "area": "Desktop",
+      "status": "experimental"
     },
     {
       "id": "window-groups",
