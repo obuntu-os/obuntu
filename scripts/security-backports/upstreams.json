@@ -56,6 +56,6 @@
     "debian_orig": null,
     "notes": false,
     "tests": "run",
-    "why_not": "no fixed release or fix commit is known for the one open CVE"
+    "why_not": "no fixed release of the 1.86 line: the fix is a commit after 1.87.0 (known-fixes.json)"
   }
 }
