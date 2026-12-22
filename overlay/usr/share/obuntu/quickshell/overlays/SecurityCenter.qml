@@ -207,8 +207,8 @@ FloatingWindow {
                         }
                     }
                     ObButton {
-                        visible: sc.allFixes().length > 0 && sc.area === "overview"
-                        text: "Fix " + sc.allFixes().length
+                        visible: sc.allFixes().length > 1 && sc.area === "overview"      // with one, its own Fix button is right below
+                        text: "Fix all " + sc.allFixes().length
                         icon: "󰁨"
                         kind: "primary"
                         onClicked: sc.askFix(sc.allFixes(), "Fix everything that can be fixed")
