@@ -153,6 +153,14 @@ fn sync_fd_epoll(kq: &mut Kq, fd: i32) {
     }
 }
 
+/// A Mach port also has a descriptor for messages from this process itself.
+fn forget_local(ep: i32, filter: i16, ident: u64) {
+    if filter == -8 {
+        let mut ev = EpollEvent { events: 0, data: 0 };
+        unsafe { epoll_ctl(ep, 2, super::ipc::local_of(ident as u32), &mut ev) };
+    }
+}
+
 fn apply_one(kq: &mut Kq, ident: u64, filter: i16, flags: u16, fflags: u32, data: i64, udata: u64, ext0: u64, ext1: u64) -> i32 {
     let key = (filter, ident);
     if flags & (EV_DELETE | EV_DISABLE) != 0 {
@@ -165,6 +173,7 @@ fn apply_one(kq: &mut Kq, ident: u64, filter: i16, flags: u16, fflags: u32, data
             } else if reg.fd >= 0 && filter != -7 {
                 let mut ev = EpollEvent { events: 0, data: 0 };
                 unsafe { epoll_ctl(kq.ep, 2, reg.fd, &mut ev) };
+                forget_local(kq.ep, filter, ident);
             }
             if filter == -7 && reg.fd >= 0 {
                 unsafe { close(reg.fd) };
@@ -246,8 +255,10 @@ fn apply_one(kq: &mut Kq, ident: u64, filter: i16, flags: u16, fflags: u32, data
         let mask = if flags & EV_DISABLE != 0 { 0 } else { 1u32 }; // EPOLLIN
         let mut ev = EpollEvent { events: mask, data: ((filter as u16 as u64) << 48) | (ident & 0xffff_ffff_ffff) };
         let op = if kq.regs.contains_key(&key) { 3 } else { 1 };
-        if unsafe { epoll_ctl(kq.ep, op, fd, &mut ev) } < 0 && op == 3 {
-            unsafe { epoll_ctl(kq.ep, 1, fd, &mut ev) };
+        for fd in [fd, super::ipc::local_fd(ident as u32)] {
+            if fd >= 0 && unsafe { epoll_ctl(kq.ep, op, fd, &mut ev) } < 0 {
+                unsafe { epoll_ctl(kq.ep, if op == 3 { 1 } else { 3 }, fd, &mut ev) };
+            }
         }
         kq.regs.insert(key, Reg { ident, filter, flags, fflags, udata, ext0, ext1, fd, triggered: false });
         return 0;
@@ -417,6 +428,7 @@ fn kevent_inner(kqfd: i32, changes: *const u8, nchanges: i32, cstride: usize, ev
                 kq.pending.push_back((ident, filter, fl, ffl, data, udata, ext0, ext1));
             }
         };
+        let mut seen_ports = Vec::new();
         for ev in evs.iter().take(n.max(0) as usize) {
             let data = ev.data;
             let ep_events = ev.events;
@@ -513,6 +525,13 @@ fn kevent_inner(kqfd: i32, changes: *const u8, nchanges: i32, cstride: usize, ev
                 }
                 (reg.udata, reg.fflags, reg.ext0, reg.ext1, reg.fd, reg.flags & EV_ONESHOT != 0)
             };
+            // Both of a port's descriptors can be readable at once: that is one event.
+            if filter == -8 {
+                if seen_ports.contains(&ident) {
+                    continue;
+                }
+                seen_ports.push(ident);
+            }
             let mut fl = 0u16;
             if ep_events & 8 != 0 { fl |= EV_ERROR; }
             if ep_events & 16 != 0 { fl |= EV_EOF; }
@@ -540,7 +559,6 @@ fn kevent_inner(kqfd: i32, changes: *const u8, nchanges: i32, cstride: usize, ev
                         0,
                     );
                     if rc == 0x1000_4003 {
-                        super::ipc::drain_notify_all(ident as u32);
                         map = kqs();
                         continue;
                     }
@@ -560,7 +578,6 @@ fn kevent_inner(kqfd: i32, changes: *const u8, nchanges: i32, cstride: usize, ev
                     drop(map);
                     let (ready, _is_set) = super::ipc::ready_mach_port(ident as u32);
                     if ready == 0 {
-                        super::ipc::drain_notify_all(ident as u32);
                         map = kqs();
                         continue;
                     }
@@ -577,6 +594,7 @@ fn kevent_inner(kqfd: i32, changes: *const u8, nchanges: i32, cstride: usize, ev
                         if reg.fd >= 0 {
                             let mut del_ev = EpollEvent { events: 0, data: 0 };
                             unsafe { epoll_ctl(kq.ep, 2, reg.fd, &mut del_ev) };
+                            forget_local(kq.ep, filter, ident);
                             if filter == -7 {
                                 unsafe { close(reg.fd) };
                             }
@@ -624,6 +642,50 @@ pub fn resolve(name: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_port_wakes_once_for_its_own_and_other_messages() {
+        use super::super::ipc;
+        assert!(ipc::ensure());
+        let port = ipc::allocate(1).expect("allocate receive right");
+        assert_eq!(ipc::insert_right(port, port, 20), 0); // MACH_MSG_TYPE_MAKE_SEND
+        let kq = kqueue();
+        let mut change = [0u8; 48];
+        write_kevent(change.as_mut_ptr(), 48, port as u64, -8, EV_ADD, 0, 0, 77, 0, 0);
+        assert_eq!(kevent64(kq, change.as_ptr(), 1, std::ptr::null_mut(), 0, 0, std::ptr::null()), 0);
+        let send = |id: u32, bits: u32, reply: u32| {
+            let mut m = [0u8; 28];
+            for (at, v) in [(0, bits), (4, 28), (8, port), (12, reply), (20, id)] {
+                m[at..at + 4].copy_from_slice(&u32::to_le_bytes(v));
+            }
+            assert_eq!(ipc::mach_msg(m.as_mut_ptr(), 1, 28, 0, 0, 0, 0), 0);
+        };
+        let wait = || {
+            let mut out = [0u8; 48 * 4];
+            let n = kevent64(kq, std::ptr::null(), 0, out.as_mut_ptr(), 4, KEVENT_FLAG_IMMEDIATE, std::ptr::null());
+            (n, u64::from_le_bytes(out[0..8].try_into().unwrap()))
+        };
+        let get = || {
+            let mut m = [0u8; 256];
+            assert_eq!(ipc::mach_msg(m.as_mut_ptr(), 0x102, 0, 256, port, 0, 0), 0);
+            u32::from_le_bytes(m[20..24].try_into().unwrap())
+        };
+        assert_eq!(wait().0, 0);
+        for id in 1..=100 {
+            send(id, 19, 0);
+            assert_eq!((wait(), get()), ((1, port as u64), id));
+            assert_eq!(wait().0, 0, "nothing left, so no event");
+        }
+        // One through the broker as well, while a local one waits.
+        send(1, 19, 0);
+        send(2, 19 | 21 << 8, port);
+        send(3, 19, 0);
+        for id in 1..=3 {
+            assert_eq!((wait(), get()), ((1, port as u64), id));
+        }
+        assert_eq!(wait().0, 0);
+        unsafe { close(kq) };
+    }
 
     #[test]
     fn machport_zero_buffer_peek_does_not_eat_small_message() {

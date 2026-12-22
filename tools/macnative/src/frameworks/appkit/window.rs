@@ -888,6 +888,10 @@ pub fn order_front(win: u64, make_key: bool) {
         if let Some(w) = ws(win) {
             w.visible = true;
             w.closed = false;
+            let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+            if !all.contains(&win) {
+                all.push(win); // shown again after it was closed
+            }
             w.needs_display = true;
             w.drawn_once = false;
             w.occlusion_visible = true;
@@ -1182,11 +1186,11 @@ pub fn dump_window_tree_json() -> String {
         let title = st.title.clone();
         let content = st.content;
         out.push_str(&format!(
-            "{{\"ptr\":\"{win:#x}\",\"number\":{},\"class\":\"{}\",\"title\":\"{}\",\"visible\":{},\"key\":{},\"floating\":{},\"in_live_resize\":{},\"frame\":[{:.0},{:.0},{:.0},{:.0}],\"content_view\":",
+            "{{\"ptr\":\"{win:#x}\",\"number\":{},\"class\":\"{}\",\"title\":\"{}\",\"visible\":{},\"key\":{},\"floating\":{},\"level\":{},\"style\":{},\"in_live_resize\":{},\"frame\":[{:.0},{:.0},{:.0},{:.0}],\"content_view\":",
             st.number,
             crate::telemetry::json_escape(&cls),
             crate::telemetry::json_escape(&title),
-            st.visible, st.key, st.floating, st.in_live_resize,
+            st.visible, st.key, st.floating, st.level, st.style, st.in_live_resize,
             st.frame.origin.x, st.frame.origin.y, st.frame.size.width, st.frame.size.height
         ));
         dump_view(content, 0, &mut out);
