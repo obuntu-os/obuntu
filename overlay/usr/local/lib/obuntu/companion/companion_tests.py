@@ -55,7 +55,7 @@ class Env:
         self.broker_ok = True
         self.announced: list[tuple[str, str]] = []
         self.audit: list[dict] = []
-        self.rows = [{"id": 3, "app": "Mail", "summary": "Mail from bob@example.com", "body": "Your code is token=abc123def456ghi from 10.1.2.3", "urgency": 1, "on_screen": True}]
+        self.rows = [{"id": 3, "app": "Obuntu Backup", "summary": "Mail from bob@example.com", "body": "Your code is token=abc123def456ghi from 10.1.2.3", "urgency": 1, "on_screen": True}]
         self.state = {"enabled": enabled, "policy": policy, "polkit_policy": (True, ""), "locked": False,
                       "prefs": {"allow_while_locked": True, "require_pq": require_pq},
                       "locked_policy": (True, "")}
@@ -354,17 +354,34 @@ class CoreRules(unittest.TestCase):
             self.assertFalse(core.client_allowed(bad), bad)
         self.assertTrue(core.client_allowed("127.0.0.1", allow_loopback=True))
 
+    def test_the_phone_gets_only_obuntus_own_alerts_unless_asked_for_all(self):
+        rows = [{"id": 1, "app": "Microsoft Teams", "desktop_entry": "teams", "summary": "New message"},
+                {"id": 2, "app": "Obuntu Doctor", "summary": "Malware scan found 1 threat", "urgency": 2},
+                {"id": 3, "app": "Google Chrome", "desktop_entry": "google-chrome", "summary": "Download done"},
+                {"id": 4, "app": "Obuntu", "summary": "Updates installed"},
+                {"id": 5, "app": "", "desktop_entry": "obuntu-security", "summary": "Firewall turned on"}]
+        self.assertEqual([r["id"] for r in core.clean_notifications(rows)], [2, 4, 5])
+        self.assertEqual([r["id"] for r in core.clean_notifications(rows, all_apps=True)], [1, 2, 3, 4, 5])
+        # app alerts never push Obuntu's own out of the 30 it sends
+        flood = [{"id": i, "app": "Chat", "summary": "x"} for i in range(100)] + [{"id": 999, "app": "Obuntu", "summary": "y"}]
+        self.assertEqual([r["id"] for r in core.clean_notifications(flood)], [999])
+        with tempfile.TemporaryDirectory() as t:
+            p = pathlib.Path(t) / "prefs.json"
+            self.assertFalse(core.load_prefs(p)["all_alerts"], "Obuntu's own only by default")
+            core.save_prefs(dict(core.load_prefs(p), all_alerts=True), p)
+            self.assertTrue(core.load_prefs(p)["all_alerts"])
+
     def test_notifications_are_redacted_like_ask_ai(self):
         rows = [{"id": 1, "app": "Mail", "summary": "From bob@example.com", "body": "password=hunter22 at 10.0.0.7 and Authorization: Bearer abcdefghijklmnop", "urgency": 2},
                 "junk", {"id": "x"}]
-        out = core.clean_notifications(rows)
+        out = core.clean_notifications(rows, all_apps=True)
         text = json.dumps(out)
         for leak in ("bob@example.com", "hunter22", "10.0.0.7", "abcdefghijklmnop"):
             self.assertNotIn(leak, text)
         self.assertEqual(out[0]["urgency"], 2)
-        self.assertEqual(len(core.clean_notifications([{"id": i, "summary": "x"} for i in range(100)])), 30)
+        self.assertEqual(len(core.clean_notifications([{"id": i, "summary": "x", "app": "Obuntu"} for i in range(100)])), 30)
         self.assertEqual(core.clean_notifications("nope"), [])
-        long = core.clean_notifications([{"id": 1, "summary": "s" * 999, "body": "b" * 999}])[0]
+        long = core.clean_notifications([{"id": 1, "app": "Obuntu", "summary": "s" * 999, "body": "b" * 999}])[0]
         self.assertLessEqual(len(long["title"]), 160)
         self.assertLessEqual(len(long["body"]), 400)
         with mock.patch.dict(sys.modules, {"ai": None, "ai.explain": None}):

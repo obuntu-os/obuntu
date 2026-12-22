@@ -25,6 +25,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -1221,17 +1222,22 @@ def preview_entry(cfg: ClipboardConfig, entry_id: str) -> dict[str, Any]:
     }
 
 
+def _wl_copy(cfg: ClipboardConfig, raw: bytes, *args: str) -> tuple[int, str]:
+    """Put `raw` on the clipboard: (exit code, error text). wl-copy leaves a child running to serve the clipboard, and that
+    child keeps whatever pipes it was given: reading its output through a pipe would wait until something else is copied."""
+    with tempfile.TemporaryFile() as err:
+        res = subprocess.run([cfg.wl_copy_bin, *args], input=raw, env=cfg.base_env(), stdout=subprocess.DEVNULL, stderr=err, check=False)
+        err.seek(0)
+        return res.returncode, err.read(2000).decode("utf-8", "replace").strip()
+
+
 def copy_entry(cfg: ClipboardConfig, entry_id: str) -> dict[str, Any]:
     eid = _safe_entry_id(entry_id)
     raw = _decode_entry(cfg, eid)
     img_mime = detect_image_mime(raw)
-    cmd = [cfg.wl_copy_bin]
-    if img_mime:
-        cmd.extend(["--type", img_mime])
-    res = subprocess.run(cmd, input=raw, env=cfg.base_env(), capture_output=True, check=False)
-    if res.returncode != 0:
-        err = res.stderr.decode("utf-8", "replace").strip() or f"wl-copy failed ({res.returncode})"
-        raise RuntimeError(err)
+    rc, err = _wl_copy(cfg, raw, *(["--type", img_mime] if img_mime else []))
+    if rc != 0:
+        raise RuntimeError(err or f"wl-copy failed ({rc})")
     return {"ok": True, "id": eid, "mime": img_mime or "text/plain", "byte_len": len(raw)}
 
 
@@ -1262,16 +1268,9 @@ def redact_entry(cfg: ClipboardConfig, entry_id: str) -> dict[str, Any]:
     if count == 0:
         _send_notification(cfg, "Nothing to redact", "No secrets or personal details found")
         return {"ok": True, "changed": False, "count": 0}
-    res = subprocess.run(
-        [cfg.wl_copy_bin],
-        input=redacted.encode("utf-8"),
-        env=cfg.base_env(),
-        capture_output=True,
-        check=False,
-    )
-    if res.returncode != 0:
-        err = res.stderr.decode("utf-8", "replace").strip() or f"wl-copy failed ({res.returncode})"
-        raise RuntimeError(err)
+    rc, err = _wl_copy(cfg, redacted.encode("utf-8"))
+    if rc != 0:
+        raise RuntimeError(err or f"wl-copy failed ({rc})")
     _send_notification(cfg, "Clipboard Redacted", f"Stripped {count} secret/PII match(es) locally")
     return {"ok": True, "changed": True, "count": count}
 
@@ -1873,16 +1872,9 @@ def put_inbox_item(cfg: ClipboardConfig, filename: str) -> dict[str, Any]:
     mime = EXT_TO_MIME[ext]
     data = target.read_bytes()
     cats, src = _scan_inbox_payload(cfg, target, ext, use_cache=True)
-    res = subprocess.run(
-        [cfg.wl_copy_bin, "--type", mime],
-        input=data,
-        env=cfg.base_env(),
-        capture_output=True,
-        check=False,
-    )
-    if res.returncode != 0:
-        err = res.stderr.decode("utf-8", "replace").strip() or f"wl-copy failed ({res.returncode})"
-        raise RuntimeError(err)
+    rc, err = _wl_copy(cfg, data, "--type", mime)
+    if rc != 0:
+        raise RuntimeError(err or f"wl-copy failed ({rc})")
     target.unlink()
 
     def _del_meta(meta: dict[str, dict[str, Any]]) -> bool:
