@@ -400,5 +400,48 @@ class CloudGuardTests(unittest.TestCase):
         self.assertEqual(mons[0]["workspace"], "3")
 
 
+
+class DevicePixelTests(unittest.TestCase):
+    """Chromium page boxes on a scaled display (measured in a VM at scale 1.25: window at (10,34) 1516x772,
+    a CSS 200x60 button at (300,200) reported at (385,284,250,75), page box 1895x965)."""
+
+    def els(self):
+        from computer import UIElement
+        mk = lambda i, role, r: UIElement(id=i, role=role, name=i, rect=Rect(*r), source="atspi")  # noqa: E731
+        return [mk("doc", "document web", (10, 34, 1895, 965)), mk("btn", "button", (385, 284, 250, 75)),
+                mk("tab", "button", (15, 40, 28, 28))]
+
+    WIN = {"x": 10, "y": 34, "w": 1516, "h": 772}
+
+    def test_page_boxes_are_divided_by_the_scale(self):
+        out = {e.id: e.rect for e in perception.fix_device_px(self.els(), self.WIN, scale=1.25)}
+        self.assertEqual((out["btn"].x, out["btn"].y, out["btn"].w, out["btn"].h), (310, 234, 200, 60))
+        self.assertEqual((out["doc"].w, out["doc"].h), (1516, 772))
+
+    def test_reported_owner_case(self):
+        # window at (184,93); reported (788,523,251,75) -> real centre (767,467)
+        from computer import UIElement
+        els = [UIElement(id="d", role="document web", name="d", rect=Rect(184, 93, 1459, 935), source="atspi"),
+               UIElement(id="b", role="button", name="b", rect=Rect(788, 523, 251, 75), source="atspi")]
+        b = perception.fix_device_px(els, {"x": 184, "y": 93, "w": 1167, "h": 748}, scale=1.25)[1].rect
+        self.assertEqual((b.x + b.w // 2, b.y + b.h // 2), (767, 467))
+
+    def test_nothing_changes_when_the_page_fits_or_at_scale_1(self):
+        from computer import UIElement
+        fits = [UIElement(id="d", role="document web", name="d", rect=Rect(10, 34, 1516, 772), source="atspi"),
+                UIElement(id="b", role="button", name="b", rect=Rect(310, 234, 200, 60), source="atspi")]
+        self.assertEqual(perception.fix_device_px(fits, self.WIN, scale=1.25)[1].rect, Rect(310, 234, 200, 60))
+        self.assertEqual(perception.fix_device_px(self.els(), self.WIN, scale=1.0)[1].rect, Rect(385, 284, 250, 75))
+
+    def test_toolbar_above_the_page_stays_logical(self):
+        from computer import UIElement
+        # normal window: 80 px logical toolbar, page box starts at 100 device px
+        els = [UIElement(id="d", role="document web", name="d", rect=Rect(10, 134, 1895, 865), source="atspi"),
+               UIElement(id="back", role="button", name="Back", rect=Rect(20, 50, 28, 28), source="atspi")]
+        out = perception.fix_device_px(els, self.WIN, scale=1.25)
+        self.assertEqual(out[1].rect, Rect(20, 50, 28, 28))
+        self.assertEqual(out[0].rect, Rect(10, 114, 1516, 692))
+
+
 if __name__ == "__main__":
     unittest.main()

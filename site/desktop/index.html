@@ -7,6 +7,7 @@
 <meta name="description" content="See the Obuntu desktop: tiling windows, a launcher for everything, drop-down settings, a dock and 27 themes, built on Ubuntu 26.04 LTS.">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
 <meta name="theme-color" content="#ffffff">
+<script src="../design.js"></script>
 <meta name="author" content="Obuntu Contributors">
 <meta name="application-name" content="Obuntu">
 <link rel="canonical" href="https://obuntu.dev/desktop/">
@@ -34,6 +35,7 @@
 <meta name="color-scheme" content="light">
 <link rel="stylesheet" href="../style.css">
 <link rel="stylesheet" href="../skin.css">
+<link rel="stylesheet" href="../design.css">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -54,26 +56,11 @@
 </head>
 <body>
 
-<div class="nav-wrap">
-  <div class="wrap">
-    <nav class="nav" aria-label="Main">
-      <a class="word" href="../"><span class="vh">Obuntu</span><span class="lockup" aria-hidden="true"><svg class="mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>buntu</span></a>
-      <div class="nav-right">
-        <ul>
-          <li><a href="./" aria-current="page">Desktop</a></li>
-          <li><a href="../ai/">AI</a></li>
-          <li><a href="../security/">Security</a></li>
-          <li><a href="../enterprise/">Enterprise</a></li>
-          <li class="opt-sm"><a href="../status/">Status</a></li>
-          <li><a href="../download/">Download</a></li>
-          <li class="opt"><a href="../share/">Share</a></li>
-          <li class="opt"><a href="https://github.com/obuntu-os/obuntu">GitHub</a></li>
-          <li><a class="nav-cta" href="../try/?boot=1">Try live</a></li>
-        </ul>
-      </div>
-    </nav>
-  </div>
-</div>
+<nav class="top" aria-label="Main"><div class="top-in">
+  <a class="brand" href="../" aria-label="Obuntu home"><svg viewBox="8 8 48 48" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" pathLength="100" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect x="38.5" y="11.5" width="14" height="14" rx="3.5" fill="#c8f560"/></svg><span aria-hidden="true">buntu</span></a>
+  <button class="menu" type="button" aria-expanded="false" aria-controls="site-links" aria-label="Menu"><i aria-hidden="true"></i></button>
+  <div class="links" id="site-links"><a href="../desktop/" aria-current="page">Desktop</a><a href="../ai/">AI</a><a href="../security/">Security</a><a href="../enterprise/">Enterprise</a><a href="../status/">Status</a><a href="../try/">Try it</a><a class="get" href="../download/">Download</a></div>
+</div></nav>
 
 <div class="wrap">
   <header class="page-head">

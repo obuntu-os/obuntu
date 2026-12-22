@@ -103,6 +103,7 @@ run "feature-status --check" python3 "$ROOT/scripts/gen-feature-status.py" --che
 run "test-privacy-hwctl.sh" bash "$ROOT/tests/test-privacy-hwctl.sh"
 run "test-site-badges.py" python3 "$ROOT/tests/test-site-badges.py"
 run "test-site-downloads.py" python3 "$ROOT/tests/test-site-downloads.py"
+run "test-site-designs.py" python3 "$ROOT/tests/test-site-designs.py"
 run "test-offload-large-files.py" python3 "$ROOT/tests/test-offload-large-files.py"
 run "test-feature-status-totals.py" python3 "$ROOT/tests/test-feature-status-totals.py"
 
