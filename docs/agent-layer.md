@@ -143,8 +143,18 @@ paths. The daemon never reads the clipboard or the Pilot audit log and never tak
   and `ACCESSIBILITY_ENABLED=1` (Chromium/Electron honour the latter), plus the same in the
   systemd user manager's environment. Apps launched from Hyprland pick it up after the next login.
   A file of that name that obuntu-agent-layer did not write is left alone.
-- Chromium `--force-renderer-accessibility`: only where Obuntu already launches the browser with
-  flags (`obuntu-launch browser` with browser control on). No browser flag files are written.
+- Chromium-family browsers (Brave, Chromium, Chrome, Vivaldi): a per-user launcher override in
+  `~/.local/share/applications/<browser>.desktop`, marked as written by obuntu-agent-layer, whose
+  `Exec` lines run the installed command as `env ACCESSIBILITY_ENABLED=1 <cmd> --force-renderer-accessibility`.
+  It applies from the next browser start. A launcher of that name that the person wrote is left alone;
+  `off` removes only the marked files.
+
+  Why: `ACCESSIBILITY_ENABLED=1` alone does not put a page on the AT-SPI bus. Measured in the Gym VM
+  (Brave, the mock Chat page, 2026-12-22): 0 page elements with the variable alone, 0 after switching
+  `org.a11y.Status IsEnabled` / `ScreenReaderEnabled` on a running browser, 58-61 with the variable
+  plus `--force-renderer-accessibility` (links, fields and buttons with exact boxes). Hyprland started
+  outside systemd does not pass `environment.d` on to the apps it launches, hence `env` in the line.
+  Browser resident memory was the same (about 1.06 GB both ways on that page).
 
 ## VM link (UNTESTED on a real VM)
 
