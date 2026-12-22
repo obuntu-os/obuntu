@@ -45,6 +45,7 @@ case "$cmd" in
   about)
     source /etc/obuntu/release
     echo "${OBUNTU_NAME} ${OBUNTU_VERSION} (${OBUNTU_BASE_OS})"
+    [[ "$(cat /etc/obuntu/edition 2>/dev/null)" == server ]] && echo "Edition:    No desktop"
     echo "Base OS:    $(grep '^PRETTY_NAME=' /etc/os-release | cut -d= -f2- | tr -d '\"')"
     echo "Kernel:     $(uname -r)"
     echo "Profile:    $(obuntu_profile)"
