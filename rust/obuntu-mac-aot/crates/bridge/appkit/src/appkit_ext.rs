@@ -567,16 +567,6 @@ extern "C" fn running_app_arch(obj: *mut c_void, _: *const c_char) -> isize {
     }
 }
 
-extern "C" fn running_app_exec_url(_: *mut c_void, _: *const c_char) -> *mut c_void {
-    let bundle = send(class("NSBundle") as *mut c_void, "mainBundle", 0);
-    send(bundle, "executableURL", 0)
-}
-
-extern "C" fn running_app_bundle_url(_: *mut c_void, _: *const c_char) -> *mut c_void {
-    let bundle = send(class("NSBundle") as *mut c_void, "mainBundle", 0);
-    send(bundle, "bundleURL", 0)
-}
-
 pub fn register() {
     let window = class("NSWindow");
     property(window, "sharingType", Kind::Int, None, 1);
@@ -664,6 +654,5 @@ pub fn register() {
 
     let running = class("NSRunningApplication");
     add_method(running, "executableArchitecture", running_app_arch as *const c_void);
-    add_method(running, "executableURL", running_app_exec_url as *const c_void);
-    add_method(running, "bundleURL", running_app_bundle_url as *const c_void);
+    crate::running_apps::register();
 }

@@ -13,6 +13,7 @@ pub mod image;
 pub mod input;
 pub mod keyboard_layout;
 pub mod nib;
+pub mod running_apps;
 pub mod state;
 pub mod storyboard;
 pub mod views;
