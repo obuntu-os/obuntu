@@ -156,7 +156,16 @@ def _finding(c: dict, steps: list[dict], manual: dict[str, str], diag: dict, aut
         po = ((diag.get("vulnscan") or {}).get("pro_only") or {})
         waiting = [o for o in po.get("open") or [] if o.get("state") == "no-backport-yet"]
         ready = [o for o in po.get("open") or [] if o.get("state") != "no-backport-yet"]
-        if po.get("suite_enabled") and not ready:
+        names = lambda items: ", ".join(sorted({o.get("source", "") for o in items if o.get("source")})[:6]) or "some packages"  # noqa: E731
+        if po.get("suite_enabled") and ready:
+            # Obuntu's own signed copy is published: the background updater installs it like any other update
+            n = len(ready)
+            rest = " %d more %s waiting for a copy." % (len(waiting), "is" if len(waiting) == 1 else "are") if waiting else ""
+            detail = "\n".join("%s (%s): %s" % (o.get("usn", ""), o.get("source", ""), "ready" if o in ready else "waiting") for o in (ready + waiting)[:20])
+            f.update(manual="", detail=detail, text="Obuntu's own signed %s for %s %s ready.%s" % ("fix" if n == 1 else "fixes", names(ready), "is" if n == 1 else "are", rest))
+            if auto_by:
+                f.update(state="auto", text=f["text"].replace(" ready.", " ready and installs automatically by %s." % _hhmm(auto_by), 1))
+        elif po.get("suite_enabled"):
             # Backports are on and nothing is ready to install: Obuntu is waiting for its own signed copies
             srcs = sorted({o.get("source", "") for o in waiting if o.get("source")})
             f.update(state="auto", fix=None, manual="",
@@ -252,8 +261,9 @@ def build(diag: dict, malware: dict | None = None, trivy: dict | None = None, au
         headline = "Restart to finish updates"
     else:
         headline = "This computer is protected"
+    everything = "Everything else is good." if actions else "Save your work first." if reboot else "Everything is up to date."
     sub = ("Obuntu is handling %d thing%s in the background." % (handling, "" if handling == 1 else "s")) if handling else \
-          "Everything is up to date."
+          everything
     return {"headline": headline, "subline": sub, "state": "action" if actions else "reboot" if reboot else "ok",
             "actions": actions, "fixable": fixable, "score_pct": diag.get("score_pct"),
             "reboot": {"required": reboot, "packages": list(reboot_pkgs or [])[:12]},
