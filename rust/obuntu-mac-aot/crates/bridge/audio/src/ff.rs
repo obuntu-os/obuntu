@@ -48,6 +48,7 @@ crate::dl_api! {
         fn av_hwframe_get_buffer(frames: *mut c_void, frame: *mut c_void, flags: c_int) -> c_int;
         fn av_buffer_ref(b: *mut c_void) -> *mut c_void;
         fn av_buffer_unref(b: *mut *mut c_void);
+        fn av_log_set_level(level: c_int);
         fn av_dict_get(m: *const c_void, key: *const c_char, prev: *const c_void, flags: c_int) -> *const c_void;
     }
 }
@@ -202,6 +203,9 @@ fn libs() -> &'static Option<Ff> {
         if unsafe { (avc.avcodec_version)() } >> 16 != 62 {
             return None;
         }
+        // Codecs report through return values; keep their statistics out of the app's log.
+        const AV_LOG_ERROR: c_int = 16;
+        unsafe { (avu.av_log_set_level)(AV_LOG_ERROR) };
         let sws = Lib::open(&["libswscale.so.9"]).and_then(|l| Sws::load(&l));
         Some(Ff { avc, avu, sws })
     })
