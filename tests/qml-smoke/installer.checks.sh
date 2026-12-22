@@ -78,3 +78,9 @@ expect "install choicesJson emits install.wifi_ssid=ObuntuLab" [ "$(jget install
 uid="$(ipc ui describe)"
 expect "UiDescribe exposes SetupWizard controls" grep -q '"name":"Obuntu Setup"' <<<"$uid"
 expect "UiDescribe exposes disk wipe warning in install review" grep -q 'PERMANENTLY ERASED' <<<"$uid"
+
+# 7. Erasing a drive with Windows on it: the box names Windows and says why it can't be kept
+ipc setup setInstallField disk /dev/fakewin >/dev/null; sleep 0.4
+uid="$(ipc ui describe)"
+expect "erase box names Windows" grep -q 'INCLUDING WINDOWS' <<<"$uid"
+expect "erase box says why Windows can't be kept" grep -q "can't be kept as things are. In Windows, open Disk" <<<"$uid"

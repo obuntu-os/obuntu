@@ -277,7 +277,8 @@ if app_set:
     cfg["late-commands"] = lead + [choices_cmd] + late[len(lead):]
 
 if install_mode == "alongside":
-    # Last, after every package is in place. A missing Windows entry must not fail a finished install.
+    # Last, after every package is in place. A missing Windows entry must not fail a finished install;
+    # the script leaves menu=failed in /etc/obuntu/dual-boot, and the first login explains it.
     menu_cmd = "sh /cdrom/obuntu-installer/dual-boot-menu.sh /target || true"
     cfg["late-commands"] = [c for c in (cfg.get("late-commands") or []) if "dual-boot-menu.sh" not in str(c)] + [menu_cmd]
 
@@ -319,10 +320,13 @@ alongside_info() {
       *) table="" ;;
     esac
   fi
+  # A filesystem written straight to the drive has no partition table, but it is not empty.
+  local whole=""
+  whole="$(blkid -p -o value -s TYPE "$1" 2>/dev/null || true)"
   printf '%s' "${table}" | python3 -c '
 import json, sys
 
-need, uefi = int(sys.argv[1]), sys.argv[2] == "1"
+need, uefi, whole = int(sys.argv[1]), sys.argv[2] == "1", sys.argv[3]
 ESP = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
 WINDOWS = ("E3C9E316-0B5C-4DB8-817D-F92DF00215AE", "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC")
 out = {"available": False, "free_bytes": 0, "windows": False, "unreadable": False, "reason": ""}
@@ -339,6 +343,8 @@ try:
     sector = int(table.get("sectorsize") or 512)
     types = [str(p.get("type") or "").upper() for p in parts]
     out["windows"] = any(t in WINDOWS for t in types)
+    if not parts and whole:
+        done("This drive has files on it but no partitions, so it cannot be shared.")
     if not parts:
         done("This drive has no partitions to keep.")
     if table.get("label") != "gpt":
@@ -364,7 +370,7 @@ if out["free_bytes"] < need:
     done("To keep what is on this drive, Obuntu needs %d GB of unallocated space; it has %d GB. %s." % (
         need // 10**9, out["free_bytes"] // 10**9, how))
 done()
-' "${ALONGSIDE_MIN_BYTES}" "${uefi}"
+' "${ALONGSIDE_MIN_BYTES}" "${uefi}" "${whole}"
 }
 
 # alongside_field DISK KEY: one value of alongside_info (true/false in lower case).
@@ -1304,7 +1310,8 @@ step_review() {
   echo
   if [[ "${OBI_INSTALL_MODE}" == "alongside" ]]; then
     note "Installing next to what's already on ${OBI_DISK}. Existing partitions are kept."
-    note "If Windows uses BitLocker, have its recovery key ready: it may ask once after the boot menu changes."
+    note "Before you continue: save Windows' BitLocker recovery key (aka.ms/myrecoverykey) if it has one. Windows may ask for it, possibly each time it's started from the boot menu. \"Restart into Windows\" in Obuntu's power menu avoids that."
+    note "Turn off Fast Startup in Windows and shut it down fully. Otherwise its drive isn't safe to use from Obuntu."
     echo
     local go
     go="$(choose "Continue?" "Install Obuntu alongside" "Go back and change something" "Cancel")" || return 1

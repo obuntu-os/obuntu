@@ -313,6 +313,18 @@ FloatingWindow {
         return ({});
     }
 
+    // What someone should know before erasing: Windows is here, or the drive couldn't be read.
+    function eraseNote() {
+        const a = alongsideInfo();
+        if (a.unreadable === true)
+            return "This drive could not be read, so the installer can't tell whether Windows or your files are on it.";
+        if (a.windows === true)
+            return a.available === true
+                ? "Windows is on this drive. To keep it, go back and choose Install alongside."
+                : "Windows is on this drive and can't be kept as things are. " + (a.reason || "");
+        return "";
+    }
+
     function setInstallMode(m) {
         if (m === "alongside" && alongsideInfo().available === true) {
             wiz.installMode = "alongside";
@@ -1348,7 +1360,7 @@ FloatingWindow {
                             Text {
                                 visible: wiz.mode === "install" && wiz.installMode === "alongside"
                                 Layout.fillWidth: true
-                                text: "Existing partitions on " + wiz.diskPath + " are kept. If Windows uses BitLocker, have its recovery key ready: it may ask once after the boot menu changes."
+                                text: "Existing partitions on " + wiz.diskPath + " are kept. Before you continue: save Windows' BitLocker recovery key (aka.ms/myrecoverykey) if it has one. Windows may ask for it, possibly each time it's started from the boot menu. \"Restart into Windows\" in Obuntu's power menu avoids that. Also turn off Fast Startup in Windows and shut it down fully, or its drive isn't safe to use from Obuntu."
                                 color: Theme.c.fg
                                 font.family: Theme.font
                                 font.pixelSize: Theme.text
@@ -1374,11 +1386,22 @@ FloatingWindow {
                                     spacing: Theme.space2
                                     Text {
                                         Layout.fillWidth: true
-                                        text: "Warning: ALL DATA ON " + (wiz.diskPath || "THE SELECTED DRIVE") + " WILL BE PERMANENTLY ERASED."
+                                        text: "Warning: ALL DATA ON " + (wiz.diskPath || "THE SELECTED DRIVE") + (wiz.alongsideInfo().windows === true ? ", INCLUDING WINDOWS," : "") + " WILL BE PERMANENTLY ERASED."
                                         color: Theme.redText
                                         font.family: Theme.font
                                         font.pixelSize: Theme.text
                                         font.weight: Font.DemiBold
+                                        wrapMode: Text.WordWrap
+                                        Accessible.role: Accessible.AlertMessage
+                                        Accessible.name: text
+                                    }
+                                    Text {
+                                        visible: text !== ""
+                                        Layout.fillWidth: true
+                                        text: wiz.eraseNote()
+                                        color: Theme.c.fg
+                                        font.family: Theme.font
+                                        font.pixelSize: Theme.text
                                         wrapMode: Text.WordWrap
                                         Accessible.role: Accessible.AlertMessage
                                         Accessible.name: text
