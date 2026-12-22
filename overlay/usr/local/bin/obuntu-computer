@@ -1107,8 +1107,9 @@ def main() -> int:
     p_vis.add_argument("image", nargs="?", default="")
     p_vis.add_argument("--json", action="store_true")
 
-    p_pm = sub.add_parser("pilot-model", help="On-device Obuntu Pilot model (actor GGUF + mmproj & S2 planner): status | command")
-    p_pm.add_argument("pm_cmd", nargs="?", default="status", choices=["status", "command"])
+    p_pm = sub.add_parser("pilot-model", help="On-device Obuntu Pilot model (actor GGUF + mmproj & S2 planner): status | command | serve | engine [llama-server|inferd]")
+    p_pm.add_argument("pm_cmd", nargs="?", default="status", choices=["status", "command", "serve", "engine"])
+    p_pm.add_argument("pm_arg", nargs="?", default="", metavar="ENGINE", help="engine: llama-server (default) or inferd (Experimental)")
     p_pm.add_argument("--port", type=int, default=8099, help="Loopback port for llama-server (default: 8099)")
     p_pm.add_argument("--threads", type=int, default=None, help="CPU threads for llama-server (default: picked for this machine)")
     p_pm.add_argument("--json", action="store_true")
@@ -1275,7 +1276,24 @@ def main() -> int:
             print(f"  [{e['id']}] {e['role']:12s} {e['name']!r} bbox={e['bbox']} score={e['score']:.3f}{clk}")
         return 0
     if cmd == "pilot-model":
-        from computer import local_models
+        from computer import local_models, pilot_engine
+        if args.pm_cmd == "engine":
+            if args.pm_arg:
+                try:
+                    pilot_engine.set_engine(args.pm_arg)
+                except ValueError as e:
+                    print(f"obuntu-computer pilot-model: {e}", file=sys.stderr)
+                    return 1
+            st = pilot_engine.status()
+            if args.json:
+                print(json.dumps(st, indent=2))
+                return 0
+            print(f"Pilot engine: {st['engine']}")
+            if st["engine"] == "inferd" and not st["inferd"]:
+                print("  obuntu-inferd is not installed, so llama-server is used.")
+            if args.pm_arg:
+                print("  Used the next time the model server starts.")
+            return 0
         if args.pm_cmd == "status":
             info = local_models.find_pilot_model()
             if args.json:
@@ -1298,6 +1316,11 @@ def main() -> int:
             else:
                 print(f"obuntu-computer pilot-model: {e}", file=sys.stderr)
             return 1
+        if args.pm_cmd == "serve":  # what a user service runs; stays until stopped, AI routes are not touched
+            binary, extra = local_models.find_llama_server()
+            code, engine = pilot_engine.run_server([binary or argv[0], *argv[1:], "--alias", "obuntu-actor-vl"], {**os.environ, **extra})
+            print(f"{engine} exited with code {code}", file=sys.stderr)
+            return 0 if code == 0 else 1
         if args.json:
             print(json.dumps({"ok": True, "argv": argv, "command": shlex.join(argv)}, indent=2))
         else:
