@@ -365,11 +365,11 @@ class Watching(unittest.TestCase):
         c.stream()
         c.until(view.T_KEY)
         real = self.cap.close
-        with mock.patch.object(self.cap, "close", lambda: (time.sleep(3), real())):
+        with mock.patch.object(self.cap, "close", lambda: (time.sleep(1.5), real())):
             t = time.monotonic()
             (self.env.run / "view.json").unlink()
             c.until(view.T_END)
-            self.assertLess(time.monotonic() - t, 2)
+            self.assertLess(time.monotonic() - t, 1.4)
             self.ended()
 
     # ---- using it
