@@ -398,7 +398,8 @@ PACKAGES = {
         # repo, so every fresh install and `apt upgrade` gets /usr/bin/obuntu-doctor.
         # cpio: Ubuntu 26.04 satisfies dracut-core with 3cpio, leaving /usr/bin/cpio absent even though
         # /usr/lib/dracut/dracut-initramfs-restore invokes `cpio -id` on shutdown (breaking LUKS2 pivot-root).
-        "depends": "bash, python3, jq, curl, cpio, obuntu-doctor",
+        # nftables: fail2ban only recommends it, and without `nft` it counts wrong passwords but its bans do nothing.
+        "depends": "bash, python3, jq, curl, cpio, nftables, obuntu-doctor",
         "description": "Obuntu core CLI, adaptive hardware tuning, ZRAM/OOMD memory & recovery tools\n"
                        " Genuine Ubuntu 26.04 LTS userland utilities maintained via Obuntu signed APT.",
         "postinst": """#!/bin/sh
