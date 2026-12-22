@@ -198,19 +198,25 @@ def merge_with_ocr(dets: list[UIElement], ocr: list[UIElement]) -> tuple[list[UI
 
 # ------------------------------------------------------------------ runtime
 
+def thread_count(meta: dict[str, Any]) -> int:
+    """A short burst (~0.1-0.3 s per screen): half the cores, up to the number the model's card says it is fastest at
+    (8 when the card does not say; the smaller detector gains nothing beyond 4). $OBUNTU_SCREEN_DET_THREADS wins."""
+    def number(v: Any) -> int:
+        try:
+            return max(0, int(v or 0))
+        except (TypeError, ValueError):
+            return 0
+    return number(os.environ.get("OBUNTU_SCREEN_DET_THREADS", "")) or max(2, min(number(meta.get("threads")) or 8, (os.cpu_count() or 4) // 2))
+
+
 class Detector:
     def __init__(self, model: pathlib.Path) -> None:
         import onnxruntime as ort  # type: ignore  # optional dependency
         so = ort.SessionOptions()
-        # a short burst (~0.1-0.3 s per screen): half the cores up to 8 (4 threads left it 2x slower on a 28-thread CPU)
-        try:
-            threads = int(os.environ.get("OBUNTU_SCREEN_DET_THREADS", "") or 0)
-        except ValueError:
-            threads = 0
-        so.intra_op_num_threads = threads if threads > 0 else max(2, min(8, (os.cpu_count() or 4) // 2))
+        self.meta = load_meta(model)
+        so.intra_op_num_threads = thread_count(self.meta)
         # CPU only: the GPU may be busy (or asleep) and the model is small.
         self.session = ort.InferenceSession(str(model), sess_options=so, providers=["CPUExecutionProvider"])
-        self.meta = load_meta(model)
         self.input = self.session.get_inputs()[0].name
 
     def input_size(self) -> int:

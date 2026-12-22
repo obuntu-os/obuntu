@@ -12,6 +12,7 @@
     {"name": "mpv", "category": "Media", "description": "Hardware-accelerated media player"},
     {"name": "libreoffice", "category": "Office", "description": "Full open-source office suite"},
     {"name": "remmina", "category": "Remote", "description": "RDP / VNC / SSH remote desktop client"},
+    {"name": "obuntu-mac", "category": "Compatibility", "description": "Mac app compatibility: run macOS apps natively, no VM or Wine (optional, experimental, Intel PCs)"},
     {"name": "obuntu-gliff", "category": "Remote", "description": "Remote desktop (Gliff): another Hyprland PC over ssh (optional, experimental)"},
     {"name": "keepassxc", "category": "Security", "description": "Offline-first password manager"},
     {"name": "gimp", "category": "Graphics", "description": "Image editor"},
