@@ -466,7 +466,7 @@ def wait_paused(monitor: Any, hud: Any, task: "TaskRecorder | None", step: int, 
     if task:
         task.update(status=status, question=detail if reason == "handoff" else "")
     hud.update(status="paused", caption=captions.get(reason, "Pilot is waiting and keeps its plan. Hand back when ready")[:160], step=step, max_steps=steps_limit)
-    accepted = bool(info.get("accepted"))
+    accepted = False   # also when the answer came before this wait began: the loop announces it once
     reminded = False
     private_note = ""
     asked_private = False

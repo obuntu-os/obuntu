@@ -603,6 +603,13 @@
       "verified": "In the test VM under unshare --net (zero network), signed local APT update passed with gpgv Good signature; on return online, obuntu-finish-install deferred safely across a dpkg lock then installed the queued package, emptied /var/lib/obuntu/pending-packages, and exited 0 alongside 58/58 tests/test-installer.sh checks."
     },
     {
+      "id": "install-alongside",
+      "name": "Install alongside Windows (dual boot)",
+      "description": "The guided installer can keep everything on a drive and install Obuntu into its unallocated space (40 GB or more, UEFI and GPT drives, ext4), sharing the EFI partition and adding Windows to the boot menu. Shrink C: in Windows' Disk Management first; the installer never resizes or erases Windows on this path. \"Restart into Windows\" in the power menu starts Windows directly, for BitLocker. Installed in the test VM, encrypted and not, next to a stand-in for Windows; not yet next to a real Windows, BitLocker or on a real computer.",
+      "area": "Install",
+      "status": "experimental"
+    },
+    {
       "id": "convert-ubuntu",
       "name": "Convert an existing Ubuntu 26.04 install",
       "description": "obuntu-customize.sh adds the signed APT repo and installs obuntu-workstation. By default it also removes GNOME/XFCE, LibreOffice, Thunderbird, Rhythmbox, Nautilus, apport, whoopsie and multipath-tools.",
