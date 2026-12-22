@@ -468,8 +468,9 @@ fn open_gcm(key: &[u8; 32], nonce: &[u8], sealed: &[u8], tag: &[u8]) -> Option<V
     }
 }
 
-/// Moves passwords from the old file into the Secret Service, once. The file is renamed
-/// when everything in it is saved, and kept otherwise.
+/// Copies passwords from the old file into the Secret Service, once. The file itself is left
+/// for older builds that still read it; a marker beside it records that everything was saved,
+/// so that a password later deleted does not come back.
 pub fn import_old_store() {
     static ONCE: Once = Once::new();
     // A test must not look at the real home directory.
@@ -486,6 +487,10 @@ pub fn import_old_store() {
 }
 
 pub(crate) fn import_file(path: &std::path::Path, home: &str) {
+    let marker = path.with_extension("enc.imported");
+    if marker.exists() {
+        return;
+    }
     let Ok(file) = std::fs::read(path) else { return };
     let Some(records) = read_old_store(&file, home) else {
         eprintln!("obuntu-mac keychain: {} could not be read and was left alone", path.display());
@@ -508,7 +513,7 @@ pub(crate) fn import_file(path: &std::path::Path, home: &str) {
             return;
         }
     }
-    if std::fs::rename(path, path.with_extension("enc.imported")).is_err() {
-        eprintln!("obuntu-mac keychain: {} was imported but could not be renamed", path.display());
+    if std::fs::write(&marker, b"").is_err() {
+        eprintln!("obuntu-mac keychain: {} was imported but that could not be recorded", path.display());
     }
 }
