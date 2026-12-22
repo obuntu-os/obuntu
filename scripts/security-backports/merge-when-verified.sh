@@ -2,7 +2,7 @@
 # Merge a security-backport pull request once master's required check has passed on its head,
 # then ask for the publish run.
 #
-#   merge-when-verified.sh <pr-number>        (GH_TOKEN, GITHUB_REPOSITORY; needs actions: write, checks: read)
+#   merge-when-verified.sh <pr-number>        (GH_TOKEN, GITHUB_REPOSITORY; needs actions: write, checks: read, statuses: write)
 #
 # master requires "verify-and-package" (upstream-apt-release.yml). Pull requests and pushes made
 # with the workflow token start no other workflows, so a pipeline pull request never got that check
@@ -56,6 +56,21 @@ for ((i = 0; i < WAIT_MIN * 2; i++)); do
 done
 [[ "$(state)" == success ]] || { echo "$CHECK did not finish within $WAIT_MIN minutes" >&2; exit 1; }
 
-# --match-head-commit: never merge a commit other than the one that was checked
-gh pr merge "$PR" --repo "$REPO" --squash --delete-branch --match-head-commit "$sha"
+# GitHub does not count the check of a dispatched run towards the pull request, although it ran on this
+# very commit. Report that result on the commit, linked to the job, under the name the rule asks for.
+# Only reached when the real check passed on $sha.
+url="$(gh api "repos/$REPO/commits/$sha/check-runs?check_name=$CHECK&per_page=50" \
+  -q '[.check_runs[] | select(.status == "completed")] | sort_by(.completed_at) | last | select(.conclusion == "success") | .details_url')"
+[[ -n "$url" ]] || { echo "no passed $CHECK on $sha" >&2; exit 1; }
+gh api -X POST "repos/$REPO/statuses/$sha" -f state=success -f context="$CHECK" -f target_url="$url" \
+  -f description="Passed on this commit in a run started by the backport pipeline" -q '.context + ": " + .state'
+
+# --match-head-commit: never merge a commit other than the one that was checked. GitHub needs a moment
+# to take the status into account.
+merged=no
+for _ in 1 2 3 4 5 6; do
+  if gh pr merge "$PR" --repo "$REPO" --squash --delete-branch --match-head-commit "$sha"; then merged=yes; break; fi
+  sleep 10
+done
+[[ "$merged" == yes ]] || { echo "GitHub refused the merge of $sha" >&2; exit 1; }
 gh workflow run security-backports.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f publish=true
