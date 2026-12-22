@@ -6,7 +6,7 @@ timer. Every finding says what it means, whether Obuntu is already handling it i
 fix, exactly what the fix changes (sentences for people, the commands for those who want them). Nothing here changes
 the computer: fixes run through `obuntu-security fix-all` (or one fix with `--only ID`) after the person approves.
 
-  obuntu-security center [--json]          the report (read-only)
+  obuntu-security center [--json] [--cached]   the report (read-only); --cached uses the last background check (instant)
   obuntu-security center open [AREA]       open the Security Center window on an area (overview, updates, malware, ...)
   obuntu-security center notify            (root, after the background update check) notify only when something needs you
 """
@@ -134,6 +134,44 @@ def _fix_for(cid: str, steps: list[dict], diag: dict) -> dict | None:
             "commands": [" ".join(s["cmd"]) for s in mine], "needs_admin": True}
 
 
+def _plural(n: int, one: str, many: str) -> str:
+    return "%d %s" % (n, one if n == 1 else many)
+
+
+def _pro_only_text(waiting: list[dict]) -> str:
+    """Fixes Ubuntu ships only in Ubuntu Pro, counted by what Obuntu can do about each: never promise a backport
+    that cannot be built yet. Kept to two lines in the window; the packages and reasons are in the details."""
+    by: dict[str, int] = {}
+    for o in waiting:
+        st = (o.get("progress") or {}).get("state") or ""
+        kind = {"no-public-fix": "nofix", "newer-release-only": "nofix", "blocked": "held",
+                "build-failed": "hand", "no-route": "hand", "": "unknown"}.get(st, "coming")
+        by[kind] = by.get(kind, 0) + 1
+    head = _plural(len(waiting), "fix exists", "fixes exist") + " only in Ubuntu Pro so far"
+    if by.get("unknown") == len(waiting):                 # the published list does not say yet: promise nothing
+        return head + ". Obuntu publishes its own signed copies where it can; they install automatically."
+    parts = [t % by[k] for k, t in (("coming", "%d on the way as signed Obuntu copies"), ("nofix", "%d with no public patch for this version yet"),
+                                    ("hand", "%d needing work by hand"), ("held", "%d held back"), ("unknown", "%d not looked at yet")) if by.get(k)]
+    return "%s: %s. Nothing for you to do; copies install automatically when ready." % (head, ", ".join(parts))
+
+
+def _pro_only_detail(waiting: list[dict]) -> str:
+    lines = [_pro_only_line(o) for o in waiting[:20]]
+    if len(waiting) > 20:
+        lines.append("... and %d more (obuntu-security backports status)" % (len(waiting) - 20))
+    confined = sorted({o.get("source", "") for o in waiting if o.get("confined_by")})
+    if confined:
+        lines.append("Limited by AppArmor meanwhile: %s." % ", ".join(confined))
+    return "\n".join(lines)
+
+
+def _pro_only_line(o: dict) -> str:
+    n = int(o.get("cves") or 0)
+    line = "%s (%s): %s" % (o.get("usn", ""), o.get("source", ""), _plural(n, "CVE", "CVEs"))
+    note = (o.get("progress") or {}).get("note")
+    return line + (": " + note if note else "")
+
+
 def _finding(c: dict, steps: list[dict], manual: dict[str, str], diag: dict, auto_by: int | None) -> dict:
     cid = c.get("id", "")
     title, why = PLAIN.get(cid, (c.get("name") or cid, ""))
@@ -156,18 +194,31 @@ def _finding(c: dict, steps: list[dict], manual: dict[str, str], diag: dict, aut
         po = ((diag.get("vulnscan") or {}).get("pro_only") or {})
         waiting = [o for o in po.get("open") or [] if o.get("state") == "no-backport-yet"]
         ready = [o for o in po.get("open") or [] if o.get("state") != "no-backport-yet"]
-        if po.get("suite_enabled") and not ready:
-            # Backports are on and nothing is ready to install: Obuntu is waiting for its own signed copies
-            srcs = sorted({o.get("source", "") for o in waiting if o.get("source")})
-            f.update(state="auto", fix=None, manual="",
-                     text="%d fix%s for %s exist only in Ubuntu Pro so far. Obuntu builds signed copies; they install "
-                          "automatically when ready." % (len(waiting), "" if len(waiting) == 1 else "es", ", ".join(srcs[:6]) or "some packages"),
-                     detail="\n".join("%s (%s): %d CVE%s" % (o.get("usn", ""), o.get("source", ""), int(o.get("cves") or 0),
-                                                            "" if int(o.get("cves") or 0) == 1 else "s") for o in waiting[:20]))
+        names = lambda items: ", ".join(sorted({o.get("source", "") for o in items if o.get("source")})[:6]) or "some packages"  # noqa: E731
+        if po.get("suite_enabled") and ready:
+            # Obuntu's own signed copy is published: the background updater installs it like any other update
+            n = len(ready)
+            rest = " %d more %s waiting for a copy." % (len(waiting), "is" if len(waiting) == 1 else "are") if waiting else ""
+            detail = "\n".join("%s (%s): %s" % (o.get("usn", ""), o.get("source", ""), "ready" if o in ready else "waiting") for o in (ready + waiting)[:20])
+            f.update(manual="", detail=detail, text="Obuntu's own signed %s for %s %s ready.%s" % ("fix" if n == 1 else "fixes", names(ready), "is" if n == 1 else "are", rest))
+            if auto_by:
+                f.update(state="auto", text=f["text"].replace(" ready.", " ready and installs automatically by %s." % _hhmm(auto_by), 1))
+        elif po.get("suite_enabled"):
+            # Backports are on and nothing is ready to install: say, per package, what Obuntu is doing about it
+            f.update(state="auto", fix=None, manual="", text=_pro_only_text(waiting),
+                     detail=_pro_only_detail(waiting))
     if cid == "VS-05":
         pk = ((diag.get("vulnscan") or {}).get("local_debs") or [])
-        f.update(state="info", text="Installed by hand, so they are not updated automatically: %s. Update them from where "
-                                    "they came from." % (", ".join(pk[:6]) or detail))
+        versions = diag.get("_pkg_versions") or {}
+        # An Obuntu test build installed to try a change on this computer is replaced by the next normal update
+        test = [p for p in pk if p.startswith("obuntu-") and "~test" in str(versions.get(p, ""))]
+        rest = [p for p in pk if p not in test]
+        if rest:
+            f.update(state="info", text="Installed by hand, so they are not updated automatically: %s. Update them from "
+                                        "where they came from." % ", ".join(rest[:6]))
+        elif test:
+            f.update(state="info", text="An Obuntu test build is installed (%s); the next normal update replaces it."
+                                        % ", ".join(test[:6]))
     return f
 
 
@@ -244,8 +295,9 @@ def build(diag: dict, malware: dict | None = None, trivy: dict | None = None, au
         headline = "Restart to finish updates"
     else:
         headline = "This computer is protected"
+    everything = "Everything else is good." if actions else "Save your work first." if reboot else "Everything is up to date."
     sub = ("Obuntu is handling %d thing%s in the background." % (handling, "" if handling == 1 else "s")) if handling else \
-          "Everything is up to date."
+          everything
     return {"headline": headline, "subline": sub, "state": "action" if actions else "reboot" if reboot else "ok",
             "actions": actions, "fixable": fixable, "score_pct": diag.get("score_pct"),
             "reboot": {"required": reboot, "packages": list(reboot_pkgs or [])[:12]},
@@ -254,8 +306,30 @@ def build(diag: dict, malware: dict | None = None, trivy: dict | None = None, au
             "areas": areas, "checked": int(time.time())}
 
 
-def collect() -> dict:
-    diag = fix_all.load_diag()
+DIAG_CACHE = pathlib.Path("/run/obuntu/diagnostics.json")
+
+
+def _cached_diag(max_age: float = 1800.0) -> dict | None:
+    """The system check the background timers keep fresh: opening the window does not wait ~6 s for a new one."""
+    try:
+        if time.time() - DIAG_CACHE.stat().st_mtime > max_age:
+            return None
+        d = json.loads(DIAG_CACHE.read_text())
+        return d if isinstance(d, dict) and d.get("checks") else None
+    except (OSError, ValueError):
+        return None
+
+
+def _pkg_versions(names: list[str]) -> dict[str, str]:
+    if not names:
+        return {}
+    out = _run(["dpkg-query", "-W", "-f=${Package} ${Version}\\n", *names], timeout=10)
+    return dict(line.split(" ", 1) for line in out.splitlines() if " " in line)
+
+
+def collect(cached: bool = False) -> dict:
+    diag = (cached and _cached_diag()) or fix_all.load_diag()
+    diag["_pkg_versions"] = _pkg_versions([p for p in ((diag.get("vulnscan") or {}).get("local_debs") or []) if p.startswith("obuntu-")])
     try:
         from security import malware as mw
         malware = mw.status(mw.Env(), False)
@@ -356,7 +430,8 @@ def main(argv: list[str]) -> int:
         return open_window(argv[1] if len(argv) > 1 else "")
     if argv[:1] == ["notify"]:
         return notify()
-    rep = collect()
+    rep = collect(cached="--cached" in argv)
+    rep["cached"] = "--cached" in argv
     if "--json" in argv:
         print(json.dumps(rep))
         return 0

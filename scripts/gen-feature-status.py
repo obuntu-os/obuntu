@@ -2,7 +2,7 @@
 """Regenerate Obuntu's feature-status blocks from docs/feature-status.json.
 
     python3 scripts/gen-feature-status.py          # rewrite the files in place
-    python3 scripts/gen-feature-status.py --check  # exit 1 if anything is stale
+    python3 scripts/gen-feature-status.py --check  # exit 1 if anything but the totals is stale
 
 Writes:
   README.md                          between <!-- feature-status:start/end -->
@@ -233,6 +233,20 @@ def replace_block(text, block, path, start=START, end=END):
     return pat.sub(lambda _m: block, text, count=1)
 
 
+# Totals such as "**240 tested**". Two pull requests that each add a feature both write the same new
+# total, which merges cleanly into a wrong one. So --check only reports a wrong total, it does not fail:
+# the website is regenerated when it is built, and the next regeneration puts the committed files right.
+TOTALS_RE = re.compile(
+    r"\d+(?=(?:\*\*)? (?:tested\*\*|experimental\*\*|not available yet|verified on hardware|VM tested|"
+    r"Experimental<|Not available yet|features have been tested|shipped features are))"
+    r"|(?<=\*\*)\d+(?= (?:tested|experimental|not available yet)\*\*)"
+)
+
+
+def without_totals(text):
+    return TOTALS_RE.sub("N", text)
+
+
 def main():
     check = "--check" in sys.argv[1:]
     data = load()
@@ -242,7 +256,7 @@ def main():
         ROOT / "docs" / "ARCHITECTURE-AND-FEATURES.md": render_md(data, full=True),
         ROOT / "site" / "status" / "index.html": render_site_block(data),
     }
-    stale = []
+    stale, wrong_totals = [], []
     parity = ROOT / "docs" / "OMARCHY-PARITY.md"
     pages = sorted((ROOT / "site").rglob("*.html"))
     for path in sorted(set(targets) | set(pages) | {parity}):
@@ -269,10 +283,13 @@ def main():
                 return f"<!--fs:{m.group(1)}-->{LABEL[by_id[m.group(1)]['status']]} "
             new = FS_COMMENT_RE.sub(fsub, new)
         if new != old:
-            stale.append(path.relative_to(ROOT))
+            only_totals = check and without_totals(new) == without_totals(old)
+            (wrong_totals if only_totals else stale).append(path.relative_to(ROOT))
             if not check:
                 path.write_text(new, encoding="utf-8")
     if check:
+        if wrong_totals:
+            print("feature-status: only the totals are out of date (not an error):", *wrong_totals, sep="\n  ")
         if stale:
             print("feature-status: out of date, run `make feature-status`:", *stale, sep="\n  ")
             return 1
