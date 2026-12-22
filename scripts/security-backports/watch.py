@@ -165,6 +165,88 @@ def local_recipes():
     return out
 
 
+UBUNTU_TRACKER = "https://git.launchpad.net/ubuntu-cve-tracker/plain"
+COMMIT_URL = re.compile(r"https://(?:github\.com|gitlab\.[^/\s]+|code\.[^/\s]+)/[^\s]+/commit/[0-9a-f]{7,40}")
+PULL_URL = re.compile(r"(https://(?:github\.com/[^/\s]+/[^/\s]+/pull|code\.[^/\s]+/[^/\s]+/[^/\s]+/pulls)/\d+)")
+
+
+def link_fix(line):
+    """The fix a line links: a commit, or a pull request's .patch; None for anything else."""
+    c, p = COMMIT_URL.search(line), PULL_URL.search(line)
+    return c.group(0) if c else p.group(1) + ".patch" if p else None
+
+
+def own_repositories(source):
+    """The project's own repositories (upstreams.json): the only ones whose links in a CVE's reference
+    list are taken as a fix. Anyone can put a link to their own repository into a CVE."""
+    try:
+        with open(os.path.join(HERE, "upstreams.json")) as fh:
+            cfg = json.load(fh).get(source) or {}
+    except OSError:
+        cfg = {}
+    return [u.rstrip("/") + "/" for u in ([f"https://github.com/{cfg['repo']}"] if cfg.get("repo") else [])
+            + ([cfg["web"]] if cfg.get("web") else [])]
+
+
+def tracker_patches(text, source, own=()):
+    """Upstream fixes a file of Ubuntu's public CVE tracker lists for one source package, in its order.
+
+    "Patches_<source>:" is followed by indented lines such as " upstream: <commit or pull request URL>
+    (note)". A pull request becomes its ".patch", which holds every commit in it. When nothing is listed
+    there, commits and pull requests of the project itself (own) among the references are used."""
+    m = re.search(r"^Patches_" + re.escape(source) + r":[^\n]*\n((?:[ \t]+.*\n?)*)", text, re.M)
+    out = []
+    for line in (m.group(1).splitlines() if m else []):
+        if not re.match(r"\s*upstream:", line):
+            continue                        # "vendor:", "debdiff:", "break-fix:" ... are not plain upstream fixes
+        url = link_fix(line)
+        if url and url not in out:
+            out.append(url)
+    if not out:
+        refs = re.search(r"^References:[^\n]*\n((?:[ \t]+.*\n?)*)", text, re.M)
+        for line in (refs.group(1).splitlines() if refs else []):
+            url = link_fix(line) if any(line.strip().startswith(o) for o in own) else None
+            if url and url not in out:
+                out.append(url)
+    return out
+
+
+def ubuntu_fixes(f, cve, source):
+    """Public information only: the tracker's text file, never a Pro package or its patches."""
+    for state in ("active", "retired"):
+        try:
+            text = f.get(f"{UBUNTU_TRACKER}/{state}/{cve}").decode("utf-8", "replace")
+        except Exception as e:
+            print(f"[watch] warning: Ubuntu's CVE tracker did not answer for {cve}: {e}", file=sys.stderr)
+            return []
+        if text:
+            return tracker_patches(text, source, own_repositories(source))
+    return []
+
+
+def known_fixes(path=os.path.join(HERE, "known-fixes.json")):
+    try:
+        with open(path) as fh:
+            return {k: v for k, v in json.load(fh).items() if k.startswith("CVE-")}
+    except OSError:
+        return {}
+
+
+def merge_fixes(*lists):
+    """Every fix once: the same commit under a short and a full id, or on two hosts, counts as one."""
+    out, ids = [], []
+    for url in [u for urls in lists for u in urls]:
+        sha = url.rstrip("/").rsplit("/", 1)[-1]
+        if "/commit/" in url and any(sha.startswith(i) or i.startswith(sha) for i in ids):
+            continue
+        if "/commit/" in url:
+            ids.append(sha)
+        elif url in out:
+            continue
+        out.append(url)
+    return out
+
+
 def debian_status(f, cve):
     d = f.json(f"https://api.osv.dev/v1/vulns/DEBIAN-{cve}")
     rel = {}
@@ -197,7 +279,7 @@ def strategy(cves, deb_versions):
     if deb13 and all(v and "+deb13u" in v for v in deb13):
         return "debian-stable-patches", "Debian stable fixed every CVE with targeted patches (+deb13uN): take them from its debian/patches and apply to the Ubuntu source."
     if all(c["fix_commits"] for c in cves.values()):
-        return "upstream-commits", "Debian's tracker links upstream fix commits for every CVE: cherry-pick them onto the Ubuntu source."
+        return "upstream-commits", "Debian's or Ubuntu's public CVE tracker links upstream fixes for every CVE: cherry-pick them onto the Ubuntu source."
     unfixed = [k for k, c in cves.items() if not any(c["debian"].values())]
     if unfixed:
         untriaged = [k for k in unfixed if not cves[k]["triaged"]]
@@ -231,6 +313,7 @@ def main():
     affected = prefilter(f, by_src, sources)
     shipped = shipped_backports(f)
     recipes = local_recipes()
+    known = known_fixes()
 
     candidates, checked = [], 0
     for src in sources:
@@ -259,6 +342,9 @@ def main():
                              if v["id"] in cv.get("related", []) and fixed_in(cv, PRO, src)[0])
             cves = {c: (debian_status(f, c) if not args.no_debian else {"debian": {}, "fix_commits": [], "triaged": False})
                     for c in cve_ids}
+            for c, info in cves.items():
+                info["fix_commits"] = merge_fixes(info["fix_commits"], ubuntu_fixes(f, c, src),
+                                                  known.get(c, {}).get(src, []))
             debv = {} if args.no_debian else madison(f, src)
             strat, why = strategy(cves, debv) if cves else ("unknown", "no per-CVE data")
             ours = None
