@@ -1,0 +1,35 @@
+{
+  "source": "leptonlib",
+  "status": "trial",
+  "approved_by": "",
+  "archive_version": "1.86.0-1",
+  "anchor_esm_version": "1.86.0-1ubuntu0.26.04.1~esm1",
+  "respin": 1,
+  "usns": [
+    "USN-9219-1"
+  ],
+  "cves": {
+    "CVE-2026-112213": "upstream 8ad618f10"
+  },
+  "patches": [
+    {
+      "name": "obuntu-CVE-2026-112213-8ad618f10.patch",
+      "url": "https://github.com/DanBloomberg/leptonica/commit/8ad618f103972eed12f195499b92cff1ab37067b.patch",
+      "sha256": "bbb033ec30f7ddb4bc8bc46ec078cd4dfd0e4c9907a4aaa5f2498bed9e38313b",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    }
+  ],
+  "binaries": [
+    "leptonica-progs",
+    "libleptonica6"
+  ]
+}
