@@ -2,17 +2,20 @@
 //! speech, as Objective-C classes.
 
 #[macro_use]
+pub mod speech;
 pub mod util;
 pub mod v4l2;
 
 pub mod asset;
 pub mod audioapp;
+pub mod buffers;
 pub mod camera;
 pub mod capture;
 pub mod cmio;
 pub mod constants;
 pub mod devices;
 pub mod display;
+pub mod flite;
 pub mod photo;
 pub mod privacy;
 pub mod reader;
@@ -53,6 +56,15 @@ const CLASSES: &[(&str, &str)] = &[
     ("_OBJC_CLASS_$_AVCaptureResolvedPhotoSettings", "_OBJC_METACLASS_$_AVCaptureResolvedPhotoSettings"),
     ("_OBJC_CLASS_$_AVCapturePhoto", "_OBJC_METACLASS_$_AVCapturePhoto"),
     ("_OBJC_CLASS_$_AVCaptureVideoPreviewLayer", "_OBJC_METACLASS_$_AVCaptureVideoPreviewLayer"),
+    ("_OBJC_CLASS_$_AVAudioChannelLayout", "_OBJC_METACLASS_$_AVAudioChannelLayout"),
+    ("_OBJC_CLASS_$_AVAudioFormat", "_OBJC_METACLASS_$_AVAudioFormat"),
+    ("_OBJC_CLASS_$_AVAudioBuffer", "_OBJC_METACLASS_$_AVAudioBuffer"),
+    ("_OBJC_CLASS_$_AVAudioPCMBuffer", "_OBJC_METACLASS_$_AVAudioPCMBuffer"),
+    ("_OBJC_CLASS_$_AVAudioTime", "_OBJC_METACLASS_$_AVAudioTime"),
+    ("_OBJC_CLASS_$_AVAudioConverter", "_OBJC_METACLASS_$_AVAudioConverter"),
+    ("_OBJC_CLASS_$_AVSpeechSynthesisVoice", "_OBJC_METACLASS_$_AVSpeechSynthesisVoice"),
+    ("_OBJC_CLASS_$_AVSpeechUtterance", "_OBJC_METACLASS_$_AVSpeechUtterance"),
+    ("_OBJC_CLASS_$_AVSpeechSynthesizer", "_OBJC_METACLASS_$_AVSpeechSynthesizer"),
 ];
 
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
@@ -63,6 +75,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         display::register();
         asset::register();
         reader::register();
+        buffers::register();
+        speech::register();
         devices::register();
         capture::register();
         photo::register();
@@ -77,4 +91,5 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     }
     constants::register_symbols(syms);
     cmio::register_symbols(syms);
+    speech::register_symbols(syms);
 }

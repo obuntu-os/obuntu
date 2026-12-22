@@ -86,3 +86,37 @@ pub fn tone(samples: &[f32], rate: f64, hz: f64) -> f64 {
     }
     2.0 * (re * re + im * im).sqrt() / samples.len().max(1) as f64
 }
+
+/// A block whose function receives the block itself first; `ctx` is its only captured value.
+#[repr(C)]
+pub struct TestBlock {
+    isa: usize,
+    flags: i32,
+    reserved: i32,
+    invoke: usize,
+    desc: *const [usize; 2],
+    pub ctx: usize,
+}
+static DESC: [usize; 2] = [0, 40];
+pub fn block(invoke: usize, ctx: usize) -> TestBlock {
+    TestBlock { isa: obuntu_abi_objc::blocks::_NSConcreteStackBlock.as_ptr() as usize, flags: 0, reserved: 0, invoke, desc: &DESC, ctx }
+}
+impl TestBlock {
+    pub fn id(&self) -> u64 {
+        self as *const TestBlock as u64
+    }
+}
+
+/// Runs the main queue for a moment, on whichever thread the test has.
+pub fn run_main(seconds: f64) {
+    let mode: u64 = unsafe { *(syms()["_kCFRunLoopDefaultMode"] as *const u64) };
+    let f: extern "C" fn(u64, f64, u8) -> i32 = unsafe { std::mem::transmute(syms()["_CFRunLoopRunInMode"]) };
+    f(mode, seconds, 0);
+}
+pub fn wait_on_main(what: &str, mut ready: impl FnMut() -> bool) {
+    let start = std::time::Instant::now();
+    while !ready() {
+        assert!(start.elapsed().as_secs() < 12, "timed out waiting for {what}");
+        run_main(0.02);
+    }
+}
