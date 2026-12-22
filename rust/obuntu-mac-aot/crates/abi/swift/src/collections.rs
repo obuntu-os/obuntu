@@ -1815,6 +1815,7 @@ mod tests {
             mangled: [0; 24],
         }));
 
+        crate::metadata::mark_arm64_code_for_test(img as usize, 32);
         let encode_arm64_adrp_add = |fn_addr: usize, target: usize| -> [u32; 4] {
             let fn_page = (fn_addr & !0xfff) as isize;
             let tgt_page = (target & !0xfff) as isize;

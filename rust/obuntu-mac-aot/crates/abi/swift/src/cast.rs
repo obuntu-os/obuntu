@@ -600,7 +600,10 @@ pub extern "C" fn swift_getKeyPath(
         let kp = obj as *mut SwiftKeyPathObject;
         unsafe {
             (*kp).pattern = pattern;
-            (*kp).args = arguments;
+            // Compilers leave `arguments` unset for a pattern without a generic environment,
+            // which its second word refers to.
+            let generic = !pattern.is_null() && *(pattern as *const i32).add(1) != 0;
+            (*kp).args = if generic { arguments } else { std::ptr::null() };
             (*kp).buffer_header = 0;
         }
     }

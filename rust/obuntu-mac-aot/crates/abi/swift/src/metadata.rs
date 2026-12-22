@@ -1698,32 +1698,33 @@ pub fn set_swift_generic_invoker(invoker: SwiftGenericInvoker) {
     SWIFT_GENERIC_INVOKER.store(invoker as usize, Ordering::Release);
 }
 
+/// Tells whether an address is arm64 guest code (the loader knows where it is).
+static ARM64_CODE_TEST: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_arm64_code_test(test: fn(usize) -> bool) {
+    ARM64_CODE_TEST.store(test as usize, Ordering::Release);
+}
+
+/// Tests that put arm64 code in memory say where, as the loader does for images.
+#[cfg(test)]
+pub fn mark_arm64_code_for_test(start: usize, len: usize) {
+    static RANGES: std::sync::Mutex<Vec<std::ops::Range<usize>>> = std::sync::Mutex::new(Vec::new());
+    RANGES.lock().unwrap().push(start..start + len);
+    set_arm64_code_test(|addr| RANGES.lock().unwrap().iter().any(|r| r.contains(&addr)));
+}
+
+/// Whether `addr` can be called directly: any code that is not an arm64 guest's.
 #[cfg(target_arch = "x86_64")]
-pub(crate) fn looks_like_native_x86_64_code(addr: usize) -> bool {
+pub(crate) fn is_native_code(addr: usize) -> bool {
     if !is_valid_user_ptr(addr, 1) {
         return false;
     }
-    let b = unsafe { std::slice::from_raw_parts(addr as *const u8, 4) };
-    let w = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-    // Reject common ARM64 function prologues (`pacibsp`, `stp ... [sp, ...]`, `sub sp, sp, #imm`,
-    // `movz w3/x3, #imm`, unconditional `b imm26`) when an ARM64 Mach-O runs without an invoker hook.
-    if w == 0xd503_237f
-        || (w & 0x3fc0_03e0) == 0x2980_03e0
-        || (w & 0x3fc0_03e0) == 0x2900_03e0
-        || (w & 0xff00_03ff) == 0xd100_03ff
-        || (w & 0x7f80_001f) == 0x5280_0003
-        || (w & 0xfc00_0000) == 0x1400_0000
-        || (w & 0x9f00_0000) == 0x9000_0000
-    {
-        return false;
+    let test = ARM64_CODE_TEST.load(Ordering::Acquire);
+    if test == 0 {
+        return true;
     }
-    // Accept standard x86_64 prologues (`push rbp/rbx/rsi/rdi`, `endbr64`, REX prefix, `mov imm32`,
-    // `jmp rel32`, `xor`, `mov`, `ret`).
-    matches!(
-        b[0],
-        0x55 | 0x53 | 0x56 | 0x57 | 0x41 | 0x48 | 0x49 | 0x4c | 0x4d
-            | 0xb8..=0xbf | 0xe9 | 0x31 | 0x33 | 0x89 | 0x8b | 0xc3
-    ) || (b[0] == 0xf3 && b[1] == 0x0f && b[2] == 0x1e && b[3] == 0xfa)
+    let test: fn(usize) -> bool = unsafe { std::mem::transmute(test) };
+    !test(addr)
 }
 
 pub(crate) fn invoke_generic_callback(fn_addr: usize, a0: usize, a1: usize, a2: usize) -> Option<(usize, usize)> {
@@ -1751,7 +1752,7 @@ pub(crate) fn invoke_generic_callback4(
     }
     #[cfg(target_arch = "x86_64")]
     {
-        if looks_like_native_x86_64_code(fn_addr) {
+        if is_native_code(fn_addr) {
             let f: extern "C" fn(usize, usize, usize, usize) -> MetadataResponse =
                 unsafe { std::mem::transmute(fn_addr) };
             let r = f(a0, a1, a2, a3);
@@ -4200,6 +4201,61 @@ fn witness(meta: *const c_void, pick: fn(&ValueWitnessTable) -> usize) -> Option
         return None;
     }
     Some(pick(unsafe { &*v }))
+}
+
+/// Value witnesses of a `Builtin.BridgeObject`, a reference whose spare bits may hold flags.
+fn bridge_object_vwt() -> *const ValueWitnessTable {
+    extern "C" fn copy(dst: *mut c_void, src: *mut c_void, _: *const c_void) -> *mut c_void {
+        unsafe {
+            let obj = *(src as *const *mut c_void);
+            crate::heap::swift_bridgeObjectRetain(obj as _);
+            *(dst as *mut *mut c_void) = obj;
+        }
+        dst
+    }
+    extern "C" fn destroy(val: *mut c_void, _: *const c_void) {
+        crate::heap::swift_bridgeObjectRelease(unsafe { *(val as *const *mut c_void) } as _);
+    }
+    extern "C" fn assign_copy(dst: *mut c_void, src: *mut c_void, meta: *const c_void) -> *mut c_void {
+        let old = unsafe { *(dst as *const *mut c_void) };
+        copy(dst, src, meta);
+        crate::heap::swift_bridgeObjectRelease(old as _);
+        dst
+    }
+    extern "C" fn assign_take(dst: *mut c_void, src: *mut c_void, _: *const c_void) -> *mut c_void {
+        let old = unsafe { std::ptr::replace(dst as *mut *mut c_void, *(src as *const *mut c_void)) };
+        crate::heap::swift_bridgeObjectRelease(old as _);
+        dst
+    }
+    let object = unsafe { &*object_vwt() };
+    Box::into_raw(Box::new(ValueWitnessTable {
+        initialize_buffer_with_copy_of_buffer: copy,
+        destroy,
+        initialize_with_copy: copy,
+        assign_with_copy: assign_copy,
+        assign_with_take: assign_take,
+        ..*object
+    }))
+}
+
+/// Value witnesses of a reference to a Swift or Objective-C object: copies retain it.
+fn object_vwt() -> *const ValueWitnessTable {
+    metadata_vwt(crate::stdlib::stdlib_types().t_any_object_meta)
+}
+
+/// The witness tables class metadata points at (`$sBoWV` and its relatives).
+pub fn register_object_witnesses(syms: &mut std::collections::HashMap<&'static str, usize>) {
+    syms.insert("_$sBoWV", object_vwt() as usize);
+    syms.insert("_$sBOWV", object_vwt() as usize);
+    syms.insert("_$sBbWV", bridge_object_vwt() as usize);
+}
+
+/// `swift_isClassType`: whether `meta` is class metadata, whose first word is an isa
+/// pointer (or the class kind) rather than one of the enumerated kinds.
+pub extern "C" fn swift_isClassType(meta: *const c_void) -> bool {
+    const LAST_ENUMERATED_KIND: usize = 0x7ff;
+    let kind = metadata_kind(meta);
+    !meta.is_null() && (kind == KIND_CLASS || kind > LAST_ENUMERATED_KIND)
 }
 
 /// Copies the value at `src` into uninitialized `dst` (`initializeWithCopy`).

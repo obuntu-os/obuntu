@@ -7,7 +7,7 @@
 //! Any `@Published` change re-evaluates the hosting views.
 
 use crate::swift::Closure;
-use crate::types::{closure_t, define, generic, int_t, pod, Layout};
+use crate::types::{closure_t, define, generic, int_t, Layout};
 use obuntu_abi_swift::swiftcc::SwiftFrame;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -18,7 +18,7 @@ const STATE_OBJECT_STORAGE: &str = "7SwiftUI11StateObjectV7StorageO";
 
 pub fn define_types() {
     define(OBSERVED_OBJECT, "ObservedObject", Layout::Generic(1, |a| vec![int_t(), a[0]]));
-    define(STATE_OBJECT_STORAGE, "Storage", Layout::GenericEnum(1, |_| vec![closure_t(), pod(16, 8)], 0));
+    define(STATE_OBJECT_STORAGE, "Storage", Layout::GenericEnum(1, |a| vec![closure_t(), generic(OBSERVED_OBJECT, a)], 0));
     define(STATE_OBJECT, "StateObject", Layout::Generic(1, |a| vec![generic(STATE_OBJECT_STORAGE, a)]));
     obuntu_abi_swift::combine::set_published_change_observer(crate::host::invalidate_all);
 }
