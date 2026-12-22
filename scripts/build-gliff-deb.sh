@@ -18,7 +18,8 @@ if [[ "${arch}" != amd64 && "${arch}" != x86_64 ]]; then
 fi
 
 echo "[obuntu] Building obuntu-gliff ${GLIFF_TAG} (${GLIFF_COMMIT}) .deb on official ubuntu:26.04..."
-build_args=(--build-arg "GLIFF_TAG=${GLIFF_TAG}" --build-arg "GLIFF_COMMIT=${GLIFF_COMMIT}"
+BASE_IMAGE="$("${ROOT_DIR}/scripts/base-image.sh")"
+build_args=(--build-arg "BASE_IMAGE=${BASE_IMAGE}" --build-arg "GLIFF_TAG=${GLIFF_TAG}" --build-arg "GLIFF_COMMIT=${GLIFF_COMMIT}"
             --build-arg "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}")
 [[ "${ENGINE}" == docker ]] && build_args+=(--load)
 # Local podman builds: the host network avoids needing netavark/nftables

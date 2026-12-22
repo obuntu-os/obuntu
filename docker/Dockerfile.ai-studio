@@ -1,7 +1,8 @@
 # obuntu-ai-studio: the optional native "Obuntu AI" window (Rust + GPUI), obuntu-s1 (on-device command model runner)
 # and obuntu-doctor (native crash/failed-service watcher, a hard dependency of obuntu-core).
 # Build context: rust/ (cargo workspace with obuntu-ai-core + obuntu-ai-studio + obuntu-s1 + obuntu-doctor).
-FROM public.ecr.aws/docker/library/ubuntu:26.04
+ARG BASE_IMAGE=public.ecr.aws/docker/library/ubuntu:26.04
+FROM ${BASE_IMAGE}
 
 ENV DEBIAN_FRONTEND=noninteractive
 ARG AI_STUDIO_VERSION=0.1.0
