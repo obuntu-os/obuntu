@@ -258,25 +258,6 @@ jobs:
             build/security-backports/pipeline/${{ matrix.source }}/BACKPORT-REPORT.txt
             build/${{ matrix.source }}.log
           if-no-files-found: ignore
-      - name: Build or a gate failed -> one issue per package, no pull request
-        if: steps.build.outputs.ok == 'false' || steps.decide.outputs.decision == 'blocked'
-        run: |
-          set -euo pipefail
-          marker="<!-- obuntu-security-backport-build-failed:${SRC} -->"
-          gh label create security-backport-failed --color B60205 --description "Automatic backport build failed" 2>/dev/null || true
-          g="build/security-backports/pipeline/$SRC/gates.tsv"
-          msg="$marker
-          The automatic build of **${SRC}** failed a gate (run ${GITHUB_RUN_ID}). Nothing was approved or published.
-
-          \`\`\`
-          $(cat "$g" 2>/dev/null | cut -f2- | head -n 20)
-          \`\`\`
-          Last lines of the build:
-          \`\`\`
-          $(tail -n 25 "build/$SRC.log" 2>/dev/null)
-          \`\`\`"
-          old="$(gh issue list --label security-backport-failed --state open --json number,body -q ".[] | select(.body | contains(\"obuntu-security-backport-build-failed:${SRC} \")) | .number" | head -n1)"
-          if [[ -n "$old" ]]; then gh issue edit "$old" --body "$msg"; else gh issue create --label security-backport-failed --title "Automatic backport build failed: ${SRC}" --body "$msg"; fi
       - name: Decide (policy.json from the default branch), approve if allowed
         id: decide
         if: steps.build.outputs.ok == 'true'
@@ -296,6 +277,25 @@ jobs:
             python3 -I scripts/security-backports/make-pin.py
           fi
           echo "decision=$decision" >> "$GITHUB_OUTPUT"
+      - name: Build or a gate failed -> one issue per package, no pull request
+        if: steps.build.outputs.ok == 'false' || steps.decide.outputs.decision == 'blocked'
+        run: |
+          set -euo pipefail
+          marker="<!-- obuntu-security-backport-build-failed:${SRC} -->"
+          gh label create security-backport-failed --color B60205 --description "Automatic backport build failed" 2>/dev/null || true
+          g="build/security-backports/pipeline/$SRC/gates.tsv"
+          msg="$marker
+          The automatic build of **${SRC}** failed a gate (run ${GITHUB_RUN_ID}). Nothing was approved or published.
+
+          \`\`\`
+          $(cat "$g" 2>/dev/null | cut -f2- | head -n 20)
+          \`\`\`
+          Last lines of the build:
+          \`\`\`
+          $(tail -n 25 "build/$SRC.log" 2>/dev/null)
+          \`\`\`"
+          old="$(gh issue list --label security-backport-failed --state open --json number,body -q ".[] | select(.body | contains(\"obuntu-security-backport-build-failed:${SRC} \")) | .number" | head -n1)"
+          if [[ -n "$old" ]]; then gh issue edit "$old" --body "$msg"; else gh issue create --label security-backport-failed --title "Automatic backport build failed: ${SRC}" --body "$msg"; fi
       - name: Pull request with the evidence
         id: pr
         if: steps.build.outputs.ok == 'true' && steps.decide.outputs.decision != 'blocked'

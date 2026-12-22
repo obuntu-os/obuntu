@@ -1,0 +1,28 @@
+name: Security backports (approval label)
+
+# Adding the label "approve-backport" to a backport pull request starts the owner approval
+# (security-backports-approve.yml) on the default branch. This file only starts it: it runs from
+# the pull request, so nothing here is trusted. GitHub blocks pull_request_target on public
+# repositories by default, which is why the approval is not triggered directly.
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  start:
+    if: >-
+      github.event.label.name == 'approve-backport' &&
+      startsWith(github.event.pull_request.head.ref, 'backport/') &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: gh workflow run security-backports-approve.yml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT_BRANCH" -f pr="$PR"
