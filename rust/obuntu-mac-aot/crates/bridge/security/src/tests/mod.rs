@@ -4,6 +4,7 @@ mod codesign;
 mod crypto;
 mod keychain;
 mod keys;
+mod ssl;
 mod trust;
 
 use crate::cf::{self, CFRef};

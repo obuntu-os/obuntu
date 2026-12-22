@@ -29,10 +29,11 @@ pub enum Kind {
     StaticCode,
     Requirement,
     Task,
+    SslContext,
 }
 
 impl Kind {
-    const ALL: [Kind; 15] = [
+    const ALL: [Kind; 16] = [
         Kind::Certificate,
         Kind::Key,
         Kind::Identity,
@@ -48,6 +49,7 @@ impl Kind {
         Kind::StaticCode,
         Kind::Requirement,
         Kind::Task,
+        Kind::SslContext,
     ];
 
     pub fn type_id(self) -> usize {
@@ -58,8 +60,13 @@ impl Kind {
 /// A new object of `kind`; fill it with [`Dict::set`] and hand out its pointer.
 pub fn new(kind: Kind) -> Dict {
     let object = Dict::new();
-    object.put(TAG, cf::number(kind as i64));
+    tag(&object, kind);
     object
+}
+
+/// Marks a dictionary as an object of `kind`.
+pub fn tag(object: &Dict, kind: Kind) {
+    object.put(TAG, cf::number(kind as i64));
 }
 
 pub fn kind_of(p: CFRef) -> Option<Kind> {
