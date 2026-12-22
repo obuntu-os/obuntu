@@ -229,6 +229,11 @@ class CompanionApi(
     }.flowOn(Dispatchers.IO)
 
     // ---- the computer's screen (PROTOCOL.md section 9)
+    /** Puts a card on the computer: only the person there can say yes. */
+    suspend fun askForView() {
+        signedCall("POST", "/api/view/ask", JSONObject())
+    }
+
     /** Asks for a session: both sides' keys are new, and the computer's half is signed by its pinned identity key. */
     suspend fun startView(mine: ViewHandshake, quality: String): ViewTicket {
         val body = JSONObject()

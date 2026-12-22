@@ -226,6 +226,7 @@ class App:
         self._wrap_bus_events(self.bus)
         self.insight = insight or insight_mod.Insight(notes=self.desk.notifications, wake=self.events.wake)
         self.view = view or view_mod.Viewer(allowed=self._view_mode, locked=self.locked_fn, notify=getattr(self.desk, "_notify", lambda t, b: None))
+        self.view_ask = view_mod.Asker(self.devices.set_view)
         self._gate: tuple[float, bool, str] = (0.0, False, "")
         self.id_pub = core.pub_raw(self.identity)
         self.enc_pub = core.pub_raw(self.enc_key)
@@ -325,6 +326,8 @@ class App:
             "ask_path": "/api/ask",
             "view_path": "/api/view/start",
             "view": self._view_mode(dev["id"]),
+            "view_ask_path": "/api/view/ask" if core.policy_allows_view()[0] else "",
+            "view_ask": self.view_ask.state(dev["id"]),
             "polkit_device_enabled": dev_polkit,
             "polkit_enabled": bool(dev_polkit and prompts_ok),
             "polkit_allowed": bool(pol_ok),
@@ -539,6 +542,15 @@ class App:
             if not dev.get("allow_polkit"):       # the same switch that lets this phone see administrator cards
                 return S(403, {"error": "Turn on password prompts for this phone on the computer first."})
             return S(*self.insight.fix(str(req.get("id", ""))))
+        if method == "POST" and path == "/api/view/ask":        # a person at this computer answers it, never the phone
+            if not self.asks.allow(dev["id"]):
+                return S(429, {"error": "slow down"})
+            ok, why = core.policy_allows_view()
+            if not ok:
+                return S(403, {"error": "policy", "message": why or "Your organisation does not allow this."})
+            if self.locked_fn():
+                return S(409, {"error": "locked", "message": "The computer is locked. Unlock it, then ask again."})
+            return S(*self.view_ask.ask(dev))
         if method == "POST" and path == "/api/view/start":
             if not self.asks.allow(dev["id"]):
                 return S(429, {"error": "slow down"})

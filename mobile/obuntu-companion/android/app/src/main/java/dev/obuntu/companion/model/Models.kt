@@ -283,7 +283,10 @@ data class NativeInfo(
     /** The computer's own name. */
     val computer: String = "",
     /** Seeing its screen from this phone: "off", "watch", "control", or "" when it can't do that yet. */
-    val view: String = ""
+    val view: String = "",
+    /** This phone may ask for it, and how that stands: "waiting" (a card is up on the computer), "refused" or "". */
+    val canAskView: Boolean = false,
+    val viewAsk: String = ""
 ) {
     companion object {
         fun fromJson(o: JSONObject): NativeInfo {
@@ -308,7 +311,9 @@ data class NativeInfo(
                 promptsReason = o.optString("prompts_reason"),
                 hasSecurity = o.optString("security_path").isNotEmpty(),
                 computer = o.optString("computer"),
-                view = o.optString("view")
+                view = o.optString("view"),
+                canAskView = o.optString("view_ask_path").isNotEmpty(),
+                viewAsk = o.optString("view_ask")
             )
         }
     }

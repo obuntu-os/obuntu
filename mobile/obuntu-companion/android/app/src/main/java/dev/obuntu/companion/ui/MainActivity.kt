@@ -232,6 +232,7 @@ class MainActivity : FragmentActivity() {
                                     nativeInfo = nativeInfo,
                                     status = status,
                                     onSeeScreen = { ScreenActivity.open(this@MainActivity) },
+                                    onAskScreen = { runCatching { buildApi(host).askForView(); CompanionStateHolder.setNativeInfo(look(host)) } },
                                     onLook = { runCatching { CompanionStateHolder.setNativeInfo(look(host)) } },
                                     onSelectHost = { chosen ->
                                         store.setActiveHost(chosen.deviceId)

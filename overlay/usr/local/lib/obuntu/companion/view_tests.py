@@ -212,6 +212,35 @@ class Watching(unittest.TestCase):
             time.sleep(0.03)
         self.fail("the session did not end")
 
+    # ---- asking from the phone
+    def test_only_a_person_at_the_computer_can_say_yes(self) -> None:
+        c, now, asked, answers = self.phone("off"), [100.0], [], ["", "watch", "control"]
+        jobs: list[Any] = []
+        self.env.app.view_ask = view.Asker(self.env.devices.set_view, form=lambda n: (asked.append(n), answers.pop(0))[1], mono=lambda: now[0], thread=jobs.append)
+        ask = lambda: c.ph.call("POST", "/api/view/ask", {})                               # noqa: E731
+        info = lambda: c.ph.call("GET", "/api/native-info")[1]                             # noqa: E731
+        self.assertEqual((ask()[0], info()["view_ask"], info()["view"]), (200, "waiting", "off"))
+        self.assertEqual((ask()[0], len(jobs)), (200, 1))                                  # asking twice shows one card
+        jobs.pop()()
+        self.assertEqual((info()["view_ask"], info()["view"], ask()[0]), ("refused", "off", 429))
+        now[0] += view.ASK_AGAIN + 1
+        self.assertEqual(ask()[0], 200)
+        jobs.pop()()
+        self.assertEqual((info()["view_ask"], info()["view"]), ("", "watch"))
+        self.assertEqual(asked, ["Native Phone"] * 2)
+        self.env.state["locked"] = True
+        self.assertEqual(ask()[0], 409)
+        self.env.state["locked"] = False
+        with mock.patch.object(core, "policy_allows_view", lambda: (False, "no")):
+            self.assertEqual((ask()[0], info()["view_ask_path"]), (403, ""))
+
+    def test_the_card_answers(self) -> None:
+        from companion import insight
+        for rc, out, want in ((0, '{"ok": true, "button": "ok"}', "control"), (0, '{"ok": true, "button": "watch"}', "watch"),
+                              (1, '{"ok": false}', ""), (0, "junk", ""), (2, "", "")):
+            with mock.patch.object(insight, "in_own_unit", lambda argv, **k: (rc, out)):
+                self.assertEqual(view.ask_form("Phone"), want)
+
     # ---- who may watch
     def test_off_until_turned_on_for_this_phone(self) -> None:
         c = self.phone("off")

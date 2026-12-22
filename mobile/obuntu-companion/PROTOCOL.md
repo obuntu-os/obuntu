@@ -311,6 +311,9 @@ Offered when `/api/native-info` carries `security_path` and `ask_path`. All call
 Offered when `/api/native-info` carries `view_path`; `view` says what this phone may do now: `off`, `watch` or `control`. It is
 off until it is turned on for a phone on the computer (`obuntu-phone view`), and an organisation policy can forbid it.
 
+**Ask** (`POST /api/view/ask`, signed, `{}`), offered when `view_ask_path` is set: shows a card on the computer. Only the person there can allow
+it. `view_ask` in `/api/native-info` is then `waiting`, `refused` (ask again after a minute) or empty, and `view` changes when it was allowed.
+
 **Start** (`POST /api/view/start`, signed): `{ec, kem, quality}`. `ec` is a new P-256 public key (65 bytes), `kem` a new ML-KEM-768
 public key (1184 bytes), both base64url and used for this session only. `quality` is `auto`, `sharp`, `balanced` or `saver`.
 Answer: `{ec, ct, session, control}`. Refusals: 403 `off`, 409 `locked` or `busy`, 503 `pq`, `screen` or `missing`, each with a

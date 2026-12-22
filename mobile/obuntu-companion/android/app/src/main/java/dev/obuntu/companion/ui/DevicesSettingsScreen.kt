@@ -21,6 +21,7 @@ import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -33,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,13 +45,18 @@ import dev.obuntu.companion.model.ConnectionStatus
 import dev.obuntu.companion.model.NativeInfo
 import dev.obuntu.companion.model.PairedHost
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** What the computer lets this phone do about its screen, in plain words. */
 internal fun screenHelp(info: NativeInfo?): String = when (info?.view) {
     null -> "Waiting for the computer…"
     "control" -> "See your computer's screen here, and tap and type on it. Chat, mail and password windows stay black."
     "watch" -> "See your computer's screen here. Chat, mail and password windows stay black. To use it too, choose \"Sees and uses screen\" for this phone on the computer."
-    "off" -> "Off. To turn it on: on the computer open Super + Space, Connect, Phone companion, then press \"Screen off\" next to this phone until it says what you want."
+    "off" -> when {
+        info.viewAsk == "waiting" -> "Look at your computer: it is asking whether to allow this."
+        info.canAskView -> "See your computer's screen here, and tap and type on it. The first time, someone at the computer has to allow it."
+        else -> "Off. To turn it on: on the computer open Super + Space, Connect, Phone companion, then press \"Screen off\" next to this phone until it says what you want."
+    }
     else -> "Update Obuntu on the computer to use this."
 }
 
@@ -65,8 +72,11 @@ fun DevicesSettingsScreen(
     onUnpair: (PairedHost) -> Unit,
     onRestartService: () -> Unit,
     onSeeScreen: () -> Unit,
+    onAskScreen: suspend () -> Result<Unit>,
     onLook: suspend () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
+    var askError by remember { mutableStateOf("") }
     var showTech by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<PairedHost?>(null) }
     val connected = status == ConnectionStatus.CONNECTED
@@ -104,7 +114,17 @@ fun DevicesSettingsScreen(
 
         Section("Its screen") {
             Text(screenHelp(nativeInfo), color = ObuntuMuted)
-            Button(
+            val waiting = nativeInfo?.viewAsk == "waiting"
+            if (askError.isNotEmpty() && !waiting) Text(askError, color = ObuntuWarn)
+            if (nativeInfo?.view == "off" && nativeInfo.canAskView) Button(
+                onClick = { askError = ""; scope.launch { onAskScreen().onFailure { askError = it.message ?: "Could not ask" } } },
+                enabled = connected && !waiting,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) {
+                if (waiting) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Icon(Icons.Outlined.DesktopWindows, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Text(if (waiting) "Waiting for the computer" else "Ask to use this screen")
+            } else Button(
                 onClick = onSeeScreen,
                 enabled = connected && (nativeInfo?.view == "watch" || nativeInfo?.view == "control"),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)

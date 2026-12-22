@@ -45,6 +45,7 @@ T_INFO, T_KEY, T_DELTA, T_END, T_PING = 0, 1, 2, 3, 4
 MAX_INPUT = 4096
 QUEUE_BYTES = 3_000_000        # more than this waiting, or a picture waiting this long, = the connection is too slow for this quality
 QUEUE_SECONDS = 1.2
+ASK_SECONDS, ASK_AGAIN = 120, 60
 START_TIMEOUT = 15.0           # the phone must open the stream this soon after starting
 UNIT = "obuntu-phone-view"
 SHARP, BALANCED, SAVER = "sharp", "balanced", "saver"
@@ -621,6 +622,64 @@ class Viewer:
         except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
             pass
         return True
+
+
+# --------------------------------------------------------------------------- asking from the phone
+def ask_form(name: str) -> str:
+    """The card on this computer: "control", "watch" or "" (No, closed, or nobody answered in two minutes)."""
+    from companion.insight import in_own_unit
+    spec = {"title": "Show this screen on %s?" % name, "icon": "\U000f0132", "danger": True,
+            "text": "The phone \"%s\" is asking. Only say yes if you just asked for this on your phone.\n\nChat, mail and password windows stay "
+                    "black there. The top bar shows when someone is watching, with Stop. You can turn it off again in Phone companion." % name,
+            "ok": "See and use it", "cancel": "No", "buttons": [{"id": "watch", "label": "Only see it", "kind": "ghost"}]}
+    rc, out = in_own_unit(["obuntu-form", json.dumps(spec)], timeout=ASK_SECONDS)
+    try:
+        r = json.loads(out.strip().splitlines()[-1]) if rc == 0 else {}
+    except (ValueError, IndexError):
+        r = {}
+    return "" if not r.get("ok") else "watch" if r.get("button") == "watch" else "control" if r.get("button") == "ok" else ""
+
+
+class Asker:
+    """A phone may ask to see this screen; only a person at this computer can say yes. One card at a time, and after a No (or no
+    answer) that phone has to wait before it can ask again."""
+
+    def __init__(self, grant: Callable[[str, str], Any], *, form: Callable[[str], str] = ask_form, mono: Callable[[], float] = time.monotonic,
+                 thread: Callable[[Callable[[], None]], None] | None = None) -> None:
+        self._grant, self._form, self._mono = grant, form, mono
+        self._thread = thread or (lambda fn: threading.Thread(target=fn, daemon=True).start())
+        self._lock = threading.Lock()
+        self._asking = ""
+        self._refused: dict[str, float] = {}
+
+    def state(self, device: str) -> str:
+        with self._lock:
+            if self._asking == device:
+                return "waiting"
+            return "refused" if self._mono() < self._refused.get(device, 0) else ""
+
+    def ask(self, dev: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        did = dev["id"]
+        with self._lock:
+            if self._asking:
+                return (200, {"ok": True}) if self._asking == did else (409, {"error": "busy", "message": "Another phone is asking right now."})
+            if self._mono() < self._refused.get(did, 0):
+                return 429, {"error": "refused", "message": "The answer was no. Wait a minute, or turn it on in Phone companion on the computer."}
+            self._asking = did
+
+        def work() -> None:
+            mode = ""
+            try:
+                mode = self._form(str(dev["name"]))
+                if mode in ("watch", "control"):
+                    self._grant(mode, did)
+            finally:
+                with self._lock:
+                    self._asking = ""
+                    if mode not in ("watch", "control"):
+                        self._refused[did] = self._mono() + ASK_AGAIN
+        self._thread(work)
+        return 200, {"ok": True}
 
 
 class _Reader:
