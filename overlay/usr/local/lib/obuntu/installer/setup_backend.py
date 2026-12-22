@@ -359,7 +359,7 @@ def default_installer_path() -> pathlib.Path:
     if env_path:
         return pathlib.Path(env_path)
     for cand in (
-        pathlib.Path("/run/obuntu-installer/obuntu-installer"),
+        pathlib.Path("/var/lib/obuntu-installer/obuntu-installer"),
         pathlib.Path("/cdrom/obuntu-installer/obuntu-installer"),
     ):
         if cand.is_file():
