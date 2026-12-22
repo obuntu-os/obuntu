@@ -428,7 +428,7 @@ pub fn describe_layer_tree(root: *const c_void) -> String {
 /// Size in points of everything a layer tree draws right of and below its root's origin,
 /// and the largest contents scale in it.
 pub fn layer_tree_extent(root: *const c_void) -> (f64, f64, f64) {
-    fn walk(id: usize, m: CGAffineTransform, depth: usize, out: &mut (f64, f64, f64)) {
+    fn walk(id: usize, m: CGAffineTransform, clipped: bool, depth: usize, out: &mut (f64, f64, f64)) {
         if depth > 64 {
             return;
         }
@@ -452,22 +452,23 @@ pub fn layer_tree_extent(root: *const c_void) -> (f64, f64, f64) {
             m = CGAffineTransform::translation(-ax, -ay).concat(t).concat(CGAffineTransform::translation(ax, ay)).concat(m);
         }
         if w > 0.0 && h > 0.0 {
-            for (x, y) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
-                let (px, py) = m.apply(x, y);
-                *out = (out.0.max(px), out.1.max(py), out.2.max(scale));
+            out.2 = out.2.max(scale);
+            if !clipped {
+                for (x, y) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
+                    let (px, py) = m.apply(x, y);
+                    (out.0, out.1) = (out.0.max(px), out.1.max(py));
+                }
             }
         }
-        // A clipping layer shows nothing outside itself.
-        if st.masks_to_bounds && w > 0.0 {
-            return;
-        }
+        // A clipping layer shows nothing outside itself, but what is inside still sets the scale.
+        let clipped = clipped || (st.masks_to_bounds && w > 0.0);
         let inner = CGAffineTransform::translation(-st.bounds.origin.x, -st.bounds.origin.y).concat(m);
         for sub in st.sublayers {
-            walk(sub, inner, depth + 1, out);
+            walk(sub, inner, clipped, depth + 1, out);
         }
     }
     let mut out = (0.0, 0.0, 1.0);
-    walk(root as usize, CGAffineTransform::IDENTITY, 0, &mut out);
+    walk(root as usize, CGAffineTransform::IDENTITY, false, 0, &mut out);
     out
 }
 
@@ -617,8 +618,8 @@ pub fn composite_objc_layer(obj: *const c_void, ctx: &mut CGContext) {
         } else {
             CGRect::new(0.0, 0.0, cw as f64 / scale, ch as f64 / scale)
         };
-        let (p0x, p0y) = ctx.gstate.ctm.apply(dst_rect.origin.x, dst_rect.origin.y);
-        let (p1x, p1y) = ctx.gstate.ctm.apply(
+        let (p0x, p0y) = ctx.device_matrix().apply(dst_rect.origin.x, dst_rect.origin.y);
+        let (p1x, p1y) = ctx.device_matrix().apply(
             dst_rect.origin.x + dst_rect.size.width,
             dst_rect.origin.y + dst_rect.size.height,
         );
@@ -906,29 +907,31 @@ extern "C" fn layer_z_position(obj: *mut c_void, _: *const c_char) -> f64 {
     z
 }
 
-extern "C" fn layer_set_transform(obj: *mut c_void, _: *const c_char, ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if ptr >= 0x1000 {
-        let t = unsafe { *(ptr as *const CATransform3D) };
-        store().lock().unwrap().layers.entry(obj as usize).or_default().transform = t;
-    }
-    std::ptr::null_mut()
+// The matrices travel by value: on the stack on x86_64, behind a pointer on arm64. Rust's C ABI
+// knows both, so they are declared as what they are.
+extern "C" fn layer_set_transform(obj: *mut c_void, _: *const c_char, t: CATransform3D) {
+    store().lock().unwrap().layers.entry(obj as usize).or_default().transform = t;
 }
 
-extern "C" fn layer_set_sublayer_transform(obj: *mut c_void, _: *const c_char, ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if ptr >= 0x1000 {
-        let t = unsafe { *(ptr as *const CATransform3D) };
-        store().lock().unwrap().layers.entry(obj as usize).or_default().sublayer_transform = t;
-    }
-    std::ptr::null_mut()
+extern "C" fn layer_transform(obj: *mut c_void, _: *const c_char) -> CATransform3D {
+    layer_state_snapshot(obj).map_or(CATransform3D::IDENTITY, |l| l.transform)
 }
 
-extern "C" fn layer_set_affine_transform(obj: *mut c_void, _: *const c_char, ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if ptr >= 0x1000 {
-        let m = unsafe { *(ptr as *const CGAffineTransform) };
-        store().lock().unwrap().layers.entry(obj as usize).or_default().transform =
-            crate::ca_transform::CATransform3DMakeAffineTransform(m);
-    }
-    std::ptr::null_mut()
+extern "C" fn layer_set_sublayer_transform(obj: *mut c_void, _: *const c_char, t: CATransform3D) {
+    store().lock().unwrap().layers.entry(obj as usize).or_default().sublayer_transform = t;
+}
+
+extern "C" fn layer_sublayer_transform(obj: *mut c_void, _: *const c_char) -> CATransform3D {
+    layer_state_snapshot(obj).map_or(CATransform3D::IDENTITY, |l| l.sublayer_transform)
+}
+
+extern "C" fn layer_set_affine_transform(obj: *mut c_void, _: *const c_char, m: CGAffineTransform) {
+    store().lock().unwrap().layers.entry(obj as usize).or_default().transform =
+        crate::ca_transform::CATransform3DMakeAffineTransform(m);
+}
+
+extern "C" fn layer_affine_transform(obj: *mut c_void, _: *const c_char) -> CGAffineTransform {
+    crate::ca_transform::CATransform3DGetAffineTransform(layer_transform(obj, std::ptr::null()))
 }
 
 extern "C" fn layer_opacity(obj: *mut c_void, _: *const c_char) -> f32 {
@@ -2081,6 +2084,9 @@ pub fn init_quartzcore_classes() -> &'static QuartzCoreClasses {
                 ("zPosition", layer_z_position as *const c_void),
                 ("setZPosition:", layer_set_z_position as *const c_void),
                 ("setTransform:", layer_set_transform as *const c_void),
+                ("transform", layer_transform as *const c_void),
+                ("sublayerTransform", layer_sublayer_transform as *const c_void),
+                ("affineTransform", layer_affine_transform as *const c_void),
                 ("setSublayerTransform:", layer_set_sublayer_transform as *const c_void),
                 ("setAffineTransform:", layer_set_affine_transform as *const c_void),
                 ("opacity", layer_opacity as *const c_void),
@@ -2373,5 +2379,51 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     for &(cls_sym, meta_sym, ptr) in pairs {
         syms.insert(cls_sym, ptr as usize);
         syms.insert(meta_sym, object_getClass(ptr as *const c_void) as usize);
+    }
+}
+
+#[cfg(test)]
+mod extent_tests {
+    use super::*;
+
+    #[test]
+    fn a_clipped_tile_sets_the_scale_but_not_the_size() {
+        let cls = init_quartzcore_classes().ca_layer as *mut c_void;
+        let [root, clip, tile] = [0; 3].map(|_| objc_msgSend(cls, intern_sel("layer"), 0, 0, 0, 0));
+        objc_msgSend(root, intern_sel("addSublayer:"), clip as usize, 0, 0, 0);
+        objc_msgSend(clip, intern_sel("addSublayer:"), tile as usize, 0, 0, 0);
+        {
+            let mut st = store().lock().unwrap();
+            let l = st.layers.entry(clip as usize).or_default();
+            (l.frame, l.bounds, l.masks_to_bounds) = (CGRect::new(0.0, 0.0, 80.0, 60.0), CGRect::new(0.0, 0.0, 80.0, 60.0), true);
+            let l = st.layers.entry(tile as usize).or_default();
+            (l.frame, l.bounds, l.contents_scale) = (CGRect::new(0.0, 0.0, 200.0, 200.0), CGRect::new(0.0, 0.0, 200.0, 200.0), 2.0);
+        }
+        assert_eq!(layer_tree_extent(root), (80.0, 60.0, 2.0));
+    }
+}
+
+#[cfg(test)]
+#[cfg(target_arch = "x86_64")]
+mod transform_tests {
+    use super::*;
+
+    /// Sent the way an app's compiled code sends them: matrices by value.
+    #[test]
+    fn matrices_arrive_by_value() {
+        let layer = objc_msgSend(init_quartzcore_classes().ca_layer as *mut c_void, intern_sel("layer"), 0, 0, 0, 0);
+        type Set3D = extern "C" fn(*mut c_void, *const c_char, CATransform3D);
+        type SetAffine = extern "C" fn(*mut c_void, *const c_char, CGAffineTransform);
+        let send = obuntu_abi_objc::dispatch::objc_msgSend_x64_trampoline as *const c_void;
+        let set3d: Set3D = unsafe { std::mem::transmute(send) };
+        let set_affine: SetAffine = unsafe { std::mem::transmute(send) };
+        let moved = crate::ca_transform::CATransform3DMakeTranslation(134.0, 306.0, 0.0);
+        set3d(layer, intern_sel("setTransform:"), moved);
+        assert_eq!(layer_transform(layer, std::ptr::null()), moved);
+        set3d(layer, intern_sel("setSublayerTransform:"), moved);
+        assert_eq!(layer_sublayer_transform(layer, std::ptr::null()), moved);
+        let m = CGAffineTransform { a: 2.0, b: 0.0, c: 0.0, d: 3.0, tx: 4.0, ty: 5.0 };
+        set_affine(layer, intern_sel("setAffineTransform:"), m);
+        assert_eq!(layer_affine_transform(layer, std::ptr::null()), m);
     }
 }

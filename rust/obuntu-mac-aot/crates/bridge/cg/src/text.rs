@@ -78,7 +78,7 @@ impl CTLine {
         let eng = TextEngine::global();
         // Glyphs are drawn at the size they have in device pixels.
         let run = eng.render_text_run(&self.font.font_path, &self.text, self.font.size_pt * ctx.scale());
-        let (bx, by) = ctx.gstate.ctm.apply(baseline_x, baseline_y);
+        let (bx, by) = ctx.device_matrix().apply(baseline_x, baseline_y);
         let (bx_i, by_i) = (bx.round() as i32, by.round() as i32);
 
         let saved_fill = ctx.gstate.fill_color;

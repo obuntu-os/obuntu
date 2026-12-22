@@ -483,7 +483,7 @@ fn coregraphics_paths_ctm_colorspaces_and_displays_work() {
 
     let rect_path = cg_path_create_mutable();
     cg_path_add_rect(rect_path, std::ptr::null(), CGRect::new(8.0, 8.0, 32.0, 32.0));
-    let ctx_ptr = cg_bitmap_context_create(std::ptr::null_mut(), 64, 64, 8, 64 * 4, std::ptr::null(), 0);
+    let ctx_ptr = cg_bitmap_context_create(std::ptr::null_mut(), 64, 64, 8, 64 * 4, crate::cg_color_space_create_device_rgb(), 1);
 
     // GState + ConcatCTM + RotateCTM
     cg_context_save_gstate(ctx_ptr);
@@ -620,7 +620,7 @@ fn cg_extra_geometry_color_imageio_events_and_coreimage_work() {
     assert!(!cg_color_get_color_space(c1).is_null());
 
     // CGContext extended + gradient + copyPath + crop
-    let ctx_ptr = cg_bitmap_context_create(std::ptr::null_mut(), 32, 32, 8, 32 * 4, srgb, 0);
+    let ctx_ptr = cg_bitmap_context_create(std::ptr::null_mut(), 32, 32, 8, 32 * 4, srgb, 1);
     cg_context_set_fill_color_with_color(ctx_ptr, c1);
     cg_context_set_stroke_color_with_color(ctx_ptr, c3);
     cg_context_set_blend_mode(ctx_ptr, 0);

@@ -392,11 +392,8 @@ pub fn composite_remote_ca_context(cid: u32, dst: &mut CGContext, rect: CGRect) 
         let scale = f32::from_bits(hdr.scale.load(Ordering::Acquire)).max(1.0) as f64;
         CGRect::new(rect.origin.x, rect.origin.y, src_w as f64 / scale, src_h as f64 / scale)
     };
-    let (p0x, p0y) = dst.gstate.ctm.apply(eff_rect.origin.x, eff_rect.origin.y);
-    let (p1x, p1y) = dst
-        .gstate
-        .ctm
-        .apply(eff_rect.origin.x + eff_rect.size.width, eff_rect.origin.y + eff_rect.size.height);
+    let (p0x, p0y) = dst.device_matrix().apply(eff_rect.origin.x, eff_rect.origin.y);
+    let (p1x, p1y) = dst.device_matrix().apply(eff_rect.origin.x + eff_rect.size.width, eff_rect.origin.y + eff_rect.size.height);
     let x0 = (p0x.min(p1x).floor() as i32).max(0);
     let y0 = (p0y.min(p1y).floor() as i32).max(0);
     let x1 = (p0x.max(p1x).ceil() as i32).min(dst.width as i32);

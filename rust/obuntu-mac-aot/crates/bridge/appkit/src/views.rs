@@ -626,88 +626,165 @@ pub(crate) fn attach_content_view_to_window(
             }
             if let Some(vs) = st.views.get_mut(&new_ptr) {
                 vs.superview = 0;
-                vs.frame = frame;
-                if let Some(ref mut layer) = vs.layer {
-                    layer.frame = CGRect::new(0.0, 0.0, frame.size.width, frame.size.height);
-                }
             }
         }
+        change_view_frame(new_view, frame);
         for &v in &new_sub {
             objc_msgSend(v as *mut c_void, did_move_win, 0, 0, 0, 0);
         }
     }
 }
 
-fn invoke_resize_subviews_with_old_size(view: *mut c_void, old_w: f64, old_h: f64) {
+/// The method a view would run for `sel` when an app replaced ours, `base`.
+fn overridden(view: *mut c_void, sel: &str, base: *const c_void) -> Option<(usize, u64)> {
     let cls = object_getClass(view as *const c_void);
     if cls.is_null() {
-        return;
+        return None;
     }
-    let sel = intern_sel("resizeSubviewsWithOldSize:");
+    let sel = intern_sel(sel);
     let imp = class_getMethodImplementation(cls, sel);
-    if !imp.is_null() {
-        let f: extern "C" fn(*mut c_void, *const c_char, f64, f64) = unsafe { std::mem::transmute(imp) };
-        f(view, sel, old_w, old_h);
+    (!imp.is_null() && imp != base).then_some((imp as usize, sel as u64))
+}
+
+/// Moves and sizes a view the way AppKit does: through its own `-setFrame:`, or the
+/// `-setFrameOrigin:` and `-setFrameSize:` that one calls. Views override these to follow
+/// their size.
+pub fn change_view_frame(view: *mut c_void, frame: CGRect) {
+    if let Some((imp, sel)) = overridden(view, "setFrame:", view_set_frame_imp as *const c_void) {
+        let r = obuntu_abi_darwin::guest_call::GuestRect { x: frame.origin.x, y: frame.origin.y, w: frame.size.width, h: frame.size.height };
+        obuntu_abi_darwin::guest_call::call_c_with_rect(imp, &[view as u64, sel], r);
+    } else {
+        change_view_origin_and_size(view, frame);
     }
 }
 
-pub fn set_view_frame(view: *mut c_void, frame: CGRect) {
-    if view.is_null() { return; }
-    const NS_VIEW_WIDTH_SIZABLE: usize = 2;
-    const NS_VIEW_HEIGHT_SIZABLE: usize = 16;
+fn change_view_origin_and_size(view: *mut c_void, frame: CGRect) {
+    let current = store().lock().unwrap().views.get(&(view as usize)).map(|v| v.frame);
+    let (o, s) = (frame.origin, frame.size);
+    let call = |imp: usize, sel: u64, a: f64, b: f64| obuntu_abi_darwin::guest_call::call_c_fp(imp, &[view as u64, sel], &[a, b]);
+    let moved = current.is_none_or(|c| (c.origin.x, c.origin.y) != (o.x, o.y));
+    let origin = moved.then(|| overridden(view, "setFrameOrigin:", view_set_frame_origin_imp as *const c_void)).flatten();
+    let size = overridden(view, "setFrameSize:", view_set_frame_size_imp as *const c_void);
+    if let Some((imp, sel)) = origin {
+        call(imp, sel, o.x, o.y);
+    }
+    match size {
+        Some((imp, sel)) => {
+            if origin.is_none() {
+                set_view_frame(view, CGRect { origin: o, size: current.map_or(s, |c| c.size) });
+            }
+            call(imp, sel, s.width, s.height);
+        }
+        None if origin.is_some() => {
+            let at = store().lock().unwrap().views.get(&(view as usize)).map_or(o, |v| v.frame.origin);
+            set_view_frame(view, CGRect { origin: at, size: s });
+        }
+        None => set_view_frame(view, frame),
+    }
+}
 
-    let (old_size, size_changed, posts_frame, resizable_children) = {
+extern "C" fn view_set_frame_origin_imp(obj: *mut c_void, _: *const c_char, x: f64, y: f64) {
+    if !(x.is_finite() && y.is_finite()) {
+        return;
+    }
+    let size = store().lock().unwrap().views.get(&(obj as usize)).map(|v| v.frame.size);
+    if let Some(size) = size {
+        set_view_frame(obj, CGRect { origin: obuntu_bridge_cg::CGPoint { x, y }, size });
+    }
+}
+
+/// `NSAutoresizingMaskOptions` along one axis: which of the space before a view, its
+/// length and the space after take up a change in the superview's length.
+fn autoresize(start: f64, length: f64, change: f64, before: bool, own: bool, after: bool) -> (f64, f64) {
+    let parts = before as u32 + own as u32 + after as u32;
+    if parts == 0 {
+        return (start, length);
+    }
+    let share = change / parts as f64;
+    (if before { start + share } else { start }, if own { (length + share).max(0.0) } else { length })
+}
+
+/// `-resizeSubviewsWithOldSize:`.
+extern "C" fn view_resize_subviews(obj: *mut c_void, _: *const c_char, old_w: f64, old_h: f64) {
+    let subviews = {
+        let st = store().lock().unwrap();
+        match st.views.get(&(obj as usize)) {
+            Some(v) if v.autoresizes_subviews => v.subviews.clone(),
+            _ => return,
+        }
+    };
+    for sub in subviews {
+        let sel = intern_sel("resizeWithOldSuperviewSize:");
+        let imp = class_getMethodImplementation(object_getClass(sub as *const c_void), sel) as usize;
+        obuntu_abi_darwin::guest_call::call_c_fp(imp, &[sub as u64, sel as u64], &[old_w, old_h]);
+    }
+}
+
+/// `-resizeWithOldSuperviewSize:`: follows the superview as `autoresizingMask` says.
+extern "C" fn view_resize_with_old(obj: *mut c_void, _: *const c_char, old_w: f64, old_h: f64) {
+    let Some((frame, mask, now)) = ({
+        let st = store().lock().unwrap();
+        st.views.get(&(obj as usize)).and_then(|v| Some((v.frame, v.autoresizing_mask, st.views.get(&v.superview)?.frame.size)))
+    }) else {
+        return;
+    };
+    let on = |bit: u32| mask >> bit & 1 != 0;
+    let (x, w) = autoresize(frame.origin.x, frame.size.width, now.width - old_w, on(0), on(1), on(2));
+    let (y, h) = autoresize(frame.origin.y, frame.size.height, now.height - old_h, on(3), on(4), on(5));
+    if (x, y, w, h) != (frame.origin.x, frame.origin.y, frame.size.width, frame.size.height) {
+        change_view_frame(obj, CGRect::new(x, y, w, h));
+    }
+}
+
+extern "C" fn view_autoresizes_subviews(obj: *mut c_void, _: *const c_char) -> bool {
+    store().lock().unwrap().views.get(&(obj as usize)).is_none_or(|v| v.autoresizes_subviews)
+}
+extern "C" fn view_set_autoresizes_subviews(obj: *mut c_void, _: *const c_char, on: bool) {
+    if let Some(v) = store().lock().unwrap().views.get_mut(&(obj as usize)) {
+        v.autoresizes_subviews = on;
+    }
+}
+
+/// Gives a view its frame, tells whoever follows it, and resizes its subviews.
+pub fn set_view_frame(view: *mut c_void, frame: CGRect) {
+    if view.is_null() {
+        return;
+    }
+    let (old, resized, posts_frame) = {
         let mut st = store().lock().unwrap();
         let v = st.views.entry(view as usize).or_insert_with(|| ViewState::new(ViewKind::Plain, frame));
         let old = v.frame.size;
-        let changed = (old.width - frame.size.width).abs() > 1e-6
-            || (old.height - frame.size.height).abs() > 1e-6;
+        let resized = (old.width - frame.size.width).abs() > 1e-6 || (old.height - frame.size.height).abs() > 1e-6;
         v.frame = frame;
+        if let Some(b) = v.bounds.as_mut().filter(|_| resized) {
+            // Bounds keep their scale to the frame.
+            let scaled = |b: f64, old: f64, new: f64| if old > 0.0 { b * new / old } else { new };
+            b.size.width = scaled(b.size.width, old.width, frame.size.width);
+            b.size.height = scaled(b.size.height, old.height, frame.size.height);
+        }
         if let Some(ref mut layer) = v.layer {
             layer.frame = CGRect::new(0.0, 0.0, frame.size.width, frame.size.height);
         }
-        let posts = v.posts_frame_changed_notifications;
-        let sub_ids = if changed { v.subviews.clone() } else { Vec::new() };
-        let mut children = Vec::new();
-        for sid in sub_ids {
-            if let Some(sv) = st.views.get(&sid) {
-                if (sv.autoresizing_mask & (NS_VIEW_WIDTH_SIZABLE | NS_VIEW_HEIGHT_SIZABLE)) != 0 {
-                    children.push((sid, sv.frame, sv.autoresizing_mask));
-                }
-            }
-        }
-        (old, changed, posts, children)
+        (old, resized, v.posts_frame_changed_notifications)
     };
-    if size_changed {
-        let depth = FRAME_NOTIFY_DEPTH.with(|d| d.get());
-        if depth < 8 {
-            FRAME_NOTIFY_DEPTH.with(|d| d.set(depth + 1));
-            let dw = frame.size.width - old_size.width;
-            let dh = frame.size.height - old_size.height;
-            for (sid, sframe, mask) in resizable_children {
-                let nw = if (mask & NS_VIEW_WIDTH_SIZABLE) != 0 {
-                    (sframe.size.width + dw).max(0.0)
-                } else {
-                    sframe.size.width
-                };
-                let nh = if (mask & NS_VIEW_HEIGHT_SIZABLE) != 0 {
-                    (sframe.size.height + dh).max(0.0)
-                } else {
-                    sframe.size.height
-                };
-                set_view_frame(
-                    sid as *mut c_void,
-                    CGRect::new(sframe.origin.x, sframe.origin.y, nw, nh),
-                );
-            }
-            if posts_frame {
-                post_notification("NSViewFrameDidChangeNotification", view);
-            }
-            invoke_resize_subviews_with_old_size(view, old_size.width, old_size.height);
-            objc_msgSend(view, intern_sel("layout"), 0, 0, 0, 0);
-            FRAME_NOTIFY_DEPTH.with(|d| d.set(depth));
-        }
+    if !resized {
+        return;
     }
+    let depth = FRAME_NOTIFY_DEPTH.with(|d| d.get());
+    if depth >= 64 {
+        return;
+    }
+    FRAME_NOTIFY_DEPTH.with(|d| d.set(depth + 1));
+    let sel = intern_sel("resizeSubviewsWithOldSize:");
+    let imp = class_getMethodImplementation(object_getClass(view as *const c_void), sel) as usize;
+    if imp != 0 {
+        obuntu_abi_darwin::guest_call::call_c_fp(imp, &[view as u64, sel as u64], &[old.width, old.height]);
+    }
+    if posts_frame {
+        post_notification("NSViewFrameDidChangeNotification", view);
+    }
+    objc_msgSend(view, intern_sel("layout"), 0, 0, 0, 0);
+    FRAME_NOTIFY_DEPTH.with(|d| d.set(depth));
 }
 
 fn view_add_subview_positioned(
@@ -1303,7 +1380,7 @@ extern "C" fn view_set_frame_imp(obj: *mut c_void, _: *const c_char, _: usize, _
         .map(|v| v.frame)
         .unwrap_or_else(|| CGRect::new(0.0, 0.0, 200.0, 40.0));
     let rect = read_rect_arg_or_default(cur);
-    set_view_frame(obj, rect);
+    change_view_origin_and_size(obj, rect);
     std::ptr::null_mut()
 }
 
@@ -1426,7 +1503,6 @@ extern "C" fn view_noop(_: *mut c_void, _: *const c_char, _: usize, _: usize, _:
     std::ptr::null_mut()
 }
 
-extern "C" fn view_resize_subviews_noop(_: *mut c_void, _: *const c_char, _: f64, _: f64) {}
 
 extern "C" fn view_wants_update_layer(_: *mut c_void, _: *const c_char) -> usize { 0 }
 
@@ -1857,7 +1933,11 @@ pub fn register_view_classes() -> ViewClasses {
     add_method(view, "viewDidMoveToSuperview", view_noop as *const c_void);
     add_method(view, "didAddSubview:", view_noop as *const c_void);
     add_method(view, "willRemoveSubview:", view_noop as *const c_void);
-    add_method(view, "resizeSubviewsWithOldSize:", view_resize_subviews_noop as *const c_void);
+    add_method(view, "resizeSubviewsWithOldSize:", view_resize_subviews as *const c_void);
+    add_method(view, "resizeWithOldSuperviewSize:", view_resize_with_old as *const c_void);
+    add_method(view, "autoresizesSubviews", view_autoresizes_subviews as *const c_void);
+    add_method(view, "setAutoresizesSubviews:", view_set_autoresizes_subviews as *const c_void);
+    add_method(view, "setFrameOrigin:", view_set_frame_origin_imp as *const c_void);
     add_method(view, "layout", view_noop as *const c_void);
     add_method(view, "updateLayer", view_noop as *const c_void);
     add_method(view, "wantsUpdateLayer", view_wants_update_layer as *const c_void);
@@ -1919,4 +1999,40 @@ pub fn register_view_classes() -> ViewClasses {
     add_method(scroll_view, "setDocumentView:", scroll_set_doc as *const c_void);
 
     ViewClasses { responder, view, control, text_field, button, ns_box, scroll_view, menu, menu_item, color, font, image }
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::*;
+
+    #[test]
+    fn views_follow_their_superview_as_their_mask_says() {
+        crate::init_appkit_classes();
+        let new = |frame: CGRect, mask: usize| {
+            let v = class_createInstance(objc_getClass(c"NSView".as_ptr()), 0);
+            let mut state = ViewState::new(ViewKind::Plain, frame);
+            state.autoresizing_mask = mask;
+            store().lock().unwrap().views.insert(v as usize, state);
+            v
+        };
+        let frame_of = |v: *mut c_void| {
+            let f = store().lock().unwrap().views[&(v as usize)].frame;
+            (f.origin.x, f.origin.y, f.size.width, f.size.height)
+        };
+        // Chromium makes its views one point large and lets them grow with the window.
+        let root = new(CGRect::new(0.0, 0.0, 1.0, 1.0), 0);
+        let fills = new(CGRect::new(0.0, 0.0, 1.0, 1.0), 2 | 16);
+        let nested = new(CGRect::new(0.0, 0.0, 1.0, 1.0), 2 | 16);
+        let corner = new(CGRect::new(-9.0, -9.0, 10.0, 10.0), 1 | 8);
+        let centred = new(CGRect::new(0.0, 0.0, 1.0, 1.0), 1 | 4 | 8 | 32);
+        view_add_subview(root, fills);
+        view_add_subview(fills, nested);
+        view_add_subview(root, corner);
+        view_add_subview(root, centred);
+        change_view_frame(root, CGRect::new(0.0, 0.0, 801.0, 601.0));
+        assert_eq!(frame_of(fills), (0.0, 0.0, 801.0, 601.0));
+        assert_eq!(frame_of(nested), (0.0, 0.0, 801.0, 601.0));
+        assert_eq!(frame_of(corner), (791.0, 591.0, 10.0, 10.0));
+        assert_eq!(frame_of(centred), (400.0, 300.0, 1.0, 1.0));
+    }
 }

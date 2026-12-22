@@ -138,16 +138,8 @@ pub fn create_window_for_class(
         objc_getClass(b"NSWindow\0".as_ptr() as *const c_char)
     };
     let win = class_createInstance(target_cls, 0);
-    let w = if frame.size.width.is_finite() && frame.size.width >= 64.0 {
-        (frame.size.width as u32).min(7680)
-    } else {
-        800
-    };
-    let h = if frame.size.height.is_finite() && frame.size.height >= 64.0 {
-        (frame.size.height as u32).min(4320)
-    } else {
-        600
-    };
+    let side = |v: f64, most: f64| if v.is_finite() { v.round().clamp(1.0, most) as u32 } else { 1 };
+    let (w, h) = (side(frame.size.width, 7680.0), side(frame.size.height, 4320.0));
     let norm_frame = CGRect::new(
         if frame.origin.x.is_finite() { frame.origin.x } else { 0.0 },
         if frame.origin.y.is_finite() { frame.origin.y } else { 0.0 },
@@ -348,6 +340,7 @@ pub fn pump_all_windows(timeout_ms: i32) -> usize {
     let ids: Vec<usize> = windows().lock().unwrap().keys().copied().collect();
     let mut active_wayland = 0usize;
     let mut resized_events: Vec<(usize, usize, usize, u32, u32)> = Vec::new();
+    let mut close_requests: Vec<usize> = Vec::new();
     let mut live_resize_events: Vec<(usize, usize, usize, bool)> = Vec::new();
     for id in ids {
         let needs_composite = {
@@ -365,7 +358,7 @@ pub fn pump_all_windows(timeout_ms: i32) -> usize {
                     for ev in events {
                         crate::input::handle(id, ws.frame.size.height, &ev);
                         match ev {
-                            WaylandEvent::Close => { ws.closed = true; ws.visible = false; }
+                            WaylandEvent::Close => close_requests.push(id),
                             WaylandEvent::Configure { width, height, .. } if width > 0 && height > 0 => {
                                 if points != (width, height) {
                                     points = (width, height);
@@ -400,6 +393,9 @@ pub fn pump_all_windows(timeout_ms: i32) -> usize {
             }
         }
     }
+    for id in close_requests {
+        objc_msgSend(id as *mut c_void, intern_sel("performClose:"), 0, 0, 0, 0);
+    }
     // A live resize starts before the first new size and ends after the last.
     let (starts, ends): (Vec<_>, Vec<_>) = live_resize_events.into_iter().partition(|e| e.3);
     for (id, content_view, delegate, _) in starts {
@@ -409,7 +405,7 @@ pub fn pump_all_windows(timeout_ms: i32) -> usize {
     let finished = ends;
     for (id, content_view, delegate, width, height) in resized_events {
         if content_view != 0 {
-            crate::views::set_view_frame(
+            crate::views::change_view_frame(
                 content_view as *mut c_void,
                 CGRect::new(0.0, 0.0, width as f64, height as f64),
             );
@@ -525,12 +521,14 @@ pub fn present_metal_layer_frame(layer_ptr: usize, width: u32, height: u32, rgba
 
 extern "C" fn win_init_rect(obj: *mut c_void, _: *const c_char, style: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let r = obuntu_abi_objc::dispatch::msg_rect_arg();
-    let w = if r[2].is_finite() && (64.0..=7680.0).contains(&r[2]) { r[2] as u32 } else { 800 };
-    let h = if r[3].is_finite() && (64.0..=4320.0).contains(&r[3]) { r[3] as u32 } else { 600 };
+    // `-init` gives no rectangle; a window cannot be smaller than a point.
+    let side = |v: f64, most: f64| if v.is_finite() { v.round().clamp(1.0, most) as u32 } else { 1 };
+    let (w, h) = (side(r[2], 7680.0), side(r[3], 4320.0));
+    let at = |v: f64| if v.is_finite() { v } else { 0.0 };
     let content_view = default_content_view(obj as usize, w as f64, h as f64);
     windows().lock().unwrap().insert(obj as usize, WindowState {
-        title: "Obuntu Mac App".into(),
-        frame: CGRect::new(0.0, 0.0, w as f64, h as f64),
+        title: "Window".into(),
+        frame: CGRect::new(at(r[0]), at(r[1]), w as f64, h as f64),
         style_mask: style,
         content_view,
         content_view_controller: 0,
@@ -733,7 +731,7 @@ extern "C" fn win_set_content_view(obj: *mut c_void, _: *const c_char, view_ptr:
             let old = ws.content_view;
             ws.content_view = view_ptr;
             ws.dirty = true;
-            (old, (ws.frame.size.width.max(64.0), ws.frame.size.height.max(64.0)))
+            (old, (ws.frame.size.width, ws.frame.size.height))
         } else {
             (0, (800.0, 600.0))
         }
@@ -786,76 +784,6 @@ fn post_window_visible_notifications(win: *mut c_void, delegate: *mut c_void, be
     }
 }
 
-extern "C" fn win_make_key_front(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let (needs_wl, delegate) = {
-        let mut map = windows().lock().unwrap();
-        if let Some(ws) = map.get_mut(&(obj as usize)) {
-            ws.visible = true;
-            ws.miniaturized = false;
-            ws.is_key = true;
-            ws.is_main = true;
-            ws.dirty = true;
-            (ws.wayland.is_none(), ws.delegate as *mut c_void)
-        } else {
-            (false, std::ptr::null_mut())
-        }
-    };
-    let initial = windows()
-        .lock()
-        .unwrap()
-        .get(&(obj as usize))
-        .filter(|w| w.first_responder == 0)
-        .map(|w| w.initial_first_responder)
-        .unwrap_or(0);
-    if initial != 0 {
-        objc_msgSend(obj, intern_sel("makeFirstResponder:"), initial, 0, 0, 0);
-    }
-    composite_window(obj as usize);
-    if needs_wl && std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        let _ = attach_and_present_wayland(obj as usize);
-    }
-    post_window_visible_notifications(obj, delegate, true);
-    std::ptr::null_mut()
-}
-
-extern "C" fn win_order_back(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let delegate = {
-        let mut map = windows().lock().unwrap();
-        if let Some(ws) = map.get_mut(&(obj as usize)) {
-            ws.visible = true;
-            ws.miniaturized = false;
-            ws.dirty = true;
-            ws.delegate as *mut c_void
-        } else {
-            std::ptr::null_mut()
-        }
-    };
-    composite_window(obj as usize);
-    post_window_visible_notifications(obj, delegate, false);
-    std::ptr::null_mut()
-}
-
-extern "C" fn win_order_out(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let delegate = {
-        let mut map = windows().lock().unwrap();
-        if let Some(ws) = map.get_mut(&(obj as usize)) {
-            ws.visible = false;
-            ws.is_key = false;
-            ws.is_main = false;
-            ws.delegate as *mut c_void
-        } else {
-            std::ptr::null_mut()
-        }
-    };
-    post_notification_and_delegate(
-        "NSWindowDidChangeOcclusionStateNotification",
-        obj,
-        delegate,
-        "windowDidChangeOcclusionState:",
-    );
-    std::ptr::null_mut()
-}
-
 extern "C" fn win_miniaturize(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let delegate = {
         let mut map = windows().lock().unwrap();
@@ -905,44 +833,6 @@ extern "C" fn win_deminiaturize(obj: *mut c_void, _: *const c_char, _: usize, _:
         "windowDidDeminiaturize:",
     );
     post_window_visible_notifications(obj, delegate, true);
-    std::ptr::null_mut()
-}
-
-extern "C" fn win_make_key_only(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let delegate = {
-        let mut map = windows().lock().unwrap();
-        if let Some(ws) = map.get_mut(&(obj as usize)) {
-            ws.is_key = true;
-            ws.delegate as *mut c_void
-        } else {
-            std::ptr::null_mut()
-        }
-    };
-    post_notification_and_delegate(
-        "NSWindowDidBecomeKeyNotification",
-        obj,
-        delegate,
-        "windowDidBecomeKey:",
-    );
-    std::ptr::null_mut()
-}
-
-extern "C" fn win_make_main_only(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let delegate = {
-        let mut map = windows().lock().unwrap();
-        if let Some(ws) = map.get_mut(&(obj as usize)) {
-            ws.is_main = true;
-            ws.delegate as *mut c_void
-        } else {
-            std::ptr::null_mut()
-        }
-    };
-    post_notification_and_delegate(
-        "NSWindowDidBecomeMainNotification",
-        obj,
-        delegate,
-        "windowDidBecomeMain:",
-    );
     std::ptr::null_mut()
 }
 
@@ -1034,29 +924,6 @@ extern "C" fn win_display(obj: *mut c_void, _: *const c_char, _: usize, _: usize
     if let Some(ws) = map.get_mut(&(obj as usize)) {
         let _ = ws.present();
     }
-    std::ptr::null_mut()
-}
-
-extern "C" fn win_close(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let delegate = {
-        let mut map = windows().lock().unwrap();
-        if let Some(ws) = map.get_mut(&(obj as usize)) {
-            ws.closed = true;
-            ws.visible = false;
-            ws.is_key = false;
-            ws.is_main = false;
-            ws.wayland = None;
-            ws.delegate as *mut c_void
-        } else {
-            std::ptr::null_mut()
-        }
-    };
-    post_notification_and_delegate(
-        "NSWindowWillCloseNotification",
-        obj,
-        delegate,
-        "windowWillClose:",
-    );
     std::ptr::null_mut()
 }
 
@@ -1230,18 +1097,6 @@ extern "C" fn win_level(obj: *mut c_void, _: *const c_char, _: usize, _: usize, 
     windows().lock().unwrap().get(&(obj as usize)).map(|w| w.level).unwrap_or(0) as usize as *mut c_void
 }
 
-extern "C" fn win_order_window(obj: *mut c_void, sel: *const c_char, place: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if (place as isize) == 0 {
-        // NSWindowOut: hide without permanently closing
-        if let Some(w) = windows().lock().unwrap().get_mut(&(obj as usize)) {
-            w.visible = false;
-        }
-        std::ptr::null_mut()
-    } else {
-        win_make_key_front(obj, sel, 0, 0, 0, 0)
-    }
-}
-
 /// `setFrameOrigin:`: moves the window, keeping its size.
 extern "C" fn win_set_frame_origin(obj: *mut c_void, _: *const c_char, x: usize, y: usize) {
     let (x, y) = (obuntu_abi_objc::dispatch::msg_f64(0, x), obuntu_abi_objc::dispatch::msg_f64(1, y));
@@ -1289,45 +1144,46 @@ extern "C" fn win_unregister_dragged_types(obj: *mut c_void, _: *const c_char) {
 }
 
 extern "C" fn win_set_frame(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let r = obuntu_abi_objc::dispatch::msg_rect_arg();
-    if r[2].is_finite() && r[3].is_finite() && r[2] >= 32.0 && r[3] >= 32.0 && r[2] <= 8192.0 && r[3] <= 8192.0 {
-        let w = r[2].round() as u32;
-        let h = r[3].round() as u32;
-        let (content_view, delegate, resized) = {
-            let mut map = windows().lock().unwrap();
-            if let Some(ws) = map.get_mut(&(obj as usize)) {
-                let changed = ws.points() != (w, h);
-                ws.frame = CGRect::new(
-                    if r[0].is_finite() { r[0] } else { 0.0 },
-                    if r[1].is_finite() { r[1] } else { 0.0 },
-                    w as f64,
-                    h as f64,
-                );
-                if changed {
-                    ws.context = window_context(w, h);
-                    ws.dirty = true;
-                }
-                (ws.content_view, ws.delegate as *mut c_void, changed)
-            } else {
-                (0, std::ptr::null_mut(), false)
-            }
-        };
-        if content_view != 0 {
-            crate::views::set_view_frame(
-                content_view as *mut c_void,
-                CGRect::new(0.0, 0.0, w as f64, h as f64),
-            );
-        }
-        if resized {
-            post_notification_and_delegate(
-                "NSWindowDidResizeNotification",
-                obj,
-                delegate,
-                "windowDidResize:",
-            );
-        }
-    }
+    let [x, y, w, h] = obuntu_abi_objc::dispatch::msg_rect_arg();
+    resize_window(obj, CGRect::new(x, y, w, h));
     std::ptr::null_mut()
+}
+
+/// `setContentSize:`: the content's bottom-left corner stays where it is.
+extern "C" fn win_set_content_size(obj: *mut c_void, _: *const c_char, w: f64, h: f64) {
+    let origin = windows().lock().unwrap().get(&(obj as usize)).map(|w| w.frame.origin);
+    if let Some(o) = origin {
+        resize_window(obj, CGRect::new(o.x, o.y, w, h));
+    }
+}
+
+fn resize_window(obj: *mut c_void, r: CGRect) {
+    if ![r.origin.x, r.origin.y, r.size.width, r.size.height].iter().all(|v| v.is_finite()) {
+        return;
+    }
+    let (w, h) = (r.size.width.round().clamp(1.0, 8192.0) as u32, r.size.height.round().clamp(1.0, 8192.0) as u32);
+    let changed = {
+        let mut map = windows().lock().unwrap();
+        map.get_mut(&(obj as usize)).map(|ws| {
+            let (resized, moved) = (ws.points() != (w, h), (ws.frame.origin.x, ws.frame.origin.y) != (r.origin.x, r.origin.y));
+            ws.frame = CGRect::new(r.origin.x, r.origin.y, w as f64, h as f64);
+            if resized {
+                ws.context = window_context(w, h);
+                ws.dirty = true;
+            }
+            (ws.content_view, ws.delegate as *mut c_void, resized, moved)
+        })
+    };
+    let Some((content_view, delegate, resized, moved)) = changed else { return };
+    if content_view != 0 {
+        crate::views::change_view_frame(content_view as *mut c_void, CGRect::new(0.0, 0.0, w as f64, h as f64));
+    }
+    if moved {
+        post_notification_and_delegate("NSWindowDidMoveNotification", obj, delegate, "windowDidMove:");
+    }
+    if resized {
+        post_notification_and_delegate("NSWindowDidResizeNotification", obj, delegate, "windowDidResize:");
+    }
 }
 
 extern "C" fn win_noop(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -1355,7 +1211,7 @@ extern "C" fn win_allows_tabbing(_: *mut c_void, _: *const c_char) -> bool {
 pub fn register_window_class(responder: *const ObjcClass) -> *const ObjcClass {
     let cname = CString::new("NSWindow").unwrap();
     let cls = objc_allocateClassPair(responder, cname.as_ptr(), 0);
-    let methods: [(&str, *const c_void); 20] = [
+    let methods: [(&str, *const c_void); 17] = [
         ("init", win_init_rect as *const c_void),
         ("initWithContentRect:styleMask:backing:defer:", win_init_rect as *const c_void),
         ("initWithCoder:", win_init_coder as *const c_void),
@@ -1370,14 +1226,12 @@ pub fn register_window_class(responder: *const ObjcClass) -> *const ObjcClass {
         ("toolbar", win_toolbar as *const c_void),
         ("setToolbar:", win_set_toolbar as *const c_void),
         ("setBackgroundColor:", win_set_bg_color as *const c_void),
-        ("makeKeyAndOrderFront:", win_make_key_front as *const c_void),
-        ("orderFront:", win_make_key_front as *const c_void),
         ("display", win_display as *const c_void),
         ("displayIfNeeded", win_display as *const c_void),
-        ("close", win_close as *const c_void),
         ("isVisible", win_is_visible as *const c_void),
     ];
     for (sel, imp) in methods { class_addMethod(cls, intern_sel(sel), imp, std::ptr::null()); }
+    crate::window_order::register(cls);
     class_addMethod(cls, intern_sel("frame"), win_frame_stret as *const c_void, std::ptr::null());
     // Window frames here are their content rects: decorations are drawn by the compositor
     // outside the surface, so the frame/content conversions are the identity.
@@ -1412,18 +1266,11 @@ pub fn register_window_class(responder: *const ObjcClass) -> *const ObjcClass {
     class_addMethod(cls, intern_sel("isKeyWindow"), win_is_key as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("isMainWindow"), win_is_main as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("isMiniaturized"), win_is_miniaturized as *const c_void, std::ptr::null());
-    class_addMethod(cls, intern_sel("canBecomeKeyWindow"), win_true as *const c_void, std::ptr::null());
-    class_addMethod(cls, intern_sel("canBecomeMainWindow"), win_true as *const c_void, std::ptr::null());
-    class_addMethod(cls, intern_sel("makeKeyWindow"), win_make_key_only as *const c_void, std::ptr::null());
-    class_addMethod(cls, intern_sel("makeMainWindow"), win_make_main_only as *const c_void, std::ptr::null());
-    class_addMethod(cls, intern_sel("orderFrontRegardless"), win_make_key_front as *const c_void, std::ptr::null());
-    class_addMethod(cls, intern_sel("orderBack:"), win_order_back as *const c_void, std::ptr::null());
-    class_addMethod(cls, intern_sel("orderOut:"), win_order_out as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("miniaturize:"), win_miniaturize as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("deminiaturize:"), win_deminiaturize as *const c_void, std::ptr::null());
-    class_addMethod(cls, intern_sel("orderWindow:relativeTo:"), win_order_window as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("isOnActiveSpace"), win_true as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("setFrame:display:"), win_set_frame as *const c_void, std::ptr::null());
+    class_addMethod(cls, intern_sel("setContentSize:"), win_set_content_size as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("setFrameOrigin:"), win_set_frame_origin as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("setInitialFirstResponder:"), win_set_initial_first_responder as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("initialFirstResponder"), win_initial_first_responder as *const c_void, std::ptr::null());

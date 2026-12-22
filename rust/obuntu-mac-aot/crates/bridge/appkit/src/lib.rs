@@ -16,6 +16,7 @@ pub mod state;
 pub mod storyboard;
 pub mod views;
 pub mod window;
+mod window_order;
 
 use obuntu_abi_objc::runtime::{objc_getClass, object_getClass, ObjcClass};
 use std::collections::HashMap;
@@ -989,7 +990,8 @@ mod tests {
         objc_msgSend(win, intern_sel("setContentView:"), content as usize, 0, 0, 0);
         assert_eq!(objc_msgSend(content, intern_sel("window"), 0, 0, 0, 0), win);
         let content_ev = take_events();
-        assert_eq!(content_ev, vec!["willMoveToWindow:nonnil", "didMoveToWindow:nonnil"]);
+        // The view takes the window's size before it is told it has arrived.
+        assert_eq!(content_ev, vec!["willMoveToWindow:nonnil", "resizeSubviewsWithOldSize", "layout", "didMoveToWindow:nonnil"]);
 
         // addSubview: triggers exact Apple callback order
         let child = objc_alloc_init(sub_cls);
