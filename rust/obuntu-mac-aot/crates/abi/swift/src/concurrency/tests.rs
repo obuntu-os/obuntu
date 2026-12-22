@@ -366,3 +366,12 @@ fn dropping_a_stream_tells_its_producer() {
     destroy(ty, stream);
     assert_eq!(reason.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn the_librarys_types_are_found_by_name() {
+    setup();
+    for name in ["ScCySis5Error_pG", "SccySis5Error_pG", "ScTySis5NeverOG", "ScSySiG", "ScsySis5Error_pG", "ScS12ContinuationVySi_G", "ScS8IteratorVySi_G", "ScGySiG", "s9TaskLocalCySiG", "ScP", "ScM", "s15ContinuousClockV7InstantV"] {
+        let md = crate::type_names::resolve_type_name(name.as_ptr(), name.len(), 0, std::ptr::null());
+        assert!(md.is_some(), "{name} was not found");
+    }
+}

@@ -1038,7 +1038,7 @@ pub fn alloc_protocol_with_requirements(
 /// signature, `numRequirements` 8-byte descriptors whose second word is the default
 /// implementation.
 fn compiled_protocol(proto: usize) -> Option<RuntimeProtocol> {
-    if !is_valid_user_ptr(proto, 24) {
+    if !is_valid_user_ptr(proto, 4) {
         return None;
     }
     let flags = unsafe { *(proto as *const u32) };
@@ -1731,7 +1731,7 @@ pub extern "C" fn swift_conformsToProtocol(
     }
     if trace_types() {
         eprintln!(
-            "[types] {:?} does not conform to {:?} (type descriptors {:x?})",
+            "[types] {:?} does not conform to {:?} (type descriptors {:x?}, protocol {proto:?}, layout known {known_layout}, {scanned} sections)",
             crate::type_names::descriptor_name(type_descs[0]),
             crate::type_names::descriptor_name(proto as usize),
             type_descs
@@ -1772,7 +1772,9 @@ const MIN_VALID_USER_ADDR: usize = 0x10000;
 const MAX_VALID_USER_ADDR: usize = 0x0000_8000_0000_0000;
 
 #[inline]
+/// Whether `addr` can be the address of something aligned to `align` bytes.
 pub(crate) fn is_valid_user_ptr(addr: usize, align: usize) -> bool {
+    debug_assert!(align.is_power_of_two(), "{align} is not an alignment");
     addr >= MIN_VALID_USER_ADDR && addr < MAX_VALID_USER_ADDR && addr.is_multiple_of(align)
 }
 
@@ -2747,7 +2749,7 @@ pub extern "C" fn swift_getAssociatedConformanceWitness(
                 meta_reg().lock().unwrap().assoc_confs.insert(key, entry);
                 return entry as *const c_void;
             }
-            let resolved = if entry & 1 == 1 && is_valid_user_ptr(entry & !1, 5) {
+            let resolved = if entry & 1 == 1 && is_valid_user_ptr(entry & !1, 1) {
                 resolve_associated_conformance(entry & !1, wtable, conforming_type, assoc_type, assoc_conformance)
             } else {
                 runtime_associated_conformance(assoc_type, assoc_conformance)

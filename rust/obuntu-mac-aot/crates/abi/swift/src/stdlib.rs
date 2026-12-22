@@ -408,19 +408,24 @@ pub extern "C" fn swift_arrayInitWithCopy(
     if dest.is_null() || src.is_null() || count == 0 {
         return;
     }
-    let elem_sz = metadata_size(type_meta).max(1);
-    unsafe {
-        std::ptr::copy_nonoverlapping(src as *const u8, dest as *mut u8, count * elem_sz);
+    let stride = crate::metadata::metadata_stride(type_meta);
+    for i in 0..count {
+        unsafe { crate::metadata::value_copy(type_meta, (dest as *mut u8).add(i * stride), (src as *const u8).add(i * stride)) };
     }
 }
 
-pub extern "C" fn swift_arrayInitWithTakeNoAlias(
-    dest: *mut c_void,
-    src: *mut c_void,
-    count: usize,
-    type_meta: *const c_void,
-) {
-    swift_arrayInitWithCopy(dest, src, count, type_meta);
+/// `swift_arrayInitWithTakeNoAlias`, `...FrontToBack` and `...BackToFront`: moves elements to
+/// uninitialized memory, which may overlap where they were.
+pub extern "C" fn swift_arrayInitWithTake(dest: *mut c_void, src: *mut c_void, count: usize, type_meta: *const c_void) {
+    const NOT_BITWISE_TAKABLE: u32 = 0x0010_0000;
+    let stride = crate::metadata::metadata_stride(type_meta);
+    let vwt = crate::metadata::metadata_vwt(type_meta);
+    let (dest, src) = (dest as *mut u8, src as *mut u8);
+    if vwt.is_null() || unsafe { (*vwt).flags } & NOT_BITWISE_TAKABLE == 0 {
+        return unsafe { std::ptr::copy(src, dest, count * stride) };
+    }
+    let take = |i: usize| unsafe { crate::metadata::value_take(type_meta, dest.add(i * stride), src.add(i * stride)) };
+    if dest <= src { (0..count).for_each(take) } else { (0..count).rev().for_each(take) }
 }
 
 pub extern "C" fn swift_arrayDestroy(

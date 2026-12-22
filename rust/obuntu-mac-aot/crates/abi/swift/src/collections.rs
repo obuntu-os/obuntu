@@ -1360,7 +1360,15 @@ extern "C" fn body_array_reserve_capacity(f: &mut SwiftFrame) {
     } else {
         8
     };
-    let slot = f.self_ as *mut u64;
+    reserve(f.self_ as *mut u64, min_cap, elem_stride);
+}
+/// The same specialized for `AnyObject`: no type is passed.
+extern "C" fn body_array_reserve_capacity_object(f: &mut SwiftFrame) {
+    reserve(f.self_ as *mut u64, f.arg(0) as usize, 8);
+}
+crate::swift_entry!(obuntu_aot_arr_reserve_cap_object, body_array_reserve_capacity_object);
+
+fn reserve(slot: *mut u64, min_cap: usize, elem_stride: usize) {
     let old_raw = unsafe { *slot };
     let empty_ptr = empty_array_storage_ptr() as u64;
     let untagged = untag_bridge_object(old_raw);
@@ -1665,6 +1673,13 @@ pub fn register_collection_storage_symbols(syms: &mut HashMap<&'static str, usiz
         ("_$sSa28_allocateBufferUninitialized15minimumCapacitys06_ArrayB0VyxGSi_tFZ", crate::swift_entry_addr!(obuntu_aot_arr_alloc_buf_uninit)),
         ("_$ss15ContiguousArrayV28_allocateBufferUninitialized15minimumCapacitys01_abD0VyxGSi_tFZ", crate::swift_entry_addr!(obuntu_aot_arr_alloc_buf_uninit)),
         ("_$sSa22_allocateUninitializedySayxG_SpyxGtSiFZ", crate::swift_entry_addr!(obuntu_aot_arr_alloc_uninit)),
+        // A native array's storage and layout are the same for both types.
+        ("_$ss15ContiguousArrayV034_makeUniqueAndReserveCapacityIfNotD0yyFyXl_Ts5", crate::swift_entry_addr!(obuntu_aot_arr_make_unique_8)),
+        ("_$ss15ContiguousArrayV36_reserveCapacityAssumingUniqueBuffer8oldCountySi_tFyXl_Ts5", crate::swift_entry_addr!(obuntu_aot_arr_res_uniq_8)),
+        ("_$ss15ContiguousArrayV37_appendElementAssumeUniqueAndCapacity_03newD0ySi_xntFyXl_Ts5", crate::swift_entry_addr!(obuntu_aot_arr_app_uniq_8)),
+        ("_$ss15ContiguousArrayV12_endMutationyyFyXl_Ts5", crate::stdlib::swift_array_end_mutation as *const () as usize),
+        ("_$ss15ContiguousArrayV15reserveCapacityyySiFyXl_Ts5", crate::swift_entry_addr!(obuntu_aot_arr_reserve_cap_object)),
+        ("_$sSa15reserveCapacityyySiFyXl_Ts5", crate::swift_entry_addr!(obuntu_aot_arr_reserve_cap_object)),
         ("_$ss15ContiguousArrayV22_allocateUninitializedyAByxG_SpyxGtSiFZ", crate::swift_entry_addr!(obuntu_aot_arr_alloc_uninit)),
         // ManagedBuffer<Header, Element> & ManagedBufferPointer<Header, Element>
         ("_$ss13ManagedBufferC6create15minimumCapacity16makingHeaderWithAByxq_GSi_xAFKXEtKFZ", crate::swift_entry_addr!(obuntu_aot_mb_create)),

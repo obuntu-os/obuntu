@@ -50,6 +50,8 @@ pub mod value_witness;
 pub mod widgetkit;
 pub mod protocol_table;
 pub mod std_protocols;
+pub mod url_request;
+pub mod sequence_algorithms;
 #[cfg(target_arch = "x86_64")]
 pub mod url_components_overlay;
 
@@ -192,7 +194,9 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_swift_stdlib_getDescription", stdlib::swift_stdlib_getDescription as *const () as usize),
         ("_swift_stdlib_isStackAllocationSafe", stdlib::swift_stdlib_isStackAllocationSafe as *const () as usize),
         ("_swift_arrayInitWithCopy", stdlib::swift_arrayInitWithCopy as *const () as usize),
-        ("_swift_arrayInitWithTakeNoAlias", stdlib::swift_arrayInitWithTakeNoAlias as *const () as usize),
+        ("_swift_arrayInitWithTakeNoAlias", stdlib::swift_arrayInitWithTake as *const () as usize),
+        ("_swift_arrayInitWithTakeFrontToBack", stdlib::swift_arrayInitWithTake as *const () as usize),
+        ("_swift_arrayInitWithTakeBackToFront", stdlib::swift_arrayInitWithTake as *const () as usize),
         ("_swift_arrayDestroy", stdlib::swift_arrayDestroy as *const () as usize),
         ("_$sSS21_builtinStringLiteral17utf8CodeUnitCount7isASCIISSBp_BwBi1_tcfC", stdlib::swift_string_init_utf8 as *const () as usize),
         ("_$sSS5countSivg", stdlib::swift_string_count as *const () as usize),
@@ -218,6 +222,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
 
     stdlib::register_stdlib_symbols(syms);
     std_protocols::register_symbols(syms);
+    sequence_algorithms::register_symbols(syms);
     concurrency::register_symbols(syms);
     widgetkit::register_symbols(syms);
     protocols::register_protocol_thunk_symbols(syms);
@@ -247,6 +252,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     any_hashable::register_symbols(syms);
     hash_table::register_symbols(syms);
     from_objc::register_symbols(syms);
+    url_request::register_symbols(syms);
     codable::register_symbols(syms);
     observation::register_symbols(syms);
 }

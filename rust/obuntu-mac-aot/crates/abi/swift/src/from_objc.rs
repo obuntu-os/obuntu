@@ -216,8 +216,15 @@ pub fn bridge(object: u64, ty: u64, out: u64) -> bool {
             return false;
         }
         // Mutable ones are values once they are in Swift, so they get a copy of their own.
-        let copies = class == c"NSURLComponents";
-        let own = if copies { objc_msgSend(object as *mut c_void, intern_sel("copy"), 0, 0, 0, 0) as u64 } else { retain(object) };
+        let copy = match class {
+            c if c == c"NSURLComponents" => Some("copy"),
+            c if c == c"NSURLRequest" => Some("mutableCopy"),
+            _ => None,
+        };
+        let own = match copy {
+            Some(message) => objc_msgSend(object as *mut c_void, intern_sel(message), 0, 0, 0, 0) as u64,
+            None => retain(object),
+        };
         wr64(out, own);
         return true;
     }
@@ -225,7 +232,8 @@ pub fn bridge(object: u64, ty: u64, out: u64) -> bool {
 }
 
 /// Foundation's Swift structs that hold just the object they are bridged to.
-const OBJECT_BACKED: [(&str, &CStr); 6] = [
+const OBJECT_BACKED: [(&str, &CStr); 7] = [
+    ("10Foundation10URLRequestV", c"NSURLRequest"),
     ("10Foundation12URLQueryItemV", c"NSURLQueryItem"),
     ("10Foundation13URLComponentsV", c"NSURLComponents"),
     ("10Foundation8CalendarV", c"NSCalendar"),

@@ -24,28 +24,42 @@ pub fn array_elements(storage: u64, element: u64) -> Vec<Val> {
 
 /// The values of the sequence at `p` of type `ty` (its table is looked up when not given).
 pub fn sequence_values(p: u64, ty: u64, wt: u64) -> Vec<Val> {
+    sequence_iter(p, ty, wt).collect()
+}
+/// The same, asked for one at a time.
+pub fn sequence_iter(p: u64, ty: u64, wt: u64) -> SequenceIter {
     use crate::stdlib_collections::slot;
     let wt = match if wt != 0 { wt } else { conforms(ty, known_protocol("ST")) } {
         0 => fatal(&format!("{} is not a Sequence", type_name(ty))),
         wt => wt,
     };
-    let of = |sym: &str| rd64(wt + 8 * slot(sym) as u64);
     let types = sequence_types(ty, wt);
     // makeIterator() consumes a copy of the sequence.
-    let source = Val::copy(ty, p);
-    let iterator = source.consume(|q| Val::make(types.iterator, |out| {
-        call(of("_$sST12makeIterator0B0QzyFTq"), q, out, &[ty, wt]);
+    let make = rd64(wt + 8 * slot("_$sST12makeIterator0B0QzyFTq") as u64);
+    let iterator = Val::copy(ty, p).consume(|q| Val::make(types.iterator, |out| {
+        call(make, q, out, &[ty, wt]);
     }));
     let next = rd64(types.iterator_wt + 8 * slot("_$sSt4next7ElementQzSgyFTq") as u64);
-    let mut values = Vec::new();
-    loop {
-        let item = Val::make(optional_of(types.element), |out| {
-            call(next, iterator.p(), out, &[types.iterator, types.iterator_wt]);
+    SequenceIter { iterator, table: types.iterator_wt, element: types.element, next }
+}
+/// The type of a sequence's elements.
+pub fn sequence_element(ty: u64, wt: u64) -> u64 {
+    sequence_types(ty, wt).element
+}
+
+pub struct SequenceIter {
+    iterator: Val,
+    table: u64,
+    element: u64,
+    next: u64,
+}
+impl Iterator for SequenceIter {
+    type Item = Val;
+    fn next(&mut self) -> Option<Val> {
+        let item = Val::make(optional_of(self.element), |out| {
+            call(self.next, self.iterator.p(), out, &[self.iterator.md(), self.table]);
         });
-        if is_nil(types.element, item.p()) {
-            return values;
-        }
-        values.push(item.consume(|q| Val::take(types.element, q)));
+        (!is_nil(self.element, item.p())).then(|| item.consume(|q| Val::take(self.element, q)))
     }
 }
 

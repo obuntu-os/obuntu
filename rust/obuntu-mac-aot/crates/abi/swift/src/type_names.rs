@@ -1359,6 +1359,9 @@ impl<'e> Resolver<'e> {
                 }
                 match base.as_ref() {
                     TypeNode::Symbolic(desc) => self.descriptor_metadata(*desc, &metas),
+                    TypeNode::Known(k, _) if crate::metadata::host_generic_by_name(k).is_some() => {
+                        self.descriptor_metadata(crate::metadata::host_generic_by_name(k)?, &metas)
+                    }
                     other @ TypeNode::Nominal { .. }
                         if canonical_name(other).and_then(|k| crate::metadata::host_generic_by_name(&k)).is_some() =>
                     {

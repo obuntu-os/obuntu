@@ -21,9 +21,9 @@ mod task;
 mod tests;
 
 pub use crate::objects::*;
-pub use abi::{function_pointer, task_alloc};
+pub use abi::{call_async, function_pointer, task_alloc};
 pub use executor::Executor;
-pub use task::spawn;
+pub use task::{on_cancel, park, remove_cancellation_handler, spawn, Parked};
 
 use crate::combine::core::error_existential;
 use crate::rt::*;
@@ -35,14 +35,24 @@ use std::ffi::c_void;
 use std::sync::OnceLock;
 
 /// Registers an async function: its code, and the function pointer callers start from.
-fn async_symbol(syms: &mut HashMap<&'static str, usize>, name: &'static str, code: usize) {
+pub fn async_symbol(syms: &mut HashMap<&'static str, usize>, name: &'static str, code: usize) {
     syms.insert(name, code);
     syms.insert(format!("{name}Tu").leak(), function_pointer(code));
 }
 
+/// Runs `body` as a task of its own; it gets the context to finish.
+#[cfg(test)]
+pub fn spawn_host(body: impl Fn(u64) + Send + Sync + 'static) {
+    let (code, ctx) = crate::combine::types::swift_closure(move |f| body(f.async_ctx));
+    spawn(crate::combine::core::Closure::owned(function_pointer(code as usize) as u64, ctx), Executor::default());
+}
 /// Finishes an async function of another library whose context is `ctx`.
 pub fn finish_with(ctx: u64, results: &[u64]) {
     finish(ctx, results, 0);
+}
+/// The same for one that throws `error` (+1) unless it is 0.
+pub fn finish_with_error(ctx: u64, results: &[u64], error: u64) {
+    finish(ctx, results, error);
 }
 
 /// An `any Error` (+1) holding a copy of the error of type `ty` at `p`.
