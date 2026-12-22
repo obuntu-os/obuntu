@@ -15,7 +15,6 @@ const SCALE: u64 = 0x20;
 const SEED: u64 = 0x28;
 const KEYS: u64 = 0x30;
 const VALUES: u64 = 0x38;
-const BITMAP: u64 = 0x40;
 
 /// A table of keys, with values unless it is a set's.
 pub struct Table {
@@ -59,8 +58,12 @@ impl Table {
     pub fn value_at(&self, bucket: u64) -> u64 {
         rd64(self.storage + VALUES) + bucket * stride_of(self.value) as u64
     }
+    /// The word of the occupancy bitmap that has `bucket`'s bit.
+    fn bitmap_word(&self, bucket: u64) -> u64 {
+        self.storage + collections::hash_bitmap_offset(self.value == 0) as u64 + 8 * (bucket / 64)
+    }
     fn is_occupied(&self, bucket: u64) -> bool {
-        rd64(self.storage + BITMAP + 8 * (bucket / 64)) >> (bucket % 64) & 1 != 0
+        rd64(self.bitmap_word(bucket)) >> (bucket % 64) & 1 != 0
     }
     /// The buckets in use.
     pub fn occupied(&self) -> Vec<u64> {
@@ -97,7 +100,7 @@ impl Table {
         if self.value != 0 {
             init_take(self.value, self.value_at(bucket), value);
         }
-        let word = self.storage + BITMAP + 8 * (bucket / 64);
+        let word = self.bitmap_word(bucket);
         wr64(word, rd64(word) | 1 << (bucket % 64));
         wr64(self.storage + COUNT, rd64(self.storage + COUNT) + 1);
     }
@@ -142,7 +145,7 @@ pub fn insert_into_set(set: u64, element: u64, value: u64) -> bool {
         if unique && count > 0 {
             // Its elements have moved.
             wr64(storage + COUNT, 0);
-            collections::clear_hash_bitmap(storage as *mut u8, table.mask() as usize + 1);
+            collections::clear_hash_bitmap(storage as *mut u8, table.mask() as usize + 1, true);
         }
         release(storage);
         wr64(set, grown.storage);

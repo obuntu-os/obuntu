@@ -24,6 +24,7 @@ use obuntu_bridge_cg::CGRect;
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::time::Instant;
 
 type Job = Box<dyn FnOnce(&Arc<View>) + Send>;
 
@@ -168,15 +169,25 @@ impl View {
 }
 
 /// The view's thread: jobs, and pictures of the page while the view is on screen.
+///
+/// Every redraw of the window sends a job, so jobs must not put the next picture off: a window
+/// that redraws quickly would never get one.
 fn work(v: Arc<View>, jobs: std::sync::mpsc::Receiver<Job>) {
+    let mut last_picture = Instant::now();
     loop {
         let job = match render::pause(&v) {
-            Some(tick) => jobs.recv_timeout(tick),
+            Some(every) => match every.checked_sub(last_picture.elapsed()) {
+                Some(left) if !left.is_zero() => jobs.recv_timeout(left),
+                _ => Err(RecvTimeoutError::Timeout),
+            },
             None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match job {
             Ok(job) => pooled(|| job(&v)),
-            Err(RecvTimeoutError::Timeout) => render::tick(&v),
+            Err(RecvTimeoutError::Timeout) => {
+                render::tick(&v);
+                last_picture = Instant::now();
+            }
             Err(RecvTimeoutError::Disconnected) => return,
         }
         if v.state().closed {
