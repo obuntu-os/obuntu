@@ -1026,12 +1026,25 @@ _FALLBACK = [
 ]
 
 
+_names: tuple[float, list[str]] = (float("-inf"), [])
+
+
+def _private_names(explain: Any, ttl: float = 60.0) -> list[str]:
+    """The names to hide (this person, computer, Wi-Fi and VPN connections), looked up once a minute: the lookup starts
+    nmcli, and it used to run for every line of every alert."""
+    global _names
+    now = time.monotonic()
+    if now - _names[0] > ttl:
+        _names = (now, explain.private_names())
+    return _names[1]
+
+
 def redact_text(text: str) -> str:
     """The same redaction as "Ask AI" (ai/explain.py) so a phone never sees more than a cloud AI would; a
     conservative built-in pass when that module cannot load."""
     try:
         from ai import explain
-        return explain.redact(text)
+        return explain.redact(text, _private_names(explain))
     except Exception:
         for rx, rep in _FALLBACK:
             text = rx.sub(rep, text)
