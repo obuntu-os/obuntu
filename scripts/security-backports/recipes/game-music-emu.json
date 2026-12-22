@@ -1,21 +1,40 @@
 {
   "source": "game-music-emu",
-  "status": "approved",
-  "approved_by": "owner via PR #204",
+  "status": "trial",
+  "approved_by": "",
   "archive_version": "0.6.4-1",
-  "anchor_esm_version": "0.6.4-1ubuntu0.26.04.1~esm1",
+  "anchor_esm_version": "0.6.4-1ubuntu0.26.04.1~esm2",
   "respin": 1,
   "usns": [
-    "USN-9788-1"
+    "USN-9788-1",
+    "USN-9865-1"
   ],
   "cves": {
-    "CVE-2026-111152": "upstream ae10a8f05"
+    "CVE-2026-111152": "upstream ae10a8f05",
+    "CVE-2026-111153": "upstream 55c0bbf46",
+    "CVE-2026-151647": "upstream bb58c4a9a, 7d5168b90, a09545417",
+    "CVE-2026-151648": "upstream 76c49fac8, b937b3eea"
   },
   "patches": [
     {
+      "name": "obuntu-CVE-2026-151647-bb58c4a9a.patch",
+      "url": "https://github.com/libgme/game-music-emu/commit/bb58c4a9a9ba847fc8f423aec8ffe9eb957baadf.patch",
+      "sha256": "ed3d17d54f9fc4f8a8751cc8f1c9d7834028ecca9afe6dcd5de548bc6e78ece5",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    },
+    {
       "name": "obuntu-CVE-2026-111152-ae10a8f05.patch",
       "path": "patches/game-music-emu/CVE-2026-111152-ae10a8f05-0.6.4.patch",
-      "sha256": "f3d5efd19dcd959817f9175a8a8991f3a840de86b79be6a97e09e26013f281fb",
+      "sha256": "dc82bac4ff0a163cee4457ac23a266156d77ae28ed6a5cd95301c9f4127716c0",
       "exclude": [
         "test/*",
         "tests/*",
@@ -29,54 +48,101 @@
       "ported_from": {
         "url": "https://github.com/libgme/game-music-emu/commit/ae10a8f05479e3c8f80429e7a59759fed06f8c13.patch",
         "sha256": "fd613d33a5f0b228136ebd532fb61b54b3333dac330735c421479a09a5049052",
-        "change": "context only: Ubuntu's 0.6.4 still casts with blargg_ulong where upstream now uses uint32_t, in the unchanged line after the fix; the fix lines are unchanged"
+        "change": "context only: the changed lines are identical to upstream's"
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-151648-76c49fac8.patch",
+      "path": "patches/game-music-emu/CVE-2026-151648-76c49fac8-0.6.4.patch",
+      "sha256": "5ef0cc23882f24373c3a3a10c804ba4db2c3afa869bd3eb64d56f0f092e6c791",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/libgme/game-music-emu/commit/76c49fac89aaefa232fb44b2ef7d924e56bf2f30.patch",
+        "sha256": "8f8cd9a29bc49ccc12d4ad2f25e32b43a9101e9309ba2f29a8ad5c3576358a96",
+        "change": "context only: the changed lines are identical to upstream's"
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-151647-7d5168b90.patch",
+      "path": "patches/game-music-emu/CVE-2026-151647-7d5168b90-0.6.4.patch",
+      "sha256": "15065a8b90f2e18a03845054c1c70a3a0ab7c4754fdb0a9cc02a9d5d29cbe11a",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/libgme/game-music-emu/commit/7d5168b902af54d65f6b3c6e786cf66dda40dc00.patch",
+        "sha256": "1fd8a43d41e2dfe622c341ca85cd71a352a5a0c4e81a71ded79a760975b66af1",
+        "change": "context only: the changed lines are identical to upstream's"
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-151647-a09545417.patch",
+      "url": "https://github.com/libgme/game-music-emu/commit/a09545417210df1341fb1cf26465bc381fcc1557.patch",
+      "sha256": "405ac4bbdd54409efd64df261debb45c33e7670f92ede0360d1b53b6575af9d8",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-151648-b937b3eea.patch",
+      "url": "https://github.com/libgme/game-music-emu/commit/b937b3eea8bb3cec31d09405741e23cf7f32cc5e.patch",
+      "sha256": "25ed1fb2954a0a34eac9a75e00edf9c34407f65048df83ea0335714c73375b6f",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-111153-55c0bbf46.patch",
+      "path": "patches/game-music-emu/CVE-2026-111153-55c0bbf46-0.6.4.patch",
+      "sha256": "91c7fbe5ac4b28ccb4eff4d0ace136afea808946a6f0488d22fde88f8d9938c9",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/libgme/game-music-emu/commit/55c0bbf46660a5a932c8b5d04121473edb97595a.patch",
+        "sha256": "0509a35d1b5b4223a3d36c7e5d5a166218b3093e469d1acbd1ecb535b23ed0fe",
+        "change": "0.6.4 has no sixth \"FM\" voice on the base APU (added in 0.6.5), so the two lines for it are left out; the rest of the fix is upstream's. A crafted NSF file overflows the voice table before this patch and plays after it (AddressSanitizer)."
       }
     }
   ],
   "binaries": [
     "libgme0"
-  ],
-  "version_scheme": "partial",
-  "evidence": {
-    "route": "patch (partial)",
-    "partial": {
-      "covered_usns": [
-        "USN-9788-1"
-      ],
-      "later_usns": [
-        "USN-9865-1"
-      ],
-      "uncovered_cves": [
-        "CVE-2026-111153"
-      ],
-      "seen_top_esm": 2
-    },
-    "gates": {
-      "abi": {
-        "result": "pass",
-        "detail": "[abi] 1 shared library compared with Ubuntu's binaries: no removed symbols, SONAMEs unchanged"
-      },
-      "build": {
-        "result": "pass",
-        "detail": "dpkg-buildpackage succeeded"
-      },
-      "closure": {
-        "result": "pass",
-        "detail": "allow-list covers exact-version siblings"
-      },
-      "patches": {
-        "result": "pass",
-        "detail": "every patch applies with fuzz 0"
-      },
-      "smoke": {
-        "result": "pass",
-        "detail": "installs over Ubuntu's, versions right, every .so resolves"
-      },
-      "tests": {
-        "result": "none",
-        "detail": "no test-suite result found in the build log"
-      }
-    },
-    "gates_run": "local build on the owner's PC, rootless podman ubuntu:26.04, 2026-12-21"
-  }
+  ]
 }
