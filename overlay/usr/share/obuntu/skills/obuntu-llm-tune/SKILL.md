@@ -55,6 +55,8 @@ Use this skill whenever tuning local LLM performance on an Obuntu machine (this 
    `convert_engram_gguf.py`) need `obuntu-llm build-engine llama.cpp --patch engram`. This clones the pinned b13018
    release and applies `llm-native/llama-patches/engram` before cmake. A stock llama.cpp refuses these files
    ("wrong number of tensors") instead of running them without the memory.
+   The patched `llama-quantize` stores the Engram table as q4_0 below 6 bpw (a third smaller, 0.02 PPL), so a plain
+   `llama-quantize model-f16.gguf model-Q4_K_M.gguf Q4_K_M` gives the best file; no Python is needed on the device.
 5. **Inspect NVMe XFS layout, calibrate real silicon tok/s, and use thermal EPP mode**:
    ```bash
    obuntu-llm disk-plan
