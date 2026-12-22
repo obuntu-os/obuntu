@@ -38,6 +38,7 @@ from typing import Any, Callable, Iterator
 
 from . import cards, core
 from . import insight as insight_mod
+from . import view as view_mod
 
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -186,7 +187,7 @@ class App:
                  sse_ping_interval: float = SSE_PING_INTERVAL,
                  sse_poll_interval: float = SSE_POLL_INTERVAL,
                  sse_notify_interval: float = SSE_NOTIFY_INTERVAL,
-                 insight: "insight_mod.Insight | None" = None) -> None:
+                 insight: "insight_mod.Insight | None" = None, view: "view_mod.Viewer | None" = None) -> None:
         cd = core.config_dir()
         self.devices = devices or core.Devices()
         self.identity = identity or core.load_or_create_key(cd / "identity.pem")
@@ -224,6 +225,7 @@ class App:
                                               audit=getattr(self.desk, "_audit", None))
         self._wrap_bus_events(self.bus)
         self.insight = insight or insight_mod.Insight(notes=self.desk.notifications, wake=self.events.wake)
+        self.view = view or view_mod.Viewer(allowed=self._view_mode, locked=self.locked_fn, notify=getattr(self.desk, "_notify", lambda t, b: None))
         self._gate: tuple[float, bool, str] = (0.0, False, "")
         self.id_pub = core.pub_raw(self.identity)
         self.enc_pub = core.pub_raw(self.enc_key)
@@ -303,6 +305,7 @@ class App:
             "protocol_version": 1,
             "device_id": dev["id"],
             "device_name": dev["name"],
+            "computer": socket.gethostname(),
             "identity_fingerprint": core.fingerprint(self.id_pub),
             "identity_pub": core.b64u(self.id_pub),
             "enc_pub": core.b64u(self.enc_pub),
@@ -320,6 +323,8 @@ class App:
             "password_path": "/api/password",
             "security_path": "/api/security",
             "ask_path": "/api/ask",
+            "view_path": "/api/view/start",
+            "view": self._view_mode(dev["id"]),
             "polkit_device_enabled": dev_polkit,
             "polkit_enabled": bool(dev_polkit and prompts_ok),
             "polkit_allowed": bool(pol_ok),
@@ -338,6 +343,13 @@ class App:
                 ok, why = False, "The phone companion is off."
             self._gate = (t, ok, why)
         return self._gate[1], self._gate[2]
+
+    def _view_mode(self, device: str) -> str:
+        """off | watch | control for this phone right now (organisation policy, companion on, still paired)."""
+        dev = self.devices.get(device)
+        ok = bool(dev) and self.gate()[0] and core.policy_allows_view()[0]
+        mode = str((dev or {}).get("view", "off"))
+        return mode if ok and mode in view_mod.MODES else "off"
 
     def _bus_gate(self) -> tuple[bool, str]:
         return core.phone_prompts_gate(self.devices.list(), bool(self.config().get("enabled")), policy=self.policy_fn)
@@ -527,6 +539,10 @@ class App:
             if not dev.get("allow_polkit"):       # the same switch that lets this phone see administrator cards
                 return S(403, {"error": "Turn on password prompts for this phone on the computer first."})
             return S(*self.insight.fix(str(req.get("id", ""))))
+        if method == "POST" and path == "/api/view/start":
+            if not self.asks.allow(dev["id"]):
+                return S(429, {"error": "slow down"})
+            return S(*self.view.start(req, dev))
         if method == "POST" and path == "/api/unpair":
             self.devices.remove(dev["id"])
             self.sessions.drop_device(dev["id"])
@@ -590,6 +606,29 @@ class App:
             "X-Srv-Sig": sig,
         }
         return 200, hdrs, b"", (did, tok, sub)
+
+    def open_view(self, method: str, path: str, headers: dict[str, str], ip: str) -> tuple[int, dict[str, str], bytes, Any]:
+        """The screen's video (GET /api/view/stream) or the phone's input (POST /api/view/input) for a session that
+        /api/view/start made. The request is signed like any other (with an empty body); what flows after it carries its own
+        encryption. -> (status, headers, body, iterator | input session | None)"""
+        if not core.client_allowed(ip, self.allow_loopback):
+            return (*_json(403, {"error": "not allowed"}), None)
+        if self.lockout.blocked(ip) or not self.per_ip.allow(ip):
+            return (*_json(429, {"error": "slow down"}), None)
+        auth = headers.get("authorization", "")
+        tok = auth[7:] if auth.startswith("Bearer ") else ""
+        did = self.sessions.device(tok) if tok else None
+        if not did:
+            return (*_json(401, {"error": "session"}), None)
+        dev, nonce = self._verify(ip, method, path, headers, b"", tok)
+        if not dev or dev["id"] != did:
+            return (*_json(401, {"error": "not allowed"}), None)
+        sid = headers.get("x-view", "")
+        got = self.view.stream(sid, did) if method == "GET" else self.view.input_session(sid, did)
+        if got is None:
+            return (*self._signed(409, {"error": "over"}, nonce), None)
+        sig = core.b64u(core.sign(self.identity, core.response_message(nonce, 200, b"obuntu-view")))
+        return 200, {"Content-Type": "application/octet-stream", "Cache-Control": "no-store", "X-Srv-Sig": sig}, b"", got
 
     def iter_events(self, device_id: str, session_token: str, sub: _SSESubscriber,
                     peer_closed: Callable[[], bool] | None = None) -> Iterator[bytes]:
@@ -862,7 +901,65 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         except (OSError, BrokenPipeError, ConnectionResetError):
             pass
 
+    def _handle_view(self, method: str) -> None:
+        app = self.server.app  # type: ignore[attr-defined]
+        hdrs = {k.lower(): v for k, v in self.headers.items()}
+        st, h, out, got = app.open_view(method, self.path.split("?", 1)[0], hdrs, self.client_address[0])
+
+        def answer(status: int, extra: dict[str, str], body: bytes, sized: bool) -> None:
+            self.send_response(status)
+            for k, v in {**BASE_HEADERS, **extra}.items():
+                self.send_header(k, v)
+            if sized:
+                self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            self.wfile.flush()
+        if got is None:
+            answer(st, h, out, True)
+            return
+        try:
+            if method == "GET":
+                self.request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                self.request.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 256 * 1024)     # a slow phone must be felt early
+                answer(200, h, b"", False)
+                try:
+                    for rec in got:
+                        self.wfile.write(rec)
+                        self.wfile.flush()
+                finally:
+                    got.close()
+                return
+            self._read_input(app, got)
+            answer(200, h, b"", True)
+        except (OSError, ValueError):
+            pass
+
+    def _read_input(self, app: Any, sess: Any) -> None:
+        """A chunked request body that stays open for the whole session: u32 length | encrypted record, over and over."""
+        if self.headers.get("Transfer-Encoding", "").lower() != "chunked":
+            return
+        buf = b""
+        while True:
+            n = int(self.rfile.readline(20).split(b";", 1)[0].strip() or b"0", 16)
+            if n <= 0 or n > 64 * 1024:
+                return
+            buf += self.rfile.read(n)
+            self.rfile.readline(4)
+            while len(buf) >= 4:
+                size = int.from_bytes(buf[:4], "big")
+                if size > view_mod.MAX_INPUT:
+                    return
+                if len(buf) < 4 + size:
+                    break
+                rec, buf = buf[4:4 + size], buf[4 + size:]
+                if not app.view.feed(sess, rec):
+                    return
+
     def _go(self, method: str) -> None:
+        if (method, self.path.split("?", 1)[0]) in (("GET", "/api/view/stream"), ("POST", "/api/view/input")):
+            self._handle_view(method)
+            return
         if method == "GET" and self.path.split("?", 1)[0] == "/api/events" and hasattr(self.server.app, "open_events"):
             self._handle_sse()
             return

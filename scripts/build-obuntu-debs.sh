@@ -505,7 +505,7 @@ exit 0
     },
     "obuntu-phone": {
         "depends": f"obuntu-core (= {version}), python3, python3-cryptography",
-        "recommends": "qrencode, python3-gi",
+        "recommends": "qrencode, python3-gi, wf-recorder, wtype",
         "breaks": f"obuntu-ai (<< {version})",
         "replaces": f"obuntu-ai (<< {version})",
         "description": "Obuntu optional phone companion & remote approval agent (opt-in)\n"

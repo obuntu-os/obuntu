@@ -149,6 +149,18 @@ PanelWindow {
     }
     // the file appears when hands-free starts: look again now and then
     Timer { interval: 10000; repeat: true; running: !bar.voiceListen.on; onTriggered: voiceListenFile.reload() }
+    // The phone that sees this screen right now, or null (companion/view.py writes the file and removes it at the end)
+    property var phoneView: null
+    FileView {
+        id: phoneViewFile
+        path: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/obuntu/phone/view.json"
+        printErrors: false
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: { try { const j = JSON.parse(text()); bar.phoneView = j && j.name ? j : null; } catch (e) {} }
+        onLoadFailed: bar.phoneView = null
+    }
+    Timer { interval: 1500; repeat: true; running: true; onTriggered: phoneViewFile.reload() }   // it appears and disappears
     property bool aiLive: false
 
     // AI quota: tightest subscription window (obuntu-ai-usage bar --json; cached, ~0.1 s)
@@ -591,6 +603,30 @@ PanelWindow {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
                 onClicked: bar.runCmd("obuntu-voice always-on off")
+            }
+        }
+
+        // A phone is seeing this screen: always said, for as long as it lasts. Click: stop it.
+        Text {
+            id: viewItem
+            readonly property var v: bar.phoneView
+            visible: v !== null
+            text: viewMa.containsMouse ? "󰅖 Stop" : "󰄜 " + (v ? v.name : "") + (v && v.control ? " is using this screen" : " sees this screen")
+            color: Theme.redText
+            font.family: Theme.mono
+            font.pixelSize: Theme.textSm
+            font.bold: true
+            activeFocusOnTab: bar.kbActive && visible
+            Keys.onPressed: ev => bar.itemKey(ev, it => bar.runCmd("obuntu-phone view stop"), null)
+            Accessible.role: Accessible.Button
+            Accessible.name: (v ? v.name : "A phone") + " sees this screen. Stop"
+            FocusRing {}
+            MouseArea {
+                id: viewMa
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: bar.runCmd("obuntu-phone view stop")
             }
         }
 

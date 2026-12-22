@@ -40,6 +40,7 @@ import com.journeyapps.barcodescanner.ScanOptions
 import dev.obuntu.companion.crypto.ObuntuCrypto
 import dev.obuntu.companion.model.PairedHost
 import dev.obuntu.companion.net.CompanionApi
+import dev.obuntu.companion.screen.ScreenActivity
 import dev.obuntu.companion.security.CompanionStateHolder
 import dev.obuntu.companion.security.DeviceStore
 import dev.obuntu.companion.service.CompanionEventService
@@ -224,6 +225,9 @@ class MainActivity : FragmentActivity() {
                                     hosts = hosts,
                                     activeHost = host,
                                     nativeInfo = nativeInfo,
+                                    status = status,
+                                    onSeeScreen = { ScreenActivity.open(this@MainActivity) },
+                                    onLook = { runCatching { CompanionStateHolder.setNativeInfo(look(host)) } },
                                     onSelectHost = { chosen ->
                                         store.setActiveHost(chosen.deviceId)
                                         activeHost = chosen
@@ -302,6 +306,11 @@ class MainActivity : FragmentActivity() {
         @Volatile var visible = false
             private set
     }
+
+    /** One signed-in connection for the My PC tab's regular look, instead of signing in again every few seconds. */
+    private var looker: Pair<String, CompanionApi>? = null
+    private suspend fun look(host: PairedHost) =
+        (looker?.takeIf { it.first == host.deviceId } ?: Pair(host.deviceId, buildApi(host)).also { looker = it }).second.fetchNativeInfo()
 
     private fun buildApi(host: PairedHost): CompanionApi {
         val kp = ObuntuCrypto.generateOrLoadKeystoreKey(host.keyAlias)
