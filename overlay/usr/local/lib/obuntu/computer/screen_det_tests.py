@@ -97,6 +97,27 @@ class PureTests(unittest.TestCase):
                        reader=lambda *a: calls.append(a) or "x")
         self.assertLessEqual(len(calls), sd.MAX_READS)
 
+    def test_boxes_read_side_by_side_give_the_same_elements(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import time
+        dets = [(10.0 * i, 0.0, 10.0 * i + 60, 20.0, 7 if i % 3 else 0, 0.9 - i / 100) for i in range(60)]
+
+        def run(read_map, limit):
+            seen = []
+
+            def reader(x1, *_):
+                seen.append(x1)
+                time.sleep(0.001 * (int(x1) % 7))         # finish out of order
+                return "" if int(x1) % 40 == 0 else f"w{x1}"
+            els = sd.to_elements(dets, scale=1.0, origin=Rect(0, 0, 2000, 1000), classes=sd.DEFAULT_META["classes"],
+                                 reader=reader, limit=limit, read_map=read_map)
+            return [(e.id, e.name, e.role, e.rect.x) for e in els], sorted(seen)
+
+        with ThreadPoolExecutor(4) as pool:
+            for limit in (5, 40):
+                self.assertEqual(run(map, limit), run(pool.map, limit))
+        self.assertLessEqual(len(run(map, 5)[1]), 7)          # stops reading once enough elements are found
+
     def test_merge_drops_ocr_words_taken_by_a_detection(self):
         save = ocr("Save", 120, 105)
         other = ocr("Untitled document", 400, 300, 120)
@@ -109,6 +130,36 @@ class PureTests(unittest.TestCase):
         b = (2, 1, 101, 31, 6, 0.5)    # near-duplicate, lower score
         c = (300, 0, 400, 30, 0, 0.7)
         self.assertEqual(sd.nms([b, a, c]), [a, c])
+
+
+@unittest.skipUnless(HAVE_NP, "numpy not installed")
+class DecodeTests(unittest.TestCase):
+    @staticmethod
+    def full_scan(heat, size, off, stride, thresh, k=300):
+        """The plain version: 3x3 max-pool over the whole heatmap, then the k best."""
+        hm = 1.0 / (1.0 + np.exp(-heat))
+        C, H, W = hm.shape
+        pad = np.pad(hm, ((0, 0), (1, 1), (1, 1)), constant_values=-1.0)
+        win = np.max(np.stack([pad[:, dy:dy + H, dx:dx + W] for dy in range(3) for dx in range(3)]), axis=0)
+        out = []
+        for c, y, x in zip(*np.nonzero((hm == win) & (hm > thresh))):
+            w, h = float(np.exp(size[0, y, x]) * stride), float(np.exp(size[1, y, x]) * stride)
+            cx, cy = (x + float(off[0, y, x])) * stride, (y + float(off[1, y, x])) * stride
+            out.append((cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, int(c), float(hm[c, y, x])))
+        return sorted(out, key=lambda t: -t[5])[:k]
+
+    def test_same_boxes_as_a_full_scan(self):
+        rng = np.random.default_rng(0)
+        for n, shape in enumerate([(10, 36, 64), (3, 8, 8), (1, 1, 1), (10, 40, 40)]):
+            heat = (rng.normal(-3, 2.5, shape)).astype(np.float32)
+            heat[0, 0, 0] = 4.0                                # a peak in the corner
+            size, off = rng.normal(1, 0.5, (2, *shape[1:])).astype(np.float32), rng.random((2, *shape[1:])).astype(np.float32)
+            for thresh in (0.34, 0.9):
+                self.assertEqual(sd.decode(heat, size, off, stride=4, thresh=thresh), self.full_scan(heat, size, off, 4, thresh), (n, thresh))
+
+    def test_nothing_above_the_threshold(self):
+        z = np.zeros((2, 8, 8), np.float32)
+        self.assertEqual(sd.decode(np.full((10, 8, 8), -9, np.float32), z, z, stride=4, thresh=0.34), [])
 
 
 class FallbackTests(unittest.TestCase):
