@@ -226,6 +226,14 @@ fn window_number(win: usize) -> isize {
 }
 
 fn post(spec: EventSpec) {
+    use obuntu_bridge_cg::input_state;
+    input_state::record_event(spec.ty);
+    input_state::set_flags(spec.modifier_flags as u64 & DEVICE_INDEPENDENT as u64);
+    match spec.ty {
+        KEY_DOWN => input_state::set_key(spec.key_code, true),
+        KEY_UP => input_state::set_key(spec.key_code, false),
+        _ => {}
+    }
     let ev = make_event(&spec);
     if !ev.is_null() {
         crate::events::app_post_event(std::ptr::null_mut(), std::ptr::null(), ev, false);
@@ -307,6 +315,7 @@ pub fn handle(win: usize, height: f64, ev: &WaylandEvent) {
             } else {
                 st.buttons &= !bit;
             }
+            obuntu_bridge_cg::input_state::set_buttons(st.buttons as u64);
             let mut s = base(if *pressed { ty_down } else { ty_up }, st.pointer, st.flags);
             s.click_count = st.click_count;
             s.button_number = idx;
@@ -338,6 +347,7 @@ pub fn handle(win: usize, height: f64, ev: &WaylandEvent) {
         }
         WaylandEvent::KeyboardLeave => {
             st.held = None;
+            obuntu_bridge_cg::input_state::release_keys();
         }
         WaylandEvent::Key(k) => {
             let k = &KeyInput { keycode: key_position(k), ..k.clone() };
@@ -405,6 +415,85 @@ pub fn tick() {
     post(s);
 }
 
+/// Input for runs without a desktop: `OBUNTU_MAC_INPUT="20:click 383,506; 25:type hello"`,
+/// each step after that many seconds, positions in points from the window's top-left corner.
+/// The steps go in where the compositor's events do.
+struct ScriptedInput {
+    steps: std::collections::VecDeque<(f64, String)>,
+}
+
+impl ScriptedInput {
+    fn parse(script: &str) -> Self {
+        let mut steps: Vec<(f64, String)> = script
+            .split(';')
+            .filter_map(|s| s.trim().split_once(':'))
+            .filter_map(|(t, what)| Some((t.trim().parse().ok()?, what.trim().to_owned())))
+            .collect();
+        steps.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Self { steps: steps.into() }
+    }
+
+    fn events(step: &str) -> Vec<WaylandEvent> {
+        let (verb, rest) = step.split_once(' ').unwrap_or((step, ""));
+        let point = || rest.split_once(',').and_then(|(x, y)| Some((x.trim().parse::<f64>().ok()?, y.trim().parse::<f64>().ok()?)));
+        match (verb, point()) {
+            ("move", Some((x, y))) => vec![WaylandEvent::PointerMotion { x, y }],
+            ("click", Some((x, y))) => vec![
+                WaylandEvent::PointerEnter { x, y },
+                WaylandEvent::PointerMotion { x, y },
+                WaylandEvent::PointerButton { button: 0x110, pressed: true },
+                WaylandEvent::PointerButton { button: 0x110, pressed: false },
+            ],
+            ("scroll", Some((dx, dy))) => vec![WaylandEvent::Scroll { dx, dy, discrete: false }],
+            ("type", _) => rest
+                .chars()
+                .flat_map(|c| [true, false].map(|pressed| (c, pressed)))
+                .map(|(c, pressed)| {
+                    WaylandEvent::Key(KeyInput {
+                        keycode: position_of_character(c).unwrap_or(0),
+                        text: c.to_string(),
+                        text_unmodified: c.to_string(),
+                        pressed,
+                        ..Default::default()
+                    })
+                })
+                .collect(),
+            _ => {
+                eprintln!("[input] not understood: {step}");
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// Delivers the scripted steps that are due to window `win`.
+pub fn run_script(elapsed: f64, win: usize, height: f64) {
+    static SCRIPT: OnceLock<Option<Mutex<ScriptedInput>>> = OnceLock::new();
+    let Some(script) = SCRIPT.get_or_init(|| std::env::var("OBUNTU_MAC_INPUT").ok().map(|s| Mutex::new(ScriptedInput::parse(&s)))) else { return };
+    loop {
+        let step = {
+            let mut s = script.lock().unwrap();
+            match s.steps.front() {
+                Some((t, _)) if *t <= elapsed => s.steps.pop_front().unwrap().1,
+                _ => return,
+            }
+        };
+        for ev in ScriptedInput::events(&step) {
+            handle(win, height, &ev);
+        }
+    }
+}
+
+/// `OBUNTU_MAC_TRACE_INPUT=1`: which object each event reaches.
+fn trace_delivery(ty: usize, at: (f64, f64), target: *mut c_void) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_INPUT").is_some()) {
+        let name = obuntu_abi_objc::runtime::class_getName(object_getClass(target as *const c_void));
+        let name = if name.is_null() { "nil".into() } else { unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy() };
+        eprintln!("[input] type {ty} at {:.1},{:.1} -> {name} {target:p}", at.0, at.1);
+    }
+}
+
 pub fn current_flags() -> usize {
     state().lock().unwrap().flags
 }
@@ -416,11 +505,7 @@ fn send(obj: *mut c_void, sel: &str, a: usize) -> *mut c_void {
 }
 
 fn responds(obj: *mut c_void, sel: &str) -> bool {
-    if obj.is_null() {
-        return false;
-    }
-    let cls = object_getClass(obj as *const c_void);
-    !cls.is_null() && class_respondsToSelector(cls, intern_sel(sel))
+    obuntu_abi_objc::dispatch::objc_opt_respondsToSelector(obj, intern_sel(sel))
 }
 
 fn truthy(v: *mut c_void) -> bool {
@@ -446,9 +531,7 @@ extern "C" fn view_hit_test(view: *mut c_void, _: *const c_char, pt: CGPoint) ->
     if hidden || pt.x < frame.origin.x || pt.y < frame.origin.y || pt.x >= frame.origin.x + frame.size.width || pt.y >= frame.origin.y + frame.size.height {
         return std::ptr::null_mut();
     }
-    let flipped = truthy(send(view, "isFlipped", 0));
-    let local_y = if flipped { frame.size.height - (pt.y - frame.origin.y) } else { pt.y - frame.origin.y };
-    let local = CGPoint { x: pt.x - frame.origin.x, y: local_y };
+    let local = crate::views::convert_point(pt, send(view, "superview", 0) as usize, view as usize);
     for sub in subviews.into_iter().rev() {
         let hit = call_hit_test(sub as *mut c_void, local);
         if !hit.is_null() {
@@ -473,6 +556,10 @@ fn call_hit_test(view: *mut c_void, p: CGPoint) -> *mut c_void {
         return view_hit_test(view, sel, p);
     }
     obuntu_abi_darwin::guest_call::call_c_fp(imp, &[view as u64, sel as u64], &[p.x, p.y]) as *mut c_void
+}
+
+fn frame_view(win: *mut c_void) -> *mut c_void {
+    crate::window::windows().lock().unwrap().get(&(win as usize)).map_or(0, |w| w.frame_view) as *mut c_void
 }
 
 fn first_responder(win: *mut c_void) -> *mut c_void {
@@ -539,10 +626,10 @@ extern "C" fn win_send_event(win: *mut c_void, _: *const c_char, ev: *mut c_void
             send(if r.is_null() { win } else { r }, sel, ev as usize);
         }
         LEFT_MOUSE_DOWN | RIGHT_MOUSE_DOWN | OTHER_MOUSE_DOWN | SCROLL_WHEEL => {
-            let content = send(win, "contentView", 0);
+            let frame_view = frame_view(win);
             let (x, y) = location_in_window(ev);
-            let mut target = if content.is_null() { std::ptr::null_mut() } else { call_hit_test(content, CGPoint { x, y }) };
-            if target.is_null() {
+            let mut target = if frame_view.is_null() { std::ptr::null_mut() } else { call_hit_test(frame_view, CGPoint { x, y }) };
+            if target.is_null() || target == frame_view {
                 target = win;
             }
             if ty == LEFT_MOUSE_DOWN {
@@ -554,6 +641,7 @@ extern "C" fn win_send_event(win: *mut c_void, _: *const c_char, ev: *mut c_void
             if ty != SCROLL_WHEEL {
                 state().lock().unwrap().tracking.insert(win as usize, target as usize);
             }
+            trace_delivery(ty, (x, y), target);
             send(target, sel, ev as usize);
         }
         LEFT_MOUSE_UP | RIGHT_MOUSE_UP | OTHER_MOUSE_UP | LEFT_MOUSE_DRAGGED | RIGHT_MOUSE_DRAGGED | OTHER_MOUSE_DRAGGED => {
@@ -565,6 +653,7 @@ extern "C" fn win_send_event(win: *mut c_void, _: *const c_char, ev: *mut c_void
                 }
                 t
             };
+            trace_delivery(ty, location_in_window(ev), target as *mut c_void);
             send(target as *mut c_void, sel, ev as usize);
         }
         MOUSE_MOVED => {
@@ -584,12 +673,8 @@ extern "C" fn win_send_event(win: *mut c_void, _: *const c_char, ev: *mut c_void
 fn update_tracking_areas(win: *mut c_void, ev: *mut c_void) {
     let (x, y) = location_in_window(ev);
     let inside_window = crate::events::event_type(ev) != MOUSE_EXITED;
-    let content = send(win, "contentView", 0);
-    if content.is_null() {
-        return;
-    }
     let mut areas = Vec::new();
-    collect_tracking(content as usize, 0.0, 0.0, None, &mut areas);
+    collect_tracking(frame_view(win) as usize, &mut areas);
     for (area, rect, owner, opts) in areas {
         let now_in = inside_window && x >= rect.origin.x && y >= rect.origin.y && x < rect.origin.x + rect.size.width && y < rect.origin.y + rect.size.height;
         let was_in = TRACK_INSIDE.lock().unwrap().contains(&area);
@@ -597,6 +682,7 @@ fn update_tracking_areas(win: *mut c_void, ev: *mut c_void) {
         if now_in && !was_in {
             TRACK_INSIDE.lock().unwrap().push(area);
             if opts & 0x01 != 0 && responds(owner, "mouseEntered:") {
+                trace_delivery(MOUSE_ENTERED, (x, y), owner);
                 send(owner, "mouseEntered:", ev as usize);
             }
         } else if !now_in && was_in {
@@ -605,6 +691,7 @@ fn update_tracking_areas(win: *mut c_void, ev: *mut c_void) {
                 send(owner, "mouseExited:", ev as usize);
             }
         } else if now_in && opts & 0x02 != 0 && crate::events::event_type(ev) == MOUSE_MOVED && responds(owner, "mouseMoved:") {
+            trace_delivery(MOUSE_MOVED, (x, y), owner);
             send(owner, "mouseMoved:", ev as usize);
         }
     }
@@ -612,37 +699,24 @@ fn update_tracking_areas(win: *mut c_void, ev: *mut c_void) {
 
 static TRACK_INSIDE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
-/// `(area, rect in window coordinates, owner, options)` for every tracking area under
-/// `view`, whose origin in window coordinates is `(ox, oy)`.
-fn collect_tracking(view: usize, ox: f64, oy: f64, parent: Option<(f64, bool)>, out: &mut Vec<(usize, CGRect, usize, usize)>) {
-    let Some((frame, subs, areas, hidden)) = crate::state::store().lock().unwrap().views.get(&view).map(|v| (v.frame, v.subviews.clone(), v.tracking_areas.clone(), v.hidden)) else { return };
+/// `(area, rect in window coordinates, owner, options)` for every tracking area under `view`.
+fn collect_tracking(view: usize, out: &mut Vec<(usize, CGRect, usize, usize)>) {
+    let Some((subs, areas, hidden)) = crate::state::store().lock().unwrap().views.get(&view).map(|v| (v.subviews.clone(), v.tracking_areas.clone(), v.hidden)) else { return };
     if hidden {
         return;
     }
-    let (vx, vy) = match parent {
-        None => (0.0, 0.0),
-        Some((ph, true)) => (ox + frame.origin.x, oy + ph - frame.origin.y - frame.size.height),
-        Some((_, false)) => (ox + frame.origin.x, oy + frame.origin.y),
-    };
-    let flipped = truthy(send(view as *mut c_void, "isFlipped", 0));
     for a in areas {
-        let rect_f: extern "C" fn(*mut c_void, *const c_char) -> CGRect = {
-            let cls = object_getClass(a as *const c_void);
-            let imp = class_getMethodImplementation(cls, intern_sel("rect"));
-            if imp.is_null() {
-                continue;
-            }
-            unsafe { std::mem::transmute(imp) }
-        };
-        let opts = send(a as *mut c_void, "options", 0) as usize;
+        let area = a as *mut c_void;
+        let opts = send(area, "options", 0) as usize;
         // NSTrackingInVisibleRect (0x200) tracks the whole visible area of the view.
-        let r = if opts & 0x200 != 0 { CGRect::new(0.0, 0.0, frame.size.width, frame.size.height) } else { rect_f(a as *mut c_void, intern_sel("rect")) };
-        let ry = if flipped { frame.size.height - r.origin.y - r.size.height } else { r.origin.y };
-        let owner = send(a as *mut c_void, "owner", 0) as usize;
-        out.push((a, CGRect::new(vx + r.origin.x, vy + ry, r.size.width, r.size.height), if owner == 0 { view } else { owner }, opts));
+        let r = if opts & 0x200 != 0 { crate::views::view_bounds_rect(view) } else { crate::extra_classes::tracking_area_rect(a) };
+        let owner = send(area, "owner", 0) as usize;
+        if owner != 0 {
+            out.push((a, crate::views::convert_rect(r, view, 0), owner, opts));
+        }
     }
     for s in subs {
-        collect_tracking(s, vx, vy, Some((frame.size.height, flipped)), out);
+        collect_tracking(s, out);
     }
 }
 
@@ -1101,5 +1175,66 @@ mod tests {
         if !physical_keys() {
             assert_eq!(flags_for(m), FLAG_COMMAND | FLAG_SHIFT);
         }
+    }
+}
+
+#[cfg(test)]
+mod point_tests {
+    use super::*;
+    use crate::state::{store, ViewKind, ViewState};
+    use obuntu_abi_objc::runtime::class_createInstance;
+
+    extern "C" fn yes(_: *mut c_void, _: *const c_char) -> usize {
+        1
+    }
+
+    fn view(class: &std::ffi::CStr, frame: CGRect, sup: usize) -> usize {
+        let v = class_createInstance(objc_getClass(class.as_ptr()), 0) as usize;
+        let mut st = store().lock().unwrap();
+        st.views.insert(v, ViewState { superview: sup, ..ViewState::new(ViewKind::Plain, frame) });
+        if let Some(p) = st.views.get_mut(&sup) {
+            p.subviews.push(v);
+        }
+        v
+    }
+
+    #[test]
+    fn clicks_reach_the_view_under_them_and_convert_both_ways() {
+        crate::init_appkit_classes();
+        let flipped = obuntu_abi_objc::runtime::objc_allocateClassPair(objc_getClass(c"NSView".as_ptr()), c"PointTestFlipped".as_ptr(), 0);
+        obuntu_abi_objc::runtime::objc_registerClassPair(flipped);
+        add_method(flipped, "isFlipped", yes as *const c_void);
+
+        let win = crate::window::create_window("Points", 400, 300);
+        let content = send(win, "contentView", 0) as usize;
+        // An app may ask the content view's superview to convert, so there has to be one.
+        let frame_view = send(content as *mut c_void, "superview", 0);
+        assert!(!frame_view.is_null());
+        assert_eq!(send(frame_view, "nextResponder", 0), win);
+        let p = crate::views::convert_point(CGPoint { x: 200.0, y: 170.0 }, 0, frame_view as usize);
+        assert_eq!((p.x, p.y), (200.0, 170.0));
+
+        let list = view(c"PointTestFlipped", CGRect::new(100.0, 50.0, 200.0, 200.0), content);
+        let row = view(c"NSView", CGRect::new(10.0, 20.0, 100.0, 30.0), list);
+        // 20 below the top of the list, whose top is at 250 in the window.
+        let r = crate::views::convert_rect(CGRect::new(0.0, 0.0, 100.0, 30.0), row, 0);
+        assert_eq!((r.origin.x, r.origin.y, r.size.width, r.size.height), (110.0, 200.0, 100.0, 30.0));
+        assert_eq!(call_hit_test(frame_view, CGPoint { x: 120.0, y: 205.0 }) as usize, row);
+        assert_eq!(call_hit_test(frame_view, CGPoint { x: 120.0, y: 60.0 }) as usize, list);
+
+        // Scrolled down by 15, the row moves up by as much.
+        store().lock().unwrap().views.get_mut(&list).unwrap().bounds = Some(CGRect::new(0.0, 15.0, 200.0, 200.0));
+        let p = crate::views::convert_point(CGPoint { x: 0.0, y: 0.0 }, row, 0);
+        assert_eq!((p.x, p.y), (110.0, 215.0));
+        let back = crate::views::convert_point(p, 0, row);
+        assert_eq!((back.x, back.y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn scripted_input_is_read_in_order() {
+        let s = ScriptedInput::parse("3: type hi; 1:click 5,6");
+        assert_eq!(s.steps, [(1.0, "click 5,6".to_owned()), (3.0, "type hi".to_owned())]);
+        assert_eq!(ScriptedInput::events("click 5,6").len(), 4);
+        assert_eq!(ScriptedInput::events("type hi").len(), 4);
     }
 }

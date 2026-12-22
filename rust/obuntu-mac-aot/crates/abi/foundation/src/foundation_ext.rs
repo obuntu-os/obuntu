@@ -863,7 +863,7 @@ extern "C" fn calendar_set_min_days(obj: *mut c_void, _: *const c_char, n: usize
 
 // --- NSObject method signatures ---
 
-fn signature_for(cls: *const c_void, sel: *const c_char, instance: bool) -> *mut c_void {
+pub(crate) fn signature_for(cls: *const c_void, sel: *const c_char, instance: bool) -> *mut c_void {
     if cls.is_null() || sel.is_null() {
         return std::ptr::null_mut();
     }
@@ -875,10 +875,8 @@ fn signature_for(cls: *const c_void, sel: *const c_char, instance: bool) -> *mut
     if m.is_null() {
         return std::ptr::null_mut();
     }
-    let types = obuntu_abi_objc::method::method_getTypeEncoding(m);
-    if types.is_null() || unsafe { CStr::from_ptr(types) }.to_bytes().is_empty() {
-        return std::ptr::null_mut();
-    }
+    let types = obuntu_abi_objc::method::recorded_type_encoding(m).filter(|&t| !unsafe { CStr::from_ptr(t) }.is_empty());
+    let Some(types) = types else { return crate::invocation::untyped_signature(sel) };
     send(get_class("NSMethodSignature") as *mut c_void, "signatureWithObjCTypes:", types as usize, 0)
 }
 

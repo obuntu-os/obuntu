@@ -111,32 +111,28 @@ pub extern "C" fn method_getTypeEncoding(m: *const ObjcMethod) -> *const c_char 
     if m.is_null() {
         return std::ptr::null();
     }
+    recorded_type_encoding(m).unwrap_or(c"v@:".as_ptr())
+}
+
+/// The types `m` was added with, or those of the method it overrides; `None` when neither
+/// has any.
+pub fn recorded_type_encoding(m: *const ObjcMethod) -> Option<*const c_char> {
     let (cls, sel) = unsafe { ((*m).cls, (*m).sel) };
-    if !is_known_objc_class(cls as usize) || sel.is_null() {
-        return b"v@:\0".as_ptr() as *const c_char;
+    if sel.is_null() {
+        return None;
     }
-    let sel_key = sel as usize;
-    let canon_key = sel_registerName(sel) as usize;
+    let keys = [sel as usize, sel_registerName(sel) as usize];
     let mut cur = cls as *const ObjcClass;
     let mut depth = 0;
     while is_known_objc_class(cur as usize) && depth < 64 {
         let types = unsafe { (*cur).method_types.read().unwrap() };
-        if let Some(&enc) = types.get(&sel_key) {
-            if enc != 0 {
-                return enc as *const c_char;
-            }
-        }
-        if canon_key != sel_key {
-            if let Some(&enc) = types.get(&canon_key) {
-                if enc != 0 {
-                    return enc as *const c_char;
-                }
-            }
+        if let Some(&enc) = keys.iter().find_map(|k| types.get(k)).filter(|&&enc| enc != 0) {
+            return Some(enc as *const c_char);
         }
         cur = unsafe { (*cur).superclass };
         depth += 1;
     }
-    b"v@:\0".as_ptr() as *const c_char
+    None
 }
 
 pub extern "C" fn class_copyMethodList(

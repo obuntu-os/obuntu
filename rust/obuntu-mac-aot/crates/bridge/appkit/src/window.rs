@@ -26,6 +26,8 @@ pub struct WindowState {
     pub title: String,
     pub frame: CGRect,
     pub style_mask: usize,
+    /// The window's own topmost view, which holds the content view.
+    pub frame_view: usize,
     pub content_view: usize,
     pub content_view_controller: usize,
     pub window_controller: usize,
@@ -116,13 +118,19 @@ pub fn windows() -> &'static Mutex<HashMap<usize, WindowState>> {
     WINDOWS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn default_content_view(win: usize, width: f64, height: f64) -> usize {
-    let cls = objc_getClass(b"NSView\0".as_ptr() as *const c_char);
-    let view = class_createInstance(cls, 0);
-    let mut vs = ViewState::new(ViewKind::Plain, CGRect::new(0.0, 0.0, width, height));
-    vs.window = win;
-    store().lock().unwrap().views.insert(view as usize, vs);
-    view as usize
+/// The views every window starts with: the frame view and, inside it, an empty content view.
+fn default_views(win: usize, width: f64, height: f64) -> (usize, usize) {
+    let make = |cls: &std::ffi::CStr| class_createInstance(objc_getClass(cls.as_ptr()), 0) as usize;
+    let (frame_view, content_view) = (make(c"NSThemeFrame"), make(c"NSView"));
+    let state = || {
+        let mut vs = ViewState::new(ViewKind::Plain, CGRect::new(0.0, 0.0, width, height));
+        vs.window = win;
+        vs
+    };
+    let mut st = store().lock().unwrap();
+    st.views.insert(frame_view, ViewState { subviews: vec![content_view], ..state() });
+    st.views.insert(content_view, ViewState { superview: frame_view, ..state() });
+    (frame_view, content_view)
 }
 
 /// Create an `NSWindow` (or guest `NSWindow` subclass) with explicit title, frame, and style mask.
@@ -146,11 +154,12 @@ pub fn create_window_for_class(
         w as f64,
         h as f64,
     );
-    let content_view = default_content_view(win as usize, w as f64, h as f64);
+    let (frame_view, content_view) = default_views(win as usize, w as f64, h as f64);
     let state = WindowState {
         title: title.to_owned(),
         frame: norm_frame,
         style_mask,
+        frame_view,
         content_view,
         content_view_controller: 0,
         window_controller: 0,
@@ -204,19 +213,19 @@ pub fn window_metal_device() -> *mut c_void {
 /// Composite the `NSWindow` background and `contentView` tree into its `CGContext` RGBA8888 buffer.
 pub fn composite_window(win_ptr: usize) -> bool {
     let t0 = Instant::now();
-    let (bg, content_view, w, h) = {
+    let (bg, frame_view, w, h) = {
         let Ok(map) = windows().lock() else { return false; };
         let Some(ws) = map.get(&win_ptr) else { return false; };
         let (w, h) = ws.points();
-        (ws.background_color, ws.content_view, w, h)
+        (ws.background_color, ws.frame_view, w, h)
     };
     let mut ctx = window_context(w, h);
     let scale = ctx.width as f64 / w as f64;
     ctx.scale_ctm(scale, scale);
     ctx.set_rgb_fill_color(bg[0], bg[1], bg[2], bg[3]);
     ctx.fill_rect(CGRect::new(0.0, 0.0, w as f64, h as f64));
-    if content_view != 0 {
-        render_view_tree(content_view, &mut ctx);
+    if frame_view != 0 {
+        render_view_tree(frame_view, &mut ctx);
     }
     telemetry().record_frame_ns(t0.elapsed().as_nanos() as u64);
     let Ok(mut map) = windows().lock() else { return false; };
@@ -404,12 +413,7 @@ pub fn pump_all_windows(timeout_ms: i32) -> usize {
     }
     let finished = ends;
     for (id, content_view, delegate, width, height) in resized_events {
-        if content_view != 0 {
-            crate::views::change_view_frame(
-                content_view as *mut c_void,
-                CGRect::new(0.0, 0.0, width as f64, height as f64),
-            );
-        }
+        fill_window(id, content_view, width as f64, height as f64);
         post_notification_and_delegate(
             "NSWindowDidResizeNotification",
             id as *mut c_void,
@@ -469,7 +473,7 @@ pub fn present_metal_layer_frame(layer_ptr: usize, width: u32, height: u32, rgba
             if ws.closed {
                 continue;
             }
-            if view_subtree_owns_layer(ws.content_view, layer_ptr) {
+            if view_subtree_owns_layer(ws.frame_view, layer_ptr) {
                 matched = Some(wptr);
                 break;
             }
@@ -525,11 +529,12 @@ extern "C" fn win_init_rect(obj: *mut c_void, _: *const c_char, style: usize, _:
     let side = |v: f64, most: f64| if v.is_finite() { v.round().clamp(1.0, most) as u32 } else { 1 };
     let (w, h) = (side(r[2], 7680.0), side(r[3], 4320.0));
     let at = |v: f64| if v.is_finite() { v } else { 0.0 };
-    let content_view = default_content_view(obj as usize, w as f64, h as f64);
+    let (frame_view, content_view) = default_views(obj as usize, w as f64, h as f64);
     windows().lock().unwrap().insert(obj as usize, WindowState {
         title: "Window".into(),
         frame: CGRect::new(at(r[0]), at(r[1]), w as f64, h as f64),
         style_mask: style,
+        frame_view,
         content_view,
         content_view_controller: 0,
         window_controller: 0,
@@ -573,11 +578,12 @@ extern "C" fn win_init_coder(obj: *mut c_void, _: *const c_char, _coder: usize, 
     }
     let exists = windows().lock().unwrap().contains_key(&(obj as usize));
     if !exists {
-        let content_view = default_content_view(obj as usize, 800.0, 600.0);
+        let (frame_view, content_view) = default_views(obj as usize, 800.0, 600.0);
         windows().lock().unwrap().insert(obj as usize, WindowState {
             title: String::new(),
             frame: CGRect::new(0.0, 0.0, 800.0, 600.0),
             style_mask: 0x0f,
+            frame_view,
             content_view,
             content_view_controller: 0,
             window_controller: 0,
@@ -1157,6 +1163,16 @@ extern "C" fn win_set_content_size(obj: *mut c_void, _: *const c_char, w: f64, h
     }
 }
 
+/// Sizes a window's frame view and content view to it.
+fn fill_window(win: usize, content_view: usize, w: f64, h: f64) {
+    let frame_view = windows().lock().unwrap().get(&win).map_or(0, |ws| ws.frame_view);
+    let all = CGRect::new(0.0, 0.0, w, h);
+    crate::views::set_view_frame(frame_view as *mut c_void, all);
+    if content_view != 0 {
+        crate::views::change_view_frame(content_view as *mut c_void, all);
+    }
+}
+
 fn resize_window(obj: *mut c_void, r: CGRect) {
     if ![r.origin.x, r.origin.y, r.size.width, r.size.height].iter().all(|v| v.is_finite()) {
         return;
@@ -1175,9 +1191,7 @@ fn resize_window(obj: *mut c_void, r: CGRect) {
         })
     };
     let Some((content_view, delegate, resized, moved)) = changed else { return };
-    if content_view != 0 {
-        crate::views::change_view_frame(content_view as *mut c_void, CGRect::new(0.0, 0.0, w as f64, h as f64));
-    }
+    fill_window(obj as usize, content_view, w as f64, h as f64);
     if moved {
         post_notification_and_delegate("NSWindowDidMoveNotification", obj, delegate, "windowDidMove:");
     }

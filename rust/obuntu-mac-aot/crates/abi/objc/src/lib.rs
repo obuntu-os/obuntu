@@ -4,6 +4,7 @@
 pub mod assoc;
 pub mod blocks;
 pub mod dispatch;
+pub mod forward;
 pub mod exceptions;
 pub mod introspection;
 pub mod ivar;

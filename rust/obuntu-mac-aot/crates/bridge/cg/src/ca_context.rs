@@ -39,7 +39,7 @@ const PROT_WRITE: c_int = 2;
 const MAP_SHARED: c_int = 1;
 
 extern "C" {
-    fn mmap(
+    pub(crate) fn mmap(
         addr: *mut c_void,
         len: usize,
         prot: c_int,

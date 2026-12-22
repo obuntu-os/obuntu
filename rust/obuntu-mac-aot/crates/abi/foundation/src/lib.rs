@@ -5,6 +5,7 @@ pub mod collections;
 pub mod collections_ext;
 pub mod common_classes;
 pub mod extras;
+pub mod invocation;
 pub mod foundation_ext;
 pub mod regex;
 pub mod geometry;
@@ -105,6 +106,7 @@ const CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSURLResponse", "_OBJC_CLASS_$_NSURLResponse", "_OBJC_METACLASS_$_NSURLResponse"),
     ("NSHTTPURLResponse", "_OBJC_CLASS_$_NSHTTPURLResponse", "_OBJC_METACLASS_$_NSHTTPURLResponse"),
     ("NSMethodSignature", "_OBJC_CLASS_$_NSMethodSignature", "_OBJC_METACLASS_$_NSMethodSignature"),
+    ("NSProxy", "_OBJC_CLASS_$_NSProxy", "_OBJC_METACLASS_$_NSProxy"),
     ("NSInvocation", "_OBJC_CLASS_$_NSInvocation", "_OBJC_METACLASS_$_NSInvocation"),
     ("NSAppleEventManager", "_OBJC_CLASS_$_NSAppleEventManager", "_OBJC_METACLASS_$_NSAppleEventManager"),
     ("NSURLRequest", "_OBJC_CLASS_$_NSURLRequest", "_OBJC_METACLASS_$_NSURLRequest"),
@@ -315,6 +317,9 @@ mod tests {
         let fm = objc_msgSend(payload::get_class("NSFileManager") as *mut c_void, intern_sel("defaultManager"), 0, 0, 0, 0);
         let root = strings::nsstring_from_str("/");
         assert_eq!(objc_msgSend(fm, intern_sel("fileExistsAtPath:"), root as usize, 0, 0, 0) as usize & 1, 1);
+        let ask = |sel: &str| objc_msgSend(fm, intern_sel(sel), root as usize, 0, 0, 0) as usize & 1;
+        let owner = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap()) == 0;
+        assert_eq!((ask("isReadableFileAtPath:"), ask("isWritableFileAtPath:")), (1, owner as usize));
 
         // NSNotificationCenter + NSTimer + NSRunLoop
         let obs_cls_name = CString::new("ObuntuFoundationObserver").unwrap();
