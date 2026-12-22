@@ -312,11 +312,15 @@ def cmd_build_engine(args):
     prof, prov = le.load_effective_profile(hw, explicit_profile=args.profile)
     default_dir = pathlib.Path.home() / ".local/share/obuntu/llm-engines" / args.engine
     target_dir = pathlib.Path(args.dir) if args.dir else default_dir
-    recipe = le.build_engine_recipe(args.engine, prof, target_dir, portable=args.portable)
+    try:
+        recipe = le.build_engine_recipe(args.engine, prof, target_dir, portable=args.portable, patch_sets=args.patch)
+    except ValueError as e:
+        sys.exit(f"obuntu-llm: {e}")
     if args.json:
         print(json.dumps({"profile": prov["effective_profile_id"], "recipe": recipe}, indent=2))
         return
-    print(f"=== Build Recipe: {args.engine} (profile={prov['effective_profile_id']}, portable={args.portable}) ===")
+    print(f"=== Build Recipe: {args.engine} (profile={prov['effective_profile_id']}, portable={args.portable}, "
+          f"patches={','.join(recipe.get('patch_sets') or []) or 'none'}) ===")
     for i, st in enumerate(recipe["steps"], 1):
         print(f"  [{i}] {st}")
     if args.dry_run:
@@ -560,6 +564,8 @@ def main():
     p_be.add_argument("--dir", default=None)
     p_be.add_argument("--profile", default=None)
     p_be.add_argument("--portable", action="store_true", help="Build portable multi-variant binary (GGML_BACKEND_DL + CPU_ALL_VARIANTS)")
+    p_be.add_argument("--patch", action="append", default=[], metavar="SET",
+                      help="llama.cpp only: apply a pinned source patch set, e.g. 'engram' (Engram n-gram memory GGUFs)")
     p_be.add_argument("--dry-run", action="store_true")
     p_be.add_argument("--json", action="store_true")
 
