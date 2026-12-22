@@ -180,24 +180,33 @@ jobs:
         run: |
           ./scripts/build-iso.sh amd64
           ./tests/verify-iso.sh amd64
+          rm -rf build/offline-pool-amd64
+          ./scripts/build-iso.sh amd64 server
+          ./tests/verify-iso.sh amd64 server
+          rm -rf build/offline-pool-server-amd64
           rm -f build/cache/ubuntu-26.04.1-live-server-amd64.iso
 
       - name: Build & verify ARM 64-bit ISO (obuntu-26.04.1-arm64.iso, fully offline install)
         run: |
           ./scripts/build-iso.sh arm64
           ./tests/verify-iso.sh arm64
+          rm -rf build/offline-pool-arm64
+          ./scripts/build-iso.sh arm64 server
+          ./tests/verify-iso.sh arm64 server
+          rm -rf build/offline-pool-server-arm64
           rm -f build/cache/ubuntu-26.04.1-arm64.iso build/cache/ubuntu-26.04.1-live-server-arm64.iso
 
       - name: Prepare single-file multi-arch Release assets & SHA256SUMS
         id: prep
         run: |
           rm -rf build/release && mkdir -p build/release
-          cp dist/obuntu-26.04.1-amd64.iso dist/obuntu-26.04.1-arm64.iso build/release/
+          # Hard links: four ISOs twice over would not fit on the runner
+          ln -f dist/obuntu{,-server}-26.04.1-{amd64,arm64}.iso build/release/
           cp build/apt-repo/obuntu-archive-keyring.gpg build/apt-repo/obuntu-overlay.tar.gz build/apt-repo/obuntu-overlay.tar.gz.asc build/release/
-          (cd build/release && sha256sum obuntu-26.04.1-amd64.iso obuntu-26.04.1-arm64.iso obuntu-archive-keyring.gpg obuntu-overlay.tar.gz > SHA256SUMS)
+          (cd build/release && sha256sum obuntu{,-server}-26.04.1-{amd64,arm64}.iso obuntu-archive-keyring.gpg obuntu-overlay.tar.gz > SHA256SUMS)
 
-          AMD64_SHA="$(awk '/obuntu-26\.04\.1-amd64\.iso$/{print $1}' build/release/SHA256SUMS)"
-          ARM64_SHA="$(awk '/obuntu-26\.04\.1-arm64\.iso$/{print $1}' build/release/SHA256SUMS)"
+          AMD64_SHA="$(awk '/ obuntu-26\.04\.1-amd64\.iso$/{print $1}' build/release/SHA256SUMS)"
+          ARM64_SHA="$(awk '/ obuntu-26\.04\.1-arm64\.iso$/{print $1}' build/release/SHA256SUMS)"
           AMD64_SIZE="$(ls -lh --si dist/obuntu-26.04.1-amd64.iso | awk '{print $5}')"
           ARM64_SIZE="$(ls -lh --si dist/obuntu-26.04.1-arm64.iso | awk '{print $5}')"
           BUILD_SHA="$(git rev-parse HEAD)"
@@ -225,12 +234,12 @@ jobs:
             exit 1
           fi
           for prefix in "iso/${REL_TAG}" "iso/latest"; do
-            for f in obuntu-26.04.1-amd64.iso obuntu-26.04.1-arm64.iso; do
+            for f in obuntu{,-server}-26.04.1-{amd64,arm64}.iso; do
               python3 ./scripts/upload-r2.py obuntu-assets "${prefix}/${f}" "build/release/${f}" application/x-iso9660-image "public, max-age=3600"
             done
             python3 ./scripts/upload-r2.py obuntu-assets "${prefix}/SHA256SUMS" build/release/SHA256SUMS text/plain "public, max-age=300"
           done
-          for f in obuntu-26.04.1-amd64.iso obuntu-26.04.1-arm64.iso SHA256SUMS; do
+          for f in obuntu{,-server}-26.04.1-{amd64,arm64}.iso SHA256SUMS; do
             code="$(curl -sS -o /dev/null -w '%{http_code}' -I "https://assets.obuntu.dev/iso/latest/${f}" || true)"
             echo "https://assets.obuntu.dev/iso/latest/${f} -> HTTP ${code}"
           done
@@ -262,12 +271,14 @@ jobs:
           python3 - <<'PY'
           import datetime, os, pathlib, re
           now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+          size = lambda arch: f"{os.path.getsize(f'build/release/obuntu-server-26.04.1-{arch}.iso') / 1e9:.1f} GB"
           iso_block = "\n".join(ln.lstrip() for ln in f"""<!-- obuntu-iso-assets:start -->
           ## Direct-Download Multi-Arch ISOs (Official Ubuntu 26.04.1 LTS)
 
           - **Built:** {now} from `{os.environ['BUILD_SHA']}` (Quickshell `{os.environ['QS_TAG']}`)
           - **Intel & AMD 64-bit (`amd64`):** [`obuntu-26.04.1-amd64.iso`](https://assets.obuntu.dev/iso/{os.environ['REL_TAG']}/obuntu-26.04.1-amd64.iso) (**{os.environ['AMD64_SIZE']}**) — SHA256 `{os.environ['AMD64_SHA']}`
           - **ARM 64-bit (`arm64`):** [`obuntu-26.04.1-arm64.iso`](https://assets.obuntu.dev/iso/{os.environ['REL_TAG']}/obuntu-26.04.1-arm64.iso) (**{os.environ['ARM64_SIZE']}**) — SHA256 `{os.environ['ARM64_SHA']}`
+          - **No desktop (servers and small machines):** [`amd64`](https://assets.obuntu.dev/iso/{os.environ['REL_TAG']}/obuntu-server-26.04.1-amd64.iso) (**{size('amd64')}**), [`arm64`](https://assets.obuntu.dev/iso/{os.environ['REL_TAG']}/obuntu-server-26.04.1-arm64.iso) (**{size('arm64')}**); checksums in `SHA256SUMS`
           - **Installs fully offline:** every package the desktop needs is bundled on the ISO; no internet needed during install.
           - ISOs are hosted on assets.obuntu.dev (they exceed GitHub's 2 GiB per-file limit); `SHA256SUMS` below covers them.
           - **Pure Official Ubuntu 26.04.1 LTS:** untouched `/etc/os-release`, official Canonical signed kernel & UEFI Secure Boot, zero GNOME, plus a small set of signed `obuntu-*` packages from the Obuntu APT repo.
