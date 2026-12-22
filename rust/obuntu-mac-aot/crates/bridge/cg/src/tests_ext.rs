@@ -22,7 +22,7 @@ use crate::cg_path::{
     cg_color_space_create_with_name, cg_color_space_get_number_of_components,
     cg_context_add_path, cg_context_concat_ctm, cg_context_get_ctm, cg_context_rotate_ctm,
     cg_display_create_uuid_from_display_id, cg_display_move_cursor_to_point,
-    cg_display_unit_number, cg_get_active_display_list, cg_path_add_curve_to_point,
+    cg_display_unit_number, cg_path_add_curve_to_point,
     cg_path_add_ellipse_in_rect, cg_path_add_line_to_point, cg_path_add_rect,
     cg_path_close_subpath, cg_path_create_mutable, cg_path_get_bounding_box,
     cg_path_move_to_point, cg_path_release, current_cursor_position, is_mouse_cursor_associated,
@@ -508,7 +508,7 @@ fn coregraphics_paths_ctm_colorspaces_and_displays_work() {
     // Displays & Cursor
     let mut displays = [0u32; 4];
     let mut count = 0u32;
-    assert_eq!(cg_get_active_display_list(4, displays.as_mut_ptr(), &mut count), 0);
+    assert_eq!(crate::cg_get_online_display_list(4, displays.as_mut_ptr(), &mut count), 0);
     assert_eq!(count, 1);
     assert_eq!(displays[0], 1);
     assert_eq!(cg_display_unit_number(displays[0]), 0);
