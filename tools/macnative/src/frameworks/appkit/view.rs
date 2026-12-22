@@ -258,18 +258,28 @@ pub fn union(a: NSRect, b: NSRect) -> NSRect {
 // Hierarchy
 
 pub fn set_window(view: u64, window: u64) {
-    let (old, subs) = match vs(view) {
-        Some(v) => (v.window, v.subviews.clone()),
+    let old = match vs(view) {
+        Some(v) => v.window,
         None => return,
     };
+    // Apps take views apart in these callbacks (Teams does, when its window closes), so this
+    // view and its subviews are held until all of them have been told.
+    retain_obj(view);
+    let subs = subviews(view);
+    for s in &subs {
+        retain_obj(*s);
+    }
     if old != window {
         tell(view, "viewWillMoveToWindow:", &[window]);
         if let Some(v) = vs(view) {
             v.window = window;
         }
     }
-    for s in subs {
-        set_window(s, window);
+    for s in &subs {
+        if superview(*s) == view {
+            set_window(*s, window);
+        }
+        release_obj(*s);
     }
     if old != window {
         if let Some(v) = vs(view) {
@@ -282,6 +292,7 @@ pub fn set_window(view: u64, window: u64) {
             tell(view, "updateTrackingAreas", &[]);
         }
     }
+    release_obj(view);
 }
 
 pub fn add_subview(parent: u64, sub: u64, index: Option<usize>) {
@@ -323,6 +334,7 @@ pub fn remove_from_superview(sub: u64, release: bool) {
     if parent == 0 {
         return;
     }
+    retain_obj(sub); // the callbacks below may drop the last other reference
     super::window::invalidate_view(sub);
     tell(parent, "willRemoveSubview:", &[sub]);
     tell(sub, "viewWillMoveToSuperview:", &[0]);
@@ -341,6 +353,7 @@ pub fn remove_from_superview(sub: u64, release: bool) {
     if release {
         release_obj(sub);
     }
+    release_obj(sub);
 }
 
 /// `[view hitTest:p]` semantics with `p` in the superview's coordinates, through objc

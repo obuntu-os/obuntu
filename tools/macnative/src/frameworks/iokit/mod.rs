@@ -11,7 +11,7 @@
 //! reports over `/dev/hidraw*`. IOSurface lives in `surface`.
 
 mod surface;
-pub use surface::{bump_surface_seed, bytes_of, create_surface, SurfaceBytes};
+pub use surface::{bump_surface_seed, bytes_of, create_surface, is_shared_surface, surface_seed, SurfaceBytes};
 
 use crate::cg_type_id;
 use crate::frameworks::corefoundation::cf::bridge as cf_bridge;

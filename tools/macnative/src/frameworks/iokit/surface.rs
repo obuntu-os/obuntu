@@ -8,7 +8,7 @@ use crate::frameworks::corefoundation::cf::sec_bridge as cf;
 use crate::frameworks::corefoundation::cf::external::{self, ExtObj, VTable, TID_IOSURFACE};
 use crate::frameworks::corefoundation::cf::CFTypeRef;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 extern "C" {
@@ -53,6 +53,8 @@ struct Surface {
     id: u32,
     seed: AtomicU32,
     use_count: AtomicU32,
+    /// Another process has (or may have) this surface too.
+    shared: AtomicBool,
     values: Mutex<Vec<(String, CFTypeRef)>>,
 }
 unsafe impl Send for Surface {}
@@ -219,6 +221,7 @@ fn make_with_planes(
         id,
         seed: AtomicU32::new(1),
         use_count: AtomicU32::new(0),
+        shared: AtomicBool::new(false),
         values: Mutex::new(Vec::new()),
     };
     let obj = external::alloc(TID_IOSURFACE, &VT, surf);
@@ -303,6 +306,15 @@ impl Surface {
         self.seed.store(n, Ordering::Release);
         n
     }
+}
+
+/// Whether other processes read or write this surface's memory.
+pub fn is_shared_surface(buf: CFTypeRef) -> bool {
+    get(buf).is_some_and(|s| s.shared.load(Ordering::Acquire))
+}
+/// Changes whenever any process has written to the surface.
+pub fn surface_seed(buf: CFTypeRef) -> u32 {
+    get(buf).map(|s| s.load_seed()).unwrap_or(0)
 }
 
 pub fn bump_surface_seed(buf: CFTypeRef) -> u32 {
@@ -422,6 +434,7 @@ unsafe extern "C" fn io_surface_lookup(id: u32) -> CFTypeRef {
 }
 unsafe extern "C" fn io_surface_mach_port(buf: CFTypeRef) -> u32 {
     let Some(s) = get(buf) else { return 0 };
+    s.shared.store(true, Ordering::Release);
     if crate::frameworks::ipc::ensure() {
         if let Ok(port) = crate::frameworks::ipc::create_mem_entry(s.fd, (s.meta_off + META_SIZE) as u64, 3) {
             if std::env::var_os("OBUNTU_MAC_CA").is_some() {
@@ -500,6 +513,7 @@ unsafe extern "C" fn io_surface_lookup_port(port: u32) -> CFTypeRef {
                                 id,
                                 seed: AtomicU32::new(1),
                                 use_count: AtomicU32::new(0),
+                                shared: AtomicBool::new(true),
                                 values: Mutex::new(Vec::new()),
                             };
                             let obj = external::alloc(TID_IOSURFACE, &VT, surf);
