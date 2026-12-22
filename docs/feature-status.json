@@ -607,7 +607,10 @@
       "name": "Small download (netinstall ISO)",
       "description": "The same Obuntu desktop from a much smaller ISO (obuntu-netinstall-26.04.1): a text installer, with the desktop and hardware firmware downloaded from Ubuntu and Obuntu while it installs. Needs the internet, and checks a wired connection before it erases anything. Wi-Fi details are not checked first. ARM64 is built but not tested.",
       "area": "Install",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-22",
+      "hardware": "obuntu-vm",
+      "verified": "The ISO's own boot menu opened the text installer in the test VM. A full online install then downloaded the desktop and all ten firmware packages the image leaves out, started to the sign-in screen, and signed in to a working desktop with no failed system services. Wi-Fi, ARM64 and real graphics cards not tested."
     },
     {
       "id": "no-desktop",
