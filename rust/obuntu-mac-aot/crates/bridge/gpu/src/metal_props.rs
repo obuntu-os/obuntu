@@ -43,6 +43,11 @@ pub fn register() {
         property(stencil_att, "slice", Kind::Int, None, 0);
         property(stencil_att, "stencilResolveFilter", Kind::Int, None, 0);
     }
+    // A hint to compile on more threads; compilation here is already synchronous.
+    let dev = class("ObuntuMTLDevice");
+    if !dev.is_null() {
+        property(dev, "shouldMaximizeConcurrentCompilation", Kind::Int, None, 0);
+    }
     let rpd = class("MTLRenderPipelineDescriptor");
     if !rpd.is_null() {
         property(rpd, "inputPrimitiveTopology", Kind::Int, None, 0);
