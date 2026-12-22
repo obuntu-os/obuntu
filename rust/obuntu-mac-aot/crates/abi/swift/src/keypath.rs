@@ -17,7 +17,14 @@ const COMPUTED: u32 = 2;
 const CLASS: u32 = 3;
 const OPTIONAL: u32 = 4;
 
-const OFFSET_OUT_OF_LINE: u32 = 0x00ff_ffff;
+/// The payload of a stored property, below the flag for mutable ones.
+const STORED_OFFSET_MASK: u32 = 0x007f_ffff;
+/// The offset is the next word.
+const OFFSET_OUT_OF_LINE: u32 = 0x007f_ffff;
+/// The next word is where in the base type's metadata the offset is.
+const OFFSET_IN_METADATA: u32 = 0x007f_fffe;
+/// The next word refers to a variable holding the offset (resolved when the class loads).
+const OFFSET_IN_VARIABLE: u32 = 0x007f_fffd;
 /// `_SwiftKeyPathComponentHeader_ComputedSettableFlag` (`0x0080_0000` is the mutating flag).
 const COMPUTED_SETTABLE: u32 = 0x0040_0000;
 const COMPUTED_HAS_ARGUMENTS: u32 = 0x0008_0000;
@@ -25,6 +32,42 @@ const COMPUTED_HAS_ARGUMENTS: u32 = 0x0008_0000;
 fn rel(slot: usize) -> usize {
     let r = unsafe { std::ptr::read_unaligned(slot as *const i32) };
     slot.wrapping_add_signed(r as isize)
+}
+
+/// A 32-bit relative reference that, with its low bit set, goes through a pointer.
+fn rel_indirectable(slot: usize) -> usize {
+    let r = unsafe { std::ptr::read_unaligned(slot as *const i32) };
+    let target = slot.wrapping_add_signed((r & !1) as isize);
+    if r & 1 != 0 { unsafe { *(target as *const usize) } } else { target }
+}
+
+/// The type a reference in a key path pattern stands for: with its low bit set a mangled
+/// name, otherwise a function returning the metadata for the pattern's generic arguments.
+fn type_at(slot: usize, args: usize) -> usize {
+    let r = unsafe { std::ptr::read_unaligned(slot as *const i32) };
+    let target = slot.wrapping_add_signed((r & !1) as isize);
+    if r & 1 == 0 {
+        return crate::swiftcc::call_swift_closure(target as u64, 0, 0, args as u64).0 as usize;
+    }
+    let len = crate::type_names::mangled_name_len(target as *const u8);
+    crate::type_names::resolve_type_name(target as *const u8, len, 0, args as *const *const c_void).unwrap_or(0)
+}
+
+/// The type of the value a key path leads to.
+pub fn leaf_type(kp: usize) -> Option<usize> {
+    let (pattern, args) = pattern_of(kp)?;
+    Some(type_at(pattern + 12, args)).filter(|&t| t != 0)
+}
+
+/// Where the stored property a key path leads to is, from the root at `root`. `None` if
+/// the key path has computed or optional steps.
+pub fn stored_address(kp: usize, root: usize) -> Option<usize> {
+    let p = parse(kp, 0)?;
+    p.steps.iter().try_fold(root, |base, &(step, _)| match step {
+        Step::Stored { offset, class: true } => Some(unsafe { *(base as *const usize) } + offset),
+        Step::Stored { offset, class: false } => Some(base + offset),
+        _ => None,
+    })
 }
 
 /// One step of a key path.
@@ -42,8 +85,8 @@ struct Parsed {
     args: usize,
 }
 
-/// Parses a key path pattern into steps, each with the metadata of the value it yields.
-fn parse(kp: usize, leaf_type: usize) -> Option<Parsed> {
+/// The pattern and generic arguments of a key path object.
+fn pattern_of(kp: usize) -> Option<(usize, usize)> {
     if kp < 0x1000 {
         return None;
     }
@@ -61,6 +104,13 @@ fn parse(kp: usize, leaf_type: usize) -> Option<Parsed> {
     if pattern < 0x1000 || pattern & 3 != 0 || obj.header.metadata as usize != pattern {
         return None;
     }
+    Some((pattern, args))
+}
+
+/// Parses a key path pattern into steps, each with the metadata of the value it yields.
+fn parse(kp: usize, leaf_type: usize) -> Option<Parsed> {
+    let (pattern, args) = pattern_of(kp)?;
+    let mut base_type = None;
     let buffer = unsafe { *((pattern + 20) as *const u32) };
     let size = (buffer & 0x00ff_ffff) as usize;
     let mut pos = pattern + 24;
@@ -79,14 +129,24 @@ fn parse(kp: usize, leaf_type: usize) -> Option<Parsed> {
                 continue;
             }
             STRUCT | CLASS => {
-                let offset = if payload == OFFSET_OUT_OF_LINE {
-                    let o = unsafe { *(pos as *const u32) } as usize;
+                let payload = payload & STORED_OFFSET_MASK;
+                let word = pos;
+                if payload >= OFFSET_IN_VARIABLE {
                     pos += 4;
-                    o
-                } else if payload > OFFSET_OUT_OF_LINE - 4 {
-                    return None;
-                } else {
-                    payload as usize
+                }
+                let offset = match payload {
+                    OFFSET_OUT_OF_LINE => unsafe { *(word as *const u32) as usize },
+                    OFFSET_IN_VARIABLE => unsafe { *(rel_indirectable(word) as *const usize) },
+                    OFFSET_IN_METADATA => {
+                        let base = base_type.unwrap_or_else(|| type_at(pattern + 8, args));
+                        if base == 0 {
+                            return None;
+                        }
+                        let at = base + unsafe { *(word as *const u32) } as usize;
+                        // Classes keep word-sized field offsets, structures 32-bit ones.
+                        if kind == CLASS { unsafe { *(at as *const usize) } } else { unsafe { *(at as *const u32) as usize } }
+                    }
+                    offset => offset as usize,
                 };
                 Step::Stored { offset, class: kind == CLASS }
             }
@@ -115,13 +175,12 @@ fn parse(kp: usize, leaf_type: usize) -> Option<Parsed> {
         };
         // A reference to the type this step yields precedes the next component.
         let ty = if pos + 4 <= end && pos < end {
-            let name = rel(pos);
             pos += 4;
-            let len = crate::type_names::mangled_name_len(name as *const u8);
-            crate::type_names::resolve_type_name(name as *const u8, len, 0, args as *const *const c_void).unwrap_or(0)
+            type_at(pos - 4, args)
         } else {
             leaf_type
         };
+        base_type = Some(ty);
         steps.push((step, if pos >= end { leaf_type } else { ty }));
     }
     if let Some(last) = steps.last_mut() {

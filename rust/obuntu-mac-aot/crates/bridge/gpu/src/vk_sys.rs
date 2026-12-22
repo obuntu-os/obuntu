@@ -203,6 +203,16 @@ pub struct VkPhysicalDeviceVulkan13Features {
     pub maintenance4: u32,
 }
 
+/// `VkPhysicalDeviceVulkan11Features` (12 `VkBool32`s) or `...12Features` (47).
+#[repr(C)]
+pub struct VkPhysicalDeviceVulkanFeatures<const N: usize> {
+    pub s_type: u32,
+    pub p_next: *mut c_void,
+    pub features: [u32; N],
+}
+
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES: u32 = 49;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES: u32 = 51;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2: u32 = 1000059000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR: u32 = 1000203000;
 

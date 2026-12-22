@@ -22,11 +22,11 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 pub use metal::{
-    compile_msl_stub_to_spirv, default_metal_device, latest_presented_frame, mtl_buffer_contents,
+    default_metal_device, latest_presented_frame, mtl_buffer_contents,
     mtl_command_buffer_commit, mtl_command_queue_command_buffer, mtl_create_system_default_device,
-    mtl_device_new_buffer, mtl_device_new_command_queue, mtl_device_new_pipeline,
+    mtl_device_new_buffer, mtl_device_new_command_queue,
     mtl_device_new_texture_2d, publish_presented_frame, register_present_callback, MTLBuffer,
-    MTLCommandBuffer, MTLCommandQueue, MTLRenderPipelineState, MTLTexture, MetalDeviceHandle,
+    MTLCommandBuffer, MTLCommandQueue, MTLTexture, MetalDeviceHandle,
     PresentCallback, SpirvDiskCache,
 };
 pub use msl_spirv::{compile_msl_entry, compile_msl_library, CompiledShader};
@@ -49,7 +49,7 @@ pub use vulkan::{
 };
 
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
-    let entries: [(&'static str, usize); 32] = [
+    let entries: [(&'static str, usize); 31] = [
         ("_MTLCreateSystemDefaultDevice", objc_metal::objc_system_default_metal_device as *const () as usize),
         ("_MTLDeviceNewCommandQueue", mtl_device_new_command_queue as *const () as usize),
         ("_MTLCommandQueueCommandBuffer", mtl_command_queue_command_buffer as *const () as usize),
@@ -57,7 +57,6 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_MTLDeviceNewBufferWithLength", mtl_device_new_buffer as *const () as usize),
         ("_MTLBufferContents", mtl_buffer_contents as *const () as usize),
         ("_MTLDeviceNewTexture", mtl_device_new_texture_2d as *const () as usize),
-        ("_MTLDeviceNewRenderPipelineState", mtl_device_new_pipeline as *const () as usize),
         ("_VTDecompressionSessionCreate", vt_decompression_session_create as *const () as usize),
         ("_VTDecompressionSessionDecodeFrame", vt_decompression_session_decode_frame as *const () as usize),
         ("_VTDecompressionSessionInvalidate", vt_decompression_session_invalidate as *const () as usize),
@@ -144,8 +143,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp_cache);
         let cache = SpirvDiskCache::new(&tmp_cache);
         let msl = "vertex float4 vs_main(uint vid [[vertex_id]]) { return float4(0.0, 0.0, 0.0, 1.0); }";
-        let (spv1, hit1) = cache.get_or_compile(msl);
-        let (spv2, hit2) = cache.get_or_compile(msl);
+        let compile = || compile_msl_entry(msl, None, &[]).map(|c| c.spirv);
+        let (spv1, hit1) = cache.get_or_compile_entry(msl, compile).unwrap();
+        let (spv2, hit2) = cache.get_or_compile_entry(msl, compile).unwrap();
         assert!(!hit1);
         assert!(hit2);
         assert_eq!(spv1, spv2);
@@ -331,9 +331,8 @@ mod tests {
         objc_msgSend(rp0, intern_sel("setTexture:"), drawable_tex as usize, 0, 0, 0);
         objc_msgSend(rp0, intern_sel("setLoadAction:"), 2, 0, 0, 0);  // Clear
         objc_msgSend(rp0, intern_sel("setStoreAction:"), 1, 0, 0, 0); // Store
-        set_msg_fp_and_rect([0.0, 0.2, 0.8, 1.0], [0.0, 0.2, 0.8, 1.0]);
-        objc_msgSend(rp0, intern_sel("setClearColor:"), 0, 0, 0, 0);
-        set_msg_fp_and_rect([0.0; 4], [0.0; 4]);
+        let [r, g, b, a] = [0.0, 0.2, 0.8, 1.0].map(|v: f64| v.to_bits() as usize);
+        objc_msgSend(rp0, intern_sel("setClearColor:"), r, g, b, a);
 
         // Encode triangle draw + presentDrawable: + commit!
         let queue = objc_msgSend(dev, intern_sel("newCommandQueue"), 0, 0, 0, 0);
@@ -701,9 +700,8 @@ mod tests {
         let drawable2 = objc_msgSend(layer, intern_sel("nextDrawable"), 0, 0, 0, 0);
         let dtex2 = objc_msgSend(drawable2, intern_sel("texture"), 0, 0, 0, 0);
         objc_msgSend(rp0, intern_sel("setTexture:"), dtex2 as usize, 0, 0, 0);
-        set_msg_fp_and_rect([0.5, 0.25, 0.75, 1.0], [0.5, 0.25, 0.75, 1.0]);
-        objc_msgSend(rp0, intern_sel("setClearColor:"), 0, 0, 0, 0);
-        set_msg_fp_and_rect([0.0; 4], [0.0; 4]);
+        let [r, g, b, a] = [0.5, 0.25, 0.75, 1.0].map(|v: f64| v.to_bits() as usize);
+        objc_msgSend(rp0, intern_sel("setClearColor:"), r, g, b, a);
         let cb2 = objc_msgSend(q, intern_sel("commandBuffer"), 0, 0, 0, 0);
         let enc2 = objc_msgSend(cb2, intern_sel("renderCommandEncoderWithDescriptor:"), rpass as usize, 0, 0, 0);
         objc_msgSend(enc2, intern_sel("setRenderPipelineState:"), bad_pso as usize, 0, 0, 0);
@@ -1218,9 +1216,8 @@ mod tests {
         objc_msgSend(rp0, intern_sel("setTexture:"), dtex as usize, 0, 0, 0);
         objc_msgSend(rp0, intern_sel("setLoadAction:"), 2, 0, 0, 0);
         objc_msgSend(rp0, intern_sel("setStoreAction:"), 1, 0, 0, 0);
-        set_msg_fp_and_rect([0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0]); // Blue clear
-        objc_msgSend(rp0, intern_sel("setClearColor:"), 0, 0, 0, 0);
-        set_msg_fp_and_rect([0.0; 4], [0.0; 4]);
+        let [r, g, b, a] = [0.0, 0.0, 1.0, 1.0].map(|v: f64| v.to_bits() as usize); // Blue clear
+        objc_msgSend(rp0, intern_sel("setClearColor:"), r, g, b, a);
 
         let q = objc_msgSend(dev, intern_sel("newCommandQueue"), 0, 0, 0, 0);
         let cb = objc_msgSend(q, intern_sel("commandBuffer"), 0, 0, 0, 0);
@@ -1997,9 +1994,8 @@ mod tests {
         objc_msgSend(rp1_ca0, intern_sel("setTexture:"), off_tex as usize, 0, 0, 0);
         objc_msgSend(rp1_ca0, intern_sel("setLoadAction:"), 2, 0, 0, 0); // Clear
         objc_msgSend(rp1_ca0, intern_sel("setStoreAction:"), 1, 0, 0, 0); // Store
-        set_msg_fp_and_rect([0.094, 0.094, 0.094, 1.0], [0.094, 0.094, 0.094, 1.0]);
-        objc_msgSend(rp1_ca0, intern_sel("setClearColor:"), 0, 0, 0, 0);
-        set_msg_fp_and_rect([0.0; 4], [0.0; 4]);
+        let [r, g, b, a] = [0.094, 0.094, 0.094, 1.0].map(|v: f64| v.to_bits() as usize);
+        objc_msgSend(rp1_ca0, intern_sel("setClearColor:"), r, g, b, a);
 
         let enc1 = objc_msgSend(cb1, intern_sel("renderCommandEncoderWithDescriptor:"), rp1 as usize, 0, 0, 0);
         // Draw A (vertex pulling, vs_b=[0,1,2], fs_b=[1,2])
@@ -2080,9 +2076,8 @@ mod tests {
         objc_msgSend(rp2_ca0, intern_sel("setTexture:"), draw_tex as usize, 0, 0, 0);
         objc_msgSend(rp2_ca0, intern_sel("setLoadAction:"), 2, 0, 0, 0); // Clear
         objc_msgSend(rp2_ca0, intern_sel("setStoreAction:"), 1, 0, 0, 0); // Store
-        set_msg_fp_and_rect([0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]);
-        objc_msgSend(rp2_ca0, intern_sel("setClearColor:"), 0, 0, 0, 0);
-        set_msg_fp_and_rect([0.0; 4], [0.0; 4]);
+        let [r, g, b, a] = [0.0, 0.0, 0.0, 1.0].map(|v: f64| v.to_bits() as usize);
+        objc_msgSend(rp2_ca0, intern_sel("setClearColor:"), r, g, b, a);
 
         let enc2 = objc_msgSend(cb2, intern_sel("renderCommandEncoderWithDescriptor:"), rp2 as usize, 0, 0, 0);
         objc_msgSend(enc2, intern_sel("setRenderPipelineState:"), pso_pres as usize, 0, 0, 0);
@@ -2294,9 +2289,8 @@ mod tests {
         objc_msgSend(rp1_ca0, intern_sel("setTexture:"), bgra_tex as usize, 0, 0, 0);
         objc_msgSend(rp1_ca0, intern_sel("setLoadAction:"), 2, 0, 0, 0); // Clear
         objc_msgSend(rp1_ca0, intern_sel("setStoreAction:"), 1, 0, 0, 0); // Store
-        set_msg_fp_and_rect([0.2, 0.6, 1.0, 1.0], [0.2, 0.6, 1.0, 1.0]);
-        objc_msgSend(rp1_ca0, intern_sel("setClearColor:"), 0, 0, 0, 0);
-        set_msg_fp_and_rect([0.0; 4], [0.0; 4]);
+        let [r, g, b, a] = [0.2, 0.6, 1.0, 1.0].map(|v: f64| v.to_bits() as usize);
+        objc_msgSend(rp1_ca0, intern_sel("setClearColor:"), r, g, b, a);
         let enc1 = objc_msgSend(cb1, intern_sel("renderCommandEncoderWithDescriptor:"), rp1 as usize, 0, 0, 0);
         objc_msgSend(enc1, intern_sel("endEncoding"), 0, 0, 0, 0);
         objc_msgSend(cb1, intern_sel("commit"), 0, 0, 0, 0);
@@ -2512,8 +2506,8 @@ mod tests {
             &mut fn_err as *mut usize as usize,
             0,
         );
-        assert!(!func.is_null());
-        assert_eq!(fn_err, 0);
+        assert!(func.is_null(), "a library without the function must not make one up");
+        assert_ne!(fn_err, 0);
 
         // 5. Verify newComputePipelineStateWithFunction:options:reflection:error: clears *refl and *err with options=1
         let mut refl_slot: usize = 0x1234;
@@ -2526,9 +2520,9 @@ mod tests {
             &mut refl_slot as *mut usize as usize,
             &mut cps_err as *mut usize as usize,
         );
-        assert!(!cps.is_null());
+        assert!(cps.is_null());
+        assert_ne!(cps_err, 0);
         assert_eq!(refl_slot, 0);
-        assert_eq!(cps_err, 0);
 
         // 6. Verify MTLSharedEvent + encodeSignalEvent:value: + commit advances signaledValue
         let ev = objc_msgSend(dev, intern_sel("newSharedEvent"), 0, 0, 0, 0);

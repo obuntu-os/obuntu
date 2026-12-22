@@ -205,7 +205,7 @@ pub fn call_swift_closure(func: u64, context: u64, indirect: u64, arg0: u64) -> 
             return res;
         }
     }
-    if !crate::metadata::looks_like_native_x86_64_code(func as usize) {
+    if !crate::metadata::is_native_code(func as usize) {
         return (0, 0, 0);
     }
     let mut r0: u64;

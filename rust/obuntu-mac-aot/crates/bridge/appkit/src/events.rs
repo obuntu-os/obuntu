@@ -14,6 +14,7 @@ use obuntu_abi_objc::selector::intern_sel;
 use obuntu_bridge_cg::CGPoint;
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_void};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 pub const NS_EVENT_TYPE_APPLICATION_DEFINED: usize = 15;
@@ -313,6 +314,22 @@ pub extern "C" fn app_post_event(_: *mut c_void, _: *const c_char, ev: *mut c_vo
     }
     objc_retain(ev);
     let mut q = queue().lock().unwrap();
+    // A motion event replaces the same kind of motion still waiting at the end of the
+    // queue, taking over its movement, as on a Mac.
+    let ty = event_type(ev);
+    if !at_start && MOUSE_COALESCING.load(Ordering::Relaxed) && matches!(ty, 5 | 6 | 7 | 27) {
+        if let Some(&last) = q.back() {
+            let l = last as *mut c_void;
+            if event_type(l) == ty && load(l, "window") == load(ev, "window") && load(l, "modifierFlags") == load(ev, "modifierFlags") {
+                for k in ["deltaX", "deltaY"] {
+                    let sum = f64::from_bits(load(l, k)) + f64::from_bits(load(ev, k));
+                    store(ev, k, Kind::Real, sum.to_bits());
+                }
+                q.pop_back();
+                objc_release(l);
+            }
+        }
+    }
     if at_start {
         q.push_front(ev as usize);
     } else {
@@ -349,6 +366,30 @@ pub extern "C" fn app_discard_events(_: *mut c_void, _: *const c_char, mask: u64
     }
 }
 
+static MOUSE_COALESCING: AtomicBool = AtomicBool::new(true);
+/// The event last taken from the queue or sent, `-[NSApplication currentEvent]`.
+static CURRENT_EVENT: AtomicUsize = AtomicUsize::new(0);
+
+fn set_current_event(ev: *mut c_void) {
+    objc_retain(ev);
+    let old = CURRENT_EVENT.swap(ev as usize, Ordering::AcqRel);
+    if old != 0 {
+        objc_release(old as *mut c_void);
+    }
+}
+
+pub extern "C" fn app_current_event(_: *mut c_void, _: *const c_char) -> *mut c_void {
+    CURRENT_EVENT.load(Ordering::Acquire) as *mut c_void
+}
+
+extern "C" fn ev_set_mouse_coalescing(_: *mut c_void, _: *const c_char, on: bool) {
+    MOUSE_COALESCING.store(on, Ordering::Relaxed);
+}
+
+extern "C" fn ev_mouse_coalescing(_: *mut c_void, _: *const c_char) -> bool {
+    MOUSE_COALESCING.load(Ordering::Relaxed)
+}
+
 /// Takes (or peeks at) the first queued event matching `mask`, autoreleased.
 pub fn take_queued_event(mask: u64, dequeue: bool) -> *mut c_void {
     let mut q = queue().lock().unwrap();
@@ -359,6 +400,9 @@ pub fn take_queued_event(mask: u64, dequeue: bool) -> *mut c_void {
     let Some(i) = idx else { return std::ptr::null_mut() };
     let e = if dequeue { q.remove(i).unwrap_or(0) } else { objc_retain(q[i] as *mut c_void) as usize };
     drop(q);
+    if dequeue {
+        set_current_event(e as *mut c_void);
+    }
     objc_autorelease(e as *mut c_void)
 }
 
@@ -371,6 +415,7 @@ pub extern "C" fn app_send_event(_app: *mut c_void, _: *const c_char, ev: *mut c
     if ev.is_null() {
         return;
     }
+    set_current_event(ev);
     let ev = run_local_monitors(ev);
     if ev.is_null() || event_type(ev) == NS_EVENT_TYPE_APPLICATION_DEFINED {
         return;
@@ -402,6 +447,8 @@ pub fn register(event: *mut ObjcClass) {
     add_class_method(event, "addLocalMonitorForEventsMatchingMask:handler:", ev_add_local_monitor as *const c_void);
     add_class_method(event, "addGlobalMonitorForEventsMatchingMask:handler:", ev_add_global_monitor as *const c_void);
     add_class_method(event, "removeMonitor:", ev_remove_monitor as *const c_void);
+    add_class_method(event, "setMouseCoalescingEnabled:", ev_set_mouse_coalescing as *const c_void);
+    add_class_method(event, "isMouseCoalescingEnabled", ev_mouse_coalescing as *const c_void);
     properties(
         event,
         Kind::Int,

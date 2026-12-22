@@ -517,9 +517,14 @@ extern "C" fn binding_init_get_set(f: &mut SwiftFrame) {
 }
 
 /// `ObservedObject.Wrapper[dynamicMember:]` / `Bindable[dynamicMember:]` getter: a binding
-/// to a property of the model object. Key path, `Self`, `Subject`; the object is `self`.
+/// to a property of the model object. Key path, then the wrapper by value, which is just the
+/// object. The key path carries the types, so none are passed.
 extern "C" fn object_member_binding(f: &mut SwiftFrame) {
-    let (kp, value_type, object) = (f.arg(0) as usize, f.arg(2) as usize, f.self_ as usize);
+    let (kp, object) = (f.arg(0) as usize, f.arg(1) as usize);
+    let Some(value_type) = obuntu_abi_swift::keypath::leaf_type(kp) else {
+        eprintln!("[obuntu-mac-aot] SwiftUI: key path {kp:#x} for a binding has no resolvable value type");
+        std::process::abort()
+    };
     crate::swift::retain_object(kp);
     crate::swift::retain_object(object);
     let obj = new_box(Location::ObjectMember { object, keypath: kp, value_type });

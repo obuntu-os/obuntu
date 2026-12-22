@@ -1505,6 +1505,21 @@ extern "C" fn procinfo_env(_obj: *const c_void, _sel: *const c_char) -> *mut c_v
     for (k, v) in pairs { objc_release(k); objc_release(v); }
     dict
 }
+/// Seconds since the computer started, not counting time asleep (as on a Mac).
+extern "C" fn procinfo_uptime(_obj: *const c_void, _sel: *const c_char) -> f64 {
+    let mut ts = libc_timespec { tv_sec: 0, tv_nsec: 0 };
+    // CLOCK_MONOTONIC
+    unsafe { clock_gettime(1, &mut ts) };
+    ts.tv_sec as f64 + ts.tv_nsec as f64 / 1e9
+}
+#[repr(C)]
+struct libc_timespec {
+    tv_sec: i64,
+    tv_nsec: i64,
+}
+extern "C" {
+    fn clock_gettime(clock: i32, ts: *mut libc_timespec) -> i32;
+}
 extern "C" fn procinfo_ncpu(_obj: *const c_void, _sel: *const c_char) -> usize {
     std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
 }
@@ -2082,6 +2097,7 @@ pub fn register_system_classes() {
     add_method(pi, "arguments", procinfo_args as *const c_void);
     add_method(pi, "environment", procinfo_env as *const c_void);
     add_method(pi, "processorCount", procinfo_ncpu as *const c_void);
+    add_method(pi, "systemUptime", procinfo_uptime as *const c_void);
     add_method(pi, "activeProcessorCount", procinfo_ncpu as *const c_void);
     add_method(pi, "hostName", procinfo_host_name as *const c_void);
     add_method(pi, "operatingSystemVersionString", procinfo_os_ver as *const c_void);

@@ -814,6 +814,14 @@ pub extern "C" fn swift_set_bridge_from_objc(
     swift_array_bridge_from_objc(all_objs, elem_meta)
 }
 
+/// `_bridgeAnythingNonVerbatimToObjectiveC(_: __owned T)`: as the function below, taking the
+/// value.
+extern "C" fn swift_bridge_anything_consuming(value: *mut c_void, type_meta: *const c_void) -> *mut c_void {
+    let object = swift_bridge_anything_to_objc(value, type_meta);
+    crate::metadata::value_destroy(type_meta, value as *mut u8);
+    object
+}
+
 pub extern "C" fn swift_bridge_anything_to_objc(
     value_ptr: *const c_void,
     type_meta: *const c_void,
@@ -1581,10 +1589,8 @@ pub fn register_stdlib_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_$sBi128_WV", st.vwt_i128 as usize);
     syms.insert("_$sBf32_WV", st.t_float.vwt as usize);
     syms.insert("_$sBf64_WV", st.t_double.vwt as usize);
-    syms.insert("_$sBoWV", st.vwt_metatype as usize);
-    syms.insert("_$sBOWV", st.vwt_metatype as usize);
+    crate::metadata::register_object_witnesses(syms);
     syms.insert("_$sBomWV", st.vwt_metatype as usize);
-    syms.insert("_$sBbWV", st.vwt_metatype as usize);
     syms.insert("_$sBpWV", st.vwt_metatype as usize);
     // Void (`yt`), thick function (`yyc`), AnyObject (`yXl`), and Never (`s5NeverO`)
     syms.insert("_$sytN", full_metadata_addr(st.t_void.meta));
@@ -1700,6 +1706,7 @@ pub fn register_stdlib_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_$sSh10FoundationE19_bridgeToObjectiveCSo5NSSetCyF", swift_set_bridge_to_objc as *const () as usize),
         ("_$sSh10FoundationE36_unconditionallyBridgeFromObjectiveCyShyxGSo5NSSetCSgFZ", swift_set_bridge_from_objc as *const () as usize),
         ("_$ss27_bridgeAnythingToObjectiveCyyXlxlF", swift_bridge_anything_to_objc as *const () as usize),
+        ("_$ss38_bridgeAnythingNonVerbatimToObjectiveCyyXlxnlF", swift_bridge_anything_consuming as *const () as usize),
         ("_$ss018_bridgeAnyObjectToB0yypyXlSgF", crate::swift_entry_addr!(swiftcc_bridge_any_object_to_any)),
         ("_$s10Foundation22_convertErrorToNSErrorySo0E0Cs0C0_pF", swift_convert_error_to_nserror as *const () as usize),
         ("_$s10Foundation22_convertNSErrorToErrorys0C0_pSo0B0CSgF", swift_convert_nserror_to_error as *const () as usize),
