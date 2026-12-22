@@ -1,11 +1,13 @@
 //! JavaScriptCore and WebKit for Mac apps.
 //!
 //! - `jsc`: the JavaScriptCore C API on QuickJS;
-//! - `jsobjc`: its Objective-C classes (`JSContext`, `JSValue`, `JSExport` ...).
+//! - `jsobjc`: its Objective-C classes (`JSContext`, `JSValue`, `JSExport` ...);
+//! - `wk`: WebKit (`WKWebView` and its classes) on the user's own browser.
 
 pub mod jsc;
 pub mod jsobjc;
 mod objc;
+mod wk;
 
 use std::collections::HashMap;
 
@@ -24,4 +26,6 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     jsc::register_symbols(syms);
     register_class_symbols(syms, jsobjc::register());
     jsobjc::value::register_symbols(syms);
+    let web = wk::register_symbols(syms);
+    register_class_symbols(syms, &web);
 }
