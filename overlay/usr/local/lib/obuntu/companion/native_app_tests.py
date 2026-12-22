@@ -819,6 +819,8 @@ class NativeProjectStructureTests(unittest.TestCase):
 
         # Ensure no personal paths or leaked environment info in mobile/
         for p in MOBILE_ROOT.rglob("*"):
+            if {".gradle", ".kotlin", "build"} & set(p.relative_to(MOBILE_ROOT).parts):
+                continue            # a local build's output, never in git
             if p.is_file():
                 body = p.read_text(encoding="utf-8", errors="ignore")
                 self.assertNotRegex(body, r"/home/[a-zA-Z0-9_-]+", f"Personal home path found in {p}")
