@@ -1038,7 +1038,7 @@ mod tests {
         obuntu_abi_objc::runtime::objc_registerClassPair(tcls);
         let target = objc_alloc_init(tcls);
 
-        let win = objc_alloc_init(objc_getClass(c"NSWindow".as_ptr()));
+        let win = crate::window::create_window("Input", 300, 200);
         let content = crate::views::make_view_with_frame(CGRect::new(0.0, 0.0, 300.0, 200.0));
         send(win, "setContentView:", content as usize);
         let btn = crate::views::make_button("Go", CGRect::new(20.0, 20.0, 100.0, 30.0));

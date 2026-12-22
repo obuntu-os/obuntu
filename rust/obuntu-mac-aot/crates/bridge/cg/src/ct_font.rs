@@ -7,7 +7,6 @@
 //! Chromium/CEF, and Sketch can read real glyph outlines, metrics, advances, and tables natively.
 
 use crate::cg_extra::cg_rect_union;
-use crate::cg_path::CGPath;
 use crate::context::CGContext;
 use crate::text::{CFAttributedString, CTFont, CTLine};
 use crate::types::{CGAffineTransform, CGPoint, CGRect, CGSize};
@@ -753,6 +752,11 @@ impl ResolvedFont {
     fn scale(&self) -> f64 {
         self.size_pt / (self.sfnt.units_per_em.max(1) as f64)
     }
+
+    /// Font units to text space: the point size and the font's own matrix.
+    fn glyph_matrix(&self) -> CGAffineTransform {
+        CGAffineTransform::scale(self.scale(), self.scale()).concat(self.matrix)
+    }
 }
 
 /// Safely resolve either a `CTFont*` OR a toll-free bridged `NSFont*` into real SFNT font data.
@@ -811,6 +815,12 @@ fn resolve_ct_font(font: *const c_void) -> ResolvedFont {
         matrix: CGAffineTransform::IDENTITY,
         traits,
     }
+}
+
+/// Whether two fonts are the same loaded font, at any size.
+#[cfg(test)]
+pub(crate) fn same_font_data(a: *const c_void, b: *const c_void) -> bool {
+    Arc::ptr_eq(&resolve_ct_font(a).sfnt, &resolve_ct_font(b).sfnt)
 }
 
 fn alloc_ct_font(
@@ -1222,6 +1232,7 @@ fn copy_font_attr_value(sfnt: &SfntFont, size_pt: f64, traits: u32, attr: *const
 
 pub extern "C" fn ct_font_descriptor_create_with_attributes(attrs: *const c_void) -> *mut c_void {
     let mut family = "Helvetica".to_owned();
+    let mut family_given = false;
     let mut ps_name = String::new();
     let mut style = "Regular".to_owned();
     let mut size_pt = 13.0f64;
@@ -1232,6 +1243,7 @@ pub extern "C" fn ct_font_descriptor_create_with_attributes(attrs: *const c_void
             if let Some(s) = read_cf_or_ns_string(v) {
                 if !s.is_empty() {
                     if k == "NSFontFamilyAttribute" {
+                        family_given = true;
                         family = s;
                     } else {
                         ps_name = s;
@@ -1254,6 +1266,9 @@ pub extern "C" fn ct_font_descriptor_create_with_attributes(attrs: *const c_void
             }
         }
     }
+    // Attributes that name no font (a size or a variation alone) change the font they are
+    // applied to; they do not stand for a default one.
+    let names_font = !ps_name.is_empty() || family_given;
     let query = if !ps_name.is_empty() { ps_name.as_str() } else { family.as_str() };
     let sfnt = load_sfnt_for_family(query);
     if ps_name.is_empty() {
@@ -1268,7 +1283,7 @@ pub extern "C" fn ct_font_descriptor_create_with_attributes(attrs: *const c_void
         style_name: style,
         size_pt,
         traits,
-        sfnt: Some(sfnt),
+        sfnt: names_font.then_some(sfnt),
     })
 }
 
@@ -1748,8 +1763,7 @@ pub extern "C" fn ct_font_create_copy_with_attributes(
     let base = resolve_ct_font(font);
     let mat = if matrix.is_null() { base.matrix } else { unsafe { *matrix } };
     let sz = if size.is_finite() && size > 0.0 { size } else { base.size_pt };
-    if let Some(d) = descriptor_ref(attributes) {
-        let sfnt = d.sfnt.clone().unwrap_or_else(|| base.sfnt.clone());
+    if let Some((d, sfnt)) = descriptor_ref(attributes).and_then(|d| Some((d, d.sfnt.clone()?))) {
         return alloc_ct_font(&d.family, sz, sfnt, mat, Some(d.traits));
     }
     let fam = base.sfnt.family_name.clone();
@@ -1796,21 +1810,15 @@ pub extern "C" fn ct_font_create_path_for_glyph(
     matrix: *const CGAffineTransform,
 ) -> *mut c_void {
     let rf = resolve_ct_font(font);
-    let [x0, y0, x1, y1] = rf.sfnt.glyph_bbox_fu(glyph);
-    if x0 == x1 && y0 == y1 {
+    let outline = crate::glyphs::outline(&rf.sfnt, glyph);
+    if outline.is_empty() {
         return std::ptr::null_mut();
     }
-    let scale = rf.scale();
-    let rect = CGRect::new(
-        x0 as f64 * scale,
-        y0 as f64 * scale,
-        (x1 - x0) as f64 * scale,
-        (y1 - y0) as f64 * scale,
-    );
-    let mut path = CGPath::new();
-    let m = if matrix.is_null() { None } else { Some(unsafe { &*matrix }) };
-    path.add_rect(m, rect);
-    Box::into_raw(Box::new(path)) as *mut c_void
+    let mut m = rf.glyph_matrix();
+    if !matrix.is_null() {
+        m = m.concat(unsafe { *matrix });
+    }
+    Box::into_raw(Box::new(outline.transformed(&m))) as *mut c_void
 }
 
 pub extern "C" fn ct_font_draw_glyphs(
@@ -1824,22 +1832,8 @@ pub extern "C" fn ct_font_draw_glyphs(
         return;
     }
     let rf = resolve_ct_font(font);
-    let scale = rf.scale();
-    let cg_ctx = unsafe { &mut *(ctx as *mut CGContext) };
-    for i in 0..count {
-        let gid = unsafe { *glyphs.add(i) };
-        let pos = unsafe { *positions.add(i) };
-        let [x0, y0, x1, y1] = rf.sfnt.glyph_bbox_fu(gid);
-        if x1 > x0 && y1 > y0 {
-            let r = CGRect::new(
-                pos.x + x0 as f64 * scale,
-                pos.y + y0 as f64 * scale,
-                (x1 - x0) as f64 * scale,
-                (y1 - y0) as f64 * scale,
-            );
-            cg_ctx.fill_rect(r);
-        }
-    }
+    let (glyphs, positions) = unsafe { (std::slice::from_raw_parts(glyphs, count), std::slice::from_raw_parts(positions, count)) };
+    crate::glyphs::draw(unsafe { &mut *(ctx as *mut CGContext) }, &rf.sfnt, rf.glyph_matrix(), glyphs, positions);
 }
 
 pub extern "C" fn ct_font_get_symbolic_traits(font: *const c_void) -> u32 {

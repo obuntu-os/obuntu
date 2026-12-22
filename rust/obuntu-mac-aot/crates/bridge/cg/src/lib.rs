@@ -12,6 +12,8 @@ pub mod cg_extra;
 pub mod cg_path;
 pub mod cg_pdf;
 pub mod context;
+pub mod glyphs;
+pub mod pixel_format;
 pub mod raster;
 pub mod ct_font;
 pub mod cv_display;
@@ -55,15 +57,19 @@ pub extern "C" fn cg_bitmap_context_create(
     space: *const c_void,
     bitmap_info: u32,
 ) -> *mut c_void {
-    let mut ctx = unsafe { CGContext::from_raw(data as *mut u8, width as u32, height as u32, bytes_per_row) };
-    ctx.bits_per_component = bits_per_component.max(8);
-    ctx.bits_per_pixel = if (space as usize) > 0x1000 && unsafe { (*(space as *const CGColorSpace)).components } == 1 {
-        ctx.bits_per_component
-    } else {
-        ctx.bits_per_component * 4
-    };
-    ctx.bitmap_info = bitmap_info;
-    Box::into_raw(Box::new(ctx)) as *mut c_void
+    let components = if space as usize > 0x1000 { unsafe { (*(space as *const CGColorSpace)).components } } else { 0 };
+    let format = pixel_format::PixelFormat::from_bitmap_info(bits_per_component, components as usize, bitmap_info);
+    let ctx = format.filter(|_| width > 0 && height > 0).and_then(|f| unsafe { CGContext::bitmap(data as *mut u8, width as u32, height as u32, bytes_per_row, f) });
+    match ctx {
+        Some(mut ctx) => {
+            ctx.bitmap_info = bitmap_info;
+            Box::into_raw(Box::new(ctx)) as *mut c_void
+        }
+        None => {
+            eprintln!("[obuntu-mac-aot] CGBitmapContextCreate: unsupported format: {bits_per_component} bits, {components} components, {bytes_per_row} bytes per row, info {bitmap_info:#x}");
+            std::ptr::null_mut()
+        }
+    }
 }
 
 pub extern "C" fn cg_bitmap_context_get_data(ctx: *mut c_void) -> *mut c_void {
@@ -675,7 +681,7 @@ mod tests {
     #[test]
     fn cg_context_draws_rects_paths_layers_and_real_coretext_glyphs() {
         let space = cg_color_space_create_device_rgb();
-        let ctx_ptr = cg_bitmap_context_create(std::ptr::null_mut(), 256, 128, 8, 256 * 4, space, 0);
+        let ctx_ptr = cg_bitmap_context_create(std::ptr::null_mut(), 256, 128, 8, 256 * 4, space, 1);
         assert!(!ctx_ptr.is_null());
         assert!(!cg_bitmap_context_get_data(ctx_ptr).is_null());
 

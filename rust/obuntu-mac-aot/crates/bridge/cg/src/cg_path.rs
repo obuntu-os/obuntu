@@ -49,6 +49,24 @@ impl CGPath {
         self.elements.is_empty()
     }
 
+    /// The path with every point taken through `m`.
+    pub fn transformed(&self, m: &CGAffineTransform) -> CGPath {
+        use CGPathElement::*;
+        let t = |p: CGPoint| m.apply_point(p);
+        let elements = self
+            .elements
+            .iter()
+            .map(|e| match *e {
+                MoveTo(p) => MoveTo(t(p)),
+                LineTo(p) => LineTo(t(p)),
+                QuadCurveTo { cp, end } => QuadCurveTo { cp: t(cp), end: t(end) },
+                CurveTo { cp1, cp2, end } => CurveTo { cp1: t(cp1), cp2: t(cp2), end: t(end) },
+                CloseSubpath => CloseSubpath,
+            })
+            .collect();
+        CGPath { elements, ..CGPath::new() }
+    }
+
     #[inline]
     fn xform(m: Option<&CGAffineTransform>, x: f64, y: f64) -> CGPoint {
         match m {

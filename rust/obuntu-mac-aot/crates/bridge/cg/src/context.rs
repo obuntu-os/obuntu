@@ -4,6 +4,7 @@ pub use crate::types::{
     CGAffineTransform, CGColor, CGColorSpace, CGImage, CGPoint, CGRect, CGSize, GState,
 };
 
+use crate::pixel_format::PixelFormat;
 use crate::raster::{FillRule, StrokeStyle, Subpath};
 
 #[derive(Debug, Clone, Copy)]
@@ -21,6 +22,9 @@ pub struct CGContext {
     pub bits_per_component: usize,
     pub bits_per_pixel: usize,
     pub bitmap_info: u32,
+    /// Takes the space drawing starts in to device rows, which count from the top.
+    base: CGAffineTransform,
+    pub format: PixelFormat,
     owned_data: Vec<u8>,
     external_data: *mut u8,
     pub gstate: GState,
@@ -37,21 +41,57 @@ impl CGContext {
         unsafe { Self::from_raw(std::ptr::null_mut(), width, height, 0) }
     }
 
-    /// Create a bitmap context optionally wrapping caller-allocated RGBA8888 memory.
+    /// A context like those apps make with `CGBitmapContextCreate`: any supported pixel
+    /// format, and coordinates that count up from the bottom-left corner.
     ///
     /// # Safety
-    /// If `external_ptr` is non-null, it must remain valid for `bytes_per_row * height` bytes
-    /// for the lifetime of this `CGContext`.
+    /// If `data` is non-null, it must stay valid for `bytes_per_row * height` bytes for the
+    /// lifetime of the context.
+    pub unsafe fn bitmap(data: *mut u8, width: u32, height: u32, bytes_per_row: usize, format: PixelFormat) -> Option<Self> {
+        let mut ctx = unsafe { Self::with_format(data, width, height, bytes_per_row, format) }?;
+        ctx.base = CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: -1.0, tx: 0.0, ty: ctx.height as f64 };
+        Some(ctx)
+    }
+
+    /// An RGBA context whose rows and coordinates both count down from the top.
+    ///
+    /// # Safety
+    /// As [`Self::bitmap`].
     pub unsafe fn from_raw(external_ptr: *mut u8, width: u32, height: u32, bytes_per_row: usize) -> Self {
+        let row = bytes_per_row.max(width.max(1) as usize * 4);
+        unsafe { Self::with_format(external_ptr, width, height, row, PixelFormat::RGBA) }.expect("the row is long enough")
+    }
+
+    unsafe fn with_format(data: *mut u8, width: u32, height: u32, bytes_per_row: usize, format: PixelFormat) -> Option<Self> {
         let (w, h) = (width.max(1), height.max(1));
-        let bpr = if bytes_per_row >= (w as usize) * 4 { bytes_per_row } else { (w as usize) * 4 };
-        let owned_data = if external_ptr.is_null() { vec![0u8; bpr * (h as usize)] } else { Vec::new() };
-        Self {
-            width: w, height: h, bytes_per_row: bpr,
-            bits_per_component: 8, bits_per_pixel: 32, bitmap_info: 1,
-            owned_data, external_data: external_ptr,
-            gstate: GState::default(), gstate_stack: Vec::new(), path: Vec::new(), text_x: 0.0, text_y: 0.0,
+        let shortest = w as usize * format.bytes;
+        let bpr = if bytes_per_row == 0 { shortest } else { bytes_per_row };
+        if bpr < shortest {
+            return None;
         }
+        let owned_data = if data.is_null() { vec![0u8; bpr * h as usize] } else { Vec::new() };
+        Some(Self {
+            width: w,
+            height: h,
+            bytes_per_row: bpr,
+            bits_per_component: 8,
+            bits_per_pixel: format.bytes * 8,
+            bitmap_info: 1,
+            base: CGAffineTransform::IDENTITY,
+            format,
+            owned_data,
+            external_data: data,
+            gstate: GState::default(),
+            gstate_stack: Vec::new(),
+            path: Vec::new(),
+            text_x: 0.0,
+            text_y: 0.0,
+        })
+    }
+
+    /// The transform from user space to device pixels.
+    pub fn device_matrix(&self) -> CGAffineTransform {
+        self.gstate.ctm.concat(self.base)
     }
 
     pub fn data_ptr(&mut self) -> *mut u8 {
@@ -76,12 +116,16 @@ impl CGContext {
     }
 
     pub fn to_image(&self) -> CGImage {
-        let mut rgba = Vec::with_capacity((self.width as usize) * (self.height as usize) * 4);
-        let src = self.pixels();
-        let row_bytes = (self.width as usize) * 4;
-        for y in 0..self.height as usize {
-            let off = y * self.bytes_per_row;
-            rgba.extend_from_slice(&src[off..off + row_bytes]);
+        let (w, n) = (self.width as usize, self.format.bytes);
+        let mut rgba = Vec::with_capacity(w * self.height as usize * 4);
+        for row in self.pixels().chunks(self.bytes_per_row).take(self.height as usize) {
+            if self.format == PixelFormat::RGBA {
+                rgba.extend_from_slice(&row[..w * 4]);
+            } else {
+                for p in row[..w * n].chunks_exact(n) {
+                    rgba.extend(self.format.read(p).map(|v| (v * 255.0 + 0.5) as u8));
+                }
+            }
         }
         CGImage { width: self.width, height: self.height, rgba }
     }
@@ -114,8 +158,8 @@ impl CGContext {
     }
 
     pub fn clip_to_rect(&mut self, rect: CGRect) {
-        let (x0, y0) = self.gstate.ctm.apply(rect.origin.x, rect.origin.y);
-        let (x1, y1) = self.gstate.ctm.apply(rect.origin.x + rect.size.width, rect.origin.y + rect.size.height);
+        let (x0, y0) = self.device_matrix().apply(rect.origin.x, rect.origin.y);
+        let (x1, y1) = self.device_matrix().apply(rect.origin.x + rect.size.width, rect.origin.y + rect.size.height);
         let r = CGRect::new(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs());
         // Clipping only ever shrinks the clip region (CGContextClipToRect intersects).
         self.gstate.clip_rect = Some(match self.gstate.clip_rect {
@@ -169,7 +213,7 @@ impl CGContext {
         let dev = self.gstate.clip_rect.unwrap_or_else(|| {
             CGRect::new(0.0, 0.0, self.width as f64, self.height as f64)
         });
-        let inv = self.gstate.ctm.invert();
+        let inv = self.device_matrix().invert();
         let corners = [
             inv.apply_point(CGPoint { x: dev.origin.x, y: dev.origin.y }),
             inv.apply_point(CGPoint { x: dev.origin.x + dev.size.width, y: dev.origin.y }),
@@ -184,8 +228,8 @@ impl CGContext {
     }
 
     pub fn clip_to_mask(&mut self, rect: CGRect) {
-        let (x0, y0) = self.gstate.ctm.apply(rect.origin.x, rect.origin.y);
-        let (x1, y1) = self.gstate.ctm.apply(rect.origin.x + rect.size.width, rect.origin.y + rect.size.height);
+        let (x0, y0) = self.device_matrix().apply(rect.origin.x, rect.origin.y);
+        let (x1, y1) = self.device_matrix().apply(rect.origin.x + rect.size.width, rect.origin.y + rect.size.height);
         let next = CGRect::new(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs());
         self.gstate.clip_rect = Some(match self.gstate.clip_rect {
             Some(cur) => {
@@ -263,8 +307,8 @@ impl CGContext {
         c1: [f32; 4],
         options: u32,
     ) {
-        let p0 = self.gstate.ctm.apply(start.x, start.y);
-        let p1 = self.gstate.ctm.apply(end.x, end.y);
+        let p0 = self.device_matrix().apply(start.x, start.y);
+        let p1 = self.device_matrix().apply(end.x, end.y);
         let dx = p1.0 - p0.0;
         let dy = p1.1 - p0.1;
         let len_sq = dx * dx + dy * dy;
@@ -313,8 +357,8 @@ impl CGContext {
         c1: [f32; 4],
         options: u32,
     ) {
-        let p0 = self.gstate.ctm.apply(start_center.x, start_center.y);
-        let p1 = self.gstate.ctm.apply(end_center.x, end_center.y);
+        let p0 = self.device_matrix().apply(start_center.x, start_center.y);
+        let p1 = self.device_matrix().apply(end_center.x, end_center.y);
         let dr = (end_radius - start_radius).abs().max(1e-6);
         let extend_before = (options & 1) != 0;
         let extend_after = (options & 2) != 0;
@@ -363,7 +407,7 @@ impl CGContext {
         if stops.is_empty() {
             return;
         }
-        let c = self.gstate.ctm.apply(center.x, center.y);
+        let c = self.device_matrix().apply(center.x, center.y);
         let sweep = end_angle - start_angle;
         let (x0, y0, x1, y1) = match self.gstate.clip_rect {
             Some(r) => (
@@ -409,8 +453,17 @@ impl CGContext {
         if !self.in_clip(x, y) { return; }
         let sa = (color[3] * self.gstate.alpha * coverage).clamp(0.0, 1.0);
         if sa <= 0.0 { return; }
-        let off = (y as usize) * self.bytes_per_row + (x as usize) * 4;
+        let format = self.format;
+        let off = (y as usize) * self.bytes_per_row + (x as usize) * format.bytes;
         let buf = self.pixels_mut();
+        if format != PixelFormat::RGBA {
+            let p = &mut buf[off..off + format.bytes];
+            let d = format.read(p);
+            let (inv, oa) = (1.0 - sa, sa + d[3] * (1.0 - sa));
+            let mix = |i: usize| (color[i].clamp(0.0, 1.0) * sa + d[i] * d[3] * inv) / oa;
+            format.write(p, [mix(0), mix(1), mix(2), oa]);
+            return;
+        }
         if sa >= 0.999 {
             buf[off] = (color[0].clamp(0.0, 1.0) * 255.0) as u8;
             buf[off + 1] = (color[1].clamp(0.0, 1.0) * 255.0) as u8;
@@ -437,12 +490,10 @@ impl CGContext {
 
     pub fn clear_rect(&mut self, rect: CGRect) {
         let (x0, y0, x1, y1) = self.transform_rect_bounds(rect);
-        let bpr = self.bytes_per_row;
-        let buf = self.pixels_mut();
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let off = (y as usize) * bpr + (x as usize) * 4;
-                buf[off..off + 4].copy_from_slice(&[0, 0, 0, 0]);
+        let (bpr, n) = (self.bytes_per_row, self.format.bytes);
+        if x1 > x0 {
+            for row in self.pixels_mut().chunks_mut(bpr).take(y1.max(0) as usize).skip(y0 as usize) {
+                row[x0 as usize * n..x1 as usize * n].fill(0);
             }
         }
     }
@@ -463,8 +514,8 @@ impl CGContext {
             self.fill_rect(rect);
             return;
         }
-        let (x0, y0) = self.gstate.ctm.apply(rect.origin.x, rect.origin.y);
-        let (x1, y1) = self.gstate.ctm.apply(rect.origin.x + rect.size.width, rect.origin.y + rect.size.height);
+        let (x0, y0) = self.device_matrix().apply(rect.origin.x, rect.origin.y);
+        let (x1, y1) = self.device_matrix().apply(rect.origin.x + rect.size.width, rect.origin.y + rect.size.height);
         let (lx, rx) = (x0.min(x1), x0.max(x1));
         let (ty, by) = (y0.min(y1), y0.max(y1));
         let color = self.gstate.fill_color;
@@ -507,7 +558,7 @@ impl CGContext {
 
     /// How many device pixels one unit is.
     pub fn scale(&self) -> f64 {
-        let m = &self.gstate.ctm;
+        let m = self.device_matrix();
         (m.a * m.d - m.b * m.c).abs().sqrt()
     }
 
@@ -516,9 +567,9 @@ impl CGContext {
         let mut out: Vec<Subpath> = Vec::new();
         for cmd in std::mem::take(&mut self.path) {
             match cmd {
-                PathCmd::MoveTo(x, y) => out.push(Subpath { points: vec![self.gstate.ctm.apply(x, y)], closed: false }),
+                PathCmd::MoveTo(x, y) => out.push(Subpath { points: vec![self.device_matrix().apply(x, y)], closed: false }),
                 PathCmd::LineTo(x, y) => {
-                    let p = self.gstate.ctm.apply(x, y);
+                    let p = self.device_matrix().apply(x, y);
                     match out.last_mut() {
                         // After a close, drawing goes on from the subpath's start.
                         Some(s) if s.closed => {
@@ -599,8 +650,8 @@ impl CGContext {
     }
 
     fn transform_rect_bounds(&self, rect: CGRect) -> (i32, i32, i32, i32) {
-        let (x0, y0) = self.gstate.ctm.apply(rect.origin.x, rect.origin.y);
-        let (x1, y1) = self.gstate.ctm.apply(rect.origin.x + rect.size.width, rect.origin.y + rect.size.height);
+        let (x0, y0) = self.device_matrix().apply(rect.origin.x, rect.origin.y);
+        let (x1, y1) = self.device_matrix().apply(rect.origin.x + rect.size.width, rect.origin.y + rect.size.height);
         let ix0 = (x0.min(x1).floor() as i32).max(0);
         let iy0 = (y0.min(y1).floor() as i32).max(0);
         let ix1 = (x0.max(x1).ceil() as i32).min(self.width as i32);

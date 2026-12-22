@@ -175,21 +175,8 @@ pub extern "C" fn cg_context_show_glyphs_at_positions(
     let size = if c.gstate.font_size > 0.0 { c.gstate.font_size } else { 12.0 };
     let sfnt = cg_font_sfnt(font_ptr).unwrap_or_else(crate::ct_font::default_sfnt_font);
     let scale = size / (sfnt.units_per_em.max(1) as f64);
-    let tm = c.gstate.text_matrix;
-    for i in 0..count {
-        let gid = unsafe { *glyphs.add(i) };
-        let pos = tm.apply_point(unsafe { *positions.add(i) });
-        let [x0, y0, x1, y1] = sfnt.glyph_bbox_fu(gid);
-        if x1 > x0 && y1 > y0 {
-            let r = CGRect::new(
-                pos.x + x0 as f64 * scale,
-                pos.y + y0 as f64 * scale,
-                ((x1 - x0) as f64 * scale).max(1.0),
-                ((y1 - y0) as f64 * scale).max(1.0),
-            );
-            c.fill_rect(r);
-        }
-    }
+    let (glyphs, positions) = unsafe { (std::slice::from_raw_parts(glyphs, count), std::slice::from_raw_parts(positions, count)) };
+    crate::glyphs::draw(c, &sfnt, CGAffineTransform::scale(scale, scale), glyphs, positions);
 }
 
 pub extern "C" fn cg_context_set_gray_fill_color(ctx: *mut c_void, gray: f64, alpha: f64) {
@@ -339,15 +326,7 @@ pub extern "C" fn cg_bitmap_context_create_with_data(
     _release_cb: *const c_void,
     _release_info: *mut c_void,
 ) -> *mut c_void {
-    let mut ctx = unsafe { CGContext::from_raw(data as *mut u8, width as u32, height as u32, bytes_per_row) };
-    ctx.bits_per_component = bits_per_component.max(8);
-    ctx.bits_per_pixel = if (space as usize) > 0x1000 && unsafe { (*(space as *const CGColorSpace)).components } == 1 {
-        ctx.bits_per_component
-    } else {
-        ctx.bits_per_component * 4
-    };
-    ctx.bitmap_info = bitmap_info;
-    Box::into_raw(Box::new(ctx)) as *mut c_void
+    crate::cg_bitmap_context_create(data, width, height, bits_per_component, bytes_per_row, space, bitmap_info)
 }
 
 pub extern "C" fn cg_bitmap_context_get_bits_per_component(ctx: *const c_void) -> usize {
