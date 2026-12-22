@@ -12,10 +12,13 @@ pub mod cf_overlay;
 pub mod collections;
 pub mod combine;
 pub mod concurrency;
+pub mod conformance;
+pub mod container_eq;
 pub mod data_overlay;
 pub mod developer_tools;
 pub mod demangle;
 pub mod dispatch_overlay;
+pub mod dispatch_thunks;
 pub mod foundation_overlay;
 pub mod generic_class;
 pub mod gtype;
@@ -24,10 +27,10 @@ pub mod keypath;
 pub mod metadata;
 pub mod network;
 pub mod os_overlay;
-pub mod overlays;
 pub mod protocols;
 pub mod rt;
 pub mod rtbox;
+pub mod set_ops;
 pub mod stdlib;
 pub mod stdlib_collections;
 pub mod string_overlay;
@@ -244,7 +247,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     os_overlay::register_os_overlay_symbols(syms);
     dispatch_overlay::register_dispatch_overlay_symbols(syms);
     network::register_network_overlay_symbols(syms);
-    overlays::register_combine_symbols(syms);
+    combine::register_combine_symbols(syms);
     developer_tools::register_developer_tools_symbols(syms);
     tipkit::register_tipkit_symbols(syms);
     appintents::register_appintents_symbols(syms);
@@ -265,16 +268,12 @@ mod tests {
 
     static TASK_RAN: AtomicUsize = AtomicUsize::new(0);
     static CONT_RESUMED: AtomicUsize = AtomicUsize::new(0);
-    static COMBINE_SUM: AtomicUsize = AtomicUsize::new(0);
 
     extern "C" fn test_task_fn(_ctx: *mut c_void) {
         TASK_RAN.fetch_add(1, Ordering::SeqCst);
     }
     extern "C" fn test_cont_cb(val: *mut c_void) {
         CONT_RESUMED.store(val as usize, Ordering::SeqCst);
-    }
-    extern "C" fn test_combine_cb(val: usize, _ctx: usize) {
-        COMBINE_SUM.fetch_add(val, Ordering::SeqCst);
     }
 
     #[test]
@@ -800,14 +799,6 @@ mod tests {
         assert_eq!(TASK_RAN.load(Ordering::SeqCst), 2);
 
         // Combine & SwiftUI overlays
-        let subj = overlays::combine_current_value_create(10);
-        let cancel = overlays::combine_subject_subscribe(subj, test_combine_cb, 0);
-        overlays::combine_subject_send(subj, 32);
-        assert_eq!(COMBINE_SUM.load(Ordering::SeqCst), 42);
-        overlays::combine_cancellable_release(cancel);
-        overlays::combine_subject_send(subj, 100);
-        assert_eq!(COMBINE_SUM.load(Ordering::SeqCst), 42);
-        overlays::combine_subject_release(subj);
 
     }
 

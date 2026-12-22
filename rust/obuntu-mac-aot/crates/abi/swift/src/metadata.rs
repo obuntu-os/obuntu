@@ -884,6 +884,18 @@ pub fn make_optional_metadata(wrapped: *const c_void) -> *const c_void {
     entry as *const c_void
 }
 
+/// Metadata of a runtime-defined enum `desc<key...>` with one payload case, of type `key[0]`,
+/// and one empty case: laid out like `Optional` of the payload.
+pub fn single_payload_enum_metadata(desc: *const c_void, key: &[usize]) -> *const c_void {
+    let optional = make_optional_metadata(key[0] as *const c_void);
+    let mut words = vec![0usize; 3 + key.len()];
+    words[0] = metadata_vwt(optional) as usize;
+    words[1] = KIND_ENUM;
+    words[2] = desc as usize;
+    words[3..].copy_from_slice(key);
+    unsafe { Box::leak(words.into_boxed_slice()).as_ptr().add(1) as *const c_void }
+}
+
 fn named_descriptors() -> &'static Mutex<HashMap<String, usize>> {
     static MAP: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
@@ -1083,6 +1095,16 @@ pub fn protocol_requirements_info(proto: usize) -> Option<ProtocolRequirementsIn
     Some(ProtocolRequirementsInfo { requirements: rp.requirements, assoc_names: rp.assoc_names, assoc_type_requirements })
 }
 
+/// Words in a witness table for `proto`: its conformance descriptor, then its requirements.
+pub fn witness_table_words(proto: usize) -> usize {
+    1 + unsafe { *((proto + 16) as *const u32) } as usize
+}
+
+/// Whether `meta` is `any Error`.
+pub fn is_error_existential(meta: *const c_void) -> bool {
+    lookup_existential_info(meta).is_some_and(|i| i.protocols.len() == 1 && lookup_known_protocol("s5ErrorP") == Some(i.protocols[0]))
+}
+
 /// Whether a protocol only admits classes (`AnyObject`-constrained), from its descriptor
 /// flags (`ProtocolClassConstraint` bit 16: 0 = class, 1 = any).
 pub fn protocol_is_class_bound(proto: usize) -> bool {
@@ -1101,7 +1123,10 @@ pub fn register_known_protocol(key: &str, proto: *const ProtocolDescriptor) {
 
 pub fn lookup_known_protocol(key: &str) -> Option<usize> {
     static STANDARD: std::sync::Once = std::sync::Once::new();
-    STANDARD.call_once(crate::stdlib::register_known_protocols);
+    STANDARD.call_once(|| {
+        crate::stdlib::register_known_protocols();
+        crate::stdlib_collections::ensure();
+    });
     known_protocols().lock().unwrap().get(key).copied()
 }
 
@@ -1360,7 +1385,6 @@ struct MetadataRegistry {
     assoc_types: HashMap<(usize, usize, usize), usize>,
     assoc_confs: HashMap<(usize, usize, usize), usize>,
     opaque_types: HashMap<(usize, usize, usize), usize>,
-    opaque_confs: HashMap<(usize, usize, usize), usize>,
     foreign: HashMap<usize, usize>,
     functions: HashMap<(usize, Vec<usize>, Vec<u32>, usize), usize>,
     metatypes: HashMap<usize, usize>,
@@ -1468,7 +1492,6 @@ fn meta_reg() -> &'static Mutex<MetadataRegistry> {
             assoc_types: HashMap::new(),
             assoc_confs: HashMap::new(),
             opaque_types: HashMap::new(),
-            opaque_confs: HashMap::new(),
             foreign: HashMap::new(),
             functions: HashMap::new(),
             metatypes: HashMap::new(),
@@ -1914,7 +1937,6 @@ pub(crate) fn resolve_descriptor_metadata(desc: *const c_void) -> Option<*const 
 struct ParsedGenericTypeDescriptor {
     ctx_kind: u32,
     num_fields: u32,
-    field_offset_vector_offset: u32,
     num_key_args: u16,
     pattern: *const c_void,
     instantiation_fn: usize,
@@ -1963,16 +1985,14 @@ fn parse_generic_type_descriptor(description: *const c_void) -> Option<ParsedGen
     if !is_generic || !matches!(ctx_kind, 16 | 17 | 18) {
         return None;
     }
-    let (num_fields, field_offset_vector_offset, tail_off) = match ctx_kind {
+    let (num_fields, tail_off) = match ctx_kind {
         17 => (
             unsafe { *((base + 0x14) as *const u32) },
-            unsafe { *((base + 0x18) as *const u32) },
             0x1cusize,
         ),
-        18 => (0u32, 0u32, 0x1cusize),
+        18 => (0u32, 0x1cusize),
         16 => (
             unsafe { *((base + 0x24) as *const u32) },
-            unsafe { *((base + 0x28) as *const u32) },
             0x2cusize,
         ),
         _ => return None,
@@ -2002,7 +2022,6 @@ fn parse_generic_type_descriptor(description: *const c_void) -> Option<ParsedGen
     Some(ParsedGenericTypeDescriptor {
         ctx_kind,
         num_fields,
-        field_offset_vector_offset,
         num_key_args,
         pattern,
         instantiation_fn,
@@ -2719,17 +2738,11 @@ pub extern "C" fn swift_getAssociatedConformanceWitness(
         }
     }
 
-    let mut reg = meta_reg().lock().unwrap();
-    let ptr = *reg.assoc_confs.entry(key).or_insert_with(|| {
-        let wt = Box::into_raw(Box::new([
-            assoc_conformance as usize,
-            conforming_type as usize,
-            assoc_type as usize,
-            0usize,
-        ]));
-        wt as usize
-    });
-    ptr as *const c_void
+    report_type_error(
+        "cannot prove an associated type's conformance",
+        &format!("{} of {}", crate::type_names::metadata_name(assoc_type as usize), crate::type_names::metadata_name(conforming_type as usize)),
+    );
+    std::ptr::null()
 }
 
 /// Resolves the underlying type (or conformance) `index` of a runtime-defined opaque type.
@@ -2810,11 +2823,8 @@ pub extern "C" fn swift_getOpaqueTypeMetadata2(
     if let Some(m) = opaque_type_metadata(descriptor as usize, &key_args, index) {
         return MetadataResponse { value: m as *const c_void, state: 0 };
     }
-    if trace_types() {
-        eprintln!("[types] unresolved opaque type {:#x}[{index}]", descriptor as usize);
-    }
     let arg0 = if arguments.is_null() { 0 } else { unsafe { *arguments as usize } };
-    let mut reg = meta_reg().lock().unwrap();
+    let reg = meta_reg().lock().unwrap();
     if let Some(&exact) = reg.opaque_types.get(&(descriptor as usize, index, arg0)) {
         return MetadataResponse {
             value: exact as *const c_void,
@@ -2829,16 +2839,9 @@ pub extern "C" fn swift_getOpaqueTypeMetadata2(
             };
         }
     }
-    let ptr = *reg
-        .opaque_types
-        .entry((descriptor as usize, index, arg0))
-        .or_insert_with(|| {
-            alloc_type_metadata(KIND_OPAQUE, 16, 8, descriptor, index, arg0) as usize
-        });
-    MetadataResponse {
-        value: ptr as *const c_void,
-        state: 0,
-    }
+    drop(reg);
+    report_type_error("cannot resolve opaque type", &format!("{:#x}[{index}]", descriptor as usize));
+    MetadataResponse { value: std::ptr::null(), state: 0 }
 }
 
 pub extern "C" fn swift_getOpaqueTypeMetadata(
@@ -2859,17 +2862,8 @@ pub extern "C" fn swift_getOpaqueTypeConformance2(
     if let Some(wt) = opaque_type_metadata(descriptor as usize, &key_args, index) {
         return wt as *const c_void;
     }
-    if trace_types() {
-        eprintln!("[types] unresolved opaque conformance {:#x}[{index}]", descriptor as usize);
-    }
-    let arg0 = if arguments.is_null() { 0 } else { unsafe { *arguments as usize } };
-    let key = (descriptor as usize, index, arg0);
-    let mut reg = meta_reg().lock().unwrap();
-    let ptr = *reg.opaque_confs.entry(key).or_insert_with(|| {
-        let wt = Box::into_raw(Box::new([descriptor as usize, index, arg0, 0usize]));
-        wt as usize
-    });
-    ptr as *const c_void
+    report_type_error("cannot resolve the conformance of opaque type", &format!("{:#x}[{index}]", descriptor as usize));
+    std::ptr::null()
 }
 
 pub extern "C" fn swift_getOpaqueTypeConformance(
@@ -3156,6 +3150,8 @@ pub extern "C" fn swift_getExistentialTypeMetadata(
             protos.push(unsafe { *protocols.add(i) as usize });
         }
     }
+    // `any Error` is one reference to a box that knows its type.
+    let is_error = protos.len() == 1 && lookup_known_protocol("s5ErrorP") == Some(protos[0]);
     let key = (class_constraint, superclass as usize, protos.clone());
     let mut reg = meta_reg().lock().unwrap();
     // `Any` has one metadata record, the one `_$sypN` names.
@@ -3174,7 +3170,9 @@ pub extern "C" fn swift_getExistentialTypeMetadata(
     let words = if class_constraint == 0 { 1 + tables } else { 4 + tables };
     let size = words * std::mem::size_of::<usize>();
     let proto0 = protos.first().copied().unwrap_or(0);
-    let vwt = if class_constraint == 0 {
+    let vwt = if is_error {
+        crate::value_witness::collection_vwt()
+    } else if class_constraint == 0 {
         make_class_existential_vwt(size)
     } else {
         make_opaque_existential_vwt(size)

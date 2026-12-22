@@ -1007,9 +1007,9 @@ pub fn stdlib_types() -> &'static StdlibTypes {
         t_selector: make_stdlib_type("10ObjectiveC8SelectorV", "Selector", KIND_STRUCT, 8, 8),
         t_objc_bool: make_stdlib_type("10ObjectiveC8ObjCBoolV", "ObjCBool", KIND_STRUCT, 1, 1),
         p_error: alloc_protocol_descriptor("Error", 3),
-        p_hashable: alloc_protocol_descriptor("Hashable", 3),
+        p_hashable: alloc_protocol_descriptor("Hashable", 4),
         p_equatable: alloc_protocol_descriptor("Equatable", 1),
-        p_comparable: alloc_protocol_descriptor("Comparable", 4),
+        p_comparable: alloc_protocol_descriptor("Comparable", 5),
         p_custom_string: alloc_protocol_descriptor("CustomStringConvertible", 1),
         p_codable: alloc_protocol_descriptor("Codable", 2),
         p_encodable: alloc_protocol_descriptor("Encodable", 1),
@@ -1492,7 +1492,7 @@ crate::swift_entry!(swiftcc_set_algebra_init_seq, swiftcc_set_algebra_init_seq_i
 /// `Result<Success, Failure>`: a generic enum whose two cases carry `Success` and
 /// `Failure`. Its metadata is built at run time like any generic multi-payload enum
 /// (payload area, then a tag byte), which is the layout generic code agrees on.
-fn result_descriptor() -> usize {
+pub(crate) fn result_descriptor() -> usize {
     static D: OnceLock<usize> = OnceLock::new();
     *D.get_or_init(|| {
         fn instantiate(desc: *const c_void, args: &[usize]) -> *const c_void {
@@ -1527,10 +1527,6 @@ pub fn register_stdlib_symbols(syms: &mut HashMap<&'static str, usize>) {
     let st = stdlib_types();
     syms.insert("_$ss6ResultOMn", result_descriptor());
     register_known_protocols();
-    crate::metadata::register_known_protocol(
-        "7Combine16ObservableObjectP",
-        crate::combine::combine_types().p_observable_object,
-    );
 
     // Empty collection singletons
     let arr_s = empty_array_storage_ptr() as usize;

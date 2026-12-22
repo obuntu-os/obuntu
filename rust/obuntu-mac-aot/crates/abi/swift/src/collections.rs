@@ -1197,6 +1197,16 @@ fn ensure_writable_array_storage(
     (new_obj as *mut u8, old_count)
 }
 
+/// Appends the element at `element` (taken) to the `[Element]` at `array`.
+pub fn array_append(array: u64, element: u64, element_type: *const c_void) {
+    let stride = metadata_stride(element_type);
+    let (storage, count) = ensure_writable_array_storage(array as *mut u64, 1, stride);
+    unsafe {
+        std::ptr::copy_nonoverlapping(element as *const u8, storage.add(0x20 + count * stride), metadata_size(element_type));
+        *(storage.add(0x10) as *mut usize) = count + 1;
+    }
+}
+
 /// `Array<Element>.append(_ newElement: __owned Element)` (`_$sSa6appendyyxnF`)
 /// `r13`/`x20` = `*mut Array` (inout `_storage` word), `arg(0)` = `*const Element`,
 /// `arg(1)` = `Element` or `Array<Element>` metadata.
@@ -2284,7 +2294,7 @@ mod tests {
         swift_release(slot as *mut SwiftHeapObject);
 
         // 2. Overlay KIND_CLASS metadata MUST have 8B class VWT with extra_inhabitant_count == 0x7fffffff
-        let canc_meta = crate::combine::combine_types().t_any_cancellable.meta;
+        let canc_meta = crate::combine::subscribers::cancellable_type() as *const c_void;
         assert_eq!(metadata_size(canc_meta), 8);
         assert_eq!(metadata_extra_inhabitants(canc_meta), 0x7fff_ffff);
         assert_eq!(metadata_size(make_optional_metadata(canc_meta)), 8);

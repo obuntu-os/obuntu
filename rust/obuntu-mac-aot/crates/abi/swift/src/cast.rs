@@ -4,7 +4,7 @@ use crate::concurrency::{swift_getObjectType, SWIFT_ISA_MASK};
 use crate::heap::{swift_allocObject, swift_release, swift_retain, SwiftHeapObject};
 use crate::metadata::{
     generic_type_num_key_args, lookup_existential_info, metadata_align, metadata_is_non_inline,
-    metadata_kind, metadata_size, swift_conformsToProtocol, swift_getEnumTagSinglePayloadGeneric,
+    metadata_kind, metadata_size, swift_conformsToProtocol,
     swift_getObjCClassFromMetadata, swift_storeEnumTagSinglePayloadGeneric, vwt_copy_or_take,
     vwt_destroy_value, KIND_CLASS, KIND_ENUM, KIND_EXISTENTIAL, KIND_OBJC_CLASS_WRAPPER,
     KIND_OPTIONAL, KIND_STRUCT,
@@ -92,12 +92,12 @@ pub extern "C" fn swift_dynamicCast(
         if src_inner.is_null() || src_inner == src_type {
             return fail();
         }
-        let is_none = swift_getEnumTagSinglePayloadGeneric(src, 1, src_inner, None) != 0;
+        let is_none = crate::metadata::value_enum_tag_single_payload(src_inner, src as *const u8, 1) != 0;
         if is_none {
             if dst_kind == KIND_OPTIONAL {
                 let dst_inner = unsafe { *((target_type as *const usize).add(2)) as *const c_void };
                 if !dst_inner.is_null() {
-                    swift_storeEnumTagSinglePayloadGeneric(dest, 1, 1, dst_inner, None);
+                    crate::metadata::value_store_enum_tag_single_payload(dst_inner, dest as *mut u8, 1, 1);
                     return true;
                 }
             }
@@ -108,6 +108,24 @@ pub extern "C" fn swift_dynamicCast(
 
     // 1. Unwrap source existential (`Any` / `any Protocol`) and cast its dynamic concrete value
     if src_kind == KIND_EXISTENTIAL {
+        if crate::metadata::is_error_existential(src_type) {
+            // The value stays in its box, which other references may share: copy it out.
+            let err = unsafe { *(src as *const *mut c_void) };
+            if err.is_null() {
+                return fail();
+            }
+            let mut scratch = std::ptr::null_mut();
+            let mut v = std::mem::MaybeUninit::<crate::stdlib::ErrorValueResult>::uninit();
+            crate::stdlib::swift_getErrorValue(err, &mut scratch, v.as_mut_ptr());
+            let v = unsafe { v.assume_init() };
+            if v.type_meta == src_type || !swift_dynamicCast(dest, v.value, v.type_meta, target_type, flags & !0x6) {
+                return fail();
+            }
+            if take_on_success {
+                vwt_destroy_value(src, src_type);
+            }
+            return true;
+        }
         let is_class_bound = lookup_existential_info(src_type)
             .is_some_and(|info| info.class_constraint == 0);
         if is_class_bound {
