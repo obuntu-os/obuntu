@@ -1,8 +1,8 @@
-//! Apple `.dmg` extractor: UDIF (`koly` + XML `blkx`/`mish` zlib/bzip2/xz/raw chunks),
+//! Apple `.dmg` extractor: UDIF (`koly` + XML `blkx`/`mish` zlib/bzip2/LZFSE/xz/raw chunks),
 //! GPT / Apple Partition Map scanning, HFS+ B-tree + `decmpfs` extraction, and APFS NXSB detection/extraction.
 
 use crate::compress::{decompress_bzip2, decompress_xz, decompress_zlib};
-use crate::safe_write_entry;
+use crate::{lzfse, safe_write_entry};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -111,6 +111,7 @@ pub fn udif_to_raw(dmg_path: &Path, raw_out: &Path) -> Result<usize, String> {
                 1 => raw_chunk,
                 0x8000_0005 => decompress_zlib(&raw_chunk)?,
                 0x8000_0006 => decompress_bzip2(&raw_chunk)?,
+                0x8000_0007 => lzfse::decompress(&raw_chunk).ok_or("damaged LZFSE chunk")?,
                 0x8000_0008 => decompress_xz(&raw_chunk)?,
                 other => return Err(format!("unsupported UDIF chunk type {other:#x}")),
             };
@@ -428,4 +429,52 @@ fn extract_apfs_container(raw_path: &Path, base: u64, out_dir: &Path) -> Result<
     Err(format!(
         "APFS container (block_size={block_size}, blocks={block_count}) requires `7zz`/`7z` or `apfs-fuse` for full volume extraction"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A UDIF image holding one 512-byte sector as a chunk of the given type.
+    fn image(kind: u32, chunk: &[u8]) -> Vec<u8> {
+        let mut mish = vec![0u8; 204 + 2 * 40];
+        mish[..4].copy_from_slice(b"mish");
+        mish[200..204].copy_from_slice(&2u32.to_be_bytes());
+        mish[204..208].copy_from_slice(&kind.to_be_bytes());
+        mish[220..228].copy_from_slice(&1u64.to_be_bytes());
+        mish[236..244].copy_from_slice(&(chunk.len() as u64).to_be_bytes());
+        mish[244..248].copy_from_slice(&u32::MAX.to_be_bytes());
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut base64 = String::new();
+        for three in mish.chunks(3) {
+            let n = three.iter().enumerate().fold(0u32, |n, (i, &b)| n | (b as u32) << (16 - 8 * i));
+            base64.extend((0..=three.len()).map(|i| alphabet[(n >> (18 - 6 * i) & 63) as usize] as char));
+        }
+        let xml = format!("<data>{base64}</data>");
+        let mut file = chunk.to_vec();
+        let xml_at = file.len() as u64;
+        file.extend_from_slice(xml.as_bytes());
+        let mut koly = [0u8; 512];
+        koly[..4].copy_from_slice(b"koly");
+        koly[216..224].copy_from_slice(&xml_at.to_be_bytes());
+        koly[224..232].copy_from_slice(&(xml.len() as u64).to_be_bytes());
+        file.extend_from_slice(&koly);
+        file
+    }
+
+    #[test]
+    fn expands_an_lzfse_chunk() {
+        let sector: Vec<u8> = (0..512).map(|i| (i % 7) as u8).collect();
+        // An uncompressed LZFSE block, which is a whole valid stream.
+        let chunk = [&b"bvx-"[..], &512u32.to_le_bytes(), &sector, b"bvx$"].concat();
+        let dir = std::env::temp_dir().join(format!("obuntu-dmg-lzfse-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (dmg, raw) = (dir.join("a.dmg"), dir.join("a.img"));
+        fs::write(&dmg, image(0x8000_0007, &chunk)).unwrap();
+        udif_to_raw(&dmg, &raw).unwrap();
+        assert_eq!(fs::read(&raw).unwrap(), sector);
+        fs::write(&dmg, image(0x8000_0007, &chunk[..100])).unwrap();
+        assert!(udif_to_raw(&dmg, &raw).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
