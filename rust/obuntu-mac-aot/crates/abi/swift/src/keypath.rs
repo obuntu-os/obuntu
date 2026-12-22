@@ -447,6 +447,10 @@ fn read_component(r: &mut Reader, base: u64, env: &Env) -> Body {
     }
 }
 
+/// The property descriptor (`…vpMV`) of a property whose module adds nothing to what its users
+/// compiled: they reach it through its accessors.
+pub static PLAIN_PROPERTY: u32 = 0;
+
 /// A property of another module. Its property descriptor says how to reach it; when there is
 /// none, or it leaves that to the user, the component compiled into the pattern does.
 fn external(header: u32, r: &mut Reader, base: u64, env: &Env) -> Body {

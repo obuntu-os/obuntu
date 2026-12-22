@@ -723,41 +723,10 @@ extern "C" fn body_data_count(f: &mut SwiftFrame) {
     f.ret1(dispatch_data_get_size(d) as u64);
 }
 
-// --- DispatchQueue Combine Scheduler ---
+// --- DispatchQueue.SchedulerTimeType (scheduling itself is in `combine::time`) ---
 
 extern "C" fn body_sched_time_init(f: &mut SwiftFrame) {
     f.write_indirect_u64(rd64(f.arg(0)));
-}
-
-extern "C" fn body_stride_int<const UNIT: i64>(f: &mut SwiftFrame) {
-    f.write_indirect_u64((f.arg(0) as i64).saturating_mul(UNIT) as u64);
-}
-
-extern "C" fn body_stride_double(f: &mut SwiftFrame) {
-    let ns = seconds_to_ns(f.f64_arg(0)).unwrap_or(i64::MAX);
-    f.write_indirect_u64(ns as u64);
-}
-
-extern "C" fn body_sched_min_tolerance(f: &mut SwiftFrame) {
-    f.write_indirect_u64(0);
-}
-
-extern "C" fn body_sched_schedule_now(f: &mut SwiftFrame) {
-    #[cfg(target_arch = "x86_64")]
-    {
-        let func = f.arg(1);
-        let ctx = f.arg(2);
-        crate::swiftcc::call_swift_closure(func, ctx, 0, 0);
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = f;
-}
-
-extern "C" fn body_sched_schedule_after(_f: &mut SwiftFrame) {}
-
-extern "C" fn body_sched_schedule_interval(f: &mut SwiftFrame) {
-    let cancel = crate::overlays::combine_cancellable_cancel as *const () as u64;
-    f.ret1(cancel);
 }
 
 // --- x86_64 `swiftcc` Assembly Entries ---
@@ -876,22 +845,6 @@ crate::swift_entry!(obuntu_aot_ddata_empty, body_data_empty);
 crate::swift_entry!(obuntu_aot_ddata_count, body_data_count);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_dsched_time, body_sched_time_init);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_dstride_s, body_stride_int::<1_000_000_000>);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_dstride_ms, body_stride_int::<1_000_000>);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_dstride_ns, body_stride_int::<1>);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_dstride_dbl, body_stride_double);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_dsched_tol, body_sched_min_tolerance);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_dsched_now, body_sched_schedule_now);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_dsched_after, body_sched_schedule_after);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_dsched_int, body_sched_schedule_interval);
 
 fn make_conf_stub(tag: usize, desc: *const NominalTypeDescriptor) -> usize {
     Box::into_raw(Box::new([tag, desc as usize, 0usize, 0usize])) as usize
@@ -974,7 +927,7 @@ pub fn register_dispatch_overlay_symbols(syms: &mut HashMap<&'static str, usize>
     }
 
     // Protocol conformance descriptors (*Mc)
-    static CONFS: OnceLock<[usize; 11]> = OnceLock::new();
+    static CONFS: OnceLock<[usize; 6]> = OnceLock::new();
     let confs = CONFS.get_or_init(|| [
         make_conf_stub(1, dt.t_time_interval.desc),
         make_conf_stub(2, dt.t_work_item_flags.desc),
@@ -982,11 +935,6 @@ pub fn register_dispatch_overlay_symbols(syms: &mut HashMap<&'static str, usize>
         make_conf_stub(4, dt.t_serial_attributes.desc),
         make_conf_stub(5, dt.t_timer_flags.desc),
         make_conf_stub(6, dt.t_fs_event.desc),
-        make_conf_stub(7, dt.t_scheduler_time.desc),
-        make_conf_stub(8, dt.t_scheduler_stride.desc),
-        make_conf_stub(9, dt.t_scheduler_stride.desc),
-        make_conf_stub(10, dt.t_scheduler_stride.desc),
-        make_conf_stub(11, dt.t_queue_attributes.desc),
     ]);
     let conf_entries: &[(&'static str, usize)] = &[
         ("_$s8Dispatch0A12TimeIntervalOSQAAMc", confs[0]),
@@ -995,11 +943,6 @@ pub fn register_dispatch_overlay_symbols(syms: &mut HashMap<&'static str, usize>
         ("_$sSo24OS_dispatch_queue_serialC8DispatchE10AttributesVs10SetAlgebraACMc", confs[3]),
         ("_$sSo18OS_dispatch_sourceC8DispatchE10TimerFlagsVs10SetAlgebraACMc", confs[4]),
         ("_$sSo18OS_dispatch_sourceC8DispatchE15FileSystemEventVs10SetAlgebraACMc", confs[5]),
-        ("_$sSo17OS_dispatch_queueC8DispatchE17SchedulerTimeTypeVSxACMc", confs[6]),
-        ("_$sSo17OS_dispatch_queueC8DispatchE17SchedulerTimeTypeV6StrideVSLACMc", confs[7]),
-        ("_$sSo17OS_dispatch_queueC8DispatchE17SchedulerTimeTypeV6StrideVs18AdditiveArithmeticACMc", confs[8]),
-        ("_$sSo17OS_dispatch_queueC8DispatchE17SchedulerTimeTypeV6StrideV7Combine0eF19IntervalConvertibleACMc", confs[9]),
-        ("_$sSo17OS_dispatch_queueC7Combine9Scheduler8DispatchMc", confs[10]),
     ];
     for &(k, v) in conf_entries {
         syms.insert(k, v);
@@ -1075,17 +1018,7 @@ pub fn register_dispatch_overlay_symbols(syms: &mut HashMap<&'static str, usize>
         ("_$s8Dispatch0A4DataV5emptyACvgZ", crate::swift_entry_addr!(obuntu_aot_ddata_empty)),
         ("_$s8Dispatch0A4DataV5countSivg", crate::swift_entry_addr!(obuntu_aot_ddata_count)),
         // Combine Scheduler on DispatchQueue
-        ("_$sSo17OS_dispatch_queueC8DispatchE3nowAbCE17SchedulerTimeTypeVvg", crate::swift_entry_addr!(obuntu_aot_dtime_now)),
-        ("_$sSo17OS_dispatch_queueC8DispatchE16minimumToleranceAbCE17SchedulerTimeTypeV6StrideVvg", crate::swift_entry_addr!(obuntu_aot_dsched_tol)),
         ("_$sSo17OS_dispatch_queueC8DispatchE17SchedulerTimeTypeVyAeC0dF0VcfC", crate::swift_entry_addr!(obuntu_aot_dsched_time)),
-        ("_$sSo17OS_dispatch_queueC8DispatchE17SchedulerTimeTypeV6StrideV7secondsyAGSiFZ", crate::swift_entry_addr!(obuntu_aot_dstride_s)),
-        ("_$sSo17OS_dispatch_queueC8DispatchE17SchedulerTimeTypeV6StrideV7secondsyAGSdFZ", crate::swift_entry_addr!(obuntu_aot_dstride_dbl)),
-        ("_$sSo17OS_dispatch_queueC8DispatchE17SchedulerTimeTypeV6StrideV12millisecondsyAGSiFZ", crate::swift_entry_addr!(obuntu_aot_dstride_ms)),
-        ("_$sSo17OS_dispatch_queueC8DispatchE17SchedulerTimeTypeV6StrideV14integerLiteralAGSi_tcfC", crate::swift_entry_addr!(obuntu_aot_dstride_ns)),
-        ("_$sSo17OS_dispatch_queueC8DispatchE17SchedulerTimeTypeV6StrideV12floatLiteralAGSd_tcfC", crate::swift_entry_addr!(obuntu_aot_dstride_dbl)),
-        ("_$sSo17OS_dispatch_queueC8DispatchE8schedule7options_yAbCE16SchedulerOptionsVSg_yyctF", crate::swift_entry_addr!(obuntu_aot_dsched_now)),
-        ("_$sSo17OS_dispatch_queueC8DispatchE8schedule5after9tolerance7options_yAbCE17SchedulerTimeTypeV_AI6StrideVAbCE0I7OptionsVSgyyctF", crate::swift_entry_addr!(obuntu_aot_dsched_after)),
-        ("_$sSo17OS_dispatch_queueC8DispatchE8schedule5after8interval9tolerance7options_7Combine11Cancellable_pAbCE17SchedulerTimeTypeV_AL6StrideVAnbCE0L7OptionsVSgyyctF", crate::swift_entry_addr!(obuntu_aot_dsched_int)),
     ];
 
     #[cfg(not(target_arch = "x86_64"))]

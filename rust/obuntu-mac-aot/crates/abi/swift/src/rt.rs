@@ -101,6 +101,7 @@ pub fn generic_arg(md: u64, i: usize) -> u64 {
     rd64(metadata::generic_args_ptr_for_metadata(md as *const c_void) as u64 + 8 * i as u64)
 }
 pub fn known_type(key: &str) -> u64 {
+    crate::stdlib::stdlib_types();
     match metadata::lookup_known_mangled_type(key) {
         Some(m) => m as u64,
         None => fatal(&format!("the runtime has no type {key}")),
@@ -118,6 +119,44 @@ pub fn type_name(md: u64) -> String {
 /// The witness table proving `ty: proto`, or 0.
 pub fn conforms(ty: u64, proto: u64) -> u64 {
     metadata::swift_conformsToProtocol(ty as *const c_void, proto as *const c_void) as u64
+}
+
+pub fn tuple(types: &[u64]) -> u64 {
+    let types: Vec<usize> = types.iter().map(|&t| t as usize).collect();
+    crate::tuple_meta::tuple_metadata(&types) as u64
+}
+/// Offset of element `i` of tuple type `md`.
+pub fn tuple_offset(md: u64, i: usize) -> u64 {
+    rd64(md + 32 + 16 * i as u64)
+}
+pub fn array_of(t: u64) -> u64 {
+    crate::stdlib::ma_array(0, t as *const c_void).value as u64
+}
+/// `Result<success, failure>`.
+pub fn result_of(success: u64, failure: u64) -> u64 {
+    let args = [success, failure];
+    let desc = crate::stdlib::result_descriptor() as *const c_void;
+    metadata::swift_getGenericMetadata(0, args.as_ptr() as *const *const c_void, desc).value as u64
+}
+
+/// `getEnumTag`: the case of the enum value at `p`.
+pub fn enum_case(md: u64, p: u64) -> u32 {
+    metadata::value_enum_tag(md as *const c_void, p as *const u8)
+}
+/// Turns the enum value at `p` into its payload.
+pub fn enum_project(md: u64, p: u64) {
+    if let Some(v) = witness_table(md) {
+        metadata::invoke_generic_callback(v.destructive_project_enum_data as usize, p as usize, md as usize, 0);
+    }
+}
+/// Turns the payload at `p` into enum case `case`.
+pub fn enum_inject(md: u64, p: u64, case: u32) {
+    if let Some(v) = witness_table(md) {
+        metadata::invoke_generic_callback(v.destructive_inject_enum_tag as usize, p as usize, case as usize, md as usize);
+    }
+}
+fn witness_table(md: u64) -> Option<&'static metadata::ValueWitnessTable> {
+    unsafe { metadata::metadata_vwt(md as *const c_void).as_ref() }
 }
 
 // --- Memory and references ---
