@@ -4,6 +4,7 @@
 //! seed; the base address is the shared mapping and remains valid until the last
 //! CFRelease. Plane 0 is the whole buffer.
 
+use crate::frameworks::corefoundation::cf::bridge;
 use crate::frameworks::corefoundation::cf::sec_bridge as cf;
 use crate::frameworks::corefoundation::cf::external::{self, ExtObj, VTable, TID_IOSURFACE};
 use crate::frameworks::corefoundation::cf::CFTypeRef;
@@ -27,6 +28,12 @@ const MAP_SHARED: i32 = 1;
 const MAX_PLANES: usize = 4;
 const META_SIZE: usize = 256;
 const SEED_OFF_IN_META: usize = 56;
+/// How many times the surface is marked in use, over all processes that have it.
+const USE_OFF_IN_META: usize = 60;
+/// Room before the metadata for the values attached to the surface: lock, sequence
+/// number, length, then a binary property list.
+const VALUES_SIZE: usize = 16 << 10;
+const VALUES_HEAD: usize = 16;
 
 #[derive(Clone, Copy, Default)]
 struct PlaneInfo {
@@ -52,10 +59,11 @@ struct Surface {
     plane_count: usize,
     id: u32,
     seed: AtomicU32,
-    use_count: AtomicU32,
     /// Another process has (or may have) this surface too.
     shared: AtomicBool,
     values: Mutex<Vec<(String, CFTypeRef)>>,
+    /// The shared sequence number `values` was last read from or written as.
+    values_seq: AtomicU32,
 }
 unsafe impl Send for Surface {}
 unsafe impl Sync for Surface {}
@@ -169,7 +177,7 @@ fn make_with_planes(
             len = p_end;
         }
     }
-    let meta_off = (len + 63) & !63;
+    let meta_off = ((len + 63) & !63) + VALUES_SIZE;
     let total = meta_off + META_SIZE;
     let fd = unsafe { memfd_create(b"iosurface\0".as_ptr() as *const i8, MFD_CLOEXEC) };
     if fd < 0 || unsafe { ftruncate(fd, total as i64) } != 0 {
@@ -220,9 +228,9 @@ fn make_with_planes(
         plane_count: pc,
         id,
         seed: AtomicU32::new(1),
-        use_count: AtomicU32::new(0),
         shared: AtomicBool::new(false),
         values: Mutex::new(Vec::new()),
+        values_seq: AtomicU32::new(0),
     };
     let obj = external::alloc(TID_IOSURFACE, &VT, surf);
     if let Some(s) = get(obj) {
@@ -287,7 +295,94 @@ unsafe extern "C" fn io_surface_create(props: CFTypeRef) -> CFTypeRef {
     }
     make_with_planes(width, height, bpe, bpr, format, alloc_size, planes, plane_count)
 }
+/// The shared copy of the attached values, locked against other processes.
+struct SharedValues<'a> {
+    lock: &'a AtomicU32,
+    at: *mut u8,
+}
+impl Drop for SharedValues<'_> {
+    fn drop(&mut self) {
+        self.lock.store(0, Ordering::Release);
+    }
+}
+impl SharedValues<'_> {
+    fn word(&self, i: usize) -> &AtomicU32 {
+        unsafe { &*(self.at.add(i * 4) as *const AtomicU32) }
+    }
+}
+
 impl Surface {
+    fn use_count(&self) -> &AtomicU32 {
+        unsafe { &*(self.ptr.add(self.meta_off + USE_OFF_IN_META) as *const AtomicU32) }
+    }
+    fn shared_values(&self) -> SharedValues<'_> {
+        let at = unsafe { self.ptr.add(self.meta_off - VALUES_SIZE) };
+        let lock = unsafe { &*(at as *const AtomicU32) };
+        let start = std::time::Instant::now();
+        while lock.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_err() {
+            // Held for microseconds; a holder that takes this long has died.
+            if start.elapsed() > std::time::Duration::from_millis(50) {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        SharedValues { lock, at }
+    }
+    /// Take over what another process has attached since the last look.
+    fn read_values(&self, vals: &mut Vec<(String, CFTypeRef)>) {
+        if !self.shared.load(Ordering::Acquire) {
+            return;
+        }
+        let sh = self.shared_values();
+        let seq = sh.word(1).load(Ordering::Acquire);
+        if seq == self.values_seq.load(Ordering::Acquire) {
+            return;
+        }
+        let n = (sh.word(2).load(Ordering::Acquire) as usize).min(VALUES_SIZE - VALUES_HEAD);
+        let bytes = unsafe { std::slice::from_raw_parts(sh.at.add(VALUES_HEAD), n) }.to_vec();
+        drop(sh);
+        let data = bridge::data_new(&bytes, false);
+        let dict = bridge::plist_read(data, false);
+        cf::drop_cf(data);
+        for (_, v) in vals.drain(..) {
+            cf::drop_cf(v);
+        }
+        for (k, v) in bridge::dict_pairs(dict) {
+            if let Some(name) = cf::str_get(k) {
+                vals.push((name, cf::keep(v)));
+            }
+        }
+        cf::drop_cf(dict);
+        self.values_seq.store(seq, Ordering::Release);
+    }
+    fn write_values(&self, vals: &[(String, CFTypeRef)]) {
+        if !self.shared.load(Ordering::Acquire) {
+            return;
+        }
+        // Values that are not property lists have no meaning in another process.
+        let encode = |vals: &[&(String, CFTypeRef)]| {
+            let ks: Vec<CFTypeRef> = vals.iter().map(|(k, _)| cf::str_new(k)).collect();
+            let vs: Vec<CFTypeRef> = vals.iter().map(|(_, v)| *v).collect();
+            let d = bridge::dict_from(&ks, &vs, false);
+            ks.into_iter().for_each(cf::drop_cf);
+            let data = bridge::plist_write(d, bridge::PLIST_BINARY);
+            cf::drop_cf(d);
+            let bytes = bridge::data_bytes(data);
+            cf::drop_cf(data);
+            bytes
+        };
+        let all: Vec<_> = vals.iter().collect();
+        let bytes = encode(&all).or_else(|| encode(&all.into_iter().filter(|v| encode(&[*v]).is_some()).collect::<Vec<_>>()));
+        let Some(bytes) = bytes.filter(|b| b.len() <= VALUES_SIZE - VALUES_HEAD) else {
+            eprintln!("obuntu-mac: values attached to IOSurface {} are too large to share", self.id);
+            return;
+        };
+        let sh = self.shared_values();
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), sh.at.add(VALUES_HEAD), bytes.len()) };
+        sh.word(2).store(bytes.len() as u32, Ordering::Release);
+        let seq = sh.word(1).fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        self.values_seq.store(seq, Ordering::Release);
+    }
     fn shared_seed(&self) -> Option<&AtomicU32> {
         if self.ptr.is_null() {
             return None;
@@ -434,7 +529,9 @@ unsafe extern "C" fn io_surface_lookup(id: u32) -> CFTypeRef {
 }
 unsafe extern "C" fn io_surface_mach_port(buf: CFTypeRef) -> u32 {
     let Some(s) = get(buf) else { return 0 };
-    s.shared.store(true, Ordering::Release);
+    if !s.shared.swap(true, Ordering::AcqRel) {
+        s.write_values(&s.values.lock().unwrap_or_else(|e| e.into_inner()));
+    }
     if crate::frameworks::ipc::ensure() {
         if let Ok(port) = crate::frameworks::ipc::create_mem_entry(s.fd, (s.meta_off + META_SIZE) as u64, 3) {
             if std::env::var_os("OBUNTU_MAC_CA").is_some() {
@@ -473,7 +570,7 @@ unsafe extern "C" fn io_surface_lookup_port(port: u32) -> CFTypeRef {
                             size: u64::from_le_bytes(meta[base + 40..base + 48].try_into().unwrap()) as usize,
                         };
                     }
-                    if width > 0 && height > 0 && len > 0 && len <= meta_off {
+                    if width > 0 && height > 0 && len > 0 && len + VALUES_SIZE <= meta_off {
                         // Reuse an existing live mapping for the exact same global IOSurfaceID
                         // (same dimensions + format) so repeated Mach-port lookups do not leak
                         // duplicate mmaps/fds or create duplicate LIVE entries.
@@ -512,9 +609,9 @@ unsafe extern "C" fn io_surface_lookup_port(port: u32) -> CFTypeRef {
                                 plane_count,
                                 id,
                                 seed: AtomicU32::new(1),
-                                use_count: AtomicU32::new(0),
                                 shared: AtomicBool::new(true),
                                 values: Mutex::new(Vec::new()),
+                                values_seq: AtomicU32::new(0),
                             };
                             let obj = external::alloc(TID_IOSURFACE, &VT, surf);
                             if let Some(s) = get(obj) {
@@ -538,19 +635,16 @@ unsafe extern "C" fn io_surface_lookup_port(port: u32) -> CFTypeRef {
 }
 unsafe extern "C" fn io_surface_inc(buf: CFTypeRef) {
     if let Some(s) = get(buf) {
-        s.use_count.fetch_add(1, Ordering::Relaxed);
+        s.use_count().fetch_add(1, Ordering::AcqRel);
     }
 }
 unsafe extern "C" fn io_surface_dec(buf: CFTypeRef) {
     if let Some(s) = get(buf) {
-        let v = s.use_count.load(Ordering::Relaxed);
-        if v > 0 {
-            s.use_count.store(v - 1, Ordering::Relaxed);
-        }
+        let _ = s.use_count().fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
     }
 }
 unsafe extern "C" fn io_surface_in_use(buf: CFTypeRef) -> u8 {
-    u8::from(get(buf).map(|s| s.use_count.load(Ordering::Relaxed) > 0).unwrap_or(false))
+    u8::from(get(buf).map(|s| s.use_count().load(Ordering::Acquire) > 0).unwrap_or(false))
 }
 unsafe extern "C" fn io_surface_set_purgeable(_buf: CFTypeRef, _state: u32, _old: *mut u32) -> i32 {
     0
@@ -559,11 +653,13 @@ unsafe extern "C" fn io_surface_set_value(buf: CFTypeRef, key: CFTypeRef, value:
     let Some(s) = get(buf) else { return };
     let Some(name) = cf::str_get(key) else { return };
     let mut vals = s.values.lock().unwrap_or_else(|e| e.into_inner());
+    s.read_values(&mut vals);
     if let Some((_, old)) = vals.iter().find(|(k, _)| k == &name) {
         cf::drop_cf(*old);
     }
     vals.retain(|(k, _)| k != &name);
     vals.push((name, cf::keep(value)));
+    s.write_values(&vals);
 }
 unsafe extern "C" fn io_surface_set_values(buf: CFTypeRef, dict: CFTypeRef) {
     if buf.is_null() || dict.is_null() { return; }
@@ -574,12 +670,14 @@ unsafe extern "C" fn io_surface_set_values(buf: CFTypeRef, dict: CFTypeRef) {
 unsafe extern "C" fn io_surface_copy_value(buf: CFTypeRef, key: CFTypeRef) -> CFTypeRef {
     let Some(s) = get(buf) else { return std::ptr::null() };
     let Some(name) = cf::str_get(key) else { return std::ptr::null() };
-    let vals = s.values.lock().unwrap_or_else(|e| e.into_inner());
+    let mut vals = s.values.lock().unwrap_or_else(|e| e.into_inner());
+    s.read_values(&mut vals);
     vals.iter().find(|(k, _)| k == &name).map(|(_, v)| cf::keep(*v)).unwrap_or(std::ptr::null())
 }
 unsafe extern "C" fn io_surface_copy_all_values(buf: CFTypeRef) -> CFTypeRef {
     let Some(s) = get(buf) else { return std::ptr::null() };
-    let vals = s.values.lock().unwrap_or_else(|e| e.into_inner());
+    let mut vals = s.values.lock().unwrap_or_else(|e| e.into_inner());
+    s.read_values(&mut vals);
     let ks: Vec<CFTypeRef> = vals.iter().map(|(k, _)| cf::str_new(k)).collect();
     let vs: Vec<CFTypeRef> = vals.iter().map(|(_, v)| *v).collect();
     let d = crate::frameworks::corefoundation::cf::bridge::dict_from(&ks, &vs, false);
@@ -592,10 +690,12 @@ unsafe extern "C" fn io_surface_remove_value(buf: CFTypeRef, key: CFTypeRef) {
     let Some(s) = get(buf) else { return };
     let Some(name) = cf::str_get(key) else { return };
     let mut vals = s.values.lock().unwrap_or_else(|e| e.into_inner());
+    s.read_values(&mut vals);
     let old: Vec<_> = vals.drain(..).collect();
     for (k, v) in old {
         if k == name { cf::drop_cf(v); } else { vals.push((k, v)); }
     }
+    s.write_values(&vals);
 }
 unsafe extern "C" fn io_surface_align(prop: CFTypeRef, value: usize) -> usize {
     let name = cf::str_get(prop).unwrap_or_default();
@@ -736,6 +836,57 @@ mod tests {
         let again = unsafe { io_surface_lookup(id) };
         assert_eq!(again, s);
         cf::drop_cf(again);
+        cf::drop_cf(s);
+    }
+
+    /// A second mapping of the same memory, as another process has it.
+    fn other_process_copy(s: CFTypeRef) -> CFTypeRef {
+        let port = unsafe { io_surface_mach_port(s) };
+        let live = std::mem::take(&mut *LIVE.lock().unwrap());
+        let other = unsafe { io_surface_lookup_port(port) };
+        LIVE.lock().unwrap().extend(live);
+        assert!(!other.is_null() && other != s);
+        other
+    }
+
+    #[test]
+    fn attached_values_and_use_counts_reach_other_processes() {
+        let s = make(8, 4, 4, 0, 0x42475241);
+        let set = |s, k: &str, v: i64| unsafe {
+            let (k, v) = (cf::str_new(k), bridge::num_i64(v));
+            io_surface_set_value(s, k, v);
+            cf::drop_cf(k);
+            cf::drop_cf(v);
+        };
+        let read = |s, k: &str| unsafe {
+            let k = cf::str_new(k);
+            let v = io_surface_copy_value(s, k);
+            cf::drop_cf(k);
+            let n = cf::as_i64(v);
+            cf::drop_cf(v);
+            n
+        };
+        set(s, "before", 1);
+        let o = other_process_copy(s);
+        assert_eq!(read(o, "before"), Some(1));
+        set(s, "zOrder", -1);
+        set(s, "before", 2);
+        assert_eq!((read(o, "zOrder"), read(o, "before")), (Some(-1), Some(2)));
+        set(o, "back", 7);
+        assert_eq!((read(s, "back"), read(s, "zOrder")), (Some(7), Some(-1)));
+        unsafe {
+            let k = cf::str_new("zOrder");
+            io_surface_remove_value(o, k);
+            cf::drop_cf(k);
+            assert_eq!(read(s, "zOrder"), None);
+            assert_eq!(io_surface_in_use(s), 0);
+            io_surface_inc(o);
+            assert_eq!(io_surface_in_use(s), 1);
+            io_surface_dec(o);
+            io_surface_dec(o);
+            assert_eq!(io_surface_in_use(s), 0);
+        }
+        cf::drop_cf(o);
         cf::drop_cf(s);
     }
 
