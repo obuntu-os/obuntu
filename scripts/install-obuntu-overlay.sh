@@ -68,7 +68,7 @@ obuntu_package_list() {
     at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w python3-cryptography
     expect gvfs-backends gvfs-fuse sshfs librsvg2-bin librsvg2-common poppler-utils
     locales fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
-    ufw apparmor apparmor-utils auditd fail2ban libpam-pwquality
+    ufw apparmor apparmor-utils auditd fail2ban nftables libpam-pwquality
     btrfs-progs snapper
     unattended-upgrades apt-listchanges update-notifier-common
     power-profiles-daemon brightnessctl playerctl upower pciutils usbutils
