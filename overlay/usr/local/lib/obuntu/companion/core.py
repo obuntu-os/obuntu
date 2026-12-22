@@ -142,12 +142,13 @@ def save_config(cfg: dict[str, Any], path: pathlib.Path | None = None) -> None:
 def load_prefs(path: pathlib.Path | None = None) -> dict[str, Any]:
     """Small switches kept apart from phone.json: allow_while_locked (default ON: prompts still reach a paired phone while
     this computer's screen is locked; the screen itself stays locked) and require_pq (default OFF: refuse passwords
-    from a phone that are not post-quantum encrypted, i.e. phone apps too old for the ML-KEM-768 hybrid)."""
-    prefs = {"allow_while_locked": True, "require_pq": False}
+    from a phone that are not post-quantum encrypted, i.e. phone apps too old for the ML-KEM-768 hybrid) and all_alerts
+    (default OFF: the phone gets only Obuntu's own alerts, never every app's, see is_obuntu_alert)."""
+    prefs = {"allow_while_locked": True, "require_pq": False, "all_alerts": False}
     try:
         raw = json.loads((path or config_dir() / "prefs.json").read_text())
         if isinstance(raw, dict):
-            for k in ("allow_while_locked", "require_pq"):
+            for k in ("allow_while_locked", "require_pq", "all_alerts"):
                 if isinstance(raw.get(k), bool):
                     prefs[k] = raw[k]
     except (OSError, ValueError):
@@ -159,7 +160,8 @@ def save_prefs(prefs: dict[str, Any], path: pathlib.Path | None = None) -> None:
     p = path or config_dir() / "prefs.json"
     with _Lock(p):
         write_private(p, json.dumps({"allow_while_locked": bool(prefs.get("allow_while_locked", True)),
-                                     "require_pq": bool(prefs.get("require_pq", False))}, indent=1).encode())
+                                     "require_pq": bool(prefs.get("require_pq", False)),
+                                     "all_alerts": bool(prefs.get("all_alerts", False))}, indent=1).encode())
 
 
 def require_pq(prefs: dict[str, Any] | None = None) -> bool:
@@ -1043,10 +1045,22 @@ def _int(v: Any, default: int = 0) -> int:
         return default
 
 
-def clean_notifications(rows: Any, redactor: Callable[[str], str] = redact_text, limit: int = 30) -> list[dict[str, Any]]:
+def is_obuntu_alert(row: dict[str, Any]) -> bool:
+    """Obuntu's own alerts: the system, Doctor, security and malware checks, updates, backups, password and permission
+    requests. They are sent as "Obuntu ..." (obuntu_notify, obuntu-doctor) or by an obuntu-* program. App messages
+    (chat, mail, browsers) are not: the phone has its own apps for those."""
+    app = str(row.get("app", "")).strip().lower()
+    entry = str(row.get("desktop_entry", "")).strip().lower()
+    return app.startswith("obuntu") or entry.startswith("obuntu") or entry.startswith("dev.obuntu")
+
+
+def clean_notifications(rows: Any, redactor: Callable[[str], str] = redact_text, limit: int = 30,
+                        all_apps: bool = False) -> list[dict[str, Any]]:
     out = []
-    for r in (rows if isinstance(rows, list) else [])[:limit]:
-        if not isinstance(r, dict):
+    for r in (rows if isinstance(rows, list) else []):
+        if len(out) >= limit:
+            break
+        if not isinstance(r, dict) or not (all_apps or is_obuntu_alert(r)):
             continue
         out.append({"id": _int(r.get("id")),
                     "app": redactor(str(r.get("app", "")))[:60],

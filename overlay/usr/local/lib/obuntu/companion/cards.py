@@ -98,7 +98,7 @@ class Desk:
         return card
 
     def notifications(self) -> list[dict[str, Any]]:
-        return core.clean_notifications(self._rows(), self.redactor)
+        return core.clean_notifications(self._rows(), self.redactor, all_apps=core.load_prefs().get("all_alerts", False))
 
     # ---- answering
     def _write_resp(self, payload: dict) -> bool:

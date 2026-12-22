@@ -117,9 +117,12 @@ source, so the ABI does not change).
 ## One-time repository setup
 
 * Settings -> Actions -> General: "Allow GitHub Actions to create and approve pull requests".
-* No required status checks on `backport/*` pull requests (pull requests created with the workflow
-  token do not start other workflows); otherwise the merge waits and the daily run publishes it
-  after it is merged.
+* master requires `verify-and-package` (upstream-apt-release.yml). Pull requests and pushes made
+  with the workflow token start no other workflows, so the pipeline merges through
+  `merge-when-verified.sh`: it dispatches that workflow on the backport branch (its deploy jobs only
+  run on master), waits for the check on the exact commit, then merges it (`--match-head-commit`)
+  and asks for the publish run. A failed check leaves the pull request open with a comment.
+  Repository auto-merge is not needed.
 * Environments: `security-backports` (required reviewer, for owner-approved recipes) and
   `security-backports-auto` (no reviewer, for policy-approved ones).
 
@@ -128,7 +131,9 @@ source, so the ABI does not change).
 | file | job |
 |---|---|
 | `.github/workflows/security-backports.yml` | watch, plan, build, retire, select, publish, publish-auto |
-| `.github/workflows/security-backports-approve.yml` | the `approve-backport` label |
+| `.github/workflows/security-backports-label.yml` | the `approve-backport` label: only starts the approval on the default branch (GitHub blocks `pull_request_target` on public repositories) |
+| `.github/workflows/security-backports-approve.yml`, `scripts/security-backports/check-approval.sh` | the approval: who added the label, approve, merge, publish. Can be started by hand with the pull request number |
+| `scripts/security-backports/merge-when-verified.sh` | every pipeline merge: master's required check on the exact commit first |
 | `scripts/security-backports/pipeline.py` | every decision (plan, evaluate, body, owner-approve, retire, unpublished, files-ok), tested by `pipeline_tests.py` |
 | `scripts/security-backports/policy.json` | which routes may approve themselves |
 | `scripts/security-backports/routes.py`, `upstreams.json`, `draft-recipe.py` | route choice and evidence |
