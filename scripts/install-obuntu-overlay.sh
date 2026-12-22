@@ -329,9 +329,11 @@ apt_update || echo "[obuntu] Some APT sources could not be refreshed (offline?);
 
 # Firmware the netinstall ISO left out. An update may already have brought a package back whole.
 incomplete_packages() {
-  local pkg
+  local pkg report
   while read -r pkg; do
-    if dpkg -V "${pkg}" 2>/dev/null | grep -qE '^missing .*/lib/firmware/'; then echo "${pkg}"; fi
+    # Not "dpkg | grep -q": with pipefail, grep stopping at the first match makes dpkg, and so the test, fail.
+    report="$(dpkg -V "${pkg}" 2>/dev/null)" || true
+    if [[ "${report}" =~ missing[^$'\n']*/lib/firmware/ ]]; then echo "${pkg}"; fi
   done < "${REINSTALL_LIST}"
 }
 if [[ -s "${REINSTALL_LIST}" ]]; then
