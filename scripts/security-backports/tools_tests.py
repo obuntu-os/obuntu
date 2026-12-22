@@ -80,6 +80,17 @@ class Draft(unittest.TestCase):
         self.assertEqual(r["patches"][0]["sha256"], hashlib.sha256(BODIES[r["patches"][0]["url"]]).hexdigest())
         self.assertEqual(r["binaries"], ["libfoo1"])
 
+    def test_patch_recipes_allow_list_every_runtime_package(self):
+        dsc = ("Format: 3.0 (quilt)\nSource: foo\nPackage-List:\n libfoo1 deb libs optional arch=any\n"
+               " libfoo-extra1 deb libs optional arch=any\n libfoo-dev deb libdevel optional arch=any\n"
+               " foo-doc deb doc optional arch=all\n")
+        bodies = dict(BODIES)
+        bodies["http://archive.ubuntu.com/ubuntu/pool/main/f/foo/foo_1.0-1.dsc"] = dsc.encode()
+        r, _ = dr.draft("foo", STATUS, fetch=lambda u: bodies[u] if u in bodies else (_ for _ in ()).throw(KeyError(u)))
+        self.assertEqual(r["binaries"], ["libfoo-extra1", "libfoo1"])           # no -dev/-doc
+        r, _ = dr.draft("foo", STATUS, fetch=BODIES.__getitem__)                  # archive unreachable: installed ones
+        self.assertEqual(r["binaries"], ["libfoo1"])
+
     def test_partial_by_usn(self):
         r, missing = dr.draft("foo", STATUS, fetch=BODIES.__getitem__, usns=["USN-1-1"])
         self.assertEqual(r["anchor_esm_version"], "1.0-1ubuntu0.1~esm1")      # stays below the later notice's fix
@@ -101,9 +112,9 @@ class DraftSafety(unittest.TestCase):
         self.assertEqual(dr.patch_url("https://github.com/o/r/commit/abc123"), "https://github.com/o/r/commit/abc123.patch")
         # gitweb: "<sha>.patch" is an HTML page there (git.ffmpeg.org: a bot check that changes every time)
         self.assertEqual(dr.patch_url("https://git.ffmpeg.org/gitweb/ffmpeg.git/commit/78c944bdb170d8dcece166115d92b45379b040f4"),
-                         "https://git.ffmpeg.org/gitweb/ffmpeg.git/patch/78c944bdb170d8dcece166115d92b45379b040f4")
-        self.assertEqual(dr.patch_url("https://git.ffmpeg.org/gitweb/ffmpeg.git/commit/78c944bdb.patch"),
-                         "https://git.ffmpeg.org/gitweb/ffmpeg.git/patch/78c944bdb")
+                         "https://github.com/FFmpeg/FFmpeg/commit/78c944bdb170d8dcece166115d92b45379b040f4.patch")
+        self.assertEqual(dr.patch_url("https://git.example.org/gitweb/x.git/commit/78c944bdb.patch"),
+                         "https://git.example.org/gitweb/x.git/patch/78c944bdb")
         self.assertEqual(dr.patch_url("https://sourceware.org/git/?p=glibc.git;a=commit;h=abc123"),
                          "https://sourceware.org/git/?p=glibc.git;a=patch;h=abc123")
         self.assertEqual(dr.patch_url("https://git.kernel.org/pub/scm/x.git/commit/?id=abc123"),
@@ -261,6 +272,20 @@ class PointRelease(unittest.TestCase):
         self.assertIn("libx1 needs libxcore1 (= 1.2-3~obuntu1)", pr.closure_problems(built, {"libx1"})[0])
         self.assertEqual(pr.closure_problems(built, {"libxcore1"}), [])      # not needed by it; others simply stay on Ubuntu's
         self.assertIn("not built by this source", pr.closure_problems(built, {"libxcore1", "ghost"})[0])
+
+    def test_smoke_groups_split_conflicting_alternatives(self):
+        v = "(= 7:8.0.1-3)"                            # ffmpeg's real relations, all of them allow-listed
+        info = {"ffmpeg": ("", "libavcodec62 (>= 7:8.0.1), libavformat62 (>= 7:8.0.1)"),
+                "libavcodec62": ("", ""), "libavformat62": ("", f"libavcodec62 {v}"),
+                "libavcodec-extra62": ("libavcodec62", ""), "libavcodec-extra": ("", f"libavcodec-extra62 {v}"),
+                "libavformat-extra62": ("libavformat62", f"libavcodec62 {v}"), "libavformat-extra": ("", f"libavformat-extra62 {v}")}
+        self.assertEqual(pr.smoke_groups(info), [["ffmpeg", "libavcodec62", "libavformat62"],
+                                                 ["libavcodec-extra62", "libavcodec-extra"], ["libavformat-extra62", "libavformat-extra"]])
+        for g in pr.smoke_groups(info):
+            self.assertFalse(any(b in pr._dep_names(info[a][0]) for a in g for b in g))
+        # both sides declare it: exactly one is the alternative; "a | b" does not tie a package to b
+        self.assertEqual(pr.smoke_groups({"a": ("b", ""), "b": ("a", ""), "c": ("", "a | b")}), [["a", "c"], ["b"]])
+        self.assertEqual(pr.smoke_groups({"x": ("old-x (<< 2)", ""), "y": ("", "x")}), [["x", "y"]])   # no alternatives
 
     def test_tests_evidence(self):
         self.assertEqual(pr.tests_evidence("100% tests passed, 0 tests failed out of 40")[0], "passed")

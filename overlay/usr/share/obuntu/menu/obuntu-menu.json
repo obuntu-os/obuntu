@@ -1417,7 +1417,7 @@
           "icon": "󰙀",
           "label": "Next window layout",
           "action": "obuntu-toggle layout",
-          "hint": "Super+L"
+          "hint": "Super+Shift+L"
         },
         {
           "id": "layout_float",
@@ -2620,7 +2620,7 @@
           "icon": "󰌾",
           "label": "Lock",
           "action": "hyprlock",
-          "hint": "Super+Ctrl+L"
+          "hint": "Super+L"
         },
         {
           "id": "sys_lock_ai",

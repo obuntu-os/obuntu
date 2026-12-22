@@ -127,8 +127,9 @@ class MenuTests(unittest.TestCase):
         # Hyprland's sendshortcut window arg is a regex; the literal 'activewindow' matches nothing,
         # so the keystroke was dropped. An empty window argument means the focused window.
         txt = BINDINGS.read_text()
-        for key, sc in (("C", "CTRL, Insert"), ("V", "SHIFT, Insert")):
-            self.assertRegex(txt, rf"(?m)^bind = \$mod, {key}, sendshortcut, {sc}, +# @desc")
+        for mods, key, sc in (("", "C", "CTRL, Insert"), (" SHIFT", "V", "SHIFT, Insert")):
+            self.assertRegex(txt, rf"(?m)^bind = \$mod{mods}, {key}, sendshortcut, {sc}, +# @desc")
+        self.assertRegex(txt, r"(?m)^bind = \$mod, V, exec, obuntu-clipboard pick-paste +# @desc")
         self.assertNotIn("sendshortcut, CTRL, Insert, activewindow", txt)
 
     def setUp(self):
