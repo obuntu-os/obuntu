@@ -12,11 +12,13 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import dev.obuntu.companion.R
 import dev.obuntu.companion.crypto.ObuntuCrypto
+import dev.obuntu.companion.model.AskAnswer
 import dev.obuntu.companion.model.CompanionCard
 import dev.obuntu.companion.model.ConnectionStatus
 import dev.obuntu.companion.model.PairedHost
@@ -51,6 +53,7 @@ class CompanionEventService : Service() {
     override fun onCreate() {
         super.onCreate()
         store = DeviceStore(this)
+        CompanionStateHolder.restoreCleared(store.loadCleared())   // started without the app open: keep what was cleared cleared
         ensureChannels()
     }
 
@@ -60,13 +63,27 @@ class CompanionEventService : Service() {
             return START_NOT_STICKY
         }
         val fgNotification = buildStatusNotification("Connecting to Obuntu...")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID_FOREGROUND, fgNotification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIF_ID_FOREGROUND, fgNotification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID_FOREGROUND, fgNotification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            } else {
+                startForeground(NOTIF_ID_FOREGROUND, fgNotification)
+            }
+        } catch (e: RuntimeException) {
+            // Android refused a start from the background (or a missing permission): never crash over it. Opening the app
+            // starts the connection again.
+            Log.w("ObuntuCompanion", "Background connection not allowed right now", e)
+            CompanionStateHolder.setStatus(ConnectionStatus.DISCONNECTED, "Open the app to reconnect")
+            stopSelf()
+            return START_NOT_STICKY
         }
         restartStream()
         return START_STICKY
+    }
+
+    /** Android set a time limit on this service after all: stop in time (not stopping is a crash). */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopSelf()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -174,6 +191,11 @@ class CompanionEventService : Service() {
                 CompanionStateHolder.setNotifications(event.items)
                 postSecurityAlerts(event.items)
             }
+            is SseEvent.Insight -> {
+                val before = CompanionStateHolder.answers.value.associate { it.id to it.state }
+                CompanionStateHolder.setAnswers(event.answers)
+                event.answers.firstOrNull { it.state != "thinking" && before[it.id] == "thinking" }?.let { postAnswer(it) }
+            }
             is SseEvent.Ping -> Unit
         }
     }
@@ -226,7 +248,7 @@ class CompanionEventService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, CHANNEL_CONNECTION)
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setSmallIcon(R.drawable.ic_stat_obuntu)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
             .setOngoing(true)
@@ -265,7 +287,7 @@ class CompanionEventService : Service() {
         }
 
         val builder = NotificationCompat.Builder(this, CHANNEL_PROMPTS)
-            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setSmallIcon(R.drawable.ic_stat_obuntu)
             .setContentTitle(card.displayTitle)
             .setContentText(card.summary)
             .setStyle(NotificationCompat.BigTextStyle().bigText(detailText))
@@ -332,29 +354,65 @@ class CompanionEventService : Service() {
             prefs.edit().putInt("security_last_id", newest).apply()
             return
         }
-        val fresh = items.filter { it.id > lastSeen && it.isSecurity }.sortedBy { it.id }.takeLast(3)
+        val shown = CompanionStateHolder.notifications.value.map { it.id }.toSet()      // not one already cleared here
+        val fresh = items.filter { it.id > lastSeen && it.isSecurity && it.id in shown }.sortedBy { it.id }.takeLast(3)
         prefs.edit().putInt("security_last_id", maxOf(lastSeen, newest)).apply()
         if (fresh.isEmpty()) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
-        val open = PendingIntent.getActivity(
-            this, 3, Intent(this, MainActivity::class.java).putExtra(EXTRA_OPEN_TAB, 1),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
         for (n in fresh) {
             val b = NotificationCompat.Builder(this, CHANNEL_SECURITY)
-                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                .setSmallIcon(R.drawable.ic_stat_obuntu)
                 .setContentTitle(n.title.ifBlank { "Security alert" })
                 .setContentText(n.body.ifBlank { n.app })
                 .setStyle(NotificationCompat.BigTextStyle().bigText(n.body))
                 .setSubText(n.app.ifBlank { "Obuntu" })
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_ERROR)
+                .setColor(BRAND_BLUE)
                 .setAutoCancel(true)
-                .setContentIntent(open)
-            runCatching { NotificationManagerCompat.from(this).notify(NOTIF_ID_SECURITY_BASE + (n.id % 1000), b.build()) }
+                .setContentIntent(openAlert(n.id, ask = false))
+                .addAction(0, "Clear", clearAlert(n.id))
+                .addAction(0, "Ask AI", openAlert(n.id, ask = true))
+            runCatching { NotificationManagerCompat.from(this).notify(alertNotifId(n.id), b.build()) }
         }
+    }
+
+    private fun openAlert(id: Int, ask: Boolean): PendingIntent = PendingIntent.getActivity(
+        this, alertNotifId(id) * 2 + (if (ask) 1 else 0),
+        Intent(this, MainActivity::class.java)
+            .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(EXTRA_OPEN_TAB, TAB_ALERTS).putExtra(if (ask) EXTRA_ASK_ALERT else EXTRA_SHOW_ALERT, id),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+
+    private fun clearAlert(id: Int): PendingIntent = PendingIntent.getBroadcast(
+        this, alertNotifId(id),
+        Intent(this, PromptActionReceiver::class.java).setAction(PromptActionReceiver.ACTION_CLEAR_ALERT).putExtra(EXTRA_SHOW_ALERT, id),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+
+    /** The computer's AI answered: say so, unless the app is open (it shows the answer itself). */
+    private fun postAnswer(a: AskAnswer) {
+        if (MainActivity.visible) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+        val open = PendingIntent.getActivity(
+            this, 4, Intent(this, MainActivity::class.java).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(EXTRA_SHOW_ANSWER, a.id),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val b = NotificationCompat.Builder(this, CHANNEL_NOTES)
+            .setSmallIcon(R.drawable.ic_stat_obuntu)
+            .setColor(BRAND_BLUE)
+            .setContentTitle(if (a.state == "done") "Your computer has an answer" else "The AI could not answer")
+            .setContentText(a.title)
+            .setStyle(NotificationCompat.BigTextStyle().setSummaryText(a.title).bigText(a.text))
+            .setAutoCancel(true)
+            .setContentIntent(open)
+        runCatching { NotificationManagerCompat.from(this).notify(NOTIF_ID_ANSWER, b.build()) }
     }
 
     private fun cancelPromptNotification() {
@@ -368,6 +426,20 @@ class CompanionEventService : Service() {
         const val CHANNEL_SECURITY = "obuntu_security_alerts"
         const val NOTIF_ID_SECURITY_BASE = 48000
         const val EXTRA_OPEN_TAB = "extra_open_tab"
+        const val EXTRA_SHOW_ALERT = "extra_show_alert"
+        const val EXTRA_ASK_ALERT = "extra_ask_alert"
+        const val EXTRA_SHOW_ANSWER = "extra_show_answer"
+        const val TAB_ALERTS = 1
+        const val NOTIF_ID_ANSWER = 47802
+        private const val BRAND_BLUE = 0xFF2340E8.toInt()
+
+        fun alertNotifId(id: Int): Int = NOTIF_ID_SECURITY_BASE + (id % 1000)
+
+        /** Takes alerts tidied away in the app out of the notification shade too. */
+        fun cancelAlerts(context: Context, ids: Collection<Int>) {
+            val nm = NotificationManagerCompat.from(context)
+            ids.forEach { nm.cancel(alertNotifId(it)) }
+        }
         const val NOTIF_ID_FOREGROUND = 47800
         const val NOTIF_ID_PROMPT = 47801
         const val ACTION_START = "dev.obuntu.companion.action.START"
@@ -377,10 +449,14 @@ class CompanionEventService : Service() {
 
         fun start(context: Context) {
             val intent = Intent(context, CompanionEventService::class.java).apply { action = ACTION_START }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (e: RuntimeException) {          // started while Android thinks the app is in the background
+                Log.w("ObuntuCompanion", "Could not start the background connection", e)
             }
         }
 

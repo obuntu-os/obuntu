@@ -1,23 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The Obuntu mark (branding/obuntu-logo.svg), inside the adaptive icon's safe zone -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Obuntu Companion shield outline centered in the 66dp adaptive icon safe zone -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M54,24 L76,32 L76,54 C76,68.5 66.5,79.5 54,84 C41.5,79.5 32,68.5 32,54 L32,32 Z"
-        android:strokeWidth="4.5"
-        android:strokeColor="#5EEAD4"
-        android:strokeLineJoin="round" />
-    <!-- Minimalist Obuntu ring & centre dot -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M54,42 A12,12 0 1,0 54,66 A12,12 0 1,0 54,42 Z"
-        android:strokeWidth="3.5"
-        android:strokeColor="#ECECEE" />
-    <path
-        android:fillColor="#5EEAD4"
-        android:pathData="M54,50 A4,4 0 1,0 54,58 A4,4 0 1,0 54,50 Z" />
+    <group android:translateX="22" android:translateY="22">
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="7" android:strokeLineCap="round"
+        android:pathData="M45,35A15,15 0,1 1,30 20" />
+    <path android:fillColor="#C8F560"
+        android:pathData="M42,11.5h7a3.5,3.5 0,0 1,3.5 3.5v7a3.5,3.5 0,0 1,-3.5 3.5h-7a3.5,3.5 0,0 1,-3.5 -3.5v-7a3.5,3.5 0,0 1,3.5 -3.5z" />
+    </group>
 </vector>
