@@ -218,7 +218,16 @@ class CompanionApi(
 
     private suspend fun signedCall(method: String, path: String, bodyObj: JSONObject?, retried: Boolean = false): JSONObject {
         val sess = ensureSession()
-        val r = rawSignedFetch(method, path, bodyObj, sess)
+        val r = try {
+            rawSignedFetch(method, path, bodyObj, sess)
+        } catch (e: IOException) {
+            // A kept-alive connection the computer already closed (its service restarted, Wi-Fi changed) fails at once
+            // with "unexpected end of stream": drop the stale connections and try once more on a fresh one. Safe for
+            // answers too: a request the computer did get comes back as "no longer waiting".
+            if (e is CompanionApiException) throw e
+            httpClient.connectionPool.evictAll()
+            rawSignedFetch(method, path, bodyObj, sess)
+        }
         if (r.status == 401 && r.data.optString("error") == "session" && !retried) {
             sessionToken = null
             return signedCall(method, path, bodyObj, retried = true)

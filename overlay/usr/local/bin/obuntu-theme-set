@@ -201,7 +201,7 @@ def apply_theme(name: str, reload_apps: bool = True):
         f"cursor-color = {c['accent']}\n"
         f"selection-background = {c['surface']}\n"
         f"selection-foreground = {c['fg']}\n"
-        # Super+C / Super+V send Ctrl+Insert / Shift+Insert; Ghostty maps Shift+Insert to the
+        # Super+C / Super+Shift+V send Ctrl+Insert / Shift+Insert; Ghostty maps Shift+Insert to the
         # primary selection by default.
         "keybind = shift+insert=paste_from_clipboard\n"
         "keybind = ctrl+insert=copy_to_clipboard\n"

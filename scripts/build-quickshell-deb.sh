@@ -7,8 +7,10 @@ OUT_DIR="${ROOT_DIR}/build/debs"
 mkdir -p "${OUT_DIR}"
 
 echo "[obuntu] Building quickshell ${QUICKSHELL_VERSION} .deb on official ubuntu:26.04..."
+BASE_IMAGE="$("${ROOT_DIR}/scripts/base-image.sh")"
 docker build \
   --load \
+  --build-arg "BASE_IMAGE=${BASE_IMAGE}" \
   --build-arg "QUICKSHELL_VERSION=${QUICKSHELL_VERSION}" \
   -f "${ROOT_DIR}/docker/Dockerfile.quickshell" \
   -t "obuntu-quickshell-builder:${QUICKSHELL_VERSION}" \

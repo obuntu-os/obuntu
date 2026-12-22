@@ -15,7 +15,7 @@
 set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-RUN_DIR="${OBUNTU_RUN_DIR:-/run/obuntu-installer}"
+RUN_DIR="${OBUNTU_RUN_DIR:-/var/lib/obuntu-installer}"   # not /run: noexec on the live system
 STAGE_DIR="${RUN_DIR}/stage"
 CMDLINE_FILE="${OBUNTU_CMDLINE_FILE:-/proc/cmdline}"
 DRI_DIR="${OBUNTU_DRI_DIR:-/dev/dri}"
@@ -79,6 +79,19 @@ stage_overlay_assets() {
   if [[ -d "${src}/usr/share/obuntu/themes" && ! -d "${STAGE_DIR}/usr/share/obuntu/themes" ]]; then
     cp -a "${src}/usr/share/obuntu/themes" "${STAGE_DIR}/usr/share/obuntu/themes"
   fi
+}
+
+# The wizard's icons are Nerd Font symbols. The live system has no such font, so use the overlay's copy
+# (per-user font folders: nothing outside RUN_DIR is touched).
+stage_icon_font() {
+  local src="${ISO_ROOT}/obuntu-overlay"
+  local font="${src}/usr/local/share/fonts/NerdFonts/SymbolsNerdFontMono-Regular.ttf"
+  local conf="${src}/etc/fonts/conf.d/65-obuntu-nerdfonts.conf"
+  [[ -f "${font}" ]] || return 0
+  mkdir -p "${RUN_DIR}/share/fonts" "${RUN_DIR}/config/fontconfig/conf.d"
+  cp "${font}" "${RUN_DIR}/share/fonts/" || return 0
+  if [[ -f "${conf}" ]]; then cp "${conf}" "${RUN_DIR}/config/fontconfig/conf.d/"; fi
+  export XDG_DATA_HOME="${RUN_DIR}/share" XDG_CONFIG_HOME="${RUN_DIR}/config"
 }
 
 install_live_gui_offline() {
@@ -202,6 +215,8 @@ export XDG_RUNTIME_DIR="${XDG_DIR}"
 export QT_QPA_PLATFORM="wayland"
 export WLR_LIBINPUT_NO_DEVICES="${WLR_LIBINPUT_NO_DEVICES:-1}"
 export WLR_RENDERER_ALLOW_SOFTWARE="${WLR_RENDERER_ALLOW_SOFTWARE:-1}"
+
+stage_icon_font
 
 cage_rc=0
 cage -s -- "${GUI_BIN}" --install "$@" || cage_rc=$?
