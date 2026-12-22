@@ -45,8 +45,8 @@ need a translator, later); Experimental until real apps run end to end.
 
 ## Optional install
 Not installed by default. Tick "Mac app compatibility" in the installer/customizer, or add it
-later from Install › Mac App Compatibility (`obuntu-install-item mac-apps`); remove it from
-Remove › Mac App Compatibility. Package: `obuntu-mac` (x86_64), built by
+later from Apps › Get apps › Mac apps (`obuntu-install-item mac-apps`); remove it from
+Apps › Remove apps › Mac apps. Package: `obuntu-mac` (x86_64), built by
 `scripts/build-obuntu-mac-deb.sh`; depends on Ubuntu's libc++1 + libc++abi1.
 
 ## Speed: as fast as on a Mac, using the GPU when there is one

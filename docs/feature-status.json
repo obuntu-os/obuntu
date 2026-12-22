@@ -1052,7 +1052,7 @@
     {
       "id": "mac-app-compatibility",
       "name": "Mac app compatibility",
-      "description": "Optional obuntu-mac package: runs macOS apps natively, with no virtual machine and no Wine. The Mac program's own Intel (x86_64) code runs directly on the CPU, and Obuntu supplies its own Rust implementation of the macOS libraries it uses (no third-party code; Ubuntu system libraries such as LLVM libc++ are used where Apple's ABI matches). Opens Mac .pkg/.dmg installers itself, loads Mac programs and their frameworks like macOS does, and sends web links to your default browser. Not installed by default: tick it in the installer or add it later from Install › Mac App Compatibility (remove it from Remove). Intel/AMD PCs only. Work in progress: real Spotify and Teams Mac programs load and run their own start-up code, but no Mac app opens a window yet.",
+      "description": "Optional obuntu-mac package: runs macOS apps natively, with no virtual machine and no Wine. The Mac program's own Intel (x86_64) code runs directly on the CPU, and Obuntu supplies its own Rust implementation of the macOS libraries it uses (no third-party code; Ubuntu system libraries such as LLVM libc++ are used where Apple's ABI matches). Opens Mac .pkg/.dmg installers itself, loads Mac programs and their frameworks like macOS does, and sends web links to your default browser. Not installed by default: tick it in the installer or add it later from Apps › Get apps › Mac apps (remove it from Remove). Intel/AMD PCs only. Work in progress: real Spotify and Teams Mac programs load and run their own start-up code, but no Mac app opens a window yet.",
       "area": "Apps",
       "status": "experimental"
     },

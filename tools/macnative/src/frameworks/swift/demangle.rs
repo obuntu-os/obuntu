@@ -761,6 +761,21 @@ impl Parser {
                     self.subs.push(n.clone());
                     self.stack.push(n);
                 }
+                0x0c => {
+                    // Objective-C protocol: a `{ relative protocol-reference slot, relative name }`
+                    // pair; the slot holds the protocol. A substitution candidate like contexts.
+                    let pair = self.resolve_symbolic_rel(false);
+                    let slot = if pair != 0 { pair.wrapping_add(rdi32(pair) as i64 as u64) } else { 0 };
+                    let proto = if slot != 0 { rd64(slot) } else { 0 };
+                    if proto == 0 {
+                        eprintln!("obuntu-mac: [swift] type name refers to a missing Objective-C protocol");
+                        self.bad = true;
+                        return None;
+                    }
+                    let n = Node::ObjCProtocol(proto);
+                    self.subs.push(n.clone());
+                    self.stack.push(n);
+                }
                 0x13 | 0x14 => {
                     // Opaque type descriptor symbolic reference (not added to `subs` per Swift ABI)
                     let odesc = self.resolve_symbolic_rel(b == 0x14);
@@ -1284,6 +1299,12 @@ impl Parser {
                 },
                 // `a`: typealias or array/arg marker; ignore punctuation
                 b'u' | b'r' => {}
+                0x01..=0x1f => {
+                    // Its offset bytes must not be read as type codes
+                    eprintln!("obuntu-mac: [swift] type name uses symbolic reference kind {b:#x}, which is not implemented");
+                    self.bad = true;
+                    return None;
+                }
                 _ => {}
             }
         }
@@ -1698,6 +1719,34 @@ mod tests {
         assert_ne!(labeled, int_bool);
         // empty tuple
         assert_eq!(dm(b"yt"), metadata::empty_tuple());
+    }
+
+    #[test]
+    fn objc_protocol_symbolic_reference() {
+        super::super::ensure();
+        #[repr(C, align(8))]
+        struct Image {
+            slot: u64,
+            pair: [i32; 2],
+            name: [u8; 16],
+        }
+        let mut proto = [0u64; 12];
+        proto[1] = c"MSAsset".as_ptr() as u64;
+        // `[any MSAsset]`: `Say \x0c<rel32> _p G`, with offset bytes that look like type codes
+        let mut im = Image { slot: proto.as_ptr() as u64, pair: [-8, 0], name: *b"Say\x0c\0\0\0\0_pG\0\0\0\0\0" };
+        let rel = (&raw const im.pair as i64 - (&raw const im.name as i64 + 4)) as i32;
+        im.name[4..8].copy_from_slice(&rel.to_le_bytes());
+        let at = &raw const im.name as u64;
+        let md = resolve_mangled_type(at, mangled_name_len(at), 0, 0);
+        assert_ne!(md, 0);
+        let element = rd64(generic::generic_args_ptr(md));
+        assert_eq!(metadata::kind(element), metadata::K_EXISTENTIAL);
+        assert_eq!(metadata::existential_protocols(element), vec![proto.as_ptr() as u64 | 1]);
+        assert!(metadata::existential_is_class_bound(element));
+        // An unknown reference kind stops instead of reading its offset as type codes
+        im.name[3] = 0x0d;
+        im.name[4..8].copy_from_slice(&[0x13, 1, 1, 1]);
+        assert_eq!(resolve_mangled_type(at, 11, 0, 0), 0);
     }
 
     #[test]

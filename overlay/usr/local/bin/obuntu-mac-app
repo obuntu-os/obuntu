@@ -54,7 +54,7 @@ def notify(title: str, body: str):
 def runtime() -> str:
     m = os.environ.get("OBUNTU_MAC") or shutil.which("obuntu-mac")
     if not m:
-        die("Mac app compatibility isn't installed. Add it from Install › Mac App Compatibility.", 2)
+        die("Mac app compatibility isn't installed. Add it from Apps › Get apps › Mac apps.", 2)
     return m
 
 
