@@ -17,8 +17,17 @@ CHECK="${REQUIRED_CHECK:-verify-and-package}"
 WAIT_MIN="${WAIT_MINUTES:-120}"
 DEFAULT_BRANCH="${DEFAULT_BRANCH:-master}"
 
-read -r ref sha < <(gh pr view "$PR" --repo "$REPO" --json headRefName,headRefOid -q '.headRefName + " " + .headRefOid')
+pr_head() { gh pr view "$PR" --repo "$REPO" --json headRefName,headRefOid -q '.headRefName + " " + .headRefOid'; }
+read -r ref sha < <(pr_head)
 [[ "$ref" == backport/* || "$ref" == backport-retire/* ]] || { echo "not a backport branch: $ref" >&2; exit 1; }
+# Right after a push the pull request still shows its previous commit for a moment: the branch itself
+# says what the head is; wait until the pull request agrees.
+tip="$(gh api "repos/$REPO/git/ref/heads/$ref" -q .object.sha)"
+for _ in {1..30}; do
+  [[ "$sha" == "$tip" ]] && break
+  sleep 4; read -r ref sha < <(pr_head)
+done
+[[ "$sha" == "$tip" ]] || { echo "the pull request does not show the head of $ref ($tip) yet" >&2; exit 1; }
 
 state() {   # conclusion of the newest $CHECK run on $sha: "" while none finished yet
   gh api "repos/$REPO/commits/$sha/check-runs?check_name=$CHECK&per_page=50" \
@@ -26,8 +35,10 @@ state() {   # conclusion of the newest $CHECK run on $sha: "" while none finishe
 }
 
 runs() {    # runs of the workflow that makes $CHECK on $sha, queued, running or done ($CHECK itself only
-            # appears once its job starts, after the Quickshell builds)
-  gh api "repos/$REPO/actions/workflows/upstream-apt-release.yml/runs?head_sha=$sha&per_page=20" -q '.total_count'
+            # appears once its job starts, after the Quickshell builds). A push made with the workflow
+            # token leaves a run that waits for approval (action_required) and never starts: not counted.
+  gh api "repos/$REPO/actions/workflows/upstream-apt-release.yml/runs?head_sha=$sha&per_page=20" \
+    -q '[.workflow_runs[] | select(.conclusion != "action_required")] | length'
 }
 
 if [[ "$(runs)" == 0 ]]; then
@@ -35,7 +46,7 @@ if [[ "$(runs)" == 0 ]]; then
   gh workflow run upstream-apt-release.yml --repo "$REPO" --ref "$ref"
 fi
 for ((i = 0; i < WAIT_MIN * 2; i++)); do
-  c="$(state)"
+  c="$(state)" || c=""          # GitHub did not answer: ask again, that is not a failed check
   case "$c" in
     success) break ;;
     "") sleep 30 ;;
