@@ -13,6 +13,7 @@ import obuntu_testenv  # noqa: E402,F401
 
 import atexit
 import base64
+import io
 import json
 import os
 import pathlib
@@ -21,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 _TMP = tempfile.mkdtemp(prefix="obuntu-pilot-tests-")
 atexit.register(shutil.rmtree, _TMP, True)
@@ -30,7 +32,7 @@ pathlib.Path(f"{_TMP}/run").mkdir(parents=True)
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))  # .../lib/obuntu
 
 from computer import providers as P  # noqa: E402
-from computer.providers import jsonplan  # noqa: E402
+from computer.providers import jsonplan, local_vlm  # noqa: E402
 from computer.providers.base import normalize_combo, scrub  # noqa: E402
 
 FAKE_PNG = base64.b64encode(b"\x89PNG\r\n\x1a\nsynthetic-not-a-real-screen").decode()
@@ -375,6 +377,32 @@ class LocalVisionTests(unittest.TestCase):
         self.assertEqual(jsonplan.to_action(obj, o, mode="pixels").keys, "Ctrl+C")
         obj = jsonplan.parse_reply("Action: finished(content='All done')")
         self.assertEqual(jsonplan.to_action(obj, o, mode="pixels").kind, "done")
+
+    def _zoom(self, *replies, size=(1920, 1080)):
+        from PIL import Image
+        rec = Recorder(*({"choices": [{"message": {"content": r}}]} for r in replies))
+        b = P.LocalVisionPilot(protocol="openai", model="obuntu-actor-vl", transport=rec, probe=lambda u, p: ["obuntu-actor-vl"])
+        with tempfile.TemporaryDirectory() as td:
+            shot = pathlib.Path(td) / "s.png"
+            Image.new("RGB", size, (9, 9, 9)).save(shot)
+            o = obs(w=1920, h=1080)
+            o.screenshot_path = str(shot)
+            r = b.step(b.start("go"), o, policy(mode="local"))
+        return r.actions[0], rec.calls
+
+    def test_cascade_zooms_into_the_native_capture_not_the_small_copy(self):
+        from PIL import Image
+        act, calls = self._zoom('{"action":"click","x":500,"y":500,"say":"Save"}', "(510, 500)")
+        self.assertEqual(len(calls), 2)
+        url = calls[1]["payload"]["messages"][0]["content"][0]["image_url"]["url"]
+        with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as crop:
+            self.assertEqual(crop.size, (1024, 665))
+        self.assertEqual((act.x, act.y), (970, 540))
+
+    def test_cascade_is_skipped_on_slow_machines(self):
+        with mock.patch.object(local_vlm, "CASCADE_MAX_STEP_S", -1.0):
+            act, calls = self._zoom('{"action":"click","x":500,"y":500,"say":"Save"}')
+        self.assertEqual((len(calls), act.x, act.y), (1, 960, 540))
 
     def test_needs_image(self):
         b = P.LocalVisionPilot(transport=no_net, probe=lambda u, p: ["qwen3-vl:4b", "qwen2.5-vl-7b"])
@@ -740,6 +768,26 @@ class CloudScreenshotGuardProviderTests(unittest.TestCase):
             id, kind, needs_screenshot = "plain", "cloud", False
         out = Plain().guard_observation(self.obs("foot", "terminal"), policy(shots=True))
         self.assertEqual(out.screenshot_b64, FAKE_PNG)
+
+
+class ActionSchemaOrderTests(unittest.TestCase):
+    """Grammar-constrained decoding writes properties in schema order and required keys first; the
+    actors are trained to write their arguments before the "say" caption."""
+
+    def test_arguments_before_caption_and_only_action_required(self) -> None:
+        for mode in ("pixels", "elements"):
+            sc = jsonplan.action_schema(mode, ["e1"])
+            keys = list(sc["properties"])
+            self.assertEqual(sc["required"], ["action"], mode)
+            self.assertEqual(keys[0], "action", mode)
+            self.assertEqual(keys[-1], "say", mode)
+            for arg in ("target", "capability", "value", "text"):
+                self.assertIn(arg, keys, (mode, arg))
+                self.assertLess(keys.index(arg), keys.index("say"), (mode, arg))
+            self.assertEqual(keys, [k for k in jsonplan.TRAINED_KEY_ORDER if k in keys], mode)
+
+    def test_pixels_mode_can_name_an_app(self) -> None:
+        self.assertIn("target", jsonplan.action_schema("pixels")["properties"])
 
 
 if __name__ == "__main__":

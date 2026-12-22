@@ -14,6 +14,7 @@ import io
 import math
 import os
 import re
+import time
 from typing import Any
 
 from . import jsonplan
@@ -83,6 +84,11 @@ def _parse_crop_point(text: str, crop_w: int, crop_h: int) -> tuple[float, float
 
 def _cascade_enabled() -> bool:
     return os.environ.get("OBUNTU_GROUND_CASCADE", "on").strip().lower() not in ("0", "off", "no", "false")
+
+
+# On a machine where one look takes this long (no usable GPU), two or three more looks per click cost
+# more than they are worth.
+CASCADE_MAX_STEP_S = 8.0
 
 
 def coordinate_mode(model: str) -> str:
@@ -210,7 +216,11 @@ class LocalVisionPilot(PilotProvider):
         return self.reply_text(self.transport(url, body, {}, self.timeout))
 
     def _refine_ground_cascade(self, url: str, session: Session, obs: Observation, res: StepResult) -> StepResult:
-        """3-stage GroundCascade: native-res 1024px zoom + selective 512px tight-crop refinement."""
+        """3-stage GroundCascade: native-res 1024px zoom + selective 512px tight-crop refinement.
+
+        Crops come from the full-resolution capture: the copy sent for stage 1 is at most
+        `max_image_edge` wide, too small to zoom into.
+        """
         if not _cascade_enabled() or not obs.screenshot_b64 or not res.actions:
             return res
         act = res.actions[0]
@@ -218,7 +228,9 @@ class LocalVisionPilot(PilotProvider):
             return res
         try:
             from PIL import Image  # type: ignore
-            im = Image.open(io.BytesIO(base64.b64decode(obs.screenshot_b64))).convert("RGB")
+            src = obs.screenshot_path or io.BytesIO(base64.b64decode(obs.screenshot_b64))
+            with Image.open(src) as raw:
+                im = raw.convert("RGB")
         except Exception:
             return res
         w, h = im.size
@@ -271,5 +283,8 @@ class LocalVisionPilot(PilotProvider):
         url, body = self.build_request(session, obs)
         if not is_loopback_url(url):
             raise ProviderUnavailable("refusing to send a screenshot to a non-loopback address")
+        t0 = time.monotonic()
         res = self.parse_response(self.transport(url, body, {}, self.timeout), obs)
+        if time.monotonic() - t0 > CASCADE_MAX_STEP_S:
+            return res
         return self._refine_ground_cascade(url, session, obs, res)

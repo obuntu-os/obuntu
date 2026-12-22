@@ -198,7 +198,9 @@ def collect(args):
         rows.append({"source": src, "usn": c["usn"], "summary": c.get("summary", ""), "installed": bins,
                      "pro_fixed_version": fixed, "state": state, "cves": len(c.get("cves", {})),
                      "backport_version": c.get("obuntu_version") if c.get("backport_shipped") else None,
-                     "allowlisted": sorted(set(bins) & allow), "confined_by": CONFINED.get(src)})
+                     "allowlisted": sorted(set(bins) & allow), "confined_by": CONFINED.get(src),
+                     # what Obuntu's pipeline is doing about it (published / in review / no public fix yet / ...)
+                     "progress": c.get("obuntu_progress")})
 
     summary = {"ubuntu_pro_esm_apps": pro, "backports_suite_enabled": bool(suite),
                "index": src_note, "notices": rows}
@@ -242,6 +244,8 @@ def status(args):
             print("      -> sudo obuntu-security backports enable && sudo apt upgrade")
         elif r["state"] == "backport-available":
             print("      -> sudo apt upgrade")
+        if r["state"] == "no-backport-yet" and (r.get("progress") or {}).get("note"):
+            print(f"      Obuntu: {r['progress']['note']}")
         if r["state"] == "no-backport-yet" and r["confined_by"]:
             print(f"      AppArmor: {r['confined_by']}, {confine_mode()}")
     open_n = sum(r["state"] in ("no-backport-yet", "backport-available") for r in rows)

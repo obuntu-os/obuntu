@@ -1,0 +1,9 @@
+[Unit]
+Description=Start fail2ban as soon as an SSH server is installed (fail2ban only runs when it has something to guard)
+
+[Path]
+PathExists=/usr/sbin/sshd
+Unit=fail2ban.service
+
+[Install]
+WantedBy=multi-user.target

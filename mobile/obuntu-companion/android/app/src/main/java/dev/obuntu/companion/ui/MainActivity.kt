@@ -59,6 +59,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = DeviceStore(this)
+        CompanionStateHolder.restoreCleared(store.loadCleared())
         handleIncomingIntent(intent)
         requestNotificationPermissionIfNeeded()
 
@@ -71,7 +72,7 @@ class MainActivity : FragmentActivity() {
                 val scope = rememberCoroutineScope()
                 var hosts by remember { mutableStateOf(store.listHosts()) }
                 var activeHost by remember { mutableStateOf(store.activeHost()) }
-                var selectedTab by remember { mutableIntStateOf(0) }
+                var selectedTab by remember { mutableIntStateOf(intent?.getIntExtra(dev.obuntu.companion.service.CompanionEventService.EXTRA_OPEN_TAB, 0) ?: 0) }
 
                 val status by CompanionStateHolder.status.collectAsState()
                 val statusDetail by CompanionStateHolder.statusDetail.collectAsState()
@@ -134,6 +135,7 @@ class MainActivity : FragmentActivity() {
                                     statusDetail = statusDetail,
                                     nativeInfo = nativeInfo,
                                     card = activeCard,
+                                    hostId = host.deviceId,
                                     onAnswer = { card, decision, scopes, rememberChoice ->
                                         runCatching {
                                             val api = buildApi(host)
@@ -159,7 +161,24 @@ class MainActivity : FragmentActivity() {
                                         }
                                     }
                                 )
-                                1 -> NotificationsScreen(items = notifications)
+                                1 -> {
+                                    val archived by CompanionStateHolder.archived.collectAsState()
+                                    // Every change is saved at once, so a deleted or archived alert stays that way after a restart
+                                    fun tidy(action: () -> Unit) {
+                                        action()
+                                        store.saveCleared(CompanionStateHolder.clearedState())
+                                    }
+                                    NotificationsScreen(
+                                        items = notifications,
+                                        archived = archived,
+                                        onClearAll = { tidy { CompanionStateHolder.clearAll() } },
+                                        onDelete = { id -> tidy { CompanionStateHolder.delete(id) } },
+                                        onArchive = { id -> tidy { CompanionStateHolder.archive(id) } },
+                                        onUnarchive = { id -> tidy { CompanionStateHolder.unarchive(id) } },
+                                        onDeleteArchived = { tidy { CompanionStateHolder.deleteAllArchived() } },
+                                        onUndo = { tidy { CompanionStateHolder.undo() } }
+                                    )
+                                }
                                 2 -> DevicesSettingsScreen(
                                     hosts = hosts,
                                     activeHost = host,

@@ -9,7 +9,7 @@ or a private network you choose. Super+Space, Connect, "Phone companion" (a pane
   obuntu-phone status [--json]       on/off, where it listens, paired phones, whether a pairing QR is live
   obuntu-phone on | off              turn it on (starts the per-user service) / off (stops it; phones stay paired)
   obuntu-phone interfaces            private networks it could listen on
-  obuntu-phone interface add|remove NAME    choose where it listens (Tailscale when none is chosen)
+  obuntu-phone interface add|remove NAME    choose where it listens (Tailscale and Wi-Fi/Ethernet when none is chosen)
   obuntu-phone firewall allow|remove NAME   let the phone through this computer's firewall on that network (asks for your password)
   obuntu-phone pair [--json]         a one-time pairing QR (2 minutes, one phone); scan it with the phone's camera
   obuntu-phone pair-cancel           drop an unused pairing QR now
@@ -19,6 +19,10 @@ or a private network you choose. Super+Space, Connect, "Phone companion" (a pane
   obuntu-phone ca-qr [--json]        the QR of the certificate setup page (install the CA on the phone: no more SSL warning)
   obuntu-phone polkit on|off [ID|NAME]   "Root & permission prompts on phone": polkit / pkexec, GUI sudo and USB prompts
                                      also go to the phone (off by default; per phone or for all)
+  obuntu-phone alerts obuntu|all     which alerts the phone gets: Obuntu's own (default: system, Doctor, security and
+                                     malware checks, updates, requests) or every app's
+  obuntu-phone admin-commands on|off [ID|NAME]   also send admin commands (pkexec / GUI sudo of any program) to the
+                                     phone, showing the exact command and who it runs as (off by default; per phone)
   obuntu-phone locked on|off         keep asking the phone while this screen is locked (on by default; the screen stays locked)
   obuntu-phone quantum-safe on|off   only accept passwords encrypted with the post-quantum hybrid (ML-KEM-768 + P-256);
                                      phone apps too old for it are refused instead of falling back (off by default)
@@ -84,6 +88,7 @@ def _status() -> dict:
     ifaces = core.list_interfaces()
     devs = core.Devices().list()
     pol_ok, pol_why = core.policy_allows_polkit()
+    admin_ok, admin_why = core.policy_allows_admin_commands()
     prefs = core.load_prefs()
     lock_pol_ok, lock_pol_why = core.policy_allows_while_locked()
     try:
@@ -95,12 +100,16 @@ def _status() -> dict:
         "urls": st.get("urls", []), "interfaces": [dict(i, chosen=i["name"] in cfg["interfaces"], usable=i["kind"] != "other")
                                                    for i in ifaces if any(core.is_private_addr(a, False) for a in i["addrs"])],
         "default_interface": next((i["name"] for i in ifaces if i["kind"] == "tailscale"), ""),
-        "devices": [{"id": d["id"], "name": d["name"], "added": d["added"], "last_seen": d["last_seen"], "allow_polkit": bool(d.get("allow_polkit"))}
+        "devices": [{"id": d["id"], "name": d["name"], "added": d["added"], "last_seen": d["last_seen"], "allow_polkit": bool(d.get("allow_polkit")),
+                     "allow_admin_commands": bool(d.get("allow_admin_commands"))}
                     for d in devs],
         "pairing_seconds": int(core.pairing_active()),
         "tls_mode": _tls_mode(st.get("urls", [])), "ca_setup_url": _setup_url(st),
         "pair_user": core.login_user(),
         "polkit_enabled": any(d.get("allow_polkit") for d in devs), "polkit_allowed": pol_ok, "polkit_why": pol_why,
+        "all_alerts": bool(prefs.get("all_alerts", False)),
+        "admin_commands_enabled": any(d.get("allow_polkit") and d.get("allow_admin_commands") for d in devs),
+        "admin_commands_allowed": admin_ok, "admin_commands_why": admin_why,
         "allow_while_locked": prefs["allow_while_locked"], "locked_allowed": lock_pol_ok, "locked_why": lock_pol_why,
         "post_quantum": _pq_status(prefs),
         "screen": scr,
@@ -438,7 +447,7 @@ def main(argv: list[str]) -> int:
         from companion import server
         st = server.read_status()
         token, exp = core.new_pairing()
-        url = f"{s['urls'][0]['url']}/pair#t={token}&k={st.get('fp', '')}"
+        url = core.pair_link(s["urls"], token, st.get("fp", ""))
         out = {"url": url, "expires_in": int(core.PAIR_TTL_S), "qr": core.qr_matrix(url), "urls": [u["url"] for u in s["urls"]],
                "trusted": s["urls"][0].get("trusted", "local-ca"), "user": core.login_user(), "needs_password": True}
         if js:
@@ -478,6 +487,33 @@ def main(argv: list[str]) -> int:
             _systemctl("disable", "--now", AGENT_UNIT)
         _say({"ok": True, "polkit_enabled": anyon}, js, f"Root & permission prompts on phone: {'on' if anyon else 'off'}.")
         return 0
+    if cmd == "alerts" and rest[:1] in (["obuntu"], ["all"]) and len(rest) == 1:
+        prefs = core.load_prefs()
+        prefs["all_alerts"] = rest[0] == "all"
+        core.save_prefs(prefs)
+        _say({"ok": True, "all_alerts": prefs["all_alerts"]}, js,
+             "Phone alerts: " + ("every app's." if prefs["all_alerts"] else "Obuntu's own only (system, security, updates, requests)."))
+        return 0
+    if cmd == "admin-commands" and rest[:1] in (["on"], ["off"]) and len(rest) <= 2:
+        want = rest[0] == "on"
+        key = rest[1] if len(rest) == 2 else None
+        if want:
+            ok, why = core.policy_allows_admin_commands()
+            if not ok:
+                print(why, file=sys.stderr)
+                return 2
+        devs = core.Devices()
+        n = devs.set_admin_commands(want, key)
+        if not n:
+            print("No such phone. Pair one first." if key or not devs.list() else "Nothing to change.", file=sys.stderr)
+            return 1
+        if want:                                    # admin commands are root prompts too: make sure those are on
+            devs.set_polkit(True, key)
+            if core.load_config()["enabled"]:
+                _systemctl("enable", "--now", AGENT_UNIT)
+        anyon = any(d.get("allow_admin_commands") for d in devs.list())
+        _say({"ok": True, "admin_commands": anyon}, js, f"Admin commands (sudo / pkexec) on phone: {'on' if anyon else 'off'}.")
+        return 0
     if cmd == "locked" and rest[:1] in (["on"], ["off"]) and len(rest) == 1:
         prefs = core.load_prefs()
         prefs["allow_while_locked"] = rest[0] == "on"
@@ -506,7 +542,8 @@ def main(argv: list[str]) -> int:
     if cmd == "devices":
         devs = core.Devices().list()
         if js:
-            print(json.dumps([dict({k: d[k] for k in ("id", "name", "added", "last_seen")}, allow_polkit=bool(d.get("allow_polkit"))) for d in devs]))
+            print(json.dumps([dict({k: d[k] for k in ("id", "name", "added", "last_seen")}, allow_polkit=bool(d.get("allow_polkit")),
+                               allow_admin_commands=bool(d.get("allow_admin_commands"))) for d in devs]))
         else:
             for d in devs:
                 print(f"{d['id']}  {d['name']}  added {d['added'][:10]}  last seen {d['last_seen'] or 'never'}")

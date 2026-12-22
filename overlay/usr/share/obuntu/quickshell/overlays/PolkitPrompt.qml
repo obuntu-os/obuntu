@@ -29,6 +29,7 @@ PanelWindow {
 
     readonly property string stateDir: Quickshell.env("HOME") + "/.local/state/obuntu"
     property bool deskOff: false
+    property bool deskChecked: false            // the hand-over file was looked at once: never register before that
     property int tries: 0                       // registration attempts since the agent was (re)loaded
     property string retryNote: ""
 
@@ -65,8 +66,8 @@ PanelWindow {
         printErrors: false
         watchChanges: true
         onFileChanged: reload()
-        onLoaded: pp.deskOff = true
-        onLoadFailed: pp.deskOff = false
+        onLoaded: { pp.deskOff = true; pp.deskChecked = true; }
+        onLoadFailed: { pp.deskOff = false; pp.deskChecked = true; }
     }
     Timer {                                     // FileView does not report a deleted file on every kernel: look again
         interval: 5000; repeat: true; running: pp.deskOff
@@ -81,7 +82,7 @@ PanelWindow {
 
     Loader {
         id: agentLoader
-        active: !pp.deskOff && !pp.testMode
+        active: pp.deskChecked && !pp.deskOff && !pp.testMode
         sourceComponent: Component {
             PolkitAgent {
                 onIsRegisteredChanged: pp.publish()
@@ -105,7 +106,7 @@ PanelWindow {
     Process {
         id: releaser
         command: ["systemctl", "--user", "stop", "hyprpolkitagent.service"]
-        onExited: { agentLoader.active = false; Qt.callLater(() => { agentLoader.active = !pp.deskOff && !pp.testMode; }); }
+        onExited: { agentLoader.active = false; Qt.callLater(() => { agentLoader.active = pp.deskChecked && !pp.deskOff && !pp.testMode; }); }
     }
     function publish() {
         pidWriter.command = pp.registered

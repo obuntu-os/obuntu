@@ -218,6 +218,7 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-malware",
         "usr/local/bin/obuntu-malware-scan",
         "usr/share/polkit-1/actions/org.obuntu.malware.policy",
+        "usr/share/polkit-1/actions/org.obuntu.security.policy",   # Security Center fixes: a named password card
         "etc/systemd/system/obuntu-malware-onaccess.service",
         "etc/systemd/system/obuntu-malware-rootkit.service",
         "etc/systemd/system/obuntu-malware-rootkit.timer",
@@ -403,7 +404,7 @@ set -e
 if [ "$1" = "configure" ]; then
   # Clean up old multi-user.target symlink that caused an ordering cycle with power-profiles-daemon
   rm -f /etc/systemd/system/multi-user.target.wants/obuntu-cooling.service
-""" + enable_units_sh("obuntu-hardware-tune.service", "obuntu-monitor.timer", "obuntu-cooling.service") + """  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+""" + enable_units_sh("obuntu-hardware-tune.service", "obuntu-monitor.timer", "obuntu-cooling.service", "obuntu-fail2ban-ssh.path") + """  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl is-enabled --quiet obuntu-cooling.service 2>/dev/null && systemctl restart obuntu-cooling.service 2>/dev/null || true
     command -v sysctl >/dev/null 2>&1 && sysctl --system >/dev/null 2>&1 || true
     command -v systemd-tmpfiles >/dev/null 2>&1 && systemd-tmpfiles --create /etc/tmpfiles.d/obuntu-zswap.conf >/dev/null 2>&1 || true

@@ -43,6 +43,10 @@ crypttab_add_tpm() {
 # whether Obuntu has a signed backport (status is read-only; enable/disable need root).
 [[ "$act" == "backports" ]] && { shift; exec python3 /usr/local/lib/obuntu/security/backports.py "${@:-status}"; }
 
+# The Security Center's report: every area and finding in plain words, what Obuntu handles in the background,
+# and what each fix would change. Read-only.
+[[ "$act" == "center" ]] && { shift; exec python3 /usr/local/lib/obuntu/security/center.py "$@"; }
+
 # Obuntu's own vulnerability self-check: the classes an external scanner reports (Pro-only fixes,
 # repositories the updater skips, held packages, old kernels, hand-installed debs). Read-only.
 [[ "$act" == "vulns" ]] && { shift; exec python3 /usr/local/lib/obuntu/security/vulnscan.py "$@"; }
@@ -54,7 +58,8 @@ if [[ "$act" == "fix-all" ]]; then
   for _a in "$@"; do [[ "$_a" == "--dry-run" ]] && dry=1; done
   if [[ "$dry" -eq 0 && "$(id -u)" -ne 0 ]]; then
     if command -v pkexec >/dev/null 2>&1; then
-      exec pkexec /usr/bin/python3 /usr/local/lib/obuntu/security/fix_all.py "$@"
+      # org.obuntu.security.fix (polkit action): the card says "Obuntu Security needs your password", not "python3"
+      exec pkexec /usr/local/lib/obuntu/security/fix_all.py "$@"
     fi
     exec sudo /usr/bin/python3 /usr/local/lib/obuntu/security/fix_all.py "$@"
   fi

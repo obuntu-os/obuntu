@@ -187,7 +187,7 @@ class DeskPrompt:
 
     def password(self, title: str, text: str, label: str = "Password") -> bytearray | None:
         if self.which("obuntu-form"):
-            spec = {"title": title, "text": text, "icon": "lock", "ok": "Authenticate", "cancel": "Cancel",
+            spec = {"title": title, "text": text, "icon": "lock", "ok": "Authenticate", "cancel": "Cancel", "keep_open": True,
                     "fields": [{"id": "password", "type": "password", "label": label}]}
             rc, out = self._spawn(["obuntu-form", "--get", "password", json.dumps(spec)])
             if rc != 2:

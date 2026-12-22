@@ -1777,7 +1777,7 @@ fn paused_quiet_disabled_cleartext_and_network_error_safety() {
     assert_eq!(*dispatched.borrow(), 2);
     // Test-harness coredumps set both quiet and no_hooks, suppressing both toast and hooks.
     let th = events::event_from_journal(
-        &cd().name("timeout").exe("/usr/bin/timeout").cmd("timeout 10 /opt/foo --test-threads=1").build(),
+        &cd().name("foo-runner").exe("/opt/foo/bin/foo-runner").cmd("/opt/foo/bin/foo-runner --test-threads=1").build(),
         &sys_env(&no_runner, true),
     );
     assert!(events::ingest(th, store, Some(&h.f.notifier()), &count).is_some());
@@ -2064,8 +2064,9 @@ fn test_harness_coredumps_stay_quiet_without_popups_or_webhooks() {
         .build();
 
     daemon::handle_entries([timeout_crash, cargo_dep_crash, test_threads_crash].into_iter(), &h.f.store, &n, &env, &dispatch);
-    // Recorded quietly for inspection, but ZERO popups and ZERO webhook pushes
-    assert_eq!(h.f.store.all().len(), 3);
+    // Recorded quietly for inspection, but ZERO popups and ZERO webhook pushes; the `timeout` wrapper's copy of its
+    // child's crash is not recorded at all (the child has its own entry)
+    assert_eq!(h.f.store.all().len(), 2);
     assert!(h.f.popups.borrow().is_empty());
     assert!(posts.lock().unwrap().is_empty());
     for p in h.f.store.all() {
@@ -2154,10 +2155,10 @@ fn transient_t3code_scopes_and_timeout_variants_stay_quiet_without_hooks() {
         .cmd("/opt/proj/target/x86_64-unknown-linux-gnu/debug/deps/obuntu_doctor-99abcdef")
         .build();
 
-    // timeout wrapping an obuntu path must not be misattributed as origin=obuntu
-    let ev_timeout_usr = events::event_from_journal(&timeout_usr, &env).unwrap();
-    assert_eq!((ev_timeout_usr["quiet"].clone(), ev_timeout_usr["no_hooks"].clone()), (json!(true), json!(true)));
-    assert_eq!(gs(&ev_timeout_usr["origin"], "origin"), "third-party");
+    // a timeout wrapper's own coredump is never a problem of its own (the wrapped program has its own entry)
+    for t in [&timeout_usr, &timeout_uutils, &timeout_multicall] {
+        assert!(events::event_from_journal(t, &env).is_none());
+    }
 
     daemon::handle_entries(
         [scope_exit, scope_timeout, timeout_usr, timeout_uutils, timeout_multicall, cargo_triple].into_iter(),
@@ -2166,8 +2167,8 @@ fn transient_t3code_scopes_and_timeout_variants_stay_quiet_without_hooks() {
         &env,
         &dispatch,
     );
-    // All recorded quietly, ZERO desktop toasts and ZERO webhook pushes
-    assert_eq!(h.f.store.all().len(), 6);
+    // Recorded quietly (timeout wrappers not at all), ZERO desktop toasts and ZERO webhook pushes
+    assert_eq!(h.f.store.all().len(), 3);
     assert!(h.f.popups.borrow().is_empty());
     assert!(posts.lock().unwrap().is_empty());
 
@@ -2440,4 +2441,24 @@ fn run_full_never_panics_on_thread_spawn_failure() {
     assert_eq!(mixed.stdout, "mixed-in\n");
     assert_eq!(mixed.stderr, "mixed-err\n");
     assert_eq!(active.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_desktop_service_that_lost_the_display_at_sign_out_is_not_a_problem() {
+    let gone = "Dec 21 12:47:36 pc xdg-desktop-portal-gtk[6869]: Error reading events from display: Broken pipe\n\
+                Dec 21 12:47:36 pc systemd[6216]: xdg-desktop-portal-gtk.service: Main process exited, code=exited, status=1/FAILURE\n\
+                Dec 21 12:47:36 pc systemd[6216]: xdg-desktop-portal-gtk.service: Failed with result 'exit-code'.\n";
+    assert!(events::lost_the_display(gone));
+    let old = format!("{gone}x\ny\nz\nDec 21 13:00:00 pc portal[1]: cannot open settings file\n");
+    assert!(!events::lost_the_display(&old), "an old disconnect does not hide a new failure");
+    assert!(!events::lost_the_display("Failed to load module\n"));
+
+    let gone_owned = gone.to_string();
+    let run = move |argv: &[&str]| -> String {
+        if argv.first() == Some(&"journalctl") { gone_owned.clone() } else { String::new() }
+    };
+    let env = sys_env(&run, true);
+    assert!(events::event_from_journal(&unitfail("xdg-desktop-portal-gtk.service", true, "exit-code"), &env).is_none());
+    // the same text in a system service is still reported (no desktop session ends under it)
+    assert!(events::event_from_journal(&unitfail("some-daemon.service", false, "exit-code"), &env).is_some());
 }

@@ -1898,6 +1898,37 @@ Scope {
                             Accessible.role: Accessible.StaticText
                             Accessible.name: "Cooling: " + (o ? o.label + ". " + o.text : "")
                         }
+                        // Why the mode is not what the person picked: an app holding it, or a power-profile change
+                        ColumnLayout {
+                            readonly property var ch: qp.cool ? qp.cool.changed : null
+                            readonly property var held: qp.cool ? qp.cool.held_by : null
+                            visible: !qp.coolBusy && (!!held || !!ch)
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Text {
+                                Layout.fillWidth: true
+                                text: parent.held
+                                      ? parent.held.app + " asked for this mode for now" + (parent.held.reason ? " (" + parent.held.reason + ")" : "")
+                                        + ". " + parent.held.back_to + " comes back when it finishes."
+                                      : parent.ch
+                                        ? "Switched from " + parent.ch.from_label + " at "
+                                          + Qt.formatTime(new Date(parent.ch.at * 1000), "hh:mm")
+                                          + " because the power profile was changed."
+                                        : ""
+                                wrapMode: Text.WordWrap
+                                color: Theme.yellowText
+                                font.family: Theme.font; font.pixelSize: Theme.textSm
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: text
+                            }
+                            Btn {
+                                visible: !parent.held && !!parent.ch
+                                icon: parent.ch ? ({ cool: "󰔄", balanced: "󰾅", quiet: "󰌪", performance: "󰓅" })[parent.ch.from] : ""
+                                label: "Back to " + (parent.ch ? parent.ch.from_label : "")
+                                enabled: !qp.coolBusy
+                                onClicked: qp.coolSet(parent.ch.from)
+                            }
+                        }
                         Text {
                             Layout.fillWidth: true
                             readonly property var f: qp.cool ? qp.cool.fans : []
@@ -2822,6 +2853,13 @@ Scope {
                     }
                     ObRow {
                         icon: "󰒃"
+                        label: "Security Center"
+                        sublabel: "Every finding in plain words, its fix and what the fix changes"
+                        chevron: true
+                        onClicked: { qp.close(); Quickshell.execDetached(["obuntu-security", "center", "open", "overview"]); }
+                    }
+                    ObRow {
+                        icon: "󰒃"
                         label: "Secure Boot"
                         sublabel: "Check it and set it up in one click"
                         chevron: true
@@ -2908,7 +2946,7 @@ Scope {
                                     else if (id === "SY-01") qp.runTask("Fixing failed services", ["obuntu-security", "fix-all"], { doneHint: "Failed services fixed." });
                                     else if (id === "CE-02" || id === "CE-04" || id === "CE-05" || id === "VS-01" || id === "VS-04")
                                         qp.runTask("Fixing security issues", ["obuntu-security", "fix-all"], { doneHint: "Security fixes finished." });
-                                    else { qp.close(); qp.run("obuntu-security"); }
+                                    else { qp.close(); Quickshell.execDetached(["obuntu-security", "center", "open", "overview"]); }
                                 }
                             }
                             // Secondary action: the row itself still goes straight to the fix
@@ -2940,8 +2978,9 @@ Scope {
                         }
                         Item { Layout.fillWidth: true }
                         ObButton {
-                            kind: "ghost"; icon: "󰒃"; text: "Security centre"
-                            onClicked: { qp.close(); qp.run("obuntu-security"); }
+                            kind: "ghost"; icon: "󰒃"; text: "Security Center"
+                            accessibleName: "Open the Security Center: every finding, its fix and what the fix changes"
+                            onClicked: { qp.close(); Quickshell.execDetached(["obuntu-security", "center", "open", "overview"]); }
                         }
                     }
                 }
@@ -3169,7 +3208,7 @@ Scope {
                         Layout.fillWidth: true
                         Layout.topMargin: 6
                         wrapMode: Text.WordWrap
-                        text: "Keys: Super+L layout · Super+Ctrl+arrows snap · Super+T float · Super+G tabs · Super+F fullscreen"
+                        text: "Keys: Super+Shift+L layout · Super+Ctrl+arrows snap · Super+T float · Super+G tabs · Super+F fullscreen"
                         color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
                     }
                 }

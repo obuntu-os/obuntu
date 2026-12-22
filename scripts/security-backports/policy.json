@@ -15,6 +15,13 @@
   "auto_retire": true,
   "max_new_per_run": 3,
   "blocked": {
-    "tesseract": "Owner decision 2026-12-16, accepted risk: Debian's 5.5.4 libtesseract drops 22 exported symbols whose classes the installed headers name (the ABI gate refuses). Remove this entry to let the pipeline try again."
+    "tesseract": {
+      "routes": [
+        "debian-rebuild",
+        "upstream-point-release"
+      ],
+      "reason": "Owner decision 2026-12-16: Debian's 5.5.4 libtesseract drops 22 exported symbols whose classes the installed headers name (the ABI gate refuses). Since 2026-12-21 the fixes are patches on Ubuntu's own 5.5.0 (PR #206), so only the release routes stay blocked."
+    },
+    "python-pip": "Accepted risk for now (2026-12-21, issue #144): most of the CVEs are in libraries pip bundles, and their fixes do not port to Ubuntu's 25.1. Rebuilding Debian's 26.3 would fix all of them but upgrades the system pip from 25 to 26 and its build runs no tests. Remove this entry to let the pipeline try again."
   }
 }
