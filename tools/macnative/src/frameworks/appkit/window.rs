@@ -475,6 +475,7 @@ pub fn display_now(win: u64) {
     if fv != 0 && !layer_only {
         view::layout_tree(fv);
     }
+    let laid_out = t0.elapsed();
     let resized_backing = ensure_backing_inner(win, false);
     let (ctx, dirty, bg, opaque, fsize) = {
         let Some(w) = ws(win) else { return };
@@ -488,6 +489,7 @@ pub fn display_now(win: u64) {
     }
     let mut pixel_damage: Option<(i32, i32, i32, i32)> = None;
     let mut skip_present = false;
+    let mut views = None;
     if dirty.size.width > 0.0 && dirty.size.height > 0.0 {
         let fast_res = if (layer_only || resized_backing) && drawn_once {
             composite_layers_fast_direct(win, fv, fsize, resized_backing)
@@ -524,10 +526,12 @@ pub fn display_now(win: u64) {
                     view::draw_tree(fv, ctx, dirty, view::Aff::ID);
                 }
                 unsafe { cg::CGContextRestoreGState(ctx) };
+                views = Some(t0.elapsed());
                 composite_layers(win, fv, fsize);
             }
         }
     }
+    let composed = t0.elapsed();
     let first = !ws(win).map(|w| w.drawn_once).unwrap_or(true);
     if let Some(w) = ws(win) {
         w.dirty = zero_rect();
@@ -554,7 +558,15 @@ pub fn display_now(win: u64) {
         eprintln!("obuntu-mac: [ui] === Window {win:#x} title={title:?} ===");
         dump_v(fv, 0);
     }
-    crate::telemetry::note_appkit_draw(t0.elapsed().as_micros() as u64);
+    let all = t0.elapsed();
+    crate::telemetry::note_appkit_draw(all.as_micros() as u64, || {
+        let v = views.unwrap_or(laid_out);
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+        format!(
+            "layout {:.0} views {:.0} layers {:.0} present {:.0}",
+            ms(laid_out), ms(v - laid_out), ms(composed - v), ms(all - composed)
+        )
+    });
 }
 
 fn collect_root_layers(fv: u64) -> Vec<(u64, u64, NSRect)> {
@@ -680,6 +692,36 @@ fn composite_layers(win: u64, fv: u64, fsize: NSSize) {
         let scratch_ptr = w.layer_scratch.as_ptr();
         let scratch_slice = unsafe { std::slice::from_raw_parts(scratch_ptr, need) };
         blend_into(&mut w.px, w.pw, w.ph, scratch_slice, pw as i32, ph as i32, x0, y0);
+    }
+}
+
+/// Write to the log what each part of a window draws, to find what is missing or in the
+/// way: sizes, positions and how much of it is covered and lit. Never the picture itself.
+pub fn log_layers(win: u64) {
+    let (fv, scale) = (frame_view_of(win), scale_of(win).max(1.0));
+    let Some(w) = ws(win) else { return };
+    let share = |px: &[u8]| {
+        let (mut covered, mut lit) = (0usize, 0usize);
+        for p in px.chunks_exact(4) {
+            covered += usize::from(p[3] > 8);
+            lit += usize::from(p[0].max(p[1]).max(p[2]) > 40);
+        }
+        let n = (px.len() / 4).max(1);
+        format!("covered {}% lit {}%", covered * 100 / n, lit * 100 / n)
+    };
+    eprintln!("obuntu-mac: [layers] window {} {}x{} visible={} on screen: {}", w.number, w.pw, w.ph, w.visible, share(&w.px));
+    for (view, layer, r) in collect_root_layers(fv) {
+        let (pw, ph) = ((r.size.width * scale).round().max(1.0) as u32, (r.size.height * scale).round().max(1.0) as u32);
+        let mut px = vec![0u8; pw as usize * ph as usize * 4];
+        let target = crate::frameworks::quartzcore::RenderTarget {
+            width: pw, height: ph, scale, stride: pw * 4, pixels: px.as_mut_ptr(), vk_image: 0, vk_old_layout: 0,
+        };
+        let _ = crate::frameworks::quartzcore::render_to(layer, &target);
+        eprintln!(
+            "obuntu-mac: [layers]   {} at {:.0},{:.0} {pw}x{ph}: {}",
+            class_name(view), r.origin.x, r.origin.y, share(&px)
+        );
+        crate::frameworks::quartzcore::log_tree(layer, 2);
     }
 }
 
@@ -888,6 +930,10 @@ pub fn order_front(win: u64, make_key: bool) {
         if let Some(w) = ws(win) {
             w.visible = true;
             w.closed = false;
+            let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+            if !all.contains(&win) {
+                all.push(win); // shown again after it was closed
+            }
             w.needs_display = true;
             w.drawn_once = false;
             w.occlusion_visible = true;
@@ -1182,11 +1228,11 @@ pub fn dump_window_tree_json() -> String {
         let title = st.title.clone();
         let content = st.content;
         out.push_str(&format!(
-            "{{\"ptr\":\"{win:#x}\",\"number\":{},\"class\":\"{}\",\"title\":\"{}\",\"visible\":{},\"key\":{},\"floating\":{},\"in_live_resize\":{},\"frame\":[{:.0},{:.0},{:.0},{:.0}],\"content_view\":",
+            "{{\"ptr\":\"{win:#x}\",\"number\":{},\"class\":\"{}\",\"title\":\"{}\",\"visible\":{},\"key\":{},\"floating\":{},\"level\":{},\"style\":{},\"in_live_resize\":{},\"frame\":[{:.0},{:.0},{:.0},{:.0}],\"content_view\":",
             st.number,
             crate::telemetry::json_escape(&cls),
             crate::telemetry::json_escape(&title),
-            st.visible, st.key, st.floating, st.in_live_resize,
+            st.visible, st.key, st.floating, st.level, st.style, st.in_live_resize,
             st.frame.origin.x, st.frame.origin.y, st.frame.size.width, st.frame.size.height
         ));
         dump_view(content, 0, &mut out);

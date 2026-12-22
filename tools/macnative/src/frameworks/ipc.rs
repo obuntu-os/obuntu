@@ -13,7 +13,7 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 const AF_UNIX: i32 = 1;
@@ -102,6 +102,7 @@ pub const BOOTSTRAP_SERVICE_ACTIVE: i32 = 1103;
 pub const BOOTSTRAP_NO_MEMORY: i32 = 1105;
 
 pub const MACH_NOTIFY_NO_SENDERS: i32 = 70;
+pub const MACH_NOTIFY_SEND_ONCE: i32 = 71;
 pub const MACH_NOTIFY_DEAD_NAME: i32 = 72;
 
 pub const TASK_BOOTSTRAP_PORT: i32 = 4;
@@ -113,6 +114,9 @@ pub fn is_ipc_name(name: u32) -> bool {
 const MAX_INLINE: usize = 8 << 20;
 const MAX_OOL: u32 = 16 << 20;
 const QUEUE_LIMIT: usize = 1024;
+/// What a queue set to the largest limit really holds. Such an app wants no limit in
+/// practice, and one that finds the queue full keeps resending until there is room.
+const QUEUE_LIMIT_ROOMY: usize = 16 << 10;
 
 const OP_HELLO: u16 = 1;
 const OP_ALLOC: u16 = 2;
@@ -141,6 +145,16 @@ const OP_GET_MEM_PORT: u16 = 24;
 const OP_READY_MEMBER: u16 = 25;
 const OP_SET_QLIMIT: u16 = 26;
 const OP_GET_TASK_PID: u16 = 27;
+/// `OP_SEND` without a reply. See `may_post`.
+const OP_POST: u16 = 28;
+/// What a process needs to know to queue its own messages: see `Local`.
+const OP_OWN_QUEUE: u16 = 29;
+/// Every this many messages to a port, one waits for the broker's answer.
+const POST_CHECK: u32 = 16;
+/// Largest message that is posted; bigger ones wait, so they cannot pile up.
+const POST_MAX: usize = 16 << 10;
+/// Frame header: payload length, number of descriptors passed with it.
+const FRAME_HEAD: usize = 8;
 
 extern "C" {
     fn socket(dom: i32, ty: i32, proto: i32) -> i32;
@@ -362,47 +376,61 @@ struct Sock {
     fd: i32,
     leftover: Vec<u8>,
     pending_fds: Vec<i32>,
+    /// Receive buffer, kept for the life of the connection.
+    scratch: Vec<u8>,
 }
 
 impl Sock {
+    fn new(fd: i32) -> Self {
+        Self { fd, leftover: Vec::new(), pending_fds: Vec::new(), scratch: vec![0u8; 64 * 1024] }
+    }
+
     fn send_frame(&mut self, payload: &[u8], fds: &[i32]) -> bool {
-        let mut frame = Vec::with_capacity(4 + payload.len());
+        let nfds = fds.iter().filter(|f| **f >= 0).count() as u32;
+        let mut frame = Vec::with_capacity(FRAME_HEAD + payload.len());
         frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        frame.extend_from_slice(&nfds.to_le_bytes());
         frame.extend_from_slice(payload);
         send_all(self.fd, &frame, fds)
     }
 
+    /// A frame that has already arrived. Several can come in one read, and each takes
+    /// only the descriptors that were sent with it.
+    fn next_frame(&mut self) -> Option<(Vec<u8>, Vec<i32>)> {
+        let (payload, nfds) = split_frame(&self.leftover)?;
+        self.leftover.drain(..FRAME_HEAD + payload.len());
+        let nfds = nfds.min(self.pending_fds.len());
+        Some((payload, self.pending_fds.drain(..nfds).collect()))
+    }
+
     fn recv_frame(&mut self) -> Option<(Vec<u8>, Vec<i32>)> {
         loop {
-            if let Some((payload, take_fds)) = split_frame(&self.leftover) {
-                let n = 4 + payload.len();
-                self.leftover.drain(..n);
-                let fds = std::mem::take(&mut self.pending_fds);
-                let _ = take_fds;
-                return Some((payload, fds));
+            if let Some(frame) = self.next_frame() {
+                return Some(frame);
             }
-            let (bytes, fds) = recv_some(self.fd)?;
-            if bytes.is_empty() && fds.is_empty() {
+            let (n, fds) = recv_some(self.fd, &mut self.scratch)?;
+            if n == 0 && fds.is_empty() {
                 return None;
             }
             self.pending_fds.extend(fds);
-            self.leftover.extend_from_slice(&bytes);
+            self.leftover.extend_from_slice(&self.scratch[..n]);
         }
     }
 }
 
-fn split_frame(buf: &[u8]) -> Option<(Vec<u8>, bool)> {
-    if buf.len() < 4 {
+fn split_frame(buf: &[u8]) -> Option<(Vec<u8>, usize)> {
+    if buf.len() < FRAME_HEAD {
         return None;
     }
     let n = u32::from_le_bytes(buf[0..4].try_into().ok()?) as usize;
     if n > MAX_INLINE + 64 * 1024 {
         return None;
     }
-    if buf.len() < 4 + n {
+    if buf.len() < FRAME_HEAD + n {
         return None;
     }
-    Some((buf[4..4 + n].to_vec(), true))
+    let nfds = u32::from_le_bytes(buf[4..8].try_into().ok()?) as usize;
+    Some((buf[FRAME_HEAD..FRAME_HEAD + n].to_vec(), nfds))
 }
 
 fn send_all(fd: i32, buf: &[u8], fds: &[i32]) -> bool {
@@ -454,8 +482,7 @@ fn send_once(fd: i32, buf: &[u8], fds: &[i32]) -> Option<usize> {
     }
 }
 
-fn recv_some(fd: i32) -> Option<(Vec<u8>, Vec<i32>)> {
-    let mut buf = vec![0u8; 64 * 1024];
+fn recv_some(fd: i32, buf: &mut [u8]) -> Option<(usize, Vec<i32>)> {
     let mut control = vec![0u8; cmsg_space(64 * 4)];
     let iov_base = buf.as_mut_ptr() as u64;
     let iov_len = buf.len() as u64;
@@ -476,7 +503,7 @@ fn recv_some(fd: i32) -> Option<(Vec<u8>, Vec<i32>)> {
         break r;
     };
     if n == 0 {
-        return Some((Vec::new(), Vec::new()));
+        return Some((0, Vec::new()));
     }
     let clen = u64::from_le_bytes(hdr[40..48].try_into().unwrap()) as usize;
     let flags = u32::from_le_bytes(hdr[48..52].try_into().unwrap());
@@ -486,8 +513,7 @@ fn recv_some(fd: i32) -> Option<(Vec<u8>, Vec<i32>)> {
         eprintln!("obuntu-mac ipc: incoming port rights were dropped (MSG_CTRUNC; open-file limit reached?)");
     }
     let fds = if clen > 0 { read_rights(&control[..clen.min(control.len())]) } else { Vec::new() };
-    buf.truncate(n as usize);
-    Some((buf, fds))
+    Some((n as usize, fds))
 }
 
 fn cmsg_align(n: usize) -> usize {
@@ -692,8 +718,66 @@ struct NameRight {
     dead_notify: Option<u64>,
 }
 
+/// A task's port names, with an index of the names each port has. Browsers hold
+/// thousands of names, and every right that moves needs the name for its port.
+#[derive(Default)]
+struct Names {
+    map: HashMap<u32, NameRight>,
+    by_port: HashMap<u64, Vec<u32>>,
+}
+
+impl Names {
+    fn get(&self, name: &u32) -> Option<&NameRight> {
+        self.map.get(name)
+    }
+    /// `port` must not be changed through this; use `set_port`.
+    fn get_mut(&mut self, name: &u32) -> Option<&mut NameRight> {
+        self.map.get_mut(name)
+    }
+    fn keys(&self) -> impl Iterator<Item = &u32> {
+        self.map.keys()
+    }
+    fn insert(&mut self, name: u32, right: NameRight) {
+        let port = right.port;
+        if let Some(old) = self.map.insert(name, right) {
+            self.unindex(name, old.port);
+        }
+        self.index(name, port);
+    }
+    fn remove(&mut self, name: &u32) -> Option<NameRight> {
+        let right = self.map.remove(name)?;
+        self.unindex(*name, right.port);
+        Some(right)
+    }
+    fn set_port(&mut self, name: u32, port: u64) {
+        let Some(right) = self.map.get_mut(&name) else { return };
+        let old = std::mem::replace(&mut right.port, port);
+        if old != port {
+            self.unindex(name, old);
+            self.index(name, port);
+        }
+    }
+    fn of_port(&self, port: u64) -> impl Iterator<Item = (u32, &NameRight)> {
+        self.by_port.get(&port).into_iter().flatten().filter_map(|n| self.map.get(n).map(|r| (*n, r)))
+    }
+    /// Port 0 is "no port" (port sets, plain dead names) and is not indexed.
+    fn index(&mut self, name: u32, port: u64) {
+        if port != 0 {
+            self.by_port.entry(port).or_default().push(name);
+        }
+    }
+    fn unindex(&mut self, name: u32, port: u64) {
+        if let Some(v) = self.by_port.get_mut(&port) {
+            v.retain(|n| *n != name);
+            if v.is_empty() {
+                self.by_port.remove(&port);
+            }
+        }
+    }
+}
+
 struct TaskRec {
-    names: HashMap<u32, NameRight>,
+    names: Names,
     next: u32,
     pid: u32,
 }
@@ -755,7 +839,7 @@ impl State {
                 file_fd: -1,
                 mem_size: 0,
                 mem_prot: 0,
-                qlimit: QUEUE_LIMIT,
+                qlimit: QUEUE_LIMIT_ROOMY,
                 task_pid: 0,
             },
         );
@@ -765,7 +849,7 @@ impl State {
     fn alloc_task(&mut self) -> u32 {
         let id = self.next_task;
         self.next_task += 1;
-        self.tasks.insert(id, TaskRec { names: HashMap::new(), next: NAME_BASE, pid: 0 });
+        self.tasks.insert(id, TaskRec { names: Names::default(), next: NAME_BASE, pid: 0 });
         id
     }
 }
@@ -784,6 +868,12 @@ fn name_mut(st: &mut State, task: u32, name: u32) -> Option<&mut NameRight> {
 fn insert_name(st: &mut State, task: u32, name: u32, right: NameRight) {
     if let Some(t) = st.tasks.get_mut(&task) {
         t.names.insert(name, right);
+    }
+}
+
+fn set_name_port(st: &mut State, task: u32, name: u32, port: u64) {
+    if let Some(t) = st.tasks.get_mut(&task) {
+        t.names.set_port(name, port);
     }
 }
 
@@ -910,12 +1000,7 @@ fn give_send(st: &mut State, task: u32, port: u64, bump_make: bool) -> Result<u3
 
 fn find_send_name(st: &State, task: u32, port: u64) -> Option<u32> {
     let t = st.tasks.get(&task)?;
-    for (name, r) in &t.names {
-        if r.port == port && r.send_urefs > 0 && !r.once && r.dead_urefs == 0 {
-            return Some(*name);
-        }
-    }
-    None
+    t.names.of_port(port).find(|(_, r)| r.send_urefs > 0 && !r.once && r.dead_urefs == 0).map(|(name, _)| name)
 }
 
 fn disarm_stale(st: &mut State, port: u64) {
@@ -966,6 +1051,9 @@ fn maybe_no_senders(st: &mut State, port: u64) {
     send_simple_notify(st, np, MACH_NOTIFY_NO_SENDERS, 0);
 }
 
+/// Uses up one send-once right to `notify_port`. A send-once right always produces one
+/// message: when its holder drops it or exits without replying, that is
+/// `MACH_NOTIFY_SEND_ONCE`, and whoever waits for the reply stops waiting.
 fn send_simple_notify(st: &mut State, notify_port: u64, id: i32, extra: u32) {
     if let Some(p) = st.ports.get_mut(&notify_port) {
         if p.dead {
@@ -1026,12 +1114,7 @@ fn release_hold(st: &mut State, h: Hold) {
             }
             maybe_no_senders(st, h.port);
         }
-        HoldKind::Once => {
-            if let Some(p) = st.ports.get_mut(&h.port) {
-                p.once_total = p.once_total.saturating_sub(1);
-            }
-            maybe_no_senders(st, h.port);
-        }
+        HoldKind::Once => send_simple_notify(st, h.port, MACH_NOTIFY_SEND_ONCE, 0),
         HoldKind::Recv => kill_port(st, h.port),
     }
 }
@@ -1114,11 +1197,7 @@ fn kill_port(st: &mut State, id: u64) {
 fn names_of(st: &State, port: u64) -> Vec<(u32, u32)> {
     let mut v = Vec::new();
     for (tid, t) in &st.tasks {
-        for (name, r) in &t.names {
-            if r.port == port {
-                v.push((*tid, *name));
-            }
-        }
+        v.extend(t.names.of_port(port).map(|(name, _)| (*tid, name)));
     }
     v
 }
@@ -1153,10 +1232,7 @@ fn destroy_name(st: &mut State, task: u32, name: u32) {
         maybe_no_senders(st, port);
     }
     if n.once {
-        if let Some(p) = st.ports.get_mut(&port) {
-            p.once_total = p.once_total.saturating_sub(1);
-        }
-        maybe_no_senders(st, port);
+        send_simple_notify(st, port, MACH_NOTIFY_SEND_ONCE, 0);
     }
     if let Some(np) = n.dead_notify {
         if let Some(p) = st.ports.get_mut(&np) {
@@ -1549,12 +1625,7 @@ fn dequeue_port(st: &mut State, port: u64) -> Option<QMsg> {
 
 fn recv_name_of(st: &State, task: u32, port: u64) -> Option<u32> {
     let t = st.tasks.get(&task)?;
-    for (name, r) in &t.names {
-        if r.port == port && r.recv_urefs > 0 {
-            return Some(*name);
-        }
-    }
-    None
+    t.names.of_port(port).find(|(_, r)| r.recv_urefs > 0).map(|(name, _)| name)
 }
 
 fn pack_from_parts(bytes: Vec<u8>, ools: Vec<(u32, u32)>, ool_fds: Vec<i32>, recv_names: Vec<u32>, recv_fds: Vec<i32>, sender_pid: u32) -> (i32, Vec<u8>, Vec<i32>) {
@@ -1618,7 +1689,7 @@ fn runtime_paths() -> Option<(String, String, String)> {
         trace("runtime dir is not a private 0700 directory");
         return None;
     }
-    Some((format!("{dir}/bootstrap-v2"), format!("{dir}/bootstrap-v2.lock"), format!("{dir}/bootstrap-v2.pid")))
+    Some((format!("{dir}/bootstrap-v3"), format!("{dir}/bootstrap-v3.lock"), format!("{dir}/bootstrap-v3.pid")))
 }
 
 fn dir_is_private(path: &str) -> bool {
@@ -1709,7 +1780,7 @@ pub fn serve() -> ! {
             let cfd = unsafe { accept4(fd, std::ptr::null_mut(), &mut alen, SOCK_CLOEXEC) };
             if cfd >= 0 && peer_ok(cfd) {
                 enlarge(cfd);
-                clients.insert(cfd, Client { sock: Sock { fd: cfd, leftover: Vec::new(), pending_fds: Vec::new() }, task: 0 });
+                clients.insert(cfd, Client { sock: Sock::new(cfd), task: 0 });
             } else if cfd >= 0 {
                 unsafe { close(cfd) };
             }
@@ -1726,31 +1797,32 @@ pub fn serve() -> ! {
                 continue;
             }
             let Some(client) = clients.get_mut(&cfd) else { continue };
-            match client.sock.recv_frame() {
-                Some((payload, fds)) => {
-                    let task_now = client.task;
-                    let reply = dispatch(&mut st, task_now, &payload, fds, &mut clients);
-                    let (new_task, bytes, rfds, adopt) = reply;
-                    if new_task != 0 {
-                        if let Some(c) = clients.get_mut(&cfd) {
-                            c.task = new_task;
-                        }
-                    }
-                    let ok = clients.get_mut(&cfd).map(|c| c.sock.send_frame(&bytes, &rfds)).unwrap_or(false);
-                    close_fds(&rfds);
-                    if !ok {
-                        dead.push(cfd);
-                    }
-                    if let Some(afd) = adopt {
-                        if peer_ok(afd) {
-                            enlarge(afd);
-                            clients.insert(afd, Client { sock: Sock { fd: afd, leftover: Vec::new(), pending_fds: Vec::new() }, task: 0 });
-                        } else {
-                            unsafe { close(afd) };
-                        }
+            let mut next = client.sock.recv_frame();
+            if next.is_none() {
+                dead.push(cfd);
+            }
+            while let Some((payload, fds)) = next {
+                let Some(task_now) = clients.get(&cfd).map(|c| c.task) else { break };
+                let posted = payload.get(..2) == Some(&OP_POST.to_le_bytes()[..]);
+                let (new_task, bytes, rfds, adopt) = dispatch(&mut st, task_now, &payload, fds, &mut clients);
+                let Some(c) = clients.get_mut(&cfd) else { break };
+                if new_task != 0 {
+                    c.task = new_task;
+                }
+                let ok = posted || c.sock.send_frame(&bytes, &rfds);
+                next = if ok { c.sock.next_frame() } else { None };
+                close_fds(&rfds);
+                if !ok {
+                    dead.push(cfd);
+                }
+                if let Some(afd) = adopt {
+                    if peer_ok(afd) {
+                        enlarge(afd);
+                        clients.insert(afd, Client { sock: Sock::new(afd), task: 0 });
+                    } else {
+                        unsafe { close(afd) };
                     }
                 }
-                None => dead.push(cfd),
             }
             let _ = i;
         }
@@ -1966,8 +2038,39 @@ fn dispatch(st: &mut State, task: u32, payload: &[u8], mut fds: Vec<i32>, _clien
             let _opt = r.u32().unwrap_or(0);
             let _to = r.u32().unwrap_or(0);
             let bytes = r.bytes().unwrap_or(&[]);
+            // Tell the sender if it is also the receiver, and under which name.
+            let dest = rd_u32(bytes, 8).and_then(|n| name_mut(st, task, n)).map(|n| n.port).unwrap_or(0);
+            let own = recv_name_of(st, task, dest).unwrap_or(0);
             let rc = handle_send(st, task, bytes, fds);
-            (0, status_only(rc), Vec::new(), None)
+            let mut b = status_only(rc);
+            put_u32(&mut b, own);
+            (0, b, Vec::new(), None)
+        }
+        OP_POST => {
+            let bytes = R::new(body).bytes().unwrap_or(&[]);
+            // The sender was not told to wait, so a full queue must still take it. The
+            // sender's next checked message sees the limit.
+            let dest = rd_u32(bytes, 8).and_then(|n| name_mut(st, task, n)).map(|n| n.port).unwrap_or(0);
+            let limit = st.ports.get_mut(&dest).map(|p| std::mem::replace(&mut p.qlimit, usize::MAX));
+            handle_send(st, task, bytes, fds);
+            if let (Some(p), Some(limit)) = (st.ports.get_mut(&dest), limit) {
+                p.qlimit = limit;
+            }
+            (0, Vec::new(), Vec::new(), None)
+        }
+        OP_OWN_QUEUE => {
+            let name = R::new(body).u32().unwrap_or(0);
+            let right = st.tasks.get(&task).and_then(|t| t.names.get(&name)).filter(|n| n.recv_urefs > 0);
+            let port = right.and_then(|n| st.ports.get(&n.port).map(|p| (n, p)));
+            match port.filter(|(_, p)| !p.dead && p.set_name == 0 && p.queue.is_empty()) {
+                Some((n, p)) => {
+                    let mut b = status_only(0);
+                    put_u32(&mut b, u32::from(n.send_urefs > 0));
+                    put_u32(&mut b, p.qlimit as u32);
+                    (0, b, Vec::new(), None)
+                }
+                None => (0, status_only(KERN_INVALID_RIGHT), Vec::new(), None),
+            }
         }
         OP_RECV => {
             let mut r = R::new(body);
@@ -2165,7 +2268,7 @@ fn dispatch(st: &mut State, task: u32, payload: &[u8], mut fds: Vec<i32>, _clien
         OP_SET_QLIMIT => {
             let mut r = R::new(body);
             let name = r.u32().unwrap_or(0);
-            let qlim = r.u32().unwrap_or(QUEUE_LIMIT as u32).clamp(1, 1024) as usize;
+            let qlim = queue_limit(r.u32().unwrap_or(QUEUE_LIMIT as u32));
             let rc = if let Some(port) = st.tasks.get(&task).and_then(|t| t.names.get(&name)).map(|n| n.port) {
                 if let Some(p) = st.ports.get_mut(&port) {
                     p.qlimit = qlim;
@@ -2195,6 +2298,13 @@ fn dispatch(st: &mut State, task: u32, payload: &[u8], mut fds: Vec<i32>, _clien
             close_fds(&fds);
             (0, status_only(KERN_INVALID_ARGUMENT), Vec::new(), None)
         }
+    }
+}
+
+fn queue_limit(asked: u32) -> usize {
+    match asked.clamp(1, QUEUE_LIMIT as u32) as usize {
+        QUEUE_LIMIT => QUEUE_LIMIT_ROOMY,
+        n => n,
     }
 }
 
@@ -2342,9 +2452,9 @@ fn b_insert_right(st: &mut State, task: u32, name: u32, poly: u32, disp: u32) ->
                 if n.port != port && n.port != 0 && (n.send_urefs > 0 || n.recv_urefs > 0) {
                     return KERN_RIGHT_EXISTS;
                 }
-                n.port = port;
                 n.once = true;
             }
+            set_name_port(st, task, name, port);
             KERN_SUCCESS
         }
         MACH_MSG_TYPE_COPY_SEND => {
@@ -2401,9 +2511,10 @@ fn add_send_uref(st: &mut State, task: u32, name: u32, port: u64) -> i32 {
     if n.port != port && (n.send_urefs > 0 || n.recv_urefs > 0 || n.once) && n.port != 0 {
         return KERN_RIGHT_EXISTS;
     }
-    n.port = port;
     n.send_urefs = n.send_urefs.saturating_add(1);
-    if n.send_urefs == u32::MAX {
+    let full = n.send_urefs == u32::MAX;
+    set_name_port(st, task, name, port);
+    if full {
         return KERN_UREFS_OVERFLOW;
     }
     KERN_SUCCESS
@@ -2432,10 +2543,7 @@ fn dealloc_one(st: &mut State, task: u32, name: u32) -> i32 {
         }
         maybe_no_senders(st, port);
     } else if kind == 2 {
-        if let Some(p) = st.ports.get_mut(&port) {
-            p.once_total = p.once_total.saturating_sub(1);
-        }
-        maybe_no_senders(st, port);
+        send_simple_notify(st, port, MACH_NOTIFY_SEND_ONCE, 0);
     }
     drop_name_if_empty(st, task, name);
     KERN_SUCCESS
@@ -2886,8 +2994,20 @@ fn peek_queue(st: &State, task: u32, name: u32) -> Result<(u32, i32, u32), i32> 
 struct Session {
     sock: Sock,
     pid: i32,
-    notify: HashMap<u32, i32>,
 }
+
+/// Readiness of one receive right or port set. The broker keeps the eventfd readable
+/// exactly while a message is queued.
+#[derive(Clone, Copy)]
+struct Notify {
+    fd: i32,
+    is_set: bool,
+}
+
+/// Kept apart from `SESSION`, which is held for whole round trips to the broker.
+/// Belongs to the process in `NOTIFY_PID`: a forked child starts again with its own.
+static NOTIFY_PID: AtomicU32 = AtomicU32::new(0);
+static NOTIFY: LazyLock<RwLock<HashMap<u32, Notify>>> = LazyLock::new(Default::default);
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 static BOOT_NAME: AtomicU32 = AtomicU32::new(0);
@@ -3023,10 +3143,11 @@ fn hello(sock: &mut Sock) -> Option<(u32, u64)> {
 fn connect_session() -> Option<Session> {
     note_inherited_bootstrap();
     let fd = dial()?;
-    let mut sock = Sock { fd, leftover: Vec::new(), pending_fds: Vec::new() };
+    let mut sock = Sock::new(fd);
     let (name, _global) = hello(&mut sock)?;
     BOOT_NAME.store(name, Ordering::Release);
-    Some(Session { sock, pid: unsafe { getpid() }, notify: HashMap::new() })
+    NOTIFY_PID.store(unsafe { getpid() } as u32, Ordering::Release);
+    Some(Session { sock, pid: unsafe { getpid() } })
 }
 
 fn with_session<T>(f: impl FnOnce(&mut Session) -> T) -> Option<T> {
@@ -3035,10 +3156,11 @@ fn with_session<T>(f: impl FnOnce(&mut Session) -> T) -> Option<T> {
     let stale = g.as_ref().map(|s| s.pid) != Some(pid);
     if stale {
         if let Some(old) = g.take() {
-            for (_, fd) in old.notify {
-                if fd >= 0 {
-                    unsafe { close(fd) };
-                }
+            for (_, n) in std::mem::take(&mut *NOTIFY.write().unwrap_or_else(|e| e.into_inner())) {
+                unsafe { close(n.fd) };
+            }
+            for (_, l) in std::mem::take(&mut *LOCAL.lock().unwrap_or_else(|e| e.into_inner())) {
+                unsafe { close(l.fd) };
             }
             unsafe { close(old.sock.fd) };
         }
@@ -3056,6 +3178,9 @@ fn rpc(op: u16, payload: &[u8], fds: &[i32]) -> Result<(i32, Vec<u8>, Vec<i32>),
             return Err(KERN_FAILURE);
         }
         let (buf, rfds) = s.sock.recv_frame().ok_or(KERN_FAILURE)?;
+        // The broker answers in order, and nothing is posted while the session is held,
+        // so everything posted is queued by now.
+        UNCONFIRMED.write().unwrap_or_else(|e| e.into_inner()).clear();
         if buf.len() < 4 {
             close_fds(&rfds);
             return Err(KERN_FAILURE);
@@ -3066,27 +3191,190 @@ fn rpc(op: u16, payload: &[u8], fds: &[i32]) -> Result<(i32, Vec<u8>, Vec<i32>),
     .ok_or(KERN_FAILURE)?
 }
 
-fn remember_notify(name: u32, fd: i32) {
+/// This process's own receive rights that it has posted to, where the broker may not
+/// have queued the message yet.
+static UNCONFIRMED: RwLock<Vec<u32>> = RwLock::new(Vec::new());
+/// Plain messages sent to one port.
+#[derive(Default)]
+struct Posts {
+    count: u32,
+    /// This process's name for the receive right, if it has it; else 0.
+    own: u32,
+}
+static POSTS: LazyLock<Mutex<HashMap<u32, Posts>>> = LazyLock::new(Default::default);
+
+/// On a Mac, sending only queues the message. A plain message (a copied send right, no
+/// reply port, rights or memory) is therefore posted without waiting for the broker. The
+/// first to a port and every `POST_CHECK`th after it still wait, which is how a dead
+/// port or a full queue is reported. Returns `Posts::own` if the message can be posted.
+fn may_post(bytes: &[u8]) -> Option<u32> {
+    let bits = rd_u32(bytes, 0).unwrap_or(0);
+    if bits != MACH_MSG_TYPE_COPY_SEND || rd_u32(bytes, 12) != Some(0) || bytes.len() > POST_MAX {
+        return None;
+    }
+    let remote = rd_u32(bytes, 8)?;
+    let mut posts = POSTS.lock().unwrap_or_else(|e| e.into_inner());
+    let p = posts.entry(remote).or_default();
+    p.count = p.count.wrapping_add(1);
+    (p.count % POST_CHECK != 1).then_some(p.own)
+}
+
+/// The next message to `name` waits for the broker's answer.
+fn check_next_send(name: u32) {
+    POSTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&name);
+}
+
+fn post(body: &[u8], own: u32) -> i32 {
+    let sent = with_session(|s| {
+        let mut frame = OP_POST.to_le_bytes().to_vec();
+        frame.extend_from_slice(body);
+        if own != 0 {
+            // Its own receiver may look before the broker has got to it.
+            poke(notify_of(own).map(|n| n.fd).unwrap_or(-1));
+            let mut u = UNCONFIRMED.write().unwrap_or_else(|e| e.into_inner());
+            if !u.contains(&own) {
+                u.push(own);
+            }
+        }
+        s.sock.send_frame(&frame, &[])
+    });
+    if sent == Some(true) { KERN_SUCCESS } else { KERN_FAILURE }
+}
+
+/// Messages a process sends to a receive right it holds itself and watches with a
+/// kqueue. Browser threads wake each other this way for nearly every task, so these
+/// are queued here instead of going out to the broker and back.
+///
+/// Only plain messages qualify. As soon as this process sends the port anything else,
+/// puts it in a port set, moves it or gives up its send right, what is queued goes to
+/// the broker first and the port is ordinary from then on, so order is kept.
+struct Local {
+    /// Eventfd, readable exactly while `queue` is not empty.
+    fd: i32,
+    on: bool,
+    has_send: bool,
+    limit: usize,
+    queue: VecDeque<Vec<u8>>,
+}
+/// Locked before `SESSION`, never while it is held.
+static LOCAL: LazyLock<Mutex<HashMap<u32, Local>>> = LazyLock::new(Default::default);
+
+fn locals() -> std::sync::MutexGuard<'static, HashMap<u32, Local>> {
+    own_session();
+    LOCAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The descriptor that is readable while `name` has local messages, set up on first
+/// use; -1 for ports that cannot have any.
+pub fn local_fd(name: u32) -> i32 {
+    if notify_of(name).is_none_or(|n| n.is_set) {
+        return -1;
+    }
+    let mut all = locals();
+    if let Some(l) = all.get(&name) {
+        return l.fd;
+    }
+    let mut body = Vec::new();
+    put_u32(&mut body, name);
+    let Ok((0, buf, _)) = rpc(OP_OWN_QUEUE, &body, &[]) else { return -1 };
+    let fd = unsafe { eventfd(0, 0x80800) }; // EFD_CLOEXEC | EFD_NONBLOCK
+    if fd >= 0 {
+        let has_send = rd_u32(&buf, 0).unwrap_or(0) != 0;
+        let limit = rd_u32(&buf, 4).unwrap_or(0) as usize;
+        all.insert(name, Local { fd, on: true, has_send, limit, queue: VecDeque::new() });
+    }
+    fd
+}
+
+/// `None` if the message has to go to the broker.
+fn send_local(bytes: &[u8]) -> Option<i32> {
+    let name = rd_u32(bytes, 8)?;
+    let mut all = locals();
+    let l = all.get_mut(&name).filter(|l| l.on)?;
+    let right_ok = match rd_u32(bytes, 0)? {
+        MACH_MSG_TYPE_COPY_SEND => l.has_send,
+        MACH_MSG_TYPE_MAKE_SEND_ONCE => true,
+        _ => false,
+    };
+    if !right_ok || rd_u32(bytes, 12) != Some(0) || bytes.len() > POST_MAX {
+        hand_over(l);
+        return None;
+    }
+    if l.queue.len() >= l.limit {
+        return Some(MACH_SEND_TIMED_OUT);
+    }
+    l.queue.push_back(bytes.to_vec());
+    poke(l.fd);
+    Some(KERN_SUCCESS)
+}
+
+/// Give the broker what is queued here, and use only the broker from now on.
+fn hand_over(l: &mut Local) {
+    l.on = false;
+    for m in l.queue.drain(..) {
+        let mut body = Vec::new();
+        put_u32(&mut body, m.len() as u32);
+        body.extend_from_slice(&m);
+        post(&body, 0);
+    }
+    clear_notify(l.fd);
+}
+
+fn end_local(name: u32) {
+    if let Some(l) = locals().get_mut(&name).filter(|l| l.on) {
+        hand_over(l);
+    }
+}
+
+fn take_local(name: u32, rcv_size: u32) -> Option<RecvOut> {
+    let mut all = locals();
+    let l = all.get_mut(&name)?;
+    let need = l.queue.front()?.len() + 8;
+    if need > rcv_size as usize {
+        return Some(RecvOut::TooLarge(need as u32));
+    }
+    let mut bytes = l.queue.pop_front()?;
+    if l.queue.is_empty() {
+        clear_notify(l.fd);
+    }
+    // The header as the receiver sees it: no reply port, and its own name for the port.
+    bytes[0..4].fill(0);
+    bytes[8..12].fill(0);
+    bytes[12..16].copy_from_slice(&name.to_le_bytes());
+    bytes[16..20].fill(0);
+    Some(RecvOut::Msg { bytes, ools: Vec::new(), recv: Vec::new(), sender_pid: unsafe { getpid() } as u32 })
+}
+
+fn remember_notify(name: u32, fd: i32, is_set: bool) {
     if fd < 0 {
         return;
     }
-    let _ = with_session(|s| {
-        if let Some(old) = s.notify.insert(name, fd) {
-            if old >= 0 && old != fd {
-                unsafe { close(old) };
-            }
-        }
-    });
+    let old = NOTIFY.write().unwrap_or_else(|e| e.into_inner()).insert(name, Notify { fd, is_set });
+    if let Some(old) = old.filter(|o| o.fd != fd) {
+        unsafe { close(old.fd) };
+    }
 }
 
 fn forget_notify(name: u32) {
-    let _ = with_session(|s| {
-        if let Some(fd) = s.notify.remove(&name) {
-            if fd >= 0 {
-                unsafe { close(fd) };
-            }
-        }
-    });
+    let old = NOTIFY.write().unwrap_or_else(|e| e.into_inner()).remove(&name);
+    if let Some(old) = old {
+        unsafe { close(old.fd) };
+    }
+    if let Some(l) = locals().remove(&name) {
+        unsafe { close(l.fd) };
+    }
+}
+
+/// A forked child must not use what it inherited; this starts its own session.
+fn own_session() {
+    if NOTIFY_PID.load(Ordering::Acquire) != unsafe { getpid() } as u32 {
+        ensure();
+    }
+}
+
+fn notify_of(name: u32) -> Option<Notify> {
+    own_session();
+    NOTIFY.read().unwrap_or_else(|e| e.into_inner()).get(&name).copied()
 }
 
 pub fn ensure() -> bool {
@@ -3099,6 +3387,9 @@ pub fn bootstrap_port() -> u32 {
 }
 
 pub fn set_qlimit(name: u32, qlimit: u32) -> i32 {
+    if let Some(l) = locals().get_mut(&name) {
+        l.limit = queue_limit(qlimit);
+    }
     let mut body = Vec::new();
     put_u32(&mut body, name);
     put_u32(&mut body, qlimit);
@@ -3118,7 +3409,7 @@ pub fn task_pid(name: u32) -> Option<i32> {
 }
 
 pub fn notify_fd(name: u32) -> i32 {
-    with_session(|s| s.notify.get(&name).copied().unwrap_or(-1)).unwrap_or(-1)
+    notify_of(name).map(|n| n.fd).unwrap_or(-1)
 }
 
 /// For EVFILT_MACHPORT without MACH_RCV_MSG: returns the task-local receive
@@ -3137,14 +3428,17 @@ pub fn ready_mach_port_opt(name: u32, rearm: bool) -> (u32, bool) {
 }
 
 pub fn ready_mach_port(name: u32) -> (u32, bool) {
-    ready_mach_port_opt(name, false)
-}
-
-pub fn drain_notify_all(name: u32) {
-    let (ready, _) = ready_mach_port(name);
-    if ready == 0 {
-        clear_notify(notify_fd(name));
+    // A single port's own eventfd already says whether a message is queued. Only a
+    // port set needs the broker, to say which member it is.
+    if let Some(n) = notify_of(name).filter(|n| !n.is_set) {
+        if poll_one(n.fd, 0) > 0 || locals().get(&name).is_some_and(|l| !l.queue.is_empty()) {
+            return (name, false);
+        }
+        if surely_empty(name, n.fd) {
+            return (0, false);
+        }
     }
+    ready_mach_port_opt(name, false)
 }
 
 /// Block until the receive right's socket is readable, or `timeout_ms` elapses.
@@ -3158,7 +3452,12 @@ pub fn wait_notify(name: u32, timeout_ms: i32) -> bool {
         }
         return false;
     }
-    poll_one(fd, timeout_ms) > 0
+    poll_either(fd, local_of(name), timeout_ms) > 0
+}
+
+/// The local descriptor if there is one already.
+pub fn local_of(name: u32) -> i32 {
+    locals().get(&name).map(|l| l.fd).unwrap_or(-1)
 }
 
 pub fn child_bootstrap_env() -> Option<String> {
@@ -3215,7 +3514,7 @@ pub fn allocate(right: i32) -> Result<u32, i32> {
     }
     let name = rd_u32(&buf, 0).ok_or(KERN_FAILURE)?;
     if let Some(fd) = fds.first().copied() {
-        remember_notify(name, fd);
+        remember_notify(name, fd, right == MACH_PORT_RIGHT_PORT_SET);
         for f in fds.iter().skip(1) {
             if *f >= 0 {
                 unsafe { close(*f) };
@@ -3234,11 +3533,13 @@ pub fn insert_right(name: u32, poly: u32, disp: u32) -> i32 {
 }
 
 pub fn deallocate(name: u32) -> i32 {
+    end_local(name);
     let mut body = Vec::new();
     put_u32(&mut body, name);
     let (rc, keep) = rpc(OP_DEALLOC, &body, &[])
         .map(|(rc, buf, _)| (rc, rd_u32(&buf, 0).unwrap_or(0) != 0))
         .unwrap_or((KERN_FAILURE, true));
+    check_next_send(name);
     if rc == 0 && !keep {
         forget_notify(name);
     }
@@ -3246,6 +3547,7 @@ pub fn deallocate(name: u32) -> i32 {
 }
 
 pub fn mod_refs(name: u32, right: i32, delta: i32) -> i32 {
+    end_local(name);
     let mut body = Vec::new();
     put_u32(&mut body, name);
     put_i32(&mut body, right);
@@ -3253,6 +3555,7 @@ pub fn mod_refs(name: u32, right: i32, delta: i32) -> i32 {
     let (rc, keep) = rpc(OP_MOD_REFS, &body, &[])
         .map(|(rc, buf, _)| (rc, rd_u32(&buf, 0).unwrap_or(0) != 0))
         .unwrap_or((KERN_FAILURE, true));
+    check_next_send(name);
     if rc == 0 && !keep {
         forget_notify(name);
     }
@@ -3282,6 +3585,7 @@ pub fn extract_right(name: u32, disp: u32) -> Result<(u32, u32), i32> {
 }
 
 pub fn insert_member(member: u32, set: u32) -> i32 {
+    end_local(member);
     let mut body = Vec::new();
     put_u32(&mut body, member);
     put_u32(&mut body, set);
@@ -3317,7 +3621,7 @@ pub fn check_in(service: &str) -> Result<u32, i32> {
     }
     let name = rd_u32(&buf, 0).ok_or(KERN_FAILURE)?;
     if let Some(fd) = fds.first().copied() {
-        remember_notify(name, fd);
+        remember_notify(name, fd, false);
     }
     trace(&format!("pid={} check_in({service:?}) -> port {name}", unsafe { getpid() }));
     Ok(name)
@@ -3416,6 +3720,11 @@ pub fn take_file(port: u32) -> i32 {
 }
 
 pub fn peek(name: u32) -> Result<(u32, i32, u32), i32> {
+    if let Some(l) = locals().get(&name) {
+        if let Some(m) = l.queue.front() {
+            return Ok((l.queue.len() as u32, rd_u32(m, 20).unwrap_or(0) as i32, m.len() as u32));
+        }
+    }
     let mut body = Vec::new();
     put_u32(&mut body, name);
     let (rc, buf, _) = rpc(OP_PEEK, &body, &[])?;
@@ -3512,14 +3821,32 @@ fn do_send(header: *mut u8, send_size: u32) -> i32 {
     put_u32(&mut body, 0);
     put_u32(&mut body, bytes.len() as u32);
     body.extend_from_slice(&bytes);
-    let rc = match rpc(OP_SEND, &body, &fds) {
-        Ok((rc, _, extra)) => {
-            close_fds(&extra);
-            rc
+    for n in &moved_recv {
+        end_local(*n);
+    }
+    if let Some(rc) = send_local(&bytes) {
+        return rc;
+    }
+    let own = if fds.is_empty() { may_post(&bytes) } else { None };
+    let rc = if let Some(own) = own {
+        post(&body[8..], own)
+    } else {
+        match rpc(OP_SEND, &body, &fds) {
+            Ok((rc, reply, extra)) => {
+                close_fds(&extra);
+                let own = rd_u32(&reply, 0).unwrap_or(0);
+                if let Some(p) = POSTS.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&rd_u32(&bytes, 8).unwrap_or(0)) {
+                    p.own = own;
+                }
+                rc
+            }
+            Err(e) => e,
         }
-        Err(e) => e,
     };
     close_fds(&fds);
+    if rc != 0 {
+        check_next_send(rd_u32(&bytes, 8).unwrap_or(0));
+    }
     if crate::telemetry::trace_ipc() || std::env::var_os("OBUNTU_MAC_IPC_ALL").is_some() {
         let bits = rd_u32(&bytes, 0).unwrap_or(0);
         let remote = rd_u32(&bytes, 8).unwrap_or(0);
@@ -3549,7 +3876,12 @@ fn do_recv(header: *mut u8, rcv_size: u32, rcv_name: u32, option: i32, timeout: 
     let deadline = if limited { Some(Instant::now() + Duration::from_millis(timeout as u64)) } else { None };
     let mut spurious = false;
     loop {
-        match rpc_recv(rcv_name, rcv_size) {
+        // The eventfd is readable whenever a message is queued (or the port died), so an
+        // empty queue needs no round trip to the broker.
+        let got = if let Some(m) = take_local(rcv_name, rcv_size) {
+            m
+        } else if nfd >= 0 && surely_empty(rcv_name, nfd) { RecvOut::Empty } else { rpc_recv(rcv_name, rcv_size) };
+        match got {
             RecvOut::Msg { bytes, ools, recv, sender_pid } => {
                 if bytes.len() + 8 > rcv_size as usize {
                     return MACH_RCV_TOO_LARGE;
@@ -3572,8 +3904,12 @@ fn do_recv(header: *mut u8, rcv_size: u32, rcv_name: u32, option: i32, timeout: 
                         unsafe { close(fd) };
                     }
                 }
+                if !recv.is_empty() {
+                    // A port posted to as someone else's may be this process's now.
+                    POSTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                }
                 for (name, fd) in recv {
-                    remember_notify(name, fd);
+                    remember_notify(name, fd, false);
                 }
                 // Write Mach message trailer honoring MACH_RCV_TRAILER_ELEMENTS(option):
                 // 0=NULL(8), 1=SEQNO(12), 2=SENDER(20), >=3=AUDIT(52).
@@ -3647,7 +3983,7 @@ fn do_recv(header: *mut u8, rcv_size: u32, rcv_name: u32, option: i32, timeout: 
                     }
                 };
                 if nfd >= 0 {
-                    if poll_one(nfd, wait) == 0 {
+                    if poll_either(nfd, local_of(rcv_name), wait) == 0 {
                         return MACH_RCV_TIMED_OUT;
                     }
                 } else if wait == 0 {
@@ -3753,6 +4089,31 @@ fn rpc_recv(name: u32, rcv_size: u32) -> RecvOut {
     RecvOut::Msg { bytes: msg, ools, recv: recvs, sender_pid }
 }
 
+/// True only when the kernel says `fd` is open and not readable. A descriptor closed by
+/// another thread (its port was destroyed) is not "empty": the broker has the real answer.
+/// Nor is a queue this process itself has posted to, until that is confirmed; a port set
+/// may hold any of those.
+fn surely_empty(name: u32, fd: i32) -> bool {
+    let own = UNCONFIRMED.read().unwrap_or_else(|e| e.into_inner());
+    if own.contains(&name) || (!own.is_empty() && notify_of(name).is_some_and(|n| n.is_set)) {
+        return false;
+    }
+    drop(own);
+    let mut p = PollFd { fd, events: POLLIN, revents: 0 };
+    unsafe { poll(&mut p, 1, 0) == 0 }
+}
+
+/// Wait for either descriptor; a negative one is ignored. 0 means the time is up, and
+/// only that: a signal that cuts the wait short gives -1.
+fn poll_either(a: i32, b: i32, timeout: i32) -> i32 {
+    let mut p = [a, b].map(|fd| PollFd { fd, events: POLLIN, revents: 0 });
+    let n = unsafe { poll(p.as_mut_ptr(), 2, timeout) };
+    if n < 0 {
+        return -1;
+    }
+    i32::from(n > 0 && p.iter().any(|p| p.revents & (POLLIN | POLLHUP | POLLERR) != 0))
+}
+
 fn poll_one(fd: i32, timeout: i32) -> i32 {
     let mut p = PollFd { fd, events: POLLIN, revents: 0 };
     let n = unsafe { poll(&mut p, 1, timeout) };
@@ -3816,6 +4177,277 @@ mod tests {
             let _ = f.read_exact(&mut b);
         }
         format!("obuntu.mac.{tag}.{}.{}", unsafe { getpid() }, u32::from_le_bytes(b))
+    }
+
+    /// Every name is found through the index exactly where a full search finds it.
+    fn check_index(st: &State) {
+        for t in st.tasks.values() {
+            let mut want: HashMap<u64, Vec<u32>> = HashMap::new();
+            for (name, r) in &t.names.map {
+                if r.port != 0 {
+                    want.entry(r.port).or_default().push(*name);
+                }
+            }
+            let mut have = t.names.by_port.clone();
+            want.values_mut().chain(have.values_mut()).for_each(|v| v.sort());
+            assert_eq!(want, have);
+        }
+    }
+
+    #[test]
+    fn names_stay_indexed_by_port() {
+        let mut st = State::new();
+        let (a, b) = (st.alloc_task(), st.alloc_task());
+        let mut seed = 7u32;
+        let mut rnd = |n: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 16) % n
+        };
+        for i in 0..4000 {
+            let (from, to) = if rnd(2) == 0 { (a, b) } else { (b, a) };
+            let mut names: Vec<u32> = st.tasks[&from].names.keys().copied().collect();
+            names.sort();
+            let pick = if names.is_empty() { 0 } else { names[rnd(names.len() as u32) as usize] };
+            match rnd(7) {
+                0 | 1 => {
+                    let port = st.make_port(Owner::None);
+                    let (_, fd) = give_recv(&mut st, from, port).expect("receive right");
+                    unsafe { close(fd) };
+                }
+                2 => {
+                    b_insert_right(&mut st, from, pick, pick, MACH_MSG_TYPE_MAKE_SEND);
+                }
+                3 => {
+                    // A right under a name the task chose itself.
+                    b_insert_right(&mut st, from, 0x7000_0000 + rnd(40), pick, MACH_MSG_TYPE_MAKE_SEND_ONCE);
+                }
+                4 | 5 => {
+                    let disp = [MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MOVE_SEND, MACH_MSG_TYPE_MAKE_SEND_ONCE, MACH_MSG_TYPE_MOVE_RECEIVE][rnd(4) as usize];
+                    if let Ok(Some(h)) = take_deliver(&mut st, from, pick, disp) {
+                        if let Ok((_, _, fd)) = install_hold(&mut st, to, h) {
+                            close_fds(&[fd]);
+                        }
+                    }
+                }
+                _ => destroy_name(&mut st, from, pick),
+            }
+            if i % 50 == 0 {
+                check_index(&st);
+            }
+        }
+        check_index(&st);
+        drop_task(&mut st, a);
+        drop_task(&mut st, b);
+        assert!(st.tasks.is_empty());
+    }
+
+    #[test]
+    fn a_receive_sees_messages_queues_and_dead_ports() {
+        let recv = allocate(MACH_PORT_RIGHT_RECEIVE).expect("receive right");
+        assert_eq!(insert_right(recv, recv, MACH_MSG_TYPE_MAKE_SEND), 0);
+        let set = allocate(MACH_PORT_RIGHT_PORT_SET).expect("port set");
+        assert_eq!(insert_member(recv, set), 0);
+        let mut buf = vec![0u8; 256];
+        let mut get = |from: u32, ms: u32| {
+            let rc = mach_msg(buf.as_mut_ptr(), MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, 256, from, ms, 0);
+            (rc, i32::from_le_bytes(buf[20..24].try_into().unwrap()))
+        };
+        let put = |id: i32| {
+            let mut m = [0u8; 28];
+            m[0..4].copy_from_slice(&MACH_MSG_TYPE_COPY_SEND.to_le_bytes());
+            m[4..8].copy_from_slice(&28u32.to_le_bytes());
+            m[8..12].copy_from_slice(&recv.to_le_bytes());
+            m[20..24].copy_from_slice(&id.to_le_bytes());
+            assert_eq!(mach_msg(m.as_mut_ptr(), MACH_SEND_MSG, 28, 0, 0, 0, 0), 0);
+        };
+        assert_eq!(get(recv, 0).0, MACH_RCV_TIMED_OUT);
+        assert_eq!((ready_mach_port(recv), ready_mach_port(set)), ((0, false), (0, true)));
+        for id in 1..=3 {
+            put(id);
+        }
+        assert_eq!((ready_mach_port(recv), ready_mach_port(set)), ((recv, false), (recv, true)));
+        assert_eq!((get(recv, 0), get(set, 0), get(recv, 0)), ((0, 1), (0, 2), (0, 3)));
+        assert_eq!((get(recv, 0).0, get(set, 0).0), (MACH_RCV_TIMED_OUT, MACH_RCV_TIMED_OUT));
+        assert_eq!((ready_mach_port(recv), ready_mach_port(set)), ((0, false), (0, true)));
+        // One that is already waiting wakes for a message from another thread.
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                put(4);
+            });
+            assert_eq!(get(recv, 5000), (0, 4));
+        });
+        assert_eq!(mod_refs(recv, MACH_PORT_RIGHT_RECEIVE, -1), 0);
+        let rc = get(recv, 1000).0;
+        assert!(rc != 0 && rc != MACH_RCV_TIMED_OUT, "a destroyed port is an error, not a timeout: {rc:#x}");
+    }
+
+    #[test]
+    fn posted_messages_keep_order_and_report_dead_and_full_ports() {
+        let recv = allocate(MACH_PORT_RIGHT_RECEIVE).expect("receive right");
+        assert_eq!(insert_right(recv, recv, MACH_MSG_TYPE_MAKE_SEND), 0);
+        let send = |id: i32, len: usize| {
+            let mut m = vec![id as u8; len];
+            m[..24].fill(0);
+            m[0..4].copy_from_slice(&MACH_MSG_TYPE_COPY_SEND.to_le_bytes());
+            m[4..8].copy_from_slice(&(len as u32).to_le_bytes());
+            m[8..12].copy_from_slice(&recv.to_le_bytes());
+            m[20..24].copy_from_slice(&id.to_le_bytes());
+            mach_msg(m.as_mut_ptr(), MACH_SEND_MSG, len as u32, 0, 0, 0, 0)
+        };
+        let mut buf = vec![0u8; 64 << 10];
+        let mut get = || {
+            let rc = mach_msg(buf.as_mut_ptr(), MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, 64 << 10, recv, 0, 0);
+            let len = rd_u32(&buf, 4).unwrap() as usize;
+            (rc, rd_u32(&buf, 20).unwrap() as i32, len, buf[len - 1])
+        };
+        // Small and large, so posted and waited-for messages mix.
+        let len = |i: i32| if i % 5 == 0 { 20_000 } else { 28 + i as usize };
+        for i in 1..=200 {
+            assert_eq!(send(i, len(i)), 0);
+        }
+        for i in 1..=200 {
+            assert_eq!(get(), (0, i, len(i), i as u8));
+        }
+        assert_eq!(get().0, MACH_RCV_TIMED_OUT);
+        // A full queue is reported soon after the limit, and nothing accepted is lost.
+        assert_eq!(set_qlimit(recv, 5), 0);
+        let accepted = (0..1000).take_while(|i| send(*i, 28) == 0).count();
+        assert!((5..5 + POST_CHECK as usize).contains(&accepted), "{accepted}");
+        assert_ne!(send(0, 28), 0, "and it stays reported");
+        assert_eq!((0..1000).take_while(|_| get().0 == 0).count(), accepted);
+        assert_eq!(send(1, 28), 0);
+        // So is a port whose receiver has gone.
+        assert_eq!(mod_refs(recv, MACH_PORT_RIGHT_RECEIVE, -1), 0);
+        assert_eq!(send(1, 28), MACH_SEND_INVALID_DEST);
+    }
+
+    #[test]
+    fn messages_to_itself_keep_order_when_the_port_stops_being_local() {
+        let recv = allocate(MACH_PORT_RIGHT_RECEIVE).expect("receive right");
+        assert_eq!(insert_right(recv, recv, MACH_MSG_TYPE_MAKE_SEND), 0);
+        assert!(local_fd(recv) >= 0);
+        let send = |id: i32, reply: u32| {
+            let mut m = [0u8; 28];
+            let bits = MACH_MSG_TYPE_COPY_SEND | if reply != 0 { MACH_MSG_TYPE_MAKE_SEND_ONCE << 8 } else { 0 };
+            m[0..4].copy_from_slice(&bits.to_le_bytes());
+            m[4..8].copy_from_slice(&28u32.to_le_bytes());
+            m[8..12].copy_from_slice(&recv.to_le_bytes());
+            m[12..16].copy_from_slice(&reply.to_le_bytes());
+            m[20..24].copy_from_slice(&id.to_le_bytes());
+            mach_msg(m.as_mut_ptr(), MACH_SEND_MSG, 28, 0, 0, 0, 0)
+        };
+        let queued = || locals().get(&recv).map(|l| l.queue.len());
+        let mut buf = [0u8; 256];
+        let mut get = |ms: u32| {
+            let rc = mach_msg(buf.as_mut_ptr(), MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, 256, recv, ms, 0);
+            (rc, rd_u32(&buf, 20).unwrap() as i32, rd_u32(&buf, 12).unwrap())
+        };
+        assert_eq!((send(1, 0), queued(), peek(recv)), (0, Some(1), Ok((1, 1, 28))));
+        assert_eq!((ready_mach_port(recv), wait_notify(recv, 0)), ((recv, false), true));
+        assert_eq!((get(0), queued()), ((0, 1, recv), Some(0)));
+        assert_eq!((ready_mach_port(recv), get(0).0), ((0, false), MACH_RCV_TIMED_OUT));
+        // A receiver that is already waiting wakes.
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                assert_eq!(send(2, 0), 0);
+            });
+            assert_eq!(get(5000), (0, 2, recv));
+        });
+        // The limit the app sets holds here too.
+        assert_eq!(set_qlimit(recv, 1), 0);
+        assert_eq!((send(3, 0), send(4, 0)), (0, MACH_SEND_TIMED_OUT));
+        assert_eq!(set_qlimit(recv, 100), 0);
+        // One with a reply port needs the broker: it must not overtake what is queued.
+        assert_eq!((send(5, 0), send(6, recv), queued(), send(7, 0), queued()), (0, 0, Some(0), 0, Some(0)));
+        for id in [3, 5, 6, 7] {
+            assert_eq!(get(1000), (0, id, recv));
+        }
+        assert_eq!(mod_refs(recv, MACH_PORT_RIGHT_RECEIVE, -1), 0);
+        assert_eq!(local_of(recv), -1);
+    }
+
+    #[test]
+    fn a_signal_does_not_end_a_receive_early() {
+        extern "C" {
+            fn signal(sig: i32, f: extern "C" fn(i32)) -> usize;
+            fn siginterrupt(sig: i32, on: i32) -> i32;
+            fn pthread_kill(t: u64, sig: i32) -> i32;
+            fn pthread_self() -> u64;
+        }
+        extern "C" fn nothing(_: i32) {}
+        let recv = allocate(MACH_PORT_RIGHT_RECEIVE).expect("receive right");
+        assert_eq!(insert_right(recv, recv, MACH_MSG_TYPE_MAKE_SEND), 0);
+        const SIGWINCH: i32 = 28;
+        unsafe {
+            signal(SIGWINCH, nothing);
+            siginterrupt(SIGWINCH, 1);
+        }
+        let me = unsafe { pthread_self() };
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                for _ in 0..3 {
+                    std::thread::sleep(Duration::from_millis(40));
+                    unsafe { pthread_kill(me, SIGWINCH) };
+                }
+                std::thread::sleep(Duration::from_millis(40));
+                let mut m = [0u8; 28];
+                m[0..4].copy_from_slice(&MACH_MSG_TYPE_COPY_SEND.to_le_bytes());
+                m[4..8].copy_from_slice(&28u32.to_le_bytes());
+                m[8..12].copy_from_slice(&recv.to_le_bytes());
+                assert_eq!(mach_msg(m.as_mut_ptr(), MACH_SEND_MSG, 28, 0, 0, 0, 0), 0);
+            });
+            let mut buf = [0u8; 256];
+            assert_eq!(mach_msg(buf.as_mut_ptr(), MACH_RCV_MSG, 0, 256, recv, 0, 0), 0);
+        });
+        assert_eq!(mod_refs(recv, MACH_PORT_RIGHT_RECEIVE, -1), 0);
+    }
+
+    #[test]
+    fn whoever_waits_for_a_reply_hears_when_it_will_never_come() {
+        let mut st = State::new();
+        let (asks, answers) = (st.alloc_task(), st.alloc_task());
+        let reply = st.make_port(Owner::None);
+        let (name, fd) = give_recv(&mut st, asks, reply).expect("receive right");
+        let mut give = |st: &mut State| {
+            let h = take_deliver(st, asks, name, MACH_MSG_TYPE_MAKE_SEND_ONCE).unwrap().expect("send-once right");
+            install_hold(st, answers, h).expect("name").0
+        };
+        let ids = |st: &mut State| -> Vec<u32> {
+            std::iter::from_fn(|| dequeue_port(st, reply)).map(|m| rd_u32(&m.bytes, 20).unwrap()).collect()
+        };
+        let once = give(&mut st);
+        assert_eq!((dealloc_one(&mut st, answers, once), ids(&mut st)), (0, vec![71]));
+        // Handed on, then thrown away with the message it was in.
+        let once = give(&mut st);
+        let h = take_deliver(&mut st, answers, once, MACH_MSG_TYPE_MOVE_SEND_ONCE).unwrap().expect("hold");
+        assert_eq!(ids(&mut st), []);
+        release_hold(&mut st, h);
+        assert_eq!(ids(&mut st), [71]);
+        // The process that should have answered exits.
+        give(&mut st);
+        give(&mut st);
+        drop_task(&mut st, answers);
+        assert_eq!((ids(&mut st), st.ports[&reply].once_total), (vec![71, 71], 0));
+        unsafe { close(fd) };
+    }
+
+    #[test]
+    fn frames_in_one_read_keep_their_own_descriptors() {
+        let (a, b) = socketpair_nb().expect("socketpair");
+        let (mut tx, mut rx) = (Sock::new(a), Sock::new(b));
+        let (r, w) = notify_pair().expect("eventfd");
+        assert!(tx.send_frame(b"plain", &[]) && tx.send_frame(b"one", &[r]) && tx.send_frame(b"two", &[r, w]) && tx.send_frame(b"end", &[]));
+        let got: Vec<(Vec<u8>, usize)> = (0..4)
+            .map(|_| {
+                let (p, fds) = rx.recv_frame().expect("frame");
+                close_fds(&fds);
+                (p, fds.len())
+            })
+            .collect();
+        assert_eq!(got, [(b"plain".to_vec(), 0), (b"one".to_vec(), 1), (b"two".to_vec(), 2), (b"end".to_vec(), 0)]);
+        close_fds(&[a, b, r, w]);
     }
 
     #[test]
