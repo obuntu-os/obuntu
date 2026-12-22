@@ -22,7 +22,9 @@ struct Xkb {
     state_key_get_one_sym: extern "C" fn(*mut c_void, u32) -> u32,
     state_mod_name_is_active: extern "C" fn(*mut c_void, *const c_char, c_int) -> c_int,
     keymap_key_repeats: extern "C" fn(*mut c_void, u32) -> c_int,
-    context: usize,
+    keymap_num_layouts: extern "C" fn(*mut c_void) -> u32,
+    keymap_layout_get_name: extern "C" fn(*mut c_void, u32) -> *const c_char,
+    context_unref: extern "C" fn(*mut c_void),
 }
 
 unsafe impl Send for Xkb {}
@@ -44,13 +46,9 @@ fn xkb() -> Option<&'static Xkb> {
                 std::mem::transmute::<*mut c_void, _>(p)
             }};
         }
-        let context_new: extern "C" fn(c_int) -> *mut c_void = sym!("xkb_context_new");
-        let ctx = context_new(0);
-        if ctx.is_null() {
-            return None;
-        }
         Some(Xkb {
-            context_new,
+            context_new: sym!("xkb_context_new"),
+            context_unref: sym!("xkb_context_unref"),
             keymap_new_from_string: sym!("xkb_keymap_new_from_string"),
             keymap_new_from_names: sym!("xkb_keymap_new_from_names"),
             keymap_unref: sym!("xkb_keymap_unref"),
@@ -61,7 +59,8 @@ fn xkb() -> Option<&'static Xkb> {
             state_key_get_one_sym: sym!("xkb_state_key_get_one_sym"),
             state_mod_name_is_active: sym!("xkb_state_mod_name_is_active"),
             keymap_key_repeats: sym!("xkb_keymap_key_repeats"),
-            context: ctx as usize,
+            keymap_num_layouts: sym!("xkb_keymap_num_layouts"),
+            keymap_layout_get_name: sym!("xkb_keymap_layout_get_name"),
         })
     })
     .as_ref()
@@ -110,24 +109,47 @@ impl Keyboard {
     pub fn from_keymap_text(text: &str) -> Option<Keyboard> {
         let x = xkb()?;
         let c = CString::new(text.trim_end_matches('\0')).ok()?;
-        let keymap = (x.keymap_new_from_string)(x.context as *mut c_void, c.as_ptr(), 1, 0);
-        Self::from_keymap(keymap)
+        Self::load(x, |ctx| (x.keymap_new_from_string)(ctx, c.as_ptr(), 1, 0))
     }
 
     /// The system default layout (used before or without a compositor keymap).
     pub fn system_default() -> Option<Keyboard> {
         let x = xkb()?;
-        let keymap = (x.keymap_new_from_names)(x.context as *mut c_void, std::ptr::null(), 0);
-        Self::from_keymap(keymap)
+        Self::load(x, |ctx| (x.keymap_new_from_names)(ctx, std::ptr::null(), 0))
     }
 
-    fn from_keymap(keymap: *mut c_void) -> Option<Keyboard> {
+    /// A layout by its short name ("us", "gb", "de").
+    pub fn named(layout: &str) -> Option<Keyboard> {
+        #[repr(C)]
+        struct RuleNames([*const c_char; 5]);
         let x = xkb()?;
-        if keymap.is_null() {
+        let layout = CString::new(layout).ok()?;
+        let none = std::ptr::null();
+        let names = RuleNames([none, none, layout.as_ptr(), none, none]);
+        Self::load(x, |ctx| (x.keymap_new_from_names)(ctx, &names as *const _ as *const c_void, 0))
+    }
+
+    /// The names of the keymap's layouts, such as "English (UK)", in group order.
+    pub fn layout_names(&self) -> Vec<String> {
+        let Some(x) = xkb() else { return Vec::new() };
+        (0..(x.keymap_num_layouts)(self.keymap))
+            .map(|i| {
+                let n = (x.keymap_layout_get_name)(self.keymap, i);
+                if n.is_null() { String::new() } else { unsafe { std::ffi::CStr::from_ptr(n) }.to_string_lossy().into_owned() }
+            })
+            .collect()
+    }
+
+    /// Each keymap has a context of its own, which it keeps alive: contexts belong to one
+    /// thread at a time.
+    fn load(x: &Xkb, keymap: impl FnOnce(*mut c_void) -> *mut c_void) -> Option<Keyboard> {
+        let ctx = (x.context_new)(0);
+        if ctx.is_null() {
             return None;
         }
-        let _ = x.context_new;
-        Some(Keyboard { keymap, state: (x.state_new)(keymap), plain: (x.state_new)(keymap) })
+        let keymap = keymap(ctx);
+        (x.context_unref)(ctx);
+        (!keymap.is_null()).then(|| Keyboard { keymap, state: (x.state_new)(keymap), plain: (x.state_new)(keymap) })
     }
 
     /// `wl_keyboard.modifiers`.
@@ -178,6 +200,40 @@ impl Keyboard {
             caps_lock: on(c"Lock"),
         }
     }
+}
+
+/// The desktop's keymap and active layout group, shared with an app's helper processes,
+/// which have no keyboard of their own.
+static DESKTOP: std::sync::Mutex<(Option<String>, u32)> = std::sync::Mutex::new((None, 0));
+
+fn shared_keymap_file() -> Option<std::path::PathBuf> {
+    let dir = match std::env::var_os("OBUNTU_MAC_IPC_RUNTIME_DIR").filter(|d| !d.is_empty()) {
+        Some(d) => d.into(),
+        None => std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("obuntu-mac-aot-ipc"),
+    };
+    Some(dir.join("keymap.xkb"))
+}
+
+pub(crate) fn set_desktop_keymap(text: &str) {
+    DESKTOP.lock().unwrap().0 = Some(text.to_owned());
+    // Without the file, helpers use the system's default layout.
+    let Some(file) = shared_keymap_file() else { return };
+    let part = file.with_extension(format!("{}", std::process::id()));
+    if std::fs::write(&part, text).and_then(|()| std::fs::rename(&part, &file)).is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+}
+
+pub(crate) fn set_desktop_group(group: u32) {
+    DESKTOP.lock().unwrap().1 = group;
+}
+
+/// The desktop's keyboard, with no key held, and its active layout group.
+pub fn desktop_keyboard() -> Option<(Keyboard, u32)> {
+    let (text, group) = DESKTOP.lock().unwrap().clone();
+    let text = text.or_else(|| std::fs::read_to_string(shared_keymap_file()?).ok());
+    let kb = text.and_then(|t| Keyboard::from_keymap_text(&t)).or_else(Keyboard::system_default)?;
+    Some((kb, group))
 }
 
 pub fn available() -> bool {

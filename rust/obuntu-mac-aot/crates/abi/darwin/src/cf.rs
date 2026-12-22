@@ -257,6 +257,11 @@ pub(crate) static CF_BOOLEAN_FALSE_OBJ: CfBooleanObj = CfBooleanObj {
     value: false,
 };
 
+/// `kCFBooleanTrue` or `kCFBooleanFalse`.
+pub fn cf_boolean(value: bool) -> *const c_void {
+    (if value { &CF_BOOLEAN_TRUE_OBJ } else { &CF_BOOLEAN_FALSE_OBJ }) as *const CfBooleanObj as *const c_void
+}
+
 /// Global `const CFBooleanRef kCFBooleanTrue` / `kCFBooleanFalse` pointer slots.
 pub static K_CF_BOOLEAN_TRUE: SyncConstPtr =
     SyncConstPtr(&CF_BOOLEAN_TRUE_OBJ as *const CfBooleanObj as *const c_void);

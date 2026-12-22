@@ -810,13 +810,15 @@ pub extern "C" fn cg_request_screen_capture_access() -> bool {
     true
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CGEvent {
     pub event_type: u32,
     pub flags: u64,
     pub timestamp: u64,
     pub location: CGPoint,
     pub int_fields: HashMap<u32, i64>,
+    /// What a key event types, when it was given text of its own.
+    pub text: Vec<u16>,
 }
 
 pub struct CGEventTap {
@@ -840,9 +842,27 @@ pub extern "C" fn cg_event_create(_source: *const c_void) -> *mut c_void {
         flags: 0,
         timestamp: 0,
         location: current_cursor_position(),
-        int_fields: HashMap::new(),
+        ..Default::default()
     };
     Box::into_raw(Box::new(ev)) as *mut c_void
+}
+
+pub extern "C" fn cg_event_keyboard_set_unicode_string(event: *mut c_void, len: usize, text: *const u16) {
+    if !event.is_null() {
+        let units = if text.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(text, len) } };
+        unsafe { (*(event as *mut CGEvent)).text = units.to_vec() };
+    }
+}
+
+pub extern "C" fn cg_event_keyboard_get_unicode_string(event: *const c_void, max: usize, actual: *mut usize, text: *mut u16) {
+    let units = unsafe { (event as *const CGEvent).as_ref() }.map_or(&[][..], |e| &e.text);
+    let n = if text.is_null() { 0 } else { units.len().min(max) };
+    unsafe {
+        std::ptr::copy_nonoverlapping(units.as_ptr(), text, n);
+        if !actual.is_null() {
+            *actual = if text.is_null() { units.len() } else { n };
+        }
+    }
 }
 
 pub extern "C" fn cg_event_get_flags(event: *const c_void) -> u64 {
@@ -1425,6 +1445,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CGPreflightScreenCaptureAccess", cg_preflight_screen_capture_access as *const () as usize),
         ("_CGRequestScreenCaptureAccess", cg_request_screen_capture_access as *const () as usize),
         ("_CGEventCreate", cg_event_create as *const () as usize),
+        ("_CGEventKeyboardSetUnicodeString", cg_event_keyboard_set_unicode_string as *const () as usize),
+        ("_CGEventKeyboardGetUnicodeString", cg_event_keyboard_get_unicode_string as *const () as usize),
         ("_CGEventGetFlags", cg_event_get_flags as *const () as usize),
         ("_CGEventGetIntegerValueField", cg_event_get_integer_value_field as *const () as usize),
         ("_CGEventGetLocation", cg_event_get_location as *const () as usize),
