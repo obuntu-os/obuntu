@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Security &amp; Privacy | Obuntu</title>
-<meta name="description" content="Genuine Ubuntu 26.04 LTS underneath, 7 GPG-signed APT packages, zero-telemetry defaults, Trivy + live Canonical USN & CISA KEV CVE scanning, LUKS2 full-disk encryption, and a live verification shell in your browser.">
+<title>Obuntu security: check every claim yourself</title>
+<meta name="description" content="No telemetry, an encrypted disk, updates every four hours and an unmodified Ubuntu 26.04 LTS base. Every promise comes with the command that proves it.">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
-<meta name="theme-color" content="#07090d">
+<meta name="theme-color" content="#ffffff">
 <meta name="author" content="Obuntu Contributors">
 <meta name="application-name" content="Obuntu">
 <link rel="canonical" href="https://obuntu.dev/security/">
@@ -17,23 +17,24 @@
 <meta property="og:site_name" content="Obuntu">
 <meta property="og:locale" content="en_GB">
 <meta property="og:url" content="https://obuntu.dev/security/">
-<meta property="og:title" content="Obuntu Security &amp; Privacy">
-<meta property="og:description" content="Genuine Ubuntu 26.04 LTS base, 7 GPG-signed APT packages, zero-telemetry defaults, live Trivy + USN/KEV scanning and LUKS2 full-disk encryption. Check it live in your browser.">
-<meta property="og:image" content="https://obuntu.dev/img/og-card.png">
-<meta property="og:image:secure_url" content="https://obuntu.dev/img/og-card.png">
-<meta property="og:image:type" content="image/png">
+<meta property="og:title" content="Obuntu security: check every claim yourself">
+<meta property="og:description" content="No telemetry, an encrypted disk, updates every four hours and an unmodified Ubuntu 26.04 LTS base. Every promise comes with the command that proves it.">
+<meta property="og:image" content="https://obuntu.dev/img/cards/security.jpg">
+<meta property="og:image:secure_url" content="https://obuntu.dev/img/cards/security.jpg">
+<meta property="og:image:type" content="image/jpeg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Obuntu: Built for you. Ready for work.">
+<meta property="og:image:alt" content="Obuntu security: check every claim yourself">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Obuntu Security &amp; Privacy">
-<meta name="twitter:description" content="Zero-telemetry defaults, Trivy + live USN/KEV scanning, 7 GPG-signed APT packages and LUKS2 full-disk encryption on genuine Ubuntu 26.04 LTS.">
-<meta name="twitter:image" content="https://obuntu.dev/img/og-card.png">
-<meta name="twitter:image:alt" content="Obuntu: Built for you. Ready for work.">
+<meta name="twitter:title" content="Obuntu security: check every claim yourself">
+<meta name="twitter:description" content="No telemetry, an encrypted disk, updates every four hours and an unmodified Ubuntu 26.04 LTS base. Every promise comes with the command that proves it.">
+<meta name="twitter:image" content="https://obuntu.dev/img/cards/security.jpg">
+<meta name="twitter:image:alt" content="Obuntu security: check every claim yourself">
 <link rel="stylesheet" href="../fonts/fonts.css">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light">
 <script src="../coi-serviceworker.js"></script>
 <link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../skin.css">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -61,6 +62,7 @@
       <div class="nav-right">
         <ul>
           <li><a href="../desktop/">Desktop</a></li>
+          <li><a href="../ai/">AI</a></li>
           <li><a href="./" aria-current="page">Security</a></li>
           <li><a href="../enterprise/">Enterprise</a></li>
           <li class="opt-sm"><a href="../status/">Status</a></li>
@@ -77,8 +79,8 @@
 <div class="wrap">
   <header class="page-head">
     <p class="eyebrow">Obuntu Security &amp; Privacy</p>
-    <h1>Obuntu, locked down from boot one.</h1>
-    <p class="lede">Private by default and easy to check with normal Linux commands. Zero telemetry, live CVE scanning, full-disk encryption and human-gated AI on top of untouched Canonical Ubuntu 26.04 LTS. Each item below shows whether it has been tested on real hardware yet.</p>
+    <h1>Don’t take our word for it</h1>
+    <p class="lede">Every promise on this page comes with the command that checks it. Scroll through them, or run one in a real Obuntu right here.</p>
     <div class="page-actions">
       <a class="btn" href="#live-verify">Verify Obuntu live</a>
       <a class="btn btn-ghost" href="../status/">See feature status</a>
@@ -89,7 +91,7 @@
     <div class="sec-head">
       <div class="sec-head-copy">
         <p class="eyebrow">Security Baseline</p>
-        <h2>Check every claim yourself.</h2>
+        <h2>Nine promises, nine ways to check</h2>
         <p class="intro">Click <strong>Run</strong> on any row to run that exact command inside a real Ubuntu 26.04.1 machine below.</p>
       </div>
     </div>
@@ -311,6 +313,37 @@ obuntu-trivy mode watch          # modes: on-demand, boot, daily, watch, always 
 </footer>
 
 <script src="../theme.js"></script>
+<script>
+/* Pin the checks and let the scroll turn the page. Without this script they are a plain list. */
+(function () {
+  var sheet = document.getElementById("sheet"), rows = Array.from(sheet.querySelectorAll(".row"));
+  if (!CSS.supports("position", "sticky") || innerHeight < 560) return;
+  var pin = document.createElement("div"), inner = document.createElement("div"), tabs = document.createElement("div");
+  pin.className = "pin"; inner.className = "pin-in"; tabs.className = "pin-tabs";
+  tabs.setAttribute("role", "group"); tabs.setAttribute("aria-label", "Checks");
+  sheet.before(pin); pin.append(inner); inner.append(tabs, sheet);
+  var step = function () { return innerHeight * 0.55; };
+  var size = function () { pin.style.height = inner.offsetHeight + step() * (rows.length - 1) + "px"; };
+  var top = function () { return pin.getBoundingClientRect().top - (parseFloat(getComputedStyle(inner).top) || 0); };
+  var buttons = rows.map(function (row, i) {
+    var b = document.createElement("button");
+    b.type = "button"; b.textContent = row.querySelector("h3").firstChild.textContent.trim();
+    b.addEventListener("click", function () { scrollTo({ top: scrollY + top() + step() * i + 2, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); });
+    tabs.append(b); return b;
+  });
+  var current = -1;
+  function turn() {
+    var i = Math.max(0, Math.min(rows.length - 1, Math.round(-top() / step())));
+    if (i === current) return;
+    current = i;
+    rows.forEach(function (r, k) { r.classList.toggle("on", k === i); r.classList.toggle("before", k < i); });
+    buttons.forEach(function (b, k) { if (k === i) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current"); });
+  }
+  size(); turn();
+  addEventListener("scroll", turn, { passive: true });
+  addEventListener("resize", function () { size(); turn(); });
+})();
+</script>
 <script type="module">
 const $ = (s) => document.querySelector(s);
 const stateEl = $("#vm-state"), poster = $("#poster"), screenEl = $("#screen");

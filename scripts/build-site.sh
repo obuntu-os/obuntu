@@ -28,17 +28,18 @@ python3 "$ROOT_DIR/scripts/gen-feature-status.py"
 
 mkdir -p "$OUT/try/vendor" "$CACHE"
 cp "$ROOT_DIR/site/index.html" "$ROOT_DIR/site/style.css" "$ROOT_DIR/site/theme.js" \
+  "$ROOT_DIR/site/home.css" "$ROOT_DIR/site/home.js" "$ROOT_DIR/site/skin.css" \
   "$ROOT_DIR/site/coi-serviceworker.js" "$ROOT_DIR/site/_headers" \
   "$ROOT_DIR/site/robots.txt" "$ROOT_DIR/site/sitemap.xml" "$ROOT_DIR/site/site.webmanifest" \
   "$ROOT_DIR"/site/obuntu-logo.svg "$ROOT_DIR"/site/obuntu-logo-512.png \
   "$ROOT_DIR"/site/obuntu-wordmark-light.svg "$ROOT_DIR"/site/obuntu-wordmark-dark.svg "$OUT/"
-for sub in desktop security enterprise download share status img fonts; do
+for sub in desktop security enterprise download share status ai cinematic release hyprland-on-ubuntu img fonts; do
   if [ -d "$ROOT_DIR/site/$sub" ]; then
     rm -rf "$OUT/$sub" && cp -a "$ROOT_DIR/site/$sub" "$OUT/$sub"
   fi
 done
-# Stamp today's real ISO sizes into the pages (theme.js also checks them live).
-python3 "$ROOT_DIR/scripts/stamp-iso-sizes.py" "$OUT"
+# Stamp the current version and today's real ISO sizes into the pages (theme.js also checks sizes live).
+python3 "$ROOT_DIR/scripts/stamp-site.py" "$OUT"
 cp "$ROOT_DIR/site/try/index.html" "$OUT/try/index.html"
 # Short repair one-liner for broken installs, typed by hand at a TTY:
 #   curl -fsSL obuntu.dev/fix | sudo bash

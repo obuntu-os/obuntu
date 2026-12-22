@@ -157,10 +157,10 @@
 
     var hero = document.getElementById("dl-hero");
     var primary = document.getElementById("dl-primary");
-    if (!hero && !primary) return;
-
     /* ISOs live on assets.obuntu.dev only: they are over GitHub's 2 GiB per-file limit. */
     var D = "https://assets.obuntu.dev/iso/latest/";
+    if (!hero && !primary) { showIsoSizes(D); return; }
+
     var opts = {
       x86: ["obuntu-26.04.1-amd64.iso", "Download Obuntu (PC)", "Obuntu Intel & AMD 64-bit ISO. Pick another build below if you need ARM64 or Apple silicon."],
       mac: ["obuntu-26.04.1-arm64.iso", "Download Obuntu (Mac)", "Obuntu ARM64 ISO for Apple silicon VMs, or use the 109 KB native Try Obuntu Mac app above."],
