@@ -26,3 +26,8 @@ grep -qx 'remove --purge --no-wait hwctl' "$T/calls" || fail "snap was not asked
 grep -q 'name: core24' "$T/snapd/seed/seed.yaml" && grep -q 'name: snapd' "$T/snapd/seed/seed.yaml" || fail "other snaps lost"
 run remove_hwctl; [[ "$(wc -l < "$T/calls")" == 1 ]] || fail "runs again when there is nothing to do"
 echo "ok: hwctl removed from the queue and the machine, other snaps kept"
+# New installs: it is already in Ubuntu's image, so a unit takes it out once snapd is up.
+UNIT=obuntu-hwctl-removal.service
+grep -q '^ConditionPathExistsGlob=/var/lib/snapd/snaps/hwctl_' "$ROOT/overlay/etc/systemd/system/$UNIT" || fail "$UNIT would run on every start"
+[[ "$(grep -c "$UNIT" "$ROOT/scripts/build-obuntu-debs.sh")" == 2 ]] || fail "$UNIT is not packaged and enabled by obuntu-security"
+echo "ok: also removed at the first start of a new install"
