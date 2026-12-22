@@ -269,7 +269,13 @@ def outcome(vd: dict[str, Any], local_change: bool | None, dhash_moved: bool | N
     eff = str(vd.get("effect") or "")
     if eff == "error":
         return "error", "actuator"
-    changed = eff == "worked" or bool(local_change) or bool(dhash_moved)
+    sig = vd.get("signals") or {}
+    strong = any(sig.get(k) for k in ("active_changed", "title_changed", "url_changed", "windows_added", "windows_removed"))
+    pixels_still = local_change is False and dhash_moved is False
+    # The verifier's "worked" can come from the element list alone (a node renamed or re-ordered somewhere in the
+    # page). For a click with both pixel checks saying nothing moved, that is not evidence it pressed anything:
+    # measured on a scaled display, every click that hit empty space was logged "worked" that way.
+    changed = (eff == "worked" and (strong or not pixels_still)) or bool(local_change) or bool(dhash_moved)
     if changed:
         if vd.get("not_progress"):
             return "worked", "wrong_effect"
