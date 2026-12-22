@@ -7,6 +7,6 @@ Package: *
 Pin: release o=Obuntu,n=resolute-security-backports
 Pin-Priority: 1
 
-Package: libass9 libmbedcrypto16 libmbedtls21 libmbedx509-7 libsrt1.5-gnutls mpv
+Package: libass9 libgme0 libmbedcrypto16 libmbedtls21 libmbedx509-7 libsrt1.5-gnutls mpv
 Pin: release o=Obuntu,n=resolute-security-backports
 Pin-Priority: 500

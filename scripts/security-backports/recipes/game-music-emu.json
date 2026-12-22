@@ -1,7 +1,7 @@
 {
   "source": "game-music-emu",
-  "status": "trial",
-  "approved_by": "",
+  "status": "approved",
+  "approved_by": "owner via PR #204",
   "archive_version": "0.6.4-1",
   "anchor_esm_version": "0.6.4-1ubuntu0.26.04.1~esm1",
   "respin": 1,
