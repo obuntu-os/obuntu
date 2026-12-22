@@ -31,8 +31,11 @@ struct Element {
     offset: usize,
 }
 
-fn tuple_cache() -> &'static Mutex<HashMap<Vec<usize>, usize>> {
-    static CACHE: OnceLock<Mutex<HashMap<Vec<usize>, usize>>> = OnceLock::new();
+/// Tuple metadata by element types and labels.
+type TupleCache = HashMap<(Vec<usize>, String), usize>;
+
+fn tuple_cache() -> &'static Mutex<TupleCache> {
+    static CACHE: OnceLock<Mutex<TupleCache>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -182,9 +185,17 @@ extern "C" fn tuple_store_enum_tag_sp(val: *mut c_void, which: u32, empty: u32, 
 
 /// Returns uniqued tuple metadata for `elems` (element type metadata pointers).
 pub fn tuple_metadata(elems: &[usize]) -> *const c_void {
+    labelled_tuple_metadata(elems, "")
+}
+
+/// Tuple metadata whose elements have `labels`: each followed by a space (`"x y "`), or
+/// nothing at all for an unlabelled tuple. Labels are part of a tuple type's identity.
+pub fn labelled_tuple_metadata(elems: &[usize], labels: &str) -> *const c_void {
     let elems = &elems[..elems.len().min(MAX_TUPLE_ELEMENTS)];
+    let labels = if labels.bytes().all(|b| b == b' ') { "" } else { labels };
+    let key = (elems.to_vec(), labels.to_owned());
     let mut cache = tuple_cache().lock().unwrap();
-    if let Some(&m) = cache.get(elems) {
+    if let Some(&m) = cache.get(&key) {
         return m as *const c_void;
     }
     let (mut offset, mut align_mask, mut flags, mut xi) = (0usize, 0usize, 0u32, 0u32);
@@ -226,13 +237,16 @@ pub fn tuple_metadata(elems: &[usize]) -> *const c_void {
     words[0] = vwt as usize;
     words[1] = KIND_TUPLE;
     words[2] = elems.len();
+    if !labels.is_empty() {
+        words[3] = std::ffi::CString::new(labels).map(|c| c.into_raw() as usize).unwrap_or(0);
+    }
     for (i, (&e, &off)) in elems.iter().zip(&offsets).enumerate() {
         words[HEADER_WORDS + 2 * i] = e;
         words[HEADER_WORDS + 2 * i + 1] = off;
     }
     let base = Box::leak(words.into_boxed_slice()).as_ptr();
     let meta = unsafe { base.add(1) } as usize;
-    cache.insert(elems.to_vec(), meta);
+    cache.insert(key, meta);
     meta as *const c_void
 }
 

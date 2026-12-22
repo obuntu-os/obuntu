@@ -266,7 +266,8 @@ pub extern "C" fn swift_getObjectType(obj: *const c_void) -> *const c_void {
             if raw_swift >= 0x10000 && raw_swift < 0x0000_8000_0000_0000 {
                 return raw_swift as *const c_void;
             }
-            return cls as *const c_void;
+            // An Objective-C class is not type metadata; its wrapper is.
+            return crate::metadata::swift_getObjCClassMetadata(cls as *const c_void);
         }
     }
     let isa = unsafe { *(obj as *const usize) } & SWIFT_ISA_MASK;
@@ -462,6 +463,7 @@ pub extern "C" fn ma_task_local(_req: usize, val_meta: *const c_void) -> Metadat
     }
     let args = [val_meta, std::ptr::null()];
     let meta = swift_allocateGenericClassMetadata(tl.desc as *const c_void, args.as_ptr(), std::ptr::null());
+    unsafe { *((meta as *mut u8).add(0x30) as *mut u32) = std::mem::size_of::<TaskLocalObject>() as u32 };
     MetadataResponse { value: meta as *const c_void, state: 0 }
 }
 

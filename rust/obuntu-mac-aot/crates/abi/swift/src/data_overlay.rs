@@ -13,7 +13,7 @@ use crate::metadata::{
     alloc_nominal_descriptor, intern_mangled_type, MetadataResponse,
     NominalTypeDescriptor, KIND_CLASS, KIND_ENUM, KIND_STRUCT,
 };
-use crate::stdlib::{SwiftHasher, SwiftString};
+use crate::stdlib::SwiftString;
 use crate::swiftcc::SwiftFrame;
 use obuntu_abi_foundation::init_foundation_classes;
 use obuntu_abi_foundation::values::{nsdata_from_bytes, nsdata_to_vec};
@@ -68,6 +68,11 @@ pub struct SwiftDataRangeRef {
     pub upper: usize,
 }
 
+/// The bytes of the `Data` at `p`.
+pub fn bytes_at(p: u64) -> Vec<u8> {
+    unsafe { *(p as *const SwiftData) }.to_vec()
+}
+
 struct DataOverlayTypes {
     storage_meta: *const c_void,
     storage_desc: *const NominalTypeDescriptor,
@@ -79,15 +84,6 @@ struct DataOverlayTypes {
     dealloc_desc: *const NominalTypeDescriptor,
     iter_meta: *const c_void,
     iter_desc: *const NominalTypeDescriptor,
-    conf_seq: usize,
-    conf_bidir: usize,
-    conf_hash: usize,
-    conf_enc: usize,
-    conf_dec: usize,
-    conf_data_proto: usize,
-    conf_transferable: usize,
-    conf_iter_seq: usize,
-    wt_contiguous_bytes: usize,
 }
 
 unsafe impl Sync for DataOverlayTypes {}
@@ -143,6 +139,7 @@ fn data_overlay_types() -> &'static DataOverlayTypes {
             8,
             repr_desc as *const c_void,
         );
+        unsafe { *(repr_meta as *mut usize).sub(1) = crate::value_witness::data_vwt() as usize };
 
         let dealloc_desc = alloc_nominal_descriptor(0x0000_0052, "Deallocator");
         let (dealloc_meta, _) = intern_mangled_type(
@@ -162,8 +159,6 @@ fn data_overlay_types() -> &'static DataOverlayTypes {
             iter_desc as *const c_void,
         );
 
-        let alloc_conf = || Box::into_raw(Box::new([0u32; 4])) as usize;
-        let wt = Box::into_raw(Box::new([0usize; 8])) as usize;
         DataOverlayTypes {
             storage_meta,
             storage_desc,
@@ -175,15 +170,6 @@ fn data_overlay_types() -> &'static DataOverlayTypes {
             dealloc_desc,
             iter_meta,
             iter_desc,
-            conf_seq: alloc_conf(),
-            conf_bidir: alloc_conf(),
-            conf_hash: alloc_conf(),
-            conf_enc: alloc_conf(),
-            conf_dec: alloc_conf(),
-            conf_data_proto: alloc_conf(),
-            conf_transferable: alloc_conf(),
-            conf_iter_seq: alloc_conf(),
-            wt_contiguous_bytes: wt,
         }
     })
 }
@@ -632,9 +618,9 @@ extern "C" fn body_data_slice_ensure_unique(f: &mut SwiftFrame) {
 
 #[cfg(target_arch = "x86_64")]
 extern "C" fn body_data_repr_init_buf(f: &mut SwiftFrame) {
-    // Data._Representation.init(_ buffer: UnsafeRawBufferPointer) -> (base: arg0, count: arg1)
+    // Data._Representation.init(_ buffer: UnsafeRawBufferPointer): arg0/1 = its start and end
     let base = f.arg(0);
-    let count = f.arg(1) as usize;
+    let count = f.arg(1).saturating_sub(base) as usize;
     let d = if valid_byte_ptr(base) && count > 0 {
         SwiftData::from_bytes(unsafe { std::slice::from_raw_parts(base as *const u8, count) })
     } else {
@@ -645,11 +631,12 @@ extern "C" fn body_data_repr_init_buf(f: &mut SwiftFrame) {
 
 #[cfg(target_arch = "x86_64")]
 extern "C" fn body_data_repr_append_buf(f: &mut SwiftFrame) {
+    // append(contentsOf: UnsafeRawBufferPointer): arg0/1 = its start and end
     if !valid_ptr(f.self_) {
         return;
     }
     let base = f.arg(0);
-    let count = f.arg(1) as usize;
+    let count = f.arg(1).saturating_sub(base) as usize;
     if !valid_byte_ptr(base) || count == 0 {
         return;
     }
@@ -917,41 +904,7 @@ extern "C" fn body_data_write_to_url(f: &mut SwiftFrame) {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
-extern "C" fn body_data_hash_into(f: &mut SwiftFrame) {
-    // hash(into hasher: inout Hasher (arg0)), self = (arg1, arg2)
-    let hasher = f.arg(0) as *mut SwiftHasher;
-    let d = SwiftData {
-        w0: f.arg(1),
-        w1: f.arg(2),
-    };
-    if valid_ptr(hasher as u64) {
-        let bytes = d.to_vec();
-        let mut h = unsafe { (*hasher).state[0] };
-        for b in bytes {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x0100_0000_01b3);
-        }
-        unsafe {
-            (*hasher).state[0] = h;
-        }
-    }
-}
 
-#[cfg(target_arch = "x86_64")]
-extern "C" fn body_data_hash_value(f: &mut SwiftFrame) {
-    let d = SwiftData {
-        w0: f.arg(0),
-        w1: f.arg(1),
-    };
-    let bytes = d.to_vec();
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    f.ret1(h);
-}
 
 #[cfg(target_arch = "x86_64")]
 extern "C" fn body_data_iter_init(f: &mut SwiftFrame) {
@@ -1073,10 +1026,6 @@ crate::swift_entry!(obuntu_aot_data_contents_url, body_data_contents_of_url);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_data_write_url, body_data_write_to_url);
 #[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_data_hash_into, body_data_hash_into);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_data_hash_value, body_data_hash_value);
-#[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_data_iter_init, body_data_iter_init);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_data_iter_next, body_data_iter_next);
@@ -1104,17 +1053,8 @@ pub fn register_data_overlay_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_$s10Foundation4DataV11DeallocatorO4noneyA2EmFWC", &DEALLOC_TAG_NONE as *const u32 as usize);
     syms.insert("_$s10Foundation4DataV8IteratorVMa", ma_data_iterator as *const () as usize);
     syms.insert("_$s10Foundation4DataV8IteratorVMn", dt.iter_desc as usize);
-    syms.insert("_$s10Foundation4DataV8IteratorVStAAMc", dt.conf_iter_seq);
 
     // Conformance descriptors & witness tables
-    syms.insert("_$s10Foundation4DataVSTAAMc", dt.conf_seq);
-    syms.insert("_$s10Foundation4DataVSKAAMc", dt.conf_bidir);
-    syms.insert("_$s10Foundation4DataVSHAAMc", dt.conf_hash);
-    syms.insert("_$s10Foundation4DataVSEAAMc", dt.conf_enc);
-    syms.insert("_$s10Foundation4DataVSeAAMc", dt.conf_dec);
-    syms.insert("_$s10Foundation4DataVAA0B8ProtocolAAMc", dt.conf_data_proto);
-    syms.insert("_$s10Foundation4DataV16CoreTransferable0D0ADMc", dt.conf_transferable);
-    syms.insert("_$s10Foundation4DataVAA15ContiguousBytesAAWP", dt.wt_contiguous_bytes);
 
     #[cfg(target_arch = "x86_64")]
     {
@@ -1144,8 +1084,6 @@ pub fn register_data_overlay_symbols(syms: &mut HashMap<&'static str, usize>) {
             ("_$s10Foundation4DataV13base64Encoded7optionsACSgSSh_So27NSDataBase64DecodingOptionsVtcfC", crate::swift_entry_addr!(obuntu_aot_data_b64_dec)),
             ("_$s10Foundation4DataV10contentsOf7optionsAcA3URLVh_So20NSDataReadingOptionsVtKcfC", crate::swift_entry_addr!(obuntu_aot_data_contents_url)),
             ("_$s10Foundation4DataV5write2to7optionsyAA3URLV_So20NSDataWritingOptionsVtKF", crate::swift_entry_addr!(obuntu_aot_data_write_url)),
-            ("_$s10Foundation4DataV4hash4intoys6HasherVz_tF", crate::swift_entry_addr!(obuntu_aot_data_hash_into)),
-            ("_$s10Foundation4DataV9hashValueSivg", crate::swift_entry_addr!(obuntu_aot_data_hash_value)),
             ("_$s10Foundation4DataV8IteratorV_2atAeC_SitcfC", crate::swift_entry_addr!(obuntu_aot_data_iter_init)),
             ("_$s10Foundation4DataV8IteratorV4nexts5UInt8VSgyF", crate::swift_entry_addr!(obuntu_aot_data_iter_next)),
             ("_$s10Foundation4DataV13_copyContents12initializingAC8IteratorV_SitSrys5UInt8VG_tF", crate::swift_entry_addr!(obuntu_aot_data_copy_contents)),

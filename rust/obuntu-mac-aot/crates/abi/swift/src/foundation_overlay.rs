@@ -986,12 +986,6 @@ extern "C" fn body_locale_localized_str(f: &mut SwiftFrame) {
     f.ret2(sw.count_and_flags, sw.object);
 }
 
-#[cfg(target_arch = "x86_64")]
-extern "C" fn body_locale_eq(f: &mut SwiftFrame) {
-    let a = locale_ident_from_obj(read_indirect_objc(f.arg(0)));
-    let b = locale_ident_from_obj(read_indirect_objc(f.arg(1)));
-    f.ret1((a == b) as u64);
-}
 
 #[cfg(target_arch = "x86_64")]
 extern "C" fn body_locale_to_objc(f: &mut SwiftFrame) {
@@ -1075,12 +1069,6 @@ extern "C" fn body_timezone_to_objc(f: &mut SwiftFrame) {
     f.ret1(out as u64);
 }
 
-#[cfg(target_arch = "x86_64")]
-extern "C" fn body_ptr_eq(f: &mut SwiftFrame) {
-    let a = read_indirect_objc(f.arg(0));
-    let b = read_indirect_objc(f.arg(1));
-    f.ret1((a == b) as u64);
-}
 
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_locale_current, body_locale_current);
@@ -1098,8 +1086,6 @@ crate::swift_entry!(obuntu_aot_locale_currency, body_locale_currency_symbol);
 crate::swift_entry!(obuntu_aot_locale_canon_lang, body_locale_canonical_lang);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_locale_loc_str, body_locale_localized_str);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_locale_eq, body_locale_eq);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_locale_to_objc, body_locale_to_objc);
 #[cfg(target_arch = "x86_64")]
@@ -1120,8 +1106,6 @@ crate::swift_entry!(obuntu_aot_tz_ident, body_timezone_identifier);
 crate::swift_entry!(obuntu_aot_tz_secs_gmt, body_timezone_seconds_from_gmt);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_tz_to_objc, body_timezone_to_objc);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_fnd_ptr_eq, body_ptr_eq);
 
 pub extern "C" fn swift_objc_wrapper_identity(obj: *mut c_void) -> *mut c_void {
     if !obj.is_null() && is_objc_instance(obj) {
@@ -1471,7 +1455,6 @@ pub fn register_foundation_overlay_symbols(syms: &mut HashMap<&'static str, usiz
         ("_$s10Foundation6LocaleV15localizedString13forIdentifierSSSgSS_tF", crate::swift_entry_addr!(obuntu_aot_locale_loc_str)),
         ("_$s10Foundation6LocaleV15localizedString13forRegionCodeSSSgSS_tF", crate::swift_entry_addr!(obuntu_aot_locale_loc_str)),
         ("_$s10Foundation6LocaleV15localizedString15forLanguageCodeSSSgSS_tF", crate::swift_entry_addr!(obuntu_aot_locale_loc_str)),
-        ("_$s10Foundation6LocaleV2eeoiySbAC_ACtFZ", crate::swift_entry_addr!(obuntu_aot_locale_eq)),
         ("_$s10Foundation6LocaleV19_bridgeToObjectiveCSo8NSLocaleCyF", crate::swift_entry_addr!(obuntu_aot_locale_to_objc)),
         ("_$s10Foundation6LocaleV36_unconditionallyBridgeFromObjectiveCyACSo8NSLocaleCSgFZ", crate::swift_entry_addr!(obuntu_aot_locale_from_objc)),
         ("_$s10Foundation8CalendarV7currentACvgZ", crate::swift_entry_addr!(obuntu_aot_cal_current)),
@@ -1481,7 +1464,6 @@ pub fn register_foundation_overlay_symbols(syms: &mut HashMap<&'static str, usiz
         ("_$s10Foundation8CalendarV14weekdaySymbolsSaySSGvg", crate::swift_entry_addr!(obuntu_aot_cal_weekdays)),
         ("_$s10Foundation8CalendarV6localeAA6LocaleVSgvg", crate::swift_entry_addr!(obuntu_aot_locale_current)),
         ("_$s10Foundation8CalendarV8timeZoneAA04TimeD0Vvg", crate::swift_entry_addr!(obuntu_aot_tz_current)),
-        ("_$s10Foundation8CalendarV2eeoiySbAC_ACtFZ", crate::swift_entry_addr!(obuntu_aot_fnd_ptr_eq)),
         ("_$s10Foundation8CalendarV19_bridgeToObjectiveCSo10NSCalendarCyF", crate::swift_entry_addr!(obuntu_aot_cal_to_objc)),
         ("_$s10Foundation8CalendarV36_unconditionallyBridgeFromObjectiveCyACSo10NSCalendarCSgFZ", crate::swift_entry_addr!(obuntu_aot_locale_from_objc)),
         ("_$s10Foundation8TimeZoneV7currentACvgZ", crate::swift_entry_addr!(obuntu_aot_tz_current)),
@@ -1491,7 +1473,6 @@ pub fn register_foundation_overlay_symbols(syms: &mut HashMap<&'static str, usiz
         ("_$s10Foundation8TimeZoneV14secondsFromGMTACSgSi_tcfC", crate::swift_entry_addr!(obuntu_aot_tz_current)),
         ("_$s10Foundation8TimeZoneV10identifierSSvg", crate::swift_entry_addr!(obuntu_aot_tz_ident)),
         ("_$s10Foundation8TimeZoneV14secondsFromGMT3forSiAA4DateV_tF", crate::swift_entry_addr!(obuntu_aot_tz_secs_gmt)),
-        ("_$s10Foundation8TimeZoneV2eeoiySbAC_ACtFZ", crate::swift_entry_addr!(obuntu_aot_fnd_ptr_eq)),
         ("_$s10Foundation8TimeZoneV19_bridgeToObjectiveCSo06NSTimeC0CyF", crate::swift_entry_addr!(obuntu_aot_tz_to_objc)),
         ("_$s10Foundation8TimeZoneV36_unconditionallyBridgeFromObjectiveCyACSo06NSTimeC0CSgFZ", crate::swift_entry_addr!(obuntu_aot_locale_from_objc)),
     ];
@@ -1565,33 +1546,6 @@ pub fn register_foundation_overlay_symbols(syms: &mut HashMap<&'static str, usiz
         ("_$sSS10FoundationE9localized12defaultValue5table6bundle6locale7commentSSs12StaticStringV_SSAAE012LocalizationD0VSSSgSo8NSBundleCSgAA6LocaleVAISgtcfC", swift_string_init_localized as *const () as usize),
     ];
     crate::data_overlay::register_data_overlay_symbols(syms);
-    static FND_CONFS: OnceLock<[usize; 12]> = OnceLock::new();
-    let fc = FND_CONFS.get_or_init(|| {
-        let mut arr = [0usize; 12];
-        for slot in &mut arr {
-            *slot = Box::into_raw(Box::new([0u32; 4])) as usize;
-        }
-        arr
-    });
-    for (i, sym) in [
-        "_$s10Foundation6LocaleVSEAAMc",
-        "_$s10Foundation6LocaleVSHAAMc",
-        "_$s10Foundation6LocaleVSQAAMc",
-        "_$s10Foundation6LocaleVSeAAMc",
-        "_$s10Foundation8CalendarVSEAAMc",
-        "_$s10Foundation8CalendarVSHAAMc",
-        "_$s10Foundation8CalendarVSQAAMc",
-        "_$s10Foundation8CalendarVSeAAMc",
-        "_$s10Foundation8TimeZoneVSEAAMc",
-        "_$s10Foundation8TimeZoneVSHAAMc",
-        "_$s10Foundation8TimeZoneVSQAAMc",
-        "_$s10Foundation8TimeZoneVSeAAMc",
-    ]
-    .iter()
-    .enumerate()
-    {
-        syms.insert(sym, fc[i]);
-    }
     for &(k, v) in methods {
         syms.insert(k, v);
     }
