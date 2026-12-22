@@ -106,6 +106,7 @@ PanelWindow {
                 }
                 aiOverlay.answer = res.response || res.error || "";
                 aiOverlay.proposedCmd = res.command || "";
+                if (/^[0-9a-f]{12}$/.test(res.fix || "")) fixFlow.reset(res.fix);
                 return;
             } catch (e) {
                 aiOverlay.answer = outTxt;
@@ -138,6 +139,7 @@ PanelWindow {
         aiOverlay.explainPv = null;
         aiOverlay.explainExpanded = false;
         aiOverlay.explainEditing = false;
+        fixFlow.reset("");
         aiOverlay.mode = "ask";
         promptInput.text = "";
         aiOverlay.query = pv.title || "";
@@ -160,8 +162,17 @@ PanelWindow {
         promptInput.forceActiveFocus();
     }
 
+    // A fix that was started earlier (from its notification)
+    function openFix(id) {
+        if (!/^[0-9a-f]{12}$/.test(id || "")) return;
+        aiOverlay.openWithQuery("");
+        aiOverlay.answer = "**Let AI fix it**";
+        fixFlow.follow(id);
+    }
+
     function openWithQuery(initial) {
         aiOverlay.explainCancel();
+        fixFlow.reset("");
         const raw = initial || "";
         const q = raw.trim();
         aiOverlay.answer = "";
@@ -313,10 +324,18 @@ PanelWindow {
         function edit(): void { aiOverlay.explainEditing = true; aiOverlay.explainExpanded = true; }
         function send(): void { aiOverlay.explainSend(); }
         function cancel(): void { aiOverlay.open = false; }
+        function fix(id: string): void { aiOverlay.openFix(id); }
+        function fixpress(what: string): void {        // offscreen test: the buttons without a pointer
+            if (what === "start") fixFlow.press(["start", fixFlow.from]);
+            else if (what === "approve") fixFlow.press(["approve", fixFlow.jobId, fixFlow.job.hash]);
+            else if (what === "post") fixFlow.press(["post", fixFlow.jobId, fixFlow.up.hash]);
+            else fixFlow.press(what.split(" ").slice(0, 1).concat([fixFlow.jobId], what.split(" ").slice(1)));
+        }
         function state(): string {
             const pv = aiOverlay.explainPv;
             return JSON.stringify({ open: aiOverlay.open, card: !!pv, expanded: aiOverlay.explainExpanded, editing: aiOverlay.explainEditing,
-                                    title: pv ? pv.title : "", note: pv && pv.route ? pv.route.note : "", answer: aiOverlay.answer });
+                                    title: pv ? pv.title : "", note: pv && pv.route ? pv.route.note : "", answer: aiOverlay.answer,
+                                    fix: fixFlow.from !== "" ? "offered" : fixFlow.stage, upstream: fixFlow.up ? fixFlow.up.state : "", fixProblem: fixFlow.problem });
         }
     }
 
@@ -396,7 +415,7 @@ PanelWindow {
         id: card
         width: Math.min(640, Math.max(300, parent.width - 40))
         height: aiOverlay.answer.length > 0
-            ? Math.max(108, Math.min(parent.height - 80, Math.min(520, 152 + answerRich.implicitHeight + (aiOverlay.proposedCmd ? 26 : 0))))
+            ? Math.max(108, Math.min(parent.height - 80, Math.min(fixFlow.visible ? 680 : 520, 152 + answerBody.implicitHeight + (aiOverlay.proposedCmd ? 26 : 0))))
             : 108
         visible: aiOverlay.explainPv === null
         anchors.centerIn: parent
@@ -654,7 +673,7 @@ PanelWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: aiOverlay.answer.length > 0
-                contentHeight: answerRich.implicitHeight
+                contentHeight: answerBody.implicitHeight
                 clip: true
                 // Tab here to read / scroll the answer: Up/Down, Page Up/Down, Home/End
                 activeFocusOnTab: true
@@ -681,13 +700,19 @@ PanelWindow {
                     radius: 2
                 }
 
-                RichMessage {
-                    id: answerRich
-                    width: parent.width
-                    text: aiOverlay.answer
-                    textColor: aiOverlay.theme.fg
-                    textSize: Theme.textMd
-                    compact: true
+                ColumnLayout {
+                    id: answerBody
+                    width: answerFlick.width
+                    spacing: Theme.space3
+                    RichMessage {
+                        id: answerRich
+                        Layout.fillWidth: true
+                        text: aiOverlay.answer
+                        textColor: aiOverlay.theme.fg
+                        textSize: Theme.textMd
+                        compact: true
+                    }
+                    FixFlow { id: fixFlow; Layout.fillWidth: true }
                 }
             }
 

@@ -57,6 +57,20 @@ expect "Edit makes the text editable" grep -q '"editing":true' <<<"$(ipc askai s
 ipc askai send >/dev/null; sleep 1.5
 expect "Send asks obuntu-ai explain --send for that pack, with the edited text" bash -c 'grep -q "\"--send\", \"aaaaaaaaaaaa\", \"--json\", \"--text\"" "$0"' "$CALLS"
 expect "the answer shows in the panel" grep -q 'Made-up answer' <<<"$(ipc askai state)"
+# Let AI fix it: offered under the answer; nothing runs before Approve; then sent upstream only after Post
+expect "a fix is offered, not started" grep -q '"fix":"offered"' <<<"$(ipc askai state)"
+expect "and nothing was asked for yet" test ! -s "$T/home/fix-calls.log"
+ipc askai fixpress start >/dev/null; sleep 3
+expect "the steps are shown first" grep -q '"fix":"plan"' <<<"$(ipc askai state)"
+expect "and did not run" bash -c '! grep -q approve "$1"' _ "$T/home/fix-calls.log"
+ipc askai fixpress approve >/dev/null; sleep 3
+expect "Approve sends the hash of what was shown" grep -q '"approve", "ffffffffffff", "dddddddddddddddddddddddddddddddd"' "$T/home/fix-calls.log"
+expect "the result shows" grep -q '"fix":"fixed"' <<<"$(ipc askai state)"
+ipc askai fixpress upstream >/dev/null; sleep 3
+expect "the draft is shown before anything is public" grep -q '"upstream":"draft"' <<<"$(ipc askai state)"
+expect "and was not posted" bash -c '! grep -q post "$1"' _ "$T/home/fix-calls.log"
+ipc askai fixpress post >/dev/null; sleep 1.5
+expect "Post sends the hash of that draft" grep -q '"post", "ffffffffffff", "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"' "$T/home/fix-calls.log"
 ipc askai cancel >/dev/null; sleep 0.5
 
 # 5. Cancel sends nothing and drops the pack; a cloud route names where it goes

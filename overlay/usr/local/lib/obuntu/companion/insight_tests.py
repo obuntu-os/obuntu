@@ -59,6 +59,30 @@ class Phone(unittest.TestCase):
         while self.jobs:
             self.jobs.pop(0)()
 
+    def test_let_ai_fix_it(self):
+        ph = self.env.pair_phone()
+        calls: list[list[str]] = []
+        self.env.app.asks.allow = lambda *a: True
+        ins = self.env.app.insight
+        ins._fix_cli = lambda a: (calls.append(a), {"error": "Another fix is running."} if a[0] == "undo" else {"id": "b" * 12, "stage": "planning", "error": ""})[1]
+        ins._ask = lambda pack, text: {"ok": True, "response": "Turn it on.", "fix": "c" * 12}
+        ask = ph.call("POST", "/api/ask", {"alert": 1})[1]["ask"]
+        go = lambda **kw: ph.call("POST", "/api/ask/fix", kw)                              # noqa: E731
+        self.assertEqual(go(op="start", id=ask)[0], 404)                                   # not answered yet
+        ph.call("POST", "/api/ask", {"ask": ask})
+        self.jobs.pop()()
+        self.assertTrue(ph.call("GET", "/api/ask")[1]["answers"][0]["can_fix"])
+        self.assertEqual(go(op="start", id=ask)[1]["fix"]["stage"], "planning")
+        self.assertEqual(go(op="start", id=ask)[0], 404)                                   # once
+        go(op="approve", id="b" * 12, hash="d" * 32)
+        self.assertEqual(calls, [["start", "c" * 12], ["approve", "b" * 12, "d" * 32]])
+        for bad in (dict(op="work", id="b" * 12), dict(op="approve", id="b" * 12, hash="x"), dict(op="show", id="../x"), dict(op="answer", id="b" * 12, answer="maybe")):
+            self.assertEqual(go(**bad)[0], 400, bad)
+        self.assertEqual(go(op="undo", id="b" * 12), (409, {"error": "Another fix is running."}))
+        other = self.env.pair_phone(name="Other", allow_polkit=False)
+        self.assertEqual(other.call("POST", "/api/ask/fix", {"op": "show", "id": "b" * 12})[0], 403)
+        self.assertEqual(len(calls), 3)
+
     def test_report_is_plain_redacted_and_reused(self):
         ph = self.env.pair_phone(allow_polkit=False)
         st, r = ph.call("GET", "/api/security")
