@@ -357,7 +357,7 @@ unsafe extern "C" fn is_desc(this: u64, _: u64) -> u64 {
 }
 unsafe extern "C" fn is_dealloc(this: u64, _: u64) {
     SETS.lock().unwrap_or_else(|e| e.into_inner()).remove(&this);
-    objc::call_super_dealloc(this);
+    objc::call_super_dealloc(this, is_dealloc as *const ());
 }
 unsafe extern "C" fn is_add(this: u64, _: u64, i: u64) {
     if i != NOT_FOUND {

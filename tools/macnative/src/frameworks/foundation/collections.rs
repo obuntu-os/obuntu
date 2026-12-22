@@ -1198,7 +1198,7 @@ unsafe extern "C" fn ht_fast_enum(this: u64, _: u64, state: *mut FastEnum, buf: 
 unsafe extern "C" fn ht_dealloc(this: u64, cmd: u64) {
     ht_clear(this, cmd);
     HASH_TABLES.lock().unwrap_or_else(|e| e.into_inner()).remove(&this);
-    objc::call_super_dealloc(this);
+    objc::call_super_dealloc(this, ht_dealloc as *const ());
 }
 
 unsafe extern "C" fn mt_with_opts(cls: u64, _: u64, k: u64, v: u64) -> u64 {
@@ -1313,7 +1313,7 @@ unsafe extern "C" fn mt_fast_enum(this: u64, _: u64, state: *mut FastEnum, buf: 
 unsafe extern "C" fn mt_dealloc(this: u64, cmd: u64) {
     mt_clear(this, cmd);
     MAP_TABLES.lock().unwrap_or_else(|e| e.into_inner()).remove(&this);
-    objc::call_super_dealloc(this);
+    objc::call_super_dealloc(this, mt_dealloc as *const ());
 }
 
 #[repr(C)]
