@@ -244,6 +244,12 @@ def collect():
     rc_gpu, out_gpu, _ = run_cmd(["lspci"])
     gpus = [ln.split(": ", 1)[-1] for ln in out_gpu.splitlines() if re.search(r"VGA|3D|Display", ln)] if rc_gpu == 0 else []
 
+    try:
+        with open("/etc/obuntu/edition", encoding="utf-8") as fp:
+            has_desktop = fp.read().strip() != "server"
+    except OSError:
+        has_desktop = True
+
     vs_res, vs_findings = vulnscan_checks()
     checks = [
         {"id": "OS-01", "area": "Qualys/OS", "name": "Genuine Official Ubuntu 26.04 LTS (/etc/os-release)", "pass": official_ubuntu, "detail": osr.get("PRETTY_NAME", "Unknown")},
@@ -276,6 +282,8 @@ def collect():
     else:
         notes.append({"id": "AV-01", "area": "Malware", "name": "Anti-malware (optional)",
                       "detail": "Off. Optional: turn on Light or Full in Security > Malware protection. Cyber Essentials requires malware protection by one of: anti-malware, application allow-listing or sandboxing; Obuntu's AppArmor and Bubblewrap sandboxing covers apps it confines, and Full adds on-access scanning."})
+    if not has_desktop:  # Obuntu without a desktop: a missing desktop is the point, not a problem
+        checks = [c for c in checks if c["id"] != "DE-01"]
     for fid, ok, name, problem, detail in vs_findings:
         # ok is None when the data was not there (no cached index yet): not counted as a pass or a fail
         checks.append({"id": fid, "area": "Vulnerabilities", "name": name, "pass": ok is not False, "detail": detail, "fail_name": problem})
