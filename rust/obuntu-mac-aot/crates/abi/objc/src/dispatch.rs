@@ -50,6 +50,12 @@ pub fn set_app_msg_fp_and_rect(fp: [f64; 4], rect: [f64; 4]) {
     MSG_APP_PENDING.with(|c| c.set(true));
 }
 
+/// Whether an app sent the message, so its floating-point and rectangle arguments are the
+/// captured ones, zeros included.
+pub fn msg_from_app() -> bool {
+    MSG_FROM_APP.with(|c| c.get())
+}
+
 /// Whether structures the sender passed by value are on the stack (x86_64 app code). Arm64
 /// code and the runtime itself pass large ones by reference.
 pub fn msg_has_stack_args() -> bool {
@@ -1142,21 +1148,25 @@ pub extern "C" fn objc_release(obj: *mut c_void) {
 
 pub extern "C" fn objc_autorelease(obj: *mut c_void) -> *mut c_void {
     if side_table_can_autorelease(obj) || crate::blocks::block_kind(obj) == Some(crate::blocks::BlockKind::Malloc) {
-        AUTORELEASE_STACK.with(|s| s.borrow_mut().push(obj as usize));
+        // Once the thread is ending there is no pool any more, and the object outlives it.
+        let _ = AUTORELEASE_STACK.try_with(|s| s.borrow_mut().push(obj as usize));
     }
     obj
 }
 
 pub extern "C" fn objc_autoreleasePoolPush() -> *mut c_void {
-    AUTORELEASE_STACK.with(|s| (s.borrow().len() + 1) as *mut c_void)
+    // Exit handlers push pools after the thread's own storage is gone.
+    AUTORELEASE_STACK.try_with(|s| (s.borrow().len() + 1) as *mut c_void).unwrap_or(1 as *mut c_void)
 }
 
 pub extern "C" fn objc_autoreleasePoolPop(token: *mut c_void) {
     let mark = (token as usize).saturating_sub(1);
-    let to_release: Vec<usize> = AUTORELEASE_STACK.with(|s| {
-        let mut v = s.borrow_mut();
-        if mark <= v.len() { v.drain(mark..).collect() } else { Vec::new() }
-    });
+    let to_release: Vec<usize> = AUTORELEASE_STACK
+        .try_with(|s| {
+            let mut v = s.borrow_mut();
+            if mark <= v.len() { v.drain(mark..).collect() } else { Vec::new() }
+        })
+        .unwrap_or_default();
     for ptr in to_release.into_iter().rev() {
         objc_release(ptr as *mut c_void);
     }
