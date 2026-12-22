@@ -6,6 +6,7 @@ import QtQuick
 import QtQuick.Layouts
 import qs.controls
 import qs.theme
+import "../controls/RichTextRender.js" as RT
 
 // Voice pill: shown above the dock while obuntu-dictate's service is listening.
 // Reads $XDG_RUNTIME_DIR/obuntu/dictate-hud.json (written by dictate_daemon.py).
@@ -285,7 +286,7 @@ PanelWindow {
                 color: pill.s.text && pill.s.state !== "error" ? Theme.c.fg : Theme.c.muted
                 text: {
                     const st = pill.s.state;
-                    if (st === "answer") return pill.s.answer || pill.s.message;
+                    if (st === "answer") return pill.s.answer ? RT.plainText(pill.s.answer) : pill.s.message;
                     if (st === "thinking" || st === "working" || st === "pending") return pill.s.message || "Thinking…";
                     if (st === "approval") return (pill.s.message || "This needs the owner's OK") + (pill.s.approval_owner ? " — " + pill.s.approval_owner + ", approve?" : "");
                     if (st === "error" || st === "done") return pill.s.message || (st === "done" ? "Done" : "Something went wrong");
