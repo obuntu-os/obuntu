@@ -1335,6 +1335,7 @@ PanelWindow {
                             : "Search " + overlay.placeTitle.toLowerCase() + " and everything else…"
                         color: overlay.theme.muted
                         font.family: Theme.font; font.pixelSize: 17
+                        width: parent.width; elide: Text.ElideRight      // a long place name must not run out of the box
                     }
                 }
                 Text {
