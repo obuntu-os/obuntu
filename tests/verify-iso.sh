@@ -34,6 +34,11 @@ docker run --rm -e "ARCH=${ARCH}" -e "NAME=${NAME}" -e "EDITION=${EDITION}" -v "
   echo "--- El Torito / UEFI Boot Record ---"
   xorriso -indev "/dist/${NAME}" -report_el_torito plain 2>&1 | grep -E "El Torito|EFI|MBR|GPT|eltorito"
 
+  # xorriso -ls succeeds for paths that do not exist, so look in the full list instead.
+  xorriso -indev "/dist/${NAME}" -find / 2>/dev/null | tr -d "\047" > /tmp/paths
+  on_iso() { grep -qxF -- "$1" /tmp/paths; }
+  ! on_iso /this/is/not/there || { echo "  [FAIL] the path check accepts anything" >&2; exit 1; }
+
   echo "--- Required ISO Paths ---"
   for p in \
     /casper/vmlinuz \
@@ -49,7 +54,7 @@ docker run --rm -e "ARCH=${ARCH}" -e "NAME=${NAME}" -e "EDITION=${EDITION}" -v "
     /obuntu-repo/dists/resolute/InRelease \
     /obuntu-repo/obuntu-archive-keyring.gpg \
     /obuntu-offline/dists/resolute/InRelease; do
-    xorriso -indev "/dist/${NAME}" -ls "$p" >/dev/null 2>&1 \
+    on_iso "$p" \
       && echo "  [PASS] $p" \
       || { echo "  [FAIL] Missing $p" >&2; exit 1; }
   done

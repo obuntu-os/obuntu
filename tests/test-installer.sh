@@ -641,6 +641,7 @@ keep, install = s.index("apt-mark manual netplan.io"), s.index('"${PKGS[@]}"; th
 clean = s.index("apt-get autoremove --purge -y", install)
 assert keep < install < clean < s.index("command -v netplan"), "netplan must survive, and clean-up must follow the install"
 PY
+grep -q '== server ]] && PURGE_PATTERNS+=(snapd)' "${PROV}" || fail "the no-desktop edition keeps Ubuntu's snaps"
 pass "keeps netplan, and cleans up only after its packages are installed"
 
 NET="${ROOT_DIR}/overlay/usr/local/lib/obuntu/sh/server-network.sh"
