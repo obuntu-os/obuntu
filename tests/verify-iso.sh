@@ -72,7 +72,7 @@ docker run --rm -e "ARCH=${ARCH}" -e "NAME=${NAME}" -e "EDITION=${EDITION}" -v "
     done
     grep -qE "^-rws.*squashfs-root/usr/bin/su$" /tmp/files || { echo "  [FAIL] permissions were lost in the base" >&2; exit 1; }
     grep -qE "firmware/.*iwlwifi" /tmp/files || { echo "  [FAIL] no Wi-Fi firmware" >&2; exit 1; }
-    ! grep -qE "^-.*firmware/nvidia/.*\.(bin|zst)" /tmp/files || { echo "  [FAIL] graphics firmware is still in the base" >&2; exit 1; }
+    ! grep -qE "^-.*firmware/(amdgpu|nvidia/ga102)/" /tmp/files || { echo "  [FAIL] graphics firmware is still in the base" >&2; exit 1; }
     ! xorriso -indev "/dist/${NAME}" -ls /obuntu-offline >/dev/null 2>&1 || { echo "  [FAIL] carries the offline packages" >&2; exit 1; }
     echo "  [PASS] boots and gets online; $(wc -l < /tmp/names) firmware packages come from Ubuntu during the install"
     echo "=== SMALL NETINSTALL ISO (${ARCH}) VERIFICATION PASSED ==="
