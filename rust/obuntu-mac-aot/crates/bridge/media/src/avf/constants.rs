@@ -88,6 +88,8 @@ const STRINGS: &[(&str, &str)] = &[
     ("_AVPlayerItemNewAccessLogEntryNotification", "AVPlayerItemNewAccessLogEntryNotification"),
     ("_AVPlayerItemNewErrorLogEntryNotification", "AVPlayerItemNewErrorLogEntryNotification"),
     ("_AVPlayerItemPlaybackStalledNotification", "AVPlayerItemPlaybackStalledNotification"),
+    ("_AVPlayerWaitingToMinimizeStallsReason", "AVPlayerWaitingToMinimizeStallsReason"),
+    ("_AVPlayerWaitingWithNoItemToPlayReason", "AVPlayerWaitingWithNoItemToPlayReason"),
     ("_AVPlayerItemTimeJumpedNotification", "AVPlayerItemTimeJumpedNotification"),
     ("_AVSampleBufferAudioRendererFlushTimeKey", "AVSampleBufferAudioRendererFlushTimeKey"),
     ("_AVSampleBufferAudioRendererOutputConfigurationDidChangeNotification", "AVSampleBufferAudioRendererOutputConfigurationDidChangeNotification"),

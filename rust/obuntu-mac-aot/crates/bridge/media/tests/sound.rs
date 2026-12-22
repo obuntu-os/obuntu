@@ -133,6 +133,9 @@ extern "C" fn written(_b: u64, buffer: u64) {
 
 #[test]
 fn a_synthesizer_speaks_pauses_and_stops() {
+    on_main_thread(run_a_synthesizer_speaks_pauses_and_stops);
+}
+fn run_a_synthesizer_speaks_pauses_and_stops() {
     let _t = turn();
     syms();
     let voice = msg!(class("AVSpeechSynthesisVoice"), "voiceWithLanguage:"(ns("en-US") => u64) -> u64);
@@ -140,7 +143,6 @@ fn a_synthesizer_speaks_pauses_and_stops() {
         eprintln!("SKIP: libflite is not installed");
         return;
     }
-    obuntu_abi_darwin::runloop::mark_main_thread();
     assert_eq!(msg!(class("AVSpeechSynthesisVoice"), "voiceWithLanguage:"(ns("ja-JP") => u64) -> u64), 0);
     define(
         "SpeechTestDelegate",
