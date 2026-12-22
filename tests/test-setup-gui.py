@@ -456,6 +456,9 @@ class SetupGuiCliAndLauncherTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="obuntu-cage-test-") as td:
             td_p = pathlib.Path(td)
             iso = self._make_mock_iso(td_p)
+            font = iso / "obuntu-overlay/usr/local/share/fonts/NerdFonts/SymbolsNerdFontMono-Regular.ttf"
+            font.parent.mkdir(parents=True)
+            font.write_bytes(b"font")
             dri = td_p / "dri"
             dri.mkdir()
             (dri / "card0").write_text("", encoding="utf-8")
@@ -485,6 +488,7 @@ class SetupGuiCliAndLauncherTests(unittest.TestCase):
                 "OBUNTU_THEMES_DIR=${OBUNTU_THEMES_DIR:-}\n"
                 "OBUNTU_TUI_INSTALLER=${OBUNTU_TUI_INSTALLER:-}\n"
                 "XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-}\n"
+                "FONT=$(ls \"${XDG_DATA_HOME:-/none}/fonts\" 2>/dev/null || true)\n"
                 "XDG_MODE=$(stat -c %a \"${XDG_RUNTIME_DIR}\" 2>/dev/null || true)\n"
                 "QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-}\n"
                 "WLR_LIBINPUT_NO_DEVICES=${WLR_LIBINPUT_NO_DEVICES:-}\n"
@@ -520,6 +524,7 @@ class SetupGuiCliAndLauncherTests(unittest.TestCase):
             self.assertIn(f"OBUNTU_TUI_INSTALLER={fake_tui}", logged)
             self.assertIn(f"XDG_RUNTIME_DIR={run_dir}/xdg", logged)
             self.assertIn("XDG_MODE=700", logged)
+            self.assertIn("FONT=SymbolsNerdFontMono-Regular.ttf", logged, "the wizard's icons need the symbol font")
             self.assertIn("QT_QPA_PLATFORM=wayland", logged)
             self.assertIn("WLR_LIBINPUT_NO_DEVICES=1", logged)
             self.assertFalse(tui_log.exists(), "TUI fallback should not run after GUI succeeded")
