@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """obuntu-form: ask the user something in a native Obuntu form instead of a terminal.
 
-  obuntu-form '<json spec>'            prints {"ok": true, "values": {...}} (exit 0)
+  obuntu-form '<json spec>'            prints {"ok": true, "button": "ok", "values": {...}} (exit 0)
                                        or {"ok": false} on cancel (exit 1)
   obuntu-form --get <id> '<spec>'      prints just that field's value (exit 1 on cancel)
   obuntu-form --confirm "Title" "Text" [OK label]   exit 0 = OK, 1 = cancel
@@ -10,7 +10,9 @@
 Spec: {"title", "text", "icon", "ok", "cancel", "danger",
        "fields": [{"id", "type": text|password|number|choice|toggle|info,
                    "label", "value", "options": ["a", {"value","label","hint"}],
-                   "placeholder", "help"}]}
+                   "placeholder", "help"}],
+       "buttons": [{"id", "label", "kind": ghost|primary|danger}]}   more answers besides OK;
+       the one pressed comes back as "button"
 Exit 2 when no Obuntu shell is running (callers may fall back to zenity or a terminal).
 """
 import base64
