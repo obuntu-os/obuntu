@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 # obuntu-mac: Obuntu's own native macOS app runtime (optional, x86_64 only).
 # Pure Rust, no third-party crates. Build context: tools/macnative.
-FROM public.ecr.aws/docker/library/ubuntu:26.04
+ARG BASE_IMAGE=public.ecr.aws/docker/library/ubuntu:26.04
+FROM ${BASE_IMAGE}
 
 ENV DEBIAN_FRONTEND=noninteractive
 ARG OBUNTU_MAC_VERSION=0.1.0
