@@ -1777,46 +1777,33 @@ pub fn set_swift_generic_invoker(invoker: SwiftGenericInvoker) {
     SWIFT_GENERIC_INVOKER.store(invoker as usize, Ordering::Release);
 }
 
-/// Whether `addr` is in this executable's own code.
-#[cfg(target_arch = "x86_64")]
-fn is_host_code(addr: usize) -> bool {
-    extern "C" {
-        static __executable_start: u8;
-        static etext: u8;
-    }
-    (&raw const __executable_start as usize..&raw const etext as usize).contains(&addr)
+/// Tells whether an address is arm64 guest code (the loader knows where it is).
+static ARM64_CODE_TEST: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_arm64_code_test(test: fn(usize) -> bool) {
+    ARM64_CODE_TEST.store(test as usize, Ordering::Release);
 }
 
-/// Whether one instruction word is typical of an arm64 function's first two instructions.
-#[cfg(target_arch = "x86_64")]
-fn arm64_prologue_word(w: u32) -> bool {
-    w == 0xd503_237f // pacibsp
-        || (w & 0x3fc0_03e0) == 0x2980_03e0 // stp ..., [sp, ...]!
-        || (w & 0x3fc0_03e0) == 0x2900_03e0 // stp ..., [sp, ...]
-        || (w & 0xff00_03ff) == 0xd100_03ff // sub sp, sp, #imm
-        || (w & 0x7f80_0000) == 0x5280_0000 // movz
-        || (w & 0xfc00_0000) == 0x1400_0000 // b
-        || (w & 0xfc00_0000) == 0x9400_0000 // bl
-        || (w & 0x1f00_0000) == 0x1000_0000 // adr, adrp
-        || (w & 0x7fe0_ffe0) == 0x2a00_03e0 // mov
-        || (w & 0x1f00_0000) == 0x1100_0000 // add/sub immediate
-        || (w & 0x3b00_0000) == 0x3900_0000 // ldr/str unsigned offset
-        || w == 0xd65f_03c0 // ret
+/// Tests that put arm64 code in memory say where, as the loader does for images.
+#[cfg(test)]
+pub fn mark_arm64_code_for_test(start: usize, len: usize) {
+    static RANGES: std::sync::Mutex<Vec<std::ops::Range<usize>>> = std::sync::Mutex::new(Vec::new());
+    RANGES.lock().unwrap().push(start..start + len);
+    set_arm64_code_test(|addr| RANGES.lock().unwrap().iter().any(|r| r.contains(&addr)));
 }
 
-/// Whether the function at `addr` can be called directly. Everything the program loads is
-/// Intel code except arm64 images, whose functions the runtime's hooks run instead; without
-/// a hook for one, two arm64 instructions in a row give it away.
+/// Whether `addr` can be called directly: any code that is not an arm64 guest's.
 #[cfg(target_arch = "x86_64")]
-pub(crate) fn looks_like_native_x86_64_code(addr: usize) -> bool {
+pub(crate) fn is_native_code(addr: usize) -> bool {
     if !is_valid_user_ptr(addr, 1) {
         return false;
     }
-    if is_host_code(addr) || addr & 3 != 0 {
+    let test = ARM64_CODE_TEST.load(Ordering::Acquire);
+    if test == 0 {
         return true;
     }
-    let w = unsafe { std::ptr::read_unaligned(addr as *const [u32; 2]) };
-    !(arm64_prologue_word(w[0]) && arm64_prologue_word(w[1]))
+    let test: fn(usize) -> bool = unsafe { std::mem::transmute(test) };
+    !test(addr)
 }
 
 pub(crate) fn invoke_generic_callback(fn_addr: usize, a0: usize, a1: usize, a2: usize) -> Option<(usize, usize)> {
@@ -1844,7 +1831,7 @@ pub(crate) fn invoke_generic_callback4(
     }
     #[cfg(target_arch = "x86_64")]
     {
-        if looks_like_native_x86_64_code(fn_addr) {
+        if is_native_code(fn_addr) {
             let f: extern "C" fn(usize, usize, usize, usize) -> MetadataResponse =
                 unsafe { std::mem::transmute(fn_addr) };
             let r = f(a0, a1, a2, a3);
@@ -4202,6 +4189,61 @@ fn witness(meta: *const c_void, pick: fn(&ValueWitnessTable) -> usize) -> Option
         return None;
     }
     Some(pick(unsafe { &*v }))
+}
+
+/// Value witnesses of a `Builtin.BridgeObject`, a reference whose spare bits may hold flags.
+fn bridge_object_vwt() -> *const ValueWitnessTable {
+    extern "C" fn copy(dst: *mut c_void, src: *mut c_void, _: *const c_void) -> *mut c_void {
+        unsafe {
+            let obj = *(src as *const *mut c_void);
+            crate::heap::swift_bridgeObjectRetain(obj as _);
+            *(dst as *mut *mut c_void) = obj;
+        }
+        dst
+    }
+    extern "C" fn destroy(val: *mut c_void, _: *const c_void) {
+        crate::heap::swift_bridgeObjectRelease(unsafe { *(val as *const *mut c_void) } as _);
+    }
+    extern "C" fn assign_copy(dst: *mut c_void, src: *mut c_void, meta: *const c_void) -> *mut c_void {
+        let old = unsafe { *(dst as *const *mut c_void) };
+        copy(dst, src, meta);
+        crate::heap::swift_bridgeObjectRelease(old as _);
+        dst
+    }
+    extern "C" fn assign_take(dst: *mut c_void, src: *mut c_void, _: *const c_void) -> *mut c_void {
+        let old = unsafe { std::ptr::replace(dst as *mut *mut c_void, *(src as *const *mut c_void)) };
+        crate::heap::swift_bridgeObjectRelease(old as _);
+        dst
+    }
+    let object = unsafe { &*object_vwt() };
+    Box::into_raw(Box::new(ValueWitnessTable {
+        initialize_buffer_with_copy_of_buffer: copy,
+        destroy,
+        initialize_with_copy: copy,
+        assign_with_copy: assign_copy,
+        assign_with_take: assign_take,
+        ..*object
+    }))
+}
+
+/// Value witnesses of a reference to a Swift or Objective-C object: copies retain it.
+fn object_vwt() -> *const ValueWitnessTable {
+    metadata_vwt(crate::stdlib::stdlib_types().t_any_object_meta)
+}
+
+/// The witness tables class metadata points at (`$sBoWV` and its relatives).
+pub fn register_object_witnesses(syms: &mut std::collections::HashMap<&'static str, usize>) {
+    syms.insert("_$sBoWV", object_vwt() as usize);
+    syms.insert("_$sBOWV", object_vwt() as usize);
+    syms.insert("_$sBbWV", bridge_object_vwt() as usize);
+}
+
+/// `swift_isClassType`: whether `meta` is class metadata, whose first word is an isa
+/// pointer (or the class kind) rather than one of the enumerated kinds.
+pub extern "C" fn swift_isClassType(meta: *const c_void) -> bool {
+    const LAST_ENUMERATED_KIND: usize = 0x7ff;
+    let kind = metadata_kind(meta);
+    !meta.is_null() && (kind == KIND_CLASS || kind > LAST_ENUMERATED_KIND)
 }
 
 /// Copies the value at `src` into uninitialized `dst` (`initializeWithCopy`).

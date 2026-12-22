@@ -865,6 +865,10 @@ fn kind_for_objc_view(obj: *mut c_void) -> ViewKind {
 
 fn read_rect_arg_or_default(default: CGRect) -> CGRect {
     let r = obuntu_abi_objc::dispatch::msg_rect_arg();
+    // An app's own frame is taken as it is: views often start empty.
+    if obuntu_abi_objc::dispatch::msg_from_app() && r.iter().all(|v| v.is_finite()) {
+        return CGRect::new(r[0], r[1], r[2].max(0.0), r[3].max(0.0));
+    }
     if r[2].is_finite() && r[3].is_finite() && r[2] > 0.0 && r[3] > 0.0 && r[2] <= 8192.0 && r[3] <= 8192.0 {
         CGRect::new(
             if r[0].is_finite() { r[0] } else { 0.0 },
@@ -1213,7 +1217,8 @@ extern "C" fn view_tracking_areas(obj: *mut c_void, _: *const c_char) -> *mut c_
     nsarray_from_vec(areas)
 }
 
-extern "C" fn view_register_dragged_types(obj: *mut c_void, _: *const c_char, arr: *mut c_void) {
+/// The strings of an `NSArray` of strings.
+pub fn string_array(arr: *mut c_void) -> Vec<String> {
     let mut types = Vec::new();
     if !arr.is_null() {
         let count = objc_msgSend(arr, intern_sel("count"), 0, 0, 0, 0) as usize;
@@ -1226,6 +1231,38 @@ extern "C" fn view_register_dragged_types(obj: *mut c_void, _: *const c_char, ar
             }
         }
     }
+    types
+}
+
+/// Sends `sel` to `root` and every view under it that implements it, parents first.
+pub fn send_to_subtree(root: usize, sel: &str) {
+    if root == 0 {
+        return;
+    }
+    let (sel, responds) = (intern_sel(sel), intern_sel("respondsToSelector:"));
+    let subviews = intern_sel("subviews");
+    let mut stack = vec![root as *mut c_void];
+    while let Some(v) = stack.pop() {
+        if !objc_msgSend(v, responds, sel as usize, 0, 0, 0).is_null() {
+            objc_msgSend(v, sel, 0, 0, 0, 0);
+        }
+        let subs = objc_msgSend(v, subviews, 0, 0, 0, 0);
+        if !subs.is_null() {
+            let n = objc_msgSend(subs, intern_sel("count"), 0, 0, 0, 0) as usize;
+            for i in (0..n).rev() {
+                stack.push(objc_msgSend(subs, intern_sel("objectAtIndex:"), i, 0, 0, 0));
+            }
+        }
+    }
+}
+
+extern "C" fn view_in_live_resize(obj: *mut c_void, _: *const c_char) -> bool {
+    let win = objc_msgSend(obj, intern_sel("window"), 0, 0, 0, 0);
+    crate::window::window_in_live_resize(win as usize)
+}
+
+extern "C" fn view_register_dragged_types(obj: *mut c_void, _: *const c_char, arr: *mut c_void) {
+    let types = string_array(arr);
     let mut st = store().lock().unwrap();
     let v = st.views.entry(obj as usize).or_insert_with(|| ViewState::new(ViewKind::Plain, CGRect::new(0.0, 0.0, 200.0, 40.0)));
     v.dragged_types = types;
@@ -1802,6 +1839,7 @@ pub fn register_view_classes() -> ViewClasses {
     add_method(view, "removeTrackingArea:", view_remove_tracking_area as *const c_void);
     add_method(view, "trackingAreas", view_tracking_areas as *const c_void);
     add_method(view, "registerForDraggedTypes:", view_register_dragged_types as *const c_void);
+    add_method(view, "inLiveResize", view_in_live_resize as *const c_void);
     add_method(view, "unregisterDraggedTypes", view_unregister_dragged_types as *const c_void);
     add_method(view, "setNextKeyView:", view_set_next_key_view as *const c_void);
     add_method(view, "nextKeyView", view_next_key_view as *const c_void);

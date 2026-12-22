@@ -78,7 +78,7 @@ fn is_class_existential(meta: *const c_void) -> bool {
 }
 
 /// Bridges the Swift value stored at `value` (of type `meta`) to a +1 Objective-C object.
-pub fn bridge_value_at(value: *const c_void, meta: *const c_void) -> *mut c_void {
+pub extern "C" fn bridge_value_at(value: *const c_void, meta: *const c_void) -> *mut c_void {
     if value.is_null() || !is_valid_user_ptr(meta as usize, 8) {
         return std::ptr::null_mut();
     }
@@ -114,9 +114,39 @@ pub fn bridge_value_at(value: *const c_void, meta: *const c_void) -> *mut c_void
             if desc == st.t_set.desc as *const c_void {
                 return bridge_set_storage(storage, meta_word(meta, 2));
             }
-            swift_bridge_anything_to_objc(value, meta)
+            if meta as u64 == crate::any_hashable::any_hashable_type() {
+                let (inner, ty) = crate::any_hashable::project(value as u64);
+                return bridge_value_at(inner as *const c_void, ty as *const c_void);
+            }
+            bridge_foundation_value(value, meta)
+                .or_else(|| bridge_through_conformance(value as u64, meta as u64))
+                .unwrap_or_else(|| swift_bridge_anything_to_objc(value, meta))
         }
     }
+}
+
+/// The Foundation structs that are not references to the object already.
+fn bridge_foundation_value(value: *const c_void, meta: *const c_void) -> Option<*mut c_void> {
+    use crate::foundation_overlay::{swift_data_bridge_to_objc, swift_date_bridge_to_objc, SwiftData, SwiftDate};
+    let is = |name: &str| crate::metadata::lookup_known_mangled_type(name) == Some(meta);
+    if is("10Foundation4DateV") {
+        return Some(swift_date_bridge_to_objc(unsafe { std::ptr::read(value as *const SwiftDate) }));
+    }
+    if is("10Foundation4DataV") {
+        return Some(swift_data_bridge_to_objc(unsafe { std::ptr::read(value as *const SwiftData) }));
+    }
+    None
+}
+
+/// Bridges through the type's `_ObjectiveCBridgeable` conformance.
+fn bridge_through_conformance(value: u64, ty: u64) -> Option<*mut c_void> {
+    use crate::rt::{call, conforms, known_protocol, rd64};
+    let wt = conforms(ty, known_protocol("s21_ObjectiveCBridgeableP"));
+    if wt == 0 {
+        return None;
+    }
+    let slot = crate::stdlib_collections::slot("_$ss21_ObjectiveCBridgeableP09_bridgeToA1C01_A5CTypeQzyFTq");
+    Some(call(rd64(wt + 8 * slot as u64), value, 0, &[ty, wt]).ints[0] as *mut c_void)
 }
 
 /// Bridges `count` elements laid out from `base` with the stride of `elem_meta`.

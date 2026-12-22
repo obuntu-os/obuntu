@@ -374,6 +374,11 @@ fn objective_c_collections_become_native_ones() {
         // Back again
         let back = crate::bridge_values::bridge_dict_storage(native as _, s as _, i as _);
         assert_eq!(obuntu_abi_foundation::collections::nsdict_to_pairs(back).unwrap().len(), 20);
+        let back = crate::bridge_values::bridge_dict_storage(info as _, k as _, v as _);
+        let mut names: Vec<_> = obuntu_abi_foundation::collections::nsdict_to_pairs(back).unwrap().into_iter()
+            .map(|(k, _)| obuntu_abi_foundation::strings::nsstring_to_string(k)).collect();
+        names.sort();
+        assert_eq!(names[..2], [Some("key 0".to_owned()), Some("key 1".to_owned())], "the keys are still strings");
         release(native);
         release(info);
         release(result);
@@ -436,6 +441,13 @@ fn foundation_values_compare_by_what_they_say() {
     let zone = |s: &str| make(c"NSTimeZone", "timeZoneWithName:", s);
     let ty = known_type("10Foundation8TimeZoneV");
     assert!(eq(ty, &zone("Europe/London"), &zone("Europe/London")) && !eq(ty, &zone("Europe/London"), &zone("Asia/Tokyo")));
+
+    let date = known_type("10Foundation4DateV");
+    let there = crate::bridge_values::bridge_value_at(&1234.5f64 as *const f64 as _, date as _);
+    let (holder, mut back) = ([there as u64], 0f64);
+    let object = stdlib::stdlib_types().t_any_object_meta;
+    assert!(cast::swift_dynamicCast(&raw mut back as _, at(&holder) as _, object, date as _, 0));
+    assert_eq!(back, 1234.5);
 
     let interval = known_type("8Dispatch0A12TimeIntervalO");
     let of = |n: u64, unit: u64| [n, unit];

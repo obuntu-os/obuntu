@@ -57,6 +57,12 @@ pub const BUILTIN_INSTANCE_INDEX: u32 = 43;
 pub const BUILTIN_BARY_COORD: u32 = 5286;
 pub const BUILTIN_BARY_COORD_NO_PERSP: u32 = 5287;
 pub const CAP_FRAGMENT_BARYCENTRIC: u32 = 5284;
+pub const CAP_FLOAT16: u32 = 9;
+pub const CAP_INT64: u32 = 11;
+pub const CAP_INT16: u32 = 22;
+pub const CAP_INT8: u32 = 39;
+pub const CAP_STORAGE_BUFFER_16BIT_ACCESS: u32 = 4433;
+pub const CAP_STORAGE_BUFFER_8BIT_ACCESS: u32 = 4448;
 
 // SPIR-V Opcodes
 pub const OP_NAME: u16 = 5;
@@ -120,6 +126,9 @@ pub const OP_IADD: u16 = 128;
 pub const OP_FADD: u16 = 129;
 pub const OP_ISUB: u16 = 130;
 pub const OP_FSUB: u16 = 131;
+pub const OP_U_CONVERT: u16 = 113;
+pub const OP_S_CONVERT: u16 = 114;
+pub const OP_F_CONVERT: u16 = 115;
 pub const OP_IMUL: u16 = 132;
 pub const OP_FMUL: u16 = 133;
 pub const OP_UDIV: u16 = 134;
@@ -182,6 +191,7 @@ pub const OP_ATOMIC_AND: u16 = 240;
 pub const OP_ATOMIC_OR: u16 = 241;
 pub const OP_ATOMIC_XOR: u16 = 242;
 pub const OP_SELECTION_MERGE: u16 = 247;
+pub const OP_SWITCH: u16 = 251;
 pub const OP_LOOP_MERGE: u16 = 246;
 pub const OP_LABEL: u16 = 248;
 pub const OP_BRANCH: u16 = 249;
@@ -259,8 +269,8 @@ enum TypeKey {
     Image2D(u32, u32, u32), // sampled_ty, sampled_flag(1=sampled,2=storage), format
     Sampler,
     SampledImage(u32),
-    Array(u32, u32),        // elem_ty, len_const_id
-    RuntimeArray(u32),
+    Array(u32, u32, u32),   // elem_ty, len_const_id, stride (0: none)
+    RuntimeArray(u32, u32), // elem_ty, stride
     Ptr(u32, u32),          // storage_class, pointee_ty
     Fn(u32, Vec<u32>),
 }
@@ -326,6 +336,11 @@ impl SpirvBuilder {
     }
 
     pub fn emit_cap(&mut self, cap: u32) {
+        let mut inst = Vec::new();
+        push_inst(&mut inst, OP_CAPABILITY, &[cap]);
+        if self.capabilities.chunks_exact(2).any(|c| c == inst) {
+            return;
+        }
         push_inst(&mut self.capabilities, OP_CAPABILITY, &[cap]);
     }
 
@@ -393,6 +408,19 @@ impl SpirvBuilder {
         let s = u32::from(signed);
         let k = TypeKey::Int(width, s);
         if let Some(&id) = self.type_cache.get(&k) { return id; }
+        match width {
+            8 => {
+                self.emit_cap(CAP_INT8);
+                self.emit_cap(CAP_STORAGE_BUFFER_8BIT_ACCESS);
+                self.extension("SPV_KHR_8bit_storage");
+            }
+            16 => {
+                self.emit_cap(CAP_INT16);
+                self.emit_cap(CAP_STORAGE_BUFFER_16BIT_ACCESS);
+            }
+            64 => self.emit_cap(CAP_INT64),
+            _ => {}
+        }
         let id = self.alloc_id();
         push_inst(&mut self.types_consts_globals, OP_TYPE_INT, &[id, width, s]);
         self.type_cache.insert(k, id);
@@ -402,6 +430,10 @@ impl SpirvBuilder {
     pub fn ty_float(&mut self, width: u32) -> u32 {
         let k = TypeKey::Float(width);
         if let Some(&id) = self.type_cache.get(&k) { return id; }
+        if width == 16 {
+            self.emit_cap(CAP_FLOAT16);
+            self.emit_cap(CAP_STORAGE_BUFFER_16BIT_ACCESS);
+        }
         let id = self.alloc_id();
         push_inst(&mut self.types_consts_globals, OP_TYPE_FLOAT, &[id, width]);
         self.type_cache.insert(k, id);
@@ -455,22 +487,26 @@ impl SpirvBuilder {
         id
     }
 
-    pub fn ty_array(&mut self, elem_ty: u32, len: u32) -> u32 {
+    /// An array laid out `stride` bytes apart, or with no layout if it is 0.
+    pub fn ty_array(&mut self, elem_ty: u32, len: u32, stride: u32) -> u32 {
         let len_id = self.const_u32(len);
-        let k = TypeKey::Array(elem_ty, len_id);
+        let k = TypeKey::Array(elem_ty, len_id, stride);
         if let Some(&id) = self.type_cache.get(&k) { return id; }
         let id = self.alloc_id();
         push_inst(&mut self.types_consts_globals, OP_TYPE_ARRAY, &[id, elem_ty, len_id]);
+        if stride != 0 {
+            self.decorate(id, DEC_ARRAY_STRIDE, &[stride]);
+        }
         self.type_cache.insert(k, id);
         id
     }
 
     pub fn ty_runtime_array(&mut self, elem_ty: u32, stride: u32) -> u32 {
-        let k = TypeKey::RuntimeArray(elem_ty);
+        let k = TypeKey::RuntimeArray(elem_ty, stride);
         if let Some(&id) = self.type_cache.get(&k) { return id; }
         let id = self.alloc_id();
         push_inst(&mut self.types_consts_globals, OP_TYPE_RUNTIME_ARRAY, &[id, elem_ty]);
-        self.decorate(id, DEC_ARRAY_STRIDE, &[stride.max(4)]);
+        self.decorate(id, DEC_ARRAY_STRIDE, &[stride]);
         self.type_cache.insert(k, id);
         id
     }
@@ -521,6 +557,17 @@ impl SpirvBuilder {
         if let Some(&id) = self.const_cache.get(&k) { return id; }
         let id = self.alloc_id();
         push_inst(&mut self.types_consts_globals, OP_CONSTANT, &[ty, id, v]);
+        self.const_cache.insert(k, id);
+        id
+    }
+
+    /// A small constant of a numeric type of any width.
+    pub fn const_width(&mut self, ty: u32, width: u32, v: u32) -> u32 {
+        let k = ConstKey::Scalar32(ty, v);
+        if let Some(&id) = self.const_cache.get(&k) { return id; }
+        let id = self.alloc_id();
+        let words = [ty, id, v, 0];
+        push_inst(&mut self.types_consts_globals, OP_CONSTANT, &words[..if width == 64 { 4 } else { 3 }]);
         self.const_cache.insert(k, id);
         id
     }
