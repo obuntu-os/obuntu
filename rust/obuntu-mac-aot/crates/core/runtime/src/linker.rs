@@ -66,9 +66,24 @@ extern "C" fn crash_sigsegv_handler(sig: c_int, info: *const u8, uctx: *const u8
     if let Ok(imgs) = loaded_img_info().try_lock() {
         crate::diag::emit_crash_diagnostics(sig, si_addr, uctx, &imgs);
     }
-    if rip == 0 && rsp >= 0x1000 {
+    // Return addresses into this program on the stack, as offsets `addr2line` takes.
+    if rsp >= 0x1000 {
+        extern "C" {
+            static __executable_start: u8;
+            static etext: u8;
+        }
+        let (start, end) = (&raw const __executable_start as u64, &raw const etext as u64);
+        let found = (0..192usize)
+            .map(|k| unsafe { *((rsp as *const u64).add(k)) })
+            .filter(|w| (start..end).contains(w))
+            .take(24)
+            .map(|w| format!("{:#x}", w - start))
+            .collect::<Vec<_>>();
+        eprintln!("[obuntu-mac-aot]   host stack: {}", found.join(" "));
+    }
+    if rsp >= 0x1000 {
         if let Ok(imgs) = loaded_img_info().try_lock() {
-            for k in 0..32usize {
+            for k in 0..if rip == 0 { 32usize } else { 96 } {
                 let w = unsafe { *((rsp as *const u64).add(k)) };
                 for (name, base, span, slide) in imgs.iter() {
                     let b = *base as u64;
@@ -1765,6 +1780,11 @@ fn arm64_objc_imp_hook(
     Some(ret as *mut c_void)
 }
 
+/// Whether `addr` is in the code of a loaded arm64 image.
+fn is_arm64_code(addr: usize) -> bool {
+    arm64_reg().lock().unwrap().iter().any(|r| (r.va_start..r.va_end).contains(&(addr as u64)))
+}
+
 fn arm64_swift_generic_invoker(
     fn_addr: usize,
     a0: usize,
@@ -1901,6 +1921,7 @@ fn arm64_swift_call_invoker(c: &obuntu_abi_swift::swiftcc::SwiftCall) -> Option<
 fn run_arm64_guest_fn(image_id: usize, target_live_va: u64, sp: u64, args: &[u64]) -> Result<u64, String> {
     obuntu_abi_objc::dispatch::register_guest_imp_hook(arm64_objc_imp_hook);
     obuntu_abi_swift::metadata::set_swift_generic_invoker(arm64_swift_generic_invoker);
+    obuntu_abi_swift::metadata::set_arm64_code_test(is_arm64_code);
     obuntu_abi_swift::swiftcc::set_swift_closure_invoker(arm64_swift_closure_invoker);
     obuntu_abi_swift::swiftcc::set_swift_call_invoker(arm64_swift_call_invoker);
     obuntu_abi_darwin::guest_call::set_guest_c_invoker(arm64_guest_c_invoker);

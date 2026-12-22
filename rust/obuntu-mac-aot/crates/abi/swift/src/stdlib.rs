@@ -569,8 +569,6 @@ pub fn swiftcc_string_append_addr() -> usize {
     crate::swift_entry_addr!(swiftcc_string_append)
 }
 
-
-
 pub extern "C" fn swift_string_lowercased(s: SwiftString) -> SwiftString {
     let lower = s.to_utf8_string().to_lowercase();
     SwiftString::from_bytes(lower.as_bytes())
@@ -630,7 +628,6 @@ pub extern "C" fn swift_allocate_uninitialized_array(
 
 pub extern "C" fn swift_array_end_mutation(_storage: *mut SwiftHeapObject) {}
 
-
 // --- Foundation / Objective-C Collection & Error Bridging ---
 
 pub extern "C" fn swift_string_bridge_to_objc(s: SwiftString) -> *mut c_void {
@@ -664,10 +661,13 @@ pub extern "C" fn swift_array_bridge_to_objc(
     nsarray_from_vec(items)
 }
 
-
-
-
-
+/// `_bridgeAnythingNonVerbatimToObjectiveC(_: __owned T)`: as the function below, taking the
+/// value.
+extern "C" fn swift_bridge_anything_consuming(value: *mut c_void, type_meta: *const c_void) -> *mut c_void {
+    let object = crate::bridge_values::bridge_value_at(value, type_meta);
+    crate::metadata::value_destroy(type_meta, value as *mut u8);
+    object
+}
 
 pub extern "C" fn swift_bridge_anything_to_objc(
     value_ptr: *const c_void,
@@ -1002,16 +1002,7 @@ pub extern "C" fn swift_string_init_cstring_encoding(
     SwiftString::from_bytes(bytes)
 }
 
-
-
-
-
 // --- ObjectiveC.Selector & ObjectiveC.ObjCBool Swift Overlay ---
-
-
-
-
-
 
 /// `ObjectiveC.Selector.description` (`_$s10ObjectiveC8SelectorV11descriptionSSvg`)
 pub extern "C" fn swift_objc_selector_description(sel: *const c_char) -> SwiftString {
@@ -1192,10 +1183,8 @@ pub fn register_stdlib_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_$sBi128_WV", st.vwt_i128 as usize);
     syms.insert("_$sBf32_WV", st.t_float.vwt as usize);
     syms.insert("_$sBf64_WV", st.t_double.vwt as usize);
-    syms.insert("_$sBoWV", st.vwt_metatype as usize);
-    syms.insert("_$sBOWV", st.vwt_metatype as usize);
+    crate::metadata::register_object_witnesses(syms);
     syms.insert("_$sBomWV", st.vwt_metatype as usize);
-    syms.insert("_$sBbWV", st.vwt_metatype as usize);
     syms.insert("_$sBpWV", st.vwt_metatype as usize);
     // Void (`yt`), thick function (`yyc`), AnyObject (`yXl`), and Never (`s5NeverO`)
     syms.insert("_$sytN", full_metadata_addr(st.t_void.meta));
@@ -1287,7 +1276,8 @@ pub fn register_stdlib_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF", swift_array_bridge_to_objc as *const () as usize),
         ("_$sSD10FoundationE19_bridgeToObjectiveCSo12NSDictionaryCyF", crate::bridge_values::bridge_dict_storage as *const () as usize),
         ("_$sSh10FoundationE19_bridgeToObjectiveCSo5NSSetCyF", crate::bridge_values::bridge_set_storage as *const () as usize),
-        ("_$ss27_bridgeAnythingToObjectiveCyyXlxlF", swift_bridge_anything_to_objc as *const () as usize),
+        ("_$ss27_bridgeAnythingToObjectiveCyyXlxlF", crate::bridge_values::bridge_value_at as *const () as usize),
+        ("_$ss38_bridgeAnythingNonVerbatimToObjectiveCyyXlxnlF", swift_bridge_anything_consuming as *const () as usize),
         ("_$ss018_bridgeAnyObjectToB0yypyXlSgF", crate::swift_entry_addr!(swiftcc_bridge_any_object_to_any)),
         ("_$s10Foundation22_convertErrorToNSErrorySo0E0Cs0C0_pF", swift_convert_error_to_nserror as *const () as usize),
         ("_$s10Foundation22_convertNSErrorToErrorys0C0_pSo0B0CSgF", swift_convert_nserror_to_error as *const () as usize),

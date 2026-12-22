@@ -290,6 +290,10 @@ pub fn root_type(kp: u64) -> u64 {
 pub fn value_type(kp: u64) -> u64 {
     path(kp).value
 }
+/// `value_type` for callers that may have been given something else, or nothing resolvable.
+pub fn leaf_type(kp: usize) -> Option<usize> {
+    is_key_path(kp as u64).then(|| value_type(kp as u64) as usize).filter(|&t| t != 0)
+}
 /// The Objective-C name of a key path to `@objc` properties.
 pub fn kvc_string(kp: u64) -> Option<String> {
     let s = object(kp).kvc;

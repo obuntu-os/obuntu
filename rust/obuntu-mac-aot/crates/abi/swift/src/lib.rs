@@ -60,6 +60,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_swift_deallocClassInstance", heap::swift_deallocObject as *const () as usize),
         ("_swift_deallocPartialClassInstance", heap::swift_deallocPartialClassInstance as *const () as usize),
         ("_swift_retain", heap::swift_retain as *const () as usize),
+        ("_swift_isClassType", metadata::swift_isClassType as *const () as usize),
         ("_swift_retain_n", heap::swift_retain_n as *const () as usize),
         ("_swift_tryRetain", heap::swift_tryRetain as *const () as usize),
         ("_swift_release", heap::swift_release as *const () as usize),
@@ -591,6 +592,21 @@ mod tests {
             0,
         ));
 
+        // Class references copied by generic code are retained and released.
+        let mut syms = std::collections::HashMap::new();
+        metadata::register_object_witnesses(&mut syms);
+        for table in ["_$sBoWV", "_$sBOWV", "_$sBbWV"] {
+            let vwt = unsafe { &*(syms[table] as *const metadata::ValueWitnessTable) };
+            let obj = heap::swift_allocObject(st.t_any_object_meta, 32, 7);
+            let count = || unsafe { (*obj).refcounts.load(std::sync::atomic::Ordering::Relaxed) };
+            let (one, mut src, mut dst) = (count(), obj as usize, 0usize);
+            (vwt.initialize_with_copy)(&mut dst as *mut usize as *mut c_void, &mut src as *mut usize as *mut c_void, st.t_any_object_meta);
+            assert_eq!(dst, src);
+            assert!(count() > one, "{table} must retain");
+            (vwt.destroy)(&mut dst as *mut usize as *mut c_void, st.t_any_object_meta);
+            assert_eq!(count(), one, "{table} must release");
+            heap::swift_release(obj);
+        }
         // Trivial index copy
         let idx_src = [1u8, 2, 3, 4];
         let mut idx_dst = [0u8; 4];
