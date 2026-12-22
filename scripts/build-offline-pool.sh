@@ -34,13 +34,14 @@ rm -rf "${OUT_DIR}"
 mkdir -p "${OUT_DIR}"
 "${ROOT_DIR}/scripts/install-obuntu-overlay.sh" --print-packages "${ARCH}" all all > "${OUT_DIR}/.packages"
 
+BASE_IMAGE="$("${ROOT_DIR}/scripts/base-image.sh")"
 docker run --rm \
   -e "ARCH=${ARCH}" -e "MIRROR=${MIRROR}" -e "UBUNTU_ISO_NAME=${UBUNTU_ISO_NAME}" \
   -v "${CACHE_DIR}:/cache:ro" \
   -v "${REPO_DIR}:/obuntu-repo:ro" \
   -v "${KEY_DIR}:/gpg" \
   -v "${OUT_DIR}:/out" \
-  ${OBUNTU_BASE_IMAGE:-public.ecr.aws/docker/library/ubuntu:26.04} bash -lc '
+  "${BASE_IMAGE}" bash -lc '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
     for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=3 update -qq && break; echo "apt index retry $i" >&2; sleep 30; done

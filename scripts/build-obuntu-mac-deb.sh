@@ -16,7 +16,8 @@ if [[ "${arch}" != amd64 && "${arch}" != x86_64 ]]; then
 fi
 
 echo "[obuntu] Building obuntu-mac ${VERSION} .deb on official ubuntu:26.04..."
-build_args=(--build-arg "OBUNTU_MAC_VERSION=${VERSION}")
+BASE_IMAGE="$("${ROOT_DIR}/scripts/base-image.sh")"
+build_args=(--build-arg "BASE_IMAGE=${BASE_IMAGE}" --build-arg "OBUNTU_MAC_VERSION=${VERSION}")
 [[ "${ENGINE}" == docker ]] && build_args+=(--load)
 [[ "${ENGINE}" == podman ]] && build_args+=(--network=host)
 "${ENGINE}" build "${build_args[@]}" \
