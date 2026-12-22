@@ -131,7 +131,8 @@ source, so the ABI does not change).
 | file | job |
 |---|---|
 | `.github/workflows/security-backports.yml` | watch, plan, build, retire, select, publish, publish-auto |
-| `.github/workflows/security-backports-approve.yml` | the `approve-backport` label |
+| `.github/workflows/security-backports-label.yml` | the `approve-backport` label: only starts the approval on the default branch (GitHub blocks `pull_request_target` on public repositories) |
+| `.github/workflows/security-backports-approve.yml`, `scripts/security-backports/check-approval.sh` | the approval: who added the label, approve, merge, publish. Can be started by hand with the pull request number |
 | `scripts/security-backports/merge-when-verified.sh` | every pipeline merge: master's required check on the exact commit first |
 | `scripts/security-backports/pipeline.py` | every decision (plan, evaluate, body, owner-approve, retire, unpublished, files-ok), tested by `pipeline_tests.py` |
 | `scripts/security-backports/policy.json` | which routes may approve themselves |
