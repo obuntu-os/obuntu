@@ -10,7 +10,10 @@ pub mod obj;
 pub mod sample;
 pub mod time;
 #[cfg(test)]
+mod test_cv;
+#[cfg(test)]
 mod tests;
+pub mod vt;
 
 use std::collections::HashMap;
 
@@ -23,4 +26,5 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     block::register_symbols(syms);
     format::register_symbols(syms);
     sample::register_symbols(syms);
+    vt::register_symbols(syms);
 }

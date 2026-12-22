@@ -16,6 +16,8 @@ pub fn attach(syms: &HashMap<&'static str, usize>) {
 }
 
 fn table() -> &'static HashMap<&'static str, usize> {
+    #[cfg(test)]
+    crate::tests::syms();
     TABLE.get_or_init(|| {
         let mut syms = HashMap::new();
         obuntu_bridge_cg::register_symbols(&mut syms);
@@ -121,6 +123,15 @@ pub fn create(w: usize, h: usize, format: u32) -> CFTypeRef {
         return std::ptr::null();
     }
     out
+}
+
+/// A buffer pool, or null when CoreVideo has none.
+pub fn create_pool(w: usize, h: usize, format: u32) -> CFTypeRef {
+    let attrs = cf::dict_owned(vec![("Width", cf::num_i64(w as i64)), ("Height", cf::num_i64(h as i64)), ("PixelFormatType", cf::num_i64(format as i64))]);
+    let mut pool: CFTypeRef = std::ptr::null();
+    call!("_CVPixelBufferPoolCreate", fn(CFTypeRef, CFTypeRef, CFTypeRef, *mut CFTypeRef) -> i32, std::ptr::null(), std::ptr::null(), attrs, &mut pool);
+    cf::release(attrs);
+    pool
 }
 
 /// Whether CoreVideo can store `format`.

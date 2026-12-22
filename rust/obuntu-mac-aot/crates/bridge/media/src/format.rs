@@ -772,7 +772,7 @@ mod tests {
         unsafe {
             assert_eq!(CMAudioFormatDescriptionCreate(std::ptr::null(), &a, 0, std::ptr::null(), 3, [1u8, 2, 3].as_ptr(), std::ptr::null(), &mut d), 0);
             assert_eq!(CMFormatDescriptionGetMediaType(d), MEDIA_AUDIO);
-            assert_eq!(CMFormatDescriptionGetMediaSubType(d), F_LPCM);
+            assert_eq!(CMFormatDescriptionGetMediaSubType(d), obuntu_bridge_audio::types::F_LPCM);
             let got = *CMAudioFormatDescriptionGetStreamBasicDescription(d);
             assert_eq!(got, a);
             let mut n = 0usize;

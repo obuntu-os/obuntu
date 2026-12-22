@@ -59,6 +59,26 @@ pub fn call(func: u64, args: &[u64]) -> u64 {
     f(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7))
 }
 
+/// Calls an app C function whose integer arguments are followed by two structures over 16
+/// bytes passed by value (a video callback's timestamp and duration).
+pub fn call_with_structs<T: Copy>(func: u64, ints: &[u64], first: T, second: T) -> u64 {
+    debug_assert!(ints.len() <= 6 && std::mem::size_of::<T>() > 16);
+    if func == 0 {
+        return 0;
+    }
+    if !is_native_code(func) {
+        // AAPCS64 passes a pointer to the caller's copy.
+        let mut args = ints.to_vec();
+        args.extend([&first as *const T as u64, &second as *const T as u64]);
+        return call_c(func as usize, &args);
+    }
+    // System V puts the structures on the stack; unused integer registers are ignored.
+    let a = |i: usize| ints.get(i).copied().unwrap_or(0);
+    type Fn6<T> = extern "C" fn(u64, u64, u64, u64, u64, u64, T, T) -> u64;
+    let f: Fn6<T> = unsafe { std::mem::transmute(func as usize) };
+    f(a(0), a(1), a(2), a(3), a(4), a(5), first, second)
+}
+
 /// The `invoke` entry point of a block literal, or 0.
 pub fn block_entry(block: u64) -> u64 {
     if block < 0x1000 {
