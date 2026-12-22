@@ -1,12 +1,12 @@
 {
-  "name": "Obuntu: Built for you. Ready for work.",
+  "name": "Obuntu",
   "short_name": "Obuntu",
-  "description": "A complete modern Linux workstation on genuine Ubuntu 26.04 LTS: Hyprland, 25 live themes, zero-telemetry privacy, full-disk encryption, dev tools and optional local AI.",
+  "description": "A light Hyprland desktop built on Ubuntu 26.04 LTS.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#07090d",
-  "theme_color": "#07090d",
+  "background_color": "#ffffff",
+  "theme_color": "#f3f5fb",
   "icons": [
     {
       "src": "/obuntu-logo.svg",

@@ -157,27 +157,48 @@
 
     var hero = document.getElementById("dl-hero");
     var primary = document.getElementById("dl-primary");
-    if (!hero && !primary) return;
+    /* ISOs live on assets.obuntu.dev only: they are over GitHub's 2 GiB per-file limit. */
+    var D = "https://assets.obuntu.dev/iso/latest/";
+    if (!hero && !primary) { showIsoSizes(D); return; }
 
-    var D = "https://github.com/obuntu-os/obuntu/releases/latest/download/";
     var opts = {
-      x86: ["obuntu-26.04.1-amd64.iso", "Download Obuntu (PC)", "1.9", "Obuntu Intel & AMD 64-bit ISO. Pick another build below if you need ARM64 or Apple silicon."],
-      mac: ["obuntu-26.04.1-arm64.iso", "Download Obuntu (Mac)", "2.1", "Obuntu ARM64 ISO for Apple silicon VMs, or use the 109 KB native Try Obuntu Mac app above."],
-      arm: ["obuntu-26.04.1-arm64.iso", "Download Obuntu (ARM64)", "2.1", "Obuntu for 64-bit UEFI ARM laptops, servers and VMs."]
+      x86: ["obuntu-26.04.1-amd64.iso", "Download Obuntu (PC)", "Obuntu Intel & AMD 64-bit ISO. Pick another build below if you need ARM64 or Apple silicon."],
+      mac: ["obuntu-26.04.1-arm64.iso", "Download Obuntu (Mac)", "Obuntu ARM64 ISO for Apple silicon VMs, or use the 109 KB native Try Obuntu Mac app above."],
+      arm: ["obuntu-26.04.1-arm64.iso", "Download Obuntu (ARM64)", "Obuntu for 64-bit UEFI ARM laptops, servers and VMs."]
     }[kind];
 
+    var known = document.querySelector('[data-iso-size="' + opts[0] + '"]');
+    var sizeTag = ' <span class="sz" data-iso-size="' + opts[0] + '">' + (known ? known.innerHTML : "") + "</span>";
     if (primary) {
       primary.href = D + opts[0];
-      primary.innerHTML = opts[1] + ' <span class="sz">' + opts[2] + "&nbsp;GB</span>";
+      primary.innerHTML = opts[1] + sizeTag;
     }
     var hint = document.getElementById("dl-hint");
-    if (hint) hint.textContent = opts[3];
+    if (hint) hint.textContent = opts[2];
     if (hero) {
       hero.href = D + opts[0];
       hero.setAttribute("download", "");
-      hero.innerHTML = opts[1] + ' <span class="sz">' + opts[2] + "&nbsp;GB</span>";
+      hero.innerHTML = opts[1] + sizeTag;
     }
     var rec = document.querySelector('.dl li[data-arch="' + kind + '"]');
     if (rec) rec.classList.add("rec");
+    showIsoSizes(D);
   })();
+
+  /* Ask the download server how big each ISO is, so a new release never leaves an old size here.
+     If that fails, the size stamped into the page when the site was built stays. */
+  function showIsoSizes(base) {
+    var tags = document.querySelectorAll("[data-iso-size]"), byFile = {};
+    tags.forEach(function(el){
+      var f = el.getAttribute("data-iso-size");
+      (byFile[f] = byFile[f] || []).push(el);
+    });
+    Object.keys(byFile).forEach(function(f){
+      fetch(base + f, { method: "HEAD" }).then(function(r){
+        var bytes = r.ok ? Number(r.headers.get("content-length")) : 0;
+        if (!(bytes > 0)) return;
+        byFile[f].forEach(function(el){ el.textContent = (bytes / 1e9).toFixed(1) + "\u00a0GB"; });
+      }).catch(function(){});
+    });
+  }
 })();

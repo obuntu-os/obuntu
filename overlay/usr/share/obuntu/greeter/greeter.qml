@@ -31,6 +31,7 @@ ShellRoot {
     readonly property color accent2: col("accent2", "#22c55e")
     readonly property color border: col("border", "#263042")
     readonly property color red: col("red", "#f43f5e")
+    readonly property color yellow: col("yellow", "#f59e0b")
     readonly property string wallpaper: activeTheme.wallpaper || ""
 
     // Auth state
@@ -109,6 +110,15 @@ ShellRoot {
         powerProc.running = true
     }
     Process { id: powerProc }
+
+    // Caps Lock, from the keyboard's own light: said in words next to the password box
+    property bool capsOn: false
+    Process {
+        running: true
+        command: ["/usr/local/bin/obuntu-capslock", "--watch"]
+        stdout: SplitParser { onRead: line => root.capsOn = String(line).trim() === "on" }
+        onExited: root.capsOn = false
+    }
 
     Connections {
         target: Greetd
