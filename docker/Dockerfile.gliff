@@ -7,7 +7,8 @@
 # built from source (openh264-sys2 "source" feature; Gliff 0.5.1 can't load Cisco's
 # prebuilt libopenh264 without patching). Cisco's H.264 patent licence covers only
 # Cisco's own binaries, so it does not cover this build.
-FROM public.ecr.aws/docker/library/ubuntu:26.04
+ARG BASE_IMAGE=public.ecr.aws/docker/library/ubuntu:26.04
+FROM ${BASE_IMAGE}
 
 ENV DEBIAN_FRONTEND=noninteractive
 ARG GLIFF_TAG=v0.5.1
