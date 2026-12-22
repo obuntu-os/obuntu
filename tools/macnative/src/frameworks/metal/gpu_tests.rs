@@ -1823,3 +1823,178 @@ fn a_metal_subclass_can_be_freed() {
     rt::release(e);
     assert!(rt::get::<u32>(e).is_none());
 }
+
+/// Chromium draws call video into the two planes of an NV12 surface through texture views.
+/// What it draws, and what is uploaded with replaceRegion, must reach the surface.
+#[test]
+fn pixels_put_into_a_video_surface_reach_it() {
+    super::ensure();
+    if super::vk::gpu().is_none() {
+        eprintln!("no Vulkan device; skipping");
+        return;
+    }
+    let (w, h) = (64usize, 32usize);
+    let surf = iokit::create_surface(w, h, 1, w, 0x34323076) as u64; // '420v'
+    let dev = obj::system_device();
+    let plane = |fmt: u64, w: usize, h: usize, index: u64| unsafe {
+        let d = objc::msg_send(objc::class_by_name("MTLTextureDescriptor"), "texture2DDescriptorWithPixelFormat:width:height:mipmapped:", &[fmt, w as u64, h as u64, 0]);
+        objc::msg_send(d, "setUsage:", &[1 | 4]);
+        objc::msg_send(dev, "newTextureWithDescriptor:iosurface:plane:", &[d, surf, index])
+    };
+    let (luma, chroma) = (plane(10, w, h, 0), plane(30, w / 2, h / 2, 1)); // R8, RG8
+    let bytes = || {
+        obj::ensure_iosurface_synced(surf);
+        let s = iokit::bytes_of(surf as crate::frameworks::corefoundation::cf::CFTypeRef).unwrap();
+        let at = |p: usize| unsafe { *s.ptr.add(s.plane_offsets[p] + s.plane_bprs[p] * 3 + 6) };
+        (at(0), at(1))
+    };
+    unsafe {
+        let queue = objc::msg_send(dev, "newCommandQueue", &[]);
+        let cmd = objc::msg_send(queue, "commandBuffer", &[]);
+        for (tex, fmt, value) in [(luma, 10u64, 0.5f64), (chroma, 30, 0.25)] {
+            let view = objc::msg_send(tex, "newTextureViewWithPixelFormat:", &[fmt]);
+            let pass = objc::msg_send(objc::class_by_name("MTLRenderPassDescriptor"), "renderPassDescriptor", &[]);
+            let color = objc::msg_send(objc::msg_send(pass, "colorAttachments", &[]), "objectAtIndexedSubscript:", &[0]);
+            objc::msg_send(color, "setTexture:", &[view]);
+            objc::msg_send(color, "setLoadAction:", &[2]);
+            objc::msg_send(color, "setStoreAction:", &[1]);
+            let set: unsafe extern "C" fn(u64, u64, abi_clear::Color) = std::mem::transmute(msg_send_ptr());
+            set(color, objc::selector("setClearColor:"), abi_clear::Color([value; 4]));
+            let enc = objc::msg_send(cmd, "renderCommandEncoderWithDescriptor:", &[pass]);
+            objc::msg_send(enc, "endEncoding", &[]);
+        }
+        objc::msg_send(cmd, "commit", &[]);
+        objc::msg_send(cmd, "waitUntilCompleted", &[]);
+    }
+    let (y, uv) = bytes();
+    assert!((y as i32 - 128).abs() <= 1 && (uv as i32 - 64).abs() <= 1, "drawn: y {y}, uv {uv}");
+
+    let white = vec![235u8; w * h];
+    let all = obj::MtlRegion { origin: obj::MtlOrigin::default(), size: obj::MtlSize { w: w as u64, h: h as u64, d: 1 } };
+    send_replace_region(luma, all, 0, white.as_ptr(), w as u64);
+    assert_eq!(bytes(), (235, uv), "uploaded");
+}
+
+mod abi_clear {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Color(pub [f64; 4]);
+}
+
+/// The structure Skia keeps its paint settings in, padded with bytes: members after the
+/// padding must be read where the app wrote them.
+#[test]
+fn byte_padding_in_a_struct_keeps_its_size() {
+    super::ensure();
+    if super::vk::gpu().is_none() {
+        eprintln!("no Vulkan device; skipping");
+        return;
+    }
+    let src = r#"
+#include <metal_stdlib>
+using namespace metal;
+struct Paint {
+  float4 a; float2 b; float2 c; float d;
+  array<int8_t, 12> pad;
+  float4 e; float4 f; float4x4 m; float4 g; float2 h;
+  array<int8_t, 8> pad_1;
+};
+struct Paints { array<Paint, 1> p; };
+struct In { const device Paints* all; thread uint* index; };
+float4 colour(In in, float4 c) {
+  float4 r = ((*in.all).p[(*in.index)].m * c) + (*in.all).p[(*in.index)].g;
+  float2 const range = (*in.all).p[(*in.index)].h;
+  return min(max(r, float4(range.xxx, 0.0f)), float4(range.yyy, 1.0f));
+}
+kernel void go(const device Paints* all [[buffer(0)]], device float4* out [[buffer(1)]], uint n [[thread_position_in_grid]]) {
+  thread uint index = 0u;
+  In const in = In{.all=all, .index=(&index)};
+  out[0] = float4((*in.all).p[index].d, (*in.all).p[index].e.x, (*in.all).p[index].f.y, (*in.all).p[index].h.y);
+  out[1] = colour(in, float4(0.5f, 0.25f, 1.0f, 1.0f));
+}
+"#;
+    let mut v = [0f32; 44]; // 0xb0 bytes
+    v[8] = 3.0; // d at 0x20
+    v[12] = 4.0; // e.x at 0x30
+    v[17] = 5.0; // f.y at 0x44
+    v[20] = 0.5; // m[0].x at 0x50: red counts half
+    v[24] = 1.0; // m[1].x at 0x60: and green in full
+    v[35] = 1.0; // m[3].w
+    v[36] = 0.125; // g.x at 0x90
+    v[41] = 1.0; // h.y at 0xa4
+    let dev = obj::system_device();
+    unsafe {
+        let mut err = 0u64;
+        let lib = objc::msg_send(dev, "newLibraryWithSource:options:error:", &[rt::nsstr(src), 0, &mut err as *mut u64 as u64]);
+        assert_ne!(lib, 0, "{}", nserr_text(err));
+        let func = objc::msg_send(lib, "newFunctionWithName:", &[rt::nsstr("go")]);
+        let cps = objc::msg_send(dev, "newComputePipelineStateWithFunction:error:", &[func, &mut err as *mut u64 as u64]);
+        assert_ne!(cps, 0, "{}", nserr_text(err));
+        let input = objc::msg_send(dev, "newBufferWithBytes:length:options:", &[v.as_ptr() as u64, 176, 0]);
+        let output = objc::msg_send(dev, "newBufferWithLength:options:", &[32, 0]);
+        let queue = objc::msg_send(dev, "newCommandQueue", &[]);
+        let cmd = objc::msg_send(queue, "commandBuffer", &[]);
+        let enc = objc::msg_send(cmd, "computeCommandEncoder", &[]);
+        objc::msg_send(enc, "setComputePipelineState:", &[cps]);
+        objc::msg_send(enc, "setBuffer:offset:atIndex:", &[input, 0, 0]);
+        objc::msg_send(enc, "setBuffer:offset:atIndex:", &[output, 0, 1]);
+        let one = obj::MtlSize { w: 1, h: 1, d: 1 };
+        let f: unsafe extern "C" fn(u64, u64, obj::MtlSize, obj::MtlSize) = std::mem::transmute(msg_send_ptr());
+        f(enc, objc::selector("dispatchThreadgroups:threadsPerThreadgroup:"), one, one);
+        objc::msg_send(enc, "endEncoding", &[]);
+        objc::msg_send(cmd, "commit", &[]);
+        objc::msg_send(cmd, "waitUntilCompleted", &[]);
+        let out = std::slice::from_raw_parts(objc::msg_send(output, "contents", &[]) as *const f32, 8);
+        assert_eq!(&out[..4], &[3.0, 4.0, 5.0, 1.0], "members");
+        assert_eq!(out[4], 0.625, "matrix, offset and range: {:?}", &out[4..]);
+    }
+}
+
+/// A surface another process has too: what the GPU draws must be in its memory when the work
+/// is done, and what the other process writes must be what the GPU reads next. Writing to the
+/// memory and moving the seed, without this process's IOSurface calls, is what another does.
+#[test]
+fn a_surface_shared_with_another_process_stays_in_step() {
+    super::ensure();
+    if super::vk::gpu().is_none() {
+        eprintln!("no Vulkan device; skipping");
+        return;
+    }
+    let (w, h) = (32usize, 32usize);
+    let surf = iokit::create_surface(w, h, 1, w, 0x34323076) as u64;
+    let share: extern "C" fn(u64) -> u32 = unsafe { std::mem::transmute(crate::frameworks::iokit::resolve("_IOSurfaceCreateMachPort").unwrap()) };
+    share(surf);
+    let dev = obj::system_device();
+    let s = iokit::bytes_of(surf as crate::frameworks::corefoundation::cf::CFTypeRef).unwrap();
+    unsafe {
+        let d = objc::msg_send(objc::class_by_name("MTLTextureDescriptor"), "texture2DDescriptorWithPixelFormat:width:height:mipmapped:", &[10, w as u64, h as u64, 0]);
+        objc::msg_send(d, "setUsage:", &[1 | 4]);
+        let luma = objc::msg_send(dev, "newTextureWithDescriptor:iosurface:plane:", &[d, surf, 0]);
+        let queue = objc::msg_send(dev, "newCommandQueue", &[]);
+        let cmd = objc::msg_send(queue, "commandBuffer", &[]);
+        let pass = objc::msg_send(objc::class_by_name("MTLRenderPassDescriptor"), "renderPassDescriptor", &[]);
+        let color = objc::msg_send(objc::msg_send(pass, "colorAttachments", &[]), "objectAtIndexedSubscript:", &[0]);
+        objc::msg_send(color, "setTexture:", &[luma]);
+        objc::msg_send(color, "setLoadAction:", &[2]);
+        objc::msg_send(color, "setStoreAction:", &[1]);
+        let set: unsafe extern "C" fn(u64, u64, abi_clear::Color) = std::mem::transmute(msg_send_ptr());
+        set(color, objc::selector("setClearColor:"), abi_clear::Color([0.5; 4]));
+        objc::msg_send(objc::msg_send(cmd, "renderCommandEncoderWithDescriptor:", &[pass]), "endEncoding", &[]);
+        objc::msg_send(cmd, "commit", &[]);
+        objc::msg_send(cmd, "waitUntilCompleted", &[]);
+        assert!((*s.ptr.add(5) as i32 - 128).abs() <= 1, "the other process sees {}", *s.ptr.add(5));
+
+        std::ptr::write_bytes(s.ptr, 200, w * h);
+        iokit::bump_surface_seed(surf as crate::frameworks::corefoundation::cf::CFTypeRef);
+        let out = objc::msg_send(dev, "newBufferWithLength:options:", &[(w * h) as u64, 0]);
+        let cmd = objc::msg_send(queue, "commandBuffer", &[]);
+        let blit = objc::msg_send(cmd, "blitCommandEncoder", &[]);
+        let copy: unsafe extern "C" fn(u64, u64, u64, u64, u64, obj::MtlOrigin, obj::MtlSize, u64, u64, u64, u64) = std::mem::transmute(msg_send_ptr());
+        let sel = objc::selector("copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:");
+        copy(blit, sel, luma, 0, 0, obj::MtlOrigin::default(), obj::MtlSize { w: w as u64, h: h as u64, d: 1 }, out, 0, w as u64, (w * h) as u64);
+        objc::msg_send(blit, "endEncoding", &[]);
+        objc::msg_send(cmd, "commit", &[]);
+        objc::msg_send(cmd, "waitUntilCompleted", &[]);
+        assert_eq!(*(objc::msg_send(out, "contents", &[]) as *const u8).add(5), 200, "the GPU reads the other process's frame");
+    }
+}

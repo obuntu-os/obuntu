@@ -401,8 +401,16 @@ unsafe extern "C" fn e_loc(this: u64, _: u64) -> NSPoint {
 }
 unsafe extern "C" fn e_time(this: u64, _: u64) -> f64 { ev(this).time }
 unsafe extern "C" fn e_window(this: u64, _: u64) -> u64 {
-    let e = ev(this);
-    if e.window != 0 { e.window } else { super::window::by_number(e.window_number) }
+    window_of(&ev(this))
+}
+/// The window an event is for; 0 once it has closed. Events can be handled after their
+/// window is gone, so the stored pointer is only used while that window is still listed.
+pub fn window_of(e: &Ev) -> u64 {
+    if e.window == 0 {
+        return super::window::by_number(e.window_number);
+    }
+    let live = super::window::all().contains(&e.window) && (e.window_number <= 0 || super::window::number_of(e.window) == e.window_number);
+    if live { e.window } else { 0 }
 }
 unsafe extern "C" fn e_window_number(this: u64, _: u64) -> i64 { ev(this).window_number }
 unsafe extern "C" fn e_context(this: u64, _: u64) -> u64 { ev(this).context }

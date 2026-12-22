@@ -281,7 +281,7 @@ pub fn inc_audio_render() {
     AUDIO_RENDERS.fetch_add(1, Ordering::Relaxed);
 }
 #[inline]
-pub fn note_appkit_draw(elapsed_us: u64) {
+pub fn note_appkit_draw(elapsed_us: u64, stages: impl Fn() -> String) {
     APPKIT_DRAWS.fetch_add(1, Ordering::Relaxed);
     LAST_DRAW_US.store(elapsed_us, Ordering::Relaxed);
     let mut prev = MAX_DRAW_US.load(Ordering::Relaxed);
@@ -305,7 +305,7 @@ pub fn note_appkit_draw(elapsed_us: u64) {
             record_event(
                 "slow_frame",
                 if elapsed_us >= 500_000 { "high" } else { "warn" },
-                &format!("appkit draw took {:.1}ms", elapsed_us as f64 / 1000.0),
+                &format!("appkit draw took {:.1}ms ({})", elapsed_us as f64 / 1000.0, stages()),
             );
         }
     }
@@ -635,6 +635,12 @@ fn handle_ctl_client(mut stream: UnixStream) {
             let text = line.splitn(3, ' ').nth(2).unwrap_or("");
             let ok = crate::frameworks::appkit::synthetic_type(win, text);
             format!("{{\"ok\":{ok},\"win\":{win},\"len\":{}}}\n", text.len())
+        }
+        Some("WINDOW") if parts.len() >= 3 => {
+            let n: Vec<f64> = parts[3..].iter().filter_map(|s| s.parse().ok()).collect();
+            let r = <[f64; 4]>::try_from(n).unwrap_or_default();
+            let ok = crate::frameworks::appkit::window_command(parts[1].parse().unwrap_or(0), parts[2], r);
+            format!("{{\"ok\":{ok}}}\n")
         }
         Some("REOPEN") => {
             let ok = crate::frameworks::appkit::reopen_app();
@@ -1048,6 +1054,10 @@ pub fn cli(args: &[String]) -> Result<(), String> {
             let text = args[3..].join(" ");
             let out = ctl_query(&args[1], &format!("TYPE {} {}", args[2], text))?;
             print!("{out}");
+            Ok(())
+        }
+        Some("window") if args.len() >= 4 => {
+            print!("{}", ctl_query(&args[1], &format!("WINDOW {}", args[2..].join(" ")))?);
             Ok(())
         }
         Some("reopen") if args.len() >= 2 => {

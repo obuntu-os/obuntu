@@ -119,8 +119,12 @@ impl CmdInner {
         }
     }
 
+    /// The GPU will have written to texture `id`. A view's pixels are its parent's, and the
+    /// parent is what knows the IOSurface they must reach.
     pub fn mark_written(&mut self, id: u64) {
+        let id = obj::root_texture(id);
         if id != 0 && !self.written_textures.contains(&id) {
+            self.keep(id);
             self.written_textures.push(id);
         }
     }
@@ -652,6 +656,14 @@ unsafe extern "C" fn cmd_commit(this: u64, _: u64) {
                         }
                     }
                 }
+                // Another process may read a shared surface as soon as it hears that this is done
+                // (an encoder taking camera frames), so its memory has to be up to date by then.
+                let shared: Vec<u64> = written_texs
+                    .iter()
+                    .filter_map(|id| rt::get::<TextureState>(*id).map(|t| t.iosurface))
+                    .filter(|s| *s != 0 && crate::frameworks::iokit::is_shared_surface(*s as _))
+                    .collect();
+                obj::flush_dirty_iosurfaces_batch(&shared);
                 if trace_mtl {
                     eprintln!("obuntu-mac mtl: cb_complete val={val} synced_any={synced_any} flush={flush_needed} synced_tex={}", synced_tex.len());
                 }
@@ -1216,6 +1228,7 @@ fn bind_tex(b: &mut StageBindings, c: &mut CmdInner, cmd: u64, tex_id: u64, idx:
     if i >= MAX_TEXTURES {
         return;
     }
+    obj::refresh_from_other_processes(tex_id);
     if let Some(ts) = rt::get::<TextureState>(tex_id) {
         c.keep(tex_id);
         ts.ensure_general(cmd);
@@ -1512,13 +1525,27 @@ unsafe extern "C" fn cenc_bytes(this: u64, _: u64, ptr: *const u8, len: u64, idx
     with_cenc_cmd(this, |r, c, _| bind_bytes(&mut r.binds, c, ptr, len, idx));
 }
 unsafe extern "C" fn cenc_tex(this: u64, _: u64, tex: u64, idx: u64) {
-    with_cenc_cmd(this, |r, c, cmd| bind_tex(&mut r.binds, c, cmd, tex, idx));
+    with_cenc_cmd(this, |r, c, cmd| {
+        kernel_may_write(c, tex);
+        bind_tex(&mut r.binds, c, cmd, tex, idx);
+    });
+}
+/// A kernel can write to a texture made for shader writes; if that is an IOSurface's, the
+/// surface has to get the result.
+fn kernel_may_write(c: &mut CmdInner, tex: u64) {
+    const SHADER_WRITE: u64 = 2;
+    let on_surface = rt::get::<TextureState>(obj::root_texture(tex)).is_some_and(|t| t.iosurface != 0 && t.usage & SHADER_WRITE != 0);
+    if on_surface {
+        c.mark_written(tex);
+    }
 }
 unsafe extern "C" fn cenc_texs(this: u64, _: u64, texs: *const u64, rng: NsRange) {
     if texs.is_null() { return; }
     with_cenc_cmd(this, |r, c, cmd| {
         for k in 0..rng.length {
-            bind_tex(&mut r.binds, c, cmd, unsafe { *texs.add(k as usize) }, rng.location + k);
+            let tex = unsafe { *texs.add(k as usize) };
+            kernel_may_write(c, tex);
+            bind_tex(&mut r.binds, c, cmd, tex, rng.location + k);
         }
     });
 }
@@ -1764,6 +1791,7 @@ unsafe extern "C" fn benc_copy_t2b_opt(
     this: u64, _: u64, src: u64, sslice: u64, slevel: u64, sorig: MtlOrigin, sz: MtlSize,
     dst: u64, doff: u64, bpr: u64, bpi: u64, _opts: u64,
 ) {
+    obj::refresh_from_other_processes(src);
     let Some(st) = rt::get::<TextureState>(src) else { return };
     let Some(db) = rt::get::<BufferState>(dst) else { return };
     with_benc_cmd(this, |c, cmd| {
@@ -1795,6 +1823,7 @@ unsafe extern "C" fn benc_copy_t2t(
     this: u64, _: u64, src: u64, sslice: u64, slevel: u64, sorig: MtlOrigin, sz: MtlSize,
     dst: u64, dslice: u64, dlevel: u64, dorig: MtlOrigin,
 ) {
+    obj::refresh_from_other_processes(src);
     let Some(st) = rt::get::<TextureState>(src) else { return };
     let Some(dt) = rt::get::<TextureState>(dst) else { return };
     with_benc_cmd(this, |c, cmd| {
@@ -1827,6 +1856,7 @@ unsafe extern "C" fn benc_copy_t2t_sl(
     this: u64, _: u64, src: u64, sslice: u64, slevel: u64,
     dst: u64, dslice: u64, dlevel: u64, scount: u64, lcount: u64,
 ) {
+    obj::refresh_from_other_processes(src);
     let Some(st) = rt::get::<TextureState>(src) else { return };
     for l in 0..lcount {
         let w = (st.width >> (slevel + l)).max(1) as u64;
