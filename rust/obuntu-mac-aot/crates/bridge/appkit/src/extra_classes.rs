@@ -13,6 +13,7 @@ use obuntu_abi_objc::runtime::{
 };
 use obuntu_abi_objc::selector::intern_sel;
 use obuntu_bridge_cg::{CGAffineTransform, CGContext, CGPoint, CGRect};
+use obuntu_bridge_wayland::{displays, main_display, Display};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CString};
 use std::path::PathBuf;
@@ -155,7 +156,6 @@ struct ExtraState {
 }
 
 static EXTRA: OnceLock<Mutex<ExtraState>> = OnceLock::new();
-static MAIN_SCREEN: AtomicUsize = AtomicUsize::new(0);
 static GENERAL_PASTEBOARD: AtomicUsize = AtomicUsize::new(0);
 static SHARED_WORKSPACE: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_APPEARANCE: AtomicUsize = AtomicUsize::new(0);
@@ -710,29 +710,55 @@ extern "C" fn wc_close(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _
 
 // --- NSScreen ---
 
+/// The `NSScreen` of each display, by display id.
+fn screen_objects() -> &'static Mutex<HashMap<u32, usize>> {
+    static M: OnceLock<Mutex<HashMap<u32, usize>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn screen_for(id: u32) -> *mut c_void {
+    let mut map = screen_objects().lock().unwrap();
+    *map.entry(id).or_insert_with(|| class_createInstance(objc_getClass(c"NSScreen".as_ptr()), 0) as usize) as *mut c_void
+}
+
+/// The display an `NSScreen` stands for; the main one if it has been unplugged.
+fn display_of(screen: *mut c_void) -> Display {
+    let id = screen_objects().lock().unwrap().iter().find(|(_, &o)| o == screen as usize).map(|(&id, _)| id);
+    let mut all = displays();
+    let i = all.iter().position(|d| Some(d.id) == id).unwrap_or(0);
+    all.swap_remove(i)
+}
+
 extern "C" fn screen_main(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    singleton(&MAIN_SCREEN, b"NSScreen\0")
+    screen_for(main_display().id)
 }
 extern "C" fn screen_screens(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let main = singleton(&MAIN_SCREEN, b"NSScreen\0");
-    nsarray_from_vec(vec![main])
+    nsarray_from_vec(displays().iter().map(|d| screen_for(d.id)).collect())
 }
-extern "C" fn screen_backing_scale_factor(_: *mut c_void, _: *const c_char) -> f64 {
-    std::env::var("OBUNTU_SCALE").ok().and_then(|s| s.parse::<f64>().ok()).filter(|&v| v > 0.0).unwrap_or(2.0)
+extern "C" fn screen_backing_scale_factor(obj: *mut c_void, _: *const c_char) -> f64 {
+    display_of(obj).backing_scale() as f64
 }
-extern "C" fn screen_frame(_: *mut c_void, _: *const c_char) -> CGRect {
-    CGRect::new(0.0, 0.0, 1920.0, 1080.0)
+/// Cocoa measures up from the bottom-left corner of the main display.
+extern "C" fn screen_frame(obj: *mut c_void, _: *const c_char) -> CGRect {
+    let d = display_of(obj);
+    let main = main_display();
+    CGRect::new(d.x as f64, main.height as f64 - (d.y as f64 + d.height as f64), d.width as f64, d.height as f64)
 }
-extern "C" fn screen_visible_frame(_: *mut c_void, _: *const c_char) -> CGRect {
-    CGRect::new(0.0, 0.0, 1920.0, 1048.0)
-}
-extern "C" fn screen_device_description(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C" fn screen_device_description(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     init_foundation_classes();
+    let d = display_of(obj);
+    let size = |w: f64, h: f64| {
+        let cls = objc_getClass(c"NSValue".as_ptr()) as *mut c_void;
+        objc_msgSend(cls, intern_sel("valueWithSize:"), w.to_bits() as usize, h.to_bits() as usize, 0, 0)
+    };
+    let dpi = 72.0 * d.backing_scale() as f64;
     nsdict_from_pairs(vec![
-        (nsstring_from_str("NSScreenNumber"), nsnumber_int(1)),
+        (nsstring_from_str("NSScreenNumber"), nsnumber_int(d.id as i64)),
         (nsstring_from_str("NSDeviceColorSpaceName"), nsstring_from_str("NSCalibratedRGBColorSpace")),
         (nsstring_from_str("NSDeviceBitsPerSample"), nsnumber_int(8)),
         (nsstring_from_str("NSDeviceIsScreen"), nsstring_from_str("YES")),
+        (nsstring_from_str("NSDeviceSize"), size(d.width as f64, d.height as f64)),
+        (nsstring_from_str("NSDeviceResolution"), size(dpi, dpi)),
     ])
 }
 extern "C" fn screen_color_space(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -743,18 +769,19 @@ extern "C" fn screen_color_space(_: *mut c_void, _: *const c_char, _: usize, _: 
     let cs = objc_msgSend(cls as *mut c_void, intern_sel("sRGBColorSpace"), 0, 0, 0, 0);
     if cs.is_null() { class_createInstance(cls, 0) } else { cs }
 }
-extern "C" fn screen_refresh_interval(_: *mut c_void, _: *const c_char) -> f64 {
-    1.0 / 60.0
+extern "C" fn screen_refresh_interval(obj: *mut c_void, _: *const c_char) -> f64 {
+    1.0 / display_of(obj).refresh_hz
 }
-extern "C" fn screen_max_fps(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    60isize as *mut c_void
+extern "C" fn screen_max_fps(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    display_of(obj).refresh_hz.round() as usize as *mut c_void
 }
 extern "C" fn screen_edr_one(_: *mut c_void, _: *const c_char) -> f64 {
     1.0
 }
-extern "C" fn screen_localized_name(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C" fn screen_localized_name(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     init_foundation_classes();
-    nsstring_from_str("Built-in Display")
+    let d = display_of(obj);
+    nsstring_from_str(if d.is_built_in() || d.description.is_empty() { "Built-in Display" } else { &d.description })
 }
 pub(crate) extern "C" fn create_display_link_for_target_selector(
     _obj: *mut c_void,
@@ -1322,7 +1349,7 @@ pub fn register_extra_classes(
     add_class_method(screen, "screens", screen_screens as *const c_void);
     add_method(screen, "backingScaleFactor", screen_backing_scale_factor as *const c_void);
     add_method(screen, "frame", screen_frame as *const c_void);
-    add_method(screen, "visibleFrame", screen_visible_frame as *const c_void);
+    add_method(screen, "visibleFrame", screen_frame as *const c_void);
     add_method(screen, "deviceDescription", screen_device_description as *const c_void);
     add_method(screen, "colorSpace", screen_color_space as *const c_void);
     add_method(screen, "minimumRefreshInterval", screen_refresh_interval as *const c_void);
