@@ -2313,6 +2313,7 @@ def run_self_test(test_native: bool = True) -> dict[str, Any]:
         fake = pathlib.Path(td) / "fake" / "src" / "models"
         fake.mkdir(parents=True)
         (fake / "llama.cpp").write_text("// not b13018\n")
+        (fake.parent / "llama-quant.cpp").write_text("// not b13018\n")
         rc, _, _ = _run_cmd(["bash", str(apply_sh), str(fake.parents[1])], timeout=20)
         assert rc == 3, f"apply.sh accepted a foreign llama.cpp (rc={rc})"
     results["llama_patch_sets"] = sorted(LLAMA_PATCH_SETS)
