@@ -1515,6 +1515,9 @@ unsafe extern "C" fn next_drawable(this: u64, _: u64) -> u64 {
         drop_texs
     };
     for old_tex in evicted {
+        // The window has moved on, so this frame no longer needs copying back; the note that
+        // it did would keep the texture and its surface alive for good.
+        crate::frameworks::metal::obj::forget_pending_copy(old_tex);
         objc::release_object(old_tex);
     }
     with_mut(this, |l| { l.drawable = id; l.device = if l.device == 0 { dev } else { l.device }; });
