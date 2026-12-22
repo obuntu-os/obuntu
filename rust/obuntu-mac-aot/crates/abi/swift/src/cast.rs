@@ -4,7 +4,7 @@ use crate::concurrency::{swift_getObjectType, SWIFT_ISA_MASK};
 use crate::heap::{swift_allocObject, swift_release, swift_retain, SwiftHeapObject};
 use crate::metadata::{
     generic_type_num_key_args, lookup_existential_info, metadata_align, metadata_is_non_inline,
-    metadata_kind, metadata_size, swift_conformsToProtocol, swift_getEnumTagSinglePayloadGeneric,
+    metadata_kind, metadata_size, swift_conformsToProtocol,
     swift_getObjCClassFromMetadata, swift_storeEnumTagSinglePayloadGeneric, vwt_copy_or_take,
     vwt_destroy_value, KIND_CLASS, KIND_ENUM, KIND_EXISTENTIAL, KIND_OBJC_CLASS_WRAPPER,
     KIND_OPTIONAL, KIND_STRUCT,
@@ -92,12 +92,12 @@ pub extern "C" fn swift_dynamicCast(
         if src_inner.is_null() || src_inner == src_type {
             return fail();
         }
-        let is_none = swift_getEnumTagSinglePayloadGeneric(src, 1, src_inner, None) != 0;
+        let is_none = crate::metadata::value_enum_tag_single_payload(src_inner, src as *const u8, 1) != 0;
         if is_none {
             if dst_kind == KIND_OPTIONAL {
                 let dst_inner = unsafe { *((target_type as *const usize).add(2)) as *const c_void };
                 if !dst_inner.is_null() {
-                    swift_storeEnumTagSinglePayloadGeneric(dest, 1, 1, dst_inner, None);
+                    crate::metadata::value_store_enum_tag_single_payload(dst_inner, dest as *mut u8, 1, 1);
                     return true;
                 }
             }
@@ -106,8 +106,51 @@ pub extern "C" fn swift_dynamicCast(
         return swift_dynamicCast(dest, src, src_inner, target_type, flags);
     }
 
+    // The value in an `AnyHashable`, or an `AnyHashable` of any `Hashable` value
+    let any_hashable = crate::any_hashable::any_hashable_type() as *const c_void;
+    if src_type == any_hashable && dst_kind != KIND_EXISTENTIAL && dst_kind != KIND_OPTIONAL {
+        let (value, ty) = crate::any_hashable::project(src as u64);
+        // A box may be shared: copy out of it.
+        if !swift_dynamicCast(dest, value as *mut c_void, ty as *const c_void, target_type, flags & !0x6) {
+            return fail();
+        }
+        if take_on_success {
+            vwt_destroy_value(src, src_type);
+        }
+        return true;
+    }
+    if target_type == any_hashable && src_kind != KIND_EXISTENTIAL {
+        let table = swift_conformsToProtocol(src_type, crate::rt::known_protocol("SH") as *const c_void) as u64;
+        if table != 0 {
+            let ty = src_type as u64;
+            let copy = crate::rt::alloc(metadata_size(src_type).max(1), metadata_align(src_type).saturating_sub(1));
+            vwt_copy_or_take(copy as *mut c_void, src, src_type, take_on_success);
+            crate::any_hashable::wrap(dest as u64, copy, ty, table);
+            crate::rt::dealloc(copy);
+            return true;
+        }
+    }
+
     // 1. Unwrap source existential (`Any` / `any Protocol`) and cast its dynamic concrete value
     if src_kind == KIND_EXISTENTIAL {
+        if crate::metadata::is_error_existential(src_type) {
+            // The value stays in its box, which other references may share: copy it out.
+            let err = unsafe { *(src as *const *mut c_void) };
+            if err.is_null() {
+                return fail();
+            }
+            let mut scratch = std::ptr::null_mut();
+            let mut v = std::mem::MaybeUninit::<crate::stdlib::ErrorValueResult>::uninit();
+            crate::stdlib::swift_getErrorValue(err, &mut scratch, v.as_mut_ptr());
+            let v = unsafe { v.assume_init() };
+            if v.type_meta == src_type || !swift_dynamicCast(dest, v.value, v.type_meta, target_type, flags & !0x6) {
+                return fail();
+            }
+            if take_on_success {
+                vwt_destroy_value(src, src_type);
+            }
+            return true;
+        }
         let is_class_bound = lookup_existential_info(src_type)
             .is_some_and(|info| info.class_constraint == 0);
         if is_class_bound {
@@ -287,6 +330,17 @@ pub extern "C" fn swift_dynamicCast(
             }
             unsafe {
                 *(dest as *mut *mut c_void) = obj;
+            }
+            return true;
+        }
+    }
+
+    // 6. A Swift value from the Objective-C object it bridges to
+    if src_kind == KIND_CLASS || src_kind >= 0x10000 || src_kind == KIND_OBJC_CLASS_WRAPPER {
+        let obj = unsafe { *(src as *const u64) };
+        if crate::from_objc::bridge(obj, target_type as u64, dest as u64) {
+            if take_on_success {
+                crate::rt::release(obj);
             }
             return true;
         }
@@ -582,33 +636,7 @@ pub extern "C" fn swift_getDynamicType(
 
 // --- KeyPath Runtime ---
 
-#[repr(C)]
-pub struct SwiftKeyPathObject {
-    pub header: SwiftHeapObject,
-    pub pattern: *const c_void,
-    pub args: *const c_void,
-    pub buffer_header: u32,
-    pub _pad: u32,
-}
-
-pub extern "C" fn swift_getKeyPath(
-    pattern: *const c_void,
-    arguments: *const c_void,
-) -> *mut SwiftHeapObject {
-    let obj = swift_allocObject(pattern, std::mem::size_of::<SwiftKeyPathObject>(), 15);
-    if !obj.is_null() {
-        let kp = obj as *mut SwiftKeyPathObject;
-        unsafe {
-            (*kp).pattern = pattern;
-            // Compilers leave `arguments` unset for a pattern without a generic environment,
-            // which its second word refers to.
-            let generic = !pattern.is_null() && *(pattern as *const i32).add(1) != 0;
-            (*kp).args = if generic { arguments } else { std::ptr::null() };
-            (*kp).buffer_header = 0;
-        }
-    }
-    obj
-}
+pub use crate::keypath::{swift_getKeyPath, SwiftKeyPathObject};
 
 pub extern "C" fn swift_copyKeyPathTrivialIndices(
     src: *const c_void,

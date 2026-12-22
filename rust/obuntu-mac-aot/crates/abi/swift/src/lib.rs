@@ -2,7 +2,9 @@
 //! Thin Swift 5/6 ABI runtime (`libswiftCore` + `libswift_Concurrency` +
 //! `libswiftFoundation` + `Combine` + `SwiftUI` overlays).
 
+pub mod any_hashable;
 pub mod appintents;
+pub mod arena;
 pub mod appkit_overlay;
 pub mod async_stream;
 pub mod bridge_values;
@@ -11,19 +13,31 @@ pub mod cf_overlay;
 pub mod collections;
 pub mod combine;
 pub mod concurrency;
+pub mod conformance;
+pub mod container_eq;
 pub mod data_overlay;
 pub mod developer_tools;
 pub mod demangle;
 pub mod dispatch_overlay;
+pub mod dispatch_thunks;
 pub mod foundation_overlay;
+pub mod from_objc;
+pub mod generic_class;
+pub mod gtype;
+pub mod hash_table;
+pub mod hasher;
 pub mod heap;
 pub mod keypath;
 pub mod metadata;
 pub mod network;
+pub mod object_eq;
+pub mod observation;
 pub mod os_overlay;
-pub mod overlays;
 pub mod protocols;
+pub mod ranges;
+pub mod rt;
 pub mod rtbox;
+pub mod scalar_eq;
 pub mod stdlib;
 pub mod stdlib_collections;
 pub mod string_overlay;
@@ -31,6 +45,7 @@ pub mod swiftcc;
 pub mod tipkit;
 pub mod tuple_meta;
 pub mod type_names;
+pub mod value_witness;
 #[cfg(target_arch = "x86_64")]
 pub mod url_components_overlay;
 
@@ -151,7 +166,6 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_swift_dynamicCastUnknownClass", cast::swift_dynamicCastUnknownClass as *const () as usize),
         ("_swift_dynamicCastUnknownClassUnconditional", cast::swift_dynamicCastUnknownClassUnconditional as *const () as usize),
         ("_swift_getDynamicType", cast::swift_getDynamicType as *const () as usize),
-        ("_swift_getKeyPath", cast::swift_getKeyPath as *const () as usize),
         ("_swift_copyKeyPathTrivialIndices", cast::swift_copyKeyPathTrivialIndices as *const () as usize),
         // Stdlib runtime & String/Array/Dictionary bridges
         ("_swift_slowAlloc", stdlib::swift_slowAlloc as *const () as usize),
@@ -177,11 +191,9 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_$sSS21_builtinStringLiteral17utf8CodeUnitCount7isASCIISSBp_BwBi1_tcfC", stdlib::swift_string_init_utf8 as *const () as usize),
         ("_$sSS5countSivg", stdlib::swift_string_count as *const () as usize),
         ("_$sSS6appendyySSF", stdlib::swiftcc_string_append_addr()),
-        ("_$sSS2eeoiySbSS_SStFZ", stdlib::swift_string_equal as *const () as usize),
-        ("_$sSS9hashValueSivg", stdlib::swift_string_hash as *const () as usize),
+        ("_$sSS2eeoiySbSS_SStFZ", hasher::swift_string_equal as *const () as usize),
         ("_$ss27_allocateUninitializedArrayySayxG_BptBwlF", stdlib::swift_allocate_uninitialized_array as *const () as usize),
         ("_$sSa12_endMutationyyF", stdlib::swift_array_end_mutation as *const () as usize),
-        ("_$sSD17dictionaryLiteralSDyxq_Gx_q_td_tcfC", stdlib::swift_dict_init_empty as *const () as usize),
         // Swift Concurrency
         ("_swift_task_getCurrent", concurrency::swift_task_getCurrent as *const () as usize),
         ("_swift_task_alloc", concurrency::swift_task_alloc as *const () as usize),
@@ -241,13 +253,25 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     os_overlay::register_os_overlay_symbols(syms);
     dispatch_overlay::register_dispatch_overlay_symbols(syms);
     network::register_network_overlay_symbols(syms);
-    overlays::register_combine_symbols(syms);
+    combine::register_combine_symbols(syms);
     developer_tools::register_developer_tools_symbols(syms);
     tipkit::register_tipkit_symbols(syms);
     appintents::register_appintents_symbols(syms);
     appkit_overlay::register_appkit_overlay_symbols(syms);
+    // Equality and hashing, of the types registered above.
+    hasher::register_symbols(syms);
+    ranges::register_symbols(syms);
+    scalar_eq::register_symbols(syms);
+    object_eq::register_symbols(syms);
+    container_eq::register_symbols(syms);
+    any_hashable::register_symbols(syms);
+    hash_table::register_symbols(syms);
+    from_objc::register_symbols(syms);
+    observation::register_symbols(syms);
 }
 
+#[cfg(test)]
+mod equality_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,16 +286,12 @@ mod tests {
 
     static TASK_RAN: AtomicUsize = AtomicUsize::new(0);
     static CONT_RESUMED: AtomicUsize = AtomicUsize::new(0);
-    static COMBINE_SUM: AtomicUsize = AtomicUsize::new(0);
 
     extern "C" fn test_task_fn(_ctx: *mut c_void) {
         TASK_RAN.fetch_add(1, Ordering::SeqCst);
     }
     extern "C" fn test_cont_cb(val: *mut c_void) {
         CONT_RESUMED.store(val as usize, Ordering::SeqCst);
-    }
-    extern "C" fn test_combine_cb(val: usize, _ctx: usize) {
-        COMBINE_SUM.fetch_add(val, Ordering::SeqCst);
     }
 
     #[test]
@@ -422,12 +442,16 @@ mod tests {
         assert_eq!(metadata::metadata_size(mt), 8);
         assert_eq!(metadata::metadata_size(emt), 16);
 
-        let desc = 0x5000usize as *const c_void;
+        // Array's descriptor has no generic signature: its registered metadata is the template.
+        let desc = stdlib::stdlib_types().t_array.desc as *const c_void;
         let args = [int_meta, bool_meta];
         let g1 = metadata::swift_getGenericMetadata(0, args.as_ptr(), desc);
         let g2 = metadata::swift_getGenericMetadata(0, args.as_ptr(), desc);
         assert_eq!(g1.value, g2.value);
         assert_eq!(metadata::swift_getTypeContextDescriptor(g1.value), desc);
+        assert_eq!(metadata::metadata_size(g1.value), 8, "[Int] is one reference");
+        // Something that is not a generic type has no instances.
+        assert!(metadata::swift_getGenericMetadata(0, args.as_ptr(), 0x5000usize as *const c_void).value.is_null());
 
         let gc = metadata::swift_allocateGenericClassMetadata(desc, args.as_ptr(), std::ptr::null());
         let gv = metadata::swift_allocateGenericValueMetadata(desc, args.as_ptr(), std::ptr::null(), 32);
@@ -571,18 +595,6 @@ mod tests {
             0,
         ));
 
-        // KeyPath allocation & trivial index copy
-        // KeyPath patterns: the second word refers to the generic environment, without which
-        // callers leave the arguments register as it was.
-        let args = [0usize; 2];
-        for generic in [0u32, 64] {
-            let pattern = [0u32, generic, 0, 0, 0, 0x8000_0000, 0, 0];
-            let kp = cast::swift_getKeyPath(pattern.as_ptr() as *const c_void, args.as_ptr() as *const c_void);
-            assert!(!kp.is_null());
-            let kept = unsafe { (*(kp as *const cast::SwiftKeyPathObject)).args };
-            assert_eq!(kept.is_null(), generic == 0);
-            heap::swift_release(kp);
-        }
         // Class references copied by generic code are retained and released.
         let mut syms = std::collections::HashMap::new();
         metadata::register_object_witnesses(&mut syms);
@@ -598,16 +610,19 @@ mod tests {
             assert_eq!(count(), one, "{table} must release");
             heap::swift_release(obj);
         }
+        // Trivial index copy
         let idx_src = [1u8, 2, 3, 4];
         let mut idx_dst = [0u8; 4];
         cast::swift_copyKeyPathTrivialIndices(idx_src.as_ptr() as *const c_void, idx_dst.as_mut_ptr() as *mut c_void, 4);
         assert_eq!(idx_dst, idx_src);
 
         // Registration hooks
-        let dummy = [0u8; 16];
-        metadata::swift_registerProtocols(dummy.as_ptr() as *const c_void, unsafe { dummy.as_ptr().add(16) } as *const c_void);
-        metadata::swift_registerProtocolConformances(dummy.as_ptr() as *const c_void, unsafe { dummy.as_ptr().add(16) } as *const c_void);
-        metadata::swift_registerTypeMetadataRecords(dummy.as_ptr() as *const c_void, unsafe { dummy.as_ptr().add(16) } as *const c_void);
+        // Sections belong to images, which stay loaded.
+        static DUMMY: [u32; 4] = [0; 4];
+        let (begin, end) = (DUMMY.as_ptr_range().start as *const c_void, DUMMY.as_ptr_range().end as *const c_void);
+        metadata::swift_registerProtocols(begin, end);
+        metadata::swift_registerProtocolConformances(begin, end);
+        metadata::swift_registerTypeMetadataRecords(begin, end);
         let (p_cnt, c_cnt, t_cnt) = metadata::registered_record_counts();
         assert!(p_cnt >= 1 && c_cnt >= 1 && t_cnt >= 1);
     }
@@ -635,21 +650,31 @@ mod tests {
         // Array <-> NSArray & Dictionary <-> NSDictionary round-trips
         let item_a = nsstring_from_str("alpha");
         let item_b = nsstring_from_str("beta");
-        let arr_alloc = stdlib::swift_allocate_uninitialized_array(2, st.t_any.meta);
+        let object = st.t_any_object_meta;
+        let bridged = |out: &str, from: *mut c_void, types: &[u64]| {
+            let args: Vec<u64> = [&[from as u64], types].concat();
+            combine::tests::Arch::Intel.call(out, 0, 0, &args).ints[0] as *mut heap::SwiftHeapObject
+        };
+        let arr_alloc = stdlib::swift_allocate_uninitialized_array(2, object);
         unsafe {
             let elems = arr_alloc.elem_ptr as *mut *mut c_void;
             *elems = item_a;
             *elems.add(1) = item_b;
         }
-        let ns_arr = stdlib::swift_array_bridge_to_objc(arr_alloc.array_storage, st.t_any.meta);
+        let ns_arr = stdlib::swift_array_bridge_to_objc(arr_alloc.array_storage, object);
         assert_eq!(nsarray_to_vec(ns_arr).unwrap().len(), 2);
-        let back_arr = stdlib::swift_array_bridge_from_objc(ns_arr, st.t_any.meta);
-        let back_ns_arr = stdlib::swift_array_bridge_to_objc(back_arr, st.t_any.meta);
+        let back_arr = bridged("_$sSa10FoundationE36_unconditionallyBridgeFromObjectiveCySayxGSo7NSArrayCSgFZ", ns_arr, &[object as u64]);
+        let back_ns_arr = stdlib::swift_array_bridge_to_objc(back_arr, object);
         assert_eq!(nsarray_to_vec(back_ns_arr).unwrap().len(), 2);
 
+        let string = st.t_string.meta as u64;
         let ns_dict = obuntu_abi_foundation::collections::nsdict_from_pairs(vec![(item_a, item_b)]);
-        let sw_dict = stdlib::swift_dict_bridge_from_objc(ns_dict, st.t_string.meta, st.t_string.meta);
-        let ns_dict2 = stdlib::swift_dict_bridge_to_objc(sw_dict, st.t_string.meta, st.t_string.meta);
+        let sw_dict = bridged(
+            "_$sSD10FoundationE36_unconditionallyBridgeFromObjectiveCySDyxq_GSo12NSDictionaryCSgFZ",
+            ns_dict,
+            &[string, string, hash_table::hashable(string)],
+        );
+        let ns_dict2 = bridge_values::bridge_dict_storage(sw_dict as *const c_void, st.t_string.meta, st.t_string.meta);
         assert_eq!(nsdict_to_pairs(ns_dict2).unwrap().len(), 1);
 
         // Error <-> NSError round-trip
@@ -822,14 +847,6 @@ mod tests {
         assert_eq!(TASK_RAN.load(Ordering::SeqCst), 2);
 
         // Combine & SwiftUI overlays
-        let subj = overlays::combine_current_value_create(10);
-        let cancel = overlays::combine_subject_subscribe(subj, test_combine_cb, 0);
-        overlays::combine_subject_send(subj, 32);
-        assert_eq!(COMBINE_SUM.load(Ordering::SeqCst), 42);
-        overlays::combine_cancellable_release(cancel);
-        overlays::combine_subject_send(subj, 100);
-        assert_eq!(COMBINE_SUM.load(Ordering::SeqCst), 42);
-        overlays::combine_subject_release(subj);
 
     }
 
@@ -876,18 +893,21 @@ mod tests {
             (arg, size)
         };
 
+        // A generic type an app defines, which the runtime knows once its image is loaded.
+        let ud_desc = metadata::alloc_nominal_descriptor(0x51, "UserDefault");
+        let ud_template = metadata::alloc_type_metadata(metadata::KIND_STRUCT, 24, 8, ud_desc as *const c_void, 0, 0);
+        let by_name = |n: &[u8]| {
+            metadata::swift_getTypeByMangledNameInContextInMetadataState(0, n.as_ptr(), n.len(), std::ptr::null(), std::ptr::null())
+        };
+        assert!(by_name(b"12BCFoundation11UserDefaultVySbG").is_null(), "an unknown type is not made up");
+        metadata::register_mangled_type("12BCFoundation11UserDefaultV", ud_template);
+
         // 1. UserDefault<Bool> (`12BCFoundation11UserDefaultVySbG`)
-        let ud_bool = b"12BCFoundation11UserDefaultVySbG";
-        let ud_meta = metadata::swift_getTypeByMangledNameInContextInMetadataState(
-            0,
-            ud_bool.as_ptr(),
-            ud_bool.len(),
-            std::ptr::null(),
-            std::ptr::null(),
-        );
+        let ud_meta = by_name(b"12BCFoundation11UserDefaultVySbG");
         let (ud_arg0, ud_sz) = read_arg_vwt_size(ud_meta, 0x10);
         assert_eq!(ud_arg0, bool_meta);
         assert_eq!(ud_sz, 1);
+        assert_eq!(metadata::metadata_size(ud_meta), 24, "and keeps the type's own layout");
 
         // 2. Optional<String> (`SSSg`)
         let opt_str = metadata::swift_getTypeByMangledNameInContext(
@@ -902,8 +922,8 @@ mod tests {
 
         // 3. Dictionary<String, Int> (`SDySS_SiG`) and Array<URL> (`Say10Foundation3URLVG`)
         let dict_meta = metadata::swift_getTypeByMangledNameInContext(
-            b"SDySS_SiG".as_ptr(),
-            9,
+            b"SDySSSiG".as_ptr(),
+            8,
             std::ptr::null(),
             std::ptr::null(),
         );
@@ -942,6 +962,8 @@ mod tests {
         });
         let desc_addr = &fixture.desc as *const metadata::NominalTypeDescriptor as usize;
         fixture.got_slot = desc_addr;
+        let template = metadata::alloc_type_metadata(metadata::KIND_STRUCT, 16, 8, desc_addr as *const c_void, 0, 0);
+        metadata::register_mangled_type("7Fixture4TypeV", template);
         let field_addr = unsafe { fixture.mangled.as_ptr().add(1) } as usize;
         let rel_direct = (desc_addr as isize - field_addr as isize) as i32;
         fixture.mangled[0] = 0x01;
@@ -982,22 +1004,10 @@ mod tests {
         );
         assert_eq!(read_arg_vwt_size(ud_x_meta, 0x10), (bool_meta, 1));
 
-        // 7. Unknown/opaque synthesized type + null-arg swift_getGenericMetadata still have valid VWTs
-        let opaque = b"9UnknownMod12OpaqueWidgetV";
-        let opaque_meta = metadata::swift_getTypeByMangledNameInContext(
-            opaque.as_ptr(),
-            opaque.len(),
-            std::ptr::null(),
-            std::ptr::null(),
-        );
-        for off in [0x10usize, 0x18, 0x20, 0x28] {
-            let (_, sz) = read_arg_vwt_size(opaque_meta, off);
-            assert!(sz > 0);
-        }
-
-        let null_gen = metadata::swift_getGenericMetadata(0, std::ptr::null(), 0x7000usize as *const c_void);
-        let (_, gen_sz) = read_arg_vwt_size(null_gen.value, 0x10);
-        assert!(gen_sz > 0);
+        // 7. Unknown types, and generic types without arguments, are null.
+        assert!(by_name(b"9UnknownMod12OpaqueWidgetV").is_null());
+        assert!(by_name(b"Say9UnknownMod12OpaqueWidgetVG").is_null(), "nor is an array of one");
+        assert!(metadata::swift_getGenericMetadata(0, std::ptr::null(), 0x7000usize as *const c_void).value.is_null());
     }
 
     #[test]
@@ -1721,16 +1731,14 @@ mod tests {
         assert_eq!(hv1, obuntu_abi_darwin::cf_extra::cf_hash(s1) as u64);
 
         // _CFObject.hash(into: inout Hasher) mixes CFHash into SwiftHasher state
-        let mut h1 = stdlib::SwiftHasher { state: [0; 9] };
-        let mut h2 = stdlib::SwiftHasher { state: [0; 9] };
-        stdlib::swift_hasher_init_seed(&mut h1, 42);
-        stdlib::swift_hasher_init_seed(&mut h2, 42);
-        let before = h1.state[0];
+        let mut h1 = hasher::SwiftHasher::new(42);
+        let mut h2 = hasher::SwiftHasher::new(42);
+        let before = hasher::SwiftHasher::new(42).finish();
         swiftcc::test_invoke_swiftcc(
             syms["_$s14CoreFoundation9_CFObjectPAAE4hash4intoys6HasherVz_tF"],
             s1 as u64,
             0,
-            &mut h1 as *mut stdlib::SwiftHasher as u64,
+            &mut h1 as *mut hasher::SwiftHasher as u64,
             0,
             0,
         );
@@ -1738,12 +1746,13 @@ mod tests {
             syms["_$s14CoreFoundation9_CFObjectPAAE4hash4intoys6HasherVz_tF"],
             s2 as u64,
             0,
-            &mut h2 as *mut stdlib::SwiftHasher as u64,
+            &mut h2 as *mut hasher::SwiftHasher as u64,
             0,
             0,
         );
-        assert_ne!(h1.state[0], before);
-        assert_eq!(h1.state[0], h2.state[0]);
+        let after = h1.finish();
+        assert_ne!(after, before);
+        assert_eq!(after, h2.finish());
 
         // _cVarArgEncoding returns 1-element [Int] holding pointer value
         let (cva_arr, _) = swiftcc::test_invoke_swiftcc(
@@ -1974,7 +1983,7 @@ mod tests {
             &a as *const i64 as u64,
             &a as *const i64 as u64,
             st.t_int.meta as u64,
-            0,
+            addr("_$sSiSQsWP"),
         );
         assert_eq!(eq_same & 1, 1);
         let (lt_ab, _, _) = swiftcc::call_swift_thunk(
@@ -1984,31 +1993,31 @@ mod tests {
             &a as *const i64 as u64,
             &b as *const i64 as u64,
             st.t_int.meta as u64,
-            0,
+            addr("_$sSiSLsWP"),
         );
         assert_eq!(lt_ab & 1, 1);
 
-        let mut h1 = stdlib::SwiftHasher { state: [0x11; 9] };
-        let mut h2 = stdlib::SwiftHasher { state: [0x11; 9] };
+        let mut h1 = hasher::SwiftHasher::new(1);
+        let mut h2 = hasher::SwiftHasher::new(1);
         swiftcc::call_swift_thunk(
             addr("_$sSH4hash4intoys6HasherVz_tFTj"),
             &a as *const i64 as u64,
             0,
-            &mut h1 as *mut stdlib::SwiftHasher as u64,
+            &mut h1 as *mut hasher::SwiftHasher as u64,
             st.t_int.meta as u64,
-            0,
+            addr("_$sSiSHsWP"),
             0,
         );
         swiftcc::call_swift_thunk(
             addr("_$sSH4hash4intoys6HasherVz_tFTj"),
             &b as *const i64 as u64,
             0,
-            &mut h2 as *mut stdlib::SwiftHasher as u64,
+            &mut h2 as *mut hasher::SwiftHasher as u64,
             st.t_int.meta as u64,
-            0,
+            addr("_$sSiSHsWP"),
             0,
         );
-        assert_ne!(h1.state[0], h2.state[0]);
+        assert_ne!(h1.finish(), h2.finish());
 
         // 4. DefaultStringInterpolation -> String(stringInterpolation:)
         let (i0, i1, _) = swiftcc::call_swift_thunk(
@@ -2054,15 +2063,15 @@ mod tests {
         assert_eq!(built, "v=42");
 
         // 5. AnyHashable init + == + description
-        let mut ah1 = [0u64; 4];
-        let mut ah2 = [0u64; 4];
+        let mut ah1 = [0u64; 5];
+        let mut ah2 = [0u64; 5];
         swiftcc::call_swift_thunk(
             addr("_$ss11AnyHashableVyABxcSHRzlufC"),
             0,
             ah1.as_mut_ptr() as u64,
             &num as *const i64 as u64,
             st.t_int.meta as u64,
-            0,
+            addr("_$sSiSHsWP"),
             0,
         );
         swiftcc::call_swift_thunk(
@@ -2071,7 +2080,7 @@ mod tests {
             ah2.as_mut_ptr() as u64,
             &num as *const i64 as u64,
             st.t_int.meta as u64,
-            0,
+            addr("_$sSiSHsWP"),
             0,
         );
         let (ah_eq, _, _) = swiftcc::call_swift_thunk(
@@ -2657,10 +2666,6 @@ mod tests {
             "_$ss5NeverOWV",
             "_$ss5NeverOs5ErrorsWP",
             "_$ss5NeverOSHsWP",
-            "_$ss5NeverOSEsWP",
-            "_$ss5NeverO7SwiftUI4ViewACMc",
-            "_$ss5NeverO7SwiftUI4ViewACWP",
-            "_$ss5NeverO16CoreTransferable0C0ACWP",
         ] {
             assert!(syms.contains_key(req), "missing stdlib symbol: {req}");
             assert_ne!(syms[req], 0);
@@ -3444,6 +3449,10 @@ mod tests {
             _pad: [0; 3],
             mangled: [0x01, 0, 0, 0, 0],
         };
+        metadata::register_mangled_type(
+            "7Fixture5ClassC",
+            metadata::intern_mangled_type("7Fixture5ClassC", metadata::KIND_CLASS, 16, 8, &bundle.desc_flags as *const u32 as *const c_void).0,
+        );
         let rel = (&bundle.desc_flags as *const u32 as isize) - (&bundle.mangled[1] as *const u8 as isize);
         bundle.mangled[1..5].copy_from_slice(&(rel as i32).to_le_bytes());
         let resolved = demangle::resolve_mangled_type(
@@ -3588,25 +3597,19 @@ mod tests {
         let raw_same = b"performKeyEquivalent:\0".as_ptr() as *const std::ffi::c_char;
         let raw_diff = b"otherAction:\0".as_ptr() as *const std::ffi::c_char;
 
-        assert!(stdlib::swift_objc_selector_eq(sel1, raw_same));
-        assert!(!stdlib::swift_objc_selector_eq(sel1, raw_diff));
-        assert!(!stdlib::swift_objc_selector_eq(sel1, std::ptr::null()));
-        assert!(stdlib::swift_objc_selector_eq(std::ptr::null(), std::ptr::null()));
-
-        assert_eq!(
-            stdlib::swift_objc_selector_hash_value(sel1),
-            stdlib::swift_objc_selector_hash_value(raw_same)
-        );
-        assert_ne!(
-            stdlib::swift_objc_selector_hash_value(sel1),
-            stdlib::swift_objc_selector_hash_value(raw_diff)
-        );
-
-        let mut h1 = stdlib::SwiftHasher { state: [0; 9] };
-        let mut h2 = stdlib::SwiftHasher { state: [0; 9] };
-        stdlib::swift_objc_selector_hash_into(&mut h1, sel1);
-        stdlib::swift_objc_selector_hash_into(&mut h2, raw_same);
-        assert_eq!(h1.state[0], h2.state[0]);
+        for arch in combine::tests::BOTH {
+            let eq = |a, b| arch.call("_$s10ObjectiveC8SelectorV2eeoiySbAC_ACtFZ", 0, 0, &[a as u64, b as u64]).ints[0] & 1 != 0;
+            assert!(eq(sel1, raw_same) && !eq(sel1, raw_diff) && !eq(sel1, std::ptr::null()));
+            let hash = |s| arch.call("_$s10ObjectiveC8SelectorV9hashValueSivg", 0, 0, &[s as u64]).ints[0];
+            assert_eq!(hash(sel1), hash(raw_same));
+            assert_ne!(hash(sel1), hash(raw_diff));
+            let hash_into = |s| {
+                let mut h = hasher::SwiftHasher::new(0);
+                arch.call("_$s10ObjectiveC8SelectorV4hash4intoys6HasherVz_tF", 0, 0, &[&raw mut h as u64, s as u64]);
+                h.finish()
+            };
+            assert_eq!(hash_into(sel1), hash(raw_same));
+        }
 
         let desc = stdlib::swift_objc_selector_description(sel1).to_utf8_string();
         assert_eq!(desc, "performKeyEquivalent:");

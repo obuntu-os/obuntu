@@ -78,7 +78,7 @@ fn is_class_existential(meta: *const c_void) -> bool {
 }
 
 /// Bridges the Swift value stored at `value` (of type `meta`) to a +1 Objective-C object.
-pub fn bridge_value_at(value: *const c_void, meta: *const c_void) -> *mut c_void {
+pub extern "C" fn bridge_value_at(value: *const c_void, meta: *const c_void) -> *mut c_void {
     if value.is_null() || !is_valid_user_ptr(meta as usize, 8) {
         return std::ptr::null_mut();
     }
@@ -112,15 +112,41 @@ pub fn bridge_value_at(value: *const c_void, meta: *const c_void) -> *mut c_void
                 return bridge_dict_storage(storage, meta_word(meta, 2), meta_word(meta, 3));
             }
             if desc == st.t_set.desc as *const c_void {
-                let arr = bridge_array_like_set(storage, meta_word(meta, 2));
-                let cls = objc_getClass(c"NSSet".as_ptr()) as *mut c_void;
-                let set = objc_retain(objc_msgSend(cls, intern_sel("setWithArray:"), arr as usize, 0, 0, 0));
-                objc_release(arr);
-                return set;
+                return bridge_set_storage(storage, meta_word(meta, 2));
             }
-            swift_bridge_anything_to_objc(value, meta)
+            if meta as u64 == crate::any_hashable::any_hashable_type() {
+                let (inner, ty) = crate::any_hashable::project(value as u64);
+                return bridge_value_at(inner as *const c_void, ty as *const c_void);
+            }
+            bridge_foundation_value(value, meta)
+                .or_else(|| bridge_through_conformance(value as u64, meta as u64))
+                .unwrap_or_else(|| swift_bridge_anything_to_objc(value, meta))
         }
     }
+}
+
+/// The Foundation structs that are not references to the object already.
+fn bridge_foundation_value(value: *const c_void, meta: *const c_void) -> Option<*mut c_void> {
+    use crate::foundation_overlay::{swift_data_bridge_to_objc, swift_date_bridge_to_objc, SwiftData, SwiftDate};
+    let is = |name: &str| crate::metadata::lookup_known_mangled_type(name) == Some(meta);
+    if is("10Foundation4DateV") {
+        return Some(swift_date_bridge_to_objc(unsafe { std::ptr::read(value as *const SwiftDate) }));
+    }
+    if is("10Foundation4DataV") {
+        return Some(swift_data_bridge_to_objc(unsafe { std::ptr::read(value as *const SwiftData) }));
+    }
+    None
+}
+
+/// Bridges through the type's `_ObjectiveCBridgeable` conformance.
+fn bridge_through_conformance(value: u64, ty: u64) -> Option<*mut c_void> {
+    use crate::rt::{call, conforms, known_protocol, rd64};
+    let wt = conforms(ty, known_protocol("s21_ObjectiveCBridgeableP"));
+    if wt == 0 {
+        return None;
+    }
+    let slot = crate::stdlib_collections::slot("_$ss21_ObjectiveCBridgeableP09_bridgeToA1C01_A5CTypeQzyFTq");
+    Some(call(rd64(wt + 8 * slot as u64), value, 0, &[ty, wt]).ints[0] as *mut c_void)
 }
 
 /// Bridges `count` elements laid out from `base` with the stride of `elem_meta`.
@@ -153,70 +179,36 @@ pub fn bridge_array_storage(storage: *const c_void, elem_meta: *const c_void) ->
     arr
 }
 
-/// Native `_DictionaryStorage`: count +0x10, scale +0x20, keys +0x30, values +0x38,
-/// occupancy bitmap from +0x40.
-pub fn bridge_dict_storage(
+/// `Dictionary._bridgeToObjectiveC()`.
+pub extern "C" fn bridge_dict_storage(
     storage: *const c_void,
     key_meta: *const c_void,
     val_meta: *const c_void,
 ) -> *mut c_void {
-    if !is_valid_user_ptr(storage as usize, 8)
-        || !is_valid_user_ptr(key_meta as usize, 8)
-        || !is_valid_user_ptr(val_meta as usize, 8)
-    {
-        return nsdict_from_pairs(Vec::new());
-    }
-    let raw = storage as *const u8;
-    let count = unsafe { *(raw.add(0x10) as *const usize) };
-    let scale = unsafe { *raw.add(0x20) };
-    let keys = unsafe { *(raw.add(0x30) as *const *const u8) };
-    let vals = unsafe { *(raw.add(0x38) as *const *const u8) };
-    if count == 0 || scale > 20 || keys.is_null() || vals.is_null() {
-        return nsdict_from_pairs(Vec::new());
-    }
-    let (kstride, vstride) = (metadata_stride(key_meta).max(1), metadata_stride(val_meta).max(1));
-    let bitmap = unsafe { raw.add(0x40) as *const u64 };
-    let mut pairs = Vec::with_capacity(count.min(MAX_BRIDGED_ELEMENTS));
-    for b in 0..(1usize << scale) {
-        let word = unsafe { *bitmap.add(b >> 6) };
-        if word & (1u64 << (b & 63)) == 0 {
-            continue;
-        }
-        let k = bridge_value_at(unsafe { keys.add(b * kstride) } as *const c_void, key_meta);
-        let v = bridge_value_at(unsafe { vals.add(b * vstride) } as *const c_void, val_meta);
-        if !k.is_null() && !v.is_null() {
-            pairs.push((k, v));
-        }
-    }
+    let table = crate::hash_table::Table::at(storage as u64, key_meta as u64, val_meta as u64, 0);
+    let pairs: Vec<_> = table
+        .occupied()
+        .into_iter()
+        .map(|b| {
+            let k = bridge_value_at(table.key_at(b) as *const c_void, key_meta);
+            (k, bridge_value_at(table.value_at(b) as *const c_void, val_meta))
+        })
+        .collect();
     let flat: Vec<*mut c_void> = pairs.iter().flat_map(|&(k, v)| [k, v]).collect();
     let dict = nsdict_from_pairs(pairs);
     release_all(&flat);
     dict
 }
 
-/// Native `_SetStorage`: same header as dictionary storage, elements at +0x30.
-fn bridge_array_like_set(storage: *const c_void, elem_meta: *const c_void) -> *mut c_void {
-    if !is_valid_user_ptr(storage as usize, 8) || !is_valid_user_ptr(elem_meta as usize, 8) {
-        return nsarray_from_vec(Vec::new());
-    }
-    let raw = storage as *const u8;
-    let scale = unsafe { *raw.add(0x20) };
-    let elems = unsafe { *(raw.add(0x30) as *const *const u8) };
-    if scale > 20 || elems.is_null() {
-        return nsarray_from_vec(Vec::new());
-    }
-    let stride = metadata_stride(elem_meta).max(1);
-    let bitmap = unsafe { raw.add(0x38) as *const u64 };
-    let mut items = Vec::new();
-    for b in 0..(1usize << scale) {
-        if unsafe { *bitmap.add(b >> 6) } & (1u64 << (b & 63)) != 0 {
-            let o = bridge_value_at(unsafe { elems.add(b * stride) } as *const c_void, elem_meta);
-            if !o.is_null() {
-                items.push(o);
-            }
-        }
-    }
+/// `Set._bridgeToObjectiveC()`.
+pub extern "C" fn bridge_set_storage(storage: *const c_void, elem_meta: *const c_void) -> *mut c_void {
+    let holder = [storage as u64];
+    let elements = crate::hash_table::set_elements(holder.as_ptr() as u64, elem_meta as u64);
+    let items: Vec<*mut c_void> = elements.into_iter().map(|e| bridge_value_at(e as *const c_void, elem_meta)).collect();
     let arr = nsarray_from_vec(items.clone());
     release_all(&items);
-    arr
+    let cls = objc_getClass(c"NSSet".as_ptr()) as *mut c_void;
+    let set = objc_retain(objc_msgSend(cls, intern_sel("setWithArray:"), arr as usize, 0, 0, 0));
+    objc_release(arr);
+    set
 }

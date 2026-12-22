@@ -3,8 +3,9 @@
 //! `hashValue`, and `_cVarArgEncoding` backed by `obuntu_abi_darwin::cf_extra::{cf_equal, cf_hash}`.
 
 use crate::metadata::{alloc_protocol_descriptor, ProtocolDescriptor};
+use crate::hasher::{hasher_mix_u64, SwiftHasher};
 use crate::stdlib::{
-    hasher_mix_u64, stdlib_types, swift_allocate_uninitialized_array, SwiftHasher,
+    stdlib_types, swift_allocate_uninitialized_array,
 };
 use crate::swiftcc::SwiftFrame;
 use obuntu_abi_darwin::cf_extra::{cf_equal, cf_hash};

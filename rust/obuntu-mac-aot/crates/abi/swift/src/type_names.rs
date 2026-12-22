@@ -11,7 +11,7 @@ use crate::metadata::{
     is_host_generic_type, lookup_known_mangled_type, make_optional_metadata, metadata_kind, metadata_vwt,
     swift_conformsToProtocol, swift_getExistentialMetatypeMetadata, swift_getExistentialTypeMetadata,
     swift_getFunctionTypeMetadata, swift_getGenericMetadata, swift_getMetatypeMetadata, swift_getTupleTypeMetadata,
-    swift_getTypeContextDescriptor, KIND_OPTIONAL,
+    swift_getTypeContextDescriptor, KIND_OPTIONAL, OBJC_PROTOCOL_BIT,
 };
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -31,6 +31,8 @@ pub enum TypeNode {
     Nominal { kind: u8, ctx: Box<TypeNode>, name: Box<TypeNode> },
     /// A context descriptor reached through a symbolic reference.
     Symbolic(usize),
+    /// An Objective-C protocol reached through a symbolic reference.
+    ObjCProtocol(usize),
     /// An extension of `base` declared in `module` (a context for the types it declares).
     Extension { base: Box<TypeNode>, module: String },
     /// An accessor function reached through a symbolic reference.
@@ -102,6 +104,7 @@ impl TypeNode {
             TypeNode::Nominal { kind, .. } => *kind == b'P',
             TypeNode::Known(_, kind) => *kind == b'P',
             TypeNode::Symbolic(d) => is_protocol_descriptor(*d),
+            TypeNode::ObjCProtocol(_) => true,
             _ => false,
         }
     }
@@ -379,12 +382,19 @@ impl<'a> Parser<'a> {
                 TypeNode::Symbolic(unsafe { *(target as *const usize) })
             }
             0x09 => TypeNode::Accessor(target),
-            0x0a => {
-                if !valid(target) {
+            // `{ relative offset to the protocol slot, relative offset to the name }`
+            0x0c => {
+                if !valid(target) || target & 3 != 0 {
                     return None;
                 }
-                TypeNode::Accessor(unsafe { *(target as *const usize) })
+                let proto_slot = rel_direct(target);
+                if !valid(proto_slot) || proto_slot & 7 != 0 {
+                    return None;
+                }
+                TypeNode::ObjCProtocol(unsafe { *(proto_slot as *const usize) })
             }
+            // Any other kind ends the parse: skipping it would read its offset bytes as
+            // type codes.
             _ => return None,
         };
         // Symbolic references register as substitutions, except references to opaque
@@ -1026,17 +1036,19 @@ pub fn generic_shape(desc: usize) -> Option<GenericShape> {
         }
     }
     let mut shape = GenericShape { per_depth, param_key_slots, reqs: Vec::new(), num_key_args: num_key };
-    for i in 0..num_reqs {
+    read_requirements(&mut shape, reqs, num_reqs, next_key);
+    Some(shape)
+}
+
+/// Reads `count` requirement records at `reqs` into `shape`; `next_key` is the index of the
+/// first key argument after the generic parameters.
+fn read_requirements(shape: &mut GenericShape, reqs: usize, count: usize, mut next_key: usize) {
+    for i in 0..count {
         let r = reqs + i * 12;
         let flags = unsafe { *(r as *const u32) };
         let has_key = flags & REQ_HAS_KEY_ARG != 0;
-        let key_index = if has_key {
-            let k = next_key;
-            next_key += 1;
-            Some(k)
-        } else {
-            None
-        };
+        let key_index = has_key.then_some(next_key);
+        next_key += has_key as usize;
         if flags & 0x1f != REQ_KIND_PROTOCOL {
             continue;
         }
@@ -1050,21 +1062,31 @@ pub fn generic_shape(desc: usize) -> Option<GenericShape> {
         let proto = if raw & 2 != 0 {
             0
         } else {
-            let adjusted = raw & !2;
-            let target = (r + 8).wrapping_add_signed((adjusted & !1) as isize);
-            if adjusted & 1 != 0 {
-                if valid(target) {
-                    unsafe { *(target as *const usize) }
-                } else {
-                    0
-                }
-            } else {
+            let target = (r + 8).wrapping_add_signed((raw & !3) as isize);
+            if raw & 1 == 0 {
                 target
+            } else if valid(target) {
+                unsafe { *(target as *const usize) }
+            } else {
+                0
             }
         };
         shape.reqs.push(ConformanceReq { param, proto, key_index });
     }
-    Some(shape)
+}
+
+/// How many key arguments of generic type `desc` are witness tables.
+pub fn requirement_count(desc: usize) -> usize {
+    generic_shape(desc).map(|s| s.reqs.iter().filter(|r| r.key_index.is_some()).count()).unwrap_or(0)
+}
+
+/// `(type, protocol)` of each requirement of `desc` that has a witness table argument, for
+/// the type arguments `types`.
+pub fn requirement_subjects(desc: usize, types: &[usize]) -> Vec<(usize, usize)> {
+    let Some(shape) = generic_shape(desc) else { return Vec::new() };
+    let reqs: Vec<ConformanceReq> = shape.reqs.iter().filter(|r| r.key_index.is_some()).cloned().collect();
+    let env = GenericEnv { shape, args: types.to_vec() };
+    reqs.iter().map(|r| (Resolver::new(&env).metadata(&r.param).unwrap_or(0), r.proto)).collect()
 }
 
 /// A generic environment: a context's generic shape plus the key arguments bound to it.
@@ -1088,6 +1110,36 @@ impl GenericEnv {
             return GenericEnv { shape, args };
         }
         GenericEnv::flat(args, 8)
+    }
+
+    /// Environment described by a generic environment record (key path patterns have one):
+    /// flags with the number of levels and requirements, the cumulative parameter count of
+    /// each level, a byte per parameter, then the requirements.
+    pub fn from_environment(env: usize, args: *const *const c_void) -> GenericEnv {
+        if !valid(env) || args.is_null() {
+            return GenericEnv::default();
+        }
+        let flags = unsafe { *(env as *const u32) };
+        let (levels, num_reqs) = ((flags & 0xfff) as usize, ((flags >> 12) & 0xffff) as usize);
+        let counts: Vec<usize> = (0..levels).map(|i| unsafe { *((env + 4 + 2 * i) as *const u16) } as usize).collect();
+        let total = counts.last().copied().unwrap_or(0);
+        let params = env + 4 + 2 * levels;
+        let mut shape = GenericShape::default();
+        let mut before = 0;
+        for c in counts {
+            shape.per_depth.push(c - before);
+            before = c;
+        }
+        let mut next_key = 0;
+        for i in 0..total {
+            let has_key = unsafe { *((params + i) as *const u8) } & PARAM_HAS_KEY_ARG != 0;
+            shape.param_key_slots.push(has_key.then_some(next_key));
+            next_key += has_key as usize;
+        }
+        read_requirements(&mut shape, (params + total + 3) & !3, num_reqs, next_key);
+        shape.num_key_args = next_key + shape.reqs.iter().filter(|r| r.key_index.is_some()).count();
+        let args = (0..shape.num_key_args).map(|i| unsafe { *args.add(i) } as usize).collect();
+        GenericEnv { shape, args }
     }
 
     /// A single-depth environment of up to `max` parameters, without requirements.
@@ -1381,7 +1433,7 @@ impl<'e> Resolver<'e> {
                 let mut class_bound = *any_object;
                 for p in protos {
                     let d = self.protocol(p)?;
-                    if crate::metadata::protocol_is_class_bound(d) {
+                    if d & OBJC_PROTOCOL_BIT != 0 || crate::metadata::protocol_is_class_bound(d) {
                         class_bound = true;
                     }
                     ps.push(d as *const c_void);
@@ -1468,9 +1520,19 @@ impl<'e> Resolver<'e> {
     pub fn protocol(&mut self, node: &TypeNode) -> Option<usize> {
         match node {
             TypeNode::Symbolic(d) => is_protocol_descriptor(*d).then_some(*d),
+            TypeNode::ObjCProtocol(p) => valid(*p).then_some(*p | OBJC_PROTOCOL_BIT),
             TypeNode::Known(k, b'P') => crate::metadata::lookup_known_protocol(k),
             TypeNode::Nominal { kind: b'P', .. } => {
                 let key = canonical_name(node)?;
+                if let TypeNode::Nominal { ctx, name, .. } = node {
+                    if let (TypeNode::Module(m), TypeNode::Ident(n)) = (ctx.as_ref(), name.as_ref()) {
+                        if m == "__C" {
+                            let n = std::ffi::CString::new(n.as_str()).ok()?;
+                            let p = obuntu_abi_objc::protocol::objc_getProtocol(n.as_ptr()) as usize;
+                            return valid(p).then_some(p | OBJC_PROTOCOL_BIT);
+                        }
+                    }
+                }
                 crate::metadata::lookup_known_protocol(&key)
             }
             _ => None,
@@ -1602,6 +1664,22 @@ pub fn resolve_type_name(name: *const u8, len: usize, desc: usize, args: *const 
     r
 }
 
+/// A mangled name for messages: what it parses to, or its characters with the raw bytes of
+/// symbolic references escaped.
+pub fn printable(text: &[u8], base: usize) -> String {
+    let mut s = String::new();
+    for &c in text {
+        match c {
+            0x20..=0x7e => s.push(c as char),
+            _ => s.push_str(&format!("\\x{c:02x}")),
+        }
+    }
+    match parse_type_name(text, base) {
+        Some(node) => format!("{} ({s})", describe(&node)),
+        None => format!("{s} (not understood)"),
+    }
+}
+
 /// `OBUNTU_MAC_TRACE_TYPES=all` also lists every resolved name.
 fn trace_resolved() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -1611,6 +1689,41 @@ fn trace_resolved() -> bool {
 fn trace() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_TYPES").is_some())
+}
+
+/// Resolves the NUL-terminated mangled name at `name` in `env`; a failure is reported.
+pub fn resolve_in(name: usize, env: &GenericEnv) -> usize {
+    let len = mangled_name_len(name as *const u8);
+    let text = unsafe { std::slice::from_raw_parts(name as *const u8, len) };
+    match parse_type_name(text, name).and_then(|n| Resolver::new(env).metadata(&n)) {
+        Some(m) => m,
+        None => {
+            crate::metadata::report_type_error("cannot resolve type", &printable(text, name));
+            0
+        }
+    }
+}
+
+/// The name of a type, with its generic arguments, for messages.
+pub fn metadata_name(md: usize) -> String {
+    if !valid(md) {
+        return format!("invalid type {md:#x}");
+    }
+    let meta = md as *const c_void;
+    let desc = swift_getTypeContextDescriptor(meta) as usize;
+    let Some(name) = descriptor_name(desc) else {
+        return format!("type of kind {:#x} at {md:#x}", metadata_kind(meta));
+    };
+    let args = crate::metadata::host_generic_key_count(desc as *const c_void)
+        .map(|n| n - requirement_count(desc))
+        .or_else(|| generic_shape(desc).map(|s| s.param_key_slots.len()))
+        .unwrap_or(0);
+    if args == 0 {
+        return name;
+    }
+    let at = crate::metadata::generic_args_ptr_for_metadata(meta);
+    let list: Vec<String> = (0..args).map(|i| metadata_name(unsafe { *at.add(i) } as usize)).collect();
+    format!("{name}<{}>", list.join(", "))
 }
 
 /// Human-readable form of a parsed type, naming descriptors by their `name` field.
@@ -1742,5 +1855,88 @@ mod tests {
             idents.push(p.identifier().unwrap());
         }
         assert_eq!(idents.last(), Some(&TypeNode::Ident("NSViewRepresentable".into())));
+    }
+
+    fn resolve(s: &[u8]) -> usize {
+        resolve_type_name(s.as_ptr(), s.len(), 0, std::ptr::null()).unwrap_or(0)
+    }
+    fn known(k: &str) -> usize {
+        lookup_known_mangled_type(k).unwrap() as usize
+    }
+    fn word(m: usize, i: usize) -> usize {
+        unsafe { *(m as *const usize).add(i) }
+    }
+
+    #[test]
+    fn repeated_and_back_referenced_substitutions() {
+        assert_eq!(resolve(b"SDyS2SG"), resolve(b"SDySSSSG"));
+        assert_eq!((word(resolve(b"SDyS2SG"), 2), word(resolve(b"SDyS2SG"), 3)), (known("SS"), known("SS")));
+        // `[Int: [Int]]`, and a tuple whose second element is a back reference to the first
+        assert_eq!(word(resolve(b"SDySiSaySiGG"), 3), resolve(b"SaySiG"));
+        let t = resolve(b"SaySiG_AAt");
+        assert_eq!((word(t, 1), word(t, 3), word(t, 5)), (2, resolve(b"SaySiG"), resolve(b"SaySiG")));
+    }
+
+    #[test]
+    fn tuples_do_not_swallow_the_surrounding_argument_list() {
+        let element = word(resolve(b"SaySS_yptG"), 2);
+        assert_eq!((metadata_kind(element as *const c_void), word(element, 1)), (crate::metadata::KIND_TUPLE, 2));
+        assert_eq!((word(element, 3), word(element, 5)), (known("SS"), known("yp")));
+        let labelled = resolve(b"Si1a_Sb1bt");
+        assert_eq!(unsafe { std::ffi::CStr::from_ptr(word(labelled, 2) as *const _) }, c"a b ");
+        assert_ne!(labelled, resolve(b"Si_Sbt"));
+        assert_eq!(resolve(b"yt"), known("yt"));
+    }
+
+    #[test]
+    fn existential_types_list_their_protocols() {
+        let protocols = |m: usize| crate::metadata::lookup_existential_info(m as *const c_void).unwrap().protocols;
+        let p = |k| crate::metadata::lookup_known_protocol(k).unwrap();
+        assert_eq!(protocols(resolve(b"SH_SLp")), [p("SH"), p("SL")]);
+        assert_eq!(protocols(resolve(b"s5Error_p")), [p("s5ErrorP")]);
+        assert_eq!(word(resolve(b"SDySSs5Error_pG"), 3), resolve(b"s5Error_p"));
+        assert_eq!(crate::metadata::metadata_size(resolve(b"yXl") as *const c_void), 8);
+    }
+
+    #[test]
+    fn function_metadata_has_flags_result_and_parameters() {
+        let f = resolve(b"SSSic");
+        assert_eq!((word(f, 1) & 0xffff, word(f, 2), word(f, 3)), (1, known("SS"), known("Si")));
+        let throwing = resolve(b"ytSi_SbtKc");
+        assert_eq!((word(throwing, 1) & 0xffff, word(throwing, 2)), (2, known("yt")));
+        assert_ne!(word(throwing, 1) & 0x0100_0000, 0, "throws");
+        assert_ne!(word(resolve(b"ytytYac"), 1) & 0x2000_0000, 0, "async");
+        assert_eq!(word(resolve(b"ytytXE"), 1) & 0x0400_0000, 0, "not escaping");
+        // A closure is a function and its context; a block is one object.
+        let size = |s: &[u8]| crate::metadata::metadata_size(resolve(s) as *const c_void);
+        assert_eq!((size(b"ytytc"), size(b"ytytXB")), (16, 8));
+    }
+
+    #[test]
+    fn objc_protocol_reference_and_unknown_reference_kinds() {
+        #[repr(C, align(8))]
+        struct Image {
+            slot: usize,
+            pair: [i32; 2],
+            name: [u8; 16],
+        }
+        let protocol = [0usize; 12];
+        // `[any P]`: `Say \x0c<rel32> _p G`; the pair's first offset leads back to the slot
+        let mut im = Image { slot: protocol.as_ptr() as usize, pair: [-8, 0], name: *b"Say\x0c\0\0\0\0_pG\0\0\0\0\0" };
+        let at = &raw const im.name as usize;
+        let rel = (&raw const im.pair as isize - (at as isize + 4)) as i32;
+        im.name[4..8].copy_from_slice(&rel.to_le_bytes());
+        assert_eq!(mangled_name_len(at as *const u8), 11);
+        let array = resolve_type_name(at as *const u8, 11, 0, std::ptr::null()).unwrap();
+        let element = word(array, 2) as *const c_void;
+        let info = crate::metadata::lookup_existential_info(element).unwrap();
+        assert_eq!(info.protocols, [protocol.as_ptr() as usize | 1]);
+        assert_eq!(crate::metadata::metadata_size(element), 8, "no witness table for an Objective-C protocol");
+        // Offset bytes that look like type codes must not be read as such.
+        for kind in [0x03, 0x0a, 0x0b, 0x0d, 0x17] {
+            im.name[3] = kind;
+            im.name[4..8].copy_from_slice(b"SiSi");
+            assert_eq!(resolve_type_name(at as *const u8, 11, 0, std::ptr::null()), None, "kind {kind:#x}");
+        }
     }
 }

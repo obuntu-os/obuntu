@@ -7,7 +7,7 @@ use crate::metadata::{
     KIND_STRUCT,
 };
 use crate::stdlib::{
-    empty_array_storage_ptr, stdlib_types, swift_allocate_uninitialized_array, swift_string_hash,
+    empty_array_storage_ptr, stdlib_types, swift_allocate_uninitialized_array,
     SwiftString,
 };
 use crate::swiftcc::SwiftFrame;
@@ -631,8 +631,9 @@ extern "C" fn body_sp_removing_percent(f: &mut SwiftFrame) {
 
 extern "C" fn body_sp_hash(f: &mut SwiftFrame) {
     let s = read_str_proto(f.self_);
-    let sw = SwiftString::from_bytes(s.as_bytes());
-    f.ret1(swift_string_hash(sw) as u64);
+    let mut h = crate::hasher::SwiftHasher::new(0);
+    h.string(&s);
+    f.ret1(h.finish());
 }
 
 extern "C" fn body_sp_c_string(f: &mut SwiftFrame) {
@@ -1394,16 +1395,6 @@ pub fn register_string_overlay_symbols(syms: &mut HashMap<&'static str, usize>) 
     syms.insert("_$s10Foundation12CharacterSetVMn", st.t_charset.desc as usize);
     syms.insert("_$s10Foundation12CharacterSetVN", st.t_charset.meta as usize);
 
-    // Conformance descriptors
-    static ENC_CONFS: OnceLock<(usize, usize)> = OnceLock::new();
-    let &(c_eq, c_hash) = ENC_CONFS.get_or_init(|| {
-        (
-            Box::into_raw(Box::new([1usize, st.t_encoding.desc as usize, 0, 0])) as usize,
-            Box::into_raw(Box::new([2usize, st.t_encoding.desc as usize, 0, 0])) as usize,
-        )
-    });
-    syms.insert("_$sSS10FoundationE8EncodingVSQAAMc", c_eq);
-    syms.insert("_$sSS10FoundationE8EncodingVSHAAMc", c_hash);
 
     #[cfg(target_arch = "x86_64")]
     let funcs: &[(&'static str, usize)] = &[

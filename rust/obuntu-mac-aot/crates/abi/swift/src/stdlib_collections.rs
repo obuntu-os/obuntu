@@ -1,4 +1,5 @@
-//! The standard library's collection protocols (`Sequence`, `IteratorProtocol`,
+//! The standard library's basic protocols (`Equatable`, `Hashable`, `Comparable`,
+//! `RawRepresentable`) and collection protocols (`Sequence`, `IteratorProtocol`,
 //! `Collection`, `BidirectionalCollection`, `RandomAccessCollection`) with real
 //! requirement tables, their dispatch thunks, and `Array`'s conformances.
 //!
@@ -11,10 +12,10 @@
 use crate::metadata::{
     alloc_nominal_descriptor, alloc_protocol_with_requirements, lookup_known_mangled_type, metadata_stride,
     register_host_conformance, register_known_protocol, set_associated_conformance_protocol, value_copy,
-    ProtocolDescriptor, REQ_ASSOCIATED_CONFORMANCE, REQ_ASSOCIATED_TYPE, REQ_GETTER, REQ_INSTANCE, REQ_METHOD,
+    ProtocolDescriptor, REQ_ASSOCIATED_CONFORMANCE, REQ_ASSOCIATED_TYPE, REQ_GETTER, REQ_INIT, REQ_INSTANCE, REQ_METHOD,
     REQ_READ_COROUTINE,
 };
-use crate::swiftcc::{swift_call, SwiftCall, SwiftFrame};
+use crate::swiftcc::SwiftFrame;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
@@ -54,6 +55,82 @@ macro_rules! req {
 
 static PROTOS: &[Proto] = &[
     Proto {
+        key: "SQ",
+        name: "Equatable",
+        mp: "_$sSQMp",
+        tl: "_$sSQTL",
+        assoc: &[],
+        reqs: &[req!("_$sSQ2eeoiySbx_xtFZTq", REQ_METHOD, "_$sSQ2eeoiySbx_xtFZTj", 3)],
+    },
+    Proto {
+        key: "SH",
+        name: "Hashable",
+        mp: "_$sSHMp",
+        tl: "_$sSHTL",
+        assoc: &[],
+        reqs: &[
+            req!("_$sSHSQTb", BP),
+            req!("_$sSH9hashValueSivgTq", G, "_$sSH9hashValueSivgTj", 1),
+            req!("_$sSH4hash4intoys6HasherVz_tFTq", M, "_$sSH4hash4intoys6HasherVz_tFTj", 2),
+            req!("_$sSH13_rawHashValue4seedS2i_tFTq", M, "_$sSH13_rawHashValue4seedS2i_tFTj", 2),
+        ],
+    },
+    Proto {
+        key: "SL",
+        name: "Comparable",
+        mp: "_$sSLMp",
+        tl: "_$sSLTL",
+        assoc: &[],
+        reqs: &[
+            req!("_$sSLSQTb", BP),
+            req!("_$sSL1loiySbx_xtFZTq", REQ_METHOD, "_$sSL1loiySbx_xtFZTj", 3),
+            req!("_$sSL2leoiySbx_xtFZTq", REQ_METHOD, "_$sSL2leoiySbx_xtFZTj", 3),
+            req!("_$sSL2geoiySbx_xtFZTq", REQ_METHOD, "_$sSL2geoiySbx_xtFZTj", 3),
+            req!("_$sSL1goiySbx_xtFZTq", REQ_METHOD, "_$sSL1goiySbx_xtFZTj", 3),
+        ],
+    },
+    Proto {
+        key: "SY",
+        name: "RawRepresentable",
+        mp: "_$sSYMp",
+        tl: "_$sSYTL",
+        assoc: &["RawValue"],
+        reqs: &[
+            req!("_$s8RawValueSYTl", AT),
+            req!("_$sSY8rawValuexSg03RawB0Qz_tcfCTq", REQ_INIT, "_$sSY8rawValuexSg03RawB0Qz_tcfCTj", 2),
+            req!("_$sSY8rawValue03RawB0QzvgTq", G, "_$sSY8rawValue03RawB0QzvgTj", 1),
+        ],
+    },
+    Proto {
+        key: "s21_ObjectiveCBridgeableP",
+        name: "_ObjectiveCBridgeable",
+        mp: "_$ss21_ObjectiveCBridgeableMp",
+        tl: "_$ss21_ObjectiveCBridgeableTL",
+        assoc: &["_ObjectiveCType"],
+        reqs: &[
+            req!("_$s15_ObjectiveCTypes01_A11CBridgeablePTl", AT),
+            req!("_$ss21_ObjectiveCBridgeableP09_bridgeToA1C01_A5CTypeQzyFTq", M, "_$ss21_ObjectiveCBridgeableP09_bridgeToA1C01_A5CTypeQzyFTj", 1),
+            req!(
+                "_$ss21_ObjectiveCBridgeableP016_forceBridgeFromA1C_6resulty01_A5CTypeQz_xSgztFZTq",
+                REQ_METHOD,
+                "_$ss21_ObjectiveCBridgeableP016_forceBridgeFromA1C_6resulty01_A5CTypeQz_xSgztFZTj",
+                3
+            ),
+            req!(
+                "_$ss21_ObjectiveCBridgeableP024_conditionallyBridgeFromA1C_6resultSb01_A5CTypeQz_xSgztFZTq",
+                REQ_METHOD,
+                "_$ss21_ObjectiveCBridgeableP024_conditionallyBridgeFromA1C_6resultSb01_A5CTypeQz_xSgztFZTj",
+                3
+            ),
+            req!(
+                "_$ss21_ObjectiveCBridgeableP026_unconditionallyBridgeFromA1Cyx01_A5CTypeQzSgFZTq",
+                REQ_METHOD,
+                "_$ss21_ObjectiveCBridgeableP026_unconditionallyBridgeFromA1Cyx01_A5CTypeQzSgFZTj",
+                2
+            ),
+        ],
+    },
+    Proto {
         key: "ST",
         name: "Sequence",
         mp: "_$sSTMp",
@@ -64,7 +141,7 @@ static PROTOS: &[Proto] = &[
             req!("_$s8IteratorSTTl", AT),
             req!("_$sST8IteratorST_StTn", AC),
             req!("_$sST12makeIterator0B0QzyFTq", M, "_$sST12makeIterator0B0QzyFTj", 1),
-            req!("_$sST18underestimatedCountSivgTq", G, "_$sST18underestimatedCountSivgTj", 1),
+            req!("_$sST19underestimatedCountSivgTq", G, "_$sST19underestimatedCountSivgTj", 1),
         ],
     },
     Proto {
@@ -135,6 +212,22 @@ static PROTOS: &[Proto] = &[
             req!("_$sSk5index_8offsetBy07limitedC05IndexQzSgAE_SiAEtFTq", M, "_$sSk5index_8offsetBy07limitedC05IndexQzSgAE_SiAEtFTj", 4),
         ],
     },
+    Proto {
+        key: "Sx",
+        name: "Strideable",
+        mp: "_$sSxMp",
+        tl: "_$sSxTL",
+        assoc: &["Stride"],
+        reqs: &[
+            req!("_$sSxSLTb", BP),
+            req!("_$s6StrideSxTl", AT),
+            req!("_$sSx6StrideSx_SLTn", AC),
+            req!("_$sSx6StrideSx_s13SignedNumericTn", AC),
+            req!("_$sSx8distance2to6StrideQzx_tFTq", M, "_$sSx8distance2to6StrideQzx_tFTj", 2),
+            req!("_$sSx8advanced2byx6StrideQz_tFTq", M, "_$sSx8advanced2byx6StrideQz_tFTj", 2),
+            req!("_$sSx5_step5after4from2bySiSg5index_x5valuetAeF_xAGt_x6StrideQztFZTq", REQ_METHOD),
+        ],
+    },
 ];
 
 struct Tables {
@@ -180,54 +273,24 @@ fn tables() -> &'static Tables {
     })
 }
 
-fn slot(sym: &str) -> usize {
+/// Slot of requirement `sym` in its protocol's witness tables.
+pub fn slot(sym: &str) -> usize {
     tables().slots[sym]
 }
 
-// --- Dispatch thunks ---
-
-/// The witness table argument and slot of the dispatch thunk with this asm entry, set at
-/// registration (entries are generic over the thunk's index).
-static THUNK_INFO: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
-
-/// Dispatch thunk `I`: forwards the caller's registers to the witness at its slot.
-extern "C" fn dispatch<const I: usize>(f: &mut SwiftFrame) {
-    let Some((wt_arg, slot)) = THUNK_INFO.lock().unwrap().get(I).copied() else { return };
-    let wt = f.arg(wt_arg) as usize;
-    if wt < 0x1000 {
-        return;
-    }
-    let witness = unsafe { *((wt as *const usize).add(slot)) };
-    let mut c = SwiftCall { func: witness as u64, self_: f.self_, indirect: f.indirect, ..Default::default() };
-    for i in 0..6 {
-        c.ints[i] = f.arg(i);
-    }
-    for i in 0..4 {
-        c.fps[i] = f.f64_arg(i);
-    }
-    let r = swift_call(&c);
-    f.ret4(r.ints[0], r.ints[1], r.ints[2], r.ints[3]);
-    f.ret_f64(&r.fps);
-    f.error = r.error;
+/// Requirement descriptor of `sym`.
+pub fn requirement(sym: &str) -> usize {
+    tables().reqs[sym]
 }
 
-macro_rules! dispatch_entries {
-    ($($i:literal => $label:ident),* $(,)?) => {
-        $( #[cfg(target_arch = "x86_64")] crate::swift_entry!($label, dispatch::<$i>); )*
-        #[cfg(target_arch = "x86_64")]
-        fn dispatch_entry(i: usize) -> usize {
-            match i { $( $i => crate::swift_entry_addr!($label), )* _ => 0 }
-        }
-    };
+/// Descriptor of the protocol whose mangled name is `key`.
+pub fn protocol(key: &str) -> *const ProtocolDescriptor {
+    tables().protos[key] as *const ProtocolDescriptor
 }
 
-dispatch_entries! {
-    0 => obuntu_aot_coll_tj0, 1 => obuntu_aot_coll_tj1, 2 => obuntu_aot_coll_tj2, 3 => obuntu_aot_coll_tj3,
-    4 => obuntu_aot_coll_tj4, 5 => obuntu_aot_coll_tj5, 6 => obuntu_aot_coll_tj6, 7 => obuntu_aot_coll_tj7,
-    8 => obuntu_aot_coll_tj8, 9 => obuntu_aot_coll_tj9, 10 => obuntu_aot_coll_tj10, 11 => obuntu_aot_coll_tj11,
-    12 => obuntu_aot_coll_tj12, 13 => obuntu_aot_coll_tj13, 14 => obuntu_aot_coll_tj14, 15 => obuntu_aot_coll_tj15,
-    16 => obuntu_aot_coll_tj16, 17 => obuntu_aot_coll_tj17, 18 => obuntu_aot_coll_tj18, 19 => obuntu_aot_coll_tj19,
-    20 => obuntu_aot_coll_tj20, 21 => obuntu_aot_coll_tj21, 22 => obuntu_aot_coll_tj22, 23 => obuntu_aot_coll_tj23,
+/// Defines the protocols (once).
+pub fn ensure() {
+    tables();
 }
 
 // --- Array ---
@@ -276,16 +339,16 @@ fn iterator_type(array_meta: usize) -> usize {
 }
 
 fn range_int() -> usize {
-    host_struct("Swift.Range", int_t(), &[int_t(), int_t()])
+    crate::ranges::range_of(int_t() as u64) as usize
 }
 
 fn self_count(f: &SwiftFrame) -> usize {
     array_parts(f.self_ as usize).1
 }
 
+/// `makeIterator()` consumes the array: its reference moves into the iterator.
 extern "C" fn array_make_iterator(f: &mut SwiftFrame) {
     let storage = unsafe { *(f.self_ as *const usize) };
-    crate::heap::swift_retain(storage as *mut crate::heap::SwiftHeapObject);
     unsafe { *(f.indirect as *mut [usize; 2]) = [storage, 0] };
 }
 
@@ -459,7 +522,7 @@ fn array_wt(key: &'static str, array_meta: usize) -> usize {
                     ("_$s8IteratorSTTl", iter),
                     ("_$sST8IteratorST_StTn", iterator_wt(iter, t)),
                     ("_$sST12makeIterator0B0QzyFTq", crate::swift_entry_addr!(obuntu_aot_arr_make_iterator)),
-                    ("_$sST18underestimatedCountSivgTq", crate::swift_entry_addr!(obuntu_aot_arr_underestimated)),
+                    ("_$sST19underestimatedCountSivgTq", crate::swift_entry_addr!(obuntu_aot_arr_underestimated)),
                 ],
             )
         }
@@ -522,7 +585,7 @@ fn array_conformance(conf: usize, meta: usize) -> Option<usize> {
 #[cfg(target_arch = "x86_64")]
 fn lookup(meta: usize, proto: usize) -> Option<usize> {
     let t = tables();
-    let key = *t.protos.iter().find(|(_, &p)| p == proto)?.0;
+    let key = *["ST", "Sl", "SK", "Sk"].iter().find(|&&k| t.protos[k] == proto)?;
     let array = lookup_known_mangled_type("Sa")? as usize;
     let desc = crate::metadata::swift_getTypeContextDescriptor(meta as *const c_void);
     if desc.is_null() || desc != crate::metadata::swift_getTypeContextDescriptor(array as *const c_void) {
@@ -551,13 +614,9 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     }
     #[cfg(target_arch = "x86_64")]
     {
-        let mut info = THUNK_INFO.lock().unwrap();
-        info.clear();
-        for (i, &(sym, wt, slot)) in t.thunks.iter().enumerate() {
-            info.push((wt, slot));
-            syms.insert(sym, dispatch_entry(i));
+        for &(sym, wt, slot) in &t.thunks {
+            syms.insert(sym, crate::dispatch_thunks::thunk(wt, slot));
         }
-        drop(info);
         for (sym, key) in [("_$sSayxGSTsMc", "ST"), ("_$sSayxGSlsMc", "Sl"), ("_$sSayxGSKsMc", "SK"), ("_$sSayxGSksMc", "Sk")] {
             let desc = Box::leak(Box::new([t.protos[key], 0usize])).as_ptr() as usize;
             conformance_keys().lock().unwrap().insert(desc, key);

@@ -369,13 +369,16 @@ pub fn call_swift_thunk_ret4(
 }
 
 /// A complete outbound `swiftcc` call: `swiftself`, the indirect-result pointer, six
-/// integer and four floating-point argument registers.
+/// integer argument registers and the integer arguments after those, and four
+/// floating-point argument registers. `more` goes on the stack of an Intel callee; an arm64
+/// callee expects the first two in `x6` and `x7`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SwiftCall {
     pub func: u64,
     pub self_: u64,
     pub indirect: u64,
     pub ints: [u64; 6],
+    pub more: [u64; 4],
     pub fps: [f64; 4],
 }
 
@@ -425,6 +428,10 @@ fn swift_call_native(c: &SwiftCall) -> SwiftReturn {
             "push rbx",
             "mov rbx, rsp",
             "and rsp, -16",
+            "push [r14 + 24]",
+            "push [r14 + 16]",
+            "push [r14 + 8]",
+            "push [r14]",
             "mov r13, r10",
             "xor r12d, r12d",
             "call r11",
@@ -435,6 +442,7 @@ fn swift_call_native(c: &SwiftCall) -> SwiftReturn {
             "pop r13",
             inout("r11") c.func => _,
             inout("r10") c.self_ => err,
+            inout("r14") c.more.as_ptr() => _,
             inout("rax") c.indirect => r0,
             inout("rdi") c.ints[0] => _,
             inout("rsi") c.ints[1] => _,
