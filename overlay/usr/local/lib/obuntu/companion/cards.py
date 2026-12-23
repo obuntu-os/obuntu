@@ -258,6 +258,7 @@ class Desk:
 BUS_KINDS = {"system-auth": "password", "usb-auth": "decision", "os-permission": "decision"}
 _BUS_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 BUS_MAX_LIFE_S = 120.0
+LID_LIFE_S = 300.0              # "the lid is closed, keep going?" waits longer: nobody is standing at the computer
 
 
 def _s(v: Any, n: int) -> str:
@@ -284,7 +285,8 @@ class PermissionBus:
         ok, why = self.gate()
         if not ok:
             return False, why or "phone prompts are not available"
-        deadline = min(float(req.get("deadline") or 0) or self.now() + 60, self.now() + BUS_MAX_LIFE_S)
+        life = LID_LIFE_S if req.get("action_id") == "obuntu.lid" else BUS_MAX_LIFE_S
+        deadline = min(float(req.get("deadline") or 0) or self.now() + 60, self.now() + life)
         card: dict[str, Any] = {"id": cid, "kind": kind, "summary": _s(req.get("summary"), 160), "action_id": _s(req.get("action_id"), 120),
                                 "program": _s(req.get("program"), 80), "account": _s(req.get("account"), 40), "notice": _s(req.get("notice"), 120),
                                 "warn": _s(req.get("warn"), 160), "deadline": deadline, "allow_label": _s(req.get("allow_label"), 16),

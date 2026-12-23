@@ -1,0 +1,7 @@
+// Closing the lid on battery sleeps, also when a program holds sleep off (obuntu-lid asks on the phone first, for 5 minutes).
+// Only for the person at this computer, and only for sleep: shutting down and restarting still respect every lock.
+polkit.addRule(function (action, subject) {
+    if (action.id == "org.freedesktop.login1.suspend-ignore-inhibit" && subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});
