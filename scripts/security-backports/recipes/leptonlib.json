@@ -1,0 +1,63 @@
+{
+  "source": "leptonlib",
+  "status": "approved",
+  "approved_by": "owner via PR #254",
+  "archive_version": "1.86.0-1",
+  "anchor_esm_version": "1.86.0-1ubuntu0.26.04.1~esm1",
+  "respin": 1,
+  "usns": [
+    "USN-9219-1"
+  ],
+  "cves": {
+    "CVE-2026-112213": "upstream 8ad618f10"
+  },
+  "patches": [
+    {
+      "name": "obuntu-CVE-2026-112213-8ad618f10.patch",
+      "url": "https://github.com/DanBloomberg/leptonica/commit/8ad618f103972eed12f195499b92cff1ab37067b.patch",
+      "sha256": "bbb033ec30f7ddb4bc8bc46ec078cd4dfd0e4c9907a4aaa5f2498bed9e38313b",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    }
+  ],
+  "binaries": [
+    "leptonica-progs",
+    "libleptonica6"
+  ],
+  "evidence": {
+    "gates": {
+      "abi": {
+        "result": "pass",
+        "detail": "[abi] 1 shared library compared with Ubuntu's binaries: no removed symbols, SONAMEs unchanged"
+      },
+      "build": {
+        "result": "pass",
+        "detail": "dpkg-buildpackage succeeded"
+      },
+      "closure": {
+        "result": "pass",
+        "detail": "allow-list covers exact-version siblings"
+      },
+      "patches": {
+        "result": "pass",
+        "detail": "every patch applies with fuzz 0"
+      },
+      "smoke": {
+        "result": "pass",
+        "detail": "installs over Ubuntu's, versions right, every .so resolves"
+      },
+      "tests": {
+        "result": "none",
+        "detail": "no test-suite result found in the build log"
+      }
+    }
+  }
+}

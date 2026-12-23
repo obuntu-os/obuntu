@@ -196,6 +196,10 @@ pub fn next_event(mask: u64, until_abs: f64, mode: u64, dequeue: bool) -> u64 {
             window::display_pending();
         }
         backend::dispatch_pending();
+        // Work queued by the last handler gets its turn even while events keep coming.
+        if dequeue && crate::frameworks::dispatch::has_main_queue_jobs() {
+            run_loop_once(mode, 0.0);
+        }
         let ev = if dequeue { event::take(mask) } else { event::peek(mask) };
         if ev != 0 {
             if !dequeue {
@@ -480,11 +484,9 @@ fn send_event(app: u64, ev: u64) {
 }
 
 fn event_window(e: &Ev) -> u64 {
-    if e.window != 0 {
-        return e.window;
-    }
-    let w = window::by_number(e.window_number);
-    if w != 0 { w } else { window::key_window() }
+    let w = event::window_of(e);
+    // Only an event for no window in particular goes to the key window.
+    if w != 0 || e.window != 0 || e.window_number > 0 { w } else { window::key_window() }
 }
 
 /// Deliver every queued event now (used by tests and nested loops).

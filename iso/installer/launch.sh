@@ -41,6 +41,11 @@ if grep -qw 'obuntu.installer=tui' "${CMDLINE_FILE}" 2>/dev/null || [ "${OBUNTU_
   FORCE_TUI=1
 fi
 
+# The no-desktop ISO has no graphical wizard on it.
+if [ "$(cat "${ISO_ROOT}/obuntu-edition" 2>/dev/null)" = server ]; then
+  FORCE_TUI=1
+fi
+
 has_drm_device() {
   for _card in "${DRI_DIR}"/card*; do
     [ -e "${_card}" ] && return 0

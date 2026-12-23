@@ -141,7 +141,7 @@ UBUNTU_PKGS=(
   at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w
   expect gvfs-backends gvfs-fuse sshfs poppler-utils imv zathura mpv librsvg2-bin librsvg2-common
   fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
-  ufw apparmor apparmor-utils auditd fail2ban libpam-pwquality btrfs-progs snapper
+  ufw apparmor apparmor-utils auditd fail2ban nftables libpam-pwquality btrfs-progs snapper
   unattended-upgrades apt-listchanges update-notifier-common fwupd
   power-profiles-daemon brightnessctl playerctl upower pciutils usbutils systemd-zram-generator systemd-oomd
   libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin
