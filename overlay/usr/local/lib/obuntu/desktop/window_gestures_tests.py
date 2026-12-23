@@ -17,6 +17,8 @@ import json
 import os
 import pathlib
 import shutil
+import time
+import subprocess
 import socket
 import sys
 import tempfile
@@ -387,6 +389,54 @@ class ShakeMinimizeAndRestoreTests(unittest.TestCase):
         self.assertNotIn("0xself", wg.load_shake_state(self.state_file))
 
 
+class StoppingTests(unittest.TestCase):
+    def test_it_stops_at_once_when_no_window_is_in_front(self):
+        """Without a window it waits for the next event without end: the request to stop must still get through."""
+        run = pathlib.Path(tempfile.mkdtemp(prefix="og-", dir="/tmp"))        # short: a socket path has a length limit
+        self.addCleanup(shutil.rmtree, run, True)
+        home = run / "hypr" / "x"
+        home.mkdir(parents=True)
+        asked = threading.Event()
+
+        def serve(name, answer):
+            srv = socket.socket(socket.AF_UNIX)
+            srv.bind(str(home / name))
+            srv.listen(8)
+            self.addCleanup(srv.close)
+
+            def loop():
+                keep = []
+                while True:
+                    try:
+                        c, _ = srv.accept()
+                    except OSError:
+                        return
+                    if not answer:
+                        keep.append(c)
+                        continue
+                    with c:
+                        c.recv(4096)
+                        c.sendall(b"{}")
+                    asked.set()
+            threading.Thread(target=loop, daemon=True).start()
+
+        serve(".socket.sock", True)
+        serve(".socket2.sock", False)
+        env = {**os.environ, "XDG_RUNTIME_DIR": str(run), "HYPRLAND_INSTANCE_SIGNATURE": "x", "XDG_CONFIG_HOME": str(run / "c"),
+               "HOME": str(run), "XDG_STATE_HOME": str(run / "s"), "PYTHONPATH": str(pathlib.Path(wg.__file__).resolve().parents[1])}
+        (run / "c/obuntu").mkdir(parents=True)
+        (run / "c/obuntu/window-layout.conf").write_text("# obuntu-layout: freedom\n")
+        p = subprocess.Popen([sys.executable, "-c", "from desktop import window_gestures as w; raise SystemExit(w.run_daemon())"], env=env)
+        self.addCleanup(p.kill)
+        self.assertTrue(asked.wait(10), "it never asked for the window")
+        time.sleep(0.5)
+        self.assertIsNone(p.poll())
+        began = time.monotonic()
+        p.terminate()
+        self.assertEqual(p.wait(timeout=5), 0)
+        self.assertLess(time.monotonic() - began, 2)
+
+
 class PreSnapRestoreAndControllerTests(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="obuntu-gestures-ctrl-"))
@@ -399,6 +449,51 @@ class PreSnapRestoreAndControllerTests(unittest.TestCase):
 
     def _clock(self) -> float:
         return self.now
+
+    def test_rests_while_the_mouse_is_still_and_misses_no_drag(self):
+        win = {"address": "0xwin", "title": "Notes", "class": "notes", "monitor": 0, "workspace": {"id": 1, "name": "1"},
+               "floating": True, "fullscreen": 0, "at": [400, 200], "size": [1100, 720]}
+        hypr = FakeHypr(active=win, cursor={"x": 950, "y": 215}, clients=[win])
+        overlay, asked = FakeOverlay(), []
+        real = hypr.query
+        hypr.query = lambda cmd: asked.append(cmd) or real(cmd)
+        ctrl = wg.GestureController(hypr, overlay=overlay, notify_fn=lambda *a: None, config_file=self.cfg_file,
+                                    snap_state_file=self.snap_file, shake_state_file=self.shake_file,
+                                    layout_conf_file=self.layout_file, is_locked_fn=lambda: False, clock_fn=self._clock)
+
+        def run(seconds):
+            end, last = self.now + seconds, None
+            while self.now < end:
+                last = ctrl.poll_once()
+                self.now += last
+            return last
+
+        self.assertEqual(run(8), wg.REST_POLL_S)
+        asked.clear()
+        run(10)
+        self.assertEqual((set(asked), len(asked)), ({"cursorpos"}, 20))
+        # a shortcut moved the window while the mouse stayed put: when the mouse moves later, that is no drag
+        hypr.active["at"] = [12, 200]
+        hypr.cursor = {"x": 700, "y": 300}
+        self.assertEqual(ctrl.poll_once(), wg.IDLE_POLL_S)
+        self.assertFalse(ctrl.dragging)
+        # and a real drag right after waking is seen at once
+        self.now += wg.IDLE_POLL_S
+        hypr.active["at"], hypr.cursor = [6, 260], {"x": 5, "y": 500}
+        self.assertEqual(ctrl.poll_once(), wg.DRAG_POLL_S)
+        self.assertEqual(overlay.events[-1][5], "Left Half")
+        # the mouse keeps moving without a drag: it stays awake
+        self.now += 1
+        run(1)
+        for i in range(40):
+            hypr.cursor = {"x": 300 + i, "y": 500}
+            self.assertEqual(ctrl.poll_once(), wg.IDLE_POLL_S)
+            self.now += wg.IDLE_POLL_S
+        # another window gets the focus while it rests
+        run(8)
+        self.assertTrue(ctrl.resting)
+        ctrl.handle_hypr_event("activewindowv2>>win")
+        self.assertFalse(ctrl.resting)
 
     def test_drag_to_edge_shows_preview_and_snaps_on_release_then_drag_out_restores(self):
         win = {
