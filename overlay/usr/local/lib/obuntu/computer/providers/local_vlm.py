@@ -49,10 +49,12 @@ _POINT_PROMPT = (
 )
 
 
-def click_instruction(say: str, goal: str) -> str:
-    """What to look for. The model's caption alone loses the request: for "the button right of View" it says
+def click_instruction(say: str, goal: str, first: bool = False) -> str:
+    """What to look for: the whole request for the first click, later the caption of the step as well. The model's caption alone loses the request: for "the button right of View" it says
     "Clicking View", and the zoom then finds View."""
     say, goal = (say or "").strip(), (goal or "").strip()
+    if first and goal:
+        return goal
     return f"{say} (step towards: {goal})" if say and goal and say != goal else say or goal
 
 
@@ -276,7 +278,7 @@ class LocalVisionPilot(PilotProvider):
             return False
         try:
             body = self._picture_question(f"data:{obs.screenshot_mime};base64,{obs.screenshot_b64}",
-                                          _POINT_PROMPT.format(instr=click_instruction(act.say, session.goal)), 48)
+                                          _POINT_PROMPT.format(instr=click_instruction(act.say, session.goal, not session.history)), 48)
             data = self.transport(url, {**body, "logprobs": True}, {}, self.timeout)
             pt = _parse_crop_point(self.reply_text(data), 1000, 1000)
             if pt is not None:
@@ -314,7 +316,7 @@ class LocalVisionPilot(PilotProvider):
         ix = (act.x - g.origin_x) * (w / max(1, g.width))
         iy = (act.y - g.origin_y) * (h / max(1, g.height))
         p1 = (max(0.0, min(float(w - 1), ix)), max(0.0, min(float(h - 1), iy)))
-        instr = click_instruction(act.say, session.goal) if self._is_obuntu_actor() else (act.say or session.goal or "").strip()
+        instr = click_instruction(act.say, session.goal, not session.history) if self._is_obuntu_actor() else (act.say or session.goal or "").strip()
         if not instr:
             return res
 

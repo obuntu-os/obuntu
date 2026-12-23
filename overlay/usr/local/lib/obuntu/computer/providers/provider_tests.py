@@ -409,7 +409,8 @@ class LocalVisionTests(unittest.TestCase):
         # Same picture, byte for byte: the engine answers the second question from memory.
         self.assertEqual(parts[0][0]["content"][0], parts[1][0]["content"][0])
         for messages in parts[1:]:
-            self.assertIn("Clicking View (step towards: go)", messages[0]["content"][1]["text"])
+            self.assertTrue(messages[0]["content"][1]["text"].endswith("Instruction: go"))
+        self.assertEqual(local_vlm.click_instruction("Clicking View", "go"), "Clicking View (step towards: go)")
         self.assertEqual(act.say, "Clicking View")
         self.assertGreater(act.x, 1300)  # near the second answer (800 of 1000), not the plan's own point
 
