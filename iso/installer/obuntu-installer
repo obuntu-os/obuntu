@@ -947,6 +947,27 @@ scan_wifi() {
 OBI_WIFI_IFACE=""
 OBI_WIFI_SSID=""
 OBI_WIFI_PASSWORD=""
+# Can this machine reach Ubuntu's servers? DNS and a connection, nothing sent.
+reaches_ubuntu() {
+  case "${OBUNTU_INSTALLER_FAKE_ONLINE:-}" in 1) return 0 ;; 0) return 1 ;; esac
+  [[ "${DRY_RUN}" == "1" ]] && return 0
+  local host
+  for host in archive.ubuntu.com ports.ubuntu.com; do
+    timeout 6 bash -c "exec 3<>/dev/tcp/${host}/80" 2>/dev/null && return 0
+  done
+  return 1
+}
+
+# Only for ISOs that download the desktop, on a cable: never start erasing without the internet.
+need_internet() {
+  local c
+  until reaches_ubuntu; do
+    screen "Network" "The network cable is connected, but the internet can't be reached. This small Obuntu image downloads the desktop, so it can't install without it."
+    c="$(choose "Network" "Check again" "Go back")" || return 1
+    [[ "${c}" == "Check again" ]] || return 1
+  done
+}
+
 step_network() {
   STEP=3
   local iface
@@ -956,7 +977,10 @@ step_network() {
   local offline_ok=0
   [[ -d /cdrom/obuntu-offline || -d /run/live/medium/obuntu-offline ]] && offline_ok=1
   if [[ -z "${iface}" ]]; then
-    has_wired_link && return 0
+    if has_wired_link; then
+      (( offline_ok )) && return 0
+      need_internet; return
+    fi
     if (( offline_ok )); then
       screen "Network" "No network found. That's fine: Obuntu installs from this USB, and downloads anything extra once you're online."
       return 0
@@ -964,10 +988,10 @@ step_network() {
     screen "Network" "No network connection found. Obuntu downloads its desktop while it installs, so it needs an internet connection: plug in a network cable now."
     local c
     while ! has_wired_link; do
-      c="$(choose "Network" "Check again" "Continue anyway (the install will fail without internet)")" || return 1
-      [[ "${c}" == Continue* ]] && break
+      c="$(choose "Network" "Check again" "Go back")" || return 1
+      [[ "${c}" == "Check again" ]] || return 1
     done
-    return 0
+    need_internet; return
   fi
   if has_wired_link; then
     screen "Network" "A network cable is connected, so Wi-Fi is optional."
@@ -984,7 +1008,14 @@ step_network() {
   else
     choice="$(choose "Wi-Fi" "Connect to Wi-Fi" "Skip (use a network cable)")" || return 1
   fi
-  [[ "${choice}" == "Connect to Wi-Fi" ]] || return 0
+  if [[ "${choice}" != "Connect to Wi-Fi" ]]; then
+    (( offline_ok )) && return 0
+    while ! has_wired_link; do
+      choice="$(choose "Plug in a network cable" "Check again" "Go back")" || return 1
+      [[ "${choice}" == "Check again" ]] || return 1
+    done
+    need_internet; return
+  fi
 
   local networks=""
   if [[ "${DRY_RUN}" != "1" ]]; then

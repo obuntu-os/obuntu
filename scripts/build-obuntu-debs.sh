@@ -217,6 +217,7 @@ def classify(rel: str) -> str | None:
         # Optional antivirus (Off by default; nothing here is enabled until a mode is chosen)
         "usr/local/bin/obuntu-malware",
         "usr/local/bin/obuntu-malware-scan",
+        "etc/needrestart/conf.d/60-obuntu.conf",      # updates leave a running scan alone
         "usr/share/polkit-1/actions/org.obuntu.malware.policy",
         "usr/share/polkit-1/actions/org.obuntu.security.policy",   # Security Center fixes: a named password card
         "etc/systemd/system/obuntu-malware-onaccess.service",
@@ -483,7 +484,7 @@ if [ "$1" = "configure" ]; then
     /usr/local/lib/obuntu/sh/obuntu-confine apply || true
   fi
   # Machines installed before this: take out Ubuntu's hardware-reporting snap (unless privacy is switched off)
-  if [ -x /usr/local/bin/obuntu-privacy ] && grep -qs '^CANONICAL_TELEMETRY=off' /etc/obuntu/privacy.conf; then
+  if [ -x /usr/local/bin/obuntu-privacy ] && [ -f /etc/apt/preferences.d/99-obuntu-no-telemetry ]; then
     /usr/local/bin/obuntu-privacy disable-telemetry hwctl >/dev/null 2>&1 || true
   fi
   mkdir -p /etc/obuntu/managed
