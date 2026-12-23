@@ -2369,6 +2369,8 @@ def run_self_test(test_native: bool = True) -> dict[str, Any]:
         (fake / "llama.cpp").write_text("// not b13018\n")
         for rel in ("llama-quant.cpp", "llama-model-loader.h", "llama-model-loader.cpp"):
             (fake.parent / rel).write_text("// not b13018\n")
+        (fake.parents[1] / "ggml/src/ggml-vulkan").mkdir(parents=True)
+        (fake.parents[1] / "ggml/src/ggml-vulkan/ggml-vulkan.cpp").write_text("// not b13018\n")
         rc, _, _ = _run_cmd(["bash", str(apply_sh), str(fake.parents[1])], timeout=20)
         assert rc == 3, f"apply.sh accepted a foreign llama.cpp (rc={rc})"
     results["llama_patch_sets"] = sorted(LLAMA_PATCH_SETS)

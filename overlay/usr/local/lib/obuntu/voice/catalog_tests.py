@@ -44,8 +44,46 @@ class CatalogTests(unittest.TestCase):
         self.assertNotIn("speech", plan)
         d = vm.list_models(hw, rt)
         self.assertIn("speech", d["roles"])
-        self.assertEqual([r["id"] for r in d["roles"]["speech"]], ["kokoro-v1.0-int8"])
+        # Pokka Mini first (the default since its naturalness check); Kokoro stays available
+        self.assertEqual([r["id"] for r in d["roles"]["speech"]], ["pokka-mini-q8", "kokoro-v1.0-int8"])
         self.assertFalse(d["roles"]["speech"][0]["installed"])
+
+    def test_pokka_mini_is_pinned_file_by_file(self):
+        m = vm.find_model("pokka-mini-q8")
+        self.assertEqual((m["role"], m["runtime"]), ("speech", "pokka"))
+        self.assertTrue(m["licence"].startswith("Apache-2.0") and not NONCOMMERCIAL.search(m["licence"]))
+        names = [f["name"] for f in m["files"]]
+        self.assertEqual(len(names), 44)
+        for f in m["files"]:     # every file at one immutable revision, with its size and sha256
+            self.assertIn(f"/resolve/{vm._POKKA_REV}/pokka-mini-q8/{f['name']}", f["url"])
+            self.assertTrue(f["size"] > 0 and re.fullmatch(r"[0-9a-f]{64}", f["sha256"]), f["name"])
+        for need in ("model.safetensors", "tokenizer-v5.json", "voices/voices.json", "voices/ATTRIBUTION.md",
+                     "assets/LICENSES.md", "voices/presets/en-us-f.safetensors"):
+            self.assertIn(need, names)
+        self.assertEqual(sum(f["size"] for f in m["files"]), 162022722)
+        self.assertRegex(vm._POKKA_RUNTIME, r"^pokka-tts==\d+\.\d+\.\d+$")    # an exact version, never a range
+
+    def test_pokka_runtime_is_installed_into_the_voice_venv(self):
+        m, calls = vm.find_model("pokka-mini-q8"), []
+        rt = {**vm.probe_runtimes(), "pokka": False}
+        with unittest.mock.patch.object(vm, "probe_runtimes", return_value=rt), \
+             unittest.mock.patch.object(vm, "VENV_PY", pathlib.Path(sys.executable)), \
+             unittest.mock.patch.object(vm.subprocess, "run",
+                                        side_effect=lambda a, **k: calls.append(a) or unittest.mock.Mock(returncode=0)):
+            self.assertTrue(vm.ensure_runtime(m, lambda s: None))
+        self.assertEqual(calls[-1][-1], vm._POKKA_RUNTIME)
+        self.assertTrue(vm._runtime_ready("pokka", {**rt, "pokka": True}))
+
+    def test_a_finished_pokka_download_counts_as_installed(self):
+        import tempfile
+        m = vm.find_model("pokka-mini-q8")
+        with tempfile.TemporaryDirectory() as td, unittest.mock.patch.object(vm, "MODELS_DIR", pathlib.Path(td)):
+            d = vm._model_dir(m)
+            d.mkdir(parents=True)
+            (d / ".complete").write_text("{}")
+            self.assertEqual(vm.installed_path(m)[0], None)          # no model file: not installed
+            (d / "model.safetensors").write_text("x")
+            self.assertEqual(vm.installed_path(m), (d, "obuntu"))
 
     def test_permissive_only_switches_the_pick_to_parakeet(self):
         hw, rt = vm.probe_hardware(), vm.probe_runtimes()
