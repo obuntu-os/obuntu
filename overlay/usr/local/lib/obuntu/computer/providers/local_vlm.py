@@ -41,6 +41,21 @@ _ZOOM_PROMPT = (
 )
 
 
+# The question Obuntu's actors were trained on.
+_POINT_PROMPT = (
+    "You are a GUI agent. Locate the screen element for this instruction and answer only "
+    "with its click point as (x, y) in relative coordinates from 0 to 1000.\n"
+    "Instruction: {instr}"
+)
+
+
+def click_instruction(say: str, goal: str) -> str:
+    """What to look for. The model's caption alone loses the request: for "the button right of View" it says
+    "Clicking View", and the zoom then finds View."""
+    say, goal = (say or "").strip(), (goal or "").strip()
+    return f"{say} (step towards: {goal})" if say and goal and say != goal else say or goal
+
+
 def _crop_box_around(pt: tuple[float, float], w: int, h: int, crop_w: int, crop_h: int) -> tuple[int, int, int, int]:
     cw, ch = min(w, crop_w), min(h, crop_h)
     x0 = max(0, min(w - cw, int(round(pt[0] - cw / 2.0))))
@@ -133,6 +148,15 @@ class LocalVisionPilot(PilotProvider):
         if protocol == "openai":
             self.route_provider = "local-openai"
         self.coordinate_space = coordinate_mode(self.model)
+        self._served: list[str] | None = None
+
+    def _is_obuntu_actor(self) -> bool:
+        """Only Obuntu's own actors get the picture-first prompts: they were not measured on other models."""
+        if self.protocol != "openai" or self.coordinate_space != "normalized":
+            return False
+        if self._served is None:
+            self._served = (self.probe or _probe_models)(self.base_url, self.protocol) or []
+        return any("obuntu-actor" in name.lower() for name in [self.model or "", *self._served])
 
     def _ready(self) -> tuple[bool, str]:
         if not is_loopback_url(self.base_url):
@@ -168,6 +192,10 @@ class LocalVisionPilot(PilotProvider):
             if self.coordinate_space == "image":
                 body["format"] = "json"  # schema caps x/y at 1000; pixel models need the raw range
             return self.base_url.rstrip("/") + "/api/chat", body
+        if self._is_obuntu_actor():
+            # Picture first: more accurate, and the click question that follows finds the picture still in memory.
+            return self.base_url.rstrip("/") + "/chat/completions", self._picture_question(
+                f"data:{obs.screenshot_mime};base64,{obs.screenshot_b64}", system + "\n\n" + prompt, 256)
         body = {
             "model": self.model or "default", "temperature": 0.0, "max_tokens": 256,
             "messages": [{"role": "system", "content": system},
@@ -176,6 +204,11 @@ class LocalVisionPilot(PilotProvider):
                              {"type": "image_url", "image_url": {"url": f"data:{obs.screenshot_mime};base64,{obs.screenshot_b64}"}}]}],
         }
         return self.base_url.rstrip("/") + "/chat/completions", body
+
+    def _picture_question(self, image_url: str, text: str, max_tokens: int) -> dict[str, Any]:
+        return {"model": self.model or "default", "temperature": 0.0, "max_tokens": max_tokens,
+                "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": image_url}},
+                                                          {"type": "text", "text": text}]}]}
 
     @staticmethod
     def reply_text(data: dict[str, Any]) -> str:
@@ -198,9 +231,12 @@ class LocalVisionPilot(PilotProvider):
         return _single(act, f"{self.protocol}:{self.model}")
 
     def _query_crop(self, url: str, crop_b64: str, instr: str) -> str:
+        if self._is_obuntu_actor():
+            body = self._picture_question(f"data:image/png;base64,{crop_b64}", _POINT_PROMPT.format(instr=instr), 48)
+            return self.reply_text(self.transport(url, body, {}, self.timeout))
         prompt = _ZOOM_PROMPT.format(instr=instr)
         if self.protocol == "ollama":
-            body: dict[str, Any] = {
+            body = {
                 "model": self.model, "stream": False,
                 "options": {"temperature": 0.0, "num_predict": 48},
                 "messages": [{"role": "user", "content": prompt, "images": [crop_b64]}],
@@ -214,6 +250,21 @@ class LocalVisionPilot(PilotProvider):
                 ]}],
             }
         return self.reply_text(self.transport(url, body, {}, self.timeout))
+
+    def _point_again(self, url: str, session: Session, obs: Observation, res: StepResult) -> StepResult:
+        """Ask for the click in the form the actor was trained on; the plan's own point is only the fallback."""
+        act = res.actions[0] if res.actions else None
+        if not _cascade_enabled() or act is None or act.kind not in _CASCADE_KINDS or act.x is None or act.y is None:
+            return res
+        try:
+            body = self._picture_question(f"data:{obs.screenshot_mime};base64,{obs.screenshot_b64}",
+                                          _POINT_PROMPT.format(instr=click_instruction(act.say, session.goal)), 48)
+            pt = _parse_crop_point(self.reply_text(self.transport(url, body, {}, self.timeout)), 1000, 1000)
+            if pt is not None:
+                act.x, act.y = obs.geometry.from_normalized(*pt)
+        except Exception:
+            pass  # best-effort, like the zoom: never lose the planned action
+        return res
 
     def _refine_ground_cascade(self, url: str, session: Session, obs: Observation, res: StepResult) -> StepResult:
         """3-stage GroundCascade: native-res 1024px zoom + selective 512px tight-crop refinement.
@@ -243,7 +294,7 @@ class LocalVisionPilot(PilotProvider):
         ix = (act.x - g.origin_x) * (w / max(1, g.width))
         iy = (act.y - g.origin_y) * (h / max(1, g.height))
         p1 = (max(0.0, min(float(w - 1), ix)), max(0.0, min(float(h - 1), iy)))
-        instr = (act.say or session.goal or "").strip()
+        instr = click_instruction(act.say, session.goal) if self._is_obuntu_actor() else (act.say or session.goal or "").strip()
         if not instr:
             return res
 
@@ -287,4 +338,6 @@ class LocalVisionPilot(PilotProvider):
         res = self.parse_response(self.transport(url, body, {}, self.timeout), obs)
         if time.monotonic() - t0 > CASCADE_MAX_STEP_S:
             return res
+        if self._is_obuntu_actor():
+            res = self._point_again(url, session, obs, res)
         return self._refine_ground_cascade(url, session, obs, res)
