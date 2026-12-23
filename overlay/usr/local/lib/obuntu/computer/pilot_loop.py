@@ -1227,6 +1227,14 @@ def _run_one(act: PilotAction, state: ScreenState, be: PilotProvider, actuator: 
     target_el = _find_el(state, act.element_id) if act.element_id else element_at(state, act.x, act.y)
     if g is not None and g.el is not None:
         target_el = g.el
+    focus_field = None
+    if act.kind == "type" and act.x is None and ground_mode != "off" and not background:
+        try:
+            focus_field = CG.type_focus_target(state, act.caption())
+        except Exception:
+            focus_field = None
+        if focus_field is not None:
+            target_el = focus_field     # the safety check sees the field the text goes into
     dest_el = element_at(state, act.x2, act.y2) if act.kind == "drag" else None
     rect = target_el.rect if target_el else (Rect(act.x - 18, act.y - 18, 36, 36) if act.x is not None else None)
     say = act.caption()
@@ -1267,8 +1275,15 @@ def _run_one(act: PilotAction, state: ScreenState, be: PilotProvider, actuator: 
                target_label=(target_el.name if target_el else "")[:60],
                ripple=(act.x, act.y) if act.x is not None and act.kind != "move" else None, model_label=label)
     t_exec = time.monotonic()
+    if focus_field is not None and not dry_run:
+        fok, fdet = actuator.click_element(focus_field.rect.cx, focus_field.rect.cy, el=focus_field,
+                                           expected_window_addr=str(state.active_window.get("address", "")))
+        if not fok:
+            return ActionOutcome(act.call_id, ok=False, detail=f"could not focus {focus_field.name[:40]!r}: {fdet}"), False
     ok, detail = _execute(act, state, actuator, monitor, dry_run, background, redact, target_el,
                           ground=g if g is not None and g.el is not None else None)
+    if focus_field is not None:
+        detail = f"focused {focus_field.name[:40]!r} first; {detail}"
     if g is not None:
         row = CG.log_row(g, n=task._n + 1, kind=act.kind, say=say, ok=ok, detail=detail,
                          ms=(time.monotonic() - t_exec) * 1000)

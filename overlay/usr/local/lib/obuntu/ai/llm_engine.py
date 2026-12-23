@@ -1829,10 +1829,39 @@ def validate_and_save_profile(toml_text: str, profile_id: str | None = None) -> 
     return out_path, data
 
 
+def engine_patch_sets(profile: dict[str, Any], patch_sets: list[str] | None = None) -> list[str]:
+    """The llama.cpp patch sets a build applies: the profile's, then the caller's, without repeats."""
+    return list(dict.fromkeys([*(profile.get("build", {}).get("llama_cpp_patch_sets") or []), *(patch_sets or [])]))
+
+
+def engine_suffix(patch_sets: list[str]) -> str:
+    """'' for a stock build, '-engram' etc. for a patched one: its directory and ~/.local/bin links carry it, so a
+    patched build pinned to an older release never replaces the stock llama-server."""
+    return "".join(f"-{n}" for n in patch_sets)
+
+
+def _have_nvcc(which=shutil.which) -> bool:
+    return bool(which("nvcc")) or pathlib.Path("/usr/local/cuda/bin/nvcc").is_file()
+
+
+def llama_backend_flags(flags: list[str], which=shutil.which, have_nvcc=None) -> tuple[list[str], str | None]:
+    """Keep a CUDA build only where the CUDA toolkit is installed. Without nvcc, cmake would stop at
+    -DGGML_CUDA=ON; build for Vulkan instead when glslc is there, else CPU only. Returns the flags and a note."""
+    if "-DGGML_CUDA=ON" not in flags or (have_nvcc if have_nvcc is not None else _have_nvcc(which)):
+        return flags, None
+    kept = [f for f in flags if not f.startswith(("-DGGML_CUDA", "-DCMAKE_CUDA_ARCHITECTURES"))]
+    if which("glslc"):
+        if "-DGGML_VULKAN=ON" not in kept:
+            kept.append("-DGGML_VULKAN=ON")
+        return kept, "no CUDA toolkit (nvcc) found: building with Vulkan instead"
+    return kept, "no CUDA toolkit (nvcc) or Vulkan shader compiler (glslc) found: building for the CPU only"
+
+
 def build_engine_recipe(engine: str, profile: dict[str, Any], install_dir: pathlib.Path, portable: bool = False,
-                        patch_sets: list[str] | None = None) -> dict[str, Any]:
+                        patch_sets: list[str] | None = None, which=shutil.which,
+                        have_nvcc: bool | None = None) -> dict[str, Any]:
     b = profile.get("build", {})
-    patches = list(dict.fromkeys([*(b.get("llama_cpp_patch_sets") or []), *(patch_sets or [])]))
+    patches = engine_patch_sets(profile, patch_sets)
     for name in patches:
         if name not in LLAMA_PATCH_SETS:
             raise ValueError(f"Unknown llama.cpp patch set '{name}'. Known: {', '.join(sorted(LLAMA_PATCH_SETS))}.")
@@ -1859,22 +1888,30 @@ def build_engine_recipe(engine: str, profile: dict[str, Any], install_dir: pathl
             arch_val = b["cmake_cuda_architectures"]
             if not any("CMAKE_CUDA_ARCHITECTURES" in f for f in flags):
                 flags.append(f"-DCMAKE_CUDA_ARCHITECTURES={arch_val}")
+        flags, backend_note = llama_backend_flags(flags, which, have_nvcc)
         prefix = "ik-" if is_ik else ""
+        suffix = engine_suffix(patches)
         branch = f"--branch {tags.pop()} " if patches else ""
+        tools = ["llama-server", "llama-cli", "llama-bench", "llama-quantize"]
+        bdir, bindir = shlex.quote(str(install_dir / "build")), shlex.quote(str(install_dir / "build/bin"))
+        rpc_link = f"~/.local/bin/{prefix}rpc-server{suffix}"
         steps = [
-            f"git clone --depth 1 {branch}{repo_url} {shlex.quote(str(install_dir))}",
+            # rerunnable: an existing checkout is kept (a patch set's apply.sh then says "already applied", or
+            # refuses a checkout of another release)
+            f"[ -d {shlex.quote(str(install_dir / '.git'))} ] || git clone --depth 1 {branch}{repo_url} {shlex.quote(str(install_dir))}",
             *(f"bash {shlex.quote(str(llama_patch_dir(n) / 'apply.sh'))} {shlex.quote(str(install_dir))}"
               for n in patches),
             f"cd {shlex.quote(str(install_dir))} && CFLAGS={shlex.quote(cflags)} CXXFLAGS={shlex.quote(cflags)} "
             f"cmake -B build {' '.join(shlex.quote(f) for f in flags)}",
-            f"cmake --build {shlex.quote(str(install_dir / 'build'))} -j{jobs} --target llama-server llama-cli llama-bench rpc-server",
-            f"mkdir -p ~/.local/bin && ln -sf {shlex.quote(str(install_dir / 'build/bin/llama-server'))} ~/.local/bin/{prefix}llama-server",
-            f"ln -sf {shlex.quote(str(install_dir / 'build/bin/llama-cli'))} ~/.local/bin/{prefix}llama-cli",
-            f"ln -sf {shlex.quote(str(install_dir / 'build/bin/llama-bench'))} ~/.local/bin/{prefix}llama-bench",
-            f"ln -sf {shlex.quote(str(install_dir / 'build/bin/rpc-server'))} ~/.local/bin/{prefix}rpc-server",
+            f"cmake --build {bdir} -j{jobs} --target {' '.join(tools)}",
+            # the RPC server target is ggml-rpc-server in newer releases, rpc-server in older ones and ik_llama.cpp
+            f"cmake --build {bdir} -j{jobs} --target ggml-rpc-server 2>/dev/null || cmake --build {bdir} -j{jobs} --target rpc-server",
+            "mkdir -p ~/.local/bin",
+            *(f"ln -sf {shlex.quote(str(install_dir / 'build/bin' / t))} ~/.local/bin/{prefix}{t}{suffix}" for t in tools),
+            f"for n in ggml-rpc-server rpc-server; do [ -x {bindir}/$n ] && ln -sf {bindir}/$n {rpc_link} && break; done",
         ]
         return {"engine": engine, "install_dir": str(install_dir), "cmake_flags": flags, "steps": steps,
-                "patch_sets": patches}
+                "patch_sets": patches, "binary_suffix": suffix, "note": backend_note}
 
     if engine == "xolotl":
         flags = list(b.get("xolotl_cmake_flags", ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_GGML_CUDA=ON", "-DSTRATA_MMQ_KQUANTS=ON"]))
@@ -2300,6 +2337,23 @@ def run_self_test(test_native: bool = True) -> dict[str, Any]:
         eng_r = build_engine_recipe("llama.cpp", {}, pathlib.Path(td) / "lc", patch_sets=["engram"])
         assert eng_r["patch_sets"] == ["engram"] and "--branch b13018 " in eng_r["steps"][0]
         assert "llama-patches/engram/apply.sh" in eng_r["steps"][1] and eng_r["steps"][2].startswith("cd ")
+        # a patched (older, pinned) build links under its own names and builds llama-quantize; stock keeps its names
+        assert "~/.local/bin/llama-server-engram" in " ".join(eng_r["steps"]) and eng_r["binary_suffix"] == "-engram"
+        assert not any(st.endswith("~/.local/bin/llama-server") for st in eng_r["steps"])
+        assert "~/.local/bin/rpc-server-engram" in eng_r["steps"][-1] and "ggml-rpc-server" in eng_r["steps"][4]
+        assert any(st.endswith("~/.local/bin/llama-server") for st in plain_r["steps"])
+        assert "llama-quantize" in eng_r["steps"][3] and plain_r["binary_suffix"] == ""
+        # CUDA only with the CUDA toolkit: else Vulkan (glslc), else CPU
+        cuda = {"build": {"llama_cpp_cmake_flags": ["-DGGML_NATIVE=ON", "-DGGML_CUDA=ON", "-DGGML_CUDA_FA_ALL_QUANTS=ON",
+                                                    "-DCMAKE_CUDA_ARCHITECTURES=89"]}}
+        no_tools = lambda name: None  # noqa: E731
+        only_glslc = lambda name: "/usr/bin/glslc" if name == "glslc" else None  # noqa: E731
+        r_cuda = build_engine_recipe("llama.cpp", cuda, pathlib.Path(td) / "c", which=no_tools, have_nvcc=True)
+        assert "-DGGML_CUDA=ON" in r_cuda["cmake_flags"] and r_cuda["note"] is None
+        r_vk = build_engine_recipe("llama.cpp", cuda, pathlib.Path(td) / "c", which=only_glslc, have_nvcc=False)
+        assert r_vk["cmake_flags"] == ["-DGGML_NATIVE=ON", "-DGGML_VULKAN=ON"] and "Vulkan" in r_vk["note"]
+        r_cpu = build_engine_recipe("llama.cpp", cuda, pathlib.Path(td) / "c", which=no_tools, have_nvcc=False)
+        assert r_cpu["cmake_flags"] == ["-DGGML_NATIVE=ON"] and "CPU only" in r_cpu["note"]
         assert build_engine_recipe("llama.cpp", {"build": {"llama_cpp_patch_sets": ["engram"]}},
                                    pathlib.Path(td) / "lc", patch_sets=["engram"])["patch_sets"] == ["engram"]
         for bad in (("ik_llama.cpp", ["engram"]), ("llama.cpp", ["nope"])):
@@ -2313,7 +2367,8 @@ def run_self_test(test_native: bool = True) -> dict[str, Any]:
         fake = pathlib.Path(td) / "fake" / "src" / "models"
         fake.mkdir(parents=True)
         (fake / "llama.cpp").write_text("// not b13018\n")
-        (fake.parent / "llama-quant.cpp").write_text("// not b13018\n")
+        for rel in ("llama-quant.cpp", "llama-model-loader.h", "llama-model-loader.cpp"):
+            (fake.parent / rel).write_text("// not b13018\n")
         rc, _, _ = _run_cmd(["bash", str(apply_sh), str(fake.parents[1])], timeout=20)
         assert rc == 3, f"apply.sh accepted a foreign llama.cpp (rc={rc})"
     results["llama_patch_sets"] = sorted(LLAMA_PATCH_SETS)

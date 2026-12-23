@@ -53,10 +53,15 @@ Use this skill whenever tuning local LLM performance on an Obuntu machine (this 
    ```
    Dense Llama GGUFs that carry Engram n-gram memory (`per_layer_token_embd` + `blk.N.engram_*`, from obuntu-ai's
    `convert_engram_gguf.py`) need `obuntu-llm build-engine llama.cpp --patch engram`. This clones the pinned b13018
-   release and applies `llm-native/llama-patches/engram` before cmake. A stock llama.cpp refuses these files
+   release and applies `llm-native/llama-patches/engram` before cmake. It builds into
+   `~/.local/share/obuntu/llm-engines/llama.cpp-engram` and links `llama-server-engram`, `llama-quantize-engram`
+   etc., so the stock `llama-server` is never replaced by the older pinned release. A stock llama.cpp refuses these files
    ("wrong number of tensors") instead of running them without the memory.
    The patched `llama-quantize` stores the Engram table as q4_0 below 6 bpw (a third smaller, 0.02 PPL), so a plain
    `llama-quantize model-f16.gguf model-Q4_K_M.gguf Q4_K_M` gives the best file; no Python is needed on the device.
+   The table is placed on the device of the first Engram layer: with full GPU offload (`-ngl 99`) the lookups run on
+   the GPU and generation matches a plain model's speed; with that layer on the CPU, or under `--lazy-mode on`, the
+   table stays in host memory. Override with `-ot per_layer_token_embd=CPU` if VRAM is short.
 5. **Inspect NVMe XFS layout, calibrate real silicon tok/s, and use thermal EPP mode**:
    ```bash
    obuntu-llm disk-plan

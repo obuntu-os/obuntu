@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import dev.obuntu.companion.crypto.ObuntuCrypto
+import dev.obuntu.companion.model.AskAnswer
 import dev.obuntu.companion.model.CompanionCard
 import dev.obuntu.companion.model.ConnectionStatus
 import dev.obuntu.companion.model.DesktopNotification
@@ -111,6 +112,17 @@ object CompanionStateHolder {
 
     private val _nativeInfo = MutableStateFlow<NativeInfo?>(null)
     val nativeInfo: StateFlow<NativeInfo?> = _nativeInfo.asStateFlow()
+
+    /** This phone's questions to the AI, newest first, and a count that goes up when a fix or an answer moved on. */
+    private val _answers = MutableStateFlow<List<AskAnswer>>(emptyList())
+    val answers: StateFlow<List<AskAnswer>> = _answers.asStateFlow()
+    private val _insightTick = MutableStateFlow(0)
+    val insightTick: StateFlow<Int> = _insightTick.asStateFlow()
+
+    fun setAnswers(list: List<AskAnswer>) {
+        _answers.value = list
+        _insightTick.value += 1
+    }
 
     fun setStatus(s: ConnectionStatus, detail: String) {
         _status.value = s

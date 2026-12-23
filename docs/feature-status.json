@@ -453,6 +453,13 @@
       "verified": "obuntu-voice self-test (61/61 + 32/32 held-out) and voice.voice_tests verified voice-to-Pilot routing and safety/approval gating."
     },
     {
+      "id": "several-vpns",
+      "name": "Several VPNs at once",
+      "description": "Each VPN takes all internet traffic or only its own network, so several can be on together. Obuntu asks before two of them clash, and company names are looked up in the right VPN.",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
       "id": "tailscale-install",
       "name": "Tailscale install from the panel",
       "description": "Installs Tailscale from its signed APT repo straight from the top bar.",
@@ -470,7 +477,14 @@
       "status": "tested",
       "tested_on": "2026-12-17",
       "hardware": "precision-7680",
-      "verified": "obuntu-remote status detected AC power, live Tailscale mesh (100.106.199.53), active apps, CE+ screen lock enforcement, and loopback ports alongside obuntu-tailscale exit-node/status commands."
+      "verified": "obuntu-remote status detected AC power, live Tailscale mesh, active apps, CE+ screen lock enforcement, and loopback ports alongside obuntu-tailscale exit-node/status commands."
+    },
+    {
+      "id": "tailscale-accounts",
+      "name": "Several Tailscale accounts",
+      "description": "Add more Tailscale accounts and switch between them from the Network panel. One is connected at a time; a sign-in you don't finish puts you back on the one you were using.",
+      "area": "Networking",
+      "status": "experimental"
     },
     {
       "id": "share-taildrop",
@@ -601,6 +615,16 @@
       "tested_on": "2026-12-17",
       "hardware": "obuntu-vm",
       "verified": "In the test VM under unshare --net (zero network), signed local APT update passed with gpgv Good signature; on return online, obuntu-finish-install deferred safely across a dpkg lock then installed the queued package, emptied /var/lib/obuntu/pending-packages, and exited 0 alongside 58/58 tests/test-installer.sh checks."
+    },
+    {
+      "id": "netinstall-iso",
+      "name": "Small download (netinstall ISO)",
+      "description": "The same Obuntu desktop from a much smaller ISO (obuntu-netinstall-26.04.1): a text installer, with the desktop and hardware firmware downloaded from Ubuntu and Obuntu while it installs. Needs the internet, and checks a wired connection before it erases anything. Wi-Fi details are not checked first. ARM64 is built but not tested.",
+      "area": "Install",
+      "status": "tested",
+      "tested_on": "2026-12-22",
+      "hardware": "obuntu-vm",
+      "verified": "The ISO's own boot menu opened the text installer in the test VM. A full online install then downloaded the desktop and all ten firmware packages the image leaves out, started to the sign-in screen, and signed in to a working desktop with no failed system services. Wi-Fi, ARM64 and real graphics cards not tested."
     },
     {
       "id": "no-desktop",
@@ -835,6 +859,13 @@
       "tested_on": "2026-12-17",
       "hardware": "precision-7680",
       "verified": "Live makoctl history listed recent desktop notifications and obuntu-notify-ctl dnd status reported off on Precision 7680."
+    },
+    {
+      "id": "notification-swipe",
+      "name": "Clear one notification",
+      "description": "In the notification list, point at one and press Clear (or middle-click it), swipe it sideways with two fingers on the touchpad, or press Delete. Undo brings it back.",
+      "area": "Desktop",
+      "status": "experimental"
     },
     {
       "id": "screensaver",
@@ -1639,6 +1670,13 @@
       "tested_on": "2026-12-17",
       "hardware": "precision-7680",
       "verified": "Live obuntu-phone service running on Precision 7680 (tailscale0:47800, local-ca) plus full 44/44 phone_e2e QR+PAM 2FA pairing and prompt verification."
+    },
+    {
+      "id": "phone-security-ask-ai",
+      "name": "Security and Ask AI on the phone",
+      "description": "The phone app shows the computer's security report, can start a fix (the computer still asks for approval), and can ask the computer's AI about an alert after showing exactly what would be sent. Alert notifications have Clear and Ask AI.",
+      "area": "Networking",
+      "status": "experimental"
     },
     {
       "id": "phone-post-quantum",

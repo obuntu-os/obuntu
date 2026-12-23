@@ -228,6 +228,29 @@ class LoopTests(unittest.TestCase):
         for k in ("observe_ms", "think_ms", "act_ms"):
             self.assertGreaterEqual(rows[0][k], 0)
 
+    def test_type_with_no_position_focuses_the_named_field_first(self):
+        chat = [el("l1", "Ravi", 576, 548, 33, 18, role="link", clickable=True),
+                el("m1", "Message Ravi", 600, 650, 400, 30, role="entry", editable=True)]
+        typing = [{"content": [tool("t1", "type", {"text": "see you Monday"})], "stop_reason": "tool_use"}, END]
+        _res, act, _rows = run_loop(screen(chat, "brave-browser"), typing, "a11y")
+        self.assertEqual(act.calls[0], ("click_element", 800, 665, "m1"))
+        self.assertEqual(act.calls[1][0], "type_text")
+        _res, act, _rows = run_loop(screen(chat, "brave-browser"), typing, "off")
+        self.assertEqual(act.calls[0][0], "type_text", "off mode types where the focus already is")
+
+    def test_type_focus_is_only_used_when_unambiguous(self):
+        two = [el("a", "First name", 0, 0, 200, 30, role="entry", editable=True),
+               el("b", "Last name", 0, 40, 200, 30, role="entry", editable=True)]
+        self.assertIsNone(CG.type_focus_target(screen(two), "Typing Alice"))
+        self.assertEqual(CG.type_focus_target(screen(two), "Typing last name").id, "b")
+        focused = [dict_el for dict_el in two]
+        focused[0].focused = True
+        self.assertIsNone(CG.type_focus_target(screen(focused), "Typing last name"))
+        pw = [el("p", "Password", 0, 0, 200, 30, role="password text", editable=True, sensitive=True)]
+        self.assertIsNone(CG.type_focus_target(screen(pw), "Typing password"))
+        self.assertEqual(CG.type_focus_target(screen([two[1].__class__(**{**two[1].__dict__, "focused": False})]),
+                                              "Typing Alice").id, "b")   # the only field
+
     def test_snap_moves_a_near_miss_onto_the_element(self):
         res, act, rows = run_loop(screen(TOOLBAR), [{"content": [tool("t1", "left_click", {"coordinate": [515, 136]})],
                                                      "stop_reason": "tool_use"}, END], "snap")

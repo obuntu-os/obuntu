@@ -156,11 +156,6 @@ class BusClient:
 
 # --------------------------------------------------------------------------- the desk side
 
-def _shell_cfg() -> str:
-    user = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", str(pathlib.Path.home() / ".config"))) / "quickshell/obuntu/shell.qml"
-    return str(user) if user.is_file() else "/usr/share/obuntu/quickshell/shell.qml"
-
-
 class DeskUnavailable(Exception):
     """Neither Obuntu's form nor zenity can show a prompt here (the phone may still be able to)."""
 
@@ -169,9 +164,8 @@ class DeskPrompt:
     """Obuntu's own form (obuntu-form) when its shell is running, zenity otherwise; cancellable from another thread.
     A desk password comes back through a pipe as bytes and is turned into a bytearray at once."""
 
-    def __init__(self, popen: Callable[..., Any] = subprocess.Popen, which: Callable[[str], str | None] = shutil.which,
-                 run: Callable[..., Any] = subprocess.run) -> None:
-        self.popen, self.which, self.run = popen, which, run
+    def __init__(self, popen: Callable[..., Any] = subprocess.Popen, which: Callable[[str], str | None] = shutil.which) -> None:
+        self.popen, self.which = popen, which
         self.proc: Any = None
         self.cancelled = threading.Event()
         self.lock = threading.Lock()
@@ -214,12 +208,7 @@ class DeskPrompt:
             proc = self.proc
         if proc is not None:
             try:
-                proc.terminate()
-            except Exception:
-                pass
-        if self.which("qs"):
-            try:
-                self.run(["qs", "-p", _shell_cfg(), "ipc", "call", "form", "cancel"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+                proc.terminate()            # obuntu-form closes its own card, and only that one
             except Exception:
                 pass
 

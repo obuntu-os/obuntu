@@ -386,15 +386,21 @@ jobs:
       github.event_name == 'push' || github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && inputs.publish)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
     outputs:
       auto: ${{ steps.sel.outputs.auto }}
       owner: ${{ steps.sel.outputs.owner }}
     steps:
       - uses: actions/checkout@v4
       - id: sel
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          res="$(python3 -I scripts/security-backports/pipeline.py unpublished \
+          gh release view security-backports --json assets -q '.assets[].name' > assets.txt || : > assets.txt
+          res="$(python3 -I scripts/security-backports/pipeline.py unpublished --assets assets.txt \
                  --index https://obuntu.dev/dists/resolute-security-backports/main/binary-amd64/Packages)"
           echo "$res"
           python3 -I - "$res" >> "$GITHUB_OUTPUT" <<'PY'
@@ -405,6 +411,17 @@ jobs:
                   assert re.fullmatch(r"[a-z0-9][a-z0-9+.\-]*", s), s
               print(f"{k}={' '.join(r[k])}")
           PY
+      - name: This run replaces an older publish that nobody approved
+        # A run waiting for a reviewer keeps the publish slot, so every later one hangs behind it. This
+        # run offers everything that is still unpublished, so the older one has nothing of its own left.
+        if: steps.sel.outputs.owner != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for id in $(gh run list --workflow security-backports.yml --status waiting --limit 20 --json databaseId -q '.[].databaseId'); do
+            if (( id < GITHUB_RUN_ID )); then gh run cancel "$id" || true; fi
+          done
 
   publish:
     # Recipes a person approved: waits for a required reviewer on the "security-backports"
@@ -452,6 +469,17 @@ jobs:
             gh release create security-backports --title "Obuntu security backports" --prerelease \
               --notes "Signed into https://obuntu.dev resolute-security-backports by the APT pipeline. Recipes: scripts/security-backports/recipes/."
           gh release upload security-backports "${files[@]}" --clobber
+
+  sign:
+    # The packages are on the release for both architectures: build and sign the suite with them.
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run upstream-apt-release.yml --repo "$GITHUB_REPOSITORY" --ref "${{ github.event.repository.default_branch }}"
 
   publish-auto:
     # Recipes the policy approved (approved_by starts with "policy:"): the same build, no reviewer

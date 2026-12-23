@@ -277,7 +277,9 @@ data class NativeInfo(
     val screenLocked: Boolean,
     val allowWhileLocked: Boolean,
     val promptsActive: Boolean,
-    val promptsReason: String
+    val promptsReason: String,
+    /** The computer offers the security report and Ask AI (older ones do not). */
+    val hasSecurity: Boolean = false
 ) {
     companion object {
         fun fromJson(o: JSONObject): NativeInfo {
@@ -299,7 +301,8 @@ data class NativeInfo(
                 screenLocked = o.optBoolean("screen_locked", false),
                 allowWhileLocked = o.optBoolean("allow_while_locked", true),
                 promptsActive = o.optBoolean("prompts_active", false),
-                promptsReason = o.optString("prompts_reason")
+                promptsReason = o.optString("prompts_reason"),
+                hasSecurity = o.optString("security_path").isNotEmpty()
             )
         }
     }
@@ -311,6 +314,8 @@ sealed class SseEvent {
     data class Cleared(val id: String, val reason: String) : SseEvent()
     data class Notification(val items: List<DesktopNotification>) : SseEvent()
     data class Ping(val ts: Double) : SseEvent()
+    /** A fix or an AI answer moved on. */
+    data class Insight(val answers: List<AskAnswer>) : SseEvent()
 }
 
 enum class ConnectionStatus {
