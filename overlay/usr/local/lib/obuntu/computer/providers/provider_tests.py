@@ -790,5 +790,26 @@ class ActionSchemaOrderTests(unittest.TestCase):
         self.assertIn("target", jsonplan.action_schema("pixels")["properties"])
 
 
+class BareCoordinatePairTests(unittest.TestCase):
+    """Replies the on-device actor really gave: the second coordinate without its key."""
+
+    def test_pairs_are_read(self) -> None:
+        from computer.providers import jsonplan
+        for text, want in (('{"action":"click","x":24,836,"say":"Clicking compiler"}', (24, 836)),
+                           ('{"action":"click","x":28,="y":19,"say":"Clicking Signal icon"}', (28, 19)),
+                           ('{"action":"click","x": 5 , 7}', (5, 7))):
+            got = jsonplan.parse_reply(text)
+            self.assertEqual((got["action"], got["x"], got["y"]), ("click", *want), text)
+        drag = jsonplan.parse_reply('{"action":"drag","x":1,2,"x2":3,4,"say":"Moving"}')
+        self.assertEqual([drag[k] for k in ("x", "y", "x2", "y2")], [1, 2, 3, 4])
+
+    def test_valid_replies_and_text_are_not_touched(self) -> None:
+        from computer.providers import jsonplan
+        text = '{"action":"type","text":"set \\"x\\":1,2} now","say":"Typing"}'
+        self.assertEqual(jsonplan.parse_reply(text)["text"], 'set "x":1,2} now')
+        with self.assertRaises(jsonplan.ProviderError):
+            jsonplan.parse_reply('{"action":"click","x":1,2,3}')
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
