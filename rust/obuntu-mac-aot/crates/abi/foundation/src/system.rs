@@ -1078,8 +1078,12 @@ fn item_replacement_dir(near: Option<&str>) -> Option<String> {
     None
 }
 
+/// The URL of a folder, whether or not it is there yet.
+fn nsurl_folder(path: &str) -> *mut c_void {
+    crate::url::url_object(crate::url::UrlData::file(path, true, None))
+}
 extern "C" fn fm_urls_for_dir(_obj: *const c_void, _sel: *const c_char, dir: usize, mask: usize) -> *mut c_void {
-    let urls: Vec<*mut c_void> = search_dir_paths(dir, mask).iter().map(|p| nsurl_file_path(p)).collect();
+    let urls: Vec<*mut c_void> = search_dir_paths(dir, mask).iter().map(|p| nsurl_folder(p)).collect();
     let arr = nsarray_from_vec(urls.clone());
     for u in urls {
         objc_release(u);
@@ -1111,7 +1115,7 @@ extern "C" fn fm_url_for_dir(
             return std::ptr::null_mut();
         }
     }
-    nsurl_file_path(&path)
+    nsurl_folder(&path)
 }
 /// `-[NSFileManager changeCurrentDirectoryPath:]`: the process working directory, as on macOS.
 extern "C" fn fm_change_cwd(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> bool {

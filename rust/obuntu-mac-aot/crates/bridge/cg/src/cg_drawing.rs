@@ -3,6 +3,9 @@
 //! `CGEvent` full API, `CGDisplayStream` / `CGWindowList` / `CGS*`, `IOSurface` extended accessors,
 //! and CoreGraphics / IOSurface `CFStringRef` global constants.
 
+use crate::raster::FillRule;
+use crate::types::Shadow;
+use std::sync::Arc;
 use crate::cg_extra::{
     cg_rect_apply_affine_transform, cg_rect_is_empty, cg_rect_is_null, cg_rect_standardize,
     default_srgb_space_ptr, probe_image_dimensions, CGEvent, CGImageSource, CG_RECT_NULL,
@@ -220,49 +223,59 @@ pub extern "C" fn cg_context_set_miter_limit(ctx: *mut c_void, limit: f64) {
     if !ctx.is_null() { unsafe { (*(ctx as *mut CGContext)).gstate.miter_limit = limit; } }
 }
 
-pub extern "C" fn cg_context_set_line_dash(
-    _ctx: *mut c_void,
-    _phase: f64,
-    _lengths: *const f64,
-    _count: usize,
-) {}
+pub extern "C" fn cg_context_set_line_dash(ctx: *mut c_void, phase: f64, lengths: *const f64, count: usize) {
+    if ctx.is_null() {
+        return;
+    }
+    let l = if lengths.is_null() || count == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(lengths, count) }.to_vec() };
+    // Dashes of no length at all are a solid line.
+    let dash = (l.iter().sum::<f64>() > 0.0).then(|| Arc::new((l, phase)));
+    unsafe { (*(ctx as *mut CGContext)).gstate.dash = dash };
+}
 
 pub extern "C" fn cg_context_set_flatness(ctx: *mut c_void, flatness: f64) {
     if !ctx.is_null() { unsafe { (*(ctx as *mut CGContext)).gstate.flatness = flatness; } }
 }
 
-pub extern "C" fn cg_context_set_shadow_with_color(
-    _ctx: *mut c_void,
-    _offset: CGSize,
-    _blur: f64,
-    _color: *const c_void,
-) {}
-
-pub extern "C" fn cg_context_begin_transparency_layer(ctx: *mut c_void, _aux_info: *const c_void) {
-    if !ctx.is_null() { unsafe { (*(ctx as *mut CGContext)).save_gstate(); } }
+/// A shadow's offset and blur are not changed by the transform: y counts up, and one unit is
+/// one pixel. No colour is no shadow.
+pub extern "C" fn cg_context_set_shadow_with_color(ctx: *mut c_void, offset: CGSize, blur: f64, color: *const c_void) {
+    if ctx.is_null() {
+        return;
+    }
+    let shadow = ((color as usize) > 0x1000).then(|| {
+        let c = unsafe { &*(color as *const CGColor) };
+        Shadow { offset: (offset.width, -offset.height), blur, color: [c.r, c.g, c.b, c.a] }
+    });
+    unsafe { (*(ctx as *mut CGContext)).gstate.shadow = shadow.filter(|s| s.color[3] > 0.0) };
+}
+/// `CGContextSetShadow`: black, a third opaque.
+pub extern "C" fn cg_context_set_shadow(ctx: *mut c_void, offset: CGSize, blur: f64) {
+    let black = CGColor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 / 3.0 };
+    cg_context_set_shadow_with_color(ctx, offset, blur, &black as *const CGColor as *const c_void);
 }
 
-pub extern "C" fn cg_context_begin_transparency_layer_with_rect(
-    ctx: *mut c_void,
-    rect: CGRect,
-    _aux_info: *const c_void,
-) {
+pub extern "C" fn cg_context_begin_transparency_layer(ctx: *mut c_void, _aux_info: *const c_void) {
+    if !ctx.is_null() { unsafe { (*(ctx as *mut CGContext)).begin_layer(); } }
+}
+
+pub extern "C" fn cg_context_begin_transparency_layer_with_rect(ctx: *mut c_void, rect: CGRect, _aux_info: *const c_void) {
     if !ctx.is_null() {
         let c = unsafe { &mut *(ctx as *mut CGContext) };
-        c.save_gstate();
-        c.clip_to_mask(rect);
+        c.begin_layer();
+        c.clip_to_rect(rect);
     }
 }
 
 pub extern "C" fn cg_context_end_transparency_layer(ctx: *mut c_void) {
-    if !ctx.is_null() { unsafe { (*(ctx as *mut CGContext)).restore_gstate(); } }
+    if !ctx.is_null() { unsafe { (*(ctx as *mut CGContext)).end_layer(); } }
 }
 
 pub extern "C" fn cg_context_begin_page(_ctx: *mut c_void, _media_box: *const CGRect) {}
 pub extern "C" fn cg_context_end_page(_ctx: *mut c_void) {}
 
 pub extern "C" fn cg_context_clip(ctx: *mut c_void) {
-    if !ctx.is_null() { unsafe { (*(ctx as *mut CGContext)).clip_current_path(); } }
+    if !ctx.is_null() { unsafe { (*(ctx as *mut CGContext)).clip_current_path(FillRule::NonZero); } }
 }
 
 pub extern "C" fn cg_context_reset_clip(ctx: *mut c_void) {
@@ -277,19 +290,17 @@ pub extern "C" fn cg_context_fill_ellipse_in_rect(ctx: *mut c_void, rect: CGRect
     if !ctx.is_null() { unsafe { (*(ctx as *mut CGContext)).fill_ellipse_in_rect(rect); } }
 }
 
-pub extern "C" fn cg_context_draw_conic_gradient(
-    ctx: *mut c_void,
-    gradient: *const c_void,
-    center: CGPoint,
-    _angle: f64,
-) {
-    if ctx.is_null() {
-        return;
+pub extern "C" fn cg_context_eo_clip(ctx: *mut c_void) {
+    if !ctx.is_null() { unsafe { (*(ctx as *mut CGContext)).clip_current_path(FillRule::EvenOdd); } }
+}
+pub extern "C" fn cg_context_eo_fill_path(ctx: *mut c_void) {
+    if !ctx.is_null() { unsafe { (*(ctx as *mut CGContext)).fill_path_with_rule(FillRule::EvenOdd); } }
+}
+
+pub extern "C" fn cg_context_draw_conic_gradient(ctx: *mut c_void, gradient: *const c_void, center: CGPoint, angle: f64) {
+    if !ctx.is_null() {
+        unsafe { (*(ctx as *mut CGContext)).draw_conic_gradient(center, angle, angle + std::f64::consts::TAU, &gradient_stops(gradient)) };
     }
-    let c = unsafe { &mut *(ctx as *mut CGContext) };
-    let (c0, c1) = gradient_endpoint_colors(gradient, c.gstate.fill_color, c.gstate.stroke_color);
-    let r = (c.width.max(c.height) as f64) * 0.5;
-    c.draw_radial_gradient(center, 0.0, center, r.max(1.0), c0, c1, 3);
 }
 
 pub extern "C" fn cg_context_draw_pdf_page(_ctx: *mut c_void, _page: *const c_void) {}
@@ -464,18 +475,15 @@ pub struct CGGradientObj {
     pub locations: Vec<f64>,
 }
 
-fn gradient_endpoint_colors(
-    gradient: *const c_void,
-    fallback0: [f32; 4],
-    fallback1: [f32; 4],
-) -> ([f32; 4], [f32; 4]) {
-    if (gradient as usize) > 0x1000 && unsafe { *(gradient as *const u64) } == CG_GRADIENT_MAGIC {
-        let g = unsafe { &*(gradient as *const CGGradientObj) };
-        if let (Some(&first), Some(&last)) = (g.colors.first(), g.colors.last()) {
-            return (first, last);
-        }
+/// A gradient's colours and where along it they are.
+pub(crate) fn gradient_stops(gradient: *const c_void) -> Vec<([f32; 4], f64)> {
+    if (gradient as usize) <= 0x1000 || unsafe { *(gradient as *const u64) } != CG_GRADIENT_MAGIC {
+        return Vec::new();
     }
-    (fallback0, fallback1)
+    let g = unsafe { &*(gradient as *const CGGradientObj) };
+    let mut stops: Vec<_> = g.colors.iter().copied().zip(g.locations.iter().copied()).collect();
+    stops.sort_by(|a, b| a.1.total_cmp(&b.1));
+    stops
 }
 
 pub extern "C" fn cg_gradient_create_with_colors(
@@ -1704,6 +1712,9 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CGContextSetMiterLimit", cg_context_set_miter_limit as *const () as usize),
         ("_CGContextSetLineDash", cg_context_set_line_dash as *const () as usize),
         ("_CGContextSetFlatness", cg_context_set_flatness as *const () as usize),
+        ("_CGContextSetShadow", cg_context_set_shadow as *const () as usize),
+        ("_CGContextEOClip", cg_context_eo_clip as *const () as usize),
+        ("_CGContextEOFillPath", cg_context_eo_fill_path as *const () as usize),
         ("_CGContextSetShadowWithColor", cg_context_set_shadow_with_color as *const () as usize),
         ("_CGContextBeginTransparencyLayer", cg_context_begin_transparency_layer as *const () as usize),
         ("_CGContextBeginTransparencyLayerWithRect", cg_context_begin_transparency_layer_with_rect as *const () as usize),

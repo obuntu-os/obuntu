@@ -68,60 +68,6 @@ fn set_error_out(out: *mut *mut c_void, err: *mut c_void) {
     }
 }
 
-extern "C" fn data_write_to_url(obj: *mut c_void, _: *const c_char, url: *mut c_void, atomic: bool) -> bool {
-    let (Some(bytes), Some(path)) = (nsdata_to_vec(obj), nsurl_to_path(url)) else { return false };
-    write_file(&path, &bytes, atomic).is_ok()
-}
-
-extern "C" fn data_write_to_file(obj: *mut c_void, _: *const c_char, path: *mut c_void, atomic: bool) -> bool {
-    let (Some(bytes), Some(path)) = (nsdata_to_vec(obj), nsstring_to_string(path)) else { return false };
-    write_file(&path, &bytes, atomic).is_ok()
-}
-
-const NS_DATA_WRITING_ATOMIC: usize = 1;
-const NS_DATA_WRITING_WITHOUT_OVERWRITING: usize = 2;
-
-fn write_with_options(bytes: &[u8], path: &str, opts: usize, err_out: *mut *mut c_void) -> bool {
-    if opts & NS_DATA_WRITING_WITHOUT_OVERWRITING != 0 && std::path::Path::new(path).exists() {
-        set_error_out(err_out, make_error("NSCocoaErrorDomain", 516, "The file already exists."));
-        return false;
-    }
-    match write_file(path, bytes, opts & NS_DATA_WRITING_ATOMIC != 0) {
-        Ok(()) => true,
-        Err(e) => {
-            let code = match e.kind() {
-                std::io::ErrorKind::NotFound => 4,
-                std::io::ErrorKind::PermissionDenied => 513,
-                _ => 512,
-            };
-            set_error_out(err_out, make_error("NSCocoaErrorDomain", code, &e.to_string()));
-            false
-        }
-    }
-}
-
-extern "C" fn data_write_to_url_opts(
-    obj: *mut c_void,
-    _: *const c_char,
-    url: *mut c_void,
-    opts: usize,
-    err: *mut *mut c_void,
-) -> bool {
-    let (Some(bytes), Some(path)) = (nsdata_to_vec(obj), nsurl_to_path(url)) else { return false };
-    write_with_options(&bytes, &path, opts, err)
-}
-
-extern "C" fn data_write_to_file_opts(
-    obj: *mut c_void,
-    _: *const c_char,
-    path: *mut c_void,
-    opts: usize,
-    err: *mut *mut c_void,
-) -> bool {
-    let (Some(bytes), Some(path)) = (nsdata_to_vec(obj), nsstring_to_string(path)) else { return false };
-    write_with_options(&bytes, &path, opts, err)
-}
-
 // --- Base64 ---
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -313,86 +259,6 @@ extern "C" fn arr_init_with_array_copy(obj: *mut c_void, _: *const c_char, other
     obj
 }
 
-// --- URLs ---
-
-extern "C" fn url_check_reachable(obj: *mut c_void, _: *const c_char, err: *mut *mut c_void) -> bool {
-    match nsurl_to_path(obj) {
-        Some(p) if std::path::Path::new(&p).exists() => true,
-        Some(p) => {
-            set_error_out(err, make_error("NSCocoaErrorDomain", 260, &format!("The file “{p}” couldn’t be opened because there is no such file.")));
-            false
-        }
-        None => {
-            set_error_out(err, make_error("NSCocoaErrorDomain", 262, "The operation couldn’t be completed. Only file URLs can be checked for reachability."));
-            false
-        }
-    }
-}
-
-/// `NSURL` path accessors computed from the URL's path, as `NSString`'s path methods.
-fn url_path_string(url: *mut c_void) -> String {
-    nsstring_to_string(send(url, "path", 0, 0)).unwrap_or_default()
-}
-
-extern "C" fn url_path_extension(obj: *mut c_void, _: *const c_char) -> *mut c_void {
-    let p = url_path_string(obj);
-    let ext = std::path::Path::new(&p).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
-    objc_autorelease(nsstring_from_str(&ext))
-}
-
-extern "C" fn url_path_components(obj: *mut c_void, _: *const c_char) -> *mut c_void {
-    let p = url_path_string(obj);
-    if p.is_empty() {
-        return std::ptr::null_mut();
-    }
-    let mut comps: Vec<*mut c_void> = Vec::new();
-    if p.starts_with('/') {
-        comps.push(nsstring_from_str("/"));
-    }
-    comps.extend(p.split('/').filter(|c| !c.is_empty()).map(nsstring_from_str));
-    let arr = nsarray_from_vec(comps.clone());
-    for c in comps {
-        objc_release(c);
-    }
-    objc_autorelease(arr)
-}
-
-extern "C" fn url_deleting_path_extension(obj: *mut c_void, _: *const c_char) -> *mut c_void {
-    let abs = nsstring_to_string(send(obj, "absoluteString", 0, 0)).unwrap_or_default();
-    let p = url_path_string(obj);
-    let Some(ext) = std::path::Path::new(&p).extension().map(|e| e.to_string_lossy().into_owned()) else {
-        return obj;
-    };
-    let new_abs = match abs.rfind(&format!(".{ext}")) {
-        Some(i) => format!("{}{}", &abs[..i], &abs[i + ext.len() + 1..]),
-        None => abs,
-    };
-    let s = nsstring_from_str(&new_abs);
-    let url = send(get_class("NSURL") as *mut c_void, "URLWithString:", s as usize, 0);
-    objc_release(s);
-    url
-}
-
-extern "C" fn url_appending_path_extension(obj: *mut c_void, _: *const c_char, ext: *mut c_void) -> *mut c_void {
-    let ext = nsstring_to_string(ext).unwrap_or_default();
-    if ext.is_empty() {
-        return obj;
-    }
-    if let Some(path) = nsurl_to_path(obj) {
-        let p = format!("{}.{ext}", path.trim_end_matches('/'));
-        return objc_autorelease(crate::url_date::nsurl_file_path(&p));
-    }
-    let abs = nsstring_to_string(send(obj, "absoluteString", 0, 0)).unwrap_or_default();
-    let (head, tail) = match abs.find(['?', '#']) {
-        Some(i) => abs.split_at(i),
-        None => (abs.as_str(), ""),
-    };
-    let s = nsstring_from_str(&format!("{}.{ext}{tail}", head.trim_end_matches('/')));
-    let url = send(get_class("NSURL") as *mut c_void, "URLWithString:", s as usize, 0);
-    objc_release(s);
-    url
-}
-
 // --- NSMutableData ---
 
 /// `-replaceBytesInRange:withBytes:length:`: replaces `range` with `len` bytes, growing
@@ -461,13 +327,6 @@ extern "C" fn fm_subpaths_noerr(obj: *mut c_void, sel: *const c_char, path: *mut
 }
 
 // --- NSURL / NSString file contents ---
-
-extern "C" fn url_resolving_symlinks(obj: *mut c_void, _: *const c_char) -> *mut c_void {
-    match nsurl_to_path(obj).and_then(|p| std::fs::canonicalize(&p).ok()) {
-        Some(p) => objc_autorelease(crate::url_date::nsurl_file_path(&p.to_string_lossy())),
-        None => obj,
-    }
-}
 
 /// Reads text guessing its encoding as Foundation does: a UTF-16 BOM, else UTF-8, else
 /// Latin-1. Reports the encoding used (`NSUTF8StringEncoding` 4, `NSUnicodeStringEncoding`
@@ -829,10 +688,6 @@ extern "C" fn cls_instance_method_signature(cls: *mut c_void, _: *const c_char, 
 
 pub fn register() {
     let data = get_class("NSData") as *mut ObjcClass;
-    add_method(data, "writeToURL:atomically:", data_write_to_url as *const c_void);
-    add_method(data, "writeToFile:atomically:", data_write_to_file as *const c_void);
-    add_method(data, "writeToURL:options:error:", data_write_to_url_opts as *const c_void);
-    add_method(data, "writeToFile:options:error:", data_write_to_file_opts as *const c_void);
     add_method(data, "base64EncodedStringWithOptions:", data_b64_string as *const c_void);
     add_method(data, "base64EncodedDataWithOptions:", data_b64_data as *const c_void);
     add_method(data, "initWithBase64EncodedString:options:", data_init_b64_string as *const c_void);
@@ -846,12 +701,6 @@ pub fn register() {
     add_method(arr, "initWithArray:", arr_init_with_array as *const c_void);
     add_method(arr, "initWithArray:copyItems:", arr_init_with_array_copy as *const c_void);
 
-    let url = get_class("NSURL") as *mut ObjcClass;
-    add_method(url, "checkResourceIsReachableAndReturnError:", url_check_reachable as *const c_void);
-    add_method(url, "pathExtension", url_path_extension as *const c_void);
-    add_method(url, "pathComponents", url_path_components as *const c_void);
-    add_method(url, "URLByDeletingPathExtension", url_deleting_path_extension as *const c_void);
-    add_method(url, "URLByAppendingPathExtension:", url_appending_path_extension as *const c_void);
 
     let mdata = get_class("NSMutableData") as *mut ObjcClass;
     add_method(mdata, "replaceBytesInRange:withBytes:length:", mdata_replace_bytes as *const c_void);
@@ -862,7 +711,6 @@ pub fn register() {
     add_method(fm, "subpathsOfDirectoryAtPath:error:", fm_subpaths as *const c_void);
     add_method(fm, "subpathsAtPath:", fm_subpaths_noerr as *const c_void);
 
-    add_method(url, "URLByResolvingSymlinksInPath", url_resolving_symlinks as *const c_void);
     add_method(string, "initWithContentsOfURL:usedEncoding:error:", str_init_url_used_enc as *const c_void);
     add_method(string, "initWithContentsOfFile:usedEncoding:error:", str_init_file_used_enc as *const c_void);
     add_class_method(string, "stringWithContentsOfURL:usedEncoding:error:", str_cls_url_used_enc as *const c_void);

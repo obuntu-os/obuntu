@@ -407,6 +407,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         add(format!("{json_encoder}16outputFormattingAC06OutputD0Vvs{suffix}"), crate::swift_entry_addr!(obuntu_codable_set_format));
     }
     add(format!("{json_encoder}16OutputFormattingVMa"), formatting_accessor as *const () as usize);
+    add(format!("{json_encoder}16OutputFormattingVMn"), crate::rt::descriptor_of(formatting_accessor(0).value as u64) as usize);
     add(format!("{json_encoder}16OutputFormattingV13prettyPrintedAEvgZ"), crate::swift_entry_addr!(obuntu_codable_format_pretty));
     add(format!("{json_encoder}16OutputFormattingV10sortedKeysAEvgZ"), crate::swift_entry_addr!(obuntu_codable_format_sorted));
     add(format!("{json_encoder}16OutputFormattingV22withoutEscapingSlashesAEvgZ"), crate::swift_entry_addr!(obuntu_codable_format_slashes));

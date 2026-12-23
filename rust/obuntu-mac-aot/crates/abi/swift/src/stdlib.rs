@@ -1090,16 +1090,6 @@ fn swiftcc_bridge_any_object_to_any_impl(f: &mut crate::swiftcc::SwiftFrame) {
 }
 crate::swift_entry!(swiftcc_bridge_any_object_to_any, swiftcc_bridge_any_object_to_any_impl);
 
-fn swiftcc_set_algebra_init_seq_impl(f: &mut crate::swiftcc::SwiftFrame) {
-    // `SetAlgebra.init<S: Sequence>(_ sequence: S)` — initialize empty option-set/set-algebra value
-    // into indirect result `rax` (or return 0 in `rax`).
-    if f.indirect >= 0x1000 && (f.indirect & 7) == 0 {
-        unsafe { *(f.indirect as *mut usize) = 0; }
-    }
-    f.ret[0] = 0;
-}
-crate::swift_entry!(swiftcc_set_algebra_init_seq, swiftcc_set_algebra_init_seq_impl);
-
 /// `Result<Success, Failure>`: a generic enum whose two cases carry `Success` and
 /// `Failure`. Its metadata is built at run time like any generic multi-payload enum
 /// (payload area, then a tag byte), which is the layout generic code agrees on.
@@ -1328,9 +1318,6 @@ pub fn register_stdlib_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_$sSS7cStringSSSPys4Int8VG_tcfC", swift_string_init_cstring as *const () as usize),
         ("_$sSS7cStringSSSPys5UInt8VG_tcfC", swift_string_init_cstring as *const () as usize),
         ("_$sSS10FoundationE7cString8encodingSSSgSPys4Int8VG_SSAAE8EncodingVtcfC", swift_string_init_cstring_encoding as *const () as usize),
-        ("_$ss10SetAlgebraPyxqd__ncSTRd__7ElementQyd__ACRtzlufCTj", crate::swift_entry_addr!(swiftcc_set_algebra_init_seq)),
-        ("_$ss10SetAlgebraPxycfCTj", crate::swift_entry_addr!(swiftcc_set_algebra_init_seq)),
-        ("_$ss10SetAlgebraPsE12arrayLiteralx7ElementQzd_tcfC", crate::swift_entry_addr!(swiftcc_set_algebra_init_seq)),
         // ObjectiveC.Selector & ObjectiveC.ObjCBool
         ("_$s10ObjectiveC8SelectorVMa", ma_selector as *const () as usize),
         ("_$s10ObjectiveC8SelectorVMn", st.t_selector.desc as usize),

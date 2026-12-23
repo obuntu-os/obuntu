@@ -12,7 +12,7 @@ use obuntu_abi_objc::runtime::{
     objc_registerClassPair, objc_release, object_getClass, ObjcClass,
 };
 use obuntu_abi_objc::selector::intern_sel;
-use obuntu_bridge_cg::{CGAffineTransform, CGContext, CGPoint, CGRect};
+use obuntu_bridge_cg::{CGContext, CGPoint, CGRect};
 use obuntu_bridge_wayland::{displays, main_display, Display};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CString};
@@ -135,19 +135,10 @@ struct ExtraState {
     pasteboard_items: HashMap<String, String>,
     pasteboard_change_count: isize,
     appearance_names: HashMap<usize, String>,
-    alert_message: HashMap<usize, String>,
-    alert_info: HashMap<usize, String>,
-    alert_style: HashMap<usize, usize>,
-    panel_name: HashMap<usize, String>,
-    panel_dir: HashMap<usize, usize>,
-    panel_flags: HashMap<usize, (bool, bool, bool)>,
     gl_view: HashMap<usize, usize>,
     gl_view_ctx: HashMap<usize, usize>,
     gl_view_pf: HashMap<usize, usize>,
     tracking_areas: HashMap<usize, (CGRect, usize, usize, usize)>,
-    bezier_points: HashMap<usize, Vec<(f64, f64)>>,
-    bezier_widths: HashMap<usize, f64>,
-    transforms: HashMap<usize, CGAffineTransform>,
     gfx_contexts: HashMap<usize, (usize, bool)>,
     attr_strings: HashMap<usize, String>,
     popover_state: HashMap<usize, (usize, isize, bool)>,
@@ -160,7 +151,8 @@ static GENERAL_PASTEBOARD: AtomicUsize = AtomicUsize::new(0);
 static SHARED_WORKSPACE: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_APPEARANCE: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_GL_CONTEXT: AtomicUsize = AtomicUsize::new(0);
-static CURRENT_GFX_CONTEXT: AtomicUsize = AtomicUsize::new(0);
+// Each thread draws in a context of its own.
+thread_local!(static CURRENT_GFX_CONTEXT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 static SYSTEM_STATUS_BAR: AtomicUsize = AtomicUsize::new(0);
 static DEFAULT_PARAGRAPH_STYLE: AtomicUsize = AtomicUsize::new(0);
 
@@ -185,7 +177,7 @@ fn singleton(slot: &AtomicUsize, cls_name: &[u8]) -> *mut c_void {
 }
 
 pub fn current_graphics_cg_context() -> *mut c_void {
-    let gctx = CURRENT_GFX_CONTEXT.load(Ordering::Acquire);
+    let gctx = CURRENT_GFX_CONTEXT.get();
     if gctx == 0 {
         return std::ptr::null_mut();
     }
@@ -967,69 +959,6 @@ extern "C" fn app_appearance_best_match(obj: *mut c_void, _: *const c_char, name
     nsstring_from_str(&my_name)
 }
 
-// --- NSAlert / NSSavePanel / NSOpenPanel ---
-
-extern "C" fn alert_set_msg(obj: *mut c_void, _: *const c_char, s: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    extra().lock().unwrap().alert_message.insert(obj as usize, extract_string(s as *const c_void));
-    std::ptr::null_mut()
-}
-extern "C" fn alert_msg(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let s = extra().lock().unwrap().alert_message.get(&(obj as usize)).cloned().unwrap_or_default();
-    nsstring_from_str(&s)
-}
-extern "C" fn alert_set_info(obj: *mut c_void, _: *const c_char, s: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    extra().lock().unwrap().alert_info.insert(obj as usize, extract_string(s as *const c_void));
-    std::ptr::null_mut()
-}
-extern "C" fn alert_info(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let s = extra().lock().unwrap().alert_info.get(&(obj as usize)).cloned().unwrap_or_default();
-    nsstring_from_str(&s)
-}
-extern "C" fn alert_set_style(obj: *mut c_void, _: *const c_char, st: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    extra().lock().unwrap().alert_style.insert(obj as usize, st);
-    std::ptr::null_mut()
-}
-extern "C" fn alert_style(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    extra().lock().unwrap().alert_style.get(&(obj as usize)).copied().unwrap_or(0) as *mut c_void
-}
-extern "C" fn alert_run_modal(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    1000usize as *mut c_void // NSAlertFirstButtonReturn
-}
-
-extern "C" fn save_panel_new(cls: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    class_createInstance(cls as *const ObjcClass, 0)
-}
-extern "C" fn save_panel_set_name(obj: *mut c_void, _: *const c_char, s: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    extra().lock().unwrap().panel_name.insert(obj as usize, extract_string(s as *const c_void));
-    std::ptr::null_mut()
-}
-extern "C" fn save_panel_name(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let s = extra().lock().unwrap().panel_name.get(&(obj as usize)).cloned().unwrap_or_default();
-    nsstring_from_str(&s)
-}
-extern "C" fn save_panel_set_dir(obj: *mut c_void, _: *const c_char, u: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    extra().lock().unwrap().panel_dir.insert(obj as usize, u);
-    std::ptr::null_mut()
-}
-extern "C" fn save_panel_dir(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    extra().lock().unwrap().panel_dir.get(&(obj as usize)).copied().unwrap_or(0) as *mut c_void
-}
-extern "C" fn open_panel_urls(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    nsarray_from_vec(Vec::new())
-}
-extern "C" fn open_panel_set_files(obj: *mut c_void, _: *const c_char, f: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    extra().lock().unwrap().panel_flags.entry(obj as usize).or_insert((true, false, false)).0 = f != 0;
-    std::ptr::null_mut()
-}
-extern "C" fn open_panel_set_dirs(obj: *mut c_void, _: *const c_char, f: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    extra().lock().unwrap().panel_flags.entry(obj as usize).or_insert((true, false, false)).1 = f != 0;
-    std::ptr::null_mut()
-}
-extern "C" fn open_panel_set_multi(obj: *mut c_void, _: *const c_char, f: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    extra().lock().unwrap().panel_flags.entry(obj as usize).or_insert((true, false, false)).2 = f != 0;
-    std::ptr::null_mut()
-}
-
 // --- NSOpenGLContext / NSOpenGLPixelFormat / NSOpenGLView ---
 
 extern "C" fn gl_init_self(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void { obj }
@@ -1098,52 +1027,7 @@ extern "C" fn ta_owner(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _
     extra().lock().unwrap().tracking_areas.get(&(obj as usize)).map(|v| v.2).unwrap_or(0) as *mut c_void
 }
 
-// --- NSBezierPath / NSAffineTransform / NSGraphicsContext ---
-
-extern "C" fn bezier_new(cls: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    class_createInstance(cls as *const ObjcClass, 0)
-}
-extern "C" fn bezier_add_pt(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let fp = obuntu_abi_objc::dispatch::msg_fp_args();
-    extra().lock().unwrap().bezier_points.entry(obj as usize).or_default().push((fp[0], fp[1]));
-    std::ptr::null_mut()
-}
-extern "C" fn bezier_set_lw(obj: *mut c_void, _: *const c_char, bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let w = obuntu_abi_objc::dispatch::msg_f64(0, bits);
-    extra().lock().unwrap().bezier_widths.insert(obj as usize, w.max(0.5));
-    std::ptr::null_mut()
-}
-extern "C" fn bezier_lw(obj: *mut c_void, _: *const c_char) -> f64 {
-    extra().lock().unwrap().bezier_widths.get(&(obj as usize)).copied().unwrap_or(1.0)
-}
-extern "C" fn bezier_count(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    extra().lock().unwrap().bezier_points.get(&(obj as usize)).map(|v| v.len()).unwrap_or(0) as *mut c_void
-}
-extern "C" fn bezier_clear(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if let Some(v) = extra().lock().unwrap().bezier_points.get_mut(&(obj as usize)) { v.clear(); }
-    std::ptr::null_mut()
-}
-
-extern "C" fn xform_new(cls: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let inst = class_createInstance(cls as *const ObjcClass, 0);
-    extra().lock().unwrap().transforms.insert(inst as usize, CGAffineTransform::default());
-    inst
-}
-extern "C" fn xform_translate(obj: *mut c_void, _: *const c_char, tx_bits: usize, ty_bits: usize, _: usize, _: usize) -> *mut c_void {
-    let (tx, ty) = (obuntu_abi_objc::dispatch::msg_f64(0, tx_bits), obuntu_abi_objc::dispatch::msg_f64(1, ty_bits));
-    let mut st = extra().lock().unwrap();
-    let m = st.transforms.entry(obj as usize).or_default();
-    m.tx += m.a * tx + m.c * ty;
-    m.ty += m.b * tx + m.d * ty;
-    std::ptr::null_mut()
-}
-extern "C" fn xform_scale(obj: *mut c_void, _: *const c_char, sx_bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let s = obuntu_abi_objc::dispatch::msg_f64(0, sx_bits);
-    let mut st = extra().lock().unwrap();
-    let m = st.transforms.entry(obj as usize).or_default();
-    m.a *= s; m.b *= s; m.c *= s; m.d *= s;
-    std::ptr::null_mut()
-}
+// --- NSGraphicsContext ---
 
 extern "C" fn gfx_with_cg(cls: *mut c_void, _: *const c_char, cg: usize, flipped: usize, _: usize, _: usize) -> *mut c_void {
     let inst = class_createInstance(cls as *const ObjcClass, 0);
@@ -1151,17 +1035,21 @@ extern "C" fn gfx_with_cg(cls: *mut c_void, _: *const c_char, cg: usize, flipped
     inst
 }
 extern "C" fn gfx_with_bitmap_rep(cls: *mut c_void, _: *const c_char, rep: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    // Drawing goes straight into the representation's own bitmap.
+    let data = objc_msgSend(rep as *mut c_void, intern_sel("bitmapData"), 0, 0, 0, 0) as *mut u8;
+    let row = objc_msgSend(rep as *mut c_void, intern_sel("bytesPerRow"), 0, 0, 0, 0) as usize;
     let (w, h) = crate::image::bitmap_rep_dimensions(rep as *mut c_void);
-    let cg = Box::into_raw(Box::new(CGContext::new(w, h))) as usize;
+    let Some(cg) = (unsafe { CGContext::bitmap(data, w, h, row, obuntu_bridge_cg::pixel_format::PixelFormat::RGBA) }) else { return std::ptr::null_mut() };
+    let cg = Box::into_raw(Box::new(cg)) as usize;
     let inst = class_createInstance(cls as *const ObjcClass, 0);
     extra().lock().unwrap().gfx_contexts.insert(inst as usize, (cg, false));
     inst
 }
 extern "C" fn gfx_current(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    CURRENT_GFX_CONTEXT.load(Ordering::Acquire) as *mut c_void
+    CURRENT_GFX_CONTEXT.get() as *mut c_void
 }
 extern "C" fn gfx_set_current(_: *mut c_void, _: *const c_char, ctx: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    CURRENT_GFX_CONTEXT.store(ctx, Ordering::Release);
+    CURRENT_GFX_CONTEXT.set(ctx);
     std::ptr::null_mut()
 }
 extern "C" fn gfx_cg_context(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -1401,31 +1289,14 @@ pub fn register_extra_classes(
     add_method(appearance, "performAsCurrentDrawingAppearance:", app_appearance_perform_as_current as *const c_void);
     add_method(appearance, "bestMatchFromAppearancesWithNames:", app_appearance_best_match as *const c_void);
 
-    let alert = reg_class("NSAlert", ns_obj);
-    add_method(alert, "setMessageText:", alert_set_msg as *const c_void);
-    add_method(alert, "messageText", alert_msg as *const c_void);
-    add_method(alert, "setInformativeText:", alert_set_info as *const c_void);
-    add_method(alert, "informativeText", alert_info as *const c_void);
-    add_method(alert, "setAlertStyle:", alert_set_style as *const c_void);
-    add_method(alert, "alertStyle", alert_style as *const c_void);
-    add_method(alert, "addButtonWithTitle:", noop_method as *const c_void);
-    add_method(alert, "runModal", alert_run_modal as *const c_void);
-
-    let save_panel = reg_class("NSSavePanel", ns_window);
-    add_class_method(save_panel, "savePanel", save_panel_new as *const c_void);
-    add_method(save_panel, "setNameFieldStringValue:", save_panel_set_name as *const c_void);
-    add_method(save_panel, "nameFieldStringValue", save_panel_name as *const c_void);
-    add_method(save_panel, "setDirectoryURL:", save_panel_set_dir as *const c_void);
-    add_method(save_panel, "directoryURL", save_panel_dir as *const c_void);
-    add_method(save_panel, "URL", noop_method as *const c_void);
-    add_method(save_panel, "runModal", noop_method as *const c_void);
-
+    let panel = reg_class("NSPanel", ns_window);
+    use obuntu_abi_foundation::props::{property, Kind};
+    for key in ["becomesKeyOnlyIfNeeded", "worksWhenModal"] {
+        property(panel, key, Kind::Int, None, 0);
+    }
+    property(panel, "floatingPanel", Kind::Int, Some("isFloatingPanel"), 0);
+    let save_panel = reg_class("NSSavePanel", panel);
     let open_panel = reg_class("NSOpenPanel", save_panel);
-    add_class_method(open_panel, "openPanel", save_panel_new as *const c_void);
-    add_method(open_panel, "URLs", open_panel_urls as *const c_void);
-    add_method(open_panel, "setCanChooseFiles:", open_panel_set_files as *const c_void);
-    add_method(open_panel, "setCanChooseDirectories:", open_panel_set_dirs as *const c_void);
-    add_method(open_panel, "setAllowsMultipleSelection:", open_panel_set_multi as *const c_void);
 
     let gl_context = reg_class("NSOpenGLContext", ns_obj);
     add_class_method(gl_context, "currentContext", gl_current_ctx as *const c_void);
@@ -1459,28 +1330,6 @@ pub fn register_extra_classes(
     add_method(tracking_area, "owner", ta_owner as *const c_void);
 
     let cursor = reg_class("NSCursor", ns_obj);
-
-    let bezier = reg_class("NSBezierPath", ns_obj);
-    add_class_method(bezier, "bezierPath", bezier_new as *const c_void);
-    add_class_method(bezier, "bezierPathWithRect:", bezier_new as *const c_void);
-    add_class_method(bezier, "bezierPathWithOvalInRect:", bezier_new as *const c_void);
-    add_class_method(bezier, "bezierPathWithRoundedRect:xRadius:yRadius:", bezier_new as *const c_void);
-    add_method(bezier, "moveToPoint:", bezier_add_pt as *const c_void);
-    add_method(bezier, "lineToPoint:", bezier_add_pt as *const c_void);
-    add_method(bezier, "closePath", noop_method as *const c_void);
-    add_method(bezier, "setLineWidth:", bezier_set_lw as *const c_void);
-    add_method(bezier, "lineWidth", bezier_lw as *const c_void);
-    add_method(bezier, "elementCount", bezier_count as *const c_void);
-    add_method(bezier, "removeAllPoints", bezier_clear as *const c_void);
-    add_method(bezier, "stroke", noop_method as *const c_void);
-    add_method(bezier, "fill", noop_method as *const c_void);
-
-    let affine = reg_class("NSAffineTransform", ns_obj);
-    add_class_method(affine, "transform", xform_new as *const c_void);
-    add_method(affine, "translateXBy:yBy:", xform_translate as *const c_void);
-    add_method(affine, "scaleBy:", xform_scale as *const c_void);
-    add_method(affine, "concat", noop_method as *const c_void);
-    add_method(affine, "invert", noop_method as *const c_void);
 
     let gfx_ctx = reg_class("NSGraphicsContext", ns_obj);
     add_class_method(gfx_ctx, "currentContext", gfx_current as *const c_void);
@@ -1564,7 +1413,7 @@ extern "C" fn layout_constraints_visual(_: *mut c_void, _: *const c_char, _: usi
         ("NSPasteboard", pasteboard),
         ("NSWorkspace", workspace),
         ("NSAppearance", appearance),
-        ("NSAlert", alert),
+        ("NSPanel", panel),
         ("NSOpenPanel", open_panel),
         ("NSSavePanel", save_panel),
         ("NSOpenGLContext", gl_context),
@@ -1572,8 +1421,6 @@ extern "C" fn layout_constraints_visual(_: *mut c_void, _: *const c_char, _: usi
         ("NSOpenGLView", gl_view_cls),
         ("NSTrackingArea", tracking_area),
         ("NSCursor", cursor),
-        ("NSBezierPath", bezier),
-        ("NSAffineTransform", affine),
         ("NSGraphicsContext", gfx_ctx),
         ("NSAttributedString", attr_str),
         ("NSMutableAttributedString", mut_attr_str),

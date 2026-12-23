@@ -52,6 +52,8 @@ pub mod protocol_table;
 pub mod std_protocols;
 pub mod calendar_overlay;
 mod sets_overlay;
+pub mod set_algebra;
+mod url_overlay;
 mod scanner_overlay;
 pub mod format_style;
 pub mod var_args;
@@ -231,6 +233,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     var_args::register_symbols(syms);
     calendar_overlay::register_symbols(syms);
     sets_overlay::register_symbols(syms);
+    url_overlay::register_symbols(syms);
     scanner_overlay::register_symbols(syms);
     format_style::register_symbols(syms);
     printing::register_symbols(syms);
@@ -266,6 +269,9 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     from_objc::register_symbols(syms);
     url_request::register_symbols(syms);
     codable::register_symbols(syms);
+    // After the types it makes option sets of.
+    set_algebra::register_symbols(syms);
+    sets_overlay::register_algebra(syms);
     observation::register_symbols(syms);
 }
 
@@ -694,8 +700,8 @@ mod tests {
         assert!(bad_url.is_null());
         let url = foundation_overlay::swift_url_init_string(stdlib::SwiftString::from_bytes(b"https://obuntu.dev/swift?ok=1"));
         assert!(!url.is_null());
-        assert_eq!(foundation_overlay::swift_url_absolute_string(url).to_utf8_string(), "https://obuntu.dev/swift?ok=1");
-        let nsurl = foundation_overlay::swift_url_bridge_to_objc(url);
+        assert_eq!(url.absolute_string(), "https://obuntu.dev/swift?ok=1");
+        let nsurl = url.nsurl;
         let url_back = foundation_overlay::swift_url_bridge_from_objc(nsurl);
         assert_eq!(url_back.absolute_string(), "https://obuntu.dev/swift?ok=1");
 
@@ -1178,9 +1184,7 @@ mod tests {
         assert_eq!(foundation_overlay::swift_url_path(doc_url).to_utf8_string(), "/Users/jordan/Library/Application Support/Sketch/Libraries");
 
         // standardizedFileURL normalizes `.` and `..`
-        let messy = foundation_overlay::swift_url_init_file_path(
-            stdlib::SwiftString::from_bytes(b"/tmp/a/b/../c/./file.txt"),
-        );
+        let messy = foundation_overlay::SwiftURL { nsurl: obuntu_abi_foundation::url::nsurl_file_path("/tmp/a/b/../c/./file.txt") };
         let mut clean = foundation_overlay::SwiftURL { nsurl: std::ptr::null_mut() };
         swiftcc::test_invoke_swiftcc(
             syms["_$s10Foundation3URLV19standardizedFileURLACvg"],

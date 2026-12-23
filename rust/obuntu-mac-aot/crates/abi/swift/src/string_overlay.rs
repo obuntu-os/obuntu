@@ -1,7 +1,7 @@
 //! Foundation Swift `StringProtocol` (`_$sSy10FoundationE*`), `String` (`_$sSS10FoundationE*`),
 //! `String.Encoding`, `String.LocalizationValue`, and `CharacterSet` overlays.
 
-use crate::foundation_overlay::{swift_url_path, SwiftData, SwiftURL};
+use crate::foundation_overlay::SwiftData;
 use crate::metadata::{
     alloc_nominal_descriptor, intern_mangled_type, MetadataResponse, NominalTypeDescriptor,
     KIND_STRUCT,
@@ -53,7 +53,7 @@ fn rd64(addr: u64) -> u64 {
 
 /// Safely read a `StringProtocol` value from an indirect pointer (`*const SwiftString`)
 /// or direct `NSString*`.
-fn read_str_proto(ptr: u64) -> String {
+pub(crate) fn read_str_proto(ptr: u64) -> String {
     if !valid_ptr(ptr) {
         return String::new();
     }
@@ -510,26 +510,19 @@ extern "C" fn body_str_init_data_enc(f: &mut SwiftFrame) {
     }
 }
 
+// String(contentsOf:encoding:): arg0 = &url, arg1 = &encoding
 extern "C" fn body_str_init_contents_url(f: &mut SwiftFrame) {
-    let url_raw = f.arg(0);
-    let nsurl = if is_objc_instance(url_raw as *const c_void) {
-        url_raw as *mut c_void
-    } else {
-        rd64(url_raw) as *mut c_void
-    };
-    let path = swift_url_path(SwiftURL { nsurl }).to_utf8_string();
     let enc = read_encoding(f.arg(1));
-    match std::fs::read(&path) {
-        Ok(bytes) => {
-            let text = decode_string(&bytes, enc)
-                .unwrap_or_else(|| String::from_utf8_lossy(&bytes).into_owned());
-            let sw = SwiftString::from_bytes(text.as_bytes());
+    let text = obuntu_abi_foundation::files::read_url(&crate::url_overlay::at(f.arg(0))).and_then(|bytes| {
+        let wrong = || obuntu_abi_objc::dispatch::objc_autorelease(obuntu_abi_foundation::extras::nserror_new("NSCocoaErrorDomain", 261, "The file couldn’t be opened using the text encoding given."));
+        decode_string(&bytes, enc).ok_or_else(wrong)
+    });
+    match text {
+        Ok(t) => {
+            let sw = SwiftString::from_bytes(t.as_bytes());
             f.ret2(sw.count_and_flags, sw.object);
         }
-        Err(_) => {
-            let sw = SwiftString::from_bytes(&[]);
-            f.ret2(sw.count_and_flags, sw.object);
-        }
+        Err(e) => f.error = crate::rt::retain(e as u64),
     }
 }
 
@@ -665,20 +658,13 @@ extern "C" fn body_sp_c_string(f: &mut SwiftFrame) {
     f.ret1(res.array_storage as u64);
 }
 
+// write(to:atomically:encoding:): arg0 = &url, arg1 = whether whole, arg2 = &encoding
 extern "C" fn body_sp_write_to_url(f: &mut SwiftFrame) {
     let s = read_str_proto(f.self_);
-    let url_raw = f.arg(0);
-    let nsurl = if is_objc_instance(url_raw as *const c_void) {
-        url_raw as *mut c_void
-    } else {
-        rd64(url_raw) as *mut c_void
-    };
-    let path = swift_url_path(SwiftURL { nsurl }).to_utf8_string();
-    let enc = read_encoding(f.arg(2));
-    if !path.is_empty() {
-        if let Some(bytes) = encode_string(&s, enc, true) {
-            let _ = std::fs::write(&path, bytes);
-        }
+    let wrong = || obuntu_abi_objc::dispatch::objc_autorelease(obuntu_abi_foundation::extras::nserror_new("NSCocoaErrorDomain", 517, "The text has characters the encoding given cannot write."));
+    let bytes = encode_string(&s, read_encoding(f.arg(2)), false).ok_or_else(wrong);
+    if let Err(e) = bytes.and_then(|b| obuntu_abi_foundation::files::write_url(&crate::url_overlay::at(f.arg(0)), &b, (f.arg(1) & 1) as usize)) {
+        f.error = crate::rt::retain(e as u64);
     }
 }
 

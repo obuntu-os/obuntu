@@ -306,17 +306,17 @@ pub fn window_rgba_snapshot(win_ptr: usize) -> Option<(u32, u32, Vec<u8>)> {
 /// Save a composited `NSWindow` frame to PPM or PNG for automated visual verification.
 pub fn save_window_screenshot(win_ptr: usize, path: &Path) -> std::io::Result<()> {
     if std::env::var_os("OBUNTU_MAC_TRACE_VIEWS").is_some() {
-        let (cv, cvc, wc, title) = windows()
+        let (root, cvc, wc, title) = windows()
             .lock()
             .ok()
-            .and_then(|m| m.get(&win_ptr).map(|w| (w.content_view, w.content_view_controller, w.window_controller, w.title.clone())))
+            .and_then(|m| m.get(&win_ptr).map(|w| (w.frame_view, w.content_view_controller, w.window_controller, w.title.clone())))
             .unwrap_or_default();
         let cname = |o: usize| -> String {
             let c = obuntu_abi_objc::runtime::object_getClass(o as *const c_void);
             if o == 0 || c.is_null() { "nil".into() } else { unsafe { std::ffi::CStr::from_ptr(obuntu_abi_objc::runtime::class_getName(c)) }.to_string_lossy().into_owned() }
         };
         eprintln!("[views] window {win_ptr:#x} {} \"{title}\" controller={} contentViewController={}:", cname(win_ptr), cname(wc), cname(cvc));
-        crate::state::dump_view_tree(cv, 1);
+        crate::state::dump_view_tree(root, 1);
     }
     let Some((w, h, rgba)) = window_rgba_snapshot(win_ptr) else {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unknown NSWindow"));

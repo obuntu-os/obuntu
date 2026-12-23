@@ -154,31 +154,6 @@ extern "C" fn str_default_cstring_encoding(_cls: *const ObjcClass, _sel: *const 
     NS_UTF8_STRING_ENCODING
 }
 
-fn write_text(obj: *const c_void, path: Option<String>, atomic: bool, err: *mut *mut c_void) -> bool {
-    let Some(path) = path else { return false };
-    let t = text(obj);
-    let res = if atomic {
-        let tmp = format!("{path}.obuntu-tmp-{}", std::process::id());
-        std::fs::write(&tmp, t.as_bytes()).and_then(|_| std::fs::rename(&tmp, &path))
-    } else {
-        std::fs::write(&path, t.as_bytes())
-    };
-    match res {
-        Ok(()) => true,
-        Err(e) => {
-            if !err.is_null() {
-                unsafe { *err = crate::extras::nserror_new("NSCocoaErrorDomain", 642, &e.to_string()) };
-            }
-            false
-        }
-    }
-}
-extern "C" fn str_write_to_file(obj: *const c_void, _sel: *const c_char, path: *const c_void, atomic: bool, _enc: usize, err: *mut *mut c_void) -> bool {
-    write_text(obj, nsstring_to_string(path), atomic, err)
-}
-extern "C" fn str_write_to_url(obj: *const c_void, _sel: *const c_char, url: *const c_void, atomic: bool, _enc: usize, err: *mut *mut c_void) -> bool {
-    write_text(obj, crate::url_date::nsurl_to_path(url), atomic, err)
-}
 
 extern "C" fn str_long_long(obj: *const c_void, _sel: *const c_char) -> i64 {
     let t = text(obj);
@@ -262,8 +237,6 @@ pub fn register() {
     add_method(s, "isAbsolutePath", str_is_absolute_path as *const c_void);
     add_method(s, "getCString:maxLength:encoding:", str_get_cstring as *const c_void);
     add_class_method(s, "defaultCStringEncoding", str_default_cstring_encoding as *const c_void);
-    add_method(s, "writeToFile:atomically:encoding:error:", str_write_to_file as *const c_void);
-    add_method(s, "writeToURL:atomically:encoding:error:", str_write_to_url as *const c_void);
     add_method(s, "longLongValue", str_long_long as *const c_void);
     add_method(s, "floatValue", str_float as *const c_void);
 

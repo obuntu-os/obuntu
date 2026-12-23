@@ -35,11 +35,13 @@ pub mod strings;
 pub mod strings_ext;
 pub mod system;
 pub mod url_components;
+pub mod url;
+pub mod files;
 pub mod url_date;
 pub mod url_session;
 pub mod user_activity;
 pub mod values;
-mod support;
+pub mod support;
 mod variadics;
 
 use std::collections::HashMap;
@@ -79,6 +81,7 @@ pub fn init_foundation_classes() {
         equality::register();
         property_list::register();
         predicate::register();
+        files::register();
     });
 }
 
@@ -1404,7 +1407,7 @@ mod tests {
         assert!(url_date::nsurl_to_path(bare).is_none());
 
         // initWithString:relativeToURL: (Spotify BNCPersistence pattern)
-        let base_file = url_date::nsurl_file_path("/tmp/spotify-base");
+        let base_file = url::url_object(url::UrlData::file("/tmp/spotify-base", true, None));
         let rel_s = strings::nsstring_from_str("BranchData/cache.dat");
         let resolved = objc_msgSend(
             bare,
@@ -1930,7 +1933,7 @@ mod tests {
 
         // 7. NSURL fileURLWithFileSystemRepresentation:isDirectory:relativeToURL:
         let url_cls = payload::get_class("NSURL") as *mut c_void;
-        let base_u = url_date::nsurl_file_path("/tmp/obuntu-base");
+        let base_u = url::url_object(url::UrlData::file("/tmp/obuntu-base", true, None));
         let rel_c = std::ffi::CString::new("sub/file.txt").unwrap();
         let fs_u = objc_msgSend(
             url_cls,

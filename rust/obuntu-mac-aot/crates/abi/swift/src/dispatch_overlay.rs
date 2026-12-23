@@ -17,7 +17,7 @@ use obuntu_abi_darwin::sync::{
     dispatch_get_main_queue, dispatch_group_enter, dispatch_group_leave, dispatch_group_wait,
     dispatch_queue_create_with_target, dispatch_retain, dispatch_resume, dispatch_semaphore_signal,
     dispatch_semaphore_wait, dispatch_source_cancel, dispatch_source_create,
-    dispatch_source_set_event_handler_f, dispatch_source_set_timer, dispatch_suspend,
+    dispatch_source_set_timer, dispatch_suspend,
     dispatch_sync_f, dispatch_time, dispatch_walltime, DispatchTimespec,
 };
 use obuntu_abi_objc::blocks::{block_copy, block_release, BlockLiteral};
@@ -665,23 +665,13 @@ extern "C" fn body_make_vnode_source(f: &mut SwiftFrame) {
     f.ret1(src as u64);
 }
 
-extern "C" fn run_source_block(ctx: *mut c_void) {
-    invoke_objc_block(ctx);
-}
-
+// Both copy the block (arg2, or nil), which stays the caller's.
 extern "C" fn body_source_set_event_handler(f: &mut SwiftFrame) {
-    let src = f.self_ as *mut c_void;
-    let block = f.arg(2) as *mut c_void;
-    if !block.is_null() {
-        let copied = block_copy(block as *const c_void);
-        obuntu_abi_darwin::sync::dispatch_set_context(src, copied);
-        dispatch_source_set_event_handler_f(src, Some(run_source_block));
-    } else {
-        dispatch_source_set_event_handler_f(src, None);
-    }
+    obuntu_abi_darwin::sync::dispatch_source_set_event_handler(f.self_ as *mut c_void, f.arg(2) as *mut c_void);
 }
-
-extern "C" fn body_source_noop(_f: &mut SwiftFrame) {}
+extern "C" fn body_source_set_cancel_handler(f: &mut SwiftFrame) {
+    obuntu_abi_darwin::sync::dispatch_source_set_cancel_handler(f.self_ as *mut c_void, f.arg(2) as *mut c_void);
+}
 
 extern "C" fn body_source_resume(f: &mut SwiftFrame) {
     dispatch_resume(f.self_ as *mut c_void);
@@ -828,7 +818,7 @@ crate::swift_entry!(obuntu_aot_dsrc_vnode, body_make_vnode_source);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_dsrc_ev, body_source_set_event_handler);
 #[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_dsrc_noop, body_source_noop);
+crate::swift_entry!(obuntu_aot_dsrc_on_cancel, body_source_set_cancel_handler);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_dsrc_resume, body_source_resume);
 #[cfg(target_arch = "x86_64")]
@@ -984,7 +974,7 @@ pub fn register_dispatch_overlay_symbols(syms: &mut HashMap<&'static str, usize>
         ("_$sSo18OS_dispatch_sourceC8DispatchE15makeTimerSource5flags5queueSo0a1_b1_C6_timer_pAbCE0F5FlagsV_So0a1_b1_I0CSgtFZ", crate::swift_entry_addr!(obuntu_aot_dsrc_timer)),
         ("_$sSo18OS_dispatch_sourceC8DispatchE26makeFileSystemObjectSource14fileDescriptor9eventMask5queueSo0a1_b1_C6_vnode_ps5Int32V_AbCE0fG5EventVSo0a1_b1_N0CSgtFZ", crate::swift_entry_addr!(obuntu_aot_dsrc_vnode)),
         ("_$sSo18OS_dispatch_sourceP8DispatchE15setEventHandler3qos5flags7handleryAC0D3QoSV_AC0D13WorkItemFlagsVyyXBSgtF", crate::swift_entry_addr!(obuntu_aot_dsrc_ev)),
-        ("_$sSo18OS_dispatch_sourceP8DispatchE16setCancelHandler3qos5flags7handleryAC0D3QoSV_AC0D13WorkItemFlagsVyyXBSgtF", crate::swift_entry_addr!(obuntu_aot_dsrc_noop)),
+        ("_$sSo18OS_dispatch_sourceP8DispatchE16setCancelHandler3qos5flags7handleryAC0D3QoSV_AC0D13WorkItemFlagsVyyXBSgtF", crate::swift_entry_addr!(obuntu_aot_dsrc_on_cancel)),
         ("_$sSo18OS_dispatch_sourceP8DispatchE6resumeyyF", crate::swift_entry_addr!(obuntu_aot_dsrc_resume)),
         ("_$sSo18OS_dispatch_sourceP8DispatchE7suspendyyF", crate::swift_entry_addr!(obuntu_aot_dsrc_suspend)),
         ("_$sSo18OS_dispatch_sourceP8DispatchE6cancelyyF", crate::swift_entry_addr!(obuntu_aot_dsrc_cancel)),

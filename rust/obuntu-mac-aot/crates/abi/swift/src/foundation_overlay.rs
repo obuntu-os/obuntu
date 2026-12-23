@@ -11,15 +11,14 @@ use crate::metadata::{
 use crate::stdlib::{swift_stdlib_random, SwiftString};
 use crate::swiftcc::SwiftFrame;
 use obuntu_abi_foundation::init_foundation_classes;
-use obuntu_abi_foundation::payload::payload_ref;
 use obuntu_abi_foundation::strings::{nsstring_from_str, nsstring_to_string};
 use obuntu_abi_foundation::url_date::{
-    nsdate_from_unix_secs, nsdate_to_unix_secs, nsurl_file_path, nsurl_from_string,
-    nsurl_to_path, UrlData,
+    nsdate_from_unix_secs, nsdate_to_unix_secs, nsurl_from_string,
+    nsurl_to_path, url_data,
 };
 use obuntu_abi_foundation::values::nsnumber_double;
 use obuntu_abi_objc::runtime::{
-    is_objc_instance, objc_getClass, objc_msgSend, objc_release, objc_retain,
+    is_objc_instance, objc_getClass, objc_msgSend, objc_retain,
 };
 use obuntu_abi_objc::selector::intern_sel;
 use std::collections::HashMap;
@@ -44,462 +43,25 @@ impl SwiftURL {
     }
 
     pub fn absolute_string(self) -> String {
-        if self.nsurl.is_null() {
-            return String::new();
-        }
-        if let Some(u) = unsafe { payload_ref::<UrlData>(self.nsurl) } {
-            return u.raw.clone();
-        }
-        let ns = objc_msgSend(self.nsurl, intern_sel("absoluteString"), 0, 0, 0, 0);
-        nsstring_to_string(ns).unwrap_or_default()
+        url_data(self.nsurl).map(|u| u.absolute()).unwrap_or_default()
     }
 }
 
-pub extern "C" fn swift_url_init_string(s: SwiftString) -> SwiftURL {
-    init_foundation_classes();
-    let raw = s.to_utf8_string();
-    if raw.is_empty() || raw.contains(' ') {
-        return SwiftURL {
-            nsurl: std::ptr::null_mut(),
-        };
-    }
-    SwiftURL {
-        nsurl: nsurl_from_string(&raw),
-    }
+// For the runtime's own use; what Swift code calls is in `url_overlay`.
+
+pub fn swift_url_init_string(s: SwiftString) -> SwiftURL {
+    let t = s.to_utf8_string();
+    SwiftURL { nsurl: if t.is_empty() { std::ptr::null_mut() } else { nsurl_from_string(&t) } }
 }
 
-pub extern "C" fn swift_url_init_file_path(path: SwiftString) -> SwiftURL {
-    init_foundation_classes();
-    let p = path.to_utf8_string();
-    SwiftURL {
-        nsurl: nsurl_file_path(&p),
-    }
+pub fn swift_url_path(url: SwiftURL) -> SwiftString {
+    SwiftString::from_bytes(nsurl_to_path(url.nsurl).unwrap_or_default().as_bytes())
 }
 
-pub extern "C" fn swift_url_init_file_path_dir(path: SwiftString, _is_dir: bool) -> SwiftURL {
-    swift_url_init_file_path(path)
+/// The value for an `NSURL`, which it keeps.
+pub fn swift_url_bridge_from_objc(nsurl: *mut c_void) -> SwiftURL {
+    SwiftURL { nsurl: objc_retain(nsurl) }
 }
-
-fn extract_url_parts(url: SwiftURL) -> Option<UrlData> {
-    if url.nsurl.is_null() {
-        return None;
-    }
-    if let Some(u) = unsafe { payload_ref::<UrlData>(url.nsurl) } {
-        return Some(u.clone());
-    }
-    if let Some(p) = nsurl_to_path(url.nsurl) {
-        return Some(UrlData {
-            raw: format!("file://{p}"),
-            scheme: "file".to_owned(),
-            host: String::new(),
-            path: p,
-            query: String::new(),
-            is_file: true,
-        });
-    }
-    None
-}
-
-fn rebuild_url_with_path(base: &UrlData, new_path: &str) -> SwiftURL {
-    init_foundation_classes();
-    if base.is_file || base.scheme.eq_ignore_ascii_case("file") || base.scheme.is_empty() {
-        return SwiftURL {
-            nsurl: nsurl_file_path(new_path),
-        };
-    }
-    let mut out = String::new();
-    out.push_str(&base.scheme);
-    out.push_str("://");
-    out.push_str(&base.host);
-    if !new_path.is_empty() && !new_path.starts_with('/') {
-        out.push('/');
-    }
-    out.push_str(new_path);
-    if !base.query.is_empty() {
-        out.push('?');
-        out.push_str(&base.query);
-    }
-    SwiftURL {
-        nsurl: nsurl_from_string(&out),
-    }
-}
-
-fn join_url_path(base_path: &str, comp: &str) -> String {
-    let part = comp.trim_start_matches('/');
-    if part.is_empty() {
-        return base_path.to_owned();
-    }
-    let trimmed = base_path.trim_end_matches('/');
-    if trimmed.is_empty() {
-        format!("/{part}")
-    } else {
-        format!("{trimmed}/{part}")
-    }
-}
-
-fn normalize_url_path(path: &str) -> String {
-    let leading_slash = path.starts_with('/');
-    let mut stack: Vec<&str> = Vec::new();
-    for seg in path.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                stack.pop();
-            }
-            other => stack.push(other),
-        }
-    }
-    let joined = stack.join("/");
-    if leading_slash {
-        format!("/{joined}")
-    } else {
-        joined
-    }
-}
-
-pub fn url_appending_path_component(url: SwiftURL, comp: &str, _is_dir: bool) -> SwiftURL {
-    init_foundation_classes();
-    let Some(parts) = extract_url_parts(url) else {
-        let p = join_url_path("", comp);
-        return SwiftURL {
-            nsurl: nsurl_file_path(&p),
-        };
-    };
-    let joined = join_url_path(&parts.path, comp);
-    rebuild_url_with_path(&parts, &joined)
-}
-
-pub fn url_deleting_last_path_component(url: SwiftURL) -> SwiftURL {
-    init_foundation_classes();
-    let Some(parts) = extract_url_parts(url) else {
-        return SwiftURL {
-            nsurl: nsurl_file_path("/"),
-        };
-    };
-    let trimmed = parts.path.trim_end_matches('/');
-    let parent = match trimmed.rfind('/') {
-        Some(0) => "/",
-        Some(idx) => &trimmed[..idx],
-        None => {
-            if parts.is_file { "/" } else { "" }
-        }
-    };
-    rebuild_url_with_path(&parts, parent)
-}
-
-pub fn url_deleting_path_extension(url: SwiftURL) -> SwiftURL {
-    init_foundation_classes();
-    let Some(parts) = extract_url_parts(url) else {
-        return url;
-    };
-    let trimmed = parts.path.trim_end_matches('/');
-    let last_slash = trimmed.rfind('/').map(|i| i + 1).unwrap_or(0);
-    let fname = &trimmed[last_slash..];
-    if let Some(dot) = fname.rfind('.') {
-        if dot > 0 {
-            let stripped = format!("{}{}", &trimmed[..last_slash], &fname[..dot]);
-            return rebuild_url_with_path(&parts, &stripped);
-        }
-    }
-    rebuild_url_with_path(&parts, &parts.path)
-}
-
-pub fn url_last_path_component_str(url: SwiftURL) -> String {
-    let Some(parts) = extract_url_parts(url) else {
-        return String::new();
-    };
-    if parts.path == "/" {
-        return "/".to_owned();
-    }
-    let trimmed = parts.path.trim_end_matches('/');
-    match trimmed.rfind('/') {
-        Some(idx) => trimmed[idx + 1..].to_owned(),
-        None => trimmed.to_owned(),
-    }
-}
-
-pub fn url_path_extension_str(url: SwiftURL) -> String {
-    let last = url_last_path_component_str(url);
-    if let Some(dot) = last.rfind('.') {
-        if dot > 0 && dot + 1 < last.len() {
-            return last[dot + 1..].to_owned();
-        }
-    }
-    String::new()
-}
-
-pub fn url_is_file(url: SwiftURL) -> bool {
-    extract_url_parts(url).is_some_and(|u| u.is_file || u.scheme.eq_ignore_ascii_case("file"))
-}
-
-pub fn url_standardized(url: SwiftURL) -> SwiftURL {
-    init_foundation_classes();
-    let Some(parts) = extract_url_parts(url) else {
-        return url;
-    };
-    let norm = normalize_url_path(&parts.path);
-    rebuild_url_with_path(&parts, &norm)
-}
-
-pub extern "C" fn swift_url_absolute_string(url: SwiftURL) -> SwiftString {
-    SwiftString::from_bytes(url.absolute_string().as_bytes())
-}
-
-pub extern "C" fn swift_url_path(url: SwiftURL) -> SwiftString {
-    if let Some(parts) = extract_url_parts(url) {
-        return SwiftString::from_bytes(parts.path.as_bytes());
-    }
-    SwiftString::from_bytes(&[])
-}
-
-pub extern "C" fn swift_url_last_path_component(url: SwiftURL) -> SwiftString {
-    let s = url_last_path_component_str(url);
-    SwiftString::from_bytes(s.as_bytes())
-}
-
-pub extern "C" fn swift_url_path_extension(url: SwiftURL) -> SwiftString {
-    let s = url_path_extension_str(url);
-    SwiftString::from_bytes(s.as_bytes())
-}
-
-pub extern "C" fn swift_url_is_file_url(url: SwiftURL) -> bool {
-    url_is_file(url)
-}
-
-pub extern "C" fn swift_url_appending_path_component(
-    url: SwiftURL,
-    comp: SwiftString,
-    is_dir: bool,
-) -> SwiftURL {
-    url_appending_path_component(url, &comp.to_utf8_string(), is_dir)
-}
-
-pub extern "C" fn swift_url_deleting_last_path_component(url: SwiftURL) -> SwiftURL {
-    url_deleting_last_path_component(url)
-}
-
-pub extern "C" fn swift_url_deleting_path_extension(url: SwiftURL) -> SwiftURL {
-    url_deleting_path_extension(url)
-}
-
-pub extern "C" fn swift_url_standardized(url: SwiftURL) -> SwiftURL {
-    url_standardized(url)
-}
-
-pub extern "C" fn swift_url_bridge_to_objc(url: SwiftURL) -> *mut c_void {
-    init_foundation_classes();
-    if !url.nsurl.is_null() && is_objc_instance(url.nsurl) {
-        objc_retain(url.nsurl);
-    }
-    url.nsurl
-}
-
-pub extern "C" fn swift_url_bridge_from_objc(nsurl: *mut c_void) -> SwiftURL {
-    init_foundation_classes();
-    if nsurl.is_null() {
-        return SwiftURL {
-            nsurl: nsurl_from_string(""),
-        };
-    }
-    if is_objc_instance(nsurl) {
-        objc_retain(nsurl);
-    }
-    SwiftURL { nsurl }
-}
-
-// --- Darwin x86_64 `swiftcc` entry points for resilient `Foundation.URL` ---
-// On x86_64 `swiftcc`, resilient `URL` methods receive `&self` / `&mut self` in `r13`
-// and write `-> URL` / `-> URL?` results indirectly through `rax` (`frame.indirect`).
-
-fn read_swift_url_self(f: &SwiftFrame) -> SwiftURL {
-    let raw = f.self_ as usize;
-    if raw >= 0x1000 && raw < 0x0000_8000_0000_0000 && (raw & 7) == 0 {
-        let ptr = raw as *mut c_void;
-        if is_objc_instance(ptr) {
-            return SwiftURL { nsurl: ptr };
-        }
-        let inner = unsafe { *(raw as *const *mut c_void) };
-        return SwiftURL { nsurl: inner };
-    }
-    let arg0 = f.arg(0) as *mut c_void;
-    if is_objc_instance(arg0) {
-        return SwiftURL { nsurl: arg0 };
-    }
-    SwiftURL {
-        nsurl: std::ptr::null_mut(),
-    }
-}
-
-fn mutate_swift_url_self(f: &SwiftFrame, new_url: SwiftURL) {
-    let raw = f.self_ as usize;
-    if raw >= 0x1000 && raw < 0x0000_8000_0000_0000 && (raw & 7) == 0 {
-        let slot = raw as *mut *mut c_void;
-        let old = unsafe { *slot };
-        if !new_url.nsurl.is_null() && is_objc_instance(new_url.nsurl) {
-            objc_retain(new_url.nsurl);
-        }
-        unsafe {
-            *slot = new_url.nsurl;
-        }
-        if !old.is_null() && old != new_url.nsurl && is_objc_instance(old) {
-            objc_release(old);
-        }
-    }
-}
-
-fn frame_swift_string(f: &SwiftFrame, idx: usize) -> SwiftString {
-    SwiftString {
-        count_and_flags: f.arg(idx),
-        object: f.arg(idx + 1),
-    }
-}
-
-extern "C" fn body_url_init_string(f: &mut SwiftFrame) {
-    let u = swift_url_init_string(frame_swift_string(f, 0));
-    f.write_indirect_u64(u.nsurl as u64);
-}
-
-extern "C" fn body_url_init_file_path(f: &mut SwiftFrame) {
-    let u = swift_url_init_file_path(frame_swift_string(f, 0));
-    f.write_indirect_u64(u.nsurl as u64);
-}
-
-extern "C" fn body_url_init_file_path_dir(f: &mut SwiftFrame) {
-    let u = swift_url_init_file_path_dir(frame_swift_string(f, 0), (f.arg(2) & 1) != 0);
-    f.write_indirect_u64(u.nsurl as u64);
-}
-
-extern "C" fn body_url_mut_append_path_dir(f: &mut SwiftFrame) {
-    let cur = read_swift_url_self(f);
-    let comp = frame_swift_string(f, 0).to_utf8_string();
-    let is_dir = (f.arg(2) & 1) != 0;
-    let next = url_appending_path_component(cur, &comp, is_dir);
-    mutate_swift_url_self(f, next);
-}
-
-extern "C" fn body_url_mut_append_path(f: &mut SwiftFrame) {
-    let cur = read_swift_url_self(f);
-    let comp = frame_swift_string(f, 0).to_utf8_string();
-    let next = url_appending_path_component(cur, &comp, false);
-    mutate_swift_url_self(f, next);
-}
-
-extern "C" fn body_url_appending_path_dir(f: &mut SwiftFrame) {
-    let cur = read_swift_url_self(f);
-    let comp = frame_swift_string(f, 0).to_utf8_string();
-    let is_dir = (f.arg(2) & 1) != 0;
-    let next = url_appending_path_component(cur, &comp, is_dir);
-    f.write_indirect_u64(next.nsurl as u64);
-}
-
-extern "C" fn body_url_appending_path(f: &mut SwiftFrame) {
-    let cur = read_swift_url_self(f);
-    let comp = frame_swift_string(f, 0).to_utf8_string();
-    let next = url_appending_path_component(cur, &comp, false);
-    f.write_indirect_u64(next.nsurl as u64);
-}
-
-extern "C" fn body_url_deleting_last(f: &mut SwiftFrame) {
-    let cur = read_swift_url_self(f);
-    let next = url_deleting_last_path_component(cur);
-    f.write_indirect_u64(next.nsurl as u64);
-}
-
-extern "C" fn body_url_mut_delete_last(f: &mut SwiftFrame) {
-    let cur = read_swift_url_self(f);
-    let next = url_deleting_last_path_component(cur);
-    mutate_swift_url_self(f, next);
-}
-
-extern "C" fn body_url_deleting_ext(f: &mut SwiftFrame) {
-    let cur = read_swift_url_self(f);
-    let next = url_deleting_path_extension(cur);
-    f.write_indirect_u64(next.nsurl as u64);
-}
-
-extern "C" fn body_url_last_comp(f: &mut SwiftFrame) {
-    let cur = read_swift_url_self(f);
-    let s = swift_url_last_path_component(cur);
-    f.ret2(s.count_and_flags, s.object);
-}
-
-extern "C" fn body_url_path_ext(f: &mut SwiftFrame) {
-    let cur = read_swift_url_self(f);
-    let s = swift_url_path_extension(cur);
-    f.ret2(s.count_and_flags, s.object);
-}
-
-extern "C" fn body_url_path(f: &mut SwiftFrame) {
-    let cur = read_swift_url_self(f);
-    let s = swift_url_path(cur);
-    f.ret2(s.count_and_flags, s.object);
-}
-
-extern "C" fn body_url_abs_string(f: &mut SwiftFrame) {
-    let cur = read_swift_url_self(f);
-    let s = swift_url_absolute_string(cur);
-    f.ret2(s.count_and_flags, s.object);
-}
-
-extern "C" fn body_url_is_file(f: &mut SwiftFrame) {
-    let cur = read_swift_url_self(f);
-    f.ret1(url_is_file(cur) as u64);
-}
-
-extern "C" fn body_url_standardized(f: &mut SwiftFrame) {
-    let cur = read_swift_url_self(f);
-    let next = url_standardized(cur);
-    f.write_indirect_u64(next.nsurl as u64);
-}
-
-extern "C" fn body_url_to_objc(f: &mut SwiftFrame) {
-    let cur = read_swift_url_self(f);
-    let ns = swift_url_bridge_to_objc(cur);
-    f.ret1(ns as u64);
-}
-
-extern "C" fn body_url_from_objc(f: &mut SwiftFrame) {
-    let ns = f.arg(0) as *mut c_void;
-    let u = swift_url_bridge_from_objc(ns);
-    f.write_indirect_u64(u.nsurl as u64);
-}
-
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_url_init_string, body_url_init_string);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_url_init_file_path, body_url_init_file_path);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_url_init_file_path_dir, body_url_init_file_path_dir);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_url_mut_append_path_dir, body_url_mut_append_path_dir);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_url_mut_append_path, body_url_mut_append_path);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_url_appending_path_dir, body_url_appending_path_dir);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_url_appending_path, body_url_appending_path);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_url_deleting_last, body_url_deleting_last);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_url_mut_delete_last, body_url_mut_delete_last);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_url_deleting_ext, body_url_deleting_ext);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_url_last_comp, body_url_last_comp);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_url_path_ext, body_url_path_ext);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_url_path, body_url_path);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_url_abs_string, body_url_abs_string);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_url_is_file, body_url_is_file);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_url_standardized, body_url_standardized);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_url_to_objc, body_url_to_objc);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_url_from_objc, body_url_from_objc);
 
 // --- Foundation.Date (8-byte f64 timeIntervalSinceReferenceDate) ---
 
@@ -938,7 +500,7 @@ static FOUNDATION_TYPES: OnceLock<FoundationTypes> = OnceLock::new();
 
 pub fn foundation_types() -> &'static FoundationTypes {
     FOUNDATION_TYPES.get_or_init(|| FoundationTypes {
-        t_url: make_fnd_ref_type("10Foundation3URLV", "URL"),
+        t_url: make_owning_type("10Foundation3URLV", "URL"),
         t_data: make_fnd_type("10Foundation4DataV", "Data", KIND_STRUCT, 16, 8),
         t_date: make_fnd_type("10Foundation4DateV", "Date", KIND_STRUCT, 8, 8),
         t_uuid: make_fnd_type("10Foundation4UUIDV", "UUID", KIND_STRUCT, 16, 8),
@@ -1026,28 +588,6 @@ pub fn register_foundation_overlay_symbols(syms: &mut HashMap<&'static str, usiz
     // Top-missing Foundation overlay method & bridge symbols
     #[cfg(target_arch = "x86_64")]
     let url_entries: &[(&'static str, usize)] = &[
-        ("_$s10Foundation3URLV6stringACSgSSh_tcfC", crate::swift_entry_addr!(obuntu_aot_url_init_string)),
-        ("_$s10Foundation3URLV6stringACSgSS_tcfC", crate::swift_entry_addr!(obuntu_aot_url_init_string)),
-        ("_$s10Foundation3URLV15fileURLWithPathACSSh_tcfC", crate::swift_entry_addr!(obuntu_aot_url_init_file_path)),
-        ("_$s10Foundation3URLV15fileURLWithPathACSS_tcfC", crate::swift_entry_addr!(obuntu_aot_url_init_file_path)),
-        ("_$s10Foundation3URLV15fileURLWithPath11isDirectoryACSSh_SbtcfC", crate::swift_entry_addr!(obuntu_aot_url_init_file_path_dir)),
-        ("_$s10Foundation3URLV15fileURLWithPath11isDirectoryACSS_SbtcfC", crate::swift_entry_addr!(obuntu_aot_url_init_file_path_dir)),
-        ("_$s10Foundation3URLV19appendPathComponent_11isDirectoryySS_SbtF", crate::swift_entry_addr!(obuntu_aot_url_mut_append_path_dir)),
-        ("_$s10Foundation3URLV19appendPathComponentyySSF", crate::swift_entry_addr!(obuntu_aot_url_mut_append_path)),
-        ("_$s10Foundation3URLV22appendingPathComponent_11isDirectoryACSS_SbtF", crate::swift_entry_addr!(obuntu_aot_url_appending_path_dir)),
-        ("_$s10Foundation3URLV22appendingPathComponentyACSSF", crate::swift_entry_addr!(obuntu_aot_url_appending_path)),
-        ("_$s10Foundation3URLV25deletingLastPathComponentACyF", crate::swift_entry_addr!(obuntu_aot_url_deleting_last)),
-        ("_$s10Foundation3URLV23deleteLastPathComponentyyF", crate::swift_entry_addr!(obuntu_aot_url_mut_delete_last)),
-        ("_$s10Foundation3URLV21deletingPathExtensionACyF", crate::swift_entry_addr!(obuntu_aot_url_deleting_ext)),
-        ("_$s10Foundation3URLV17lastPathComponentSSvg", crate::swift_entry_addr!(obuntu_aot_url_last_comp)),
-        ("_$s10Foundation3URLV13pathExtensionSSvg", crate::swift_entry_addr!(obuntu_aot_url_path_ext)),
-        ("_$s10Foundation3URLV4pathSSvg", crate::swift_entry_addr!(obuntu_aot_url_path)),
-        ("_$s10Foundation3URLV14absoluteStringSSvg", crate::swift_entry_addr!(obuntu_aot_url_abs_string)),
-        ("_$s10Foundation3URLV9isFileURLSbvg", crate::swift_entry_addr!(obuntu_aot_url_is_file)),
-        ("_$s10Foundation3URLV12standardizedACvg", crate::swift_entry_addr!(obuntu_aot_url_standardized)),
-        ("_$s10Foundation3URLV19standardizedFileURLACvg", crate::swift_entry_addr!(obuntu_aot_url_standardized)),
-        ("_$s10Foundation3URLV19_bridgeToObjectiveCSo5NSURLCyF", crate::swift_entry_addr!(obuntu_aot_url_to_objc)),
-        ("_$s10Foundation3URLV36_unconditionallyBridgeFromObjectiveCyACSo5NSURLCSgFZ", crate::swift_entry_addr!(obuntu_aot_url_from_objc)),
         ("_$s10Foundation4UUIDVACycfC", crate::swift_entry_addr!(obuntu_aot_uuid_init)),
         ("_$s10Foundation4UUIDV10uuidStringSSvg", crate::swift_entry_addr!(obuntu_aot_uuid_string)),
         ("_$s10Foundation4UUIDV2eeoiySbAC_ACtFZ", crate::swift_entry_addr!(obuntu_aot_uuid_eq)),
@@ -1055,28 +595,6 @@ pub fn register_foundation_overlay_symbols(syms: &mut HashMap<&'static str, usiz
     ];
     #[cfg(not(target_arch = "x86_64"))]
     let url_entries: &[(&'static str, usize)] = &[
-        ("_$s10Foundation3URLV6stringACSgSSh_tcfC", swift_url_init_string as *const () as usize),
-        ("_$s10Foundation3URLV6stringACSgSS_tcfC", swift_url_init_string as *const () as usize),
-        ("_$s10Foundation3URLV15fileURLWithPathACSSh_tcfC", swift_url_init_file_path as *const () as usize),
-        ("_$s10Foundation3URLV15fileURLWithPathACSS_tcfC", swift_url_init_file_path as *const () as usize),
-        ("_$s10Foundation3URLV15fileURLWithPath11isDirectoryACSSh_SbtcfC", swift_url_init_file_path_dir as *const () as usize),
-        ("_$s10Foundation3URLV15fileURLWithPath11isDirectoryACSS_SbtcfC", swift_url_init_file_path_dir as *const () as usize),
-        ("_$s10Foundation3URLV19appendPathComponent_11isDirectoryySS_SbtF", swift_url_appending_path_component as *const () as usize),
-        ("_$s10Foundation3URLV19appendPathComponentyySSF", swift_url_appending_path_component as *const () as usize),
-        ("_$s10Foundation3URLV22appendingPathComponent_11isDirectoryACSS_SbtF", swift_url_appending_path_component as *const () as usize),
-        ("_$s10Foundation3URLV22appendingPathComponentyACSSF", swift_url_appending_path_component as *const () as usize),
-        ("_$s10Foundation3URLV25deletingLastPathComponentACyF", swift_url_deleting_last_path_component as *const () as usize),
-        ("_$s10Foundation3URLV23deleteLastPathComponentyyF", swift_url_deleting_last_path_component as *const () as usize),
-        ("_$s10Foundation3URLV21deletingPathExtensionACyF", swift_url_deleting_path_extension as *const () as usize),
-        ("_$s10Foundation3URLV17lastPathComponentSSvg", swift_url_last_path_component as *const () as usize),
-        ("_$s10Foundation3URLV13pathExtensionSSvg", swift_url_path_extension as *const () as usize),
-        ("_$s10Foundation3URLV4pathSSvg", swift_url_path as *const () as usize),
-        ("_$s10Foundation3URLV14absoluteStringSSvg", swift_url_absolute_string as *const () as usize),
-        ("_$s10Foundation3URLV9isFileURLSbvg", swift_url_is_file_url as *const () as usize),
-        ("_$s10Foundation3URLV12standardizedACvg", swift_url_standardized as *const () as usize),
-        ("_$s10Foundation3URLV19standardizedFileURLACvg", swift_url_standardized as *const () as usize),
-        ("_$s10Foundation3URLV19_bridgeToObjectiveCSo5NSURLCyF", swift_url_bridge_to_objc as *const () as usize),
-        ("_$s10Foundation3URLV36_unconditionallyBridgeFromObjectiveCyACSo5NSURLCSgFZ", swift_url_bridge_from_objc as *const () as usize),
         ("_$s10Foundation4UUIDVACycfC", swift_uuid_init as *const () as usize),
         ("_$s10Foundation4UUIDV10uuidStringSSvg", swift_uuid_string as *const () as usize),
         ("_$s10Foundation4UUIDV2eeoiySbAC_ACtFZ", swift_uuid_eq as *const () as usize),

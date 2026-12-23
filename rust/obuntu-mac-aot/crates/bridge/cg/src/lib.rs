@@ -11,6 +11,7 @@ pub mod cg_drawing;
 pub mod cg_extra;
 pub mod cg_path;
 pub mod cg_pdf;
+mod blend;
 pub mod context;
 pub mod glyphs;
 pub mod input_state;
@@ -142,7 +143,7 @@ pub extern "C" fn cg_context_clip_to_rect(ctx: *mut c_void, rect: CGRect) { if !
 
 pub extern "C" fn cg_context_draw_image(ctx: *mut c_void, rect: CGRect, img: *const c_void) {
     if !ctx.is_null() && !img.is_null() {
-        unsafe { (*(ctx as *mut CGContext)).draw_image(rect, &*(img as *const CGImage)); }
+        unsafe { (*(ctx as *mut CGContext)).draw_image_from_foot(rect, &*(img as *const CGImage)); }
     }
 }
 

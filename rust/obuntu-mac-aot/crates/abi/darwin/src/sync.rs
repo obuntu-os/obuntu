@@ -556,6 +556,17 @@ fn trace_dispatch() -> bool {
     *ON.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_DISPATCH").is_some())
 }
 
+/// Runs `f` on the main queue, later.
+pub fn on_main_queue(f: impl FnOnce() + Send + 'static) {
+    type Job = Box<dyn FnOnce() + Send>;
+    extern "C" fn run(job: *mut c_void) {
+        let job = unsafe { Box::from_raw(job as *mut Job) };
+        job();
+    }
+    let job: Job = Box::new(f);
+    dispatch_async_f(dispatch_get_main_queue(), Box::into_raw(Box::new(job)) as *mut c_void, run);
+}
+
 pub extern "C" fn dispatch_async_f(queue: *mut c_void, context: *mut c_void, work: extern "C" fn(*mut c_void)) {
     if is_main_queue(queue) {
         crate::runloop::cf_runloop_enqueue_main_fn(context, work);

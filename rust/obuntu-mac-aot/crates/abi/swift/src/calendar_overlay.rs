@@ -453,7 +453,7 @@ functions! {
     obuntu_aot_component_raw_hash_w, w_raw_hash, [], |f| f.ret1(crate::hasher::hash_u64(f.arg(0), unit(f.self_)));
 }
 
-fn string_array(array: u64) -> u64 {
+pub(crate) fn string_array(array: u64) -> u64 {
     let items = obuntu_abi_foundation::collections::nsarray_to_vec(array as *const c_void).unwrap_or_default();
     strings(&items.into_iter().filter_map(|i| text_of(i as u64)).collect::<Vec<_>>())
 }

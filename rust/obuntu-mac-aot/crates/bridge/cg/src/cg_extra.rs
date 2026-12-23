@@ -502,44 +502,35 @@ pub extern "C" fn cg_context_replace_path_with_stroked_path(ctx: *mut c_void) {
     }
 }
 
-pub extern "C" fn cg_context_clip_to_mask(ctx: *mut c_void, rect: CGRect, _mask: *const c_void) {
+pub extern "C" fn cg_context_clip_to_mask(ctx: *mut c_void, rect: CGRect, mask: *const c_void) {
     if !ctx.is_null() {
-        unsafe { (*(ctx as *mut CGContext)).clip_to_mask(rect); }
+        let c = unsafe { &mut *(ctx as *mut CGContext) };
+        match unsafe { (mask as *const CGImage).as_ref() } {
+            Some(m) => c.clip_to_image(rect, m),
+            None => c.clip_to_rect(rect),
+        }
     }
 }
 
-pub extern "C" fn cg_context_draw_linear_gradient(
-    ctx: *mut c_void,
-    _gradient: *const c_void,
-    start_point: CGPoint,
-    end_point: CGPoint,
-    options: u32,
-) {
-    if ctx.is_null() {
-        return;
+pub extern "C" fn cg_context_draw_linear_gradient(ctx: *mut c_void, gradient: *const c_void, start: CGPoint, end: CGPoint, options: u32) {
+    if !ctx.is_null() {
+        unsafe { (*(ctx as *mut CGContext)).draw_linear_stops(start, end, &crate::cg_drawing::gradient_stops(gradient), options) };
     }
-    let c = unsafe { &mut *(ctx as *mut CGContext) };
-    let c0 = c.gstate.fill_color;
-    let c1 = c.gstate.stroke_color;
-    c.draw_linear_gradient(start_point, end_point, c0, c1, options);
 }
 
 pub extern "C" fn cg_context_draw_radial_gradient(
     ctx: *mut c_void,
-    _gradient: *const c_void,
+    gradient: *const c_void,
     start_center: CGPoint,
     start_radius: f64,
     end_center: CGPoint,
     end_radius: f64,
     options: u32,
 ) {
-    if ctx.is_null() {
-        return;
+    if !ctx.is_null() {
+        let stops = crate::cg_drawing::gradient_stops(gradient);
+        unsafe { (*(ctx as *mut CGContext)).draw_radial_stops((start_center, start_radius), (end_center, end_radius), &stops, options) };
     }
-    let c = unsafe { &mut *(ctx as *mut CGContext) };
-    let c0 = c.gstate.fill_color;
-    let c1 = c.gstate.stroke_color;
-    c.draw_radial_gradient(start_center, start_radius, end_center, end_radius, c0, c1, options);
 }
 
 // --- CGImage & ImageIO (CGImageSource) ---

@@ -204,9 +204,10 @@ pub fn with_keypath_value<R>(kp: usize, value_type: usize, src: usize, f: impl F
     };
     crate::swift::release_object(env[0]);
     if !written && crate::trace() {
-        let pattern = unsafe { (*(kp as *const obuntu_abi_swift::cast::SwiftKeyPathObject)).pattern } as usize;
-        let words: Vec<String> = (0..10).map(|i| format!("{:08x}", unsafe { *((pattern + i * 4) as *const u32) })).collect();
-        eprintln!("[swiftui] environment key path {kp:#x} could not be written (pattern {pattern:#x}: {})", words.join(" "));
+        let pattern = if kp < 0x1000 { 0 } else { unsafe { (*(kp as *const obuntu_abi_swift::cast::SwiftKeyPathObject)).pattern as usize } };
+        // A key path made at run time has no pattern to show.
+        let words: Vec<String> = (0..if pattern < 0x1000 { 0 } else { 10 }).map(|i| format!("{:08x}", unsafe { *((pattern + i * 4) as *const u32) })).collect();
+        eprintln!("[swiftui] environment key path {kp:#x} to a {} could not be written (pattern {pattern:#x}: {})", obuntu_abi_swift::rt::type_name(value_type as u64), words.join(" "));
     }
     let (nb, nc) = (builtin.len(), custom.len());
     OVERRIDES.with(|o| o.borrow_mut().extend(builtin));

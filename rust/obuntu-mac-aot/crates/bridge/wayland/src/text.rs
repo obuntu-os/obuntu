@@ -143,7 +143,9 @@ impl TextEngine {
         if self.fc_lib.is_null() {
             return None;
         }
-        let mapped = match family {
+        // A style can follow the family's name, as in "SF Pro:bold".
+        let (name, style) = family.split_at(family.find(':').unwrap_or(family.len()));
+        let mapped = match name {
             "SF Pro" | "SF Pro Text" | "SF Pro Display" | ".AppleSystemUIFont" | "Helvetica" | "Helvetica Neue" => "sans-serif",
             "SF Mono" | "Menlo" | "Monaco" | "Courier" => "monospace",
             other => other,
@@ -161,7 +163,7 @@ impl TextEngine {
 
             let cfg = fc_init();
             if cfg.is_null() { return None; }
-            let cname = CString::new(mapped).ok()?;
+            let cname = CString::new(format!("{mapped}{style}")).ok()?;
             let pat = fc_name_parse(cname.as_ptr());
             if pat.is_null() {
                 fc_cfg_destroy(cfg);

@@ -444,6 +444,25 @@ fn pump_events_once(app: *mut c_void, wait: f64) {
     }
 }
 
+/// Lets the app work for up to `wait` seconds.
+pub(crate) fn turn_app(wait: f64) {
+    pump_events_once(crate::app::shared_application(), wait);
+}
+
+/// Whether a window takes no clicks or keys for now: it waits for a sheet, or another window
+/// has the app to itself.
+pub(crate) fn is_waiting(win: *mut c_void) -> bool {
+    if crate::sheets::attached(win as usize) != 0 {
+        return true;
+    }
+    let modal = modal_stack().lock().unwrap().last().map_or(0, |s| s.window);
+    if modal == 0 || modal == win as usize {
+        return false;
+    }
+    let yes = |o: *mut c_void, m: &str| responds(o, intern_sel(m)) && send(o, m, 0) as usize & 0xff != 0;
+    !yes(win, "worksWhenModal") && send(win, "sheetParent", 0) as usize != modal
+}
+
 /// `-runModalForWindow:`: shows the window and runs events until `-stopModal`,
 /// `-abortModal` or `-stopModalWithCode:`; returns that code.
 extern "C" fn app_run_modal_for_window(app: *mut c_void, sel: *const c_char, win: *mut c_void) -> isize {

@@ -1,5 +1,6 @@
 //! Running other programs: `NSTask`, `NSPipe` and `NSFileHandle`.
 
+use crate::files::problem;
 use crate::support::*;
 use crate::values::{nsdata_from_bytes, nsdata_to_vec};
 use obuntu_abi_darwin::gs_tls::spawn_named;
@@ -48,17 +49,6 @@ fn retry(mut f: impl FnMut() -> isize) -> Result<usize, Error> {
             }
         }
     }
-}
-/// Cocoa's error for a failed file operation, with the system's underneath.
-fn problem(e: &Error, path: Option<&str>, writing: bool) -> Id {
-    let code = match e.kind() {
-        ErrorKind::NotFound => 4,
-        ErrorKind::PermissionDenied => if writing { 513 } else { 257 },
-        ErrorKind::StorageFull => 640,
-        _ => if writing { 512 } else { 256 },
-    };
-    let what = path.map_or(String::new(), |p| format!("“{p}”: "));
-    objc_autorelease(crate::extras::nserror_new("NSCocoaErrorDomain", code, &format!("{what}{e}")))
 }
 /// Tells the caller about a failure through its `NSError **`.
 fn report<T>(r: Result<T, Error>, error: *mut Id, writing: bool) -> Option<T> {
@@ -785,7 +775,7 @@ mod tests {
         send(t, "setLaunchPath:", &[text("/no/such/program") as usize]);
         let mut error = NIL;
         assert!(!asks(t, "launchAndReturnError:", &[&mut error as *mut Id as usize]));
-        assert_eq!(send(error, "code", &[]) as usize, 4);
+        assert_eq!(send(error, "code", &[]) as usize, 260);
     }
 
     #[test]

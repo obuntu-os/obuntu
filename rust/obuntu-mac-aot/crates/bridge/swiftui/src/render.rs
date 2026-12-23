@@ -128,7 +128,7 @@ fn fill_paint(ctx: &mut CGContext, r: &Rect, shape: ShapeKind, paint: &Paint) {
         if stops.len() >= 2 {
             ctx.save_gstate();
             path(ctx, &outline(r, shape));
-            ctx.clip_current_path();
+            ctx.clip_current_path(obuntu_bridge_cg::raster::FillRule::NonZero);
             // Two colours at a time: each pair of stops covers its share of the axis.
             let (x0, y0) = (r.x + r.w * start.0, r.y + r.h * start.1);
             let (x1, y1) = (r.x + r.w * end.0, r.y + r.h * end.1);
@@ -145,7 +145,7 @@ fn fill_paint(ctx: &mut CGContext, r: &Rect, shape: ShapeKind, paint: &Paint) {
         if stops.len() >= 2 {
             ctx.save_gstate();
             path(ctx, &outline(r, shape));
-            ctx.clip_current_path();
+            ctx.clip_current_path(obuntu_bridge_cg::raster::FillRule::NonZero);
             let c = obuntu_bridge_cg::CGPoint { x: r.x + r.w * center.0, y: r.y + r.h * center.1 };
             let radius = |t: f64| start_radius + (end_radius - start_radius) * t;
             for (i, pair) in stops.windows(2).enumerate() {
@@ -160,7 +160,7 @@ fn fill_paint(ctx: &mut CGContext, r: &Rect, shape: ShapeKind, paint: &Paint) {
         if !stops.is_empty() {
             ctx.save_gstate();
             path(ctx, &outline(r, shape));
-            ctx.clip_current_path();
+            ctx.clip_current_path(obuntu_bridge_cg::raster::FillRule::NonZero);
             let c = obuntu_bridge_cg::CGPoint { x: r.x + r.w * center.0, y: r.y + r.h * center.1 };
             let resolved: Vec<([f32; 4], f64)> = stops.iter().map(|(p, l)| (resolve(p), *l)).collect();
             ctx.draw_conic_gradient(c, *start, *end, &resolved);
@@ -250,7 +250,7 @@ pub fn draw(ctx: &mut CGContext, items: &[Item]) {
                     ctx.clip_to_rect(cg(rect));
                 } else {
                     path(ctx, &outline(rect, *shape));
-                    ctx.clip_current_path();
+                    ctx.clip_current_path(obuntu_bridge_cg::raster::FillRule::NonZero);
                 }
             }
             Item::PushOpacity(o) => {
@@ -288,7 +288,7 @@ pub fn draw(ctx: &mut CGContext, items: &[Item]) {
 fn draw_masked(ctx: &mut CGContext, content: &[Item], mask: &[Item]) {
     let layer = |items: &[Item]| {
         let mut l = CGContext::new(ctx.width, ctx.height);
-        l.gstate = ctx.gstate;
+        l.gstate = ctx.gstate.clone();
         l.gstate.alpha = 1.0;
         draw(&mut l, items);
         l
@@ -313,7 +313,7 @@ fn draw_masked(ctx: &mut CGContext, content: &[Item], mask: &[Item]) {
 fn draw_filtered(ctx: &mut CGContext, content: &[Item], filter: &crate::model::ColorFilter) {
     use crate::model::ColorFilter as F;
     let mut layer = CGContext::new(ctx.width, ctx.height);
-    layer.gstate = ctx.gstate;
+    layer.gstate = ctx.gstate.clone();
     layer.gstate.alpha = 1.0;
     draw(&mut layer, content);
     const LUM: [f32; 3] = [0.2126, 0.7152, 0.0722];
@@ -362,7 +362,7 @@ fn draw_filtered(ctx: &mut CGContext, content: &[Item], filter: &crate::model::C
 /// (W3C compositing formulas, non-premultiplied source over the blended colour).
 fn draw_blended(ctx: &mut CGContext, content: &[Item], mode: u8) {
     let mut layer = CGContext::new(ctx.width, ctx.height);
-    layer.gstate = ctx.gstate;
+    layer.gstate = ctx.gstate.clone();
     layer.gstate.alpha = 1.0;
     draw(&mut layer, content);
     let lp = layer.pixels().to_vec();

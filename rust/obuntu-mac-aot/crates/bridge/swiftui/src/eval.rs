@@ -140,7 +140,7 @@ impl Evaluator {
     fn eval_inner(&mut self, ptr: usize, meta: usize) -> Node {
         if metadata_kind(meta as *const c_void) == KIND_OPTIONAL {
             let wrapped = arg(meta, 0);
-            return if value_enum_tag_single_payload(meta as *const c_void, ptr as *const u8, 1) == 0 {
+            return if value_enum_tag_single_payload(wrapped as *const c_void, ptr as *const u8, 1) == 0 {
                 self.child(0, |e| e.eval(ptr, wrapped))
             } else {
                 Node::Empty
@@ -676,6 +676,26 @@ mod watched_tests {
         SEEN.store(at(0) * 100 + at(1), Ordering::SeqCst);
     }
     obuntu_abi_swift::swift_entry!(obuntu_sui_test_change_action, action);
+
+    /// What `if shown { Text("…").padding() }` makes: a view, or nothing.
+    #[test]
+    fn an_if_without_an_else_shows_its_view_only_when_true() {
+        use obuntu_abi_swift::rt::{optional_of, store_nil};
+        crate::init();
+        let text = crate::types::meta(crate::core_types::TEXT);
+        let padded = crate::types::generic(MODIFIED, &[text, crate::types::meta(PADDING)]) as u64;
+        let words = Box::leak(Box::new([0x55u64; 32]));
+        let p = words.as_mut_ptr() as u64;
+        store_nil(padded, p, true);
+        let shown = |p: u64| !matches!(Evaluator::new(0).eval(p as usize, optional_of(padded) as usize), Node::Empty);
+        assert!(!shown(p));
+        // "a", with no further parts, and no padding at any edge.
+        words.fill(0);
+        words[0] = 0x61;
+        words[1] = 0xe100_0000_0000_0000;
+        words[3] = obuntu_abi_swift::stdlib::empty_array_storage_ptr() as u64;
+        assert!(shown(p));
+    }
 
     #[test]
     fn an_action_runs_when_the_value_changed() {

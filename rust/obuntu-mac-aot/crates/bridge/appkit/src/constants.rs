@@ -1,13 +1,12 @@
 //! AppKit/Cocoa data constants, `NSString *const` globals, and geometry/runtime helpers.
 
-use crate::extra_classes::current_graphics_cg_context;
 use crate::state::extract_string;
 use obuntu_abi_foundation::collections::nsarray_from_vec;
 use obuntu_abi_foundation::init_foundation_classes;
 use obuntu_abi_foundation::strings::nsstring_from_str;
 use obuntu_abi_objc::runtime::{class_getName, objc_getClass, objc_release, ObjcClass};
 use obuntu_abi_objc::selector::{intern_sel, sel_getName};
-use obuntu_bridge_cg::{CGContext, CGPoint, CGRect, CGSize};
+use obuntu_bridge_cg::{CGPoint, CGRect, CGSize};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -60,15 +59,6 @@ pub extern "C" fn ns_inset_rect(rect: CGRect, dx: f64, dy: f64) -> CGRect {
         NS_ZERO_RECT
     } else {
         CGRect::new(rect.origin.x + dx, rect.origin.y + dy, w, h)
-    }
-}
-
-pub extern "C" fn ns_rect_fill(rect: CGRect) {
-    let cg = current_graphics_cg_context();
-    if !cg.is_null() {
-        unsafe {
-            (&mut *(cg as *mut CGContext)).fill_rect(rect);
-        }
     }
 }
 
@@ -419,7 +409,7 @@ pub fn register_constant_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.extend(crate::keyboard_layout::symbols());
     syms.insert("_UAZoomEnabled", carbon_ua_zoom_enabled as *const () as usize);
     syms.insert("_UAZoomChangeFocus", carbon_ua_zoom_change_focus as *const () as usize);
-    let entries: [(&'static str, usize); 26] = [
+    let entries: [(&'static str, usize); 25] = [
         ("_NSZeroPoint", (&NS_ZERO_POINT as *const CGPoint) as usize),
         ("_NSZeroRect", (&NS_ZERO_RECT as *const CGRect) as usize),
         ("_NSZeroSize", (&NS_ZERO_SIZE as *const CGSize) as usize),
@@ -446,7 +436,6 @@ pub fn register_constant_symbols(syms: &mut HashMap<&'static str, usize>) {
             ns_accessibility_unignored_children as *const () as usize,
         ),
         ("_NSInsetRect", ns_inset_rect as *const () as usize),
-        ("_NSRectFill", ns_rect_fill as *const () as usize),
         (
             "_NSSearchPathForDirectoriesInDomains",
             ns_search_path_for_directories_in_domains as *const () as usize,

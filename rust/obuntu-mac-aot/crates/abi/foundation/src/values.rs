@@ -213,20 +213,8 @@ pub fn nsdata_to_vec(obj: *const c_void) -> Option<Vec<u8>> {
 extern "C" fn data_cls_empty(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     alloc_with_payload(cls, DataPayload::default())
 }
-extern "C" fn data_cls_with_bytes(cls: *const ObjcClass, _sel: *const c_char, ptr: *const u8, len: usize) -> *mut c_void {
-    let bytes = if ptr.is_null() || len == 0 {
-        Vec::new()
-    } else {
-        unsafe { std::slice::from_raw_parts(ptr, len).to_vec() }
-    };
-    alloc_with_payload(cls, DataPayload(Mutex::new(bytes)))
-}
 extern "C" fn data_cls_with_length(cls: *const ObjcClass, _sel: *const c_char, len: usize) -> *mut c_void {
     alloc_with_payload(cls, DataPayload(Mutex::new(vec![0u8; len])))
-}
-extern "C" fn data_cls_from_file(cls: *const ObjcClass, _sel: *const c_char, path_obj: *const c_void) -> *mut c_void {
-    let Some(path) = nsstring_to_string(path_obj) else { return std::ptr::null_mut() };
-    std::fs::read(&path).ok().map(|b| alloc_with_payload(cls, DataPayload(Mutex::new(b)))).unwrap_or(std::ptr::null_mut())
 }
 extern "C" fn data_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     let _ = unsafe { payload_init_if_null::<DataPayload>(obj) };
@@ -333,76 +321,9 @@ fn decode_base64(input: &str) -> Vec<u8> {
     out
 }
 
-extern "C" fn data_init_with_bytes(_obj: *mut c_void, _sel: *const c_char, ptr: *const u8, len: usize) -> *mut c_void {
-    if ptr.is_null() || len == 0 { return nsdata_from_bytes(&[]); }
-    nsdata_from_bytes(unsafe { std::slice::from_raw_parts(ptr, len) })
-}
 extern "C" fn data_init_base64(_obj: *mut c_void, _sel: *const c_char, s: *const c_void, _opts: usize) -> *mut c_void {
     let Some(text) = nsstring_to_string(s) else { return std::ptr::null_mut(); };
     nsdata_from_bytes(&decode_base64(&text))
-}
-extern "C" fn data_cls_from_url(_cls: *const ObjcClass, _sel: *const c_char, url: *const c_void) -> *mut c_void {
-    let Some(path) = crate::url_date::nsurl_to_path(url) else { return std::ptr::null_mut(); };
-    match std::fs::read(&path) {
-        Ok(b) => nsdata_from_bytes(&b),
-        Err(_) => std::ptr::null_mut(),
-    }
-}
-extern "C" fn data_cls_from_url_opts_err(
-    _cls: *const ObjcClass,
-    _sel: *const c_char,
-    url: *const c_void,
-    _opts: usize,
-    err_out: *mut *mut c_void,
-) -> *mut c_void {
-    if !err_out.is_null() {
-        unsafe { *err_out = std::ptr::null_mut(); }
-    }
-    let Some(path) = crate::url_date::nsurl_to_path(url) else {
-        if !err_out.is_null() {
-            unsafe { *err_out = crate::extras::nserror_new("NSCocoaErrorDomain", 260, "Invalid file URL"); }
-        }
-        return std::ptr::null_mut();
-    };
-    match std::fs::read(&path) {
-        Ok(b) => nsdata_from_bytes(&b),
-        Err(e) => {
-            if !err_out.is_null() {
-                unsafe { *err_out = crate::extras::nserror_new("NSCocoaErrorDomain", 260, &e.to_string()); }
-            }
-            std::ptr::null_mut()
-        }
-    }
-}
-extern "C" fn data_cls_from_file_opts_err(
-    _cls: *const ObjcClass,
-    _sel: *const c_char,
-    path_obj: *const c_void,
-    _opts: usize,
-    err_out: *mut *mut c_void,
-) -> *mut c_void {
-    if !err_out.is_null() {
-        unsafe { *err_out = std::ptr::null_mut(); }
-    }
-    let Some(path) = nsstring_to_string(path_obj) else {
-        if !err_out.is_null() {
-            unsafe { *err_out = crate::extras::nserror_new("NSCocoaErrorDomain", 260, "Invalid file path"); }
-        }
-        return std::ptr::null_mut();
-    };
-    match std::fs::read(&path) {
-        Ok(b) => nsdata_from_bytes(&b),
-        Err(e) => {
-            if !err_out.is_null() {
-                unsafe { *err_out = crate::extras::nserror_new("NSCocoaErrorDomain", 260, &e.to_string()); }
-            }
-            std::ptr::null_mut()
-        }
-    }
-}
-extern "C" fn data_write_to_file(obj: *const c_void, _sel: *const c_char, path_obj: *const c_void, _atomic: bool) -> bool {
-    let (Some(bytes), Some(path)) = (nsdata_to_vec(obj), nsstring_to_string(path_obj)) else { return false };
-    std::fs::write(&path, &bytes).is_ok()
 }
 
 pub fn register_value_classes() {
@@ -453,19 +374,8 @@ pub fn register_value_classes() {
 
     let data = define_class::<DataPayload>("NSData", std::ptr::null());
     add_class_method(data, "data", data_cls_empty as *const c_void);
-    add_class_method(data, "dataWithBytes:length:", data_cls_with_bytes as *const c_void);
-    add_class_method(data, "dataWithContentsOfFile:", data_cls_from_file as *const c_void);
-    add_class_method(data, "dataWithContentsOfFile:options:error:", data_cls_from_file_opts_err as *const c_void);
-    add_class_method(data, "dataWithContentsOfURL:", data_cls_from_url as *const c_void);
-    add_class_method(data, "dataWithContentsOfURL:options:error:", data_cls_from_url_opts_err as *const c_void);
     add_method(data, "init", data_init as *const c_void);
-    add_method(data, "initWithBytes:length:", data_init_with_bytes as *const c_void);
-    add_method(data, "initWithBytesNoCopy:length:freeWhenDone:", data_init_with_bytes as *const c_void);
     add_method(data, "initWithBase64EncodedString:options:", data_init_base64 as *const c_void);
-    add_method(data, "initWithContentsOfFile:", data_cls_from_file as *const c_void);
-    add_method(data, "initWithContentsOfFile:options:error:", data_cls_from_file_opts_err as *const c_void);
-    add_method(data, "initWithContentsOfURL:", data_cls_from_url as *const c_void);
-    add_method(data, "initWithContentsOfURL:options:error:", data_cls_from_url_opts_err as *const c_void);
     add_method(data, "bytes", data_bytes as *const c_void);
     add_method(data, "getBytes:", data_get_bytes_all as *const c_void);
     add_method(data, "getBytes:length:", data_get_bytes_len as *const c_void);
@@ -474,7 +384,6 @@ pub fn register_value_classes() {
     add_method(data, "length", data_length as *const c_void);
     add_method(data, "isEqualToData:", data_is_equal as *const c_void);
     add_method(data, "isEqual:", data_is_equal as *const c_void);
-    add_method(data, "writeToFile:atomically:", data_write_to_file as *const c_void);
     let _ = NS_DATA_CLS.set(data as usize);
 
     add_method(data, "copyWithZone:", data_copy as *const c_void);

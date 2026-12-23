@@ -864,47 +864,21 @@ extern "C" fn body_data_base64_decode(f: &mut SwiftFrame) {
 #[cfg(target_arch = "x86_64")]
 extern "C" fn body_data_contents_of_url(f: &mut SwiftFrame) {
     // init(contentsOf url: URL, options:) throws -> Data
-    let url_raw = f.arg(0);
-    let nsurl = if obuntu_abi_objc::runtime::is_objc_instance(url_raw as *const c_void) {
-        url_raw as *mut c_void
-    } else if valid_ptr(url_raw) {
-        unsafe { *(url_raw as *const *mut c_void) }
-    } else {
-        std::ptr::null_mut()
-    };
-    let path = crate::foundation_overlay::swift_url_path(crate::foundation_overlay::SwiftURL { nsurl })
-        .to_utf8_string();
-    match std::fs::read(&path) {
+    match obuntu_abi_foundation::files::read_url(&crate::url_overlay::at(f.arg(0))) {
         Ok(bytes) => {
             let d = SwiftData::from_bytes(&bytes);
             f.ret2(d.w0, d.w1);
         }
-        Err(_) => {
-            let empty = SwiftData::empty();
-            f.ret2(empty.w0, empty.w1);
-        }
+        Err(e) => f.error = crate::rt::retain(e as u64),
     }
 }
 
 #[cfg(target_arch = "x86_64")]
 extern "C" fn body_data_write_to_url(f: &mut SwiftFrame) {
     // write(to url: URL (arg0), options: arg1), self = (arg2, arg3)
-    let url_raw = f.arg(0);
-    let nsurl = if obuntu_abi_objc::runtime::is_objc_instance(url_raw as *const c_void) {
-        url_raw as *mut c_void
-    } else if valid_ptr(url_raw) {
-        unsafe { *(url_raw as *const *mut c_void) }
-    } else {
-        std::ptr::null_mut()
-    };
-    let path = crate::foundation_overlay::swift_url_path(crate::foundation_overlay::SwiftURL { nsurl })
-        .to_utf8_string();
-    let d = SwiftData {
-        w0: f.arg(2),
-        w1: f.arg(3),
-    };
-    if !path.is_empty() {
-        let _ = std::fs::write(&path, d.to_vec());
+    let d = SwiftData { w0: f.arg(2), w1: f.arg(3) };
+    if let Err(e) = obuntu_abi_foundation::files::write_url(&crate::url_overlay::at(f.arg(0)), &d.to_vec(), f.arg(1) as usize) {
+        f.error = crate::rt::retain(e as u64);
     }
 }
 

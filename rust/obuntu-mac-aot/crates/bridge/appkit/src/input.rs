@@ -621,6 +621,13 @@ fn mouse_selectors(ty: usize) -> Option<&'static str> {
 extern "C" fn win_send_event(win: *mut c_void, _: *const c_char, ev: *mut c_void) {
     let ty = crate::events::event_type(ev);
     let Some(sel) = mouse_selectors(ty) else { return };
+    if matches!(ty, KEY_DOWN | LEFT_MOUSE_DOWN | RIGHT_MOUSE_DOWN | OTHER_MOUSE_DOWN) && crate::appkit_ext::is_waiting(win) {
+        let sheet = crate::sheets::attached(win as usize);
+        if sheet != 0 {
+            send(sheet as *mut c_void, "makeKeyAndOrderFront:", 0);
+        }
+        return crate::extra_classes::beep();
+    }
     match ty {
         KEY_DOWN if offers_key_equivalent(win, ev) && view_perform_key_equivalent_in(win, ev) => {}
         KEY_DOWN | KEY_UP | FLAGS_CHANGED => {

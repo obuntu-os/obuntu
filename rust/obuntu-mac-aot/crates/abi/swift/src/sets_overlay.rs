@@ -3,12 +3,13 @@
 //! Each value is a reference to the Objective-C object it is bridged to, changed in place when
 //! no other value shares it. An `IndexSet.Index` is the index it stands for.
 //!
-//! Not provided: `SetAlgebra` for these types, and slices of index sets.
+//! Not provided: slices of index sets.
 
 use crate::calendar_overlay::{class, give, give_string, send, string, text_of};
 use crate::conformance;
 use crate::metadata::{self, MetadataResponse, KIND_STRUCT};
 use crate::rt::*;
+use crate::set_algebra::{register_members, Members};
 use crate::stdlib_collections::slot;
 use crate::swiftcc::SwiftFrame;
 use obuntu_abi_foundation::charset::{self, Characters};
@@ -502,6 +503,77 @@ fn iterator_of(c: u64) -> u64 {
     crate::gtype::instantiate(indexing_iterator(), &[c])
 }
 
+impl Members for Characters {
+    const SIZE: u64 = 4;
+    fn at(p: u64) -> Self {
+        set_at(p)
+    }
+    fn put(self, p: u64) {
+        wr64(p, retain(charset::new_character_set(self) as u64));
+    }
+    fn one(c: u64) -> Self {
+        Characters::of_range(c as usize, c as usize + 1)
+    }
+    fn has(&self, c: u64) -> bool {
+        self.contains(c as u32)
+    }
+    fn with(&self, other: &Self) -> Self {
+        self.union(other)
+    }
+    fn without(&self, other: &Self) -> Self {
+        self.subtracting(other)
+    }
+    fn is_none(&self) -> bool {
+        self.is_empty()
+    }
+}
+impl Members for Indexes {
+    const SIZE: u64 = 8;
+    fn at(p: u64) -> Self {
+        index_set(rd64(p) as *mut c_void)
+    }
+    fn put(self, p: u64) {
+        wr64(p, retain(new_index_set(self) as u64));
+    }
+    fn one(i: u64) -> Self {
+        let mut s = Indexes::default();
+        s.insert(i as usize, i as usize + 1);
+        s
+    }
+    fn has(&self, i: u64) -> bool {
+        self.contains(i as usize, i as usize + 1)
+    }
+    fn with(&self, other: &Self) -> Self {
+        let mut s = self.clone();
+        other.ranges().for_each(|(a, b)| s.insert(a, b));
+        s
+    }
+    fn without(&self, other: &Self) -> Self {
+        let mut s = self.clone();
+        other.ranges().for_each(|(a, b)| s.remove(a, b));
+        s
+    }
+    fn is_none(&self) -> bool {
+        self.count() == 0
+    }
+}
+crate::members_entries!(Characters, "s7UnicodeO6ScalarV", characters_algebra, characters_literal, [
+    0 obuntu_aot_ca_0, 1 obuntu_aot_ca_1, 2 obuntu_aot_ca_2, 3 obuntu_aot_ca_3, 4 obuntu_aot_ca_4, 5 obuntu_aot_ca_5, 6 obuntu_aot_ca_6, 7 obuntu_aot_ca_7, 8 obuntu_aot_ca_8,
+    9 obuntu_aot_ca_9, 10 obuntu_aot_ca_10, 11 obuntu_aot_ca_11, 12 obuntu_aot_ca_12, 13 obuntu_aot_ca_13, 14 obuntu_aot_ca_14, 15 obuntu_aot_ca_15, 16 obuntu_aot_ca_16, 17 obuntu_aot_ca_17
+], obuntu_aot_ca_literal);
+crate::members_entries!(Indexes, "Si", indexes_algebra, indexes_literal, [
+    0 obuntu_aot_ia_0, 1 obuntu_aot_ia_1, 2 obuntu_aot_ia_2, 3 obuntu_aot_ia_3, 4 obuntu_aot_ia_4, 5 obuntu_aot_ia_5, 6 obuntu_aot_ia_6, 7 obuntu_aot_ia_7, 8 obuntu_aot_ia_8,
+    9 obuntu_aot_ia_9, 10 obuntu_aot_ia_10, 11 obuntu_aot_ia_11, 12 obuntu_aot_ia_12, 13 obuntu_aot_ia_13, 14 obuntu_aot_ia_14, 15 obuntu_aot_ia_15, 16 obuntu_aot_ia_16, 17 obuntu_aot_ia_17
+], obuntu_aot_ia_literal);
+
+/// `SetAlgebra` for the two, once there is such a protocol.
+pub fn register_algebra(syms: &mut HashMap<&'static str, usize>) {
+    let names = ["10Foundation12CharacterSetVs0C7AlgebraAAMc", "10Foundation12CharacterSetVs25ExpressibleByArrayLiteralAAMc"];
+    register_members(syms, CHARACTERS, names, characters_algebra, characters_literal);
+    let names = ["10Foundation8IndexSetVs0C7AlgebraAAMc", "10Foundation8IndexSetVs25ExpressibleByArrayLiteralAAMc"];
+    register_members(syms, INDEXES, names, indexes_algebra, indexes_literal);
+}
+
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     use crate::swift_entry_addr as addr;
     obuntu_abi_foundation::init_foundation_classes();
@@ -716,6 +788,19 @@ mod tests {
         let runs = value();
         call(f("9rangeViewAC05RangeE0Vvg"), set, runs, &[]);
         assert_eq!(all(types().ranges, runs, 2), [2, 3, 4, 5, 9, 10]);
+        // As a `SetAlgebra`: `[7, 1]`, then what both it and another have.
+        let wt = conforms(known_type(INDEXES), known_protocol("s10SetAlgebraP"));
+        let array = crate::stdlib::swift_allocate_uninitialized_array(2, known_type("Si") as *const c_void);
+        wr64(array.elem_ptr as u64, 7);
+        wr64(array.elem_ptr as u64 + 8, 1);
+        let (made, both) = (value(), value());
+        let algebra = |name: &str| syms[format!("_$ss10SetAlgebraP{name}").as_str()] as u64;
+        call(syms["_$ss10SetAlgebraPsE12arrayLiteralx7ElementQzd_tcfC"] as u64, 0, made, &[array.array_storage as u64, known_type(INDEXES), wt]);
+        assert_eq!(all(known_type(INDEXES), made, 1), [1, 7]);
+        let more = value();
+        call(f("10integersInACSnySiG_tcfC"), 0, more, &[4, 9]);
+        call(algebra("12intersectionyxxFTj"), made, both, &[more, known_type(INDEXES), wt]);
+        assert_eq!(all(known_type(INDEXES), both, 1), [7]);
         // The table is the same whichever way it is first asked for.
         let collection = conforms(known_type(INDEXES), known_protocol("Sl"));
         assert_eq!(rd64(collection + 8 * slot("_$sSlSTTb") as u64), conforms(known_type(INDEXES), known_protocol("ST")));

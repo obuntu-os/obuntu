@@ -71,7 +71,7 @@ extern "C" fn perform_after_delay(obj: *mut c_void, _sel: *const c_char, sel: *c
 }
 
 /// Sends `message` when the calling thread's run loop next turns.
-pub(crate) fn perform_soon(obj: *mut c_void, message: &str) {
+pub fn perform_soon(obj: *mut c_void, message: &str) {
     perform_after_delay(obj, std::ptr::null(), obuntu_abi_objc::selector::intern_sel(message), std::ptr::null_mut(), 0.0);
 }
 

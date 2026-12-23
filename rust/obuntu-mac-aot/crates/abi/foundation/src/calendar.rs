@@ -25,12 +25,12 @@ fn is_a(object: Id, class: &str) -> bool {
     !object.is_null() && objc_opt_isKindOfClass(object, get_class(class))
 }
 /// A reference that is given back when dropped.
-pub(crate) struct Held(usize);
+pub struct Held(usize);
 impl Held {
-    pub(crate) fn new(o: Id) -> Held {
+    pub fn new(o: Id) -> Held {
         Held(if o.is_null() { 0 } else { objc_retain(o) as usize })
     }
-    pub(crate) fn get(&self) -> Id {
+    pub fn get(&self) -> Id {
         self.0 as Id
     }
 }

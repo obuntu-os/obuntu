@@ -6,12 +6,22 @@ pub use crate::types::{
 
 use crate::pixel_format::PixelFormat;
 use crate::raster::{FillRule, StrokeStyle, Subpath};
+use crate::types::Shadow;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy)]
 enum PathCmd {
     MoveTo(f64, f64),
     LineTo(f64, f64),
     Close,
+}
+
+/// What a transparency layer is drawn over, to go back to when it ends.
+struct Layer {
+    data: Vec<u8>,
+    external: *mut u8,
+    bytes_per_row: usize,
+    format: PixelFormat,
 }
 
 /// CoreGraphics 2D RGBA8888 bitmap drawing context.
@@ -30,6 +40,7 @@ pub struct CGContext {
     pub gstate: GState,
     gstate_stack: Vec<GState>,
     path: Vec<PathCmd>,
+    layers: Vec<Layer>,
     pub text_x: f64,
     pub text_y: f64,
 }
@@ -84,6 +95,7 @@ impl CGContext {
             gstate: GState::default(),
             gstate_stack: Vec::new(),
             path: Vec::new(),
+            layers: Vec::new(),
             text_x: 0.0,
             text_y: 0.0,
         })
@@ -130,7 +142,7 @@ impl CGContext {
         CGImage { width: self.width, height: self.height, rgba }
     }
 
-    pub fn save_gstate(&mut self) { self.gstate_stack.push(self.gstate); }
+    pub fn save_gstate(&mut self) { self.gstate_stack.push(self.gstate.clone()); }
     pub fn restore_gstate(&mut self) { if let Some(s) = self.gstate_stack.pop() { self.gstate = s; } }
     pub fn set_rgb_fill_color(&mut self, r: f32, g: f32, b: f32, a: f32) { self.gstate.fill_color = [r, g, b, a]; }
     pub fn set_rgb_stroke_color(&mut self, r: f32, g: f32, b: f32, a: f32) { self.gstate.stroke_color = [r, g, b, a]; }
@@ -158,32 +170,69 @@ impl CGContext {
     }
 
     pub fn clip_to_rect(&mut self, rect: CGRect) {
-        let (x0, y0) = self.device_matrix().apply(rect.origin.x, rect.origin.y);
-        let (x1, y1) = self.device_matrix().apply(rect.origin.x + rect.size.width, rect.origin.y + rect.size.height);
-        let r = CGRect::new(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs());
-        // Clipping only ever shrinks the clip region (CGContextClipToRect intersects).
-        self.gstate.clip_rect = Some(match self.gstate.clip_rect {
-            Some(c) => {
-                let (l, t) = (c.origin.x.max(r.origin.x), c.origin.y.max(r.origin.y));
-                let rgt = (c.origin.x + c.size.width).min(r.origin.x + r.size.width);
-                let bot = (c.origin.y + c.size.height).min(r.origin.y + r.size.height);
-                CGRect::new(l, t, (rgt - l).max(0.0), (bot - t).max(0.0))
-            }
-            None => r,
-        });
+        let mut path = crate::cg_path::CGPath::new();
+        path.add_rect(None, rect);
+        let kept = std::mem::take(&mut self.path);
+        crate::cg_path::replay_path_into_context(self, &path);
+        self.clip_current_path(FillRule::NonZero);
+        self.path = kept;
     }
 
     pub fn reset_clip(&mut self) {
         self.gstate.clip_rect = None;
+        self.gstate.clip_mask = None;
     }
 
-    pub fn clip_current_path(&mut self) {
-        let p = self.copy_path();
-        if !p.is_empty() {
-            let bb = p.bounding_box();
-            self.clip_to_mask(bb);
+    /// Clipping only ever makes the clip smaller.
+    fn clip_to_device_rect(&mut self, (x0, y0, x1, y1): (f64, f64, f64, f64)) {
+        let c = self.gstate.clip_rect.unwrap_or(CGRect::new(0.0, 0.0, self.width as f64, self.height as f64));
+        let (l, t) = (c.origin.x.max(x0), c.origin.y.max(y0));
+        let (r, b) = ((c.origin.x + c.size.width).min(x1), (c.origin.y + c.size.height).min(y1));
+        self.gstate.clip_rect = Some(CGRect::new(l, t, (r - l).max(0.0), (b - t).max(0.0)));
+    }
+
+    /// Makes the clip what is inside both it and `shape`, a coverage of every pixel.
+    fn clip_to_coverage(&mut self, mut shape: Vec<u8>) {
+        if let Some(old) = &self.gstate.clip_mask {
+            shape.iter_mut().zip(old.iter()).for_each(|(s, &o)| *s = (*s as u32 * o as u32 / 255) as u8);
         }
-        self.path.clear();
+        self.gstate.clip_mask = Some(Arc::new(shape));
+    }
+
+    /// Clips to the current path, which is used up. An empty path leaves nothing.
+    pub fn clip_current_path(&mut self, rule: FillRule) {
+        let path = self.take_device_path();
+        let points = || path.iter().flat_map(|s| s.points.iter());
+        let low = points().fold((f64::INFINITY, f64::INFINITY), |a, p| (a.0.min(p.0), a.1.min(p.1)));
+        let high = points().fold((f64::NEG_INFINITY, f64::NEG_INFINITY), |a, p| (a.0.max(p.0), a.1.max(p.1)));
+        if low.0 > high.0 {
+            return self.clip_to_device_rect((0.0, 0.0, 0.0, 0.0));
+        }
+        self.clip_to_device_rect((low.0, low.1, high.0, high.1));
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        let on_edges = |p: &(f64, f64)| (near(p.0, low.0) || near(p.0, high.0)) && (near(p.1, low.1) || near(p.1, high.1));
+        let is_rect = path.len() == 1 && (4..=5).contains(&path[0].points.len()) && path[0].points.iter().all(on_edges);
+        if is_rect {
+            return;
+        }
+        let w = self.width as usize;
+        let mut shape = vec![0u8; w * self.height as usize];
+        crate::raster::fill(&path, rule, self.width, self.height, |x, y, c| shape[y as usize * w + x as usize] = (c * 255.0 + 0.5) as u8);
+        self.clip_to_coverage(shape);
+    }
+
+    /// Clips to an image laid over `rect`: a mask's dark parts, or an image's opaque ones, show.
+    pub fn clip_to_image(&mut self, rect: CGRect, img: &CGImage) {
+        let mut layer = CGContext::new(self.width, self.height);
+        layer.gstate.ctm = self.gstate.ctm;
+        layer.base = self.base;
+        layer.draw_image(rect, img);
+        // A picture without see-through parts, as masks are, lets through what is light.
+        let opaque = img.rgba.chunks_exact(4).all(|p| p[3] == 255);
+        let light = |p: &[u8]| (p[0] as u32 * 54 + p[1] as u32 * 183 + p[2] as u32 * 19) / 256;
+        let shape = layer.pixels().chunks_exact(4).map(|p| if opaque { (light(p) * p[3] as u32 / 255) as u8 } else { p[3] }).collect();
+        self.clip_to_rect(rect);
+        self.clip_to_coverage(shape);
     }
 
     pub fn draw_path(&mut self, mode: i32) {
@@ -227,22 +276,6 @@ impl CGContext {
         CGRect::new(min_x, min_y, max_x - min_x, max_y - min_y)
     }
 
-    pub fn clip_to_mask(&mut self, rect: CGRect) {
-        let (x0, y0) = self.device_matrix().apply(rect.origin.x, rect.origin.y);
-        let (x1, y1) = self.device_matrix().apply(rect.origin.x + rect.size.width, rect.origin.y + rect.size.height);
-        let next = CGRect::new(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs());
-        self.gstate.clip_rect = Some(match self.gstate.clip_rect {
-            Some(cur) => {
-                let ix0 = cur.origin.x.max(next.origin.x);
-                let iy0 = cur.origin.y.max(next.origin.y);
-                let ix1 = (cur.origin.x + cur.size.width).min(next.origin.x + next.size.width);
-                let iy1 = (cur.origin.y + cur.size.height).min(next.origin.y + next.size.height);
-                CGRect::new(ix0, iy0, (ix1 - ix0).max(0.0), (iy1 - iy0).max(0.0))
-            }
-            None => next,
-        });
-    }
-
     pub fn copy_path(&self) -> crate::cg_path::CGPath {
         let mut p = crate::cg_path::CGPath::new();
         for &cmd in &self.path {
@@ -256,142 +289,80 @@ impl CGContext {
     }
 
     pub fn replace_path_with_stroked_path(&mut self) {
-        let cmds = std::mem::take(&mut self.path);
-        let half = (self.gstate.line_width * 0.5).max(0.5);
-        let mut start = None;
-        let mut cur = None;
-        let push_seg = |p0: (f64, f64), p1: (f64, f64), out: &mut Vec<PathCmd>| {
-            let dx = p1.0 - p0.0;
-            let dy = p1.1 - p0.1;
-            let len = dx.hypot(dy);
-            if len < 1e-6 {
-                return;
+        let to_user = self.device_matrix().invert();
+        let outline = self.device_outline();
+        for sub in outline {
+            for (i, &(x, y)) in sub.points.iter().enumerate() {
+                let (x, y) = to_user.apply(x, y);
+                self.path.push(if i == 0 { PathCmd::MoveTo(x, y) } else { PathCmd::LineTo(x, y) });
             }
-            let nx = -dy / len * half;
-            let ny = dx / len * half;
-            out.push(PathCmd::MoveTo(p0.0 + nx, p0.1 + ny));
-            out.push(PathCmd::LineTo(p1.0 + nx, p1.1 + ny));
-            out.push(PathCmd::LineTo(p1.0 - nx, p1.1 - ny));
-            out.push(PathCmd::LineTo(p0.0 - nx, p0.1 - ny));
-            out.push(PathCmd::Close);
-        };
-        let mut out = Vec::new();
-        for cmd in cmds {
-            match cmd {
-                PathCmd::MoveTo(x, y) => {
-                    start = Some((x, y));
-                    cur = Some((x, y));
-                }
-                PathCmd::LineTo(x, y) => {
-                    if let Some(prev) = cur {
-                        push_seg(prev, (x, y), &mut out);
-                    }
-                    cur = Some((x, y));
-                }
-                PathCmd::Close => {
-                    if let (Some(prev), Some(st)) = (cur, start) {
-                        push_seg(prev, st, &mut out);
-                    }
-                    cur = start;
-                }
-            }
+            self.path.push(PathCmd::Close);
         }
-        self.path = out;
     }
 
-    pub fn draw_linear_gradient(
-        &mut self,
-        start: CGPoint,
-        end: CGPoint,
-        c0: [f32; 4],
-        c1: [f32; 4],
-        options: u32,
-    ) {
-        let p0 = self.device_matrix().apply(start.x, start.y);
-        let p1 = self.device_matrix().apply(end.x, end.y);
-        let dx = p1.0 - p0.0;
-        let dy = p1.1 - p0.1;
-        let len_sq = dx * dx + dy * dy;
-        if len_sq < 1e-12 {
+    /// The device pixels that can be drawn on.
+    fn drawable(&self) -> (i32, i32, i32, i32) {
+        let (w, h) = (self.width as i32, self.height as i32);
+        self.gstate.clip_rect.map_or((0, 0, w, h), |r| {
+            let (x1, y1) = (r.origin.x + r.size.width, r.origin.y + r.size.height);
+            ((r.origin.x.floor() as i32).max(0), (r.origin.y.floor() as i32).max(0), (x1.ceil() as i32).min(w), (y1.ceil() as i32).min(h))
+        })
+    }
+
+    /// Fills the clip with the colour stops at what `t` gives for each point, if anything.
+    fn shade(&mut self, stops: &[([f32; 4], f64)], options: u32, t: impl Fn(f64, f64) -> Option<f64>) {
+        if stops.is_empty() {
             return;
         }
-        let extend_before = (options & 1) != 0;
-        let extend_after = (options & 2) != 0;
-        let (x0, y0, x1, y1) = match self.gstate.clip_rect {
-            Some(r) => (
-                (r.origin.x.floor() as i32).max(0),
-                (r.origin.y.floor() as i32).max(0),
-                ((r.origin.x + r.size.width).ceil() as i32).min(self.width as i32),
-                ((r.origin.y + r.size.height).ceil() as i32).min(self.height as i32),
-            ),
-            None => (0, 0, self.width as i32, self.height as i32),
-        };
+        let (before, after) = (options & 1 != 0, options & 2 != 0);
+        let to_user = self.device_matrix().invert();
+        let (x0, y0, x1, y1) = self.drawable();
         for y in y0..y1 {
-            let fy = y as f64 + 0.5;
             for x in x0..x1 {
-                let fx = x as f64 + 0.5;
-                let t = ((fx - p0.0) * dx + (fy - p0.1) * dy) / len_sq;
-                if (t < 0.0 && !extend_before) || (t > 1.0 && !extend_after) {
-                    continue;
+                let (ux, uy) = to_user.apply(x as f64 + 0.5, y as f64 + 0.5);
+                if let Some(t) = t(ux, uy).filter(|&t| (t >= 0.0 || before) && (t <= 1.0 || after)) {
+                    self.blend_pixel(x, y, gradient_color_at(stops, t.clamp(0.0, 1.0)), 1.0);
                 }
-                let tc = t.clamp(0.0, 1.0) as f32;
-                let col = [
-                    c0[0] + (c1[0] - c0[0]) * tc,
-                    c0[1] + (c1[1] - c0[1]) * tc,
-                    c0[2] + (c1[2] - c0[2]) * tc,
-                    c0[3] + (c1[3] - c0[3]) * tc,
-                ];
-                self.blend_pixel(x, y, col, 1.0);
             }
         }
+    }
+    /// A gradient from `start` to `end`; options: 1 goes on before the start, 2 after the end.
+    pub fn draw_linear_stops(&mut self, start: CGPoint, end: CGPoint, stops: &[([f32; 4], f64)], options: u32) {
+        let (dx, dy) = (end.x - start.x, end.y - start.y);
+        let length = dx * dx + dy * dy;
+        if length > 1e-12 {
+            self.shade(stops, options, |x, y| Some(((x - start.x) * dx + (y - start.y) * dy) / length));
+        }
+    }
+    /// A gradient between two circles, the later part on top.
+    pub fn draw_radial_stops(&mut self, (c0, r0): (CGPoint, f64), (c1, r1): (CGPoint, f64), stops: &[([f32; 4], f64)], options: u32) {
+        let (dx, dy, dr) = (c1.x - c0.x, c1.y - c0.y, r1 - r0);
+        let a = dx * dx + dy * dy - dr * dr;
+        let (before, after) = (options & 1 != 0, options & 2 != 0);
+        self.shade(stops, options, |x, y| {
+            // The largest t whose circle, of a radius not below nothing, passes through the point.
+            let (px, py) = (x - c0.x, y - c0.y);
+            let (b, c) = (px * dx + py * dy + r0 * dr, px * px + py * py - r0 * r0);
+            let fits = |t: f64| r0 + t * dr >= 0.0 && (t >= 0.0 || before) && (t <= 1.0 || after);
+            if a.abs() < 1e-9 {
+                return (b.abs() > 1e-12).then(|| c / (2.0 * b)).filter(|&t| fits(t));
+            }
+            let root = b * b - a * c;
+            if root < 0.0 {
+                return None;
+            }
+            let (t0, t1) = ((b + root.sqrt()) / a, (b - root.sqrt()) / a);
+            [t0.max(t1), t0.min(t1)].into_iter().find(|&t| fits(t))
+        });
+    }
+
+    pub fn draw_linear_gradient(&mut self, start: CGPoint, end: CGPoint, c0: [f32; 4], c1: [f32; 4], options: u32) {
+        self.draw_linear_stops(start, end, &[(c0, 0.0), (c1, 1.0)], options);
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_radial_gradient(
-        &mut self,
-        start_center: CGPoint,
-        start_radius: f64,
-        end_center: CGPoint,
-        end_radius: f64,
-        c0: [f32; 4],
-        c1: [f32; 4],
-        options: u32,
-    ) {
-        let p0 = self.device_matrix().apply(start_center.x, start_center.y);
-        let p1 = self.device_matrix().apply(end_center.x, end_center.y);
-        let dr = (end_radius - start_radius).abs().max(1e-6);
-        let extend_before = (options & 1) != 0;
-        let extend_after = (options & 2) != 0;
-        let (x0, y0, x1, y1) = match self.gstate.clip_rect {
-            Some(r) => (
-                (r.origin.x.floor() as i32).max(0),
-                (r.origin.y.floor() as i32).max(0),
-                ((r.origin.x + r.size.width).ceil() as i32).min(self.width as i32),
-                ((r.origin.y + r.size.height).ceil() as i32).min(self.height as i32),
-            ),
-            None => (0, 0, self.width as i32, self.height as i32),
-        };
-        let cx = (p0.0 + p1.0) * 0.5;
-        let cy = (p0.1 + p1.1) * 0.5;
-        for y in y0..y1 {
-            let fy = y as f64 + 0.5;
-            for x in x0..x1 {
-                let fx = x as f64 + 0.5;
-                let dist = (fx - cx).hypot(fy - cy);
-                let t = (dist - start_radius) / dr;
-                if (t < 0.0 && !extend_before) || (t > 1.0 && !extend_after) {
-                    continue;
-                }
-                let tc = t.clamp(0.0, 1.0) as f32;
-                let col = [
-                    c0[0] + (c1[0] - c0[0]) * tc,
-                    c0[1] + (c1[1] - c0[1]) * tc,
-                    c0[2] + (c1[2] - c0[2]) * tc,
-                    c0[3] + (c1[3] - c0[3]) * tc,
-                ];
-                self.blend_pixel(x, y, col, 1.0);
-            }
-        }
+    pub fn draw_radial_gradient(&mut self, start: CGPoint, start_radius: f64, end: CGPoint, end_radius: f64, c0: [f32; 4], c1: [f32; 4], options: u32) {
+        self.draw_radial_stops((start, start_radius), (end, end_radius), &[(c0, 0.0), (c1, 1.0)], options);
     }
 
     /// Conic (angular) gradient around `center`: colour stops are spread over the sweep
@@ -409,15 +380,7 @@ impl CGContext {
         }
         let c = self.device_matrix().apply(center.x, center.y);
         let sweep = end_angle - start_angle;
-        let (x0, y0, x1, y1) = match self.gstate.clip_rect {
-            Some(r) => (
-                (r.origin.x.floor() as i32).max(0),
-                (r.origin.y.floor() as i32).max(0),
-                ((r.origin.x + r.size.width).ceil() as i32).min(self.width as i32),
-                ((r.origin.y + r.size.height).ceil() as i32).min(self.height as i32),
-            ),
-            None => (0, 0, self.width as i32, self.height as i32),
-        };
+        let (x0, y0, x1, y1) = self.drawable();
         let tau = std::f64::consts::TAU;
         for y in y0..y1 {
             let fy = y as f64 + 0.5;
@@ -451,6 +414,13 @@ impl CGContext {
     #[inline]
     pub fn blend_pixel(&mut self, x: i32, y: i32, color: [f32; 4], coverage: f32) {
         if !self.in_clip(x, y) { return; }
+        let coverage = match &self.gstate.clip_mask {
+            Some(m) => coverage * m[y as usize * self.width as usize + x as usize] as f32 / 255.0,
+            None => coverage,
+        };
+        if self.gstate.blend_mode != 0 {
+            return self.blend_with_mode(x, y, color, coverage);
+        }
         let sa = (color[3] * self.gstate.alpha * coverage).clamp(0.0, 1.0);
         if sa <= 0.0 { return; }
         let format = self.format;
@@ -488,6 +458,76 @@ impl CGContext {
         buf[off + 3] = (oa * 255.0) as u8;
     }
 
+    /// `blend_pixel` in one of the other `CGBlendMode`s.
+    fn blend_with_mode(&mut self, x: i32, y: i32, color: [f32; 4], coverage: f32) {
+        let (format, mode) = (self.format, self.gstate.blend_mode);
+        let sa = (color[3] * self.gstate.alpha).clamp(0.0, 1.0);
+        let off = y as usize * self.bytes_per_row + x as usize * format.bytes;
+        let p = &mut self.pixels_mut()[off..off + format.bytes];
+        let d = format.read(p);
+        // Colours times their opacity, which is how the sums below are written.
+        let s4 = [color[0].clamp(0.0, 1.0) * sa, color[1].clamp(0.0, 1.0) * sa, color[2].clamp(0.0, 1.0) * sa, sa];
+        let d4 = [d[0] * d[3], d[1] * d[3], d[2] * d[3], d[3]];
+        let mixed = crate::blend::blend(mode, s4, d4);
+        // Part of a pixel is that much of the way there.
+        let out: [f32; 4] = std::array::from_fn(|i| d4[i] + (mixed[i] - d4[i]) * coverage);
+        let a = out[3].clamp(0.0, 1.0);
+        let part = |v: f32| if a > 0.0 { (v / a).clamp(0.0, 1.0) } else { 0.0 };
+        format.write(p, [part(out[0]), part(out[1]), part(out[2]), a]);
+    }
+
+    /// Starts drawing on a clear sheet, which [`Self::end_layer`] puts down in one piece.
+    pub fn begin_layer(&mut self) {
+        self.save_gstate();
+        let empty = vec![0u8; self.width as usize * 4 * self.height as usize];
+        self.layers.push(Layer {
+            data: std::mem::replace(&mut self.owned_data, empty),
+            external: std::mem::replace(&mut self.external_data, std::ptr::null_mut()),
+            bytes_per_row: std::mem::replace(&mut self.bytes_per_row, self.width as usize * 4),
+            format: std::mem::replace(&mut self.format, PixelFormat::RGBA),
+        });
+        (self.gstate.alpha, self.gstate.blend_mode, self.gstate.shadow) = (1.0, 0, None);
+    }
+    /// Puts down what was drawn since [`Self::begin_layer`], with the opacity, blend mode and
+    /// shadow there were then.
+    pub fn end_layer(&mut self) {
+        let Some(below) = self.layers.pop() else { return };
+        let sheet = std::mem::replace(&mut self.owned_data, below.data);
+        (self.external_data, self.bytes_per_row, self.format) = (below.external, below.bytes_per_row, below.format);
+        self.restore_gstate();
+        let w = self.width as usize;
+        // What was drawn was clipped already.
+        let clip = (self.gstate.clip_rect.take(), self.gstate.clip_mask.take());
+        if let Some(s) = self.gstate.shadow {
+            (self.gstate.clip_rect, self.gstate.clip_mask) = clip.clone();
+            let shape: Vec<u8> = sheet.chunks_exact(4).map(|p| p[3]).collect();
+            self.cast(&shape, s);
+            (self.gstate.clip_rect, self.gstate.clip_mask) = (None, None);
+        }
+        for (i, p) in sheet.chunks_exact(4).enumerate().filter(|(_, p)| p[3] != 0) {
+            self.blend_pixel((i % w) as i32, (i / w) as i32, [0, 1, 2, 3].map(|c| p[c] as f32 / 255.0), 1.0);
+        }
+        (self.gstate.clip_rect, self.gstate.clip_mask) = clip;
+    }
+    /// Draws the shadow of a shape, given how much of each pixel it covers.
+    fn cast(&mut self, shape: &[u8], s: Shadow) {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let soft = crate::blend::blur(shape, w, h, s.blur * 0.5);
+        let (dx, dy) = (s.offset.0.round() as i32, s.offset.1.round() as i32);
+        for (i, &c) in soft.iter().enumerate().filter(|(_, &c)| c != 0) {
+            self.blend_pixel((i % w) as i32 + dx, (i / w) as i32 + dy, s.color, c as f32 / 255.0);
+        }
+    }
+    /// Draws, with a shadow if one is set.
+    fn shadowed(&mut self, draw: impl FnOnce(&mut Self)) {
+        if self.gstate.shadow.is_none() {
+            return draw(self);
+        }
+        self.begin_layer();
+        draw(self);
+        self.end_layer();
+    }
+
     pub fn clear_rect(&mut self, rect: CGRect) {
         let (x0, y0, x1, y1) = self.transform_rect_bounds(rect);
         let (bpr, n) = (self.bytes_per_row, self.format.bytes);
@@ -499,6 +539,17 @@ impl CGContext {
     }
 
     pub fn fill_rect(&mut self, rect: CGRect) {
+        let m = self.device_matrix();
+        let upright = m.b.abs() < 1e-9 && m.c.abs() < 1e-9 || m.a.abs() < 1e-9 && m.d.abs() < 1e-9;
+        if !upright || self.gstate.shadow.is_some() {
+            let kept = std::mem::take(&mut self.path);
+            let mut path = crate::cg_path::CGPath::new();
+            path.add_rect(None, rect);
+            crate::cg_path::replay_path_into_context(self, &path);
+            self.fill_path();
+            self.path = kept;
+            return;
+        }
         let (x0, y0, x1, y1) = self.transform_rect_bounds(rect);
         let color = self.gstate.fill_color;
         for y in y0..y1 {
@@ -595,13 +646,23 @@ impl CGContext {
         crate::raster::fill(polygons, rule, w, h, |x, y, c| self.blend_pixel(x, y, color, c));
     }
 
-    pub fn stroke_path(&mut self) {
+    /// Takes the current path, as the outline of its line in device pixels.
+    fn device_outline(&mut self) -> Vec<Subpath> {
         let path = self.take_device_path();
-        let g = &self.gstate;
+        let (g, scale) = (&self.gstate, self.scale());
         // The thinnest line is one device pixel.
-        let style = StrokeStyle { width: (g.line_width * self.scale()).max(1.0), cap: g.line_cap, join: g.line_join, miter_limit: g.miter_limit };
-        let color = g.stroke_color;
-        self.fill_polygons(&crate::raster::stroke_outline(&path, style), FillRule::NonZero, color);
+        let style = StrokeStyle { width: (g.line_width * scale).max(1.0), cap: g.line_cap, join: g.line_join, miter_limit: g.miter_limit };
+        let path = match &g.dash {
+            Some(d) => crate::raster::dashed(&path, &d.0.iter().map(|l| l * scale).collect::<Vec<_>>(), d.1 * scale),
+            None => path,
+        };
+        crate::raster::stroke_outline(&path, style)
+    }
+
+    pub fn stroke_path(&mut self) {
+        let outline = self.device_outline();
+        let color = self.gstate.stroke_color;
+        self.shadowed(|c| c.fill_polygons(&outline, FillRule::NonZero, color));
     }
 
     pub fn fill_path(&mut self) {
@@ -611,29 +672,51 @@ impl CGContext {
     pub fn fill_path_with_rule(&mut self, rule: FillRule) {
         let path = self.take_device_path();
         let color = self.gstate.fill_color;
-        self.fill_polygons(&path, rule, color);
+        self.shadowed(|c| c.fill_polygons(&path, rule, color));
     }
 
+    /// Draws an image upright on screen, whichever way the coordinates go.
     pub fn draw_image(&mut self, rect: CGRect, img: &CGImage) {
-        if img.width == 0 || img.height == 0 { return; }
-        let (x0, y0, x1, y1) = self.transform_rect_bounds(rect);
-        let (dw, dh) = ((x1 - x0).max(1) as f64, (y1 - y0).max(1) as f64);
-        for y in y0..y1 {
-            let sy = (((y - y0) as f64 / dh) * img.height as f64) as usize;
-            let sy = sy.min(img.height as usize - 1);
-            for x in x0..x1 {
-                let sx = (((x - x0) as f64 / dw) * img.width as f64) as usize;
-                let sx = sx.min(img.width as usize - 1);
-                let off = (sy * img.width as usize + sx) * 4;
-                let c = [
-                    img.rgba[off] as f32 / 255.0,
-                    img.rgba[off + 1] as f32 / 255.0,
-                    img.rgba[off + 2] as f32 / 255.0,
-                    img.rgba[off + 3] as f32 / 255.0,
-                ];
-                self.blend_pixel(x, y, c, 1.0);
-            }
+        let m = self.device_matrix();
+        self.image(rect, img, m.a * m.d - m.b * m.c < 0.0);
+    }
+    /// `CGContextDrawImage`: the image's foot is where y begins, so that it is upright only
+    /// where y counts up.
+    pub fn draw_image_from_foot(&mut self, rect: CGRect, img: &CGImage) {
+        self.image(rect, img, true);
+    }
+    fn image(&mut self, rect: CGRect, img: &CGImage, foot_first: bool) {
+        let (iw, ih) = (img.width as usize, img.height as usize);
+        if iw == 0 || ih == 0 || img.rgba.len() < iw * ih * 4 || rect.size.width == 0.0 || rect.size.height == 0.0 {
+            return;
         }
+        let m = self.device_matrix();
+        // From device pixels to the image's, whose rows count from its head.
+        let place = CGAffineTransform { a: rect.size.width / iw as f64, b: 0.0, c: 0.0, d: rect.size.height / ih as f64, tx: rect.origin.x, ty: rect.origin.y };
+        let turn = if foot_first { CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: -1.0, tx: 0.0, ty: ih as f64 } } else { CGAffineTransform::IDENTITY };
+        let from_device = turn.concat(place).concat(m).invert();
+        let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(u, v)| m.apply(rect.origin.x + u * rect.size.width, rect.origin.y + v * rect.size.height));
+        let low = corners.iter().fold((f64::INFINITY, f64::INFINITY), |a, p| (a.0.min(p.0), a.1.min(p.1)));
+        let high = corners.iter().fold((f64::NEG_INFINITY, f64::NEG_INFINITY), |a, p| (a.0.max(p.0), a.1.max(p.1)));
+        let (cx0, cy0, cx1, cy1) = self.drawable();
+        let (x0, y0) = ((low.0.round() as i32).max(cx0), (low.1.round() as i32).max(cy0));
+        let (x1, y1) = ((high.0.round().max(low.0.round() + 1.0) as i32).min(cx1), (high.1.round().max(low.1.round() + 1.0) as i32).min(cy1));
+        // How many of the image's pixels one device pixel spans.
+        let span = |a: f64, b: f64| a.hypot(b).max(1.0);
+        let (sx, sy) = (span(from_device.a, from_device.c), span(from_device.b, from_device.d));
+        const NONE: i32 = 1;
+        let blocky = self.gstate.interpolation_quality == NONE;
+        self.shadowed(|c| {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let (u, v) = from_device.apply(x as f64 + 0.5, y as f64 + 0.5);
+                    if u < 0.0 && u > -0.5 || v < 0.0 && v > -0.5 || (0.0..=iw as f64).contains(&u) && (0.0..=ih as f64).contains(&v) {
+                        let color = if blocky { crate::blend::pixel(img, u.floor() as isize, v.floor() as isize) } else { crate::blend::sample(img, u, v, sx, sy) };
+                        c.blend_pixel(x, y, color, 1.0);
+                    }
+                }
+            }
+        });
     }
 
     /// Blit an 8-bit anti-aliased alpha bitmap (e.g. from FreeType) using current fill color.
@@ -679,4 +762,83 @@ pub fn gradient_color_at(stops: &[([f32; 4], f64)], t: f64) -> [f32; 4] {
         }
     }
     stops[stops.len() - 1].0
+}
+
+#[cfg(test)]
+mod drawing_tests {
+    use super::*;
+
+    fn at(c: &CGContext, x: usize, y: usize) -> [u8; 4] {
+        c.pixels()[y * c.bytes_per_row + x * 4..][..4].try_into().unwrap()
+    }
+    fn ellipse(c: &mut CGContext, r: CGRect) {
+        let mut p = crate::cg_path::CGPath::new();
+        p.add_ellipse_in_rect(None, r);
+        crate::cg_path::replay_path_into_context(c, &p);
+    }
+
+    #[test]
+    fn clips_have_the_shape_of_their_path() {
+        let mut c = CGContext::new(40, 40);
+        c.set_rgb_fill_color(1.0, 0.0, 0.0, 1.0);
+        c.save_gstate();
+        ellipse(&mut c, CGRect::new(0.0, 0.0, 40.0, 40.0));
+        c.clip_current_path(FillRule::NonZero);
+        c.clip_to_rect(CGRect::new(0.0, 0.0, 40.0, 30.0));
+        c.fill_rect(CGRect::new(0.0, 0.0, 40.0, 40.0));
+        assert_eq!((at(&c, 20, 20)[3], at(&c, 2, 2)[3], at(&c, 20, 35)[3]), (255, 0, 0));
+        c.restore_gstate();
+        c.fill_rect(CGRect::new(0.0, 0.0, 4.0, 4.0));
+        assert_eq!(at(&c, 2, 2)[3], 255);
+    }
+
+    #[test]
+    fn layers_fade_as_one_and_shapes_cast_shadows() {
+        let mut c = CGContext::new(40, 40);
+        c.set_alpha(0.5);
+        c.begin_layer();
+        c.set_rgb_fill_color(0.0, 1.0, 0.0, 1.0);
+        c.fill_rect(CGRect::new(0.0, 0.0, 20.0, 20.0));
+        c.fill_rect(CGRect::new(10.0, 0.0, 20.0, 20.0));
+        c.end_layer();
+        // Where the two overlap is no stronger than where they do not.
+        assert_eq!(at(&c, 5, 5), at(&c, 15, 5));
+        assert!((at(&c, 5, 5)[3] as i32 - 127).abs() <= 1);
+
+        let mut c = CGContext::new(40, 40);
+        c.gstate.shadow = Some(Shadow { offset: (6.0, 6.0), blur: 2.0, color: [0.0, 0.0, 1.0, 1.0] });
+        c.set_rgb_fill_color(1.0, 0.0, 0.0, 1.0);
+        c.fill_rect(CGRect::new(10.0, 10.0, 10.0, 10.0));
+        assert_eq!(at(&c, 12, 12), [255, 0, 0, 255]);
+        assert!(at(&c, 23, 23)[2] > 200 && at(&c, 5, 5)[3] == 0);
+    }
+
+    #[test]
+    fn images_turn_with_the_coordinates() {
+        // Red on top of blue.
+        let img = CGImage { width: 1, height: 2, rgba: vec![255, 0, 0, 255, 0, 0, 255, 255] };
+        let all = CGRect::new(0.0, 0.0, 20.0, 20.0);
+        let mut c = CGContext::new(20, 20);
+        c.draw_image(all, &img);
+        assert_eq!((at(&c, 10, 1), at(&c, 10, 18)), ([255, 0, 0, 255], [0, 0, 255, 255]));
+        c.draw_image_from_foot(all, &img);
+        assert_eq!((at(&c, 10, 1), at(&c, 10, 18)), ([0, 0, 255, 255], [255, 0, 0, 255]));
+        let mut c = CGContext::new(20, 20);
+        c.translate_ctm(20.0, 0.0);
+        c.rotate_ctm(std::f64::consts::FRAC_PI_2);
+        c.draw_image(all, &img);
+        assert_eq!((at(&c, 1, 10), at(&c, 18, 10)), ([0, 0, 255, 255], [255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn gradients_show_every_colour() {
+        let mut c = CGContext::new(30, 10);
+        let stops = [([1.0, 0.0, 0.0, 1.0], 0.0), ([0.0, 1.0, 0.0, 1.0], 0.5), ([0.0, 0.0, 1.0, 1.0], 1.0)];
+        c.draw_linear_stops(CGPoint { x: 0.0, y: 0.0 }, CGPoint { x: 30.0, y: 0.0 }, &stops, 0);
+        assert!(at(&c, 0, 5)[0] > 230 && at(&c, 15, 5)[1] > 230 && at(&c, 29, 5)[2] > 230);
+        let mut c = CGContext::new(30, 30);
+        let middle = CGPoint { x: 15.0, y: 15.0 };
+        c.draw_radial_stops((middle, 0.0), (middle, 15.0), &stops, 0);
+        assert!(at(&c, 15, 15)[0] > 200 && at(&c, 22, 15)[1] > 200 && at(&c, 0, 0)[3] == 0);
+    }
 }

@@ -1,5 +1,7 @@
 //! CoreGraphics geometry, affine transform, color, image, and graphics state types.
 
+use std::sync::Arc;
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CGPoint {
@@ -123,7 +125,15 @@ pub struct CGImage {
     pub rgba: Vec<u8>,
 }
 
-#[derive(Debug, Clone, Copy)]
+/// What a shape casts: an offset and blur in device pixels, and a colour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadow {
+    pub offset: (f64, f64),
+    pub blur: f64,
+    pub color: [f32; 4],
+}
+
+#[derive(Debug, Clone)]
 pub struct GState {
     pub fill_color: [f32; 4],
     pub stroke_color: [f32; 4],
@@ -135,7 +145,13 @@ pub struct GState {
     pub alpha: f32,
     pub ctm: CGAffineTransform,
     pub text_matrix: CGAffineTransform,
+    /// The device pixels around the clip.
     pub clip_rect: Option<CGRect>,
+    /// For a clip that is not a rectangle: how much of each device pixel is inside.
+    pub clip_mask: Option<Arc<Vec<u8>>>,
+    /// Lengths of dashes and gaps in turn, and how far into them a line begins.
+    pub dash: Option<Arc<(Vec<f64>, f64)>>,
+    pub shadow: Option<Shadow>,
     pub blend_mode: i32,
     pub interpolation_quality: i32,
     pub text_drawing_mode: i32,
@@ -165,6 +181,9 @@ impl Default for GState {
             ctm: CGAffineTransform::default(),
             text_matrix: CGAffineTransform::default(),
             clip_rect: None,
+            clip_mask: None,
+            dash: None,
+            shadow: None,
             blend_mode: 0,
             interpolation_quality: 0,
             text_drawing_mode: 0, // kCGTextFill

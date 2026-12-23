@@ -8,7 +8,7 @@ use obuntu_abi_objc::runtime::{
     objc_retain, object_getClass, ObjcClass,
 };
 use obuntu_abi_objc::selector::intern_sel;
-use obuntu_bridge_cg::text::{draw_text_in_context, CTFont, CTLine};
+use obuntu_bridge_cg::text::draw_text_in_context;
 use obuntu_bridge_cg::{CALayer, CGContext, CGRect};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -48,6 +48,7 @@ pub struct ViewState {
     pub text: String,
     pub font_family: String,
     pub font_size: f64,
+    pub font_bold: bool,
     pub text_color: [f32; 4],
     pub bg_color: [f32; 4],
     pub border_color: [f32; 4],
@@ -65,7 +66,8 @@ pub struct ViewState {
 impl ViewState {
     pub fn new(kind: ViewKind, frame: CGRect) -> Self {
         let (bg, border, radius, draws_bg) = match kind {
-            ViewKind::Button => ([0.18, 0.48, 0.96, 1.0], [0.28, 0.58, 1.0, 1.0], 7.0, true),
+            // Buttons and fields draw themselves; see `controls`.
+            ViewKind::Button => ([0.0; 4], [0.0; 4], 0.0, false),
             ViewKind::Box => ([0.16, 0.18, 0.22, 1.0], [0.28, 0.31, 0.38, 1.0], 8.0, true),
             ViewKind::TextField => ([0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], 0.0, false),
             ViewKind::ScrollView => ([0.12, 0.13, 0.16, 1.0], [0.25, 0.27, 0.32, 1.0], 4.0, true),
@@ -94,7 +96,8 @@ impl ViewState {
             allowed_touch_types: 0,
             text: String::new(),
             font_family: "SF Pro".into(),
-            font_size: 14.0,
+            font_size: 13.0,
+            font_bold: false,
             text_color: [0.95, 0.96, 0.98, 1.0],
             bg_color: bg,
             border_color: border,
@@ -458,25 +461,13 @@ fn render_view(view_ptr: usize, ctx: &mut CGContext, parent: Option<(f64, bool)>
             ctx.fill_rect(local);
         }
     }
-    if v.border_color[3] > 0.0 && matches!(v.kind, ViewKind::Box | ViewKind::Button | ViewKind::ScrollView) {
+    if v.border_color[3] > 0.0 && matches!(v.kind, ViewKind::Box | ViewKind::ScrollView) {
         ctx.gstate.stroke_color = v.border_color;
         ctx.set_line_width(1.0);
         ctx.stroke_rect(local);
     }
 
     match v.kind {
-        ViewKind::TextField if !v.text.is_empty() => {
-            let baseline_y = (h * 0.5 + v.font_size * 0.35).max(v.font_size);
-            draw_text_in_context(ctx, &v.text, &v.font_family, v.font_size, v.text_color, 4.0, baseline_y);
-        }
-        ViewKind::Button if !v.text.is_empty() => {
-            let font = CTFont::new(&v.font_family, v.font_size);
-            let line = CTLine::new(&v.text, font, Some(v.text_color));
-            let text_w = line.measure_width();
-            let tx = ((w - text_w) * 0.5).max(6.0);
-            let ty = (h * 0.5 + v.font_size * 0.35).max(v.font_size);
-            line.draw_at(ctx, tx, ty);
-        }
         ViewKind::Box if !v.text.is_empty() => {
             draw_text_in_context(ctx, &v.text, &v.font_family, v.font_size, v.text_color, 12.0, v.font_size + 8.0);
         }

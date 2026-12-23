@@ -112,6 +112,57 @@ pub struct StrokeStyle {
     pub miter_limit: f64,
 }
 
+/// A path cut into dashes: `lengths` are those of dashes and gaps in turn, `phase` how far into
+/// them each part of the path begins.
+pub fn dashed(path: &[Subpath], lengths: &[f64], phase: f64) -> Vec<Subpath> {
+    let total: f64 = lengths.iter().sum();
+    // An odd number of lengths swaps dashes and gaps each time round.
+    let turn = if lengths.len() % 2 == 1 { total * 2.0 } else { total };
+    if total <= 0.05 {
+        return path.to_vec();
+    }
+    let mut out = Vec::new();
+    for sub in path {
+        let (mut i, mut left) = (0, phase.rem_euclid(turn));
+        while left >= lengths[i % lengths.len()] {
+            left -= lengths[i % lengths.len()];
+            i += 1;
+        }
+        let mut left = lengths[i % lengths.len()] - left;
+        let mut points = sub.points.clone();
+        if sub.closed {
+            points.extend(sub.points.first().copied());
+        }
+        let mut dash = if i % 2 == 0 { points.first().map(|&p| vec![p]).unwrap_or_default() } else { Vec::new() };
+        for pair in points.windows(2) {
+            let (mut a, b) = (pair[0], pair[1]);
+            loop {
+                let far = (b.0 - a.0).hypot(b.1 - a.1);
+                if far <= left {
+                    left -= far;
+                    if i % 2 == 0 {
+                        dash.push(b);
+                    }
+                    break;
+                }
+                a = (a.0 + (b.0 - a.0) * left / far, a.1 + (b.1 - a.1) * left / far);
+                if i % 2 == 0 {
+                    dash.push(a);
+                    out.push(Subpath { points: std::mem::take(&mut dash), closed: false });
+                } else {
+                    dash = vec![a];
+                }
+                i += 1;
+                left = lengths[i % lengths.len()];
+            }
+        }
+        if dash.len() > 1 {
+            out.push(Subpath { points: dash, closed: false });
+        }
+    }
+    out
+}
+
 /// The outline of a stroked path, as polygons to fill with [`FillRule::NonZero`].
 pub fn stroke_outline(path: &[Subpath], style: StrokeStyle) -> Vec<Subpath> {
     let half = style.width * 0.5;
@@ -206,6 +257,14 @@ pub fn stroke_outline(path: &[Subpath], style: StrokeStyle) -> Vec<Subpath> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lines_are_cut_into_dashes() {
+        let line = Subpath { points: vec![(0.0, 0.0), (6.0, 0.0), (6.0, 6.0)], closed: false };
+        let of = |lengths: &[f64], phase| dashed(&[line.clone()], lengths, phase).into_iter().map(|s| s.points).collect::<Vec<_>>();
+        assert_eq!(of(&[4.0, 1.0], 0.0), [vec![(0.0, 0.0), (4.0, 0.0)], vec![(5.0, 0.0), (6.0, 0.0), (6.0, 3.0)], vec![(6.0, 4.0), (6.0, 6.0)]]);
+        assert_eq!(of(&[5.0], 5.0), [vec![(5.0, 0.0), (6.0, 0.0), (6.0, 4.0)]]);
+    }
 
     fn area(polygons: &[Subpath], rule: FillRule) -> f64 {
         let mut total = 0.0;

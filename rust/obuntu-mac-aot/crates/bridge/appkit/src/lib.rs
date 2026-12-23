@@ -6,6 +6,10 @@ pub mod appkit_ext;
 pub mod color;
 pub mod constants;
 pub mod cursor;
+mod controls;
+mod file_panel;
+mod sheets;
+pub mod drawing;
 pub mod events;
 pub mod extra_classes;
 pub mod extra_controls;
@@ -75,6 +79,10 @@ pub fn init_appkit_classes() -> &'static AppKitClasses {
         events::register(objc_getClass(c"NSEvent".as_ptr()) as *mut ObjcClass);
         appkit_ext::register();
         input::register();
+        drawing::register();
+        controls::register();
+        sheets::register();
+        file_panel::register();
         constants::init_string_constants();
         obuntu_bridge_gpu::register_present_callback(window::present_metal_layer_frame);
         AppKitClasses {
@@ -127,6 +135,7 @@ const APPKIT_CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSPasteboard", "_OBJC_CLASS_$_NSPasteboard", "_OBJC_METACLASS_$_NSPasteboard"),
     ("NSWorkspace", "_OBJC_CLASS_$_NSWorkspace", "_OBJC_METACLASS_$_NSWorkspace"),
     ("NSAppearance", "_OBJC_CLASS_$_NSAppearance", "_OBJC_METACLASS_$_NSAppearance"),
+    ("NSPanel", "_OBJC_CLASS_$_NSPanel", "_OBJC_METACLASS_$_NSPanel"),
     ("NSAlert", "_OBJC_CLASS_$_NSAlert", "_OBJC_METACLASS_$_NSAlert"),
     ("NSOpenPanel", "_OBJC_CLASS_$_NSOpenPanel", "_OBJC_METACLASS_$_NSOpenPanel"),
     ("NSSavePanel", "_OBJC_CLASS_$_NSSavePanel", "_OBJC_METACLASS_$_NSSavePanel"),
@@ -135,6 +144,8 @@ const APPKIT_CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSOpenGLView", "_OBJC_CLASS_$_NSOpenGLView", "_OBJC_METACLASS_$_NSOpenGLView"),
     ("NSTrackingArea", "_OBJC_CLASS_$_NSTrackingArea", "_OBJC_METACLASS_$_NSTrackingArea"),
     ("NSCursor", "_OBJC_CLASS_$_NSCursor", "_OBJC_METACLASS_$_NSCursor"),
+    ("NSGradient", "_OBJC_CLASS_$_NSGradient", "_OBJC_METACLASS_$_NSGradient"),
+    ("NSShadow", "_OBJC_CLASS_$_NSShadow", "_OBJC_METACLASS_$_NSShadow"),
     ("NSBezierPath", "_OBJC_CLASS_$_NSBezierPath", "_OBJC_METACLASS_$_NSBezierPath"),
     ("NSAffineTransform", "_OBJC_CLASS_$_NSAffineTransform", "_OBJC_METACLASS_$_NSAffineTransform"),
     ("NSGraphicsContext", "_OBJC_CLASS_$_NSGraphicsContext", "_OBJC_METACLASS_$_NSGraphicsContext"),
@@ -176,6 +187,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_NSApplicationMain", ns_application_main as *const () as usize);
     syms.insert("_NSApp", (&NS_APP as *const std::sync::atomic::AtomicUsize) as usize);
     syms.insert("_NSBeep", ns_beep as *const () as usize);
+    drawing::register_symbols(syms);
     for &(name, cls_sym, meta_sym) in APPKIT_CLASS_SYMBOLS {
         let cname = CString::new(name).unwrap();
         let cls = objc_getClass(cname.as_ptr() as *const c_char);
@@ -230,6 +242,8 @@ mod tests {
         let font = make_font("SF Pro", 20.0);
         objc_msgSend(label, intern_sel("setFont:"), font as usize, 0, 0, 0);
         let btn = make_button("Launch App", CGRect::new(20.0, 120.0, 160.0, 42.0));
+        // Return presses it, which is what makes a button the coloured one.
+        objc_msgSend(btn, intern_sel("setKeyEquivalent:"), obuntu_abi_foundation::strings::nsstring_from_str("\r") as usize, 0, 0, 0);
 
         // Also verify ObjC title update via CString
         let new_title = CString::new("Obuntu AppKit Rendered").unwrap();
@@ -408,7 +422,7 @@ mod tests {
         let gfx_cls = syms["_OBJC_CLASS_$_NSGraphicsContext"] as *mut c_void;
         let gctx = objc_msgSend(gfx_cls, intern_sel("graphicsContextWithCGContext:flipped:"), &mut cg as *mut CGContext as usize, 0, 0, 0);
         objc_msgSend(gfx_cls, intern_sel("setCurrentContext:"), gctx as usize, 0, 0, 0);
-        constants::ns_rect_fill(CGRect::new(0.0, 0.0, 16.0, 16.0));
+        drawing::rect_fill(CGRect::new(0.0, 0.0, 16.0, 16.0));
         objc_msgSend(gfx_cls, intern_sel("setCurrentContext:"), 0, 0, 0, 0);
         assert_eq!(cg.pixels()[0], 255);
 

@@ -12,6 +12,10 @@ pub struct CTFont {
 }
 
 impl CTFont {
+    pub fn styled(family: &str, size_pt: f64, bold: bool) -> Self {
+        CTFont { family: family.to_owned(), ..Self::new(&if bold { format!("{family}:bold") } else { family.to_owned() }, size_pt) }
+    }
+
     pub fn new(family: &str, size_pt: f64) -> Self {
         let eng = TextEngine::global();
         let font_path = eng

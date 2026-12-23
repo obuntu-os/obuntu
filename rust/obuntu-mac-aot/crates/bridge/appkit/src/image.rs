@@ -46,7 +46,7 @@ impl ImageRepState {
                 v.resize(expected, 255);
                 v.into_boxed_slice()
             }
-            None => vec![255u8; expected].into_boxed_slice(),
+            None => vec![0u8; expected].into_boxed_slice(),
         };
         Self {
             pixels_wide: pw,
@@ -886,8 +886,6 @@ extern "C" fn img_copy_with_zone(obj: *mut c_void, _sel: *const c_char, _zone: *
     copy
 }
 
-extern "C" fn img_noop(_obj: *mut c_void, _sel: *const c_char) {}
-
 // --- NSImageRep & NSBitmapImageRep ObjC IMPs ---
 
 extern "C" fn rep_pixels_wide(obj: *mut c_void, _sel: *const c_char) -> isize {
@@ -1310,11 +1308,6 @@ pub fn register_image_classes(ns_obj: *const ObjcClass) -> *const ObjcClass {
     add_method(image, "bestRepresentationForRect:context:hints:", img_best_representation as *const c_void);
     add_method(image, "CGImageForProposedRect:context:hints:", img_cgimage_for_proposed_rect as *const c_void);
     add_method(image, "TIFFRepresentation", img_tiff_representation as *const c_void);
-    add_method(image, "lockFocus", img_noop as *const c_void);
-    add_method(image, "unlockFocus", img_noop as *const c_void);
-    add_method(image, "drawInRect:", img_noop as *const c_void);
-    add_method(image, "drawInRect:fromRect:operation:fraction:", img_noop as *const c_void);
-    add_method(image, "drawAtPoint:fromRect:operation:fraction:", img_noop as *const c_void);
     add_method(image, "copyWithZone:", img_copy_with_zone as *const c_void);
 
     image

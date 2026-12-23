@@ -1698,6 +1698,8 @@ extern "C" fn view_set_font(obj: *mut c_void, _: *const c_char, font_ptr: usize,
         if let Some(v) = st.views.get_mut(&(obj as usize)) {
             v.font_family = f.family;
             v.font_size = f.size;
+            const SEMIBOLD: f64 = 0.3;
+            v.font_bold = f.weight >= SEMIBOLD;
         }
     }
     std::ptr::null_mut()
