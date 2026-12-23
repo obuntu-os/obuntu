@@ -8,6 +8,8 @@
 /img/*
   Cache-Control: public, max-age=604800
 
+# Font files only: anything here is kept for a year, so a changed file needs a new name.
+# The stylesheet that lists them is /fonts.css, outside this folder, so edits to it go live.
 /fonts/*
   Cache-Control: public, max-age=31536000, immutable
 
