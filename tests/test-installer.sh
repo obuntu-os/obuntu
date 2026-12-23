@@ -223,42 +223,19 @@ assert "FILES=thunar" in cfg["late-commands"][0] and "BROWSER=ladybird" in cfg["
 print("  [PASS] Wi-Fi network written to the autoinstall")
 PY
 
-echo "--- No network at all: warns, then lets you continue ---"
-cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
-# ... time zone, no network: "Continue anyway", name, ...
-cat >"${WORK}/answers" <<'EOF'
-1
-
-1
-
-1
-2
-Net Less
-
-
-secret123
-secret123
-1
-2
-1
-1
-1
-1
-1
-
-1
-1
-ERASE
-EOF
-OBUNTU_INSTALLER_FAKE_WIFI=none OBUNTU_INSTALLER_FAKE_WIRED=0 run_installer "${WORK}/answers"
-grep -q 'needs an internet connection' "${WORK}/out.txt" && pass "says an internet connection is required" || fail "no network warning"
-python3 - "${WORK}/autoinstall.yaml" <<'PY' || fail "no-network flow broken"
-import sys, yaml
-cfg = yaml.safe_load(open(sys.argv[1]))["autoinstall"]
-assert cfg["identity"]["username"] == "net", cfg["identity"]
-assert "wifis" not in cfg["network"]
-print("  [PASS] continues after the warning")
-PY
+echo "--- An ISO that downloads never erases a drive without the internet ---"
+# Answers: welcome, keyboard, time zone, then the network question; "Go back" (2) returns to the welcome
+# screen, where 3 is "Power off".
+printf '%s\n' 1 "" 1 "" 1 2 3 >"${WORK}/answers-cable"
+for case in "none 0 1 answers-cable" "none 1 0 answers-cable"; do   # no cable at all; a cable with no internet
+  read -r wifi wired online answers <<<"${case}"
+  cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+  OBUNTU_INSTALLER_FAKE_WIFI="${wifi}" OBUNTU_INSTALLER_FAKE_WIRED="${wired}" OBUNTU_INSTALLER_FAKE_ONLINE="${online}" run_installer "${WORK}/${answers}"
+  grep -qE "needs an internet connection|can't install without it" "${WORK}/out.txt" || fail "no internet warning (${case})"
+  cmp -s "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml" || fail "wrote an install plan without the internet (${case})"
+  ! grep -qi 'wiping' "${WORK}/out.txt" || fail "erased a drive without the internet (${case})"
+done
+pass "says an internet connection is required, and goes back with nothing changed"
 
 echo "--- Classic installer leaves the autoinstall untouched ---"
 cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
@@ -663,7 +640,7 @@ assert os.listdir(f"{w}/n2/netplan") == ["00-installer-config.yaml"], "a fixed a
 assert load(f"{w}/n3/netplan/50-obuntu.yaml")["ethernets"]["wired"]["dhcp4"] is True
 PY
 pass "keeps Wi-Fi and fixed addresses from the installer, and falls back to DHCP"
-for f in grub.cfg grub-server.cfg; do grep -q 'subiquity-storage-version=2' "${ROOT_DIR}/iso/grub/${f}" || fail "${f}"; done
+for f in grub.cfg grub-server.cfg grub-netinstall.cfg; do grep -q 'subiquity-storage-version=2' "${ROOT_DIR}/iso/grub/${f}" || fail "${f}"; done
 ! grep -qiE 'hyprland|graphical' "${ROOT_DIR}/iso/grub/grub-server.cfg" || fail "grub-server.cfg mentions the desktop"
 mkdir -p "${WORK}/isoroot"; echo server >"${WORK}/isoroot/obuntu-edition"
 grep -q 'obuntu-edition' "${ROOT_DIR}/iso/installer/launch.sh" && pass "boot menu and launcher use the text installer" || fail "launch.sh ignores the edition"
@@ -673,5 +650,41 @@ grep -qx nftables <<<"$(bash "${ROOT_DIR}/scripts/install-obuntu-overlay.sh" --p
 grep -qE '^ +"depends": "bash, .*nftables' "${ROOT_DIR}/scripts/build-obuntu-debs.sh" || fail "obuntu-core must bring nftables to machines already installed"
 for f in obuntu-customize.sh obuntu-repair.sh; do grep -q 'fail2ban nftables' "${ROOT_DIR}/scripts/${f}" || fail "${f}: no nftables"; done
 pass "nftables comes with fail2ban everywhere"
+
+echo "--- Small netinstall ISO ---"
+python3 - "${ROOT_DIR}" <<'PY' || fail "netinstall ISO"
+import re, sys, yaml
+root = sys.argv[1]
+read = lambda p: open(f"{root}/{p}").read()
+for line in re.findall(r"^\s*linux .*", read("iso/grub/grub-netinstall.cfg"), re.M):
+    before, _, after = line.partition("---")
+    assert "modprobe.blacklist=amdgpu,radeon,nouveau,i915,xe" in before and "blacklist" not in after, f"graphics drivers: only the installer goes without: {line}"
+late = [str(c) for c in yaml.safe_load(read("iso/autoinstall/user-data"))["autoinstall"]["late-commands"]]
+copy = next(i for i, c in enumerate(late) if "/cdrom/obuntu-netinstall" in c)
+assert "/target/var/lib/obuntu/reinstall-packages" in late[copy]
+assert copy < next(i for i, c in enumerate(late) if "install-obuntu-overlay.sh /tmp" in c), "the list must be there first"
+prov = read("scripts/install-obuntu-overlay.sh")
+refuse, purge = prov.index("this small Obuntu image downloads"), prov.index("[obuntu 1/7]")
+restore, install = prov.index("--reinstall"), prov.index('"${PKGS[@]}"; then')
+assert refuse < purge < restore < install, "check the internet first, restore firmware before anything builds on it"
+drop = re.search(r"DROP=\((.*?)\)", read("scripts/slim-iso-base.sh"), re.S)[1].split()
+for word in ("wireless", "realtek", "mediatek", "broadcom", "qlogic"):
+    assert not any(word in p for p in drop), f"{word} firmware is needed to get online"
+assert "linux-firmware-misc" not in drop
+PY
+grep -q 'obuntu-netinstall' "${ROOT_DIR}/iso/installer/launch.sh" || fail "launch.sh would start the graphical wizard"
+pass "keeps network firmware, restores the rest, and needs the internet before it changes anything"
+mkdir -p "${WORK}/fakedpkg"
+cat >"${WORK}/fakedpkg/dpkg" <<'EOF'
+#!/bin/bash
+# "whole" is complete; any other package is missing thousands of files, as in the small ISO
+[[ "$2" == whole ]] && exit 0
+for i in {1..20000}; do echo "missing     /usr/lib/firmware/$2/file-$i.bin.zst"; done
+exit 1
+EOF
+chmod +x "${WORK}/fakedpkg/dpkg"; printf '%s\n' gpu whole sound >"${WORK}/reinstall"
+found="$(sed -n '/^incomplete_packages() {/,/^}/p' "${PROV}" | PATH="${WORK}/fakedpkg:${PATH}" REINSTALL_LIST="${WORK}/reinstall" bash -c 'set -euo pipefail; source /dev/stdin; incomplete_packages' | tr '\n' ' ')"
+[[ "${found}" == "gpu sound " ]] && pass "finds every package with files left out" || fail "incomplete packages: ${found}"
+
 
 echo "=== GUIDED INSTALLER TESTS PASSED ==="

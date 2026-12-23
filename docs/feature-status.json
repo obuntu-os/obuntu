@@ -603,6 +603,16 @@
       "verified": "In the test VM under unshare --net (zero network), signed local APT update passed with gpgv Good signature; on return online, obuntu-finish-install deferred safely across a dpkg lock then installed the queued package, emptied /var/lib/obuntu/pending-packages, and exited 0 alongside 58/58 tests/test-installer.sh checks."
     },
     {
+      "id": "netinstall-iso",
+      "name": "Small download (netinstall ISO)",
+      "description": "The same Obuntu desktop from a much smaller ISO (obuntu-netinstall-26.04.1): a text installer, with the desktop and hardware firmware downloaded from Ubuntu and Obuntu while it installs. Needs the internet, and checks a wired connection before it erases anything. Wi-Fi details are not checked first. ARM64 is built but not tested.",
+      "area": "Install",
+      "status": "tested",
+      "tested_on": "2026-12-22",
+      "hardware": "obuntu-vm",
+      "verified": "The ISO's own boot menu opened the text installer in the test VM. A full online install then downloaded the desktop and all ten firmware packages the image leaves out, started to the sign-in screen, and signed in to a working desktop with no failed system services. Wi-Fi, ARM64 and real graphics cards not tested."
+    },
+    {
       "id": "no-desktop",
       "name": "Obuntu without a desktop",
       "description": "A second, smaller ISO (obuntu-server-26.04.1) for servers, small machines and terminal users: the same Ubuntu base, encryption, updates, firewall, privacy settings and command-line tools, with no Hyprland, shell, sound or graphics packages. The text installer asks whether to allow remote sign-in (SSH) and is off unless you say yes; wrong password guesses are blocked. ARM64 is built but not tested.",
