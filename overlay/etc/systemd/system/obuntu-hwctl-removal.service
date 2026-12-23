@@ -1,0 +1,14 @@
+[Unit]
+Description=Remove hwctl, Ubuntu's snap that can report hardware details to Canonical
+# Ubuntu's image has it installed already, and snaps can only be removed once snapd is up.
+After=snapd.seeded.service
+ConditionPathExistsGlob=/var/lib/snapd/snaps/hwctl_*.snap
+# There while Canonical telemetry is blocked; "obuntu-privacy enable-telemetry canonical" removes it.
+ConditionPathExists=/etc/apt/preferences.d/99-obuntu-no-telemetry
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/obuntu-privacy disable-telemetry hwctl
+
+[Install]
+WantedBy=multi-user.target

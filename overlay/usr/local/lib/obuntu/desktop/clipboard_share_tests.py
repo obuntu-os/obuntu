@@ -814,5 +814,24 @@ class EphemeralTtlOcrAndPasswordManagerTests(unittest.TestCase):
         self.assertFalse((self.rt_dir / "ephemeral.json").exists())
 
 
+class WlCopyKeepsRunning(unittest.TestCase):
+    def test_copy_does_not_wait_for_the_child_that_serves_the_clipboard(self):
+        """The real wl-copy forks a child that lives until something else is copied, holding the pipes it was given."""
+        with tempfile.TemporaryDirectory() as d:
+            fake = Path(d) / "wl-copy"
+            fake.write_text("#!/bin/sh\ncat >/dev/null\nsleep 6 &\n")
+            fake.chmod(0o755)
+            cfg = cs.ClipboardConfig(wl_copy_bin=str(fake))
+            t = time.monotonic()
+            self.assertEqual(cs._wl_copy(cfg, b"x"), (0, ""))
+            self.assertLess(time.monotonic() - t, 3)
+
+    def test_the_error_is_still_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            fake = Path(d) / "wl-copy"
+            fake.write_text("#!/bin/sh\necho no display >&2\nexit 1\n")
+            fake.chmod(0o755)
+            self.assertEqual(cs._wl_copy(cs.ClipboardConfig(wl_copy_bin=str(fake)), b"x"), (1, "no display"))
+
 if __name__ == "__main__":
     unittest.main()

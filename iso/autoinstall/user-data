@@ -18,7 +18,8 @@ autoinstall:
   # 128-bit Grover-resistant PQ symmetric strength), and argon2id PBKDF, which
   # we verify explicitly in late-commands below.
   # The guided installer (early-commands below) asks keyboard, time zone, Wi-Fi,
-  # account, drive and encryption, wipes the whole drive, then removes
+  # account, drive and encryption, wipes the drive (or, for "install
+  # alongside", keeps it and uses its free space), then removes
   # interactive-sections so the rest runs unattended. If it is skipped (classic
   # GRUB entry, or "Classic Ubuntu installer" on its welcome screen), these
   # sections stay interactive in Ubuntu's own installer.
@@ -43,6 +44,10 @@ autoinstall:
     # Safety net for "sizing-policy: all": if the root volume still left free
     # space in the volume group, grow it (and its ext4) to fill the disk.
     - sh -c 'lv=$(findmnt -no SOURCE /target); vg=$(lvs --noheadings -o vg_name "$lv" 2>/dev/null | tr -d " "); [ -n "$vg" ] || exit 0; free=$(vgs --noheadings --units m --nosuffix -o vg_free "$vg" | tr -d " " | cut -d. -f1); [ "${free:-0}" -gt 1024 ] && lvextend -r -l +100%FREE "$lv" || true'
+    # The no-desktop ISO carries this marker; install-obuntu-overlay.sh reads the copy.
+    - if [ -f /cdrom/obuntu-edition ]; then mkdir -p /target/etc/obuntu && cp /cdrom/obuntu-edition /target/etc/obuntu/edition; fi
+    # The small netinstall ISO carries this list of firmware packages to download again.
+    - if [ -f /cdrom/obuntu-netinstall ]; then mkdir -p /target/var/lib/obuntu && cp /cdrom/obuntu-netinstall /target/var/lib/obuntu/reinstall-packages; fi
     - mkdir -p /target/tmp/obuntu-install
     - cp -a /cdrom/obuntu-overlay /target/tmp/obuntu-install/overlay
     - cp -a /cdrom/obuntu-repo /target/tmp/obuntu-install/repo

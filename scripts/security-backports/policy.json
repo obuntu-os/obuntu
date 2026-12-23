@@ -15,6 +15,12 @@
   "auto_retire": true,
   "max_new_per_run": 3,
   "blocked": {
-    "tesseract": "Owner decision 2026-12-16, accepted risk: Debian's 5.5.4 libtesseract drops 22 exported symbols whose classes the installed headers name (the ABI gate refuses). Remove this entry to let the pipeline try again."
+    "tesseract": {
+      "routes": [
+        "debian-rebuild",
+        "upstream-point-release"
+      ],
+      "reason": "Owner decision 2026-12-16: Debian's 5.5.4 libtesseract drops 22 exported symbols whose classes the installed headers name (the ABI gate refuses). Since 2026-12-21 the fixes are patches on Ubuntu's own 5.5.0 (PR #206), so only the release routes stay blocked."
+    }
   }
 }

@@ -18,7 +18,7 @@ import sys
 from typing import Any
 
 from ai import providers as ap
-from . import local_models, waypilot_bin  # noqa: E402
+from . import local_models, pilot_engine, waypilot_bin  # noqa: E402
 
 
 # Curated open-source Computer-Use & GUI-Grounding models, hardware-tiered.
@@ -461,7 +461,7 @@ def build_model_catalog_report(cfg: dict[str, Any] | None = None) -> dict[str, A
             m["installed"] = bool(vision_info["ready"])
             m["active_roles"] = ["grounder"] if vision_info["ready"] else []
             m["active"] = bool(vision_info["ready"])
-            m["install_cmd"] = "obuntu-model-fetch vision --from-local ~/obuntu-models"
+            m["install_cmd"] = "obuntu-model-fetch vision"
             m["hf_url"] = ""
         else:
             spec = f"{m['hf_repo']}:{m['quant']}"
@@ -576,9 +576,10 @@ def pull_and_route_ollama(spec: str, *, set_route: bool = True) -> tuple[bool, s
     entry = lookup_catalog_model(raw)
     if entry and entry["engine"] in ("obuntu-local", "obuntu-onnx"):
         target = entry.get("fetch_target", entry["id"])
+        source = "" if entry["engine"] == "obuntu-onnx" else " --from-local PATH"   # only the actor has no download yet
         return False, (
             f"'{entry['id']}' is a first-party local Obuntu model. "
-            f"Install it with `obuntu-model-fetch {target} --from-local PATH`."
+            f"Install it with `obuntu-model-fetch {target}{source}`."
         )
     if entry and entry["engine"] != "ollama":
         return False, (
@@ -701,8 +702,8 @@ def serve_hf_gui_model(spec: str, *, port: int = 8080, dry_run: bool = False) ->
     try:
         run_env = dict(os.environ)
         run_env.update(llama_env)
-        r = subprocess.run(cmd, env=run_env)
-        return (r.returncode == 0), f"llama-server exited with code {r.returncode}"
+        code, engine = pilot_engine.run_server(cmd, run_env)
+        return (code == 0), f"{engine} exited with code {code}"
     except KeyboardInterrupt:
         print()
         return True, "Stopped llama-server."

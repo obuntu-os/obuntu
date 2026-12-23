@@ -4,9 +4,14 @@
 # A full-screen, keyboard-driven installer that runs on the live ISO before
 # Ubuntu's installer (subiquity) starts. It asks a handful of questions
 # (keyboard, time zone, Wi-Fi, your account, which drive, encryption, which
-# apps: Bare/Standard, the default browser and optional add-ons), wipes
-# the chosen drive completely, then rewrites /autoinstall.yaml so subiquity
-# installs Obuntu unattended onto that whole drive (ext4 on LVM, + LUKS2).
+# apps: Bare/Standard, the default browser and optional add-ons), then
+# rewrites /autoinstall.yaml so subiquity installs Obuntu unattended
+# (ext4 on LVM, + LUKS2). Two ways to use the chosen drive:
+#   erase      wipe the drive completely and use all of it (default)
+#   alongside  keep everything on it (Windows, data) and install into its
+#              unallocated space, reusing its EFI partition. Offered only on
+#              UEFI + GPT drives with enough free space; never wipes, and
+#              stops instead of falling back to erase when something is off.
 #
 # Storage note: the 26.04.1 subiquity on the ISO only knows the guided layouts
 # lvm / zfs / direct; any other name (e.g. "btrfs") silently becomes a plain
@@ -24,10 +29,12 @@
 #   OBUNTU_INSTALLER_INPUT       where plain prompts read answers from (default /dev/tty)
 #   OBUNTU_INSTALLER_FAKE_WIFI   "none" = pretend there is no Wi-Fi, or an interface name to pretend exists
 #   OBUNTU_INSTALLER_FAKE_WIRED  1/0 = pretend a network cable is / is not connected
+#   OBUNTU_INSTALLER_FAKE_UEFI   1/0 = pretend the computer started in UEFI / legacy BIOS mode
 #
 # Subcommands (used by tests and obuntu-setup-gui, no TUI):
 #   obuntu-installer write-config                        reads OBI_* variables and rewrites the autoinstall
-#   obuntu-installer --apply-json FILE [--dry-run]       validates declarative choices JSON, wipes disk & rewrites autoinstall
+#   obuntu-installer --apply-json FILE [--dry-run]       validates declarative choices JSON, wipes disk (unless install.install_mode is "alongside") & rewrites autoinstall
+#   obuntu-installer alongside-info DISK                 prints JSON: can Obuntu be installed next to what's on DISK?
 set -uo pipefail
 
 AUTOINSTALL="${OBUNTU_AUTOINSTALL:-/autoinstall.yaml}"
@@ -55,6 +62,12 @@ run() {
 # Config writer (no UI). Merges the answers into the autoinstall so subiquity
 # runs fully unattended on the chosen disk.
 # --------------------------------------------------------------------------
+# "server" on the no-desktop ISO: no apps, browser or dock questions, one about remote sign-in instead.
+OBI_EDITION="${OBUNTU_EDITION:-$(cat "${OBUNTU_ISO_ROOT:-/cdrom}/obuntu-edition" 2>/dev/null || echo desktop)}"
+[[ "${OBI_EDITION}" == server ]] || OBI_EDITION=desktop
+export OBI_EDITION
+OBI_SSH=0
+
 write_config() {
   python3 - "${AUTOINSTALL}" <<'PY'
 import base64, json, os, re, sys, yaml
@@ -100,6 +113,14 @@ storage_layout = {
 }
 if env("OBI_ENCRYPT") == "1":
     storage_layout["password"] = env("OBI_LUKS_PASSWORD")
+
+# "alongside": subiquity's use_gap mode installs into the largest free gap of the matched drive,
+# keeps every existing partition and reuses the drive's EFI partition instead of making one.
+install_mode = env("OBI_INSTALL_MODE", "erase").strip() or "erase"
+if install_mode not in ("erase", "alongside"):
+    sys.exit("obuntu-installer: bad install mode " + install_mode)
+if install_mode == "alongside":
+    storage_layout["mode"] = "use_gap"
 cfg["storage"] = {"layout": storage_layout}
 
 # Btrfs with snapshots (optional; ext4 on LVM stays the default). subiquity has no guided
@@ -109,6 +130,9 @@ cfg["storage"] = {"layout": storage_layout}
 fs_choice = env("OBI_FS", "ext4").strip() or "ext4"
 if fs_choice not in ("ext4", "btrfs"):
     sys.exit("obuntu-installer: bad filesystem " + fs_choice)
+if fs_choice == "btrfs" and install_mode == "alongside":
+    # The Btrfs plan below rewrites the partition table: it must never run on a shared drive.
+    sys.exit("obuntu-installer: Btrfs needs the whole drive; use ext4 to install alongside")
 if fs_choice == "btrfs":
     acts = [
         {"type": "disk", "id": "disk0", "path": env("OBI_DISK"), "ptable": "gpt",
@@ -258,6 +282,18 @@ if app_set:
     lead = [c for c in late[:1] if "btrfs-layout.sh" in str(c)]
     cfg["late-commands"] = lead + [choices_cmd] + late[len(lead):]
 
+if install_mode == "alongside":
+    # Last, after every package is in place. A missing Windows entry must not fail a finished install;
+    # the script leaves menu=failed in /etc/obuntu/dual-boot, and the first login explains it.
+    menu_cmd = "sh /cdrom/obuntu-installer/dual-boot-menu.sh /target || true"
+    cfg["late-commands"] = [c for c in (cfg.get("late-commands") or []) if "dual-boot-menu.sh" not in str(c)] + [menu_cmd]
+
+if env("OBI_EDITION") == "server":
+    # Graphics drivers are the owner's choice here, not an automatic download.
+    if isinstance(cfg.get("source"), dict):
+        cfg["source"]["search_drivers"] = False
+    cfg["ssh"] = {"install-server": env("OBI_SSH") == "1", "allow-pw": env("OBI_SSH") == "1"}
+
 missing = [k for k in ("username", "hostname", "password") if not cfg["identity"].get(k)]
 if not env("OBI_DISK"):
     missing.append("disk")
@@ -275,6 +311,98 @@ PY
 
 if [[ "${1:-}" == "write-config" ]]; then
   write_config
+  exit $?
+fi
+
+# --------------------------------------------------------------------------
+# Install alongside: can Obuntu go into DISK's unallocated space? Read-only.
+# Prints {"available": bool, "free_bytes": int, "windows": bool, "unreadable": bool, "reason": str}.
+# A drive that can't be read is "unreadable", never "empty": Windows may well be on it.
+# --------------------------------------------------------------------------
+ALONGSIDE_MIN_BYTES=40000000000
+
+alongside_info() {
+  local uefi=0
+  [[ -d /sys/firmware/efi ]] && uefi=1
+  uefi="${OBUNTU_INSTALLER_FAKE_UEFI:-${uefi}}"
+  local table
+  if ! table="$(LC_ALL=C sfdisk --json "$1" 2>&1)"; then
+    case "${table}" in
+      *"does not contain a recognized partition table"*) table='{"partitiontable": {}}' ;;
+      *) table="" ;;
+    esac
+  fi
+  # A filesystem written straight to the drive has no partition table, but it is not empty.
+  local whole=""
+  whole="$(blkid -p -o value -s TYPE "$1" 2>/dev/null || true)"
+  printf '%s' "${table}" | python3 -c '
+import json, sys
+
+need, uefi, whole = int(sys.argv[1]), sys.argv[2] == "1", sys.argv[3]
+ESP = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
+WINDOWS = ("E3C9E316-0B5C-4DB8-817D-F92DF00215AE", "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC")
+out = {"available": False, "free_bytes": 0, "windows": False, "unreadable": False, "reason": ""}
+
+def done(reason=""):
+    out["reason"] = reason
+    out["available"] = not reason
+    print(json.dumps(out))
+    sys.exit(0)
+
+try:
+    table = json.load(sys.stdin)["partitiontable"]
+    parts = table.get("partitions") or []
+    sector = int(table.get("sectorsize") or 512)
+    types = [str(p.get("type") or "").upper() for p in parts]
+    out["windows"] = any(t in WINDOWS for t in types)
+    if not parts and whole:
+        done("This drive has files on it but no partitions, so it cannot be shared.")
+    if not parts:
+        done("This drive has no partitions to keep.")
+    if table.get("label") != "gpt":
+        done("Installing alongside needs a GPT drive; this one uses the older MBR format.")
+    # Largest gap, trimmed to 1 MiB boundaries the way the installer will use it.
+    align = max(1, 1048576 // sector)
+    pos, best = int(table["firstlba"]), 0
+    spans = sorted((int(p["start"]), int(p["size"])) for p in parts)
+    for start, size in spans + [(int(table["lastlba"]) + 1, 0)]:
+        first = -(-pos // align) * align
+        best = max(best, start // align * align - first)
+        pos = max(pos, start + size)
+    out["free_bytes"] = max(0, best) * sector
+except (KeyError, TypeError, ValueError):
+    out["unreadable"] = True
+    done("This drive could not be read, so what is on it is unknown.")
+if not uefi:
+    done("Installing alongside needs UEFI mode; this computer started in legacy BIOS mode.")
+if ESP not in types:
+    done("This drive has no EFI partition to share.")
+if out["free_bytes"] < need:
+    how = "In Windows, open Disk Management and shrink C: first" if out["windows"] else "Shrink a partition first"
+    done("To keep what is on this drive, Obuntu needs %d GB of unallocated space; it has %d GB. %s." % (
+        need // 10**9, out["free_bytes"] // 10**9, how))
+done()
+' "${ALONGSIDE_MIN_BYTES}" "${uefi}" "${whole}"
+}
+
+# alongside_field DISK KEY: one value of alongside_info (true/false in lower case).
+alongside_field() {
+  alongside_info "$1" | python3 -c 'import json, sys
+v = json.load(sys.stdin)[sys.argv[1]]
+print(str(v).lower() if isinstance(v, bool) else v)' "$2" 2>/dev/null
+}
+
+# Checked again right before the plan is written: the answer on screen may be old.
+require_alongside() {
+  [[ "$(alongside_field "$1" available)" == "true" ]] && return 0
+  local why
+  why="$(alongside_field "$1" reason)"
+  echo "obuntu-installer: cannot install alongside on $1: ${why:-could not read the drive}" >&2
+  return 1
+}
+
+if [[ "${1:-}" == "alongside-info" ]]; then
+  alongside_info "${2:?usage: obuntu-installer alongside-info DISK}"
   exit $?
 fi
 
@@ -375,6 +503,11 @@ encrypt = "1" if inst.get("encrypt", True) else "0"
 fs_choice = str(inst.get("filesystem") or "ext4").strip().lower()
 if fs_choice not in ("ext4", "btrfs"):
     sys.exit("obuntu-installer: bad install.filesystem " + fs_choice)
+install_mode = str(inst.get("install_mode") or "erase").strip().lower()
+if install_mode not in ("erase", "alongside"):
+    sys.exit("obuntu-installer: bad install.install_mode " + install_mode)
+if install_mode == "alongside" and fs_choice == "btrfs":
+    sys.exit("obuntu-installer: Btrfs needs the whole drive; use ext4 to install alongside")
 
 keyboard = str(inst.get("keyboard") or "gb").strip()
 keyboard_variant = str(inst.get("keyboard_variant") or "").strip()
@@ -405,6 +538,7 @@ vals = {
     "OBI_DISK": disk,
     "OBI_ENCRYPT": encrypt,
     "OBI_FS": fs_choice,
+    "OBI_INSTALL_MODE": install_mode,
     "OBI_REALNAME": realname,
     "OBI_USERNAME": username,
     "OBI_HOSTNAME": hostname,
@@ -436,7 +570,9 @@ PY
     luks_pw="${OBI_LUKS_PASSWORD:-}"
   fi
 
-  if [[ "${no_wipe}" != "1" ]]; then
+  if [[ "${OBI_INSTALL_MODE}" == "alongside" ]]; then
+    require_alongside "${OBI_DISK}" || return 1
+  elif [[ "${no_wipe}" != "1" ]]; then
     if [[ -b "${OBI_DISK}" || "${DRY_RUN}" == "1" ]]; then
       wipe_disk "${OBI_DISK}" || return 1
     else
@@ -464,6 +600,7 @@ PY
   OBI_DISK="${OBI_DISK}" \
   OBI_ENCRYPT="${OBI_ENCRYPT}" \
   OBI_FS="${OBI_FS}" \
+  OBI_INSTALL_MODE="${OBI_INSTALL_MODE}" \
   OBI_LUKS_PASSWORD="${luks_pw}" \
   OBI_WIFI_IFACE="${OBI_WIFI_IFACE}" \
   OBI_WIFI_SSID="${OBI_WIFI_SSID}" \
@@ -810,6 +947,27 @@ scan_wifi() {
 OBI_WIFI_IFACE=""
 OBI_WIFI_SSID=""
 OBI_WIFI_PASSWORD=""
+# Can this machine reach Ubuntu's servers? DNS and a connection, nothing sent.
+reaches_ubuntu() {
+  case "${OBUNTU_INSTALLER_FAKE_ONLINE:-}" in 1) return 0 ;; 0) return 1 ;; esac
+  [[ "${DRY_RUN}" == "1" ]] && return 0
+  local host
+  for host in archive.ubuntu.com ports.ubuntu.com; do
+    timeout 6 bash -c "exec 3<>/dev/tcp/${host}/80" 2>/dev/null && return 0
+  done
+  return 1
+}
+
+# Only for ISOs that download the desktop, on a cable: never start erasing without the internet.
+need_internet() {
+  local c
+  until reaches_ubuntu; do
+    screen "Network" "The network cable is connected, but the internet can't be reached. This small Obuntu image downloads the desktop, so it can't install without it."
+    c="$(choose "Network" "Check again" "Go back")" || return 1
+    [[ "${c}" == "Check again" ]] || return 1
+  done
+}
+
 step_network() {
   STEP=3
   local iface
@@ -819,24 +977,27 @@ step_network() {
   local offline_ok=0
   [[ -d /cdrom/obuntu-offline || -d /run/live/medium/obuntu-offline ]] && offline_ok=1
   if [[ -z "${iface}" ]]; then
-    has_wired_link && return 0
+    if has_wired_link; then
+      (( offline_ok )) && return 0
+      need_internet; return
+    fi
     if (( offline_ok )); then
-      screen "Network" "No network found. That's fine: Obuntu installs from this USB, and the browser and extra drivers download automatically once you're online."
+      screen "Network" "No network found. That's fine: Obuntu installs from this USB, and downloads anything extra once you're online."
       return 0
     fi
     screen "Network" "No network connection found. Obuntu downloads its desktop while it installs, so it needs an internet connection: plug in a network cable now."
     local c
     while ! has_wired_link; do
-      c="$(choose "Network" "Check again" "Continue anyway (the install will fail without internet)")" || return 1
-      [[ "${c}" == Continue* ]] && break
+      c="$(choose "Network" "Check again" "Go back")" || return 1
+      [[ "${c}" == "Check again" ]] || return 1
     done
-    return 0
+    need_internet; return
   fi
   if has_wired_link; then
     screen "Network" "A network cable is connected, so Wi-Fi is optional."
   else
     if (( offline_ok )); then
-      screen "Network" "Connecting is optional: Obuntu installs from this USB. Online, it also installs the browser and the latest drivers straight away."
+      screen "Network" "Connecting is optional: Obuntu installs from this USB. Online, it also installs the latest updates straight away."
     else
       screen "Network" "Obuntu downloads its desktop while it installs, so it needs an internet connection. Connect to Wi-Fi, or plug in a network cable."
     fi
@@ -847,7 +1008,14 @@ step_network() {
   else
     choice="$(choose "Wi-Fi" "Connect to Wi-Fi" "Skip (use a network cable)")" || return 1
   fi
-  [[ "${choice}" == "Connect to Wi-Fi" ]] || return 0
+  if [[ "${choice}" != "Connect to Wi-Fi" ]]; then
+    (( offline_ok )) && return 0
+    while ! has_wired_link; do
+      choice="$(choose "Plug in a network cable" "Check again" "Go back")" || return 1
+      [[ "${choice}" == "Check again" ]] || return 1
+    done
+    need_internet; return
+  fi
 
   local networks=""
   if [[ "${DRY_RUN}" != "1" ]]; then
@@ -986,10 +1154,11 @@ list_disks() {
 
 OBI_DISK=""
 OBI_DISK_LABEL=""
+OBI_INSTALL_MODE="erase"
 step_disk() {
   STEP=5
   while true; do
-    screen "Choose the drive" "Obuntu takes over the whole drive. Everything on it, including other operating systems, will be erased."
+    screen "Choose the drive" "Pick the drive for Obuntu. Nothing is changed until you confirm at the end."
     local disks
     disks="$(list_disks)"
     if [[ -z "${disks}" ]]; then
@@ -1009,18 +1178,48 @@ step_disk() {
         OBI_DISK_LABEL="${picked}"
       fi
     done <<<"${disks}"
-    [[ -n "${OBI_DISK}" ]] && return 0
+    [[ -n "${OBI_DISK}" ]] || continue
+    step_disk_mode
+    return
   done
+}
+
+# Erase the drive, or keep what's on it? Only asked when keeping it is possible.
+OBI_DISK_UNREADABLE=0
+step_disk_mode() {
+  OBI_INSTALL_MODE="erase"
+  OBI_DISK_UNREADABLE=0
+  local free why c
+  if [[ "$(alongside_field "${OBI_DISK}" available)" != "true" ]]; then
+    # Say how to keep Windows before someone decides to erase it.
+    if [[ "$(alongside_field "${OBI_DISK}" windows)" == "true" ]]; then
+      why="$(alongside_field "${OBI_DISK}" reason)"
+      note "Windows is on this drive. ${why}"
+      c="$(choose "Windows can't be kept as things are" "Go back, change nothing" "Erase the whole drive, including Windows")" || return 1
+      [[ "${c}" == Erase* ]] || return 1
+    fi
+    [[ "$(alongside_field "${OBI_DISK}" unreadable)" == "false" ]] || OBI_DISK_UNREADABLE=1
+    return 0
+  fi
+  free="$(human_size "$(alongside_field "${OBI_DISK}" free_bytes)")"
+  c="$(choose "How should Obuntu use this drive?" \
+    "Install alongside: keep everything on it, use the ${free} of free space" \
+    "Erase the whole drive, including other operating systems")" || return 1
+  [[ "${c}" == Install* ]] && OBI_INSTALL_MODE="alongside"
+  return 0
 }
 
 OBI_FS="ext4"
 OBI_ENCRYPT="1"
 step_encryption() {
   STEP=6
-  screen "Encryption" "Full-disk encryption (LUKS2) protects your files if the computer is lost or stolen. You'll type your password once at startup to unlock it."
+  screen "Encryption" "Encryption (LUKS2) protects your files if the computer is lost or stolen. You'll type your password once at startup to unlock it."
+  [[ "${OBI_EDITION}" == server ]] && note "Every restart waits for that password at the machine's own keyboard. If this one runs out of reach, choose no encryption."
   local c
-  c="$(choose "Encrypt the drive?" "Encrypt with my password (recommended)" "Don't encrypt")" || return 1
+  c="$(choose "Encrypt Obuntu?" "Encrypt with my password (recommended)" "Don't encrypt")" || return 1
   if [[ "${c}" == Encrypt* ]]; then OBI_ENCRYPT="1"; else OBI_ENCRYPT="0"; fi
+  # Btrfs has no "use the free space" plan, so alongside is always ext4.
+  if [[ "${OBI_INSTALL_MODE}" == "alongside" ]]; then OBI_FS="ext4"; return 0; fi
   c="$(choose "Filesystem" \
     "ext4 (recommended, simplest)" \
     "Btrfs with snapshots (undo a bad update from the boot menu)")" || return 1
@@ -1035,7 +1234,22 @@ OBI_FILES="flea"
 OBI_DOCK_STYLE="obuntu"
 OBI_BROWSER="zen"
 OBI_ADDONS=""
+step_remote() {
+  STEP=7
+  screen "Remote sign-in" "This Obuntu has no desktop. You can use it with a screen and keyboard, or sign in from another computer over SSH."
+  local c
+  c="$(choose "Sign in from other computers?" \
+    "Yes: turn on SSH (uses your username and password; repeated wrong guesses are blocked)" \
+    "No: only at this machine's own screen and keyboard")" || return 1
+  if [[ "${c}" == Yes* ]]; then OBI_SSH=1; else OBI_SSH=0; fi
+}
+
 step_apps() {
+  if [[ "${OBI_EDITION}" == server ]]; then
+    OBI_APP_SET=""
+    step_remote
+    return
+  fi
   STEP=7
   screen "Apps" "Obuntu starts lean: only what you pick here is installed. You can change it later from the menu."
   local c
@@ -1115,6 +1329,10 @@ step_apps() {
 }
 
 apps_summary() {
+  if [[ "${OBI_EDITION}" == server ]]; then
+    [[ "${OBI_SSH}" == 1 ]] && printf 'no desktop, remote sign-in on (SSH)' || printf 'no desktop, remote sign-in off'
+    return
+  fi
   local set="Bare" fm="Flea" b="${OBI_BROWSER}" a="${OBI_ADDONS:-none}"
   [[ "${OBI_APP_SET}" == "standard" ]] && set="Standard"
   [[ "${OBI_FILES}" == "thunar" ]] && fm="Thunar"
@@ -1138,6 +1356,12 @@ step_review() {
   [[ -n "${OBI_WIFI_SSID}" ]] && net="Wi-Fi: ${OBI_WIFI_SSID}"
   local enc="No"
   [[ "${OBI_ENCRYPT}" == "1" ]] && enc="Yes, LUKS2 (unlocks with your password)"
+  local where="whole drive"
+  [[ "${OBI_INSTALL_MODE}" == "alongside" ]] && where="free space only"
+  local dock="Obuntu Dock" extras
+  [[ "${OBI_DOCK_STYLE}" == spacedock ]] && dock="SpaceDock (floating workspace dock + live window previews)"
+  extras=("Dock:        ${dock}" "Apps:        $(apps_summary)")
+  [[ "${OBI_EDITION}" == server ]] && extras=("Edition:     $(apps_summary)")
   box \
     "Name:        ${OBI_REALNAME:-(none)}" \
     "Username:    ${OBI_USERNAME}" \
@@ -1147,10 +1371,24 @@ step_review() {
     "Network:     ${net}" \
     "Drive:       ${OBI_DISK_LABEL}" \
     "Encryption:  ${enc}" \
-    "Filesystem:  $( [[ "${OBI_FS}" == btrfs ]] && echo "Btrfs with snapshots (whole drive)" || echo "ext4 on LVM (whole drive)")" \
-    "Dock:        $( [[ "${OBI_DOCK_STYLE}" == spacedock ]] && echo "SpaceDock (floating workspace dock + live window previews)" || echo "Obuntu Dock" )" \
-    "Apps:        $(apps_summary)"
+    "Filesystem:  $( [[ "${OBI_FS}" == btrfs ]] && echo "Btrfs with snapshots (${where})" || echo "ext4 on LVM (${where})")" \
+    "${extras[@]}"
   echo
+  if [[ "${OBI_INSTALL_MODE}" == "alongside" ]]; then
+    note "Installing next to what's already on ${OBI_DISK}. Existing partitions are kept."
+    note "Before you continue: save Windows' BitLocker recovery key (aka.ms/myrecoverykey) if it has one. Windows may ask for it, possibly each time it's started from the boot menu. \"Restart into Windows\" in Obuntu's power menu avoids that."
+    note "Turn off Fast Startup in Windows and shut it down fully. Otherwise its drive isn't safe to use from Obuntu."
+    echo
+    local go
+    go="$(choose "Continue?" "Install Obuntu alongside" "Go back and change something" "Cancel")" || return 1
+    case "${go}" in
+      Install*) return 0 ;;
+      "Go back"*) return 3 ;;
+      *) return 1 ;;
+    esac
+  fi
+  [[ "${OBI_DISK_UNREADABLE}" == "1" ]] && \
+    note "This drive could not be read, so the installer can't tell whether Windows or your files are on it." "${DANGER}"
   note "ALL DATA ON ${OBI_DISK} WILL BE PERMANENTLY ERASED." "${DANGER}"
   echo
   local c
@@ -1248,7 +1486,12 @@ apply() {
     return 1
   fi
 
-  if ! spin "Erasing ${OBI_DISK}..." "${SELF}" wipe "${OBI_DISK}"; then
+  if [[ "${OBI_INSTALL_MODE}" == "alongside" ]]; then
+    if ! require_alongside "${OBI_DISK}"; then
+      error_note "The free space on ${OBI_DISK} is no longer usable. Nothing was changed."
+      return 1
+    fi
+  elif ! spin "Erasing ${OBI_DISK}..." "${SELF}" wipe "${OBI_DISK}"; then
     error_note "Erasing ${OBI_DISK} failed. See ${LOG}."
     return 1
   fi
@@ -1264,10 +1507,12 @@ apply() {
      OBI_DISK="${OBI_DISK}" \
      OBI_ENCRYPT="${OBI_ENCRYPT}" \
      OBI_FS="${OBI_FS}" \
+     OBI_INSTALL_MODE="${OBI_INSTALL_MODE}" \
      OBI_LUKS_PASSWORD="${OBI_PASSWORD}" \
      OBI_WIFI_IFACE="${OBI_WIFI_IFACE}" \
      OBI_WIFI_SSID="${OBI_WIFI_SSID}" \
      OBI_WIFI_PASSWORD="${OBI_WIFI_PASSWORD}" \
+     OBI_SSH="${OBI_SSH}" \
      OBI_APP_SET="${OBI_APP_SET}" \
      OBI_FILES="${OBI_FILES}" \
      OBI_DOCK_STYLE="${OBI_DOCK_STYLE}" \
@@ -1282,7 +1527,8 @@ apply() {
   fi
 
   echo
-  note "Drive erased. Obuntu is installing now; this takes 5 to 15 minutes." "${ACCENT}"
+  [[ "${OBI_INSTALL_MODE}" == "alongside" ]] || note "Drive erased."
+  note "Obuntu is installing now; this takes 5 to 15 minutes." "${ACCENT}"
   note "The computer restarts by itself when it's done. Remove the USB stick when the screen goes dark."
   sleep 3
   return 0
@@ -1293,11 +1539,13 @@ apply() {
 # --------------------------------------------------------------------------
 welcome() {
   STEP=0
-  screen "Welcome to Obuntu" "This guided installer sets up Obuntu on a whole drive in a few steps: keyboard, time zone, network, your account, the drive, encryption, and which apps you want."
+  local last="which apps you want"
+  [[ "${OBI_EDITION}" == server ]] && last="remote sign-in"
+  screen "Welcome to Obuntu" "This guided installer sets up Obuntu in a few steps: keyboard, time zone, network, your account, the drive, encryption, and ${last}."
   local c
   c="$(choose "How do you want to install?" \
-    "Guided install (erase a whole drive)" \
-    "Classic Ubuntu installer (manual partitioning, dual boot)" \
+    "Guided install (erase a drive, or install alongside Windows)" \
+    "Classic Ubuntu installer (manual partitioning)" \
     "Power off")" || {
       # Plain prompts hit end of input: don't loop, hand over to subiquity.
       [[ "${HAVE_GUM}" == "1" ]] && return 1

@@ -11,8 +11,9 @@ import qs.theme
 //   obuntu-form '<json spec>'   (see /usr/local/bin/obuntu-form)
 // Spec: { title, text, icon, ok, cancel, danger, result: "<path>",
 //         fields: [{ id, type: text|password|number|choice|toggle|info, label, value,
-//                    options: ["a", {value, label, hint}], placeholder, help }] }
-// Writes {"ok": true, "values": {...}} or {"ok": false} to `result`.
+//                    options: ["a", {value, label, hint}], placeholder, help }],
+//         buttons: [{ id, label, kind }] }   // more answers, shown between Cancel and OK
+// Writes {"ok": true, "button": "ok"|<id>, "values": {...}} or {"ok": false} to `result`.
 PanelWindow {
     id: form
 
@@ -141,9 +142,9 @@ PanelWindow {
         form.values = v;
     }
 
-    function finish(ok) {
+    function finish(ok, button) {
         if (!form.spec) return;
-        const out = ok ? { ok: true, values: form.values } : { ok: false };
+        const out = ok ? { ok: true, button: button || "ok", values: form.values } : { ok: false };
         const path = form.spec.result || "";
         form.spec = null;
         if (path) {
@@ -171,6 +172,12 @@ PanelWindow {
         target: "form"
         function ask(json: string): void { form.show(json); }
         function cancel(): void { form.finish(false); }
+        // Answer with one of the spec's buttons ("ok" or a "buttons" id), as a click would.
+        function press(id: string): void {
+            if (!form.spec) return;
+            const ids = ["ok"].concat((form.spec.buttons || []).map(b => String(b.id)));
+            if (ids.indexOf(id) >= 0) form.finish(true, id);
+        }
     }
 
     Item {
@@ -437,11 +444,22 @@ PanelWindow {
                             Rectangle {
                                 visible: fld.type === "info"
                                 Layout.fillWidth: true
-                                implicitHeight: infoTxt.implicitHeight + 20
+                                readonly property bool rich: fld.modelData.markdown === true       // an AI's answer
+                                implicitHeight: (rich ? infoRich.implicitHeight : infoTxt.implicitHeight) + 20
                                 radius: Theme.radius
                                 color: Theme.c.surface
+                                RichMessage {
+                                    id: infoRich
+                                    visible: parent.rich
+                                    anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                                    anchors.margins: 10
+                                    text: visible ? String(fld.modelData.value || "") : ""
+                                    textSize: Theme.textMd
+                                    compact: true
+                                }
                                 Text {
                                     id: infoTxt
+                                    visible: !parent.rich
                                     anchors.fill: parent
                                     anchors.margins: 10
                                     text: String(fld.modelData.value || "")
@@ -476,10 +494,19 @@ PanelWindow {
                     text: (form.spec && form.spec.cancel) || "Cancel"
                     onClicked: form.finish(false)
                 }
+                Repeater {
+                    model: (form.spec && form.spec.buttons) || []
+                    ObButton {
+                        required property var modelData
+                        kind: modelData.kind || "ghost"
+                        text: modelData.label || modelData.id || ""
+                        onClicked: form.finish(true, String(modelData.id))
+                    }
+                }
                 ObButton {
                     kind: form.spec && form.spec.danger ? "danger" : "primary"
                     text: (form.spec && form.spec.ok) || "OK"
-                    onClicked: form.finish(true)
+                    onClicked: form.finish(true, "ok")
                 }
             }
         }

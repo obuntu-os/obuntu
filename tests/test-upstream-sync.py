@@ -237,6 +237,10 @@ class RealRepoParsingTests(unittest.TestCase):
             sync.resolve_package("nonexistent-pkg")
 
 
+# A simulated upstream release that is always newer than whatever Obuntu pins today (the real pin moves forward).
+NEWER = "v99.0.0"
+
+
 class UpdateBehaviorTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="test-upstream-sync-"))
@@ -263,7 +267,7 @@ class UpdateBehaviorTests(unittest.TestCase):
         exp_arm64 = hashlib.sha256(arm64_payload).hexdigest().lower()
 
         rel, blobs = make_flea_release(
-            "v0.5.2",
+            NEWER,
             amd64_bytes=amd64_payload,
             arm64_bytes=arm64_payload,
             include_shasums=True,
@@ -274,7 +278,7 @@ class UpdateBehaviorTests(unittest.TestCase):
         res = sync.update_package(spec, repo_root=self.tmp, client=client)
         self.assertTrue(res["updated"])
         self.assertEqual(res["previous_tag"], orig_pin["tag"])
-        self.assertEqual(res["new_tag"], "v0.5.2")
+        self.assertEqual(res["new_tag"], NEWER)
         self.assertEqual(res["digests"]["amd64"], exp_amd64)
         self.assertEqual(res["digests"]["arm64"], exp_arm64)
         self.assertTrue(res["assets"]["amd64"]["upstream_checksum_verified"])
@@ -283,13 +287,13 @@ class UpdateBehaviorTests(unittest.TestCase):
 
         # Re-read updated script directly and verify pins + bash -n + exec bit
         new_pin = sync.read_current_pin(spec, self.tmp)
-        self.assertEqual(new_pin["tag"], "v0.5.2")
+        self.assertEqual(new_pin["tag"], NEWER)
         self.assertEqual(new_pin["digests"]["amd64"], exp_amd64)
         self.assertEqual(new_pin["digests"]["arm64"], exp_arm64)
 
         updated_path = self.tmp / spec.script
         updated_text = updated_path.read_text(encoding="utf-8")
-        self.assertIn("# Pinned upstream SHASUMS256.txt digests for thisisgm/flea v0.5.2", updated_text)
+        self.assertIn(f"# Pinned upstream SHASUMS256.txt digests for thisisgm/flea {NEWER}", updated_text)
         # Ensure unrelated lines were untouched (same line count)
         self.assertEqual(len(updated_text.splitlines()), len(orig_text.splitlines()))
         self.assertTrue(bool(updated_path.stat().st_mode & stat.S_IXUSR))
@@ -300,7 +304,7 @@ class UpdateBehaviorTests(unittest.TestCase):
     def test_update_flea_dry_run_does_not_modify_file(self):
         spec = sync.resolve_package("obuntu-flea")
         before = (self.tmp / spec.script).read_text(encoding="utf-8")
-        rel, blobs = make_flea_release("v0.5.2")
+        rel, blobs = make_flea_release(NEWER)
         client = FakeGitHubClient(releases={"thisisgm/flea": [rel]}, blobs=blobs)
 
         res = sync.update_package(spec, dry_run=True, repo_root=self.tmp, client=client)
@@ -337,7 +341,7 @@ class UpdateBehaviorTests(unittest.TestCase):
     def test_refuses_missing_arch_asset(self):
         spec = sync.resolve_package("obuntu-flea")
         before = (self.tmp / spec.script).read_text(encoding="utf-8")
-        rel, blobs = make_flea_release("v0.5.2", arm64_bytes=None)
+        rel, blobs = make_flea_release(NEWER, arm64_bytes=None)
         client = FakeGitHubClient(releases={"thisisgm/flea": [rel]}, blobs=blobs)
 
         with self.assertRaisesRegex(sync.SyncError, "missing required architecture"):
@@ -349,7 +353,7 @@ class UpdateBehaviorTests(unittest.TestCase):
     def test_refuses_upstream_checksum_mismatch(self):
         spec = sync.resolve_package("obuntu-flea")
         before = (self.tmp / spec.script).read_text(encoding="utf-8")
-        rel, blobs = make_flea_release("v0.5.2", corrupt_shasum_for="x86_64")
+        rel, blobs = make_flea_release(NEWER, corrupt_shasum_for="x86_64")
         client = FakeGitHubClient(releases={"thisisgm/flea": [rel]}, blobs=blobs)
 
         with self.assertRaisesRegex(sync.SyncError, "SHA-256 mismatch"):
@@ -360,7 +364,7 @@ class UpdateBehaviorTests(unittest.TestCase):
     def test_refuses_conflicting_sidecar_checksum(self):
         spec = sync.resolve_package("obuntu-flea")
         rel, blobs = make_flea_release(
-            "v0.5.2", include_shasums=True, include_sidecars=True, corrupt_sidecar_for="aarch64"
+            NEWER, include_shasums=True, include_sidecars=True, corrupt_sidecar_for="aarch64"
         )
         client = FakeGitHubClient(releases={"thisisgm/flea": [rel]}, blobs=blobs)
 

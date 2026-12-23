@@ -223,42 +223,19 @@ assert "FILES=thunar" in cfg["late-commands"][0] and "BROWSER=ladybird" in cfg["
 print("  [PASS] Wi-Fi network written to the autoinstall")
 PY
 
-echo "--- No network at all: warns, then lets you continue ---"
-cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
-# ... time zone, no network: "Continue anyway", name, ...
-cat >"${WORK}/answers" <<'EOF'
-1
-
-1
-
-1
-2
-Net Less
-
-
-secret123
-secret123
-1
-2
-1
-1
-1
-1
-1
-
-1
-1
-ERASE
-EOF
-OBUNTU_INSTALLER_FAKE_WIFI=none OBUNTU_INSTALLER_FAKE_WIRED=0 run_installer "${WORK}/answers"
-grep -q 'needs an internet connection' "${WORK}/out.txt" && pass "says an internet connection is required" || fail "no network warning"
-python3 - "${WORK}/autoinstall.yaml" <<'PY' || fail "no-network flow broken"
-import sys, yaml
-cfg = yaml.safe_load(open(sys.argv[1]))["autoinstall"]
-assert cfg["identity"]["username"] == "net", cfg["identity"]
-assert "wifis" not in cfg["network"]
-print("  [PASS] continues after the warning")
-PY
+echo "--- An ISO that downloads never erases a drive without the internet ---"
+# Answers: welcome, keyboard, time zone, then the network question; "Go back" (2) returns to the welcome
+# screen, where 3 is "Power off".
+printf '%s\n' 1 "" 1 "" 1 2 3 >"${WORK}/answers-cable"
+for case in "none 0 1 answers-cable" "none 1 0 answers-cable"; do   # no cable at all; a cable with no internet
+  read -r wifi wired online answers <<<"${case}"
+  cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+  OBUNTU_INSTALLER_FAKE_WIFI="${wifi}" OBUNTU_INSTALLER_FAKE_WIRED="${wired}" OBUNTU_INSTALLER_FAKE_ONLINE="${online}" run_installer "${WORK}/${answers}"
+  grep -qE "needs an internet connection|can't install without it" "${WORK}/out.txt" || fail "no internet warning (${case})"
+  cmp -s "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml" || fail "wrote an install plan without the internet (${case})"
+  ! grep -qi 'wiping' "${WORK}/out.txt" || fail "erased a drive without the internet (${case})"
+done
+pass "says an internet connection is required, and goes back with nothing changed"
 
 echo "--- Classic installer leaves the autoinstall untouched ---"
 cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
@@ -571,14 +548,20 @@ grep -q '\[dry-run\] obuntu-dock set style spacedock' <<<"${out_sd_usr}" \
 
 echo "--- Live ISO graphical boot (cage offline-only, GRUB, launch.sh, pre-seed) ---"
 sh -n "${ROOT_DIR}/iso/installer/launch.sh" && pass "iso/installer/launch.sh parses" || fail "launch.sh syntax"
+# The live system mounts /run noexec: programs staged there never start, which silently gave everyone
+# the bare text prompts instead of the graphical wizard.
+for f in launch.sh obuntu-installer-gui; do
+  grep -q '^RUN_DIR="${OBUNTU_RUN_DIR:-/var/lib/obuntu-installer}"' "${ROOT_DIR}/iso/installer/${f}" \
+    && pass "${f} stages programs outside /run" || fail "${f}: RUN_DIR must not be on a noexec mount such as /run"
+done
 bash -n "${ROOT_DIR}/iso/installer/obuntu-installer-gui" && pass "iso/installer/obuntu-installer-gui parses" || fail "obuntu-installer-gui syntax"
-bash "${PROV}" --print-packages amd64 all live-gui | grep -qx 'cage' \
-  && bash "${PROV}" --print-packages amd64 all all | grep -qx 'cage' \
-  && ! bash "${PROV}" --print-packages amd64 all core | grep -qx 'cage' \
+grep -qx 'cage' <<<"$(bash "${PROV}" --print-packages amd64 all live-gui)" \
+  && grep -qx 'cage' <<<"$(bash "${PROV}" --print-packages amd64 all all)" \
+  && ! grep -qx 'cage' <<<"$(bash "${PROV}" --print-packages amd64 all core)" \
   && pass "cage is bundled ONLY in ISO offline pool (live-gui), never in target core" \
   || fail "cage tier mismatch in --print-packages"
 for p in quickshell qt6-wayland python3; do
-  bash "${PROV}" --print-packages amd64 all core | grep -qx "$p" \
+  grep -qx "$p" <<<"$(bash "${PROV}" --print-packages amd64 all core)" \
     || fail "ISO offline pool missing ${p}"
 done
 pass "quickshell, qt6-wayland & python3 present for offline live ISO GUI"
@@ -597,5 +580,111 @@ grep -q 'pre-seed .*: window-layout=stacked' <<<"${out_preseed}" \
   && grep -q 'pre-seed .*: theme=obuntu-spacedock-dark' <<<"${out_preseed}" \
   && grep -q 'pre-seed .*: apps-setup-asked' <<<"${out_preseed}" \
   && pass "install-system plans user & skel pre-seeding for first boot" || fail "pre-seed plan: ${out_preseed}"
+
+echo "--- No-desktop edition ---"
+export OBUNTU_EDITION=server
+for want in 1 2; do   # remote sign-in: yes, then no
+  cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+  # welcome, keyboard, time zone, name, username, hostname, password x2, disk, encryption, filesystem, remote sign-in, review, ERASE
+  printf '%s\n' 1 "" 1 London 1 "Test User" "" my-box secret123 secret123 1 1 1 "${want}" 1 ERASE >"${WORK}/answers"
+  run_installer "${WORK}/answers"
+  python3 - "${WORK}/autoinstall.yaml" "${want}" <<'PY' || fail "no-desktop install plan"
+import sys, yaml
+cfg = yaml.safe_load(open(sys.argv[1]))["autoinstall"]
+on = sys.argv[2] == "1"
+assert cfg["ssh"] == {"install-server": on, "allow-pw": on}, cfg["ssh"]
+assert cfg["source"]["search_drivers"] is False
+assert not any("setup-choices" in str(c) for c in cfg["late-commands"]), "asked about desktop apps"
+assert any("/cdrom/obuntu-edition" in str(c) for c in cfg["late-commands"])
+assert cfg["identity"]["username"] and cfg["storage"]["layout"]["password"]
+PY
+  ! grep -qiE 'web browser|file manager|dock' "${WORK}/out.txt" || fail "no-desktop installer asked a desktop question"
+done
+unset OBUNTU_EDITION
+pass "asks about remote sign-in instead of apps, and only turns SSH on when told to"
+
+server="$(bash "${PROV}" --print-packages amd64 all server)"
+for p in hyprland quickshell greetd pipewire ghostty obuntu-desktop obuntu-workstation network-manager mesa-vulkan-drivers; do
+  ! grep -qx "${p}" <<<"${server}" || fail "no-desktop edition would install ${p}"
+done
+for p in obuntu-core obuntu-security obuntu-ai ufw apparmor fail2ban unattended-upgrades wpasupplicant cpio netplan.io netplan-generator; do
+  grep -qx "${p}" <<<"${server}" || fail "no-desktop edition is missing ${p}"
+done
+pass "installs the security and command-line set, and nothing from the desktop"
+python3 - "${PROV}" <<'PY' || fail "no-desktop clean-up order"
+import sys
+s = open(sys.argv[1]).read()
+keep, install = s.index("apt-mark manual netplan.io"), s.index('"${PKGS[@]}"; then')
+clean = s.index("apt-get autoremove --purge -y", install)
+assert keep < install < clean < s.index("command -v netplan"), "netplan must survive, and clean-up must follow the install"
+PY
+grep -q '== server ]] && PURGE_PATTERNS+=(snapd)' "${PROV}" || fail "the no-desktop edition keeps Ubuntu's snaps"
+pass "keeps netplan, and cleans up only after its packages are installed"
+
+NET="${ROOT_DIR}/overlay/usr/local/lib/obuntu/sh/server-network.sh"
+net() { mkdir -p "${WORK}/$1/netplan" "${WORK}/$1/cloud"; PATH="${WORK}/nosystemctl:${PATH}" NETPLAN_DIR="${WORK}/$1/netplan" CLOUD_DIR="${WORK}/$1/cloud" bash "${NET}" >/dev/null || fail "server-network.sh ($1)"; }
+mkdir -p "${WORK}/nosystemctl" "${WORK}/n1/cloud" "${WORK}/n2/netplan"
+printf '#!/bin/sh\nexit 0\n' >"${WORK}/nosystemctl/systemctl"; chmod +x "${WORK}/nosystemctl/systemctl"
+printf 'network:\n  version: 2\n  wifis:\n    wlan0:\n      dhcp4: true\n      access-points: {Home: {password: hunter22}}\n' >"${WORK}/n1/cloud/90-installer-network.cfg"
+printf 'network:\n  version: 2\n  ethernets: {eno1: {addresses: [10.0.0.5/24]}}\n' >"${WORK}/n2/netplan/00-installer-config.yaml"
+net n1; net n2; net n3
+python3 - "${WORK}" <<'PY' || fail "network settings after cloud-init goes"
+import os, sys, yaml
+w = sys.argv[1]
+load = lambda p: yaml.safe_load(open(p))["network"]
+wifi = f"{w}/n1/netplan/50-obuntu.yaml"
+assert load(wifi)["wifis"]["wlan0"]["access-points"]["Home"]["password"] == "hunter22"
+assert load(wifi)["renderer"] == "networkd"
+assert os.stat(wifi).st_mode & 0o077 == 0, "Wi-Fi password readable by others"
+assert os.listdir(f"{w}/n2/netplan") == ["00-installer-config.yaml"], "a fixed address must be kept as it is"
+assert load(f"{w}/n3/netplan/50-obuntu.yaml")["ethernets"]["wired"]["dhcp4"] is True
+PY
+pass "keeps Wi-Fi and fixed addresses from the installer, and falls back to DHCP"
+for f in grub.cfg grub-server.cfg grub-netinstall.cfg; do grep -q 'subiquity-storage-version=2' "${ROOT_DIR}/iso/grub/${f}" || fail "${f}"; done
+! grep -qiE 'hyprland|graphical' "${ROOT_DIR}/iso/grub/grub-server.cfg" || fail "grub-server.cfg mentions the desktop"
+mkdir -p "${WORK}/isoroot"; echo server >"${WORK}/isoroot/obuntu-edition"
+grep -q 'obuntu-edition' "${ROOT_DIR}/iso/installer/launch.sh" && pass "boot menu and launcher use the text installer" || fail "launch.sh ignores the edition"
+echo "--- fail2ban can really block ---"
+# Its bans run `nft`; the package that has it is only a recommendation, which Obuntu never installs.
+grep -qx nftables <<<"$(bash "${ROOT_DIR}/scripts/install-obuntu-overlay.sh" --print-packages amd64 all core)" || fail "installs fail2ban without nftables"
+grep -qE '^ +"depends": "bash, .*nftables' "${ROOT_DIR}/scripts/build-obuntu-debs.sh" || fail "obuntu-core must bring nftables to machines already installed"
+for f in obuntu-customize.sh obuntu-repair.sh; do grep -q 'fail2ban nftables' "${ROOT_DIR}/scripts/${f}" || fail "${f}: no nftables"; done
+pass "nftables comes with fail2ban everywhere"
+
+echo "--- Small netinstall ISO ---"
+python3 - "${ROOT_DIR}" <<'PY' || fail "netinstall ISO"
+import re, sys, yaml
+root = sys.argv[1]
+read = lambda p: open(f"{root}/{p}").read()
+for line in re.findall(r"^\s*linux .*", read("iso/grub/grub-netinstall.cfg"), re.M):
+    before, _, after = line.partition("---")
+    assert "modprobe.blacklist=amdgpu,radeon,nouveau,i915,xe" in before and "blacklist" not in after, f"graphics drivers: only the installer goes without: {line}"
+late = [str(c) for c in yaml.safe_load(read("iso/autoinstall/user-data"))["autoinstall"]["late-commands"]]
+copy = next(i for i, c in enumerate(late) if "/cdrom/obuntu-netinstall" in c)
+assert "/target/var/lib/obuntu/reinstall-packages" in late[copy]
+assert copy < next(i for i, c in enumerate(late) if "install-obuntu-overlay.sh /tmp" in c), "the list must be there first"
+prov = read("scripts/install-obuntu-overlay.sh")
+refuse, purge = prov.index("this small Obuntu image downloads"), prov.index("[obuntu 1/7]")
+restore, install = prov.index("--reinstall"), prov.index('"${PKGS[@]}"; then')
+assert refuse < purge < restore < install, "check the internet first, restore firmware before anything builds on it"
+drop = re.search(r"DROP=\((.*?)\)", read("scripts/slim-iso-base.sh"), re.S)[1].split()
+for word in ("wireless", "realtek", "mediatek", "broadcom", "qlogic"):
+    assert not any(word in p for p in drop), f"{word} firmware is needed to get online"
+assert "linux-firmware-misc" not in drop
+PY
+grep -q 'obuntu-netinstall' "${ROOT_DIR}/iso/installer/launch.sh" || fail "launch.sh would start the graphical wizard"
+pass "keeps network firmware, restores the rest, and needs the internet before it changes anything"
+mkdir -p "${WORK}/fakedpkg"
+cat >"${WORK}/fakedpkg/dpkg" <<'EOF'
+#!/bin/bash
+# "whole" is complete; any other package is missing thousands of files, as in the small ISO
+[[ "$2" == whole ]] && exit 0
+for i in {1..20000}; do echo "missing     /usr/lib/firmware/$2/file-$i.bin.zst"; done
+exit 1
+EOF
+chmod +x "${WORK}/fakedpkg/dpkg"; printf '%s\n' gpu whole sound >"${WORK}/reinstall"
+found="$(sed -n '/^incomplete_packages() {/,/^}/p' "${PROV}" | PATH="${WORK}/fakedpkg:${PATH}" REINSTALL_LIST="${WORK}/reinstall" bash -c 'set -euo pipefail; source /dev/stdin; incomplete_packages' | tr '\n' ' ')"
+[[ "${found}" == "gpu sound " ]] && pass "finds every package with files left out" || fail "incomplete packages: ${found}"
+
 
 echo "=== GUIDED INSTALLER TESTS PASSED ==="

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import dev.obuntu.companion.crypto.ObuntuCrypto
+import dev.obuntu.companion.model.AskAnswer
 import dev.obuntu.companion.model.CompanionCard
 import dev.obuntu.companion.model.ConnectionStatus
 import dev.obuntu.companion.model.DesktopNotification
@@ -15,13 +16,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 
 /** Encrypted local store for paired Obuntu host metadata and TLS pins (keys remain inside AndroidKeyStore). */
-class DeviceStore(context: Context) {
+class DeviceStore(private val appContext: Context) {
     private val prefs by lazy {
-        val masterKey = MasterKey.Builder(context.applicationContext)
+        val masterKey = MasterKey.Builder(appContext.applicationContext)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
             .build()
         EncryptedSharedPreferences.create(
-            context.applicationContext,
+            appContext.applicationContext,
             "obuntu_companion_hosts",
             masterKey,
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
@@ -77,6 +78,7 @@ class DeviceStore(context: Context) {
         val current = listHosts()
         val removed = current.firstOrNull { it.deviceId == deviceId }
         removed?.let { ObuntuCrypto.deleteKeystoreKey(it.keyAlias) }
+        PasswordVault.forget(appContext, deviceId)         // a password kept for fingerprint approval goes with the pairing
         val kept = current.filterNot { it.deviceId == deviceId }
         val arr = JSONArray()
         kept.forEach { arr.put(it.toJson()) }
@@ -110,6 +112,17 @@ object CompanionStateHolder {
 
     private val _nativeInfo = MutableStateFlow<NativeInfo?>(null)
     val nativeInfo: StateFlow<NativeInfo?> = _nativeInfo.asStateFlow()
+
+    /** This phone's questions to the AI, newest first, and a count that goes up when a fix or an answer moved on. */
+    private val _answers = MutableStateFlow<List<AskAnswer>>(emptyList())
+    val answers: StateFlow<List<AskAnswer>> = _answers.asStateFlow()
+    private val _insightTick = MutableStateFlow(0)
+    val insightTick: StateFlow<Int> = _insightTick.asStateFlow()
+
+    fun setAnswers(list: List<AskAnswer>) {
+        _answers.value = list
+        _insightTick.value += 1
+    }
 
     fun setStatus(s: ConnectionStatus, detail: String) {
         _status.value = s

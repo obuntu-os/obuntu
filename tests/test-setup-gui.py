@@ -337,6 +337,22 @@ class SetupGuiCliAndLauncherTests(unittest.TestCase):
         self.assertIn("live window previews", dock_meta["spacedock"]["hint"])
         self.assertIn("Obuntu theme sync", dock_meta["spacedock"]["hint"])
 
+    def test_install_alongside_choice_and_state(self):
+        """Keeping Windows: only on request, never with Btrfs, and an unknown mode is an error, not an erase."""
+        self.assertEqual(sb.profile_defaults("bare")["install"]["install_mode"], "erase")
+        raw = {"install": {"disk": "/dev/fakedisk0", "username": "dual", "password": "x", "install_mode": "alongside"}}
+        c = sb.normalize_choices(raw, mode="install")
+        self.assertEqual(c["install"]["install_mode"], "alongside")
+        self.assertEqual(sb.validate_install_fields(c), [])
+        self.assertIn("Alongside existing systems (free space only)", [r["value"] for r in sb.summarize_choices(c, mode="install")])
+        c["install"]["filesystem"] = "btrfs"
+        self.assertTrue(any("Btrfs" in e for e in sb.validate_install_fields(c)))
+        raw["install"]["install_mode"] = "alongsid"
+        with self.assertRaises(ValueError):
+            sb.normalize_choices(raw, mode="install")
+        # A drive that can't be read is never offered for sharing.
+        self.assertFalse(sb.alongside_info("/dev/does-not-exist")["available"])
+
     def test_spacedock_dry_run_enables_previews(self):
         choices = sb.profile_defaults("custom")
         choices["dock_style"] = "spacedock"
@@ -456,6 +472,9 @@ class SetupGuiCliAndLauncherTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="obuntu-cage-test-") as td:
             td_p = pathlib.Path(td)
             iso = self._make_mock_iso(td_p)
+            font = iso / "obuntu-overlay/usr/local/share/fonts/NerdFonts/SymbolsNerdFontMono-Regular.ttf"
+            font.parent.mkdir(parents=True)
+            font.write_bytes(b"font")
             dri = td_p / "dri"
             dri.mkdir()
             (dri / "card0").write_text("", encoding="utf-8")
@@ -485,6 +504,7 @@ class SetupGuiCliAndLauncherTests(unittest.TestCase):
                 "OBUNTU_THEMES_DIR=${OBUNTU_THEMES_DIR:-}\n"
                 "OBUNTU_TUI_INSTALLER=${OBUNTU_TUI_INSTALLER:-}\n"
                 "XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-}\n"
+                "FONT=$(ls \"${XDG_DATA_HOME:-/none}/fonts\" 2>/dev/null || true)\n"
                 "XDG_MODE=$(stat -c %a \"${XDG_RUNTIME_DIR}\" 2>/dev/null || true)\n"
                 "QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-}\n"
                 "WLR_LIBINPUT_NO_DEVICES=${WLR_LIBINPUT_NO_DEVICES:-}\n"
@@ -520,6 +540,7 @@ class SetupGuiCliAndLauncherTests(unittest.TestCase):
             self.assertIn(f"OBUNTU_TUI_INSTALLER={fake_tui}", logged)
             self.assertIn(f"XDG_RUNTIME_DIR={run_dir}/xdg", logged)
             self.assertIn("XDG_MODE=700", logged)
+            self.assertIn("FONT=SymbolsNerdFontMono-Regular.ttf", logged, "the wizard's icons need the symbol font")
             self.assertIn("QT_QPA_PLATFORM=wayland", logged)
             self.assertIn("WLR_LIBINPUT_NO_DEVICES=1", logged)
             self.assertFalse(tui_log.exists(), "TUI fallback should not run after GUI succeeded")
