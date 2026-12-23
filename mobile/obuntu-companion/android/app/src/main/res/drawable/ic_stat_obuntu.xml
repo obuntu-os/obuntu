@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Obuntu mark for the status bar -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="7" android:strokeLineCap="round"
+        android:pathData="M45,35A15,15 0,1 1,30 20" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M42,11.5h7a3.5,3.5 0,0 1,3.5 3.5v7a3.5,3.5 0,0 1,-3.5 3.5h-7a3.5,3.5 0,0 1,-3.5 -3.5v-7a3.5,3.5 0,0 1,3.5 -3.5z" />
+</vector>

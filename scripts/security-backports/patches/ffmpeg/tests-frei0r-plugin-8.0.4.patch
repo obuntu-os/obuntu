@@ -1,0 +1,17 @@
+Subject: [PATCH] tests/fate: do not run the frei0r filter test in the package build
+
+New in 8.0.4. It loads the distort0r plugin from frei0r-plugins, which Ubuntu's packaging does not
+install for the build ("Could not find module 'distort0r'"). Tests only.
+---
+--- a/tests/fate/filter-video.mak
++++ b/tests/fate/filter-video.mak
+@@ -721,7 +721,8 @@
+ 
+ FATE_FILTER_FREI0R-$(call FILTERFRAMECRC, TESTSRC2, FREI0R_FILTER) = fate-filter-frei0r-filter
+ fate-filter-frei0r-filter: CMD = framecrc -lavfi "testsrc2=r=1:d=5,frei0r=enable=gte(n\,3):filter_name=distort0r"
+-FATE_FFMPEG += $(FATE_FILTER_FREI0R-yes)
++# Obuntu: needs the distort0r plugin (frei0r-plugins), which is not a build dependency
++# FATE_FFMPEG += $(FATE_FILTER_FREI0R-yes)
+ 
+ #
+ # Metadata tests

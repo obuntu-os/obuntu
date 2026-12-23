@@ -288,3 +288,20 @@ data: <compact-json-object>
 - If `allow_polkit` is off for this device, or org policy disables polkit prompts, or the screen locks while `allow_while_locked` is off, `PermissionBus` cards are never sent — and any already-pushed bus card immediately triggers `event: cleared`.
 - If the companion is switched off, org policy disables it, the session expires, or the phone is unpaired, the server emits `cleared` (if a card was open) and closes the stream immediately.
 - Native clients reconnect with exponential backoff (1s → 2s → 4s → 8s → 15s → 30s with jitter), refreshing the Bearer session automatically on `401 session`.
+
+---
+
+## 8. Security report, fixes and Ask AI
+
+Offered when `/api/native-info` carries `security_path` and `ask_path`. All calls are signed like every other one.
+
+- `GET /api/security`: the Security Center report in plain words, redacted: `headline`, `subline`, `state` (`ok`, `action`,
+  `reboot`), `areas[].findings[]` (`state` is `ok`, `info`, `auto` or `action`; `fix` is null or `{changes[], commands[]}`),
+  `can_fix`, and `fixing` (`{id, state: running|done|failed}`).
+- `POST /api/security/fix` `{id}`: starts one fix from the report. Needs the phone's password-prompt switch, and the computer
+  still asks for the administrator's approval on the normal card.
+- `POST /api/ask` `{alert: id}` or `{check: id}`: a preview, nothing is sent: `{ask, title, text, ready, local, note}`. `text` is
+  exactly what would be sent and `note` says where. Only alerts this phone can already see.
+- `POST /api/ask` `{ask}`: sends that preview, once. Answers: `GET /api/ask` -> `{answers: [{id, title, state, text}]}`, with
+  `state` `thinking`, `done` or `failed`; each phone sees only its own.
+- SSE `insight` `{answers}`: a fix or an answer moved on.

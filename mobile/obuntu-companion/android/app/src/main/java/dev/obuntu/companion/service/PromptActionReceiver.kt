@@ -16,6 +16,17 @@ import kotlinx.coroutines.launch
 /** Handles inline Approve / Deny / Cancel taps from the `obuntu_prompts` notification channel. */
 class PromptActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == ACTION_CLEAR_ALERT) {
+            // "Clear" on an alert's notification: gone from the shade and from the app's list, also after a restart
+            val id = intent.getIntExtra(CompanionEventService.EXTRA_SHOW_ALERT, -1)
+            if (id < 0) return
+            val store = DeviceStore(context)
+            CompanionStateHolder.restoreCleared(store.loadCleared())
+            CompanionStateHolder.delete(id)
+            store.saveCleared(CompanionStateHolder.clearedState())
+            CompanionEventService.cancelAlerts(context, listOf(id))
+            return
+        }
         if (intent.action != ACTION_ANSWER_CARD) return
         val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID) ?: return
         val cardId = intent.getStringExtra(EXTRA_CARD_ID) ?: return
@@ -43,6 +54,7 @@ class PromptActionReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        const val ACTION_CLEAR_ALERT = "dev.obuntu.companion.action.CLEAR_ALERT"
         const val ACTION_ANSWER_CARD = "dev.obuntu.companion.action.ANSWER_CARD"
         const val EXTRA_DEVICE_ID = "device_id"
         const val EXTRA_CARD_ID = "card_id"
