@@ -9,9 +9,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -19,6 +20,9 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -27,6 +31,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.journeyapps.barcodescanner.ScanContract
@@ -39,9 +45,21 @@ import dev.obuntu.companion.security.DeviceStore
 import dev.obuntu.companion.service.CompanionEventService
 import kotlinx.coroutines.launch
 
+/** One line at any text size: the bar has four equal places, so very large text stops growing here. */
+@Composable
+private fun TabLabel(text: String) {
+    val d = LocalDensity.current
+    CompositionLocalProvider(LocalDensity provides Density(d.density, d.fontScale.coerceAtMost(1.2f))) {
+        Text(text, maxLines = 1, softWrap = false)
+    }
+}
+
 class MainActivity : FragmentActivity() {
     private lateinit var store: DeviceStore
     private var incomingQrUri by mutableStateOf("")
+    private var selectedTab by mutableIntStateOf(0)
+    private var openAlertId by mutableIntStateOf(-1)
+    private var ask by mutableStateOf<AskTarget?>(null)
     private var showPairing by mutableStateOf(false)
 
     private val qrLauncher = registerForActivityResult(ScanContract()) { result ->
@@ -72,7 +90,8 @@ class MainActivity : FragmentActivity() {
                 val scope = rememberCoroutineScope()
                 var hosts by remember { mutableStateOf(store.listHosts()) }
                 var activeHost by remember { mutableStateOf(store.activeHost()) }
-                var selectedTab by remember { mutableIntStateOf(intent?.getIntExtra(dev.obuntu.companion.service.CompanionEventService.EXTRA_OPEN_TAB, 0) ?: 0) }
+                val answers by CompanionStateHolder.answers.collectAsState()
+                val insightTick by CompanionStateHolder.insightTick.collectAsState()
 
                 val status by CompanionStateHolder.status.collectAsState()
                 val statusDetail by CompanionStateHolder.statusDetail.collectAsState()
@@ -107,22 +126,32 @@ class MainActivity : FragmentActivity() {
                                     onClick = { selectedTab = 0 },
                                     icon = {
                                         BadgedBox(badge = { if (activeCard != null) Badge { Text("1") } }) {
-                                            Icon(Icons.Default.Security, contentDescription = "Prompts")
+                                            Icon(Icons.Outlined.Fingerprint, contentDescription = null)
                                         }
                                     },
-                                    label = { Text("Prompts") }
+                                    label = { TabLabel("Approve") }
                                 )
                                 NavigationBarItem(
                                     selected = selectedTab == 1,
                                     onClick = { selectedTab = 1 },
-                                    icon = { Icon(Icons.Default.Notifications, contentDescription = "Notifications") },
-                                    label = { Text("Alerts") }
+                                    icon = {
+                                        BadgedBox(badge = { if (notifications.isNotEmpty()) Badge { Text(if (notifications.size > 99) "99+" else "${notifications.size}") } }) {
+                                            Icon(Icons.Outlined.Notifications, contentDescription = null)
+                                        }
+                                    },
+                                    label = { TabLabel("Alerts") }
                                 )
                                 NavigationBarItem(
                                     selected = selectedTab == 2,
                                     onClick = { selectedTab = 2 },
-                                    icon = { Icon(Icons.Default.Settings, contentDescription = "Devices") },
-                                    label = { Text("Devices") }
+                                    icon = { Icon(Icons.Outlined.Shield, contentDescription = null) },
+                                    label = { TabLabel("Security") }
+                                )
+                                NavigationBarItem(
+                                    selected = selectedTab == 3,
+                                    onClick = { selectedTab = 3 },
+                                    icon = { Icon(Icons.Outlined.Computer, contentDescription = null) },
+                                    label = { TabLabel("My PC") }
                                 )
                             }
                         }
@@ -165,8 +194,11 @@ class MainActivity : FragmentActivity() {
                                     val archived by CompanionStateHolder.archived.collectAsState()
                                     // Every change is saved at once, so a deleted or archived alert stays that way after a restart
                                     fun tidy(action: () -> Unit) {
+                                        val before = notifications.map { it.id }.toSet()
                                         action()
                                         store.saveCleared(CompanionStateHolder.clearedState())
+                                        val now = CompanionStateHolder.notifications.value.map { it.id }.toSet()
+                                        CompanionEventService.cancelAlerts(this@MainActivity, before - now)
                                     }
                                     NotificationsScreen(
                                         items = notifications,
@@ -176,10 +208,19 @@ class MainActivity : FragmentActivity() {
                                         onArchive = { id -> tidy { CompanionStateHolder.archive(id) } },
                                         onUnarchive = { id -> tidy { CompanionStateHolder.unarchive(id) } },
                                         onDeleteArchived = { tidy { CompanionStateHolder.deleteAllArchived() } },
-                                        onUndo = { tidy { CompanionStateHolder.undo() } }
+                                        onUndo = { tidy { CompanionStateHolder.undo() } },
+                                        onAsk = if (nativeInfo?.hasSecurity == true) ({ n -> ask = AskTarget("alert", n.id, n.title) }) else null,
+                                        openId = openAlertId
                                     )
                                 }
-                                2 -> DevicesSettingsScreen(
+                                2 -> SecurityScreen(
+                                    supported = nativeInfo?.hasSecurity != false,
+                                    tick = insightTick,
+                                    onLoad = { runCatching { buildApi(host).fetchSecurity() } },
+                                    onFix = { id -> runCatching { buildApi(host).startFix(id) } },
+                                    onAsk = { f -> ask = AskTarget("check", f.id, f.title) }
+                                )
+                                3 -> DevicesSettingsScreen(
                                     hosts = hosts,
                                     activeHost = host,
                                     nativeInfo = nativeInfo,
@@ -207,6 +248,21 @@ class MainActivity : FragmentActivity() {
                             }
                         }
                     }
+                    ask?.let { t ->
+                        AskSheet(
+                            target = t,
+                            answers = answers,
+                            onPreview = { key, id -> runCatching { buildApi(host).askPreview(key, id) } },
+                            onSend = { id -> runCatching { buildApi(host).askSend(id); CompanionStateHolder.setAnswers(buildApi(host).fetchAnswers()) } },
+                            onClose = { ask = null }
+                        )
+                        // Opened from the notification after the app was closed: fetch the answer once
+                        LaunchedEffect(t) {
+                            if (t.answerId.isNotEmpty() && answers.none { it.id == t.answerId }) {
+                                runCatching { CompanionStateHolder.setAnswers(buildApi(host).fetchAnswers()) }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -218,11 +274,33 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        intent?.let { i ->
+            selectedTab = i.getIntExtra(CompanionEventService.EXTRA_OPEN_TAB, selectedTab)
+            i.getIntExtra(CompanionEventService.EXTRA_SHOW_ALERT, -1).takeIf { it >= 0 }?.let { openAlertId = it }
+            i.getIntExtra(CompanionEventService.EXTRA_ASK_ALERT, -1).takeIf { it >= 0 }?.let { ask = AskTarget("alert", it) ; CompanionEventService.cancelAlerts(this, listOf(it)) }
+            i.getStringExtra(CompanionEventService.EXTRA_SHOW_ANSWER)?.let { ask = AskTarget(answerId = it) }
+        }
         val data = intent?.dataString
         if (!data.isNullOrBlank() && data.startsWith("obp1://")) {
             incomingQrUri = data
             showPairing = true
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        visible = true
+    }
+
+    override fun onPause() {
+        visible = false
+        super.onPause()
+    }
+
+    companion object {
+        /** On screen now: an AI answer shows here, so it does not also ring. */
+        @Volatile var visible = false
+            private set
     }
 
     private fun buildApi(host: PairedHost): CompanionApi {

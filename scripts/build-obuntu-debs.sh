@@ -217,6 +217,7 @@ def classify(rel: str) -> str | None:
         # Optional antivirus (Off by default; nothing here is enabled until a mode is chosen)
         "usr/local/bin/obuntu-malware",
         "usr/local/bin/obuntu-malware-scan",
+        "etc/needrestart/conf.d/60-obuntu.conf",      # updates leave a running scan alone
         "usr/share/polkit-1/actions/org.obuntu.malware.policy",
         "usr/share/polkit-1/actions/org.obuntu.security.policy",   # Security Center fixes: a named password card
         "etc/systemd/system/obuntu-malware-onaccess.service",

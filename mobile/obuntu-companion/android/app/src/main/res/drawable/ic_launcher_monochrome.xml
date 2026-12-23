@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Obuntu mark in one colour, for themed icons -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:translateX="22" android:translateY="22">
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="7" android:strokeLineCap="round"
+        android:pathData="M45,35A15,15 0,1 1,30 20" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M42,11.5h7a3.5,3.5 0,0 1,3.5 3.5v7a3.5,3.5 0,0 1,-3.5 3.5h-7a3.5,3.5 0,0 1,-3.5 -3.5v-7a3.5,3.5 0,0 1,3.5 -3.5z" />
+    </group>
+</vector>
