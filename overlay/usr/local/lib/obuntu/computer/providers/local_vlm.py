@@ -104,6 +104,23 @@ def _cascade_enabled() -> bool:
 # On a machine where one look takes this long (no usable GPU), two or three more looks per click cost
 # more than they are worth.
 CASCADE_MAX_STEP_S = 8.0
+# Obuntu's actors: when the click answer is at least this sure, zooming in did not make it better
+# (groundcua-dev, 741 screens: chosen on one half, checked on the other).
+CONFIDENT_POINT = 0.35
+
+
+def point_confidence(data: dict[str, Any]) -> float:
+    """How sure the model was of "(x, y)": the less certain axis, by its first two digits. 0.0 when not reported."""
+    try:
+        tokens = [(str(t["token"]), float(t["logprob"])) for t in data["choices"][0]["logprobs"]["content"]]
+    except (KeyError, IndexError, TypeError, ValueError):
+        return 0.0
+    owner = [i for i, (piece, _) in enumerate(tokens) for _ in piece]
+    m = re.search(r"\(\s*(\d+)\s*,\s*(\d+)", "".join(piece for piece, _ in tokens))
+    if not m:
+        return 0.0
+    axes = (dict.fromkeys(owner[m.start(g):min(m.end(g), m.start(g) + 2)]) for g in (1, 2))
+    return min(math.exp(sum(tokens[i][1] for i in ids)) for ids in axes)
 
 
 def coordinate_mode(model: str) -> str:
@@ -251,20 +268,23 @@ class LocalVisionPilot(PilotProvider):
             }
         return self.reply_text(self.transport(url, body, {}, self.timeout))
 
-    def _point_again(self, url: str, session: Session, obs: Observation, res: StepResult) -> StepResult:
-        """Ask for the click in the form the actor was trained on; the plan's own point is only the fallback."""
+    def _point_again(self, url: str, session: Session, obs: Observation, res: StepResult) -> bool:
+        """Ask for the click in the form the actor was trained on; the plan's own point is only the fallback.
+        True when the answer is sure enough to click without zooming in."""
         act = res.actions[0] if res.actions else None
         if not _cascade_enabled() or act is None or act.kind not in _CASCADE_KINDS or act.x is None or act.y is None:
-            return res
+            return False
         try:
             body = self._picture_question(f"data:{obs.screenshot_mime};base64,{obs.screenshot_b64}",
                                           _POINT_PROMPT.format(instr=click_instruction(act.say, session.goal)), 48)
-            pt = _parse_crop_point(self.reply_text(self.transport(url, body, {}, self.timeout)), 1000, 1000)
+            data = self.transport(url, {**body, "logprobs": True}, {}, self.timeout)
+            pt = _parse_crop_point(self.reply_text(data), 1000, 1000)
             if pt is not None:
                 act.x, act.y = obs.geometry.from_normalized(*pt)
+                return point_confidence(data) >= CONFIDENT_POINT
         except Exception:
             pass  # best-effort, like the zoom: never lose the planned action
-        return res
+        return False
 
     def _refine_ground_cascade(self, url: str, session: Session, obs: Observation, res: StepResult) -> StepResult:
         """3-stage GroundCascade: native-res 1024px zoom + selective 512px tight-crop refinement.
@@ -338,6 +358,6 @@ class LocalVisionPilot(PilotProvider):
         res = self.parse_response(self.transport(url, body, {}, self.timeout), obs)
         if time.monotonic() - t0 > CASCADE_MAX_STEP_S:
             return res
-        if self._is_obuntu_actor():
-            res = self._point_again(url, session, obs, res)
+        if self._is_obuntu_actor() and self._point_again(url, session, obs, res):
+            return res
         return self._refine_ground_cascade(url, session, obs, res)
