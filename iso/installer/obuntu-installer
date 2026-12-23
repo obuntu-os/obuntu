@@ -28,6 +28,7 @@
 #   OBUNTU_GUM                   path to the gum binary (default: bundled one; "none" = plain prompts)
 #   OBUNTU_INSTALLER_INPUT       where plain prompts read answers from (default /dev/tty)
 #   OBUNTU_INSTALLER_FAKE_WIFI   "none" = pretend there is no Wi-Fi, or an interface name to pretend exists
+#   OBUNTU_INSTALLER_FAKE_WIFI_PASSWORD  dry-run: the only password the pretend network accepts
 #   OBUNTU_INSTALLER_FAKE_WIRED  1/0 = pretend a network cable is / is not connected
 #   OBUNTU_INSTALLER_FAKE_UEFI   1/0 = pretend the computer started in UEFI / legacy BIOS mode
 #
@@ -947,15 +948,65 @@ scan_wifi() {
 OBI_WIFI_IFACE=""
 OBI_WIFI_SSID=""
 OBI_WIFI_PASSWORD=""
-# Can this machine reach Ubuntu's servers? DNS and a connection, nothing sent.
+# Can this machine really download from Ubuntu's servers? Reading a signed file also catches the sign-in
+# pages of hotels and trains, which answer every address themselves.
 reaches_ubuntu() {
   case "${OBUNTU_INSTALLER_FAKE_ONLINE:-}" in 1) return 0 ;; 0) return 1 ;; esac
   [[ "${DRY_RUN}" == "1" ]] && return 0
-  local host
-  for host in archive.ubuntu.com ports.ubuntu.com; do
-    timeout 6 bash -c "exec 3<>/dev/tcp/${host}/80" 2>/dev/null && return 0
+  local url head
+  for url in http://archive.ubuntu.com/ubuntu http://ports.ubuntu.com/ubuntu-ports; do
+    head="$(curl -fsS --max-time 5 -r 0-200 "${url}/dists/resolute/InRelease" 2>/dev/null | tr -d '\0')"
+    [[ "${head}" == *"BEGIN PGP SIGNED MESSAGE"* ]] && return 0
   done
   return 1
+}
+
+WIFI_PLAN=/run/netplan/90-obuntu-wifi.yaml
+# Joins OBI_WIFI_SSID now, the same way the install will (netplan), so a wrong password is found while the
+# drive is still untouched. 0 = online, 1 = could not join, 2 = password refused, 3 = joined but no internet.
+join_wifi() {
+  local iface="${OBI_WIFI_IFACE}" unit="netplan-wpa-${OBI_WIFI_IFACE}.service" since i
+  if [[ "${DRY_RUN}" == "1" ]]; then
+    [[ -z "${OBUNTU_INSTALLER_FAKE_WIFI_PASSWORD:-}" || "${OBI_WIFI_PASSWORD}" == "${OBUNTU_INSTALLER_FAKE_WIFI_PASSWORD}" ]] || return 2
+    reaches_ubuntu || return 3
+    return 0
+  fi
+  # Wi-Fi passwords are 8 to 63 characters, or 64 hex digits: netplan refuses anything else.
+  if [[ -n "${OBI_WIFI_PASSWORD}" && ! "${OBI_WIFI_PASSWORD}" =~ ^(.{8,63}|[0-9A-Fa-f]{64})$ ]]; then return 2; fi
+  since="$(date '+%Y-%m-%d %H:%M:%S')"
+  mkdir -p "${WIFI_PLAN%/*}"
+  ( umask 077
+    OBI_WIFI_IFACE="${iface}" OBI_WIFI_SSID="${OBI_WIFI_SSID}" OBI_WIFI_PASSWORD="${OBI_WIFI_PASSWORD}" python3 -c '
+import json, os
+e = os.environ
+ap = {"password": e["OBI_WIFI_PASSWORD"]} if e["OBI_WIFI_PASSWORD"] else {}
+print(json.dumps({"network": {"version": 2, "wifis": {e["OBI_WIFI_IFACE"]: {
+    "dhcp4": True, "dhcp6": True, "optional": True, "access-points": {e["OBI_WIFI_SSID"]: ap}}}}}))' >"${WIFI_PLAN}" )
+  run netplan apply || { leave_wifi; return 1; }
+  for i in {1..40}; do
+    # "up" only comes after the password has been accepted; before that the card is "dormant" or "down".
+    [[ "$(cat "/sys/class/net/${iface}/operstate" 2>/dev/null)" == "up" ]] && break
+    # WPA2 says WRONG_KEY; WPA3 rejects the second handshake message with status 15.
+    if journalctl -q --no-pager -u "${unit}" --since "${since}" 2>/dev/null | grep -cE 'reason=WRONG_KEY|pre-shared key may be incorrect|auth_type=3 auth_transaction=2 status_code=15' >/dev/null; then
+      log "Wi-Fi: password refused"; leave_wifi; return 2
+    fi
+    (( i == 40 )) && { log "Wi-Fi: could not join"; leave_wifi; return 1; }
+    sleep 1
+  done
+  local end=$((SECONDS + 30))
+  while (( SECONDS < end )); do
+    reaches_ubuntu && { log "Wi-Fi: joined and online"; rm -f "${WIFI_PLAN}"; return 0; }
+    sleep 2
+  done
+  log "Wi-Fi: joined, no internet"
+  return 3
+}
+
+# Forget a network that was only tried. After a good join the connection simply stays up until the install takes over.
+leave_wifi() {
+  [[ -e "${WIFI_PLAN}" ]] || return 0
+  rm -f "${WIFI_PLAN}"
+  run netplan apply || true
 }
 
 # Only for ISOs that download the desktop, on a cable: never start erasing without the internet.
@@ -1017,27 +1068,69 @@ step_network() {
     need_internet; return
   fi
 
-  local networks=""
+  local c rc known=""
+  while true; do
+    if [[ -z "${known}" ]]; then
+      pick_wifi "${iface}" || { rc=$?; [[ ${rc} -eq 2 ]] && return 0; return 1; }
+    fi
+    OBI_WIFI_PASSWORD="$(ask_secret "Password for ${OBI_WIFI_SSID} (blank if open)" "Wi-Fi password")" || { forget_wifi; return 1; }
+    OBI_WIFI_IFACE="${iface}"
+    rc=0
+    JOIN_IFACE="${iface}" JOIN_SSID="${OBI_WIFI_SSID}" JOIN_PASSWORD="${OBI_WIFI_PASSWORD}" \
+      spin "Joining ${OBI_WIFI_SSID}..." bash "${SELF}" join-wifi || rc=$?
+    [[ ${rc} -eq 0 ]] && return 0
+    local keep=()
+    case ${rc} in
+      2) screen "Network" "${OBI_WIFI_SSID} didn't accept that password. Nothing on this computer has been changed." ;;
+      3) screen "Network" "Joined ${OBI_WIFI_SSID}, but it can't reach the internet. If this network has a sign-in page, use another network or a cable."
+         (( offline_ok )) && keep=("Use this network anyway") ;;
+      *) screen "Network" "Couldn't join ${OBI_WIFI_SSID}. It may be out of range, or need a sign-in this installer can't do."
+         (( offline_ok )) && keep=("Use this network anyway") ;;
+    esac
+    (( offline_ok )) && keep+=("Carry on without Wi-Fi")
+    c="$(choose "Wi-Fi" "Try again" "Pick another network" "${keep[@]}" "Go back")" || c="Go back"
+    case "${c}" in
+      "Try again") known=1 ;;
+      "Pick another network") known="" ;;
+      "Use this network anyway") return 0 ;;
+      "Carry on without Wi-Fi") forget_wifi; return 0 ;;
+      *) forget_wifi; return 1 ;;
+    esac
+  done
+}
+
+forget_wifi() {
+  leave_wifi
+  OBI_WIFI_IFACE=""; OBI_WIFI_SSID=""; OBI_WIFI_PASSWORD=""
+}
+
+# Sets OBI_WIFI_SSID. 1 = cancelled, 2 = left blank on an ISO that doesn't need the internet.
+pick_wifi() {
+  local iface="$1" networks="" ssid="Other network..."
   if [[ "${DRY_RUN}" != "1" ]]; then
     note "Scanning for networks..."
-    ensure_wpa_supplicant || log "wpa_supplicant unavailable; Wi-Fi may only work after install"
-    networks="$(scan_wifi "${iface}")"
+    leave_wifi
+    # Going back after a good join: that connection would keep the card busy and the list empty.
+    systemctl stop "netplan-wpa-${iface}.service" >/dev/null 2>&1 || true
+    ensure_wpa_supplicant || log "wpa_supplicant unavailable"
+    local try
+    for try in 1 2 3; do   # a card that has only just been switched on often answers "busy" or finds nothing
+      networks="$(scan_wifi "${iface}")"
+      [[ -n "${networks}" ]] && break
+      sleep 2
+    done
   fi
-  local ssid
   if [[ -n "${networks}" ]]; then
     ssid="$( { printf '%s\n' "${networks}"; echo "Other network..."; } | filter "Wi-Fi network")" || return 1
-  else
-    ssid="Other network..."
   fi
   if [[ "${ssid}" == "Other network..." ]]; then
     ssid="$(ask "Network name (SSID)" "MyWiFi" "")" || return 1
   fi
-  [[ -n "${ssid}" ]] || return 0
-  local pw
-  pw="$(ask_secret "Password for ${ssid} (blank if open)" "Wi-Fi password")" || return 1
-  OBI_WIFI_IFACE="${iface}"
+  if [[ -z "${ssid}" ]]; then
+    [[ -d /cdrom/obuntu-offline || -d /run/live/medium/obuntu-offline ]] && return 2
+    return 1
+  fi
   OBI_WIFI_SSID="${ssid}"
-  OBI_WIFI_PASSWORD="${pw}"
 }
 
 RESERVED_USERS=" root daemon bin sys sync games man lp mail news uucp proxy www-data backup list irc gnats nobody systemd-network systemd-resolve messagebus syslog admin sudo ubuntu obuntu "
@@ -1624,6 +1717,12 @@ case "${1:-}" in
     # Internal: run by apply() under a spinner.
     [[ -b "${2:-}" || "${DRY_RUN}" == "1" ]] || { echo "not a block device: ${2:-}" >&2; exit 1; }
     wipe_disk "$2"
+    exit $?
+    ;;
+  join-wifi)
+    # Internal: run by step_network under a spinner, with JOIN_* in the environment (never as arguments: others could read them).
+    OBI_WIFI_IFACE="${JOIN_IFACE:?}" OBI_WIFI_SSID="${JOIN_SSID:?}" OBI_WIFI_PASSWORD="${JOIN_PASSWORD:-}"
+    join_wifi
     exit $?
     ;;
   --apply-json)
