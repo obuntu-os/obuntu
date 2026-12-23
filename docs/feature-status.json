@@ -453,6 +453,13 @@
       "verified": "obuntu-voice self-test (61/61 + 32/32 held-out) and voice.voice_tests verified voice-to-Pilot routing and safety/approval gating."
     },
     {
+      "id": "several-vpns",
+      "name": "Several VPNs at once",
+      "description": "Each VPN takes all internet traffic or only its own network, so several can be on together. Obuntu asks before two of them clash, and company names are looked up in the right VPN.",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
       "id": "tailscale-install",
       "name": "Tailscale install from the panel",
       "description": "Installs Tailscale from its signed APT repo straight from the top bar.",
