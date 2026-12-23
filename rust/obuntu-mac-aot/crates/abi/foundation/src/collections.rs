@@ -101,6 +101,22 @@ fn static_const_array_slice(obj: *const c_void) -> Option<&'static [*mut c_void]
     }
 }
 
+/// The members of an array, a set or an ordered set.
+pub fn members(obj: *const c_void) -> Option<Vec<*mut c_void>> {
+    let sets = ["NSSet", "NSOrderedSet"];
+    let is_set = !obj.is_null() && sets.iter().any(|c| objc_opt_isKindOfClass(obj, crate::payload::get_class(c)));
+    if !is_set {
+        return nsarray_to_vec(obj);
+    }
+    let own = unsafe { payload_ref::<ArrayPayload>(obj) }.map(|a| a.0.lock().unwrap().iter().map(|&p| p as *mut c_void).collect());
+    // A set of the app's own class.
+    own.or_else(|| {
+        let selector = if objc_opt_isKindOfClass(obj, crate::payload::get_class("NSSet")) { "allObjects" } else { "array" };
+        let all = obuntu_abi_objc::runtime::objc_msgSend(obj as *mut c_void, obuntu_abi_objc::selector::intern_sel(selector), 0, 0, 0, 0);
+        nsarray_to_vec(all)
+    })
+}
+
 pub fn nsarray_to_vec(obj: *const c_void) -> Option<Vec<*mut c_void>> {
     let addr = obj as usize;
     if addr < 0x1000 || (addr & 7) != 0 {
@@ -564,7 +580,7 @@ extern "C" fn set_enumerate_block(obj: *const c_void, _sel: *const c_char, block
     }
 }
 extern "C" fn set_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
-    let items = nsarray_to_vec(obj).unwrap_or_default();
+    let items = members(obj).unwrap_or_default();
     alloc_with_payload(*NS_SET_CLS.get().unwrap() as *const ObjcClass, ArrayPayload(Mutex::new(dedup_retained_items(&items))))
 }
 extern "C" fn set_mutable_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {

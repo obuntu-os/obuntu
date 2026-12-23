@@ -49,7 +49,7 @@ fn members(o: Id) -> Option<Vec<Id>> {
     if o.is_null() {
         return None;
     }
-    nsarray_to_vec(o).or_else(|| nsdict_to_pairs(o).map(|p| p.into_iter().map(|(_, v)| v).collect()))
+    crate::collections::members(o).or_else(|| nsdict_to_pairs(o).map(|p| p.into_iter().map(|(_, v)| v).collect()))
 }
 
 // ---------------------------------------------------------------- What a predicate says
@@ -1306,5 +1306,10 @@ mod tests {
         assert_eq!(string(send(both, "predicateFormat", &[])).as_deref(), Some("SELF > 4 AND NOT SELF == 5"));
         let left = members(send(numbers, "filteredArrayUsingPredicate:", &[both])).unwrap();
         assert_eq!(left.iter().map(|&n| value(n)).collect::<Vec<_>>(), [Some(9.0)]);
+        let set = send(get_class("NSSet") as Id, "setWithArray:", &[numbers]);
+        assert_eq!(members(send(set, "filteredSetUsingPredicate:", &[both])).unwrap().len(), 1);
+        for copy in ["copy", "mutableCopy"] {
+            assert!(objc_objects_equal(set, send(set, copy, &[])), "{copy}");
+        }
     }
 }

@@ -126,3 +126,11 @@ pub fn register_cf_overlay_symbols(syms: &mut HashMap<&'static str, usize>) {
         syms.insert(k, v);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_protocol_of_ours_has_its_own_name() {
+        assert_eq!(crate::metadata::protocol_name(super::proto_cfobject() as usize), "_CFObject");
+    }
+}

@@ -952,7 +952,9 @@ pub fn named_descriptor_type(desc: usize) -> Option<String> {
 /// [`alloc_protocol_descriptor`] (whose relative name field is unused).
 pub fn host_descriptor_name(desc: usize) -> Option<String> {
     let kind = unsafe { *(desc as *const u32) } & 0x1f;
-    let name_ptr = if kind == 3 {
+    // The runtime's own protocols are marked 7 (see `alloc_protocol_descriptor`). They are
+    // shorter than a type's descriptor: read as one, the name would come from beyond their end.
+    let name_ptr = if matches!(kind, 3 | 7) {
         unsafe { (*(desc as *const ProtocolDescriptor)).name_ptr }
     } else {
         unsafe { (*(desc as *const NominalTypeDescriptor)).name_ptr }
@@ -1221,7 +1223,7 @@ pub fn alloc_protocol_descriptor(name: &'static str, num_requirements: u32) -> *
     let cstr = std::ffi::CString::new(name).unwrap_or_else(|_| std::ffi::CString::new("").unwrap());
     let name_ptr = cstr.into_raw() as *const c_char;
     Box::into_raw(Box::new(ProtocolDescriptor {
-        flags: 0x0001_0007, // ContextDescriptorKind::Protocol (3) | isSwift | ClassConstraint::Any (1 << 16)
+        flags: 0x0001_0007, // a kind Swift does not use, for ours | ClassConstraint::Any (1 << 16)
         parent: 0,
         name_offset: 0,
         num_requirements_in_signature: 0,

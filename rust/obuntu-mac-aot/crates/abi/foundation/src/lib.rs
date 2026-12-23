@@ -8,6 +8,7 @@ pub mod extras;
 pub mod invocation;
 pub mod foundation_ext;
 mod calendar;
+pub mod containers;
 mod equality;
 pub mod icu;
 pub mod format;
@@ -34,6 +35,7 @@ pub mod url_date;
 pub mod url_session;
 pub mod user_activity;
 pub mod values;
+mod support;
 mod variadics;
 
 use std::collections::HashMap;
@@ -63,6 +65,7 @@ pub fn init_foundation_classes() {
         user_activity::register();
         foundation_ext::register();
         url_session::register();
+        containers::register();
         variadics::register();
         equality::register();
         property_list::register();
@@ -144,6 +147,17 @@ const CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSCompoundPredicate", "_OBJC_CLASS_$_NSCompoundPredicate", "_OBJC_METACLASS_$_NSCompoundPredicate"),
     ("NSComparisonPredicate", "_OBJC_CLASS_$_NSComparisonPredicate", "_OBJC_METACLASS_$_NSComparisonPredicate"),
     ("NSExpression", "_OBJC_CLASS_$_NSExpression", "_OBJC_METACLASS_$_NSExpression"),
+    ("NSSortDescriptor", "_OBJC_CLASS_$_NSSortDescriptor", "_OBJC_METACLASS_$_NSSortDescriptor"),
+    ("NSOrderedSet", "_OBJC_CLASS_$_NSOrderedSet", "_OBJC_METACLASS_$_NSOrderedSet"),
+    ("NSMutableOrderedSet", "_OBJC_CLASS_$_NSMutableOrderedSet", "_OBJC_METACLASS_$_NSMutableOrderedSet"),
+    ("NSCountedSet", "_OBJC_CLASS_$_NSCountedSet", "_OBJC_METACLASS_$_NSCountedSet"),
+    ("NSMapTable", "_OBJC_CLASS_$_NSMapTable", "_OBJC_METACLASS_$_NSMapTable"),
+    ("NSHashTable", "_OBJC_CLASS_$_NSHashTable", "_OBJC_METACLASS_$_NSHashTable"),
+    ("NSPointerArray", "_OBJC_CLASS_$_NSPointerArray", "_OBJC_METACLASS_$_NSPointerArray"),
+    ("NSCache", "_OBJC_CLASS_$_NSCache", "_OBJC_METACLASS_$_NSCache"),
+    ("NSIndexSet", "_OBJC_CLASS_$_NSIndexSet", "_OBJC_METACLASS_$_NSIndexSet"),
+    ("NSMutableIndexSet", "_OBJC_CLASS_$_NSMutableIndexSet", "_OBJC_METACLASS_$_NSMutableIndexSet"),
+    ("NSIndexPath", "_OBJC_CLASS_$_NSIndexPath", "_OBJC_METACLASS_$_NSIndexPath"),
     ("NSPredicate", "_OBJC_CLASS_$_NSPredicate", "_OBJC_METACLASS_$_NSPredicate"),
     ("NSTask", "_OBJC_CLASS_$_NSTask", "_OBJC_METACLASS_$_NSTask"),
     ("NSEnumerator", "_OBJC_CLASS_$_NSEnumerator", "_OBJC_METACLASS_$_NSEnumerator"),
