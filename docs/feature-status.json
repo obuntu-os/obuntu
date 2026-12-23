@@ -1641,6 +1641,13 @@
       "verified": "Live obuntu-phone service running on Precision 7680 (tailscale0:47800, local-ca) plus full 44/44 phone_e2e QR+PAM 2FA pairing and prompt verification."
     },
     {
+      "id": "phone-security-ask-ai",
+      "name": "Security and Ask AI on the phone",
+      "description": "The phone app shows the computer's security report, can start a fix (the computer still asks for approval), and can ask the computer's AI about an alert after showing exactly what would be sent. Alert notifications have Clear and Ask AI.",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
       "id": "phone-post-quantum",
       "name": "Quantum-safe phone passwords",
       "description": "Every password typed on a paired phone (the pairing password, Obuntu password cards, and root / polkit / sudo prompts answered on the phone) is sealed with a post-quantum hybrid: ML-KEM-768 (FIPS 203) plus P-256, so traffic recorded today cannot be opened later by a quantum computer as long as either half holds. The computer's ML-KEM key comes from OpenSSL 3.5, is signed by its identity key and pinned by the phone (a later reply without it is refused as a downgrade). Android uses Bouncy Castle; iPhones use CryptoKit on iOS 26 and later, and older iPhones and the web page keep P-256 + AES-GCM. \"Quantum-safe phones only\" in the Phone companion panel (obuntu-phone quantum-safe on), or organisation policy phone_require_post_quantum, refuses anything else with an \"update the app\" message. The phone link's TLS also negotiates X25519MLKEM768 with phones that offer it. Tested with the stand-in phone and shared test vectors (OpenSSL, Bouncy Castle and CryptoKit in CI); not yet with a real phone.",

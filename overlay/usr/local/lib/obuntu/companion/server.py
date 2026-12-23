@@ -37,6 +37,7 @@ import time
 from typing import Any, Callable, Iterator
 
 from . import cards, core
+from . import insight as insight_mod
 
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -184,7 +185,8 @@ class App:
                  polkit_policy: Callable[[], tuple[bool, str]] | None = None,
                  sse_ping_interval: float = SSE_PING_INTERVAL,
                  sse_poll_interval: float = SSE_POLL_INTERVAL,
-                 sse_notify_interval: float = SSE_NOTIFY_INTERVAL) -> None:
+                 sse_notify_interval: float = SSE_NOTIFY_INTERVAL,
+                 insight: "insight_mod.Insight | None" = None) -> None:
         cd = core.config_dir()
         self.devices = devices or core.Devices()
         self.identity = identity or core.load_or_create_key(cd / "identity.pem")
@@ -203,6 +205,7 @@ class App:
         self.sessions = core.Sessions(clock)
         self.per_ip = core.Buckets(10, 30, mono)
         self.answers = core.Buckets(1 / 6, 10, mono)         # 10 answers, then one every 6 s, per phone
+        self.asks = core.Buckets(1 / 6, 8, mono)            # fixes and AI questions: 8, then one every 6 s, per phone
         self.lockout = core.Lockout(clock=mono)
         self.pair_global = core.Buckets(10 / 60, 10, mono)   # 10 pairing attempts a minute across every address
         self.pw_lockout = core.Lockout(limit=5, window=300.0, hold=300.0, clock=mono)   # laptop-password guesses: 5 per 5 minutes, all addresses
@@ -220,6 +223,7 @@ class App:
         self.bus = bus or cards.PermissionBus(gate=bus_gate or self._bus_gate, clock=clock, mono=mono, notifier=getattr(self.desk, "_notify", None),
                                               audit=getattr(self.desk, "_audit", None))
         self._wrap_bus_events(self.bus)
+        self.insight = insight or insight_mod.Insight(notes=self.desk.notifications, wake=self.events.wake)
         self._gate: tuple[float, bool, str] = (0.0, False, "")
         self.id_pub = core.pub_raw(self.identity)
         self.enc_pub = core.pub_raw(self.enc_key)
@@ -314,6 +318,8 @@ class App:
             "notifications_path": "/api/notifications",
             "answer_path": "/api/answer",
             "password_path": "/api/password",
+            "security_path": "/api/security",
+            "ask_path": "/api/ask",
             "polkit_device_enabled": dev_polkit,
             "polkit_enabled": bool(dev_polkit and prompts_ok),
             "polkit_allowed": bool(pol_ok),
@@ -509,6 +515,18 @@ class App:
             return 200, hdrs, b"".join(chunks)
         if method == "GET" and path == "/api/notifications":
             return S(200, {"items": self.desk.notifications()})
+        if method == "GET" and path == "/api/security":
+            return S(200, {**self.insight.security(), "can_fix": bool(dev.get("allow_polkit"))})
+        if method == "GET" and path == "/api/ask":
+            return S(200, {"answers": self.insight.answers(dev["id"])})
+        if method == "POST" and path in ("/api/security/fix", "/api/ask"):
+            if not self.asks.allow(dev["id"]):
+                return S(429, {"error": "slow down"})
+            if path == "/api/ask":
+                return S(*(self.insight.ask_send(str(req["ask"]), dev["id"]) if "ask" in req else self.insight.ask_preview(req, dev["id"])))
+            if not dev.get("allow_polkit"):       # the same switch that lets this phone see administrator cards
+                return S(403, {"error": "Turn on password prompts for this phone on the computer first."})
+            return S(*self.insight.fix(str(req.get("id", ""))))
         if method == "POST" and path == "/api/unpair":
             self.devices.remove(dev["id"])
             self.sessions.drop_device(dev["id"])
@@ -580,6 +598,7 @@ class App:
         last_card_key: tuple[str, str] | None = None
         last_notes_sig: str | None = None
         last_notify_check = 0.0
+        last_insight = self.insight.seq
         last_ping = self._mono()
         seq_changed = True
         try:
@@ -629,6 +648,10 @@ class App:
                         if (not first) or items:
                             frame_id += 1
                             yield format_sse("notification", {"items": items}, frame_id)
+                if self.insight.seq != last_insight:       # a fix or an AI answer moved on: the app reads the details, signed
+                    last_insight = self.insight.seq
+                    frame_id += 1
+                    yield format_sse("insight", {"answers": self.insight.answers(device_id)}, frame_id)
                 now_m = self._mono()
                 if now_m - last_ping >= self.sse_ping_interval:
                     last_ping = now_m
