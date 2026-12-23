@@ -89,6 +89,55 @@ def _hf(repo: str, rev: str, path: str) -> str:
 # those revisions. "mem_gb" is the resident memory (RAM or VRAM) while loaded.
 # ---------------------------------------------------------------------------
 _RIBBON_REV = "54e728bc1eaa755c71c825240fd751088f534d08"
+_POKKA_REV = "b446ce463298e0b45565b8885c6ab5d74b5e141e"
+_POKKA_RUNTIME = "pokka-tts==1.0.5"
+# Every file of bgub/pokka pokka-mini-q8 at _POKKA_REV: (path inside the bundle, bytes, sha256)
+_POKKA_MINI_FILES: tuple[tuple[str, int, str], ...] = (
+    ("assets/en_gb.json.gz", 1425942, "d428710d59953a0025471750112ba8c60f2e9c355d6127cc3341d49097242a55"),
+    ("assets/en_pos.bin.gz", 1289314, "27a7d8252ec54e0d1606bc749c2bb6ca30bd135a6b5ca90b1f0f3fdc8dd636e0"),
+    ("assets/en_us.json.gz", 1347651, "321b89f9cb51f374bee52c06d29a12af8bace6319266568d37c61185163f99b0"),
+    ("assets/fr_ipa.json.gz", 1087353, "48d90776a0cbcf27e947a4a48f24c73117ae3a2aba37d53ea1568740a9e3dae9"),
+    ("assets/LICENSES.md", 1659, "2aced9f3ec5c13760b577ca004a8031d8acff3d08f4fc4f380eebbae7539962a"),
+    ("assets/READINGS-LICENSES.txt", 2691, "8b7ba498bd23943bc21c371ff73086cb40c43b8261a3012d3488975e7a368b53"),
+    ("assets/ru_stress.json.gz", 2319790, "c90d5eb5144d828b1ba92b423ead39d18c765eef3060e3345f5afb5688539901"),
+    ("assets/zh_phrases.json.gz", 1803247, "b96fcd897a3e9c58260b51afbac017f6c9994fb1e1851205fc45f6a199a97837"),
+    ("config.json", 1687, "922dfef2404444a5af40c72bc019363ff2ef17d15fca06c633aff15bd985d3f5"),
+    ("frontend-pin.json", 22034, "a3079a793bba5eaf3c02d3e2b0283503d0d7a0dc83861bd37286e7e7d1cd40b1"),
+    ("model.safetensors", 151480484, "a3f068aac433298ef35342c3772db2a533eccaa56708a12475f5cb92eabb4b38"),
+    ("tokenizer-v5.json", 961201, "631b948cc618319785a833f1d210b2d4c4278e7a2690cc0d559578e771036b46"),
+    ("voices/ATTRIBUTION.md", 7961, "17b1ce618419fe2aa438b66138e4d65997b3bfd3c0bc01f5ea571c72f81e836a"),
+    ("voices/presets/ar.safetensors", 8624, "7cd2e8bf1fd64ee7e47c80219743727228f167bb92a3137eaad19eb292c3b87d"),
+    ("voices/presets/cs.safetensors", 8600, "5d13434450fb7aec5ecc6e247b5f42595e785e9e1e0914864de981dba593e779"),
+    ("voices/presets/de.safetensors", 8064, "ae3b7cd063d6e46017d70959df4f44ddc490850fa3519c76105e3f3490f08949"),
+    ("voices/presets/en-au-m.safetensors", 8608, "55945123010e36f855275dfdda94ac04ca15f609497daad2ef555a25b3fef396"),
+    ("voices/presets/en-gb-f.safetensors", 8608, "a751f195ef83bce4785d766a00def0a60134a8dc4699115de21ad01098ae3497"),
+    ("voices/presets/en-gb-m2.safetensors", 8608, "151a3a720d9350896836b28ef1ecafd3e61956b8bc072d43d31fbe1b6c9925b1"),
+    ("voices/presets/en-gb-m3.safetensors", 6296, "bf5104d9a2a7984f06797330b73848f049da648324b34b21afc5704e338b7d2c"),
+    ("voices/presets/en-gb-m.safetensors", 8608, "4c4d727291d330dc415f79d0b247a0d00ca6677477eb75eb9fc30677f5159f1f"),
+    ("voices/presets/en-intl-f.safetensors", 8608, "46e70765937a0d45d8a5e59133f45fec5f53676e48c603828c97f83a7b5c13b8"),
+    ("voices/presets/en-intl-m.safetensors", 8616, "2882f57827e82754390c290779cac03889acde3407a97132f44e582796eab0b5"),
+    ("voices/presets/en-us-f2.safetensors", 8616, "b47676c4fb205cb32ae8b869f8787d30d54c2ded50cd62e2a0730eb6b257ab5a"),
+    ("voices/presets/en-us-f.safetensors", 8608, "be449ded6dae9556589dde9accdc56328596982e68df619246ee73a526fd2989"),
+    ("voices/presets/en-us-m2.safetensors", 8616, "602350dde103ab48ba053445220bbbf92c23f1a3854cf4f312ee56c93b738247"),
+    ("voices/presets/en-us-m.safetensors", 7112, "c6087d75fbc9541d9a7697be533c83bc1f32cb2960104d879ecab9a6cdc207f5"),
+    ("voices/presets/es-m.safetensors", 8624, "9ab9640f3fac9adf05f9907c8b01f0c81a928f1fac09db6e4378f669cabfc6f1"),
+    ("voices/presets/es.safetensors", 8624, "287ce6401fcf41cd360a6396a89200ef327c99a036b8200f37f299bf1df0113c"),
+    ("voices/presets/fa.safetensors", 8568, "a833a0831d6aead58444c5a7dd1129a2ea5dec3543ac988719a14bff5df32ee4"),
+    ("voices/presets/fr.safetensors", 8056, "a58e1569d61615b6ee6ae48aa056803d665b25b8410e0bbcf7aaa403a100d006"),
+    ("voices/presets/hi-m.safetensors", 8584, "e64ce90eedf07c4950ccc3dd25dc087e1619e18a4f05e0ba82c3fad12e0a6d56"),
+    ("voices/presets/hi.safetensors", 8592, "143362e6ece2635639f54adcc57bd1920c9fe2497087d3bccb70d70b7a67762b"),
+    ("voices/presets/it.safetensors", 8616, "679f524fe0769eb3428b3fc3ad2fe53ce3591c514bb44804a65a704597390140"),
+    ("voices/presets/ja-f.safetensors", 8616, "5329c32d0710a25a4c457f90adb0cb001a443514fc9cad785f3f3724ceac2c0f"),
+    ("voices/presets/ja.safetensors", 8624, "8f2c217fc7eee69649d3f1cc82cb0aa01ac18f4c01e96ca7f800b06b128bdce1"),
+    ("voices/presets/ko-f.safetensors", 7344, "92e967f29a475d6794d9d37f1828f2fa189dc04b0da66957182defb7d3fd5459"),
+    ("voices/presets/ko.safetensors", 8616, "25680205d3c3cdc4ff418db7b933719a036a5147e675441df437c59316688881"),
+    ("voices/presets/pt.safetensors", 8624, "aa40e47ef166b881b024610d92178f53052787a0915748ae0533231f1c4d0fee"),
+    ("voices/presets/ru-f.safetensors", 8624, "2f5ef3e780ac2237c9b8bbee7a078979db67bf267f956a0d16363f615a2fd3c6"),
+    ("voices/presets/ru.safetensors", 8616, "dfd2c49b874690cab695c092841577facddf1063d36a2c009642852f34d17783"),
+    ("voices/presets/uk.safetensors", 8584, "535c1d68a21f67aa22550fc5009871597b36f57b7b258ac15d2e036ee54f4099"),
+    ("voices/presets/zh.safetensors", 8584, "ac9671f4f53fc58dc59d0d48b495043d9fea882678dc3a10547a15b78a501b2f"),
+    ("voices/voices.json", 19620, "59790571d77d2a0755769f8ffa9c86dd56fbc0e2f5da89b153944ced31081058"),
+)
 
 CATALOG: list[dict[str, Any]] = [
     # ---------------- dictation ----------------
@@ -296,6 +345,18 @@ CATALOG: list[dict[str, Any]] = [
                    "sha256": "72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653",
                    "extract": "kokoro-int8-multi-lang-v1_0"}],
         "usage": {"kind": "tts", "model": "model.int8.onnx", "voices": "voices.bin", "tokens": "tokens.txt"},
+    },
+    {
+        "id": "pokka-mini-q8", "name": "Pokka Mini (spoken replies)", "role": "speech",
+        "runtime": "pokka", "languages": ["en", "fr", "de", "es", "it", "pt", "ru", "ar", "zh", "ja", "ko", "hi", "cs", "uk", "fa"],
+        "licence": "Apache-2.0 (Kyutai Mimi CC-BY-4.0; voices CC0-1.0 / CC-BY-4.0, credited in voices/ATTRIBUTION.md)",
+        "note": "A faster, clearer voice for the assistant's answers, made on this computer (off until you turn it on)",
+        "detail": "Pokka Mini 1.0 (bgub, Apache-2.0), 91M + vocoder, q8; 11 English voices. On the test laptop: 13x real "
+                  "time on 4 CPU threads, first audio after ~60 ms, no skipped words",
+        "card": f"{HF}/bgub/pokka", "mem_gb": 0.25, "quality": 84,
+        "files": [{"url": _hf("bgub/pokka", _POKKA_REV, f"pokka-mini-q8/{path}"), "name": path, "size": size, "sha256": sha}
+                  for path, size, sha in _POKKA_MINI_FILES],
+        "usage": {"kind": "tts", "model": "model.safetensors", "tokenizer": "tokenizer-v5.json", "voices": "voices/voices.json"},
     },
 ]
 
@@ -535,6 +596,7 @@ def probe_runtimes() -> dict[str, Any]:
         "faster-whisper": fw,
         "faster-whisper-cuda": fw and cuda_libs,
         "sherpa-onnx": sherpa,
+        "pokka": bool(site and glob.glob(str(site / "pokka/_native*.so"))),
         "sherpa-onnx-cuda": sherpa_cuda,
         "sherpa-onnx-installable": sherpa or VENV_PY.exists() or bool(shutil.which("python3")),
         "llama.cpp": llama,
@@ -648,7 +710,7 @@ def _gpu_backend_for(runtime: str, hw: dict[str, Any], rt: dict[str, Any], plann
 
 
 def _runtime_ready(runtime: str, rt: dict[str, Any]) -> bool:
-    return {"sherpa-onnx": rt["sherpa-onnx"], "faster-whisper": rt["faster-whisper"],
+    return {"sherpa-onnx": rt["sherpa-onnx"], "faster-whisper": rt["faster-whisper"], "pokka": rt.get("pokka", False),
             "llama.cpp": bool(rt["llama.cpp"]), "whisper.cpp": bool(rt["whisper.cpp"])}.get(runtime, False)
 
 
@@ -661,6 +723,8 @@ def _runtime_possible(runtime: str, rt: dict[str, Any]) -> bool:
         return True    # apt: llama.cpp-tools (+ libggml0-backend-vulkan)
     if runtime == "whisper.cpp":
         return bool(rt["whisper.cpp"])
+    if runtime == "pokka":        # a wheel for x86_64 / aarch64 Linux, Python 3.12+ (abi3)
+        return rt.get("pokka", False) or bool(rt["python_venv"]) or bool(shutil.which("python3"))
     return False
 
 
@@ -900,7 +964,8 @@ def installed_path(m: dict[str, Any]) -> tuple[pathlib.Path | None, str]:
         with contextlib.suppress(Exception):
             info = json.loads((d / ".complete").read_text())
         p = d / m["files"][0]["name"] if m["runtime"] == "llama.cpp" else d
-        probe = p if m["runtime"] == "llama.cpp" else d / "tokens.txt" if m["runtime"] == "sherpa-onnx" else d / "model.bin"
+        probe = p if m["runtime"] == "llama.cpp" else d / {"sherpa-onnx": "tokens.txt", "pokka": "model.safetensors"}.get(
+            m["runtime"], "model.bin")
         if probe.exists():          # a symlink whose target app deleted its copy is gone
             return p, info.get("source", "obuntu")
     if m["runtime"] == "faster-whisper" and m.get("hf_repo"):
@@ -1436,6 +1501,17 @@ def ensure_runtime(m: dict[str, Any], out: Callable[[str], None]) -> bool:
                             "sherpa-onnx>=1.12"], capture_output=True, text=True)
         if r.returncode != 0:
             out(f"ERROR could not install sherpa-onnx: {(r.stderr or r.stdout).strip().splitlines()[-1:]}")
+            return False
+        return True
+    if m["runtime"] == "pokka":
+        if not VENV_PY.exists():
+            out(f"PROGRESS 0 {m['id']} creating the voice Python environment…")
+            subprocess.run([sys.executable if sys.executable else "python3", "-m", "venv", str(VENV)], check=True)
+        out(f"PROGRESS 0 {m['id']} installing {_POKKA_RUNTIME} (speech runtime, ~20 MB)…")
+        r = subprocess.run([str(VENV_PY), "-m", "pip", "install", "--quiet", "--disable-pip-version-check", _POKKA_RUNTIME],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            out(f"ERROR could not install {_POKKA_RUNTIME}: {(r.stderr or r.stdout).strip().splitlines()[-1:]}")
             return False
         return True
     if m["runtime"] == "faster-whisper":

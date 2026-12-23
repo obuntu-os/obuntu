@@ -1441,12 +1441,12 @@
     {
       "id": "voice-spoken-replies",
       "name": "Spoken replies",
-      "description": "The assistant reads its answers aloud with a voice made on this computer (Kokoro, Apache-2.0), starting while the answer is still being written and stopping when you say stop or talk over it. Choose the voice in AI Hub, Voice. Off by default; needs a 132 MB voice download.",
+      "description": "The assistant reads its answers aloud with a voice made on this computer (Kokoro, Apache-2.0), starting while the answer is still being written and stopping when you say stop or talk over it. Choose the voice in AI Hub, Voice. Off by default; needs a 132 MB voice download. Optional: Pokka Mini (Apache-2.0, 162 MB), about 9x faster and it does not skip unknown words; pick it with obuntu-voice-models use speech pokka-mini-q8.",
       "area": "Voice",
       "status": "tested",
       "tested_on": "2026-12-17",
       "hardware": "precision-7680",
-      "verified": "obuntu-voice voices enumerated the installed Kokoro local TTS voices (af_heart, af_bella, am_michael, and others) cleanly alongside voice unit tests."
+      "verified": "obuntu-voice voices enumerated the installed Kokoro local TTS voices (af_heart, af_bella, am_michael, and others) cleanly alongside voice unit tests. 2026-12-23: Pokka Mini downloaded (44 pinned files), its runtime installed and it spoke at 12x real time on 4 CPU threads through the installed voice code, first in a throwaway VM and then on the laptop."
     },
     {
       "id": "voice-parakeet",
