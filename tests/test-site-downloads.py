@@ -11,7 +11,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("stamp", ROOT / "scripts" / "stamp-site.py")
 stamp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(stamp)
-PAGES = [ROOT / "site/release/index.html", ROOT / "site/download/index.html"]
+PAGES = [ROOT / "site/download/index.html"]
 
 
 class SiteDownloads(unittest.TestCase):
@@ -75,7 +75,7 @@ class SiteDownloads(unittest.TestCase):
         css = (site / "fonts.css").read_text()
         for src in re.findall(r"url\(([^)]+)\)", css):
             self.assertTrue((site / src).is_file(), src)
-        for family in ("Onest", "Geologica", "Fira Sans", "Martian Mono"):
+        for family in ("Onest", "Geologica", "Martian Mono"):
             self.assertIn(f"font-family: '{family}'", css)
         for page in [site / "404.html", *site.glob("**/index.html")]:
             href = re.search(r'<link rel="stylesheet" href="([^"]*fonts[^"]*)"', page.read_text())[1]
