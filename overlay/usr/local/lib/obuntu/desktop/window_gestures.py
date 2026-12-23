@@ -9,6 +9,7 @@ window is focused or when the screen is locked).
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import fcntl
 import json
@@ -62,6 +63,8 @@ SHELL_QML = "/usr/share/obuntu/quickshell/shell.qml"
 IDLE_POLL_S = 0.150          # 150 ms when a floating window is focused
 DRAG_POLL_S = 0.030          # 30 ms while actively dragging
 LOCKED_POLL_S = 1.0          # 1 s while screen is locked
+REST_AFTER_S = 3.0           # mouse and window still this long: rest
+REST_POLL_S = 0.500          # while resting, only ask where the mouse is: it moves before a window is dragged
 DROP_SETTLE_S = 0.180        # 180 ms of stillness marks drag release
 CURSOR_RELEASE_PX = 3.0      # cursor moving >= 3 px while window is stationary proves release
 POST_SNAP_GRACE_S = 0.450    # 450 ms grace after snapping so release twitch never auto-unsnaps
@@ -870,6 +873,8 @@ class GestureController:
         self.drag_start_at: tuple[int, int] | None = None
         self.drag_start_size: tuple[int, int] | None = None
         self.dragging: bool = False
+        self.resting = False
+        self.still_since, self.rest_cursor = 0.0, None
         self.last_move_ts: float = 0.0
         self.post_snap_until: float = 0.0
         self.active_zone: str | None = None
@@ -878,6 +883,27 @@ class GestureController:
         self.shake_fired_in_drag: bool = False
         self._monitors_cache: list[dict[str, Any]] = []
         self._monitors_ts: float = 0.0
+        self._focus_follows_mouse: bool | None = None
+
+    def _cursor(self) -> tuple[float, float] | None:
+        c = self.hypr.query("cursorpos")
+        return (float(c["x"]), float(c["y"])) if isinstance(c, dict) and "x" in c and "y" in c else None
+
+    def _wake(self) -> None:
+        if self.resting:
+            self.resting = False
+            self.last_at = None                     # it may have been moved by a shortcut meanwhile: that is no drag
+        self.still_since, self.rest_cursor = self.clock_fn(), None
+
+    def _idle(self, now: float) -> float:
+        """The next wait while nothing is dragged: rests once the mouse has stayed where it is for a while."""
+        if now - self.still_since >= REST_AFTER_S:
+            cur, before = self._cursor(), self.rest_cursor
+            self.still_since, self.rest_cursor = now, cur
+            if cur is not None and cur == before:
+                self.resting = True
+                return REST_POLL_S
+        return IDLE_POLL_S
 
     def reload_config(self, *, force: bool = False) -> dict[str, Any]:
         p = self.config_file or config_path()
@@ -940,10 +966,27 @@ class GestureController:
         name, _, _data = event_line.partition(">>")
         if name in ("monitoradded", "monitorremoved", "monitoraddedv2", "configreloaded"):
             self._monitors_ts = 0.0
+            self._focus_follows_mouse = None
             self.reload_config(force=True)
         elif name in ("activewindowv2", "changefloatingmode", "workspace", "workspacev2", "closewindow", "fullscreen"):
             # Refresh active window state on next tick
-            self._refresh_active_window()
+            self._wake()
+            win = self._refresh_active_window()
+            if name == "activewindowv2" and win:
+                self._raise_focused(win, _data)
+
+    def _raise_focused(self, win: dict[str, Any], event_addr: str) -> None:
+        """The window you type in is the one in front. Hyprland raises a floating window that is clicked, but not one that
+        gets the focus in another way (a shortcut, a notification, a window closing, coming back to a workspace): it stayed
+        behind a smaller window, which then covered what you were typing in."""
+        addr = str(win["address"])
+        if not win.get("floating") or win.get("fullscreen") or addr.removeprefix("0x") != event_addr.strip().removeprefix("0x"):
+            return
+        if self._focus_follows_mouse is None:       # asked once; again after the settings are loaded anew
+            opt = self.hypr.query("getoption input:follow_mouse")
+            self._focus_follows_mouse = isinstance(opt, dict) and opt.get("int") == 1
+        if not self._focus_follows_mouse:           # with focus on hover, passing over a window must not raise it
+            self.hypr.dispatch("alterzorder", f"top,address:{addr}")
 
     def _refresh_active_window(self) -> dict[str, Any] | None:
         win = self.hypr.query("activewindow")
@@ -1041,6 +1084,11 @@ class GestureController:
             if self.dragging or self.active_zone is not None:
                 self.cancel_drag()
             return None
+
+        if self.resting:
+            if self._cursor() == self.rest_cursor:
+                return REST_POLL_S
+            self._wake()
 
         win = self.hypr.query("activewindow")
         if not isinstance(win, dict) or not win.get("address"):
@@ -1181,7 +1229,7 @@ class GestureController:
 
         self.last_at = at
         self.last_size = size
-        return IDLE_POLL_S
+        return self._idle(now)
 
 
 # ---------------------------------------------------------------------------
@@ -1290,6 +1338,12 @@ def run_daemon() -> int:
         nonlocal reload_flag
         reload_flag = True
 
+    # Python goes back to waiting after a signal. With no window in front it waits without end, so it never saw the request to
+    # stop and held up signing out and shutting down for 90 seconds: a signal also writes here, which ends the wait.
+    woken, wake = socket.socketpair()
+    woken.setblocking(False)
+    wake.setblocking(False)
+    signal.set_wakeup_fd(wake.fileno(), warn_on_full_buffer=False)
     signal.signal(signal.SIGTERM, _on_stop)
     signal.signal(signal.SIGINT, _on_stop)
     signal.signal(signal.SIGUSR1, _on_reload)
@@ -1318,12 +1372,16 @@ def run_daemon() -> int:
                 timeout = ctrl.poll_once()
 
             try:
-                ready, _, _ = select.select([ev_sock], [], [], timeout)
+                ready, _, _ = select.select([ev_sock, woken], [], [], timeout)
             except InterruptedError:
                 continue
             except OSError:
                 break
 
+            if woken in ready:
+                with contextlib.suppress(OSError):
+                    woken.recv(64)
+                continue
             if ready:
                 try:
                     chunk = ev_sock.recv(16384)

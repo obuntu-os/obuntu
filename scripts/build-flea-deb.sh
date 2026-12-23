@@ -7,6 +7,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FLEA_TAG="${FLEA_TAG:-v0.5.2}"
 FLEA_VER="${FLEA_TAG#v}"
+# A test build (v0.6.0-nightly.20261223.7) must sort before the finished 0.6.0: Debian does that with "~", never with "-"
+FLEA_DEB_VER="${FLEA_VER/-/\~}"
 FLEA_PKG_REV="${FLEA_PKG_REV:-1}"
 OUT_DIR="${1:-${ROOT_DIR}/build/debs}"
 mkdir -p "${OUT_DIR}"
@@ -124,11 +126,30 @@ if [[ -d "${SRC}/ui" ]]; then
   cp -a "${SRC}/ui/." "${PKG}/usr/share/flea/ui/"
 fi
 
+# Cloud drives and icon packs that come with Flea (0.6 and later): added from its settings, off until then
+if [[ -f "${SRC}/packaging/install-bundled-plugins.sh" && -d "${SRC}/examples/plugins" ]]; then
+  sh "${SRC}/packaging/install-bundled-plugins.sh" "${SRC}/examples/plugins" "${PKG}/usr/share/flea/plugins"
+fi
+
+# AirDrop (0.6 and later): off until switched on in Settings > Plugins. Its radio service runs only while AirDrop is in use
+# (D-Bus starts it on demand; nothing is enabled at start-up).
+if [[ -x "${SRC}/flea-airdrop" && -x "${SRC}/flea-airdropd" ]]; then
+  AD="${SRC}/packaging/airdrop"
+  install -Dm755 "${SRC}/flea-airdrop" "${PKG}/usr/bin/flea-airdrop"
+  install -Dm755 "${SRC}/flea-airdropd" "${PKG}/usr/lib/flea/flea-airdropd"
+  install -Dm644 "${AD}/flea-airdropd.service" -t "${PKG}/usr/lib/systemd/system"
+  install -Dm644 "${AD}/com.thisisgm.flea.AirDrop.conf" -t "${PKG}/usr/share/dbus-1/system.d"
+  install -Dm644 "${AD}/com.thisisgm.flea.AirDrop.service" -t "${PKG}/usr/share/dbus-1/system-services"
+  install -Dm644 "${AD}/com.thisisgm.flea.airdrop.policy" -t "${PKG}/usr/share/polkit-1/actions"
+  install -Dm644 "${AD}/10-flea-awdl0.link" -t "${PKG}/usr/lib/systemd/network"
+  install -Dm644 "${AD}/90-flea-airdrop-unmanaged.conf" -t "${PKG}/usr/lib/NetworkManager/conf.d"
+fi
+
 SIZE_KB="$(du -sk "${PKG}" | awk '{print $1}')"
 
 cat > "${PKG}/DEBIAN/control" <<EOF
 Package: obuntu-flea
-Version: ${FLEA_VER}-${FLEA_PKG_REV}
+Version: ${FLEA_DEB_VER}-${FLEA_PKG_REV}
 Section: utils
 Priority: optional
 Architecture: ${DEB_ARCH}
@@ -153,6 +174,13 @@ set -e
 if [ ! -e /usr/lib/gvfsd-fuse ] && [ -x /usr/libexec/gvfsd-fuse ]; then
   ln -s /usr/libexec/gvfsd-fuse /usr/lib/gvfsd-fuse
 fi
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload || true          # the AirDrop service, started on demand only
+fi
+# Receiving over AirDrop: one port, only on AirDrop's own direct link, which exists only while it is in use
+if [ -x /usr/lib/flea/flea-airdropd ] && command -v ufw >/dev/null 2>&1; then
+  ufw allow in on awdl0 proto tcp from fe80::/10 to any port 8770 comment 'AirDrop (Flea)' >/dev/null 2>&1 || true
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database -q /usr/share/applications || true
 fi
@@ -166,6 +194,9 @@ chmod 0755 "${PKG}/DEBIAN/postinst"
 cat > "${PKG}/DEBIAN/prerm" <<'EOF'
 #!/bin/sh
 set -e
+if [ "$1" = "remove" ] && command -v ufw >/dev/null 2>&1; then
+  ufw delete allow in on awdl0 proto tcp from fe80::/10 to any port 8770 >/dev/null 2>&1 || true
+fi
 if [ "$1" = "remove" ] && [ -L /usr/lib/gvfsd-fuse ]; then
   if [ "$(readlink /usr/lib/gvfsd-fuse 2>/dev/null || true)" = "/usr/libexec/gvfsd-fuse" ]; then
     rm -f /usr/lib/gvfsd-fuse
@@ -179,6 +210,6 @@ chmod 0755 "${PKG}/DEBIAN/prerm"
 find "${PKG}" -type d -exec chmod 0755 {} +
 chmod -R go-w "${PKG}"
 
-OUT_DEB="${OUT_DIR}/obuntu-flea_${FLEA_VER}-${FLEA_PKG_REV}_${DEB_ARCH}.deb"
+OUT_DEB="${OUT_DIR}/obuntu-flea_${FLEA_DEB_VER}-${FLEA_PKG_REV}_${DEB_ARCH}.deb"
 dpkg-deb --root-owner-group --build "${PKG}" "${OUT_DEB}" >/dev/null
 ls -lh "${OUT_DEB}"

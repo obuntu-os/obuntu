@@ -1199,5 +1199,36 @@ class CloudScreenshotGuardTests(unittest.TestCase):
         self.assertEqual(out.screenshot_b64, "")
 
 
+class KeepFramesTests(unittest.TestCase):
+    def test_frames_only_on_a_disposable_vm(self):
+        for env, want in (({"OBUNTU_PILOT_KEEP_FRAMES": "1"}, False),
+                          ({"OBUNTU_PILOT_KEEP_FRAMES": "1", "OBUNTU_DATAGEN_DISPOSABLE": "1"}, True),
+                          ({"OBUNTU_DATAGEN_DISPOSABLE": "1"}, False)):
+            with unittest.mock.patch.dict(os.environ, env, clear=False):
+                for k in ("OBUNTU_PILOT_KEEP_FRAMES", "OBUNTU_DATAGEN_DISPOSABLE"):
+                    if k not in env:
+                        os.environ.pop(k, None)
+                rec = Recorder({"content": [tool("t1", "left_click", {"coordinate": [250, 115]})], "stop_reason": "tool_use"}, END)
+                res, _hud, _act = run(P.AnthropicComputerUse(transport=rec, key_lookup=keys))
+                d = PL.TASKS_DIR / res["task_id"]
+                self.assertEqual((d / "f001.txt").is_file(), want, env)
+                if want:
+                    self.assertIn("<screen", (d / "f001.txt").read_text())
+
+    def test_frame_keeps_full_size_picture(self):
+        try:
+            from PIL import Image  # type: ignore
+        except ImportError:
+            self.skipTest("no PIL")
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_PILOT_KEEP_FRAMES": "1", "OBUNTU_DATAGEN_DISPOSABLE": "1"}):
+            t = PL.TaskRecorder("g", backend={})
+        src = t.dir / "shot.png"
+        Image.new("RGB", (1280, 800), "white").save(src)
+        t.frame(3, str(src), "<screen>x</screen>")
+        with Image.open(t.dir / "f003.jpg") as im:
+            self.assertEqual(im.size, (1280, 800))
+        self.assertEqual((t.dir / "f003.txt").read_text(), "<screen>x</screen>")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
