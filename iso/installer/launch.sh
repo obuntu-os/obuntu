@@ -16,7 +16,9 @@ VT="${OBUNTU_INSTALLER_VT:-8}"
 CMDLINE_FILE="${OBUNTU_CMDLINE_FILE:-/proc/cmdline}"
 DRI_DIR="${OBUNTU_DRI_DIR:-/dev/dri}"
 TTY_DEV="${OBUNTU_TTY_DEV:-/dev/tty${VT}}"
-RUN_DIR="${OBUNTU_RUN_DIR:-/run/obuntu-installer}"
+# Not under /run: the live system mounts it noexec, so nothing copied there could start (the wizard and
+# gum were skipped, and people got the bare text prompts). The live root is a RAM overlay and allows it.
+RUN_DIR="${OBUNTU_RUN_DIR:-/var/lib/obuntu-installer}"
 ISO_ROOT="${OBUNTU_ISO_ROOT:-}"
 
 if [ -z "${ISO_ROOT}" ]; then
@@ -36,6 +38,16 @@ fi
 
 FORCE_TUI=0
 if grep -qw 'obuntu.installer=tui' "${CMDLINE_FILE}" 2>/dev/null || [ "${OBUNTU_INSTALLER_FORCE_TUI:-0}" = "1" ]; then
+  FORCE_TUI=1
+fi
+
+# The no-desktop ISO has no graphical wizard on it.
+if [ "$(cat "${ISO_ROOT}/obuntu-edition" 2>/dev/null)" = server ]; then
+  FORCE_TUI=1
+fi
+
+# The small netinstall ISO leaves graphics firmware out, so it always uses the text installer.
+if [ -f "${ISO_ROOT}/obuntu-netinstall" ]; then
   FORCE_TUI=1
 fi
 
@@ -75,6 +87,7 @@ mkdir -p "${RUN_DIR}"
 cp -a "${INSTALLER_DIR}/." "${RUN_DIR}/"
 chmod -R u+x "${RUN_DIR}" 2>/dev/null || true
 stage_overlay_gui
+[ -x "${RUN_DIR}/launch.sh" ] || echo "obuntu: programs in ${RUN_DIR} cannot run; expect plain text prompts" >&2
 
 INSTALLER="${RUN_DIR}/obuntu-installer"
 GUI_LAUNCHER="${RUN_DIR}/obuntu-installer-gui"

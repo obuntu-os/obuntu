@@ -40,7 +40,7 @@ apt_update() {
 # is queued and installed automatically on the first boot that has internet; the install itself never halts.
 obuntu_package_list() {
   local arch="${1:-$(dpkg --print-architecture 2>/dev/null || uname -m)}" cpu_vendor="${2:-}" tier="${3:-all}"
-  local -a core=() extras=() ondemand=(wf-recorder) live_gui=(cage)
+  local -a cli=() server=() core=() extras=() ondemand=(wf-recorder) live_gui=(cage)
   case "${arch}" in
     amd64|x86_64)
       case "${cpu_vendor}" in
@@ -51,10 +51,28 @@ obuntu_package_list() {
       esac
       ;;
   esac
+  # Needed with or without a desktop.
+  cli+=(
+    linux-firmware tpm2-tools wpasupplicant iputils-ping ubuntu-pro-client
+    bash-completion less starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq
+    python3-tomli-w python3-cryptography
+    locales
+    ufw apparmor apparmor-utils auditd fail2ban nftables libpam-pwquality
+    btrfs-progs snapper
+    unattended-upgrades apt-listchanges update-notifier-common
+    pciutils usbutils
+    systemd-zram-generator systemd-oomd
+    polkitd dbus-user-session bubblewrap
+    git python3 python3-yaml python3-venv curl ca-certificates gnupg cpio
+    fwupd
+  )
+  # The no-desktop edition: the tools above, our own packages and an SSH server (asked for in the installer).
+  server+=(netplan.io netplan-generator systemd-resolved obuntu-core obuntu-security obuntu-ai obuntu-doctor openssh-server)
   core+=(
-    linux-firmware ubuntu-drivers-common mesa-vulkan-drivers libva-drm2 va-driver-all
-    bolt tpm2-tools
-    network-manager wpasupplicant iputils-ping pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill ubuntu-pro-client
+    "${cli[@]}"
+    ubuntu-drivers-common mesa-vulkan-drivers libva-drm2 va-driver-all
+    bolt
+    network-manager pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill
     hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent pkexec
     xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
     greetd tuigreet wlsunset pulseaudio-utils x11-xserver-utils hyprland-plugin-hyprbars
@@ -63,23 +81,17 @@ obuntu_package_list() {
     # sign-in windows, obuntu-task fallback). Its menu entries are hidden by
     # /usr/local/share/applications/foot*.desktop.
     ghostty foot
-    bash-completion less starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq
     grim slurp wl-clipboard cliphist wtype wlrctl python3-pyzbar qrencode zenity
-    at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w python3-cryptography
+    at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools
     expect gvfs-backends gvfs-fuse sshfs librsvg2-bin librsvg2-common poppler-utils
-    locales fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
-    ufw apparmor apparmor-utils auditd fail2ban libpam-pwquality
-    btrfs-progs snapper
-    unattended-upgrades apt-listchanges update-notifier-common
-    power-profiles-daemon brightnessctl playerctl upower pciutils usbutils
-    systemd-zram-generator systemd-oomd
-    libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin
-    gnome-keyring libpam-gnome-keyring bubblewrap libfuse2t64 squashfs-tools
-    git python3 python3-yaml python3-venv curl ca-certificates gnupg cpio
+    fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
+    power-profiles-daemon brightnessctl playerctl upower
+    libnotify-bin xdg-utils libglib2.0-bin
+    gnome-keyring libpam-gnome-keyring libfuse2t64 squashfs-tools
     desktop-file-utils plymouth plymouth-theme-spinner
-    # Used by Obuntu's own tools (OCR / AI screen reading) and firmware updates.
+    # Used by Obuntu's own tools (OCR / AI screen reading).
     # wf-recorder (screen recording) is "ondemand": obuntu-capture installs it on first use.
-    tesseract-ocr tesseract-ocr-eng fwupd
+    tesseract-ocr tesseract-ocr-eng
   )
   extras+=(
     # Standard set
@@ -94,6 +106,13 @@ obuntu_package_list() {
   )
   case "${tier}" in
     core) printf '%s\n' "${core[@]}" ;;
+    server)
+      case "${cpu_vendor}" in
+        intel) server+=(thermald intel-microcode) ;;
+        amd) server+=(amd64-microcode) ;;
+        *) case "${arch}" in amd64|x86_64) server+=(thermald intel-microcode amd64-microcode) ;; esac ;;
+      esac
+      printf '%s\n' "${cli[@]}" "${server[@]}" ;;
     extras) printf '%s\n' "${extras[@]}" ;;
     ondemand) printf '%s\n' "${ondemand[@]}" ;;
     live-gui) printf '%s\n' "${live_gui[@]}" ;;
@@ -102,7 +121,7 @@ obuntu_package_list() {
 }
 
 if [[ "${1:-}" == "--print-packages" ]]; then
-  # Usage: install-obuntu-overlay.sh --print-packages <arch> [intel|amd|all] [core|extras|ondemand|live-gui|all]
+  # Usage: install-obuntu-overlay.sh --print-packages <arch> [intel|amd|all] [core|extras|ondemand|live-gui|server|all]
   obuntu_package_list "${2:-}" "${3:-all}" "${4:-all}"
   exit 0
 fi
@@ -112,6 +131,14 @@ LOCAL_REPO="${2:-}"
 # Optional: signed APT pool of the official Ubuntu debs above, shipped on the ISO (/obuntu-offline)
 OFFLINE_POOL="${3:-}"
 UPSTREAM_APT_URI="${OBUNTU_APT_URI:-https://obuntu.dev}"
+
+# Which Obuntu: "desktop" (default) or "server" (the same system without a desktop). The ISO's installer
+# writes /etc/obuntu/edition; other Obuntu tools read it later.
+EDITION="${OBUNTU_EDITION:-$(cat /etc/obuntu/edition 2>/dev/null || echo desktop)}"
+case "${EDITION}" in
+  desktop|server) ;;
+  *) echo "ERROR: unknown Obuntu edition '${EDITION}' (desktop or server)." >&2; exit 1 ;;
+esac
 
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "Please run as root (sudo $0 ...)" >&2
@@ -143,6 +170,13 @@ if ! obuntu_online; then
   ONLINE=0
   echo "[obuntu] No internet connection detected: installing from the packages bundled on the install media."
   echo "[obuntu] Anything that needs the internet (the browser, extra apps, GPU drivers) is queued and finishes automatically once you're online."
+fi
+
+# The small netinstall ISO leaves files out of the packages in this list; they are downloaded in step 3.
+REINSTALL_LIST=/var/lib/obuntu/reinstall-packages
+if [[ -s "${REINSTALL_LIST}" && "${ONLINE}" -eq 0 ]]; then
+  echo "ERROR: this small Obuntu image downloads the desktop, and there is no internet connection. Connect and install again, or use the full ISO, which works offline." >&2
+  exit 1
 fi
 
 export DEBIAN_FRONTEND=noninteractive
@@ -185,6 +219,14 @@ disable_units() {
   return 0
 }
 
+mkdir -p /etc/obuntu
+echo "${EDITION}" > /etc/obuntu/edition
+
+# Before cloud-init goes: without NetworkManager its network settings are the only ones there are.
+if [[ "${EDITION}" == server ]]; then
+  try_step "server-network" "${OVERLAY_SRC}/usr/local/lib/obuntu/sh/server-network.sh"
+fi
+
 echo "[obuntu 1/7] Stripping GNOME & XFCE desktop bloat + telemetry (keeping thunar, snapd, CUPS & browsers intact)..."
 # apt-get aborts the WHOLE purge if any single name or glob matches nothing
 # (e.g. xubuntu-core on a server-minimal base), and `|| true` hid that, so
@@ -205,6 +247,9 @@ PURGE_PATTERNS=(
   # Server-only leftovers from the ubuntu-server-minimal install source
   cloud-init cloud-init-base lxd-installer
 )
+# Nothing in the no-desktop edition uses snaps ("apt install snapd" brings them back). Ubuntu's image comes with
+# three: snapd, core24 and hwctl, a tool that collects hardware details and sends them to Canonical.
+[[ "${EDITION}" == server ]] && PURGE_PATTERNS+=(snapd)
 mapfile -t PURGE_PKGS < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' "${PURGE_PATTERNS[@]}" 2>/dev/null | awk '$1 ~ /^[ih]i/ {print $2}' | sort -u)
 if [[ ${#PURGE_PKGS[@]} -gt 0 ]]; then
   echo "  purging: ${PURGE_PKGS[*]}"
@@ -212,7 +257,14 @@ if [[ ${#PURGE_PKGS[@]} -gt 0 ]]; then
 fi
 # cloud-init must never run again on this machine even if something pulls it back
 mkdir -p /etc/cloud && touch /etc/cloud/cloud-init.disabled
-apt-get autoremove --purge -y 2>/dev/null || true
+if [[ "${EDITION}" == server ]]; then
+  # cloud-init pulled these in, and without a desktop nothing else asks for them: no netplan, no network.
+  # The clean-up itself waits until our packages are in (step 3): offline, anything it removed now could
+  # not come back, because the bundled pool leaves out what Ubuntu's base already has.
+  apt-mark manual netplan.io netplan-generator systemd-resolved fdisk >/dev/null || true
+else
+  apt-get autoremove --purge -y 2>/dev/null || true
+fi
 
 cat > /etc/apt/preferences.d/99-obuntu-no-gnome <<'EOF'
 Package: ubuntu-desktop ubuntu-desktop-minimal ubuntu-session gnome-shell gdm3 mutter xubuntu-desktop xubuntu-desktop-minimal xubuntu-core xfce4 xfce4-session xfce4-panel xfwm4 xfdesktop4 lightdm
@@ -275,14 +327,50 @@ command -v add-apt-repository >/dev/null 2>&1 && add-apt-repository -y -n univer
 # Offline, the internet sources fail to refresh; that's expected, the local pools still index fine.
 apt_update || echo "[obuntu] Some APT sources could not be refreshed (offline?); continuing with local sources."
 
-echo "[obuntu 3/7] Installing official Ubuntu 26.04 LTS desktop drivers, Hyprland, desktop tools & CE+ security + Obuntu APT packages..."
+# Firmware the netinstall ISO left out. An update may already have brought a package back whole.
+incomplete_packages() {
+  local pkg report
+  while read -r pkg; do
+    # Not "dpkg | grep -q": with pipefail, grep stopping at the first match makes dpkg, and so the test, fail.
+    report="$(dpkg -V "${pkg}" 2>/dev/null)" || true
+    if [[ "${report}" =~ missing[^$'\n']*/lib/firmware/ ]]; then echo "${pkg}"; fi
+  done < "${REINSTALL_LIST}"
+}
+if [[ -s "${REINSTALL_LIST}" ]]; then
+  for i in 1 2 3; do
+    mapfile -t incomplete < <(incomplete_packages)
+    [[ ${#incomplete[@]} -gt 0 ]] || break
+    echo "[obuntu] Downloading the firmware this image left out: ${incomplete[*]}"
+    # Upgrade first: Ubuntu may no longer offer the exact version on the ISO.
+    apt-get install -y --no-install-recommends "${incomplete[@]}" || true
+    apt-get install -y --reinstall --no-install-recommends "${incomplete[@]}" || { sleep 15; apt_update || true; }
+  done
+  mapfile -t incomplete < <(incomplete_packages)
+  if [[ ${#incomplete[@]} -gt 0 ]]; then
+    echo "ERROR: could not download firmware: ${incomplete[*]}. Check the internet connection and install again." >&2
+    exit 1
+  fi
+  rm -f /var/lib/obuntu/reinstall-packages
+fi
+
+if [[ "${EDITION}" == server ]]; then
+  echo "[obuntu 3/7] Installing command-line tools, security and Obuntu packages (no desktop)..."
+else
+  echo "[obuntu 3/7] Installing official Ubuntu 26.04 LTS desktop drivers, Hyprland, desktop tools & CE+ security + Obuntu APT packages..."
+fi
 CPU_VENDOR=""
 if grep -qi GenuineIntel /proc/cpuinfo 2>/dev/null; then
   CPU_VENDOR=intel
 elif grep -qi AuthenticAMD /proc/cpuinfo 2>/dev/null; then
   CPU_VENDOR=amd
 fi
-mapfile -t PKGS < <(obuntu_package_list "$(dpkg --print-architecture)" "${CPU_VENDOR}" core)
+TIER=core
+[[ "${EDITION}" == server ]] && TIER=server
+mapfile -t PKGS < <(obuntu_package_list "$(dpkg --print-architecture)" "${CPU_VENDOR}" "${TIER}")
+# Only when it was asked for: an SSH server nobody wanted is an open door.
+if [[ "${EDITION}" == server ]] && ! dpkg-query -W -f='${Status}' openssh-server 2>/dev/null | grep -q "install ok installed"; then
+  mapfile -t PKGS < <(printf '%s\n' "${PKGS[@]}" | grep -vx openssh-server)
+fi
 
 PENDING_FILE=/var/lib/obuntu/pending-packages
 : > "${PENDING_FILE}"
@@ -301,22 +389,31 @@ if ! apt-get install -y --no-install-recommends "${PKGS[@]}"; then
   fi
 fi
 
+if [[ "${EDITION}" == server ]]; then
+  apt-get autoremove --purge -y 2>/dev/null || true
+  command -v netplan >/dev/null 2>&1 || { echo "ERROR: netplan is missing; this machine would start with no network." >&2; exit 1; }
+fi
+
 # The apps chosen in the guided installer (Bare/Standard, add-ons, default browser). Without
 # choices (classic installer, manual installs) it's Bare + Zen, and the first login shows the
 # "Set up your Obuntu" form to pick the rest. Offline, anything it can't fetch is queued for
 # obuntu-finish-install. obuntu-webapp uses a Chromium-based browser when one is installed and
 # otherwise opens web apps in the default browser.
+APPS_INCOMPLETE=/var/lib/obuntu/apps-setup-incomplete
+if [[ "${EDITION}" == server ]]; then
+  rm -f "${APPS_INCOMPLETE}"
+else
 if [[ ! -f /etc/obuntu/setup-choices ]]; then
   printf 'SET=bare\nFILES=flea\nBROWSER=zen\nADDONS=\nASKED=default\n' > /etc/obuntu/setup-choices
 fi
 chmod 0644 /etc/obuntu/setup-choices
-APPS_INCOMPLETE=/var/lib/obuntu/apps-setup-incomplete
 if [[ -x /usr/local/bin/obuntu-apps-setup ]]; then
   try_step "apps (obuntu-apps-setup)" /usr/local/bin/obuntu-apps-setup install-system
 else
   # obuntu-core didn't install: keep the old default browser so the desktop is usable
   [[ "${ONLINE}" -eq 1 ]] && try_step "zen-browser install" /usr/local/bin/obuntu-zen install
   touch "${APPS_INCOMPLETE}"
+fi
 fi
 
 # The server-minimal base ships without the `locales` package, so the
@@ -333,8 +430,9 @@ if command -v locale-gen >/dev/null 2>&1; then
 fi
 
 echo "[obuntu 4/7] Auto-detecting & installing official Ubuntu GPU/hardware drivers (NVIDIA/AMD/Intel)..."
-# Run ubuntu-drivers install on bare metal / VMs (skip inside Docker containers)
-if [[ "${ONLINE}" -eq 1 && ! -f /.dockerenv ]] && ! grep -qa container= /proc/1/environ 2>/dev/null; then
+# Run ubuntu-drivers install on bare metal / VMs (skip inside Docker containers, and without a desktop:
+# there a graphics driver is only wanted for computing, which is the owner's choice)
+if [[ "${EDITION}" == desktop && "${ONLINE}" -eq 1 && ! -f /.dockerenv ]] && ! grep -qa container= /proc/1/environ 2>/dev/null; then
   try_step "ubuntu-drivers install" ubuntu-drivers install
 fi
 
@@ -349,6 +447,7 @@ fi
 
 echo "[obuntu 5/7] Finalising Obuntu package integration & applying adaptive hardware tuning..."
 find /usr/local/bin /usr/local/lib/obuntu -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
+if [[ "${EDITION}" == desktop ]]; then
 fc-cache -f /usr/local/share/fonts 2>/dev/null || true
 update-mime-database /usr/share/mime 2>/dev/null || true
 update-desktop-database /usr/share/applications 2>/dev/null || true
@@ -359,6 +458,7 @@ try_step "setup-greeter" /usr/local/lib/obuntu/sh/setup-greeter.sh
 # Obuntu branding: our own boot splash + icon instead of the Ubuntu logo.
 # /etc/os-release, lsb-release and the EFI/GRUB distributor stay genuine Ubuntu (Qualys/CE+ and Secure Boot).
 try_step "apply-branding" /usr/local/lib/obuntu/sh/apply-branding.sh
+fi
 
 try_step "obuntu-hardware-tune apply" /usr/local/bin/obuntu-hardware-tune apply
 try_step "obuntu-recovery setup-btrfs" /usr/local/bin/obuntu-recovery setup-btrfs
@@ -379,6 +479,11 @@ rm -f /etc/sudoers.d/90-cloud-init-users /etc/sudoers.d/*nopasswd*
 
 ufw default deny incoming >/dev/null 2>&1 || true
 ufw default allow outgoing >/dev/null 2>&1 || true
+# Remote sign-in was asked for in the installer: let it in. sshd and fail2ban stop password guessing; ufw's own
+# "limit" would also stop deploy scripts and editors, which open more than 6 connections in 30 seconds.
+if [[ "${EDITION}" == server && -x /usr/sbin/sshd ]]; then
+  try_step "ufw allow ssh" ufw allow 22/tcp comment "SSH (remote sign-in)"
+fi
 try_step "ufw enable" ufw --force enable
 sysctl --system >/dev/null 2>&1 || true
 
@@ -389,6 +494,8 @@ if command -v systemctl >/dev/null 2>&1; then
   [[ -d /run/systemd/system ]] && { systemctl daemon-reload 2>/dev/null || true; }
   disable_units gdm3 gdm lightdm sddm systemd-networkd-wait-online \
     multipathd apport whoopsie motd-news.timer cloud-init cloud-config cloud-final
+  # Obuntu has no networkd hooks to run.
+  [[ "${EDITION}" == server ]] && disable_units networkd-dispatcher
   enable_units NetworkManager greetd ufw apparmor auditd fail2ban systemd-oomd \
     thermald bolt fstrim.timer obuntu-hardware-tune.service obuntu-cooling.service \
     obuntu-instant-update.timer obuntu-diagnostics.timer obuntu-monitor.timer obuntu-fail2ban-ssh.path
@@ -441,10 +548,12 @@ if [[ -s "${PENDING_FILE}" ]]; then
   fi
 fi
 # The chosen browser and add-ons (idempotent: only what's missing is installed)
-if [[ -x "${APPS_SETUP}" ]]; then
+if [[ -x "${APPS_SETUP}" ]] && ! grep -qx server /etc/obuntu/edition 2>/dev/null; then
   "${APPS_SETUP}" install-system || ok=0
 fi
-command -v ubuntu-drivers >/dev/null 2>&1 && { ubuntu-drivers install || ok=0; }
+if command -v ubuntu-drivers >/dev/null 2>&1 && ! grep -qx server /etc/obuntu/edition 2>/dev/null; then
+  ubuntu-drivers install || ok=0
+fi
 # Offline install: everything on the media may be months old, so upgrade it all
 if [[ "${ok}" -eq 1 && -f "${NEEDS_UPGRADE}" ]]; then
   if apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
@@ -497,4 +606,5 @@ if [[ -f "${OFFLINE_SOURCES}" ]]; then
 fi
 
 grep -q '^ID=ubuntu' /etc/os-release
+[[ "${EDITION}" == server ]] && echo "[obuntu] No-desktop edition: sign in at the console$([[ -x /usr/sbin/sshd ]] && echo " or over SSH"), then run obuntu-diag."
 echo "[obuntu] Complete! Official Ubuntu 26.04.1 LTS preserved — zero GNOME/XFCE, managed cleanly via signed obuntu-* APT packages."

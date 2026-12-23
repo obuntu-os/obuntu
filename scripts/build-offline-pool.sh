@@ -5,16 +5,22 @@
 # the ISO's ubuntu-server-minimal base. The debs are byte-for-byte official Ubuntu; only the
 # index (Packages/Release) is signed with the Obuntu archive key.
 #
-# Usage: ./scripts/build-offline-pool.sh [amd64|arm64]
+# Usage: ./scripts/build-offline-pool.sh [amd64|arm64] [desktop|server]
 # Needs: build/apt-repo (scripts/build-apt-repo.sh), build/gpg/gnupg and the cached Ubuntu ISO.
 set -euo pipefail
 
 ARCH="${1:-amd64}"
+EDITION="${2:-desktop}"
+case "${EDITION}" in
+  desktop) TIER=all; SUFFIX="" ;;
+  server) TIER=server; SUFFIX="-server" ;;
+  *) echo "Unsupported edition: ${EDITION} (desktop or server)" >&2; exit 1 ;;
+esac
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CACHE_DIR="${ROOT_DIR}/build/cache"
 REPO_DIR="${ROOT_DIR}/build/apt-repo"
 KEY_DIR="${ROOT_DIR}/build/gpg"
-OUT_DIR="${ROOT_DIR}/build/offline-pool-${ARCH}"
+OUT_DIR="${ROOT_DIR}/build/offline-pool${SUFFIX}-${ARCH}"
 UBUNTU_ISO_NAME="${UBUNTU_ISO_NAME:-ubuntu-26.04.1-live-server-${ARCH}.iso}"
 
 case "${ARCH}" in
@@ -32,15 +38,16 @@ done
 
 rm -rf "${OUT_DIR}"
 mkdir -p "${OUT_DIR}"
-"${ROOT_DIR}/scripts/install-obuntu-overlay.sh" --print-packages "${ARCH}" all all > "${OUT_DIR}/.packages"
+"${ROOT_DIR}/scripts/install-obuntu-overlay.sh" --print-packages "${ARCH}" all "${TIER}" > "${OUT_DIR}/.packages"
 
+BASE_IMAGE="$("${ROOT_DIR}/scripts/base-image.sh")"
 docker run --rm \
   -e "ARCH=${ARCH}" -e "MIRROR=${MIRROR}" -e "UBUNTU_ISO_NAME=${UBUNTU_ISO_NAME}" \
   -v "${CACHE_DIR}:/cache:ro" \
   -v "${REPO_DIR}:/obuntu-repo:ro" \
   -v "${KEY_DIR}:/gpg" \
   -v "${OUT_DIR}:/out" \
-  ${OBUNTU_BASE_IMAGE:-public.ecr.aws/docker/library/ubuntu:26.04} bash -lc '
+  "${BASE_IMAGE}" bash -lc '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
     for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=3 update -qq && break; echo "apt index retry $i" >&2; sleep 30; done

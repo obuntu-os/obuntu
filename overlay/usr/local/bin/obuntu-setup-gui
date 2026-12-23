@@ -25,8 +25,10 @@ for _lib in (
     pathlib.Path(__file__).resolve().parent.parent / "lib" / "obuntu",
     pathlib.Path("/usr/local/lib/obuntu"),
 ):
-    if (_lib / "installer" / "setup_backend.py").is_file() and str(_lib) not in sys.path:
-        sys.path.insert(0, str(_lib))
+    if (_lib / "installer" / "setup_backend.py").is_file():
+        # The copy next to this program wins, also when it is on the path already
+        if str(_lib) not in sys.path:
+            sys.path.insert(0, str(_lib))
         break
 
 from installer import setup_backend as sb  # noqa: E402

@@ -3,10 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Share Obuntu | Make your "I'm using Obuntu" card</title>
-<meta name="description" content="Create a custom 1200x630 'I'm using Obuntu' or 'Just installed Obuntu' share card locally in your browser. Zero tracking, instant PNG download for X, LinkedIn, Bluesky, Reddit and Discord.">
+<title>Make your Obuntu share card</title>
+<meta name="description" content="Make a picture saying you use Obuntu. It is drawn in your browser and nothing you type is sent anywhere.">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
-<meta name="theme-color" content="#07090d">
+<meta name="theme-color" content="#ffffff">
+<script src="../design.js"></script>
 <meta name="author" content="Obuntu Contributors">
 <meta name="application-name" content="Obuntu">
 <link rel="canonical" href="https://obuntu.dev/share/">
@@ -17,22 +18,24 @@
 <meta property="og:site_name" content="Obuntu">
 <meta property="og:locale" content="en_GB">
 <meta property="og:url" content="https://obuntu.dev/share/">
-<meta property="og:title" content="Make your Obuntu share card | Obuntu">
-<meta property="og:description" content="Just installed or running Obuntu? Generate a 1200x630 share card locally in your browser and post it in one click.">
-<meta property="og:image" content="https://obuntu.dev/img/og-card.png">
-<meta property="og:image:secure_url" content="https://obuntu.dev/img/og-card.png">
-<meta property="og:image:type" content="image/png">
+<meta property="og:title" content="Make your Obuntu share card">
+<meta property="og:description" content="Make a picture saying you use Obuntu. It is drawn in your browser and nothing you type is sent anywhere.">
+<meta property="og:image" content="https://obuntu.dev/img/cards/share.jpg">
+<meta property="og:image:secure_url" content="https://obuntu.dev/img/cards/share.jpg">
+<meta property="og:image:type" content="image/jpeg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Obuntu: Built for you. Ready for work.">
+<meta property="og:image:alt" content="Make your Obuntu share card">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Make your Obuntu share card | Obuntu">
-<meta name="twitter:description" content="Just installed or running Obuntu? Generate a 1200x630 share card locally in your browser and post it in one click.">
-<meta name="twitter:image" content="https://obuntu.dev/img/og-card.png">
-<meta name="twitter:image:alt" content="Obuntu: Built for you. Ready for work.">
+<meta name="twitter:title" content="Make your Obuntu share card">
+<meta name="twitter:description" content="Make a picture saying you use Obuntu. It is drawn in your browser and nothing you type is sent anywhere.">
+<meta name="twitter:image" content="https://obuntu.dev/img/cards/share.jpg">
+<meta name="twitter:image:alt" content="Make your Obuntu share card">
 <link rel="stylesheet" href="../fonts/fonts.css">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light">
 <link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../skin.css">
+<link rel="stylesheet" href="../design.css">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -53,30 +56,16 @@
 </head>
 <body>
 
-<div class="nav-wrap">
-  <div class="wrap">
-    <nav class="nav" aria-label="Main">
-      <a class="word" href="../"><span class="vh">Obuntu</span><span class="lockup" aria-hidden="true"><svg class="mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>buntu</span></a>
-      <div class="nav-right">
-        <ul>
-          <li><a href="../desktop/">Desktop</a></li>
-          <li><a href="../security/">Security</a></li>
-          <li class="opt-sm"><a href="../enterprise/">Enterprise</a></li>
-          <li class="opt"><a href="../status/">Status</a></li>
-          <li><a href="../download/">Download</a></li>
-          <li><a href="./" aria-current="page">Share</a></li>
-          <li class="opt"><a href="https://github.com/obuntu-os/obuntu">GitHub</a></li>
-          <li><a class="nav-cta" href="../try/?boot=1">Try live</a></li>
-        </ul>
-      </div>
-    </nav>
-  </div>
-</div>
+<nav class="top" aria-label="Main"><div class="top-in">
+  <a class="brand" href="../" aria-label="Obuntu home"><svg viewBox="8 8 48 48" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" pathLength="100" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect x="38.5" y="11.5" width="14" height="14" rx="3.5" fill="#c8f560"/></svg><span aria-hidden="true">buntu</span></a>
+  <button class="menu" type="button" aria-expanded="false" aria-controls="site-links" aria-label="Menu"><i aria-hidden="true"></i></button>
+  <div class="links" id="site-links"><a href="../desktop/">Desktop</a><a href="../ai/">AI</a><a href="../security/">Security</a><a href="../enterprise/">Enterprise</a><a href="../status/">Status</a><a href="../try/">Try it</a><a class="get" href="../download/">Download</a></div>
+</div></nav>
 
 <div class="wrap">
   <header class="page-head">
     <p class="eyebrow">Spread the word</p>
-    <h1 id="page-h1">Make your Obuntu card.</h1>
+    <h1 id="page-h1">Show off your setup</h1>
     <p class="lede" id="page-lede">Type your name, pick your theme, and download a 1200x630 PNG for X, LinkedIn, Bluesky, Reddit or Discord. Rendered 100% locally in your browser: nothing you type is uploaded, and there are no trackers.</p>
   </header>
 
@@ -221,7 +210,7 @@
       state.mode === "switched"  ? "Switched to Obuntu" + onHw + ". " :
       state.mode === "tried"     ? "Just tried Obuntu" + onHw + ". " :
                                    "Running Obuntu" + onHw + ". ";
-    return lead + "Real Ubuntu 26.04 LTS underneath with Hyprland, zero telemetry, full-disk encryption and optional local AI.\n\nTry it native or in your browser: https://obuntu.dev";
+    return lead + "A light, fast Hyprland desktop built on Ubuntu 26.04 LTS.\n\nTry it native or in your browser: https://obuntu.dev";
   }
 
   function rrect(x, y, w, h, r) {

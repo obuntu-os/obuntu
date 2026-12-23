@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
 # Builds a zero-GNOME bootable Obuntu ISO (installs fully offline from bundled packages) for
 # either Intel/AMD 64-bit (amd64) or ARM 64-bit (arm64) from official Ubuntu 26.04.1 LTS.
-# Usage: ./scripts/build-iso.sh [amd64|arm64]
+# Usage: ./scripts/build-iso.sh [amd64|arm64] [desktop|server|netinstall]
+# "server" is Obuntu without a desktop: obuntu-server-26.04.1-<arch>.iso.
+# "netinstall" is the normal desktop from a small image: text installer, packages downloaded during the install.
 set -euo pipefail
 
 ARCH="${1:-amd64}"
+EDITION="${2:-desktop}"
+case "${EDITION}" in
+  desktop) SUFFIX="" ;;
+  server) SUFFIX="-server" ;;
+  netinstall) SUFFIX="-netinstall" ;;
+  *) echo "Unsupported edition: ${EDITION} (expected desktop, server or netinstall)" >&2; exit 1 ;;
+esac
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 case "${ARCH}" in
@@ -32,9 +41,12 @@ esac
 
 CACHE_DIR="${ROOT_DIR}/build/cache"
 REPO_DIR="${ROOT_DIR}/build/apt-repo"
-OFFLINE_DIR="${ROOT_DIR}/build/offline-pool-${ARCH}"
+OFFLINE_DIR="${ROOT_DIR}/build/offline-pool${SUFFIX}-${ARCH}"
 DIST_DIR="${ROOT_DIR}/dist"
-OUT_ISO="${DIST_DIR}/obuntu-26.04.1-${ARCH}.iso"
+OUT_NAME="obuntu${SUFFIX}-26.04.1-${ARCH}.iso"
+OUT_ISO="${DIST_DIR}/${OUT_NAME}"
+[[ "${EDITION}" == server ]] && VOLID="${VOLID/OBUNTU_/OBUNTU_SERVER_}"
+[[ "${EDITION}" == netinstall ]] && VOLID="${VOLID/OBUNTU_/OBUNTU_NET_}"
 
 mkdir -p "${CACHE_DIR}" "${DIST_DIR}"
 
@@ -55,7 +67,7 @@ if [[ ! -f "${CACHE_DIR}/${GUM_TARBALL}" ]]; then
     "https://github.com/charmbracelet/gum/releases/download/v${GUM_VERSION}/${GUM_TARBALL}"
 fi
 echo "${GUM_SHA256}  ${CACHE_DIR}/${GUM_TARBALL}" | sha256sum -c -
-INSTALLER_STAGE="${ROOT_DIR}/build/stage/obuntu-installer-${ARCH}"
+INSTALLER_STAGE="${ROOT_DIR}/build/stage/obuntu-installer${SUFFIX}-${ARCH}"
 rm -rf "${INSTALLER_STAGE}"
 mkdir -p "${INSTALLER_STAGE}/bin"
 cp -a "${ROOT_DIR}/iso/installer/." "${INSTALLER_STAGE}/"
@@ -71,17 +83,21 @@ if [[ ! -f "${REPO_DIR}/dists/resolute/InRelease" ]]; then
 fi
 
 # Official Ubuntu debs the provisioner needs, so the install also works with no internet.
-if [[ ! -f "${OFFLINE_DIR}/dists/resolute/InRelease" ]]; then
+if [[ "${EDITION}" == netinstall ]]; then
+  mkdir -p "${OFFLINE_DIR}"   # stays empty: this ISO downloads instead
+elif [[ ! -f "${OFFLINE_DIR}/dists/resolute/InRelease" ]]; then
   echo "[obuntu:${ARCH}] Offline install pool missing; bundling official Ubuntu packages..."
-  UBUNTU_ISO_NAME="${UBUNTU_ISO_NAME}" "${ROOT_DIR}/scripts/build-offline-pool.sh" "${ARCH}"
+  UBUNTU_ISO_NAME="${UBUNTU_ISO_NAME}" "${ROOT_DIR}/scripts/build-offline-pool.sh" "${ARCH}" "${EDITION}"
 fi
 
 echo "[obuntu:${ARCH}] Repacking zero-GNOME Ubuntu 26.04.1 (${ARCH}) ISO with Secure Boot..."
 rm -f "${OUT_ISO}" "${OUT_ISO}.sha256"
 
+BASE_IMAGE="$("${ROOT_DIR}/scripts/base-image.sh")"
 docker run --rm \
   -e "UBUNTU_ISO_NAME=${UBUNTU_ISO_NAME}" \
-  -e "OUT_NAME=obuntu-26.04.1-${ARCH}.iso" \
+  -e "OUT_NAME=${OUT_NAME}" \
+  -e "EDITION=${EDITION}" \
   -e "VOLID=${VOLID}" \
   -v "${CACHE_DIR}:/cache:ro" \
   -v "${REPO_DIR}:/obuntu-repo:ro" \
@@ -90,8 +106,10 @@ docker run --rm \
   -v "${ROOT_DIR}/iso:/iso-src:ro" \
   -v "${INSTALLER_STAGE}:/obuntu-installer:ro" \
   -v "${ROOT_DIR}/scripts/install-obuntu-overlay.sh:/install-obuntu-overlay.sh:ro" \
+  -v "${ROOT_DIR}/scripts/slim-iso-base.sh:/slim-iso-base.sh:ro" \
+  -e "SQUASH_JOBS=${SQUASH_JOBS:-}" \
   -v "${DIST_DIR}:/dist" \
-  ${OBUNTU_BASE_IMAGE:-public.ecr.aws/docker/library/ubuntu:26.04} bash -lc '
+  "${BASE_IMAGE}" bash -lc '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
     for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=3 update -qq && break; echo "apt index retry $i" >&2; sleep 30; done
@@ -101,6 +119,28 @@ docker run --rm \
     # and large server-only /pool/main extras (llvm/zfs/openvswitch) so BOTH amd64 and arm64
     # ISOs stay as small as possible (they also carry the offline install pool in /obuntu-offline).
     STRIP_DIRS="/pool/restricted /pool/main/l/llvm-toolchain-21 /pool/main/z/zfs-linux /pool/main/o/openvswitch /pool/main/s/s390-tools"
+
+    GRUB_CFG=/iso-src/grub/grub.cfg
+    EDITION_MAP=()
+    if [[ "${EDITION}" == server ]]; then
+      GRUB_CFG=/iso-src/grub/grub-server.cfg
+      echo server > /tmp/obuntu-edition
+      EDITION_MAP=(-map /tmp/obuntu-edition /obuntu-edition)
+    fi
+    REPO=/obuntu-repo
+    LAYER=casper/ubuntu-server-minimal.squashfs
+    OFFLINE_MAP=(-map /obuntu-offline /obuntu-offline)
+    if [[ "${EDITION}" == netinstall ]]; then
+      GRUB_CFG=/iso-src/grub/grub-netinstall.cfg
+      apt-get install -y -qq --no-install-recommends squashfs-tools python3 >/dev/null
+      bash /slim-iso-base.sh "/cache/${UBUNTU_ISO_NAME}" /work-slim
+      # The kernel is already in the base; the graphics and font packages come from Ubuntu.
+      STRIP_DIRS+=" /pool/main/l/linux /pool/main/l/linux-signed /pool/main/l/linux-main-signed /pool/main/m/mesa /pool/main/x/xfonts-base"
+      REPO=/tmp/obuntu-repo
+      mkdir "${REPO}" && cp -a /obuntu-repo/{dists,pool,obuntu-archive-keyring.gpg} "${REPO}/"
+      EDITION_MAP=(-map /work-slim/obuntu-netinstall /obuntu-netinstall -update /work-slim/ubuntu-server-minimal.squashfs "/${LAYER}")
+      OFFLINE_MAP=()
+    fi
 
     # casper-md5check checks every file listed in /md5sum.txt at boot: drop the
     # stripped files, refresh the replaced grub.cfg and add the Obuntu files.
@@ -113,9 +153,16 @@ docker run --rm \
     done
     grep -v -E "  \./(boot/grub/grub\.cfg|autoinstall/|obuntu-overlay/|obuntu-installer/|obuntu-repo/|obuntu-offline/|install-obuntu-overlay\.sh)" /tmp/md5sum.txt > /tmp/md5sum.new || true
     mv /tmp/md5sum.new /tmp/md5sum.txt
-    echo "$(md5sum < /iso-src/grub/grub.cfg | cut -d" " -f1)  ./boot/grub/grub.cfg" >> /tmp/md5sum.txt
+    echo "$(md5sum < "${GRUB_CFG}" | cut -d" " -f1)  ./boot/grub/grub.cfg" >> /tmp/md5sum.txt
     echo "$(md5sum < /install-obuntu-overlay.sh | cut -d" " -f1)  ./install-obuntu-overlay.sh" >> /tmp/md5sum.txt
-    for pair in /iso-src/autoinstall:autoinstall /obuntu-overlay:obuntu-overlay /obuntu-installer:obuntu-installer /obuntu-repo:obuntu-repo /obuntu-offline:obuntu-offline; do
+    [[ "${EDITION}" != server ]] || echo "$(md5sum < /tmp/obuntu-edition | cut -d" " -f1)  ./obuntu-edition" >> /tmp/md5sum.txt
+    if [[ "${EDITION}" == netinstall ]]; then
+      grep -v -F "  ./${LAYER}" /tmp/md5sum.txt > /tmp/md5sum.new || true
+      mv /tmp/md5sum.new /tmp/md5sum.txt
+      echo "$(md5sum < /work-slim/ubuntu-server-minimal.squashfs | cut -d" " -f1)  ./${LAYER}" >> /tmp/md5sum.txt
+      echo "$(md5sum < /work-slim/obuntu-netinstall | cut -d" " -f1)  ./obuntu-netinstall" >> /tmp/md5sum.txt
+    fi
+    for pair in /iso-src/autoinstall:autoinstall /obuntu-overlay:obuntu-overlay /obuntu-installer:obuntu-installer "${REPO}:obuntu-repo" ${OFFLINE_MAP[0]:+/obuntu-offline:obuntu-offline}; do
       (cd "${pair%%:*}" && find . -type f -exec md5sum {} +) | sed "s|  \./|  ./${pair#*:}/|" >> /tmp/md5sum.txt
     done
 
@@ -125,17 +172,18 @@ docker run --rm \
       -volid "${VOLID}" \
       -boot_image any replay \
       -rm_r ${STRIP_DIRS} -- \
-      -update "/iso-src/grub/grub.cfg" "/boot/grub/grub.cfg" \
+      -update "${GRUB_CFG}" "/boot/grub/grub.cfg" \
       -update "/tmp/md5sum.txt" "/md5sum.txt" \
       -map "/iso-src/autoinstall" "/autoinstall" \
       -map "/obuntu-overlay" "/obuntu-overlay" \
       -map "/obuntu-installer" "/obuntu-installer" \
-      -map "/obuntu-repo" "/obuntu-repo" \
-      -map "/obuntu-offline" "/obuntu-offline" \
+      -map "${REPO}" "/obuntu-repo" \
+      "${OFFLINE_MAP[@]}" \
       -map "/install-obuntu-overlay.sh" "/install-obuntu-overlay.sh" \
+      "${EDITION_MAP[@]}" \
       -commit
   '
 
-(cd "${DIST_DIR}" && sha256sum "obuntu-26.04.1-${ARCH}.iso" > "obuntu-26.04.1-${ARCH}.iso.sha256")
+(cd "${DIST_DIR}" && sha256sum "${OUT_NAME}" > "${OUT_NAME}.sha256")
 ls -lh --si "${OUT_ISO}" "${OUT_ISO}.sha256"
 cat "${OUT_ISO}.sha256"

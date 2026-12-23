@@ -88,7 +88,8 @@ jobs:
           # Ubuntu's mirrors can be mid-sync (Hash Sum mismatch): retry instead of failing the run
           for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=3 update -qq && break; echo "apt index retry $i"; sleep 30; done
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            python3 python3-yaml python3-pil python3-gi gir1.2-glib-2.0 make git ca-certificates bash coreutils procps jq python3-cryptography
+            python3 python3-yaml python3-pil python3-gi gir1.2-glib-2.0 make git ca-certificates bash coreutils procps jq python3-cryptography \
+            fdisk e2fsprogs
       - uses: actions/checkout@v4
       - name: Run all unit tests
         # As a normal user, like a real desktop session (the desktop and Pilot code never runs as root)
@@ -99,8 +100,16 @@ jobs:
 
   verify-and-package:
     needs: [build-quickshell, unit-tests]
+    # Always run: this is master's only required check, and GitHub counts a skipped one as passed, so a
+    # pull request with failing tests could be merged.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
+      - name: The builds and unit tests must have passed
+        if: needs.build-quickshell.result != 'success' || needs.unit-tests.result != 'success'
+        run: |
+          echo "::error::build-quickshell: ${{ needs.build-quickshell.result }}, unit-tests: ${{ needs.unit-tests.result }}"
+          exit 1
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -180,12 +189,17 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
           if [[ -n "${CLOUDFLARE_API_TOKEN:-}" ]]; then
             rm -rf build/cf-pages
             cp -a build/apt-repo build/cf-pages
             rm -f build/cf-pages/try/obuntu-desktop.ext4
             sudo chmod -R a+rX build/cf-pages
+            sudo chown -R "$(id -u):$(id -g)" build/cf-pages
+            # Pages refuses the whole deploy over one file above 25 MiB (such as Qt's source archive)
+            python3 ./scripts/offload-large-files.py build/cf-pages
             npx --yes wrangler@4 pages deploy build/cf-pages \
               --project-name obuntu \
               --branch master \

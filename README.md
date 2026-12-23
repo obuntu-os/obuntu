@@ -6,7 +6,7 @@
 
 **Built for you. Ready for work.**
 
-Obuntu isn't a fork and it isn't a stripped-back shell. You get genuine Ubuntu 26.04 LTS underneath so work vulnerability scanners see standard Ubuntu, with Hyprland, zero telemetry, full-disk encryption, dev tools and optional local AI on top.
+Obuntu is our own light, fast Hyprland desktop, built on top of Ubuntu 26.04 LTS. It leaves your machine's memory for your work, removes telemetry, encrypts your disk and brings your dev tools and optional AI. Ubuntu's kernel and base packages stay unmodified underneath, so work vulnerability scanners see standard Ubuntu.
 
 > **Honest status:** every shipped feature is tracked in [Feature status](#feature-status) with the exact test date, hardware (Dell Precision 7680 or Obuntu test VM), and what was verified. All previously planned features are now built (`0 not available yet`).
 
@@ -20,12 +20,12 @@ Obuntu isn't a fork and it isn't a stripped-back shell. You get genuine Ubuntu 2
 
 | How | Runner | What you get |
 |---|---|---|
-| **macOS (Apple Silicon M1-M5, macOS 14+)** | `brew install --cask obuntu-os/obuntu/try-obuntu` or [Try-Obuntu-macOS-arm64.dmg](https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-macOS-arm64.dmg) (`109 KB`) | Native Swift app on Apple's `Virtualization.framework`. No UTM or QEMU needed. Homebrew strips quarantine so there is no Gatekeeper popup. Retina VirtIO GPU, audio and real `Super`/Command keys. The host also offers a shared clipboard and a `~/ObuntuShared` folder, but the guest does not set them up yet (untested). |
-| **Windows 10/11 (x64)** | [Try-Obuntu-Windows-x64.exe](https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.exe) (`20 KB`), [Try-Obuntu-Windows-x64.msix](https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.msix) (`20 KB`), or `irm https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.ps1 \| iex` | Uses Windows' built-in .NET 4.8 (no runtime downloads). Pick **Boot Desktop VM** (WHPX + UEFI + auto QEMU via `winget`) or **Install Obuntu in WSL2** (`-WSL` installs Canonical Ubuntu 26.04.1 LTS with Obuntu's CLI, AI, LLM, MCP and zero-telemetry stack). |
+| **macOS (Apple Silicon M1-M5, macOS 14+)** | `brew install --cask obuntu-os/obuntu/try-obuntu` or [Try-Obuntu-macOS-arm64.dmg](https://github.com/obuntu-os/obuntu/releases/download/rolling/Try-Obuntu-macOS-arm64.dmg) (`109 KB`) | Native Swift app on Apple's `Virtualization.framework`. No UTM or QEMU needed. Homebrew strips quarantine so there is no Gatekeeper popup. Retina VirtIO GPU, audio and real `Super`/Command keys. The host also offers a shared clipboard and a `~/ObuntuShared` folder, but the guest does not set them up yet (untested). |
+| **Windows 10/11 (x64)** | [Try-Obuntu-Windows-x64.exe](https://github.com/obuntu-os/obuntu/releases/download/rolling/Try-Obuntu-Windows-x64.exe) (`20 KB`), [Try-Obuntu-Windows-x64.msix](https://github.com/obuntu-os/obuntu/releases/download/rolling/Try-Obuntu-Windows-x64.msix) (`20 KB`), or `irm https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.ps1 \| iex` | Uses Windows' built-in .NET 4.8 (no runtime downloads). Pick **Boot Desktop VM** (WHPX + UEFI + auto QEMU via `winget`) or **Install Obuntu in WSL2** (`-WSL` installs Canonical Ubuntu 26.04.1 LTS with Obuntu's CLI, AI, LLM, MCP and zero-telemetry stack). |
 | **Linux (x64 / ARM64)** | `curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.sh \| bash` (`4 KB`) | Native KVM + QEMU hardware VM with VirGL 3D GPU (`virtio-vga-gl`), OVMF UEFI, PipeWire audio and SHA-256 verification. |
 | **Browser preview (no install)** | [Boot in this tab](https://obuntu.dev/try/?boot=1) | WebAssembly Linux kernel booting real Ubuntu 26.04.1 with Hyprland, dock, Thunar and Foot locally over WebGL. Streams the demo image on first boot (size varies). |
 
-Checksums and signing: [SHA256SUMS-try-apps](https://github.com/obuntu-os/obuntu/releases/latest/download/SHA256SUMS-try-apps) · [Code Signing Policy](docs/CODE-SIGNING-POLICY.md) · [MIT Licence](LICENSE). Each desktop runner downloads the official Obuntu ISO, checks it against `SHA256SUMS` and refuses to boot an ISO that can't be verified, then installs onto a thin 32 GB sparse disk. (The Homebrew cask itself tracks the rolling release and is not checksum-pinned.)
+Checksums and signing: [SHA256SUMS-try-apps](https://github.com/obuntu-os/obuntu/releases/download/rolling/SHA256SUMS-try-apps) · [Code Signing Policy](docs/CODE-SIGNING-POLICY.md) · [MIT Licence](LICENSE). Each desktop runner downloads the official Obuntu ISO, checks it against `SHA256SUMS` and refuses to boot an ISO that can't be verified, then installs onto a thin 32 GB sparse disk. (The Homebrew cask itself tracks the rolling release and is not checksum-pinned.)
 
 ---
 
@@ -63,7 +63,7 @@ Generated from [`docs/feature-status.json`](docs/feature-status.json) by `make f
 <!-- feature-status:start -->
 <!-- Generated by scripts/gen-feature-status.py from docs/feature-status.json. Edit the JSON, not this block. -->
 
-Obuntu 26.04.1, status as of 2026-12-18: **240 tested**, **4 experimental**, **0 not available yet**.
+Obuntu 26.04.1, status as of 2026-12-21: **243 tested**, **10 experimental**, **0 not available yet**.
 
 - **Tested**: checked end to end on real hardware or in the Obuntu test VM (date and machine below).
 - **Experimental**: shipped, but not yet tested end to end. Expect rough edges and please report problems.
@@ -94,7 +94,7 @@ Test machine: Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obunt
 | Desktop | Screen-share picker | Tested | 2026-12-17 on Obuntu test VM: In the test VM (share_picker_e2e), the Obuntu ScreenCast picker handled screen, window, and region choices, Remember/Forget per app, Esc cancel with nothing shared, and the plain-menu fallback. |
 | Desktop | Obuntu password prompt (polkit) | Tested | 2026-12-20 on Dell Precision 7680: On the Dell Precision 7680 the shell registered as the session's polkit agent (obuntu-polkit-desk status: shell) and a real pkexec request was approved through the Obuntu card. |
 | Desktop | Hyprland's own questions as Obuntu cards | Experimental | Not tested end to end yet. |
-| Desktop | 25 themes + 10 wallpapers | Tested | 2026-12-16 on Obuntu test VM: In the test VM, picking a theme card recoloured the shell, window borders and wallpaper and rewrote the GTK, Foot, Ghostty, Mako, tmux, btop and lock-screen colours. |
+| Desktop | 27 themes + 10 wallpapers | Tested | 2026-12-16 on Obuntu test VM: In the test VM, picking a theme card recoloured the shell, window borders and wallpaper and rewrote the GTK, Foot, Ghostty, Mako, tmux, btop and lock-screen colours. |
 | Desktop | Graphical login screen | Tested | 2026-12-17 on Obuntu test VM: In the test VM, greetd targeted obuntu-greeter with tuigreet fallback present, hid bare Hyprland sessions until /etc/obuntu/greeter-all-sessions was created, and test-greeter-directory-user.sh passed 6/6. |
 | Desktop | Night light | Tested | 2026-12-17 on Dell Precision 7680: Toggled night light on and off on real hardware; wlsunset (-t 4000 -T 4001) started and stopped cleanly. |
 | Desktop | Live shortcut cheat sheet (Super+K) | Tested | 2026-12-16 on Obuntu test VM: In the test VM, Super+K opened the searchable shortcut list read from the live Hyprland config, and Esc closed it. |
@@ -107,6 +107,7 @@ Test machine: Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obunt
 | Desktop | Top bar settings | Tested | 2026-12-17 on Dell Precision 7680: obuntu-bar get reported live top-bar settings (visible, 24h clock, long date, battery_pct, notifications) with quickshell active on Precision 7680. |
 | Desktop | Notification history & controls | Tested | 2026-12-17 on Dell Precision 7680: Live makoctl history listed recent desktop notifications and obuntu-notify-ctl dnd status reported off on Precision 7680. |
 | Desktop | Idle screensaver | Tested | 2026-12-17 on Obuntu test VM: In the test VM, obuntu-screensaver on + preview displayed the obuntu-screensaver layer, both keyboard input and real multi-step pointer movement dismissed it, and off turned it back off. |
+| Desktop | Don't lock while an app is open | Experimental | Not tested end to end yet. |
 | Desktop | Keyboard backlight, external monitor brightness, fine steps | Tested | 2026-12-17 on Dell Precision 7680: obuntu-osd exposed keyboard backlight (dell::kbd_backlight), external ddcutil brightness, and 1% fine-steps status/toggle cleanly on the Precision 7680. |
 | Desktop | Input methods (CJK and more) | Tested | 2026-12-17 on Obuntu test VM: In the test VM, obuntu-input-method status and install mozc/pinyin/m17n --dry-run succeeded cleanly, and the native obuntu-form opened and closed on Esc. |
 | Desktop | Restart / reset helpers | Tested | 2026-12-17 on Obuntu test VM: In the test VM, obuntu-restart bar cleanly respawned Quickshell with a new PID while Hyprland stayed responsive and the top bar/dock restored. |
@@ -133,6 +134,7 @@ Test machine: Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obunt
 | Desktop | Touchpad gestures | Tested | 2026-12-17 on Dell Precision 7680: Verified Hyprland 3-finger horizontal workspace and up scratchpad touchpad gestures configured in input.conf with the live Precision 7680 touchpad. |
 | Desktop | Screen zoom | Tested | 2026-12-17 on Obuntu test VM: In the test VM, Super+Ctrl+Z zoomed the screen live to cursor:zoom_factor 1.25 and obuntu-zoom reset returned it cleanly to 1.0. |
 | Desktop | Universal copy/paste | Tested | 2026-12-17 on Obuntu test VM: In the test VM, Hyprland Super+C/Super+V bindings (sendshortcut CTRL/SHIFT,Insert,) and obuntu-migrate terminal bindings worked live: clipboard-only Super+V (primary cleared) and Super+C copy verified via kernel uinput in Foot, and Super+C/Super+V verified live in Ghostty with ghostty +validate-config and foot --check-config passing. |
+| Desktop | Super+V clipboard history | Experimental | Not tested end to end yet. |
 | Desktop | Window groups (tabs) | Tested | 2026-12-17 on Obuntu test VM: In the test VM, two tiled foot windows grouped via togglegroup and moveintogroup (grouped array held both windows) and changegroupactive switched the active tab cleanly. |
 | Desktop | Lock before sleep | Tested | 2026-12-17 on Obuntu test VM: In the test VM, running hypridle's before_sleep_cmd started hyprlock within 500 ms without needing polkit authentication or XDG_SESSION_ID (plus test-hypridle-sources.sh). |
 | Desktop | Password prompts float | Tested | 2026-12-17 on Obuntu test VM: In the test VM, Hyprland windowrules floated, pinned, and centred a pinentry-gnome3 prompt (700x500 at 610,278) cleanly. |
@@ -156,6 +158,7 @@ Test machine: Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obunt
 | Apps | Terminal apps in the launcher | Tested | 2026-12-17 on Obuntu test VM: In the test VM, obuntu-tui add created a valid .desktop entry, gio launch opened the terminal app window, and remove cleaned it up. |
 | Apps | More apps to install | Tested | 2026-12-17 on Obuntu test VM: In the test VM, obuntu-install-item provided Signal, Slack, Dropbox, Bitwarden, Notion, and Heroic, and blocked gaming items (heroic) when switched to the enterprise profile. |
 | Apps | Remove preinstalled apps | Tested | 2026-12-17 on Obuntu test VM: In the test VM, obuntu-remove-apps listed the 10 optional apps, simulated mpv purge with --dry-run, and refused core system/Obuntu packages. |
+| Apps | Mac app compatibility | Experimental | Not tested end to end yet. |
 | Apps | Set up your Obuntu (apps & browser) | Tested | 2026-12-17 on Obuntu test VM: In the test VM, the native obuntu-form opened cleanly and Esc dismissed it reliably 3/3 times. |
 | Apps | Pick your default browser | Tested | 2026-12-17 on Obuntu test VM: In the test VM, obuntu-default-apps filtered out stale .desktop entries whose binary was absent, returned non-zero on invalid browser choices, and switched valid browsers cleanly. |
 | Apps | Hardware video in browsers | Tested | 2026-12-17 on Dell Precision 7680: Verified media.hardware-video-decoding.enabled and media.ffmpeg.vaapi.enabled policies applied in /opt/zen/distribution/policies.json alongside verified VA-API iHD acceleration. |
@@ -245,6 +248,7 @@ Test machine: Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obunt
 | Networking | Fix my connection | Tested | 2026-12-17 on Dell Precision 7680: obuntu-network diagnose passed all 6 live connectivity checks (NetworkManager, connection, address, router, DNS, internet). |
 | Networking | Wi-Fi join without the password on the command line | Tested | 2026-12-17 on Obuntu test VM: In the test VM, obuntu-network wifi-connect read the password from stdin and kept it completely absent from every process argv snapshot and output. |
 | Networking | Phone companion | Tested | 2026-12-17 on Dell Precision 7680: Live obuntu-phone service running on Precision 7680 (tailscale0:47800, local-ca) plus full 44/44 phone_e2e QR+PAM 2FA pairing and prompt verification. |
+| Networking | Security and Ask AI on the phone | Experimental | Not tested end to end yet. |
 | Networking | Quantum-safe phone passwords | Experimental | Not tested end to end yet. |
 | Security | Security Center | Experimental | Not tested end to end yet. |
 | Security | Install updates from the Security panel | Tested | 2026-12-15 on Dell Precision 7680: Password prompt appears, progress shows in the panel and updates install. |
@@ -278,6 +282,8 @@ Test machine: Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obunt
 | Security | Obuntu security backports (no Ubuntu Pro needed) | Tested | 2026-12-17 on Dell Precision 7680: /etc/apt/sources.list.d/obuntu-security-backports.sources active and GPG-signed by /etc/apt/keyrings/obuntu-archive-keyring.gpg on Precision 7680. |
 | Security | Pro-only fixes report | Tested | 2026-12-17 on Dell Precision 7680: vulnscan pro_only reporting integrated into obuntu-diag --json ran cleanly on the Precision 7680. |
 | Security | Automatic security backport pipeline | Tested | 2026-12-17 on Dell Precision 7680: tests/test-security-backports.sh passed all pipeline decision, recipe, pinning, and policy checks cleanly. |
+| Security | Partial security backports and hand-ported fixes | Tested | 2026-12-21 on Dell Precision 7680: Unit tests (tools_tests 38, pipeline_tests 37, obvers selftest 16/16). Real drafts against the live index; game-music-emu built in a clean ubuntu:26.04 container (every gate passed, tests none: no test suite), installed on the Precision 7680 with ffmpeg using it, then Ubuntu's package restored. |
+| Security | Why a Pro-only fix has no backport yet | Experimental | Not tested end to end yet. |
 | Security | Built-in vulnerability self-check | Tested | 2026-12-17 on Dell Precision 7680: obuntu-diag --json ran vulnscan offline across pro_only, uncovered_sources, held, kept_back, old_kernels, and local_debs with zero errors. |
 | Security | AppArmor confinement of media and OCR decoders | Tested | 2026-12-17 on Dell Precision 7680: Verified AppArmor enabled and Obuntu confinement profiles installed in /etc/apparmor.d/ for ffmpeg, imv, mpv, tesseract, and tumblerd. |
 | Security | One-click Secure Boot | Tested | 2026-12-17 on Dell Precision 7680: obuntu-secureboot status confirmed UEFI Secure Boot On with Canonical-signed NVIDIA kernel modules and zero unsigned DKMS drivers. |
@@ -288,6 +294,9 @@ Test machine: Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obunt
 | Security | Post-Quantum Cryptography & Kernel 7.0 hardening | Tested | 2026-12-18 on Dell Precision 7680: Verified live on Dell Precision 7680 (PRs #128, #130, #131) alongside unit tests covering OpenSSL 3.5 ML-KEM TLS 1.3, OpenSSH 10.2 ML-KEM, obuntu-crypto ML-KEM-768/ML-DSA-65/SLH-DSA, ML-KEM WireGuard PSK exchange, LUKS2 512-bit XTS audit, crashkernel=0, and iommu.strict=0. |
 | Install | Guided ISO installer | Tested | 2026-12-17 on Dell Precision 7680: tests/test-installer.sh passed all 41 checks covering encrypted install, Btrfs, typo'd password, Wi-Fi, antivirus, and app sets. |
 | Install | Offline install | Tested | 2026-12-17 on Obuntu test VM: In the test VM under unshare --net (zero network), signed local APT update passed with gpgv Good signature; on return online, obuntu-finish-install deferred safely across a dpkg lock then installed the queued package, emptied /var/lib/obuntu/pending-packages, and exited 0 alongside 58/58 tests/test-installer.sh checks. |
+| Install | Small download (netinstall ISO) | Tested | 2026-12-22 on Obuntu test VM: The ISO's own boot menu opened the text installer in the test VM. A full online install then downloaded the desktop and all ten firmware packages the image leaves out, started to the sign-in screen, and signed in to a working desktop with no failed system services. Wi-Fi, ARM64 and real graphics cards not tested. |
+| Install | Obuntu without a desktop | Tested | 2026-12-22 on Obuntu test VM: Installed from the ISO in the test VM with and without internet: no desktop packages, snaps or failed services; network up; firewall, fail2ban, AppArmor and auditd running. Signed in over SSH with a password; an address that kept guessing wrong was blocked and could sign in again after an unban. ARM64, Wi-Fi and disk encryption not tested on this edition. |
+| Install | Install alongside Windows (dual boot) | Experimental | Not tested end to end yet. |
 | Install | Convert an existing Ubuntu 26.04 install | Tested | 2026-12-17 on Obuntu test VM: In the test VM, obuntu-customize.sh --defaults --local-repo /var/lib/obuntu/local-repo completed cleanly on a single pass (exit 0) even with a locally modified dpkg conffile, preserving genuine Ubuntu 26.04 /etc/os-release, clean dpkg --audit, obuntu-workstation installed, active ufw, and 5/5 obuntu-privacy blocks. |
 | Install | Repair script | Tested | 2026-12-17 on Obuntu test VM: In the test VM, sudo bash scripts/obuntu-repair.sh --check --offline ran cleanly and accurately reported missing desktop packages on the base image. |
 | Install | Try apps (macOS, Windows, Linux) | Tested | 2026-12-17 on Dell Precision 7680: scripts/try-obuntu.sh (Linux KVM) passed syntax check, --help, and --dry-run (arch=amd64, qemu-system-x86_64, 4096 MB) with SHA-256 verification enforced in try-obuntu.sh and try-obuntu.ps1; macOS Apple Silicon app is tracked separately as Experimental. |
@@ -355,8 +364,18 @@ Download a single-file ISO from [the download page](https://obuntu.dev/download/
 |---|---|
 | Intel / AMD 64-bit | `obuntu-26.04.1-amd64.iso` |
 | ARM 64-bit (Apple silicon VM & ARM hardware) | `obuntu-26.04.1-arm64.iso` |
+| Small download, Intel / AMD | `obuntu-netinstall-26.04.1-amd64.iso` |
+| Small download, ARM (not tested yet) | `obuntu-netinstall-26.04.1-arm64.iso` |
+| No desktop, Intel / AMD | `obuntu-server-26.04.1-amd64.iso` |
+| No desktop, ARM (not tested yet) | `obuntu-server-26.04.1-arm64.iso` |
 
-Pick **Install Obuntu** in the boot menu and the guided installer opens full screen: keyboard, time zone, Wi-Fi, your account, which drive, encryption (LUKS2, unlocked with your password), filesystem (default ext4 on LVM, or optional **Btrfs with snapshots**), and apps (Flea default or Thunar, browser, add-ons). It erases the whole chosen drive, including old partitions, LVM, LUKS and other operating systems, after you type `ERASE`, then installs Obuntu and restarts when done. It works without an internet connection (packages come from the ISO's signed offline pool; Zen, Brave and extra GPU drivers are queued until you're online). Both guided and offline install are tracked as `Tested` in [Feature status](#feature-status) above. For manual partitioning or dual boot, pick **Install Obuntu (classic Ubuntu installer)** instead.
+Pick **Install Obuntu** in the boot menu and the guided installer opens full screen: keyboard, time zone, Wi-Fi, your account, which drive, encryption (LUKS2, unlocked with your password), filesystem (default ext4 on LVM, or optional **Btrfs with snapshots**), and apps (Flea default or Thunar, browser, add-ons). By default it erases the whole chosen drive, including old partitions, LVM, LUKS and other operating systems, after you type `ERASE`, then installs Obuntu and restarts when done. It works without an internet connection (packages come from the ISO's signed offline pool; Zen, Brave and extra GPU drivers are queued until you're online). Both guided and offline install are tracked as `Tested` in [Feature status](#feature-status) above.
+
+**Small download:** the `obuntu-netinstall` ISO installs the same desktop from less than half the download. It has a text installer only, and it needs the internet while it installs, because the desktop comes from Ubuntu and Obuntu as it goes. The other ISOs install without internet.
+
+**No desktop:** the `obuntu-server` ISO installs the same Ubuntu base, encryption, updates, firewall, privacy settings and command-line tools, without Hyprland or anything graphical. Its text installer asks whether to turn on remote sign-in (SSH). With encryption on, every restart waits for your password at the machine's own keyboard, so choose no encryption for a machine you can't reach. Adding the desktop to it later hasn't been tested, so pick the normal ISO if you may want one.
+
+**Keep Windows (dual boot, experimental):** in Windows, turn off Fast Startup (Control Panel › Power Options), open Disk Management, shrink `C:` by 40 GB or more and leave the space unallocated. Then boot the ISO, start the guided installer, pick the drive and choose **Install alongside**. Nothing on the drive is erased or resized: Obuntu goes into the free space (ext4 on LVM, encrypted if you want), shares the EFI partition and adds Windows to the boot menu. It needs UEFI and a GPT drive, which every PC that came with Windows 11 has. Save Windows' BitLocker recovery key first ([aka.ms/myrecoverykey](https://aka.ms/myrecoverykey)): Windows may ask for it, possibly each time you start it from the boot menu. **Restart into Windows** in Obuntu's power menu starts it directly instead. For any other layout, pick **Install Obuntu (classic Ubuntu installer)** and partition by hand.
 
 ### Convert an existing Ubuntu 26.04 machine
 

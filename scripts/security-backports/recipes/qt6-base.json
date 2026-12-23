@@ -1,0 +1,397 @@
+{
+  "source": "qt6-base",
+  "status": "approved",
+  "approved_by": "owner via PR #259",
+  "archive_version": "6.10.2+dfsg-7",
+  "anchor_esm_version": "6.10.2+dfsg-7ubuntu0.1~esm3",
+  "respin": 1,
+  "usns": [
+    "USN-9223-1",
+    "USN-9721-1",
+    "USN-9880-1"
+  ],
+  "cves": {
+    "CVE-2026-105924": "upstream 08c5ae855",
+    "CVE-2026-105946": "upstream 7158c722e, 8560fb92a, 323350233",
+    "CVE-2026-116337": "upstream 2c91f2452, c501e35d9, 67f0e9e04",
+    "CVE-2026-124650": "upstream 277022d93",
+    "CVE-2026-131915": "upstream 8ddeb8569, 97c667e8f, 38bb7edf0, 3e7d4da81, ecdff5005, 3221265d7, 19cea263a",
+    "CVE-2026-15037": "upstream 87c5b3e99",
+    "CVE-2026-19248": "upstream 1303f05b3",
+    "CVE-2026-76151": "upstream 6e8dfbad8",
+    "CVE-2026-78253": "upstream f91c48650",
+    "CVE-2026-82292": "upstream c955319e3"
+  },
+  "patches": [
+    {
+      "name": "obuntu-CVE-2026-19248-1303f05b3.patch",
+      "url": "https://github.com/qt/qtbase/commit/1303f05b33bb777626644729dd3b1330f60ecb7f.patch",
+      "sha256": "75e017797c7281b583e0dfa165a47e66e037917c961c278cfbb3f107fd3c9a9d",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-105946-7158c722e.patch",
+      "url": "https://github.com/qt/qtbase/commit/7158c722e14964e8e04b26f1249672b84f5250e0.patch",
+      "sha256": "ccaee34ddfdb4474729297c83c4fbb8ff944cc8bc4f6cc2e3b476a240f8c7ac7",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-105946-8560fb92a.patch",
+      "url": "https://github.com/qt/qtbase/commit/8560fb92a600a56e77add56eaf9ae3c3e6d9f9fd.patch",
+      "sha256": "34a926d7382bffb71f1d048d8ebca93c63f79609098bbccee70b9732d92dba0b",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-105946-323350233.patch",
+      "url": "https://github.com/qt/qtbase/commit/3233502337d5e23dad2c3df7d8afa81c506c731f.patch",
+      "sha256": "f952d6703e5f6d0d330d081f23f91c7b2e42c83a19b9061869288021fc5ea9e2",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-15037-87c5b3e99.patch",
+      "url": "https://github.com/qt/qtbase/commit/87c5b3e99c6868b62c79b283703f12a29005ac8e.patch",
+      "sha256": "79c43cfb262083a8b60e72fad398998d9ff4d393c04135adfbecf1cf7d329ea6",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-76151-6e8dfbad8.patch",
+      "url": "https://github.com/qt/qtbase/commit/6e8dfbad8e5d30b7e53c88365a77b8b7b9a9206b.patch",
+      "sha256": "aaad42a7e04be3659ff9eda0361e4c47d12b7565d436109bd18496cf0bda0a67",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-78253-f91c48650.patch",
+      "url": "https://github.com/qt/qtbase/commit/f91c48650443262db9be37d5239ebe0db18e9555.patch",
+      "sha256": "a2fb445fb825623869b6fb6254f4447190df5fe76bb16ec96a43dafddadefb6f",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-82292-c955319e3.patch",
+      "url": "https://github.com/qt/qtbase/commit/c955319e3bb4920ea150297913a791ac1164f2eb.patch",
+      "sha256": "3a85a05aa15494b399c68b786b8c8a54a8ee2ada26ee5f14f2911cf44ba75430",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-131915-8ddeb8569.patch",
+      "url": "https://github.com/qt/qtbase/commit/8ddeb85691ddb6cbba3b27984e73108215773a9c.patch",
+      "sha256": "9c68db7f14de59215aa1046b4365bee999d5b6672bcd5df650f4107c8a86b46f",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-131915-97c667e8f.patch",
+      "url": "https://github.com/qt/qtbase/commit/97c667e8fdcbdded097132eb475868d7fb9f508f.patch",
+      "sha256": "f2ae8cd8139d960ca21b9b73e10557d5b53d541032d13b300554cf1adbc0063e",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-131915-38bb7edf0.patch",
+      "url": "https://github.com/qt/qtbase/commit/38bb7edf0e40d3c1cba3d78db011b09c62f55900.patch",
+      "sha256": "85767fa976a5f3bae5cec4e760af5a11f9054cf5a7fc3ce63430beea43ffb7db",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-131915-3e7d4da81.patch",
+      "url": "https://github.com/qt/qtbase/commit/3e7d4da8138f8f86c169e41aa75afd32c920458c.patch",
+      "sha256": "5b43998608f207464b1711142bb2125e6f321c838f1ab9d60efaaf757b8387dc",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-131915-ecdff5005.patch",
+      "url": "https://github.com/qt/qtbase/commit/ecdff5005d0061f95c66d9cc52c54151d4c411c8.patch",
+      "sha256": "ffbb4e9bfd1080051ba788a410205f243c6b091eefce4822703debcfa7c66b23",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-116337-2c91f2452.patch",
+      "path": "patches/qt6-base/CVE-2026-116337-2c91f2452-6.10.2.patch",
+      "sha256": "90d4eb7d460cdc9fd8b05ffde62fd44f142b10daa48a7b4cf32983c8c328657a",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/qt/qtbase/commit/2c91f2452b017812807d480d77f9bc093d0549d6.patch",
+        "sha256": "3e81c507b7db617d4a2a2062ce99a36f5e4f96d59e5621179df82f2dbc05f162",
+        "change": "prerequisite of the status line limit (it defines MAX_REASON_PHRASE_SIZE); context only: 6.10 names the constant above it MAX_TOTAL_HEADER_SIZE"
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-116337-c501e35d9.patch",
+      "path": "patches/qt6-base/CVE-2026-116337-c501e35d9-6.10.2.patch",
+      "sha256": "d10ca0aa7a4dd2d812220009861ce58dd06e1c4cc1456ba01296bd517ea6e7ed",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/qt/qtbase/commit/c501e35d9905df6390c03a97595772773428e169.patch",
+        "sha256": "eb22188a1e716f8e3897fd5083287b3ecb20b9600b9d6434ba3e044aba9e8077",
+        "change": "context only: the changed lines are identical to upstream's"
+      }
+    },
+    {
+      "name": "obuntu-CVE-2026-116337-67f0e9e04.patch",
+      "url": "https://github.com/qt/qtbase/commit/67f0e9e04fb8235beaf653145dfa12d7cee6816b.patch",
+      "sha256": "36f9f0febd97df305163285073f4cff8b18da20e1592eacb842d09c0e3b017ff",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-105924-08c5ae855.patch",
+      "url": "https://github.com/qt/qtbase/commit/08c5ae85586ef9ef6b3f80f98f367de48c6db3d0.patch",
+      "sha256": "b0cddfe57cfe3051d53ea27ec4d74556a2a151ec03cbd3095e892015ea004701",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-131915-3221265d7.patch",
+      "url": "https://github.com/qt/qtbase/commit/3221265d723fabe1261d373f5fd41d7edb6b5596.patch",
+      "sha256": "6189529dca0d21e78925a694224f4f7459607d4cd059e0961584c68bf310aa55",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-131915-19cea263a.patch",
+      "url": "https://github.com/qt/qtbase/commit/19cea263a70c19c38013c36baab9b6a905444b11.patch",
+      "sha256": "ee5828763120cb68465b4d1075e046af7b1053359c3d30a7cb5143516376f102",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-124650-277022d93.patch",
+      "path": "patches/qt6-base/CVE-2026-124650-277022d93-6.10.2.patch",
+      "sha256": "feb39024bb5a03abbe5d720e7bccee335e5cbfe8b749a12407d283181dec6577",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittest/*",
+        "unittests/*",
+        "*/unittests/*"
+      ],
+      "ported_from": {
+        "url": "https://github.com/qt/qtbase/commit/277022d93a3323e280e18713b718f88034f108b5.patch",
+        "sha256": "5d183aca0e8214cf4be85ca5818e8fcb899bc3717bdc1ce1871460dfd49853fb",
+        "change": "6.10 has no maxCachedGlyphSize() next to the new function. The function that gains a depth parameter is exported by libQt6Gui, so its old form is kept and calls the new one at depth 0 (no symbol is lost); the depth limit itself is upstream's."
+      }
+    }
+  ],
+  "binaries": [
+    "libqt6concurrent6",
+    "libqt6core6t64",
+    "libqt6dbus6",
+    "libqt6gui6",
+    "libqt6network6",
+    "libqt6opengl6",
+    "libqt6openglwidgets6",
+    "libqt6printsupport6",
+    "libqt6sql6",
+    "libqt6sql6-ibase",
+    "libqt6sql6-mysql",
+    "libqt6sql6-odbc",
+    "libqt6sql6-psql",
+    "libqt6sql6-sqlite",
+    "libqt6test6",
+    "libqt6waylandclient6",
+    "libqt6widgets6",
+    "libqt6wlshellintegration6",
+    "libqt6xml6",
+    "qmake6",
+    "qmake6-bin",
+    "qt6-base-dev-tools",
+    "qt6-gtk-platformtheme",
+    "qt6-qpa-plugins",
+    "qt6-xdgdesktopportal-platformtheme"
+  ],
+  "evidence": {
+    "gates": {
+      "abi": {
+        "result": "pass",
+        "detail": "[abi] 19 shared libraries compared with Ubuntu's binaries: no removed symbols, SONAMEs unchanged"
+      },
+      "build": {
+        "result": "pass",
+        "detail": "dpkg-buildpackage succeeded"
+      },
+      "closure": {
+        "result": "pass",
+        "detail": "allow-list covers exact-version siblings"
+      },
+      "patches": {
+        "result": "pass",
+        "detail": "every patch applies with fuzz 0"
+      },
+      "smoke": {
+        "result": "pass",
+        "detail": "installs over Ubuntu's, versions right, every .so resolves"
+      },
+      "tests": {
+        "result": "pass",
+        "detail": "ctest: 1 tests passed"
+      }
+    }
+  }
+}

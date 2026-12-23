@@ -9,4 +9,12 @@ __pycache__/
 
 .wrangler/
 rust/target/
+tools/macnative/target/
 rust/*/target/
+
+# Phone app build output (contains local paths)
+mobile/obuntu-companion/android/.gradle/
+mobile/obuntu-companion/android/.kotlin/
+mobile/obuntu-companion/android/build/
+mobile/obuntu-companion/android/app/build/
+mobile/obuntu-companion/android/local.properties

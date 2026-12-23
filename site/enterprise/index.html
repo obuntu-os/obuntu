@@ -3,10 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Enterprise &amp; Fleet Management | Obuntu</title>
-<meta name="description" content="Optional, 100% open-source organisation management for Obuntu: Active Directory, Samba AD and FreeIPA sign-in, minisign-signed policy, self-hosted Enterprise Center and Cloudflare-native Obuntu Cloud with zero employee surveillance and no Ubuntu Pro lock-in.">
+<title>Obuntu for organisations: Linux fleet policy you host</title>
+<meta name="description" content="Manage Linux desktops with Active Directory or Samba sign-in, signed policy and audit evidence, on your own server or cloud. Open source, optional and no staff monitoring.">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
-<meta name="theme-color" content="#07090d">
+<meta name="theme-color" content="#ffffff">
+<script src="../design.js"></script>
 <meta name="author" content="Obuntu Contributors">
 <meta name="application-name" content="Obuntu">
 <link rel="canonical" href="https://obuntu.dev/enterprise/">
@@ -17,23 +18,25 @@
 <meta property="og:site_name" content="Obuntu">
 <meta property="og:locale" content="en_GB">
 <meta property="og:url" content="https://obuntu.dev/enterprise/">
-<meta property="og:title" content="Obuntu Enterprise &amp; Fleet Management">
-<meta property="og:description" content="Standalone by default, enterprise-ready when you opt in: AD / Samba AD / FreeIPA join, signed TOML policy, self-hosted Enterprise Center and open-source Obuntu Cloud with zero PII telemetry.">
-<meta property="og:image" content="https://obuntu.dev/img/og-card.png">
-<meta property="og:image:secure_url" content="https://obuntu.dev/img/og-card.png">
-<meta property="og:image:type" content="image/png">
+<meta property="og:title" content="Obuntu for organisations: Linux fleet policy you host">
+<meta property="og:description" content="Manage Linux desktops with Active Directory or Samba sign-in, signed policy and audit evidence, on your own server or cloud. Open source, optional and no staff monitoring.">
+<meta property="og:image" content="https://obuntu.dev/img/cards/enterprise.jpg">
+<meta property="og:image:secure_url" content="https://obuntu.dev/img/cards/enterprise.jpg">
+<meta property="og:image:type" content="image/jpeg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Obuntu: Built for you. Ready for work.">
+<meta property="og:image:alt" content="Obuntu for organisations: Linux fleet policy you host">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Obuntu Enterprise &amp; Fleet Management">
-<meta name="twitter:description" content="Optional open-source directory join, minisign-signed policy, self-hosted Enterprise Center and Obuntu Cloud on genuine Ubuntu 26.04 LTS.">
-<meta name="twitter:image" content="https://obuntu.dev/img/og-card.png">
-<meta name="twitter:image:alt" content="Obuntu: Built for you. Ready for work.">
+<meta name="twitter:title" content="Obuntu for organisations: Linux fleet policy you host">
+<meta name="twitter:description" content="Manage Linux desktops with Active Directory or Samba sign-in, signed policy and audit evidence, on your own server or cloud. Open source, optional and no staff monitoring.">
+<meta name="twitter:image" content="https://obuntu.dev/img/cards/enterprise.jpg">
+<meta name="twitter:image:alt" content="Obuntu for organisations: Linux fleet policy you host">
 <link rel="stylesheet" href="../fonts/fonts.css">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light">
 <script src="../coi-serviceworker.js"></script>
 <link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../skin.css">
+<link rel="stylesheet" href="../design.css">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -54,31 +57,17 @@
 </head>
 <body>
 
-<div class="nav-wrap">
-  <div class="wrap">
-    <nav class="nav" aria-label="Main">
-      <a class="word" href="../"><span class="vh">Obuntu</span><span class="lockup" aria-hidden="true"><svg class="mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>buntu</span></a>
-      <div class="nav-right">
-        <ul>
-          <li><a href="../desktop/">Desktop</a></li>
-          <li><a href="../security/">Security</a></li>
-          <li><a href="./" aria-current="page">Enterprise</a></li>
-          <li class="opt-sm"><a href="../status/">Status</a></li>
-          <li><a href="../download/">Download</a></li>
-          <li class="opt"><a href="../share/">Share</a></li>
-          <li class="opt"><a href="https://github.com/obuntu-os/obuntu">GitHub</a></li>
-          <li><a class="nav-cta" href="../try/?boot=1">Try live</a></li>
-        </ul>
-      </div>
-    </nav>
-  </div>
-</div>
+<nav class="top" aria-label="Main"><div class="top-in">
+  <a class="brand" href="../" aria-label="Obuntu home"><svg viewBox="8 8 48 48" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" pathLength="100" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect x="38.5" y="11.5" width="14" height="14" rx="3.5" fill="#c8f560"/></svg><span aria-hidden="true">buntu</span></a>
+  <button class="menu" type="button" aria-expanded="false" aria-controls="site-links" aria-label="Menu"><i aria-hidden="true"></i></button>
+  <div class="links" id="site-links"><a href="../desktop/">Desktop</a><a href="../ai/">AI</a><a href="../security/">Security</a><a href="../enterprise/" aria-current="page">Enterprise</a><a href="../status/">Status</a><a href="../try/">Try it</a><a class="get" href="../download/">Download</a></div>
+</div></nav>
 
 <div class="wrap">
   <header class="ent-hero">
     <div class="ent-hero-copy">
       <p class="eyebrow">Obuntu Enterprise &amp; Fleet Management</p>
-      <h1>Standalone by default. Managed when you opt in.</h1>
+      <h1>Manage a fleet without watching people</h1>
       <p class="lede">Obuntu never phones home and never needs an account, Ubuntu Pro, ADSys or Landscape. When a team wants central sign-in, cryptographically signed policy, audit evidence or remote screen lock, everything is open source and runs on your own infrastructure or your own Cloudflare account.</p>
       <div class="page-actions">
         <span class="btn btn-ghost" aria-disabled="true">Obuntu Cloud Console &mdash; Coming soon (Invite-only)</span>
@@ -127,7 +116,7 @@
     <div class="sec-head">
       <div class="sec-head-copy">
         <p class="eyebrow">Enterprise Center · Interactive preview</p>
-        <h2 id="console-preview-h">Walk the console before you install it.</h2>
+        <h2 id="console-preview-h">Try the console before you install it</h2>
         <p class="intro">A faithful, working model of the <code>obuntu-console</code> web console. Click through the fleet inventory, the twelve-section Policy Studio and the directory, roles and evidence view. Every host name, realm and number here is demo data.</p>
       </div>
       <p class="ec-aside small"><span class="fs-badge fs-vm" data-feature="enterprise-center" title="Tested 2026-12-17 in Obuntu test VM (real hardware test pending)">VM tested</span> Same views on your own server or your own Cloudflare account.</p>
@@ -784,7 +773,7 @@ MIIBszCCAVmgAwIBAgIU…
     <div class="sec-head">
       <div class="sec-head-copy">
         <p class="eyebrow">Three Ways To Deploy</p>
-        <h2>Same signed policy. Your choice of control plane.</h2>
+        <h2>Three ways to run it, all yours</h2>
         <p class="intro">Every Obuntu workstation verifies the same minisign-signed TOML policy locally before touching a single system file. Pick the simplest deployment that fits your team.</p>
       </div>
     </div>
@@ -874,7 +863,7 @@ obuntu-enterprise join --cloud https://console.example.com --code JOIN-XXXX-YYYY
     <div class="sec-head">
       <div class="sec-head-copy">
         <p class="eyebrow">Enterprise Center · v0.2.0</p>
-        <h2>Eleven sections. Desktop and web parity.</h2>
+        <h2>The same controls on the web and the desktop</h2>
         <p class="intro">The web console in <code>obuntu-cloud</code> / <code>obuntu-console</code> mirrors Obuntu's desktop Enterprise Center with plain HTML/CSS/JS, a strict <code>default-src 'none'</code> CSP, zero external CDNs, and server-enforced roles on every route.</p>
       </div>
     </div>
@@ -922,7 +911,7 @@ obuntu-enterprise join --cloud https://console.example.com --code JOIN-XXXX-YYYY
     <div class="sec-head">
       <div class="sec-head-copy">
         <p class="eyebrow">Privacy Boundary</p>
-        <h2>Fleet management without employee spyware.</h2>
+        <h2>What it sees, and what it never sees</h2>
         <p class="intro">People do their best work on a machine they trust. Even when enrolled in an organisation, Obuntu enforces a hard line between security posture and personal activity.</p>
       </div>
     </div>
@@ -954,7 +943,7 @@ obuntu-enterprise join --cloud https://console.example.com --code JOIN-XXXX-YYYY
     <div class="sec-head">
       <div class="sec-head-copy">
         <p class="eyebrow">Inspect &amp; Verify</p>
-        <h2>Plain commands and open repositories.</h2>
+        <h2>Open code, plain commands</h2>
         <p class="intro">Every client enforcer on the workstation and every route on the server is open-source code you can read, self-test offline and audit before rolling out.</p>
       </div>
     </div>
@@ -987,7 +976,7 @@ obuntu-enterprise join --cloud https://console.example.com --code JOIN-XXXX-YYYY
     <div class="sec-head">
       <div class="sec-head-copy">
         <p class="eyebrow">Current Scope &amp; Verification</p>
-        <h2>Verified scope and rollout guidance.</h2>
+        <h2>Before you roll it out</h2>
       </div>
     </div>
     <div class="fs-callout">

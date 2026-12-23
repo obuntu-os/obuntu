@@ -207,6 +207,43 @@ class Plan(unittest.TestCase):
         self.assertEqual(pl.plan(st, {"x": {"source": "x", "status": "retired", "anchor_esm_version": "1-1~esm1"}}, policy=AUTO)[0]["action"], "draft")
 
 
+class Progress(unittest.TestCase):
+    def test_every_notice_says_what_obuntu_does(self):
+        st = {"candidates": [
+            {"source": "pub", "usn": "USN-1-1", "covered_by_backport": True, "cves": {}},
+            {"source": "appr", "usn": "USN-2-1", "covered_by_backport": False, "cves": {"CVE-2": {"fix_commits": ["u"]}}},
+            {"source": "blk", "usn": "USN-3-1", "covered_by_backport": False, "cves": {"CVE-3": {"fix_commits": ["u"]}}},
+            {"source": "nofix", "usn": "USN-4-1", "covered_by_backport": False,
+             "cves": {f"CVE-4-{i}": {"fix_commits": []} for i in range(5)}},
+            {"source": "rev", "usn": "USN-5-1", "covered_by_backport": False, "cves": {"CVE-5": {"fix_commits": ["u"]}}},
+            {"source": "fail", "usn": "USN-6-1", "covered_by_backport": False, "cves": {"CVE-6": {"fix_commits": ["u"]}}},
+            {"source": "stk", "usn": "USN-7-1", "covered_by_backport": False, "cves": {"CVE-7": {"fix_commits": ["u"]}}},
+            {"source": "new", "usn": "USN-8-1", "covered_by_backport": False, "cves": {"CVE-8": {"fix_commits": ["u"]}}},
+            {"source": "rblk", "usn": "USN-9-1", "covered_by_backport": False, "cves": {"CVE-9": {"fix_commits": ["u"]}}},
+            {"source": "later", "usn": "USN-10-1", "covered_by_backport": False, "archive_version": "7:7.1.1-1",
+             "cves": {"CVE-10": {"fix_commits": [], "debian": {"Debian:13": "7:7.1.6-0+deb13u1", "Debian:14": None}}}},
+            {"source": "qt", "usn": "USN-11-1", "covered_by_backport": False, "archive_version": "6.10.2+dfsg-7",
+             "cves": {"CVE-11": {"fix_commits": [], "debian": {"Debian:14": "5.15.19+dfsg-7"}},
+                      "CVE-12": {"fix_commits": [], "debian": {"Debian:14": "6.11.2+dfsg-5"}}}},
+        ]}
+        recipes = {"appr": {"source": "appr", "status": "approved", "usns": ["USN-2-1"]}}
+        pol = dict(AUTO, blocked={"blk": "Owner decision 2026-12-16, accepted risk: details. More.",
+                                  "rblk": {"routes": ["debian-rebuild"], "reason": "ABI"}})
+        out = pl.progress(st, recipes, pol, open_branches=["backport/rev"], stuck=["stk:1:0"], failed=["fail"])
+        got = {c["source"]: c["obuntu_progress"]["state"] for c in out["candidates"]}
+        self.assertEqual(got, {"pub": "published", "appr": "publishing", "blk": "blocked", "nofix": "no-public-fix",
+                               "rev": "in-review", "fail": "build-failed", "stk": "no-route", "new": "queued", "rblk": "queued",
+                               "later": "newer-release-only", "qt": "no-public-fix"})
+        notes = {c["source"]: c["obuntu_progress"]["note"] for c in out["candidates"]}
+        again = pl.progress(json.loads(json.dumps(st)), recipes, pol, open_branches=["backport/blk"])
+        self.assertEqual({c["source"]: c["obuntu_progress"]["state"] for c in again["candidates"]}["blk"], "in-review")
+        self.assertIn("Owner decision 2026-12-16, accepted risk", notes["blk"])
+        self.assertIn("CVE-4-0, CVE-4-1, CVE-4-2 and 2 more", notes["nofix"])
+        self.assertTrue(notes["qt"].startswith("no public fix exists yet for CVE-11;"), notes["qt"])
+        self.assertIn("; CVE-12 is fixed only in a newer release line", notes["qt"])
+        self.assertIn("CVE-10 is fixed only in a newer release line (Debian 13 7.1.6-0+deb13u1)", notes["later"])
+
+
 class Retire(unittest.TestCase):
     def test_point_release_retires_when_archive_has_same_or_newer_upstream(self):
         r = point(status="approved")

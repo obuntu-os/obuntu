@@ -26,6 +26,7 @@ import shutil
 import time
 from typing import Any, Callable
 
+from . import click_ground as CG
 from . import cloud_guard
 from . import PAUSE_FLAG_PATH, RUNTIME_DIR, Rect, ScreenState, UIElement, control, get_runtime_dir
 from .browser_cdp import activate_tab
@@ -40,6 +41,7 @@ from .perception import (
     cleanup_state_files,
     compute_dhash,
     collect_atspi_elements,
+    dhash_distance,
     extract_screen_text,
     focused_monitor_rect,
     format_for_model,
@@ -387,6 +389,21 @@ def _record_tokens(be: PilotProvider, task: "TaskRecorder", res: StepResult, ms:
         pass
 
 
+def _log_timing(task: "TaskRecorder", step: int, t_turn: float, t_seen: float, t_think: float, t_thought: float,
+                res: StepResult, shot_path: str) -> None:
+    """One row per model turn in the task folder's timing.jsonl: where the turn's time went (observe = screen
+    read, last action's check and screenshot; think = the model call; act = running its actions). Counts only."""
+    try:
+        u = normalize_usage(res.usage) or {}
+        row = {"n": step, "observe_ms": round((t_seen - t_turn) * 1000), "think_ms": round((t_thought - t_think) * 1000),
+               "act_ms": round((time.monotonic() - t_thought) * 1000), "image": bool(shot_path),
+               "actions": len(res.actions), "tok_in": u.get("in"), "tok_out": u.get("out")}
+        with (task.dir / "timing.jsonl").open("a") as f:
+            f.write(json.dumps(row) + "\n")
+    except Exception:
+        pass
+
+
 def element_at(state: ScreenState, x: int | None, y: int | None) -> UIElement | None:
     if x is None or y is None:
         return None
@@ -466,7 +483,7 @@ def wait_paused(monitor: Any, hud: Any, task: "TaskRecorder | None", step: int, 
     if task:
         task.update(status=status, question=detail if reason == "handoff" else "")
     hud.update(status="paused", caption=captions.get(reason, "Pilot is waiting and keeps its plan. Hand back when ready")[:160], step=step, max_steps=steps_limit)
-    accepted = bool(info.get("accepted"))
+    accepted = False   # also when the answer came before this wait began: the loop announces it once
     reminded = False
     private_note = ""
     asked_private = False
@@ -578,6 +595,8 @@ def run_native_task(
     _ctx = "\n\n".join(x for x in (cascade_hint, apps_ctx) if x)
     session = be.start(f"{goal}\n\n{_ctx}" if _ctx else goal)
     pending_verify: dict[str, Any] | None = None
+    ground_mode = CG.mode(policy)
+    click_check: dict[str, Any] | None = None   # last turn's pointer click, judged once the new screen is captured
     first_view: dict[str, Any] | None = None   # the task's first screen, for the optional learned verifier layer
     from . import verifier
     try:   # opt-in "Help train Obuntu's model": steps on Obuntu's own UI only (computer/trainrec.py)
@@ -731,6 +750,7 @@ def run_native_task(
                 break
 
             # --- observe -------------------------------------------------------------
+            t_turn = time.monotonic()
             state = _observe(obs_fn, background, bg_window, redact, hud if observe_override is None else None)
             ho = detect_handoff(state.active_window, state.elements, state.windows)
             if ho:
@@ -746,6 +766,8 @@ def run_native_task(
                 try:    # cheap "did it work / is something in the way / is the goal done" before asking the LLM
                     vd = verifier.verdict(pv["before"], verifier.view(state), pv["action"], pv["ok"], goal,
                                          start=first_view, learned=bool(verify_cfg.get("verify_model", True)))
+                    if pv.get("click"):
+                        click_check = dict(pv["click"], vd=vd)
                     if vd["goal_done"] == "yes" and vd["confidence"] >= 0.9 and verify_cfg.get("verify_finish", True):
                         final_status, final_summary = "done", f"{pv['caption']}: {vd['why']}."
                         task.step(f"Checked: {vd['why']}", "verify", ok=True, detail="goal done (no model call needed)")
@@ -754,6 +776,9 @@ def run_native_task(
                         cleanup_state_files(state)
                         break
                     vnote = verifier.note_for(vd, pv["caption"])
+                    if click_check is not None and vd["effect"] == "no_effect":
+                        click_check["vnote"] = vnote   # held back until the click check below decides on a retry
+                        vnote = ""
                     if vnote:
                         session.history.append(vnote)
                         look_next = True
@@ -813,13 +838,34 @@ def run_native_task(
                         try:
                             b64, iw, ih, mime = _encode_for_backend(shot_path, be)
                             obs.screenshot_b64, obs.screenshot_mime = b64, mime
+                            if not be.sends_screenshots_off_device():
+                                obs.screenshot_path = shot_path
                             obs.geometry = Geometry(region.x, region.y, region.w, region.h, iw, ih)
                         except Exception:
                             pass
                         task.thumbnail(shot_path, region, state.elements)
-                sig = screen_signature(obs.a11y_text, state.dhash or (compute_dhash(shot_path) if shot_path else ""))
+                cur_dhash = state.dhash or (compute_dhash(shot_path) if shot_path else "")
+                sig = screen_signature(obs.a11y_text, cur_dhash)
                 obs.screen_unchanged = bool(prev_screen) and sig == prev_screen
                 prev_screen = sig
+
+                t_seen = time.monotonic()
+                # --- did last turn's click do anything? one retry on a nearby element if not --------------
+                if click_check is not None:
+                    cc, click_check = click_check, None
+                    retried = _check_click(cc, state, shot_path, obs.geometry, cur_dhash, task, session, history_out,
+                                           ground_mode=ground_mode, step=step, stopped=stopped() or monitor.is_paused(),
+                                           run=lambda ract, rclicks, gm: _run_one(
+                                               ract, state, be, actuator, hud, monitor, task, step, steps_limit,
+                                               confirm_enabled, dry_run, background, redact, "retry",
+                                               ground_mode=gm, clicks=rclicks))
+                    if retried is not None:
+                        if verify_cfg.get("verify", True):
+                            pending_verify = {"before": verifier.view(state), "ok": retried["ok"],
+                                              "caption": retried["act"].caption(), "click": retried,
+                                              "action": {"type": retried["act"].kind, "text": "", "target": "", "keys": ""}}
+                        step -= 1   # Pilot's own retry is not a model step
+                        continue
 
                 # --- think -----------------------------------------------------------
                 hud.update(status="active", caption=f"Thinking (step {step}/{steps_limit})", step=step,
@@ -844,6 +890,7 @@ def run_native_task(
                     continue
                 retries = 0
                 _record_tokens(be, task, res, (time.monotonic() - t_think) * 1000)
+                t_thought = time.monotonic()
                 if stopped() or monitor.is_paused() or lockstate.is_locked():
                     # Late reply after Stop / take over / the screen locking: drop it (the provider sees the actions as not run).
                     why_not = "the screen locked" if lockstate.is_locked() and not stopped() else "the user took over"
@@ -865,6 +912,7 @@ def run_native_task(
 
                 # --- act -------------------------------------------------------------
                 outcomes: list[ActionOutcome] = []
+                turn_clicks: list[dict[str, Any]] = []
                 stop_all = False
                 for i, act in enumerate(res.actions):
                     if stopped() or monitor.is_paused() or lockstate.is_locked():
@@ -875,7 +923,8 @@ def run_native_task(
                         break
                     emit({"step": step, "backend": res.label, "action": act.to_agent_action()})
                     outcome, stop_all = _run_one(act, state, be, actuator, hud, monitor, task, step, steps_limit,
-                                                 confirm_enabled, dry_run, background, redact, res.label)
+                                                 confirm_enabled, dry_run, background, redact, res.label,
+                                                 ground_mode=ground_mode, clicks=turn_clicks)
                     if outcome.detail.startswith("HANDOFF:"):
                         why = outcome.detail[len("HANDOFF:"):].strip()
                         hand_off("sign_in", why, step)
@@ -908,12 +957,20 @@ def run_native_task(
                                      for a in res.actions[i + 1:]]
                         break
                 session.record(outcomes)
+                _log_timing(task, step, t_turn, t_seen, t_think, t_thought, res, shot_path)
                 if verify_cfg.get("verify", True) and not dry_run and not background:
                     ran = [(a, o) for a, o in zip(res.actions, outcomes) if not o.skipped]
                     if ran:
                         la = ran[-1][0]
                         pending_verify = {"before": verifier.view(state), "ok": all(o.ok for _a, o in ran), "caption": la.caption(),
                                           "action": {"type": la.kind, "text": la.text, "target": la.target, "keys": la.keys}}
+                        lc = turn_clicks[-1] if turn_clicks and turn_clicks[-1]["act"] is la else None
+                        if lc is not None:
+                            lc["before_region"] = (CG.region_signature(shot_path, lc["g"].x, lc["g"].y, _geo_rect(obs.geometry))
+                                                   if shot_path else None)
+                            lc["before_dhash"] = cur_dhash
+                            lc["retried"] = False
+                            pending_verify["click"] = lc
                 aw_key = str((state.active_window or {}).get("address") or (state.active_window or {}).get("title") or "")
                 sig = tuple([aw_key] + [f"{a.kind}|{a.target}|{a.text}|{a.x}|{a.y}" for a in res.actions])
                 repeat_count = repeat_count + 1 if sig == last_sig else 1
@@ -987,6 +1044,73 @@ def run_native_task(
         "steps": steps_taken, "backend": be.tag, "backend_id": be.id, "privacy": privacy_label(be),
         "task_id": task.id, "history": history_out, **({"note": note} if note else {}),
     }
+
+
+def _geo_rect(geo: Any) -> Rect:
+    return Rect(int(geo.origin_x), int(geo.origin_y), int(geo.width), int(geo.height))
+
+
+RETRY_KINDS = ("click", "double_click", "right_click")
+
+
+def _check_click(cc: dict[str, Any], state: ScreenState, shot_path: str, geo: Any, cur_dhash: str, task: TaskRecorder,
+                 session: Any, history_out: list[str], *, ground_mode: str, step: int, stopped: bool,
+                 run: Callable[[PilotAction, list[dict[str, Any]], str], tuple[ActionOutcome, bool]]) -> dict[str, Any] | None:
+    """Judge last turn's pointer click on the new screen and log it (clicks.jsonl). In `retry` mode, a click that changed
+    nothing is tried once more on the next nearby element; returns that retry's click record, or None for no retry.
+    Never retries a click the safety classifier gated (sends, purchases, deletes...), a click that already was a retry,
+    or anything while the person has control."""
+    g: CG.Grounding = cc["g"]
+    vd = cc.get("vd") or {}
+    after = CG.region_signature(shot_path, g.x, g.y, _geo_rect(geo)) if shot_path else None
+    local = CG.region_changed(cc.get("before_region"), after)
+    dd = dhash_distance(cc.get("before_dhash") or "", cur_dhash)
+    effect, cause = CG.outcome(vd, local, None if dd is None else dd >= 4)
+    if effect == "no_effect" and g.hit is None and g.el is None:
+        cause = "off_element"
+    CG.append_jsonl(task.dir / "clicks.jsonl", {
+        "n": cc["n"], "check": effect, "cause": cause, "local_change": local, "dhash_d": dd,
+        "verify": vd.get("effect"), "verify_conf": vd.get("confidence"), "not_progress": vd.get("not_progress"),
+        "retry_of": cc.get("retry_of")})
+    act: PilotAction = cc["act"]
+    vnote = cc.get("vnote") or ""
+    ract: PilotAction | None = None
+    alt: UIElement | None = None
+    if (ground_mode == "retry" and effect == "no_effect" and not cc.get("retried") and not cc.get("gated")
+            and not stopped and act.kind in RETRY_KINDS):
+        pick = CG.retry_target(g, act.say, str(cc.get("detail") or ""))
+        if pick is not None:
+            alt, (rx, ry), how = pick
+            probe = PilotAction(kind=act.kind, x=rx, y=ry, say=act.say)
+            pa = probe.to_agent_action()
+            gated, _why = classify_action_safety(pa["action"], pa, active_window=state.active_window,
+                                                 target_element=alt, dest_element=None)
+            still_there = element_at(state, rx, ry) is not None or how == "pointer"
+            if not gated and still_there:   # a send / buy / delete is the model's call, with the person's OK
+                ract = PilotAction(kind=act.kind, x=rx, y=ry, call_id="",
+                                   say=(f"Retrying on {alt.name[:40]}" if how == "named" and alt.name else act.say))
+    if ract is None or alt is None:
+        if vnote:
+            session.history.append(vnote)
+        return None
+    rclicks: list[dict[str, Any]] = []
+    outcome, _stop = run(ract, rclicks, "a11y" if how == "named" else "off")
+    if not rclicks:
+        if vnote:
+            session.history.append(vnote)
+        return None
+    rc = rclicks[-1]
+    rc["retried"] = True
+    rc["retry_of"] = cc["n"]
+    rc["before_region"] = CG.region_signature(shot_path, rc["g"].x, rc["g"].y, _geo_rect(geo)) if shot_path else None
+    rc["before_dhash"] = cur_dhash
+    what = f"“{alt.name[:40]}”" if alt.name else "it"
+    note = (f"Pilot: the click for '{act.caption()}' changed nothing, so Pilot clicked {what} again "
+            f"{'with the mouse' if how == 'pointer' else 'on the matching control nearby'}"
+            f" ({'ok' if outcome.ok else outcome.detail[:80]}). Check the screen before going on.")
+    session.history.append(note)
+    history_out.append(f"Step {step}: {note}")
+    return rc
 
 
 def _system_state_line(state: ScreenState) -> str:
@@ -1073,6 +1197,9 @@ def _adopt_background_window(query: str, current: dict[str, Any] | None) -> dict
     return current
 
 
+CG_KINDS = ("click", "double_click", "triple_click", "right_click", "type")
+
+
 def _find_el(state: ScreenState, el_id: str) -> UIElement | None:
     low = (el_id or "").strip().lower()
     return next((e for e in state.elements if e.id.lower() == low), None)
@@ -1080,11 +1207,26 @@ def _find_el(state: ScreenState, el_id: str) -> UIElement | None:
 
 def _run_one(act: PilotAction, state: ScreenState, be: PilotProvider, actuator: Any, hud: Any, monitor: Any,
              task: TaskRecorder, step: int, steps_limit: int, confirm_enabled: bool, dry_run: bool,
-             background: bool, redact: bool, label: str) -> tuple[ActionOutcome, bool]:
-    """Safety gate + execution for one action. Returns (outcome, stop_everything)."""
+             background: bool, redact: bool, label: str, ground_mode: str = "off",
+             clicks: list[dict[str, Any]] | None = None) -> tuple[ActionOutcome, bool]:
+    """Safety gate + execution for one action. Returns (outcome, stop_everything).
+
+    Pointer clicks from a vision model go through click_ground first: on a tree element under the point
+    Pilot clicks (or invokes) that element from its exact box, and a point just outside one snaps onto it.
+    `clicks` (when given) receives one record per pointer click for the post-click check."""
+    g: CG.Grounding | None = None
+    if act.kind in CG_KINDS and act.x is not None and act.y is not None and not background:
+        try:
+            g = CG.ground(state, act.x, act.y, mode_=ground_mode, editable=act.kind == "type")
+            if g.el is not None:
+                act.x, act.y = g.x, g.y
+        except Exception:
+            g = None
     a = act.to_agent_action()
     name = a["action"]
     target_el = _find_el(state, act.element_id) if act.element_id else element_at(state, act.x, act.y)
+    if g is not None and g.el is not None:
+        target_el = g.el
     dest_el = element_at(state, act.x2, act.y2) if act.kind == "drag" else None
     rect = target_el.rect if target_el else (Rect(act.x - 18, act.y - 18, 36, 36) if act.x is not None else None)
     say = act.caption()
@@ -1124,7 +1266,16 @@ def _run_one(act: PilotAction, state: ScreenState, be: PilotProvider, actuator: 
     hud.update(status="active", caption=say, step=step, max_steps=steps_limit, target_rect=rect,
                target_label=(target_el.name if target_el else "")[:60],
                ripple=(act.x, act.y) if act.x is not None and act.kind != "move" else None, model_label=label)
-    ok, detail = _execute(act, state, actuator, monitor, dry_run, background, redact, target_el)
+    t_exec = time.monotonic()
+    ok, detail = _execute(act, state, actuator, monitor, dry_run, background, redact, target_el,
+                          ground=g if g is not None and g.el is not None else None)
+    if g is not None:
+        row = CG.log_row(g, n=task._n + 1, kind=act.kind, say=say, ok=ok, detail=detail,
+                         ms=(time.monotonic() - t_exec) * 1000)
+        row["gated"] = bool(gated)
+        CG.append_jsonl(task.dir / "clicks.jsonl", row)
+        if clicks is not None:
+            clicks.append({"g": g, "n": row["n"], "act": act, "gated": bool(gated), "ok": ok, "detail": detail})
     if detail.startswith("NEEDS_FOREGROUND"):
         return ActionOutcome(act.call_id, ok=False, detail=detail), False
     log_computer_audit(name, a, model=label, status="ok" if ok else "err",
@@ -1150,7 +1301,8 @@ def _describe(act: PilotAction, el: UIElement | None) -> str:
 
 
 def _execute(act: PilotAction, state: ScreenState, actuator: Any, monitor: Any, dry_run: bool,
-             background: bool, redact: bool, target_el: UIElement | None) -> tuple[bool, str]:
+             background: bool, redact: bool, target_el: UIElement | None,
+             ground: CG.Grounding | None = None) -> tuple[bool, str]:
     addr = str(state.active_window.get("address", ""))
     k = act.kind
     if background:
@@ -1169,6 +1321,10 @@ def _execute(act: PilotAction, state: ScreenState, actuator: Any, monitor: Any, 
         btn = {"right_click": "right", "middle_click": "middle"}.get(k, "left")
         if monitor is not None:
             monitor.mark_ai_cursor_move(act.x, act.y, grace_s=1.2)
+        if ground is not None and ground.el is not None and ground.el.source in CG.TREE_SOURCES and btn != "middle":
+            # exact element: CDP / AT-SPI action first, the pointer at the box centre as the fallback
+            return actuator.click_element(act.x, act.y, el=ground.el, button=btn, double=k == "double_click",
+                                          triple=k == "triple_click", expected_window_addr=addr)
         return actuator.click(act.x, act.y, button=btn, double=k == "double_click", triple=k == "triple_click",
                               expected_window_addr=addr)
     if k == "element_click":

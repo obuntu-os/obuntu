@@ -1,11 +1,14 @@
 package dev.obuntu.companion.net
 
 import dev.obuntu.companion.crypto.ObuntuCrypto
+import dev.obuntu.companion.model.AskAnswer
+import dev.obuntu.companion.model.AskPreview
 import dev.obuntu.companion.model.CompanionCard
 import dev.obuntu.companion.model.DesktopNotification
 import dev.obuntu.companion.model.NativeInfo
 import dev.obuntu.companion.model.PairedHost
 import dev.obuntu.companion.model.QrPairingPayload
+import dev.obuntu.companion.model.SecurityReport
 import dev.obuntu.companion.model.SseEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -88,6 +91,23 @@ class CompanionApi(
         val j = signedCall("GET", "/api/notifications", null)
         return parseNotifications(j.optJSONArray("items"))
     }
+
+    suspend fun fetchSecurity(): SecurityReport = SecurityReport.fromJson(signedCall("GET", "/api/security", null))
+
+    /** Starts one fix. The computer still asks for the administrator's approval, on its screen and on this phone. */
+    suspend fun startFix(id: String) {
+        signedCall("POST", "/api/security/fix", JSONObject().put("id", id))
+    }
+
+    /** What would be sent to the AI about an alert ([key] "alert", its id) or a security check ("check", its id). Sends nothing. */
+    suspend fun askPreview(key: String, id: Any): AskPreview =
+        AskPreview.fromJson(signedCall("POST", "/api/ask", JSONObject().put(key, id)))
+
+    suspend fun askSend(askId: String) {
+        signedCall("POST", "/api/ask", JSONObject().put("ask", askId))
+    }
+
+    suspend fun fetchAnswers(): List<AskAnswer> = AskAnswer.listFrom(signedCall("GET", "/api/ask", null).optJSONArray("answers"))
 
     suspend fun answerCard(
         card: CompanionCard,
@@ -218,7 +238,16 @@ class CompanionApi(
 
     private suspend fun signedCall(method: String, path: String, bodyObj: JSONObject?, retried: Boolean = false): JSONObject {
         val sess = ensureSession()
-        val r = rawSignedFetch(method, path, bodyObj, sess)
+        val r = try {
+            rawSignedFetch(method, path, bodyObj, sess)
+        } catch (e: IOException) {
+            // A kept-alive connection the computer already closed (its service restarted, Wi-Fi changed) fails at once
+            // with "unexpected end of stream": drop the stale connections and try once more on a fresh one. Safe for
+            // answers too: a request the computer did get comes back as "no longer waiting".
+            if (e is CompanionApiException) throw e
+            httpClient.connectionPool.evictAll()
+            rawSignedFetch(method, path, bodyObj, sess)
+        }
         if (r.status == 401 && r.data.optString("error") == "session" && !retried) {
             sessionToken = null
             return signedCall(method, path, bodyObj, retried = true)
@@ -408,6 +437,7 @@ class CompanionApi(
                 "card" -> j.optJSONObject("card")?.let { SseEvent.Card(CompanionCard.fromJson(it)) }
                 "cleared" -> SseEvent.Cleared(id = j.optString("id"), reason = j.optString("reason", "cleared"))
                 "notification" -> SseEvent.Notification(parseNotifications(j.optJSONArray("items")))
+                "insight" -> SseEvent.Insight(AskAnswer.listFrom(j.optJSONArray("answers")))
                 "ping" -> SseEvent.Ping(ts = j.optDouble("ts", 0.0))
                 else -> null
             }

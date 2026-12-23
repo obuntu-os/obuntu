@@ -13,7 +13,13 @@ about how that happens **automatically** when a new notice appears.
 
 Every day (and on demand: Actions -> Security backports -> Run workflow):
 
-1. **watch** finds Pro-only notices for packages an Obuntu install contains (`status.json`).
+1. **watch** finds Pro-only notices for packages an Obuntu install contains (`status.json`). The upstream
+   fixes come from Debian's security tracker, Ubuntu's public CVE tracker (`Patches_<source>`, or links to
+   the project's own repository) and `known-fixes.json` (fixes a person found that neither lists). Then
+   `pipeline.py progress` records per notice what Obuntu is doing about it (`obuntu_progress`:
+   published, publishing, in-review, queued, build-failed, no-route, blocked, newer-release-only,
+   no-public-fix, with a plain note). `obuntu-security backports status`, obuntu-diag (VS-01) and the
+   Security Center show it, so nobody is promised a backport that cannot be built yet.
 2. **plan** (`pipeline.py plan`) picks the packages that need work: a new notice, a recipe older
    than the newest notice, a partial backport for which a missing fix has become known, or a trial
    recipe nobody has built yet. One open pull request per package, at most `max_new_per_run` per
@@ -99,10 +105,13 @@ An entry can also be `{"routes": ["debian-rebuild", "upstream-point-release"], "
 then only those routes are blocked and the pipeline tries the fix-patch route (on Ubuntu's own
 source, so the ABI does not change).
 
-* **Tesseract** (14 scan findings): the fix exists in Debian's 5.5.4 and the build and its tests pass,
-  but `libtesseract.so.5` exports 22 symbols fewer than Ubuntu's 5.5.0 build whose classes the
-  installed `libtesseract-dev` headers name (for example `BlamerBundle`, `ColPartition`). The ABI gate
-  refuses that. Owner decision 2026-12-16: accepted risk until Ubuntu ships its own fix.
+* **Tesseract**, release routes only: Debian's 5.5.4 `libtesseract.so.5` exports 22 symbols fewer than
+  Ubuntu's 5.5.0 whose classes the installed `libtesseract-dev` headers name (for example `BlamerBundle`,
+  `ColPartition`), so the ABI gate refuses it (owner decision 2026-12-16). Since 2026-12-21 the fixes are
+  patches on Ubuntu's own 5.5.0, which keeps the ABI; new notices go through the fix-patch route.
+* **python-pip**, whole package (accepted risk for now, 2026-12-21, issue #144): most of its CVEs are in the
+  libraries pip bundles, and those fixes do not port to Ubuntu's 25.1. Debian's 26.3 would fix all of them, but
+  it upgrades the system pip from 25 to 26 and its build runs no tests.
 
 ## How to turn things off
 
@@ -120,7 +129,8 @@ source, so the ABI does not change).
 * master requires `verify-and-package` (upstream-apt-release.yml). Pull requests and pushes made
   with the workflow token start no other workflows, so the pipeline merges through
   `merge-when-verified.sh`: it dispatches that workflow on the backport branch (its deploy jobs only
-  run on master), waits for the check on the exact commit, then merges it (`--match-head-commit`)
+  run on master), waits for the check on the exact commit, reports its result on that commit (GitHub
+  does not count a dispatched run towards a pull request by itself), then merges it (`--match-head-commit`)
   and asks for the publish run. A failed check leaves the pull request open with a comment.
   Repository auto-merge is not needed.
 * Environments: `security-backports` (required reviewer, for owner-approved recipes) and
@@ -131,7 +141,8 @@ source, so the ABI does not change).
 | file | job |
 |---|---|
 | `.github/workflows/security-backports.yml` | watch, plan, build, retire, select, publish, publish-auto |
-| `.github/workflows/security-backports-approve.yml` | the `approve-backport` label |
+| `.github/workflows/security-backports-label.yml` | the `approve-backport` label: only starts the approval on the default branch (GitHub blocks `pull_request_target` on public repositories) |
+| `.github/workflows/security-backports-approve.yml`, `scripts/security-backports/check-approval.sh` | the approval: who added the label, approve, merge, publish. Can be started by hand with the pull request number |
 | `scripts/security-backports/merge-when-verified.sh` | every pipeline merge: master's required check on the exact commit first |
 | `scripts/security-backports/pipeline.py` | every decision (plan, evaluate, body, owner-approve, retire, unpublished, files-ok), tested by `pipeline_tests.py` |
 | `scripts/security-backports/policy.json` | which routes may approve themselves |

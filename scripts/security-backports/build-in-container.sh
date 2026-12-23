@@ -90,7 +90,8 @@ chown -R builder: .
 # (status 2 = every patch is already applied, which is what dpkg-source -x leaves for a source package whose patches we do not add to)
 su builder -c 'QUILT_PATCHES=debian/patches quilt push -a --fuzz=0' || [[ $? -eq 2 ]] || { gate patches fail "an Ubuntu or recipe patch does not apply"; exit 1; }
 gate patches pass "every patch applies with fuzz 0"
-su builder -c 'QUILT_PATCHES=debian/patches quilt pop -a' >/dev/null
+# (status 2 = nothing was applied: a new release rebuilt with packaging that carries no patches, such as ffmpeg's)
+su builder -c 'QUILT_PATCHES=debian/patches quilt pop -a' >/dev/null || [[ $? -eq 2 ]]
 
 {
   echo "${SRC} (${NEW_V}) resolute; urgency=medium"
@@ -118,7 +119,9 @@ chown builder: debian/changelog
 
 # Source + binaries; -sa keeps the orig tarball in the upload so the suite can serve deb-src.
 su builder -c "DEB_BUILD_OPTIONS='${DEB_BUILD_OPTIONS:-}' dpkg-buildpackage -uc -us -sa" > /out/build.log 2>&1 || {
-  gate build fail "dpkg-buildpackage failed (see build.log)"; tail -n 80 /out/build.log; exit 1; }
+  gate build fail "dpkg-buildpackage failed (see build.log)"; tail -n 80 /out/build.log
+  echo "--- error lines in the log:"; grep -anE '(^|[^a-z_])error:|FAILED|\] Error [0-9]+' /out/build.log | cut -c1-300 | head -n 40 || true
+  chmod a+r /out/build.log; exit 1; }
 gate build pass "dpkg-buildpackage succeeded"
 tail -n 5 /out/build.log
 
@@ -187,35 +190,11 @@ for deb in /out/*.deb; do
   fi
 done
 # A source can build alternatives that conflict with each other (ffmpeg: libavcodec62 and
-# libavcodec-extra62). They cannot all be installed at once: install the main set (every package
-# that conflicts with none of the others, or is the allow-listed one), then each alternative on
-# its own, replacing its sibling, exactly as apt would on a machine that uses it.
-mapfile -t groups < <(python3 - "$BINARIES" /out/*.deb <<'PY'
-import re, subprocess, sys
-allow = set(sys.argv[1].split(","))
-debs = sys.argv[2:]
-
-def field(d, k):
-    return subprocess.run(["dpkg-deb", "-f", d, k], capture_output=True, text=True).stdout.strip()
-
-def names_in(rel):        # "a (>= 1) | b, c:any" -> {a, b, c}
-    return {re.split(r"[\s(:]", x.strip())[0] for x in re.split(r"[,|]", rel) if x.strip()}
-
-name = {d: field(d, "Package") for d in debs}
-conflicts = {d: names_in(field(d, "Conflicts")) for d in debs}
-depends = {d: names_in(field(d, "Depends") + "," + field(d, "Pre-Depends")) for d in debs}
-alts = [d for d in debs if name[d] not in allow
-        and any(o != d and (name[o] in conflicts[d] or name[d] in conflicts[o]) for o in debs)]
-groups, used = [], set(alts)
-for a in alts:                     # an alternative goes with the packages that need it
-    g = [a] + [x for x in debs if x not in used and name[a] in depends[x]]
-    used.update(g)
-    groups.append(g)
-print(" ".join(d for d in debs if d not in used))
-for g in groups:
-    print(" ".join(g))
-PY
-)
+# libavcodec-extra62), so they cannot all be installed at once: install the main set, then each
+# alternative on its own, replacing its sibling, as apt would on a machine that uses it
+# (pointrelease.py smoke_groups decides, from the packages' own Conflicts).
+groups_txt="$(python3 /pointrelease.py smoke-groups /out/*.deb)" || { gate smoke fail "could not work out the install groups"; exit 1; }
+mapfile -t groups <<<"$groups_txt"
 smoke_check() {
   for deb in "$@"; do
     pkg="$(dpkg-deb -f "$deb" Package)"

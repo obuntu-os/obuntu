@@ -15,7 +15,7 @@ const src = fs.readFileSync(jsPath, "utf8").replace(/^\.pragma\s+library\s*\n/, 
 const sandbox = {};
 vm.createContext(sandbox);
 vm.runInContext(
-    src + "\nthis.__exports = { escapeHtml, isSafeUrl, isBrowserSafeUrl, sanitizeStyle, sanitizeHtml, buildStandaloneHtmlPreview, renderInline, parseBlocks };",
+    src + "\nthis.__exports = { escapeHtml, isSafeUrl, isBrowserSafeUrl, sanitizeStyle, sanitizeHtml, buildStandaloneHtmlPreview, renderInline, parseBlocks, plainText };",
     sandbox,
     { filename: jsPath }
 );
@@ -127,14 +127,14 @@ test("parseBlocks handles headings, lists, blockquotes, hr, tables, code blocks,
 
     const blocks = RT.parseBlocks(md);
     const types = Array.from(blocks, b => b.type);
-    assert.deepEqual(types, ["rich", "quote", "hr", "table", "code", "code", "html"]);
+    assert.deepEqual(types, ["rich", "item", "item", "item", "item", "quote", "hr", "table", "code", "code", "html"]);
+    assert.deepEqual(Array.from(blocks.slice(1, 5), b => b.marker), ["•", "☑", "1.", "2."]);
+    blocks.splice(1, 4);
 
-    // Rich prose block contains heading, ul, ol, task checkbox, bold, underline
+    // Rich prose block contains heading, bold, underline
     assert.match(blocks[0].html, /Title/);
     assert.match(blocks[0].html, /<b>bold<\/b>/);
     assert.match(blocks[0].html, /<u>underline<\/u>/);
-    assert.match(blocks[0].html, /☑ Done task/);
-    assert.match(blocks[0].html, /<ol\b/);
 
     // Blockquote
     assert.match(blocks[1].html, /<i>thought<\/i>/);
@@ -160,6 +160,30 @@ test("parseBlocks handles headings, lists, blockquotes, hr, tables, code blocks,
     assert.equal(blocks[6].isComplex, true);
     assert.match(blocks[6].safeHtml, /<table\b/);
     assert.match(blocks[6].safeHtml, /<th\b[^>]*>A<\/th>/);
+});
+
+test("numbered steps keep their numbers around nested points and code, and code loses the step's indent", () => {
+    const b = RT.parseBlocks("1. **One**:\n   - a\n     more\n     - deep\n\n2. Run:\n   ```bash\n   ls\n     -l\n   ```\n3. Done");
+    assert.deepEqual(Array.from(b, x => [x.type, x.depth, x.marker || x.code]), [
+        ["item", 0, "1."], ["item", 1, "◦"], ["item", 2, "•"], ["item", 0, "2."], ["code", 1, "ls\n  -l"], ["item", 0, "3."]
+    ]);
+    assert.match(b[1].html, /a<br\/>more/);
+});
+
+test("one-dash tables, every heading size, and a whole answer in a markdown fence", () => {
+    assert.deepEqual(Array.from(RT.parseBlocks("| A | B |\n|:-|-:|\n| 1 | x\\|y |")[0].rows[0]), ["1", "x|y"]);
+    assert.doesNotMatch(RT.parseBlocks("##### Small")[0].html, /#####/);
+    assert.deepEqual(Array.from(RT.parseBlocks("```markdown\n# Hi\n\n- x\n```"), x => x.type), ["rich", "item"]);
+});
+
+test("marks only count when they hug the words", () => {
+    assert.equal(RT.renderInline("2 * 3 * 4 and snake_case_name"), "2 * 3 * 4 and snake_case_name");
+    assert.equal(RT.renderInline("\\*not\\* **a *b* c**"), "*not* <b>a <i>b</i> c</b>");
+    assert.equal(RT.renderInline("(*yes*), **no**."), "(<i>yes</i>), <b>no</b>.");
+});
+
+test("plainText drops the marks and keeps the words", () => {
+    assert.equal(RT.plainText("## Fix\n1. Run `sudo` **now** & go\n\n| A | B |\n|-|-|\n| 1 | 2 |"), "Fix\n1. Run sudo now & go\nA  ·  B\n1  ·  2");
 });
 
 test("buildStandaloneHtmlPreview includes strict CSP and strips scripts", () => {

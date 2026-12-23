@@ -3,10 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Desktop &amp; Workflow | Obuntu</title>
-<meta name="description" content="The Obuntu desktop: Hyprland tiling, 36px obsidian dock, 25 live themes, Flea file manager with Tailscale shares, drop-in AppImages, built-in dev tools and optional local AI.">
+<title>Obuntu desktop: Hyprland tiling, launcher and 27 themes</title>
+<meta name="description" content="See the Obuntu desktop: tiling windows, a launcher for everything, drop-down settings, a dock and 27 themes, built on Ubuntu 26.04 LTS.">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
-<meta name="theme-color" content="#07090d">
+<meta name="theme-color" content="#ffffff">
+<script src="../design.js"></script>
 <meta name="author" content="Obuntu Contributors">
 <meta name="application-name" content="Obuntu">
 <link rel="canonical" href="https://obuntu.dev/desktop/">
@@ -17,29 +18,31 @@
 <meta property="og:site_name" content="Obuntu">
 <meta property="og:locale" content="en_GB">
 <meta property="og:url" content="https://obuntu.dev/desktop/">
-<meta property="og:title" content="The Obuntu Desktop: Hyprland, 25 Live Themes &amp; Local AI">
-<meta property="og:description" content="No GNOME bloat. Hyprland tiling, 36px dock, 25 live themes, Flea + Tailscale shares, drop-in AppImages, Rust-accelerated Wayland AI control and local Whisper voice.">
-<meta property="og:image" content="https://obuntu.dev/img/og-card.png">
-<meta property="og:image:secure_url" content="https://obuntu.dev/img/og-card.png">
-<meta property="og:image:type" content="image/png">
+<meta property="og:title" content="Obuntu desktop: Hyprland tiling, launcher and 27 themes">
+<meta property="og:description" content="See the Obuntu desktop: tiling windows, a launcher for everything, drop-down settings, a dock and 27 themes, built on Ubuntu 26.04 LTS.">
+<meta property="og:image" content="https://obuntu.dev/img/cards/desktop.jpg">
+<meta property="og:image:secure_url" content="https://obuntu.dev/img/cards/desktop.jpg">
+<meta property="og:image:type" content="image/jpeg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Obuntu desktop running Hyprland, Quickshell, bottom dock, Thunar and Foot">
+<meta property="og:image:alt" content="Obuntu desktop: Hyprland tiling, launcher and 27 themes">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="The Obuntu Desktop: Hyprland, 25 Live Themes &amp; Local AI">
-<meta name="twitter:description" content="No GNOME bloat. Hyprland, 36px dock, 25 live themes, drop-in AppImages, built-in dev tools and optional local AI.">
-<meta name="twitter:image" content="https://obuntu.dev/img/og-card.png">
-<meta name="twitter:image:alt" content="Obuntu desktop running Hyprland, Quickshell, bottom dock, Thunar and Foot">
+<meta name="twitter:title" content="Obuntu desktop: Hyprland tiling, launcher and 27 themes">
+<meta name="twitter:description" content="See the Obuntu desktop: tiling windows, a launcher for everything, drop-down settings, a dock and 27 themes, built on Ubuntu 26.04 LTS.">
+<meta name="twitter:image" content="https://obuntu.dev/img/cards/desktop.jpg">
+<meta name="twitter:image:alt" content="Obuntu desktop: Hyprland tiling, launcher and 27 themes">
 <link rel="stylesheet" href="../fonts/fonts.css">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light">
 <link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../skin.css">
+<link rel="stylesheet" href="../design.css">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@type": "WebPage",
   "name": "Desktop & Workflow | Obuntu",
   "url": "https://obuntu.dev/desktop/",
-  "description": "The Obuntu desktop: Hyprland tiling, 36px obsidian dock, 25 live themes, Flea file manager with Tailscale shares, drop-in AppImages, built-in dev tools and optional local AI.",
+  "description": "The Obuntu desktop: Hyprland tiling, 36px obsidian dock, 27 themes, Flea file manager with Tailscale shares, drop-in AppImages, built-in dev tools and optional local AI.",
   "isPartOf": { "@type": "WebSite", "name": "Obuntu", "url": "https://obuntu.dev/" },
   "breadcrumb": {
     "@type": "BreadcrumbList",
@@ -53,31 +56,17 @@
 </head>
 <body>
 
-<div class="nav-wrap">
-  <div class="wrap">
-    <nav class="nav" aria-label="Main">
-      <a class="word" href="../"><span class="vh">Obuntu</span><span class="lockup" aria-hidden="true"><svg class="mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>buntu</span></a>
-      <div class="nav-right">
-        <ul>
-          <li><a href="./" aria-current="page">Desktop</a></li>
-          <li><a href="../security/">Security</a></li>
-          <li><a href="../enterprise/">Enterprise</a></li>
-          <li class="opt-sm"><a href="../status/">Status</a></li>
-          <li><a href="../download/">Download</a></li>
-          <li class="opt"><a href="../share/">Share</a></li>
-          <li class="opt"><a href="https://github.com/obuntu-os/obuntu">GitHub</a></li>
-          <li><a class="nav-cta" href="../try/?boot=1">Try live</a></li>
-        </ul>
-      </div>
-    </nav>
-  </div>
-</div>
+<nav class="top" aria-label="Main"><div class="top-in">
+  <a class="brand" href="../" aria-label="Obuntu home"><svg viewBox="8 8 48 48" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" pathLength="100" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect x="38.5" y="11.5" width="14" height="14" rx="3.5" fill="#c8f560"/></svg><span aria-hidden="true">buntu</span></a>
+  <button class="menu" type="button" aria-expanded="false" aria-controls="site-links" aria-label="Menu"><i aria-hidden="true"></i></button>
+  <div class="links" id="site-links"><a href="../desktop/" aria-current="page">Desktop</a><a href="../ai/">AI</a><a href="../security/">Security</a><a href="../enterprise/">Enterprise</a><a href="../status/">Status</a><a href="../try/">Try it</a><a class="get" href="../download/">Download</a></div>
+</div></nav>
 
 <div class="wrap">
   <header class="page-head">
     <p class="eyebrow">Obuntu Desktop &amp; Workflow</p>
-    <h1>The Obuntu desktop.</h1>
-    <p class="lede">Fast, clean and built for daily work. We strip and APT-pin out GNOME and XFCE desktop sessions. You get Hyprland, a 36px dock, 25 live themes, Tailscale file browsing, drop-in AppImages, dev tools and optional local AI.</p>
+    <h1>A desktop that keeps up with you</h1>
+    <p class="lede">Light on memory, quick to respond, and tidy without any effort from you. This is our own desktop, built with Hyprland on top of Ubuntu.</p>
     <div class="page-actions">
       <a class="btn" href="../download/#try-native">Try Obuntu native</a>
       <a class="btn btn-ghost" href="../try/?boot=1">Boot Obuntu in browser</a>
@@ -185,7 +174,7 @@
     <div class="sec-head">
       <div class="sec-head-copy">
         <p class="eyebrow">Live Themes &amp; Custom Artwork <span class="fs-badge fs-vm" data-feature="themes" title="Tested 2026-12-16 in Obuntu test VM (real hardware test pending)">VM tested</span></p>
-        <h2>Twenty-five themes, ten bespoke developer artworks.</h2>
+        <h2>Pick a look and everything follows</h2>
         <p class="intro">Click any signature theme below to preview its real full-resolution wallpaper, animated Hyprland border glow, Quickshell bar, dock, GTK, Foot, Ghostty and Neovim palette switched in one command via <code>obuntu-theme-set</code>.</p>
       </div>
     </div>
@@ -277,7 +266,7 @@
     <div class="sec-head">
       <div class="sec-head-copy">
         <p class="eyebrow">AI Hub, Computer Control &amp; Voice</p>
-        <h2>Optional local AI, wired cleanly into Wayland.</h2>
+        <h2>AI, if you want it</h2>
         <p class="intro">Everything stays on your machine by default. Obuntu's AI tools start on demand; what keeps running (Ollama's server, the OpenWhispr app, hands-free "Hey Obuntu" listening) does so only once you install or turn it on. Hard human overrides guard sensitive actions.</p>
       </div>
     </div>
@@ -342,7 +331,7 @@
     <div class="sec-head">
       <div class="sec-head-copy">
         <p class="eyebrow">Daily Dev Workflow</p>
-        <h2>Dev tools built in from day one.</h2>
+        <h2>Your dev tools are already here</h2>
       </div>
     </div>
     <div class="bento bento-3">
@@ -368,7 +357,7 @@
     <div class="sec-head">
       <div class="sec-head-copy">
         <p class="eyebrow">Keyboard First</p>
-        <h2>Every shortcut, filterable.</h2>
+        <h2>Find any shortcut</h2>
         <p class="intro">Press <kbd>Super</kbd> <kbd>K</kbd> anytime inside Obuntu to read live bindings straight from your config.</p>
       </div>
     </div>
@@ -415,7 +404,7 @@
   <section class="sec">
     <div class="cta-band">
       <div>
-        <h2>Next: see what is locked down underneath.</h2>
+        <h2>Next: see how it’s protected</h2>
         <p>Check the zero-telemetry baseline, Trivy + live USN/KEV scanning and the live browser shell, or see what has been tested on the <a href="../status/">feature status</a> page.</p>
       </div>
       <div class="actions">
