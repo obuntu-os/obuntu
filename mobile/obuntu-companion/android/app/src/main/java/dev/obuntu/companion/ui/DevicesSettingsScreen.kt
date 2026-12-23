@@ -102,7 +102,7 @@ fun DevicesSettingsScreen(
         }
 
         Button(onClick = onPairAnother, modifier = Modifier.fillMaxWidth()) {
-            Text("Pair Another Computer")
+            Text("Pair another computer")
         }
 
         if (nativeInfo != null) {
