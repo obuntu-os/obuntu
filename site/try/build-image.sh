@@ -85,7 +85,8 @@ if [ "$DESKTOP" = 1 ]; then
   mkdir -p $R/etc/apt/keyrings
   if [ -f /in/local-repo/obuntu-archive-keyring.gpg ]; then
     cp /in/local-repo/obuntu-archive-keyring.gpg $R/etc/apt/keyrings/obuntu-archive-keyring.gpg
-    printf "Types: deb\nURIs: file:/in/local-repo\nSuites: resolute\nComponents: main\nSigned-By: %s\n" \
+    # copy:, not file: ... apt never copies packages from a file: source into its archive, which is all we unpack below
+    printf "Types: deb\nURIs: copy:/in/local-repo\nSuites: resolute\nComponents: main\nSigned-By: %s\n" \
       $R/etc/apt/keyrings/obuntu-archive-keyring.gpg > $R/etc/apt/sources.list.d/obuntu-upstream.sources
   else
     curl -fsSL "$UPSTREAM_APT/obuntu-archive-keyring.gpg" -o $R/etc/apt/keyrings/obuntu-archive-keyring.gpg
@@ -117,6 +118,9 @@ for deb in sorted(glob.glob(f"{R}/var/cache/apt/archives/*.deb")):
     print("unpacked", pkg)
 PY
 rm -rf $R/var/cache/apt/archives/*.deb $R/var/cache/apt/*.bin
+for p in $EXTRA_PACKAGES; do
+  grep -qx "Package: $p" $R/var/lib/dpkg/status || { echo "ERROR: $p did not get into the image" >&2; exit 1; }
+done
 # Ubuntu 26.04 ships sudo as sudo.ws (or sudo-rs); Ubuntu wires /usr/bin/sudo
 # with alternatives in postinst, which we do not run.
 if [ ! -e $R/usr/bin/sudo ]; then
@@ -157,7 +161,7 @@ echo obuntu > $R/etc/hostname
 printf "127.0.0.1 localhost\n127.0.1.1 obuntu\n::1 localhost ip6-localhost ip6-loopback\n" > $R/etc/hosts
 
 if [ "$DESKTOP" = 1 ]; then
-  sed -i "s#$R/etc/apt/keyrings#/etc/apt/keyrings#" $R/etc/apt/sources.list.d/obuntu-upstream.sources
+  sed -i "s#$R/etc/apt/keyrings#/etc/apt/keyrings#; s#copy:/in/local-repo#$UPSTREAM_APT#" $R/etc/apt/sources.list.d/obuntu-upstream.sources
   cp -a /in/overlay/usr/local/share/. $R/usr/local/share/
   cp -a /in/overlay/etc/fonts/. $R/etc/fonts/ 2>/dev/null || true
   cp -a /in/overlay/etc/xdg/. $R/etc/xdg/ 2>/dev/null || true
@@ -200,9 +204,15 @@ if [ "$DESKTOP" = 1 ]; then
   cp -a $R/usr/share/obuntu/foot/foot.ini $R/home/user/.config/foot/foot.ini
   cp -a $R/usr/share/obuntu/starship/starship.toml $R/home/user/.config/starship.toml
   cp -a $R/usr/share/obuntu/mako/config $R/home/user/.config/mako/config
-  # Use a browser-tuned hyprland.conf that skips non-browser daemons (polkit, hypridle, hardware-init, skills sync)
-  grep -vE "^exec-once = (dbus-update-activation|systemctl --user|/usr/lib/polkit|obuntu-cursor|hypridle|obuntu-clipboard-daemon|obuntu-hardware-init|obuntu-first-boot|obuntu-skills)" \
+  # Only what the first screen needs is started: a browser tab has very little processor time, and
+  # voice, dictation, idle lock and the on-device model would hold up the bar and the dock.
+  awk "!/^exec-once = / || /^exec-once = (foot --server|obuntu-shell-launcher|hyprpaper)\$/" \
     $R/usr/share/obuntu/hypr/hyprland.conf > $R/home/user/.config/hypr/hyprland.conf
+  # Files obuntu-session writes before Hyprland starts. Without them Hyprland shows a red error box.
+  printf "# obuntu-layout: tiling\ngeneral {\n    layout = dwindle\n}\n" > $R/home/user/.config/obuntu/window-layout.conf
+  for f in obuntu/titlebars.conf obuntu/corners.conf hypr/monitors.conf hypr/obuntu-keys.conf; do
+    [ -e $R/home/user/.config/$f ] || echo "# obuntu-try: defaults" > $R/home/user/.config/$f
+  done
   cat > $R/home/user/.config/hypr/keyboard.conf <<CONF
 # obuntu-try: pre-baked keyboard config (sourced by hyprland.conf)
 input {
@@ -245,12 +255,20 @@ mod.PREV_FILE = mod.STATE_DIR / "previous-theme"
 mod.CUR_FILE = mod.STATE_DIR / "current-theme"
 mod.apply_theme("obuntu-obsidian", reload_apps=False)
 PY
+  # The theme was written from outside the image: take the build folder out of the paths, or the wallpaper is not found
+  grep -rlI "$R/" $R/home/user/.config $R/home/user/.local | xargs -r sed -i "s#$R/#/#g"
   printf "[Icon Theme]\nInherits=Obuntu-Cursor-Drop\n" > $R/home/user/.icons/default/index.theme
   for g in gtk-3.0 gtk-4.0; do
     printf "gtk-cursor-theme-name=Obuntu-Cursor-Drop\ngtk-cursor-theme-size=24\n" >> $R/home/user/.config/$g/settings.ini
   done
   printf "\n# Obuntu shell environment\n[ -f /usr/share/obuntu/shell/bashrc.sh ] && source /usr/share/obuntu/shell/bashrc.sh\n" >> $R/home/user/.bashrc
   echo "1.0.0" > $R/home/user/.local/state/obuntu/initialized-version
+fi
+if [ "$DESKTOP" = 1 ]; then
+  # Every settings file the desktop reads must be there
+  for f in $(sed -n "s#^source = ~/#home/user/#p; s#^source = /#/#p" $R/home/user/.config/hypr/hyprland.conf $R/usr/share/obuntu/hypr/windowrules.conf); do
+    [ -e "$R/${f#/}" ] || { echo "ERROR: the desktop reads /${f#/}, which is not in the image" >&2; exit 1; }
+  done
 fi
 chown -R 1000:1000 $R/home/user && chmod 700 $R/home/user
 
