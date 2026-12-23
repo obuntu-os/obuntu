@@ -1,7 +1,7 @@
 /* Obuntu Cross-Origin Isolation Service Worker
  * Enables SharedArrayBuffer (multi-core SMP + zero-copy SHM in unkernel)
  * on static hosts like GitHub Pages that cannot send custom COOP/COEP headers.
- * Leaves same-origin Range fetches (obuntu-desktop.ext4) untouched so chunks
+ * Leaves same-origin Range fetches (obuntu-desktop.erofs) untouched so chunks
  * stream directly from CDN with zero Service Worker overhead.
  */
 if (typeof window === "undefined") {

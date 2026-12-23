@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Build the "try it in your browser" image: genuine Ubuntu 26.04.1 (arm64,
-# Canonical's ubuntu-base) with the Obuntu command-line overlay, packed as an
-# ext4 file system labelled kwroot so unkernel (Linux compiled to WebAssembly)
+# Canonical's ubuntu-base) with the Obuntu command-line overlay, packed as a
+# compressed erofs file system labelled kwroot so unkernel (Linux compiled to WebAssembly)
 # can boot it in a browser tab.
 #
-#   site/try/build-image.sh            -> build/try/obuntu.ext4
-#   DESKTOP=1 site/try/build-image.sh  -> build/try/obuntu-desktop.ext4
+#   site/try/build-image.sh            -> build/try/obuntu.erofs
+#   DESKTOP=1 site/try/build-image.sh  -> build/try/obuntu-desktop.erofs
 #
 # Packages are unpacked with dpkg-deb inside an
 # amd64 Ubuntu container (root, so ownership and setuid bits are right) and
@@ -55,6 +55,16 @@ if [ "$(git -C "$uk" rev-parse HEAD 2>/dev/null || true)" != "$UNKERNEL_COMMIT" 
   git -C "$uk" checkout -q FETCH_HEAD
 fi
 
+# unkernel's own image tools (mkfs.erofs patched to put chosen files first), built from its pinned sources with Zig.
+if [ -z "${ZIG:-}" ] && ! command -v zig >/dev/null 2>&1; then
+  [ -x "$CACHE/zig-venv/bin/python" ] || python3 -m venv "$CACHE/zig-venv"
+  "$CACHE/zig-venv/bin/pip" -q install "ziglang==0.16.0"
+  printf '#!/bin/sh\nexec "%s" -m ziglang "$@"\n' "$CACHE/zig-venv/bin/python" > "$CACHE/zig"
+  chmod +x "$CACHE/zig"
+  export ZIG="$CACHE/zig"
+fi
+EROFS_BIN="$("$uk/guest/tools/erofs-utils.sh" | tail -1)"
+
 LOCAL_REPO_ARGS=()
 if [ -f "$ROOT_DIR/build/apt-repo/dists/resolute/main/binary-arm64/Packages" ] && \
    grep -q "^Package: quickshell$" "$ROOT_DIR/build/apt-repo/dists/resolute/main/binary-arm64/Packages"; then
@@ -67,12 +77,13 @@ docker run --rm --platform linux/amd64 \
   -v "$uk/guest/distro/debian/rootfs:/in/kw:ro" \
   -v "$ROOT_DIR/overlay:/in/overlay:ro" \
   -v "$ROOT_DIR/site/try/guest:/in/guest:ro" \
+  -v "$ROOT_DIR/site/try:/in/try:ro" -v "$EROFS_BIN:/in/erofs:ro" \
   -v "$OUT_DIR:/out" \
   -e EXTRA_PACKAGES="$EXTRA_PACKAGES" -e IMAGE="$IMAGE" -e DESKTOP="$DESKTOP" -e UPSTREAM_APT="$UPSTREAM_APT" \
   -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
   ubuntu:26.04 bash -euo pipefail -c '
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq && apt-get install -y -qq --no-install-recommends e2fsprogs ca-certificates python3 curl $( [ "$DESKTOP" = 1 ] && echo "qemu-user librsvg2-bin" ) >/dev/null
+apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates python3 curl $( [ "$DESKTOP" = 1 ] && echo "qemu-user librsvg2-bin" ) >/dev/null
 
 R=/stage
 mkdir -p $R && tar -xzf /in/base.tar.gz -C $R
@@ -166,6 +177,7 @@ if [ "$DESKTOP" = 1 ]; then
   cp -a /in/overlay/etc/fonts/. $R/etc/fonts/ 2>/dev/null || true
   cp -a /in/overlay/etc/xdg/. $R/etc/xdg/ 2>/dev/null || true
   cp -a /in/overlay/usr/local/bin/. $R/usr/local/bin/
+  python3 /in/try/split-shell.py $R/usr/share/obuntu/quickshell
   # Build the default Obuntu open-tip droplet cursor themes (dark + light)
   if [ -f /in/overlay/usr/local/lib/obuntu/desktop/build-obuntu-cursor.py ]; then
     PYTHONDONTWRITEBYTECODE=1 python3 /in/overlay/usr/local/lib/obuntu/desktop/build-obuntu-cursor.py \
@@ -276,13 +288,11 @@ chown -R 1000:1000 $R/home/user && chmod 700 $R/home/user
 rm -rf $R/usr/share/doc/* $R/usr/share/man/* $R/usr/share/info/* $R/var/lib/apt/lists/*
 find $R/usr/share/locale -mindepth 1 -maxdepth 1 ! -name "en*" -exec rm -rf {} +
 
-kb=$(du -sk $R | cut -f1)
-size=$(( kb * 105 / 100 / 1024 + 64 ))M
-rm -f /out/$IMAGE.ext4
-mke2fs -q -t ext4 -L kwroot -m 0 -O ^has_journal -E root_owner=0:0 -d $R /out/$IMAGE.ext4 $size
-e2fsck -fy /out/$IMAGE.ext4 >/dev/null || true
-resize2fs -M /out/$IMAGE.ext4 >/dev/null 2>&1 || true
-chown $HOST_UID:$HOST_GID /out/$IMAGE.ext4
-ls -la /out/$IMAGE.ext4
+# A compressed, read-only image (unkernel keeps changes in memory on top of it): the browser downloads only the parts
+# it reads. The files a start reads come first, so they arrive as one stream (pack-image.py).
+rm -f /out/$IMAGE.erofs
+python3 /in/try/pack-image.py $R /in/try/first-files.txt /out/$IMAGE.erofs /in/erofs "$(cat $R/usr/lib/kw-distro)" "$(cat $R/usr/lib/kw-image)"
+chown $HOST_UID:$HOST_GID /out/$IMAGE.erofs
+ls -la /out/$IMAGE.erofs
 '
-sha256sum "$OUT_DIR/$IMAGE.ext4" | tee "$OUT_DIR/$IMAGE.ext4.sha256"
+sha256sum "$OUT_DIR/$IMAGE.erofs" | tee "$OUT_DIR/$IMAGE.erofs.sha256"

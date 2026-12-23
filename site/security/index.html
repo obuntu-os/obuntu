@@ -382,9 +382,10 @@ async function boot() {
     term.write("\x1b[2mStarting Ubuntu 26.04.1 in this tab...\x1b[0m\r\n");
     setState("Booting", "busy");
     const distroUrl = location.hostname === "obuntu.dev" || location.hostname.endsWith(".pages.dev")
-      ? "https://assets.obuntu.dev/obuntu-desktop.ext4"
-      : new URL("obuntu-desktop.ext4", base).href;
-    const vm = await uk.createKernel({ distro: distroUrl });
+      ? "https://assets.obuntu.dev/obuntu-desktop.erofs"
+      : new URL("obuntu-desktop.erofs", base).href;
+    // A terminal needs little of the image: read as it goes, without the desktop's part in the background
+    const vm = await uk.createKernel({ distro: await uk.openDistroDisk(distroUrl, { prefetch: false }) });
 
     async function spawn() {
       shell = await vm.spawn(undefined, [], { cols: term.cols, rows: term.rows, term: "xterm-256color" });
