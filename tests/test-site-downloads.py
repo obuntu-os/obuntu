@@ -68,6 +68,13 @@ class SiteDownloads(unittest.TestCase):
         self.assertEqual((ROOT / "site" / name).read_text(), f"google-site-verification: {name}")
         self.assertIn(name, (ROOT / "scripts/build-site.sh").read_text())
 
+    def test_licence_is_named_as_in_the_licence_file(self):
+        """Obuntu itself is MITNC-1.0, which is not plain MIT and does not meet the open source definition."""
+        self.assertIn("MITNC-1.0", (ROOT / "LICENSE").read_text()[:200])
+        for page in [ROOT / "README.md", ROOT / "site/404.html", *(ROOT / "site").glob("**/index.html")]:
+            text = page.read_text()
+            self.assertNotRegex(text, r"(?i)obuntu is (free and )?open source|MIT Licen[cs]e\b", page)
+
     def test_fonts_reach_visitors(self):
         """/fonts/ is cached for a year, so only font files may live there, never the stylesheet that lists them."""
         site = ROOT / "site"

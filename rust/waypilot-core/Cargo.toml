@@ -2,7 +2,7 @@
 name = "waypilot-core"
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "LicenseRef-MITNC-1.0"
 description = "Zero-unsafe native Rust accelerator for Wayland pointer, async pipelined AT-SPI2, dHash, and emergency stop"
 
 [dependencies]
