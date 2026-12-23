@@ -213,6 +213,31 @@ def retry_target(g: Grounding, say: str, detail: str) -> tuple[UIElement, tuple[
     return None
 
 
+_TYPE_STOP = frozenset({"type", "typing", "types", "enter", "entering", "write", "writing", "text", "input", "message"})
+
+
+def type_focus_target(state: ScreenState, say: str) -> UIElement | None:
+    """A `type` with no position while no text field has the keyboard: the field it most likely meant, else None.
+    Measured in the Gym (train, tree on): a chat message typed 13 times went nowhere because nothing was focused.
+    Only accessibility-tree / CDP fields, never a password field, and only when it is unambiguous: the one
+    whose name shares a word with the model's caption, or the only text field in the window."""
+    tree = [e for e in state.elements if e.source in TREE_SOURCES]
+    if any(e.focused and e.editable for e in tree):
+        return None
+    win = _win_rect(state)
+    cands = [e for e in tree if e.editable and not e.sensitive and target_ok(e, win) and _in_rect(e.rect, win)
+             and not (e.role or "").lower().startswith("document")]
+    if not cands:
+        return None
+    want = _words(say) - _TYPE_STOP
+    score = {id(e): len(want & (_words(e.name) - _TYPE_STOP)) for e in cands}
+    best = max(score.values())
+    top = [e for e in cands if score[id(e)] == best]
+    if best > 0 and len(top) == 1:
+        return top[0]
+    return cands[0] if len(cands) == 1 else None
+
+
 def element_log(e: UIElement | None) -> dict[str, Any] | None:
     if e is None:
         return None
