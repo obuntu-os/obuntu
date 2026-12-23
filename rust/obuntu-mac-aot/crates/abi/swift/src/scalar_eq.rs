@@ -92,8 +92,11 @@ const TYPES: &[(&str, Scalar, u8, &str)] = &[
     ("10Foundation8CalendarV", CALENDAR, HASHABLE, "AA"),
     ("SS10FoundationE8EncodingV", Unsigned(8), HASHABLE, "AA"),
     ("7Network6NWPathV6StatusO", Unsigned(1), HASHABLE, "AA"),
+    ("10Foundation6LocaleV6RegionV", TEXT, HASHABLE, "AA"),
+    ("10Foundation6LocaleV12LanguageCodeV", TEXT, HASHABLE, "AA"),
     ("8Dispatch0A12TimeIntervalO", Interval, EQUATABLE, "AA"),
 ];
+const TEXT: Scalar = Described(&["self"]);
 const URL: Scalar = Described(&["absoluteString"]);
 const LOCALE: Scalar = Described(&["localeIdentifier"]);
 const TIME_ZONE: Scalar = Described(&["name"]);

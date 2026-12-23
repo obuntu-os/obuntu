@@ -217,7 +217,7 @@ pub fn bridge(object: u64, ty: u64, out: u64) -> bool {
         }
         // Mutable ones are values once they are in Swift, so they get a copy of their own.
         let copy = match class {
-            c if c == c"NSURLComponents" => Some("copy"),
+            c if c == c"NSURLComponents" || c == c"NSCalendar" || c == c"NSDateComponents" => Some("copy"),
             c if c == c"NSURLRequest" => Some("mutableCopy"),
             _ => None,
         };
@@ -232,13 +232,15 @@ pub fn bridge(object: u64, ty: u64, out: u64) -> bool {
 }
 
 /// Foundation's Swift structs that hold just the object they are bridged to.
-const OBJECT_BACKED: [(&str, &CStr); 7] = [
+const OBJECT_BACKED: [(&str, &CStr); 9] = [
     ("10Foundation10URLRequestV", c"NSURLRequest"),
     ("10Foundation12URLQueryItemV", c"NSURLQueryItem"),
     ("10Foundation13URLComponentsV", c"NSURLComponents"),
     ("10Foundation8CalendarV", c"NSCalendar"),
     ("10Foundation8TimeZoneV", c"NSTimeZone"),
     ("10Foundation6LocaleV", c"NSLocale"),
+    ("10Foundation14DateComponentsV", c"NSDateComponents"),
+    ("10Foundation12DateIntervalV", c"NSDateInterval"),
     ("10Foundation12CharacterSetV", c"NSCharacterSet"),
 ];
 

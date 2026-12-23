@@ -2193,6 +2193,21 @@ pub fn register_system_classes() {
     add_method(loc, "variantCode", locale_variant_code as *const c_void);
     add_method(loc, "objectForKey:", locale_obj_for_key as *const c_void);
     add_method(loc, "displayNameForKey:value:", locale_display_name as *const c_void);
+    for (sel, f) in [
+        ("localizedStringForLocaleIdentifier:", locale_named::<0> as *const c_void),
+        ("localizedStringForLanguageCode:", locale_named::<1> as *const c_void),
+        ("localizedStringForCountryCode:", locale_named::<2> as *const c_void),
+        ("localizedStringForScriptCode:", locale_named::<3> as *const c_void),
+        ("decimalSeparator", locale_property::<0> as *const c_void),
+        ("groupingSeparator", locale_property::<1> as *const c_void),
+        ("currencySymbol", locale_property::<2> as *const c_void),
+        ("currencyCode", locale_property::<3> as *const c_void),
+        ("usesMetricSystem", locale_is_metric as *const c_void),
+        ("isEqual:", locale_equal as *const c_void),
+    ] {
+        add_method(loc, sel, f);
+    }
+    add_class_method(loc, "componentsFromLocaleIdentifier:", locale_parts as *const c_void);
     let _ = NS_LOCALE_CLS.set(loc as usize);
 
     // NSAutoreleasePool
@@ -2340,7 +2355,7 @@ pub fn current_locale_identifier() -> String {
 }
 
 fn default_env_locale_id() -> String {
-    let env_lang = std::env::var("LANG").unwrap_or_else(|_| "en_US".into());
+    let env_lang = std::env::var("LC_ALL").ok().filter(|l| !l.is_empty()).or_else(|| std::env::var("LANG").ok()).unwrap_or_else(|| "en_US".into());
     let base = env_lang.split('.').next().unwrap_or("en_US");
     if base.is_empty() || base == "C" || base == "POSIX" {
         "en_US".into()
@@ -2463,18 +2478,19 @@ extern "C" fn locale_init_with_id(obj: *mut c_void, _sel: *const c_char, ident: 
     obj
 }
 extern "C" fn locale_preferred_langs(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
-    let s = nsstring_from_str("en-US");
-    let arr = nsarray_from_vec(vec![s]);
-    objc_release(s);
+    // `LANGUAGE` lists several, most wanted first.
+    let listed = std::env::var("LANGUAGE").unwrap_or_default();
+    let mut languages: Vec<String> = listed.split(':').filter(|l| !l.is_empty() && *l != "C").map(|l| l.replace('_', "-")).collect();
+    languages.push(current_locale_identifier().replace('_', "-"));
+    let mut seen = std::collections::HashSet::new();
+    languages.retain(|l| seen.insert(l.clone()));
+    let items: Vec<*mut c_void> = languages.iter().map(|l| nsstring_from_str(l)).collect();
+    let arr = nsarray_from_vec(items.clone());
+    items.into_iter().for_each(|i| objc_release(i));
     arr
 }
 extern "C" fn locale_available_ids(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
-    const IDS: &[&str] = &[
-        "en_US", "en_GB", "en_US_POSIX", "fr_FR", "de_DE", "es_ES", "it_IT", "ja_JP", "ko_KR",
-        "zh_Hans_CN", "zh_Hant_TW", "pt_BR", "nl_NL", "ru_RU", "sv_SE", "pl_PL", "tr_TR",
-        "ar_SA", "he_IL", "hi_IN",
-    ];
-    let items: Vec<*mut c_void> = IDS.iter().map(|s| nsstring_from_str(s)).collect();
+    let items: Vec<*mut c_void> = crate::icu::locales().iter().map(|s| nsstring_from_str(s)).collect();
     let arr = nsarray_from_vec(items.clone());
     for p in items {
         objc_release(p);
@@ -2514,6 +2530,9 @@ extern "C" fn locale_obj_for_key(obj: *const c_void, _sel: *const c_char, key: *
     let data = locale_snapshot(obj);
     let k = nsstring_to_string(key).unwrap_or_default();
     let country = data.country_code.as_deref().unwrap_or("");
+    use crate::icu::number;
+    const CURRENCY_STYLE: i32 = 2;
+    let numbers = || crate::icu::NumberFormat::new(CURRENCY_STYLE, &data.identifier);
     match k.as_str() {
         "kCFLocaleIdentifierKey" | "NSLocaleIdentifier" => nsstring_from_str(&data.identifier),
         "kCFLocaleLanguageCodeKey" | "NSLocaleLanguageCode" => nsstring_from_str(&data.language_code),
@@ -2526,31 +2545,17 @@ extern "C" fn locale_obj_for_key(obj: *const c_void, _sel: *const c_char, key: *
         "kCFLocaleVariantCodeKey" | "NSLocaleVariantCode" => {
             data.variant_code.as_deref().map(nsstring_from_str).unwrap_or(std::ptr::null_mut())
         }
-        "kCFLocaleDecimalSeparatorKey" | "NSLocaleDecimalSeparator" => nsstring_from_str("."),
-        "kCFLocaleGroupingSeparatorKey" | "NSLocaleGroupingSeparator" => nsstring_from_str(","),
-        "kCFLocaleCurrencySymbolKey" | "NSLocaleCurrencySymbol" => {
-            let sym = match country {
-                "GB" => "£",
-                "DE" | "FR" | "ES" | "IT" | "NL" => "€",
-                "JP" | "CN" => "¥",
-                _ => "$",
-            };
-            nsstring_from_str(sym)
-        }
-        "kCFLocaleCurrencyCodeKey" | "NSLocaleCurrencyCode" => {
-            let code = match country {
-                "GB" => "GBP",
-                "DE" | "FR" | "ES" | "IT" | "NL" => "EUR",
-                "JP" => "JPY",
-                "CN" => "CNY",
-                _ => "USD",
-            };
-            nsstring_from_str(code)
-        }
+        "kCFLocaleDecimalSeparatorKey" | "NSLocaleDecimalSeparator" => numbers().symbol(number::DECIMAL_SEPARATOR).as_str().into_ns(),
+        "kCFLocaleGroupingSeparatorKey" | "NSLocaleGroupingSeparator" => numbers().symbol(number::GROUPING_SEPARATOR).as_str().into_ns(),
+        "kCFLocaleCurrencySymbolKey" | "NSLocaleCurrencySymbol" => numbers().symbol(number::CURRENCY).as_str().into_ns(),
+        "kCFLocaleCurrencyCodeKey" | "NSLocaleCurrencyCode" => match country {
+            "" => std::ptr::null_mut(),
+            _ => numbers().text(number::CURRENCY_CODE).as_str().into_ns(),
+        },
         "kCFLocaleMeasurementSystemKey" | "NSLocaleMeasurementSystem" => {
-            nsstring_from_str(if country == "US" { "U.S." } else { "Metric" })
+            ["Metric", "U.S.", "U.K."][crate::icu::measurement_system(&data.identifier).clamp(0, 2) as usize].into_ns()
         }
-        "kCFLocaleUsesMetricSystemKey" | "NSLocaleUsesMetricSystem" => nsnumber_bool(country != "US"),
+        "kCFLocaleUsesMetricSystemKey" | "NSLocaleUsesMetricSystem" => nsnumber_bool(crate::icu::measurement_system(&data.identifier) != 1),
         "kCFLocaleCalendarKey" | "NSLocaleCalendar" => {
             let cal_cls = crate::payload::get_class("NSCalendar") as *mut c_void;
             if cal_cls.is_null() {
@@ -2569,52 +2574,66 @@ extern "C" fn locale_obj_for_key(obj: *const c_void, _sel: *const c_char, key: *
     }
 }
 extern "C" fn locale_display_name(
-    _obj: *const c_void,
+    obj: *const c_void,
     _sel: *const c_char,
     key: *const c_void,
     val: *const c_void,
 ) -> *mut c_void {
+    use crate::icu::{locale_name, Part};
     let Some(v) = nsstring_to_string(val) else { return std::ptr::null_mut() };
-    let k = nsstring_to_string(key).unwrap_or_default();
-    let mapped = match k.as_str() {
-        "kCFLocaleLanguageCodeKey" | "NSLocaleLanguageCode" => match v.to_ascii_lowercase().as_str() {
-            "en" => Some("English"),
-            "fr" => Some("French"),
-            "de" => Some("German"),
-            "es" => Some("Spanish"),
-            "it" => Some("Italian"),
-            "ja" => Some("Japanese"),
-            "ko" => Some("Korean"),
-            "zh" => Some("Chinese"),
-            "pt" => Some("Portuguese"),
-            "nl" => Some("Dutch"),
-            "ru" => Some("Russian"),
-            _ => None,
-        },
-        "kCFLocaleCountryCodeKey" | "NSLocaleCountryCode" => match v.to_ascii_uppercase().as_str() {
-            "US" => Some("United States"),
-            "GB" => Some("United Kingdom"),
-            "FR" => Some("France"),
-            "DE" => Some("Germany"),
-            "ES" => Some("Spain"),
-            "IT" => Some("Italy"),
-            "JP" => Some("Japan"),
-            "KR" => Some("South Korea"),
-            "CN" => Some("China"),
-            "TW" => Some("Taiwan"),
-            "BR" => Some("Brazil"),
-            _ => None,
-        },
-        "kCFLocaleScriptCodeKey" | "NSLocaleScriptCode" => match v.as_str() {
-            "Hans" => Some("Simplified"),
-            "Hant" => Some("Traditional"),
-            "Latn" => Some("Latin"),
-            _ => None,
-        },
-        _ => None,
+    let own = locale_snapshot(obj).identifier;
+    let name = match nsstring_to_string(key).unwrap_or_default().as_str() {
+        "kCFLocaleIdentifierKey" | "NSLocaleIdentifier" => locale_name(Part::All, &v, &own),
+        "kCFLocaleLanguageCodeKey" | "NSLocaleLanguageCode" => locale_name(Part::Language, &v, &own),
+        "kCFLocaleCountryCodeKey" | "NSLocaleCountryCode" => locale_name(Part::Region, &format!("und_{v}"), &own),
+        // The name of the script is what the name of an unknown language in it is.
+        "kCFLocaleScriptCodeKey" | "NSLocaleScriptCode" => locale_name(Part::Script, &format!("und_{v}"), &own),
+        _ => String::new(),
     };
-    nsstring_from_str(mapped.unwrap_or(&v))
+    // What has no name comes back as itself.
+    if name.is_empty() || name == v { std::ptr::null_mut() } else { nsstring_from_str(&name) }
 }
+/// `-localizedStringForLanguageCode:` and the like: the display name for that key.
+extern "C" fn locale_named<const KEY: usize>(obj: *const c_void, sel: *const c_char, val: *const c_void) -> *mut c_void {
+    let key = nsstring_from_str(["NSLocaleIdentifier", "NSLocaleLanguageCode", "NSLocaleCountryCode", "NSLocaleScriptCode"][KEY]);
+    let name = locale_display_name(obj, sel, key, val);
+    objc_release(key);
+    name
+}
+/// `-decimalSeparator` and the like: the locale's object for that key.
+extern "C" fn locale_property<const KEY: usize>(obj: *const c_void, sel: *const c_char) -> *mut c_void {
+    let key = nsstring_from_str(["NSLocaleDecimalSeparator", "NSLocaleGroupingSeparator", "NSLocaleCurrencySymbol", "NSLocaleCurrencyCode"][KEY]);
+    let value = locale_obj_for_key(obj, sel, key);
+    objc_release(key);
+    value
+}
+extern "C" fn locale_is_metric(obj: *const c_void, _sel: *const c_char) -> bool {
+    crate::icu::measurement_system(&locale_snapshot(obj).identifier) != 1
+}
+extern "C" fn locale_equal(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> bool {
+    obj == other || obuntu_abi_objc::runtime::objc_opt_isKindOfClass(other, *NS_LOCALE_CLS.get().unwrap() as *const ObjcClass) && locale_snapshot(obj).identifier == locale_snapshot(other).identifier
+}
+/// The parts of an identifier, by locale key.
+extern "C" fn locale_parts(_: *const c_void, _sel: *const c_char, ident: *const c_void) -> *mut c_void {
+    let d = parse_locale_identifier(&nsstring_to_string(ident).unwrap_or_default());
+    let parts = [
+        ("kCFLocaleLanguageCodeKey", Some(d.language_code)),
+        ("kCFLocaleScriptCodeKey", d.script_code),
+        ("kCFLocaleCountryCodeKey", d.country_code),
+        ("kCFLocaleVariantCodeKey", d.variant_code),
+    ];
+    let pairs = parts.into_iter().filter_map(|(k, v)| Some((nsstring_from_str(k), nsstring_from_str(&v?)))).collect();
+    crate::collections::nsdict_from_pairs(pairs)
+}
+trait IntoNs {
+    fn into_ns(self) -> *mut c_void;
+}
+impl IntoNs for &str {
+    fn into_ns(self) -> *mut c_void {
+        nsstring_from_str(self)
+    }
+}
+
 extern "C" fn pool_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     let tok = obuntu_abi_objc::runtime::objc_autoreleasePoolPush() as usize;
     if let Some(p) = unsafe { crate::payload::payload_init_if_null::<AutoPoolData>(obj) } {

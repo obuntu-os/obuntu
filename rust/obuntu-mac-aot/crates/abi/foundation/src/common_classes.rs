@@ -3,8 +3,8 @@
 //! `NSRegularExpression`, `NSScanner`, and `NSTask`.
 
 use crate::payload::{add_class_method, add_method, define_class, get_class};
-use crate::strings::{nsstring_from_str, nsstring_to_string};
-use crate::values::{nsdata_from_bytes, nsnumber_double, nsnumber_to_val, NumberVal};
+use crate::strings::nsstring_to_string;
+use crate::values::nsdata_from_bytes;
 use obuntu_abi_objc::runtime::{objc_alloc_init, objc_msgSend, ObjcClass};
 
 fn alloc_of(name: &str) -> *mut c_void {
@@ -40,27 +40,6 @@ fn common() -> &'static Mutex<CommonStore> {
 
 extern "C" fn url_cache_shared(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     *SHARED_URL_CACHE.get_or_init(|| alloc_of("NSURLCache") as usize) as *mut c_void
-}
-
-// --- NSNumberFormatter ---
-
-extern "C" fn numfmt_string_from_num(_: *mut c_void, _: *const c_char, num: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let s = match nsnumber_to_val(num as *const c_void) {
-        Some(NumberVal::Int(v)) => format!("{v}"),
-        Some(NumberVal::UInt(v)) => format!("{v}"),
-        Some(NumberVal::Double(v)) => if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") },
-        Some(NumberVal::Bool(b)) => if b { "1".into() } else { "0".into() },
-        None => "0".into(),
-    };
-    nsstring_from_str(&s)
-}
-
-extern "C" fn numfmt_num_from_str(_: *mut c_void, _: *const c_char, s: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let Some(txt) = nsstring_to_string(s as *const c_void) else { return std::ptr::null_mut(); };
-    match txt.trim().parse::<f64>() {
-        Ok(v) => nsnumber_double(v),
-        Err(_) => std::ptr::null_mut(),
-    }
 }
 
 // --- NSPipe / NSFileHandle ---
@@ -212,9 +191,6 @@ pub fn register_common_classes() {
     add_method(ucache, "initWithMemoryCapacity:diskCapacity:diskPath:", common_noop as *const c_void);
     add_method(ucache, "removeAllCachedResponses", common_noop as *const c_void);
 
-    let nfmt = register_class("NSNumberFormatter", ns_obj);
-    add_method(nfmt, "stringFromNumber:", numfmt_string_from_num as *const c_void);
-    add_method(nfmt, "numberFromString:", numfmt_num_from_str as *const c_void);
 
     let pipe_cls = register_class("NSPipe", ns_obj);
     add_class_method(pipe_cls, "pipe", pipe_new as *const c_void);

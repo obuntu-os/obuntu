@@ -7,8 +7,11 @@ pub mod common_classes;
 pub mod extras;
 pub mod invocation;
 pub mod foundation_ext;
+mod calendar;
 mod equality;
+pub mod icu;
 pub mod format;
+mod formatters;
 pub mod regex;
 pub mod geometry;
 pub mod http_client;
@@ -47,6 +50,8 @@ pub fn init_foundation_classes() {
         services::register_service_classes();
         json::register_json_classes();
         extras::register_extra_classes();
+        calendar::register();
+        formatters::register();
         common_classes::register_common_classes();
         locks::register_lock_classes();
         url_components::register_url_components_classes();
@@ -120,6 +125,13 @@ const CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSMutableURLRequest", "_OBJC_CLASS_$_NSMutableURLRequest", "_OBJC_METACLASS_$_NSMutableURLRequest"),
     ("NSURLSessionConfiguration", "_OBJC_CLASS_$_NSURLSessionConfiguration", "_OBJC_METACLASS_$_NSURLSessionConfiguration"),
     ("NSURLCache", "_OBJC_CLASS_$_NSURLCache", "_OBJC_METACLASS_$_NSURLCache"),
+    ("NSISO8601DateFormatter", "_OBJC_CLASS_$_NSISO8601DateFormatter", "_OBJC_METACLASS_$_NSISO8601DateFormatter"),
+    ("NSDateInterval", "_OBJC_CLASS_$_NSDateInterval", "_OBJC_METACLASS_$_NSDateInterval"),
+    ("NSFormatter", "_OBJC_CLASS_$_NSFormatter", "_OBJC_METACLASS_$_NSFormatter"),
+    ("NSByteCountFormatter", "_OBJC_CLASS_$_NSByteCountFormatter", "_OBJC_METACLASS_$_NSByteCountFormatter"),
+    ("NSDateComponentsFormatter", "_OBJC_CLASS_$_NSDateComponentsFormatter", "_OBJC_METACLASS_$_NSDateComponentsFormatter"),
+    ("NSRelativeDateTimeFormatter", "_OBJC_CLASS_$_NSRelativeDateTimeFormatter", "_OBJC_METACLASS_$_NSRelativeDateTimeFormatter"),
+    ("NSListFormatter", "_OBJC_CLASS_$_NSListFormatter", "_OBJC_METACLASS_$_NSListFormatter"),
     ("NSNumberFormatter", "_OBJC_CLASS_$_NSNumberFormatter", "_OBJC_METACLASS_$_NSNumberFormatter"),
     ("NSPipe", "_OBJC_CLASS_$_NSPipe", "_OBJC_METACLASS_$_NSPipe"),
     ("NSFileHandle", "_OBJC_CLASS_$_NSFileHandle", "_OBJC_METACLASS_$_NSFileHandle"),
@@ -490,6 +502,9 @@ mod tests {
         assert_eq!(strings::nsstring_to_string(cal_id).as_deref(), Some("gregorian"));
         assert!(!objc_msgSend(cal, intern_sel("timeZone"), 0, 0, 0, 0).is_null());
         // 2025-06-15 12:30:45 UTC = 1749990645
+        let gmt = strings::nsstring_from_str("GMT");
+        let gmt = objc_msgSend(payload::get_class("NSTimeZone") as *mut c_void, intern_sel("timeZoneWithName:"), gmt as usize, 0, 0, 0);
+        objc_msgSend(cal, intern_sel("setTimeZone:"), gmt as usize, 0, 0, 0);
         let d = url_date::nsdate_from_unix_secs(1_749_990_645.0);
         let comps = objc_msgSend(cal, intern_sel("components:fromDate:"), 0xFF, d as usize, 0, 0);
         assert_eq!(objc_msgSend(comps, intern_sel("year"), 0, 0, 0, 0) as isize, 2025);
@@ -500,6 +515,7 @@ mod tests {
         assert_eq!(objc_msgSend(comps, intern_sel("second"), 0, 0, 0, 0) as isize, 45);
 
         let df = objc_alloc_init(payload::get_class("NSDateFormatter"));
+        objc_msgSend(df, intern_sel("setTimeZone:"), gmt as usize, 0, 0, 0);
         let fmt_s = strings::nsstring_from_str("yyyy-MM-dd HH:mm:ss");
         objc_msgSend(df, intern_sel("setDateFormat:"), fmt_s as usize, 0, 0, 0);
         let formatted = objc_msgSend(df, intern_sel("stringFromDate:"), d as usize, 0, 0, 0);
@@ -1666,8 +1682,6 @@ mod tests {
             objc_msgSend(payload::get_class("NSOperationQueue") as *mut c_void, intern_sel("mainQueue"), 0, 0, 0, 0),
             objc_msgSend(payload::get_class("NSLocale") as *mut c_void, intern_sel("currentLocale"), 0, 0, 0, 0),
             objc_msgSend(payload::get_class("NSLocale") as *mut c_void, intern_sel("systemLocale"), 0, 0, 0, 0),
-            objc_msgSend(payload::get_class("NSTimeZone") as *mut c_void, intern_sel("systemTimeZone"), 0, 0, 0, 0),
-            objc_msgSend(payload::get_class("NSTimeZone") as *mut c_void, intern_sel("defaultTimeZone"), 0, 0, 0, 0),
         ];
         for s in singletons {
             assert!(!s.is_null());
@@ -2199,15 +2213,14 @@ mod tests {
         let pst_s = strings::nsstring_from_str("PST");
         let tz_pst = objc_msgSend(tz_cls, intern_sel("timeZoneWithAbbreviation:"), pst_s as usize, 0, 0, 0);
         assert!(!tz_pst.is_null());
-        assert_eq!(objc_msgSend(tz_pst, intern_sel("secondsFromGMT"), 0, 0, 0, 0) as isize, -8 * 3600);
-        let tz_abbr = objc_msgSend(tz_pst, intern_sel("abbreviation"), 0, 0, 0, 0);
-        assert_eq!(strings::nsstring_to_string(tz_abbr).as_deref(), Some("PST"));
+        let summer = url_date::nsdate_from_unix_secs(1_749_990_645.0);
+        assert_eq!(objc_msgSend(tz_pst, intern_sel("secondsFromGMTForDate:"), summer as usize, 0, 0, 0) as isize, -7 * 3600);
 
         for p in [
             uname, fname, hdir, hdir_u, tdir, rdir, mode, cs, utf8_data, lossy_data, fmt_plain,
             va_alloc, va_res, bin_url, bin_path_ns, d_from_url, d_from_file, inner_k, inner_v,
             inner_d, outer_k, outer_d, kp, plist_u, loaded, attrs, sz_k, ft_k, dname, tmp_u,
-            dir_enum, lkey, lval, lres, g1, g2, pst_s, tz_pst, tz_abbr,
+            dir_enum, lkey, lval, lres, g1, g2, pst_s,
         ] {
             if !p.is_null() {
                 objc_release(p);

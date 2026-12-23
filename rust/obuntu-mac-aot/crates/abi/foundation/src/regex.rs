@@ -6,7 +6,7 @@ use crate::payload::{add_class_method, add_method, define_class, get_class};
 use crate::strings::{nsstring_from_str, nsstring_to_string, NSRange};
 use obuntu_abi_objc::runtime::{objc_alloc_init, ObjcClass};
 use std::collections::HashMap;
-use std::ffi::{c_char, c_void, CString};
+use std::ffi::{c_char, c_void};
 use std::sync::{Mutex, OnceLock};
 
 type UOpen = unsafe extern "C" fn(*const u16, i32, u32, *mut [u8; 72], *mut i32) -> *mut c_void;
@@ -31,33 +31,7 @@ struct Icu {
 fn icu() -> Option<&'static Icu> {
     static ICU: OnceLock<Option<Icu>> = OnceLock::new();
     ICU.get_or_init(|| {
-        extern "C" {
-            fn dlopen(name: *const c_char, flags: i32) -> *mut c_void;
-            fn dlsym(h: *mut c_void, name: *const c_char) -> *mut c_void;
-        }
-        let mut handle = std::ptr::null_mut();
-        let mut version = String::new();
-        for v in (60..=90).rev() {
-            let lib = CString::new(format!("libicui18n.so.{v}")).unwrap();
-            handle = unsafe { dlopen(lib.as_ptr(), 2) };
-            if !handle.is_null() {
-                version = format!("_{v}");
-                break;
-            }
-        }
-        if handle.is_null() {
-            return None;
-        }
-        let sym = |n: &str| -> Option<usize> {
-            for name in [format!("{n}{version}"), n.to_owned()] {
-                let c = CString::new(name).ok()?;
-                let p = unsafe { dlsym(handle, c.as_ptr()) };
-                if !p.is_null() {
-                    return Some(p as usize);
-                }
-            }
-            None
-        };
+        use crate::icu::symbol as sym;
         unsafe {
             Some(Icu {
                 open: std::mem::transmute::<usize, UOpen>(sym("uregex_open")?),

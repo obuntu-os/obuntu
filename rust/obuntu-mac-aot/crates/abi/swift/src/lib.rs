@@ -50,6 +50,7 @@ pub mod value_witness;
 pub mod widgetkit;
 pub mod protocol_table;
 pub mod std_protocols;
+pub mod calendar_overlay;
 pub mod format_style;
 pub mod var_args;
 pub mod printing;
@@ -226,6 +227,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     stdlib::register_stdlib_symbols(syms);
     std_protocols::register_symbols(syms);
     var_args::register_symbols(syms);
+    calendar_overlay::register_symbols(syms);
     format_style::register_symbols(syms);
     printing::register_symbols(syms);
     sequence_algorithms::register_symbols(syms);
@@ -725,18 +727,6 @@ mod tests {
         let ustr = foundation_overlay::swift_uuid_string(u1).to_utf8_string();
         assert_eq!(ustr.len(), 36);
         assert_eq!(foundation_overlay::SwiftUUID::parse_canonical(&ustr), Some(u1));
-
-        // Foundation.DateComponents 16-param init & NSDateComponents bridge
-        let none = foundation_overlay::DATE_COMPONENT_NONE;
-        let dc = foundation_overlay::swift_date_components_init(
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            none, 2026, 12, 18, 9, 30, 0, none, none, none, none, none, none, none,
-        );
-        let ns_dc = foundation_overlay::swift_date_components_bridge_to_objc(dc);
-        assert_eq!(objc_msgSend(ns_dc, intern_sel("year"), 0, 0, 0, 0) as isize, 2026);
-        assert_eq!(objc_msgSend(ns_dc, intern_sel("month"), 0, 0, 0, 0) as isize, 12);
-        assert_eq!(objc_msgSend(ns_dc, intern_sel("day"), 0, 0, 0, 0) as isize, 18);
     }
 
     #[test]

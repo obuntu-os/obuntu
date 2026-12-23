@@ -6,7 +6,6 @@
 
 use crate::collections::{nsarray_from_vec, nsarray_to_vec, ArrayPayload};
 use crate::payload::{define_class, get_class, override_class_method as add_class_method, override_method as add_method, payload_ref};
-use crate::props::{load, store, Kind};
 use crate::strings::{nsstring_from_str, nsstring_to_string};
 use crate::url_date::nsurl_to_path;
 use crate::values::{nsdata_from_bytes, nsdata_to_vec, nsnumber_int, DataPayload};
@@ -796,71 +795,6 @@ extern "C" fn locale_calendar_id(obj: *mut c_void, _: *const c_char) -> *mut c_v
     objc_autorelease(nsstring_from_str(&calendar_for_locale(&id)))
 }
 
-/// CLDR first day of the week by region (1 = Sunday, 2 = Monday, 6 = Friday, 7 = Saturday).
-pub fn first_weekday_for_region(region: &str) -> usize {
-    const SUN: &[&str] = &[
-        "AG", "AS", "BD", "BR", "BS", "BT", "BW", "BZ", "CA", "CN", "CO", "DM", "DO", "ET", "GT", "GU", "HK", "HN", "ID",
-        "IL", "IN", "JM", "JP", "KE", "KH", "KR", "LA", "MH", "MM", "MO", "MT", "MX", "MZ", "NI", "NP", "PA", "PE", "PH",
-        "PK", "PR", "PT", "PY", "SA", "SG", "SV", "TH", "TT", "TW", "UM", "US", "VE", "VI", "WS", "YE", "ZA", "ZW",
-    ];
-    const SAT: &[&str] = &["AE", "AF", "BH", "DJ", "DZ", "EG", "IQ", "IR", "JO", "KW", "LY", "OM", "QA", "SD", "SY"];
-    let r = region.to_ascii_uppercase();
-    if SUN.contains(&r.as_str()) {
-        1
-    } else if SAT.contains(&r.as_str()) {
-        7
-    } else if r == "MV" {
-        6
-    } else {
-        2
-    }
-}
-
-extern "C" fn calendar_first_weekday(obj: *mut c_void, _: *const c_char) -> usize {
-    let stored = load(obj, "firstWeekday");
-    if stored != 0 {
-        return stored as usize;
-    }
-    let loc = calendar_locale(obj, std::ptr::null());
-    let region = nsstring_to_string(send(loc, "countryCode", 0, 0)).unwrap_or_default();
-    first_weekday_for_region(&region)
-}
-
-extern "C" fn calendar_locale(obj: *mut c_void, _: *const c_char) -> *mut c_void {
-    let l = load(obj, "locale") as *mut c_void;
-    if l.is_null() {
-        send(get_class("NSLocale") as *mut c_void, "currentLocale", 0, 0)
-    } else {
-        l
-    }
-}
-
-extern "C" fn calendar_set_locale(obj: *mut c_void, _: *const c_char, loc: *mut c_void) {
-    store(obj, "locale", Kind::Strong, loc as u64);
-}
-
-extern "C" fn calendar_set_first_weekday(obj: *mut c_void, _: *const c_char, day: usize) {
-    store(obj, "firstWeekday", Kind::Int, day.clamp(1, 7) as u64);
-}
-
-extern "C" fn calendar_min_days(obj: *mut c_void, _: *const c_char) -> usize {
-    match load(obj, "minimumDaysInFirstWeek") {
-        0 => {
-            // ISO 8601 regions (Monday-first Europe) need 4 days; others count any day.
-            if calendar_first_weekday(obj, std::ptr::null()) == 2 {
-                4
-            } else {
-                1
-            }
-        }
-        v => v as usize,
-    }
-}
-
-extern "C" fn calendar_set_min_days(obj: *mut c_void, _: *const c_char, n: usize) {
-    store(obj, "minimumDaysInFirstWeek", Kind::Int, n.clamp(1, 7) as u64);
-}
-
 // --- NSObject method signatures ---
 
 pub(crate) fn signature_for(cls: *const c_void, sel: *const c_char, instance: bool) -> *mut c_void {
@@ -962,14 +896,6 @@ pub fn register() {
     add_class_method(loc, "lineDirectionForLanguage:", locale_line_direction as *const c_void);
     add_method(loc, "calendarIdentifier", locale_calendar_id as *const c_void);
 
-    let cal = get_class("NSCalendar") as *mut ObjcClass;
-    add_method(cal, "firstWeekday", calendar_first_weekday as *const c_void);
-    add_method(cal, "locale", calendar_locale as *const c_void);
-    add_method(cal, "setLocale:", calendar_set_locale as *const c_void);
-    add_method(cal, "setFirstWeekday:", calendar_set_first_weekday as *const c_void);
-    add_method(cal, "minimumDaysInFirstWeek", calendar_min_days as *const c_void);
-    add_method(cal, "setMinimumDaysInFirstWeek:", calendar_set_min_days as *const c_void);
-
     let obj = get_class("NSObject") as *mut ObjcClass;
     add_method(obj, "methodSignatureForSelector:", obj_method_signature as *const c_void);
     add_class_method(obj, "methodSignatureForSelector:", cls_method_signature as *const c_void);
@@ -1000,9 +926,6 @@ mod tests {
         assert_eq!(character_direction("he-IL"), 2);
         assert_eq!(character_direction("en"), 1);
         assert_eq!(character_direction(""), 0);
-        assert_eq!(first_weekday_for_region("US"), 1);
-        assert_eq!(first_weekday_for_region("GB"), 2);
-        assert_eq!(first_weekday_for_region("EG"), 7);
         assert_eq!(calendar_for_locale("th_TH@calendar=buddhist"), "buddhist");
         assert_eq!(calendar_for_locale("en_US"), "gregorian");
     }
