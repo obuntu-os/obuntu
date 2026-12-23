@@ -389,7 +389,7 @@ class LocalVisionTests(unittest.TestCase):
             o = obs(w=1920, h=1080)
             o.screenshot_path = str(shot)
             r = b.step(b.start("go"), o, policy(mode="local"))
-        return r.actions[0], rec.calls
+        return (r.actions[0] if r.actions else r), rec.calls
 
     def test_cascade_zooms_into_the_native_capture_not_the_small_copy(self):
         from PIL import Image
@@ -434,6 +434,22 @@ class LocalVisionTests(unittest.TestCase):
         for data in ({}, {"choices": []}, {"choices": [{"logprobs": None}]}, self._sure("nothing here")):
             self.assertEqual(local_vlm.point_confidence(data), 0.0)
         self.assertAlmostEqual(local_vlm.point_confidence(self._sure("(12, 7)", 1, 2, p=0.5)), 0.25)
+
+    def test_done_needs_the_text_first_plan_to_agree(self):
+        done = '{"action":"done","text":"All set","say":"Done"}'
+        act, calls = self._zoom(done, done)
+        self.assertEqual((act.done, len(calls)), (True, 2))
+        self.assertEqual([m["role"] for m in calls[1]["payload"]["messages"]], ["system", "user"])
+        self.assertEqual([c["type"] for c in calls[1]["payload"]["messages"][1]["content"]], ["text", "image_url"])
+        # It disagrees: carry on with its step, and aim that click like any other.
+        act, calls = self._zoom(done, '{"action":"click","x":100,"y":100,"say":"Save"}', self._sure("(500, 500)"))
+        self.assertEqual((act.kind, act.x, act.y, len(calls)), ("click", 960, 540, 3))
+        act, _ = self._zoom(done, "no idea")
+        self.assertTrue(act.done)
+
+    def test_other_models_are_not_asked_twice(self):
+        act, calls = self._zoom('{"action":"done","text":"All set","say":"Done"}', model="qwen3-vl-8b")
+        self.assertEqual((act.done, len(calls)), (True, 1))
 
     def test_unreadable_point_keeps_the_planned_click(self):
         act, _ = self._zoom('{"action":"click","x":500,"y":500,"say":"Save"}', "no idea", "no idea")

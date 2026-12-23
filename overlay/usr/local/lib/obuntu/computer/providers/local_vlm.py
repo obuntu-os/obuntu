@@ -193,6 +193,9 @@ class LocalVisionPilot(PilotProvider):
         return True, "ready"
 
     def build_request(self, session: Session, obs: Observation) -> tuple[str, dict[str, Any]]:
+        return self._plan_request(session, obs, picture_first=self._is_obuntu_actor())
+
+    def _plan_request(self, session: Session, obs: Observation, *, picture_first: bool) -> tuple[str, dict[str, Any]]:
         mode = "pixels"
         system = jsonplan.PIXELS_SYSTEM
         if self.coordinate_space == "image":
@@ -211,7 +214,7 @@ class LocalVisionPilot(PilotProvider):
             if self.coordinate_space == "image":
                 body["format"] = "json"  # schema caps x/y at 1000; pixel models need the raw range
             return self.base_url.rstrip("/") + "/api/chat", body
-        if self._is_obuntu_actor():
+        if picture_first:
             # Picture first: more accurate, and the click question that follows finds the picture still in memory.
             return self.base_url.rstrip("/") + "/chat/completions", self._picture_question(
                 f"data:{obs.screenshot_mime};base64,{obs.screenshot_b64}", system + "\n\n" + prompt, 256)
@@ -350,6 +353,19 @@ class LocalVisionPilot(PilotProvider):
             return res  # refinement is best-effort; never lose the Stage-1 action
         return res
 
+    def _confirm_done(self, session: Session, obs: Observation, res: StepResult) -> StepResult:
+        """Picture-first plans aim better but call unfinished tasks done far too often. The text-first plan does that
+        no more than before, so "done" needs both; when it disagrees, its action is the next step."""
+        if not res.done:
+            return res
+        url, body = self._plan_request(session, obs, picture_first=False)
+        try:
+            return self.parse_response(self.transport(url, body, {}, self.timeout), obs)
+        except ProviderUnavailable:
+            raise
+        except ProviderError:
+            return res  # no readable second opinion
+
     def _step(self, session: Session, obs: Observation) -> StepResult:
         if not obs.has_image:
             raise ProviderUnavailable("Local vision model needs a screenshot.")
@@ -358,7 +374,10 @@ class LocalVisionPilot(PilotProvider):
             raise ProviderUnavailable("refusing to send a screenshot to a non-loopback address")
         t0 = time.monotonic()
         res = self.parse_response(self.transport(url, body, {}, self.timeout), obs)
-        if time.monotonic() - t0 > CASCADE_MAX_STEP_S:
+        slow = time.monotonic() - t0 > CASCADE_MAX_STEP_S
+        if self._is_obuntu_actor():
+            res = self._confirm_done(session, obs, res)
+        if slow:
             return res
         if self._is_obuntu_actor() and self._point_again(url, session, obs, res):
             return res
