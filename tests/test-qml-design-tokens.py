@@ -57,6 +57,17 @@ def lint():
                         bad.append((p, i + 1, msg))
     return bad
 
+def missing_wayland_import():
+    """`w.WlrLayershell` without `import Quickshell.Wayland` is silently undefined (no QML error), which once
+    made every Obuntu window anonymous to AI agents. The offscreen smoke tests swap these lines out, so check here."""
+    bad = []
+    for f in sorted(glob.glob(str(QS / "**/*.qml"), recursive=True)):
+        p = pathlib.Path(f)
+        code = "\n".join(line.split("//")[0] for line in p.read_text().split("\n"))
+        if "WlrLayershell" in code and not re.search(r"^import Quickshell\.Wayland\b", code, re.M):
+            bad.append((p, 1, "uses WlrLayershell but does not import Quickshell.Wayland"))
+    return bad
+
 def lum(h):
     h = h.lstrip("#"); r, g, b = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
     f = lambda v: v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
@@ -84,7 +95,7 @@ def tokens_present():
     return [f"Theme.qml is missing `{n}`" for n in need if n not in t]
 
 if __name__ == "__main__":
-    problems = [f"{p.relative_to(ROOT)}:{n}: {m}" for p, n, m in lint()] + themes() + tokens_present()
+    problems = [f"{p.relative_to(ROOT)}:{n}: {m}" for p, n, m in lint() + missing_wayland_import()] + themes() + tokens_present()
     if problems:
         print("Design-token lint failed:")
         for x in problems[:60]: print("  -", x)
