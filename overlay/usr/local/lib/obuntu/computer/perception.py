@@ -295,7 +295,7 @@ def collect_atspi_elements(
         redact_pii=redact_pii,
     )
     if rust_els is not None:
-        return rust_els
+        return fix_device_px(rust_els, active_window)
 
     try:
         import gi  # type: ignore
@@ -480,7 +480,56 @@ def collect_atspi_elements(
     dedup.sort(key=lambda e: (e.rect.y // 24, e.rect.x))
     for idx, el in enumerate(dedup, 1):
         el.id = f"e{idx}"
-    return dedup
+    return fix_device_px(dedup, active_window)
+
+
+def _window_scale(win: dict[str, Any]) -> float:
+    """The scale of the monitor under the window's centre (1.0 when unknown)."""
+    try:
+        from .hypr_ipc import hypr_request
+        cx = int(win.get("x", 0)) + int(win.get("w", 0)) // 2
+        cy = int(win.get("y", 0)) + int(win.get("h", 0)) // 2
+        for m in compact_monitors(hypr_request("monitors", as_json=True) or []):
+            if m["x"] <= cx < m["x"] + m["w"] and m["y"] <= cy < m["y"] + m["h"]:
+                return float(m["scale"] or 1.0)
+    except Exception:
+        pass
+    return 1.0
+
+
+def fix_device_px(els: list[UIElement], win: dict[str, Any], scale: float | None = None) -> list[UIElement]:
+    """Chromium-family browsers and Electron apps on Wayland report page content (the `document web` node and
+    everything in it) in DEVICE pixels relative to the window, while the window position and the browser's own
+    toolbar are logical pixels. On a 1.25-scaled display every page box came out 1.25x too far from the window's
+    corner, so a click on its centre missed (measured: button at (767,467) reported at (913,560)).
+    A page box that runs past the window's own right or bottom edge can only be device pixels: that box and
+    every element inside it are divided by the monitor scale. Nothing changes at scale 1, nor once the
+    browser reports logical pixels (the page box then fits inside the window)."""
+    ww, wh = int(win.get("w", 0) or 0), int(win.get("h", 0) or 0)
+    if ww <= 20 or wh <= 20 or not els:
+        return els
+    docs = [e for e in els if e.role in ("document web", "document") and e.source == "atspi"]
+    if not docs:
+        return els
+    wx, wy = int(win.get("x", 0) or 0), int(win.get("y", 0) or 0)
+    slack = 1.03
+    over = [d for d in docs if (d.rect.x - wx) + d.rect.w > ww * slack or (d.rect.y - wy) + d.rect.h > wh * slack]
+    if not over:
+        return els
+    sc = scale if scale is not None else _window_scale(win)
+    if sc <= 1.01:
+        return els
+    boxes = [(d.rect.x - wx, d.rect.y - wy, d.rect.w, d.rect.h) for d in over]
+    for e in els:
+        if e.source != "atspi":
+            continue
+        rx, ry = e.rect.x - wx, e.rect.y - wy
+        if not any(bx - 2 <= rx and by - 2 <= ry and rx + e.rect.w <= bx + bw + 2 and ry + e.rect.h <= by + bh + 2
+                   for bx, by, bw, bh in boxes):
+            continue        # the browser's own toolbar / tabs: already logical
+        e.rect = Rect(wx + int(round(rx / sc)), wy + int(round(ry / sc)),
+                      max(1, int(round(e.rect.w / sc))), max(1, int(round(e.rect.h / sc))))
+    return els
 
 
 PREFERRED_ATSPI_ACTIONS = ("click", "press", "activate", "jump", "toggle", "open")
