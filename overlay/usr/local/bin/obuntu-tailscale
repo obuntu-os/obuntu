@@ -34,6 +34,10 @@ install_tailscale() {
   echo "Tailscale installed. Authenticate with: sudo tailscale up --operator=$USER"
 }
 
+SELF=/usr/local/bin/obuntu-tailscale
+ts_id() { [[ "$1" =~ ^[A-Za-z0-9]{1,32}$ ]] || { echo "Which account? See: obuntu-tailscale accounts" >&2; exit 2; }; }
+ts_user() { [[ "$1" =~ ^[a-z_][a-z0-9_-]*$ ]] && id "$1" >/dev/null 2>&1 || { echo "Unknown user" >&2; exit 2; }; }
+
 cmd="${1:-menu}"
 shift || true
 
@@ -104,6 +108,49 @@ case "$cmd" in
       dest_arg=(--dest "$1")
     fi
     python3 "$clip_py" receive --staging "$staging" --downloads "$downloads" "${dest_arg[@]}"
+    ;;
+  accounts)                      # JSON list of the accounts signed in on this computer
+    command -v tailscale >/dev/null 2>&1 || { echo "[]"; exit 0; }
+    tailscale switch --list --json 2>/dev/null || echo "[]"
+    ;;
+  switch-account)                # ID: use another signed-in account (one at a time)
+    ts_id "${1:-}"
+    # Tailscale remembers per account who may control it: an account added elsewhere may need the password once
+    tailscale switch "$1" 2>/dev/null || pkexec "$SELF" root-switch-account "$1" "$USER"
+    obuntu_notify "Tailscale" "Switched account"
+    ;;
+  root-switch-account)
+    ts_id "${1:-}"; ts_user "${2:-}"
+    tailscale switch "$1"
+    tailscale set --operator="$2"
+    ;;
+  add-account)                   # sign in with one more account; the others stay signed in
+    exec pkexec "$SELF" root-add-account "$USER"
+    ;;
+  root-add-account)
+    ts_user "${1:-}"
+    # A new sign-in leaves the current network at once. If it is not finished, or the panel's task is cancelled,
+    # go back to the account that was in use instead of leaving this computer disconnected.
+    before="$(tailscale switch --list --json 2>/dev/null | jq -r '.[]? | select(.selected) | .id')" || before=""
+    asker=$PPID
+    tailscale login --operator="$1" --timeout=5m &
+    login=$!
+    while kill -0 "$login" 2>/dev/null; do
+      [[ "$(ps -o ppid= -p $$ | tr -d ' ')" == "$asker" ]] || kill "$login" 2>/dev/null || true
+      sleep 1
+    done
+    if wait "$login"; then exit 0; fi
+    if [[ -n "$before" ]]; then
+      tailscale switch "$before" >/dev/null 2>&1 || true
+      echo "Not signed in. Back on the account you were using." || true
+    fi
+    exit 1
+    ;;
+  remove-account)                # ID [NAME]: forget an account that is not in use
+    ts_id "${1:-}"
+    rc=0; obuntu-form --confirm "Remove this Tailscale account?" "${2:-It} is signed out on this computer. The account itself stays, and you can sign in again." "Remove" || rc=$?
+    (( rc == 0 )) || exit 0
+    tailscale switch remove "$1" 2>/dev/null || pkexec tailscale switch remove "$1"
     ;;
   exit-node)
     command -v tailscale >/dev/null 2>&1 || { echo "Tailscale not installed" >&2; exit 1; }
