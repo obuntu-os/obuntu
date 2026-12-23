@@ -1,9 +1,14 @@
 #!/bin/sh
-# Browser demo only: the first screen. Files and a terminal float over the
-# wallpaper above the dock so the tab opens on a real GUI desktop.
+# Browser demo only: the first screen. The bar and the dock come first, then Files
+# and a terminal: they share a browser tab's little processor time. If the dock
+# never shows up, the windows open anyway.
+i=0
+while [ "$i" -lt 45 ] && ! hyprctl layers 2>/dev/null | grep -q "namespace: obuntu-dock,"; do
+  sleep 1
+  i=$((i + 1))
+done
+foot --app-id=obuntu-welcome bash -l >/dev/null 2>&1 &
 sleep 1
 thunar "$HOME" >/dev/null 2>&1 &
-sleep 1
-foot --app-id=obuntu-welcome bash -l >/dev/null 2>&1 &
 sleep 3
 notify-send -t 45000 -a Obuntu "Welcome to Obuntu" "Click the dock below, or press Super + Space for the menu."
