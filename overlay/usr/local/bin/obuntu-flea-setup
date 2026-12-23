@@ -38,7 +38,10 @@ own_tailnet="${STATE}/flea-own-tailnet.init"
 if flea plugin list 2>/dev/null | awk -F'\t' '$1 == "flea.tailscale" && $4 ~ /rail-section/ { found = 1 } END { exit !found }'; then
   if [[ ! -f "${own_tailnet}" ]]; then
     flea plugin disable obuntu.tailscale >/dev/null 2>&1 || true
+    # Obuntu's list kept machines that are switched off in sight; Flea hides them unless told otherwise
+    flea --ui-state '{"plugins":{"flea.tailscale":{"settings":{"showOffline":true}}}}' >/dev/null 2>&1 || true
     touch "${own_tailnet}"
+    timeout 30 obuntu-connect sync --quiet >/dev/null 2>&1 || true      # and out of Network, where Obuntu had put them too
   fi
 else
   install_plugin "obuntu.tailscale"
