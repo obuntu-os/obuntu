@@ -14,6 +14,7 @@ for page in pages:
     assert f'<script src="{up}design.js"></script>' in head, f"{name}: design.js is not loaded in <head>"
     assert head.index("theme-color") < head.index("design.js"), f"{name}: design.js must come after theme-color"
     assert re.findall(r'<link rel="stylesheet" href="([^"]+)"', head)[-1] == f"{up}design.css", f"{name}: design.css must be the last stylesheet"
+    assert "<footer" not in html or 'about/">About</a>' in html.split("<footer")[1], f"{name}: no About link in the footer"
     if name == "try/index.html":  # has its own bar above the live desktop
         continue
     menu = re.search(r'<nav class="top".*?</nav>', html, re.S)
