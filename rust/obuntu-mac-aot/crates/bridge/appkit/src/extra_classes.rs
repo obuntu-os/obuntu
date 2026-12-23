@@ -1368,17 +1368,8 @@ pub fn register_extra_classes(
     add_method(status_bar, "removeStatusItem:", noop_method as *const c_void);
     add_method(status_bar, "thickness", status_bar_thickness as *const c_void);
 
-extern "C" fn always_true(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    1usize as *mut c_void
-}
 extern "C" fn para_default(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     singleton(&DEFAULT_PARAGRAPH_STYLE, b"NSParagraphStyle\0")
-}
-extern "C" fn layout_new(cls: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    class_createInstance(cls as *const ObjcClass, 0)
-}
-extern "C" fn layout_constraints_visual(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    nsarray_from_vec(Vec::new())
 }
 
     let status_item = reg_class("NSStatusItem", ns_obj);
@@ -1387,14 +1378,6 @@ extern "C" fn layout_constraints_visual(_: *mut c_void, _: *const c_char, _: usi
     add_method(status_item, "setMenu:", status_item_set_menu as *const c_void);
     add_method(status_item, "isVisible", status_item_visible as *const c_void);
     add_method(status_item, "setVisible:", status_item_set_visible as *const c_void);
-
-    let layout_constraint = reg_class("NSLayoutConstraint", ns_obj);
-    add_class_method(layout_constraint, "activateConstraints:", noop_method as *const c_void);
-    add_class_method(layout_constraint, "deactivateConstraints:", noop_method as *const c_void);
-    add_class_method(layout_constraint, "constraintWithItem:attribute:relatedBy:toItem:attribute:multiplier:constant:", layout_new as *const c_void);
-    add_class_method(layout_constraint, "constraintsWithVisualFormat:options:metrics:views:", layout_constraints_visual as *const c_void);
-    add_method(layout_constraint, "setActive:", noop_method as *const c_void);
-    add_method(layout_constraint, "isActive", always_true as *const c_void);
 
     let para_style = reg_class("NSParagraphStyle", ns_obj);
     add_class_method(para_style, "defaultParagraphStyle", para_default as *const c_void);
@@ -1427,7 +1410,6 @@ extern "C" fn layout_constraints_visual(_: *mut c_void, _: *const c_char, _: usi
         ("NSPopover", popover),
         ("NSStatusBar", status_bar),
         ("NSStatusItem", status_item),
-        ("NSLayoutConstraint", layout_constraint),
         ("NSParagraphStyle", para_style),
         ("NSMutableParagraphStyle", mut_para_style),
         ("NSRunningApplication", running_app),

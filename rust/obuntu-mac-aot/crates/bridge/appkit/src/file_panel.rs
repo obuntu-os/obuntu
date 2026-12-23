@@ -464,6 +464,7 @@ mod tests {
 
     #[test]
     fn requests_are_written_as_the_portal_reads_them() {
+        let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
         let r = Request { save: true, title: "Save “it's”".into(), name: "a\\b.png".into(), folder: "/home/é".into(), patterns: vec!["*.png".into()], ..Request::default() };
         assert_eq!(
             r.arguments("t1"),
@@ -502,6 +503,7 @@ GLib.MainLoop().run()
 
     #[test]
     fn panels_ask_the_desktop() {
+        let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
         use std::io::BufRead;
         use std::process::{Command, Stdio};
         crate::init_appkit_classes();

@@ -432,6 +432,7 @@ mod tests {
 
     #[test]
     fn alerts_show_themselves_and_say_what_was_pressed() {
+        let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
         let a = question();
         send(a, "layout", &[]);
         let w = send(a, "window", &[]);
@@ -451,6 +452,7 @@ mod tests {
 
     #[test]
     fn sheets_hold_their_window_and_take_turns() {
+        let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
         crate::init_appkit_classes();
         static SAID: Mutex<Vec<(u8, u64)>> = Mutex::new(Vec::new());
         let parent = crate::window::create_window("parent", 300, 200);

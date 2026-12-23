@@ -25,6 +25,16 @@ fn flipped() -> bool {
     !g.is_null() && asks(g, "isFlipped", &[])
 }
 
+/// Draws with `c` as the current context, for what goes through one, such as paths.
+pub(crate) fn while_current(c: &mut CGContext, flipped: bool, f: impl FnOnce(&mut CGContext)) {
+    let g = class("NSGraphicsContext");
+    let before = send(g, "currentContext", &[]);
+    let own = send(g, "graphicsContextWithCGContext:flipped:", &[c as *mut CGContext as usize, flipped as usize]);
+    send(g, "setCurrentContext:", &[own as usize]);
+    f(c);
+    send(g, "setCurrentContext:", &[before as usize]);
+}
+
 // ---------------------------------------------------------------- NSColor
 
 extern "C" fn color_set(this: Id, _: Sel) {
@@ -888,6 +898,10 @@ extern "C" fn iv_draw(this: Id, _: Sel, _dirty: CGRect) {
     }
     draw_template(image, to, if tint.is_null() { colour(send(class("NSColor"), "labelColor", &[])) } else { colour(tint) });
 }
+extern "C" fn iv_size(this: Id, _: Sel) -> CGSize {
+    let s = image_size(send(this, "image", &[]));
+    if s.width > 0.0 { s } else { CGSize { width: -1.0, height: -1.0 } }
+}
 /// Draws a template image: its shape, in one colour.
 pub(crate) fn draw_template(image: Id, to: CGRect, color: [f32; 4]) {
     if let Some(c) = context() {
@@ -1175,6 +1189,7 @@ pub fn register() {
         ("unlockFocus", im_unlock as P),
     ]);
     methods(class("NSImageView"), &[("drawRect:", iv_draw as P)]);
+    obuntu_abi_foundation::payload::override_method(class("NSImageView") as *mut _, "intrinsicContentSize", iv_size as P);
     obuntu_abi_foundation::props::property(class("NSImageView") as *mut _, "contentTintColor", obuntu_abi_foundation::props::Kind::Strong, None, 0);
 }
 

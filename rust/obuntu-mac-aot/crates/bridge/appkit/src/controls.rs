@@ -33,8 +33,10 @@ fn font(v: &ViewState) -> CTFont {
 fn width(text: &str, font: &CTFont) -> f64 {
     CTLine::new(text, font.clone(), None).measure_width()
 }
-fn line_height(size: f64) -> f64 {
-    (size * 1.25).ceil()
+/// How tall a line is. Apple's system font has these proportions, and its lines are a
+/// little taller at ten points, where its letters are drawn wider.
+pub(crate) fn line_height(size: f64) -> f64 {
+    if size == 10.0 { 13.0 } else { (size * 1.193 - 0.1).ceil() }
 }
 /// The lines `text` takes when none may be wider than `most`: broken at spaces, or inside a
 /// word that is too long by itself.
@@ -61,7 +63,7 @@ pub(crate) fn wrap(text: &str, font: &CTFont, most: f64) -> Vec<String> {
     lines
 }
 /// `text` cut to `most`, with an ellipsis where it was cut.
-fn truncate(text: &str, font: &CTFont, most: f64) -> String {
+pub(crate) fn truncate(text: &str, font: &CTFont, most: f64) -> String {
     if width(text, font) <= most {
         return text.to_owned();
     }
@@ -86,7 +88,20 @@ fn put(c: &mut CGContext, text: &str, font: &CTFont, color: [f32; 4], x: f64, ba
 
 // ---------------------------------------------------------------- NSTextField
 
-const INSET: f64 = 4.0;
+/// How far text is from the edges of a field: a label's are outside what it is lined up by.
+const PLAIN_INSET: f64 = 2.0;
+const BEZEL_INSET: f64 = 6.0;
+fn is_boxed(field: Id) -> bool {
+    number(field, "isBezeled") & 0xff != 0 || number(field, "isBordered") & 0xff != 0
+}
+fn inset(field: Id) -> f64 {
+    if is_boxed(field) { BEZEL_INSET } else { PLAIN_INSET }
+}
+/// `NSControlSize`: regular, small, mini, large, extra large.
+fn by_size(control: Id, sizes: [f64; 5]) -> f64 {
+    sizes[number(control, "controlSize").min(4)]
+}
+const HEIGHTS: [f64; 5] = [24.0, 20.0, 16.0, 28.0, 36.0];
 /// Whether text goes on over more lines: it does unless a field is made to keep to one.
 fn wraps(field: Id) -> bool {
     const BY_WORD: usize = 0;
@@ -110,11 +125,14 @@ extern "C" fn tf_draw(this: Id, _: Sel, _dirty: CGRect) {
     let (Some(v), Some(c)) = (view(this), context()) else { return };
     let b = view_bounds_rect(this as usize);
     let (w, h) = (b.size.width, b.size.height);
-    if number(this, "isBezeled") & 0xff != 0 || number(this, "isBordered") & 0xff != 0 {
+    let (boxed, edge) = (is_boxed(this), inset(this));
+    let round = is_a(this, "NSSearchField");
+    if boxed {
+        let radius = if round { h * 0.5 } else { 5.0 };
         let focused = is_focused(this);
         c.gstate.fill_color = if v.draws_background { v.bg_color } else { semantic("textBackgroundColor") };
-        c.fill_rounded_rect(b, 5.0);
-        outline(c, b, 5.0, if focused { semantic("controlAccentColor") } else { semantic("separatorColor") }, if focused { 2.0 } else { 1.0 });
+        c.fill_rounded_rect(b, radius);
+        outline(c, b, radius, if focused { semantic("controlAccentColor") } else { semantic("separatorColor") }, if focused { 2.0 } else { 1.0 });
     }
     let secure = is_a(this, "NSSecureTextField");
     let mut shown = v.clone();
@@ -127,15 +145,16 @@ extern "C" fn tf_draw(this: Id, _: Sel, _dirty: CGRect) {
         color = semantic("placeholderTextColor");
     }
     let (f, alignment) = (font(&v), number(this, "alignment"));
-    let room = (w - 2.0 * INSET).max(1.0);
+    let before = if round { draw_lens(c, h) } else { edge };
+    let room = (w - before - edge).max(1.0);
     let lines = field_lines(this, &shown, room);
     let step = line_height(v.font_size);
     // One line sits in the middle; more begin at the top.
-    let mut baseline = if lines.len() == 1 { (h * 0.5 + v.font_size * 0.35).max(v.font_size) } else { 2.0 + v.font_size };
-    let mut end = (INSET, baseline);
+    let mut baseline = if lines.len() == 1 { h * 0.5 + v.font_size * 0.35 } else { (if boxed { 4.0 } else { 0.0 }) + step * 0.5 + v.font_size * 0.35 };
+    let mut end = (before, baseline);
     for l in &lines {
         let taken = width(l, &f);
-        let x = INSET + aligned(alignment, room, taken).max(0.0);
+        let x = before + aligned(alignment, room, taken).max(0.0);
         put(c, l, &f, color, x, baseline);
         end = (if v.text.is_empty() { x } else { x + taken }, baseline);
         baseline += step;
@@ -157,12 +176,27 @@ fn outline(c: &mut CGContext, r: CGRect, radius: f64, color: [f32; 4], w: f64) {
     c.gstate.stroke_color = color;
     crate::drawing::stroke(p, w);
 }
+/// A magnifying glass; the text begins after it.
+fn draw_lens(c: &mut CGContext, h: f64) -> f64 {
+    let (r, x) = (h * 0.18, h * 0.48);
+    let ring = CGRect::new(x - r, h * 0.46 - r, 2.0 * r, 2.0 * r);
+    let color = semantic("secondaryLabelColor");
+    outline(c, ring, r, color, 1.2);
+    let p = send(class("NSBezierPath"), "bezierPath", &[]);
+    let at = |d: f64| CGPoint { x: x + d, y: h * 0.46 + d };
+    crate::drawing::add_line(p, &[at(r * 0.7), at(r * 1.7)]);
+    c.gstate.stroke_color = color;
+    crate::drawing::stroke(p, 1.4);
+    x + r * 1.7 + 4.0
+}
+/// The size of a field's frame, with no line of text wider than `most`.
 fn field_size(this: Id, most: f64) -> CGSize {
     let Some(v) = view(this) else { return CGSize::default() };
     let f = font(&v);
     let lines = if wraps(this) { wrap(&v.text, &f, most) } else { vec![v.text.clone()] };
     let widest = lines.iter().map(|l| width(l, &f)).fold(0.0, f64::max);
-    CGSize { width: widest.ceil() + 2.0 * INSET, height: (lines.len() as f64 * line_height(v.font_size)).max(line_height(v.font_size)) + 2.0 }
+    let around = if !is_boxed(this) { 0.0 } else if is_a(this, "NSSearchField") { by_size(this, HEIGHTS) - line_height(v.font_size) } else { 8.0 };
+    CGSize { width: widest.ceil() + 2.0 * inset(this), height: lines.len().max(1) as f64 * line_height(v.font_size) + around }
 }
 fn label(class: Id, s: Id, one_line: bool) -> Id {
     let f = send(send(class, "alloc", &[]), "init", &[]);
@@ -172,6 +206,10 @@ fn label(class: Id, s: Id, one_line: bool) -> Id {
     const BY_CLIPPING: u64 = 2;
     if one_line {
         props::store(f, "lineBreakMode", Kind::Int, BY_CLIPPING);
+    } else {
+        // It wraps rather than hold its window open.
+        const LOW: f32 = 250.0;
+        crate::autolayout::set_resisting(f, 0, LOW);
     }
     send(f, "setStringValue:", &[s as usize]);
     change(f, |v| v.draws_background = false);
@@ -207,7 +245,10 @@ const TOGGLE: usize = 2;
 const CHECKBOX: usize = 3;
 const RADIO: usize = 4;
 const ON_OFF: usize = 6;
-const MARK: f64 = 14.0;
+/// How large the mark of a checkbox is; there is a point around it.
+fn mark_size(this: Id) -> f64 {
+    by_size(this, [14.0, 12.0, 10.0, 16.0, 18.0])
+}
 const GAP: f64 = 6.0;
 
 struct Look {
@@ -246,9 +287,10 @@ extern "C" fn b_draw(this: Id, _: Sel, _dirty: CGRect) {
     let f = font(&l.v);
     let mut text_color = dim(semantic("controlTextColor"));
     if is_mark(l.kind) {
-        let mark = CGRect::new(b.origin.x + 1.0, b.origin.y + (h - MARK) * 0.5, MARK, MARK);
+        let size = mark_size(this);
+        let mark = CGRect::new(b.origin.x + 1.0, b.origin.y + (h - size) * 0.5, size, size);
         draw_mark(c, mark, l.kind, l.v.control_state, dim(accent), pressed);
-        let x = MARK + 1.0 + GAP;
+        let x = size + 1.0 + GAP;
         put(c, &truncate(&l.title, &f, (w - x).max(1.0)), &f, text_color, x, h * 0.5 + l.v.font_size * 0.35);
         return;
     }
@@ -319,7 +361,8 @@ extern "C" fn b_draw(this: Id, _: Sel, _dirty: CGRect) {
     }
 }
 fn draw_mark(c: &mut CGContext, r: CGRect, kind: usize, state: isize, accent: [f32; 4], pressed: bool) {
-    let radius = if kind == RADIO { MARK * 0.5 } else { 3.5 };
+    let size = r.size.width;
+    let radius = if kind == RADIO { size * 0.5 } else { 3.5 };
     let mut fill = if state != 0 { accent } else { semantic("controlColor") };
     if pressed {
         fill[3] = (fill[3] + 0.3).min(1.0);
@@ -329,11 +372,11 @@ fn draw_mark(c: &mut CGContext, r: CGRect, kind: usize, state: isize, accent: [f
     if state == 0 {
         return outline(c, r, radius, semantic("tertiaryLabelColor"), 1.0);
     }
-    let at = |x: f64, y: f64| CGPoint { x: r.origin.x + x * MARK, y: r.origin.y + y * MARK };
+    let at = |x: f64, y: f64| CGPoint { x: r.origin.x + x * size, y: r.origin.y + y * size };
     c.gstate.fill_color = [1.0; 4];
     if kind == RADIO {
         let p = at(0.33, 0.33);
-        return c.fill_rounded_rect(CGRect::new(p.x, p.y, MARK * 0.34, MARK * 0.34), MARK * 0.17);
+        return c.fill_rounded_rect(CGRect::new(p.x, p.y, size * 0.34, size * 0.34), size * 0.17);
     }
     let p = send(class("NSBezierPath"), "bezierPath", &[]);
     let points = if state < 0 { vec![at(0.25, 0.5), at(0.75, 0.5)] } else { vec![at(0.24, 0.53), at(0.43, 0.72), at(0.77, 0.29)] };
@@ -342,16 +385,29 @@ fn draw_mark(c: &mut CGContext, r: CGRect, kind: usize, state: isize, accent: [f
     crate::drawing::stroke(p, 1.8);
 }
 fn button_size(this: Id) -> CGSize {
+    const DISCLOSURE: usize = 5;
+    const SQUARE: usize = 6;
+    const HELP: usize = 9;
     let Some(l) = look(this) else { return CGSize::default() };
     let (text, step) = (width(&l.title, &font(&l.v)).ceil(), line_height(l.v.font_size));
     if is_mark(l.kind) {
-        return CGSize { width: MARK + 1.0 + GAP + text + 2.0, height: step.max(MARK + 2.0) };
+        let mark = mark_size(this) + 2.0;
+        return CGSize { width: if text > 0.0 { mark + GAP + text + 2.0 } else { mark }, height: if text > 0.0 { step.max(mark) } else { mark } };
     }
     let image = image_size(l.image);
     let gap = if image.width > 0.0 && text > 0.0 { GAP } else { 0.0 };
     let stacked = matches!(number(this, "imagePosition"), 4 | 5);
     let (w, h) = if stacked { (text.max(image.width), step + image.height) } else { (text + gap + image.width, step.max(image.height)) };
-    if l.bordered { CGSize { width: w + 24.0, height: h + 6.0 } } else { CGSize { width: w, height: h } }
+    let full = by_size(this, HEIGHTS);
+    match l.v.bezel_style {
+        _ if !l.bordered && text > 0.0 => CGSize { width: w + 4.0, height: h },
+        _ if !l.bordered => image,
+        DISCLOSURE => CGSize { width: 16.0, height: 16.0 },
+        HELP => CGSize { width: full, height: full },
+        SQUARE => CGSize { width: w + 8.0, height: (h + 4.0).max(full - 3.0) },
+        _ if stacked => CGSize { width: w + 26.0, height: (h + 8.0).max(full) },
+        _ => CGSize { width: w + if text > 0.0 { 26.0 } else { 13.0 }, height: full },
+    }
 }
 
 /// The state after a click, for buttons that have one.
@@ -458,20 +514,58 @@ extern "C" fn b_make_radio(class: Id, _: Sel, title: Id, target: Id, action: Sel
 
 // ---------------------------------------------------------------- NSControl
 
-/// The size a control would like.
+/// How far the first line's foot is from the top, and the last's from the bottom.
+pub(crate) fn baselines(o: Id) -> (f64, f64) {
+    let Some(v) = view(o).filter(|_| is_a(o, "NSControl")) else { return (0.0, 0.0) };
+    let (step, h) = (line_height(v.font_size), v.frame.size.height);
+    let drop = v.font_size * 0.35;
+    if h > step * 1.9 && is_a(o, "NSTextField") {
+        let around = if is_boxed(o) { 4.0 } else { 0.0 };
+        return (around + step * 0.5 + drop, around + step * 0.5 - drop);
+    }
+    // Before it is laid out a control has its own height, not the one it was made with.
+    let h = own_size(o, f64::MAX).height;
+    (h * 0.5 + drop, h * 0.5 - drop)
+}
+/// What a view's frame has outside of the edges that it is lined up by: top, left, bottom
+/// and right.
+pub(crate) fn outside(o: Id) -> [f64; 4] {
+    if is_a(o, "NSTextField") && !is_boxed(o) {
+        return [0.0, PLAIN_INSET, 0.0, PLAIN_INSET];
+    }
+    if is_a(o, "NSBox") { crate::indicators::box_outside(o) } else { [0.0; 4] }
+}
+/// How tall a text that wraps is at a width, unless it was told how wide to think it is.
+pub(crate) fn height_for_width(o: Id, w: f64) -> Option<f64> {
+    if w < 2.0 * PLAIN_INSET || !is_a(o, "NSTextField") || f64::from_bits(props::load(o, "preferredMaxLayoutWidth")) > 0.0 || !wraps(o) {
+        return None;
+    }
+    let [_, l, _, r] = outside(o);
+    Some(field_size(o, w + l + r - 2.0 * inset(o)).height)
+}
+
+/// The size of the frame a control would like.
 fn own_size(this: Id, most: f64) -> CGSize {
     if is_a(this, "NSButton") { button_size(this) } else { field_size(this, most) }
 }
+/// The size it is lined up by. A field to type in is as wide as there is room for.
 extern "C" fn c_intrinsic(this: Id, _: Sel) -> CGSize {
     let most = f64::from_bits(props::load(this, "preferredMaxLayoutWidth"));
-    own_size(this, if most > 0.0 { most - 2.0 * INSET } else { f64::MAX })
+    let size = own_size(this, if most > 0.0 { most } else { f64::MAX });
+    let [t, l, b, r] = outside(this);
+    let typed = is_a(this, "NSTextField") && is_boxed(this) && number(this, "isEditable") & 0xff != 0;
+    CGSize { width: if typed { -1.0 } else { size.width - l - r }, height: size.height - t - b }
 }
 extern "C" fn c_fits(this: Id, _: Sel, within: CGSize) -> CGSize {
-    own_size(this, if within.width > 0.0 { (within.width - 2.0 * INSET).max(1.0) } else { f64::MAX })
+    own_size(this, if within.width > 0.0 { (within.width - 2.0 * inset(this)).max(1.0) } else { f64::MAX })
 }
-extern "C" fn c_size_to_fit(this: Id, s: Sel) {
+/// The size `sizeToFit` gives: what the control's class says, which may be the app's.
+extern "C" fn c_size_to_fit(this: Id, _: Sel) {
     let Some(v) = view(this) else { return };
-    set_view_frame(this, CGRect { origin: v.frame.origin, size: c_intrinsic(this, s) });
+    let (w, h) = crate::autolayout::size_of(this);
+    let [t, l, b, r] = outside(this);
+    let size = CGSize { width: if w < 0.0 { own_size(this, f64::MAX).width } else { w + l + r }, height: if h < 0.0 { v.frame.size.height } else { h + t + b } };
+    set_view_frame(this, CGRect { origin: v.frame.origin, size });
 }
 extern "C-unwind" fn c_send_action(this: Id, _: Sel, action: Sel, to: Id) -> bool {
     let app = crate::app::shared_application();
@@ -529,7 +623,6 @@ pub fn register() {
     props::property(control as *mut _, "formatter", Kind::Strong, None, 0);
     replace(control, &[
         ("intrinsicContentSize", c_intrinsic as P),
-        ("fittingSize", c_intrinsic as P),
         ("sizeThatFits:", c_fits as P),
         ("sizeToFit", c_size_to_fit as P),
         ("sendAction:to:", c_send_action as P),
@@ -544,6 +637,12 @@ pub fn register() {
         ("setIntValue:", c_set_int as P),
     ]);
     let field = class("NSTextField");
+    obuntu_abi_foundation::payload::subclass("NSSecureTextField", "NSTextField");
+    let search = obuntu_abi_foundation::payload::subclass("NSSearchField", "NSTextField");
+    for (key, kind, usual) in [("sendsWholeSearchString", Kind::Int, 0), ("sendsSearchStringImmediately", Kind::Int, 0), ("maximumRecents", Kind::Int, 10), ("recentSearches", Kind::Copy, 0), ("recentsAutosaveName", Kind::Copy, 0), ("searchMenuTemplate", Kind::Strong, 0)] {
+        props::property(search as *mut _, key, kind, None, usual);
+    }
+    props::bool_is_properties(search as *mut _, &[("bezeled", true)]);
     props::property(field as *mut _, "maximumNumberOfLines", Kind::Int, None, 0);
     props::property(field as *mut _, "preferredMaxLayoutWidth", Kind::Real, None, 0);
     props::property(field as *mut _, "bezelStyle", Kind::Int, None, 0);
@@ -633,6 +732,6 @@ mod tests {
         assert!(cut.ends_with('…') && width(&cut, &f) <= 60.0);
         let l = send(class("NSTextField"), "wrappingLabelWithString:", &[text("Several words that need more than one line") as usize]);
         let tall = c_fits(l, std::ptr::null(), CGSize { width: 100.0, height: 0.0 });
-        assert!(tall.height > 3.0 * line_height(13.0) && tall.width <= 100.0, "{tall:?}");
+        assert!(tall.height >= 3.0 * line_height(13.0) && tall.width <= 100.0, "{tall:?}");
     }
 }

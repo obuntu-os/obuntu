@@ -240,3 +240,20 @@ pub fn objc_objects_equal(lhs: *mut c_void, rhs: *mut c_void) -> bool {
     (objc_msgSend(lhs, eq_sel, rhs as usize, 0, 0, 0) as usize & 0xff) != 0
 }
 
+
+/// A class with nothing of its own, below one that keeps its state elsewhere.
+pub fn subclass(name: &str, parent: &str) -> *mut c_void {
+    let name = CString::new(name).unwrap();
+    let existing = objc_getClass(name.as_ptr());
+    if !existing.is_null() {
+        return existing as *mut c_void;
+    }
+    let c = objc_allocateClassPair(get_class(parent), name.as_ptr(), 0);
+    objc_registerClassPair(c);
+    c as *mut c_void
+}
+/// The name of an object's class.
+pub fn class_name_of(obj: *const c_void) -> String {
+    let c = object_getClass(obj);
+    if c.is_null() { "?".into() } else { unsafe { std::ffi::CStr::from_ptr(obuntu_abi_objc::runtime::class_getName(c)) }.to_string_lossy().into_owned() }
+}

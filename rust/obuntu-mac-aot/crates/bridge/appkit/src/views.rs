@@ -537,9 +537,10 @@ pub(crate) fn collect_view_subtree(root: usize) -> Vec<usize> {
     }
     let st = store().lock().unwrap();
     let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut stack = vec![root];
     while let Some(vptr) = stack.pop() {
-        if out.len() >= 512 || out.contains(&vptr) {
+        if !seen.insert(vptr) {
             continue;
         }
         out.push(vptr);
@@ -742,6 +743,9 @@ extern "C" fn view_resize_with_old(obj: *mut c_void, _: *const c_char, old_w: f6
     }) else {
         return;
     };
+    if !crate::autolayout::keeps_its_frame(obj) {
+        return;
+    }
     let on = |bit: u32| mask >> bit & 1 != 0;
     let (x, w) = autoresize(frame.origin.x, frame.size.width, now.width - old_w, on(0), on(1), on(2));
     let (y, h) = autoresize(frame.origin.y, frame.size.height, now.height - old_h, on(3), on(4), on(5));
@@ -885,6 +889,7 @@ fn view_add_subview_positioned(
     }
     // 6. didAddSubview: on parent
     objc_msgSend(parent, did_add_sub, c_ptr, 0, 0, 0);
+    crate::autolayout::arrived(c_ptr);
 }
 
 pub fn view_add_subview(parent: *mut c_void, child: *mut c_void) {
@@ -900,6 +905,7 @@ fn view_remove_from_superview_impl(child: *mut c_void) {
     if old_sv == 0 {
         return;
     }
+    crate::autolayout::detach(c_ptr);
     let old_win = resolve_window_for_view(c_ptr);
     let subtree = collect_view_subtree(c_ptr);
 
@@ -990,6 +996,7 @@ extern "C" fn view_init_coder(obj: *mut c_void, _: *const c_char, _coder: usize,
         .views
         .entry(obj as usize)
         .or_insert_with(|| ViewState::new(kind, CGRect::new(0.0, 0.0, 200.0, 40.0)));
+    crate::cells::decode(obj);
     obj
 }
 
@@ -1532,6 +1539,7 @@ pub fn mark_window_of_view_dirty(view: usize) {
 
 extern "C" fn view_set_hidden(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(v) = store().lock().unwrap().views.get_mut(&(obj as usize)) { v.hidden = flag != 0; }
+    crate::autolayout::may_have_changed();
     std::ptr::null_mut()
 }
 
@@ -1608,6 +1616,8 @@ extern "C" fn view_set_string_or_title(obj: *mut c_void, _: *const c_char, s: us
         .entry(obj as usize)
         .or_insert_with(|| ViewState::new(ViewKind::Plain, CGRect::new(0.0, 0.0, 120.0, 32.0)))
         .text = text;
+    drop(st);
+    crate::autolayout::may_have_changed();
     std::ptr::null_mut()
 }
 
@@ -1623,6 +1633,8 @@ extern "C" fn control_set_enabled(obj: *mut c_void, _: *const c_char, flag: usiz
         .entry(obj as usize)
         .or_insert_with(|| ViewState::new(ViewKind::Plain, CGRect::new(0.0, 0.0, 120.0, 32.0)))
         .enabled = flag != 0;
+    drop(st);
+    mark_window_of_view_dirty(obj as usize);
     std::ptr::null_mut()
 }
 
@@ -1702,6 +1714,8 @@ extern "C" fn view_set_font(obj: *mut c_void, _: *const c_char, font_ptr: usize,
             v.font_bold = f.weight >= SEMIBOLD;
         }
     }
+    drop(st);
+    crate::autolayout::may_have_changed();
     std::ptr::null_mut()
 }
 
@@ -1747,12 +1761,6 @@ extern "C" fn button_perform_click(obj: *mut c_void, _: *const c_char, _: usize,
             objc_msgSend(target as *mut c_void, sel as *const c_char, obj as usize, 0, 0, 0);
         }
     }
-    std::ptr::null_mut()
-}
-
-extern "C" fn scroll_set_doc(obj: *mut c_void, _: *const c_char, doc: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let mut st = store().lock().unwrap();
-    st.views.entry(obj as usize).or_insert_with(|| ViewState::new(ViewKind::ScrollView, CGRect::new(0.0, 0.0, 400.0, 300.0))).document_view = doc;
     std::ptr::null_mut()
 }
 
@@ -1990,7 +1998,6 @@ pub fn register_view_classes() -> ViewClasses {
 
     reg_class("NSThemeFrame", view);
     let scroll_view = reg_class("NSScrollView", view);
-    add_method(scroll_view, "setDocumentView:", scroll_set_doc as *const c_void);
 
     ViewClasses { responder, view, control, text_field, button, ns_box, scroll_view, menu, menu_item, color, font, image }
 }

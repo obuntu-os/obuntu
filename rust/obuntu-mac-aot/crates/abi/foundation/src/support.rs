@@ -41,6 +41,10 @@ pub fn responds(o: Id, m: &str) -> bool {
 pub fn array(items: Vec<Id>) -> Id {
     objc_autorelease(crate::collections::nsarray_from_vec(items))
 }
+/// What is in an array; nothing for nil.
+pub fn list(array: Id) -> Vec<Id> {
+    if array.is_null() { Vec::new() } else { crate::collections::nsarray_to_vec(array).unwrap_or_default() }
+}
 /// A new autoreleased object of a class whose state is `T`.
 pub fn make<T: 'static>(class: Id, state: T) -> Id {
     objc_autorelease(alloc_with_payload(class as *const ObjcClass, Mutex::new(state)))

@@ -8,7 +8,6 @@ use obuntu_abi_objc::runtime::{
     objc_retain, object_getClass, ObjcClass,
 };
 use obuntu_abi_objc::selector::intern_sel;
-use obuntu_bridge_cg::text::draw_text_in_context;
 use obuntu_bridge_cg::{CALayer, CGContext, CGRect};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -56,7 +55,6 @@ pub struct ViewState {
     pub draws_background: bool,
     pub target: usize,
     pub action_sel: usize,
-    pub document_view: usize,
     pub enabled: bool,
     pub control_state: isize,
     pub button_type: usize,
@@ -66,11 +64,9 @@ pub struct ViewState {
 impl ViewState {
     pub fn new(kind: ViewKind, frame: CGRect) -> Self {
         let (bg, border, radius, draws_bg) = match kind {
-            // Buttons and fields draw themselves; see `controls`.
-            ViewKind::Button => ([0.0; 4], [0.0; 4], 0.0, false),
-            ViewKind::Box => ([0.16, 0.18, 0.22, 1.0], [0.28, 0.31, 0.38, 1.0], 8.0, true),
+            // These draw themselves; see `controls` and `indicators`.
+            ViewKind::Button | ViewKind::Box | ViewKind::ScrollView => ([0.0; 4], [0.0; 4], 0.0, false),
             ViewKind::TextField => ([0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], 0.0, false),
-            ViewKind::ScrollView => ([0.12, 0.13, 0.16, 1.0], [0.25, 0.27, 0.32, 1.0], 4.0, true),
             ViewKind::Plain => ([0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], 0.0, false),
         };
         Self {
@@ -105,7 +101,6 @@ impl ViewState {
             draws_background: draws_bg,
             target: 0,
             action_sel: 0,
-            document_view: 0,
             enabled: true,
             control_state: 0,
             button_type: 0,
@@ -397,7 +392,7 @@ pub(crate) fn view_is_flipped(view: usize) -> bool {
 /// Calls the view's own `-drawRect:` (an app override) with an `NSGraphicsContext` for
 /// `ctx` current, in the view's coordinate system: origin at the bottom-left and y up, or
 /// top-left and y down when the view is flipped, clipped to its bounds.
-fn call_draw_rect(view: usize, ctx: &mut CGContext, w: f64, h: f64, flipped: bool) {
+fn call_draw_rect(view: usize, ctx: &mut CGContext, w: f64, h: f64, flipped: bool, bounds: Option<CGRect>) {
     let sel = intern_sel("drawRect:");
     let cls = object_getClass(view as *const c_void);
     if cls.is_null() {
@@ -413,11 +408,16 @@ fn call_draw_rect(view: usize, ctx: &mut CGContext, w: f64, h: f64, flipped: boo
         ctx.translate_ctm(0.0, h);
         ctx.scale_ctm(1.0, -1.0);
     }
+    let mut rect = obuntu_abi_darwin::guest_call::GuestRect { x: 0.0, y: 0.0, w, h };
+    if let Some(b) = bounds.filter(|b| b.size.width > 0.0 && b.size.height > 0.0) {
+        ctx.scale_ctm(w / b.size.width, h / b.size.height);
+        ctx.translate_ctm(-b.origin.x, -b.origin.y);
+        rect = obuntu_abi_darwin::guest_call::GuestRect { x: b.origin.x, y: b.origin.y, w: b.size.width, h: b.size.height };
+    }
     let gfx_cls = objc_getClass(c"NSGraphicsContext".as_ptr()) as *mut c_void;
     let gfx = objc_msgSend(gfx_cls, intern_sel("graphicsContextWithCGContext:flipped:"), ctx as *mut CGContext as usize, flipped as usize, 0, 0);
     let prev = objc_msgSend(gfx_cls, intern_sel("currentContext"), 0, 0, 0, 0);
     objc_msgSend(gfx_cls, intern_sel("setCurrentContext:"), gfx as usize, 0, 0, 0);
-    let rect = obuntu_abi_darwin::guest_call::GuestRect { x: 0.0, y: 0.0, w, h };
     obuntu_abi_darwin::guest_call::call_c_with_rect(imp, &[view as u64, sel as u64], rect);
     objc_msgSend(gfx_cls, intern_sel("setCurrentContext:"), prev as usize, 0, 0, 0);
     ctx.restore_gstate();
@@ -461,34 +461,24 @@ fn render_view(view_ptr: usize, ctx: &mut CGContext, parent: Option<(f64, bool)>
             ctx.fill_rect(local);
         }
     }
-    if v.border_color[3] > 0.0 && matches!(v.kind, ViewKind::Box | ViewKind::ScrollView) {
-        ctx.gstate.stroke_color = v.border_color;
-        ctx.set_line_width(1.0);
-        ctx.stroke_rect(local);
-    }
-
-    match v.kind {
-        ViewKind::Box if !v.text.is_empty() => {
-            draw_text_in_context(ctx, &v.text, &v.font_family, v.font_size, v.text_color, 12.0, v.font_size + 8.0);
-        }
-        _ => {}
-    }
 
     let flipped = view_is_flipped(view_ptr);
-    call_draw_rect(view_ptr, ctx, w, h, flipped);
+    call_draw_rect(view_ptr, ctx, w, h, flipped, v.bounds);
 
     if v.clips_to_bounds {
         ctx.clip_to_rect(local);
     }
     // Bounds that start elsewhere scroll what is inside.
+    let mut inner = h;
     if let Some(b) = v.bounds {
+        if b.size.width > 0.0 && b.size.height > 0.0 {
+            ctx.scale_ctm(w / b.size.width, h / b.size.height);
+            inner = b.size.height;
+        }
         ctx.translate_ctm(-b.origin.x, if flipped { -b.origin.y } else { b.origin.y });
     }
-    if v.document_view != 0 {
-        render_view(v.document_view, ctx, Some((h, flipped)));
-    }
     for sub in v.subviews {
-        render_view(sub, ctx, Some((h, flipped)));
+        render_view(sub, ctx, Some((inner, flipped)));
     }
     ctx.restore_gstate();
 }

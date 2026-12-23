@@ -1845,7 +1845,7 @@ fn arm64_guest_c_invoker(fn_addr: usize, args: &[u64]) -> Option<u64> {
     Some(ctx.x[0])
 }
 
-fn arm64_guest_c_fp_invoker(fn_addr: usize, ints: &[u64], fps: &[f64]) -> Option<u64> {
+fn arm64_guest_c_fp_invoker(fn_addr: usize, ints: &[u64], fps: &[f64]) -> Option<(u64, [f64; 4])> {
     let img_id = {
         let reg = arm64_reg().lock().unwrap();
         reg.iter()
@@ -1867,7 +1867,7 @@ fn arm64_guest_c_fp_invoker(fn_addr: usize, ints: &[u64], fps: &[f64]) -> Option
     ctx.ibr_dispatch = linker_arm64_ibr_dispatch as *const () as usize as u64;
     ctx.simd_exec = obuntu_aot_arm64::simd_exec::obuntu_a64_simd_exec as *const () as usize as u64;
     call_arm64_in_image(&mut ctx, img_id, fn_addr as u64).ok()?;
-    Some(ctx.x[0])
+    Some((ctx.x[0], [0, 1, 2, 3].map(|i| f64::from_bits(ctx.v[i][0]))))
 }
 
 /// A stack for arm64 code the runtime calls. Reserved, and committed as it is used; a page

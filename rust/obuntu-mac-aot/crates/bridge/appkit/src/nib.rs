@@ -251,6 +251,14 @@ impl<'a> NibArchive<'a> {
         }
     }
 
+    pub fn resolve_real_field(&self, obj_idx: usize, key: &str) -> Option<f64> {
+        match self.get_field(obj_idx, key)? {
+            NibVal::Float(v) => Some(*v),
+            NibVal::Int(n) => Some(*n as f64),
+            _ => None,
+        }
+    }
+
     pub fn resolve_obj_field(&self, obj_idx: usize, key: &str) -> Option<usize> {
         match self.get_field(obj_idx, key)? {
             NibVal::Obj(idx) => Some(*idx),

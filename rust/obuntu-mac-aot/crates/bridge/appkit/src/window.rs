@@ -212,6 +212,7 @@ pub fn window_metal_device() -> *mut c_void {
 
 /// Composite the `NSWindow` background and `contentView` tree into its `CGContext` RGBA8888 buffer.
 pub fn composite_window(win_ptr: usize) -> bool {
+    crate::autolayout::before_showing(win_ptr);
     let t0 = Instant::now();
     let (bg, frame_view, w, h) = {
         let Ok(map) = windows().lock() else { return false; };
@@ -227,6 +228,7 @@ pub fn composite_window(win_ptr: usize) -> bool {
     if frame_view != 0 {
         render_view_tree(frame_view, &mut ctx);
     }
+    crate::menus::draw_over(win_ptr, &mut ctx, scale);
     telemetry().record_frame_ns(t0.elapsed().as_nanos() as u64);
     let Ok(mut map) = windows().lock() else { return false; };
     if let Some(ws) = map.get_mut(&win_ptr) {
@@ -344,6 +346,7 @@ fn trace_frame(id: usize, w: u32, h: u32, composite: Duration, total: Duration) 
 /// Pump Wayland events and repaint dirty visible windows; returns count of active Wayland windows.
 pub fn pump_all_windows(timeout_ms: i32) -> usize {
     crate::input::tick();
+    crate::input::run_script();
     let remote_updated = obuntu_bridge_cg::any_remote_ca_context_updated()
         || obuntu_bridge_cg::take_layer_tree_dirty();
     let ids: Vec<usize> = windows().lock().unwrap().keys().copied().collect();
@@ -451,9 +454,6 @@ fn view_subtree_owns_layer(root: usize, layer_ptr: usize) -> bool {
             }
             for &sub in &v.subviews {
                 stack.push(sub);
-            }
-            if v.document_view != 0 {
-                stack.push(v.document_view);
             }
         }
     }

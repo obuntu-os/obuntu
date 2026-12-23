@@ -31,7 +31,8 @@ pub fn call_c(fn_addr: usize, args: &[u64]) -> u64 {
 
 /// Runs `fn_addr(ints..., fps...)` for foreign-architecture guest code with floating-point
 /// arguments in `v0..v7` (an HFA such as `CGRect` occupies consecutive registers).
-pub type GuestCFpInvoker = fn(fn_addr: usize, ints: &[u64], fps: &[f64]) -> Option<u64>;
+/// Gives back `x0` and `d0..d3`.
+pub type GuestCFpInvoker = fn(fn_addr: usize, ints: &[u64], fps: &[f64]) -> Option<(u64, [f64; 4])>;
 
 static FP_INVOKER: AtomicUsize = AtomicUsize::new(0);
 
@@ -57,7 +58,7 @@ pub fn call_c_with_rect(fn_addr: usize, ints: &[u64], rect: GuestRect) -> u64 {
     if hook != 0 {
         let hook: GuestCFpInvoker = unsafe { std::mem::transmute(hook) };
         if let Some(r) = hook(fn_addr, ints, &[rect.x, rect.y, rect.w, rect.h]) {
-            return r;
+            return r.0;
         }
     }
     let a = |i: usize| ints.get(i).copied().unwrap_or(0);
@@ -256,7 +257,7 @@ pub fn call_c_fp(fn_addr: usize, ints: &[u64], fps: &[f64]) -> u64 {
     if hook != 0 {
         let hook: GuestCFpInvoker = unsafe { std::mem::transmute(hook) };
         if let Some(r) = hook(fn_addr, ints, fps) {
-            return r;
+            return r.0;
         }
     }
     let a = |i: usize| ints.get(i).copied().unwrap_or(0);
@@ -265,4 +266,52 @@ pub fn call_c_fp(fn_addr: usize, ints: &[u64], fps: &[f64]) -> u64 {
     // unused trailing slots of either kind are ignored by the callee.
     let f: extern "C" fn(u64, u64, u64, u64, f64, f64, f64, f64) -> u64 = unsafe { std::mem::transmute(fn_addr) };
     f(a(0), a(1), a(2), a(3), d(0), d(1), d(2), d(3))
+}
+
+/// Calls a method that gives back two doubles, such as an `NSSize`.
+pub fn call_c_for_pair(fn_addr: usize, ints: &[u64], fps: &[f64]) -> (f64, f64) {
+    let hook = FP_INVOKER.load(Ordering::Acquire);
+    if hook != 0 {
+        let hook: GuestCFpInvoker = unsafe { std::mem::transmute(hook) };
+        if let Some((_, d)) = hook(fn_addr, ints, fps) {
+            return (d[0], d[1]);
+        }
+    }
+    #[repr(C)]
+    struct Pair(f64, f64);
+    let a = |i: usize| ints.get(i).copied().unwrap_or(0);
+    let d = |i: usize| fps.get(i).copied().unwrap_or(0.0);
+    let f: extern "C" fn(u64, u64, u64, u64, f64, f64) -> Pair = unsafe { std::mem::transmute(fn_addr) };
+    let p = f(a(0), a(1), a(2), a(3), d(0), d(1));
+    (p.0, p.1)
+}
+
+/// Calls a method that gives back four doubles, such as an `NSEdgeInsets`.
+pub fn call_c_for_four(fn_addr: usize, ints: &[u64]) -> [f64; 4] {
+    let hook = FP_INVOKER.load(Ordering::Acquire);
+    if hook != 0 {
+        let hook: GuestCFpInvoker = unsafe { std::mem::transmute(hook) };
+        if let Some((_, d)) = hook(fn_addr, ints, &[]) {
+            return d;
+        }
+    }
+    #[repr(C)]
+    struct Four([f64; 4]);
+    let a = |i: usize| ints.get(i).copied().unwrap_or(0);
+    let f: extern "C" fn(u64, u64) -> Four = unsafe { std::mem::transmute(fn_addr) };
+    f(a(0), a(1)).0
+}
+
+/// Calls a method that takes a rectangle and gives one back.
+pub fn call_c_rect_for_rect(fn_addr: usize, ints: &[u64], r: GuestRect) -> GuestRect {
+    let hook = FP_INVOKER.load(Ordering::Acquire);
+    if hook != 0 {
+        let hook: GuestCFpInvoker = unsafe { std::mem::transmute(hook) };
+        if let Some((_, [x, y, w, h])) = hook(fn_addr, ints, &[r.x, r.y, r.w, r.h]) {
+            return GuestRect { x, y, w, h };
+        }
+    }
+    let a = |i: usize| ints.get(i).copied().unwrap_or(0);
+    let f: extern "C" fn(u64, u64, GuestRect) -> GuestRect = unsafe { std::mem::transmute(fn_addr) };
+    f(a(0), a(1), r)
 }

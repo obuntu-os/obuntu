@@ -78,6 +78,8 @@ fn base_class() -> usize {
         };
         add("drawRect:", host_draw_rect as *const () as usize);
         add("isFlipped", host_is_flipped as *const () as usize);
+        add("intrinsicContentSize", host_size as *const () as usize);
+        add("fittingSize", host_size as *const () as usize);
         add("mouseDown:", host_mouse_down as *const () as usize);
         add("mouseUp:", host_mouse_up as *const () as usize);
         add("acceptsFirstMouse:", host_is_flipped as *const () as usize);
@@ -663,6 +665,11 @@ extern "C" fn host_mouse_up(view: *mut c_void, _sel: *const c_char, ev: *mut c_v
     }
     run_target(target);
     schedule_update(view as u64);
+}
+
+extern "C" fn host_size(view: *mut c_void, _: *const c_char) -> obuntu_bridge_cg::CGSize {
+    let (w, h) = fitting_size(view as usize).unwrap_or((-1.0, -1.0));
+    obuntu_bridge_cg::CGSize { width: w.ceil(), height: h.ceil() }
 }
 
 /// The ideal size of a hosting view's content.

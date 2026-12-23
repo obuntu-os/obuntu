@@ -6,18 +6,28 @@ pub mod appkit_ext;
 pub mod color;
 pub mod constants;
 pub mod cursor;
+mod autolayout;
+mod cells;
+mod choices;
 mod controls;
 mod file_panel;
+mod scrolling;
+/// Held by tests in which windows become key: the app has only one such window.
+#[cfg(test)]
+pub(crate) static KEY_WINDOW: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod sheets;
+mod solver;
 pub mod drawing;
 pub mod events;
 pub mod extra_classes;
 pub mod extra_controls;
 pub mod font;
 pub mod image;
-pub mod input;
+pub mod indicators;
+mod input;
 pub mod keyboard_layout;
-pub mod nib;
+pub mod menus;
+mod nib;
 pub mod running_apps;
 pub mod state;
 pub mod storyboard;
@@ -81,6 +91,11 @@ pub fn init_appkit_classes() -> &'static AppKitClasses {
         input::register();
         drawing::register();
         controls::register();
+        indicators::register();
+        choices::register();
+        menus::register();
+        scrolling::register();
+        autolayout::register();
         sheets::register();
         file_panel::register();
         constants::init_string_constants();
@@ -167,6 +182,18 @@ const APPKIT_CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSStatusBar", "_OBJC_CLASS_$_NSStatusBar", "_OBJC_METACLASS_$_NSStatusBar"),
     ("NSStatusItem", "_OBJC_CLASS_$_NSStatusItem", "_OBJC_METACLASS_$_NSStatusItem"),
     ("NSImageView", "_OBJC_CLASS_$_NSImageView", "_OBJC_METACLASS_$_NSImageView"),
+    ("NSClipView", "_OBJC_CLASS_$_NSClipView", "_OBJC_METACLASS_$_NSClipView"),
+    ("NSScroller", "_OBJC_CLASS_$_NSScroller", "_OBJC_METACLASS_$_NSScroller"),
+    ("NSSearchField", "_OBJC_CLASS_$_NSSearchField", "_OBJC_METACLASS_$_NSSearchField"),
+    ("NSSecureTextField", "_OBJC_CLASS_$_NSSecureTextField", "_OBJC_METACLASS_$_NSSecureTextField"),
+    ("NSStepper", "_OBJC_CLASS_$_NSStepper", "_OBJC_METACLASS_$_NSStepper"),
+    ("NSSwitch", "_OBJC_CLASS_$_NSSwitch", "_OBJC_METACLASS_$_NSSwitch"),
+    ("NSLayoutAnchor", "_OBJC_CLASS_$_NSLayoutAnchor", "_OBJC_METACLASS_$_NSLayoutAnchor"),
+    ("NSLayoutXAxisAnchor", "_OBJC_CLASS_$_NSLayoutXAxisAnchor", "_OBJC_METACLASS_$_NSLayoutXAxisAnchor"),
+    ("NSLayoutYAxisAnchor", "_OBJC_CLASS_$_NSLayoutYAxisAnchor", "_OBJC_METACLASS_$_NSLayoutYAxisAnchor"),
+    ("NSLayoutDimension", "_OBJC_CLASS_$_NSLayoutDimension", "_OBJC_METACLASS_$_NSLayoutDimension"),
+    ("NSLayoutGuide", "_OBJC_CLASS_$_NSLayoutGuide", "_OBJC_METACLASS_$_NSLayoutGuide"),
+    ("NSStackView", "_OBJC_CLASS_$_NSStackView", "_OBJC_METACLASS_$_NSStackView"),
     ("NSLayoutConstraint", "_OBJC_CLASS_$_NSLayoutConstraint", "_OBJC_METACLASS_$_NSLayoutConstraint"),
     ("NSParagraphStyle", "_OBJC_CLASS_$_NSParagraphStyle", "_OBJC_METACLASS_$_NSParagraphStyle"),
     ("NSMutableParagraphStyle", "_OBJC_CLASS_$_NSMutableParagraphStyle", "_OBJC_METACLASS_$_NSMutableParagraphStyle"),

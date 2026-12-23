@@ -394,15 +394,18 @@ struct ModalSession {
     response: Option<isize>,
 }
 
-fn modal_stack() -> &'static Mutex<Vec<ModalSession>> {
-    static S: std::sync::OnceLock<Mutex<Vec<ModalSession>>> = std::sync::OnceLock::new();
-    S.get_or_init(|| Mutex::new(Vec::new()))
+// They belong to the thread that runs the app.
+thread_local!(static MODAL: std::cell::RefCell<Vec<ModalSession>> = const { std::cell::RefCell::new(Vec::new()) });
+fn modals<R>(f: impl FnOnce(&mut Vec<ModalSession>) -> R) -> R {
+    MODAL.with_borrow_mut(f)
 }
 
 fn stop_top_modal(code: isize) {
-    if let Some(top) = modal_stack().lock().unwrap().last_mut() {
-        top.response.get_or_insert(code);
-    }
+    modals(|m| {
+        if let Some(top) = m.last_mut() {
+            top.response.get_or_insert(code);
+        }
+    });
 }
 
 extern "C" fn app_begin_modal(_: *mut c_void, _: *const c_char, win: *mut c_void) -> *mut c_void {
@@ -411,26 +414,27 @@ extern "C" fn app_begin_modal(_: *mut c_void, _: *const c_char, win: *mut c_void
     }
     send(win, "center", 0);
     send(win, "makeKeyAndOrderFront:", 0);
-    let mut st = modal_stack().lock().unwrap();
-    st.push(ModalSession { window: win as usize, response: None });
     // The session token is the stack depth, which identifies it for runModalSession:.
-    st.len() as *mut c_void
+    modals(|m| {
+        m.push(ModalSession { window: win as usize, response: None });
+        m.len() as *mut c_void
+    })
 }
 
 /// Processes pending events and run-loop work once; `NSModalResponseContinue` until the
 /// session is stopped.
 extern "C" fn app_run_modal_session(app: *mut c_void, _: *const c_char, session: *mut c_void) -> isize {
     pump_events_once(app, 0.0);
-    let st = modal_stack().lock().unwrap();
-    st.get((session as usize).wrapping_sub(1)).and_then(|s| s.response).unwrap_or(NS_MODAL_RESPONSE_CONTINUE)
+    modals(|m| m.get((session as usize).wrapping_sub(1)).and_then(|s| s.response)).unwrap_or(NS_MODAL_RESPONSE_CONTINUE)
 }
 
 extern "C" fn app_end_modal(_: *mut c_void, _: *const c_char, session: *mut c_void) {
-    let mut st = modal_stack().lock().unwrap();
     let depth = session as usize;
-    if depth >= 1 && depth <= st.len() {
-        st.truncate(depth - 1);
-    }
+    modals(|m| {
+        if depth >= 1 && depth <= m.len() {
+            m.truncate(depth - 1);
+        }
+    });
 }
 
 /// Dispatches queued events and services the run loop for up to `wait` seconds.
@@ -455,7 +459,7 @@ pub(crate) fn is_waiting(win: *mut c_void) -> bool {
     if crate::sheets::attached(win as usize) != 0 {
         return true;
     }
-    let modal = modal_stack().lock().unwrap().last().map_or(0, |s| s.window);
+    let modal = modals(|m| m.last().map_or(0, |s| s.window));
     if modal == 0 || modal == win as usize {
         return false;
     }
@@ -477,7 +481,7 @@ extern "C" fn app_run_modal_for_window(app: *mut c_void, sel: *const c_char, win
         }
         pump_events_once(app, 0.016);
         let gone = send(win, "isVisible", 0) as usize & 0xff == 0;
-        if gone && modal_stack().lock().unwrap().len() >= session as usize {
+        if gone && modals(|m| m.len()) >= session as usize {
             // Closing the window without a response stops the session as -stopModal would.
             stop_top_modal(NS_MODAL_RESPONSE_STOP);
         }
@@ -496,7 +500,7 @@ extern "C" fn app_stop_modal_with_code(_: *mut c_void, _: *const c_char, code: i
     stop_top_modal(code);
 }
 extern "C" fn app_modal_window(_: *mut c_void, _: *const c_char) -> *mut c_void {
-    modal_stack().lock().unwrap().last().map(|s| s.window).unwrap_or(0) as *mut c_void
+    modals(|m| m.last().map_or(0, |s| s.window)) as *mut c_void
 }
 
 // --- NSBundle images ---
@@ -605,7 +609,7 @@ pub fn register() {
     }
     add_method(view, "setNeedsDisplayInRect:", view_set_needs_display_in_rect as *const c_void);
     add_method(view, "setFrameOrigin:", view_set_frame_origin as *const c_void);
-    for sel in ["display", "displayIfNeeded", "setNeedsLayout:", "layoutSubtreeIfNeeded"] {
+    for sel in ["display", "displayIfNeeded"] {
         add_method(view, sel, view_display as *const c_void);
     }
     properties(view, Kind::Copy, &["identifier", "toolTip"]);

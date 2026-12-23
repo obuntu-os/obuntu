@@ -364,10 +364,6 @@ extern "C" fn app_run(app: *mut c_void, sel: *const c_char, _: usize, _: usize, 
             let need = map.iter().filter(|(_, w)| w.visible && !w.closed && w.wayland.is_none()).map(|(&id, _)| id).collect();
             (need, first)
         };
-        if let Some(wid) = current_first {
-            let height = windows().lock().unwrap().get(&wid).map_or(0.0, |w| w.frame.size.height);
-            crate::input::run_script(started.elapsed().as_secs_f64(), wid, height);
-        }
         // Without a compositor there is nothing to attach to; trying would re-render every
         // window on every loop pass.
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {

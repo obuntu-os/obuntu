@@ -41,6 +41,8 @@ pub enum WaylandEvent {
     /// Characters per second and delay before repeating (ms); rate 0 disables repeat.
     RepeatInfo { rate: i32, delay: i32 },
     Ping(u32),
+    /// The compositor ended a popup: something else was clicked.
+    PopupDone { popup: u32 },
 }
 
 extern "C" {
@@ -73,10 +75,10 @@ struct GlobalIds {
 }
 
 #[derive(Default)]
-struct WlIds {
-    registry: u32, compositor: u32, shm: u32, xdg_wm_base: u32,
-    seat: u32, pointer: u32, keyboard: u32, surface: u32,
-    xdg_surface: u32, xdg_toplevel: u32, shm_pool: u32, buffer: u32,
+pub(crate) struct WlIds {
+    registry: u32, pub(crate) compositor: u32, pub(crate) shm: u32, pub(crate) xdg_wm_base: u32,
+    pub(crate) seat: u32, pointer: u32, keyboard: u32, surface: u32,
+    pub(crate) xdg_surface: u32, xdg_toplevel: u32, shm_pool: u32, buffer: u32,
     cursor_shapes: u32, cursor_device: u32,
 }
 
@@ -96,7 +98,7 @@ impl SizeLimits {
 
 /// Real native Hyprland Wayland top-level window backed by `memfd_create` `wl_shm` buffers.
 pub struct NativeWaylandWindow {
-    stream: UnixStream, recv_buf: Vec<u8>, next_id: u32, ids: WlIds,
+    stream: UnixStream, recv_buf: Vec<u8>, next_id: u32, pub(crate) ids: WlIds,
     recv_fds: std::collections::VecDeque<i32>,
     keyboard: Option<crate::keyboard::Keyboard>,
     scroll: (f64, f64, bool),
@@ -112,6 +114,11 @@ pub struct NativeWaylandWindow {
     pub configured: bool, pub closed: bool, buffer_busy: bool, last_frame: Instant,
     /// Serial of the pointer's last entry, while it is inside, and the cursor given to it.
     pointer_serial: Option<u32>, cursor_shown: Option<Cursor>,
+    pub(crate) popups: Vec<crate::popup::Popup>,
+    /// Serial of the last press of a button or key, and the surface the pointer is in.
+    pub(crate) press_serial: Option<u32>, pointer_surface: u32,
+    /// Events that came while something else was waited for.
+    pub(crate) waiting: Vec<WaylandEvent>,
 }
 
 /// What the pointer looks like, with the numbers of `wp_cursor_shape_device_v1`.
@@ -215,6 +222,10 @@ impl NativeWaylandWindow {
             last_frame: Instant::now(),
             pointer_serial: None,
             cursor_shown: None,
+            popups: Vec::new(),
+            press_serial: None,
+            pointer_surface: 0,
+            waiting: Vec::new(),
         };
         win.bind_globals()?;
         win.setup_xdg_surface(title)?;
@@ -228,13 +239,13 @@ impl NativeWaylandWindow {
         Ok(win)
     }
 
-    fn alloc_id(&mut self) -> u32 {
+    pub(crate) fn alloc_id(&mut self) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
         id
     }
 
-    fn send(&self, enc: WireEncoder) -> Result<(), String> {
+    pub(crate) fn send(&self, enc: WireEncoder) -> Result<(), String> {
         let (bytes, fd) = enc.finish();
         send_wire(self.stream.as_raw_fd(), &bytes, fd).map_err(|e| format!("wayland sendmsg: {e}"))
     }
@@ -433,7 +444,8 @@ impl NativeWaylandWindow {
 
     pub fn pump_events(&mut self, timeout_ms: i32) -> Result<Vec<WaylandEvent>, String> {
         self.show_cursor()?;
-        let mut events = Vec::new();
+        let mut events = std::mem::take(&mut self.waiting);
+        let timeout_ms = if events.is_empty() { timeout_ms } else { 0 };
         if !poll_readable(self.stream.as_raw_fd(), timeout_ms).map_err(|e| format!("poll: {e}"))? {
             return Ok(events);
         }
@@ -458,6 +470,9 @@ impl NativeWaylandWindow {
             return Err(format!("wl_display error obj={obj} code={code}: {text}"));
         }
         if msg.object_id == WL_DISPLAY_ID && msg.opcode == WL_DISPLAY_EV_DELETE_ID {
+            return Ok(());
+        }
+        if self.popup_message(&msg, events)? {
             return Ok(());
         }
         if msg.object_id == self.ids.xdg_wm_base && msg.opcode == XDG_WM_BASE_EV_PING {
@@ -517,12 +532,14 @@ impl NativeWaylandWindow {
         } else if self.ids.pointer != 0 && msg.object_id == self.ids.pointer {
             match msg.opcode {
                 WL_POINTER_EV_ENTER => {
-                    let (serial, _surface) = (r.read_u32(), r.read_u32());
+                    let (serial, surface) = (r.read_u32(), r.read_u32());
+                    self.pointer_surface = surface.unwrap_or(0);
+                    let (left, top) = self.origin_of(self.pointer_surface);
                     // The pointer has no shape of ours until we give it one.
                     self.pointer_serial = serial;
                     self.cursor_shown = None;
                     if let (Some(x), Some(y)) = (r.read_fixed(), r.read_fixed()) {
-                        events.push(WaylandEvent::PointerEnter { x, y });
+                        events.push(WaylandEvent::PointerEnter { x: x + left, y: y + top });
                     }
                 }
                 WL_POINTER_EV_LEAVE => {
@@ -531,13 +548,17 @@ impl NativeWaylandWindow {
                 }
                 WL_POINTER_EV_MOTION => {
                     let _ = r.read_u32();
+                    let (left, top) = self.origin_of(self.pointer_surface);
                     if let (Some(x), Some(y)) = (r.read_fixed(), r.read_fixed()) {
-                        events.push(WaylandEvent::PointerMotion { x, y });
+                        events.push(WaylandEvent::PointerMotion { x: x + left, y: y + top });
                     }
                 }
                 WL_POINTER_EV_BUTTON => {
-                    let (_, _) = (r.read_u32(), r.read_u32());
+                    let (serial, _) = (r.read_u32(), r.read_u32());
                     if let (Some(button), Some(st)) = (r.read_u32(), r.read_u32()) {
+                        if st != 0 {
+                            self.press_serial = serial;
+                        }
                         events.push(WaylandEvent::PointerButton { button, pressed: st != 0 });
                     }
                 }
@@ -574,11 +595,25 @@ impl NativeWaylandWindow {
                         unsafe { libc_close(fd) };
                     }
                 }
-                WL_KEYBOARD_EV_ENTER => events.push(WaylandEvent::KeyboardEnter),
-                WL_KEYBOARD_EV_LEAVE => events.push(WaylandEvent::KeyboardLeave),
+                WL_KEYBOARD_EV_ENTER => {
+                    let _serial = r.read_u32();
+                    if r.read_u32() == Some(self.ids.surface) {
+                        events.push(WaylandEvent::KeyboardEnter);
+                    }
+                }
+                // A menu that takes the keys belongs to the window, which is still the one in use.
+                WL_KEYBOARD_EV_LEAVE => {
+                    let _serial = r.read_u32();
+                    if r.read_u32() == Some(self.ids.surface) && self.popups.is_empty() {
+                        events.push(WaylandEvent::KeyboardLeave);
+                    }
+                }
                 WL_KEYBOARD_EV_KEY => {
-                    let (_, _) = (r.read_u32(), r.read_u32());
+                    let (serial, _) = (r.read_u32(), r.read_u32());
                     if let (Some(keycode), Some(st)) = (r.read_u32(), r.read_u32()) {
+                        if st != 0 {
+                            self.press_serial = serial;
+                        }
                         if self.keyboard.is_none() {
                             self.keyboard = crate::keyboard::Keyboard::system_default();
                         }
@@ -627,6 +662,9 @@ impl NativeWaylandWindow {
 
 impl Drop for NativeWaylandWindow {
     fn drop(&mut self) {
+        while let Some(p) = self.popups.last().map(|p| p.surface()) {
+            self.close_popup(p);
+        }
         for (id, op) in [
             (self.ids.xdg_toplevel, XDG_TOPLEVEL_DESTROY),
             (self.ids.xdg_surface, XDG_SURFACE_DESTROY),

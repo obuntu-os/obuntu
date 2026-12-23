@@ -214,6 +214,23 @@ pub fn load(obj: *mut c_void, key: &'static str) -> u64 {
     }
 }
 
+/// The same, or `usual` when nothing was stored.
+pub fn load_or(obj: *mut c_void, key: &'static str, usual: u64) -> u64 {
+    let known = bag(obj).is_some_and(|b| b.vals.lock().unwrap().contains_key(key));
+    if known { load(obj, key) } else { usual }
+}
+/// An object that keeps a `T` for `obj`, whose own class has no room for one.
+pub fn companion<T: Default + 'static>(obj: *mut c_void, key: &'static str) -> *mut c_void {
+    let there = load(obj, key) as *mut c_void;
+    if !there.is_null() {
+        return there;
+    }
+    let class = crate::support::define::<T>(&format!("_Obuntu.{key}"), "NSObject");
+    let new = crate::support::make(class, T::default());
+    store(obj, key, Kind::Strong, new as u64);
+    new
+}
+
 extern "C" fn set_val(obj: *mut c_void, sel: *const c_char, val: u64) {
     if let Some((key, kind, _)) = lookup(obj, sel) {
         if kind != Kind::Real {

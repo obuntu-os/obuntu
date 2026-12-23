@@ -196,7 +196,7 @@ extern "C" fn exc_init(
 }
 
 /// Throws a new `NSException`.
-pub(crate) fn raise(name: &str, reason: &str) {
+pub fn raise(name: &str, reason: &str) {
     if std::env::var_os("OBUNTU_MAC_TRACE_CRASH").is_some() {
         eprintln!("[NSException] {name}: {reason}");
     }

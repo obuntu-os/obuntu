@@ -253,6 +253,20 @@ fn button_index(button: u32) -> isize {
 pub fn handle(win: usize, height: f64, ev: &WaylandEvent) {
     let mut st = state().lock().unwrap();
     let to_cocoa = |x: f64, y: f64| (x, height - y);
+    if crate::menus::take(ev) {
+        // An open menu gets it; what is held is kept up all the same.
+        match ev {
+            WaylandEvent::PointerEnter { x, y } | WaylandEvent::PointerMotion { x, y } => (st.pointer, st.pointer_window) = (to_cocoa(*x, *y), win),
+            WaylandEvent::PointerButton { button, pressed } => {
+                let bit = 1usize << button_index(*button).min(31);
+                st.buttons = if *pressed { st.buttons | bit } else { st.buttons & !bit };
+                obuntu_bridge_cg::input_state::set_buttons(st.buttons as u64);
+            }
+            WaylandEvent::Key(_) => st.held = None,
+            _ => {}
+        }
+        return;
+    }
     let base = |ty: usize, loc: (f64, f64), flags: usize| EventSpec {
         ty,
         location: loc,
@@ -446,6 +460,11 @@ impl ScriptedInput {
                 WaylandEvent::PointerButton { button: 0x110, pressed: true },
                 WaylandEvent::PointerButton { button: 0x110, pressed: false },
             ],
+            // Half a click, to drag or to hold a menu open.
+            ("press" | "release" | "menu", Some((x, y))) => vec![
+                WaylandEvent::PointerMotion { x, y },
+                WaylandEvent::PointerButton { button: if verb == "menu" { 0x111 } else { 0x110 }, pressed: verb != "release" },
+            ],
             ("scroll", Some((dx, dy))) => vec![WaylandEvent::Scroll { dx, dy, discrete: false }],
             ("type", _) => rest
                 .chars()
@@ -468,18 +487,28 @@ impl ScriptedInput {
     }
 }
 
-/// Delivers the scripted steps that are due to window `win`.
-pub fn run_script(elapsed: f64, win: usize, height: f64) {
-    static SCRIPT: OnceLock<Option<Mutex<ScriptedInput>>> = OnceLock::new();
-    let Some(script) = SCRIPT.get_or_init(|| std::env::var("OBUNTU_MAC_INPUT").ok().map(|s| Mutex::new(ScriptedInput::parse(&s)))) else { return };
+/// Delivers the scripted steps that are due to the first window on show. Time counts from
+/// when the app first looked for input.
+pub fn run_script() {
+    static SCRIPT: OnceLock<Option<(Instant, Mutex<ScriptedInput>)>> = OnceLock::new();
+    let Some((started, script)) = SCRIPT.get_or_init(|| std::env::var("OBUNTU_MAC_INPUT").ok().map(|s| (Instant::now(), Mutex::new(ScriptedInput::parse(&s))))) else { return };
+    let first = crate::window::windows().lock().unwrap().iter().filter(|(_, w)| w.visible && !w.closed).map(|(&id, w)| (id, w.frame.size.height)).min_by_key(|w| w.0);
+    let Some((win, height)) = first else { return };
     loop {
         let step = {
             let mut s = script.lock().unwrap();
             match s.steps.front() {
-                Some((t, _)) if *t <= elapsed => s.steps.pop_front().unwrap().1,
+                Some((t, _)) if *t <= started.elapsed().as_secs_f64() => s.steps.pop_front().unwrap().1,
                 _ => return,
             }
         };
+        // A picture of the window as it is then, an open menu with it.
+        if let Some(path) = step.strip_prefix("shot ") {
+            if let Err(e) = crate::window::save_window_screenshot(win, std::path::Path::new(path)) {
+                eprintln!("[input] {path}: {e}");
+            }
+            continue;
+        }
         for ev in ScriptedInput::events(&step) {
             handle(win, height, &ev);
         }
@@ -651,7 +680,9 @@ extern "C" fn win_send_event(win: *mut c_void, _: *const c_char, ev: *mut c_void
                 state().lock().unwrap().tracking.insert(win as usize, target as usize);
             }
             trace_delivery(ty, (x, y), target);
-            send(target, sel, ev as usize);
+            const CONTROL: usize = 1 << 18;
+            let for_menu = ty == LEFT_MOUSE_DOWN && send(ev, "modifierFlags", 0) as usize & CONTROL != 0 && crate::menus::opens_for(target, ev);
+            send(target, if for_menu { "rightMouseDown:" } else { sel }, ev as usize);
         }
         LEFT_MOUSE_UP | RIGHT_MOUSE_UP | OTHER_MOUSE_UP | LEFT_MOUSE_DRAGGED | RIGHT_MOUSE_DRAGGED | OTHER_MOUSE_DRAGGED => {
             let target = {
@@ -1114,6 +1145,7 @@ mod tests {
 
     #[test]
     fn clicks_reach_buttons_and_typing_edits_the_focused_field() {
+        let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
         static CLICKS: AtomicUsize = AtomicUsize::new(0);
         extern "C" fn on_click(_: *mut c_void, _: *const c_char, _: usize) {
             CLICKS.fetch_add(1, Ordering::SeqCst);
@@ -1161,6 +1193,7 @@ mod tests {
 
     #[test]
     fn keys_are_known_by_what_they_mean() {
+        let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
         let k = |keycode, keysym, t: &str| {
             key_position(&KeyInput { keycode, pressed: true, text: t.into(), text_unmodified: t.into(), keysym, repeats: false })
         };
@@ -1178,6 +1211,7 @@ mod tests {
 
     #[test]
     fn keycodes_characters_and_modifiers_follow_macos() {
+        let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(mac_keycode(30), 0x00); // A
         assert_eq!(mac_keycode(28), 0x24); // Return
         assert_eq!(mac_keycode(103), 0x7E); // Up
@@ -1212,6 +1246,7 @@ mod point_tests {
 
     #[test]
     fn clicks_reach_the_view_under_them_and_convert_both_ways() {
+        let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
         crate::init_appkit_classes();
         let flipped = obuntu_abi_objc::runtime::objc_allocateClassPair(objc_getClass(c"NSView".as_ptr()), c"PointTestFlipped".as_ptr(), 0);
         obuntu_abi_objc::runtime::objc_registerClassPair(flipped);
@@ -1244,6 +1279,7 @@ mod point_tests {
 
     #[test]
     fn scripted_input_is_read_in_order() {
+        let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
         let s = ScriptedInput::parse("3: type hi; 1:click 5,6");
         assert_eq!(s.steps, [(1.0, "click 5,6".to_owned()), (3.0, "type hi".to_owned())]);
         assert_eq!(ScriptedInput::events("click 5,6").len(), 4);

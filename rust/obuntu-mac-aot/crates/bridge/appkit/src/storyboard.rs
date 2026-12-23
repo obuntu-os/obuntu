@@ -485,6 +485,10 @@ pub fn instantiate_scene_nib_archive(
                 continue;
             }
             (swapped, orig, true)
+        } else if obj.class_name == "NSCustomView" {
+            // A view of some class, made with a frame rather than from the file.
+            let name = archive.resolve_string_field(idx, "NSClassName").filter(|n| !n.is_empty());
+            (name.unwrap_or_else(|| "NSView".to_owned()), "NSView".to_owned(), false)
         } else {
             (obj.class_name.to_owned(), obj.class_name.to_owned(), false)
         };
@@ -513,9 +517,33 @@ pub fn instantiate_scene_nib_archive(
                 .unwrap_or_else(|| CGRect::new(0.0, 0.0, 200.0, 40.0));
             let ptr = if is_swapped && target_cls_name != orig_cls_name && target_cls.is_some() {
                 let coder = create_nib_coder(archive, idx, &obj_map);
-                instantiate_objc_with_coder(cls, coder)
+                crate::cells::decoding(archive, idx, &obj_map, nib_dir, || {
+                    let made = instantiate_objc_with_coder(cls, coder);
+                    // For one whose own `initWithCoder:` does not ask its superclass.
+                    if !made.is_null() {
+                        let kind = view_kind_from_name(&orig_cls_name);
+                        store().lock().unwrap().views.entry(made as usize).or_insert_with(|| ViewState::new(kind, frame));
+                        crate::cells::decode(made);
+                    }
+                    made
+                })
+            } else if obj.class_name == "NSCustomView" {
+                let new = objc_msgSend(cls as *mut c_void, intern_sel("alloc"), 0, 0, 0, 0);
+                let sel = intern_sel("initWithFrame:");
+                let init = class_getMethodImplementation(cls, sel) as usize;
+                let rect = obuntu_abi_darwin::guest_call::GuestRect { x: frame.origin.x, y: frame.origin.y, w: frame.size.width, h: frame.size.height };
+                let made = obuntu_abi_darwin::guest_call::call_c_with_rect(init, &[new as u64, sel as u64], rect) as *mut c_void;
+                if !made.is_null() {
+                    crate::cells::decoding(archive, idx, &obj_map, nib_dir, || crate::cells::decode(made));
+                }
+                made
             } else {
-                class_createInstance(cls, 0)
+                let made = class_createInstance(cls, 0);
+                if !made.is_null() {
+                    store().lock().unwrap().views.insert(made as usize, ViewState::new(view_kind_from_name(&orig_cls_name), frame));
+                    crate::cells::decoding(archive, idx, &obj_map, nib_dir, || crate::cells::decode(made));
+                }
+                made
             };
             if ptr.is_null() {
                 continue;
@@ -525,13 +553,11 @@ pub fn instantiate_scene_nib_archive(
                 .or_else(|| archive.resolve_string_field(idx, "NSStringValue"))
                 .or_else(|| archive.resolve_string_field(idx, "NSContents"))
                 .unwrap_or_default();
-            let hidden = archive.resolve_bool_field(idx, "NSHidden").unwrap_or(false);
             let kind = view_kind_from_name(&orig_cls_name);
             {
                 let mut st = store().lock().unwrap();
                 let vs = st.views.entry(ptr as usize).or_insert_with(|| ViewState::new(kind, frame));
                 vs.frame = frame;
-                vs.hidden = hidden;
                 if !title.is_empty() {
                     vs.text = title;
                 }
@@ -735,6 +761,10 @@ pub fn instantiate_scene_nib_archive(
             }
         }
     }
+    crate::cells::join(archive, &obj_map);
+    crate::scrolling::from_nib(archive, &obj_map);
+    let constraints = crate::autolayout::from_nib(archive, &obj_map);
+    obj_map.extend(constraints);
     {
         let mut st = store().lock().unwrap();
         for &m_idx in &menu_indices {

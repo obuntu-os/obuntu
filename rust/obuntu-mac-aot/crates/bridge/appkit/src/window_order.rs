@@ -226,6 +226,7 @@ mod tests {
     /// Chromium starts drawing when its override of `orderWindow:relativeTo:` runs.
     #[test]
     fn every_way_of_showing_a_window_reaches_the_override() {
+        let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
         obuntu_abi_foundation::init_foundation_classes();
         crate::init_appkit_classes();
         let base = objc_getClass(c"NSWindow".as_ptr());

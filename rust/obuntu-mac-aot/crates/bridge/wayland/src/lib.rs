@@ -3,6 +3,7 @@
 
 pub mod display;
 pub mod keyboard;
+pub mod popup;
 pub mod shm;
 pub mod text;
 pub mod wayland;
@@ -16,6 +17,7 @@ pub use shm::{png_bytes, write_png, write_ppm, ShmBuffer};
 pub use text::{InstalledFont, RasterizedGlyph, ShapedGlyph, TextEngine};
 pub use wayland::{NativeSurfaceDesc, WaylandCapabilities, WaylandSession};
 pub use keyboard::Modifiers;
+pub use popup::Place;
 pub use window::{app_id, set_app_id, KeyInput, NativeWaylandWindow, SizeLimits, WaylandEvent};
 pub use display::{displays, main_display, window_scale, Display};
 pub use wire::{WireEncoder, WireMessage};
