@@ -15,6 +15,7 @@ import atexit
 import base64
 import io
 import json
+import math
 import os
 import pathlib
 import shutil
@@ -380,7 +381,7 @@ class LocalVisionTests(unittest.TestCase):
 
     def _zoom(self, *replies, size=(1920, 1080), model="obuntu-actor-vl"):
         from PIL import Image
-        rec = Recorder(*({"choices": [{"message": {"content": r}}]} for r in replies))
+        rec = Recorder(*(r if isinstance(r, dict) else {"choices": [{"message": {"content": r}}]} for r in replies))
         b = P.LocalVisionPilot(protocol="openai", model=model, transport=rec, probe=lambda u, p: [model])
         with tempfile.TemporaryDirectory() as td:
             shot = pathlib.Path(td) / "s.png"
@@ -411,6 +412,27 @@ class LocalVisionTests(unittest.TestCase):
             self.assertIn("Clicking View (step towards: go)", messages[0]["content"][1]["text"])
         self.assertEqual(act.say, "Clicking View")
         self.assertGreater(act.x, 1300)  # near the second answer (800 of 1000), not the plan's own point
+
+    @staticmethod
+    def _sure(text, *weak, p=0.3):
+        """A reply with every character its own token; the ones at `weak` have probability p, the others 1."""
+        tokens = [{"token": c, "logprob": math.log(p) if i in weak else 0.0} for i, c in enumerate(text)]
+        return {"choices": [{"message": {"content": text}, "logprobs": {"content": tokens}}]}
+
+    def test_zoom_is_skipped_only_when_the_click_is_sure(self):
+        plan = '{"action":"click","x":100,"y":100,"say":"Save"}'
+        act, calls = self._zoom(plan, self._sure("(500, 500)"))
+        self.assertEqual((len(calls), act.x, act.y), (2, 960, 540))
+        for weak in (1, 7):  # first digit of x, second digit of y
+            _, calls = self._zoom(plan, self._sure("(500, 500)", weak), "(500, 500)")
+            self.assertEqual(len(calls), 3, weak)
+        _, calls = self._zoom(plan, self._sure("(500, 500)", 3), "(500, 500)")  # the last digit hardly matters
+        self.assertEqual(len(calls), 2)
+
+    def test_point_confidence_needs_probabilities(self):
+        for data in ({}, {"choices": []}, {"choices": [{"logprobs": None}]}, self._sure("nothing here")):
+            self.assertEqual(local_vlm.point_confidence(data), 0.0)
+        self.assertAlmostEqual(local_vlm.point_confidence(self._sure("(12, 7)", 1, 2, p=0.5)), 0.25)
 
     def test_unreadable_point_keeps_the_planned_click(self):
         act, _ = self._zoom('{"action":"click","x":500,"y":500,"say":"Save"}', "no idea", "no idea")
