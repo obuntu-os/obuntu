@@ -90,7 +90,8 @@ chown -R builder: .
 # (status 2 = every patch is already applied, which is what dpkg-source -x leaves for a source package whose patches we do not add to)
 su builder -c 'QUILT_PATCHES=debian/patches quilt push -a --fuzz=0' || [[ $? -eq 2 ]] || { gate patches fail "an Ubuntu or recipe patch does not apply"; exit 1; }
 gate patches pass "every patch applies with fuzz 0"
-su builder -c 'QUILT_PATCHES=debian/patches quilt pop -a' >/dev/null
+# (status 2 = nothing was applied: a new release rebuilt with packaging that carries no patches, such as ffmpeg's)
+su builder -c 'QUILT_PATCHES=debian/patches quilt pop -a' >/dev/null || [[ $? -eq 2 ]]
 
 {
   echo "${SRC} (${NEW_V}) resolute; urgency=medium"
@@ -118,7 +119,9 @@ chown builder: debian/changelog
 
 # Source + binaries; -sa keeps the orig tarball in the upload so the suite can serve deb-src.
 su builder -c "DEB_BUILD_OPTIONS='${DEB_BUILD_OPTIONS:-}' dpkg-buildpackage -uc -us -sa" > /out/build.log 2>&1 || {
-  gate build fail "dpkg-buildpackage failed (see build.log)"; tail -n 80 /out/build.log; exit 1; }
+  gate build fail "dpkg-buildpackage failed (see build.log)"; tail -n 80 /out/build.log
+  echo "--- error lines in the log:"; grep -anE '(^|[^a-z_])error:|FAILED|\] Error [0-9]+' /out/build.log | cut -c1-300 | head -n 40 || true
+  chmod a+r /out/build.log; exit 1; }
 gate build pass "dpkg-buildpackage succeeded"
 tail -n 5 /out/build.log
 

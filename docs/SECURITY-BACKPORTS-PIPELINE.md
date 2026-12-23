@@ -13,7 +13,9 @@ about how that happens **automatically** when a new notice appears.
 
 Every day (and on demand: Actions -> Security backports -> Run workflow):
 
-1. **watch** finds Pro-only notices for packages an Obuntu install contains (`status.json`), and
+1. **watch** finds Pro-only notices for packages an Obuntu install contains (`status.json`). The upstream
+   fixes come from Debian's security tracker, Ubuntu's public CVE tracker (`Patches_<source>`, or links to
+   the project's own repository) and `known-fixes.json` (fixes a person found that neither lists). Then
    `pipeline.py progress` records per notice what Obuntu is doing about it (`obuntu_progress`:
    published, publishing, in-review, queued, build-failed, no-route, blocked, newer-release-only,
    no-public-fix, with a plain note). `obuntu-security backports status`, obuntu-diag (VS-01) and the

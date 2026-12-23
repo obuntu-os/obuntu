@@ -347,6 +347,24 @@ class ModelFetchAndCliTests(unittest.TestCase):
             "OBUNTU_SYSTEM_MODELS_DIR": str(self.sys_models),
         }
 
+    def test_model_fetch_vision_downloads_the_pinned_release_and_refuses_a_wrong_file(self) -> None:
+        # A stand-in curl: records the address and "downloads" a file whose checksum cannot match.
+        fake = self.base / "bin"
+        fake.mkdir()
+        curl = fake / "curl"
+        curl.write_text(f'#!/bin/bash\nwhile [[ $# -gt 0 ]]; do [[ $1 == -o ]] && out=$2; url=$1; shift; done\n'
+                        f'echo "$url" > "{self.base}/url"; echo wrong > "$out"\n')
+        curl.chmod(0o755)
+        existing = self.xdg_data / "obuntu/models/screen"
+        existing.mkdir(parents=True)
+        (existing / "keep").write_text("old")
+        env = {**self._env(), "PATH": f"{fake}:{os.environ['PATH']}"}
+        res = subprocess.run(["bash", self.fetch_bin, "screen"], capture_output=True, text=True, env=env)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("checksum mismatch", res.stderr)
+        self.assertRegex((self.base / "url").read_text(), r"^https://github\.com/obuntu-os/obuntu/releases/download/model-vision-v\d")
+        self.assertEqual((existing / "keep").read_text(), "old")
+
     def test_model_fetch_vision_and_pilot_from_local_list_and_remove(self) -> None:
         # Build ~/obuntu-models-style source layout (screen/, ocr/, release/obuntu-actor/, release/obuntu-s2/)
         src_tree = self.base / "obuntu-models"
