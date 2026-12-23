@@ -16,6 +16,7 @@ test:
 	./tests/test-launch-terminal.sh
 	./tests/test-connect-remote.sh
 	./tests/test-security-backports.sh
+	./tests/test-needrestart-scans.sh
 	./tests/verify-packages.sh
 	./tests/verify-iso.sh
 

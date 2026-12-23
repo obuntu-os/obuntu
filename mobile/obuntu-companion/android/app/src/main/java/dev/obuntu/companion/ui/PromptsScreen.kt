@@ -1,6 +1,10 @@
 package dev.obuntu.companion.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -114,7 +118,7 @@ fun PromptsScreen(
                 Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Nothing to approve", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "When your computer needs your password or your OK, it shows up here and as a notification. You can answer here or at the computer — whichever is first.",
+                        "When your computer needs your password or your OK, it shows up here and as a notification. Answer here or at the computer, whichever is quicker.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = ObuntuMuted
                     )
@@ -420,33 +424,26 @@ private fun ConnectionBanner(
         ConnectionStatus.CONNECTING -> ObuntuWarn
         else -> ObuntuDanger
     }
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = ObuntuSurface, contentColor = ObuntuText),
-        border = BorderStroke(1.dp, ObuntuBorder)
-    ) {
-        Row(
-            modifier = Modifier.padding(14.dp).fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    when (status) {
-                        ConnectionStatus.CONNECTED -> "Connected to your computer"
-                        ConnectionStatus.CONNECTING -> "Connecting…"
-                        else -> "Not connected"
-                    },
-                    color = dotColor, fontWeight = FontWeight.SemiBold
-                )
-                Text(detail, style = MaterialTheme.typography.bodySmall, color = ObuntuMuted)
-                if (nativeInfo != null && !nativeInfo.promptsActive && nativeInfo.promptsReason.isNotBlank()) {
-                    Text(nativeInfo.promptsReason, style = MaterialTheme.typography.bodySmall, color = ObuntuWarn)
-                }
-            }
-            OutlinedButton(onClick = onRefresh) {
-                Text("Refresh")
-            }
+    val connected = status == ConnectionStatus.CONNECTED
+    // One line while all is well. Details and a button only when something needs doing.
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.size(10.dp).background(dotColor, CircleShape))
+            Text(
+                when {
+                    connected -> "Connected to your computer"
+                    status == ConnectionStatus.CONNECTING -> "Connecting…"
+                    else -> "Not connected"
+                },
+                style = MaterialTheme.typography.titleMedium
+            )
+        }
+        if (!connected) {
+            Text(detail, style = MaterialTheme.typography.bodyMedium, color = ObuntuMuted)
+            OutlinedButton(onClick = onRefresh) { Text("Try again") }
+        }
+        if (nativeInfo != null && !nativeInfo.promptsActive && nativeInfo.promptsReason.isNotBlank()) {
+            Text(nativeInfo.promptsReason, style = MaterialTheme.typography.bodyMedium, color = ObuntuWarn)
         }
     }
 }
