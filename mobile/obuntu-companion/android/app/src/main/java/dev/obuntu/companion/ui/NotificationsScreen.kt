@@ -30,6 +30,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberSwipeToDismissBoxState
@@ -49,6 +50,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.obuntu.companion.model.DesktopNotification
 import kotlinx.coroutines.launch
@@ -67,7 +69,11 @@ fun NotificationsScreen(
     onArchive: (Int) -> Unit = {},
     onUnarchive: (Int) -> Unit = {},
     onDeleteArchived: () -> Unit = {},
-    onUndo: () -> Unit = {}
+    onUndo: () -> Unit = {},
+    /** Null when the computer has no Ask AI for phones yet. */
+    onAsk: ((DesktopNotification) -> Unit)? = null,
+    /** The alert opened from a notification: shown open. */
+    openId: Int = -1
 ) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -128,6 +134,8 @@ fun NotificationsScreen(
                     SwipeAlert(
                         note = note,
                         archived = showArchived,
+                        startOpen = note.id == openId,
+                        onAsk = onAsk,
                         onDelete = { onDelete(note.id); offerUndo("Alert deleted") },
                         onSecondary = {
                             if (showArchived) { onUnarchive(note.id); offerUndo("Put back in alerts") }
@@ -163,7 +171,7 @@ fun NotificationsScreen(
 
 /** One alert: swipe left = delete (red), swipe right = archive or put back (accent). A light tick when it lets go. */
 @Composable
-private fun SwipeAlert(note: DesktopNotification, archived: Boolean, onDelete: () -> Unit, onSecondary: () -> Unit) {
+private fun SwipeAlert(note: DesktopNotification, archived: Boolean, startOpen: Boolean, onAsk: ((DesktopNotification) -> Unit)?, onDelete: () -> Unit, onSecondary: () -> Unit) {
     val haptic = LocalHapticFeedback.current
     val state = rememberSwipeToDismissBoxState(
         confirmValueChange = { v ->
@@ -211,14 +219,16 @@ private fun SwipeAlert(note: DesktopNotification, archived: Boolean, onDelete: (
             }
         }
     ) {
-        AlertCard(note)
+        AlertCard(note, startOpen, onAsk, onDelete)
     }
 }
 
 @Composable
-private fun AlertCard(note: DesktopNotification) {
+private fun AlertCard(note: DesktopNotification, startOpen: Boolean, onAsk: ((DesktopNotification) -> Unit)?, onDelete: () -> Unit) {
     val security = note.isSecurity
+    var open by rememberSaveable(note.id, startOpen) { mutableStateOf(startOpen) }
     Card(
+        onClick = { open = !open },
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = ObuntuSurface, contentColor = ObuntuText),
@@ -232,7 +242,13 @@ private fun AlertCard(note: DesktopNotification) {
             )
             Text(note.title.ifBlank { note.app }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             if (note.body.isNotBlank()) {
-                Text(note.body, style = MaterialTheme.typography.bodyMedium, color = ObuntuMuted)
+                Text(note.body, style = MaterialTheme.typography.bodyMedium, color = ObuntuMuted, maxLines = if (open) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+            }
+            if (open) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                    if (onAsk != null) OutlinedButton(onClick = { onAsk(note) }) { Text("Ask AI") }
+                    TextButton(onClick = onDelete) { Text("Clear") }
+                }
             }
         }
     }

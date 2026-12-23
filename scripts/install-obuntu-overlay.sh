@@ -172,6 +172,13 @@ if ! obuntu_online; then
   echo "[obuntu] Anything that needs the internet (the browser, extra apps, GPU drivers) is queued and finishes automatically once you're online."
 fi
 
+# The small netinstall ISO leaves files out of the packages in this list; they are downloaded in step 3.
+REINSTALL_LIST=/var/lib/obuntu/reinstall-packages
+if [[ -s "${REINSTALL_LIST}" && "${ONLINE}" -eq 0 ]]; then
+  echo "ERROR: this small Obuntu image downloads the desktop, and there is no internet connection. Connect and install again, or use the full ISO, which works offline." >&2
+  exit 1
+fi
+
 export DEBIAN_FRONTEND=noninteractive
 
 # Optional steps must not abort the install, but their failures must not vanish
@@ -319,6 +326,32 @@ EOF
 command -v add-apt-repository >/dev/null 2>&1 && add-apt-repository -y -n universe || true
 # Offline, the internet sources fail to refresh; that's expected, the local pools still index fine.
 apt_update || echo "[obuntu] Some APT sources could not be refreshed (offline?); continuing with local sources."
+
+# Firmware the netinstall ISO left out. An update may already have brought a package back whole.
+incomplete_packages() {
+  local pkg report
+  while read -r pkg; do
+    # Not "dpkg | grep -q": with pipefail, grep stopping at the first match makes dpkg, and so the test, fail.
+    report="$(dpkg -V "${pkg}" 2>/dev/null)" || true
+    if [[ "${report}" =~ missing[^$'\n']*/lib/firmware/ ]]; then echo "${pkg}"; fi
+  done < "${REINSTALL_LIST}"
+}
+if [[ -s "${REINSTALL_LIST}" ]]; then
+  for i in 1 2 3; do
+    mapfile -t incomplete < <(incomplete_packages)
+    [[ ${#incomplete[@]} -gt 0 ]] || break
+    echo "[obuntu] Downloading the firmware this image left out: ${incomplete[*]}"
+    # Upgrade first: Ubuntu may no longer offer the exact version on the ISO.
+    apt-get install -y --no-install-recommends "${incomplete[@]}" || true
+    apt-get install -y --reinstall --no-install-recommends "${incomplete[@]}" || { sleep 15; apt_update || true; }
+  done
+  mapfile -t incomplete < <(incomplete_packages)
+  if [[ ${#incomplete[@]} -gt 0 ]]; then
+    echo "ERROR: could not download firmware: ${incomplete[*]}. Check the internet connection and install again." >&2
+    exit 1
+  fi
+  rm -f /var/lib/obuntu/reinstall-packages
+fi
 
 if [[ "${EDITION}" == server ]]; then
   echo "[obuntu 3/7] Installing command-line tools, security and Obuntu packages (no desktop)..."

@@ -1,0 +1,14 @@
+Subject: [PATCH] fftools/resources: create the directory before generating files in it
+
+With a parallel build, "gzip > fftools/resources/graph.html.gz" could run before the directory existed
+("Directory nonexistent"). Build only; nothing in the packages changes.
+---
+--- a/fftools/resources/Makefile
++++ b/fftools/resources/Makefile
+@@ -11,3 +11,6 @@
+     fftools/resources/resman.o     \
+     fftools/resources/graph.html.o \
+     fftools/resources/graph.css.o  \
++
++# Generated files need their directory first: with many parallel jobs they could be written before it existed.
++$(addprefix fftools/resources/,graph.html.gz graph.html.c graph.css.min graph.css.min.gz graph.css.c): | fftools/resources

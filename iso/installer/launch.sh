@@ -46,6 +46,11 @@ if [ "$(cat "${ISO_ROOT}/obuntu-edition" 2>/dev/null)" = server ]; then
   FORCE_TUI=1
 fi
 
+# The small netinstall ISO leaves graphics firmware out, so it always uses the text installer.
+if [ -f "${ISO_ROOT}/obuntu-netinstall" ]; then
+  FORCE_TUI=1
+fi
+
 has_drm_device() {
   for _card in "${DRI_DIR}"/card*; do
     [ -e "${_card}" ] && return 0
