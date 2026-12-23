@@ -9,6 +9,7 @@ window is focused or when the screen is locked).
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import fcntl
 import json
@@ -1337,6 +1338,12 @@ def run_daemon() -> int:
         nonlocal reload_flag
         reload_flag = True
 
+    # Python goes back to waiting after a signal. With no window in front it waits without end, so it never saw the request to
+    # stop and held up signing out and shutting down for 90 seconds: a signal also writes here, which ends the wait.
+    woken, wake = socket.socketpair()
+    woken.setblocking(False)
+    wake.setblocking(False)
+    signal.set_wakeup_fd(wake.fileno(), warn_on_full_buffer=False)
     signal.signal(signal.SIGTERM, _on_stop)
     signal.signal(signal.SIGINT, _on_stop)
     signal.signal(signal.SIGUSR1, _on_reload)
@@ -1365,12 +1372,16 @@ def run_daemon() -> int:
                 timeout = ctrl.poll_once()
 
             try:
-                ready, _, _ = select.select([ev_sock], [], [], timeout)
+                ready, _, _ = select.select([ev_sock, woken], [], [], timeout)
             except InterruptedError:
                 continue
             except OSError:
                 break
 
+            if woken in ready:
+                with contextlib.suppress(OSError):
+                    woken.recv(64)
+                continue
             if ready:
                 try:
                     chunk = ev_sock.recv(16384)

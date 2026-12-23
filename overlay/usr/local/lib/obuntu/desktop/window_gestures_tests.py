@@ -17,6 +17,8 @@ import json
 import os
 import pathlib
 import shutil
+import time
+import subprocess
 import socket
 import sys
 import tempfile
@@ -385,6 +387,54 @@ class ShakeMinimizeAndRestoreTests(unittest.TestCase):
         self.assertIn("dispatch alterzorder top,address:0xself", cmds2)
         self.assertEqual(notifs[-1], ("Windows restored", "Restored 2 windows"))
         self.assertNotIn("0xself", wg.load_shake_state(self.state_file))
+
+
+class StoppingTests(unittest.TestCase):
+    def test_it_stops_at_once_when_no_window_is_in_front(self):
+        """Without a window it waits for the next event without end: the request to stop must still get through."""
+        run = pathlib.Path(tempfile.mkdtemp(prefix="og-", dir="/tmp"))        # short: a socket path has a length limit
+        self.addCleanup(shutil.rmtree, run, True)
+        home = run / "hypr" / "x"
+        home.mkdir(parents=True)
+        asked = threading.Event()
+
+        def serve(name, answer):
+            srv = socket.socket(socket.AF_UNIX)
+            srv.bind(str(home / name))
+            srv.listen(8)
+            self.addCleanup(srv.close)
+
+            def loop():
+                keep = []
+                while True:
+                    try:
+                        c, _ = srv.accept()
+                    except OSError:
+                        return
+                    if not answer:
+                        keep.append(c)
+                        continue
+                    with c:
+                        c.recv(4096)
+                        c.sendall(b"{}")
+                    asked.set()
+            threading.Thread(target=loop, daemon=True).start()
+
+        serve(".socket.sock", True)
+        serve(".socket2.sock", False)
+        env = {**os.environ, "XDG_RUNTIME_DIR": str(run), "HYPRLAND_INSTANCE_SIGNATURE": "x", "XDG_CONFIG_HOME": str(run / "c"),
+               "HOME": str(run), "XDG_STATE_HOME": str(run / "s"), "PYTHONPATH": str(pathlib.Path(wg.__file__).resolve().parents[1])}
+        (run / "c/obuntu").mkdir(parents=True)
+        (run / "c/obuntu/window-layout.conf").write_text("# obuntu-layout: freedom\n")
+        p = subprocess.Popen([sys.executable, "-c", "from desktop import window_gestures as w; raise SystemExit(w.run_daemon())"], env=env)
+        self.addCleanup(p.kill)
+        self.assertTrue(asked.wait(10), "it never asked for the window")
+        time.sleep(0.5)
+        self.assertIsNone(p.poll())
+        began = time.monotonic()
+        p.terminate()
+        self.assertEqual(p.wait(timeout=5), 0)
+        self.assertLess(time.monotonic() - began, 2)
 
 
 class PreSnapRestoreAndControllerTests(unittest.TestCase):
