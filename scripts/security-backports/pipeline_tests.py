@@ -311,6 +311,14 @@ class Publishing(unittest.TestCase):
         self.assertEqual(pl.unpublished({"foo": auto}, "Package: libfoo1\nVersion: 1.2.3-0~obuntu1\n"), {"auto": [], "owner": []})
         self.assertEqual(pl.unpublished({"foo": auto}, "")["auto"], ["foo"])
 
+    def test_uploaded_packages_wait_for_the_suite_and_are_not_offered_again(self):
+        r = dict(point("upstream", status="approved", approved_by="owner via PR #1"), source="bar", binaries=["libbar1", "bar-data"])
+        v = pl.our_version(r).split(":", 1)[-1].replace("~", ".")
+        both = [f"libbar1_{v}_amd64.deb", f"libbar1_{v}_arm64.deb", f"bar-data_{v}_all.deb"]
+        self.assertEqual(pl.unpublished({"bar": r}, "", both)["owner"], [])
+        self.assertEqual(pl.unpublished({"bar": r}, "", both[:1] + both[2:])["owner"], ["bar"])      # arm64 is still missing
+        self.assertEqual(pl.unpublished({"bar": r}, "", [n.replace(v, "0.1") for n in both])["owner"], ["bar"])
+
     def test_read_index_only_404_means_empty(self):
         import urllib.error
 

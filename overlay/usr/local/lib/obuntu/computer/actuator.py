@@ -241,10 +241,28 @@ class WaylandActuator:
             time.sleep(0.03)
             if self.monitor:
                 self.monitor.mark_ai_cursor_move(tx, ty, grace_s=0.20)
+            self._tell_window_below(tx, rects)
             return True, f"moved cursor to ({tx}, {ty})"
         if self.monitor:
             self.monitor.sync_cursor_baseline()
         return False, "Hyprland movecursor failed (not running under Hyprland?)"
+
+    @staticmethod
+    def _tell_window_below(x: int, rects: list[tuple[int, int, int, int]]) -> bool:
+        """`movecursor` moves the pointer but sends no motion to the window under it, so nothing there hovers and a
+        button shown on hover is not yet there when it is clicked. One real pixel away and back tells the window."""
+        step = 1 if any(x == int(r[0]) for r in rects) else -1       # never pushes against a monitor's left edge
+        try:
+            with WaylandVirtualPointer() as vp:
+                if not vp.connect():
+                    return False
+                vp.motion(step, 0)
+                vp.motion(-step, 0)
+                vp.roundtrip()
+            time.sleep(0.03)                                         # a frame for the window to react
+            return True
+        except Exception:
+            return False
 
     def hover(self, x: int, y: int, *, hold_s: float = 0.35) -> tuple[bool, str]:
         """Glides the cursor onto (x, y) without clicking to reveal hover menus/tooltips."""
