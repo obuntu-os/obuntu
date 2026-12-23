@@ -28,7 +28,7 @@ python3 "$ROOT_DIR/scripts/gen-feature-status.py"
 
 mkdir -p "$OUT/try/vendor" "$CACHE"
 cp "$ROOT_DIR/site/index.html" "$ROOT_DIR/site/style.css" "$ROOT_DIR/site/theme.js" \
-  "$ROOT_DIR/site/home.css" "$ROOT_DIR/site/home.js" "$ROOT_DIR/site/skin.css" "$ROOT_DIR/site/design.css" "$ROOT_DIR/site/design.js" \
+  "$ROOT_DIR/site/fonts.css" "$ROOT_DIR/site/home.css" "$ROOT_DIR/site/home.js" "$ROOT_DIR/site/skin.css" "$ROOT_DIR/site/design.css" "$ROOT_DIR/site/design.js" \
   "$ROOT_DIR/site/coi-serviceworker.js" "$ROOT_DIR/site/_headers" \
   "$ROOT_DIR/site/robots.txt" "$ROOT_DIR/site/googleabf537489c67afd3.html" "$ROOT_DIR/site/sitemap.xml" "$ROOT_DIR/site/site.webmanifest" \
   "$ROOT_DIR"/site/obuntu-logo.svg "$ROOT_DIR"/site/obuntu-logo-512.png \
