@@ -199,6 +199,14 @@ impl<'a> NibArchive<'a> {
         obj.fields.iter().find(|(k, _)| *k == key).map(|(_, v)| v)
     }
 
+    /// What a data object holds.
+    pub fn bytes(&self, obj_idx: usize) -> Option<&'a [u8]> {
+        self.objects.get(obj_idx)?.fields.iter().find_map(|(k, v)| match v {
+            NibVal::Data(d) if *k == "NS.bytes" => Some(*d),
+            _ => None,
+        })
+    }
+
     pub fn resolve_string(&self, obj_idx: usize) -> Option<String> {
         self.resolve_string_depth(obj_idx, 0)
     }

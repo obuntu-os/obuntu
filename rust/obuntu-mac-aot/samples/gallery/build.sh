@@ -14,7 +14,8 @@ stub objc /usr/lib/libobjc.A.dylib '_objc_msgSend, _objc_msgSend_stret, _objc_ms
 stub System /usr/lib/libSystem.B.dylib 'dyld_stub_binder, _memcpy, _memset, ___stack_chk_fail, ___stack_chk_guard' ''
 for arch in x86_64 arm64; do
   clang -target $arch-apple-macos12 -fno-objc-arc -O1 -Wall -Wno-objc-method-access -Wno-incompatible-pointer-types -c "$here/main.m" -o "$work/$arch.o"
-  "$linker" -flavor darwin -arch $arch -platform_version macos 12.0 12.0 "$work/$arch.o" "$work"/{AppKit,objc,System}.tbd -o "$out/MacOS/Gallery-$arch"
+  clang -target $arch-apple-macos12 -fno-objc-arc -O1 -Wall -Wno-objc-method-access -Wno-incompatible-pointer-types -c "$here/lists.m" -o "$work/$arch-lists.o"
+  "$linker" -flavor darwin -arch $arch -platform_version macos 12.0 12.0 "$work/$arch.o" "$work/$arch-lists.o" "$work"/{AppKit,objc,System}.tbd -o "$out/MacOS/Gallery-$arch"
 done
 cp "$out/MacOS/Gallery-${ARCH:-x86_64}" "$out/MacOS/Gallery"
 cat > "$out/Info.plist" <<'P'

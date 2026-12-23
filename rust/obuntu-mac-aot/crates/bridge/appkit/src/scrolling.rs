@@ -95,6 +95,7 @@ fn move_to(clip: Id, at: CGPoint) {
     if posts {
         notify("NSViewBoundsDidChangeNotification", clip, NIL);
     }
+    crate::table::scrolled(document(clip));
 }
 fn scroll_view(o: Id) -> Id {
     let mut v = view(o).map_or(0, |v| v.superview);

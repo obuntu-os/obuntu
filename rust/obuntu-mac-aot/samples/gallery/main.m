@@ -1,6 +1,7 @@
 // A window with every control the engine draws, to look at and click on.
 #import "appkit.h"
 
+bool lists; // with an argument, the other window
 @interface Rows : NSView @end
 @implementation Rows
 - (BOOL)isFlipped { return YES; }
@@ -31,6 +32,8 @@
     return s;
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
+    extern bool lists;
+    if (lists) { extern void show_lists(void); show_lists(); return; }
     window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 460, 700) styleMask:15 backing:2 defer:NO];
     [window setTitle:@"Control gallery"];
     said = [NSTextField labelWithString:@"Nothing yet"]; [said setFont:[NSFont boldSystemFontOfSize:17]];
@@ -98,7 +101,9 @@
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)a { return YES; }
 @end
 
-int main(void) {
+extern void show_lists(void);
+int main(int argc, char **argv) {
+    lists = argc > 1;
     NSApplication *app = [NSApplication sharedApplication];
     NSMenu *bar = [NSMenu new], *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
     [[bar addItemWithTitle:@"Edit" action:0 keyEquivalent:@""] setSubmenu:edit];

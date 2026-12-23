@@ -16,9 +16,9 @@ static inline NSRect NSMakeRect(CGFloat x, CGFloat y, CGFloat w, CGFloat h) { re
 __attribute__((objc_root_class)) @interface NSObject { Class isa; }
 + (instancetype)alloc; + (instancetype)new; - (instancetype)init; + (Class)class; - (instancetype)retain; - (void)release;
 @end
-@interface NSString : NSObject + (NSString *)stringWithFormat:(NSString *)f, ...; - (void)drawAtPoint:(NSPoint)p withAttributes:(id)a; @end
+@interface NSString : NSObject + (NSString *)stringWithFormat:(NSString *)f, ...; - (BOOL)isEqualToString:(NSString *)s; - (void)drawAtPoint:(NSPoint)p withAttributes:(id)a; @end
 @interface NSConstantString : NSString @end
-@interface NSArray : NSObject + (NSArray *)arrayWithObjects:(id)o, ... __attribute__((sentinel)); @end
+@interface NSArray : NSObject - (NSUInteger)count; - (id)objectAtIndex:(NSUInteger)i; - (id)firstObject; + (NSArray *)arrayWithObjects:(id)o, ... __attribute__((sentinel)); @end
 @interface NSColor : NSObject + (NSColor *)colorWithHue:(CGFloat)h saturation:(CGFloat)s brightness:(CGFloat)b alpha:(CGFloat)a; + (NSColor *)labelColor; - (void)set; @end
 @interface NSFont : NSObject + (NSFont *)systemFontOfSize:(CGFloat)s; + (NSFont *)boldSystemFontOfSize:(CGFloat)s; @end
 typedef struct { NSUInteger location, length; } NSRange;
@@ -30,7 +30,7 @@ extern NSString *const NSFontAttributeName, *const NSForegroundColorAttributeNam
 @interface NSMenuItem : NSObject + (NSMenuItem *)separatorItem; - (void)setSubmenu:(NSMenu *)m; - (void)setTarget:(id)t; - (void)setState:(NSInteger)s; - (NSString *)title; @end
 @interface NSResponder : NSObject @end
 @interface NSView : NSResponder
-- (instancetype)initWithFrame:(NSRect)r; - (void)addSubview:(NSView *)v; - (void)setMenu:(NSMenu *)m; - (void)setNeedsDisplay:(BOOL)b;
+- (instancetype)initWithFrame:(NSRect)r; - (void)addSubview:(NSView *)v; - (void)setIdentifier:(NSString *)i; - (void)setAutoresizingMask:(NSUInteger)m; - (void)setFrame:(NSRect)r; - (void)setMenu:(NSMenu *)m; - (void)setNeedsDisplay:(BOOL)b;
 - (void)setTranslatesAutoresizingMaskIntoConstraints:(BOOL)b; - (NSRect)bounds; - (NSRect)visibleRect; - (id)leadingAnchor; - (id)trailingAnchor; - (id)topAnchor; - (id)bottomAnchor; - (id)widthAnchor; - (id)heightAnchor;
 @end
 @interface NSControl : NSView - (void)setTarget:(id)t; - (void)setAction:(SEL)a; - (double)doubleValue; - (void)setDoubleValue:(double)d; - (NSInteger)integerValue; - (void)setStringValue:(NSString *)s; - (NSString *)stringValue; - (void)setFont:(NSFont *)f; @end
@@ -47,6 +47,12 @@ extern NSString *const NSFontAttributeName, *const NSForegroundColorAttributeNam
 @interface NSStackView : NSView + (instancetype)stackViewWithViews:(NSArray *)v; - (void)setOrientation:(NSInteger)o; - (void)setAlignment:(NSInteger)a; - (void)setSpacing:(CGFloat)s; - (void)addArrangedSubview:(NSView *)v; @end
 @interface NSScrollView : NSView - (void)setDocumentView:(NSView *)v; - (NSView *)documentView; - (void)setHasVerticalScroller:(BOOL)b; - (void)setHasHorizontalScroller:(BOOL)b; - (void)setBorderType:(NSUInteger)b; @end
 @interface NSTextView : NSView + (NSScrollView *)scrollableTextView; - (void)setString:(NSString *)s; - (void)setAllowsUndo:(BOOL)b; @end
+@interface NSTableColumn : NSObject - (instancetype)initWithIdentifier:(NSString *)i; - (NSString *)identifier; - (void)setTitle:(NSString *)t; - (void)setWidth:(CGFloat)w; - (void)setSortDescriptorPrototype:(id)d; @end
+@interface NSTableHeaderView : NSView @end
+@interface NSTableCellView : NSView @end
+@interface NSTableView : NSControl - (void)addTableColumn:(NSTableColumn *)c; - (void)setDataSource:(id)d; - (void)setDelegate:(id)d; - (void)setHeaderView:(NSTableHeaderView *)h; - (void)setRowHeight:(CGFloat)h; - (void)setAllowsMultipleSelection:(BOOL)b; - (void)setUsesAlternatingRowBackgroundColors:(BOOL)b; - (void)setStyle:(NSInteger)s; - (id)makeViewWithIdentifier:(NSString *)i owner:(id)o; - (NSInteger)selectedRow; - (void)reloadData; - (NSArray *)sortDescriptors; @end
+@interface NSOutlineView : NSTableView - (void)expandItem:(id)i; - (void)setOutlineTableColumn:(NSTableColumn *)c; @end
+@interface NSSortDescriptor : NSObject + (instancetype)sortDescriptorWithKey:(NSString *)k ascending:(BOOL)a; - (BOOL)ascending; @end
 @interface NSWindow : NSResponder - (instancetype)initWithContentRect:(NSRect)r styleMask:(NSUInteger)m backing:(NSUInteger)b defer:(BOOL)d; - (void)setTitle:(NSString *)t; - (void)setContentView:(NSView *)v; - (void)makeKeyAndOrderFront:(id)s; - (void)center; @end
 @interface NSApplication : NSResponder + (NSApplication *)sharedApplication; - (void)setActivationPolicy:(NSInteger)p; - (void)run; - (void)setDelegate:(id)d; - (void)setMainMenu:(NSMenu *)m; @end
 @interface NSBezierPath : NSObject + (void)fillRect:(NSRect)r; @end

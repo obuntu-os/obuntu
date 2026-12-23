@@ -131,7 +131,8 @@ extern "C" fn tf_draw(this: Id, _: Sel, _dirty: CGRect) {
     }
     let secure = is_a(this, "NSSecureTextField");
     let mut shown = v.clone();
-    let mut color = if v.enabled { v.text_color } else { semantic("disabledControlTextColor") };
+    // A label on a chosen row is in the colour that goes with it.
+    let mut color = if props::load(this, "onSelection") != 0 { semantic("alternateSelectedControlTextColor") } else if v.enabled { v.text_color } else { semantic("disabledControlTextColor") };
     if secure {
         shown.text = "•".repeat(v.text.chars().count());
     }

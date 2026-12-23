@@ -163,18 +163,8 @@ pub fn register_extra_control_classes(
     ns_text_field: *const ObjcClass,
 ) -> Vec<(&'static str, *const ObjcClass)> {
     let table_view = reg_class("NSTableView", ns_control);
-    add_method(table_view, "setDelegate:", set_delegate as *const c_void);
-    add_method(table_view, "delegate", get_delegate as *const c_void);
-    add_method(table_view, "setDataSource:", set_data_source as *const c_void);
-    add_method(table_view, "dataSource", get_data_source as *const c_void);
-    add_method(table_view, "reloadData", ctrl_noop as *const c_void);
-    add_method(table_view, "selectedRow", get_selected as *const c_void);
-    add_method(table_view, "numberOfRows", num_items as *const c_void);
 
     let outline_view = reg_class("NSOutlineView", table_view);
-    add_method(outline_view, "expandItem:", ctrl_noop as *const c_void);
-    add_method(outline_view, "collapseItem:", ctrl_noop as *const c_void);
-    add_method(outline_view, "reloadItem:", ctrl_noop as *const c_void);
 
     let collection_view = reg_class("NSCollectionView", ns_view);
     add_method(collection_view, "setDelegate:", set_delegate as *const c_void);
