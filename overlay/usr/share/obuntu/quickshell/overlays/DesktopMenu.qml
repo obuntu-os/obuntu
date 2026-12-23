@@ -152,7 +152,8 @@ PanelWindow {
         id: menu
         visible: false
         anchor.window: desk
-        implicitWidth: 260
+        // as wide as its longest row needs (font and font size are the user's choice)
+        implicitWidth: Math.max(260, Math.ceil(col.implicitWidth) + 12)
         implicitHeight: col.implicitHeight + 12
         color: "transparent"
         // Always grab: a mouse-opened menu without the grab never got the keyboard,
