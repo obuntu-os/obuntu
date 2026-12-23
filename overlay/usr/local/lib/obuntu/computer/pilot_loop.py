@@ -162,8 +162,15 @@ def clear_history() -> int:
     return len(tasks) - len(live)
 
 
+def keep_frames_enabled() -> bool:
+    """Full-size frames per turn are kept only on a throwaway VM: OBUNTU_PILOT_KEEP_FRAMES=1 is ignored
+    unless OBUNTU_DATAGEN_DISPOSABLE=1 is set as well (the Gym guest sets both)."""
+    return os.environ.get("OBUNTU_PILOT_KEEP_FRAMES") == "1" and os.environ.get("OBUNTU_DATAGEN_DISPOSABLE") == "1"
+
+
 class TaskRecorder:
-    """One Pilot run. Never stores screenshots beyond small local thumbnails with sensitive fields blacked out."""
+    """One Pilot run. Never stores screenshots beyond small local thumbnails with sensitive fields blacked out
+    (the one exception: full-size frames on a disposable Gym VM, see keep_frames_enabled)."""
 
     def __init__(self, goal: str, *, backend: dict[str, Any], mode: str = "foreground", max_steps: int = 20,
                  task_id: str | None = None) -> None:
@@ -184,6 +191,7 @@ class TaskRecorder:
         except Exception:
             pass
         self._n = 0
+        self.keep_frames = keep_frames_enabled()
         self._flush()  # register before pruning, or prune would treat our new dir as orphaned
         try:
             prune_tasks()
@@ -236,6 +244,27 @@ class TaskRecorder:
             return str(out)
         except Exception:
             return ""
+
+    def frame(self, turn: int, image_path: str, a11y_text: str) -> None:
+        """Disposable Gym VMs only (keep_frames_enabled): the full-size picture (sensitive fields already
+        blacked out) and the accessibility text the model saw on this turn, as f<turn>.jpg / f<turn>.txt,
+        so plan and grounding changes can be replayed offline. A no-op everywhere else."""
+        if not self.keep_frames:
+            return
+        try:
+            txt = self.dir / f"f{turn:03d}.txt"
+            fd = os.open(txt, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(a11y_text)
+            if image_path and pathlib.Path(image_path).is_file():
+                from PIL import Image  # type: ignore
+                out = self.dir / f"f{turn:03d}.jpg"
+                with Image.open(image_path) as im:
+                    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                    with os.fdopen(fd, "wb") as f:
+                        im.convert("RGB").save(f, format="JPEG", quality=90)
+        except Exception:
+            pass
 
     def add_tokens(self, usage: dict[str, Any]) -> dict[str, Any]:
         """Adds one model call's token counts (normalised, counts only) to this task's row."""
@@ -844,6 +873,7 @@ def run_native_task(
                         except Exception:
                             pass
                         task.thumbnail(shot_path, region, state.elements)
+                task.frame(step, shot_path, obs.a11y_text)
                 cur_dhash = state.dhash or (compute_dhash(shot_path) if shot_path else "")
                 sig = screen_signature(obs.a11y_text, cur_dhash)
                 obs.screen_unchanged = bool(prev_screen) and sig == prev_screen
