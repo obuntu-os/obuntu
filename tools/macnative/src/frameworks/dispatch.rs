@@ -427,12 +427,10 @@ fn enqueue(qp: *mut c_void, job: Job) {
         st.jobs.push_back(job);
     }
     q.cv.notify_one();
+    // Never run it here, even on the main thread with no run loop active: that is the case
+    // in every event handler, and the caller relies on the job running after it returns.
     if q.main {
-        if is_main() && !crate::frameworks::corefoundation::cf::runloop_main_running() {
-            pump(q, qp as usize);
-        } else {
-            crate::frameworks::corefoundation::cf::wake_main_runloop();
-        }
+        crate::frameworks::corefoundation::cf::wake_main_runloop();
     }
 }
 
@@ -442,11 +440,7 @@ pub fn run_on_main<F: FnOnce() + Send + 'static>(f: F) {
         let boxed = unsafe { Box::from_raw(ctx as *mut F) };
         boxed();
     }
-    let mq = MAIN_SLOT.load(Ordering::Acquire) as *mut c_void;
-    if mq.is_null() {
-        f();
-        return;
-    }
+    let mq = ensure_main() as *mut c_void;
     let ptr = Box::into_raw(Box::new(f)) as usize;
     enqueue(mq, Job { block: 0, func: tramp::<F> as usize, ctx: ptr, barrier: false, done: None });
 }
@@ -2157,6 +2151,23 @@ mod tests {
 
     extern "C" fn add_one(p: *mut c_void) {
         unsafe { *(p as *mut i32) += 1 };
+    }
+
+    #[test]
+    fn main_queue_work_waits_for_the_caller_to_return() {
+        static RAN: AtomicUsize = AtomicUsize::new(0);
+        drain_main_queue();
+        run_on_main(|| {
+            RAN.fetch_add(1, Ordering::SeqCst);
+            run_on_main(|| {
+                RAN.fetch_add(10, Ordering::SeqCst);
+            });
+            assert_eq!(RAN.load(Ordering::SeqCst), 1, "not inside another job either");
+        });
+        assert_eq!(RAN.load(Ordering::SeqCst), 0);
+        assert!(has_main_queue_jobs());
+        drain_main_queue();
+        assert_eq!(RAN.load(Ordering::SeqCst), 11);
     }
 
     #[test]

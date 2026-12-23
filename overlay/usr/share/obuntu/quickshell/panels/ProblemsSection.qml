@@ -350,8 +350,10 @@ ColumnLayout {
                                    accessibleName: pr.ai && pr.ai.preview && !pr.ai.preview.route.local ? "Send to the cloud AI" : "Ask the local AI"; onClicked: pr.sendAi() }
                         ObButton { kind: "ghost"; text: "Cancel"; onClicked: pr.ai = null }
                     }
-                    Text { visible: !!(pr.ai && (pr.ai.answer || pr.ai.error)); Layout.fillWidth: true; wrapMode: Text.WordWrap
-                           text: pr.ai ? (pr.ai.answer || pr.ai.error || "") : ""
+                    RichMessage { visible: !!(pr.ai && pr.ai.answer); Layout.fillWidth: true; compact: true
+                                  text: pr.ai ? (pr.ai.answer || "") : ""; textSize: Theme.textSm; monoSize: Theme.textXs }
+                    Text { visible: !!(pr.ai && pr.ai.error && !pr.ai.answer); Layout.fillWidth: true; wrapMode: Text.WordWrap
+                           text: pr.ai ? (pr.ai.error || "") : ""
                            color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm
                            Accessible.role: Accessible.StaticText; Accessible.name: text }
                     Text { visible: !!(pr.ai && pr.ai.answer); Layout.fillWidth: true; text: "An AI's guess, not a fix: nothing was run."

@@ -98,12 +98,22 @@ def _form(spec: dict):
     return out.get("values", {}) if out.get("ok") else {}
 
 
-def _show_text(title: str, text: str) -> None:
+def _plain(text: str) -> str:
+    """An AI answer for a notification, which shows no Markdown: the words without the marks."""
+    t = re.sub(r"(?m)^\s*(```|~~~).*$\n?", "", text)
+    t = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", t)
+    t = re.sub(r"(?m)^\s{0,3}#{1,6}\s+", "", t)
+    t = re.sub(r"(?m)^(\s*)[-*+]\s+", r"\1• ", t)
+    t = re.sub(r"\*{1,3}(\S(?:[^\n]*?\S)?)\*{1,3}", r"\1", t)
+    return t.replace("`", "").strip()
+
+
+def _show_text(title: str, text: str, markdown: bool = False) -> None:
     """Show read-only text (AI answers, reports) in a window instead of a terminal."""
     text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text)
     if os.environ.get("WAYLAND_DISPLAY") and shutil.which("obuntu-form"):
         spec = {"title": title, "icon": "󰚩", "ok": "Close", "cancel": "",
-                "fields": [{"id": "out", "type": "info", "mono": True, "value": text}]}
+                "fields": [{"id": "out", "type": "info", "mono": not markdown, "markdown": markdown, "value": text}]}
         # Detached so the caller (a hotkey) returns straight away.
         proc = subprocess.Popen(
             ["bash", "-c", 'obuntu-form "$1" >/dev/null; [ $? -eq 2 ] && exit 2; exit 0', "_", json.dumps(spec)],
@@ -1360,9 +1370,9 @@ def cmd_selection(cfg: dict):
     ans, backend = infer(prompt, "You are a concise, direct technical assistant. Return only the requested output.", cfg, task="selection", role=role)
     if shutil.which("wl-copy"):
         subprocess.run(["wl-copy"], input=ans, text=True, check=False)
-    subprocess.run(["notify-send", "-a", "Obuntu AI", f"Selection AI ({backend})", ans[:220]], check=False)
+    subprocess.run(["notify-send", "-a", "Obuntu AI", f"Selection AI ({backend})", _plain(ans)[:220]], check=False)
     if os.environ.get("WAYLAND_DISPLAY"):
-        _show_text(f"AI: {choice}", f"{ans}\n\n(Copied to the clipboard. Answered by {backend}.)\n")
+        _show_text(f"AI: {choice}", f"{ans}\n\n(Copied to the clipboard. Answered by {backend}.)\n", markdown=True)
 
 
 def cmd_vision(cfg: dict):
@@ -1409,7 +1419,7 @@ def cmd_vision(cfg: dict):
     img_path.unlink(missing_ok=True)
     if shutil.which("wl-copy"):
         subprocess.run(["wl-copy"], input=ans, text=True, check=False)
-    _show_text("Screen AI", f"{ans}\n\n(Copied to the clipboard. Answered by {backend}.)\n")
+    _show_text("Screen AI", f"{ans}\n\n(Copied to the clipboard. Answered by {backend}.)\n", markdown=True)
 
 
 def cmd_scratchpad(cfg: dict):
@@ -1451,7 +1461,7 @@ def cmd_triage(cfg: dict):
     )
     out = f"=== Obuntu AI System Triage ({backend}) ===\n\n{ans}\n"
     if os.environ.get("WAYLAND_DISPLAY") and sys.stdout.isatty() is False:
-        _show_text("AI system check-up", out)
+        _show_text("AI system check-up", f"{ans}\n\n(Answered by {backend}.)\n", markdown=True)
     else:
         print(out)
 

@@ -16,7 +16,7 @@ use std::sync::Once;
 pub use anim::has_seen_transaction_commit;
 pub use compose::{composite_incremental_scaled, invalidate_composite_cache, render_to, CompositeOutcome, RenderTarget};
 pub use layer::{
-    drawable_texture, flush_ca_contexts, has_hosted_layers, has_renderable_content,
+    drawable_texture, flush_ca_contexts, has_hosted_layers, has_renderable_content, log_tree,
     is_attached_iosurface, poll_hosted_updates, set_all_hosted_sizes, set_hosted_sizes_for_roots, superlayer_of,
 };
 
