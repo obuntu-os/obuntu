@@ -223,6 +223,21 @@ assert "FILES=thunar" in cfg["late-commands"][0] and "BROWSER=ladybird" in cfg["
 print("  [PASS] Wi-Fi network written to the autoinstall")
 PY
 
+echo "--- A wrong Wi-Fi password is found before anything is erased ---"
+cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+# ..., Wi-Fi: connect, SSID, wrong password, "Try again", right password, then the rest
+printf '%s\n' 1 "" 1 London 1 1 HomeNet wrong-pass 1 right-pass "Wifi User" "" "" secret123 secret123 1 2 1 1 2 1 2 "" 1 1 ERASE >"${WORK}/answers"
+OBUNTU_INSTALLER_FAKE_WIFI=wlan9 OBUNTU_INSTALLER_FAKE_WIRED=0 OBUNTU_INSTALLER_FAKE_WIFI_PASSWORD=right-pass run_installer "${WORK}/answers"
+[[ "$(grep -n "didn't accept that password" "${WORK}/out.txt" | cut -d: -f1)" -lt "$(grep -n 'wipefs' "${WORK}/out.txt" | head -1 | cut -d: -f1)" ]] \
+  && grep -q '"\?password"\?: "\?right-pass' "${WORK}/autoinstall.yaml" && ! grep -q 'wrong-pass' "${WORK}/autoinstall.yaml" \
+  && pass "asks again, then installs with the password that worked" || { cat "${WORK}/out.txt"; fail "wrong Wi-Fi password not caught"; }
+cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+printf '%s\n' 1 "" 1 "" 1 1 HomeNet right-pass 3 3 >"${WORK}/answers"   # joined, no internet: "Go back", power off
+OBUNTU_INSTALLER_FAKE_WIFI=wlan9 OBUNTU_INSTALLER_FAKE_WIRED=0 OBUNTU_INSTALLER_FAKE_ONLINE=0 run_installer "${WORK}/answers"
+grep -q "can't reach the internet" "${WORK}/out.txt" && ! grep -q wipefs "${WORK}/out.txt" \
+  && cmp -s "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml" \
+  && pass "Wi-Fi without internet stops with nothing changed" || { cat "${WORK}/out.txt"; fail "went on without the internet"; }
+
 echo "--- An ISO that downloads never erases a drive without the internet ---"
 # Answers: welcome, keyboard, time zone, then the network question; "Go back" (2) returns to the welcome
 # screen, where 3 is "Power off".
