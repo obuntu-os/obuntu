@@ -92,7 +92,8 @@ def form_spec(spec: dict) -> tuple[dict, str, list[str]]:
     safe = safe_button(buttons)
     others = [b for b in buttons if b != safe]
     danger = bool(re.search(r"\b(" + "|".join(DANGER_WORDS) + r")\b", " ".join(others).lower()))
-    base = {"title": plain_title(spec), "text": plain_text(spec), "icon": "󰀦" if danger else "󰋼", "danger": danger}
+    base = {"title": plain_title(spec), "text": plain_text(spec), "icon": "󰀦" if danger else "󰋼", "danger": danger,
+            "with_parent": True}        # Hyprland ends this program when the app recovers or closes: the card goes too
     if len(buttons) == 1:
         return {**base, "ok": shown(buttons[0]), "cancel": shown(buttons[0]), "fields": []}, safe, others
     if len(others) == 1:
