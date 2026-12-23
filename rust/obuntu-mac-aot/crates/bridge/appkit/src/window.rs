@@ -670,9 +670,11 @@ extern "C" fn win_toolbar(obj: *mut c_void, _: *const c_char, _: usize, _: usize
 }
 
 extern "C" fn win_set_toolbar(obj: *mut c_void, _: *const c_char, tb: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) {
-        ws.toolbar = tb;
-    }
+    let before = crate::toolbar::above_content(obj as usize);
+    retain_objc(tb);
+    let old = windows().lock().unwrap().get_mut(&(obj as usize)).map_or(0, |ws| std::mem::replace(&mut ws.toolbar, tb));
+    crate::toolbar::was_set(obj as usize, old as *mut c_void, before);
+    release_objc(old);
     std::ptr::null_mut()
 }
 
@@ -746,9 +748,10 @@ extern "C" fn win_set_content_view(obj: *mut c_void, _: *const c_char, view_ptr:
         obj,
         old_view,
         view_ptr as *mut c_void,
-        CGRect::new(0.0, 0.0, win_size.0, win_size.1),
+        CGRect::new(0.0, 0.0, win_size.0, win_size.1 - crate::toolbar::above_content(obj as usize)),
     );
     release_objc(old_view);
+    crate::toolbar::place(obj as usize);
     std::ptr::null_mut()
 }
 
@@ -1159,7 +1162,21 @@ extern "C" fn win_set_frame(obj: *mut c_void, _: *const c_char, _: usize, _: usi
 extern "C" fn win_set_content_size(obj: *mut c_void, _: *const c_char, w: f64, h: f64) {
     let origin = windows().lock().unwrap().get(&(obj as usize)).map(|w| w.frame.origin);
     if let Some(o) = origin {
-        resize_window(obj, CGRect::new(o.x, o.y, w, h));
+        resize_window(obj, CGRect::new(o.x, o.y, w, h + crate::toolbar::above_content(obj as usize)));
+    }
+}
+/// Makes a window as large as this, all of it, where it is.
+pub(crate) fn set_frame_size(win: usize, w: f64, h: f64) {
+    let origin = windows().lock().unwrap().get(&win).map(|w| w.frame.origin);
+    if let Some(o) = origin {
+        resize_window(win as *mut c_void, CGRect::new(o.x, o.y, w, h));
+    }
+}
+/// Puts a window's content and toolbar where they belong.
+pub(crate) fn refill(win: usize) {
+    let known = windows().lock().unwrap().get(&win).map(|w| (w.content_view, w.frame.size));
+    if let Some((c, s)) = known {
+        fill_window(win, c, s.width, s.height);
     }
 }
 
@@ -1169,8 +1186,9 @@ fn fill_window(win: usize, content_view: usize, w: f64, h: f64) {
     let all = CGRect::new(0.0, 0.0, w, h);
     crate::views::set_view_frame(frame_view as *mut c_void, all);
     if content_view != 0 {
-        crate::views::change_view_frame(content_view as *mut c_void, all);
+        crate::views::change_view_frame(content_view as *mut c_void, CGRect::new(0.0, 0.0, w, (h - crate::toolbar::above_content(win)).max(0.0)));
     }
+    crate::toolbar::place(win);
 }
 
 fn resize_window(obj: *mut c_void, r: CGRect) {
@@ -1204,10 +1222,26 @@ extern "C" fn win_noop(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: 
     std::ptr::null_mut()
 }
 
-extern "C" fn win_rect_identity(_: *mut c_void, _: *const c_char, r: CGRect) -> CGRect {
-    r
+/// A window's content is all of it but the toolbar, which is on top.
+extern "C" fn win_content_rect(win: *mut c_void, _: *const c_char, r: CGRect) -> CGRect {
+    CGRect::new(r.origin.x, r.origin.y, r.size.width, (r.size.height - crate::toolbar::above_content(win as usize)).max(0.0))
 }
-
+extern "C" fn win_frame_rect(win: *mut c_void, _: *const c_char, r: CGRect) -> CGRect {
+    CGRect::new(r.origin.x, r.origin.y, r.size.width, r.size.height + crate::toolbar::above_content(win as usize))
+}
+/// The part of the content that nothing of the window lies over.
+extern "C" fn win_clear_rect(win: *mut c_void, _: *const c_char) -> CGRect {
+    let size = windows().lock().unwrap().get(&(win as usize)).map_or(CGSize { width: 0.0, height: 0.0 }, |w| w.frame.size);
+    CGRect::new(0.0, 0.0, size.width, (size.height - crate::toolbar::height(win as usize)).max(0.0))
+}
+/// The pointer takes the window along until the button is let go of.
+extern "C" fn win_drag(win: *mut c_void, _: *const c_char, _: *mut c_void) {
+    if let Some(w) = windows().lock().unwrap().get_mut(&(win as usize)).and_then(|w| w.wayland.as_mut()) {
+        if let Err(e) = w.start_move() {
+            eprintln!("[AppKit] the window could not be moved: {e}");
+        }
+    }
+}
 extern "C" fn win_cls_rect_identity(_: *mut c_void, _: *const c_char, r: CGRect, _style: usize) -> CGRect {
     r
 }
@@ -1249,8 +1283,10 @@ pub fn register_window_class(responder: *const ObjcClass) -> *const ObjcClass {
     class_addMethod(cls, intern_sel("frame"), win_frame_stret as *const c_void, std::ptr::null());
     // Window frames here are their content rects: decorations are drawn by the compositor
     // outside the surface, so the frame/content conversions are the identity.
-    class_addMethod(cls, intern_sel("contentRectForFrameRect:"), win_rect_identity as *const c_void, std::ptr::null());
-    class_addMethod(cls, intern_sel("frameRectForContentRect:"), win_rect_identity as *const c_void, std::ptr::null());
+    class_addMethod(cls, intern_sel("contentRectForFrameRect:"), win_content_rect as *const c_void, std::ptr::null());
+    class_addMethod(cls, intern_sel("frameRectForContentRect:"), win_frame_rect as *const c_void, std::ptr::null());
+    class_addMethod(cls, intern_sel("contentLayoutRect"), win_clear_rect as *const c_void, std::ptr::null());
+    class_addMethod(cls, intern_sel("performWindowDragWithEvent:"), win_drag as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("setMinSize:"), win_set_content_min_size as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("minSize"), win_content_min_size as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("setMaxSize:"), win_set_content_max_size as *const c_void, std::ptr::null());

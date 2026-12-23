@@ -955,7 +955,9 @@ fn solve(root: usize, size: Size) -> HashMap<usize, CGRect> {
         for &g in &guides {
             if let Some(inset) = guide(g as Id, |g| g.inset) {
                 let v = owner(g as Id) as usize;
-                for (a, by) in [(LEFT, inset), (TOP, inset), (RIGHT, -inset), (BOTTOM, -inset)] {
+                // Room that nothing is over: a toolbar may lie over the top.
+                let over = if inset == 0.0 { crate::toolbar::covers(v) } else { 0.0 };
+                for (a, by) in [(LEFT, inset), (TOP, inset + over), (RIGHT, -inset), (BOTTOM, -inset)] {
                     add(equation(attribute(g, a), Relation::Equal, attribute(v, a), 1.0, by, REQUIRED), None);
                 }
             }
@@ -1180,6 +1182,9 @@ pub(crate) fn lay_out_window(win: usize) {
         return;
     }
     let place = windows().lock().unwrap().get(&win).map(|w| (w.content_view, w.frame_view, w.frame.size));
+    // The content has what the toolbar leaves of the window.
+    let above = crate::toolbar::above_content(win);
+    let place = place.map(|(c, f, s)| (c, f, CGSize { width: s.width, height: (s.height - above).max(0.0) }));
     if let Some((content, frame_view, size)) = place.filter(|p| p.0 != 0) {
         // Laying out may change what is laid out; it settles in a few rounds or not at all.
         for _ in 0..4 {

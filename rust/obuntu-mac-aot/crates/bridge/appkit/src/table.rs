@@ -982,6 +982,13 @@ pub(crate) fn scrolled(document: Id) {
         fill(document);
     }
 }
+/// A table is as wide as what it is seen through.
+pub(crate) fn seen_through_resized(document: Id) {
+    if is_a(document, "NSTableView") && table(document, |t| t.loaded) {
+        fit(document);
+        fill(document);
+    }
+}
 extern "C-unwind" fn tv_rows(this: Id, _: Sel) -> isize {
     ensure(this);
     count(this) as isize
@@ -1747,6 +1754,18 @@ mod tests {
         let made = words(t);
         assert!(made.len() < 16 && made.contains(&"Row 50".to_owned()) && !made.contains(&"Row 0".to_owned()), "{made:?}");
         assert_eq!(row_at(t, CGPoint { x: 5.0, y: 19.0 * 50.0 + 3.0 }), 50);
+    }
+
+    #[test]
+    fn a_table_takes_the_room_it_is_given() {
+        let t = shown("NSTableView");
+        let clip = view(t).unwrap().superview;
+        let scroll = view(clip as Id).unwrap().superview as Id;
+        for w in [350.0, 150.0] {
+            crate::views::change_view_frame(scroll, CGRect::new(0.0, 0.0, w, 100.0));
+            assert_eq!(view(t).unwrap().frame.size.width, view(clip as Id).unwrap().frame.size.width);
+            assert!((view(t).unwrap().frame.size.width - w).abs() <= 2.0);
+        }
     }
 
     #[test]

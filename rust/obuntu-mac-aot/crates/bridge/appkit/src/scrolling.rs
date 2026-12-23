@@ -360,6 +360,7 @@ extern "C" fn sv_tile(this: Id, _: Sel) {
     let room = CGRect::new(line, y(line + top, h - top), w, (h - top).max(0.0));
     if frame(c) != room {
         set_view_frame(c, room);
+        crate::table::seen_through_resized(document(c));
         scroll_to(c, view_bounds_rect(c as usize).origin);
     }
     if !across.is_null() {

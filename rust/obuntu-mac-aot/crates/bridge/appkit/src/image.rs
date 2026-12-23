@@ -498,12 +498,6 @@ extern "C" fn img_with_size_handler(cls: *mut c_void, _sel: *const c_char, w: f6
     obuntu_abi_objc::dispatch::objc_autorelease(img)
 }
 
-/// `+imageWithSystemSymbolName:accessibilityDescription:` returns nil for a symbol the
-/// system does not provide; SF Symbols are Apple's private assets and none ship here.
-extern "C" fn img_with_symbol_name(_cls: *mut c_void, _sel: *const c_char, _name: *mut c_void, _desc: *mut c_void) -> *mut c_void {
-    std::ptr::null_mut()
-}
-
 fn path_from_url_or_string(ptr: *const c_void) -> String {
     if ptr.is_null() {
         return String::new();
@@ -619,7 +613,13 @@ extern "C" fn img_image_named(cls: *mut c_void, _sel: *const c_char, name: *cons
         named_images().lock().unwrap().insert(name_str, from_catalog as usize);
         return from_catalog;
     }
-    let Some(path) = named_image_path(&name_str) else { return std::ptr::null_mut() };
+    let Some(path) = named_image_path(&name_str) else {
+        let art = crate::symbols::system_image(&name_str);
+        if !art.is_null() {
+            named_images().lock().unwrap().insert(name_str, obuntu_abi_objc::dispatch::objc_retain(art) as usize);
+        }
+        return art;
+    };
     let Ok(bytes) = std::fs::read(&path) else { return std::ptr::null_mut() };
     let cls = if cls.is_null() { objc_getClass(c"NSImage".as_ptr()) } else { cls as *const ObjcClass };
     let inst = class_createInstance(cls, 0);
@@ -883,6 +883,10 @@ extern "C" fn img_copy_with_zone(obj: *mut c_void, _sel: *const c_char, _zone: *
     let sz = cloned.size;
     img_store().lock().unwrap().images.insert(copy as usize, cloned);
     store().lock().unwrap().images.insert(copy as usize, (sz.width, sz.height));
+    use obuntu_abi_foundation::props::{self, Kind};
+    for (key, kind) in [("symbolName", Kind::Copy), ("symbolConfiguration", Kind::Strong), ("accessibilityDescription", Kind::Copy)] {
+        props::store(copy, key, kind, props::load(obj, key));
+    }
     copy
 }
 
@@ -1286,8 +1290,6 @@ pub fn register_image_classes(ns_obj: *const ObjcClass) -> *const ObjcClass {
     let image = reg_class("NSImage", ns_obj);
     add_class_method(image, "imageNamed:", img_image_named as *const c_void);
     add_class_method(image, "imageWithSize:flipped:drawingHandler:", img_with_size_handler as *const c_void);
-    add_class_method(image, "imageWithSystemSymbolName:accessibilityDescription:", img_with_symbol_name as *const c_void);
-    add_class_method(image, "imageWithSystemSymbolName:variableValue:accessibilityDescription:", img_with_symbol_name as *const c_void);
     add_method(image, "init", img_init as *const c_void);
     add_method(image, "initWithSize:", img_init_with_size as *const c_void);
     add_method(image, "initWithData:", img_init_with_data as *const c_void);

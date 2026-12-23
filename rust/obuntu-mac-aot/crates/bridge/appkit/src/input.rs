@@ -1021,8 +1021,8 @@ extern "C" fn button_mouse_up(btn: *mut c_void, _: *const c_char, ev: *mut c_voi
     }
     let win = send(btn, "window", 0);
     let (x, y) = location_in_window(ev);
-    let content = send(win, "contentView", 0);
-    let hit = if content.is_null() { std::ptr::null_mut() } else { call_hit_test(content, CGPoint { x, y }) };
+    let all = frame_view(win);
+    let hit = if all.is_null() { std::ptr::null_mut() } else { call_hit_test(all, CGPoint { x, y }) };
     if hit == btn {
         send(btn, "performClick:", btn as usize);
     }

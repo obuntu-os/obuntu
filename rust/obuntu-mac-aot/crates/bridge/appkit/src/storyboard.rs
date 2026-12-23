@@ -10,7 +10,6 @@ use crate::nib::{
     parse_nib_archive, resolve_nib_file_path, NibArchive, NibVal,
 };
 use crate::state::{extract_string, store, MenuItemState, MenuState, ViewKind, ViewState};
-use obuntu_abi_foundation::collections::nsarray_from_vec;
 use obuntu_abi_foundation::init_foundation_classes;
 use obuntu_abi_foundation::strings::nsstring_from_str;
 use obuntu_abi_objc::runtime::{
@@ -765,6 +764,10 @@ pub fn instantiate_scene_nib_archive(
     crate::text_view::from_nib(archive, &obj_map);
     let columns = crate::table::from_nib(archive, &obj_map);
     obj_map.extend(columns);
+    let tabs = crate::panes::from_nib(archive, &obj_map);
+    obj_map.extend(tabs);
+    let tools = crate::toolbar::from_nib(archive, &obj_map);
+    obj_map.extend(tools);
     crate::scrolling::from_nib(archive, &obj_map);
     let constraints = crate::autolayout::from_nib(archive, &obj_map);
     obj_map.extend(constraints);
@@ -1290,69 +1293,12 @@ extern "C" fn sb_instantiate_with_id_creator(
 
 #[derive(Default)]
 struct SupportState {
-    split_views: HashMap<usize, usize>,
-    split_items: HashMap<usize, Vec<usize>>,
-    split_item_vc: HashMap<usize, usize>,
-    toolbar_delegate: HashMap<usize, usize>,
-    toolbar_visible: HashMap<usize, bool>,
     segue_info: HashMap<usize, (String, usize, usize)>,
 }
 
 static SUPPORT: OnceLock<Mutex<SupportState>> = OnceLock::new();
 fn support() -> &'static Mutex<SupportState> {
     SUPPORT.get_or_init(|| Mutex::new(SupportState::default()))
-}
-
-extern "C" fn svc_split_view(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    support().lock().unwrap().split_views.get(&(obj as usize)).copied().unwrap_or(0) as *mut c_void
-}
-extern "C" fn svc_set_split_view(obj: *mut c_void, _: *const c_char, sv: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    support().lock().unwrap().split_views.insert(obj as usize, sv);
-    std::ptr::null_mut()
-}
-extern "C" fn svc_split_items(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let items: Vec<*mut c_void> = support()
-        .lock()
-        .unwrap()
-        .split_items
-        .get(&(obj as usize))
-        .map(|v| v.iter().map(|&x| x as *mut c_void).collect())
-        .unwrap_or_default();
-    init_foundation_classes();
-    nsarray_from_vec(items)
-}
-extern "C" fn svc_add_split_item(obj: *mut c_void, _: *const c_char, item: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if item != 0 {
-        support().lock().unwrap().split_items.entry(obj as usize).or_default().push(item);
-    }
-    std::ptr::null_mut()
-}
-
-extern "C" fn svi_vc(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    support().lock().unwrap().split_item_vc.get(&(obj as usize)).copied().unwrap_or(0) as *mut c_void
-}
-extern "C" fn svi_set_vc(obj: *mut c_void, _: *const c_char, vc: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    support().lock().unwrap().split_item_vc.insert(obj as usize, vc);
-    std::ptr::null_mut()
-}
-
-extern "C" fn tb_init_id(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    obj
-}
-extern "C" fn tb_delegate(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    support().lock().unwrap().toolbar_delegate.get(&(obj as usize)).copied().unwrap_or(0) as *mut c_void
-}
-extern "C" fn tb_set_delegate(obj: *mut c_void, _: *const c_char, d: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    support().lock().unwrap().toolbar_delegate.insert(obj as usize, d);
-    std::ptr::null_mut()
-}
-extern "C" fn tb_is_visible(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let v = support().lock().unwrap().toolbar_visible.get(&(obj as usize)).copied().unwrap_or(true);
-    usize::from(v) as *mut c_void
-}
-extern "C" fn tb_set_visible(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    support().lock().unwrap().toolbar_visible.insert(obj as usize, v != 0);
-    std::ptr::null_mut()
 }
 
 extern "C" fn segue_init(
@@ -1436,11 +1382,7 @@ pub fn register_storyboard_classes() {
     let vc_cls = objc_getClass(b"NSViewController\0".as_ptr() as *const c_char);
     if !vc_cls.is_null() {
         if objc_getClass(b"NSSplitViewController\0".as_ptr() as *const c_char).is_null() {
-            let svc = reg_class("NSSplitViewController", vc_cls);
-            add_method(svc, "splitView", svc_split_view as *const c_void);
-            add_method(svc, "setSplitView:", svc_set_split_view as *const c_void);
-            add_method(svc, "splitViewItems", svc_split_items as *const c_void);
-            add_method(svc, "addSplitViewItem:", svc_add_split_item as *const c_void);
+            reg_class("NSSplitViewController", vc_cls);
         }
         if objc_getClass(b"NSTabViewController\0".as_ptr() as *const c_char).is_null() {
             let _ = reg_class("NSTabViewController", vc_cls);
@@ -1448,18 +1390,11 @@ pub fn register_storyboard_classes() {
     }
 
     if objc_getClass(b"NSSplitViewItem\0".as_ptr() as *const c_char).is_null() {
-        let svi = reg_class("NSSplitViewItem", ns_obj);
-        add_method(svi, "viewController", svi_vc as *const c_void);
-        add_method(svi, "setViewController:", svi_set_vc as *const c_void);
+        reg_class("NSSplitViewItem", ns_obj);
     }
 
     if objc_getClass(b"NSToolbar\0".as_ptr() as *const c_char).is_null() {
-        let tb = reg_class("NSToolbar", ns_obj);
-        add_method(tb, "initWithIdentifier:", tb_init_id as *const c_void);
-        add_method(tb, "delegate", tb_delegate as *const c_void);
-        add_method(tb, "setDelegate:", tb_set_delegate as *const c_void);
-        add_method(tb, "isVisible", tb_is_visible as *const c_void);
-        add_method(tb, "setVisible:", tb_set_visible as *const c_void);
+        reg_class("NSToolbar", ns_obj);
     }
 
     if objc_getClass(b"NSToolbarItem\0".as_ptr() as *const c_char).is_null() {

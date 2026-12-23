@@ -12,6 +12,7 @@ mod choices;
 mod controls;
 mod field_editor;
 mod file_panel;
+mod panes;
 mod pasteboard;
 mod rich;
 mod scrolling;
@@ -37,6 +38,8 @@ pub mod storyboard;
 mod table;
 mod text_system;
 mod text_view;
+pub mod symbols;
+mod toolbar;
 pub mod views;
 pub mod window;
 mod window_order;
@@ -107,6 +110,9 @@ pub fn init_appkit_classes() -> &'static AppKitClasses {
         text_view::register();
         field_editor::register();
         table::register();
+        panes::register();
+        symbols::register();
+        toolbar::register();
         autolayout::register();
         sheets::register();
         file_panel::register();
@@ -208,6 +214,11 @@ const APPKIT_CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSTableRowView", "_OBJC_CLASS_$_NSTableRowView", "_OBJC_METACLASS_$_NSTableRowView"),
     ("NSTableCellView", "_OBJC_CLASS_$_NSTableCellView", "_OBJC_METACLASS_$_NSTableCellView"),
     ("NSTableHeaderView", "_OBJC_CLASS_$_NSTableHeaderView", "_OBJC_METACLASS_$_NSTableHeaderView"),
+    ("NSTabViewItem", "_OBJC_CLASS_$_NSTabViewItem", "_OBJC_METACLASS_$_NSTabViewItem"),
+    ("NSToolbarItemGroup", "_OBJC_CLASS_$_NSToolbarItemGroup", "_OBJC_METACLASS_$_NSToolbarItemGroup"),
+    ("NSMenuToolbarItem", "_OBJC_CLASS_$_NSMenuToolbarItem", "_OBJC_METACLASS_$_NSMenuToolbarItem"),
+    ("NSSearchToolbarItem", "_OBJC_CLASS_$_NSSearchToolbarItem", "_OBJC_METACLASS_$_NSSearchToolbarItem"),
+    ("NSTrackingSeparatorToolbarItem", "_OBJC_CLASS_$_NSTrackingSeparatorToolbarItem", "_OBJC_METACLASS_$_NSTrackingSeparatorToolbarItem"),
     ("NSSearchField", "_OBJC_CLASS_$_NSSearchField", "_OBJC_METACLASS_$_NSSearchField"),
     ("NSSecureTextField", "_OBJC_CLASS_$_NSSecureTextField", "_OBJC_METACLASS_$_NSSecureTextField"),
     ("NSStepper", "_OBJC_CLASS_$_NSStepper", "_OBJC_METACLASS_$_NSStepper"),

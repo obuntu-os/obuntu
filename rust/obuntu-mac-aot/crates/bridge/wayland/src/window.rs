@@ -373,6 +373,15 @@ impl NativeWaylandWindow {
         Ok(())
     }
 
+    /// Lets the pointer take the window along, from the press that was last.
+    pub fn start_move(&mut self) -> Result<(), String> {
+        const XDG_TOPLEVEL_MOVE: u16 = 5;
+        let Some(serial) = self.press_serial.filter(|_| self.ids.seat != 0) else { return Ok(()) };
+        let mut enc = WireEncoder::new(self.ids.xdg_toplevel, XDG_TOPLEVEL_MOVE);
+        enc.push_u32(self.ids.seat).push_u32(serial);
+        self.send(enc)
+    }
+
     fn send_size_limits(&self) -> Result<(), String> {
         for (request, (w, h)) in [(XDG_TOPLEVEL_SET_MIN_SIZE, self.limits.min), (XDG_TOPLEVEL_SET_MAX_SIZE, self.limits.max)] {
             let mut enc = WireEncoder::new(self.ids.xdg_toplevel, request);

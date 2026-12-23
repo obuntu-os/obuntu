@@ -132,6 +132,10 @@ impl Reader<'_> {
         if bundle.is_null() { NIL } else { send(bundle, "imageForResource:", &[text(&name) as usize]) }
     }
 }
+/// A picture an object of a file has under a key.
+pub(crate) fn image_in(archive: &NibArchive<'_>, known: &Known, i: usize, key: &str) -> Id {
+    Reader { archive, known, folder: None }.image(i, key)
+}
 fn font(name: &str, size: f64) -> Id {
     let f = class("NSFont");
     let weight = match name {

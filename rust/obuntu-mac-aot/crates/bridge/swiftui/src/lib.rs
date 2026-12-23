@@ -42,7 +42,6 @@ pub mod representable;
 pub mod state;
 pub mod styles;
 pub mod swift;
-pub mod symbols;
 pub mod types;
 pub mod values;
 pub mod views;

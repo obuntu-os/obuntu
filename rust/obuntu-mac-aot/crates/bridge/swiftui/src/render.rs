@@ -486,6 +486,7 @@ fn draw_bezel(ctx: &mut CGContext, r: &Rect, style: ButtonStyle, pressed: bool, 
 
 // --- Images ---
 
+#[derive(Default)]
 struct Bitmap {
     /// Single-colour artwork (`NSImage.isTemplate`): drawn in the foreground colour.
     template: bool,
@@ -509,69 +510,11 @@ fn ns_image_bitmap(img: usize) -> Bitmap {
     }
 }
 
-/// Icon theme directories, the user's theme first.
-fn icon_dirs() -> Vec<std::path::PathBuf> {
-    static DIRS: OnceLock<Vec<std::path::PathBuf>> = OnceLock::new();
-    DIRS.get_or_init(|| {
-        let mut themes = Vec::new();
-        if let Ok(o) = std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "icon-theme"]).output() {
-            let t = String::from_utf8_lossy(&o.stdout).trim().trim_matches('\'').to_owned();
-            if !t.is_empty() {
-                themes.push(t);
-            }
-        }
-        themes.extend(["Adwaita", "hicolor"].map(String::from));
-        let mut roots = vec![];
-        if let Some(home) = std::env::var_os("HOME") {
-            roots.push(std::path::Path::new(&home).join(".local/share/icons"));
-        }
-        let data = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
-        roots.extend(data.split(':').map(|d| std::path::Path::new(d).join("icons")));
-        let mut dirs = Vec::new();
-        for t in &themes {
-            for r in &roots {
-                let d = r.join(t);
-                if d.is_dir() {
-                    dirs.push(d);
-                }
-            }
-        }
-        dirs
-    })
-    .clone()
-}
-
-fn find_icon(names: &[String]) -> Option<std::path::PathBuf> {
-    for dir in icon_dirs() {
-        for name in names {
-            for sub in ["symbolic/actions", "symbolic/status", "symbolic/places", "symbolic/devices", "symbolic/apps", "symbolic/mimetypes", "symbolic/emblems", "symbolic/categories", "scalable/actions", "scalable/status", "16x16/actions", "24x24/actions", "32x32/actions"] {
-                for ext in ["svg", "png"] {
-                    let p = dir.join(sub).join(format!("{name}.{ext}"));
-                    if p.is_file() {
-                        return Some(p);
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-fn load_file_image(path: &std::path::Path) -> Bitmap {
-    let cls = objc_getClass(c"NSImage".as_ptr()) as *mut c_void;
-    let alloc = objc_msgSend(cls, intern_sel("alloc"), 0, 0, 0, 0);
-    let p = obuntu_abi_foundation::strings::nsstring_from_str(&path.to_string_lossy());
-    let img = objc_msgSend(alloc, intern_sel("initWithContentsOfFile:"), p as usize, 0, 0, 0);
-    if img.is_null() {
-        return Bitmap { template: false, size: (0.0, 0.0), image: None };
-    }
-    ns_image_bitmap(img as usize)
-}
-
 fn bitmap_for(src: &ImageSource) -> std::sync::Arc<Bitmap> {
     let key = match src {
         ImageSource::Named { name, bundle } => format!("named:{bundle:x}:{name}"),
-        ImageSource::System(n) => format!("system:{n}"),
+        // Drawn at the size it is shown at, by `draw_image`.
+        ImageSource::System(_) => return Default::default(),
         ImageSource::NSImage(i) => format!("ns:{i:x}"),
     };
     if let Some(b) = bitmap_cache().lock().unwrap().get(&key) {
@@ -595,10 +538,7 @@ fn bitmap_for(src: &ImageSource) -> std::sync::Arc<Bitmap> {
                 ns_image_bitmap(img as usize)
             }
         }
-        ImageSource::System(name) => match find_icon(&crate::symbols::icon_names(name)) {
-            Some(p) => load_file_image(&p),
-            None => Bitmap { template: false, size: (0.0, 0.0), image: None },
-        },
+        ImageSource::System(_) => Bitmap::default(),
     };
     let bm = std::sync::Arc::new(bm);
     // NSImage objects can change; only cache files and named resources.
@@ -618,26 +558,18 @@ pub fn image_size(src: &ImageSource, font_size: f64) -> (f64, f64) {
 }
 
 fn draw_image(ctx: &mut CGContext, r: &Rect, src: &ImageSource, opts: &ImageOptions, tint: [f32; 4]) {
-    let bm = bitmap_for(src);
-    let Some(img) = &bm.image else {
-        if let ImageSource::System(name) = src {
-            let t = crate::symbols::symbol_text(name);
-            if !t.is_empty() {
-                let font = crate::model::Font { size: r.h * 0.8, ..Default::default() };
-                let run = crate::layout::StyledRun {
-                    width: crate::layout::text_width(&t, &font),
-                    text: t,
-                    font,
-                    paint: Paint::Rgba(tint),
-                    underline: false,
-                    strikethrough: false,
-                };
-                draw_run(ctx, &run, tint, r.x + (r.w - run.width) / 2.0, r.y + r.h * 0.8);
-            }
+    if let ImageSource::System(name) = src {
+        let side = r.w.min(r.h);
+        let px = (side * ctx.scale()).ceil().max(1.0) as usize;
+        if let Some(rgba) = obuntu_bridge_appkit::symbols::picture(name, px, tint) {
+            let at = Rect { x: r.x + (r.w - side) / 2.0, y: r.y + (r.h - side) / 2.0, w: side, h: side };
+            ctx.draw_image(cg(&at), &CGImage { width: px as u32, height: px as u32, rgba });
         }
         return;
-    };
-    let template = opts.template || bm.template || matches!(src, ImageSource::System(_));
+    }
+    let bm = bitmap_for(src);
+    let Some(img) = &bm.image else { return };
+    let template = opts.template || bm.template;
     if template {
         let mut tinted = CGImage { width: img.width, height: img.height, rgba: img.rgba.clone() };
         for px in tinted.rgba.chunks_exact_mut(4) {

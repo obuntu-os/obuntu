@@ -12,7 +12,7 @@ typedef signed char BOOL;
 typedef struct { CGFloat x, y; } NSPoint; typedef struct { CGFloat width, height; } NSSize;
 typedef struct { NSPoint origin; NSSize size; } NSRect;
 static inline NSRect NSMakeRect(CGFloat x, CGFloat y, CGFloat w, CGFloat h) { return (NSRect){{x, y}, {w, h}}; }
-@class NSString, NSArray, NSMenu, NSMenuItem, NSColor, NSFont, NSEvent, NSView, NSScrollView, NSLayoutConstraint, NSNotification, NSImage;
+@class NSToolbar, NSString, NSArray, NSMenu, NSMenuItem, NSColor, NSFont, NSEvent, NSView, NSScrollView, NSLayoutConstraint, NSNotification, NSImage;
 __attribute__((objc_root_class)) @interface NSObject { Class isa; }
 + (instancetype)alloc; + (instancetype)new; - (instancetype)init; + (Class)class; - (instancetype)retain; - (void)release;
 @end
@@ -53,8 +53,15 @@ extern NSString *const NSFontAttributeName, *const NSForegroundColorAttributeNam
 @interface NSTableView : NSControl - (void)addTableColumn:(NSTableColumn *)c; - (void)setDataSource:(id)d; - (void)setDelegate:(id)d; - (void)setHeaderView:(NSTableHeaderView *)h; - (void)setRowHeight:(CGFloat)h; - (void)setAllowsMultipleSelection:(BOOL)b; - (void)setUsesAlternatingRowBackgroundColors:(BOOL)b; - (void)setStyle:(NSInteger)s; - (id)makeViewWithIdentifier:(NSString *)i owner:(id)o; - (NSInteger)selectedRow; - (void)reloadData; - (NSArray *)sortDescriptors; @end
 @interface NSOutlineView : NSTableView - (void)expandItem:(id)i; - (void)setOutlineTableColumn:(NSTableColumn *)c; @end
 @interface NSSortDescriptor : NSObject + (instancetype)sortDescriptorWithKey:(NSString *)k ascending:(BOOL)a; - (BOOL)ascending; @end
-@interface NSWindow : NSResponder - (instancetype)initWithContentRect:(NSRect)r styleMask:(NSUInteger)m backing:(NSUInteger)b defer:(BOOL)d; - (void)setTitle:(NSString *)t; - (void)setContentView:(NSView *)v; - (void)makeKeyAndOrderFront:(id)s; - (void)center; @end
+@interface NSWindow : NSResponder - (instancetype)initWithContentRect:(NSRect)r styleMask:(NSUInteger)m backing:(NSUInteger)b defer:(BOOL)d; - (void)setTitle:(NSString *)t; - (void)setContentView:(NSView *)v; - (void)setContentViewController:(id)c; - (void)setToolbar:(NSToolbar *)t; - (void)makeKeyAndOrderFront:(id)s; - (void)center; @end
 @interface NSApplication : NSResponder + (NSApplication *)sharedApplication; - (void)setActivationPolicy:(NSInteger)p; - (void)run; - (void)setDelegate:(id)d; - (void)setMainMenu:(NSMenu *)m; @end
+@interface NSViewController : NSResponder - (void)setView:(NSView *)v; - (NSView *)view; @end
+@interface NSSplitViewItem : NSObject + (instancetype)sidebarWithViewController:(NSViewController *)c; + (instancetype)splitViewItemWithViewController:(NSViewController *)c; @end
+@interface NSSplitViewController : NSViewController - (void)addSplitViewItem:(NSSplitViewItem *)i; @end
+@interface NSToolbar : NSObject - (instancetype)initWithIdentifier:(NSString *)i; - (void)setDelegate:(id)d; @end
+@interface NSToolbarItem : NSObject - (instancetype)initWithItemIdentifier:(NSString *)i; - (void)setLabel:(NSString *)l; - (void)setTitle:(NSString *)t; - (void)setBordered:(BOOL)b; - (void)setTarget:(id)t; - (void)setAction:(SEL)a; @end
+@interface NSMenuToolbarItem : NSToolbarItem - (void)setMenu:(NSMenu *)m; @end
+@interface NSSearchToolbarItem : NSToolbarItem @end
 @interface NSBezierPath : NSObject + (void)fillRect:(NSRect)r; @end
 @protocol Anchor - (NSLayoutConstraint *)constraintEqualToAnchor:(id)a constant:(CGFloat)c; - (NSLayoutConstraint *)constraintEqualToConstant:(CGFloat)c; @end
 @interface NSLayoutConstraint : NSObject - (void)setActive:(BOOL)b; @end

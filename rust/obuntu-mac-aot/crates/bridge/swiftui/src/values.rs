@@ -420,7 +420,7 @@ pub fn read_string_protocol(ptr: usize, meta: usize) -> String {
 /// `Text(_ image: Image)`: drawn as the image's name for symbol images.
 extern "C" fn text_image(f: &mut SwiftFrame) {
     let label = match get::<ImageBox>(f.arg(0) as usize).map(|b| b.0.clone()) {
-        Some(ImageSource::System(name)) => crate::symbols::symbol_text(&name),
+        Some(ImageSource::System(name)) => obuntu_bridge_appkit::symbols::symbol_text(&name),
         _ => String::new(),
     };
     ret_text_plain(f, &label);

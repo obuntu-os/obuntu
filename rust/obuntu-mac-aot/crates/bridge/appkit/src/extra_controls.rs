@@ -180,17 +180,8 @@ pub fn register_extra_control_classes(
     add_method(visual_effect, "setState:", ctrl_noop as *const c_void);
 
     let split_view = reg_class("NSSplitView", ns_view);
-    add_method(split_view, "setVertical:", set_bool_flag as *const c_void);
-    add_method(split_view, "isVertical", get_bool_flag as *const c_void);
-    add_method(split_view, "setDelegate:", set_delegate as *const c_void);
-    add_method(split_view, "delegate", get_delegate as *const c_void);
-    add_method(split_view, "adjustSubviews", ctrl_noop as *const c_void);
 
     let tab_view = reg_class("NSTabView", ns_view);
-    add_method(tab_view, "selectTabViewItemAtIndex:", set_selected as *const c_void);
-    add_method(tab_view, "numberOfTabViewItems", num_items as *const c_void);
-    add_method(tab_view, "setDelegate:", set_delegate as *const c_void);
-    add_method(tab_view, "delegate", get_delegate as *const c_void);
 
     let progress = reg_class("NSProgressIndicator", ns_view);
     add_method(progress, "setMinValue:", set_min_val as *const c_void);
