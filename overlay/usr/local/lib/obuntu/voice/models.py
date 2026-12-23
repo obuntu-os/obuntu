@@ -335,6 +335,18 @@ CATALOG: list[dict[str, Any]] = [
     },
     # ---------------- speech (spoken replies; optional) ----------------
     {
+        "id": "pokka-mini-q8", "name": "Pokka Mini (spoken replies)", "role": "speech",
+        "runtime": "pokka", "languages": ["en", "fr", "de", "es", "it", "pt", "ru", "ar", "zh", "ja", "ko", "hi", "cs", "uk", "fa"],
+        "licence": "Apache-2.0 (Kyutai Mimi CC-BY-4.0; voices CC0-1.0 / CC-BY-4.0, credited in voices/ATTRIBUTION.md)",
+        "note": "A natural voice for the assistant's answers, made on this computer (off until you turn it on)",
+        "detail": "Pokka Mini 1.0 (bgub, Apache-2.0), 91M + vocoder, q8; 11 English voices. On the test laptop: 13x real "
+                  "time on 4 CPU threads, first audio after ~60 ms, no skipped words",
+        "card": f"{HF}/bgub/pokka", "mem_gb": 0.25, "quality": 90,
+        "files": [{"url": _hf("bgub/pokka", _POKKA_REV, f"pokka-mini-q8/{path}"), "name": path, "size": size, "sha256": sha}
+                  for path, size, sha in _POKKA_MINI_FILES],
+        "usage": {"kind": "tts", "model": "model.safetensors", "tokenizer": "tokenizer-v5.json", "voices": "voices/voices.json"},
+    },
+    {
         "id": "kokoro-v1.0-int8", "name": "Kokoro 82M (spoken replies)", "role": "speech",
         "runtime": "sherpa-onnx", "languages": ["en"], "licence": "Apache-2.0",
         "note": "A natural voice for the assistant's answers, made on this computer (off until you turn it on)",
@@ -345,18 +357,6 @@ CATALOG: list[dict[str, Any]] = [
                    "sha256": "72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653",
                    "extract": "kokoro-int8-multi-lang-v1_0"}],
         "usage": {"kind": "tts", "model": "model.int8.onnx", "voices": "voices.bin", "tokens": "tokens.txt"},
-    },
-    {
-        "id": "pokka-mini-q8", "name": "Pokka Mini (spoken replies)", "role": "speech",
-        "runtime": "pokka", "languages": ["en", "fr", "de", "es", "it", "pt", "ru", "ar", "zh", "ja", "ko", "hi", "cs", "uk", "fa"],
-        "licence": "Apache-2.0 (Kyutai Mimi CC-BY-4.0; voices CC0-1.0 / CC-BY-4.0, credited in voices/ATTRIBUTION.md)",
-        "note": "A faster, clearer voice for the assistant's answers, made on this computer (off until you turn it on)",
-        "detail": "Pokka Mini 1.0 (bgub, Apache-2.0), 91M + vocoder, q8; 11 English voices. On the test laptop: 13x real "
-                  "time on 4 CPU threads, first audio after ~60 ms, no skipped words",
-        "card": f"{HF}/bgub/pokka", "mem_gb": 0.25, "quality": 84,
-        "files": [{"url": _hf("bgub/pokka", _POKKA_REV, f"pokka-mini-q8/{path}"), "name": path, "size": size, "sha256": sha}
-                  for path, size, sha in _POKKA_MINI_FILES],
-        "usage": {"kind": "tts", "model": "model.safetensors", "tokenizer": "tokenizer-v5.json", "voices": "voices/voices.json"},
     },
 ]
 

@@ -685,7 +685,7 @@ def main() -> int:
         from voice import speak
         if not speak.speak_text(" ".join(args.text)):
             print("Spoken replies are off or no voice is installed (obuntu-voice set speak_replies on; "
-                  "obuntu-voice-models download kokoro-v1.0-int8)", file=sys.stderr)
+                  "obuntu-voice-models download pokka-mini-q8)", file=sys.stderr)
             return 1
         return 0
     if cmd == "voices":

@@ -11,10 +11,10 @@ Talk-over: while a reply plays, `Speaker` can watch the echo-free microphone (vo
 voice detector and stop at once when you start talking. Media ducking (voice/duck.py) turns other apps down
 while it speaks. Both only when their settings are on.
 
-Model: `obuntu-voice-models download kokoro-v1.0-int8` (132 MB, sha256 pinned), then `obuntu-voice set speak_replies on`.
-Pokka Mini instead: `obuntu-voice-models download pokka-mini-q8` (162 MB, pinned revision and sha256). On this
-project's test laptop (CPU, 4 threads) it spoke at 13x real time with first audio after about 60 ms, against
-Kokoro's 1.4x and 2.5 s, and it does not skip words missing from a lexicon (docs/models/voice-duplex.md).
+Model: `obuntu-voice-models download pokka-mini-q8` (162 MB, pinned revision and sha256), then `obuntu-voice set
+speak_replies on`. It is the default since 2026-12-23: on this project's test laptop (CPU, 4 threads, 16 assistant
+sentences) it scored UTMOS22 4.10 against Kokoro's 3.88 (higher on 13 of 16), 0.5% WER against 7.1% (Kokoro skips
+words its lexicon lacks) and first audio after 80 ms against 3.1 s. Kokoro (`kokoro-v1.0-int8`, 132 MB) still works.
 """
 from __future__ import annotations
 
@@ -117,13 +117,13 @@ def default_voice(d: pathlib.Path | None) -> str:
 
 
 def find_model() -> pathlib.Path | None:
-    """The speech model folder: $OBUNTU_TTS_DIR, else the one chosen in the model finder, else Kokoro, else Pokka Mini."""
+    """The speech model folder: $OBUNTU_TTS_DIR, else the one chosen in the model finder, else Pokka Mini, else Kokoro."""
     cands = []
     if os.environ.get("OBUNTU_TTS_DIR"):
         cands.append(pathlib.Path(os.environ["OBUNTU_TTS_DIR"]))
     try:
         from voice import models as vm
-        for mid in (str(vm.load_config().get("speech") or ""), "kokoro-v1.0-int8", "pokka-mini-q8"):
+        for mid in (str(vm.load_config().get("speech") or ""), "pokka-mini-q8", "kokoro-v1.0-int8"):
             m = vm.find_model(mid) if mid else None
             p, _ = vm.installed_path(m) if m else (None, "")
             if p:

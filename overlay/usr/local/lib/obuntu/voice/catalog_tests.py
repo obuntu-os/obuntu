@@ -44,8 +44,8 @@ class CatalogTests(unittest.TestCase):
         self.assertNotIn("speech", plan)
         d = vm.list_models(hw, rt)
         self.assertIn("speech", d["roles"])
-        # Kokoro stays first (the default) until Pokka Mini has had a listening check; Pokka is only used when chosen
-        self.assertEqual([r["id"] for r in d["roles"]["speech"]], ["kokoro-v1.0-int8", "pokka-mini-q8"])
+        # Pokka Mini first (the default since its naturalness check); Kokoro stays available
+        self.assertEqual([r["id"] for r in d["roles"]["speech"]], ["pokka-mini-q8", "kokoro-v1.0-int8"])
         self.assertFalse(d["roles"]["speech"][0]["installed"])
 
     def test_pokka_mini_is_pinned_file_by_file(self):
