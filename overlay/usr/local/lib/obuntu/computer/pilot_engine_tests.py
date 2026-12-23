@@ -85,7 +85,7 @@ class PilotEngineTests(unittest.TestCase):
         argv = PE.inferd_argv(self.server, "/x/obuntu-inferd")
         assert argv is not None
         for flag, want in (("-m", "a.gguf"), ("--mmproj", "m.gguf"), ("--port", str(self.port)), ("--ngl", "99"), ("--threads", "4"),
-                           ("--ctx", "8192"), ("--image-min-tokens", "1024"), ("--image-max-tokens", "2116")):
+                           ("--ctx", "8192"), ("--guess", "10"), ("--image-min-tokens", "1024"), ("--image-max-tokens", "2116")):
             self.assertEqual(argv[argv.index(flag) + 1], want, flag)
 
     def test_argv_refuses_what_inferd_cannot_serve(self) -> None:
