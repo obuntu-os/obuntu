@@ -62,6 +62,8 @@ SHELL_QML = "/usr/share/obuntu/quickshell/shell.qml"
 IDLE_POLL_S = 0.150          # 150 ms when a floating window is focused
 DRAG_POLL_S = 0.030          # 30 ms while actively dragging
 LOCKED_POLL_S = 1.0          # 1 s while screen is locked
+REST_AFTER_S = 3.0           # mouse and window still this long: rest
+REST_POLL_S = 0.500          # while resting, only ask where the mouse is: it moves before a window is dragged
 DROP_SETTLE_S = 0.180        # 180 ms of stillness marks drag release
 CURSOR_RELEASE_PX = 3.0      # cursor moving >= 3 px while window is stationary proves release
 POST_SNAP_GRACE_S = 0.450    # 450 ms grace after snapping so release twitch never auto-unsnaps
@@ -870,6 +872,8 @@ class GestureController:
         self.drag_start_at: tuple[int, int] | None = None
         self.drag_start_size: tuple[int, int] | None = None
         self.dragging: bool = False
+        self.resting = False
+        self.still_since, self.rest_cursor = 0.0, None
         self.last_move_ts: float = 0.0
         self.post_snap_until: float = 0.0
         self.active_zone: str | None = None
@@ -879,6 +883,26 @@ class GestureController:
         self._monitors_cache: list[dict[str, Any]] = []
         self._monitors_ts: float = 0.0
         self._focus_follows_mouse: bool | None = None
+
+    def _cursor(self) -> tuple[float, float] | None:
+        c = self.hypr.query("cursorpos")
+        return (float(c["x"]), float(c["y"])) if isinstance(c, dict) and "x" in c and "y" in c else None
+
+    def _wake(self) -> None:
+        if self.resting:
+            self.resting = False
+            self.last_at = None                     # it may have been moved by a shortcut meanwhile: that is no drag
+        self.still_since, self.rest_cursor = self.clock_fn(), None
+
+    def _idle(self, now: float) -> float:
+        """The next wait while nothing is dragged: rests once the mouse has stayed where it is for a while."""
+        if now - self.still_since >= REST_AFTER_S:
+            cur, before = self._cursor(), self.rest_cursor
+            self.still_since, self.rest_cursor = now, cur
+            if cur is not None and cur == before:
+                self.resting = True
+                return REST_POLL_S
+        return IDLE_POLL_S
 
     def reload_config(self, *, force: bool = False) -> dict[str, Any]:
         p = self.config_file or config_path()
@@ -945,6 +969,7 @@ class GestureController:
             self.reload_config(force=True)
         elif name in ("activewindowv2", "changefloatingmode", "workspace", "workspacev2", "closewindow", "fullscreen"):
             # Refresh active window state on next tick
+            self._wake()
             win = self._refresh_active_window()
             if name == "activewindowv2" and win:
                 self._raise_focused(win, _data)
@@ -1058,6 +1083,11 @@ class GestureController:
             if self.dragging or self.active_zone is not None:
                 self.cancel_drag()
             return None
+
+        if self.resting:
+            if self._cursor() == self.rest_cursor:
+                return REST_POLL_S
+            self._wake()
 
         win = self.hypr.query("activewindow")
         if not isinstance(win, dict) or not win.get("address"):
@@ -1198,7 +1228,7 @@ class GestureController:
 
         self.last_at = at
         self.last_size = size
-        return IDLE_POLL_S
+        return self._idle(now)
 
 
 # ---------------------------------------------------------------------------

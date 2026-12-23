@@ -400,6 +400,51 @@ class PreSnapRestoreAndControllerTests(unittest.TestCase):
     def _clock(self) -> float:
         return self.now
 
+    def test_rests_while_the_mouse_is_still_and_misses_no_drag(self):
+        win = {"address": "0xwin", "title": "Notes", "class": "notes", "monitor": 0, "workspace": {"id": 1, "name": "1"},
+               "floating": True, "fullscreen": 0, "at": [400, 200], "size": [1100, 720]}
+        hypr = FakeHypr(active=win, cursor={"x": 950, "y": 215}, clients=[win])
+        overlay, asked = FakeOverlay(), []
+        real = hypr.query
+        hypr.query = lambda cmd: asked.append(cmd) or real(cmd)
+        ctrl = wg.GestureController(hypr, overlay=overlay, notify_fn=lambda *a: None, config_file=self.cfg_file,
+                                    snap_state_file=self.snap_file, shake_state_file=self.shake_file,
+                                    layout_conf_file=self.layout_file, is_locked_fn=lambda: False, clock_fn=self._clock)
+
+        def run(seconds):
+            end, last = self.now + seconds, None
+            while self.now < end:
+                last = ctrl.poll_once()
+                self.now += last
+            return last
+
+        self.assertEqual(run(8), wg.REST_POLL_S)
+        asked.clear()
+        run(10)
+        self.assertEqual((set(asked), len(asked)), ({"cursorpos"}, 20))
+        # a shortcut moved the window while the mouse stayed put: when the mouse moves later, that is no drag
+        hypr.active["at"] = [12, 200]
+        hypr.cursor = {"x": 700, "y": 300}
+        self.assertEqual(ctrl.poll_once(), wg.IDLE_POLL_S)
+        self.assertFalse(ctrl.dragging)
+        # and a real drag right after waking is seen at once
+        self.now += wg.IDLE_POLL_S
+        hypr.active["at"], hypr.cursor = [6, 260], {"x": 5, "y": 500}
+        self.assertEqual(ctrl.poll_once(), wg.DRAG_POLL_S)
+        self.assertEqual(overlay.events[-1][5], "Left Half")
+        # the mouse keeps moving without a drag: it stays awake
+        self.now += 1
+        run(1)
+        for i in range(40):
+            hypr.cursor = {"x": 300 + i, "y": 500}
+            self.assertEqual(ctrl.poll_once(), wg.IDLE_POLL_S)
+            self.now += wg.IDLE_POLL_S
+        # another window gets the focus while it rests
+        run(8)
+        self.assertTrue(ctrl.resting)
+        ctrl.handle_hypr_event("activewindowv2>>win")
+        self.assertFalse(ctrl.resting)
+
     def test_drag_to_edge_shows_preview_and_snaps_on_release_then_drag_out_restores(self):
         win = {
             "address": "0xwin",
