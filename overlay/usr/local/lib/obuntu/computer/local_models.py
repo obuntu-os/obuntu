@@ -66,14 +66,14 @@ def vision_status() -> dict[str, Any]:
     if not det_enabled:
         hints.append("Screen detector disabled via OBUNTU_SCREEN_DET")
     elif not det_path:
-        hints.append(f"Detector model {screen_det.MODEL_NAME} not installed (run: obuntu-model-fetch vision --from-local PATH)")
+        hints.append(f"Detector model {screen_det.MODEL_NAME} not installed (run: obuntu-model-fetch vision)")
     elif screen_det._failed:
         hints.append(f"Detector error: {screen_det._failed}")
 
     if not ocr_enabled:
         hints.append("Screen OCR disabled via OBUNTU_SCREEN_OCR")
     elif not ocr_path:
-        hints.append(f"OCR model {screen_ocr.MODEL_NAME} not installed (run: obuntu-model-fetch vision --from-local PATH)")
+        hints.append(f"OCR model {screen_ocr.MODEL_NAME} not installed (run: obuntu-model-fetch vision)")
     elif not ocr_card:
         hints.append(f"OCR metadata card {ocr_path.with_suffix('.json').name} missing")
     elif screen_ocr._failed:

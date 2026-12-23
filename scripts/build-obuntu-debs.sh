@@ -223,6 +223,7 @@ def classify(rel: str) -> str | None:
         "etc/systemd/system/obuntu-malware-onaccess.service",
         "etc/systemd/system/obuntu-malware-rootkit.service",
         "etc/systemd/system/obuntu-malware-rootkit.timer",
+        "etc/systemd/system/obuntu-hwctl-removal.service",
         "etc/systemd/system/obuntu-malware-scan.service",
         "etc/systemd/system/obuntu-malware-scan.timer",
         "etc/systemd/system/obuntu-malware-update.service",
@@ -398,7 +399,8 @@ PACKAGES = {
         # repo, so every fresh install and `apt upgrade` gets /usr/bin/obuntu-doctor.
         # cpio: Ubuntu 26.04 satisfies dracut-core with 3cpio, leaving /usr/bin/cpio absent even though
         # /usr/lib/dracut/dracut-initramfs-restore invokes `cpio -id` on shutdown (breaking LUKS2 pivot-root).
-        "depends": "bash, python3, jq, curl, cpio, obuntu-doctor",
+        # nftables: fail2ban only recommends it, and without `nft` it counts wrong passwords but its bans do nothing.
+        "depends": "bash, python3, jq, curl, cpio, nftables, obuntu-doctor",
         "description": "Obuntu core CLI, adaptive hardware tuning, ZRAM/OOMD memory & recovery tools\n"
                        " Genuine Ubuntu 26.04 LTS userland utilities maintained via Obuntu signed APT.",
         "postinst": """#!/bin/sh
@@ -481,9 +483,13 @@ if [ "$1" = "configure" ]; then
   if [ -x /usr/local/lib/obuntu/sh/obuntu-confine ]; then
     /usr/local/lib/obuntu/sh/obuntu-confine apply || true
   fi
+  # Machines installed before this: take out Ubuntu's hardware-reporting snap (unless privacy is switched off)
+  if [ -x /usr/local/bin/obuntu-privacy ] && grep -qs '^CANONICAL_TELEMETRY=off' /etc/obuntu/privacy.conf; then
+    /usr/local/bin/obuntu-privacy disable-telemetry hwctl >/dev/null 2>&1 || true
+  fi
   mkdir -p /etc/obuntu/managed
   [ -e /etc/obuntu/managed/hypridle.conf ] || printf '# No managed screen-lock policy.\\n' > /etc/obuntu/managed/hypridle.conf
-""" + enable_units_sh("obuntu-instant-update.timer", "obuntu-diagnostics.timer", "obuntu-policy.timer", "obuntu-cloud.timer") + """fi
+""" + enable_units_sh("obuntu-instant-update.timer", "obuntu-diagnostics.timer", "obuntu-policy.timer", "obuntu-cloud.timer", "obuntu-hwctl-removal.service") + """fi
 exit 0
 """,
     },

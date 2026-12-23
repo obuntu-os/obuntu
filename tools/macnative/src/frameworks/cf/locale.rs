@@ -272,9 +272,11 @@ pub(super) unsafe extern "C" fn cf_locale_get_value(p: CFTypeRef, key: CFTypeRef
     }
 }
 pub(super) unsafe extern "C" fn cf_locale_copy_preferred_languages() -> CFTypeRef {
-    let (ident, lang, _) = env_locale();
-    let a = super::string::from_str(&lang);
-    let b = super::string::from_str(&ident);
+    // Most specific first, in language-tag form: "en-GB", then "en".
+    let (_, lang, country) = env_locale();
+    let tag = if country.is_empty() { lang.clone() } else { format!("{lang}-{country}") };
+    let a = super::string::from_str(&tag);
+    let b = super::string::from_str(&lang);
     let vals = [a, b];
     let arr = super::array::from_values(&vals);
     release(a);

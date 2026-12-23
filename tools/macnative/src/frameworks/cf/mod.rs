@@ -26,7 +26,7 @@ pub use plist::top_string as plist_top_string;
 mod prefs;
 mod prim;
 mod runloop;
-pub use runloop::{main_running as runloop_main_running, wake_main as wake_main_runloop};
+pub use runloop::wake_main as wake_main_runloop;
 mod set;
 pub mod string;
 pub(crate) mod url;
@@ -400,7 +400,7 @@ fn destroy(p: CFTypeRef) {
     }
 }
 
-pub(super) fn retain_count(p: CFTypeRef) -> CFIndex {
+pub fn retain_count(p: CFTypeRef) -> CFIndex {
     if p.is_null() {
         return 0;
     }

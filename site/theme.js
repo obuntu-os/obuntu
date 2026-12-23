@@ -1,55 +1,24 @@
 (function(){
   "use strict";
 
-  /* Responsive mobile navigation drawer (<= 780px) */
-  document.querySelectorAll(".nav").forEach(function(nav, idx){
-    var right = nav.querySelector(".nav-right");
-    var ul = right && right.querySelector("ul");
-    if (!right || !ul || nav.querySelector(".nav-toggle")) return;
-    if (!ul.id) ul.id = "site-nav-menu" + (idx ? "-" + idx : "");
-
-    var cta = ul.querySelector("a.nav-cta");
-    var controls = document.createElement("div");
-    controls.className = "nav-mobile-controls";
-
-    if (cta) {
-      if (cta.parentElement && cta.parentElement.tagName === "LI") {
-        cta.parentElement.classList.add("nav-cta-item");
-      }
-      var mobileCta = cta.cloneNode(true);
-      mobileCta.classList.add("nav-cta-mobile");
-      controls.appendChild(mobileCta);
+  /* Feature list on phones: names and badges first, tap one for the details. */
+  if (window.matchMedia && matchMedia("(max-width: 680px)").matches) {
+    document.querySelectorAll(".fs-table tbody tr[id]").forEach(function(tr){
+      var th = tr.querySelector("th"), b = document.createElement("button");
+      if (!th || th.querySelector("a,button")) return;
+      b.type = "button";
+      b.append.apply(b, Array.from(th.childNodes));
+      th.append(b);
+      tr.classList.add("fold");
+      function show(on){ tr.classList.toggle("shown", on); b.setAttribute("aria-expanded", String(on)); }
+      show("#" + tr.id === location.hash);
+      b.addEventListener("click", function(){ show(!tr.classList.contains("shown")); });
+    });
+    if (location.hash.length > 1) {
+      var hit = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+      if (hit) hit.scrollIntoView();
     }
-
-    var toggle = document.createElement("button");
-    toggle.type = "button";
-    toggle.className = "nav-toggle";
-    toggle.setAttribute("aria-expanded", "false");
-    toggle.setAttribute("aria-controls", ul.id);
-    toggle.setAttribute("aria-label", "Toggle navigation menu");
-    toggle.innerHTML = '<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2.5 4.5h13M2.5 9h13M2.5 13.5h13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Menu</span>';
-    controls.appendChild(toggle);
-    nav.insertBefore(controls, right);
-    nav.classList.add("has-mobile-nav");
-
-    function setOpen(open){
-      nav.classList.toggle("nav-open", open);
-      toggle.setAttribute("aria-expanded", open ? "true" : "false");
-    }
-    toggle.addEventListener("click", function(ev){
-      ev.stopPropagation();
-      setOpen(!nav.classList.contains("nav-open"));
-    });
-    ul.querySelectorAll("a").forEach(function(a){
-      a.addEventListener("click", function(){ setOpen(false); });
-    });
-    document.addEventListener("click", function(ev){
-      if (nav.classList.contains("nav-open") && !nav.contains(ev.target)) setOpen(false);
-    });
-    document.addEventListener("keydown", function(ev){
-      if (ev.key === "Escape" && nav.classList.contains("nav-open")) { setOpen(false); toggle.focus(); }
-    });
-  });
+  }
 
   /* Copy buttons */
   document.querySelectorAll(".copy").forEach(function(b){
@@ -197,6 +166,8 @@
       fetch(base + f, { method: "HEAD" }).then(function(r){
         var bytes = r.ok ? Number(r.headers.get("content-length")) : 0;
         if (!(bytes > 0)) return;
+        /* Downloads that a release may not have yet stay hidden until the file is really there. */
+        document.querySelectorAll('[data-iso-pending="' + f + '"]').forEach(function(el){ el.hidden = false; });
         byFile[f].forEach(function(el){ el.textContent = (bytes / 1e9).toFixed(1) + "\u00a0GB"; });
       }).catch(function(){});
     });

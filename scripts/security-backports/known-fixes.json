@@ -1,0 +1,9 @@
+{
+  "_comment": "Upstream fixes that neither Debian's nor Ubuntu's public CVE tracker links yet, found and read by a person. {CVE: {source: [commit URLs], why}}. watch.py adds them to the fixes it finds; remove an entry once a tracker lists it.",
+  "CVE-2026-112213": {
+    "leptonlib": [
+      "https://github.com/DanBloomberg/leptonica/commit/8ad618f103972eed12f195499b92cff1ab37067b"
+    ],
+    "why": "The CVE is an out-of-bounds read in pixReadMemJp2kCore() when JPEG 2000 components have different sizes. This commit (\"CVE vulnerability due to unequal component array sizes in jpeg2000\", found by the Spanish CNA that published the CVE) refuses such images."
+  }
+}
