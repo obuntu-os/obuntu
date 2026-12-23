@@ -1,4 +1,4 @@
-/* Home pages (three designs) and guides. The other pages use style.css + skin.css. */
+/* Home pages (two designs) and guides. The other pages use style.css + skin.css. */
 :root{color-scheme:light;--ink:#10131f;--sub:#555d73;--blue:#2340e8;--lime:#c8f560;--mist:#f3f5fb;--soft:#e6eaf8;--line:#d5dbee;--font:"Onest",system-ui,sans-serif}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
@@ -99,7 +99,7 @@ h3{font-size:24px;line-height:1.25;letter-spacing:-.015em;font-weight:600}
 .night{--font:"Geologica",system-ui,sans-serif;color-scheme:dark;background:#0b0e14;color:#fff}
 .night a:not(.btn){color:#fff}.night h1{font-size:clamp(52px,10vw,148px);line-height:.95;letter-spacing:-.05em;font-weight:300}
 .night h2{font-size:34px;font-weight:300}.night .t{color:#c2c9dd}
-.night .btn{background:#fff;color:#10131f}.night .btn.dark{background:#0b0e14;color:#fff}.night .btn.lime,.blue .btn.lime{background:var(--lime);color:#10131f}
+.night .btn{background:#fff;color:#10131f}.night .btn.dark{background:#0b0e14;color:#fff}.night .btn.lime{background:var(--lime);color:#10131f}
 .night .foot{background:#10131f}.night .foot p{color:#c2c9dd}
 .sky{position:relative;min-height:min(940px,100svh);overflow:hidden;display:flex;flex-direction:column}
 .sky .wall{transition:opacity 1.2s;animation:drift 24s ease-in-out infinite alternate}
@@ -108,11 +108,6 @@ h3{font-size:24px;line-height:1.25;letter-spacing:-.015em;font-weight:600}
 .sky .end>p{font-size:24px;line-height:1.5;max-width:640px}
 .dots{display:flex;gap:12px}.dots button{width:48px;height:48px;border-radius:50%;padding:0;border:4px solid #0b0e14;background:conic-gradient(var(--a) 0 50%,var(--b) 0)}.dots button[aria-pressed=true]{border-color:#fff}
 .huge{display:block;font-size:clamp(90px,19vw,280px);line-height:.9;font-weight:300;letter-spacing:-.06em}
-/* release led */
-.rel{--font:"Fira Sans",system-ui,sans-serif}.rel h1{font-size:clamp(48px,7vw,92px);line-height:1;letter-spacing:-.03em}.rel h1,.rel h2,.rel h3{font-weight:500}.rel h2{font-size:48px;letter-spacing:-.02em}
-.blue{background:var(--blue);color:#fff;border-radius:0 0 44px 44px}.blue .lead{color:#fff}.blue .btn.deep{background:#1a33c4;color:#fff}
-.stats{background:var(--mist);border-radius:40px;padding:clamp(28px,5vw,64px);display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:40px 32px}
-.stats strong{display:block;font-size:44px;line-height:1.1;font-weight:500;letter-spacing:-.02em}
 /* guide */
 .guide{max-width:780px}.guide h1{font-size:clamp(38px,5vw,64px)}.guide h2{font-size:34px;margin-top:64px}.guide p,.guide li{margin-top:16px;font-size:19px}.guide ol,.guide ul{padding-left:24px}.guide ol{list-style:decimal}.guide ul{list-style:disc}
 .guide code{font:.84em "Martian Mono",ui-monospace,monospace;background:var(--mist);padding:3px 7px;border-radius:6px}

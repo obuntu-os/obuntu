@@ -1,8 +1,7 @@
-/* Shared by every page: the menu, the design comparison bar, and how designs 2 (night) and 3 (rel) dress the inner pages.
-   design.js puts .night or .rel on <html>. The three home pages also carry their own look in home.css. */
+/* Shared by every page: the menu, the design comparison bar, and how design 2 (night) dresses the inner pages.
+   design.js puts .night on <html>. The two home pages also carry their own look in home.css. */
 :root{--nav-bg:rgba(255,255,255,.88);--nav-ink:#10131f;--nav-ring:#2340e8;--nav-get:#2340e8;--nav-get-ink:#fff;--nav-hi:rgba(35,64,232,.09)}
 html.night{--nav-bg:rgba(11,14,20,.72);--nav-ink:#fff;--nav-ring:#fff;--nav-get:#fff;--nav-get-ink:#10131f;--nav-hi:rgba(255,255,255,.12)}
-html.rel{--nav-bg:#2340e8;--nav-ink:#fff;--nav-ring:#fff;--nav-get:#fff;--nav-get-ink:#10131f;--nav-hi:rgba(255,255,255,.16)}
 /* menu */
 .top{position:sticky;top:0;z-index:40;background:var(--nav-bg);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);color:var(--nav-ink);font:400 16px/1.4 var(--font,"Onest",system-ui,sans-serif);font-variation-settings:normal}
 .hero .top,.sky .top{background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none}
@@ -32,7 +31,7 @@ html:not(.js) .top .links{width:100%;flex-wrap:wrap;margin:0}
 .js .top .links a{min-height:54px;padding:0 16px;margin:0 -16px;border-radius:18px;font-size:22px;font-weight:500;letter-spacing:-.015em}
 .js .top .links a.get{justify-content:center;margin:12px 0 0;border-radius:27px;font-size:18px;font-weight:600}
 }
-:root{--sheet:#fff}html.night{--sheet:#141924}html.rel{--sheet:#2340e8}
+:root{--sheet:#fff}html.night{--sheet:#141924}
 
 /* design comparison bar */
 .vote{position:fixed;z-index:30;left:50%;bottom:calc(16px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);display:flex;align-items:center;gap:6px;padding:6px 6px 6px 18px;border-radius:30px;background:#10131f;color:#fff;font:500 15px/1 "Onest",system-ui,sans-serif;white-space:nowrap;box-shadow:0 8px 30px rgba(16,19,31,.28)}
@@ -74,31 +73,13 @@ html[data-page=download],html[data-page=share]{--wall:url(img/wallpapers/obuntu-
 .night .guide pre,.night .cmd{background:#141924}
 .night .pin .sheet{background:#141924}
 
-/* ---------- design 3, release-led ---------- */
-html.rel{--font:"Fira Sans",system-ui,sans-serif;--hw:500}
-.rel .page-head,.rel .ent-hero{position:relative;isolation:isolate;max-width:none;padding:clamp(44px,7vw,88px) 0 clamp(48px,6vw,80px);text-align:left;color:#fff}
-.rel .page-head::before,.rel .ent-hero::before{content:"";position:absolute;z-index:-1;inset:-1px auto 0 50%;width:100vw;transform:translateX(-50%);background:#2340e8;border-radius:0 0 44px 44px}
-.rel .page-head h1,.rel .page-head .lede{margin-inline:0}
-.rel .page-head h1{max-width:18ch;font-size:clamp(42px,6.4vw,84px);line-height:1!important;letter-spacing:-.03em!important}
-.rel .page-head .lede,.rel .ent-hero .lede{color:#fff;font-size:clamp(18px,1.7vw,22px)}
-.rel .page-head .lede :is(a,strong,code),.rel .ent-hero .lede :is(a,strong,code){color:#fff}
-.rel .page-head .page-actions{justify-content:flex-start}
-.rel :is(.page-head,.ent-hero,.hero-in) .btn{background:#c8f560;border-color:#c8f560;color:#10131f}
-.rel :is(.page-head,.ent-hero,.hero-in) :is(.btn-ghost,.btn.soft){background:#1a33c4;border-color:#1a33c4;color:#fff}
-.rel .ent-spec{color:var(--ink);border:0}
-.rel .hero{background:#2340e8;color:#fff;border-radius:0 0 44px 44px}.rel .hero .lead{color:#fff}
-.rel .hero-in{align-items:flex-start;text-align:left}.rel .hero-in h1{max-width:17ch;font-size:clamp(44px,6.6vw,88px)}.rel .hero-in .btns{justify-content:flex-start}
-.rel .hero.plain{border-radius:0}
-.rel .proof-strip{border:0;border-radius:32px;margin-top:40px}
 
 /* ---------- the live preview page ---------- */
 html[data-page=try]{--font:"Onest",system-ui,sans-serif;--bg:#f3f5fb;--bar:#fff;--ink:#10131f;--ink-2:#555d73;--rule:#d5dbee;--accent:#2340e8;--accent-ink:#fff;--boot-overlay:rgba(243,245,251,.6);--boot-card:#fff;--moss:#0f766e;--amber:#a14f06;--brick:#b91c1c;color-scheme:light}
 html[data-page=try].night{--font:"Geologica",system-ui,sans-serif;--bg:#0b0e14;--bar:#0b0e14;--ink:#fff;--ink-2:#c2c9dd;--rule:#2c3549;--accent:#fff;--accent-ink:#10131f;--boot-overlay:rgba(11,14,20,.6);--boot-card:rgba(20,25,36,.94);--moss:#5eead4;--amber:#fbbf24;--brick:#fca5a5;color-scheme:dark}
-html[data-page=try].rel{--font:"Fira Sans",system-ui,sans-serif;--boot-overlay:rgba(35,64,232,.72)}
 [data-page=try] :is(body,.tool,.boot .go){font-family:var(--font);font-variation-settings:normal}
 [data-page=try] .word{font-family:var(--font);font-variation-settings:normal;font-weight:700;font-size:25px;letter-spacing:-.04em}
-[data-page=try] .word .mark,[data-page=try]:not(.night) .boot .mark{color:#2340e8}[data-page=try]:is(.night,.rel) .word .mark{color:#fff}
-[data-page=try].rel .bar{background:#2340e8;color:#fff;border:0}[data-page=try].rel .bar .status{color:#fff}[data-page=try].rel .tool{color:#fff;border-color:rgba(255,255,255,.45)}
+[data-page=try] .word .mark,[data-page=try]:not(.night) .boot .mark{color:#2340e8}[data-page=try].night .word .mark{color:#fff}
 [data-page=try] .bar{border:0;min-height:62px}
 [data-page=try] :is(.tool,.boot .go){border-radius:30px;min-height:44px}[data-page=try] .tool{padding-inline:18px;font-size:15px}[data-page=try] .boot .go{min-height:54px;padding-inline:34px;font-size:18px;font-weight:600;box-shadow:none}
 [data-page=try] .boot{overflow-y:auto;place-content:safe center}

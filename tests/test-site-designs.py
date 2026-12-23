@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every page works in all three website designs: it loads design.js and design.css (last, so it wins),
+"""Every page works in both website designs: it loads design.js and design.css (last, so it wins),
 has the shared menu with the same links, and the site build ships both files."""
 import pathlib
 import re
@@ -20,8 +20,8 @@ for page in pages:
     assert menu and 'class="menu"' in menu[0], f"{name}: no shared menu"
     menus[name] = [h[len(up):] for h in re.findall(r'<a (?:class="get" )?href="([^"]+)"', menu[0].split('id="site-links"')[1])]
 assert len({tuple(m) for m in menus.values()}) == 1, f"menus differ: {menus}"
-for number, name in {"1": "index.html", "2": "cinematic/index.html", "3": "release/index.html"}.items():
+for number, name in {"1": "index.html", "2": "cinematic/index.html"}.items():
     assert f'data-home="{number}"' in (SITE / name).read_text(encoding="utf-8"), f"{name}: data-home={number} missing"
 build = (SITE.parent / "scripts/build-site.sh").read_text(encoding="utf-8")
 assert "site/design.css" in build and "site/design.js" in build, "build-site.sh does not ship the design files"
-print(f"ok: {len(pages)} pages work in all three designs")
+print(f"ok: {len(pages)} pages work in both designs")
