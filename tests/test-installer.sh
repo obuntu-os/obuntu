@@ -278,6 +278,25 @@ grep -q 'wipefs' "${WORK}/out.txt" && fail "wiped without ERASE" || pass "no wip
 cmp -s "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml" \
   && pass "autoinstall untouched without ERASE" || fail "autoinstall changed without ERASE"
 
+echo "--- The boot menu is rebuilt last, with an initrd for every kernel ---"
+B="${WORK}/boot"; mkdir -p "${B}/grub" "${WORK}/bin"
+: >"${B}/vmlinuz-7.0.0-30-generic"; echo x >"${B}/initrd.img-7.0.0-30-generic"; : >"${B}/vmlinuz-7.0.0-56-generic"
+printf '\tlinux /vmlinuz-7.0.0-56-generic root=x\n' >"${B}/grub/grub.cfg"   # as a GRUB update before the initrd leaves it
+printf '#!/bin/sh\necho x >"%s/initrd.img-$3"\n' "${B}" >"${WORK}/bin/update-initramfs"
+cat >"${WORK}/bin/update-grub" <<EOF
+#!/bin/sh
+cd "${B}"; for k in vmlinuz-*; do v=\${k#vmlinuz-}; echo "	linux /\$k root=x"; [ -s "initrd.img-\$v" ] && echo "	initrd /initrd.img-\$v"; done >grub/grub.cfg
+EOF
+chmod +x "${WORK}/bin/update-initramfs" "${WORK}/bin/update-grub"
+boot_fn="$(sed -n '/^refresh_boot_menu() {/,/^}/p' "${ROOT_DIR}/scripts/install-obuntu-overlay.sh")"
+run_boot() { : >"${WORK}/warn"; PATH="${WORK}/bin:${PATH}" OBUNTU_BOOT_DIR="${B}" INSTALL_WARNINGS="${WORK}/warn" bash -euo pipefail -c "${boot_fn}; refresh_boot_menu" 2>/dev/null; }
+run_boot || fail "refresh_boot_menu failed"
+[[ "$(grep -c initrd "${B}/grub/grub.cfg")" == 2 && ! -s "${WORK}/warn" ]] && pass "every kernel gets its initrd in the menu" || fail "boot menu: $(cat "${B}/grub/grub.cfg" "${WORK}/warn")"
+printf '#!/bin/sh\ntrue\n' >"${WORK}/bin/update-grub"; printf '\tlinux /vmlinuz-7.0.0-56-generic\n' >"${B}/grub/grub.cfg"
+run_boot || fail "refresh_boot_menu failed"
+grep -q 'no initrd for 7.0.0-56-generic' "${WORK}/warn" && pass "a menu entry without an initrd is reported" || fail "broken boot menu not reported"
+awk '/full-upgrade; then/{u=NR} /^refresh_boot_menu$/{r=NR} END{exit !(r>u)}' "${ROOT_DIR}/scripts/install-obuntu-overlay.sh" && pass "it runs after the upgrade" || fail "boot menu rebuilt too early"
+
 echo "--- App sets: install lists and obuntu-apps-setup (dry-run) ---"
 APPS="${ROOT_DIR}/overlay/usr/local/bin/obuntu-apps-setup"
 PROV="${ROOT_DIR}/scripts/install-obuntu-overlay.sh"
