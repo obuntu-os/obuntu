@@ -30,4 +30,13 @@ echo "ok: hwctl removed from the queue and the machine, other snaps kept"
 UNIT=obuntu-hwctl-removal.service
 grep -q '^ConditionPathExistsGlob=/var/lib/snapd/snaps/hwctl_' "$ROOT/overlay/etc/systemd/system/$UNIT" || fail "$UNIT would run on every start"
 [[ "$(grep -c "$UNIT" "$ROOT/scripts/build-obuntu-debs.sh")" == 2 ]] || fail "$UNIT is not packaged and enabled by obuntu-security"
-echo "ok: also removed at the first start of a new install"
+grep -q '^ConditionPathExists=/etc/apt/preferences.d/99-obuntu-no-telemetry' "$ROOT/overlay/etc/systemd/system/$UNIT" || fail "$UNIT ignores the owner's choice"
+! grep -q 'privacy.conf' "$ROOT/overlay/etc/systemd/system/$UNIT" || fail "$UNIT must not read a state that hwctl itself changes"
+# While hwctl waits for the first start, the saved setting stays "off"; only the live status says it is there.
+touch "$T/snapd/snaps/hwctl_123.snap" "$T/pin"
+state() { OBUNTU_SNAPD_DIR="$T/snapd" PATH="$T/bin:$PATH" APT_PIN="$T/pin" MOTD_DEF="$T/none" bash -c "source '$T/state.sh'; state_canonical ${1:-}"; }
+sed -n '/^SNAP_ROOT=/,/^}/p;/^state_canonical()/,/^}/p' "$ROOT/overlay/usr/local/bin/obuntu-privacy" > "$T/state.sh"
+printf '#!/bin/sh\nexit 1\n' > "$T/bin/dpkg-query"; chmod +x "$T/bin/dpkg-query"
+[[ "$(state)" == 0 && "$(state policy)" == 1 ]] || fail "hwctl being present reads as the owner's choice"
+grep -q 'state_canonical policy' <(sed -n '/^write_state_conf()/,/^}/p' "$ROOT/overlay/usr/local/bin/obuntu-privacy") || fail "the saved setting must not depend on hwctl"
+echo "ok: also removed at the first start of a new install, and never mistaken for a choice"
