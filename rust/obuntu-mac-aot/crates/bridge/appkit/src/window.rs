@@ -294,6 +294,12 @@ pub fn attach_and_present_wayland(win_ptr: usize) -> Result<(), String> {
 }
 
 fn attach_and_present_wayland_inner(win_ptr: usize) -> Result<(), String> {
+    // One that is over another is a surface of that window's.
+    if crate::panels::is_seated(win_ptr) {
+        composite_window(win_ptr);
+        crate::panels::show(win_ptr);
+        return Ok(());
+    }
     ensure_wayland_app_id();
     composite_window(win_ptr);
     let mut map = windows().lock().unwrap();

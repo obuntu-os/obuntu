@@ -361,7 +361,7 @@ extern "C" fn app_run(app: *mut c_void, sel: *const c_char, _: usize, _: usize, 
         let (need_wl, current_first): (Vec<usize>, Option<usize>) = {
             let map = windows().lock().unwrap();
             let first = map.iter().find(|(_, w)| w.visible && !w.closed).map(|(&id, _)| id);
-            let need = map.iter().filter(|(_, w)| w.visible && !w.closed && w.wayland.is_none()).map(|(&id, _)| id).collect();
+            let need = map.iter().filter(|(id, w)| w.visible && !w.closed && w.wayland.is_none() && !crate::panels::is_seated(**id)).map(|(&id, _)| id).collect();
             (need, first)
         };
         // Without a compositor there is nothing to attach to; trying would re-render every
@@ -608,7 +608,7 @@ fn service_app_once(app: *mut c_void) {
     // Ensure any visible NSWindows are attached to live native Wayland surfaces
     let need_wl: Vec<usize> = {
         let map = windows().lock().unwrap();
-        map.iter().filter(|(_, w)| w.visible && !w.closed && w.wayland.is_none()).map(|(&id, _)| id).collect()
+        map.iter().filter(|(id, w)| w.visible && !w.closed && w.wayland.is_none() && !crate::panels::is_seated(**id)).map(|(&id, _)| id).collect()
     };
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         for id in need_wl {
