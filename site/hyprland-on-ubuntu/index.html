@@ -7,6 +7,7 @@
 <meta name="description" content="Install Hyprland on Ubuntu 26.04 with apt, add the pieces a working desktop needs, or skip the setup with Obuntu. Commands, first shortcuts and fixes.">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
 <meta name="theme-color" content="#f3f5fb">
+<script src="../design.js"></script>
 <link rel="canonical" href="https://obuntu.dev/hyprland-on-ubuntu/">
 <link rel="manifest" href="../site.webmanifest">
 <link rel="icon" type="image/svg+xml" href="../obuntu-logo.svg">
@@ -29,6 +30,7 @@
 <link rel="preload" href="../fonts/onest-400-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../fonts/fonts.css">
 <link rel="stylesheet" href="../home.css">
+<link rel="stylesheet" href="../design.css">
 <script type="application/ld+json">
 {
  "@context": "https://schema.org",
@@ -62,11 +64,11 @@
 </script>
 </head>
 <body>
-<header class="hero" style="border-radius:0;background:none"><nav class="nav w" aria-label="Main">
-  <a class="brand" href="../" aria-label="Obuntu home"><svg viewBox="8 8 48 48" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" pathLength="100" fill="none" stroke="#2340e8" stroke-width="7" stroke-linecap="round"/><rect x="38.5" y="11.5" width="14" height="14" rx="3.5" fill="#c8f560"/></svg><span aria-hidden="true">buntu</span></a>
-  <div class="links"><a href="../desktop/">Desktop</a><a href="../ai/">AI</a><a href="../security/">Security</a><a href="../enterprise/">Enterprise</a><a href="../status/">Status</a><a href="../try/">Try it</a></div>
-  <a class="btn" href="../download/">Download</a>
-</nav></header>
+<header class="hero plain"><nav class="top" aria-label="Main"><div class="top-in">
+  <a class="brand" href="../" aria-label="Obuntu home"><svg viewBox="8 8 48 48" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" pathLength="100" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect x="38.5" y="11.5" width="14" height="14" rx="3.5" fill="#c8f560"/></svg><span aria-hidden="true">buntu</span></a>
+  <button class="menu" type="button" aria-expanded="false" aria-controls="site-links" aria-label="Menu"><i aria-hidden="true"></i></button>
+  <div class="links" id="site-links"><a href="../desktop/">Desktop</a><a href="../ai/">AI</a><a href="../security/">Security</a><a href="../enterprise/">Enterprise</a><a href="../status/">Status</a><a href="../try/">Try it</a><a class="get" href="../download/">Download</a></div>
+</div></nav></header>
 <main class="w guide" style="padding-block:56px 128px">
 <h1>How to install Hyprland on Ubuntu 26.04 LTS</h1>
 <p class="lead">Hyprland is in Ubuntu 26.04’s own repositories, so you don’t need a PPA or to compile anything. Here are two ways: build a desktop yourself, or install one that’s already set up.</p>
