@@ -378,10 +378,10 @@ class LocalVisionTests(unittest.TestCase):
         obj = jsonplan.parse_reply("Action: finished(content='All done')")
         self.assertEqual(jsonplan.to_action(obj, o, mode="pixels").kind, "done")
 
-    def _zoom(self, *replies, size=(1920, 1080)):
+    def _zoom(self, *replies, size=(1920, 1080), model="obuntu-actor-vl"):
         from PIL import Image
         rec = Recorder(*({"choices": [{"message": {"content": r}}]} for r in replies))
-        b = P.LocalVisionPilot(protocol="openai", model="obuntu-actor-vl", transport=rec, probe=lambda u, p: ["obuntu-actor-vl"])
+        b = P.LocalVisionPilot(protocol="openai", model=model, transport=rec, probe=lambda u, p: [model])
         with tempfile.TemporaryDirectory() as td:
             shot = pathlib.Path(td) / "s.png"
             Image.new("RGB", size, (9, 9, 9)).save(shot)
@@ -392,12 +392,39 @@ class LocalVisionTests(unittest.TestCase):
 
     def test_cascade_zooms_into_the_native_capture_not_the_small_copy(self):
         from PIL import Image
-        act, calls = self._zoom('{"action":"click","x":500,"y":500,"say":"Save"}', "(510, 500)")
-        self.assertEqual(len(calls), 2)
-        url = calls[1]["payload"]["messages"][0]["content"][0]["image_url"]["url"]
+        act, calls = self._zoom('{"action":"click","x":500,"y":500,"say":"Save"}', "(500, 500)", "(510, 500)")
+        self.assertEqual(len(calls), 3)
+        url = calls[2]["payload"]["messages"][0]["content"][0]["image_url"]["url"]
         with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as crop:
             self.assertEqual(crop.size, (1024, 665))
         self.assertEqual((act.x, act.y), (970, 540))
+
+    def test_obuntu_actor_sees_the_picture_first_and_keeps_the_request(self):
+        act, calls = self._zoom('{"action":"click","x":100,"y":100,"say":"Clicking View"}', "(800, 500)", "(500, 500)")
+        parts = [c["payload"]["messages"] for c in calls]
+        for messages in parts:
+            self.assertEqual([m["role"] for m in messages], ["user"])
+            self.assertEqual([c["type"] for c in messages[0]["content"]], ["image_url", "text"])
+        # Same picture, byte for byte: the engine answers the second question from memory.
+        self.assertEqual(parts[0][0]["content"][0], parts[1][0]["content"][0])
+        for messages in parts[1:]:
+            self.assertIn("Clicking View (step towards: go)", messages[0]["content"][1]["text"])
+        self.assertEqual(act.say, "Clicking View")
+        self.assertGreater(act.x, 1300)  # near the second answer (800 of 1000), not the plan's own point
+
+    def test_unreadable_point_keeps_the_planned_click(self):
+        act, _ = self._zoom('{"action":"click","x":500,"y":500,"say":"Save"}', "no idea", "no idea")
+        self.assertEqual((act.x, act.y), (960, 540))
+
+    def test_only_clicks_are_asked_again(self):
+        _, calls = self._zoom('{"action":"type","text":"hi","say":"Typing"}')
+        self.assertEqual(len(calls), 1)
+
+    def test_other_models_keep_their_prompts(self):
+        _, calls = self._zoom('{"action":"click","x":500,"y":500,"say":"Save"}', "(500, 500)", model="qwen3-vl-8b")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([m["role"] for m in calls[0]["payload"]["messages"]], ["system", "user"])
+        self.assertIn("Instruction: Save", calls[1]["payload"]["messages"][0]["content"][1]["text"])
 
     def test_cascade_is_skipped_on_slow_machines(self):
         with mock.patch.object(local_vlm, "CASCADE_MAX_STEP_S", -1.0):
