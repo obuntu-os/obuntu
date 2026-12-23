@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Obuntu native macOS app runtime: own Mach-O loader and macOS system layer, no third-party code"
 build = "build.rs"
-license = "MIT"
+license = "LicenseRef-MITNC-1.0"
 
 [dependencies]
 

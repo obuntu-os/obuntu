@@ -605,6 +605,27 @@ if [[ -f "${OFFLINE_SOURCES}" ]]; then
   rm -f /var/lib/apt/lists/*obuntu-install_offline* 2>/dev/null || true
 fi
 
+# Rebuild the boot menu last. Ubuntu's kernel hook does this after an update, but it skips itself in a container, and
+# the installer's chroot has its own process list, which systemd-detect-virt takes for one. A kernel update together
+# with a GRUB update then leaves a menu whose first entry has no initrd, and the computer can't start.
+refresh_boot_menu() {
+  local boot="${OBUNTU_BOOT_DIR:-/boot}" img ver
+  [[ -f "${boot}/grub/grub.cfg" ]] && command -v update-grub >/dev/null 2>&1 || return 0
+  for img in "${boot}"/vmlinuz-*; do
+    ver="${img##*/vmlinuz-}"
+    [[ -e "${img}" && ! -s "${boot}/initrd.img-${ver}" ]] && { update-initramfs -c -k "${ver}" || true; }
+  done
+  update-grub || true
+  for img in "${boot}"/vmlinuz-*; do
+    ver="${img##*/vmlinuz-}"
+    [[ -e "${img}" ]] || continue
+    grep -qE "^[[:space:]]*initrd[[:space:]].*/initrd\.img-${ver//./\\.}([[:space:]]|$)" "${boot}/grub/grub.cfg" && continue
+    echo "boot menu: no initrd for ${ver}" >> "$INSTALL_WARNINGS"
+    echo "  WARNING: the boot menu has no initrd for kernel ${ver}." >&2
+  done
+}
+refresh_boot_menu
+
 grep -q '^ID=ubuntu' /etc/os-release
 [[ "${EDITION}" == server ]] && echo "[obuntu] No-desktop edition: sign in at the console$([[ -x /usr/sbin/sshd ]] && echo " or over SSH"), then run obuntu-diag."
 echo "[obuntu] Complete! Official Ubuntu 26.04.1 LTS preserved — zero GNOME/XFCE, managed cleanly via signed obuntu-* APT packages."

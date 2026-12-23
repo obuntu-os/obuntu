@@ -1,5 +1,57 @@
 # Changelog
 
+## [1.8.0](https://github.com/obuntu-os/obuntu/compare/v1.7.0...v1.8.0) (2026-12-23)
+
+
+### Features
+
+* **flea:** ready for 0.6: test builds, bundled plugins, AirDrop switched off, no double Tailscale list ([e8bfa5e](https://github.com/obuntu-os/obuntu/commit/e8bfa5ef5b69fb9fc0cd27662f22f91cfd49a6c1))
+* **pilot:** faster repeated wording on obuntu-inferd ([3ac06d2](https://github.com/obuntu-os/obuntu/commit/3ac06d201caa5d63809d1a4ce67d3ca0791c9d2e))
+* **pilot:** faster repeated wording on obuntu-inferd ([669dbb4](https://github.com/obuntu-os/obuntu/commit/669dbb445310f12e8fcdfeec3d618766f5f7c17d))
+* **pilot:** keep full-size frames per turn on disposable Gym VMs ([449963b](https://github.com/obuntu-os/obuntu/commit/449963b622b5d0605d393001542fe71c73d8d0b9))
+* **pilot:** keep full-size frames per turn on disposable Gym VMs ([22a4f2c](https://github.com/obuntu-os/obuntu/commit/22a4f2c046dbb2d8019a9abbf6361485e1ff75a9))
+* **site:** About page ([7a8f8e7](https://github.com/obuntu-os/obuntu/commit/7a8f8e7bb87ba308db8cb412df668b401b0eeb32))
+* **site:** About page, linked from every footer ([c716bdc](https://github.com/obuntu-os/obuntu/commit/c716bdcd02aac48b0ae260110c20c947be1199cc))
+* **site:** dark mode, and a design that mixes 1 and 2 ([ce191c9](https://github.com/obuntu-os/obuntu/commit/ce191c9e0715d08721e42e6898954b625890680f))
+* **site:** dark mode, and a design that mixes 1 and 2 ([#275](https://github.com/obuntu-os/obuntu/issues/275)) ([8796a07](https://github.com/obuntu-os/obuntu/commit/8796a07f1b7dc5fbbd23e333a5b89bcd6c16371d))
+* **site:** new visitors see design 1+2; only real choices are remembered ([16b1128](https://github.com/obuntu-os/obuntu/commit/16b11287d77c4a189b4ce608e457c1a8539a10db))
+* **site:** one design, with a sharp vector header picture ([16487d7](https://github.com/obuntu-os/obuntu/commit/16487d7177bf0cbab728e0b98fc80fe861e9b67c))
+* **site:** one design, with a sharp vector header picture ([#310](https://github.com/obuntu-os/obuntu/issues/310)) ([137ee0d](https://github.com/obuntu-os/obuntu/commit/137ee0dfb3c58d74879e3a9d62a6026a348e3742))
+* **voice:** Pokka Mini as an optional voice for spoken replies ([#309](https://github.com/obuntu-os/obuntu/issues/309)) ([942e180](https://github.com/obuntu-os/obuntu/commit/942e180c50d2c99f5ed250c0e4a0b7d380d91b4b))
+* **voice:** Pokka Mini is the default voice for spoken replies ([#311](https://github.com/obuntu-os/obuntu/issues/311)) ([318a0a2](https://github.com/obuntu-os/obuntu/commit/318a0a2dccd927eead183d35e7eb82827b425c29))
+
+
+### Bug Fixes
+
+* **ci:** ISO release stopped on files owned by root ([73b52f8](https://github.com/obuntu-os/obuntu/commit/73b52f80a790275e9579453b25e150fe21715197))
+* **ci:** ISO release stopped on files owned by root ([6541104](https://github.com/obuntu-os/obuntu/commit/654110445e9241ab76f3dc13896cd25d2d39e16f))
+* **flea:** Tailscale machines are listed once, under Tailnet, also when they are switched off ([e81b1b7](https://github.com/obuntu-os/obuntu/commit/e81b1b7201d121e682e4ab29de413abed856c756))
+* **gestures:** stop at once, also when no window is in front ([686b6aa](https://github.com/obuntu-os/obuntu/commit/686b6aa578973ac1f8a57845519e80c798161b5b))
+* **installer:** check the Wi-Fi password and the internet before erasing anything ([184b675](https://github.com/obuntu-os/obuntu/commit/184b67596b2012790c837aeb4dcfb7c249e52b5d))
+* **installer:** check the Wi-Fi password and the internet before erasing anything ([06059ba](https://github.com/obuntu-os/obuntu/commit/06059ba1ea2d06f9adc1651b1caeea257b6cf5e2))
+* **install:** new installs could not start after a kernel update ([c2e70f7](https://github.com/obuntu-os/obuntu/commit/c2e70f75a06d8257ee513102c8f55d75c1bb9bc6))
+* **install:** new installs could not start after a kernel update ([4069705](https://github.com/obuntu-os/obuntu/commit/4069705c386753b42f96f4a4a7bb602945619c38))
+* **llm:** Engram apply.sh refuses a tree with an older patch version ([#305](https://github.com/obuntu-os/obuntu/issues/305)) ([58ea952](https://github.com/obuntu-os/obuntu/commit/58ea952016719295dc38e36cb57f2802b5984d5b))
+* **pilot:** read clicks where the on-device model dropped the y key ([5915ed0](https://github.com/obuntu-os/obuntu/commit/5915ed03b58d70eb112956ca0ef94c8f56ea3aeb))
+* **pilot:** read clicks where the on-device model dropped the y key ([e27ac19](https://github.com/obuntu-os/obuntu/commit/e27ac190374907bd08a94d5d0713ee1cb9a103d2))
+* **site:** load the new fonts, and show the desktop twice as fast ([de54083](https://github.com/obuntu-os/obuntu/commit/de54083638c81ec88825292ed3f425949717966c))
+* **try:** the browser preview had no bar, dock or wallpaper ([f023498](https://github.com/obuntu-os/obuntu/commit/f023498825b2f38006ca9e88e662d128d596c9c7))
+* **try:** the browser preview had no bar, dock or wallpaper ([cca2a62](https://github.com/obuntu-os/obuntu/commit/cca2a629fc53bd3c1988d76921557a941d4344ae))
+
+
+### Performance Improvements
+
+* **gestures:** rest while the mouse is still ([4b374bf](https://github.com/obuntu-os/obuntu/commit/4b374bf19f88c6543777b17065036bb33201a376))
+* **llm:** Engram llama.cpp patch splits Vulkan matmuls from k = 1024 on NVIDIA ([#297](https://github.com/obuntu-os/obuntu/issues/297)) ([80aa98d](https://github.com/obuntu-os/obuntu/commit/80aa98d72209f64a3fb504241d0dd768c1b380e5))
+* **try:** browser preview downloads less than half, bar and dock first ([b47de09](https://github.com/obuntu-os/obuntu/commit/b47de09b27fabd322f7118ecc504ce18600b4291))
+* **try:** the browser preview downloads less than half and shows the bar and dock first ([80453a6](https://github.com/obuntu-os/obuntu/commit/80453a62437d37fd1831c366295cae4ac4034966))
+
+
+### Documentation
+
+* name the MITNC-1.0 licence everywhere ([88ddb05](https://github.com/obuntu-os/obuntu/commit/88ddb056e914f30135f181f4221e5c62d6258d73))
+* name the MITNC-1.0 licence everywhere ([9cf056a](https://github.com/obuntu-os/obuntu/commit/9cf056a5bbe49da461d7cf76eea77c11607f447d))
+
 ## [1.7.0](https://github.com/obuntu-os/obuntu/compare/v1.6.0...v1.7.0) (2026-12-23)
 
 

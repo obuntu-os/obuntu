@@ -139,6 +139,17 @@ _THINK_RE = re.compile(r"<think>.*?</think>", re.S | re.I)
 _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
 
 
+# The on-device actors sometimes write a point as a pair and drop the second key: "x":24,836 for "x":24,"y":836.
+_BARE_PAIR_RE = re.compile(r'"x(2?)"\s*:\s*(\d+)\s*,\s*(?:="y\1"\s*:\s*)?(\d+)(?=\s*[,}])')
+
+
+def _loads(chunk: str) -> Any:
+    try:
+        return json.loads(chunk)
+    except json.JSONDecodeError:
+        return json.loads(_BARE_PAIR_RE.sub(r'"x\1":\2,"y\1":\3', chunk))
+
+
 def extract_json(text: str) -> dict[str, Any] | None:
     t = _THINK_RE.sub("", text or "").strip()
     m = _FENCE_RE.search(t)
@@ -163,7 +174,7 @@ def extract_json(text: str) -> dict[str, Any] | None:
                 if depth == 0:
                     chunk = re.sub(r",\s*([}\]])", r"\1", t[start:i + 1])
                     try:
-                        obj = json.loads(chunk)
+                        obj = _loads(chunk)
                         if isinstance(obj, dict):
                             return obj
                     except json.JSONDecodeError:
