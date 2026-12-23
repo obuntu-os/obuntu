@@ -23,6 +23,12 @@ pub fn send(o: Id, m: &str, a: &[usize]) -> Id {
 pub fn asks(o: Id, m: &str, a: &[usize]) -> bool {
     send(o, m, a) as usize & 0xff != 0
 }
+/// The answer of a method that gives a number with a fraction.
+pub fn asks_real(o: Id, m: &str) -> f64 {
+    let sel = intern_sel(m);
+    let f = if o.is_null() { 0 } else { class_getMethodImplementation(object_getClass(o), sel) as usize };
+    if f == 0 { 0.0 } else { obuntu_abi_darwin::guest_call::call_c_for_pair(f, &[o as u64, sel as u64], &[]).0 }
+}
 pub fn class(name: &str) -> Id {
     get_class(name) as Id
 }

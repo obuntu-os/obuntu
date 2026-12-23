@@ -156,8 +156,10 @@ extern "C" fn color_resource(f: &mut SwiftFrame) {
 }
 
 /// `Color.opacity(_:)`: self in the context register.
+/// These values are one reference each. Swift passes such a `self` as the last of the
+/// arguments; the register for `self` is only for objects and what is passed by address.
 extern "C" fn color_opacity(f: &mut SwiftFrame) {
-    let base = read_color(f.self_);
+    let base = read_color(f.arg(0));
     f.ret1(color_value(Paint::Opacity(Box::new(base), f.f64_arg(0).clamp(0.0, 1.0) as f32)));
 }
 
@@ -290,7 +292,7 @@ extern "C" fn font_custom(f: &mut SwiftFrame) {
 }
 
 fn with_font(f: &mut SwiftFrame, change: impl FnOnce(&mut Font)) {
-    let mut font = read_font(f.self_).unwrap_or_default();
+    let mut font = read_font(f.arg(0)).unwrap_or_default();
     change(&mut font);
     f.ret1(font_value(font));
 }
@@ -641,7 +643,8 @@ extern "C" fn image_resource(f: &mut SwiftFrame) {
 }
 
 fn with_image(f: &mut SwiftFrame, change: impl FnOnce(&mut ImageOptions)) {
-    let (src, mut opts) = read_image(f.self_).unwrap_or((ImageSource::System(String::new()), ImageOptions::default()));
+    // The image comes after the one argument each of its methods has.
+    let (src, mut opts) = read_image(f.arg(1)).unwrap_or((ImageSource::System(String::new()), ImageOptions::default()));
     change(&mut opts);
     f.ret1(image_value(src, opts));
 }
@@ -829,5 +832,24 @@ pub fn register(syms: &mut HashMap<&'static str, usize>) {
     register_swift_fns(syms);
     for &(sym, tag) in ENUM_CASES {
         syms.insert(sym, Box::leak(Box::new(tag)) as *const u32 as usize);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Values of one word come after the arguments, not in the register for `self`.
+    #[test]
+    fn values_are_read_from_where_swift_passes_them() {
+        let red = Paint::Rgba([1.0, 0.0, 0.0, 1.0]);
+        let mut f = SwiftFrame { gpr: [color_value(red.clone()), 0, 0, 0, 0, 0], xmm: [0.5f64.to_bits(), 0, 0, 0, 0, 0, 0, 0], ..Default::default() };
+        color_opacity(&mut f);
+        assert!(read_color(f.ret[0]) == Paint::Opacity(Box::new(red), 0.5));
+        let large = font_value(Font { size: 28.0, ..Default::default() });
+        let mut f = SwiftFrame { gpr: [large, 0, 0, 0, 0, 0], ..Default::default() };
+        font_bold(&mut f);
+        let font = read_font(f.ret[0]).unwrap();
+        assert_eq!((font.size, font.weight), (28.0, 700));
     }
 }

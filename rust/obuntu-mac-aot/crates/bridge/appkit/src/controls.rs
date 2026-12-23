@@ -8,6 +8,7 @@ use obuntu_abi_foundation::props::{self, Kind};
 use obuntu_abi_foundation::support::*;
 #[cfg(test)]
 use obuntu_abi_objc::selector::intern_sel;
+use obuntu_bridge_cg::typeset::{layout, Breaks, Layout, Paragraph, Rich, Style};
 use obuntu_bridge_cg::{CGContext, CGPoint, CGRect, CGSize, CTFont, CTLine};
 
 pub(crate) fn view(o: Id) -> Option<ViewState> {
@@ -33,11 +34,7 @@ fn font(v: &ViewState) -> CTFont {
 fn width(text: &str, font: &CTFont) -> f64 {
     CTLine::new(text, font.clone(), None).measure_width()
 }
-/// How tall a line is. Apple's system font has these proportions, and its lines are a
-/// little taller at ten points, where its letters are drawn wider.
-pub(crate) fn line_height(size: f64) -> f64 {
-    if size == 10.0 { 13.0 } else { (size * 1.193 - 0.1).ceil() }
-}
+pub(crate) use obuntu_bridge_cg::typeset::system_line_height as line_height;
 /// The lines `text` takes when none may be wider than `most`: broken at spaces, or inside a
 /// word that is too long by itself.
 pub(crate) fn wrap(text: &str, font: &CTFont, most: f64) -> Vec<String> {
@@ -71,20 +68,6 @@ pub(crate) fn truncate(text: &str, font: &CTFont, most: f64) -> String {
     let n = ends.partition_point(|&i| width(&format!("{}…", &text[..i]), font) <= most);
     format!("{}…", text[..ends[n.saturating_sub(1)]].trim_end())
 }
-/// Where a line begins, for an `NSTextAlignment`. Right and centre change places between
-/// processors, as in Apple's headers.
-fn aligned(alignment: usize, room: f64, taken: f64) -> f64 {
-    let (centre, right) = if obuntu_abi_darwin::os_identity::guest_is_arm64() { (1, 2) } else { (2, 1) };
-    match alignment {
-        a if a == centre => (room - taken) * 0.5,
-        a if a == right => room - taken,
-        _ => 0.0,
-    }
-}
-/// Draws in a context where y counts down.
-fn put(c: &mut CGContext, text: &str, font: &CTFont, color: [f32; 4], x: f64, baseline: f64) {
-    CTLine::new(text, font.clone(), Some(color)).draw_at(c, x, baseline);
-}
 
 // ---------------------------------------------------------------- NSTextField
 
@@ -108,18 +91,30 @@ fn wraps(field: Id) -> bool {
     const BY_CHARACTER: usize = 1;
     number(field, "usesSingleLineMode") & 0xff == 0 && number(field, "maximumNumberOfLines") != 1 && matches!(number(field, "lineBreakMode"), BY_WORD | BY_CHARACTER)
 }
-fn field_lines(field: Id, v: &ViewState, room: f64) -> Vec<String> {
-    let f = font(v);
-    if !wraps(field) {
-        return vec![truncate(&v.text.replace('\n', " "), &f, room)];
+/// A field's text as it is shown. Text with attributes has its own looks, and what they do
+/// not say is the field's.
+fn field_text(field: Id, v: &ViewState, ink: [f32; 4]) -> Rich {
+    let one = !wraps(field);
+    let breaks = match number(field, "lineBreakMode") {
+        // One line that does not say how it is cut ends with an ellipsis.
+        0 | 1 if one => Breaks::Tail,
+        // A label's own room is as wide as its text, so clipping it shows only in a smaller one.
+        n => crate::rich::breaks(n),
+    };
+    let usual = Paragraph { align: crate::rich::align(number(field, "alignment")), breaks, ..Paragraph::default() };
+    let own = props::load(field, "attributed") as Id;
+    if own.is_null() || v.text.is_empty() {
+        let t = if one { v.text.replace('\n', " ") } else { v.text.clone() };
+        return Rich::plain(t, Style::new(font(v), Some(ink)), usual);
     }
-    let mut lines = wrap(&v.text, &f, room);
-    let most = number(field, "maximumNumberOfLines");
-    if most > 0 && lines.len() > most {
-        let rest = lines.split_off(most - 1).join(" ");
-        lines.push(truncate(&rest, &f, room));
+    let mut r = crate::rich::rich(own, &usual);
+    for (_, s) in &mut r.runs {
+        s.color = s.color.or(Some(ink));
     }
-    lines
+    r
+}
+fn field_layout(field: Id, r: &Rich, room: f64) -> Layout {
+    layout(r, room, if wraps(field) { number(field, "maximumNumberOfLines") } else { 1 })
 }
 extern "C" fn tf_draw(this: Id, _: Sel, _dirty: CGRect) {
     let (Some(v), Some(c)) = (view(this), context()) else { return };
@@ -144,21 +139,20 @@ extern "C" fn tf_draw(this: Id, _: Sel, _dirty: CGRect) {
         shown.text = string(send(this, "placeholderString", &[])).unwrap_or_default();
         color = semantic("placeholderTextColor");
     }
-    let (f, alignment) = (font(&v), number(this, "alignment"));
     let before = if round { draw_lens(c, h) } else { edge };
     let room = (w - before - edge).max(1.0);
-    let lines = field_lines(this, &shown, room);
+    let r = field_text(this, &shown, color);
+    let l = field_layout(this, &r, room);
     let step = line_height(v.font_size);
     // One line sits in the middle; more begin at the top.
-    let mut baseline = if lines.len() == 1 { h * 0.5 + v.font_size * 0.35 } else { (if boxed { 4.0 } else { 0.0 }) + step * 0.5 + v.font_size * 0.35 };
-    let mut end = (before, baseline);
-    for l in &lines {
-        let taken = width(l, &f);
-        let x = before + aligned(alignment, room, taken).max(0.0);
-        put(c, l, &f, color, x, baseline);
-        end = (if v.text.is_empty() { x } else { x + taken }, baseline);
-        baseline += step;
+    let top = if l.lines.len() == 1 { (h - l.height) * 0.5 } else if boxed { 4.0 } else { 0.0 };
+    l.draw(&r, c, before, top, true);
+    let own = props::load(this, "attributed") as Id;
+    if !own.is_null() {
+        crate::rich::draw_attachments(own, &r, &l, before, top, true);
     }
+    let last = l.lines.len().saturating_sub(1);
+    let end = (before + if v.text.is_empty() { l.lines.first().map_or(0.0, |x| x.left) } else { l.x_of(last, r.text.len()) }, top + l.lines.get(last).map_or(v.font_size, |x| x.baseline()));
     if is_focused(this) && number(this, "isEditable") & 0xff != 0 {
         c.gstate.fill_color = semantic("controlAccentColor");
         c.fill_rect(CGRect::new(end.0 + 0.5, end.1 - v.font_size, 1.0, step));
@@ -192,11 +186,11 @@ fn draw_lens(c: &mut CGContext, h: f64) -> f64 {
 /// The size of a field's frame, with no line of text wider than `most`.
 fn field_size(this: Id, most: f64) -> CGSize {
     let Some(v) = view(this) else { return CGSize::default() };
-    let f = font(&v);
-    let lines = if wraps(this) { wrap(&v.text, &f, most) } else { vec![v.text.clone()] };
-    let widest = lines.iter().map(|l| width(l, &f)).fold(0.0, f64::max);
+    let r = field_text(this, &v, [0.0; 4]);
+    let l = field_layout(this, &r, most);
+    let step = line_height(v.font_size);
     let around = if !is_boxed(this) { 0.0 } else if is_a(this, "NSSearchField") { by_size(this, HEIGHTS) - line_height(v.font_size) } else { 8.0 };
-    CGSize { width: widest.ceil() + 2.0 * inset(this), height: lines.len().max(1) as f64 * line_height(v.font_size) + around }
+    CGSize { width: l.width.ceil() + 2.0 * inset(this), height: l.height.max(step) + around }
 }
 fn label(class: Id, s: Id, one_line: bool) -> Id {
     let f = send(send(class, "alloc", &[]), "init", &[]);
@@ -230,6 +224,33 @@ extern "C" fn tf_field(class: Id, _: Sel, s: Id) -> Id {
     send(f, "sizeToFit", &[]);
     f
 }
+/// The text with its looks, or as an attributed string with the control's own.
+extern "C" fn c_attributed(this: Id, _: Sel) -> Id {
+    let own = props::load(this, "attributed") as Id;
+    if !own.is_null() {
+        return own;
+    }
+    let Some(v) = view(this) else { return NIL };
+    let d = send(class("NSMutableDictionary"), "dictionary", &[]);
+    let f = crate::views::font_object(this, &v);
+    send(d, "setObject:forKey:", &[f as usize, text("NSFont") as usize]);
+    let ink = if is_a(this, "NSButton") { semantic("controlTextColor") } else { v.text_color };
+    send(d, "setObject:forKey:", &[objc_autorelease(crate::color::make_color(ink[0], ink[1], ink[2], ink[3])) as usize, text("NSColor") as usize]);
+    objc_autorelease(send(send(class("NSAttributedString"), "alloc", &[]), "initWithString:attributes:", &[text(&v.text) as usize, d as usize]))
+}
+extern "C" fn c_font(this: Id, _: Sel) -> Id {
+    view(this).map_or(NIL, |v| crate::views::font_object(this, &v))
+}
+extern "C" fn c_set_attributed(this: Id, _: Sel, s: Id) {
+    let plain = if s.is_null() { text("") } else { send(s, "string", &[]) };
+    // This forgets the attributes there were.
+    send(this, if is_a(this, "NSButton") { "setTitle:" } else { "setStringValue:" }, &[plain as usize]);
+    if !s.is_null() {
+        props::store(this, "attributed", Kind::Copy, s as u64);
+    }
+    crate::autolayout::may_have_changed();
+    mark_window_of_view_dirty(this as usize);
+}
 extern "C" fn tf_draws_background(this: Id, _: Sel) -> bool {
     view(this).is_some_and(|v| v.draws_background)
 }
@@ -252,6 +273,7 @@ fn mark_size(this: Id) -> f64 {
 const GAP: f64 = 6.0;
 
 struct Look {
+    this: Id,
     v: ViewState,
     kind: usize,
     title: String,
@@ -267,7 +289,28 @@ fn look(this: Id) -> Option<Look> {
     let other = if on { send(this, "alternateImage", &[]) } else { NIL };
     let title = if position == ONLY_IMAGE { String::new() } else { v.text.clone() };
     let bordered = number(this, "isBordered") & 0xff != 0;
-    Some(Look { kind, title, image: if other.is_null() { own } else { other }, bordered, v })
+    Some(Look { this, kind, title, image: if other.is_null() { own } else { other }, bordered, v })
+}
+impl Look {
+    fn text(&self, ink: [f32; 4]) -> Rich {
+        let usual = Paragraph { breaks: Breaks::Tail, ..Paragraph::default() };
+        let own = props::load(self.this, "attributed") as Id;
+        if own.is_null() || self.title.is_empty() {
+            return Rich::plain(self.title.clone(), Style::new(font(&self.v), Some(ink)), usual);
+        }
+        let mut r = crate::rich::rich(own, &usual);
+        r.runs.iter_mut().for_each(|(_, s)| s.color = s.color.or(Some(ink)));
+        r
+    }
+    fn wide(&self) -> f64 {
+        if self.title.is_empty() { 0.0 } else { layout(&self.text([0.0; 4]), f64::INFINITY, 1).width }
+    }
+    /// Draws the title in the room there is, with its middle at `mid`.
+    fn put(&self, c: &mut CGContext, ink: [f32; 4], x: f64, mid: f64, room: f64) {
+        let r = self.text(ink);
+        let l = layout(&r, room, 1);
+        l.draw(&r, c, x, mid - l.height * 0.5, true);
+    }
 }
 fn is_mark(kind: usize) -> bool {
     matches!(kind, CHECKBOX | RADIO)
@@ -284,14 +327,13 @@ extern "C" fn b_draw(this: Id, _: Sel, _dirty: CGRect) {
     let on = l.v.control_state != 0;
     let accent = semantic("controlAccentColor");
     let dim = |c: [f32; 4]| if l.v.enabled { c } else { [c[0], c[1], c[2], c[3] * 0.4] };
-    let f = font(&l.v);
     let mut text_color = dim(semantic("controlTextColor"));
     if is_mark(l.kind) {
         let size = mark_size(this);
         let mark = CGRect::new(b.origin.x + 1.0, b.origin.y + (h - size) * 0.5, size, size);
         draw_mark(c, mark, l.kind, l.v.control_state, dim(accent), pressed);
         let x = size + 1.0 + GAP;
-        put(c, &truncate(&l.title, &f, (w - x).max(1.0)), &f, text_color, x, h * 0.5 + l.v.font_size * 0.35);
+        l.put(c, text_color, x, h * 0.5, (w - x).max(1.0));
         return;
     }
     if l.bordered {
@@ -321,7 +363,7 @@ extern "C" fn b_draw(this: Id, _: Sel, _dirty: CGRect) {
     }
     let size = image_size(l.image);
     let has_image = size.width > 0.0;
-    let taken = width(&l.title, &f);
+    let taken = l.wide();
     let gap = if has_image && !l.title.is_empty() { GAP } else { 0.0 };
     let scale = if has_image { (w / size.width).min(h / size.height).min(1.0) } else { 1.0 };
     let (iw, ih) = if has_image { (size.width * scale, size.height * scale) } else { (0.0, 0.0) };
@@ -355,9 +397,9 @@ extern "C" fn b_draw(this: Id, _: Sel, _dirty: CGRect) {
         }
     }
     if !l.title.is_empty() {
-        let shown = truncate(&l.title, &f, (w - iw - gap - 4.0).max(1.0));
-        let x = if shown == l.title { text_x } else { text_x.max(iw + gap + 2.0) };
-        put(c, &shown, &f, text_color, x, text_mid + l.v.font_size * 0.35);
+        let room = (w - iw - gap - 4.0).max(1.0);
+        let x = if taken <= room { text_x } else { text_x.max(iw + gap + 2.0) };
+        l.put(c, text_color, x, text_mid, room);
     }
 }
 fn draw_mark(c: &mut CGContext, r: CGRect, kind: usize, state: isize, accent: [f32; 4], pressed: bool) {
@@ -389,7 +431,7 @@ fn button_size(this: Id) -> CGSize {
     const SQUARE: usize = 6;
     const HELP: usize = 9;
     let Some(l) = look(this) else { return CGSize::default() };
-    let (text, step) = (width(&l.title, &font(&l.v)).ceil(), line_height(l.v.font_size));
+    let (text, step) = (l.wide().ceil(), line_height(l.v.font_size));
     if is_mark(l.kind) {
         let mark = mark_size(this) + 2.0;
         return CGSize { width: if text > 0.0 { mark + GAP + text + 2.0 } else { mark }, height: if text > 0.0 { step.max(mark) } else { mark } };
@@ -622,6 +664,9 @@ pub fn register() {
     }
     props::property(control as *mut _, "formatter", Kind::Strong, None, 0);
     replace(control, &[
+        ("font", c_font as P),
+        ("attributedStringValue", c_attributed as P),
+        ("setAttributedStringValue:", c_set_attributed as P),
         ("intrinsicContentSize", c_intrinsic as P),
         ("sizeThatFits:", c_fits as P),
         ("sizeToFit", c_size_to_fit as P),
@@ -675,6 +720,8 @@ pub fn register() {
         obuntu_abi_foundation::payload::override_class_method(button as *mut _, s, f);
     }
     replace(button, &[
+        ("attributedTitle", c_attributed as P),
+        ("setAttributedTitle:", c_set_attributed as P),
         ("drawRect:", b_draw as P),
         ("performClick:", b_click as P),
         ("setNextState", b_set_next_state as P),

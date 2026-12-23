@@ -8,7 +8,10 @@
     for (int i = 0; i < 40; i++) {
         [[NSColor colorWithHue:i / 40.0 saturation:0.5 brightness:0.55 alpha:1] set];
         [NSBezierPath fillRect:NSMakeRect(6, 6 + i * 26, 388, 22)];
-        [[NSString stringWithFormat:@"Row %d", i + 1] drawAtPoint:NSMakeRect(14, 9 + i * 26, 0, 0).origin withAttributes:0];
+        id looks = [NSMutableDictionary dictionary];
+        [looks setObject:i % 2 ? [NSFont boldSystemFontOfSize:13] : [NSFont systemFontOfSize:13] forKey:NSFontAttributeName];
+        [looks setObject:[NSColor colorWithHue:0 saturation:0 brightness:1 alpha:1] forKey:NSForegroundColorAttributeName];
+        [[NSString stringWithFormat:i % 5 ? @"Row %d" : @"Row %d  日本語 👍🏽 ⌘", i + 1] drawAtPoint:NSMakeRect(14, 9 + i * 26, 0, 0).origin withAttributes:looks];
     }
 }
 @end
@@ -49,6 +52,13 @@
     [one setState:1];
     NSButton *ok = [NSButton buttonWithTitle:@"Default" target:self action:@selector(pressed:)], *other = [NSButton buttonWithTitle:@"Another" target:self action:@selector(pressed:)];
     [ok setKeyEquivalent:@"\r"];
+    NSMutableAttributedString *styled = [[NSMutableAttributedString alloc] initWithString:@"Plain, bold, coloured, underlined and struck out"];
+    [styled addAttribute:NSFontAttributeName value:[NSFont systemFontOfSize:13] range:(NSRange){0, 48}];
+    [styled addAttribute:NSFontAttributeName value:[NSFont boldSystemFontOfSize:13] range:(NSRange){7, 4}];
+    [styled addAttribute:NSForegroundColorAttributeName value:[NSColor colorWithHue:0.08 saturation:0.8 brightness:1 alpha:1] range:(NSRange){13, 8}];
+    [styled addAttribute:NSUnderlineStyleAttributeName value:[NSNumber numberWithInteger:1] range:(NSRange){23, 10}];
+    [styled addAttribute:NSStrikethroughStyleAttributeName value:[NSNumber numberWithInteger:1] range:(NSRange){38, 10}];
+    NSTextField *looks = [NSTextField labelWithString:@""]; [looks setAttributedStringValue:styled];
     NSTextField *field = [NSTextField textFieldWithString:@""]; [field setPlaceholderString:@"Type here"];
     NSSearchField *search = [NSSearchField new]; [search setPlaceholderString:@"Search"];
     NSTextField *long_ = [NSTextField wrappingLabelWithString:@"Right-click the rows below for a menu, with a submenu in it. The rows scroll, and this text wraps where the window makes it."];
@@ -62,7 +72,7 @@
     [rows setMenu:menu];
     NSScrollView *scroll = [NSScrollView new]; [scroll setHasVerticalScroller:YES]; [scroll setBorderType:1]; [scroll setDocumentView:rows];
 #define ROW(...) [self stack:[NSArray arrayWithObjects:__VA_ARGS__, nil] down:NO]
-    NSStackView *all = [self stack:[NSArray arrayWithObjects:said, ROW(up, down, seg), ROW(slider, step, toggle), ROW(bar, spin), ROW(check, one, two), ROW(field, search), ROW(other, ok), long_, scroll, nil] down:YES];
+    NSStackView *all = [self stack:[NSArray arrayWithObjects:said, ROW(up, down, seg), ROW(slider, step, toggle), ROW(bar, spin), ROW(check, one, two), ROW(field, search), ROW(other, ok), looks, long_, scroll, nil] down:YES];
     NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 460, 620)];
     [content setMenu:0];
     [all setTranslatesAutoresizingMaskIntoConstraints:NO];

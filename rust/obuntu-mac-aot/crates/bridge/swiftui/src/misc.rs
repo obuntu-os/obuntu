@@ -365,10 +365,17 @@ extern "C" fn animation_duration(f: &mut SwiftFrame) {
 extern "C" fn animation_spring(f: &mut SwiftFrame) {
     f.ret1(animation(f.f64_arg(0)));
 }
-/// `Animation.delay(_:)`, `.repeatForever(autoreverses:)`: self in the context register.
-extern "C" fn animation_same(f: &mut SwiftFrame) {
-    crate::swift::retain_object(f.self_ as usize);
-    f.ret1(f.self_);
+fn same_animation(f: &mut SwiftFrame, this: u64) {
+    crate::swift::retain_object(this as usize);
+    f.ret1(this);
+}
+/// `Animation.delay(_: Double)`: the number is not among the plain arguments.
+extern "C" fn animation_delay(f: &mut SwiftFrame) {
+    same_animation(f, f.arg(0));
+}
+/// `Animation.repeatForever(autoreverses: Bool)`.
+extern "C" fn animation_repeat(f: &mut SwiftFrame) {
+    same_animation(f, f.arg(1));
 }
 
 /// `withAnimation(_:_:)` / `withTransaction(_:_:)`: runs the body (`animation`/transaction
@@ -470,8 +477,8 @@ crate::swift_fns! {
     "_$s7SwiftUI9AnimationV7easeOut8durationACSd_tFZ" => obuntu_sui_anim_ease_out: animation_duration,
     "_$s7SwiftUI9AnimationV9easeInOut8durationACSd_tFZ" => obuntu_sui_anim_ease_in_out: animation_duration,
     "_$s7SwiftUI9AnimationV6spring8response15dampingFraction13blendDurationACSd_S2dtFZ" => obuntu_sui_anim_spring: animation_spring,
-    "_$s7SwiftUI9AnimationV5delayyACSdF" => obuntu_sui_anim_delay: animation_same,
-    "_$s7SwiftUI9AnimationV13repeatForever12autoreversesACSb_tF" => obuntu_sui_anim_repeat: animation_same,
+    "_$s7SwiftUI9AnimationV5delayyACSdF" => obuntu_sui_anim_delay: animation_delay,
+    "_$s7SwiftUI9AnimationV13repeatForever12autoreversesACSb_tF" => obuntu_sui_anim_repeat: animation_repeat,
     "_$s7SwiftUI13withAnimationyxAA0D0VSg_xyKXEtKlF" => obuntu_sui_with_animation: with_transaction,
     "_$s7SwiftUI15withTransactionyxAA0D0V_xyKXEtKlF" => obuntu_sui_with_transaction: with_transaction,
     "_$s7SwiftUI3LogO013runtimeIssuesC0So9OS_os_logCvgZ" => obuntu_sui_log_runtime: log_runtime_issues,

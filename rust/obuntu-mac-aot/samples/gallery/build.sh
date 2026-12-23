@@ -9,7 +9,7 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT; mkdir -p "$out/MacOS"
 classes=$(grep -oE '@interface NS[A-Za-z]+' "$here/appkit.h" | awk '{print $2}' | sort -u | paste -sd, | sed 's/,/, /g')
 stub() { # file, install name, symbols, classes
   printf -- '--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-macos, arm64-macos ]\ninstall-name: %s\nexports:\n  - targets: [ x86_64-macos, arm64-macos ]\n    symbols: [ %s ]\n    objc-classes: [ %s ]\n...\n' "'$2'" "$3" "$4" > "$work/$1.tbd"; }
-stub AppKit /System/Library/Frameworks/AppKit.framework/Versions/C/AppKit _NSLog,___CFConstantStringClassReference "$classes"
+stub AppKit /System/Library/Frameworks/AppKit.framework/Versions/C/AppKit '_NSLog, ___CFConstantStringClassReference, _NSFontAttributeName, _NSForegroundColorAttributeName, _NSUnderlineStyleAttributeName, _NSStrikethroughStyleAttributeName' "$classes"
 stub objc /usr/lib/libobjc.A.dylib '_objc_msgSend, _objc_msgSend_stret, _objc_msgSendSuper2, _objc_alloc, _objc_alloc_init, _objc_opt_new, _objc_opt_class, __objc_empty_cache, _objc_release, _objc_retain, _objc_enumerationMutation' ''
 stub System /usr/lib/libSystem.B.dylib 'dyld_stub_binder, _memcpy, _memset, ___stack_chk_fail, ___stack_chk_guard' ''
 for arch in x86_64 arm64; do

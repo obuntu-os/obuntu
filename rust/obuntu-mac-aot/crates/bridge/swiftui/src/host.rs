@@ -484,22 +484,42 @@ extern "C" fn host_draw_rect(view: *mut c_void, _sel: *const c_char, _x: f64, _y
         let kinds: Vec<&str> = items.iter().map(crate::layout::item_kind).collect();
         eprintln!("[swiftui] draw {view:#x}: {} items {:?}", items.len(), kinds.iter().take(40).collect::<Vec<_>>());
         if std::env::var_os("OBUNTU_MAC_TRACE_SWIFTUI_ITEMS").is_some() {
-            for it in &items {
-                match it {
-                    Item::Text { rect, lines, .. } => {
-                        let t: Vec<String> = lines.iter().flatten().map(|r| format!("{:?} {:?} {:?}", r.text, r.paint, r.font.size)).collect();
-                        eprintln!("[swiftui]   text {rect:?} {t:?}");
-                    }
-                    Item::Image { rect, src, tint, .. } => eprintln!("[swiftui]   image {rect:?} {src:?} {tint:?}"),
-                    Item::Fill { rect, paint, .. } => eprintln!("[swiftui]   fill {rect:?} {paint:?}"),
-                    Item::Bezel { rect, style, .. } => eprintln!("[swiftui]   bezel {rect:?} {style:?}"),
-                    Item::PushOpacity(o) => eprintln!("[swiftui]   opacity {o}"),
-                    other => eprintln!("[swiftui]   {}", crate::layout::item_kind(other)),
-                }
-            }
+            trace_items(&items, 1);
         }
     }
     crate::render::draw(unsafe { &mut *ctx }, &items);
+}
+
+/// Lists what is drawn, and what is inside of it.
+fn trace_items(items: &[Item], depth: usize) {
+    let pad = "  ".repeat(depth);
+    for it in items {
+        match it {
+            Item::Text { rect, lines, .. } => {
+                let t: Vec<String> = lines.iter().flatten().map(|r| format!("{:?} {:?} {:?}", r.text, r.paint, r.font.size)).collect();
+                eprintln!("[swiftui] {pad}text {rect:?} {t:?}");
+            }
+            Item::Image { rect, src, tint, .. } => eprintln!("[swiftui] {pad}image {rect:?} {src:?} {tint:?}"),
+            Item::Fill { rect, paint, .. } => eprintln!("[swiftui] {pad}fill {rect:?} {paint:?}"),
+            Item::Bezel { rect, style, .. } => eprintln!("[swiftui] {pad}bezel {rect:?} {style:?}"),
+            Item::PushOpacity(o) => eprintln!("[swiftui] {pad}opacity {o}"),
+            Item::Blended { content, mode } => {
+                eprintln!("[swiftui] {pad}blended with {mode}:");
+                trace_items(content, depth + 1);
+            }
+            Item::Masked { content, mask } => {
+                eprintln!("[swiftui] {pad}masked:");
+                trace_items(content, depth + 1);
+                eprintln!("[swiftui] {pad}by:");
+                trace_items(mask, depth + 1);
+            }
+            Item::Filtered { content, .. } => {
+                eprintln!("[swiftui] {pad}filtered:");
+                trace_items(content, depth + 1);
+            }
+            other => eprintln!("[swiftui] {pad}{}", crate::layout::item_kind(other)),
+        }
+    }
 }
 
 /// The event's location in `view`'s coordinates (top-left origin).

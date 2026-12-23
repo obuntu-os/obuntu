@@ -253,6 +253,16 @@ fn macho_cfstring_raw(obj: *const c_void) -> Option<(*const c_char, usize)> {
     None
 }
 
+/// A literal with characters outside of ASCII, which compilers keep as UTF-16.
+fn wide_literal(obj: *const c_void) -> Option<String> {
+    const WIDE: u64 = 0x10;
+    let (data, len) = macho_cfstring_raw(obj)?;
+    if unsafe { *((obj as usize + 8) as *const u64) } & WIDE == 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(data as *const u16, len) }))
+}
+
 pub fn nsstring_to_string(obj: *const c_void) -> Option<String> {
     if obj.is_null() {
         return None;
@@ -264,6 +274,9 @@ pub fn nsstring_to_string(obj: *const c_void) -> Option<String> {
             return Some(unsafe { CStr::from_ptr(cptr).to_string_lossy().into_owned() });
         }
         return Some(String::new());
+    }
+    if let Some(s) = wide_literal(obj) {
+        return Some(s);
     }
     if let Some((ptr, len)) = macho_cfstring_raw(obj) {
         let slice = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
@@ -326,6 +339,12 @@ extern "C" fn str_utf8_string(obj: *mut c_void, _sel: *const c_char) -> *const c
     let cf_ptr = obuntu_abi_darwin::sysctl::cf_string_get_cstr_ptr(obj, 0);
     if !cf_ptr.is_null() {
         return cf_ptr;
+    }
+    if let Some(s) = wide_literal(obj) {
+        // A literal lives as long as the app, and so do its bytes.
+        static BYTES: OnceLock<Mutex<HashMap<usize, CString>>> = OnceLock::new();
+        let mut known = BYTES.get_or_init(Default::default).lock().unwrap();
+        return known.entry(obj as usize).or_insert_with(|| CString::new(s.replace('\0', "")).unwrap_or_default()).as_ptr();
     }
     if let Some((ptr, _)) = macho_cfstring_raw(obj) {
         return ptr;
@@ -1073,6 +1092,17 @@ mod tests {
     use super::*;
     use obuntu_abi_objc::runtime::{class_createInstance, class_getMethodImplementation, objc_msgSend, object_getClass};
     use obuntu_abi_objc::selector::intern_sel;
+
+    #[test]
+    fn literals_in_utf_16_are_read_as_text() {
+        crate::init_foundation_classes();
+        static DATA: [u16; 5] = [0x65e5, 0x20, 0xd83d, 0xdc4d, 0x2318];
+        let literal: [usize; 4] = [&obuntu_abi_darwin::cf_extra::CF_CONSTANT_STRING_CLASS_REF as *const _ as usize, 0x7d0, DATA.as_ptr() as usize, DATA.len()];
+        let s = literal.as_ptr() as *const c_void;
+        let want = "\u{65e5} \u{1f44d}\u{2318}";
+        assert_eq!(nsstring_to_string(s).as_deref(), Some(want));
+        assert_eq!(unsafe { CStr::from_ptr(str_utf8_string(s as *mut c_void, std::ptr::null())) }.to_str(), Ok(want));
+    }
 
     #[test]
     fn utf32_and_utf16_encodings_roundtrip_teams_uri_with_emoji() {

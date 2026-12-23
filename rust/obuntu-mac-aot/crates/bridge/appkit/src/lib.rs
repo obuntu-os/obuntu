@@ -11,6 +11,7 @@ mod cells;
 mod choices;
 mod controls;
 mod file_panel;
+mod rich;
 mod scrolling;
 /// Held by tests in which windows become key: the app has only one such window.
 #[cfg(test)]
@@ -90,6 +91,7 @@ pub fn init_appkit_classes() -> &'static AppKitClasses {
         appkit_ext::register();
         input::register();
         drawing::register();
+        rich::register();
         controls::register();
         indicators::register();
         choices::register();
@@ -184,6 +186,8 @@ const APPKIT_CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSImageView", "_OBJC_CLASS_$_NSImageView", "_OBJC_METACLASS_$_NSImageView"),
     ("NSClipView", "_OBJC_CLASS_$_NSClipView", "_OBJC_METACLASS_$_NSClipView"),
     ("NSScroller", "_OBJC_CLASS_$_NSScroller", "_OBJC_METACLASS_$_NSScroller"),
+    ("NSTextTab", "_OBJC_CLASS_$_NSTextTab", "_OBJC_METACLASS_$_NSTextTab"),
+    ("NSTextAttachment", "_OBJC_CLASS_$_NSTextAttachment", "_OBJC_METACLASS_$_NSTextAttachment"),
     ("NSSearchField", "_OBJC_CLASS_$_NSSearchField", "_OBJC_METACLASS_$_NSSearchField"),
     ("NSSecureTextField", "_OBJC_CLASS_$_NSSecureTextField", "_OBJC_METACLASS_$_NSSecureTextField"),
     ("NSStepper", "_OBJC_CLASS_$_NSStepper", "_OBJC_METACLASS_$_NSStepper"),

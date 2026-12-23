@@ -1611,6 +1611,11 @@ extern "C" fn view_window(obj: *mut c_void, _: *const c_char, _: usize, _: usize
 
 extern "C" fn view_set_string_or_title(obj: *mut c_void, _: *const c_char, s: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let text = extract_string(s as *const c_void);
+    // Plain text has none of the looks there were.
+    use obuntu_abi_foundation::props;
+    if props::load(obj, "attributed") != 0 {
+        props::store(obj, "attributed", props::Kind::Copy, 0);
+    }
     let mut st = store().lock().unwrap();
     st.views
         .entry(obj as usize)
@@ -1704,7 +1709,14 @@ extern "C" fn button_bezel_style(obj: *mut c_void, _: *const c_char, _: usize, _
     store().lock().unwrap().views.get(&(obj as usize)).map(|v| v.bezel_style).unwrap_or(1) as *mut c_void
 }
 
+/// The font a control was given, or one like it shows.
+pub(crate) fn font_object(view: *mut c_void, v: &ViewState) -> *mut c_void {
+    let own = obuntu_abi_foundation::props::load(view, "font") as *mut c_void;
+    if own.is_null() { font_make_font(&v.font_family, v.font_size) } else { own }
+}
+
 extern "C" fn view_set_font(obj: *mut c_void, _: *const c_char, font_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    obuntu_abi_foundation::props::store(obj, "font", obuntu_abi_foundation::props::Kind::Strong, font_ptr as u64);
     let mut st = store().lock().unwrap();
     if let Some(f) = st.fonts.get(&font_ptr).cloned() {
         if let Some(v) = st.views.get_mut(&(obj as usize)) {

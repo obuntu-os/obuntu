@@ -21,6 +21,11 @@ __attribute__((objc_root_class)) @interface NSObject { Class isa; }
 @interface NSArray : NSObject + (NSArray *)arrayWithObjects:(id)o, ... __attribute__((sentinel)); @end
 @interface NSColor : NSObject + (NSColor *)colorWithHue:(CGFloat)h saturation:(CGFloat)s brightness:(CGFloat)b alpha:(CGFloat)a; + (NSColor *)labelColor; - (void)set; @end
 @interface NSFont : NSObject + (NSFont *)systemFontOfSize:(CGFloat)s; + (NSFont *)boldSystemFontOfSize:(CGFloat)s; @end
+typedef struct { NSUInteger location, length; } NSRange;
+@interface NSNumber : NSObject + (NSNumber *)numberWithInteger:(NSInteger)i; @end
+@interface NSMutableDictionary : NSObject + (NSMutableDictionary *)dictionary; - (void)setObject:(id)o forKey:(id)k; @end
+@interface NSMutableAttributedString : NSObject - (instancetype)initWithString:(NSString *)s; - (void)addAttribute:(NSString *)n value:(id)v range:(NSRange)r; @end
+extern NSString *const NSFontAttributeName, *const NSForegroundColorAttributeName, *const NSUnderlineStyleAttributeName, *const NSStrikethroughStyleAttributeName;
 @interface NSMenu : NSObject - (instancetype)initWithTitle:(NSString *)t; - (NSMenuItem *)addItemWithTitle:(NSString *)t action:(SEL)a keyEquivalent:(NSString *)k; - (void)addItem:(NSMenuItem *)i; @end
 @interface NSMenuItem : NSObject + (NSMenuItem *)separatorItem; - (void)setSubmenu:(NSMenu *)m; - (void)setTarget:(id)t; - (void)setState:(NSInteger)s; - (NSString *)title; @end
 @interface NSResponder : NSObject @end
@@ -35,7 +40,7 @@ __attribute__((objc_root_class)) @interface NSObject { Class isa; }
 @interface NSSlider : NSControl + (instancetype)sliderWithValue:(double)v minValue:(double)a maxValue:(double)b target:(id)t action:(SEL)s; @end
 @interface NSStepper : NSControl - (void)setMaxValue:(double)v; @end
 @interface NSSwitch : NSControl - (NSInteger)state; @end
-@interface NSTextField : NSControl + (instancetype)labelWithString:(NSString *)s; + (instancetype)textFieldWithString:(NSString *)s; + (instancetype)wrappingLabelWithString:(NSString *)s; - (void)setPlaceholderString:(NSString *)s; @end
+@interface NSTextField : NSControl + (instancetype)labelWithString:(NSString *)s; + (instancetype)textFieldWithString:(NSString *)s; + (instancetype)wrappingLabelWithString:(NSString *)s; - (void)setPlaceholderString:(NSString *)s; - (void)setAttributedStringValue:(id)s; @end
 @interface NSSearchField : NSTextField @end
 @interface NSProgressIndicator : NSView - (void)setIndeterminate:(BOOL)b; - (void)setStyle:(NSUInteger)s; - (void)setDoubleValue:(double)d; - (void)startAnimation:(id)s; @end
 @interface NSBox : NSView - (void)setTitle:(NSString *)t; - (NSView *)contentView; @end

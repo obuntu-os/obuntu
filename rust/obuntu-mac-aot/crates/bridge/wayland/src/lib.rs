@@ -59,6 +59,21 @@ mod tests {
     }
 
     #[test]
+    fn characters_a_font_lacks_are_shown_in_another() {
+        let e = TextEngine::global();
+        let font = e.resolve_font_path("sans-serif").unwrap();
+        let runs = e.runs(&font, "Copy \u{2318}C \u{1f44d}\u{1f3fd} ok");
+        assert_eq!(runs.first().map(|r| r.0.as_str()), Some(font.as_str()));
+        assert_eq!(runs.iter().map(|r| r.1.len()).sum::<usize>(), "Copy \u{2318}C \u{1f44d}\u{1f3fd} ok".len(), "nothing is lost");
+        let shaped = e.shape_with_fallback(&font, "a\u{2318}\u{1f44d}", 16.0);
+        assert!(shaped.iter().all(|(_, g)| g.codepoint != 0), "every one has a glyph: {shaped:?}");
+        let (path, g) = shaped.last().unwrap();
+        let picture = e.rasterize_glyph(path, g.codepoint, 16).unwrap();
+        let color = picture.color.expect("emoji have colours");
+        assert!(picture.height <= 24 && color.chunks_exact(4).any(|p| p[3] > 200 && p[0].abs_diff(p[2]) > 60), "{}x{}", picture.width, picture.height);
+    }
+
+    #[test]
     fn wayland_wire_protocol_codec_roundtrips_correctly() {
         let mut enc = WireEncoder::new(7, wire::WL_REGISTRY_BIND);
         enc.push_u32(42).push_string("xdg_wm_base").push_u32(2).push_u32(9);

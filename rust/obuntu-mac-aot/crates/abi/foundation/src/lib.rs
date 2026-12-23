@@ -4,6 +4,7 @@
 pub mod collections;
 pub mod collections_ext;
 pub mod charset;
+pub mod attributed;
 mod process;
 mod progress;
 pub mod undo;
@@ -62,6 +63,7 @@ pub fn init_foundation_classes() {
         calendar::register();
         formatters::register();
         charset::register();
+        attributed::register();
         regex::register();
         process::register();
         progress::register();

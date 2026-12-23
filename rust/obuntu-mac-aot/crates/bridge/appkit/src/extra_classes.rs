@@ -140,7 +140,6 @@ struct ExtraState {
     gl_view_pf: HashMap<usize, usize>,
     tracking_areas: HashMap<usize, (CGRect, usize, usize, usize)>,
     gfx_contexts: HashMap<usize, (usize, bool)>,
-    attr_strings: HashMap<usize, String>,
     popover_state: HashMap<usize, (usize, isize, bool)>,
     status_items: HashMap<usize, (usize, usize, f64, bool)>,
     event_monitors: HashMap<usize, (usize, usize)>,
@@ -154,7 +153,6 @@ static CURRENT_GL_CONTEXT: AtomicUsize = AtomicUsize::new(0);
 // Each thread draws in a context of its own.
 thread_local!(static CURRENT_GFX_CONTEXT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 static SYSTEM_STATUS_BAR: AtomicUsize = AtomicUsize::new(0);
-static DEFAULT_PARAGRAPH_STYLE: AtomicUsize = AtomicUsize::new(0);
 
 fn extra() -> &'static Mutex<ExtraState> {
     EXTRA.get_or_init(|| Mutex::new(ExtraState::default()))
@@ -1069,32 +1067,6 @@ extern "C" fn gfx_restore_state(_: *mut c_void, _: *const c_char, _: usize, _: u
     std::ptr::null_mut()
 }
 
-// --- NSAttributedString / NSMutableAttributedString ---
-
-extern "C" fn attr_init_str(obj: *mut c_void, _: *const c_char, s: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    extra().lock().unwrap().attr_strings.insert(obj as usize, extract_string(s as *const c_void));
-    obj
-}
-extern "C" fn attr_string(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let s = extra().lock().unwrap().attr_strings.get(&(obj as usize)).cloned().unwrap_or_default();
-    nsstring_from_str(&s)
-}
-extern "C" fn attr_length(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    extra().lock().unwrap().attr_strings.get(&(obj as usize)).map(|s| s.encode_utf16().count()).unwrap_or(0) as *mut c_void
-}
-extern "C" fn mattr_append(obj: *mut c_void, _: *const c_char, other: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let mut st = extra().lock().unwrap();
-    let add = st.attr_strings.get(&other).cloned().unwrap_or_default();
-    st.attr_strings.entry(obj as usize).or_default().push_str(&add);
-    std::ptr::null_mut()
-}
-extern "C" fn mattr_set(obj: *mut c_void, _: *const c_char, other: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let mut st = extra().lock().unwrap();
-    let val = st.attr_strings.get(&other).cloned().unwrap_or_default();
-    st.attr_strings.insert(obj as usize, val);
-    std::ptr::null_mut()
-}
-
 // --- NSPopover / NSStatusBar / NSStatusItem ---
 
 extern "C" fn popover_set_vc(obj: *mut c_void, _: *const c_char, vc: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -1343,17 +1315,6 @@ pub fn register_extra_classes(
     add_method(gfx_ctx, "isFlipped", gfx_is_flipped as *const c_void);
     add_method(gfx_ctx, "flushGraphics", noop_method as *const c_void);
 
-    let attr_str = reg_class("NSAttributedString", ns_obj);
-    add_method(attr_str, "initWithString:", attr_init_str as *const c_void);
-    add_method(attr_str, "initWithString:attributes:", attr_init_str as *const c_void);
-    add_method(attr_str, "string", attr_string as *const c_void);
-    add_method(attr_str, "length", attr_length as *const c_void);
-
-    let mut_attr_str = reg_class("NSMutableAttributedString", attr_str);
-    add_method(mut_attr_str, "appendAttributedString:", mattr_append as *const c_void);
-    add_method(mut_attr_str, "setAttributedString:", mattr_set as *const c_void);
-    add_method(mut_attr_str, "addAttribute:value:range:", noop_method as *const c_void);
-
     let popover = reg_class("NSPopover", responder);
     add_method(popover, "setContentViewController:", popover_set_vc as *const c_void);
     add_method(popover, "contentViewController", popover_vc as *const c_void);
@@ -1368,9 +1329,6 @@ pub fn register_extra_classes(
     add_method(status_bar, "removeStatusItem:", noop_method as *const c_void);
     add_method(status_bar, "thickness", status_bar_thickness as *const c_void);
 
-extern "C" fn para_default(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    singleton(&DEFAULT_PARAGRAPH_STYLE, b"NSParagraphStyle\0")
-}
 
     let status_item = reg_class("NSStatusItem", ns_obj);
     add_method(status_item, "button", status_item_button as *const c_void);
@@ -1379,12 +1337,6 @@ extern "C" fn para_default(_: *mut c_void, _: *const c_char, _: usize, _: usize,
     add_method(status_item, "isVisible", status_item_visible as *const c_void);
     add_method(status_item, "setVisible:", status_item_set_visible as *const c_void);
 
-    let para_style = reg_class("NSParagraphStyle", ns_obj);
-    add_class_method(para_style, "defaultParagraphStyle", para_default as *const c_void);
-    let mut_para_style = reg_class("NSMutableParagraphStyle", para_style);
-    add_method(mut_para_style, "setAlignment:", noop_method as *const c_void);
-    add_method(mut_para_style, "setLineBreakMode:", noop_method as *const c_void);
-    add_method(mut_para_style, "setLineSpacing:", noop_method as *const c_void);
 
     let running_app = reg_class("NSRunningApplication", ns_obj);
 
@@ -1405,13 +1357,9 @@ extern "C" fn para_default(_: *mut c_void, _: *const c_char, _: usize, _: usize,
         ("NSTrackingArea", tracking_area),
         ("NSCursor", cursor),
         ("NSGraphicsContext", gfx_ctx),
-        ("NSAttributedString", attr_str),
-        ("NSMutableAttributedString", mut_attr_str),
         ("NSPopover", popover),
         ("NSStatusBar", status_bar),
         ("NSStatusItem", status_item),
-        ("NSParagraphStyle", para_style),
-        ("NSMutableParagraphStyle", mut_para_style),
         ("NSRunningApplication", running_app),
     ]
 }

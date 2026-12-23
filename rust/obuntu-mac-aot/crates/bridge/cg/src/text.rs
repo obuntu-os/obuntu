@@ -66,8 +66,8 @@ impl CTLine {
     /// Measure total horizontal advance width in pixels via HarfBuzz shaping.
     pub fn measure_width(&self) -> f64 {
         let eng = TextEngine::global();
-        let shaped = eng.shape_text_with_font(&self.font.font_path, &self.text, self.font.size_pt);
-        let total_26_6: i64 = shaped.iter().map(|g| g.x_advance as i64).sum();
+        let shaped = eng.shape_with_fallback(&self.font.font_path, &self.text, self.font.size_pt);
+        let total_26_6: i64 = shaped.iter().map(|(_, g)| g.x_advance as i64).sum();
         (total_26_6 as f64) / 64.0
     }
 
@@ -90,11 +90,22 @@ impl CTLine {
             ctx.gstate.fill_color = c;
         }
         for (gx, gy, glyph) in run {
-            if glyph.width > 0 && glyph.height > 0 {
+            if let Some(color) = &glyph.color {
+                draw_picture(ctx, bx_i + gx, by_i + gy, glyph.width, color);
+            } else if glyph.width > 0 && glyph.height > 0 {
                 ctx.blend_alpha_mask(bx_i + gx, by_i + gy, glyph.width, glyph.height, &glyph.bitmap);
             }
         }
         ctx.gstate.fill_color = saved_fill;
+    }
+}
+
+/// Draws a glyph that has its own colours.
+pub(crate) fn draw_picture(ctx: &mut CGContext, left: i32, top: i32, width: u32, color: &[u8]) {
+    let part = |v: u8| v as f32 / 255.0;
+    for (i, p) in color.chunks_exact(4).enumerate().filter(|(_, p)| p[3] > 0) {
+        let (x, y) = (i as i32 % width as i32, i as i32 / width as i32);
+        ctx.blend_pixel(left + x, top + y, [part(p[0]), part(p[1]), part(p[2]), 1.0], part(p[3]));
     }
 }
 

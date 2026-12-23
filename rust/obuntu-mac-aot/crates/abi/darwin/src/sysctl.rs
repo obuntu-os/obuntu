@@ -161,7 +161,9 @@ pub extern "C" fn cf_string_get_length(s: *const c_void) -> isize {
     if !is_valid_ptr(s) { return 0; }
     let obj = unsafe { &*(s as *const CfObject) };
     if obj.magic == CF_MAGIC && obj.type_id == CfTypeId::String {
-        return obj.bytes.len().saturating_sub(1) as isize;
+        // Lengths count UTF-16 units, not bytes.
+        let text = &obj.bytes[..obj.bytes.len().saturating_sub(1)];
+        return if text.is_ascii() { text.len() } else { String::from_utf8_lossy(text).encode_utf16().count() } as isize;
     }
     crate::cf_extra::const_string_length(s)
 }
