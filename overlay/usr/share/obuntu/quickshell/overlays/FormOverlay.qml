@@ -172,6 +172,8 @@ PanelWindow {
         target: "form"
         function ask(json: string): void { form.show(json); }
         function cancel(): void { form.finish(false); }
+        // The asker no longer needs its answer: close its card (known by its result file), never someone else's.
+        function withdraw(result: string): void { if (form.spec && result !== "" && form.spec.result === result) form.finish(false); }
         // Answer with one of the spec's buttons ("ok" or a "buttons" id), as a click would.
         function press(id: string): void {
             if (!form.spec) return;
