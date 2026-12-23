@@ -502,5 +502,42 @@ class AppSourceAndUninstall(unittest.TestCase):
         self.assertEqual(self.app.uninstall("nope"), 1)
 
 
+class RemoveOneNotification(unittest.TestCase):
+    """Swiping one notification away in the list: it stays away, the others stay, and Undo brings it back."""
+
+    def setUp(self):
+        import importlib.machinery
+        import importlib.util
+        import pathlib
+        import tempfile
+        src = pathlib.Path(__file__).resolve().parents[3] / "bin" / "obuntu-notify-ctl"
+        loader = importlib.machinery.SourceFileLoader("notify_ctl_under_test", str(src))
+        self.m = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(self.m)
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.m.RUNTIME = pathlib.Path(d.name)
+        self.m.CLEARED, self.m.REMOVED = self.m.RUNTIME / "c", self.m.RUNTIME / "r"
+        self.ran = []
+        self.m.run = lambda *a, **k: self.ran.append(a)
+        rows = [{"id": i, "app": "a", "icon": "", "summary": str(i), "body": "", "urgency": 1, "desktop_entry": ""} for i in (5, 6, 7)]
+        self.m.mako_call = lambda method: rows if method == "ListHistory" else []
+
+    def ids(self):
+        return [n["id"] for n in self.m.history()]
+
+    def test_remove_and_undo(self):
+        self.assertEqual(self.m.main(["remove", "6"]), 0)
+        self.assertEqual(self.ids(), [7, 5])
+        self.assertIn(("makoctl", "dismiss", "-n", "6"), self.ran, "also off the screen")
+        self.m.main(["remove", "7"])
+        self.assertEqual(self.ids(), [5])
+        self.m.main(["unremove", "6"])
+        self.assertEqual(self.ids(), [6, 5])
+
+    def test_only_a_number_is_accepted(self):
+        self.assertEqual(self.m.main(["remove", "-a"]), 2)
+        self.assertEqual((self.ids(), self.ran), ([7, 6, 5], []))
+
 if __name__ == "__main__":
     unittest.main()
