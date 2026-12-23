@@ -878,6 +878,7 @@ class GestureController:
         self.shake_fired_in_drag: bool = False
         self._monitors_cache: list[dict[str, Any]] = []
         self._monitors_ts: float = 0.0
+        self._focus_follows_mouse: bool | None = None
 
     def reload_config(self, *, force: bool = False) -> dict[str, Any]:
         p = self.config_file or config_path()
@@ -940,10 +941,26 @@ class GestureController:
         name, _, _data = event_line.partition(">>")
         if name in ("monitoradded", "monitorremoved", "monitoraddedv2", "configreloaded"):
             self._monitors_ts = 0.0
+            self._focus_follows_mouse = None
             self.reload_config(force=True)
         elif name in ("activewindowv2", "changefloatingmode", "workspace", "workspacev2", "closewindow", "fullscreen"):
             # Refresh active window state on next tick
-            self._refresh_active_window()
+            win = self._refresh_active_window()
+            if name == "activewindowv2" and win:
+                self._raise_focused(win, _data)
+
+    def _raise_focused(self, win: dict[str, Any], event_addr: str) -> None:
+        """The window you type in is the one in front. Hyprland raises a floating window that is clicked, but not one that
+        gets the focus in another way (a shortcut, a notification, a window closing, coming back to a workspace): it stayed
+        behind a smaller window, which then covered what you were typing in."""
+        addr = str(win["address"])
+        if not win.get("floating") or win.get("fullscreen") or addr.removeprefix("0x") != event_addr.strip().removeprefix("0x"):
+            return
+        if self._focus_follows_mouse is None:       # asked once; again after the settings are loaded anew
+            opt = self.hypr.query("getoption input:follow_mouse")
+            self._focus_follows_mouse = isinstance(opt, dict) and opt.get("int") == 1
+        if not self._focus_follows_mouse:           # with focus on hover, passing over a window must not raise it
+            self.hypr.dispatch("alterzorder", f"top,address:{addr}")
 
     def _refresh_active_window(self) -> dict[str, Any] | None:
         win = self.hypr.query("activewindow")

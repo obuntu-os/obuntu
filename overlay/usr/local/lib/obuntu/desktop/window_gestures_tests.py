@@ -946,5 +946,35 @@ class ConfigAndUnixSocketTests(unittest.TestCase):
         self.assertIn("obuntu-idle-lock start", txt)
 
 
+
+class FocusedWindowIsInFrontTests(unittest.TestCase):
+    """The window you type in is the one you see, however it got the focus."""
+
+    def focus(self, event="activewindowv2>>aa", follow_mouse=2, times=1, **win):
+        fake = FakeHypr(active={"address": "0xaa", "class": "app", "floating": True, "fullscreen": 0, "at": [0, 0], "size": [900, 600], **win})
+        plain = fake.query
+        self.asked = []
+        fake.query = lambda cmd: (self.asked.append(cmd), {"int": follow_mouse})[1] if cmd.startswith("getoption") else plain(cmd)
+        ctrl = wg.GestureController(hypr=fake, overlay=FakeOverlay())
+        for _ in range(times):
+            ctrl.handle_hypr_event(event)
+        return [d for d in fake.dispatches if d[0] == "alterzorder"]
+
+    def test_a_floating_window_that_gets_the_focus_is_raised(self):
+        self.assertEqual(self.focus(), [("alterzorder", "top,address:0xaa")])
+
+    def test_tiled_and_full_screen_windows_are_left_alone(self):
+        self.assertEqual(self.focus(floating=False), [])
+        self.assertEqual(self.focus(fullscreen=2), [])
+
+    def test_only_for_the_window_the_event_is_about(self):
+        self.assertEqual(self.focus("activewindowv2>>bb"), [])
+        self.assertEqual(self.focus("fullscreen>>1"), [])
+
+    def test_never_when_the_focus_follows_the_mouse_and_asked_once(self):
+        self.assertEqual(self.focus(follow_mouse=1, times=3), [])
+        self.assertEqual(len(self.asked), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
