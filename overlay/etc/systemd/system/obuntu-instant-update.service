@@ -11,6 +11,9 @@ ExecStartPre=-/usr/local/bin/obuntu-security backports auto
 # "-": one unreachable or broken repository must not stop the security updates from the rest
 ExecStart=-/usr/bin/apt-get -q update
 ExecStartPost=-/usr/local/bin/obuntu-security backports refresh
+# Another install may be running (an app being installed, an update by hand). unattended-upgrade gives up at once then, and the
+# update counted as failed until the next run 4 hours later. apt-get check takes the same lock and waits for it, up to 15 minutes.
+ExecStart=-/usr/bin/apt-get -qq -o DPkg::Lock::Timeout=900 check
 ExecStart=/usr/bin/unattended-upgrade
 # Zen Browser lives outside apt (/opt/zen); keep it patched too
 ExecStart=-/bin/sh -c '[ -f /opt/zen/.obuntu-version ] && /usr/local/bin/obuntu-zen update || true'

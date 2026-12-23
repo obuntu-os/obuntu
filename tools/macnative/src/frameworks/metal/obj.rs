@@ -156,6 +156,8 @@ pub struct TextureState {
     pub extra_views: Mutex<HashMap<(u32, u32), u64>>,
     pub iosurface: u64,
     pub iosurface_plane: usize,
+    /// The surface's seed when this texture last had the same pixels.
+    pub seen_seed: std::sync::atomic::AtomicU32,
     pub self_id: u64,
     pub cpu_mirror: Mutex<Option<Vec<u8>>>,
     pub label: Mutex<u64>,
@@ -1653,6 +1655,7 @@ fn create_texture_from_desc(desc: u64, iosurface: u64, plane: usize, heap: Optio
         extra_views: Mutex::new(HashMap::new()),
         iosurface,
         iosurface_plane: plane,
+        seen_seed: std::sync::atomic::AtomicU32::new(0),
         self_id: id,
         cpu_mirror: Mutex::new(None),
         label: Mutex::new(0),
@@ -1738,6 +1741,7 @@ pub fn reupload_iosurface_textures(surf: u64) {
         };
         let r = MtlRegion { origin: MtlOrigin::default(), size: MtlSize { w: ts.width as u64, h: ts.height as u64, d: 1 } };
         ts.upload_region_bounded(r, 0, 0, src_ptr, src_bpr as u64, 0, Some(avail));
+        ts.seen_seed.store(s.seed, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -1747,6 +1751,48 @@ static DIRTY_IOSURFACES: OnceLock<Mutex<HashMap<u64, [u64; 4]>>> = OnceLock::new
 
 fn dirty_iosurfaces() -> &'static Mutex<HashMap<u64, [u64; 4]>> {
     DIRTY_IOSURFACES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The textures of `surf` and its memory hold the same pixels now.
+fn mark_current(surf: u64) {
+    let seed = iokit::surface_seed(surf as CFTypeRef);
+    let ids = lock(iosurface_textures()).get(&surf).cloned().unwrap_or_default();
+    for ts in ids.into_iter().filter_map(rt::get::<TextureState>) {
+        ts.seen_seed.store(seed, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// The GPU is about to read texture `id`. On a Mac it would see at once what another process
+/// has written to the texture's surface (a decoded frame of a call); here that is copied in.
+pub fn refresh_from_other_processes(id: u64) {
+    let Some(ts) = rt::get::<TextureState>(root_texture(id)) else { return };
+    let surf = ts.iosurface;
+    if surf == 0 || !iokit::is_shared_surface(surf as CFTypeRef) {
+        return;
+    }
+    let seen = ts.seen_seed.load(std::sync::atomic::Ordering::Acquire);
+    if iokit::surface_seed(surf as CFTypeRef) != seen && !lock(dirty_iosurfaces()).contains_key(&surf) {
+        reupload_iosurface_textures(surf);
+    }
+}
+
+/// The texture whose memory `id` shows: itself, or what a view was made from.
+pub fn root_texture(mut id: u64) -> u64 {
+    while let Some(ts) = rt::get::<TextureState>(id) {
+        if ts.parent == 0 {
+            break;
+        }
+        id = ts.parent;
+    }
+    id
+}
+
+/// The CPU put pixels into texture `id`, which may belong to an IOSurface.
+fn uploaded(id: u64) {
+    let root = root_texture(id);
+    if let Some(ts) = rt::get::<TextureState>(root) {
+        mark_iosurface_dirty(ts.iosurface, root);
+    }
 }
 
 /// Mark an `IOSurface` plane as having fresher GPU contents in `tex_id` without
@@ -1947,6 +1993,7 @@ pub fn flush_dirty_iosurfaces_batch(surfs: &[u64]) {
                                 }
                             }
                             iokit::bump_surface_seed(item._cf_obj);
+                            mark_current(item._cf_obj as u64);
                             crate::telemetry::inc_iosurface_sync();
                         }
                     }
@@ -2022,6 +2069,7 @@ pub fn sync_texture_to_iosurface(tex_id: u64) {
                 }
             }
             iokit::bump_surface_seed(ts.iosurface as CFTypeRef);
+            mark_current(ts.iosurface);
             if std::env::var_os("OBUNTU_MAC_CA").is_some() {
                 let slice = unsafe { std::slice::from_raw_parts(s.ptr, (s.bpr * h).min(s.len)) };
                 let nz = slice.iter().filter(|&&b| b != 0).count();
@@ -2103,11 +2151,13 @@ unsafe extern "C" fn tex_fb_only(_: u64, _: u64) -> u8 { 0 }
 unsafe extern "C" fn tex_replace4(this: u64, _: u64, r: MtlRegion, level: u64, bytes: *const u8, bpr: u64) {
     if let Some(t) = rt::get::<TextureState>(this) {
         t.upload_region(r, level as u32, 0, bytes, bpr, 0);
+        uploaded(this);
     }
 }
 unsafe extern "C" fn tex_replace6(this: u64, _: u64, r: MtlRegion, level: u64, slice: u64, bytes: *const u8, bpr: u64, bpi: u64) {
     if let Some(t) = rt::get::<TextureState>(this) {
         t.upload_region(r, level as u32, slice as u32, bytes, bpr, bpi);
+        uploaded(this);
     }
 }
 unsafe extern "C" fn tex_get4(this: u64, _: u64, bytes: *mut u8, bpr: u64, r: MtlRegion, level: u64) {
@@ -2172,6 +2222,7 @@ fn make_tex_view(this: u64, new_fmt: u64, new_type: u64, levels: cmd::NsRange, s
         extra_views: Mutex::new(HashMap::new()),
         iosurface: 0,
         iosurface_plane: 0,
+        seen_seed: std::sync::atomic::AtomicU32::new(0),
         self_id: 0,
         cpu_mirror: Mutex::new(None),
         label: Mutex::new(0),
@@ -2645,7 +2696,7 @@ unsafe extern "C" fn dev_lib_source_async(this: u64, _: u64, src_ns: u64, opts: 
     let Some(blk) = Block::new(handler) else { return };
     std::thread::Builder::new().name("metal-msl-compile".into()).spawn(move || {
         crate::frameworks::tsd::ensure();
-        match msl::compile_library(&src, &defines, &ConstMap::default()) {
+            match msl::compile_library(&src, &defines, &ConstMap::default()) {
             Ok(funcs) => {
                 let mut map = HashMap::new();
                 for f in funcs { map.insert(f.name.clone(), f); }

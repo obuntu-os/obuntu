@@ -130,6 +130,7 @@ echo "[backport] ${SRC} ${ARCHIVE_V} -> ${NEW_V} (${USNS}: ${CVES})"
 # 2 + 3. Build and smoke-test in a clean container.
 net=()
 [[ "$CONTAINER" == podman ]] && net=(--network=host)
+rc=0
 "$CONTAINER" run --rm "${net[@]}" \
   -e ABI_ALLOW="$ABI_ALLOW" -e BINARIES="$BINARIES" -e KIND="$KIND" -e ORIGIN="$ORIGIN" -e NEW_UP="$NEW_UP" -e TESTS_MODE="$TESTS_MODE" \
   -e SRC="$SRC" -e ARCHIVE_V="$ARCHIVE_V" -e NEW_V="$NEW_V" -e CVES="$CVES" -e USNS="$USNS" \
@@ -138,7 +139,13 @@ net=()
   -v "${HERE}/pointrelease.py:/pointrelease.py:ro" \
   -v "${HERE}/build-in-container.sh:/build-in-container.sh:ro" \
   -v "$WORK/stage:/out" \
-  "$IMAGE" bash /build-in-container.sh
+  "$IMAGE" bash /build-in-container.sh || rc=$?
+if [[ $rc -ne 0 ]]; then
+  # Keep the whole log: the reason is rarely in the last lines (a parallel build, "make check -k").
+  cp "$WORK/stage/build.log" "$WORK/stage/gates.tsv" "$OUT/" 2>/dev/null || true
+  echo "[backport] FAILED ($rc); full log: $OUT/build.log" >&2
+  exit "$rc"
+fi
 
 # Each recipe is built, and smoke-tested, in an out directory of its own. The publish job builds
 # several recipes into one directory; the install check looks at every .deb it finds in /out, so

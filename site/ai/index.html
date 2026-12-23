@@ -7,6 +7,7 @@
 <meta name="description" content="Let AI use your Obuntu desktop with the Claude or ChatGPT plan you already pay for, an API key, or a local model. You approve every sensitive step.">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
 <meta name="theme-color" content="#f3f5fb">
+<script src="../design.js"></script>
 <link rel="canonical" href="https://obuntu.dev/ai/">
 <link rel="manifest" href="../site.webmanifest">
 <link rel="icon" type="image/svg+xml" href="../obuntu-logo.svg">
@@ -29,6 +30,7 @@
 <link rel="preload" href="../fonts/onest-400-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../fonts/fonts.css">
 <link rel="stylesheet" href="../home.css">
+<link rel="stylesheet" href="../design.css">
 <script type="application/ld+json">
 {
  "@context": "https://schema.org",
@@ -47,11 +49,11 @@
 </head>
 <body>
 <header class="hero">
-<nav class="nav w" aria-label="Main">
-  <a class="brand" href="../" aria-label="Obuntu home"><svg viewBox="8 8 48 48" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" pathLength="100" fill="none" stroke="#2340e8" stroke-width="7" stroke-linecap="round"/><rect x="38.5" y="11.5" width="14" height="14" rx="3.5" fill="#c8f560"/></svg><span aria-hidden="true">buntu</span></a>
-  <div class="links"><a href="../desktop/">Desktop</a><a href="../ai/">AI</a><a href="../security/">Security</a><a href="../enterprise/">Enterprise</a><a href="../status/">Status</a><a href="../try/">Try it</a></div>
-  <a class="btn" href="../download/">Download</a>
-</nav>
+<nav class="top" aria-label="Main"><div class="top-in">
+  <a class="brand" href="../" aria-label="Obuntu home"><svg viewBox="8 8 48 48" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" pathLength="100" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect x="38.5" y="11.5" width="14" height="14" rx="3.5" fill="#c8f560"/></svg><span aria-hidden="true">buntu</span></a>
+  <button class="menu" type="button" aria-expanded="false" aria-controls="site-links" aria-label="Menu"><i aria-hidden="true"></i></button>
+  <div class="links" id="site-links"><a href="../desktop/">Desktop</a><a href="../ai/" aria-current="page">AI</a><a href="../security/">Security</a><a href="../enterprise/">Enterprise</a><a href="../status/">Status</a><a href="../try/">Try it</a><a class="get" href="../download/">Download</a></div>
+</div></nav>
 <div class="w hero-in" style="padding-bottom:104px"><h1 class="up">AI that can use your computer, with the plan you already have</h1><p class="lead up d1">Give Obuntu a job and watch it work through your apps. Bring your own Claude, ChatGPT or Gemini, or keep it all on your machine with a local model.</p><div class="btns up d2" style="margin:0"><a class="btn" href="#works-with">See what works</a><a class="btn soft" href="../download/">Download Obuntu</a></div></div>
 </header>
 <main>
