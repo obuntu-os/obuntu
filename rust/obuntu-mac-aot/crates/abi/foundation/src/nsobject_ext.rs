@@ -70,6 +70,11 @@ extern "C" fn perform_after_delay(obj: *mut c_void, _sel: *const c_char, sel: *c
     runloop::cf_runloop_add_timer(runloop::cf_runloop_get_current(), timer, std::ptr::null());
 }
 
+/// Sends `message` when the calling thread's run loop next turns.
+pub(crate) fn perform_soon(obj: *mut c_void, message: &str) {
+    perform_after_delay(obj, std::ptr::null(), obuntu_abi_objc::selector::intern_sel(message), std::ptr::null_mut(), 0.0);
+}
+
 extern "C" fn perform_after_delay_modes(obj: *mut c_void, s: *const c_char, sel: *const c_char, arg: *mut c_void, delay: f64, _modes: *const c_void) {
     perform_after_delay(obj, s, sel, arg, delay);
 }

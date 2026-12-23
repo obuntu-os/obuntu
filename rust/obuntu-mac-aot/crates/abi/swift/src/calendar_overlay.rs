@@ -21,23 +21,23 @@ use std::collections::HashMap;
 use std::ffi::{c_void, CStr};
 use std::sync::OnceLock;
 
-fn send(object: u64, message: &str, a: &[u64]) -> u64 {
+pub(crate) fn send(object: u64, message: &str, a: &[u64]) -> u64 {
     let arg = |i: usize| a.get(i).copied().unwrap_or(0) as usize;
     objc_msgSend(object as *mut c_void, intern_sel(message), arg(0), arg(1), arg(2), arg(3)) as u64
 }
-fn class(name: &CStr) -> u64 {
+pub(crate) fn class(name: &CStr) -> u64 {
     objc_getClass(name.as_ptr()) as u64
 }
-fn ns(text: &str) -> u64 {
+pub(crate) fn ns(text: &str) -> u64 {
     objc_autorelease(nsstring_from_str(text)) as u64
 }
-fn text_of(object: u64) -> Option<String> {
+pub(crate) fn text_of(object: u64) -> Option<String> {
     if object == 0 { None } else { nsstring_to_string(object as *const c_void) }
 }
-fn string(f: &SwiftFrame, i: usize) -> String {
+pub(crate) fn string(f: &SwiftFrame, i: usize) -> String {
     SwiftString { count_and_flags: f.arg(i), object: f.arg(i + 1) }.to_utf8_string()
 }
-fn give_string(f: &mut SwiftFrame, text: Option<String>) {
+pub(crate) fn give_string(f: &mut SwiftFrame, text: Option<String>) {
     match text {
         Some(t) => {
             let s = SwiftString::from_bytes(t.as_bytes());
@@ -47,7 +47,7 @@ fn give_string(f: &mut SwiftFrame, text: Option<String>) {
     }
 }
 /// Gives back a value that is a reference to `object`; none for nil.
-fn give(f: &SwiftFrame, object: u64) {
+pub(crate) fn give(f: &SwiftFrame, object: u64) {
     wr64(f.indirect, retain(object));
 }
 fn date_object(p: u64) -> u64 {

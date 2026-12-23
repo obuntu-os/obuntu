@@ -3,7 +3,11 @@
 
 pub mod collections;
 pub mod collections_ext;
-pub mod common_classes;
+pub mod charset;
+mod process;
+mod progress;
+pub mod undo;
+mod url_cache;
 pub mod extras;
 pub mod invocation;
 pub mod foundation_ext;
@@ -55,7 +59,12 @@ pub fn init_foundation_classes() {
         extras::register_extra_classes();
         calendar::register();
         formatters::register();
-        common_classes::register_common_classes();
+        charset::register();
+        regex::register();
+        process::register();
+        progress::register();
+        undo::register();
+        url_cache::register();
         locks::register_lock_classes();
         url_components::register_url_components_classes();
         collections_ext::register();
@@ -129,6 +138,9 @@ const CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSURLRequest", "_OBJC_CLASS_$_NSURLRequest", "_OBJC_METACLASS_$_NSURLRequest"),
     ("NSMutableURLRequest", "_OBJC_CLASS_$_NSMutableURLRequest", "_OBJC_METACLASS_$_NSMutableURLRequest"),
     ("NSURLSessionConfiguration", "_OBJC_CLASS_$_NSURLSessionConfiguration", "_OBJC_METACLASS_$_NSURLSessionConfiguration"),
+    ("NSCachedURLResponse", "_OBJC_CLASS_$_NSCachedURLResponse", "_OBJC_METACLASS_$_NSCachedURLResponse"),
+    ("NSMutableCharacterSet", "_OBJC_CLASS_$_NSMutableCharacterSet", "_OBJC_METACLASS_$_NSMutableCharacterSet"),
+    ("NSUndoManager", "_OBJC_CLASS_$_NSUndoManager", "_OBJC_METACLASS_$_NSUndoManager"),
     ("NSURLCache", "_OBJC_CLASS_$_NSURLCache", "_OBJC_METACLASS_$_NSURLCache"),
     ("NSISO8601DateFormatter", "_OBJC_CLASS_$_NSISO8601DateFormatter", "_OBJC_METACLASS_$_NSISO8601DateFormatter"),
     ("NSDateInterval", "_OBJC_CLASS_$_NSDateInterval", "_OBJC_METACLASS_$_NSDateInterval"),

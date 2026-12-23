@@ -232,7 +232,7 @@ pub fn bridge(object: u64, ty: u64, out: u64) -> bool {
 }
 
 /// Foundation's Swift structs that hold just the object they are bridged to.
-const OBJECT_BACKED: [(&str, &CStr); 9] = [
+const OBJECT_BACKED: [(&str, &CStr); 11] = [
     ("10Foundation10URLRequestV", c"NSURLRequest"),
     ("10Foundation12URLQueryItemV", c"NSURLQueryItem"),
     ("10Foundation13URLComponentsV", c"NSURLComponents"),
@@ -242,6 +242,8 @@ const OBJECT_BACKED: [(&str, &CStr); 9] = [
     ("10Foundation14DateComponentsV", c"NSDateComponents"),
     ("10Foundation12DateIntervalV", c"NSDateInterval"),
     ("10Foundation12CharacterSetV", c"NSCharacterSet"),
+    ("10Foundation8IndexSetV", c"NSIndexSet"),
+    ("10Foundation9IndexPathV", c"NSIndexPath"),
 ];
 
 /// The Objective-C class behind such a struct.

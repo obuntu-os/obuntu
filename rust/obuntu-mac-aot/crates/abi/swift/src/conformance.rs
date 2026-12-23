@@ -19,6 +19,8 @@ struct Conformance {
     descriptor: u64,
     protocol: u64,
     condition: Option<Condition>,
+    /// The types of a table made in steps, there before the rest is asked for.
+    first: Option<Witnesses>,
     witnesses: Witnesses,
 }
 
@@ -31,6 +33,8 @@ struct Registry {
     by_c_name: HashMap<(String, u64), Conformance>,
     /// By (conformance descriptor, type).
     tables: HashMap<(u64, u64), u64>,
+    /// Tables among them whose rest is still being found.
+    unfinished: std::collections::HashSet<u64>,
 }
 
 fn registry() -> &'static Mutex<Registry> {
@@ -44,6 +48,14 @@ fn registry() -> &'static Mutex<Registry> {
 /// Defines the conformance of the types `type_descriptor` describes to `protocol`; returns its
 /// conformance descriptor. An Objective-C class is its own descriptor here.
 pub fn define(type_descriptor: u64, protocol: u64, condition: Option<Condition>, witnesses: Witnesses) -> u64 {
+    define_all(type_descriptor, protocol, condition, None, witnesses)
+}
+/// The same for conformances that need each other, as a collection and its iterator do: the
+/// witnesses `first` gives can be used while `rest` is being worked out.
+pub fn define_in_steps(type_descriptor: u64, protocol: u64, first: Witnesses, rest: Witnesses) -> u64 {
+    define_all(type_descriptor, protocol, None, Some(first), rest)
+}
+fn define_all(type_descriptor: u64, protocol: u64, condition: Option<Condition>, first: Option<Witnesses>, witnesses: Witnesses) -> u64 {
     if let Some(c) = registry().lock().unwrap().by_type.get(&(type_descriptor, protocol)) {
         return c.descriptor;
     }
@@ -54,7 +66,7 @@ pub fn define(type_descriptor: u64, protocol: u64, condition: Option<Condition>,
     crate::rt::wr64(slot, type_descriptor);
     arena::set_rel(descriptor + 4, slot);
     crate::rt::wr32(descriptor + 12, 1 << 3);
-    let c = Conformance { descriptor, protocol, condition, witnesses };
+    let c = Conformance { descriptor, protocol, condition, first, witnesses };
     let mut r = registry().lock().unwrap();
     r.by_type.insert((type_descriptor, protocol), c);
     r.by_descriptor.insert(descriptor, c);
@@ -68,11 +80,17 @@ pub fn define(type_descriptor: u64, protocol: u64, condition: Option<Condition>,
 
 /// The witness table of conformance `c` for `ty`.
 fn table(c: &Conformance, ty: u64) -> Option<u64> {
-    if let Some(&t) = registry().lock().unwrap().tables.get(&(c.descriptor, ty)) {
-        return Some(t);
+    {
+        let r = registry().lock().unwrap();
+        if let Some(&t) = r.tables.get(&(c.descriptor, ty)).filter(|t| !r.unfinished.contains(t)) {
+            return Some(t);
+        }
     }
     if c.condition.is_some_and(|holds| !holds(ty)) {
         return None;
+    }
+    if let Some(first) = c.first {
+        return Some(table_in_steps(c, ty, first));
     }
     let mut words = vec![0u64; metadata::witness_table_words(c.protocol as usize)];
     words[0] = c.descriptor;
@@ -81,6 +99,31 @@ fn table(c: &Conformance, ty: u64) -> Option<u64> {
     }
     let new = Box::leak(words.into_boxed_slice()).as_ptr() as u64;
     Some(*registry().lock().unwrap().tables.entry((c.descriptor, ty)).or_insert(new))
+}
+
+thread_local!(static MAKING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+/// One thread makes such tables at a time, and only it sees them unfinished.
+fn table_in_steps(c: &Conformance, ty: u64, first: Witnesses) -> u64 {
+    static MAKER: Mutex<()> = Mutex::new(());
+    let _turn = (MAKING.get() == 0).then(|| MAKER.lock().unwrap());
+    let key = (c.descriptor, ty);
+    if let Some(&t) = registry().lock().unwrap().tables.get(&key) {
+        return t;
+    }
+    let new = Box::leak(vec![0u64; metadata::witness_table_words(c.protocol as usize)].into_boxed_slice()).as_ptr() as u64;
+    let put = |(slot, w): (usize, u64)| crate::rt::wr64(new + 8 * slot as u64, w);
+    put((0, c.descriptor));
+    first(ty).into_iter().for_each(put);
+    {
+        let mut r = registry().lock().unwrap();
+        r.tables.insert(key, new);
+        r.unfinished.insert(new);
+    }
+    MAKING.set(MAKING.get() + 1);
+    (c.witnesses)(ty).into_iter().for_each(put);
+    MAKING.set(MAKING.get() - 1);
+    registry().lock().unwrap().unfinished.remove(&new);
+    new
 }
 
 /// Defines the conformance of the C type called `name`; returns its descriptor.

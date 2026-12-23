@@ -887,6 +887,8 @@ pub struct FoundationTypes {
     pub t_time_zone: FoundationTypeRecord,
     pub t_locale: FoundationTypeRecord,
     pub t_index_path: FoundationTypeRecord,
+    pub t_index_set: FoundationTypeRecord,
+    pub t_character_set: FoundationTypeRecord,
     pub t_notification: FoundationTypeRecord,
     pub t_notification_name: FoundationTypeRecord,
     pub t_json_decoder: FoundationTypeRecord,
@@ -944,7 +946,9 @@ pub fn foundation_types() -> &'static FoundationTypes {
         t_calendar: make_owning_type("10Foundation8CalendarV", "Calendar"),
         t_time_zone: make_owning_type("10Foundation8TimeZoneV", "TimeZone"),
         t_locale: make_owning_type("10Foundation6LocaleV", "Locale"),
-        t_index_path: make_fnd_type("10Foundation9IndexPathV", "IndexPath", KIND_STRUCT, 16, 8),
+        t_index_path: make_owning_type("10Foundation9IndexPathV", "IndexPath"),
+        t_index_set: make_owning_type("10Foundation8IndexSetV", "IndexSet"),
+        t_character_set: make_owning_type("10Foundation12CharacterSetV", "CharacterSet"),
         t_notification: make_fnd_type("10Foundation12NotificationV", "Notification", KIND_STRUCT, 24, 8),
         t_notification_name: make_fnd_type("So18NSNotificationNamea", "Notification.Name", KIND_STRUCT, 16, 8),
         t_json_decoder: make_fnd_type("10Foundation11JSONDecoderC", "JSONDecoder", KIND_CLASS, 32, 8),
@@ -974,6 +978,8 @@ def_fnd_accessor!(ma_calendar, t_calendar);
 def_fnd_accessor!(ma_time_zone, t_time_zone);
 def_fnd_accessor!(ma_locale, t_locale);
 def_fnd_accessor!(ma_index_path, t_index_path);
+def_fnd_accessor!(ma_index_set, t_index_set);
+def_fnd_accessor!(ma_character_set, t_character_set);
 def_fnd_accessor!(ma_notification, t_notification);
 def_fnd_accessor!(ma_notification_name, t_notification_name);
 def_fnd_accessor!(ma_json_decoder, t_json_decoder);
@@ -1007,6 +1013,8 @@ pub fn register_foundation_overlay_symbols(syms: &mut HashMap<&'static str, usiz
     register_fnd_triple(syms, "_$s10Foundation8TimeZoneVMa", "_$s10Foundation8TimeZoneVMn", "_$s10Foundation8TimeZoneVN", ft.t_time_zone, ma_time_zone as *const () as usize);
     register_fnd_triple(syms, "_$s10Foundation6LocaleVMa", "_$s10Foundation6LocaleVMn", "_$s10Foundation6LocaleVN", ft.t_locale, ma_locale as *const () as usize);
     register_fnd_triple(syms, "_$s10Foundation9IndexPathVMa", "_$s10Foundation9IndexPathVMn", "_$s10Foundation9IndexPathVN", ft.t_index_path, ma_index_path as *const () as usize);
+    register_fnd_triple(syms, "_$s10Foundation8IndexSetVMa", "_$s10Foundation8IndexSetVMn", "_$s10Foundation8IndexSetVN", ft.t_index_set, ma_index_set as *const () as usize);
+    register_fnd_triple(syms, "_$s10Foundation12CharacterSetVMa", "_$s10Foundation12CharacterSetVMn", "_$s10Foundation12CharacterSetVN", ft.t_character_set, ma_character_set as *const () as usize);
     register_fnd_triple(syms, "_$s10Foundation12NotificationVMa", "_$s10Foundation12NotificationVMn", "_$s10Foundation12NotificationVN", ft.t_notification, ma_notification as *const () as usize);
     register_fnd_triple(syms, "_$sSo18NSNotificationNameaMa", "_$sSo18NSNotificationNameaMn", "_$sSo18NSNotificationNameaN", ft.t_notification_name, ma_notification_name as *const () as usize);
     register_fnd_triple(syms, "_$s10Foundation11JSONDecoderCMa", "_$s10Foundation11JSONDecoderCMn", "_$s10Foundation11JSONDecoderCN", ft.t_json_decoder, ma_json_decoder as *const () as usize);

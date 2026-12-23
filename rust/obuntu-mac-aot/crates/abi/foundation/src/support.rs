@@ -86,3 +86,50 @@ pub(crate) fn borrow(c: Id, from: &str, selectors: &[&str]) {
         add_method(c as *mut ObjcClass, s, f);
     }
 }
+/// A reference that does not keep its object, and is nil once it is gone.
+pub(crate) struct Weak(Box<Id>);
+unsafe impl Send for Weak {}
+unsafe impl Sync for Weak {}
+impl Weak {
+    pub(crate) fn new(o: Id) -> Weak {
+        let mut place = Box::new(NIL);
+        obuntu_abi_objc::weak::objc_initWeak(&mut *place, o);
+        Weak(place)
+    }
+    /// The object, autoreleased, or nil.
+    pub(crate) fn get(&self) -> Id {
+        let o = obuntu_abi_objc::weak::objc_loadWeakRetained(&*self.0 as *const Id as *mut Id);
+        if o.is_null() { NIL } else { objc_autorelease(o) }
+    }
+}
+impl Default for Weak {
+    fn default() -> Weak {
+        Weak::new(NIL)
+    }
+}
+impl Clone for Weak {
+    fn clone(&self) -> Weak {
+        Weak::new(self.get())
+    }
+}
+impl Drop for Weak {
+    fn drop(&mut self) {
+        obuntu_abi_objc::weak::objc_destroyWeak(&mut *self.0);
+    }
+}
+/// A block kept: one on the stack has to be copied.
+pub(crate) fn keep_block(block: Id) -> Held {
+    if block.is_null() { Held::default() } else { Held::new(objc_autorelease(obuntu_abi_objc::blocks::block_copy(block))) }
+}
+/// Runs `f` with what it autoreleases let go afterwards.
+pub(crate) fn pooled<R>(f: impl FnOnce() -> R) -> R {
+    let pool = obuntu_abi_objc::dispatch::objc_autoreleasePoolPush();
+    let r = f();
+    obuntu_abi_objc::dispatch::objc_autoreleasePoolPop(pool);
+    r
+}
+/// Posts a notification here and now.
+pub(crate) fn notify(name: &str, object: Id, info: Id) {
+    let center = send(class("NSNotificationCenter"), "defaultCenter", &[]);
+    send(center, "postNotificationName:object:userInfo:", &[text(name) as usize, object as usize, info as usize]);
+}

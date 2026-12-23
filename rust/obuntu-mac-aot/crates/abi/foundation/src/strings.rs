@@ -798,7 +798,7 @@ extern "C" fn str_char_at_index(obj: *const c_void, _sel: *const c_char, idx: us
 extern "C" fn str_components_sep_charset(obj: *const c_void, _sel: *const c_char, charset: *const c_void) -> *mut c_void {
     let base = nsstring_to_string(obj).unwrap_or_default();
     let parts: Vec<*mut c_void> = base
-        .split(|ch| crate::extras::charset_contains(charset, ch))
+        .split(|ch| crate::charset::charset_contains(charset, ch))
         .map(nsstring_from_str)
         .collect();
     let arr = crate::collections::nsarray_from_vec(parts.clone());
@@ -810,7 +810,7 @@ extern "C" fn str_components_sep_charset(obj: *const c_void, _sel: *const c_char
 
 extern "C" fn str_trimming_charset(obj: *const c_void, _sel: *const c_char, charset: *const c_void) -> *mut c_void {
     let base = nsstring_to_string(obj).unwrap_or_default();
-    let trimmed = base.trim_matches(|ch| crate::extras::charset_contains(charset, ch));
+    let trimmed = base.trim_matches(|ch| crate::charset::charset_contains(charset, ch));
     nsstring_from_str(trimmed)
 }
 
@@ -883,7 +883,7 @@ pub extern "C" fn str_range_of_char_from_set_opts(
         for ch in hay.chars().rev() {
             let w = ch.len_utf16();
             utf16_end -= w;
-            if crate::extras::charset_contains(charset, ch) {
+            if crate::charset::charset_contains(charset, ch) {
                 return NSRange { location: utf16_end, length: w };
             }
         }
@@ -891,7 +891,7 @@ pub extern "C" fn str_range_of_char_from_set_opts(
         let mut utf16_pos = 0usize;
         for ch in hay.chars() {
             let w = ch.len_utf16();
-            if crate::extras::charset_contains(charset, ch) {
+            if crate::charset::charset_contains(charset, ch) {
                 return NSRange { location: utf16_pos, length: w };
             }
             utf16_pos += w;

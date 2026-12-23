@@ -8,7 +8,7 @@ use crate::payload::{
     payload_ref, pin_immortal,
 };
 use crate::strings::{nsstring_from_str, nsstring_to_string};
-use obuntu_abi_objc::runtime::{objc_opt_isKindOfClass, objc_release, objc_retain, ObjcClass};
+use obuntu_abi_objc::runtime::{objc_release, objc_retain, ObjcClass};
 use obuntu_abi_objc::selector::sel_getName;
 use obuntu_abi_objc::sync_eh::objc_exception_throw;
 use std::collections::HashMap;
@@ -18,7 +18,6 @@ use std::sync::{Mutex, OnceLock};
 static NS_ERROR_CLS: OnceLock<usize> = OnceLock::new();
 static NS_EXCEPTION_CLS: OnceLock<usize> = OnceLock::new();
 static NS_ASSERTION_CLS: OnceLock<usize> = OnceLock::new();
-static NS_CHARSET_CLS: OnceLock<usize> = OnceLock::new();
 static NS_APPLEEVENT_CLS: OnceLock<usize> = OnceLock::new();
 
 static CURRENT_ASSERTION_HANDLER: OnceLock<usize> = OnceLock::new();
@@ -285,108 +284,6 @@ extern "C-unwind" fn assert_fail_func(
     objc_release(exc);
 }
 
-// --- NSCharacterSet ---
-
-#[derive(Clone)]
-enum CharSetKind {
-    Whitespace,
-    WhitespaceAndNewline,
-    Alphanumeric,
-    DecimalDigit,
-    UrlQueryAllowed,
-    UrlPathAllowed,
-    Custom(Vec<char>),
-}
-
-#[derive(Clone)]
-struct CharSetData {
-    kind: CharSetKind,
-    inverted: bool,
-}
-
-impl Default for CharSetData {
-    fn default() -> Self {
-        Self { kind: CharSetKind::Custom(Vec::new()), inverted: false }
-    }
-}
-
-impl CharSetData {
-    fn contains(&self, ch: char) -> bool {
-        let raw = match &self.kind {
-            CharSetKind::Whitespace => matches!(ch, ' ' | '\t'),
-            CharSetKind::WhitespaceAndNewline => {
-                matches!(ch, ' ' | '\t' | '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}')
-            }
-            CharSetKind::Alphanumeric => ch.is_alphanumeric(),
-            CharSetKind::DecimalDigit => ch.is_ascii_digit(),
-            CharSetKind::UrlQueryAllowed => {
-                ch.is_ascii_alphanumeric()
-                    || matches!(
-                        ch,
-                        '-' | '.' | '_' | '~' | '!' | '$' | '&' | '\'' | '(' | ')' | '*' | '+'
-                            | ',' | ';' | '=' | ':' | '@' | '/' | '?'
-                    )
-            }
-            CharSetKind::UrlPathAllowed => {
-                ch.is_ascii_alphanumeric()
-                    || matches!(
-                        ch,
-                        '-' | '.' | '_' | '~' | '!' | '$' | '&' | '\'' | '(' | ')' | '*' | '+'
-                            | ',' | '=' | ':' | '@' | '/'
-                    )
-            }
-            CharSetKind::Custom(chars) => chars.contains(&ch),
-        };
-        if self.inverted { !raw } else { raw }
-    }
-}
-
-fn alloc_charset(kind: CharSetKind) -> *mut c_void {
-    alloc_with_payload(
-        *NS_CHARSET_CLS.get().unwrap() as *const ObjcClass,
-        CharSetData { kind, inverted: false },
-    )
-}
-
-extern "C" fn cs_whitespace(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
-    alloc_charset(CharSetKind::Whitespace)
-}
-extern "C" fn cs_ws_nl(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
-    alloc_charset(CharSetKind::WhitespaceAndNewline)
-}
-extern "C" fn cs_alnum(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
-    alloc_charset(CharSetKind::Alphanumeric)
-}
-extern "C" fn cs_digit(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
-    alloc_charset(CharSetKind::DecimalDigit)
-}
-extern "C" fn cs_url_query(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
-    alloc_charset(CharSetKind::UrlQueryAllowed)
-}
-extern "C" fn cs_url_path(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
-    alloc_charset(CharSetKind::UrlPathAllowed)
-}
-extern "C" fn cs_with_string(_cls: *const ObjcClass, _sel: *const c_char, s: *const c_void) -> *mut c_void {
-    let chars: Vec<char> = nsstring_to_string(s).unwrap_or_default().chars().collect();
-    alloc_charset(CharSetKind::Custom(chars))
-}
-extern "C" fn cs_inverted(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
-    let mut data = unsafe { payload_ref::<CharSetData>(obj) }.cloned().unwrap_or_default();
-    data.inverted = !data.inverted;
-    alloc_with_payload(*NS_CHARSET_CLS.get().unwrap() as *const ObjcClass, data)
-}
-pub(crate) fn charset_contains(obj: *const c_void, ch: char) -> bool {
-    let cs_cls = NS_CHARSET_CLS.get().copied().unwrap_or(0) as *const ObjcClass;
-    if cs_cls.is_null() || !objc_opt_isKindOfClass(obj, cs_cls) {
-        return false;
-    }
-    unsafe { payload_ref::<CharSetData>(obj) }.is_some_and(|cs| cs.contains(ch))
-}
-
-extern "C" fn cs_char_is_member(obj: *const c_void, _sel: *const c_char, code_unit: u32) -> bool {
-    char::from_u32(code_unit).is_some_and(|ch| charset_contains(obj, ch))
-}
-
 // --- NSAppleEventManager ---
 
 #[derive(Default)]
@@ -456,19 +353,6 @@ pub fn register_extra_classes() {
     add_method(ah, "handleFailureInMethod:object:file:lineNumber:description:", assert_fail_method as *const c_void);
     add_method(ah, "handleFailureInFunction:file:lineNumber:description:", assert_fail_func as *const c_void);
     let _ = NS_ASSERTION_CLS.set(ah as usize);
-
-    let cs = define_class::<CharSetData>("NSCharacterSet", std::ptr::null());
-    add_class_method(cs, "whitespaceCharacterSet", cs_whitespace as *const c_void);
-    add_class_method(cs, "whitespaceAndNewlineCharacterSet", cs_ws_nl as *const c_void);
-    add_class_method(cs, "alphanumericCharacterSet", cs_alnum as *const c_void);
-    add_class_method(cs, "decimalDigitCharacterSet", cs_digit as *const c_void);
-    add_class_method(cs, "URLQueryAllowedCharacterSet", cs_url_query as *const c_void);
-    add_class_method(cs, "URLPathAllowedCharacterSet", cs_url_path as *const c_void);
-    add_class_method(cs, "characterSetWithCharactersInString:", cs_with_string as *const c_void);
-    add_method(cs, "invertedSet", cs_inverted as *const c_void);
-    add_method(cs, "characterIsMember:", cs_char_is_member as *const c_void);
-    add_method(cs, "longCharacterIsMember:", cs_char_is_member as *const c_void);
-    let _ = NS_CHARSET_CLS.set(cs as usize);
 
     crate::invocation::register();
 

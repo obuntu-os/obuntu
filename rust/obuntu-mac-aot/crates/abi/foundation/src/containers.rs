@@ -661,6 +661,10 @@ impl Indexes {
 pub fn index_set(o: *mut c_void) -> Indexes {
     if is_a(o, "NSIndexSet") { with::<Indexes, _>(o, |i| i.clone()) } else { Indexes::default() }
 }
+/// Reads or changes the indexes of an `NSIndexSet` in place.
+pub fn with_indexes<R>(o: *mut c_void, f: impl FnOnce(&mut Indexes) -> R) -> R {
+    with::<Indexes, _>(o, f)
+}
 /// A new autoreleased `NSIndexSet`.
 pub fn new_index_set(i: Indexes) -> *mut c_void {
     make(class("NSIndexSet"), i)

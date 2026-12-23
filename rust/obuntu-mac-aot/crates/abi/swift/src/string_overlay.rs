@@ -14,10 +14,10 @@ use crate::swiftcc::SwiftFrame;
 use obuntu_abi_foundation::collections::nsarray_to_vec;
 use obuntu_abi_foundation::init_foundation_classes;
 use obuntu_abi_foundation::strings::nsstring_to_string;
-use obuntu_abi_objc::runtime::{is_objc_instance, objc_getClass, objc_msgSend};
+use obuntu_abi_objc::runtime::{is_objc_instance, objc_msgSend};
 use obuntu_abi_objc::selector::intern_sel;
 use std::collections::HashMap;
-use std::ffi::{c_void, CString};
+use std::ffi::c_void;
 use std::sync::OnceLock;
 
 /// Optional<Data>.none sentinel in Darwin Swift 5 ABI.
@@ -62,6 +62,12 @@ fn read_str_proto(ptr: u64) -> String {
     }
     let w0 = rd64(ptr);
     let w1 = rd64(ptr + 8);
+    // A part of a string begins with its two ends; an end is far below any address, which is
+    // what a string has there.
+    if w1 != 0 && w1 < 1 << 40 {
+        let whole = SwiftString { count_and_flags: rd64(ptr + 16), object: rd64(ptr + 24) }.to_utf8_string();
+        return whole.get((w0 >> 16) as usize..(w1 >> 16) as usize).unwrap_or_default().to_owned();
+    }
     SwiftString {
         count_and_flags: w0,
         object: w1,
@@ -269,7 +275,6 @@ pub struct StrOverlayTypes {
     pub t_encoding: StrOverlayTypeRecord,
     pub t_loc_value: StrOverlayTypeRecord,
     pub t_loc_interp: StrOverlayTypeRecord,
-    pub t_charset: StrOverlayTypeRecord,
 }
 
 unsafe impl Sync for StrOverlayTypes {}
@@ -288,7 +293,6 @@ pub fn str_overlay_types() -> &'static StrOverlayTypes {
         t_encoding: make_type("SS10FoundationE8EncodingV", "String.Encoding", 8),
         t_loc_value: make_type("SS10FoundationE17LocalizationValueV", "String.LocalizationValue", 16),
         t_loc_interp: make_type("SS10FoundationE17LocalizationValueV19StringInterpolationV", "String.LocalizationValue.StringInterpolation", 16),
-        t_charset: make_type("10Foundation12CharacterSetV", "CharacterSet", 8),
     })
 }
 
@@ -309,13 +313,6 @@ pub extern "C" fn ma_loc_value(_req: usize) -> MetadataResponse {
 pub extern "C" fn ma_loc_interp(_req: usize) -> MetadataResponse {
     MetadataResponse {
         value: str_overlay_types().t_loc_interp.meta,
-        state: 0,
-    }
-}
-
-pub extern "C" fn ma_charset(_req: usize) -> MetadataResponse {
-    MetadataResponse {
-        value: str_overlay_types().t_charset.meta,
         state: 0,
     }
 }
@@ -357,6 +354,24 @@ extern "C" fn body_sp_trimming(f: &mut SwiftFrame) {
     let sw = SwiftString::from_bytes(trimmed.as_bytes());
     f.ret2(sw.count_and_flags, sw.object);
 }
+
+/// `addingPercentEncoding(withAllowedCharacters:)`: arg0 = &set.
+extern "C" fn body_sp_add_percent(f: &mut SwiftFrame) {
+    init_foundation_classes();
+    let cs = read_charset_obj(f.arg(0));
+    let mut out = String::new();
+    for c in read_str_proto(f.self_).chars() {
+        // Only ASCII is ever allowed to stay.
+        if c.is_ascii() && charset_contains(cs, c) {
+            out.push(c);
+        } else {
+            c.encode_utf8(&mut [0; 4]).bytes().for_each(|b| out.push_str(&format!("%{b:02X}")));
+        }
+    }
+    let sw = SwiftString::from_bytes(out.as_bytes());
+    f.ret2(sw.count_and_flags, sw.object);
+}
+crate::swift_entry!(obuntu_aot_sp_add_percent, body_sp_add_percent);
 
 extern "C" fn body_sp_components_str(f: &mut SwiftFrame) {
     let s = read_str_proto(f.self_);
@@ -841,58 +856,6 @@ extern "C" fn body_str_from_attr_chars(f: &mut SwiftFrame) {
     f.ret2(sw.count_and_flags, sw.object);
 }
 
-fn charset_class_sel(sel: &str) -> u64 {
-    init_foundation_classes();
-    let cname = CString::new("NSCharacterSet").unwrap();
-    let cls = objc_getClass(cname.as_ptr()) as *mut c_void;
-    objc_msgSend(cls, intern_sel(sel), 0, 0, 0, 0) as u64
-}
-
-extern "C" fn body_cs_whitespaces(f: &mut SwiftFrame) {
-    f.write_indirect_u64(charset_class_sel("whitespaceCharacterSet"));
-}
-
-extern "C" fn body_cs_ws_nl(f: &mut SwiftFrame) {
-    f.write_indirect_u64(charset_class_sel("whitespaceAndNewlineCharacterSet"));
-}
-
-extern "C" fn body_cs_alnum(f: &mut SwiftFrame) {
-    f.write_indirect_u64(charset_class_sel("alphanumericCharacterSet"));
-}
-
-extern "C" fn body_cs_digits(f: &mut SwiftFrame) {
-    f.write_indirect_u64(charset_class_sel("decimalDigitCharacterSet"));
-}
-
-extern "C" fn body_cs_url_query(f: &mut SwiftFrame) {
-    f.write_indirect_u64(charset_class_sel("URLQueryAllowedCharacterSet"));
-}
-
-extern "C" fn body_cs_url_path(f: &mut SwiftFrame) {
-    f.write_indirect_u64(charset_class_sel("URLPathAllowedCharacterSet"));
-}
-
-extern "C" fn body_cs_with_chars(f: &mut SwiftFrame) {
-    init_foundation_classes();
-    let s = SwiftString {
-        count_and_flags: f.arg(0),
-        object: f.arg(1),
-    }
-    .to_utf8_string();
-    let ns_s = obuntu_abi_foundation::strings::nsstring_from_str(&s);
-    let cname = CString::new("NSCharacterSet").unwrap();
-    let cls = objc_getClass(cname.as_ptr()) as *mut c_void;
-    let cs = objc_msgSend(
-        cls,
-        intern_sel("characterSetWithCharactersInString:"),
-        ns_s as usize,
-        0,
-        0,
-        0,
-    ) as u64;
-    f.write_indirect_u64(cs);
-}
-
 /// `static String._fromUTF8Repairing(_: UnsafeBufferPointer<UInt8>) -> (result: String,
 /// repairsMade: Bool)`: decodes UTF-8, replacing each maximal ill-formed subsequence with
 /// U+FFFD (the same substitution policy the Swift stdlib and Rust both use).
@@ -1014,17 +977,11 @@ crate::swift_entry!(obuntu_aot_str_loc_key, body_str_init_localized_key);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_str_attr_chars, body_str_from_attr_chars);
 #[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_cs_ws, body_cs_whitespaces);
 #[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_cs_ws_nl, body_cs_ws_nl);
 #[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_cs_alnum, body_cs_alnum);
 #[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_cs_digits, body_cs_digits);
 #[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_cs_url_q, body_cs_url_query);
 #[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_cs_url_p, body_cs_url_path);
 // --- Stdlib Collection<String>.joined(separator:) & String/Substring/Character case transforms ---
 
 #[inline]
@@ -1205,7 +1162,6 @@ crate::swift_entry!(obuntu_aot_substr_lower, body_substring_lowercased);
 crate::swift_entry!(obuntu_aot_substr_upper, body_substring_uppercased);
 
 #[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_cs_chars, body_cs_with_chars);
 
 #[inline]
 fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
@@ -1379,9 +1335,6 @@ pub fn register_string_overlay_symbols(syms: &mut HashMap<&'static str, usize>) 
     syms.insert("_$sSS10FoundationE17LocalizationValueV19StringInterpolationVMa", ma_loc_interp as *const () as usize);
     syms.insert("_$sSS10FoundationE17LocalizationValueV19StringInterpolationVMn", st.t_loc_interp.desc as usize);
     syms.insert("_$sSS10FoundationE17LocalizationValueV19StringInterpolationVN", st.t_loc_interp.meta as usize);
-    syms.insert("_$s10Foundation12CharacterSetVMa", ma_charset as *const () as usize);
-    syms.insert("_$s10Foundation12CharacterSetVMn", st.t_charset.desc as usize);
-    syms.insert("_$s10Foundation12CharacterSetVN", st.t_charset.meta as usize);
 
 
     #[cfg(target_arch = "x86_64")]
@@ -1409,6 +1362,7 @@ pub fn register_string_overlay_symbols(syms: &mut HashMap<&'static str, usize>) 
         ("_$sSy10FoundationE10lowercasedSSyF", crate::swift_entry_addr!(obuntu_aot_sp_lowercased)),
         ("_$sSy10FoundationE7folding7options6localeSSSo22NSStringCompareOptionsV_AA6LocaleVSgtF", crate::swift_entry_addr!(obuntu_aot_sp_folding)),
         ("_$sSy10FoundationE37precomposedStringWithCanonicalMappingSSvg", crate::swift_entry_addr!(obuntu_aot_sp_identity)),
+        ("_$sSy10FoundationE21addingPercentEncoding21withAllowedCharactersSSSgAA12CharacterSetV_tF", crate::swift_entry_addr!(obuntu_aot_sp_add_percent)),
         ("_$sSy10FoundationE23removingPercentEncodingSSSgvg", crate::swift_entry_addr!(obuntu_aot_sp_rm_percent)),
         ("_$sSy10FoundationE17applyingTransform_7reverseSSSgSo08NSStringC0a_SbtF", crate::swift_entry_addr!(obuntu_aot_sp_identity)),
         ("_$sSy10FoundationE4hashSivg", crate::swift_entry_addr!(obuntu_aot_sp_hash)),
@@ -1452,15 +1406,6 @@ pub fn register_string_overlay_symbols(syms: &mut HashMap<&'static str, usize>) 
         ("_$sSS10FoundationE17LocalizationValueV19StringInterpolationV06appendE0_9specifieryx_SStAA18_FormatSpecifiableRzlF", crate::swift_entry_addr!(obuntu_aot_loc_interp_noop)),
         ("_$sSS10FoundationE9localized5table6bundle6locale7commentS2SAAE17LocalizationValueV_SSSgSo8NSBundleCSgAA6LocaleVs12StaticStringVSgtcfC", crate::swift_entry_addr!(obuntu_aot_str_loc_val)),
         ("_$sSS10FoundationE9localized12defaultValue5table6bundle6locale7commentSSs12StaticStringV_SSAAE012LocalizationD0VSSSgSo8NSBundleCSgAA6LocaleVAISgtcfC", crate::swift_entry_addr!(obuntu_aot_str_loc_key)),
-        // CharacterSet presets
-        ("_$s10Foundation12CharacterSetV11whitespacesACvgZ", crate::swift_entry_addr!(obuntu_aot_cs_ws)),
-        ("_$s10Foundation12CharacterSetV22whitespacesAndNewlinesACvgZ", crate::swift_entry_addr!(obuntu_aot_cs_ws_nl)),
-        ("_$s10Foundation12CharacterSetV13alphanumericsACvgZ", crate::swift_entry_addr!(obuntu_aot_cs_alnum)),
-        ("_$s10Foundation12CharacterSetV13decimalDigitsACvgZ", crate::swift_entry_addr!(obuntu_aot_cs_digits)),
-        ("_$s10Foundation12CharacterSetV15urlQueryAllowedACvgZ", crate::swift_entry_addr!(obuntu_aot_cs_url_q)),
-        ("_$s10Foundation12CharacterSetV14urlPathAllowedACvgZ", crate::swift_entry_addr!(obuntu_aot_cs_url_p)),
-        ("_$s10Foundation12CharacterSetV12charactersInACSSh_tcfC", crate::swift_entry_addr!(obuntu_aot_cs_chars)),
-        ("_$s10Foundation12CharacterSetV12charactersInACSS_tcfC", crate::swift_entry_addr!(obuntu_aot_cs_chars)),
         // Stdlib Collection<String>.joined(separator:) & String/Substring/Character case transforms
         ("_$sSKsSS7ElementRtzrlE6joined9separatorS2S_tF", crate::swift_entry_addr!(obuntu_aot_coll_joined)),
         ("_$sSKsSS7ElementRtzrlE6joined9separatorS2S_tFfA_", crate::swift_entry_addr!(obuntu_aot_joined_default_sep)),

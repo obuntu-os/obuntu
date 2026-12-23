@@ -522,3 +522,28 @@ mod tests {
         assert!(is_right_to_left("ar") && !is_right_to_left("en"));
     }
 }
+
+/// How many UTF-16 units the character that `text` begins with takes, as a reader sees it: a
+/// letter with its accents, or a whole emoji.
+pub fn first_character(text: &[u16]) -> usize {
+    const CHARACTERS: i32 = 0;
+    type Open = unsafe extern "C" fn(i32, *const c_char, *const u16, i32, *mut i32) -> *mut c_void;
+    let [Some(open), Some(next), Some(close)] = ["ubrk_open", "ubrk_next", "ubrk_close"].map(symbol) else {
+        return char::decode_utf16(text.iter().copied()).next().map_or(0, |c| c.map_or(1, char::len_utf16));
+    };
+    // No character is longer than this in practice, and the rest need not be looked at.
+    let text = &text[..text.len().min(256)];
+    unsafe {
+        let open: Open = std::mem::transmute(open);
+        let next: unsafe extern "C" fn(*mut c_void) -> i32 = std::mem::transmute(next);
+        let close: unsafe extern "C" fn(*mut c_void) = std::mem::transmute(close);
+        let mut error = 0;
+        let b = open(CHARACTERS, c"".as_ptr(), text.as_ptr(), text.len() as i32, &mut error);
+        if b.is_null() {
+            return 0;
+        }
+        let n = next(b).max(0) as usize;
+        close(b);
+        n
+    }
+}

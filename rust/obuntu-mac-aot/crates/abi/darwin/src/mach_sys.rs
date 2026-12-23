@@ -484,6 +484,13 @@ fn is_macho_file(path: &str) -> bool {
     m == 0xfeed_facf || m == 0xfeed_face || m == 0xbeba_feca || m == 0xcafe_babe
 }
 
+/// The command line that runs a Mac program with this engine, up to the program's own
+/// arguments; `None` for a program that runs by itself.
+pub fn engine_command(path: &str) -> Option<Vec<String>> {
+    let engine = std::env::current_exe().ok().filter(|_| is_macho_file(path))?;
+    Some([&engine.to_string_lossy(), "exec", path, "--arch", "auto", "--"].map(str::to_owned).into())
+}
+
 pub extern "C" fn darwin_posix_spawn(
     pid_out: *mut c_int,
     path: *const c_char,
@@ -507,14 +514,8 @@ pub extern "C" fn darwin_posix_spawn(
     let lfa = unwrap_spawn_handle(file_actions);
     let lattr = unwrap_spawn_handle(attrp);
     if is_macho_file(&pstr) {
-        if let Ok(self_exe) = std::env::current_exe() {
-            let mut cstrings = Vec::new();
-            cstrings.push(std::ffi::CString::new(self_exe.to_string_lossy().as_ref()).unwrap_or_default());
-            cstrings.push(std::ffi::CString::new("exec").unwrap());
-            cstrings.push(std::ffi::CString::new(pstr.as_ref()).unwrap_or_default());
-            cstrings.push(std::ffi::CString::new("--arch").unwrap());
-            cstrings.push(std::ffi::CString::new("x86_64").unwrap());
-            cstrings.push(std::ffi::CString::new("--").unwrap());
+        if let Some(start) = engine_command(&pstr) {
+            let mut cstrings: Vec<_> = start.into_iter().map(|a| std::ffi::CString::new(a).unwrap_or_default()).collect();
             if !argv.is_null() {
                 let mut i = 1usize; // skip original argv[0]
                 loop {
