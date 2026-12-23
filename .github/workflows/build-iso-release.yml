@@ -180,10 +180,10 @@ jobs:
         run: |
           ./scripts/build-iso.sh amd64
           ./tests/verify-iso.sh amd64
-          rm -rf build/offline-pool-amd64
+          sudo rm -rf build/offline-pool-amd64
           ./scripts/build-iso.sh amd64 server
           ./tests/verify-iso.sh amd64 server
-          rm -rf build/offline-pool-server-amd64
+          sudo rm -rf build/offline-pool-server-amd64
           ./scripts/build-iso.sh amd64 netinstall
           ./tests/verify-iso.sh amd64 netinstall
           rm -f build/cache/ubuntu-26.04.1-live-server-amd64.iso
@@ -192,10 +192,10 @@ jobs:
         run: |
           ./scripts/build-iso.sh arm64
           ./tests/verify-iso.sh arm64
-          rm -rf build/offline-pool-arm64
+          sudo rm -rf build/offline-pool-arm64
           ./scripts/build-iso.sh arm64 server
           ./tests/verify-iso.sh arm64 server
-          rm -rf build/offline-pool-server-arm64
+          sudo rm -rf build/offline-pool-server-arm64
           ./scripts/build-iso.sh arm64 netinstall
           ./tests/verify-iso.sh arm64 netinstall
           rm -f build/cache/ubuntu-26.04.1-arm64.iso build/cache/ubuntu-26.04.1-live-server-arm64.iso
@@ -204,6 +204,8 @@ jobs:
         id: prep
         run: |
           rm -rf build/release && mkdir -p build/release
+          # The ISOs are written by root inside a container, and Linux only lets the owner hard-link them
+          sudo chown "$(id -u):$(id -g)" dist/*.iso
           # Hard links: six ISOs twice over would not fit on the runner
           ln -f dist/obuntu{,-server,-netinstall}-26.04.1-{amd64,arm64}.iso build/release/
           cp build/apt-repo/obuntu-archive-keyring.gpg build/apt-repo/obuntu-overlay.tar.gz build/apt-repo/obuntu-overlay.tar.gz.asc build/release/
