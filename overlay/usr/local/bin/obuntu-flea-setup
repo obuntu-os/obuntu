@@ -31,7 +31,22 @@ install_plugin() {
 
 install_plugin "obuntu.appimage"
 install_plugin "obuntu.android"
-install_plugin "obuntu.tailscale"
+
+# From 0.6 Flea lists the Tailscale machines itself (with Taildrop, SSH and more), so ours would show each one twice. It
+# steps aside once; whoever wants it back can switch it on in Flea. With an older Flea again, it comes back.
+own_tailnet="${STATE}/flea-own-tailnet.init"
+if flea plugin list 2>/dev/null | awk -F'\t' '$1 == "flea.tailscale" && $4 ~ /rail-section/ { found = 1 } END { exit !found }'; then
+  if [[ ! -f "${own_tailnet}" ]]; then
+    flea plugin disable obuntu.tailscale >/dev/null 2>&1 || true
+    touch "${own_tailnet}"
+  fi
+else
+  install_plugin "obuntu.tailscale"
+  if [[ -f "${own_tailnet}" ]]; then
+    flea plugin enable obuntu.tailscale >/dev/null 2>&1 || true
+    rm -f "${own_tailnet}"
+  fi
+fi
 
 # 2. Register Flea as default file manager (inode/directory) unless user picked another
 if [[ ! -f "${STATE}/flea-default.init" ]]; then
