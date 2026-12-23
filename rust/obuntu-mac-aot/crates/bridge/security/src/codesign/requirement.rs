@@ -94,7 +94,7 @@ fn values(value: Option<&PlistValue>) -> Vec<String> {
         Some(PlistValue::Real(n)) => vec![n.to_string()],
         Some(PlistValue::Bool(true)) => vec!["true".into()],
         Some(PlistValue::Array(items)) => items.iter().flat_map(|i| values(Some(i))).collect(),
-        Some(PlistValue::Dict(_) | PlistValue::Data(_)) => vec![String::new()],
+        Some(PlistValue::Dict(_) | PlistValue::Data(_) | PlistValue::Date(_) | PlistValue::Uid(_)) => vec![String::new()],
         Some(PlistValue::Bool(false)) | None => Vec::new(),
     }
 }

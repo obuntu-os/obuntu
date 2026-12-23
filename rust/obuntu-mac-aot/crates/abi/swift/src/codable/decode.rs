@@ -193,6 +193,8 @@ fn returned(n: usize, r: &SwiftReturn) -> Scalar {
     }
 }
 fn prim_index(ty: u64) -> Option<usize> {
+    // `CGFloat` is written as the double it is.
+    let ty = if is(ty, "12CoreGraphics7CGFloatV") { prim_type(2) } else { ty };
     (0..PRIMS.len()).find(|&n| prim_type(n) == ty)
 }
 
@@ -648,9 +650,27 @@ fn foundation(node: &Node, ty: u64, out: u64) -> Option<Result<(), Thrown>> {
             wr64(out, d.w0);
             wr64(out + 8, d.w1);
         })
+    } else if let Some(pairs) = protocols::geometry(ty) {
+        match pairs {
+            1 => pair(node, ty, out),
+            _ => two(node, ty).and_then(|items| (0..2).try_for_each(|i| pair(&items[i], ty, out + 16 * i as u64))),
+        }
     } else {
         return None;
     })
+}
+
+/// The two values of an array, for a part of `ty`.
+fn two(node: &Node, ty: u64) -> Result<[Node; 2], Thrown> {
+    match node.value() {
+        Value::Array(items) if items.len() >= 2 => Ok([0, 1].map(|i| node.child(&items[i], Item::index(i)))),
+        Value::Array(_) => Err(errors::corrupted(&node.path, "Unkeyed container is at end.")),
+        _ => Err(node.mismatch(ty, "Array<Any>")),
+    }
+}
+fn pair(node: &Node, ty: u64, out: u64) -> Result<(), Thrown> {
+    let items = two(node, ty)?;
+    (0..2).try_for_each(|i| decode_into(&items[i], prim_type(2), 0, out + 8 * i as u64))
 }
 
 /// Seconds between 1970 and 2001, from which `Date` counts.
@@ -1144,7 +1164,7 @@ pub fn define_conformances() {
         crate::conformance::define(d as u64, p, Some(elements), init);
     }
     crate::conformance::define(st.t_optional.desc as u64, p, Some(wrapped), init);
-    for name in ["10Foundation4DateV", "10Foundation3URLV", "10Foundation4UUIDV", "10Foundation4DataV"] {
+    for name in protocols::FOUNDATION {
         if let Some(t) = metadata::lookup_known_mangled_type(name) {
             crate::conformance::define(descriptor_of(t as u64), p, None, init);
         }
@@ -1186,8 +1206,15 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     add("_$ss24UnkeyedDecodingContainerPsE15decodeIfPresentyqd__Sgqd__mKSeRd__lF".into(), crate::swift_entry_addr!(obuntu_codable_default_unkeyed_any_if_present));
     add("_$sSqsSeRzlE4fromxSgs7Decoder_p_tKcfC".into(), crate::swift_entry_addr!(obuntu_codable_optional_init));
     let p = decodable().descriptor;
-    for (t, _) in PRIMS.iter().filter(|(t, _)| t.starts_with('S')) {
+    for (t, _) in PRIMS {
         add(format!("_$s{t}SesWP"), conforms(known_type(t), p) as usize);
+    }
+    for t in protocols::FOUNDATION {
+        add(format!("_$s{t}SeAAMc"), crate::conformance::define(descriptor_of(known_type(t)), p, None, |_| Vec::new()) as usize);
+    }
+    for (name, mangled) in protocols::GEOMETRY {
+        let d = crate::conformance::define_for_c_type(name, p, |_| vec![(1, crate::swift_entry_addr!(obuntu_codable_standard_init) as u64)]);
+        add(format!("_$s{mangled}Se12CoreGraphicsMc"), d as usize);
     }
     let st = stdlib_types();
     let conformance = |d: u64| crate::conformance::define(d, p, None, |_| Vec::new()) as usize;

@@ -285,7 +285,7 @@ pub fn register() -> &'static [&'static str] {
     for (k, getter, default) in SCALARS {
         property(c, k, Kind::Int, getter, default);
     }
-    methods(c, &[("copyWithZone:", config_copy as _), ("copy", config_copy as _)]);
+    methods(c, &[("copyWithZone:", config_copy as _)]);
     &[
         "WKContentWorld", "WKUserScript", "WKUserContentController", "WKProcessPool", "WKPreferences", "WKWebpagePreferences",
         "WKWebViewConfiguration",

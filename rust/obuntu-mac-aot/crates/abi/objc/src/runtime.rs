@@ -377,9 +377,9 @@ fn registry() -> &'static RwLock<ClassRegistry> {
             // NSObject (NSNibAwaking): subclasses call `[super awakeFromNib]`; the root does nothing.
             m.insert(intern_sel("awakeFromNib") as usize, nsobject_awake_from_nib as *const () as usize);
             m.insert(intern_sel("conformsToProtocol:") as usize, nsobject_conforms_to as *const () as usize);
-            m.insert(intern_sel("copy") as usize, nsobject_init as *const () as usize);
+            m.insert(intern_sel("copy") as usize, nsobject_copy as *const () as usize);
             m.insert(intern_sel("methodForSelector:") as usize, nsobject_method_for_selector as *const () as usize);
-            m.insert(intern_sel("mutableCopy") as usize, nsobject_init as *const () as usize);
+            m.insert(intern_sel("mutableCopy") as usize, nsobject_mutable_copy as *const () as usize);
             m.insert(intern_sel("copyWithZone:") as usize, nsobject_copy_with_zone as *const () as usize);
             m.insert(intern_sel("mutableCopyWithZone:") as usize, nsobject_copy_with_zone as *const () as usize);
 
@@ -424,6 +424,14 @@ extern "C" fn nsobject_alloc(cls: *const ObjcClass, _sel: *const c_char) -> *mut
 extern "C" fn nsobject_alloc_with_zone(cls: *const ObjcClass, _sel: *const c_char, _zone: *mut c_void) -> *mut c_void {
     class_createInstance(cls, 0)
 }
+/// `-copy` and `-mutableCopy` ask the class, which implements the methods taking a zone.
+extern "C" fn nsobject_copy(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+    objc_msgSend(obj, intern_sel("copyWithZone:"), 0, 0, 0, 0)
+}
+extern "C" fn nsobject_mutable_copy(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+    objc_msgSend(obj, intern_sel("mutableCopyWithZone:"), 0, 0, 0, 0)
+}
+/// Objects that cannot change are their own copies.
 extern "C" fn nsobject_copy_with_zone(obj: *mut c_void, _sel: *const c_char, _zone: *mut c_void) -> *mut c_void {
     objc_retain(obj)
 }

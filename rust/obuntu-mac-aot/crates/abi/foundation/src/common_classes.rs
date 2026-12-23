@@ -2,10 +2,9 @@
 //! `NSPipe`, `NSFileHandle`, `NSPredicate`, `NSProgress`, `NSPropertyListSerialization`,
 //! `NSRegularExpression`, `NSScanner`, and `NSTask`.
 
-use crate::collections::nsdict_from_pairs;
 use crate::payload::{add_class_method, add_method, define_class, get_class};
 use crate::strings::{nsstring_from_str, nsstring_to_string};
-use crate::values::{nsdata_from_bytes, nsdata_to_vec, nsnumber_double, nsnumber_to_val, NumberVal};
+use crate::values::{nsdata_from_bytes, nsnumber_double, nsnumber_to_val, NumberVal};
 use obuntu_abi_objc::runtime::{objc_alloc_init, objc_msgSend, ObjcClass};
 
 fn alloc_of(name: &str) -> *mut c_void {
@@ -153,38 +152,6 @@ extern "C" fn scanner_is_at_end(obj: *mut c_void, _: *const c_char, _: usize, _:
     usize::from(at_end) as *mut c_void
 }
 
-extern "C" fn plist_from_data(_: *mut c_void, _: *const c_char, data: usize, _opts: usize, _fmt: usize, err: usize) -> *mut c_void {
-    if err != 0 { unsafe { *(err as *mut usize) = 0; } }
-    let Some(bytes) = nsdata_to_vec(data as *const c_void) else {
-        return nsdict_from_pairs(Vec::new());
-    };
-    let text = String::from_utf8_lossy(&bytes);
-    let mut pairs = Vec::new();
-    let mut rest = text.as_ref();
-    while let Some(ks) = rest.find("<key>") {
-        let after_k = &rest[ks + 5..];
-        let Some(ke) = after_k.find("</key>") else { break; };
-        let key = &after_k[..ke];
-        let after = &after_k[ke + 6..];
-        if let Some(ss) = after.find("<string>") {
-            if let Some(se) = after[ss + 8..].find("</string>") {
-                let val = &after[ss + 8..ss + 8 + se];
-                pairs.push((nsstring_from_str(key), nsstring_from_str(val)));
-                rest = &after[ss + 8 + se + 9..];
-                continue;
-            }
-        }
-        rest = after;
-    }
-    nsdict_from_pairs(pairs)
-}
-
-extern "C" fn plist_to_data(_: *mut c_void, _: *const c_char, _obj: usize, _fmt: usize, _opts: usize, err: usize) -> *mut c_void {
-    if err != 0 { unsafe { *(err as *mut usize) = 0; } }
-    let xml = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict/></plist>";
-    nsdata_from_bytes(xml)
-}
-
 extern "C" fn pred_with_fmt(cls: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     objc_alloc_init(cls as *const _)
 }
@@ -270,10 +237,6 @@ pub fn register_common_classes() {
     add_method(scan, "isAtEnd", scanner_is_at_end as *const c_void);
 
     crate::regex::register();
-
-    let plist = register_class("NSPropertyListSerialization", ns_obj);
-    add_class_method(plist, "propertyListWithData:options:format:error:", plist_from_data as *const c_void);
-    add_class_method(plist, "dataWithPropertyList:format:options:error:", plist_to_data as *const c_void);
 
     let pred = register_class("NSPredicate", ns_obj);
     add_class_method(pred, "predicateWithFormat:", pred_with_fmt as *const c_void);

@@ -14,16 +14,12 @@ use std::sync::OnceLock;
 static NS_NULL_CLS: OnceLock<usize> = OnceLock::new();
 static NS_NULL_SINGLETON: OnceLock<usize> = OnceLock::new();
 static NS_JSON_CLS: OnceLock<usize> = OnceLock::new();
-static NS_PLIST_SER_CLS: OnceLock<usize> = OnceLock::new();
 
 #[derive(Default)]
 struct NullData;
 
 #[derive(Default)]
 struct JsonSerializationData;
-
-#[derive(Default)]
-struct PropertyListSerializationData;
 
 pub fn ns_null_class() -> *const ObjcClass {
     NS_NULL_CLS.get().copied().unwrap_or(0) as *const ObjcClass
@@ -540,39 +536,6 @@ extern "C" fn json_obj_with_data(
     }
 }
 
-extern "C" fn plist_from_data(
-    _cls: *const ObjcClass,
-    _sel: *const c_char,
-    data: *const c_void,
-    _opts: usize,
-    fmt_out: *mut usize,
-    err_out: *mut *mut c_void,
-) -> *mut c_void {
-    if !err_out.is_null() {
-        unsafe { *err_out = std::ptr::null_mut(); }
-    }
-    let Some(bytes) = nsdata_to_vec(data) else {
-        if !err_out.is_null() {
-            unsafe { *err_out = crate::extras::nserror_new("NSCocoaErrorDomain", 3840, "No plist data"); }
-        }
-        return std::ptr::null_mut();
-    };
-    if !fmt_out.is_null() {
-        unsafe { *fmt_out = if bytes.starts_with(b"bplist00") { 200 } else { 100 }; }
-    }
-    match obuntu_macho::plist::parse_plist(&bytes) {
-        Ok(val) => crate::collections::plist_value_to_objc(&val),
-        Err(e) => {
-            if !err_out.is_null() {
-                unsafe {
-                    *err_out = crate::extras::nserror_new("NSCocoaErrorDomain", 3840, &format!("{e}"));
-                }
-            }
-            std::ptr::null_mut()
-        }
-    }
-}
-
 pub fn register_json_classes() {
     let null_cls = define_class::<NullData>("NSNull", std::ptr::null());
     add_class_method(null_cls, "null", null_singleton as *const c_void);
@@ -584,7 +547,4 @@ pub fn register_json_classes() {
     add_class_method(json, "JSONObjectWithData:options:error:", json_obj_with_data as *const c_void);
     let _ = NS_JSON_CLS.set(json as usize);
 
-    let plist_ser = define_class::<PropertyListSerializationData>("NSPropertyListSerialization", std::ptr::null());
-    add_class_method(plist_ser, "propertyListWithData:options:format:error:", plist_from_data as *const c_void);
-    let _ = NS_PLIST_SER_CLS.set(plist_ser as usize);
 }

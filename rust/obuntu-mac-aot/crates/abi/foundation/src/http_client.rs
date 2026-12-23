@@ -322,6 +322,12 @@ fn default_user_agent() -> String {
     .clone()
 }
 
+/// `OBUNTU_MAC_TRACE_HTTP=1` lists the requests apps make and how each ended.
+fn trace() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_HTTP").is_some())
+}
+
 /// Performs `req`: `on_response` sees the final response before any body bytes (return
 /// false to stop), then `on_data` receives the body as it arrives (return false to stop).
 /// A transfer the caller stopped completes as `NSURLErrorCancelled`.
@@ -421,6 +427,14 @@ pub fn perform(
     };
     (c.slist_free_all)(slist);
     (c.easy_cleanup)(easy);
+    if trace() {
+        let outcome = match &result {
+            Ok(r) => r.status.to_string(),
+            Err(e) => format!("error {}: {}", e.code, e.message),
+        };
+        // Without the query, which may hold secrets.
+        eprintln!("[http] {method} {} -> {outcome}", req.url.split('?').next().unwrap_or_default());
+    }
     result
 }
 

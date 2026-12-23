@@ -173,7 +173,7 @@ pub struct StringPayload {
 }
 
 impl StringPayload {
-    fn new(s: String) -> Mutex<Self> {
+    pub(crate) fn new(s: String) -> Mutex<Self> {
         let cstr_cache = CString::new(s.as_str()).ok();
         Mutex::new(Self { text: s, cstr_cache, enc_cache: HashMap::new() })
     }
@@ -358,251 +358,14 @@ extern "C" fn str_cls_with_cstr_enc(cls: *const ObjcClass, sel: *const c_char, c
     str_cls_with_utf8(cls, sel, cstr)
 }
 
-pub(crate) fn format_nsstring(fmt: *const c_void, args: &[usize]) -> String {
-    let f = nsstring_to_string(fmt).unwrap_or_default();
-    let mut out = String::new();
-    let mut chars = f.chars().peekable();
-    let mut idx = 0usize;
-    while let Some(ch) = chars.next() {
-        if ch != '%' {
-            out.push(ch);
-            continue;
-        }
-        if chars.peek() == Some(&'%') {
-            chars.next();
-            out.push('%');
-            continue;
-        }
-        // Parse optional flags, width, precision, and length modifiers (e.g. %02d, %ld, %zu)
-        let mut zero_pad = false;
-        while let Some(&c) = chars.peek() {
-            if matches!(c, '-' | '+' | ' ' | '#' | '0') {
-                if c == '0' { zero_pad = true; }
-                chars.next();
-            } else {
-                break;
-            }
-        }
-        let mut width: usize = 0;
-        while let Some(&c) = chars.peek() {
-            if c.is_ascii_digit() {
-                width = width.saturating_mul(10).saturating_add((c as u8 - b'0') as usize);
-                chars.next();
-            } else {
-                break;
-            }
-        }
-        if chars.peek() == Some(&'.') {
-            chars.next();
-            while let Some(&c) = chars.peek() {
-                if c.is_ascii_digit() { chars.next(); } else { break; }
-            }
-        }
-        let mut is_long = false;
-        while let Some(&c) = chars.peek() {
-            if matches!(c, 'l' | 'h' | 'z' | 'j' | 't') {
-                if matches!(c, 'l' | 'z' | 'j' | 't') { is_long = true; }
-                chars.next();
-            } else {
-                break;
-            }
-        }
-        let Some(spec) = chars.next() else {
-            out.push('%');
-            break;
-        };
-        let push_padded = |dst: &mut String, s: &str| {
-            if width > s.len() {
-                let pad_ch = if zero_pad { '0' } else { ' ' };
-                for _ in 0..(width - s.len()) {
-                    dst.push(pad_ch);
-                }
-            }
-            dst.push_str(s);
-        };
-        match spec {
-            '@' => {
-                let a = args.get(idx).copied().unwrap_or(0) as *const c_void;
-                idx += 1;
-                if a.is_null() {
-                    out.push_str("(null)");
-                } else if let Some(s) = nsstring_to_string(a) {
-                    out.push_str(&s);
-                } else if let Some(p) = crate::url_date::nsurl_to_path(a) {
-                    out.push_str(&p);
-                } else if obuntu_abi_objc::runtime::is_objc_instance(a) {
-                    let desc = obuntu_abi_objc::runtime::objc_msgSend(
-                        a as *mut c_void,
-                        obuntu_abi_objc::selector::intern_sel("description"),
-                        0,
-                        0,
-                        0,
-                        0,
-                    );
-                    if let Some(s) = nsstring_to_string(desc) {
-                        out.push_str(&s);
-                        if desc != a as *mut c_void {
-                            objc_release(desc);
-                        }
-                    } else {
-                        out.push_str(&format!("<{:p}>", a));
-                    }
-                } else {
-                    out.push_str(&format!("<{:p}>", a));
-                }
-            }
-            's' => {
-                let p = args.get(idx).copied().unwrap_or(0) as *const c_char;
-                idx += 1;
-                if (p as usize) >= 0x1000 {
-                    out.push_str(&unsafe { CStr::from_ptr(p).to_string_lossy() });
-                } else {
-                    out.push_str("(null)");
-                }
-            }
-            'd' | 'i' => {
-                let raw = args.get(idx).copied().unwrap_or(0);
-                idx += 1;
-                let s = if is_long { (raw as isize).to_string() } else { (raw as i32).to_string() };
-                push_padded(&mut out, &s);
-            }
-            'u' => {
-                let raw = args.get(idx).copied().unwrap_or(0);
-                idx += 1;
-                let s = if is_long { raw.to_string() } else { (raw as u32).to_string() };
-                push_padded(&mut out, &s);
-            }
-            'x' => {
-                let raw = args.get(idx).copied().unwrap_or(0);
-                idx += 1;
-                let s = if is_long { format!("{raw:x}") } else { format!("{:x}", raw as u32) };
-                push_padded(&mut out, &s);
-            }
-            'X' => {
-                let raw = args.get(idx).copied().unwrap_or(0);
-                idx += 1;
-                let s = if is_long { format!("{raw:X}") } else { format!("{:X}", raw as u32) };
-                push_padded(&mut out, &s);
-            }
-            'p' => {
-                let raw = args.get(idx).copied().unwrap_or(0);
-                idx += 1;
-                out.push_str(&format!("0x{raw:x}"));
-            }
-            'c' => {
-                let raw = args.get(idx).copied().unwrap_or(0) as u32;
-                idx += 1;
-                if let Some(c) = char::from_u32(raw) {
-                    out.push(c);
-                }
-            }
-            _ => {
-                out.push('%');
-                out.push(spec);
-            }
-        }
+/// Adds `text` to the end of a mutable string.
+pub(crate) fn append_to_mutable(string: *mut c_void, text: &str) {
+    if let Some(m) = unsafe { payload_ref::<Mutex<StringPayload>>(string) } {
+        let mut g = m.lock().unwrap();
+        g.text.push_str(text);
+        g.cstr_cache = None;
+        g.enc_cache.clear();
     }
-    out
-}
-
-/// Builds a string for `+stringWithFormat:` (receiver is the class, so
-/// `[NSMutableString stringWithFormat:]` is mutable) or `-initWithFormat:` (receiver is
-/// the freshly allocated instance, which takes the contents).
-fn string_for_receiver(recv: *const ObjcClass, payload: std::sync::Mutex<StringPayload>) -> *mut c_void {
-    if obuntu_abi_objc::runtime::is_known_objc_class(recv as usize) {
-        alloc_with_payload(recv, payload)
-    } else if crate::payload::set_payload(recv as *mut c_void, payload) {
-        recv as *mut c_void
-    } else {
-        std::ptr::null_mut()
-    }
-}
-
-extern "C" fn str_cls_with_format(cls: *const ObjcClass, _sel: *const c_char, fmt: *const c_void, a0: usize, a1: usize, a2: usize) -> *mut c_void {
-    string_for_receiver(cls, StringPayload::new(format_nsstring(fmt, &[a0, a1, a2])))
-}
-
-fn count_format_specs(fmt: &str) -> usize {
-    let mut count = 0usize;
-    let mut chars = fmt.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            continue;
-        }
-        if chars.peek() == Some(&'%') {
-            chars.next();
-            continue;
-        }
-        while let Some(&p) = chars.peek() {
-            if matches!(p, '-' | '+' | ' ' | '#' | '0'..='9' | '.' | '*' | 'l' | 'h' | 'z' | 't' | 'j') {
-                if p == '*' {
-                    count += 1;
-                }
-                chars.next();
-            } else {
-                break;
-            }
-        }
-        if chars.next().is_some() {
-            count += 1;
-        }
-    }
-    count
-}
-
-#[cfg(target_arch = "x86_64")]
-#[repr(C)]
-struct SysVVaList {
-    gp_offset: u32,
-    fp_offset: u32,
-    overflow_arg_area: *const usize,
-    reg_save_area: *const u8,
-}
-
-fn extract_va_list_args(fmt_str: &str, va: *const c_void) -> Vec<usize> {
-    let need = count_format_specs(fmt_str).min(8);
-    if need == 0 || (va as usize) < 0x1000 || (va as usize) >= 0x0000_8000_0000_0000 {
-        return Vec::new();
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        let mut out = Vec::with_capacity(need);
-        let vl = unsafe { &*(va as *const SysVVaList) };
-        let mut gp_off = vl.gp_offset;
-        let mut overflow = vl.overflow_arg_area;
-        for _ in 0..need {
-            if gp_off <= 40 && (vl.reg_save_area as usize) >= 0x1000 {
-                let val = unsafe { *(vl.reg_save_area.add(gp_off as usize) as *const usize) };
-                out.push(val);
-                gp_off += 8;
-            } else if (overflow as usize) >= 0x1000 {
-                let val = unsafe { *overflow };
-                out.push(val);
-                overflow = unsafe { overflow.add(1) };
-            } else {
-                break;
-            }
-        }
-        out
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        let _ = va;
-        Vec::new()
-    }
-}
-
-extern "C" fn str_init_with_format_args(
-    _obj: *mut c_void,
-    _sel: *const c_char,
-    fmt: *const c_void,
-    va: *const c_void,
-) -> *mut c_void {
-    let Some(fmt_str) = nsstring_to_string(fmt) else {
-        return nsstring_from_str("");
-    };
-    let args = extract_va_list_args(&fmt_str, va);
-    nsstring_from_str(&format_nsstring(fmt, &args))
 }
 
 extern "C" fn str_data_using_encoding_lossy(
@@ -677,19 +440,6 @@ extern "C" fn str_get_bytes(
         unsafe { *rem_range = NSRange { location: rem_loc, length: rem_len }; }
     }
     consumed_utf16 > 0 || start == end
-}
-
-extern "C" fn str_appending_format(
-    obj: *const c_void,
-    _sel: *const c_char,
-    fmt: *const c_void,
-    a0: usize,
-    a1: usize,
-    a2: usize,
-) -> *mut c_void {
-    let mut base = nsstring_to_string(obj).unwrap_or_default();
-    base.push_str(&format_nsstring(fmt, &[a0, a1, a2]));
-    nsstring_from_str(&base)
 }
 
 extern "C" fn str_length(obj: *const c_void, _sel: *const c_char) -> usize {
@@ -1209,23 +959,6 @@ extern "C" fn str_resolving_symlinks(obj: *const c_void, _sel: *const c_char) ->
     nsstring_from_str(&resolved)
 }
 
-extern "C" fn mstr_append_format(
-    obj: *mut c_void,
-    _sel: *const c_char,
-    fmt: *const c_void,
-    a0: usize,
-    a1: usize,
-    a2: usize,
-) {
-    let add = format_nsstring(fmt, &[a0, a1, a2]);
-    if let Some(m) = unsafe { payload_ref::<Mutex<StringPayload>>(obj) } {
-        let mut g = m.lock().unwrap();
-        g.text.push_str(&add);
-        g.cstr_cache = None;
-        g.enc_cache.clear();
-    }
-}
-
 extern "C" fn mstr_append_string(obj: *mut c_void, _sel: *const c_char, other: *const c_void) {
     let Some(add) = nsstring_to_string(other) else { return };
     if let Some(m) = unsafe { payload_ref::<Mutex<StringPayload>>(obj) } {
@@ -1260,7 +993,6 @@ pub fn register_string_classes() {
     add_class_method(ns_str, "stringWithCString:encoding:", str_cls_with_cstr_enc as *const c_void);
     add_class_method(ns_str, "stringWithString:", str_cls_with_string as *const c_void);
     add_class_method(ns_str, "stringWithCharacters:length:", str_cls_with_chars as *const c_void);
-    add_class_method(ns_str, "stringWithFormat:", str_cls_with_format as *const c_void);
     add_method(ns_str, "init", str_init as *const c_void);
     add_method(ns_str, "initWithUTF8String:", str_init_with_utf8 as *const c_void);
     add_method(ns_str, "initWithBytes:length:encoding:", str_init_with_bytes as *const c_void);
@@ -1268,8 +1000,6 @@ pub fn register_string_classes() {
     add_method(ns_str, "initWithCString:encoding:", str_init_with_cstr_enc as *const c_void);
     add_method(ns_str, "initWithString:", str_init_with_string as *const c_void);
     add_method(ns_str, "initWithData:encoding:", str_init_with_data as *const c_void);
-    add_method(ns_str, "initWithFormat:", str_cls_with_format as *const c_void);
-    add_method(ns_str, "initWithFormat:arguments:", str_init_with_format_args as *const c_void);
     add_method(ns_str, "UTF8String", str_utf8_string as *const c_void);
     add_method(ns_str, "fileSystemRepresentation", str_utf8_string as *const c_void);
     add_method(ns_str, "cStringUsingEncoding:", str_cstr_using_enc as *const c_void);
@@ -1295,10 +1025,9 @@ pub fn register_string_classes() {
     add_method(ns_str, "isEqual:", str_is_equal_to_string as *const c_void);
     add_method(ns_str, "hash", str_hash as *const c_void);
     add_method(ns_str, "description", str_copy as *const c_void);
-    add_method(ns_str, "copy", str_copy as *const c_void);
-    add_method(ns_str, "mutableCopy", str_mutable_copy as *const c_void);
+    add_method(ns_str, "copyWithZone:", str_copy as *const c_void);
+    add_method(ns_str, "mutableCopyWithZone:", str_mutable_copy as *const c_void);
     add_method(ns_str, "stringByAppendingString:", str_appending_string as *const c_void);
-    add_method(ns_str, "stringByAppendingFormat:", str_appending_format as *const c_void);
     add_method(ns_str, "stringByReplacingOccurrencesOfString:withString:", str_replacing_occurrences as *const c_void);
     add_method(ns_str, "stringByReplacingOccurrencesOfString:withString:options:range:", str_replacing_occurrences as *const c_void);
     add_method(ns_str, "componentsSeparatedByString:", str_components_sep as *const c_void);
@@ -1335,7 +1064,6 @@ pub fn register_string_classes() {
     add_class_method(ns_mstr, "stringWithCapacity:", str_cls_with_capacity as *const c_void);
     add_method(ns_mstr, "initWithCapacity:", str_init as *const c_void);
     add_method(ns_mstr, "appendString:", mstr_append_string as *const c_void);
-    add_method(ns_mstr, "appendFormat:", mstr_append_format as *const c_void);
     add_method(ns_mstr, "setString:", mstr_set_string as *const c_void);
     let _ = NS_MUTABLE_STRING_CLS.set(ns_mstr as usize);
 }

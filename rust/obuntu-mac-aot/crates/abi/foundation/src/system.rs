@@ -2334,6 +2334,11 @@ impl Default for LocaleData {
     }
 }
 
+/// The locale the user's settings name, such as `en_GB`.
+pub fn current_locale_identifier() -> String {
+    default_env_locale_id()
+}
+
 fn default_env_locale_id() -> String {
     let env_lang = std::env::var("LANG").unwrap_or_else(|_| "en_US".into());
     let base = env_lang.split('.').next().unwrap_or("en_US");

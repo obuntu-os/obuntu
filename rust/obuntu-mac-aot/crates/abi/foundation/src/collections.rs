@@ -157,31 +157,6 @@ extern "C" fn arr_cls_with_array(cls: *const ObjcClass, _sel: *const c_char, oth
     alloc_with_payload(cls, ArrayPayload(Mutex::new(v)))
 }
 #[allow(clippy::too_many_arguments)]
-extern "C" fn arr_cls_with_objects(
-    cls: *const ObjcClass,
-    _sel: *const c_char,
-    o0: *mut c_void,
-    o1: *mut c_void,
-    o2: *mut c_void,
-    o3: *mut c_void,
-    o4: *mut c_void,
-    o5: *mut c_void,
-    o6: *mut c_void,
-    o7: *mut c_void,
-    o8: *mut c_void,
-    o9: *mut c_void,
-    o10: *mut c_void,
-    o11: *mut c_void,
-) -> *mut c_void {
-    let mut v = Vec::new();
-    for p in [o0, o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11] {
-        if (p as usize) < 0x1000 {
-            break;
-        }
-        v.push(objc_retain(p) as usize);
-    }
-    alloc_with_payload(cls, ArrayPayload(Mutex::new(v)))
-}
 extern "C" fn arr_adding_object(obj: *const c_void, _sel: *const c_char, item: *mut c_void) -> *mut c_void {
     let mut items = nsarray_to_vec(obj).unwrap_or_default();
     if !item.is_null() {
@@ -517,7 +492,7 @@ extern "C" fn dict_enumerate_keys_and_objects_opts(
 
 // --- NSSet / NSMutableSet ---
 
-fn dedup_retained_items(raw_items: &[*mut c_void]) -> Vec<usize> {
+pub(crate) fn dedup_retained_items(raw_items: &[*mut c_void]) -> Vec<usize> {
     let mut out: Vec<usize> = Vec::with_capacity(raw_items.len());
     for &p in raw_items {
         if (p as usize) < 0x1000 {
@@ -556,31 +531,6 @@ extern "C" fn set_cls_with_objs_count(
     alloc_with_payload(cls, ArrayPayload(Mutex::new(dedup_retained_items(&items))))
 }
 #[allow(clippy::too_many_arguments)]
-extern "C" fn set_cls_with_objects(
-    cls: *const ObjcClass,
-    _sel: *const c_char,
-    o0: *mut c_void,
-    o1: *mut c_void,
-    o2: *mut c_void,
-    o3: *mut c_void,
-    o4: *mut c_void,
-    o5: *mut c_void,
-    o6: *mut c_void,
-    o7: *mut c_void,
-    o8: *mut c_void,
-    o9: *mut c_void,
-    o10: *mut c_void,
-    o11: *mut c_void,
-) -> *mut c_void {
-    let mut items = Vec::new();
-    for p in [o0, o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11] {
-        if (p as usize) < 0x1000 {
-            break;
-        }
-        items.push(p);
-    }
-    alloc_with_payload(cls, ArrayPayload(Mutex::new(dedup_retained_items(&items))))
-}
 extern "C" fn set_init_with_array(obj: *mut c_void, _sel: *const c_char, arr: *const c_void) -> *mut c_void {
     let items = nsarray_to_vec(arr).unwrap_or_default();
     let deduped = dedup_retained_items(&items);
@@ -612,6 +562,10 @@ extern "C" fn set_enumerate_block(obj: *const c_void, _sel: *const c_char, block
             break;
         }
     }
+}
+extern "C" fn set_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+    let items = nsarray_to_vec(obj).unwrap_or_default();
+    alloc_with_payload(*NS_SET_CLS.get().unwrap() as *const ObjcClass, ArrayPayload(Mutex::new(dedup_retained_items(&items))))
 }
 extern "C" fn set_mutable_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let items: Vec<*mut c_void> = unsafe { payload_ref::<ArrayPayload>(obj) }
@@ -712,6 +666,8 @@ pub fn plist_value_to_objc(val: &obuntu_macho::PlistValue) -> *mut c_void {
         obuntu_macho::PlistValue::Real(r) => nsnumber_double(*r),
         obuntu_macho::PlistValue::Bool(b) => nsnumber_bool(*b),
         obuntu_macho::PlistValue::Data(bytes) => nsdata_from_bytes(bytes),
+        obuntu_macho::PlistValue::Date(d) => crate::url_date::nsdate_from_reference(*d),
+        obuntu_macho::PlistValue::Uid(u) => nsdict_from_pairs(vec![(nsstring_from_str("CF$UID"), nsnumber_int(*u as i64))]),
         obuntu_macho::PlistValue::Array(items) => {
             let objs: Vec<*mut c_void> = items.iter().map(plist_value_to_objc).collect();
             let arr = nsarray_from_vec(objs.clone());
@@ -925,132 +881,6 @@ extern "C" fn dict_init_with_url(obj: *mut c_void, sel: *const c_char, url: *con
     dict_init_with_url_err(obj, sel, url, std::ptr::null_mut())
 }
 
-fn xml_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
-fn encode_base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((n >> 6) & 63) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(n & 63) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
-}
-
-fn write_objc_plist_xml(obj: *const c_void, out: &mut String, depth: usize) {
-    if depth > 32 || obj.is_null() {
-        out.push_str("<string></string>\n");
-        return;
-    }
-    if let Some(s) = nsstring_to_string(obj) {
-        out.push_str("<string>");
-        out.push_str(&xml_escape(&s));
-        out.push_str("</string>\n");
-    } else if let Some(n) = nsnumber_to_val(obj) {
-        match n {
-            NumberVal::Bool(true) => out.push_str("<true/>\n"),
-            NumberVal::Bool(false) => out.push_str("<false/>\n"),
-            NumberVal::Int(v) => out.push_str(&format!("<integer>{v}</integer>\n")),
-            NumberVal::UInt(v) => out.push_str(&format!("<integer>{v}</integer>\n")),
-            NumberVal::Double(v) => out.push_str(&format!("<real>{v}</real>\n")),
-        }
-    } else if let Some(bytes) = nsdata_to_vec(obj) {
-        out.push_str("<data>");
-        out.push_str(&encode_base64(&bytes));
-        out.push_str("</data>\n");
-    } else if let Some(items) = nsarray_to_vec(obj) {
-        out.push_str("<array>\n");
-        for item in items {
-            write_objc_plist_xml(item, out, depth + 1);
-        }
-        out.push_str("</array>\n");
-    } else if let Some(pairs) = nsdict_to_pairs(obj) {
-        out.push_str("<dict>\n");
-        for (k, v) in pairs {
-            if let Some(ks) = nsstring_to_string(k) {
-                out.push_str("<key>");
-                out.push_str(&xml_escape(&ks));
-                out.push_str("</key>\n");
-                write_objc_plist_xml(v, out, depth + 1);
-            }
-        }
-        out.push_str("</dict>\n");
-    } else {
-        out.push_str("<string></string>\n");
-    }
-}
-
-fn serialize_plist_xml(root: *const c_void) -> String {
-    let mut out = String::from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n",
-    );
-    write_objc_plist_xml(root, &mut out, 0);
-    out.push_str("</plist>\n");
-    out
-}
-
-extern "C" fn dict_write_to_url_err(
-    obj: *const c_void,
-    _sel: *const c_char,
-    url: *const c_void,
-    err_out: *mut *mut c_void,
-) -> bool {
-    if !err_out.is_null() {
-        unsafe { *err_out = std::ptr::null_mut(); }
-    }
-    let Some(path) = crate::url_date::nsurl_to_path(url) else {
-        if !err_out.is_null() {
-            unsafe { *err_out = crate::extras::nserror_new("NSCocoaErrorDomain", 512, "Invalid URL"); }
-        }
-        return false;
-    };
-    let xml = serialize_plist_xml(obj);
-    match std::fs::write(&path, xml.as_bytes()) {
-        Ok(()) => true,
-        Err(e) => {
-            if !err_out.is_null() {
-                unsafe { *err_out = crate::extras::nserror_new("NSCocoaErrorDomain", 512, &e.to_string()); }
-            }
-            false
-        }
-    }
-}
-
-extern "C" fn dict_write_to_file_atomic(
-    obj: *const c_void,
-    _sel: *const c_char,
-    path_obj: *const c_void,
-    _atomic: bool,
-) -> bool {
-    let Some(path) = nsstring_to_string(path_obj) else { return false };
-    std::fs::write(&path, serialize_plist_xml(obj).as_bytes()).is_ok()
-}
-
 extern "C" fn dict_value_for_key_path(
     obj: *const c_void,
     _sel: *const c_char,
@@ -1079,7 +909,6 @@ pub fn register_collection_classes() {
     let arr = define_class::<ArrayPayload>("NSArray", std::ptr::null());
     add_class_method(arr, "array", arr_cls_empty as *const c_void);
     add_class_method(arr, "arrayWithObject:", arr_cls_with_obj as *const c_void);
-    add_class_method(arr, "arrayWithObjects:", arr_cls_with_objects as *const c_void);
     add_class_method(arr, "arrayWithObjects:count:", arr_cls_with_objs_count as *const c_void);
     add_class_method(arr, "arrayWithArray:", arr_cls_with_array as *const c_void);
     add_class_method(arr, "arrayWithContentsOfFile:", arr_cls_with_file as *const c_void);
@@ -1099,7 +928,7 @@ pub fn register_collection_classes() {
     add_method(arr, "arrayByAddingObject:", arr_adding_object as *const c_void);
     add_method(arr, "arrayByAddingObjectsFromArray:", arr_adding_objects_from_array as *const c_void);
     add_method(arr, "enumerateObjectsUsingBlock:", arr_enumerate_block as *const c_void);
-    add_method(arr, "mutableCopy", arr_mutable_copy as *const c_void);
+    add_method(arr, "mutableCopyWithZone:", arr_mutable_copy as *const c_void);
     add_method(arr, "countByEnumeratingWithState:objects:count:", arr_fast_enum as *const c_void);
     let _ = NS_ARRAY_CLS.set(arr as usize);
 
@@ -1131,13 +960,11 @@ pub fn register_collection_classes() {
     add_method(dict, "objectForKeyedSubscript:", dict_object_for_key as *const c_void);
     add_method(dict, "valueForKey:", dict_object_for_key as *const c_void);
     add_method(dict, "valueForKeyPath:", dict_value_for_key_path as *const c_void);
-    add_method(dict, "writeToURL:error:", dict_write_to_url_err as *const c_void);
-    add_method(dict, "writeToFile:atomically:", dict_write_to_file_atomic as *const c_void);
     add_method(dict, "allKeys", dict_all_keys as *const c_void);
     add_method(dict, "allValues", dict_all_values as *const c_void);
     add_method(dict, "enumerateKeysAndObjectsUsingBlock:", dict_enumerate_keys_and_objects as *const c_void);
     add_method(dict, "enumerateKeysAndObjectsWithOptions:usingBlock:", dict_enumerate_keys_and_objects_opts as *const c_void);
-    add_method(dict, "mutableCopy", dict_mutable_copy as *const c_void);
+    add_method(dict, "mutableCopyWithZone:", dict_mutable_copy as *const c_void);
     add_method(dict, "countByEnumeratingWithState:objects:count:", dict_fast_enum as *const c_void);
     let _ = NS_DICT_CLS.set(dict as usize);
 
@@ -1157,7 +984,6 @@ pub fn register_collection_classes() {
     let set = define_class::<ArrayPayload>("NSSet", std::ptr::null());
     add_class_method(set, "set", arr_cls_empty as *const c_void);
     add_class_method(set, "setWithObject:", set_cls_with_obj as *const c_void);
-    add_class_method(set, "setWithObjects:", set_cls_with_objects as *const c_void);
     add_class_method(set, "setWithObjects:count:", set_cls_with_objs_count as *const c_void);
     add_class_method(set, "setWithArray:", set_cls_with_array as *const c_void);
     add_method(set, "init", arr_init as *const c_void);
@@ -1167,7 +993,8 @@ pub fn register_collection_classes() {
     add_method(set, "member:", set_member as *const c_void);
     add_method(set, "allObjects", set_all_objects as *const c_void);
     add_method(set, "enumerateObjectsUsingBlock:", set_enumerate_block as *const c_void);
-    add_method(set, "mutableCopy", set_mutable_copy as *const c_void);
+    add_method(set, "copyWithZone:", set_copy as *const c_void);
+    add_method(set, "mutableCopyWithZone:", set_mutable_copy as *const c_void);
     add_method(set, "countByEnumeratingWithState:objects:count:", arr_fast_enum as *const c_void);
     let _ = NS_SET_CLS.set(set as usize);
 

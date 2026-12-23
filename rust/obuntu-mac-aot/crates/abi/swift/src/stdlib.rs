@@ -1331,7 +1331,6 @@ pub fn register_stdlib_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_$ss10SetAlgebraPyxqd__ncSTRd__7ElementQyd__ACRtzlufCTj", crate::swift_entry_addr!(swiftcc_set_algebra_init_seq)),
         ("_$ss10SetAlgebraPxycfCTj", crate::swift_entry_addr!(swiftcc_set_algebra_init_seq)),
         ("_$ss10SetAlgebraPsE12arrayLiteralx7ElementQzd_tcfC", crate::swift_entry_addr!(swiftcc_set_algebra_init_seq)),
-        ("_$sSo8NSObjectCs7CVarArg10ObjectiveCMc", st.p_hashable as usize),
         // ObjectiveC.Selector & ObjectiveC.ObjCBool
         ("_$s10ObjectiveC8SelectorVMa", ma_selector as *const () as usize),
         ("_$s10ObjectiveC8SelectorVMn", st.t_selector.desc as usize),

@@ -43,7 +43,7 @@ fn ns_null() -> *mut c_void {
 }
 
 /// Projects the payload of an opaque existential container to `(value_ptr, dynamic_meta)`.
-fn project_opaque_existential(container: *const c_void) -> Option<(*const c_void, *const c_void)> {
+pub fn project_opaque_existential(container: *const c_void) -> Option<(*const c_void, *const c_void)> {
     let words = container as *const usize;
     let dyn_meta = unsafe { *words.add(3) } as *const c_void;
     if !is_valid_user_ptr(dyn_meta as usize, 8) {

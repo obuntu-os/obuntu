@@ -669,16 +669,6 @@ extern "C" fn body_sp_write_to_url(f: &mut SwiftFrame) {
 
 extern "C" fn body_sp_enumerate_noop(_f: &mut SwiftFrame) {}
 
-extern "C" fn body_str_format(f: &mut SwiftFrame) {
-    let fmt = SwiftString {
-        count_and_flags: f.arg(0),
-        object: f.arg(1),
-    }
-    .to_utf8_string();
-    let sw = SwiftString::from_bytes(fmt.as_bytes());
-    f.ret2(sw.count_and_flags, sw.object);
-}
-
 extern "C" fn body_str_force_bridge(f: &mut SwiftFrame) {
     init_foundation_classes();
     let ns = f.arg(0) as *const c_void;
@@ -977,8 +967,6 @@ crate::swift_entry!(obuntu_aot_sp_cstring, body_sp_c_string);
 crate::swift_entry!(obuntu_aot_sp_write_url, body_sp_write_to_url);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_sp_enum_noop, body_sp_enumerate_noop);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_str_format, body_str_format);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_str_force_bridge, body_str_force_bridge);
 #[cfg(target_arch = "x86_64")]
@@ -1433,8 +1421,6 @@ pub fn register_string_overlay_symbols(syms: &mut HashMap<&'static str, usize>) 
         ("_$sSS10FoundationE10contentsOf8encodingSSAA3URLVh_SSAAE8EncodingVtKcfC", crate::swift_entry_addr!(obuntu_aot_str_init_url)),
         ("_$sSS10FoundationE14utf16CodeUnits5countSSSPys6UInt16VG_SitcfC", crate::swift_entry_addr!(obuntu_aot_str_init_utf16)),
         ("_$sSS10FoundationE5bytes8encodingSSSgxh_SSAAE8EncodingVtcSTRzs5UInt8V7ElementRtzlufC", crate::swift_entry_addr!(obuntu_aot_str_init_data)),
-        ("_$sSS10FoundationE6format_S2Sh_s7CVarArg_pdtcfC", crate::swift_entry_addr!(obuntu_aot_str_format)),
-        ("_$sSS10FoundationE25localizedStringWithFormatyS2S_s7CVarArg_pdtFZ", crate::swift_entry_addr!(obuntu_aot_str_format)),
         ("_$sSS10FoundationE26_forceBridgeFromObjectiveC_6resultySo8NSStringC_SSSgztFZ", crate::swift_entry_addr!(obuntu_aot_str_force_bridge)),
         ("_$sSS10FoundationE34_conditionallyBridgeFromObjectiveC_6resultSbSo8NSStringC_SSSgztFZ", crate::swift_entry_addr!(obuntu_aot_str_force_bridge)),
         ("_$sSS10FoundationE11_charactersSSAA16AttributedStringV13CharacterViewV_tcfC", crate::swift_entry_addr!(obuntu_aot_str_attr_chars)),

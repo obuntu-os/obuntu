@@ -197,6 +197,8 @@ fn put(node: &Node, v: Result<Value, f64>) -> Result<(), Thrown> {
     }
 }
 fn prim_index(ty: u64) -> Option<usize> {
+    // `CGFloat` is written as the double it is.
+    let ty = if is(ty, "12CoreGraphics7CGFloatV") { prim_type(2) } else { ty };
     (0..PRIMS.len()).find(|&n| prim_type(n) == ty)
 }
 /// The integer words before the key, or the witness table's `Self`, in calls about primitive `n`.
@@ -386,6 +388,16 @@ fn standard(node: &Node, value: u64, ty: u64) -> Option<Result<(), Thrown>> {
         let d = crate::data_overlay::SwiftData { w0: rd64(value), w1: rd64(value + 8) }.to_vec();
         node.cell.set(if node.settings.is_plist { Value::Data(d) } else { Value::String(crate::data_overlay::base64(&d)) });
         Ok(())
+    } else if let Some(pairs) = protocols::geometry(ty) {
+        let pair = |node: &Node, at: u64| {
+            node.make_array();
+            (0..2).try_for_each(|i| encode_into(&node.next(), at + 8 * i, prim_type(2), 0))
+        };
+        if pairs == 1 {
+            return Some(pair(node, value));
+        }
+        node.make_array();
+        (0..pairs).try_for_each(|i| pair(&node.next(), value + 16 * i))
     } else {
         return None;
     })
@@ -783,7 +795,7 @@ pub fn define_conformances() {
         crate::conformance::define(d as u64, p, Some(parts), encode);
     }
     crate::conformance::define(st.t_optional.desc as u64, p, Some(wrapped), encode);
-    for name in ["10Foundation4DateV", "10Foundation3URLV", "10Foundation4UUIDV", "10Foundation4DataV"] {
+    for name in protocols::FOUNDATION {
         if let Some(t) = metadata::lookup_known_mangled_type(name) {
             crate::conformance::define(descriptor_of(t as u64), p, None, encode);
         }
@@ -829,8 +841,15 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     // An optional is passed by address, with its own type.
     add("_$sSqsSERzlE6encode2toys7Encoder_p_tKF".into(), crate::swift_entry_addr!(obuntu_codable_standard_encode));
     let p = encodable().descriptor;
-    for (t, _) in PRIMS.iter().filter(|(t, _)| t.starts_with('S')) {
+    for (t, _) in PRIMS {
         add(format!("_$s{t}SEsWP"), conforms(known_type(t), p) as usize);
+    }
+    for t in protocols::FOUNDATION {
+        add(format!("_$s{t}SEAAMc"), crate::conformance::define(descriptor_of(known_type(t)), p, None, |_| Vec::new()) as usize);
+    }
+    for (name, mangled) in protocols::GEOMETRY {
+        let d = crate::conformance::define_for_c_type(name, p, |_| vec![(1, crate::swift_entry_addr!(obuntu_codable_standard_encode) as u64)]);
+        add(format!("_$s{mangled}SE12CoreGraphicsMc"), d as usize);
     }
     let st = stdlib_types();
     let conformance = |d: u64| crate::conformance::define(d, p, None, |_| Vec::new()) as usize;

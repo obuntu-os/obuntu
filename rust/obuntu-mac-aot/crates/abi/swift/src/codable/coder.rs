@@ -206,8 +206,25 @@ extern "C" fn decode_json(f: &mut SwiftFrame) {
         decode::Settings { dates: o.dates, keys: o.keys, user_info: unsafe { *c.user_info.get() }, is_plist: false }
     };
     let document = value::parse(&data).map_err(|e| corrupted(&format!("The given data was not valid JSON. {e}")));
-    f.error = document.and_then(|d| decode::decode_document(d, settings, f.arg(3), f.arg(4), f.indirect)).err().unwrap_or(0);
+    match document.and_then(|d| decode::decode_document(d, settings, f.arg(3), f.arg(4), f.indirect)) {
+        Ok(()) => f.error = 0,
+        Err(e) => throw(f, e),
+    }
 }
+/// `OBUNTU_MAC_TRACE_CODABLE=1` lists what could not be encoded or decoded: apps often go on
+/// without a word.
+fn throw(f: &mut SwiftFrame, error: u64) {
+    static TRACE: OnceLock<bool> = OnceLock::new();
+    if *TRACE.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_CODABLE").is_some()) {
+        let mut scratch = std::ptr::null_mut();
+        let mut value = crate::stdlib::ErrorValueResult { value: std::ptr::null_mut(), type_meta: std::ptr::null(), witness_table: std::ptr::null() };
+        crate::stdlib::swift_getErrorValue(error as *mut c_void, &mut scratch, &mut value);
+        let what = crate::protocols::describe_value(value.value as u64, value.type_meta as u64, true);
+        eprintln!("[codable] {what}");
+    }
+    f.error = error;
+}
+
 /// `encode(_:)`: `(value, T, T: Encodable)`.
 extern "C" fn encode_json(f: &mut SwiftFrame) {
     let c = coder(f.self_);
@@ -218,7 +235,7 @@ extern "C" fn encode_json(f: &mut SwiftFrame) {
     let format = Format { pretty: bits & PRETTY != 0, sorted: bits & SORTED != 0, plain_slashes: bits & PLAIN_SLASHES != 0 };
     match encode::encode_document(f.arg(0), f.arg(1), f.arg(2), settings) {
         Ok(v) => give_data(f, value::write(&v, format).as_bytes()),
-        Err(e) => f.error = e,
+        Err(e) => throw(f, e),
     }
 }
 fn give_data(f: &mut SwiftFrame, bytes: &[u8]) {
@@ -234,6 +251,8 @@ fn from_plist(p: PlistValue) -> Value {
         PlistValue::Real(r) => Value::Number(r.to_string()),
         PlistValue::Bool(b) => Value::Bool(b),
         PlistValue::Data(d) => Value::Data(d),
+        PlistValue::Date(d) => Value::Date(d),
+        PlistValue::Uid(u) => Value::Object(vec![("CF$UID".into(), Value::Number(u.to_string()))].into_iter().collect()),
         PlistValue::Array(a) => Value::Array(a.into_iter().map(from_plist).collect()),
         PlistValue::Dict(d) => Value::Object(d.into_iter().map(|(k, v)| (k, from_plist(v))).collect()),
     }
@@ -243,7 +262,10 @@ extern "C" fn decode_plist(f: &mut SwiftFrame) {
     let data = SwiftData { w0: f.arg(1), w1: f.arg(2) }.to_vec();
     let settings = decode::Settings { user_info: unsafe { *c.user_info.get() }, is_plist: true, ..Default::default() };
     let document = obuntu_macho::plist::parse_plist(&data).map(from_plist).map_err(|_| corrupted("The given data was not a valid property list."));
-    f.error = document.and_then(|d| decode::decode_document(d, settings, f.arg(3), f.arg(4), f.indirect)).err().unwrap_or(0);
+    match document.and_then(|d| decode::decode_document(d, settings, f.arg(3), f.arg(4), f.indirect)) {
+        Ok(()) => f.error = 0,
+        Err(e) => throw(f, e),
+    }
 }
 
 fn xml_text(s: &str) -> String {
@@ -289,7 +311,7 @@ extern "C" fn encode_plist(f: &mut SwiftFrame) {
             out.push_str("</plist>\n");
             give_data(f, out.as_bytes());
         }
-        Err(e) => f.error = e,
+        Err(e) => throw(f, e),
     }
 }
 

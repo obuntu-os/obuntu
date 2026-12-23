@@ -191,6 +191,13 @@ extern "C" fn num_is_equal(obj: *const c_void, _sel: *const c_char, other: *cons
 #[derive(Default)]
 pub struct DataPayload(pub Mutex<Vec<u8>>);
 
+extern "C" fn data_copy(obj: *const c_void, _: *const c_char) -> *mut c_void {
+    nsdata_from_bytes(&nsdata_to_vec(obj).unwrap_or_default())
+}
+extern "C" fn data_mutable_copy(obj: *const c_void, _: *const c_char) -> *mut c_void {
+    alloc_with_payload(crate::payload::get_class("NSMutableData"), DataPayload(Mutex::new(nsdata_to_vec(obj).unwrap_or_default())))
+}
+
 pub fn nsdata_from_bytes(bytes: &[u8]) -> *mut c_void {
     alloc_with_payload(ns_data_class(), DataPayload(Mutex::new(bytes.to_vec())))
 }
@@ -470,6 +477,8 @@ pub fn register_value_classes() {
     add_method(data, "writeToFile:atomically:", data_write_to_file as *const c_void);
     let _ = NS_DATA_CLS.set(data as usize);
 
+    add_method(data, "copyWithZone:", data_copy as *const c_void);
+    add_method(data, "mutableCopyWithZone:", data_mutable_copy as *const c_void);
     let mdata = define_class::<DataPayload>("NSMutableData", data);
     add_class_method(mdata, "dataWithLength:", data_cls_with_length as *const c_void);
     add_class_method(mdata, "dataWithCapacity:", data_cls_empty as *const c_void);

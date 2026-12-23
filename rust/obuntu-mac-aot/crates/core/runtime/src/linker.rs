@@ -2196,6 +2196,7 @@ fn invoke_host_c_from_arm64(c: &mut Arm64Context, fn_addr: usize, symbol: &str) 
             let prev_fp = obuntu_abi_objc::dispatch::msg_fp_args();
             let prev_rect = obuntu_abi_objc::dispatch::msg_rect_arg();
             obuntu_abi_objc::dispatch::set_app_msg_fp_and_rect(fp, fp);
+            let prev_unnamed = obuntu_abi_objc::variadic::set_arm64_message_stack(c.x[31] as usize);
             let sel_name = if c.x[1] >= 0x1000 {
                 unsafe { std::ffi::CStr::from_ptr(c.x[1] as *const c_char).to_str().unwrap_or("") }
             } else {
@@ -2254,6 +2255,7 @@ fn invoke_host_c_from_arm64(c: &mut Arm64Context, fn_addr: usize, symbol: &str) 
                 let f: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(target_fn) };
                 c.x[0] = f(c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5]);
             }
+            obuntu_abi_objc::variadic::set_arm64_message_stack(prev_unnamed);
             obuntu_abi_objc::dispatch::set_msg_fp_and_rect(prev_fp, prev_rect);
             return;
         }

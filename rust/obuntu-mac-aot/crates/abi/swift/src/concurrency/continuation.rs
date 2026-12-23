@@ -72,9 +72,11 @@ fn await_continuation(ctx: u64) {
     }
     resume_with(rd64(ctx + RESUME), ctx, 0);
 }
-// swift_continuation_await(context); the context is the async one
+// swift_continuation_await(context): an ordinary argument. The async context register holds
+// the context of the function that awaits, which is another one when it is on that
+// function's stack or inside its context.
 extern "C" fn body_await(f: &mut SwiftFrame) {
-    await_continuation(f.async_ctx);
+    await_continuation(f.arg(0));
 }
 crate::swift_entry!(obuntu_aot_continuation_await, body_await);
 

@@ -2045,7 +2045,6 @@ pub fn init_metal_objc_classes() -> &'static [(&'static str, usize, usize)] {
                         add_m(c, "setCpuCacheMode:", td_set_cpu);
                         add_m(c, "hazardTrackingMode", td_hazard);
                         add_m(c, "setHazardTrackingMode:", td_set_hazard);
-                        add_m(c, "copy", td_copy);
                         add_m(c, "copyWithZone:", td_copy);
                     }
                     "MTLVertexDescriptor" => {

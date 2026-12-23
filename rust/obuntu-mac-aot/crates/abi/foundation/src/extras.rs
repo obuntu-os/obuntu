@@ -7,7 +7,7 @@ use crate::payload::{
     add_class_method, add_method, alloc_with_payload, define_class, payload_init_if_null,
     payload_ref, pin_immortal,
 };
-use crate::strings::{format_nsstring, nsstring_from_str, nsstring_to_string};
+use crate::strings::{nsstring_from_str, nsstring_to_string};
 use crate::url_date::{nsdate_from_unix_secs, nsdate_to_unix_secs};
 use obuntu_abi_objc::runtime::{objc_opt_isKindOfClass, objc_release, objc_retain, ObjcClass};
 use obuntu_abi_objc::selector::sel_getName;
@@ -203,20 +203,12 @@ extern "C" fn exc_init(
     obj
 }
 
-extern "C-unwind" fn exc_cls_raise_fmt(
-    _cls: *const ObjcClass,
-    _sel: *const c_char,
-    name: *const c_void,
-    fmt: *const c_void,
-    a0: usize,
-    a1: usize,
-) {
-    let n = nsstring_to_string(name).unwrap_or_else(|| "NSGenericException".into());
-    let r = format_nsstring(fmt, &[a0, a1]);
+/// Throws a new `NSException`.
+pub(crate) fn raise(name: &str, reason: &str) {
     if std::env::var_os("OBUNTU_MAC_TRACE_CRASH").is_some() {
-        eprintln!("[NSException] {n}: {r}");
+        eprintln!("[NSException] {name}: {reason}");
     }
-    let exc = nsexception_new(&n, &r, std::ptr::null_mut());
+    let exc = nsexception_new(name, reason, std::ptr::null_mut());
     objc_exception_throw(exc);
     objc_release(exc);
 }
@@ -1092,7 +1084,6 @@ pub fn register_extra_classes() {
 
     let exc = define_class::<Mutex<ExceptionData>>("NSException", std::ptr::null());
     add_class_method(exc, "exceptionWithName:reason:userInfo:", exc_cls_create as *const c_void);
-    add_class_method(exc, "raise:format:", exc_cls_raise_fmt as *const c_void);
     add_method(exc, "initWithName:reason:userInfo:", exc_init as *const c_void);
     add_method(exc, "name", exc_name as *const c_void);
     add_method(exc, "reason", exc_reason as *const c_void);

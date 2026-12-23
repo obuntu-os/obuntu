@@ -880,27 +880,6 @@ extern "C" fn ws_notif_center(_: *mut c_void, _: *const c_char, _: usize, _: usi
 extern "C" fn ws_bool_no(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     std::ptr::null_mut()
 }
-extern "C" fn ws_url_for_bundle_id(_: *mut c_void, _: *const c_char, bid: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let want = extract_string(bid as *const c_void);
-    if want.is_empty() {
-        return std::ptr::null_mut();
-    }
-    let bundle_cls = objc_getClass(b"NSBundle\0".as_ptr() as *const c_char);
-    if !bundle_cls.is_null() {
-        let main_b = objc_msgSend(bundle_cls as *mut c_void, intern_sel("mainBundle"), 0, 0, 0, 0);
-        if !main_b.is_null() {
-            let cur_id = extract_string(objc_msgSend(main_b, intern_sel("bundleIdentifier"), 0, 0, 0, 0));
-            if !cur_id.is_empty() && cur_id == want {
-                return objc_msgSend(main_b, intern_sel("bundleURL"), 0, 0, 0, 0);
-            }
-        }
-    }
-    std::ptr::null_mut()
-}
-extern "C" fn ws_url_for_open_url(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    std::ptr::null_mut()
-}
-
 // --- NSAppearance ---
 
 #[repr(C)]
@@ -1407,10 +1386,6 @@ pub fn register_extra_classes(
     let workspace = reg_class("NSWorkspace", ns_obj);
     add_class_method(workspace, "sharedWorkspace", ws_shared as *const c_void);
     add_method(workspace, "notificationCenter", ws_notif_center as *const c_void);
-    add_method(workspace, "openURL:", noop_method as *const c_void);
-    add_method(workspace, "openFile:", noop_method as *const c_void);
-    add_method(workspace, "URLForApplicationWithBundleIdentifier:", ws_url_for_bundle_id as *const c_void);
-    add_method(workspace, "URLForApplicationToOpenURL:", ws_url_for_open_url as *const c_void);
     add_method(workspace, "accessibilityDisplayShouldIncreaseContrast", ws_bool_no as *const c_void);
     add_method(workspace, "accessibilityDisplayShouldReduceTransparency", ws_bool_no as *const c_void);
     add_method(workspace, "accessibilityDisplayShouldInvertColors", ws_bool_no as *const c_void);

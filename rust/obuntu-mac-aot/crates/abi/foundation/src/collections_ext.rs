@@ -210,15 +210,6 @@ extern "C" fn arr_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsarray_from_vec(items(obj))
 }
 
-extern "C" fn arr_description(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
-    let parts: Vec<String> = items(obj)
-        .into_iter()
-        .map(|o| nsstring_to_string(objc_msgSend(o, intern_sel("description"), 0, 0, 0, 0)).unwrap_or_default())
-        .map(|s| format!("    {s}"))
-        .collect();
-    autoreleased(nsstring_from_str(&format!("(\n{}\n)", parts.join(",\n"))))
-}
-
 extern "C" fn arr_enumerate_options(obj: *const c_void, _sel: *const c_char, opts: usize, block: *mut c_void) {
     let mut v: Vec<(usize, *mut c_void)> = items(obj).into_iter().enumerate().collect();
     if opts & 2 != 0 {
@@ -375,11 +366,6 @@ extern "C" fn dict_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void 
     nsdict_from_pairs(pairs(obj))
 }
 
-extern "C" fn dict_write_to_url(obj: *const c_void, _sel: *const c_char, url: *const c_void, atomic: bool) -> bool {
-    let path = objc_msgSend(url as *mut c_void, intern_sel("path"), 0, 0, 0, 0);
-    objc_msgSend(obj as *mut c_void, intern_sel("writeToFile:atomically:"), path as usize, atomic as usize, 0, 0) as usize & 0xff != 0
-}
-
 // --- NSSet ---
 
 extern "C" fn set_any_object(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
@@ -407,10 +393,7 @@ pub fn register() {
     add_method(arr, "indexOfObjectIdenticalTo:", arr_index_identical as *const c_void);
     add_method(arr, "indexOfObject:inSortedRange:options:usingComparator:", arr_index_sorted as *const c_void);
     add_method(arr, "isEqualToArray:", arr_is_equal_array as *const c_void);
-    add_method(arr, "copy", arr_copy as *const c_void);
     add_method(arr, "copyWithZone:", arr_copy as *const c_void);
-    add_method(arr, "description", arr_description as *const c_void);
-    add_method(arr, "debugDescription", arr_description as *const c_void);
     add_method(arr, "enumerateObjectsWithOptions:usingBlock:", arr_enumerate_options as *const c_void);
 
     add_method(marr, "initWithCapacity:", marr_init_capacity as *const c_void);
@@ -429,9 +412,7 @@ pub fn register() {
     add_method(dict, "initWithDictionary:", dict_init_with_dict as *const c_void);
     add_class_method(dict, "dictionaryWithDictionary:", dict_cls_with_dict as *const c_void);
     add_method(dict, "isEqualToDictionary:", dict_is_equal_dict as *const c_void);
-    add_method(dict, "copy", dict_copy as *const c_void);
     add_method(dict, "copyWithZone:", dict_copy as *const c_void);
-    add_method(dict, "writeToURL:atomically:", dict_write_to_url as *const c_void);
     if !mdict.is_null() {
         add_method(mdict, "initWithCapacity:", dict_init_capacity as *const c_void);
     }

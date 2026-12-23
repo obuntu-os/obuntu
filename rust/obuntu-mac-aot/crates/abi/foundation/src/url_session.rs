@@ -835,9 +835,7 @@ pub fn register() {
     add_method(req, "initWithURL:cachePolicy:timeoutInterval:", req_init_url_policy as *const c_void);
     add_method(req, "HTTPMethod", req_method as *const c_void);
     add_method(req, "valueForHTTPHeaderField:", req_value_for_header as *const c_void);
-    add_method(req, "copy", req_copy as *const c_void);
     add_method(req, "copyWithZone:", req_copy as *const c_void);
-    add_method(req, "mutableCopy", req_mutable_copy as *const c_void);
     add_method(req, "mutableCopyWithZone:", req_mutable_copy as *const c_void);
     properties(req, Kind::Copy, &["URL", "HTTPBody", "allHTTPHeaderFields", "mainDocumentURL"]);
     properties(req, Kind::Strong, &["HTTPBodyStream"]);
@@ -859,7 +857,6 @@ pub fn register() {
     add_class_method(cfg, "ephemeralSessionConfiguration", cfg_default as *const c_void);
     add_class_method(cfg, "backgroundSessionConfigurationWithIdentifier:", cfg_background as *const c_void);
     add_class_method(cfg, "backgroundSessionConfiguration:", cfg_background as *const c_void);
-    add_method(cfg, "copy", cfg_copy as *const c_void);
     add_method(cfg, "copyWithZone:", cfg_copy as *const c_void);
     for &k in CONFIG_OBJ_KEYS {
         property(cfg, k, Kind::Copy, None, 0);

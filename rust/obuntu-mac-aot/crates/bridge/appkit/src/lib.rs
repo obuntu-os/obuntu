@@ -20,6 +20,7 @@ pub mod storyboard;
 pub mod views;
 pub mod window;
 mod window_order;
+mod workspace;
 
 use obuntu_abi_objc::runtime::{objc_getClass, object_getClass, ObjcClass};
 use std::collections::HashMap;

@@ -50,6 +50,8 @@ pub mod value_witness;
 pub mod widgetkit;
 pub mod protocol_table;
 pub mod std_protocols;
+pub mod format_style;
+pub mod var_args;
 pub mod printing;
 pub mod url_request;
 pub mod sequence_algorithms;
@@ -223,6 +225,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
 
     stdlib::register_stdlib_symbols(syms);
     std_protocols::register_symbols(syms);
+    var_args::register_symbols(syms);
+    format_style::register_symbols(syms);
     printing::register_symbols(syms);
     sequence_algorithms::register_symbols(syms);
     concurrency::register_symbols(syms);

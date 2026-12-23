@@ -541,7 +541,7 @@ pub extern "C" fn cf_equal(cf1: *const c_void, cf2: *const c_void) -> bool {
     }
 }
 
-pub(crate) fn new_cf_string_from_str(s: &str) -> *mut c_void {
+pub fn new_cf_string_from_str(s: &str) -> *mut c_void {
     let clean = s.replace('\0', "");
     let cstr = CString::new(clean).unwrap_or_else(|_| CString::new("").unwrap());
     cf_string_create_with_cstr(std::ptr::null(), cstr.as_ptr(), 0x0800_0100)

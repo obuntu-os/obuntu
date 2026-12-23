@@ -113,48 +113,9 @@ impl Default for Dict {
     }
 }
 
-fn base64(text: &[u8]) -> Vec<u8> {
-    let (mut out, mut bits, mut count) = (Vec::with_capacity(text.len() * 3 / 4), 0u32, 0);
-    for &c in text {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => continue,
-        };
-        bits = (bits << 6) | v as u32;
-        count += 6;
-        if count >= 8 {
-            count -= 8;
-            out.push((bits >> count) as u8);
-        }
-    }
-    out
-}
-
-fn decode_data(value: &mut PlistValue) {
-    match value {
-        PlistValue::Data(d) => *d = base64(d),
-        PlistValue::Array(items) => items.iter_mut().for_each(decode_data),
-        PlistValue::Dict(entries) => entries.values_mut().for_each(decode_data),
-        _ => {}
-    }
-}
-
-/// An XML or binary property list with its `<data>` decoded. The XML reader this crate uses
-/// has returned the base64 text as it stood; a probe tells whether it still does.
+/// An XML or binary property list.
 pub fn parse_plist(bytes: &[u8]) -> Option<PlistValue> {
-    let mut value = obuntu_macho::plist::parse_plist(bytes).ok()?;
-    static RAW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let raw = *RAW.get_or_init(|| {
-        matches!(obuntu_macho::plist::parse_plist(b"<plist><data>AAAA</data></plist>"), Ok(PlistValue::Data(d)) if d == b"AAAA")
-    });
-    if raw && !bytes.starts_with(b"bplist00") {
-        decode_data(&mut value);
-    }
-    Some(value)
+    obuntu_macho::plist::parse_plist(bytes).ok()
 }
 
 /// A property list as CoreFoundation objects.
@@ -165,6 +126,8 @@ pub fn plist(value: &PlistValue) -> CFRef {
         PlistValue::Real(f) => cf::cf_number_create(std::ptr::null(), 6, f as *const f64 as CFRef),
         PlistValue::Bool(b) => boolean(*b),
         PlistValue::Data(d) => data(d),
+        PlistValue::Date(d) => obuntu_abi_darwin::cf_fd::cf_date_create(std::ptr::null(), *d) as CFRef,
+        PlistValue::Uid(u) => number(*u as i64),
         PlistValue::Array(items) => array_owned(items.iter().map(plist).collect()),
         PlistValue::Dict(entries) => {
             let dict = Dict::new();

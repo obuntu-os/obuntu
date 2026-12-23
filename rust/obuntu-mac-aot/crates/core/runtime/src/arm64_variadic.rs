@@ -46,6 +46,7 @@ const FORMAT_VARIADICS: &[(&str, usize, &str)] = &[
     ("_warnx", 1, "_vwarnx"),
     ("_err", 2, "_verr"),
     ("_errx", 2, "_verrx"),
+    ("_NSLog", 1, "_NSLogv"),
     ("_CFStringCreateWithFormat", 3, "_CFStringCreateWithFormatAndArguments"),
     ("_CFStringAppendFormat", 3, "_CFStringAppendFormatAndArguments"),
 ];
@@ -72,6 +73,7 @@ const VA_LIST_FUNCTIONS: &[(&str, usize)] = &[
     ("_vwarnx", 1),
     ("_verr", 2),
     ("_verrx", 2),
+    ("_NSLogv", 1),
     ("_CFStringCreateWithFormatAndArguments", 3),
     ("_CFStringAppendFormatAndArguments", 3),
 ];

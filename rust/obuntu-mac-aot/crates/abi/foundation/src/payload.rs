@@ -240,11 +240,3 @@ pub fn objc_objects_equal(lhs: *mut c_void, rhs: *mut c_void) -> bool {
     (objc_msgSend(lhs, eq_sel, rhs as usize, 0, 0, 0) as usize & 0xff) != 0
 }
 
-pub extern "C" fn ns_log(fmt: *mut c_void, a0: usize, a1: usize, a2: usize, a3: usize) {
-    if fmt.is_null() {
-        eprintln!("[NSLog] (null)");
-        return;
-    }
-    let formatted = crate::strings::format_nsstring(fmt, &[a0, a1, a2, a3]);
-    eprintln!("[NSLog] {formatted}");
-}

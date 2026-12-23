@@ -5,7 +5,7 @@ mod coder;
 mod dates;
 mod decode;
 mod encode;
-mod enums;
+pub mod enums;
 mod errors;
 mod path;
 pub mod protocols;

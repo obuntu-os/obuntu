@@ -540,7 +540,6 @@ pub fn register_url_components_classes() {
     add_method(uc, "URL", uc_url as *const c_void);
     add_method(uc, "string", uc_string as *const c_void);
     add_method(uc, "copyWithZone:", uc_copy as *const c_void);
-    add_method(uc, "copy", uc_copy as *const c_void);
     let pairs: &[(&str, *const c_void)] = &[
         ("scheme", uc_scheme as *const c_void),
         ("setScheme:", uc_set_scheme as *const c_void),

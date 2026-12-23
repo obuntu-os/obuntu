@@ -7,6 +7,8 @@ pub mod common_classes;
 pub mod extras;
 pub mod invocation;
 pub mod foundation_ext;
+mod equality;
+pub mod format;
 pub mod regex;
 pub mod geometry;
 pub mod http_client;
@@ -16,6 +18,7 @@ pub mod net_archive;
 pub mod nsobject_ext;
 pub mod operation;
 pub mod payload;
+mod property_list;
 pub mod props;
 pub mod services;
 pub mod string_constants;
@@ -27,6 +30,7 @@ pub mod url_date;
 pub mod url_session;
 pub mod user_activity;
 pub mod values;
+mod variadics;
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -53,6 +57,9 @@ pub fn init_foundation_classes() {
         user_activity::register();
         foundation_ext::register();
         url_session::register();
+        variadics::register();
+        equality::register();
+        property_list::register();
     });
 }
 
@@ -185,7 +192,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     let pointer_var = |obj: usize| Box::leak(Box::new(obj)) as *mut usize as usize;
     syms.insert("___NSArray0__", pointer_var(collections::ns_array0_singleton() as usize));
     syms.insert("___NSDictionary0__", pointer_var(collections::ns_dict0_singleton() as usize));
-    syms.insert("_NSLog", payload::ns_log as *const () as usize);
+    variadics::register_symbols(syms);
     syms.insert("_NSUserName", system::ns_user_name as *const () as usize);
     syms.insert("_NSFullUserName", system::ns_full_user_name as *const () as usize);
     syms.insert("_NSTemporaryDirectory", system::ns_temporary_directory as *const () as usize);
@@ -1572,14 +1579,17 @@ mod tests {
         assert!(url_date::nsurl_to_path(bare_obj).is_none());
         assert_eq!(url_date::nsurl_to_path(u).as_deref(), Some("/tmp/sketch.doc"));
 
-        // format_nsstring formats NSString, NSURL, NSDictionary, and NSError cleanly
-        let fmt = strings::nsstring_from_str("%@ | %@ | %@ | %@");
-        let formatted = strings::format_nsstring(fmt, &[s as usize, u as usize, d as usize, err as usize]);
+        // `%@` writes NSString, NSURL, NSDictionary, and NSError cleanly
+        let formatted = format::format(
+            "%@ | %@ | %@ | %@",
+            &mut obuntu_abi_objc::variadic::VaArgs::in_slots([s as u64, u as u64, d as u64, err as u64].as_ptr()),
+            None,
+        );
         assert!(formatted.contains("hello"));
         assert!(formatted.contains("/tmp/sketch.doc"));
         assert!(formatted.contains("SketchDomain error 7"));
 
-        for p in [s, u, k, v, d, dom, err, bare_obj, fmt] {
+        for p in [s, u, k, v, d, dom, err, bare_obj] {
             objc_release(p);
         }
     }

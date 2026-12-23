@@ -148,6 +148,30 @@ fn frontmost() -> Option<Record> {
     record_of(std::fs::read_to_string(folder().join("frontmost")).ok()?.parse().ok()?)
 }
 
+/// Where the running app with this bundle identifier is.
+pub(crate) fn bundle_path_of(id: &str) -> Option<PathBuf> {
+    let r = all_records().into_iter().find(|r| r.bundle_id == id)?;
+    (!r.bundle_path.is_empty()).then(|| r.bundle_path.into())
+}
+
+pub(crate) fn is_announced(pid: u32) -> bool {
+    record_of(pid).is_some()
+}
+
+/// The `NSRunningApplication` for a process this app started, called `name` unless it says
+/// who it is itself.
+pub(crate) fn application(pid: u32, name: &str) -> *mut c_void {
+    object_for(record_of(pid).unwrap_or_else(|| Record {
+        pid,
+        start: process_start(pid).unwrap_or(0),
+        launched: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()),
+        bundle_id: String::new(),
+        bundle_path: String::new(),
+        executable: String::new(),
+        name: name.to_owned(),
+    }))
+}
+
 /// The app each `NSRunningApplication` stands for. Asking about the same process again gives
 /// the same object, which goes on answering after the process ends.
 static OBJECTS: Mutex<Option<HashMap<usize, Record>>> = Mutex::new(None);

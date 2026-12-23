@@ -35,6 +35,20 @@ pub const PRIMS: [(&str, Prim); 14] = [
     ("s6UInt32V", Prim::Int(4, false)),
     ("s6UInt64V", Prim::Int(8, false)),
 ];
+/// Types outside the standard library that documents write as single values.
+pub const FOUNDATION: [&str; 5] = ["10Foundation4DateV", "10Foundation3URLV", "10Foundation4UUIDV", "10Foundation4DataV", "12CoreGraphics7CGFloatV"];
+/// C structs written as arrays: their names, and as symbols have them.
+pub const GEOMETRY: [(&str, &str); 4] = [("CGPoint", "So7CGPointV"), ("CGSize", "So6CGSizeV"), ("CGVector", "So8CGVectorV"), ("CGRect", "So6CGRectV")];
+
+/// How many pairs of doubles such a struct is: a rectangle is two, each an array of its own.
+pub fn geometry(ty: u64) -> Option<u64> {
+    if kind(ty) != metadata::KIND_STRUCT {
+        return None;
+    }
+    let name = crate::conformance::c_type_name(descriptor_of(ty))?;
+    GEOMETRY.iter().any(|(n, _)| *n == name).then(|| if name == "CGRect" { 2 } else { 1 })
+}
+
 /// Required too, but the standard library's own versions of these end the program.
 const WIDE: [&str; 2] = ["s6Int128V", "s7UInt128V"];
 

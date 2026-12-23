@@ -176,7 +176,7 @@ extern "C" fn app_icon_image(app: *mut c_void, _: *const c_char) -> *mut c_void 
         }
     }
     // A bundle without an icon shows the system's generic application icon.
-    if let Some(path) = generic_app_icon_path() {
+    if let Some(path) = theme_icon_path("application-x-executable") {
         let p = nsstring_from_str(&path);
         let img = send(send(image_cls, "alloc", 0), "initWithContentsOfFile:", p as usize);
         objc_release(p);
@@ -189,14 +189,14 @@ extern "C" fn app_icon_image(app: *mut c_void, _: *const c_char) -> *mut c_void 
     std::ptr::null_mut()
 }
 
-/// The desktop icon theme's generic executable icon (freedesktop icon naming), largest
-/// available rendition first.
-fn generic_app_icon_path() -> Option<String> {
+/// The desktop icon theme's icon `name` for an application, file type or folder (freedesktop
+/// icon naming), largest available rendition first.
+pub(crate) fn theme_icon_path(name: &str) -> Option<String> {
     let mut themes: Vec<String> = Vec::new();
     if let Ok(t) = std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "icon-theme"]).output() {
-        let name = String::from_utf8_lossy(&t.stdout).trim().trim_matches('\'').to_string();
-        if !name.is_empty() {
-            themes.push(name);
+        let theme = String::from_utf8_lossy(&t.stdout).trim().trim_matches('\'').to_string();
+        if !theme.is_empty() {
+            themes.push(theme);
         }
     }
     themes.extend(["Adwaita", "hicolor"].map(String::from));
@@ -208,9 +208,9 @@ fn generic_app_icon_path() -> Option<String> {
     for theme in &themes {
         for root in &roots {
             for size in ["512x512", "256x256", "scalable", "128x128", "96x96", "64x64", "48x48", "32x32", "16x16"] {
-                for ctx in ["apps", "mimetypes"] {
+                for ctx in ["apps", "mimetypes", "places"] {
                     for ext in ["png", "svg"] {
-                        let p = root.join(theme).join(size).join(ctx).join(format!("application-x-executable.{ext}"));
+                        let p = root.join(theme).join(size).join(ctx).join(format!("{name}.{ext}"));
                         if p.is_file() {
                             return Some(p.to_string_lossy().into_owned());
                         }
@@ -655,5 +655,6 @@ pub fn register() {
     let running = class("NSRunningApplication");
     add_method(running, "executableArchitecture", running_app_arch as *const c_void);
     crate::running_apps::register();
+    crate::workspace::register();
     crate::cursor::register();
 }

@@ -1,4 +1,4 @@
-//! Foundation `NSURL`, `NSURLComponents`, and `NSDate` classes.
+//! Foundation `NSURL` and `NSDate` classes.
 
 use crate::collections::{
     nsarray_to_vec, nsdict_from_pairs, nsdict_to_pairs, nsnumber_bool, nsnumber_int,
@@ -64,7 +64,6 @@ fn format_url_parts(u: &UrlData) -> String {
 }
 
 static NS_URL_CLS: OnceLock<usize> = OnceLock::new();
-static NS_URL_COMP_CLS: OnceLock<usize> = OnceLock::new();
 static NS_DATE_CLS: OnceLock<usize> = OnceLock::new();
 
 pub fn nsurl_from_string(s: &str) -> *mut c_void {
@@ -549,46 +548,17 @@ extern "C" fn url_resource_values_for_keys(
     dict
 }
 
-extern "C" fn urlcomp_with_str(cls: *const ObjcClass, _sel: *const c_char, s: *const c_void) -> *mut c_void {
-    alloc_with_payload(cls, Mutex::new(parse_url_string(&nsstring_to_string(s).unwrap_or_default())))
-}
-extern "C" fn urlcomp_get_scheme(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
-    nsstring_from_str(&unsafe { payload_ref::<Mutex<UrlData>>(obj) }.map(|m| m.lock().unwrap().scheme.clone()).unwrap_or_default())
-}
-extern "C" fn urlcomp_set_scheme(obj: *mut c_void, _sel: *const c_char, v: *const c_void) {
-    if let Some(m) = unsafe { payload_ref::<Mutex<UrlData>>(obj) } { m.lock().unwrap().scheme = nsstring_to_string(v).unwrap_or_default(); }
-}
-extern "C" fn urlcomp_get_host(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
-    nsstring_from_str(&unsafe { payload_ref::<Mutex<UrlData>>(obj) }.map(|m| m.lock().unwrap().host.clone()).unwrap_or_default())
-}
-extern "C" fn urlcomp_set_host(obj: *mut c_void, _sel: *const c_char, v: *const c_void) {
-    if let Some(m) = unsafe { payload_ref::<Mutex<UrlData>>(obj) } { m.lock().unwrap().host = nsstring_to_string(v).unwrap_or_default(); }
-}
-extern "C" fn urlcomp_get_path(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
-    nsstring_from_str(&unsafe { payload_ref::<Mutex<UrlData>>(obj) }.map(|m| m.lock().unwrap().path.clone()).unwrap_or_default())
-}
-extern "C" fn urlcomp_set_path(obj: *mut c_void, _sel: *const c_char, v: *const c_void) {
-    if let Some(m) = unsafe { payload_ref::<Mutex<UrlData>>(obj) } { m.lock().unwrap().path = nsstring_to_string(v).unwrap_or_default(); }
-}
-extern "C" fn urlcomp_get_query(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
-    nsstring_from_str(&unsafe { payload_ref::<Mutex<UrlData>>(obj) }.map(|m| m.lock().unwrap().query.clone()).unwrap_or_default())
-}
-extern "C" fn urlcomp_set_query(obj: *mut c_void, _sel: *const c_char, v: *const c_void) {
-    if let Some(m) = unsafe { payload_ref::<Mutex<UrlData>>(obj) } { m.lock().unwrap().query = nsstring_to_string(v).unwrap_or_default(); }
-}
-extern "C" fn urlcomp_to_url(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
-    let Some(m) = (unsafe { payload_ref::<Mutex<UrlData>>(obj) }) else { return std::ptr::null_mut() };
-    let mut u = m.lock().unwrap().clone();
-    u.raw = format_url_parts(&u);
-    alloc_with_payload(*NS_URL_CLS.get().unwrap() as *const ObjcClass, u)
-}
-
 fn now_unix_secs() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
 pub fn ns_date_class() -> *const ObjcClass {
     *NS_DATE_CLS.get().unwrap() as *const ObjcClass
+}
+
+/// The date this many seconds after the start of 2001.
+pub fn nsdate_from_reference(seconds: f64) -> *mut c_void {
+    alloc_with_payload(ns_date_class(), seconds)
 }
 
 pub fn nsdate_from_unix_secs(unix_secs: f64) -> *mut c_void {
@@ -671,19 +641,6 @@ pub fn register_url_date_classes() {
     add_method(url, "getResourceValue:forKey:error:", url_get_resource_value as *const c_void);
     add_method(url, "resourceValuesForKeys:error:", url_resource_values_for_keys as *const c_void);
     let _ = NS_URL_CLS.set(url as usize);
-
-    let comp = define_class::<Mutex<UrlData>>("NSURLComponents", std::ptr::null());
-    add_class_method(comp, "componentsWithString:", urlcomp_with_str as *const c_void);
-    add_method(comp, "scheme", urlcomp_get_scheme as *const c_void);
-    add_method(comp, "setScheme:", urlcomp_set_scheme as *const c_void);
-    add_method(comp, "host", urlcomp_get_host as *const c_void);
-    add_method(comp, "setHost:", urlcomp_set_host as *const c_void);
-    add_method(comp, "path", urlcomp_get_path as *const c_void);
-    add_method(comp, "setPath:", urlcomp_set_path as *const c_void);
-    add_method(comp, "query", urlcomp_get_query as *const c_void);
-    add_method(comp, "setQuery:", urlcomp_set_query as *const c_void);
-    add_method(comp, "URL", urlcomp_to_url as *const c_void);
-    let _ = NS_URL_COMP_CLS.set(comp as usize);
 
     let date = define_class::<f64>("NSDate", std::ptr::null());
     add_class_method(date, "date", date_now as *const c_void);

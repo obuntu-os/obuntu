@@ -15,6 +15,7 @@ pub mod protocol;
 pub mod runtime;
 pub mod selector;
 pub mod sync_eh;
+pub mod variadic;
 pub mod weak;
 
 use std::collections::HashMap;

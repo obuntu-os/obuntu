@@ -242,3 +242,16 @@ fn property_lists_go_there_and_back() {
     assert_eq!(call(symbol(read), d, back.as_mut_ptr() as u64, &[ty, r.ints[0], r.ints[1], ty, conforms(ty, decodable().descriptor)]).error, 0);
     assert_eq!(encode(back.as_ptr() as u64, ty, encoder_object()), r#"{"b & c":2}"#);
 }
+
+#[test]
+fn geometry_is_written_as_arrays() {
+    // As an app's image has it: a type of the module `__C`.
+    let d = crate::gtype::plain_descriptor(crate::gtype::module_descriptor("__C"), "CGRect", false) as *const c_void;
+    symbol(DECODE);
+    let rect = crate::metadata::intern_mangled_type("test.CGRect", crate::metadata::KIND_STRUCT, 32, 8, d).0 as u64;
+    let mut out = [0u64; 4];
+    decode("[[1,2.5],[3,4]]", rect, &mut out).unwrap();
+    assert_eq!(out.map(f64::from_bits), [1.0, 2.5, 3.0, 4.0]);
+    assert_eq!(encode(out.as_ptr() as u64, rect, encoder_object()), "[[1,2.5],[3,4]]");
+    assert!(decode("[1,2]", rect, &mut out).is_err());
+}
