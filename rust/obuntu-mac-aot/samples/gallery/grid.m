@@ -28,7 +28,7 @@
 - (void)drawRect:(NSRect)r { [[NSColor windowBackgroundColor] set]; [NSBezierPath fillRect:[self bounds]]; }
 @end
 
-@interface Grid : NSObject { NSWindow *window; NSCollectionView *view; NSMutableArray *names; NSInteger made; } @end
+@interface Grid : NSObject { NSWindow *window; NSCollectionView *view; NSMutableArray *names; NSInteger made; NSPopover *about; NSTextField *name; } @end
 @implementation Grid
 - (NSInteger)numberOfSectionsInCollectionView:(NSCollectionView *)v { return 2; }
 - (NSInteger)collectionView:(NSCollectionView *)v numberOfItemsInSection:(NSInteger)s { return s ? [names count] : 12; }
@@ -50,6 +50,19 @@
         [view deleteItemsAtIndexPaths:gone];
     } completionHandler:^(BOOL done) { NSLog(@"grid: %ld left", [names count]); }];
 }
+- (void)popoverDidClose:(NSNotification *)n { NSLog(@"grid: the popover closed"); }
+- (void)done:(id)s { NSLog(@"grid: named %@", [name stringValue]); [about performClose:s]; }
+- (void)about:(NSView *)s {
+    if (!about) {
+        NSView *v = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 220, 104)];
+        NSTextField *l = [NSTextField labelWithString:@"What is it called?"]; [l setFrame:NSMakeRect(16, 72, 190, 18)]; [v addSubview:l];
+        name = [NSTextField textFieldWithString:@""]; [name setFrame:NSMakeRect(16, 44, 188, 22)]; [v addSubview:name];
+        NSButton *b = [NSButton buttonWithTitle:@"Done" target:self action:@selector(done:)]; [b setFrame:NSMakeRect(134, 8, 70, 26)]; [v addSubview:b];
+        NSViewController *c = [NSViewController new]; [c setView:v];
+        about = [NSPopover new]; [about setContentViewController:c]; [about setBehavior:1]; [about setDelegate:self];
+    }
+    [about showRelativeToRect:NSMakeRect(0, 0, 0, 0) ofView:s preferredEdge:3];
+}
 static NSCollectionLayoutSize *sized(NSCollectionLayoutDimension *w, NSCollectionLayoutDimension *h) { return [NSCollectionLayoutSize sizeWithWidthDimension:w heightDimension:h]; }
 - (void)start {
     names = [[NSMutableArray array] retain];
@@ -58,6 +71,7 @@ static NSCollectionLayoutSize *sized(NSCollectionLayoutDimension *w, NSCollectio
     [window setTitle:@"Grid"];
     NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 620, 452)];
     NSButton *add = [NSButton buttonWithTitle:@"Add" target:self action:@selector(add:)], *drop = [NSButton buttonWithTitle:@"Remove" target:self action:@selector(drop:)];
+    NSButton *ask = [NSButton buttonWithTitle:@"Name…" target:self action:@selector(about:)]; [ask setFrame:NSMakeRect(188, 416, 80, 26)]; [ask setAutoresizingMask:8];
     [add setFrame:NSMakeRect(12, 416, 70, 26)]; [drop setFrame:NSMakeRect(90, 416, 90, 26)]; [add setAutoresizingMask:8]; [drop setAutoresizingMask:8];
     view = [[NSCollectionView alloc] initWithFrame:NSMakeRect(0, 0, 620, 405)];
     [view setCollectionViewLayout:[[NSCollectionViewCompositionalLayout alloc] initWithSectionProvider:^NSCollectionLayoutSection *(NSInteger s, id environment) {
@@ -76,7 +90,7 @@ static NSCollectionLayoutSize *sized(NSCollectionLayoutDimension *w, NSCollectio
     [view setSelectable:YES]; [view setAllowsMultipleSelection:YES]; [view setDataSource:self]; [view setDelegate:self];
     NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 620, 405)];
     [scroll setHasVerticalScroller:YES]; [scroll setDocumentView:view]; [scroll setAutoresizingMask:18];
-    [content addSubview:scroll]; [content addSubview:add]; [content addSubview:drop];
+    [content addSubview:scroll]; [content addSubview:add]; [content addSubview:drop]; [content addSubview:ask];
     [window setContentView:content]; [window center]; [window makeKeyAndOrderFront:0];
 }
 @end

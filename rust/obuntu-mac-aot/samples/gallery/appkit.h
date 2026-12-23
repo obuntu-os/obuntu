@@ -19,10 +19,10 @@ __attribute__((objc_root_class)) @interface NSObject { Class isa; }
 @interface NSString : NSObject + (NSString *)stringWithFormat:(NSString *)f, ...; - (BOOL)isEqualToString:(NSString *)s; - (void)drawAtPoint:(NSPoint)p withAttributes:(id)a; @end
 @interface NSConstantString : NSString @end
 @interface NSArray : NSObject - (NSUInteger)count; - (id)objectAtIndex:(NSUInteger)i; - (id)firstObject; + (NSArray *)arrayWithObjects:(id)o, ... __attribute__((sentinel)); @end
-@interface NSColor : NSObject + (NSColor *)colorWithHue:(CGFloat)h saturation:(CGFloat)s brightness:(CGFloat)b alpha:(CGFloat)a; + (NSColor *)labelColor; - (void)set; + (NSColor *)controlAccentColor; + (NSColor *)windowBackgroundColor; @end
+@interface NSColor : NSObject + (NSColor *)colorWithHue:(CGFloat)h saturation:(CGFloat)s brightness:(CGFloat)b alpha:(CGFloat)a; + (NSColor *)labelColor; - (void)set; - (struct CGColor *)CGColor; + (NSColor *)controlAccentColor; + (NSColor *)windowBackgroundColor; @end
 @interface NSFont : NSObject + (NSFont *)systemFontOfSize:(CGFloat)s; + (NSFont *)boldSystemFontOfSize:(CGFloat)s; @end
 typedef struct { NSUInteger location, length; } NSRange;
-@interface NSNumber : NSObject + (NSNumber *)numberWithInteger:(NSInteger)i; @end
+@interface NSNumber : NSObject + (NSNumber *)numberWithInteger:(NSInteger)i; + (NSNumber *)numberWithDouble:(double)d; @end
 @interface NSMutableDictionary : NSObject + (NSMutableDictionary *)dictionary; - (void)setObject:(id)o forKey:(id)k; @end
 @interface NSMutableAttributedString : NSObject - (instancetype)initWithString:(NSString *)s; - (void)addAttribute:(NSString *)n value:(id)v range:(NSRange)r; @end
 extern NSString *const NSFontAttributeName, *const NSForegroundColorAttributeName, *const NSUnderlineStyleAttributeName, *const NSStrikethroughStyleAttributeName;
@@ -30,7 +30,7 @@ extern NSString *const NSFontAttributeName, *const NSForegroundColorAttributeNam
 @interface NSMenuItem : NSObject + (NSMenuItem *)separatorItem; - (void)setSubmenu:(NSMenu *)m; - (void)setTarget:(id)t; - (void)setState:(NSInteger)s; - (NSString *)title; @end
 @interface NSResponder : NSObject @end
 @interface NSView : NSResponder
-- (instancetype)initWithFrame:(NSRect)r; - (void)addSubview:(NSView *)v; - (void)setIdentifier:(NSString *)i; - (void)setAutoresizingMask:(NSUInteger)m; - (void)setFrame:(NSRect)r; - (void)setMenu:(NSMenu *)m; - (void)setNeedsDisplay:(BOOL)b; - (void)setAlphaValue:(CGFloat)a;
+- (instancetype)initWithFrame:(NSRect)r; - (void)addSubview:(NSView *)v; - (void)setIdentifier:(NSString *)i; - (void)setAutoresizingMask:(NSUInteger)m; - (void)setFrame:(NSRect)r; - (void)setMenu:(NSMenu *)m; - (void)setNeedsDisplay:(BOOL)b; - (void)setAlphaValue:(CGFloat)a; - (id)animator; - (void)setWantsLayer:(BOOL)b; - (id)layer;
 - (void)setTranslatesAutoresizingMaskIntoConstraints:(BOOL)b; - (NSRect)bounds; - (NSRect)visibleRect; - (id)leadingAnchor; - (id)trailingAnchor; - (id)topAnchor; - (id)bottomAnchor; - (id)widthAnchor; - (id)heightAnchor;
 @end
 @interface NSControl : NSView - (void)setTarget:(id)t; - (void)setAction:(SEL)a; - (double)doubleValue; - (void)setDoubleValue:(double)d; - (NSInteger)integerValue; - (void)setStringValue:(NSString *)s; - (NSString *)stringValue; - (void)setFont:(NSFont *)f; @end
@@ -85,3 +85,17 @@ typedef struct { CGFloat top, leading, bottom, trailing; } NSDirectionalEdgeInse
 @interface NSCollectionLayoutBoundarySupplementaryItem : NSCollectionLayoutItem + (instancetype)boundarySupplementaryItemWithLayoutSize:(NSCollectionLayoutSize *)s elementKind:(NSString *)k alignment:(NSInteger)a; - (void)setPinToVisibleBounds:(BOOL)b; @end
 @interface NSCollectionLayoutSection : NSObject + (instancetype)sectionWithGroup:(NSCollectionLayoutGroup *)g; - (void)setContentInsets:(NSDirectionalEdgeInsets)i; - (void)setOrthogonalScrollingBehavior:(NSInteger)b; - (void)setBoundarySupplementaryItems:(NSArray *)i; - (void)setInterGroupSpacing:(CGFloat)s; @end
 @interface NSCollectionViewCompositionalLayout : NSCollectionViewLayout - (instancetype)initWithSectionProvider:(NSCollectionLayoutSection *(^)(NSInteger, id))p; @end
+typedef struct CGPath *CGPathRef; typedef struct CGColor *CGColorRef;
+typedef struct { CGFloat m11, m12, m13, m14, m21, m22, m23, m24, m31, m32, m33, m34, m41, m42, m43, m44; } CATransform3D;
+extern CGPathRef CGPathCreateWithEllipseInRect(NSRect r, const void *m); extern CATransform3D CATransform3DMakeRotation(CGFloat a, CGFloat x, CGFloat y, CGFloat z);
+@interface CAAnimation : NSObject - (void)setDuration:(double)d; - (void)setRepeatCount:(float)n; - (void)setAutoreverses:(BOOL)b; - (void)setDelegate:(id)d; @end
+@interface CABasicAnimation : CAAnimation + (instancetype)animationWithKeyPath:(NSString *)k; - (void)setFromValue:(id)v; - (void)setToValue:(id)v; @end
+@interface CAKeyframeAnimation : CAAnimation + (instancetype)animationWithKeyPath:(NSString *)k; - (void)setPath:(CGPathRef)p; @end
+@interface CALayer : NSObject + (instancetype)layer; - (void)setFrame:(NSRect)r; - (void)setBackgroundColor:(CGColorRef)c; - (void)setCornerRadius:(CGFloat)r; - (void)setBorderWidth:(CGFloat)w; - (void)setBorderColor:(CGColorRef)c; - (void)setMasksToBounds:(BOOL)b; - (void)setOpacity:(float)o; - (void)addSublayer:(CALayer *)l; - (void)setMask:(CALayer *)l; - (void)setTransform:(CATransform3D)t;
+- (void)setShadowOpacity:(float)o; - (void)setShadowRadius:(CGFloat)r; - (void)setShadowOffset:(NSSize)s; - (void)addAnimation:(CAAnimation *)a forKey:(NSString *)k; - (void)setValue:(id)v forKeyPath:(NSString *)k; @end
+@interface CAGradientLayer : CALayer - (void)setColors:(NSArray *)c; - (void)setStartPoint:(NSPoint)p; - (void)setEndPoint:(NSPoint)p; @end
+@interface CAShapeLayer : CALayer - (void)setPath:(CGPathRef)p; - (void)setFillColor:(CGColorRef)c; - (void)setStrokeColor:(CGColorRef)c; - (void)setLineWidth:(CGFloat)w; - (void)setStrokeEnd:(CGFloat)e; - (void)setLineCap:(NSString *)c; @end
+@interface CATextLayer : CALayer - (void)setString:(id)s; - (void)setFontSize:(CGFloat)s; - (void)setForegroundColor:(CGColorRef)c; - (void)setAlignmentMode:(NSString *)m; @end
+@interface CAReplicatorLayer : CALayer - (void)setInstanceCount:(NSInteger)n; - (void)setInstanceTransform:(CATransform3D)t; - (void)setInstanceAlphaOffset:(float)a; @end
+@interface NSAnimationContext : NSObject + (void)runAnimationGroup:(void (^)(NSAnimationContext *))b completionHandler:(void (^)(void))d; - (void)setDuration:(double)d; @end
+@interface NSPopover : NSResponder - (void)setContentViewController:(NSViewController *)c; - (void)setBehavior:(NSInteger)b; - (void)setDelegate:(id)d; - (void)showRelativeToRect:(NSRect)r ofView:(NSView *)v preferredEdge:(NSUInteger)e; - (void)performClose:(id)s; - (BOOL)isShown; @end

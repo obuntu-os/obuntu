@@ -33,7 +33,7 @@ pub struct CGContext {
     pub bits_per_pixel: usize,
     pub bitmap_info: u32,
     /// Takes the space drawing starts in to device rows, which count from the top.
-    base: CGAffineTransform,
+    pub(crate) base: CGAffineTransform,
     pub format: PixelFormat,
     owned_data: Vec<u8>,
     external_data: *mut u8,
@@ -192,7 +192,7 @@ impl CGContext {
     }
 
     /// Makes the clip what is inside both it and `shape`, a coverage of every pixel.
-    fn clip_to_coverage(&mut self, mut shape: Vec<u8>) {
+    pub(crate) fn clip_to_coverage(&mut self, mut shape: Vec<u8>) {
         if let Some(old) = &self.gstate.clip_mask {
             shape.iter_mut().zip(old.iter()).for_each(|(s, &o)| *s = (*s as u32 * o as u32 / 255) as u8);
         }

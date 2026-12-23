@@ -52,12 +52,17 @@ extern "C" fn order_window(win: Window, _: *const c_char, place: isize, _other: 
         return;
     };
     if show {
-        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        // One without a frame of its own goes over the window it belongs to.
+        let over = crate::panels::wants_host(win as usize).filter(|_| with(win, |w| w.wayland.is_none()) == Some(true));
+        if crate::panels::is_seated(win as usize) || over.is_some_and(|o| crate::panels::sit(win as usize, o, false)) {
+            crate::panels::moved(win as usize);
+        } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
             let _ = attach_and_present_wayland(win as usize);
         } else {
             composite_window(win as usize);
         }
     } else {
+        crate::panels::leave(win as usize);
         resign(win);
     }
     if show != was_visible {
@@ -96,7 +101,8 @@ extern "C" fn order_out(win: Window, _: *const c_char, _sender: usize) {
 extern "C" fn can_become_key(win: Window, _: *const c_char) -> bool {
     const TITLED: usize = 1;
     const RESIZABLE: usize = 1 << 3;
-    with(win, |w| w.style_mask & (TITLED | RESIZABLE) != 0).unwrap_or(false)
+    let is_popover = obuntu_abi_foundation::props::load(win, "popover") != 0;
+    is_popover || with(win, |w| w.style_mask & (TITLED | RESIZABLE) != 0).unwrap_or(false)
 }
 extern "C" fn can_become_main(win: Window, sel: *const c_char) -> bool {
     can_become_key(win, sel) && with(win, |w| w.visible).unwrap_or(false)

@@ -41,6 +41,7 @@ pub mod files;
 pub mod url_date;
 pub mod url_session;
 pub mod user_activity;
+mod boxed;
 pub mod values;
 pub mod support;
 mod variadics;
@@ -90,6 +91,7 @@ pub fn init_foundation_classes() {
 const CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSString", "_OBJC_CLASS_$_NSString", "_OBJC_METACLASS_$_NSString"),
     ("NSMutableString", "_OBJC_CLASS_$_NSMutableString", "_OBJC_METACLASS_$_NSMutableString"),
+    ("NSValue", "_OBJC_CLASS_$_NSValue", "_OBJC_METACLASS_$_NSValue"),
     ("NSNumber", "_OBJC_CLASS_$_NSNumber", "_OBJC_METACLASS_$_NSNumber"),
     ("NSArray", "_OBJC_CLASS_$_NSArray", "_OBJC_METACLASS_$_NSArray"),
     ("NSMutableArray", "_OBJC_CLASS_$_NSMutableArray", "_OBJC_METACLASS_$_NSMutableArray"),

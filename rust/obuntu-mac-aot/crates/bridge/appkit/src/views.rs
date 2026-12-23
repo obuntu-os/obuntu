@@ -1578,9 +1578,17 @@ extern "C" fn view_set_wants_layer(obj: *mut c_void, _: *const c_char, flag: usi
                 }
             };
             release_objc(old_layer);
+            // A view is the delegate of the layer that is its own.
+            obuntu_abi_objc::runtime::objc_msgSend(l, intern_sel("setDelegate:"), obj as usize, 0, 0, 0);
         }
     }
+    mark_window_of_view_dirty(obj as usize);
     std::ptr::null_mut()
+}
+/// Changes to a view's own layer are seen at once, unless the app animates them.
+extern "C" fn view_action_for_layer(_: *mut c_void, _: *const c_char, _layer: *mut c_void, _key: *mut c_void) -> *mut c_void {
+    let c = objc_getClass(c"NSNull".as_ptr()) as *mut c_void;
+    objc_msgSend(c, intern_sel("null"), 0, 0, 0, 0)
 }
 
 extern "C" fn view_wants_layer(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -1600,13 +1608,18 @@ extern "C" fn view_set_layer(obj: *mut c_void, _: *const c_char, layer: usize, _
 }
 
 extern "C" fn view_layer(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    store().lock().unwrap().views.get(&(obj as usize)).map(|v| v.objc_layer).unwrap_or(0) as *mut c_void
+    let Some((layer, frame, bounds)) = store().lock().unwrap().views.get(&(obj as usize)).filter(|v| v.objc_layer != 0).map(|v| (v.objc_layer, v.frame, v.bounds)) else { return std::ptr::null_mut() };
+    // It is as large as the view when it is asked for, not only once it is painted.
+    let b = bounds.filter(|b| b.size.width > 0.0 && b.size.height > 0.0).unwrap_or(CGRect::new(0.0, 0.0, frame.size.width, frame.size.height));
+    let scale = obuntu_bridge_cg::ca_layers::layer_state_snapshot(layer as *const c_void).map_or(1.0, |l| l.contents_scale);
+    obuntu_bridge_cg::fit_view_layer(layer as *const c_void, frame, b, scale);
+    layer as *mut c_void
 }
 
 extern "C" fn view_make_backing_layer(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"CALayer\0".as_ptr() as *const c_char);
     if !cls.is_null() {
-        obuntu_abi_objc::runtime::objc_alloc_init(cls)
+        obuntu_abi_objc::dispatch::objc_autorelease(obuntu_abi_objc::runtime::objc_alloc_init(cls))
     } else {
         std::ptr::null_mut()
     }
@@ -1964,6 +1977,7 @@ pub fn register_view_classes() -> ViewClasses {
     add_method(view, "setFrameOrigin:", view_set_frame_origin_imp as *const c_void);
     add_method(view, "layout", view_noop as *const c_void);
     add_method(view, "updateLayer", view_noop as *const c_void);
+    add_method(view, "actionForLayer:forKey:", view_action_for_layer as *const c_void);
     add_method(view, "wantsUpdateLayer", view_wants_update_layer as *const c_void);
     add_method(view, "setNeedsDisplay:", view_set_needs_display as *const c_void);
     add_method(view, "drawRect:", crate::state::view_draw_rect_base as *const c_void);

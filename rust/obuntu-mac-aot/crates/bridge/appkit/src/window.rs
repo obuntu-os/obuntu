@@ -79,7 +79,7 @@ impl WindowState {
     }
 
     /// Pixels per point of the window's bitmap.
-    fn scale(&self) -> u32 {
+    pub(crate) fn scale(&self) -> u32 {
         (self.context.width / self.points().0).max(1)
     }
 
@@ -223,11 +223,21 @@ pub fn composite_window(win_ptr: usize) -> bool {
     let mut ctx = window_context(w, h);
     let scale = ctx.width as f64 / w as f64;
     ctx.scale_ctm(scale, scale);
+    // How solid the window is, with all in it.
+    let alpha = f64::from_bits(obuntu_abi_foundation::props::load_or(win_ptr as *mut c_void, "alphaValue", 1.0f64.to_bits())).clamp(0.0, 1.0);
+    if alpha < 1.0 {
+        ctx.gstate.alpha = alpha as f32;
+        ctx.begin_layer();
+    }
     ctx.set_rgb_fill_color(bg[0], bg[1], bg[2], bg[3]);
     ctx.fill_rect(CGRect::new(0.0, 0.0, w as f64, h as f64));
     if frame_view != 0 {
         render_view_tree(frame_view, &mut ctx);
     }
+    if alpha < 1.0 {
+        ctx.end_layer();
+    }
+    crate::panels::draw_over(win_ptr, &mut ctx, scale);
     crate::menus::draw_over(win_ptr, &mut ctx, scale);
     telemetry().record_frame_ns(t0.elapsed().as_nanos() as u64);
     let Ok(mut map) = windows().lock() else { return false; };
@@ -347,6 +357,11 @@ fn trace_frame(id: usize, w: u32, h: u32, composite: Duration, total: Duration) 
 pub fn pump_all_windows(timeout_ms: i32) -> usize {
     crate::input::tick();
     crate::input::run_script();
+    obuntu_bridge_cg::CATransaction::end_implicit();
+    crate::animation::tick();
+    if obuntu_bridge_cg::ca_show::run_animations() {
+        obuntu_bridge_cg::publish_all_ca_contexts();
+    }
     let remote_updated = obuntu_bridge_cg::any_remote_ca_context_updated()
         || obuntu_bridge_cg::take_layer_tree_dirty();
     let ids: Vec<usize> = windows().lock().unwrap().keys().copied().collect();
@@ -355,6 +370,7 @@ pub fn pump_all_windows(timeout_ms: i32) -> usize {
     let mut close_requests: Vec<usize> = Vec::new();
     let mut live_resize_events: Vec<(usize, usize, usize, bool)> = Vec::new();
     for id in ids {
+        let mut arrived = Vec::new();
         let needs_composite = {
             let mut map = windows().lock().unwrap();
             let Some(ws) = map.get_mut(&id) else { continue; };
@@ -368,7 +384,7 @@ pub fn pump_all_windows(timeout_ms: i32) -> usize {
                 let _ = wl.set_size_limits(limits);
                 if let Ok(events) = wl.pump_events(timeout_ms) {
                     for ev in events {
-                        crate::input::handle(id, ws.frame.size.height, &ev);
+                        arrived.push((id, ws.frame.size.height, ev.clone()));
                         match ev {
                             WaylandEvent::Close => close_requests.push(id),
                             WaylandEvent::Configure { width, height, .. } if width > 0 && height > 0 => {
@@ -393,7 +409,13 @@ pub fn pump_all_windows(timeout_ms: i32) -> usize {
             }
             ws.visible && ws.dirty && !ws.closed
         };
-        if needs_composite {
+        for (id, height, ev) in arrived {
+            crate::input::handle(id, height, &ev);
+        }
+        if needs_composite && crate::panels::is_seated(id) {
+            composite_window(id);
+            crate::panels::show(id);
+        } else if needs_composite {
             let t0 = Instant::now();
             composite_window(id);
             let composite_time = t0.elapsed();
@@ -1122,6 +1144,7 @@ extern "C" fn win_set_frame_origin(obj: *mut c_void, _: *const c_char, x: usize,
     };
     if let Some(delegate) = moved {
         post_notification_and_delegate("NSWindowDidMoveNotification", obj, delegate as *mut c_void, "windowDidMove:");
+        crate::panels::moved(obj as usize);
     }
 }
 
@@ -1164,6 +1187,10 @@ extern "C" fn win_set_content_size(obj: *mut c_void, _: *const c_char, w: f64, h
     if let Some(o) = origin {
         resize_window(obj, CGRect::new(o.x, o.y, w, h + crate::toolbar::above_content(obj as usize)));
     }
+}
+/// Puts a window somewhere, as large as this.
+pub(crate) fn set_frame(win: usize, r: CGRect) {
+    resize_window(win as *mut c_void, r);
 }
 /// Makes a window as large as this, all of it, where it is.
 pub(crate) fn set_frame_size(win: usize, w: f64, h: f64) {
@@ -1215,6 +1242,9 @@ fn resize_window(obj: *mut c_void, r: CGRect) {
     }
     if resized {
         post_notification_and_delegate("NSWindowDidResizeNotification", obj, delegate, "windowDidResize:");
+    }
+    if moved || resized {
+        crate::panels::moved(obj as usize);
     }
 }
 

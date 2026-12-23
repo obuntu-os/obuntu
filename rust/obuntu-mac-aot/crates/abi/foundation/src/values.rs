@@ -327,7 +327,8 @@ extern "C" fn data_init_base64(_obj: *mut c_void, _sel: *const c_char, s: *const
 }
 
 pub fn register_value_classes() {
-    let num = define_class::<NumberVal>("NSNumber", std::ptr::null());
+    crate::boxed::register();
+    let num = define_class::<NumberVal>("NSNumber", crate::payload::get_class("NSValue"));
     add_class_method(num, "numberWithChar:", num_with_int as *const c_void);
     add_class_method(num, "numberWithShort:", num_with_int as *const c_void);
     add_class_method(num, "numberWithInt:", num_with_int as *const c_void);
@@ -361,6 +362,7 @@ pub fn register_value_classes() {
     add_method(num, "stringValue", num_str_val as *const c_void);
     add_method(num, "description", num_str_val as *const c_void);
     add_method(num, "isEqualToNumber:", num_is_equal as *const c_void);
+    add_method(num, "isEqual:", num_is_equal as *const c_void);
     add_method(num, "objCType", num_objc_type as *const c_void);
     add_method(num, "getValue:", num_get_value as *const c_void);
     add_method(num, "isEqual:", num_is_equal as *const c_void);

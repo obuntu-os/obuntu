@@ -26,7 +26,7 @@ use crate::cg_path::{
     cg_path_add_ellipse_in_rect, cg_path_add_line_to_point, cg_path_add_rect,
     cg_path_close_subpath, cg_path_create_mutable, cg_path_get_bounding_box,
     cg_path_move_to_point, cg_path_release, current_cursor_position, is_mouse_cursor_associated,
-    kCGColorSpaceDisplayP3, kCGColorSpaceGenericGray, kCGColorSpaceSRGB, CGDisplayUUID,
+    CGDisplayUUID,
 };
 use crate::cv_display::{
     cadisplaylink_fire_frame, init_cadisplaylink_class, CVDisplayLinkCreateWithActiveCGDisplays,
@@ -53,6 +53,13 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 use std::ffi::{c_char, c_void, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+
+/// The string object an app reads for a constant.
+fn named_space(symbol: &str) -> *const c_void {
+    let mut syms = std::collections::HashMap::new();
+    crate::cg_path::register_symbols(&mut syms);
+    unsafe { *(syms[symbol] as *const *const c_void) }
+}
 
 #[test]
 fn catransform3d_concat_invert_rotation_perspective_and_affine_roundtrip() {
@@ -222,11 +229,11 @@ fn cabasicanimation_keyframe_and_catransaction_nesting() {
     assert!((CATransaction::animation_duration() - 0.8).abs() < 1e-9);
     assert!(CATransaction::disable_actions());
 
-    // Inner nested transaction starts fresh and restores outer on commit
+    // One inside it reads what the outer one was told, and what it is told itself ends with it
     CATransaction::begin();
     assert_eq!(CATransaction::depth(), base_depth + 2);
-    assert!((CATransaction::animation_duration() - 0.25).abs() < 1e-9);
-    assert!(!CATransaction::disable_actions());
+    assert!((CATransaction::animation_duration() - 0.8).abs() < 1e-9);
+    assert!(CATransaction::disable_actions());
     CATransaction::set_animation_duration(1.5);
     assert!((CATransaction::animation_duration() - 1.5).abs() < 1e-9);
     let _ = CATransaction::commit();
@@ -460,9 +467,9 @@ fn corevideo_display_link_pixel_buffer_and_cadisplaylink_work() {
 #[test]
 fn coregraphics_paths_ctm_colorspaces_and_displays_work() {
     // Color spaces
-    let srgb = cg_color_space_create_with_name(kCGColorSpaceSRGB.0 as *const c_void);
-    let p3 = cg_color_space_create_with_name(kCGColorSpaceDisplayP3.0 as *const c_void);
-    let gray_named = cg_color_space_create_with_name(kCGColorSpaceGenericGray.0 as *const c_void);
+    let srgb = cg_color_space_create_with_name(named_space("_kCGColorSpaceSRGB"));
+    let p3 = cg_color_space_create_with_name(named_space("_kCGColorSpaceDisplayP3"));
+    let gray_named = cg_color_space_create_with_name(named_space("_kCGColorSpaceGenericGray"));
     let gray_dev = cg_color_space_create_device_gray();
     assert_eq!(cg_color_space_get_number_of_components(srgb), 3);
     assert_eq!(cg_color_space_get_number_of_components(p3), 3);
@@ -608,7 +615,7 @@ fn cg_extra_geometry_color_imageio_events_and_coreimage_work() {
     assert_eq!(rt, CGRect::new(12.0, 26.0, 6.0, 12.0));
 
     // CGColor + CGColorSpace
-    let srgb = cg_color_space_create_with_name(kCGColorSpaceSRGB.0 as *const c_void);
+    let srgb = cg_color_space_create_with_name(named_space("_kCGColorSpaceSRGB"));
     let cs_name = cg_color_space_copy_name(srgb);
     assert!(!cs_name.is_null());
     let comps = [0.25f64, 0.5, 0.75, 1.0];

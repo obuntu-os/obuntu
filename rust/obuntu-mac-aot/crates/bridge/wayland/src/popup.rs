@@ -36,6 +36,7 @@ pub(crate) struct Popup {
     /// Where it is, from the top left of its window, in points.
     at: (i32, i32),
     parent: Option<u32>,
+    grabs: bool,
 }
 
 impl Popup {
@@ -55,6 +56,8 @@ pub struct Place {
     /// Goes to the right of `beside`, or the left where there is no room, like a submenu.
     pub to_the_side: bool,
     pub size: (u32, u32),
+    /// It takes the keys, and a click elsewhere ends it.
+    pub grab: bool,
 }
 
 impl NativeWaylandWindow {
@@ -93,11 +96,14 @@ impl NativeWaylandWindow {
         self.request(xdg_surface, XDG_SURFACE_GET_POPUP, &[popup as i32, above as i32, positioner as i32])?;
         self.request(positioner, POSITIONER_DESTROY, &[])?;
         // With the press that opened it, the keys go to it and a click elsewhere ends it.
-        if let Some(serial) = self.press_serial.filter(|_| self.ids.seat != 0) {
+        // One that opens from another may only take them if that one has.
+        let may = parent.and_then(|p| self.popups.iter().find(|o| o.surface == p)).is_none_or(|o| o.grabs);
+        let serial = self.press_serial.filter(|_| self.ids.seat != 0 && place.grab && may);
+        if let Some(serial) = serial {
             self.request(popup, POPUP_GRAB, &[self.ids.seat as i32, serial as i32])?;
         }
         self.request(surface, WL_SURFACE_COMMIT, &[])?;
-        self.popups.push(Popup { surface, xdg_surface, popup, pool: 0, buffer: 0, shm: None, scale: 1, configured: false, at: (x, y), parent });
+        self.popups.push(Popup { surface, xdg_surface, popup, pool: 0, buffer: 0, shm: None, scale: 1, configured: false, at: (x, y), parent, grabs: serial.is_some() });
         let deadline = Instant::now() + Duration::from_millis(1000);
         while Instant::now() < deadline {
             let early = self.pump_events(50)?;

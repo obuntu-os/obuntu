@@ -180,6 +180,9 @@ pub enum AnimValue {
     Color([f32; 4]),
     Transform3D(CATransform3D),
     RawObj(usize),
+    Path(std::sync::Arc<Vec<crate::cg_path::CGPathElement>>),
+    Colors(Vec<[f32; 4]>),
+    Numbers(Vec<f64>),
 }
 
 impl AnimValue {
@@ -210,8 +213,13 @@ impl AnimValue {
                 ])
             }
             (AnimValue::Transform3D(a), AnimValue::Transform3D(b)) => {
-                AnimValue::Transform3D(a.lerp(b, t))
+                AnimValue::Transform3D(crate::ca_show::mixed(a, b, t))
             }
+            (AnimValue::Colors(a), AnimValue::Colors(b)) if a.len() == b.len() => {
+                AnimValue::Colors(a.iter().zip(b).map(|(a, b)| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t as f32)).collect())
+            }
+            (AnimValue::Numbers(a), AnimValue::Numbers(b)) if a.len() == b.len() => AnimValue::Numbers(a.iter().zip(b).map(|(a, b)| a + (b - a) * t).collect()),
+            (AnimValue::Path(a), AnimValue::Path(b)) => crate::ca_show::mixed_path(a, b, t).map_or_else(|| if t >= 0.5 { other.clone() } else { self.clone() }, AnimValue::Path),
             (_, dst) if t >= 0.5 => dst.clone(),
             (src, _) => src.clone(),
         }
@@ -232,7 +240,21 @@ impl AnimValue {
                 a.size.width + d.size.width,
                 a.size.height + d.size.height,
             )),
+            (AnimValue::Color(a), AnimValue::Color(d)) => AnimValue::Color(std::array::from_fn(|i| a[i] + d[i])),
+            (AnimValue::Transform3D(a), AnimValue::Transform3D(d)) => AnimValue::Transform3D(crate::ca_transform::CATransform3DConcat(*d, *a)),
             _ => delta.clone(),
+        }
+    }
+
+    /// So many times as much; what has no size is as it was.
+    pub fn times(&self, k: f64) -> Self {
+        match self {
+            AnimValue::Scalar(a) => AnimValue::Scalar(a * k),
+            AnimValue::Point(a) => AnimValue::Point(CGPoint { x: a.x * k, y: a.y * k }),
+            AnimValue::Size(a) => AnimValue::Size(CGSize { width: a.width * k, height: a.height * k }),
+            AnimValue::Rect(a) => AnimValue::Rect(CGRect::new(a.origin.x * k, a.origin.y * k, a.size.width * k, a.size.height * k)),
+            AnimValue::Color(a) => AnimValue::Color(a.map(|c| c * k as f32)),
+            other => other.clone(),
         }
     }
 
@@ -580,6 +602,13 @@ pub struct TransactionFrame {
     pub completion_block: usize,
     /// `(block, CATransactionPhase)` registered with `+addCommitHandler:forPhase:`.
     pub commit_handlers: Vec<(usize, i64)>,
+    /// Kept by each animation that begins in the transaction, so that it is let go of once
+    /// the last of them has ended.
+    pub done: std::sync::Arc<crate::ca_show::Done>,
+    /// What an app keeps in it under names of its own.
+    pub others: HashMap<String, obuntu_abi_foundation::support::Held>,
+    /// Begun without being asked for; it ends by itself with the round of the run loop.
+    pub implicit: bool,
 }
 
 impl Default for TransactionFrame {
@@ -590,6 +619,9 @@ impl Default for TransactionFrame {
             timing_function: None,
             completion_block: 0,
             commit_handlers: Vec::new(),
+            done: crate::ca_show::Done::new(None),
+            others: HashMap::new(),
+            implicit: false,
         }
     }
 }
@@ -640,7 +672,13 @@ pub struct CATransaction;
 
 impl CATransaction {
     pub fn begin() {
-        TX_STACK.with(|s| s.borrow_mut().push(TransactionFrame::default()));
+        TX_STACK.with(|s| {
+            let mut st = s.borrow_mut();
+            let done = crate::ca_show::Done::new(st.last().map(|f| f.done.clone()));
+            // One within another begins as it is.
+            let (long, still, curve) = st.last().map_or((0.25, false, None), |f| (f.animation_duration, f.disable_actions, f.timing_function));
+            st.push(TransactionFrame { animation_duration: long, disable_actions: still, timing_function: curve, done, ..TransactionFrame::default() });
+        });
     }
 
     /// Pop the top transaction frame, publish active `CAContext` trees, and return its completion block pointer (if any).
@@ -649,6 +687,38 @@ impl CATransaction {
         let (blk, handlers) = frame.map(|f| (f.completion_block, f.commit_handlers)).unwrap_or_default();
         commit_with_handlers(handlers);
         blk
+    }
+
+    pub fn set_other(key: &str, v: usize) {
+        TX_STACK.with(|s| {
+            let mut st = s.borrow_mut();
+            if st.is_empty() {
+                st.push(TransactionFrame { implicit: true, ..TransactionFrame::default() });
+            }
+            if let Some(top) = st.last_mut() {
+                top.others.insert(key.to_owned(), obuntu_abi_foundation::support::Held::new(v as _));
+            }
+        });
+    }
+    pub fn other(key: &str) -> usize {
+        TX_STACK.with(|s| s.borrow().iter().rev().find_map(|f| f.others.get(key).map(|h| h.get() as usize)).unwrap_or(0))
+    }
+
+    /// What animations that begin now keep until they end.
+    pub fn done() -> Option<std::sync::Arc<crate::ca_show::Done>> {
+        TX_STACK.with(|s| s.borrow().last().map(|f| f.done.clone()))
+    }
+
+    /// Ends the transaction the thread began without being asked, at the end of a round of
+    /// its run loop.
+    pub fn end_implicit() {
+        while TX_STACK.with(|s| s.borrow().last().is_some_and(|f| f.implicit)) {
+            let done = Self::done();
+            let blk = Self::commit();
+            if let Some(d) = done {
+                d.set(blk);
+            }
+        }
     }
 
     pub fn flush() {
@@ -687,7 +757,7 @@ impl CATransaction {
         TX_STACK.with(|s| {
             let mut st = s.borrow_mut();
             if st.is_empty() {
-                st.push(TransactionFrame::default());
+                st.push(TransactionFrame { implicit: true, ..TransactionFrame::default() });
             }
             if let Some(top) = st.last_mut() {
                 top.animation_duration = dur;
@@ -703,7 +773,7 @@ impl CATransaction {
         TX_STACK.with(|s| {
             let mut st = s.borrow_mut();
             if st.is_empty() {
-                st.push(TransactionFrame::default());
+                st.push(TransactionFrame { implicit: true, ..TransactionFrame::default() });
             }
             if let Some(top) = st.last_mut() {
                 top.disable_actions = flag;
@@ -719,7 +789,7 @@ impl CATransaction {
         TX_STACK.with(|s| {
             let mut st = s.borrow_mut();
             if st.is_empty() {
-                st.push(TransactionFrame::default());
+                st.push(TransactionFrame { implicit: true, ..TransactionFrame::default() });
             }
             if let Some(top) = st.last_mut() {
                 top.timing_function = tf;
@@ -735,7 +805,7 @@ impl CATransaction {
         TX_STACK.with(|s| {
             let mut st = s.borrow_mut();
             if st.is_empty() {
-                st.push(TransactionFrame::default());
+                st.push(TransactionFrame { implicit: true, ..TransactionFrame::default() });
             }
             if let Some(top) = st.last_mut() {
                 top.completion_block = blk;
@@ -744,71 +814,51 @@ impl CATransaction {
     }
 }
 
-// --- Static QuartzCore String Constants ---
+// --- QuartzCore String Constants ---
 
-#[repr(transparent)]
-pub struct SyncCStrPtr(pub *const u8);
-unsafe impl Sync for SyncCStrPtr {}
+/// The names of values, each a string object as on a Mac.
+#[rustfmt::skip]
+const NAMES: &[(&str, &str)] = &[
+    ("_kCAMediaTimingFunctionLinear", "linear"), ("_kCAMediaTimingFunctionEaseIn", "easeIn"), ("_kCAMediaTimingFunctionEaseOut", "easeOut"),
+    ("_kCAMediaTimingFunctionEaseInEaseOut", "easeInEaseOut"), ("_kCAMediaTimingFunctionDefault", "default"),
+    ("_kCAFillModeForwards", "forwards"), ("_kCAFillModeBackwards", "backwards"), ("_kCAFillModeBoth", "both"), ("_kCAFillModeRemoved", "removed"),
+    ("_kCATransactionAnimationDuration", "animationDuration"), ("_kCATransactionDisableActions", "disableActions"),
+    ("_kCATransactionAnimationTimingFunction", "animationTimingFunction"), ("_kCATransactionCompletionBlock", "completionBlock"),
+    ("_kCAAnimationLinear", "linear"), ("_kCAAnimationDiscrete", "discrete"), ("_kCAAnimationPaced", "paced"), ("_kCAAnimationCubic", "cubic"), ("_kCAAnimationCubicPaced", "cubicPaced"),
+    ("_kCAAnimationRotateAuto", "auto"), ("_kCAAnimationRotateAutoReverse", "autoReverse"),
+    ("_kCAGravityCenter", "center"), ("_kCAGravityTop", "top"), ("_kCAGravityBottom", "bottom"), ("_kCAGravityLeft", "left"), ("_kCAGravityRight", "right"),
+    ("_kCAGravityTopLeft", "topLeft"), ("_kCAGravityTopRight", "topRight"), ("_kCAGravityBottomLeft", "bottomLeft"), ("_kCAGravityBottomRight", "bottomRight"),
+    ("_kCAGravityResize", "resize"), ("_kCAGravityResizeAspect", "resizeAspect"), ("_kCAGravityResizeAspectFill", "resizeAspectFill"),
+    ("_kCAContentsFormatRGBA8Uint", "RGBA8"), ("_kCAContentsFormatRGBA16Float", "RGBAh"), ("_kCAContentsFormatGray8Uint", "Gray8"), ("_kCAContentsFormatAutomatic", "Automatic"),
+    ("_kCAFilterNearest", "nearest"), ("_kCAFilterLinear", "linear"), ("_kCAFilterTrilinear", "trilinear"),
+    ("_kCAOnOrderIn", "onOrderIn"), ("_kCAOnOrderOut", "onOrderOut"), ("_kCATransition", "transition"),
+    ("_kCACornerCurveCircular", "circular"), ("_kCACornerCurveContinuous", "continuous"),
+    ("_kCAFillRuleNonZero", "non-zero"), ("_kCAFillRuleEvenOdd", "even-odd"),
+    ("_kCALineJoinMiter", "miter"), ("_kCALineJoinRound", "round"), ("_kCALineJoinBevel", "bevel"), ("_kCALineCapButt", "butt"), ("_kCALineCapRound", "round"), ("_kCALineCapSquare", "square"),
+    ("_kCAGradientLayerAxial", "axial"), ("_kCAGradientLayerRadial", "radial"), ("_kCAGradientLayerConic", "conic"),
+    ("_kCATruncationNone", "none"), ("_kCATruncationStart", "start"), ("_kCATruncationEnd", "end"), ("_kCATruncationMiddle", "middle"),
+    ("_kCAAlignmentNatural", "natural"), ("_kCAAlignmentLeft", "left"), ("_kCAAlignmentRight", "right"), ("_kCAAlignmentCenter", "center"), ("_kCAAlignmentJustified", "justified"),
+    ("_kCAScrollNone", "none"), ("_kCAScrollVertically", "vertically"), ("_kCAScrollHorizontally", "horizontally"), ("_kCAScrollBoth", "both"),
+    ("_kCATransitionFade", "fade"), ("_kCATransitionMoveIn", "moveIn"), ("_kCATransitionPush", "push"), ("_kCATransitionReveal", "reveal"),
+    ("_kCATransitionFromRight", "fromRight"), ("_kCATransitionFromLeft", "fromLeft"), ("_kCATransitionFromTop", "fromTop"), ("_kCATransitionFromBottom", "fromBottom"),
+    ("_kCAValueFunctionRotateX", "rotateX"), ("_kCAValueFunctionRotateY", "rotateY"), ("_kCAValueFunctionRotateZ", "rotateZ"),
+    ("_kCAValueFunctionScale", "scale"), ("_kCAValueFunctionScaleX", "scaleX"), ("_kCAValueFunctionScaleY", "scaleY"), ("_kCAValueFunctionScaleZ", "scaleZ"),
+    ("_kCAValueFunctionTranslate", "translate"), ("_kCAValueFunctionTranslateX", "translateX"), ("_kCAValueFunctionTranslateY", "translateY"), ("_kCAValueFunctionTranslateZ", "translateZ"),
+];
 
-static K_TF_LINEAR: &[u8] = b"linear\0";
-static K_TF_EASE_IN: &[u8] = b"easeIn\0";
-static K_TF_EASE_OUT: &[u8] = b"easeOut\0";
-static K_TF_EASE_IN_OUT: &[u8] = b"easeInEaseOut\0";
-static K_TF_DEFAULT: &[u8] = b"default\0";
-static K_FILL_FORWARDS: &[u8] = b"forwards\0";
-static K_FILL_BACKWARDS: &[u8] = b"backwards\0";
-static K_FILL_BOTH: &[u8] = b"both\0";
-static K_FILL_REMOVED: &[u8] = b"removed\0";
-static K_TX_DURATION: &[u8] = b"animationDuration\0";
-static K_TX_DISABLE_ACTIONS: &[u8] = b"disableActions\0";
-static K_TX_TIMING_FN: &[u8] = b"animationTimingFunction\0";
-static K_TX_COMPLETION: &[u8] = b"completionBlock\0";
-
-#[allow(non_upper_case_globals)]
-pub static kCAMediaTimingFunctionLinear: SyncCStrPtr = SyncCStrPtr(K_TF_LINEAR.as_ptr());
-#[allow(non_upper_case_globals)]
-pub static kCAMediaTimingFunctionEaseIn: SyncCStrPtr = SyncCStrPtr(K_TF_EASE_IN.as_ptr());
-#[allow(non_upper_case_globals)]
-pub static kCAMediaTimingFunctionEaseOut: SyncCStrPtr = SyncCStrPtr(K_TF_EASE_OUT.as_ptr());
-#[allow(non_upper_case_globals)]
-pub static kCAMediaTimingFunctionEaseInEaseOut: SyncCStrPtr = SyncCStrPtr(K_TF_EASE_IN_OUT.as_ptr());
-#[allow(non_upper_case_globals)]
-pub static kCAMediaTimingFunctionDefault: SyncCStrPtr = SyncCStrPtr(K_TF_DEFAULT.as_ptr());
-#[allow(non_upper_case_globals)]
-pub static kCAFillModeForwards: SyncCStrPtr = SyncCStrPtr(K_FILL_FORWARDS.as_ptr());
-#[allow(non_upper_case_globals)]
-pub static kCAFillModeBackwards: SyncCStrPtr = SyncCStrPtr(K_FILL_BACKWARDS.as_ptr());
-#[allow(non_upper_case_globals)]
-pub static kCAFillModeBoth: SyncCStrPtr = SyncCStrPtr(K_FILL_BOTH.as_ptr());
-#[allow(non_upper_case_globals)]
-pub static kCAFillModeRemoved: SyncCStrPtr = SyncCStrPtr(K_FILL_REMOVED.as_ptr());
-#[allow(non_upper_case_globals)]
-pub static kCATransactionAnimationDuration: SyncCStrPtr = SyncCStrPtr(K_TX_DURATION.as_ptr());
-#[allow(non_upper_case_globals)]
-pub static kCATransactionDisableActions: SyncCStrPtr = SyncCStrPtr(K_TX_DISABLE_ACTIONS.as_ptr());
-#[allow(non_upper_case_globals)]
-pub static kCATransactionAnimationTimingFunction: SyncCStrPtr = SyncCStrPtr(K_TX_TIMING_FN.as_ptr());
-#[allow(non_upper_case_globals)]
-pub static kCATransactionCompletionBlock: SyncCStrPtr = SyncCStrPtr(K_TX_COMPLETION.as_ptr());
-
-pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
-    let entries: &[(&'static str, usize)] = &[
-        ("_CACurrentMediaTime", CACurrentMediaTime as *const () as usize),
-        ("_kCAMediaTimingFunctionLinear", &kCAMediaTimingFunctionLinear as *const _ as usize),
-        ("_kCAMediaTimingFunctionEaseIn", &kCAMediaTimingFunctionEaseIn as *const _ as usize),
-        ("_kCAMediaTimingFunctionEaseOut", &kCAMediaTimingFunctionEaseOut as *const _ as usize),
-        ("_kCAMediaTimingFunctionEaseInEaseOut", &kCAMediaTimingFunctionEaseInEaseOut as *const _ as usize),
-        ("_kCAMediaTimingFunctionDefault", &kCAMediaTimingFunctionDefault as *const _ as usize),
-        ("_kCAFillModeForwards", &kCAFillModeForwards as *const _ as usize),
-        ("_kCAFillModeBackwards", &kCAFillModeBackwards as *const _ as usize),
-        ("_kCAFillModeBoth", &kCAFillModeBoth as *const _ as usize),
-        ("_kCAFillModeRemoved", &kCAFillModeRemoved as *const _ as usize),
-        ("_kCATransactionAnimationDuration", &kCATransactionAnimationDuration as *const _ as usize),
-        ("_kCATransactionDisableActions", &kCATransactionDisableActions as *const _ as usize),
-        ("_kCATransactionAnimationTimingFunction", &kCATransactionAnimationTimingFunction as *const _ as usize),
-        ("_kCATransactionCompletionBlock", &kCATransactionCompletionBlock as *const _ as usize),
-    ];
-    for &(k, v) in entries {
-        syms.insert(k, v);
+/// Gives names to string objects, for apps to read by address.
+pub(crate) fn string_symbols(syms: &mut HashMap<&'static str, usize>, names: &'static [(&'static str, &'static str)]) {
+    /// Where an app reads each from, once made.
+    static PLACES: std::sync::Mutex<Option<HashMap<&'static str, usize>>> = std::sync::Mutex::new(None);
+    obuntu_abi_foundation::init_foundation_classes();
+    let mut places = PLACES.lock().unwrap();
+    let places = places.get_or_insert_with(HashMap::new);
+    for &(name, value) in names {
+        let at = *places.entry(name).or_insert_with(|| Box::into_raw(Box::new(obuntu_abi_foundation::strings::nsstring_from_str(value) as usize)) as usize);
+        syms.insert(name, at);
     }
+}
+pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
+    string_symbols(syms, NAMES);
+    syms.insert("_CACurrentMediaTime", CACurrentMediaTime as *const () as usize);
 }

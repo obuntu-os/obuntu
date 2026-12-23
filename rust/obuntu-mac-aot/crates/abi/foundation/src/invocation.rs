@@ -48,6 +48,11 @@ impl Layout {
     }
 }
 
+/// How many bytes a value of an encoded type takes.
+pub(crate) fn size_of_type(encoded: &[u8]) -> usize {
+    read_type(encoded, &mut 0).size
+}
+
 /// Reads one type at `*i`, leaving `*i` after it.
 fn read_type(b: &[u8], i: &mut usize) -> Layout {
     let at = |i: usize| b.get(i).copied().unwrap_or(0);

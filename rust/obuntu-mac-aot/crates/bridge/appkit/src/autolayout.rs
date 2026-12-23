@@ -773,7 +773,13 @@ extern "C-unwind" fn v_fitting(this: Id, _: Sel) -> CGSize {
 }
 extern "C-unwind" fn v_layout_subtree(this: Id, _: Sel) {
     let root = above(this as usize).last().copied().unwrap_or(0);
+    if !crate::animation::is_implicit() {
+        return lay_out(root);
+    }
+    let all = crate::views::collect_view_subtree(root);
+    let before = all.into_iter().filter_map(|v| view(v as Id).map(|s| (v, s.frame))).collect();
     lay_out(root);
+    crate::animation::from_frames(before);
 }
 extern "C-unwind" fn w_layout(this: Id, _: Sel) {
     lay_out_window(this as usize);

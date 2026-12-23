@@ -1205,7 +1205,8 @@ mod tests {
             0, 0, 0,
         );
 
-        // Add a bright red sublayer at (4, 4, 8, 8)
+        // Add a bright red sublayer at (4, 4, 8, 8), counted from the top as browsers do
+        objc_msgSend(root_layer, intern_sel("setGeometryFlipped:"), 1, 0, 0, 0);
         let sub = objc_msgSend(qc.ca_layer as *mut c_void, intern_sel("layer"), 0, 0, 0, 0);
         let red = cg_color_create_generic_rgb(1.0, 0.0, 0.0, 1.0);
         objc_msgSend(

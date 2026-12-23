@@ -322,7 +322,7 @@ extern "C" fn app_run(app: *mut c_void, sel: *const c_char, _: usize, _: usize, 
     let (visible_ids, first_win): (Vec<usize>, Option<usize>) = {
         let map = windows().lock().unwrap();
         let first = map.iter().find(|(_, w)| w.visible && !w.closed).map(|(&id, _)| id);
-        let need_wl = map.iter().filter(|(_, w)| w.visible && !w.closed && w.wayland.is_none()).map(|(&id, _)| id).collect();
+        let need_wl = map.iter().filter(|(id, w)| w.visible && !w.closed && w.wayland.is_none() && !crate::panels::is_seated(**id)).map(|(&id, _)| id).collect();
         (need_wl, first)
     };
     for id in visible_ids {

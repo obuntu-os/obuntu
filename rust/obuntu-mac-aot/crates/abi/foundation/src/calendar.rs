@@ -34,6 +34,11 @@ impl Held {
         self.0 as Id
     }
 }
+impl std::fmt::Debug for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:p}", self.get())
+    }
+}
 impl Default for Held {
     fn default() -> Held {
         Held(0)

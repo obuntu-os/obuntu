@@ -64,6 +64,9 @@ thread_local!(static EVENTS: std::cell::RefCell<Option<VecDeque<WaylandEvent>>> 
 fn events<R>(f: impl FnOnce(&mut Option<VecDeque<WaylandEvent>>) -> R) -> R {
     EVENTS.with_borrow_mut(f)
 }
+pub(crate) fn is_open() -> bool {
+    events(|e| e.is_some())
+}
 /// Gives an event to the open menu; false if none is open, or it is of no use to it.
 pub(crate) fn take(ev: &WaylandEvent) -> bool {
     use WaylandEvent::*;
@@ -284,7 +287,11 @@ pub(crate) fn draw_over(win: usize, c: &mut CGContext, scale: f64) {
 }
 
 struct Tracker {
+    /// The window with the connection; the surface it opens from, if that is over it, and
+    /// where it is.
     window: usize,
+    above: Option<u32>,
+    base: (f64, f64),
     levels: Vec<Level>,
     pointer: (f64, f64),
     opened: Instant,
@@ -303,12 +310,12 @@ enum Outcome {
 }
 impl Tracker {
     fn open(&mut self, mut l: Level, from: Option<usize>, beside: (f64, f64, f64, f64), offset: f64) {
-        let parent = from.and_then(|p| self.levels[p].popup);
-        let base = from.map_or((0.0, 0.0), |p| self.levels[p].at);
+        let parent = from.map_or(self.above, |p| self.levels[p].popup);
+        let base = from.map_or(self.base, |p| self.levels[p].at);
         l.at = (base.0 + beside.0 + if from.is_some() { beside.2 } else { 0.0 }, base.1 + beside.1 + offset);
         if self.on_screen {
             let r = |v: f64| v.round() as i32;
-            let place = Place { beside: (r(beside.0), r(beside.1), r(beside.2), r(beside.3)), offset: (0, r(offset)), to_the_side: from.is_some(), size: (l.size.0 as u32, l.size.1.ceil() as u32) };
+            let place = Place { beside: (r(beside.0), r(beside.1), r(beside.2), r(beside.3)), offset: (0, r(offset)), to_the_side: from.is_some(), size: (l.size.0 as u32, l.size.1.ceil() as u32), grab: true };
             let opened = windows().lock().unwrap().get_mut(&self.window).and_then(|w| w.wayland.as_mut()).map(|w| w.open_popup(parent, place));
             match opened {
                 Some(Ok((popup, at))) => (l.popup, l.at) = (Some(popup), (at.0 as f64, at.1 as f64)),
@@ -532,7 +539,9 @@ pub(crate) fn open_at(menu: Id, item: Id, at: CGPoint, over: Id, least: f64) -> 
         return None;
     }
     let window = if over.is_null() { send(crate::app::shared_application(), "keyWindow", &[]) } else { send(over, "window", &[]) } as usize;
-    let Some((height, on_screen)) = windows().lock().unwrap().get(&window).map(|w| (w.frame.size.height, w.wayland.is_some())) else { return None };
+    let (host, above, base) = crate::panels::host_of(window);
+    let Some(height) = windows().lock().unwrap().get(&window).map(|w| w.frame.size.height) else { return None };
+    let on_screen = windows().lock().unwrap().get(&host).is_some_and(|w| w.wayland.is_some());
     let p = convert_point(at, over as usize, 0);
     prepare(menu);
     let l = measure(menu, least);
@@ -548,7 +557,7 @@ pub(crate) fn open_at(menu: Id, item: Id, at: CGPoint, over: Id, least: f64) -> 
     });
     CANCELLED.store(false, SeqCst);
     events(|e| *e = Some(script()));
-    let mut t = Tracker { window, levels: Vec::new(), pointer: (f64::NAN, f64::NAN), opened: Instant::now(), moved: false, pressed: false, on_screen, waits: None };
+    let mut t = Tracker { window: host, above, base, levels: Vec::new(), pointer: (f64::NAN, f64::NAN), opened: Instant::now(), moved: false, pressed: false, on_screen, waits: None };
     t.open(l, None, (p.x, height - p.y, 1.0, 1.0), -up);
     if t.levels.is_empty() {
         events(|e| *e = None);

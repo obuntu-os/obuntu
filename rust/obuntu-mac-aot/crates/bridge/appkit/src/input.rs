@@ -250,6 +250,27 @@ fn button_index(button: u32) -> isize {
 
 /// Turns one compositor event for window `win` (content height `height`) into NSEvents.
 pub fn handle(win: usize, height: f64, ev: &WaylandEvent) {
+    let menu_open = crate::menus::is_open();
+    if !menu_open {
+        if let WaylandEvent::PopupDone { popup } = ev {
+            return crate::panels::done(win, *popup);
+        }
+        // What is over the window gets what is meant for it.
+        if let Some((over, ev)) = crate::panels::route(win, ev) {
+            let height = crate::window::windows().lock().unwrap().get(&over).map_or(height, |w| w.frame.size.height);
+            return handle_in(over, height, &ev);
+        }
+        if let WaylandEvent::PointerButton { pressed: true, .. } = ev {
+            let (x, y) = state().lock().unwrap().pointer;
+            crate::panels::pressed_outside(win, x, height - y);
+        }
+    }
+    handle_in(win, height, ev)
+}
+pub(crate) fn is_pressed() -> bool {
+    state().lock().unwrap().buttons != 0
+}
+fn handle_in(win: usize, height: f64, ev: &WaylandEvent) {
     let mut st = state().lock().unwrap();
     let to_cocoa = |x: f64, y: f64| (x, height - y);
     if crate::menus::take(ev) {
@@ -685,6 +706,10 @@ fn mouse_selectors(ty: usize) -> Option<&'static str> {
 extern "C" fn win_send_event(win: *mut c_void, _: *const c_char, ev: *mut c_void) {
     let ty = crate::events::event_type(ev);
     let Some(sel) = mouse_selectors(ty) else { return };
+    const ESCAPE: usize = 0x35;
+    if ty == KEY_DOWN && send(ev, "keyCode", 0) as usize & 0xffff == ESCAPE && crate::panels::escaped(win as usize) {
+        return;
+    }
     if matches!(ty, KEY_DOWN | LEFT_MOUSE_DOWN | RIGHT_MOUSE_DOWN | OTHER_MOUSE_DOWN) && crate::appkit_ext::is_waiting(win) {
         let sheet = crate::sheets::attached(win as usize);
         if sheet != 0 {

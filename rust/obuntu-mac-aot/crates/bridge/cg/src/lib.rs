@@ -5,6 +5,8 @@
 pub mod ca_animation;
 pub mod ca_context;
 pub mod ca_layers;
+mod ca_more;
+pub mod ca_show;
 pub mod ca_transform;
 pub mod cg_colorspace;
 pub mod cg_drawing;
@@ -37,7 +39,7 @@ pub use ca_animation::{
 };
 pub use ca_context::{any_remote_ca_context_updated, publish_all_ca_contexts};
 pub use ca_layers::{
-    composite_objc_layer, init_quartzcore_classes, take_layer_tree_dirty, QuartzCoreClasses,
+    composite_objc_layer, fit_view_layer, init_quartzcore_classes, take_layer_tree_dirty, QuartzCoreClasses,
 };
 pub use ca_transform::{CATransform3D, CATransform3DIdentity};
 pub use cg_path::{CGPath, CGPathElement};

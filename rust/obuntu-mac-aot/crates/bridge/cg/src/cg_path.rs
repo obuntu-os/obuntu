@@ -511,31 +511,6 @@ pub extern "C" fn cg_affine_transform_is_identity(t: CGAffineTransform) -> bool 
 
 // --- ColorSpace C ABI Exports ---
 
-use crate::ca_animation::SyncCStrPtr;
-
-static CS_SRGB: &[u8] = b"kCGColorSpaceSRGB\0";
-static CS_GENERIC_RGB: &[u8] = b"kCGColorSpaceGenericRGB\0";
-static CS_DISPLAY_P3: &[u8] = b"kCGColorSpaceDisplayP3\0";
-static CS_GENERIC_GRAY: &[u8] = b"kCGColorSpaceGenericGray\0";
-static CS_GENERIC_GRAY_22: &[u8] = b"kCGColorSpaceGenericGrayGamma2_2\0";
-static CS_LINEAR_SRGB: &[u8] = b"kCGColorSpaceLinearSRGB\0";
-static CS_EXTENDED_SRGB: &[u8] = b"kCGColorSpaceExtendedSRGB\0";
-
-#[allow(non_upper_case_globals)]
-pub static kCGColorSpaceSRGB: SyncCStrPtr = SyncCStrPtr(CS_SRGB.as_ptr());
-#[allow(non_upper_case_globals)]
-pub static kCGColorSpaceGenericRGB: SyncCStrPtr = SyncCStrPtr(CS_GENERIC_RGB.as_ptr());
-#[allow(non_upper_case_globals)]
-pub static kCGColorSpaceDisplayP3: SyncCStrPtr = SyncCStrPtr(CS_DISPLAY_P3.as_ptr());
-#[allow(non_upper_case_globals)]
-pub static kCGColorSpaceGenericGray: SyncCStrPtr = SyncCStrPtr(CS_GENERIC_GRAY.as_ptr());
-#[allow(non_upper_case_globals)]
-pub static kCGColorSpaceGenericGrayGamma2_2: SyncCStrPtr = SyncCStrPtr(CS_GENERIC_GRAY_22.as_ptr());
-#[allow(non_upper_case_globals)]
-pub static kCGColorSpaceLinearSRGB: SyncCStrPtr = SyncCStrPtr(CS_LINEAR_SRGB.as_ptr());
-#[allow(non_upper_case_globals)]
-pub static kCGColorSpaceExtendedSRGB: SyncCStrPtr = SyncCStrPtr(CS_EXTENDED_SRGB.as_ptr());
-
 pub extern "C" fn cg_color_space_create_device_gray() -> *mut c_void {
     Box::into_raw(Box::new(CGColorSpace {
         name: "kCGColorSpaceDeviceGray".into(),
@@ -600,6 +575,15 @@ pub extern "C" fn cg_associate_mouse_and_mouse_cursor_position(connected: bool) 
 }
 
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
+    crate::ca_animation::string_symbols(syms, &[
+        ("_kCGColorSpaceSRGB", "kCGColorSpaceSRGB"),
+        ("_kCGColorSpaceGenericRGB", "kCGColorSpaceGenericRGB"),
+        ("_kCGColorSpaceDisplayP3", "kCGColorSpaceDisplayP3"),
+        ("_kCGColorSpaceGenericGray", "kCGColorSpaceGenericGray"),
+        ("_kCGColorSpaceGenericGrayGamma2_2", "kCGColorSpaceGenericGrayGamma2_2"),
+        ("_kCGColorSpaceLinearSRGB", "kCGColorSpaceLinearSRGB"),
+        ("_kCGColorSpaceExtendedSRGB", "kCGColorSpaceExtendedSRGB"),
+    ]);
     let entries: &[(&'static str, usize)] = &[
         ("_CGPathCreateMutable", cg_path_create_mutable as *const () as usize),
         ("_CGPathCreateCopy", cg_path_create_copy as *const () as usize),
@@ -632,13 +616,6 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CGColorSpaceCreateWithName", cg_color_space_create_with_name as *const () as usize),
         ("_CGColorSpaceCreateDeviceGray", cg_color_space_create_device_gray as *const () as usize),
         ("_CGColorSpaceGetNumberOfComponents", cg_color_space_get_number_of_components as *const () as usize),
-        ("_kCGColorSpaceSRGB", &kCGColorSpaceSRGB as *const _ as usize),
-        ("_kCGColorSpaceGenericRGB", &kCGColorSpaceGenericRGB as *const _ as usize),
-        ("_kCGColorSpaceDisplayP3", &kCGColorSpaceDisplayP3 as *const _ as usize),
-        ("_kCGColorSpaceGenericGray", &kCGColorSpaceGenericGray as *const _ as usize),
-        ("_kCGColorSpaceGenericGrayGamma2_2", &kCGColorSpaceGenericGrayGamma2_2 as *const _ as usize),
-        ("_kCGColorSpaceLinearSRGB", &kCGColorSpaceLinearSRGB as *const _ as usize),
-        ("_kCGColorSpaceExtendedSRGB", &kCGColorSpaceExtendedSRGB as *const _ as usize),
         ("_CGDisplayCreateUUIDFromDisplayID", cg_display_create_uuid_from_display_id as *const () as usize),
         ("_CGDisplayUnitNumber", cg_display_unit_number as *const () as usize),
         ("_CGDisplayMoveCursorToPoint", cg_display_move_cursor_to_point as *const () as usize),

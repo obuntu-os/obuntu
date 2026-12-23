@@ -332,6 +332,9 @@ extern "C" fn st_bounds(this: Id, _: Sel, room: CGSize, options: usize, a: Id, _
 }
 
 pub fn register() {
+    // Text layers show what is attributed as labels do.
+    let _ = obuntu_bridge_cg::ca_show::RICH.set(|o| rich(o, &Paragraph::default()));
+    let _ = obuntu_bridge_cg::ca_show::FONT.set(font);
     use obuntu_abi_foundation::payload::{override_class_method, override_method, subclass};
     let replace = |c: Id, list: &[(&str, P)]| list.iter().for_each(|&(s, f)| override_method(c as *mut _, s, f));
     let p = subclass("NSParagraphStyle", "NSObject");

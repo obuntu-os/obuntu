@@ -401,6 +401,14 @@ fn call_draw_rect(view: usize, ctx: &mut CGContext, w: f64, h: f64, flipped: boo
     if cls.is_null() {
         return;
     }
+    // A view that looks after its layer is asked for that instead of drawing.
+    if store().lock().is_ok_and(|s| s.views.get(&view).is_some_and(|v| v.objc_layer != 0)) {
+        let ask = |m: &str| objc_msgSend(view as *mut c_void, intern_sel(m), 0, 0, 0, 0);
+        if ask("wantsUpdateLayer") as usize & 0xff != 0 {
+            ask("updateLayer");
+            return;
+        }
+    }
     let imp = obuntu_abi_objc::runtime::class_getMethodImplementation(cls, sel) as usize;
     if imp == 0 || imp == view_draw_rect_base as *const () as usize || !class_respondsToSelector(cls, sel) {
         return;
@@ -452,39 +460,25 @@ fn render_view(view_ptr: usize, ctx: &mut CGContext, parent: Option<(f64, bool)>
     }
     render_solid(view_ptr, &v, ctx, parent);
 }
-fn render_solid(view_ptr: usize, v: &ViewState, ctx: &mut CGContext, parent: Option<(f64, bool)>) {
+/// What a view draws, or else the views in it.
+fn draw_inside(view_ptr: usize, v: &ViewState, ctx: &mut CGContext, views: bool) {
     let (w, h) = (v.frame.size.width, v.frame.size.height);
-    // Cocoa frames are in the superview's coordinates: measured from its bottom edge unless
-    // the superview is flipped.
-    let top = match parent {
-        None => 0.0,
-        Some((_, true)) => v.frame.origin.y,
-        Some((ph, false)) => ph - v.frame.origin.y - h,
-    };
-
-    ctx.save_gstate();
-    ctx.translate_ctm(if parent.is_some() { v.frame.origin.x } else { 0.0 }, top);
     let local = CGRect::new(0.0, 0.0, w, h);
-
-    if let Some(ref layer) = v.layer {
-        layer.composite(ctx);
-    }
-    if v.objc_layer != 0 {
-        obuntu_bridge_cg::composite_objc_layer(v.objc_layer as *const c_void, ctx);
-    }
-
-    if v.draws_background && v.bg_color[3] > 0.0 {
-        ctx.gstate.fill_color = v.bg_color;
-        if v.corner_radius > 0.5 {
-            ctx.fill_rounded_rect(local, v.corner_radius);
-        } else {
-            ctx.fill_rect(local);
-        }
-    }
-
+    ctx.save_gstate();
     let flipped = view_is_flipped(view_ptr);
-    call_draw_rect(view_ptr, ctx, w, h, flipped, v.bounds);
+    if !views {
+        if v.draws_background && v.bg_color[3] > 0.0 {
+            ctx.gstate.fill_color = v.bg_color;
+            if v.corner_radius > 0.5 {
+                ctx.fill_rounded_rect(local, v.corner_radius);
+            } else {
+                ctx.fill_rect(local);
+            }
+        }
 
+        call_draw_rect(view_ptr, ctx, w, h, flipped, v.bounds);
+        return ctx.restore_gstate();
+    }
     if v.clips_to_bounds {
         ctx.clip_to_rect(local);
     }
@@ -499,6 +493,37 @@ fn render_solid(view_ptr: usize, v: &ViewState, ctx: &mut CGContext, parent: Opt
     }
     for &sub in &v.subviews {
         render_view(sub, ctx, Some((inner, flipped)));
+    }
+    ctx.restore_gstate();
+}
+fn render_solid(view_ptr: usize, v: &ViewState, ctx: &mut CGContext, parent: Option<(f64, bool)>) {
+    let (w, h) = (v.frame.size.width, v.frame.size.height);
+    // Cocoa frames are in the superview's coordinates: measured from its bottom edge unless
+    // the superview is flipped.
+    let top = match parent {
+        None => 0.0,
+        Some((_, true)) => v.frame.origin.y,
+        Some((ph, false)) => ph - v.frame.origin.y - h,
+    };
+
+    ctx.save_gstate();
+    ctx.translate_ctm(if parent.is_some() { v.frame.origin.x } else { 0.0 }, top);
+    let local = CGRect::new(0.0, 0.0, w, h);
+
+    if v.objc_layer != 0 {
+        // The view and all in it are part of its layer: rounded, faded and turned with it.
+        let layer = v.objc_layer as *const c_void;
+        let b = v.bounds.filter(|b| b.size.width > 0.0 && b.size.height > 0.0).unwrap_or(local);
+        // One an app made itself keeps the scale it was given.
+        obuntu_bridge_cg::fit_view_layer(layer, v.frame, b, if v.wants_layer { ctx.scale() } else { 1.0 });
+        let down = view_is_flipped(view_ptr);
+        obuntu_bridge_cg::ca_show::paint_view_layer(layer, ctx, v.frame.size, down, &mut |ctx, views| draw_inside(view_ptr, v, ctx, views));
+    } else {
+        if let Some(ref layer) = v.layer {
+            layer.composite(ctx);
+        }
+        draw_inside(view_ptr, v, ctx, false);
+        draw_inside(view_ptr, v, ctx, true);
     }
     ctx.restore_gstate();
 }

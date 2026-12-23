@@ -741,7 +741,8 @@ extern "C" fn screen_device_description(obj: *mut c_void, _: *const c_char, _: u
     let d = display_of(obj);
     let size = |w: f64, h: f64| {
         let cls = objc_getClass(c"NSValue".as_ptr()) as *mut c_void;
-        objc_msgSend(cls, intern_sel("valueWithSize:"), w.to_bits() as usize, h.to_bits() as usize, 0, 0)
+        let both = [w, h];
+        objc_msgSend(cls, intern_sel("valueWithBytes:objCType:"), both.as_ptr() as usize, c"{CGSize=dd}".as_ptr() as usize, 0, 0)
     };
     let dpi = 72.0 * d.backing_scale() as f64;
     nsdict_from_pairs(vec![
