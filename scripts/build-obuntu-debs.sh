@@ -221,6 +221,8 @@ def classify(rel: str) -> str | None:
         "usr/share/polkit-1/actions/org.obuntu.malware.policy",
         "usr/share/polkit-1/actions/org.obuntu.security.policy",   # Security Center fixes: a named password card
         "etc/systemd/system/clamav-daemon.service.d/obuntu.conf",
+        "etc/systemd/system/tmp.mount.d/obuntu.conf",
+        "etc/tmpfiles.d/tmp.conf",
         "etc/systemd/system/obuntu-malware-onaccess.service",
         "etc/systemd/system/obuntu-malware-rootkit.service",
         "etc/systemd/system/obuntu-malware-rootkit.timer",
@@ -409,6 +411,8 @@ set -e
 if [ "$1" = "configure" ]; then
   # Clean up old multi-user.target symlink that caused an ordering cycle with power-profiles-daemon
   rm -f /etc/systemd/system/multi-user.target.wants/obuntu-cooling.service
+  # /tmp lives here from the next start (tmp.mount.d/obuntu.conf)
+  mkdir -p /var/obuntu-tmp && chmod 1777 /var/obuntu-tmp
 """ + enable_units_sh("obuntu-hardware-tune.service", "obuntu-monitor.timer", "obuntu-cooling.service", "obuntu-fail2ban-ssh.path") + """  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl is-enabled --quiet obuntu-cooling.service 2>/dev/null && systemctl restart obuntu-cooling.service 2>/dev/null || true
     command -v sysctl >/dev/null 2>&1 && sysctl --system >/dev/null 2>&1 || true
