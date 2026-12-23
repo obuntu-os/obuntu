@@ -1,13 +1,13 @@
-/* The three website designs. The one you pick stays with you on every page: it is kept in this browser only.
+/* The two website designs. The one you pick stays with you on every page: it is kept in this browser only.
    Loaded in <head> before the styles are used, so a page never flashes in the wrong design.
    A link with ?design=2 opens that design. */
 (function () {
   "use strict";
   var root = document.documentElement, KEY = "obuntu-design", HIDE = "obuntu-hide-vote";
   var base = document.currentScript.src.replace(/design\.js.*$/, "");
-  var HOMES = { 1: "", 2: "cinematic/", 3: "release/" }, NAMES = { 1: "light", 2: "cinematic", 3: "release-led" };
-  var BAR = { 1: "#ffffff", 2: "#0b0e14", 3: "#2340e8" };
-  var home = root.dataset.home, asked = /[?&]design=([123])(?:&|$)/.exec(location.search);
+  var HOMES = { 1: "", 2: "cinematic/" }, NAMES = { 1: "light", 2: "cinematic" };
+  var BAR = { 1: "#ffffff", 2: "#0b0e14" };
+  var home = root.dataset.home, asked = /[?&]design=([12])(?:&|$)/.exec(location.search);
   function get(store, k) { try { return store().getItem(k); } catch (e) { return null; } }
   function put(store, k, v) { try { store().setItem(k, v); } catch (e) {} }
   function local() { return localStorage; }
@@ -36,7 +36,6 @@
     put(local, KEY, d);
     root.dataset.design = d;
     root.classList.toggle("night", d === "2");
-    root.classList.toggle("rel", d === "3");
     var bar = document.querySelector('meta[name="theme-color"]');
     if (bar) bar.content = BAR[d];
     links();
@@ -68,7 +67,7 @@
       var bar = document.createElement("aside");
       bar.className = "vote";
       bar.setAttribute("aria-label", "Compare website designs");
-      bar.innerHTML = "<span>Which design?</span>" + [1, 2, 3].map(function (n) {
+      bar.innerHTML = "<span>Which design?</span>" + [1, 2].map(function (n) {
         return '<a data-design-pick="' + n + '" href="' + (home ? base + HOMES[n] : "?design=" + n) + '" aria-label="Design ' + n + ", " + NAMES[n] + '">' + n + "</a>";
       }).join("") + '<a class="go" rel="noopener">Pick this</a><button type="button" aria-label="Hide this bar">✕</button>';
       bar.addEventListener("click", function (e) {

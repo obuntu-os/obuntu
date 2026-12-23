@@ -1,4 +1,4 @@
-/* Interactions for the three home page designs. No tracking, no storage. */
+/* Interactions for the two home page designs. No tracking, no storage. */
 (function () {
   "use strict";
   var img = (document.querySelector("[data-img]") || {}).dataset;
