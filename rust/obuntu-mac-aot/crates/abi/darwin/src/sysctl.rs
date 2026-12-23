@@ -270,6 +270,21 @@ pub extern "C" fn cf_data_get_bytes(d: *const c_void, range: crate::cf_extra::Cf
     }
 }
 
+/// Objects of the Objective-C runtime are Core Foundation's too. It is a layer above this one,
+/// so it says how: whether something is one of its objects, and how to keep and let go of it.
+pub struct ObjectCounting {
+    pub is_object: fn(*mut c_void) -> bool,
+    pub retain: extern "C" fn(*mut c_void) -> *mut c_void,
+    pub release: extern "C" fn(*mut c_void),
+}
+static OBJECTS: std::sync::OnceLock<ObjectCounting> = std::sync::OnceLock::new();
+pub fn set_object_counting(c: ObjectCounting) {
+    let _ = OBJECTS.set(c);
+}
+fn objects_for(cf: *mut c_void) -> Option<&'static ObjectCounting> {
+    OBJECTS.get().filter(|o| (o.is_object)(cf))
+}
+
 pub extern "C" fn cf_retain(cf: *mut c_void) -> *mut c_void {
     if is_valid_ptr(cf) {
         let magic = unsafe { *(cf as *const u64) };
@@ -278,6 +293,8 @@ pub extern "C" fn cf_retain(cf: *mut c_void) -> *mut c_void {
             obj.refcount.fetch_add(1, Ordering::Relaxed);
         } else if magic == crate::cf::CF_EXT_MAGIC {
             crate::cf::ext_retain(cf);
+        } else if let Some(o) = objects_for(cf) {
+            (o.retain)(cf);
         }
     }
     cf
@@ -294,6 +311,8 @@ pub extern "C" fn cf_release(cf: *mut c_void) {
             }
         } else if magic == crate::cf::CF_EXT_MAGIC {
             crate::cf::ext_release(cf);
+        } else if let Some(o) = objects_for(cf) {
+            (o.release)(cf);
         }
     }
 }

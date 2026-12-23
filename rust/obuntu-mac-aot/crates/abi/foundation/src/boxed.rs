@@ -175,4 +175,17 @@ mod tests {
         assert!(is_a(n, "NSValue"));
         assert!(asks(n, "isEqual:", &[send(class("NSNumber"), "numberWithInteger:", &[5]) as usize]));
     }
+
+    #[test]
+    fn core_foundation_counts_objects_too() {
+        use obuntu_abi_darwin::sysctl::{cf_release, cf_retain};
+        crate::init_foundation_classes();
+        let o = send(send(class("NSObject"), "alloc", &[]), "init", &[]);
+        let weak = Weak::new(o);
+        cf_retain(o);
+        obuntu_abi_objc::dispatch::objc_release(o);
+        assert!(pooled(|| weak.get() == o), "it is still kept");
+        cf_release(o);
+        assert!(weak.get().is_null());
+    }
 }

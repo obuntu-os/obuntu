@@ -55,6 +55,11 @@ static FOUNDATION_INIT: OnceLock<()> = OnceLock::new();
 /// Safe to call multiple times (idempotent).
 pub fn init_foundation_classes() {
     FOUNDATION_INIT.get_or_init(|| {
+        obuntu_abi_darwin::sysctl::set_object_counting(obuntu_abi_darwin::sysctl::ObjectCounting {
+            is_object: |o| obuntu_abi_objc::runtime::is_objc_object(o),
+            retain: obuntu_abi_objc::dispatch::objc_retain,
+            release: obuntu_abi_objc::dispatch::objc_release,
+        });
         strings::register_string_classes();
         collections::register_collection_classes();
         system::register_system_classes();

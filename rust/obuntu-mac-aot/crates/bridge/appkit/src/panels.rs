@@ -571,6 +571,7 @@ mod tests {
 
     #[test]
     fn a_popover_opens_beside_what_it_is_about() {
+        let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
         crate::init_appkit_classes();
         let win = crate::window::create_window("host", 400, 300);
         let content = make_view_with_frame(CGRect::new(0.0, 0.0, 400.0, 300.0));
