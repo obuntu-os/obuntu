@@ -61,6 +61,13 @@ class SiteDownloads(unittest.TestCase):
                 canonical = re.search(r'rel="canonical" href="([^"]+)"', html)[1]
                 self.assertEqual(f"<loc>{url}</loc>" in sitemap, canonical == url)
 
+    def test_google_ownership_proof_stays(self):
+        """Search Console drops the site if the tag or the file goes away."""
+        self.assertRegex((ROOT / "site/index.html").read_text(), r'<meta name="google-site-verification" content="[\w-]{43}">')
+        name = "googleabf537489c67afd3.html"
+        self.assertEqual((ROOT / "site" / name).read_text(), f"google-site-verification: {name}")
+        self.assertIn(name, (ROOT / "scripts/build-site.sh").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

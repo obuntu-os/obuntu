@@ -3,12 +3,16 @@
 set -euo pipefail
 
 ARCH="${1:-amd64}"
+EDITION="${2:-desktop}"
+SUFFIX=""
+[[ "${EDITION}" == server ]] && SUFFIX="-server"
+NAME="obuntu${SUFFIX}-26.04.1-${ARCH}.iso"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="${ROOT_DIR}/dist"
-ISO="${DIST_DIR}/obuntu-26.04.1-${ARCH}.iso"
+ISO="${DIST_DIR}/${NAME}"
 
 echo "[iso-test:${ARCH}] Verifying SHA256 checksum..."
-(cd "${DIST_DIR}" && sha256sum -c "obuntu-26.04.1-${ARCH}.iso.sha256")
+(cd "${DIST_DIR}" && sha256sum -c "${NAME}.sha256")
 
 BYTES="$(stat -c%s "${ISO}")"
 # ISOs are hosted on R2 (assets.obuntu.dev), so GitHub's 2 GiB asset cap no longer applies.
@@ -21,14 +25,19 @@ fi
 
 echo "[iso-test:${ARCH}] Verifying UEFI Secure Boot, GRUB, autoinstall, overlay & signed APT repo..."
 BASE_IMAGE="$("${ROOT_DIR}/scripts/base-image.sh")"
-docker run --rm -e "ARCH=${ARCH}" -v "${DIST_DIR}:/dist:ro" "${BASE_IMAGE}" bash -lc '
+docker run --rm -e "ARCH=${ARCH}" -e "NAME=${NAME}" -e "EDITION=${EDITION}" -v "${DIST_DIR}:/dist:ro" "${BASE_IMAGE}" bash -lc '
   set -euo pipefail
   export DEBIAN_FRONTEND=noninteractive
   for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=3 update -qq && break; echo "apt index retry $i" >&2; sleep 30; done
   apt-get install -y -qq --no-install-recommends xorriso >/dev/null
 
   echo "--- El Torito / UEFI Boot Record ---"
-  xorriso -indev "/dist/obuntu-26.04.1-${ARCH}.iso" -report_el_torito plain 2>&1 | grep -E "El Torito|EFI|MBR|GPT|eltorito"
+  xorriso -indev "/dist/${NAME}" -report_el_torito plain 2>&1 | grep -E "El Torito|EFI|MBR|GPT|eltorito"
+
+  # xorriso -ls succeeds for paths that do not exist, so look in the full list instead.
+  xorriso -indev "/dist/${NAME}" -find / 2>/dev/null | tr -d "\047" > /tmp/paths
+  on_iso() { grep -qxF -- "$1" /tmp/paths; }
+  ! on_iso /this/is/not/there || { echo "  [FAIL] the path check accepts anything" >&2; exit 1; }
 
   echo "--- Required ISO Paths ---"
   for p in \
@@ -45,16 +54,25 @@ docker run --rm -e "ARCH=${ARCH}" -v "${DIST_DIR}:/dist:ro" "${BASE_IMAGE}" bash
     /obuntu-repo/dists/resolute/InRelease \
     /obuntu-repo/obuntu-archive-keyring.gpg \
     /obuntu-offline/dists/resolute/InRelease; do
-    xorriso -indev "/dist/obuntu-26.04.1-${ARCH}.iso" -ls "$p" >/dev/null 2>&1 \
+    on_iso "$p" \
       && echo "  [PASS] $p" \
       || { echo "  [FAIL] Missing $p" >&2; exit 1; }
   done
 
+  marker="$(xorriso -osirrox on -indev "/dist/${NAME}" -extract /obuntu-edition /tmp/edition >/dev/null 2>&1; cat /tmp/edition 2>/dev/null || echo desktop)"
+  [[ "${marker}" == "${EDITION}" ]] && echo "  [PASS] edition: ${marker}" || { echo "  [FAIL] edition is ${marker}, expected ${EDITION}" >&2; exit 1; }
+
   echo "--- Embedded Signed APT Repo (quickshell + waypilot-core) ---"
-  xorriso -indev "/dist/obuntu-26.04.1-${ARCH}.iso" -ls /obuntu-repo/pool/main/ 2>/dev/null
+  xorriso -indev "/dist/${NAME}" -ls /obuntu-repo/pool/main/ 2>/dev/null
   echo "--- Offline install pool (official Ubuntu debs) ---"
-  n=$(xorriso -indev "/dist/obuntu-26.04.1-${ARCH}.iso" -ls /obuntu-offline/pool/main/ 2>/dev/null | grep -c "\.deb" || true)
+  n=$(xorriso -indev "/dist/${NAME}" -ls /obuntu-offline/pool/main/ 2>/dev/null | grep -c "\.deb" || true)
   echo "  ${n} debs"
-  [[ "${n}" -gt 100 ]] || { echo "  [FAIL] Offline pool looks empty" >&2; exit 1; }
+  if [[ "${EDITION}" == server ]]; then
+    heavy=$(xorriso -indev "/dist/${NAME}" -ls /obuntu-offline/pool/main/ 2>/dev/null | grep -E "(hyprland|quickshell|greetd|pipewire|ghostty|fonts-noto|mesa-vulkan)[a-z-]*_" || true)
+    [[ -z "${heavy}" ]] || { echo "  [FAIL] desktop packages on the no-desktop ISO:" >&2; echo "${heavy}" >&2; exit 1; }
+    echo "  [PASS] no desktop packages"
+  fi
+  min=100; [[ "${EDITION}" == server ]] && min=40
+  [[ "${n}" -gt "${min}" ]] || { echo "  [FAIL] Offline pool looks empty" >&2; exit 1; }
   echo "=== SLIM SINGLE-FILE ZERO-GNOME ISO (${ARCH}) VERIFICATION PASSED ==="
 '

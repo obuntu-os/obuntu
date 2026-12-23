@@ -2,6 +2,7 @@
 
 #![allow(non_snake_case, dead_code)]
 
+use std::collections::HashMap;
 use super::anim::{self, actions_disabled, note_anim};
 use crate::frameworks::coregraphics::cg::color::rgba_of;
 use crate::frameworks::coregraphics::cg::geom::{CGPoint, CGRect, CGSize};
@@ -161,28 +162,24 @@ impl Layer {
     }
 }
 
-static LAYERS: Mutex<Vec<(u64, Layer)>> = Mutex::new(Vec::new());
+/// State of every living layer. `layer_dealloc` takes it out: a new layer often gets the
+/// address of one that has gone, and must not start with its state.
+static LAYERS: std::sync::LazyLock<Mutex<HashMap<u64, Layer>>> = std::sync::LazyLock::new(Default::default);
 
-fn guard() -> std::sync::MutexGuard<'static, Vec<(u64, Layer)>> {
+fn guard() -> std::sync::MutexGuard<'static, HashMap<u64, Layer>> {
     LAYERS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub fn ids() -> Vec<u64> {
-    guard().iter().map(|(i, _)| *i).collect()
+    guard().keys().copied().collect()
 }
 
 pub fn get(id: u64) -> Option<Layer> {
-    guard().iter().find(|(i, _)| *i == id).map(|(_, l)| l.clone())
+    guard().get(&id).cloned()
 }
 
 pub fn with_mut<R>(id: u64, f: impl FnOnce(&mut Layer) -> R) -> Option<R> {
-    guard().iter_mut().find(|(i, _)| *i == id).map(|(_, l)| f(l))
-}
-
-fn spawn(kind: Kind, class_name: &str) -> u64 {
-    let id = unsafe { objc::msg_send(objc::class_by_name(class_name), "new", &[]) };
-    guard().push((id, Layer::new(kind)));
-    id
+    guard().get_mut(&id).map(f)
 }
 
 fn add(c: u64, name: &str, imp: *const (), types: &str, meta: bool) {
@@ -193,6 +190,7 @@ pub fn register() {
     let c = objc::define_class("CALayer", 0, 0);
     add(c, "layer", class_new as *const (), "@@:", true);
     add(c, "init", layer_init as *const (), "@@:", false);
+    add(c, "dealloc", layer_dealloc as *const (), "v@:", false);
     add(c, "setFrame:", set_frame as *const (), "v@:{CGRect=dddd}", false);
     add(c, "frame", get_frame as *const (), "{CGRect=dddd}@:", false);
     add(c, "setBounds:", set_bounds as *const (), "v@:{CGRect=dddd}", false);
@@ -451,6 +449,23 @@ static CA_CTXS: std::sync::LazyLock<Mutex<Vec<(u64, u32, u64)>>> = std::sync::La
 static CA_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 static HOSTED_SEQS: std::sync::LazyLock<Mutex<Vec<(u32, u32)>>> = std::sync::LazyLock::new(|| Mutex::new(Vec::new()));
 
+/// The layers under `id`, one line each, for `window::log_layers`.
+pub fn log_tree(id: u64, depth: usize) {
+    let Some(l) = get(id).filter(|_| depth < 24) else { return };
+    let host = if l.context_id != 0 { format!(" context {}", l.context_id) } else { String::new() };
+    eprintln!(
+        "obuntu-mac: [layers] {}{} {:.0}x{:.0} at {:.0},{:.0} z {} opacity {} background {:?}{}{}{host}",
+        "  ".repeat(depth),
+        crate::frameworks::appkit::class_name_of(id),
+        l.bounds.size.width, l.bounds.size.height, l.position.x, l.position.y, l.z, l.opacity, l.bg,
+        if l.hidden { " hidden" } else { "" },
+        if l.contents != 0 || l.drawable != 0 { " has contents" } else { "" },
+    );
+    for k in l.kids {
+        log_tree(k, depth + 1);
+    }
+}
+
 fn alloc_context_id() -> u32 {
     let pid = std::process::id() & 0x000F_FFFF;
     let seq = NEXT_CTX_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0x0FFF;
@@ -497,6 +512,8 @@ struct MappedShm {
     ptr: *mut u8,
     len: usize,
     writable: bool,
+    /// Kept open by the writer: its lock says the file is in use.
+    file: Option<std::fs::File>,
 }
 unsafe impl Send for MappedShm {}
 unsafe impl Sync for MappedShm {}
@@ -533,6 +550,8 @@ extern "C" {
     fn libc_mmap(addr: *mut std::ffi::c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut std::ffi::c_void;
     #[link_name = "munmap"]
     fn libc_munmap(addr: *mut std::ffi::c_void, len: usize) -> i32;
+    #[link_name = "flock"]
+    fn libc_flock(fd: i32, op: i32) -> i32;
 }
 
 static SHM_WRITERS: std::sync::LazyLock<Mutex<std::collections::HashMap<u32, MappedShm>>> =
@@ -548,13 +567,14 @@ fn open_writer_shm(cid: u32) -> Option<(*mut u8, usize)> {
     }
     let dir = ca_dir();
     let _ = std::fs::create_dir_all(&dir);
-    // Prune stale SHM/RGBA files older than 30 minutes so tmpfs never fills up.
+    // Remove files whose process ended without doing so, or tmpfs fills up.
     if let Ok(entries) = std::fs::read_dir(&dir) {
         let now = std::time::SystemTime::now();
         for ent in entries.flatten() {
             if let Ok(md) = ent.metadata() {
                 if let Ok(age) = md.modified().and_then(|t| now.duration_since(t).map_err(|_| std::io::Error::other("clock"))) {
-                    if age.as_secs() > 1800 {
+                    // Drawing does not change a file's age, so an old one may well be in use.
+                    if age.as_secs() > 1800 && std::fs::File::open(ent.path()).is_ok_and(|f| unsafe { libc_flock(f.as_raw_fd(), 2 | 4) } == 0) {
                         let _ = std::fs::remove_file(ent.path());
                     }
                 }
@@ -570,11 +590,12 @@ fn open_writer_shm(cid: u32) -> Option<(*mut u8, usize)> {
         .open(&path)
         .ok()?;
     file.set_len(CA_SHM_TOTAL as u64).ok()?;
+    unsafe { libc_flock(file.as_raw_fd(), 1) }; // LOCK_SH, until it is closed
     let ptr = unsafe { libc_mmap(std::ptr::null_mut(), CA_SHM_TOTAL, 3 /* PROT_READ|PROT_WRITE */, 1 /* MAP_SHARED */, file.as_raw_fd(), 0) };
     if ptr.is_null() || ptr == (-1isize as *mut std::ffi::c_void) {
         return None;
     }
-    let mapped = MappedShm { ptr: ptr as *mut u8, len: CA_SHM_TOTAL, writable: true };
+    let mapped = MappedShm { ptr: ptr as *mut u8, len: CA_SHM_TOTAL, writable: true, file: Some(file) };
     unsafe {
         let h = &mut *(mapped.ptr as *mut CaShmHeader);
         h.magic = *b"OCA5";
@@ -603,7 +624,7 @@ fn open_reader_shm(cid: u32) -> Option<(*mut u8, usize, bool)> {
     if ptr.is_null() || ptr == (-1isize as *mut std::ffi::c_void) {
         return None;
     }
-    let mapped = MappedShm { ptr: ptr as *mut u8, len: CA_SHM_TOTAL, writable };
+    let mapped = MappedShm { ptr: ptr as *mut u8, len: CA_SHM_TOTAL, writable, file: None };
     if mapped.header().magic != *b"OCA5" {
         unsafe { libc_munmap(ptr, CA_SHM_TOTAL) };
         return None;
@@ -613,13 +634,25 @@ fn open_reader_shm(cid: u32) -> Option<(*mut u8, usize, bool)> {
     Some(out)
 }
 
+/// The last `CALayerHost` showing `cid` has gone. Both the drawing and this happen on the
+/// main thread; elsewhere the mapping is left alone.
+fn close_reader_shm(cid: u32) {
+    if cid == 0 || !crate::frameworks::dispatch::on_main_thread() || guard().values().any(|l| l.context_id == cid) {
+        return;
+    }
+    if let Some(m) = SHM_READERS.lock().unwrap_or_else(|e| e.into_inner()).remove(&cid) {
+        unsafe { libc_munmap(m.ptr as *mut std::ffi::c_void, m.len) };
+    }
+    HOSTED_SEQS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(c, _)| *c != cid);
+}
+
 pub fn set_remote_host_size(cid: u32, w: u32, h: u32) {
     if cid == 0 || w == 0 || h == 0 {
         return;
     }
     if let Some((ptr, len, writable)) = open_reader_shm(cid) {
         if writable {
-            let mapped = MappedShm { ptr, len, writable };
+            let mapped = MappedShm { ptr, len, writable, file: None };
             let hdr = mapped.header();
             hdr.host_w.store(w.min(CA_SHM_MAX_W), std::sync::atomic::Ordering::Release);
             hdr.host_h.store(h.min(CA_SHM_MAX_H), std::sync::atomic::Ordering::Release);
@@ -641,7 +674,7 @@ pub fn set_hosted_sizes_for_roots(roots: &[u64], w: u32, h: u32) {
                 break;
             }
             visited += 1;
-            if let Some((_, l)) = g.iter().find(|(k, _)| *k == id) {
+            if let Some(l) = g.get(&id) {
                 if l.kind == Kind::Host && l.context_id != 0 && !cids.contains(&l.context_id) {
                     cids.push(l.context_id);
                 }
@@ -782,7 +815,7 @@ pub fn flush_ca_contexts() {
             continue;
         }
         let Some((ptr, len)) = open_writer_shm(cid) else { continue };
-        let mapped = MappedShm { ptr, len, writable: true };
+        let mapped = MappedShm { ptr, len, writable: true, file: None };
         let hdr = mapped.header();
         let hw = hdr.host_w.load(std::sync::atomic::Ordering::Acquire);
         let hh = hdr.host_h.load(std::sync::atomic::Ordering::Acquire);
@@ -840,7 +873,7 @@ pub fn flush_ca_contexts() {
 pub fn with_remote_context_slot<R>(cid: u32, f: impl FnOnce(u32, usize, u32, u32, [u32; 4], &[u8]) -> R) -> Option<R> {
     if cid == 0 { return None; }
     let (ptr, len, writable) = open_reader_shm(cid)?;
-    let mapped = MappedShm { ptr, len, writable };
+    let mapped = MappedShm { ptr, len, writable, file: None };
     let hdr = mapped.header();
     let seq = hdr.seq.load(std::sync::atomic::Ordering::Acquire);
     if seq == 0 { return None; }
@@ -864,7 +897,7 @@ pub fn with_remote_context_slot<R>(cid: u32, f: impl FnOnce(u32, usize, u32, u32
 pub fn with_remote_context_exact_slot<R>(cid: u32, slot: usize, f: impl FnOnce(u32, u32, &[u8]) -> R) -> Option<R> {
     if cid == 0 { return None; }
     let (ptr, len, writable) = open_reader_shm(cid)?;
-    let mapped = MappedShm { ptr, len, writable };
+    let mapped = MappedShm { ptr, len, writable, file: None };
     let hdr = mapped.header();
     let s = slot & (CA_SHM_SLOTS - 1);
     let w = hdr.slot_w[s].load(std::sync::atomic::Ordering::Acquire);
@@ -891,7 +924,7 @@ pub fn read_remote_context(cid: u32) -> Option<(u32, u32, u32, Vec<u8>)> {
 
 fn remote_context_seq(cid: u32) -> u32 {
     let Some((ptr, len, writable)) = open_reader_shm(cid) else { return 0 };
-    let mapped = MappedShm { ptr, len, writable };
+    let mapped = MappedShm { ptr, len, writable, file: None };
     mapped.header().seq.load(std::sync::atomic::Ordering::Acquire)
 }
 
@@ -982,6 +1015,7 @@ fn register_ca_context() {
     add(c, "deleteSlot:", noop1 as *const (), "v@:I", false);
     add(c, "setObject:forSlot:", noop2 as *const (), "v@:@I", false);
     add(c, "invalidate", ca_ctx_inv as *const (), "v@:", false);
+    add(c, "dealloc", ca_ctx_dealloc as *const (), "v@:", false);
 }
 static CA_CTX_CS: std::sync::LazyLock<Mutex<Vec<(u64, u64)>>> = std::sync::LazyLock::new(|| Mutex::new(Vec::new()));
 static NEXT_SLOT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
@@ -1024,7 +1058,10 @@ unsafe extern "C" fn ca_ctx_remote(cls: u64, _: u64, _opts: u64) -> u64 {
     if std::env::var_os("OBUNTU_MAC_CA").is_some() {
         eprintln!("CAContext({o:#x}) created cid={cid} pid={}", std::process::id());
     }
-    CA_CTXS.lock().unwrap_or_else(|e| e.into_inner()).push((o, cid, 0));
+    let mut g = CA_CTXS.lock().unwrap_or_else(|e| e.into_inner());
+    g.retain(|(old, _, _)| *old != o);
+    g.push((o, cid, 0));
+    drop(g);
     objc::autorelease_object(o)
 }
 unsafe extern "C" fn ca_ctx_cgs(cls: u64, _: u64, _conn: u32, opts: u64) -> u64 {
@@ -1051,15 +1088,24 @@ unsafe extern "C" fn ca_ctx_set_layer(this: u64, _: u64, layer: u64) {
     flush_ca_contexts();
 }
 unsafe extern "C" fn ca_ctx_inv(this: u64, _: u64) {
-    let mut g = CA_CTXS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(pos) = g.iter().position(|(o, _, _)| *o == this) {
-        let (_, cid, l) = g.remove(pos);
-        if let Some(m) = SHM_WRITERS.lock().unwrap_or_else(|e| e.into_inner()).remove(&cid) {
-            unsafe { libc_munmap(m.ptr as *mut std::ffi::c_void, m.len) };
-        }
+    // Not while a frame is being written.
+    let _flush_guard = FLUSH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let gone = {
+        let mut g = CA_CTXS.lock().unwrap_or_else(|e| e.into_inner());
+        g.iter().position(|(o, _, _)| *o == this).map(|pos| g.remove(pos))
+    };
+    let Some((_, cid, l)) = gone else { return };
+    if let Some(m) = SHM_WRITERS.lock().unwrap_or_else(|e| e.into_inner()).remove(&cid) {
+        unsafe { libc_munmap(m.ptr as *mut std::ffi::c_void, m.len) };
         let _ = std::fs::remove_file(ca_frame_path(cid));
-        if l != 0 { objc::release_object(l); }
     }
+    drop(_flush_guard);
+    if l != 0 { objc::release_object(l); }
+}
+unsafe extern "C" fn ca_ctx_dealloc(this: u64, sel: u64) {
+    unsafe { ca_ctx_inv(this, 0) };
+    CA_CTX_CS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(o, _)| *o != this);
+    unsafe { free_object(this, sel) };
 }
 pub fn hosted_layer(context_id: u32) -> Option<u64> {
     if context_id == 0 { return None; }
@@ -1069,7 +1115,7 @@ pub fn hosted_layer(context_id: u32) -> Option<u64> {
 unsafe extern "C" fn class_new(cls: u64, _: u64) -> u64 {
     let id = unsafe { objc::msg_send(cls, "new", &[]) };
     if get(id).is_none() {
-        guard().push((id, Layer::new(Kind::Layer)));
+        guard().insert(id, Layer::new(Kind::Layer));
     }
     objc::push_autorelease(id)
 }
@@ -1078,9 +1124,51 @@ unsafe extern "C" fn class_new_kind(cls: u64, sel: u64) -> u64 {
 }
 unsafe extern "C" fn layer_init(this: u64, _: u64) -> u64 {
     if get(this).is_none() {
-        guard().push((this, Layer::new(Kind::Layer)));
+        guard().insert(this, Layer::new(Kind::Layer));
     }
     this
+}
+/// NSObject's `dealloc`, which frees the object itself.
+unsafe fn free_object(this: u64, sel: u64) {
+    let imp = unsafe { objc::obuntu_objc_lookup(objc::nsobject(), sel) };
+    if imp != 0 {
+        let f: extern "C" fn(u64, u64) = unsafe { std::mem::transmute(imp) };
+        f(this, sel);
+    }
+}
+unsafe extern "C" fn layer_dealloc(this: u64, sel: u64) {
+    let gone = guard().remove(&this);
+    if let Some(l) = gone {
+        for k in l.kids {
+            with_mut(k, |k| k.parent = 0);
+            objc::release_object(k);
+        }
+        if l.contents != 0 {
+            crate::frameworks::corefoundation::cf::release(l.contents as _);
+        }
+        for o in [l.mask, l.actions].into_iter().filter(|o| *o != 0) {
+            objc::release_object(o);
+        }
+        if l.kind == Kind::Host {
+            close_reader_shm(l.context_id);
+        }
+    }
+    PATHS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(i, _)| *i != this);
+    GSTART.lock().unwrap_or_else(|e| e.into_inner()).retain(|(i, _, _)| *i != this);
+    let frames: Vec<u64> = {
+        let mut ds = DRAWABLES.lock().unwrap_or_else(|e| e.into_inner());
+        let frames = ds.iter().filter(|(_, l, _)| *l == this).map(|(_, _, t)| *t).collect();
+        ds.retain(|(_, l, _)| *l != this);
+        frames
+    };
+    frames.into_iter().for_each(drop_frame);
+    unsafe { free_object(this, sel) };
+}
+fn drop_frame(tex: u64) {
+    // The window has moved on, so this frame no longer needs copying back; the note that
+    // it did would keep the texture and its surface alive for good.
+    crate::frameworks::metal::obj::forget_pending_copy(tex);
+    objc::release_object(tex);
 }
 unsafe extern "C" fn init_kind(this: u64, _: u64) -> u64 {
     if get(this).is_none() {
@@ -1095,7 +1183,7 @@ unsafe extern "C" fn init_kind(this: u64, _: u64) -> u64 {
             "CAOpenGLLayer" => Kind::OpenGL,
             _ => Kind::Layer,
         };
-        guard().push((this, Layer::new(kind)));
+        guard().insert(this, Layer::new(kind));
     }
     this
 }
@@ -1498,11 +1586,13 @@ unsafe extern "C" fn next_drawable(this: u64, _: u64) -> u64 {
     let id = unsafe { objc::msg_send(objc::class_by_name("CAMetalDrawable"), "new", &[]) };
     let evicted: Vec<u64> = {
         let mut ds = DRAWABLES.lock().unwrap_or_else(|e| e.into_inner());
+        // An older drawable that was at this address.
+        let mut drop_texs: Vec<u64> = ds.iter().filter(|(i, _, _)| *i == id).map(|(_, _, t)| *t).collect();
+        ds.retain(|(i, _, _)| *i != id);
         ds.push((id, this, tex));
         // Keep at most 4 in-flight drawables per layer so Vulkan images and
         // IOSurfaces are released promptly instead of leaking gigabytes of RAM.
         let mut count = ds.iter().filter(|(_, l, _)| *l == this).count();
-        let mut drop_texs = Vec::new();
         while count > 4 {
             if let Some(pos) = ds.iter().position(|(_, l, _)| *l == this) {
                 let (_, _, old_tex) = ds.remove(pos);
@@ -1514,12 +1604,7 @@ unsafe extern "C" fn next_drawable(this: u64, _: u64) -> u64 {
         }
         drop_texs
     };
-    for old_tex in evicted {
-        // The window has moved on, so this frame no longer needs copying back; the note that
-        // it did would keep the texture and its surface alive for good.
-        crate::frameworks::metal::obj::forget_pending_copy(old_tex);
-        objc::release_object(old_tex);
-    }
+    evicted.into_iter().for_each(drop_frame);
     with_mut(this, |l| { l.drawable = id; l.device = if l.device == 0 { dev } else { l.device }; });
     objc::push_autorelease(id)
 }
@@ -1758,3 +1843,52 @@ unsafe extern "C" fn drawable_layer(this: u64, _: u64) -> u64 {
     DRAWABLES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _, _)| *i == this).map(|(_, l, _)| *l).unwrap_or(0)
 }
 unsafe extern "C" fn drawable_id(this: u64, _: u64) -> u64 { this }
+
+#[cfg(test)]
+mod lifetime_tests {
+    use super::*;
+
+    #[test]
+    fn a_new_layer_never_starts_with_the_state_of_one_that_has_gone() {
+        super::super::ensure();
+        let new = |name: &str| unsafe { objc::msg_send(objc::class_by_name(name), "new", &[]) };
+        let before = guard().len();
+        let mut reused = 0;
+        for _ in 0..200 {
+            let a = new("CALayer");
+            with_mut(a, |l| { l.hidden = true; l.opacity = 0.0; });
+            objc::release_object(a);
+            assert!(get(a).is_none());
+            let b = new("CALayerHost");
+            reused += usize::from(a == b);
+            let l = get(b).expect("state");
+            assert!(l.kind == Kind::Host && !l.hidden && l.opacity == 1.0);
+            objc::release_object(b);
+        }
+        assert!(reused > 0, "the allocator is expected to hand the address out again");
+        assert_eq!(guard().len(), before);
+    }
+
+    #[test]
+    fn a_layer_lets_go_of_its_sublayers_and_contents() {
+        super::super::ensure();
+        let new = || unsafe { objc::msg_send(objc::class_by_name("CALayer"), "new", &[]) };
+        let (top, kept, dropped) = (new(), new(), new());
+        unsafe {
+            add_sub(top, 0, kept);
+            add_sub(top, 0, dropped);
+            objc::release_object(dropped);
+            let s = crate::frameworks::iokit::create_surface(4, 4, 4, 16, 0x42475241);
+            set_contents(top, 0, s as u64);
+            let count = || crate::frameworks::corefoundation::cf::retain_count(s);
+            assert_eq!(count(), 2);
+            objc::release_object(top);
+            assert_eq!(count(), 1);
+            crate::frameworks::corefoundation::cf::release(s);
+        }
+        assert!(get(top).is_none() && get(dropped).is_none());
+        assert_eq!(get(kept).map(|l| l.parent), Some(0));
+        objc::release_object(kept);
+        assert!(get(kept).is_none());
+    }
+}

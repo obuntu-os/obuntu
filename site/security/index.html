@@ -7,6 +7,7 @@
 <meta name="description" content="No telemetry, an encrypted disk, updates every four hours and an unmodified Ubuntu 26.04 LTS base. Every promise comes with the command that proves it.">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
 <meta name="theme-color" content="#ffffff">
+<script src="../design.js"></script>
 <meta name="author" content="Obuntu Contributors">
 <meta name="application-name" content="Obuntu">
 <link rel="canonical" href="https://obuntu.dev/security/">
@@ -35,6 +36,7 @@
 <script src="../coi-serviceworker.js"></script>
 <link rel="stylesheet" href="../style.css">
 <link rel="stylesheet" href="../skin.css">
+<link rel="stylesheet" href="../design.css">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -55,26 +57,11 @@
 </head>
 <body>
 
-<div class="nav-wrap">
-  <div class="wrap">
-    <nav class="nav" aria-label="Main">
-      <a class="word" href="../"><span class="vh">Obuntu</span><span class="lockup" aria-hidden="true"><svg class="mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>buntu</span></a>
-      <div class="nav-right">
-        <ul>
-          <li><a href="../desktop/">Desktop</a></li>
-          <li><a href="../ai/">AI</a></li>
-          <li><a href="./" aria-current="page">Security</a></li>
-          <li><a href="../enterprise/">Enterprise</a></li>
-          <li class="opt-sm"><a href="../status/">Status</a></li>
-          <li><a href="../download/">Download</a></li>
-          <li class="opt"><a href="../share/">Share</a></li>
-          <li class="opt"><a href="https://github.com/obuntu-os/obuntu">GitHub</a></li>
-          <li><a class="nav-cta" href="../try/?boot=1">Try live</a></li>
-        </ul>
-      </div>
-    </nav>
-  </div>
-</div>
+<nav class="top" aria-label="Main"><div class="top-in">
+  <a class="brand" href="../" aria-label="Obuntu home"><svg viewBox="8 8 48 48" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" pathLength="100" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect x="38.5" y="11.5" width="14" height="14" rx="3.5" fill="#c8f560"/></svg><span aria-hidden="true">buntu</span></a>
+  <button class="menu" type="button" aria-expanded="false" aria-controls="site-links" aria-label="Menu"><i aria-hidden="true"></i></button>
+  <div class="links" id="site-links"><a href="../desktop/">Desktop</a><a href="../ai/">AI</a><a href="../security/" aria-current="page">Security</a><a href="../enterprise/">Enterprise</a><a href="../status/">Status</a><a href="../try/">Try it</a><a class="get" href="../download/">Download</a></div>
+</div></nav>
 
 <div class="wrap">
   <header class="page-head">
@@ -92,52 +79,52 @@
       <div class="sec-head-copy">
         <p class="eyebrow">Security Baseline</p>
         <h2>Nine promises, nine ways to check</h2>
-        <p class="intro">Click <strong>Run</strong> on any row to run that exact command inside a real Ubuntu 26.04.1 machine below.</p>
+        <p class="intro">Scroll through them. Where you see <strong>Run</strong>, it runs that exact command in a real Obuntu further down this page.</p>
       </div>
     </div>
     <div class="sheet" id="sheet">
       <div class="row">
-        <h3>Genuine Ubuntu base <span class="fs-badge fs-tested fs-hidden" data-feature="signed-apt-packages" hidden></span></h3>
+        <h3>Ubuntu underneath, unmodified <span class="fs-badge fs-tested fs-hidden" data-feature="signed-apt-packages" hidden></span></h3>
         <p>Official Ubuntu 26.04 LTS packages supported to 2031. We never edit <code>/etc/os-release</code> or replace Ubuntu's kernel or base packages, so scanners match straight to Canonical Security Notices. Obuntu adds its own 7 GPG-signed APT packages (<code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>obuntu-workstation</code>, <code>quickshell</code> and <code>waypilot-core</code>), updated via standard <code>sudo apt upgrade</code>, plus APT pins that keep telemetry and GNOME out.</p>
         <div class="check"><code>grep ^ID= /etc/os-release</code><span class="btns"><button class="run" type="button" data-run="grep -E '^(ID|VERSION)=' /etc/os-release">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Install updates from the top bar <span class="fs-badge fs-tested fs-hidden" data-feature="security-updates-panel" hidden></span></h3>
+        <h3>Updates from the top bar <span class="fs-badge fs-tested fs-hidden" data-feature="security-updates-panel" hidden></span></h3>
         <p>The Security panel shows pending updates and installs them with a graphical password prompt, with progress right in the panel.</p>
         <div class="check"><code>obuntu-update</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>4-hour automatic updates <span class="fs-badge fs-tested fs-hidden" data-feature="auto-security-updates" hidden></span></h3>
+        <h3>Updates every four hours <span class="fs-badge fs-tested fs-hidden" data-feature="auto-security-updates" hidden></span></h3>
         <p>Every 4 hours a timer installs Ubuntu security and regular updates, Obuntu updates, updates from third-party repos you've added, and Zen, AI CLI, Flatpak and snap updates, catching up after sleep. <code>obuntu-update</code> also checks for firmware updates (<code>fwupd</code>).</p>
         <div class="check"><code>systemctl status obuntu-instant-update.timer</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Encrypted disk &amp; signed boot <span class="fs-badge fs-tested fs-hidden" data-feature="disk-encryption" hidden></span></h3>
+        <h3>Encrypted disk, signed start-up <span class="fs-badge fs-tested fs-hidden" data-feature="disk-encryption" hidden></span></h3>
         <p>LUKS2 full-disk encryption (LVM + ext4) is set up during install (recommended; you can opt out). Afterwards you can turn on TPM 2.0 unlock (PCR 0+7) in one click from the Security panel. UEFI Secure Boot uses Canonical's signed shim, GRUB2 and kernel.</p>
         <div class="check"><code>lsblk -f; mokutil --sb-state</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Pinned GPG repos &amp; catalogue <span class="fs-badge fs-tested fs-hidden" data-feature="hardening-defaults" hidden></span></h3>
+        <h3>Software from known sources <span class="fs-badge fs-tested fs-hidden" data-feature="hardening-defaults" hidden></span></h3>
         <p>An approved-app catalogue, shipped in our signed packages, replaces random PPAs, and third-party APT keys (Brave, Tailscale, Trivy and more) are checked against pinned 40-character fingerprints over TLS 1.2+ before a keyring is installed. UFW denies inbound traffic and AppArmor enforces.</p>
         <div class="check"><code>obuntu-pkg list</code><span class="btns"><button class="run" type="button" data-run="obuntu-pkg list">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Local AI policy &amp; hard safety gates <span class="fs-badge fs-tested fs-hidden" data-feature="ai-computer-pilot" hidden></span></h3>
+        <h3>AI that asks first <span class="fs-badge fs-tested fs-hidden" data-feature="ai-computer-pilot" hidden></span></h3>
         <p>Local models and local Whisper stay on your machine with cloud off and secret and contact-detail redaction on until an admin runs <code>sudo obuntu-ai policy hybrid</code>. Computer control uses the <code>waypilot-core</code> Rust helper (no <code>unsafe</code> code in its own Rust) with pointer-only confirmation on sensitive actions, loopback-only Browser CDP for Chromium-based browsers, blocking <code>chrome-extension://</code> vaults, mid-action mouse takeover, and an <kbd>Esc</kbd> <kbd>Esc</kbd> kill switch.</p>
         <div class="check"><code>cat /etc/obuntu/ai-policy.toml</code><span class="btns"><button class="run" type="button" data-run="cat /etc/obuntu/ai-policy.toml">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Zero-telemetry privacy baseline <span class="fs-badge fs-tested fs-hidden" data-feature="privacy-baseline" hidden></span></h3>
+        <h3>No telemetry <span class="fs-badge fs-tested fs-hidden" data-feature="privacy-baseline" hidden></span></h3>
         <p><code>obuntu-privacy</code> removes and APT-pins out Canonical crash and usage reporters, turns off NetworkManager connectivity probes, applies privacy policies to 7 browsers including Zen (keeping Safe Browsing on), and sets 17 CLI/SDK opt-outs.</p>
         <div class="check"><code>obuntu-privacy status</code><span class="btns"><button class="run" type="button" data-run="obuntu-privacy status">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Local CVE scanning &amp; autopatch <span class="fs-badge fs-tested fs-hidden" data-feature="trivy" hidden></span></h3>
+        <h3>Known holes get found <span class="fs-badge fs-tested fs-hidden" data-feature="trivy" hidden></span></h3>
         <p><code>obuntu-trivy</code> combines open-source Trivy with live Canonical Ubuntu Security Notices (USN) and CISA KEV feeds, on demand (0&nbsp;MB idle RAM). It counts unique CVEs as fixable vs total, flags only fixable Critical/High or known-exploited CVEs older than 14 days, opens a local HTML dashboard, and can autopatch fixable Critical and High CVEs.</p>
         <div class="check"><code>obuntu-trivy scan</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Hardening self-check <span class="fs-badge fs-tested fs-hidden" data-feature="compliance-checks" hidden></span></h3>
+        <h3>Check everything at once <span class="fs-badge fs-tested fs-hidden" data-feature="compliance-checks" hidden></span></h3>
         <p><code>obuntu-diag</code> reports pass/fail across OS identity, patches, privacy baseline, firewall, AppArmor, Secure Boot and encryption so you can spot drift. It reports what it finds; it does not certify Cyber Essentials Plus or any other standard.</p>
         <div class="check"><code>obuntu-diag</code><span class="btns"><button class="run" type="button" data-run="obuntu-diag">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
@@ -148,7 +135,7 @@
     <div class="sec-head">
       <div class="sec-head-copy">
         <p class="eyebrow">CVE Scanning &amp; Privacy</p>
-        <h2>On-demand scanning. Zero telemetry.</h2>
+        <h2>Scans when you ask, and nothing sent home</h2>
         <p class="intro">No heavy background agent eating memory, and no OS phone-home scripts running behind your back.</p>
       </div>
     </div>
@@ -232,7 +219,7 @@ obuntu-trivy mode watch          # modes: on-demand, boot, daily, watch, always 
     <div class="sec-head">
       <div class="sec-head-copy">
         <p class="eyebrow">Live Verification</p>
-        <h2>Check the real image in this tab.</h2>
+        <h2>Run the checks right here</h2>
         <p class="intro">Boots Canonical's Ubuntu 26.04.1 with Obuntu's scripts locally via WebAssembly. Nothing you type leaves your machine.</p>
       </div>
     </div>
@@ -273,7 +260,7 @@ obuntu-trivy mode watch          # modes: on-demand, boot, daily, watch, always 
     <div class="sec-head">
       <div class="sec-head-copy">
         <p class="eyebrow">OS Rollback</p>
-        <h2>Bootable GRUB rollback is not in this release.</h2>
+        <h2>Go back to before an update</h2>
       </div>
     </div>
     <div class="fs-callout">

@@ -444,11 +444,22 @@ PanelWindow {
                             Rectangle {
                                 visible: fld.type === "info"
                                 Layout.fillWidth: true
-                                implicitHeight: infoTxt.implicitHeight + 20
+                                readonly property bool rich: fld.modelData.markdown === true       // an AI's answer
+                                implicitHeight: (rich ? infoRich.implicitHeight : infoTxt.implicitHeight) + 20
                                 radius: Theme.radius
                                 color: Theme.c.surface
+                                RichMessage {
+                                    id: infoRich
+                                    visible: parent.rich
+                                    anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                                    anchors.margins: 10
+                                    text: visible ? String(fld.modelData.value || "") : ""
+                                    textSize: Theme.textMd
+                                    compact: true
+                                }
                                 Text {
                                     id: infoTxt
+                                    visible: !parent.rich
                                     anchors.fill: parent
                                     anchors.margins: 10
                                     text: String(fld.modelData.value || "")

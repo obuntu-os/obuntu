@@ -6,7 +6,7 @@
 
 **Built for you. Ready for work.**
 
-Obuntu isn't a fork and it isn't a stripped-back shell. You get genuine Ubuntu 26.04 LTS underneath so work vulnerability scanners see standard Ubuntu, with Hyprland, zero telemetry, full-disk encryption, dev tools and optional local AI on top.
+Obuntu is our own light, fast Hyprland desktop, built on top of Ubuntu 26.04 LTS. It leaves your machine's memory for your work, removes telemetry, encrypts your disk and brings your dev tools and optional AI. Ubuntu's kernel and base packages stay unmodified underneath, so work vulnerability scanners see standard Ubuntu.
 
 > **Honest status:** every shipped feature is tracked in [Feature status](#feature-status) with the exact test date, hardware (Dell Precision 7680 or Obuntu test VM), and what was verified. All previously planned features are now built (`0 not available yet`).
 
@@ -20,12 +20,12 @@ Obuntu isn't a fork and it isn't a stripped-back shell. You get genuine Ubuntu 2
 
 | How | Runner | What you get |
 |---|---|---|
-| **macOS (Apple Silicon M1-M5, macOS 14+)** | `brew install --cask obuntu-os/obuntu/try-obuntu` or [Try-Obuntu-macOS-arm64.dmg](https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-macOS-arm64.dmg) (`109 KB`) | Native Swift app on Apple's `Virtualization.framework`. No UTM or QEMU needed. Homebrew strips quarantine so there is no Gatekeeper popup. Retina VirtIO GPU, audio and real `Super`/Command keys. The host also offers a shared clipboard and a `~/ObuntuShared` folder, but the guest does not set them up yet (untested). |
-| **Windows 10/11 (x64)** | [Try-Obuntu-Windows-x64.exe](https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.exe) (`20 KB`), [Try-Obuntu-Windows-x64.msix](https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.msix) (`20 KB`), or `irm https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.ps1 \| iex` | Uses Windows' built-in .NET 4.8 (no runtime downloads). Pick **Boot Desktop VM** (WHPX + UEFI + auto QEMU via `winget`) or **Install Obuntu in WSL2** (`-WSL` installs Canonical Ubuntu 26.04.1 LTS with Obuntu's CLI, AI, LLM, MCP and zero-telemetry stack). |
+| **macOS (Apple Silicon M1-M5, macOS 14+)** | `brew install --cask obuntu-os/obuntu/try-obuntu` or [Try-Obuntu-macOS-arm64.dmg](https://github.com/obuntu-os/obuntu/releases/download/rolling/Try-Obuntu-macOS-arm64.dmg) (`109 KB`) | Native Swift app on Apple's `Virtualization.framework`. No UTM or QEMU needed. Homebrew strips quarantine so there is no Gatekeeper popup. Retina VirtIO GPU, audio and real `Super`/Command keys. The host also offers a shared clipboard and a `~/ObuntuShared` folder, but the guest does not set them up yet (untested). |
+| **Windows 10/11 (x64)** | [Try-Obuntu-Windows-x64.exe](https://github.com/obuntu-os/obuntu/releases/download/rolling/Try-Obuntu-Windows-x64.exe) (`20 KB`), [Try-Obuntu-Windows-x64.msix](https://github.com/obuntu-os/obuntu/releases/download/rolling/Try-Obuntu-Windows-x64.msix) (`20 KB`), or `irm https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.ps1 \| iex` | Uses Windows' built-in .NET 4.8 (no runtime downloads). Pick **Boot Desktop VM** (WHPX + UEFI + auto QEMU via `winget`) or **Install Obuntu in WSL2** (`-WSL` installs Canonical Ubuntu 26.04.1 LTS with Obuntu's CLI, AI, LLM, MCP and zero-telemetry stack). |
 | **Linux (x64 / ARM64)** | `curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.sh \| bash` (`4 KB`) | Native KVM + QEMU hardware VM with VirGL 3D GPU (`virtio-vga-gl`), OVMF UEFI, PipeWire audio and SHA-256 verification. |
 | **Browser preview (no install)** | [Boot in this tab](https://obuntu.dev/try/?boot=1) | WebAssembly Linux kernel booting real Ubuntu 26.04.1 with Hyprland, dock, Thunar and Foot locally over WebGL. Streams the demo image on first boot (size varies). |
 
-Checksums and signing: [SHA256SUMS-try-apps](https://github.com/obuntu-os/obuntu/releases/latest/download/SHA256SUMS-try-apps) · [Code Signing Policy](docs/CODE-SIGNING-POLICY.md) · [MIT Licence](LICENSE). Each desktop runner downloads the official Obuntu ISO, checks it against `SHA256SUMS` and refuses to boot an ISO that can't be verified, then installs onto a thin 32 GB sparse disk. (The Homebrew cask itself tracks the rolling release and is not checksum-pinned.)
+Checksums and signing: [SHA256SUMS-try-apps](https://github.com/obuntu-os/obuntu/releases/download/rolling/SHA256SUMS-try-apps) · [Code Signing Policy](docs/CODE-SIGNING-POLICY.md) · [MIT Licence](LICENSE). Each desktop runner downloads the official Obuntu ISO, checks it against `SHA256SUMS` and refuses to boot an ISO that can't be verified, then installs onto a thin 32 GB sparse disk. (The Homebrew cask itself tracks the rolling release and is not checksum-pinned.)
 
 ---
 
@@ -63,7 +63,7 @@ Generated from [`docs/feature-status.json`](docs/feature-status.json) by `make f
 <!-- feature-status:start -->
 <!-- Generated by scripts/gen-feature-status.py from docs/feature-status.json. Edit the JSON, not this block. -->
 
-Obuntu 26.04.1, status as of 2026-12-21: **241 tested**, **10 experimental**, **0 not available yet**.
+Obuntu 26.04.1, status as of 2026-12-21: **242 tested**, **10 experimental**, **0 not available yet**.
 
 - **Tested**: checked end to end on real hardware or in the Obuntu test VM (date and machine below).
 - **Experimental**: shipped, but not yet tested end to end. Expect rough edges and please report problems.
@@ -294,6 +294,7 @@ Test machine: Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obunt
 | Security | Post-Quantum Cryptography & Kernel 7.0 hardening | Tested | 2026-12-18 on Dell Precision 7680: Verified live on Dell Precision 7680 (PRs #128, #130, #131) alongside unit tests covering OpenSSL 3.5 ML-KEM TLS 1.3, OpenSSH 10.2 ML-KEM, obuntu-crypto ML-KEM-768/ML-DSA-65/SLH-DSA, ML-KEM WireGuard PSK exchange, LUKS2 512-bit XTS audit, crashkernel=0, and iommu.strict=0. |
 | Install | Guided ISO installer | Tested | 2026-12-17 on Dell Precision 7680: tests/test-installer.sh passed all 41 checks covering encrypted install, Btrfs, typo'd password, Wi-Fi, antivirus, and app sets. |
 | Install | Offline install | Tested | 2026-12-17 on Obuntu test VM: In the test VM under unshare --net (zero network), signed local APT update passed with gpgv Good signature; on return online, obuntu-finish-install deferred safely across a dpkg lock then installed the queued package, emptied /var/lib/obuntu/pending-packages, and exited 0 alongside 58/58 tests/test-installer.sh checks. |
+| Install | Obuntu without a desktop | Tested | 2026-12-22 on Obuntu test VM: Installed from the ISO in the test VM with and without internet: no desktop packages, snaps or failed services; network up; firewall, fail2ban, AppArmor and auditd running. Signed in over SSH with a password; an address that kept guessing wrong was blocked and could sign in again after an unban. ARM64, Wi-Fi and disk encryption not tested on this edition. |
 | Install | Install alongside Windows (dual boot) | Experimental | Not tested end to end yet. |
 | Install | Convert an existing Ubuntu 26.04 install | Tested | 2026-12-17 on Obuntu test VM: In the test VM, obuntu-customize.sh --defaults --local-repo /var/lib/obuntu/local-repo completed cleanly on a single pass (exit 0) even with a locally modified dpkg conffile, preserving genuine Ubuntu 26.04 /etc/os-release, clean dpkg --audit, obuntu-workstation installed, active ufw, and 5/5 obuntu-privacy blocks. |
 | Install | Repair script | Tested | 2026-12-17 on Obuntu test VM: In the test VM, sudo bash scripts/obuntu-repair.sh --check --offline ran cleanly and accurately reported missing desktop packages on the base image. |
@@ -362,8 +363,12 @@ Download a single-file ISO from [the download page](https://obuntu.dev/download/
 |---|---|
 | Intel / AMD 64-bit | `obuntu-26.04.1-amd64.iso` |
 | ARM 64-bit (Apple silicon VM & ARM hardware) | `obuntu-26.04.1-arm64.iso` |
+| No desktop, Intel / AMD | `obuntu-server-26.04.1-amd64.iso` |
+| No desktop, ARM (not tested yet) | `obuntu-server-26.04.1-arm64.iso` |
 
 Pick **Install Obuntu** in the boot menu and the guided installer opens full screen: keyboard, time zone, Wi-Fi, your account, which drive, encryption (LUKS2, unlocked with your password), filesystem (default ext4 on LVM, or optional **Btrfs with snapshots**), and apps (Flea default or Thunar, browser, add-ons). By default it erases the whole chosen drive, including old partitions, LVM, LUKS and other operating systems, after you type `ERASE`, then installs Obuntu and restarts when done. It works without an internet connection (packages come from the ISO's signed offline pool; Zen, Brave and extra GPU drivers are queued until you're online). Both guided and offline install are tracked as `Tested` in [Feature status](#feature-status) above.
+
+**No desktop:** the `obuntu-server` ISO installs the same Ubuntu base, encryption, updates, firewall, privacy settings and command-line tools, without Hyprland or anything graphical. Its text installer asks whether to turn on remote sign-in (SSH). With encryption on, every restart waits for your password at the machine's own keyboard, so choose no encryption for a machine you can't reach. Adding the desktop to it later hasn't been tested, so pick the normal ISO if you may want one.
 
 **Keep Windows (dual boot, experimental):** in Windows, turn off Fast Startup (Control Panel › Power Options), open Disk Management, shrink `C:` by 40 GB or more and leave the space unallocated. Then boot the ISO, start the guided installer, pick the drive and choose **Install alongside**. Nothing on the drive is erased or resized: Obuntu goes into the free space (ext4 on LVM, encrypted if you want), shares the EFI partition and adds Windows to the boot menu. It needs UEFI and a GPT drive, which every PC that came with Windows 11 has. Save Windows' BitLocker recovery key first ([aka.ms/myrecoverykey](https://aka.ms/myrecoverykey)): Windows may ask for it, possibly each time you start it from the boot menu. **Restart into Windows** in Obuntu's power menu starts it directly instead. For any other layout, pick **Install Obuntu (classic Ubuntu installer)** and partition by hand.
 

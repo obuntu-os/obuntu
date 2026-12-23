@@ -1,4 +1,4 @@
-/* Interactions for the three home page designs. No tracking, no storage beyond "hide this bar". */
+/* Interactions for the three home page designs. No tracking, no storage. */
 (function () {
   "use strict";
   var img = (document.querySelector("[data-img]") || {}).dataset;
@@ -92,17 +92,6 @@
     });
     arrive(dial, function () { c[0].setAttribute("stroke-dasharray", "0.01 100"); }, function () {
       group.querySelector('[aria-pressed="true"]').click();
-    });
-  }
-
-  /* Comparison bar */
-  var bar = document.querySelector(".vote"), KEY = "obuntu-hide-vote";
-  if (bar) {
-    try { if (sessionStorage.getItem(KEY)) bar.hidden = true; } catch (e) {}
-    if (bar.hidden) bar.remove();
-    else bar.querySelector("button").addEventListener("click", function () {
-      bar.remove();
-      try { sessionStorage.setItem(KEY, "1"); } catch (e) {}
     });
   }
 })();

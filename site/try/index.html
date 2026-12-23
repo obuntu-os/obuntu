@@ -7,6 +7,7 @@
 <meta name="description" content="Start a cut-down Obuntu desktop in this tab. A real Linux system with nothing to install, and it is gone when you close the tab.">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
 <meta name="theme-color" content="#07090d">
+<script src="../design.js"></script>
 <meta name="author" content="Obuntu Contributors">
 <meta name="application-name" content="Obuntu">
 <link rel="canonical" href="https://obuntu.dev/try/">
@@ -39,7 +40,7 @@
   "@type": "WebPage",
   "name": "Try Obuntu Live in Your Browser",
   "url": "https://obuntu.dev/try/",
-  "description": "Boot real Ubuntu 26.04.1 LTS with Hyprland, Quickshell, Thunar and Foot locally inside a browser tab via WebAssembly.",
+  "description": "Start the Obuntu desktop, built on Ubuntu 26.04 LTS, inside a browser tab.",
   "isPartOf": { "@type": "WebSite", "name": "Obuntu", "url": "https://obuntu.dev/" },
   "breadcrumb": {
     "@type": "BreadcrumbList",
@@ -106,6 +107,7 @@ kbd{font:600 11.5px "Martian Mono",monospace;border:1px solid var(--rule);border
 @media (max-width:420px){.bar{flex-wrap:wrap}.status{order:3;flex-basis:100%}.tool{padding:6px 10px;font-size:12.5px}}
 @media (prefers-reduced-motion:no-preference){.steps li.doing::before{animation:pulse 1s ease-in-out infinite alternate}@keyframes pulse{to{opacity:.35}}}
 </style>
+<link rel="stylesheet" href="../design.css">
 </head>
 <body>
 <div class="app">
@@ -117,7 +119,7 @@ kbd{font:600 11.5px "Martian Mono",monospace;border:1px solid var(--rule);border
       <button class="tool" type="button" id="full" title="Full screen also lets the desktop use the Super key">Full screen</button>
       <a class="tool hide-sm" href="../share/?mode=tried" target="_top" title="Make a 'Just tried Obuntu' share card">Share</a>
       <a class="tool hide-sm" href="../download/#try-native" target="_top" title="Full-speed native VM apps for macOS, Windows & Linux">Full-speed app</a>
-      <a class="tool hide-sm" href="../download/" target="_top">Download</a>
+      <a class="tool" href="../download/" target="_top">Download</a>
     </div>
   </header>
   <main class="stage" id="stage">

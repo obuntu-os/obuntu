@@ -274,7 +274,7 @@ if [[ "$OPT_CEPLUS" -eq 1 || "$OPT_STRIP_TELEMETRY" -eq 1 ]]; then
 fi
 
 if [[ "$OPT_CEPLUS" -eq 1 ]]; then
-  PKGS+=(ufw apparmor apparmor-utils auditd fail2ban libpam-pwquality unattended-upgrades apt-listchanges update-notifier-common fwupd)
+  PKGS+=(ufw apparmor apparmor-utils auditd fail2ban nftables libpam-pwquality unattended-upgrades apt-listchanges update-notifier-common fwupd)
 fi
 
 if [[ "$OPT_HARDWARE" -eq 1 ]]; then
