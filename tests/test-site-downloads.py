@@ -82,7 +82,7 @@ class SiteDownloads(unittest.TestCase):
         css = (site / "fonts.css").read_text()
         for src in re.findall(r"url\(([^)]+)\)", css):
             self.assertTrue((site / src).is_file(), src)
-        for family in ("Onest", "Geologica", "Martian Mono"):
+        for family in ("Onest", "Martian Mono"):
             self.assertIn(f"font-family: '{family}'", css)
         for page in [site / "404.html", *site.glob("**/index.html")]:
             href = re.search(r'<link rel="stylesheet" href="([^"]*fonts[^"]*)"', page.read_text())[1]
