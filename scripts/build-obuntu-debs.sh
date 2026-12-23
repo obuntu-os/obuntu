@@ -484,7 +484,7 @@ if [ "$1" = "configure" ]; then
     /usr/local/lib/obuntu/sh/obuntu-confine apply || true
   fi
   # Machines installed before this: take out Ubuntu's hardware-reporting snap (unless privacy is switched off)
-  if [ -x /usr/local/bin/obuntu-privacy ] && grep -qs '^CANONICAL_TELEMETRY=off' /etc/obuntu/privacy.conf; then
+  if [ -x /usr/local/bin/obuntu-privacy ] && [ -f /etc/apt/preferences.d/99-obuntu-no-telemetry ]; then
     /usr/local/bin/obuntu-privacy disable-telemetry hwctl >/dev/null 2>&1 || true
   fi
   mkdir -p /etc/obuntu/managed
