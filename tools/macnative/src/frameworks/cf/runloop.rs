@@ -484,13 +484,6 @@ pub fn wake_main() {
     }
 }
 
-pub fn main_running() -> bool {
-    let m = MAIN.load(Ordering::SeqCst);
-    if m == 0 {
-        return false;
-    }
-    rl(m as CFTypeRef).map(|r| r.depth.load(Ordering::SeqCst) > 0).unwrap_or(false)
-}
 
 fn wake_known_loops() {
     wake_main();

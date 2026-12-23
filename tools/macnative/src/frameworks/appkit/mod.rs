@@ -134,6 +134,32 @@ pub fn synthetic_type(win_num: i64, text: &str) -> bool {
     window::synthetic_type(win_num, text)
 }
 
+/// `diag window <pid> <number> show|hide|close|layers|frame [x y w h]`, on the main thread.
+pub fn window_command(num: i64, what: &str, r: [f64; 4]) -> bool {
+    let what = what.to_string();
+    if !matches!(what.as_str(), "show" | "hide" | "close" | "frame" | "layers") {
+        return false;
+    }
+    crate::frameworks::dispatch::run_on_main(move || {
+        let w = window::by_number(num);
+        if w == 0 {
+            return;
+        }
+        match what.as_str() {
+            "show" => unsafe { crate::frameworks::objc::msg_send(w, "makeKeyAndOrderFront:", &[0]); },
+            "hide" => unsafe { crate::frameworks::objc::msg_send(w, "orderOut:", &[0]); },
+            "close" => window::on_close_request(w),
+            "layers" => window::log_layers(w),
+            _ => window::set_frame(w, rect(r[0], r[1], r[2], r[3]), true, false),
+        }
+    });
+    true
+}
+
+pub fn class_name_of(obj: u64) -> String {
+    support::class_name(obj)
+}
+
 pub fn reopen_app() -> bool {
     app::reopen_app()
 }
@@ -905,6 +931,26 @@ mod tests {
     }
 
     #[test]
+    fn an_event_for_a_closed_window_has_no_window() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            let win = new_window(60.0, 40.0);
+            objc::msg_send(win, "setReleasedWhenClosed:", &[0]);
+            objc::msg_send(win, "makeKeyAndOrderFront:", &[0]);
+            let n = objc::msg_send(win, "windowNumber", &[]) as i64;
+            let ev = event::make_mouse(event::MOUSE_MOVED, 5.0, 5.0, win, n, 0, 0);
+            assert_eq!(objc::msg_send(ev, "window", &[]), win);
+            objc::msg_send(win, "close", &[]);
+            assert_eq!(objc::msg_send(ev, "window", &[]), 0);
+            objc::msg_send(app::shared(), "sendEvent:", &[ev]);
+            objc::msg_send(win, "makeKeyAndOrderFront:", &[0]);
+            assert!(window::all().contains(&win), "listed again when shown again");
+            assert_eq!(objc::msg_send(ev, "window", &[]), win);
+            objc::msg_send(win, "close", &[]);
+        }
+    }
+
+    #[test]
     fn window_delegate_close_path() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
@@ -1288,5 +1334,37 @@ mod tests {
 
             objc::msg_send(win, "close", &[]);
         }
+    }
+
+    /// Teams takes its views apart while they are being told that their window closed.
+    #[test]
+    fn a_view_may_drop_its_subviews_while_leaving_its_window() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        ensure();
+        static TOLD: AtomicU64 = AtomicU64::new(0);
+        unsafe extern "C" fn drop_children(this: u64, _: u64, window: u64) {
+            if window == 0 {
+                for s in view::subviews(this) {
+                    unsafe { objc::msg_send(s, "removeFromSuperview", &[]) }; // its last reference
+                }
+                TOLD.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let _ = sub("_TestDropsChildren", "NSView").inst("viewWillMoveToWindow:", drop_children as *const (), "v@:@");
+        let new = |c: &str| unsafe { objc::msg_send(objc::msg_send(class(c), "alloc", &[]), "init", &[]) };
+        let (root, parent) = (new("NSView"), new("_TestDropsChildren"));
+        unsafe { objc::msg_send(root, "addSubview:", &[parent]) };
+        for _ in 0..8 {
+            let child = new("NSView");
+            unsafe {
+                objc::msg_send(parent, "addSubview:", &[child]);
+                objc::msg_send(child, "release", &[]);
+            }
+        }
+        let win = new("NSWindow");
+        view::set_window(root, win);
+        unsafe { objc::msg_send(parent, "removeFromSuperview", &[]) };
+        assert_eq!(TOLD.load(Ordering::SeqCst), 1);
+        assert!(view::subviews(parent).is_empty());
     }
 }

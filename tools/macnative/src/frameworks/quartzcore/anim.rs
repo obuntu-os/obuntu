@@ -591,6 +591,8 @@ unsafe extern "C" fn anim_default(cls: u64, _: u64) -> u64 {
     objc::push_autorelease(unsafe { objc::msg_send(cls, "new", &[]) })
 }
 unsafe extern "C" fn anim_init(this: u64, _: u64) -> u64 {
+    // An animation that has gone may have been at this address.
+    ANIMS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(i, _)| *i != this);
     ANIMS.lock().unwrap_or_else(|e| e.into_inner()).push((this, AnimObj {
         key: String::new(), from: 0.0, to: 1.0, duration: 0.25, spring: false, mass: 1.0, stiffness: 100.0, damping: 10.0, values: Vec::new(),
         autoreverses: false, repeat_count: 0.0, removed: true, fill_mode: 0, timing: 0, delegate: 0,

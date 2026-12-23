@@ -68,7 +68,10 @@ class LayerTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = pathlib.Path(self.tmp.name)
-        self.env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "", "XDG_STATE_HOME": ""})
+        self.sysdata = self.home / "sysdata"
+        (self.sysdata / "applications").mkdir(parents=True)
+        self.env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "", "XDG_STATE_HOME": "", "XDG_DATA_HOME": "",
+                                                "XDG_DATA_DIRS": str(self.sysdata)})
         self.env.start()
 
     def tearDown(self):
@@ -107,6 +110,31 @@ class LayerTests(unittest.TestCase):
         self.assertFalse(L.env_file.exists())
         self.assertEqual(fs.env, {})
         self.assertFalse(L.status()["on"])
+
+    def test_chromium_launchers_get_page_accessibility_and_off_removes_only_ours(self):
+        (self.sysdata / "applications" / "brave-browser.desktop").write_text(
+            "[Desktop Entry]\nName=Brave\nExec=/usr/bin/brave-browser-stable %U\n[Desktop Action new-private-window]\n"
+            "Exec=/usr/bin/brave-browser-stable --incognito\n")
+        user_apps = self.home / ".local/share/applications"
+        user_apps.mkdir(parents=True)
+        (user_apps / "chromium.desktop").write_text("[Desktop Entry]\nExec=my-own-chromium\n")   # the person's own
+        (self.sysdata / "applications" / "chromium.desktop").write_text("[Desktop Entry]\nExec=chromium %U\n")
+        L = self.layer(FakeSys(gs="false"))
+        ok, msgs = L.on()
+        self.assertTrue(ok, msgs)
+        body = (user_apps / "brave-browser.desktop").read_text()
+        self.assertTrue(body.startswith(al.DESKTOP_MARK))
+        self.assertIn("Exec=env ACCESSIBILITY_ENABLED=1 /usr/bin/brave-browser-stable --force-renderer-accessibility %U", body)
+        self.assertIn("Exec=env ACCESSIBILITY_ENABLED=1 /usr/bin/brave-browser-stable --force-renderer-accessibility --incognito", body)
+        self.assertEqual((user_apps / "chromium.desktop").read_text(), "[Desktop Entry]\nExec=my-own-chromium\n")
+        self.assertEqual(L.status()["browser_overrides"], ["brave-browser.desktop"])
+        L.on()   # idempotent: the flag is not added twice
+        self.assertEqual((user_apps / "brave-browser.desktop").read_text().count("accessibility --force-renderer"), 0)
+        self.assertEqual(sum(ln.count("--force-renderer-accessibility") for ln in (user_apps / "brave-browser.desktop").read_text().splitlines() if ln.startswith("Exec=")), 2)
+        ok, _ = L.off()
+        self.assertTrue(ok)
+        self.assertFalse((user_apps / "brave-browser.desktop").exists())
+        self.assertTrue((user_apps / "chromium.desktop").exists())
 
     def test_leaves_preexisting_settings_alone(self):
         fs = FakeSys(gs="true")

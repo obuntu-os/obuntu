@@ -62,6 +62,12 @@ run() {
 # Config writer (no UI). Merges the answers into the autoinstall so subiquity
 # runs fully unattended on the chosen disk.
 # --------------------------------------------------------------------------
+# "server" on the no-desktop ISO: no apps, browser or dock questions, one about remote sign-in instead.
+OBI_EDITION="${OBUNTU_EDITION:-$(cat "${OBUNTU_ISO_ROOT:-/cdrom}/obuntu-edition" 2>/dev/null || echo desktop)}"
+[[ "${OBI_EDITION}" == server ]] || OBI_EDITION=desktop
+export OBI_EDITION
+OBI_SSH=0
+
 write_config() {
   python3 - "${AUTOINSTALL}" <<'PY'
 import base64, json, os, re, sys, yaml
@@ -281,6 +287,12 @@ if install_mode == "alongside":
     # the script leaves menu=failed in /etc/obuntu/dual-boot, and the first login explains it.
     menu_cmd = "sh /cdrom/obuntu-installer/dual-boot-menu.sh /target || true"
     cfg["late-commands"] = [c for c in (cfg.get("late-commands") or []) if "dual-boot-menu.sh" not in str(c)] + [menu_cmd]
+
+if env("OBI_EDITION") == "server":
+    # Graphics drivers are the owner's choice here, not an automatic download.
+    if isinstance(cfg.get("source"), dict):
+        cfg["source"]["search_drivers"] = False
+    cfg["ssh"] = {"install-server": env("OBI_SSH") == "1", "allow-pw": env("OBI_SSH") == "1"}
 
 missing = [k for k in ("username", "hostname", "password") if not cfg["identity"].get(k)]
 if not env("OBI_DISK"):
@@ -946,7 +958,7 @@ step_network() {
   if [[ -z "${iface}" ]]; then
     has_wired_link && return 0
     if (( offline_ok )); then
-      screen "Network" "No network found. That's fine: Obuntu installs from this USB, and the browser and extra drivers download automatically once you're online."
+      screen "Network" "No network found. That's fine: Obuntu installs from this USB, and downloads anything extra once you're online."
       return 0
     fi
     screen "Network" "No network connection found. Obuntu downloads its desktop while it installs, so it needs an internet connection: plug in a network cable now."
@@ -961,7 +973,7 @@ step_network() {
     screen "Network" "A network cable is connected, so Wi-Fi is optional."
   else
     if (( offline_ok )); then
-      screen "Network" "Connecting is optional: Obuntu installs from this USB. Online, it also installs the browser and the latest drivers straight away."
+      screen "Network" "Connecting is optional: Obuntu installs from this USB. Online, it also installs the latest updates straight away."
     else
       screen "Network" "Obuntu downloads its desktop while it installs, so it needs an internet connection. Connect to Wi-Fi, or plug in a network cable."
     fi
@@ -1171,6 +1183,7 @@ OBI_ENCRYPT="1"
 step_encryption() {
   STEP=6
   screen "Encryption" "Encryption (LUKS2) protects your files if the computer is lost or stolen. You'll type your password once at startup to unlock it."
+  [[ "${OBI_EDITION}" == server ]] && note "Every restart waits for that password at the machine's own keyboard. If this one runs out of reach, choose no encryption."
   local c
   c="$(choose "Encrypt Obuntu?" "Encrypt with my password (recommended)" "Don't encrypt")" || return 1
   if [[ "${c}" == Encrypt* ]]; then OBI_ENCRYPT="1"; else OBI_ENCRYPT="0"; fi
@@ -1190,7 +1203,22 @@ OBI_FILES="flea"
 OBI_DOCK_STYLE="obuntu"
 OBI_BROWSER="zen"
 OBI_ADDONS=""
+step_remote() {
+  STEP=7
+  screen "Remote sign-in" "This Obuntu has no desktop. You can use it with a screen and keyboard, or sign in from another computer over SSH."
+  local c
+  c="$(choose "Sign in from other computers?" \
+    "Yes: turn on SSH (uses your username and password; repeated wrong guesses are blocked)" \
+    "No: only at this machine's own screen and keyboard")" || return 1
+  if [[ "${c}" == Yes* ]]; then OBI_SSH=1; else OBI_SSH=0; fi
+}
+
 step_apps() {
+  if [[ "${OBI_EDITION}" == server ]]; then
+    OBI_APP_SET=""
+    step_remote
+    return
+  fi
   STEP=7
   screen "Apps" "Obuntu starts lean: only what you pick here is installed. You can change it later from the menu."
   local c
@@ -1270,6 +1298,10 @@ step_apps() {
 }
 
 apps_summary() {
+  if [[ "${OBI_EDITION}" == server ]]; then
+    [[ "${OBI_SSH}" == 1 ]] && printf 'no desktop, remote sign-in on (SSH)' || printf 'no desktop, remote sign-in off'
+    return
+  fi
   local set="Bare" fm="Flea" b="${OBI_BROWSER}" a="${OBI_ADDONS:-none}"
   [[ "${OBI_APP_SET}" == "standard" ]] && set="Standard"
   [[ "${OBI_FILES}" == "thunar" ]] && fm="Thunar"
@@ -1295,6 +1327,10 @@ step_review() {
   [[ "${OBI_ENCRYPT}" == "1" ]] && enc="Yes, LUKS2 (unlocks with your password)"
   local where="whole drive"
   [[ "${OBI_INSTALL_MODE}" == "alongside" ]] && where="free space only"
+  local dock="Obuntu Dock" extras
+  [[ "${OBI_DOCK_STYLE}" == spacedock ]] && dock="SpaceDock (floating workspace dock + live window previews)"
+  extras=("Dock:        ${dock}" "Apps:        $(apps_summary)")
+  [[ "${OBI_EDITION}" == server ]] && extras=("Edition:     $(apps_summary)")
   box \
     "Name:        ${OBI_REALNAME:-(none)}" \
     "Username:    ${OBI_USERNAME}" \
@@ -1305,8 +1341,7 @@ step_review() {
     "Drive:       ${OBI_DISK_LABEL}" \
     "Encryption:  ${enc}" \
     "Filesystem:  $( [[ "${OBI_FS}" == btrfs ]] && echo "Btrfs with snapshots (${where})" || echo "ext4 on LVM (${where})")" \
-    "Dock:        $( [[ "${OBI_DOCK_STYLE}" == spacedock ]] && echo "SpaceDock (floating workspace dock + live window previews)" || echo "Obuntu Dock" )" \
-    "Apps:        $(apps_summary)"
+    "${extras[@]}"
   echo
   if [[ "${OBI_INSTALL_MODE}" == "alongside" ]]; then
     note "Installing next to what's already on ${OBI_DISK}. Existing partitions are kept."
@@ -1446,6 +1481,7 @@ apply() {
      OBI_WIFI_IFACE="${OBI_WIFI_IFACE}" \
      OBI_WIFI_SSID="${OBI_WIFI_SSID}" \
      OBI_WIFI_PASSWORD="${OBI_WIFI_PASSWORD}" \
+     OBI_SSH="${OBI_SSH}" \
      OBI_APP_SET="${OBI_APP_SET}" \
      OBI_FILES="${OBI_FILES}" \
      OBI_DOCK_STYLE="${OBI_DOCK_STYLE}" \
@@ -1472,7 +1508,9 @@ apply() {
 # --------------------------------------------------------------------------
 welcome() {
   STEP=0
-  screen "Welcome to Obuntu" "This guided installer sets up Obuntu in a few steps: keyboard, time zone, network, your account, the drive, encryption, and which apps you want."
+  local last="which apps you want"
+  [[ "${OBI_EDITION}" == server ]] && last="remote sign-in"
+  screen "Welcome to Obuntu" "This guided installer sets up Obuntu in a few steps: keyboard, time zone, network, your account, the drive, encryption, and ${last}."
   local c
   c="$(choose "How do you want to install?" \
     "Guided install (erase a drive, or install alongside Windows)" \
