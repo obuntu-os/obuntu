@@ -400,8 +400,18 @@ def read_index(src, fetch=None):
         raise
 
 
-def unpublished(recipes, index_text):
-    """Approved recipes whose version is not in the published suite's Packages index yet.
+def is_uploaded(recipe, assets):
+    """Are all of the recipe's packages, for both architectures, on the security-backports release?
+
+    They then only wait for the next signed suite build. GitHub asset names have "." for "~"."""
+    version = our_version(recipe).split(":", 1)[-1].replace("~", ".")
+    return all(f"{b}_{version}_{arch}.deb" in assets or f"{b}_{version}_all.deb" in assets
+               for b in recipe["binaries"] for arch in ("amd64", "arm64"))
+
+
+def unpublished(recipes, index_text, assets=()):
+    """Approved recipes whose version is not in the published suite's Packages index yet, and not
+    uploaded for it either (assets: file names on the security-backports release).
 
     Returns {"auto": [sources], "owner": [sources]}: recipes approved by policy (approved_by starts
     with "policy:") publish without a reviewer, the rest wait on the protected environment."""
@@ -416,7 +426,7 @@ def unpublished(recipes, index_text):
         if r.get("status") != "approved":
             continue
         ours = our_version(r)
-        if all(ours in pkgs.get(b, ()) for b in r["binaries"]):
+        if all(ours in pkgs.get(b, ()) for b in r["binaries"]) or is_uploaded(r, set(assets)):
             continue
         out["auto" if str(r.get("approved_by", "")).startswith("policy:") else "owner"].append(source)
     return out
@@ -523,6 +533,7 @@ def main(argv=None):
     p.add_argument("--policy", default=POLICY)
     p = sub.add_parser("unpublished"); p.add_argument("--recipes", default=RECIPES); p.add_argument("--index", required=True,
                                                                                        help="file or URL of the suite's Packages index")
+    p.add_argument("--assets", help="file with the names of the security-backports release's assets, one per line")
     p = sub.add_parser("files-ok"); p.add_argument("files", nargs="*")
     p = sub.add_parser("fingerprint"); p.add_argument("--status", required=True); p.add_argument("source")
     p = sub.add_parser("progress"); p.add_argument("--status", required=True); p.add_argument("--recipes", default=RECIPES)
@@ -575,7 +586,8 @@ def main(argv=None):
         except Exception as e:
             print(f"cannot read the published suite's index ({e}): publishing nothing this run", file=sys.stderr)
             return 1
-        print(json.dumps(unpublished(load_recipes(a.recipes), text)))
+        assets = open(a.assets).read().split() if a.assets else ()
+        print(json.dumps(unpublished(load_recipes(a.recipes), text, assets)))
     elif a.cmd == "progress":
         st = progress(json.load(open(a.status)), load_recipes(a.recipes), load_policy(a.policy),
                       [b for b in a.open_branches.split(",") if b], [x for x in a.stuck.split(",") if x],

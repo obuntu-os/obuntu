@@ -7,6 +7,8 @@
   obuntu-notify-ctl history [--json]     recent notifications (on screen and closed), newest first
   obuntu-notify-ctl count                "<on screen> <in history>"
   obuntu-notify-ctl clear                empty the history list
+  obuntu-notify-ctl remove ID            take one notification out of the list (and off the screen)
+  obuntu-notify-ctl unremove ID          put it back in the list
   obuntu-notify-ctl open ID              open what a notification is about (a click in the list): an Obuntu Doctor
                                          problem in the Problems window, a pop-up's own action, or the app that sent it
   obuntu-notify-ctl ask-ai [ID]          Ask AI about an error pop-up (mako's right-click on one): the newest
@@ -27,6 +29,7 @@ import sys
 
 RUNTIME = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "obuntu"
 CLEARED = RUNTIME / "notify-cleared"          # highest id hidden by "clear"
+REMOVED = RUNTIME / "notify-removed"
 STATE_HOME = pathlib.Path(os.environ.get("XDG_STATE_HOME") or (pathlib.Path.home() / ".local/state"))
 PRESENTATION_FLAG = STATE_HOME / "obuntu" / "toggles" / "presentation"
 DND_MODE = "do-not-disturb"
@@ -74,12 +77,36 @@ def cleared_id() -> int:
         return 0
 
 
+def removed_ids() -> set[int]:
+    """Notifications taken out one by one (swiped away). mako cannot forget a single one, so they are left out here."""
+    try:
+        return {int(x) for x in REMOVED.read_text().split()}
+    except (OSError, ValueError):
+        return set()
+
+
+def set_removed(nid: str, gone: bool) -> int:
+    if not nid.isdigit():
+        print("Which notification? (its number)", file=sys.stderr)
+        return 2
+    cut = cleared_id()
+    ids = {i for i in removed_ids() if i > cut}          # older ones are hidden by "clear" anyway
+    if gone:
+        ids.add(int(nid))
+        run("makoctl", "dismiss", "-n", nid)
+    else:
+        ids.discard(int(nid))
+    RUNTIME.mkdir(parents=True, exist_ok=True, mode=0o700)
+    REMOVED.write_text(" ".join(str(i) for i in sorted(ids)[-500:]) + "\n")
+    return 0
+
+
 def history() -> list[dict]:
     """Everything recent, newest first: what is on screen now (on_screen: true) plus what
     was closed or timed out. mako's own history only has the closed ones, so a list built
     from it alone said "Nothing new" while pop-ups were still showing."""
     cut = cleared_id()
-    seen: set[int] = set()
+    seen: set[int] = removed_ids()
     items = []
     for on_screen, n in [(True, n) for n in mako_call("ListNotifications")] + \
                         [(False, n) for n in mako_call("ListHistory")]:
@@ -196,6 +223,8 @@ def main(argv: list[str]) -> int:
     if cmd in ("restore", "restore-last"):
         r = run("makoctl", "restore")
         return r.returncode
+    if cmd in ("remove", "unremove") and len(argv) == 2:
+        return set_removed(argv[1], cmd == "remove")
     if cmd == "history":
         items = history()
         if "--json" in argv:

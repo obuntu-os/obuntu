@@ -943,6 +943,13 @@ Scope {
     property var tsSelf: null
     property var tsPeers: []
     property bool tsHasExit: false
+    property var tsAccounts: []          // [{id, nickname, tailnet, account, selected}]
+    Process {
+        id: tsAcctProc
+        command: ["obuntu-tailscale", "accounts"]
+        stdout: StdioCollector { onStreamFinished: { try { qp.tsAccounts = JSON.parse(this.text) || []; } catch (e) { qp.tsAccounts = []; } } }
+    }
+    function tsAccountName(a) { return a.nickname || a.tailnet || a.account || "Account"; }
     Process {
         id: tsProc
         running: true
@@ -981,7 +988,8 @@ Scope {
         interval: 5000
         repeat: true
         running: qp.section === "tailscale" || qp.section === "share"
-        onTriggered: if (!tsProc.running) tsProc.running = true
+        triggeredOnStart: true
+        onTriggered: { if (!tsProc.running) tsProc.running = true; if (!tsAcctProc.running) tsAcctProc.running = true; }
     }
     readonly property string userName: Quickshell.env("USER") || ""
     function tsUp() {
@@ -2285,6 +2293,40 @@ Scope {
                     Label {
                         visible: qp.tsBackend === "Running" && !!qp.tsSelf
                         text: qp.tsSelf ? ("This PC: " + (qp.tsSelf.HostName || "") + "  ·  " + ((qp.tsSelf.TailscaleIPs && qp.tsSelf.TailscaleIPs[0]) || "")) : ""
+                    }
+                    Label { visible: qp.tsInstalled && qp.tsAccounts.length > 0; text: "Accounts" }
+                    Repeater {
+                        model: qp.tsInstalled ? qp.tsAccounts : []
+                        delegate: RowLayout {
+                            id: acct
+                            required property var modelData
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Btn {
+                                Layout.fillWidth: true
+                                icon: "󰀄"; label: qp.tsAccountName(acct.modelData); active: !!acct.modelData.selected
+                                detail: acct.modelData.selected ? "in use" : "switch"
+                                onClicked: if (!acct.modelData.selected)
+                                    qp.runTask("Switching to " + qp.tsAccountName(acct.modelData), ["obuntu-tailscale", "switch-account", acct.modelData.id])
+                            }
+                            ObButton {
+                                visible: !acct.modelData.selected
+                                text: "Remove"; kind: "ghost"; implicitHeight: 28
+                                accessibleName: "Remove the account " + qp.tsAccountName(acct.modelData)
+                                onClicked: { Quickshell.execDetached(["obuntu-tailscale", "remove-account", acct.modelData.id, qp.tsAccountName(acct.modelData)]); qp.close(); }
+                            }
+                        }
+                    }
+                    Btn {
+                        visible: qp.tsInstalled && qp.tsAccounts.length > 0
+                        icon: "󰐕"; label: "Add another account"
+                        onClicked: qp.runTask("Adding a Tailscale account", ["obuntu-tailscale", "add-account"],
+                                              { doneHint: "Signed in. The new account is in use; your other accounts are kept." })
+                    }
+                    Label {
+                        visible: qp.tsAccounts.length > 1
+                        text: "One account is connected at a time. Your phone reaches this PC over the one in use, or over Wi-Fi."
+                        wrapMode: Text.WordWrap; elide: Text.ElideNone
                     }
                     Label { visible: qp.tsBackend === "Running"; text: "Devices (click to copy address)" }
                     Label { visible: qp.tsBackend === "Running" && qp.tsPeers.length === 0; text: "No other devices yet. Install Tailscale on your phone or laptop and sign in with the same account." ; wrapMode: Text.WordWrap; elide: Text.ElideNone }

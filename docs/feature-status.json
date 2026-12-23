@@ -470,7 +470,14 @@
       "status": "tested",
       "tested_on": "2026-12-17",
       "hardware": "precision-7680",
-      "verified": "obuntu-remote status detected AC power, live Tailscale mesh (100.106.199.53), active apps, CE+ screen lock enforcement, and loopback ports alongside obuntu-tailscale exit-node/status commands."
+      "verified": "obuntu-remote status detected AC power, live Tailscale mesh, active apps, CE+ screen lock enforcement, and loopback ports alongside obuntu-tailscale exit-node/status commands."
+    },
+    {
+      "id": "tailscale-accounts",
+      "name": "Several Tailscale accounts",
+      "description": "Add more Tailscale accounts and switch between them from the Network panel. One is connected at a time; a sign-in you don't finish puts you back on the one you were using.",
+      "area": "Networking",
+      "status": "experimental"
     },
     {
       "id": "share-taildrop",
@@ -845,6 +852,13 @@
       "tested_on": "2026-12-17",
       "hardware": "precision-7680",
       "verified": "Live makoctl history listed recent desktop notifications and obuntu-notify-ctl dnd status reported off on Precision 7680."
+    },
+    {
+      "id": "notification-swipe",
+      "name": "Clear one notification",
+      "description": "In the notification list, point at one and press Clear (or middle-click it), swipe it sideways with two fingers on the touchpad, or press Delete. Undo brings it back.",
+      "area": "Desktop",
+      "status": "experimental"
     },
     {
       "id": "screensaver",
