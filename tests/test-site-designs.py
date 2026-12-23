@@ -27,6 +27,7 @@ assert "prefers-color-scheme: dark" in js and 'toggle("dark"' in js and "html.da
 assert 'toggle("mix"' in js and "html.mix{" in css, "design 1+2 is missing"
 for picture in set(re.findall(r"url\((img/[^)]+)\)", css)):
     assert (SITE / picture).is_file(), f"design.css uses {picture}, which does not exist"
+assert 'FIRST = "mix"' in js, "new visitors should get design 1+2"
 build = (SITE.parent / "scripts/build-site.sh").read_text(encoding="utf-8")
 assert "site/design.css" in build and "site/design.js" in build, "build-site.sh does not ship the design files"
 print(f"ok: {len(pages)} pages work in designs 1, 2 and 1+2")

@@ -1,9 +1,9 @@
 /* The website designs: 1, 2, and a mix of both (home page 1, the other pages laid out like 2). The one you pick stays with you on every page: it is kept in this browser only.
    Loaded in <head> before the styles are used, so a page never flashes in the wrong design.
-   A link with ?design=2 or ?design=mix opens that design. Designs 1 and mix follow the system's light or dark setting. */
+   New visitors get the mix (FIRST). A link with ?design=2 or ?design=mix opens that design. Designs 1 and mix follow the system's light or dark setting. */
 (function () {
   "use strict";
-  var root = document.documentElement, KEY = "obuntu-design", HIDE = "obuntu-hide-vote";
+  var root = document.documentElement, KEY = "obuntu-look", FIRST = "mix", HIDE = "obuntu-hide-vote";
   var base = document.currentScript.src.replace(/design\.js.*$/, "");
   var HOMES = { 1: "", 2: "cinematic/", mix: "" }, NAMES = { 1: "light or dark", 2: "cinematic", mix: "a mix of 1 and 2" }, LABELS = { 1: "1", 2: "2", mix: "1+2" };
   var system = matchMedia("(prefers-color-scheme: dark)");
@@ -12,9 +12,9 @@
   function put(store, k, v) { try { store().setItem(k, v); } catch (e) {} }
   function local() { return localStorage; }
   function session() { return sessionStorage; }
-  function saved() { var v = get(local, KEY); return HOMES[v] === undefined ? "1" : v; }
+  function saved() { var v = get(local, KEY); return HOMES[v] === undefined ? FIRST : v; }
   /* The home page at / is shared by 1 and mix; /cinematic/ is always 2. */
-  function wanted(d) { return home === "2" ? "2" : home && d === "2" ? "1" : d; }
+  function wanted(d) { return home === "2" ? "2" : home && d === "2" ? FIRST : d; }
   function shade() {
     var dark = design === "2" || system.matches, bar = document.querySelector('meta[name="theme-color"]');
     root.classList.toggle("dark", dark);
@@ -40,13 +40,14 @@
   }
   function apply(d) {
     design = d;
-    put(local, KEY, d);
     root.dataset.design = d;
     root.classList.toggle("night", d === "2");
     root.classList.toggle("mix", d === "mix");
     shade();
     links();
   }
+  /* Remember a choice, never the default: opening a link to a design, or its own home page, counts as one. */
+  if (asked || home === "2" || (home && saved() === "2")) put(local, KEY, design);
   apply(design);
   addEventListener("pageshow", function (e) { if (e.persisted) apply(wanted(saved())); });
   if (system.addEventListener) system.addEventListener("change", shade);
@@ -82,7 +83,7 @@
         var a = e.target.closest("[data-design-pick]");
         if (e.target.closest("button")) { bar.remove(); put(session, HIDE, "1"); }
         else if (a && wanted(a.dataset.designPick) === a.dataset.designPick && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-          e.preventDefault(); apply(a.dataset.designPick);
+          e.preventDefault(); apply(a.dataset.designPick); put(local, KEY, design);
           history.replaceState(null, "", location.pathname + location.hash);
         }
       });
