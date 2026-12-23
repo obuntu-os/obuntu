@@ -28,7 +28,7 @@ fn result(o: Ordering) -> isize {
 }
 
 /// Folds a character for comparison according to `opts`.
-fn fold(c: char, opts: usize) -> Vec<char> {
+pub(crate) fn fold(c: char, opts: usize) -> Vec<char> {
     let mut c = c;
     if opts & WIDTH_INSENSITIVE != 0 {
         // Fullwidth ASCII forms (U+FF01..U+FF5E) and the ideographic space.

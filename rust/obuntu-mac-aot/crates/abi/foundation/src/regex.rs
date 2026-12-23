@@ -152,6 +152,14 @@ impl Drop for Matcher {
     }
 }
 
+/// Whether the pattern matches all of `text`.
+pub(crate) fn matches_whole(pattern: &str, options: usize, text: &str) -> Result<bool, String> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let whole = NSRange { location: 0, length: units.len() };
+    let m = Matcher::new(&format!("\\A(?:{pattern})\\z"), options, &units)?;
+    Ok(!m.matches(whole, 1).is_empty())
+}
+
 fn utf16(s: usize) -> Vec<u16> {
     nsstring_to_string(s as *const c_void).unwrap_or_default().encode_utf16().collect()
 }

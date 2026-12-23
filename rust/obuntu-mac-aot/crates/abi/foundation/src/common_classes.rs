@@ -131,14 +131,6 @@ extern "C" fn scanner_is_at_end(obj: *mut c_void, _: *const c_char, _: usize, _:
     usize::from(at_end) as *mut c_void
 }
 
-extern "C" fn pred_with_fmt(cls: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    objc_alloc_init(cls as *const _)
-}
-
-extern "C" fn pred_eval(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    1usize as *mut c_void
-}
-
 extern "C" fn task_set_launch_path(obj: *mut c_void, _: *const c_char, p: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(s) = nsstring_to_string(p as *const c_void) {
         common().lock().unwrap().task_exec.insert(obj as usize, s);
@@ -213,11 +205,6 @@ pub fn register_common_classes() {
     add_method(scan, "isAtEnd", scanner_is_at_end as *const c_void);
 
     crate::regex::register();
-
-    let pred = register_class("NSPredicate", ns_obj);
-    add_class_method(pred, "predicateWithFormat:", pred_with_fmt as *const c_void);
-    add_class_method(pred, "predicateWithValue:", pred_with_fmt as *const c_void);
-    add_method(pred, "evaluateWithObject:", pred_eval as *const c_void);
 
     let task = register_class("NSTask", ns_obj);
     add_method(task, "setLaunchPath:", task_set_launch_path as *const c_void);

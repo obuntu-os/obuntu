@@ -150,12 +150,6 @@ extern "C" fn arr_sorted_descriptors(obj: *const c_void, _sel: *const c_char, de
     autoreleased(nsarray_from_vec(v))
 }
 
-extern "C" fn arr_filtered_predicate(obj: *const c_void, _sel: *const c_char, pred: *mut c_void) -> *mut c_void {
-    let sel = intern_sel("evaluateWithObject:");
-    let v: Vec<*mut c_void> = items(obj).into_iter().filter(|&o| objc_msgSend(pred, sel, o as usize, 0, 0, 0) as usize & 0xff != 0).collect();
-    autoreleased(nsarray_from_vec(v))
-}
-
 extern "C" fn arr_index_passing(obj: *const c_void, _sel: *const c_char, block: *mut c_void) -> usize {
     let mut stop = 0u8;
     for (i, o) in items(obj).into_iter().enumerate() {
@@ -388,7 +382,6 @@ pub fn register() {
     add_method(arr, "sortedArrayWithOptions:usingComparator:", arr_sorted_options_comparator as *const c_void);
     add_method(arr, "sortedArrayUsingSelector:", arr_sorted_selector as *const c_void);
     add_method(arr, "sortedArrayUsingDescriptors:", arr_sorted_descriptors as *const c_void);
-    add_method(arr, "filteredArrayUsingPredicate:", arr_filtered_predicate as *const c_void);
     add_method(arr, "indexOfObjectPassingTest:", arr_index_passing as *const c_void);
     add_method(arr, "indexOfObjectIdenticalTo:", arr_index_identical as *const c_void);
     add_method(arr, "indexOfObject:inSortedRange:options:usingComparator:", arr_index_sorted as *const c_void);

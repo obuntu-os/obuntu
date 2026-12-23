@@ -21,6 +21,7 @@ pub mod net_archive;
 pub mod nsobject_ext;
 pub mod operation;
 pub mod payload;
+pub mod predicate;
 mod property_list;
 pub mod props;
 pub mod services;
@@ -65,6 +66,7 @@ pub fn init_foundation_classes() {
         variadics::register();
         equality::register();
         property_list::register();
+        predicate::register();
     });
 }
 
@@ -139,6 +141,9 @@ const CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSScanner", "_OBJC_CLASS_$_NSScanner", "_OBJC_METACLASS_$_NSScanner"),
     ("NSRegularExpression", "_OBJC_CLASS_$_NSRegularExpression", "_OBJC_METACLASS_$_NSRegularExpression"),
     ("NSPropertyListSerialization", "_OBJC_CLASS_$_NSPropertyListSerialization", "_OBJC_METACLASS_$_NSPropertyListSerialization"),
+    ("NSCompoundPredicate", "_OBJC_CLASS_$_NSCompoundPredicate", "_OBJC_METACLASS_$_NSCompoundPredicate"),
+    ("NSComparisonPredicate", "_OBJC_CLASS_$_NSComparisonPredicate", "_OBJC_METACLASS_$_NSComparisonPredicate"),
+    ("NSExpression", "_OBJC_CLASS_$_NSExpression", "_OBJC_METACLASS_$_NSExpression"),
     ("NSPredicate", "_OBJC_CLASS_$_NSPredicate", "_OBJC_METACLASS_$_NSPredicate"),
     ("NSTask", "_OBJC_CLASS_$_NSTask", "_OBJC_METACLASS_$_NSTask"),
     ("NSEnumerator", "_OBJC_CLASS_$_NSEnumerator", "_OBJC_METACLASS_$_NSEnumerator"),

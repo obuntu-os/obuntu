@@ -185,6 +185,14 @@ extern "C" fn b_appending(f: &mut SwiftFrame) {
     let text = nsstring_to_string(f.arg(0) as *const c_void).unwrap_or_default();
     f.ret1(nsstring_from_str(&(own + &formatted(&text, f.arg(1), None))) as u64);
 }
+// NSPredicate.init(format:_:): arg0-1 = format, arg2 = arguments (given away)
+extern "C" fn b_predicate(f: &mut SwiftFrame) {
+    let words = encoded(f.arg(2));
+    let p = obuntu_abi_foundation::predicate::predicate_with_format(&string(f, 0), &mut VaArgs::in_slots(words.as_ptr()));
+    release(f.arg(2));
+    f.ret1(p as u64);
+}
+crate::swift_entry!(obuntu_aot_predicate_format, b_predicate);
 crate::swift_entry!(obuntu_aot_string_format, b_format);
 crate::swift_entry!(obuntu_aot_string_format_shared, b_format_shared);
 crate::swift_entry!(obuntu_aot_string_localized_format, b_localized);
@@ -204,6 +212,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_$sSS10FoundationE6format6locale_S2Sh_AA6LocaleVSgs7CVarArg_pdtcfC", addr!(obuntu_aot_string_format_locale)),
         ("_$sSS10FoundationE6format6locale9argumentsS2Sh_AA6LocaleVSgSays7CVarArg_pGtcfC", addr!(obuntu_aot_string_format_locale)),
         ("_$sSS10FoundationE25localizedStringWithFormatyS2S_s7CVarArg_pdtFZ", addr!(obuntu_aot_string_localized_format)),
+        ("_$sSo11NSPredicateC10FoundationE6format_ABSSh_s7CVarArg_pdtcfC", addr!(obuntu_aot_predicate_format)),
         ("_$s10Foundation5NSLogyySS_s7CVarArg_pdtF", addr!(obuntu_aot_swift_nslog)),
         ("_$sSo8NSStringC10FoundationE15appendingFormatyA2B_s7CVarArg_pdtF", addr!(obuntu_aot_nsstring_appending_format)),
     ]);
