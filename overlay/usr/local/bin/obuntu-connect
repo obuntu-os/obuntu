@@ -131,11 +131,24 @@ def _peer_place(peer: dict) -> str | None:
     return None
 
 
+def files_lists_tailnet() -> bool:
+    """True when Flea lists the Tailscale machines itself (0.6 and later, under Tailnet): in Network they'd be there twice."""
+    if not shutil.which("flea"):
+        return False
+    try:
+        r = subprocess.run(["flea", "plugin", "list"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    rows = [ln.split("\t") for ln in r.stdout.splitlines()]
+    return any(f[0] == "flea.tailscale" and f[1] == "enabled" and "rail-section" in f[3] for f in rows if len(f) >= 4)
+
+
 def sync_tailscale_places(quiet: bool = False) -> list[tuple[str, str]]:
     """Rewrite the Tailscale entries of the GTK bookmarks (Thunar's sidebar).
 
     Machines seen sharing files stay listed while offline (remembered in a cache),
-    so the sidebar doesn't jump around; other bookmarks are never touched."""
+    so the sidebar doesn't jump around; other bookmarks are never touched.
+    Where Flea lists these machines itself, ours are taken out again."""
     peers = discover_tailscale_peers()
     try:
         known = json.loads(TS_CACHE.read_text()) if TS_CACHE.is_file() else {}
@@ -156,7 +169,7 @@ def sync_tailscale_places(quiet: bool = False) -> list[tuple[str, str]]:
     # The sidebar shows just the computer name. Our entries are recognised by
     # (address, name) pairs we wrote before, or the old "Tailscale · " prefix.
     managed = {(u, h) for h, u in {**prev, **known}.items()}
-    places = sorted(((u, h) for h, u in known.items()), key=lambda x: x[1].lower())
+    places = [] if files_lists_tailnet() else sorted(((u, h) for h, u in known.items()), key=lambda x: x[1].lower())
     lines = BOOKMARKS_FILE.read_text(encoding="utf-8", errors="ignore").splitlines() if BOOKMARKS_FILE.is_file() else []
 
     def ours(ln: str) -> bool:
@@ -171,7 +184,9 @@ def sync_tailscale_places(quiet: bool = False) -> list[tuple[str, str]]:
         BOOKMARKS_FILE.parent.mkdir(parents=True, exist_ok=True)
         BOOKMARKS_FILE.write_text("\n".join(new) + ("\n" if new else ""), encoding="utf-8")
     if not quiet:
-        if places:
+        if not places and known:
+            print("Flea lists your Tailscale machines itself, under Tailnet.")
+        elif places:
             for u, lbl in places:
                 print(f"  {lbl:<34} {u}")
         else:
