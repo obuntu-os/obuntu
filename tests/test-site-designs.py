@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every page works in both website designs: it loads design.js and design.css (last, so it wins),
+"""Every page works in designs 1, 2 and 1+2: it loads design.js and design.css (last, so it wins),
 has the shared menu with the same links, and the site build ships both files."""
 import pathlib
 import re
@@ -22,6 +22,11 @@ for page in pages:
 assert len({tuple(m) for m in menus.values()}) == 1, f"menus differ: {menus}"
 for number, name in {"1": "index.html", "2": "cinematic/index.html"}.items():
     assert f'data-home="{number}"' in (SITE / name).read_text(encoding="utf-8"), f"{name}: data-home={number} missing"
+js, css = (SITE / "design.js").read_text(encoding="utf-8"), (SITE / "design.css").read_text(encoding="utf-8")
+assert "prefers-color-scheme: dark" in js and 'toggle("dark"' in js and "html.dark{" in css, "dark mode does not follow the system"
+assert 'toggle("mix"' in js and "html.mix{" in css, "design 1+2 is missing"
+for picture in set(re.findall(r"url\((img/[^)]+)\)", css)):
+    assert (SITE / picture).is_file(), f"design.css uses {picture}, which does not exist"
 build = (SITE.parent / "scripts/build-site.sh").read_text(encoding="utf-8")
 assert "site/design.css" in build and "site/design.js" in build, "build-site.sh does not ship the design files"
-print(f"ok: {len(pages)} pages work in both designs")
+print(f"ok: {len(pages)} pages work in designs 1, 2 and 1+2")
