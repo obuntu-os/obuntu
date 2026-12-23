@@ -190,6 +190,7 @@ class PokkaTests(unittest.TestCase):
             with unittest.mock.patch.dict(os.environ, {"OBUNTU_TTS_DIR": td}):
                 self.assertEqual(S.find_model(), d)
 
+    @unittest.skipUnless(__import__("importlib.util").util.find_spec("numpy"), "numpy is in the voice venv, not here")
     def test_synth_uses_the_cpu_and_its_own_voice(self):
         import types
         import numpy as np
