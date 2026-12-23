@@ -1,0 +1,9 @@
+#!/bin/sh
+# Measure each sleep: battery before and after, and how deeply the hardware slept (obuntu-sleep). It never holds sleep up:
+# a second at most before, and in the background after waking.
+kind="${SYSTEMD_SLEEP_ACTION:-$2}"
+case "$1" in
+  pre) timeout 2 /usr/local/bin/obuntu-sleep hook pre "$kind" ;;
+  post) systemd-run --quiet --collect --no-block /usr/local/bin/obuntu-sleep hook post "$kind" ;;
+esac >/dev/null 2>&1
+exit 0

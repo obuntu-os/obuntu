@@ -88,7 +88,7 @@ Scope {
         if (section === "audio") audioPortsProc.running = true;
         if (section === "network") { radioProc.running = true; savedProc.running = true; wifiProc.running = true; }
         if (section === "security") pqcProc.running = true;
-        if (section === "power") { brightProc.running = true; kbdProc.running = true; qp.coolError = ""; qp.coolRefresh(); }
+        if (section === "power") { brightProc.running = true; kbdProc.running = true; qp.coolError = ""; qp.coolRefresh(); sleepProc.running = true; }
         if (section === "perf") { perfConfirm = ""; perfProc.running = true; }
         if (section === "calendar") calOffset = 0;
         if (section === "titlebars") { tbProc.running = true; layoutProc.running = true; }
@@ -1377,6 +1377,14 @@ Scope {
         onTriggered: qp.coolRefresh()
     }
 
+    // ---------- Sleep check (Power panel; obuntu-sleep) ----------
+    property var sleepInfo: null
+    Process {
+        id: sleepProc
+        command: ["obuntu-sleep", "status", "--json"]
+        stdout: StdioCollector { onStreamFinished: { try { qp.sleepInfo = JSON.parse(this.text); } catch (e) {} } }
+    }
+
     // ---------- Window title bars & layout (obuntu-titlebars / obuntu-window) ----------
     property var tb: ({})
     Process {
@@ -1998,6 +2006,49 @@ Scope {
                             wrapMode: Text.WordWrap
                             color: qp.theme.muted
                             font.family: Theme.font; font.pixelSize: Theme.textSm
+                        }
+                    }
+
+                    // ----- Sleep: did it really sleep, and what did it cost -----
+                    ColumnLayout {
+                        id: sleepBox
+                        visible: !!qp.sleepInfo && !!qp.sleepInfo.mode && (!!qp.sleepInfo.last || UPower.displayDevice.isLaptopBattery)
+                        Layout.fillWidth: true
+                        spacing: 2
+                        readonly property var last: qp.sleepInfo ? qp.sleepInfo.last : null
+                        Label { text: "Sleep" }
+                        RowLayout {
+                            visible: !!sleepBox.last
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: sleepBox.last ? sleepBox.last.title + ". " + sleepBox.last.text + ". " + sleepBox.last.hint : ""
+                            Text {
+                                Layout.alignment: Qt.AlignTop
+                                readonly property string v: sleepBox.last ? sleepBox.last.verdict : ""
+                                text: v === "bad" || v === "fair" ? "󰀦" : v === "good" ? "󰄬" : "󰒲"
+                                color: v === "bad" || v === "fair" ? Theme.yellowText : v === "good" ? Theme.greenText : qp.theme.muted
+                                font.family: Theme.mono; font.pixelSize: 16
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 1
+                                Text { Layout.fillWidth: true; text: sleepBox.last ? sleepBox.last.title : ""; color: qp.theme.fg; font.family: Theme.font; font.pixelSize: Theme.text; wrapMode: Text.WordWrap }
+                                Text { Layout.fillWidth: true; text: sleepBox.last ? sleepBox.last.text : ""; color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; wrapMode: Text.WordWrap }
+                                Text { visible: text !== ""; Layout.fillWidth: true; text: sleepBox.last ? sleepBox.last.hint : ""; color: Theme.yellowText; font.family: Theme.font; font.pixelSize: Theme.textSm; wrapMode: Text.WordWrap }
+                                Text {
+                                    visible: !!qp.sleepInfo && qp.sleepInfo.recent.nights > 1
+                                    Layout.fillWidth: true
+                                    text: qp.sleepInfo ? qp.sleepInfo.recent.good + " of the last " + qp.sleepInfo.recent.nights + " were good" : ""
+                                    color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                                }
+                            }
+                        }
+                        Text {
+                            visible: !sleepBox.last
+                            Layout.fillWidth: true
+                            text: "Nothing measured yet. After the next sleep this shows how much battery it used" + (qp.sleepInfo && qp.sleepInfo.measures_depth ? " and how deeply the computer slept." : ".")
+                            color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; wrapMode: Text.WordWrap
                         }
                     }
 
