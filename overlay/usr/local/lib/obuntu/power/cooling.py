@@ -432,6 +432,29 @@ def apply_root(env: Env, mode: str) -> dict:
 
 
 # ---------------------------------------------------------------- daemon: keep the mode, never fight PPD
+def sync_bios(env: Env, lower_to: str = "") -> str:
+    """Root: keep the saved BIOS thermal mode true to the firmware. Only root can read it, so the panel shows the saved
+    value; it was only what Obuntu last asked for, which the firmware (or a BIOS change) may not match.
+    `lower_to`: the mode a power-profile change was just followed to. The BIOS follows it down (Balanced, Quiet), so it is
+    not left on Performance, but it is never raised without the person choosing it in Cooling. Returns the real value."""
+    fw = fw_thermal(env)
+    cur = fw.get("current") or ""
+    if not cur:
+        return ""
+    st = load_state(env)
+    want = fw["values"].get(lower_to, "") if lower_to and lower_to != "performance" and not fw["admin_pw"] else ""
+    if want and cur == fw["values"].get("performance") and _write(env.path(fw["dir"]) / "current_value", want):
+        _log("BIOS thermal mode %s -> %s, to match %s (full effect after a restart)" % (cur, want, INFO[lower_to]["label"]))
+        cur = _read(env.path(fw["dir"]) / "current_value") or want
+        st.update(bios_changed=True, boot_id=boot_id(env))
+    if st.get("mode") in MODES and (st.get("bios_value") != cur or want):
+        if st.get("bios_value") not in (None, cur) and not want:
+            _log("the BIOS thermal mode is really %s, not %s" % (cur, st["bios_value"]))
+        st["bios_value"] = cur
+        save_state(env, st)
+    return cur
+
+
 def reconcile(env: Env) -> str:
     """One daemon tick. Returns what it did: '', 'reapplied', 'adopted:<mode>', 'held:<app>' or 'perf:<pct>'."""
     st = load_state(env)
@@ -462,6 +485,7 @@ def reconcile(env: Env) -> str:
             st["changed"] = {"from": mode, "to": new, "at": int(time.time()), "why": "power profile"}
             st.pop("held", None)
             save_state(env, st)
+            sync_bios(env, lower_to=new)
             thermal_step(env, new)
             return "adopted:" + new
         if _write(env.path(PLATFORM), want):
@@ -485,8 +509,12 @@ def daemon(
         return bool(stop()) or (stop_event is not None and stop_event.is_set())
 
     try:
+        next_bios = 0.0
         while not _stopped():
             reconcile(env)
+            if time.monotonic() >= next_bios:     # at start, then every 10 minutes
+                next_bios = time.monotonic() + 600
+                sync_bios(env)
             wait_s = max(0.0, interval)
             if stop_event is not None:
                 if stop_event.wait(wait_s):
