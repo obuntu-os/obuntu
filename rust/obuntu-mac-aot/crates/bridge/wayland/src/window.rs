@@ -72,6 +72,7 @@ struct GlobalIds {
     xdg_wm_base: Option<(u32, u32)>,
     seat: Option<(u32, u32)>,
     cursor_shapes: Option<(u32, u32)>,
+    data_devices: Option<(u32, u32)>,
 }
 
 #[derive(Default)]
@@ -99,7 +100,7 @@ impl SizeLimits {
 /// Real native Hyprland Wayland top-level window backed by `memfd_create` `wl_shm` buffers.
 pub struct NativeWaylandWindow {
     stream: UnixStream, recv_buf: Vec<u8>, next_id: u32, pub(crate) ids: WlIds,
-    recv_fds: std::collections::VecDeque<i32>,
+    pub(crate) recv_fds: std::collections::VecDeque<i32>,
     keyboard: Option<crate::keyboard::Keyboard>,
     scroll: (f64, f64, bool),
     shm: Option<ShmBuffer>, rgba_cache: Vec<u8>,
@@ -119,6 +120,7 @@ pub struct NativeWaylandWindow {
     pub(crate) press_serial: Option<u32>, pointer_surface: u32,
     /// Events that came while something else was waited for.
     pub(crate) waiting: Vec<WaylandEvent>,
+    pub(crate) clipboard: crate::clipboard::Clipboard,
 }
 
 /// What the pointer looks like, with the numbers of `wp_cursor_shape_device_v1`.
@@ -196,6 +198,11 @@ impl NativeWaylandWindow {
         let path = Self::socket_path()?;
         let stream = UnixStream::connect(&path)
             .map_err(|e| format!("failed to connect to Wayland socket {}: {e}", path.display()))?;
+        Self::over(stream, title, width, height, limits)
+    }
+
+    /// Opens a window over a connection to a compositor.
+    pub(crate) fn over(stream: UnixStream, title: &str, width: u32, height: u32, limits: SizeLimits) -> Result<Self, String> {
         let (w, h) = (width.max(1), height.max(1));
         let mut win = Self {
             stream,
@@ -226,6 +233,7 @@ impl NativeWaylandWindow {
             press_serial: None,
             pointer_surface: 0,
             waiting: Vec::new(),
+            clipboard: Default::default(),
         };
         win.bind_globals()?;
         win.setup_xdg_surface(title)?;
@@ -278,6 +286,7 @@ impl NativeWaylandWindow {
                                 "wl_shm" => globals.shm = Some((name, ver.min(1))),
                                 "xdg_wm_base" => globals.xdg_wm_base = Some((name, ver.min(2))),
                                 "wl_seat" => globals.seat = Some((name, ver.min(5))),
+                                "wl_data_device_manager" => globals.data_devices = Some((name, ver.min(3))),
                                 "wp_cursor_shape_manager_v1" => globals.cursor_shapes = Some((name, 1)),
                                 _ => {}
                             }
@@ -296,6 +305,10 @@ impl NativeWaylandWindow {
         self.ids.xdg_wm_base = self.bind_global(xn, "xdg_wm_base", xv)?;
         if let Some((seat_n, seat_v)) = globals.seat {
             self.ids.seat = self.bind_global(seat_n, "wl_seat", seat_v)?;
+        }
+        if let Some((n, v)) = globals.data_devices {
+            self.clipboard.manager = self.bind_global(n, "wl_data_device_manager", v)?;
+            self.open_clipboard()?;
         }
         if let Some((n, v)) = globals.cursor_shapes {
             self.ids.cursor_shapes = self.bind_global(n, "wp_cursor_shape_manager_v1", v)?;
@@ -472,7 +485,7 @@ impl NativeWaylandWindow {
         if msg.object_id == WL_DISPLAY_ID && msg.opcode == WL_DISPLAY_EV_DELETE_ID {
             return Ok(());
         }
-        if self.popup_message(&msg, events)? {
+        if self.clipboard_message(&msg)? || self.popup_message(&msg, events)? {
             return Ok(());
         }
         if msg.object_id == self.ids.xdg_wm_base && msg.opcode == XDG_WM_BASE_EV_PING {

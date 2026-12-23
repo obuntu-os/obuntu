@@ -9,7 +9,7 @@ use obuntu_abi_foundation::strings::nsstring_from_str;
 use obuntu_abi_foundation::values::nsnumber_int;
 use obuntu_abi_objc::runtime::{
     class_addMethod, class_createInstance, objc_allocateClassPair, objc_getClass, objc_msgSend,
-    objc_registerClassPair, objc_release, object_getClass, ObjcClass,
+    objc_registerClassPair, object_getClass, ObjcClass,
 };
 use obuntu_abi_objc::selector::intern_sel;
 use obuntu_bridge_cg::{CGContext, CGPoint, CGRect};
@@ -132,8 +132,6 @@ struct WindowControllerState {
 struct ExtraState {
     vc_state: HashMap<usize, ViewControllerState>,
     wc_state: HashMap<usize, WindowControllerState>,
-    pasteboard_items: HashMap<String, String>,
-    pasteboard_change_count: isize,
     appearance_names: HashMap<usize, String>,
     gl_view: HashMap<usize, usize>,
     gl_view_ctx: HashMap<usize, usize>,
@@ -146,7 +144,6 @@ struct ExtraState {
 }
 
 static EXTRA: OnceLock<Mutex<ExtraState>> = OnceLock::new();
-static GENERAL_PASTEBOARD: AtomicUsize = AtomicUsize::new(0);
 static SHARED_WORKSPACE: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_APPEARANCE: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_GL_CONTEXT: AtomicUsize = AtomicUsize::new(0);
@@ -817,47 +814,6 @@ extern "C" fn event_remove_monitor(_: *mut c_void, _: *const c_char, token: usiz
     std::ptr::null_mut()
 }
 
-// --- NSPasteboard ---
-
-extern "C" fn pb_general(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    singleton(&GENERAL_PASTEBOARD, b"NSPasteboard\0")
-}
-extern "C" fn pb_clear(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let mut st = extra().lock().unwrap();
-    st.pasteboard_items.clear();
-    st.pasteboard_change_count += 1;
-    st.pasteboard_change_count as usize as *mut c_void
-}
-extern "C" fn pb_set_string(_: *mut c_void, _: *const c_char, s: usize, ty: usize, _: usize, _: usize) -> *mut c_void {
-    let text = extract_string(s as *const c_void);
-    let key = extract_string(ty as *const c_void);
-    let mut st = extra().lock().unwrap();
-    st.pasteboard_items.insert(if key.is_empty() { "public.utf8-plain-text".into() } else { key }, text);
-    st.pasteboard_change_count += 1;
-    1usize as *mut c_void
-}
-extern "C" fn pb_string_for_type(_: *mut c_void, _: *const c_char, ty: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let key = extract_string(ty as *const c_void);
-    let st = extra().lock().unwrap();
-    let val = st.pasteboard_items.get(&key)
-        .or_else(|| st.pasteboard_items.get("public.utf8-plain-text"))
-        .cloned();
-    match val {
-        Some(v) => nsstring_from_str(&v),
-        None => std::ptr::null_mut(),
-    }
-}
-extern "C" fn pb_change_count(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    extra().lock().unwrap().pasteboard_change_count as usize as *mut c_void
-}
-extern "C" fn pb_types(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let keys: Vec<String> = extra().lock().unwrap().pasteboard_items.keys().cloned().collect();
-    let objs: Vec<*mut c_void> = keys.iter().map(|k| nsstring_from_str(k)).collect();
-    let arr = nsarray_from_vec(objs.clone());
-    for o in objs { objc_release(o); }
-    arr
-}
-
 // --- NSWorkspace ---
 
 extern "C" fn ws_shared(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -1234,14 +1190,6 @@ pub fn register_extra_classes(
     add_method(event, "buttonNumber", event_zero_u as *const c_void);
     add_method(event, "clickCount", event_zero_u as *const c_void);
 
-    let pasteboard = reg_class("NSPasteboard", ns_obj);
-    add_class_method(pasteboard, "generalPasteboard", pb_general as *const c_void);
-    add_method(pasteboard, "clearContents", pb_clear as *const c_void);
-    add_method(pasteboard, "setString:forType:", pb_set_string as *const c_void);
-    add_method(pasteboard, "stringForType:", pb_string_for_type as *const c_void);
-    add_method(pasteboard, "changeCount", pb_change_count as *const c_void);
-    add_method(pasteboard, "types", pb_types as *const c_void);
-    add_method(pasteboard, "declareTypes:owner:", pb_clear as *const c_void);
 
     let workspace = reg_class("NSWorkspace", ns_obj);
     add_class_method(workspace, "sharedWorkspace", ws_shared as *const c_void);
@@ -1345,7 +1293,6 @@ pub fn register_extra_classes(
         ("NSWindowController", window_controller),
         ("NSScreen", screen),
         ("NSEvent", event),
-        ("NSPasteboard", pasteboard),
         ("NSWorkspace", workspace),
         ("NSAppearance", appearance),
         ("NSPanel", panel),

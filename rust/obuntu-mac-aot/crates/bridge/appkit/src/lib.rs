@@ -10,7 +10,9 @@ mod autolayout;
 mod cells;
 mod choices;
 mod controls;
+mod field_editor;
 mod file_panel;
+mod pasteboard;
 mod rich;
 mod scrolling;
 /// Held by tests in which windows become key: the app has only one such window.
@@ -32,6 +34,8 @@ mod nib;
 pub mod running_apps;
 pub mod state;
 pub mod storyboard;
+mod text_system;
+mod text_view;
 pub mod views;
 pub mod window;
 mod window_order;
@@ -91,12 +95,16 @@ pub fn init_appkit_classes() -> &'static AppKitClasses {
         appkit_ext::register();
         input::register();
         drawing::register();
+        pasteboard::register();
         rich::register();
         controls::register();
         indicators::register();
         choices::register();
         menus::register();
         scrolling::register();
+        text_system::register();
+        text_view::register();
+        field_editor::register();
         autolayout::register();
         sheets::register();
         file_panel::register();
@@ -188,6 +196,11 @@ const APPKIT_CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSScroller", "_OBJC_CLASS_$_NSScroller", "_OBJC_METACLASS_$_NSScroller"),
     ("NSTextTab", "_OBJC_CLASS_$_NSTextTab", "_OBJC_METACLASS_$_NSTextTab"),
     ("NSTextAttachment", "_OBJC_CLASS_$_NSTextAttachment", "_OBJC_METACLASS_$_NSTextAttachment"),
+    ("NSText", "_OBJC_CLASS_$_NSText", "_OBJC_METACLASS_$_NSText"),
+    ("NSTextStorage", "_OBJC_CLASS_$_NSTextStorage", "_OBJC_METACLASS_$_NSTextStorage"),
+    ("NSLayoutManager", "_OBJC_CLASS_$_NSLayoutManager", "_OBJC_METACLASS_$_NSLayoutManager"),
+    ("NSTextContainer", "_OBJC_CLASS_$_NSTextContainer", "_OBJC_METACLASS_$_NSTextContainer"),
+    ("NSPasteboardItem", "_OBJC_CLASS_$_NSPasteboardItem", "_OBJC_METACLASS_$_NSPasteboardItem"),
     ("NSSearchField", "_OBJC_CLASS_$_NSSearchField", "_OBJC_METACLASS_$_NSSearchField"),
     ("NSSecureTextField", "_OBJC_CLASS_$_NSSecureTextField", "_OBJC_METACLASS_$_NSSecureTextField"),
     ("NSStepper", "_OBJC_CLASS_$_NSStepper", "_OBJC_METACLASS_$_NSStepper"),

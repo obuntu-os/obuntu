@@ -275,7 +275,9 @@ pub fn poll_readable(sock_fd: RawFd, timeout_ms: i32) -> io::Result<bool> {
         if err.kind() == io::ErrorKind::Interrupted { return Ok(false); }
         return Err(err);
     }
-    Ok(rc > 0 && (pfd.revents & POLLIN) != 0)
+    // That the other side closed is something to read too: the end.
+    const POLLHUP: i16 = 0x10;
+    Ok(rc > 0 && (pfd.revents & (POLLIN | POLLHUP)) != 0)
 }
 
 /// Receive available bytes (draining and closing any ancillary FDs such as keymap FDs).

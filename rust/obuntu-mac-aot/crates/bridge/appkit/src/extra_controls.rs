@@ -18,7 +18,6 @@ struct ControlExtraState {
     double_val: HashMap<usize, f64>,
     min_max: HashMap<usize, (f64, f64)>,
     items: HashMap<usize, Vec<String>>,
-    text_view_str: HashMap<usize, String>,
     segment_count: HashMap<usize, isize>,
     bool_flag: HashMap<usize, bool>,
     int_prop: HashMap<usize, isize>,
@@ -114,14 +113,6 @@ extern "C" fn set_seg_count(obj: *mut c_void, _: *const c_char, c: usize, _: usi
 }
 extern "C" fn get_seg_count(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     ctrl_state().lock().unwrap().segment_count.get(&(obj as usize)).copied().unwrap_or(0) as usize as *mut c_void
-}
-extern "C" fn textview_set_str(obj: *mut c_void, _: *const c_char, s: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    ctrl_state().lock().unwrap().text_view_str.insert(obj as usize, extract_string(s as *const c_void));
-    std::ptr::null_mut()
-}
-extern "C" fn textview_str(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let s = ctrl_state().lock().unwrap().text_view_str.get(&(obj as usize)).cloned().unwrap_or_default();
-    nsstring_from_str(&s)
 }
 extern "C" fn set_bool_flag(obj: *mut c_void, _: *const c_char, f: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     ctrl_state().lock().unwrap().bool_flag.insert(obj as usize, f != 0);
@@ -253,11 +244,8 @@ pub fn register_extra_control_classes(
     add_method(segmented, "selectedSegment", get_selected as *const c_void);
     add_method(segmented, "setLabel:forSegment:", ctrl_noop as *const c_void);
 
-    let text_view = reg_class("NSTextView", ns_view);
-    add_method(text_view, "setString:", textview_set_str as *const c_void);
-    add_method(text_view, "string", textview_str as *const c_void);
-    add_method(text_view, "setEditable:", set_bool_flag as *const c_void);
-    add_method(text_view, "isEditable", get_bool_flag as *const c_void);
+    let text = reg_class("NSText", ns_view);
+    let text_view = reg_class("NSTextView", text);
 
     let image_view = reg_class("NSImageView", ns_view);
     add_class_method(image_view, "imageViewWithImage:", imageview_with_image as *const c_void);
@@ -280,6 +268,7 @@ pub fn register_extra_control_classes(
         ("NSPopUpButton", popup),
         ("NSComboBox", combo),
         ("NSSegmentedControl", segmented),
+        ("NSText", text),
         ("NSTextView", text_view),
         ("NSImageView", image_view),
     ]

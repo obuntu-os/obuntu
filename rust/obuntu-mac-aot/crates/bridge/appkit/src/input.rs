@@ -10,7 +10,6 @@
 
 use crate::events::{make_event, EventSpec};
 use crate::extra_classes::{override_class_method as add_class_method, override_method as add_method};
-use obuntu_abi_objc::dispatch::objc_release;
 use obuntu_abi_objc::runtime::{class_getMethodImplementation, class_respondsToSelector, objc_getClass, objc_msgSend, object_getClass, ObjcClass};
 use obuntu_abi_objc::selector::intern_sel;
 use obuntu_bridge_cg::{CGPoint, CGRect};
@@ -460,6 +459,34 @@ impl ScriptedInput {
                 WaylandEvent::PointerButton { button: 0x110, pressed: true },
                 WaylandEvent::PointerButton { button: 0x110, pressed: false },
             ],
+            // `key ctrl+shift+left`, with the names the desktop's keyboard has.
+            ("key", _) => {
+                let mut held = Modifiers::default();
+                let mut code = 0;
+                for part in rest.split('+') {
+                    match part.trim() {
+                        "ctrl" => held.control = true,
+                        "shift" => held.shift = true,
+                        "alt" => held.alt = true,
+                        "super" => held.logo = true,
+                        "left" => code = 105,
+                        "right" => code = 106,
+                        "up" => code = 103,
+                        "down" => code = 108,
+                        "home" => code = 102,
+                        "end" => code = 107,
+                        "enter" => code = 28,
+                        "tab" => code = 15,
+                        "escape" => code = 1,
+                        "backspace" => code = 14,
+                        "delete" => code = 111,
+                        c => code = c.chars().next().and_then(position_of_character).unwrap_or(0),
+                    }
+                }
+                let letter = rest.rsplit('+').next().map(str::trim).filter(|c| c.chars().count() == 1).unwrap_or_default().to_owned();
+                let press = |pressed| WaylandEvent::Key(KeyInput { keycode: code, pressed, text: letter.clone(), text_unmodified: letter.clone(), ..Default::default() });
+                vec![WaylandEvent::Modifiers(held), press(true), press(false), WaylandEvent::Modifiers(Modifiers::default())]
+            }
             // Half a click, to drag or to hold a menu open.
             ("press" | "release" | "menu", Some((x, y))) => vec![
                 WaylandEvent::PointerMotion { x, y },
@@ -617,6 +644,14 @@ extern "C" fn win_make_first_responder(win: *mut c_void, _: *const c_char, resp:
     if let Some(ws) = crate::window::windows().lock().unwrap().get_mut(&(win as usize)) {
         ws.first_responder = new as usize;
     }
+    // A field gives the keys to what it is written in.
+    let editor = if new == resp && !resp.is_null() { crate::field_editor::of(resp) } else { std::ptr::null_mut() };
+    if !editor.is_null() {
+        send(editor, "becomeFirstResponder", 0);
+        if let Some(ws) = crate::window::windows().lock().unwrap().get_mut(&(win as usize)) {
+            ws.first_responder = editor as usize;
+        }
+    }
     (new == resp) as usize
 }
 
@@ -658,7 +693,7 @@ extern "C" fn win_send_event(win: *mut c_void, _: *const c_char, ev: *mut c_void
         return crate::extra_classes::beep();
     }
     match ty {
-        KEY_DOWN if offers_key_equivalent(win, ev) && view_perform_key_equivalent_in(win, ev) => {}
+        KEY_DOWN if offers_key_equivalent(win, ev) && (view_perform_key_equivalent_in(win, ev) || main_menu_performs(ev)) => {}
         KEY_DOWN | KEY_UP | FLAGS_CHANGED => {
             let r = first_responder(win);
             send(if r.is_null() { win } else { r }, sel, ev as usize);
@@ -837,6 +872,12 @@ fn view_perform_key_equivalent_in(win: *mut c_void, ev: *mut c_void) -> bool {
     !content.is_null() && truthy(send(content, "performKeyEquivalent:", ev as usize))
 }
 
+/// Offers a key to the app's menus, after its views had their turn.
+fn main_menu_performs(ev: *mut c_void) -> bool {
+    let menu = send(crate::app::shared_application(), "mainMenu", 0);
+    !menu.is_null() && truthy(send(menu, "performKeyEquivalent:", ev as usize))
+}
+
 /// `-[NSView performKeyEquivalent:]`: offered to every subview until one handles it.
 extern "C" fn view_perform_key_equivalent(view: *mut c_void, _: *const c_char, ev: *mut c_void) -> bool {
     let subs = crate::state::store().lock().unwrap().views.get(&(view as usize)).map(|v| v.subviews.clone()).unwrap_or_default();
@@ -932,6 +973,11 @@ extern "C" fn resp_interpret_key_events(obj: *mut c_void, _: *const c_char, even
                 }
             }
             None => {
+                // A shortcut that nobody took is not something to write.
+                if flags & (FLAG_COMMAND | FLAG_CONTROL) != 0 {
+                    crate::extra_classes::beep();
+                    continue;
+                }
                 let text = send(ev, "characters", 0);
                 if !crate::state::extract_string(text).is_empty() && responds(obj, "insertText:") {
                     send(obj, "insertText:", text as usize);
@@ -985,56 +1031,6 @@ extern "C" fn button_mouse_up(btn: *mut c_void, _: *const c_char, ev: *mut c_voi
 extern "C" fn button_highlight(btn: *mut c_void, _: *const c_char, on: bool) {
     obuntu_abi_foundation::props::store(btn, "highlighted", obuntu_abi_foundation::props::Kind::Int, on as u64);
     crate::views::mark_window_of_view_dirty(btn as usize);
-}
-
-/// Editable text fields: become first responder on click, insert typed text, delete, and
-/// send their action on Return.
-extern "C" fn field_accepts_first_responder(f: *mut c_void, _: *const c_char) -> bool {
-    truthy(send(f, "isEditable", 0)) || truthy(send(f, "isSelectable", 0))
-}
-
-extern "C" fn field_key_down(f: *mut c_void, _: *const c_char, ev: *mut c_void) {
-    if !truthy(send(f, "isEditable", 0)) {
-        return resp_key_down(f, std::ptr::null(), ev);
-    }
-    let arr = obuntu_abi_foundation::collections::nsarray_from_vec(vec![ev]);
-    send(f, "interpretKeyEvents:", arr as usize);
-    objc_release(arr);
-}
-
-fn field_text(f: *mut c_void) -> String {
-    crate::state::extract_string(send(f, "stringValue", 0))
-}
-
-fn set_field_text(f: *mut c_void, s: &str) {
-    let ns = obuntu_abi_foundation::strings::nsstring_from_str(s);
-    send(f, "setStringValue:", ns as usize);
-    objc_release(ns);
-    crate::views::mark_window_of_view_dirty(f as usize);
-    let name = obuntu_abi_foundation::strings::nsstring_from_str("NSControlTextDidChangeNotification");
-    let center = send(objc_getClass(c"NSNotificationCenter".as_ptr()) as *mut c_void, "defaultCenter", 0);
-    objc_msgSend(center, intern_sel("postNotificationName:object:"), name as usize, f as usize, 0, 0);
-    objc_release(name);
-}
-
-extern "C" fn field_insert_text(f: *mut c_void, _: *const c_char, text: *mut c_void) {
-    let mut s = field_text(f);
-    s.push_str(&crate::state::extract_string(text));
-    set_field_text(f, &s);
-}
-
-extern "C" fn field_delete_backward(f: *mut c_void, _: *const c_char, _: *mut c_void) {
-    let mut s = field_text(f);
-    s.pop();
-    set_field_text(f, &s);
-}
-
-extern "C" fn field_insert_newline(f: *mut c_void, _: *const c_char, _: *mut c_void) {
-    let action = send(f, "action", 0);
-    if !action.is_null() {
-        let app = crate::app::shared_application();
-        objc_msgSend(app, intern_sel("sendAction:to:from:"), action as usize, send(f, "target", 0) as usize, f as usize, 0);
-    }
 }
 
 // --- NSEvent class state ---
@@ -1110,11 +1106,6 @@ pub fn register() {
 
     let field = objc_getClass(c"NSTextField".as_ptr()) as *mut ObjcClass;
     obuntu_abi_foundation::props::bool_is_properties(field, &[("editable", true), ("selectable", true)]);
-    add_method(field, "acceptsFirstResponder", field_accepts_first_responder as *const c_void);
-    add_method(field, "keyDown:", field_key_down as *const c_void);
-    add_method(field, "insertText:", field_insert_text as *const c_void);
-    add_method(field, "deleteBackward:", field_delete_backward as *const c_void);
-    add_method(field, "insertNewline:", field_insert_newline as *const c_void);
 
     let event = objc_getClass(c"NSEvent".as_ptr()) as *mut ObjcClass;
     add_class_method(event, "modifierFlags", ev_cls_modifier_flags as *const c_void);
@@ -1181,14 +1172,14 @@ mod tests {
         handle(win as usize, h, &WaylandEvent::PointerButton { button: 0x110, pressed: true });
         handle(win as usize, h, &WaylandEvent::PointerButton { button: 0x110, pressed: false });
         drain();
-        assert_eq!(first_responder(win), field);
+        assert_eq!(send(first_responder(win), "delegate", 0), field, "the keys go to what the field is written in");
         for (c, t) in [(35, "h"), (23, "i"), (2, "!")] {
             handle(win as usize, h, &key(c, t, true));
             handle(win as usize, h, &key(c, t, false));
         }
         handle(win as usize, h, &key(14, "\u{8}", true));
         drain();
-        assert_eq!(field_text(field), "hi");
+        assert_eq!(crate::state::extract_string(send(field, "stringValue", 0)), "hi");
     }
 
     #[test]

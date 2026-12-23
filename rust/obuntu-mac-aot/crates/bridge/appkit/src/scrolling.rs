@@ -630,6 +630,9 @@ extern "C" fn v_scroll_rect(this: Id, _: Sel, r: CGRect) -> bool {
     let now = view_bounds_rect(c as usize).origin;
     (now.x, now.y) != (b.origin.x, b.origin.y)
 }
+pub(crate) fn visible(v: Id) -> CGRect {
+    v_visible(v, std::ptr::null())
+}
 /// The part of a view that nothing it is in cuts off.
 extern "C" fn v_visible(this: Id, _: Sel) -> CGRect {
     let mut r = view_bounds_rect(this as usize);

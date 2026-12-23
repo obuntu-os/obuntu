@@ -1620,8 +1620,9 @@ extern "C" fn view_set_string_or_title(obj: *mut c_void, _: *const c_char, s: us
     st.views
         .entry(obj as usize)
         .or_insert_with(|| ViewState::new(ViewKind::Plain, CGRect::new(0.0, 0.0, 120.0, 32.0)))
-        .text = text;
+        .text = text.clone();
     drop(st);
+    crate::field_editor::text_was_set(obj, &text);
     crate::autolayout::may_have_changed();
     std::ptr::null_mut()
 }

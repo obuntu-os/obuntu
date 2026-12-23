@@ -31,7 +31,7 @@
     return s;
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
-    window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 460, 620) styleMask:15 backing:2 defer:NO];
+    window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 460, 700) styleMask:15 backing:2 defer:NO];
     [window setTitle:@"Control gallery"];
     said = [NSTextField labelWithString:@"Nothing yet"]; [said setFont:[NSFont boldSystemFontOfSize:17]];
     NSPopUpButton *up = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 10, 10) pullsDown:NO];
@@ -72,8 +72,12 @@
     [rows setMenu:menu];
     NSScrollView *scroll = [NSScrollView new]; [scroll setHasVerticalScroller:YES]; [scroll setBorderType:1]; [scroll setDocumentView:rows];
 #define ROW(...) [self stack:[NSArray arrayWithObjects:__VA_ARGS__, nil] down:NO]
-    NSStackView *all = [self stack:[NSArray arrayWithObjects:said, ROW(up, down, seg), ROW(slider, step, toggle), ROW(bar, spin), ROW(check, one, two), ROW(field, search), ROW(other, ok), looks, long_, scroll, nil] down:YES];
-    NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 460, 620)];
+    NSScrollView *page = [NSTextView scrollableTextView]; [page setBorderType:1];
+    NSTextView *words = (NSTextView *)[page documentView];
+    [words setString:@"A page of text to write in. It wraps, scrolls, selects with the pointer and undoes what was typed.\n\nSecond paragraph."];
+    [words setAllowsUndo:YES];
+    NSStackView *all = [self stack:[NSArray arrayWithObjects:said, ROW(up, down, seg), ROW(slider, step, toggle), ROW(bar, spin), ROW(check, one, two), ROW(field, search), ROW(other, ok), looks, long_, page, scroll, nil] down:YES];
+    NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 460, 700)];
     [content setMenu:0];
     [all setTranslatesAutoresizingMaskIntoConstraints:NO];
     [content addSubview:all];
@@ -87,6 +91,8 @@
     [[(id<Anchor>)[field widthAnchor] constraintEqualToConstant:180] setActive:YES];
     [[(id<Anchor>)[search widthAnchor] constraintEqualToConstant:160] setActive:YES];
     [[(id<Anchor>)[scroll widthAnchor] constraintEqualToConstant:420] setActive:YES];
+    [[(id<Anchor>)[page widthAnchor] constraintEqualToConstant:420] setActive:YES];
+    [[(id<Anchor>)[page heightAnchor] constraintEqualToConstant:90] setActive:YES];
     [window center]; [window makeKeyAndOrderFront:0];
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)a { return YES; }
@@ -94,6 +100,11 @@
 
 int main(void) {
     NSApplication *app = [NSApplication sharedApplication];
+    NSMenu *bar = [NSMenu new], *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+    [[bar addItemWithTitle:@"Edit" action:0 keyEquivalent:@""] setSubmenu:edit];
+    struct { NSString *title; SEL action; NSString *key; } items[] = {{@"Undo", @selector(undo:), @"z"}, {@"Redo", @selector(redo:), @"Z"}, {@"Cut", @selector(cut:), @"x"}, {@"Copy", @selector(copy:), @"c"}, {@"Paste", @selector(paste:), @"v"}, {@"Select All", @selector(selectAll:), @"a"}};
+    for (int i = 0; i < 6; i++) [edit addItemWithTitle:items[i].title action:items[i].action keyEquivalent:items[i].key];
+    [app setMainMenu:bar];
     [app setActivationPolicy:0];
     [app setDelegate:[Delegate new]];
     [app run];

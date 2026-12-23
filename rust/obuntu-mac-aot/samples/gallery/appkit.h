@@ -45,9 +45,10 @@ extern NSString *const NSFontAttributeName, *const NSForegroundColorAttributeNam
 @interface NSProgressIndicator : NSView - (void)setIndeterminate:(BOOL)b; - (void)setStyle:(NSUInteger)s; - (void)setDoubleValue:(double)d; - (void)startAnimation:(id)s; @end
 @interface NSBox : NSView - (void)setTitle:(NSString *)t; - (NSView *)contentView; @end
 @interface NSStackView : NSView + (instancetype)stackViewWithViews:(NSArray *)v; - (void)setOrientation:(NSInteger)o; - (void)setAlignment:(NSInteger)a; - (void)setSpacing:(CGFloat)s; - (void)addArrangedSubview:(NSView *)v; @end
-@interface NSScrollView : NSView - (void)setDocumentView:(NSView *)v; - (void)setHasVerticalScroller:(BOOL)b; - (void)setHasHorizontalScroller:(BOOL)b; - (void)setBorderType:(NSUInteger)b; @end
+@interface NSScrollView : NSView - (void)setDocumentView:(NSView *)v; - (NSView *)documentView; - (void)setHasVerticalScroller:(BOOL)b; - (void)setHasHorizontalScroller:(BOOL)b; - (void)setBorderType:(NSUInteger)b; @end
+@interface NSTextView : NSView + (NSScrollView *)scrollableTextView; - (void)setString:(NSString *)s; - (void)setAllowsUndo:(BOOL)b; @end
 @interface NSWindow : NSResponder - (instancetype)initWithContentRect:(NSRect)r styleMask:(NSUInteger)m backing:(NSUInteger)b defer:(BOOL)d; - (void)setTitle:(NSString *)t; - (void)setContentView:(NSView *)v; - (void)makeKeyAndOrderFront:(id)s; - (void)center; @end
-@interface NSApplication : NSResponder + (NSApplication *)sharedApplication; - (void)setActivationPolicy:(NSInteger)p; - (void)run; - (void)setDelegate:(id)d; @end
+@interface NSApplication : NSResponder + (NSApplication *)sharedApplication; - (void)setActivationPolicy:(NSInteger)p; - (void)run; - (void)setDelegate:(id)d; - (void)setMainMenu:(NSMenu *)m; @end
 @interface NSBezierPath : NSObject + (void)fillRect:(NSRect)r; @end
 @protocol Anchor - (NSLayoutConstraint *)constraintEqualToAnchor:(id)a constant:(CGFloat)c; - (NSLayoutConstraint *)constraintEqualToConstant:(CGFloat)c; @end
 @interface NSLayoutConstraint : NSObject - (void)setActive:(BOOL)b; @end

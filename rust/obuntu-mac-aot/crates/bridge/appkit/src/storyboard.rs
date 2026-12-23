@@ -762,6 +762,7 @@ pub fn instantiate_scene_nib_archive(
         }
     }
     crate::cells::join(archive, &obj_map);
+    crate::text_view::from_nib(archive, &obj_map);
     crate::scrolling::from_nib(archive, &obj_map);
     let constraints = crate::autolayout::from_nib(archive, &obj_map);
     obj_map.extend(constraints);

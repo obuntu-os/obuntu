@@ -315,3 +315,17 @@ pub fn call_c_rect_for_rect(fn_addr: usize, ints: &[u64], r: GuestRect) -> Guest
     let f: extern "C" fn(u64, u64, GuestRect) -> GuestRect = unsafe { std::mem::transmute(fn_addr) };
     f(a(0), a(1), r)
 }
+
+/// Calls a block that takes two rectangles, with plain arguments before and after them.
+pub fn call_c_with_two_rects(fn_addr: usize, before: u64, rects: [GuestRect; 2], after: [u64; 4]) -> u64 {
+    let hook = FP_INVOKER.load(Ordering::Acquire);
+    if hook != 0 {
+        let hook: GuestCFpInvoker = unsafe { std::mem::transmute(hook) };
+        let fps: Vec<f64> = rects.iter().flat_map(|r| [r.x, r.y, r.w, r.h]).collect();
+        if let Some(r) = hook(fn_addr, &[before, after[0], after[1], after[2], after[3]], &fps) {
+            return r.0;
+        }
+    }
+    let f: extern "C" fn(u64, GuestRect, GuestRect, u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(fn_addr) };
+    f(before, rects[0], rects[1], after[0], after[1], after[2], after[3])
+}

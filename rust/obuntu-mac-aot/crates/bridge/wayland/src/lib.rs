@@ -1,6 +1,7 @@
 //! 100% Linux-native Hyprland Wayland client, FreeType/HarfBuzz/Fontconfig text shaping &
 //! glyph rasterization, and `xdg-desktop-portal` bridge for Obuntu Mac AOT.
 
+pub mod clipboard;
 pub mod display;
 pub mod keyboard;
 pub mod popup;

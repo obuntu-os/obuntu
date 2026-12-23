@@ -140,10 +140,13 @@ extern "C" fn tf_draw(this: Id, _: Sel, _dirty: CGRect) {
         color = semantic("placeholderTextColor");
     }
     let before = if round { draw_lens(c, h) } else { edge };
+    if !crate::field_editor::of(this).is_null() {
+        // What is being written is drawn by what it is written in.
+        return;
+    }
     let room = (w - before - edge).max(1.0);
     let r = field_text(this, &shown, color);
     let l = field_layout(this, &r, room);
-    let step = line_height(v.font_size);
     // One line sits in the middle; more begin at the top.
     let top = if l.lines.len() == 1 { (h - l.height) * 0.5 } else if boxed { 4.0 } else { 0.0 };
     l.draw(&r, c, before, top, true);
@@ -151,16 +154,11 @@ extern "C" fn tf_draw(this: Id, _: Sel, _dirty: CGRect) {
     if !own.is_null() {
         crate::rich::draw_attachments(own, &r, &l, before, top, true);
     }
-    let last = l.lines.len().saturating_sub(1);
-    let end = (before + if v.text.is_empty() { l.lines.first().map_or(0.0, |x| x.left) } else { l.x_of(last, r.text.len()) }, top + l.lines.get(last).map_or(v.font_size, |x| x.baseline()));
-    if is_focused(this) && number(this, "isEditable") & 0xff != 0 {
-        c.gstate.fill_color = semantic("controlAccentColor");
-        c.fill_rect(CGRect::new(end.0 + 0.5, end.1 - v.font_size, 1.0, step));
-    }
 }
 fn is_focused(o: Id) -> bool {
     let w = send(o, "window", &[]);
-    !w.is_null() && send(w, "firstResponder", &[]) == o && asks(w, "isKeyWindow", &[])
+    let r = if w.is_null() { NIL } else { send(w, "firstResponder", &[]) };
+    !r.is_null() && (r == o || r == crate::field_editor::of(o)) && asks(w, "isKeyWindow", &[])
 }
 /// A line around the inside of a rounded box.
 fn outline(c: &mut CGContext, r: CGRect, radius: f64, color: [f32; 4], w: f64) {
@@ -181,7 +179,24 @@ fn draw_lens(c: &mut CGContext, h: f64) -> f64 {
     crate::drawing::add_line(p, &[at(r * 0.7), at(r * 1.7)]);
     c.gstate.stroke_color = color;
     crate::drawing::stroke(p, 1.4);
-    x + r * 1.7 + 4.0
+    lens_room(h)
+}
+/// Whether what is written in a field stays on one line: it does in one that has no room
+/// for a second.
+pub(crate) fn is_one_line(field: Id) -> bool {
+    !wraps(field) || view(field).is_some_and(|v| v.frame.size.height < 2.0 * line_height(v.font_size) + if is_boxed(field) { 8.0 } else { 0.0 })
+}
+/// Where in a field its text goes.
+pub(crate) fn text_room(field: Id) -> CGRect {
+    let b = view_bounds_rect(field as usize).size;
+    let edge = inset(field);
+    let before = if is_a(field, "NSSearchField") { lens_room(b.height) } else { edge };
+    let w = (b.width - before - edge).max(1.0);
+    let tall = line_height(view(field).map_or(13.0, |v| v.font_size));
+    if is_one_line(field) { CGRect::new(before, (b.height - tall) * 0.5, w, tall) } else { CGRect::new(before, if is_boxed(field) { 4.0 } else { 0.0 }, w, (b.height - if is_boxed(field) { 8.0 } else { 0.0 }).max(tall)) }
+}
+fn lens_room(h: f64) -> f64 {
+    h * 0.48 + h * 0.18 * 1.7 + 4.0
 }
 /// The size of a field's frame, with no line of text wider than `most`.
 fn field_size(this: Id, most: f64) -> CGSize {
