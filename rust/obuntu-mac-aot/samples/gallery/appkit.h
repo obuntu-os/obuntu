@@ -19,7 +19,7 @@ __attribute__((objc_root_class)) @interface NSObject { Class isa; }
 @interface NSString : NSObject + (NSString *)stringWithFormat:(NSString *)f, ...; - (BOOL)isEqualToString:(NSString *)s; - (void)drawAtPoint:(NSPoint)p withAttributes:(id)a; @end
 @interface NSConstantString : NSString @end
 @interface NSArray : NSObject - (NSUInteger)count; - (id)objectAtIndex:(NSUInteger)i; - (id)firstObject; + (NSArray *)arrayWithObjects:(id)o, ... __attribute__((sentinel)); @end
-@interface NSColor : NSObject + (NSColor *)colorWithHue:(CGFloat)h saturation:(CGFloat)s brightness:(CGFloat)b alpha:(CGFloat)a; + (NSColor *)labelColor; - (void)set; @end
+@interface NSColor : NSObject + (NSColor *)colorWithHue:(CGFloat)h saturation:(CGFloat)s brightness:(CGFloat)b alpha:(CGFloat)a; + (NSColor *)labelColor; - (void)set; + (NSColor *)controlAccentColor; + (NSColor *)windowBackgroundColor; @end
 @interface NSFont : NSObject + (NSFont *)systemFontOfSize:(CGFloat)s; + (NSFont *)boldSystemFontOfSize:(CGFloat)s; @end
 typedef struct { NSUInteger location, length; } NSRange;
 @interface NSNumber : NSObject + (NSNumber *)numberWithInteger:(NSInteger)i; @end
@@ -30,7 +30,7 @@ extern NSString *const NSFontAttributeName, *const NSForegroundColorAttributeNam
 @interface NSMenuItem : NSObject + (NSMenuItem *)separatorItem; - (void)setSubmenu:(NSMenu *)m; - (void)setTarget:(id)t; - (void)setState:(NSInteger)s; - (NSString *)title; @end
 @interface NSResponder : NSObject @end
 @interface NSView : NSResponder
-- (instancetype)initWithFrame:(NSRect)r; - (void)addSubview:(NSView *)v; - (void)setIdentifier:(NSString *)i; - (void)setAutoresizingMask:(NSUInteger)m; - (void)setFrame:(NSRect)r; - (void)setMenu:(NSMenu *)m; - (void)setNeedsDisplay:(BOOL)b;
+- (instancetype)initWithFrame:(NSRect)r; - (void)addSubview:(NSView *)v; - (void)setIdentifier:(NSString *)i; - (void)setAutoresizingMask:(NSUInteger)m; - (void)setFrame:(NSRect)r; - (void)setMenu:(NSMenu *)m; - (void)setNeedsDisplay:(BOOL)b; - (void)setAlphaValue:(CGFloat)a;
 - (void)setTranslatesAutoresizingMaskIntoConstraints:(BOOL)b; - (NSRect)bounds; - (NSRect)visibleRect; - (id)leadingAnchor; - (id)trailingAnchor; - (id)topAnchor; - (id)bottomAnchor; - (id)widthAnchor; - (id)heightAnchor;
 @end
 @interface NSControl : NSView - (void)setTarget:(id)t; - (void)setAction:(SEL)a; - (double)doubleValue; - (void)setDoubleValue:(double)d; - (NSInteger)integerValue; - (void)setStringValue:(NSString *)s; - (NSString *)stringValue; - (void)setFont:(NSFont *)f; @end
@@ -62,7 +62,26 @@ extern NSString *const NSFontAttributeName, *const NSForegroundColorAttributeNam
 @interface NSToolbarItem : NSObject - (instancetype)initWithItemIdentifier:(NSString *)i; - (void)setLabel:(NSString *)l; - (void)setTitle:(NSString *)t; - (void)setBordered:(BOOL)b; - (void)setTarget:(id)t; - (void)setAction:(SEL)a; @end
 @interface NSMenuToolbarItem : NSToolbarItem - (void)setMenu:(NSMenu *)m; @end
 @interface NSSearchToolbarItem : NSToolbarItem @end
-@interface NSBezierPath : NSObject + (void)fillRect:(NSRect)r; @end
+@interface NSBezierPath : NSObject + (void)fillRect:(NSRect)r; + (instancetype)bezierPathWithRoundedRect:(NSRect)r xRadius:(CGFloat)x yRadius:(CGFloat)y; - (void)fill; - (void)stroke; - (void)setLineWidth:(CGFloat)w; @end
 @protocol Anchor - (NSLayoutConstraint *)constraintEqualToAnchor:(id)a constant:(CGFloat)c; - (NSLayoutConstraint *)constraintEqualToConstant:(CGFloat)c; @end
 @interface NSLayoutConstraint : NSObject - (void)setActive:(BOOL)b; @end
 extern void NSLog(NSString *f, ...);
+typedef struct { CGFloat top, leading, bottom, trailing; } NSDirectionalEdgeInsets;
+@interface NSSet : NSObject + (NSSet *)setWithObject:(id)o; + (NSSet *)setWithArray:(NSArray *)a; - (NSUInteger)count; - (id)anyObject; - (NSArray *)allObjects; @end
+@interface NSMutableArray : NSArray + (NSMutableArray *)array; - (void)addObject:(id)o; - (void)insertObject:(id)o atIndex:(NSUInteger)i; - (void)removeObjectAtIndex:(NSUInteger)i; @end
+@interface NSIndexPath : NSObject + (instancetype)indexPathForItem:(NSInteger)i inSection:(NSInteger)s; - (NSInteger)item; - (NSInteger)section; @end
+@interface NSCollectionViewLayout : NSObject @end
+@interface NSCollectionViewItem : NSViewController - (BOOL)isSelected; - (void)setSelected:(BOOL)b; @end
+@interface NSCollectionView : NSView
+- (void)setCollectionViewLayout:(NSCollectionViewLayout *)l; - (void)setDataSource:(id)d; - (void)setDelegate:(id)d; - (void)setSelectable:(BOOL)b; - (void)setAllowsMultipleSelection:(BOOL)b;
+- (void)registerClass:(Class)c forItemWithIdentifier:(NSString *)i; - (void)registerClass:(Class)c forSupplementaryViewOfKind:(NSString *)k withIdentifier:(NSString *)i;
+- (id)makeItemWithIdentifier:(NSString *)i forIndexPath:(NSIndexPath *)p; - (id)makeSupplementaryViewOfKind:(NSString *)k withIdentifier:(NSString *)i forIndexPath:(NSIndexPath *)p;
+- (void)insertItemsAtIndexPaths:(NSSet *)p; - (void)deleteItemsAtIndexPaths:(NSSet *)p; - (NSSet *)selectionIndexPaths; - (void)performBatchUpdates:(void (^)(void))u completionHandler:(void (^)(BOOL))d;
+@end
+@interface NSCollectionLayoutDimension : NSObject + (instancetype)fractionalWidthDimension:(CGFloat)f; + (instancetype)fractionalHeightDimension:(CGFloat)f; + (instancetype)absoluteDimension:(CGFloat)f; + (instancetype)estimatedDimension:(CGFloat)f; @end
+@interface NSCollectionLayoutSize : NSObject + (instancetype)sizeWithWidthDimension:(NSCollectionLayoutDimension *)w heightDimension:(NSCollectionLayoutDimension *)h; @end
+@interface NSCollectionLayoutItem : NSObject + (instancetype)itemWithLayoutSize:(NSCollectionLayoutSize *)s; - (void)setContentInsets:(NSDirectionalEdgeInsets)i; @end
+@interface NSCollectionLayoutGroup : NSCollectionLayoutItem + (instancetype)horizontalGroupWithLayoutSize:(NSCollectionLayoutSize *)s subitems:(NSArray *)i; @end
+@interface NSCollectionLayoutBoundarySupplementaryItem : NSCollectionLayoutItem + (instancetype)boundarySupplementaryItemWithLayoutSize:(NSCollectionLayoutSize *)s elementKind:(NSString *)k alignment:(NSInteger)a; - (void)setPinToVisibleBounds:(BOOL)b; @end
+@interface NSCollectionLayoutSection : NSObject + (instancetype)sectionWithGroup:(NSCollectionLayoutGroup *)g; - (void)setContentInsets:(NSDirectionalEdgeInsets)i; - (void)setOrthogonalScrollingBehavior:(NSInteger)b; - (void)setBoundarySupplementaryItems:(NSArray *)i; - (void)setInterGroupSpacing:(CGFloat)s; @end
+@interface NSCollectionViewCompositionalLayout : NSCollectionViewLayout - (instancetype)initWithSectionProvider:(NSCollectionLayoutSection *(^)(NSInteger, id))p; @end

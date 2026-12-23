@@ -1114,7 +1114,7 @@ extern "C-unwind" fn tv_each_row(this: Id, _: Sel, block: Id) {
 extern "C-unwind" fn tv_make(this: Id, _: Sel, name: Id, owner: Id) -> Id {
     let n = string(name).unwrap_or_default();
     if let Some(v) = table(this, |t| t.spare.get_mut(&n).and_then(Vec::pop)) {
-        let v = v.get();
+        let v = objc_autorelease(objc_retain(v.get()));
         if responds(v, "prepareForReuse") {
             send(v, "prepareForReuse", &[]);
         }

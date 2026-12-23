@@ -340,6 +340,13 @@ extern "C" fn vc_load_view(obj: *mut c_void, _: *const c_char, _: usize, _: usiz
         let entry = st.vc_state.get(&(obj as usize)).cloned().unwrap_or_default();
         (entry.view, entry.nib_name, entry.nib_bundle, entry.nib_dir, entry.storyboard)
     };
+    // One that was given no name looks for a file with that of its class.
+    let nib_name = if nib_name.is_empty() {
+        let class = obuntu_abi_foundation::payload::class_name_of(obj);
+        class.rsplit('.').next().unwrap_or_default().to_owned()
+    } else {
+        nib_name
+    };
     if existing_view != 0 {
         extra().lock().unwrap().vc_state.entry(obj as usize).or_default().view_loaded = true;
         return std::ptr::null_mut();

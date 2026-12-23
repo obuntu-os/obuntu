@@ -218,7 +218,7 @@ fn is_window_controller_orig_name(name: &str) -> bool {
 fn is_view_controller_orig_name(name: &str) -> bool {
     matches!(
         name,
-        "NSViewController" | "NSSplitViewController" | "NSTabViewController"
+        "NSViewController" | "NSSplitViewController" | "NSTabViewController" | "NSCollectionViewItem"
     )
 }
 
@@ -321,6 +321,7 @@ pub fn is_scene_nib_archive(archive: &NibArchive<'_>) -> bool {
                 | "NSWindowController"
                 | "NSSplitViewController"
                 | "NSTabViewController"
+                | "NSCollectionViewItem"
                 | "NSView"
                 | "NSButton"
                 | "NSTextField"
@@ -703,6 +704,8 @@ pub fn instantiate_scene_nib_archive(
             "NSSplitViewController"
         } else if orig_name == "NSTabViewController" {
             "NSTabViewController"
+        } else if orig_name == "NSCollectionViewItem" {
+            "NSCollectionViewItem"
         } else {
             "NSViewController"
         };
@@ -768,6 +771,7 @@ pub fn instantiate_scene_nib_archive(
     obj_map.extend(tabs);
     let tools = crate::toolbar::from_nib(archive, &obj_map);
     obj_map.extend(tools);
+    crate::collection::from_nib(archive, &obj_map);
     crate::scrolling::from_nib(archive, &obj_map);
     let constraints = crate::autolayout::from_nib(archive, &obj_map);
     obj_map.extend(constraints);

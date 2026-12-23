@@ -136,6 +136,10 @@ impl Reader<'_> {
 pub(crate) fn image_in(archive: &NibArchive<'_>, known: &Known, i: usize, key: &str) -> Id {
     Reader { archive, known, folder: None }.image(i, key)
 }
+/// A colour of a file, by its place.
+pub(crate) fn color_in(archive: &NibArchive<'_>, known: &Known, o: usize) -> Id {
+    Reader { archive, known, folder: None }.color_of(o)
+}
 fn font(name: &str, size: f64) -> Id {
     let f = class("NSFont");
     let weight = match name {

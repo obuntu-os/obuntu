@@ -1540,7 +1540,18 @@ pub fn mark_window_of_view_dirty(view: usize) {
 extern "C" fn view_set_hidden(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(v) = store().lock().unwrap().views.get_mut(&(obj as usize)) { v.hidden = flag != 0; }
     crate::autolayout::may_have_changed();
+    mark_window_of_view_dirty(obj as usize);
     std::ptr::null_mut()
+}
+
+extern "C" fn view_alpha(obj: *mut c_void, _: *const c_char) -> f64 {
+    store().lock().unwrap().views.get(&(obj as usize)).map_or(1.0, |v| v.alpha)
+}
+extern "C" fn view_set_alpha(obj: *mut c_void, _: *const c_char, to: f64) {
+    if let Some(v) = store().lock().unwrap().views.get_mut(&(obj as usize)) {
+        v.alpha = to.clamp(0.0, 1.0);
+    }
+    mark_window_of_view_dirty(obj as usize);
 }
 
 extern "C" fn view_set_wants_layer(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -1956,6 +1967,8 @@ pub fn register_view_classes() -> ViewClasses {
     add_method(view, "wantsUpdateLayer", view_wants_update_layer as *const c_void);
     add_method(view, "setNeedsDisplay:", view_set_needs_display as *const c_void);
     add_method(view, "drawRect:", crate::state::view_draw_rect_base as *const c_void);
+    add_method(view, "alphaValue", view_alpha as *const c_void);
+    add_method(view, "setAlphaValue:", view_set_alpha as *const c_void);
     add_method(view, "setHidden:", view_set_hidden as *const c_void);
     add_method(view, "mouse:inRect:", view_mouse_in_rect as *const c_void);
     add_method(view, "isHidden", view_is_hidden as *const c_void);

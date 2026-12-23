@@ -837,6 +837,11 @@ extern "C" fn nib_init_with_named_bundle(
     _: usize,
 ) -> *mut c_void {
     let n = extract_string(name as *const c_void);
+    // There is no such object for a file that is not there.
+    let main = || objc_msgSend(objc_getClass(c"NSBundle".as_ptr()) as *mut c_void, intern_sel("mainBundle"), 0, 0, 0, 0);
+    if find_nib_in_bundle(if bundle == 0 { main() } else { bundle as *mut c_void }, &n).is_none() {
+        return std::ptr::null_mut();
+    }
     nib_sources().lock().unwrap().insert(obj as usize, NibSource::Named { name: n, bundle });
     obj
 }

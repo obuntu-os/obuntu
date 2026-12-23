@@ -31,6 +31,8 @@ pub struct ViewState {
     pub superview: usize,
     pub window: usize,
     pub hidden: bool,
+    /// How solid the view is, with all in it.
+    pub alpha: f64,
     pub needs_display: bool,
     pub wants_layer: bool,
     pub layer: Option<CALayer>,
@@ -77,6 +79,7 @@ impl ViewState {
             superview: 0,
             window: 0,
             hidden: false,
+            alpha: 1.0,
             needs_display: true,
             wants_layer: false,
             layer: None,
@@ -423,6 +426,11 @@ fn call_draw_rect(view: usize, ctx: &mut CGContext, w: f64, h: f64, flipped: boo
     ctx.restore_gstate();
 }
 
+/// A class by its name, or nil.
+pub(crate) fn class_named(name: &str) -> *mut c_void {
+    std::ffi::CString::new(name).map_or(std::ptr::null_mut(), |n| objc_getClass(n.as_ptr()) as *mut c_void)
+}
+
 /// Renders one view. `parent` is the superview's (height, flipped); `None` for the root.
 fn render_view(view_ptr: usize, ctx: &mut CGContext, parent: Option<(f64, bool)>) {
     let view = {
@@ -430,9 +438,21 @@ fn render_view(view_ptr: usize, ctx: &mut CGContext, parent: Option<(f64, bool)>
         st.views.get(&view_ptr).cloned()
     };
     let Some(v) = view else { return; };
-    if v.hidden {
+    if v.hidden || v.alpha <= 0.0 {
         return;
     }
+    if v.alpha < 1.0 {
+        // All of it is drawn on a sheet of its own, so that what overlaps in it stays so.
+        ctx.save_gstate();
+        ctx.gstate.alpha *= v.alpha as f32;
+        ctx.begin_layer();
+        render_solid(view_ptr, &v, ctx, parent);
+        ctx.end_layer();
+        return ctx.restore_gstate();
+    }
+    render_solid(view_ptr, &v, ctx, parent);
+}
+fn render_solid(view_ptr: usize, v: &ViewState, ctx: &mut CGContext, parent: Option<(f64, bool)>) {
     let (w, h) = (v.frame.size.width, v.frame.size.height);
     // Cocoa frames are in the superview's coordinates: measured from its bottom edge unless
     // the superview is flipped.
@@ -477,7 +497,7 @@ fn render_view(view_ptr: usize, ctx: &mut CGContext, parent: Option<(f64, bool)>
         }
         ctx.translate_ctm(-b.origin.x, if flipped { -b.origin.y } else { b.origin.y });
     }
-    for sub in v.subviews {
+    for &sub in &v.subviews {
         render_view(sub, ctx, Some((inner, flipped)));
     }
     ctx.restore_gstate();

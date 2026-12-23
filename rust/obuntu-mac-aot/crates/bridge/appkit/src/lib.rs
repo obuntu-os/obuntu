@@ -39,6 +39,8 @@ mod table;
 mod text_system;
 mod text_view;
 pub mod symbols;
+mod collection;
+mod collection_layout;
 mod toolbar;
 pub mod views;
 pub mod window;
@@ -112,6 +114,7 @@ pub fn init_appkit_classes() -> &'static AppKitClasses {
         table::register();
         panes::register();
         symbols::register();
+        collection::register();
         toolbar::register();
         autolayout::register();
         sheets::register();

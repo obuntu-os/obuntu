@@ -43,6 +43,10 @@ struct Edges(Insets);
 fn insets(o: Id) -> [f64; 4] {
     if part(o, "insets").is_null() { [0.0; 4] } else { with::<Edges, _>(part(o, "insets"), |e| e.0 .0) }
 }
+/// The room a clip view keeps at its edges: top, left, bottom, right.
+pub(crate) fn insets_of(clip: Id) -> [f64; 4] {
+    insets(clip)
+}
 fn set_insets(o: Id, v: Insets) {
     with::<Edges, _>(props::companion::<Edges>(o, "insets"), |e| e.0 = v);
 }
@@ -96,6 +100,7 @@ fn move_to(clip: Id, at: CGPoint) {
         notify("NSViewBoundsDidChangeNotification", clip, NIL);
     }
     crate::table::scrolled(document(clip));
+    crate::collection::scrolled(document(clip));
 }
 fn scroll_view(o: Id) -> Id {
     let mut v = view(o).map_or(0, |v| v.superview);
@@ -116,6 +121,9 @@ fn scroll_to(clip: Id, at: CGPoint) {
     if !s.is_null() {
         send(s, "reflectScrolledClipView:", &[clip as usize]);
     }
+}
+pub(crate) fn scroll_clip_to(clip: Id, at: CGPoint) {
+    scroll_to(clip, at);
 }
 extern "C" fn cl_document(this: Id, _: Sel) -> Id {
     document(this)
@@ -361,6 +369,7 @@ extern "C" fn sv_tile(this: Id, _: Sel) {
     if frame(c) != room {
         set_view_frame(c, room);
         crate::table::seen_through_resized(document(c));
+        crate::collection::scrolled(document(c));
         scroll_to(c, view_bounds_rect(c as usize).origin);
     }
     if !across.is_null() {
