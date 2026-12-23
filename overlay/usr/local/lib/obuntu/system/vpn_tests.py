@@ -40,6 +40,11 @@ if "NAME,UUID,TYPE,STATE connection show" in a:
 if "IP4.ROUTE,IP6.ROUTE" in args:
     print("\n".join("dst = %s, nh = 0.0.0.0, mt = 50" % r for r in sc.get("routes", {}).get(args[-1], [])))
     sys.exit(0)
+if "import" in args and "openvpn" in args:
+    print("Connection 'x' (11111111-2222-3333-4444-555555555555) successfully added.")
+    sys.exit(0)
+if "modify" in args and sc.get("modify_rc"):
+    sys.exit(sc["modify_rc"])
 if args[-3:-1] == ["up", "uuid"] or ("up" in args and "uuid" in args and "connection" in args):
     sys.stderr.write(sc.get("up_err", ""))
     sys.exit(sc.get("up_rc", 0))
@@ -325,6 +330,51 @@ class VpnPanelTests(unittest.TestCase):
         rc, out = self.main("add-quick", "--type", "openvpn", "--name", "X", "--server", "s")
         self.assertEqual(out["code"], "invalid")
         self.assertIn("Import", out["text"])
+
+    def import_ovpn(self, text):
+        f = self.m.HOME / "p.ovpn"
+        f.write_text("client\nremote vpn.example.com 1194\n" + text)
+        with mock.patch.object(sys, "stdout", io.StringIO()), mock.patch.object(sys, "stderr", io.StringIO()):
+            rc = self.m.import_file(str(f), "P")
+        return rc, [c["argv"] for c in self.nm_calls()]
+
+    def test_openvpn_file_that_keeps_out_of_other_traffic(self):
+        """`route-nopull` once became "takes all internet traffic" on import and cut a PC off."""
+        self.scene()
+        rc, calls = self.import_ovpn("route-nopull\nroute 10.9.0.0 255.255.255.0\n")
+        self.assertEqual(rc, 0)
+        mod = next(c for c in calls if "modify" in c)
+        self.assertEqual(mod[-4:], ["ipv4.never-default", "yes", "ipv6.never-default", "yes"])
+
+    def test_openvpn_own_network_only_when_the_file_says_so(self):
+        own = self.m.ovpn_own_network
+        self.assertTrue(own('pull-filter ignore "redirect-gateway"\n'))
+        self.assertTrue(own("  route-nopull\r\n"))
+        self.assertFalse(own("client\ndev tun\n"))
+        self.assertFalse(own("# route-nopull\n;route-nopull\n"))
+        self.assertFalse(own("route-nopull\nredirect-gateway def1\n"))
+        self.assertFalse(own("<ca>\nroute-nopull\n</ca>\n"))
+
+    def test_openvpn_import_is_undone_when_the_setting_is_refused(self):
+        self.scene(modify_rc=1)
+        rc, calls = self.import_ovpn("route-nopull\n")
+        self.assertEqual(rc, 1)
+        self.assertEqual(calls[-1][:2], ["connection", "delete"])
+
+    def test_remove_deletes_the_extracted_key_but_not_shared_or_own_files(self):
+        d = self.m.OVPN_FILES = self.m.HOME / "nm"
+        d.mkdir()
+        for n in ("a-key.pem", "shared-ca.pem"):
+            (d / n).write_text("x")
+        mine = self.m.HOME / "my.pem"
+        mine.write_text("x")
+        svc = "org.freedesktop.NetworkManager.openvpn"
+        self.settings["u1"] = {"vpn": {"service-type": svc, "data": {"key": str(d / "a-key.pem"), "ca": str(d / "shared-ca.pem"), "cert": str(mine)}}}
+        self.settings["u2"] = {"vpn": {"service-type": svc, "data": {"ca": str(d / "shared-ca.pem")}}}
+        self.scene(conns=[{"name": "One", "uuid": "u1", "type": "vpn"}, {"name": "Two", "uuid": "u2", "type": "vpn"}])
+        with mock.patch.object(sys, "stdout", io.StringIO()):
+            self.assertTrue(self.m.remove(self.m.find_vpn("One")))
+        self.assertEqual(((d / "a-key.pem").exists(), (d / "shared-ca.pem").exists(), mine.exists()), (False, True, True))
 
     # ---------------------------------------------------------------- files
     def test_find_vpn_files(self):
