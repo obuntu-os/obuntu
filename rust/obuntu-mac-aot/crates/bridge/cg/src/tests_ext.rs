@@ -716,10 +716,8 @@ fn cg_extra_geometry_color_imageio_events_and_coreimage_work() {
 #[test]
 fn coretext_cgfont_sfnt_tables_metrics_glyphs_and_toll_free_objc_font_work() {
     use crate::ct_font::*;
-    use crate::text::{CFAttributedString, CTFont};
-    use crate::{ct_font_create_with_name, ct_line_create_with_attributed_string, CGSize};
+    use crate::{ct_font_create_with_name, CGSize};
     use obuntu_abi_darwin::cf::cf_array_get_count;
-    use obuntu_abi_darwin::cf_extra::CfRange;
     use obuntu_abi_darwin::sysctl::{cf_data_create, cf_data_get_length, cf_string_get_cstr_ptr};
 
     let mut syms = std::collections::HashMap::new();
@@ -873,20 +871,10 @@ fn coretext_cgfont_sfnt_tables_metrics_glyphs_and_toll_free_objc_font_work() {
     cg_font_release(bridged_cg);
     objc_release(mock_nsfont);
 
-    // 4. CTLine / CTRun / CTFramesetter / CTFrame
-    let attr = CFAttributedString::new("Hello", CTFont::new("Helvetica", 16.0), None);
-    let line = ct_line_create_with_attributed_string(&attr as *const _ as *const c_void);
-    let runs = ct_line_get_glyph_runs(line);
-    assert_eq!(cf_array_get_count(runs), 1);
-    let run = obuntu_abi_darwin::cf::cf_array_get_value_at_index(runs, 0);
-    assert_eq!(ct_run_get_glyph_count(run), 5);
-    assert!(!ct_run_get_glyphs_ptr(run).is_null());
-    assert!(!ct_run_get_advances_ptr(run).is_null());
-
-    let fs = ct_framesetter_create_with_attributed_string(&attr as *const _ as *const c_void);
-    let frame = ct_framesetter_create_frame(fs, CfRange { location: 0, length: 0 }, std::ptr::null(), std::ptr::null());
-    let lines = ct_frame_get_lines(frame);
-    assert_eq!(cf_array_get_count(lines), 1);
+    // 4. A font made from glyphs alone has their metrics; lines and frames are tested in `core_text`
+    let sized = ct_font_create_with_graphics_font(cg_font, 20.0, std::ptr::null(), std::ptr::null());
+    assert_eq!(crate::ct_font_get_size(sized), 20.0);
+    assert_eq!(ct_font_get_units_per_em(sized), upem as u32);
 
     cg_font_release(cg_font);
 }

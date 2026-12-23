@@ -6,6 +6,7 @@ typedef bool BOOL;
 #else
 typedef signed char BOOL;
 #endif
+typedef unsigned char uint8_t; typedef unsigned int uint32_t; typedef unsigned long size_t;
 #define nil ((id)0)
 #define YES ((BOOL)1)
 #define NO ((BOOL)0)
@@ -24,7 +25,7 @@ __attribute__((objc_root_class)) @interface NSObject { Class isa; }
 typedef struct { NSUInteger location, length; } NSRange;
 @interface NSNumber : NSObject + (NSNumber *)numberWithInteger:(NSInteger)i; + (NSNumber *)numberWithDouble:(double)d; @end
 @interface NSMutableDictionary : NSObject + (NSMutableDictionary *)dictionary; - (void)setObject:(id)o forKey:(id)k; @end
-@interface NSMutableAttributedString : NSObject - (instancetype)initWithString:(NSString *)s; - (void)addAttribute:(NSString *)n value:(id)v range:(NSRange)r; @end
+@interface NSMutableAttributedString : NSObject - (instancetype)initWithString:(NSString *)s; - (void)addAttribute:(NSString *)n value:(id)v range:(NSRange)r; - (NSUInteger)length; @end
 extern NSString *const NSFontAttributeName, *const NSForegroundColorAttributeName, *const NSUnderlineStyleAttributeName, *const NSStrikethroughStyleAttributeName;
 @interface NSMenu : NSObject - (instancetype)initWithTitle:(NSString *)t; - (NSMenuItem *)addItemWithTitle:(NSString *)t action:(SEL)a keyEquivalent:(NSString *)k; - (void)addItem:(NSMenuItem *)i; @end
 @interface NSMenuItem : NSObject + (NSMenuItem *)separatorItem; - (void)setSubmenu:(NSMenu *)m; - (void)setTarget:(id)t; - (void)setState:(NSInteger)s; - (NSString *)title; @end
@@ -99,3 +100,4 @@ extern CGPathRef CGPathCreateWithEllipseInRect(NSRect r, const void *m); extern 
 @interface CAReplicatorLayer : CALayer - (void)setInstanceCount:(NSInteger)n; - (void)setInstanceTransform:(CATransform3D)t; - (void)setInstanceAlphaOffset:(float)a; @end
 @interface NSAnimationContext : NSObject + (void)runAnimationGroup:(void (^)(NSAnimationContext *))b completionHandler:(void (^)(void))d; - (void)setDuration:(double)d; @end
 @interface NSPopover : NSResponder - (void)setContentViewController:(NSViewController *)c; - (void)setBehavior:(NSInteger)b; - (void)setDelegate:(id)d; - (void)showRelativeToRect:(NSRect)r ofView:(NSView *)v preferredEdge:(NSUInteger)e; - (void)performClose:(id)s; - (BOOL)isShown; @end
+@interface NSGraphicsContext : NSObject + (NSGraphicsContext *)currentContext; - (void *)CGContext; @end

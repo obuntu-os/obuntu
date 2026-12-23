@@ -111,6 +111,10 @@ fn paragraph(o: Id) -> Paragraph {
 // ---------------------------------------------------------------- Attributes
 
 pub(crate) fn font(o: Id) -> CTFont {
+    // Core Text's own are not objects.
+    if o as usize >= 0x1000 && !obuntu_abi_objc::runtime::is_objc_object(o) {
+        return unsafe { &*(o as *const CTFont) }.clone();
+    }
     let known = store().lock().unwrap().fonts.get(&(o as usize)).map(|f| (f.family.clone(), f.size, f.weight));
     const SEMIBOLD: f64 = 0.3;
     // Text without a font is in Helvetica at twelve points.

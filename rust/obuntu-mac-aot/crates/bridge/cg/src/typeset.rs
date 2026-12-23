@@ -128,7 +128,7 @@ pub struct Cluster {
     pub glyphs: Vec<Glyph>,
     pub style: usize,
     pub rtl: bool,
-    space: bool,
+    pub space: bool,
     /// A line may end after it.
     ends: bool,
 }

@@ -652,16 +652,9 @@ pub extern "C" fn cg_path_create_mutable_copy(path: *const c_void) -> *mut c_voi
     crate::cg_path::cg_path_create_copy(path)
 }
 
-pub extern "C" fn cg_path_create_with_rect(
-    rect: *const CGRect,
-    m: *const CGAffineTransform,
-) -> *mut c_void {
-    if rect.is_null() {
-        return std::ptr::null_mut();
-    }
+pub extern "C" fn cg_path_create_with_rect(rect: CGRect, m: *const CGAffineTransform) -> *mut c_void {
     let mut p = CGPath::new();
-    let xform = if m.is_null() { None } else { Some(unsafe { &*m }) };
-    p.add_rect(xform, unsafe { *rect });
+    p.add_rect(unsafe { m.as_ref() }, rect);
     Box::into_raw(Box::new(p)) as *mut c_void
 }
 

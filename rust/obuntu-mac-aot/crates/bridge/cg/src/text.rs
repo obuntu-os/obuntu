@@ -31,19 +31,6 @@ impl CTFont {
 }
 
 #[derive(Debug, Clone)]
-pub struct CFAttributedString {
-    pub text: String,
-    pub font: CTFont,
-    pub color: Option<[f32; 4]>,
-}
-
-impl CFAttributedString {
-    pub fn new(text: impl Into<String>, font: CTFont, color: Option<[f32; 4]>) -> Self {
-        Self { text: text.into(), font, color }
-    }
-}
-
-#[derive(Debug, Clone)]
 pub struct CTLine {
     pub text: String,
     pub font: CTFont,
@@ -51,14 +38,6 @@ pub struct CTLine {
 }
 
 impl CTLine {
-    pub fn from_attributed(attr: &CFAttributedString) -> Self {
-        Self {
-            text: attr.text.clone(),
-            font: attr.font.clone(),
-            color: attr.color,
-        }
-    }
-
     pub fn new(text: impl Into<String>, font: CTFont, color: Option<[f32; 4]>) -> Self {
         Self { text: text.into(), font, color }
     }

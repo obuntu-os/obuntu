@@ -15,6 +15,7 @@ pub mod cg_path;
 pub mod cg_pdf;
 mod blend;
 pub mod context;
+mod core_text;
 pub mod glyphs;
 pub mod input_state;
 pub mod pixel_format;
@@ -49,7 +50,7 @@ pub use cv_display::{
     CVTimeStamp,
 };
 pub use layer::{CALayer, CAMetalDrawable, CAMetalLayer};
-pub use text::{draw_text_in_context, CFAttributedString, CTFont, CTLine};
+pub use text::{draw_text_in_context, CTFont, CTLine};
 
 // --- CoreGraphics C ABI exports ---
 
@@ -491,56 +492,6 @@ pub extern "C" fn ct_font_get_size(font: *const c_void) -> f64 {
     }
 }
 
-pub extern "C" fn ct_line_create_with_attributed_string(attr: *const c_void) -> *mut c_void {
-    let line = if attr.is_null() {
-        CTLine::new("", CTFont::new("sans-serif", 14.0), None)
-    } else if obuntu_abi_objc::runtime::is_objc_instance(attr) {
-        let ns_str = obuntu_abi_objc::runtime::objc_msgSend(
-            attr as *mut c_void,
-            obuntu_abi_objc::selector::intern_sel("string"),
-            0, 0, 0, 0,
-        );
-        let text = if !ns_str.is_null() {
-            let utf8 = obuntu_abi_objc::runtime::objc_msgSend(
-                ns_str,
-                obuntu_abi_objc::selector::intern_sel("UTF8String"),
-                0, 0, 0, 0,
-            ) as *const c_char;
-            if utf8.is_null() {
-                String::new()
-            } else {
-                unsafe { CStr::from_ptr(utf8).to_string_lossy().into_owned() }
-            }
-        } else {
-            String::new()
-        };
-        CTLine::new(text, CTFont::new("sans-serif", 14.0), None)
-    } else {
-        CTLine::from_attributed(unsafe { &*(attr as *const CFAttributedString) })
-    };
-    Box::into_raw(Box::new(line)) as *mut c_void
-}
-
-pub extern "C" fn ct_line_draw(line: *const c_void, ctx: *mut c_void) {
-    if !line.is_null() && !ctx.is_null() {
-        unsafe { (*(line as *const CTLine)).draw(&mut *(ctx as *mut CGContext)); }
-    }
-}
-
-pub extern "C" fn ct_line_get_typographic_bounds(
-    line: *const c_void,
-    ascent: *mut f64,
-    descent: *mut f64,
-    leading: *mut f64,
-) -> f64 {
-    if line.is_null() { return 0.0; }
-    let l = unsafe { &*(line as *const CTLine) };
-    if !ascent.is_null() { unsafe { *ascent = l.font.size_pt * 0.8; } }
-    if !descent.is_null() { unsafe { *descent = l.font.size_pt * 0.2; } }
-    if !leading.is_null() { unsafe { *leading = 0.0; } }
-    l.measure_width()
-}
-
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     let entries: &[(&'static str, usize)] = &[
         ("_CGBitmapContextCreate", cg_bitmap_context_create as *const () as usize),
@@ -672,9 +623,6 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_CTFontGetCapHeight", ct_font_metric as *const () as usize);
     syms.insert("_CTFontGetUnderlinePosition", ct_font_metric as *const () as usize);
     syms.insert("_CTFontGetUnderlineThickness", ct_font_metric as *const () as usize);
-    syms.insert("_CTLineCreateWithAttributedString", ct_line_create_with_attributed_string as *const () as usize);
-    syms.insert("_CTLineDraw", ct_line_draw as *const () as usize);
-    syms.insert("_CTLineGetTypographicBounds", ct_line_get_typographic_bounds as *const () as usize);
 
     // QuartzCore 3D transforms, animations/timing, ObjC layer/animation classes, CoreVideo, CGPath, Displays & CoreText/CGFont
     ca_transform::register_symbols(syms);
@@ -688,6 +636,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     cg_colorspace::register_symbols(syms);
     cg_pdf::register_symbols(syms);
     ct_font::register_symbols(syms);
+    core_text::register_symbols(syms);
 }
 
 #[cfg(test)]
@@ -714,14 +663,10 @@ mod tests {
         cg_context_stroke_path(ctx_ptr);
         cg_context_restore_gstate(ctx_ptr);
 
-        // Draw crisp FreeType + HarfBuzz CoreText line
-        let font = CTFont::new("SF Pro", 22.0);
-        let attr = CFAttributedString::new("Obuntu CoreText", font, Some([1.0, 1.0, 1.0, 1.0]));
-        let line_ptr = ct_line_create_with_attributed_string(&attr as *const _ as *const c_void);
-        let width = ct_line_get_typographic_bounds(line_ptr, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
-        assert!(width > 40.0, "CTLine width should reflect real glyph advances, got {width}");
-        cg_context_set_text_position(ctx_ptr, 16.0, 72.0);
-        ct_line_draw(line_ptr, ctx_ptr);
+        // A line of text drawn upright, whichever way y counts
+        let line = CTLine::new("Obuntu CoreText", CTFont::new("SF Pro", 22.0), Some([1.0, 1.0, 1.0, 1.0]));
+        assert!(line.measure_width() > 40.0);
+        line.draw_at(unsafe { &mut *(ctx_ptr as *mut CGContext) }, 16.0, 72.0);
 
         // Composite a CALayer with corner radius
         let ctx = unsafe { &mut *(ctx_ptr as *mut CGContext) };
@@ -737,7 +682,6 @@ mod tests {
             .count();
         assert!(bright_text_pixels > 80, "CoreText must render crisp white pixels, got {bright_text_pixels}");
 
-        drop(unsafe { Box::from_raw(line_ptr as *mut CTLine) });
         cg_context_release(ctx_ptr);
         cg_color_space_release(space);
     }

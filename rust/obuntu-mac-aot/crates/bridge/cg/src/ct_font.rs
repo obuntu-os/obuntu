@@ -8,7 +8,7 @@
 
 use crate::cg_extra::cg_rect_union;
 use crate::context::CGContext;
-use crate::text::{CFAttributedString, CTFont, CTLine};
+use crate::text::CTFont;
 use crate::types::{CGAffineTransform, CGPoint, CGRect, CGSize};
 use obuntu_abi_darwin::cf::{
     cf_array_append_value, cf_array_create_mutable, cf_dict_create_mutable, cf_dict_get_value,
@@ -32,9 +32,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 const CG_DATA_PROVIDER_MAGIC: u64 = 0x4347_4450_524f_5631; // "CGDPROV1"
 const CG_FONT_MAGIC: u64 = 0x4347_464f_4e54_3031;          // "CGFONT01"
 const CT_DESC_MAGIC: u64 = 0x4354_4445_5343_3031;          // "CTDESC01"
-const CT_RUN_MAGIC: u64 = 0x4354_5255_4e30_3031;           // "CTRUN001"
-const CT_FRAMESETTER_MAGIC: u64 = 0x4354_4653_4554_3031;   // "CTFSET01"
-const CT_FRAME_MAGIC: u64 = 0x4354_4652_414d_3031;         // "CTFRAM01"
 
 const CF_TYPE_ID_CG_FONT: usize = 0x1040;
 const CF_TYPE_ID_CT_FONT_DESCRIPTOR: usize = 0x1041;
@@ -1481,6 +1478,15 @@ pub extern "C" fn ct_font_manager_create_font_descriptors_from_url(url: *const c
 
 // --- CTFont CoreText C ABI (full SFNT-backed + toll-free bridged NSFont* tolerant) ---
 
+/// `CTFontCreateWithGraphicsFont`: a font of a size, with the glyphs of one that has none.
+pub extern "C" fn ct_font_create_with_graphics_font(font: *const c_void, size: f64, matrix: *const CGAffineTransform, _attributes: *const c_void) -> *mut c_void {
+    let Some(sfnt) = cg_font_sfnt(font) else { return std::ptr::null_mut() };
+    let matrix = if matrix.is_null() { CGAffineTransform::IDENTITY } else { unsafe { *matrix } };
+    const USUAL: f64 = 12.0;
+    let family = sfnt.family_name.clone();
+    alloc_ct_font(&family, if size > 0.0 { size } else { USUAL }, sfnt, matrix, None)
+}
+
 pub extern "C" fn ct_font_copy_graphics_font(
     font: *const c_void,
     attributes_out: *mut *mut c_void,
@@ -1914,298 +1920,6 @@ pub extern "C" fn ct_font_copy_default_cascade_list_for_languages(
     arr
 }
 
-// --- CTLine / CTRun / CTFramesetter / CTFrame ---
-
-#[repr(C)]
-pub struct CTRunObj {
-    magic: u64,
-    glyphs: Vec<u16>,
-    positions: Vec<CGPoint>,
-    advances: Vec<CGSize>,
-    indices: Vec<isize>,
-    string_range: CfRange,
-    font: CTFont,
-    text: String,
-    color: Option<[f32; 4]>,
-}
-
-impl CTRunObj {
-    fn from_line(line: &CTLine) -> Self {
-        let sfnt = load_sfnt_for_family(&line.font.family);
-        let scale = line.font.size_pt / (sfnt.units_per_em.max(1) as f64);
-        let mut glyphs = Vec::new();
-        let mut positions = Vec::new();
-        let mut advances = Vec::new();
-        let mut indices = Vec::new();
-        let mut x = 0.0f64;
-        for (idx, ch) in line.text.chars().enumerate() {
-            let gid = sfnt.glyph_for_codepoint(ch as u32);
-            let adv = (sfnt.advance_fu(gid) as f64) * scale;
-            glyphs.push(gid);
-            positions.push(CGPoint { x, y: 0.0 });
-            advances.push(CGSize { width: adv, height: 0.0 });
-            indices.push(idx as isize);
-            x += adv;
-        }
-        let len = glyphs.len() as isize;
-        Self {
-            magic: CT_RUN_MAGIC,
-            glyphs,
-            positions,
-            advances,
-            indices,
-            string_range: CfRange { location: 0, length: len },
-            font: line.font.clone(),
-            text: line.text.clone(),
-            color: line.color,
-        }
-    }
-}
-
-fn run_ref<'a>(run: *const c_void) -> Option<&'a CTRunObj> {
-    if (run as usize) <= 0x1000 {
-        return None;
-    }
-    if unsafe { *(run as *const u64) } == CT_RUN_MAGIC {
-        Some(unsafe { &*(run as *const CTRunObj) })
-    } else {
-        None
-    }
-}
-
-pub extern "C" fn ct_line_create_truncated_line(
-    line: *const c_void,
-    _width: f64,
-    _truncation_type: u32,
-    _truncation_token: *const c_void,
-) -> *mut c_void {
-    if line.is_null() {
-        return std::ptr::null_mut();
-    }
-    let cloned = unsafe { (*(line as *const CTLine)).clone() };
-    Box::into_raw(Box::new(cloned)) as *mut c_void
-}
-
-pub extern "C" fn ct_line_get_glyph_runs(line: *const c_void) -> *mut c_void {
-    let arr = cf_array_create_mutable(
-        std::ptr::null(),
-        1,
-        &K_CF_TYPE_ARRAY_CALLBACKS as *const _ as *const c_void,
-    );
-    if !line.is_null() {
-        let l = unsafe { &*(line as *const CTLine) };
-        let run = Box::into_raw(Box::new(CTRunObj::from_line(l))) as *const c_void;
-        cf_array_append_value(arr, run);
-    }
-    arr
-}
-
-pub extern "C" fn ct_line_get_string_range(line: *const c_void) -> CfRange {
-    if line.is_null() {
-        return CfRange { location: 0, length: 0 };
-    }
-    let l = unsafe { &*(line as *const CTLine) };
-    CfRange { location: 0, length: l.text.encode_utf16().count() as isize }
-}
-
-pub extern "C" fn ct_line_get_bounds_with_options(line: *const c_void, _options: usize) -> CGRect {
-    if line.is_null() {
-        return CGRect::default();
-    }
-    let l = unsafe { &*(line as *const CTLine) };
-    let w = l.measure_width();
-    let asc = l.font.size_pt * 0.8;
-    let desc = l.font.size_pt * 0.2;
-    CGRect::new(0.0, -desc, w, asc + desc)
-}
-
-pub extern "C" fn ct_run_get_glyph_count(run: *const c_void) -> isize {
-    run_ref(run).map(|r| r.glyphs.len() as isize).unwrap_or(0)
-}
-
-pub extern "C" fn ct_run_get_attributes(_run: *const c_void) -> *mut c_void {
-    cf_dict_create_mutable(
-        std::ptr::null(),
-        0,
-        &K_CF_TYPE_DICT_KEY_CALLBACKS as *const _ as *const c_void,
-        &K_CF_TYPE_DICT_VALUE_CALLBACKS as *const _ as *const c_void,
-    )
-}
-
-pub extern "C" fn ct_run_get_string_range(run: *const c_void) -> CfRange {
-    run_ref(run)
-        .map(|r| r.string_range)
-        .unwrap_or(CfRange { location: 0, length: 0 })
-}
-
-fn resolve_run_slice(total: usize, range: CfRange) -> (usize, usize) {
-    let start = (range.location.max(0) as usize).min(total);
-    let len = if range.length <= 0 {
-        total - start
-    } else {
-        (range.length as usize).min(total - start)
-    };
-    (start, len)
-}
-
-pub extern "C" fn ct_run_get_glyphs(run: *const c_void, range: CfRange, buffer: *mut u16) {
-    if let (Some(r), false) = (run_ref(run), buffer.is_null()) {
-        let (start, len) = resolve_run_slice(r.glyphs.len(), range);
-        unsafe { std::ptr::copy_nonoverlapping(r.glyphs.as_ptr().add(start), buffer, len); }
-    }
-}
-
-pub extern "C" fn ct_run_get_glyphs_ptr(run: *const c_void) -> *const u16 {
-    run_ref(run).map(|r| r.glyphs.as_ptr()).unwrap_or(std::ptr::null())
-}
-
-pub extern "C" fn ct_run_get_positions(run: *const c_void, range: CfRange, buffer: *mut CGPoint) {
-    if let (Some(r), false) = (run_ref(run), buffer.is_null()) {
-        let (start, len) = resolve_run_slice(r.positions.len(), range);
-        unsafe { std::ptr::copy_nonoverlapping(r.positions.as_ptr().add(start), buffer, len); }
-    }
-}
-
-pub extern "C" fn ct_run_get_positions_ptr(run: *const c_void) -> *const CGPoint {
-    run_ref(run).map(|r| r.positions.as_ptr()).unwrap_or(std::ptr::null())
-}
-
-pub extern "C" fn ct_run_get_advances(run: *const c_void, range: CfRange, buffer: *mut CGSize) {
-    if let (Some(r), false) = (run_ref(run), buffer.is_null()) {
-        let (start, len) = resolve_run_slice(r.advances.len(), range);
-        unsafe { std::ptr::copy_nonoverlapping(r.advances.as_ptr().add(start), buffer, len); }
-    }
-}
-
-pub extern "C" fn ct_run_get_advances_ptr(run: *const c_void) -> *const CGSize {
-    run_ref(run).map(|r| r.advances.as_ptr()).unwrap_or(std::ptr::null())
-}
-
-pub extern "C" fn ct_run_get_string_indices(run: *const c_void, range: CfRange, buffer: *mut isize) {
-    if let (Some(r), false) = (run_ref(run), buffer.is_null()) {
-        let (start, len) = resolve_run_slice(r.indices.len(), range);
-        unsafe { std::ptr::copy_nonoverlapping(r.indices.as_ptr().add(start), buffer, len); }
-    }
-}
-
-pub extern "C" fn ct_run_get_string_indices_ptr(run: *const c_void) -> *const isize {
-    run_ref(run).map(|r| r.indices.as_ptr()).unwrap_or(std::ptr::null())
-}
-
-pub extern "C" fn ct_run_draw(run: *const c_void, ctx: *mut c_void, _range: CfRange) {
-    if let (Some(r), false) = (run_ref(run), ctx.is_null()) {
-        let line = CTLine::new(&r.text, r.font.clone(), r.color);
-        line.draw(unsafe { &mut *(ctx as *mut CGContext) });
-    }
-}
-
-#[repr(C)]
-struct CTFramesetterObj {
-    magic: u64,
-    line: CTLine,
-}
-
-#[repr(C)]
-struct CTFrameObj {
-    magic: u64,
-    line_ptr: usize,
-    origin: CGPoint,
-}
-
-pub extern "C" fn ct_framesetter_create_with_attributed_string(attr: *const c_void) -> *mut c_void {
-    let line = if attr.is_null() {
-        CTLine::new("", CTFont::new("sans-serif", 14.0), None)
-    } else if obuntu_abi_objc::runtime::is_objc_instance(attr) {
-        let ns_str = obuntu_abi_objc::runtime::objc_msgSend(
-            attr as *mut c_void,
-            obuntu_abi_objc::selector::intern_sel("string"),
-            0, 0, 0, 0,
-        );
-        let text = read_cf_or_ns_string(ns_str).unwrap_or_default();
-        CTLine::new(text, CTFont::new("sans-serif", 14.0), None)
-    } else {
-        CTLine::from_attributed(unsafe { &*(attr as *const CFAttributedString) })
-    };
-    Box::into_raw(Box::new(CTFramesetterObj { magic: CT_FRAMESETTER_MAGIC, line })) as *mut c_void
-}
-
-pub extern "C" fn ct_framesetter_create_frame(
-    fs: *const c_void,
-    _string_range: CfRange,
-    _path: *const c_void,
-    _frame_attrs: *const c_void,
-) -> *mut c_void {
-    let line = if (fs as usize) > 0x1000 && unsafe { *(fs as *const u64) } == CT_FRAMESETTER_MAGIC {
-        unsafe { (*(fs as *const CTFramesetterObj)).line.clone() }
-    } else {
-        CTLine::new("", CTFont::new("sans-serif", 14.0), None)
-    };
-    let line_ptr = Box::into_raw(Box::new(line)) as usize;
-    Box::into_raw(Box::new(CTFrameObj {
-        magic: CT_FRAME_MAGIC,
-        line_ptr,
-        origin: CGPoint { x: 0.0, y: 0.0 },
-    })) as *mut c_void
-}
-
-pub extern "C" fn ct_framesetter_suggest_frame_size_with_constraints(
-    fs: *const c_void,
-    string_range: CfRange,
-    _frame_attrs: *const c_void,
-    constraints: CGSize,
-    fit_range: *mut CfRange,
-) -> CGSize {
-    let (w, h, len) = if (fs as usize) > 0x1000 && unsafe { *(fs as *const u64) } == CT_FRAMESETTER_MAGIC {
-        let l = unsafe { &(*(fs as *const CTFramesetterObj)).line };
-        let mw = l.measure_width();
-        let max_w = if constraints.width > 0.0 && constraints.width.is_finite() {
-            mw.min(constraints.width)
-        } else {
-            mw
-        };
-        let mh = l.font.size_pt * 1.2;
-        (max_w, mh, l.text.encode_utf16().count() as isize)
-    } else {
-        (0.0, 14.0, 0)
-    };
-    if !fit_range.is_null() {
-        unsafe { *fit_range = CfRange { location: string_range.location, length: len }; }
-    }
-    CGSize { width: w, height: h }
-}
-
-pub extern "C" fn ct_frame_get_lines(frame: *const c_void) -> *mut c_void {
-    let arr = cf_array_create_mutable(
-        std::ptr::null(),
-        1,
-        &K_CF_TYPE_ARRAY_CALLBACKS as *const _ as *const c_void,
-    );
-    if (frame as usize) > 0x1000 && unsafe { *(frame as *const u64) } == CT_FRAME_MAGIC {
-        let lp = unsafe { (*(frame as *const CTFrameObj)).line_ptr };
-        if lp != 0 {
-            cf_array_append_value(arr, lp as *const c_void);
-        }
-    }
-    arr
-}
-
-pub extern "C" fn ct_frame_get_line_origins(
-    frame: *const c_void,
-    range: CfRange,
-    origins: *mut CGPoint,
-) {
-    if origins.is_null() {
-        return;
-    }
-    if (frame as usize) > 0x1000 && unsafe { *(frame as *const u64) } == CT_FRAME_MAGIC {
-        let origin = unsafe { (*(frame as *const CTFrameObj)).origin };
-        let count = if range.length <= 0 { 1 } else { range.length.min(1) };
-        if count > 0 {
-            unsafe { *origins = origin; }
-        }
-    }
-}
-
 // --- CoreText CFStringRef constant globals (`_kCT*`) ---
 
 struct CtConstGlobals {
@@ -2238,7 +1952,6 @@ fn ct_const_globals() -> &'static CtConstGlobals {
             ("_kCTFontFeatureSelectorIdentifierKey", "CTFeatureSelectorIdentifier"),
             ("_kCTFontFeatureSelectorNameKey", "CTFeatureSelectorName"),
             ("_kCTFontFeatureSelectorDefaultKey", "CTFeatureSelectorDefault"),
-            ("_kCTBaselineOffsetAttributeName", "NSBaselineOffset"),
         ];
         let slots = pairs
             .iter()
@@ -2278,6 +1991,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CGFontGetTypeID", cg_font_get_type_id as *const () as usize),
         ("_CGFontRenderingGetFontSmoothingDisabled", cg_font_rendering_get_font_smoothing_disabled as *const () as usize),
         // CTFont (SFNT-backed + toll-free NSFont* tolerant)
+        ("_CTFontCreateWithGraphicsFont", ct_font_create_with_graphics_font as *const () as usize),
         ("_CTFontCopyGraphicsFont", ct_font_copy_graphics_font as *const () as usize),
         ("_CTFontCopyTable", ct_font_copy_table as *const () as usize),
         ("_CTFontCopyAvailableTables", ct_font_copy_available_tables as *const () as usize),
@@ -2333,28 +2047,6 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CTFontCollectionCreateMatchingFontDescriptorsForFamily", ct_font_collection_create_matching_for_family as *const () as usize),
         ("_CTFontManagerCreateFontDescriptorFromData", ct_font_manager_create_font_descriptor_from_data as *const () as usize),
         ("_CTFontManagerCreateFontDescriptorsFromURL", ct_font_manager_create_font_descriptors_from_url as *const () as usize),
-        // CTLine / CTRun / CTFramesetter / CTFrame
-        ("_CTLineCreateTruncatedLine", ct_line_create_truncated_line as *const () as usize),
-        ("_CTLineGetGlyphRuns", ct_line_get_glyph_runs as *const () as usize),
-        ("_CTLineGetStringRange", ct_line_get_string_range as *const () as usize),
-        ("_CTLineGetBoundsWithOptions", ct_line_get_bounds_with_options as *const () as usize),
-        ("_CTRunGetGlyphCount", ct_run_get_glyph_count as *const () as usize),
-        ("_CTRunGetAttributes", ct_run_get_attributes as *const () as usize),
-        ("_CTRunGetStringRange", ct_run_get_string_range as *const () as usize),
-        ("_CTRunGetGlyphs", ct_run_get_glyphs as *const () as usize),
-        ("_CTRunGetGlyphsPtr", ct_run_get_glyphs_ptr as *const () as usize),
-        ("_CTRunGetPositions", ct_run_get_positions as *const () as usize),
-        ("_CTRunGetPositionsPtr", ct_run_get_positions_ptr as *const () as usize),
-        ("_CTRunGetAdvances", ct_run_get_advances as *const () as usize),
-        ("_CTRunGetAdvancesPtr", ct_run_get_advances_ptr as *const () as usize),
-        ("_CTRunGetStringIndices", ct_run_get_string_indices as *const () as usize),
-        ("_CTRunGetStringIndicesPtr", ct_run_get_string_indices_ptr as *const () as usize),
-        ("_CTRunDraw", ct_run_draw as *const () as usize),
-        ("_CTFramesetterCreateWithAttributedString", ct_framesetter_create_with_attributed_string as *const () as usize),
-        ("_CTFramesetterCreateFrame", ct_framesetter_create_frame as *const () as usize),
-        ("_CTFramesetterSuggestFrameSizeWithConstraints", ct_framesetter_suggest_frame_size_with_constraints as *const () as usize),
-        ("_CTFrameGetLines", ct_frame_get_lines as *const () as usize),
-        ("_CTFrameGetLineOrigins", ct_frame_get_line_origins as *const () as usize),
     ];
     for &(k, v) in entries {
         syms.insert(k, v);
