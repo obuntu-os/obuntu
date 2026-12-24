@@ -25,7 +25,7 @@ Obuntu is our own light, fast Hyprland desktop, built on top of Ubuntu 26.04 LTS
 | **Linux (x64 / ARM64)** | `curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.sh \| bash` (`4 KB`) | Native KVM + QEMU hardware VM with VirGL 3D GPU (`virtio-vga-gl`), OVMF UEFI, PipeWire audio and SHA-256 verification. |
 | **Browser preview (no install)** | [Boot in this tab](https://obuntu.dev/try/?boot=1) | WebAssembly Linux kernel booting real Ubuntu 26.04.1 with Hyprland, dock, Thunar and Foot locally over WebGL. Streams the demo image on first boot (size varies). |
 
-Checksums and signing: [SHA256SUMS-try-apps](https://github.com/obuntu-os/obuntu/releases/download/rolling/SHA256SUMS-try-apps) · [Code Signing Policy](docs/CODE-SIGNING-POLICY.md) · [MIT + NO CLAUDE licence (MITNC-1.0)](LICENSE). Each desktop runner downloads the official Obuntu ISO, checks it against `SHA256SUMS` and refuses to boot an ISO that can't be verified, then installs onto a thin 32 GB sparse disk. (The Homebrew cask itself tracks the rolling release and is not checksum-pinned.)
+Checksums and signing: [SHA256SUMS-try-apps](https://github.com/obuntu-os/obuntu/releases/download/rolling/SHA256SUMS-try-apps) · [Code Signing Policy](docs/CODE-SIGNING-POLICY.md) · [MIT License](LICENSE). Each desktop runner downloads the official Obuntu ISO, checks it against `SHA256SUMS` and refuses to boot an ISO that can't be verified, then installs onto a thin 32 GB sparse disk. (The Homebrew cask itself tracks the rolling release and is not checksum-pinned.)
 
 ---
 
