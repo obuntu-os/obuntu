@@ -21,6 +21,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import secrets
 import shutil
 import time
@@ -28,6 +29,7 @@ from typing import Any, Callable
 
 from . import click_ground as CG
 from . import cloud_guard
+from . import verifier
 from . import PAUSE_FLAG_PATH, RUNTIME_DIR, Rect, ScreenState, UIElement, control, get_runtime_dir
 from .browser_cdp import activate_tab
 from .hypr_ipc import HoldFocus, hypr_dispatch, hypr_request
@@ -396,8 +398,13 @@ def _wants_image(be: PilotProvider, policy: dict[str, Any], state: ScreenState |
     return sum(1 for e in state.elements if e.source in ("atspi", "cdp")) < RICH_TREE
 
 
+_UI_LINE_RE = re.compile(r'^\s*\[u\d+\]\s+\S+\s+"([^"]*)"')
+
+
 def screen_signature(a11y_text: str, dhash: str = "") -> str:
-    return hashlib.sha1(f"{a11y_text}\x00{dhash}".encode("utf-8", "replace")).hexdigest()
+    stable = "\n".join(ln for ln in (a11y_text or "").splitlines()
+                       if not ((m := _UI_LINE_RE.match(ln)) and verifier._ticking(m.group(1))))
+    return hashlib.sha1(f"{stable}\x00{dhash}".encode("utf-8", "replace")).hexdigest()
 
 
 def _record_tokens(be: PilotProvider, task: "TaskRecorder", res: StepResult, ms: float) -> None:
