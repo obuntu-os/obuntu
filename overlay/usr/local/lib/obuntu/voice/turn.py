@@ -25,6 +25,8 @@ import pathlib
 import time
 from typing import Any
 
+import onnx_quiet
+
 RATE = 16000
 FRAME = 512                    # Silero v5 frame at 16 kHz (32 ms)
 CONTEXT = 64                   # samples of the previous frame the model wants in front of each one
@@ -139,7 +141,7 @@ def _session(path: pathlib.Path):
     so.inter_op_num_threads = 1
     so.intra_op_num_threads = 2
     so.log_severity_level = 3
-    return ort.InferenceSession(str(path), sess_options=so, providers=["CPUExecutionProvider"])
+    return onnx_quiet.session(path, so)
 
 
 class SileroVAD:

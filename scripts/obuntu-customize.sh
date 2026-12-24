@@ -242,7 +242,7 @@ EOF
 command -v add-apt-repository >/dev/null 2>&1 && add-apt-repository -y universe || true
 apt-get update
 
-PKGS=(git gh build-essential python3 python3-yaml python3-venv jq podman podman-compose obuntu-core)
+PKGS=(git gh build-essential python3 python3-yaml python3-venv jq podman podman-compose aardvark-dns obuntu-core)
 
 if [[ "$OPT_DESKTOP" -eq 1 && ( "$OPT_CEPLUS" -eq 1 || "$OPT_STRIP_TELEMETRY" -eq 1 ) && "$OPT_AI_TOOLS" -eq 1 ]]; then
   PKGS+=(obuntu-workstation)
