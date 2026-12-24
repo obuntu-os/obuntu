@@ -54,5 +54,17 @@ class HoverTests(unittest.TestCase):
         self.assertEqual(FakePointer.moves, [])
 
 
+class PointerClockTests(unittest.TestCase):
+    def test_two_connections_share_the_systems_clock(self):
+        """Every click opens a new virtual pointer. Its events must carry real time: with a clock that restarted per
+        connection, GTK menus ignored each click as part of the one that opened them."""
+        from computer import wl_pointer as W
+        with mock.patch.object(W.time, "monotonic", lambda: 5000.0):
+            first = W.WaylandVirtualPointer()._now_ms()
+        with mock.patch.object(W.time, "monotonic", lambda: 5001.5):
+            second = W.WaylandVirtualPointer()._now_ms()
+        self.assertEqual((first, second - first), (5_000_000, 1500))
+
+
 if __name__ == "__main__":
     unittest.main()

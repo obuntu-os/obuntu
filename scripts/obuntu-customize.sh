@@ -254,7 +254,7 @@ if [[ "$OPT_DESKTOP" -eq 1 ]]; then
     network-manager wpasupplicant iputils-ping pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill ubuntu-pro-client
     hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent pkexec
     xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
-    quickshell qt6-wayland waybar mako-notifier fuzzel foot ghostty neovim
+    quickshell qt6-wayland qt6-svg-plugins adwaita-icon-theme-legacy waybar mako-notifier fuzzel foot ghostty neovim
     bash-completion less starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv
     grim slurp wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng python3-pyzbar qrencode
     obuntu-flea expect gvfs-backends gvfs-fuse sshfs poppler-utils imv zathura mpv librsvg2-bin librsvg2-common
