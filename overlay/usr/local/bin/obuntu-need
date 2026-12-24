@@ -15,7 +15,15 @@
 set -uo pipefail
 source /usr/local/lib/obuntu/sh/common.sh
 
-cmd="${1:?command}"; pkg="${2:?package}"; why="${3:-An Obuntu tool}"
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+  exit 0
+fi
+if [[ $# -lt 2 ]]; then
+  sed -n '4p' "$0" | sed 's/^# *//' >&2
+  exit 2
+fi
+cmd="$1"; pkg="$2"; why="${3:-An Obuntu tool}"
 then_cmd=""
 [[ "${4:-}" == "--then" ]] && then_cmd="${5:-}"
 
