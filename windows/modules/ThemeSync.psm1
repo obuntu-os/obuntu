@@ -1,7 +1,7 @@
-﻿# Obuntu for Windows — Live 25-Theme Sync Engine
+﻿# Obuntu for Windows — Live 27-Theme Sync Engine
 # Reads windows/themes/themes.json (generated directly from overlay/usr/share/obuntu/themes/*/colors.toml)
-# and applies the active palette to GlazeWM, Zebar, Windows DWM/Dark mode, Windows Terminal, WezTerm,
-# Flea (%APPDATA%\flea\colors.toml), and optional VS Code.
+# and applies the active palette to the native Rust Obuntu shell/WM (shell.json), Windows DWM/Dark mode,
+# Windows Terminal, WezTerm, Flea (%APPDATA%\flea\colors.toml), and optional VS Code.
 
 Set-StrictMode -Version Latest
 

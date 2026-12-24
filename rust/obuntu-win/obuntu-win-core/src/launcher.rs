@@ -207,10 +207,22 @@ fn parse_factor(t: &[Tok], pos: &mut usize) -> Option<f64> {
 pub fn builtin_palette_items() -> Vec<PaletteItem> {
     let mut items = vec![
         PaletteItem {
+            title: "Web Browser (Obuntu Choice)".into(),
+            subtitle: "Launch your chosen non-Edge browser (Alt+B)".into(),
+            category: "Apps".into(),
+            action: PaletteAction::BuiltIn("browser".into()),
+        },
+        PaletteItem {
             title: "Files (Obuntu Flea)".into(),
-            subtitle: "Open native Rust file manager (Alt+E)".into(),
+            subtitle: "Open native Rust file manager & image viewer (Alt+E)".into(),
             category: "Apps".into(),
             action: PaletteAction::BuiltIn("files".into()),
+        },
+        PaletteItem {
+            title: "Notes & Scratchpad (Obuntu)".into(),
+            subtitle: "Native Rust text/Markdown editor — replaces Notepad (Alt+Shift+N)".into(),
+            category: "Apps".into(),
+            action: PaletteAction::BuiltIn("notes".into()),
         },
         PaletteItem {
             title: "Terminal".into(),
@@ -219,16 +231,34 @@ pub fn builtin_palette_items() -> Vec<PaletteItem> {
             action: PaletteAction::BuiltIn("terminal".into()),
         },
         PaletteItem {
-            title: "Task Manager".into(),
-            subtitle: "Open Windows Task Manager".into(),
-            category: "System".into(),
-            action: PaletteAction::BuiltIn("taskmgr".into()),
-        },
-        PaletteItem {
             title: "Performance & Process Killer (Obuntu)".into(),
-            subtitle: "Native Rust live RAM/process monitor (Alt+Shift+P)".into(),
+            subtitle: "Native Rust live RAM/process monitor — replaces Task Manager (Alt+Shift+P)".into(),
             category: "System".into(),
             action: PaletteAction::BuiltIn("perf".into()),
+        },
+        PaletteItem {
+            title: "Shortcut Cheat Sheet (Obuntu)".into(),
+            subtitle: "Live keybinding reference overlay (Alt+K)".into(),
+            category: "Help".into(),
+            action: PaletteAction::BuiltIn("cheatsheet".into()),
+        },
+        PaletteItem {
+            title: "Power & Session Menu (Obuntu)".into(),
+            subtitle: "Lock, Sleep, Sign Out, Restart, Shut Down, Restore Explorer (Alt+Shift+E)".into(),
+            category: "Session".into(),
+            action: PaletteAction::BuiltIn("power".into()),
+        },
+        PaletteItem {
+            title: "Obuntu Doctor (Health & Bloat Check)".into(),
+            subtitle: "Security, RAM, browser & bloat report — replaces Get Help".into(),
+            category: "Security".into(),
+            action: PaletteAction::BuiltIn("doctor".into()),
+        },
+        PaletteItem {
+            title: "Choose Browser & Purge Microsoft Edge".into(),
+            subtitle: "Interactive browser selector (Zen/Brave/Firefox/LibreWolf/Chromium)".into(),
+            category: "Apps".into(),
+            action: PaletteAction::BuiltIn("browser_pick".into()),
         },
         PaletteItem {
             title: "Clipboard Privacy & Redactor (RAM-only)".into(),

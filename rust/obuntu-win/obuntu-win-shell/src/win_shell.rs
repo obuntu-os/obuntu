@@ -1,6 +1,7 @@
 //! Native Win32 GDI AppBar 24px Top Bar, Alt+Space Command Palette, and Explorer-Free Supervisor.
 //! Zero WebView2, zero Chromium, zero .NET — ~4 MB idle RAM.
 
+use obuntu_win_core::browsers::resolve_preferred_browser;
 use obuntu_win_core::ipc::{
     decode_line, encode_line, WindowInfo, WmCommand, WmResponse, WmStateSnapshot, WM_PIPE_NAME,
 };
@@ -51,7 +52,8 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_TERMINATE, PROCESS_VM_READ,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    keybd_event, KEYEVENTF_KEYUP, VK_VOLUME_MUTE,
+    GetKeyState, SetFocus, keybd_event, KEYEVENTF_KEYUP, VK_CONTROL, VK_VOLUME_DOWN,
+    VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 use windows_sys::Win32::UI::Shell::{
     SHAppBarMessage, ShellExecuteW, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS,
@@ -59,10 +61,12 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetSystemMetrics, KillTimer, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer,
-    ShowWindow, TranslateMessage, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, WM_CHAR, WM_DESTROY,
-    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW, KillTimer, MoveWindow, PostQuitMessage,
+    RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowTextW,
+    ShowWindow, TranslateMessage, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, WM_CHAR,
+    WM_CTLCOLOREDIT, WM_DESTROY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_PAINT, WM_SETFONT,
+    WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
 };
 
 const TIMER_REFRESH: usize = 1;
@@ -198,10 +202,30 @@ fn wipe_clipboard() {
     }
 }
 
-fn toggle_system_mute() {
+fn send_volume_key(vk: u16) {
     unsafe {
-        keybd_event(VK_VOLUME_MUTE as u8, 0, 0, 0);
-        keybd_event(VK_VOLUME_MUTE as u8, 0, KEYEVENTF_KEYUP, 0);
+        keybd_event(vk as u8, 0, 0, 0);
+        keybd_event(vk as u8, 0, KEYEVENTF_KEYUP, 0);
+    }
+}
+
+fn toggle_system_mute() {
+    send_volume_key(VK_VOLUME_MUTE);
+}
+
+fn launch_chosen_browser() {
+    let cur_dir = default_state_root().join("current");
+    if let Some(b) = resolve_preferred_browser(&cur_dir) {
+        let _ = Command::new(&b.exe_path).spawn();
+    } else {
+        let cli = sibling_exe("obuntu-win.exe");
+        let _ = Command::new("powershell.exe")
+            .args([
+                "-NoExit",
+                "-Command",
+                &format!("& '{}' browser pick", cli.display()),
+            ])
+            .spawn();
     }
 }
 
@@ -297,6 +321,8 @@ struct BarState {
     clip_box: RECT,
     shot_box: RECT,
     vol_box: RECT,
+    vol_down_box: RECT,
+    vol_up_box: RECT,
 }
 
 static BAR_STATE: OnceLock<Mutex<BarState>> = OnceLock::new();
@@ -395,6 +421,10 @@ unsafe extern "system" fn topbar_wnd_proc(
                         action = Some(96u8);
                     } else if point_in_rect(x, y, &st.vol_box) {
                         action = Some(95u8);
+                    } else if point_in_rect(x, y, &st.vol_down_box) {
+                        action = Some(94u8);
+                    } else if point_in_rect(x, y, &st.vol_up_box) {
+                        action = Some(93u8);
                     } else {
                         for (ws, rc) in &st.ws_hitboxes {
                             if point_in_rect(x, y, rc) {
@@ -411,6 +441,8 @@ unsafe extern "system" fn topbar_wnd_proc(
                         .arg("--palette")
                         .spawn();
                 }
+                Some(93) => send_volume_key(VK_VOLUME_UP),
+                Some(94) => send_volume_key(VK_VOLUME_DOWN),
                 Some(95) => toggle_system_mute(),
                 Some(96) => {
                     let _ = Command::new(sibling_exe("obuntu-win.exe"))
@@ -621,15 +653,33 @@ unsafe extern "system" fn topbar_wnd_proc(
                     DrawTextW(hdc, pf_w.as_ptr(), -1, &mut pf_d, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                     rx -= perf_w + 4;
 
-                    // Clickable [Vol] mute toggle
-                    let vol_rc = RECT { left: rx - 34, top: 3, right: rx, bottom: client.bottom - 3 };
+                    // Clickable [-] [Vol] [+] audio controls (replaces ShellExperienceHost volume flyout)
+                    let vu_rc = RECT { left: rx - 18, top: 3, right: rx, bottom: client.bottom - 3 };
+                    st.vol_up_box = vu_rc;
+                    FillRect(hdc, &vu_rc, surf_brush);
+                    SetTextColor(hdc, hex_to_colorref(&c.muted));
+                    let vuw = to_wide("+");
+                    let mut vud = vu_rc;
+                    DrawTextW(hdc, vuw.as_ptr(), -1, &mut vud, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    rx -= 20;
+
+                    let vol_rc = RECT { left: rx - 30, top: 3, right: rx, bottom: client.bottom - 3 };
                     st.vol_box = vol_rc;
                     FillRect(hdc, &vol_rc, surf_brush);
                     SetTextColor(hdc, hex_to_colorref(&c.muted));
                     let vw = to_wide("Vol");
                     let mut vd = vol_rc;
                     DrawTextW(hdc, vw.as_ptr(), -1, &mut vd, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-                    rx -= 38;
+                    rx -= 32;
+
+                    let vd_rc = RECT { left: rx - 18, top: 3, right: rx, bottom: client.bottom - 3 };
+                    st.vol_down_box = vd_rc;
+                    FillRect(hdc, &vd_rc, surf_brush);
+                    SetTextColor(hdc, hex_to_colorref(&c.muted));
+                    let vdw = to_wide("-");
+                    let mut vdd = vd_rc;
+                    DrawTextW(hdc, vdw.as_ptr(), -1, &mut vdd, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    rx -= 22;
 
                     // Clickable [Clip] privacy clipboard redactor
                     let clip_rc = RECT { left: rx - 38, top: 3, right: rx, bottom: client.bottom - 3 };
@@ -695,6 +745,8 @@ pub fn run_topbar() -> Result<(), String> {
         clip_box: zero_rc,
         shot_box: zero_rc,
         vol_box: zero_rc,
+        vol_down_box: zero_rc,
+        vol_up_box: zero_rc,
     }));
 
     let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(800);
@@ -742,6 +794,7 @@ pub fn run_topbar() -> Result<(), String> {
     }
     Ok(())
 }
+
 
 // ============================================================================
 // 2. Native Alt+Space Command Palette (Fuzzy Apps + Actions + =Calc + Themes)
@@ -837,20 +890,55 @@ fn execute_palette_action(action: &PaletteAction) {
             copy_text_to_clipboard(val);
         }
         PaletteAction::BuiltIn(cmd) => match cmd.as_str() {
+            "browser" => {
+                launch_chosen_browser();
+            }
             "files" => {
                 let _ = Command::new(sibling_exe("obuntu-win-files.exe")).spawn();
+            }
+            "notes" => {
+                let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                    .arg("--notes")
+                    .spawn();
             }
             "terminal" => {
                 if Command::new("wt.exe").spawn().is_err() {
                     let _ = Command::new("powershell.exe").arg("-NoLogo").spawn();
                 }
             }
-            "taskmgr" => {
-                let _ = Command::new("taskmgr.exe").spawn();
-            }
-            "perf" => {
+            "perf" | "taskmgr" => {
                 let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
                     .arg("--perf")
+                    .spawn();
+            }
+            "cheatsheet" => {
+                let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                    .arg("--cheatsheet")
+                    .spawn();
+            }
+            "power" => {
+                let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                    .arg("--power")
+                    .spawn();
+            }
+            "doctor" => {
+                let cli = sibling_exe("obuntu-win.exe");
+                let _ = Command::new("powershell.exe")
+                    .args([
+                        "-NoExit",
+                        "-Command",
+                        &format!("& '{}' doctor", cli.display()),
+                    ])
+                    .spawn();
+            }
+            "browser_pick" => {
+                let cli = sibling_exe("obuntu-win.exe");
+                let _ = Command::new("powershell.exe")
+                    .args([
+                        "-NoExit",
+                        "-Command",
+                        &format!("& '{}' browser pick", cli.display()),
+                    ])
                     .spawn();
             }
             "clipboard" => {
@@ -1211,6 +1299,7 @@ pub fn run_palette() -> Result<(), String> {
     Ok(())
 }
 
+
 // ============================================================================
 // 3. Explorer-Free Shell Supervisor (HKCU\...\Winlogon\Shell)
 // ============================================================================
@@ -1276,10 +1365,14 @@ const DOCK_HEIGHT: i32 = 36;
 const TIMER_DOCK_REFRESH: usize = 2;
 
 enum DockClick {
+    LaunchBrowser,
     LaunchTerminal,
     LaunchFiles,
+    LaunchNotes,
     LaunchPalette,
-    LaunchTaskMgr,
+    LaunchPerf,
+    LaunchKeys,
+    LaunchPower,
     FocusWindow(u64),
 }
 
@@ -1330,7 +1423,11 @@ unsafe extern "system" fn dock_wnd_proc(
                                 DockClick::LaunchTerminal => 1u64,
                                 DockClick::LaunchFiles => 2u64,
                                 DockClick::LaunchPalette => 3u64,
-                                DockClick::LaunchTaskMgr => 4u64,
+                                DockClick::LaunchPerf => 4u64,
+                                DockClick::LaunchBrowser => 5u64,
+                                DockClick::LaunchNotes => 6u64,
+                                DockClick::LaunchKeys => 7u64,
+                                DockClick::LaunchPower => 8u64,
                                 DockClick::FocusWindow(h) => 100 + *h,
                             });
                             break;
@@ -1353,7 +1450,27 @@ unsafe extern "system" fn dock_wnd_proc(
                         .spawn();
                 }
                 Some(4) => {
-                    let _ = Command::new("taskmgr.exe").spawn();
+                    let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                        .arg("--perf")
+                        .spawn();
+                }
+                Some(5) => {
+                    launch_chosen_browser();
+                }
+                Some(6) => {
+                    let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                        .arg("--notes")
+                        .spawn();
+                }
+                Some(7) => {
+                    let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                        .arg("--cheatsheet")
+                        .spawn();
+                }
+                Some(8) => {
+                    let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                        .arg("--power")
+                        .spawn();
                 }
                 Some(code) if code >= 100 => {
                     let _ = send_wm_ipc(&WmCommand::FocusWindow { hwnd: code - 100 });
@@ -1399,17 +1516,21 @@ unsafe extern "system" fn dock_wnd_proc(
                     st.hitboxes.clear();
 
                     let mut x = 10;
-                    // Pinned launchers
+                    // Pinned launchers (100% native Obuntu Rust + user's chosen non-Edge browser)
                     for (label, click) in [
                         ("Menu", DockClick::LaunchPalette),
-                        ("Term", DockClick::LaunchTerminal),
+                        ("Web", DockClick::LaunchBrowser),
                         ("Files", DockClick::LaunchFiles),
-                        ("Tasks", DockClick::LaunchTaskMgr),
+                        ("Term", DockClick::LaunchTerminal),
+                        ("Notes", DockClick::LaunchNotes),
+                        ("Perf", DockClick::LaunchPerf),
+                        ("Keys", DockClick::LaunchKeys),
+                        ("Power", DockClick::LaunchPower),
                     ] {
                         let pill = RECT {
                             left: x,
                             top: 5,
-                            right: x + 56,
+                            right: x + 48,
                             bottom: DOCK_HEIGHT - 5,
                         };
                         FillRect(hdc, &pill, surf_brush);
@@ -1425,7 +1546,7 @@ unsafe extern "system" fn dock_wnd_proc(
                             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
                         );
                         st.hitboxes.push((pill, click));
-                        x += 62;
+                        x += 53;
                     }
 
                     // Divider
@@ -1574,6 +1695,7 @@ pub fn run_dock() -> Result<(), String> {
     }
     Ok(())
 }
+
 
 
 // ============================================================================
@@ -2111,4 +2233,522 @@ fn run_centered_popup(
         }
     }
     Ok(())
+}
+
+// ============================================================================
+// 8. Native Notes & Scratchpad (Replaces Windows Notepad, Sticky Notes & WordPad)
+// ============================================================================
+
+struct NotesState {
+    theme: Theme,
+    path: PathBuf,
+    edit_hwnd: HWND,
+    bg_brush: windows_sys::Win32::Graphics::Gdi::HBRUSH,
+    status: String,
+}
+
+unsafe impl Send for NotesState {}
+
+static NOTES_STATE: OnceLock<Mutex<NotesState>> = OnceLock::new();
+
+fn save_notes_now(hwnd: HWND) {
+    let Some(lock) = NOTES_STATE.get() else { return };
+    if let Ok(mut st) = lock.lock() {
+        let len = unsafe { GetWindowTextLengthW(st.edit_hwnd) }.max(0) as usize;
+        let mut buf = vec![0u16; len + 1];
+        unsafe { GetWindowTextW(st.edit_hwnd, buf.as_mut_ptr(), (len + 1) as i32) };
+        let text = String::from_utf16_lossy(&buf[..len]).replace("\r\n", "\n");
+        if let Some(parent) = st.path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match std::fs::write(&st.path, text.as_bytes()) {
+            Ok(_) => st.status = format!("Saved {} ({} bytes)", st.path.display(), text.len()),
+            Err(e) => st.status = format!("Save failed: {e}"),
+        }
+        let title = to_wide(&format!("Obuntu Notes — {}", st.path.display()));
+        unsafe { SetWindowTextW(hwnd, title.as_ptr()) };
+        unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+    }
+}
+
+unsafe extern "system" fn notes_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_SIZE => {
+            let w = (lparam & 0xFFFF) as i32;
+            let h = ((lparam >> 16) & 0xFFFF) as i32;
+            if let Some(lock) = NOTES_STATE.get() {
+                if let Ok(st) = lock.lock() {
+                    if !st.edit_hwnd.is_null() {
+                        MoveWindow(st.edit_hwnd, 12, 12, (w - 24).max(100), (h - 46).max(60), 1);
+                    }
+                }
+            }
+            0
+        }
+        WM_CTLCOLOREDIT => {
+            let hdc = wparam as windows_sys::Win32::Graphics::Gdi::HDC;
+            if let Some(lock) = NOTES_STATE.get() {
+                if let Ok(st) = lock.lock() {
+                    SetTextColor(hdc, hex_to_colorref(&st.theme.colors.fg));
+                    windows_sys::Win32::Graphics::Gdi::SetBkColor(
+                        hdc,
+                        hex_to_colorref(&st.theme.colors.surface),
+                    );
+                    return st.bg_brush as LRESULT;
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_KEYDOWN => {
+            let vk = wparam as u32;
+            let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+            if ctrl && vk == b'S' as u32 {
+                save_notes_now(hwnd);
+                return 0;
+            }
+            if vk == 0x1B {
+                save_notes_now(hwnd);
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            0
+        }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc = RECT { left: 0, top: 0, right: 760, bottom: 520 };
+            GetClientRect(hwnd, &mut rc);
+            if let Some(lock) = NOTES_STATE.get() {
+                if let Ok(st) = lock.lock() {
+                    let bg = CreateSolidBrush(hex_to_colorref(&st.theme.colors.bg));
+                    FillRect(hdc, &rc, bg);
+                    DeleteObject(bg as _);
+                    let f = make_font(12, false);
+                    SelectObject(hdc, f as _);
+                    SetBkMode(hdc, TRANSPARENT as i32);
+                    SetTextColor(hdc, hex_to_colorref(&st.theme.colors.muted));
+                    let mut bar = RECT {
+                        left: 12,
+                        top: rc.bottom - 26,
+                        right: rc.right - 12,
+                        bottom: rc.bottom - 4,
+                    };
+                    let msg_w = to_wide(&format!("{}   |   Ctrl+S: Save · Esc: Save & Close", st.status));
+                    DrawTextW(hdc, msg_w.as_ptr(), -1, &mut bar, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    DeleteObject(f as _);
+                }
+            }
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_DESTROY => {
+            save_notes_now(hwnd);
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+pub fn run_notes_overlay(file: Option<PathBuf>) -> Result<(), String> {
+    let cur_dir = default_state_root().join("current");
+    let theme = load_active_theme(Some(&cur_dir));
+    let path = file.unwrap_or_else(|| default_state_root().join("notes.md"));
+    let initial = std::fs::read_to_string(&path)
+        .unwrap_or_else(|_| "# Obuntu Scratchpad\n\nWrite quick notes here — auto-saved locally.\n".into())
+        .replace('\n', "\r\n");
+
+    let bg_brush = unsafe { CreateSolidBrush(hex_to_colorref(&theme.colors.surface)) };
+    let _ = NOTES_STATE.set(Mutex::new(NotesState {
+        theme: theme.clone(),
+        path: path.clone(),
+        edit_hwnd: std::ptr::null_mut(),
+        bg_brush,
+        status: format!("Editing {}", path.display()),
+    }));
+
+    let class_name = to_wide("ObuntuNotesClass");
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(notes_wnd_proc),
+        lpszClassName: class_name.as_ptr(),
+        ..unsafe { std::mem::zeroed() }
+    };
+    unsafe { RegisterClassW(&wc) };
+
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            to_wide(&format!("Obuntu Notes — {}", path.display())).as_ptr(),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            180,
+            100,
+            760,
+            520,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    if hwnd.is_null() {
+        return Err("CreateWindowExW for notes failed".into());
+    }
+
+    const ES_MULTILINE: u32 = 0x0004;
+    const ES_AUTOVSCROLL: u32 = 0x0040;
+    const ES_WANTRETURN: u32 = 0x1000;
+    let edit = unsafe {
+        CreateWindowExW(
+            0,
+            to_wide("EDIT").as_ptr(),
+            to_wide(&initial).as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
+            12,
+            12,
+            736,
+            468,
+            hwnd,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    let mono = unsafe {
+        CreateFontW(
+            -15,
+            0,
+            0,
+            0,
+            FW_NORMAL as i32,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            5,
+            0,
+            to_wide("Consolas").as_ptr(),
+        )
+    };
+    unsafe {
+        SendMessageW(edit, WM_SETFONT, mono as WPARAM, 1);
+        SetFocus(edit);
+    }
+    if let Some(lock) = NOTES_STATE.get() {
+        if let Ok(mut st) = lock.lock() {
+            st.edit_hwnd = edit;
+        }
+    }
+
+    let corner = DWMWCP_ROUND as u32;
+    let border = hex_to_colorref(&theme.colors.accent);
+    unsafe {
+        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &corner as *const u32 as *const _, std::mem::size_of::<u32>() as u32);
+        DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR as u32, &border as *const u32 as *const _, std::mem::size_of::<u32>() as u32);
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+    }
+
+    let mut msg: MSG = unsafe { std::mem::zeroed() };
+    while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+        // Intercept Ctrl+S / Esc even while EDIT control holds keyboard focus
+        if msg.message == WM_KEYDOWN {
+            let vk = msg.wParam as u32;
+            let ctrl = unsafe { (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0 };
+            if ctrl && vk == b'S' as u32 {
+                save_notes_now(hwnd);
+                continue;
+            }
+            if vk == 0x1B {
+                unsafe { DestroyWindow(hwnd) };
+                continue;
+            }
+        }
+        unsafe {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    unsafe {
+        DeleteObject(mono as _);
+        DeleteObject(bg_brush as _);
+    }
+    Ok(())
+}
+
+// ============================================================================
+// 9. Native Shortcut Cheat Sheet (Alt+F1 — Replaces Windows Tips)
+// ============================================================================
+
+static CHEAT_THEME: OnceLock<Theme> = OnceLock::new();
+
+const SHORTCUT_ROWS: &[(&str, &str)] = &[
+    ("Alt + Space", "Command Palette, 27 Themes & =calc"),
+    ("Alt + B", "Launch Chosen Web Browser (non-Edge)"),
+    ("Alt + E", "Open Obuntu Flea File Manager & Image Viewer"),
+    ("Alt + Enter", "Open Terminal"),
+    ("Alt + Shift + N", "Obuntu Notes & Scratchpad (replaces Notepad)"),
+    ("Alt + Shift + P", "Performance & Process Killer (replaces TaskMgr)"),
+    ("Alt + Shift + V", "Clipboard Privacy & Offline Secret Redactor"),
+    ("Alt + Shift + C", "RAM-Only Screenshot (replaces Snipping Tool)"),
+    ("Alt + `", "Window Switcher across Workspaces 1–9"),
+    ("Alt + 1..9 / Shift+1..9", "Switch Workspace / Move Window to Workspace"),
+    ("Alt + H/J/K/L or Arrows", "Focus Window (Shift to Swap Tile)"),
+    ("Alt + T / F / Shift+L", "Toggle Float / Fullscreen / Cycle Layout"),
+    ("Alt + S / Shift + S", "Toggle Scratchpad / Send to Scratchpad"),
+    ("Alt + - / =", "Shrink / Grow Master Split Ratio"),
+    ("Alt + W / Q", "Close Focused Window"),
+    ("Alt + Shift + E", "Power & Session Menu (Lock / Sleep / Restore)"),
+];
+
+unsafe extern "system" fn cheat_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_KILLFOCUS => {
+            DestroyWindow(hwnd);
+            0
+        }
+        WM_KEYDOWN => {
+            if wparam as u32 == 0x1B || wparam as u32 == 0x0D || wparam as u32 == 0x20 {
+                DestroyWindow(hwnd);
+            }
+            0
+        }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc = RECT { left: 0, top: 0, right: 640, bottom: 520 };
+            GetClientRect(hwnd, &mut rc);
+            if let Some(theme) = CHEAT_THEME.get() {
+                let c = &theme.colors;
+                let bg = CreateSolidBrush(hex_to_colorref(&c.bg));
+                let surf = CreateSolidBrush(hex_to_colorref(&c.surface));
+                FillRect(hdc, &rc, bg);
+                SetBkMode(hdc, TRANSPARENT as i32);
+
+                let f_hdr = make_font(15, true);
+                let f_key = make_font(12, true);
+                let f_desc = make_font(12, false);
+
+                SelectObject(hdc, f_hdr as _);
+                SetTextColor(hdc, hex_to_colorref(&c.accent2));
+                let mut hrc = RECT { left: 18, top: 12, right: rc.right - 18, bottom: 38 };
+                let hw = to_wide("Obuntu for Windows — Shortcut Cheat Sheet  (Esc to close)");
+                DrawTextW(hdc, hw.as_ptr(), -1, &mut hrc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+                let mut y = 46;
+                for (idx, (key, desc)) in SHORTCUT_ROWS.iter().enumerate() {
+                    let row = RECT { left: 16, top: y, right: rc.right - 16, bottom: y + 26 };
+                    if idx % 2 == 0 {
+                        FillRect(hdc, &row, surf);
+                    }
+                    SelectObject(hdc, f_key as _);
+                    SetTextColor(hdc, hex_to_colorref(&c.cyan));
+                    let mut krc = RECT { left: row.left + 8, top: row.top, right: row.left + 210, bottom: row.bottom };
+                    let kw = to_wide(key);
+                    DrawTextW(hdc, kw.as_ptr(), -1, &mut krc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+                    SelectObject(hdc, f_desc as _);
+                    SetTextColor(hdc, hex_to_colorref(&c.fg));
+                    let mut drc = RECT { left: row.left + 214, top: row.top, right: row.right - 8, bottom: row.bottom };
+                    let dw = to_wide(desc);
+                    DrawTextW(hdc, dw.as_ptr(), -1, &mut drc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    y += 28;
+                }
+
+                DeleteObject(f_hdr as _);
+                DeleteObject(f_key as _);
+                DeleteObject(f_desc as _);
+                DeleteObject(bg as _);
+                DeleteObject(surf as _);
+            }
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+pub fn run_cheatsheet_overlay() -> Result<(), String> {
+    let cur_dir = default_state_root().join("current");
+    let theme = load_active_theme(Some(&cur_dir));
+    let _ = CHEAT_THEME.set(theme.clone());
+    run_centered_popup("ObuntuCheatClass", "Obuntu Shortcuts", 640, 512, cheat_wnd_proc, &theme)
+}
+
+// ============================================================================
+// 10. Native Power & Session Menu (Alt+Shift+E — Replaces Start Power Flyout)
+// ============================================================================
+
+static POWER_THEME: OnceLock<Theme> = OnceLock::new();
+
+fn run_power_choice(choice: char) {
+    match choice {
+        '1' => unsafe {
+            LockWorkStation();
+        },
+        '2' => {
+            let _ = Command::new("rundll32.exe")
+                .args(["powrprof.dll,SetSuspendState", "0,1,0"])
+                .spawn();
+        }
+        '3' => {
+            let _ = Command::new("shutdown.exe").arg("/l").spawn();
+        }
+        '4' => {
+            let _ = Command::new("shutdown.exe").args(["/r", "/t", "0"]).spawn();
+        }
+        '5' => {
+            let _ = Command::new("shutdown.exe").args(["/s", "/t", "0"]).spawn();
+        }
+        'R' => {
+            let _ = Command::new(sibling_exe("obuntu-win.exe"))
+                .args(["shell", "restore"])
+                .spawn();
+        }
+        _ => {}
+    }
+}
+
+unsafe extern "system" fn power_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_KILLFOCUS => {
+            DestroyWindow(hwnd);
+            0
+        }
+        WM_KEYDOWN => {
+            let vk = wparam as u32;
+            match vk {
+                0x1B => {
+                    DestroyWindow(hwnd);
+                }
+                0x31 => {
+                    run_power_choice('1');
+                    DestroyWindow(hwnd);
+                }
+                0x32 => {
+                    run_power_choice('2');
+                    DestroyWindow(hwnd);
+                }
+                0x33 => {
+                    run_power_choice('3');
+                    DestroyWindow(hwnd);
+                }
+                0x34 => {
+                    run_power_choice('4');
+                    DestroyWindow(hwnd);
+                }
+                0x35 => {
+                    run_power_choice('5');
+                    DestroyWindow(hwnd);
+                }
+                0x52 => {
+                    run_power_choice('R');
+                    DestroyWindow(hwnd);
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            if y >= 50 {
+                let idx = (y - 50) / 36;
+                let keys = ['1', '2', '3', '4', '5', 'R'];
+                if let Some(&k) = keys.get(idx as usize) {
+                    run_power_choice(k);
+                    DestroyWindow(hwnd);
+                }
+            }
+            0
+        }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc = RECT { left: 0, top: 0, right: 420, bottom: 280 };
+            GetClientRect(hwnd, &mut rc);
+            if let Some(theme) = POWER_THEME.get() {
+                let c = &theme.colors;
+                let bg = CreateSolidBrush(hex_to_colorref(&c.bg));
+                let surf = CreateSolidBrush(hex_to_colorref(&c.surface));
+                FillRect(hdc, &rc, bg);
+                SetBkMode(hdc, TRANSPARENT as i32);
+
+                let f_hdr = make_font(15, true);
+                let f_row = make_font(13, false);
+
+                SelectObject(hdc, f_hdr as _);
+                SetTextColor(hdc, hex_to_colorref(&c.accent2));
+                let mut hrc = RECT { left: 16, top: 12, right: rc.right - 16, bottom: 40 };
+                let hw = to_wide("Obuntu Session & Power  (1–5, R, Esc)");
+                DrawTextW(hdc, hw.as_ptr(), -1, &mut hrc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+                let rows = [
+                    "[1]  Lock Workstation",
+                    "[2]  Sleep / Suspend",
+                    "[3]  Sign Out",
+                    "[4]  Restart Windows",
+                    "[5]  Shut Down",
+                    "[R]  Restore Windows Explorer Shell (Instant Fallback)",
+                ];
+                SelectObject(hdc, f_row as _);
+                let mut y = 50;
+                for (i, label) in rows.iter().enumerate() {
+                    let row = RECT { left: 14, top: y, right: rc.right - 14, bottom: y + 32 };
+                    FillRect(hdc, &row, surf);
+                    SetTextColor(
+                        hdc,
+                        if i == 5 {
+                            hex_to_colorref(&c.green)
+                        } else {
+                            hex_to_colorref(&c.fg)
+                        },
+                    );
+                    let mut trc = RECT { left: row.left + 12, top: row.top, right: row.right - 12, bottom: row.bottom };
+                    let lw = to_wide(label);
+                    DrawTextW(hdc, lw.as_ptr(), -1, &mut trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    y += 36;
+                }
+
+                DeleteObject(f_hdr as _);
+                DeleteObject(f_row as _);
+                DeleteObject(bg as _);
+                DeleteObject(surf as _);
+            }
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+pub fn run_power_overlay() -> Result<(), String> {
+    let cur_dir = default_state_root().join("current");
+    let theme = load_active_theme(Some(&cur_dir));
+    let _ = POWER_THEME.set(theme.clone());
+    run_centered_popup("ObuntuPowerClass", "Obuntu Power", 420, 280, power_wnd_proc, &theme)
 }

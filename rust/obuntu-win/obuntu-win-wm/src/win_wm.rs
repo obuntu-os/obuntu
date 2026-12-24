@@ -69,6 +69,10 @@ const HK_PERF: i32 = 16;
 const HK_CLIPBOARD: i32 = 17;
 const HK_SWITCHER: i32 = 18;
 const HK_CAPTURE: i32 = 19;
+const HK_NOTES: i32 = 40;
+const HK_CHEATSHEET: i32 = 41;
+const HK_POWER: i32 = 42;
+const HK_BROWSER: i32 = 43;
 
 const HK_FOCUS_L: i32 = 20;
 const HK_FOCUS_R: i32 = 21;
@@ -553,6 +557,27 @@ fn handle_hotkey(hotkey_id: i32) {
             launch_capture();
             return;
         }
+        HK_NOTES => {
+            launch_shell_overlay("--notes");
+            return;
+        }
+        HK_CHEATSHEET => {
+            launch_shell_overlay("--cheatsheet");
+            return;
+        }
+        HK_POWER => {
+            launch_shell_overlay("--power");
+            return;
+        }
+        HK_BROWSER => {
+            let cur_dir = default_state_root().join("current");
+            if let Some(b) = obuntu_win_core::browsers::resolve_preferred_browser(&cur_dir) {
+                let _ = Command::new(&b.exe_path).spawn();
+            } else {
+                launch_shell_overlay("--palette");
+            }
+            return;
+        }
         HK_EXIT => {
             uncloak_all();
             unsafe { PostQuitMessage(0) };
@@ -902,6 +927,10 @@ fn register_hotkeys(hwnd: HWND) {
         (HK_CLIPBOARD, alt_shift, b'V' as u32),
         (HK_SWITCHER, alt, 0xC0),      // Alt+` (tilde/grave)
         (HK_CAPTURE, alt_shift, b'C' as u32),
+        (HK_NOTES, alt_shift, b'N' as u32),
+        (HK_CHEATSHEET, alt, 0x70),    // Alt+F1
+        (HK_POWER, alt_shift, b'E' as u32),
+        (HK_BROWSER, alt, b'B' as u32),
         (HK_FOCUS_L, alt, b'H' as u32),
         (HK_FOCUS_R, alt, b'L' as u32),
         (HK_FOCUS_U, alt, b'K' as u32),

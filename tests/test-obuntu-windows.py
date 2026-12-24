@@ -38,6 +38,7 @@ class ObuntuWindowsTests(unittest.TestCase):
             WIN_ROOT / "themes/themes.json",
             REPO_ROOT / "rust/obuntu-win/Cargo.toml",
             REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/lib.rs",
+            REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/browsers.rs",
             REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/redact.rs",
             REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/replacements.rs",
             REPO_ROOT / "rust/obuntu-win/obuntu-win-wm/src/win_wm.rs",
@@ -100,13 +101,14 @@ class ObuntuWindowsTests(unittest.TestCase):
         rust_ws = REPO_ROOT / "rust/obuntu-win"
         env = {k: v for k, v in os.environ.items() if k != "RUSTFLAGS"}
         cargo_bin = shutil.which("cargo")
-        if cargo_bin:
-            cargo_home = pathlib.Path(cargo_bin).resolve().parents[1]
-            if cargo_home.name == ".cargo":
-                env.setdefault("CARGO_HOME", str(cargo_home))
-                rustup_home = cargo_home.parent / ".rustup"
-                if rustup_home.is_dir():
-                    env.setdefault("RUSTUP_HOME", str(rustup_home))
+        if not cargo_bin:
+            self.skipTest("cargo toolchain not installed in this container (verified in test-obuntu-windows.yml)")
+        cargo_home = pathlib.Path(cargo_bin).resolve().parents[1]
+        if cargo_home.name == ".cargo":
+            env.setdefault("CARGO_HOME", str(cargo_home))
+            rustup_home = cargo_home.parent / ".rustup"
+            if rustup_home.is_dir():
+                env.setdefault("RUSTUP_HOME", str(rustup_home))
         res = subprocess.run(
             ["cargo", "test", "--workspace", "--offline"],
             cwd=rust_ws,

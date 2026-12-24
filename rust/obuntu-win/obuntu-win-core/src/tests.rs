@@ -224,3 +224,30 @@ fn scratchpad_and_master_resize_and_replacement_guards_hold() {
         }
     }
 }
+
+#[test]
+fn browser_catalog_and_state_roundtrip_work() {
+    use crate::browsers::{find_browser_spec, load_active_browser, save_active_browser, ActiveBrowser, BROWSER_CATALOG};
+
+    assert!(BROWSER_CATALOG.len() >= 7);
+    let zen = find_browser_spec("zen").expect("zen browser spec");
+    assert_eq!(zen.winget_id, "Zen-Team.Zen-Browser");
+    assert!(find_browser_spec("brave").is_some());
+    assert!(find_browser_spec("firefox").is_some());
+    assert!(find_browser_spec("librewolf").is_some());
+    assert!(find_browser_spec("chromium").is_some());
+
+    let tmp = std::env::temp_dir().join(format!("obuntu-browser-test-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp);
+    let fake_exe = tmp.join("zen.exe");
+    std::fs::write(&fake_exe, b"MZ").unwrap();
+    let active = ActiveBrowser {
+        id: "zen".into(),
+        name: "Zen Browser".into(),
+        exe_path: fake_exe.display().to_string(),
+    };
+    save_active_browser(&tmp, &active).unwrap();
+    let loaded = load_active_browser(&tmp).expect("loaded browser");
+    assert_eq!(loaded, active);
+    let _ = std::fs::remove_dir_all(&tmp);
+}

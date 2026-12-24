@@ -20,6 +20,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     InvalidateRect, SelectObject, SetBkMode, SetTextColor, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
     DT_SINGLELINE, DT_VCENTER, FW_BOLD, FW_NORMAL, PAINTSTRUCT, TRANSPARENT,
 };
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::Shell::{
     SHFileOperationW, ShellExecuteW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FO_DELETE, SHFILEOPSTRUCTW,
 };
@@ -97,12 +98,57 @@ fn send_to_recycle_bin(path: &PathBuf) -> bool {
     unsafe { SHFileOperationW(&mut op) == 0 }
 }
 
+fn is_image_ext(path: &PathBuf) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tif" | "tiff" | "ico"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn is_text_ext(path: &PathBuf) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "txt" | "md" | "toml" | "json" | "yaml" | "yml" | "ini" | "cfg" | "log" | "rs" | "py" | "ps1" | "sh" | "csv"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn sibling_exe(name: &str) -> PathBuf {
+    if let Ok(cur) = std::env::current_exe() {
+        if let Some(dir) = cur.parent() {
+            let cand = dir.join(name);
+            if cand.is_file() {
+                return cand;
+            }
+        }
+    }
+    PathBuf::from(name)
+}
+
 fn open_selected(app: &mut GuiApp, hwnd: HWND) {
     if let Some(entry) = app.browser.selected_entry().cloned() {
         if entry.is_dir {
             app.browser.navigate(entry.path);
             let title = to_wide(&format!("Flea — {}", app.browser.cwd.display()));
             unsafe { SetWindowTextW(hwnd, title.as_ptr()) };
+        } else if is_image_ext(&entry.path) {
+            if let Ok(cur) = std::env::current_exe() {
+                let _ = Command::new(cur).arg("--view").arg(&entry.path).spawn();
+            }
+        } else if is_text_ext(&entry.path) {
+            let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                .arg("--notes")
+                .arg(&entry.path)
+                .spawn();
         } else {
             open_path_shell(&entry.path);
         }
@@ -572,6 +618,251 @@ pub fn run(start_dir: PathBuf) -> Result<(), String> {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+    Ok(())
+}
+
+// ============================================================================
+// Native Lightweight Win32/GDI+ Image Viewer (Replaces Windows Photos & Paint)
+// ============================================================================
+
+#[repr(C)]
+struct GdiplusStartupInput {
+    gdiplus_version: u32,
+    debug_event_callback: usize,
+    suppress_background_thread: i32,
+    suppress_external_codecs: i32,
+}
+
+type FnGdiplusStartup =
+    unsafe extern "system" fn(*mut usize, *const GdiplusStartupInput, *mut std::ffi::c_void) -> i32;
+type FnGdiplusShutdown = unsafe extern "system" fn(usize);
+type FnGdipCreateFromHDC = unsafe extern "system" fn(
+    windows_sys::Win32::Graphics::Gdi::HDC,
+    *mut *mut std::ffi::c_void,
+) -> i32;
+type FnGdipDeleteGraphics = unsafe extern "system" fn(*mut std::ffi::c_void) -> i32;
+type FnGdipLoadImageFromFile =
+    unsafe extern "system" fn(*const u16, *mut *mut std::ffi::c_void) -> i32;
+type FnGdipDisposeImage = unsafe extern "system" fn(*mut std::ffi::c_void) -> i32;
+type FnGdipGetImageWidth = unsafe extern "system" fn(*mut std::ffi::c_void, *mut u32) -> i32;
+type FnGdipGetImageHeight = unsafe extern "system" fn(*mut std::ffi::c_void, *mut u32) -> i32;
+type FnGdipDrawImageRectI =
+    unsafe extern "system" fn(*mut std::ffi::c_void, *mut std::ffi::c_void, i32, i32, i32, i32) -> i32;
+
+struct ImageViewerState {
+    theme: Theme,
+    path: PathBuf,
+    image: *mut std::ffi::c_void,
+    img_w: u32,
+    img_h: u32,
+    create_from_hdc: FnGdipCreateFromHDC,
+    delete_graphics: FnGdipDeleteGraphics,
+    draw_image_rect: FnGdipDrawImageRectI,
+}
+
+unsafe impl Send for ImageViewerState {}
+
+static IMG_VIEWER: OnceLock<Mutex<ImageViewerState>> = OnceLock::new();
+
+unsafe extern "system" fn viewer_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_KEYDOWN => {
+            let vk = wparam as u32;
+            if vk == 0x1B || vk == b'Q' as u32 {
+                PostQuitMessage(0);
+                return 0;
+            }
+            0
+        }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc = RECT { left: 0, top: 0, right: 800, bottom: 600 };
+            GetClientRect(hwnd, &mut rc);
+            if let Some(lock) = IMG_VIEWER.get() {
+                if let Ok(st) = lock.lock() {
+                    let bg = CreateSolidBrush(hex_to_colorref(&st.theme.colors.bg));
+                    FillRect(hdc, &rc, bg);
+                    DeleteObject(bg as _);
+
+                    let avail_w = (rc.right - rc.left - 24).max(1);
+                    let avail_h = (rc.bottom - rc.top - 48).max(1);
+                    if !st.image.is_null() && st.img_w > 0 && st.img_h > 0 {
+                        let scale = (avail_w as f64 / st.img_w as f64)
+                            .min(avail_h as f64 / st.img_h as f64)
+                            .min(1.0);
+                        let dw = ((st.img_w as f64 * scale) as i32).max(1);
+                        let dh = ((st.img_h as f64 * scale) as i32).max(1);
+                        let dx = (rc.right - dw) / 2;
+                        let dy = ((rc.bottom - 24) - dh) / 2;
+
+                        let mut gfx: *mut std::ffi::c_void = std::ptr::null_mut();
+                        if (st.create_from_hdc)(hdc, &mut gfx) == 0 && !gfx.is_null() {
+                            (st.draw_image_rect)(gfx, st.image, dx, dy, dw, dh);
+                            (st.delete_graphics)(gfx);
+                        }
+                    }
+
+                    // Bottom info bar
+                    let surf = CreateSolidBrush(hex_to_colorref(&st.theme.colors.surface));
+                    let foot = RECT { left: 0, top: rc.bottom - 24, right: rc.right, bottom: rc.bottom };
+                    FillRect(hdc, &foot, surf);
+                    DeleteObject(surf as _);
+                    let font = make_font(12, false, false);
+                    SelectObject(hdc, font as _);
+                    SetBkMode(hdc, TRANSPARENT as i32);
+                    SetTextColor(hdc, hex_to_colorref(&st.theme.colors.muted));
+                    let info = format!(
+                        " {}  ({}x{})   |   Esc / Q: Close  —  Obuntu Flea Native Image Viewer",
+                        st.path.file_name().and_then(|s| s.to_str()).unwrap_or("image"),
+                        st.img_w,
+                        st.img_h
+                    );
+                    let mut irc = foot;
+                    let iw = to_wide(&info);
+                    DrawTextW(hdc, iw.as_ptr(), -1, &mut irc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    DeleteObject(font as _);
+                }
+            }
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+pub fn run_image_viewer(path: PathBuf) -> Result<(), String> {
+    if !path.is_file() {
+        return Err(format!("image not found: {}", path.display()));
+    }
+    let dll = unsafe { LoadLibraryW(to_wide("gdiplus.dll").as_ptr()) };
+    if dll.is_null() {
+        return Err("failed to load gdiplus.dll".into());
+    }
+
+    macro_rules! load_fn {
+        ($name:expr, $ty:ty) => {{
+            let sym = unsafe { GetProcAddress(dll, concat!($name, "\0").as_ptr()) };
+            match sym {
+                Some(f) => unsafe { std::mem::transmute::<_, $ty>(f) },
+                None => return Err(format!("gdiplus missing {}", $name)),
+            }
+        }};
+    }
+
+    let startup = load_fn!("GdiplusStartup", FnGdiplusStartup);
+    let shutdown = load_fn!("GdiplusShutdown", FnGdiplusShutdown);
+    let create_from_hdc = load_fn!("GdipCreateFromHDC", FnGdipCreateFromHDC);
+    let delete_graphics = load_fn!("GdipDeleteGraphics", FnGdipDeleteGraphics);
+    let load_image = load_fn!("GdipLoadImageFromFile", FnGdipLoadImageFromFile);
+    let dispose_image = load_fn!("GdipDisposeImage", FnGdipDisposeImage);
+    let get_w = load_fn!("GdipGetImageWidth", FnGdipGetImageWidth);
+    let get_h = load_fn!("GdipGetImageHeight", FnGdipGetImageHeight);
+    let draw_rect = load_fn!("GdipDrawImageRectI", FnGdipDrawImageRectI);
+
+    let mut token: usize = 0;
+    let input = GdiplusStartupInput {
+        gdiplus_version: 1,
+        debug_event_callback: 0,
+        suppress_background_thread: 0,
+        suppress_external_codecs: 0,
+    };
+    if unsafe { startup(&mut token, &input, std::ptr::null_mut()) } != 0 {
+        return Err("GdiplusStartup failed".into());
+    }
+
+    let mut image: *mut std::ffi::c_void = std::ptr::null_mut();
+    let pw = to_wide(&path.display().to_string());
+    if unsafe { load_image(pw.as_ptr(), &mut image) } != 0 || image.is_null() {
+        unsafe { shutdown(token) };
+        return Err(format!("failed to decode image: {}", path.display()));
+    }
+
+    let mut img_w = 0u32;
+    let mut img_h = 0u32;
+    unsafe {
+        get_w(image, &mut img_w);
+        get_h(image, &mut img_h);
+    }
+
+    let cur_dir = default_state_root().join("current");
+    let theme = load_active_theme(Some(&cur_dir));
+    let title = format!(
+        "Obuntu View — {} ({}x{})",
+        path.file_name().and_then(|s| s.to_str()).unwrap_or("image"),
+        img_w,
+        img_h
+    );
+
+    let _ = IMG_VIEWER.set(Mutex::new(ImageViewerState {
+        theme: theme.clone(),
+        path,
+        image,
+        img_w,
+        img_h,
+        create_from_hdc,
+        delete_graphics,
+        draw_image_rect: draw_rect,
+    }));
+
+    let class_name = to_wide("ObuntuWinImageViewerClass");
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(viewer_wnd_proc),
+        lpszClassName: class_name.as_ptr(),
+        ..unsafe { std::mem::zeroed() }
+    };
+    unsafe { RegisterClassW(&wc) };
+
+    let win_w = (img_w as i32 + 48).clamp(480, 1280);
+    let win_h = (img_h as i32 + 72).clamp(360, 860);
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            to_wide(&title).as_ptr(),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            140,
+            90,
+            win_w,
+            win_h,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    if !hwnd.is_null() {
+        let dark: BOOL = if theme.is_light() { 0 } else { 1 };
+        let corner = DWMWCP_ROUND as u32;
+        let border = hex_to_colorref(&theme.colors.accent);
+        unsafe {
+            DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, &dark as *const BOOL as *const _, std::mem::size_of::<BOOL>() as u32);
+            DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &corner as *const u32 as *const _, std::mem::size_of::<u32>() as u32);
+            DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR as u32, &border as *const u32 as *const _, std::mem::size_of::<u32>() as u32);
+            ShowWindow(hwnd, SW_SHOW);
+        }
+        let mut msg: MSG = unsafe { std::mem::zeroed() };
+        while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+            unsafe {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+
+    unsafe {
+        dispose_image(image);
+        shutdown(token);
     }
     Ok(())
 }

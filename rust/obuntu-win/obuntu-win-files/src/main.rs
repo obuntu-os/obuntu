@@ -14,6 +14,26 @@ fn main() {
         return;
     }
 
+    // Native lightweight Win32/GDI+ image viewer mode (replaces Windows Photos & Paint)
+    if let Some(pos) = args.iter().position(|a| a == "--view") {
+        let Some(img) = args.get(pos + 1).map(PathBuf::from) else {
+            eprintln!("usage: obuntu-win-files --view <image-path>");
+            std::process::exit(2);
+        };
+        #[cfg(windows)]
+        {
+            if let Err(e) = win_gui::run_image_viewer(img) {
+                eprintln!("obuntu-win-files --view error: {e}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            println!("obuntu-win-files --view {} (Windows native GDI+ image viewer)", img.display());
+        }
+        return;
+    }
+
     // CLI inspection mode (also used by `obuntu-win vm-verify` to smoke-test Flea!)
     if let Some(pos) = args.iter().position(|a| a == "--list") {
         let dir = args

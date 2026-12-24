@@ -13,9 +13,7 @@
     "Microsoft.StorePurchaseApp",
     "Microsoft.WindowsStore",
     "Microsoft.WindowsTerminal",
-    "Microsoft.WindowsCalculator",
     "Microsoft.WindowsCamera",
-    "Microsoft.Windows.Photos",
     "Microsoft.VP9VideoExtensions",
     "Microsoft.WebMediaExtensions",
     "Microsoft.HEIFImageExtension",
@@ -85,14 +83,25 @@
       ]
     },
     "replaced_by_obuntu": {
-      "description": "Inbox Windows utilities natively replaced by Obuntu Rust binaries (Snipping Tool -> obuntu-win capture, StartExperiences -> obuntu-win-shell --palette, DevHome/CrossDevice/PeopleExperience)",
+      "description": "Inbox Windows utilities natively replaced by lightweight Obuntu Rust ports (Calculator -> =calc, Photos/Paint -> Flea --view, Notepad/StickyNotes -> --notes, Snipping Tool/CapturePicker -> capture, StartExperiences -> --palette/--cheatsheet, DevHome/CrossDevice/PeopleExperience/ContentDelivery/AI bloat)",
       "default_remove": true,
       "packages": [
         "Microsoft.ScreenSketch",
+        "Microsoft.Windows.CapturePicker",
+        "Microsoft.WindowsCalculator",
+        "Microsoft.Windows.Photos",
+        "Microsoft.WindowsNotepad",
+        "Microsoft.Paint",
         "Microsoft.StartExperiencesApp",
         "Microsoft.Windows.DevHome",
         "Microsoft.Windows.PeopleExperienceHost",
-        "MicrosoftWindows.CrossDevice"
+        "MicrosoftWindows.CrossDevice",
+        "Microsoft.Windows.ContentDeliveryManager",
+        "Microsoft.Windows.ParentalControls",
+        "Microsoft.Windows.NarratorQuickStart",
+        "Microsoft.Windows.AugLoop.CBS",
+        "Microsoft.AIFabric.CBS.1.6",
+        "MicrosoftWindows.Client.CoreAI"
       ]
     },
     "teams_consumer": {
@@ -114,7 +123,8 @@
         "Microsoft.XboxIdentityProvider",
         "Microsoft.XboxSpeechToTextOverlay",
         "Microsoft.GamingApp",
-        "Microsoft.Xbox.TCUI"
+        "Microsoft.Xbox.TCUI",
+        "Microsoft.XboxGameCallableUI"
       ]
     }
   },

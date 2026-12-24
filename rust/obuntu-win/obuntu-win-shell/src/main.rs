@@ -24,6 +24,13 @@ fn main() {
             win_shell::run_clipboard_overlay()
         } else if args.iter().any(|a| a == "--switcher") {
             win_shell::run_switcher_overlay()
+        } else if let Some(pos) = args.iter().position(|a| a == "--notes") {
+            let file = args.get(pos + 1).filter(|a| !a.starts_with('-')).map(std::path::PathBuf::from);
+            win_shell::run_notes_overlay(file)
+        } else if args.iter().any(|a| a == "--cheatsheet") {
+            win_shell::run_cheatsheet_overlay()
+        } else if args.iter().any(|a| a == "--power") {
+            win_shell::run_power_overlay()
         } else {
             win_shell::run_topbar()
         };

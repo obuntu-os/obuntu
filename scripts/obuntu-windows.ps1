@@ -23,7 +23,7 @@
     .\scripts\obuntu-windows.ps1 -Defaults -Profile workstation -Theme obuntu-obsidian
 
 .EXAMPLE
-    # Explorer-free shell replacement mode (boots directly into GlazeWM + Zebar + Flea):
+    # Explorer-free shell replacement mode (boots directly into native Rust obuntu-win-wm + obuntu-win-shell + obuntu-win-files):
     .\scripts\obuntu-windows.ps1 -Defaults -ShellMode replace
 
 .EXAMPLE
@@ -223,7 +223,7 @@ if (-not $Defaults -and [Environment]::UserInteractive) {
         Write-Host ("  1) [{0}] Debloat inbox AppX apps, telemetry tasks & safe background services" -f (Mark $optDebloat))
         Write-Host ("  2) [{0}] Zero-telemetry policies, Copilot/Recall block, browser policies & 17 CLI opt-outs" -f (Mark $optPrivacy))
         Write-Host ("  3) [{0}] Cyber Essentials Plus hardening (Firewall, UAC, SMBv1 off, AutoRun off, PUA block)" -f (Mark $optHardening))
-        Write-Host ("  4) [{0}] Install desktop tools via winget (GlazeWM, Zebar, Flow Launcher, Terminal, Yazi)" -f (Mark $optPackages))
+        Write-Host ("  4) [{0}] Install optional CLI/browser tools via winget (Terminal, Yazi, etc.)" -f (Mark $optPackages))
         Write-Host ("  5) [{0}] Apply Hyprland-parity desktop configs & live theme ({1}, mode: {2})" -f (Mark $optDesktop), $Theme, $ShellMode)
         Write-Host ("  6) [ ] Toggle shell mode (currently: {0} — overlay=safe default, replace=Explorer-free)" -f $ShellMode)
         Write-Host ("  7) [{0}] Optional: Install Tailscale Mesh VPN" -f (Mark $optTailscale))
@@ -289,7 +289,7 @@ if ($optPackages) {
     Write-Host ("[desktop] Processed {0} pinned winget packages." -f $pkgCount) -ForegroundColor Green
 }
 
-# Step 5: Install Hyprland-parity GlazeWM + Zebar + Shell mode + live Obuntu theme
+# Step 5: Install native Rust Hyprland-parity WM + AppBar/Dock shell + live Obuntu theme
 if ($optDesktop) {
     Install-ObuntuDesktopConfigs -WindowsRoot $WindowsRoot -ShellMode $ShellMode -DryRun:$DryRun
     Set-ObuntuWindowsTheme -WindowsRoot $WindowsRoot -ThemeId $Theme -IncludeVsCode:$ThemeVsCode -DryRun:$DryRun | Out-Null

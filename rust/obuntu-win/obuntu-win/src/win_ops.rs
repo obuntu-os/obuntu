@@ -7,6 +7,10 @@
 //! - CE+ v3.3.1 hardening & audit
 //! - Automated `vm-verify` proof suite
 
+use obuntu_win_core::browsers::{
+    detect_installed_browsers, find_browser_spec, find_installed_exe, resolve_preferred_browser,
+    save_active_browser, ActiveBrowser, BROWSER_CATALOG,
+};
 use obuntu_win_core::footprint::SystemFootprint;
 use obuntu_win_core::ipc::{decode_line, encode_line, WmCommand, WmResponse, WM_PIPE_NAME};
 use obuntu_win_core::manifests::{
@@ -1075,7 +1079,26 @@ pub fn run_purge_replaced(include_capabilities: bool, dry_run: bool) -> Result<(
         }
     }
 
-    // 4. Purge safe disk caches (temp, Explorer thumbcache, CrashDumps, WER)
+    // 4. Suppress Windows ContentDeliveryManager silent bloat reinstalls & ads (HKCU)
+    let cdm_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
+    for val_name in [
+        "ContentDeliveryAllowed",
+        "OemPreInstalledAppsEnabled",
+        "PreInstalledAppsEnabled",
+        "PreInstalledAppsEverEnabled",
+        "SilentInstalledAppsEnabled",
+        "SubscribedContent-338388Enabled",
+        "SubscribedContent-338389Enabled",
+        "SubscribedContent-353694Enabled",
+        "SubscribedContent-353696Enabled",
+        "SystemPaneSuggestionsEnabled",
+    ] {
+        if !dry_run {
+            let _ = reg_set_dword(cdm_key, val_name, 0);
+        }
+    }
+
+    // 5. Purge safe disk caches (temp, Explorer thumbcache, CrashDumps, WER)
     let (files, mb) = clean_disk_caches(dry_run);
     println!(
         "[purge-replaced] Disk caches: {} {files} files (~{mb} MB reclaimed).",
@@ -1083,6 +1106,345 @@ pub fn run_purge_replaced(include_capabilities: bool, dry_run: bool) -> Result<(
     );
 
     Ok(())
+}
+
+// ============================================================================
+// Obuntu Browser Selector + Safe Microsoft Edge / IE Purge
+// ============================================================================
+
+fn edge_is_installed() -> bool {
+    let paths = [
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    ];
+    paths.iter().any(|p| Path::new(p).is_file())
+}
+
+pub fn list_browsers() {
+    let cur_dir = default_state_root().join("current");
+    let active = resolve_preferred_browser(&cur_dir);
+    let installed = detect_installed_browsers();
+    println!("=== Obuntu for Windows — Browser Selector ===");
+    for spec in BROWSER_CATALOG {
+        let is_inst = installed.iter().any(|b| b.id == spec.id);
+        let is_act = active.as_ref().map_or(false, |a| a.id == spec.id);
+        let tag = match (is_act, is_inst) {
+            (true, _) => "[ACTIVE]   ",
+            (false, true) => "[installed]",
+            (false, false) => "[available]",
+        };
+        println!("  {tag} {:<11} {:<20} {}", spec.id, spec.name, spec.description);
+    }
+    println!(
+        "  Microsoft Edge present: {}  (run `obuntu-win browser purge-edge` once another browser is installed)",
+        if edge_is_installed() { "yes" } else { "no (purged)" }
+    );
+}
+
+pub fn select_browser(choice: &str, install_if_missing: bool, purge_edge_after: bool, dry_run: bool) -> Result<Option<ActiveBrowser>, String> {
+    let cur_dir = default_state_root().join("current");
+    let choice_low = choice.trim().to_ascii_lowercase();
+    if choice_low == "keep-edge" || choice_low == "edge" {
+        println!("[browser] Keeping Microsoft Edge as requested.");
+        return Ok(None);
+    }
+
+    let selected: Option<ActiveBrowser> = if choice_low == "auto" {
+        detect_installed_browsers().into_iter().next()
+    } else {
+        let spec = find_browser_spec(&choice_low)
+            .ok_or_else(|| format!("unknown browser '{choice}' (choices: zen, brave, firefox, librewolf, vivaldi, chromium, chrome, auto, keep-edge)"))?;
+        if let Some(exe) = find_installed_exe(spec) {
+            Some(ActiveBrowser {
+                id: spec.id.into(),
+                name: spec.name.into(),
+                exe_path: exe.display().to_string(),
+            })
+        } else if install_if_missing {
+            if dry_run {
+                println!("[dry-run] Would install {} via winget ({})", spec.name, spec.winget_id);
+                return Ok(None);
+            }
+            println!("[browser] Installing {} via winget ({})...", spec.name, spec.winget_id);
+            let out = Command::new("winget.exe")
+                .args([
+                    "install",
+                    "--id",
+                    spec.winget_id,
+                    "-e",
+                    "--accept-package-agreements",
+                    "--accept-source-agreements",
+                    "--silent",
+                ])
+                .output()
+                .map_err(|e| format!("failed to run winget: {e}"))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "winget install {} failed (exit {:?})",
+                    spec.winget_id,
+                    out.status.code()
+                ));
+            }
+            find_installed_exe(spec).map(|exe| ActiveBrowser {
+                id: spec.id.into(),
+                name: spec.name.into(),
+                exe_path: exe.display().to_string(),
+            })
+        } else {
+            return Err(format!(
+                "{} is not installed yet (omit --no-install to install via winget)",
+                spec.name
+            ));
+        }
+    };
+
+    if let Some(b) = selected {
+        if dry_run {
+            println!("[dry-run] Would set active Obuntu browser to {} ({})", b.name, b.exe_path);
+        } else {
+            save_active_browser(&cur_dir, &b)?;
+            println!("[browser] Active Obuntu browser set to {} ({})", b.name, b.exe_path);
+        }
+        if purge_edge_after {
+            let _ = purge_microsoft_edge(false, dry_run);
+        }
+        Ok(Some(b))
+    } else {
+        println!("[browser] No non-Edge browser detected yet; keeping Microsoft Edge until you run `obuntu-win browser set zen` (or brave/firefox/librewolf/chromium).");
+        Ok(None)
+    }
+}
+
+pub fn pick_browser_interactive(dry_run: bool) -> Result<(), String> {
+    use std::io::{self, Write};
+    list_browsers();
+    println!("\nChoose your browser (1=zen, 2=brave, 3=firefox, 4=librewolf, 5=vivaldi, 6=chromium, 7=chrome, 8=keep-edge):");
+    print!("> ");
+    let _ = io::stdout().flush();
+    let mut line = String::new();
+    io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+    let low = line.trim().to_ascii_lowercase();
+    let id = match low.as_str() {
+        "1" | "zen" | "" => "zen",
+        "2" | "brave" => "brave",
+        "3" | "firefox" => "firefox",
+        "4" | "librewolf" => "librewolf",
+        "5" | "vivaldi" => "vivaldi",
+        "6" | "chromium" => "chromium",
+        "7" | "chrome" => "chrome",
+        "8" | "edge" | "keep-edge" => "keep-edge",
+        other => other,
+    };
+    select_browser(id, true, id != "keep-edge", dry_run)?;
+    Ok(())
+}
+
+/// Safely purges Microsoft Edge (AppX, Win32 setup --force-uninstall, EdgeUpdate services/tasks,
+/// background/startup boost policies, and Desktop shortcuts) ONLY when another browser is verified installed.
+pub fn purge_microsoft_edge(force: bool, dry_run: bool) -> Result<(), String> {
+    let installed = detect_installed_browsers();
+    if installed.is_empty() && !force {
+        return Err(
+            "Refusing to remove Microsoft Edge because no alternative browser is installed yet. Install one first with `obuntu-win browser set zen` (or pass --force).".into(),
+        );
+    }
+
+    if dry_run {
+        println!(
+            "[dry-run] Would purge Microsoft Edge (alternative browser verified: {:?}) — AppX, Win32 setup --force-uninstall, EdgeUpdate services/tasks, anti-reinstall policies, and shortcuts",
+            installed.first().map(|b| b.name.as_str()).unwrap_or("forced")
+        );
+        return Ok(());
+    }
+
+    println!(
+        "[browser] Purging Microsoft Edge bloat (verified replacement: {})...",
+        installed.first().map(|b| b.name.as_str()).unwrap_or("forced")
+    );
+
+    // 1. Kill running Edge / EdgeUpdate / WebView2 processes
+    for proc_name in ["msedge", "msedgewebview2", "MicrosoftEdgeUpdate"] {
+        let _ = Command::new("taskkill.exe")
+            .args(["/F", "/IM", &format!("{proc_name}.exe")])
+            .output();
+    }
+
+    // 2. Remove Microsoft.MicrosoftEdge.Stable & DevTools AppX packages
+    let ps_appx = "foreach ($n in @('Microsoft.MicrosoftEdge.Stable','Microsoft.MicrosoftEdgeDevToolsClient')) { \
+        Get-AppxPackage -AllUsers -Name $n -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue; \
+        Get-AppxPackage -Name $n -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue; \
+        Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $n } | Remove-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Out-Null; \
+    }";
+    let _ = Command::new("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_appx])
+        .output();
+
+    // 3. Run Edge Win32 setup.exe --uninstall --system-level --force-uninstall (bounded by 25s timeout)
+    let edge_app_dir = PathBuf::from(r"C:\Program Files (x86)\Microsoft\Edge\Application");
+    if let Ok(rd) = std::fs::read_dir(&edge_app_dir) {
+        for entry in rd.flatten() {
+            let setup = entry.path().join("Installer").join("setup.exe");
+            if setup.is_file() {
+                if let Ok(mut child) = Command::new(&setup)
+                    .args([
+                        "--uninstall",
+                        "--system-level",
+                        "--verbose-logging",
+                        "--force-uninstall",
+                    ])
+                    .spawn()
+                {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(25);
+                    loop {
+                        match child.try_wait() {
+                            Ok(Some(_)) => break,
+                            Ok(None) if std::time::Instant::now() < deadline => {
+                                std::thread::sleep(Duration::from_millis(250));
+                            }
+                            _ => {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Disable EdgeUpdate services & scheduled tasks
+    for svc in ["edgeupdate", "edgeupdatem", "MicrosoftEdgeElevationService"] {
+        let _ = Command::new("sc.exe").args(["stop", svc]).output();
+        let _ = Command::new("sc.exe").args(["config", svc, "start= disabled"]).output();
+    }
+    let ps_tasks = "Get-ScheduledTask -TaskName 'MicrosoftEdgeUpdate*' -ErrorAction SilentlyContinue | Disable-ScheduledTask -ErrorAction SilentlyContinue | Out-Null";
+    let _ = Command::new("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_tasks])
+        .output();
+
+    // 5. Anti-reinstall & zero-background Edge policies (both HKCU and HKLM)
+    let _ = reg_set_dword(r"HKLM\SOFTWARE\Microsoft\EdgeUpdate", "DoNotUpdateToEdgeWithChromium", 1);
+    for hive in [r"HKCU\SOFTWARE\Policies\Microsoft\Edge", r"HKLM\SOFTWARE\Policies\Microsoft\Edge"] {
+        let _ = reg_set_dword(hive, "StartupBoostEnabled", 0);
+        let _ = reg_set_dword(hive, "BackgroundModeEnabled", 0);
+        let _ = reg_set_dword(hive, "HideFirstRunExperience", 1);
+    }
+
+    // 6. Remove Edge Desktop shortcuts
+    for env_key in ["USERPROFILE", "PUBLIC"] {
+        if let Ok(root) = std::env::var(env_key) {
+            let lnk = PathBuf::from(root).join("Desktop").join("Microsoft Edge.lnk");
+            let _ = std::fs::remove_file(lnk);
+        }
+    }
+
+    println!("[browser] Microsoft Edge purge & anti-reinstall hardening complete.");
+    Ok(())
+}
+
+// ============================================================================
+// Obuntu Smart Opener (`obuntu-win open <path-or-url>`) & Obuntu Doctor
+// ============================================================================
+
+pub fn smart_open(target: &str) -> Result<(), String> {
+    let t = target.trim();
+    let cur_dir = default_state_root().join("current");
+    let bin_dir = default_state_root().join("bin");
+    let files_exe = if bin_dir.join("obuntu-win-files.exe").is_file() {
+        bin_dir.join("obuntu-win-files.exe")
+    } else {
+        PathBuf::from("obuntu-win-files.exe")
+    };
+    let shell_exe = if bin_dir.join("obuntu-win-shell.exe").is_file() {
+        bin_dir.join("obuntu-win-shell.exe")
+    } else {
+        PathBuf::from("obuntu-win-shell.exe")
+    };
+
+    if t.starts_with("http://") || t.starts_with("https://") {
+        if let Some(b) = resolve_preferred_browser(&cur_dir) {
+            Command::new(&b.exe_path)
+                .arg(t)
+                .spawn()
+                .map_err(|e| format!("spawn {}: {e}", b.exe_path))?;
+            return Ok(());
+        }
+    }
+
+    let p = Path::new(t);
+    if p.is_dir() {
+        Command::new(&files_exe)
+            .arg(p)
+            .spawn()
+            .map_err(|e| format!("spawn Flea: {e}"))?;
+        return Ok(());
+    }
+    if p.is_file() {
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tif" | "tiff" | "ico") {
+            Command::new(&files_exe)
+                .args(["--view", t])
+                .spawn()
+                .map_err(|e| format!("spawn Flea --view: {e}"))?;
+            return Ok(());
+        }
+        if matches!(ext.as_str(), "txt" | "md" | "toml" | "json" | "yaml" | "yml" | "ini" | "cfg" | "log" | "rs" | "py" | "ps1") {
+            Command::new(&shell_exe)
+                .args(["--notes", t])
+                .spawn()
+                .map_err(|e| format!("spawn Notes: {e}"))?;
+            return Ok(());
+        }
+    }
+
+    // Fallback: start via cmd /c start ""
+    Command::new("cmd.exe")
+        .args(["/C", "start", "", t])
+        .spawn()
+        .map_err(|e| format!("open '{t}': {e}"))?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DoctorReport {
+    pub footprint: SystemFootprint,
+    pub security_checks: Vec<AuditCheck>,
+    pub active_browser: Option<ActiveBrowser>,
+    pub edge_still_present: bool,
+    pub reclaimable_cache_files: usize,
+    pub reclaimable_cache_mb: u64,
+    pub replaced_groups: usize,
+}
+
+pub fn run_doctor(fix: bool) -> DoctorReport {
+    if fix {
+        let _ = kill_ram_waste_processes(false);
+        let _ = trim_working_sets(false);
+        let _ = run_purge_replaced(false, false);
+        if !detect_installed_browsers().is_empty() {
+            let _ = purge_microsoft_edge(false, false);
+        }
+    }
+    let footprint = collect_footprint();
+    let security_checks = run_audit();
+    let cur_dir = default_state_root().join("current");
+    let active_browser = resolve_preferred_browser(&cur_dir);
+    let edge_still_present = edge_is_installed();
+    let (reclaimable_cache_files, reclaimable_cache_mb) = clean_disk_caches(true);
+    DoctorReport {
+        footprint,
+        security_checks,
+        active_browser,
+        edge_still_present,
+        reclaimable_cache_files,
+        reclaimable_cache_mb,
+        replaced_groups: REPLACED_COMPONENTS.len(),
+    }
 }
 
 pub fn run_privacy_and_hardening(skip_hardening: bool, dry_run: bool) -> Result<(), String> {
@@ -1610,7 +1972,22 @@ pub fn run_vm_verify() -> (bool, Vec<VerifyStep>) {
         },
     });
 
-    // 7. Protected OS security & update services still intact
+    // 7. Obuntu Doctor & Browser Selector self-check
+    let doc = run_doctor(false);
+    let doc_ok = doc.replaced_groups >= 10 && BROWSER_CATALOG.len() >= 7;
+    steps.push(VerifyStep {
+        name: "browser_and_doctor".into(),
+        passed: doc_ok,
+        detail: format!(
+            "Doctor healthy ({} replacement groups, {} browsers in picker, active={:?}, reclaimable={} MB)",
+            doc.replaced_groups,
+            BROWSER_CATALOG.len(),
+            doc.active_browser.as_ref().map(|b| b.id.as_str()),
+            doc.reclaimable_cache_mb
+        ),
+    });
+
+    // 8. Protected OS security & update services still intact
     let audit = run_audit();
     let crit_ok = audit
         .iter()

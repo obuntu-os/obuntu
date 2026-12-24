@@ -19,7 +19,10 @@ USAGE:
   obuntu-win audit [--json]
   obuntu-win debloat [--profile minimal|workstation|enterprise] [--keep-xbox] [--keep-onedrive] [--dry-run]
   obuntu-win harden [--dry-run]
-  obuntu-win apply [--profile workstation] [--shell replace|overlay] [--theme obuntu-obsidian] [--keep-xbox] [--keep-onedrive] [--dry-run]
+  obuntu-win apply [--profile workstation] [--shell replace|overlay] [--theme obuntu-obsidian] [--browser auto|zen|brave|firefox|librewolf|vivaldi|chromium|chrome|keep-edge] [--keep-xbox] [--keep-onedrive] [--dry-run]
+  obuntu-win browser list|auto|pick|set <id>|purge-edge [--force] [--no-install] [--dry-run]
+  obuntu-win doctor [--fix] [--json]
+  obuntu-win open <path-or-url>
   obuntu-win shell status|replace|overlay|restore [--kill-waste] [--dry-run]
   obuntu-win theme list|set <theme-id> [--dry-run]
   obuntu-win snapshot create [label]|restore <latest|path> [--dry-run]
@@ -263,6 +266,101 @@ fn main() {
                 );
             }
         }
+        "browser" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("list");
+            #[cfg(windows)]
+            {
+                let force = has_flag(&args, "--force");
+                let no_install = has_flag(&args, "--no-install");
+                let res = match sub {
+                    "list" => {
+                        win_ops::list_browsers();
+                        Ok(())
+                    }
+                    "auto" => win_ops::select_browser("auto", false, true, dry_run).map(|_| ()),
+                    "pick" => win_ops::pick_browser_interactive(dry_run),
+                    "set" => {
+                        let id = args.get(2).map(String::as_str).unwrap_or("zen");
+                        win_ops::select_browser(id, !no_install, id != "keep-edge", dry_run).map(|_| ())
+                    }
+                    "purge-edge" => win_ops::purge_microsoft_edge(force, dry_run),
+                    _ => {
+                        print_help();
+                        Ok(())
+                    }
+                };
+                if let Err(e) = res {
+                    eprintln!("browser error: {e}");
+                    std::process::exit(1);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                for b in obuntu_win_core::browsers::BROWSER_CATALOG {
+                    println!("{:<12} {:<20} {}", b.id, b.name, b.description);
+                }
+                let _ = sub;
+            }
+        }
+        "doctor" => {
+            let fix = has_flag(&args, "--fix");
+            #[cfg(windows)]
+            {
+                let rep = win_ops::run_doctor(fix);
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+                } else {
+                    println!("=== Obuntu Doctor for Windows ===");
+                    println!("  OS:                {}", rep.footprint.os_name);
+                    println!(
+                        "  RAM Used / Total:  {} MB / {} MB ({} MB free)",
+                        rep.footprint.used_ram_mb, rep.footprint.total_ram_mb, rep.footprint.free_ram_mb
+                    );
+                    println!(
+                        "  Explorer / Waste:  explorer={} MB, waste={} MB",
+                        rep.footprint.explorer_ram_mb, rep.footprint.waste_ram_mb
+                    );
+                    println!(
+                        "  Chosen Browser:    {} (Edge present: {})",
+                        rep.active_browser
+                            .as_ref()
+                            .map(|b| format!("{} ({})", b.name, b.exe_path))
+                            .unwrap_or_else(|| "none selected — run `obuntu-win browser pick`".into()),
+                        if rep.edge_still_present { "yes" } else { "no" }
+                    );
+                    println!(
+                        "  Reclaimable Disk:  {} files (~{} MB)",
+                        rep.reclaimable_cache_files, rep.reclaimable_cache_mb
+                    );
+                    println!("  Replaced Groups:   {} native Rust replacements", rep.replaced_groups);
+                    println!("\n=== Security & Integrity ===");
+                    for c in &rep.security_checks {
+                        println!("  [{:<4}] {:<26} {}", c.status, c.id, c.detail);
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                println!("[linux] doctor (fix={fix}) runs on Windows");
+            }
+        }
+        "open" => {
+            let Some(target) = args.get(1) else {
+                eprintln!("usage: obuntu-win open <path-or-url>");
+                std::process::exit(2);
+            };
+            #[cfg(windows)]
+            {
+                if let Err(e) = win_ops::smart_open(target) {
+                    eprintln!("open error: {e}");
+                    std::process::exit(1);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                println!("[linux] open '{target}' runs on Windows");
+            }
+        }
         "replacements" => {
             if as_json {
                 println!(
@@ -340,6 +438,7 @@ fn main() {
         "apply" => {
             let shell_mode = flag_val(&args, "--shell").unwrap_or_else(|| "replace".into());
             let theme_id = flag_val(&args, "--theme").unwrap_or_else(|| "obuntu-obsidian".into());
+            let browser_choice = flag_val(&args, "--browser").unwrap_or_else(|| "auto".into());
             #[cfg(windows)]
             {
                 let before = win_ops::collect_footprint();
@@ -356,6 +455,7 @@ fn main() {
                 };
                 let _ = win_ops::run_debloat(profile, keep_xbox, _keep_onedrive, dry_run);
                 let _ = win_ops::run_purge_replaced(true, dry_run);
+                let _ = win_ops::select_browser(&browser_choice, browser_choice != "auto", browser_choice != "keep-edge", dry_run);
                 let _ = win_ops::run_privacy_and_hardening(false, dry_run);
                 let _ = win_ops::apply_theme(&theme_id, dry_run);
                 let kill_now = shell_mode == "replace";
@@ -376,7 +476,7 @@ fn main() {
             }
             #[cfg(not(windows))]
             {
-                println!("[linux-dry-run] apply profile={} shell={} theme={}", profile.as_str(), shell_mode, theme_id);
+                println!("[linux-dry-run] apply profile={} shell={} theme={} browser={}", profile.as_str(), shell_mode, theme_id, browser_choice);
             }
         }
         "vm-verify" => {
