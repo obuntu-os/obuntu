@@ -717,7 +717,22 @@ pub fn run_debloat(profile: Profile, keep_xbox: bool, keep_onedrive: bool, dry_r
                 println!("[dry-run] Would uninstall consumer OneDrive via {}", bin.display());
             } else {
                 let _ = Command::new("taskkill.exe").args(["/IM", "OneDrive.exe", "/F"]).output();
-                let _ = Command::new(&bin).arg("/uninstall").output();
+                if let Ok(mut child) = Command::new(&bin).arg("/uninstall").spawn() {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+                    loop {
+                        match child.try_wait() {
+                            Ok(Some(_)) => break,
+                            Ok(None) if std::time::Instant::now() < deadline => {
+                                std::thread::sleep(Duration::from_millis(250));
+                            }
+                            _ => {
+                                let _ = child.kill();
+                                eprintln!("[debloat] OneDriveSetup.exe /uninstall timed out (may need elevation); continuing.");
+                                break;
+                            }
+                        }
+                    }
+                }
                 reg_delete_value(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "OneDrive");
             }
         }
