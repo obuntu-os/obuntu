@@ -231,4 +231,21 @@ if grep -q "xdg-mime default com.thisisgm.flea.desktop" "$T/setup.log" 2>/dev/nu
   fail "obuntu-flea-setup clobbered custom user file manager org.kde.dolphin.desktop"
 fi
 
+# 8. With Flea's own Tailnet list (0.6 and later) ours steps aside once, and machines that are switched off stay hidden
+cat > "$T/setup-bin/flea" <<'EOF'
+#!/usr/bin/env bash
+printf 'flea %s\n' "$*" >> "$SETUP_LOG"
+[[ "$1 $2" == "plugin list" ]] && printf 'flea.tailscale\tenabled\tTailscale\trail-section\n'
+exit 0
+EOF
+printf '#!/usr/bin/env bash\nexit 0\n' > "$T/setup-bin/obuntu-connect"
+chmod +x "$T/setup-bin/obuntu-connect"
+: > "$T/setup.log"
+SETUP_LOG="$T/setup.log" HOME="$T/setup-home" XDG_CONFIG_HOME="$T/setup-home/.config" XDG_STATE_HOME="$T/setup-home/.local/state" \
+  PATH="$T/setup-bin:/usr/bin:/bin" "$ROOT/overlay/usr/local/bin/obuntu-flea-setup"
+grep -q "flea plugin disable obuntu.tailscale" "$T/setup.log" || fail "Obuntu's Tailscale list did not step aside for Flea's own"
+if grep -q "showOffline" "$T/setup.log"; then
+  fail "obuntu-flea-setup changed Flea's choice to list only machines that are online"
+fi
+
 echo "flea integration tests ok"
