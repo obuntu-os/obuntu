@@ -2425,6 +2425,13 @@
       "verified": "obuntu-computer training defaults to off (0 sessions) and toggles on/off cleanly under isolated HOME without capturing screenshots, titles, or clipboard."
     },
     {
+      "id": "lid-ask-phone",
+      "name": "Lid closed while something is still working",
+      "description": "On battery, when a program such as T3 Code forbids sleep, a paired phone is asked: keep going, or sleep now. With no answer in 5 minutes the laptop sleeps. Keep going lasts until the work is done, the lid opens, it is plugged in, or the battery falls to 10%.",
+      "area": "System",
+      "status": "experimental"
+    },
+    {
       "id": "cooling-control",
       "name": "Cooling control (fans and thermal mode)",
       "description": "Power panel > Cooling: Cool, Balanced, Quiet or Performance, each with a one-line explanation, the live CPU and skin temperature and fan speeds (read only while the panel is open). Sets the ACPI platform profile and power-profiles-daemon together so they never fight, and where the firmware allows it (Dell, and Lenovo/HP when they expose a matching setting) the BIOS thermal mode too, with a 'restart to fully apply' note. One password prompt, only when something needs it; skipped when a BIOS password guards the setting. A small service keeps your choice after restarts and follows a power-profile change you make. obuntu-power cooling status|set. Tested only with fake hardware files and offscreen; Lenovo/HP untested.",
