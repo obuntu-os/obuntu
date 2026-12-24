@@ -164,10 +164,15 @@ ShellRoot {
     IpcHandler {
         target: "shell"
         function bar(): void { const b = root.onFocusedScreen(bars); if (b) b.kbFocus(); }
+        function ready(): bool { return !!later.item; }
         function dock(): void { const d = root.onFocusedScreen(docks); if (d) d.kbFocus(); }
         // Super+Alt+1..9: the nth dock app (again for its next window)
         function dockSlot(n: int): void { const d = root.onFocusedScreen(docks); if (d) d.slot(n); }
-        function desktopMenu(): void { const d = root.onFocusedScreen(desks); if (d) d.openFromKeyboard(); }
+        function desktopMenu(): void {
+            if (!later.item) later.loading = true;
+            const d = root.onFocusedScreen(later.item ? later.item.desktops : ({}));
+            if (d) d.openFromKeyboard();
+        }
         // One key for both: bar first, pressed again moves to the dock, then lets go
         function cycle(): void {
             const b = root.onFocusedScreen(bars), d = root.onFocusedScreen(docks);
@@ -190,37 +195,9 @@ ShellRoot {
             monState: root.monState
             trivyState: root.trivyState
             pilotState: root.pilotState
-            panel: quickPanel
-            barPanel: barPanel
-            notifyPanel: notifyCenter
-        }
-    }
-
-    // Top bar settings (right-click the bar; obuntu-bar settings)
-    BarPanel { id: barPanel }
-
-    // Notification history drop-down (bell in the bar; obuntu-notify-ctl center)
-    NotifyCenter { id: notifyCenter }
-
-    // Idle screensaver layer (hypridle -> obuntu-screensaver start)
-    Screensaver {}
-
-    // Drop-down Sound / Wi-Fi / Bluetooth / Power / System panels opened from the bar
-    QuickPanel {
-        id: quickPanel
-        theme: root.theme
-        diagState: root.diagState
-        monState: root.monState
-    }
-
-    // Right-click the empty desktop for theme, display and dock settings
-    Variants {
-        id: desks
-        model: Quickshell.screens
-        DesktopMenu {
-            required property var modelData
-            screen: modelData
-            panel: quickPanel
+            panel: later.item ? later.item.quick : null
+            barPanel: later.item ? later.item.bar : null
+            notifyPanel: later.item ? later.item.notify : null
         }
     }
 
@@ -234,20 +211,6 @@ ShellRoot {
             theme: root.theme
         }
     }
-
-    // Native Obuntu Command Menu overlay (Super+Space; ? / ! hands off to AI)
-    // What the options menu of Super+Space and the All apps screen can do (favourites, pins, copy, shortcuts, uninstall)
-    LauncherActions { id: launcherActions; panel: quickPanel; shortcuts: shortcutsPanel }
-
-    MenuOverlay {
-        id: menuOverlay
-        theme: root.theme
-        actions: launcherActions
-        onAskAiRequested: query => aiOverlay.openWithQuery(query)
-    }
-
-    // All apps: icon grid with search and categories (Super+Space > Apps > All apps, `obuntu-menu grid`)
-    AppGrid { id: appGrid; theme: root.theme; actions: launcherActions }
 
     // User plugins: ~/.config/quickshell/obuntu/plugins/<name>/shell.qml (from `obuntu-scaffold plugin`).
     // Scanned once per shell start (obuntu-shell-launcher reloads); `touch <plugin>/disabled` skips one.
@@ -270,122 +233,23 @@ ShellRoot {
         }
     }
 
-    // Native forms for scripts (obuntu-form): replaces terminal prompts
-    FormOverlay { id: formOverlay }
-
-    // Screen-share picker (obuntu-share-picker asks for it when an app wants to share): screens, windows, region
-    SharePicker { id: sharePicker }
-
-    // Root / permission password prompts (the session's polkit agent)
-    PolkitPrompt { id: polkitPrompt }
-
-    // Voice typing pill above the dock (Alt+Space / obuntu-dictate)
-    DictateHud { id: dictateHud }
-    Osd { id: osd }
-
-    // Native AI-First Obsidian Ask, Safe Command & Computer Control Overlay (Super+A)
-    AiOverlay {
-        id: aiOverlay
-        theme: root.theme
-        pilotState: root.pilotState
+    // Load panels, overlays and IPC targets right after TopBar and Dock paint their first frame.
+    readonly property var barList: bars
+    readonly property var dockList: docks
+    readonly property int deferMs: {
+        const v = parseInt(Quickshell.env("OBUNTU_SHELL_DEFER_MS"));
+        return (!isNaN(v) && v >= 0) ? v : 16;
     }
 
-    // Native AI Hub Dashboard (Super+Ctrl+X — Providers, Subscriptions, APIs, Routing & Usage)
-    AiHubOverlay {
-        panel: quickPanel
-        id: aiHubOverlay
-        theme: root.theme
+    LazyLoader {
+        id: later
+        source: Qt.resolvedUrl("Late.qml")
+        onItemChanged: if (item) item.shell = root
     }
 
-    // Pilot panel: tasks, live steps, take over / hand back (Super+Alt+P)
-    PilotPanel {
-        id: pilotPanel
-        theme: root.theme
-    }
-
-    // Keyboard shortcuts: see, search and change them (Super+K / obuntu-hotkeys)
-    ShortcutsPanel { id: shortcutsPanel }
-
-    // Native Exposé & Mission Control window overview (Super+E, Super+Alt+E, 4-finger swipe up, hot corners)
-    ExposeOverlay {
-        id: exposeOverlay
-        theme: root.theme
-    }
-
-    // macOS-style Hot Corners edge sensors (3x3 px invisible sensors for enabled corners only)
-    HotCornersOverlay {
-        id: hotCornersOverlay
-        expose: exposeOverlay
-    }
-
-    IpcHandler {
-        target: "expose"
-        function toggle(): void { exposeOverlay.toggle(); }
-        function all(): void { exposeOverlay.openMode("all"); }
-        function app(): void { exposeOverlay.openMode("app"); }
-        function close(): void { exposeOverlay.close(); }
-        function status(): string { return exposeOverlay.statusJson(); }
-        function reload(): void { exposeOverlay.reloadConfig(); }
-    }
-
-    // Native Clipboard History & Safe Taildrop Sharing Overlay (Super+Ctrl+V / `obuntu-clipboard pick`)
-    ClipboardOverlay { id: clipboardOverlay }
-
-    IpcHandler {
-        target: "clipboard"
-        function toggle(): void { if (!FocusGuard.locked) clipboardOverlay.toggle(); }
-        function open(): void { if (!FocusGuard.locked) clipboardOverlay.show(); }
-        function paste(address: string): void { if (!FocusGuard.locked) clipboardOverlay.showForPaste(address); }
-        function close(): void { clipboardOverlay.close(); }
-        function isOpen(): bool { return clipboardOverlay.open; }
-    }
-
-    // Native Screenshot Region Picker Overlay (Print / Super+Shift+S / `obuntu-capture`)
-    CaptureOverlay {
-        id: captureOverlay
-        theme: root.theme
-    }
-
-    IpcHandler {
-        target: "capturePicker"
-        function isReady(): bool { return captureOverlay.ready; }
-        function open(reqPath: string): bool { return captureOverlay.openRequest(reqPath); }
-        function cancel(): void { captureOverlay.cancel("ipc"); }
-        function isOpen(): bool { return captureOverlay.open; }
-        function status(): string { return captureOverlay.statusJson(); }
-    }
-
-    // Native Aero Snap live preview overlay (driven by `obuntu-window gestures` over IPC)
-    SnapOverlay {
-        id: snapOverlay
-        theme: root.theme
-    }
-
-    IpcHandler {
-        target: "snapPreview"
-        function show(x: int, y: int, w: int, h: int, label: string): void { snapOverlay.show(x, y, w, h, label); }
-        function hide(): void { snapOverlay.hide(); }
-        function isOpen(): bool { return snapOverlay.shown; }
-    }
-
-    // Voices: learn several people's voices, who may do what (AI Hub > Voice > Manage voices)
-    VoiceProfiles { id: voiceProfiles }
-
-    // Obuntu's own UI described for agents (qs -p shell.qml ipc call ui describe; merged by computer/perception.py)
-    UiDescribe {
-        roots: [barPanel, notifyCenter, quickPanel, menuOverlay, appGrid, exposeOverlay, clipboardOverlay, formOverlay, sharePicker, dictateHud, osd, aiOverlay,
-                aiHubOverlay, pilotPanel, shortcutsPanel, voiceProfiles]
-        variantRoots: [bars, docks, desks]
-    }
-
-    // Transparent Click-Through Computer Control HUD on every monitor (0 CPU when idle)
-    Variants {
-        model: Quickshell.screens
-        ComputerOverlay {
-            required property var modelData
-            screen: modelData
-            theme: root.theme
-            panelOpen: pilotPanel.open && !!pilotPanel.screen && pilotPanel.screen.name === modelData.name
-        }
+    Timer {
+        interval: root.deferMs
+        running: true
+        onTriggered: later.loading = true
     }
 }
