@@ -194,9 +194,9 @@
       "description": "Obuntu's own picker for every screen-sharing request (browser calls, recorders, remote help): Screens with a live thumbnail of each monitor, Windows with app icon, title and live thumbnail, and Region (drag a rectangle on a monitor's preview, or move and resize it with the arrow keys). It names the app that is asking, has a \"Remember for <app>\" box (whole screens only; remembered apps skip the picker and are listed with Forget buttons in Privacy & security, Screen sharing) and Share / Cancel; fully keyboard-driven (arrows, 1 2 3, Enter, Esc). Thumbnails are captured only while it is open and never saved. With no Obuntu shell running a plain menu lists the screens and windows instead; the Qt picker that ships inside the portal package is never used. obuntu-share-picker. Tested with stand-in windows offscreen and with a stand-in app calling the real ScreenCast portal in the practice VM (screen, window and region choices, a remembered app skipping the picker, Esc, the plain-menu fallback); not yet on real hardware, with several monitors or with a browser.",
       "area": "Desktop",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM (share_picker_e2e), the Obuntu ScreenCast picker handled screen, window, and region choices, Remember/Forget per app, Esc cancel with nothing shared, and the plain-menu fallback."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "~/.config/hypr/xdph.conf configures custom_picker_binary = /usr/local/bin/obuntu-share-picker and obuntu-share-picker list --json reported 3 remembered screen-share entries. Live sharing to an app or second monitor was not started."
     },
     {
       "id": "polkit-prompt",
@@ -2160,9 +2160,9 @@
       "description": "The dock's browser pin and Super+Shift+B follow whatever browser you set as default, even if you change it outside Obuntu.",
       "area": "Desktop",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, switching the default browser updated xdg-settings and the dock's browser slot live (confirmed visually in the dock rect) and restored cleanly."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "~/.config/obuntu/defaults.json matches xdg-settings get default-web-browser and the dock exposes the Browser pin (verified via qs ipc call ui describe). The current default browser was left unchanged."
     },
     {
       "id": "ladybird-choice",
@@ -2220,9 +2220,9 @@
       "description": "Native panel listing every live Hyprland shortcut, grouped and searchable, with keycaps, clashes and pinned AI quick actions (Pilot, AI Hub, voice, threads, screenshot). Change, turn off, reset or add shortcuts; changes go to ~/.config/hypr/obuntu-keys.conf and roll back automatically on a Hyprland config error.",
       "area": "Desktop",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, Super+K listed all 214 live Hyprland binds, searched cleanly, added and edited a user keybind (F9 -> F10) live, and reverted cleanly."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "~/.config/hypr/obuntu-keys.conf is active (written by obuntu-hotkeys) with 226 live Hyprland binds; the panel UI was checked visually on workspace 9 with search, keycaps and Add/Change/Turn off/Reset buttons. Existing user bindings were left untouched in this pass."
     },
     {
       "id": "obuntu-model-datasets",
@@ -2370,9 +2370,9 @@
       "description": "One approval card at a time across Pilot and outside AI agents, each answered with its own code; a card whose requester has gone or whose time ran out disappears. The \"in control\" pill goes idle when its owner exits or an outside agent has been quiet for a while, names the app (\"Claude Code is using the computer\") for MCP agents, and always matches obuntu-computer control. Keys an agent sends (even Escape) never trigger the Esc Esc emergency stop; yours still do.",
       "area": "AI",
       "status": "tested",
-      "tested_on": "2026-12-16",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM: two sessions asking at once got one card each in turn with the right answers; killing a requester removed its card; an agent's pill went idle 6 s after its last action and right after its process was killed; three agent Escape presses did not stop the session while a real Esc Esc did."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "obuntu-computer control take/release updated and cleared status cleanly; taking control with a short-lived PID automatically cleared back to 'Nobody is controlling the computer.' once that process exited. Multi-agent approval cards and emergency-stop keys were not repeated here."
     },
     {
       "id": "computer-access-grants",
