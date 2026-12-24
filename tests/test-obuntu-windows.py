@@ -90,9 +90,18 @@ class ObuntuWindowsTests(unittest.TestCase):
 
     def test_rust_workspace_unit_tests_pass(self) -> None:
         import os
+        import shutil
 
         rust_ws = REPO_ROOT / "rust/obuntu-win"
         env = {k: v for k, v in os.environ.items() if k != "RUSTFLAGS"}
+        cargo_bin = shutil.which("cargo")
+        if cargo_bin:
+            cargo_home = pathlib.Path(cargo_bin).resolve().parents[1]
+            if cargo_home.name == ".cargo":
+                env.setdefault("CARGO_HOME", str(cargo_home))
+                rustup_home = cargo_home.parent / ".rustup"
+                if rustup_home.is_dir():
+                    env.setdefault("RUSTUP_HOME", str(rustup_home))
         res = subprocess.run(
             ["cargo", "test", "--workspace", "--offline"],
             cwd=rust_ws,

@@ -356,13 +356,24 @@ pub fn collect_footprint() -> SystemFootprint {
         .map(|d| d.as_secs())
         .unwrap_or(0);
 
+    let mut os_name = reg_query_sz(
+        r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+        "ProductName",
+    )
+    .unwrap_or_else(|| "Windows".into());
+    if let Some(build_str) = reg_query_sz(
+        r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+        "CurrentBuildNumber",
+    ) {
+        if build_str.parse::<u32>().unwrap_or(0) >= 22000 && os_name.starts_with("Windows 10") {
+            os_name = os_name.replacen("Windows 10", "Windows 11", 1);
+        }
+        os_name = format!("{os_name} (build {build_str})");
+    }
+
     SystemFootprint {
         timestamp_utc: format!("unix:{ts}"),
-        os_name: reg_query_sz(
-            r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion",
-            "ProductName",
-        )
-        .unwrap_or_else(|| "Windows".into()),
+        os_name,
         total_ram_mb: total_mb,
         used_ram_mb: used_mb,
         free_ram_mb: free_mb,
