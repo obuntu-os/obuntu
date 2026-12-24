@@ -8,6 +8,10 @@
 # force the Wayland QPA for Quickshell, and retry before falling back.
 set -euo pipefail
 
+# Hyprland gives what it starts a ticket for the workspace of that moment, and a program passes it on to what it
+# starts: the first app opened from the launcher or dock would appear on the bar's workspace instead of yours.
+unset HL_INITIAL_WORKSPACE_TOKEN XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID
+
 QS_CONFIG="/usr/share/obuntu/quickshell/shell.qml"
 USER_QS_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/quickshell/obuntu/shell.qml"
 [[ -f "$USER_QS_CONFIG" ]] && QS_CONFIG="$USER_QS_CONFIG"
@@ -118,7 +122,10 @@ fi
     started=$(date +%s)
     # Quickshell is Wayland-only: never let a "wayland;xcb" session default
     # silently drop it onto XWayland.
-    QT_QPA_PLATFORM=wayland quickshell -p "$QS_CONFIG" >>"$QS_LOG" 2>&1 &
+    # Qt finds no icon theme by itself here (qt6ct is optional): use the one chosen for apps, or names
+    # such as web-browser and utilities-terminal have no picture in the launcher and dock.
+    icons="$(gsettings get org.gnome.desktop.interface icon-theme 2>/dev/null | tr -d "'")"
+    QS_ICON_THEME="${icons:-Adwaita}" QT_QPA_PLATFORM=wayland quickshell -p "$QS_CONFIG" >>"$QS_LOG" 2>&1 &
     qs_pid=$!
     wait "$qs_pid"
     rc=$?

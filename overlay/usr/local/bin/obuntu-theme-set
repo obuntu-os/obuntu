@@ -708,8 +708,28 @@ class ThemeError(Exception):
 def name_from_url(url: str) -> str:
     base = url.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1]
     base = re.sub(r"\.git$", "", base).lower()
-    base = re.sub(r"^obuntu-theme-|^obuntu-|-theme$|-obuntu$", "", base)
+    base = re.sub(r"^obuntu-theme-|^obuntu-|^omarchy-|-theme$|-obuntu$", "", base)
     return re.sub(r"[^a-z0-9]+", "-", base).strip("-")[:40]
+
+
+def _mix(a: str, b: str, share: float) -> str:
+    """`a` with `share` of `b` mixed in (both #rrggbb)."""
+    return "#" + "".join(f"{round(int(a[i:i + 2], 16) * (1 - share) + int(b[i:i + 2], 16) * share):02x}" for i in (1, 3, 5))
+
+
+def from_terminal_colors(data: dict) -> dict | None:
+    """Most shared desktop themes (Omarchy's, for one) keep a flat colors.toml: background, foreground and the
+    terminal's color0-color15. Returns Obuntu's eleven colours for such a file, else None."""
+    def hexed(*keys: str) -> str:
+        return next((data[k].lower() for k in keys if isinstance(data.get(k), str) and HEX_RE.match(data[k])), "")
+    bg, fg = hexed("background"), hexed("foreground")
+    ansi = {name: hexed(f"color{n}", name) for name, n in (("red", 1), ("green", 2), ("yellow", 3), ("blue", 4), ("magenta", 5), ("cyan", 6))}
+    if not (bg and fg and all(ansi.values())):
+        return None
+    muted = hexed("muted", "color8")
+    return {"bg": bg, "surface": _mix(bg, fg, 0.10), "fg": fg, "muted": muted if muted and muted != bg else _mix(bg, fg, 0.55),
+            "accent": hexed("accent") or ansi["blue"], "accent2": ansi["magenta"], "border": _mix(bg, fg, 0.24),
+            "red": ansi["red"], "green": ansi["green"], "yellow": ansi["yellow"], "cyan": ansi["cyan"]}
 
 
 def validate_colors(path: pathlib.Path) -> dict:
@@ -719,7 +739,10 @@ def validate_colors(path: pathlib.Path) -> dict:
         raise ThemeError(f"colors.toml isn't valid TOML: {e}")
     cols = data.get("colors")
     if not isinstance(cols, dict):
-        raise ThemeError("colors.toml needs a [colors] table (see any theme in /usr/share/obuntu/themes).")
+        cols = from_terminal_colors(data)
+    if not isinstance(cols, dict):
+        raise ThemeError("colors.toml needs either a [colors] table (see any theme in /usr/share/obuntu/themes) "
+                         "or background, foreground and color1 to color6.")
     missing = [k for k in REQUIRED_COLORS if k not in cols]
     if missing:
         raise ThemeError("colors.toml is missing: " + ", ".join(missing))
@@ -775,7 +798,7 @@ def install_theme(url: str, name: str = "", force: bool = False) -> str:
         # Copy only data we understand (colours, theme info, images), never scripts
         stage = pathlib.Path(tmp) / "stage"
         stage.mkdir()
-        shutil.copyfile(repo / "colors.toml", stage / "colors.toml")
+        (stage / "colors.toml").write_text("[colors]\n" + "".join(f"{k} = {json.dumps(cols[k])}\n" for k in REQUIRED_COLORS))
         (stage / "theme.toml").write_text("\n".join(lines) + "\n")
         (stage / "source").write_text(url + "\n")
         limit = 40 * 1024 * 1024
@@ -793,6 +816,8 @@ def install_theme(url: str, name: str = "", force: bool = False) -> str:
                     (stage / "backgrounds").mkdir(exist_ok=True)
                     for p in imgs:
                         shutil.copyfile(p, stage / "backgrounds" / re.sub(r"[^\w.-]", "_", p.name))
+                    if not list(stage.glob("wallpaper.*")):       # no picture of its own: the first one is the theme's
+                        shutil.copyfile(imgs[0], stage / f"wallpaper{imgs[0].suffix.lower()}")
         USER_THEMES_DIR.mkdir(parents=True, exist_ok=True)
         if dest.exists():
             shutil.rmtree(dest)
@@ -820,9 +845,8 @@ def form(*args: str) -> int:
 
 def install_gui():
     spec = {"title": "Install a theme", "icon": "󰏘", "ok": "Install",
-            "text": "Paste the Git address of an Obuntu theme. It needs a colors.toml with "
-                    "bg, surface, fg, muted, accent, accent2, border, red, green, yellow and cyan "
-                    "(like the themes in /usr/share/obuntu/themes). Only colours and images are copied.",
+            "text": "Paste the Git address of a theme: one made for Obuntu, or an Omarchy theme with a "
+                    "colors.toml. Only its colours and images are copied, never scripts.",
             "fields": [{"id": "url", "type": "text", "label": "Git address",
                         "placeholder": "https://github.com/someone/obuntu-theme-name"}]}
     r = subprocess.run(["obuntu-form", "--get", "url", json.dumps(spec)], capture_output=True, text=True)

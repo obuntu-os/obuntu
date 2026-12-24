@@ -24,6 +24,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import time
 from typing import Any
 
@@ -205,37 +206,100 @@ def retry_target(g: Grounding, say: str, detail: str) -> tuple[UIElement, tuple[
     if not want:
         return None
     first = g.el or g.hit
-    if first is not None and want & _words(first.name):
-        return None   # the model's caption names what was already clicked: nothing better nearby
+    first_score = len(want & _words(first.name)) if first is not None else 0
+    best: UIElement | None = None
+    best_score = first_score
     for e in g.alternates:
-        if e is not first and want & _words(e.name):
-            return e, (e.rect.cx, e.rect.cy), "named"
+        if e is first:
+            continue
+        sc = len(want & _words(e.name))
+        if sc > best_score:
+            best, best_score = e, sc
+    if best is not None:
+        return best, (best.rect.cx, best.rect.cy), "named"
     return None
 
 
-_TYPE_STOP = frozenset({"type", "typing", "types", "enter", "entering", "write", "writing", "text", "input", "message"})
+_TYPE_STOP = frozenset({"type", "typing", "types", "enter", "entering", "write", "writing", "text", "input", "into", "field", "box",
+                        "submitting", "submit", "filling", "fill", "the", "for", "and"})
+_URLISH = re.compile(r"^\s*(https?://|www\.|localhost\b|[\w-]+(\.[\w-]+)+(/|:|\s*$))", re.I)
 
 
-def type_focus_target(state: ScreenState, say: str) -> UIElement | None:
-    """A `type` with no position while no text field has the keyboard: the field it most likely meant, else None.
-    Measured in the Gym (train, tree on): a chat message typed 13 times went nowhere because nothing was focused.
-    Only accessibility-tree / CDP fields, never a password field, and only when it is unambiguous: the one
-    whose name shares a word with the model's caption, or the only text field in the window."""
+def type_focus_mode(policy: dict[str, Any] | None = None) -> bool:
+    """Check that a `type` with no position has a field to go into: OBUNTU_PILOT_TYPE_FOCUS=1/0, else policy
+    `computer.type_focus`, else on whenever click grounding is on."""
+    env = (os.environ.get("OBUNTU_PILOT_TYPE_FOCUS") or "").strip()
+    if env in ("0", "1"):
+        return env == "1"
+    v = ((policy or {}).get("computer") or {}).get("type_focus")
+    return bool(v) if isinstance(v, bool) else mode(policy) != "off"
+
+
+def _focused_page(state: ScreenState) -> UIElement | None:
+    return next((e for e in state.elements if e.focused and e.source in TREE_SOURCES
+                 and (e.role or "").lower().startswith("document")), None)
+
+
+def _type_fields(state: ScreenState, text: str = "") -> list[UIElement]:
+    """The text fields a `type` with no position could mean. In a web page only the page's fields count, not the
+    browser's own bars, unless the text is an address."""
     tree = [e for e in state.elements if e.source in TREE_SOURCES]
-    if any(e.focused and e.editable for e in tree):
-        return None
     win = _win_rect(state)
+    docs = [e for e in tree if (e.role or "").lower().startswith("document")]
     cands = [e for e in tree if e.editable and not e.sensitive and target_ok(e, win) and _in_rect(e.rect, win)
-             and not (e.role or "").lower().startswith("document")]
-    if not cands:
+             and not any(e is d for d in docs)]
+    page = _focused_page(state) or max(docs, key=lambda d: d.rect.w * d.rect.h, default=None)
+    if page is not None and not _URLISH.match(text or ""):
+        cands = [e for e in cands if _in_rect(e.rect, page.rect)]
+    return cands
+
+
+def unfocused_fields(state: ScreenState, text: str = "") -> list[UIElement]:
+    """_type_fields when none of the window's fields has the keyboard, else []."""
+    if any(e.focused and e.editable for e in state.elements if e.source in TREE_SOURCES):
+        return []
+    return _type_fields(state, text)
+
+
+def type_focus_target(state: ScreenState, say: str, text: str = "", *, insist: bool = False) -> UIElement | None:
+    """The field a `type` with no position clearly means, when that is not the one with the keyboard; else None.
+
+    The field whose name shares the most words with the model's caption ("Typing the date into Date" while Title has the
+    keyboard moves to Date; a date's Month, Day and Year parts count as one field, entered at the first). With no field
+    focused, also the only field there is. `insist`: the model was told that nothing was typed and asked again, so take
+    the first empty field in reading order."""
+    fields = _type_fields(state, text)
+    if not fields:
         return None
-    want = _words(say) - _TYPE_STOP
-    score = {id(e): len(want & (_words(e.name) - _TYPE_STOP)) for e in cands}
+    focused = next((e for e in state.elements if e.focused and e.editable and e.source in TREE_SOURCES), None)
+    if focused is not None and focused.sensitive:
+        return None
+    want = _words(say) - _TYPE_STOP - _words(text)     # words of the typed text say nothing about the field
+    score = {id(e): len(want & _words(e.name)) for e in fields}
     best = max(score.values())
-    top = [e for e in cands if score[id(e)] == best]
-    if best > 0 and len(top) == 1:
-        return top[0]
-    return cands[0] if len(cands) == 1 else None
+    top = sorted((e for e in fields if score[id(e)] == best), key=lambda e: (e.rect.y // 24, e.rect.x))
+    if best > 0:
+        row = all(abs(e.rect.cy - top[0].rect.cy) <= 12 and len(want & _words(e.name)) == best for e in top)
+        if any(e is focused for e in top):
+            return None                                # already in (a part of) the field it names
+        if len(top) == 1 or (row and all((e.role or "").lower() in ("number", "spinbutton", "spin button") for e in top)):
+            return top[0]
+        return None
+    if focused is not None:
+        return None
+    if len(fields) == 1:
+        return fields[0]
+    return next((e for e in top if not e.value), None) if insist else None
+
+
+def not_typed_note(state: ScreenState, text: str = "") -> str:
+    """What the model is told instead of "typed N chars" when a web page, and none of its fields, has the keyboard.
+    "" = go ahead and type. Only web pages: elsewhere typing with a list focused can be meant (type to find a file)."""
+    fields = unfocused_fields(state, text) if _focused_page(state) is not None else []
+    if not fields:
+        return ""
+    names = ", ".join(f"'{(e.name or e.role)[:24]}'" for e in fields[:5])
+    return f"Nothing was typed: no text field has the keyboard. Click the field first, then type. Fields here: {names}"
 
 
 def element_log(e: UIElement | None) -> dict[str, Any] | None:
