@@ -20,7 +20,7 @@ set -euo pipefail
 REPO_URL="https://github.com/obuntu-os/obuntu/releases/download"
 # name|release tag|file|sha256
 MODELS=(
-  "s1|model-s1-v3.1|obuntu-model-s1-v3.1.tar.gz|c12784ca7f5719d381b8065d5990b1b7febe8887363d5eab22984225578813c1"
+  "s1|model-s1-v4|obuntu-model-s1-v4.tar.gz|ee90774d0d6783fa1ea8b1fe37d8a58bb1378e08f9369a60990cb3498a25f659"
   "vision|model-vision-v1|obuntu-model-vision-v1.tar.gz|0f0f18de3a2b24f9e9312b7c1cc6b815ea883dd5a1c8c9de37e03f8eb68b6e71"
   "speaker|model-speaker-v1|obuntu-model-speaker-v1.tar.gz|ddb6be803e4a972fbc511da0d514a9c5828c6552ec8a0fad6f66b7feb92b6545"
 )
