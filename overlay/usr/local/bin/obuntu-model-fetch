@@ -7,6 +7,7 @@
 #   obuntu-model-fetch turn                       install end-of-turn detection for Obuntu Voice (11 MB: Silero VAD, MIT;
 #                                                 Smart Turn v3.2, BSD-2-Clause), fetched from the upstream projects
 #   obuntu-model-fetch vision                     install the screen detector + text reader (9 MB, MIT; alias: screen)
+#   obuntu-model-fetch verifier                   install the post-action step/goal verifier (5 KB JSON, MIT)
 #   obuntu-model-fetch pilot  --from-local PATH   install Obuntu Pilot Actor GGUF + mmproj (& optional S2 planner)
 #   obuntu-model-fetch <model> --from-local PATH  install any model offline from a directory or .tar.gz bundle
 #   obuntu-model-fetch <model> --remove           remove an installed model
@@ -22,6 +23,7 @@ REPO_URL="https://github.com/obuntu-os/obuntu/releases/download"
 MODELS=(
   "s1|model-s1-v4|obuntu-model-s1-v4.tar.gz|ee90774d0d6783fa1ea8b1fe37d8a58bb1378e08f9369a60990cb3498a25f659"
   "vision|model-vision-v1|obuntu-model-vision-v1.tar.gz|0f0f18de3a2b24f9e9312b7c1cc6b815ea883dd5a1c8c9de37e03f8eb68b6e71"
+  "verifier|model-verifier-v2|obuntu-model-verifier-v2.tar.gz|85f2692a6cd4d593ca72050730140125109bf0fe80cecdf56d4d403b3e3a5cba"
   "speaker|model-speaker-v1|obuntu-model-speaker-v1.tar.gz|ddb6be803e4a972fbc511da0d514a9c5828c6552ec8a0fad6f66b7feb92b6545"
 )
 
@@ -49,7 +51,7 @@ dest_root() {
 
 canon_model() {
   case "${1:-}" in
-    s1|speaker|turn|pilot) echo "$1" ;;
+    s1|speaker|turn|verifier|pilot) echo "$1" ;;
     vision|screen) echo "vision" ;;
     *) return 1 ;;
   esac
@@ -106,6 +108,8 @@ post_install_hint() {
     echo "Obuntu Voice now waits through pauses mid-sentence and answers fast when you are done."
   elif [[ "${name}" == "vision" ]]; then
     echo "Obuntu Screen Vision (detector + OCR) is ready: check with  obuntu-computer vision status"
+  elif [[ "${name}" == "verifier" ]]; then
+    echo "Obuntu Pilot Verifier v2 is ready in ${root}/${subdir}"
   elif [[ "${name}" == "pilot" ]]; then
     echo "Obuntu Pilot local model is ready: check with  obuntu-computer pilot-model status"
   fi
@@ -292,7 +296,7 @@ cmd_list() {
   local sroot uroot name sub label found d alt out="" line
   sroot="$(sys_root)"
   uroot="$(user_root)"
-  for name in s1 speaker turn vision pilot; do
+  for name in s1 speaker turn vision verifier pilot; do
     sub="$(model_subdir "${name}")"
     label="$(model_label "${name}")"
     found=0
@@ -317,7 +321,7 @@ cmd_list() {
       out+="${line}"
     fi
   done
-  printf -v line 'available: s1 speaker turn vision (screen) pilot\n'
+  printf -v line 'available: s1 speaker turn vision (screen) verifier pilot\n'
   out+="${line}"
   printf '%s' "${out}" || true
 }
