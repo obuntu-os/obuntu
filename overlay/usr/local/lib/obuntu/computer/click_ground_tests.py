@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 _TMP = tempfile.mkdtemp(prefix="obuntu-click-ground-tests-")
 atexit.register(shutil.rmtree, _TMP, True)
@@ -250,6 +251,40 @@ class LoopTests(unittest.TestCase):
         self.assertIsNone(CG.type_focus_target(screen(pw), "Typing password"))
         self.assertEqual(CG.type_focus_target(screen([two[1].__class__(**{**two[1].__dict__, "focused": False})]),
                                               "Typing Alice").id, "b")   # the only field
+
+    @staticmethod
+    def _page(*fields, focused="document"):
+        bar = el("e1", "Address and search bar", 400, 40, 900, 30, role="textbox", editable=True)
+        doc = el("e2", "Calendar", 10, 110, 1900, 900, role="document web")
+        doc.focused = focused == "document"
+        return [bar, doc, *fields]
+
+    def test_type_focus_ignores_the_browsers_own_bar(self):
+        msg = el("m1", "Message Nina", 600, 650, 400, 30, role="textbox", editable=True)
+        st = screen(self._page(msg), "brave-browser")
+        self.assertEqual(CG.type_focus_target(st, "Typing message").id, "m1")
+        self.assertEqual(CG.type_focus_target(st, "Typing REF107484", "REF107484").id, "m1")   # the page's only field
+        self.assertEqual(CG.type_focus_target(st, "Typing the address", "example.com/page").id, "e1")
+
+    def test_typing_into_nothing_is_reported_instead_of_done(self):
+        f = [el("t", "Title", 600, 500, 300, 30, role="textbox", editable=True),
+             el("l", "Location", 600, 600, 300, 30, role="textbox", editable=True)]
+        typing = [{"content": [tool("t1", "type", {"text": "Dentist"})], "stop_reason": "tool_use"}, END]
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_PILOT_TYPE_FOCUS": "1"}):
+            st = screen(self._page(*f), "brave-browser")
+            res, act, _rows = run_loop(st, typing, "off")
+            self.assertEqual([c for c in act.calls if c[0] == "type_text"], [])
+            self.assertIn("'Title', 'Location'", CG.not_typed_note(st, "Dentist"))
+            step = json.loads((PL.TASKS_DIR / res["task_id"] / "steps.jsonl").read_text().splitlines()[0])
+            self.assertEqual((step["ok"], step["detail"]), (False, "not typed: no field has the keyboard"))
+            f[0].focused = True     # a focused field: type as always
+            _res, act, _rows = run_loop(screen(self._page(*f, focused="")), typing, "off")
+            self.assertEqual(act.calls[0][0], "type_text")
+        # not a web page (type to find in a list), and the switch off: type as always
+        f[0].focused = False
+        self.assertEqual(CG.not_typed_note(screen(f)), "")
+        _res, act, _rows = run_loop(screen(self._page(*f), "brave-browser"), typing, "off")
+        self.assertEqual(act.calls[0][0], "type_text")
 
     def test_snap_moves_a_near_miss_onto_the_element(self):
         res, act, rows = run_loop(screen(TOOLBAR), [{"content": [tool("t1", "left_click", {"coordinate": [515, 136]})],

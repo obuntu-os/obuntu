@@ -625,6 +625,7 @@ def run_native_task(
     session = be.start(f"{goal}\n\n{_ctx}" if _ctx else goal)
     pending_verify: dict[str, Any] | None = None
     ground_mode = CG.mode(policy)
+    type_focus = CG.type_focus_mode(policy)
     click_check: dict[str, Any] | None = None   # last turn's pointer click, judged once the new screen is captured
     first_view: dict[str, Any] | None = None   # the task's first screen, for the optional learned verifier layer
     from . import verifier
@@ -954,7 +955,7 @@ def run_native_task(
                     emit({"step": step, "backend": res.label, "action": act.to_agent_action()})
                     outcome, stop_all = _run_one(act, state, be, actuator, hud, monitor, task, step, steps_limit,
                                                  confirm_enabled, dry_run, background, redact, res.label,
-                                                 ground_mode=ground_mode, clicks=turn_clicks)
+                                                 ground_mode=ground_mode, type_focus=type_focus, clicks=turn_clicks)
                     if outcome.detail.startswith("HANDOFF:"):
                         why = outcome.detail[len("HANDOFF:"):].strip()
                         hand_off("sign_in", why, step)
@@ -1237,7 +1238,7 @@ def _find_el(state: ScreenState, el_id: str) -> UIElement | None:
 
 def _run_one(act: PilotAction, state: ScreenState, be: PilotProvider, actuator: Any, hud: Any, monitor: Any,
              task: TaskRecorder, step: int, steps_limit: int, confirm_enabled: bool, dry_run: bool,
-             background: bool, redact: bool, label: str, ground_mode: str = "off",
+             background: bool, redact: bool, label: str, ground_mode: str = "off", type_focus: bool = False,
              clicks: list[dict[str, Any]] | None = None) -> tuple[ActionOutcome, bool]:
     """Safety gate + execution for one action. Returns (outcome, stop_everything).
 
@@ -1258,11 +1259,16 @@ def _run_one(act: PilotAction, state: ScreenState, be: PilotProvider, actuator: 
     if g is not None and g.el is not None:
         target_el = g.el
     focus_field = None
-    if act.kind == "type" and act.x is None and ground_mode != "off" and not background:
+    if act.kind == "type" and act.x is None and type_focus and not background:
+        note = ""
         try:
-            focus_field = CG.type_focus_target(state, act.caption())
+            focus_field = CG.type_focus_target(state, act.caption(), act.text)
+            note = "" if focus_field is not None else CG.not_typed_note(state, act.text)
         except Exception:
             focus_field = None
+        if note:    # typing now would go nowhere, and "typed N chars" would tell the model it worked
+            task.step(act.caption(), act.kind, ok=False, detail="not typed: no field has the keyboard")
+            return ActionOutcome(act.call_id, ok=False, detail=note), False
         if focus_field is not None:
             target_el = focus_field     # the safety check sees the field the text goes into
     dest_el = element_at(state, act.x2, act.y2) if act.kind == "drag" else None
