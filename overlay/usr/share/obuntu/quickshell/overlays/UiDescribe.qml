@@ -1,5 +1,6 @@
 import Quickshell
 import Quickshell.Io
+import Quickshell.Wayland   // without it w.WlrLayershell is undefined below: every window was "quickshell"
 import QtQuick
 
 // Obuntu's own UI, described for agents: `qs -p shell.qml ipc call ui describe` returns JSON listing every
@@ -99,6 +100,8 @@ Scope {
             let took = false;
             const extra = {};
             if (it.checked !== undefined && typeof it.checked === "boolean") extra.checked = it.checked;
+            // what an agent reads instead of the accessible name, where that holds something personal (Wi-Fi name)
+            if (typeof it.uiName === "string" && it.uiName) name = it.uiName;
             // a row's current state (launcher toggles: "On" / "Off"), set by the item as uiState
             if (typeof it.uiState === "string" && it.uiState.trim()) extra.state = ui.clean(it.uiState).slice(0, 40);
             // focused = this control gets the next key press: it has focus AND its layer holds the keyboard

@@ -2260,9 +2260,9 @@ FloatingWindow {
                             Layout.fillWidth: true
                             spacing: 0
                             Text { text: "Speak the replies"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
-                            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Answers are read aloud with a voice made on this computer, starting while the answer is still being written. Needs the voice (132 MB). Experimental: slow on a busy processor."; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
+                            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Answers are read aloud with a voice made on this computer, starting while the answer is still being written. Needs the voice (162 MB). Experimental."; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
                         }
-                        ObButton { implicitHeight: 26; kind: "ghost"; text: "Get the voice"; onClicked: hub.voiceCmd(["obuntu-voice-models", "download", "kokoro-v1.0-int8"], "Downloading the voice…") }
+                        ObButton { implicitHeight: 26; kind: "ghost"; text: "Get the voice"; onClicked: hub.voiceCmd(["obuntu-voice-models", "download", "pokka-mini-q8"], "Downloading the voice…") }
                     }
                     Flow {
                         visible: voiceView.sOk && !!hub.vs(["speak_replies"], false)

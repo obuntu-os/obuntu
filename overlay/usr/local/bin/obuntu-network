@@ -675,8 +675,11 @@ def dns_props(c: dict, preset: str, servers: list[str] | None = None, tls: bool 
               ipv6_disabled: bool | None = None) -> list[tuple[str, str]]:
     """preset: auto|cloudflare|quad9|google|custom. tls None = leave DNS-over-TLS as is
     (but 'auto' always resets it to the system default)."""
+    now = conn_props(c["uuid"])
     if ipv6_disabled is None:
-        ipv6_disabled = ipv6_off(conn_props(c["uuid"]))
+        ipv6_disabled = ipv6_off(now)
+    # NetworkManager also refuses IPv6 DNS servers while IPv6 is link-local only, and then saves nothing at all
+    ipv6_disabled = ipv6_disabled or now.get("ipv6.method") == "link-local"
     if preset == "auto":
         props = [("ipv4.dns", ""), ("ipv4.ignore-auto-dns", "no"), ("connection.dns-over-tls", "default")]
         if not ipv6_disabled:

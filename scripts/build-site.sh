@@ -5,14 +5,14 @@
 #
 # OUT_DIR/index.html          the landing page (site/index.html)
 # OUT_DIR/try/index.html      the full-page desktop (site/try/index.html)
-# OUT_DIR/try/obuntu-desktop.ext4
+# OUT_DIR/try/obuntu-desktop.erofs
 #                             Ubuntu 26.04.1 arm64 + the Obuntu desktop and CLI
 #                             (DESKTOP=1 site/try/build-image.sh). The landing
 #                             page terminal and the desktop share this one image;
 #                             the browser fetches only the blocks it reads.
 # OUT_DIR/try/vendor/...      unkernel (Linux on WebAssembly) and xterm.js, pinned from npm
 #
-# SKIP_IMAGE=1 reuses build/try/obuntu-desktop.ext4 when it exists.
+# SKIP_IMAGE=1 reuses build/try/obuntu-desktop.erofs when it exists.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -33,7 +33,7 @@ cp "$ROOT_DIR/site/index.html" "$ROOT_DIR/site/style.css" "$ROOT_DIR/site/theme.
   "$ROOT_DIR/site/robots.txt" "$ROOT_DIR/site/googleabf537489c67afd3.html" "$ROOT_DIR/site/sitemap.xml" "$ROOT_DIR/site/site.webmanifest" \
   "$ROOT_DIR"/site/obuntu-logo.svg "$ROOT_DIR"/site/obuntu-logo-512.png \
   "$ROOT_DIR"/site/obuntu-wordmark-light.svg "$ROOT_DIR"/site/obuntu-wordmark-dark.svg "$OUT/"
-for sub in desktop security enterprise download share status ai cinematic hyprland-on-ubuntu img fonts; do
+for sub in desktop security enterprise download share status ai about hyprland-on-ubuntu img fonts; do
   if [ -d "$ROOT_DIR/site/$sub" ]; then
     rm -rf "$OUT/$sub" && cp -a "$ROOT_DIR/site/$sub" "$OUT/$sub"
   fi
@@ -69,9 +69,9 @@ rm -rf "$OUT/try/vendor/xterm" && mkdir -p "$OUT/try/vendor/xterm"
 cp "$xt/lib/xterm.mjs" "$xt/css/xterm.css" "$fit/lib/addon-fit.mjs" "$OUT/try/vendor/xterm/"
 cp "$xt/LICENSE" "$OUT/try/vendor/xterm/LICENSE"
 
-if [ "${SKIP_IMAGE:-0}" != 1 ] || [ ! -f "$ROOT_DIR/build/try/obuntu-desktop.ext4" ]; then
+if [ "${SKIP_IMAGE:-0}" != 1 ] || [ ! -f "$ROOT_DIR/build/try/obuntu-desktop.erofs" ]; then
   DESKTOP=1 "$ROOT_DIR/site/try/build-image.sh"
 fi
-rm -f "$OUT/try/obuntu.ext4"
-cp "$ROOT_DIR/build/try/obuntu-desktop.ext4" "$OUT/try/obuntu-desktop.ext4"
+rm -f "$OUT/try/obuntu.erofs"
+cp "$ROOT_DIR/build/try/obuntu-desktop.erofs" "$OUT/try/obuntu-desktop.erofs"
 du -sh "$OUT"
