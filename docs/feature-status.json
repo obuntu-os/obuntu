@@ -2535,10 +2535,10 @@
       "verified": "Verified live on Dell Precision 7680 (PR #126) alongside unit tests covering Terminal=true launch in Ghostty and native Quickshell (Recommended) app install prompts for unhandled types."
     },
     {
-      "id": "hardware-check",
-      "name": "Check my hardware",
-      "description": "Super+Space, Check my hardware: shows in a few seconds which parts of this computer work (graphics, Wi-Fi, sound, camera, sleep and more) and asks what only you can tell. Changes nothing. If you like, share the result on the public hardware page; you see everything that is shared first, and names, serial numbers and networks are never in it.",
-      "area": "System",
+      "id": "tailscale-multi-simultaneous",
+      "name": "Multiple Tailscale accounts connected at once",
+      "description": "Connect two or more Tailscale accounts at the same time, each kept completely separate via isolated unprivileged userspace-networking daemons (obuntu-tailscale-profile@<name>.service) with dedicated sockets and loopback SOCKS5/HTTP proxies (obuntu-tailscale multi).",
+      "area": "Networking",
       "status": "experimental"
     },
     {
@@ -2587,6 +2587,13 @@
       "tested_on": "2026-12-18",
       "hardware": "precision-7680",
       "verified": "Verified live on Dell Precision 7680 (PR #135) alongside unit tests and obuntu-mcp --self-test --computer (9 read-only + 22 gated computer-control tools) covering Co-Pilot mouse-free MCP mode, Pause/Resume HUD, and deliberate mouse-yank override."
+    },
+    {
+      "id": "hardware-check",
+      "name": "Check my hardware",
+      "description": "Super+Space, Check my hardware: shows in a few seconds which parts of this computer work (graphics, Wi-Fi, sound, camera, sleep and more) and asks what only you can tell. Changes nothing. If you like, share the result on the public hardware page; you see everything that is shared first, and names, serial numbers and networks are never in it.",
+      "area": "System",
+      "status": "experimental"
     },
     {
       "id": "qualys-on-demand",
