@@ -456,3 +456,10 @@ pub fn emit_crash_diagnostics(
     }
     eprintln!("[obuntu-diag] ==========================================");
 }
+
+/// The name a system library has for the function that begins at an address.
+pub(crate) fn host_symbol(f: usize) -> Option<String> {
+    let h = crate::abi_host::HostDlInfo::at(f as *const _)?;
+    // SAFETY: the library's own text.
+    (!h.sname.is_null() && h.saddr as usize == f).then(|| unsafe { std::ffi::CStr::from_ptr(h.sname) }.to_string_lossy().into_owned())
+}

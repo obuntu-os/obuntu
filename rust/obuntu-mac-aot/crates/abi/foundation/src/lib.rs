@@ -4,9 +4,32 @@
 pub mod collections;
 pub mod collections_ext;
 pub mod charset;
+mod cf_api;
+mod cf_http;
+mod cf_message_port;
+mod cf_more;
+mod cf_region;
+mod cf_strings;
+mod login_items;
+mod collections_more;
+mod common_calls;
+mod ports;
+mod run_loops;
+mod archiver;
+mod entries;
+mod transformers;
+pub mod defaults;
+mod strings_more;
+pub mod kvc;
+mod cf_socket;
+mod encodings;
+mod string_search;
+pub mod toll_free;
 pub mod attributed;
 mod process;
 mod progress;
+pub mod proxies;
+mod reach;
 pub mod undo;
 mod url_cache;
 pub mod extras;
@@ -21,9 +44,11 @@ mod formatters;
 pub mod regex;
 pub mod geometry;
 pub mod http_client;
+pub mod item_provider;
 pub mod json;
 pub mod locks;
 pub mod net_archive;
+pub mod notifications;
 pub mod nsobject_ext;
 pub mod operation;
 pub mod payload;
@@ -32,18 +57,22 @@ mod property_list;
 pub mod props;
 pub mod services;
 pub mod string_constants;
+pub mod streams;
 pub mod strings;
 pub mod strings_ext;
 pub mod system;
 pub mod url_components;
 pub mod url;
 pub mod files;
+mod folders;
 pub mod url_date;
 pub mod url_session;
 pub mod user_activity;
+pub mod uttypes;
 mod boxed;
 pub mod values;
 pub mod support;
+mod op_queue;
 mod variadics;
 
 use std::collections::HashMap;
@@ -55,11 +84,17 @@ static FOUNDATION_INIT: OnceLock<()> = OnceLock::new();
 /// Safe to call multiple times (idempotent).
 pub fn init_foundation_classes() {
     FOUNDATION_INIT.get_or_init(|| {
+        let (cf_base, cf_ext) = obuntu_abi_darwin::sysctl::cf_isa_addrs();
+        obuntu_abi_objc::runtime::register_cf_isa(cf_base, cf_ext);
+        obuntu_abi_objc::runtime::register_cf_const_str_isa(
+            obuntu_abi_darwin::cf_extra::cf_const_string_isa_addr(),
+        );
         obuntu_abi_darwin::sysctl::set_object_counting(obuntu_abi_darwin::sysctl::ObjectCounting {
             is_object: |o| obuntu_abi_objc::runtime::is_objc_object(o),
             retain: obuntu_abi_objc::dispatch::objc_retain,
             release: obuntu_abi_objc::dispatch::objc_release,
         });
+        toll_free::register();
         strings::register_string_classes();
         collections::register_collection_classes();
         system::register_system_classes();
@@ -74,11 +109,17 @@ pub fn init_foundation_classes() {
         process::register();
         progress::register();
         undo::register();
+        streams::init();
+        cf_more::init();
+        login_items::register();
+        run_loops::register();
+        ports::register();
         url_cache::register();
         locks::register_lock_classes();
         url_components::register_url_components_classes();
         collections_ext::register();
         strings_ext::register();
+        string_search::register();
         operation::register();
         nsobject_ext::register();
         user_activity::register();
@@ -90,6 +131,17 @@ pub fn init_foundation_classes() {
         property_list::register();
         predicate::register();
         files::register();
+        common_calls::register();
+        folders::register();
+        archiver::register();
+        strings_more::register();
+        collections_more::register();
+        kvc::register();
+        obuntu_abi_darwin::oslog::set_describe(|o| support::pooled(|| support::string(support::send(o, "description", &[])).unwrap_or_default()));
+        transformers::register();
+        uttypes::register();
+        notifications::register();
+        item_provider::register();
     });
 }
 
@@ -227,8 +279,141 @@ extern "C" fn foundation_uncaught_exception(exc: *mut std::ffi::c_void) {
     }
 }
 
+/// Apple Foundation `NSGetSizeAndAlignment(const char *typePtr, NSUInteger *sizep, NSUInteger *alignp)`.
+/// Parses one Objective-C `@encode` type encoding, stores its 64-bit Darwin LP64 size and
+/// alignment into `sizep`/`alignp` (when non-null), and returns a pointer just past it.
+pub extern "C" fn ns_get_size_and_alignment(
+    type_ptr: *const std::ffi::c_char,
+    sizep: *mut usize,
+    alignp: *mut usize,
+) -> *const std::ffi::c_char {
+    if type_ptr.is_null() {
+        return type_ptr;
+    }
+    unsafe fn parse_one(mut p: *const u8) -> (*const u8, usize, usize) {
+        unsafe {
+            // Skip ObjC method/type qualifiers (`r`, `n`, `N`, `o`, `O`, `R`, `V`, `A`).
+            while matches!(*p, b'r' | b'n' | b'N' | b'o' | b'O' | b'R' | b'V' | b'A') {
+            p = p.add(1);
+        }
+        match *p {
+            0 => (p, 0, 1),
+            b'v' => (p.add(1), 0, 1),
+            b'c' | b'C' | b'B' => (p.add(1), 1, 1),
+            b's' | b'S' => (p.add(1), 2, 2),
+            b'i' | b'I' | b'f' => (p.add(1), 4, 4),
+            b'l' | b'L' | b'q' | b'Q' | b'd' | b'*' | b':' | b'#' => (p.add(1), 8, 8),
+            b'@' => {
+                p = p.add(1);
+                if *p == b'?' {
+                    p = p.add(1);
+                } else if *p == b'"' {
+                    p = p.add(1);
+                    while *p != 0 && *p != b'"' {
+                        p = p.add(1);
+                    }
+                    if *p == b'"' {
+                        p = p.add(1);
+                    }
+                }
+                (p, 8, 8)
+            }
+            b'^' => {
+                let (next, _, _) = parse_one(p.add(1));
+                (next, 8, 8)
+            }
+            b'[' => {
+                p = p.add(1);
+                let mut count = 0usize;
+                while (*p).is_ascii_digit() {
+                    count = count.saturating_mul(10).saturating_add((*p - b'0') as usize);
+                    p = p.add(1);
+                }
+                let (mut next, elem_sz, elem_align) = parse_one(p);
+                if *next == b']' {
+                    next = next.add(1);
+                }
+                let align = elem_align.max(1);
+                let stride = (elem_sz + align - 1) & !(align - 1);
+                (next, stride.saturating_mul(count), align)
+            }
+            b'{' | b'(' => {
+                let is_union = *p == b'(';
+                let close = if is_union { b')' } else { b'}' };
+                p = p.add(1);
+                while *p != 0 && *p != b'=' && *p != close {
+                    p = p.add(1);
+                }
+                if *p != b'=' {
+                    if *p == close {
+                        p = p.add(1);
+                    }
+                    return (p, 0, 1);
+                }
+                p = p.add(1);
+                let mut size = 0usize;
+                let mut max_align = 1usize;
+                while *p != 0 && *p != close {
+                    if *p == b'"' {
+                        p = p.add(1);
+                        while *p != 0 && *p != b'"' {
+                            p = p.add(1);
+                        }
+                        if *p == b'"' {
+                            p = p.add(1);
+                        }
+                        continue;
+                    }
+                    let (next, fsz, falign) = parse_one(p);
+                    if next == p {
+                        break;
+                    }
+                    let fa = falign.max(1);
+                    max_align = max_align.max(fa);
+                    if is_union {
+                        size = size.max(fsz);
+                    } else {
+                        size = ((size + fa - 1) & !(fa - 1)).saturating_add(fsz);
+                    }
+                    p = next;
+                }
+                if *p == close {
+                    p = p.add(1);
+                }
+                size = (size + max_align - 1) & !(max_align - 1);
+                (p, size, max_align)
+            }
+            b'b' => {
+                p = p.add(1);
+                let mut bits = 0usize;
+                while (*p).is_ascii_digit() {
+                    bits = bits.saturating_mul(10).saturating_add((*p - b'0') as usize);
+                    p = p.add(1);
+                }
+                (p, bits.div_ceil(8).max(1), 1)
+            }
+            _ => (p.add(1), 8, 8),
+        }
+        }
+    }
+    let (next, size, align) = unsafe { parse_one(type_ptr as *const u8) };
+    if !sizep.is_null() {
+        unsafe { *sizep = size; }
+    }
+    if !alignp.is_null() {
+        unsafe { *alignp = align; }
+    }
+    next as *const std::ffi::c_char
+}
+
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     init_foundation_classes();
+    cf_api::register(syms);
+    cf_more::register(syms);
+    cf_strings::symbols(syms);
+    login_items::symbols(syms);
+    defaults::symbols(syms);
+    streams::register(syms);
     obuntu_abi_objc::exceptions::objc_set_uncaught_exception_handler(foundation_uncaught_exception as *const () as usize);
     for &(name, cls_sym, meta_sym) in CLASS_SYMBOLS {
         let cls = payload::get_class(name);
@@ -256,8 +441,17 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_NSOpenStepRootDirectory", system::ns_openstep_root_directory as *const () as usize);
     syms.insert("_NSGetUncaughtExceptionHandler", ns_get_uncaught_exception_handler as *const () as usize);
     syms.insert("_NSSetUncaughtExceptionHandler", ns_set_uncaught_exception_handler as *const () as usize);
+    syms.insert("_NSGetSizeAndAlignment", ns_get_size_and_alignment as *const () as usize);
     geometry::register_geometry_and_constants(syms);
     string_constants::register_symbols(syms);
+    cf_http::register(syms);
+    cf_region::register(syms);
+    proxies::register(syms);
+    reach::register(syms);
+    cf_message_port::register(syms);
+    uttypes::register_symbols(syms);
+    notifications::register_symbols(syms);
+    item_provider::register_symbols(syms);
 }
 
 #[cfg(test)]
@@ -399,14 +593,21 @@ mod tests {
         objc_msgSend(nc, intern_sel("removeObserver:"), obs as usize, 0, 0, 0);
 
         let tcls = payload::get_class("NSTimer") as *mut c_void;
-        let timer = objc_msgSend(tcls, intern_sel("timerWithTarget:selector:userInfo:repeats:"), obs as usize, intern_sel("onTimer:") as usize, 0, 0);
-        let rl = objc_msgSend(payload::get_class("NSRunLoop") as *mut c_void, intern_sel("mainRunLoop"), 0, 0, 0, 0);
+        let made = intern_sel("scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:");
+        let timer = {
+            type Made = extern "C-unwind" fn(*mut c_void, *const c_char, f64, usize, usize, usize, bool) -> usize;
+            // SAFETY: the method, as it is declared.
+            let f: Made = unsafe { std::mem::transmute(obuntu_abi_objc::runtime::class_getMethodImplementation(obuntu_abi_objc::runtime::object_getClass(tcls), made)) };
+            f(tcls, made, 0.01, obs as usize, intern_sel("onTimer:") as usize, 0, false)
+        };
+        let rl = objc_msgSend(payload::get_class("NSRunLoop") as *mut c_void, intern_sel("currentRunLoop"), 0, 0, 0, 0);
         objc_msgSend(rl, intern_sel("addTimer:forMode:"), timer as usize, 0, 0, 0);
-        objc_msgSend(rl, intern_sel("runMode:beforeDate:"), 0, 0, 0, 0);
+        let soon = url_date::nsdate_from_reference(obuntu_abi_darwin::runloop::cf_absolute_time_now() + 0.05);
+        objc_msgSend(rl, intern_sel("runUntilDate:"), soon as usize, 0, 0, 0);
         assert_eq!(TIMER_HITS.load(Ordering::SeqCst), 1);
 
         // NSKeyedUnarchiver
-        let raw_arch = collections::nsdata_from_bytes(b"port=8080\nenabled=true\n");
+        let raw_arch = collections::nsdata_from_bytes(b"<plist version='1.0'><dict><key>$objects</key><array><string>$null</string></array><key>$top</key><dict><key>port</key><integer>8080</integer><key>enabled</key><true/></dict></dict></plist>");
         let uarch_inst = objc_alloc_init(payload::get_class("NSKeyedUnarchiver"));
         let uarch = objc_msgSend(uarch_inst, intern_sel("initForReadingFromData:error:"), raw_arch as usize, 0, 0, 0);
         let pk = strings::nsstring_from_str("port");
@@ -414,7 +615,7 @@ mod tests {
         assert_eq!(objc_msgSend(uarch, intern_sel("decodeIntegerForKey:"), pk as usize, 0, 0, 0) as i64, 8080);
         assert_eq!(objc_msgSend(uarch, intern_sel("decodeBoolForKey:"), ek as usize, 0, 0, 0) as usize & 1, 1);
 
-        for p in [ustr, url, host, query, dk, dv, root, obs, nname, timer, raw_arch, uarch_inst, uarch, pk, ek] {
+        for p in [ustr, url, host, query, dk, dv, root, obs, nname, raw_arch, uarch_inst, uarch, pk, ek] {
             objc_release(p);
         }
     }
@@ -613,7 +814,8 @@ mod tests {
         let uarch_inst = objc_alloc_init(payload::get_class("NSKeyedUnarchiver"));
         let uarch = objc_msgSend(uarch_inst, intern_sel("initForReadingFromData:error:"), archived as usize, 0, 0, 0);
         let ak = strings::nsstring_from_str("app");
-        let av = objc_msgSend(uarch, intern_sel("decodeObjectForKey:"), ak as usize, 0, 0, 0);
+        let root = objc_msgSend(uarch, intern_sel("decodeObjectForKey:"), strings::nsstring_from_str("root") as usize, 0, 0, 0);
+        let av = objc_msgSend(root, intern_sel("objectForKey:"), ak as usize, 0, 0, 0);
         assert_eq!(strings::nsstring_to_string(av).as_deref(), Some("obuntu"));
 
         // NSHTTPURLResponse (subclass of NSURLResponse)
@@ -915,52 +1117,33 @@ mod tests {
         let avail = objc_msgSend(lcls, intern_sel("availableLocaleIdentifiers"), 0, 0, 0, 0);
         assert!((objc_msgSend(avail, intern_sel("count"), 0, 0, 0, 0) as usize) >= 10);
 
-        // NSUserDefaults doubleForKey: / floatForKey: / URLForKey: / setters (both direct & objc_msgSend_abi FP)
+        // NSUserDefaults doubleForKey: / floatForKey: / URLForKey: / setters
         let defs = objc_msgSend(payload::get_class("NSUserDefaults") as *mut c_void, intern_sel("standardUserDefaults"), 0, 0, 0, 0);
         let dk = strings::nsstring_from_str("teams_scale");
-        obuntu_abi_objc::dispatch::objc_msgSend_abi(
-            defs,
-            intern_sel("setDouble:forKey:"),
-            dk as usize,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            2.75,
-            0.0,
-            0.0,
-            0.0,
-        );
-        assert_eq!(system::defs_double_for_key(defs, intern_sel("doubleForKey:"), dk), 2.75);
+        {
+            type Set = extern "C-unwind" fn(*mut c_void, *const c_char, f64, *mut c_void);
+            let sel = intern_sel("setDouble:forKey:");
+            // SAFETY: the method, as it is declared.
+            let f: Set = unsafe { std::mem::transmute(obuntu_abi_objc::runtime::class_getMethodImplementation(obuntu_abi_objc::runtime::object_getClass(defs), sel)) };
+            f(defs, sel, 2.75, dk);
+        }
+        assert_eq!(defaults::double_for(defs, intern_sel("doubleForKey:"), dk), 2.75);
 
         let fk = strings::nsstring_from_str("teams_opacity");
-        let f32_bits_in_f64 = f64::from_bits(0.5f32.to_bits() as u64);
-        obuntu_abi_objc::dispatch::objc_msgSend_abi(
-            defs,
-            intern_sel("setFloat:forKey:"),
-            fk as usize,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            f32_bits_in_f64,
-            0.0,
-            0.0,
-            0.0,
-        );
-        assert!((system::defs_float_for_key(defs, intern_sel("floatForKey:"), fk) - 0.5).abs() < 1e-6);
+        {
+            type Set = extern "C-unwind" fn(*mut c_void, *const c_char, f32, *mut c_void);
+            let sel = intern_sel("setFloat:forKey:");
+            // SAFETY: the method, as it is declared.
+            let f: Set = unsafe { std::mem::transmute(obuntu_abi_objc::runtime::class_getMethodImplementation(obuntu_abi_objc::runtime::object_getClass(defs), sel)) };
+            f(defs, sel, 0.5, fk);
+        }
+        assert!((defaults::float_for(defs, intern_sel("floatForKey:"), fk) - 0.5).abs() < 1e-6);
 
         let uk = strings::nsstring_from_str("teams_endpoint");
         let uval = url_date::nsurl_from_string("https://teams.microsoft.com/v2");
         objc_msgSend(defs, intern_sel("setURL:forKey:"), uval as usize, uk as usize, 0, 0);
         let got_u = objc_msgSend(defs, intern_sel("URLForKey:"), uk as usize, 0, 0, 0);
-        assert_eq!(got_u, uval);
+        assert!(support::asks(uval, "isEqual:", &[got_u as usize]));
 
         for p in [
             sys_var, zh_id, zh, zh_lid, zh_lang, zh_script, zh_country, zh_region, de_id, de,
@@ -1376,17 +1559,17 @@ mod tests {
         };
 
         let nc = objc_msgSend(payload::get_class("NSNotificationCenter") as *mut c_void, intern_sel("defaultCenter"), 0, 0, 0, 0);
-        let main_q = objc_msgSend(payload::get_class("NSOperationQueue") as *mut c_void, intern_sel("mainQueue"), 0, 0, 0, 0);
         let ev_name = strings::nsstring_from_str("SpotifyBlockEvent");
 
         let hits0 = BLOCK_NOTIF_HITS.load(Ordering::SeqCst);
         let disp0 = BLOCK_NOTIF_DISPOSED.load(Ordering::SeqCst);
+        let pool = obuntu_abi_objc::dispatch::objc_autoreleasePoolPush();
         let token = objc_msgSend(
             nc,
             intern_sel("addObserverForName:object:queue:usingBlock:"),
             ev_name as usize,
             0,
-            main_q as usize,
+            0,
             &stack_blk as *const _ as usize,
         );
         assert!(!token.is_null());
@@ -1395,6 +1578,12 @@ mod tests {
         assert_eq!(BLOCK_NOTIF_HITS.load(Ordering::SeqCst), hits0 + 1);
 
         objc_msgSend(nc, intern_sel("removeObserver:"), token as usize, 0, 0, 0);
+        obuntu_abi_objc::dispatch::objc_autoreleasePoolPop(pool);
+        // The queue's thread lets go of it once it is done with the operation.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while BLOCK_NOTIF_DISPOSED.load(Ordering::SeqCst) == disp0 && std::time::Instant::now() < until {
+            std::thread::yield_now();
+        }
         assert_eq!(BLOCK_NOTIF_DISPOSED.load(Ordering::SeqCst), disp0 + 1);
 
         // Posting again after removal must not fire block
@@ -1512,12 +1701,12 @@ mod tests {
         objc_msgSend(defs, intern_sel("setObject:forKey:"), marr as usize, mak as usize, 0, 0);
         objc_msgSend(defs, intern_sel("setObject:forKey:"), bval as usize, datak as usize, 0, 0);
 
-        assert_eq!(objc_msgSend(defs, intern_sel("dictionaryForKey:"), dk as usize, 0, 0, 0), dval);
+        assert!(support::asks(dval, "isEqual:", &[objc_msgSend(defs, intern_sel("dictionaryForKey:"), dk as usize, 0, 0, 0) as usize]));
         assert!(objc_msgSend(defs, intern_sel("dictionaryForKey:"), ak as usize, 0, 0, 0).is_null());
-        assert_eq!(objc_msgSend(defs, intern_sel("arrayForKey:"), ak as usize, 0, 0, 0), sarr);
-        assert_eq!(objc_msgSend(defs, intern_sel("stringArrayForKey:"), ak as usize, 0, 0, 0), sarr);
+        assert!(support::asks(sarr, "isEqual:", &[objc_msgSend(defs, intern_sel("arrayForKey:"), ak as usize, 0, 0, 0) as usize]));
+        assert!(support::asks(sarr, "isEqual:", &[objc_msgSend(defs, intern_sel("stringArrayForKey:"), ak as usize, 0, 0, 0) as usize]));
         assert!(objc_msgSend(defs, intern_sel("stringArrayForKey:"), mak as usize, 0, 0, 0).is_null());
-        assert_eq!(objc_msgSend(defs, intern_sel("dataForKey:"), datak as usize, 0, 0, 0), bval);
+        assert!(support::asks(bval, "isEqual:", &[objc_msgSend(defs, intern_sel("dataForKey:"), datak as usize, 0, 0, 0) as usize]));
         assert!(objc_msgSend(defs, intern_sel("dataForKey:"), dk as usize, 0, 0, 0).is_null());
 
         for p in [sub_inst, inst_cname, cls_cname, dk, ak, mak, datak, ik, iv, dval, sarr, num, marr, bval] {
@@ -1540,19 +1729,20 @@ mod tests {
         // Worker threads get distinct per-thread NSRunLoop instances separate from mainRunLoop
         let rl_cls = payload::get_class("NSRunLoop") as *mut c_void;
         let main_rl = objc_msgSend(rl_cls, intern_sel("mainRunLoop"), 0, 0, 0, 0) as usize;
-        let spawn_get_rl = || {
-            std::thread::spawn(move || {
-                let cls = payload::get_class("NSRunLoop") as *mut c_void;
-                let r1 = objc_msgSend(cls, intern_sel("currentRunLoop"), 0, 0, 0, 0) as usize;
-                let r2 = objc_msgSend(cls, intern_sel("currentRunLoop"), 0, 0, 0, 0) as usize;
-                assert_eq!(r1, r2);
-                r1
+        // Both are there at once, as what a thread leaves may be used for the next.
+        let both = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let [worker1, worker2] = [both.clone(), both]
+            .map(|both| {
+                std::thread::spawn(move || {
+                    let cls = payload::get_class("NSRunLoop") as *mut c_void;
+                    let r1 = objc_msgSend(cls, intern_sel("currentRunLoop"), 0, 0, 0, 0) as usize;
+                    let r2 = objc_msgSend(cls, intern_sel("currentRunLoop"), 0, 0, 0, 0) as usize;
+                    assert_eq!(r1, r2);
+                    both.wait();
+                    r1
+                })
             })
-            .join()
-            .unwrap()
-        };
-        let worker1 = spawn_get_rl();
-        let worker2 = spawn_get_rl();
+            .map(|t| t.join().unwrap());
         assert_ne!(worker1, 0);
         assert_ne!(worker1, main_rl);
         assert_ne!(worker2, main_rl);
@@ -1575,32 +1765,20 @@ mod tests {
 
         let tcls = payload::get_class("NSTimer") as *mut c_void;
         let hits0 = TIMER_BLOCK_HITS.load(Ordering::SeqCst);
-        let timer = obuntu_abi_objc::dispatch::objc_msgSend_abi(
-            tcls,
-            intern_sel("scheduledTimerWithTimeInterval:repeats:block:"),
-            0, // repeats = false
-            &stack_blk as *const _ as usize,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0.01,
-            0.0,
-            0.0,
-            0.0,
-        );
+        type Made = extern "C-unwind" fn(*mut c_void, *const c_char, f64, bool, usize) -> *mut c_void;
+        let made = intern_sel("scheduledTimerWithTimeInterval:repeats:block:");
+        // SAFETY: the method, as it is declared.
+        let f: Made = unsafe { std::mem::transmute(obuntu_abi_objc::runtime::class_getMethodImplementation(obuntu_abi_objc::runtime::object_getClass(tcls), made)) };
+        let timer = f(tcls, made, 0.01, false, &stack_blk as *const _ as usize);
         assert!(!timer.is_null());
 
         let cur_rl = objc_msgSend(rl_cls, intern_sel("currentRunLoop"), 0, 0, 0, 0);
-        let soon = url_date::nsdate_from_unix_secs(0.0); // past date -> immediate return after firing timers
+        let soon = url_date::nsdate_from_reference(obuntu_abi_darwin::runloop::cf_absolute_time_now() + 0.5);
         let ran = objc_msgSend(cur_rl, intern_sel("runMode:beforeDate:"), 0, soon as usize, 0, 0) as usize & 1;
         assert_eq!(ran, 1);
         assert_eq!(TIMER_BLOCK_HITS.load(Ordering::SeqCst), hits0 + 1);
 
         objc_release(soon);
-        objc_release(timer);
     }
 
     #[test]
@@ -1711,7 +1889,7 @@ mod tests {
         let pi2 = objc_msgSend(pi_cls, intern_sel("processInfo"), 0, 0, 0, 0);
         assert_eq!(pi, pi2);
         let thermal = objc_msgSend(pi, intern_sel("thermalState"), 0, 0, 0, 0) as isize;
-        assert_eq!(thermal, 0);
+        assert!((0..=3).contains(&thermal), "it is as hot as it is: {thermal}");
         let pname = objc_msgSend(pi, intern_sel("processName"), 0, 0, 0, 0);
         assert!(!pname.is_null());
 
@@ -1742,7 +1920,7 @@ mod tests {
         let ctx1 = 0x1234usize;
         let ctx2 = 0x5678usize;
 
-        assert_eq!(system::kvo_observer_count(target), 0);
+        assert_eq!(kvc::observer_count(target), 0);
         objc_msgSend(
             target,
             intern_sel("addObserver:forKeyPath:options:context:"),
@@ -1759,7 +1937,7 @@ mod tests {
             1,
             ctx2,
         );
-        assert_eq!(system::kvo_observer_count(target), 2);
+        assert_eq!(kvc::observer_count(target), 2);
 
         // Remove only kp1 with ctx1
         objc_msgSend(
@@ -1770,7 +1948,7 @@ mod tests {
             ctx1,
             0,
         );
-        assert_eq!(system::kvo_observer_count(target), 1);
+        assert_eq!(kvc::observer_count(target), 1);
 
         // Remove kp2 without context
         objc_msgSend(
@@ -1781,7 +1959,7 @@ mod tests {
             0,
             0,
         );
-        assert_eq!(system::kvo_observer_count(target), 0);
+        assert_eq!(kvc::observer_count(target), 0);
 
         for p in [target, observer, kp1, kp2] {
             objc_release(p);
@@ -1835,14 +2013,16 @@ mod tests {
         let got_qname = objc_msgSend(bg_q, intern_sel("name"), 0, 0, 0, 0);
         assert_eq!(strings::nsstring_to_string(got_qname).as_deref(), Some("teams.worker"));
 
-        // Suspended queue holds blocks until resumed, and cancelAllOperations drops suspended ones
+        // Suspended queue holds blocks until resumed, and cancelled ones do not run
         objc_msgSend(bg_q, intern_sel("setSuspended:"), 1, 0, 0, 0);
         assert_eq!(objc_msgSend(bg_q, intern_sel("isSuspended"), 0, 0, 0, 0) as usize & 1, 1);
         objc_msgSend(bg_q, intern_sel("addOperationWithBlock:"), (&mut cancel_blk as *mut BlockLiteral) as usize, 0, 0, 0);
         assert_eq!(objc_msgSend(bg_q, intern_sel("operationCount"), 0, 0, 0, 0) as usize, 1);
         objc_msgSend(bg_q, intern_sel("cancelAllOperations"), 0, 0, 0, 0);
-        assert_eq!(objc_msgSend(bg_q, intern_sel("operationCount"), 0, 0, 0, 0) as usize, 0);
+        // It goes on its way out like any other, which a suspended queue has none do.
         objc_msgSend(bg_q, intern_sel("setSuspended:"), 0, 0, 0, 0);
+        objc_msgSend(bg_q, intern_sel("waitUntilAllOperationsAreFinished"), 0, 0, 0, 0);
+        assert_eq!(objc_msgSend(bg_q, intern_sel("operationCount"), 0, 0, 0, 0) as usize, 0);
         assert_eq!(OP_CANCEL_HITS.load(Ordering::SeqCst), 0);
 
         // Dispatch 5 blocks on background queue and wait
@@ -1914,7 +2094,7 @@ mod tests {
         let dkey = strings::nsstring_from_str("cgpt_test_kvc");
         objc_msgSend(defs, intern_sel("setValue:forKey:"), s2 as usize, dkey as usize, 0, 0);
         assert_eq!(strings::nsstring_to_string(objc_msgSend(defs, intern_sel("stringForKey:"), dkey as usize, 0, 0, 0)).as_deref(), Some("beta"));
-        let dom_name = strings::nsstring_from_str("com.openai.chat");
+        let dom_name = strings::nsstring_from_str(&defaults::own_name());
         let pdom = objc_msgSend(defs, intern_sel("persistentDomainForName:"), dom_name as usize, 0, 0, 0);
         assert_eq!(strings::nsstring_to_string(objc_msgSend(pdom, intern_sel("objectForKey:"), dkey as usize, 0, 0, 0)).as_deref(), Some("beta"));
 
@@ -2085,7 +2265,7 @@ mod tests {
         // 2. NSRunLoop -currentMode
         let rl = objc_msgSend(payload::get_class("NSRunLoop") as *mut c_void, intern_sel("mainRunLoop"), 0, 0, 0, 0);
         let mode = objc_msgSend(rl, intern_sel("currentMode"), 0, 0, 0, 0);
-        assert_eq!(strings::nsstring_to_string(mode).as_deref(), Some("kCFRunLoopDefaultMode"));
+        assert!(mode.is_null(), "it is in none while it does not run");
 
         // 3. NSString +stringWithCString:, -dataUsingEncoding:, -dataUsingEncoding:allowLossyConversion:, -initWithFormat:arguments:, -rangeOfCharacterFromSet:
         let scls = payload::get_class("NSString") as *mut c_void;
@@ -2440,5 +2620,25 @@ mod tests {
         for p in [obs, obs2, suite, defs_alloc, cursor_kp, scale_num, plain, prop_k, prop_v] {
             objc_release(p);
         }
+    }
+
+    #[test]
+    fn ns_get_size_and_alignment_parses_objc_type_encodings() {
+        let mut sz = 0usize;
+        let mut al = 0usize;
+        let enc_rect = c"{CGRect={CGPoint=dd}{CGSize=dd}}";
+        let end = ns_get_size_and_alignment(enc_rect.as_ptr(), &mut sz, &mut al);
+        assert_eq!((sz, al), (32, 8));
+        assert_eq!(unsafe { *end }, 0);
+
+        let enc_obj = c"@\"NSString\"";
+        let end = ns_get_size_and_alignment(enc_obj.as_ptr(), &mut sz, &mut al);
+        assert_eq!((sz, al), (8, 8));
+        assert_eq!(unsafe { *end }, 0);
+
+        let enc_arr = c"[4i]";
+        let end = ns_get_size_and_alignment(enc_arr.as_ptr(), &mut sz, &mut al);
+        assert_eq!((sz, al), (16, 4));
+        assert_eq!(unsafe { *end }, 0);
     }
 }

@@ -1,7 +1,7 @@
 //! Initializers of SwiftUI's frozen modifier structs that apps call (rather than inline):
 //! they store their arguments in Apple's layout.
 
-use crate::core_types::{field_offsets, BACKGROUND};
+use crate::core_types::{field_offsets, BACKGROUND, CONDITIONAL_STORAGE, MODIFIED};
 use crate::types::generic;
 use obuntu_abi_swift::swiftcc::SwiftFrame;
 use std::ffi::c_void;
@@ -41,8 +41,52 @@ extern "C" fn background_modifier_init(f: &mut SwiftFrame) {
     unsafe { *((d + offs[1]) as *mut [u64; 2]) = [f.arg(1), f.arg(2)] };
 }
 
+/// `_ConditionalContent(storage:)`: `arg(0)=&storage, arg(1)=TrueContent, arg(2)=FalseContent`.
+extern "C" fn conditional_content_init(f: &mut SwiftFrame) {
+    let storage_meta = generic(CONDITIONAL_STORAGE, &[f.arg(1) as usize, f.arg(2) as usize]);
+    obuntu_abi_swift::metadata::value_take(storage_meta as *const c_void, f.indirect as *mut u8, f.arg(0) as *mut u8);
+}
+
+/// `ModifiedContent(content:modifier:)`: `arg(0)=&content, arg(1)=&modifier, arg(2)=Content, arg(3)=Modifier`.
+extern "C" fn modified_content_init(f: &mut SwiftFrame) {
+    let (c_ty, m_ty) = (f.arg(2) as usize, f.arg(3) as usize);
+    let meta = generic(MODIFIED, &[c_ty, m_ty]);
+    let offs = field_offsets(meta);
+    let d = f.indirect as usize;
+    obuntu_abi_swift::metadata::value_take(c_ty as *const c_void, (d + offs[0]) as *mut u8, f.arg(0) as *mut u8);
+    obuntu_abi_swift::metadata::value_take(m_ty as *const c_void, (d + offs[1]) as *mut u8, f.arg(1) as *mut u8);
+}
+
+/// `_TaskModifier2` / `_TaskValueModifier2`: resilient 1-word object
+/// returned via `f.indirect` (and `f.ret[0]`).
+extern "C" fn task_modifier_init(f: &mut SwiftFrame) {
+    let obj = crate::boxes::new_box(crate::eval::ModSpec::Inert) as u64;
+    if f.indirect >= 0x1000 {
+        unsafe { *(f.indirect as *mut u64) = obj };
+    }
+    f.ret1(obj);
+}
+
+/// `_TaskValueModifier(value:priority:action:)`: `@frozen` `{ action, priority, value }`.
+extern "C" fn task_value_modifier_init(f: &mut SwiftFrame) {
+    let val_ty = f.arg(4) as usize;
+    let meta = generic("7SwiftUI18_TaskValueModifierV", &[val_ty]);
+    let offs = field_offsets(meta);
+    let d = f.indirect as usize;
+    unsafe {
+        *((d + offs[0]) as *mut [u64; 2]) = [f.arg(2), f.arg(3)];
+        *((d + offs[1]) as *mut u8) = if f.arg(1) >= 0x1000 { *(f.arg(1) as *const u8) } else { f.arg(1) as u8 };
+    }
+    obuntu_abi_swift::metadata::value_take(val_ty as *const c_void, (d + offs[2]) as *mut u8, f.arg(0) as *mut u8);
+}
+
 crate::swift_fns! {
     "_$s7SwiftUI12_FrameLayoutV5width6height9alignmentAC12CoreGraphics7CGFloatVSg_AjA9AlignmentVtcfC" => obuntu_sui_frame_layout_init: frame_layout_init,
     "_$s7SwiftUI16_FlexFrameLayoutV8minWidth05idealG003maxG00F6Height0hJ00iJ09alignmentAC12CoreGraphics7CGFloatVSg_A5nA9AlignmentVtcfC" => obuntu_sui_flex_frame_init: flex_frame_layout_init,
     "_$s7SwiftUI19_BackgroundModifierV10background9alignmentACyxGx_AA9AlignmentVtcfC" => obuntu_sui_background_init: background_modifier_init,
+    "_$s7SwiftUI19_ConditionalContentVA2A4ViewRzAaDR_rlE7storageACyxq_GAC7StorageOyxq__G_tcfC" => obuntu_sui_cond_content_init: conditional_content_init,
+    "_$s7SwiftUI15ModifiedContentV7content8modifierACyxq_Gx_q_tcfC" => obuntu_sui_mod_content_init: modified_content_init,
+    "_$s7SwiftUI14_TaskModifier2V4name18executorPreference8priority6actionACSS_Sch_pSgScPyyYaYAcntcfC" => obuntu_sui_task_mod2_init: task_modifier_init,
+    "_$s7SwiftUI18_TaskValueModifierV5value8priority6actionACyxGx_ScPyyYaYbctcfC" => obuntu_sui_task_val_mod_init: task_value_modifier_init,
+    "_$s7SwiftUI19_TaskValueModifier2V2id4name18executorPreference8priority6actionACyxGx_SSSch_pSgScPyyYaYAcntcfC" => obuntu_sui_task_val_mod2_init: task_modifier_init,
 }

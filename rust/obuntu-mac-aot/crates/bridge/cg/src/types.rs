@@ -136,7 +136,15 @@ pub struct Shadow {
 #[derive(Debug, Clone)]
 pub struct GState {
     pub fill_color: [f32; 4],
+    /// What to fill with instead of a colour.
+    pub fill_pattern: Option<Arc<crate::patterns::Tile>>,
+    /// How far patterns are moved, in device pixels.
+    pub pattern_phase: (f64, f64),
     pub stroke_color: [f32; 4],
+    /// What the parts of a colour given as numbers stand for.
+    pub fill_parts: crate::drawing_more::Parts,
+    pub stroke_parts: crate::drawing_more::Parts,
+    pub smoothing_style: i32,
     pub line_width: f64,
     pub line_cap: i32,
     pub line_join: i32,
@@ -171,7 +179,12 @@ impl Default for GState {
     fn default() -> Self {
         Self {
             fill_color: [0.0, 0.0, 0.0, 1.0],
+            fill_pattern: None,
+            pattern_phase: (0.0, 0.0),
             stroke_color: [0.0, 0.0, 0.0, 1.0],
+            fill_parts: crate::drawing_more::Parts::Grey,
+            stroke_parts: crate::drawing_more::Parts::Grey,
+            smoothing_style: 0,
             line_width: 1.0,
             line_cap: 0,
             line_join: 0,

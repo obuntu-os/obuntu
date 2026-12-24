@@ -271,8 +271,8 @@ extern "C" fn track_descriptions(this: u64, _s: u64) -> u64 {
     let d = track(this).map_or(0, |t| t.desc() as u64);
     if d == 0 { array(&[]) } else { array(&[d]) }
 }
-extern "C" fn track_enabled(_this: u64, _s: u64) -> u64 {
-    1
+extern "C" fn track_enabled(this: u64, _s: u64) -> u64 {
+    track(this).is_none_or(|t| t.stream.enabled) as u64
 }
 #[repr(C)]
 #[derive(Clone, Copy)]

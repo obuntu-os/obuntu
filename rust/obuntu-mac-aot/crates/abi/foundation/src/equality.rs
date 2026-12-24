@@ -42,7 +42,7 @@ equal_by!(date_equal, "NSDate", "isEqualToDate:");
 
 extern "C" fn set_equal_set(this: *const c_void, _: *const c_char, other: *const c_void) -> bool {
     let (a, b) = (members(this), members(other));
-    a.len() == b.len() && a.iter().all(|&m| b.iter().any(|&n| crate::payload::objc_objects_equal(m, n)))
+    a.len() == b.len() && a.iter().all(|&m| crate::support::asks(other as *mut c_void, "containsObject:", &[m as usize]))
 }
 extern "C" fn url_equal(this: *const c_void, _: *const c_char, other: *const c_void) -> bool {
     this == other || is_a(other, "NSURL") && text_of(this, "absoluteString") == text_of(other, "absoluteString")

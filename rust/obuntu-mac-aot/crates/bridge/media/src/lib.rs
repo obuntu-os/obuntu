@@ -10,9 +10,8 @@ pub mod cv;
 pub mod format;
 pub mod obj;
 pub mod sample;
+pub mod screen;
 pub mod time;
-#[cfg(test)]
-mod test_cv;
 #[cfg(test)]
 mod tests;
 pub mod vt;
@@ -30,4 +29,5 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     sample::register_symbols(syms);
     vt::register_symbols(syms);
     avf::register_symbols(syms);
+    screen::register_symbols(syms);
 }

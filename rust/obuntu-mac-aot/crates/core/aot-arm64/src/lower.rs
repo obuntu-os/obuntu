@@ -5,7 +5,7 @@ use crate::a64_decode::{
     decode, A64Insn, AddrMode, AtomicOp, MemWidth, ShiftKind, VecArith,
 };
 use crate::context::{
-    cond_truth_mask, OFF_ABI_CALL, OFF_EXCL_ADDR, OFF_EXCL_VAL, OFF_IBR_DISPATCH, OFF_NZCV,
+    cond_truth_mask, NO_ADDRESS, OFF_ABI_CALL, OFF_EXCL_ADDR, OFF_EXCL_VAL, OFF_EXCL_VAL2, OFF_GUEST_BASE, OFF_HOST_BASE, OFF_IBR_DISPATCH, OFF_NZCV,
     OFF_PC, OFF_SIMD_EXEC, OFF_SVC_DISPATCH, OFF_TPIDR, OFF_TPIDRRO, OFF_V, OFF_X,
 };
 use crate::x64_asm::{Cc, Reg, X64Emitter, Xmm};
@@ -35,7 +35,6 @@ pub struct AotCodeOutput {
 struct PendingBranch {
     patch_off: usize,
     target_va: u64,
-    is_call: bool,
 }
 
 /// Translate an ARM64 `__TEXT,__text` byte slice into native x86_64 machine code.
@@ -82,6 +81,7 @@ pub fn translate_arm64_text(
         lower_insn(
             &mut asm,
             insn,
+            word,
             guest_va,
             image_base,
             stub_targets,
@@ -109,11 +109,13 @@ pub fn translate_arm64_text(
         if let Some(&target_off) = va_to_off.get(&pb.target_va) {
             asm.patch_rel32(pb.patch_off, target_off);
             stats.direct_branches_patched += 1;
-        } else if !pb.is_call {
-            asm.patch_rel32(pb.patch_off, fallback_ibr_off);
         } else {
-            // External unresolved call target -> jump to fallback stub (returns cleanly)
-            asm.patch_rel32(pb.patch_off, fallback_ibr_off);
+            // Outside this code: look the target up when it is reached.
+            let thunk = asm.pos();
+            emit_guest_va(&mut asm, Reg::Rsi, pb.target_va, image_base);
+            let to_lookup = asm.jmp_rel32_placeholder();
+            asm.patch_rel32(to_lookup, fallback_ibr_off);
+            asm.patch_rel32(pb.patch_off, thunk);
         }
     }
 
@@ -123,6 +125,30 @@ pub fn translate_arm64_text(
         pc_map,
         stats,
     }
+}
+
+/// The way in: `fn(ctx, native code)`. Keeps the registers a function must, and notes where the
+/// stack was, for returns that do not match a call.
+pub fn entry_trampoline() -> Vec<u8> {
+    let mut asm = X64Emitter::with_capacity(96);
+    let kept = [Reg::Rbx, Reg::Rbp, Reg::R12, Reg::R13, Reg::R14, Reg::R15];
+    kept.iter().for_each(|&r| asm.push(r));
+    asm.mov_rr(Reg::R15, Reg::Rdi);
+    asm.mov_rm(Reg::R14, Reg::R15, OFF_GUEST_BASE);
+    asm.mov_rm(Reg::Rax, Reg::R15, OFF_HOST_BASE);
+    asm.push(Reg::Rax);
+    asm.sub_ri(Reg::Rsp, 8, true);
+    asm.mov_ri64(Reg::Rax, AOT_EXIT_SENTINEL);
+    asm.mov_mr(Reg::R15, OFF_X + 30 * 8, Reg::Rax);
+    asm.push(Reg::Rax);
+    asm.mov_mr(Reg::R15, OFF_HOST_BASE, Reg::Rsp);
+    asm.call_r(Reg::Rsi);
+    asm.add_ri(Reg::Rsp, 16, true);
+    asm.pop(Reg::Rax);
+    asm.mov_mr(Reg::R15, OFF_HOST_BASE, Reg::Rax);
+    kept.iter().rev().for_each(|&r| asm.pop(r));
+    asm.ret();
+    asm.into_bytes()
 }
 
 #[inline]
@@ -258,6 +284,7 @@ fn emit_guest_va(asm: &mut X64Emitter, dst: Reg, target_va: u64, image_base: u64
 fn lower_insn(
     asm: &mut X64Emitter,
     insn: A64Insn,
+    word: u32,
     guest_va: u64,
     image_base: u64,
     stub_targets: &HashMap<u64, u32>,
@@ -267,15 +294,15 @@ fn lower_insn(
     match insn {
         A64Insn::Nop | A64Insn::PacStrip => {}
         A64Insn::Barrier => asm.mfence(),
-        A64Insn::Brk(_) => asm.ud2(),
-        A64Insn::Udf(_) | A64Insn::Unknown(_) => asm.nop(),
-        A64Insn::SimdExec(word) => {
-            asm.mov_rr(Reg::Rdi, Reg::R15);
-            asm.mov32_ri(Reg::Rsi, word);
-            asm.sub_ri(Reg::Rsp, 8, true);
-            asm.call_m(Reg::R15, OFF_SIMD_EXEC);
-            asm.add_ri(Reg::Rsp, 8, true);
+        A64Insn::Clrex => {
+            asm.mov_ri64(Reg::R9, NO_ADDRESS);
+            asm.mov_mr(Reg::R15, OFF_EXCL_ADDR, Reg::R9);
         }
+        A64Insn::Brk(_) => asm.ud2(),
+        // An illegal instruction, as on a processor that does not have it.
+        A64Insn::Udf(_) => asm.ud2(),
+        A64Insn::Unknown(word) => call_simd_exec(asm, word),
+        A64Insn::SimdExec(word) => call_simd_exec(asm, word),
 
         A64Insn::Svc(imm) => {
             emit_guest_va(asm, Reg::Rax, guest_va + 4, image_base);
@@ -295,9 +322,7 @@ fn lower_insn(
                 0x5e82 => asm.mov_rm(Reg::Rax, Reg::R15, OFF_TPIDR),
                 // NZCV (0x5a10)
                 0x5a10 => asm.mov_rm(Reg::Rax, Reg::R15, OFF_NZCV),
-                // CNTVCT_EL0 / CNTFRQ_EL0 -> monotonic ticks / 24MHz
-                0x5f00 => asm.mov32_ri(Reg::Rax, 24_000_000),
-                _ => asm.xor32_rr(Reg::Rax, Reg::Rax),
+                _ => asm.ud2(), // the decoder lets no other through
             }
             store_xr(asm, rt, Reg::Rax, true);
         }
@@ -339,9 +364,7 @@ fn lower_insn(
                 let patch = asm.jmp_rel32_placeholder();
                 pending.push(PendingBranch {
                     patch_off: patch,
-                    target_va: target,
-                    is_call: false,
-                });
+                    target_va: target });
             }
         }
 
@@ -364,9 +387,7 @@ fn lower_insn(
                 let patch = asm.call_rel32_placeholder();
                 pending.push(PendingBranch {
                     patch_off: patch,
-                    target_va: target,
-                    is_call: true,
-                });
+                    target_va: target });
                 asm.add_ri(Reg::Rsp, 8, true);
             }
         }
@@ -375,11 +396,11 @@ fn lower_insn(
             let target = guest_va.wrapping_add(imm as u64);
             if cond == 14 || cond == 15 {
                 let patch = asm.jmp_rel32_placeholder();
-                pending.push(PendingBranch { patch_off: patch, target_va: target, is_call: false });
+                pending.push(PendingBranch { patch_off: patch, target_va: target });
             } else {
                 test_arm_cond_to_cf(asm, cond);
                 let patch = asm.jcc_rel32_placeholder(Cc::B); // CF == 1
-                pending.push(PendingBranch { patch_off: patch, target_va: target, is_call: false });
+                pending.push(PendingBranch { patch_off: patch, target_va: target });
             }
         }
 
@@ -388,7 +409,7 @@ fn lower_insn(
             load_xr(asm, Reg::Rax, rt, is64);
             asm.test_rr(Reg::Rax, Reg::Rax, is64);
             let patch = asm.jcc_rel32_placeholder(Cc::E);
-            pending.push(PendingBranch { patch_off: patch, target_va: target, is_call: false });
+            pending.push(PendingBranch { patch_off: patch, target_va: target });
         }
 
         A64Insn::Cbnz { is64, rt, imm } => {
@@ -396,7 +417,7 @@ fn lower_insn(
             load_xr(asm, Reg::Rax, rt, is64);
             asm.test_rr(Reg::Rax, Reg::Rax, is64);
             let patch = asm.jcc_rel32_placeholder(Cc::Ne);
-            pending.push(PendingBranch { patch_off: patch, target_va: target, is_call: false });
+            pending.push(PendingBranch { patch_off: patch, target_va: target });
         }
 
         A64Insn::Tbz { rt, bit, imm } => {
@@ -404,7 +425,7 @@ fn lower_insn(
             load_xr(asm, Reg::Rax, rt, true);
             asm.bt_ri(Reg::Rax, bit & 63);
             let patch = asm.jcc_rel32_placeholder(Cc::Ae); // CF == 0
-            pending.push(PendingBranch { patch_off: patch, target_va: target, is_call: false });
+            pending.push(PendingBranch { patch_off: patch, target_va: target });
         }
 
         A64Insn::Tbnz { rt, bit, imm } => {
@@ -412,7 +433,7 @@ fn lower_insn(
             load_xr(asm, Reg::Rax, rt, true);
             asm.bt_ri(Reg::Rax, bit & 63);
             let patch = asm.jcc_rel32_placeholder(Cc::B); // CF == 1
-            pending.push(PendingBranch { patch_off: patch, target_va: target, is_call: false });
+            pending.push(PendingBranch { patch_off: patch, target_va: target });
         }
 
         A64Insn::Br { rn } => {
@@ -455,15 +476,16 @@ fn lower_insn(
             asm.ret();
             let slow_pos = asm.pos();
             asm.patch_rel32(slow_ret, slow_pos);
-            // Check exit sentinel
+            // The caller is not the last one that called here: a stack was switched, or this is the
+            // end. What the PC's stack says of older callers is of no more use, so start it afresh.
+            asm.mov_rm(Reg::Rsp, Reg::R15, OFF_HOST_BASE);
+            asm.sub_ri(Reg::Rsp, 8, true);
             asm.mov_ri64(Reg::Rdx, AOT_EXIT_SENTINEL);
             asm.cmp_rr(Reg::Rsi, Reg::Rdx, true);
             let not_exit = asm.jcc_rel32_placeholder(Cc::Ne);
             asm.ret();
             let dispatch_pos = asm.pos();
             asm.patch_rel32(not_exit, dispatch_pos);
-            // Non-standard return (longjmp / rewritten LR): unwind mismatched frame and dispatch.
-            asm.add_ri(Reg::Rsp, 16, true);
             asm.mov_rr(Reg::Rdi, Reg::R15);
             asm.sub_ri(Reg::Rsp, 8, true);
             asm.call_m(Reg::R15, OFF_IBR_DISPATCH);
@@ -1046,13 +1068,11 @@ fn lower_insn(
 
         A64Insn::Stxr { is64, rs, rt, rn } => {
             load_xs(asm, Reg::Rdx, rn, true);
+            let lost = still_exclusive(asm, Reg::Rdx);
             asm.mov_rm(Reg::Rax, Reg::R15, OFF_EXCL_VAL);
             load_xr(asm, Reg::Rcx, rt, is64);
             asm.lock_cmpxchg(Reg::Rdx, 0, Reg::Rcx, is64);
-            // Status = 0 if ZF=1 (success), 1 if ZF=0 (fail)
-            asm.xor32_rr(Reg::Rax, Reg::Rax);
-            asm.setcc(Cc::Ne, Reg::Rax);
-            store_xr(asm, rs, Reg::Rax, false);
+            store_failed(asm, rs, lost);
         }
 
         A64Insn::LoadAcquire { width, rt, rn } => {
@@ -1062,11 +1082,63 @@ fn lower_insn(
             store_xr(asm, rt, Reg::Rax, matches!(width, MemWidth::X));
         }
 
-        A64Insn::StoreRelease { width, rt, rn } => {
-            asm.mfence();
+        A64Insn::StoreRelease { width, rt, rn, offset } => {
             load_xs(asm, Reg::Rdx, rn, true);
             load_xr(asm, Reg::Rax, rt, true);
-            emit_mem_store(asm, Reg::Rdx, 0, Reg::Rax, width);
+            emit_mem_store(asm, Reg::Rdx, offset as i32, Reg::Rax, width);
+            // Stores already keep their order. A later load-acquire must not pass this one.
+            asm.mfence();
+        }
+
+        A64Insn::LdxrSmall { width, rt, rn } => {
+            load_xs(asm, Reg::Rdx, rn, true);
+            emit_mem_load(asm, Reg::Rax, Reg::Rdx, 0, small_width(width));
+            asm.mov_mr(Reg::R15, OFF_EXCL_ADDR, Reg::Rdx);
+            asm.mov_mr(Reg::R15, OFF_EXCL_VAL, Reg::Rax);
+            store_xr(asm, rt, Reg::Rax, false);
+        }
+
+        A64Insn::StxrSmall { width, rs, rt, rn } => {
+            load_xs(asm, Reg::Rdx, rn, true);
+            let lost = still_exclusive(asm, Reg::Rdx);
+            asm.mov_rm(Reg::Rax, Reg::R15, OFF_EXCL_VAL);
+            load_xr(asm, Reg::Rcx, rt, false);
+            asm.lock_cmpxchg_n(Reg::Rdx, Reg::Rcx, width);
+            store_failed(asm, rs, lost);
+        }
+
+        A64Insn::Ldxp { is64, rt, rt2, rn } => {
+            load_xs(asm, Reg::Rdx, rn, true);
+            let (w, second) = if is64 { (MemWidth::X, 8) } else { (MemWidth::W, 4) };
+            emit_mem_load(asm, Reg::Rax, Reg::Rdx, 0, w);
+            emit_mem_load(asm, Reg::Rcx, Reg::Rdx, second, w);
+            asm.mov_mr(Reg::R15, OFF_EXCL_ADDR, Reg::Rdx);
+            asm.mov_mr(Reg::R15, OFF_EXCL_VAL, Reg::Rax);
+            asm.mov_mr(Reg::R15, OFF_EXCL_VAL2, Reg::Rcx);
+            store_xr(asm, rt, Reg::Rax, is64);
+            store_xr(asm, rt2, Reg::Rcx, is64);
+        }
+
+        A64Insn::Stxp { is64, rs, rt, rt2, rn } => {
+            load_xs(asm, Reg::R8, rn, true);
+            let lost = still_exclusive(asm, Reg::R8);
+            asm.mov_rm(Reg::Rax, Reg::R15, OFF_EXCL_VAL);
+            asm.mov_rm(Reg::Rdx, Reg::R15, OFF_EXCL_VAL2);
+            swap_pair(asm, is64, rt, rt2);
+            store_failed(asm, rs, lost);
+        }
+
+        A64Insn::Casp { is64, rs, rt, rn } => {
+            load_xs(asm, Reg::R8, rn, true);
+            load_xr(asm, Reg::Rax, rs, is64);
+            load_xr(asm, Reg::Rdx, rs + 1, is64);
+            swap_pair(asm, is64, rt, rt + 1);
+            if !is64 {
+                asm.mov_rr(Reg::Rdx, Reg::Rax);
+                asm.shift_imm(5, Reg::Rdx, 32, true);
+            }
+            store_xr(asm, rs, Reg::Rax, is64);
+            store_xr(asm, rs + 1, Reg::Rdx, is64);
         }
 
         A64Insn::LseAtomic { width, op, rs, rt, rn } => {
@@ -1090,94 +1162,20 @@ fn lower_insn(
                         asm.lock_cmpxchg(Reg::Rdx, 0, Reg::Rcx, is64);
                         store_xr(asm, rs, Reg::Rax, is64);
                     }
-                    AtomicOp::Clr | AtomicOp::Eor | AtomicOp::Set => {
-                        let retry = asm.pos();
-                        if is64 {
-                            asm.mov_rm(Reg::Rax, Reg::Rdx, 0);
-                        } else {
-                            asm.mov32_rm(Reg::Rax, Reg::Rdx, 0);
-                        }
-                        asm.mov_rr(Reg::Rcx, Reg::Rax);
-                        load_xr(asm, Reg::R8, rs, is64);
-                        match op {
-                            AtomicOp::Clr => {
-                                asm.not_r(Reg::R8, is64);
-                                asm.and_rr(Reg::Rcx, Reg::R8, is64);
-                            }
-                            AtomicOp::Eor => asm.xor_rr(Reg::Rcx, Reg::R8, is64),
-                            AtomicOp::Set => asm.or_rr(Reg::Rcx, Reg::R8, is64),
-                            _ => {}
-                        }
-                        asm.lock_cmpxchg(Reg::Rdx, 0, Reg::Rcx, is64);
-                        let p = asm.jcc_rel32_placeholder(Cc::Ne);
-                        asm.patch_rel32(p, retry);
-                        store_xr(asm, rt, Reg::Rax, is64);
-                    }
+                    _ => atomic_loop(asm, width, op, rs, rt),
                 }
+            } else if op == AtomicOp::Cas {
+                load_xr(asm, Reg::Rax, rs, false);
+                asm.and_ri(Reg::Rax, if width == 1 { 0xff } else { 0xffff }, false);
+                load_xr(asm, Reg::Rcx, rt, false);
+                asm.lock_cmpxchg_n(Reg::Rdx, Reg::Rcx, width);
+                store_xr(asm, rs, Reg::Rax, false);
             } else {
-                // 8-bit / 16-bit LSE atomic via fenced RMW
-                let mw = if width == 1 { MemWidth::B } else { MemWidth::H };
-                asm.mfence();
-                emit_mem_load(asm, Reg::Rax, Reg::Rdx, 0, mw);
-                load_xr(asm, Reg::Rcx, rs, false);
-                match op {
-                    AtomicOp::Swp => {
-                        emit_mem_store(asm, Reg::Rdx, 0, Reg::Rcx, mw);
-                        store_xr(asm, rt, Reg::Rax, false);
-                    }
-                    AtomicOp::Add => {
-                        asm.mov_rr(Reg::R8, Reg::Rax);
-                        asm.add_rr(Reg::R8, Reg::Rcx, false);
-                        emit_mem_store(asm, Reg::Rdx, 0, Reg::R8, mw);
-                        store_xr(asm, rt, Reg::Rax, false);
-                    }
-                    AtomicOp::Clr => {
-                        asm.not_r(Reg::Rcx, false);
-                        asm.mov_rr(Reg::R8, Reg::Rax);
-                        asm.and_rr(Reg::R8, Reg::Rcx, false);
-                        emit_mem_store(asm, Reg::Rdx, 0, Reg::R8, mw);
-                        store_xr(asm, rt, Reg::Rax, false);
-                    }
-                    AtomicOp::Set => {
-                        asm.mov_rr(Reg::R8, Reg::Rax);
-                        asm.or_rr(Reg::R8, Reg::Rcx, false);
-                        emit_mem_store(asm, Reg::Rdx, 0, Reg::R8, mw);
-                        store_xr(asm, rt, Reg::Rax, false);
-                    }
-                    AtomicOp::Eor => {
-                        asm.mov_rr(Reg::R8, Reg::Rax);
-                        asm.xor_rr(Reg::R8, Reg::Rcx, false);
-                        emit_mem_store(asm, Reg::Rdx, 0, Reg::R8, mw);
-                        store_xr(asm, rt, Reg::Rax, false);
-                    }
-                    AtomicOp::Cas => {
-                        let mask = if width == 1 { 0xff } else { 0xffff };
-                        asm.and_ri(Reg::Rcx, mask, false);
-                        asm.cmp_rr(Reg::Rax, Reg::Rcx, false);
-                        let skip = asm.jcc_rel32_placeholder(Cc::Ne);
-                        load_xr(asm, Reg::R8, rt, false);
-                        emit_mem_store(asm, Reg::Rdx, 0, Reg::R8, mw);
-                        let done = asm.pos();
-                        asm.patch_rel32(skip, done);
-                        store_xr(asm, rs, Reg::Rax, false);
-                    }
-                }
-                asm.mfence();
+                atomic_loop(asm, width, op, rs, rt);
             }
         }
 
         // --- Scalar FP ---
-        A64Insn::FmovImm { is64, rd, imm8 } => {
-            let bits = if is64 {
-                crate::simd_exec::decode_fp_imm8_f64(imm8).to_bits()
-            } else {
-                crate::simd_exec::decode_fp_imm8_f32(imm8).to_bits() as u64
-            };
-            asm.mov_ri64(Reg::Rax, bits);
-            asm.mov_mr(Reg::R15, v_off(rd), Reg::Rax);
-            asm.xor32_rr(Reg::Rcx, Reg::Rcx);
-            asm.mov_mr(Reg::R15, v_off(rd) + 8, Reg::Rcx);
-        }
         A64Insn::FmovReg { is64, rd, rn } => {
             if is64 {
                 asm.mov_rm(Reg::Rax, Reg::R15, v_off(rn));
@@ -1222,7 +1220,7 @@ fn lower_insn(
                 asm.movss_load(Xmm::Xmm1, Reg::R15, v_off(rm));
             }
             asm.sse_binop(prefix, opcode, Xmm::Xmm0, Xmm::Xmm1);
-            store_scalar_fp(asm, rd, Xmm::Xmm0, is64);
+            store_unless_nan(asm, word, rd, Xmm::Xmm0, is64);
         }
 
         A64Insn::FpUnary { is64, op, rd, rn } => match op {
@@ -1264,7 +1262,7 @@ fn lower_insn(
                     asm.movss_load(Xmm::Xmm0, Reg::R15, v_off(rn));
                     asm.sse_binop(Some(0xf3), 0x51, Xmm::Xmm0, Xmm::Xmm0);
                 }
-                store_scalar_fp(asm, rd, Xmm::Xmm0, is64);
+                store_unless_nan(asm, word, rd, Xmm::Xmm0, is64);
             }
             3 => {
                 // FCVT D, S (cvtss2sd)
@@ -1280,25 +1278,23 @@ fn lower_insn(
             }
         },
 
-        A64Insn::FpMadd { is64, sub, rd, rn, rm, ra } => {
-            let p = if is64 { Some(0xf2) } else { Some(0xf3) };
-            if is64 {
-                asm.movsd_load(Xmm::Xmm0, Reg::R15, v_off(rn));
-                asm.movsd_load(Xmm::Xmm1, Reg::R15, v_off(rm));
-                asm.movsd_load(Xmm::Xmm2, Reg::R15, v_off(ra));
-            } else {
-                asm.movss_load(Xmm::Xmm0, Reg::R15, v_off(rn));
-                asm.movss_load(Xmm::Xmm1, Reg::R15, v_off(rm));
-                asm.movss_load(Xmm::Xmm2, Reg::R15, v_off(ra));
+        A64Insn::FpMadd { is64, neg, sub, rd, rn, rm, ra } => {
+            if !std::arch::is_x86_feature_detected!("fma") {
+                call_simd_exec(asm, word);
+                return;
             }
-            asm.sse_binop(p, 0x59, Xmm::Xmm0, Xmm::Xmm1); // rn * rm
-            if sub {
-                asm.sse_binop(p, 0x5c, Xmm::Xmm2, Xmm::Xmm0); // ra - rn*rm
-                store_scalar_fp(asm, rd, Xmm::Xmm2, is64);
-            } else {
-                asm.sse_binop(p, 0x58, Xmm::Xmm0, Xmm::Xmm2); // ra + rn*rm
-                store_scalar_fp(asm, rd, Xmm::Xmm0, is64);
+            for (x, r) in [(Xmm::Xmm0, rn), (Xmm::Xmm1, rm), (Xmm::Xmm2, ra)] {
+                if is64 { asm.movsd_load(x, Reg::R15, v_off(r)) } else { asm.movss_load(x, Reg::R15, v_off(r)) }
             }
+            // vf[n]m{add,sub}231 xmm2, xmm0, xmm1
+            let op = match (neg, sub) {
+                (false, false) => 0xb9,
+                (false, true) => 0xbd,
+                (true, false) => 0xbf,
+                (true, true) => 0xbb,
+            };
+            asm.emit_slice(&[0xc4, 0xe2, if is64 { 0xf9 } else { 0x79 }, op, 0xd1]);
+            store_unless_nan(asm, word, rd, Xmm::Xmm2, is64);
         }
 
         A64Insn::Fcmp { is64, zero, rn, rm } => {
@@ -1352,25 +1348,58 @@ fn lower_insn(
             asm.mov_mr(Reg::R15, v_off(rd) + 8, Reg::Rcx);
         }
 
-        A64Insn::FpToInt { fp64, int64, unsigned: _, rd, rn } => {
+        A64Insn::FpToInt { fp64, int64, unsigned, rd, rn } => {
+            // The processor's own conversion, unless the number does not fit in what it makes.
+            let wide = int64 || unsigned;
             if fp64 {
                 asm.movsd_load(Xmm::Xmm0, Reg::R15, v_off(rn));
-                asm.cvttsd2si(Reg::Rax, Xmm::Xmm0, int64);
+                asm.cvttsd2si(Reg::Rax, Xmm::Xmm0, wide);
             } else {
                 asm.movss_load(Xmm::Xmm0, Reg::R15, v_off(rn));
-                asm.cvttss2si(Reg::Rax, Xmm::Xmm0, int64);
+                asm.cvttss2si(Reg::Rax, Xmm::Xmm0, wide);
             }
+            let too_large = match (int64, unsigned) {
+                (true, true) => {
+                    asm.test_rr(Reg::Rax, Reg::Rax, true);
+                    asm.jcc_rel32_placeholder(Cc::S)
+                }
+                (false, true) => {
+                    asm.mov_rr(Reg::Rcx, Reg::Rax);
+                    asm.shift_imm(5, Reg::Rcx, 32, true);
+                    asm.jcc_rel32_placeholder(Cc::Ne)
+                }
+                (true, false) => {
+                    asm.mov_ri64(Reg::Rcx, 1 << 63);
+                    asm.cmp_rr(Reg::Rax, Reg::Rcx, true);
+                    asm.jcc_rel32_placeholder(Cc::E)
+                }
+                (false, false) => {
+                    asm.cmp_ri(Reg::Rax, i32::MIN, false);
+                    asm.jcc_rel32_placeholder(Cc::E)
+                }
+            };
             store_xr(asm, rd, Reg::Rax, int64);
+            or_simd_exec(asm, word, too_large);
         }
 
-        A64Insn::IntToFp { fp64, int64, unsigned: _, rd, rn } => {
+        A64Insn::IntToFp { fp64, int64, unsigned, rd, rn } => {
             load_xr(asm, Reg::Rax, rn, int64);
+            let too_large = (int64 && unsigned).then(|| {
+                asm.test_rr(Reg::Rax, Reg::Rax, true);
+                asm.jcc_rel32_placeholder(Cc::S)
+            });
+            let wide = int64 || unsigned;
+            // The conversion leaves the rest of the register as it was.
+            asm.sse_binop(Some(0x66), 0xef, Xmm::Xmm0, Xmm::Xmm0);
             if fp64 {
-                asm.cvtsi2sd(Xmm::Xmm0, Reg::Rax, int64);
+                asm.cvtsi2sd(Xmm::Xmm0, Reg::Rax, wide);
             } else {
-                asm.cvtsi2ss(Xmm::Xmm0, Reg::Rax, int64);
+                asm.cvtsi2ss(Xmm::Xmm0, Reg::Rax, wide);
             }
             store_scalar_fp(asm, rd, Xmm::Xmm0, fp64);
+            if let Some(too_large) = too_large {
+                or_simd_exec(asm, word, too_large);
+            }
         }
 
         // --- Vector / NEON ---
@@ -1502,10 +1531,23 @@ fn lower_insn(
                     asm.sse_binop(p, 0x5e, Xmm::Xmm0, Xmm::Xmm1);
                 }
             }
+            let float = matches!(op, VecArith::Fadd | VecArith::Fsub | VecArith::Fmul | VecArith::Fdiv);
+            let found_nan = float.then(|| {
+                let p = if (size & 1) != 0 { Some(0x66) } else { None };
+                asm.sse_binop(Some(0x66), 0x6f, Xmm::Xmm2, Xmm::Xmm0);
+                asm.sse_binop(p, 0xc2, Xmm::Xmm2, Xmm::Xmm2); // cmpunordp
+                asm.emit(3);
+                asm.sse_binop(p, 0x50, Xmm::Xmm0, Xmm::Xmm2); // movmskp eax
+                asm.test_rr(Reg::Rax, Reg::Rax, false);
+                asm.jcc_rel32_placeholder(Cc::Ne)
+            });
             asm.movdqu_store(Reg::R15, v_off(vd), Xmm::Xmm0);
             if !q {
                 asm.xor32_rr(Reg::Rcx, Reg::Rcx);
                 asm.mov_mr(Reg::R15, v_off(vd) + 8, Reg::Rcx);
+            }
+            if let Some(found_nan) = found_nan {
+                or_simd_exec(asm, word, found_nan);
             }
         }
 
@@ -1539,6 +1581,114 @@ fn lower_insn(
             }
         }
     }
+}
+
+fn call_simd_exec(asm: &mut X64Emitter, word: u32) {
+    asm.mov_rr(Reg::Rdi, Reg::R15);
+    asm.mov32_ri(Reg::Rsi, word);
+    asm.sub_ri(Reg::Rsp, 8, true);
+    asm.call_m(Reg::R15, OFF_SIMD_EXEC);
+    asm.add_ri(Reg::Rsp, 8, true);
+}
+
+/// End an instruction: what the quick code before it could not do, jumping here from `slow`, is
+/// done by `simd_exec` instead.
+fn or_simd_exec(asm: &mut X64Emitter, word: u32, slow: usize) {
+    let done = asm.jmp_rel32_placeholder();
+    let here = asm.pos();
+    asm.patch_rel32(slow, here);
+    call_simd_exec(asm, word);
+    let end = asm.pos();
+    asm.patch_rel32(done, end);
+}
+
+/// Store a result. Arm and Intel make different NaNs, so those are worked out again.
+fn store_unless_nan(asm: &mut X64Emitter, word: u32, rd: u8, src: Xmm, is64: bool) {
+    if is64 { asm.ucomisd(src, src) } else { asm.ucomiss(src, src) }
+    let nan = asm.jcc_rel32_placeholder(Cc::P);
+    store_scalar_fp(asm, rd, src, is64);
+    or_simd_exec(asm, word, nan);
+}
+
+/// Before an exclusive store: goes to what is returned if this thread's last exclusive load was
+/// of another address, or something came between, such as a signal.
+fn still_exclusive(asm: &mut X64Emitter, at: Reg) -> usize {
+    asm.mov_rm(Reg::R9, Reg::R15, OFF_EXCL_ADDR);
+    asm.cmp_rr(at, Reg::R9, true);
+    asm.jcc_rel32_placeholder(Cc::Ne)
+}
+
+/// After an exclusive store: 0 in `rs` if it happened, 1 if not, which is also where `lost` goes.
+fn store_failed(asm: &mut X64Emitter, rs: u8, lost: usize) {
+    let here = asm.pos();
+    asm.patch_rel32(lost, here);
+    asm.mov32_ri(Reg::Rax, 0);
+    asm.setcc(Cc::Ne, Reg::Rax);
+    asm.mov_ri64(Reg::R9, NO_ADDRESS);
+    asm.mov_mr(Reg::R15, OFF_EXCL_ADDR, Reg::R9);
+    store_xr(asm, rs, Reg::Rax, false);
+}
+
+/// Compare what is at `[r8]` with rax and rdx, and if equal store two registers there.
+fn swap_pair(asm: &mut X64Emitter, is64: bool, rt: u8, rt2: u8) {
+    if is64 {
+        asm.push(Reg::Rbx);
+        load_xr(asm, Reg::Rbx, rt, true);
+        load_xr(asm, Reg::Rcx, rt2, true);
+        asm.lock_cmpxchg16b_r8();
+        asm.pop(Reg::Rbx);
+        return;
+    }
+    asm.shift_imm(4, Reg::Rdx, 32, true);
+    asm.or_rr(Reg::Rax, Reg::Rdx, true);
+    load_xr(asm, Reg::Rcx, rt, false);
+    load_xr(asm, Reg::R9, rt2, false);
+    asm.shift_imm(4, Reg::R9, 32, true);
+    asm.or_rr(Reg::Rcx, Reg::R9, true);
+    asm.lock_cmpxchg_n(Reg::R8, Reg::Rcx, 8);
+}
+
+fn small_width(bytes: u8) -> MemWidth {
+    match bytes { 1 => MemWidth::B, 2 => MemWidth::H, 4 => MemWidth::W, _ => MemWidth::X }
+}
+
+/// Change what is at `[rdx]` in one step, whatever other threads do; `rt` gets what was there.
+fn atomic_loop(asm: &mut X64Emitter, width: u8, op: AtomicOp, rs: u8, rt: u8) {
+    let retry = asm.pos();
+    emit_mem_load(asm, Reg::Rax, Reg::Rdx, 0, small_width(width));
+    load_xr(asm, Reg::R8, rs, true);
+    match op {
+        AtomicOp::Swp | AtomicOp::Cas => {}
+        AtomicOp::Add => asm.add_rr(Reg::R8, Reg::Rax, true),
+        AtomicOp::Eor => asm.xor_rr(Reg::R8, Reg::Rax, true),
+        AtomicOp::Set => asm.or_rr(Reg::R8, Reg::Rax, true),
+        AtomicOp::Clr => {
+            asm.not_r(Reg::R8, true);
+            asm.and_rr(Reg::R8, Reg::Rax, true);
+        }
+        AtomicOp::Smax | AtomicOp::Smin | AtomicOp::Umax | AtomicOp::Umin => {
+            // Compared at the top of the registers, where every width has the same sign bit.
+            let up = 64 - 8 * width;
+            asm.mov_rr(Reg::R9, Reg::Rax);
+            asm.mov_rr(Reg::R10, Reg::R8);
+            if up != 0 {
+                asm.shift_imm(4, Reg::R9, up, true);
+                asm.shift_imm(4, Reg::R10, up, true);
+            }
+            asm.cmp_rr(Reg::R9, Reg::R10, true);
+            let keep = match op {
+                AtomicOp::Smax => Cc::Ge,
+                AtomicOp::Smin => Cc::Le,
+                AtomicOp::Umax => Cc::Ae,
+                _ => Cc::Be,
+            };
+            asm.cmovcc(keep, Reg::R8, Reg::Rax);
+        }
+    }
+    asm.lock_cmpxchg_n(Reg::Rdx, Reg::R8, width);
+    let again = asm.jcc_rel32_placeholder(Cc::Ne);
+    asm.patch_rel32(again, retry);
+    store_xr(asm, rt, Reg::Rax, width == 8);
 }
 
 fn emit_mem_load(asm: &mut X64Emitter, dst: Reg, base: Reg, disp: i32, width: MemWidth) {

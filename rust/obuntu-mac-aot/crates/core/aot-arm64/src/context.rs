@@ -22,6 +22,11 @@ pub const OFF_EXIT_CODE: i32 = 880;
 pub const OFF_EXCL_ADDR: i32 = 888;
 pub const OFF_EXCL_VAL: i32 = 896;
 pub const OFF_SIMD_EXEC: i32 = 904;
+pub const OFF_EXCL_VAL2: i32 = 912;
+pub const OFF_HOST_BASE: i32 = 920;
+
+/// `excl_addr` when no exclusive load is waiting for its store.
+pub const NO_ADDRESS: u64 = u64::MAX;
 
 pub const NZCV_N: u64 = 1 << 31;
 pub const NZCV_Z: u64 = 1 << 30;
@@ -51,6 +56,10 @@ pub struct Arm64Context {
     pub excl_addr: u64,
     pub excl_val: u64,
     pub simd_exec: u64,
+    /// The second register of an exclusive pair.
+    pub excl_val2: u64,
+    /// The PC's stack pointer where this arm64 code was called from.
+    pub host_base: u64,
 }
 
 const _: () = {
@@ -66,6 +75,8 @@ const _: () = {
     assert!(std::mem::offset_of!(Arm64Context, ibr_dispatch) == OFF_IBR_DISPATCH as usize);
     assert!(std::mem::offset_of!(Arm64Context, excl_val) == OFF_EXCL_VAL as usize);
     assert!(std::mem::offset_of!(Arm64Context, simd_exec) == OFF_SIMD_EXEC as usize);
+    assert!(std::mem::offset_of!(Arm64Context, excl_val2) == OFF_EXCL_VAL2 as usize);
+    assert!(std::mem::offset_of!(Arm64Context, host_base) == OFF_HOST_BASE as usize);
 };
 
 impl Default for Arm64Context {
@@ -88,9 +99,11 @@ impl Default for Arm64Context {
             abi_call: 0,
             ibr_dispatch: 0,
             exit_code: 0,
-            excl_addr: u64::MAX,
+            excl_addr: NO_ADDRESS,
             excl_val: 0,
             simd_exec: 0,
+            excl_val2: 0,
+            host_base: 0,
         }
     }
 }

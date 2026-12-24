@@ -165,12 +165,84 @@ pub extern "C" fn darwin_mmap(
     if (flags & 0x0002) != 0 { lflags |= 0x02; } // MAP_PRIVATE
     if (flags & 0x0010) != 0 { lflags |= 0x10; } // MAP_FIXED
     if (flags & 0x1000) != 0 { lflags |= 0x20; } // Darwin MAP_ANON (0x1000) -> Linux MAP_ANONYMOUS (0x20)!
-    let r = unsafe { syscall(9, addr as i64, len as i64, prot as i64, lflags as i64, fd as i64, offset) };
-    if r < 0 && r > -4096 {
-        usize::MAX as *mut c_void // MAP_FAILED
-    } else {
-        r as usize as *mut c_void
+    if (flags & 0x0040) != 0 { lflags |= 0x4000; } // MAP_NORESERVE
+    let Some(watch) = arm64_memory() else {
+        // SAFETY: the program's own request.
+        let r = unsafe { syscall(9, addr as i64, len as i64, prot as i64, lflags as i64, fd as i64, offset) };
+        if r == -1 {
+            translate_last_errno();
+        }
+        return r as usize as *mut c_void;
+    };
+    // Programs for Apple's chips count on pages of 16 KB.
+    const PAGE: usize = 16384;
+    const FIXED: c_int = 0x10;
+    let host = (prot & !PROT_EXEC) | if prot & PROT_EXEC != 0 { PROT_READ } else { 0 };
+    let map = |at: usize, len: usize, flags: c_int| {
+        // SAFETY: the program's own request.
+        unsafe { syscall(9, at as i64, len as i64, host as i64, flags as i64, fd as i64, offset) }
+    };
+    let mut r = map(addr as usize, len, lflags);
+    if r != -1 && r as usize % PAGE != 0 && lflags & FIXED == 0 {
+        // SAFETY: gives back what was just mapped, and then what is around the aligned part.
+        unsafe {
+            syscall(11, r, len as i64);
+            let room = syscall(9, 0i64, (len + PAGE) as i64, 0i64, 0x4022i64, -1i64, 0i64);
+            r = room;
+            if room != -1 {
+                let at = (room as usize).next_multiple_of(PAGE);
+                let end = at + len.next_multiple_of(4096);
+                r = map(at, len, lflags | FIXED);
+                if at > room as usize {
+                    syscall(11, room, (at - room as usize) as i64);
+                }
+                let last = (room as usize + len + PAGE).next_multiple_of(4096);
+                if last > end {
+                    syscall(11, end as i64, (last - end) as i64);
+                }
+            }
+        }
     }
+    if r == -1 {
+        translate_last_errno();
+    } else {
+        watch(r as usize, len, prot & PROT_EXEC != 0);
+    }
+    r as usize as *mut c_void
+}
+
+const PROT_READ: c_int = 1;
+const PROT_EXEC: c_int = 4;
+
+/// Told when a program for Apple's chips makes memory executable, or takes that back. The memory
+/// itself never becomes executable: what is in it cannot run here as it is.
+static ARM64_MEMORY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub fn set_arm64_memory(f: fn(usize, usize, bool)) {
+    ARM64_MEMORY.store(f as usize, std::sync::atomic::Ordering::Release);
+}
+fn arm64_memory() -> Option<fn(usize, usize, bool)> {
+    let f = ARM64_MEMORY.load(std::sync::atomic::Ordering::Acquire);
+    // SAFETY: only ever set to such a function.
+    (f != 0).then(|| unsafe { std::mem::transmute(f) })
+}
+
+pub extern "C" fn darwin_mprotect(at: *mut c_void, len: usize, prot: c_int) -> c_int {
+    extern "C" {
+        fn mprotect(at: *mut c_void, len: usize, prot: c_int) -> c_int;
+    }
+    let watch = arm64_memory();
+    let host = if watch.is_some() && prot & PROT_EXEC != 0 { prot & !PROT_EXEC | PROT_READ } else { prot };
+    // SAFETY: the program's own memory.
+    let r = unsafe { mprotect(at, len, host) };
+    if r != 0 {
+        translate_last_errno();
+    } else if let Some(watch) = watch {
+        // Taking the right to run away while it writes is no reason to forget the code.
+        if prot & PROT_EXEC != 0 {
+            watch(at as usize, len, true);
+        }
+    }
+    r
 }
 
 #[inline]
@@ -925,10 +997,6 @@ pub extern "C" fn darwin_pthread_mutex_destroy(_m: *mut u8) -> c_int {
     0
 }
 
-pub extern "C" fn darwin_atexit(_cb: *const c_void) -> c_int {
-    0
-}
-
 pub extern "C" fn darwin_memcpy_chk(dst: *mut u8, src: *const u8, len: usize, _dstlen: usize) -> *mut u8 {
     if !dst.is_null() && !src.is_null() && len > 0 {
         unsafe { std::ptr::copy_nonoverlapping(src, dst, len); }
@@ -1056,7 +1124,6 @@ pub fn register_glibc_and_libm(syms: &mut HashMap<&'static str, usize>) {
         ("_timegm", "timegm"),
         ("_strftime", "strftime"),
         ("_strptime", "strptime"),
-        ("_atexit", "atexit"),
         ("_raise", "raise"),
         ("_printf", "printf"),
         ("_snprintf", "snprintf"),
@@ -1066,9 +1133,6 @@ pub fn register_glibc_and_libm(syms: &mut HashMap<&'static str, usize>) {
         ("___snprintf_chk", "__snprintf_chk"),
         ("_sscanf", "sscanf"),
         ("_putchar", "putchar"),
-        ("_pthread_create", "pthread_create"),
-        ("_pthread_join", "pthread_join"),
-        ("_pthread_detach", "pthread_detach"),
         ("_pthread_key_create", "pthread_key_create"),
         ("_pthread_key_delete", "pthread_key_delete"),
         ("_pthread_getspecific", "pthread_getspecific"),
@@ -1083,10 +1147,6 @@ pub fn register_glibc_and_libm(syms: &mut HashMap<&'static str, usize>) {
         ("_pthread_rwlock_wrlock", "pthread_rwlock_wrlock"),
         ("_pthread_rwlock_unlock", "pthread_rwlock_unlock"),
         ("_pthread_rwlock_destroy", "pthread_rwlock_destroy"),
-        ("_mmap", "mmap"),
-        ("_munmap", "munmap"),
-        ("_mprotect", "mprotect"),
-        ("_madvise", "madvise"),
         ("_sysconf", "sysconf"),
         ("_getpagesize", "getpagesize"),
         ("_lseek", "lseek"),
@@ -1185,6 +1245,7 @@ pub fn register_glibc_and_libm(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_realpath", darwin_realpath as *const () as usize);
     syms.insert("_realpath$DARWIN_EXTSN", darwin_realpath as *const () as usize);
     syms.insert("_mmap", darwin_mmap as *const () as usize);
+    syms.insert("_mprotect", darwin_mprotect as *const () as usize);
     syms.insert("_munmap", darwin_munmap as *const () as usize);
     syms.insert("_fcntl", darwin_fcntl as *const () as usize);
     syms.insert("_fcntl$NOCANCEL", darwin_fcntl as *const () as usize);
@@ -1205,6 +1266,7 @@ pub fn register_glibc_and_libm(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("__NSGetArgc", darwin_ns_get_argc as *const () as usize);
     syms.insert("__NSGetArgv", darwin_ns_get_argv as *const () as usize);
     syms.insert("__Exit", _exit as *const () as usize);
+    syms.insert("__exit", _exit as *const () as usize);
     syms.insert("_proc_pidpath", darwin_proc_pidpath as *const () as usize);
     syms.insert("_proc_pidinfo", darwin_proc_pidinfo as *const () as usize);
     syms.insert("_proc_name", darwin_proc_name as *const () as usize);
@@ -1214,7 +1276,9 @@ pub fn register_glibc_and_libm(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_csops_audittoken", darwin_csops_audittoken as *const () as usize);
     syms.insert("_pathconf", darwin_pathconf as *const () as usize);
     syms.insert("_sysconf", darwin_sysconf as *const () as usize);
-    syms.insert("_atexit", darwin_atexit as *const () as usize);
+    syms.insert("_atexit", crate::signals::darwin_atexit as *const () as usize);
+    syms.insert("___cxa_atexit", crate::signals::darwin_cxa_atexit as *const () as usize);
+    syms.insert("___cxa_finalize", crate::signals::darwin_cxa_finalize as *const () as usize);
     syms.insert("_pthread_once", darwin_pthread_once as *const () as usize);
     syms.insert("_pthread_mutex_init", darwin_pthread_mutex_init as *const () as usize);
     syms.insert("_pthread_mutex_lock", darwin_pthread_mutex_lock as *const () as usize);
@@ -1290,6 +1354,9 @@ pub extern "C" fn darwin_munmap(addr: *mut c_void, len: usize) -> c_int {
     }
     if !addr.is_null() && len > 0 {
         crate::mach_sys::untrack_mapped_shm_region(addr as u64, len as u64);
+    }
+    if let Some(watch) = arm64_memory() {
+        watch(addr as usize, len, false);
     }
     let rc = unsafe { munmap(addr, len) };
     if rc < 0 {
@@ -1829,15 +1896,13 @@ pub extern "C" fn darwin_ioctl(fd: c_int, req: u64, arg: usize) -> c_int {
         }
         return 0;
     }
+    if let Some(r) = crate::terminals::request(fd, req32 as u32, arg) {
+        return r;
+    }
     let lreq = match req32 {
         0x2000_6601 => 0x5451u64, // Darwin FIOCLEX  -> Linux FIOCLEX
         0x2000_6602 => 0x5450u64, // Darwin FIONCLEX -> Linux FIONCLEX
         0x8004_667e => 0x5421u64, // Darwin FIONBIO  -> Linux FIONBIO
-        0x4004_667f => 0x541bu64, // Darwin FIONREAD -> Linux FIONREAD
-        0x4008_7468 => 0x5413u64, // Darwin TIOCGWINSZ -> Linux TIOCGWINSZ
-        0x8008_7467 => 0x5414u64, // Darwin TIOCSWINSZ -> Linux TIOCSWINSZ
-        0x4004_7477 => 0x540fu64, // Darwin TIOCGPGRP  -> Linux TIOCGPGRP
-        0x8004_7476 => 0x5410u64, // Darwin TIOCSPGRP  -> Linux TIOCSPGRP
         other => other,
     };
     let rc = unsafe { ioctl(fd, lreq, arg) };

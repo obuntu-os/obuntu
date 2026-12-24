@@ -16,7 +16,7 @@ use crate::objc::*;
 use obuntu_abi_foundation::payload::{define_class, get_class};
 use obuntu_abi_foundation::props::{load, property, store, Kind};
 use obuntu_abi_foundation::values::nsdata_to_vec;
-use obuntu_abi_objc::dispatch::{msg_has_stack_args, msg_rect_arg};
+use obuntu_abi_objc::dispatch::msg_rect_arg;
 use obuntu_abi_objc::runtime::{class_getMethodImplementation, objc_release, objc_retain};
 use obuntu_abi_objc::selector::intern_sel;
 use obuntu_bridge_appkit::views::set_view_frame;
@@ -366,11 +366,6 @@ extern "C" fn evaluate_in(this: Id, _: Sel, script: Id, frame: Id, world: Id, ha
     page::evaluate(this, text(script), frame, world_of(world), handler);
 }
 extern "C" fn call_async(this: Id, _: Sel, body: Id, arguments: Id, frame: Id, world: Id, handler: Id) {
-    if !msg_has_stack_args() {
-        // The fifth argument does not reach methods called by translated Apple-chip code.
-        eprintln!("[obuntu-mac-aot] callAsyncJavaScript: is not available to Apple-chip apps yet");
-        return;
-    }
     page::call_async(this, text(body), arguments, frame, world_of(world), handler);
 }
 extern "C" fn set_custom_user_agent(this: Id, _: Sel, s: Id) {

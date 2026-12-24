@@ -22,6 +22,8 @@ struct Options {
     keys: Keys,
     /// `JSONEncoder.OutputFormatting`'s bits.
     format: u64,
+    /// `PropertyListEncoder.outputFormat` (`NSPropertyListFormat`: 100 = XML, 200 = binary).
+    plist_format: u64,
 }
 struct Coder {
     options: Mutex<Options>,
@@ -74,7 +76,9 @@ fn coder_class(mut md: u64) -> Option<usize> {
     None
 }
 fn new_coder() -> Coder {
-    Coder { options: Mutex::default(), user_info: Box::new(std::cell::UnsafeCell::new(decode::user_info(0))) }
+    let mut opts = Options::default();
+    opts.plist_format = 200; // NSPropertyListBinaryFormat_v1_0
+    Coder { options: Mutex::new(opts), user_info: Box::new(std::cell::UnsafeCell::new(decode::user_info(0))) }
 }
 
 /// The allocating initializer: self = the class, which may be an app's own.
@@ -87,11 +91,10 @@ extern "C" fn create<const N: usize>(f: &mut SwiftFrame) {
     f.self_ = alloc_object(md, size);
     initialize(f);
 }
-/// The initializing one: a subclass has allocated the object.
+/// The initializing one: a subclass or caller has allocated the object (possibly uninitialized
+/// when allocated through Apple's `libswiftCore.dylib` `_swift_allocObject`).
 extern "C" fn initialize(f: &mut SwiftFrame) {
-    if rd64(f.self_ + 16) == 0 {
-        wr64(f.self_ + 16, Box::into_raw(Box::new(new_coder())) as u64);
-    }
+    wr64(f.self_ + 16, Box::into_raw(Box::new(new_coder())) as u64);
     f.ret1(f.self_);
 }
 /// `deinit` of the base class, which a subclass's calls: the object itself stays.
@@ -181,6 +184,12 @@ extern "C" fn set_keys<const ENCODING: bool>(f: &mut SwiftFrame) {
 }
 extern "C" fn set_format(f: &mut SwiftFrame) {
     coder(f.self_).options.lock().unwrap().format = rd64(f.arg(0));
+}
+extern "C" fn get_plist_format(f: &mut SwiftFrame) {
+    f.ret1(coder(f.self_).options.lock().unwrap().plist_format);
+}
+extern "C" fn set_plist_format(f: &mut SwiftFrame) {
+    coder(f.self_).options.lock().unwrap().plist_format = f.arg(0);
 }
 extern "C" fn user_info(f: &mut SwiftFrame) {
     f.ret1(retain(unsafe { *coder(f.self_).user_info.get() }));
@@ -351,6 +360,8 @@ entries! {
     obuntu_codable_set_decode_keys = set_keys::<false>;
     obuntu_codable_set_encode_keys = set_keys::<true>;
     obuntu_codable_set_format = set_format;
+    obuntu_codable_get_plist_format = get_plist_format;
+    obuntu_codable_set_plist_format = set_plist_format;
     obuntu_codable_coder_deinit = deinitialize;
     obuntu_codable_coder_user_info = user_info;
     obuntu_codable_change_user_info = change_user_info;
@@ -400,6 +411,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         add(format!("{json_encoder}6encodeyAA4DataVxKSERzlF{suffix}"), crate::swift_entry_addr!(obuntu_codable_encode_json));
         add(format!("_$s10Foundation19PropertyListDecoderC6decode_4fromxxm_AA4DataVtKSeRzlF{suffix}"), crate::swift_entry_addr!(obuntu_codable_decode_plist));
         add(format!("_$s10Foundation19PropertyListEncoderC6encodeyAA4DataVxKSERzlF{suffix}"), crate::swift_entry_addr!(obuntu_codable_encode_plist));
+        add(format!("_$s10Foundation19PropertyListEncoderC12outputFormatSo010NSPropertycF0Vvg{suffix}"), crate::swift_entry_addr!(obuntu_codable_get_plist_format));
+        add(format!("_$s10Foundation19PropertyListEncoderC12outputFormatSo010NSPropertycF0Vvs{suffix}"), crate::swift_entry_addr!(obuntu_codable_set_plist_format));
         add(format!("{json_decoder}20dateDecodingStrategyAC04DatedE0Ovs{suffix}"), crate::swift_entry_addr!(obuntu_codable_set_decode_dates));
         add(format!("{json_encoder}20dateEncodingStrategyAC04DatedE0Ovs{suffix}"), crate::swift_entry_addr!(obuntu_codable_set_encode_dates));
         add(format!("{json_decoder}19keyDecodingStrategyAC03KeydE0Ovs{suffix}"), crate::swift_entry_addr!(obuntu_codable_set_decode_keys));

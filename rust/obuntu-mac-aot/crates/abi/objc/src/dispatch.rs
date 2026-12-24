@@ -1,6 +1,5 @@
 //! Objective-C ARC reference counting, autorelease pools, and message dispatch.
 
-use crate::assoc::objc_removeAssociatedObjects;
 use crate::runtime::{
     canonicalize_class_ptr, class_createInstance, class_getMethodImplementation,
     class_getSuperclass, class_respondsToSelector, is_tagged_pointer, ns_object_class,
@@ -108,6 +107,53 @@ pub fn msg_fp_args() -> [f64; 4] {
 
 pub fn msg_rect_arg() -> [f64; 4] {
     MSG_RECT_ARGS.with(|c| c.get())
+}
+
+/// Where a message sent by arm64 code goes.
+pub struct Destination {
+    pub receiver: *mut c_void,
+    /// Null if nothing answers it.
+    pub imp: *const c_void,
+}
+/// Finds the method for a message to `target`; `None` if it is to nil.
+pub fn destination(target: *mut c_void, sel: *const c_char) -> Option<Destination> {
+    if target.is_null() || sel.is_null() {
+        return None;
+    }
+    let (receiver, cls, imp) = crate::cache::resolve(target, sel);
+    record_objc_send(receiver, cls, sel, imp);
+    trace_super_send("objc", cls, cls, receiver, sel, imp);
+    Some(Destination { receiver, imp })
+}
+/// The same for a message to `super`; `current` if the class in it is the one that sends.
+pub fn super_destination(sup: *const ObjcSuper, current: bool, sel: *const c_char) -> Option<Destination> {
+    if sup.is_null() || sel.is_null() {
+        return None;
+    }
+    let (receiver, from, start) = resolve_super_target(sup, current);
+    if receiver.is_null() || start.is_null() {
+        return None;
+    }
+    let imp = class_getMethodImplementation(start, sel);
+    record_objc_send(receiver, start, sel, imp);
+    trace_super_send("objc-super", from, start, receiver, sel, imp);
+    Some(Destination { receiver, imp })
+}
+/// Has the engine's methods find an app's message as it was sent, until it is dropped.
+pub struct AppMessage([f64; 4], [f64; 4], bool, bool);
+impl AppMessage {
+    pub fn new(fp: [f64; 4]) -> Self {
+        let before = AppMessage(msg_fp_args(), msg_rect_arg(), MSG_FROM_APP.with(|c| c.replace(true)), MSG_STACK_ARGS.with(|c| c.replace(false)));
+        set_msg_fp_and_rect(fp, fp);
+        before
+    }
+}
+impl Drop for AppMessage {
+    fn drop(&mut self) {
+        set_msg_fp_and_rect(self.0, self.1);
+        MSG_FROM_APP.with(|c| c.set(self.2));
+        MSG_STACK_ARGS.with(|c| c.set(self.3));
+    }
 }
 
 #[inline]
@@ -233,13 +279,7 @@ pub extern "C" fn objc_msgSend(
         }
         return std::ptr::null_mut();
     }
-    let target = if let Some(canon) = crate::macho_init::canonical_non_swift_objc_class(target as usize) {
-        canon as *mut c_void
-    } else {
-        target
-    };
-    let cls = object_getClass(target);
-    let imp = class_getMethodImplementation(cls, sel);
+    let (target, cls, imp) = crate::cache::resolve(target, sel);
     record_objc_send(target, cls, sel, imp);
     static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *TRACE.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_OBJC").is_some()) {
@@ -314,13 +354,13 @@ extern "C" fn resolve_objc_imp_x64_tagged(
         }
         return std::ptr::null();
     }
-    if let Some(canon) = crate::macho_init::canonical_non_swift_objc_class(target as usize) {
-        target = canon as *mut c_void;
+    let (receiver, cls, imp) = crate::cache::resolve(target, sel);
+    if receiver != target {
+        target = receiver;
         unsafe { *target_slot = target; }
     }
+    // After what a class may have done to set itself up.
     capture_x64_fp_and_rect(stack_args, fp_args);
-    let cls = object_getClass(target);
-    let imp = class_getMethodImplementation(cls, sel);
     record_objc_send(target, cls, sel, imp);
     static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *TRACE.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_OBJC").is_some()) {
@@ -848,13 +888,7 @@ pub extern "C" fn objc_msgSend_stret(
     a2: usize,
 ) -> *mut c_void {
     if !target.is_null() && !sel.is_null() {
-        let target = if let Some(canon) = crate::macho_init::canonical_non_swift_objc_class(target as usize) {
-            canon as *mut c_void
-        } else {
-            target
-        };
-        let cls = object_getClass(target);
-        let imp = class_getMethodImplementation(cls, sel);
+        let (target, cls, imp) = crate::cache::resolve(target, sel);
         record_objc_send(target, cls, sel, imp);
         static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if *TRACE.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_OBJC").is_some()) {
@@ -1119,44 +1153,208 @@ thread_local! {
     static AUTORELEASE_STACK: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
 }
 
-pub extern "C" fn objc_retain(obj: *mut c_void) -> *mut c_void {
+fn retain_sel_ptr() -> *const c_char {
+    static SEL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *SEL.get_or_init(|| intern_sel("retain") as usize) as *const c_char
+}
+
+fn release_sel_ptr() -> *const c_char {
+    static SEL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *SEL.get_or_init(|| intern_sel("release") as usize) as *const c_char
+}
+
+#[inline]
+fn is_instance_for_custom_rr(obj: *const c_void) -> bool {
+    let addr = obj as usize;
+    addr >= 0x1000
+        && (addr & 7) == 0
+        && !is_tagged_pointer(obj)
+        && !crate::runtime::is_known_objc_class(addr)
+        && crate::macho_init::canonical_objc_class(addr).is_none()
+}
+
+#[inline]
+fn custom_release_imp(obj: *const c_void) -> Option<*const c_void> {
+    if !is_instance_for_custom_rr(obj) {
+        return None;
+    }
+    let cls = crate::runtime::object_getClass(obj);
+    if cls.is_null() {
+        return None;
+    }
+    let imp = class_getMethodImplementation(cls, release_sel_ptr());
+    if !imp.is_null()
+        && imp != nsobject_release as *const c_void
+        && imp != objc_release as *const c_void
+    {
+        Some(imp)
+    } else {
+        None
+    }
+}
+
+pub(crate) extern "C" fn nsobject_retain(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     if crate::blocks::block_kind(obj).is_some() {
         return crate::blocks::block_retain(obj);
+    }
+    if obuntu_abi_darwin::bridging::is_ours(obj) {
+        return obuntu_abi_darwin::sysctl::cf_retain(obj);
+    }
+    if let Some(k) = obuntu_abi_darwin::counted::kind_of(obj) {
+        return (k.retain)(obj);
     }
     side_table_retain(obj);
     obj
 }
 
-pub extern "C" fn objc_release(obj: *mut c_void) {
+pub extern "C" fn objc_retain(obj: *mut c_void) -> *mut c_void {
+    if obj.is_null() || is_tagged_pointer(obj) {
+        return obj;
+    }
+    if crate::blocks::block_kind(obj).is_some() {
+        return crate::blocks::block_retain(obj);
+    }
+    if obuntu_abi_darwin::bridging::is_ours(obj) {
+        return obuntu_abi_darwin::sysctl::cf_retain(obj);
+    }
+    if let Some(k) = obuntu_abi_darwin::counted::kind_of(obj) {
+        return (k.retain)(obj);
+    }
+    if is_instance_for_custom_rr(obj) {
+        let cls = crate::runtime::object_getClass(obj);
+        if !cls.is_null() {
+            let sel = retain_sel_ptr();
+            let imp = class_getMethodImplementation(cls, sel);
+            if !imp.is_null()
+                && imp != nsobject_retain as *const c_void
+                && imp != objc_retain as *const c_void
+            {
+                return dispatch_imp(imp, obj, sel, 0, 0, 0, 0);
+            }
+        }
+    }
+    side_table_retain(obj);
+    obj
+}
+
+/// Weak-load helper: retains `obj` only if it is not currently deallocating.
+/// Returns `null_mut()` if `obj` is already `FLAG_DEALLOCATING` so concurrent weak loads
+/// never resurrect a dying Objective-C instance.
+pub fn objc_try_retain(obj: *mut c_void) -> *mut c_void {
+    if obj.is_null() || is_tagged_pointer(obj) {
+        return obj;
+    }
+    if crate::blocks::block_kind(obj).is_some() {
+        return crate::blocks::block_retain(obj);
+    }
+    if obuntu_abi_darwin::bridging::is_ours(obj) {
+        return obuntu_abi_darwin::sysctl::cf_retain(obj);
+    }
+    if let Some(k) = obuntu_abi_darwin::counted::kind_of(obj) {
+        return (k.retain)(obj);
+    }
+    if is_instance_for_custom_rr(obj) {
+        let cls = crate::runtime::object_getClass(obj);
+        if !cls.is_null() {
+            let sel = retain_sel_ptr();
+            let imp = class_getMethodImplementation(cls, sel);
+            if !imp.is_null()
+                && imp != nsobject_retain as *const c_void
+                && imp != objc_retain as *const c_void
+            {
+                return dispatch_imp(imp, obj, sel, 0, 0, 0, 0);
+            }
+        }
+    }
+    match crate::runtime::side_table_try_retain(obj) {
+        Some(true) | None => obj,
+        Some(false) => std::ptr::null_mut(),
+    }
+}
+
+pub(crate) extern "C" fn nsobject_release(obj: *mut c_void, _sel: *const c_char) {
     if crate::blocks::block_kind(obj).is_some() {
         crate::blocks::block_release(obj);
         return;
     }
+    if obuntu_abi_darwin::bridging::is_ours(obj) {
+        return obuntu_abi_darwin::sysctl::cf_release(obj);
+    }
+    if let Some(k) = obuntu_abi_darwin::counted::kind_of(obj) {
+        return (k.release)(obj);
+    }
     let Some(should_free) = side_table_begin_release(obj) else {
         return;
     };
+    // From here on nobody may take hold of it again.
+    clear_weak_refs_for(obj);
     let cls = crate::runtime::object_getClass(obj);
     let dealloc_sel = intern_sel("dealloc");
     let dealloc_imp = class_getMethodImplementation(cls, dealloc_sel);
-    if !dealloc_imp.is_null() && dealloc_imp != nsobject_dealloc as *const c_void {
+    let has_custom_dealloc = !dealloc_imp.is_null() && dealloc_imp != nsobject_dealloc as *const c_void;
+    if has_custom_dealloc {
         dispatch_imp(dealloc_imp, obj, dealloc_sel, 0, 0, 0, 0);
     }
-    clear_weak_refs_for(obj);
-    objc_removeAssociatedObjects(obj);
-    let removed_flags = side_table_remove(obj);
-    if let Some(flags) = removed_flags {
-        // Clear `isa` BEFORE `free` so stale pointers can never be misidentified as live objects.
-        unsafe { (*(obj as *mut ObjcObject)).isa = std::ptr::null(); }
-        std::sync::atomic::fence(Ordering::Release);
-        if should_free && (flags & crate::runtime::FLAG_ALLOCATED) != 0 && (flags & crate::runtime::FLAG_IMMORTAL) == 0 {
-            extern "C" { fn free(ptr: *mut c_void); }
-            unsafe { free(obj); }
+    if should_free {
+        // What its variables hold is let go of, and the weak ones among them forgotten.
+        crate::runtime::objc_destructInstance(obj);
+        let removed_flags = side_table_remove(obj);
+        if let Some(flags) = removed_flags {
+            let inst_size = crate::runtime::class_getInstanceSize(cls).max(std::mem::size_of::<ObjcObject>());
+            crate::weak::notify_objc_range_freed(obj as usize, inst_size);
+            // Clear `isa` BEFORE `free` so stale pointers can never be misidentified as live objects.
+            unsafe { (*(obj as *mut ObjcObject)).isa = std::ptr::null(); }
+            std::sync::atomic::fence(Ordering::Release);
+            if (flags & crate::runtime::FLAG_ALLOCATED) != 0 && (flags & crate::runtime::FLAG_IMMORTAL) == 0 {
+                extern "C" { fn free(ptr: *mut c_void); }
+                unsafe { free(obj); }
+            }
+        }
+    } else {
+        // Constructed in caller-managed memory (`objc_constructInstance`, e.g. Swift's
+        // `__SwiftValue` or `__SwiftNativeNSError`). A custom `dealloc` may have already
+        // called `objc_destructInstance` and freed `obj`, so never dereference `*obj`
+        // after a custom `dealloc` returns.
+        if !has_custom_dealloc {
+            crate::runtime::objc_destructInstance(obj);
+            unsafe { (*(obj as *mut ObjcObject)).isa = std::ptr::null(); }
+            std::sync::atomic::fence(Ordering::Release);
+        }
+        if crate::runtime::side_table_remove_deallocating(obj) && has_custom_dealloc {
+            crate::assoc::objc_removeAssociatedObjects(obj);
+            clear_weak_refs_for(obj);
         }
     }
 }
 
+pub extern "C" fn objc_release(obj: *mut c_void) {
+    if obj.is_null() || is_tagged_pointer(obj) {
+        return;
+    }
+    if crate::blocks::block_kind(obj).is_some() {
+        crate::blocks::block_release(obj);
+        return;
+    }
+    if obuntu_abi_darwin::bridging::is_ours(obj) {
+        return obuntu_abi_darwin::sysctl::cf_release(obj);
+    }
+    if let Some(k) = obuntu_abi_darwin::counted::kind_of(obj) {
+        return (k.release)(obj);
+    }
+    if let Some(imp) = custom_release_imp(obj) {
+        let _ = dispatch_imp(imp, obj, release_sel_ptr(), 0, 0, 0, 0);
+        return;
+    }
+    nsobject_release(obj, release_sel_ptr());
+}
+
 pub extern "C" fn objc_autorelease(obj: *mut c_void) -> *mut c_void {
-    if side_table_can_autorelease(obj) || crate::blocks::block_kind(obj) == Some(crate::blocks::BlockKind::Malloc) {
+    if side_table_can_autorelease(obj)
+        || crate::blocks::block_kind(obj) == Some(crate::blocks::BlockKind::Malloc)
+        || obuntu_abi_darwin::bridging::is_ours(obj)
+        || obuntu_abi_darwin::counted::kind_of(obj).is_some()
+        || custom_release_imp(obj).is_some()
+    {
         // Once the thread is ending there is no pool any more, and the object outlives it.
         let _ = AUTORELEASE_STACK.try_with(|s| s.borrow_mut().push(obj as usize));
     }
@@ -1255,4 +1453,39 @@ fn report_unrecognized(target: *mut c_void, sel: *const c_char) {
     let name = |p: *const c_char| if p.is_null() { "?".into() } else { unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy() };
     let cname = if cls.is_null() { std::ptr::null() } else { crate::runtime::class_getName(cls) };
     eprintln!("[objc] unrecognized selector -[{} {}]", name(cname), name(sel));
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+    use crate::runtime::{class_addMethod, objc_allocateClassPair, objc_registerClassPair, ObjcClass};
+    use std::sync::atomic::AtomicUsize;
+
+    static DESTROYED: AtomicUsize = AtomicUsize::new(0);
+    /// As compilers write it: lets go of a weak variable, 16 bytes in.
+    extern "C" fn destroy(o: *mut c_void, _: *const c_char) {
+        DESTROYED.fetch_add(1, Ordering::SeqCst);
+        crate::weak::objc_destroyWeak(unsafe { (o as *mut *mut c_void).add(2) });
+    }
+
+    #[test]
+    fn an_object_that_goes_lets_go_of_its_variables() {
+        let root = crate::runtime::ns_object_class();
+        let c = objc_allocateClassPair(root, c"TestWithVariables".as_ptr(), 0) as *mut ObjcClass;
+        class_addMethod(c, intern_sel(".cxx_destruct"), destroy as *const c_void, std::ptr::null());
+        objc_registerClassPair(c);
+        let new = |c: *const ObjcClass| class_createInstance(c, 32);
+        let (holder, other) = (new(c), new(root));
+        let place = unsafe { (holder as *mut *mut c_void).add(2) };
+        crate::weak::objc_initWeak(place, other);
+        objc_release(holder);
+        assert_eq!(DESTROYED.load(Ordering::SeqCst), 1);
+        // Another has the memory now; what goes later must not write there.
+        let mut own = [new(root), new(root)];
+        let mut weak = std::ptr::null_mut();
+        crate::weak::objc_initWeak(&mut weak, other);
+        objc_release(other);
+        assert!(weak.is_null());
+        own.iter_mut().for_each(|o| objc_release(*o));
+    }
 }

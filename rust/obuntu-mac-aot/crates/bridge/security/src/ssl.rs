@@ -45,12 +45,26 @@ dynlib! { "libssl.so.3";
     fn SSL_use_certificate(ssl: P, certificate: P) -> c_int;
     fn SSL_use_PrivateKey(ssl: P, key: P) -> c_int;
     fn SSL_version(ssl: P) -> c_int;
+    fn SSL_get_ciphers(ssl: P) -> P;
+    fn SSL_get1_supported_ciphers(ssl: P) -> P;
+    fn SSL_get_current_cipher(ssl: P) -> P;
+    fn SSL_CIPHER_get_protocol_id(cipher: P) -> u16;
+    fn SSL_CIPHER_get_name(cipher: P) -> *const c_char;
+    fn SSL_set_cipher_list(ssl: P, names: *const c_char) -> c_int;
+    fn SSL_set_ciphersuites(ssl: P, names: *const c_char) -> c_int;
+    fn SSL_set_alpn_protos(ssl: P, names: *const u8, length: u32) -> c_int;
+    fn SSL_get0_alpn_selected(ssl: P, names: *mut *const u8, length: *mut u32);
+    fn SSL_CTX_set_alpn_select_cb(ctx: P, choose: unsafe extern "C" fn(P, *mut *const u8, *mut u8, *const u8, u32, P) -> c_int, argument: P);
+    fn SSL_set0_tmp_dh_pkey(ssl: P, key: P) -> c_int;
     fn SSL_get1_session(ssl: P) -> P;
     fn SSL_set_session(ssl: P, session: P) -> c_int;
     fn SSL_SESSION_free(session: P);
 }
 
 dynlib! { "libcrypto.so.3";
+    fn OSSL_DECODER_CTX_new_for_pkey(key: *mut P, form: *const c_char, structure: *const c_char, kind: *const c_char, selection: c_int, library: P, wanted: *const c_char) -> P;
+    fn OSSL_DECODER_from_data(reader: P, data: *mut *const u8, length: *mut usize) -> c_int;
+    fn OSSL_DECODER_CTX_free(reader: P);
     fn BIO_meth_new(kind: c_int, name: *const c_char) -> P;
     fn BIO_meth_set_write(method: P, function: unsafe extern "C" fn(P, *const u8, c_int) -> c_int) -> c_int;
     fn BIO_meth_set_read(method: P, function: unsafe extern "C" fn(P, *mut u8, c_int) -> c_int) -> c_int;
@@ -122,6 +136,11 @@ const HOLDER_MAGIC: u64 = 0x6f62_7561_7373_6c31;
 impl Drop for Session {
     fn drop(&mut self) {
         self.remember();
+        if self.server {
+            if let Some(s) = SERVED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                s.remove(&(self.ssl as usize));
+            }
+        }
         unsafe {
             SSL_free(self.ssl);
             SSL_CTX_free(self.context);
@@ -675,4 +694,203 @@ pub extern "C" fn ssl_copy_peer_trust(context: CFRef, out: *mut CFRef) -> i32 {
         cf::release(value);
     }
     status::SUCCESS
+}
+
+// --- Ciphers and protocols above ---
+
+/// A cipher's number is two bytes to programs for Apple's chips and four to those for Intel's.
+fn number_size() -> usize {
+    if obuntu_abi_darwin::os_identity::guest_is_arm64() { 2 } else { 4 }
+}
+/// Each cipher's number and OpenSSL's name for it, those of a list that is `owned` freed.
+fn ciphers_in(list: P, owned: bool) -> Vec<(u16, String)> {
+    if list.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: a list of OpenSSL's, whose ciphers are always there.
+    unsafe {
+        let all = (0..ossl::OPENSSL_sk_num(list))
+            .map(|i| {
+                let c = ossl::OPENSSL_sk_value(list, i);
+                (SSL_CIPHER_get_protocol_id(c), std::ffi::CStr::from_ptr(SSL_CIPHER_get_name(c)).to_string_lossy().into_owned())
+            })
+            .collect();
+        if owned {
+            ossl::OPENSSL_sk_free(list);
+        }
+        all
+    }
+}
+/// Every cipher there could be, which is what a new connection may be told to use.
+fn every_cipher() -> Vec<(u16, String)> {
+    // SAFETY: a connection of our own that never connects.
+    unsafe {
+        let context = SSL_CTX_new(TLS_client_method());
+        let ssl = SSL_new(context);
+        SSL_set_cipher_list(ssl, c"ALL".as_ptr());
+        let all = ciphers_in(SSL_get_ciphers(ssl), false);
+        SSL_free(ssl);
+        SSL_CTX_free(context);
+        all
+    }
+}
+/// Gives a list of numbers to a program that has room for `*n` of them.
+fn give(all: &[(u16, String)], to: *mut u8, n: *mut usize) -> i32 {
+    const NO_ROOM: i32 = -9850;
+    if to.is_null() || n.is_null() {
+        return status::PARAM;
+    }
+    // SAFETY: the program's list and its length.
+    unsafe {
+        if *n < all.len() {
+            return NO_ROOM;
+        }
+        *n = all.len();
+        for (i, c) in all.iter().enumerate() {
+            match number_size() {
+                2 => to.cast::<u16>().add(i).write_unaligned(c.0),
+                _ => to.cast::<u32>().add(i).write_unaligned(c.0 as u32),
+            }
+        }
+    }
+    status::SUCCESS
+}
+fn count(all: usize, n: *mut usize) -> i32 {
+    if n.is_null() {
+        return status::PARAM;
+    }
+    // SAFETY: the program's variable.
+    unsafe { *n = all };
+    status::SUCCESS
+}
+pub extern "C" fn ssl_get_number_supported_ciphers(context: CFRef, n: *mut usize) -> i32 {
+    if session(context).is_none() { status::PARAM } else { count(every_cipher().len(), n) }
+}
+pub extern "C" fn ssl_get_supported_ciphers(context: CFRef, to: *mut u8, n: *mut usize) -> i32 {
+    if session(context).is_none() { status::PARAM } else { give(&every_cipher(), to, n) }
+}
+pub extern "C" fn ssl_get_number_enabled_ciphers(context: CFRef, n: *mut usize) -> i32 {
+    // SAFETY: the connection's own.
+    session(context).map_or(status::PARAM, |s| count(ciphers_in(unsafe { SSL_get1_supported_ciphers(s.ssl) }, true).len(), n))
+}
+pub extern "C" fn ssl_get_enabled_ciphers(context: CFRef, to: *mut u8, n: *mut usize) -> i32 {
+    // SAFETY: as above.
+    session(context).map_or(status::PARAM, |s| give(&ciphers_in(unsafe { SSL_get1_supported_ciphers(s.ssl) }, true), to, n))
+}
+pub extern "C" fn ssl_set_enabled_ciphers(context: CFRef, from: *const u8, n: usize) -> i32 {
+    const BAD_CIPHER_SUITE: i32 = -9849;
+    let Some(s) = session(context).filter(|_| !from.is_null() && n > 0) else { return status::PARAM };
+    // SAFETY: the program's list of `n`.
+    let wanted: Vec<u16> = (0..n).map(|i| unsafe { if number_size() == 2 { from.cast::<u16>().add(i).read_unaligned() } else { from.cast::<u32>().add(i).read_unaligned() as u16 } }).collect();
+    let all = every_cipher();
+    // Those of TLS 1.3 are a list of their own.
+    let names = |new: bool| wanted.iter().filter_map(|w| all.iter().find(|a| a.0 == *w && (a.0 >> 8 == 0x13) == new)).map(|a| a.1.as_str()).collect::<Vec<_>>().join(":");
+    let (old, new) = (names(false), names(true));
+    if old.is_empty() && new.is_empty() {
+        return BAD_CIPHER_SUITE;
+    }
+    let (old, new) = (CString::new(old).unwrap_or_default(), CString::new(new).unwrap_or_default());
+    // SAFETY: lists of names that OpenSSL gave.
+    unsafe {
+        let good = SSL_set_ciphersuites(s.ssl, new.as_ptr()) == 1 && (old.is_empty() || SSL_set_cipher_list(s.ssl, old.as_ptr()) == 1);
+        ossl::ERR_clear_error();
+        if good { status::SUCCESS } else { BAD_CIPHER_SUITE }
+    }
+}
+pub extern "C" fn ssl_get_negotiated_cipher(context: CFRef, to: *mut u8) -> i32 {
+    let Some(s) = session(context).filter(|_| !to.is_null()) else { return status::PARAM };
+    // SAFETY: the connection's own, and the program's variable.
+    unsafe {
+        let c = SSL_get_current_cipher(s.ssl);
+        let n = if c.is_null() { 0 } else { SSL_CIPHER_get_protocol_id(c) };
+        if number_size() == 2 { to.cast::<u16>().write_unaligned(n) } else { to.cast::<u32>().write_unaligned(n as u32) }
+    }
+    status::SUCCESS
+}
+
+/// What a server of ours speaks above TLS, as its connections are asked in the handshake.
+static SERVED: Mutex<Option<HashMap<usize, Vec<u8>>>> = Mutex::new(None);
+unsafe extern "C" fn choose_protocol(ssl: P, out: *mut *const u8, length: *mut u8, offered: *const u8, n: u32, _: P) -> c_int {
+    const FOUND: c_int = 0;
+    const NONE: c_int = 3;
+    let served = SERVED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|s| s.get(&(ssl as usize)).cloned()).unwrap_or_default();
+    // SAFETY: what the client offered, each with its length before it.
+    let offered = unsafe { std::slice::from_raw_parts(offered, n as usize) };
+    for mine in protocols(&served) {
+        let mut at = 0;
+        while at < offered.len() {
+            let end = at + 1 + offered[at] as usize;
+            if offered.get(at + 1..end) == Some(mine) {
+                // SAFETY: it stays where it is until the handshake is over.
+                unsafe {
+                    *out = offered[at + 1..].as_ptr();
+                    *length = offered[at];
+                }
+                return FOUND;
+            }
+            at = end;
+        }
+    }
+    NONE
+}
+fn protocols(packed: &[u8]) -> Vec<&[u8]> {
+    let (mut all, mut at) = (Vec::new(), 0);
+    while let Some(p) = packed.get(at).and_then(|&n| packed.get(at + 1..at + 1 + n as usize)) {
+        all.push(p);
+        at += 1 + p.len();
+    }
+    all
+}
+pub extern "C" fn ssl_set_alpn_protocols(context: CFRef, names: CFRef) -> i32 {
+    let Some(s) = session(context).filter(|_| !names.is_null()) else { return status::PARAM };
+    let mut packed = Vec::new();
+    for i in 0..darwin_cf::cf_array_get_count(names) {
+        let name = obuntu_abi_darwin::cf_extra::cf_string_to_rust(darwin_cf::cf_array_get_value_at_index(names, i)).unwrap_or_default();
+        if name.is_empty() || name.len() > 255 {
+            return status::PARAM;
+        }
+        packed.push(name.len() as u8);
+        packed.extend(name.bytes());
+    }
+    // SAFETY: the connection's own; OpenSSL copies the names.
+    unsafe {
+        if s.server {
+            SERVED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(s.ssl as usize, packed);
+            SSL_CTX_set_alpn_select_cb(s.context, choose_protocol, std::ptr::null_mut());
+        } else {
+            SSL_set_alpn_protos(s.ssl, packed.as_ptr(), packed.len() as u32);
+        }
+    }
+    status::SUCCESS
+}
+pub extern "C" fn ssl_copy_alpn_protocols(context: CFRef, out: *mut CFRef) -> i32 {
+    let Some(s) = session(context).filter(|_| !out.is_null()) else { return status::PARAM };
+    let list = darwin_cf::cf_array_create_mutable(std::ptr::null(), 0, (&raw const obuntu_abi_darwin::cf_extra::K_CF_TYPE_ARRAY_CALLBACKS).cast());
+    let (mut at, mut n) = (std::ptr::null(), 0);
+    // SAFETY: the connection's own, and the program's variable.
+    unsafe {
+        SSL_get0_alpn_selected(s.ssl, &mut at, &mut n);
+        if !at.is_null() && n > 0 {
+            let name = obuntu_abi_darwin::cf_extra::new_cf_string_from_str(&String::from_utf8_lossy(std::slice::from_raw_parts(at, n as usize)));
+            darwin_cf::cf_array_append_value(list, name);
+            cf::release(name);
+        }
+        *out = list;
+    }
+    status::SUCCESS
+}
+/// The numbers a server makes its keys from, in the usual form of a file of them.
+pub extern "C" fn ssl_set_diffie_hellman_params(context: CFRef, from: *const u8, n: usize) -> i32 {
+    let Some(s) = session(context).filter(|_| !from.is_null() && n > 0) else { return status::PARAM };
+    // SAFETY: the program's bytes; a key that is read is the connection's from then on.
+    unsafe {
+        let (mut at, mut key) = (from, std::ptr::null_mut());
+        let reader = OSSL_DECODER_CTX_new_for_pkey(&mut key, c"DER".as_ptr(), std::ptr::null(), c"DH".as_ptr(), 0, std::ptr::null_mut(), std::ptr::null());
+        let mut left = n;
+        let read = !reader.is_null() && OSSL_DECODER_from_data(reader, &mut at, &mut left) == 1 && !key.is_null();
+        OSSL_DECODER_CTX_free(reader);
+        let used = read && SSL_set0_tmp_dh_pkey(s.ssl, key) == 1;
+        ossl::ERR_clear_error();
+        if used { status::SUCCESS } else { status::PARAM }
+    }
 }

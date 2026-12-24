@@ -493,7 +493,7 @@ const NS_ACTIVITY_IDLE_SYSTEM_SLEEP_DISABLED: u64 = 1 << 20;
 /// holder exits.
 #[derive(Default)]
 struct ActivityData {
-    inhibitor: Mutex<Option<std::process::Child>>,
+    inhibitor: Mutex<Option<obuntu_abi_darwin::power::Inhibitor>>,
 }
 
 impl Drop for ActivityData {
@@ -503,10 +503,8 @@ impl Drop for ActivityData {
 }
 
 fn end_inhibit(d: &ActivityData) {
-    if let Some(mut c) = d.inhibitor.lock().unwrap().take() {
-        let _ = c.kill();
-        let _ = c.wait();
-    }
+    let held = d.inhibitor.lock().unwrap().take();
+    drop(held);
 }
 
 fn activity_class() -> *const ObjcClass {
@@ -523,16 +521,7 @@ extern "C" fn pi_begin_activity(_: *mut c_void, _: *const c_char, opts: u64, rea
     };
     if let (Some(what), Some(d)) = (what, unsafe { crate::payload::payload_init_if_null::<ActivityData>(token) }) {
         let why = nsstring_to_string(reason).unwrap_or_else(|| "Application activity".into());
-        let who = std::env::args().next().unwrap_or_default();
-        let child = std::process::Command::new("systemd-inhibit")
-            .args([format!("--what={what}"), format!("--who={who}"), format!("--why={why}"), "--mode=block".into()])
-            .args(["sleep", "infinity"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .ok();
-        *d.inhibitor.lock().unwrap() = child;
+        *d.inhibitor.lock().unwrap() = obuntu_abi_darwin::power::Inhibitor::new(what, &why, "block");
     }
     objc_autorelease(token)
 }

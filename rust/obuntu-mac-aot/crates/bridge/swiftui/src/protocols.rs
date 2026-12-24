@@ -198,6 +198,7 @@ static SPECS: &[ProtocolSpec] = &[
             ("_$s7SwiftUI13PreferenceKeyP6reduce5value9nextValuey0H0Qzz_AHyXEtFZTq", None),
             ("_$s7SwiftUI13PreferenceKeyP17_isReadableByHostSbvgZTq", None),
             ("_$s7SwiftUI13PreferenceKeyP22_includesRemovedValuesSbvgZTq", None),
+            ("_$s7SwiftUI13PreferenceKeyP22_preferenceValuesEqualySb5ValueQz_AFtFZTq", None),
         ],
     },
     ProtocolSpec {
@@ -207,6 +208,14 @@ static SPECS: &[ProtocolSpec] = &[
             ("_$s5Value7SwiftUI14EnvironmentKeyPTl", None),
             ("_$s7SwiftUI14EnvironmentKeyP12defaultValue0F0QzvgZTq", None),
             ("_$s7SwiftUI14EnvironmentKeyP12_valuesEqualySb5ValueQz_AFtFZTq", None),
+        ],
+    },
+    ProtocolSpec {
+        mangled: "7SwiftUI13_ViewTraitKeyP",
+        name: "_ViewTraitKey",
+        reqs: &[
+            ("_$s5Value7SwiftUI13_ViewTraitKeyPTl", None),
+            ("_$s7SwiftUI13_ViewTraitKeyP12defaultValue0F0QzvgZTq", None),
         ],
     },
     ProtocolSpec {
@@ -252,6 +261,7 @@ static SPECS: &[ProtocolSpec] = &[
         reqs: &[
             ("_$s7SwiftUI15DynamicPropertyP05_makeD02in9container11fieldOffset6inputsyAA01_cD6BufferVz_AA11_GraphValueVyqd__GSiAA01_L6InputsVztlFZTq", None),
             ("_$s7SwiftUI15DynamicPropertyP18_propertyBehaviorss6UInt32VvgZTq", None),
+            ("_$s7SwiftUI15DynamicPropertyP20_propertyStorageSizeSiSgvgZTq", None),
             ("_$s7SwiftUI15DynamicPropertyP6updateyyFTq", None),
         ],
     },
@@ -398,7 +408,53 @@ static SPECS: &[ProtocolSpec] = &[
     ProtocolSpec { mangled: "7SwiftUI23CoordinateSpaceProtocolP", name: "CoordinateSpaceProtocol", reqs: &[] },
     ProtocolSpec { mangled: "7SwiftUI10TransitionP", name: "Transition", reqs: &[] },
     ProtocolSpec { mangled: "7SwiftUI20ScrollTargetBehaviorP", name: "ScrollTargetBehavior", reqs: &[] },
-    ProtocolSpec { mangled: "7SwiftUI24PresentationSizingP", name: "PresentationSizing", reqs: &[] },
+    ProtocolSpec {
+        mangled: "7SwiftUI20DisclosureGroupStyleP",
+        name: "DisclosureGroupStyle",
+        reqs: &[
+            ("_$s7SwiftUI20DisclosureGroupStyleP4BodyAC_AA4ViewTn", Some(VIEW)),
+            ("_$s4Body7SwiftUI20DisclosureGroupStylePTl", None),
+            ("_$s7SwiftUI20DisclosureGroupStyleP8makeBody13configuration0G0QzAA0cdE13ConfigurationV_tFTq", None),
+        ],
+    },
+    ProtocolSpec {
+        mangled: "7SwiftUI18PresentationSizingP",
+        name: "PresentationSizing",
+        reqs: &[
+            ("_$s7SwiftUI18PresentationSizingP12proposedSize3for7contextAA012ProposedViewF0VAA0cD4RootV_AA0cD7ContextVtFTq", None),
+        ],
+    },
+    ProtocolSpec { mangled: "7SwiftUI15TableRowContentP", name: "TableRowContent", reqs: &[] },
+    ProtocolSpec { mangled: "7SwiftUI22DynamicTableRowContentP", name: "DynamicTableRowContent", reqs: &[] },
+    ProtocolSpec { mangled: "7SwiftUI18TableColumnContentP", name: "TableColumnContent", reqs: &[] },
+    ProtocolSpec { mangled: "7SwiftUI10TableStyleP", name: "TableStyle", reqs: &[] },
+    ProtocolSpec { mangled: "7SwiftUI10TabContentP", name: "TabContent", reqs: &[] },
+    ProtocolSpec { mangled: "7SwiftUI17SliderTickContentP", name: "SliderTickContent", reqs: &[] },
+    ProtocolSpec { mangled: "7SwiftUI13_ViewTraitKeyP", name: "_ViewTraitKey", reqs: &[] },
+    ProtocolSpec { mangled: "7SwiftUI18_FormatSpecifiableP", name: "_FormatSpecifiable", reqs: &[] },
+    ProtocolSpec {
+        mangled: "17_StoreKit_SwiftUI16ProductViewStyleP",
+        name: "ProductViewStyle",
+        reqs: &[
+            ("_$s17_StoreKit_SwiftUI16ProductViewStyleP4BodyAC_0cD00F0Tn", Some(VIEW)),
+            ("_$s4Body17_StoreKit_SwiftUI16ProductViewStylePTl", None),
+            ("_$s17_StoreKit_SwiftUI16ProductViewStyleP8makeBody13configuration0I0QzAA0efG13ConfigurationV_tFTq", None),
+        ],
+    },
+    ProtocolSpec {
+        mangled: "16CoreTransferable22TransferRepresentationP",
+        name: "TransferRepresentation",
+        reqs: &[],
+    },
+    ProtocolSpec {
+        mangled: "16CoreTransferable0B0P",
+        name: "Transferable",
+        reqs: &[
+            ("_$s16CoreTransferable0B0P14RepresentationAC_AA08TransferC0Tn", Some("16CoreTransferable22TransferRepresentationP")),
+            ("_$s14Representation16CoreTransferable0C0PTl", None),
+            ("_$s16CoreTransferable0B0P22transferRepresentation0D0QzvgZTq", None),
+        ],
+    },
     ProtocolSpec { mangled: "7SwiftUI16TimelineScheduleP", name: "TimelineSchedule", reqs: &[] },
     ProtocolSpec { mangled: "7SwiftUI13ControlWidgetP", name: "ControlWidget", reqs: &[] },
 ];
@@ -447,6 +503,7 @@ fn assoc_name(sym: &str) -> Option<&str> {
 
 pub struct Protocols {
     by_mangled: HashMap<&'static str, usize>,
+    by_name: HashMap<&'static str, usize>,
     /// Requirement descriptor address by symbol.
     reqs: HashMap<&'static str, usize>,
     /// Protocol descriptor that owns each requirement.
@@ -458,7 +515,13 @@ pub struct Protocols {
 pub fn protocols() -> &'static Protocols {
     static P: OnceLock<Protocols> = OnceLock::new();
     P.get_or_init(|| {
-        let mut p = Protocols { by_mangled: HashMap::new(), reqs: HashMap::new(), owner: HashMap::new(), base: HashMap::new() };
+        let mut p = Protocols {
+            by_mangled: HashMap::new(),
+            by_name: HashMap::new(),
+            reqs: HashMap::new(),
+            owner: HashMap::new(),
+            base: HashMap::new(),
+        };
         let mut pending_assoc: Vec<(usize, &'static str)> = Vec::new();
         for spec in SPECS {
             let flags: Vec<(u32, usize)> = spec.reqs.iter().map(|(s, _)| (requirement_flags(s), 0)).collect();
@@ -466,6 +529,7 @@ pub fn protocols() -> &'static Protocols {
             let (proto, addrs) = alloc_protocol_with_requirements(spec.name, &flags, &names);
             register_known_protocol(spec.mangled, proto);
             p.by_mangled.insert(spec.mangled, proto as usize);
+            p.by_name.insert(spec.name, proto as usize);
             if let Some(&first) = addrs.first() {
                 p.base.insert(proto as usize, first - 8);
             }
@@ -491,6 +555,11 @@ impl Protocols {
     /// Protocol descriptor by mangled name (`7SwiftUI4ViewP`).
     pub fn get(&self, mangled: &str) -> usize {
         self.by_mangled.get(mangled).copied().unwrap_or(0)
+    }
+
+    /// Protocol descriptor by unmangled Swift name (`_VariadicView_MultiViewRoot`).
+    pub fn by_name(&self, name: &str) -> usize {
+        self.by_name.get(name).copied().unwrap_or(0)
     }
 
     /// Requirement descriptor by symbol.

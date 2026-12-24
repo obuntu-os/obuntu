@@ -54,6 +54,8 @@ struct Table {
     chosen: BTreeSet<usize>,
     anchor: usize,
     clicked: Option<(usize, isize)>,
+    dragged: BTreeSet<usize>,
+    drop: Option<(usize, bool)>,
     loaded: bool,
     updating: usize,
     stale: bool,
@@ -265,6 +267,8 @@ fn reload(t: Id) {
         let n = nodes.len();
         table(t, |t| t.nodes = nodes);
         n
+    } else if let Some(all) = crate::bindings::rows(t) {
+        all.len()
     } else if responds(source(t), "numberOfRowsInTableView:") {
         (send(source(t), "numberOfRowsInTableView:", &[t as usize]) as isize).max(0) as usize
     } else {
@@ -382,6 +386,9 @@ fn cell(t: Id, column: Id, r: usize, room: CGRect) -> Id {
     let (d, s, outline) = (delegate(t), source(t), is_outline(t));
     let value = |o: Id| {
         let m = if outline { "outlineView:objectValueForTableColumn:byItem:" } else { "tableView:objectValueForTableColumn:row:" };
+        if let Some(v) = crate::bindings::cell_value(t, column, r) {
+            return v;
+        }
         if responds(o, m) { send(o, m, &[t as usize, column as usize, if outline { node(t, r) as usize } else { r }]) } else { NIL }
     };
     let m = if outline { "outlineView:viewForTableColumn:item:" } else { "tableView:viewForTableColumn:row:" };
@@ -542,6 +549,8 @@ extern "C-unwind" fn tv_down(this: Id, _: Sel, event: Id) {
     }
     let column = column_at(this, p.x);
     table(this, |t| t.clicked = Some((r, column)));
+    props::store(this, "pressedX", Kind::Real, p.x.to_bits());
+    props::store(this, "pressedY", Kind::Real, p.y.to_bits());
     if r == NONE {
         if yes(this, "allowsEmptySelection") {
             choose(this, BTreeSet::new(), true);
@@ -580,13 +589,178 @@ extern "C-unwind" fn tv_up(this: Id, _: Sel, event: Id) {
     }
     let twice = props::load(this, "doubleAction");
     let action = if number(event, "clickCount") == 2 && twice != 0 { twice as usize } else { number(this, "action") };
+    crate::bindings::changed(this);
+    if number(event, "clickCount") == 2 {
+        crate::bindings::perform(this, "doubleClickTarget", "doubleClickArgument");
+    }
     if action != 0 {
         send(this, "sendAction:to:", &[action, number(this, "target")]);
     }
     table(this, |t| t.clicked = None);
 }
-extern "C-unwind" fn tv_drag(_: Id, _: Sel, _: Id) {
-    // Rows are not carried along; the press decided what is chosen.
+/// The rows that were pressed are taken along, if the app has something to give for them.
+extern "C-unwind" fn tv_drag(this: Id, _: Sel, event: Id) {
+    let p = crate::indicators::pointer(this, event);
+    let from = CGPoint { x: real(this, "pressedX", 0.0), y: real(this, "pressedY", 0.0) };
+    let Some((r, _)) = table(this, |t| t.clicked).filter(|c| c.0 != NONE) else { return };
+    if !crate::dragging::far(from, p) {
+        return;
+    }
+    let chosen = table(this, |t| t.chosen.clone());
+    let rows = if chosen.contains(&r) { chosen } else { BTreeSet::from([r]) };
+    let (s, outline) = (source(this), is_outline(this));
+    let m = if outline { "outlineView:pasteboardWriterForItem:" } else { "tableView:pasteboardWriterForRow:" };
+    if responds(s, m) {
+        let mut items = Vec::new();
+        for &r in &rows {
+            let w = send(s, m, &[this as usize, if outline { node(this, r) as usize } else { r }]);
+            if !w.is_null() {
+                items.push(crate::dragging::item_for(w, row_view(this, r, true), this));
+            }
+        }
+        if !items.is_empty() {
+            table(this, |t| t.clicked = None);
+            table(this, |t| t.dragged = rows);
+            crate::dragging::begin(this, array(items), event, this);
+        }
+        return;
+    }
+    let (m, what) = if outline { ("outlineView:writeItems:toPasteboard:", array(rows.iter().map(|&r| node(this, r)).collect())) } else { ("tableView:writeRowsWithIndexes:toPasteboard:", index_set(&rows)) };
+    if responds(s, m) && asks(s, m, &[this as usize, what as usize, crate::dragging::fresh_board() as usize]) {
+        let shown: Vec<Id> = rows.iter().map(|&r| row_view(this, r, true)).collect();
+        table(this, |t| t.clicked = None);
+        table(this, |t| t.dragged = rows);
+        crate::dragging::begin_written(this, &shown, event, this);
+    }
+}
+// What a table says as the source of a drag, some of it for the app.
+extern "C-unwind" fn tv_drag_mask(this: Id, _: Sel, _session: Id, inside: usize) -> usize {
+    if inside != 0 { props::load_or(this, "dragMaskInside", crate::dragging::EVERY as u64) as usize } else { props::load(this, "dragMaskOutside") as usize }
+}
+extern "C" fn tv_set_drag_mask(this: Id, _: Sel, mask: usize, inside: bool) {
+    props::store(this, if inside { "dragMaskInside" } else { "dragMaskOutside" }, Kind::Int, mask as u64);
+}
+fn tell_drag(t: Id, m: [&str; 2], ints: &[u64], p: CGPoint) {
+    let s = source(t);
+    let m = m[is_outline(t) as usize];
+    if responds(s, m) {
+        let mut all = vec![s as u64, intern_sel(m) as u64, t as u64];
+        all.extend(ints);
+        obuntu_abi_darwin::guest_call::call_c_fp(method(s, m), &all, &[p.x, p.y]);
+    }
+}
+extern "C-unwind" fn tv_drag_begins(this: Id, _: Sel, session: Id, p: CGPoint) {
+    let rows = table(this, |t| t.dragged.clone());
+    let what = if is_outline(this) { array(rows.iter().map(|&r| node(this, r)).collect()) } else { index_set(&rows) };
+    tell_drag(this, ["tableView:draggingSession:willBeginAtPoint:forRowIndexes:", "outlineView:draggingSession:willBeginAtPoint:forItems:"], &[session as u64, what as u64], p);
+}
+extern "C-unwind" fn tv_drag_ends(this: Id, _: Sel, session: Id, p: CGPoint, does: usize) {
+    tell_drag(this, ["tableView:draggingSession:endedAtPoint:operation:", "outlineView:draggingSession:endedAtPoint:operation:"], &[session as u64, does as u64], p);
+}
+
+/// Where something would be dropped: a row, and whether on it or before it.
+fn drop_at(t: Id, p: CGPoint) -> (usize, bool) {
+    let n = count(t);
+    let r = row_at(t, p);
+    if r == NONE {
+        return (n, false);
+    }
+    let f = row_rect(t, r);
+    let part = (p.y - f.origin.y) / f.size.height.max(1.0);
+    match part {
+        x if x < 0.25 => (r, false),
+        x if x > 0.75 => (r + 1, false),
+        _ => (r, true),
+    }
+}
+/// The same in an outline: the item it goes in, and before which of what is in it; none is on it.
+fn drop_in(t: Id, (r, on): (usize, bool)) -> (Id, isize) {
+    if on {
+        return (node(t, r), -1);
+    }
+    let nodes = table(t, |t| t.nodes.clone());
+    // Before a row is among those it is with; after the last is the end of all.
+    let parent = nodes.get(r).map_or(NIL, |n| n.parent.get());
+    (parent, nodes[..r.min(nodes.len())].iter().filter(|n| is_same(n.parent.get(), parent)).count() as isize)
+}
+fn row_of_drop(t: Id, item: Id, child: isize) -> (usize, bool) {
+    let nodes = table(t, |t| t.nodes.clone());
+    if child < 0 {
+        return nodes.iter().position(|n| is_same(n.item.get(), item)).map_or((nodes.len(), false), |r| (r, true));
+    }
+    let mut with_it = nodes.iter().enumerate().filter(|(_, n)| is_same(n.parent.get(), item));
+    match with_it.nth(child as usize) {
+        Some((r, _)) => (r, false),
+        // Past the last of them is past all that is in it.
+        None => {
+            let from = nodes.iter().position(|n| is_same(n.item.get(), item));
+            let level = from.map_or(-1, |r| nodes[r].level as isize);
+            let end = from.map_or(0, |r| r + 1);
+            (nodes[end..].iter().position(|n| n.level as isize <= level).map_or(nodes.len(), |i| end + i), false)
+        }
+    }
+}
+fn show_drop(t: Id, at: Option<(usize, bool)>) {
+    let Some((r, on)) = at else { return crate::dragging::mark(t, None) };
+    let (n, w) = (count(t), view_bounds_rect(t as usize).size.width);
+    let place = if on && r < n {
+        row_rect(t, r)
+    } else {
+        let y = if r < n { row_rect(t, r).origin.y } else { table(t, |t| t.tops.last().copied().unwrap_or(0.0)) };
+        let x = if is_outline(t) && r < n { indent(t, r) } else { 0.0 };
+        CGRect::new(x, (y - 2.0).max(0.0), (w - x).max(0.0), 2.0)
+    };
+    crate::dragging::mark(t, Some((place, on && r < n)));
+}
+extern "C-unwind" fn tv_drop_over(this: Id, _: Sel, info: Id) -> usize {
+    ensure(this);
+    let at = drop_at(this, crate::dragging::place_in(info, this));
+    let s = source(this);
+    let (outline, m) = (is_outline(this), if is_outline(this) { "outlineView:validateDrop:proposedItem:proposedChildIndex:" } else { "tableView:validateDrop:proposedRow:proposedDropOperation:" });
+    if !responds(s, m) {
+        return 0;
+    }
+    table(this, |t| t.drop = Some(at));
+    let (a, b) = if outline {
+        let (item, child) = drop_in(this, at);
+        (item as usize, child as usize)
+    } else {
+        (at.0, !at.1 as usize)
+    };
+    // The app may have it go elsewhere, with `setDropRow:dropOperation:`.
+    let does = five(s, m, [this as u64, info as u64, a as u64, b as u64]) as usize;
+    let at = table(this, |t| t.drop);
+    show_drop(this, at.filter(|_| does != 0));
+    does
+}
+/// A message with four arguments or more, the last of which may be numbers.
+fn five(o: Id, m: &str, a: [u64; 4]) -> u64 {
+    obuntu_abi_darwin::guest_call::call_c(method(o, m), &[o as u64, intern_sel(m) as u64, a[0], a[1], a[2], a[3]])
+}
+extern "C-unwind" fn tv_drop_leaves(this: Id, _: Sel, _: Id) {
+    table(this, |t| t.drop = None);
+    show_drop(this, None);
+}
+extern "C-unwind" fn tv_drop(this: Id, _: Sel, info: Id) -> bool {
+    let at = table(this, |t| t.drop.take());
+    show_drop(this, None);
+    let (Some(at), s) = (at, source(this)) else { return false };
+    if is_outline(this) {
+        let m = "outlineView:acceptDrop:item:childIndex:";
+        let (item, child) = drop_in(this, at);
+        return responds(s, m) && five(s, m, [this as u64, info as u64, item as u64, child as u64]) & 0xff != 0;
+    }
+    let m = "tableView:acceptDrop:row:dropOperation:";
+    responds(s, m) && five(s, m, [this as u64, info as u64, at.0 as u64, !at.1 as u64]) & 0xff != 0
+}
+extern "C-unwind" fn tv_set_drop(this: Id, _: Sel, r: isize, how: usize) {
+    // No row is all of the table, which is after its last.
+    let r = if r < 0 { count(this) } else { r as usize };
+    table(this, |t| t.drop = Some((r, how == 0)));
+}
+extern "C-unwind" fn ov_set_drop(this: Id, _: Sel, item: Id, child: isize) {
+    let at = row_of_drop(this, item, child);
+    table(this, |t| t.drop = Some(at));
 }
 /// The row a menu is for is the one under the pointer.
 extern "C" fn tv_menu(this: Id, _: Sel, event: Id) -> Id {
@@ -1632,6 +1806,15 @@ pub fn register() {
         ("resignFirstResponder", tv_focus as P),
         ("mouseDown:", tv_down as P),
         ("mouseDragged:", tv_drag as P),
+        ("draggingSession:sourceOperationMaskForDraggingContext:", tv_drag_mask as P),
+        ("setDraggingSourceOperationMask:forLocal:", tv_set_drag_mask as P),
+        ("draggingSession:willBeginAtPoint:", tv_drag_begins as P),
+        ("draggingSession:endedAtPoint:operation:", tv_drag_ends as P),
+        ("draggingEntered:", tv_drop_over as P),
+        ("draggingUpdated:", tv_drop_over as P),
+        ("draggingExited:", tv_drop_leaves as P),
+        ("performDragOperation:", tv_drop as P),
+        ("setDropRow:dropOperation:", tv_set_drop as P),
         ("mouseUp:", tv_up as P),
         ("menuForEvent:", tv_menu as P),
         ("keyDown:", tv_key as P),
@@ -1648,6 +1831,7 @@ pub fn register() {
     let o = class("NSOutlineView");
     props::property(o as *mut _, "indentationPerLevel", Kind::Real, None, 16f64.to_bits());
     props::property(o as *mut _, "outlineTableColumn", Kind::Assign, None, 0);
+    replace(o, &[("setDropItem:dropChildIndex:", ov_set_drop as P)]);
     whole(o, &[("autoresizesOutlineColumn", 1), ("indentationMarkerFollowsCell", 1), ("autosaveExpandedItems", 0), ("stronglyReferencesItems", 1), ("userInterfaceLayoutDirection", 0)]);
     replace(o, &[
         ("expandItem:", ov_open as P),

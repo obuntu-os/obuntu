@@ -33,7 +33,27 @@ fn broker() -> Option<&'static BrokerClient> {
 
 pub extern "C" fn mach_task_self() -> u32 { 1 }
 pub extern "C" fn task_self_trap() -> u32 { 1 }
-pub extern "C" fn mach_thread_self() -> u32 { 2 }
+/// Each thread's name is its number at the system, which no other has while it lives, in a range
+/// that the names of ports are never in. Apps know the owner of a lock by it.
+const THREADS: u32 = 0x2000_0000;
+const MOST_THREADS: u32 = 1 << 22;
+pub fn thread_port(tid: u32) -> u32 {
+    THREADS + tid
+}
+/// The number of the thread that a name is of.
+pub fn thread_of_port(port: u32) -> Option<u32> {
+    port.checked_sub(THREADS).filter(|t| *t < MOST_THREADS)
+}
+pub extern "C" fn mach_thread_self() -> u32 {
+    unsafe extern "C" {
+        fn gettid() -> i32;
+    }
+    thread_port(unsafe { gettid() } as u32)
+}
+/// Names that are always there, and are not kept or let go of.
+fn is_fixed(name: u32) -> bool {
+    name <= 4 || thread_of_port(name).is_some()
+}
 pub extern "C" fn mach_host_self() -> u32 { 3 }
 
 pub extern "C" fn mach_reply_port() -> u32 {
@@ -89,14 +109,14 @@ pub extern "C" fn mach_port_allocate(_task: u32, right: u32, name_out: *mut u32)
 }
 
 pub extern "C" fn mach_port_deallocate(_task: u32, name: u32) -> i32 {
-    if name <= 4 {
+    if is_fixed(name) {
         return KERN_SUCCESS;
     }
     broker().map(|b| b.port_deallocate(name)).unwrap_or(KERN_SUCCESS)
 }
 
 pub extern "C" fn mach_port_destroy(_task: u32, name: u32) -> i32 {
-    if name <= 4 {
+    if is_fixed(name) {
         return KERN_SUCCESS;
     }
     broker().map(|b| b.port_destroy(name)).unwrap_or(KERN_SUCCESS)
@@ -114,7 +134,7 @@ pub fn mach_port_eventfd(local_name: u32) -> Option<i32> {
 /// Non-destructively peek whether `local_name` (receive right or port set) has a queued Mach
 /// message; returns the ready task-local receive port name, or `0` if empty.
 pub fn mach_port_ready_name(local_name: u32) -> u32 {
-    if local_name <= 4 {
+    if is_fixed(local_name) {
         return 0;
     }
     broker().map(|b| b.peek_ready_port(local_name)).unwrap_or(0)
@@ -166,42 +186,42 @@ pub extern "C" fn mach_port_destruct(
     srdelta: i32,
     _guard: u64,
 ) -> i32 {
-    if name <= 4 {
+    if is_fixed(name) {
         return KERN_SUCCESS;
     }
     broker().map(|b| b.port_destruct(name, srdelta)).unwrap_or(KERN_SUCCESS)
 }
 
 pub extern "C" fn mach_port_mod_refs(_task: u32, name: u32, right: u32, delta: i32) -> i32 {
-    if name <= 4 {
+    if is_fixed(name) {
         return KERN_SUCCESS;
     }
     broker().map(|b| b.port_mod_refs(name, right, delta)).unwrap_or(KERN_SUCCESS)
 }
 
 pub extern "C" fn mach_port_insert_right(_task: u32, name: u32, poly: u32, poly_poly: u32) -> i32 {
-    if name <= 4 {
+    if is_fixed(name) {
         return KERN_SUCCESS;
     }
     broker().map(|b| b.port_insert_right(name, poly, poly_poly)).unwrap_or(KERN_SUCCESS)
 }
 
 pub extern "C" fn mach_port_insert_member(_task: u32, member: u32, pset: u32) -> i32 {
-    if member <= 4 || pset <= 4 {
+    if is_fixed(member) || is_fixed(pset) {
         return KERN_INVALID_NAME;
     }
     broker().map(|b| b.port_insert_member(member, pset)).unwrap_or(mach_ipc_broker::KERN_FAILURE)
 }
 
 pub extern "C" fn mach_port_extract_member(_task: u32, member: u32, pset: u32) -> i32 {
-    if member <= 4 || pset <= 4 {
+    if is_fixed(member) || is_fixed(pset) {
         return KERN_INVALID_NAME;
     }
     broker().map(|b| b.port_extract_member(member, pset)).unwrap_or(mach_ipc_broker::KERN_FAILURE)
 }
 
 pub extern "C" fn mach_port_move_member(_task: u32, member: u32, pset: u32) -> i32 {
-    if member <= 4 {
+    if is_fixed(member) {
         return KERN_INVALID_NAME;
     }
     broker().map(|b| b.port_move_member(member, pset)).unwrap_or(mach_ipc_broker::KERN_FAILURE)
@@ -233,7 +253,7 @@ pub extern "C" fn fileport_makeport(fd: std::ffi::c_int, port_out: *mut u32) -> 
 }
 
 pub extern "C" fn fileport_makefd(port: u32) -> std::ffi::c_int {
-    if port <= 4 {
+    if is_fixed(port) {
         unsafe { *crate::darwin_error() = 9; } // EBADF
         return -1;
     }
@@ -484,6 +504,13 @@ pub extern "C" fn mach_timebase_info(info: *mut MachTimebaseInfo) -> i32 {
     KERN_SUCCESS
 }
 
+/// Sleeps until the clock shows a time.
+pub extern "C" fn mach_wait_until(when: u64) -> i32 {
+    while let Some(left) = when.checked_sub(mach_absolute_time()).filter(|&n| n > 0) {
+        std::thread::sleep(std::time::Duration::from_nanos(left));
+    }
+    KERN_SUCCESS
+}
 pub extern "C" fn mach_absolute_time() -> u64 {
     #[repr(C)]
     struct Timespec {

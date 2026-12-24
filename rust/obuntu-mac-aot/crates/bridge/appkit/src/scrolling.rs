@@ -231,6 +231,59 @@ fn knob(s: Id) -> (f64, f64) {
     (2.0 + (long - size) * real(s, "doubleValue", 0.0).clamp(0.0, 1.0), size)
 }
 extern "C" fn sr_draw(this: Id, _: Sel, _: CGRect) {
+    let f = frame(this).size;
+    let slot = CGRect::new(0.0, 0.0, f.width, f.height);
+    // SAFETY: the method's own signature; an app may have one of its own.
+    unsafe {
+        let draw: extern "C-unwind" fn(Id, Sel, CGRect, bool) = std::mem::transmute(obuntu_abi_objc::runtime::objc_msgSend as *const ());
+        draw(this, obuntu_abi_objc::selector::intern_sel("drawKnobSlotInRect:highlight:"), slot, false);
+    }
+    send(this, "drawKnob", &[]);
+}
+/// Scrollers that float show no slot; the others have a faint one.
+extern "C" fn sr_draw_slot(this: Id, _: Sel, slot: CGRect, _highlight: bool) {
+    let Some(c) = context().filter(|_| props::load(this, "scrollerStyle") as usize != OVERLAY) else { return };
+    let mut color = semantic("labelColor");
+    color[3] = 0.06;
+    c.gstate.fill_color = color;
+    c.fill_rect(slot);
+}
+/// `NSScrollerPart`.
+const NO_PART: usize = 0;
+const BEFORE: usize = 1;
+const KNOB: usize = 2;
+const AFTER: usize = 3;
+const SLOT: usize = 6;
+extern "C" fn sr_rect(this: Id, _: Sel, part: usize) -> CGRect {
+    let f = frame(this).size;
+    let all = if upright(this) { f.height } else { f.width };
+    let (at, long) = knob(this);
+    let moves = real(this, "knobProportion", 1.0) < 1.0;
+    let (from, to) = match part {
+        SLOT => (0.0, all),
+        KNOB if moves => (at, at + long),
+        BEFORE if moves => (0.0, at),
+        AFTER if moves => (at + long, all),
+        _ => return CGRect::default(),
+    };
+    if upright(this) { CGRect::new(0.0, from, f.width, to - from) } else { CGRect::new(from, 0.0, to - from, f.height) }
+}
+/// Which part is under a point of the window.
+extern "C" fn sr_part(this: Id, s: Sel, p: CGPoint) -> usize {
+    let p = crate::views::convert_point(p, 0, this as usize);
+    [KNOB, BEFORE, AFTER, SLOT]
+        .into_iter()
+        .find(|&part| {
+            let r = sr_rect(this, s, part);
+            p.x >= r.origin.x && p.y >= r.origin.y && p.x < r.origin.x + r.size.width && p.y < r.origin.y + r.size.height
+        })
+        .unwrap_or(NO_PART)
+}
+/// `NSUsableScrollerParts`: with something to scroll there is all of it.
+extern "C" fn sr_usable(this: Id, _: Sel) -> usize {
+    if real(this, "knobProportion", 1.0) < 1.0 { 2 } else { 0 }
+}
+extern "C" fn sr_draw_knob(this: Id, _: Sel) {
     let Some(c) = context().filter(|_| real(this, "knobProportion", 1.0) < 1.0) else { return };
     let f = frame(this).size;
     let (at, long) = knob(this);
@@ -760,6 +813,11 @@ pub fn register() {
     props::property(r as *mut _, "knobProportion", Kind::Real, None, 1f64.to_bits());
     replace(r, &[
         ("drawRect:", sr_draw as P),
+        ("drawKnob", sr_draw_knob as P),
+        ("drawKnobSlotInRect:highlight:", sr_draw_slot as P),
+        ("rectForPart:", sr_rect as P),
+        ("testPart:", sr_part as P),
+        ("usableParts", sr_usable as P),
         ("isFlipped", flipped as P),
         ("mouseDown:", sr_down as P),
         ("mouseDragged:", sr_drag as P),
@@ -778,6 +836,9 @@ pub fn register() {
     }
     for (key, usual) in [("minMagnification", 0.25f64), ("maxMagnification", 4.0), ("verticalLineScroll", 10.0), ("horizontalLineScroll", 10.0), ("verticalPageScroll", 10.0), ("horizontalPageScroll", 10.0), ("lineScroll", 10.0), ("pageScroll", 10.0)] {
         props::property(s as *mut _, key, Kind::Real, None, usual.to_bits());
+    }
+    for key in ["verticalRulerView", "horizontalRulerView", "findBarView"] {
+        props::property(s as *mut _, key, Kind::Strong, None, 0);
     }
     replace(s, &[
         ("contentView", sv_clip as P),

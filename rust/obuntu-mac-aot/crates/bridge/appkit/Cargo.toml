@@ -8,10 +8,12 @@ description = "Linux-native AppKit (NSApplication, NSWindow, NSView, controls, m
 [dependencies]
 obuntu-abi-darwin = { path = "../../abi/darwin" }
 obuntu-abi-foundation = { path = "../../abi/foundation" }
+obuntu-macho = { path = "../../core/macho" }
 obuntu-abi-objc = { path = "../../abi/objc" }
 obuntu-bridge-assets = { path = "../assets" }
 obuntu-bridge-cg = { path = "../cg" }
 obuntu-bridge-gpu = { path = "../gpu" }
+obuntu-bridge-surface = { path = "../surface" }
 obuntu-bridge-wayland = { path = "../wayland" }
 obuntu-telemetry = { path = "../../core/telemetry" }
 

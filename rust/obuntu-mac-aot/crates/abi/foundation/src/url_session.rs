@@ -185,7 +185,10 @@ fn request_from(req: *mut c_void, config: *mut c_void, body_override: Option<Vec
         headers.retain(|(hk, _)| !hk.eq_ignore_ascii_case(&k));
         headers.push((k, v));
     }
-    let body = body_override.or_else(|| nsdata_to_vec(load(req, "HTTPBody") as *const c_void));
+    let body = body_override.or_else(|| nsdata_to_vec(load(req, "HTTPBody") as *const c_void)).or_else(|| {
+        let stream = load(req, "HTTPBodyStream") as *mut c_void;
+        (!stream.is_null()).then(|| crate::streams::read_all(stream))
+    });
     let mut timeout = f64::from_bits(load(req, "timeoutInterval"));
     if (timeout == 0.0 || timeout == DEFAULT_TIMEOUT) && !config.is_null() {
         let t = f64::from_bits(load(config, "timeoutIntervalForRequest"));
@@ -922,6 +925,98 @@ pub fn register() {
     let http = get_class("NSHTTPURLResponse") as *mut ObjcClass;
     add_method(http, "valueForHTTPHeaderField:", resp_value_for_header as *const c_void);
     add_method(get_class("NSURLResponse") as *mut ObjcClass, "suggestedFilename", resp_suggested_filename as *const c_void);
+
+    let proto = props::define_class("NSURLProtocol", ns_obj);
+    add_class_method(proto, "registerClass:", url_proto_register as *const c_void);
+    add_class_method(proto, "unregisterClass:", url_proto_unregister as *const c_void);
+    add_class_method(proto, "canInitWithRequest:", url_proto_can_init as *const c_void);
+    add_class_method(proto, "canonicalRequestForRequest:", url_proto_canonical as *const c_void);
+    add_class_method(proto, "requestIsCacheEquivalent:toRequest:", url_proto_cache_eq as *const c_void);
+    add_class_method(proto, "propertyForKey:inRequest:", url_proto_get_prop as *const c_void);
+    add_class_method(proto, "setProperty:forKey:inRequest:", url_proto_set_prop as *const c_void);
+    add_class_method(proto, "removePropertyForKey:inRequest:", url_proto_remove_prop as *const c_void);
+    properties(proto, Kind::Strong, &["request", "cachedResponse", "client"]);
+
+    let metrics = props::define_class("NSURLSessionTaskMetrics", ns_obj);
+    properties(metrics, Kind::Strong, &["transactionMetrics", "taskInterval"]);
+    properties(metrics, Kind::Assign, &["redirectCount"]);
+
+    let tx_metrics = props::define_class("NSURLSessionTaskTransactionMetrics", ns_obj);
+    properties(
+        tx_metrics,
+        Kind::Strong,
+        &[
+            "request", "response", "fetchStartDate", "domainLookupStartDate", "domainLookupEndDate",
+            "connectStartDate", "secureConnectionStartDate", "secureConnectionEndDate", "connectEndDate",
+            "requestStartDate", "requestEndDate", "responseStartDate", "responseEndDate",
+            "networkProtocolName", "localAddress", "remoteAddress", "localPort", "remotePort",
+            "negotiatedTLSProtocolVersion", "negotiatedTLSCipherSuite",
+        ],
+    );
+    properties(
+        tx_metrics,
+        Kind::Assign,
+        &[
+            "isProxyConnection", "isReusedConnection", "resourceFetchType",
+            "countOfRequestHeaderBytesSent", "countOfRequestBodyBytesSent",
+            "countOfRequestBodyBytesBeforeEncoding", "countOfResponseHeaderBytesReceived",
+            "countOfResponseBodyBytesReceived", "countOfResponseBodyBytesAfterDecoding",
+            "isCellular", "isExpensive", "isConstrained", "isMultipath", "domainResolutionProtocol",
+        ],
+    );
+}
+
+fn registered_url_protocols() -> &'static Mutex<Vec<usize>> {
+    static CLASSES: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
+    CLASSES.get_or_init(|| Mutex::new(Vec::new()))
+}
+extern "C" fn url_proto_register(_: *mut c_void, _: *const c_char, cls: *mut c_void) -> bool {
+    if cls.is_null() {
+        return false;
+    }
+    let mut list = registered_url_protocols().lock().unwrap_or_else(|e| e.into_inner());
+    let id = cls as usize;
+    if !list.contains(&id) {
+        list.push(id);
+    }
+    true
+}
+extern "C" fn url_proto_unregister(_: *mut c_void, _: *const c_char, cls: *mut c_void) {
+    let mut list = registered_url_protocols().lock().unwrap_or_else(|e| e.into_inner());
+    list.retain(|&c| c != cls as usize);
+}
+extern "C" fn url_proto_can_init(_: *mut c_void, _: *const c_char, _: *mut c_void) -> bool {
+    false
+}
+extern "C" fn url_proto_canonical(_: *mut c_void, _: *const c_char, req: *mut c_void) -> *mut c_void {
+    req
+}
+extern "C" fn url_proto_cache_eq(_: *mut c_void, _: *const c_char, a: *mut c_void, b: *mut c_void) -> bool {
+    a == b
+}
+fn req_props() -> &'static Mutex<HashMap<(usize, String), usize>> {
+    static PROPS: OnceLock<Mutex<HashMap<(usize, String), usize>>> = OnceLock::new();
+    PROPS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+extern "C" fn url_proto_get_prop(_: *mut c_void, _: *const c_char, key: *mut c_void, req: *mut c_void) -> *mut c_void {
+    let k = str_of(key);
+    req_props().lock().unwrap_or_else(|e| e.into_inner()).get(&(req as usize, k)).copied().unwrap_or(0) as *mut c_void
+}
+extern "C" fn url_proto_set_prop(_: *mut c_void, _: *const c_char, val: *mut c_void, key: *mut c_void, req: *mut c_void) {
+    let k = str_of(key);
+    if !val.is_null() {
+        objc_retain(val);
+    }
+    let prev = req_props().lock().unwrap_or_else(|e| e.into_inner()).insert((req as usize, k), val as usize);
+    if let Some(p) = prev.filter(|&p| p != 0) {
+        objc_release(p as *mut c_void);
+    }
+}
+extern "C" fn url_proto_remove_prop(_: *mut c_void, _: *const c_char, key: *mut c_void, req: *mut c_void) {
+    let k = str_of(key);
+    if let Some(p) = req_props().lock().unwrap_or_else(|e| e.into_inner()).remove(&(req as usize, k)).filter(|&p| p != 0) {
+        objc_release(p as *mut c_void);
+    }
 }
 
 fn key_static_cfg(k: &str) -> &'static str {

@@ -11,7 +11,7 @@ pub mod x64_asm;
 
 pub use context::Arm64Context;
 pub use elf_emit::{emit_elf64, OmaImportRecord, OmaMetaHeader, ParsedAotElf, OMA_ELF_MAGIC, OMA_ELF_VERSION};
-pub use lower::{translate_arm64_text, AotCodeOutput, AotTranslationStats, AOT_EXIT_SENTINEL};
+pub use lower::{entry_trampoline, translate_arm64_text, AotCodeOutput, AotTranslationStats, AOT_EXIT_SENTINEL};
 pub use prebind_x64::{analyze_x64_text, X64PrebindReport};
 
 use obuntu_macho::fat::{select_slice, ArchPreference};
@@ -245,34 +245,11 @@ mod tests {
             assert_eq!(mprotect(ptr, len, 5), 0); // PROT_READ | PROT_EXEC (strict W^X!)
         }
 
-        // Trampoline preserving SysV callee-saved regs, setting r15=ctx, r14=guest_base,
-        // pushing AOT_EXIT_SENTINEL for RSB-paired RET, and calling translated code.
-        let mut tramp = x64_asm::X64Emitter::with_capacity(64);
-        tramp.push(x64_asm::Reg::Rbx);
-        tramp.push(x64_asm::Reg::Rbp);
-        tramp.push(x64_asm::Reg::R12);
-        tramp.push(x64_asm::Reg::R13);
-        tramp.push(x64_asm::Reg::R14);
-        tramp.push(x64_asm::Reg::R15);
-        tramp.mov_rr(x64_asm::Reg::R15, x64_asm::Reg::Rdi); // r15 = ctx
-        tramp.mov_rm(x64_asm::Reg::R14, x64_asm::Reg::R15, context::OFF_GUEST_BASE);
-        tramp.mov_ri64(x64_asm::Reg::Rax, AOT_EXIT_SENTINEL);
-        tramp.mov_mr(x64_asm::Reg::R15, context::OFF_X + 30 * 8, x64_asm::Reg::Rax);
-        tramp.push(x64_asm::Reg::Rax); // expected guest return PC (also aligns RSP to 16n before call!)
-        tramp.call_r(x64_asm::Reg::Rsi); // call native_entry
-        tramp.add_ri(x64_asm::Reg::Rsp, 8, true);
-        tramp.pop(x64_asm::Reg::R15);
-        tramp.pop(x64_asm::Reg::R14);
-        tramp.pop(x64_asm::Reg::R13);
-        tramp.pop(x64_asm::Reg::R12);
-        tramp.pop(x64_asm::Reg::Rbp);
-        tramp.pop(x64_asm::Reg::Rbx);
-        tramp.ret();
-
+        let tramp = entry_trampoline();
         let tlen = 4096;
         let tptr = unsafe { mmap(std::ptr::null_mut(), tlen, 3, 0x22, -1, 0) };
         unsafe {
-            std::ptr::copy_nonoverlapping(tramp.bytes().as_ptr(), tptr, tramp.bytes().len());
+            std::ptr::copy_nonoverlapping(tramp.as_ptr(), tptr, tramp.len());
             assert_eq!(mprotect(tptr, tlen, 5), 0);
             let entry: extern "C" fn(*mut Arm64Context, *const u8) = std::mem::transmute(tptr);
             entry(ctx as *mut Arm64Context, ptr);

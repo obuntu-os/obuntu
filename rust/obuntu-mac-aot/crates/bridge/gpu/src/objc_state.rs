@@ -11,12 +11,12 @@ use crate::metal::{default_metal_device, publish_presented_frame, MTLBuffer};
 use crate::metallib::{MetallibFunctionInfo, ShaderStage};
 use crate::msl_spirv::CompiledShader;
 use crate::video::{
-    iosurface_copy_from_rgba8, iosurface_cpu_gen, iosurface_read_for_vk,
+    iosurface_cpu_gen, iosurface_read_for_vk, iosurface_write_raw_region,
 };
 use crate::vk_exec::{
     BufferBind, ColorAttachmentBlendSpec, ColorAttachmentExec, ComputeDispatchExec,
     DepthAttachmentExec, DepthStencilExec, DrawCallExec, GraphicsPipelineSpec,
-    RenderPassExec, SamplerSpec, StageBindingsExec, VertexAttrSpec, VertexBindingSpec,
+    Raster, RenderPassExec, SamplerSpec, StageBindingsExec, VertexAttrSpec, VertexBindingSpec,
     VulkanImageFull, VulkanSampler,
 };
 use crate::vk_sys::{
@@ -390,7 +390,7 @@ impl TextureObjState {
         };
         if iosurface_ptr >= 0x1000 {
             if let (Some(vk), Some(img)) = (default_metal_device().vulkan.as_ref(), vk_image.as_ref()) {
-                if let Some((w, h, bytes)) = iosurface_read_for_vk(iosurface_ptr, img.bytes_per_pixel, img.is_bgra) {
+                if let Some((w, h, bytes)) = iosurface_read_for_vk(iosurface_ptr, iosurface_plane, img.bytes_per_pixel, img.is_bgra) {
                     let stride = (w as usize) * (img.bytes_per_pixel as usize);
                     let _ = vk.upload_image_region(img, 0, 0, w, h, 0, 0, &bytes, stride);
                 }
@@ -430,15 +430,16 @@ pub struct FunctionObjState {
 pub struct RenderPipelineObjState {
     pub label: String,
     pub spec: Option<GraphicsPipelineSpec>,
-    pub pipelines: HashMap<(u32, Vec<u32>, u32, u32), u64>, // (topology, color_vk_fmts, depth_vk_fmt, samples) -> VkPipeline
+    /// By topology, the formats of the colours and of the depth, samples and how it is filled.
+    pub pipelines: HashMap<(u32, Vec<u32>, u32, u32, Raster), u64>,
     pub vertex_bindings: Vec<u32>,
     pub vk_ctx: Option<Arc<VulkanContext>>,
 }
 
 impl RenderPipelineObjState {
-    pub fn pipeline_for_pass(&mut self, vk_topo: u32, color_fmts: &[u32], depth_fmt: u32, samples: u32) -> u64 {
+    pub fn pipeline_for_pass(&mut self, vk_topo: u32, color_fmts: &[u32], depth_fmt: u32, samples: u32, raster: Raster) -> u64 {
         let pass_samples = samples.max(1);
-        let key = (vk_topo, color_fmts.to_vec(), depth_fmt, pass_samples);
+        let key = (vk_topo, color_fmts.to_vec(), depth_fmt, pass_samples, raster);
         if let Some(&p) = self.pipelines.get(&key) {
             return p;
         }
@@ -446,7 +447,7 @@ impl RenderPipelineObjState {
             return 0;
         };
         let mut s = base_spec.clone();
-        s.topology = vk_topo;
+        (s.topology, s.raster) = (vk_topo, raster);
         s.sample_count = pass_samples;
         if !color_fmts.is_empty() {
             if s.color_attachments.len() != color_fmts.len() {
@@ -615,13 +616,19 @@ pub struct SharedEventState {
     pub listeners: Vec<(u64, usize)>, // (target_value, copied_block_ptr)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EventStep {
+    Signal(usize, u64),
+    Wait(usize, u64),
+}
 pub struct CommandBufferObjState {
     pub queue_obj: usize,
     pub passes: Vec<RecordedPass>,
     pub present_drawables: Vec<usize>,
     pub scheduled_handlers: Vec<usize>,
     pub completed_handlers: Vec<usize>,
-    pub signal_events: Vec<(usize, u64)>,
+    /// What it says or waits for of events, each after that many of its passes.
+    pub steps: std::collections::VecDeque<(usize, EventStep)>,
     pub status: usize, // 0=NotEnqueued, 1=Enqueued, 2=Committed, 3=Scheduled, 4=Completed, 5=Error
     pub label: String,
 }
@@ -634,7 +641,7 @@ impl Default for CommandBufferObjState {
             present_drawables: Vec::new(),
             scheduled_handlers: Vec::new(),
             completed_handlers: Vec::new(),
-            signal_events: Vec::new(),
+            steps: Default::default(),
             status: 0,
             label: String::new(),
         }
@@ -655,6 +662,7 @@ pub struct RenderEncoderObjState {
     pub scissor: [u32; 4],
     pub cull_mode: u32,
     pub front_face: u32,
+    pub raster: Raster,
     pub blend_color: [f32; 4],
     pub depth_bias: [f32; 3],
     pub stencil_ref: [u32; 2],
@@ -698,6 +706,10 @@ pub struct ObjcMetalStore {
     pub compute_pipelines: HashMap<usize, ComputePipelineObjState>,
     pub drawables: HashMap<usize, DrawableObjState>,
     pub command_buffers: HashMap<usize, CommandBufferObjState>,
+    /// Buffers that wait: which, for what event and for which value.
+    pub waiting: Vec<(usize, usize, u64)>,
+    /// By queue, the buffers behind one that waits.
+    pub lines: HashMap<usize, std::collections::VecDeque<usize>>,
     pub render_encoders: HashMap<usize, RenderEncoderObjState>,
     pub blit_encoders: HashMap<usize, BlitEncoderObjState>,
     pub compute_encoders: HashMap<usize, ComputeEncoderObjState>,
@@ -722,11 +734,14 @@ pub struct ObjcMetalStore {
     pub layer_formats: HashMap<usize, u32>,
     pub observers: HashMap<usize, usize>,
     pub labels: HashMap<usize, String>,
-    pub vk_image_to_iosurface: HashMap<u64, usize>,
+    /// The surface and the plane that an image is of.
+    pub vk_image_to_iosurface: HashMap<u64, (usize, usize)>,
     pub vk_image_synced_gen: HashMap<u64, u64>,
     pub shared_events: HashMap<usize, SharedEventState>,
     pub event_listener_queues: HashMap<usize, usize>,
     pub compute_pipe_descs: HashMap<usize, usize>,
+    /// What each object keeps alive, by what it is to it.
+    pub kept: HashMap<usize, HashMap<(&'static str, usize), crate::objc_own::Kept>>,
 }
 
 static METAL_STORE: OnceLock<Mutex<ObjcMetalStore>> = OnceLock::new();
@@ -749,6 +764,8 @@ pub fn metal_store() -> &'static Mutex<ObjcMetalStore> {
             compute_pipelines: HashMap::new(),
             drawables: HashMap::new(),
             command_buffers: HashMap::new(),
+            waiting: Vec::new(),
+            lines: HashMap::new(),
             render_encoders: HashMap::new(),
             blit_encoders: HashMap::new(),
             compute_encoders: HashMap::new(),
@@ -778,6 +795,7 @@ pub fn metal_store() -> &'static Mutex<ObjcMetalStore> {
             shared_events: HashMap::new(),
             event_listener_queues: HashMap::new(),
             compute_pipe_descs: HashMap::new(),
+            kept: HashMap::new(),
         })
     })
 }
@@ -983,6 +1001,7 @@ pub fn build_graphics_pipeline_spec(
         vertex_bindings,
         vertex_attrs,
         topology: 3, // TRIANGLE_LIST
+        raster: Default::default(),
     };
     Some((spec, binding_ids))
 }
@@ -996,9 +1015,9 @@ pub fn mtl_prim_to_vk(prim: u32) -> u32 {
 }
 
 pub fn sync_iosurface_to_vk_if_dirty(vk: &Arc<VulkanContext>, img: &VulkanImageFull) {
-    let (surf_ptr, cur_gen) = {
+    let (surf_ptr, plane, cur_gen) = {
         let st = metal_store().lock().unwrap_or_else(|e| e.into_inner());
-        let Some(&surf_ptr) = st.vk_image_to_iosurface.get(&img.image) else {
+        let Some(&(surf_ptr, plane)) = st.vk_image_to_iosurface.get(&img.image) else {
             return;
         };
         let last_gen = st.vk_image_synced_gen.get(&img.image).copied().unwrap_or(0);
@@ -1006,9 +1025,9 @@ pub fn sync_iosurface_to_vk_if_dirty(vk: &Arc<VulkanContext>, img: &VulkanImageF
         if cur_gen <= last_gen {
             return;
         }
-        (surf_ptr, cur_gen)
+        (surf_ptr, plane, cur_gen)
     };
-    if let Some((w, h, bytes)) = iosurface_read_for_vk(surf_ptr, img.bytes_per_pixel, img.is_bgra) {
+    if let Some((w, h, bytes)) = iosurface_read_for_vk(surf_ptr, plane, img.bytes_per_pixel, img.is_bgra) {
         let stride = (w as usize) * (img.bytes_per_pixel as usize);
         if vk.upload_image_region(img, 0, 0, w, h, 0, 0, &bytes, stride).is_ok() {
             let mut st = metal_store().lock().unwrap_or_else(|e| e.into_inner());
@@ -1018,35 +1037,13 @@ pub fn sync_iosurface_to_vk_if_dirty(vk: &Arc<VulkanContext>, img: &VulkanImageF
 }
 
 pub fn sync_vk_to_iosurface_if_backed(vk: &Arc<VulkanContext>, img: &VulkanImageFull) {
-    let surf_ptr = {
-        let st = metal_store().lock().unwrap_or_else(|e| e.into_inner());
-        match st.vk_image_to_iosurface.get(&img.image).copied() {
-            Some(p) if p >= 0x1000 => p,
-            _ => return,
-        }
-    };
-    if let Ok(rgba) = vk.readback_image_rgba8(img) {
-        if std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some() {
-            static RB_LOG: AtomicU64 = AtomicU64::new(0);
-            let n = RB_LOG.fetch_add(1, Ordering::Relaxed);
-            if n < 10 {
-                let mut uniq = std::collections::HashSet::new();
-                for p in rgba.chunks_exact(4).step_by(257) {
-                    uniq.insert((p[0], p[1], p[2], p[3]));
-                    if uniq.len() >= 16 { break; }
-                }
-                let p0 = if rgba.len() >= 4 { [rgba[0], rgba[1], rgba[2], rgba[3]] } else { [0; 4] };
-                eprintln!(
-                    "[metal-iosurf-rb] #{} surf={:#x} {}x{} sampled_colors={} p0={:?}",
-                    n, surf_ptr, img.width, img.height, uniq.len(), p0
-                );
-            }
-        }
-        iosurface_copy_from_rgba8(surf_ptr, img.width, img.height, &rgba);
-        let gen = iosurface_cpu_gen(surf_ptr);
-        let mut st = metal_store().lock().unwrap_or_else(|e| e.into_inner());
-        st.vk_image_synced_gen.insert(img.image, gen);
-    }
+    let backed = metal_store().lock().unwrap_or_else(|e| e.into_inner()).vk_image_to_iosurface.get(&img.image).copied();
+    let Some((surface, plane)) = backed else { return };
+    let Ok(bytes) = vk.download_image_region(img, 0, 0, img.width, img.height, 0, 0) else { return };
+    let n = img.bytes_per_pixel as usize;
+    iosurface_write_raw_region(surface, plane, 0, 0, img.width, img.height, &bytes, img.width as usize * n, n, img.is_bgra);
+    let gen = iosurface_cpu_gen(surface);
+    metal_store().lock().unwrap_or_else(|e| e.into_inner()).vk_image_synced_gen.insert(img.image, gen);
 }
 
 pub fn signal_shared_event_value(event_obj: usize, value: u64) {
@@ -1073,7 +1070,9 @@ pub fn signal_shared_event_value(event_obj: usize, value: u64) {
     };
     for (cur_val, blk) in ready {
         invoke_event_block(blk, event_obj, cur_val);
+        obuntu_abi_objc::blocks::block_release(blk as *mut c_void);
     }
+    wake(event_obj, value);
 }
 
 pub fn invoke_event_block(block_ptr: usize, event_obj: usize, value: u64) {
@@ -1088,36 +1087,131 @@ pub fn invoke_event_block(block_ptr: usize, event_obj: usize, value: u64) {
     f(block_ptr as *mut c_void, event_obj as *mut c_void, value);
 }
 
-/// Execute all recorded passes in `cmd_obj`, read back presented drawables to RGBA8888,
-/// publish frames to the presentation store & callbacks, and invoke scheduled/completed blocks.
+/// Runs what was recorded in a command buffer, in the order the buffers of its queue were
+/// given. One that waits for an event that has not happened goes on when it does, and those
+/// after it in the queue with it.
 pub fn commit_command_buffer(cmd_obj: usize) {
-    let (passes, drawables, sched_handlers, comp_handlers, signal_events) = {
+    // Its handlers may let go of it.
+    obuntu_abi_objc::dispatch::objc_retain(cmd_obj as *mut c_void);
+    default_metal_device().command_buffers_submitted.fetch_add(1, Ordering::Relaxed);
+    let stands = {
         let mut st = metal_store().lock().unwrap_or_else(|e| e.into_inner());
-        let Some(cb) = st.command_buffers.get_mut(&cmd_obj) else {
-            return;
+        let queue = match st.command_buffers.get_mut(&cmd_obj) {
+            Some(cb) => {
+                cb.status = COMMITTED;
+                cb.queue_obj
+            }
+            None => 0,
         };
-        cb.status = 2; // Committed
-        let passes = std::mem::take(&mut cb.passes);
-        let drawables = std::mem::take(&mut cb.present_drawables);
-        let sched = std::mem::take(&mut cb.scheduled_handlers);
-        let comp = std::mem::take(&mut cb.completed_handlers);
-        let sigs = std::mem::take(&mut cb.signal_events);
-        (passes, drawables, sched, comp, sigs)
+        let line = st.lines.get_mut(&queue).filter(|_| queue != 0);
+        line.map(|l| l.push_back(cmd_obj)).is_some()
     };
-
+    if !stands {
+        go_on(cmd_obj);
+    }
+}
+const COMMITTED: usize = 2;
+const COMPLETED: usize = 4;
+/// Told each time a command buffer is done.
+static DONE: std::sync::Condvar = std::sync::Condvar::new();
+/// Waits until a command buffer is done, wherever it is run.
+pub fn wait_for_command_buffer(cmd_obj: usize) {
+    let mut st = metal_store().lock().unwrap_or_else(|e| e.into_inner());
+    while st.command_buffers.get(&cmd_obj).is_some_and(|c| (COMMITTED..COMPLETED).contains(&c.status)) {
+        st = DONE.wait(st).unwrap_or_else(|e| e.into_inner());
+    }
+}
+/// Runs a buffer, and those of its queue that waited behind it.
+fn go_on(first: usize) {
+    let mut next = Some(first);
+    while let Some(cmd_obj) = next.take() {
+        if !run_command_buffer(cmd_obj) {
+            return;
+        }
+        let mut st = metal_store().lock().unwrap_or_else(|e| e.into_inner());
+        let queue = st.command_buffers.get(&cmd_obj).map_or(0, |c| c.queue_obj);
+        // The GPU is done, and with it what was kept for it.
+        st.end_uses(cmd_obj);
+        if let Some(line) = st.lines.get_mut(&queue) {
+            next = line.pop_front();
+            if next.is_none() {
+                st.lines.remove(&queue);
+            }
+        }
+        drop(st);
+        obuntu_abi_objc::dispatch::objc_release(cmd_obj as *mut c_void);
+        crate::objc_own::let_go();
+    }
+}
+/// Goes on with those that waited for an event.
+fn wake(event_obj: usize, value: u64) {
+    loop {
+        let ready = {
+            let mut st = metal_store().lock().unwrap_or_else(|e| e.into_inner());
+            let i = st.waiting.iter().position(|w| w.1 == event_obj && w.2 <= value);
+            i.map(|i| st.waiting.remove(i).0)
+        };
+        match ready {
+            Some(c) => go_on(c),
+            None => return,
+        }
+    }
+}
+/// Runs what is left of a buffer; false if it has to wait for an event.
+fn run_command_buffer(cmd_obj: usize) -> bool {
+    let mut stats = Stats::default();
+    loop {
+        let (passes, step) = {
+            let mut st = metal_store().lock().unwrap_or_else(|e| e.into_inner());
+            let Some(cb) = st.command_buffers.get_mut(&cmd_obj) else { return true };
+            match cb.steps.pop_front() {
+                Some((at, step)) => {
+                    let now: Vec<RecordedPass> = cb.passes.drain(..at.min(cb.passes.len())).collect();
+                    // The places of the rest are counted from here.
+                    cb.steps.iter_mut().for_each(|s| s.0 = s.0.saturating_sub(at));
+                    (now, Some(step))
+                }
+                None => (std::mem::take(&mut cb.passes), None),
+            }
+        };
+        run_passes(passes, &mut stats);
+        match step {
+            Some(EventStep::Signal(event, value)) => signal_shared_event_value(event, value),
+            Some(EventStep::Wait(event, value)) => {
+                let mut st = metal_store().lock().unwrap_or_else(|e| e.into_inner());
+                if st.shared_events.entry(event).or_default().value < value {
+                    let queue = st.command_buffers.get(&cmd_obj).map_or(0, |c| c.queue_obj);
+                    // Others of its queue stand behind it now.
+                    if queue != 0 {
+                        st.lines.entry(queue).or_default();
+                    }
+                    st.waiting.push((cmd_obj, event, value));
+                    return false;
+                }
+            }
+            None => break,
+        }
+    }
+    finish(cmd_obj, stats);
+    true
+}
+#[derive(Default)]
+struct Stats {
+    pass_count: usize,
+    exec_draws: usize,
+    skipped_draws: usize,
+    blit_ops: usize,
+    compute_dispatches: usize,
+}
+fn run_passes(passes: Vec<RecordedPass>, stats: &mut Stats) {
+    let Stats { pass_count, exec_draws, skipped_draws, blit_ops, compute_dispatches } = stats;
     let dev = default_metal_device();
-    dev.command_buffers_submitted.fetch_add(1, Ordering::Relaxed);
     let trace = std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some();
 
-    let mut pass_count = 0usize;
-    let mut exec_draws = 0usize;
-    let mut skipped_draws = 0usize;
-    let mut blit_ops = 0usize;
-    let mut compute_dispatches = 0usize;
 
     if let Some(ref vk) = dev.vulkan {
         for pass in passes {
-            pass_count += 1;
+            *pass_count += 1;
             match pass {
                 RecordedPass::Render(rpass) => {
                     // Sync any CPU-modified IOSurface textures before reading/loading them on GPU.
@@ -1127,7 +1221,7 @@ pub fn commit_command_buffer(cmd_obj: usize) {
                         }
                     }
                     for d in &rpass.draws {
-                        if d.pipeline != 0 { exec_draws += 1; } else { skipped_draws += 1; }
+                        if d.pipeline != 0 { *exec_draws += 1; } else { *skipped_draws += 1; }
                         for tex in d.vs.textures.iter().chain(d.fs.textures.iter()).flatten() {
                             sync_iosurface_to_vk_if_dirty(vk, tex);
                         }
@@ -1169,7 +1263,7 @@ pub fn commit_command_buffer(cmd_obj: usize) {
                     }
                 }
                 RecordedPass::Compute(dispatches) => {
-                    compute_dispatches += dispatches.len();
+                    *compute_dispatches += dispatches.len();
                     for d in &dispatches {
                         for tex in d.bindings.textures.iter().flatten() {
                             sync_iosurface_to_vk_if_dirty(vk, tex);
@@ -1187,13 +1281,22 @@ pub fn commit_command_buffer(cmd_obj: usize) {
                     }
                 }
                 RecordedPass::Blit(ops) => {
-                    blit_ops += ops.len();
+                    *blit_ops += ops.len();
                     execute_blit_ops(vk, &ops);
                 }
             }
         }
     }
-
+}
+fn finish(cmd_obj: usize, stats: Stats) {
+    let Stats { pass_count, exec_draws, skipped_draws, blit_ops, compute_dispatches } = stats;
+    let trace = std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some();
+    let (drawables, handlers) = {
+        let mut st = metal_store().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(cb) = st.command_buffers.get_mut(&cmd_obj) else { return };
+        let handlers: Vec<usize> = std::mem::take(&mut cb.scheduled_handlers).into_iter().chain(std::mem::take(&mut cb.completed_handlers)).collect();
+        (std::mem::take(&mut cb.present_drawables), handlers)
+    };
     if trace {
         for (ptr, words) in std::mem::take(&mut *TRACED_INDIRECT.lock().unwrap()) {
             let args = unsafe { std::slice::from_raw_parts(ptr as *const u32, words) };
@@ -1215,19 +1318,13 @@ pub fn commit_command_buffer(cmd_obj: usize) {
     {
         let mut st = metal_store().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cb) = st.command_buffers.get_mut(&cmd_obj) {
-            cb.status = 4; // Completed
+            cb.status = COMPLETED;
         }
     }
-
-    for (ev_obj, val) in signal_events {
-        signal_shared_event_value(ev_obj, val);
-    }
-
-    for blk in sched_handlers {
+    DONE.notify_all();
+    for blk in handlers {
         invoke_cmd_block(blk, cmd_obj);
-    }
-    for blk in comp_handlers {
-        invoke_cmd_block(blk, cmd_obj);
+        obuntu_abi_objc::blocks::block_release(blk as *mut c_void);
     }
 }
 

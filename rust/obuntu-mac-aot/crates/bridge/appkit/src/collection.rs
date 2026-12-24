@@ -39,6 +39,8 @@ struct Views {
     /// Where the pointer went down, and what was chosen then, while a frame is drawn.
     band: Option<(CGPoint, BTreeSet<Path>)>,
     pressed: Option<Path>,
+    dragged: BTreeSet<Path>,
+    drop: Option<(Path, bool)>,
 }
 #[derive(Clone, Debug)]
 enum Update {
@@ -918,10 +920,128 @@ extern "C-unwind" fn cv_down(v: Id, _: Sel, event: Id) {
     let coming: BTreeSet<Path> = new.difference(&chosen).copied().collect();
     set_highlight(v, &coming, SELECTING);
     views(v, |c| c.pressed = Some(p));
+    with::<Pair, _>(props::companion::<Pair>(v, "pressedAt"), |x| x.0 = CGSize { width: at.x, height: at.y });
     choose(v, new, true);
     set_highlight(v, &coming, 0);
 }
+/// The items that were pressed are taken along, if the app has something to give for them.
+fn take_along(v: Id, event: Id) {
+    let p = crate::indicators::pointer(v, event);
+    let from = with::<Pair, _>(props::companion::<Pair>(v, "pressedAt"), |p| p.0);
+    let Some(on) = views(v, |c| c.pressed) else { return };
+    if !crate::dragging::far(CGPoint { x: from.width, y: from.height }, p) {
+        return;
+    }
+    let chosen = views(v, |c| c.chosen.clone());
+    let which = if chosen.contains(&on) { chosen } else { BTreeSet::from([on]) };
+    let (d, may) = (delegate(v), "collectionView:canDragItemsAtIndexPaths:withEvent:");
+    if responds(d, may) && !asks(d, may, &[v as usize, path_set(which.iter().copied()) as usize, event as usize]) {
+        return;
+    }
+    let shown = |p: Path| {
+        let i = item(v, p);
+        if i.is_null() { NIL } else { send(i, "view", &[]) }
+    };
+    let m = "collectionView:pasteboardWriterForItemAtIndexPath:";
+    let mut started = false;
+    if responds(d, m) {
+        let items: Vec<Id> = which.iter().filter_map(|&p| {
+            let w = send(d, m, &[v as usize, path_object(p) as usize]);
+            (!w.is_null()).then(|| crate::dragging::item_for(w, shown(p), v))
+        }).collect();
+        started = !items.is_empty();
+        if started {
+            views(v, |c| (c.dragged, c.pressed) = (which.clone(), None));
+            crate::dragging::begin(v, array(items), event, v);
+        }
+    }
+    let m = "collectionView:writeItemsAtIndexPaths:toPasteboard:";
+    if !started && responds(d, m) && asks(d, m, &[v as usize, path_set(which.iter().copied()) as usize, crate::dragging::fresh_board() as usize]) {
+        views(v, |c| (c.dragged, c.pressed) = (which.clone(), None));
+        let all: Vec<Id> = which.iter().map(|&p| shown(p)).filter(|s| !s.is_null()).collect();
+        crate::dragging::begin_written(v, &all, event, v);
+    }
+}
+extern "C" fn cv_drag_mask(v: Id, _: Sel, _session: Id, inside: usize) -> usize {
+    if inside != 0 { props::load_or(v, "dragMaskInside", crate::dragging::EVERY as u64) as usize } else { props::load(v, "dragMaskOutside") as usize }
+}
+extern "C" fn cv_set_drag_mask(v: Id, _: Sel, mask: usize, inside: bool) {
+    props::store(v, if inside { "dragMaskInside" } else { "dragMaskOutside" }, Kind::Int, mask as u64);
+}
+fn tell_drag(v: Id, m: &str, session: Id, p: CGPoint, last: u64) {
+    let d = delegate(v);
+    if responds(d, m) {
+        obuntu_abi_darwin::guest_call::call_c_fp(method(d, m), &[d as u64, intern_sel(m) as u64, v as u64, session as u64, last], &[p.x, p.y]);
+    }
+}
+extern "C-unwind" fn cv_drag_begins(v: Id, _: Sel, session: Id, p: CGPoint) {
+    let which = path_set(views(v, |c| c.dragged.clone()));
+    tell_drag(v, "collectionView:draggingSession:willBeginAtPoint:forItemsAtIndexPaths:", session, p, which as u64);
+}
+extern "C-unwind" fn cv_drag_ends(v: Id, _: Sel, session: Id, p: CGPoint, does: usize) {
+    tell_drag(v, "collectionView:draggingSession:endedAtPoint:dragOperation:", session, p, does as u64);
+}
+/// Where something would be dropped: an item, and whether on it or before it.
+fn drop_at(v: Id, p: CGPoint) -> (Path, bool) {
+    if let Some(on) = item_under(v, p) {
+        let f = attributes_at(v, on).map_or(CGRect::default(), |a| a.frame);
+        let part = (p.x - f.origin.x) / f.size.width.max(1.0);
+        return match part {
+            x if x < 0.25 => (on, false),
+            x if x > 0.75 => ((on.0, on.1 + 1), false),
+            _ => (on, true),
+        };
+    }
+    // Beside the items it goes before the one that is nearest, or at the end.
+    let near = attributes_near(v, p);
+    near.map_or_else(|| (counts(v).iter().enumerate().next_back().map_or((0, 0), |(s, &n)| (s, n)), false), |a| ((a.path.0, a.path.1 + (p.x > a.frame.origin.x + a.frame.size.width * 0.5) as usize), false))
+}
+fn attributes_near(v: Id, p: CGPoint) -> Option<Shown> {
+    let around = CGRect::new(p.x - 120.0, p.y - 40.0, 240.0, 80.0);
+    let far = |a: &Shown| (a.frame.origin.x + a.frame.size.width * 0.5 - p.x).hypot(a.frame.origin.y + a.frame.size.height * 0.5 - p.y);
+    list(ask_with_rect(the_layout(v), "layoutAttributesForElementsInRect:", around)).into_iter().map(shown).filter(|a| a.category == ITEM).min_by(|a, b| far(a).total_cmp(&far(b)))
+}
+fn show_drop(v: Id, at: Option<(Path, bool)>) {
+    let Some((p, on)) = at else { return crate::dragging::mark(v, None) };
+    let frame = |p: Path| attributes_at(v, p).map(|a| a.frame);
+    let line = |x: f64, f: CGRect| CGRect::new(x - 1.0, f.origin.y, 2.0, f.size.height);
+    let place = match (on, frame(p)) {
+        (true, Some(f)) => Some((f, true)),
+        (false, Some(f)) => Some((line(f.origin.x - 2.0, f), false)),
+        // After the last is behind the one before it.
+        _ => p.1.checked_sub(1).and_then(|i| frame((p.0, i))).map(|f| (line(f.origin.x + f.size.width + 2.0, f), false)),
+    };
+    crate::dragging::mark(v, place);
+}
+extern "C-unwind" fn cv_drop_over(v: Id, _: Sel, info: Id) -> usize {
+    let at = drop_at(v, crate::dragging::place_in(info, v));
+    let (d, m) = (delegate(v), "collectionView:validateDrop:proposedIndexPath:dropOperation:");
+    if !responds(d, m) {
+        return 0;
+    }
+    // The app may put another place in the ones it is given.
+    let mut path = path_object(at.0);
+    let mut how = !at.1 as isize;
+    let does = obuntu_abi_darwin::guest_call::call_c(method(d, m), &[d as u64, intern_sel(m) as u64, v as u64, info as u64, &mut path as *mut Id as u64, &mut how as *mut isize as u64]) as usize;
+    let at = (path_of(path), how == 0);
+    views(v, |c| c.drop = Some(at));
+    show_drop(v, Some(at).filter(|_| does != 0));
+    does
+}
+extern "C-unwind" fn cv_drop_leaves(v: Id, _: Sel, _: Id) {
+    views(v, |c| c.drop = None);
+    show_drop(v, None);
+}
+extern "C-unwind" fn cv_drop(v: Id, _: Sel, info: Id) -> bool {
+    let at = views(v, |c| c.drop.take());
+    show_drop(v, None);
+    let (Some((p, on)), d, m) = (at, delegate(v), "collectionView:acceptDrop:indexPath:dropOperation:") else { return false };
+    responds(d, m) && obuntu_abi_darwin::guest_call::call_c(method(d, m), &[d as u64, intern_sel(m) as u64, v as u64, info as u64, path_object(p) as u64, !on as u64]) & 0xff != 0
+}
 extern "C-unwind" fn cv_drag(v: Id, _: Sel, event: Id) {
+    if views(v, |c| c.band.is_none()) {
+        return take_along(v, event);
+    }
     let Some((from, before)) = views(v, |c| c.band.clone()) else { return };
     send(v, "autoscroll:", &[event as usize]);
     let at = crate::indicators::pointer(v, event);
@@ -1243,6 +1363,14 @@ pub(crate) fn register() {
         ("toggleSectionCollapse:", cv_fold as P),
         ("mouseDown:", cv_down as P),
         ("mouseDragged:", cv_drag as P),
+        ("draggingSession:sourceOperationMaskForDraggingContext:", cv_drag_mask as P),
+        ("setDraggingSourceOperationMask:forLocal:", cv_set_drag_mask as P),
+        ("draggingSession:willBeginAtPoint:", cv_drag_begins as P),
+        ("draggingSession:endedAtPoint:operation:", cv_drag_ends as P),
+        ("draggingEntered:", cv_drop_over as P),
+        ("draggingUpdated:", cv_drop_over as P),
+        ("draggingExited:", cv_drop_leaves as P),
+        ("performDragOperation:", cv_drop as P),
         ("mouseUp:", cv_up as P),
         ("keyDown:", cv_key as P),
         ("scrollWheel:", cv_wheel as P),

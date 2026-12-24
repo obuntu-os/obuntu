@@ -54,7 +54,14 @@ pub fn generate(name: &str, args: &str) -> Option<PathBuf> {
     let path = dir.join(name);
     let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
     if !made.iter().any(|m| m == name) {
-        let ok = Command::new("ffmpeg").args(["-v", "error", "-y"]).args(args.split_whitespace()).arg(&path).status().ok()?.success();
+        let ok = Command::new("ffmpeg")
+            .stdin(std::process::Stdio::null())
+            .args(["-nostdin", "-v", "error", "-y"])
+            .args(args.split_whitespace())
+            .arg(&path)
+            .status()
+            .ok()?
+            .success();
         if !ok {
             return None;
         }

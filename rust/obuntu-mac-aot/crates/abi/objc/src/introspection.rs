@@ -49,7 +49,7 @@ pub extern "C" fn objc_copy_cpp_object_atomic(dest: *mut c_void, src: *const c_v
 
 // --- Lists returned to callers (malloc'd, NULL-terminated, freed with free()) ---
 
-fn malloc_list<T: Copy>(items: &[T], out_count: *mut c_uint) -> *mut T {
+pub(crate) fn malloc_list<T: Copy>(items: &[T], out_count: *mut c_uint) -> *mut T {
     extern "C" {
         fn calloc(n: usize, size: usize) -> *mut c_void;
     }
@@ -111,6 +111,14 @@ pub fn record_image_class(lo: usize, _hi: usize, name: &str) {
 pub fn register_image_path(lo: usize, _hi: usize, path: &str) {
     let mut v = images().lock().unwrap();
     image_entry(&mut v, lo).path = CString::new(path).ok();
+}
+
+/// The file of the image that defines a class.
+pub(crate) fn image_of_class(name: &str) -> *const c_char {
+    let v = images().lock().unwrap_or_else(|e| e.into_inner());
+    let has = |e: &&ImageClasses| e.names.iter().any(|n| n.as_bytes() == name.as_bytes());
+    // Paths live as long as the image record, for the life of the process.
+    v.iter().find(has).and_then(|e| e.path.as_ref()).map_or(std::ptr::null(), |p| p.as_ptr())
 }
 
 /// `objc_copyClassNamesForImage(image, outCount)`: names of the classes an image defines.

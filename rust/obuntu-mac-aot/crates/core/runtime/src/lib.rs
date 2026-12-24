@@ -5,7 +5,13 @@
 //! both AOT-translated ARM64 and pre-bound x86_64 binaries natively.
 
 pub mod abi_host;
+mod arm64_bridge;
+mod arm64_cxx;
+mod arm64_jit;
+mod arm64_nest;
+mod arm64_unwind;
 mod arm64_variadic;
+pub mod constants;
 pub mod diag;
 pub mod linker;
 pub mod unwind_mac;
@@ -13,8 +19,7 @@ pub mod unwind_mac;
 pub use linker::{load_macho_program, LinkedProgram};
 
 use obuntu_abi_darwin::xnu_syscall;
-use obuntu_aot_arm64::context::{Arm64Context, OFF_GUEST_BASE, OFF_X};
-use obuntu_aot_arm64::x64_asm::{Reg, X64Emitter};
+use obuntu_aot_arm64::context::Arm64Context;
 use obuntu_aot_arm64::{OmaMetaHeader, ParsedAotElf, AOT_EXIT_SENTINEL};
 use obuntu_macho::Arch;
 use obuntu_telemetry::TelemetrySink;
@@ -471,31 +476,10 @@ extern "C" fn arm64_ibr_dispatch(ctx: *mut Arm64Context, target_va: u64) -> *con
 
 /// Strict W^X entry trampoline calling into AOT-translated native x86_64 `.text`.
 unsafe fn invoke_aot_trampoline(ctx: &mut Arm64Context, entry: *const u8) -> Result<(), String> {
-    let mut asm = X64Emitter::with_capacity(64);
-    asm.push(Reg::Rbx);
-    asm.push(Reg::Rbp);
-    asm.push(Reg::R12);
-    asm.push(Reg::R13);
-    asm.push(Reg::R14);
-    asm.push(Reg::R15);
-    asm.mov_rr(Reg::R15, Reg::Rdi);
-    asm.mov_rm(Reg::R14, Reg::R15, OFF_GUEST_BASE);
-    asm.mov_ri64(Reg::Rax, AOT_EXIT_SENTINEL);
-    asm.mov_mr(Reg::R15, OFF_X + 30 * 8, Reg::Rax);
-    asm.push(Reg::Rax);
-    asm.call_r(Reg::Rsi);
-    asm.add_ri(Reg::Rsp, 8, true);
-    asm.pop(Reg::R15);
-    asm.pop(Reg::R14);
-    asm.pop(Reg::R13);
-    asm.pop(Reg::R12);
-    asm.pop(Reg::Rbp);
-    asm.pop(Reg::Rbx);
-    asm.ret();
-
+    let code = obuntu_aot_arm64::entry_trampoline();
     let tptr = unsafe { alloc_pages(4096)? };
     unsafe {
-        std::ptr::copy_nonoverlapping(asm.bytes().as_ptr(), tptr, asm.bytes().len());
+        std::ptr::copy_nonoverlapping(code.as_ptr(), tptr, code.len());
         if mprotect(tptr, 4096, PROT_READ | PROT_EXEC) != 0 {
             munmap(tptr, 4096);
             return Err("mprotect(RX) failed on entry trampoline".into());

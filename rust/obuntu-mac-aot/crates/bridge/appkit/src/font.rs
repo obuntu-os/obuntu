@@ -302,6 +302,10 @@ extern "C" fn font_monospaced_digit_system_of_size_weight(
     )
 }
 
+/// The font of text that has none, in its usual size.
+pub(crate) fn usual() -> *mut c_void {
+    font_user_of_size(std::ptr::null_mut(), std::ptr::null(), 0.0)
+}
 extern "C" fn font_user_of_size(_cls: *mut c_void, _sel: *const c_char, size: f64) -> *mut c_void {
     let sz = sanitize_size(size, 12.0);
     build_font("Helvetica", "Helvetica", "Helvetica", sz, 0.0, false, 0)
@@ -398,7 +402,18 @@ extern "C" fn font_with_descriptor_size(
 
 extern "C" fn font_family_name(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     init_foundation_classes();
-    nsstring_from_str(&font_state_for(obj).family)
+    let f = font_state_for(obj);
+    // One made by its own name has that; its file knows which family it is of.
+    if !f.font_name.is_empty() && !f.font_name.starts_with('.') {
+        let file = obuntu_bridge_cg::ct_font::load_sfnt_for_family(&f.font_name);
+        // One file may hold every weight of its family, under the name of only one.
+        let plain = |s: &str| s.replace(' ', "");
+        let (name, family) = (plain(&f.font_name), plain(&file.family_name));
+        if file.postscript_name == f.font_name || !family.is_empty() && name.strip_prefix(&family).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')) {
+            return nsstring_from_str(&file.family_name);
+        }
+    }
+    nsstring_from_str(&f.family)
 }
 
 extern "C" fn font_font_name(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {

@@ -10,6 +10,7 @@ pub mod bridge_values;
 pub mod cast;
 pub mod cf_overlay;
 pub mod codable;
+pub mod collection_ext;
 pub mod collections;
 pub mod combine;
 pub mod concurrency;
@@ -21,20 +22,32 @@ pub mod developer_tools;
 pub mod demangle;
 pub mod dispatch_overlay;
 pub mod dispatch_thunks;
+pub mod foundation_errors;
 pub mod foundation_overlay;
 pub mod from_objc;
 pub mod generic_class;
 pub mod gtype;
+pub mod array_ext;
+pub mod hash_iter;
+pub mod number_bridge;
 pub mod hash_table;
 pub mod hasher;
 pub mod heap;
 pub mod keypath;
 pub mod metadata;
 pub mod network;
+pub mod network_v2;
+pub mod notification_messages;
+pub mod sort_comparator;
 pub mod object_eq;
 pub mod observation;
 pub mod os_overlay;
 pub mod protocols;
+pub mod any_collections;
+pub mod cryptokit;
+pub mod unsafe_ptr;
+pub mod fast_enum;
+pub mod mirror;
 pub mod ranges;
 pub mod rt;
 pub mod rtbox;
@@ -54,8 +67,10 @@ pub mod calendar_overlay;
 mod sets_overlay;
 pub mod set_algebra;
 mod url_overlay;
+mod uttype_overlay;
 mod scanner_overlay;
 pub mod format_style;
+pub mod number_format_style;
 pub mod var_args;
 pub mod printing;
 pub mod url_request;
@@ -66,11 +81,12 @@ pub mod url_components_overlay;
 use std::collections::HashMap;
 
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
+    heap::install_objc_weak_hook();
     let entries: &[(&'static str, usize)] = &[
         // Heap allocation & refcounting
         ("_swift_allocObject", heap::swift_allocObject as *const () as usize),
         ("_swift_deallocObject", heap::swift_deallocObject as *const () as usize),
-        ("_swift_deallocUninitializedObject", heap::swift_deallocObject as *const () as usize),
+        ("_swift_deallocUninitializedObject", heap::swift_deallocPartialClassInstance as *const () as usize),
         ("_swift_deallocClassInstance", heap::swift_deallocObject as *const () as usize),
         ("_swift_deallocPartialClassInstance", heap::swift_deallocPartialClassInstance as *const () as usize),
         ("_swift_retain", heap::swift_retain as *const () as usize),
@@ -84,7 +100,10 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_swift_weakRetainCount", heap::swift_weakRetainCount as *const () as usize),
         ("_swift_isUniquelyReferenced_native", heap::swift_isUniquelyReferenced_native as *const () as usize),
         ("_swift_isUniquelyReferenced_nonNull_native", heap::swift_isUniquelyReferenced_nonNull_native as *const () as usize),
+        ("_swift_isUniquelyReferenced_nonNull", heap::swift_isUniquelyReferenced_nonNull as *const () as usize),
+        ("_swift_isUniquelyReferencedNonObjC", heap::swift_isUniquelyReferencedNonObjC as *const () as usize),
         ("_swift_isUniquelyReferenced_nonNull_bridgeObject", heap::swift_isUniquelyReferenced_nonNull_bridgeObject as *const () as usize),
+        ("_swift_isUniquelyReferencedNonObjC_nonNull_bridgeObject", heap::swift_isUniquelyReferenced_nonNull_bridgeObject as *const () as usize),
         ("_swift_isEscapingClosureAtFileLocation", heap::swift_isEscapingClosureAtFileLocation as *const () as usize),
         ("_swift_bridgeObjectRetain", heap::swift_bridgeObjectRetain as *const () as usize),
         ("_swift_bridgeObjectRetain_n", heap::swift_bridgeObjectRetain_n as *const () as usize),
@@ -97,6 +116,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_swift_weakDestroy", heap::swift_weakDestroy as *const () as usize),
         ("_swift_weakCopyInit", heap::swift_weakCopyInit as *const () as usize),
         ("_swift_weakCopyAssign", heap::swift_weakCopyAssign as *const () as usize),
+        ("_swift_weakTakeInit", heap::swift_weakTakeInit as *const () as usize),
+        ("_swift_weakTakeAssign", heap::swift_weakTakeAssign as *const () as usize),
         ("_swift_unownedRetain", heap::swift_unownedRetain as *const () as usize),
         ("_swift_unownedRelease", heap::swift_unownedRelease as *const () as usize),
         ("_swift_unownedRetainStrong", heap::swift_unownedRetainStrong as *const () as usize),
@@ -109,7 +130,25 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_swift_unknownObjectWeakInit", heap::swift_weakInit as *const () as usize),
         ("_swift_unknownObjectWeakAssign", heap::swift_weakAssign as *const () as usize),
         ("_swift_unknownObjectWeakLoadStrong", heap::swift_weakLoadStrong as *const () as usize),
+        ("_swift_unknownObjectWeakTakeStrong", heap::swift_weakTakeStrong as *const () as usize),
         ("_swift_unknownObjectWeakDestroy", heap::swift_weakDestroy as *const () as usize),
+        ("_swift_unknownObjectWeakCopyInit", heap::swift_weakCopyInit as *const () as usize),
+        ("_swift_unknownObjectWeakCopyAssign", heap::swift_weakCopyAssign as *const () as usize),
+        ("_swift_unknownObjectWeakTakeInit", heap::swift_weakTakeInit as *const () as usize),
+        ("_swift_unknownObjectWeakTakeAssign", heap::swift_weakTakeAssign as *const () as usize),
+        ("_swift_unknownObjectUnownedInit", heap::swift_unknownObjectUnownedInit as *const () as usize),
+        ("_swift_unknownObjectUnownedAssign", heap::swift_unknownObjectUnownedAssign as *const () as usize),
+        ("_swift_unknownObjectUnownedDestroy", heap::swift_unknownObjectUnownedDestroy as *const () as usize),
+        ("_swift_unknownObjectUnownedLoadStrong", heap::swift_unknownObjectUnownedLoadStrong as *const () as usize),
+        ("_swift_unknownObjectUnownedTakeStrong", heap::swift_unknownObjectUnownedTakeStrong as *const () as usize),
+        ("_swift_unknownObjectUnownedCopyInit", heap::swift_unknownObjectUnownedCopyInit as *const () as usize),
+        ("_swift_unknownObjectUnownedCopyAssign", heap::swift_unknownObjectUnownedCopyAssign as *const () as usize),
+        ("_swift_unknownObjectUnownedTakeInit", heap::swift_unknownObjectUnownedTakeInit as *const () as usize),
+        ("_swift_unknownObjectUnownedTakeAssign", heap::swift_unknownObjectUnownedTakeAssign as *const () as usize),
+        ("_swift_makeBoxUnique", stdlib::swift_makeBoxUnique as *const () as usize),
+        ("_swift_getMetadataKind", stdlib::swift_getMetadataKind as *const () as usize),
+        ("_swift_runtimeSupportsNoncopyableTypes", stdlib::swift_runtimeSupportsNoncopyableTypes as *const () as usize),
+        ("_swift_willThrowTypedImpl", stdlib::swift_willThrowTypedImpl as *const () as usize),
         ("_swift_beginAccess", heap::swift_beginAccess as *const () as usize),
         ("_swift_endAccess", heap::swift_endAccess as *const () as usize),
         // Metadata, VWT, witness tables, generics, enums, opaque types, ObjC interop
@@ -206,6 +245,10 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_swift_arrayInitWithTakeFrontToBack", stdlib::swift_arrayInitWithTake as *const () as usize),
         ("_swift_arrayInitWithTakeBackToFront", stdlib::swift_arrayInitWithTake as *const () as usize),
         ("_swift_arrayDestroy", stdlib::swift_arrayDestroy as *const () as usize),
+        ("_swift_arrayAssignWithCopyNoAlias", stdlib::swift_arrayAssignWithCopy as *const () as usize),
+        ("_swift_arrayAssignWithCopyFrontToBack", stdlib::swift_arrayAssignWithCopy as *const () as usize),
+        ("_swift_arrayAssignWithCopyBackToFront", stdlib::swift_arrayAssignWithCopyBackToFront as *const () as usize),
+        ("_swift_arrayAssignWithTake", stdlib::swift_arrayAssignWithTake as *const () as usize),
         ("_$sSS21_builtinStringLiteral17utf8CodeUnitCount7isASCIISSBp_BwBi1_tcfC", stdlib::swift_string_init_utf8 as *const () as usize),
         ("_$sSS5countSivg", stdlib::swift_string_count as *const () as usize),
         ("_$sSS6appendyySSF", stdlib::swiftcc_string_append_addr()),
@@ -234,16 +277,25 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     calendar_overlay::register_symbols(syms);
     sets_overlay::register_symbols(syms);
     url_overlay::register_symbols(syms);
+    uttype_overlay::register_symbols(syms);
     scanner_overlay::register_symbols(syms);
     format_style::register_symbols(syms);
+    number_format_style::register_symbols(syms);
     printing::register_symbols(syms);
     sequence_algorithms::register_symbols(syms);
+    collection_ext::register_symbols(syms);
     concurrency::register_symbols(syms);
     widgetkit::register_symbols(syms);
     protocols::register_protocol_thunk_symbols(syms);
     stdlib_collections::register_symbols(syms);
+    any_collections::register_symbols(syms);
+    cryptokit::register_symbols(syms);
+    unsafe_ptr::register_symbols(syms);
+    fast_enum::register_symbols(syms);
+    mirror::register_symbols(syms);
     keypath::register_symbols(syms);
     collections::register_collection_storage_symbols(syms);
+    foundation_errors::register_symbols(syms);
     foundation_overlay::register_foundation_overlay_symbols(syms);
     #[cfg(target_arch = "x86_64")]
     url_components_overlay::register_url_components_symbols(syms);
@@ -252,6 +304,9 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     os_overlay::register_os_overlay_symbols(syms);
     dispatch_overlay::register_dispatch_overlay_symbols(syms);
     network::register_network_overlay_symbols(syms);
+    network_v2::register_symbols(syms);
+    notification_messages::register_symbols(syms);
+    sort_comparator::register_symbols(syms);
     combine::register_combine_symbols(syms);
     developer_tools::register_developer_tools_symbols(syms);
     tipkit::register_tipkit_symbols(syms);
@@ -266,6 +321,9 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     container_eq::register_symbols(syms);
     any_hashable::register_symbols(syms);
     hash_table::register_symbols(syms);
+    hash_iter::register_symbols(syms);
+    array_ext::register_symbols(syms);
+    number_bridge::register_symbols(syms);
     from_objc::register_symbols(syms);
     url_request::register_symbols(syms);
     codable::register_symbols(syms);
@@ -3574,5 +3632,76 @@ mod tests {
         assert_eq!(metadata::metadata_extra_inhabitants(sel_meta), 0x7fff_ffff);
         assert!(stdlib::swift_objc_bool_identity(1));
         assert!(!stdlib::swift_objc_bool_identity(0));
+    }
+
+    #[test]
+    fn patch08_swift_runtime_interop_and_overlays() {
+        let mut syms = HashMap::new();
+        register_symbols(&mut syms);
+
+        // 1. Native `libswiftCore.dylib` `__StringStorage` layout (hi16 == 0, flags bits 60..62 != 0, UTF-8 at +32)
+        let mut storage = [0u8; 64];
+        storage[32..48].copy_from_slice(b"Hello Swift 6.2!");
+        let native_str = stdlib::SwiftString {
+            count_and_flags: (1u64 << 61) | 16, // isASCII + count = 16
+            object: storage.as_ptr() as u64,    // hi16 == 0 (native heap pointer)
+        };
+        assert_eq!(native_str.to_utf8_string(), "Hello Swift 6.2!");
+
+        // 2. `gtype` descriptor populates AccessFunctionPtr, 128B InstantiationCache, and PatternFlags == 0x2
+        let m = gtype::module_descriptor("Patch08TestMod");
+        fn build_dummy(desc: *const std::ffi::c_void, key: &[usize]) -> *const std::ffi::c_void {
+            tuple_meta::host_struct_metadata(desc, key, &[rt::known_type("Si") as usize])
+        }
+        let desc = gtype::struct_descriptor(m, "Box", 1, &[], 1, build_dummy);
+        assert_ne!(rt::rel(desc + 12), 0, "AccessFunctionPtr must be populated");
+        // TypeGenericContextDescriptorHeader starts at desc + 28 (0x1c): +0 InstantiationCache, +4 DefaultInstantiationPattern
+        assert_ne!(rt::rel(desc + 28), 0, "InstantiationCache must be populated");
+        let pattern = rt::rel(desc + 32);
+        assert_ne!(pattern, 0, "DefaultInstantiationPattern must be populated");
+        assert_eq!(rt::rd32(pattern + 8), 0x2, "PatternFlags must advertise canonical specialization");
+        let md = gtype::access(desc, [rt::known_type("Si") as usize, 0, 0]).value as u64;
+        assert_ne!(md, 0);
+        // Trailing canonical-specialization flag byte `0x2` right after generic args + field offset word
+        assert_eq!(rt::rd64(md + 32), 0x2);
+
+        // 3. `String.availableStringEncodings` & `String.localizedName(of:)`
+        let avail_fn = syms["_$sSS10FoundationE24availableStringEncodingsSaySSAAE8EncodingVGvgZ"] as u64;
+        let loc_fn = syms["_$sSS10FoundationE13localizedName2ofS2SAAE8EncodingV_tFZ"] as u64;
+        let arr = rt::call(avail_fn, 0, 0, &[]).ints[0];
+        assert_ne!(arr, 0);
+        assert!(rt::rd64(arr + 16) >= 4);
+        let name_ret = rt::call(loc_fn, 0, 0, &[4]); // NSUTF8StringEncoding = 4
+        let enc_name = stdlib::SwiftString { count_and_flags: name_ret.ints[0], object: name_ret.ints[1] }.to_utf8_string();
+        assert!(enc_name.contains("UTF-8"), "expected UTF-8 encoding name, got {enc_name:?}");
+
+        // 4. `Data.range(of:options:in:)` forward and backwards search
+        let range_fn = syms["_$s10Foundation4DataV5range2of7options2inSnySiGSgAC_So19NSDataSearchOptionsVAItF"] as u64;
+        let hay = foundation_overlay::SwiftData::from_bytes(b"hello world hello");
+        let needle = foundation_overlay::SwiftData::from_bytes(b"hello");
+        // Forward search (options = 0, range = nil: (0, 0, is_nil=1))
+        let fwd = rt::call(range_fn, 0, 0, &[needle.w0, needle.w1, 0, 0, 0, 1, hay.w0, hay.w1]);
+        assert_eq!((fwd.ints[0], fwd.ints[1], fwd.ints[2] & 1), (0, 5, 0));
+        // Backwards search (options = 1)
+        let bwd = rt::call(range_fn, 0, 0, &[needle.w0, needle.w1, 1, 0, 0, 1, hay.w0, hay.w1]);
+        assert_eq!((bwd.ints[0], bwd.ints[1], bwd.ints[2] & 1), (12, 17, 0));
+        // Missing needle -> nil (ints[2] & 1 == 1)
+        let miss = foundation_overlay::SwiftData::from_bytes(b"zzz");
+        let none = rt::call(range_fn, 0, 0, &[miss.w0, miss.w1, 0, 0, 0, 1, hay.w0, hay.w1]);
+        assert_eq!(none.ints[2] & 1, 1);
+
+        // 5. `Darwin` stdio & errno overlay symbols are registered
+        for sym in [
+            "_$s6Darwin5stdinSpySo7__sFILEVGvg",
+            "_$s6Darwin6stdoutSpySo7__sFILEVGvg",
+            "_$s6Darwin6stderrSpySo7__sFILEVGvg",
+            "_$s6Darwin5errnos5Int32Vvg",
+            "_$s6Darwin5errnos5Int32Vvs",
+            "_$s10Foundation25NSFastEnumerationIteratorVMa",
+            "_$s10Foundation17URLResourceValuesVMa",
+            "_$sSo18os_signpost_type_ta0A0E5beginABvgZ",
+        ] {
+            assert!(syms.contains_key(sym), "missing expected symbol {sym}");
+        }
     }
 }

@@ -4,13 +4,14 @@
 use crate::ca_animation::CACurrentMediaTime;
 use obuntu_abi_darwin::runloop::{
     cf_absolute_time_now, cf_runloop_add_timer, cf_runloop_get_current, cf_runloop_remove_timer,
-    cf_runloop_timer_create, cf_runloop_timer_invalidate, cf_runloop_wake_up,
+    cf_runloop_timer_create, cf_runloop_timer_invalidate, cf_runloop_timer_loop, cf_runloop_wake_up,
 };
 use obuntu_abi_objc::runtime::{
     class_addMethod, class_add_class_method, class_createInstance, is_objc_instance,
     objc_allocateClassPair, objc_getClass, objc_msgSend, objc_registerClassPair, object_getClass,
     ObjcClass,
 };
+use obuntu_abi_darwin::sysctl::cf_release;
 use obuntu_abi_objc::selector::intern_sel;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CString};
@@ -150,7 +151,7 @@ pub extern "C" fn CVDisplayLinkCreateWithCGDisplay(
     if display_link_out.is_null() {
         return K_CV_RETURN_INVALID_ARGUMENT;
     }
-    let dl = Box::into_raw(Box::new(CVDisplayLink::new(display_id))) as *mut c_void;
+    let dl = obuntu_abi_darwin::counted::own(CVDisplayLink::new(display_id));
     unsafe { *display_link_out = dl };
     K_CV_RETURN_SUCCESS
 }
@@ -281,6 +282,7 @@ pub extern "C" fn CVDisplayLinkRelease(display_link: *mut c_void) {
     let dl = unsafe { &*(display_link as *const CVDisplayLink) };
     if dl.refcount.fetch_sub(1, Ordering::AcqRel) <= 1 {
         dl.stop_internal();
+        obuntu_abi_darwin::counted::leave(display_link);
         drop(unsafe { Box::from_raw(display_link as *mut CVDisplayLink) });
     }
 }
@@ -321,167 +323,6 @@ pub extern "C" fn CVDisplayLinkGetCurrentTime(_display_link: *mut c_void, out_ti
         unsafe { *out_time = make_cv_timestamp(frame); }
     }
     0
-}
-
-// --- CVPixelBuffer & IOSurface Backing ---
-
-#[repr(C)]
-#[derive(Debug)]
-pub struct IOSurfaceHandle {
-    pub width: usize,
-    pub height: usize,
-    pub bytes_per_row: usize,
-    pub pixel_format: u32,
-    pub base_address: *mut u8,
-}
-
-pub struct CVPixelBuffer {
-    pub width: usize,
-    pub height: usize,
-    pub bytes_per_row: usize,
-    pub pixel_format: u32,
-    pub data: Vec<u8>,
-    pub io_surface: Box<IOSurfaceHandle>,
-    lock_count: AtomicUsize,
-    refcount: AtomicUsize,
-}
-
-fn bytes_per_pixel_for_format(pixel_format: u32) -> usize {
-    match pixel_format {
-        0x4C30_3038 => 1, // kCVPixelFormatType_OneComponent8 ('L008')
-        0x3243_3038 => 2, // kCVPixelFormatType_TwoComponent8 ('2C08')
-        24 => 3,          // kCVPixelFormatType_24RGB
-        0x5247_6841 => 8, // kCVPixelFormatType_64RGBAHalf ('RGhA')
-        0x5247_6641 => 16, // kCVPixelFormatType_128RGBAFloat ('RGfA')
-        _ => 4,           // BGRA8 / RGBA8 / ARGB8 default
-    }
-}
-
-#[allow(non_snake_case)]
-pub extern "C" fn CVPixelBufferCreate(
-    _allocator: *const c_void,
-    width: usize,
-    height: usize,
-    pixel_format_type: u32,
-    _pixel_buffer_attributes: *const c_void,
-    pixel_buffer_out: *mut *mut c_void,
-) -> CVReturn {
-    if pixel_buffer_out.is_null() || width == 0 || height == 0 {
-        return K_CV_RETURN_INVALID_ARGUMENT;
-    }
-    let bpp = bytes_per_pixel_for_format(pixel_format_type);
-    // Align bytes_per_row to 16 bytes (Apple IOSurface/CoreVideo convention).
-    let raw_row = width.saturating_mul(bpp);
-    let bytes_per_row = (raw_row + 15) & !15;
-    let total = bytes_per_row.saturating_mul(height);
-    let mut data = vec![0u8; total];
-    let base_address = data.as_mut_ptr();
-    let io_surface = Box::new(IOSurfaceHandle {
-        width,
-        height,
-        bytes_per_row,
-        pixel_format: pixel_format_type,
-        base_address,
-    });
-    let pb = Box::new(CVPixelBuffer {
-        width,
-        height,
-        bytes_per_row,
-        pixel_format: pixel_format_type,
-        data,
-        io_surface,
-        lock_count: AtomicUsize::new(0),
-        refcount: AtomicUsize::new(1),
-    });
-    unsafe { *pixel_buffer_out = Box::into_raw(pb) as *mut c_void };
-    K_CV_RETURN_SUCCESS
-}
-
-#[allow(non_snake_case)]
-pub extern "C" fn CVPixelBufferGetWidth(pb: *const c_void) -> usize {
-    if pb.is_null() { 0 } else { unsafe { (*(pb as *const CVPixelBuffer)).width } }
-}
-
-#[allow(non_snake_case)]
-pub extern "C" fn CVPixelBufferGetHeight(pb: *const c_void) -> usize {
-    if pb.is_null() { 0 } else { unsafe { (*(pb as *const CVPixelBuffer)).height } }
-}
-
-#[allow(non_snake_case)]
-pub extern "C" fn CVPixelBufferGetBytesPerRow(pb: *const c_void) -> usize {
-    if pb.is_null() { 0 } else { unsafe { (*(pb as *const CVPixelBuffer)).bytes_per_row } }
-}
-
-#[allow(non_snake_case)]
-pub extern "C" fn CVPixelBufferGetPixelFormatType(pb: *const c_void) -> u32 {
-    if pb.is_null() { 0 } else { unsafe { (*(pb as *const CVPixelBuffer)).pixel_format } }
-}
-
-#[allow(non_snake_case)]
-pub extern "C" fn CVPixelBufferGetDataSize(pb: *const c_void) -> usize {
-    if pb.is_null() { 0 } else { unsafe { (*(pb as *const CVPixelBuffer)).data.len() } }
-}
-
-#[allow(non_snake_case)]
-pub extern "C" fn CVPixelBufferLockBaseAddress(pb: *mut c_void, _lock_flags: u64) -> CVReturn {
-    if pb.is_null() {
-        return K_CV_RETURN_INVALID_ARGUMENT;
-    }
-    unsafe { (*(pb as *const CVPixelBuffer)).lock_count.fetch_add(1, Ordering::AcqRel) };
-    K_CV_RETURN_SUCCESS
-}
-
-#[allow(non_snake_case)]
-pub extern "C" fn CVPixelBufferUnlockBaseAddress(pb: *mut c_void, _unlock_flags: u64) -> CVReturn {
-    if pb.is_null() {
-        return K_CV_RETURN_INVALID_ARGUMENT;
-    }
-    let lc = &unsafe { &*(pb as *const CVPixelBuffer) }.lock_count;
-    let mut cur = lc.load(Ordering::Acquire);
-    while cur > 0 {
-        match lc.compare_exchange_weak(cur, cur - 1, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => break,
-            Err(v) => cur = v,
-        }
-    }
-    K_CV_RETURN_SUCCESS
-}
-
-#[allow(non_snake_case)]
-pub extern "C" fn CVPixelBufferGetBaseAddress(pb: *mut c_void) -> *mut c_void {
-    if pb.is_null() {
-        std::ptr::null_mut()
-    } else {
-        unsafe { (*(pb as *mut CVPixelBuffer)).data.as_mut_ptr() as *mut c_void }
-    }
-}
-
-#[allow(non_snake_case)]
-pub extern "C" fn CVPixelBufferGetIOSurface(pb: *mut c_void) -> *mut c_void {
-    if pb.is_null() {
-        std::ptr::null_mut()
-    } else {
-        unsafe { (&mut *(*(pb as *mut CVPixelBuffer)).io_surface) as *mut IOSurfaceHandle as *mut c_void }
-    }
-}
-
-#[allow(non_snake_case)]
-pub extern "C" fn CVPixelBufferRetain(pb: *mut c_void) -> *mut c_void {
-    if !pb.is_null() {
-        unsafe { (*(pb as *const CVPixelBuffer)).refcount.fetch_add(1, Ordering::Relaxed) };
-    }
-    pb
-}
-
-#[allow(non_snake_case)]
-pub extern "C" fn CVPixelBufferRelease(pb: *mut c_void) {
-    if pb.is_null() {
-        return;
-    }
-    let prev = unsafe { (*(pb as *const CVPixelBuffer)).refcount.fetch_sub(1, Ordering::AcqRel) };
-    if prev <= 1 {
-        drop(unsafe { Box::from_raw(pb as *mut CVPixelBuffer) });
-    }
 }
 
 // --- CADisplayLink Objective-C Class ---
@@ -593,12 +434,10 @@ extern "C" fn cadl_timer_callback(_timer: *mut c_void, info: *mut c_void) {
     }
 }
 
-fn detach_displaylink_timer(timer: usize, runloop: usize, mode: *const c_void) {
+fn detach_displaylink_timer(timer: usize) {
     if timer != 0 {
         cf_runloop_timer_invalidate(timer as *mut c_void);
-        if runloop != 0 {
-            cf_runloop_remove_timer(runloop as *mut c_void, timer as *mut c_void, mode);
-        }
+        cf_release(timer as *mut c_void);
     }
 }
 
@@ -621,21 +460,27 @@ extern "C" fn cadl_add_to_runloop(
         cf_runloop_get_current()
     };
 
-    let (old_timer, old_rl, interval) = {
+    // In one more mode of the run loop it is on.
+    let had = dl_store().lock().unwrap().get(&(obj as usize)).map_or((0, 0), |s| (s.timer, s.runloop));
+    if had.0 != 0 && had.1 == cf_rl as usize {
+        cf_runloop_add_timer(cf_rl, had.0 as *mut c_void, mode as *const c_void);
+        return std::ptr::null_mut();
+    }
+
+    let (old_timer, interval) = {
         let mut map = dl_store().lock().unwrap();
         let st = map.entry(obj as usize).or_default();
         if st.invalidated {
             return std::ptr::null_mut();
         }
         let prev_t = st.timer;
-        let prev_rl = st.runloop;
         st.timer = 0;
         st.runloop = 0;
         st.in_runloop = true;
-        (prev_t, prev_rl, st.frame_duration())
+        (prev_t, st.frame_duration())
     };
 
-    detach_displaylink_timer(old_timer, old_rl, mode as *const c_void);
+    detach_displaylink_timer(old_timer);
 
     let ctx = CfRunLoopTimerCtx {
         version: 0,
@@ -690,40 +535,46 @@ extern "C" fn cadl_remove_from_runloop(
     _: usize,
     _: usize,
 ) -> *mut c_void {
-    let (timer, rl) = {
+    let had = dl_store().lock().unwrap().get(&(obj as usize)).map_or((0, 0), |s| (s.timer, s.runloop));
+    if had.0 != 0 {
+        cf_runloop_remove_timer(had.1 as *mut c_void, had.0 as *mut c_void, mode as *const c_void);
+        if !cf_runloop_timer_loop(had.0 as *const c_void).is_null() {
+            // It goes on in another mode.
+            return std::ptr::null_mut();
+        }
+    }
+    let timer = {
         let mut map = dl_store().lock().unwrap();
         if let Some(st) = map.get_mut(&(obj as usize)) {
             st.in_runloop = false;
             let t = st.timer;
-            let r = st.runloop;
             st.timer = 0;
             st.runloop = 0;
-            (t, r)
+            t
         } else {
-            (0, 0)
+            0
         }
     };
-    detach_displaylink_timer(timer, rl, mode as *const c_void);
+    detach_displaylink_timer(timer);
     std::ptr::null_mut()
 }
 
 extern "C" fn cadl_invalidate(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let (timer, rl) = {
+    let timer = {
         let mut map = dl_store().lock().unwrap();
         if let Some(st) = map.get_mut(&(obj as usize)) {
             st.invalidated = true;
             st.in_runloop = false;
             st.target = 0;
             let t = st.timer;
-            let r = st.runloop;
             st.timer = 0;
             st.runloop = 0;
-            (t, r)
+            t
         } else {
-            (0, 0)
+            0
         }
     };
-    detach_displaylink_timer(timer, rl, std::ptr::null());
+    detach_displaylink_timer(timer);
     std::ptr::null_mut()
 }
 
@@ -824,7 +675,7 @@ extern "C" fn cadl_set_preferred_frame_rate_range(
 extern "C" fn cadl_dealloc(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let removed = dl_store().lock().unwrap().remove(&(obj as usize));
     if let Some(st) = removed {
-        detach_displaylink_timer(st.timer, st.runloop, std::ptr::null());
+        detach_displaylink_timer(st.timer);
     }
     std::ptr::null_mut()
 }
@@ -966,6 +817,7 @@ pub extern "C" fn sls_get_display_link(_conn: u32, _display: u32) -> *mut c_void
 }
 
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
+    obuntu_bridge_surface::register_symbols(syms);
     let dl_cls = init_cadisplaylink_class();
     let dl_meta = object_getClass(dl_cls as *const c_void);
     let mdl_cls = init_cametaldisplaylink_class();
@@ -984,34 +836,18 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CVDisplayLinkGetCurrentCGDisplay", CVDisplayLinkGetCurrentCGDisplay as *const () as usize),
         ("_CVDisplayLinkSetCurrentCGDisplay", CVDisplayLinkSetCurrentCGDisplay as *const () as usize),
         ("_CVDisplayLinkGetCurrentTime", CVDisplayLinkGetCurrentTime as *const () as usize),
-        ("_CVPixelBufferCreate", CVPixelBufferCreate as *const () as usize),
-        ("_CVPixelBufferGetWidth", CVPixelBufferGetWidth as *const () as usize),
-        ("_CVPixelBufferGetHeight", CVPixelBufferGetHeight as *const () as usize),
-        ("_CVPixelBufferGetBytesPerRow", CVPixelBufferGetBytesPerRow as *const () as usize),
-        ("_CVPixelBufferGetPixelFormatType", CVPixelBufferGetPixelFormatType as *const () as usize),
-        ("_CVPixelBufferGetDataSize", CVPixelBufferGetDataSize as *const () as usize),
-        ("_CVPixelBufferLockBaseAddress", CVPixelBufferLockBaseAddress as *const () as usize),
-        ("_CVPixelBufferUnlockBaseAddress", CVPixelBufferUnlockBaseAddress as *const () as usize),
-        ("_CVPixelBufferGetBaseAddress", CVPixelBufferGetBaseAddress as *const () as usize),
-        ("_CVPixelBufferGetIOSurface", CVPixelBufferGetIOSurface as *const () as usize),
-        ("_CVPixelBufferRetain", CVPixelBufferRetain as *const () as usize),
-        ("_CVPixelBufferRelease", CVPixelBufferRelease as *const () as usize),
         ("_OBJC_CLASS_$_CADisplayLink", dl_cls as usize),
         ("_OBJC_METACLASS_$_CADisplayLink", dl_meta as usize),
         ("_OBJC_CLASS_$_CAMetalDisplayLink", mdl_cls as usize),
         ("_OBJC_METACLASS_$_CAMetalDisplayLink", mdl_meta as usize),
         ("_SLSGetDisplayLink", sls_get_display_link as *const () as usize),
         ("_CGDisplayIOServicePort", cg_display_io_service_port as *const () as usize),
-        ("_kCVPixelBufferMetalCompatibilityKey", (&K_CV_METAL_KEY as *const usize) as usize),
-        ("_kCVPixelBufferOpenGLCompatibilityKey", (&K_CV_OPENGL_KEY as *const usize) as usize),
     ];
     for &(k, v) in entries {
         syms.insert(k, v);
     }
 }
 
-static K_CV_METAL_KEY: usize = 0;
-static K_CV_OPENGL_KEY: usize = 0;
 pub extern "C" fn cg_display_io_service_port(_display: u32) -> u32 { 0 }
 
 #[cfg(test)]

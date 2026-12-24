@@ -58,7 +58,9 @@ dependencies = [
  "obuntu-bridge-assets",
  "obuntu-bridge-cg",
  "obuntu-bridge-gpu",
+ "obuntu-bridge-surface",
  "obuntu-bridge-wayland",
+ "obuntu-macho",
  "obuntu-telemetry",
 ]
 
@@ -86,12 +88,45 @@ dependencies = [
  "obuntu-abi-darwin",
  "obuntu-abi-foundation",
  "obuntu-abi-objc",
+ "obuntu-bridge-surface",
  "obuntu-bridge-wayland",
  "obuntu-telemetry",
 ]
 
 [[package]]
+name = "obuntu-bridge-coreimage"
+version = "0.1.0"
+dependencies = [
+ "obuntu-abi-darwin",
+ "obuntu-abi-foundation",
+ "obuntu-abi-objc",
+ "obuntu-bridge-cg",
+ "obuntu-bridge-surface",
+]
+
+[[package]]
+name = "obuntu-bridge-desktop"
+version = "0.1.0"
+dependencies = [
+ "obuntu-abi-darwin",
+ "obuntu-abi-foundation",
+ "obuntu-abi-objc",
+ "obuntu-bridge-appkit",
+ "obuntu-bridge-cg",
+]
+
+[[package]]
 name = "obuntu-bridge-gpu"
+version = "0.1.0"
+dependencies = [
+ "obuntu-abi-darwin",
+ "obuntu-abi-foundation",
+ "obuntu-abi-objc",
+ "obuntu-bridge-surface",
+]
+
+[[package]]
+name = "obuntu-bridge-hid"
 version = "0.1.0"
 dependencies = [
  "obuntu-abi-darwin",
@@ -109,6 +144,29 @@ dependencies = [
  "obuntu-abi-swift",
  "obuntu-bridge-audio",
  "obuntu-bridge-cg",
+ "obuntu-bridge-desktop",
+ "obuntu-bridge-wayland",
+]
+
+[[package]]
+name = "obuntu-bridge-nearby"
+version = "0.1.0"
+dependencies = [
+ "obuntu-abi-darwin",
+ "obuntu-abi-foundation",
+ "obuntu-abi-objc",
+]
+
+[[package]]
+name = "obuntu-bridge-print"
+version = "0.1.0"
+dependencies = [
+ "obuntu-abi-darwin",
+ "obuntu-abi-foundation",
+ "obuntu-abi-objc",
+ "obuntu-bridge-appkit",
+ "obuntu-bridge-cg",
+ "obuntu-bridge-desktop",
 ]
 
 [[package]]
@@ -119,6 +177,15 @@ dependencies = [
  "obuntu-abi-foundation",
  "obuntu-abi-objc",
  "obuntu-macho",
+]
+
+[[package]]
+name = "obuntu-bridge-surface"
+version = "0.1.0"
+dependencies = [
+ "obuntu-abi-darwin",
+ "obuntu-abi-foundation",
+ "obuntu-abi-objc",
 ]
 
 [[package]]
@@ -158,6 +225,7 @@ name = "obuntu-mac-cli"
 version = "0.1.0"
 dependencies = [
  "obuntu-abi-darwin",
+ "obuntu-abi-objc",
  "obuntu-aot-arm64",
  "obuntu-bridge-audio",
  "obuntu-bridge-gpu",
@@ -190,8 +258,13 @@ dependencies = [
  "obuntu-bridge-appkit",
  "obuntu-bridge-audio",
  "obuntu-bridge-cg",
+ "obuntu-bridge-coreimage",
+ "obuntu-bridge-desktop",
  "obuntu-bridge-gpu",
+ "obuntu-bridge-hid",
  "obuntu-bridge-media",
+ "obuntu-bridge-nearby",
+ "obuntu-bridge-print",
  "obuntu-bridge-security",
  "obuntu-bridge-swiftui",
  "obuntu-bridge-wayland",

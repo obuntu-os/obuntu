@@ -29,8 +29,9 @@ pub type Contents = Arc<Vec<(String, Vec<u8>)>>;
 #[derive(Default)]
 pub(crate) struct Clipboard {
     pub manager: u32,
-    device: u32,
-    offers: HashMap<u32, Vec<String>>,
+    pub version: u32,
+    pub device: u32,
+    pub offers: HashMap<u32, Vec<String>>,
     selection: Option<u32>,
     source: u32,
     given: Contents,
@@ -90,6 +91,9 @@ impl NativeWaylandWindow {
     /// Reads content from the program that has it, waiting a second at most.
     pub fn read_clipboard(&mut self, kind: &str) -> Option<Vec<u8>> {
         let offer = self.clipboard.selection?;
+        self.read_offer(offer, kind)
+    }
+    pub(crate) fn read_offer(&mut self, offer: u32, kind: &str) -> Option<Vec<u8>> {
         let (from, to) = pipe().ok()?;
         let mut e = WireEncoder::new(offer, OFFER_RECEIVE);
         e.push_string(kind).push_fd(to.as_raw_fd());
@@ -100,7 +104,11 @@ impl NativeWaylandWindow {
         const MOST: usize = 256 << 20;
         let mut deadline = Instant::now() + Duration::from_secs(1);
         while Instant::now() < deadline && out.len() < MOST {
-            if !poll_readable(file.as_raw_fd(), 50).ok()? {
+            if !poll_readable(file.as_raw_fd(), 20).ok()? {
+                // The program that has it may be this one, which then has to be asked.
+                if let Ok(early) = self.pump_events(0) {
+                    self.waiting.extend(early);
+                }
                 continue;
             }
             match file.read(&mut part) {
@@ -129,7 +137,9 @@ impl NativeWaylandWindow {
                 }
                 DEVICE_EV_SELECTION => {
                     let new = r.read_u32().filter(|&id| id != 0);
-                    let gone: Vec<u32> = c.offers.keys().copied().filter(|&o| Some(o) != new).collect();
+                    // What is being dragged is not the clipboard's.
+                    let dragged = self.drag.offer;
+                    let gone: Vec<u32> = c.offers.keys().copied().filter(|&o| Some(o) != new && Some(o) != dragged).collect();
                     c.selection = new;
                     if c.source == 0 {
                         c.changed = CHANGES.fetch_add(1, SeqCst) + 1;
@@ -144,8 +154,10 @@ impl NativeWaylandWindow {
             return Ok(true);
         }
         if let Some(kinds) = c.offers.get_mut(&msg.object_id) {
-            if msg.opcode == OFFER_EV_OFFER {
-                kinds.extend(r.read_string());
+            match msg.opcode {
+                OFFER_EV_OFFER => kinds.extend(r.read_string()),
+                crate::drag::OFFER_EV_SOURCE_ACTIONS => self.drag.allowed = r.read_u32().unwrap_or(0),
+                _ => {}
             }
             return Ok(true);
         }
@@ -154,14 +166,7 @@ impl NativeWaylandWindow {
                 SOURCE_EV_SEND => {
                     let kind = r.read_string().unwrap_or_default();
                     if let Some(fd) = self.recv_fds.pop_front() {
-                        let mut file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-                        let given = self.clipboard.given.clone();
-                        // Whoever reads it may be slow, or be waiting for this very program.
-                        std::thread::spawn(move || {
-                            if let Some((_, data)) = given.iter().find(|c| c.0 == kind) {
-                                let _ = file.write_all(data);
-                            }
-                        });
+                        hand_over(unsafe { OwnedFd::from_raw_fd(fd) }, self.clipboard.given.clone(), kind);
                     }
                 }
                 SOURCE_EV_CANCELLED => {
@@ -178,6 +183,16 @@ impl NativeWaylandWindow {
     }
 }
 
+/// Writes what was asked for. Whoever reads it may be slow, or be waiting for this program.
+pub(crate) fn hand_over(to: OwnedFd, given: Contents, kind: String) {
+    let mut file = std::fs::File::from(to);
+    std::thread::spawn(move || {
+        if let Some((_, data)) = given.iter().find(|c| c.0 == kind) {
+            let _ = file.write_all(data);
+        }
+    });
+}
+
 fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
     extern "C" {
         fn pipe2(fds: *mut i32, flags: i32) -> i32;
@@ -191,35 +206,40 @@ fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::window::SizeLimits;
     use std::os::unix::net::UnixStream;
 
     /// The part of a compositor a window and the clipboard need: it says what there is, gives
     /// the window a size, and passes content on.
-    struct Compositor {
+    pub(crate) struct Compositor {
         stream: UnixStream,
         buf: Vec<u8>,
         /// What each object the client made is.
-        made: HashMap<u32, &'static str>,
-        fds: Vec<i32>,
-        offered: Vec<String>,
-        source: u32,
+        pub(crate) made: HashMap<u32, &'static str>,
+        pub(crate) fds: Vec<i32>,
+        pub(crate) offered: Vec<String>,
+        pub(crate) source: u32,
+        /// What else was asked for: of what, which request, and its numbers.
+        pub(crate) asked: Vec<(&'static str, u16, Vec<u32>)>,
     }
-    const OFFER: u32 = 0xff00_0001;
+    pub(crate) const OFFER: u32 = 0xff00_0001;
     impl Compositor {
-        fn say(&self, id: u32, op: u16, f: impl FnOnce(&mut WireEncoder)) {
+        pub(crate) fn new(stream: UnixStream) -> Compositor {
+            Compositor { stream, buf: Vec::new(), made: HashMap::new(), fds: Vec::new(), offered: Vec::new(), source: 0, asked: Vec::new() }
+        }
+        pub(crate) fn say(&self, id: u32, op: u16, f: impl FnOnce(&mut WireEncoder)) {
             let mut e = WireEncoder::new(id, op);
             f(&mut e);
             let (bytes, fd) = e.finish();
             send_wire(self.stream.as_raw_fd(), &bytes, fd).unwrap();
         }
-        fn of(&self, what: &str) -> u32 {
+        pub(crate) fn of(&self, what: &str) -> u32 {
             *self.made.iter().find(|m| *m.1 == what).unwrap_or_else(|| panic!("no {what}")).0
         }
         /// Answers what was asked for in a while.
-        fn serve(&mut self, time: Duration) {
+        pub(crate) fn serve(&mut self, time: Duration) {
             const NAMES: [&str; 5] = ["wl_compositor", "wl_shm", "xdg_wm_base", "wl_seat", "wl_data_device_manager"];
             let until = Instant::now() + time;
             while Instant::now() < until {
@@ -267,7 +287,15 @@ mod tests {
                         }
                         ("wl_data_device_manager", 1) => drop(self.made.insert(r.read_u32().unwrap(), "device")),
                         ("source", 0) => self.offered.push(r.read_string().unwrap()),
-                        _ => {}
+                        ("", _) if m.object_id != OFFER => {}
+                        _ => {
+                            let what = if m.object_id == OFFER { "offer" } else { what };
+                            let mut n = Vec::new();
+                            while let Some(v) = r.read_u32() {
+                                n.push(v);
+                            }
+                            self.asked.push((what, m.opcode, n));
+                        }
                     }
                 }
             }
@@ -278,7 +306,7 @@ mod tests {
     fn content_goes_to_other_programs_and_comes_from_them() {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let server = std::thread::spawn(move || {
-            let mut c = Compositor { stream: theirs, buf: Vec::new(), made: HashMap::new(), fds: Vec::new(), offered: Vec::new(), source: 0 };
+            let mut c = Compositor::new(theirs);
             c.serve(Duration::from_millis(400));
             // Another program copied something.
             let device = c.of("device");

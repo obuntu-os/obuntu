@@ -4,8 +4,8 @@
 pub use crate::url_date::{nsurl_file_path, nsurl_from_string, UrlData};
 
 use crate::collections::{
-    nsarray_from_vec, nsdata_from_bytes, nsdict_from_pairs, nsnumber_bool, nsnumber_double,
-    nsnumber_int, nsnumber_to_val,
+    nsarray_from_vec, nsdata_from_bytes, nsdict_from_pairs, nsnumber_bool,
+    nsnumber_int,
 };
 use crate::payload::{
     add_class_method, add_method, alloc_with_payload, define_class, payload_init_if_null,
@@ -13,8 +13,8 @@ use crate::payload::{
 };
 use crate::strings::{nsstring_from_str, nsstring_to_string};
 use obuntu_abi_objc::runtime::{
-    class_createInstance, class_respondsToSelector, objc_getClass, objc_msgSend,
-    objc_opt_isKindOfClass, objc_release, objc_retain, object_getClass, ObjcClass,
+    class_createInstance, objc_getClass, objc_msgSend,
+    objc_release, objc_retain, ObjcClass,
 };
 use obuntu_abi_objc::selector::intern_sel;
 use std::collections::HashMap;
@@ -36,12 +36,10 @@ unsafe extern "C" {
 
 static NS_BUNDLE_CLS: OnceLock<usize> = OnceLock::new();
 static NS_FM_CLS: OnceLock<usize> = OnceLock::new();
-static NS_DEFAULTS_CLS: OnceLock<usize> = OnceLock::new();
 static NS_PROCINFO_CLS: OnceLock<usize> = OnceLock::new();
 
 static MAIN_BUNDLE_SINGLETON: OnceLock<usize> = OnceLock::new();
 static DEFAULT_FM_SINGLETON: OnceLock<usize> = OnceLock::new();
-static STD_DEFAULTS_SINGLETON: OnceLock<usize> = OnceLock::new();
 static PROCINFO_SINGLETON: OnceLock<usize> = OnceLock::new();
 
 // --- NSBundle ---
@@ -297,10 +295,31 @@ extern "C" fn bundle_init_with_path(obj: *mut c_void, _sel: *const c_char, path:
 extern "C" fn bundle_for_class(cls: *const ObjcClass, sel: *const c_char, target_cls: *const c_void) -> *mut c_void {
     if !target_cls.is_null() {
         let addr = target_cls as usize;
-        let img_path = lookup_image_path_for_addr(addr).or_else(|| {
-            obuntu_abi_objc::macho_init::raw_macho_addr_for_class(addr)
-                .and_then(lookup_image_path_for_addr)
-        });
+        let img_path = lookup_image_path_for_addr(addr)
+            .or_else(|| {
+                obuntu_abi_objc::macho_init::raw_macho_addr_for_class(addr)
+                    .and_then(lookup_image_path_for_addr)
+            })
+            .or_else(|| {
+                if obuntu_abi_objc::runtime::is_known_objc_class(addr) {
+                    let raw = unsafe { (*(addr as *const ObjcClass)).raw_swift_cls };
+                    lookup_image_path_for_addr(raw)
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                // Heap-allocated Swift class metadata: its `ClassDescriptor*` at `+0x50` (x86_64/arm64
+                // Swift 5/6 ClassMetadata) resides statically inside the defining Mach-O image.
+                if addr >= 0x10000 && addr < 0x0000_8000_0000_0000 && (addr & 7) == 0 {
+                    let data_bits = unsafe { *((addr + 0x20) as *const usize) };
+                    if (data_bits & 3) != 0 {
+                        let desc = unsafe { *((addr + 0x50) as *const usize) };
+                        return lookup_image_path_for_addr(desc);
+                    }
+                }
+                None
+            });
         if let Some(path) = img_path {
             if let Some(bundle_dir) = enclosing_bundle_dir(Path::new(&path)) {
                 let target_bundle_cls = if cls.is_null() {
@@ -314,35 +333,125 @@ extern "C" fn bundle_for_class(cls: *const ObjcClass, sel: *const c_char, target
     }
     bundle_main(cls, sel)
 }
-extern "C" fn bundle_with_id(cls: *const ObjcClass, sel: *const c_char, id_obj: *const c_void) -> *mut c_void {
-    if let Some(want_id) = nsstring_to_string(id_obj) {
-        if let Some(m) = LOADED_IMAGES.get() {
-            let paths: Vec<String> = m.lock().unwrap().iter().map(|(_, _, p)| p.clone()).collect();
-            for p in paths {
-                if let Some(bdir) = enclosing_bundle_dir(Path::new(&p)) {
-                    let data = build_bundle_data(&bdir, Some(p));
-                    if data.identifier == want_id {
-                        let target_cls = if cls.is_null() {
-                            *NS_BUNDLE_CLS.get().unwrap() as *const ObjcClass
-                        } else {
-                            cls
-                        };
-                        return alloc_with_payload(target_cls, data);
-                    }
-                }
+/// Frameworks that this engine has itself, by what apps ask for them.
+const FRAMEWORKS: &[&str] = &[
+    "AppKit", "ApplicationServices", "AudioToolbox", "AudioUnit", "AVFoundation", "AVFAudio", "Carbon", "CFNetwork", "Cocoa", "ColorSync", "CoreAudio", "CoreData", "CoreFoundation", "CoreGraphics",
+    "CoreImage", "CoreMedia", "CoreMIDI", "CoreServices", "CoreText", "CoreVideo", "Foundation", "GameController", "HIServices", "HIToolbox", "ImageIO", "IOBluetooth", "IOKit", "IOSurface", "JavaScriptCore",
+    "LaunchServices", "MediaPlayer", "Metal", "MetalKit", "Network", "OpenGL", "PDFKit", "Quartz", "QuartzCore", "ScreenCaptureKit", "Security", "ServiceManagement", "SwiftUI", "SystemConfiguration",
+    "UniformTypeIdentifiers", "UserNotifications", "VideoToolbox", "WebKit",
+];
+fn system_bundle(id: &str) -> Option<BundleData> {
+    let short = id.strip_prefix("com.apple.")?;
+    let short = short.strip_prefix("framework.").unwrap_or(short);
+    let name = FRAMEWORKS.iter().find(|f| f.eq_ignore_ascii_case(short))?;
+    let path = format!("/System/Library/Frameworks/{name}.framework");
+    let info: HashMap<String, String> = [("CFBundleIdentifier", id), ("CFBundleName", name), ("CFBundleExecutable", name), ("CFBundlePackageType", "FMWK")].map(|(k, v)| (k.to_owned(), v.to_owned())).into();
+    let pairs: Vec<_> = info.iter().map(|(k, v)| (nsstring_from_str(k), nsstring_from_str(v))).collect();
+    let info_dict = nsdict_from_pairs(pairs.clone()) as usize;
+    for (k, v) in pairs {
+        objc_release(k);
+        objc_release(v);
+    }
+    Some(BundleData { resource_path: format!("{path}/Resources"), executable_path: format!("{path}/{name}"), path, identifier: id.into(), info, info_dict })
+}
+/// The places of all that is loaded from, with the program or library of each.
+fn loaded_bundles() -> Vec<(PathBuf, String)> {
+    let images: Vec<String> = LOADED_IMAGES.get().map(|m| m.lock().unwrap().iter().map(|(_, _, p)| p.clone()).collect()).unwrap_or_default();
+    let mut all: Vec<(PathBuf, String)> = Vec::new();
+    for p in images {
+        if let Some(dir) = enclosing_bundle_dir(Path::new(&p)) {
+            if !all.iter().any(|a| a.0 == dir) {
+                all.push((dir, p));
             }
         }
     }
-    bundle_main(cls, sel)
+    all
+}
+/// One object for each, which stays: apps are not given it to keep.
+fn kept_bundle(key: &str, make: impl FnOnce() -> Option<BundleData>) -> *mut c_void {
+    static KEPT: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let kept = kept.get_or_insert_with(HashMap::new);
+    if let Some(b) = kept.get(key) {
+        return *b as *mut c_void;
+    }
+    let Some(data) = make() else { return std::ptr::null_mut() };
+    let b = alloc_with_payload(*NS_BUNDLE_CLS.get().unwrap() as *const ObjcClass, data);
+    kept.insert(key.into(), b as usize);
+    b
+}
+fn is_main(b: *mut c_void, dir: &Path) -> bool {
+    unsafe { payload_ref::<BundleData>(b) }.is_some_and(|m| Path::new(&m.path) == dir)
+}
+extern "C" fn bundle_with_id(cls: *const ObjcClass, sel: *const c_char, id: *const c_void) -> *mut c_void {
+    let Some(id) = nsstring_to_string(id) else { return std::ptr::null_mut() };
+    let main = bundle_main(cls, sel);
+    if unsafe { payload_ref::<BundleData>(main) }.is_some_and(|m| m.identifier == id) {
+        return main;
+    }
+    for (dir, image) in loaded_bundles() {
+        let key = dir.to_string_lossy().into_owned();
+        let b = kept_bundle(&key, || Some(build_bundle_data(&dir, Some(image))));
+        if unsafe { payload_ref::<BundleData>(b) }.is_some_and(|b| b.identifier == id) {
+            return b;
+        }
+    }
+    kept_bundle(&id, || system_bundle(&id))
+}
+fn bundles_that(cls: *const ObjcClass, sel: *const c_char, frameworks: bool) -> *mut c_void {
+    let main = bundle_main(cls, sel);
+    let mut all = if frameworks { Vec::new() } else { vec![main] };
+    for (dir, image) in loaded_bundles() {
+        if dir.extension().is_some_and(|e| e == "framework") == frameworks && !is_main(main, &dir) {
+            all.push(kept_bundle(&dir.to_string_lossy(), || Some(build_bundle_data(&dir, Some(image)))));
+        }
+    }
+    nsarray_from_vec(all)
+}
+/// A bundle that is loaded, by its identifier: its folder and, if it is not the system's, what
+/// of it is running.
+pub(crate) fn bundle_of_id(id: &str) -> Option<(String, Option<String>)> {
+    for (dir, image) in loaded_bundles() {
+        if build_bundle_data(&dir, None).identifier == id {
+            return Some((dir.to_string_lossy().into_owned(), Some(image)));
+        }
+    }
+    system_bundle(id).map(|b| (b.path.clone(), None))
 }
 extern "C" fn bundle_all(cls: *const ObjcClass, sel: *const c_char) -> *mut c_void {
-    nsarray_from_vec(vec![bundle_main(cls, sel)])
+    bundles_that(cls, sel, false)
+}
+extern "C" fn bundle_frameworks(cls: *const ObjcClass, sel: *const c_char) -> *mut c_void {
+    bundles_that(cls, sel, true)
 }
 extern "C" fn bundle_path(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsstring_from_str(&unsafe { payload_ref::<BundleData>(obj) }.map(|b| b.path.clone()).unwrap_or_default())
 }
 extern "C" fn bundle_url(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsurl_file_path(&unsafe { payload_ref::<BundleData>(obj) }.map(|b| b.path.clone()).unwrap_or_default())
+}
+/// A folder inside a bundle, by its name in one that has `Contents` and in one that has not.
+fn bundle_folder(obj: *const c_void, name: &str) -> String {
+    let root = unsafe { payload_ref::<BundleData>(obj) }.map(|b| b.path.clone()).unwrap_or_default();
+    let inside = std::path::Path::new(&root).join("Contents");
+    let base = if inside.is_dir() { inside } else { std::path::PathBuf::from(&root) };
+    base.join(name).to_string_lossy().into_owned()
+}
+macro_rules! bundle_folders {
+    ($($path:ident $url:ident $name:literal;)*) => { $(
+        extern "C" fn $path(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+            nsstring_from_str(&bundle_folder(obj, $name))
+        }
+        extern "C" fn $url(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+            nsurl_file_path(&bundle_folder(obj, $name))
+        }
+    )* };
+}
+bundle_folders! {
+    bundle_plugins_path bundle_plugins_url "PlugIns";
+    bundle_shared_path bundle_shared_url "SharedFrameworks";
+    bundle_private_path bundle_private_url "Frameworks";
+    bundle_support_path bundle_support_url "SharedSupport";
 }
 extern "C" fn bundle_resource_path(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsstring_from_str(&unsafe { payload_ref::<BundleData>(obj) }.map(|b| b.resource_path.clone()).unwrap_or_default())
@@ -397,15 +506,119 @@ extern "C" fn bundle_path_for_res(obj: *const c_void, _sel: *const c_char, name:
     for base in [&b.resource_path, &b.path] {
         let full = Path::new(base).join(&fname);
         if full.exists() { return nsstring_from_str(&full.to_string_lossy()); }
-        for lproj in ["en.lproj", "en_US.lproj", "English.lproj", "Base.lproj"] {
+        for lproj in language_folders(b) {
             let loc = Path::new(base).join(lproj).join(&fname);
             if loc.exists() { return nsstring_from_str(&loc.to_string_lossy()); }
         }
     }
     std::ptr::null_mut()
 }
-extern "C" fn bundle_localizations(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
-    nsarray_from_vec(vec![nsstring_from_str("en")])
+/// Languages had whole names once.
+fn old_name(l: &str) -> String {
+    match l {
+        "English" => "en",
+        "French" => "fr",
+        "German" => "de",
+        "Italian" => "it",
+        "Japanese" => "ja",
+        "Spanish" => "es",
+        "Dutch" => "nl",
+        "Portuguese" => "pt",
+        _ => l,
+    }
+    .into()
+}
+/// The languages an app has something in, by its folders for them.
+fn languages_of(b: *const c_void) -> Vec<String> {
+    let Some(b) = (unsafe { payload_ref::<BundleData>(b) }) else { return Vec::new() };
+    let mut all: Vec<String> = std::fs::read_dir(&b.resource_path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".lproj")?.to_owned()))
+        .map(|l| old_name(&l))
+        .collect();
+    all.sort();
+    all.dedup();
+    if all.is_empty() {
+        all.push(b.info.get("CFBundleDevelopmentRegion").filter(|r| *r != "English").cloned().unwrap_or_else(|| "en".into()));
+    }
+    all
+}
+/// The folders a bundle's texts and pictures are looked for in, the person's language first.
+fn language_folders(b: &BundleData) -> Vec<String> {
+    folders_for_languages(&b.resource_path, b.info.get("CFBundleDevelopmentRegion").map(String::as_str))
+}
+pub fn folders_for_languages(resources: &str, usual: Option<&str>) -> Vec<String> {
+    static KNOWN: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
+    if let Some(l) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|k| k.get(resources)) {
+        return l.clone();
+    }
+    let folders: Vec<String> = std::fs::read_dir(resources).into_iter().flatten().flatten().filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".lproj")?.to_owned())).collect();
+    let have: Vec<String> = folders.iter().map(|f| old_name(f)).filter(|l| l != "Base").collect();
+    let usual = usual.map(old_name);
+    let mut wanted = chosen_languages(&have, &wanted_languages(), usual.as_deref());
+    wanted.truncate(1);
+    // What is not in it is in the language the app was made in.
+    wanted.extend(usual.into_iter().chain(["en".to_owned()]).filter(|u| have.contains(u)));
+    wanted.push("Base".into());
+    let mut all: Vec<String> = Vec::new();
+    for w in wanted {
+        for f in folders.iter().filter(|f| old_name(f) == w) {
+            let f = format!("{f}.lproj");
+            if !all.contains(&f) {
+                all.push(f);
+            }
+        }
+    }
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(resources.into(), all.clone());
+    all
+}
+/// Of the languages there are, those the person reads, the best first.
+fn chosen_languages(have: &[String], wanted: &[String], usual: Option<&str>) -> Vec<String> {
+    let plain = |l: &str| l.replace('_', "-").to_lowercase();
+    let first = |l: &str| plain(l).split('-').next().unwrap_or_default().to_owned();
+    let mut out: Vec<String> = Vec::new();
+    for w in wanted {
+        let own = have.iter().find(|h| plain(h) == plain(w));
+        let near = || have.iter().find(|h| plain(h) == first(w)).or_else(|| have.iter().find(|h| first(h) == first(w)));
+        if let Some(h) = own.or_else(near) {
+            if !out.contains(h) {
+                out.push(h.clone());
+            }
+        }
+    }
+    if out.is_empty() {
+        out.extend(have.iter().find(|h| usual.is_some_and(|u| plain(h) == plain(u))).or_else(|| have.iter().find(|h| first(h) == "en")).or(have.first()).cloned());
+    }
+    out
+}
+fn names(all: Vec<String>) -> *mut c_void {
+    let items: Vec<*mut c_void> = all.iter().map(|l| nsstring_from_str(l)).collect();
+    let array = nsarray_from_vec(items.clone());
+    items.into_iter().for_each(|i| objc_release(i));
+    array
+}
+extern "C" fn bundle_localizations(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+    names(languages_of(obj))
+}
+fn wanted_languages() -> Vec<String> {
+    crate::support::list(locale_preferred_langs(std::ptr::null(), std::ptr::null())).into_iter().filter_map(|l| nsstring_to_string(l)).collect()
+}
+extern "C" fn bundle_preferred(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+    let usual = unsafe { payload_ref::<BundleData>(obj) }.and_then(|b| b.info.get("CFBundleDevelopmentRegion").cloned());
+    let have: Vec<String> = languages_of(obj).into_iter().filter(|l| l != "Base").collect();
+    names(chosen_languages(&have, &wanted_languages(), usual.as_deref()))
+}
+extern "C" fn bundle_development_localization(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+    let dev = unsafe { payload_ref::<BundleData>(obj) }
+        .and_then(|b| b.info.get("CFBundleDevelopmentRegion").cloned())
+        .unwrap_or_else(|| "en".to_owned());
+    nsstring_from_str(&dev)
+}
+extern "C" fn bundle_preferred_from(_cls: *const c_void, _sel: *const c_char, all: *mut c_void) -> *mut c_void {
+    let have: Vec<String> = crate::support::list(all).into_iter().filter_map(|l| nsstring_to_string(l)).collect();
+    names(chosen_languages(&have, &wanted_languages(), None))
 }
 extern "C" fn bundle_path_for_res_in_dir(
     obj: *const c_void,
@@ -423,6 +636,10 @@ extern "C" fn bundle_path_for_res_in_dir(
         let dir = if s.is_empty() { Path::new(base).to_path_buf() } else { Path::new(base).join(&s) };
         let full = dir.join(&fname);
         if full.exists() { return nsstring_from_str(&full.to_string_lossy()); }
+        for lproj in language_folders(b) {
+            let own = Path::new(base).join(lproj).join(&s).join(&fname);
+            if own.exists() { return nsstring_from_str(&own.to_string_lossy()); }
+        }
     }
     std::ptr::null_mut()
 }
@@ -452,8 +669,7 @@ extern "C" fn bundle_path_for_res_in_dir_loc(
             }
         }
     }
-    lprojs.push("en.lproj".to_owned());
-    lprojs.push("Base.lproj".to_owned());
+    lprojs.extend(language_folders(b));
     for base in [&b.resource_path, &b.path] {
         let root = if s.is_empty() { Path::new(base).to_path_buf() } else { Path::new(base).join(&s) };
         for lp in &lprojs {
@@ -494,6 +710,129 @@ extern "C" fn bundle_url_for_res(obj: *const c_void, sel: *const c_char, name: *
     let p = bundle_path_for_res(obj, sel, name, ext);
     if p.is_null() { std::ptr::null_mut() } else { nsurl_file_path(&nsstring_to_string(p).unwrap_or_default()) }
 }
+
+fn collect_bundle_resource_paths(
+    obj: *const c_void,
+    ext: *const c_void,
+    sub: *const c_void,
+    loc: *const c_void,
+) -> Vec<String> {
+    let Some(b) = (unsafe { payload_ref::<BundleData>(obj) }) else {
+        return Vec::new();
+    };
+    let e = nsstring_to_string(ext).unwrap_or_default();
+    let e = e.trim_start_matches('.');
+    let s = nsstring_to_string(sub).unwrap_or_default();
+    let l = nsstring_to_string(loc).unwrap_or_default();
+
+    let mut search_dirs: Vec<std::path::PathBuf> = Vec::new();
+    let mut bases = vec![b.resource_path.as_str()];
+    if b.path != b.resource_path {
+        bases.push(b.path.as_str());
+    }
+    for base in bases {
+        let root = if s.is_empty() {
+            Path::new(base).to_path_buf()
+        } else {
+            Path::new(base).join(&s)
+        };
+        if !l.is_empty() {
+            search_dirs.push(root.join(format!("{l}.lproj")));
+            if l.contains('-') {
+                search_dirs.push(root.join(format!("{}.lproj", l.replace('-', "_"))));
+            }
+            if let Some(prefix) = l.split(['-', '_']).next() {
+                if prefix != l {
+                    search_dirs.push(root.join(format!("{prefix}.lproj")));
+                }
+            }
+        } else {
+            search_dirs.push(root.clone());
+            search_dirs.push(root.join("en.lproj"));
+            search_dirs.push(root.join("Base.lproj"));
+        }
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for dir in search_dirs {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if !e.is_empty() {
+                let matches_ext = p
+                    .extension()
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|x| x.eq_ignore_ascii_case(e));
+                if !matches_ext {
+                    continue;
+                }
+            }
+            let ps = p.to_string_lossy().into_owned();
+            if seen.insert(ps.clone()) {
+                out.push(ps);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+extern "C" fn bundle_paths_for_res_in_dir_loc(
+    obj: *const c_void,
+    _sel: *const c_char,
+    ext: *const c_void,
+    sub: *const c_void,
+    loc: *const c_void,
+) -> *mut c_void {
+    let items: Vec<*mut c_void> = collect_bundle_resource_paths(obj, ext, sub, loc)
+        .into_iter()
+        .map(|p| nsstring_from_str(&p))
+        .collect();
+    let arr = nsarray_from_vec(items.clone());
+    for it in items {
+        objc_release(it);
+    }
+    arr
+}
+extern "C" fn bundle_paths_for_res_in_dir(
+    obj: *const c_void,
+    sel: *const c_char,
+    ext: *const c_void,
+    sub: *const c_void,
+) -> *mut c_void {
+    bundle_paths_for_res_in_dir_loc(obj, sel, ext, sub, std::ptr::null())
+}
+extern "C" fn bundle_urls_for_res_sub_loc(
+    obj: *const c_void,
+    _sel: *const c_char,
+    ext: *const c_void,
+    sub: *const c_void,
+    loc: *const c_void,
+) -> *mut c_void {
+    let items: Vec<*mut c_void> = collect_bundle_resource_paths(obj, ext, sub, loc)
+        .into_iter()
+        .map(|p| {
+            let is_dir = Path::new(&p).is_dir();
+            crate::url::url_object(crate::url::UrlData::file(&p, is_dir, None))
+        })
+        .collect();
+    let arr = nsarray_from_vec(items.clone());
+    for it in items {
+        objc_release(it);
+    }
+    arr
+}
+extern "C" fn bundle_urls_for_res_sub(
+    obj: *const c_void,
+    sel: *const c_char,
+    ext: *const c_void,
+    sub: *const c_void,
+) -> *mut c_void {
+    bundle_urls_for_res_sub_loc(obj, sel, ext, sub, std::ptr::null())
+}
 extern "C" fn bundle_load_nib(_obj: *const c_void, _sel: *const c_char, _nib: *const c_void, owner: *mut c_void, _tlo: *mut *mut c_void) -> bool {
     if !owner.is_null() {
         for cand in ["AppDelegate", "NSAppDelegate", "AppController", "SPTAppDelegate"] {
@@ -513,6 +852,42 @@ extern "C" fn bundle_load_nib(_obj: *const c_void, _sel: *const c_char, _nib: *c
     }
     true
 }
+type Texts = std::sync::Arc<HashMap<String, String>>;
+/// The texts of one file, which are read once: a file of its own for a language, or a part of
+/// one that has all languages in it.
+fn texts_of(file: &Path, language: Option<&str>) -> Texts {
+    type All = HashMap<(PathBuf, Option<String>), Texts>;
+    static KNOWN: Mutex<Option<All>> = Mutex::new(None);
+    let key = (file.to_owned(), language.map(str::to_owned));
+    if let Some(t) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|k| k.get(&key)) {
+        return t.clone();
+    }
+    use obuntu_macho::PlistValue;
+    let read = std::fs::read(file).ok().and_then(|b| obuntu_macho::plist::parse_plist(&b).ok());
+    let own = match (read, language) {
+        (Some(PlistValue::Dict(all)), Some(l)) => all.into_iter().find(|(k, _)| k == l).map(|(_, v)| v),
+        (v, _) => v,
+    };
+    let texts = match own {
+        Some(PlistValue::Dict(all)) => all.into_iter().filter_map(|(k, v)| if let PlistValue::String(s) = v { Some((k, s)) } else { None }).collect(),
+        _ => HashMap::new(),
+    };
+    let t = Texts::new(texts);
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key, t.clone());
+    t
+}
+fn said_in(b: &BundleData, table: &str, key: &str) -> Option<String> {
+    let root = Path::new(&b.resource_path);
+    let folders = language_folders(b);
+    let name = format!("{table}.strings");
+    let own = folders.iter().map(|f| root.join(f).join(&name)).chain([root.join(&name)]).find_map(|f| texts_of(&f, None).get(key).cloned());
+    own.or_else(|| {
+        let all = root.join(format!("{table}.loctable"));
+        let wanted = wanted_languages();
+        let languages = wanted.iter().flat_map(|w| [w.clone(), w.replace('-', "_"), w.split('-').next().unwrap_or_default().to_owned()]).chain(["en".to_owned()]);
+        if all.is_file() { languages.into_iter().find_map(|l| texts_of(&all, Some(&l)).get(key).cloned()) } else { None }
+    })
+}
 extern "C" fn bundle_localized_string(
     obj: *const c_void,
     _sel: *const c_char,
@@ -526,22 +901,8 @@ extern "C" fn bundle_localized_string(
         .unwrap_or_else(|| "Localizable".to_owned());
     if !key_str.is_empty() {
         if let Some(b) = unsafe { payload_ref::<BundleData>(obj) } {
-            let fname = if tbl_str.ends_with(".strings") { tbl_str } else { format!("{tbl_str}.strings") };
-            for lproj in ["en.lproj", "Base.lproj", "en_US.lproj", ""] {
-                let candidate = if lproj.is_empty() {
-                    Path::new(&b.resource_path).join(&fname)
-                } else {
-                    Path::new(&b.resource_path).join(lproj).join(&fname)
-                };
-                if candidate.is_file() {
-                    if let Ok(bytes) = std::fs::read(&candidate) {
-                        if let Ok(obuntu_macho::PlistValue::Dict(map)) = obuntu_macho::plist::parse_plist(&bytes) {
-                            if let Some(obuntu_macho::PlistValue::String(found)) = map.get(&key_str) {
-                                return nsstring_from_str(found);
-                            }
-                        }
-                    }
-                }
+            if let Some(found) = said_in(b, tbl_str.trim_end_matches(".strings"), &key_str) {
+                return nsstring_from_str(&found);
             }
         }
     }
@@ -818,6 +1179,69 @@ extern "C" fn fm_copy_url(
         }
     }
 }
+fn apply_file_attributes(path: &Path, attrs: *const c_void) -> std::io::Result<()> {
+    if attrs.is_null() {
+        return Ok(());
+    }
+    if let Some(pairs) = crate::collections::nsdict_to_pairs(attrs) {
+        for (k, v) in pairs {
+            if let Some(key) = nsstring_to_string(k) {
+                if key == "NSFilePosixPermissions" {
+                    if let Some(num) = crate::values::nsnumber_to_val(v) {
+                        use std::os::unix::fs::PermissionsExt;
+                        let mode = (num.as_u64() & 0o7777) as u32;
+                        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+extern "C" fn fm_create_file(
+    _obj: *const c_void,
+    _sel: *const c_char,
+    path: *const c_void,
+    contents: *const c_void,
+    attrs: *const c_void,
+) -> bool {
+    let Some(p) = nsstring_to_string(path) else {
+        return false;
+    };
+    let bytes = if contents.is_null() {
+        Vec::new()
+    } else {
+        crate::values::nsdata_to_vec(contents).unwrap_or_default()
+    };
+    if std::fs::write(&p, &bytes).is_err() {
+        return false;
+    }
+    let _ = apply_file_attributes(Path::new(&p), attrs);
+    true
+}
+
+extern "C" fn fm_set_attributes(
+    _obj: *const c_void,
+    _sel: *const c_char,
+    attrs: *const c_void,
+    path: *const c_void,
+    err: *mut *mut c_void,
+) -> bool {
+    clear_fm_err(err);
+    let Some(p) = nsstring_to_string(path) else {
+        set_fm_err(err, 4, "Invalid path");
+        return false;
+    };
+    match apply_file_attributes(Path::new(&p), attrs) {
+        Ok(()) => true,
+        Err(e) => {
+            set_fm_err(err, 512, &e.to_string());
+            false
+        }
+    }
+}
+
 extern "C" fn fm_move_path(
     _obj: *const c_void,
     _sel: *const c_char,
@@ -1090,6 +1514,18 @@ extern "C" fn fm_urls_for_dir(_obj: *const c_void, _sel: *const c_char, dir: usi
     }
     arr
 }
+/// Rust-callable helper for `-[NSFileManager URLForDirectory:inDomain:appropriateForURL:create:error:]`
+/// (returns a +1 `NSURL *`, or null with `*err` populated on failure).
+pub fn url_for_directory(
+    dir: usize,
+    mask: usize,
+    near: *const c_void,
+    create: bool,
+    err: *mut *mut c_void,
+) -> *mut c_void {
+    fm_url_for_dir(std::ptr::null(), std::ptr::null(), dir, mask, near, create, err)
+}
+
 extern "C" fn fm_url_for_dir(
     _obj: *const c_void,
     _sel: *const c_char,
@@ -1206,6 +1642,12 @@ impl Drop for EnumeratorData {
     }
 }
 
+/// An `NSEnumerator` of some objects.
+pub(crate) fn enumerator_of(all: Vec<*mut c_void>) -> *mut c_void {
+    let items = all.into_iter().map(|o| objc_retain(o) as usize).collect();
+    let made = alloc_with_payload(crate::payload::get_class("NSEnumerator"), EnumeratorData { items: Mutex::new((items, 0)) });
+    obuntu_abi_objc::dispatch::objc_autorelease(made)
+}
 extern "C" fn enum_next_obj(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let Some(e) = (unsafe { payload_ref::<EnumeratorData>(obj) }) else { return std::ptr::null_mut() };
     let mut g = e.items.lock().unwrap();
@@ -1223,7 +1665,31 @@ extern "C" fn enum_all_objects(obj: *const c_void, _sel: *const c_char) -> *mut 
     g.1 = g.0.len();
     nsarray_from_vec(rem)
 }
-extern "C" fn enum_skip_descendants(_obj: *mut c_void, _sel: *const c_char) {}
+fn enum_item_path(ptr: *const c_void) -> Option<String> {
+    crate::url_date::nsurl_to_path(ptr).or_else(|| nsstring_to_string(ptr))
+}
+
+extern "C" fn enum_skip_descendants(obj: *mut c_void, _sel: *const c_char) {
+    let Some(e) = (unsafe { payload_ref::<EnumeratorData>(obj) }) else { return };
+    let mut g = e.items.lock().unwrap();
+    if g.1 == 0 || g.1 > g.0.len() {
+        return;
+    }
+    let last_ptr = g.0[g.1 - 1] as *const c_void;
+    let Some(last_path) = enum_item_path(last_ptr) else { return };
+    let trimmed = last_path.trim_end_matches('/');
+    let prefix = if trimmed.is_empty() { "/".to_owned() } else { format!("{trimmed}/") };
+    while g.1 < g.0.len() {
+        let next_ptr = g.0[g.1] as *const c_void;
+        if let Some(next_path) = enum_item_path(next_ptr) {
+            if next_path.starts_with(&prefix) {
+                g.1 += 1;
+                continue;
+            }
+        }
+        break;
+    }
+}
 extern "C" fn enum_fast_enum(
     obj: *const c_void,
     _sel: *const c_char,
@@ -1236,9 +1702,14 @@ extern "C" fn enum_fast_enum(
     }
     let Some(e) = (unsafe { payload_ref::<EnumeratorData>(obj) }) else { return 0 };
     static ENUM_MUT_SENTINEL: usize = 1;
+    // Yield one entry per batch for NSDirectoryEnumerator so skipDescendants works inside for-in loops.
+    let is_dir = NS_DIR_ENUM_CLS
+        .get()
+        .is_some_and(|&cls| obuntu_abi_objc::runtime::object_getClass(obj) as usize == cls);
+    let batch_limit = if is_dir { 1 } else { len };
     let mut g = e.items.lock().unwrap();
     let mut count = 0usize;
-    while count < len && g.1 < g.0.len() {
+    while count < batch_limit && g.1 < g.0.len() {
         let item = g.0[g.1] as *mut c_void;
         g.1 += 1;
         unsafe { *stackbuf.add(count) = item; }
@@ -1251,6 +1722,40 @@ extern "C" fn enum_fast_enum(
         st.state = g.1;
     }
     count
+}
+
+fn collect_dir_rel_paths(root: &Path, dir: &Path, out: &mut Vec<usize>, depth: usize) {
+    if depth > 32 || out.len() >= 16384 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for ent in rd.flatten() {
+        let path = ent.path();
+        if let Ok(rel) = path.strip_prefix(root) {
+            out.push(nsstring_from_str(&rel.to_string_lossy()) as usize);
+        }
+        if path.is_dir() && !path.is_symlink() {
+            collect_dir_rel_paths(root, &path, out, depth + 1);
+        }
+    }
+}
+
+extern "C" fn fm_enumerator_at_path(
+    _obj: *const c_void,
+    _sel: *const c_char,
+    path: *const c_void,
+) -> *mut c_void {
+    let Some(root) = nsstring_to_string(path) else { return std::ptr::null_mut() };
+    let root_path = Path::new(&root);
+    if !root_path.is_dir() {
+        return std::ptr::null_mut();
+    }
+    let mut items = Vec::new();
+    collect_dir_rel_paths(root_path, root_path, &mut items, 0);
+    alloc_with_payload(
+        *NS_DIR_ENUM_CLS.get().unwrap() as *const ObjcClass,
+        EnumeratorData { items: Mutex::new((items, 0)) },
+    )
 }
 
 fn collect_dir_urls(dir: &Path, skip_hidden: bool, shallow: bool, out: &mut Vec<usize>, depth: usize) {
@@ -1290,226 +1795,6 @@ extern "C" fn fm_enumerator_at_url(
     )
 }
 
-// --- NSUserDefaults ---
-
-#[derive(Default)]
-struct DefaultsPayload(Mutex<HashMap<String, usize>>);
-
-impl Drop for DefaultsPayload {
-    fn drop(&mut self) {
-        for (_, v) in self.0.get_mut().unwrap().drain() { objc_release(v as *mut c_void); }
-    }
-}
-
-extern "C" fn defs_standard(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
-    *STD_DEFAULTS_SINGLETON.get_or_init(|| {
-        pin_immortal(alloc_with_payload(
-            *NS_DEFAULTS_CLS.get().unwrap() as *const ObjcClass,
-            DefaultsPayload::default(),
-        )) as usize
-    }) as *mut c_void
-}
-extern "C" fn defs_obj_for_key(obj: *const c_void, _sel: *const c_char, key: *const c_void) -> *mut c_void {
-    let (Some(d), Some(k)) = (unsafe { payload_ref::<DefaultsPayload>(obj) }, nsstring_to_string(key)) else {
-        return std::ptr::null_mut();
-    };
-    d.0.lock().unwrap().get(&k).copied().unwrap_or(0) as *mut c_void
-}
-extern "C" fn defs_set_obj_for_key(obj: *mut c_void, _sel: *const c_char, val: *mut c_void, key: *const c_void) {
-    let (Some(d), Some(k)) = (unsafe { payload_ref::<DefaultsPayload>(obj) }, nsstring_to_string(key)) else { return };
-    notify_kvo_will_change(obj, key);
-    let old = {
-        let mut g = d.0.lock().unwrap();
-        if val.is_null() { g.remove(&k) } else { g.insert(k, objc_retain(val) as usize) }
-    };
-    notify_kvo_did_change(obj, key, Some(old.unwrap_or(0) as *mut c_void));
-    if let Some(prev) = old { objc_release(prev as *mut c_void); }
-}
-extern "C" fn defs_remove_key(obj: *mut c_void, sel: *const c_char, key: *const c_void) {
-    defs_set_obj_for_key(obj, sel, std::ptr::null_mut(), key);
-}
-extern "C" fn defs_set_int(obj: *mut c_void, sel: *const c_char, val: i64, key: *const c_void) {
-    let n = nsnumber_int(val);
-    defs_set_obj_for_key(obj, sel, n, key);
-    objc_release(n);
-}
-extern "C" fn defs_set_bool(obj: *mut c_void, sel: *const c_char, val: bool, key: *const c_void) {
-    let n = nsnumber_bool(val);
-    defs_set_obj_for_key(obj, sel, n, key);
-    objc_release(n);
-}
-extern "C" fn defs_set_double(obj: *mut c_void, sel: *const c_char, a0: usize, a1: usize) {
-    let (val, key) = if nsstring_to_string(a0 as *const c_void).is_some() {
-        (obuntu_abi_objc::dispatch::msg_fp_args()[0], a0 as *const c_void)
-    } else {
-        (f64::from_bits(a0 as u64), a1 as *const c_void)
-    };
-    let n = nsnumber_double(val);
-    defs_set_obj_for_key(obj, sel, n, key);
-    objc_release(n);
-}
-extern "C" fn defs_set_float(obj: *mut c_void, sel: *const c_char, a0: usize, a1: usize) {
-    let (val, key) = if nsstring_to_string(a0 as *const c_void).is_some() {
-        let raw = obuntu_abi_objc::dispatch::msg_fp_args()[0];
-        let bits = raw.to_bits();
-        let f = if (bits >> 32) == 0 && bits != 0 {
-            f32::from_bits(bits as u32) as f64
-        } else {
-            raw
-        };
-        (f, a0 as *const c_void)
-    } else {
-        (f32::from_bits(a0 as u32) as f64, a1 as *const c_void)
-    };
-    let n = nsnumber_double(val);
-    defs_set_obj_for_key(obj, sel, n, key);
-    objc_release(n);
-}
-extern "C" fn defs_set_url(obj: *mut c_void, sel: *const c_char, url: *mut c_void, key: *const c_void) {
-    defs_set_obj_for_key(obj, sel, url, key);
-}
-extern "C" fn defs_int_for_key(obj: *const c_void, sel: *const c_char, key: *const c_void) -> i64 {
-    let v = defs_obj_for_key(obj, sel, key);
-    if v.is_null() { 0 } else { objc_msgSend(v, intern_sel("integerValue"), 0, 0, 0, 0) as isize as i64 }
-}
-extern "C" fn defs_bool_for_key(obj: *const c_void, sel: *const c_char, key: *const c_void) -> bool {
-    defs_int_for_key(obj, sel, key) != 0
-}
-pub extern "C" fn defs_double_for_key(obj: *const c_void, sel: *const c_char, key: *const c_void) -> f64 {
-    let v = defs_obj_for_key(obj, sel, key);
-    if v.is_null() {
-        return 0.0;
-    }
-    if let Some(n) = nsnumber_to_val(v) {
-        return n.as_f64();
-    }
-    if let Some(s) = nsstring_to_string(v) {
-        return s.trim().parse::<f64>().unwrap_or(0.0);
-    }
-    0.0
-}
-pub extern "C" fn defs_float_for_key(obj: *const c_void, sel: *const c_char, key: *const c_void) -> f32 {
-    defs_double_for_key(obj, sel, key) as f32
-}
-extern "C" fn defs_dict_for_key(obj: *const c_void, sel: *const c_char, key: *const c_void) -> *mut c_void {
-    let v = defs_obj_for_key(obj, sel, key);
-    let dict_cls = crate::payload::get_class("NSDictionary");
-    if !v.is_null() && !dict_cls.is_null() && objc_opt_isKindOfClass(v, dict_cls) {
-        v
-    } else {
-        std::ptr::null_mut()
-    }
-}
-extern "C" fn defs_array_for_key(obj: *const c_void, sel: *const c_char, key: *const c_void) -> *mut c_void {
-    let v = defs_obj_for_key(obj, sel, key);
-    let arr_cls = crate::payload::get_class("NSArray");
-    if !v.is_null() && !arr_cls.is_null() && objc_opt_isKindOfClass(v, arr_cls) {
-        v
-    } else {
-        std::ptr::null_mut()
-    }
-}
-extern "C" fn defs_string_array_for_key(obj: *const c_void, sel: *const c_char, key: *const c_void) -> *mut c_void {
-    let v = defs_array_for_key(obj, sel, key);
-    if v.is_null() {
-        return std::ptr::null_mut();
-    }
-    if let Some(items) = crate::collections::nsarray_to_vec(v) {
-        if items.iter().all(|&it| nsstring_to_string(it).is_some()) {
-            return v;
-        }
-    }
-    std::ptr::null_mut()
-}
-extern "C" fn defs_data_for_key(obj: *const c_void, sel: *const c_char, key: *const c_void) -> *mut c_void {
-    let v = defs_obj_for_key(obj, sel, key);
-    let data_cls = crate::payload::get_class("NSData");
-    if !v.is_null() && !data_cls.is_null() && objc_opt_isKindOfClass(v, data_cls) {
-        v
-    } else {
-        std::ptr::null_mut()
-    }
-}
-extern "C" fn defs_dict_repr(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
-    let Some(d) = (unsafe { payload_ref::<DefaultsPayload>(obj) }) else {
-        return nsdict_from_pairs(Vec::new());
-    };
-    let pairs: Vec<(*mut c_void, *mut c_void)> = d
-        .0
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|(k, &v)| (nsstring_from_str(k), v as *mut c_void))
-        .collect();
-    let dict = nsdict_from_pairs(pairs.clone());
-    for (k, _) in pairs {
-        objc_release(k);
-    }
-    dict
-}
-extern "C" fn defs_url_for_key(obj: *const c_void, sel: *const c_char, key: *const c_void) -> *mut c_void {
-    let v = defs_obj_for_key(obj, sel, key);
-    if v.is_null() {
-        return std::ptr::null_mut();
-    }
-    let url_cls = crate::payload::get_class("NSURL");
-    if !url_cls.is_null() && objc_opt_isKindOfClass(v, url_cls) {
-        return v;
-    }
-    if let Some(s) = nsstring_to_string(v) {
-        if s.starts_with('/') {
-            return nsurl_file_path(&s);
-        }
-        if let Some(rest) = s.strip_prefix("~/") {
-            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-            return nsurl_file_path(&format!("{home}/{rest}"));
-        }
-        if !s.is_empty() {
-            return nsurl_from_string(&s);
-        }
-    }
-    std::ptr::null_mut()
-}
-extern "C" fn defs_register_defaults(obj: *mut c_void, sel: *const c_char, dict: *const c_void) {
-    if obj.is_null() || dict.is_null() { return; }
-    let keys = objc_msgSend(dict as *mut c_void, intern_sel("allKeys"), 0, 0, 0, 0);
-    if keys.is_null() { return; }
-    let count = objc_msgSend(keys, intern_sel("count"), 0, 0, 0, 0) as usize;
-    let obj_at_sel = intern_sel("objectAtIndex:");
-    let obj_for_sel = intern_sel("objectForKey:");
-    for i in 0..count.min(4096) {
-        let k = objc_msgSend(keys, obj_at_sel, i, 0, 0, 0);
-        if k.is_null() { continue; }
-        if defs_obj_for_key(obj, sel, k).is_null() {
-            let v = objc_msgSend(dict as *mut c_void, obj_for_sel, k as usize, 0, 0, 0);
-            if !v.is_null() {
-                defs_set_obj_for_key(obj, sel, v, k);
-            }
-        }
-    }
-}
-extern "C" fn defs_add_suite(_obj: *mut c_void, _sel: *const c_char, _suite: *const c_void) {}
-extern "C" fn defs_sync(_obj: *const c_void, _sel: *const c_char) -> bool { true }
-extern "C" fn defs_persistent_domain(
-    obj: *const c_void,
-    sel: *const c_char,
-    _domain_name: *const c_void,
-) -> *mut c_void {
-    defs_dict_repr(obj, sel)
-}
-extern "C" fn defs_set_persistent_domain(
-    obj: *mut c_void,
-    sel: *const c_char,
-    dict: *const c_void,
-    _domain_name: *const c_void,
-) {
-    if let Some(pairs) = crate::collections::nsdict_to_pairs(dict) {
-        for (k, v) in pairs {
-            defs_set_obj_for_key(obj, sel, v, k);
-        }
-    }
-}
-
 // --- NSProcessInfo ---
 
 static GUEST_PROCESS_ARGS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
@@ -1521,6 +1806,11 @@ pub fn set_guest_process_args(exec_path: &str, program_args: &[String]) {
     v.push(exec_path.to_string());
     v.extend(program_args.iter().cloned());
     *GUEST_PROCESS_ARGS.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap() = v;
+}
+
+/// The same, or nothing if no app was started.
+pub(crate) fn guest_process_args() -> Vec<String> {
+    GUEST_PROCESS_ARGS.get().map(|a| a.lock().unwrap_or_else(|e| e.into_inner()).clone()).unwrap_or_default()
 }
 
 #[derive(Default)]
@@ -1535,7 +1825,7 @@ extern "C" fn procinfo_shared(_cls: *const ObjcClass, _sel: *const c_char) -> *m
     }) as *mut c_void
 }
 extern "C" fn procinfo_thermal_state(_obj: *const c_void, _sel: *const c_char) -> isize {
-    0 // NSProcessInfoThermalStateNominal
+    obuntu_abi_darwin::power::heat() as isize
 }
 extern "C" fn procinfo_name(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let guest_first = GUEST_PROCESS_ARGS
@@ -1642,383 +1932,6 @@ pub extern "C" fn ns_openstep_root_directory() -> *mut c_void {
     nsstring_from_str("/")
 }
 
-// --- NSObject KVO Observer Registry ---
-
-const NS_KVO_OPTION_NEW: usize = 0x1;
-const NS_KVO_OPTION_OLD: usize = 0x2;
-const NS_KVO_OPTION_INITIAL: usize = 0x4;
-const NS_KVO_OPTION_PRIOR: usize = 0x8;
-const NS_KVO_CHANGE_SETTING: i64 = 1;
-const MAX_KVO_DEPTH: usize = 16;
-
-thread_local! {
-    static KVO_NOTIFY_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-struct KvoDepthGuard;
-
-impl KvoDepthGuard {
-    fn try_enter() -> Option<Self> {
-        KVO_NOTIFY_DEPTH.with(|c| {
-            let cur = c.get();
-            if cur >= MAX_KVO_DEPTH {
-                None
-            } else {
-                c.set(cur + 1);
-                Some(KvoDepthGuard)
-            }
-        })
-    }
-}
-
-impl Drop for KvoDepthGuard {
-    fn drop(&mut self) {
-        KVO_NOTIFY_DEPTH.with(|c| c.set(c.get().saturating_sub(1)));
-    }
-}
-
-struct KvoEntry {
-    target: usize,
-    observer: usize,
-    key_path: String,
-    options: usize,
-    context: usize,
-}
-
-static KVO_OBSERVERS: OnceLock<Mutex<Vec<KvoEntry>>> = OnceLock::new();
-
-fn kvo_observers() -> &'static Mutex<Vec<KvoEntry>> {
-    KVO_OBSERVERS.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-#[cfg(test)]
-pub(crate) fn kvo_observer_count(target: *const c_void) -> usize {
-    kvo_observers()
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|e| e.target == target as usize)
-        .count()
-}
-
-fn fire_kvo_observer(
-    target: *mut c_void,
-    observer: *mut c_void,
-    key_path_obj: *const c_void,
-    options: usize,
-    context: usize,
-    old_val: Option<*mut c_void>,
-    is_prior: bool,
-) {
-    if target.is_null() || observer.is_null() || key_path_obj.is_null() {
-        return;
-    }
-    let obs_cls = object_getClass(observer);
-    let obs_sel = intern_sel("observeValueForKeyPath:ofObject:change:context:");
-    if obs_cls.is_null() || !class_respondsToSelector(obs_cls, obs_sel) {
-        return;
-    }
-    let Some(_guard) = KvoDepthGuard::try_enter() else {
-        return;
-    };
-
-    let mut pairs: Vec<(*mut c_void, *mut c_void)> = Vec::with_capacity(4);
-    let mut temp_objs: Vec<*mut c_void> = Vec::with_capacity(6);
-
-    let kind_k = nsstring_from_str("kind");
-    let kind_v = nsnumber_int(NS_KVO_CHANGE_SETTING);
-    pairs.push((kind_k, kind_v));
-    temp_objs.push(kind_k);
-    temp_objs.push(kind_v);
-
-    if is_prior {
-        let prior_k = nsstring_from_str("notificationIsPrior");
-        let prior_v = nsnumber_bool(true);
-        pairs.push((prior_k, prior_v));
-        temp_objs.push(prior_k);
-        temp_objs.push(prior_v);
-    }
-
-    if (options & NS_KVO_OPTION_OLD) != 0 {
-        if let Some(ov) = old_val {
-            let old_k = nsstring_from_str("old");
-            let val_or_null = if ov.is_null() { crate::json::nsnull_singleton() } else { ov };
-            pairs.push((old_k, val_or_null));
-            temp_objs.push(old_k);
-        }
-    }
-
-    if !is_prior && (options & NS_KVO_OPTION_NEW) != 0 {
-        let target_cls = object_getClass(target);
-        let vkp_sel = intern_sel("valueForKeyPath:");
-        let cur_val = if !target_cls.is_null() && class_respondsToSelector(target_cls, vkp_sel) {
-            objc_msgSend(target, vkp_sel, key_path_obj as usize, 0, 0, 0)
-        } else {
-            std::ptr::null_mut()
-        };
-        let new_k = nsstring_from_str("new");
-        let val_or_null = if cur_val.is_null() { crate::json::nsnull_singleton() } else { cur_val };
-        pairs.push((new_k, val_or_null));
-        temp_objs.push(new_k);
-    }
-
-    let change_dict = nsdict_from_pairs(pairs);
-    for t in temp_objs {
-        objc_release(t);
-    }
-
-    objc_msgSend(
-        observer,
-        obs_sel,
-        key_path_obj as usize,
-        target as usize,
-        change_dict as usize,
-        context,
-    );
-    objc_release(change_dict);
-}
-
-fn snapshot_matching_kvo_observers(target: *mut c_void, key_str: &str) -> Vec<(usize, String, usize, usize)> {
-    let prefix = format!("{key_str}.");
-    kvo_observers()
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|e| {
-            e.target == target as usize && (e.key_path == key_str || e.key_path.starts_with(&prefix))
-        })
-        .map(|e| (e.observer, e.key_path.clone(), e.options, e.context))
-        .collect()
-}
-
-fn notify_kvo_will_change(target: *mut c_void, key: *const c_void) {
-    if target.is_null() {
-        return;
-    }
-    let Some(key_str) = nsstring_to_string(key).filter(|s| !s.is_empty()) else { return };
-    let matches = snapshot_matching_kvo_observers(target, &key_str);
-    for (observer, kp, options, context) in matches {
-        if (options & NS_KVO_OPTION_PRIOR) == 0 {
-            continue;
-        }
-        let kp_obj = nsstring_from_str(&kp);
-        let old_val = if (options & NS_KVO_OPTION_OLD) != 0 {
-            let tcls = object_getClass(target);
-            let vkp = intern_sel("valueForKeyPath:");
-            let v = if !tcls.is_null() && class_respondsToSelector(tcls, vkp) {
-                objc_msgSend(target, vkp, kp_obj as usize, 0, 0, 0)
-            } else {
-                std::ptr::null_mut()
-            };
-            Some(v)
-        } else {
-            None
-        };
-        fire_kvo_observer(target, observer as *mut c_void, kp_obj, options, context, old_val, true);
-        objc_release(kp_obj);
-    }
-}
-
-fn notify_kvo_did_change(target: *mut c_void, key: *const c_void, old_val: Option<*mut c_void>) {
-    if target.is_null() {
-        return;
-    }
-    let Some(key_str) = nsstring_to_string(key).filter(|s| !s.is_empty()) else { return };
-    let matches = snapshot_matching_kvo_observers(target, &key_str);
-    for (observer, kp, options, context) in matches {
-        let kp_obj = nsstring_from_str(&kp);
-        fire_kvo_observer(target, observer as *mut c_void, kp_obj, options, context, old_val, false);
-        objc_release(kp_obj);
-    }
-}
-
-extern "C" fn nsobject_kvo_add(
-    target: *mut c_void,
-    _sel: *const c_char,
-    observer: *mut c_void,
-    key_path: *const c_void,
-    options: usize,
-    context: *mut c_void,
-) {
-    if target.is_null() || observer.is_null() {
-        return;
-    }
-    let kp = nsstring_to_string(key_path).unwrap_or_default();
-    {
-        kvo_observers().lock().unwrap().push(KvoEntry {
-            target: target as usize,
-            observer: observer as usize,
-            key_path: kp.clone(),
-            options,
-            context: context as usize,
-        });
-    }
-    if (options & NS_KVO_OPTION_INITIAL) != 0 {
-        let (kp_obj, owned) = if !key_path.is_null() {
-            (key_path, false)
-        } else {
-            (nsstring_from_str(&kp) as *const c_void, true)
-        };
-        fire_kvo_observer(target, observer, kp_obj, options, context as usize, None, false);
-        if owned {
-            objc_release(kp_obj as *mut c_void);
-        }
-    }
-}
-
-extern "C" fn nsobject_kvo_remove(
-    target: *mut c_void,
-    _sel: *const c_char,
-    observer: *mut c_void,
-    key_path: *const c_void,
-) {
-    if target.is_null() || observer.is_null() {
-        return;
-    }
-    let kp = nsstring_to_string(key_path).unwrap_or_default();
-    kvo_observers().lock().unwrap().retain(|e| {
-        !(e.target == target as usize && e.observer == observer as usize && e.key_path == kp)
-    });
-}
-
-extern "C" fn nsobject_kvo_remove_ctx(
-    target: *mut c_void,
-    _sel: *const c_char,
-    observer: *mut c_void,
-    key_path: *const c_void,
-    context: *mut c_void,
-) {
-    if target.is_null() || observer.is_null() {
-        return;
-    }
-    let kp = nsstring_to_string(key_path).unwrap_or_default();
-    let ctx = context as usize;
-    kvo_observers().lock().unwrap().retain(|e| {
-        !(e.target == target as usize
-            && e.observer == observer as usize
-            && e.key_path == kp
-            && (ctx == 0 || e.context == ctx))
-    });
-}
-
-extern "C" fn nsobject_kvo_will_change(target: *mut c_void, _sel: *const c_char, key: *const c_void) {
-    notify_kvo_will_change(target, key);
-}
-
-extern "C" fn nsobject_kvo_did_change(target: *mut c_void, _sel: *const c_char, key: *const c_void) {
-    notify_kvo_did_change(target, key, None);
-}
-
-// --- NSObject Key-Value Coding (KVC) ---
-
-static KVC_STORE: OnceLock<Mutex<HashMap<(usize, String), usize>>> = OnceLock::new();
-
-fn kvc_store() -> &'static Mutex<HashMap<(usize, String), usize>> {
-    KVC_STORE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn kvc_setter_name(key: &str) -> String {
-    let mut chars = key.chars();
-    match chars.next() {
-        Some(first) => format!("set{}{}:", first.to_ascii_uppercase(), chars.as_str()),
-        None => "set:".into(),
-    }
-}
-
-extern "C" fn nsobject_set_value_for_key(
-    target: *mut c_void,
-    _sel: *const c_char,
-    val: *mut c_void,
-    key: *const c_void,
-) {
-    if target.is_null() {
-        return;
-    }
-    let Some(k) = nsstring_to_string(key).filter(|s| !s.is_empty()) else { return };
-    let cls = object_getClass(target);
-    let setter = intern_sel(&kvc_setter_name(&k));
-    if !cls.is_null() && class_respondsToSelector(cls, setter) {
-        objc_msgSend(target, setter, val as usize, 0, 0, 0);
-        return;
-    }
-    let old = {
-        let mut g = kvc_store().lock().unwrap();
-        if val.is_null() {
-            g.remove(&(target as usize, k))
-        } else {
-            g.insert((target as usize, k), objc_retain(val) as usize)
-        }
-    };
-    if let Some(prev) = old {
-        objc_release(prev as *mut c_void);
-    }
-}
-
-extern "C" fn nsobject_value_for_key(
-    target: *mut c_void,
-    _sel: *const c_char,
-    key: *const c_void,
-) -> *mut c_void {
-    if target.is_null() {
-        return std::ptr::null_mut();
-    }
-    let Some(k) = nsstring_to_string(key).filter(|s| !s.is_empty()) else {
-        return std::ptr::null_mut();
-    };
-    let cls = object_getClass(target);
-    let getter = intern_sel(&k);
-    if !cls.is_null()
-        && k != "valueForKey:"
-        && k != "dealloc"
-        && class_respondsToSelector(cls, getter)
-    {
-        return objc_msgSend(target, getter, 0, 0, 0, 0);
-    }
-    kvc_store()
-        .lock()
-        .unwrap()
-        .get(&(target as usize, k))
-        .copied()
-        .unwrap_or(0) as *mut c_void
-}
-
-extern "C" fn nsobject_value_for_key_path(
-    target: *mut c_void,
-    _sel: *const c_char,
-    key_path: *const c_void,
-) -> *mut c_void {
-    let Some(kp) = nsstring_to_string(key_path).filter(|s| !s.is_empty()) else {
-        return std::ptr::null_mut();
-    };
-    let mut cur = target;
-    let val_sel = intern_sel("valueForKey:");
-    for part in kp.split('.') {
-        if cur.is_null() {
-            return std::ptr::null_mut();
-        }
-        let k = nsstring_from_str(part);
-        let next = objc_msgSend(cur, val_sel, k as usize, 0, 0, 0);
-        objc_release(k);
-        cur = next;
-    }
-    cur
-}
-
-extern "C" fn nsobject_value_for_undef_key(
-    _target: *mut c_void,
-    _sel: *const c_char,
-    _key: *const c_void,
-) -> *mut c_void {
-    std::ptr::null_mut()
-}
-
-extern "C" fn nsobject_set_value_for_undef_key(
-    _target: *mut c_void,
-    _sel: *const c_char,
-    _val: *mut c_void,
-    _key: *const c_void,
-) {}
-
 extern "C" fn nsobject_class_name(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let cls = obuntu_abi_objc::runtime::object_getClass(obj);
     let cname = unsafe { CStr::from_ptr(obuntu_abi_objc::runtime::class_getName(cls)).to_string_lossy() };
@@ -2030,6 +1943,10 @@ extern "C" fn nsobject_cls_class_name(cls: *const ObjcClass, _sel: *const c_char
     nsstring_from_str(&cname)
 }
 
+extern "C" fn procinfo_false(_obj: *const c_void, _sel: *const c_char) -> bool {
+    false
+}
+
 pub fn register_system_classes() {
     crate::url_date::register_url_date_classes();
 
@@ -2037,16 +1954,6 @@ pub fn register_system_classes() {
     let ns_obj = obuntu_abi_objc::runtime::ns_object_class() as *mut ObjcClass;
     add_method(ns_obj, "className", nsobject_class_name as *const c_void);
     add_class_method(ns_obj, "className", nsobject_cls_class_name as *const c_void);
-    add_method(ns_obj, "addObserver:forKeyPath:options:context:", nsobject_kvo_add as *const c_void);
-    add_method(ns_obj, "removeObserver:forKeyPath:", nsobject_kvo_remove as *const c_void);
-    add_method(ns_obj, "removeObserver:forKeyPath:context:", nsobject_kvo_remove_ctx as *const c_void);
-    add_method(ns_obj, "willChangeValueForKey:", nsobject_kvo_will_change as *const c_void);
-    add_method(ns_obj, "didChangeValueForKey:", nsobject_kvo_did_change as *const c_void);
-    add_method(ns_obj, "setValue:forKey:", nsobject_set_value_for_key as *const c_void);
-    add_method(ns_obj, "valueForKey:", nsobject_value_for_key as *const c_void);
-    add_method(ns_obj, "valueForKeyPath:", nsobject_value_for_key_path as *const c_void);
-    add_method(ns_obj, "setValue:forUndefinedKey:", nsobject_set_value_for_undef_key as *const c_void);
-    add_method(ns_obj, "valueForUndefinedKey:", nsobject_value_for_undef_key as *const c_void);
 
     let bundle = define_class::<BundleData>("NSBundle", std::ptr::null());
     add_class_method(bundle, "mainBundle", bundle_main as *const c_void);
@@ -2055,7 +1962,8 @@ pub fn register_system_classes() {
     add_class_method(bundle, "bundleForClass:", bundle_for_class as *const c_void);
     add_class_method(bundle, "bundleWithIdentifier:", bundle_with_id as *const c_void);
     add_class_method(bundle, "allBundles", bundle_all as *const c_void);
-    add_class_method(bundle, "allFrameworks", bundle_all as *const c_void);
+    add_class_method(bundle, "preferredLocalizationsFromArray:", bundle_preferred_from as *const c_void);
+    add_class_method(bundle, "allFrameworks", bundle_frameworks as *const c_void);
     add_method(bundle, "initWithURL:", bundle_init_with_url as *const c_void);
     add_method(bundle, "initWithPath:", bundle_init_with_path as *const c_void);
     add_method(bundle, "bundlePath", bundle_path as *const c_void);
@@ -2064,6 +1972,14 @@ pub fn register_system_classes() {
     add_method(bundle, "resourcePath", bundle_resource_path as *const c_void);
     add_method(bundle, "resourceURL", bundle_resource_url as *const c_void);
     add_method(bundle, "executablePath", bundle_exec_path as *const c_void);
+    for (sel, f) in [
+        ("builtInPlugInsPath", bundle_plugins_path as *const c_void), ("builtInPlugInsURL", bundle_plugins_url as *const c_void),
+        ("sharedFrameworksPath", bundle_shared_path as *const c_void), ("sharedFrameworksURL", bundle_shared_url as *const c_void),
+        ("privateFrameworksPath", bundle_private_path as *const c_void), ("privateFrameworksURL", bundle_private_url as *const c_void),
+        ("sharedSupportPath", bundle_support_path as *const c_void), ("sharedSupportURL", bundle_support_url as *const c_void),
+    ] {
+        add_method(bundle, sel, f);
+    }
     add_method(bundle, "executableURL", bundle_exec_url as *const c_void);
     add_method(bundle, "infoDictionary", bundle_info_dict as *const c_void);
     add_method(bundle, "localizedInfoDictionary", bundle_info_dict as *const c_void);
@@ -2074,9 +1990,14 @@ pub fn register_system_classes() {
     add_method(bundle, "pathForResource:ofType:inDirectory:forLocalization:", bundle_path_for_res_in_dir_loc as *const c_void);
     add_method(bundle, "URLForResource:withExtension:subdirectory:localization:", bundle_url_for_res_sub_loc as *const c_void);
     add_method(bundle, "localizations", bundle_localizations as *const c_void);
-    add_method(bundle, "preferredLocalizations", bundle_localizations as *const c_void);
+    add_method(bundle, "preferredLocalizations", bundle_preferred as *const c_void);
+    add_method(bundle, "developmentLocalization", bundle_development_localization as *const c_void);
     add_method(bundle, "URLForResource:withExtension:", bundle_url_for_res as *const c_void);
     add_method(bundle, "URLForResource:withExtension:subdirectory:", bundle_url_for_res_sub as *const c_void);
+    add_method(bundle, "pathsForResourcesOfType:inDirectory:", bundle_paths_for_res_in_dir as *const c_void);
+    add_method(bundle, "pathsForResourcesOfType:inDirectory:forLocalization:", bundle_paths_for_res_in_dir_loc as *const c_void);
+    add_method(bundle, "URLsForResourcesWithExtension:subdirectory:", bundle_urls_for_res_sub as *const c_void);
+    add_method(bundle, "URLsForResourcesWithExtension:subdirectory:localization:", bundle_urls_for_res_sub_loc as *const c_void);
     add_method(bundle, "loadNibNamed:owner:topLevelObjects:", bundle_load_nib as *const c_void);
     add_method(bundle, "localizedStringForKey:value:table:", bundle_localized_string as *const c_void);
     add_method(bundle, "isEqualTo:", bundle_is_equal as *const c_void);
@@ -2099,6 +2020,8 @@ pub fn register_system_classes() {
     add_method(fm, "fileExistsAtPath:isDirectory:", fm_exists_dir as *const c_void);
     add_method(fm, "createDirectoryAtPath:withIntermediateDirectories:attributes:error:", fm_create_dir as *const c_void);
     add_method(fm, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", fm_create_dir_url as *const c_void);
+    add_method(fm, "createFileAtPath:contents:attributes:", fm_create_file as *const c_void);
+    add_method(fm, "setAttributes:ofItemAtPath:error:", fm_set_attributes as *const c_void);
     add_method(fm, "removeItemAtPath:error:", fm_remove as *const c_void);
     add_method(fm, "removeItemAtURL:error:", fm_remove_url as *const c_void);
     add_method(fm, "copyItemAtPath:toPath:error:", fm_copy_path as *const c_void);
@@ -2118,6 +2041,7 @@ pub fn register_system_classes() {
     add_method(fm, "homeDirectoryForCurrentUser", fm_home_dir as *const c_void);
     add_method(fm, "attributesOfItemAtPath:error:", fm_attrs_of_item as *const c_void);
     add_method(fm, "displayNameAtPath:", fm_display_name as *const c_void);
+    add_method(fm, "enumeratorAtPath:", fm_enumerator_at_path as *const c_void);
     add_method(fm, "enumeratorAtURL:includingPropertiesForKeys:options:errorHandler:", fm_enumerator_at_url as *const c_void);
     let _ = NS_FM_CLS.set(fm as usize);
 
@@ -2129,38 +2053,10 @@ pub fn register_system_classes() {
 
     let dir_enum = define_class::<EnumeratorData>("NSDirectoryEnumerator", enumerator);
     add_method(dir_enum, "skipDescendants", enum_skip_descendants as *const c_void);
+    add_method(dir_enum, "skipDescendents", enum_skip_descendants as *const c_void);
     let _ = NS_DIR_ENUM_CLS.set(dir_enum as usize);
 
-    let defs = define_class::<DefaultsPayload>("NSUserDefaults", std::ptr::null());
-    add_class_method(defs, "standardUserDefaults", defs_standard as *const c_void);
-    add_method(defs, "initWithSuiteName:", defs_init_suite as *const c_void);
-    add_method(defs, "objectForKey:", defs_obj_for_key as *const c_void);
-    add_method(defs, "stringForKey:", defs_obj_for_key as *const c_void);
-    add_method(defs, "dictionaryForKey:", defs_dict_for_key as *const c_void);
-    add_method(defs, "arrayForKey:", defs_array_for_key as *const c_void);
-    add_method(defs, "stringArrayForKey:", defs_string_array_for_key as *const c_void);
-    add_method(defs, "dataForKey:", defs_data_for_key as *const c_void);
-    add_method(defs, "dictionaryRepresentation", defs_dict_repr as *const c_void);
-    add_method(defs, "integerForKey:", defs_int_for_key as *const c_void);
-    add_method(defs, "boolForKey:", defs_bool_for_key as *const c_void);
-    add_method(defs, "doubleForKey:", defs_double_for_key as *const c_void);
-    add_method(defs, "floatForKey:", defs_float_for_key as *const c_void);
-    add_method(defs, "URLForKey:", defs_url_for_key as *const c_void);
-    add_method(defs, "setObject:forKey:", defs_set_obj_for_key as *const c_void);
-    add_method(defs, "setValue:forKey:", defs_set_obj_for_key as *const c_void);
-    add_method(defs, "valueForKey:", defs_obj_for_key as *const c_void);
-    add_method(defs, "removeObjectForKey:", defs_remove_key as *const c_void);
-    add_method(defs, "setInteger:forKey:", defs_set_int as *const c_void);
-    add_method(defs, "setBool:forKey:", defs_set_bool as *const c_void);
-    add_method(defs, "setDouble:forKey:", defs_set_double as *const c_void);
-    add_method(defs, "setFloat:forKey:", defs_set_float as *const c_void);
-    add_method(defs, "setURL:forKey:", defs_set_url as *const c_void);
-    add_method(defs, "registerDefaults:", defs_register_defaults as *const c_void);
-    add_method(defs, "persistentDomainForName:", defs_persistent_domain as *const c_void);
-    add_method(defs, "setPersistentDomain:forName:", defs_set_persistent_domain as *const c_void);
-    add_method(defs, "addSuiteNamed:", defs_add_suite as *const c_void);
-    add_method(defs, "synchronize", defs_sync as *const c_void);
-    let _ = NS_DEFAULTS_CLS.set(defs as usize);
+    crate::defaults::register();
 
     let pi = define_class::<ProcessInfoData>("NSProcessInfo", std::ptr::null());
     add_class_method(pi, "processInfo", procinfo_shared as *const c_void);
@@ -2171,6 +2067,9 @@ pub fn register_system_classes() {
     add_method(pi, "processorCount", procinfo_ncpu as *const c_void);
     add_method(pi, "systemUptime", procinfo_uptime as *const c_void);
     add_method(pi, "activeProcessorCount", procinfo_ncpu as *const c_void);
+    add_method(pi, "isiOSAppOnMac", procinfo_false as *const c_void);
+    add_method(pi, "isMacCatalystApp", procinfo_false as *const c_void);
+    add_method(pi, "isLowPowerModeEnabled", procinfo_false as *const c_void);
     add_method(pi, "hostName", procinfo_host_name as *const c_void);
     add_method(pi, "operatingSystemVersionString", procinfo_os_ver as *const c_void);
     add_method(pi, "operatingSystemVersion", procinfo_os_ver_struct as *const c_void);
@@ -2412,9 +2311,6 @@ static NS_LOCALE_CLS: OnceLock<usize> = OnceLock::new();
 static CURRENT_LOCALE_SINGLETON: OnceLock<usize> = OnceLock::new();
 static SYSTEM_LOCALE_SINGLETON: OnceLock<usize> = OnceLock::new();
 
-extern "C" fn defs_init_suite(_obj: *mut c_void, sel: *const c_char, _suite: *const c_void) -> *mut c_void {
-    defs_standard(*NS_DEFAULTS_CLS.get().unwrap() as *const ObjcClass, sel)
-}
 
 /// Standard 24-byte Foundation `NSOperatingSystemVersion` struct.
 /// Returning this by value from an `extern "C"` fn automatically uses the native indirect
@@ -2432,23 +2328,7 @@ extern "C" fn procinfo_os_ver_struct(_obj: *const c_void, _sel: *const c_char) -
     let (major, minor, patch) = obuntu_abi_darwin::os_identity::MACOS_VERSION;
     NSOperatingSystemVersion { major: major as isize, minor: minor as isize, patch: patch as isize }
 }
-/// `-isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion)v` (24-byte struct argument).
-/// x86_64 callers pass it by value on the stack (`by_value`); arm64 callers pass its address in
-/// the third argument register (`by_ref`, after register marshalling).
-extern "C" fn procinfo_is_os_at_least(
-    _obj: *const c_void,
-    _sel: *const c_char,
-    by_ref: *const NSOperatingSystemVersion,
-    by_value: NSOperatingSystemVersion,
-) -> bool {
-    let v = if obuntu_abi_darwin::os_identity::guest_is_arm64() {
-        if by_ref.is_null() {
-            return false;
-        }
-        unsafe { *by_ref }
-    } else {
-        by_value
-    };
+extern "C" fn procinfo_is_os_at_least(_obj: *const c_void, _sel: *const c_char, v: NSOperatingSystemVersion) -> bool {
     let part = |x: isize| u32::try_from(x).unwrap_or(0);
     obuntu_abi_darwin::os_identity::is_at_least(part(v.major), part(v.minor), part(v.patch))
 }
@@ -2663,17 +2543,9 @@ mod os_version_tests {
         let v = |major, minor, patch| NSOperatingSystemVersion { major, minor, patch };
         let null = std::ptr::null::<c_void>();
         let sel = std::ptr::null::<c_char>();
-        // x86_64 guests: the struct is passed by value.
-        assert!(procinfo_is_os_at_least(null, sel, std::ptr::null(), v(15, 3, 0)));
-        assert!(procinfo_is_os_at_least(null, sel, std::ptr::null(), v(11, 0, 0)));
-        assert!(!procinfo_is_os_at_least(null, sel, std::ptr::null(), v(26, 0, 0)));
-        // arm64 guests: the struct arrives by address.
-        obuntu_abi_darwin::os_identity::set_guest_arm64(true);
-        let newer = v(15, 4, 0);
-        let older = v(14, 0, 0);
-        assert!(!procinfo_is_os_at_least(null, sel, &newer, v(0, 0, 0)));
-        assert!(procinfo_is_os_at_least(null, sel, &older, v(99, 0, 0)));
-        obuntu_abi_darwin::os_identity::set_guest_arm64(false);
+        for (version, there) in [(v(15, 3, 0), true), (v(11, 0, 0), true), (v(15, 4, 0), false), (v(26, 0, 0), false)] {
+            assert_eq!(procinfo_is_os_at_least(null, sel, version), there);
+        }
         assert_eq!(procinfo_os_ver_struct(null, sel), v(15, 3, 0));
     }
 }
@@ -2703,5 +2575,98 @@ mod search_path_tests {
         assert_ne!(Path::new(&a), Path::new(&home));
         std::fs::remove_dir(&a).unwrap();
         std::fs::remove_dir(&b).unwrap();
+    }
+
+    #[test]
+    fn directory_enumerator_skip_descendants_skips_subtree() {
+        crate::init_foundation_classes();
+        let root = item_replacement_dir(None).unwrap();
+        std::fs::create_dir_all(format!("{root}/keep")).unwrap();
+        std::fs::create_dir_all(format!("{root}/skip/deep")).unwrap();
+        std::fs::write(format!("{root}/keep/yes.txt"), b"ok").unwrap();
+        std::fs::write(format!("{root}/skip/no.txt"), b"no").unwrap();
+        std::fs::write(format!("{root}/skip/deep/also_no.txt"), b"no").unwrap();
+
+        let fm = fm_default(std::ptr::null(), std::ptr::null());
+        // 1. enumeratorAtURL: with nextObject + skipDescendants
+        let url = nsurl_file_path(&root);
+        let en = fm_enumerator_at_url(fm, std::ptr::null(), url, std::ptr::null(), 0, std::ptr::null_mut());
+        let mut seen_url = Vec::new();
+        loop {
+            let item = enum_next_obj(en, std::ptr::null());
+            if item.is_null() {
+                break;
+            }
+            let p = crate::url_date::nsurl_to_path(item).unwrap();
+            seen_url.push(p.clone());
+            if p.ends_with("/skip") {
+                enum_skip_descendants(en, std::ptr::null());
+            }
+        }
+        assert!(seen_url.iter().any(|p| p.ends_with("/keep/yes.txt")), "{seen_url:?}");
+        assert!(seen_url.iter().any(|p| p.ends_with("/skip")), "{seen_url:?}");
+        assert!(!seen_url.iter().any(|p| p.ends_with("/no.txt") || p.ends_with("/also_no.txt")), "{seen_url:?}");
+        objc_release(en);
+        objc_release(url);
+
+        // 2. enumeratorAtPath: with fast enumeration + skipDescendants
+        let root_s = nsstring_from_str(&root);
+        let en2 = fm_enumerator_at_path(fm, std::ptr::null(), root_s);
+        let mut state: crate::collections::NSFastEnumerationState = unsafe { std::mem::zeroed() };
+        let mut buf = [std::ptr::null_mut(); 8];
+        let mut seen_rel = Vec::new();
+        loop {
+            let n = enum_fast_enum(en2, std::ptr::null(), &mut state, buf.as_mut_ptr(), buf.len());
+            if n == 0 {
+                break;
+            }
+            assert_eq!(n, 1, "NSDirectoryEnumerator fast-enum yields 1 item per batch for skipDescendants");
+            let rel = nsstring_to_string(buf[0]).unwrap();
+            seen_rel.push(rel.clone());
+            if rel == "skip" {
+                enum_skip_descendants(en2, std::ptr::null());
+            }
+        }
+        assert!(seen_rel.iter().any(|p| p == "keep/yes.txt"), "{seen_rel:?}");
+        assert!(seen_rel.iter().any(|p| p == "skip"), "{seen_rel:?}");
+        assert!(!seen_rel.iter().any(|p| p.starts_with("skip/")), "{seen_rel:?}");
+        objc_release(en2);
+        objc_release(root_s);
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn an_app_speaks_the_persons_language_where_it_can() {
+        crate::init_foundation_classes();
+        let all = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pick = |have: &[&str], want: &[&str]| chosen_languages(&all(have), &all(want), Some("fr"));
+        assert_eq!(pick(&["en", "de", "en_GB"], &["en-GB"]), ["en_GB"]);
+        assert_eq!(pick(&["de", "en"], &["en-GB", "de-DE"]), ["en", "de"]);
+        assert_eq!(pick(&["pt-BR", "fr"], &["pt-PT"]), ["pt-BR"]);
+        assert_eq!(pick(&["ja", "fr"], &["cy"]), ["fr"]);
+        let d = std::env::temp_dir().join(format!("languages-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let put = |p: &str, t: &str| {
+            let p = d.join("Contents/Resources").join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, t).unwrap();
+        };
+        let plist = |inside: &str| format!("<?xml version=\"1.0\"?><plist version=\"1.0\">{inside}</plist>");
+        let own = wanted_languages()[0].split('-').next().unwrap().to_owned();
+        put(&format!("{own}.lproj/Localizable.strings"), &plist("<dict><key>a</key><string>own a</string></dict>"));
+        put("cy.lproj/Localizable.strings", &plist("<dict><key>a</key><string>cy a</string></dict>"));
+        put("Base.lproj/Localizable.strings", &plist("<dict><key>b</key><string>base b</string></dict>"));
+        put("Other.loctable", &plist(&format!("<dict><key>{own}</key><dict><key>c</key><string>own c</string></dict></dict>")));
+        std::fs::write(d.join("Contents/Info.plist"), plist("<dict><key>CFBundleIdentifier</key><string>org.a.b</string></dict>")).unwrap();
+        let b = build_bundle_data(&d, None);
+        assert_eq!((said_in(&b, "Localizable", "a").as_deref(), said_in(&b, "Localizable", "b").as_deref(), said_in(&b, "Other", "c").as_deref(), said_in(&b, "Other", "x")), (Some("own a"), Some("base b"), Some("own c"), None));
+        let kit = system_bundle("com.apple.AppKit").unwrap();
+        assert_eq!(kit.path, "/System/Library/Frameworks/AppKit.framework");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

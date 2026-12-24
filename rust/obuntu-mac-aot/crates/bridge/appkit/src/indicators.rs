@@ -50,8 +50,8 @@ extern "C" fn yes(_: Id, _: Sel) -> bool {
     true
 }
 fn act(o: Id) {
-    if let Some(v) = view(o).filter(|v| v.action_sel != 0) {
-        send(o, "sendAction:to:", &[v.action_sel, v.target]);
+    if let Some(v) = view(o) {
+        crate::bindings::act(o, v.action_sel, v.target);
     }
 }
 

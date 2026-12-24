@@ -12,9 +12,7 @@ extern "C" {
         child: Option<extern "C" fn()>,
     ) -> c_int;
     fn clock_gettime(clk_id: c_int, tp: *mut c_void) -> c_int;
-    fn rename(old: *const c_char, new: *const c_char) -> c_int;
     fn getrusage(who: c_int, usage: *mut [u64; 18]) -> c_int;
-    fn syscall(num: i64, ...) -> i64;
 }
 
 #[repr(C)]
@@ -41,116 +39,10 @@ pub static SYS_NERR_GLOBAL: c_int = 107;
 pub struct DispatchMainQueueStorage([u64; 16]);
 pub static mut DISPATCH_MAIN_Q: DispatchMainQueueStorage = DispatchMainQueueStorage([0; 16]);
 
-/// Minimal Apple Block ABI prefix (`struct Block_literal_1`).
-#[repr(C)]
-struct AppleBlock {
-    isa: *const c_void,
-    flags: i32,
-    reserved: i32,
-    invoke: Option<extern "C" fn(*mut c_void)>,
-}
-
-#[inline]
-fn invoke_apple_block(block: *mut c_void) {
-    if block.is_null() {
-        return;
-    }
-    let b = unsafe { &*(block as *const AppleBlock) };
-    if let Some(f) = b.invoke {
-        f(block);
-    }
-}
-
 pub extern "C" fn dispatch_once_block(predicate: *mut std::sync::atomic::AtomicI64, block: *mut c_void) {
-    use std::sync::atomic::Ordering;
-    if predicate.is_null() { return; }
-    let cell = unsafe { &*predicate };
-    loop {
-        let v = cell.load(Ordering::Acquire);
-        if v == -1 { return; }
-        if v == 0 {
-            if cell.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-                invoke_apple_block(block);
-                cell.store(-1, Ordering::Release);
-                return;
-            }
-        } else {
-            std::hint::spin_loop();
-        }
+    if !block.is_null() {
+        crate::sync::once(predicate, || crate::work_blocks::run_block(block));
     }
-}
-
-pub extern "C" fn dispatch_group_async_block(group: *mut c_void, queue: *mut c_void, block: *mut c_void) {
-    if block.is_null() {
-        return;
-    }
-    if !group.is_null() {
-        let copied = crate::sync::dispatch_block_create(0, block);
-        crate::sync::dispatch_group_enter(group);
-        crate::sync::dispatch_retain(group);
-        let ctx = Box::into_raw(Box::new((group as usize, copied as usize))) as *mut c_void;
-        extern "C" fn run_group_block(ctx: *mut c_void) {
-            let (grp, blk) = unsafe { *Box::from_raw(ctx as *mut (usize, usize)) };
-            invoke_apple_block(blk as *mut c_void);
-            crate::sync::block_release(blk as *mut c_void);
-            crate::sync::dispatch_group_leave(grp as *mut c_void);
-            crate::sync::dispatch_release(grp as *mut c_void);
-        }
-        crate::sync::dispatch_async_f(queue, ctx, run_group_block);
-    } else {
-        dispatch_async_block(queue, block);
-    }
-}
-
-/// Invokes an asynchronously submitted block. Nothing above a queue's callout can catch,
-/// so an exception escaping the block goes to the process's uncaught-exception policy.
-fn invoke_top_level_block(block: *mut c_void) {
-    unsafe extern "C-unwind" fn tramp(block: *mut c_void) {
-        let b = unsafe { &*(block as *const AppleBlock) };
-        if let Some(f) = b.invoke {
-            let f: unsafe extern "C-unwind" fn(*mut c_void) = unsafe { std::mem::transmute(f) };
-            unsafe { f(block) };
-        }
-    }
-    if block.is_null() {
-        return;
-    }
-    #[cfg(target_arch = "x86_64")]
-    crate::guest_call::call_catching(tramp, block);
-    #[cfg(not(target_arch = "x86_64"))]
-    invoke_apple_block(block);
-}
-
-extern "C" fn run_copied_block(block: *mut c_void) {
-    invoke_top_level_block(block);
-    crate::sync::block_release(block);
-}
-
-extern "C" fn run_unowned_block(block: *mut c_void) {
-    invoke_top_level_block(block);
-}
-
-pub extern "C" fn dispatch_async_block(queue: *mut c_void, block: *mut c_void) {
-    if block.is_null() {
-        return;
-    }
-    let copied = crate::sync::dispatch_block_create(0, block);
-    crate::sync::dispatch_async_f(queue, copied, run_copied_block);
-}
-
-pub extern "C" fn dispatch_sync_block(queue: *mut c_void, block: *mut c_void) {
-    if block.is_null() {
-        return;
-    }
-    crate::sync::dispatch_sync_f(queue, block, run_unowned_block);
-}
-
-pub extern "C" fn dispatch_after_block(when: u64, queue: *mut c_void, block: *mut c_void) {
-    if block.is_null() {
-        return;
-    }
-    let copied = crate::sync::dispatch_block_create(0, block);
-    crate::sync::dispatch_after_f(when, queue, copied, run_copied_block);
 }
 
 static CUSTOM_ZONES_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -226,10 +118,33 @@ pub extern "C" fn darwin_malloc_default_zone() -> *const c_void {
     DEFAULT_MALLOC_ZONE.as_ptr() as *const c_void
 }
 
+#[repr(C)]
+struct MallInfo([usize; 10]);
+extern "C" {
+    /// All that was asked for, what of it is in use and what is free, among others.
+    fn mallinfo2() -> MallInfo;
+}
+/// What memory a program has: in use, and got from the system for it.
+fn memory_in_use() -> (usize, usize, usize) {
+    let m = unsafe { mallinfo2() }.0;
+    // Only the large parts are counted one by one here.
+    let (arena, mapped, mapped_size, used) = (m[0], m[3], m[4], m[7]);
+    (mapped, used + mapped_size, arena + mapped_size)
+}
 pub extern "C" fn darwin_malloc_zone_statistics(_zone: *mut c_void, stats: *mut [usize; 4]) {
     if !stats.is_null() {
-        unsafe { *stats = [0; 4]; }
+        let (parts, used, whole) = memory_in_use();
+        static MOST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let most = MOST.fetch_max(used, Ordering::Relaxed).max(used);
+        unsafe { *stats = [parts, used, most, whole] };
     }
+}
+/// `struct mstats`: all, the parts in use and their size, and the free ones and theirs.
+#[repr(C)]
+pub struct MStats([usize; 5]);
+pub extern "C" fn darwin_mstats() -> MStats {
+    let (parts, used, whole) = memory_in_use();
+    MStats([whole, parts, used, 0, whole.saturating_sub(used)])
 }
 
 /// Numeric MIB `sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen)`.
@@ -252,41 +167,97 @@ fn mach_thread_map() -> &'static Mutex<std::collections::HashMap<u32, usize>> {
     MACH_THREAD_MAP.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
-pub extern "C" fn darwin_pthread_mach_thread_np(pt: *mut c_void) -> u32 {
-    unsafe extern "C" { fn pthread_self() -> usize; }
-    let mut tid = 0u64;
-    darwin_pthread_threadid_np(std::ptr::null_mut(), &mut tid);
-    let port = (tid as u32) | 0x100;
-    let pval = if pt.is_null() { unsafe { pthread_self() } } else { pt as usize };
-    if let Ok(mut map) = mach_thread_map().lock() {
-        map.insert(port, pval);
+/// A thread's number at the system; 0 if it is over.
+fn number_of(thread: *mut c_void) -> u32 {
+    unsafe extern "C" {
+        fn pthread_self() -> usize;
+        fn gettid() -> i32;
+        fn dlsym(from: *mut c_void, name: *const c_char) -> *mut c_void;
     }
+    let thread = crate::threads::host_of(thread as usize) as *mut c_void;
+    if thread.is_null() || thread as usize == unsafe { pthread_self() } {
+        return unsafe { gettid() } as u32;
+    }
+    static ASK: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    match *ASK.get_or_init(|| unsafe { dlsym(std::ptr::null_mut(), c"pthread_gettid_np".as_ptr()) } as usize) {
+        0 => {
+            // Where glibc has kept it since before it had a function for it.
+            const PLACE: usize = 720;
+            unsafe { *((thread as usize + PLACE) as *const i32) }.max(0) as u32
+        }
+        f => {
+            let f: extern "C" fn(*mut c_void) -> i32 = unsafe { std::mem::transmute(f) };
+            f(thread).max(0) as u32
+        }
+    }
+}
+pub extern "C" fn darwin_pthread_mach_thread_np(thread: *mut c_void) -> u32 {
+    let tid = number_of(thread);
+    if tid == 0 {
+        return 0;
+    }
+    let port = crate::mach_ipc::thread_port(tid);
+    let thread = if thread.is_null() { crate::threads::current() as usize } else { thread as usize };
+    mach_thread_map().lock().unwrap_or_else(|e| e.into_inner()).insert(port, thread);
     port
 }
 
-pub extern "C" fn darwin_pthread_from_mach_thread_np(mach_thread: u32) -> *mut c_void {
-    unsafe extern "C" { fn pthread_self() -> usize; }
-    if mach_thread == 0 {
-        return std::ptr::null_mut();
+pub extern "C" fn darwin_pthread_from_mach_thread_np(port: u32) -> *mut c_void {
+    if port == crate::mach_ipc::mach_thread_self() {
+        return crate::threads::current().cast();
     }
-    if let Ok(map) = mach_thread_map().lock() {
-        if let Some(&pt) = map.get(&mach_thread) {
-            return pt as *mut c_void;
-        }
+    let mut all = mach_thread_map().lock().unwrap_or_else(|e| e.into_inner());
+    let lives = crate::mach_ipc::thread_of_port(port).is_some_and(|t| std::path::Path::new(&format!("/proc/self/task/{t}")).exists());
+    if !lives {
+        all.remove(&port);
     }
-    unsafe { pthread_self() as *mut c_void }
+    all.get(&port).map_or(std::ptr::null_mut(), |&t| t as *mut c_void)
 }
 
-pub extern "C" fn darwin_pthread_threadid_np(_thread: *mut c_void, tid_out: *mut u64) -> c_int {
-    if !tid_out.is_null() {
-        let tid = unsafe { syscall(186) }; // SYS_gettid on Linux x86_64
-        unsafe { *tid_out = tid.max(1) as u64; }
+/// `pthread_threadid_np`: the number of a thread, the caller's if none is given.
+pub extern "C" fn darwin_pthread_threadid_np(thread: *mut c_void, out: *mut u64) -> c_int {
+    const EINVAL: c_int = 22;
+    const ESRCH: c_int = 3;
+    if out.is_null() {
+        return EINVAL;
     }
+    let tid = number_of(thread);
+    if tid == 0 {
+        return ESRCH;
+    }
+    unsafe { *out = tid as u64 };
     0
 }
 
-pub extern "C" fn darwin_pthread_set_qos_class_self_np(_qos: u32, _rel_prio: c_int) -> c_int {
+pub extern "C" fn darwin_pthread_set_qos_class_self_np(qos: u32, priority: c_int) -> c_int {
+    const EINVAL: c_int = 22;
+    if !matches!(qos, 0x21 | 0x19 | 0x15 | 0x11 | 0x09) || !(-15..=0).contains(&priority) {
+        return EINVAL;
+    }
+    classes().lock().unwrap_or_else(|e| e.into_inner()).insert(unsafe { pthread_self() }, (qos, priority));
     0
+}
+/// The class of work threads said they do.
+fn classes() -> &'static std::sync::Mutex<crate::HashMap<usize, (u32, c_int)>> {
+    static CLASSES: std::sync::OnceLock<std::sync::Mutex<crate::HashMap<usize, (u32, c_int)>>> = std::sync::OnceLock::new();
+    CLASSES.get_or_init(Default::default)
+}
+pub extern "C" fn darwin_pthread_get_qos_class_np(thread: usize, qos: *mut u32, priority: *mut c_int) -> c_int {
+    let thread = crate::threads::host_of(thread);
+    let said = classes().lock().unwrap_or_else(|e| e.into_inner()).get(&thread).copied();
+    let (q, p) = said.unwrap_or((if crate::runloop::is_main_thread() && thread == unsafe { pthread_self() } { 0x21 } else { 0x15 }, 0));
+    if !qos.is_null() {
+        unsafe { *qos = q };
+    }
+    if !priority.is_null() {
+        unsafe { *priority = p };
+    }
+    0
+}
+pub extern "C" fn darwin_qos_class_self() -> u32 {
+    let mut qos = 0;
+    darwin_pthread_get_qos_class_np(unsafe { pthread_self() }, &mut qos, std::ptr::null_mut());
+    qos
 }
 
 /// Name the main thread was given by the app. On Darwin a thread name never renames the
@@ -322,6 +293,7 @@ pub extern "C" fn darwin_pthread_getname_np(thread: usize, out: *mut c_char, len
     if out.is_null() || len == 0 {
         return 22; // EINVAL
     }
+    let thread = crate::threads::host_of(thread);
     if let Some((main, name)) = MAIN_THREAD_NAME.lock().unwrap().as_ref() {
         if *main == thread {
             let n = name.len().min(len - 1);
@@ -436,7 +408,9 @@ pub extern "C" fn darwin_posix_spawnattr_setflags(attr: *mut *mut c_void, flags:
     if attr.is_null() || unsafe { (*attr).is_null() } { return 22; }
     unsafe extern "C" { fn posix_spawnattr_setflags(attr: *mut c_void, flags: i16) -> c_int; }
     // Strip Darwin-only flags (`POSIX_SPAWN_CLOEXEC_DEFAULT = 0x4000`, `POSIX_SPAWN_START_SUSPENDED = 0x0080`)
-    let linux_flags = flags & 0x003f;
+    const DARWIN_SETSID: i16 = 0x400;
+    const LINUX_SETSID: i16 = 0x80;
+    let linux_flags = flags & 0x000f | if flags & DARWIN_SETSID != 0 { LINUX_SETSID } else { 0 };
     unsafe { posix_spawnattr_setflags(*attr, linux_flags) }
 }
 
@@ -450,6 +424,22 @@ pub extern "C" fn darwin_posix_spawnattr_setpgroup(attr: *mut *mut c_void, pgrou
     if attr.is_null() || unsafe { (*attr).is_null() } { return 22; }
     unsafe extern "C" { fn posix_spawnattr_setpgroup(attr: *mut c_void, pg: c_int) -> c_int; }
     unsafe { posix_spawnattr_setpgroup(*attr, pgroup) }
+}
+
+/// `mask` is macOS's 32 bits, for `which` of glibc's two functions that take 1024.
+fn spawnattr_signals(attr: *mut *mut c_void, mask: *const u32, which: unsafe extern "C" fn(*mut c_void, *const [u64; 16]) -> c_int) -> c_int {
+    if attr.is_null() || mask.is_null() || unsafe { (*attr).is_null() } { return 22; }
+    unsafe { which(*attr, &crate::dir_sig::darwin_to_linux_sigmask(*mask)) }
+}
+unsafe extern "C" {
+    fn posix_spawnattr_setsigmask(attr: *mut c_void, mask: *const [u64; 16]) -> c_int;
+    fn posix_spawnattr_setsigdefault(attr: *mut c_void, mask: *const [u64; 16]) -> c_int;
+}
+pub extern "C" fn darwin_posix_spawnattr_setsigmask(attr: *mut *mut c_void, mask: *const u32) -> c_int {
+    spawnattr_signals(attr, mask, posix_spawnattr_setsigmask)
+}
+pub extern "C" fn darwin_posix_spawnattr_setsigdefault(attr: *mut *mut c_void, mask: *const u32) -> c_int {
+    spawnattr_signals(attr, mask, posix_spawnattr_setsigdefault)
 }
 
 pub extern "C" fn darwin_posix_spawnattr_noop(_attr: *mut c_void, _a: usize, _b: usize, _c: usize) -> c_int {
@@ -468,7 +458,7 @@ pub extern "C" fn darwin_posix_spawn_addinherit(_fa: *mut c_void, _fd: c_int) ->
     0
 }
 
-fn unwrap_spawn_handle(ptr: *const c_void) -> *const c_void {
+pub(crate) fn unwrap_spawn_handle(ptr: *const c_void) -> *const c_void {
     if ptr.is_null() {
         std::ptr::null()
     } else {
@@ -476,108 +466,6 @@ fn unwrap_spawn_handle(ptr: *const c_void) -> *const c_void {
     }
 }
 
-fn is_macho_file(path: &str) -> bool {
-    let Ok(mut f) = std::fs::File::open(path) else { return false; };
-    let mut hdr = [0u8; 4];
-    if std::io::Read::read_exact(&mut f, &mut hdr).is_err() { return false; }
-    let m = u32::from_le_bytes(hdr);
-    m == 0xfeed_facf || m == 0xfeed_face || m == 0xbeba_feca || m == 0xcafe_babe
-}
-
-/// The command line that runs a Mac program with this engine, up to the program's own
-/// arguments; `None` for a program that runs by itself.
-pub fn engine_command(path: &str) -> Option<Vec<String>> {
-    let engine = std::env::current_exe().ok().filter(|_| is_macho_file(path))?;
-    Some([&engine.to_string_lossy(), "exec", path, "--arch", "auto", "--"].map(str::to_owned).into())
-}
-
-pub extern "C" fn darwin_posix_spawn(
-    pid_out: *mut c_int,
-    path: *const c_char,
-    file_actions: *const c_void,
-    attrp: *const c_void,
-    argv: *const *const c_char,
-    envp: *const *const c_char,
-) -> c_int {
-    unsafe extern "C" {
-        fn posix_spawn(
-            pid: *mut c_int,
-            path: *const c_char,
-            fa: *const c_void,
-            attr: *const c_void,
-            argv: *const *const c_char,
-            envp: *const *const c_char,
-        ) -> c_int;
-    }
-    if path.is_null() { return 22; }
-    let pstr = unsafe { std::ffi::CStr::from_ptr(path).to_string_lossy() };
-    let lfa = unwrap_spawn_handle(file_actions);
-    let lattr = unwrap_spawn_handle(attrp);
-    if is_macho_file(&pstr) {
-        if let Some(start) = engine_command(&pstr) {
-            let mut cstrings: Vec<_> = start.into_iter().map(|a| std::ffi::CString::new(a).unwrap_or_default()).collect();
-            if !argv.is_null() {
-                let mut i = 1usize; // skip original argv[0]
-                loop {
-                    let arg = unsafe { *argv.add(i) };
-                    if arg.is_null() { break; }
-                    let s = unsafe { std::ffi::CStr::from_ptr(arg).to_bytes() };
-                    if let Ok(cs) = std::ffi::CString::new(s) { cstrings.push(cs); }
-                    i += 1;
-                }
-            }
-            let mut ptrs: Vec<*const c_char> = cstrings.iter().map(|s| s.as_ptr()).collect();
-            ptrs.push(std::ptr::null());
-            return unsafe { posix_spawn(pid_out, cstrings[0].as_ptr(), lfa, lattr, ptrs.as_ptr(), envp) };
-        }
-    }
-    unsafe { posix_spawn(pid_out, path, lfa, lattr, argv, envp) }
-}
-
-pub extern "C" fn darwin_posix_spawnp(
-    pid_out: *mut c_int,
-    file: *const c_char,
-    file_actions: *const c_void,
-    attrp: *const c_void,
-    argv: *const *const c_char,
-    envp: *const *const c_char,
-) -> c_int {
-    if !file.is_null() {
-        let pstr = unsafe { std::ffi::CStr::from_ptr(file).to_string_lossy() };
-        if pstr.contains('/') && is_macho_file(&pstr) {
-            return darwin_posix_spawn(pid_out, file, file_actions, attrp, argv, envp);
-        }
-    }
-    unsafe extern "C" {
-        fn posix_spawnp(
-            pid: *mut c_int,
-            file: *const c_char,
-            fa: *const c_void,
-            attr: *const c_void,
-            argv: *const *const c_char,
-            envp: *const *const c_char,
-        ) -> c_int;
-    }
-    let lfa = unwrap_spawn_handle(file_actions);
-    let lattr = unwrap_spawn_handle(attrp);
-    unsafe { posix_spawnp(pid_out, file, lfa, lattr, argv, envp) }
-}
-
-pub extern "C" fn darwin_thread_get_state(
-    _thread: u32,
-    _flavor: c_int,
-    old_state: *mut u32,
-    count_inout: *mut u32,
-) -> c_int {
-    if !old_state.is_null() && !count_inout.is_null() {
-        let n = unsafe { (*count_inout as usize).min(128) };
-        for i in 0..n { unsafe { *old_state.add(i) = 0; } }
-    }
-    0
-}
-pub extern "C" fn darwin_thread_set_state(_thread: u32, _flavor: c_int, _state: *const u32, _count: u32) -> c_int { 0 }
-pub extern "C" fn darwin_thread_suspend_resume(_thread: u32) -> c_int { 0 }
-pub extern "C" fn darwin_thread_terminate(_thread: u32) -> c_int { 0 }
 pub extern "C" fn darwin_thread_switch(_new_thread: u32, _option: c_int, _option_time: u32) -> c_int {
     unsafe extern "C" { fn sched_yield() -> c_int; }
     unsafe { sched_yield(); }
@@ -593,12 +481,54 @@ pub extern "C" fn darwin_swtch() -> c_int {
     unsafe { sched_yield(); }
     0
 }
-pub extern "C" fn darwin_thread_info(_thread: u32, _flavor: c_int, info_out: *mut u32, count_inout: *mut u32) -> c_int {
-    if !info_out.is_null() && !count_inout.is_null() {
-        let n = unsafe { (*count_inout as usize).min(64) };
-        for i in 0..n { unsafe { *info_out.add(i) = 0; } }
+/// `thread_info`: how long a thread has run and whether it does, or what it goes by.
+pub extern "C" fn darwin_thread_info(thread: u32, flavor: c_int, out: *mut u32, count: *mut u32) -> c_int {
+    const INVALID_ARGUMENT: c_int = 4;
+    const BASIC: c_int = 3;
+    const IDENTIFIER: c_int = 4;
+    if out.is_null() || count.is_null() {
+        return INVALID_ARGUMENT;
     }
-    0
+    let Some(tid) = crate::mach_ipc::thread_of_port(thread) else { return INVALID_ARGUMENT };
+    let room = unsafe { *count } as usize;
+    let give = |words: &[u32]| {
+        if room < words.len() {
+            return INVALID_ARGUMENT;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(words.as_ptr(), out, words.len());
+            *count = words.len() as u32;
+        }
+        0
+    };
+    match flavor {
+        BASIC => {
+            let Ok(stat) = std::fs::read_to_string(format!("/proc/self/task/{tid}/stat")) else { return INVALID_ARGUMENT };
+            // After the name, which may have anything in it: the state, and 11 on the times.
+            let rest: Vec<&str> = stat.rsplit_once(") ").map_or("", |s| s.1).split(' ').collect();
+            let time = |i: usize| {
+                const TICKS: u64 = 100;
+                let t: u64 = rest.get(i).and_then(|t| t.parse().ok()).unwrap_or(0);
+                [(t / TICKS) as u32, (t % TICKS * 10_000) as u32]
+            };
+            let ([us, uu], [ss, su]) = (time(11), time(12));
+            const RUNNING: u32 = 1;
+            const STOPPED: u32 = 2;
+            const WAITING: u32 = 3;
+            const TIMESHARE: u32 = 1;
+            let state = match rest.first() {
+                Some(&"R") => RUNNING,
+                Some(&"T" | &"t") => STOPPED,
+                _ => WAITING,
+            };
+            give(&[us, uu, ss, su, 0, TIMESHARE, state, 0, 0, 0])
+        }
+        IDENTIFIER => {
+            let known = mach_thread_map().lock().unwrap_or_else(|e| e.into_inner()).get(&thread).copied().unwrap_or(0);
+            give(&[tid, 0, known as u32, (known >> 32) as u32, 0, 0])
+        }
+        _ => INVALID_ARGUMENT,
+    }
 }
 
 fn linux_thread_stack(thread: usize) -> (*mut c_void, usize) {
@@ -608,7 +538,7 @@ fn linux_thread_stack(thread: usize) -> (*mut c_void, usize) {
         fn pthread_attr_getstack(attr: *const u8, stackaddr: *mut *mut c_void, stacksize: *mut usize) -> c_int;
         fn pthread_attr_destroy(attr: *mut u8) -> c_int;
     }
-    let tid = if thread == 0 { unsafe { pthread_self() } } else { thread };
+    let tid = if thread == 0 { unsafe { pthread_self() } } else { crate::threads::host_of(thread) };
     let mut attr = [0u8; 64];
     let mut addr = std::ptr::null_mut();
     let mut size = 8 * 1024 * 1024usize;
@@ -699,7 +629,6 @@ pub extern "C" fn darwin_atomic_is_lock_free(size: usize, _ptr: *const c_void) -
     size <= 8
 }
 
-static NOTIFY_TOKEN: AtomicU32 = AtomicU32::new(1);
 
 /// Per-process table of `mach_vm_map`'d shared memory regions: `base_addr -> (duped memfd, size)`.
 /// Allows `mach_make_memory_entry_64(addr, size, VM_PROT_READ)` (e.g., Chromium `ConvertToReadOnly`)
@@ -771,6 +700,17 @@ pub(crate) fn untrack_mapped_shm_region(addr: u64, size: u64) {
     }
 }
 
+/// What may be done with the memory at an address: read 1, written 2, run 4.
+fn protection_at(at: usize) -> Option<c_int> {
+    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+    maps.lines().find_map(|l| {
+        let (range, rest) = l.split_once(' ')?;
+        let (from, to) = range.split_once('-')?;
+        let hex = |s| usize::from_str_radix(s, 16).ok();
+        (hex(from)?..hex(to)?).contains(&at).then(|| rest.bytes().take(3).zip([1, 2, 4]).filter(|(c, _)| *c != b'-').map(|(_, b)| b).sum())
+    })
+}
+
 const MAP_MEM_NAMED_CREATE: c_int = 0x020000;
 const VM_FLAGS_ANYWHERE: c_int = 0x0001;
 const VM_FLAGS_OVERWRITE: c_int = 0x4000;
@@ -838,7 +778,7 @@ pub fn mach_make_memory_entry_64_with(
                 }
             }
             let remapped = unsafe {
-                mmap(offset_addr as *mut c_void, aligned_sz, 3, 0x11 /* MAP_SHARED | MAP_FIXED */, new_fd, 0)
+                mmap(offset_addr as *mut c_void, aligned_sz, protection_at(offset_addr as usize).unwrap_or(3), 0x11 /* MAP_SHARED | MAP_FIXED */, new_fd, 0)
             };
             if remapped != usize::MAX as *mut c_void {
                 track_mapped_shm_region(offset_addr as usize, new_fd, aligned_sz);
@@ -1028,84 +968,43 @@ pub extern "C" fn darwin_mach_vm_map(
     )
 }
 
+#[repr(C)]
+pub struct OsSystemVersion {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+}
+
+pub extern "C" fn darwin_os_system_version_get_current_version(ver: *mut OsSystemVersion) -> c_int {
+    if ver.is_null() {
+        return -1;
+    }
+    unsafe {
+        (*ver).major = 15;
+        (*ver).minor = 3;
+        (*ver).patch = 0;
+    }
+    0
+}
+
+pub extern "C" fn darwin_asl_log(_asl: *mut c_void, _msg: *mut c_void, _level: c_int, _fmt: *const c_char) -> c_int {
+    0
+}
+
+pub extern "C" fn darwin_voucher_null() -> *mut c_void {
+    std::ptr::null_mut()
+}
+
+pub extern "C" fn darwin_voucher_adopt(_v: *mut c_void) -> *mut c_void {
+    std::ptr::null_mut()
+}
+
 pub extern "C" fn darwin_mach_vm_behavior_set(_task: u32, _addr: u64, _size: u64, _behavior: c_int) -> c_int { 0 }
 
-pub extern "C" fn darwin_notify_register_dispatch(
-    _name: *const c_char,
-    out_token: *mut c_int,
-    _queue: *mut c_void,
-    _handler: *mut c_void,
-) -> u32 {
-    if !out_token.is_null() {
-        unsafe { *out_token = NOTIFY_TOKEN.fetch_add(1, Ordering::Relaxed) as c_int; }
-    }
-    0 // NOTIFY_STATUS_OK
-}
-
-fn notify_fds() -> &'static Mutex<std::collections::HashMap<c_int, c_int>> {
-    static M: std::sync::OnceLock<Mutex<std::collections::HashMap<c_int, c_int>>> = std::sync::OnceLock::new();
-    M.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-}
-
-pub extern "C" fn darwin_notify_register_file_descriptor(
-    _name: *const c_char,
-    notify_fd: *mut c_int,
-    flags: c_int,
-    out_token: *mut c_int,
-) -> u32 {
-    unsafe extern "C" {
-        fn eventfd(initval: u32, flags: c_int) -> c_int;
-    }
-    if notify_fd.is_null() || out_token.is_null() {
-        return 1000000; // NOTIFY_STATUS_FAILED
-    }
-    let tok = NOTIFY_TOKEN.fetch_add(1, Ordering::Relaxed) as c_int;
-    if (flags & 1 /* NOTIFY_REUSE */) == 0 {
-        let efd = unsafe { eventfd(0, 0o2004000 /* EFD_NONBLOCK | EFD_CLOEXEC */) };
-        if efd < 0 {
-            return 1000000;
-        }
-        unsafe { *notify_fd = efd; }
-        if let Ok(mut map) = notify_fds().lock() {
-            map.insert(tok, efd);
-        }
-    }
-    unsafe { *out_token = tok; }
-    0 // NOTIFY_STATUS_OK
-}
-
-pub extern "C" fn darwin_notify_cancel(token: c_int) -> u32 {
-    if let Ok(mut map) = notify_fds().lock() {
-        if let Some(fd) = map.remove(&token) {
-            if fd >= 0 {
-                crate::posix::darwin_close(fd);
-            }
-        }
-    }
+/// `voucher_mach_msg_…`: messages have no vouchers, which these say.
+pub extern "C" fn darwin_no_voucher(_message: usize) -> u32 {
     0
 }
-
-pub extern "C" fn darwin_notify_register_check(_name: *const c_char, out_token: *mut c_int) -> u32 {
-    if !out_token.is_null() {
-        unsafe { *out_token = NOTIFY_TOKEN.fetch_add(1, Ordering::Relaxed) as c_int; }
-    }
-    0
-}
-
-pub extern "C" fn darwin_notify_get_state(_token: c_int, state: *mut u64) -> u32 {
-    if !state.is_null() { unsafe { *state = 0; } }
-    0
-}
-
-pub extern "C" fn darwin_notify_check(_token: c_int, check: *mut c_int) -> u32 {
-    if !check.is_null() { unsafe { *check = 0; } }
-    0
-}
-
-pub extern "C" fn darwin_notify_ok_1(_a: usize) -> u32 { 0 }
-pub extern "C" fn darwin_notify_ok_2(_a: usize, _b: usize) -> u32 { 0 }
-
-pub extern "C" fn dispatch_queue_attr_passthrough(attr: *mut c_void, _a: usize, _b: usize) -> *mut c_void { attr }
 
 /// XNU `audit_token_t` (32-byte struct passed by value per System V AMD64 / AAPCS64 C ABI).
 #[repr(C)]
@@ -1386,7 +1285,7 @@ pub extern "C" fn darwin_task_threads(
     if let Ok(rd) = std::fs::read_dir("/proc/self/task") {
         for entry in rd.flatten() {
             if let Some(tid) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) {
-                threads.push(tid | 0x100);
+                threads.push(crate::mach_ipc::thread_port(tid));
             }
         }
     }
@@ -1475,10 +1374,6 @@ pub extern "C" fn darwin_host_processor_info(
     0
 }
 
-pub extern "C" fn darwin_thread_policy_noop(_thread: u32, _flavor: u32, _info: *mut c_void, _cnt: *mut u32) -> c_int {
-    0
-}
-
 static AVAILABILITY_OK: AtomicI32 = AtomicI32::new(1);
 
 pub extern "C" fn darwin_availability_version_check(_count: u32, _versions: *const c_void) -> bool {
@@ -1511,27 +1406,6 @@ pub extern "C" fn darwin_tlv_atexit(dtor: *const c_void, obj: *mut c_void) {
     unsafe { __cxa_thread_atexit_impl(run_tlv_dtor, entry.cast(), std::ptr::null_mut()) };
 }
 
-pub extern "C" fn darwin_lchflags(_path: *const c_char, _flags: u32) -> c_int {
-    0
-}
-
-pub extern "C" fn darwin_renamex_np(old: *const c_char, new: *const c_char, _flags: u32) -> c_int {
-    unsafe { rename(old, new) }
-}
-
-pub extern "C" fn darwin_copyfile(from: *const c_char, to: *const c_char, _state: *mut c_void, _flags: u32) -> c_int {
-    if from.is_null() || to.is_null() {
-        return -1;
-    }
-    let f = unsafe { std::ffi::CStr::from_ptr(from).to_string_lossy() };
-    let t = unsafe { std::ffi::CStr::from_ptr(to).to_string_lossy() };
-    if std::fs::copy(f.as_ref(), t.as_ref()).is_ok() { 0 } else { -1 }
-}
-
-pub extern "C" fn darwin_fcopyfile(_from_fd: c_int, _to_fd: c_int, _state: *mut c_void, _flags: u32) -> c_int {
-    0
-}
-
 pub extern "C" fn darwin_mach_vm_allocate(_task: u32, addr_inout: *mut u64, size: u64, flags: c_int) -> c_int {
     if addr_inout.is_null() || size == 0 { return 4; } // KERN_INVALID_ARGUMENT
     let hint = if (flags & 1) != 0 { std::ptr::null_mut() } else { unsafe { *addr_inout as *mut c_void } };
@@ -1551,9 +1425,12 @@ pub extern "C" fn darwin_mach_vm_deallocate(_task: u32, addr: u64, size: u64) ->
 }
 
 pub extern "C" fn darwin_mach_vm_protect(_task: u32, addr: u64, size: u64, _set_max: c_int, prot: c_int) -> c_int {
-    extern "C" { fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int; }
-    if addr != 0 && size > 0 { unsafe { mprotect(addr as *mut c_void, size as usize, prot & 7); } }
-    0
+    const KERN_INVALID_ADDRESS: c_int = 1;
+    // It takes the whole pages that hold the range.
+    let from = addr & !4095;
+    let len = (addr + size).next_multiple_of(4096) - from;
+    let ok = size == 0 || crate::posix::darwin_mprotect(from as *mut c_void, len as usize, prot & 7) == 0;
+    if ok { 0 } else { KERN_INVALID_ADDRESS }
 }
 
 pub extern "C" fn darwin_mach_vm_region(
@@ -1617,11 +1494,38 @@ pub extern "C" fn darwin_mach_vm_read_overwrite(
         if !out_size.is_null() { unsafe { *out_size = 0; } }
         return 0;
     }
-    if addr < 0x1000 || data < 0x1000 { return 1; }
-    unsafe {
-        std::ptr::copy_nonoverlapping(addr as *const u8, data as *mut u8, size as usize);
-        if !out_size.is_null() { *out_size = size; }
+    const INVALID_ADDRESS: c_int = 1;
+    extern "C" {
+        fn getpid() -> c_int;
+        fn process_vm_readv(pid: c_int, to: *const [u64; 2], n: usize, from: *const [u64; 2], m: usize, flags: usize) -> isize;
     }
+    // By the system, which knows what cannot be read.
+    let got = unsafe { process_vm_readv(getpid(), &[data, size], 1, &[addr, size], 1, 0) };
+    if got != size as isize {
+        return INVALID_ADDRESS;
+    }
+    if !out_size.is_null() {
+        unsafe { *out_size = size };
+    }
+    0
+}
+/// `mach_vm_read`: the same, into memory of its own.
+pub extern "C" fn darwin_mach_vm_read(task: u32, addr: u64, size: u64, data: *mut u64, count: *mut u32) -> c_int {
+    const INVALID_ARGUMENT: c_int = 4;
+    const ANYWHERE: c_int = 1;
+    if data.is_null() || count.is_null() || size > u32::MAX as u64 {
+        return INVALID_ARGUMENT;
+    }
+    let mut at = 0;
+    if size > 0 {
+        let r = darwin_mach_vm_allocate(task, &mut at, size, ANYWHERE);
+        let r = if r == 0 { darwin_mach_vm_read_overwrite(task, addr, size, at, std::ptr::null_mut()) } else { return r };
+        if r != 0 {
+            darwin_mach_vm_deallocate(task, at, size);
+            return r;
+        }
+    }
+    unsafe { (*data, *count) = (at, size as u32) };
     0
 }
 
@@ -2047,15 +1951,23 @@ pub extern "C" fn darwin_host_info(
 }
 
 pub fn register_mach_sys_symbols(syms: &mut std::collections::HashMap<&'static str, usize>) {
+    crate::notify::register(syms);
     syms.insert("_mach_task_self_", std::ptr::addr_of!(MACH_TASK_SELF_GLOBAL) as usize);
     syms.insert("_task_self_trap", crate::mach_ipc::task_self_trap as *const () as usize);
     syms.insert("_fileport_makeport", crate::mach_ipc::fileport_makeport as *const () as usize);
     syms.insert("_fileport_makefd", crate::mach_ipc::fileport_makefd as *const () as usize);
     syms.insert("_NDR_record", std::ptr::addr_of!(NDR_RECORD_GLOBAL) as usize);
-    syms.insert("_voucher_mach_msg_set", darwin_notify_ok_1 as *const () as usize);
-    syms.insert("_voucher_mach_msg_adopt", darwin_notify_ok_1 as *const () as usize);
-    syms.insert("_voucher_mach_msg_clear", darwin_notify_ok_1 as *const () as usize);
-    syms.insert("_voucher_mach_msg_revert", darwin_notify_ok_1 as *const () as usize);
+    syms.insert("_voucher_mach_msg_set", darwin_no_voucher as *const () as usize);
+    syms.insert("_voucher_mach_msg_adopt", darwin_no_voucher as *const () as usize);
+    syms.insert("_voucher_mach_msg_clear", darwin_no_voucher as *const () as usize);
+    syms.insert("_voucher_mach_msg_revert", darwin_no_voucher as *const () as usize);
+    syms.insert("_voucher_copy", darwin_voucher_null as *const () as usize);
+    syms.insert("_voucher_adopt", darwin_voucher_adopt as *const () as usize);
+    syms.insert("_asl_log", darwin_asl_log as *const () as usize);
+    syms.insert(
+        "_os_system_version_get_current_version",
+        darwin_os_system_version_get_current_version as *const () as usize,
+    );
     syms.insert("_mach_port_construct", crate::mach_ipc::mach_port_construct as *const () as usize);
     syms.insert("_mach_port_destruct", crate::mach_ipc::mach_port_destruct as *const () as usize);
     syms.insert("_mach_port_destroy", crate::mach_ipc::mach_port_destroy as *const () as usize);
@@ -2087,6 +1999,9 @@ pub fn register_mach_sys_symbols(syms: &mut std::collections::HashMap<&'static s
     syms.insert("_mach_vm_protect", darwin_mach_vm_protect as *const () as usize);
     syms.insert("_mach_vm_region", darwin_mach_vm_region as *const () as usize);
     syms.insert("_mach_vm_region_recurse", darwin_mach_vm_region_recurse as *const () as usize);
+    syms.insert("_mach_vm_read", darwin_mach_vm_read as *const () as usize);
+    syms.insert("_vm_read", darwin_mach_vm_read as *const () as usize);
+    syms.insert("_mstats", darwin_mstats as *const () as usize);
     syms.insert("_mach_vm_read_overwrite", darwin_mach_vm_read_overwrite as *const () as usize);
     syms.insert("_vm_read_overwrite", darwin_mach_vm_read_overwrite as *const () as usize);
     syms.insert("_mach_make_memory_entry_64", darwin_mach_make_memory_entry_64 as *const () as usize);
@@ -2106,24 +2021,19 @@ pub fn register_mach_sys_symbols(syms: &mut std::collections::HashMap<&'static s
     syms.insert("_sys_nerr", (&SYS_NERR_GLOBAL as *const c_int) as usize);
     syms.insert("__dispatch_main_q", std::ptr::addr_of!(DISPATCH_MAIN_Q) as usize);
     syms.insert("_dispatch_once", dispatch_once_block as *const () as usize);
-    syms.insert("_dispatch_async", dispatch_async_block as *const () as usize);
-    syms.insert("_dispatch_sync", dispatch_sync_block as *const () as usize);
-    syms.insert("_dispatch_barrier_async", dispatch_async_block as *const () as usize);
-    syms.insert("_dispatch_barrier_sync", dispatch_sync_block as *const () as usize);
-    syms.insert("_dispatch_group_async", dispatch_group_async_block as *const () as usize);
-    syms.insert("_dispatch_after", dispatch_after_block as *const () as usize);
     syms.insert("_dispatch_source_set_event_handler", crate::sync::dispatch_source_set_event_handler as *const () as usize);
     syms.insert("_dispatch_source_set_cancel_handler", crate::sync::dispatch_source_set_cancel_handler as *const () as usize);
     syms.insert("_dispatch_source_set_cancel_handler_f", crate::sync::dispatch_source_set_cancel_handler_f as *const () as usize);
+    syms.insert("_dispatch_source_set_registration_handler", crate::sync::dispatch_source_set_registration_handler as *const () as usize);
+    syms.insert("_dispatch_source_set_registration_handler_f", crate::sync::dispatch_source_set_registration_handler_f as *const () as usize);
     syms.insert("_dispatch_source_get_data", crate::sync::dispatch_source_get_data as *const () as usize);
+    syms.insert("_dispatch_source_get_extended_data", crate::sync::dispatch_source_get_extended_data as *const () as usize);
     syms.insert("_dispatch_source_get_handle", crate::sync::dispatch_source_get_handle as *const () as usize);
     syms.insert("_dispatch_source_get_mask", crate::sync::dispatch_source_get_mask as *const () as usize);
     syms.insert("_dispatch_source_testcancel", crate::sync::dispatch_source_testcancel as *const () as usize);
     syms.insert("_dispatch_source_merge_data", crate::sync::dispatch_source_merge_data as *const () as usize);
     syms.insert("_dispatch_activate", crate::sync::dispatch_activate as *const () as usize);
     syms.insert("_dispatch_set_target_queue", crate::sync::dispatch_set_target_queue as *const () as usize);
-    syms.insert("_dispatch_queue_attr_make_with_qos_class", dispatch_queue_attr_passthrough as *const () as usize);
-    syms.insert("_dispatch_queue_attr_make_with_autorelease_frequency", dispatch_queue_attr_passthrough as *const () as usize);
     syms.insert("__dispatch_queue_attr_concurrent", (&crate::sync::DISPATCH_SOURCE_TYPES[0] as *const u64) as usize);
     syms.insert("__dispatch_source_type_memorypressure", (&crate::sync::DISPATCH_SOURCE_TYPES[1] as *const u64) as usize);
     syms.insert("__dispatch_source_type_timer", (&crate::sync::DISPATCH_SOURCE_TYPES[2] as *const u64) as usize);
@@ -2167,6 +2077,8 @@ pub fn register_mach_sys_symbols(syms: &mut std::collections::HashMap<&'static s
     syms.insert("_pthread_threadid_np", darwin_pthread_threadid_np as *const () as usize);
     syms.insert("_pthread_mach_thread_np", darwin_pthread_mach_thread_np as *const () as usize);
     syms.insert("_pthread_from_mach_thread_np", darwin_pthread_from_mach_thread_np as *const () as usize);
+    syms.insert("_pthread_get_qos_class_np", darwin_pthread_get_qos_class_np as *const () as usize);
+    syms.insert("_qos_class_self", darwin_qos_class_self as *const () as usize);
     syms.insert("_pthread_set_qos_class_self_np", darwin_pthread_set_qos_class_self_np as *const () as usize);
     syms.insert("_pthread_setname_np", darwin_pthread_setname_np as *const () as usize);
     syms.insert("_pthread_getname_np", darwin_pthread_getname_np as *const () as usize);
@@ -2185,48 +2097,30 @@ pub fn register_mach_sys_symbols(syms: &mut std::collections::HashMap<&'static s
     syms.insert("_posix_spawnattr_setflags", darwin_posix_spawnattr_setflags as *const () as usize);
     syms.insert("_posix_spawnattr_getflags", darwin_posix_spawnattr_getflags as *const () as usize);
     syms.insert("_posix_spawnattr_setpgroup", darwin_posix_spawnattr_setpgroup as *const () as usize);
-    syms.insert("_posix_spawnattr_setsigmask", darwin_posix_spawnattr_noop as *const () as usize);
-    syms.insert("_posix_spawnattr_setsigdefault", darwin_posix_spawnattr_noop as *const () as usize);
+    syms.insert("_posix_spawnattr_setsigmask", darwin_posix_spawnattr_setsigmask as *const () as usize);
+    syms.insert("_posix_spawnattr_setsigdefault", darwin_posix_spawnattr_setsigdefault as *const () as usize);
     syms.insert("_posix_spawnattr_setbinpref_np", darwin_posix_spawnattr_noop as *const () as usize);
     syms.insert("_posix_spawnattr_set_qos_class_np", darwin_posix_spawnattr_noop as *const () as usize);
     syms.insert("_posix_spawnattr_set_csm_np", darwin_posix_spawnattr_noop as *const () as usize);
     syms.insert("_posix_spawnattr_setspecialport_np", darwin_posix_spawnattr_noop as *const () as usize);
     syms.insert("_posix_spawnattr_setexceptionports_np", darwin_posix_spawnattr_noop as *const () as usize);
-    syms.insert("_posix_spawn", darwin_posix_spawn as *const () as usize);
-    syms.insert("_posix_spawnp", darwin_posix_spawnp as *const () as usize);
     syms.insert("_responsibility_get_pid_responsible_for_pid", darwin_responsibility_get_pid as *const () as usize);
     syms.insert("_responsibility_spawnattrs_setdisclaim", darwin_responsibility_setdisclaim as *const () as usize);
-    syms.insert("_thread_get_state", darwin_thread_get_state as *const () as usize);
-    syms.insert("_thread_set_state", darwin_thread_set_state as *const () as usize);
-    syms.insert("_thread_suspend", darwin_thread_suspend_resume as *const () as usize);
-    syms.insert("_thread_resume", darwin_thread_suspend_resume as *const () as usize);
-    syms.insert("_thread_terminate", darwin_thread_terminate as *const () as usize);
     syms.insert("_thread_switch", darwin_thread_switch as *const () as usize);
     syms.insert("_swtch_pri", darwin_swtch_pri as *const () as usize);
     syms.insert("_swtch", darwin_swtch as *const () as usize);
     syms.insert("_thread_info", darwin_thread_info as *const () as usize);
+    crate::oslog::register(syms);
     syms.insert("_os_signpost_id_generate", darwin_os_signpost_id_generate as *const () as usize);
     syms.insert("_os_signpost_id_make_with_pointer", darwin_os_signpost_id_make_with_pointer as *const () as usize);
     syms.insert("_os_signpost_enabled", darwin_os_signpost_enabled as *const () as usize);
     syms.insert("__os_signpost_emit_with_name_impl", darwin_os_log_noop as *const () as usize);
-    syms.insert("__os_log_impl", darwin_os_log_noop as *const () as usize);
-    syms.insert("__os_log_error_impl", darwin_os_log_noop as *const () as usize);
-    syms.insert("__os_log_fault_impl", darwin_os_log_noop as *const () as usize);
-    syms.insert("__os_log_debug_impl", darwin_os_log_noop as *const () as usize);
     syms.insert("__os_log_default", (&OS_LOG_DEFAULT_OBJ as *const u64) as usize);
     syms.insert("___atomic_load", darwin_atomic_load as *const () as usize);
     syms.insert("___atomic_store", darwin_atomic_store as *const () as usize);
     syms.insert("___atomic_exchange", darwin_atomic_exchange as *const () as usize);
     syms.insert("___atomic_compare_exchange", darwin_atomic_compare_exchange as *const () as usize);
     syms.insert("___atomic_is_lock_free", darwin_atomic_is_lock_free as *const () as usize);
-    syms.insert("_notify_register_dispatch", darwin_notify_register_dispatch as *const () as usize);
-    syms.insert("_notify_register_file_descriptor", darwin_notify_register_file_descriptor as *const () as usize);
-    syms.insert("_notify_register_check", darwin_notify_register_check as *const () as usize);
-    syms.insert("_notify_get_state", darwin_notify_get_state as *const () as usize);
-    syms.insert("_notify_set_state", darwin_notify_ok_2 as *const () as usize);
-    syms.insert("_notify_check", darwin_notify_check as *const () as usize);
-    syms.insert("_notify_cancel", darwin_notify_cancel as *const () as usize);
-    syms.insert("_notify_post", darwin_notify_ok_1 as *const () as usize);
     syms.insert("_pthread_atfork", darwin_pthread_atfork as *const () as usize);
     syms.insert("_uuid_generate", darwin_uuid_generate as *const () as usize);
     syms.insert("_uuid_generate_random", darwin_uuid_generate as *const () as usize);
@@ -2256,16 +2150,8 @@ pub fn register_mach_sys_symbols(syms: &mut std::collections::HashMap<&'static s
     syms.insert("_semaphore_wait", darwin_semaphore_wait as *const () as usize);
     syms.insert("_semaphore_timedwait", darwin_semaphore_timedwait as *const () as usize);
     syms.insert("_task_threads", darwin_task_threads as *const () as usize);
-    syms.insert("_thread_policy_get", darwin_thread_policy_noop as *const () as usize);
-    syms.insert("_thread_policy_set", darwin_thread_policy_noop as *const () as usize);
-    syms.insert("_task_policy_get", darwin_thread_policy_noop as *const () as usize);
-    syms.insert("_task_policy_set", darwin_thread_policy_noop as *const () as usize);
     syms.insert("__availability_version_check", darwin_availability_version_check as *const () as usize);
     syms.insert("__tlv_atexit", darwin_tlv_atexit as *const () as usize);
-    syms.insert("_lchflags", darwin_lchflags as *const () as usize);
-    syms.insert("_renamex_np", darwin_renamex_np as *const () as usize);
-    syms.insert("_copyfile", darwin_copyfile as *const () as usize);
-    syms.insert("_fcopyfile", darwin_fcopyfile as *const () as usize);
     syms.insert("_ctermid_r", darwin_ctermid_r as *const () as usize);
     syms.insert("___mac_syscall", darwin_mac_syscall as *const () as usize);
     syms.insert("_sandbox_init", darwin_sandbox_init as *const () as usize);
@@ -2305,5 +2191,57 @@ mod tlv_tests {
         .join()
         .unwrap();
         assert_eq!(RAN.load(Ordering::SeqCst), 12);
+    }
+}
+
+#[cfg(test)]
+mod thread_tests {
+    use super::*;
+    use crate::mach_ipc::{mach_thread_self, thread_of_port, thread_port};
+
+    /// Two threads never go by one name: V8 knows the owner of its locks by it.
+    #[test]
+    fn every_thread_has_a_name_of_its_own() {
+        // These two were one, and a page of Teams ended for it.
+        assert_ne!(thread_port(611_303), thread_port(611_047));
+        let names: std::collections::HashSet<u32> = (1..=4096).map(thread_port).collect();
+        assert_eq!(names.len(), 4096);
+        assert_eq!(thread_of_port(crate::mach_ipc_broker::IPC_NAME_BASE), None);
+
+        let gate = std::sync::Barrier::new(65);
+        let (tell, hear) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            for _ in 0..64 {
+                let (gate, tell) = (&gate, tell.clone());
+                s.spawn(move || {
+                    let mut id = 0;
+                    assert_eq!(darwin_pthread_threadid_np(std::ptr::null_mut(), &mut id), 0);
+                    tell.send((crate::threads::current() as usize, mach_thread_self(), id)).unwrap();
+                    gate.wait();
+                });
+            }
+            let all: Vec<(usize, u32, u64)> = hear.iter().take(64).collect();
+            assert_eq!(all.iter().map(|t| t.1).collect::<std::collections::HashSet<_>>().len(), 64);
+            // Another thread is told of by what it is, not by who asks.
+            for &(thread, name, id) in &all {
+                let mut seen = 0;
+                assert_eq!(darwin_pthread_threadid_np(thread as *mut c_void, &mut seen), 0);
+                assert_eq!((darwin_pthread_mach_thread_np(thread as *mut c_void), seen), (name, id));
+                assert_eq!(darwin_pthread_from_mach_thread_np(name) as usize, thread);
+                let (mut words, mut n) = ([0u32; 10], 10);
+                assert_eq!((darwin_thread_info(name, 3, words.as_mut_ptr(), &mut n), n), (0, 10));
+                // It may be on its way to where it waits.
+                for _ in 0..2000 {
+                    if words[6] == 3 {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    darwin_thread_info(name, 3, words.as_mut_ptr(), &mut n);
+                }
+                assert_eq!(words[6], 3, "it waits");
+            }
+            gate.wait();
+        });
+        assert!(darwin_pthread_from_mach_thread_np(thread_port(1)).is_null());
     }
 }

@@ -292,6 +292,8 @@ pub struct CollectionTypes {
     pub t_native_set: CollectionTypeRecord,
     pub t_managed_buffer: CollectionTypeRecord,
     pub t_managed_buffer_ptr: CollectionTypeRecord,
+    pub t_contiguous_array_storage: CollectionTypeRecord,
+    pub t_contiguous_array_storage_base: CollectionTypeRecord,
 }
 
 unsafe impl Sync for CollectionTypes {}
@@ -321,8 +323,43 @@ pub fn collection_types() -> &'static CollectionTypes {
         t_native_set: make_coll_type("s10_NativeSetV", "_NativeSet", KIND_STRUCT, 8),
         t_managed_buffer: make_coll_type("s13ManagedBufferC", "ManagedBuffer", KIND_CLASS, 64),
         t_managed_buffer_ptr: make_coll_type("s20ManagedBufferPointerV", "ManagedBufferPointer", KIND_STRUCT, 8),
+        t_contiguous_array_storage: make_coll_type("s23_ContiguousArrayStorageC", "_ContiguousArrayStorage", KIND_CLASS, 64),
+        t_contiguous_array_storage_base: make_coll_type("s28__ContiguousArrayStorageBaseC", "__ContiguousArrayStorageBase", KIND_CLASS, 64),
     })
 }
+
+pub extern "C" fn ma_contiguous_array_storage(req: usize, elem: *const c_void) -> MetadataResponse {
+    if elem.is_null() {
+        return MetadataResponse {
+            value: collection_types().t_contiguous_array_storage.meta,
+            state: 0,
+        };
+    }
+    let args = [elem, std::ptr::null()];
+    swift_getGenericMetadata(
+        req,
+        args.as_ptr(),
+        collection_types().t_contiguous_array_storage.desc as *const c_void,
+    )
+}
+
+pub extern "C" fn ma_contiguous_array_storage_base(_req: usize) -> MetadataResponse {
+    MetadataResponse {
+        value: collection_types().t_contiguous_array_storage_base.meta,
+        state: 0,
+    }
+}
+
+extern "C" fn body_array_storage_static_element_type(f: &mut SwiftFrame) {
+    let storage = f.self_;
+    let (elem, _) = extract_storage_type_args(0, storage, true);
+    if !elem.is_null() {
+        f.ret1(elem as u64);
+    } else {
+        f.ret1(crate::metadata::lookup_known_mangled_type("yp").unwrap_or(std::ptr::null()) as u64);
+    }
+}
+crate::swift_entry!(obuntu_aot_arr_storage_static_elem, body_array_storage_static_element_type);
 
 pub extern "C" fn ma_dict_storage(
     req: usize,
@@ -608,13 +645,13 @@ extern "C" fn body_native_dict_from_raw(f: &mut SwiftFrame) {
 }
 
 extern "C" fn body_native_keys(f: &mut SwiftFrame) {
-    let storage = if f.self_ != 0 { f.self_ } else { f.arg(0) };
-    f.ret1(rd64(storage + 0x30));
+    let storage = f.arg(0);
+    f.ret1(if valid_ptr(storage) { rd64(storage + 0x30) } else { 0 });
 }
 
 extern "C" fn body_native_values(f: &mut SwiftFrame) {
-    let storage = if f.self_ != 0 { f.self_ } else { f.arg(0) };
-    f.ret1(rd64(storage + 0x38));
+    let storage = f.arg(0);
+    f.ret1(if valid_ptr(storage) { rd64(storage + 0x38) } else { 0 });
 }
 
 extern "C" fn body_native_remove_all<const IS_SET: bool>(f: &mut SwiftFrame) {
@@ -695,18 +732,7 @@ fn nsarray_count(raw: u64) -> usize {
 }
 
 fn array_storage_class_meta() -> *const c_void {
-    static ARR_STORAGE_CLS: OnceLock<usize> = OnceLock::new();
-    *ARR_STORAGE_CLS.get_or_init(|| {
-        let desc = alloc_nominal_descriptor(0x0000_0050, "_ContiguousArrayStorage");
-        let (meta, _) = intern_mangled_type(
-            "s23_ContiguousArrayStorageC",
-            KIND_CLASS,
-            8,
-            8,
-            desc as *const c_void,
-        );
-        meta as usize
-    }) as *const c_void
+    collection_types().t_contiguous_array_storage.meta
 }
 
 fn compute_new_array_cap(old_count: usize, min_cap: usize, grow_for_append: bool) -> usize {
@@ -1074,11 +1100,16 @@ extern "C" fn body_managed_buffer_create(f: &mut SwiftFrame) {
         },
     );
     #[cfg(target_arch = "x86_64")]
-    if valid_ptr(fn_ptr) {
+    if fn_ptr >= 0x1000 && fn_ptr < 0x0000_8000_0000_0000 {
         let hdr_ptr = (obj as usize + header_off) as u64;
         let (_r0, _r1, err) =
             crate::swiftcc::call_swift_closure(fn_ptr, ctx_ptr, hdr_ptr, obj as u64);
         f.error = err;
+        if err != 0 {
+            crate::heap::swift_release(obj);
+            f.ret1(0);
+            return;
+        }
     }
     f.ret1(obj as u64);
 }
@@ -1122,6 +1153,44 @@ extern "C" fn body_managed_buffer_deinit(f: &mut SwiftFrame) {
 
 extern "C" fn body_managed_buffer_ptr_init(f: &mut SwiftFrame) {
     f.ret1(f.arg(0));
+}
+
+/// `ManagedBufferPointer<Header, Element>._headerPointer.getter`
+/// Value-type `self` is passed in `arg(0)` (`rdi`/`x0`), `Header` metadata in `arg(1)`,
+/// `Element` metadata in `arg(2)`. `f.self_` (`r13`/`x20`) is NOT `self`.
+extern "C" fn body_managed_buffer_ptr_header_addr(f: &mut SwiftFrame) {
+    let buf = f.arg(0);
+    if !valid_ptr(buf) {
+        f.ret1(0);
+        return;
+    }
+    let hdr_meta = f.arg(1);
+    let elem_meta = f.arg(2);
+    let header_off = if valid_ptr(hdr_meta) {
+        compute_managed_buffer_layout(hdr_meta as *const c_void, elem_meta as *const c_void).0
+    } else {
+        lookup_managed_buffer_info(buf).header_off
+    };
+    f.ret1(buf + header_off as u64);
+}
+
+/// `ManagedBufferPointer<Header, Element>._elementPointer.getter`
+/// Value-type `self` is passed in `arg(0)` (`rdi`/`x0`), `Header` metadata in `arg(1)`,
+/// `Element` metadata in `arg(2)`. `f.self_` (`r13`/`x20`) is NOT `self`.
+extern "C" fn body_managed_buffer_ptr_elem_addr(f: &mut SwiftFrame) {
+    let buf = f.arg(0);
+    if !valid_ptr(buf) {
+        f.ret1(0);
+        return;
+    }
+    let hdr_meta = f.arg(1);
+    let elem_meta = f.arg(2);
+    let elem_off = if valid_ptr(hdr_meta) && valid_ptr(elem_meta) {
+        compute_managed_buffer_layout(hdr_meta as *const c_void, elem_meta as *const c_void).1
+    } else {
+        lookup_managed_buffer_info(buf).elem_off
+    };
+    f.ret1(buf + elem_off as u64);
 }
 
 extern "C" fn body_managed_buffer_ptr_is_unique(f: &mut SwiftFrame) {
@@ -1345,6 +1414,36 @@ extern "C" fn body_array_alloc_uninit(f: &mut SwiftFrame) {
     f.ret2(p, p + 0x20);
 }
 
+/// `static Array._adoptStorage(_ storage: __owned _ContiguousArrayStorage<Element>, count: Int)
+///   -> ([Element], UnsafeMutablePointer<Element>)`
+/// Sets `storage.count = count`, `storage.capacityAndFlags = count << 1`, and returns
+/// `(storage, storage + align_up(0x20, Element.alignment))`.
+extern "C" fn body_array_adopt_storage(f: &mut SwiftFrame) {
+    let storage = f.arg(0);
+    let count = f.arg(1) as usize;
+    if !valid_ptr(storage) {
+        let empty = empty_array_storage_ptr() as u64;
+        f.ret2(empty, empty + 0x20);
+        return;
+    }
+    unsafe {
+        let base = storage as *mut u8;
+        *(base.add(0x10) as *mut usize) = count;
+        *(base.add(0x18) as *mut usize) = count << 1;
+    }
+    let elem = {
+        let (e, _) = extract_storage_type_args(0, storage, true);
+        if !e.is_null() { e } else { resolve_array_elem_meta(f.arg(2)) }
+    };
+    let align_mask = if valid_ptr(elem as u64) {
+        crate::rt::align_mask_of(elem as u64)
+    } else {
+        7
+    };
+    let elem_off = (0x20usize + align_mask) & !align_mask;
+    f.ret2(storage, storage + elem_off as u64);
+}
+
 /// `Array<Element>.reserveCapacity(_ minimumCapacity: Int)` (`_$sSa15reserveCapacityyySiF`)
 extern "C" fn body_array_reserve_capacity(f: &mut SwiftFrame) {
     if !valid_ptr(f.self_) {
@@ -1537,6 +1636,10 @@ crate::swift_entry!(obuntu_aot_mb_deinit, body_managed_buffer_deinit);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_mbp_init, body_managed_buffer_ptr_init);
 #[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_mbp_header_addr, body_managed_buffer_ptr_header_addr);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_mbp_elem_addr, body_managed_buffer_ptr_elem_addr);
+#[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_mbp_is_unique, body_managed_buffer_ptr_is_unique);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_arr_append, body_array_append);
@@ -1546,6 +1649,8 @@ crate::swift_entry!(obuntu_aot_arr_append_contents, body_array_append_contents_o
 crate::swift_entry!(obuntu_aot_arr_alloc_buf_uninit, body_array_alloc_buf_uninit);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_arr_alloc_uninit, body_array_alloc_uninit);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_arr_adopt_storage, body_array_adopt_storage);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_arr_reserve_cap, body_array_reserve_capacity);
 
@@ -1611,6 +1716,16 @@ pub fn register_collection_storage_symbols(syms: &mut HashMap<&'static str, usiz
     syms.insert("_$ss20ManagedBufferPointerVMa", ma_managed_buffer_ptr as *const () as usize);
     syms.insert("_$ss20ManagedBufferPointerVMn", ct.t_managed_buffer_ptr.desc as usize);
     syms.insert("_$ss20ManagedBufferPointerVN", ct.t_managed_buffer_ptr.meta as usize);
+    syms.insert("_$ss23_ContiguousArrayStorageCMa", ma_contiguous_array_storage as *const () as usize);
+    syms.insert("_$ss23_ContiguousArrayStorageCMn", ct.t_contiguous_array_storage.desc as usize);
+    syms.insert("_$ss23_ContiguousArrayStorageCN", ct.t_contiguous_array_storage.meta as usize);
+    syms.insert("_$ss28__ContiguousArrayStorageBaseCMa", ma_contiguous_array_storage_base as *const () as usize);
+    syms.insert("_$ss28__ContiguousArrayStorageBaseCMn", ct.t_contiguous_array_storage_base.desc as usize);
+    syms.insert("_$ss28__ContiguousArrayStorageBaseCN", ct.t_contiguous_array_storage_base.meta as usize);
+    syms.insert(
+        "_$ss28__ContiguousArrayStorageBaseC17staticElementTypeypXpvgTj",
+        crate::swift_entry_addr!(obuntu_aot_arr_storage_static_elem),
+    );
 
     #[cfg(target_arch = "x86_64")]
     let entries: &[(&'static str, usize)] = &[
@@ -1669,10 +1784,14 @@ pub fn register_collection_storage_symbols(syms: &mut HashMap<&'static str, usiz
         // Array.append(_:), reserveCapacity, and _allocateUninitialized / _allocateBufferUninitialized
         ("_$sSa6appendyyxnF", crate::swift_entry_addr!(obuntu_aot_arr_append)),
         ("_$sSa6append10contentsOfyqd__n_t7ElementQyd__RszSTRd__lF", crate::swift_entry_addr!(obuntu_aot_arr_append_contents)),
+        ("_$ss15ContiguousArrayV6appendyyxnF", crate::swift_entry_addr!(obuntu_aot_arr_append)),
+        ("_$ss15ContiguousArrayV6append10contentsOfyqd__n_t7ElementQyd__RszSTRd__lF", crate::swift_entry_addr!(obuntu_aot_arr_append_contents)),
         ("_$sSa15reserveCapacityyySiF", crate::swift_entry_addr!(obuntu_aot_arr_reserve_cap)),
         ("_$sSa28_allocateBufferUninitialized15minimumCapacitys06_ArrayB0VyxGSi_tFZ", crate::swift_entry_addr!(obuntu_aot_arr_alloc_buf_uninit)),
         ("_$ss15ContiguousArrayV28_allocateBufferUninitialized15minimumCapacitys01_abD0VyxGSi_tFZ", crate::swift_entry_addr!(obuntu_aot_arr_alloc_buf_uninit)),
         ("_$sSa22_allocateUninitializedySayxG_SpyxGtSiFZ", crate::swift_entry_addr!(obuntu_aot_arr_alloc_uninit)),
+        ("_$sSa13_adoptStorage_5countSayxG_SpyxGts016_ContiguousArrayB0CyxGn_SitFZ", crate::swift_entry_addr!(obuntu_aot_arr_adopt_storage)),
+        ("_$ss15ContiguousArrayV13_adoptStorage_5countAByxG_SpyxGts01_aB7StorageCyxGn_SitFZ", crate::swift_entry_addr!(obuntu_aot_arr_adopt_storage)),
         // A native array's storage and layout are the same for both types.
         ("_$ss15ContiguousArrayV034_makeUniqueAndReserveCapacityIfNotD0yyFyXl_Ts5", crate::swift_entry_addr!(obuntu_aot_arr_make_unique_8)),
         ("_$ss15ContiguousArrayV36_reserveCapacityAssumingUniqueBuffer8oldCountySi_tFyXl_Ts5", crate::swift_entry_addr!(obuntu_aot_arr_res_uniq_8)),
@@ -1688,8 +1807,8 @@ pub fn register_collection_storage_symbols(syms: &mut HashMap<&'static str, usiz
         ("_$ss13ManagedBufferC8capacitySivg", crate::swift_entry_addr!(obuntu_aot_mb_capacity)),
         ("_$ss13ManagedBufferCfd", crate::swift_entry_addr!(obuntu_aot_mb_deinit)),
         ("_$ss20ManagedBufferPointerV06unsafeB6ObjectAByxq_GyXl_tcfC", crate::swift_entry_addr!(obuntu_aot_mbp_init)),
-        ("_$ss20ManagedBufferPointerV07_headerC0SpyxGvg", crate::swift_entry_addr!(obuntu_aot_mb_header_addr)),
-        ("_$ss20ManagedBufferPointerV08_elementC0Spyq_Gvg", crate::swift_entry_addr!(obuntu_aot_mb_elem_addr)),
+        ("_$ss20ManagedBufferPointerV07_headerC0SpyxGvg", crate::swift_entry_addr!(obuntu_aot_mbp_header_addr)),
+        ("_$ss20ManagedBufferPointerV08_elementC0Spyq_Gvg", crate::swift_entry_addr!(obuntu_aot_mbp_elem_addr)),
         ("_$ss20ManagedBufferPointerV17isUniqueReferenceSbyF", crate::swift_entry_addr!(obuntu_aot_mbp_is_unique)),
     ];
 
@@ -2048,7 +2167,9 @@ mod tests {
             assert_eq!(*(hdr_addr as *const u64), 0x1122_3344_5566_7788);
         }
 
-        // ManagedBufferPointer wraps the same buffer and returns identical header/element addresses
+        // ManagedBufferPointer wraps the same buffer and returns identical header/element addresses.
+        // Pass a valid decoy pointer in `self_` (r13/x20) to ensure `_headerPointer`/`_elementPointer`
+        // read value-type `self` from `arg(0)` rather than `self_`.
         let (mbp, _, _) = call_swift_thunk(
             syms["_$ss20ManagedBufferPointerV06unsafeB6ObjectAByxq_GyXl_tcfC"] as u64,
             0,
@@ -2061,20 +2182,20 @@ mod tests {
         assert_eq!(mbp, mb_ptr);
         let (mbp_hdr, _, _) = call_swift_thunk(
             syms["_$ss20ManagedBufferPointerV07_headerC0SpyxGvg"] as u64,
+            lock_meta as u64,
+            0,
             mbp,
-            0,
-            0,
-            0,
-            0,
+            state_meta as u64,
+            lock_meta as u64,
             0,
         );
         let (mbp_elem, _, _) = call_swift_thunk(
             syms["_$ss20ManagedBufferPointerV08_elementC0Spyq_Gvg"] as u64,
+            lock_meta as u64,
+            0,
             mbp,
-            0,
-            0,
-            0,
-            0,
+            state_meta as u64,
+            lock_meta as u64,
             0,
         );
         assert_eq!(mbp_hdr, hdr_addr);
@@ -2368,5 +2489,67 @@ mod tests {
             assert_eq!(*((mb_meta as *const u8).add(0x50) as *const usize), big_hdr as usize);
             assert_eq!(*((mb_meta as *const u8).add(0x58) as *const usize), u32_meta as usize);
         }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    std::arch::global_asm!(
+        ".text",
+        ".p2align 3",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        ".globl obuntu_test_mb_unaligned_hdr_init",
+        "obuntu_test_mb_unaligned_hdr_init:",
+        // rax = indirect (hdr_ptr), rdi = obj, r13 = ctx (&val)
+        "mov rcx, [r13]",
+        "mov [rax], rcx",
+        "ret",
+    );
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn managed_buffer_create_invokes_4_byte_aligned_closure_and_error_self_conforms() {
+        unsafe extern "C" {
+            fn obuntu_test_mb_unaligned_hdr_init();
+        }
+        let fn_addr = obuntu_test_mb_unaligned_hdr_init as *const () as usize;
+        assert_eq!(fn_addr & 7, 4, "test closure must be 4-byte aligned, not 8-byte aligned");
+
+        let mut syms = HashMap::new();
+        crate::stdlib::register_stdlib_symbols(&mut syms);
+        register_collection_storage_symbols(&mut syms);
+
+        let u64_meta = lookup_known_mangled_type("Si").unwrap();
+        let u32_meta = lookup_known_mangled_type("s6UInt32V").unwrap();
+        let mb_meta = ma_managed_buffer(0, u64_meta, u32_meta).value;
+        let expected: u64 = 0xdead_beef_cafe_1234;
+        let (mb_ptr, _, err) = call_swift_thunk(
+            syms["_$ss13ManagedBufferC6create15minimumCapacity16makingHeaderWithAByxq_GSi_xAFKXEtKFZ"] as u64,
+            mb_meta as u64,
+            0,
+            1,
+            fn_addr as u64,
+            &expected as *const u64 as u64,
+            0,
+        );
+        assert_eq!(err, 0);
+        assert_ne!(mb_ptr, 0);
+        let (hdr_addr, _, _) = call_swift_thunk(
+            syms["_$ss13ManagedBufferC13headerAddressSpyxGvg"] as u64,
+            mb_ptr,
+            0,
+            0,
+            0,
+            0,
+            0,
+        );
+        assert_eq!(rd64(hdr_addr), expected, "4-byte-aligned makingHeaderWith closure must initialize header");
+
+        // Also verify `any Error` self-conforms to `Swift.Error`.
+        let p_err = crate::metadata::lookup_known_protocol("s5ErrorP").unwrap() as *const c_void;
+        let any_err = crate::combine::core::error_existential() as *const c_void;
+        let wt = crate::metadata::swift_conformsToProtocol(any_err, p_err);
+        assert!(!wt.is_null(), "any Error must self-conform to Swift.Error");
     }
 }

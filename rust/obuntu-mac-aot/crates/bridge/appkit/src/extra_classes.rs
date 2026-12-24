@@ -132,12 +132,7 @@ struct WindowControllerState {
 struct ExtraState {
     vc_state: HashMap<usize, ViewControllerState>,
     wc_state: HashMap<usize, WindowControllerState>,
-    appearance_names: HashMap<usize, String>,
-    gl_view: HashMap<usize, usize>,
-    gl_view_ctx: HashMap<usize, usize>,
-    gl_view_pf: HashMap<usize, usize>,
     tracking_areas: HashMap<usize, (CGRect, usize, usize, usize)>,
-    gfx_contexts: HashMap<usize, (usize, bool)>,
     popover_state: HashMap<usize, (usize, isize, bool)>,
     status_items: HashMap<usize, (usize, usize, f64, bool)>,
     event_monitors: HashMap<usize, (usize, usize)>,
@@ -145,8 +140,6 @@ struct ExtraState {
 
 static EXTRA: OnceLock<Mutex<ExtraState>> = OnceLock::new();
 static SHARED_WORKSPACE: AtomicUsize = AtomicUsize::new(0);
-static CURRENT_APPEARANCE: AtomicUsize = AtomicUsize::new(0);
-static CURRENT_GL_CONTEXT: AtomicUsize = AtomicUsize::new(0);
 // Each thread draws in a context of its own.
 thread_local!(static CURRENT_GFX_CONTEXT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 static SYSTEM_STATUS_BAR: AtomicUsize = AtomicUsize::new(0);
@@ -176,13 +169,20 @@ pub fn current_graphics_cg_context() -> *mut c_void {
     if gctx == 0 {
         return std::ptr::null_mut();
     }
-    extra()
-        .lock()
-        .unwrap()
-        .gfx_contexts
-        .get(&gctx)
-        .map(|&(cg, _)| cg as *mut c_void)
-        .unwrap_or(std::ptr::null_mut())
+    gfx_cg(gctx as *mut c_void)
+}
+/// What a graphics context draws on, which it keeps.
+fn gfx_cg(gfx: *mut c_void) -> *mut c_void {
+    obuntu_abi_foundation::props::load(gfx, "context") as *mut c_void
+}
+fn new_gfx(cls: *mut c_void, cg: usize, flipped: bool) -> *mut c_void {
+    use obuntu_abi_foundation::props::{store, Kind};
+    let g = obuntu_abi_objc::dispatch::objc_autorelease(class_createInstance(cls as *const ObjcClass, 0));
+    // One of a window that is being drawn is not counted, and is there for as long as that takes.
+    let kind = if obuntu_abi_darwin::counted::kind_of(cg as *const c_void).is_some() { Kind::Strong } else { Kind::Int };
+    store(g, "context", kind, cg as u64);
+    store(g, "flipped", Kind::Int, flipped as u64);
+    g
 }
 
 // --- NSViewController / NSWindowController ---
@@ -395,6 +395,13 @@ extern "C" fn vc_load_view(obj: *mut c_void, _: *const c_char, _: usize, _: usiz
     std::ptr::null_mut()
 }
 
+extern "C" fn vc_load_view_if_needed(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    if !obj.is_null() {
+        let _ = objc_msgSend(obj, intern_sel("view"), 0, 0, 0, 0);
+    }
+    std::ptr::null_mut()
+}
+
 extern "C" fn vc_view(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if obj.is_null() {
         return std::ptr::null_mut();
@@ -467,16 +474,20 @@ extern "C" fn wc_init_window(obj: *mut c_void, _: *const c_char, win: usize, _: 
     if obj.is_null() {
         return std::ptr::null_mut();
     }
-    {
+    retain_objc(win);
+    let old_win = {
         let mut st = extra().lock().unwrap();
         let entry = st.wc_state.entry(obj as usize).or_default();
+        let prev = entry.window;
         entry.window = win;
         entry.window_loaded = win != 0;
         entry.owner = obj as usize;
-    }
+        prev
+    };
     if win != 0 {
         objc_msgSend(win as *mut c_void, intern_sel("setWindowController:"), obj as usize, 0, 0, 0);
     }
+    release_objc(old_win);
     obj
 }
 
@@ -731,10 +742,13 @@ extern "C" fn screen_backing_scale_factor(obj: *mut c_void, _: *const c_char) ->
     display_of(obj).backing_scale() as f64
 }
 /// Cocoa measures up from the bottom-left corner of the main display.
-extern "C" fn screen_frame(obj: *mut c_void, _: *const c_char) -> CGRect {
+pub(crate) fn screen_frame_rect(obj: *mut c_void) -> CGRect {
     let d = display_of(obj);
     let main = main_display();
     CGRect::new(d.x as f64, main.height as f64 - (d.y as f64 + d.height as f64), d.width as f64, d.height as f64)
+}
+extern "C" fn screen_frame(obj: *mut c_void, _: *const c_char) -> CGRect {
+    screen_frame_rect(obj)
 }
 extern "C" fn screen_device_description(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     init_foundation_classes();
@@ -831,140 +845,6 @@ extern "C" fn ws_notif_center(_: *mut c_void, _: *const c_char, _: usize, _: usi
     let cls = objc_getClass(b"NSNotificationCenter\0".as_ptr() as *const c_char);
     if cls.is_null() { std::ptr::null_mut() } else { objc_msgSend(cls as *mut c_void, intern_sel("defaultCenter"), 0, 0, 0, 0) }
 }
-extern "C" fn ws_bool_no(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    std::ptr::null_mut()
-}
-// --- NSAppearance ---
-
-#[repr(C)]
-struct AppleBlock {
-    isa: *const c_void,
-    flags: i32,
-    reserved: i32,
-    invoke: *const c_void,
-}
-
-fn make_appearance(name: &str) -> *mut c_void {
-    let cls = objc_getClass(b"NSAppearance\0".as_ptr() as *const c_char);
-    let inst = class_createInstance(cls, 0);
-    extra().lock().unwrap().appearance_names.insert(inst as usize, name.to_owned());
-    inst
-}
-
-/// Return the process-wide current `NSAppearance` (always non-null).
-pub(crate) fn current_appearance() -> *mut c_void {
-    let existing = CURRENT_APPEARANCE.load(Ordering::Acquire);
-    if existing != 0 {
-        return existing as *mut c_void;
-    }
-    let def = make_appearance("NSAppearanceNameDarkAqua");
-    match CURRENT_APPEARANCE.compare_exchange(0, def as usize, Ordering::AcqRel, Ordering::Acquire) {
-        Ok(_) => def,
-        Err(prev) => prev as *mut c_void,
-    }
-}
-
-extern "C" fn app_appearance_named(_: *mut c_void, _: *const c_char, name: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let s = extract_string(name as *const c_void);
-    make_appearance(if s.is_empty() { "NSAppearanceNameDarkAqua" } else { &s })
-}
-extern "C" fn app_appearance_current(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    current_appearance()
-}
-extern "C" fn app_appearance_set_current(_: *mut c_void, _: *const c_char, ap: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    CURRENT_APPEARANCE.store(ap, Ordering::Release);
-    std::ptr::null_mut()
-}
-extern "C" fn app_appearance_name(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let s = extra().lock().unwrap().appearance_names.get(&(obj as usize)).cloned()
-        .unwrap_or_else(|| "NSAppearanceNameDarkAqua".to_owned());
-    nsstring_from_str(&s)
-}
-extern "C" fn app_appearance_perform_as_current(obj: *mut c_void, _: *const c_char, block: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let prev = CURRENT_APPEARANCE.swap(obj as usize, Ordering::AcqRel);
-    if block >= 0x1000 {
-        let invoke = unsafe { (*(block as *const AppleBlock)).invoke };
-        if (invoke as usize) >= 0x1000 {
-            let f: extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(invoke) };
-            f(block as *mut c_void);
-        }
-    }
-    CURRENT_APPEARANCE.store(prev, Ordering::Release);
-    std::ptr::null_mut()
-}
-extern "C" fn app_appearance_best_match(obj: *mut c_void, _: *const c_char, names: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let my_name = extra()
-        .lock()
-        .unwrap()
-        .appearance_names
-        .get(&(obj as usize))
-        .cloned()
-        .unwrap_or_else(|| "NSAppearanceNameDarkAqua".to_owned());
-    if names != 0 {
-        let arr = names as *mut c_void;
-        let count = objc_msgSend(arr, intern_sel("count"), 0, 0, 0, 0) as usize;
-        let obj_at = intern_sel("objectAtIndex:");
-        let mut first = std::ptr::null_mut();
-        for i in 0..count {
-            let item = objc_msgSend(arr, obj_at, i, 0, 0, 0);
-            if i == 0 {
-                first = item;
-            }
-            if extract_string(item) == my_name {
-                return item;
-            }
-        }
-        if !first.is_null() {
-            return first;
-        }
-    }
-    nsstring_from_str(&my_name)
-}
-
-// --- NSOpenGLContext / NSOpenGLPixelFormat / NSOpenGLView ---
-
-extern "C" fn gl_init_self(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void { obj }
-extern "C" fn gl_current_ctx(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    CURRENT_GL_CONTEXT.load(Ordering::Acquire) as *mut c_void
-}
-extern "C" fn gl_clear_ctx(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    CURRENT_GL_CONTEXT.store(0, Ordering::Release);
-    std::ptr::null_mut()
-}
-extern "C" fn gl_make_current(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    CURRENT_GL_CONTEXT.store(obj as usize, Ordering::Release);
-    std::ptr::null_mut()
-}
-extern "C" fn gl_set_view(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    extra().lock().unwrap().gl_view.insert(obj as usize, v);
-    std::ptr::null_mut()
-}
-extern "C" fn gl_view(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    extra().lock().unwrap().gl_view.get(&(obj as usize)).copied().unwrap_or(0) as *mut c_void
-}
-extern "C" fn gl_pf_vscreens(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    1usize as *mut c_void
-}
-extern "C" fn gl_view_init_pf(obj: *mut c_void, _: *const c_char, pf: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    extra().lock().unwrap().gl_view_pf.insert(obj as usize, pf);
-    obj
-}
-extern "C" fn gl_view_get_ctx(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let st = extra().lock().unwrap();
-    if let Some(&c) = st.gl_view_ctx.get(&(obj as usize)) {
-        return c as *mut c_void;
-    }
-    drop(st);
-    let cls = objc_getClass(b"NSOpenGLContext\0".as_ptr() as *const c_char);
-    let ctx = class_createInstance(cls, 0);
-    extra().lock().unwrap().gl_view_ctx.insert(obj as usize, ctx as usize);
-    ctx
-}
-extern "C" fn gl_view_set_ctx(obj: *mut c_void, _: *const c_char, ctx: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    extra().lock().unwrap().gl_view_ctx.insert(obj as usize, ctx);
-    std::ptr::null_mut()
-}
-
 // --- NSTrackingArea / NSCursor ---
 
 extern "C" fn ta_init(obj: *mut c_void, _: *const c_char, opts: usize, owner: usize, info: usize, _: usize) -> *mut c_void {
@@ -992,9 +872,7 @@ extern "C" fn ta_owner(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _
 // --- NSGraphicsContext ---
 
 extern "C" fn gfx_with_cg(cls: *mut c_void, _: *const c_char, cg: usize, flipped: usize, _: usize, _: usize) -> *mut c_void {
-    let inst = class_createInstance(cls as *const ObjcClass, 0);
-    extra().lock().unwrap().gfx_contexts.insert(inst as usize, (cg, flipped != 0));
-    inst
+    new_gfx(cls, cg, flipped & 0xff != 0)
 }
 extern "C" fn gfx_with_bitmap_rep(cls: *mut c_void, _: *const c_char, rep: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     // Drawing goes straight into the representation's own bitmap.
@@ -1002,23 +880,28 @@ extern "C" fn gfx_with_bitmap_rep(cls: *mut c_void, _: *const c_char, rep: usize
     let row = objc_msgSend(rep as *mut c_void, intern_sel("bytesPerRow"), 0, 0, 0, 0) as usize;
     let (w, h) = crate::image::bitmap_rep_dimensions(rep as *mut c_void);
     let Some(cg) = (unsafe { CGContext::bitmap(data, w, h, row, obuntu_bridge_cg::pixel_format::PixelFormat::RGBA) }) else { return std::ptr::null_mut() };
-    let cg = Box::into_raw(Box::new(cg)) as usize;
-    let inst = class_createInstance(cls as *const ObjcClass, 0);
-    extra().lock().unwrap().gfx_contexts.insert(inst as usize, (cg, false));
-    inst
+    let cg = obuntu_abi_darwin::counted::own(cg);
+    let g = new_gfx(cls, cg as usize, false);
+    obuntu_abi_darwin::sysctl::cf_release(cg);
+    // Its bitmap is what is drawn on.
+    obuntu_abi_foundation::props::store(g, "representation", obuntu_abi_foundation::props::Kind::Strong, rep as u64);
+    g
 }
 extern "C" fn gfx_current(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     CURRENT_GFX_CONTEXT.get() as *mut c_void
 }
 extern "C" fn gfx_set_current(_: *mut c_void, _: *const c_char, ctx: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    CURRENT_GFX_CONTEXT.set(ctx);
+    // The current one is kept while it is that.
+    obuntu_abi_objc::dispatch::objc_retain(ctx as *mut c_void);
+    let before = CURRENT_GFX_CONTEXT.replace(ctx);
+    obuntu_abi_objc::dispatch::objc_autorelease(before as *mut c_void);
     std::ptr::null_mut()
 }
 extern "C" fn gfx_cg_context(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    extra().lock().unwrap().gfx_contexts.get(&(obj as usize)).map(|v| v.0).unwrap_or(0) as *mut c_void
+    gfx_cg(obj)
 }
 extern "C" fn gfx_is_flipped(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    extra().lock().unwrap().gfx_contexts.get(&(obj as usize)).map(|v| v.1 as usize).unwrap_or(0) as *mut c_void
+    obuntu_abi_foundation::props::load(obj, "flipped") as *mut c_void
 }
 extern "C" fn gfx_save_state(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cg = current_graphics_cg_context();
@@ -1080,8 +963,12 @@ extern "C" fn status_item_set_menu(obj: *mut c_void, _: *const c_char, m: usize,
     extra().lock().unwrap().status_items.entry(obj as usize).or_insert((0, 0, -1.0, true)).1 = m;
     std::ptr::null_mut()
 }
+extern "C" fn status_bar_remove_item(_: *mut c_void, _: *const c_char, item: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    extra().lock().unwrap().status_items.remove(&item);
+    std::ptr::null_mut()
+}
 extern "C" fn status_item_visible(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    extra().lock().unwrap().status_items.get(&(obj as usize)).map(|v| v.3 as usize).unwrap_or(1) as *mut c_void
+    extra().lock().unwrap().status_items.get(&(obj as usize)).map(|v| v.3 as usize).unwrap_or(0) as *mut c_void
 }
 extern "C" fn status_item_set_visible(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().status_items.entry(obj as usize).or_insert((0, 0, -1.0, true)).3 = v != 0;
@@ -1115,6 +1002,7 @@ pub fn register_extra_classes(
     add_method(view_controller, "view", vc_view as *const c_void);
     add_method(view_controller, "setView:", vc_set_view as *const c_void);
     add_method(view_controller, "loadView", vc_load_view as *const c_void);
+    add_method(view_controller, "loadViewIfNeeded", vc_load_view_if_needed as *const c_void);
     add_method(view_controller, "viewDidLoad", noop_method as *const c_void);
     add_method(view_controller, "viewWillAppear", noop_method as *const c_void);
     add_method(view_controller, "viewDidAppear", noop_method as *const c_void);
@@ -1202,20 +1090,9 @@ pub fn register_extra_classes(
     let workspace = reg_class("NSWorkspace", ns_obj);
     add_class_method(workspace, "sharedWorkspace", ws_shared as *const c_void);
     add_method(workspace, "notificationCenter", ws_notif_center as *const c_void);
-    add_method(workspace, "accessibilityDisplayShouldIncreaseContrast", ws_bool_no as *const c_void);
-    add_method(workspace, "accessibilityDisplayShouldReduceTransparency", ws_bool_no as *const c_void);
-    add_method(workspace, "accessibilityDisplayShouldInvertColors", ws_bool_no as *const c_void);
-    add_method(workspace, "accessibilityDisplayShouldDifferentiateWithoutColor", ws_bool_no as *const c_void);
-    add_method(workspace, "accessibilityDisplayShouldReduceMotion", ws_bool_no as *const c_void);
 
-    let appearance = reg_class("NSAppearance", ns_obj);
-    add_class_method(appearance, "appearanceNamed:", app_appearance_named as *const c_void);
-    add_class_method(appearance, "currentAppearance", app_appearance_current as *const c_void);
-    add_class_method(appearance, "setCurrentAppearance:", app_appearance_set_current as *const c_void);
-    add_class_method(appearance, "currentDrawingAppearance", app_appearance_current as *const c_void);
-    add_method(appearance, "name", app_appearance_name as *const c_void);
-    add_method(appearance, "performAsCurrentDrawingAppearance:", app_appearance_perform_as_current as *const c_void);
-    add_method(appearance, "bestMatchFromAppearancesWithNames:", app_appearance_best_match as *const c_void);
+    crate::appearance::register();
+    let appearance = objc_getClass(c"NSAppearance".as_ptr());
 
     let panel = reg_class("NSPanel", ns_window);
     use obuntu_abi_foundation::props::{property, Kind};
@@ -1226,29 +1103,9 @@ pub fn register_extra_classes(
     let save_panel = reg_class("NSSavePanel", panel);
     let open_panel = reg_class("NSOpenPanel", save_panel);
 
-    let gl_context = reg_class("NSOpenGLContext", ns_obj);
-    add_class_method(gl_context, "currentContext", gl_current_ctx as *const c_void);
-    add_class_method(gl_context, "clearCurrentContext", gl_clear_ctx as *const c_void);
-    add_method(gl_context, "initWithFormat:shareContext:", gl_init_self as *const c_void);
-    add_method(gl_context, "makeCurrentContext", gl_make_current as *const c_void);
-    add_method(gl_context, "setView:", gl_set_view as *const c_void);
-    add_method(gl_context, "view", gl_view as *const c_void);
-    add_method(gl_context, "update", noop_method as *const c_void);
-    add_method(gl_context, "flushBuffer", noop_method as *const c_void);
-    add_method(gl_context, "setValues:forParameter:", noop_method as *const c_void);
-    add_method(gl_context, "getValues:forParameter:", noop_method as *const c_void);
-
-    let gl_pixel_format = reg_class("NSOpenGLPixelFormat", ns_obj);
-    add_method(gl_pixel_format, "initWithAttributes:", gl_init_self as *const c_void);
-    add_method(gl_pixel_format, "getValues:forAttribute:forVirtualScreen:", noop_method as *const c_void);
-    add_method(gl_pixel_format, "numberOfVirtualScreens", gl_pf_vscreens as *const c_void);
-
+    // `opengl` has what these do.
+    let (gl_pixel_format, gl_context) = crate::opengl::classes();
     let gl_view_cls = reg_class("NSOpenGLView", ns_view);
-    add_method(gl_view_cls, "initWithFrame:pixelFormat:", gl_view_init_pf as *const c_void);
-    add_method(gl_view_cls, "openGLContext", gl_view_get_ctx as *const c_void);
-    add_method(gl_view_cls, "setOpenGLContext:", gl_view_set_ctx as *const c_void);
-    add_method(gl_view_cls, "prepareOpenGL", noop_method as *const c_void);
-    add_method(gl_view_cls, "update", noop_method as *const c_void);
 
     let tracking_area = reg_class("NSTrackingArea", ns_obj);
     add_method(tracking_area, "initWithRect:options:owner:userInfo:", ta_init as *const c_void);
@@ -1282,7 +1139,7 @@ pub fn register_extra_classes(
     let status_bar = reg_class("NSStatusBar", ns_obj);
     add_class_method(status_bar, "systemStatusBar", status_bar_system as *const c_void);
     add_method(status_bar, "statusItemWithLength:", status_bar_new_item as *const c_void);
-    add_method(status_bar, "removeStatusItem:", noop_method as *const c_void);
+    add_method(status_bar, "removeStatusItem:", status_bar_remove_item as *const c_void);
     add_method(status_bar, "thickness", status_bar_thickness as *const c_void);
 
 

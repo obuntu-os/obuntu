@@ -79,7 +79,19 @@ macro_rules! keys {
     };
 }
 
-const KEY_NAMES: &[&str] = &["colorScheme", "controlSize", "appearsActive", "isEnabled", "isSearching", "allowsTightening", "accessibilityReduceMotion", "accessibilityShowButtonShapes", "accessibilityVoiceOverEnabled", "accessibilityReduceTransparency", "font", "foregroundColor", "accentColor", "tintColor", "tint", "lineLimit", "lineSpacing", "minimumScaleFactor", "displayScale", "pixelLength", "defaultMinListRowHeight", "multilineTextAlignment", "truncationMode", "layoutDirection", "dynamicTypeSize", "scenePhase", "controlActiveState", "horizontalSizeClass", "verticalSizeClass", "menuIndicatorVisibility", "textContentType", "openURL", "locale"];
+const KEY_NAMES: &[&str] = &[
+    "colorScheme", "controlSize", "appearsActive", "isEnabled", "isSearching", "allowsTightening",
+    "accessibilityReduceMotion", "accessibilityShowButtonShapes", "accessibilityVoiceOverEnabled",
+    "accessibilityReduceTransparency", "accessibilityDifferentiateWithoutColor",
+    "font", "foregroundColor", "accentColor", "tintColor", "tint",
+    "lineLimit", "lineSpacing", "minimumScaleFactor", "displayScale", "pixelLength",
+    "defaultMinListRowHeight", "multilineTextAlignment", "truncationMode", "layoutDirection",
+    "dynamicTypeSize", "scenePhase", "controlActiveState", "horizontalSizeClass",
+    "verticalSizeClass", "menuIndicatorVisibility", "textContentType", "openURL", "locale",
+    "imageScale", "resetFocus", "undoManager", "sidebarRowSize", "badgeProminence",
+    "contentTransition", "_buttonBorderShape", "colorSchemeContrast", "symbolRenderingMode",
+    "symbolColorRenderingMode", "dismiss",
+];
 
 static KEYS: &[Key] = keys! {
     "colorScheme", "_$s7SwiftUI17EnvironmentValuesV11colorSchemeAA05ColorF0OvpMV", || meta("7SwiftUI11ColorSchemeO"), |d| write::<u8>(d, dark_appearance() as u8);
@@ -92,6 +104,7 @@ static KEYS: &[Key] = keys! {
     "accessibilityShowButtonShapes", "_$s7SwiftUI17EnvironmentValuesV29accessibilityShowButtonShapesSbvpMV", || known("Sb"), |d| write::<u8>(d, 0);
     "accessibilityVoiceOverEnabled", "_$s7SwiftUI17EnvironmentValuesV29accessibilityVoiceOverEnabledSbvpMV", || known("Sb"), |d| write::<u8>(d, 0);
     "accessibilityReduceTransparency", "_$s7SwiftUI17EnvironmentValuesV31accessibilityReduceTransparencySbvpMV", || known("Sb"), |d| write::<u8>(d, 0);
+    "accessibilityDifferentiateWithoutColor", "_$s7SwiftUI17EnvironmentValuesV38accessibilityDifferentiateWithoutColorSbvpMV", || known("Sb"), |d| write::<u8>(d, 0);
     "font", "_$s7SwiftUI17EnvironmentValuesV4fontAA4FontVSgvpMV", || opt_word_type(crate::core_types::FONT), |d| write::<u64>(d, 0);
     "foregroundColor", "_$s7SwiftUI17EnvironmentValuesV15foregroundColorAA0F0VSgvpMV", || opt_word_type(crate::core_types::COLOR), |d| write::<u64>(d, 0);
     "accentColor", "_$s7SwiftUI17EnvironmentValuesV11accentColorAA0F0VSgvpMV", || opt_word_type(crate::core_types::COLOR), |d| write::<u64>(d, 0);
@@ -115,6 +128,17 @@ static KEYS: &[Key] = keys! {
     "textContentType", "_$s7SwiftUI17EnvironmentValuesV15textContentTypeSSSgvpMV", || obuntu_abi_swift::metadata::make_optional_metadata(known("SS") as *const c_void) as usize, |d| write::<[u64; 2]>(d, [0, 0]);
     "openURL", "_$s7SwiftUI17EnvironmentValuesV7openURLAA13OpenURLActionVvpMV", || meta("7SwiftUI13OpenURLActionV"), |d| write::<u64>(d, new_box(OpenUrl) as u64);
     "locale", "_$s7SwiftUI17EnvironmentValuesV6locale10Foundation6LocaleVvpMV", || known("10Foundation6LocaleV"), |d| write::<u64>(d, current_locale());
+    "imageScale", "_$s7SwiftUI17EnvironmentValuesV10imageScaleAA5ImageV0F0OvpMV", || meta("7SwiftUI5ImageV5ScaleO"), |d| write::<u8>(d, 1);
+    "resetFocus", "_$s7SwiftUI17EnvironmentValuesV10resetFocusAA05ResetF6ActionVvpMV", || meta("7SwiftUI16ResetFocusActionV"), |_| {};
+    "undoManager", "_$s7SwiftUI17EnvironmentValuesV11undoManagerSo06NSUndoF0CSgvpMV", object_t, |d| write::<u64>(d, 0);
+    "sidebarRowSize", "_$s7SwiftUI17EnvironmentValuesV14sidebarRowSizeAA07SidebarfG0OvpMV", || meta("7SwiftUI14SidebarRowSizeO"), |d| write::<u8>(d, 1);
+    "badgeProminence", "_$s7SwiftUI17EnvironmentValuesV15badgeProminenceAA05BadgeF0VvpMV", || meta("7SwiftUI15BadgeProminenceV"), |d| write::<u8>(d, 0);
+    "contentTransition", "_$s7SwiftUI17EnvironmentValuesV17contentTransitionAA07ContentF0VvpMV", || meta("7SwiftUI17ContentTransitionV"), |_| {};
+    "_buttonBorderShape", "_$s7SwiftUI17EnvironmentValuesV18_buttonBorderShapeAA06ButtonfG0VvpMV", || meta("7SwiftUI17ButtonBorderShapeV"), |d| write::<u8>(d, 0);
+    "colorSchemeContrast", "_$s7SwiftUI17EnvironmentValuesV19colorSchemeContrastAA05ColorfG0OvpMV", || meta("7SwiftUI19ColorSchemeContrastO"), |d| write::<u8>(d, 0);
+    "symbolRenderingMode", "_$s7SwiftUI17EnvironmentValuesV19symbolRenderingModeAA06SymbolfG0VSgvpMV", || opt_word_type("7SwiftUI19SymbolRenderingModeV"), |d| write::<[u8; 2]>(d, [0, 1]);
+    "symbolColorRenderingMode", "_$s7SwiftUI17EnvironmentValuesVAAE24symbolColorRenderingModeAA06SymbolfgH0VSgvpMV", || opt_word_type("7SwiftUI24SymbolColorRenderingModeV"), |d| write::<[u8; 2]>(d, [0, 1]);
+    "dismiss", "_$s7SwiftUI17EnvironmentValuesV7dismissAA13DismissActionVvpMV", || meta("7SwiftUI13DismissActionV"), |_| {};
 };
 
 /// The action behind `OpenURLAction`.
@@ -144,11 +168,39 @@ fn descriptor_of(index: usize) -> usize {
     descriptors().iter().find(|(_, &i)| i == index).map(|(&d, _)| d).unwrap_or(0)
 }
 
-/// The environment key a `KeyPath<EnvironmentValues, _>` object names: its pattern's first
-/// component is external (header discriminator 0) and points at a property descriptor.
+/// A runtime-boxed key-path stand-in for built-in `EnvironmentValues` keys produced by
+/// frozen modifiers (`foregroundColor`, `font`, `disabled`, `lineLimit`, ...).
+struct BuiltinEnvKey(usize);
+
+/// Returns a cached, valid Swift heap object identifying built-in environment key `name`.
+/// Callers storing it into a Swift struct field must retain it (`crate::swift::retain_object`).
+pub fn builtin_keypath(name: &str) -> usize {
+    static CACHE: OnceLock<std::sync::Mutex<HashMap<&'static str, usize>>> = OnceLock::new();
+    let idx = key_index(name);
+    let canonical = KEYS[idx].name;
+    let mut m = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new())).lock().unwrap();
+    *m.entry(canonical).or_insert_with(|| new_box(BuiltinEnvKey(idx)))
+}
+
+/// Name of built-in environment key `index`.
+pub fn key_name(index: usize) -> &'static str {
+    KEYS.get(index).map(|k| k.name).unwrap_or("")
+}
+
+/// Index of the `\.isEnabled` built-in environment key.
+pub fn is_enabled_key() -> usize {
+    key_index("isEnabled")
+}
+
+/// The environment key a `KeyPath<EnvironmentValues, _>` object names: either a runtime
+/// `BuiltinEnvKey` box or a Swift key path whose pattern's first component is external
+/// (header discriminator 0) and points at a property descriptor.
 pub fn key_of_keypath(kp: usize) -> Option<usize> {
     if kp < 0x1000 {
         return None;
+    }
+    if let Some(b) = crate::boxes::get::<BuiltinEnvKey>(kp) {
+        return Some(b.0);
     }
     let pattern = unsafe { (*(kp as *const obuntu_abi_swift::cast::SwiftKeyPathObject)).pattern } as usize;
     if pattern < 0x1000 {
@@ -235,7 +287,7 @@ pub fn with_transformed_value<R>(kp: usize, value_type: usize, transform: Option
             read_key(key, current.ptr());
             true
         }
-        None => read_computed_keypath(kp, current.ptr()),
+        None => read_keypath(kp, current.ptr(), value_type),
     };
     if !have {
         current.discard();
@@ -260,29 +312,17 @@ pub fn key_value_type(index: usize) -> usize {
     (KEYS[index].value_type)()
 }
 
-/// Reads a key path to an app-defined `EnvironmentValues` property: its pattern's first
-/// component is computed (discriminator 2) and its getter (relative pointer after the
-/// component id) reads the value from an `EnvironmentValues` — which for custom keys calls
-/// back into `subscript(_: K.Type)`.
-fn read_computed_keypath(kp: usize, dst: usize) -> bool {
-    if kp < 0x1000 {
+/// Reads any key path to a value of the environment, from an `EnvironmentValues` that has
+/// what is around now: one to an app's own property, which asks `subscript(_: K.Type)`, or one
+/// that goes on from there and was put together as the app ran.
+fn read_keypath(kp: usize, dst: usize, value_type: usize) -> bool {
+    if kp < 0x1000 || !obuntu_abi_swift::keypath::is_key_path(kp as u64) {
         return false;
     }
-    let pattern = unsafe { (*(kp as *const obuntu_abi_swift::cast::SwiftKeyPathObject)).pattern } as usize;
-    if pattern < 0x1000 {
-        return false;
-    }
-    let header = unsafe { *((pattern + 24) as *const u32) };
-    if (header >> 24) & 0x7f != 2 {
-        return false;
-    }
-    let slot = pattern + 32;
-    let rel = unsafe { std::ptr::read_unaligned(slot as *const i32) };
-    let getter = slot.wrapping_add_signed(rel as isize);
     let env = [current_values()];
-    crate::swift::call(getter, 0, dst, &[env.as_ptr() as u64, 0, 0]);
+    let there = obuntu_abi_swift::keypath::read(kp, env.as_ptr() as usize, false, dst, value_type);
     crate::swift::release_object(env[0]);
-    true
+    there
 }
 
 /// Resolves the `Environment` property at `ptr` (type `meta`) to `.value(current)`.
@@ -301,7 +341,7 @@ pub fn link_environment(ptr: usize, meta_env: usize) {
         }
         None => {
             let mut tmp = Value::init_with(value_type, |_| {});
-            if !read_computed_keypath(kp, tmp.ptr()) {
+            if !read_keypath(kp, tmp.ptr(), value_type) {
                 if crate::trace() {
                     eprintln!("[swiftui] environment key path {kp:#x} names no known environment value");
                 }
@@ -342,7 +382,7 @@ extern "C" fn environment_get(f: &mut SwiftFrame) {
     match key_of_keypath(kp) {
         Some(key) => read_key(key, f.indirect as usize),
         None => {
-            read_computed_keypath(kp, f.indirect as usize);
+            read_keypath(kp, f.indirect as usize, 0);
         }
     }
 }
@@ -443,9 +483,21 @@ enum Lowering {
 
 fn lowering(name: &str) -> Lowering {
     match name {
-        "appearsActive" | "isEnabled" | "isSearching" | "font" | "foregroundColor" | "tintColor" | "accentColor" => Lowering::Direct(1),
+        "appearsActive"
+        | "isEnabled"
+        | "isSearching"
+        | "accessibilityReduceMotion"
+        | "accessibilityDifferentiateWithoutColor"
+        | "multilineTextAlignment"
+        | "menuIndicatorVisibility"
+        | "undoManager"
+        | "font"
+        | "foregroundColor"
+        | "tintColor"
+        | "tint"
+        | "accentColor" => Lowering::Direct(1),
         "textContentType" | "lineLimit" => Lowering::Direct(2),
-        "lineSpacing" | "minimumScaleFactor" | "displayScale" | "pixelLength" => Lowering::Float,
+        "lineSpacing" | "minimumScaleFactor" | "displayScale" | "pixelLength" | "defaultMinListRowHeight" => Lowering::Float,
         _ => Lowering::Indirect,
     }
 }
@@ -604,6 +656,21 @@ builtin_accessors! {
     "layoutDirection": "_$s7SwiftUI17EnvironmentValuesV15layoutDirectionAA06LayoutF0Ovg" => obuntu_sui_ev_ld_get, "_$s7SwiftUI17EnvironmentValuesV15layoutDirectionAA06LayoutF0Ovs" => obuntu_sui_ev_ld_set;
     "scenePhase": "_$s7SwiftUI17EnvironmentValuesV10scenePhaseAA05SceneF0Ovg" => obuntu_sui_ev_sp_get, "_$s7SwiftUI17EnvironmentValuesV10scenePhaseAA05SceneF0Ovs" => obuntu_sui_ev_sp_set;
     "locale": "_$s7SwiftUI17EnvironmentValuesV6locale10Foundation6LocaleVvg" => obuntu_sui_ev_loc_get, "_$s7SwiftUI17EnvironmentValuesV6locale10Foundation6LocaleVvs" => obuntu_sui_ev_loc_set;
+    "menuIndicatorVisibility": "_$s7SwiftUI17EnvironmentValuesV23menuIndicatorVisibilityAA0G0Ovg" => obuntu_sui_ev_miv_get, "_$s7SwiftUI17EnvironmentValuesV23menuIndicatorVisibilityAA0G0Ovs" => obuntu_sui_ev_miv_set;
+    "defaultMinListRowHeight": "_$s7SwiftUI17EnvironmentValuesV23defaultMinListRowHeight12CoreGraphics7CGFloatVvg" => obuntu_sui_ev_dmlrh_get, "_$s7SwiftUI17EnvironmentValuesV23defaultMinListRowHeight12CoreGraphics7CGFloatVvs" => obuntu_sui_ev_dmlrh_set;
+    "accessibilityReduceMotion": "_$s7SwiftUI17EnvironmentValuesV25accessibilityReduceMotionSbvg" => obuntu_sui_ev_arm_get, "_$s7SwiftUI17EnvironmentValuesV25accessibilityReduceMotionSbvs" => obuntu_sui_ev_arm_set;
+    "accessibilityDifferentiateWithoutColor": "_$s7SwiftUI17EnvironmentValuesV38accessibilityDifferentiateWithoutColorSbvg" => obuntu_sui_ev_adwc_get, "_$s7SwiftUI17EnvironmentValuesV38accessibilityDifferentiateWithoutColorSbvs" => obuntu_sui_ev_adwc_set;
+    "imageScale": "_$s7SwiftUI17EnvironmentValuesV10imageScaleAA5ImageV0F0Ovg" => obuntu_sui_ev_isc_get, "_$s7SwiftUI17EnvironmentValuesV10imageScaleAA5ImageV0F0Ovs" => obuntu_sui_ev_isc_set;
+    "resetFocus": "_$s7SwiftUI17EnvironmentValuesV10resetFocusAA05ResetF6ActionVvg" => obuntu_sui_ev_rf_get, "_$s7SwiftUI17EnvironmentValuesV10resetFocusAA05ResetF6ActionVvs" => obuntu_sui_ev_rf_set;
+    "undoManager": "_$s7SwiftUI17EnvironmentValuesV11undoManagerSo06NSUndoF0CSgvg" => obuntu_sui_ev_um_get, "_$s7SwiftUI17EnvironmentValuesV11undoManagerSo06NSUndoF0CSgvs" => obuntu_sui_ev_um_set;
+    "sidebarRowSize": "_$s7SwiftUI17EnvironmentValuesV14sidebarRowSizeAA07SidebarfG0Ovg" => obuntu_sui_ev_srs_get, "_$s7SwiftUI17EnvironmentValuesV14sidebarRowSizeAA07SidebarfG0Ovs" => obuntu_sui_ev_srs_set;
+    "badgeProminence": "_$s7SwiftUI17EnvironmentValuesV15badgeProminenceAA05BadgeF0Vvg" => obuntu_sui_ev_bp_get, "_$s7SwiftUI17EnvironmentValuesV15badgeProminenceAA05BadgeF0Vvs" => obuntu_sui_ev_bp_set;
+    "contentTransition": "_$s7SwiftUI17EnvironmentValuesV17contentTransitionAA07ContentF0Vvg" => obuntu_sui_ev_ct_get, "_$s7SwiftUI17EnvironmentValuesV17contentTransitionAA07ContentF0Vvs" => obuntu_sui_ev_ct_set;
+    "_buttonBorderShape": "_$s7SwiftUI17EnvironmentValuesV18_buttonBorderShapeAA06ButtonfG0Vvg" => obuntu_sui_ev_bbs_get, "_$s7SwiftUI17EnvironmentValuesV18_buttonBorderShapeAA06ButtonfG0Vvs" => obuntu_sui_ev_bbs_set;
+    "colorSchemeContrast": "_$s7SwiftUI17EnvironmentValuesV19colorSchemeContrastAA05ColorfG0Ovg" => obuntu_sui_ev_csc_get, "_$s7SwiftUI17EnvironmentValuesV19colorSchemeContrastAA05ColorfG0Ovs" => obuntu_sui_ev_csc_set;
+    "symbolRenderingMode": "_$s7SwiftUI17EnvironmentValuesV19symbolRenderingModeAA06SymbolfG0VSgvg" => obuntu_sui_ev_srm_get, "_$s7SwiftUI17EnvironmentValuesV19symbolRenderingModeAA06SymbolfG0VSgvs" => obuntu_sui_ev_srm_set;
+    "symbolColorRenderingMode": "_$s7SwiftUI17EnvironmentValuesVAAE24symbolColorRenderingModeAA06SymbolfgH0VSgvg" => obuntu_sui_ev_scrm_get, "_$s7SwiftUI17EnvironmentValuesVAAE24symbolColorRenderingModeAA06SymbolfgH0VSgvs" => obuntu_sui_ev_scrm_set;
+    "dismiss": "_$s7SwiftUI17EnvironmentValuesV7dismissAA13DismissActionVvg" => obuntu_sui_ev_dis_get, "_$s7SwiftUI17EnvironmentValuesV7dismissAA13DismissActionVvs" => obuntu_sui_ev_dis_set;
 }
 
 crate::swift_fns! {

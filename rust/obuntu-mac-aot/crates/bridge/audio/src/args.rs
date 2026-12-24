@@ -4,8 +4,7 @@
 //! System V passes structures over 16 bytes on the stack and returns them through a hidden
 //! first argument; AAPCS64 passes a pointer in the next integer register and returns through
 //! `x8`. Entries declared with [`by_value!`] receive the caller's registers and read their
-//! arguments through [`Args`], which knows both conventions. The arm64 bridge passes plain C
-//! entries integer registers only, so functions with `float`/`double` arguments use this too.
+//! arguments through [`Args`], which knows both conventions.
 
 pub use obuntu_abi_swift::swiftcc::SwiftFrame;
 pub use obuntu_abi_swift::{swift_entry, swift_entry_addr};
@@ -38,6 +37,12 @@ impl<'f> Args<'f> {
     /// structures by reference and has the floating-point registers.
     pub fn method(f: &'f mut SwiftFrame, returns_struct: bool) -> (Self, u64) {
         use obuntu_abi_objc::{dispatch::msg_has_stack_args, selector::is_known_sel};
+        if f.arch == 1 {
+            let mut a = Args::new(f, returns_struct);
+            let this = a.int();
+            a.int(); // the selector
+            return (a, this);
+        }
         // A structure result shifts the receiver and selector by one register. A sender that
         // did not provide for one gets no result rather than a write through its receiver.
         let has_result = returns_struct && !is_known_sel(f.gpr[1] as usize) && is_known_sel(f.gpr[2] as usize);

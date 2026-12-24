@@ -9,6 +9,7 @@ description = "Linux-native CoreGraphics, CoreText, CoreVideo, and QuartzCore (C
 obuntu-abi-darwin = { path = "../../abi/darwin" }
 obuntu-abi-objc = { path = "../../abi/objc" }
 obuntu-abi-foundation = { path = "../../abi/foundation" }
+obuntu-bridge-surface = { path = "../surface" }
 obuntu-bridge-wayland = { path = "../wayland" }
 obuntu-telemetry = { path = "../../core/telemetry" }
 

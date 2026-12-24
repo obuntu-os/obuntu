@@ -10,7 +10,7 @@ use obuntu_abi_foundation::values::{nsnumber_bool, nsnumber_double, nsnumber_int
 use obuntu_abi_objc::blocks::{BlockLiteral, _NSConcreteGlobalBlock, _NSConcreteStackBlock};
 use obuntu_abi_objc::dispatch::objc_msgSend_abi;
 use obuntu_abi_objc::ivar::add_property;
-use obuntu_abi_objc::protocol::{class_addProtocol, objc_getProtocol, protocol_addProtocol, register_named_protocol};
+use obuntu_abi_objc::protocol::{class_addProtocol, objc_getProtocol, protocol_addProtocol, register_named_protocol, ProtocolMethod};
 use obuntu_abi_objc::runtime::{class_addMethod, class_add_class_method, objc_allocateClassPair, objc_registerClassPair, objc_release, objc_retain_count, ObjcClass};
 use obuntu_abi_objc::selector::intern_sel;
 use std::ffi::{c_char, c_void};
@@ -166,7 +166,6 @@ fn register_test_classes() {
     add_property(c, "label".into(), "T@\"NSString\",C,N".into());
     let p = register_named_protocol("TestPointExports");
     protocol_addProtocol(p as *mut _, objc_getProtocol(c"JSExport".as_ptr()));
-    let mut m = unsafe { &*p }.methods.write().unwrap();
     for (sel, types) in [
         ("initWithName:value:", "@32@0:8@\"NSString\"16d24"),
         ("label", "@\"NSString\"16@0:8"),
@@ -178,9 +177,9 @@ fn register_test_classes() {
         ("join:with:", "@32@0:8@\"NSString\"16@\"JSValue\"24"),
         ("join:with:__JS_EXPORT_AS__glue:", "v24@0:8@16"),
     ] {
-        m.insert(intern_sel(sel) as usize, types.into());
+        let (required, instance) = (!sel.contains("__JS_EXPORT_AS__"), sel != "version");
+        unsafe { &*p }.add_method(ProtocolMethod { sel: intern_sel(sel) as usize, types: types.into(), full_types: None, required, instance });
     }
-    drop(m);
     class_addProtocol(c, p);
     define(c"TestPlain", &[]);
 }

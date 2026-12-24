@@ -6,17 +6,17 @@
 //! library's types, whose layout is private to it. The first follow Swift's to the letter,
 //! the second are ours.
 
-mod abi;
+pub(crate) mod abi;
 mod async_let;
 mod clock;
 mod continuation;
 mod executor;
 mod group;
 mod locals;
-mod protocols;
+pub(crate) mod protocols;
 mod sequences;
-mod stream;
-mod task;
+pub(crate) mod stream;
+pub(crate) mod task;
 #[cfg(test)]
 mod tests;
 
@@ -65,7 +65,7 @@ pub fn box_error(ty: u64, p: u64) -> u64 {
 }
 
 /// The integer of a standard type `ty` at `p`.
-fn integer_value(p: u64, ty: u64) -> Option<i128> {
+pub(crate) fn integer_value(p: u64, ty: u64) -> Option<i128> {
     let is = |keys: &[&str]| keys.iter().any(|k| known_type(k) == ty);
     Some(match () {
         _ if is(&["Si", "s5Int64V"]) => rd64(p) as i64 as i128,

@@ -30,6 +30,14 @@ impl Held {
     pub fn new(o: Id) -> Held {
         Held(if o.is_null() { 0 } else { objc_retain(o) as usize })
     }
+    /// Nothing, for places that are there from the start.
+    pub const fn none() -> Held {
+        Held(0)
+    }
+    /// Takes over a reference that the caller has.
+    pub fn owned(o: Id) -> Held {
+        Held(o as usize)
+    }
     pub fn get(&self) -> Id {
         self.0 as Id
     }

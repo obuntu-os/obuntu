@@ -329,7 +329,7 @@ macro_rules! transfers {
                 let $ctx = $f.async_ctx;
                 $e
             }
-            crate::swift_entry!($entry, $body);
+            crate::swift_async_entry!($entry, $body);
         )*
         fn register_transfers(syms: &mut HashMap<&'static str, usize>) {
             $(async_symbol(syms, concat!("_$sSo12NSURLSessionC10FoundationE", $symbol), crate::swift_entry_addr!($entry));)*

@@ -485,6 +485,11 @@ extern "C-unwind" fn ti_set(this: Id, sel: Sel, v: Id) {
         _ => ("title", Kind::Copy),
     };
     props::store(this, key, kind, v as u64);
+    // An item with a view of its own hands its picture on to that.
+    let own = send(this, "view", &[]);
+    if key == "image" && responds(own, "setImage:") {
+        send(own, "setImage:", &[v as usize]);
+    }
     let t = props::load(this, "toolbar") as Id;
     if !t.is_null() {
         redo(t);

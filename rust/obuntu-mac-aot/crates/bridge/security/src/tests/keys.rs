@@ -134,10 +134,10 @@ fn the_c_calls_check_their_arguments() {
     let attributes = dictionary(&[("type", string(EC)), ("kcls", string("0"))]);
     assert!(!key::sec_key_create_with_data(exported, attributes, &mut error).is_null());
     assert!(key::sec_key_create_with_data(exported, dictionary(&[("type", string(EC))]), &mut error).is_null());
-    assert_eq!(crate::object::cf_error_get_code(error), status::PARAM as isize);
+    assert_eq!(obuntu_abi_darwin::cf_extra::cf_error_get_code(error), status::PARAM as isize);
     assert!(key::sec_key_create_with_data(data(b"short"), attributes, &mut error).is_null());
-    assert_eq!(crate::object::cf_error_get_code(error), status::DECODE as isize);
-    assert!(text(crate::object::cf_error_copy_description(error)).contains("not a key"));
+    assert_eq!(obuntu_abi_darwin::cf_extra::cf_error_get_code(error), status::DECODE as isize);
+    assert!(text(obuntu_abi_darwin::cf_extra::cf_error_copy_description(error)).contains("not a key"));
 
     let described = key::sec_key_copy_attributes(public);
     assert_eq!(cf::read_number(cf::get(described, "bsiz")), Some(256));
@@ -154,5 +154,5 @@ fn the_c_calls_check_their_arguments() {
     assert!(key::sec_key_create_random_key(parameters(EC, 123), &mut error).is_null());
     let enclave = dictionary(&[("type", string(EC)), ("bsiz", number(256)), ("tkid", string("com.apple.setoken"))]);
     assert!(key::sec_key_create_random_key(enclave, &mut error).is_null());
-    assert_eq!(crate::object::cf_error_get_code(error), status::UNIMPLEMENTED as isize);
+    assert_eq!(obuntu_abi_darwin::cf_extra::cf_error_get_code(error), status::UNIMPLEMENTED as isize);
 }

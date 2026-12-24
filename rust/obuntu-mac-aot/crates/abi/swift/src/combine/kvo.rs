@@ -291,9 +291,42 @@ extern "C" fn body_change_value<const FIELD: usize>(f: &mut SwiftFrame) {
 crate::swift_entry!(obuntu_aot_comb_kvo_new_value, body_change_value::<1>);
 crate::swift_entry!(obuntu_aot_comb_kvo_old_value, body_change_value::<2>);
 
+// willChangeValue(for:) / didChangeValue(for:): self = &object, arg0 = owned key path
+extern "C" fn body_kvo_change<const DID: bool>(f: &mut SwiftFrame) {
+    let object = rd64(f.self_);
+    let kp = f.arg(0);
+    if object >= 0x1000 && kp >= 0x1000 {
+        if let Some(key) = keypath::kvc_string(kp) {
+            let ns_key = nsstring_from_str(&key) as u64;
+            let sel = if DID { "didChangeValueForKey:" } else { "willChangeValueForKey:" };
+            message(object, sel, [ns_key, 0, 0, 0]);
+            release(ns_key);
+        }
+    }
+    if kp >= 0x1000 {
+        release(kp);
+    }
+}
+crate::swift_entry!(obuntu_aot_comb_kvo_will_change, body_kvo_change::<false>);
+crate::swift_entry!(obuntu_aot_comb_kvo_did_change, body_kvo_change::<true>);
+
+static NSOBJECT_KVCO_WP: [usize; 1] = [0];
+
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     let publisher = crate::swift_entry_addr!(obuntu_aot_comb_kvo_publisher);
     syms.extend([
+        (
+            "_$s10Foundation27_KeyValueCodingAndObservingPAAE010willChangeC03forys0B4PathCyxqd__Gn_tlF",
+            crate::swift_entry_addr!(obuntu_aot_comb_kvo_will_change),
+        ),
+        (
+            "_$s10Foundation27_KeyValueCodingAndObservingPAAE09didChangeC03forys0B4PathCyxqd__Gn_tlF",
+            crate::swift_entry_addr!(obuntu_aot_comb_kvo_did_change),
+        ),
+        (
+            "_$sSo8NSObjectC10Foundation27_KeyValueCodingAndObservingACWP",
+            NSOBJECT_KVCO_WP.as_ptr() as usize,
+        ),
         (
             "_$s10Foundation37_KeyValueCodingAndObservingPublishingPAASo8NSObjectCRbzrlE9publisher3for7optionsAeAE0bcF9PublisherVy_xqd__Gs0B4PathCyxqd__G_So05NSKeycF7OptionsVtlF",
             publisher,

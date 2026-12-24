@@ -10,7 +10,7 @@
 //! properties here: their values live in a holder object attached as an associated
 //! object, which the runtime releases when the owner deallocates.
 
-use crate::payload::{override_method as add_method, payload_init_if_null};
+use crate::payload::payload_init_if_null;
 use obuntu_abi_objc::dispatch::{objc_release, objc_retain};
 use obuntu_abi_objc::runtime::{objc_msgSend, ObjcClass};
 use obuntu_abi_objc::selector::{intern_sel, sel_getName};
@@ -262,12 +262,19 @@ pub fn property(cls: *mut ObjcClass, key: &'static str, kind: Kind, getter: Opti
     }
     let _ = intern_sel(&getter);
     if kind == Kind::Real {
-        add_method(cls, &getter, get_real as *const c_void);
-        add_method(cls, &setter, set_real as *const c_void);
+        typed(cls, &getter, get_real as *const c_void, c"d16@0:8");
+        typed(cls, &setter, set_real as *const c_void, c"v24@0:8d16");
     } else {
-        add_method(cls, &getter, get_obj as *const c_void);
-        add_method(cls, &setter, set_val as *const c_void);
+        // Whether a whole number stands for yes or no is not known here.
+        let types = if kind == Kind::Int { (c"", c"") } else { (c"@16@0:8", c"v24@0:8@16") };
+        typed(cls, &getter, get_obj as *const c_void, types.0);
+        typed(cls, &setter, set_val as *const c_void, types.1);
     }
+}
+
+fn typed(cls: *mut ObjcClass, sel: &str, f: *const c_void, types: &'static CStr) {
+    let types = if types.is_empty() { std::ptr::null() } else { types.as_ptr() };
+    obuntu_abi_objc::runtime::class_replaceMethod(cls, intern_sel(sel), f, types);
 }
 
 /// Declares several properties of one kind with no custom getter and zero default.

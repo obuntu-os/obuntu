@@ -160,18 +160,25 @@ impl MetalDeviceHandle {
     }
 
     pub fn new_buffer(&self, length: usize) -> MTLBuffer {
-        let len = length.max(16);
-        if let Some(ref vk) = self.vulkan {
-            if let Ok(alloc) = vk.create_buffer(len as u64) {
-                return MTLBuffer {
-                    length: len,
-                    vk_ctx: Some(vk.clone()),
-                    vk_alloc: Some(alloc),
-                    fallback_ram: Vec::new(),
-                };
+        let room = length.max(16);
+        let of = |vk_ctx, vk_alloc, fallback_ram| MTLBuffer { length, vk_ctx, vk_alloc, fallback_ram, lent: None };
+        match self.vulkan.as_ref().and_then(|vk| Some((vk, vk.create_buffer(room as u64).ok()?))) {
+            Some((vk, alloc)) => {
+                // As on a Mac, an app's new buffer is all zeros.
+                if alloc.used {
+                    unsafe { std::ptr::write_bytes(alloc.mapped, 0, alloc.size as usize) };
+                }
+                of(Some(vk.clone()), Some(alloc), Vec::new())
             }
+            None => of(None, None, vec![0u8; room]),
         }
-        MTLBuffer { length: len, vk_ctx: None, vk_alloc: None, fallback_ram: vec![0u8; len] }
+    }
+
+    /// A buffer that is the app's own memory, which starts on a page.
+    pub fn buffer_over(&self, bytes: *mut c_void, length: usize) -> Result<MTLBuffer, String> {
+        let vk = self.vulkan.as_ref().ok_or("there is no GPU")?;
+        let alloc = vk.buffer_over(bytes, length.next_multiple_of(crate::host_memory::PAGE) as u64)?;
+        Ok(MTLBuffer { length, vk_ctx: Some(vk.clone()), vk_alloc: Some(alloc), fallback_ram: Vec::new(), lent: None })
     }
 
     pub fn new_texture_2d(&self, width: u32, height: u32, pixel_format: u32) -> MTLTexture {
@@ -222,6 +229,8 @@ pub struct MTLBuffer {
     vk_ctx: Option<Arc<VulkanContext>>,
     vk_alloc: Option<VulkanBufferAlloc>,
     fallback_ram: Vec<u8>,
+    /// The app's memory it was made over. Goes last: the GPU has let go of it by then.
+    pub lent: Option<crate::host_memory::Lent>,
 }
 
 impl MTLBuffer {
@@ -238,7 +247,9 @@ impl MTLBuffer {
     }
 
     pub fn contents(&mut self) -> *mut u8 {
-        if let Some(ref alloc) = self.vk_alloc {
+        if let Some(ref lent) = self.lent {
+            lent.at
+        } else if let Some(ref alloc) = self.vk_alloc {
             alloc.mapped
         } else {
             self.fallback_ram.as_mut_ptr()
@@ -248,7 +259,7 @@ impl MTLBuffer {
 
 impl Drop for MTLBuffer {
     fn drop(&mut self) {
-        if let (Some(ctx), Some(alloc)) = (&self.vk_ctx, &self.vk_alloc) {
+        if let (Some(ctx), Some(alloc)) = (&self.vk_ctx, self.vk_alloc.take()) {
             ctx.destroy_buffer(alloc);
         }
     }

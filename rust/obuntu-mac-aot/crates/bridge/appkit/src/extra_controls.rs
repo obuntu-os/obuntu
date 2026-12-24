@@ -20,7 +20,6 @@ struct ControlExtraState {
     items: HashMap<usize, Vec<String>>,
     segment_count: HashMap<usize, isize>,
     bool_flag: HashMap<usize, bool>,
-    int_prop: HashMap<usize, isize>,
     image_view_image: HashMap<usize, usize>,
     image_view_scaling: HashMap<usize, isize>,
     image_view_alignment: HashMap<usize, isize>,
@@ -121,13 +120,6 @@ extern "C" fn set_bool_flag(obj: *mut c_void, _: *const c_char, f: usize, _: usi
 extern "C" fn get_bool_flag(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     ctrl_state().lock().unwrap().bool_flag.get(&(obj as usize)).copied().unwrap_or(false) as usize as *mut c_void
 }
-extern "C" fn set_int_prop(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    ctrl_state().lock().unwrap().int_prop.insert(obj as usize, v as isize);
-    std::ptr::null_mut()
-}
-extern "C" fn get_int_prop(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    ctrl_state().lock().unwrap().int_prop.get(&(obj as usize)).copied().unwrap_or(0) as usize as *mut c_void
-}
 extern "C" fn imageview_with_image(cls: *mut c_void, _: *const c_char, img: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let inst = class_createInstance(cls as *const ObjcClass, 0);
     ctrl_state().lock().unwrap().image_view_image.insert(inst as usize, img);
@@ -174,10 +166,6 @@ pub fn register_extra_control_classes(
     add_method(collection_view, "reloadData", ctrl_noop as *const c_void);
 
     let visual_effect = reg_class("NSVisualEffectView", ns_view);
-    add_method(visual_effect, "setMaterial:", set_int_prop as *const c_void);
-    add_method(visual_effect, "material", get_int_prop as *const c_void);
-    add_method(visual_effect, "setBlendingMode:", ctrl_noop as *const c_void);
-    add_method(visual_effect, "setState:", ctrl_noop as *const c_void);
 
     let split_view = reg_class("NSSplitView", ns_view);
 

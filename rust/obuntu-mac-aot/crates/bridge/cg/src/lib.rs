@@ -2,6 +2,10 @@
 //! via FreeType+HarfBuzz), CoreVideo (`CVDisplayLink`/`CVPixelBuffer`/`CADisplayLink`),
 //! and QuartzCore (`CATransform3D`, CoreAnimation physics, `CALayer` hierarchy) bridge crate.
 
+mod display_modes;
+pub mod drawing_more;
+pub mod event_taps;
+pub mod patterns;
 pub mod ca_animation;
 pub mod ca_context;
 pub mod ca_layers;
@@ -20,7 +24,11 @@ pub mod glyphs;
 pub mod input_state;
 pub mod pixel_format;
 pub mod raster;
+mod counting;
 pub mod ct_font;
+pub mod frames;
+mod ct_more;
+pub mod font_catalog;
 pub mod cv_display;
 pub mod image_decode;
 pub mod layer;
@@ -42,11 +50,12 @@ pub use ca_context::{any_remote_ca_context_updated, publish_all_ca_contexts};
 pub use ca_layers::{
     composite_objc_layer, fit_view_layer, init_quartzcore_classes, take_layer_tree_dirty, QuartzCoreClasses,
 };
+pub use ca_layers::{layer_is_opaque, layer_tree_changed};
 pub use ca_transform::{CATransform3D, CATransform3DIdentity};
 pub use cg_path::{CGPath, CGPathElement};
 pub use context::{CGAffineTransform, CGColor, CGColorSpace, CGContext, CGImage, CGPoint, CGRect, CGSize};
 pub use cv_display::{
-    make_display_link_for_target, CAFrameRateRange, CVDisplayLink, CVPixelBuffer, CVReturn,
+    make_display_link_for_target, CAFrameRateRange, CVDisplayLink, CVReturn,
     CVTimeStamp,
 };
 pub use layer::{CALayer, CAMetalDrawable, CAMetalLayer};
@@ -69,7 +78,7 @@ pub extern "C" fn cg_bitmap_context_create(
     match ctx {
         Some(mut ctx) => {
             ctx.bitmap_info = bitmap_info;
-            Box::into_raw(Box::new(ctx)) as *mut c_void
+            obuntu_abi_darwin::counted::own(ctx)
         }
         None => {
             eprintln!("[obuntu-mac-aot] CGBitmapContextCreate: unsupported format: {bits_per_component} bits, {components} components, {bytes_per_row} bytes per row, info {bitmap_info:#x}");
@@ -98,7 +107,7 @@ pub extern "C" fn cg_bitmap_context_get_bytes_per_row(ctx: *const c_void) -> usi
 pub extern "C" fn cg_bitmap_context_create_image(ctx: *const c_void) -> *mut c_void {
     if ctx.is_null() { return std::ptr::null_mut(); }
     let img = unsafe { (*(ctx as *const CGContext)).to_image() };
-    Box::into_raw(Box::new(img)) as *mut c_void
+    obuntu_abi_darwin::counted::own(img)
 }
 
 pub extern "C" fn cg_context_set_rgb_fill_color(ctx: *mut c_void, r: f64, g: f64, b: f64, a: f64) {
@@ -126,7 +135,10 @@ pub extern "C" fn cg_context_fill_rect(ctx: *mut c_void, rect: CGRect) {
 }
 
 pub extern "C" fn cg_context_stroke_rect(ctx: *mut c_void, rect: CGRect) {
-    if !ctx.is_null() { unsafe { (*(ctx as *mut CGContext)).stroke_rect(rect); } }
+    if !ctx.is_null() {
+        let width = unsafe { (*(ctx as *mut CGContext)).gstate.line_width };
+        drawing_more::stroke_rect_with(ctx, rect, width);
+    }
 }
 
 pub extern "C" fn cg_context_clear_rect(ctx: *mut c_void, rect: CGRect) {
@@ -164,22 +176,26 @@ pub extern "C" fn cg_context_flush(_ctx: *mut c_void) {
 }
 
 pub extern "C" fn cg_context_release(ctx: *mut c_void) {
-    if !ctx.is_null() { drop(unsafe { Box::from_raw(ctx as *mut CGContext) }); }
+    if !ctx.is_null() && !patterns::had_more_uses(ctx) {
+        obuntu_abi_darwin::counted::leave(ctx);
+        drop(unsafe { Box::from_raw(ctx as *mut CGContext) });
+    }
 }
 
 pub extern "C" fn cg_color_space_create_device_rgb() -> *mut c_void {
-    Box::into_raw(Box::new(CGColorSpace { name: "kCGColorSpaceDeviceRGB".into(), components: 3 })) as *mut c_void
+    obuntu_abi_darwin::counted::own(CGColorSpace { name: "kCGColorSpaceDeviceRGB".into(), components: 3 })
 }
 
 pub extern "C" fn cg_color_space_release(space: *mut c_void) {
     if cg_drawing::should_drop_ptr(space) {
         cg_colorspace::remove_custom_icc(space as usize);
+        obuntu_abi_darwin::counted::leave(space);
         drop(unsafe { Box::from_raw(space as *mut CGColorSpace) });
     }
 }
 
 pub extern "C" fn cg_color_create_generic_rgb(r: f64, g: f64, b: f64, a: f64) -> *mut c_void {
-    Box::into_raw(Box::new(CGColor { r: r as f32, g: g as f32, b: b as f32, a: a as f32 })) as *mut c_void
+    obuntu_abi_darwin::counted::own(CGColor { r: r as f32, g: g as f32, b: b as f32, a: a as f32 })
 }
 
 pub extern "C" fn cg_color_get_alpha(color: *const c_void) -> f64 {
@@ -196,6 +212,7 @@ pub extern "C" fn cg_color_get_num_components(color: *const c_void) -> usize {
 
 pub extern "C" fn cg_color_release(color: *mut c_void) {
     if cg_drawing::should_drop_ptr(color) {
+        obuntu_abi_darwin::counted::leave(color);
         drop(unsafe { Box::from_raw(color as *mut CGColor) });
     }
 }
@@ -210,11 +227,13 @@ pub extern "C" fn cg_image_get_height(img: *const c_void) -> usize {
 
 pub extern "C" fn cg_image_release(img: *mut c_void) {
     if cg_drawing::should_drop_ptr(img) {
+        obuntu_abi_darwin::counted::leave(img);
         drop(unsafe { Box::from_raw(img as *mut CGImage) });
     }
 }
 
-use obuntu_bridge_wayland::{displays, main_display, Display};
+pub use obuntu_bridge_wayland::displays;
+use obuntu_bridge_wayland::{main_display, Display};
 
 pub extern "C" fn cg_main_display_id() -> u32 {
     main_display().id
@@ -264,7 +283,7 @@ pub struct DisplayMode {
 
 pub extern "C" fn cg_display_copy_mode(id: u32) -> *mut c_void {
     let Some(display) = display(id) else { return std::ptr::null_mut() };
-    Box::into_raw(Box::new(DisplayMode { references: 1.into(), display })) as *mut c_void
+    obuntu_abi_darwin::counted::own(DisplayMode { references: 1.into(), display })
 }
 fn mode<T: Default>(m: *const c_void, get: impl FnOnce(&Display) -> T) -> T {
     if m.is_null() { T::default() } else { get(unsafe { &(*(m as *const DisplayMode)).display }) }
@@ -274,6 +293,10 @@ pub extern "C" fn cg_display_mode_height(m: *const c_void) -> usize { mode(m, |d
 pub extern "C" fn cg_display_mode_pixel_width(m: *const c_void) -> usize { mode(m, |d| (d.width * d.backing_scale()) as usize) }
 pub extern "C" fn cg_display_mode_pixel_height(m: *const c_void) -> usize { mode(m, |d| (d.height * d.backing_scale()) as usize) }
 pub extern "C" fn cg_display_mode_refresh(m: *const c_void) -> f64 { mode(m, |d| d.refresh_hz) }
+/// Eight bits each of red, green and blue in 32, as every display here is drawn to.
+pub extern "C" fn cg_display_mode_encoding(m: *const c_void) -> *mut c_void {
+    if m.is_null() { std::ptr::null_mut() } else { obuntu_abi_darwin::cf_extra::new_cf_string_from_str("--------RRRRRRRRGGGGGGGGBBBBBBBB") }
+}
 pub extern "C" fn cg_display_mode_retain(m: *mut c_void) -> *mut c_void {
     if !m.is_null() {
         unsafe { (*(m as *const DisplayMode)).references.fetch_add(1, std::sync::atomic::Ordering::Relaxed) };
@@ -282,6 +305,7 @@ pub extern "C" fn cg_display_mode_retain(m: *mut c_void) -> *mut c_void {
 }
 pub extern "C" fn cg_display_mode_release(m: *mut c_void) {
     if !m.is_null() && unsafe { (*(m as *const DisplayMode)).references.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) } == 1 {
+        obuntu_abi_darwin::counted::leave(m);
         drop(unsafe { Box::from_raw(m as *mut DisplayMode) });
     }
 }
@@ -307,57 +331,25 @@ pub extern "C" fn cg_display_one(_d: u32) -> u32 { 1 }
 pub extern "C" fn cg_display_zero(_d: u32) -> u32 { 0 }
 pub extern "C" fn cg_display_rotation(_d: u32) -> f64 { 0.0 }
 pub extern "C" fn cg_display_copy_colorspace(_d: u32) -> *mut c_void {
-    Box::into_raw(Box::new(CGColorSpace { name: "kCGColorSpaceSRGB".into(), components: 3 })) as *mut c_void
+    obuntu_abi_darwin::counted::own(CGColorSpace { name: "kCGColorSpaceSRGB".into(), components: 3 })
 }
 pub extern "C" fn cg_display_reconfig_noop(_cb: *const c_void, _user: *mut c_void) -> i32 { 0 }
-pub extern "C" fn cg_session_copy_dict() -> *mut c_void { std::ptr::null_mut() }
 pub extern "C" fn cg_color_space_create_with_name(name: *const c_void) -> *mut c_void {
     cg_colorspace::cg_color_space_create_with_name(name)
 }
-pub extern "C" fn cg_null_1(_a: *const c_void) -> *mut c_void { std::ptr::null_mut() }
+/// `CGDisplayModeCopyPixelEncoding`: 32 bits, as every display is told of here.
+pub extern "C" fn cg_display_mode_copy_pixel_encoding(_mode: *const c_void) -> *mut c_void {
+    obuntu_abi_foundation::strings::nsstring_from_str("--------RRRRRRRRGGGGGGGGBBBBBBBB")
+}
 pub extern "C" fn cg_color_space_model_rgb(space: *const c_void) -> i32 {
     cg_colorspace::cg_color_space_get_model(space)
 }
 
 // --- CoreText C ABI exports ---
 
-pub extern "C" fn ct_font_manager_copy_available_families() -> *mut c_void {
-    let arr = obuntu_abi_darwin::cf::cf_array_create_mutable(
-        std::ptr::null(),
-        0,
-        &obuntu_abi_darwin::cf_extra::K_CF_TYPE_ARRAY_CALLBACKS as *const _ as *const c_void,
-    );
-    let families = [
-        b"Helvetica\0".as_slice(),
-        b"Helvetica Neue\0".as_slice(),
-        b"Arial\0".as_slice(),
-        b"SF Pro\0".as_slice(),
-        b"DejaVu Sans\0".as_slice(),
-        b"Liberation Sans\0".as_slice(),
-        b"Ubuntu\0".as_slice(),
-        b"Menlo\0".as_slice(),
-        b"Courier New\0".as_slice(),
-        b"Times New Roman\0".as_slice(),
-    ];
-    for f in families {
-        let s = obuntu_abi_darwin::sysctl::cf_string_create_with_cstr(
-            std::ptr::null(),
-            f.as_ptr() as *const c_char,
-            0x0800_0100,
-        );
-        obuntu_abi_darwin::cf::cf_array_append_value(arr, s);
-    }
-    arr
-}
-
-pub extern "C" fn ct_font_manager_register_ok(_a: *const c_void, _b: u32, _err: *mut *mut c_void) -> bool {
-    if !_err.is_null() { unsafe { *_err = std::ptr::null_mut(); } }
-    true
-}
-
 pub extern "C" fn ct_font_create_ui(_ui_type: u32, size: f64, _lang: *const c_void) -> *mut c_void {
     let s = if size > 0.0 { size } else { 13.0 };
-    Box::into_raw(Box::new(CTFont::new("SF Pro", s))) as *mut c_void
+    obuntu_abi_darwin::counted::own(CTFont::new("SF Pro", s))
 }
 
 fn objc_font_size(font: *const c_void) -> Option<f64> {
@@ -422,7 +414,7 @@ pub extern "C" fn ct_font_metric(font: *const c_void) -> f64 {
 }
 
 pub extern "C" fn ct_font_collection_create(_opts: *const c_void) -> *mut c_void {
-    Box::into_raw(Box::new(CTFont::new("Helvetica", 14.0))) as *mut c_void
+    obuntu_abi_darwin::counted::own(CTFont::new("Helvetica", 14.0))
 }
 
 pub extern "C" fn ct_font_collection_copy_descriptors(_col: *const c_void) -> *mut c_void {
@@ -434,7 +426,7 @@ pub extern "C" fn ct_font_collection_copy_descriptors(_col: *const c_void) -> *m
 }
 
 pub extern "C" fn ct_font_descriptor_create(_a: *const c_void, _b: f64) -> *mut c_void {
-    Box::into_raw(Box::new(CTFont::new("Helvetica", 14.0))) as *mut c_void
+    obuntu_abi_darwin::counted::own(CTFont::new("Helvetica", 14.0))
 }
 
 pub extern "C" fn ct_font_descriptor_copy_attr(_desc: *const c_void, _attr: *const c_void) -> *mut c_void {
@@ -452,7 +444,7 @@ pub extern "C" fn ct_font_descriptor_copy_attrs(_desc: *const c_void) -> *mut c_
 
 pub extern "C" fn ct_font_create_with_descriptor(_desc: *const c_void, size: f64, _mat: *const c_void) -> *mut c_void {
     let s = if size > 0.0 { size } else { 14.0 };
-    Box::into_raw(Box::new(CTFont::new("Helvetica", s))) as *mut c_void
+    obuntu_abi_darwin::counted::own(CTFont::new("Helvetica", s))
 }
 
 pub extern "C" fn ct_font_zero_u32(_font: *const c_void) -> u32 { 0 }
@@ -478,7 +470,7 @@ pub extern "C" fn ct_font_create_with_name(name: *const c_char, size: f64, _matr
     } else {
         unsafe { CStr::from_ptr(name).to_string_lossy().into_owned() }
     };
-    Box::into_raw(Box::new(CTFont::new(&family, size))) as *mut c_void
+    obuntu_abi_darwin::counted::own(CTFont::new(&family, size))
 }
 
 pub extern "C" fn ct_font_get_size(font: *const c_void) -> f64 {
@@ -492,7 +484,36 @@ pub extern "C" fn ct_font_get_size(font: *const c_void) -> f64 {
     }
 }
 
+pub extern "C" fn core_display_create_info_dictionary(_display_id: u32) -> *mut c_void {
+    use obuntu_abi_darwin::cf::{cf_dict_create_mutable, cf_dict_set_value, cf_number_create};
+    use obuntu_abi_darwin::sysctl::cf_string_create_with_cstr;
+    let dict = cf_dict_create_mutable(std::ptr::null(), 8, std::ptr::null(), std::ptr::null());
+    let vendor_v: i32 = 1;
+    let prod_v: i32 = 1;
+    let serial_v: i32 = 1;
+    let k_vendor = cf_string_create_with_cstr(std::ptr::null(), c"DisplayVendorID".as_ptr(), 0x0800_0100);
+    let k_prod = cf_string_create_with_cstr(std::ptr::null(), c"DisplayProductID".as_ptr(), 0x0800_0100);
+    let k_serial = cf_string_create_with_cstr(std::ptr::null(), c"DisplaySerialNumber".as_ptr(), 0x0800_0100);
+    let k_names = cf_string_create_with_cstr(std::ptr::null(), c"DisplayProductName".as_ptr(), 0x0800_0100);
+    let n_vendor = cf_number_create(std::ptr::null(), 3, &vendor_v as *const i32 as *const c_void);
+    let n_prod = cf_number_create(std::ptr::null(), 3, &prod_v as *const i32 as *const c_void);
+    let n_serial = cf_number_create(std::ptr::null(), 3, &serial_v as *const i32 as *const c_void);
+    let names = cf_dict_create_mutable(std::ptr::null(), 2, std::ptr::null(), std::ptr::null());
+    let k_en = cf_string_create_with_cstr(std::ptr::null(), c"en_US".as_ptr(), 0x0800_0100);
+    let v_name = cf_string_create_with_cstr(std::ptr::null(), c"Obuntu Display".as_ptr(), 0x0800_0100);
+    cf_dict_set_value(names, k_en, v_name);
+    cf_dict_set_value(dict, k_vendor, n_vendor);
+    cf_dict_set_value(dict, k_prod, n_prod);
+    cf_dict_set_value(dict, k_serial, n_serial);
+    cf_dict_set_value(dict, k_names, names);
+    dict
+}
+
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
+    display_modes::symbols(syms);
+    patterns::symbols(syms);
+    drawing_more::symbols(syms);
+    event_taps::symbols(syms);
     let entries: &[(&'static str, usize)] = &[
         ("_CGBitmapContextCreate", cg_bitmap_context_create as *const () as usize),
         ("_CGBitmapContextGetData", cg_bitmap_context_get_data as *const () as usize),
@@ -564,8 +585,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CGColorSpaceIsWideGamutRGB", cg_colorspace::cg_color_space_is_wide_gamut_rgb as *const () as usize),
         ("_CGColorSpaceGetName", cg_colorspace::cg_color_space_get_name as *const () as usize),
         ("_CGColorSpaceCopyPropertyList", cg_colorspace::cg_color_space_copy_property_list as *const () as usize),
-        ("_CGDisplayModeCopyPixelEncoding", cg_null_1 as *const () as usize),
-        ("_CGWindowListCopyWindowInfo", cg_null_1 as *const () as usize),
+        ("_CGDisplayModeCopyPixelEncoding", cg_display_mode_copy_pixel_encoding as *const () as usize),
         ("_CGDisplayRotation", cg_display_rotation as *const () as usize),
         ("_CGDisplayCopyColorSpace", cg_display_copy_colorspace as *const () as usize),
         ("_CGDisplayRegisterReconfigurationCallback", cg_display_reconfig_noop as *const () as usize),
@@ -574,12 +594,12 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CGDisplayModelNumber", cg_display_one as *const () as usize),
         ("_CGDisplaySerialNumber", cg_display_one as *const () as usize),
         ("_CGDisplayIOServicePort", cg_display_zero as *const () as usize),
+        ("_CoreDisplay_DisplayCreateInfoDictionary", core_display_create_info_dictionary as *const () as usize),
         ("_CGSDefaultConnection", cg_drawing::cgs_main_connection_id as *const () as usize),
         ("__CGSDefaultConnection", cg_drawing::cgs_main_connection_id as *const () as usize),
         ("_CGSDefaultConnectionForThread", cg_drawing::cgs_main_connection_id as *const () as usize),
         ("__CGSDefaultConnectionForThread", cg_drawing::cgs_main_connection_id as *const () as usize),
         ("_CGSMainConnectionID", cg_drawing::cgs_main_connection_id as *const () as usize),
-        ("_CGSessionCopyCurrentDictionary", cg_session_copy_dict as *const () as usize),
         ("_CGColorSpaceCreateWithName", cg_colorspace::cg_color_space_create_with_name as *const () as usize),
         ("_CGColorSpaceCopyICCData", cg_colorspace::cg_color_space_copy_icc_data as *const () as usize),
         ("_CGColorSpaceGetModel", cg_colorspace::cg_color_space_get_model as *const () as usize),
@@ -595,16 +615,6 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_CTFontGetAscent", ct_font_metric as *const () as usize);
     syms.insert("_CTFontGetDescent", ct_font_metric as *const () as usize);
     syms.insert("_CTFontGetLeading", ct_font_metric as *const () as usize);
-    syms.insert("_CTFontManagerCopyAvailableFontFamilyNames", ct_font_manager_copy_available_families as *const () as usize);
-    syms.insert("_CTFontManagerCopyAvailablePostScriptNames", ct_font_manager_copy_available_families as *const () as usize);
-    syms.insert("_CTFontManagerCopyAvailableFontURLs", ct_font_manager_copy_available_families as *const () as usize);
-    syms.insert("_CTFontManagerRegisterFontsForURL", ct_font_manager_register_ok as *const () as usize);
-    syms.insert("_CTFontManagerUnregisterFontsForURL", ct_font_manager_register_ok as *const () as usize);
-    syms.insert("_CTFontManagerRegisterGraphicsFont", ct_font_manager_register_ok as *const () as usize);
-    syms.insert("_CTFontCollectionCreateFromAvailableFonts", ct_font_collection_create as *const () as usize);
-    syms.insert("_CTFontCollectionCreateWithFontDescriptors", ct_font_collection_create as *const () as usize);
-    syms.insert("_CTFontCollectionCreateMatchingFontDescriptors", ct_font_collection_copy_descriptors as *const () as usize);
-    syms.insert("_CTFontCollectionCreateMatchingFontDescriptorsSortedWithCallback", ct_font_collection_copy_descriptors as *const () as usize);
     syms.insert("_CTFontDescriptorCreateWithAttributes", ct_font_descriptor_create as *const () as usize);
     syms.insert("_CTFontDescriptorCreateWithNameAndSize", ct_font_descriptor_create as *const () as usize);
     syms.insert("_CTFontDescriptorCopyAttribute", ct_font_descriptor_copy_attr as *const () as usize);
@@ -636,6 +646,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     cg_colorspace::register_symbols(syms);
     cg_pdf::register_symbols(syms);
     ct_font::register_symbols(syms);
+    ct_more::register(syms);
+    font_catalog::register(syms);
     core_text::register_symbols(syms);
 }
 

@@ -20,6 +20,7 @@ pub const KERN_INVALID_RIGHT: i32 = 17;
 pub const KERN_INVALID_VALUE: i32 = 18;
 /// `<mach/notify.h>` message ids.
 pub const MACH_NOTIFY_NO_SENDERS: i32 = 0o106;
+pub const MACH_NOTIFY_SEND_ONCE: i32 = 0o107;
 pub const MACH_NOTIFY_DEAD_NAME: i32 = 0o110;
 pub const BOOTSTRAP_UNKNOWN_SERVICE: i32 = 1102;
 
@@ -729,6 +730,11 @@ impl BrokerState {
             for p in self.ports.values_mut() {
                 p.dead_name_reqs.retain(|q| q.task_id != task_id);
             }
+            for e in task.names.values() {
+                if e.send_once_refs > 0 {
+                    self.notify_send_once_dropped(e.port_id, e.send_once_refs);
+                }
+            }
             // The exiting task's rights die with it: watched ports get their no-senders and
             // dead-name notifications.
             self.process_notifications(true);
@@ -891,6 +897,34 @@ impl BrokerState {
         }
     }
 
+    /// Bare 24-byte `MACH_NOTIFY_SEND_ONCE` (`msgh_id = 71`) sent when a send-once right is
+    /// destroyed unused or its holding task exits.
+    fn send_once_notification() -> QueuedMsg {
+        let mut b = vec![0u8; 24];
+        wr_u32(&mut b, 0, MACH_MSG_TYPE_MOVE_SEND_ONCE);
+        wr_u32(&mut b, 4, 24);
+        wr_u32(&mut b, 20, MACH_NOTIFY_SEND_ONCE as u32);
+        QueuedMsg {
+            bytes: b,
+            local_reply: None,
+            port_descs: Vec::new(),
+            ool_descs: Vec::new(),
+            ool_port_descs: Vec::new(),
+            sender_pid: 0,
+            sender_uid: 0,
+            sender_gid: 0,
+        }
+    }
+
+    fn notify_send_once_dropped(&mut self, port_id: u64, count: u32) {
+        if count == 0 || !self.has_receiver(port_id) {
+            return;
+        }
+        for _ in 0..count {
+            self.deliver(port_id, Self::send_once_notification());
+        }
+    }
+
     /// Fires due notifications: `MACH_NOTIFY_NO_SENDERS` for watched ports whose last send
     /// right went away, `MACH_NOTIFY_DEAD_NAME` (and dead-port semantics) for ports whose
     /// receive right was destroyed. Repeats until stable, since destroying queued messages
@@ -915,7 +949,30 @@ impl BrokerState {
                         p.no_senders = None;
                         (std::mem::take(&mut p.dead_name_reqs), std::mem::take(&mut p.queue))
                     };
+                    let mut dropped_send_once = Vec::new();
+                    for m in &queue {
+                        if let Some(h) = &m.local_reply {
+                            if h.kind == RightKind::SendOnce {
+                                dropped_send_once.push(h.port_id);
+                            }
+                        }
+                        for (_, h) in &m.port_descs {
+                            if h.kind == RightKind::SendOnce {
+                                dropped_send_once.push(h.port_id);
+                            }
+                        }
+                        for (_, hs) in &m.ool_port_descs {
+                            for h in hs {
+                                if h.kind == RightKind::SendOnce {
+                                    dropped_send_once.push(h.port_id);
+                                }
+                            }
+                        }
+                    }
                     drop(queue);
+                    for pid in dropped_send_once {
+                        self.notify_send_once_dropped(pid, 1);
+                    }
                     for r in reqs {
                         if self.tasks.contains_key(&r.task_id) {
                             self.deliver(r.notify, Self::notification(MACH_NOTIFY_DEAD_NAME, r.name));
@@ -1098,18 +1155,23 @@ impl BrokerState {
         }
                 let name = r.u32().unwrap_or(0);
                 let mut dropped_pid = None;
+                let mut dropped_send_once = None;
                 if let Some(t) = self.tasks.get_mut(&task_id) {
                     if let Some(e) = t.names.get_mut(&name) {
                         if e.send_refs > 0 {
                             e.send_refs -= 1;
                         } else if e.send_once_refs > 0 {
                             e.send_once_refs -= 1;
+                            dropped_send_once = Some(e.port_id);
                         }
                         if !e.recv && e.send_refs == 0 && e.send_once_refs == 0 {
                             dropped_pid = Some(e.port_id);
                             t.names.remove(&name);
                         }
                     }
+                }
+                if let Some(pid) = dropped_send_once {
+                    self.notify_send_once_dropped(pid, 1);
                 }
                 if let Some(pid) = dropped_pid {
                     self.gc_port(pid);
@@ -1150,12 +1212,19 @@ impl BrokerState {
         }
                 let name = r.u32().unwrap_or(0);
                 let mut dropped_pid = None;
+                let mut dropped_send_once = None;
                 if let Some(t) = self.tasks.get_mut(&task_id) {
                     if let Some(old) = t.names.remove(&name) {
+                        if old.send_once_refs > 0 {
+                            dropped_send_once = Some((old.port_id, old.send_once_refs));
+                        }
                         dropped_pid = Some(old.port_id);
                     }
                     t.port_sets.remove(&name);
                     t.remove_member_from_all_sets(name);
+                }
+                if let Some((pid, count)) = dropped_send_once {
+                    self.notify_send_once_dropped(pid, count);
                 }
                 if let Some(pid) = dropped_pid {
                     self.gc_port(pid);
@@ -1188,6 +1257,7 @@ impl BrokerState {
                 let right = r.u32().unwrap_or(0);
                 let delta = r.i32().unwrap_or(0);
                 let mut dropped_pid = None;
+                let mut dropped_send_once = None;
                 if let Some(t) = self.tasks.get_mut(&task_id) {
                     if right == MACH_PORT_RIGHT_PORT_SET && delta < 0 {
                         t.port_sets.remove(&name);
@@ -1197,7 +1267,11 @@ impl BrokerState {
                         } else if right == MACH_PORT_RIGHT_SEND {
                             e.send_refs = (e.send_refs as i64 + delta as i64).max(0) as u32;
                         } else if right == MACH_PORT_RIGHT_SEND_ONCE {
+                            let before = e.send_once_refs;
                             e.send_once_refs = (e.send_once_refs as i64 + delta as i64).max(0) as u32;
+                            if before > e.send_once_refs {
+                                dropped_send_once = Some((e.port_id, before - e.send_once_refs));
+                            }
                         }
                         let removed_recv = right == MACH_PORT_RIGHT_RECEIVE && delta < 0;
                         if !e.recv && e.send_refs == 0 && e.send_once_refs == 0 {
@@ -1208,6 +1282,9 @@ impl BrokerState {
                             t.remove_member_from_all_sets(name);
                         }
                     }
+                }
+                if let Some((pid, count)) = dropped_send_once {
+                    self.notify_send_once_dropped(pid, count);
                 }
                 if let Some(pid) = dropped_pid {
                     self.gc_port(pid);
@@ -2227,7 +2304,7 @@ fn spawn_broker_listener(listen_fd: c_int) {
     });
 }
 
-fn default_runtime_dir() -> PathBuf {
+pub(crate) fn default_runtime_dir() -> PathBuf {
     if let Ok(d) = std::env::var("OBUNTU_MAC_IPC_RUNTIME_DIR") {
         if !d.is_empty() {
             return PathBuf::from(d);
@@ -3194,5 +3271,31 @@ mod notification_tests {
         req.extend_from_slice(&0u32.to_le_bytes());
         let (resp, _) = st.handle_rpc(a, &req, Vec::new());
         assert_eq!(WireR::new(&resp).i32().unwrap(), MACH_SEND_INVALID_DEST);
+    }
+
+    #[test]
+    fn dropped_or_exited_send_once_right_delivers_notify_send_once() {
+        let mut st = BrokerState::new();
+        let (waiter, holder) = (st.create_task(10, 0, 0), st.create_task(11, 0, 0));
+        let (reply, _) = st.create_port();
+        st.tasks.get_mut(&waiter).unwrap().grant(reply, RightKind::Recv);
+
+        // 1. Holder deallocates an unused send-once right -> MACH_NOTIFY_SEND_ONCE (71).
+        let so1 = st.tasks.get_mut(&holder).unwrap().grant(reply, RightKind::SendOnce);
+        let mut req = Vec::new();
+        req.extend_from_slice(&OP_DEALLOC.to_le_bytes());
+        req.extend_from_slice(&so1.to_le_bytes());
+        let (resp, _) = st.handle_rpc(holder, &req, Vec::new());
+        assert_eq!(WireR::new(&resp).i32().unwrap(), KERN_SUCCESS);
+        let m1 = st.ports.get_mut(&reply).unwrap().queue.pop_front().expect("send-once notification");
+        assert_eq!(m1.bytes.len(), 24);
+        assert_eq!(rd_u32(&m1.bytes, 20), Some(MACH_NOTIFY_SEND_ONCE as u32));
+
+        // 2. Holder exits while still holding a send-once right -> MACH_NOTIFY_SEND_ONCE (71).
+        let _so2 = st.tasks.get_mut(&holder).unwrap().grant(reply, RightKind::SendOnce);
+        st.remove_task(holder);
+        let m2 = st.ports.get_mut(&reply).unwrap().queue.pop_front().expect("send-once notification on exit");
+        assert_eq!(m2.bytes.len(), 24);
+        assert_eq!(rd_u32(&m2.bytes, 20), Some(MACH_NOTIFY_SEND_ONCE as u32));
     }
 }

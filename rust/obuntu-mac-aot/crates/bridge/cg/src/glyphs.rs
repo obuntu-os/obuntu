@@ -162,7 +162,8 @@ pub fn draw(ctx: &mut CGContext, font: &Arc<SfntFont>, matrix: CGAffineTransform
             continue;
         }
         ctx.save_gstate();
-        ctx.concat_ctm(ctx.gstate.text_matrix);
+        // The text position is where the matrix moves to.
+        ctx.concat_ctm(CGAffineTransform { tx: ctx.text_x, ty: ctx.text_y, ..ctx.gstate.text_matrix });
         ctx.translate_ctm(p.x, p.y);
         ctx.begin_path();
         crate::cg_path::replay_path_into_context(ctx, &path.transformed(&matrix));

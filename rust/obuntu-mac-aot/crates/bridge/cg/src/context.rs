@@ -144,8 +144,15 @@ impl CGContext {
 
     pub fn save_gstate(&mut self) { self.gstate_stack.push(self.gstate.clone()); }
     pub fn restore_gstate(&mut self) { if let Some(s) = self.gstate_stack.pop() { self.gstate = s; } }
-    pub fn set_rgb_fill_color(&mut self, r: f32, g: f32, b: f32, a: f32) { self.gstate.fill_color = [r, g, b, a]; }
-    pub fn set_rgb_stroke_color(&mut self, r: f32, g: f32, b: f32, a: f32) { self.gstate.stroke_color = [r, g, b, a]; }
+    pub fn set_rgb_fill_color(&mut self, r: f32, g: f32, b: f32, a: f32) {
+        self.gstate.fill_color = [r, g, b, a];
+        self.gstate.fill_parts = crate::drawing_more::Parts::Rgb;
+        self.gstate.fill_pattern = None;
+    }
+    pub fn set_rgb_stroke_color(&mut self, r: f32, g: f32, b: f32, a: f32) {
+        self.gstate.stroke_color = [r, g, b, a];
+        self.gstate.stroke_parts = crate::drawing_more::Parts::Rgb;
+    }
     pub fn set_line_width(&mut self, w: f64) { self.gstate.line_width = w.max(0.0); }
     pub fn set_alpha(&mut self, a: f32) { self.gstate.alpha = a.clamp(0.0, 1.0); }
 
@@ -541,7 +548,7 @@ impl CGContext {
     pub fn fill_rect(&mut self, rect: CGRect) {
         let m = self.device_matrix();
         let upright = m.b.abs() < 1e-9 && m.c.abs() < 1e-9 || m.a.abs() < 1e-9 && m.d.abs() < 1e-9;
-        if !upright || self.gstate.shadow.is_some() {
+        if !upright || self.gstate.shadow.is_some() || self.gstate.fill_pattern.is_some() {
             let kept = std::mem::take(&mut self.path);
             let mut path = crate::cg_path::CGPath::new();
             path.add_rect(None, rect);
@@ -605,6 +612,19 @@ impl CGContext {
     pub fn begin_path(&mut self) { self.path.clear(); }
     pub fn move_to(&mut self, x: f64, y: f64) { self.path.push(PathCmd::MoveTo(x, y)); }
     pub fn add_line_to(&mut self, x: f64, y: f64) { self.path.push(PathCmd::LineTo(x, y)); }
+    /// Where the path has got to; nowhere when there is none.
+    pub(crate) fn current_point(&self) -> Option<(f64, f64)> {
+        let mut start = None;
+        let mut here = None;
+        for c in &self.path {
+            match *c {
+                PathCmd::MoveTo(x, y) => (start, here) = (Some((x, y)), Some((x, y))),
+                PathCmd::LineTo(x, y) => here = Some((x, y)),
+                PathCmd::Close => here = start,
+            }
+        }
+        here
+    }
     pub fn close_path(&mut self) { self.path.push(PathCmd::Close); }
 
     /// How many device pixels one unit is.
@@ -672,6 +692,10 @@ impl CGContext {
     pub fn fill_path_with_rule(&mut self, rule: FillRule) {
         let path = self.take_device_path();
         let color = self.gstate.fill_color;
+        if let Some(tile) = self.gstate.fill_pattern.clone() {
+            let (w, h) = (self.width, self.height);
+            return crate::raster::fill(&path, rule, w, h, |x, y, c| self.blend_pixel(x, y, tile.colour(x, y), c * color[3]));
+        }
         self.shadowed(|c| c.fill_polygons(&path, rule, color));
     }
 
@@ -701,6 +725,9 @@ impl CGContext {
         let (cx0, cy0, cx1, cy1) = self.drawable();
         let (x0, y0) = ((low.0.round() as i32).max(cx0), (low.1.round() as i32).max(cy0));
         let (x1, y1) = ((high.0.round().max(low.0.round() + 1.0) as i32).min(cx1), (high.1.round().max(low.1.round() + 1.0) as i32).min(cy1));
+        if self.copy_rows(&from_device, img, (x0, y0, x1, y1)) {
+            return;
+        }
         // How many of the image's pixels one device pixel spans.
         let span = |a: f64, b: f64| a.hypot(b).max(1.0);
         let (sx, sy) = (span(from_device.a, from_device.c), span(from_device.b, from_device.d));
@@ -717,6 +744,45 @@ impl CGContext {
                 }
             }
         });
+    }
+
+    /// Draws an image whose pixels fall exactly on the context's, a row at a time; whether it could.
+    fn copy_rows(&mut self, from_device: &CGAffineTransform, img: &CGImage, (x0, y0, x1, y1): (i32, i32, i32, i32)) -> bool {
+        let is = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        let t = from_device;
+        let g = &self.gstate;
+        if self.format != PixelFormat::RGBA || g.blend_mode != 0 || g.shadow.is_some() || g.clip_mask.is_some() || g.alpha < 0.999 {
+            return false;
+        }
+        if !(is(t.a, 1.0) && is(t.b, 0.0) && is(t.c, 0.0) && is(t.d.abs(), 1.0) && is(t.tx, t.tx.round()) && is(t.ty, t.ty.round())) {
+            return false;
+        }
+        // The pixels inside the clip, which need not lie on whole ones, and inside the image.
+        let clip = g.clip_rect.map(|c| [c.origin.x, c.origin.y, c.origin.x + c.size.width, c.origin.y + c.size.height].map(|v| v.ceil() as i32));
+        let [l, top, r, b] = clip.unwrap_or([0, 0, i32::MAX, i32::MAX]);
+        let shift = t.tx.round() as i32;
+        let (x0, x1) = (x0.max(l).max(-shift), x1.min(r).min(img.width as i32 - shift));
+        let bpr = self.bytes_per_row;
+        for y in y0.max(top)..y1.min(b) {
+            let v = (t.d * (y as f64 + 0.5) + t.ty).floor();
+            if x1 <= x0 || v < 0.0 || v >= img.height as f64 {
+                continue;
+            }
+            let from = &img.rgba[(v as usize * img.width as usize + (x0 + shift) as usize) * 4..][..(x1 - x0) as usize * 4];
+            let at = y as usize * bpr + x0 as usize * 4;
+            if from.chunks_exact(4).all(|p| p[3] == 255) {
+                self.pixels_mut()[at..at + from.len()].copy_from_slice(from);
+                continue;
+            }
+            for (i, p) in from.chunks_exact(4).enumerate() {
+                match p[3] {
+                    0 => {}
+                    255 => self.pixels_mut()[at + i * 4..][..4].copy_from_slice(p),
+                    _ => self.blend_pixel(x0 + i as i32, y, [0, 1, 2, 3].map(|c| p[c] as f32 / 255.0), 1.0),
+                }
+            }
+        }
+        true
     }
 
     /// Blit an 8-bit anti-aliased alpha bitmap (e.g. from FreeType) using current fill color.
@@ -790,6 +856,31 @@ mod drawing_tests {
         c.restore_gstate();
         c.fill_rect(CGRect::new(0.0, 0.0, 4.0, 4.0));
         assert_eq!(at(&c, 2, 2)[3], 255);
+    }
+
+    #[test]
+    fn images_copied_by_the_row_look_like_ones_drawn_by_the_pixel() {
+        let (w, h) = (23u32, 17u32);
+        let rgba: Vec<u8> = (0..w * h).flat_map(|i| [(i * 7) as u8, (i * 13) as u8, (i * 29) as u8, [255, 255, 0, 90, 200][i as usize / 23 % 5]]).collect();
+        let img = CGImage { width: w, height: h, rgba };
+        for (x, y, foot, clip) in [(5.0, 6.0, false, None), (-4.0, -3.0, true, None), (30.0, 28.0, false, None), (3.0, 2.0, true, Some(CGRect::new(4.5, 3.25, 9.5, 8.0)))] {
+            let draw = |by_pixel: bool| {
+                let mut c = CGContext::new(40, 36);
+                c.set_rgb_fill_color(0.2, 0.4, 0.6, 1.0);
+                c.fill_rect(CGRect::new(0.0, 0.0, 40.0, 20.0));
+                if let Some(r) = clip {
+                    c.clip_to_rect(r);
+                }
+                if by_pixel {
+                    c.gstate.clip_mask = Some(vec![255; 40 * 36].into());
+                }
+                c.image(CGRect::new(x, y, w as f64, h as f64), &img, foot);
+                c.pixels().to_vec()
+            };
+            let (fast, slow) = (draw(false), draw(true));
+            let off = fast.iter().zip(&slow).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(off <= Some(1), "at {x},{y}: off by {off:?}");
+        }
     }
 
     #[test]

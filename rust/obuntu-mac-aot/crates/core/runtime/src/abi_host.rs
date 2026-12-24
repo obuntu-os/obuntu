@@ -90,6 +90,11 @@ fn host_libs() -> &'static [usize] {
 pub fn symbol_table() -> &'static HashMap<&'static str, usize> {
     UNIFIED_SYMS.get_or_init(|| {
         let mut syms = HashMap::with_capacity(1024);
+        let (cf_base, cf_ext) = obuntu_abi_darwin::sysctl::cf_isa_addrs();
+        obuntu_abi_objc::runtime::register_cf_isa(cf_base, cf_ext);
+        obuntu_abi_objc::runtime::register_cf_const_str_isa(
+            obuntu_abi_darwin::cf_extra::cf_const_string_isa_addr(),
+        );
         obuntu_abi_darwin::register_symbols(&mut syms);
         obuntu_abi_objc::register_symbols(&mut syms);
         obuntu_abi_foundation::register_symbols(&mut syms);
@@ -103,8 +108,16 @@ pub fn symbol_table() -> &'static HashMap<&'static str, usize> {
         obuntu_bridge_media::register_symbols(&mut syms);
         obuntu_bridge_webkit::register_symbols(&mut syms);
         obuntu_bridge_security::register_symbols(&mut syms);
+        obuntu_bridge_desktop::register_symbols(&mut syms);
+        obuntu_bridge_hid::register_symbols(&mut syms);
+        obuntu_bridge_coreimage::register_symbols(&mut syms);
+        obuntu_bridge_nearby::register_symbols(&mut syms);
+        obuntu_bridge_print::register_symbols(&mut syms);
         obuntu_bridge_swiftui::register_symbols(&mut syms);
         syms.insert("__NSGetExecutablePath", crate::linker::dyld_ns_get_executable_path as *const () as usize);
+        syms.insert("__NSGetMachExecuteHeader", crate::linker::dyld_ns_get_mach_execute_header as *const () as usize);
+        syms.insert("__dyld_is_objc_constant", crate::linker::dyld_is_objc_constant as *const () as usize);
+        syms.insert("_objc_addLoadImageFunc", crate::linker::objc_add_load_image_func as *const () as usize);
         syms.insert("__dyld_image_count", crate::linker::dyld_image_count as *const () as usize);
         syms.insert("__dyld_get_image_name", crate::linker::dyld_get_image_name as *const () as usize);
         syms.insert("__dyld_get_image_header", crate::linker::dyld_get_image_header as *const () as usize);
@@ -113,8 +126,11 @@ pub fn symbol_table() -> &'static HashMap<&'static str, usize> {
         syms.insert("__dyld_register_func_for_remove_image", crate::linker::dyld_register_func_for_remove_image as *const () as usize);
         syms.insert("_dlopen", darwin_dlopen as *const () as usize);
         syms.insert("_dlsym", darwin_dlsym as *const () as usize);
+        syms.insert("_CFBundleGetFunctionPointerForName", function_in_bundle as *const () as usize);
+        syms.insert("_CFBundleGetDataPointerForName", function_in_bundle as *const () as usize);
         syms.insert("_dlclose", darwin_dlclose as *const () as usize);
         syms.insert("_dladdr", darwin_dladdr as *const () as usize);
+        obuntu_abi_darwin::cf_fd::set_symbol_finder(|name| CString::new(name).map_or(0, |n| darwin_dlsym_inner(DARWIN_DL_MAIN_HANDLE as *mut c_void, n.as_ptr()) as usize));
         syms.insert("_dlerror", darwin_dlerror as *const () as usize);
         syms.insert(
             "_$s6AppKit17NSApplicationMainys5Int32VAD_SpySpys4Int8VGSgGtF",
@@ -205,7 +221,7 @@ fn resolve_via_host_so(darwin_base: &str) -> Option<usize> {
     lookup(linux_name).or_else(|| {
         let major = icu_major().filter(|_| is_icu_c_api(linux_name))?;
         lookup(&format!("{linux_name}_{major}"))
-    })
+    }).or_else(|| linux_name.strip_prefix("gl").filter(|n| n.starts_with(|c: char| c.is_ascii_uppercase())).and_then(|_| obuntu_bridge_appkit::opengl::function(linux_name)))
 }
 
 /// Resolve an imported Mach-O symbol name across:
@@ -213,8 +229,16 @@ fn resolve_via_host_so(darwin_base: &str) -> Option<usize> {
 /// 2. Live Objective-C class registry (`_OBJC_CLASS_$_*` / `_OBJC_METACLASS_$_*`)
 /// 3. Direct host Linux native libraries (`libc++.so.1`, `libc++abi.so.1`, `libz`, `libsqlite3`, `libGL`, `libm`, safe `libc`)
 pub fn resolve_symbol(raw: &str) -> Option<usize> {
+    if crate::arm64_nest::any_image() {
+        if let Some(f) = crate::arm64_unwind::symbol(raw).or_else(|| crate::arm64_jit::symbol(raw)).or_else(|| crate::arm64_cxx::symbol(raw)).or_else(|| obuntu_abi_darwin::fenv::arm64_symbol(raw)) {
+            return Some(f);
+        }
+    }
     let table = symbol_table();
     if let Some(&addr) = table.get(raw) {
+        return Some(addr);
+    }
+    if let Some(addr) = obuntu_bridge_swiftui::resolve_dynamic_symbol(raw) {
         return Some(addr);
     }
     // Strip Darwin versioned suffixes like `_open$NOCANCEL`, `_stat$INODE64`, `_fopen$DARWIN_EXTSN`
@@ -224,7 +248,8 @@ pub fn resolve_symbol(raw: &str) -> Option<usize> {
             return Some(addr);
         }
     }
-    if let Some(stripped) = base.strip_prefix('_') {
+    // Not from `__exit` to `_exit`: those are C's `_exit` and `exit`.
+    if let Some(stripped) = base.strip_prefix('_').filter(|s| !s.starts_with('_')) {
         if let Some(&addr) = table.get(stripped) {
             return Some(addr);
         }
@@ -268,9 +293,42 @@ pub fn resolve_symbol(raw: &str) -> Option<usize> {
     if let Some(&cached) = cache.lock().unwrap().get(base) {
         return cached;
     }
-    let resolved = resolve_via_host_so(base).or_else(|| synthesize_apple_const_nsstring(base));
+    let resolved = resolve_via_host_so(base).or_else(|| if is_called(raw) { None } else { crate::constants::known(base.strip_prefix('_').unwrap_or(base)).or_else(|| synthesize_apple_const_nsstring(base)) });
     cache.lock().unwrap().insert(base.to_owned(), resolved);
     resolved
+}
+
+/// What the programs loaded so far call as functions, by their own tables of calls.
+fn called() -> &'static Mutex<std::collections::HashSet<String>> {
+    static CALLED: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    CALLED.get_or_init(Default::default)
+}
+
+/// Tells the resolver which imports a program calls: one nobody implements is missing then,
+/// however much its name looks like a constant's.
+pub fn note_called<'a>(names: impl Iterator<Item = &'a str>) {
+    let mut all = called().lock().unwrap();
+    let mut cache = DYNAMIC_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+    for n in names {
+        if !all.contains(n) {
+            all.insert(n.to_owned());
+            cache.remove(n);
+        }
+    }
+}
+
+fn is_called(raw: &str) -> bool {
+    called().lock().unwrap().contains(raw)
+}
+
+/// Whether the only thing known of a constant is its name.
+pub fn is_guessed(raw: &str) -> bool {
+    resolve_symbol(raw).is_some_and(|a| guessed().lock().unwrap().contains(&a))
+}
+
+fn guessed() -> &'static Mutex<std::collections::HashSet<usize>> {
+    static GUESSED: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
+    GUESSED.get_or_init(Default::default)
 }
 
 /// Synthesize a real static `NSString*` global cell for standard Apple SDK string constant symbols
@@ -381,6 +439,7 @@ fn synthesize_apple_const_nsstring(raw: &str) -> Option<usize> {
     let ns = obuntu_abi_foundation::strings::nsstring_from_str(name) as usize;
     let cell: &'static usize = Box::leak(Box::new(ns));
     let cell_addr = (cell as *const usize) as usize;
+    guessed().lock().unwrap().insert(cell_addr);
     crate::diag::tag_address(cell_addr, format!("synthesized_const_nsstring_cell:{name}"));
     crate::diag::tag_address(ns, format!("synthesized_const_nsstring:{name}"));
     Some(cell_addr)
@@ -436,6 +495,11 @@ fn darwin_dlopen_inner(path: *const c_char, mode: c_int) -> *mut c_void {
         return DARWIN_DL_MAIN_HANDLE as *mut c_void;
     }
     let p = std::path::Path::new(s.as_ref());
+    const ONLY_IF_LOADED: c_int = 0x10;
+    if mode & ONLY_IF_LOADED != 0 && !crate::linker::is_loaded(p) {
+        set_dlerror(format!("dlopen({s}, {mode}): image not already loaded"));
+        return std::ptr::null_mut();
+    }
     if p.is_file() {
         if let Some(handle) = crate::linker::dlopen_macho_image(p) {
             return handle as *mut c_void;
@@ -461,6 +525,11 @@ fn darwin_dlopen_inner(path: *const c_char, mode: c_int) -> *mut c_void {
     std::ptr::null_mut()
 }
 
+/// A function or variable by its name, wherever it is.
+extern "C" fn function_in_bundle(_bundle: *const c_void, name: *const c_void) -> *mut c_void {
+    let name = obuntu_abi_darwin::cf_extra::cf_string_to_rust(name).and_then(|n| CString::new(n).ok());
+    name.map_or(std::ptr::null_mut(), |n| darwin_dlsym(DARWIN_DL_MAIN_HANDLE as *mut c_void, n.as_ptr()))
+}
 /// `dlsym`; `OBUNTU_MAC_TRACE_DLSYM` logs every lookup and its result.
 pub extern "C" fn darwin_dlsym(handle: *mut c_void, sym: *const c_char) -> *mut c_void {
     let r = darwin_dlsym_inner(handle, sym);
@@ -509,6 +578,25 @@ pub struct DarwinDlInfo {
     pub dli_saddr: *mut c_void,
 }
 
+#[repr(C)]
+pub(crate) struct HostDlInfo {
+    fname: *const c_char,
+    fbase: *mut c_void,
+    pub(crate) sname: *const c_char,
+    pub(crate) saddr: *mut c_void,
+}
+impl HostDlInfo {
+    /// What a system library has at an address.
+    pub(crate) fn at(addr: *const c_void) -> Option<HostDlInfo> {
+        extern "C" {
+            #[link_name = "dladdr"]
+            fn host_dladdr(addr: *const c_void, info: *mut HostDlInfo) -> c_int;
+        }
+        let mut h = HostDlInfo { fname: std::ptr::null(), fbase: std::ptr::null_mut(), sname: std::ptr::null(), saddr: std::ptr::null_mut() };
+        (unsafe { host_dladdr(addr, &mut h) } != 0).then_some(h)
+    }
+}
+
 /// `dladdr`: guest code reports its Mach-O image; addresses in the runtime itself (the
 /// libSystem/framework implementations) report the system library they stand in for.
 pub extern "C" fn darwin_dladdr(addr: *const c_void, info: *mut DarwinDlInfo) -> c_int {
@@ -524,21 +612,7 @@ pub extern "C" fn darwin_dladdr(addr: *const c_void, info: *mut DarwinDlInfo) ->
         }
         return 1;
     }
-    #[repr(C)]
-    struct HostDlInfo {
-        fname: *const c_char,
-        fbase: *mut c_void,
-        sname: *const c_char,
-        saddr: *mut c_void,
-    }
-    extern "C" {
-        #[link_name = "dladdr"]
-        fn host_dladdr(addr: *const c_void, info: *mut HostDlInfo) -> c_int;
-    }
-    let mut h = HostDlInfo { fname: std::ptr::null(), fbase: std::ptr::null_mut(), sname: std::ptr::null(), saddr: std::ptr::null_mut() };
-    if unsafe { host_dladdr(addr, &mut h) } == 0 {
-        return 0;
-    }
+    let Some(h) = HostDlInfo::at(addr) else { return 0 };
     unsafe {
         (*info).dli_fname = b"/usr/lib/libSystem.B.dylib\0".as_ptr() as *const c_char;
         (*info).dli_fbase = h.fbase;
@@ -619,6 +693,13 @@ mod tests {
 #[cfg(test)]
 mod dlsym_tests {
     use super::*;
+
+    #[test]
+    fn a_function_nobody_has_is_missing_however_it_is_spelled() {
+        assert!(resolve_symbol("_NSFileObuntuTestCode").is_some() && is_guessed("_NSFileObuntuTestCode"));
+        note_called(["_NSFileObuntuTestCode"].into_iter());
+        assert!(resolve_symbol("_NSFileObuntuTestCode").is_none());
+    }
 
     #[test]
     fn a_symbol_nobody_has_is_not_found_whatever_the_handle() {

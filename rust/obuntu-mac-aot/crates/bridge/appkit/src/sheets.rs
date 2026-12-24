@@ -446,6 +446,9 @@ mod tests {
         let (frame, other) = (view(button(a, 0)).unwrap().frame, view(button(a, 1)).unwrap().frame);
         assert!(frame.origin.x > other.origin.x, "the first button is on the right");
 
+        // As the main thread's run loop has it.
+        use obuntu_abi_darwin::runloop::{cf_runloop_add_common_mode, cf_runloop_get_current};
+        cf_runloop_add_common_mode(cf_runloop_get_current(), text(crate::appkit_ext::MODAL_MODE));
         obuntu_abi_foundation::nsobject_ext::perform_soon(button(a, 2), "performClick:");
         assert_eq!(send(a, "runModal", &[]) as isize, FIRST_BUTTON + 2);
     }

@@ -189,6 +189,10 @@ unsafe impl Send for Pw {}
 unsafe impl Sync for Pw {}
 
 static NODES: Mutex<Vec<Node>> = Mutex::new(Vec::new());
+/// What programs play now: the node, its number for good, and which client's it is.
+static PLAYING: Mutex<Vec<(u32, u64, u32)>> = Mutex::new(Vec::new());
+/// The process of each client.
+static CLIENTS: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
 static DEFAULTS: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
 static SETTINGS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 static DEFAULT_PROXY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -247,6 +251,11 @@ unsafe extern "C" fn reg_global(_d: *mut c_void, id: u32, _perm: u32, ty: *const
     match ty.as_ref() {
         "PipeWire:Interface:Node" => {
             let class = prop(&p, "media.class").to_string();
+            if class == "Stream/Output/Audio" {
+                let n = |k: &str| prop(&p, k).parse::<u64>().unwrap_or(0);
+                lock(&PLAYING).push((id, n("object.serial"), n("client.id") as u32));
+                return;
+            }
             if !matches!(class.as_str(), "Audio/Sink" | "Audio/Source" | "Video/Source") {
                 return;
             }
@@ -300,6 +309,11 @@ unsafe extern "C" fn reg_global(_d: *mut c_void, id: u32, _perm: u32, ty: *const
             }
             notify(Change::Devices);
         }
+        "PipeWire:Interface:Client" => {
+            // As the kernel says, which the program cannot make up.
+            let pid = prop(&p, "pipewire.sec.pid").parse().or_else(|_| prop(&p, "application.process.id").parse()).unwrap_or(0);
+            lock(&CLIENTS).push((id, pid));
+        }
         "PipeWire:Interface:Metadata" => {
             let mname = prop(&p, "metadata.name").to_string();
             if mname == "default" || mname == "settings" {
@@ -323,6 +337,8 @@ unsafe extern "C" fn reg_global(_d: *mut c_void, id: u32, _perm: u32, ty: *const
 }
 
 unsafe extern "C" fn reg_remove(_d: *mut c_void, id: u32) {
+    lock(&PLAYING).retain(|n| n.0 != id);
+    lock(&CLIENTS).retain(|c| c.0 != id);
     let mut g = lock(&NODES);
     let before = g.len();
     g.retain(|n| n.id != id);
@@ -652,6 +668,12 @@ pub fn nodes() -> Vec<Node> {
     lock(&NODES).clone()
 }
 
+/// What programs play now, by a number that is not used again, and the process of each.
+pub fn playing() -> Vec<(u64, u32)> {
+    let clients = lock(&CLIENTS).clone();
+    lock(&PLAYING).iter().map(|&(_, serial, client)| (serial, clients.iter().find(|c| c.0 == client).map_or(0, |c| c.1))).collect()
+}
+
 pub fn defaults() -> (String, String) {
     lock(&DEFAULTS).clone()
 }
@@ -887,7 +909,7 @@ impl PwStream {
     }
 
     /// Video capture of a PipeWire node (a camera, or a portal screencast stream on its own fd).
-    pub fn video(name: &str, core_fd: Option<i32>, node: u32, formats: &[u32], want: (u32, u32, u32), max_w: u32, max_h: u32, io: Io) -> Result<PwStream, String> {
+    pub fn video(name: &str, role: &str, core_fd: Option<i32>, node: u32, formats: &[u32], want: (u32, u32, u32), max_w: u32, max_h: u32, io: Io) -> Result<PwStream, String> {
         let pw = get().ok_or("PipeWire is not reachable")?;
         let mut core = pw.core;
         let mut owns = 0usize;
@@ -899,9 +921,30 @@ impl PwStream {
             core = c as usize;
             owns = core;
         }
-        let kv: Vec<(&str, String)> = vec![("media.type", "Video".into()), ("media.category", "Capture".into()), ("media.role", "Camera".into()), ("node.name", name.to_string())];
+        let kv: Vec<(&str, String)> = vec![("media.type", "Video".into()), ("media.category", "Capture".into()), ("media.role", role.into()), ("node.name", name.to_string())];
         let pod = pod::video_enum_format(formats, want.0, want.1, want.2, max_w, max_h);
         Self::create(pw, core, owns, &kv, name, false, node, FLAG_AUTOCONNECT | FLAG_MAP_BUFFERS | FLAG_DONT_RECONNECT, &[pod], io, 0)
+    }
+
+    /// Pictures for others to see, four bytes a pixel (BGRx): `draw` fills each.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn video_source(name: &str, w: u32, h: u32, mut draw: impl FnMut(&mut [u8]) + Send + 'static) -> Result<PwStream, String> {
+        let pw = get().ok_or("PipeWire is not reachable")?;
+        let kv: Vec<(&str, String)> = vec![("media.type", "Video".into()), ("media.class", "Video/Source".into()), ("media.role", "Screen".into()), ("node.name", name.to_string())];
+        const DRIVER: u32 = 8;
+        let row = w * 4;
+        let pods = [pod::screen_format(pod::VF_BGRX, w, h), pod::buffers(row * h, row)];
+        let io = Io::Out(Box::new(move |b, _| draw(b)));
+        Self::create(pw, pw.core, 0, &kv, name, true, ID_ANY, FLAG_MAP_BUFFERS | DRIVER, &pods, io, row)
+    }
+    /// Has the next picture made.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn trigger(&self) {
+        let f = lib().map(|l| l.sym("pw_stream_trigger_process")).filter(|f| !f.is_null());
+        if let (Some(pw), Some(f)) = (get(), f) {
+            let f: unsafe extern "C" fn(*mut c_void) -> i32 = unsafe { std::mem::transmute(f) };
+            pw.locked(|| unsafe { f(self.raw as *mut c_void) });
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

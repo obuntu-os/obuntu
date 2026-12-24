@@ -189,6 +189,11 @@ fn v4l2_picture(f: &v4l2::Frame, jpeg: &mut Option<MjpegDecoder>) -> Option<Fram
     picture(f.data, f.w as usize, f.h as usize, v4l2_to_pix(f.fourcc)?, f.stride as usize)
 }
 
+/// What a PipeWire stream shows, copied.
+pub(crate) fn spa_frame(v: &pw::VideoFrame) -> Option<Frame> {
+    picture(v.data, v.width as usize, v.height as usize, spa_to_pix(v.format)?, v.stride.max(0) as usize)
+}
+
 /// What a running camera reports.
 pub enum Event {
     Frame(Frame),
@@ -227,12 +232,11 @@ pub fn start(cam: &Camera, format: &CamFormat, fps: u32, mut each: Box<dyn FnMut
     match (&cam.source, &cam.path) {
         (Source::PipeWire { node }, _) => {
             let io = pw::Io::Video(Box::new(move |v: &pw::VideoFrame| {
-                let fmt = spa_to_pix(v.format);
-                if let Some(f) = fmt.and_then(|fmt| picture(v.data, v.width as usize, v.height as usize, fmt, v.stride.max(0) as usize)) {
+                if let Some(f) = spa_frame(v) {
                     each(Event::Frame(f));
                 }
             }));
-            let stream = pw::PwStream::video("camera", None, *node, &SPA_FORMATS, (format.w, format.h, fps), 4096, 4096, io)?;
+            let stream = pw::PwStream::video("camera", "Camera", None, *node, &SPA_FORMATS, (format.w, format.h, fps), 4096, 4096, io)?;
             Ok(Running { stop: Arc::default(), thread: None, _stream: Some(stream) })
         }
         (Source::Test, _) => {

@@ -127,7 +127,10 @@ impl Request {
             // Capitals do not matter in a kind's ending, which patterns have to spell out.
             let any_case = |p: &str| p.chars().map(|c| if c.is_ascii_alphabetic() { format!("[{}{}]", c.to_ascii_lowercase(), c.to_ascii_uppercase()) } else { c.to_string() }).collect::<String>();
             let globs: Vec<String> = self.patterns.iter().map(|p| format!("(uint32 0, {})", quoted(&any_case(p)))).collect();
-            let kinds = format!("({}, [{}])", quoted(&self.patterns.join(", ")), globs.join(", "));
+            const SHOWN: usize = 6;
+            let more = if self.patterns.len() > SHOWN { ", …" } else { "" };
+            let name = format!("{}{more}", self.patterns[..self.patterns.len().min(SHOWN)].join(", "));
+            let kinds = format!("({}, [{}])", quoted(&name), globs.join(", "));
             let all = if self.others { ", ('All files', [(uint32 0, '*')])" } else { "" };
             o.push(format!("'filters': <[{kinds}{all}]>"));
         }
@@ -277,14 +280,22 @@ fn text_of(o: Id, message: &str) -> String {
 }
 /// The endings a panel allows: of types it was given, or endings and names of types.
 fn endings(o: Id) -> Vec<String> {
-    let types = nsarray_to_vec(send(o, "allowedContentTypes", &[])).unwrap_or_default();
-    let mut all: Vec<String> = types.iter().flat_map(|&t| nsarray_to_vec(send(send(t, "tags", &[]), "objectForKey:", &[text("public.filename-extension") as usize])).unwrap_or_default()).filter_map(string).collect();
-    for t in nsarray_to_vec(send(o, "allowedFileTypes", &[])).unwrap_or_default().into_iter().filter_map(string) {
+    use obuntu_abi_foundation::uttypes;
+    let types = nsarray_to_vec(send(o, "allowedContentTypes", &[])).unwrap_or_default().into_iter().filter_map(uttypes::id_of);
+    let old = nsarray_to_vec(send(o, "allowedFileTypes", &[])).unwrap_or_default().into_iter().filter_map(string);
+    let (mut all, mut any) = (Vec::new(), false);
+    for (t, named) in types.map(|t| (t, true)).chain(old.map(|t| (t.clone(), t.contains('.')))) {
         // A type's name has dots; an ending has none.
-        let of_type = if t.contains('.') { string(send(send(class("UTType"), "typeWithIdentifier:", &[text(&t) as usize]), "preferredFilenameExtension", &[])) } else { Some(t) };
-        all.extend(of_type);
+        match if named { uttypes::endings(&t) } else { Some(vec![t]) } {
+            Some(e) => all.extend(e),
+            None => any = true,
+        }
     }
-    all.dedup();
+    if any {
+        return Vec::new();
+    }
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|e: &String| seen.insert(e.clone()));
     all
 }
 fn request(o: Id) -> Request {
@@ -380,7 +391,7 @@ extern "C-unwind" fn p_run(this: Id, _: Sel) -> isize {
             if let Some(a) = wait.answer.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 break a;
             }
-            crate::appkit_ext::turn_app(0.05);
+            crate::appkit_ext::turn_app(0.05, crate::appkit_ext::MODAL_MODE);
         };
         if let Some(code) = settle(this, answer) {
             return code;
@@ -507,13 +518,19 @@ GLib.MainLoop().run()
         use std::io::BufRead;
         use std::process::{Command, Stdio};
         crate::init_appkit_classes();
-        let place = format!("/tmp/omac-fp-{}", std::process::id());
+        // A bus that can start nothing, in a folder of its own: a second one of the person's
+        // portals would unmount the first one's files.
+        let own = format!("/tmp/omac-fp-{}", std::process::id());
+        let _ = std::fs::remove_dir_all(&own);
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&own).unwrap();
+        let (place, settings) = (format!("{own}/bus"), format!("{own}/settings"));
         let address = format!("unix:path={place}");
-        let mut bus = Command::new("dbus-daemon").args(["--session", "--nofork", "--nopidfile", "--address", &address]).spawn().expect("dbus-daemon");
+        std::fs::write(&settings, format!(r#"<busconfig><type>session</type><listen>{address}</listen><policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>"#)).unwrap();
+        let mut bus = Command::new("dbus-daemon").args(["--nofork", "--nopidfile", "--config-file", &settings]).env("XDG_RUNTIME_DIR", &own).env("GTK_USE_PORTAL", "0").spawn().expect("dbus-daemon");
         while !std::path::Path::new(&place).exists() {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let mut desktop = Command::new("python3").args(["-c", DESKTOP]).env("DBUS_SESSION_BUS_ADDRESS", &address).stdout(Stdio::piped()).spawn().expect("python3");
+        let mut desktop = Command::new("python3").args(["-c", DESKTOP]).env("DBUS_SESSION_BUS_ADDRESS", &address).env("XDG_RUNTIME_DIR", &own).env("GTK_USE_PORTAL", "0").stdout(Stdio::piped()).spawn().expect("python3");
         let mut line = String::new();
         std::io::BufReader::new(desktop.stdout.take().unwrap()).read_line(&mut line).unwrap();
         assert_eq!(line.trim(), "ready");
@@ -533,6 +550,6 @@ GLib.MainLoop().run()
         assert_eq!(send(save, "runModal", &[]) as isize, OK);
         assert_eq!(text_of(send(save, "URL", &[]), "path"), "/tmp/Drawing.sketch");
         let _ = (desktop.kill(), desktop.wait(), bus.kill(), bus.wait());
-        let _ = std::fs::remove_file(&place);
+        let _ = std::fs::remove_dir_all(&own);
     }
 }

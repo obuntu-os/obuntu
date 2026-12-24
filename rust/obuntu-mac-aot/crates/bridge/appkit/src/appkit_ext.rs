@@ -48,7 +48,7 @@ extern "C" fn view_set_needs_display_in_rect(obj: *mut c_void, _: *const c_char,
 }
 
 extern "C" fn view_display(obj: *mut c_void, _: *const c_char) {
-    crate::views::mark_window_of_view_dirty(obj as usize);
+    send(obj, "setNeedsDisplay:", 1);
 }
 
 extern "C" fn view_set_frame_origin(obj: *mut c_void, _: *const c_char, x: f64, y: f64) {
@@ -424,7 +424,7 @@ extern "C" fn app_begin_modal(_: *mut c_void, _: *const c_char, win: *mut c_void
 /// Processes pending events and run-loop work once; `NSModalResponseContinue` until the
 /// session is stopped.
 extern "C" fn app_run_modal_session(app: *mut c_void, _: *const c_char, session: *mut c_void) -> isize {
-    pump_events_once(app, 0.0);
+    pump_events_once(app, 0.0, MODAL_MODE);
     modals(|m| m.get((session as usize).wrapping_sub(1)).and_then(|s| s.response)).unwrap_or(NS_MODAL_RESPONSE_CONTINUE)
 }
 
@@ -438,19 +438,24 @@ extern "C" fn app_end_modal(_: *mut c_void, _: *const c_char, session: *mut c_vo
 }
 
 /// Dispatches queued events and services the run loop for up to `wait` seconds.
-fn pump_events_once(app: *mut c_void, wait: f64) {
+fn pump_events_once(app: *mut c_void, wait: f64, mode: &str) {
+    let mode = obuntu_abi_foundation::support::text(mode);
     let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     let until = obuntu_abi_foundation::url_date::nsdate_from_unix_secs(unix + wait);
-    let ev = objc_msgSend(app, intern_sel("nextEventMatchingMask:untilDate:inMode:dequeue:"), usize::MAX, until as usize, 0, 1);
+    let ev = objc_msgSend(app, intern_sel("nextEventMatchingMask:untilDate:inMode:dequeue:"), usize::MAX, until as usize, mode as usize, 1);
     objc_release(until);
     if !ev.is_null() {
         send(app, "sendEvent:", ev as usize);
     }
 }
 
-/// Lets the app work for up to `wait` seconds.
-pub(crate) fn turn_app(wait: f64) {
-    pump_events_once(crate::app::shared_application(), wait);
+/// The run loop modes of an app while a window has it to itself, and while the mouse does.
+pub const MODAL_MODE: &str = "NSModalPanelRunLoopMode";
+pub const TRACKING_MODE: &str = "NSEventTrackingRunLoopMode";
+
+/// Lets the app work for up to `wait` seconds, in one of its modes.
+pub fn turn_app(wait: f64, mode: &str) {
+    pump_events_once(crate::app::shared_application(), wait, mode);
 }
 
 /// Whether a window takes no clicks or keys for now: it waits for a sheet, or another window
@@ -479,7 +484,7 @@ extern "C" fn app_run_modal_for_window(app: *mut c_void, sel: *const c_char, win
         if r != NS_MODAL_RESPONSE_CONTINUE {
             break r;
         }
-        pump_events_once(app, 0.016);
+        pump_events_once(app, 0.016, MODAL_MODE);
         let gone = send(win, "isVisible", 0) as usize & 0xff == 0;
         if gone && modals(|m| m.len()) >= session as usize {
             // Closing the window without a response stops the session as -stopModal would.

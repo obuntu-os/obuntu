@@ -94,11 +94,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     use commoncrypto as cc;
     constants::register(syms);
     symbols! { syms;
-        // CoreFoundation calls that must know about the objects and errors made here.
+        // Knows the objects made here.
         "_CFGetTypeID" => object::cf_get_type_id,
-        "_CFErrorGetCode" => object::cf_error_get_code,
-        "_CFErrorGetDomain" => object::cf_error_get_domain,
-        "_CFErrorCopyDescription" => object::cf_error_copy_description,
 
         "_SecRandomCopyBytes" => sec_random_copy_bytes,
         "_SessionGetInfo" => session_get_info,
@@ -259,6 +256,15 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         "_SSLSetSessionOption" => ssl::ssl_set_session_option,
         "_SSLSetClientSideAuthenticate" => ssl::ssl_set_client_side_authenticate,
         "_SSLSetCertificate" => ssl::ssl_set_certificate,
+        "_SSLGetNumberSupportedCiphers" => ssl::ssl_get_number_supported_ciphers,
+        "_SSLGetSupportedCiphers" => ssl::ssl_get_supported_ciphers,
+        "_SSLGetNumberEnabledCiphers" => ssl::ssl_get_number_enabled_ciphers,
+        "_SSLGetEnabledCiphers" => ssl::ssl_get_enabled_ciphers,
+        "_SSLSetEnabledCiphers" => ssl::ssl_set_enabled_ciphers,
+        "_SSLGetNegotiatedCipher" => ssl::ssl_get_negotiated_cipher,
+        "_SSLSetALPNProtocols" => ssl::ssl_set_alpn_protocols,
+        "_SSLCopyALPNProtocols" => ssl::ssl_copy_alpn_protocols,
+        "_SSLSetDiffieHellmanParams" => ssl::ssl_set_diffie_hellman_params,
         "_SSLHandshake" => ssl::ssl_handshake,
         "_SSLGetSessionState" => ssl::ssl_get_session_state,
         "_SSLRead" => ssl::ssl_read,

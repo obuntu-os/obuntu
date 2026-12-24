@@ -96,11 +96,12 @@ fn alloc_swift_class_metadata(
     instance_size: usize,
     instance_align: usize,
 ) -> *const c_void {
-    let words = 1 + (0x80 / std::mem::size_of::<usize>());
+    let words = 2 + (0x80 / std::mem::size_of::<usize>());
     let mut buf = vec![0usize; words].into_boxed_slice();
-    buf[0] = crate::metadata::make_class_existential_vwt(8) as usize;
+    buf[0] = crate::metadata::host_heap_metadata_destroy as *const () as usize;
+    buf[1] = crate::metadata::make_class_existential_vwt(8) as usize;
     let raw = Box::into_raw(buf) as *mut usize;
-    let meta = unsafe { raw.add(1) as *mut u8 };
+    let meta = unsafe { raw.add(2) as *mut u8 };
     unsafe {
         *(meta.add(0x00) as *mut usize) = KIND_CLASS;
         *(meta.add(0x08) as *mut usize) = 0;
@@ -154,7 +155,7 @@ fn data_overlay_types() -> &'static DataOverlayTypes {
         let (iter_meta, _) = intern_mangled_type(
             "10Foundation4DataV8IteratorV",
             KIND_STRUCT,
-            24,
+            32,
             8,
             iter_desc as *const c_void,
         );
@@ -928,12 +929,15 @@ extern "C" fn body_data_iter_next(f: &mut SwiftFrame) {
 
 #[cfg(target_arch = "x86_64")]
 extern "C" fn body_data_copy_contents(f: &mut SwiftFrame) {
-    // _copyContents(initializing ptr: UnsafeMutableBufferPointer<UInt8> (arg0=base, arg1=count)) -> (Iterator, Int)
-    let dst = f.arg(0);
-    let cap = f.arg(1) as usize;
+    // `_copyContents(initializing ptr: UnsafeMutableBufferPointer<UInt8>) -> (Data.Iterator, Int)`:
+    // `Data.Iterator` is resilient so it is returned indirectly via explicit `arg(0)`,
+    // followed by `(dst=arg(1), cap=arg(2), data.w0=arg(3), data.w1=arg(4))`, returning `Int` in `ret0`.
+    let out_iter = f.arg(0);
+    let dst = f.arg(1);
+    let cap = f.arg(2) as usize;
     let d = SwiftData {
-        w0: f.arg(2),
-        w1: f.arg(3),
+        w0: f.arg(3),
+        w1: f.arg(4),
     };
     let bytes = d.to_vec();
     let n = cap.min(bytes.len());
@@ -945,17 +949,156 @@ extern "C" fn body_data_copy_contents(f: &mut SwiftFrame) {
     if (d.w1 >> 62) == DATA_TAG_SLICE || (d.w1 >> 62) == DATA_TAG_LARGE_SLICE {
         swift_retain((d.w1 & DATA_PTR_MASK) as *mut SwiftHeapObject);
     }
-    if valid_ptr(f.indirect) {
+    if valid_ptr(out_iter) {
         unsafe {
-            let p = f.indirect as *mut u64;
+            let p = out_iter as *mut u64;
             *p = d.w0;
             *p.add(1) = d.w1;
             *p.add(2) = n as u64;
             *p.add(3) = n as u64;
         }
     }
-    f.ret4(d.w0, d.w1, n as u64, n as u64);
+    f.ret1(n as u64);
 }
+
+extern "C" {
+    fn free(ptr: *mut c_void);
+    fn munmap(addr: *mut c_void, len: usize) -> i32;
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn body_dealloc_free(f: &mut SwiftFrame) {
+    let ptr = f.arg(0);
+    if valid_byte_ptr(ptr) {
+        unsafe { free(ptr as *mut c_void) };
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn body_dealloc_munmap(f: &mut SwiftFrame) {
+    let ptr = f.arg(0);
+    let len = f.arg(1) as usize;
+    if valid_byte_ptr(ptr) && len > 0 {
+        unsafe { munmap(ptr as *mut c_void, len) };
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn body_dealloc_noop(_f: &mut SwiftFrame) {}
+
+/// `Data.Deallocator._deallocator: (UnsafeMutableRawPointer, Int) -> Void`
+#[cfg(target_arch = "x86_64")]
+extern "C" fn body_data_deallocator_fn(f: &mut SwiftFrame) {
+    if valid_ptr(f.self_) {
+        let p = f.self_ as *const u64;
+        let w0 = unsafe { *p };
+        let w1 = unsafe { *p.add(1) };
+        let tag = unsafe { *((f.self_ + 16) as *const u8) };
+        if tag == 0 && w0 >= 0x10000 {
+            if w1 >= 0x10000 {
+                swift_retain(w1 as *mut SwiftHeapObject);
+            }
+            f.ret2(w0, w1);
+            return;
+        }
+        let code = if tag != 0 { tag as u64 } else { w0 };
+        let fn_addr = match code {
+            0 | 1 => crate::swift_entry_addr!(obuntu_aot_dealloc_munmap) as u64,
+            2 => crate::swift_entry_addr!(obuntu_aot_dealloc_free) as u64,
+            _ => crate::swift_entry_addr!(obuntu_aot_dealloc_noop) as u64,
+        };
+        f.ret2(fn_addr, 0);
+        return;
+    }
+    f.ret2(crate::swift_entry_addr!(obuntu_aot_dealloc_noop) as u64, 0);
+}
+
+/// `Data.withUnsafeBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R`
+#[cfg(target_arch = "x86_64")]
+extern "C" fn body_data_with_unsafe_bytes(f: &mut SwiftFrame) {
+    let closure_fn = f.arg(0);
+    let closure_ctx = f.arg(1);
+    let d = SwiftData { w0: f.arg(2), w1: f.arg(3) };
+    let bytes = d.to_vec();
+    let ptr = if bytes.is_empty() { 0 } else { bytes.as_ptr() as u64 };
+    let r = crate::rt::call(closure_fn, closure_ctx, f.indirect, &[ptr, bytes.len() as u64]);
+    f.error = r.error;
+    f.ret4(r.ints[0], r.ints[1], r.ints[2], r.ints[3]);
+}
+
+/// `Data.withUnsafeMutableBytes<R>(_ body: (UnsafeMutableRawBufferPointer) throws -> R) rethrows -> R`
+#[cfg(target_arch = "x86_64")]
+extern "C" fn body_data_with_unsafe_mut_bytes(f: &mut SwiftFrame) {
+    let closure_fn = f.arg(0);
+    let closure_ctx = f.arg(1);
+    if !valid_ptr(f.self_) {
+        let r = crate::rt::call(closure_fn, closure_ctx, f.indirect, &[0, 0]);
+        f.error = r.error;
+        f.ret4(r.ints[0], r.ints[1], r.ints[2], r.ints[3]);
+        return;
+    }
+    let p = f.self_ as *mut u64;
+    let d = unsafe { SwiftData { w0: *p, w1: *p.add(1) } };
+    let mut bytes = d.to_vec();
+    let ptr = if bytes.is_empty() { 0 } else { bytes.as_mut_ptr() as u64 };
+    let r = crate::rt::call(closure_fn, closure_ctx, f.indirect, &[ptr, bytes.len() as u64]);
+    let updated = SwiftData::from_bytes(&bytes);
+    unsafe {
+        *p = updated.w0;
+        *p.add(1) = updated.w1;
+    }
+    f.error = r.error;
+    f.ret4(r.ints[0], r.ints[1], r.ints[2], r.ints[3]);
+}
+
+/// `Data.range(of dataToFind: Data, options: SearchOptions, in searchRange: Range<Int>?) -> Range<Int>?`
+#[cfg(target_arch = "x86_64")]
+extern "C" fn body_data_range_of(f: &mut SwiftFrame) {
+    let needle = SwiftData { w0: f.arg(0), w1: f.arg(1) }.to_vec();
+    let opts = f.arg(2);
+    let r_lo = f.arg(3) as usize;
+    let r_hi = f.arg(4) as usize;
+    let r_none = (f.arg(5) & 1) != 0;
+    let hay = SwiftData { w0: f.arg(6), w1: f.arg(7) }.to_vec();
+    let (start, end) = if r_none { (0, hay.len()) } else { (r_lo.min(hay.len()), r_hi.min(hay.len())) };
+    if needle.is_empty() || start > end || end - start < needle.len() {
+        f.ret4(0, 0, 1, 0);
+        return;
+    }
+    let sub = &hay[start..end];
+    let backwards = (opts & 1) != 0;
+    let anchored = (opts & 2) != 0;
+    let found = if anchored {
+        if backwards {
+            sub.ends_with(&needle).then_some(end - needle.len())
+        } else {
+            sub.starts_with(&needle).then_some(start)
+        }
+    } else if backwards {
+        sub.windows(needle.len()).rposition(|w| w == needle.as_slice()).map(|i| start + i)
+    } else {
+        sub.windows(needle.len()).position(|w| w == needle.as_slice()).map(|i| start + i)
+    };
+    match found {
+        Some(pos) => f.ret4(pos as u64, (pos + needle.len()) as u64, 0, 0),
+        None => f.ret4(0, 0, 1, 0),
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_dealloc_free, body_dealloc_free);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_dealloc_munmap, body_dealloc_munmap);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_dealloc_noop, body_dealloc_noop);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_data_deallocator_fn, body_data_deallocator_fn);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_data_with_unsafe_bytes, body_data_with_unsafe_bytes);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_data_with_unsafe_mut_bytes, body_data_with_unsafe_mut_bytes);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_data_range_of, body_data_range_of);
 
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_ds_init_bytes_len, body_ds_init_bytes_len);
@@ -1065,9 +1208,50 @@ pub fn register_data_overlay_symbols(syms: &mut HashMap<&'static str, usize>) {
             ("_$s10Foundation4DataV8IteratorV_2atAeC_SitcfC", crate::swift_entry_addr!(obuntu_aot_data_iter_init)),
             ("_$s10Foundation4DataV8IteratorV4nexts5UInt8VSgyF", crate::swift_entry_addr!(obuntu_aot_data_iter_next)),
             ("_$s10Foundation4DataV13_copyContents12initializingAC8IteratorV_SitSrys5UInt8VG_tF", crate::swift_entry_addr!(obuntu_aot_data_copy_contents)),
+            ("_$s10Foundation4DataV11DeallocatorO12_deallocatoryySv_Sitcvg", crate::swift_entry_addr!(obuntu_aot_data_deallocator_fn)),
+            ("_$s10Foundation4DataV15withUnsafeBytesyxxSWKXEKlF", crate::swift_entry_addr!(obuntu_aot_data_with_unsafe_bytes)),
+            ("_$s10Foundation4DataV22withUnsafeMutableBytesyxxSwKXEKlF", crate::swift_entry_addr!(obuntu_aot_data_with_unsafe_mut_bytes)),
+            ("_$s10Foundation4DataV15_RepresentationO22withUnsafeMutableBytesyxxSwKXEKlF", crate::swift_entry_addr!(obuntu_aot_data_with_unsafe_mut_bytes)),
+            ("_$s10Foundation4DataV5range2of7options2inSnySiGSgAC_So19NSDataSearchOptionsVAItF", crate::swift_entry_addr!(obuntu_aot_data_range_of)),
         ];
         for &(k, v) in entries {
             syms.insert(k, v);
         }
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+    use crate::combine::tests::symbols;
+    use crate::rt::call;
+
+    #[test]
+    fn data_copy_contents_and_deallocator_work() {
+        let syms = symbols();
+        let d = SwiftData::from_bytes(b"hello world");
+        let mut dst = [0u8; 16];
+        let mut iter = [0u64; 4];
+        let n = call(
+            syms["_$s10Foundation4DataV13_copyContents12initializingAC8IteratorV_SitSrys5UInt8VG_tF"] as u64,
+            0,
+            0,
+            &[iter.as_mut_ptr() as u64, dst.as_mut_ptr() as u64, dst.len() as u64, d.w0, d.w1],
+        )
+        .ints[0];
+        assert_eq!(n, 11);
+        assert_eq!(&dst[..11], b"hello world");
+        assert_eq!(iter[2], 11);
+
+        // Built-in `.none` deallocator returns a callable no-op closure.
+        let mut dealloc_none = [0u64; 3];
+        dealloc_none[2] = 3;
+        let r = call(
+            syms["_$s10Foundation4DataV11DeallocatorO12_deallocatoryySv_Sitcvg"] as u64,
+            dealloc_none.as_ptr() as u64,
+            0,
+            &[],
+        );
+        assert_eq!(r.ints[0], crate::swift_entry_addr!(obuntu_aot_dealloc_noop) as u64);
     }
 }

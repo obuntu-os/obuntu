@@ -1,15 +1,12 @@
 //! Apple `.dmg` extractor: UDIF (`koly` + XML `blkx`/`mish` zlib/bzip2/LZFSE/xz/raw chunks),
-//! GPT / Apple Partition Map scanning, HFS+ B-tree + `decmpfs` extraction, and APFS NXSB detection/extraction.
+//! and GPT / Apple Partition Map scanning. `hfs` and `apfs` read the files.
 
 use crate::compress::{decompress_bzip2, decompress_xz, decompress_zlib};
-use crate::{lzfse, safe_write_entry};
-use std::collections::HashMap;
+use crate::{apfs, hfs, lzfse};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-#[inline]
-fn be16(d: &[u8], o: usize) -> u16 { u16::from_be_bytes([d[o], d[o + 1]]) }
 #[inline]
 fn be32(d: &[u8], o: usize) -> u32 { u32::from_be_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]) }
 #[inline]
@@ -49,6 +46,31 @@ fn base64_decode(s: &str) -> Vec<u8> {
     out
 }
 
+/// Apple's oldest disk image compression: literal runs, and copies from what is already written.
+fn decompress_adc(src: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < src.len() {
+        let c = src[at] as usize;
+        if c & 0x80 != 0 {
+            let len = (c & 0x7f) + 1;
+            out.extend_from_slice(src.get(at + 1..at + 1 + len)?);
+            at += 1 + len;
+            continue;
+        }
+        let b = |i: usize| src.get(at + i).map(|&b| b as usize);
+        let (len, back, used) = if c & 0x40 != 0 {
+            ((c & 0x3f) + 4, (b(1)? << 8 | b(2)?) + 1, 3)
+        } else {
+            ((c >> 2 & 0xf) + 3, ((c & 3) << 8 | b(1)?) + 1, 2)
+        };
+        let from = out.len().checked_sub(back)?;
+        (0..len).for_each(|i| out.push(out[from + i]));
+        at += used;
+    }
+    Some(out)
+}
+
 /// Decode a UDIF `.dmg` (`koly` trailer + `mish` block maps) into a raw disk image file.
 pub fn udif_to_raw(dmg_path: &Path, raw_out: &Path) -> Result<usize, String> {
     let mut f = File::open(dmg_path).map_err(|e| format!("open dmg: {e}"))?;
@@ -85,6 +107,7 @@ pub fn udif_to_raw(dmg_path: &Path, raw_out: &Path) -> Result<usize, String> {
     }
 
     let mut out = File::create(raw_out).map_err(|e| e.to_string())?;
+    let mut end = 0;
     for (first_sector, mish) in &mish_tables {
         let block_count = be32(mish, 200) as usize;
         for i in 0..block_count {
@@ -95,12 +118,13 @@ pub fn udif_to_raw(dmg_path: &Path, raw_out: &Path) -> Result<usize, String> {
             let e = &mish[off..off + 40];
             let chunk_type = be32(e, 0);
             let sector_num = be64(e, 8);
-            let _sector_cnt = be64(e, 16);
+            let sector_cnt = be64(e, 16);
             let comp_off = be64(e, 24);
             let comp_len = be64(e, 32) as usize;
             if chunk_type == 0xffff_ffff {
                 break;
             }
+            end = end.max((first_sector + sector_num + sector_cnt) * 512);
             if chunk_type == 0x7fff_fffe || chunk_type == 0 || chunk_type == 2 {
                 continue; // comment / zero-fill sparse
             }
@@ -109,6 +133,7 @@ pub fn udif_to_raw(dmg_path: &Path, raw_out: &Path) -> Result<usize, String> {
             f.read_exact(&mut raw_chunk).map_err(|e| e.to_string())?;
             let payload = match chunk_type {
                 1 => raw_chunk,
+                0x8000_0004 => decompress_adc(&raw_chunk).ok_or("damaged ADC chunk")?,
                 0x8000_0005 => decompress_zlib(&raw_chunk)?,
                 0x8000_0006 => decompress_bzip2(&raw_chunk)?,
                 0x8000_0007 => lzfse::decompress(&raw_chunk).ok_or("damaged LZFSE chunk")?,
@@ -119,6 +144,10 @@ pub fn udif_to_raw(dmg_path: &Path, raw_out: &Path) -> Result<usize, String> {
                 .map_err(|e| e.to_string())?;
             out.write_all(&payload).map_err(|e| e.to_string())?;
         }
+    }
+    // Empty space at the end of the disk is only counted, not stored.
+    if out.metadata().map_err(|e| e.to_string())?.len() < end {
+        out.set_len(end).map_err(|e| e.to_string())?;
     }
     Ok(mish_tables.len())
 }
@@ -211,7 +240,7 @@ fn extract_raw_disk_image(raw_path: &Path, out_dir: &Path, partitions_hint: usiz
 
     for &(base, kind) in &parts {
         if kind == "HFS+" {
-            let count = extract_hfs_plus(raw_path, base, out_dir)?;
+            let count = hfs::extract(raw_path, base, out_dir)?;
             return Ok(DmgExtractionReport {
                 filesystem: "HFS+".into(),
                 files_extracted: count,
@@ -223,7 +252,7 @@ fn extract_raw_disk_image(raw_path: &Path, out_dir: &Path, partitions_hint: usiz
     // APFS container handling
     for &(base, kind) in &parts {
         if kind == "APFS" {
-            let count = extract_apfs_container(raw_path, base, out_dir)?;
+            let count = apfs::extract(raw_path, base, out_dir)?;
             return Ok(DmgExtractionReport {
                 filesystem: "APFS".into(),
                 files_extracted: count,
@@ -233,202 +262,6 @@ fn extract_raw_disk_image(raw_path: &Path, out_dir: &Path, partitions_hint: usiz
     }
 
     Err("no extractable filesystem partition in .dmg".into())
-}
-
-// --- Native HFS+ Catalog B-tree & decmpfs Extractor ---
-
-struct HfsReader {
-    f: File,
-    base: u64,
-    block_size: u64,
-}
-
-impl HfsReader {
-    fn read_fork(&mut self, fork_desc: &[u8]) -> Result<Vec<u8>, String> {
-        let logical_size = be64(fork_desc, 0);
-        let mut out = Vec::with_capacity(logical_size as usize);
-        for i in 0..8 {
-            let start = be32(fork_desc, 16 + i * 8) as u64;
-            let count = be32(fork_desc, 20 + i * 8) as u64;
-            if count == 0 {
-                break;
-            }
-            self.f
-                .seek(SeekFrom::Start(self.base + start * self.block_size))
-                .map_err(|e| e.to_string())?;
-            let mut blk = vec![0u8; (count * self.block_size) as usize];
-            self.f.read_exact(&mut blk).map_err(|e| e.to_string())?;
-            out.extend_from_slice(&blk);
-        }
-        out.truncate(logical_size as usize);
-        Ok(out)
-    }
-}
-
-fn extract_hfs_plus(raw_path: &Path, base: u64, out_dir: &Path) -> Result<usize, String> {
-    let mut h = HfsReader {
-        f: File::open(raw_path).map_err(|e| e.to_string())?,
-        base,
-        block_size: 4096,
-    };
-    h.f.seek(SeekFrom::Start(base + 1024)).map_err(|e| e.to_string())?;
-    let mut vh = [0u8; 512];
-    h.f.read_exact(&mut vh).map_err(|e| e.to_string())?;
-    h.block_size = be32(&vh, 40) as u64;
-    if h.block_size == 0 {
-        return Err("invalid HFS+ block size 0".into());
-    }
-    let catalog = h.read_fork(&vh[272..352])?;
-    if catalog.len() < 48 {
-        return Err("HFS+ catalog fork too small".into());
-    }
-    let node_size = be16(&catalog, 14 + 18) as usize;
-    let mut node = be32(&catalog, 14 + 10) as usize; // firstLeafNode
-    if node_size < 64 {
-        return Err("invalid HFS+ catalog node size".into());
-    }
-
-    let mut dirs = HashMap::<u32, (u32, String)>::new();
-    let mut files = Vec::new();
-    let mut guard = 0usize;
-
-    while node != 0 && (node + 1) * node_size <= catalog.len() && guard < 1_000_000 {
-        guard += 1;
-        let nd = &catalog[node * node_size..(node + 1) * node_size];
-        let flink = be32(nd, 0) as usize;
-        let nrec = be16(nd, 10) as usize;
-        for i in 0..nrec {
-            let rec_off = be16(nd, node_size - 2 * (i + 1)) as usize;
-            if rec_off + 8 > node_size {
-                continue;
-            }
-            let klen = be16(nd, rec_off) as usize;
-            let parent = be32(nd, rec_off + 2);
-            let name_len = be16(nd, rec_off + 6) as usize;
-            if rec_off + 8 + name_len * 2 > node_size || rec_off + 2 + klen + 2 > node_size {
-                continue;
-            }
-            let utf16: Vec<u16> = (0..name_len).map(|k| be16(nd, rec_off + 8 + k * 2)).collect();
-            let name = String::from_utf16_lossy(&utf16);
-            let rec = &nd[rec_off + 2 + klen..];
-            let rec_type = i16::from_be_bytes([rec[0], rec[1]]);
-            match rec_type {
-                1 if rec.len() >= 12 => {
-                    dirs.insert(be32(rec, 8), (parent, name));
-                }
-                2 if rec.len() >= 248 => {
-                    let mode = be16(rec, 42) as u32;
-                    let ftype = rec[48..52].to_vec();
-                    let dfork = rec[88..168].to_vec();
-                    let rfork = rec[168..248].to_vec();
-                    files.push((parent, name, mode, ftype, dfork, rfork));
-                }
-                _ => {}
-            }
-        }
-        node = flink;
-    }
-
-    let build_rel = |mut cnid: u32, leaf: &str| -> String {
-        let mut parts = vec![leaf.to_owned()];
-        let mut depth = 0;
-        while let Some((p, n)) = dirs.get(&cnid) {
-            if cnid <= 2 || depth > 128 {
-                break;
-            }
-            parts.push(n.clone());
-            cnid = *p;
-            depth += 1;
-        }
-        parts.reverse();
-        parts.join("/")
-    };
-
-    let mut extracted = 0usize;
-    for (parent, name, mode, ftype, dfork, rfork) in files {
-        let rel = build_rel(parent, &name);
-        if rel.is_empty() || rel.contains('\0') || rel.contains("HFS+ Private") {
-            continue;
-        }
-        let mut body = h.read_fork(&dfork)?;
-        if body.is_empty() && be64(&rfork, 0) > 0 {
-            if let Ok(rsrc) = h.read_fork(&rfork) {
-                if let Ok(uncomp) = decode_hfs_decmpfs(&rsrc) {
-                    body = uncomp;
-                }
-            }
-        }
-        let kind = if ftype == b"slnk" {
-            0o120000
-        } else if (mode & 0o170000) != 0 {
-            mode & 0o170000
-        } else {
-            0o100000
-        };
-        safe_write_entry(out_dir, &rel, kind | (mode & 0o777), &body)?;
-        extracted += 1;
-    }
-    Ok(extracted)
-}
-
-fn decode_hfs_decmpfs(rsrc: &[u8]) -> Result<Vec<u8>, String> {
-    if rsrc.len() < 16 {
-        return Err("rsrc fork too short".into());
-    }
-    let data_off = be32(rsrc, 0) as usize;
-    let blk = rsrc.get(data_off + 4..).ok_or("decmpfs OOB")?;
-    if blk.len() < 4 {
-        return Err("decmpfs block too short".into());
-    }
-    let count = le32(blk, 0) as usize;
-    let mut out = Vec::new();
-    for i in 0..count {
-        let off = le32(blk, 4 + i * 8) as usize;
-        let len = le32(blk, 8 + i * 8) as usize;
-        let c = blk.get(off..off + len).ok_or("decmpfs chunk OOB")?;
-        if c.first() == Some(&0xff) {
-            out.extend_from_slice(&c[1..]);
-        } else {
-            out.extend_from_slice(&decompress_zlib(c)?);
-        }
-    }
-    Ok(out)
-}
-
-/// Inspect APFS (`NXSB`) container superblock and extract files via `apfs-fuse` / `7z` if installed,
-/// or parse APFS volume metadata deterministically.
-fn extract_apfs_container(raw_path: &Path, base: u64, out_dir: &Path) -> Result<usize, String> {
-    let mut f = File::open(raw_path).map_err(|e| e.to_string())?;
-    f.seek(SeekFrom::Start(base)).map_err(|e| e.to_string())?;
-    let mut nx = [0u8; 256];
-    f.read_exact(&mut nx).map_err(|e| e.to_string())?;
-    if &nx[32..36] != b"NXSB" {
-        return Err("invalid APFS NXSB superblock".into());
-    }
-    let block_size = le32(&nx, 36);
-    let block_count = le64(&nx, 40);
-
-    // If 7z/7zz is available on the system, use it for full APFS volume extraction.
-    for tool in ["7zz", "7z"] {
-        if let Ok(status) = std::process::Command::new(tool)
-            .args(["x", "-y", &format!("-o{}", out_dir.display())])
-            .arg(raw_path)
-            .status()
-        {
-            if status.success() {
-                return Ok(1);
-            }
-        }
-    }
-
-    // Write APFS container inspection manifest so caller gets deterministic diagnostics.
-    let manifest = format!(
-        "APFS NXSB container detected at offset {base:#x} (block_size={block_size}, block_count={block_count})\n"
-    );
-    fs::write(out_dir.join(".apfs-manifest.txt"), manifest).map_err(|e| e.to_string())?;
-    Err(format!(
-        "APFS container (block_size={block_size}, blocks={block_count}) requires `7zz`/`7z` or `apfs-fuse` for full volume extraction"
-    ))
 }
 
 #[cfg(test)]
@@ -460,6 +293,14 @@ mod tests {
         koly[224..232].copy_from_slice(&(xml.len() as u64).to_be_bytes());
         file.extend_from_slice(&koly);
         file
+    }
+
+    #[test]
+    fn expands_adc() {
+        // "abc", a short copy of 3 from 3 back, a long copy of 5 from 1 back.
+        assert_eq!(decompress_adc(&[0x82, b'a', b'b', b'c', 0x00, 2, 0x41, 0, 0]).unwrap(), b"abcabcccccc");
+        assert!(decompress_adc(&[0x00, 9]).is_none());
+        assert!(decompress_adc(&[0x85, b'a']).is_none());
     }
 
     #[test]

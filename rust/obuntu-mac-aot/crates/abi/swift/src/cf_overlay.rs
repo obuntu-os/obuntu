@@ -2,7 +2,7 @@
 //! `_CFObject` protocol descriptor, `Hashable` base requirement, `==`, `hash(into:)`,
 //! `hashValue`, and `_cVarArgEncoding` backed by `obuntu_abi_darwin::cf_extra::{cf_equal, cf_hash}`.
 
-use crate::metadata::{alloc_protocol_descriptor, ProtocolDescriptor};
+use crate::metadata::{alloc_protocol_with_requirements, ProtocolDescriptor, REQ_BASE_PROTOCOL};
 use crate::hasher::{hasher_mix_u64, SwiftHasher};
 use crate::stdlib::{
     stdlib_types, swift_allocate_uninitialized_array,
@@ -25,11 +25,10 @@ static CF_DESCS: OnceLock<CFOverlayDescriptors> = OnceLock::new();
 
 fn cf_descriptors() -> &'static CFOverlayDescriptors {
     CF_DESCS.get_or_init(|| {
-        let proto = alloc_protocol_descriptor("_CFObject", 1);
-        let req = Box::into_raw(Box::new([proto as usize, stdlib_types().p_hashable as usize])) as usize;
+        let (proto, addrs) = alloc_protocol_with_requirements("_CFObject", &[(REQ_BASE_PROTOCOL, 0)], &[]);
         CFOverlayDescriptors {
             proto_cfobject: proto,
-            base_hashable_req: req,
+            base_hashable_req: addrs[0],
         }
     })
 }

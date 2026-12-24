@@ -12,7 +12,7 @@
 
 use crate::rt::*;
 use crate::swiftcc::{swift_call, SwiftCall, SwiftFrame};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// Context fields: the caller's context, and where the caller goes on.
 pub const PARENT: u64 = 0;
@@ -21,12 +21,73 @@ pub const RESUME: u64 = 8;
 /// state elsewhere.
 pub const HOST_CONTEXT_SIZE: u32 = 32;
 
+#[repr(C)]
+#[derive(Default)]
+pub struct AsyncTail {
+    pub func: u64,
+    pub ints: [u64; 4],
+    pub self_: u64,
+    pub async_ctx: u64,
+}
+
 thread_local! {
     static NEXT: RefCell<Option<Box<SwiftCall>>> = const { RefCell::new(None) };
+    static IN_RUN_CHAIN: Cell<bool> = const { Cell::new(false) };
+    static ASYNC_ENTRY_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+#[no_mangle]
+pub extern "C" fn obuntu_aot_enter_async_entry() {
+    ASYNC_ENTRY_DEPTH.with(|d| d.set(d.get() + 1));
+}
+
+#[no_mangle]
+pub extern "C" fn obuntu_aot_take_async_tail(out: *mut AsyncTail) -> u64 {
+    ASYNC_ENTRY_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    if IN_RUN_CHAIN.with(|c| c.get()) {
+        return 0;
+    }
+    if let Some(call) = NEXT.with(|n| n.borrow_mut().take()) {
+        if !out.is_null() {
+            unsafe {
+                *out = AsyncTail {
+                    func: call.func,
+                    ints: [call.ints[0], call.ints[1], call.ints[2], call.ints[3]],
+                    self_: call.self_,
+                    async_ctx: call.async_ctx,
+                };
+            }
+        }
+        return 1;
+    }
+    if crate::stdlib::external_stdlib().has_concurrency {
+        return 2;
+    }
+    0
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" {
+    fn obuntu_aot_swift_tail_call(tail: *const AsyncTail);
 }
 
 /// Makes `call` what this thread's task does when the current function has returned.
 pub fn then(call: SwiftCall) {
+    let in_chain = IN_RUN_CHAIN.with(|c| c.get());
+    let in_entry = ASYNC_ENTRY_DEPTH.with(|d| d.get() > 0);
+    if !in_chain && !in_entry && crate::stdlib::external_stdlib().has_concurrency {
+        #[cfg(target_arch = "x86_64")]
+        {
+            let tail = AsyncTail {
+                func: call.func,
+                ints: [call.ints[0], call.ints[1], call.ints[2], call.ints[3]],
+                self_: call.self_,
+                async_ctx: call.async_ctx,
+            };
+            unsafe { obuntu_aot_swift_tail_call(&tail) };
+            return;
+        }
+    }
     let earlier = NEXT.with(|n| n.borrow_mut().replace(Box::new(call)));
     if earlier.is_some() {
         fatal("an async function finished twice");
@@ -35,11 +96,13 @@ pub fn then(call: SwiftCall) {
 
 /// Runs what [`then`] set up, and what that sets up, until the task has nothing to do now.
 pub fn run_chain(first: SwiftCall) {
+    let prev = IN_RUN_CHAIN.with(|c| c.replace(true));
     let outer = NEXT.with(|n| n.borrow_mut().replace(Box::new(first)));
     while let Some(call) = NEXT.with(|n| n.borrow_mut().take()) {
         swift_call(&call);
     }
     NEXT.with(|n| *n.borrow_mut() = outer);
+    IN_RUN_CHAIN.with(|c| c.set(prev));
 }
 
 /// Finishes the async function whose context is `ctx`.

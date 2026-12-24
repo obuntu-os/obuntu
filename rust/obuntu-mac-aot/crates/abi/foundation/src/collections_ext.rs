@@ -333,7 +333,7 @@ fn pairs(obj: *const c_void) -> Vec<(*mut c_void, *mut c_void)> {
 extern "C" fn dict_cls_with_dict(cls: *const ObjcClass, _sel: *const c_char, other: *const c_void) -> *mut c_void {
     let entries: Vec<(usize, usize)> =
         pairs(other).into_iter().map(|(k, v)| (objc_retain(k) as usize, objc_retain(v) as usize)).collect();
-    autoreleased(alloc_with_payload(cls, DictPayload(Mutex::new(entries))))
+    autoreleased(alloc_with_payload(cls, DictPayload(Mutex::new(entries.into()))))
 }
 
 extern "C" fn dict_init_with_dict(obj: *mut c_void, _sel: *const c_char, other: *const c_void) -> *mut c_void {
@@ -341,7 +341,7 @@ extern "C" fn dict_init_with_dict(obj: *mut c_void, _sel: *const c_char, other: 
     if let Some(d) = unsafe { crate::payload::payload_ref::<DictPayload>(obj) } {
         let entries: Vec<(usize, usize)> =
             pairs(other).into_iter().map(|(k, v)| (objc_retain(k) as usize, objc_retain(v) as usize)).collect();
-        *d.0.lock().unwrap() = entries;
+        *d.0.lock().unwrap() = entries.into();
     }
     obj
 }
@@ -351,9 +351,18 @@ extern "C" fn dict_init_capacity(obj: *mut c_void, _sel: *const c_char, _cap: us
 }
 
 extern "C" fn dict_is_equal_dict(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> bool {
-    let (a, b) = (pairs(obj), pairs(other));
-    a.len() == b.len()
-        && a.iter().all(|&(k, v)| b.iter().any(|&(k2, v2)| objc_objects_equal(k, k2) && objc_objects_equal(v, v2)))
+    if obj == other {
+        return true;
+    }
+    if !crate::support::is_a(other as *mut c_void, "NSDictionary") {
+        return false;
+    }
+    let (Some(a), Some(b)) = (nsdict_to_pairs(obj), nsdict_to_pairs(other)) else { return false };
+    // The other one is asked, which finds a key without going through them all.
+    a.len() == b.len() && a.into_iter().all(|(k, v)| {
+        let there = objc_msgSend(other as *mut c_void, intern_sel("objectForKey:"), k as usize, 0, 0, 0);
+        !there.is_null() && objc_objects_equal(v, there)
+    })
 }
 
 extern "C" fn dict_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {

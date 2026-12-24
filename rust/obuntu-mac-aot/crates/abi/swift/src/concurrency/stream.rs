@@ -344,6 +344,20 @@ fn new_stream(b: Arc<Buffer>) -> u64 {
     source_class().make(Arc::new(Source::Buffer(b)))
 }
 
+/// Allocates a real `AsyncStream<element>` whose buffer is already finished (so iterating it
+/// yields `nil` immediately and releasing it cleans up properly).
+pub fn make_finished_stream(element: u64) -> u64 {
+    let b = Arc::new(Buffer {
+        element,
+        failure: known_type("s5NeverO"),
+        flavour: Plain,
+        policy: Policy::Unbounded,
+        state: Mutex::default(),
+    });
+    b.finish(0, false);
+    new_stream(b)
+}
+
 macro_rules! entries {
     ($($entry:ident, $body:ident, |$f:ident| $e:expr;)*) => {$(
         extern "C" fn $body($f: &mut SwiftFrame) {
@@ -367,9 +381,13 @@ entries! {
     };
     // init(unfolding:): arg0-1 = the closure, arg2 = Element
     obuntu_aot_stream_unfold_throwing, b_unfold_throwing, |f| unfold(f, f.arg(2), None);
-    // makeAsyncIterator(): arg0 = &stream (+1); an iterator is the same reference
-    obuntu_aot_stream_iterator, b_iterator, |f| wr64(f.indirect, rd64(f.arg(0)));
-    // The witness: self = &stream (+1)
+    // makeAsyncIterator(): self = &stream (borrowed); iterator takes a new retain
+    obuntu_aot_stream_iterator, b_iterator, |f| {
+        let s = rd64(f.self_);
+        retain(s);
+        wr64(f.indirect, s);
+    };
+    // The witness: self = &stream (+1, consumed by AsyncSequence.makeAsyncIterator)
     obuntu_aot_stream_iterator_witness, b_iterator_witness, |f| wr64(f.indirect, rd64(f.self_));
     // next(), next(isolation:): self = &iterator, arg0 = result
     obuntu_aot_stream_next, b_next, |f| {

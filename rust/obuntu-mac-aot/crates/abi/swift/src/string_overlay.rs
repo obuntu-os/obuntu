@@ -915,6 +915,62 @@ crate::swift_entry!(obuntu_aot_sp_cstring, body_sp_c_string);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_sp_write_url, body_sp_write_to_url);
 #[cfg(target_arch = "x86_64")]
+extern "C" fn body_sp_enumerate_lines(f: &mut SwiftFrame) {
+    let text = read_str_proto(f.self_);
+    let func = f.arg(0);
+    let ctx = f.arg(1);
+    if func < 0x1000 {
+        return;
+    }
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        let mut split_at = rest.len();
+        let mut next_at = rest.len();
+        let bytes = rest.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\n' => {
+                    split_at = i;
+                    next_at = i + 1;
+                    break;
+                }
+                b'\r' => {
+                    split_at = i;
+                    next_at = if i + 1 < bytes.len() && bytes[i + 1] == b'\n' { i + 2 } else { i + 1 };
+                    break;
+                }
+                0xc2 if i + 1 < bytes.len() && bytes[i + 1] == 0x85 => {
+                    split_at = i;
+                    next_at = i + 2;
+                    break;
+                }
+                0xe2 if i + 2 < bytes.len() && bytes[i + 1] == 0x80 && (bytes[i + 2] == 0xa8 || bytes[i + 2] == 0xa9) => {
+                    split_at = i;
+                    next_at = i + 3;
+                    break;
+                }
+                _ => i += 1,
+            }
+        }
+        let line = &rest[..split_at];
+        rest = &rest[next_at..];
+        let s = SwiftString::from_bytes(line.as_bytes());
+        let mut stop: u8 = 0;
+        let _ = crate::swiftcc::swift_call(&crate::swiftcc::SwiftCall {
+            func,
+            self_: ctx,
+            ints: [s.count_and_flags, s.object, (&mut stop as *mut u8) as u64, 0, 0, 0],
+            ..Default::default()
+        });
+        if stop != 0 {
+            break;
+        }
+    }
+}
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_sp_enumerate_lines, body_sp_enumerate_lines);
+#[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_sp_enum_noop, body_sp_enumerate_noop);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_str_force_bridge, body_str_force_bridge);
@@ -960,6 +1016,37 @@ crate::swift_entry!(obuntu_aot_loc_interp_noop, body_loc_interp_append_noop);
 crate::swift_entry!(obuntu_aot_str_loc_val, body_str_init_localized_val);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_str_loc_key, body_str_init_localized_key);
+/// `String.init(unsafeUninitializedCapacity: Int, initializingUTF8With: (UnsafeMutableBufferPointer<UInt8>) throws -> Int) rethrows`:
+/// `arg(0)` = capacity, `arg(1)` = closure fn, `arg(2)` = closure ctx -> returns `SwiftString` (2 words) or sets `f.error`.
+extern "C" fn body_str_init_unsafe_uninit_utf8(f: &mut SwiftFrame) {
+    let cap = (f.arg(0) as isize).max(0) as usize;
+    let func = f.arg(1);
+    let ctx = f.arg(2);
+    if func < 0x1000 {
+        let s = SwiftString::from_bytes(&[]);
+        f.ret2(s.count_and_flags, s.object);
+        return;
+    }
+    let mut buf = vec![0u8; cap.max(1)];
+    let ptr = if cap == 0 { 0u64 } else { buf.as_mut_ptr() as u64 };
+    let r = crate::swiftcc::swift_call(&crate::swiftcc::SwiftCall {
+        func,
+        self_: ctx,
+        ints: [ptr, cap as u64, 0, 0, 0, 0],
+        ..Default::default()
+    });
+    if r.error != 0 {
+        f.error = r.error;
+        f.ret2(0, 0);
+        return;
+    }
+    let written = (r.ints[0] as isize).clamp(0, cap as isize) as usize;
+    let s = SwiftString::from_bytes(&buf[..written]);
+    f.ret2(s.count_and_flags, s.object);
+}
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_init_unsafe_uninit_utf8, body_str_init_unsafe_uninit_utf8);
+
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_str_attr_chars, body_str_from_attr_chars);
 #[cfg(target_arch = "x86_64")]
@@ -1012,9 +1099,106 @@ fn read_strings_from_nsarray(arr: *mut c_void) -> Vec<String> {
         .collect()
 }
 
-fn extract_string_collection(self_reg: u64) -> Vec<String> {
+fn read_elem_string(elem_ptr: u64, elem_meta: u64) -> String {
+    if !valid_ptr(elem_ptr) {
+        return String::new();
+    }
+    let st = stdlib_types();
+    if elem_meta == st.t_string.meta as u64 {
+        return SwiftString {
+            count_and_flags: rd64(elem_ptr),
+            object: rd64(elem_ptr + 8),
+        }
+        .to_utf8_string();
+    }
+    if crate::metadata::lookup_known_mangled_type("Ss").is_some_and(|t| t as u64 == elem_meta) {
+        let start_b = (rd64(elem_ptr) >> 16) as usize;
+        let end_b = (rd64(elem_ptr + 8) >> 16) as usize;
+        let whole = SwiftString {
+            count_and_flags: rd64(elem_ptr + 16),
+            object: rd64(elem_ptr + 24),
+        }
+        .to_utf8_string();
+        let bytes = whole.as_bytes();
+        let s = start_b.min(bytes.len());
+        let e = end_b.min(bytes.len()).max(s);
+        return String::from_utf8_lossy(&bytes[s..e]).into_owned();
+    }
+    read_str_proto(elem_ptr)
+}
+
+fn read_contiguous_strings(base: u64, start: usize, end: usize, elem_meta: u64) -> Vec<String> {
+    if !valid_ptr(base) || end <= start {
+        return Vec::new();
+    }
+    let count = (end - start).min(1_000_000);
+    let stride = crate::rt::stride_of(elem_meta).max(16) as u64;
+    let mut out = Vec::with_capacity(count);
+    for i in start..start + count {
+        out.push(read_elem_string(base + i as u64 * stride, elem_meta));
+    }
+    out
+}
+
+fn extract_string_collection(self_reg: u64, self_meta: u64, wt: u64, is_bidir: bool) -> Vec<String> {
     if !valid_ptr(self_reg) {
         return Vec::new();
+    }
+    let st = stdlib_types();
+    if valid_ptr(self_meta) {
+        let desc = crate::rt::descriptor_of(self_meta);
+        if desc == crate::array_ext::array_slice_desc() as u64 {
+            let base = rd64(self_reg + 8);
+            let start = rd64(self_reg + 16) as usize;
+            let end = (rd64(self_reg + 24) >> 1) as usize;
+            let elem_meta = crate::rt::generic_arg(self_meta, 0);
+            if valid_ptr(base) && end > start {
+                return read_contiguous_strings(base, start, end, elem_meta);
+            }
+            return Vec::new();
+        }
+        if desc == st.t_array.desc as u64 || desc == crate::array_ext::contiguous_array_desc() as u64 {
+            let storage = rd64(self_reg);
+            if !valid_ptr(storage) || storage == empty_array_storage_ptr() as u64 {
+                return Vec::new();
+            }
+            if is_objc_instance(storage as *const c_void) {
+                return read_strings_from_nsarray(storage as *mut c_void);
+            }
+            let elem_meta = crate::rt::generic_arg(self_meta, 0);
+            let count = rd64(storage + 0x10) as usize;
+            let align_mask = crate::rt::align_mask_of(elem_meta);
+            let off = ((32 + align_mask) & !align_mask) as u64;
+            return read_contiguous_strings(storage + off, 0, count, elem_meta);
+        }
+        if valid_ptr(wt) {
+            let seq_wt = if is_bidir {
+                let coll_wt = rd64(wt + 8);
+                if valid_ptr(coll_wt) { rd64(coll_wt + 8) } else { 0 }
+            } else {
+                wt
+            };
+            if valid_ptr(seq_wt) {
+                let elem_meta = if is_bidir {
+                    st.t_string.meta as u64
+                } else {
+                    let base = crate::stdlib_collections::requirement("_$s7ElementSTTl")
+                        - 8 * crate::stdlib_collections::slot("_$s7ElementSTTl");
+                    crate::metadata::swift_getAssociatedTypeWitness(
+                        0,
+                        seq_wt as *const c_void,
+                        self_meta as *const c_void,
+                        base as *const c_void,
+                        crate::stdlib_collections::requirement("_$s7ElementSTTl") as *const c_void,
+                    )
+                    .value as u64
+                };
+                if valid_ptr(elem_meta) {
+                    let vals = crate::array_ext::collect_sequence(self_reg, self_meta, seq_wt, elem_meta);
+                    return vals.iter().map(|v| read_elem_string(v.p(), elem_meta)).collect();
+                }
+            }
+        }
     }
     let self_addr = self_reg as usize;
     // Standard Swift `Array<String>` passed indirectly via `r13`: `*(r13)` is `*const _ContiguousArrayStorage`
@@ -1041,16 +1225,29 @@ fn extract_string_collection(self_reg: u64) -> Vec<String> {
     Vec::new()
 }
 
-/// `BidirectionalCollection<Element == String>.joined(separator:)` and
-/// `Sequence<Element: StringProtocol>.joined(separator:)`:
-/// `r13` = `&self`, `rdi, rsi` = `separator: String`, `rdx` = `Self` metadata, `rcx` = witness table.
-extern "C" fn body_collection_joined(f: &mut SwiftFrame) {
+/// `BidirectionalCollection<Element == String>.joined(separator:)`:
+/// `r13` = `&self`, `arg(0..2)` = `separator: String`, `arg(2)` = `Self` metadata, `arg(3)` = `Self: BidirectionalCollection` wt.
+extern "C" fn body_bidir_joined(f: &mut SwiftFrame) {
     let sep = SwiftString {
         count_and_flags: f.arg(0),
         object: f.arg(1),
     }
     .to_utf8_string();
-    let parts = extract_string_collection(f.self_);
+    let parts = extract_string_collection(f.self_, f.arg(2), f.arg(3), true);
+    let joined = parts.join(&sep);
+    let sw = SwiftString::from_bytes(joined.as_bytes());
+    f.ret2(sw.count_and_flags, sw.object);
+}
+
+/// `Sequence<Element: StringProtocol>.joined(separator:)`:
+/// `r13` = `&self`, `arg(0..2)` = `separator: String`, `arg(2)` = `Self` metadata, `arg(3)` = `Self: Sequence` wt.
+extern "C" fn body_seq_joined(f: &mut SwiftFrame) {
+    let sep = SwiftString {
+        count_and_flags: f.arg(0),
+        object: f.arg(1),
+    }
+    .to_utf8_string();
+    let parts = extract_string_collection(f.self_, f.arg(2), f.arg(3), false);
     let joined = parts.join(&sep);
     let sw = SwiftString::from_bytes(joined.as_bytes());
     f.ret2(sw.count_and_flags, sw.object);
@@ -1135,7 +1332,9 @@ extern "C" fn body_substring_uppercased(f: &mut SwiftFrame) {
 }
 
 #[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_coll_joined, body_collection_joined);
+crate::swift_entry!(obuntu_aot_coll_joined, body_bidir_joined);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_seq_joined, body_seq_joined);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_joined_default_sep, body_joined_default_sep);
 #[cfg(target_arch = "x86_64")]
@@ -1231,6 +1430,227 @@ extern "C" fn body_str_distance(f: &mut SwiftFrame) {
     f.ret1(d as u64);
 }
 
+fn char_first(f: &SwiftFrame) -> Option<char> {
+    let s = SwiftString { count_and_flags: f.arg(0), object: f.arg(1) }.to_utf8_string();
+    s.chars().next()
+}
+
+extern "C" fn body_char_is_whitespace(f: &mut SwiftFrame) {
+    f.ret1(u64::from(char_first(f).is_some_and(char::is_whitespace)));
+}
+extern "C" fn body_char_is_letter(f: &mut SwiftFrame) {
+    f.ret1(u64::from(char_first(f).is_some_and(char::is_alphabetic)));
+}
+extern "C" fn body_char_is_number(f: &mut SwiftFrame) {
+    f.ret1(u64::from(char_first(f).is_some_and(char::is_numeric)));
+}
+extern "C" fn body_char_is_ascii(f: &mut SwiftFrame) {
+    let s = SwiftString { count_and_flags: f.arg(0), object: f.arg(1) }.to_utf8_string();
+    let ok = s == "\r\n" || (s.len() == 1 && s.as_bytes()[0] < 0x80);
+    f.ret1(u64::from(ok));
+}
+extern "C" fn body_char_is_newline(f: &mut SwiftFrame) {
+    let ok = char_first(f).is_some_and(|c| matches!(c, '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{2028}' | '\u{2029}'));
+    f.ret1(u64::from(ok));
+}
+extern "C" fn body_char_is_lowercase(f: &mut SwiftFrame) {
+    f.ret1(u64::from(char_first(f).is_some_and(char::is_lowercase)));
+}
+extern "C" fn body_char_is_uppercase(f: &mut SwiftFrame) {
+    f.ret1(u64::from(char_first(f).is_some_and(char::is_uppercase)));
+}
+extern "C" fn body_char_is_punctuation(f: &mut SwiftFrame) {
+    f.ret1(u64::from(char_first(f).is_some_and(|c| c.is_ascii_punctuation())));
+}
+extern "C" fn body_char_is_hex_digit(f: &mut SwiftFrame) {
+    f.ret1(u64::from(char_first(f).is_some_and(|c| c.is_ascii_hexdigit())));
+}
+/// `Character.asciiValue -> UInt8?`: packed in `r0` (`u8` for `.some`, `0x100` for `.none`).
+extern "C" fn body_char_ascii_value(f: &mut SwiftFrame) {
+    let s = SwiftString { count_and_flags: f.arg(0), object: f.arg(1) }.to_utf8_string();
+    if s == "\r\n" {
+        f.ret1(0x0a);
+    } else if s.len() == 1 && s.as_bytes()[0] < 0x80 {
+        f.ret1(s.as_bytes()[0] as u64);
+    } else {
+        f.ret1(0x100);
+    }
+}
+
+/// Helper: convert a Swift `String.Index` (`(byte_off << 16) | (transcoded << 14) | ...`)
+/// to its UTF-16 code-unit offset inside UTF-8 string `s`.
+fn utf16_offset_of_index(s: &str, idx: u64) -> usize {
+    let byte_off = floor_char_boundary(s, (idx >> 16) as usize);
+    let transcoded = ((idx >> 14) & 3) as usize;
+    s[..byte_off].encode_utf16().count() + transcoded
+}
+
+/// Helper: convert a UTF-16 code-unit offset inside UTF-8 string `s` to a Swift `String.Index`.
+fn index_of_utf16_offset(s: &str, target: usize) -> u64 {
+    let mut u16_pos = 0usize;
+    for (byte_off, ch) in s.char_indices() {
+        let len16 = ch.len_utf16();
+        if target == u16_pos {
+            return ((byte_off as u64) << 16) | 1;
+        }
+        if target < u16_pos + len16 {
+            let sub = (target - u16_pos) as u64;
+            return ((byte_off as u64) << 16) | (sub << 14) | 1;
+        }
+        u16_pos += len16;
+    }
+    ((s.len() as u64) << 16) | 1
+}
+
+/// `mutating func String.UTF16View.Iterator.next() -> UInt16?` (`_$sSS9UTF16ViewV8IteratorV4nexts6UInt16VSgyF`):
+/// `f.self_` layout: `{ +0x00 count_and_flags, +0x08 object, +0x10 pos, +0x18 end, +0x20 trailing_u16, +0x22 trailing_is_none }`.
+/// Returns packed `Optional<UInt16>` in `r0`: `u16` for `.some`, `0x1_0000` for `.none`.
+extern "C" fn body_str_utf16_iter_next(f: &mut SwiftFrame) {
+    if !valid_ptr(f.self_) {
+        f.ret1(0x1_0000);
+        return;
+    }
+    let base = f.self_ as *mut u8;
+    let is_none = unsafe { *base.add(0x22) };
+    if is_none == 0 {
+        let trailing = unsafe { *(base.add(0x20) as *const u16) };
+        unsafe {
+            *(base.add(0x20) as *mut u16) = 0;
+            *base.add(0x22) = 1;
+        }
+        f.ret1(trailing as u64);
+        return;
+    }
+    let ptr = f.self_ as *mut u64;
+    let count_and_flags = unsafe { *ptr };
+    let object = unsafe { *ptr.add(1) };
+    let pos = unsafe { *ptr.add(2) } as isize;
+    let end = unsafe { *ptr.add(3) } as isize;
+    if pos < 0 || pos >= end {
+        f.ret1(0x1_0000);
+        return;
+    }
+    let s = SwiftString { count_and_flags, object }.to_utf8_string();
+    let end_clamped = (end as usize).min(s.len());
+    let start = floor_char_boundary(&s, pos as usize);
+    let Some(ch) = s[start..end_clamped].chars().next() else {
+        unsafe { *ptr.add(2) = end as u64 };
+        f.ret1(0x1_0000);
+        return;
+    };
+    unsafe { *ptr.add(2) = (start + ch.len_utf8()) as u64 };
+    let mut buf = [0u16; 2];
+    let units = ch.encode_utf16(&mut buf);
+    if units.len() == 2 {
+        unsafe {
+            *(base.add(0x20) as *mut u16) = units[1];
+            *base.add(0x22) = 0;
+        }
+    }
+    f.ret1(units[0] as u64);
+}
+
+extern "C" fn body_str_utf16_count(f: &mut SwiftFrame) {
+    let s = SwiftString { count_and_flags: f.arg(0), object: f.arg(1) }.to_utf8_string();
+    f.ret1(s.encode_utf16().count() as u64);
+}
+
+extern "C" fn body_str_utf16_distance(f: &mut SwiftFrame) {
+    let s = SwiftString { count_and_flags: f.arg(2), object: f.arg(3) }.to_utf8_string();
+    let a = utf16_offset_of_index(&s, f.arg(0)) as isize;
+    let b = utf16_offset_of_index(&s, f.arg(1)) as isize;
+    f.ret1((b - a) as u64);
+}
+
+extern "C" fn body_str_utf16_index_offset(f: &mut SwiftFrame) {
+    let s = SwiftString { count_and_flags: f.arg(2), object: f.arg(3) }.to_utf8_string();
+    let total = s.encode_utf16().count() as isize;
+    let cur = utf16_offset_of_index(&s, f.arg(0)) as isize;
+    let target = (cur + f.arg(1) as isize).clamp(0, total) as usize;
+    f.ret1(index_of_utf16_offset(&s, target));
+}
+
+extern "C" fn body_substr_utf8_subscript(f: &mut SwiftFrame) {
+    let s = SwiftString { count_and_flags: f.arg(3), object: f.arg(4) }.to_utf8_string();
+    let off = (f.arg(0) >> 16) as usize;
+    f.ret1(s.as_bytes().get(off).copied().unwrap_or(0) as u64);
+}
+
+extern "C" fn body_substr_utf8_distance(f: &mut SwiftFrame) {
+    let a = (f.arg(0) >> 16) as isize;
+    let b = (f.arg(1) >> 16) as isize;
+    f.ret1((b - a) as u64);
+}
+
+/// `mutating func String.Iterator.next() -> Character?` (`_$sSS8IteratorV4nextSJSgyF`):
+/// `f.self_` points to `{ count_and_flags: u64, object: u64, position: i64, end: i64 }`.
+/// Returns `Character?` in `(r0, r1)` (`(0, 0)` for `.none`).
+extern "C" fn body_str_iterator_next(f: &mut SwiftFrame) {
+    if !valid_ptr(f.self_) {
+        f.ret2(0, 0);
+        return;
+    }
+    let ptr = f.self_ as *mut u64;
+    let count_and_flags = unsafe { *ptr };
+    let object = unsafe { *ptr.add(1) };
+    let pos = unsafe { *ptr.add(2) } as isize;
+    let end = unsafe { *ptr.add(3) } as isize;
+    if pos < 0 || pos >= end {
+        f.ret2(0, 0);
+        return;
+    }
+    let s = SwiftString { count_and_flags, object }.to_utf8_string();
+    let end_clamped = (end as usize).min(s.len());
+    let start = floor_char_boundary(&s, pos as usize);
+    if start >= end_clamped {
+        unsafe { *ptr.add(2) = end as u64 };
+        f.ret2(0, 0);
+        return;
+    }
+    let mut next = s[start..end_clamped]
+        .chars()
+        .next()
+        .map(|c| start + c.len_utf8())
+        .unwrap_or(end_clamped);
+    if s.as_bytes().get(start) == Some(&b'\r')
+        && s.as_bytes().get(next) == Some(&b'\n')
+        && next < end_clamped
+    {
+        next += 1;
+    }
+    unsafe { *ptr.add(2) = next as u64 };
+    let ch = SwiftString::from_bytes(s[start..next].as_bytes());
+    f.ret2(ch.count_and_flags, ch.object);
+}
+
+/// `String.subscript(i: String.Index) -> Character` (`_$sSSySJSS5IndexVcig`):
+/// `arg(0)` = index, `arg(1)` = `self._countAndFlags`, `arg(2)` = `self._object`.
+extern "C" fn body_str_subscript_index(f: &mut SwiftFrame) {
+    let s = SwiftString { count_and_flags: f.arg(1), object: f.arg(2) }.to_utf8_string();
+    let start_off = floor_char_boundary(&s, (f.arg(0) >> 16) as usize);
+    let end_off = s[start_off..]
+        .chars()
+        .next()
+        .map(|c| start_off + c.len_utf8())
+        .unwrap_or(start_off);
+    let ch = SwiftString::from_bytes(s[start_off..end_off].as_bytes());
+    f.ret2(ch.count_and_flags, ch.object);
+}
+
+/// `Substring.subscript(i: String.Index) -> Character` (`_$sSsySJSS5IndexVcig`):
+/// `arg(0)` = index, `arg(1)` = lower, `arg(2)` = upper, `arg(3)` = `countAndFlags`, `arg(4)` = `object`.
+extern "C" fn body_substr_subscript_index(f: &mut SwiftFrame) {
+    let s = SwiftString { count_and_flags: f.arg(3), object: f.arg(4) }.to_utf8_string();
+    let start_off = floor_char_boundary(&s, (f.arg(0) >> 16) as usize);
+    let end_off = s[start_off..]
+        .chars()
+        .next()
+        .map(|c| start_off + c.len_utf8())
+        .unwrap_or(start_off);
+    let ch = SwiftString::from_bytes(s[start_off..end_off].as_bytes());
+    f.ret2(ch.count_and_flags, ch.object);
+}
+
 /// `String.subscript(r: Range<String.Index>) -> Substring` (`_$sSSySsSnySS5IndexVGcig`):
 /// Inputs: `arg(0)=lower`, `arg(1)=upper`, `arg(2)=self._countAndFlags`, `arg(3)=self._object`.
 /// Returns 4 registers: `(rax=lower, rdx=upper, rcx=countAndFlags, r8=object)` with `object` retained.
@@ -1291,6 +1711,623 @@ extern "C" fn body_str_append_contents_of(f: &mut SwiftFrame) {
     crate::heap::swift_bridgeObjectRelease(old_obj as *mut c_void);
 }
 
+/// Extract `(full_string, base_sw, base_lo, base_hi)` from a `String` or `Substring` pointer
+/// given its Swift type metadata `ty`.
+fn read_string_or_substring(ptr: u64, ty: u64) -> (String, SwiftString, usize, usize) {
+    let is_sub = ty != 0 && crate::rt::size_of(ty) == 32;
+    if is_sub {
+        let w0 = rd64(ptr);
+        let w1 = rd64(ptr + 8);
+        let base = SwiftString { count_and_flags: rd64(ptr + 16), object: rd64(ptr + 24) };
+        let full = base.to_utf8_string();
+        let lo = floor_char_boundary(&full, (w0 >> 16) as usize);
+        let hi = floor_char_boundary(&full, (w1 >> 16) as usize).max(lo);
+        (full, base, lo, hi)
+    } else {
+        let base = SwiftString { count_and_flags: rd64(ptr), object: rd64(ptr + 8) };
+        let full = base.to_utf8_string();
+        let len = full.len();
+        (full, base, 0, len)
+    }
+}
+
+fn write_string_or_substring(out_ptr: u64, ty: u64, text: &str) {
+    let sw = SwiftString::from_bytes(text.as_bytes());
+    let is_sub = ty != 0 && crate::rt::size_of(ty) == 32;
+    if is_sub {
+        let p = out_ptr as *mut u64;
+        unsafe {
+            *p = 1;
+            *p.add(1) = ((text.len() as u64) << 16) | 1;
+            *p.add(2) = sw.count_and_flags;
+            *p.add(3) = sw.object;
+        }
+    } else {
+        let p = out_ptr as *mut u64;
+        unsafe {
+            *p = sw.count_and_flags;
+            *p.add(1) = sw.object;
+        }
+    }
+}
+
+fn replace_string_limited(src: &str, needle: &str, replacement: &str, max_replacements: isize) -> String {
+    if max_replacements <= 0 {
+        return src.to_owned();
+    }
+    let limit = max_replacements as usize;
+    if limit == usize::MAX || limit == isize::MAX as usize {
+        src.replace(needle, replacement)
+    } else {
+        src.replacen(needle, replacement, limit)
+    }
+}
+
+extern "C" fn body_strproc_replacing(f: &mut SwiftFrame) {
+    let self_ty = f.arg(3);
+    let (full, _, lo, hi) = read_string_or_substring(f.self_, self_ty);
+    let (nfull, _, nlo, nhi) = read_string_or_substring(f.arg(0), f.arg(4));
+    let (rfull, _, rlo, rhi) = read_string_or_substring(f.arg(1), f.arg(5));
+    let out = replace_string_limited(&full[lo..hi], &nfull[nlo..nhi], &rfull[rlo..rhi], f.arg(2) as isize);
+    write_string_or_substring(f.indirect, self_ty, &out);
+}
+
+/// `mutating RangeReplaceableCollection.replace(_:with:maxReplacements:)`
+extern "C" fn body_sp_replace(f: &mut SwiftFrame) {
+    let self_ty = f.arg(3);
+    let (full, old_base, lo, hi) = read_string_or_substring(f.self_, self_ty);
+    let (nfull, _, nlo, nhi) = read_string_or_substring(f.arg(0), f.arg(4));
+    let (rfull, _, rlo, rhi) = read_string_or_substring(f.arg(1), f.arg(5));
+    let out = replace_string_limited(&full[lo..hi], &nfull[nlo..nhi], &rfull[rlo..rhi], f.arg(2) as isize);
+    write_string_or_substring(f.self_, self_ty, &out);
+    crate::heap::swift_bridgeObjectRelease(old_base.object as *mut c_void);
+}
+
+/// `mutating RangeReplaceableCollection.trimPrefix(_:)`
+extern "C" fn body_sp_trim_prefix(f: &mut SwiftFrame) {
+    let self_ty = f.arg(1);
+    let (full, old_base, lo, hi) = read_string_or_substring(f.self_, self_ty);
+    let (pfull, _, plo, phi) = read_string_or_substring(f.arg(0), f.arg(2));
+    if let Some(rest) = full[lo..hi].strip_prefix(&pfull[plo..phi]) {
+        let rest_owned = rest.to_owned();
+        write_string_or_substring(f.self_, self_ty, &rest_owned);
+        crate::heap::swift_bridgeObjectRelease(old_base.object as *mut c_void);
+    }
+}
+
+/// `Collection.trimmingPrefix(_:) -> SubSequence` (`Substring`)
+extern "C" fn body_sp_trimming_prefix(f: &mut SwiftFrame) {
+    let self_ty = f.arg(1);
+    let (full, base, lo, hi) = read_string_or_substring(f.self_, self_ty);
+    let (pfull, _, plo, phi) = read_string_or_substring(f.arg(0), f.arg(2));
+    let prefix = &pfull[plo..phi];
+    let new_lo = if full[lo..hi].starts_with(prefix) { lo + prefix.len() } else { lo };
+    crate::heap::swift_bridgeObjectRetain(base.object as *mut c_void);
+    let p = f.indirect as *mut u64;
+    unsafe {
+        *p = ((new_lo as u64) << 16) | 1;
+        *p.add(1) = ((hi as u64) << 16) | 1;
+        *p.add(2) = base.count_and_flags;
+        *p.add(3) = base.object;
+    }
+}
+
+/// `Collection.split(separator:maxSplits:omittingEmptySubsequences:) -> [SubSequence]`
+extern "C" fn body_sp_split_seq(f: &mut SwiftFrame) {
+    let (sep_ptr, max_splits, omit_empty, self_ty, sep_ty) = (
+        f.arg(0), f.arg(1) as isize, (f.arg(2) & 1) != 0, f.arg(3), f.arg(4),
+    );
+    let (full, base, lo, hi) = read_string_or_substring(f.self_, self_ty);
+    let (sfull, _, slo, shi) = read_string_or_substring(sep_ptr, sep_ty);
+    let slice = &full[lo..hi];
+    let sep = &sfull[slo..shi];
+
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let max_s = if max_splits < 0 { usize::MAX } else { max_splits as usize };
+    if sep.is_empty() {
+        if !slice.is_empty() || !omit_empty {
+            ranges.push((lo, hi));
+        }
+    } else {
+        let mut cursor = 0usize;
+        let mut splits = 0usize;
+        while splits < max_s {
+            let Some(rel) = slice[cursor..].find(sep) else { break };
+            let end = cursor + rel;
+            if !omit_empty || end > cursor {
+                ranges.push((lo + cursor, lo + end));
+                splits += 1;
+            }
+            cursor = end + sep.len();
+        }
+        if !omit_empty || cursor < slice.len() {
+            ranges.push((lo + cursor, hi));
+        }
+    }
+
+    if ranges.is_empty() {
+        f.ret1(empty_array_storage_ptr() as u64);
+        return;
+    }
+    let sub_ty = crate::rt::known_type("Ss");
+    let alloc = swift_allocate_uninitialized_array(ranges.len(), sub_ty as *const c_void);
+    let out = alloc.elem_ptr as *mut u64;
+    for (i, (a, b)) in ranges.into_iter().enumerate() {
+        crate::heap::swift_bridgeObjectRetain(base.object as *mut c_void);
+        unsafe {
+            let dst = out.add(i * 4);
+            *dst = ((a as u64) << 16) | 1;
+            *dst.add(1) = ((b as u64) << 16) | 1;
+            *dst.add(2) = base.count_and_flags;
+            *dst.add(3) = base.object;
+        }
+    }
+    f.ret1(alloc.array_storage as u64);
+}
+
+/// `BidirectionalCollection.firstRange(of:) -> Range<Index>?`
+extern "C" fn body_sp_first_range(f: &mut SwiftFrame) {
+    let (needle_ptr, self_ty, needle_ty) = (f.arg(0), f.arg(1), f.arg(2));
+    let (full, _, lo, hi) = read_string_or_substring(f.self_, self_ty);
+    let (nfull, _, nlo, nhi) = read_string_or_substring(needle_ptr, needle_ty);
+    let needle = &nfull[nlo..nhi];
+    let range_ty = crate::ranges::range_of(crate::rt::known_type("SS5IndexV"));
+    if let Some(pos) = full[lo..hi].find(needle) {
+        let p = f.indirect as *mut u64;
+        unsafe {
+            *p = (((lo + pos) as u64) << 16) | 1;
+            *p.add(1) = (((lo + pos + needle.len()) as u64) << 16) | 1;
+        }
+        crate::rt::store_nil(range_ty, f.indirect, false);
+    } else {
+        crate::rt::store_nil(range_ty, f.indirect, true);
+    }
+}
+
+/// `String._tryFromUTF8(_:)` (`_$sSS12_tryFromUTF8ySSSgSRys5UInt8VGFZ`):
+/// `arg(0)` = ptr, `arg(1)` = count -> `Optional<String>` (none = `(0, 0)`).
+extern "C" fn body_str_try_from_utf8(f: &mut SwiftFrame) {
+    let (ptr, count) = (f.arg(0) as *const u8, f.arg(1) as isize);
+    if count <= 0 {
+        let sw = SwiftString::from_bytes(b"");
+        f.ret2(sw.count_and_flags, sw.object);
+        return;
+    }
+    if ptr.is_null() {
+        f.ret2(0, 0);
+        return;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, count as usize) };
+    if std::str::from_utf8(bytes).is_ok() {
+        let sw = SwiftString::from_bytes(bytes);
+        f.ret2(sw.count_and_flags, sw.object);
+    } else {
+        f.ret2(0, 0);
+    }
+}
+
+/// `String._uncheckedFromUTF8(_:)` (`_$sSS18_uncheckedFromUTF8ySSSRys5UInt8VGFZ`):
+extern "C" fn body_str_unchecked_from_utf8(f: &mut SwiftFrame) {
+    let (ptr, count) = (f.arg(0) as *const u8, f.arg(1) as isize);
+    let bytes = if !ptr.is_null() && count > 0 {
+        unsafe { std::slice::from_raw_parts(ptr, count as usize) }
+    } else {
+        b""
+    };
+    let sw = SwiftString::from_bytes(bytes);
+    f.ret2(sw.count_and_flags, sw.object);
+}
+
+/// `String(validatingUTF8:)` / `String(utf8String:)`: `arg(0)` = `*const c_char` -> `String?`.
+extern "C" fn body_str_validating_utf8_cstr(f: &mut SwiftFrame) {
+    let ptr = f.arg(0) as *const std::ffi::c_char;
+    if ptr.is_null() {
+        f.ret2(0, 0);
+        return;
+    }
+    let bytes = unsafe { std::ffi::CStr::from_ptr(ptr) }.to_bytes();
+    if std::str::from_utf8(bytes).is_ok() {
+        let sw = SwiftString::from_bytes(bytes);
+        f.ret2(sw.count_and_flags, sw.object);
+    } else {
+        f.ret2(0, 0);
+    }
+}
+
+/// `String(_ nsString: NSString)` (`_$sSS10FoundationEySSSo8NSStringCcfC`):
+extern "C" fn body_str_init_nsstring(f: &mut SwiftFrame) {
+    let text = nsstring_to_string(f.arg(0) as *const c_void).unwrap_or_default();
+    let sw = SwiftString::from_bytes(text.as_bytes());
+    f.ret2(sw.count_and_flags, sw.object);
+}
+
+/// `String(contentsOfFile:)` (`_$sSS10FoundationE14contentsOfFileS2Sh_tKcfC`):
+extern "C" fn body_str_contents_of_file(f: &mut SwiftFrame) {
+    let path = SwiftString { count_and_flags: f.arg(0), object: f.arg(1) }.to_utf8_string();
+    match std::fs::read_to_string(&path) {
+        Ok(s) => {
+            let sw = SwiftString::from_bytes(s.as_bytes());
+            f.ret2(sw.count_and_flags, sw.object);
+        }
+        Err(e) => {
+            f.error = obuntu_abi_foundation::extras::nserror_new("NSCocoaErrorDomain", 260, &e.to_string()) as u64;
+            f.ret2(0, 0);
+        }
+    }
+}
+
+/// `String(contentsOf: URL)` (`_$sSS10FoundationE10contentsOfSSAA3URLVh_tKcfC`):
+extern "C" fn body_str_contents_of_url(f: &mut SwiftFrame) {
+    let url_obj = rd64(f.arg(0)) as *mut c_void;
+    let path = if !url_obj.is_null() {
+        let ns_path = objc_msgSend(url_obj, intern_sel("path"), 0, 0, 0, 0);
+        nsstring_to_string(ns_path).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(s) => {
+            let sw = SwiftString::from_bytes(s.as_bytes());
+            f.ret2(sw.count_and_flags, sw.object);
+        }
+        Err(e) => {
+            f.error = obuntu_abi_foundation::extras::nserror_new("NSCocoaErrorDomain", 260, &e.to_string()) as u64;
+            f.ret2(0, 0);
+        }
+    }
+}
+
+extern "C" fn body_str_reserve_capacity(_: &mut SwiftFrame) {}
+
+extern "C" fn body_str_remove_all(f: &mut SwiftFrame) {
+    if !valid_ptr(f.self_) { return; }
+    let dst = unsafe { &mut *(f.self_ as *mut SwiftString) };
+    let old = dst.object;
+    *dst = SwiftString::from_bytes(b"");
+    crate::heap::swift_bridgeObjectRelease(old as *mut c_void);
+}
+
+/// `String.append(_ c: Character)` / `String.append(contentsOf: String)`:
+extern "C" fn body_str_append_str(f: &mut SwiftFrame) {
+    if !valid_ptr(f.self_) { return; }
+    let extra = SwiftString { count_and_flags: f.arg(0), object: f.arg(1) }.to_utf8_string();
+    let dst = unsafe { &mut *(f.self_ as *mut SwiftString) };
+    let mut combined = dst.to_utf8_string();
+    combined.push_str(&extra);
+    let old = dst.object;
+    *dst = SwiftString::from_bytes(combined.as_bytes());
+    crate::heap::swift_bridgeObjectRelease(old as *mut c_void);
+}
+
+/// `String.removeSubrange(_ bounds: Range<String.Index>)`:
+extern "C" fn body_str_remove_subrange(f: &mut SwiftFrame) {
+    if !valid_ptr(f.self_) { return; }
+    let dst = unsafe { &mut *(f.self_ as *mut SwiftString) };
+    let mut s = dst.to_utf8_string();
+    let lo = floor_char_boundary(&s, (f.arg(0) >> 16) as usize);
+    let hi = floor_char_boundary(&s, (f.arg(1) >> 16) as usize).max(lo);
+    s.replace_range(lo..hi, "");
+    let old = dst.object;
+    *dst = SwiftString::from_bytes(s.as_bytes());
+    crate::heap::swift_bridgeObjectRelease(old as *mut c_void);
+}
+
+/// `String.remove(at i: String.Index) -> Character`:
+extern "C" fn body_str_remove_at(f: &mut SwiftFrame) {
+    if !valid_ptr(f.self_) { f.ret2(0, 0); return; }
+    let dst = unsafe { &mut *(f.self_ as *mut SwiftString) };
+    let mut s = dst.to_utf8_string();
+    let lo = floor_char_boundary(&s, (f.arg(0) >> 16) as usize);
+    let hi = s[lo..].chars().next().map(|c| lo + c.len_utf8()).unwrap_or(lo);
+    let removed = s[lo..hi].to_owned();
+    s.replace_range(lo..hi, "");
+    let old = dst.object;
+    *dst = SwiftString::from_bytes(s.as_bytes());
+    crate::heap::swift_bridgeObjectRelease(old as *mut c_void);
+    let ch = SwiftString::from_bytes(removed.as_bytes());
+    f.ret2(ch.count_and_flags, ch.object);
+}
+
+/// `String(repeating:count:)` (`String` or `Character`):
+extern "C" fn body_str_repeating(f: &mut SwiftFrame) {
+    let unit = SwiftString { count_and_flags: f.arg(0), object: f.arg(1) }.to_utf8_string();
+    let n = (f.arg(2) as isize).max(0) as usize;
+    let out = unit.repeat(n);
+    let sw = SwiftString::from_bytes(out.as_bytes());
+    f.ret2(sw.count_and_flags, sw.object);
+}
+
+/// `String.debugDescription` / `Substring.debugDescription`:
+fn format_debug_str(s: &str) -> SwiftString {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\0"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    SwiftString::from_bytes(out.as_bytes())
+}
+
+extern "C" fn body_str_debug_desc(f: &mut SwiftFrame) {
+    let s = SwiftString { count_and_flags: f.arg(0), object: f.arg(1) }.to_utf8_string();
+    let sw = format_debug_str(&s);
+    f.ret2(sw.count_and_flags, sw.object);
+}
+
+extern "C" fn body_substr_debug_desc(f: &mut SwiftFrame) {
+    let s = read_substring_self(f);
+    let sw = format_debug_str(&s);
+    f.ret2(sw.count_and_flags, sw.object);
+}
+
+/// `String<T: BinaryInteger>(_ value: T, radix: Int, uppercase: Bool)`:
+/// `arg(0)` = `&value`, `arg(1)` = radix, `arg(2)` = uppercase, `arg(3)` = `T` metadata.
+extern "C" fn body_str_init_radix(f: &mut SwiftFrame) {
+    let val = crate::concurrency::integer_value(f.arg(0), f.arg(3)).unwrap_or(0);
+    let radix = (f.arg(1) as isize).clamp(2, 36) as u128;
+    let upper = (f.arg(2) & 1) != 0;
+    let neg = val < 0;
+    let mut mag = val.unsigned_abs();
+    let digits = if upper { b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" } else { b"0123456789abcdefghijklmnopqrstuvwxyz" };
+    let mut buf = Vec::new();
+    if mag == 0 {
+        buf.push(b'0');
+    } else {
+        while mag > 0 {
+            buf.push(digits[(mag % radix) as usize]);
+            mag /= radix;
+        }
+        if neg {
+            buf.push(b'-');
+        }
+        buf.reverse();
+    }
+    let sw = SwiftString::from_bytes(&buf);
+    f.ret2(sw.count_and_flags, sw.object);
+}
+
+/// `Substring` index operations (`arg(0)` = index, `arg(1..=4)` or `arg(2..=5)` = Substring `[lo, hi, c, o]`):
+extern "C" fn body_substr_index_after(f: &mut SwiftFrame) {
+    let s = SwiftString { count_and_flags: f.arg(3), object: f.arg(4) }.to_utf8_string();
+    let off = floor_char_boundary(&s, (f.arg(0) >> 16) as usize);
+    let next = s[off..].chars().next().map(|c| off + c.len_utf8()).unwrap_or(off);
+    f.ret1(((next as u64) << 16) | 1);
+}
+
+extern "C" fn body_substr_index_before(f: &mut SwiftFrame) {
+    let s = SwiftString { count_and_flags: f.arg(3), object: f.arg(4) }.to_utf8_string();
+    let off = floor_char_boundary(&s, (f.arg(0) >> 16) as usize);
+    let prev = s[..off].char_indices().next_back().map(|(i, _)| i).unwrap_or(0);
+    f.ret1(((prev as u64) << 16) | 1);
+}
+
+extern "C" fn body_substr_index_offset(f: &mut SwiftFrame) {
+    let s = SwiftString { count_and_flags: f.arg(4), object: f.arg(5) }.to_utf8_string();
+    let start_off = floor_char_boundary(&s, (f.arg(0) >> 16) as usize);
+    let n = f.arg(1) as isize;
+    let byte_off = if n >= 0 {
+        let mut off = start_off;
+        for c in s[start_off..].chars().take(n as usize) {
+            off += c.len_utf8();
+        }
+        off
+    } else {
+        let mut off = start_off;
+        for c in s[..start_off].chars().rev().take((-n) as usize) {
+            off = off.saturating_sub(c.len_utf8());
+        }
+        off
+    };
+    f.ret1(((byte_off as u64) << 16) | 1);
+}
+
+extern "C" fn body_substr_index_offset_limited(f: &mut SwiftFrame) {
+    // arg(0)=i, arg(1)=n, arg(2)=limit, arg(3)=sub.lo, arg(4)=sub.hi, arg(5)=sub.c, arg(6)=sub.o
+    let s = SwiftString { count_and_flags: f.arg(5), object: f.arg(6) }.to_utf8_string();
+    let start_off = floor_char_boundary(&s, (f.arg(0) >> 16) as usize);
+    let n = f.arg(1) as isize;
+    let limit_off = floor_char_boundary(&s, (f.arg(2) >> 16) as usize);
+    let result = if n >= 0 {
+        if start_off > limit_off { None } else {
+            let mut off = start_off;
+            let mut rem = n as usize;
+            for c in s[start_off..limit_off].chars() {
+                if rem == 0 { break; }
+                off += c.len_utf8();
+                rem -= 1;
+            }
+            if rem == 0 { Some(off) } else { None }
+        }
+    } else if start_off < limit_off {
+        None
+    } else {
+        let mut off = start_off;
+        let mut rem = (-n) as usize;
+        for c in s[limit_off..start_off].chars().rev() {
+            if rem == 0 { break; }
+            off -= c.len_utf8();
+            rem -= 1;
+        }
+        if rem == 0 { Some(off) } else { None }
+    };
+    match result {
+        Some(b) => f.ret2(((b as u64) << 16) | 1, 0),
+        None => f.ret2(0, 1),
+    }
+}
+
+extern "C" fn body_substr_distance(f: &mut SwiftFrame) {
+    let s = SwiftString { count_and_flags: f.arg(4), object: f.arg(5) }.to_utf8_string();
+    let a = floor_char_boundary(&s, (f.arg(0) >> 16) as usize);
+    let b = floor_char_boundary(&s, (f.arg(1) >> 16) as usize);
+    let dist: isize = if b >= a {
+        s[a..b].chars().count() as isize
+    } else {
+        -(s[b..a].chars().count() as isize)
+    };
+    f.ret1(dist as u64);
+}
+
+/// `Substring.init(_ s: String)` (`_$sSsySsSScfC`):
+extern "C" fn body_substr_init_str(f: &mut SwiftFrame) {
+    let sw = SwiftString { count_and_flags: f.arg(0), object: f.arg(1) };
+    let len = sw.to_utf8_string().len();
+    crate::heap::swift_bridgeObjectRetain(sw.object as *mut c_void);
+    f.ret4(1, ((len as u64) << 16) | 1, sw.count_and_flags, sw.object);
+}
+
+/// `Substring.subscript(r: Range<String.Index>) -> Substring` (`_$sSsySsSnySS5IndexVGcig`):
+extern "C" fn body_substr_subscript_range(f: &mut SwiftFrame) {
+    let (lo, hi, c, o) = (f.arg(0), f.arg(1), f.arg(4), f.arg(5));
+    crate::heap::swift_bridgeObjectRetain(o as *mut c_void);
+    f.ret4(lo, hi, c, o);
+}
+
+/// `String.Index.samePosition(in target: String)` (`arg(0..=1)` = target, `arg(2)` = self index):
+extern "C" fn body_str_index_same_pos(f: &mut SwiftFrame) {
+    let s = SwiftString { count_and_flags: f.arg(0), object: f.arg(1) }.to_utf8_string();
+    let idx = f.arg(2);
+    let off = (idx >> 16) as usize;
+    let transcoded = (idx >> 14) & 3;
+    if transcoded == 0 && off <= s.len() && s.is_char_boundary(off) {
+        f.ret2(((off as u64) << 16) | 1, 0);
+    } else {
+        f.ret2(0, 1);
+    }
+}
+
+/// `String.Index.init?(_ sourcePosition: Index, within target: String)`:
+extern "C" fn body_str_index_init_within(f: &mut SwiftFrame) {
+    let idx = f.arg(0);
+    let s = SwiftString { count_and_flags: f.arg(1), object: f.arg(2) }.to_utf8_string();
+    let off = (idx >> 16) as usize;
+    let transcoded = (idx >> 14) & 3;
+    if transcoded == 0 && off <= s.len() && s.is_char_boundary(off) {
+        f.ret2(((off as u64) << 16) | 1, 0);
+    } else {
+        f.ret2(0, 1);
+    }
+}
+
+/// `String.Index.samePosition(in utf16: String.UTF16View)`:
+extern "C" fn body_str_index_same_pos_utf16(f: &mut SwiftFrame) {
+    let s = SwiftString { count_and_flags: f.arg(0), object: f.arg(1) }.to_utf8_string();
+    let idx = f.arg(2);
+    let off = (idx >> 16) as usize;
+    if off <= s.len() && s.is_char_boundary(off) {
+        f.ret2(idx, 0);
+    } else {
+        f.ret2(0, 1);
+    }
+}
+
+/// `String.UTF16View._nativeGetOffset(for i: String.Index) -> Int`:
+extern "C" fn body_str_utf16_native_offset(f: &mut SwiftFrame) {
+    let idx = f.arg(0);
+    let s = SwiftString { count_and_flags: f.arg(1), object: f.arg(2) }.to_utf8_string();
+    let off = utf16_offset_of_index(&s, idx);
+    f.ret1(off as u64);
+}
+
+/// `String.UTF16View.index(_ i: Index, offsetBy n: Int, limitedBy limit: Index) -> Index?`:
+extern "C" fn body_str_utf16_index_offset_limited(f: &mut SwiftFrame) {
+    let (i, n, limit) = (f.arg(0), f.arg(1) as isize, f.arg(2));
+    let s = SwiftString { count_and_flags: f.arg(3), object: f.arg(4) }.to_utf8_string();
+    let start = utf16_offset_of_index(&s, i) as isize;
+    let lim = utf16_offset_of_index(&s, limit) as isize;
+    let target = start + n;
+    let in_bounds = if n >= 0 { start <= lim && target <= lim } else { start >= lim && target >= lim };
+    if in_bounds && target >= 0 {
+        f.ret2(index_of_utf16_offset(&s, target as usize), 0);
+    } else {
+        f.ret2(0, 1);
+    }
+}
+
+/// `_StringGuts._isContiguousASCII`:
+extern "C" fn body_string_guts_is_ascii(f: &mut SwiftFrame) {
+    let s = SwiftString { count_and_flags: f.arg(0), object: f.arg(1) }.to_utf8_string();
+    f.ret1(u64::from(s.is_ascii()));
+}
+
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_try_from_utf8, body_str_try_from_utf8);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_unchecked_from_utf8, body_str_unchecked_from_utf8);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_validating_utf8_cstr, body_str_validating_utf8_cstr);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_init_nsstring, body_str_init_nsstring);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_contents_of_file, body_str_contents_of_file);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_contents_of_url, body_str_contents_of_url);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_reserve_capacity, body_str_reserve_capacity);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_remove_all, body_str_remove_all);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_append_str, body_str_append_str);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_remove_subrange, body_str_remove_subrange);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_remove_at, body_str_remove_at);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_repeating, body_str_repeating);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_debug_desc, body_str_debug_desc);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_substr_debug_desc, body_substr_debug_desc);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_init_radix, body_str_init_radix);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_substr_idx_after, body_substr_index_after);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_substr_idx_before, body_substr_index_before);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_substr_idx_off, body_substr_index_offset);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_substr_idx_off_lim, body_substr_index_offset_limited);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_substr_dist, body_substr_distance);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_substr_init_str, body_substr_init_str);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_substr_sub_range, body_substr_subscript_range);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_idx_same_pos, body_str_index_same_pos);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_idx_init_within, body_str_index_init_within);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_idx_same_pos_utf16, body_str_index_same_pos_utf16);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_utf16_native_offset, body_str_utf16_native_offset);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_utf16_idx_off_lim, body_str_utf16_index_offset_limited);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_string_guts_is_ascii, body_string_guts_is_ascii);
+
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_strproc_replacing, body_strproc_replacing);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_sp_replace, body_sp_replace);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_sp_trim_prefix, body_sp_trim_prefix);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_sp_trimming_prefix, body_sp_trimming_prefix);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_sp_split_seq, body_sp_split_seq);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_sp_first_range, body_sp_first_range);
+
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_str_idx_off_lim, body_str_index_offset_limited);
 #[cfg(target_arch = "x86_64")]
@@ -1302,11 +2339,119 @@ crate::swift_entry!(obuntu_aot_str_idx_before, body_str_index_before);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_str_distance, body_str_distance);
 #[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_char_is_whitespace, body_char_is_whitespace);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_char_is_letter, body_char_is_letter);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_char_is_number, body_char_is_number);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_char_is_ascii, body_char_is_ascii);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_char_is_newline, body_char_is_newline);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_char_is_lowercase, body_char_is_lowercase);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_char_is_uppercase, body_char_is_uppercase);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_char_is_punctuation, body_char_is_punctuation);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_char_is_hex_digit, body_char_is_hex_digit);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_char_ascii_value, body_char_ascii_value);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_utf16_iter_next, body_str_utf16_iter_next);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_utf16_count, body_str_utf16_count);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_utf16_distance, body_str_utf16_distance);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_utf16_index_offset, body_str_utf16_index_offset);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_substr_utf8_sub, body_substr_utf8_subscript);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_substr_utf8_dist, body_substr_utf8_distance);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_iter_next, body_str_iterator_next);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_str_sub_index, body_str_subscript_index);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_substr_sub_index, body_substr_subscript_index);
+#[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_str_sub_range, body_str_subscript_range);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_str_init_substr, body_str_init_substring);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_str_append_contents, body_str_append_contents_of);
+
+extern "C" fn str_localized_name_of_encoding(f: &mut SwiftFrame) {
+    let raw = f.arg(0);
+    let name = match raw {
+        1 => "Western (ASCII)",
+        2 => "Western (NextStep)",
+        3 => "Japanese (EUC)",
+        4 => "Unicode (UTF-8)",
+        5 => "Western (ISO Latin 1)",
+        6 => "Symbol (Mac OS)",
+        7 => "Non-lossy ASCII",
+        8 => "Japanese (Shift JIS)",
+        9 => "Central European (ISO Latin 2)",
+        10 => "Unicode (UTF-16)",
+        11 => "Cyrillic (Windows)",
+        12 => "Western (Windows Latin 1)",
+        13 => "Greek (Windows)",
+        14 => "Turkish (Windows)",
+        15 => "Central European (Windows Latin 2)",
+        21 => "Japanese (ISO 2022-JP)",
+        30 => "Western (Mac OS Roman)",
+        0x8c00_0100 => "Unicode (UTF-32)",
+        0x9000_0100 => "Unicode (UTF-16BE)",
+        0x9400_0100 => "Unicode (UTF-16LE)",
+        0x9800_0100 => "Unicode (UTF-32BE)",
+        0x9c00_0100 => "Unicode (UTF-32LE)",
+        _ => "Unicode (UTF-8)",
+    };
+    let s = SwiftString::from_bytes(name.as_bytes());
+    f.ret2(s.count_and_flags, s.object);
+}
+crate::swift_entry!(obuntu_aot_str_localized_name_of_encoding, str_localized_name_of_encoding);
+
+extern "C" fn str_available_encodings(f: &mut SwiftFrame) {
+    const ENCODINGS: &[u64] = &[
+        4,           // UTF-8
+        1,           // ASCII
+        10,          // UTF-16
+        30,          // MacOSRoman
+        5,           // ISOLatin1
+        12,          // WindowsCP1252
+        8,           // ShiftJIS
+        3,           // JapaneseEUC
+        21,          // ISO2022JP
+        2,           // NEXTSTEP
+        9,           // ISOLatin2
+        11,          // WindowsCP1251
+        13,          // WindowsCP1253
+        14,          // WindowsCP1254
+        15,          // WindowsCP1250
+        0x9000_0100, // UTF-16BE
+        0x9400_0100, // UTF-16LE
+        0x8c00_0100, // UTF-32
+        0x9800_0100, // UTF-32BE
+        0x9c00_0100, // UTF-32LE
+    ];
+    let st = str_overlay_types();
+    let res = crate::stdlib::swift_allocate_uninitialized_array(ENCODINGS.len(), st.t_encoding.meta);
+    if !res.elem_ptr.is_null() {
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                ENCODINGS.as_ptr(),
+                res.elem_ptr as *mut u64,
+                ENCODINGS.len(),
+            );
+        }
+    }
+    f.ret1(res.array_storage as u64);
+}
+crate::swift_entry!(obuntu_aot_str_available_encodings, str_available_encodings);
 
 pub fn register_string_overlay_symbols(syms: &mut HashMap<&'static str, usize>) {
     let st = str_overlay_types();
@@ -1328,6 +2473,7 @@ pub fn register_string_overlay_symbols(syms: &mut HashMap<&'static str, usize>) 
         // StringProtocol Foundation extensions (`_$sSy10FoundationE*`)
         ("_$sSy10FoundationE20replacingOccurrences2of4with7options5rangeSSqd___qd_0_So22NSStringCompareOptionsVSnySS5IndexVGSgtSyRd__SyRd_0_r0_lF", crate::swift_entry_addr!(obuntu_aot_sp_replacing)),
         ("_$sSS18_fromUTF8RepairingySS6result_Sb11repairsMadetSRys5UInt8VGFZ", crate::swift_entry_addr!(obuntu_aot_string_from_utf8_repairing)),
+        ("_$sSS27unsafeUninitializedCapacity20initializingUTF8WithSSSi_SiSrys5UInt8VGKXEtKcfC", crate::swift_entry_addr!(obuntu_aot_str_init_unsafe_uninit_utf8)),
         ("_$sSy10FoundationE18trimmingCharacters2inSSAA12CharacterSetV_tF", crate::swift_entry_addr!(obuntu_aot_sp_trimming)),
         ("_$sSy10FoundationE10components11separatedBySaySSGqd___tSyRd__lF", crate::swift_entry_addr!(obuntu_aot_sp_comp_str)),
         ("_$sSy10FoundationE10components11separatedBySaySSGAA12CharacterSetV_tF", crate::swift_entry_addr!(obuntu_aot_sp_comp_cs)),
@@ -1354,11 +2500,14 @@ pub fn register_string_overlay_symbols(syms: &mut HashMap<&'static str, usize>) 
         ("_$sSy10FoundationE4hashSivg", crate::swift_entry_addr!(obuntu_aot_sp_hash)),
         ("_$sSy10FoundationE7cString5usingSays4Int8VGSgSSAAE8EncodingV_tF", crate::swift_entry_addr!(obuntu_aot_sp_cstring)),
         ("_$sSy10FoundationE5write2to10atomically8encodingyAA3URLV_SbSSAAE8EncodingVtKF", crate::swift_entry_addr!(obuntu_aot_sp_write_url)),
+        ("_$sSy10FoundationE14enumerateLines8invokingyySS_Sbztc_tF", crate::swift_entry_addr!(obuntu_aot_sp_enumerate_lines)),
         ("_$sSy10FoundationE19enumerateSubstrings2in7options_yqd___So26NSStringEnumerationOptionsVySSSg_SnySS5IndexVGAJSbztctSXRd__AI5BoundRtd__lF", crate::swift_entry_addr!(obuntu_aot_sp_enum_noop)),
         // String Foundation extensions (`_$sSS10FoundationE*`)
         ("_$sSS10FoundationE4data5using20allowLossyConversionAA4DataVSgSSAAE8EncodingV_SbtF", crate::swift_entry_addr!(obuntu_aot_str_data_using)),
         ("_$sSS10FoundationE4data8encodingSSSgAA4DataVh_SSAAE8EncodingVtcfC", crate::swift_entry_addr!(obuntu_aot_str_init_data)),
         ("_$sSS10FoundationE10contentsOf8encodingSSAA3URLVh_SSAAE8EncodingVtKcfC", crate::swift_entry_addr!(obuntu_aot_str_init_url)),
+        ("_$sSS10FoundationE24availableStringEncodingsSaySSAAE8EncodingVGvgZ", crate::swift_entry_addr!(obuntu_aot_str_available_encodings)),
+        ("_$sSS10FoundationE13localizedName2ofS2SAAE8EncodingV_tFZ", crate::swift_entry_addr!(obuntu_aot_str_localized_name_of_encoding)),
         ("_$sSS10FoundationE14utf16CodeUnits5countSSSPys6UInt16VG_SitcfC", crate::swift_entry_addr!(obuntu_aot_str_init_utf16)),
         ("_$sSS10FoundationE5bytes8encodingSSSgxh_SSAAE8EncodingVtcSTRzs5UInt8V7ElementRtzlufC", crate::swift_entry_addr!(obuntu_aot_str_init_data)),
         ("_$sSS10FoundationE26_forceBridgeFromObjectiveC_6resultySo8NSStringC_SSSgztFZ", crate::swift_entry_addr!(obuntu_aot_str_force_bridge)),
@@ -1395,12 +2544,22 @@ pub fn register_string_overlay_symbols(syms: &mut HashMap<&'static str, usize>) 
         // Stdlib Collection<String>.joined(separator:) & String/Substring/Character case transforms
         ("_$sSKsSS7ElementRtzrlE6joined9separatorS2S_tF", crate::swift_entry_addr!(obuntu_aot_coll_joined)),
         ("_$sSKsSS7ElementRtzrlE6joined9separatorS2S_tFfA_", crate::swift_entry_addr!(obuntu_aot_joined_default_sep)),
-        ("_$sSTsSy7ElementRpzrlE6joined9separatorS2S_tF", crate::swift_entry_addr!(obuntu_aot_coll_joined)),
+        ("_$sSTsSy7ElementRpzrlE6joined9separatorS2S_tF", crate::swift_entry_addr!(obuntu_aot_seq_joined)),
         ("_$sSTsSy7ElementRpzrlE6joined9separatorS2S_tFfA_", crate::swift_entry_addr!(obuntu_aot_joined_default_sep)),
         ("_$sSS10lowercasedSSyF", crate::swift_entry_addr!(obuntu_aot_val_str_lower)),
         ("_$sSS10uppercasedSSyF", crate::swift_entry_addr!(obuntu_aot_val_str_upper)),
         ("_$sSJ10lowercasedSSyF", crate::swift_entry_addr!(obuntu_aot_val_str_lower)),
         ("_$sSJ10uppercasedSSyF", crate::swift_entry_addr!(obuntu_aot_val_str_upper)),
+        ("_$sSJ12isWhitespaceSbvg", crate::swift_entry_addr!(obuntu_aot_char_is_whitespace)),
+        ("_$sSJ8isLetterSbvg", crate::swift_entry_addr!(obuntu_aot_char_is_letter)),
+        ("_$sSJ8isNumberSbvg", crate::swift_entry_addr!(obuntu_aot_char_is_number)),
+        ("_$sSJ7isASCIISbvg", crate::swift_entry_addr!(obuntu_aot_char_is_ascii)),
+        ("_$sSJ9isNewlineSbvg", crate::swift_entry_addr!(obuntu_aot_char_is_newline)),
+        ("_$sSJ11isLowercaseSbvg", crate::swift_entry_addr!(obuntu_aot_char_is_lowercase)),
+        ("_$sSJ11isUppercaseSbvg", crate::swift_entry_addr!(obuntu_aot_char_is_uppercase)),
+        ("_$sSJ13isPunctuationSbvg", crate::swift_entry_addr!(obuntu_aot_char_is_punctuation)),
+        ("_$sSJ10isHexDigitSbvg", crate::swift_entry_addr!(obuntu_aot_char_is_hex_digit)),
+        ("_$sSJ10asciiValues5UInt8VSgvg", crate::swift_entry_addr!(obuntu_aot_char_ascii_value)),
         ("_$sSs10lowercasedSSyF", crate::swift_entry_addr!(obuntu_aot_substr_lower)),
         ("_$sSs10uppercasedSSyF", crate::swift_entry_addr!(obuntu_aot_substr_upper)),
         ("_$sSS5index_8offsetBy07limitedC0SS5IndexVSgAE_SiAEtF", crate::swift_entry_addr!(obuntu_aot_str_idx_off_lim)),
@@ -1408,9 +2567,57 @@ pub fn register_string_overlay_symbols(syms: &mut HashMap<&'static str, usize>) 
         ("_$sSS5index5afterSS5IndexVAD_tF", crate::swift_entry_addr!(obuntu_aot_str_idx_after)),
         ("_$sSS5index6beforeSS5IndexVAD_tF", crate::swift_entry_addr!(obuntu_aot_str_idx_before)),
         ("_$sSS8distance4from2toSiSS5IndexV_AEtF", crate::swift_entry_addr!(obuntu_aot_str_distance)),
+        ("_$sSS9UTF16ViewV8IteratorV4nexts6UInt16VSgyF", crate::swift_entry_addr!(obuntu_aot_str_utf16_iter_next)),
+        ("_$sSS9UTF16ViewV5countSivg", crate::swift_entry_addr!(obuntu_aot_str_utf16_count)),
+        ("_$sSS9UTF16ViewV8distance4from2toSiSS5IndexV_AGtF", crate::swift_entry_addr!(obuntu_aot_str_utf16_distance)),
+        ("_$sSS9UTF16ViewV5index_8offsetBySS5IndexVAF_SitF", crate::swift_entry_addr!(obuntu_aot_str_utf16_index_offset)),
+        ("_$sSs8UTF8ViewVys5UInt8VSS5IndexVcig", crate::swift_entry_addr!(obuntu_aot_substr_utf8_sub)),
+        ("_$sSs8UTF8ViewV8distance4from2toSiSS5IndexV_AGtF", crate::swift_entry_addr!(obuntu_aot_substr_utf8_dist)),
+        ("_$sSS8IteratorV4nextSJSgyF", crate::swift_entry_addr!(obuntu_aot_str_iter_next)),
+        ("_$sSSySJSS5IndexVcig", crate::swift_entry_addr!(obuntu_aot_str_sub_index)),
+        ("_$sSsySJSS5IndexVcig", crate::swift_entry_addr!(obuntu_aot_substr_sub_index)),
         ("_$sSSySsSnySS5IndexVGcig", crate::swift_entry_addr!(obuntu_aot_str_sub_range)),
         ("_$sSSySSSs_tcfC", crate::swift_entry_addr!(obuntu_aot_str_init_substr)),
+        ("_$sSS14_fromSubstringySSSshFZ", crate::swift_entry_addr!(obuntu_aot_str_init_substr)),
+        ("_$sSS5index_8offsetBySS5IndexVAD_SitF", crate::swift_entry_addr!(obuntu_aot_str_idx_off)),
+        ("_$sSS12_tryFromUTF8ySSSgSRys5UInt8VGFZ", crate::swift_entry_addr!(obuntu_aot_str_try_from_utf8)),
+        ("_$sSS18_uncheckedFromUTF8ySSSRys5UInt8VGFZ", crate::swift_entry_addr!(obuntu_aot_str_unchecked_from_utf8)),
+        ("_$sSS14validatingUTF8SSSgSPys4Int8VG_tcfC", crate::swift_entry_addr!(obuntu_aot_str_validating_utf8_cstr)),
+        ("_$sSS10FoundationE10utf8StringSSSgSPys4Int8VG_tcfC", crate::swift_entry_addr!(obuntu_aot_str_validating_utf8_cstr)),
+        ("_$sSS10FoundationEySSSo8NSStringCcfC", crate::swift_entry_addr!(obuntu_aot_str_init_nsstring)),
+        ("_$sSS10FoundationE14contentsOfFileS2Sh_tKcfC", crate::swift_entry_addr!(obuntu_aot_str_contents_of_file)),
+        ("_$sSS10FoundationE10contentsOfSSAA3URLVh_tKcfC", crate::swift_entry_addr!(obuntu_aot_str_contents_of_url)),
+        ("_$sSS15reserveCapacityyySiF", crate::swift_entry_addr!(obuntu_aot_str_reserve_capacity)),
+        ("_$sSS9removeAll15keepingCapacityySb_tF", crate::swift_entry_addr!(obuntu_aot_str_remove_all)),
+        ("_$sSS6appendyySJF", crate::swift_entry_addr!(obuntu_aot_str_append_str)),
+        ("_$sSS6append10contentsOfySS_tF", crate::swift_entry_addr!(obuntu_aot_str_append_str)),
+        ("_$sSS14removeSubrangeyySnySS5IndexVGF", crate::swift_entry_addr!(obuntu_aot_str_remove_subrange)),
+        ("_$sSS6remove2atSJSS5IndexV_tF", crate::swift_entry_addr!(obuntu_aot_str_remove_at)),
+        ("_$sSS9repeating5countS2S_SitcfC", crate::swift_entry_addr!(obuntu_aot_str_repeating)),
+        ("_$sSS9repeating5countSSSJ_SitcfC", crate::swift_entry_addr!(obuntu_aot_str_repeating)),
+        ("_$sSS16debugDescriptionSSvg", crate::swift_entry_addr!(obuntu_aot_str_debug_desc)),
+        ("_$sSs16debugDescriptionSSvg", crate::swift_entry_addr!(obuntu_aot_substr_debug_desc)),
+        ("_$sSS_5radix9uppercaseSSx_SiSbtcSzRzlufC", crate::swift_entry_addr!(obuntu_aot_str_init_radix)),
+        ("_$sSs5index5afterSS5IndexVAD_tF", crate::swift_entry_addr!(obuntu_aot_substr_idx_after)),
+        ("_$sSs5index6beforeSS5IndexVAD_tF", crate::swift_entry_addr!(obuntu_aot_substr_idx_before)),
+        ("_$sSs5index_8offsetBySS5IndexVAD_SitF", crate::swift_entry_addr!(obuntu_aot_substr_idx_off)),
+        ("_$sSs5index_8offsetBy07limitedC0SS5IndexVSgAE_SiAEtF", crate::swift_entry_addr!(obuntu_aot_substr_idx_off_lim)),
+        ("_$sSs8distance4from2toSiSS5IndexV_AEtF", crate::swift_entry_addr!(obuntu_aot_substr_dist)),
+        ("_$sSsySsSScfC", crate::swift_entry_addr!(obuntu_aot_substr_init_str)),
+        ("_$sSsySsSnySS5IndexVGcig", crate::swift_entry_addr!(obuntu_aot_substr_sub_range)),
+        ("_$sSS5IndexV12samePosition2inABSgSS_tF", crate::swift_entry_addr!(obuntu_aot_str_idx_same_pos)),
+        ("_$sSS5IndexV_6withinABSgAB_SStcfC", crate::swift_entry_addr!(obuntu_aot_str_idx_init_within)),
+        ("_$sSS5IndexV12samePosition2inABSgSS9UTF16ViewV_tF", crate::swift_entry_addr!(obuntu_aot_str_idx_same_pos_utf16)),
+        ("_$sSS9UTF16ViewV16_nativeGetOffset3forSiSS5IndexV_tF", crate::swift_entry_addr!(obuntu_aot_str_utf16_native_offset)),
+        ("_$sSS9UTF16ViewV5index_8offsetBy07limitedE0SS5IndexVSgAG_SiAGtF", crate::swift_entry_addr!(obuntu_aot_str_utf16_idx_off_lim)),
+        ("_$ss11_StringGutsV18_isContiguousASCIISbvg", crate::swift_entry_addr!(obuntu_aot_string_guts_is_ascii)),
         ("_$sSS6append10contentsOfyx_tSTRzSJ7ElementRtzlF", crate::swift_entry_addr!(obuntu_aot_str_append_contents)),
+        ("_$sSm17_StringProcessingSQ7ElementRpzrlE9replacing_4with15maxReplacementsxqd___qd_0_SitSlRd__SlRd_0_ABQyd__ACRSABQyd_0_AGRSr0_lF", crate::swift_entry_addr!(obuntu_aot_strproc_replacing)),
+        ("_$sSm17_StringProcessingSQ7ElementRpzrlE7replace_4with15maxReplacementsyqd___qd_0_SitSlRd__SlRd_0_ABQyd__ACRSABQyd_0_AGRSr0_lF", crate::swift_entry_addr!(obuntu_aot_sp_replace)),
+        ("_$sSm17_StringProcessingSQ7ElementRpzrlE10trimPrefixyyqd__STRd__ABQyd__ACRSlF", crate::swift_entry_addr!(obuntu_aot_sp_trim_prefix)),
+        ("_$sSl17_StringProcessingSQ7ElementRpzrlE14trimmingPrefixy11SubSequenceQzqd__STRd__ABQyd__ACRSlF", crate::swift_entry_addr!(obuntu_aot_sp_trimming_prefix)),
+        ("_$sSl17_StringProcessingSQ7ElementRpzrlE5split9separator9maxSplits25omittingEmptySubsequencesSay11SubSequenceQzGqd___SiSbtSlRd__ABQyd__ACRSlF", crate::swift_entry_addr!(obuntu_aot_sp_split_seq)),
+        ("_$sSK17_StringProcessingSL7ElementRpzrlE10firstRange2ofSny5IndexQzGSgqd___tSlRd__ABQyd__ACRSlF", crate::swift_entry_addr!(obuntu_aot_sp_first_range)),
     ];
 
     #[cfg(not(target_arch = "x86_64"))]
@@ -1676,5 +2883,202 @@ mod tests {
             sub_obj,
         );
         assert_eq!(SwiftString { count_and_flags: s0, object: s1 }.to_utf8_string(), "Feature");
+
+        // String.subscript(String.Index) -> Character
+        let (c0, c1, _) = call_swift_thunk(
+            syms["_$sSSySJSS5IndexVcig"] as u64,
+            garbage_r13,
+            0,
+            lim_idx,
+            sample.count_and_flags,
+            sample.object,
+            0,
+        );
+        assert_eq!(SwiftString { count_and_flags: c0, object: c1 }.to_utf8_string(), "F");
+
+        // String.Iterator.next() -> Character?
+        let it_str = SwiftString::from_bytes("a\r\nπ".as_bytes());
+        let mut iter = [it_str.count_and_flags, it_str.object, 0u64, "a\r\nπ".len() as u64];
+        let mut chars = Vec::new();
+        loop {
+            let (w0, w1, _) = call_swift_thunk(
+                syms["_$sSS8IteratorV4nextSJSgyF"] as u64,
+                iter.as_mut_ptr() as u64,
+                0,
+                0,
+                0,
+                0,
+                0,
+            );
+            if w0 == 0 && w1 == 0 {
+                break;
+            }
+            chars.push(SwiftString { count_and_flags: w0, object: w1 }.to_utf8_string());
+        }
+        assert_eq!(chars, vec!["a", "\r\n", "π"]);
+
+        // String.UTF16View.Iterator.next() -> UInt16? (handles BMP + surrogate pairs)
+        let u16_sample = "A😀";
+        let u16_str = SwiftString::from_bytes(u16_sample.as_bytes());
+        #[repr(C)]
+        struct U16Iter {
+            w0: u64,
+            w1: u64,
+            pos: u64,
+            end: u64,
+            trailing: u16,
+            is_none: u8,
+            pad: [u8; 5],
+        }
+        let mut u16_it = U16Iter {
+            w0: u16_str.count_and_flags,
+            w1: u16_str.object,
+            pos: 0,
+            end: u16_sample.len() as u64,
+            trailing: 0,
+            is_none: 1,
+            pad: [0; 5],
+        };
+        let mut units = Vec::new();
+        loop {
+            let (raw, _, _) = call_swift_thunk(
+                syms["_$sSS9UTF16ViewV8IteratorV4nexts6UInt16VSgyF"] as u64,
+                &mut u16_it as *mut U16Iter as u64,
+                0,
+                0,
+                0,
+                0,
+                0,
+            );
+            if (raw & 0x1_0000) != 0 {
+                break;
+            }
+            units.push(raw as u16);
+        }
+        assert_eq!(units, u16_sample.encode_utf16().collect::<Vec<u16>>());
+        let (cnt, _, _) = call_swift_thunk(
+            syms["_$sSS9UTF16ViewV5countSivg"] as u64,
+            garbage_r13,
+            0,
+            u16_str.count_and_flags,
+            u16_str.object,
+            0,
+            0,
+        );
+        assert_eq!(cnt, 3);
+
+        // Character predicates & asciiValue
+        let call_c = |sym: &str, s: &str| {
+            let sw = SwiftString::from_bytes(s.as_bytes());
+            call_swift_thunk(syms[sym] as u64, garbage_r13, 0, sw.count_and_flags, sw.object, 0, 0).0
+        };
+        assert_eq!(call_c("_$sSJ12isWhitespaceSbvg", " "), 1);
+        assert_eq!(call_c("_$sSJ12isWhitespaceSbvg", "a"), 0);
+        assert_eq!(call_c("_$sSJ8isLetterSbvg", "é"), 1);
+        assert_eq!(call_c("_$sSJ8isNumberSbvg", "7"), 1);
+        assert_eq!(call_c("_$sSJ10asciiValues5UInt8VSgvg", "A"), b'A' as u64);
+        assert_eq!(call_c("_$sSJ10asciiValues5UInt8VSgvg", "\r\n"), 0x0a);
+        assert_eq!(call_c("_$sSJ10asciiValues5UInt8VSgvg", "π"), 0x100);
+    }
+
+    #[test]
+    fn string_processing_replacing_trim_split_and_first_range_work() {
+        use crate::combine::tests::{symbols, BOTH};
+        symbols();
+        let str_ty = crate::rt::known_type("SS");
+        let rng_ty = crate::ranges::range_of(crate::rt::known_type("SS5IndexV"));
+        for arch in BOTH {
+            let mut src = SwiftString::from_bytes(b"a::b::c::d");
+            let mut needle = SwiftString::from_bytes(b"::");
+            let mut repl = SwiftString::from_bytes(b"-");
+            let mut out = SwiftString { count_and_flags: 0, object: 0 };
+            arch.call(
+                "_$sSm17_StringProcessingSQ7ElementRpzrlE9replacing_4with15maxReplacementsxqd___qd_0_SitSlRd__SlRd_0_ABQyd__ACRSABQyd_0_AGRSr0_lF",
+                &src as *const SwiftString as u64,
+                &mut out as *mut SwiftString as u64,
+                &[&needle as *const SwiftString as u64, &repl as *const SwiftString as u64, 2, str_ty, str_ty, str_ty],
+            );
+            assert_eq!(out.to_utf8_string(), "a-b-c::d");
+
+            // In-place replace all
+            let mut mut_src = SwiftString::from_bytes(b"hello world world");
+            let mut w = SwiftString::from_bytes(b"world");
+            let mut o = SwiftString::from_bytes(b"obuntu");
+            arch.call(
+                "_$sSm17_StringProcessingSQ7ElementRpzrlE7replace_4with15maxReplacementsyqd___qd_0_SitSlRd__SlRd_0_ABQyd__ACRSABQyd_0_AGRSr0_lF",
+                &mut mut_src as *mut SwiftString as u64,
+                0,
+                &[&w as *const SwiftString as u64, &o as *const SwiftString as u64, isize::MAX as u64, str_ty, str_ty, str_ty],
+            );
+            assert_eq!(mut_src.to_utf8_string(), "hello obuntu obuntu");
+
+            // trimmingPrefix -> Substring
+            let mut pref = SwiftString::from_bytes(b"a::");
+            let mut trimmed = [0u64; 4];
+            arch.call(
+                "_$sSl17_StringProcessingSQ7ElementRpzrlE14trimmingPrefixy11SubSequenceQzqd__STRd__ABQyd__ACRSlF",
+                &src as *const SwiftString as u64,
+                trimmed.as_mut_ptr() as u64,
+                &[&pref as *const SwiftString as u64, str_ty, str_ty],
+            );
+            assert_eq!(read_str_proto(trimmed.as_ptr() as u64), "b::c::d");
+
+            // firstRange(of:)
+            let mut rng = [0u64; 3];
+            arch.call(
+                "_$sSK17_StringProcessingSL7ElementRpzrlE10firstRange2ofSny5IndexQzGSgqd___tSlRd__ABQyd__ACRSlF",
+                &src as *const SwiftString as u64,
+                rng.as_mut_ptr() as u64,
+                &[&needle as *const SwiftString as u64, str_ty, str_ty],
+            );
+            assert!(!crate::rt::is_nil(rng_ty, rng.as_ptr() as u64));
+            assert_eq!(rng[0] >> 16, 1);
+            assert_eq!(rng[1] >> 16, 3);
+
+            // split(separator:maxSplits:omittingEmptySubsequences:)
+            let arr = arch.call(
+                "_$sSl17_StringProcessingSQ7ElementRpzrlE5split9separator9maxSplits25omittingEmptySubsequencesSay11SubSequenceQzGqd___SiSbtSlRd__ABQyd__ACRSlF",
+                &src as *const SwiftString as u64,
+                0,
+                &[&needle as *const SwiftString as u64, isize::MAX as u64, 1, str_ty, str_ty],
+            ).ints[0];
+            assert_eq!(rd64(arr + 16), 4);
+            assert_eq!(read_str_proto(arr + 32), "a");
+            assert_eq!(read_str_proto(arr + 32 + 32 * 3), "d");
+
+            let _ = (&mut src, &mut needle, &mut repl, &mut w, &mut o, &mut pref);
+
+            // _fromSubstring, radix, repeating, debugDescription, removeSubrange
+            let raw = SwiftString::from_bytes(b"abcdef");
+            let sub = [((1u64 << 16) | 1), ((4u64 << 16) | 1), raw.count_and_flags, raw.object];
+            let fs = arch.call("_$sSS14_fromSubstringySSSshFZ", 0, 0, &sub).ints;
+            assert_eq!(SwiftString { count_and_flags: fs[0], object: fs[1] }.to_utf8_string(), "bcd");
+
+            let mut num = 255i64;
+            let hex = arch.call("_$sSS_5radix9uppercaseSSx_SiSbtcSzRzlufC", 0, 0, &[&mut num as *mut i64 as u64, 16, 1, crate::rt::known_type("Si"), 0]).ints;
+            assert_eq!(SwiftString { count_and_flags: hex[0], object: hex[1] }.to_utf8_string(), "FF");
+
+            let unit = SwiftString::from_bytes(b"ha");
+            let rep = arch.call("_$sSS9repeating5countS2S_SitcfC", 0, 0, &[unit.count_and_flags, unit.object, 3]).ints;
+            assert_eq!(SwiftString { count_and_flags: rep[0], object: rep[1] }.to_utf8_string(), "hahaha");
+
+            let mut edit = SwiftString::from_bytes(b"abcdef");
+            arch.call("_$sSS14removeSubrangeyySnySS5IndexVGF", &mut edit as *mut SwiftString as u64, 0, &[((1u64 << 16) | 1), ((4u64 << 16) | 1)]);
+            assert_eq!(edit.to_utf8_string(), "aef");
+
+            // ArraySlice<Substring>.joined(separator:) must read 32-byte Substring elements in [start..end)
+            let sub_ty = crate::rt::known_type("Ss");
+            let args = [sub_ty as *const c_void, std::ptr::null()];
+            let slice_sub_ty = crate::metadata::swift_getGenericMetadata(0, args.as_ptr(), crate::array_ext::array_slice_desc()).value as u64;
+            let sep = SwiftString::from_bytes(b"-");
+            let slice_val: [u64; 4] = [arr, arr + 32, 1, (3u64 << 1) | 1];
+            let joined = arch.call(
+                "_$sSTsSy7ElementRpzrlE6joined9separatorS2S_tF",
+                slice_val.as_ptr() as u64,
+                0,
+                &[sep.count_and_flags, sep.object, slice_sub_ty, 0, 0],
+            ).ints;
+            assert_eq!(SwiftString { count_and_flags: joined[0], object: joined[1] }.to_utf8_string(), "b-c");
+        }
     }
 }

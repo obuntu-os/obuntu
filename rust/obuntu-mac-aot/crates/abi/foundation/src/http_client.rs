@@ -27,6 +27,8 @@ struct Curl {
     easy_strerror: extern "C" fn(c_int) -> *const c_char,
     slist_append: extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
     slist_free_all: extern "C" fn(*mut c_void),
+    easy_send: extern "C" fn(Easy, *const u8, usize, *mut usize) -> c_int,
+    easy_recv: extern "C" fn(Easy, *mut u8, usize, *mut usize) -> c_int,
     share: usize,
 }
 
@@ -35,6 +37,7 @@ unsafe impl Sync for Curl {}
 
 const CURLOPT_WRITEDATA: c_int = 10001;
 const CURLOPT_URL: c_int = 10002;
+const CURLOPT_PROXY: c_int = 10004;
 const CURLOPT_POSTFIELDS: c_int = 10015;
 const CURLOPT_USERAGENT: c_int = 10018;
 const CURLOPT_HTTPHEADER: c_int = 10023;
@@ -105,6 +108,8 @@ fn curl() -> Option<&'static Curl> {
             easy_strerror: sym!("curl_easy_strerror"),
             slist_append: sym!("curl_slist_append"),
             slist_free_all: sym!("curl_slist_free_all"),
+            easy_send: sym!("curl_easy_send"),
+            easy_recv: sym!("curl_easy_recv"),
             share: share as usize,
         })
     })
@@ -343,6 +348,7 @@ pub fn perform(
     let Ok(url) = CString::new(req.url.clone()) else {
         return Err(TransferError { code: NSURL_ERROR_BAD_URL, message: "unsupported URL".into() });
     };
+    let proxy = CString::new(crate::proxies::for_transfer(&req.url)).unwrap_or_default();
     let easy = (c.easy_init)();
     if easy.is_null() {
         return Err(TransferError { code: NSURL_ERROR_UNKNOWN, message: "could not start a transfer".into() });
@@ -380,6 +386,7 @@ pub fn perform(
     let timeout_ms = if req.timeout > 0.0 { (req.timeout * 1000.0) as c_long } else { 60_000 };
     unsafe {
         (c.easy_setopt)(easy, CURLOPT_URL, url.as_ptr());
+        (c.easy_setopt)(easy, CURLOPT_PROXY, proxy.as_ptr());
         (c.easy_setopt)(easy, CURLOPT_NOSIGNAL, 1 as c_long);
         (c.easy_setopt)(easy, CURLOPT_FOLLOWLOCATION, 1 as c_long);
         (c.easy_setopt)(easy, CURLOPT_MAXREDIRS, 16 as c_long);
@@ -447,6 +454,163 @@ pub fn fetch(req: &Request, cancel: &CancelToken) -> Result<(Response, Vec<u8>),
     };
     let resp = perform(req, cancel, &mut |_| true, &mut sink)?;
     Ok((resp, body.into_inner().unwrap()))
+}
+
+/// A connection to a host, for streams.
+pub struct Dial<'a> {
+    pub host: &'a str,
+    pub port: u16,
+    pub secure: bool,
+    /// Who the other side has to show that it is, if not the host.
+    pub name: Option<&'a str>,
+    /// Whether it has to show that at all.
+    pub checks: bool,
+}
+/// An open connection, or a socket an app has one with.
+pub struct Line {
+    /// libcurl's, or 0. It may be used by one thread at a time.
+    easy: Mutex<usize>,
+    fd: c_int,
+}
+type LineError = (c_int, String);
+#[allow(clashing_extern_declarations)]
+extern "C" {
+    fn recv(fd: c_int, to: *mut u8, n: usize, flags: c_int) -> isize;
+    #[link_name = "send"]
+    fn send_to(fd: c_int, from: *const u8, n: usize, flags: c_int) -> isize;
+    fn poll(fds: *mut PollFd, n: u64, ms: c_int) -> c_int;
+    fn close(fd: c_int) -> c_int;
+}
+#[repr(C)]
+struct PollFd {
+    fd: c_int,
+    events: i16,
+    revents: i16,
+}
+const AGAIN: c_int = 81;
+const LOST: c_int = 56;
+impl Line {
+    pub fn of_socket(fd: c_int) -> Line {
+        Line { easy: Mutex::new(0), fd }
+    }
+    pub fn dial(d: &Dial) -> Result<Line, LineError> {
+        const CONNECT_ONLY: c_int = 141;
+        const CONNECT_TO: c_int = 10243;
+        const VERIFY_PEER: c_int = 64;
+        const VERIFY_HOST: c_int = 81;
+        const ENABLE_ALPN: c_int = 226;
+        const TUNNEL: c_int = 61;
+        const ACTIVE_SOCKET: c_int = 0x500000 + 44;
+        let c = curl().ok_or((7, "The network library (libcurl) is not installed.".to_owned()))?;
+        let bracketed = |h: &str| if h.contains(':') { format!("[{h}]") } else { h.to_owned() };
+        let shown = d.name.filter(|_| d.secure).unwrap_or(d.host);
+        let url = format!("{}://{}:{}", if d.secure { "https" } else { "http" }, bracketed(shown), d.port);
+        let through = format!("::{}:{}", bracketed(d.host), d.port);
+        let bad = |_| (6, "The host's name is not one.".to_owned());
+        let (url, through) = (CString::new(url).map_err(bad)?, CString::new(through).map_err(bad)?);
+        let easy = (c.easy_init)();
+        if easy.is_null() {
+            return Err((7, "could not start a connection".into()));
+        }
+        let mut fd: c_int = -1;
+        let to = (c.slist_append)(std::ptr::null_mut(), through.as_ptr());
+        let code = unsafe {
+            (c.easy_setopt)(easy, CURLOPT_URL, url.as_ptr());
+            (c.easy_setopt)(easy, CURLOPT_NOSIGNAL, 1 as c_long);
+            (c.easy_setopt)(easy, CONNECT_ONLY, 1 as c_long);
+            (c.easy_setopt)(easy, TUNNEL, 1 as c_long);
+            (c.easy_setopt)(easy, ENABLE_ALPN, 0 as c_long);
+            (c.easy_setopt)(easy, CONNECT_TO, to);
+            (c.easy_setopt)(easy, CURLOPT_CONNECTTIMEOUT_MS, 60_000 as c_long);
+            if !d.checks {
+                (c.easy_setopt)(easy, VERIFY_PEER, 0 as c_long);
+                (c.easy_setopt)(easy, VERIFY_HOST, 0 as c_long);
+            }
+            let code = (c.easy_perform)(easy);
+            (c.easy_getinfo)(easy, ACTIVE_SOCKET, &mut fd as *mut c_int);
+            code
+        };
+        let line = Line { easy: Mutex::new(easy as usize), fd };
+        (c.slist_free_all)(to);
+        if code != 0 || fd < 0 {
+            return Err((if code == 0 { 7 } else { code }, unsafe { CStr::from_ptr((c.easy_strerror)(code)) }.to_string_lossy().into_owned()));
+        }
+        Ok(line)
+    }
+    pub fn fd(&self) -> c_int {
+        self.fd
+    }
+    fn failed(&self, code: c_int) -> LineError {
+        let text = curl().map_or(String::new(), |c| unsafe { CStr::from_ptr((c.easy_strerror)(code)) }.to_string_lossy().into_owned());
+        (code, text)
+    }
+    /// The bytes that came: `Some(0)` at the end, `None` when there are none now.
+    pub fn receive(&self, to: &mut [u8]) -> Result<Option<usize>, LineError> {
+        let easy = self.easy.lock().unwrap_or_else(|e| e.into_inner());
+        if *easy == 0 {
+            const DONT_WAIT: c_int = 0x40;
+            let n = unsafe { recv(self.fd, to.as_mut_ptr(), to.len(), DONT_WAIT) };
+            return self.moved(n);
+        }
+        let c = curl().ok_or((LOST, String::new()))?;
+        let mut n = 0;
+        match (c.easy_recv)(*easy as Easy, to.as_mut_ptr(), to.len(), &mut n) {
+            0 => Ok(Some(n)),
+            AGAIN => Ok(None),
+            e => Err(self.failed(e)),
+        }
+    }
+    fn moved(&self, n: isize) -> Result<Option<usize>, LineError> {
+        if n >= 0 {
+            return Ok(Some(n as usize));
+        }
+        let e = std::io::Error::last_os_error();
+        match e.kind() {
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted => Ok(None),
+            _ => Err((LOST, e.to_string())),
+        }
+    }
+    /// How many bytes went, or `None` when none can now.
+    pub fn send(&self, from: &[u8]) -> Result<Option<usize>, LineError> {
+        let easy = self.easy.lock().unwrap_or_else(|e| e.into_inner());
+        if *easy == 0 {
+            const DONT_WAIT_OR_SIGNAL: c_int = 0x4040;
+            let n = unsafe { send_to(self.fd, from.as_ptr(), from.len(), DONT_WAIT_OR_SIGNAL) };
+            return self.moved(n);
+        }
+        let c = curl().ok_or((LOST, String::new()))?;
+        let mut n = 0;
+        match (c.easy_send)(*easy as Easy, from.as_ptr(), from.len(), &mut n) {
+            0 => Ok(Some(n)),
+            AGAIN => Ok(None),
+            e => Err(self.failed(e)),
+        }
+    }
+    /// Waits until it can be read from or written to.
+    pub fn wait(&self, read: bool, write: bool, ms: c_int) -> (bool, bool) {
+        const IN: i16 = 1;
+        const OUT: i16 = 4;
+        let mut p = PollFd { fd: self.fd, events: read as i16 * IN | write as i16 * OUT, revents: 0 };
+        let n = unsafe { poll(&mut p, 1, ms) };
+        let wrong = p.revents & !(IN | OUT) != 0;
+        (n > 0 && read && (p.revents & IN != 0 || wrong), n > 0 && write && (p.revents & OUT != 0 || wrong))
+    }
+    /// Ends it; an app's own socket only if that is wanted.
+    pub fn end(&self, closes: bool) {
+        let easy = std::mem::take(&mut *self.easy.lock().unwrap_or_else(|e| e.into_inner()));
+        if easy != 0 {
+            if let Some(c) = curl() {
+                (c.easy_cleanup)(easy as Easy);
+            }
+        } else if closes {
+            unsafe { close(self.fd) };
+        }
+    }
+}
+impl Drop for Line {
+    fn drop(&mut self) {
+        self.end(false);
+    }
 }
 
 #[cfg(test)]

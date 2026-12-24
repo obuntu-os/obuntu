@@ -274,7 +274,7 @@ fn the_sec_code_calls() {
     let mut error = std::ptr::null();
     let code_status = code::sec_code_check_validity_with_errors(code_ref, 0, requirement_from("anchor apple"), &mut error);
     assert_eq!(code_status, status::CS_REQ_FAILED);
-    assert_eq!(object::cf_error_get_code(error), status::CS_REQ_FAILED as isize);
+    assert_eq!(obuntu_abi_darwin::cf_extra::cf_error_get_code(error), status::CS_REQ_FAILED as isize);
     assert_eq!(code::sec_requirement_create_with_string(string("identifier"), 0, &mut object_out), status::CS_REQ_INVALID);
     assert!(object_out.is_null());
 
@@ -307,7 +307,7 @@ fn the_sec_code_calls() {
     assert_eq!(code::sec_code_check_validity(code_ref, 0, std::ptr::null()), status::CS_SIGNATURE_FAILED);
     assert_eq!(code::sec_task_get_code_sign_status(task), 0);
     assert!(code::sec_task_copy_value_for_entitlement(task, string("com.apple.security.network.client"), &mut error).is_null());
-    assert_eq!(object::cf_error_get_code(error), status::CS_SIGNATURE_FAILED as isize);
+    assert_eq!(obuntu_abi_darwin::cf_extra::cf_error_get_code(error), status::CS_SIGNATURE_FAILED as isize);
     *code::tests::EXTRA_ANCHOR.lock().unwrap() = None;
 
     // This test program is not signed Mac code.

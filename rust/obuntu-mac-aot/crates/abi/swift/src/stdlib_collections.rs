@@ -137,9 +137,9 @@ static PROTOS: &[Proto] = &[
         tl: "_$sSTTL",
         assoc: &["Element", "Iterator"],
         reqs: &[
+            req!("_$sST8IteratorST_StTn", AC),
             req!("_$s7ElementSTTl", AT),
             req!("_$s8IteratorSTTl", AT),
-            req!("_$sST8IteratorST_StTn", AC),
             req!("_$sST12makeIterator0B0QzyFTq", M, "_$sST12makeIterator0B0QzyFTj", 1),
             req!("_$sST19underestimatedCountSivgTq", G, "_$sST19underestimatedCountSivgTj", 1),
         ],
@@ -160,12 +160,12 @@ static PROTOS: &[Proto] = &[
         assoc: &["Index", "SubSequence", "Indices"],
         reqs: &[
             req!("_$sSlSTTb", BP),
-            req!("_$s5IndexSlTl", AT),
             req!("_$sSl5IndexSl_SLTn", AC),
-            req!("_$s11SubSequenceSlTl", AT),
-            req!("_$sSl11SubSequenceSl_SlTn", AC),
-            req!("_$s7IndicesSlTl", AT),
             req!("_$sSl7IndicesSl_SlTn", AC),
+            req!("_$sSl11SubSequenceSl_SlTn", AC),
+            req!("_$s5IndexSlTl", AT),
+            req!("_$s11SubSequenceSlTl", AT),
+            req!("_$s7IndicesSlTl", AT),
             req!("_$sSl10startIndex0B0QzvgTq", G, "_$sSl10startIndex0B0QzvgTj", 1),
             req!("_$sSl8endIndex0B0QzvgTq", G, "_$sSl8endIndex0B0QzvgTj", 1),
             req!("_$sSly7ElementQz5IndexQzcirTq", R, "_$sSly7ElementQz5IndexQzcirTj", 3),
@@ -193,6 +193,8 @@ static PROTOS: &[Proto] = &[
         assoc: &[],
         reqs: &[
             req!("_$sSKSlTb", BP),
+            req!("_$sSK7IndicesSl_SKTn", AC),
+            req!("_$sSK11SubSequenceSl_SKTn", AC),
             req!("_$sSK5index6before5IndexQzAD_tFTq", M, "_$sSK5index6before5IndexQzAD_tFTj", 2),
             req!("_$sSK9formIndex6beforey0B0Qzz_tFTq", M, "_$sSK9formIndex6beforey0B0Qzz_tFTj", 2),
         ],
@@ -213,6 +215,25 @@ static PROTOS: &[Proto] = &[
         ],
     },
     Proto {
+        key: "SM",
+        name: "MutableCollection",
+        mp: "_$sSMMp",
+        tl: "_$sSMTL",
+        assoc: &[],
+        reqs: &[
+            req!("_$sSMSlTb", BP),
+            req!("_$sSM11SubSequenceSl_SMTn", AC),
+            req!("_$sSMy7ElementQz5IndexQzcisTq", M),
+            req!("_$sSMy7ElementQz5IndexQzciMTq", M),
+            req!("_$sSMy11SubSequenceQzSny5IndexQzGcisTq", M),
+            req!("_$sSMy11SubSequenceQzSny5IndexQzGciMTq", M),
+            req!("_$sSM9partition2by5IndexQzSb7ElementQzKXE_tKFTq", M),
+            req!("_$sSM6swapAtyy5IndexQz_ACtFTq", M),
+            req!("_$sSM42_withUnsafeMutableBufferPointerIfSupportedyqd__Sgqd__Sry7ElementQzGzKXEKlFTq", M),
+            req!("_$sSM39withContiguousMutableStorageIfAvailableyqd__Sgqd__Sry7ElementQzGzKXEKlFTq", M),
+        ],
+    },
+    Proto {
         key: "Sx",
         name: "Strideable",
         mp: "_$sSxMp",
@@ -227,6 +248,151 @@ static PROTOS: &[Proto] = &[
             req!("_$sSx8advanced2byx6StrideQz_tFTq", M, "_$sSx8advanced2byx6StrideQz_tFTj", 2),
             req!("_$sSx5_step5after4from2bySiSg5index_x5valuetAeF_xAGt_x6StrideQztFZTq", REQ_METHOD),
         ],
+    },
+    Proto {
+        key: "s17CustomReflectableP",
+        name: "CustomReflectable",
+        mp: "_$ss17CustomReflectableMp",
+        tl: "_$ss17CustomReflectableTL",
+        assoc: &[],
+        reqs: &[req!("_$ss17CustomReflectableP12customMirrors0D0VvgTq", G, "_$ss17CustomReflectableP12customMirrors0D0VvgTj", 1)],
+    },
+    Proto {
+        key: "s35_HasCustomAnyHashableRepresentationP",
+        name: "_HasCustomAnyHashableRepresentation",
+        mp: "_$ss35_HasCustomAnyHashableRepresentationMp",
+        tl: "_$ss35_HasCustomAnyHashableRepresentationTL",
+        assoc: &[],
+        reqs: &[req!("_$ss35_HasCustomAnyHashableRepresentationP03_tobcD0s0cD0VSgyFTq", M, "_$ss35_HasCustomAnyHashableRepresentationP03_tobcD0s0cD0VSgyFTj", 1)],
+    },
+    Proto {
+        key: "s20_SwiftNewtypeWrapperP",
+        name: "_SwiftNewtypeWrapper",
+        mp: "_$ss20_SwiftNewtypeWrapperMp",
+        tl: "_$ss20_SwiftNewtypeWrapperTL",
+        assoc: &[],
+        reqs: &[
+            req!("_$ss20_SwiftNewtypeWrapperPSYTb", BP),
+            req!("_$ss20_SwiftNewtypeWrapperPs35_HasCustomAnyHashableRepresentationTb", BP),
+        ],
+    },
+    Proto {
+        key: "s12IdentifiableP",
+        name: "Identifiable",
+        mp: "_$ss12IdentifiableMp",
+        tl: "_$ss12IdentifiableTL",
+        assoc: &["ID"],
+        reqs: &[
+            req!("_$ss12IdentifiableP2IDAB_SHTn", AC),
+            req!("_$s2IDs12IdentifiablePTl", AT),
+            req!("_$ss12IdentifiableP2id2IDQzvgTq", G, "_$ss12IdentifiableP2id2IDQzvgTj", 1),
+        ],
+    },
+    Proto {
+        key: "s5ErrorP",
+        name: "Error",
+        mp: "_$ss5ErrorMp",
+        tl: "_$ss5ErrorTL",
+        assoc: &[],
+        reqs: &[
+            req!("_$ss5ErrorP7_domainSSvgTq", G),
+            req!("_$ss5ErrorP5_codeSivgTq", G),
+            req!("_$ss5ErrorP9_userInfoyXlSgvgTq", G),
+            req!("_$ss5ErrorP19_getEmbeddedNSErroryXlSgyFTq", M),
+        ],
+    },
+    Proto {
+        key: "s23CustomStringConvertibleP",
+        name: "CustomStringConvertible",
+        mp: "_$ss23CustomStringConvertibleMp",
+        tl: "_$ss23CustomStringConvertibleTL",
+        assoc: &[],
+        reqs: &[req!("_$ss23CustomStringConvertibleP11descriptionSSvgTq", G)],
+    },
+    Proto {
+        key: "s28CustomDebugStringConvertibleP",
+        name: "CustomDebugStringConvertible",
+        mp: "_$ss28CustomDebugStringConvertibleMp",
+        tl: "_$ss28CustomDebugStringConvertibleTL",
+        assoc: &[],
+        reqs: &[req!("_$ss28CustomDebugStringConvertibleP16debugDescriptionSSvgTq", G)],
+    },
+    Proto {
+        key: "s8SendableP",
+        name: "Sendable",
+        mp: "_$ss8SendableMp",
+        tl: "_$ss8SendableTL",
+        assoc: &[],
+        reqs: &[],
+    },
+    Proto {
+        key: "Sm",
+        name: "RangeReplaceableCollection",
+        mp: "_$sSmMp",
+        tl: "_$sSmTL",
+        assoc: &[],
+        reqs: &[req!("_$sSmSlTb", BP)],
+    },
+    Proto {
+        key: "Sy",
+        name: "StringProtocol",
+        mp: "_$sSyMp",
+        tl: "_$sSyTL",
+        assoc: &["UTF8View", "UTF16View", "UnicodeScalarView"],
+        reqs: &[
+            req!("_$sSySKTb", BP),
+            req!("_$sSySLTb", BP),
+            req!("_$sSySHTb", BP),
+            req!("_$sSySmTb", BP),
+        ],
+    },
+    Proto {
+        key: "Sj",
+        name: "Numeric",
+        mp: "_$sSjMp",
+        tl: "_$sSjTL",
+        assoc: &["Magnitude"],
+        reqs: &[req!("_$sSjSQTb", BP), req!("_$s9MagnitudeSjTl", AT)],
+    },
+    Proto {
+        key: "SF",
+        name: "FloatingPoint",
+        mp: "_$sSFMp",
+        tl: "_$sSFTL",
+        assoc: &["Exponent"],
+        reqs: &[req!("_$sSFSLTb", BP), req!("_$sSFSxTb", BP), req!("_$s8ExponentSFTl", AT)],
+    },
+    Proto {
+        key: "Sz",
+        name: "BinaryInteger",
+        mp: "_$sSzMp",
+        tl: "_$sSzTL",
+        assoc: &["Words"],
+        reqs: &[req!("_$sSzSHTb", BP), req!("_$sSzSjTb", BP), req!("_$sSzSxTb", BP), req!("_$s5WordsSzTl", AT)],
+    },
+    Proto {
+        key: "SZ",
+        name: "SignedInteger",
+        mp: "_$sSZMp",
+        tl: "_$sSZTL",
+        assoc: &[],
+        reqs: &[req!("_$sSZSzTb", BP)],
+    },
+    Proto {
+        key: "SU",
+        name: "UnsignedInteger",
+        mp: "_$sSUMp",
+        tl: "_$sSUTL",
+        assoc: &[],
+        reqs: &[req!("_$sSUSzTb", BP)],
+    },
+    Proto {
+        key: "SG",
+        name: "RandomNumberGenerator",
+        mp: "_$sSGMp",
+        tl: "_$sSGTL",
+        assoc: &[],
+        reqs: &[req!("_$sSG4nexts6UInt64VyFTq", M, "_$sSG4nexts6UInt64VyFTj", 1)],
     },
 ];
 
@@ -260,10 +426,13 @@ fn tables() -> &'static Tables {
         // Associated conformances: what each requires.
         for (sym, target) in [
             ("_$sST8IteratorST_StTn", "St"),
+            ("_$sSl5IndexSl_SLTn", "SL"),
             ("_$sSl11SubSequenceSl_SlTn", "Sl"),
             ("_$sSl7IndicesSl_SlTn", "Sl"),
             ("_$sSk11SubSequenceSl_SkTn", "Sk"),
             ("_$sSk7IndicesSl_SkTn", "Sk"),
+            ("_$sSM11SubSequenceSl_SMTn", "SM"),
+            ("_$ss12IdentifiableP2IDAB_SHTn", "SH"),
         ] {
             if let (Some(&r), Some(&p)) = (t.reqs.get(sym), t.protos.get(target)) {
                 set_associated_conformance_protocol(r, p as *const ProtocolDescriptor);
@@ -372,6 +541,71 @@ extern "C" fn array_indices(f: &mut SwiftFrame) {
     unsafe { *(f.indirect as *mut [usize; 2]) = [0, self_count(f)] };
 }
 
+/// Default `RandomAccessCollection.indices` when `Index: Strideable, Indices == Range<Index>,
+/// Index.Stride == Int`: writes `(startIndex, endIndex)` into `f.indirect`.
+extern "C" fn random_access_indices(f: &mut SwiftFrame) {
+    let self_meta = f.arg(0) as usize;
+    let sk_wt = f.arg(1) as usize;
+    let out = f.indirect as usize;
+    if self_meta < 0x1000 || sk_wt < 0x1000 || out < 0x1000 {
+        return;
+    }
+    let t = tables();
+    let bi_wt = crate::metadata::swift_getAssociatedConformanceWitness(
+        sk_wt as *const c_void,
+        self_meta as *const c_void,
+        self_meta as *const c_void,
+        (t.reqs["_$sSkSKTb"] - 8) as *const c_void,
+        t.reqs["_$sSkSKTb"] as *const c_void,
+    ) as usize;
+    if bi_wt < 0x1000 {
+        return;
+    }
+    let sl_wt = crate::metadata::swift_getAssociatedConformanceWitness(
+        bi_wt as *const c_void,
+        self_meta as *const c_void,
+        self_meta as *const c_void,
+        (t.reqs["_$sSKSlTb"] - 8) as *const c_void,
+        t.reqs["_$sSKSlTb"] as *const c_void,
+    ) as usize;
+    if sl_wt < 0x1000 {
+        return;
+    }
+    let index_meta = crate::metadata::swift_getAssociatedTypeWitness(
+        0,
+        sl_wt as *const c_void,
+        self_meta as *const c_void,
+        (t.reqs["_$sSlSTTb"] - 8) as *const c_void,
+        t.reqs["_$s5IndexSlTl"] as *const c_void,
+    )
+    .value;
+    let stride = if !index_meta.is_null() {
+        metadata_stride(index_meta).max(1)
+    } else {
+        8
+    };
+    let start_fn = unsafe { *((sl_wt as *const usize).add(slot("_$sSl10startIndex0B0QzvgTq"))) };
+    let end_fn = unsafe { *((sl_wt as *const usize).add(slot("_$sSl8endIndex0B0QzvgTq"))) };
+    if start_fn >= 0x1000 {
+        crate::swiftcc::swift_call(&crate::swiftcc::SwiftCall {
+            func: start_fn as u64,
+            self_: f.self_,
+            indirect: out as u64,
+            ints: [self_meta as u64, sl_wt as u64, 0, 0, 0, 0],
+            ..Default::default()
+        });
+    }
+    if end_fn >= 0x1000 {
+        crate::swiftcc::swift_call(&crate::swiftcc::SwiftCall {
+            func: end_fn as u64,
+            self_: f.self_,
+            indirect: (out + stride) as u64,
+            ints: [self_meta as u64, sl_wt as u64, 0, 0, 0, 0],
+            ..Default::default()
+        });
+    }
+}
+
 extern "C" fn read_resume(_buf: *mut c_void, _unwind: bool) {}
 
 /// `subscript(position:)` read coroutine: `(buffer, &position)` → `(resume, &element)`.
@@ -471,6 +705,8 @@ crate::swift_entry!(obuntu_aot_arr_end, array_end_index);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_arr_indices, array_indices);
 #[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_sk_indices, random_access_indices);
+#[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_arr_read, array_subscript_read);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_arr_after, array_index_after);
@@ -498,7 +734,7 @@ fn wt_cache() -> &'static Mutex<HashMap<(&'static str, usize), usize>> {
 }
 
 /// Builds a witness table for protocol `key`: `(requirement symbol, witness)` pairs.
-fn build_wt(key: &'static str, ty: usize, fill: &[(&'static str, usize)]) -> usize {
+pub(crate) fn build_wt(key: &'static str, ty: usize, fill: &[(&'static str, usize)]) -> usize {
     if let Some(&w) = wt_cache().lock().unwrap().get(&(key, ty)) {
         return w;
     }
@@ -578,33 +814,406 @@ fn array_wt(key: &'static str, array_meta: usize) -> usize {
     }
 }
 
-/// Conformance descriptors made here: descriptor → protocol key.
-fn conformance_keys() -> &'static Mutex<HashMap<usize, &'static str>> {
-    static M: OnceLock<Mutex<HashMap<usize, &'static str>>> = OnceLock::new();
+/// Conformance descriptors made here: descriptor → (collection kind, protocol key).
+#[derive(Clone, Copy)]
+enum CollKind {
+    Array,
+    CollectionOfOne,
+    CollectionOfOneIter,
+    ArraySlice,
+}
+
+fn conformance_keys() -> &'static Mutex<HashMap<usize, (CollKind, &'static str)>> {
+    static M: OnceLock<Mutex<HashMap<usize, (CollKind, &'static str)>>> = OnceLock::new();
     M.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-#[cfg(target_arch = "x86_64")]
-fn array_conformance(conf: usize, meta: usize) -> Option<usize> {
-    let key = *conformance_keys().lock().unwrap().get(&conf)?;
-    Some(array_wt(key, meta))
+// --- CollectionOfOne<Element> & CollectionOfOne<Element>.Iterator ---
+
+fn build_one_field(desc: *const c_void, key: &[usize]) -> *const c_void {
+    crate::tuple_meta::host_struct_metadata(desc, key, &[key[0]])
 }
 
-/// `swift_conformsToProtocol` for `Array` and its iterator.
+fn build_one_optional_field(desc: *const c_void, key: &[usize]) -> *const c_void {
+    let opt = crate::metadata::make_optional_metadata(key[0] as *const c_void) as usize;
+    crate::tuple_meta::host_struct_metadata(desc, key, &[opt])
+}
+
+/// `[CollectionOfOne descriptor, CollectionOfOne.Iterator descriptor]`.
+pub fn collection_of_one_descriptors() -> [u64; 2] {
+    static D: OnceLock<[u64; 2]> = OnceLock::new();
+    *D.get_or_init(|| {
+        crate::stdlib::stdlib_types();
+        let swift = crate::gtype::module_descriptor("Swift");
+        let coo = crate::gtype::struct_descriptor(swift, "CollectionOfOne", 1, &[], 1, build_one_field);
+        let iter = crate::gtype::struct_descriptor(coo, "Iterator", 1, &[], 1, build_one_optional_field);
+        crate::metadata::register_host_generic_name("s15CollectionOfOneV", coo as *const c_void);
+        [coo, iter]
+    })
+}
+
+extern "C" fn coo_accessor(_request: usize, elem: usize) -> crate::metadata::MetadataResponse {
+    crate::gtype::access(collection_of_one_descriptors()[0], [elem, 0, 0])
+}
+
+extern "C" fn coo_iter_accessor(_request: usize, elem: usize) -> crate::metadata::MetadataResponse {
+    crate::gtype::access(collection_of_one_descriptors()[1], [elem, 0, 0])
+}
+
+/// `CollectionOfOne.init(_ element: Element)`
+extern "C" fn coo_init(f: &mut SwiftFrame) {
+    let src = f.arg(0);
+    let elem_ty = f.arg(1);
+    let dst = f.indirect;
+    if crate::metadata::is_valid_user_ptr(src as usize, 1)
+        && crate::metadata::is_valid_user_ptr(dst as usize, 1)
+        && crate::metadata::is_valid_user_ptr(elem_ty as usize, 8)
+    {
+        crate::rt::init_take(elem_ty, dst, src);
+    }
+}
+
+/// `CollectionOfOne.makeIterator() -> CollectionOfOne.Iterator`
+extern "C" fn coo_make_iterator(f: &mut SwiftFrame) {
+    let coo_meta = f.arg(0) as usize;
+    let elem_ty = element_type(coo_meta) as *const c_void;
+    value_copy(elem_ty, f.indirect as *mut u8, f.self_ as *const u8);
+    store_tag(elem_ty, f.indirect as usize, 0);
+}
+
+/// `CollectionOfOne.Iterator.next() -> Element?`
+extern "C" fn coo_iter_next(f: &mut SwiftFrame) {
+    let iter_meta = f.arg(0) as usize;
+    let elem_ty = element_type(iter_meta) as *const c_void;
+    let opt_ty = crate::metadata::make_optional_metadata(elem_ty) as u64;
+    crate::rt::init_take(opt_ty, f.indirect, f.self_);
+    store_tag(elem_ty, f.self_ as usize, 1);
+}
+
+extern "C" fn coo_zero(f: &mut SwiftFrame) {
+    f.ret1(0);
+}
+
+extern "C" fn coo_one(f: &mut SwiftFrame) {
+    f.ret1(1);
+}
+
+extern "C" fn coo_start_index_indirect(f: &mut SwiftFrame) {
+    unsafe { *(f.indirect as *mut usize) = 0 };
+}
+
+extern "C" fn coo_end_index_indirect(f: &mut SwiftFrame) {
+    unsafe { *(f.indirect as *mut usize) = 1 };
+}
+
+extern "C" fn coo_indices(f: &mut SwiftFrame) {
+    unsafe { *(f.indirect as *mut [usize; 2]) = [0, 1] };
+}
+
+/// `CollectionOfOne.subscript(position: Int) -> Element` (getter `cig`)
+extern "C" fn coo_subscript_get(f: &mut SwiftFrame) {
+    let coo_meta = f.arg(1) as usize;
+    let elem_ty = element_type(coo_meta) as *const c_void;
+    value_copy(elem_ty, f.indirect as *mut u8, f.self_ as *const u8);
+}
+
+/// `CollectionOfOne.subscript(position: Int)` (read coroutine `cir` / `Sl` witness)
+extern "C" fn coo_subscript_read(f: &mut SwiftFrame) {
+    f.ret2(read_resume as *const () as u64, f.self_);
+}
+
+extern "C" fn coo_index_after_direct(f: &mut SwiftFrame) {
+    f.ret1(f.arg(0).wrapping_add(1));
+}
+
+extern "C" fn coo_index_before_direct(f: &mut SwiftFrame) {
+    f.ret1(f.arg(0).wrapping_sub(1));
+}
+
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_coo_init, coo_init);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_coo_make_iterator, coo_make_iterator);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_coo_iter_next, coo_iter_next);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_coo_zero, coo_zero);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_coo_one, coo_one);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_coo_start_indirect, coo_start_index_indirect);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_coo_end_indirect, coo_end_index_indirect);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_coo_indices, coo_indices);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_coo_subscript_get, coo_subscript_get);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_coo_subscript_read, coo_subscript_read);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_coo_index_after_direct, coo_index_after_direct);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_coo_index_before_direct, coo_index_before_direct);
+
+#[cfg(target_arch = "x86_64")]
+fn coo_iter_wt(iter_meta: usize, element: usize) -> usize {
+    build_wt("St", iter_meta, &[("_$s7ElementStTl", element), ("_$sSt4next7ElementQzSgyFTq", crate::swift_entry_addr!(obuntu_aot_coo_iter_next))])
+}
+
+#[cfg(target_arch = "x86_64")]
+fn coo_wt(key: &'static str, coo_meta: usize) -> usize {
+    let t = element_type(coo_meta);
+    match key {
+        "ST" => {
+            let iter = crate::gtype::instantiate(collection_of_one_descriptors()[1], &[t as u64]) as usize;
+            build_wt(
+                "ST",
+                coo_meta,
+                &[
+                    ("_$s7ElementSTTl", t),
+                    ("_$s8IteratorSTTl", iter),
+                    ("_$sST8IteratorST_StTn", coo_iter_wt(iter, t)),
+                    ("_$sST12makeIterator0B0QzyFTq", crate::swift_entry_addr!(obuntu_aot_coo_make_iterator)),
+                    ("_$sST19underestimatedCountSivgTq", crate::swift_entry_addr!(obuntu_aot_coo_one)),
+                ],
+            )
+        }
+        "Sl" => build_wt(
+            "Sl",
+            coo_meta,
+            &[
+                ("_$sSlSTTb", coo_wt("ST", coo_meta)),
+                ("_$s5IndexSlTl", int_t()),
+                ("_$sSl5IndexSl_SLTn", INT_COMPARABLE.load(std::sync::atomic::Ordering::Acquire)),
+                ("_$s7IndicesSlTl", range_int()),
+                ("_$sSl10startIndex0B0QzvgTq", crate::swift_entry_addr!(obuntu_aot_coo_start_indirect)),
+                ("_$sSl8endIndex0B0QzvgTq", crate::swift_entry_addr!(obuntu_aot_coo_end_indirect)),
+                ("_$sSly7ElementQz5IndexQzcirTq", crate::swift_entry_addr!(obuntu_aot_coo_subscript_read)),
+                ("_$sSl7indices7IndicesQzvgTq", crate::swift_entry_addr!(obuntu_aot_coo_indices)),
+                ("_$sSl7isEmptySbvgTq", crate::swift_entry_addr!(obuntu_aot_coo_zero)),
+                ("_$sSl5countSivgTq", crate::swift_entry_addr!(obuntu_aot_coo_one)),
+                ("_$sSl5index5after5IndexQzAD_tFTq", crate::swift_entry_addr!(obuntu_aot_arr_after)),
+                ("_$sSl9formIndex5aftery0B0Qzz_tFTq", crate::swift_entry_addr!(obuntu_aot_arr_form_after)),
+                ("_$sSl8distance4from2toSi5IndexQz_AEtFTq", crate::swift_entry_addr!(obuntu_aot_arr_distance)),
+                ("_$sSl5index_8offsetBy5IndexQzAD_SitFTq", crate::swift_entry_addr!(obuntu_aot_arr_offset)),
+                ("_$sSl5index_8offsetBy07limitedC05IndexQzSgAE_SiAEtFTq", crate::swift_entry_addr!(obuntu_aot_arr_offset_limited)),
+            ],
+        ),
+        "SK" => build_wt(
+            "SK",
+            coo_meta,
+            &[
+                ("_$sSKSlTb", coo_wt("Sl", coo_meta)),
+                ("_$sSK5index6before5IndexQzAD_tFTq", crate::swift_entry_addr!(obuntu_aot_arr_before)),
+                ("_$sSK9formIndex6beforey0B0Qzz_tFTq", crate::swift_entry_addr!(obuntu_aot_arr_form_before)),
+            ],
+        ),
+        _ => build_wt(
+            "Sk",
+            coo_meta,
+            &[
+                ("_$sSkSKTb", coo_wt("SK", coo_meta)),
+                ("_$sSk8distance4from2toSi5IndexQz_AEtFTq", crate::swift_entry_addr!(obuntu_aot_arr_distance)),
+                ("_$sSk5index_8offsetBy5IndexQzAD_SitFTq", crate::swift_entry_addr!(obuntu_aot_arr_offset)),
+                ("_$sSk5index_8offsetBy07limitedC05IndexQzSgAE_SiAEtFTq", crate::swift_entry_addr!(obuntu_aot_arr_offset_limited)),
+            ],
+        ),
+    }
+}
+
+// --- ArraySlice<Element> ---
+// Layout: `[owner, base_of_index_0, start, end << 1 | native]` (32 bytes).
+
+fn slice_parts(slice_ptr: usize) -> (usize, usize, usize) {
+    let w = slice_ptr as *const usize;
+    unsafe { (*w.add(1), *w.add(2), *w.add(3) >> 1) }
+}
+
+extern "C" fn slice_make_iterator(f: &mut SwiftFrame) {
+    let src = f.self_ as *const [usize; 4];
+    let s = unsafe { *src };
+    unsafe {
+        *(f.indirect as *mut [usize; 5]) = [s[0], s[1], s[2], s[3], s[2]];
+    }
+}
+
+extern "C" fn slice_count(f: &mut SwiftFrame) {
+    let (_, start, end) = slice_parts(f.self_ as usize);
+    f.ret1(end.saturating_sub(start) as u64);
+}
+
+extern "C" fn slice_is_empty(f: &mut SwiftFrame) {
+    let (_, start, end) = slice_parts(f.self_ as usize);
+    f.ret1((start >= end) as u64);
+}
+
+extern "C" fn slice_start_index(f: &mut SwiftFrame) {
+    let (_, start, _) = slice_parts(f.self_ as usize);
+    unsafe { *(f.indirect as *mut usize) = start };
+}
+
+extern "C" fn slice_end_index(f: &mut SwiftFrame) {
+    let (_, _, end) = slice_parts(f.self_ as usize);
+    unsafe { *(f.indirect as *mut usize) = end };
+}
+
+extern "C" fn slice_indices(f: &mut SwiftFrame) {
+    let (_, start, end) = slice_parts(f.self_ as usize);
+    unsafe { *(f.indirect as *mut [usize; 2]) = [start, end] };
+}
+
+extern "C" fn slice_subscript_read(f: &mut SwiftFrame) {
+    let i = unsafe { *(f.arg(1) as *const usize) };
+    let (base, _, _) = slice_parts(f.self_ as usize);
+    let stride = metadata_stride(element_type(f.arg(2) as usize) as *const c_void);
+    f.ret2(read_resume as *const () as u64, (base + i * stride) as u64);
+}
+
+extern "C" fn slice_iter_next(f: &mut SwiftFrame) {
+    let iter_meta = f.arg(0) as usize;
+    let slice_meta = unsafe { *((iter_meta + 16) as *const usize) };
+    let t = element_type(slice_meta) as *const c_void;
+    let it = f.self_ as *mut usize;
+    let (base, _, end) = slice_parts(it as usize);
+    let pos = unsafe { *it.add(4) };
+    if pos < end {
+        value_copy(t, f.indirect as *mut u8, (base + pos * metadata_stride(t)) as *const u8);
+        unsafe { *it.add(4) = pos + 1 };
+        store_tag(t, f.indirect as usize, 0);
+    } else {
+        store_tag(t, f.indirect as usize, 1);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_slice_make_iterator, slice_make_iterator);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_slice_count, slice_count);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_slice_is_empty, slice_is_empty);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_slice_start, slice_start_index);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_slice_end, slice_end_index);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_slice_indices, slice_indices);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_slice_read, slice_subscript_read);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_slice_iter_next, slice_iter_next);
+
+#[cfg(target_arch = "x86_64")]
+fn slice_iter_wt(iter_meta: usize, element: usize) -> usize {
+    build_wt("St", iter_meta, &[("_$s7ElementStTl", element), ("_$sSt4next7ElementQzSgyFTq", crate::swift_entry_addr!(obuntu_aot_slice_iter_next))])
+}
+
+#[cfg(target_arch = "x86_64")]
+fn slice_wt(key: &'static str, slice_meta: usize) -> usize {
+    let t = element_type(slice_meta);
+    match key {
+        "ST" => {
+            let iter = iterator_type(slice_meta);
+            build_wt(
+                "ST",
+                slice_meta,
+                &[
+                    ("_$s7ElementSTTl", t),
+                    ("_$s8IteratorSTTl", iter),
+                    ("_$sST8IteratorST_StTn", slice_iter_wt(iter, t)),
+                    ("_$sST12makeIterator0B0QzyFTq", crate::swift_entry_addr!(obuntu_aot_slice_make_iterator)),
+                    ("_$sST19underestimatedCountSivgTq", crate::swift_entry_addr!(obuntu_aot_slice_count)),
+                ],
+            )
+        }
+        "Sl" => build_wt(
+            "Sl",
+            slice_meta,
+            &[
+                ("_$sSlSTTb", slice_wt("ST", slice_meta)),
+                ("_$s5IndexSlTl", int_t()),
+                ("_$sSl5IndexSl_SLTn", INT_COMPARABLE.load(std::sync::atomic::Ordering::Acquire)),
+                ("_$s7IndicesSlTl", range_int()),
+                ("_$sSl10startIndex0B0QzvgTq", crate::swift_entry_addr!(obuntu_aot_slice_start)),
+                ("_$sSl8endIndex0B0QzvgTq", crate::swift_entry_addr!(obuntu_aot_slice_end)),
+                ("_$sSly7ElementQz5IndexQzcirTq", crate::swift_entry_addr!(obuntu_aot_slice_read)),
+                ("_$sSl7indices7IndicesQzvgTq", crate::swift_entry_addr!(obuntu_aot_slice_indices)),
+                ("_$sSl7isEmptySbvgTq", crate::swift_entry_addr!(obuntu_aot_slice_is_empty)),
+                ("_$sSl5countSivgTq", crate::swift_entry_addr!(obuntu_aot_slice_count)),
+                ("_$sSl5index5after5IndexQzAD_tFTq", crate::swift_entry_addr!(obuntu_aot_arr_after)),
+                ("_$sSl9formIndex5aftery0B0Qzz_tFTq", crate::swift_entry_addr!(obuntu_aot_arr_form_after)),
+                ("_$sSl8distance4from2toSi5IndexQz_AEtFTq", crate::swift_entry_addr!(obuntu_aot_arr_distance)),
+                ("_$sSl5index_8offsetBy5IndexQzAD_SitFTq", crate::swift_entry_addr!(obuntu_aot_arr_offset)),
+                ("_$sSl5index_8offsetBy07limitedC05IndexQzSgAE_SiAEtFTq", crate::swift_entry_addr!(obuntu_aot_arr_offset_limited)),
+            ],
+        ),
+        "SK" => build_wt(
+            "SK",
+            slice_meta,
+            &[
+                ("_$sSKSlTb", slice_wt("Sl", slice_meta)),
+                ("_$sSK5index6before5IndexQzAD_tFTq", crate::swift_entry_addr!(obuntu_aot_arr_before)),
+                ("_$sSK9formIndex6beforey0B0Qzz_tFTq", crate::swift_entry_addr!(obuntu_aot_arr_form_before)),
+            ],
+        ),
+        _ => build_wt(
+            "Sk",
+            slice_meta,
+            &[
+                ("_$sSkSKTb", slice_wt("SK", slice_meta)),
+                ("_$sSk8distance4from2toSi5IndexQz_AEtFTq", crate::swift_entry_addr!(obuntu_aot_arr_distance)),
+                ("_$sSk5index_8offsetBy5IndexQzAD_SitFTq", crate::swift_entry_addr!(obuntu_aot_arr_offset)),
+                ("_$sSk5index_8offsetBy07limitedC05IndexQzSgAE_SiAEtFTq", crate::swift_entry_addr!(obuntu_aot_arr_offset_limited)),
+            ],
+        ),
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn collection_conformance(conf: usize, meta: usize) -> Option<usize> {
+    let (kind, key) = *conformance_keys().lock().unwrap().get(&conf)?;
+    Some(match kind {
+        CollKind::Array => array_wt(key, meta),
+        CollKind::CollectionOfOne => coo_wt(key, meta),
+        CollKind::CollectionOfOneIter => coo_iter_wt(meta, element_type(meta)),
+        CollKind::ArraySlice => slice_wt(key, meta),
+    })
+}
+
+/// `swift_conformsToProtocol` for `Array`, `ContiguousArray`, `ArraySlice`, and `CollectionOfOne`.
 #[cfg(target_arch = "x86_64")]
 fn lookup(meta: usize, proto: usize) -> Option<usize> {
     let t = tables();
-    let key = *["ST", "Sl", "SK", "Sk"].iter().find(|&&k| t.protos[k] == proto)?;
-    let array = lookup_known_mangled_type("Sa")? as usize;
     let desc = crate::metadata::swift_getTypeContextDescriptor(meta as *const c_void);
-    if desc.is_null() || desc != crate::metadata::swift_getTypeContextDescriptor(array as *const c_void) {
+    if desc.is_null() {
         return None;
     }
-    Some(array_wt(key, meta))
+    let [coo_desc, coo_iter_desc] = collection_of_one_descriptors();
+    if proto == t.protos["St"] && desc as u64 == coo_iter_desc {
+        return Some(coo_iter_wt(meta, element_type(meta)));
+    }
+    let key = *["ST", "Sl", "SK", "Sk"].iter().find(|&&k| t.protos[k] == proto)?;
+    if desc as u64 == coo_desc {
+        return Some(coo_wt(key, meta));
+    }
+    if desc == crate::array_ext::contiguous_array_desc() {
+        return Some(array_wt(key, meta));
+    }
+    if desc == crate::array_ext::array_slice_desc() {
+        return Some(slice_wt(key, meta));
+    }
+    let array = lookup_known_mangled_type("Sa")? as usize;
+    if desc == crate::metadata::swift_getTypeContextDescriptor(array as *const c_void) {
+        return Some(array_wt(key, meta));
+    }
+    None
 }
 
 /// `Int: Comparable` (the index conformance of `Array`), from the standard library's tables.
 static INT_COMPARABLE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub(crate) fn int_comparable_wt() -> usize {
+    INT_COMPARABLE.load(std::sync::atomic::Ordering::Acquire)
+}
 
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     if let Some(&wt) = syms.get("_$sSiSLsWP") {
@@ -621,17 +1230,126 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
             syms.insert(r.sym, t.reqs[r.sym]);
         }
     }
+    let [coo_desc, coo_iter_desc] = collection_of_one_descriptors();
+    syms.insert("_$ss15CollectionOfOneVMn", coo_desc as usize);
+    syms.insert("_$ss15CollectionOfOneVMa", coo_accessor as *const () as usize);
+    syms.insert("_$ss15CollectionOfOneV8IteratorVMn", coo_iter_desc as usize);
+    syms.insert("_$ss15CollectionOfOneV8IteratorVMa", coo_iter_accessor as *const () as usize);
     #[cfg(target_arch = "x86_64")]
     {
         for &(sym, wt, slot) in &t.thunks {
             syms.insert(sym, crate::dispatch_thunks::thunk(wt, slot));
         }
-        for (sym, key) in [("_$sSayxGSTsMc", "ST"), ("_$sSayxGSlsMc", "Sl"), ("_$sSayxGSKsMc", "SK"), ("_$sSayxGSksMc", "Sk")] {
+        syms.insert(
+            "_$sSksSx5IndexRpzSnyABG7IndicesRtzSiAA_6StrideRTzrlE7indicesACvg",
+            crate::swift_entry_addr!(obuntu_aot_sk_indices),
+        );
+        syms.extend([
+            ("_$ss15CollectionOfOneVyAByxGxcfC", crate::swift_entry_addr!(obuntu_aot_coo_init)),
+            ("_$ss15CollectionOfOneV8IteratorV4nextxSgyF", crate::swift_entry_addr!(obuntu_aot_coo_iter_next)),
+            ("_$ss15CollectionOfOneV10startIndexSivg", crate::swift_entry_addr!(obuntu_aot_coo_zero)),
+            ("_$ss15CollectionOfOneV8endIndexSivg", crate::swift_entry_addr!(obuntu_aot_coo_one)),
+            ("_$ss15CollectionOfOneV5countSivg", crate::swift_entry_addr!(obuntu_aot_coo_one)),
+            ("_$ss15CollectionOfOneVyxSicig", crate::swift_entry_addr!(obuntu_aot_coo_subscript_get)),
+            ("_$ss15CollectionOfOneVyxSicir", crate::swift_entry_addr!(obuntu_aot_coo_subscript_read)),
+            ("_$ss15CollectionOfOneV5index5afterS2i_tF", crate::swift_entry_addr!(obuntu_aot_coo_index_after_direct)),
+            ("_$ss15CollectionOfOneV5index6beforeS2i_tF", crate::swift_entry_addr!(obuntu_aot_coo_index_before_direct)),
+        ]);
+        let confs: &[(&'static str, CollKind, &'static str)] = &[
+            ("_$sSayxGSTsMc", CollKind::Array, "ST"),
+            ("_$sSayxGSlsMc", CollKind::Array, "Sl"),
+            ("_$sSayxGSKsMc", CollKind::Array, "SK"),
+            ("_$sSayxGSksMc", CollKind::Array, "Sk"),
+            ("_$ss15ContiguousArrayVyxGSTsMc", CollKind::Array, "ST"),
+            ("_$ss15ContiguousArrayVyxGSlsMc", CollKind::Array, "Sl"),
+            ("_$ss15ContiguousArrayVyxGSKsMc", CollKind::Array, "SK"),
+            ("_$ss15ContiguousArrayVyxGSksMc", CollKind::Array, "Sk"),
+            ("_$ss10ArraySliceVyxGSTsMc", CollKind::ArraySlice, "ST"),
+            ("_$ss10ArraySliceVyxGSlsMc", CollKind::ArraySlice, "Sl"),
+            ("_$ss10ArraySliceVyxGSKsMc", CollKind::ArraySlice, "SK"),
+            ("_$ss10ArraySliceVyxGSksMc", CollKind::ArraySlice, "Sk"),
+            ("_$ss15CollectionOfOneVyxGSTsMc", CollKind::CollectionOfOne, "ST"),
+            ("_$ss15CollectionOfOneVyxGSlsMc", CollKind::CollectionOfOne, "Sl"),
+            ("_$ss15CollectionOfOneVyxGSKsMc", CollKind::CollectionOfOne, "SK"),
+            ("_$ss15CollectionOfOneVyxGSksMc", CollKind::CollectionOfOne, "Sk"),
+            ("_$ss15CollectionOfOneV8IteratorVyx_GStsMc", CollKind::CollectionOfOneIter, "St"),
+        ];
+        for &(sym, kind, key) in confs {
             let desc = Box::leak(Box::new([t.protos[key], 0usize])).as_ptr() as usize;
-            conformance_keys().lock().unwrap().insert(desc, key);
-            register_host_conformance(desc, array_conformance);
+            conformance_keys().lock().unwrap().insert(desc, (kind, key));
+            register_host_conformance(desc, collection_conformance);
             syms.insert(sym, desc);
         }
         crate::metadata::register_host_conformance_lookup(lookup);
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+    use crate::combine::tests::symbols;
+    use crate::rt::call;
+
+    #[test]
+    fn collection_of_one_metadata_init_subscript_and_iteration_work() {
+        let syms = symbols();
+        let int_ty = int_t() as u64;
+        let coo_meta = coo_accessor(0, int_ty as usize).value as u64;
+        assert_ne!(coo_meta, 0);
+        assert_eq!(element_type(coo_meta as usize), int_ty as usize);
+
+        // init(_:) moves Int into CollectionOfOne<Int>
+        let mut elem: u64 = 42;
+        let mut coo: u64 = 0;
+        call(
+            syms["_$ss15CollectionOfOneVyAByxGxcfC"] as u64,
+            0,
+            &mut coo as *mut u64 as u64,
+            &[&mut elem as *mut u64 as u64, int_ty],
+        );
+        assert_eq!(coo, 42);
+
+        // direct count / startIndex / endIndex / subscript
+        assert_eq!(call(syms["_$ss15CollectionOfOneV5countSivg"] as u64, &coo as *const u64 as u64, 0, &[]).ints[0], 1);
+        assert_eq!(call(syms["_$ss15CollectionOfOneV10startIndexSivg"] as u64, &coo as *const u64 as u64, 0, &[]).ints[0], 0);
+        assert_eq!(call(syms["_$ss15CollectionOfOneV8endIndexSivg"] as u64, &coo as *const u64 as u64, 0, &[]).ints[0], 1);
+        let mut got: u64 = 0;
+        call(
+            syms["_$ss15CollectionOfOneVyxSicig"] as u64,
+            &coo as *const u64 as u64,
+            &mut got as *mut u64 as u64,
+            &[0, coo_meta],
+        );
+        assert_eq!(got, 42);
+
+        // Sequence conformance -> makeIterator -> next yields .some(42), then .none
+        let seq_wt = crate::metadata::swift_conformsToProtocol(coo_meta as *const c_void, protocol("ST") as *const c_void);
+        assert!(!seq_wt.is_null());
+        let mut iter_buf = [0u8; 16];
+        let make_iter_fn = crate::rt::rd64(seq_wt as u64 + 8 * slot("_$sST12makeIterator0B0QzyFTq") as u64);
+        call(make_iter_fn, &coo as *const u64 as u64, iter_buf.as_mut_ptr() as u64, &[coo_meta, seq_wt as u64]);
+
+        let iter_meta = coo_iter_accessor(0, int_ty as usize).value as u64;
+        let iter_wt = crate::metadata::swift_conformsToProtocol(iter_meta as *const c_void, protocol("St") as *const c_void);
+        assert!(!iter_wt.is_null());
+
+        let mut opt1 = [0u8; 16];
+        call(
+            syms["_$ss15CollectionOfOneV8IteratorV4nextxSgyF"] as u64,
+            iter_buf.as_mut_ptr() as u64,
+            opt1.as_mut_ptr() as u64,
+            &[iter_meta],
+        );
+        assert_eq!(u64::from_ne_bytes(opt1[0..8].try_into().unwrap()), 42);
+        assert_eq!(opt1[8], 0); // .some
+
+        let mut opt2 = [0u8; 16];
+        call(
+            syms["_$ss15CollectionOfOneV8IteratorV4nextxSgyF"] as u64,
+            iter_buf.as_mut_ptr() as u64,
+            opt2.as_mut_ptr() as u64,
+            &[iter_meta],
+        );
+        assert_eq!(opt2[8], 1); // .none
     }
 }

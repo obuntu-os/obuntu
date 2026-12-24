@@ -332,7 +332,7 @@ fn typing(v: Id) -> Id {
 }
 fn own_font(v: Id) -> Id {
     let f = props::load(v, "ownFont") as Id;
-    if f.is_null() { send(class("NSFont"), "userFontOfSize:", &[]) } else { f }
+    if f.is_null() { crate::font::usual() } else { f }
 }
 fn own_color(v: Id) -> Id {
     let c = props::load(v, "ownColor") as Id;
@@ -434,6 +434,7 @@ extern "C-unwind" fn tv_may_change(this: Id, _: Sel, r: NSRange, new: Id) -> boo
     may_change(this, r, new)
 }
 extern "C-unwind" fn tv_changed(this: Id, _: Sel) {
+    crate::bindings::typed(this);
     tell(this, "NSTextDidChangeNotification", "textDidChange:");
 }
 extern "C-unwind" fn tv_insert(this: Id, _: Sel, new: Id, r: NSRange) {
@@ -769,8 +770,25 @@ extern "C" fn tv_init(this: Id, _: Sel, frame: CGRect) -> Id {
 fn new_state(this: Id, frame: CGRect) {
     store().lock().unwrap().views.entry(this as usize).or_insert_with(|| ViewState::new(ViewKind::Plain, frame)).frame = frame;
 }
-extern "C" fn tv_init_plain(this: Id, s: Sel) -> Id {
-    tv_init(this, s, CGRect::default())
+fn init_with_frame(this: Id, frame: CGRect) -> Id {
+    let sel = obuntu_abi_objc::selector::intern_sel("initWithFrame:");
+    let cls = obuntu_abi_objc::runtime::object_getClass(this as *const _);
+    let imp = obuntu_abi_objc::runtime::class_getMethodImplementation(cls, sel);
+    let r: Vec<u8> = [frame.origin.x, frame.origin.y, frame.size.width, frame.size.height]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let made = obuntu_abi_foundation::invocation::call_typed(
+        this,
+        sel,
+        imp,
+        b"@@:{CGRect={CGPoint=dd}{CGSize=dd}}",
+        &[r],
+    );
+    u64::from_le_bytes(made.try_into().unwrap_or_default()) as Id
+}
+extern "C" fn tv_init_plain(this: Id, _: Sel) -> Id {
+    init_with_frame(this, CGRect::default())
 }
 extern "C" fn tv_init_container(this: Id, _: Sel, frame: CGRect, c: Id) -> Id {
     new_state(this, frame);
@@ -1003,9 +1021,10 @@ extern "C" fn r_undo(this: Id, _: Sel) -> Id {
     if next.is_null() { NIL } else { send(next, "undoManager", &[]) }
 }
 /// A text view that scrolls, made as most are.
-extern "C" fn tv_scrollable(_: Id, _: Sel) -> Id {
+extern "C" fn tv_scrollable(cls: Id, _: Sel) -> Id {
+    let target = if cls.is_null() { class("NSTextView") } else { cls };
     let s = objc_autorelease(send(send(class("NSScrollView"), "alloc", &[]), "init", &[]));
-    let v = objc_autorelease(send(send(class("NSTextView"), "alloc", &[]), "init", &[]));
+    let v = objc_autorelease(init_with_frame(send(target, "alloc", &[]), CGRect::default()));
     props::store(v, "verticallyResizable", Kind::Int, 1);
     const WIDTH: usize = 2;
     send(v, "setAutoresizingMask:", &[WIDTH]);
@@ -1067,6 +1086,8 @@ pub fn register() {
         override_method(v as *mut _, m, tv_erase as P);
     }
     override_class_method(v as *mut _, "scrollableTextView", tv_scrollable as P);
+    override_class_method(v as *mut _, "scrollableDocumentContentTextView", tv_scrollable as P);
+    override_class_method(v as *mut _, "scrollablePlainDocumentContentTextView", tv_scrollable as P);
     replace(v, &[
         ("init", tv_init_plain as P),
         ("initWithFrame:", tv_init as P),
@@ -1222,5 +1243,17 @@ mod tests {
         does(v, &["moveToEndOfDocument:"]);
         send(v, "paste:", &[0]);
         assert_eq!(plain(v), "one two\nthreeone two\nthree");
+    }
+
+    #[test]
+    fn text_without_a_font_is_of_the_usual_size() {
+        let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        crate::init_appkit_classes();
+        let v = send(class("NSTextView"), "new", &[]);
+        for junk in [6.0, 40.0] {
+            // What another call left where numbers with fractions go.
+            std::hint::black_box(junk * std::hint::black_box(1.0));
+            assert_eq!(asks_real(tv_font(v, std::ptr::null()), "pointSize"), 12.0);
+        }
     }
 }

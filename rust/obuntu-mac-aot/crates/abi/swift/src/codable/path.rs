@@ -74,8 +74,9 @@ fn key_type() -> (u64, u64) {
     static T: OnceLock<(u64, u64)> = OnceLock::new();
     *T.get_or_init(|| {
         let p = protocols::coding_key();
+        let proto = p.current_descriptor();
         let md = protocols::reference_struct("_CodingKey", "10Foundation12_CodingKeyRTV");
-        let c = crate::conformance::define(descriptor_of(md), p.descriptor, None, |_| {
+        let c = crate::conformance::define(descriptor_of(md), proto, None, |_| {
             let p = protocols::coding_key();
             vec![
                 (p.slot(protocols::KEY_STRING), crate::swift_entry_addr!(obuntu_aot_codable_key_string) as u64),
@@ -85,7 +86,7 @@ fn key_type() -> (u64, u64) {
             ]
         });
         debug_assert!(c != 0);
-        (md, conforms(md, p.descriptor))
+        (md, conforms(md, proto))
     })
 }
 

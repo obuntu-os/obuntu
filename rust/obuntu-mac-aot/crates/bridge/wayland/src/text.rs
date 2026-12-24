@@ -249,6 +249,19 @@ impl TextEngine {
         resolved
     }
 
+    /// Has a name mean the font in a file.
+    pub fn know(&self, name: &str, path: &str) {
+        if let Ok(mut cache) = self.font_cache.lock() {
+            cache.insert(name.to_owned(), path.to_owned());
+        }
+    }
+    /// A file is not to be used for any name any more.
+    pub fn forget(&self, path: &str) {
+        if let Ok(mut cache) = self.font_cache.lock() {
+            cache.retain(|_, p| p != path);
+        }
+    }
+
     /// Every installed font face Fontconfig knows, sorted by family then style.
     pub fn installed_fonts(&self) -> Vec<InstalledFont> {
         if self.fc_lib.is_null() {

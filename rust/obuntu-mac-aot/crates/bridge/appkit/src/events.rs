@@ -68,6 +68,24 @@ pub struct EventSpec {
     pub phase: usize,
 }
 
+/// The events the system sends an app of its own accord (`NSEventTypeAppKitDefined`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Own {
+    Activated = 1,
+    Deactivated = 2,
+    /// Also for one that has another size.
+    WindowMoved = 4,
+}
+/// Sends one. An app that waits for its next event goes on then, and gets to what it noted when
+/// it was told of the change.
+pub fn post_own(what: Own, window: usize) {
+    const APP_KIT_DEFINED: usize = 13;
+    let ev = make_event(&EventSpec { ty: APP_KIT_DEFINED, subtype: what as i16, window, ..Default::default() });
+    if !ev.is_null() {
+        app_post_event(std::ptr::null_mut(), std::ptr::null(), ev, false);
+    }
+}
+
 /// Creates an autoreleased `NSEvent` with the given fields.
 pub fn make_event(spec: &EventSpec) -> *mut c_void {
     let cls = event_class();
@@ -269,9 +287,10 @@ extern "C" fn ev_cg_event(ev: *mut c_void, _: *const c_char) -> *mut c_void {
         set(FIELD_CLICK_STATE, load(ev, "clickCount") as i64);
         set(FIELD_BUTTON, load(ev, "buttonNumber") as i64);
     }
-    let made = Box::into_raw(Box::new(e)) as u64;
-    store(ev, "cgEvent", Kind::Int, made);
-    made as *mut c_void
+    let made = obuntu_abi_darwin::counted::own(e);
+    store(ev, "cgEvent", Kind::Strong, made as u64);
+    obuntu_abi_darwin::sysctl::cf_release(made);
+    made
 }
 
 /// `+eventWithCGEvent:`: for the key window, whose coordinates it is given in.
@@ -308,6 +327,35 @@ extern "C" fn ev_from_cg_event(_: *mut c_void, _: *const c_char, cg: *const obun
         spec.button_number = field(FIELD_BUTTON) as isize;
     }
     make_event(&spec)
+}
+
+/// Gives this app an event another way than by hand; false when it has no window with the keyboard.
+pub(crate) fn post_quartz(e: *mut c_void, even_in_the_background: bool) -> bool {
+    let key = objc_msgSend(crate::app::shared_application(), intern_sel("keyWindow"), 0, 0, 0, 0);
+    if key.is_null() && !even_in_the_background {
+        return false;
+    }
+    let ev = ev_from_cg_event(std::ptr::null_mut(), std::ptr::null(), e.cast());
+    if !ev.is_null() {
+        app_post_event(std::ptr::null_mut(), std::ptr::null(), ev, false);
+    }
+    true
+}
+/// Shows a new event to the app's own taps: the event to go on with, or null.
+pub(crate) fn through_taps(ev: *mut c_void) -> *mut c_void {
+    use obuntu_bridge_cg::event_taps;
+    if !event_taps::is_wanted(event_type(ev) as u32) {
+        return ev;
+    }
+    let cg = ev_cg_event(ev, std::ptr::null());
+    // SAFETY: the event's own, as long as it has it.
+    let before = unsafe { &*(cg as *const obuntu_bridge_cg::cg_extra::CGEvent) }.clone();
+    let now = event_taps::offer(cg);
+    match unsafe { (now as *const obuntu_bridge_cg::cg_extra::CGEvent).as_ref() } {
+        None => std::ptr::null_mut(),
+        Some(e) if *e == before => ev,
+        Some(_) => ev_from_cg_event(std::ptr::null_mut(), std::ptr::null(), now.cast()),
+    }
 }
 
 /// The window whose `windowNumber` matches, if it is still open.
@@ -380,6 +428,24 @@ extern "C" fn ev_location_in_window(ev: *mut c_void, _: *const c_char) -> CGPoin
 
 extern "C" fn ev_context(_: *mut c_void, _: *const c_char) -> *mut c_void {
     std::ptr::null_mut()
+}
+
+/// `-[NSEvent window]`: returns nil once the window has been closed or freed, never a dangling pointer.
+extern "C" fn ev_window(ev: *mut c_void, _: *const c_char) -> *mut c_void {
+    let w = load(ev, "window") as usize;
+    if w == 0 {
+        return std::ptr::null_mut();
+    }
+    let alive = crate::window::windows()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&w)
+        .is_some_and(|ws| !ws.closed);
+    if alive && obuntu_abi_objc::runtime::is_objc_object(w as *const c_void) {
+        w as *mut c_void
+    } else {
+        std::ptr::null_mut()
+    }
 }
 
 extern "C" fn ev_characters(ev: *mut c_void, _: *const c_char) -> *mut c_void {
@@ -533,7 +599,7 @@ static MOUSE_COALESCING: AtomicBool = AtomicBool::new(true);
 /// The event last taken from the queue or sent, `-[NSApplication currentEvent]`.
 static CURRENT_EVENT: AtomicUsize = AtomicUsize::new(0);
 
-fn set_current_event(ev: *mut c_void) {
+pub fn set_current_event(ev: *mut c_void) {
     objc_retain(ev);
     let old = CURRENT_EVENT.swap(ev as usize, Ordering::AcqRel);
     if old != 0 {
@@ -644,7 +710,7 @@ pub fn register(event: *mut ObjcClass) {
         ],
     );
     property(event, "isARepeat", Kind::Int, Some("isARepeat"), 0);
-    property(event, "window", Kind::Assign, None, 0);
+    add_method(event, "window", ev_window as *const c_void);
     properties(event, Kind::Real, &["timestamp", "deltaX", "deltaY", "deltaZ", "scrollingDeltaX", "scrollingDeltaY"]);
     property(event, "pressure", Kind::Real, None, 1.0f64.to_bits());
     add_method(event, "locationInWindow", ev_location_in_window as *const c_void);
@@ -675,5 +741,57 @@ mod tests {
         assert_eq!(event_type(back), crate::input::KEY_DOWN);
         assert_eq!((load(back, "keyCode"), load(back, "isARepeat")), (0x0E, 1));
         assert_eq!(text_argument(load(back, "characters") as *const c_void).as_deref(), Some("\u{c9}"));
+    }
+
+    #[test]
+    fn event_window_becomes_nil_after_window_closes() {
+        let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        crate::init_appkit_classes();
+        let win = crate::window::create_window("closing", 200, 120);
+        let ev = make_event(&EventSpec {
+            ty: crate::input::KEY_DOWN,
+            window: win as usize,
+            ..Default::default()
+        });
+        assert_eq!(objc_msgSend(ev, intern_sel("window"), 0, 0, 0, 0), win);
+        objc_msgSend(win, intern_sel("close"), 0, 0, 0, 0);
+        assert!(
+            objc_msgSend(ev, intern_sel("window"), 0, 0, 0, 0).is_null(),
+            "NSEvent.window must return nil once the window has closed"
+        );
+    }
+
+    #[test]
+    fn next_event_gives_run_loop_a_turn_even_with_queued_events() {
+        let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        crate::init_appkit_classes();
+        use obuntu_abi_darwin::runloop;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        static RAN: AtomicBool = AtomicBool::new(false);
+        extern "C" fn work(_: *mut c_void) {
+            RAN.store(true, Ordering::SeqCst);
+        }
+        RAN.store(false, Ordering::SeqCst);
+
+        // Queue a custom event AND a run-loop block on the current run loop.
+        let app = crate::app::shared_application();
+        let ev = make_event(&EventSpec { ty: NS_EVENT_TYPE_APPLICATION_DEFINED, ..Default::default() });
+        app_post_event(app, std::ptr::null(), ev, false);
+        runloop::cf_runloop_perform_block(
+            runloop::cf_runloop_get_current(),
+            obuntu_abi_foundation::support::text("kCFRunLoopDefaultMode"),
+            obuntu_abi_objc::blocks::host_block(0, |_| work(std::ptr::null_mut())),
+        );
+        let got = objc_msgSend(
+            app,
+            intern_sel("nextEventMatchingMask:untilDate:inMode:dequeue:"),
+            1usize << NS_EVENT_TYPE_APPLICATION_DEFINED,
+            0,
+            obuntu_abi_foundation::support::text("kCFRunLoopDefaultMode") as usize,
+            1,
+        );
+        assert!(!got.is_null());
+        assert!(RAN.load(Ordering::SeqCst), "nextEventMatchingMask: must not starve run loop work while events are queued");
     }
 }

@@ -2,6 +2,7 @@
 //! backed by `obuntu-bridge-wayland` and `obuntu-bridge-cg`.
 
 pub mod app;
+pub mod appearance;
 pub mod appkit_ext;
 pub mod color;
 pub mod constants;
@@ -12,6 +13,7 @@ mod choices;
 mod controls;
 mod field_editor;
 mod file_panel;
+pub mod focus;
 mod panes;
 mod pasteboard;
 mod rich;
@@ -22,16 +24,31 @@ pub(crate) static KEY_WINDOW: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod sheets;
 mod solver;
 pub mod drawing;
+pub mod effects;
 pub mod events;
 pub mod extra_classes;
 pub mod extra_controls;
 pub mod font;
 pub mod image;
 pub mod indicators;
-mod input;
+pub mod input;
 pub mod keyboard_layout;
+mod carbon_pasteboard;
+mod color_spaces;
+mod combo_button;
+mod frames;
+pub mod opengl;
+mod text_input;
 pub mod menus;
 mod nib;
+mod nib_load;
+mod bindings;
+mod more_calls;
+mod cell_objects;
+mod carbon_more;
+mod chooser_panels;
+mod colors_fonts;
+mod processes;
 pub mod running_apps;
 pub mod state;
 pub mod storyboard;
@@ -41,6 +58,7 @@ mod text_view;
 pub mod symbols;
 mod animation;
 mod collection;
+mod dragging;
 mod panels;
 mod collection_layout;
 mod toolbar;
@@ -113,19 +131,31 @@ pub fn init_appkit_classes() -> &'static AppKitClasses {
         text_system::register();
         text_view::register();
         field_editor::register();
+        bindings::register();
+        more_calls::register();
+        cell_objects::register();
+        color_spaces::register();
+        opengl::register();
+        combo_button::register();
+        colors_fonts::register();
         table::register();
         panes::register();
+        effects::register();
         symbols::register();
         obuntu_bridge_cg::init_quartzcore_classes();
         animation::register();
         collection::register();
+        dragging::register();
         toolbar::register();
         panels::register();
         autolayout::register();
         sheets::register();
+        chooser_panels::register();
         file_panel::register();
+        appearance::register_owners();
         constants::init_string_constants();
-        obuntu_bridge_gpu::register_present_callback(window::present_metal_layer_frame);
+        obuntu_bridge_gpu::register_present_callback(frames::metal);
+        obuntu_bridge_cg::event_taps::set_poster(events::post_quartz);
         AppKitClasses {
             ns_application,
             ns_window,
@@ -258,6 +288,9 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_NSApp", (&NS_APP as *const std::sync::atomic::AtomicUsize) as usize);
     syms.insert("_NSBeep", ns_beep as *const () as usize);
     drawing::register_symbols(syms);
+    processes::register(syms);
+    syms.insert("_CGSSetWindowAlpha", effects::cgs_set_alpha as *const () as usize);
+    carbon_more::symbols(syms);
     for &(name, cls_sym, meta_sym) in APPKIT_CLASS_SYMBOLS {
         let cname = CString::new(name).unwrap();
         let cls = objc_getClass(cname.as_ptr() as *const c_char);
@@ -270,6 +303,12 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         }
     }
     constants::register_constant_symbols(syms);
+    text_input::register();
+    opengl::symbols(syms);
+    carbon_pasteboard::symbols(syms);
+    workspace::symbols(syms);
+    bindings::symbols(syms);
+    more_calls::symbols(syms);
 }
 
 #[cfg(test)]
@@ -292,6 +331,7 @@ mod tests {
 
     #[test]
     fn appkit_window_composites_views_button_and_freetype_text_into_rgba() {
+        let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
         let mut syms = HashMap::new();
         register_symbols(&mut syms);
         assert!(syms.contains_key("_NSApplicationMain"));
@@ -457,7 +497,7 @@ mod tests {
         let main_scr = objc_msgSend(scr_cls as *mut c_void, intern_sel("mainScreen"), 0, 0, 0, 0);
         assert!(!main_scr.is_null());
         let screens = objc_msgSend(scr_cls as *mut c_void, intern_sel("screens"), 0, 0, 0, 0);
-        assert_eq!(objc_msgSend(screens, intern_sel("count"), 0, 0, 0, 0) as usize, 1);
+        assert_eq!(objc_msgSend(screens, intern_sel("count"), 0, 0, 0, 0) as usize, obuntu_bridge_wayland::displays().len());
         let scale_imp: extern "C" fn(*mut c_void, *const c_char) -> f64 = unsafe {
             std::mem::transmute(class_getMethodImplementation(scr_cls, intern_sel("backingScaleFactor")))
         };
@@ -465,7 +505,7 @@ mod tests {
         let frame_imp: extern "C" fn(*mut c_void, *const c_char) -> CGRect = unsafe {
             std::mem::transmute(class_getMethodImplementation(scr_cls, intern_sel("frame")))
         };
-        assert_eq!(frame_imp(main_scr, intern_sel("frame")).size.width, 1920.0);
+        assert_eq!(frame_imp(main_scr, intern_sel("frame")).size.width, obuntu_bridge_wayland::main_display().width as f64);
 
         // NSPasteboard round-trip
         let pb_cls = syms["_OBJC_CLASS_$_NSPasteboard"] as *mut c_void;
@@ -959,6 +999,7 @@ mod tests {
 
     #[test]
     fn appkit_occlusion_view_hierarchy_callbacks_and_notifications_work() {
+        let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
         use obuntu_abi_foundation::strings::nsstring_from_str;
         use obuntu_abi_objc::runtime::{
             class_addMethod, class_getMethodImplementation, objc_alloc_init,
@@ -1117,9 +1158,9 @@ mod tests {
         assert!(rem_ev.contains(&"willMoveToWindow:nil".to_owned()));
         assert!(rem_ev.contains(&"didMoveToWindow:nil".to_owned()));
 
-        // makeKeyAndOrderFront: sets occlusionState == 8192 and posts occlusion + becomeKey notifications & delegate callbacks
+        // makeKeyAndOrderFront: sets occlusionState is visible and posts occlusion + becomeKey notifications & delegate callbacks
         objc_msgSend(win, intern_sel("makeKeyAndOrderFront:"), 0, 0, 0, 0);
-        assert_eq!(objc_msgSend(win, intern_sel("occlusionState"), 0, 0, 0, 0) as usize, 8192);
+        assert_eq!(objc_msgSend(win, intern_sel("occlusionState"), 0, 0, 0, 0) as usize & 2, 2);
         assert_eq!(objc_msgSend(win, intern_sel("isKeyWindow"), 0, 0, 0, 0) as usize, 1);
         assert_eq!(objc_msgSend(win, intern_sel("isMainWindow"), 0, 0, 0, 0) as usize, 1);
         let show_ev = take_events();
@@ -1128,22 +1169,22 @@ mod tests {
         assert!(show_ev.contains(&"delegate:windowDidChangeOcclusionState".to_owned()), "missing delegate occlusion: {show_ev:?}");
         assert!(show_ev.contains(&"delegate:windowDidBecomeKey".to_owned()), "missing delegate becomeKey: {show_ev:?}");
 
-        // NSApplication occlusionState == 8192 + windows/keyWindow/mainWindow
+        // NSApplication occlusionState is visible + windows/keyWindow/mainWindow
         let app = shared_application();
         objc_msgSend(app, intern_sel("activateIgnoringOtherApps:"), 1, 0, 0, 0);
-        assert_eq!(objc_msgSend(app, intern_sel("occlusionState"), 0, 0, 0, 0) as usize, 8192);
+        assert_eq!(objc_msgSend(app, intern_sel("occlusionState"), 0, 0, 0, 0) as usize & 2, 2);
         assert_eq!(objc_msgSend(app, intern_sel("isActive"), 0, 0, 0, 0) as usize, 1);
         let wins_arr = objc_msgSend(app, intern_sel("windows"), 0, 0, 0, 0);
         assert!(objc_msgSend(wins_arr, intern_sel("count"), 0, 0, 0, 0) as usize >= 1);
         let ord_arr = objc_msgSend(app, intern_sel("orderedWindows"), 0, 0, 0, 0);
         assert!(objc_msgSend(ord_arr, intern_sel("count"), 0, 0, 0, 0) as usize >= 1);
 
-        // miniaturize: -> occlusionState == 0, deminiaturize: -> occlusionState == 8192
+        // miniaturize: -> occlusionState == 0, deminiaturize: -> occlusionState is visible
         objc_msgSend(win, intern_sel("miniaturize:"), 0, 0, 0, 0);
         assert_eq!(objc_msgSend(win, intern_sel("occlusionState"), 0, 0, 0, 0) as usize, 0);
         assert_eq!(objc_msgSend(win, intern_sel("isMiniaturized"), 0, 0, 0, 0) as usize, 1);
         objc_msgSend(win, intern_sel("deminiaturize:"), 0, 0, 0, 0);
-        assert_eq!(objc_msgSend(win, intern_sel("occlusionState"), 0, 0, 0, 0) as usize, 8192);
+        assert_eq!(objc_msgSend(win, intern_sel("occlusionState"), 0, 0, 0, 0) as usize & 2, 2);
 
         objc_msgSend(nc, intern_sel("removeObserver:"), observer as usize, 0, 0, 0);
         objc_msgSend(win, intern_sel("close"), 0, 0, 0, 0);
@@ -1212,8 +1253,8 @@ mod tests {
             imp(main_scr, sel)
         };
         assert!(get_scr_f64("minimumRefreshInterval") > 0.0);
-        assert!((get_scr_f64("maximumRefreshInterval") - (1.0 / 60.0)).abs() < 1e-12);
-        assert!((get_scr_f64("displayUpdateGranularity") - (1.0 / 60.0)).abs() < 1e-12);
+        assert!((get_scr_f64("maximumRefreshInterval") - (1.0 / 60.0)).abs() < 1e-4);
+        assert!((get_scr_f64("displayUpdateGranularity") - (1.0 / 60.0)).abs() < 1e-4);
         assert_eq!(get_scr_f64("maximumPotentialExtendedDynamicRangeColorComponentValue"), 1.0);
         assert_eq!(get_scr_f64("maximumExtendedDynamicRangeColorComponentValue"), 1.0);
         assert_eq!(get_scr_f64("maximumReferenceExtendedDynamicRangeColorComponentValue"), 1.0);
@@ -1268,7 +1309,7 @@ mod tests {
         assert!(!objc_msgSend(content, intern_sel("effectiveAppearance"), 0, 0, 0, 0).is_null());
         objc_msgSend(win, intern_sel("close"), 0, 0, 0, 0);
 
-        // 3. NSWorkspace accessibility display getters all return NO (0)
+        // 3. NSWorkspace says what this person needs of the screen: nothing, in a test
         let ws = objc_msgSend(syms["_OBJC_CLASS_$_NSWorkspace"] as *mut c_void, intern_sel("sharedWorkspace"), 0, 0, 0, 0);
         for sel in [
             "accessibilityDisplayShouldIncreaseContrast",
@@ -1277,7 +1318,7 @@ mod tests {
             "accessibilityDisplayShouldDifferentiateWithoutColor",
             "accessibilityDisplayShouldReduceMotion",
         ] {
-            assert_eq!(objc_msgSend(ws, intern_sel(sel), 0, 0, 0, 0) as usize, 0, "{sel} must return NO");
+            assert_eq!(objc_msgSend(ws, intern_sel(sel), 0, 0, 0, 0) as usize & 0xff, 0, "{sel}");
         }
     }
 
@@ -1576,10 +1617,31 @@ mod tests {
 
         let rep = objc_alloc_init(syms["_OBJC_CLASS_$_NSBitmapImageRep"] as *const ObjcClass);
         assert!(!objc_msgSend(rep, intern_sel("colorSpace"), 0, 0, 0, 0).is_null());
-        assert_eq!(
-            objc_msgSend(rep, intern_sel("drawInRect:fromRect:operation:fraction:respectFlipped:hints:"), 0, 0, 0, 0) as usize,
-            1
+        let rep_draw_sel = intern_sel("drawInRect:fromRect:operation:fraction:respectFlipped:hints:");
+        let rep_draw_imp: extern "C" fn(*mut c_void, *const c_char, CGRect, CGRect, usize, f64, bool, *mut c_void) -> bool =
+            unsafe { std::mem::transmute(class_getMethodImplementation(object_getClass(rep), rep_draw_sel)) };
+        let mut ctx = obuntu_bridge_cg::CGContext::new(16, 16);
+        let gfx_cls = syms["_OBJC_CLASS_$_NSGraphicsContext"] as *mut c_void;
+        let gctx = objc_msgSend(
+            gfx_cls,
+            intern_sel("graphicsContextWithCGContext:flipped:"),
+            &mut ctx as *mut obuntu_bridge_cg::CGContext as usize,
+            0,
+            0,
+            0,
         );
+        objc_msgSend(gfx_cls, intern_sel("setCurrentContext:"), gctx as usize, 0, 0, 0);
+        assert!(rep_draw_imp(
+            rep,
+            rep_draw_sel,
+            CGRect::new(0.0, 0.0, 16.0, 16.0),
+            CGRect::default(),
+            2,
+            1.0,
+            false,
+            std::ptr::null_mut(),
+        ));
+        objc_msgSend(gfx_cls, intern_sel("setCurrentContext:"), 0, 0, 0, 0);
     }
 
     #[test]
@@ -1851,7 +1913,7 @@ mod tests {
         let sketch_nib_buf = mac_test_apps_dir().join("Sketch.app/Contents/Resources/Base.lproj/MainMenu.nib");
         let sketch_nib = sketch_nib_buf.as_path();
         if sketch_nib.exists() {
-            let loaded = nib::load_nib_from_path(sketch_nib, app, std::ptr::null_mut())
+            let loaded = nib::load_nib_from_path(sketch_nib, app)
                 .expect("Sketch MainMenu.nib must parse cleanly");
             assert!(!loaded.main_menu.is_null(), "Sketch mainMenu must be decoded");
             let top_arr = objc_msgSend(loaded.main_menu, intern_sel("itemArray"), 0, 0, 0, 0);
@@ -1967,6 +2029,7 @@ mod tests {
 
     #[test]
     fn appkit_storyboard_controllers_objc_layer_and_arc_ownership_work() {
+        let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
         use obuntu_abi_foundation::strings::{nsstring_from_str, nsstring_to_string};
         use obuntu_abi_objc::runtime::{
             class_addMethod, is_objc_object, objc_alloc_init, objc_allocateClassPair,

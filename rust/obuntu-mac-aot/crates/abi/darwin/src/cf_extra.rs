@@ -9,10 +9,10 @@ use crate::cf::{
     CfDictObj, CfErrorObj, CfExtHeader, CfLocaleObj, CfNumberObj, CfSetObj, CfUrlObj, SyncConstPtr,
     CF_BOOLEAN_FALSE, CF_BOOLEAN_FALSE_OBJ, CF_BOOLEAN_TRUE, CF_BOOLEAN_TRUE_OBJ, CF_EXT_MAGIC,
     KIND_ALLOCATOR, KIND_ARRAY, KIND_AX_ELEMENT, KIND_AX_OBSERVER, KIND_AX_VALUE, KIND_BOOLEAN,
-    KIND_BUNDLE, KIND_CF_FD, KIND_CHARSET, KIND_DATE, KIND_DICT, KIND_ERROR, KIND_HID_MANAGER,
-    KIND_LOCALE, KIND_MACH_PORT, KIND_NUMBER, KIND_RUNLOOP, KIND_SC_CONNECTION,
+    KIND_BUNDLE, KIND_CF_FD, KIND_CHARSET, KIND_DATE, KIND_DICT, KIND_ERROR,
+    KIND_LOCALE, KIND_MACH_PORT, KIND_NUMBER, KIND_SC_CONNECTION,
     KIND_SC_DYNAMIC_STORE, KIND_SC_INTERFACE, KIND_SC_PREFS, KIND_SC_REACHABILITY,
-    KIND_SC_SERVICE, KIND_SET, KIND_STREAM, KIND_TIMEZONE, KIND_URL, KIND_UUID, STATIC_REFCOUNT,
+    KIND_SC_SERVICE, KIND_SET, KIND_TIMEZONE, KIND_URL, KIND_UUID, STATIC_REFCOUNT,
 };
 use crate::sysctl::{
     cf_data_create_mutable, cf_data_get_bytes, cf_data_get_mutable_byte_ptr,
@@ -23,6 +23,7 @@ use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::Path;
 use std::sync::atomic::AtomicUsize;
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 extern "C" {
@@ -47,10 +48,8 @@ pub const CF_TYPE_ID_RUNLOOP: usize = 31;
 pub const CF_TYPE_ID_LOCALE: usize = 32;
 pub const CF_TYPE_ID_ERROR: usize = 33;
 pub const CF_TYPE_ID_MACH_PORT: usize = 34;
-pub const CF_TYPE_ID_STREAM: usize = 35;
 pub const CF_TYPE_ID_TIMEZONE: usize = 42;
 pub const CF_TYPE_ID_UUID: usize = 43;
-pub const CF_TYPE_ID_HID_MANAGER: usize = 44;
 pub const CF_TYPE_ID_AX_ELEMENT: usize = 45;
 pub const CF_TYPE_ID_AX_OBSERVER: usize = 46;
 pub const CF_TYPE_ID_AX_VALUE: usize = 47;
@@ -80,6 +79,11 @@ pub struct CfRange {
 pub struct CfConstStringClass([usize; 32]);
 
 pub static CF_CONSTANT_STRING_CLASS_REF: CfConstStringClass = CfConstStringClass([0; 32]);
+
+/// Address of `___CFConstantStringClassReference`, used as `isa` by Mach-O `__cfstring` literals.
+pub fn cf_const_string_isa_addr() -> usize {
+    (&raw const CF_CONSTANT_STRING_CLASS_REF) as usize
+}
 
 /// Exact 64-bit Mach-O `__DATA,__cfstring` `CFConstantString` layout (32 bytes).
 #[repr(C)]
@@ -145,13 +149,13 @@ pub(crate) fn const_string_length(p: *const c_void) -> isize {
 }
 
 /// Extract the UTF-8 contents of any `CFStringRef` (heap `CfObject` or Mach-O `CfConstString`).
-pub(crate) fn cf_string_to_rust(p: *const c_void) -> Option<String> {
+pub fn cf_string_to_rust(p: *const c_void) -> Option<String> {
     if !is_valid_ptr(p) {
         return None;
     }
-    let first = unsafe { *(p as *const u64) };
+    let first = unsafe { *(p as *const crate::sysctl::CfMagic) };
     if first == CF_MAGIC {
-        let obj = unsafe { &*(p as *const CfObject) };
+        let obj = unsafe { &*(crate::bridging::readable(p as *const c_void) as *const CfObject) };
         if obj.type_id == CfTypeId::String {
             let slice = if obj.bytes.last() == Some(&0) {
                 &obj.bytes[..obj.bytes.len() - 1]
@@ -199,11 +203,12 @@ pub static K_CF_RUNLOOP_COMMON_MODES: SyncConstPtr =
 
 static CF_ALLOCATOR_NULL_OBJ: CfAllocatorObj = CfAllocatorObj {
     hdr: CfExtHeader {
-        magic: CF_EXT_MAGIC,
+        magic: CF_EXT_MAGIC, mutable: 0,
         kind: KIND_ALLOCATOR,
         refcount: AtomicUsize::new(STATIC_REFCOUNT),
     },
     is_null_allocator: true,
+    context: None,
 };
 
 pub static K_CF_ALLOCATOR_DEFAULT: SyncConstPtr = SyncConstPtr(std::ptr::null());
@@ -242,18 +247,19 @@ fn fnv1a_bytes(bytes: &[u8]) -> usize {
 }
 
 pub extern "C" fn cf_hash(cf: *const c_void) -> usize {
+    let cf = crate::bridging::readable(cf);
     if !is_valid_ptr(cf) {
         return 0;
     }
     match cf_get_type_id(cf) {
         CF_TYPE_ID_STRING => cf_string_to_rust(cf).map(|s| fnv1a_bytes(s.as_bytes())).unwrap_or(cf as usize),
         CF_TYPE_ID_DATA => {
-            let o = unsafe { &*(cf as *const CfObject) };
+            let o = unsafe { &*(crate::bridging::readable(cf as *const c_void) as *const CfObject) };
             fnv1a_bytes(&o.bytes)
         }
         CF_TYPE_ID_BOOLEAN => usize::from(cf_boolean_get_value(cf)),
         CF_TYPE_ID_NUMBER => {
-            let n = unsafe { &*(cf as *const CfNumberObj) };
+            let n = unsafe { &*(crate::bridging::readable(cf as *const c_void) as *const CfNumberObj) };
             let bits = if n.is_float && (n.int_val as f64) != n.float_val {
                 n.float_val.to_bits()
             } else {
@@ -262,27 +268,27 @@ pub extern "C" fn cf_hash(cf: *const c_void) -> usize {
             fnv1a_bytes(&bits.to_le_bytes())
         }
         CF_TYPE_ID_URL => {
-            let u = unsafe { &*(cf as *const CfUrlObj) };
+            let u = unsafe { &*(crate::bridging::readable(cf as *const c_void) as *const CfUrlObj) };
             fnv1a_bytes(u.url.as_bytes())
         }
         CF_TYPE_ID_ARRAY => {
-            let a = unsafe { &*(cf as *const CfArrayObj) };
+            let a = unsafe { &*(crate::bridging::readable(cf as *const c_void) as *const CfArrayObj) };
             a.items.lock().unwrap().len()
         }
         CF_TYPE_ID_DICTIONARY => {
-            let d = unsafe { &*(cf as *const CfDictObj) };
+            let d = unsafe { &*(crate::bridging::readable(cf as *const c_void) as *const CfDictObj) };
             d.entries.lock().unwrap().len()
         }
         CF_TYPE_ID_SET => {
-            let s = unsafe { &*(cf as *const CfSetObj) };
+            let s = unsafe { &*(crate::bridging::readable(cf as *const c_void) as *const CfSetObj) };
             s.entries.lock().unwrap().len()
         }
         CF_TYPE_ID_LOCALE => {
-            let l = unsafe { &*(cf as *const CfLocaleObj) };
+            let l = unsafe { &*(crate::bridging::readable(cf as *const c_void) as *const CfLocaleObj) };
             fnv1a_bytes(l.identifier.as_bytes())
         }
         CF_TYPE_ID_ERROR => {
-            let e = unsafe { &*(cf as *const CfErrorObj) };
+            let e = unsafe { &*(crate::bridging::readable(cf as *const c_void) as *const CfErrorObj) };
             fnv1a_bytes(e.domain.as_bytes()) ^ (e.code as usize)
         }
         _ => cf as usize,
@@ -349,7 +355,7 @@ pub static K_CF_TYPE_DICT_VALUE_CALLBACKS: CfDictionaryValueCallBacks = CfDictio
     equal: Some(cb_cf_equal),
 };
 
-pub(crate) fn k_cf_type_dict_key_callbacks_ptr() -> *const c_void {
+pub fn k_cf_type_dict_key_callbacks_ptr() -> *const c_void {
     &K_CF_TYPE_DICT_KEY_CALLBACKS as *const CfDictionaryKeyCallBacks as *const c_void
 }
 
@@ -364,9 +370,9 @@ pub extern "C" fn cf_get_type_id(cf: *const c_void) -> usize {
     {
         return CF_TYPE_ID_BOOLEAN;
     }
-    let first = unsafe { *(cf as *const u64) };
+    let first = unsafe { *(cf as *const crate::sysctl::CfMagic) };
     if first == CF_MAGIC {
-        let obj = unsafe { &*(cf as *const CfObject) };
+        let obj = unsafe { &*(crate::bridging::readable(cf as *const c_void) as *const CfObject) };
         return obj.type_id as usize;
     }
     if first == CF_EXT_MAGIC {
@@ -377,17 +383,14 @@ pub extern "C" fn cf_get_type_id(cf: *const c_void) -> usize {
             KIND_NUMBER => CF_TYPE_ID_NUMBER,
             KIND_URL => CF_TYPE_ID_URL,
             KIND_BUNDLE => CF_TYPE_ID_BUNDLE,
-            KIND_RUNLOOP => CF_TYPE_ID_RUNLOOP,
             KIND_BOOLEAN => CF_TYPE_ID_BOOLEAN,
             KIND_LOCALE => CF_TYPE_ID_LOCALE,
             KIND_ERROR => CF_TYPE_ID_ERROR,
             KIND_ALLOCATOR => CF_TYPE_ID_ALLOCATOR,
             KIND_SET => CF_TYPE_ID_SET,
             KIND_MACH_PORT => CF_TYPE_ID_MACH_PORT,
-            KIND_STREAM => CF_TYPE_ID_STREAM,
             KIND_TIMEZONE => CF_TYPE_ID_TIMEZONE,
             KIND_UUID => CF_TYPE_ID_UUID,
-            KIND_HID_MANAGER => CF_TYPE_ID_HID_MANAGER,
             KIND_AX_ELEMENT => CF_TYPE_ID_AX_ELEMENT,
             KIND_AX_OBSERVER => CF_TYPE_ID_AX_OBSERVER,
             KIND_AX_VALUE => CF_TYPE_ID_AX_VALUE,
@@ -406,7 +409,7 @@ pub extern "C" fn cf_get_type_id(cf: *const c_void) -> usize {
     if is_const_cfstring(cf) {
         return CF_TYPE_ID_STRING;
     }
-    0
+    crate::bridging::type_id(cf)
 }
 
 pub extern "C" fn cf_string_get_type_id() -> usize { CF_TYPE_ID_STRING }
@@ -456,6 +459,7 @@ pub extern "C" fn cf_string_get_cstring(
 }
 
 pub extern "C" fn cf_equal(cf1: *const c_void, cf2: *const c_void) -> bool {
+    let (cf1, cf2) = if cf1 == cf2 { (cf1, cf2) } else { (crate::bridging::readable(cf1), crate::bridging::readable(cf2)) };
     if cf1 == cf2 {
         return true;
     }
@@ -470,14 +474,14 @@ pub extern "C" fn cf_equal(cf1: *const c_void, cf2: *const c_void) -> bool {
     match t1 {
         CF_TYPE_ID_STRING => cf_string_to_rust(cf1) == cf_string_to_rust(cf2),
         CF_TYPE_ID_DATA => {
-            let o1 = unsafe { &*(cf1 as *const CfObject) };
-            let o2 = unsafe { &*(cf2 as *const CfObject) };
+            let o1 = unsafe { &*(crate::bridging::readable(cf1 as *const c_void) as *const CfObject) };
+            let o2 = unsafe { &*(crate::bridging::readable(cf2 as *const c_void) as *const CfObject) };
             o1.bytes == o2.bytes
         }
         CF_TYPE_ID_BOOLEAN => cf_boolean_get_value(cf1) == cf_boolean_get_value(cf2),
         CF_TYPE_ID_NUMBER => {
-            let n1 = unsafe { &*(cf1 as *const CfNumberObj) };
-            let n2 = unsafe { &*(cf2 as *const CfNumberObj) };
+            let n1 = unsafe { &*(crate::bridging::readable(cf1 as *const c_void) as *const CfNumberObj) };
+            let n2 = unsafe { &*(crate::bridging::readable(cf2 as *const c_void) as *const CfNumberObj) };
             if n1.is_float || n2.is_float {
                 n1.float_val == n2.float_val
             } else {
@@ -485,21 +489,21 @@ pub extern "C" fn cf_equal(cf1: *const c_void, cf2: *const c_void) -> bool {
             }
         }
         CF_TYPE_ID_URL => {
-            let u1 = unsafe { &*(cf1 as *const CfUrlObj) };
-            let u2 = unsafe { &*(cf2 as *const CfUrlObj) };
+            let u1 = unsafe { &*(crate::bridging::readable(cf1 as *const c_void) as *const CfUrlObj) };
+            let u2 = unsafe { &*(crate::bridging::readable(cf2 as *const c_void) as *const CfUrlObj) };
             u1.url == u2.url
         }
         CF_TYPE_ID_ARRAY => {
-            let a1 = unsafe { &*(cf1 as *const CfArrayObj) };
-            let a2 = unsafe { &*(cf2 as *const CfArrayObj) };
+            let a1 = unsafe { &*(crate::bridging::readable(cf1 as *const c_void) as *const CfArrayObj) };
+            let a2 = unsafe { &*(crate::bridging::readable(cf2 as *const c_void) as *const CfArrayObj) };
             let v1 = a1.items.lock().unwrap().clone();
             let v2 = a2.items.lock().unwrap().clone();
             v1.len() == v2.len()
                 && v1.iter().zip(v2.iter()).all(|(&x, &y)| cf_equal(x as *const c_void, y as *const c_void))
         }
         CF_TYPE_ID_DICTIONARY => {
-            let d1 = unsafe { &*(cf1 as *const CfDictObj) };
-            let d2 = unsafe { &*(cf2 as *const CfDictObj) };
+            let d1 = unsafe { &*(crate::bridging::readable(cf1 as *const c_void) as *const CfDictObj) };
+            let d2 = unsafe { &*(crate::bridging::readable(cf2 as *const c_void) as *const CfDictObj) };
             let e1: Vec<(usize, usize)> = d1.entries.lock().unwrap().values().copied().collect();
             let e2_len = d2.entries.lock().unwrap().len();
             if e1.len() != e2_len {
@@ -518,8 +522,8 @@ pub extern "C" fn cf_equal(cf1: *const c_void, cf2: *const c_void) -> bool {
             true
         }
         CF_TYPE_ID_SET => {
-            let s1 = unsafe { &*(cf1 as *const CfSetObj) };
-            let s2 = unsafe { &*(cf2 as *const CfSetObj) };
+            let s1 = unsafe { &*(crate::bridging::readable(cf1 as *const c_void) as *const CfSetObj) };
+            let s2 = unsafe { &*(crate::bridging::readable(cf2 as *const c_void) as *const CfSetObj) };
             let v1: Vec<usize> = s1.entries.lock().unwrap().values().copied().collect();
             let v2_len = s2.entries.lock().unwrap().len();
             if v1.len() != v2_len {
@@ -528,13 +532,13 @@ pub extern "C" fn cf_equal(cf1: *const c_void, cf2: *const c_void) -> bool {
             v1.into_iter().all(|v| crate::cf::cf_set_contains_value(cf2, v as *const c_void))
         }
         CF_TYPE_ID_LOCALE => {
-            let l1 = unsafe { &*(cf1 as *const CfLocaleObj) };
-            let l2 = unsafe { &*(cf2 as *const CfLocaleObj) };
+            let l1 = unsafe { &*(crate::bridging::readable(cf1 as *const c_void) as *const CfLocaleObj) };
+            let l2 = unsafe { &*(crate::bridging::readable(cf2 as *const c_void) as *const CfLocaleObj) };
             l1.identifier == l2.identifier
         }
         CF_TYPE_ID_ERROR => {
-            let e1 = unsafe { &*(cf1 as *const CfErrorObj) };
-            let e2 = unsafe { &*(cf2 as *const CfErrorObj) };
+            let e1 = unsafe { &*(crate::bridging::readable(cf1 as *const c_void) as *const CfErrorObj) };
+            let e2 = unsafe { &*(crate::bridging::readable(cf2 as *const c_void) as *const CfErrorObj) };
             e1.code == e2.code && e1.domain == e2.domain
         }
         _ => cf1 == cf2,
@@ -548,6 +552,7 @@ pub fn new_cf_string_from_str(s: &str) -> *mut c_void {
 }
 
 pub extern "C" fn cf_copy_description(cf: *const c_void) -> *mut c_void {
+    let cf = crate::bridging::readable(cf);
     if cf.is_null() {
         return new_cf_string_from_str("(null)");
     }
@@ -556,35 +561,35 @@ pub extern "C" fn cf_copy_description(cf: *const c_void) -> *mut c_void {
         CF_TYPE_ID_STRING => cf_string_to_rust(cf).unwrap_or_default(),
         CF_TYPE_ID_BOOLEAN => if cf_boolean_get_value(cf) { "true".to_owned() } else { "false".to_owned() },
         CF_TYPE_ID_NUMBER => {
-            let n = unsafe { &*(cf as *const CfNumberObj) };
+            let n = unsafe { &*(crate::bridging::readable(cf as *const c_void) as *const CfNumberObj) };
             if n.is_float { format!("{}", n.float_val) } else { format!("{}", n.int_val) }
         }
         CF_TYPE_ID_DATA => {
-            let o = unsafe { &*(cf as *const CfObject) };
+            let o = unsafe { &*(crate::bridging::readable(cf as *const c_void) as *const CfObject) };
             format!("<CFData {:p} [length = {}]>", cf, o.bytes.len())
         }
         CF_TYPE_ID_ARRAY => {
-            let a = unsafe { &*(cf as *const CfArrayObj) };
+            let a = unsafe { &*(crate::bridging::readable(cf as *const c_void) as *const CfArrayObj) };
             format!("<CFArray {:p} [count = {}]>", cf, a.items.lock().unwrap().len())
         }
         CF_TYPE_ID_DICTIONARY => {
-            let d = unsafe { &*(cf as *const CfDictObj) };
+            let d = unsafe { &*(crate::bridging::readable(cf as *const c_void) as *const CfDictObj) };
             format!("<CFDictionary {:p} [count = {}]>", cf, d.entries.lock().unwrap().len())
         }
         CF_TYPE_ID_SET => {
-            let s = unsafe { &*(cf as *const CfSetObj) };
+            let s = unsafe { &*(crate::bridging::readable(cf as *const c_void) as *const CfSetObj) };
             format!("<CFSet {:p} [count = {}]>", cf, s.entries.lock().unwrap().len())
         }
         CF_TYPE_ID_URL => {
-            let u = unsafe { &*(cf as *const CfUrlObj) };
+            let u = unsafe { &*(crate::bridging::readable(cf as *const c_void) as *const CfUrlObj) };
             u.url.clone()
         }
         CF_TYPE_ID_LOCALE => {
-            let l = unsafe { &*(cf as *const CfLocaleObj) };
+            let l = unsafe { &*(crate::bridging::readable(cf as *const c_void) as *const CfLocaleObj) };
             format!("<CFLocale {:p} [{}]>", cf, l.identifier)
         }
         CF_TYPE_ID_ERROR => {
-            let e = unsafe { &*(cf as *const CfErrorObj) };
+            let e = unsafe { &*(crate::bridging::readable(cf as *const c_void) as *const CfErrorObj) };
             format!("Error Domain={} Code={} \"{}\"", e.domain, e.code, e.description)
         }
         _ => format!("<CFType {:p}>", cf),
@@ -595,10 +600,11 @@ pub extern "C" fn cf_copy_description(cf: *const c_void) -> *mut c_void {
 // --- Additional CFDictionary & CFArray Operations ---
 
 pub extern "C" fn cf_dictionary_contains_key(dict: *const c_void, key: *const c_void) -> bool {
+    if let Some(v) = crate::bridging::ask(dict, "objectForKey:", &[key as usize]) { return v != 0; }
     if !is_valid_ptr(dict) {
         return false;
     }
-    let d = unsafe { &*(dict as *const CfDictObj) };
+    let d = unsafe { &*(crate::bridging::readable(dict as *const c_void) as *const CfDictObj) };
     if d.hdr.magic != CF_EXT_MAGIC || d.hdr.kind != KIND_DICT {
         return false;
     }
@@ -614,7 +620,7 @@ pub extern "C" fn cf_dictionary_get_keys_and_values(
     if !is_valid_ptr(dict) {
         return;
     }
-    let d = unsafe { &*(dict as *const CfDictObj) };
+    let d = unsafe { &*(crate::bridging::readable(dict as *const c_void) as *const CfDictObj) };
     if d.hdr.magic != CF_EXT_MAGIC || d.hdr.kind != KIND_DICT {
         return;
     }
@@ -630,10 +636,16 @@ pub extern "C" fn cf_dictionary_get_keys_and_values(
 }
 
 pub extern "C" fn cf_dictionary_add_value(dict: *mut c_void, key: *const c_void, val: *const c_void) {
+    if let Some(v) = crate::bridging::ask(dict, "objectForKey:", &[key as usize]) {
+        if v == 0 {
+            crate::bridging::ask(dict, "setObject:forKey:", &[val as usize, key as usize]);
+        }
+        return;
+    }
     if !is_valid_ptr(dict) {
         return;
     }
-    let d = unsafe { &*(dict as *const CfDictObj) };
+    let d = unsafe { &*(crate::bridging::readable(dict as *const c_void) as *const CfDictObj) };
     if d.hdr.magic != CF_EXT_MAGIC || d.hdr.kind != KIND_DICT {
         return;
     }
@@ -659,10 +671,11 @@ pub extern "C" fn cf_dictionary_add_value(dict: *mut c_void, key: *const c_void,
 }
 
 pub extern "C" fn cf_dictionary_remove_value(dict: *mut c_void, key: *const c_void) {
+    if crate::bridging::told(dict, "removeObjectForKey:", &[key as usize]) { return; }
     if !is_valid_ptr(dict) {
         return;
     }
-    let d = unsafe { &*(dict as *const CfDictObj) };
+    let d = unsafe { &*(crate::bridging::readable(dict as *const c_void) as *const CfDictObj) };
     if d.hdr.magic != CF_EXT_MAGIC || d.hdr.kind != KIND_DICT {
         return;
     }
@@ -675,10 +688,11 @@ pub extern "C" fn cf_dictionary_remove_value(dict: *mut c_void, key: *const c_vo
 }
 
 pub extern "C" fn cf_dictionary_remove_all_values(dict: *mut c_void) {
+    if crate::bridging::told(dict, "removeAllObjects", &[]) { return; }
     if !is_valid_ptr(dict) {
         return;
     }
-    let d = unsafe { &*(dict as *const CfDictObj) };
+    let d = unsafe { &*(crate::bridging::readable(dict as *const c_void) as *const CfDictObj) };
     if d.hdr.magic != CF_EXT_MAGIC || d.hdr.kind != KIND_DICT {
         return;
     }
@@ -701,7 +715,7 @@ pub extern "C" fn cf_dictionary_apply_function(
     if !is_valid_ptr(dict) {
         return;
     }
-    let d = unsafe { &*(dict as *const CfDictObj) };
+    let d = unsafe { &*(crate::bridging::readable(dict as *const c_void) as *const CfDictObj) };
     if d.hdr.magic != CF_EXT_MAGIC || d.hdr.kind != KIND_DICT {
         return;
     }
@@ -721,7 +735,7 @@ pub extern "C" fn cf_array_apply_function(
     if !is_valid_ptr(arr) || range.location < 0 || range.length <= 0 {
         return;
     }
-    let a = unsafe { &*(arr as *const CfArrayObj) };
+    let a = unsafe { &*(crate::bridging::readable(arr as *const c_void) as *const CfArrayObj) };
     if a.hdr.magic != CF_EXT_MAGIC || a.hdr.kind != KIND_ARRAY {
         return;
     }
@@ -761,42 +775,88 @@ fn is_null_allocator(alloc: *const c_void) -> bool {
     false
 }
 
-pub extern "C" fn cf_allocator_allocate(alloc: *const c_void, size: isize, _hint: usize) -> *mut c_void {
+/// The places of `CFAllocatorContext`.
+const INFO: usize = 1;
+const RETAIN: usize = 2;
+const RELEASE: usize = 3;
+const ALLOCATE: usize = 5;
+const REALLOCATE: usize = 6;
+const DEALLOCATE: usize = 7;
+const PREFERRED: usize = 8;
+fn context_of(alloc: *const c_void) -> Option<[usize; 9]> {
+    if !is_valid_ptr(alloc) {
+        return None;
+    }
+    let a = unsafe { &*(alloc as *const CfAllocatorObj) };
+    if a.hdr.magic == CF_EXT_MAGIC && a.hdr.kind == KIND_ALLOCATOR { a.context } else { None }
+}
+/// An app's own, whose functions do the work.
+pub extern "C" fn cf_allocator_create(_alloc: *const c_void, context: *const [usize; 9]) -> *mut c_void {
+    let Some(mut c) = (unsafe { context.as_ref() }).copied() else { return std::ptr::null_mut() };
+    if c[RETAIN] != 0 && c[INFO] != 0 {
+        c[INFO] = crate::guest_call::call_c(c[RETAIN], &[c[INFO] as u64]) as usize;
+    }
+    let hdr = CfExtHeader { magic: CF_EXT_MAGIC, mutable: 0, kind: KIND_ALLOCATOR, refcount: AtomicUsize::new(1) };
+    Box::into_raw(Box::new(CfAllocatorObj { hdr, is_null_allocator: false, context: Some(c) })) as *mut c_void
+}
+/// Called as the last who had an allocator lets it go.
+pub(crate) fn allocator_gone(a: &CfAllocatorObj) {
+    if let Some(c) = a.context.filter(|c| c[RELEASE] != 0 && c[INFO] != 0) {
+        crate::guest_call::call_c(c[RELEASE], &[c[INFO] as u64]);
+    }
+}
+pub extern "C" fn cf_allocator_get_context(alloc: *const c_void, out: *mut [usize; 9]) {
+    if !out.is_null() {
+        unsafe { *out = context_of(alloc).unwrap_or_default() };
+    }
+}
+pub extern "C" fn cf_allocator_allocate(alloc: *const c_void, size: isize, hint: usize) -> *mut c_void {
     if size <= 0 || is_null_allocator(alloc) {
         return std::ptr::null_mut();
     }
-    unsafe { malloc(size as usize) }
+    match context_of(alloc) {
+        Some(c) if c[ALLOCATE] != 0 => crate::guest_call::call_c(c[ALLOCATE], &[size as u64, hint as u64, c[INFO] as u64]) as *mut c_void,
+        // One without a function for it has none to give.
+        Some(_) => std::ptr::null_mut(),
+        None => unsafe { malloc(size as usize) },
+    }
 }
-
+pub extern "C" fn cf_allocator_reallocate(alloc: *const c_void, ptr: *mut c_void, size: isize, hint: usize) -> *mut c_void {
+    if ptr.is_null() {
+        return cf_allocator_allocate(alloc, size, hint);
+    }
+    if size <= 0 {
+        cf_allocator_deallocate(alloc, ptr);
+        return std::ptr::null_mut();
+    }
+    if is_null_allocator(alloc) {
+        return std::ptr::null_mut();
+    }
+    match context_of(alloc) {
+        Some(c) if c[REALLOCATE] != 0 => crate::guest_call::call_c(c[REALLOCATE], &[ptr as u64, size as u64, hint as u64, c[INFO] as u64]) as *mut c_void,
+        Some(_) => std::ptr::null_mut(),
+        None => crate::mach_sys::darwin_realloc(ptr, size as usize),
+    }
+}
 pub extern "C" fn cf_allocator_deallocate(alloc: *const c_void, ptr: *mut c_void) {
     if ptr.is_null() || is_null_allocator(alloc) {
         return;
     }
-    unsafe { free(ptr); }
+    match context_of(alloc) {
+        Some(c) if c[DEALLOCATE] != 0 => drop(crate::guest_call::call_c(c[DEALLOCATE], &[ptr as u64, c[INFO] as u64])),
+        Some(_) => {}
+        None => unsafe { free(ptr) },
+    }
+}
+pub extern "C" fn cf_allocator_preferred_size(alloc: *const c_void, size: isize, hint: usize) -> isize {
+    match context_of(alloc) {
+        Some(c) if c[PREFERRED] != 0 => crate::guest_call::call_c(c[PREFERRED], &[size as u64, hint as u64, c[INFO] as u64]) as isize,
+        _ => size,
+    }
 }
 
 pub extern "C" fn cf_autorelease(arg: *mut c_void) -> *mut c_void {
     arg
-}
-
-pub extern "C" fn cf_locale_copy_current() -> *mut c_void {
-    let raw = std::env::var("LC_ALL")
-        .or_else(|_| std::env::var("LANG"))
-        .unwrap_or_else(|_| "en_US.UTF-8".to_owned());
-    let ident = raw
-        .split('.')
-        .next()
-        .filter(|s| !s.is_empty() && *s != "C" && *s != "POSIX")
-        .unwrap_or("en_US")
-        .to_owned();
-    Box::into_raw(Box::new(CfLocaleObj {
-        hdr: CfExtHeader {
-            magic: CF_EXT_MAGIC,
-            kind: KIND_LOCALE,
-            refcount: AtomicUsize::new(1),
-        },
-        identifier: ident,
-    })) as *mut c_void
 }
 
 // --- CFError ---
@@ -805,7 +865,7 @@ pub(crate) fn cf_error_create_internal(domain: &str, code: isize, description: &
     let domain_cf = new_cf_string_from_str(domain);
     Box::into_raw(Box::new(CfErrorObj {
         hdr: CfExtHeader {
-            magic: CF_EXT_MAGIC,
+            magic: CF_EXT_MAGIC, mutable: 0,
             kind: KIND_ERROR,
             refcount: AtomicUsize::new(1),
         },
@@ -820,7 +880,7 @@ pub extern "C" fn cf_error_get_domain(err: *const c_void) -> *const c_void {
     if !is_valid_ptr(err) {
         return std::ptr::null();
     }
-    let e = unsafe { &*(err as *const CfErrorObj) };
+    let e = unsafe { &*(crate::bridging::readable(err as *const c_void) as *const CfErrorObj) };
     if e.hdr.magic != CF_EXT_MAGIC || e.hdr.kind != KIND_ERROR {
         return std::ptr::null();
     }
@@ -831,7 +891,7 @@ pub extern "C" fn cf_error_get_code(err: *const c_void) -> isize {
     if !is_valid_ptr(err) {
         return 0;
     }
-    let e = unsafe { &*(err as *const CfErrorObj) };
+    let e = unsafe { &*(crate::bridging::readable(err as *const c_void) as *const CfErrorObj) };
     if e.hdr.magic != CF_EXT_MAGIC || e.hdr.kind != KIND_ERROR {
         return 0;
     }
@@ -842,7 +902,7 @@ pub extern "C" fn cf_error_copy_description(err: *const c_void) -> *mut c_void {
     if !is_valid_ptr(err) {
         return std::ptr::null_mut();
     }
-    let e = unsafe { &*(err as *const CfErrorObj) };
+    let e = unsafe { &*(crate::bridging::readable(err as *const c_void) as *const CfErrorObj) };
     if e.hdr.magic != CF_EXT_MAGIC || e.hdr.kind != KIND_ERROR {
         return std::ptr::null_mut();
     }
@@ -1221,6 +1281,7 @@ pub fn register_cf_extra_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_kCFRunLoopCommonModes", (&K_CF_RUNLOOP_COMMON_MODES as *const SyncConstPtr) as usize);
 
     // Type IDs
+    syms.insert("_CFStringCreateMutable", cf_string_create_mutable as *const () as usize);
     syms.insert("_CFGetTypeID", cf_get_type_id as *const () as usize);
     syms.insert("_CFStringGetTypeID", cf_string_get_type_id as *const () as usize);
     syms.insert("_CFNumberGetTypeID", cf_number_get_type_id as *const () as usize);
@@ -1255,15 +1316,13 @@ pub fn register_cf_extra_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_CFHash", cf_hash as *const () as usize);
     syms.insert("_CFAbsoluteTimeGetCurrent", cf_absolute_time_get_current as *const () as usize);
     syms.insert("_CFAllocatorAllocate", cf_allocator_allocate as *const () as usize);
+    syms.insert("_CFAllocatorCreate", cf_allocator_create as *const () as usize);
+    syms.insert("_CFAllocatorGetContext", cf_allocator_get_context as *const () as usize);
+    syms.insert("_CFAllocatorReallocate", cf_allocator_reallocate as *const () as usize);
+    syms.insert("_CFAllocatorGetPreferredSizeForSize", cf_allocator_preferred_size as *const () as usize);
     syms.insert("_CFAllocatorDeallocate", cf_allocator_deallocate as *const () as usize);
     syms.insert("_CFAutorelease", cf_autorelease as *const () as usize);
     syms.insert("_CFCopyDescription", cf_copy_description as *const () as usize);
-    syms.insert("_CFLocaleCopyCurrent", cf_locale_copy_current as *const () as usize);
-    syms.insert("_CFLocaleGetSystem", cf_locale_copy_current as *const () as usize);
-    syms.insert("_CFLocaleGetIdentifier", cf_locale_get_identifier as *const () as usize);
-    syms.insert("_CFLocaleGetValue", cf_locale_get_value as *const () as usize);
-    syms.insert("_CFLocaleCopyPreferredLanguages", cf_locale_copy_preferred_langs as *const () as usize);
-    syms.insert("_CFLocaleCreateComponentsFromLocaleIdentifier", cf_locale_create_components as *const () as usize);
 
     // URL, Bundle, Error
     syms.insert("_CFURLCreateWithFileSystemPath", cf_url_create_with_fs_path as *const () as usize);
@@ -1284,7 +1343,6 @@ pub fn register_cf_extra_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_CFBundleCopyResourcesDirectoryURL", cf_bundle_copy_resources_url as *const () as usize);
     syms.insert("_CFBundleCopyExecutableURL", cf_bundle_copy_executable_url as *const () as usize);
     syms.insert("_CFBundleGetIdentifier", cf_bundle_get_identifier as *const () as usize);
-    syms.insert("_CFBundleGetBundleWithIdentifier", cf_bundle_get_with_identifier as *const () as usize);
     syms.insert(
         "_CFURLCopyResourcePropertyForKey",
         cf_url_copy_resource_property_for_key as *const () as usize,
@@ -1302,57 +1360,13 @@ pub fn register_cf_extra_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_CFErrorCopyDescription", cf_error_copy_description as *const () as usize);
 
     // CFNetwork & CFStream
-    syms.insert("_CFNetworkCopySystemProxySettings", cf_network_copy_system_proxy_settings as *const () as usize);
-    syms.insert("_CFNetworkCopyProxiesForURL", cf_network_copy_proxies_for_url as *const () as usize);
-    syms.insert("_CFNetworkExecuteProxyAutoConfigurationURL", cf_network_execute_pac_url as *const () as usize);
-    syms.insert("_CFReadStreamCopyProperty", cf_read_stream_copy_property as *const () as usize);
-    syms.insert("_CFReadStreamSetProperty", cf_read_stream_set_property as *const () as usize);
-    syms.insert("_CFStreamCreatePairWithSocketToHost", cf_stream_create_pair_with_socket_to_host as *const () as usize);
 
     // CFMessagePort & CFRunLoopSource
-    syms.insert("_CFMessagePortCreateLocal", cf_message_port_create_local as *const () as usize);
-    syms.insert("_CFMessagePortCreateRemote", cf_message_port_create_remote as *const () as usize);
-    syms.insert("_CFMessagePortCreateRunLoopSource", cf_message_port_create_run_loop_source as *const () as usize);
-    syms.insert("_CFMessagePortInvalidate", cf_message_port_invalidate as *const () as usize);
-    syms.insert("_CFMessagePortSendRequest", cf_message_port_send_request as *const () as usize);
-    syms.insert("_CFRunLoopAddSource", cf_run_loop_add_source as *const () as usize);
-    syms.insert("_CFRunLoopRemoveSource", cf_run_loop_add_source as *const () as usize);
-    syms.insert("_CFRunLoopCopyCurrentMode", cf_run_loop_copy_current_mode as *const () as usize);
-    syms.insert("_CFRunLoopRun", cf_run_loop_run as *const () as usize);
-    syms.insert("_CFRunLoopWakeUp", cf_run_loop_wake_up as *const () as usize);
-    syms.insert("_CFRunLoopAddTimer", cf_run_loop_add_source as *const () as usize);
-    syms.insert("_CFRunLoopRemoveTimer", cf_run_loop_add_source as *const () as usize);
-    syms.insert("_CFRunLoopTimerCreate", cf_run_loop_timer_create as *const () as usize);
-    syms.insert("_CFRunLoopTimerInvalidate", cf_run_loop_wake_up as *const () as usize);
-    syms.insert("_CFRunLoopTimerSetNextFireDate", cf_run_loop_timer_set_next_fire as *const () as usize);
-    syms.insert("_CFRunLoopAddObserver", cf_run_loop_add_source as *const () as usize);
-    syms.insert("_CFRunLoopRemoveObserver", cf_run_loop_add_source as *const () as usize);
-    syms.insert("_CFRunLoopObserverCreate", cf_run_loop_observer_create as *const () as usize);
-    syms.insert("_CFRunLoopObserverInvalidate", cf_run_loop_wake_up as *const () as usize);
-    syms.insert("_CFRunLoopSourceCreate", cf_run_loop_source_create as *const () as usize);
-    syms.insert("_CFRunLoopSourceSignal", cf_run_loop_wake_up as *const () as usize);
-    syms.insert("_CFRunLoopSourceInvalidate", cf_run_loop_wake_up as *const () as usize);
-    syms.insert("_CFRunLoopContainsSource", cf_run_loop_contains_false as *const () as usize);
-    syms.insert("_CFRunLoopContainsObserver", cf_run_loop_contains_false as *const () as usize);
-    syms.insert("_CFRunLoopContainsTimer", cf_run_loop_contains_false as *const () as usize);
-    syms.insert("_CFRunLoopAddCommonMode", cf_run_loop_add_common_mode as *const () as usize);
-    syms.insert("_CFRunLoopPerformBlock", cf_run_loop_perform_block as *const () as usize);
-    syms.insert("_CFNotificationCenterGetDistributedCenter", cf_notif_center_get as *const () as usize);
-    syms.insert("_CFNotificationCenterGetLocalCenter", cf_notif_center_get as *const () as usize);
-    syms.insert("_CFNotificationCenterGetDarwinNotifyCenter", cf_notif_center_get as *const () as usize);
-    syms.insert("_CFNotificationCenterAddObserver", cf_notif_noop_6 as *const () as usize);
-    syms.insert("_CFNotificationCenterRemoveObserver", cf_notif_noop_4 as *const () as usize);
-    syms.insert("_CFNotificationCenterRemoveEveryObserver", cf_notif_noop_2 as *const () as usize);
-    syms.insert("_CFNotificationCenterPostNotification", cf_notif_noop_5 as *const () as usize);
-    syms.insert("_CFNotificationCenterPostNotificationWithOptions", cf_notif_noop_5 as *const () as usize);
 
     // Mounted volume enumeration, LaunchServices shared file lists, IOKit & ColorSync queries
-    syms.insert("_CFURLEnumeratorCreateForMountedVolumes", cf_url_enum_create as *const () as usize);
-    syms.insert("_CFURLEnumeratorGetNextURL", cf_url_enum_next as *const () as usize);
     syms.insert("_kCFURLVolumeIsEjectableKey", (&K_CF_STR_SLOTS[0] as *const usize) as usize);
     syms.insert("_kCFURLVolumeIsLocalKey", (&K_CF_STR_SLOTS[1] as *const usize) as usize);
     syms.insert("_kCFURLVolumeLocalizedNameKey", (&K_CF_STR_SLOTS[2] as *const usize) as usize);
-    syms.insert("_kLSSharedFileListFavoriteItems", (&K_CF_STR_SLOTS[3] as *const usize) as usize);
     syms.insert("_kColorSyncCustomProfiles", (&K_CF_STR_SLOTS[4] as *const usize) as usize);
     syms.insert("_kColorSyncDeviceDefaultProfileID", (&K_CF_STR_SLOTS[5] as *const usize) as usize);
     syms.insert("_kColorSyncDeviceProfileURL", (&K_CF_STR_SLOTS[6] as *const usize) as usize);
@@ -1362,95 +1376,17 @@ pub fn register_cf_extra_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_kIOMasterPortDefault", (&K_IO_MAIN_PORT_DEFAULT as *const u32) as usize);
     syms.insert("_IOMainPort", io_main_port as *const () as usize);
     syms.insert("_IOMasterPort", io_main_port as *const () as usize);
-    syms.insert("_LSSharedFileListCreate", ls_null_ret as *const () as usize);
-    syms.insert("_LSSharedFileListCopySnapshot", ls_null_ret as *const () as usize);
-    syms.insert("_LSSharedFileListItemResolve", ls_err_ret as *const () as usize);
     syms.insert("_IODisplayCreateInfoDictionary", ls_null_ret as *const () as usize);
-    syms.insert("_IORegistryEntryCreateCFProperty", io_reg_entry_create_cf_prop as *const () as usize);
-    syms.insert("_IORegistryEntrySearchCFProperty", io_reg_entry_search_cf_prop as *const () as usize);
-    syms.insert("_IORegistryEntryFromPath", io_reg_entry_from_path as *const () as usize);
-    syms.insert("_IORegistryEntryIDMatching", io_reg_entry_id_matching as *const () as usize);
-    syms.insert("_IOServiceAddMatchingNotification", io_err_5 as *const () as usize);
-    syms.insert("_IOServiceAddInterestNotification", io_err_5 as *const () as usize);
-    syms.insert("_IOServiceGetMatchingService", io_service_get_matching_service as *const () as usize);
-    syms.insert("_IOServiceMatching", io_service_matching as *const () as usize);
-    syms.insert("_IOServiceGetMatchingServices", io_service_get_matching_services as *const () as usize);
-    syms.insert("_IOIteratorNext", io_iterator_next as *const () as usize);
-    syms.insert("_IOObjectRelease", io_object_release as *const () as usize);
-    syms.insert("_IOObjectRetain", io_zero_1 as *const () as usize);
-    syms.insert("_IOObjectConformsTo", io_object_conforms_to as *const () as usize);
-    syms.insert("_IOServiceClose", io_zero_1 as *const () as usize);
-    syms.insert("_IOServiceOpen", io_err_5 as *const () as usize);
-    syms.insert("_IORegistryEntryGetParentEntry", io_reg_entry_get_parent_entry as *const () as usize);
-    syms.insert("_IORegistryEntryGetRegistryEntryID", io_registry_entry_get_registry_entry_id as *const () as usize);
-    syms.insert("_IORegistryEntryCreateCFProperties", io_reg_entry_create_cf_properties as *const () as usize);
-    syms.insert("_IOCreatePlugInInterfaceForService", io_create_plugin_interface_for_service as *const () as usize);
-    syms.insert("_IORegisterForSystemPower", io_register_system_power as *const () as usize);
-    syms.insert("_IODeregisterForSystemPower", io_zero_1 as *const () as usize);
-    syms.insert("_IONotificationPortCreate", io_notif_port_create as *const () as usize);
-    syms.insert("_IONotificationPortDestroy", io_void_1 as *const () as usize);
-    syms.insert("_IONotificationPortGetRunLoopSource", io_notif_port_rls as *const () as usize);
-    syms.insert("_IONotificationPortSetDispatchQueue", io_void_2 as *const () as usize);
-    syms.insert("_IOPSCopyPowerSourcesInfo", ls_null_ret as *const () as usize);
-    syms.insert("_IOPSCopyPowerSourcesList", sm_copy_all_jobs as *const () as usize);
-    syms.insert("_IOPSGetPowerSourceDescription", ls_null_ret as *const () as usize);
-    syms.insert("_IOPMAssertionCreateWithName", io_pm_assertion_create as *const () as usize);
-    syms.insert("_IOPMAssertionRelease", io_zero_1 as *const () as usize);
-    syms.insert("_IOPMAssertionSetProperty", io_zero_4 as *const () as usize);
-    syms.insert("_IOPMCopyCPUPowerStatus", io_pm_copy_cpu_power as *const () as usize);
-    syms.insert("_IOPMGetThermalWarningLevel", io_pm_thermal_level as *const () as usize);
-    syms.insert("_IOPSCopyExternalPowerAdapterDetails", ls_null_ret as *const () as usize);
-    syms.insert("_IOPSGetProvidingPowerSourceType", io_power_source_type as *const () as usize);
-    syms.insert("_IOPSNotificationCreateRunLoopSource", io_notif_port_rls as *const () as usize);
 
     // ApplicationServices ProcessManager
-    syms.insert("_GetCurrentProcess", pm_get_current_process as *const () as usize);
-    syms.insert("_GetFrontProcess", pm_get_current_process as *const () as usize);
-    syms.insert("_GetProcessInformation", pm_get_process_info as *const () as usize);
-    syms.insert("_GetProcessPID", pm_get_process_pid as *const () as usize);
-    syms.insert("_SetFrontProcess", io_zero_1 as *const () as usize);
-    syms.insert("_TransformProcessType", io_zero_2 as *const () as usize);
-    syms.insert("_SetApplicationIsDaemon", io_zero_1 as *const () as usize);
-    syms.insert("__LSSetApplicationLaunchServicesServerConnectionStatus", io_zero_2 as *const () as usize);
-    syms.insert("__LSCopyApplicationArrayInFrontToBackOrder", io_zero_1 as *const () as usize);
     syms.insert("__CSCheckFixDisable", cs_check_fix_disable as *const () as usize);
     syms.insert("_CSCheckFixDisable", cs_check_fix_disable as *const () as usize);
-    syms.insert("_GetCurrentProcess", io_zero_1 as *const () as usize);
-    syms.insert("_SameProcess", pm_same_process as *const () as usize);
 
     // SystemConfiguration.framework (NetworkReachability & DynamicStore)
-    syms.insert("_SCNetworkReachabilityCreateWithAddress", sc_create_obj as *const () as usize);
-    syms.insert("_SCNetworkReachabilityCreateWithAddressPair", sc_create_obj3 as *const () as usize);
-    syms.insert("_SCNetworkReachabilityCreateWithName", sc_create_obj as *const () as usize);
-    syms.insert("_SCNetworkReachabilityGetFlags", sc_reachability_get_flags as *const () as usize);
-    syms.insert("_SCNetworkReachabilitySetCallback", sc_true_3 as *const () as usize);
-    syms.insert("_SCNetworkReachabilityScheduleWithRunLoop", sc_true_3 as *const () as usize);
-    syms.insert("_SCNetworkReachabilityUnscheduleFromRunLoop", sc_true_3 as *const () as usize);
-    syms.insert("_SCNetworkReachabilitySetDispatchQueue", sc_true_2 as *const () as usize);
-    syms.insert("_SCDynamicStoreCreate", sc_create_store as *const () as usize);
-    syms.insert("_SCDynamicStoreCopyValue", ls_null_ret as *const () as usize);
-    syms.insert("_SCDynamicStoreCopyProxies", sc_copy_empty_dict as *const () as usize);
-    syms.insert("_SCDynamicStoreSetNotificationKeys", sc_true_3 as *const () as usize);
-    syms.insert("_SCDynamicStoreCreateRunLoopSource", sc_create_obj3 as *const () as usize);
-    syms.insert("_SCDynamicStoreSetDispatchQueue", sc_true_2 as *const () as usize);
-    syms.insert("_SCDynamicStoreKeyCreateNetworkGlobalEntity", sc_key_create as *const () as usize);
-    syms.insert("_SCDynamicStoreKeyCreateNetworkInterfaceEntity", sc_key_create as *const () as usize);
-    syms.insert("_SCDynamicStoreKeyCreateNetworkServiceEntity", sc_key_create as *const () as usize);
-    syms.insert("_SCDynamicStoreCopyComputerName", sc_copy_hostname as *const () as usize);
-    syms.insert("_SCDynamicStoreCopyLocalHostName", sc_copy_hostname as *const () as usize);
-    syms.insert("_SCPreferencesCreate", sc_create_obj3 as *const () as usize);
     syms.insert("_SCPreferencesGetValue", ls_null_ret as *const () as usize);
     syms.insert("_ColorSyncDeviceCopyDeviceInfo", ls_null_ret as *const () as usize);
 
     // CFTimeZone backed by host `/etc/localtime` & `localtime_r`
-    syms.insert("_CFTimeZoneCopySystem", cf_timezone_copy_system as *const () as usize);
-    syms.insert("_CFTimeZoneCopyDefault", cf_timezone_copy_system as *const () as usize);
-    syms.insert("_CFTimeZoneGetName", cf_timezone_get_name as *const () as usize);
-    syms.insert("_CFTimeZoneGetSecondsFromGMT", cf_timezone_get_seconds_from_gmt as *const () as usize);
-    syms.insert("_CFTimeZoneCreateWithName", cf_timezone_create_with_name as *const () as usize);
-    syms.insert("_CFTimeZoneCreateWithTimeIntervalFromGMT", cf_timezone_create_with_offset as *const () as usize);
-    syms.insert("_CFTimeZoneCopyAbbreviation", cf_timezone_copy_abbrev as *const () as usize);
-    syms.insert("_CFTimeZoneGetTypeID", cf_timezone_get_type_id as *const () as usize);
 
     // CFUUID backed by kernel `getrandom`
     syms.insert("_CFUUIDCreate", cf_uuid_create as *const () as usize);
@@ -1482,12 +1418,6 @@ pub fn register_cf_extra_symbols(syms: &mut HashMap<&'static str, usize>) {
     // ServiceManagement.framework
     syms.insert("_kSMDomainUserLaunchd", (&K_SM_DOMAIN_USER as *const SyncConstPtr) as usize);
     syms.insert("_kSMDomainSystemLaunchd", (&K_SM_DOMAIN_SYSTEM as *const SyncConstPtr) as usize);
-    syms.insert("_SMJobRemove", sm_job_remove as *const () as usize);
-    syms.insert("_SMJobSubmit", sm_job_submit as *const () as usize);
-    syms.insert("_SMJobBless", sm_job_submit as *const () as usize);
-    syms.insert("_SMJobCopyDictionary", ls_null_ret as *const () as usize);
-    syms.insert("_SMCopyAllJobDictionaries", sm_copy_all_jobs as *const () as usize);
-    syms.insert("_SMLoginItemSetEnabled", sm_login_item_set as *const () as usize);
 
     // SystemConfiguration & Security & OpenDirectory CFStringRef constant globals
     macro_rules! reg_cfstr_const {
@@ -1657,57 +1587,375 @@ pub extern "C" fn io_main_port(_bootstrap_port: u32, main_port: *mut u32) -> i32
     0 // KERN_SUCCESS
 }
 
-pub extern "C" fn cf_locale_get_identifier(_loc: *const c_void) -> *mut c_void {
-    static EN_US: CfConstString = make_const_cfstring(b"en_US\0");
-    &EN_US as *const CfConstString as *mut c_void
+fn intern_cf_string(s: &str) -> *const c_void {
+    static CACHE: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut g = map.lock().unwrap();
+    if let Some(&ptr) = g.get(s) {
+        return ptr as *const c_void;
+    }
+    let ptr = new_cf_string_from_str(s);
+    g.insert(s.to_owned(), ptr as usize);
+    ptr as *const c_void
 }
 
-pub extern "C" fn cf_locale_get_value(_loc: *const c_void, key: *const c_void) -> *const c_void {
-    static S_EN: CfConstString = make_const_cfstring(b"en\0");
-    static S_US: CfConstString = make_const_cfstring(b"US\0");
-    static S_USD: CfConstString = make_const_cfstring(b"USD\0");
-    static S_DOT: CfConstString = make_const_cfstring(b".\0");
-    static S_COMMA: CfConstString = make_const_cfstring(b",\0");
-    static S_METRIC: CfConstString = make_const_cfstring(b"Metric\0");
-    static S_EN_US: CfConstString = make_const_cfstring(b"en_US\0");
+fn system_locale_id() -> String {
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(raw) = std::env::var(var) {
+            let trimmed = raw.trim();
+            let base = trimmed.split('.').next().unwrap_or("").split('@').next().unwrap_or("");
+            if !base.is_empty() && base != "C" && base != "POSIX" {
+                return base.replace('-', "_");
+            }
+        }
+    }
+    "en_US".to_owned()
+}
+
+struct ParsedLocale {
+    identifier: String,
+    language: String,
+    script: Option<String>,
+    country: Option<String>,
+    variant: Option<String>,
+    currency: Option<String>,
+}
+
+fn parse_locale_id(raw: &str) -> ParsedLocale {
+    let trimmed = raw.trim();
+    let (main_and_enc, mods) = match trimmed.split_once('@') {
+        Some((a, b)) => (a, Some(b)),
+        None => (trimmed, None),
+    };
+    let main = main_and_enc.split('.').next().unwrap_or("").trim();
+    let mut currency = None;
+    if let Some(m) = mods {
+        for kv in m.split([';', ',']) {
+            if let Some((k, v)) = kv.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("currency") && !v.trim().is_empty() {
+                    currency = Some(v.trim().to_ascii_uppercase());
+                }
+            } else if kv.trim().eq_ignore_ascii_case("euro") {
+                currency = Some("EUR".to_owned());
+            }
+        }
+    }
+    let parts: Vec<&str> = main.split(['_', '-']).filter(|p| !p.is_empty()).collect();
+    let mut language = String::new();
+    let mut script = None;
+    let mut country = None;
+    let mut variant = None;
+    for (i, &p) in parts.iter().enumerate() {
+        if i == 0 {
+            language = p.to_ascii_lowercase();
+        } else if script.is_none() && country.is_none() && p.len() == 4 && p.chars().all(|c| c.is_ascii_alphabetic()) {
+            let mut ch = p.chars();
+            let first = ch.next().unwrap().to_ascii_uppercase();
+            let rest: String = ch.map(|c| c.to_ascii_lowercase()).collect();
+            script = Some(format!("{first}{rest}"));
+        } else if country.is_none()
+            && ((p.len() == 2 && p.chars().all(|c| c.is_ascii_alphabetic()))
+                || (p.len() == 3 && p.chars().all(|c| c.is_ascii_digit())))
+        {
+            country = Some(p.to_ascii_uppercase());
+        } else if variant.is_none() {
+            variant = Some(p.to_owned());
+        }
+    }
+    if language.is_empty() || language == "c" || language == "posix" {
+        language = "en".to_owned();
+        if country.is_none() {
+            country = Some("US".to_owned());
+        }
+    }
+    let mut identifier = language.clone();
+    if let Some(ref sc) = script {
+        identifier.push('_');
+        identifier.push_str(sc);
+    }
+    if let Some(ref cc) = country {
+        identifier.push('_');
+        identifier.push_str(cc);
+    }
+    if let Some(ref v) = variant {
+        identifier.push('_');
+        identifier.push_str(v);
+    }
+    ParsedLocale { identifier, language, script, country, variant, currency }
+}
+
+fn locale_identifier_for(loc: *const c_void) -> String {
+    if is_valid_ptr(loc) {
+        let p = crate::bridging::readable(loc);
+        if is_valid_ptr(p) {
+            let hdr = unsafe { &*(p as *const CfExtHeader) };
+            if hdr.magic == CF_EXT_MAGIC && hdr.kind == KIND_LOCALE {
+                let l = unsafe { &*(p as *const CfLocaleObj) };
+                if !l.identifier.is_empty() {
+                    return l.identifier.clone();
+                }
+            }
+        }
+    }
+    system_locale_id()
+}
+
+fn country_currency(cc: Option<&str>) -> &'static str {
+    match cc.unwrap_or("US") {
+        "GB" | "UK" => "GBP",
+        "DE" | "FR" | "ES" | "IT" | "NL" | "BE" | "AT" | "PT" | "IE" | "FI" | "GR" | "LU"
+        | "SK" | "SI" | "EE" | "LV" | "LT" | "MT" | "CY" | "HR" => "EUR",
+        "JP" => "JPY",
+        "CN" => "CNY",
+        "CA" => "CAD",
+        "AU" => "AUD",
+        "CH" => "CHF",
+        "IN" => "INR",
+        "KR" => "KRW",
+        "BR" => "BRL",
+        "SE" => "SEK",
+        "NO" => "NOK",
+        "DK" => "DKK",
+        "PL" => "PLN",
+        "NZ" => "NZD",
+        "MX" => "MXN",
+        "SG" => "SGD",
+        "HK" => "HKD",
+        "TW" => "TWD",
+        _ => "USD",
+    }
+}
+
+fn uses_comma_decimal(cc: Option<&str>, lang: &str) -> bool {
+    match cc {
+        Some(
+            "DE" | "FR" | "ES" | "IT" | "NL" | "BE" | "AT" | "PT" | "FI" | "GR" | "SK" | "SI"
+            | "EE" | "LV" | "LT" | "HR" | "PL" | "BR" | "SE" | "NO" | "DK" | "RU" | "TR" | "AR"
+            | "CL" | "CO" | "CZ" | "HU" | "RO" | "BG" | "UA" | "VN" | "ID",
+        ) => true,
+        Some(_) => false,
+        None => matches!(lang, "de" | "fr" | "es" | "it" | "nl" | "pt" | "pl" | "sv" | "nb" | "da" | "fi" | "ru" | "tr"),
+    }
+}
+
+pub extern "C" fn cf_locale_get_identifier(loc: *const c_void) -> *mut c_void {
+    let id = locale_identifier_for(loc);
+    intern_cf_string(&id) as *mut c_void
+}
+
+pub extern "C" fn cf_locale_get_value(loc: *const c_void, key: *const c_void) -> *const c_void {
     let k = cf_string_to_rust(key).unwrap_or_default();
+    let parsed = parse_locale_id(&locale_identifier_for(loc));
+    let cc = parsed.country.as_deref();
     match k.as_str() {
-        "kCFLocaleLanguageCodeKey" => &S_EN as *const CfConstString as *const c_void,
-        "kCFLocaleCountryCodeKey" => &S_US as *const CfConstString as *const c_void,
-        "kCFLocaleCurrencyCodeKey" => &S_USD as *const CfConstString as *const c_void,
-        "kCFLocaleDecimalSeparatorKey" => &S_DOT as *const CfConstString as *const c_void,
-        "kCFLocaleGroupingSeparatorKey" => &S_COMMA as *const CfConstString as *const c_void,
-        "kCFLocaleUsesMetricSystemKey" => &crate::cf::CF_BOOLEAN_TRUE_OBJ as *const _ as *const c_void,
-        "kCFLocaleMeasurementSystemKey" => &S_METRIC as *const CfConstString as *const c_void,
-        "kCFLocaleIdentifierKey" => &S_EN_US as *const CfConstString as *const c_void,
+        "kCFLocaleIdentifierKey" => intern_cf_string(&parsed.identifier),
+        "kCFLocaleLanguageCodeKey" => intern_cf_string(&parsed.language),
+        "kCFLocaleCountryCodeKey" => match parsed.country {
+            Some(ref c) => intern_cf_string(c),
+            None => std::ptr::null(),
+        },
+        "kCFLocaleScriptCodeKey" => match parsed.script {
+            Some(ref s) => intern_cf_string(s),
+            None => std::ptr::null(),
+        },
+        "kCFLocaleVariantCodeKey" => match parsed.variant {
+            Some(ref v) => intern_cf_string(v),
+            None => std::ptr::null(),
+        },
+        "kCFLocaleCurrencyCodeKey" => {
+            let cur = parsed.currency.as_deref().unwrap_or_else(|| country_currency(cc));
+            intern_cf_string(cur)
+        }
+        "kCFLocaleDecimalSeparatorKey" => {
+            if uses_comma_decimal(cc, &parsed.language) { intern_cf_string(",") } else { intern_cf_string(".") }
+        }
+        "kCFLocaleGroupingSeparatorKey" => {
+            if uses_comma_decimal(cc, &parsed.language) { intern_cf_string(".") } else { intern_cf_string(",") }
+        }
+        "kCFLocaleUsesMetricSystemKey" => {
+            let metric = !matches!(cc, Some("US" | "LR" | "MM"));
+            if metric {
+                &crate::cf::CF_BOOLEAN_TRUE_OBJ as *const _ as *const c_void
+            } else {
+                &crate::cf::CF_BOOLEAN_FALSE_OBJ as *const _ as *const c_void
+            }
+        }
+        "kCFLocaleMeasurementSystemKey" => match cc {
+            Some("US" | "LR" | "MM") => intern_cf_string("U.S."),
+            Some("GB") => intern_cf_string("U.K."),
+            _ => intern_cf_string("Metric"),
+        },
         _ => std::ptr::null(),
     }
 }
 
 pub extern "C" fn cf_locale_copy_preferred_langs() -> *mut c_void {
     let arr = cf_array_create_mutable(std::ptr::null(), 0, &K_CF_TYPE_ARRAY_CALLBACKS as *const _ as *const c_void);
-    let s = crate::sysctl::cf_string_create_with_cstr(std::ptr::null(), b"en-US\0".as_ptr() as *const c_char, 0x0800_0100);
-    cf_array_append_value(arr, s);
+    let mut langs: Vec<String> = Vec::new();
+    if let Ok(list) = std::env::var("LANGUAGE") {
+        for item in list.split(':') {
+            let base = item.trim().split('.').next().unwrap_or("").split('@').next().unwrap_or("");
+            if !base.is_empty() && base != "C" && base != "POSIX" {
+                let tag = base.replace('_', "-");
+                if !langs.contains(&tag) {
+                    langs.push(tag);
+                }
+            }
+        }
+    }
+    if langs.is_empty() {
+        langs.push(system_locale_id().replace('_', "-"));
+    }
+    for lang in langs {
+        let s = new_cf_string_from_str(&lang);
+        cf_array_append_value(arr, s);
+        crate::sysctl::cf_release(s);
+    }
     arr
 }
 
-pub extern "C" fn cf_locale_create_components(_alloc: *const c_void, _id: *const c_void) -> *mut c_void {
-    cf_dict_create_mutable(
+pub extern "C" fn cf_locale_create_components(_alloc: *const c_void, id: *const c_void) -> *mut c_void {
+    let dict = cf_dict_create_mutable(
         std::ptr::null(),
         0,
-        &K_CF_TYPE_DICT_KEY_CALLBACKS as *const _ as *const c_void,
+        k_cf_type_dict_key_callbacks_ptr(),
         &K_CF_TYPE_DICT_VALUE_CALLBACKS as *const _ as *const c_void,
-    )
+    );
+    let Some(raw) = cf_string_to_rust(id) else {
+        return dict;
+    };
+    let parsed = parse_locale_id(&raw);
+    let put = |k: &str, v: &str| {
+        let ks = new_cf_string_from_str(k);
+        let vs = new_cf_string_from_str(v);
+        cf_dict_set_value(dict, ks as *const c_void, vs as *const c_void);
+        crate::sysctl::cf_release(ks);
+        crate::sysctl::cf_release(vs);
+    };
+    put("kCFLocaleIdentifierKey", &parsed.identifier);
+    put("kCFLocaleLanguageCodeKey", &parsed.language);
+    if let Some(ref sc) = parsed.script {
+        put("kCFLocaleScriptCodeKey", sc);
+    }
+    if let Some(ref cc) = parsed.country {
+        put("kCFLocaleCountryCodeKey", cc);
+    }
+    if let Some(ref v) = parsed.variant {
+        put("kCFLocaleVariantCodeKey", v);
+    }
+    if let Some(ref cur) = parsed.currency {
+        put("kCFLocaleCurrencyCodeKey", cur);
+    }
+    dict
 }
 
-pub extern "C" fn cf_url_enum_create(_alloc: *const c_void, _props: *const c_void, _opts: usize) -> *mut c_void {
-    Box::into_raw(Box::new(0u8)) as *mut c_void
+fn unescape_mount_field(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 3 < b.len()
+            && (b'0'..=b'7').contains(&b[i + 1])
+            && (b'0'..=b'7').contains(&b[i + 2])
+            && (b'0'..=b'7').contains(&b[i + 3])
+        {
+            let v = ((b[i + 1] - b'0') << 6) | ((b[i + 2] - b'0') << 3) | (b[i + 3] - b'0');
+            out.push(v);
+            i += 4;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
-pub extern "C" fn cf_url_enum_next(_en: *mut c_void, _url_out: *mut *mut c_void, _err_out: *mut *mut c_void) -> isize {
-    2 // kCFURLEnumeratorEnd
+
+fn mounted_volume_paths(skip_hidden: bool) -> Vec<String> {
+    const PSEUDO_FS: &[&str] = &[
+        "proc", "sysfs", "devtmpfs", "devpts", "tmpfs", "cgroup", "cgroup2", "pstore",
+        "securityfs", "debugfs", "tracefs", "configfs", "fusectl", "mqueue", "hugetlbfs",
+        "autofs", "efivarfs", "bpf", "ramfs", "nsfs", "rpc_pipefs", "binfmt_misc", "squashfs",
+        "overlay", "fuse.portal", "fuse.gvfsd-fuse",
+    ];
+    let mut out = Vec::new();
+    if let Ok(text) = std::fs::read_to_string("/proc/mounts") {
+        for line in text.lines() {
+            let mut cols = line.split_whitespace();
+            let (_dev, mp, fstype) = match (cols.next(), cols.next(), cols.next()) {
+                (Some(d), Some(m), Some(f)) => (d, m, f),
+                _ => continue,
+            };
+            let path = unescape_mount_field(mp);
+            let is_root = path == "/";
+            if !is_root && PSEUDO_FS.contains(&fstype) {
+                continue;
+            }
+            if skip_hidden
+                && !is_root
+                && (path.starts_with("/proc")
+                    || path.starts_with("/sys")
+                    || path.starts_with("/dev")
+                    || path.starts_with("/snap")
+                    || path.starts_with("/boot/efi")
+                    || path.starts_with("/var/lib/"))
+            {
+                continue;
+            }
+            if !out.contains(&path) {
+                out.push(path);
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push("/".to_owned());
+    }
+    out
+}
+
+pub extern "C" fn cf_url_enum_create(_alloc: *const c_void, _props: *const c_void, opts: usize) -> *mut c_void {
+    // kCFURLEnumeratorSkipInvisibles = 1 << 1
+    let skip_hidden = (opts & (1 << 1)) != 0;
+    let paths = mounted_volume_paths(skip_hidden);
+    Box::into_raw(Box::new(crate::cf::CfUrlEnumObj {
+        hdr: CfExtHeader {
+            magic: CF_EXT_MAGIC,
+            mutable: 0,
+            kind: crate::cf::KIND_URL_ENUM,
+            refcount: AtomicUsize::new(1),
+        },
+        paths: Mutex::new((paths, 0)),
+    })) as *mut c_void
+}
+
+pub extern "C" fn cf_url_enum_next(en: *mut c_void, url_out: *mut *mut c_void, _err_out: *mut *mut c_void) -> isize {
+    if !is_valid_ptr(en) {
+        return 2; // kCFURLEnumeratorEnd
+    }
+    let obj = unsafe { &*(en as *const crate::cf::CfUrlEnumObj) };
+    if obj.hdr.magic != CF_EXT_MAGIC || obj.hdr.kind != crate::cf::KIND_URL_ENUM {
+        return 2;
+    }
+    let mut g = obj.paths.lock().unwrap();
+    if g.1 >= g.0.len() {
+        return 2; // kCFURLEnumeratorEnd
+    }
+    let path = g.0[g.1].clone();
+    g.1 += 1;
+    drop(g);
+    let url = crate::cf::cf_url_create_from_fs_rep(
+        std::ptr::null(),
+        path.as_ptr(),
+        path.len() as isize,
+        true,
+    );
+    if !url_out.is_null() {
+        unsafe { *url_out = url };
+    } else if !url.is_null() {
+        crate::sysctl::cf_release(url);
+    }
+    1 // kCFURLEnumeratorSuccess
 }
 pub extern "C" fn ls_null_ret(_a: usize, _b: usize, _c: usize, _d: usize) -> *mut c_void { std::ptr::null_mut() }
-pub extern "C" fn ls_err_ret(_a: usize, _b: usize, _c: usize, _d: usize) -> i32 { -50 }
 pub extern "C" fn darwin_gestalt(selector: u32, response: *mut i32) -> i16 {
     if !response.is_null() {
         let val = match selector {
@@ -1722,15 +1970,13 @@ pub extern "C" fn darwin_gestalt(selector: u32, response: *mut i32) -> i16 {
     0 // noErr
 }
 
-const IO_GPU_SERVICE_HANDLE: u32 = 0x0001_0001;
-const IO_GPU_PARENT_PCI_HANDLE: u32 = 0x0001_0002;
-const IO_ROOT_HANDLE: u32 = 0x0001_0003;
 
-struct HostGpuPciInfo {
-    vendor_id: u32,
-    device_id: u32,
-    class_code: u32,
-    model: String,
+/// The graphics that this engine's Metal has.
+pub struct HostGpuPciInfo {
+    pub vendor_id: u32,
+    pub device_id: u32,
+    pub class_code: u32,
+    pub model: String,
 }
 
 fn parse_sysfs_hex_u32(path: &Path) -> Option<u32> {
@@ -1740,7 +1986,7 @@ fn parse_sysfs_hex_u32(path: &Path) -> Option<u32> {
     u32::from_str_radix(hex, 16).ok()
 }
 
-fn host_gpu_pci_info() -> &'static HostGpuPciInfo {
+pub fn host_gpu_pci_info() -> &'static HostGpuPciInfo {
     static INFO: std::sync::OnceLock<HostGpuPciInfo> = std::sync::OnceLock::new();
     INFO.get_or_init(|| {
         let mut best: Option<(u8, u32, u32, u32)> = None;
@@ -1783,488 +2029,13 @@ fn host_gpu_pci_info() -> &'static HostGpuPciInfo {
     })
 }
 
-static IO_ITER_NEXT_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x0002_0001);
-static IO_ITERATORS: std::sync::OnceLock<std::sync::Mutex<HashMap<u32, Vec<u32>>>> =
-    std::sync::OnceLock::new();
-
-fn io_iterators() -> &'static std::sync::Mutex<HashMap<u32, Vec<u32>>> {
-    IO_ITERATORS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
-}
 
 pub extern "C" fn cs_check_fix_disable() {}
-
-pub extern "C" fn io_reg_entry_from_path(_port: u32, _path: *const c_char) -> u32 {
-    IO_ROOT_HANDLE
-}
-
-pub extern "C" fn io_reg_entry_id_matching(entry_id: u64) -> *mut c_void {
-    let dict = cf_dict_create_mutable(
-        std::ptr::null(),
-        2,
-        k_cf_type_dict_key_callbacks_ptr(),
-        &K_CF_TYPE_DICT_VALUE_CALLBACKS as *const CfDictionaryValueCallBacks as *const c_void,
-    );
-    let key = new_cf_string_from_str("IORegistryEntryID");
-    let num = cf_number_create(std::ptr::null(), 4, &(entry_id as i64) as *const i64 as *const c_void);
-    cf_dict_set_value(dict, key, num);
-    crate::sysctl::cf_release(key);
-    crate::sysctl::cf_release(num);
-    dict
-}
-
-pub extern "C" fn io_service_matching(name: *const c_char) -> *mut c_void {
-    let dict = cf_dict_create_mutable(
-        std::ptr::null(),
-        2,
-        k_cf_type_dict_key_callbacks_ptr(),
-        &K_CF_TYPE_DICT_VALUE_CALLBACKS as *const CfDictionaryValueCallBacks as *const c_void,
-    );
-    let key = new_cf_string_from_str("IOProviderClass");
-    let cname = if name.is_null() {
-        "IOService".to_owned()
-    } else {
-        unsafe { CStr::from_ptr(name).to_string_lossy().into_owned() }
-    };
-    let val = new_cf_string_from_str(&cname);
-    cf_dict_set_value(dict, key, val);
-    crate::sysctl::cf_release(key);
-    crate::sysctl::cf_release(val);
-    dict
-}
-
-pub extern "C" fn io_service_get_matching_service(_main_port: u32, matching: *mut c_void) -> u32 {
-    // Per IOKit spec, IOServiceGetMatchingService consumes one reference of `matching`.
-    if !matching.is_null() {
-        crate::sysctl::cf_release(matching);
-    }
-    IO_GPU_SERVICE_HANDLE
-}
-
-pub extern "C" fn io_service_get_matching_services(
-    _main_port: u32,
-    matching: *mut c_void,
-    existing_out: *mut u32,
-) -> i32 {
-    // Per IOKit spec, IOServiceGetMatchingServices consumes one reference of `matching`.
-    if !matching.is_null() {
-        crate::sysctl::cf_release(matching);
-    }
-    if existing_out.is_null() {
-        return -536870206; // kIOReturnBadArgument
-    }
-    let iter_id = IO_ITER_NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    io_iterators().lock().unwrap().insert(iter_id, vec![IO_GPU_SERVICE_HANDLE]);
-    unsafe { *existing_out = iter_id; }
-    0 // KERN_SUCCESS
-}
-
-pub extern "C" fn io_iterator_next(iterator: u32) -> u32 {
-    if let Ok(mut map) = io_iterators().lock() {
-        if let Some(items) = map.get_mut(&iterator) {
-            if !items.is_empty() {
-                return items.remove(0);
-            }
-        }
-    }
-    0
-}
-
-pub extern "C" fn io_object_release(obj: u32) -> i32 {
-    if obj >= 0x0002_0000 {
-        if let Ok(mut map) = io_iterators().lock() {
-            map.remove(&obj);
-        }
-    }
-    0
-}
-
-pub extern "C" fn io_object_conforms_to(obj: u32, class_name: *const c_char) -> i32 {
-    if obj == 0 || class_name.is_null() {
-        return 0;
-    }
-    let name = unsafe { CStr::from_ptr(class_name).to_string_lossy() };
-    i32::from(matches!(
-        name.as_ref(),
-        "IOPCIDevice" | "IOAccelerator" | "IOService" | "IORegistryEntry"
-    ))
-}
-
-pub extern "C" fn io_registry_entry_get_registry_entry_id(entry: u32, entry_id: *mut u64) -> i32 {
-    if entry_id.is_null() || entry == 0 {
-        return 5; // KERN_FAILURE
-    }
-    // Matches `[MTLDevice registryID]` (`0x1000_0001`) in obuntu-bridge-gpu.
-    unsafe { *entry_id = 0x1000_0001; }
-    0 // KERN_SUCCESS
-}
-
-pub extern "C" fn io_create_plugin_interface_for_service(
-    _service: u32,
-    _plugin_type: *const c_void,
-    _interface_type: *const c_void,
-    the_interface: *mut *mut c_void,
-    the_score: *mut i32,
-) -> i32 {
-    if !the_interface.is_null() {
-        unsafe { *the_interface = std::ptr::null_mut(); }
-    }
-    if !the_score.is_null() {
-        unsafe { *the_score = 0; }
-    }
-    5 // KERN_FAILURE
-}
-
-pub extern "C" fn io_reg_entry_get_parent_entry(
-    entry: u32,
-    _plane: *const c_char,
-    parent_out: *mut u32,
-) -> i32 {
-    if parent_out.is_null() {
-        return -536870206; // kIOReturnBadArgument
-    }
-    if entry == IO_GPU_SERVICE_HANDLE {
-        unsafe { *parent_out = IO_GPU_PARENT_PCI_HANDLE; }
-        0 // KERN_SUCCESS
-    } else {
-        unsafe { *parent_out = 0; }
-        5 // KERN_FAILURE (terminates parent-walk loops cleanly)
-    }
-}
-
-pub extern "C" fn io_reg_entry_create_cf_prop(
-    _entry: u32,
-    key: *const c_void,
-    _alloc: *const c_void,
-    _opts: u32,
-) -> *mut c_void {
-    let k = cf_string_to_rust(key).unwrap_or_default();
-    match k.as_str() {
-        "vendor-id" => {
-            let bytes = host_gpu_pci_info().vendor_id.to_le_bytes();
-            crate::sysctl::cf_data_create(std::ptr::null(), bytes.as_ptr(), 4)
-        }
-        "device-id" => {
-            let bytes = host_gpu_pci_info().device_id.to_le_bytes();
-            crate::sysctl::cf_data_create(std::ptr::null(), bytes.as_ptr(), 4)
-        }
-        "class-code" => {
-            let bytes = host_gpu_pci_info().class_code.to_le_bytes();
-            crate::sysctl::cf_data_create(std::ptr::null(), bytes.as_ptr(), 4)
-        }
-        "model" => {
-            let mut bytes = host_gpu_pci_info().model.as_bytes().to_vec();
-            bytes.push(0);
-            crate::sysctl::cf_data_create(std::ptr::null(), bytes.as_ptr(), bytes.len() as isize)
-        }
-        "IOClass" => new_cf_string_from_str("IOPCIDevice"),
-        "IOPlatformUUID" | "IOPlatformSerialNumber" => {
-            let raw = std::fs::read_to_string("/etc/machine-id")
-                .unwrap_or_else(|_| "00112233445566778899aabbccddeeff".to_owned());
-            let h: String = raw.trim().chars().take(32).collect();
-            let val = if k == "IOPlatformUUID" && h.len() == 32 {
-                format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32]).to_uppercase()
-            } else {
-                format!("OBU{}", &h[..h.len().min(9)].to_uppercase())
-            };
-            let cs = std::ffi::CString::new(val).unwrap_or_default();
-            crate::sysctl::cf_string_create_with_cstr(std::ptr::null(), cs.as_ptr(), 0x0800_0100)
-        }
-        _ => std::ptr::null_mut(),
-    }
-}
-
-pub extern "C" fn io_reg_entry_search_cf_prop(
-    entry: u32,
-    _plane: *const c_char,
-    key: *const c_void,
-    alloc: *const c_void,
-    opts: u32,
-) -> *mut c_void {
-    io_reg_entry_create_cf_prop(entry, key, alloc, opts)
-}
-
-pub extern "C" fn io_reg_entry_create_cf_properties(
-    entry: u32,
-    properties_out: *mut *mut c_void,
-    alloc: *const c_void,
-    opts: u32,
-) -> i32 {
-    if properties_out.is_null() {
-        return -536870206;
-    }
-    let dict = cf_dict_create_mutable(
-        std::ptr::null(),
-        8,
-        k_cf_type_dict_key_callbacks_ptr(),
-        &K_CF_TYPE_DICT_VALUE_CALLBACKS as *const CfDictionaryValueCallBacks as *const c_void,
-    );
-    for key_name in ["vendor-id", "device-id", "class-code", "model", "IOClass"] {
-        let k = new_cf_string_from_str(key_name);
-        let v = io_reg_entry_create_cf_prop(entry, k, alloc, opts);
-        if !v.is_null() {
-            cf_dict_set_value(dict, k, v);
-            crate::sysctl::cf_release(v);
-        }
-        crate::sysctl::cf_release(k);
-    }
-    unsafe { *properties_out = dict; }
-    0 // KERN_SUCCESS
-}
 
 pub extern "C" fn ls_zero_u32(_a: usize, _b: usize) -> u32 { 0 }
 pub extern "C" fn ma_default_f64(_a: usize, _b: *mut usize) -> f64 { 1.0 }
 pub extern "C" fn ma_zero_f64(_a: usize, _b: *mut usize) -> f64 { 0.0 }
-pub extern "C" fn io_zero_1(_a: usize) -> i32 { 0 }
-pub extern "C" fn io_zero_4(_a: usize, _b: usize, _c: usize, _d: usize) -> i32 { 0 }
-pub extern "C" fn io_err_3(_a: usize, _b: usize, _c: usize) -> i32 { -536870212 } // kIOReturnError
-pub extern "C" fn io_err_4(_a: usize, _b: usize, _c: usize, _d: usize) -> i32 { -536870212 }
-pub extern "C" fn io_err_5(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize) -> i32 { -536870212 }
-pub extern "C" fn io_void_1(_a: usize) {}
-pub extern "C" fn io_void_2(_a: usize, _b: usize) {}
-pub extern "C" fn io_notif_port_create(_master: u32) -> *mut c_void { Box::into_raw(Box::new(0u64)) as *mut c_void }
-pub extern "C" fn io_notif_port_rls(_port: *mut c_void) -> *mut c_void { Box::into_raw(Box::new(0u64)) as *mut c_void }
-pub extern "C" fn io_register_system_power(_refcon: *mut c_void, port_out: *mut *mut c_void, _cb: *const c_void, notifier_out: *mut u32) -> u32 {
-    if !port_out.is_null() { unsafe { *port_out = Box::into_raw(Box::new(0u64)) as *mut c_void; } }
-    if !notifier_out.is_null() { unsafe { *notifier_out = 1; } }
-    1
-}
-pub extern "C" fn io_pm_assertion_create(_ty: *const c_void, _lvl: u32, _name: *const c_void, id_out: *mut u32) -> i32 {
-    if !id_out.is_null() { unsafe { *id_out = 1; } }
-    0
-}
-pub extern "C" fn io_pm_copy_cpu_power(dict_out: *mut *mut c_void) -> i32 {
-    if !dict_out.is_null() { unsafe { *dict_out = std::ptr::null_mut(); } }
-    -536870212 // kIOReturnError (no thermal throttle)
-}
-pub extern "C" fn io_pm_thermal_level(lvl_out: *mut u32) -> i32 {
-    if !lvl_out.is_null() { unsafe { *lvl_out = 0; } }
-    0
-}
-pub extern "C" fn io_power_source_type(_blob: *const c_void) -> *mut c_void {
-    new_cf_string_from_str("AC Power")
-}
-pub extern "C" fn io_zero_2(_a: usize, _b: usize) -> i32 { 0 }
-pub extern "C" fn pm_get_current_process(psn: *mut [u32; 2]) -> i16 {
-    if !psn.is_null() { unsafe { *psn = [0, 2]; } }
-    0
-}
-pub extern "C" fn pm_get_process_info(_psn: *const [u32; 2], info: *mut u8) -> i16 {
-    if !info.is_null() {
-        let len = unsafe { *(info as *const u32) as usize }.min(128);
-        if len > 4 {
-            unsafe { std::ptr::write_bytes(info.add(4), 0, len - 4); }
-        }
-    }
-    0
-}
-pub extern "C" fn pm_get_process_pid(_psn: *const [u32; 2], pid_out: *mut i32) -> i16 {
-    if !pid_out.is_null() { unsafe { *pid_out = std::process::id() as i32; } }
-    0
-}
-pub extern "C" fn pm_same_process(a: *const [u32; 2], b: *const [u32; 2], same: *mut u8) -> i16 {
-    if !same.is_null() {
-        let eq = !a.is_null() && !b.is_null() && unsafe { *a == *b };
-        unsafe { *same = if eq { 1 } else { 0 }; }
-    }
-    0
-}
 
-pub extern "C" fn sc_create_obj(_a: *const c_void, _b: *const c_void) -> *mut c_void { Box::into_raw(Box::new(0u64)) as *mut c_void }
-pub extern "C" fn sc_create_obj3(_a: *const c_void, _b: *const c_void, _c: *const c_void) -> *mut c_void { Box::into_raw(Box::new(0u64)) as *mut c_void }
-pub extern "C" fn sc_create_store(_a: *const c_void, _b: *const c_void, _c: *const c_void, _d: *const c_void) -> *mut c_void { Box::into_raw(Box::new(0u64)) as *mut c_void }
-pub extern "C" fn sc_reachability_get_flags(_r: *const c_void, flags: *mut u32) -> bool {
-    if !flags.is_null() { unsafe { *flags = 2; } } // kSCNetworkReachabilityFlagsReachable
-    true
-}
-pub extern "C" fn sc_true_2(_a: usize, _b: usize) -> bool { true }
-pub extern "C" fn sc_true_3(_a: usize, _b: usize, _c: usize) -> bool { true }
-pub extern "C" fn sc_copy_empty_dict(_s: *const c_void) -> *mut c_void {
-    crate::cf::cf_dict_create_mutable(std::ptr::null(), 0, &K_CF_TYPE_DICT_KEY_CALLBACKS as *const _ as *const c_void, &K_CF_TYPE_DICT_VALUE_CALLBACKS as *const _ as *const c_void)
-}
-pub extern "C" fn sc_key_create(_a: *const c_void, _b: *const c_void, _c: *const c_void, _d: *const c_void) -> *mut c_void {
-    new_cf_string_from_str("State:/Network/Global/IPv4")
-}
-pub extern "C" fn sc_copy_hostname(_s: *const c_void, _enc: *mut u32) -> *mut c_void {
-    new_cf_string_from_str("obuntu")
-}
-
-static LOCAL_MSG_PORTS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, usize>>> =
-    std::sync::OnceLock::new();
-
-pub extern "C" fn cf_message_port_create_local(
-    _alloc: *const c_void,
-    name: *const c_void,
-    _callout: *const c_void,
-    _context: *const c_void,
-    should_free: *mut bool,
-) -> *mut c_void {
-    if !should_free.is_null() {
-        unsafe { *should_free = false; }
-    }
-    let port_name = cf_string_to_rust(name).unwrap_or_default();
-    let handle = Box::into_raw(Box::new(port_name.clone())) as *mut c_void;
-    if !port_name.is_empty() {
-        LOCAL_MSG_PORTS.get_or_init(|| std::sync::Mutex::new(HashMap::new())).lock().unwrap().insert(port_name, handle as usize);
-    }
-    handle
-}
-
-pub extern "C" fn cf_message_port_create_remote(_alloc: *const c_void, name: *const c_void) -> *mut c_void {
-    let port_name = cf_string_to_rust(name).unwrap_or_default();
-    LOCAL_MSG_PORTS
-        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap()
-        .get(&port_name)
-        .copied()
-        .unwrap_or(0) as *mut c_void
-}
-
-pub extern "C" fn cf_message_port_create_run_loop_source(_alloc: *const c_void, port: *mut c_void, _order: isize) -> *mut c_void {
-    port
-}
-
-pub extern "C" fn cf_message_port_invalidate(_port: *mut c_void) {}
-
-pub extern "C" fn cf_message_port_send_request(
-    _remote: *mut c_void,
-    _msgid: i32,
-    _data: *const c_void,
-    _send_timeout: f64,
-    _rcv_timeout: f64,
-    _reply_mode: *const c_void,
-    _return_data: *mut *mut c_void,
-) -> i32 {
-    0
-}
-
-pub extern "C" fn cf_run_loop_add_source(_rl: *mut c_void, _source: *mut c_void, _mode: *const c_void) {}
-
-pub extern "C" fn cf_run_loop_copy_current_mode(_rl: *mut c_void) -> *mut c_void {
-    crate::sysctl::cf_retain(&STR_RUNLOOP_DEFAULT_MODE as *const CfConstString as *mut c_void)
-}
-
-pub extern "C" fn cf_run_loop_run() {
-    crate::cf::cf_runloop_run_in_mode(std::ptr::null(), 0.05, false);
-}
-
-pub extern "C" fn cf_run_loop_wake_up(_rl: *mut c_void) {}
-
-pub extern "C" fn cf_run_loop_timer_create(
-    _alloc: *const c_void,
-    _fire_date: f64,
-    _interval: f64,
-    _flags: usize,
-    _order: isize,
-    _cb: *const c_void,
-    _ctx: *const c_void,
-) -> *mut c_void {
-    Box::into_raw(Box::new(0u64)) as *mut c_void
-}
-
-pub extern "C" fn cf_run_loop_source_create(_alloc: *const c_void, _order: isize, _ctx: *const c_void) -> *mut c_void {
-    Box::into_raw(Box::new(0u64)) as *mut c_void
-}
-
-pub extern "C" fn cf_run_loop_observer_create(
-    _alloc: *const c_void,
-    _activities: usize,
-    _repeats: bool,
-    _order: isize,
-    _cb: *const c_void,
-    _ctx: *const c_void,
-) -> *mut c_void {
-    Box::into_raw(Box::new(0u64)) as *mut c_void
-}
-
-pub extern "C" fn cf_run_loop_timer_set_next_fire(_timer: *mut c_void, _fire_date: f64) {}
-pub extern "C" fn cf_run_loop_contains_false(_rl: *const c_void, _item: *const c_void, _mode: *const c_void) -> bool { false }
-pub extern "C" fn cf_run_loop_add_common_mode(_rl: *mut c_void, _mode: *const c_void) {}
-
-static CF_NOTIF_CENTER: u64 = 0x4346_4e43_0000_0001;
-pub extern "C" fn cf_notif_center_get() -> *mut c_void { (&CF_NOTIF_CENTER as *const u64) as *mut c_void }
-pub extern "C" fn cf_notif_noop_2(_a: usize, _b: usize) {}
-pub extern "C" fn cf_notif_noop_4(_a: usize, _b: usize, _c: usize, _d: usize) {}
-pub extern "C" fn cf_notif_noop_5(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize) {}
-pub extern "C" fn cf_notif_noop_6(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize, _f: usize) {}
-
-pub extern "C" fn cf_run_loop_perform_block(_rl: *mut c_void, _mode: *const c_void, block: *mut c_void) {
-    if (block as usize) > 0x1000 {
-        let invoke = unsafe { *((block as *const usize).add(2)) };
-        if invoke > 0x1000 {
-            let f: extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(invoke) };
-            f(block);
-        }
-    }
-}
-
-fn system_tz_name_and_offset() -> (String, f64) {
-    let name = std::fs::read_link("/etc/localtime")
-        .ok()
-        .and_then(|p| {
-            let s = p.to_string_lossy().into_owned();
-            s.split("zoneinfo/").nth(1).map(|z| z.to_owned())
-        })
-        .unwrap_or_else(|| "UTC".to_owned());
-    #[repr(C)]
-    #[derive(Default)]
-    struct LinuxTm {
-        tm_sec: c_int, tm_min: c_int, tm_hour: c_int, tm_mday: c_int,
-        tm_mon: c_int, tm_year: c_int, tm_wday: c_int, tm_yday: c_int,
-        tm_isdst: c_int, tm_gmtoff: isize, tm_zone: *const c_char,
-    }
-    unsafe extern "C" {
-        fn time(t: *mut i64) -> i64;
-        fn localtime_r(t: *const i64, res: *mut LinuxTm) -> *mut LinuxTm;
-    }
-    let now = unsafe { time(std::ptr::null_mut()) };
-    let mut tm = LinuxTm::default();
-    let off = if !unsafe { localtime_r(&now, &mut tm) }.is_null() { tm.tm_gmtoff as f64 } else { 0.0 };
-    (name, off)
-}
-
-fn alloc_cf_timezone(name: &str, offset_secs: f64) -> *mut c_void {
-    let cstr = std::ffi::CString::new(name).unwrap_or_else(|_| std::ffi::CString::new("UTC").unwrap());
-    let cf_name = crate::sysctl::cf_string_create_with_cstr(std::ptr::null(), cstr.as_ptr(), 0x0800_0100);
-    Box::into_raw(Box::new(crate::cf::CfTimeZoneObj {
-        hdr: CfExtHeader { magic: CF_EXT_MAGIC, kind: crate::cf::KIND_TIMEZONE, refcount: AtomicUsize::new(1) },
-        name: cf_name,
-        offset_secs,
-    })) as *mut c_void
-}
-
-pub extern "C" fn cf_timezone_copy_system() -> *mut c_void {
-    let (name, off) = system_tz_name_and_offset();
-    alloc_cf_timezone(&name, off)
-}
-
-pub extern "C" fn cf_timezone_create_with_name(_alloc: *const c_void, name: *const c_void, _try_abbrev: bool) -> *mut c_void {
-    let s = cf_string_to_rust(name).unwrap_or_else(|| "UTC".to_owned());
-    let (_, off) = system_tz_name_and_offset();
-    alloc_cf_timezone(&s, if s == "UTC" || s == "GMT" { 0.0 } else { off })
-}
-
-pub extern "C" fn cf_timezone_create_with_offset(_alloc: *const c_void, ti: f64) -> *mut c_void {
-    alloc_cf_timezone("GMT", ti)
-}
-
-pub extern "C" fn cf_timezone_get_name(tz: *const c_void) -> *const c_void {
-    if !is_valid_ptr(tz) { return std::ptr::null(); }
-    let o = unsafe { &*(tz as *const crate::cf::CfTimeZoneObj) };
-    if o.hdr.magic == CF_EXT_MAGIC && o.hdr.kind == crate::cf::KIND_TIMEZONE { o.name as *const c_void } else { std::ptr::null() }
-}
-
-pub extern "C" fn cf_timezone_get_seconds_from_gmt(tz: *const c_void, _at: f64) -> f64 {
-    if !is_valid_ptr(tz) { return 0.0; }
-    let o = unsafe { &*(tz as *const crate::cf::CfTimeZoneObj) };
-    if o.hdr.magic == CF_EXT_MAGIC && o.hdr.kind == crate::cf::KIND_TIMEZONE { o.offset_secs } else { 0.0 }
-}
-
-pub extern "C" fn cf_timezone_copy_abbrev(_tz: *const c_void, _at: f64) -> *mut c_void {
-    crate::sysctl::cf_string_create_with_cstr(std::ptr::null(), b"UTC\0".as_ptr() as *const c_char, 0x0800_0100)
-}
-
-pub extern "C" fn cf_timezone_get_type_id() -> usize { 42 }
 
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -2281,14 +2052,14 @@ pub extern "C" fn cf_uuid_create(_alloc: *const c_void) -> *mut c_void {
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     Box::into_raw(Box::new(crate::cf::CfUuidObj {
-        hdr: CfExtHeader { magic: CF_EXT_MAGIC, kind: crate::cf::KIND_UUID, refcount: AtomicUsize::new(1) },
+        hdr: CfExtHeader { magic: CF_EXT_MAGIC, mutable: 0, kind: crate::cf::KIND_UUID, refcount: AtomicUsize::new(1) },
         bytes: b,
     })) as *mut c_void
 }
 
 pub extern "C" fn cf_uuid_create_from_bytes(_alloc: *const c_void, bytes: CfUuidBytes) -> *mut c_void {
     Box::into_raw(Box::new(crate::cf::CfUuidObj {
-        hdr: CfExtHeader { magic: CF_EXT_MAGIC, kind: crate::cf::KIND_UUID, refcount: AtomicUsize::new(1) },
+        hdr: CfExtHeader { magic: CF_EXT_MAGIC, mutable: 0, kind: crate::cf::KIND_UUID, refcount: AtomicUsize::new(1) },
         bytes: bytes.bytes,
     })) as *mut c_void
 }
@@ -2357,8 +2128,13 @@ pub extern "C" fn cf_string_create_with_chars(_alloc: *const c_void, chars: *con
     new_cf_string_from_str(&s)
 }
 
-pub extern "C" fn cf_string_create_with_chars_nocopy(alloc: *const c_void, chars: *const u16, num_chars: isize, _dealloc: *const c_void) -> *mut c_void {
-    cf_string_create_with_chars(alloc, chars, num_chars)
+pub extern "C" fn cf_string_create_with_chars_nocopy(alloc: *const c_void, chars: *const u16, num_chars: isize, dealloc: *const c_void) -> *mut c_void {
+    let s = cf_string_create_with_chars(alloc, chars, num_chars);
+    // The text has its own of it, so the app's can go now.
+    if !s.is_null() {
+        cf_allocator_deallocate(dealloc, chars as *mut c_void);
+    }
+    s
 }
 
 pub extern "C" fn cf_string_get_chars(s: *const c_void, range: CfRange, buf: *mut u16) {
@@ -2428,18 +2204,6 @@ static STR_SM_SYSTEM: CfConstString = CfConstString {
 pub static K_SM_DOMAIN_USER: SyncConstPtr = SyncConstPtr(&STR_SM_USER as *const CfConstString as *const c_void);
 pub static K_SM_DOMAIN_SYSTEM: SyncConstPtr = SyncConstPtr(&STR_SM_SYSTEM as *const CfConstString as *const c_void);
 
-pub extern "C" fn sm_job_remove(_domain: *const c_void, _label: *const c_void, _auth: *const c_void, _wait: bool, out_err: *mut *mut c_void) -> bool {
-    if !out_err.is_null() { unsafe { *out_err = std::ptr::null_mut(); } }
-    false
-}
-pub extern "C" fn sm_job_submit(_domain: *const c_void, _job: *const c_void, _auth: *const c_void, out_err: *mut *mut c_void) -> bool {
-    if !out_err.is_null() { unsafe { *out_err = std::ptr::null_mut(); } }
-    true
-}
-pub extern "C" fn sm_copy_all_jobs(_domain: *const c_void) -> *mut c_void {
-    cf_array_create_mutable(std::ptr::null(), 0, &K_CF_TYPE_ARRAY_CALLBACKS as *const CfArrayCallBacks as *const c_void)
-}
-pub extern "C" fn sm_login_item_set(_id: *const c_void, _enabled: bool) -> bool { true }
 
 pub extern "C" fn cf_string_compare(s1: *const c_void, s2: *const c_void, opts: usize) -> isize {
     let a = cf_string_to_rust(s1).unwrap_or_default();
@@ -2477,7 +2241,10 @@ pub extern "C" fn cf_string_create_copy(_alloc: *const c_void, s: *const c_void)
 }
 
 pub extern "C" fn cf_string_create_mutable_copy(_alloc: *const c_void, _max: isize, s: *const c_void) -> *mut c_void {
-    new_cf_string_from_str(&cf_string_to_rust(s).unwrap_or_default())
+    crate::bridging::make_mutable(new_cf_string_from_str(&cf_string_to_rust(s).unwrap_or_default()))
+}
+pub extern "C" fn cf_string_create_mutable(_alloc: *const c_void, _max: isize) -> *mut c_void {
+    crate::bridging::make_mutable(new_cf_string_from_str(""))
 }
 
 pub extern "C" fn cf_string_create_with_substring(_alloc: *const c_void, s: *const c_void, range: CfRange) -> *mut c_void {
@@ -2579,15 +2346,19 @@ pub extern "C" fn cf_url_create_with_string(_alloc: *const c_void, s: *const c_v
 pub extern "C" fn cf_bundle_create(_alloc: *const c_void, url: *const c_void) -> *mut c_void {
     let Some(path) = url_to_fs_path(url) else { return std::ptr::null_mut(); };
     if !Path::new(&path).exists() { return std::ptr::null_mut(); }
+    cf_bundle_at(path)
+}
+/// The bundle of a folder, there or not: the system's are only by name.
+pub fn cf_bundle_at(path: String) -> *mut c_void {
     Box::into_raw(Box::new(crate::cf::CfBundleObj {
-        hdr: CfExtHeader { magic: CF_EXT_MAGIC, kind: KIND_BUNDLE, refcount: AtomicUsize::new(1) },
+        hdr: CfExtHeader { magic: CF_EXT_MAGIC, mutable: 0, kind: KIND_BUNDLE, refcount: AtomicUsize::new(1) },
         path,
     })) as *mut c_void
 }
 
 fn bundle_path_str(bundle: *const c_void) -> Option<String> {
     if !is_valid_ptr(bundle) { return None; }
-    let first = unsafe { *(bundle as *const u64) };
+    let first = unsafe { *(bundle as *const crate::sysctl::CfMagic) };
     if first == CF_EXT_MAGIC {
         let hdr = unsafe { &*(bundle as *const CfExtHeader) };
         if hdr.kind == KIND_BUNDLE {
@@ -2648,65 +2419,302 @@ pub extern "C" fn cf_bundle_get_identifier(bundle: *const c_void) -> *const c_vo
     cf_bundle_get_value_for_key(bundle, k)
 }
 
-pub extern "C" fn cf_bundle_get_with_identifier(_id: *const c_void) -> *mut c_void {
-    crate::cf::cf_bundle_get_main_bundle()
-}
-
 // --- CFNetwork & CFStream ---
 
-#[repr(C)]
-pub(crate) struct CfStreamObj {
-    pub(crate) hdr: CfExtHeader,
-    pub(crate) _is_write: bool,
-    pub(crate) _host: String,
-    pub(crate) _port: u32,
-    pub(crate) properties: std::sync::Mutex<HashMap<String, usize>>,
+fn parse_proxy_url(raw: &str, default_scheme: &str) -> Option<(String, String, u16)> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let (scheme, rest) = match s.split_once("://") {
+        Some((sc, r)) => (sc.to_ascii_lowercase(), r),
+        None => (default_scheme.to_owned(), s),
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let hostport = authority.rsplit('@').next().unwrap_or(authority).trim();
+    if hostport.is_empty() {
+        return None;
+    }
+    let default_port = match scheme.as_str() {
+        "https" => 443,
+        "socks" | "socks4" | "socks4a" | "socks5" | "socks5h" => 1080,
+        "ftp" => 21,
+        _ => 80,
+    };
+    let (host, port) = if let Some(after_l) = hostport.strip_prefix('[') {
+        let (h, tail) = after_l.split_once(']')?;
+        let p = tail.strip_prefix(':').and_then(|x| x.parse::<u16>().ok()).unwrap_or(default_port);
+        (h.to_owned(), p)
+    } else if let Some((h, p_str)) = hostport.rsplit_once(':') {
+        if let Ok(p) = p_str.parse::<u16>() {
+            (h.to_owned(), p)
+        } else {
+            (hostport.to_owned(), default_port)
+        }
+    } else {
+        (hostport.to_owned(), default_port)
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((scheme, host, port))
 }
 
-impl Drop for CfStreamObj {
-    fn drop(&mut self) {
-        if let Ok(mut props) = self.properties.lock() {
-            for (_, v) in props.drain() {
-                if v != 0 {
-                    crate::sysctl::cf_release(v as *mut c_void);
-                }
-            }
-        }
+fn env_proxy(lower: &str, upper: &str) -> Option<String> {
+    std::env::var(lower)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var(upper).ok().filter(|s| !s.trim().is_empty()))
+}
+
+fn cf_num_i32(v: i32) -> *mut c_void {
+    // kCFNumberSInt32Type = 3
+    crate::cf::cf_number_create(std::ptr::null(), 3, &v as *const i32 as *const c_void)
+}
+
+fn dict_set_str_key(dict: *mut c_void, key: &str, val: *mut c_void) {
+    let k = new_cf_string_from_str(key);
+    cf_dict_set_value(dict, k as *const c_void, val as *const c_void);
+    crate::sysctl::cf_release(k);
+    crate::sysctl::cf_release(val);
+}
+
+fn dict_get_str_key(dict: *const c_void, key: &str) -> *const c_void {
+    if !is_valid_ptr(dict) {
+        return std::ptr::null();
+    }
+    let k = new_cf_string_from_str(key);
+    let v = crate::cf::cf_dict_get_value(dict, k as *const c_void);
+    crate::sysctl::cf_release(k);
+    v
+}
+
+fn cf_number_as_i64(val: *const c_void) -> Option<i64> {
+    if !is_valid_ptr(val) {
+        return None;
+    }
+    let mut out: i64 = 0;
+    // kCFNumberSInt64Type = 4
+    if crate::cf::cf_number_get_value(val, 4, &mut out as *mut i64 as *mut c_void) {
+        Some(out)
+    } else {
+        None
     }
 }
 
-fn new_cf_stream(is_write: bool, host: String, port: u32) -> *mut c_void {
-    Box::into_raw(Box::new(CfStreamObj {
-        hdr: CfExtHeader {
-            magic: CF_EXT_MAGIC,
-            kind: KIND_STREAM,
-            refcount: AtomicUsize::new(1),
-        },
-        _is_write: is_write,
-        _host: host,
-        _port: port,
-        properties: std::sync::Mutex::new(HashMap::new()),
-    })) as *mut c_void
-}
-
 pub extern "C" fn cf_network_copy_system_proxy_settings() -> *mut c_void {
-    cf_dict_create_mutable(
+    let dict = cf_dict_create_mutable(
         std::ptr::null(),
         0,
         k_cf_type_dict_key_callbacks_ptr(),
         &K_CF_TYPE_DICT_VALUE_CALLBACKS as *const CfDictionaryValueCallBacks as *const c_void,
-    )
+    );
+    let mut has_http = false;
+    let mut has_https = false;
+    let mut has_socks = false;
+
+    if let Some(raw) = env_proxy("http_proxy", "HTTP_PROXY") {
+        if let Some((scheme, host, port)) = parse_proxy_url(&raw, "http") {
+            if scheme.starts_with("socks") {
+                dict_set_str_key(dict, "SOCKSEnable", cf_num_i32(1));
+                dict_set_str_key(dict, "SOCKSProxy", new_cf_string_from_str(&host));
+                dict_set_str_key(dict, "SOCKSPort", cf_num_i32(port as i32));
+                has_socks = true;
+            } else {
+                dict_set_str_key(dict, "HTTPEnable", cf_num_i32(1));
+                dict_set_str_key(dict, "HTTPProxy", new_cf_string_from_str(&host));
+                dict_set_str_key(dict, "HTTPPort", cf_num_i32(port as i32));
+                has_http = true;
+            }
+        }
+    }
+    if let Some(raw) = env_proxy("https_proxy", "HTTPS_PROXY") {
+        if let Some((scheme, host, port)) = parse_proxy_url(&raw, "https") {
+            if scheme.starts_with("socks") {
+                if !has_socks {
+                    dict_set_str_key(dict, "SOCKSEnable", cf_num_i32(1));
+                    dict_set_str_key(dict, "SOCKSProxy", new_cf_string_from_str(&host));
+                    dict_set_str_key(dict, "SOCKSPort", cf_num_i32(port as i32));
+                    has_socks = true;
+                }
+            } else {
+                dict_set_str_key(dict, "HTTPSEnable", cf_num_i32(1));
+                dict_set_str_key(dict, "HTTPSProxy", new_cf_string_from_str(&host));
+                dict_set_str_key(dict, "HTTPSPort", cf_num_i32(port as i32));
+                has_https = true;
+            }
+        }
+    }
+    if let Some(raw) = env_proxy("ftp_proxy", "FTP_PROXY") {
+        if let Some((_, host, port)) = parse_proxy_url(&raw, "ftp") {
+            dict_set_str_key(dict, "FTPEnable", cf_num_i32(1));
+            dict_set_str_key(dict, "FTPProxy", new_cf_string_from_str(&host));
+            dict_set_str_key(dict, "FTPPort", cf_num_i32(port as i32));
+        }
+    }
+    if let Some(raw) = env_proxy("all_proxy", "ALL_PROXY") {
+        if let Some((scheme, host, port)) = parse_proxy_url(&raw, "socks5") {
+            if scheme.starts_with("socks") {
+                if !has_socks {
+                    dict_set_str_key(dict, "SOCKSEnable", cf_num_i32(1));
+                    dict_set_str_key(dict, "SOCKSProxy", new_cf_string_from_str(&host));
+                    dict_set_str_key(dict, "SOCKSPort", cf_num_i32(port as i32));
+                }
+            } else {
+                if !has_http {
+                    dict_set_str_key(dict, "HTTPEnable", cf_num_i32(1));
+                    dict_set_str_key(dict, "HTTPProxy", new_cf_string_from_str(&host));
+                    dict_set_str_key(dict, "HTTPPort", cf_num_i32(port as i32));
+                }
+                if !has_https {
+                    dict_set_str_key(dict, "HTTPSEnable", cf_num_i32(1));
+                    dict_set_str_key(dict, "HTTPSProxy", new_cf_string_from_str(&host));
+                    dict_set_str_key(dict, "HTTPSPort", cf_num_i32(port as i32));
+                }
+            }
+        }
+    }
+    if let Some(raw) = env_proxy("no_proxy", "NO_PROXY") {
+        let list = cf_array_create_mutable(
+            std::ptr::null(),
+            0,
+            &K_CF_TYPE_ARRAY_CALLBACKS as *const CfArrayCallBacks as *const c_void,
+        );
+        for item in raw.split(',') {
+            let trimmed = item.trim();
+            if !trimmed.is_empty() {
+                let s = new_cf_string_from_str(trimmed);
+                cf_array_append_value(list, s);
+                crate::sysctl::cf_release(s);
+            }
+        }
+        dict_set_str_key(dict, "ExceptionsList", list);
+    }
+    dict
+}
+
+fn host_matches_exception(host: &str, pattern: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    let p = pattern.trim().to_ascii_lowercase();
+    if p.is_empty() {
+        return false;
+    }
+    if p == "*" {
+        return true;
+    }
+    let bare = p.strip_prefix("*.").or_else(|| p.strip_prefix('.')).unwrap_or(&p);
+    let bare = bare.split(':').next().unwrap_or(bare);
+    h == bare || h.ends_with(&format!(".{bare}"))
+}
+
+fn extract_url_string_for_proxy(url: *const c_void) -> Option<String> {
+    if !is_valid_ptr(url) {
+        return None;
+    }
+    if let Some(s) = crate::bridging::ask(url, "absoluteString", &[]) {
+        if let Some(txt) = cf_string_to_rust(s as *const c_void) {
+            if !txt.is_empty() {
+                return Some(txt);
+            }
+        }
+    }
+    crate::cf::extract_url_path(url).or_else(|| cf_string_to_rust(url))
 }
 
 pub extern "C" fn cf_network_copy_proxies_for_url(
-    _url: *const c_void,
-    _proxy_settings: *const c_void,
+    url: *const c_void,
+    proxy_settings: *const c_void,
 ) -> *mut c_void {
-    cf_array_create_mutable(
+    let arr = cf_array_create_mutable(
         std::ptr::null(),
         0,
         &K_CF_TYPE_ARRAY_CALLBACKS as *const CfArrayCallBacks as *const c_void,
-    )
+    );
+    let make_proxy_dict = |ptype: &str, host: Option<&str>, port: Option<i32>| -> *mut c_void {
+        let d = cf_dict_create_mutable(
+            std::ptr::null(),
+            0,
+            k_cf_type_dict_key_callbacks_ptr(),
+            &K_CF_TYPE_DICT_VALUE_CALLBACKS as *const CfDictionaryValueCallBacks as *const c_void,
+        );
+        dict_set_str_key(d, "kCFProxyTypeKey", new_cf_string_from_str(ptype));
+        if let Some(h) = host {
+            dict_set_str_key(d, "kCFProxyHostNameKey", new_cf_string_from_str(h));
+        }
+        if let Some(p) = port {
+            dict_set_str_key(d, "kCFProxyPortNumberKey", cf_num_i32(p));
+        }
+        d
+    };
+
+    let Some(url_str) = extract_url_string_for_proxy(url).filter(|s| !s.is_empty()) else {
+        return arr;
+    };
+    let (scheme, host) = match url_str.split_once("://") {
+        Some((sc, rest)) => {
+            let auth = rest.split('/').next().unwrap_or("");
+            let hp = auth.rsplit('@').next().unwrap_or(auth);
+            let h = if let Some(inner) = hp.strip_prefix('[') {
+                inner.split(']').next().unwrap_or("")
+            } else {
+                hp.split(':').next().unwrap_or("")
+            };
+            (sc.to_ascii_lowercase(), h.to_owned())
+        }
+        None => (String::new(), String::new()),
+    };
+
+    let mut bypassed = false;
+    if !host.is_empty() && is_valid_ptr(proxy_settings) {
+        let exc = dict_get_str_key(proxy_settings, "ExceptionsList");
+        if is_valid_ptr(exc) {
+            let n = crate::cf::cf_array_get_count(exc);
+            for i in 0..n {
+                let item = crate::cf::cf_array_get_value_at_index(exc, i);
+                if let Some(pat) = cf_string_to_rust(item) {
+                    if host_matches_exception(&host, &pat) {
+                        bypassed = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if !bypassed && is_valid_ptr(proxy_settings) && !scheme.is_empty() {
+        let try_kind = |enable_key: &str, host_key: &str, port_key: &str, cf_type: &str, default_port: i32| -> Option<*mut c_void> {
+            let en = cf_number_as_i64(dict_get_str_key(proxy_settings, enable_key)).unwrap_or(0);
+            if en == 0 {
+                return None;
+            }
+            let h = cf_string_to_rust(dict_get_str_key(proxy_settings, host_key))?;
+            if h.is_empty() {
+                return None;
+            }
+            let p = cf_number_as_i64(dict_get_str_key(proxy_settings, port_key))
+                .map(|v| v as i32)
+                .unwrap_or(default_port);
+            Some(make_proxy_dict(cf_type, Some(&h), Some(p)))
+        };
+        let matched = match scheme.as_str() {
+            "http" => try_kind("HTTPEnable", "HTTPProxy", "HTTPPort", "kCFProxyTypeHTTP", 80),
+            "https" => try_kind("HTTPSEnable", "HTTPSProxy", "HTTPSPort", "kCFProxyTypeHTTPS", 443),
+            "ftp" => try_kind("FTPEnable", "FTPProxy", "FTPPort", "kCFProxyTypeFTP", 21),
+            _ => None,
+        }
+        .or_else(|| try_kind("SOCKSEnable", "SOCKSProxy", "SOCKSPort", "kCFProxyTypeSOCKS", 1080));
+
+        if let Some(d) = matched {
+            cf_array_append_value(arr, d);
+            crate::sysctl::cf_release(d);
+            return arr;
+        }
+    }
+
+    let none_dict = make_proxy_dict("kCFProxyTypeNone", None, None);
+    cf_array_append_value(arr, none_dict);
+    crate::sysctl::cf_release(none_dict);
+    arr
 }
 
 pub extern "C" fn cf_network_execute_pac_url(
@@ -2716,74 +2724,4 @@ pub extern "C" fn cf_network_execute_pac_url(
     _client_ctx: *const c_void,
 ) -> *mut c_void {
     crate::runloop::cf_runloop_source_create(std::ptr::null(), 0, std::ptr::null())
-}
-
-pub extern "C" fn cf_stream_create_pair_with_socket_to_host(
-    _alloc: *const c_void,
-    host: *const c_void,
-    port: u32,
-    read_stream: *mut *mut c_void,
-    write_stream: *mut *mut c_void,
-) {
-    let host_str = cf_string_to_rust(host).unwrap_or_default();
-    if !read_stream.is_null() {
-        unsafe { *read_stream = new_cf_stream(false, host_str.clone(), port); }
-    }
-    if !write_stream.is_null() {
-        unsafe { *write_stream = new_cf_stream(true, host_str, port); }
-    }
-}
-
-pub extern "C" fn cf_read_stream_set_property(
-    stream: *mut c_void,
-    prop_name: *const c_void,
-    prop_val: *const c_void,
-) -> bool {
-    if !is_valid_ptr(stream) {
-        return false;
-    }
-    let s = unsafe { &*(stream as *const CfStreamObj) };
-    if s.hdr.magic != CF_EXT_MAGIC || s.hdr.kind != KIND_STREAM {
-        return false;
-    }
-    let Some(key) = cf_string_to_rust(prop_name) else {
-        return false;
-    };
-    let mut props = s.properties.lock().unwrap();
-    if prop_val.is_null() {
-        if let Some(old) = props.remove(&key) {
-            if old != 0 {
-                crate::sysctl::cf_release(old as *mut c_void);
-            }
-        }
-    } else {
-        let retained = crate::sysctl::cf_retain(prop_val as *mut c_void) as usize;
-        if let Some(old) = props.insert(key, retained) {
-            if old != 0 {
-                crate::sysctl::cf_release(old as *mut c_void);
-            }
-        }
-    }
-    true
-}
-
-pub extern "C" fn cf_read_stream_copy_property(
-    stream: *const c_void,
-    prop_name: *const c_void,
-) -> *mut c_void {
-    if !is_valid_ptr(stream) {
-        return std::ptr::null_mut();
-    }
-    let s = unsafe { &*(stream as *const CfStreamObj) };
-    if s.hdr.magic != CF_EXT_MAGIC || s.hdr.kind != KIND_STREAM {
-        return std::ptr::null_mut();
-    }
-    let Some(key) = cf_string_to_rust(prop_name) else {
-        return std::ptr::null_mut();
-    };
-    let props = s.properties.lock().unwrap();
-    match props.get(&key).copied() {
-        Some(v) if v != 0 => crate::sysctl::cf_retain(v as *mut c_void),
-        _ => std::ptr::null_mut(),
-    }
 }

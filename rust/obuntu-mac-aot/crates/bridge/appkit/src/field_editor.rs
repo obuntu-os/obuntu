@@ -153,12 +153,14 @@ extern "C-unwind" fn tf_began(this: Id, _: Sel, _: Id) {
 extern "C-unwind" fn tf_changed(this: Id, _: Sel, _: Id) {
     take(this);
     tell(this, "NSControlTextDidChangeNotification", "controlTextDidChange:");
+    crate::bindings::typed(this);
     crate::autolayout::may_have_changed();
     if is_a(this, "NSSearchField") && !yes(this, "sendsWholeSearchString") {
         act(this);
     }
 }
 extern "C-unwind" fn tf_ended(this: Id, _: Sel, _: Id) {
+    crate::bindings::changed(this);
     tell(this, "NSControlTextDidEndEditingNotification", "controlTextDidEndEditing:");
 }
 extern "C-unwind" fn tf_may_begin(this: Id, _: Sel, e: Id) -> bool {
@@ -170,8 +172,8 @@ extern "C-unwind" fn tf_may_end(this: Id, _: Sel, e: Id) -> bool {
     !responds(d, "control:textShouldEndEditing:") || asks(d, "control:textShouldEndEditing:", &[this as usize, e as usize])
 }
 fn act(field: Id) {
-    if let Some(v) = view(field).filter(|v| v.action_sel != 0) {
-        send(field, "sendAction:to:", &[v.action_sel, v.target]);
+    if let Some(v) = view(field) {
+        crate::bindings::act(field, v.action_sel, v.target);
     }
 }
 /// Keys that mean something else in a field than in a page of text.

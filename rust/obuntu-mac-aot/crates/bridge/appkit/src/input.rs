@@ -156,7 +156,7 @@ fn is_modifier_key(evdev: u32) -> bool {
     matches!(evdev, 29 | 42 | 54 | 56 | 58 | 97 | 100 | 125 | 126)
 }
 
-fn physical_keys() -> bool {
+pub fn physical_keys() -> bool {
     static P: OnceLock<bool> = OnceLock::new();
     *P.get_or_init(|| std::env::var("OBUNTU_MAC_KEYS").is_ok_and(|v| v.eq_ignore_ascii_case("physical")))
 }
@@ -234,6 +234,7 @@ fn post(spec: EventSpec) {
         _ => {}
     }
     let ev = make_event(&spec);
+    let ev = if ev.is_null() { ev } else { crate::events::through_taps(ev) };
     if !ev.is_null() {
         crate::events::app_post_event(std::ptr::null_mut(), std::ptr::null(), ev, false);
     }
@@ -250,6 +251,9 @@ fn button_index(button: u32) -> isize {
 
 /// Turns one compositor event for window `win` (content height `height`) into NSEvents.
 pub fn handle(win: usize, height: f64, ev: &WaylandEvent) {
+    if crate::dragging::told(win, ev) || crate::dragging::is_followed_here() && crate::dragging::follow(win, ev) {
+        return;
+    }
     let menu_open = crate::menus::is_open();
     if !menu_open {
         if let WaylandEvent::PopupDone { popup } = ev {
@@ -266,6 +270,23 @@ pub fn handle(win: usize, height: f64, ev: &WaylandEvent) {
         }
     }
     handle_in(win, height, ev)
+}
+/// The view at a point of a window.
+pub(crate) fn hit(win: usize, p: CGPoint) -> *mut c_void {
+    let all = frame_view(win as *mut c_void);
+    if all.is_null() { std::ptr::null_mut() } else { call_hit_test(all, p) }
+}
+pub(crate) fn flags() -> usize {
+    state().lock().unwrap().flags
+}
+/// What was pressed goes on as something dragged, whose end the view is not told as a click.
+pub(crate) fn drag_began() {
+    state().lock().unwrap().tracking.clear();
+}
+/// The compositor keeps the end of a press that became a drag to itself.
+pub(crate) fn let_go_of_buttons() {
+    state().lock().unwrap().buttons = 0;
+    obuntu_bridge_cg::input_state::set_buttons(0);
 }
 pub(crate) fn is_pressed() -> bool {
     state().lock().unwrap().buttons != 0
@@ -382,9 +403,15 @@ fn handle_in(win: usize, height: f64, ev: &WaylandEvent) {
         WaylandEvent::KeyboardLeave => {
             st.held = None;
             obuntu_bridge_cg::input_state::release_keys();
+            drop(st);
             crate::running_apps::set_frontmost(false);
+            crate::focus::keys_left(win);
         }
-        WaylandEvent::KeyboardEnter => crate::running_apps::set_frontmost(true),
+        WaylandEvent::KeyboardEnter => {
+            drop(st);
+            crate::running_apps::set_frontmost(true);
+            crate::focus::keys_entered(win);
+        }
         WaylandEvent::Key(k) => {
             let k = &KeyInput { keycode: key_position(k), ..k.clone() };
             if is_modifier_key(k.keycode) {
@@ -942,6 +969,7 @@ extern "C" fn menu_perform_key_equivalent(menu: *mut c_void, _: *const c_char, e
         if !truthy(send(item, "isEnabled", 0)) {
             return false;
         }
+        crate::bindings::chosen(item);
         let action = send(item, "action", 0);
         let target = send(item, "target", 0);
         let app = crate::app::shared_application();
@@ -1004,8 +1032,8 @@ extern "C" fn resp_interpret_key_events(obj: *mut c_void, _: *const c_char, even
                     continue;
                 }
                 let text = send(ev, "characters", 0);
-                if !crate::state::extract_string(text).is_empty() && responds(obj, "insertText:") {
-                    send(obj, "insertText:", text as usize);
+                if !crate::state::extract_string(text).is_empty() {
+                    crate::text_input::insert(obj, text);
                 }
             }
         }
@@ -1070,6 +1098,10 @@ extern "C" fn ev_cls_pressed_buttons(_: *mut c_void, _: *const c_char) -> usize 
 
 /// `+[NSEvent mouseLocation]` in screen coordinates (the window's origin plus the pointer).
 extern "C" fn ev_cls_mouse_location(_: *mut c_void, _: *const c_char) -> CGPoint {
+    pointer_position()
+}
+/// Where the pointer is on the screen, as far as this app was told.
+pub(crate) fn pointer_position() -> CGPoint {
     let (p, win) = {
         let st = state().lock().unwrap();
         (st.pointer, st.pointer_window)

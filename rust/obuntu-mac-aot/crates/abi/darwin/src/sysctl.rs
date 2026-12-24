@@ -102,7 +102,31 @@ pub use crate::sysctl_db::darwin_sysctlbyname;
 
 // --- CoreFoundation Core Objects ---
 
-pub(crate) const CF_MAGIC: u64 = 0x4346_4f42_4a30_3031;
+/// Valid 64-byte zeroed dummy ISA header for CoreFoundation objects so Apple's
+/// `libswiftCore.dylib` (`swift_unknownObjectRetain` / `Release`) can safely read
+/// `*(isa + 0x20) & 2 == 0` and dispatch to `_objc_retain` / `_objc_release`.
+#[repr(C, align(16))]
+pub struct CfIsaHeader(pub [u64; 8]);
+
+pub static CF_OBJ_ISA: CfIsaHeader = CfIsaHeader([0; 8]);
+pub static CF_EXT_ISA: CfIsaHeader = CfIsaHeader([0; 8]);
+
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct CfMagic(pub *const c_void);
+unsafe impl Send for CfMagic {}
+unsafe impl Sync for CfMagic {}
+
+pub(crate) const CF_MAGIC: CfMagic = CfMagic((&raw const CF_OBJ_ISA) as *const c_void);
+
+pub fn cf_isa_addrs() -> (usize, usize) {
+    ((&raw const CF_OBJ_ISA) as usize, (&raw const CF_EXT_ISA) as usize)
+}
+
+#[inline]
+pub fn is_cf_obj_magic(word0: u64) -> bool {
+    word0 == (&raw const CF_OBJ_ISA) as u64
+}
 
 #[repr(u32)]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,8 +137,9 @@ pub enum CfTypeId {
 
 #[repr(C)]
 pub struct CfObject {
-    pub(crate) magic: u64,
+    pub(crate) magic: CfMagic,
     pub(crate) type_id: CfTypeId,
+    pub(crate) mutable: u32,
     pub(crate) refcount: AtomicUsize,
     pub(crate) bytes: Vec<u8>,
 }
@@ -141,7 +166,7 @@ pub extern "C" fn cf_string_create_with_cstr(
     };
     bytes.push(0);
     Box::into_raw(Box::new(CfObject {
-        magic: CF_MAGIC,
+        magic: CF_MAGIC, mutable: 0,
         type_id: CfTypeId::String,
         refcount: AtomicUsize::new(1),
         bytes,
@@ -150,7 +175,7 @@ pub extern "C" fn cf_string_create_with_cstr(
 
 pub extern "C" fn cf_string_get_cstr_ptr(s: *const c_void, _enc: u32) -> *const c_char {
     if !is_valid_ptr(s) { return std::ptr::null(); }
-    let obj = unsafe { &*(s as *const CfObject) };
+    let obj = unsafe { &*(crate::bridging::readable(s as *const c_void) as *const CfObject) };
     if obj.magic == CF_MAGIC && obj.type_id == CfTypeId::String {
         return obj.bytes.as_ptr() as *const c_char;
     }
@@ -159,7 +184,7 @@ pub extern "C" fn cf_string_get_cstr_ptr(s: *const c_void, _enc: u32) -> *const 
 
 pub extern "C" fn cf_string_get_length(s: *const c_void) -> isize {
     if !is_valid_ptr(s) { return 0; }
-    let obj = unsafe { &*(s as *const CfObject) };
+    let obj = unsafe { &*(crate::bridging::readable(s as *const c_void) as *const CfObject) };
     if obj.magic == CF_MAGIC && obj.type_id == CfTypeId::String {
         // Lengths count UTF-16 units, not bytes.
         let text = &obj.bytes[..obj.bytes.len().saturating_sub(1)];
@@ -175,7 +200,7 @@ pub extern "C" fn cf_data_create(_alloc: *const c_void, bytes: *const u8, len: i
         unsafe { std::slice::from_raw_parts(bytes, len as usize).to_vec() }
     };
     Box::into_raw(Box::new(CfObject {
-        magic: CF_MAGIC,
+        magic: CF_MAGIC, mutable: 0,
         type_id: CfTypeId::Data,
         refcount: AtomicUsize::new(1),
         bytes: data,
@@ -193,22 +218,24 @@ pub extern "C" fn cf_data_create_with_bytes_no_copy(
 
 pub extern "C" fn cf_data_create_mutable(_alloc: *const c_void, capacity: isize) -> *mut c_void {
     let cap = capacity.max(0) as usize;
-    Box::into_raw(Box::new(CfObject {
-        magic: CF_MAGIC,
+    crate::bridging::make_mutable(Box::into_raw(Box::new(CfObject {
+        magic: CF_MAGIC, mutable: 0,
         type_id: CfTypeId::Data,
         refcount: AtomicUsize::new(1),
         bytes: Vec::with_capacity(cap),
-    })) as *mut c_void
+    })) as *mut c_void)
 }
 
 pub extern "C" fn cf_data_get_byte_ptr(d: *const c_void) -> *const u8 {
+    if let Some(b) = crate::bridging::ask(d, "bytes", &[]) { return b as *const u8; }
     if !is_valid_ptr(d) { return std::ptr::null(); }
-    let obj = unsafe { &*(d as *const CfObject) };
+    let obj = unsafe { &*(crate::bridging::readable(d as *const c_void) as *const CfObject) };
     if obj.magic != CF_MAGIC || obj.type_id != CfTypeId::Data { return std::ptr::null(); }
     obj.bytes.as_ptr()
 }
 
 pub extern "C" fn cf_data_get_mutable_byte_ptr(d: *mut c_void) -> *mut u8 {
+    if let Some(b) = crate::bridging::ask(d, "mutableBytes", &[]) { return b as *mut u8; }
     if !is_valid_ptr(d) { return std::ptr::null_mut(); }
     let obj = unsafe { &mut *(d as *mut CfObject) };
     if obj.magic != CF_MAGIC || obj.type_id != CfTypeId::Data { return std::ptr::null_mut(); }
@@ -216,13 +243,15 @@ pub extern "C" fn cf_data_get_mutable_byte_ptr(d: *mut c_void) -> *mut u8 {
 }
 
 pub extern "C" fn cf_data_get_length(d: *const c_void) -> isize {
+    if let Some(n) = crate::bridging::ask(d, "length", &[]) { return n as isize; }
     if !is_valid_ptr(d) { return 0; }
-    let obj = unsafe { &*(d as *const CfObject) };
+    let obj = unsafe { &*(crate::bridging::readable(d as *const c_void) as *const CfObject) };
     if obj.magic != CF_MAGIC || obj.type_id != CfTypeId::Data { return 0; }
     obj.bytes.len() as isize
 }
 
 pub extern "C" fn cf_data_increase_length(d: *mut c_void, extra_len: isize) {
+    if crate::bridging::told(d, "increaseLengthBy:", &[extra_len.max(0) as usize]) { return; }
     if !is_valid_ptr(d) || extra_len <= 0 { return; }
     let obj = unsafe { &mut *(d as *mut CfObject) };
     if obj.magic != CF_MAGIC || obj.type_id != CfTypeId::Data { return; }
@@ -231,6 +260,7 @@ pub extern "C" fn cf_data_increase_length(d: *mut c_void, extra_len: isize) {
 }
 
 pub extern "C" fn cf_data_append_bytes(d: *mut c_void, bytes: *const u8, len: isize) {
+    if crate::bridging::told(d, "appendBytes:length:", &[bytes as usize, len.max(0) as usize]) { return; }
     if !is_valid_ptr(d) || bytes.is_null() || len <= 0 { return; }
     let obj = unsafe { &mut *(d as *mut CfObject) };
     if obj.magic != CF_MAGIC || obj.type_id != CfTypeId::Data { return; }
@@ -239,6 +269,7 @@ pub extern "C" fn cf_data_append_bytes(d: *mut c_void, bytes: *const u8, len: is
 }
 
 pub extern "C" fn cf_string_append(s: *mut c_void, appended: *const c_void) {
+    if crate::bridging::told(s, "appendString:", &[appended as usize]) { return; }
     if !is_valid_ptr(s) { return; }
     let obj = unsafe { &mut *(s as *mut CfObject) };
     if obj.magic != CF_MAGIC || obj.type_id != CfTypeId::String { return; }
@@ -254,7 +285,7 @@ pub extern "C" fn cf_data_get_bytes(d: *const c_void, range: crate::cf_extra::Cf
     if !is_valid_ptr(d) || buf.is_null() || range.location < 0 || range.length <= 0 {
         return;
     }
-    let obj = unsafe { &*(d as *const CfObject) };
+    let obj = unsafe { &*(crate::bridging::readable(d as *const c_void) as *const CfObject) };
     if obj.magic != CF_MAGIC || obj.type_id != CfTypeId::Data {
         return;
     }
@@ -287,12 +318,14 @@ fn objects_for(cf: *mut c_void) -> Option<&'static ObjectCounting> {
 
 pub extern "C" fn cf_retain(cf: *mut c_void) -> *mut c_void {
     if is_valid_ptr(cf) {
-        let magic = unsafe { *(cf as *const u64) };
+        let magic = unsafe { *(cf as *const CfMagic) };
         if magic == CF_MAGIC {
             let obj = unsafe { &*(cf as *const CfObject) };
             obj.refcount.fetch_add(1, Ordering::Relaxed);
         } else if magic == crate::cf::CF_EXT_MAGIC {
             crate::cf::ext_retain(cf);
+        } else if let Some(k) = crate::counted::kind_of(cf) {
+            (k.retain)(cf);
         } else if let Some(o) = objects_for(cf) {
             (o.retain)(cf);
         }
@@ -302,15 +335,18 @@ pub extern "C" fn cf_retain(cf: *mut c_void) -> *mut c_void {
 
 pub extern "C" fn cf_release(cf: *mut c_void) {
     if is_valid_ptr(cf) {
-        let magic = unsafe { *(cf as *const u64) };
+        let magic = unsafe { *(cf as *const CfMagic) };
         if magic == CF_MAGIC {
             let obj = unsafe { &*(cf as *const CfObject) };
             if obj.refcount.fetch_sub(1, Ordering::Release) == 1 {
                 std::sync::atomic::fence(Ordering::Acquire);
+                crate::bridging::gone(cf);
                 unsafe { drop(Box::from_raw(cf as *mut CfObject)); }
             }
         } else if magic == crate::cf::CF_EXT_MAGIC {
             crate::cf::ext_release(cf);
+        } else if let Some(k) = crate::counted::kind_of(cf) {
+            (k.release)(cf);
         } else if let Some(o) = objects_for(cf) {
             (o.release)(cf);
         }
@@ -319,7 +355,7 @@ pub extern "C" fn cf_release(cf: *mut c_void) {
 
 pub extern "C" fn cf_get_retain_count(cf: *const c_void) -> isize {
     if !is_valid_ptr(cf) { return 0; }
-    let magic = unsafe { *(cf as *const u64) };
+    let magic = unsafe { *(cf as *const CfMagic) };
     if magic == CF_MAGIC {
         let obj = unsafe { &*(cf as *const CfObject) };
         obj.refcount.load(Ordering::Relaxed) as isize
@@ -328,6 +364,6 @@ pub extern "C" fn cf_get_retain_count(cf: *const c_void) -> isize {
     } else if crate::cf_extra::is_const_cfstring(cf) {
         isize::MAX
     } else {
-        1
+        crate::bridging::ask(cf, "retainCount", &[]).map_or(1, |n| n as isize)
     }
 }

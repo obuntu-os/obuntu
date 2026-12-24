@@ -1112,7 +1112,7 @@ mod tests {
         let mut nfd = -1 as c_int;
         let mut ntok = 0 as c_int;
         assert_eq!(
-            crate::mach_sys::darwin_notify_register_file_descriptor(
+            crate::notify::notify_register_file_descriptor(
                 b"com.apple.system.SystemConfiguration.DNSConfiguration\0".as_ptr() as *const c_char,
                 &mut nfd,
                 0,
@@ -1122,7 +1122,7 @@ mod tests {
         );
         assert!(nfd >= 0);
         assert!(ntok > 0);
-        assert_eq!(crate::mach_sys::darwin_notify_cancel(ntok), 0);
+        assert_eq!(crate::notify::notify_cancel(ntok), 0);
 
         // 3. Verify _sendto trampoline zeroes %rdx (crbug.com/1428430 -> prevents ERR_NETWORK_CHANGED -21!)
         let mut sv = [-1 as c_int; 2];

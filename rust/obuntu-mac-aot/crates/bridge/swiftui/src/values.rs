@@ -417,6 +417,27 @@ pub fn read_string_protocol(ptr: usize, meta: usize) -> String {
     base.get(lo as usize..hi as usize).map(str::to_owned).unwrap_or(base)
 }
 
+/// Reads a resilient `Foundation.LocalizedStringResource` (16B `SwiftString` by address).
+pub fn read_localized_resource(ptr: usize) -> String {
+    if ptr >= 0x1000 {
+        let (w0, w1) = unsafe { (*(ptr as *const u64), *((ptr + 8) as *const u64)) };
+        string_from_words(w0, w1)
+    } else {
+        String::new()
+    }
+}
+
+/// `Text(_ resource: LocalizedStringResource)`: resilient 16B `SwiftString` by address.
+extern "C" fn text_localized_resource(f: &mut SwiftFrame) {
+    let s = read_localized_resource(f.arg(0) as usize);
+    ret_text_plain(f, &s);
+}
+
+/// `Text(_ attributedContent: AttributedString)`: resilient `AttributedString` by address.
+extern "C" fn text_attributed_string(f: &mut SwiftFrame) {
+    ret_text_plain(f, "");
+}
+
 /// `Text(_ image: Image)`: drawn as the image's name for symbol images.
 extern "C" fn text_image(f: &mut SwiftFrame) {
     let label = match get::<ImageBox>(f.arg(0) as usize).map(|b| b.0.clone()) {
@@ -487,6 +508,10 @@ extern "C" fn text_bold_active(f: &mut SwiftFrame) {
 extern "C" fn text_italic(f: &mut SwiftFrame) {
     text_modified(f, 0, Some(TextAttr::Italic));
 }
+extern "C" fn text_italic_active(f: &mut SwiftFrame) {
+    let on = f.arg(0) & 1 != 0;
+    text_modified(f, 1, on.then_some(TextAttr::Italic));
+}
 extern "C" fn text_monospaced_digit(f: &mut SwiftFrame) {
     text_modified(f, 0, None);
 }
@@ -512,6 +537,30 @@ extern "C" fn text_baseline_offset(f: &mut SwiftFrame) {
 }
 extern "C" fn text_accessibility_label(f: &mut SwiftFrame) {
     text_modified(f, 1, None);
+}
+extern "C" fn text_accessibility_label_4(f: &mut SwiftFrame) {
+    text_modified(f, 4, None);
+}
+
+/// `Text(_ input: F.FormatInput, format: F)`: invokes `F.format(_:)` via witness table, or falls back to `""`.
+extern "C" fn text_format(f: &mut SwiftFrame) {
+    let input_ptr = f.arg(0);
+    let format_ptr = f.arg(1);
+    let format_meta = f.arg(2);
+    let format_wt = f.arg(3) as usize;
+    let formatted = if format_wt >= 0x1000 && format_ptr >= 0x1000 && input_ptr >= 0x1000 {
+        // FormatStyle witness table layout: [0]=desc, [1]=SH, [2]=SE, [3]=Se, [4]=FormatInput, [5]=FormatOutput, [6]=format(_:)
+        let func = unsafe { *((format_wt as *const usize).add(6)) };
+        if func >= 0x1000 {
+            let r = crate::swift::call(func, format_ptr as usize, 0, &[input_ptr, format_meta, format_wt as u64]);
+            string_from_words(r.ints[0], r.ints[1])
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+    ret_text_plain(f, &formatted);
 }
 
 /// `Text(_ date: Date, style: Text.DateStyle)`: the date formatted with the user's locale.
@@ -580,6 +629,40 @@ extern "C" fn interp_append_value(f: &mut SwiftFrame) {
 /// `appendInterpolation<T>(_ value: T, formatter: Formatter?)`: value, formatter, `T`.
 extern "C" fn interp_append_formatted(f: &mut SwiftFrame) {
     let text = crate::format::describe_with_formatter(f.arg(0) as usize, f.arg(2) as usize, f.arg(1) as usize);
+    if let Some(i) = interp(f) {
+        i.format.borrow_mut().push_str("%@");
+        i.args.borrow_mut().push(text);
+    }
+}
+
+extern "C" fn interp_append_string(f: &mut SwiftFrame) {
+    let text = string_from_words(f.arg(0), f.arg(1));
+    if let Some(i) = interp(f) {
+        i.format.borrow_mut().push_str("%@");
+        i.args.borrow_mut().push(text);
+    }
+}
+
+extern "C" fn interp_append_text(f: &mut SwiftFrame) {
+    let w = [f.arg(0), f.arg(1), f.arg(2), f.arg(3)];
+    let text: String = read_text(w.as_ptr() as usize).into_iter().map(|r| r.text).collect();
+    if let Some(i) = interp(f) {
+        i.format.borrow_mut().push_str("%@");
+        i.args.borrow_mut().push(text);
+    }
+}
+
+extern "C" fn interp_append_resource(f: &mut SwiftFrame) {
+    let text = read_localized_resource(f.arg(0) as usize);
+    if let Some(i) = interp(f) {
+        i.format.borrow_mut().push_str("%@");
+        i.args.borrow_mut().push(text);
+    }
+}
+
+extern "C" fn interp_append_specifier(f: &mut SwiftFrame) {
+    // value indirect (`0`), specifier (`1..3`), `T` (`3`).
+    let text = crate::format::describe_value(f.arg(0) as usize, f.arg(3) as usize);
     if let Some(i) = interp(f) {
         i.format.borrow_mut().push_str("%@");
         i.args.borrow_mut().push(text);
@@ -731,6 +814,8 @@ crate::swift_fns! {
     "_$s7SwiftUI4FontV6WeightV2eeoiySbAE_AEtFZ" => obuntu_sui_weight_eq: weight_eq,
     "_$s7SwiftUI4TextV_9tableName6bundle7commentAcA18LocalizedStringKeyV_SSSgSo8NSBundleCSgs06StaticI0VSgtcfC" => obuntu_sui_text_localized: text_localized,
     "_$s7SwiftUI4TextVyACxcSyRzlufC" => obuntu_sui_text_string_protocol: text_string_protocol,
+    "_$s7SwiftUI4TextVyAC10Foundation23LocalizedStringResourceVcfC" => obuntu_sui_text_localized_resource: text_localized_resource,
+    "_$s7SwiftUI4TextVyAC10Foundation16AttributedStringVcfC" => obuntu_sui_text_attributed_string: text_attributed_string,
     "_$s7SwiftUI4TextVyAcA5ImageVcfC" => obuntu_sui_text_image: text_image,
     "_$s7SwiftUI4TextV1poiyA2C_ACtFZ" => obuntu_sui_text_concat: text_concat,
     "_$s7SwiftUI4TextV4fontyAcA4FontVSgF" => obuntu_sui_text_font: text_font,
@@ -739,12 +824,16 @@ crate::swift_fns! {
     "_$s7SwiftUI4TextV4boldACyF" => obuntu_sui_text_bold: text_bold,
     "_$s7SwiftUI4TextV4boldyACSbF" => obuntu_sui_text_bold_active: text_bold_active,
     "_$s7SwiftUI4TextV6italicACyF" => obuntu_sui_text_italic: text_italic,
+    "_$s7SwiftUI4TextV6italicyACSbF" => obuntu_sui_text_italic_active: text_italic_active,
     "_$s7SwiftUI4TextV15monospacedDigitACyF" => obuntu_sui_text_monospaced_digit: text_monospaced_digit,
     "_$s7SwiftUI4TextV10fontWeightyAcA4FontV0E0VSgF" => obuntu_sui_text_font_weight: text_font_weight,
     "_$s7SwiftUI4TextV13strikethrough_5colorACSb_AA5ColorVSgtF" => obuntu_sui_text_strikethrough: text_strikethrough,
     "_$s7SwiftUI4TextV9underline_5colorACSb_AA5ColorVSgtF" => obuntu_sui_text_underline: text_underline,
     "_$s7SwiftUI4TextV14baselineOffsetyAC12CoreGraphics7CGFloatVF" => obuntu_sui_text_baseline: text_baseline_offset,
     "_$s7SwiftUI4TextV18accessibilityLabelyACxSyRzlF" => obuntu_sui_text_ax_label: text_accessibility_label,
+    "_$s7SwiftUI4TextV18accessibilityLabelyA2CF" => obuntu_sui_text_ax_label_text: text_accessibility_label_4,
+    "_$s7SwiftUI4TextV18accessibilityLabelyAcA18LocalizedStringKeyVF" => obuntu_sui_text_ax_label_key: text_accessibility_label_4,
+    "_$s7SwiftUI4TextV_6formatAC11FormatInputQz_xtc10Foundation0E5StyleRzSQAFRQSS0E6OutputRtzlufC" => obuntu_sui_text_format: text_format,
     "_$s7SwiftUI4TextV_5styleAC10Foundation4DateV_AC0F5StyleVtcfC" => obuntu_sui_text_date_style: text_date_style,
     "_$s7SwiftUI18LocalizedStringKeyV13stringLiteralACSS_tcfC" => obuntu_sui_key_literal: key_from_string,
     "_$s7SwiftUI18LocalizedStringKeyVyACSScfC" => obuntu_sui_key_string: key_from_string,
@@ -753,6 +842,10 @@ crate::swift_fns! {
     "_$s7SwiftUI18LocalizedStringKeyV0D13InterpolationV06appendF0yyxs06CustomD11ConvertibleRzlF" => obuntu_sui_interp_value: interp_append_value,
     "_$s7SwiftUI18LocalizedStringKeyV0D13InterpolationV06appendF0yyxlF" => obuntu_sui_interp_value_any: interp_append_value,
     "_$s7SwiftUI18LocalizedStringKeyV0D13InterpolationV06appendF0_9formatteryx_So11NSFormatterCSgt10Foundation20ReferenceConvertibleRzlF" => obuntu_sui_interp_formatted: interp_append_formatted,
+    "_$s7SwiftUI18LocalizedStringKeyV0D13InterpolationV06appendF0yySSF" => obuntu_sui_interp_str: interp_append_string,
+    "_$s7SwiftUI18LocalizedStringKeyV0D13InterpolationV06appendF0yyAA4TextVF" => obuntu_sui_interp_text: interp_append_text,
+    "_$s7SwiftUI18LocalizedStringKeyV0D13InterpolationV06appendF0yy10Foundation0cD8ResourceVF" => obuntu_sui_interp_res: interp_append_resource,
+    "_$s7SwiftUI18LocalizedStringKeyV0D13InterpolationV06appendF0_9specifieryx_SStAA18_FormatSpecifiableRzlF" => obuntu_sui_interp_spec: interp_append_specifier,
     "_$s7SwiftUI18LocalizedStringKeyV19stringInterpolationA2C0dG0V_tcfC" => obuntu_sui_key_interp: key_from_interpolation,
     "_$s7SwiftUI5ImageV_6bundleACSS_So8NSBundleCSgtcfC" => obuntu_sui_image_named: image_named,
     "_$s7SwiftUI5ImageV10decorative6bundleACSS_So8NSBundleCSgtcfC" => obuntu_sui_image_decorative: image_named,

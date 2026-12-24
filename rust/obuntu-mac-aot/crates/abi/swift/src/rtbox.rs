@@ -59,12 +59,15 @@ pub fn get<T: Any>(obj: usize) -> Option<&'static T> {
 }
 
 pub fn is_box(obj: usize) -> bool {
-    obj >= 0x10000 && obj & 7 == 0 && unsafe { (*(obj as *const SwiftHeapObject)).metadata } as usize == box_metadata()
+    obj >= 0x10000
+        && obj < 0x0000_8000_0000_0000
+        && obj & 7 == 0
+        && unsafe { (*(obj as *const SwiftHeapObject)).metadata } as usize == box_metadata()
 }
 
 /// +1 on a runtime object (or any Swift object).
 pub fn retain(obj: usize) -> usize {
-    if obj >= 0x10000 {
+    if obj >= 0x10000 && obj < 0x0000_8000_0000_0000 && obj & 7 == 0 {
         swift_retain(obj as *mut SwiftHeapObject);
     }
     obj

@@ -42,6 +42,16 @@
     Head *h = [v makeSupplementaryViewOfKind:k withIdentifier:@"head" forIndexPath:p]; [h->name setStringValue:[p section] ? @"All of them" : @"Lately"]; return h;
 }
 - (void)collectionView:(NSCollectionView *)v didSelectItemsAtIndexPaths:(NSSet *)p { NSIndexPath *i = [p anyObject]; NSLog(@"grid: chose %ld of section %ld, %ld in all", [i item] + 1, [i section], [[v selectionIndexPaths] count]); }
+- (id)collectionView:(NSCollectionView *)v pasteboardWriterForItemAtIndexPath:(NSIndexPath *)p {
+    if (![p section]) return 0;
+    NSPasteboardItem *w = [NSPasteboardItem new]; [w setString:[NSString stringWithFormat:@"%ld", [p item]] forType:@"org.obuntu.gallery.card"]; return w;
+}
+- (NSUInteger)collectionView:(NSCollectionView *)v validateDrop:(id<NSDraggingInfo>)i proposedIndexPath:(NSIndexPath **)p dropOperation:(NSInteger *)o { *o = 1; return [*p section] ? 16 : 0; }
+- (BOOL)collectionView:(NSCollectionView *)v acceptDrop:(id<NSDraggingInfo>)i indexPath:(NSIndexPath *)p dropOperation:(NSInteger)o {
+    NSInteger from = [(id)[[i draggingPasteboard] stringForType:@"org.obuntu.gallery.card"] integerValue], to = [p item];
+    NSString *n = [[names objectAtIndex:from] retain]; [names removeObjectAtIndex:from]; if (from < to) to--; [names insertObject:n atIndex:to];
+    [v reloadData]; NSLog(@"grid: %@ is at %ld", n, to + 1); return YES;
+}
 - (void)add:(id)s { [names insertObject:[NSString stringWithFormat:@"New %ld", ++made] atIndex:0]; [view insertItemsAtIndexPaths:[NSSet setWithObject:[NSIndexPath indexPathForItem:0 inSection:1]]]; }
 - (void)drop:(id)s {
     NSSet *gone = [view selectionIndexPaths];
@@ -87,7 +97,7 @@ static NSCollectionLayoutSize *sized(NSCollectionLayoutDimension *w, NSCollectio
         return section;
     }]];
     [view registerClass:[Card class] forItemWithIdentifier:@"card"]; [view registerClass:[Head class] forSupplementaryViewOfKind:@"UICollectionElementKindSectionHeader" withIdentifier:@"head"];
-    [view setSelectable:YES]; [view setAllowsMultipleSelection:YES]; [view setDataSource:self]; [view setDelegate:self];
+    [view registerForDraggedTypes:[NSArray arrayWithObjects:@"org.obuntu.gallery.card", nil]]; [view setSelectable:YES]; [view setAllowsMultipleSelection:YES]; [view setDataSource:self]; [view setDelegate:self];
     NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 620, 405)];
     [scroll setHasVerticalScroller:YES]; [scroll setDocumentView:view]; [scroll setAutoresizingMask:18];
     [content addSubview:scroll]; [content addSubview:add]; [content addSubview:drop]; [content addSubview:ask];

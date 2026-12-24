@@ -289,6 +289,7 @@ extern "C-unwind" fn assert_fail_func(
 #[derive(Default)]
 struct AppleEventManagerData {
     handlers: Mutex<HashMap<(u32, u32), (usize, usize)>>,
+    current_event: std::sync::atomic::AtomicUsize,
 }
 
 extern "C" fn aem_shared(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
@@ -327,6 +328,13 @@ extern "C" fn aem_remove_handler(
     }
 }
 
+extern "C" fn aem_current_apple_event(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+    unsafe { payload_ref::<AppleEventManagerData>(obj) }
+        .map_or(std::ptr::null_mut(), |m| {
+            m.current_event.load(std::sync::atomic::Ordering::Acquire) as *mut c_void
+        })
+}
+
 pub fn register_extra_classes() {
     let err = define_class::<Mutex<ErrorData>>("NSError", std::ptr::null());
     add_class_method(err, "errorWithDomain:code:userInfo:", err_cls_create as *const c_void);
@@ -360,5 +368,6 @@ pub fn register_extra_classes() {
     add_class_method(aem, "sharedAppleEventManager", aem_shared as *const c_void);
     add_method(aem, "setEventHandler:andSelector:forEventClass:andEventID:", aem_set_handler as *const c_void);
     add_method(aem, "removeEventHandlerForEventClass:andEventID:", aem_remove_handler as *const c_void);
+    add_method(aem, "currentAppleEvent", aem_current_apple_event as *const c_void);
     let _ = NS_APPLEEVENT_CLS.set(aem as usize);
 }

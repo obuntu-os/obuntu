@@ -219,10 +219,11 @@ fn host_type() -> &'static (u64, [u64; 3]) {
         let md = reference_struct("_DocumentDecoder", "10Foundation16_DocumentDecoderV");
         let d = descriptor_of(md);
         let protos = [decoder(), unkeyed_decoding(), single_value_decoding()];
-        crate::conformance::define(d, protos[0].descriptor, None, |_| slots(decoder()));
-        crate::conformance::define(d, protos[1].descriptor, None, |_| slots(unkeyed_decoding()));
-        crate::conformance::define(d, protos[2].descriptor, None, |_| slots(single_value_decoding()));
-        (md, protos.map(|p| conforms(md, p.descriptor)))
+        let descs = protos.map(|p| p.current_descriptor());
+        crate::conformance::define(d, descs[0], None, |_| slots(decoder()));
+        crate::conformance::define(d, descs[1], None, |_| slots(unkeyed_decoding()));
+        crate::conformance::define(d, descs[2], None, |_| slots(single_value_decoding()));
+        (md, descs.map(|pd| conforms(md, pd)))
     })
 }
 
@@ -329,7 +330,7 @@ pub fn user_info(kept: u64) -> u64 {
 }
 /// `container(keyedBy:)`: `(K.Type, K, K: CodingKey, ...)`.
 extern "C" fn host_keyed(f: &mut SwiftFrame) {
-    let r = keyed(&host(f).node).map(|c| wr64(f.indirect, c));
+    let r = put_keyed_container(f.indirect, &host(f).node, f.arg(1), f.arg(2));
     finish(f, r);
 }
 fn keyed(node: &Node) -> Result<u64, Thrown> {
@@ -338,12 +339,26 @@ fn keyed(node: &Node) -> Result<u64, Thrown> {
         _ => Err(node.mismatch(dictionary_type(), "Dictionary<String, Any>")),
     }
 }
+fn put_keyed_container(out: u64, node: &Node, k: u64, k_wt: u64) -> Result<(), Thrown> {
+    let raw = keyed(node)?;
+    let ext_init = stdlib::external_stdlib().keyed_dec_init;
+    if ext_init != 0 {
+        let c_md = crate::gtype::access(host_keyed_descriptor(), [k as usize, k_wt as usize, 0]).value as u64;
+        let c_wt = conforms(c_md, keyed_decoding().current_descriptor());
+        let mut raw_val = raw;
+        call(ext_init, 0, out, &[&mut raw_val as *mut u64 as u64, k, c_md, c_wt]);
+    } else {
+        wr64(out, raw);
+    }
+    Ok(())
+}
 fn dictionary_type() -> u64 {
     let st = stdlib_types();
-    stdlib::ma_dict(0, st.t_string.meta, st.t_any.meta, hashable_string() as usize).value as u64
+    let s = string_meta() as *const c_void;
+    stdlib::ma_dict(0, s, st.t_any.meta, hashable_string() as usize).value as u64
 }
 fn hashable_string() -> u64 {
-    crate::hash_table::hashable(stdlib_types().t_string.meta as u64)
+    crate::hash_table::hashable(string_meta())
 }
 fn unkeyed(node: &Node, out: u64) -> Result<(), Thrown> {
     match node.value() {
@@ -416,10 +431,7 @@ extern "C" fn host_any_if_present(f: &mut SwiftFrame) {
 }
 extern "C" fn host_nested_keyed(f: &mut SwiftFrame) {
     let h = host(f);
-    let r = element(h, dictionary_type()).and_then(|e| keyed(&e)).map(|c| {
-        advance(h);
-        wr64(f.indirect, c);
-    });
+    let r = element(h, dictionary_type()).and_then(|e| put_keyed_container(f.indirect, &e, f.arg(1), f.arg(2))).inspect(|_| advance(h));
     finish(f, r);
 }
 extern "C" fn host_nested_unkeyed(f: &mut SwiftFrame) {
@@ -452,7 +464,7 @@ fn decode_into(node: &Node, ty: u64, table: u64, out: u64) -> Result<(), Thrown>
 
 /// `T.init(from:)`, which takes over the decoder at `decoder`.
 fn init_from(ty: u64, table: u64, decoder: u64, out: u64) -> Result<(), Thrown> {
-    let table = if table < 0x1000 { conforms(ty, decodable().descriptor) } else { table };
+    let table = if table < 0x1000 { conforms(ty, decodable().current_descriptor()) } else { table };
     if table == 0 {
         fatal(&format!("{} is not decodable", type_name(ty)));
     }
@@ -476,15 +488,14 @@ fn standard(node: &Node, ty: u64, out: u64) -> Option<Result<(), Thrown>> {
         }
         return Some(decode_into(node, wrapped, 0, out).map(|()| store_nil(wrapped, out, false)));
     }
-    let st = stdlib_types();
     let d = descriptor_of(ty);
-    if d == st.t_array.desc as u64 {
+    if is_array_desc(d) {
         return Some(array(node, ty, out));
     }
-    if d == st.t_set.desc as u64 {
+    if is_set_desc(d) {
         return Some(set(node, ty, out));
     }
-    if d == st.t_dict.desc as u64 {
+    if is_dict_desc(d) {
         return dictionary(node, ty, out);
     }
     foundation(node, ty, out)
@@ -495,7 +506,7 @@ fn array(node: &Node, ty: u64, out: u64) -> Result<(), Thrown> {
     let Value::Array(items) = node.value() else { return Err(node.mismatch(ty, &type_name(ty))) };
     let a = stdlib::swift_allocate_uninitialized_array(items.len(), of as *const c_void);
     let (storage, stride) = (a.array_storage as u64, stride_of(of) as u64);
-    let table = if standard_type(of) { 0 } else { conforms(of, decodable().descriptor) };
+    let table = if standard_type(of) { 0 } else { conforms(of, decodable().current_descriptor()) };
     for (i, v) in items.iter().enumerate() {
         if let Err(e) = decode_into(&node.child(v, Item::index(i)), of, table, a.elem_ptr as u64 + i as u64 * stride) {
             // Only the elements made so far are there to be destroyed.
@@ -535,9 +546,8 @@ fn set(node: &Node, ty: u64, out: u64) -> Result<(), Thrown> {
 /// values in turn.
 fn dictionary(node: &Node, ty: u64, out: u64) -> Option<Result<(), Thrown>> {
     let (k, v) = (generic_arg(ty, 0), generic_arg(ty, 1));
-    let st = stdlib_types();
-    let by_text = k == st.t_string.meta as u64;
-    let by_int = k == st.t_int.meta as u64;
+    let by_text = is_string_meta(k);
+    let by_int = is_int_meta(k);
     let mut pairs: Vec<(Node, Node)> = Vec::new();
     match node.value() {
         Value::Object(o) if by_text || by_int => {
@@ -650,6 +660,13 @@ fn foundation(node: &Node, ty: u64, out: u64) -> Option<Result<(), Thrown>> {
             wr64(out, d.w0);
             wr64(out + 8, d.w1);
         })
+    } else if protocols::is_decimal(ty) {
+        let dec = match node.value() {
+            Value::Number(s) | Value::String(s) => crate::foundation_overlay::SwiftDecimal::from_decimal_str(s)
+                .ok_or_else(|| errors::corrupted(&node.path, "Invalid Decimal value.")),
+            _ => Err(node.mismatch(ty, "Decimal")),
+        };
+        dec.map(|d| unsafe { *(out as *mut crate::foundation_overlay::SwiftDecimal) = d })
     } else if let Some(pairs) = protocols::geometry(ty) {
         match pairs {
             1 => pair(node, ty, out),
@@ -769,7 +786,7 @@ fn through_app(value: u64, md: u64, table: u64, ty: u64, out: u64) -> Result<(),
         return with_container((value, md, table), single, |v, t, w| {
             let nil = call(single_value_decoding().witness(w, "9decodeNilSbyF"), v, 0, &[t, w]).ints[0] & 1 != 0;
             if !nil {
-                let inner = conforms(wrapped, decodable().descriptor);
+                let inner = conforms(wrapped, decodable().current_descriptor());
                 let e = call(single_value_decoding().witness(w, DECODE_ANY), v, out, &[wrapped, wrapped, inner, t, w]).error;
                 if e != 0 {
                     return Err(e);
@@ -779,9 +796,20 @@ fn through_app(value: u64, md: u64, table: u64, ty: u64, out: u64) -> Result<(),
             Ok(())
         });
     }
-    if descriptor_of(ty) == stdlib_types().t_array.desc as u64 {
+    if protocols::is_decimal(ty) {
+        return with_container((value, md, table), single, |v, t, w| {
+            let r = call(single_value_decoding().witness(w, &decode_name("Sd")), v, 0, &[t, w]);
+            if r.error != 0 {
+                return Err(r.error);
+            }
+            let d = crate::foundation_overlay::SwiftDecimal::from_f64(r.fps[0]);
+            unsafe { *(out as *mut crate::foundation_overlay::SwiftDecimal) = d };
+            Ok(())
+        });
+    }
+    if is_array_desc(descriptor_of(ty)) {
         let of = generic_arg(ty, 0);
-        let inner = conforms(of, decodable().descriptor);
+        let inner = conforms(of, decodable().current_descriptor());
         let mut items: Vec<u64> = Vec::new();
         let r = with_container((value, md, table), "16unkeyedContainers015UnkeyedDecodingC0_pyKF", |v, t, w| {
             let p = unkeyed_decoding();
@@ -949,9 +977,11 @@ extern "C" fn keyed_any_if_present(f: &mut SwiftFrame) {
         &Keyed::App(c, w, value) => pass_on(f, KEYED_DECODE_ANY_IF_PRESENT, c, w, value, &[ty, key, ty, table]),
     }
 }
-/// `init(_: C)`: `(container, K, C, K: CodingKey, C: KeyedDecodingContainerProtocol)`.
+/// `KeyedDecodingContainer<K>.init<C: KeyedDecodingContainerProtocol>(_ container: C) where C.Key == K`:
+/// `(container, K, C, C: KeyedDecodingContainerProtocol)` — Swift omits `K: CodingKey`
+/// because `C: KeyedDecodingContainerProtocol` already implies `C.Key == K: CodingKey`.
 extern "C" fn keyed_init(f: &mut SwiftFrame) {
-    let (from, ty, table) = (f.arg(0), f.arg(2), f.arg(4));
+    let (from, ty, table) = (f.arg(0), f.arg(2), f.arg(3));
     let value = alloc(size_of(ty).max(1), align_mask_of(ty));
     init_take(ty, value, from);
     wr64(f.indirect, keyed_class().make(Keyed::App(ty, table, value)));
@@ -1007,12 +1037,119 @@ extern "C" fn keyed_nil(f: &mut SwiftFrame) {
         &Keyed::App(ty, table, value) => pass_on(f, "9decodeNil6forKeySb0H0Qz_tKF", ty, table, value, &[key]),
     }
 }
+fn host_keyed_descriptor() -> u64 {
+    static D: OnceLock<u64> = OnceLock::new();
+    *D.get_or_init(|| {
+        fn build(desc: *const c_void, key: &[usize]) -> *const c_void {
+            let mut words = [0; 4];
+            words[..key.len()].copy_from_slice(key);
+            metadata::alloc_type_metadata_with_vwt_args(metadata::make_class_existential_vwt(8), metadata::KIND_STRUCT, desc, words)
+        }
+        let d = crate::gtype::struct_descriptor(
+            crate::gtype::module_descriptor("Foundation"),
+            "_HostKeyedDecodingContainer",
+            1,
+            &[(0, coding_key().current_descriptor())],
+            0,
+            build,
+        );
+        crate::conformance::define(d, keyed_decoding().current_descriptor(), None, |ty| {
+            let p = keyed_decoding();
+            let mut out = vec![
+                (p.slot("_$ss30KeyedDecodingContainerProtocolP3KeyAB_s06CodingE0Tn"), generic_arg(ty, 1)),
+                (p.slot("_$s3Keys30KeyedDecodingContainerProtocolPTl"), generic_arg(ty, 0)),
+            ];
+            for (name, slot) in p.names() {
+                if let Some(w) = host_keyed_witness(name) {
+                    out.push((slot, w as u64));
+                }
+            }
+            out
+        });
+        d
+    })
+}
+
+fn host_keyed_witness(name: &str) -> Option<usize> {
+    if let Some(n) = PRIMS.iter().position(|(t, _)| keyed_decode_name(t, "_0G0QztKF") == name) {
+        return Some(keyed_read_entries()[n]);
+    }
+    if let Some(n) = PRIMS.iter().position(|(t, _)| keyed_decode_if_present_name(t, "_0I0QztKF") == name) {
+        return Some(keyed_read_if_present_entries()[n]);
+    }
+    if name.contains("Int128V") {
+        return Some(wide_default());
+    }
+    Some(match name {
+        CODING_PATH => crate::swift_entry_addr!(obuntu_codable_keyed_path),
+        "7allKeysSay3KeyQzGvg" => crate::swift_entry_addr!(obuntu_codable_keyed_all_keys),
+        "8containsySb3KeyQzF" => crate::swift_entry_addr!(obuntu_codable_keyed_contains),
+        "9decodeNil6forKeySb0H0Qz_tKF" => crate::swift_entry_addr!(obuntu_codable_keyed_nil),
+        KEYED_DECODE_ANY => crate::swift_entry_addr!(obuntu_codable_proto_keyed_any),
+        KEYED_DECODE_ANY_IF_PRESENT => crate::swift_entry_addr!(obuntu_codable_proto_keyed_any_if_present),
+        "06nestedC07keyedBy6forKeys0abC0Vyqd__Gqd__m_0I0QztKs06CodingI0Rd__lF" => crate::swift_entry_addr!(obuntu_codable_proto_keyed_nested),
+        "013nestedUnkeyedC06forKeys0fbC0_p0H0Qz_tKF" => crate::swift_entry_addr!(obuntu_codable_keyed_nested_unkeyed),
+        "12superDecoders0F0_pyKF" => crate::swift_entry_addr!(obuntu_codable_proto_keyed_super_default),
+        "12superDecoder6forKeys0F0_p0H0Qz_tKF" => crate::swift_entry_addr!(obuntu_codable_keyed_super),
+        _ => return None,
+    })
+}
+
+/// Protocol witness `decode(_:forKey:)`: `(T.Type, key, T, T: Decodable, Self, Self_wt)`.
+extern "C" fn proto_keyed_any(f: &mut SwiftFrame) {
+    let (key, ty, table, self_md) = (f.arg(1), f.arg(2), f.arg(3), f.arg(4));
+    match keyed_self(f) {
+        Keyed::Own(node) => {
+            let r = lookup(node, key, self_md).and_then(|n| decode_into(&n, ty, table, f.indirect));
+            finish(f, r);
+        }
+        &Keyed::App(c, w, value) => pass_on(f, KEYED_DECODE_ANY, c, w, value, &[ty, key, ty, table]),
+    }
+}
+/// Protocol witness `decodeIfPresent(_:forKey:)`: `(T.Type, key, T, T: Decodable, Self, Self_wt)`.
+extern "C" fn proto_keyed_any_if_present(f: &mut SwiftFrame) {
+    let (key, ty, table, self_md) = (f.arg(1), f.arg(2), f.arg(3), f.arg(4));
+    match keyed_self(f) {
+        Keyed::Own(node) => {
+            let found = lookup_if_present(node, key, self_md);
+            let some = found.is_some();
+            let r = found.map_or(Ok(()), |n| decode_into(&n, ty, table, f.indirect)).map(|()| store_nil(ty, f.indirect, !some));
+            finish(f, r);
+        }
+        &Keyed::App(c, w, value) => pass_on(f, KEYED_DECODE_ANY_IF_PRESENT, c, w, value, &[ty, key, ty, table]),
+    }
+}
+/// Protocol witness `nestedContainer(keyedBy:forKey:)`: `(N.Type, key, N, N: CodingKey, Self, Self_wt)`.
+extern "C" fn proto_keyed_nested(f: &mut SwiftFrame) {
+    let (key, n, n_table, self_md) = (f.arg(1), f.arg(2), f.arg(3), f.arg(4));
+    match keyed_self(f) {
+        Keyed::Own(node) => {
+            let r = lookup(node, key, self_md).and_then(|child| put_keyed_container(f.indirect, &child, n, n_table));
+            finish(f, r);
+        }
+        &Keyed::App(ty, table, value) => {
+            pass_on(f, "06nestedC07keyedBy6forKeys0abC0Vyqd__Gqd__m_0I0QztKs06CodingI0Rd__lF", ty, table, value, &[n, key, n, n_table]);
+        }
+    }
+}
+/// Protocol witness `superDecoder()`: `(Self, Self_wt)`.
+extern "C" fn proto_keyed_super_default(f: &mut SwiftFrame) {
+    match keyed_self(f) {
+        Keyed::Own(node) => {
+            let target = node.find(&Item::named("super")).unwrap_or_else(|| node.clone());
+            put_host(f.indirect, target, AS_DECODER);
+            f.error = 0;
+        }
+        &Keyed::App(ty, table, value) => pass_on(f, "12superDecoders0F0_pyKF", ty, table, value, &[]),
+    }
+}
+
 /// `nestedContainer(keyedBy:forKey:)`: `(N.Type, key, KeyedDecodingContainer<K>, N, N: CodingKey)`.
 extern "C" fn keyed_nested(f: &mut SwiftFrame) {
     let key = f.arg(1);
     match keyed_self(f) {
         Keyed::Own(node) => {
-            let r = lookup(node, key, f.arg(2)).and_then(|n| keyed(&n)).map(|c| wr64(f.indirect, c));
+            let r = lookup(node, key, f.arg(2)).and_then(|n| put_keyed_container(f.indirect, &n, f.arg(3), f.arg(4)));
             finish(f, r);
         }
         &Keyed::App(ty, table, value) => {
@@ -1065,9 +1202,15 @@ fn default_present(value: u64, key: u64, ty: u64, table: u64) -> Result<bool, Th
     let r = call(p.witness(table, "9decodeNil6forKeySb0H0Qz_tKF"), value, 0, &[key, ty, table]);
     if r.error == 0 { Ok(r.ints[0] & 1 == 0) } else { Err(r.error) }
 }
-/// `(T.Type, key, T, T: Decodable, Self, table)`.
-extern "C" fn default_keyed_any_if_present(f: &mut SwiftFrame) {
-    let (key, t, t_table, ty, table) = (f.arg(1), f.arg(2), f.arg(3), f.arg(4), f.arg(5));
+/// Witness (`EXT == false`): `(T.Type, key, T, T: Decodable, Self, table)`.
+/// Extension (`PsE`, `EXT == true`): `(T.Type, key, Self, T, table, T: Decodable)`.
+extern "C" fn default_keyed_any_if_present<const EXT: bool>(f: &mut SwiftFrame) {
+    let key = f.arg(1);
+    let (t, t_table, ty, table) = if EXT {
+        (f.arg(3), f.arg(5), f.arg(2), f.arg(4))
+    } else {
+        (f.arg(2), f.arg(3), f.arg(4), f.arg(5))
+    };
     let r = default_present(f.self_, key, ty, table).and_then(|some| {
         if some {
             let e = call(keyed_decoding().witness(table, KEYED_DECODE_ANY), f.self_, f.indirect, &[t, key, t, t_table, ty, table]).error;
@@ -1100,8 +1243,14 @@ extern "C" fn default_unkeyed_if_present<const N: usize>(f: &mut SwiftFrame) {
     let r = r.map(|v| give_optional(f, N, v));
     finish(f, r);
 }
-extern "C" fn default_unkeyed_any_if_present(f: &mut SwiftFrame) {
-    let (t, t_table, ty, table) = (f.arg(1), f.arg(2), f.arg(3), f.arg(4));
+/// Witness (`EXT == false`): `(T.Type, T, T: Decodable, Self, table)`.
+/// Extension (`PsE`, `EXT == true`): `(T.Type, Self, T, table, T: Decodable)`.
+extern "C" fn default_unkeyed_any_if_present<const EXT: bool>(f: &mut SwiftFrame) {
+    let (t, t_table, ty, table) = if EXT {
+        (f.arg(2), f.arg(4), f.arg(1), f.arg(3))
+    } else {
+        (f.arg(1), f.arg(2), f.arg(3), f.arg(4))
+    };
     let r = default_next(f.self_, ty, table).and_then(|some| {
         if some {
             let e = call(unkeyed_decoding().witness(table, DECODE_ANY), f.self_, f.indirect, &[t, t, t_table, ty, table]).error;
@@ -1151,17 +1300,17 @@ pub fn define_conformances() {
     let p = decodable().descriptor;
     let init: crate::conformance::Witnesses = |_| vec![(1, crate::swift_entry_addr!(obuntu_codable_standard_init) as u64)];
     fn elements(ty: u64) -> bool {
-        let n = if descriptor_of(ty) == stdlib_types().t_dict.desc as u64 { 2 } else { 1 };
-        (0..n).all(|i| conforms(generic_arg(ty, i), decodable().descriptor) != 0)
+        let n = if is_dict_desc(descriptor_of(ty)) { 2 } else { 1 };
+        (0..n).all(|i| conforms(generic_arg(ty, i), decodable().current_descriptor()) != 0)
     }
     fn wrapped(ty: u64) -> bool {
-        conforms(metadata::optional_elem_meta(ty as *const c_void) as u64, decodable().descriptor) != 0
+        conforms(metadata::optional_elem_meta(ty as *const c_void) as u64, decodable().current_descriptor()) != 0
     }
     for n in 0..PRIMS.len() {
         crate::conformance::define(descriptor_of(prim_type(n)), p, None, init);
     }
-    for d in [st.t_array.desc, st.t_set.desc, st.t_dict.desc] {
-        crate::conformance::define(d as u64, p, Some(elements), init);
+    for d in [st.t_array.desc as u64, crate::array_ext::contiguous_array_desc() as u64, st.t_set.desc as u64, st.t_dict.desc as u64] {
+        crate::conformance::define(d, p, Some(elements), init);
     }
     crate::conformance::define(st.t_optional.desc as u64, p, Some(wrapped), init);
     for name in protocols::FOUNDATION {
@@ -1202,8 +1351,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     add(format!("{keyed}06nestedC07keyedBy6forKeyAByqd__Gqd__m_xtKs06CodingH0Rd__lF"), crate::swift_entry_addr!(obuntu_codable_keyed_nested));
     add(format!("{keyed}013nestedUnkeyedC06forKeys0ebC0_px_tKF"), crate::swift_entry_addr!(obuntu_codable_keyed_nested_unkeyed));
     add(format!("{keyed}12superDecoder6forKeys0E0_px_tKF"), crate::swift_entry_addr!(obuntu_codable_keyed_super));
-    add("_$ss30KeyedDecodingContainerProtocolPsE15decodeIfPresent_6forKeyqd__Sgqd__m_0I0QztKSeRd__lF".into(), crate::swift_entry_addr!(obuntu_codable_default_keyed_any_if_present));
-    add("_$ss24UnkeyedDecodingContainerPsE15decodeIfPresentyqd__Sgqd__mKSeRd__lF".into(), crate::swift_entry_addr!(obuntu_codable_default_unkeyed_any_if_present));
+    add("_$ss30KeyedDecodingContainerProtocolPsE15decodeIfPresent_6forKeyqd__Sgqd__m_0I0QztKSeRd__lF".into(), crate::swift_entry_addr!(obuntu_codable_default_keyed_any_if_present_ext));
+    add("_$ss24UnkeyedDecodingContainerPsE15decodeIfPresentyqd__Sgqd__mKSeRd__lF".into(), crate::swift_entry_addr!(obuntu_codable_default_unkeyed_any_if_present_ext));
     add("_$sSqsSeRzlE4fromxSgs7Decoder_p_tKcfC".into(), crate::swift_entry_addr!(obuntu_codable_optional_init));
     let p = decodable().descriptor;
     for (t, _) in PRIMS {
@@ -1219,9 +1368,16 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     let st = stdlib_types();
     let conformance = |d: u64| crate::conformance::define(d, p, None, |_| Vec::new()) as usize;
     add("_$sSayxGSesSeRzlMc".into(), conformance(st.t_array.desc as u64));
+    add("_$ss15ContiguousArrayVyxGSesSeRzlMc".into(), conformance(crate::array_ext::contiguous_array_desc() as u64));
     add("_$sShyxGSesSeRzrlMc".into(), conformance(st.t_set.desc as u64));
     add("_$sSDyxq_GSesSeRzSeR_rlMc".into(), conformance(st.t_dict.desc as u64));
     add("_$sxSgSesSeRzlMc".into(), conformance(st.t_optional.desc as u64));
+    if let Some(dec_ty) = metadata::lookup_known_mangled_type("So9NSDecimala") {
+        crate::conformance::define(descriptor_of(dec_ty as u64), p, None, |_| vec![(1, crate::swift_entry_addr!(obuntu_codable_standard_init) as u64)]);
+    }
+    let _ = crate::conformance::define_for_c_type("Decimal", p, |_| vec![(1, crate::swift_entry_addr!(obuntu_codable_standard_init) as u64)]);
+    let dec_c = crate::conformance::define_for_c_type("NSDecimal", p, |_| vec![(1, crate::swift_entry_addr!(obuntu_codable_standard_init) as u64)]);
+    add("_$sSo9NSDecimalaSe10FoundationMc".into(), dec_c as usize);
 }
 
 // --- Entry points ---
@@ -1371,6 +1527,12 @@ crate::swift_entry!(obuntu_codable_keyed_any_if_present, keyed_any_if_present);
 crate::swift_entry!(obuntu_codable_keyed_nested, keyed_nested);
 crate::swift_entry!(obuntu_codable_keyed_nested_unkeyed, keyed_nested_unkeyed);
 crate::swift_entry!(obuntu_codable_keyed_super, keyed_super);
-crate::swift_entry!(obuntu_codable_default_keyed_any_if_present, default_keyed_any_if_present);
-crate::swift_entry!(obuntu_codable_default_unkeyed_any_if_present, default_unkeyed_any_if_present);
+crate::swift_entry!(obuntu_codable_proto_keyed_any, proto_keyed_any);
+crate::swift_entry!(obuntu_codable_proto_keyed_any_if_present, proto_keyed_any_if_present);
+crate::swift_entry!(obuntu_codable_proto_keyed_nested, proto_keyed_nested);
+crate::swift_entry!(obuntu_codable_proto_keyed_super_default, proto_keyed_super_default);
+crate::swift_entry!(obuntu_codable_default_keyed_any_if_present, default_keyed_any_if_present::<false>);
+crate::swift_entry!(obuntu_codable_default_keyed_any_if_present_ext, default_keyed_any_if_present::<true>);
+crate::swift_entry!(obuntu_codable_default_unkeyed_any_if_present, default_unkeyed_any_if_present::<false>);
+crate::swift_entry!(obuntu_codable_default_unkeyed_any_if_present_ext, default_unkeyed_any_if_present::<true>);
 crate::swift_entry!(obuntu_codable_no_wide, no_wide_integers);

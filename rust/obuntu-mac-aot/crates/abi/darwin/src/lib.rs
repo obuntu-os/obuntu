@@ -1,18 +1,39 @@
 //! Thin Darwin/XNU kernel & `libSystem.B.dylib` ABI library for Obuntu Mac AOT.
 
 pub mod apple_events;
+pub mod bridging;
 pub mod cf;
 pub mod cf_extra;
 pub mod cf_fd;
 pub mod dir_sig;
+pub mod block_calls;
+pub mod commpage;
+mod mach_threads;
+pub mod compression;
+pub mod copyfile;
+pub mod counted;
+pub mod fenv;
+pub mod threads;
+pub mod message_port;
+pub mod oslog;
+pub mod pcsc;
+pub mod power;
+pub mod programs;
+mod terminals;
+pub mod fs_events;
+pub mod notify;
+pub mod signals;
+pub mod xpc;
 pub mod gs_tls;
 pub mod guest_call;
 pub mod io_ax;
 pub mod kqueue;
+pub mod libc_differs;
 pub mod libc_extra;
 pub mod sigset_jmp;
 pub mod dispatch_io;
 pub mod pwd;
+pub mod queues;
 pub mod network_path;
 pub mod exception_ports;
 pub mod task_ports;
@@ -25,7 +46,9 @@ pub mod os_identity;
 pub mod posix;
 pub mod pthread_sync;
 pub mod resolv;
+pub mod cf_mach_port;
 pub mod runloop;
+pub(crate) mod runloop_items;
 pub mod socket;
 pub mod stdio;
 pub mod stdio_ext;
@@ -34,6 +57,7 @@ pub mod sysconfig;
 pub mod sysctl;
 pub mod sysctl_db;
 pub mod sysctl_route;
+pub mod work_blocks;
 pub mod xnu_syscall;
 
 use std::collections::HashMap;
@@ -65,7 +89,6 @@ extern "C" {
     fn close(fd: c_int) -> c_int;
     fn usleep(usec: u32) -> c_int;
     fn clock_gettime(clk_id: c_int, tp: *mut c_void) -> c_int;
-    fn pthread_self() -> usize;
     fn pthread_mutex_init(m: *mut c_void, a: *const c_void) -> c_int;
     fn pthread_mutex_lock(m: *mut c_void) -> c_int;
     fn pthread_mutex_unlock(m: *mut c_void) -> c_int;
@@ -73,6 +96,11 @@ extern "C" {
     fn __errno_location() -> *mut c_int;
     fn exit(code: c_int) -> !;
     fn abort() -> !;
+}
+
+/// Where this thread's error number is, in a Mac's numbers.
+pub fn error_number() -> *mut c_int {
+    darwin_error()
 }
 
 extern "C" fn darwin_error() -> *mut c_int {
@@ -137,7 +165,6 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_close", posix::darwin_close as *const () as usize),
         ("_usleep", usleep as *const () as usize),
         ("_clock_gettime", darwin_clock_gettime as *const () as usize),
-        ("_pthread_self", pthread_self as *const () as usize),
         ("_pthread_mutex_init", pthread_mutex_init as *const () as usize),
         ("_pthread_mutex_lock", pthread_mutex_lock as *const () as usize),
         ("_pthread_mutex_unlock", pthread_mutex_unlock as *const () as usize),
@@ -173,6 +200,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_mach_port_deallocate", mach_ipc::mach_port_deallocate as *const () as usize),
         ("_mach_msg", mach_ipc::mach_msg as *const () as usize),
         ("_mach_timebase_info", mach_ipc::mach_timebase_info as *const () as usize),
+        ("_mach_wait_until", mach_ipc::mach_wait_until as *const () as usize),
         ("_mach_absolute_time", mach_ipc::mach_absolute_time as *const () as usize),
         ("_mach_continuous_time", mach_ipc::mach_absolute_time as *const () as usize),
         ("_mach_approximate_time", mach_ipc::mach_absolute_time as *const () as usize),
@@ -185,6 +213,9 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_os_unfair_lock_lock", sync::os_unfair_lock_lock as *const () as usize),
         ("_os_unfair_lock_trylock", sync::os_unfair_lock_trylock as *const () as usize),
         ("_os_unfair_lock_unlock", sync::os_unfair_lock_unlock as *const () as usize),
+        ("_os_unfair_recursive_lock_lock_with_options", sync::os_unfair_recursive_lock_lock_with_options as *const () as usize),
+        ("_os_unfair_recursive_lock_unlock", sync::os_unfair_recursive_lock_unlock as *const () as usize),
+        ("_dispatch_main", sync::dispatch_main as *const () as usize),
         // Darwin libc++ C++20 64-bit atomic wait/notify (`__cxx_atomic_contention_t = long long`)
         ("__ZNSt3__129__libcpp_atomic_monitorEPVKv", sync::libcpp_atomic_monitor as *const () as usize),
         ("__ZNSt3__120__libcpp_atomic_waitEPVKvx", sync::libcpp_atomic_wait as *const () as usize),
@@ -198,18 +229,14 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     for &(k, v) in entries {
         syms.insert(k, v);
     }
-    let extra: [(&'static str, usize); 22] = [
+    let extra: [(&'static str, usize); 18] = [
         ("___ulock_wait", sync::ulock_wait as *const () as usize),
+        ("___ulock_wait2", sync::ulock_wait2 as *const () as usize),
         ("___ulock_wake", sync::ulock_wake as *const () as usize),
         ("_dispatch_once_f", sync::dispatch_once_f as *const () as usize),
         ("_dispatch_semaphore_create", sync::dispatch_semaphore_create as *const () as usize),
         ("_dispatch_semaphore_signal", sync::dispatch_semaphore_signal as *const () as usize),
         ("_dispatch_semaphore_wait", sync::dispatch_semaphore_wait as *const () as usize),
-        ("_dispatch_get_main_queue", sync::dispatch_get_main_queue as *const () as usize),
-        ("_dispatch_get_global_queue", sync::dispatch_get_global_queue as *const () as usize),
-        ("_dispatch_queue_create", sync::dispatch_queue_create as *const () as usize),
-        ("_dispatch_sync_f", sync::dispatch_sync_f as *const () as usize),
-        ("_dispatch_async_f", sync::dispatch_async_f as *const () as usize),
         ("_sysctlbyname", sysctl::darwin_sysctlbyname as *const () as usize),
         ("_CFAllocatorGetDefault", sysctl::cf_allocator_get_default as *const () as usize),
         ("_CFStringCreateWithCString", sysctl::cf_string_create_with_cstr as *const () as usize),
@@ -256,6 +283,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_strtoull_l", locale::darwin_strtoull_l as *const () as usize);
     syms.insert("_mbtowc_l", locale::darwin_mbtowc_l as *const () as usize);
     syms.insert("_wctomb_l", locale::darwin_wctomb_l as *const () as usize);
+    syms.insert("_mbrlen_l", locale::darwin_mbrlen_l as *const () as usize);
     syms.insert("_mbrtowc_l", locale::darwin_mbrtowc_l as *const () as usize);
     syms.insert("_wcrtomb_l", locale::darwin_wcrtomb_l as *const () as usize);
     syms.insert("_mbsrtowcs_l", locale::darwin_mbsrtowcs_l as *const () as usize);
@@ -264,6 +292,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_wcsnrtombs_l", locale::darwin_wcsnrtombs_l as *const () as usize);
     syms.insert("_btowc_l", locale::darwin_btowc_l as *const () as usize);
     syms.insert("_wctob_l", locale::darwin_wctob_l as *const () as usize);
+    syms.insert("____mb_cur_max_l", locale::darwin_mb_cur_max_l as *const () as usize);
     syms.insert("___mb_cur_max_l", locale::darwin_mb_cur_max_l as *const () as usize);
     syms.insert("_vsnprintf_l", locale::darwin_vsnprintf_l as *const () as usize);
     syms.insert("_vsscanf_l", locale::darwin_vsscanf_l as *const () as usize);
@@ -298,10 +327,11 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_dispatch_set_context", sync::dispatch_set_context as *const () as usize);
     syms.insert("_dispatch_get_context", sync::dispatch_get_context as *const () as usize);
     syms.insert("_dispatch_set_finalizer_f", sync::dispatch_set_finalizer_f as *const () as usize);
-    syms.insert("_dispatch_queue_create_with_target$V2", sync::dispatch_queue_create_with_target as *const () as usize);
-    syms.insert("_dispatch_queue_create_with_target", sync::dispatch_queue_create_with_target as *const () as usize);
-    syms.insert("_dispatch_queue_get_label", sync::dispatch_queue_get_label as *const () as usize);
-    syms.insert("_dispatch_block_create", sync::dispatch_block_create as *const () as usize);
+    queues::register(syms);
+    work_blocks::register(syms);
+    syms.insert("_dispatch_data_create_concat", sync::dispatch_data_create_concat as *const () as usize);
+    syms.insert("_dispatch_data_create_subrange", sync::dispatch_data_create_subrange as *const () as usize);
+    syms.insert("_dispatch_data_copy_region", sync::dispatch_data_copy_region as *const () as usize);
     syms.insert("_dispatch_data_create", sync::dispatch_data_create as *const () as usize);
     dispatch_io::register_symbols(syms);
     syms.insert("_dispatch_data_get_size", sync::dispatch_data_get_size as *const () as usize);
@@ -310,9 +340,6 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("__dispatch_data_empty", (&sync::DISPATCH_DATA_EMPTY as *const sync::DispatchData) as usize);
     syms.insert("__dispatch_data_destructor_free", (&sync::DISPATCH_DATA_DESTRUCTOR_FREE as *const u64) as usize);
     syms.insert("__dispatch_data_destructor_munmap", (&sync::DISPATCH_DATA_DESTRUCTOR_MUNMAP as *const u64) as usize);
-    syms.insert("_dispatch_barrier_sync_f", sync::dispatch_barrier_sync_f as *const () as usize);
-    syms.insert("_dispatch_barrier_async_f", sync::dispatch_barrier_async_f as *const () as usize);
-    syms.insert("_dispatch_apply_f", sync::dispatch_apply_f as *const () as usize);
     syms.insert("_dispatch_source_create", sync::dispatch_source_create as *const () as usize);
     syms.insert("_dispatch_source_set_timer", sync::dispatch_source_set_timer as *const () as usize);
     syms.insert("_dispatch_source_set_event_handler_f", sync::dispatch_source_set_event_handler_f as *const () as usize);
@@ -320,6 +347,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_dispatch_suspend", sync::dispatch_suspend as *const () as usize);
     syms.insert("_dispatch_source_cancel", sync::dispatch_source_cancel as *const () as usize);
     syms.insert("_os_log_create", sync::os_log_create as *const () as usize);
+    syms.insert("__os_log_create", sync::os_log_create_for as *const () as usize);
+    syms.insert("__os_log_disabled", sync::os_log_disabled());
     syms.insert("_os_log_type_enabled", sync::os_log_type_enabled as *const () as usize);
     syms.insert("_rewind", stdio::darwin_rewind as *const () as usize);
     syms.insert("_kevent64", kqueue::darwin_kevent64 as *const () as usize);
@@ -333,18 +362,31 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     resolv::register_resolv_symbols(syms);
     gs_tls::register_gs_tls_symbols(syms);
     io_ax::register_io_ax_symbols(syms);
+    pcsc::register(syms);
+    power::register(syms);
+    programs::register(syms);
+    terminals::register(syms);
+    fs_events::register(syms);
+    copyfile::register(syms);
+    message_port::register(syms);
+    threads::register(syms);
+    fenv::register(syms);
     sysconfig::register_sysconfig_symbols(syms);
     cf_fd::register_cf_fd_symbols(syms);
     locale::register_locale_symbols(syms);
     apple_events::register_apple_events_symbols(syms);
     libkern_atomic::register(syms);
     libc_extra::register(syms);
+    copyfile::register(syms);
+    mach_threads::register(syms);
     sigset_jmp::register(syms);
     pwd::register(syms);
     network_path::register(syms);
     exception_ports::register(syms);
     task_ports::register(syms);
     stdio_ext::register(syms);
+    // Last, as the lists before have some of them as Linux does them.
+    libc_differs::register(syms);
 }
 
 #[cfg(test)]
@@ -424,7 +466,7 @@ mod tests {
             "_CFDictionaryApplyFunction", "_CFArrayApplyFunction",
             "_CFEqual", "_CFAbsoluteTimeGetCurrent",
             "_CFAllocatorAllocate", "_CFAllocatorDeallocate", "_CFAutorelease",
-            "_CFCopyDescription", "_CFLocaleCopyCurrent",
+            "_CFCopyDescription",
             "_CFURLCopyFileSystemPath", "_CFURLCopyResourcePropertyForKey",
             "_CFBundleCopyInfoDictionaryInDirectory", "_CFBundleCopyExecutableArchitecturesForURL",
             "_CFErrorGetCode", "_CFErrorCopyDescription",
@@ -543,20 +585,20 @@ mod tests {
 
         // Round-trip sigaction on SIGUSR1 (Darwin 30 -> Linux 10)
         let mut orig = dir_sig::DarwinSigaction::default();
-        assert_eq!(dir_sig::darwin_sigaction(30, std::ptr::null(), &mut orig), 0);
+        assert_eq!(signals::darwin_sigaction(30, std::ptr::null(), &mut orig), 0);
         let new_act = dir_sig::DarwinSigaction {
             sa_handler: 1, // SIG_IGN
             sa_mask: 1u32 << (31 - 1), // Darwin SIGUSR2
             sa_flags: 0x0002, // Darwin SA_RESTART
         };
-        assert_eq!(dir_sig::darwin_sigaction(30, &new_act, std::ptr::null_mut()), 0);
+        assert_eq!(signals::darwin_sigaction(30, &new_act, std::ptr::null_mut()), 0);
         let mut queried = dir_sig::DarwinSigaction::default();
-        assert_eq!(dir_sig::darwin_sigaction(30, std::ptr::null(), &mut queried), 0);
+        assert_eq!(signals::darwin_sigaction(30, std::ptr::null(), &mut queried), 0);
         assert_eq!(queried.sa_handler, 1);
         assert_ne!(queried.sa_mask & (1u32 << (31 - 1)), 0);
         assert_ne!(queried.sa_flags & 0x0002, 0);
         // Restore original disposition
-        assert_eq!(dir_sig::darwin_sigaction(30, &orig, std::ptr::null_mut()), 0);
+        assert_eq!(signals::darwin_sigaction(30, &orig, std::ptr::null_mut()), 0);
     }
 
     #[test]
@@ -668,13 +710,30 @@ mod tests {
         cf_extra::cf_allocator_deallocate(cf_extra::K_CF_ALLOCATOR_DEFAULT.0, p);
         assert!(cf_extra::cf_allocator_allocate(cf_extra::K_CF_ALLOCATOR_NULL.0, 64, 0).is_null());
 
-        let loc = cf_extra::cf_locale_copy_current();
-        assert!(!loc.is_null());
-        assert_eq!(cf_extra::cf_autorelease(loc), loc);
-        let desc = cf_extra::cf_copy_description(loc);
-        assert!(sysctl::cf_string_get_length(desc) > 0);
-        sysctl::cf_release(desc);
-        sysctl::cf_release(loc);
+        // An app's own allocator does the work itself, and is told when it is let go.
+        extern "C" fn give(size: isize, _hint: usize, info: *mut u64) -> *mut c_void {
+            unsafe { *info += size as u64 };
+            unsafe { malloc(size as usize) }
+        }
+        extern "C" fn take(p: *mut c_void, info: *mut u64) {
+            unsafe {
+                *info += 1000;
+                mach_sys::darwin_free(p);
+            }
+        }
+        extern "C" fn end(info: *mut u64) {
+            unsafe { *info += 1_000_000 };
+        }
+        let mut count = 0u64;
+        let context = [0, &raw mut count as usize, 0, end as *const () as usize, 0, give as *const () as usize, 0, take as *const () as usize, 0];
+        let own = cf_extra::cf_allocator_create(std::ptr::null(), &context);
+        let p = cf_extra::cf_allocator_allocate(own, 7, 0);
+        unsafe { *(p as *mut [u8; 3]) = *b"ab\0" };
+        let s = cf_fd::cf_string_create_with_cstr_nocopy(std::ptr::null(), p.cast(), 0x0800_0100, own);
+        assert_eq!((cf_extra::cf_string_to_rust(s).as_deref(), count), (Some("ab"), 1007));
+        sysctl::cf_release(s);
+        sysctl::cf_release(own);
+        assert_eq!(unsafe { std::ptr::read_volatile(&count) }, 1_001_007);
 
         // CFURL, CFBundle Info.plist, Mach-O universal architecture inspection, and CFError
         let bundle_dir = std::env::temp_dir().join(format!("obuntu_cf_bundle_{}.app", std::process::id()));
@@ -827,8 +886,7 @@ mod tests {
             "_CFDictionaryGetValueIfPresent", "_CFHash", "_CFNumberIsFloatType", "_CFErrorGetDomain", "_CFErrorGetTypeID",
             "_CFPreferencesGetAppBooleanValue",
             "_CFSetCreate", "_CFSetCreateMutable", "_CFSetAddValue", "_CFSetGetCount", "_CFSetGetValues", "_CFSetContainsValue",
-            "_CFNetworkCopySystemProxySettings", "_CFNetworkCopyProxiesForURL", "_CFNetworkExecuteProxyAutoConfigurationURL",
-            "_CFReadStreamCopyProperty", "_CFReadStreamSetProperty", "_CFStreamCreatePairWithSocketToHost",
+            
             // 2. Darwin / Mach / GCD
             "_dispatch_data_create", "_dispatch_data_get_size", "_dispatch_data_create_map", "_dispatch_data_apply",
             "_dispatch_queue_create_with_target$V2", "_dispatch_queue_get_label", "_dispatch_block_create",
@@ -840,11 +898,7 @@ mod tests {
             "_thread_get_exception_ports", "_thread_set_exception_ports", "_thread_terminate",
             "_vm_read_overwrite", "_mach_vm_read_overwrite",
             // 3. IOKit / SystemConfiguration / Accessibility / FSEvents
-            "_IOAllowPowerChange", "_IOBSDNameMatching", "_IOConnectCallStructMethod", "_IOConnectCallScalarMethod",
-            "_IOHIDManagerCreate", "_IOHIDManagerOpen", "_IOHIDManagerClose", "_IOHIDManagerScheduleWithRunLoop",
-            "_IOHIDManagerSetDeviceMatching", "_IOHIDManagerRegisterDeviceMatchingCallback",
-            "_IOHIDDeviceOpen", "_IOHIDDeviceClose", "_IOHIDDeviceGetProperty", "_IOHIDDeviceCopyMatchingElements",
-            "_IOHIDDeviceGetReport", "_IOHIDDeviceGetService", "_IOHIDDeviceRegisterInputReportCallback",
+            "_IOAllowPowerChange", 
             "_IOPMCopyAssertionsByProcess", "_SCDynamicStoreCopyConsoleUser",
             "_AXUIElementCreateApplication", "_AXUIElementCreateSystemWide", "_AXUIElementCopyAttributeValue",
             "_AXUIElementCopyParameterizedAttributeValue", "_AXUIElementCopyElementAtPosition",
@@ -956,30 +1010,6 @@ mod tests {
         sysctl::cf_release(k1);
         sysctl::cf_release(k1_dup);
         sysctl::cf_release(missing_k);
-
-        // CFNetwork & CFStream
-        let proxies = cf_extra::cf_network_copy_system_proxy_settings();
-        assert_eq!(cf::cf_dict_get_count(proxies), 0);
-        sysctl::cf_release(proxies);
-        let proxy_arr = cf_extra::cf_network_copy_proxies_for_url(std::ptr::null(), std::ptr::null());
-        assert_eq!(cf::cf_array_get_count(proxy_arr), 0);
-        sysctl::cf_release(proxy_arr);
-        let pac_src = cf_extra::cf_network_execute_pac_url(std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null());
-        assert!(!pac_src.is_null());
-
-        let host_c = CString::new("localhost").unwrap();
-        let host_cf = sysctl::cf_string_create_with_cstr(std::ptr::null(), host_c.as_ptr(), 0x0800_0100);
-        let mut rstream = std::ptr::null_mut();
-        let mut wstream = std::ptr::null_mut();
-        cf_extra::cf_stream_create_pair_with_socket_to_host(std::ptr::null(), host_cf, 443, &mut rstream, &mut wstream);
-        assert!(!rstream.is_null() && !wstream.is_null());
-        assert!(cf_extra::cf_read_stream_set_property(rstream, host_cf, cf::K_CF_BOOLEAN_TRUE.0));
-        let got_prop = cf_extra::cf_read_stream_copy_property(rstream, host_cf);
-        assert!(cf::cf_boolean_get_value(got_prop));
-        sysctl::cf_release(got_prop);
-        sysctl::cf_release(rstream);
-        sysctl::cf_release(wstream);
-        sysctl::cf_release(host_cf);
     }
 
     #[test]
@@ -1065,7 +1095,7 @@ mod tests {
         assert!(!ov.is_null());
         assert_eq!(pthread_sync::darwin_pthread_override_qos_class_end_np(ov), 0);
 
-        let self_pt = unsafe { pthread_self() } as *mut c_void;
+        let self_pt = threads::current() as *mut c_void;
         let mthread = mach_sys::darwin_pthread_mach_thread_np(self_pt);
         assert_eq!(mach_sys::darwin_pthread_from_mach_thread_np(mthread), self_pt);
 
@@ -1100,16 +1130,6 @@ mod tests {
         assert_eq!(dst_bytes, src_bytes);
 
         // IOKit / SystemConfiguration / Accessibility / FSEvents
-        let bsd_name = CString::new("disk0").unwrap();
-        let bsd_dict = io_ax::io_bsd_name_matching(0, 0, bsd_name.as_ptr());
-        assert_eq!(cf::cf_dict_get_count(bsd_dict), 1);
-        sysctl::cf_release(bsd_dict);
-
-        let hid = io_ax::io_hid_manager_create(std::ptr::null(), 0);
-        assert_eq!(io_ax::io_hid_manager_open(hid, 0), 0);
-        assert_eq!(io_ax::io_hid_manager_close(hid, 0), 0);
-        sysctl::cf_release(hid);
-
         let mut assertions = std::ptr::null_mut();
         assert_eq!(io_ax::io_pm_copy_assertions_by_process(&mut assertions), 0);
         assert!(!assertions.is_null());
@@ -1144,13 +1164,6 @@ mod tests {
         assert!(!io_ax::ax_value_get_value(ax_val, 1, rect_out.as_mut_ptr() as *mut c_void));
         sysctl::cf_release(ax_val);
 
-        let fsev = io_ax::fs_event_stream_create(std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), 0, 0.1, 0);
-        assert!(io_ax::fs_event_stream_start(fsev));
-        io_ax::fs_event_stream_flush_sync(fsev);
-        io_ax::fs_event_stream_stop(fsev);
-        io_ax::fs_event_stream_invalidate(fsev);
-        assert!(!io_ax::fs_event_stream_start(fsev));
-        io_ax::fs_event_stream_release(fsev);
     }
 
     #[test]
@@ -1206,7 +1219,7 @@ mod tests {
             desc: &DESC as *const TestDesc,
             payload: 0x1234_5678,
         };
-        let heap1 = sync::dispatch_block_create(0, &mut stack_blk as *mut TestStackBlock as *mut c_void);
+        let heap1 = sync::block_copy(&mut stack_blk as *mut TestStackBlock as *mut c_void);
         assert_ne!(heap1, &mut stack_blk as *mut TestStackBlock as *mut c_void);
         assert_eq!(COPY_CALLS.load(Ordering::SeqCst), 1);
         let flags1 = unsafe { (&*((heap1 as *const u8).add(8) as *const AtomicI32)).load(Ordering::SeqCst) };
@@ -1214,7 +1227,7 @@ mod tests {
         assert_eq!(flags1 & 0xfffe, 2, "initial heap refcount must be 2 (1 ref)");
 
         // Second copy of ALREADY heap block MUST return same pointer & bump refcount to 4 without copy_helper!
-        let heap2 = sync::dispatch_block_create(0, heap1);
+        let heap2 = sync::block_copy(heap1);
         assert_eq!(heap2, heap1);
         assert_eq!(COPY_CALLS.load(Ordering::SeqCst), 1);
         let flags2 = unsafe { (&*((heap1 as *const u8).add(8) as *const AtomicI32)).load(Ordering::SeqCst) };
@@ -1223,7 +1236,7 @@ mod tests {
         // Dispatch async onto serial queue: dispatch_async_block copies (rc -> 6), runs, releases (rc -> 4)
         let qname = CString::new("com.obuntu.fifo.test").unwrap();
         let sq = sync::dispatch_queue_create(qname.as_ptr(), std::ptr::null()); // serial!
-        mach_sys::dispatch_async_block(sq, heap1);
+        work_blocks::dispatch_async(sq, heap1);
         // Wait for block to run via serial barrier sync
         extern "C" fn noop(_ctx: *mut c_void) {}
         sync::dispatch_sync_f(sq, std::ptr::null_mut(), noop);
@@ -2257,85 +2270,6 @@ mod tests {
         assert_eq!(mach_sys::darwin_swtch(), 0);
         cf_extra::cs_check_fix_disable();
 
-        // 2. Dawn PhysicalDeviceMTL.mm IOKit GPU PCI discovery flow
-        let matching = cf_extra::io_reg_entry_id_matching(0x1000_0001);
-        assert!(!matching.is_null());
-        let svc = cf_extra::io_service_get_matching_service(0, matching);
-        assert_ne!(svc, 0);
-
-        let plane = CString::new("IOService").unwrap();
-        let k_vendor = cf_extra::new_cf_string_from_str("vendor-id");
-        let k_device = cf_extra::new_cf_string_from_str("device-id");
-        let k_class = cf_extra::new_cf_string_from_str("class-code");
-        let k_model = cf_extra::new_cf_string_from_str("model");
-        let k_ioclass = cf_extra::new_cf_string_from_str("IOClass");
-
-        let v_data = cf_extra::io_reg_entry_search_cf_prop(svc, plane.as_ptr(), k_vendor, std::ptr::null(), 3);
-        let d_data = cf_extra::io_reg_entry_search_cf_prop(svc, plane.as_ptr(), k_device, std::ptr::null(), 3);
-        let c_data = cf_extra::io_reg_entry_create_cf_prop(svc, k_class, std::ptr::null(), 0);
-        let m_data = cf_extra::io_reg_entry_create_cf_prop(svc, k_model, std::ptr::null(), 0);
-        let ioclass_str = cf_extra::io_reg_entry_create_cf_prop(svc, k_ioclass, std::ptr::null(), 0);
-
-        assert_eq!(sysctl::cf_data_get_length(v_data), 4);
-        assert_eq!(sysctl::cf_data_get_length(d_data), 4);
-        assert_eq!(sysctl::cf_data_get_length(c_data), 4);
-        assert!(sysctl::cf_data_get_length(m_data) > 1);
-        let vid = u32::from_le_bytes(unsafe {
-            *(sysctl::cf_data_get_byte_ptr(v_data) as *const [u8; 4])
-        });
-        let did = u32::from_le_bytes(unsafe {
-            *(sysctl::cf_data_get_byte_ptr(d_data) as *const [u8; 4])
-        });
-        let cls = u32::from_le_bytes(unsafe {
-            *(sysctl::cf_data_get_byte_ptr(c_data) as *const [u8; 4])
-        });
-        assert!(vid == 0x1002 || vid == 0x8086, "IOKit vendor-id must be Metal-accepted (0x1002/0x8086), got 0x{vid:x}");
-        assert_ne!(did, 0);
-        assert_eq!(cls >> 16, 0x03);
-        assert_eq!(cf_extra::cf_string_to_rust(ioclass_str).as_deref(), Some("IOPCIDevice"));
-
-        // Parent entry walk succeeds once then terminates cleanly with KERN_FAILURE (5)
-        let mut parent = 0u32;
-        assert_eq!(cf_extra::io_reg_entry_get_parent_entry(svc, plane.as_ptr(), &mut parent), 0);
-        assert_ne!(parent, 0);
-        let mut grandparent = 99u32;
-        assert_ne!(cf_extra::io_reg_entry_get_parent_entry(parent, plane.as_ptr(), &mut grandparent), 0);
-        assert_eq!(grandparent, 0);
-
-        // IOServiceGetMatchingServices + IOIteratorNext yields svc once then 0
-        let smatch = cf_extra::io_service_matching(CString::new("IOPCIDevice").unwrap().as_ptr());
-        let mut iter = 0u32;
-        assert_eq!(cf_extra::io_service_get_matching_services(0, smatch, &mut iter), 0);
-        assert_ne!(iter, 0);
-        assert_eq!(cf_extra::io_iterator_next(iter), svc);
-        assert_eq!(cf_extra::io_iterator_next(iter), 0);
-        assert_eq!(cf_extra::io_object_release(iter), 0);
-
-        // IORegistryEntryGetRegistryEntryID & IOCreatePlugInInterfaceForService
-        assert!(syms.contains_key("_IORegistryEntryGetRegistryEntryID"));
-        assert!(syms.contains_key("_IOCreatePlugInInterfaceForService"));
-        assert!(syms.contains_key("_IOObjectRetain"));
-        assert!(syms.contains_key("_IOObjectConformsTo"));
-        let mut reg_id = 0u64;
-        assert_eq!(cf_extra::io_registry_entry_get_registry_entry_id(svc, &mut reg_id), 0);
-        assert_eq!(reg_id, 0x1000_0001);
-        assert_eq!(cf_extra::io_registry_entry_get_registry_entry_id(0, &mut reg_id), 5);
-        assert_eq!(cf_extra::io_registry_entry_get_registry_entry_id(svc, std::ptr::null_mut()), 5);
-        let mut iface: *mut c_void = 0xdead as *mut c_void;
-        let mut score = 42i32;
-        assert_eq!(
-            cf_extra::io_create_plugin_interface_for_service(
-                svc,
-                std::ptr::null(),
-                std::ptr::null(),
-                &mut iface,
-                &mut score,
-            ),
-            5
-        );
-        assert!(iface.is_null());
-        assert_eq!(score, 0);
-
         // fdopendir$INODE64 + dirfd + readdir_r$INODE64 + rewinddir
         for dsym in ["_fdopendir$INODE64", "_dirfd", "_readdir_r$INODE64", "_rewinddir"] {
             assert!(syms.contains_key(dsym), "missing symbol {dsym}");
@@ -2374,10 +2308,6 @@ mod tests {
         assert!(!dir_sig::darwin_readdir(dp).is_null());
         assert_eq!(dir_sig::darwin_closedir(dp), 0);
         let _ = std::fs::remove_dir_all(&dtmp);
-
-        for obj in [k_vendor, k_device, k_class, k_model, k_ioclass, v_data, d_data, c_data, m_data, ioclass_str] {
-            sysctl::cf_release(obj);
-        }
 
         // 3. fcntl(F_GETPATH = 50) populates real file path (never leaves stack garbage!)
         let tmp_path = std::env::temp_dir().join(format!("obuntu_fgetpath_{}.tmp", std::process::id()));
@@ -3074,7 +3004,10 @@ mod tests {
                 &ctx as *const SimpleCtx as *const c_void,
             );
             state.timer = tmr;
-            runloop::cf_runloop_add_timer(rl, tmr, custom_mode);
+            // In the app's own mode and that of its nested loops, as with common modes.
+            let common = cf_extra::K_CF_RUNLOOP_COMMON_MODES.0;
+            runloop::cf_runloop_add_common_mode(rl, custom_mode);
+            runloop::cf_runloop_add_timer(rl, tmr, common);
 
             let o_ee = runloop::cf_runloop_observer_create(
                 std::ptr::null(),
@@ -3100,13 +3033,13 @@ mod tests {
                 after_wait_obs as *const c_void,
                 &ctx as *const SimpleCtx as *const c_void,
             );
-            runloop::cf_runloop_add_observer(rl, o_ee, custom_mode);
-            runloop::cf_runloop_add_observer(rl, o_pw, custom_mode);
-            runloop::cf_runloop_add_observer(rl, o_aw, custom_mode);
+            runloop::cf_runloop_add_observer(rl, o_ee, common);
+            runloop::cf_runloop_add_observer(rl, o_pw, common);
+            runloop::cf_runloop_add_observer(rl, o_aw, common);
 
             // 1st & 2nd CFRunLoopRunInMode calls (just like MessagePumpNSRunLoop::DoRun!)
             let rc1 = runloop::cf_runloop_run_in_mode(custom_mode, 0.05, true);
-            assert_eq!(rc1, 4); // HandledSource (timer scheduled by PreWaitObserver fired after AfterWaiting!)
+            assert_eq!(rc1, 3); // A timer is no source, so it goes on until the time is up
             assert_eq!(state.timer_fires, 1);
             assert!(state.saw_custom_mode);
             assert!(state.stack.is_empty() && state.before_wait_levels.is_empty());
@@ -3125,10 +3058,10 @@ mod tests {
             assert!(state.stack.is_empty() && state.before_wait_levels.is_empty());
             assert_eq!(state.nesting_level, 0);
 
-            runloop::cf_runloop_remove_observer(rl, o_ee, custom_mode);
-            runloop::cf_runloop_remove_observer(rl, o_pw, custom_mode);
-            runloop::cf_runloop_remove_observer(rl, o_aw, custom_mode);
-            runloop::cf_runloop_remove_timer(rl, tmr, custom_mode);
+            runloop::cf_runloop_remove_observer(rl, o_ee, common);
+            runloop::cf_runloop_remove_observer(rl, o_pw, common);
+            runloop::cf_runloop_remove_observer(rl, o_aw, common);
+            runloop::cf_runloop_remove_timer(rl, tmr, common);
             sysctl::cf_release(custom_mode);
         })
         .join()
@@ -3325,7 +3258,7 @@ mod tests {
             desc: &VOID_DESC,
             hits_ptr: (&*async_hits as *const AtomicUsize) as usize,
         };
-        mach_sys::dispatch_async_block(
+        work_blocks::dispatch_async(
             sync::dispatch_get_main_queue(),
             &mut main_blk as *mut VoidBlock as *mut c_void,
         );
@@ -3533,5 +3466,94 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn cf_locale_components_mounted_volumes_and_proxies_work() {
+        // 1. CFLocaleCreateComponentsFromLocaleIdentifier / CopyPreferredLanguages
+        let k_lang = cf_extra::new_cf_string_from_str("kCFLocaleLanguageCodeKey");
+        let k_country = cf_extra::new_cf_string_from_str("kCFLocaleCountryCodeKey");
+        let id_zh = cf_extra::new_cf_string_from_str("zh-Hant-TW");
+        let comps = cf_extra::cf_locale_create_components(std::ptr::null(), id_zh);
+        let k_script = cf_extra::new_cf_string_from_str("kCFLocaleScriptCodeKey");
+        assert_eq!(cf_extra::cf_string_to_rust(cf::cf_dict_get_value(comps, k_lang)).as_deref(), Some("zh"));
+        assert_eq!(cf_extra::cf_string_to_rust(cf::cf_dict_get_value(comps, k_script)).as_deref(), Some("Hant"));
+        assert_eq!(cf_extra::cf_string_to_rust(cf::cf_dict_get_value(comps, k_country)).as_deref(), Some("TW"));
+        let langs = cf_extra::cf_locale_copy_preferred_langs();
+        assert!(cf::cf_array_get_count(langs) >= 1);
+        for p in [k_lang, k_country, id_zh, comps, k_script, langs] {
+            sysctl::cf_release(p);
+        }
+
+        // 2. CFURLEnumeratorCreateForMountedVolumes
+        let en = cf_extra::cf_url_enum_create(std::ptr::null(), std::ptr::null(), 0);
+        let mut vols = Vec::new();
+        loop {
+            let mut u = std::ptr::null_mut();
+            let rc = cf_extra::cf_url_enum_next(en, &mut u, std::ptr::null_mut());
+            if rc != 1 {
+                assert_eq!(rc, 2);
+                break;
+            }
+            assert!(!u.is_null());
+            let p = cf_extra::cf_url_copy_file_system_path(u, 0);
+            vols.push(cf_extra::cf_string_to_rust(p).unwrap_or_default());
+            sysctl::cf_release(p);
+            sysctl::cf_release(u);
+        }
+        assert!(vols.iter().any(|v| v == "/"), "mounted volumes missing /: {vols:?}");
+        sysctl::cf_release(en);
+
+        // 4. CFNetworkCopyProxiesForURL with explicit proxy settings & ExceptionsList
+        let settings = cf::cf_dict_create_mutable(
+            std::ptr::null(),
+            0,
+            cf_extra::k_cf_type_dict_key_callbacks_ptr(),
+            &cf_extra::K_CF_TYPE_DICT_VALUE_CALLBACKS as *const _ as *const c_void,
+        );
+        let one: i32 = 1;
+        let port: i32 = 8080;
+        let n_one = cf::cf_number_create(std::ptr::null(), 3, &one as *const i32 as *const c_void);
+        let n_port = cf::cf_number_create(std::ptr::null(), 3, &port as *const i32 as *const c_void);
+        let k_en = cf_extra::new_cf_string_from_str("HTTPEnable");
+        let k_pr = cf_extra::new_cf_string_from_str("HTTPProxy");
+        let k_po = cf_extra::new_cf_string_from_str("HTTPPort");
+        let k_ex = cf_extra::new_cf_string_from_str("ExceptionsList");
+        let v_pr = cf_extra::new_cf_string_from_str("proxy.corp");
+        let ex_arr = cf::cf_array_create_mutable(
+            std::ptr::null(),
+            0,
+            &cf_extra::K_CF_TYPE_ARRAY_CALLBACKS as *const _ as *const c_void,
+        );
+        let pat = cf_extra::new_cf_string_from_str("*.internal.local");
+        cf::cf_array_append_value(ex_arr, pat);
+        cf::cf_dict_set_value(settings, k_en, n_one);
+        cf::cf_dict_set_value(settings, k_pr, v_pr);
+        cf::cf_dict_set_value(settings, k_po, n_port);
+        cf::cf_dict_set_value(settings, k_ex, ex_arr);
+
+        let url_ext = cf_extra::new_cf_string_from_str("http://example.com/test");
+        let url_int = cf_extra::new_cf_string_from_str("http://api.internal.local/test");
+        let k_type = cf_extra::new_cf_string_from_str("kCFProxyTypeKey");
+        let k_host = cf_extra::new_cf_string_from_str("kCFProxyHostNameKey");
+        let k_pnum = cf_extra::new_cf_string_from_str("kCFProxyPortNumberKey");
+
+        let arr_ext = cf_extra::cf_network_copy_proxies_for_url(url_ext, settings);
+        assert_eq!(cf::cf_array_get_count(arr_ext), 1);
+        let d_ext = cf::cf_array_get_value_at_index(arr_ext, 0);
+        assert_eq!(cf_extra::cf_string_to_rust(cf::cf_dict_get_value(d_ext, k_type)).as_deref(), Some("kCFProxyTypeHTTP"));
+        assert_eq!(cf_extra::cf_string_to_rust(cf::cf_dict_get_value(d_ext, k_host)).as_deref(), Some("proxy.corp"));
+        let mut got_port: i32 = 0;
+        assert!(cf::cf_number_get_value(cf::cf_dict_get_value(d_ext, k_pnum), 3, &mut got_port as *mut i32 as *mut c_void));
+        assert_eq!(got_port, 8080);
+
+        let arr_int = cf_extra::cf_network_copy_proxies_for_url(url_int, settings);
+        assert_eq!(cf::cf_array_get_count(arr_int), 1);
+        let d_int = cf::cf_array_get_value_at_index(arr_int, 0);
+        assert_eq!(cf_extra::cf_string_to_rust(cf::cf_dict_get_value(d_int, k_type)).as_deref(), Some("kCFProxyTypeNone"));
+
+        for p in [settings, n_one, n_port, k_en, k_pr, k_po, k_ex, v_pr, ex_arr, pat, url_ext, url_int, k_type, k_host, k_pnum, arr_ext, arr_int] {
+            sysctl::cf_release(p);
+        }
     }
 }

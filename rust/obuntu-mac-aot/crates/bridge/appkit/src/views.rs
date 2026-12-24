@@ -595,6 +595,9 @@ pub(crate) fn attach_content_view_to_window(
     if old_view != 0 && old_view != new_view as usize {
         let old_sub = collect_view_subtree(old_view);
         for &v in &old_sub {
+            retain_objc(v);
+        }
+        for &v in &old_sub {
             objc_msgSend(v as *mut c_void, will_move_win, 0, 0, 0, 0);
         }
         {
@@ -613,6 +616,9 @@ pub(crate) fn attach_content_view_to_window(
         }
         for &v in &old_sub {
             objc_msgSend(v as *mut c_void, did_move_win, 0, 0, 0, 0);
+        }
+        for &v in old_sub.iter().rev() {
+            release_objc(v);
         }
     }
 
@@ -783,6 +789,7 @@ pub fn set_view_frame(view: *mut c_void, frame: CGRect) {
         if let Some(ref mut layer) = v.layer {
             layer.frame = CGRect::new(0.0, 0.0, frame.size.width, frame.size.height);
         }
+        v.needs_display |= resized;
         (old, resized, v.posts_frame_changed_notifications)
     };
     if !resized {
@@ -908,6 +915,12 @@ fn view_remove_from_superview_impl(child: *mut c_void) {
     crate::autolayout::detach(c_ptr);
     let old_win = resolve_window_for_view(c_ptr);
     let subtree = collect_view_subtree(c_ptr);
+    // Keep superview and every view in the removed subtree alive across all lifecycle callbacks
+    // even if a callback drops the last external reference during window teardown.
+    retain_objc(old_sv);
+    for &v in &subtree {
+        retain_objc(v);
+    }
 
     objc_msgSend(old_sv as *mut c_void, intern_sel("willRemoveSubview:"), c_ptr, 0, 0, 0);
     objc_msgSend(child, intern_sel("viewWillMoveToSuperview:"), 0, 0, 0, 0);
@@ -951,6 +964,10 @@ fn view_remove_from_superview_impl(child: *mut c_void) {
     if was_removed {
         release_objc(c_ptr);
     }
+    for &v in subtree.iter().rev() {
+        release_objc(v);
+    }
+    release_objc(old_sv);
 }
 
 fn kind_for_objc_view(obj: *mut c_void) -> ViewKind {
@@ -1503,10 +1520,6 @@ extern "C" fn view_noop(_: *mut c_void, _: *const c_char, _: usize, _: usize, _:
 
 extern "C" fn view_wants_update_layer(_: *mut c_void, _: *const c_char) -> usize { 0 }
 
-extern "C" fn view_effective_appearance(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    crate::extra_classes::current_appearance()
-}
-
 extern "C" fn view_set_needs_display(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(v) = store().lock().unwrap().views.get_mut(&(obj as usize)) { v.needs_display = flag & 0xff != 0; }
     if flag & 0xff != 0 {
@@ -1757,17 +1770,17 @@ extern "C" fn view_set_font(obj: *mut c_void, _: *const c_char, font_ptr: usize,
 }
 
 extern "C" fn view_set_text_color(obj: *mut c_void, _: *const c_char, col_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let mut st = store().lock().unwrap();
-    if let Some(&c) = st.colors.get(&col_ptr) {
-        if let Some(v) = st.views.get_mut(&(obj as usize)) { v.text_color = c; }
+    if let Some(c) = crate::color::rgba(col_ptr) {
+        let from = crate::color::source_of(col_ptr);
+        if let Some(v) = store().lock().unwrap().views.get_mut(&(obj as usize)) { (v.text_color, v.text_from) = (c, from); }
     }
     std::ptr::null_mut()
 }
 
 extern "C" fn view_set_bg_color(obj: *mut c_void, _: *const c_char, col_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let mut st = store().lock().unwrap();
-    if let Some(&c) = st.colors.get(&col_ptr) {
-        if let Some(v) = st.views.get_mut(&(obj as usize)) { v.bg_color = c; v.draws_background = true; }
+    if let Some(c) = crate::color::rgba(col_ptr) {
+        let from = crate::color::source_of(col_ptr);
+        if let Some(v) = store().lock().unwrap().views.get_mut(&(obj as usize)) { (v.bg_color, v.bg_from, v.draws_background) = (c, from, true); }
     }
     std::ptr::null_mut()
 }
@@ -1996,9 +2009,6 @@ pub fn register_view_classes() -> ViewClasses {
     add_method(view, "setLayer:", view_set_layer as *const c_void);
     add_method(view, "layer", view_layer as *const c_void);
     add_method(view, "makeBackingLayer", view_make_backing_layer as *const c_void);
-    add_method(view, "effectiveAppearance", view_effective_appearance as *const c_void);
-    add_method(view, "appearance", view_effective_appearance as *const c_void);
-    add_method(view, "setAppearance:", view_noop as *const c_void);
     add_method(
         view,
         "displayLinkWithTarget:selector:",
@@ -2075,5 +2085,31 @@ mod resize_tests {
         assert_eq!(frame_of(nested), (0.0, 0.0, 801.0, 601.0));
         assert_eq!(frame_of(corner), (791.0, 591.0, 10.0, 10.0));
         assert_eq!(frame_of(centred), (400.0, 300.0, 1.0, 1.0));
+    }
+
+    #[test]
+    fn views_stay_alive_across_remove_from_superview_callbacks() {
+        let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        crate::init_appkit_classes();
+        use obuntu_abi_objc::runtime::{class_addMethod, is_objc_object, objc_allocateClassPair, objc_registerClassPair, objc_release};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        static DID_MOVE_ALIVE: AtomicBool = AtomicBool::new(false);
+        extern "C" fn did_move(this: *mut c_void, _: *const c_char) {
+            DID_MOVE_ALIVE.store(is_objc_object(this as *const c_void), Ordering::SeqCst);
+        }
+        let cls = objc_allocateClassPair(objc_getClass(c"NSView".as_ptr()), c"ObuntuRetainDuringRemoveView".as_ptr(), 0);
+        class_addMethod(cls, intern_sel("viewDidMoveToWindow"), did_move as *const c_void, std::ptr::null());
+        objc_registerClassPair(cls);
+
+        let win = crate::window::create_window("retain-cb", 200, 100);
+        let content = objc_msgSend(win, intern_sel("contentView"), 0, 0, 0, 0);
+        let child = class_createInstance(cls, 0);
+        view_add_subview(content, child);
+        // Drop the caller's reference so only the superview owns `child`.
+        objc_release(child);
+        DID_MOVE_ALIVE.store(false, Ordering::SeqCst);
+        objc_msgSend(child, intern_sel("removeFromSuperview"), 0, 0, 0, 0);
+        assert!(DID_MOVE_ALIVE.load(Ordering::SeqCst), "view must remain live through viewDidMoveToWindow");
     }
 }

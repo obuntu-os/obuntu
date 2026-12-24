@@ -84,7 +84,7 @@ fn encode_string_bytes(s: &str, enc: usize) -> Vec<u8> {
             }
             out
         }
-        _ => s.as_bytes().to_vec(),
+        _ => crate::encodings::encode(s, enc, true).unwrap_or_else(|| s.as_bytes().to_vec()),
     }
 }
 
@@ -112,8 +112,9 @@ fn decode_utf16_be(slice: &[u8]) -> String {
     String::from_utf16_lossy(&u16s)
 }
 
-fn decode_string_bytes(slice: &[u8], enc: usize) -> String {
-    match enc {
+/// `None` if the bytes are not text in that encoding.
+fn decode_string_bytes(slice: &[u8], enc: usize) -> Option<String> {
+    Some(match enc {
         NS_UTF32_STRING_ENCODING => {
             if slice.starts_with(&[0x00, 0x00, 0xFE, 0xFF]) {
                 decode_utf32_be(&slice[4..])
@@ -136,8 +137,8 @@ fn decode_string_bytes(slice: &[u8], enc: usize) -> String {
         }
         NS_UTF16_LITTLE_ENDIAN_STRING_ENCODING => decode_utf16_le(slice),
         NS_UTF16_BIG_ENDIAN_STRING_ENCODING => decode_utf16_be(slice),
-        _ => String::from_utf8_lossy(slice).into_owned(),
-    }
+        _ => return crate::encodings::decode(slice, enc),
+    })
 }
 
 fn encoded_byte_length(s: &str, enc: usize) -> usize {
@@ -148,7 +149,7 @@ fn encoded_byte_length(s: &str, enc: usize) -> usize {
         NS_UTF16_STRING_ENCODING
         | NS_UTF16_BIG_ENDIAN_STRING_ENCODING
         | NS_UTF16_LITTLE_ENDIAN_STRING_ENCODING => s.encode_utf16().count() * 2,
-        _ => s.len(),
+        _ => crate::encodings::encode(s, enc, false).map_or(0, |b| b.len()),
     }
 }
 
@@ -212,6 +213,12 @@ impl StringPayload {
                 });
                 buf.as_ptr() as *const c_char
             }
+            _ if enc != NS_UTF8_STRING_ENCODING && !self.text.is_ascii() => {
+                let Some(mut v) = crate::encodings::encode(&self.text, enc, false) else { return std::ptr::null() };
+                v.push(0);
+                self.enc_cache.insert(enc, v);
+                self.enc_cache[&enc].as_ptr() as *const c_char
+            }
             _ => self.as_cstr_ptr(),
         }
     }
@@ -230,6 +237,15 @@ pub fn ns_mutable_string_class() -> *const ObjcClass {
 
 pub fn nsstring_from_str(s: &str) -> *mut c_void {
     alloc_with_payload(ns_string_class(), StringPayload::new(s.to_owned()))
+}
+
+/// Puts other text in a string object.
+pub(crate) fn put_text(o: *mut c_void, text: &str) {
+    if let Some(m) = unsafe { payload_ref::<Mutex<StringPayload>>(o) } {
+        let mut p = m.lock().unwrap();
+        (p.text, p.cstr_cache) = (text.into(), None);
+        p.enc_cache.clear();
+    }
 }
 
 pub fn nsmutablestring_from_str(s: &str) -> *mut c_void {
@@ -268,7 +284,7 @@ pub fn nsstring_to_string(obj: *const c_void) -> Option<String> {
         return None;
     }
     let addr = obj as usize;
-    if addr >= 0x1000 && (addr & 7) == 0 && unsafe { *(obj as *const u64) } == 0x4346_4f42_4a30_3031 {
+    if addr >= 0x1000 && (addr & 7) == 0 && obuntu_abi_darwin::sysctl::is_cf_obj_magic(unsafe { *(obj as *const u64) }) {
         let cptr = obuntu_abi_darwin::sysctl::cf_string_get_cstr_ptr(obj, 0x0800_0100);
         if !cptr.is_null() {
             return Some(unsafe { CStr::from_ptr(cptr).to_string_lossy().into_owned() });
@@ -373,8 +389,12 @@ extern "C" fn str_cstr_using_enc(obj: *mut c_void, sel: *const c_char, enc: usiz
     str_utf8_string(obj, sel)
 }
 
-extern "C" fn str_cls_with_cstr_enc(cls: *const ObjcClass, sel: *const c_char, cstr: *const c_char, _enc: usize) -> *mut c_void {
-    str_cls_with_utf8(cls, sel, cstr)
+extern "C" fn str_cls_with_cstr_enc(cls: *const ObjcClass, sel: *const c_char, cstr: *const c_char, enc: usize) -> *mut c_void {
+    if cstr.is_null() || matches!(enc, 0 | NS_UTF8_STRING_ENCODING) {
+        return str_cls_with_utf8(cls, sel, cstr);
+    }
+    let bytes = unsafe { CStr::from_ptr(cstr) }.to_bytes();
+    decode_string_bytes(bytes, enc).map_or(std::ptr::null_mut(), |s| alloc_with_payload(cls, StringPayload::new(s)))
 }
 
 /// Adds `text` to the end of a mutable string.
@@ -391,15 +411,26 @@ extern "C" fn str_data_using_encoding_lossy(
     obj: *const c_void,
     _sel: *const c_char,
     enc: usize,
-    _lossy: bool,
+    lossy: bool,
 ) -> *mut c_void {
     let Some(s) = nsstring_to_string(obj) else {
         return std::ptr::null_mut();
     };
-    let bytes = encode_string_bytes(&s, enc);
+    // Two and four bytes hold every character there is.
+    let wide = max_encoded_byte_length("a", enc) != 3;
+    if !wide && !lossy && crate::encodings::encode(&s, enc, false).is_none() {
+        return std::ptr::null_mut();
+    }
+    let bytes = if wide || enc == NS_UTF8_STRING_ENCODING { encode_string_bytes(&s, enc) } else { crate::encodings::encode(&s, enc, lossy).unwrap_or_default() };
     crate::collections::nsdata_from_bytes(&bytes)
 }
 
+extern "C" fn str_can_be(obj: *const c_void, sel: *const c_char, enc: usize) -> bool {
+    let d = str_data_using_encoding(obj, sel, enc);
+    let can = !d.is_null();
+    objc_release(d);
+    can
+}
 extern "C" fn str_data_using_encoding(obj: *const c_void, sel: *const c_char, enc: usize) -> *mut c_void {
     str_data_using_encoding_lossy(obj, sel, enc, false)
 }
@@ -653,7 +684,7 @@ extern "C" fn str_init_with_bytes(
         return nsstring_from_str("");
     }
     let slice = unsafe { std::slice::from_raw_parts(bytes, len) };
-    nsstring_from_str(&decode_string_bytes(slice, encoding))
+    decode_string_bytes(slice, encoding).map_or(std::ptr::null_mut(), |s| nsstring_from_str(&s))
 }
 
 extern "C" fn str_init_with_bytes_nocopy(
@@ -1022,6 +1053,7 @@ pub fn register_string_classes() {
     add_method(ns_str, "UTF8String", str_utf8_string as *const c_void);
     add_method(ns_str, "fileSystemRepresentation", str_utf8_string as *const c_void);
     add_method(ns_str, "cStringUsingEncoding:", str_cstr_using_enc as *const c_void);
+    add_method(ns_str, "canBeConvertedToEncoding:", str_can_be as *const c_void);
     add_method(ns_str, "dataUsingEncoding:", str_data_using_encoding as *const c_void);
     add_method(ns_str, "dataUsingEncoding:allowLossyConversion:", str_data_using_encoding_lossy as *const c_void);
     add_method(ns_str, "getBytes:maxLength:usedLength:encoding:options:range:remainingRange:", str_get_bytes as *const c_void);
@@ -1048,16 +1080,13 @@ pub fn register_string_classes() {
     add_method(ns_str, "mutableCopyWithZone:", str_mutable_copy as *const c_void);
     add_method(ns_str, "stringByAppendingString:", str_appending_string as *const c_void);
     add_method(ns_str, "stringByReplacingOccurrencesOfString:withString:", str_replacing_occurrences as *const c_void);
-    add_method(ns_str, "stringByReplacingOccurrencesOfString:withString:options:range:", str_replacing_occurrences as *const c_void);
     add_method(ns_str, "componentsSeparatedByString:", str_components_sep as *const c_void);
     add_method(ns_str, "componentsSeparatedByCharactersInSet:", str_components_sep_charset as *const c_void);
     add_method(ns_str, "stringByTrimmingCharactersInSet:", str_trimming_charset as *const c_void);
     add_method(ns_str, "rangeOfString:", str_range_of_string as *const c_void);
     add_method(ns_str, "rangeOfString:options:", str_range_of_string_opts as *const c_void);
-    add_method(ns_str, "rangeOfString:options:range:", str_range_of_string_opts as *const c_void);
     add_method(ns_str, "rangeOfCharacterFromSet:", str_range_of_char_from_set as *const c_void);
     add_method(ns_str, "rangeOfCharacterFromSet:options:", str_range_of_char_from_set_opts as *const c_void);
-    add_method(ns_str, "rangeOfCharacterFromSet:options:range:", str_range_of_char_from_set_opts as *const c_void);
     add_method(ns_str, "substringFromIndex:", str_substring_from as *const c_void);
     add_method(ns_str, "substringToIndex:", str_substring_to as *const c_void);
     add_method(ns_str, "substringWithRange:", str_substring_with_range as *const c_void);
@@ -1172,11 +1201,11 @@ mod tests {
         // Verify BOM detection for NSUTF32StringEncoding (BE BOM) and NSUTF16StringEncoding (BE BOM)
         let mut utf32_be_bom = vec![0x00, 0x00, 0xFE, 0xFF];
         utf32_be_bom.extend_from_slice(&encode_string_bytes(sample, NS_UTF32_BIG_ENDIAN_STRING_ENCODING));
-        assert_eq!(decode_string_bytes(&utf32_be_bom, NS_UTF32_STRING_ENCODING), sample);
+        assert_eq!(decode_string_bytes(&utf32_be_bom, NS_UTF32_STRING_ENCODING).as_deref(), Some(sample));
 
         let mut utf16_be_bom = vec![0xFE, 0xFF];
         utf16_be_bom.extend_from_slice(&encode_string_bytes(sample, NS_UTF16_BIG_ENDIAN_STRING_ENCODING));
-        assert_eq!(decode_string_bytes(&utf16_be_bom, NS_UTF16_STRING_ENCODING), sample);
+        assert_eq!(decode_string_bytes(&utf16_be_bom, NS_UTF16_STRING_ENCODING).as_deref(), Some(sample));
 
         // Verify getBytes:maxLength:usedLength:encoding:options:range:remainingRange: (including partial buffer & non-split 🚀)
         let get_bytes_sel = intern_sel("getBytes:maxLength:usedLength:encoding:options:range:remainingRange:");
@@ -1213,7 +1242,7 @@ mod tests {
         assert!(ok);
         assert_eq!(used, char_count * 4);
         assert_eq!(rem, NSRange { location: utf16_count, length: 0 });
-        assert_eq!(decode_string_bytes(&buf[..used], NS_UTF32_LITTLE_ENDIAN_STRING_ENCODING), sample);
+        assert_eq!(decode_string_bytes(&buf[..used], NS_UTF32_LITTLE_ENDIAN_STRING_ENCODING).as_deref(), Some(sample));
 
         // Bounded maxLength = 20 bytes -> 5 UTF-32LE chars ("https"), remaining range starts at UTF-16 index 5
         let mut small = [0u8; 20];
@@ -1232,7 +1261,7 @@ mod tests {
             &mut rem_small,
         ));
         assert_eq!(used_small, 20);
-        assert_eq!(decode_string_bytes(&small, NS_UTF32_LITTLE_ENDIAN_STRING_ENCODING), "https");
+        assert_eq!(decode_string_bytes(&small, NS_UTF32_LITTLE_ENDIAN_STRING_ENCODING).as_deref(), Some("https"));
         assert_eq!(rem_small, NSRange { location: 5, length: utf16_count - 5 });
 
         objc_release(s);

@@ -6,11 +6,12 @@
 
 use crate::heap::{swift_release, swift_retain, SwiftHeapObject};
 use crate::metadata::{
-    alloc_nominal_descriptor, intern_mangled_type, metadata_vwt, swift_getGenericMetadata,
+    self, alloc_nominal_descriptor, intern_mangled_type, metadata_vwt, swift_getGenericMetadata,
     MetadataResponse, NominalTypeDescriptor, KIND_CLASS, KIND_ENUM, KIND_STRUCT,
 };
 use crate::stdlib::SwiftString;
 use crate::swiftcc::SwiftFrame;
+use obuntu_abi_darwin::{queues, sync};
 use obuntu_abi_darwin::sync::{
     dispatch_after_f, dispatch_async_f, dispatch_barrier_async_f, dispatch_barrier_sync_f,
     dispatch_data_create, dispatch_data_get_size, dispatch_get_global_queue,
@@ -20,16 +21,17 @@ use obuntu_abi_darwin::sync::{
     dispatch_source_set_timer, dispatch_suspend,
     dispatch_sync_f, dispatch_time, dispatch_walltime, DispatchTimespec,
 };
-use obuntu_abi_objc::blocks::{block_copy, block_release, BlockLiteral};
+use obuntu_abi_objc::blocks::{block_copy, block_release};
 use std::collections::HashMap;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 const DISPATCH_TIME_FOREVER: u64 = u64::MAX;
 const ITEM_BARRIER: u64 = 0x1;
 const ITEM_INHERIT_QOS: u64 = 0x10;
 const ATTR_CONCURRENT: u64 = 0x2;
+const ATTR_INACTIVE: u64 = 0x4;
 
 // QoSClass case indices: 0=background, 1=utility, 2=default, 3=userInitiated, 4=userInteractive, 5=unspecified
 const QOS_RAW: [isize; 6] = [0x09, 0x11, 0x15, 0x19, 0x21, 0x00];
@@ -83,13 +85,8 @@ fn wr8(addr: u64, val: u8) {
 // --- ObjC Block execution helper for GCD ---
 
 fn invoke_objc_block(block: *mut c_void) {
-    if (block as usize) < 0x1000 {
-        return;
-    }
-    let invoke = unsafe { (*(block as *const BlockLiteral)).invoke };
-    if (invoke as usize) >= 0x1000 {
-        let f: extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(invoke) };
-        f(block);
+    if block as usize >= 0x1000 {
+        obuntu_abi_darwin::work_blocks::run_block(block);
     }
 }
 
@@ -132,14 +129,6 @@ fn submit_block(queue: *mut c_void, group: *mut c_void, flags: u64, block: *mut 
     } else {
         dispatch_async_f(q, ctx, run_block_job);
     }
-}
-
-// --- Queue-specific key storage ---
-
-static QUEUE_SPECIFIC: OnceLock<Mutex<HashMap<(usize, usize), Vec<u8>>>> = OnceLock::new();
-
-fn queue_specific_map() -> &'static Mutex<HashMap<(usize, usize), Vec<u8>>> {
-    QUEUE_SPECIFIC.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 // --- Type Metadata & Nominal Descriptors ---
@@ -393,12 +382,16 @@ extern "C" fn body_queue_init(f: &mut SwiftFrame) {
     let label = CString::new(label_str.replace('\0', "")).unwrap_or_else(|_| CString::new("swift.queue").unwrap());
     let attrs = rd64(f.arg(3));
     let target = f.arg(5) as *mut c_void;
-    let attr_ptr = if (attrs & ATTR_CONCURRENT) != 0 {
-        1usize as *const c_void
-    } else {
-        std::ptr::null()
-    };
-    let q = dispatch_queue_create_with_target(label.as_ptr(), attr_ptr, target);
+    // Whatever is no attribute made before is the concurrent one.
+    let mut attr = if (attrs & ATTR_CONCURRENT) != 0 { 1usize as *const c_void } else { std::ptr::null() };
+    let qos = qos_raw_from_ptr(f.arg(2)) as u32;
+    if qos != 0 {
+        attr = queues::dispatch_queue_attr_make_with_qos_class(attr, qos, rd64(f.arg(2) + 8) as i32);
+    }
+    if attrs & ATTR_INACTIVE != 0 {
+        attr = queues::dispatch_queue_attr_make_initially_inactive(attr);
+    }
+    let q = dispatch_queue_create_with_target(label.as_ptr(), attr, target);
     f.ret1(q as u64);
 }
 
@@ -485,12 +478,12 @@ extern "C" fn body_queue_sync_flags(f: &mut SwiftFrame) {
 extern "C" fn body_concurrent_perform(f: &mut SwiftFrame) {
     #[cfg(target_arch = "x86_64")]
     {
-        let n = f.arg(0) as isize;
-        let func = f.arg(1);
-        let ctx = f.arg(2);
-        for i in 0..n.max(0) {
-            crate::swiftcc::call_swift_closure(func, ctx, 0, i as u64);
+        extern "C" fn each(closure: *mut c_void, i: usize) {
+            let [func, context] = unsafe { *(closure as *const [u64; 2]) };
+            crate::swiftcc::call_swift_closure(func, context, 0, i as u64);
         }
+        let closure = [f.arg(1), f.arg(2)];
+        queues::dispatch_apply_f((f.arg(0) as isize).max(0) as usize, std::ptr::null_mut(), closure.as_ptr() as *mut c_void, each);
     }
     #[cfg(not(target_arch = "x86_64"))]
     let _ = f;
@@ -512,36 +505,44 @@ extern "C" fn body_specific_key_init(f: &mut SwiftFrame) {
     f.ret1(f.self_);
 }
 
-extern "C" fn body_set_specific(f: &mut SwiftFrame) {
-    let queue = f.self_ as usize;
-    let key = f.arg(0) as usize;
-    let val_ptr = f.arg(1) as usize;
-    let mut map = queue_specific_map().lock().unwrap();
-    if val_ptr >= 0x1000 && val_ptr < 0x0000_8000_0000_0000 {
-        let bytes = unsafe { std::slice::from_raw_parts(val_ptr as *const u8, 16) }.to_vec();
-        map.insert((queue, key), bytes);
-    } else {
-        map.remove(&(queue, key));
-    }
+/// A value of any type, kept with a queue until the queue ends or has another.
+#[repr(C)]
+struct Kept {
+    ty: *const c_void,
+    value: *mut c_void,
+}
+extern "C" fn end_kept(kept: *mut c_void) {
+    let k = unsafe { Box::from_raw(kept as *mut Kept) };
+    metadata::value_destroy(k.ty, k.value as *mut u8);
+    unsafe { std::alloc::dealloc(k.value as *mut u8, layout_of(k.ty)) };
+}
+fn layout_of(ty: *const c_void) -> std::alloc::Layout {
+    let t = unsafe { &*metadata_vwt(ty) };
+    let align = (t.flags & 0xff) as usize + 1;
+    std::alloc::Layout::from_size_align(t.size.max(1), align).unwrap_or(std::alloc::Layout::new::<[u64; 2]>())
 }
 
+/// `setSpecific(key:value:)` for a `T`, whose type comes last.
+extern "C" fn body_set_specific(f: &mut SwiftFrame) {
+    let (key, value, ty) = (f.arg(0) as *const c_void, f.arg(1), f.arg(2) as *const c_void);
+    let none = metadata::value_enum_tag_single_payload(ty, value as *const u8, 1) != 0;
+    if none {
+        return queues::dispatch_queue_set_specific(f.self_ as *mut c_void, key, std::ptr::null_mut(), std::ptr::null());
+    }
+    let at = unsafe { std::alloc::alloc(layout_of(ty)) };
+    metadata::value_copy(ty, at, value as *const u8);
+    let kept = Box::into_raw(Box::new(Kept { ty, value: at as *mut c_void }));
+    queues::dispatch_queue_set_specific(f.self_ as *mut c_void, key, kept as *mut c_void, end_kept as *const c_void);
+}
+
+/// `getSpecific(key:)`: the value of the queue this runs on, or none.
 extern "C" fn body_get_specific(f: &mut SwiftFrame) {
-    let key = f.arg(0) as usize;
-    let map = queue_specific_map().lock().unwrap();
-    if let Some((_, bytes)) = map.iter().find(|((_, k), _)| *k == key) {
-        if valid_ptr(f.indirect) {
-            unsafe {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), f.indirect as *mut u8, bytes.len());
-            }
-        }
-        return;
+    let (key, ty, to) = (f.arg(0) as *const c_void, f.arg(1) as *const c_void, f.indirect);
+    let kept = queues::dispatch_get_specific(key) as *const Kept;
+    if let Some(k) = unsafe { kept.as_ref() } {
+        metadata::value_copy(ty, to as *mut u8, k.value as *const u8);
     }
-    // Optional<T>.none: write zeroed buffer + none tag
-    if valid_ptr(f.indirect) {
-        unsafe {
-            std::ptr::write_bytes(f.indirect as *mut u8, 0, 16);
-        }
-    }
+    metadata::value_store_enum_tag_single_payload(ty, to as *mut u8, kept.is_null() as u32, 1);
 }
 
 // --- DispatchWorkItem ---
@@ -579,6 +580,26 @@ extern "C" fn body_work_item_cancel(f: &mut SwiftFrame) {
         }
     }
 }
+
+extern "C" fn body_work_item_is_cancelled(f: &mut SwiftFrame) {
+    let cancelled = if valid_ptr(f.self_) {
+        unsafe { (*((f.self_ + ITEM_CANCELLED) as *const AtomicU64)).load(Ordering::Acquire) }
+    } else {
+        0
+    };
+    f.ret1((cancelled != 0) as u64);
+}
+
+extern "C" fn body_work_item_perform(f: &mut SwiftFrame) {
+    if valid_ptr(f.self_) {
+        let cancelled = unsafe { (*((f.self_ + ITEM_CANCELLED) as *const AtomicU64)).load(Ordering::Acquire) };
+        if cancelled == 0 {
+            invoke_objc_block(rd64(f.self_ + ITEM_BLOCK) as *mut c_void);
+        }
+    }
+}
+
+extern "C" fn body_work_item_wait(_f: &mut SwiftFrame) {}
 
 extern "C" fn run_work_item(ctx: *mut c_void) {
     let item = ctx as u64;
@@ -631,8 +652,18 @@ extern "C" fn body_group_notify(f: &mut SwiftFrame) {
     let flags = rd64(f.arg(1));
     let queue = f.arg(2) as *mut c_void;
     let block = f.arg(3) as *mut c_void;
-    let _ = dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
-    submit_block(queue, std::ptr::null_mut(), flags, block);
+    if flags & ITEM_BARRIER == 0 {
+        return sync::dispatch_group_notify(group, queue, block);
+    }
+    extern "C" fn then(raw: *mut c_void) {
+        let (queue, block) = unsafe { *Box::from_raw(raw as *mut (usize, usize)) };
+        submit_block(queue as *mut c_void, std::ptr::null_mut(), ITEM_BARRIER, block as *mut c_void);
+        block_release(block as *mut c_void);
+        sync::dispatch_release(queue as *mut c_void);
+    }
+    dispatch_retain(queue);
+    let kept = (queue as usize, block_copy(block) as usize);
+    sync::dispatch_group_notify_f(group, dispatch_get_global_queue(0, 0), Box::into_raw(Box::new(kept)) as *mut c_void, then);
 }
 
 extern "C" fn body_sema_wait_forever(f: &mut SwiftFrame) {
@@ -795,6 +826,12 @@ crate::swift_entry!(obuntu_aot_dwi_init_qos, body_work_item_init_qos);
 crate::swift_entry!(obuntu_aot_dwi_init, body_work_item_init);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_dwi_cancel, body_work_item_cancel);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_dwi_is_cancelled, body_work_item_is_cancelled);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_dwi_perform, body_work_item_perform);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_dwi_wait, body_work_item_wait);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_dq_async_item, body_queue_async_item);
 #[cfg(target_arch = "x86_64")]
@@ -963,6 +1000,9 @@ pub fn register_dispatch_overlay_symbols(syms: &mut HashMap<&'static str, usize>
         ("_$s8Dispatch0A8WorkItemC3qos5flags5blockAcA0A3QoSV_AA0abC5FlagsVyyXBtcfc", crate::swift_entry_addr!(obuntu_aot_dwi_init_qos)),
         ("_$s8Dispatch0A8WorkItemC5flags5blockAcA0abC5FlagsV_yyXBtcfc", crate::swift_entry_addr!(obuntu_aot_dwi_init)),
         ("_$s8Dispatch0A8WorkItemC6cancelyyFTj", crate::swift_entry_addr!(obuntu_aot_dwi_cancel)),
+        ("_$s8Dispatch0A8WorkItemC11isCancelledSbvgTj", crate::swift_entry_addr!(obuntu_aot_dwi_is_cancelled)),
+        ("_$s8Dispatch0A8WorkItemC7performyyFTj", crate::swift_entry_addr!(obuntu_aot_dwi_perform)),
+        ("_$s8Dispatch0A8WorkItemC4waityyFTj", crate::swift_entry_addr!(obuntu_aot_dwi_wait)),
         // DispatchGroup & DispatchSemaphore
         ("_$sSo17OS_dispatch_groupC8DispatchE4waityyF", crate::swift_entry_addr!(obuntu_aot_dg_wait)),
         ("_$sSo17OS_dispatch_groupC8DispatchE4wait7timeoutAC0D13TimeoutResultOAC0D4TimeV_tF", crate::swift_entry_addr!(obuntu_aot_dg_wait_to)),

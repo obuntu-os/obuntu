@@ -22,10 +22,15 @@ fn ret_view(f: &mut SwiftFrame, spec: ViewSpec) {
 }
 
 /// Calls a `() -> V` builder closure (`args i, i+1`) producing a `V`.
+/// Evaluates a `@noescape` `@ViewBuilder` closure synchronously without touching refcounts
+/// (Swift allocates non-escaping closure contexts on the caller's stack).
 fn build(f: &SwiftFrame, i: usize, view_type: usize) -> Value {
-    let c = Closure::new(f.arg(i) as usize, f.arg(i + 1) as usize);
+    let func = f.arg(i) as usize;
+    let ctx = f.arg(i + 1) as usize;
     Value::init_with(view_type, |buf| {
-        c.call(buf, &[], &[]);
+        if func >= 0x1000 {
+            crate::swift::call(func, ctx, buf, &[]);
+        }
     })
 }
 
@@ -109,14 +114,14 @@ extern "C" fn group_init(f: &mut SwiftFrame) {
     content.discard();
 }
 
-/// `AnyView(_ view: V)`: view (owned, by address), `V`, wt. The value is one word.
+/// `AnyView(_ view: V)`: view (owned, by address), `V`, wt. Resilient: write through `indirect` as well as `ret1`.
 extern "C" fn any_view_init(f: &mut SwiftFrame) {
     let v = Value::take_from(f.arg(1) as usize, f.arg(0) as usize);
-    f.ret1(new_box(ViewSpec::Wrapped(v)) as u64);
+    ret_view(f, ViewSpec::Wrapped(v));
 }
 
 extern "C" fn divider_init(f: &mut SwiftFrame) {
-    f.ret1(new_box(ViewSpec::Node(Node::Divider)) as u64);
+    ret_view(f, ViewSpec::Node(Node::Divider));
 }
 
 /// `ScrollView(_ axes:showsIndicators:content:)`: `Axis.Set` (1 word), Bool, builder,
@@ -154,6 +159,125 @@ extern "C" fn for_each_range(f: &mut SwiftFrame) {
     ret_view(f, ViewSpec::Each(items));
 }
 
+fn descriptor_name_of(meta: usize) -> Option<String> {
+    let desc = obuntu_abi_swift::metadata::swift_getTypeContextDescriptor(meta as *const c_void) as usize;
+    if desc < 0x1000 {
+        return None;
+    }
+    // Both Darwin `TargetContextDescriptor` and host nominal descriptors store a signed 32-bit
+    // relative offset to the NUL-terminated name at `desc + 8`.
+    let rel = unsafe { *((desc + 8) as *const i32) };
+    let name_ptr = (desc + 8).wrapping_add(rel as isize as usize) as *const std::ffi::c_char;
+    if (name_ptr as usize) < 0x1000 {
+        return None;
+    }
+    unsafe { std::ffi::CStr::from_ptr(name_ptr) }.to_str().ok().map(str::to_owned)
+}
+
+/// Iterates a `RandomAccessCollection` (supports `Array<T>`, `ContiguousArray<T>`, `Range<Int>`,
+/// and `ClosedRange<Int>`) and evaluates a generic `(Element) -> Content` closure for each item.
+fn eval_for_each_collection(data_ptr: usize, data_meta: usize, c: Closure, content_type: usize) -> Vec<Value> {
+    if data_ptr < 0x1000 || data_meta < 0x1000 || content_type < 0x1000 || c.func < 0x1000 {
+        return Vec::new();
+    }
+    let desc_name = descriptor_name_of(data_meta);
+    let mut items = Vec::new();
+    match desc_name.as_deref() {
+        Some("Array") | Some("ContiguousArray") => {
+            let elem_meta = crate::types::arg(data_meta, 0);
+            let raw = unsafe { *(data_ptr as *const usize) };
+            let storage = raw & 0x0000_ffff_ffff_ffff;
+            if storage >= 0x1000 && storage != obuntu_abi_swift::stdlib::empty_array_storage_ptr() as usize {
+                let count = unsafe { *((storage + 16) as *const usize) }.min(4096);
+                let stride = obuntu_abi_swift::metadata::metadata_stride(elem_meta as *const c_void);
+                let base = storage + 32;
+                for i in 0..count {
+                    let elem_ptr = base + i * stride;
+                    items.push(Value::init_with(content_type, |buf| {
+                        c.call(buf, &[elem_ptr as u64], &[]);
+                    }));
+                }
+            }
+        }
+        Some("Range") | Some("ClosedRange") => {
+            let lo = unsafe { *(data_ptr as *const i64) };
+            let hi = unsafe { *((data_ptr + 8) as *const i64) };
+            let end = if desc_name.as_deref() == Some("ClosedRange") {
+                hi.saturating_add(1).min(lo.saturating_add(4096))
+            } else {
+                hi.min(lo.saturating_add(4096))
+            };
+            for i in lo..end {
+                let v = i;
+                items.push(Value::init_with(content_type, |buf| {
+                    c.call(buf, &[(&v as *const i64) as u64], &[]);
+                }));
+            }
+        }
+        _ => {}
+    }
+    items
+}
+
+/// `ForEach.create(_:id:content:)` (`static func`, guaranteed params — caller releases `content` after return):
+/// `&data` (`0`), `id` (`1`), `content` closure (`2..4`), `Data` (`4`), `Content` (`5`).
+/// (`ID` is carried by `KeyPath`'s class metadata, so Swift omits `ID.Type` from the argument list.)
+extern "C" fn for_each_create_id(f: &mut SwiftFrame) {
+    let c = Closure::new(f.arg(2) as usize, f.arg(3) as usize);
+    let items = eval_for_each_collection(f.arg(0) as usize, f.arg(4) as usize, c, f.arg(5) as usize);
+    ret_view(f, ViewSpec::Each(items));
+}
+
+/// `ForEach(_ data: Data, id: KeyPath<Data.Element, ID>, content:)` (`init`, owned params):
+/// `&data` (`0`), `id` (`1`), `content` closure (`2..4`), `Data` (`4`), `Content` (`5`).
+extern "C" fn for_each_id(f: &mut SwiftFrame) {
+    let c = Closure { func: f.arg(2) as usize, ctx: f.arg(3) as usize };
+    let items = eval_for_each_collection(f.arg(0) as usize, f.arg(4) as usize, c, f.arg(5) as usize);
+    ret_view(f, ViewSpec::Each(items));
+}
+
+/// `ForEach.create(_:content:)` (`Identifiable`, `static func`, guaranteed params):
+/// `&data` (`0`), `content` closure (`1..3`), `Data` (`3`), `ID` (`4`), `Content` (`5`).
+extern "C" fn for_each_create_identifiable(f: &mut SwiftFrame) {
+    let c = Closure::new(f.arg(1) as usize, f.arg(2) as usize);
+    let items = eval_for_each_collection(f.arg(0) as usize, f.arg(3) as usize, c, f.arg(5) as usize);
+    ret_view(f, ViewSpec::Each(items));
+}
+
+/// `ForEach(_ data: Data, content:)` (`Identifiable`, `init`, owned params):
+/// `&data` (`0`), `content` closure (`1..3`), `Data` (`3`), `ID` (`4`), `Content` (`5`).
+extern "C" fn for_each_identifiable(f: &mut SwiftFrame) {
+    let c = Closure { func: f.arg(1) as usize, ctx: f.arg(2) as usize };
+    let items = eval_for_each_collection(f.arg(0) as usize, f.arg(3) as usize, c, f.arg(5) as usize);
+    ret_view(f, ViewSpec::Each(items));
+}
+
+/// `Button<DefaultButtonLabel>(role:action:)`: role (`0`), action (`1..3`).
+extern "C" fn button_default_role(f: &mut SwiftFrame) {
+    let action = owned_closure(f, 1);
+    ret_view(f, ViewSpec::Button { label: text_value("Close"), action, role: Some(f.arg(0) as u8) });
+}
+
+/// `ForEach.content.setter` / `Layout` default witnesses / `Animatable` empty modify.
+extern "C" fn view_noop(_f: &mut SwiftFrame) {}
+
+extern "C" fn layout_explicit_alignment_nil(f: &mut SwiftFrame) {
+    f.ret2(0, 1);
+}
+
+extern "C" fn layout_properties_default(f: &mut SwiftFrame) {
+    if f.indirect >= 0x1000 {
+        unsafe { std::ptr::write_bytes(f.indirect as *mut u8, 0, 8) };
+    }
+    f.ret1(0);
+}
+
+extern "C" fn layout_spacing_default(f: &mut SwiftFrame) {
+    if f.indirect >= 0x1000 {
+        unsafe { *(f.indirect as *mut u64) = 0 };
+    }
+    f.ret1(0);
+}
 // --- Controls ---
 
 /// `Button(action:label:)`: action (owned), label builder, `Label`.
@@ -337,6 +461,150 @@ extern "C" fn label_title_icon(f: &mut SwiftFrame) {
     ret_view(f, ViewSpec::Label { title, icon });
 }
 
+/// `GeometryReader.init(content:)`: `(fn_ptr, ctx_ptr, Content, Content: View) -> (fn_ptr, ctx_ptr)`.
+extern "C" fn geometry_reader_init(f: &mut SwiftFrame) {
+    f.ret2(f.arg(0), f.arg(1));
+}
+
+fn read_proxy_rect(proxy_ptr: u64) -> [f64; 4] {
+    if proxy_ptr < 0x1000 {
+        return [0.0, 0.0, 0.0, 0.0];
+    }
+    unsafe { *(proxy_ptr as *const [f64; 4]) }
+}
+
+/// `GeometryProxy.size`: `self` = `&GeometryProxy` -> `(width, height)`.
+extern "C" fn geometry_proxy_size(f: &mut SwiftFrame) {
+    let r = read_proxy_rect(f.self_);
+    f.ret_f64(&[r[2], r[3]]);
+}
+
+/// `GeometryProxy.safeAreaInsets`: `self` = `&GeometryProxy` -> `(top, leading, bottom, trailing)`.
+extern "C" fn geometry_proxy_safe_area(f: &mut SwiftFrame) {
+    f.ret_f64(&[0.0, 0.0, 0.0, 0.0]);
+}
+
+/// `GeometryProxy.frame(in:)`: `self` = `&GeometryProxy` -> `(x, y, width, height)`.
+extern "C" fn geometry_proxy_frame(f: &mut SwiftFrame) {
+    let r = read_proxy_rect(f.self_);
+    f.ret_f64(&r);
+}
+
+/// `GeometryProxy.bounds(of:)`: returns `Optional<CGRect>.some(rect)` indirectly (33 bytes).
+extern "C" fn geometry_proxy_bounds(f: &mut SwiftFrame) {
+    if f.indirect >= 0x1000 {
+        let r = read_proxy_rect(f.self_);
+        unsafe {
+            *(f.indirect as *mut [f64; 4]) = r;
+            *((f.indirect + 32) as *mut u8) = 0; // .some
+        }
+    }
+}
+
+/// `ContentUnavailableView(label:description:actions:)`: three builders (`0..2`, `2..4`, `4..6`), `Label`, `Description`, `Actions`.
+extern "C" fn content_unavailable_init(f: &mut SwiftFrame) {
+    let label = build(f, 0, f.arg(6) as usize);
+    ret_view(f, ViewSpec::Wrapped(label));
+}
+
+/// `LabeledContent<Text, Content>(_ title: LocalizedStringResource, content:)`:
+/// resource by address (`0`), content builder (`1..3`), `Content` (`3`).
+extern "C" fn labeled_resource_content(f: &mut SwiftFrame) {
+    let title = crate::values::read_localized_resource(f.arg(0) as usize);
+    let content = build(f, 1, f.arg(3) as usize);
+    ret_view(f, ViewSpec::Labeled { label: text_value(&title), content });
+}
+
+/// `LabeledContent<Text, Text>(_ title: LocalizedStringResource, value: S)`:
+/// resource (`0`), value (`1`), `S` (`2`).
+extern "C" fn labeled_resource_value(f: &mut SwiftFrame) {
+    let title = crate::values::read_localized_resource(f.arg(0) as usize);
+    let value = crate::values::read_string_protocol(f.arg(1) as usize, f.arg(2) as usize);
+    ret_view(f, ViewSpec::Labeled { label: text_value(&title), content: text_value(&value) });
+}
+
+/// `LabeledContent(content:label:)`: content builder (`0..2`), label builder (`2..4`), `Label` (`4`), `Content` (`5`).
+extern "C" fn labeled_content_label(f: &mut SwiftFrame) {
+    let content = build(f, 0, f.arg(5) as usize);
+    let label = build(f, 2, f.arg(4) as usize);
+    ret_view(f, ViewSpec::Labeled { label, content });
+}
+
+/// `DisclosureGroup(isExpanded:content:label:)`:
+/// `Binding<Bool>` (`0..3`), `@escaping` owned content closure (`3..5`), `@noescape` label closure (`5..7`), `Label` (`7`), `Content` (`8`).
+extern "C" fn disclosure_group_expanded(f: &mut SwiftFrame) {
+    let is_expanded = binding_value(bool_type(), &[f.arg(0), f.arg(1), f.arg(2)]);
+    let content_c = Closure { func: f.arg(3) as usize, ctx: f.arg(4) as usize };
+    let content = Value::init_with(f.arg(8) as usize, |buf| {
+        if content_c.func >= 0x1000 {
+            content_c.call(buf, &[], &[]);
+        }
+    });
+    drop(content_c);
+    let label = build(f, 5, f.arg(7) as usize);
+    ret_view(f, ViewSpec::DisclosureGroup { label, content, is_expanded });
+}
+
+/// `Section.create(isExpanded:content:header:footer:)`:
+/// `Binding<Bool>?` (`0..3`), content (`3`), header (`4`), footer (`5`), `Parent` (`6`), `Content` (`7`), `Footer` (`8`).
+extern "C" fn section_create(f: &mut SwiftFrame) {
+    let mut items = Vec::new();
+    let header_ty = f.arg(6) as usize;
+    let content_ty = f.arg(7) as usize;
+    let footer_ty = f.arg(8) as usize;
+    if header_ty >= 0x1000 && f.arg(4) >= 0x1000 {
+        items.push(Value::copy_from(header_ty, f.arg(4) as usize));
+    }
+    if content_ty >= 0x1000 && f.arg(3) >= 0x1000 {
+        items.push(Value::copy_from(content_ty, f.arg(3) as usize));
+    }
+    if footer_ty >= 0x1000 && f.arg(5) >= 0x1000 {
+        items.push(Value::copy_from(footer_ty, f.arg(5) as usize));
+    }
+    ret_view(f, ViewSpec::Each(items));
+}
+
+/// `VSplitView(content:)`: builder (`0..2`), `Content` (`2`).
+extern "C" fn vsplit_view_init(f: &mut SwiftFrame) {
+    ret_view(f, ViewSpec::Container(build(f, 0, f.arg(2) as usize)));
+}
+
+/// `Menu(content:label:)` and `Menu(content:label:primaryAction:)`:
+/// content (`0..2`), label (`2..4`), [primaryAction (`4..6`)], `Label` (`4` or `6`).
+extern "C" fn menu_content_label(f: &mut SwiftFrame) {
+    let label = build(f, 2, f.arg(4) as usize);
+    ret_view(f, ViewSpec::Wrapped(label));
+}
+
+extern "C" fn menu_content_label_action(f: &mut SwiftFrame) {
+    let label = build(f, 2, f.arg(6) as usize);
+    let action = owned_closure(f, 4);
+    ret_view(f, ViewSpec::Button { label, action, role: None });
+}
+
+/// `List(selection:content:)`: selection (`0`), content builder (`1..3`), `SelectionValue` (`3`), `Content` (`4`).
+extern "C" fn list_selection_content(f: &mut SwiftFrame) {
+    ret_view(f, ViewSpec::Container(build(f, 1, f.arg(4) as usize)));
+}
+
+/// `Picker(selection:label:content:)`: selection (`0`), label (`1`), content (`2..4`), `Label` (`4`), `SelectionValue` (`5`), `Content` (`6`).
+extern "C" fn picker_selection_label_content(f: &mut SwiftFrame) {
+    let label_ty = f.arg(4) as usize;
+    let label_ptr = f.arg(1) as usize;
+    if label_ty >= 0x1000 && label_ptr >= 0x1000 {
+        ret_view(f, ViewSpec::Wrapped(Value::copy_from(label_ty, label_ptr)));
+    } else {
+        ret_view(f, ViewSpec::Node(Node::Empty));
+    }
+}
+
+/// Empty placeholder for views not yet laid out (e.g. `Table`, `TableColumn`).
+extern "C" fn empty_runtime_view(f: &mut SwiftFrame) {
+    ret_view(f, ViewSpec::Node(Node::Empty));
+}
+
+/// `NSViewRepresentable` default protocol witnesses (`_makeView`, `_makeViewList`, `body`).
+extern "C" fn representable_noop(_f: &mut SwiftFrame) {}
 crate::swift_fns! {
     "_$s7SwiftUI6VStackV9alignment7spacing7contentACyxGAA19HorizontalAlignmentV_12CoreGraphics7CGFloatVSgxyXEtcfC" => obuntu_sui_v_vstack: vstack_init,
     "_$s7SwiftUI6HStackV9alignment7spacing7contentACyxGAA17VerticalAlignmentV_12CoreGraphics7CGFloatVSgxyXEtcfC" => obuntu_sui_v_hstack: hstack_init,
@@ -351,6 +619,23 @@ crate::swift_fns! {
     "_$s7SwiftUI4FormV7contentACyxGxyXE_tcfC" => obuntu_sui_v_form: form_init,
     "_$s7SwiftUI4ListVAAs5NeverORszrlE7contentACyAEq_Gq_yXE_tcfC" => obuntu_sui_v_list: list_init,
     "_$s7SwiftUI7ForEachVAASnySiGRszSiRs_AA4ViewR0_rlE_7contentACyADSiq0_GAD_q0_SictcfC" => obuntu_sui_v_foreach_range: for_each_range,
+    "_$s7SwiftUI7ForEachVAAE6create_2id7contentACyxq_q0_Gx_s7KeyPathCy7ElementQzq_Gq0_AKctFZ" => obuntu_sui_v_foreach_create_id: for_each_create_id,
+    "_$s7SwiftUI7ForEachVA2A4ViewR0_rlE_2id7contentACyxq_q0_Gx_s7KeyPathCy7ElementQzq_Gq0_AKctcfC" => obuntu_sui_v_foreach_id: for_each_id,
+    "_$s7SwiftUI7ForEachVA2A15TableRowContentR0_rlE_2id7contentACyxq_q0_Gx_s7KeyPathCy7ElementQzq_Gq0_AKctc0eF5ValueQy0_Rsd__lufC" => obuntu_sui_v_foreach_table_id: for_each_id,
+    "_$s7SwiftUI7ForEachVAA7Element_2IDQZRs_s12IdentifiableADRpzrlE6create_7contentACyxq_q0_Gx_q0_AHctFZ" => obuntu_sui_v_foreach_create_ident: for_each_create_identifiable,
+    "_$s7SwiftUI7ForEachVAA7Element_2IDQZRs_AA4ViewR0_s12IdentifiableADRpzrlE_7contentACyxq_q0_Gx_q0_AIctcfC" => obuntu_sui_v_foreach_ident: for_each_identifiable,
+    "_$s7SwiftUI7ForEachV7contentyq0_7ElementQzcvs" => obuntu_sui_v_foreach_set_content: view_noop,
+    "_$s7SwiftUI6ButtonVA2A07DefaultC5LabelVRszrlE4role6actionACyAEGAA0C4RoleV_yyctcfC" => obuntu_sui_v_button_def_role: button_default_role,
+    "_$s7SwiftUI8HelpLinkV6anchorACSS_tcfC" => obuntu_sui_v_help_link_anchor: empty_runtime_view,
+    "_$s7SwiftUI8HelpLinkV6actionACyyc_tcfC" => obuntu_sui_v_help_link_action: empty_runtime_view,
+    "_$s7SwiftUI6LayoutPAAE05_makeC4View4root6inputs4bodyAA01_E7OutputsVAA11_GraphValueVyxG_AA01_E6InputsVAA01_e4ListI0VAA01_J0V_ANtXEtFZ" => obuntu_sui_v_layout_make: view_noop,
+    "_$s7SwiftUI6LayoutPAAE11updateCache_8subviewsy0E0Qzz_AA0C8SubviewsVtF" => obuntu_sui_v_layout_update: view_noop,
+    "_$s7SwiftUI6LayoutPAAyt5CacheRtzrlE04makeD08subviewsyAA0C8SubviewsV_tF" => obuntu_sui_v_layout_make_cache: view_noop,
+    "_$s7SwiftUI6LayoutPAAE16layoutPropertiesAA0cE0VvgZ" => obuntu_sui_v_layout_props: layout_properties_default,
+    "_$s7SwiftUI6LayoutPAAE7spacing8subviews5cacheAA11ViewSpacingVAA0C8SubviewsV_5CacheQzztF" => obuntu_sui_v_layout_spacing: layout_spacing_default,
+    "_$s7SwiftUI6LayoutPAAE17explicitAlignment2of2in8proposal8subviews5cache12CoreGraphics7CGFloatVSgAA010HorizontalE0V_So6CGRectVAA16ProposedViewSizeVAA0C8SubviewsV5CacheQzztF" => obuntu_sui_v_layout_align_h: layout_explicit_alignment_nil,
+    "_$s7SwiftUI6LayoutPAAE17explicitAlignment2of2in8proposal8subviews5cache12CoreGraphics7CGFloatVSgAA08VerticalE0V_So6CGRectVAA16ProposedViewSizeVAA0C8SubviewsV5CacheQzztF" => obuntu_sui_v_layout_align_v: layout_explicit_alignment_nil,
+    "_$s7SwiftUI13DismissActionV14callAsFunctionyyF" => obuntu_sui_v_dismiss_call: view_noop,
     "_$s7SwiftUI6ButtonV6action5labelACyxGyyc_xyXEtcfC" => obuntu_sui_v_button: button_action_label,
     "_$s7SwiftUI6ButtonV4role6action5labelACyxGAA0C4RoleVSg_yycxyXEtcfC" => obuntu_sui_v_button_role: button_role_action_label,
     "_$s7SwiftUI6ButtonVA2A4TextVRszrlE_6actionACyAEGqd___yyctcSyRd__lufC" => obuntu_sui_v_button_title: button_title,
@@ -371,6 +656,29 @@ crate::swift_fns! {
     "_$s7SwiftUI12ProgressViewV5value5totalACyAA05EmptyD0VAGGqd__Sg_qd__tcAGRszAGRs_SBRd__lufC" => obuntu_sui_v_progress_value: progress_value_total,
     "_$s7SwiftUI5LabelVA2A4TextVRszAA5ImageVRs_rlE_06systemE0ACyAeGGqd___SStcSyRd__lufC" => obuntu_sui_v_label_system: label_system_image,
     "_$s7SwiftUI5LabelV5title4iconACyxq_GxyXE_q_yXEtcfC" => obuntu_sui_v_label: label_title_icon,
+    "_$s7SwiftUI14GeometryReaderV7contentACyxGxAA0C5ProxyVc_tcfC" => obuntu_sui_v_geom_reader: geometry_reader_init,
+    "_$s7SwiftUI13GeometryProxyV4sizeSo6CGSizeVvg" => obuntu_sui_v_geom_size: geometry_proxy_size,
+    "_$s7SwiftUI13GeometryProxyV14safeAreaInsetsAA04EdgeG0Vvg" => obuntu_sui_v_geom_insets: geometry_proxy_safe_area,
+    "_$s7SwiftUI13GeometryProxyV5frame2inSo6CGRectVAA15CoordinateSpaceO_tF" => obuntu_sui_v_geom_frame_space: geometry_proxy_frame,
+    "_$s7SwiftUI13GeometryProxyV5frame2inSo6CGRectVx_tAA23CoordinateSpaceProtocolRzlF" => obuntu_sui_v_geom_frame_proto: geometry_proxy_frame,
+    "_$s7SwiftUI13GeometryProxyV6bounds2ofSo6CGRectVSgAA20NamedCoordinateSpaceV_tF" => obuntu_sui_v_geom_bounds: geometry_proxy_bounds,
+    "_$s7SwiftUI22ContentUnavailableViewV5label11description7actionsACyxq_q0_GxyXE_q_yXEq0_yXEtcfC" => obuntu_sui_v_content_unavailable: content_unavailable_init,
+    "_$s7SwiftUI14LabeledContentVA2A4TextVRszAA4ViewR_rlE_7contentACyAEq_G10Foundation23LocalizedStringResourceV_q_yXEtcfC" => obuntu_sui_v_labeled_res_content: labeled_resource_content,
+    "_$s7SwiftUI14LabeledContentVA2A4TextVRszAERs_rlE_5valueACyA2EG10Foundation23LocalizedStringResourceV_qd__tcSyRd__lufC" => obuntu_sui_v_labeled_res_value: labeled_resource_value,
+    "_$s7SwiftUI14LabeledContentVA2A4ViewRzAaDR_rlE7content5labelACyxq_Gq_yXE_xyXEtcfC" => obuntu_sui_v_labeled_content_label: labeled_content_label,
+    "_$s7SwiftUI15DisclosureGroupV10isExpanded7content5labelACyxq_GAA7BindingVySbG_q_ycxyXEtcfC" => obuntu_sui_v_disclosure_expanded: disclosure_group_expanded,
+    "_$s7SwiftUI7SectionV6create10isExpanded7content6header6footerACyxq_q0_GAA7BindingVySbGSg_q_xq0_tFZ" => obuntu_sui_v_section_create: section_create,
+    "_$s7SwiftUI10VSplitViewV7contentACyxGxyXE_tcfC" => obuntu_sui_v_vsplit_view: vsplit_view_init,
+    "_$s7SwiftUI4MenuV7content5labelACyxq_Gq_yXE_xyXEtcfC" => obuntu_sui_v_menu: menu_content_label,
+    "_$s7SwiftUI4MenuV7content5label13primaryActionACyxq_Gq_yXE_xyXEyyctcfC" => obuntu_sui_v_menu_action: menu_content_label_action,
+    "_$s7SwiftUI4ListV9selection7contentACyxq_GAA7BindingVyxSgGSg_q_yXEtcfC" => obuntu_sui_v_list_sel: list_selection_content,
+    "_$s7SwiftUI6PickerV9selection5label7contentACyxq_q0_GAA7BindingVyq_G_xq0_yXEtcfC" => obuntu_sui_v_picker: picker_selection_label_content,
+    "_$s7SwiftUI5TableV_9selection9sortOrder7columnsACyxAA0C14ForEachContentVyqd__Gq0_Gqd___AA7BindingVy2IDQzSgGALySayqd_0_GGq0_yXEtcAIRs_SkRd__10Foundation14SortComparatorRd_0_7ElementQyd__0C8RowValueRt0_8ComparedQyd_0_AVRSr0_lufC" => obuntu_sui_v_table: empty_runtime_view,
+    "_$s7SwiftUI11TableColumnVAA10Foundation17KeyPathComparatorVyxGRs_AA4TextVRs1_rlE_5value7contentACyxAGq0_AIGAI_s0fG0Cyxqd__Gq0_xctcSLRd__lufC" => obuntu_sui_v_table_col1: empty_runtime_view,
+    "_$s7SwiftUI11TableColumnVAA8ComparedQy_RszAA4TextVRs1_rlE_9sortUsing7contentACyxq_q0_AGGAG_q_q0_xctcfC" => obuntu_sui_v_table_col2: empty_runtime_view,
+    "_$s7SwiftUI19NSViewRepresentablePAAE9_makeView4view6inputsAA01_F7OutputsVAA11_GraphValueVyxG_AA01_F6InputsVtFZ" => obuntu_sui_v_nsvr_make: representable_noop,
+    "_$s7SwiftUI19NSViewRepresentablePAAE13_makeViewList4view6inputsAA01_fG7OutputsVAA11_GraphValueVyxG_AA01_fG6InputsVtFZ" => obuntu_sui_v_nsvr_makelist: representable_noop,
+    "_$s7SwiftUI19NSViewRepresentablePAAE4bodys5NeverOvg" => obuntu_sui_v_nsvr_body: representable_noop,
 }
 
 pub fn register(syms: &mut HashMap<&'static str, usize>) {

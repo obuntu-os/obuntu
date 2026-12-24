@@ -266,13 +266,43 @@ fn class_metadata(class: Class, root: u64, value: u64) -> u64 {
     md
 }
 
-/// Whether `p` is a key path object.
-pub fn is_key_path(p: u64) -> bool {
+fn is_host_key_path(p: u64) -> bool {
     p >= 0x10000 && heap::is_swift_allocated_object(p as *const c_void) && key_path_classes().lock().unwrap().contains(&rd64(p))
 }
 
+fn is_external_key_path(p: u64) -> bool {
+    if p < 0x10000 || p >= 0x0000_8000_0000_0000 || (p & 7) != 0 {
+        return false;
+    }
+    let ext = crate::stdlib::external_stdlib();
+    if ext.keypath_descs[0] == 0 {
+        return false;
+    }
+    let mut cls = rd64(p);
+    for _ in 0..8 {
+        if cls < 0x10000 || cls >= 0x0000_8000_0000_0000 || (cls & 7) != 0 {
+            return false;
+        }
+        let d = descriptor_of(cls);
+        if d != 0 && ext.keypath_descs.contains(&d) {
+            return true;
+        }
+        let sup = rd64(cls + 8);
+        if sup == 0 || sup == cls {
+            break;
+        }
+        cls = sup;
+    }
+    false
+}
+
+/// Whether `p` is a key path object (either host-built or created by Apple's `libswiftCore.dylib`).
+pub fn is_key_path(p: u64) -> bool {
+    is_host_key_path(p) || is_external_key_path(p)
+}
+
 fn object<'a>(kp: u64) -> &'a SwiftKeyPathObject {
-    if !is_key_path(kp) {
+    if !is_host_key_path(kp) {
         fatal(&format!("{kp:#x} is not a key path"));
     }
     unsafe { &*(kp as *const SwiftKeyPathObject) }
@@ -281,13 +311,31 @@ fn path<'a>(kp: u64) -> &'a KeyPath {
     unsafe { &*object(kp).path }
 }
 
+fn external_root_and_value(kp: u64) -> Option<(u64, u64)> {
+    if !is_external_key_path(kp) {
+        return None;
+    }
+    let f = crate::stdlib::external_stdlib().keypath_root_and_value;
+    if f == 0 {
+        return None;
+    }
+    let r = call(f, rd64(kp), 0, &[]);
+    Some((r.ints[0], r.ints[1]))
+}
+
 /// `Root` of a `KeyPath<Root, Value>` object. Functions generic over the types of a key path
 /// argument get them from the object: callers do not pass them.
 pub fn root_type(kp: u64) -> u64 {
+    if let Some((root, _)) = external_root_and_value(kp) {
+        return root;
+    }
     path(kp).root
 }
 /// `Value` of a `KeyPath<Root, Value>` object.
 pub fn value_type(kp: u64) -> u64 {
+    if let Some((_, value)) = external_root_and_value(kp) {
+        return value;
+    }
     path(kp).value
 }
 /// `value_type` for callers that may have been given something else, or nothing resolvable.
@@ -296,6 +344,22 @@ pub fn leaf_type(kp: usize) -> Option<usize> {
 }
 /// The Objective-C name of a key path to `@objc` properties.
 pub fn kvc_string(kp: u64) -> Option<String> {
+    if is_external_key_path(kp) {
+        let f = crate::stdlib::external_stdlib().keypath_kvc_string;
+        if f != 0 {
+            let r = call(f, kp, 0, &[]);
+            if r.ints[1] != 0 {
+                let s = crate::stdlib::SwiftString {
+                    count_and_flags: r.ints[0],
+                    object: r.ints[1],
+                };
+                let text = s.to_utf8_string();
+                crate::heap::swift_bridgeObjectRelease(r.ints[1] as *mut c_void);
+                return Some(text);
+            }
+        }
+        return None;
+    }
     let s = object(kp).kvc;
     (s != 0).then(|| unsafe { std::ffi::CStr::from_ptr(s as *const std::ffi::c_char) }.to_string_lossy().into_owned())
 }
@@ -614,6 +678,13 @@ fn walk(root: u64, k: &KeyPath, temps: &mut Vec<Temp>) -> Option<u64> {
 
 /// Initializes `out` with `root[keyPath: kp]`; `root` is the address of the root value.
 pub fn get(out: u64, root: u64, kp: u64) {
+    if is_external_key_path(kp) {
+        let f = crate::stdlib::external_stdlib().get_at_keypath;
+        if f != 0 {
+            call(f, 0, out, &[root, kp]);
+            return;
+        }
+    }
     let k = path(kp);
     // A single computed component writes straight into the result.
     if let [Component { body: Body::Computed { getter, args, .. }, .. }] = k.components.as_slice() {
@@ -672,6 +743,19 @@ impl Access {
 
 /// `root[keyPath: kp] = value`, consuming the value at `new`.
 pub fn set(root: u64, kp: u64, new: u64) {
+    if is_external_key_path(kp) {
+        let ext = crate::stdlib::external_stdlib();
+        let d = descriptor_of(rd64(kp));
+        let f = if d == ext.keypath_descs[4] && ext.set_at_ref_writable_keypath != 0 {
+            ext.set_at_ref_writable_keypath
+        } else {
+            ext.set_at_writable_keypath
+        };
+        if f != 0 {
+            call(f, 0, 0, &[root, kp, new]);
+            return;
+        }
+    }
     let k = path(kp);
     if let Some(Component { body: Body::Computed { setter, args, .. }, .. }) = k.components.last() {
         let a = Access::open(root, kp, k.components.len() - 1);
@@ -697,7 +781,15 @@ pub fn read(kp: usize, root: usize, _root_is_object: bool, dst: usize, _value_ty
 /// Writes the value at `src` through `kp`. The value is consumed when the write succeeds (it
 /// stays the caller's otherwise: `kp` is not a writable key path).
 pub fn write(kp: usize, root: usize, _root_is_object: bool, src: usize, _value_type: usize) -> bool {
-    let ok = is_key_path(kp as u64) && matches!(path(kp as u64).class, Class::Writable | Class::ReferenceWritable);
+    let ok = if is_host_key_path(kp as u64) {
+        matches!(path(kp as u64).class, Class::Writable | Class::ReferenceWritable)
+    } else if is_external_key_path(kp as u64) {
+        let ext = crate::stdlib::external_stdlib();
+        let d = descriptor_of(rd64(kp as u64));
+        d == ext.keypath_descs[3] || d == ext.keypath_descs[4]
+    } else {
+        false
+    };
     if ok {
         set(root as u64, kp as u64, src as u64);
     }

@@ -16,15 +16,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 #[derive(Clone, Debug, PartialEq)]
-struct Record {
-    pid: u32,
+pub(crate) struct Record {
+    pub(crate) pid: u32,
     /// The process's start in clock ticks since boot.
-    start: u64,
-    launched: f64,
-    bundle_id: String,
-    bundle_path: String,
-    executable: String,
-    name: String,
+    pub(crate) start: u64,
+    pub(crate) launched: f64,
+    pub(crate) bundle_id: String,
+    pub(crate) bundle_path: String,
+    pub(crate) executable: String,
+    pub(crate) name: String,
 }
 
 impl Record {
@@ -78,7 +78,7 @@ fn record_of(pid: u32) -> Option<Record> {
 }
 
 /// Every Mac app running now, this one included.
-fn all_records() -> Vec<Record> {
+pub(crate) fn all_records() -> Vec<Record> {
     let mut all: Vec<Record> = std::fs::read_dir(folder())
         .into_iter()
         .flatten()
@@ -144,7 +144,7 @@ pub fn set_frontmost(front: bool) {
     }
 }
 
-fn frontmost() -> Option<Record> {
+pub(crate) fn frontmost() -> Option<Record> {
     record_of(std::fs::read_to_string(folder().join("frontmost")).ok()?.parse().ok()?)
 }
 

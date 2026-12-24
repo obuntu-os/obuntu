@@ -214,7 +214,15 @@ pub fn allocate(description: usize, args: *const *const c_void, num_args: usize,
     unsafe {
         *(meta as *mut usize) = KIND_CLASS;
         *((meta + 0x20) as *mut usize) = SWIFT_CLASS_BIT;
-        *((meta + 0x28) as *mut u32) = USES_SWIFT_REFCOUNTING;
+        // Host generic classes (no compiler instantiation pattern) advertise
+        // `ClassFlags::IsCanonicalStaticallySpecializedGenericMetadata` (0x10) so
+        // `libswiftCore.dylib`'s `swift_checkMetadataState` returns `{ md, Complete }`.
+        let cls_flags = if pattern == 0 && has_bounds(description) {
+            USES_SWIFT_REFCOUNTING | 0x10
+        } else {
+            USES_SWIFT_REFCOUNTING
+        };
+        *((meta + 0x28) as *mut u32) = cls_flags;
         // The completion function sets it from the fields; runtime-defined classes that keep
         // their state after the header fit in 64 bytes unless their accessor says otherwise.
         *((meta + 0x30) as *mut u32) = if has_bounds(description) { 16 } else { 64 };
@@ -239,6 +247,11 @@ pub fn allocate(description: usize, args: *const *const c_void, num_args: usize,
             *((meta - 16) as *mut usize) = rel(pattern + 12);
             *((meta + 0x48) as *mut usize) = rel(pattern + 16);
             *((meta + 0x28) as *mut u32) = rd32(pattern + 20);
+        }
+    }
+    unsafe {
+        if *((meta - 16) as *const usize) == 0 {
+            *((meta - 16) as *mut usize) = crate::metadata::host_heap_metadata_destroy as *const () as usize;
         }
     }
     install_vtable(meta, description);
@@ -281,6 +294,11 @@ pub fn install_superclass(meta: usize) {
         };
         install_vtable(meta, desc);
     }
+    // If the superclass is Objective-C-derived, register this heap-allocated generic Swift
+    // metadata with the Objective-C runtime so `objc_alloc` / `class_createInstance` works.
+    let ro = rd(meta + 0x20) & 0x0000_7fff_ffff_fff8;
+    let inst_size = rd32(meta + 0x30) as usize;
+    let _ = obuntu_abi_objc::macho_init::realize_dynamic_swift_objc_class(meta, sup, ro, inst_size);
 }
 
 #[cfg(test)]

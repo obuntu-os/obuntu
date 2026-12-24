@@ -50,7 +50,7 @@ fn ssl_trust(a: &Authority, host: &str) -> CFRef {
 fn evaluate(object: CFRef) -> (u8, isize) {
     let mut error = std::ptr::null();
     let ok = trust::sec_trust_evaluate_with_error(object, &mut error);
-    let code = if error.is_null() { 0 } else { object::cf_error_get_code(error) };
+    let code = if error.is_null() { 0 } else { obuntu_abi_darwin::cf_extra::cf_error_get_code(error) };
     (ok, code)
 }
 

@@ -94,6 +94,8 @@ const TYPES: &[(&str, Scalar, u8, &str)] = &[
     ("7Network6NWPathV6StatusO", Unsigned(1), HASHABLE, "AA"),
     ("10Foundation6LocaleV6RegionV", TEXT, HASHABLE, "AA"),
     ("10Foundation6LocaleV12LanguageCodeV", TEXT, HASHABLE, "AA"),
+    (crate::uttype_overlay::TYPE, Described(&["identifier"]), HASHABLE, "AA"),
+    (crate::uttype_overlay::TAG_CLASS, String, HASHABLE, "AA"),
     ("8Dispatch0A12TimeIntervalO", Interval, EQUATABLE, "AA"),
 ];
 const TEXT: Scalar = Described(&["self"]);
@@ -400,9 +402,14 @@ fn conformances() -> Vec<(&'static str, usize)> {
         }
     }
     for &(name, mangled, _, which, module) in C_TYPES {
+        let retro = match module {
+            "12CoreGraphics" => Some("CoreGraphics"),
+            "10Foundation" => Some("Foundation"),
+            _ => None,
+        };
         for (proto, bit, witnesses) in PROTOCOLS {
             if which & bit != 0 {
-                let d = conformance::define_for_c_type(name, known_protocol(proto), witnesses);
+                let d = conformance::define_for_c_type_in(name, known_protocol(proto), retro, witnesses);
                 out.push((leak(format!("_$s{mangled}{proto}{module}Mc")), d as usize));
             }
         }
@@ -432,6 +439,10 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_$sSu9hashValueSivg", word.1),
         ("_$sSO4hash4intoys6HasherVz_tF", word.0),
         ("_$sSO9hashValueSivg", word.1),
+        ("_$sSv4hash4intoys6HasherVz_tF", word.0),
+        ("_$sSv9hashValueSivg", word.1),
+        ("_$sSV4hash4intoys6HasherVz_tF", word.0),
+        ("_$sSV9hashValueSivg", word.1),
         ("_$sSb4hash4intoys6HasherVz_tF", addr!(obuntu_aot_scalar_bool_hash_into)),
         ("_$sSb9hashValueSivg", addr!(obuntu_aot_scalar_bool_hash)),
         ("_$sSS4hash4intoys6HasherVz_tF", string.0),

@@ -3,6 +3,7 @@
 //! blit/copy/mipmap operations, and synchronized queue submissions.
 
 use crate::fmt::{pixel_format_info, PixelKind};
+use crate::spares::SpareImage;
 use crate::vk_sys::*;
 use crate::vulkan::{VulkanBufferAlloc, VulkanContext};
 use std::ffi::{c_char, c_void};
@@ -30,20 +31,55 @@ pub struct VulkanImageFull {
     pub aspect: u32,
     pub is_bgra: bool,
     pub layout: Mutex<u32>,
+    bytes: u64,
+    /// It was another texture before; what that left is wiped before anything is done with it.
+    used: bool,
     ctx: Arc<VulkanContext>,
 }
 
 unsafe impl Send for VulkanImageFull {}
 unsafe impl Sync for VulkanImageFull {}
 
-impl Drop for VulkanImageFull {
-    fn drop(&mut self) {
-        if self.sample_view != 0 && self.sample_view != self.view {
-            unsafe {
-                (self.ctx.fns.destroy_image_view)(self.ctx.device, self.sample_view, std::ptr::null());
+/// A shader's copy of part of an app's buffer.
+struct Copied {
+    from: *mut u8,
+    before: Vec<u8>,
+    at: *const u8,
+}
+/// Buffers for one piece of GPU work.
+#[derive(Default)]
+struct Temps {
+    buffers: Vec<VulkanBufferAlloc>,
+    copies: Vec<Copied>,
+}
+impl Temps {
+    fn push(&mut self, b: VulkanBufferAlloc) {
+        self.buffers.push(b);
+    }
+    /// Puts what the shaders changed in their copies where the app looks for it, and nothing
+    /// else: the rest of a buffer may have been written to in the meantime.
+    fn write_back(&self) {
+        for c in &self.copies {
+            let after = unsafe { std::slice::from_raw_parts(c.at, c.before.len()) };
+            if after == &c.before[..] {
+                continue;
+            }
+            for (i, (new, old)) in after.iter().zip(&c.before).enumerate() {
+                if new != old {
+                    unsafe { *c.from.add(i) = *new };
+                }
             }
         }
-        self.ctx.destroy_image_full_raw(self.image, self.view, self.memory);
+    }
+}
+
+impl Drop for VulkanImageFull {
+    fn drop(&mut self) {
+        let shape = [self.width, self.height, self.mtl_format, self.mip_levels, self.array_layers, self.sample_count];
+        let spare = SpareImage { image: self.image, memory: self.memory, view: self.view, sample_view: self.sample_view, bytes: self.bytes };
+        for old in self.ctx.spares.keep_image(shape, spare) {
+            self.ctx.free_spare_image(&old);
+        }
     }
 }
 
@@ -159,6 +195,13 @@ pub struct GraphicsPipelineSpec {
     pub vertex_bindings: Vec<VertexBindingSpec>,
     pub vertex_attrs: Vec<VertexAttrSpec>,
     pub topology: u32,
+    /// Only the edges of triangles, and depths out of range kept at its ends.
+    pub raster: Raster,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Raster {
+    pub lines: bool,
+    pub clamps: bool,
 }
 
 #[derive(Clone)]
@@ -342,6 +385,33 @@ impl VulkanContext {
         let layers = array_layers.max(1);
         let samples = sample_count.max(1);
 
+        let of = |i: SpareImage, used| {
+            Arc::new(VulkanImageFull {
+                image: i.image,
+                memory: i.memory,
+                view: i.view,
+                sample_view: i.sample_view,
+                width: w,
+                height: h,
+                depth: d,
+                mip_levels: mips,
+                array_layers: layers,
+                sample_count: samples,
+                vk_format: info.vk,
+                mtl_format: info.mtl,
+                bytes_per_pixel: info.bytes_per_pixel,
+                aspect: info.aspect(),
+                is_bgra: info.is_bgra,
+                layout: Mutex::new(VK_IMAGE_LAYOUT_UNDEFINED),
+                bytes: i.bytes,
+                used,
+                ctx: self.clone(),
+            })
+        };
+        if let Some(kept) = self.spares.image(&[w, h, info.mtl, mips, layers, samples]) {
+            return Ok(of(kept, true));
+        }
+
         let mut usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT
             | VK_IMAGE_USAGE_TRANSFER_DST_BIT
             | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -399,7 +469,10 @@ impl VulkanContext {
                 memory_type_index: mem_idx,
             };
             let mut memory = 0u64;
-            let arc = (self.fns.alloc_mem)(self.device, &ai, std::ptr::null(), &mut memory);
+            let mut arc = (self.fns.alloc_mem)(self.device, &ai, std::ptr::null(), &mut memory);
+            if arc != 0 && self.free_spares() {
+                arc = (self.fns.alloc_mem)(self.device, &ai, std::ptr::null(), &mut memory);
+            }
             if arc != 0 {
                 (self.fns.destroy_image)(self.device, image, std::ptr::null());
                 return Err(format!("vkAllocateMemory image failed: {arc}"));
@@ -451,25 +524,7 @@ impl VulkanContext {
                 }
             }
 
-            Ok(Arc::new(VulkanImageFull {
-                image,
-                memory,
-                view,
-                sample_view,
-                width: w,
-                height: h,
-                depth: d,
-                mip_levels: mips,
-                array_layers: layers,
-                sample_count: samples,
-                vk_format: info.vk,
-                mtl_format: info.mtl,
-                bytes_per_pixel: info.bytes_per_pixel,
-                aspect: info.aspect(),
-                is_bgra: info.is_bgra,
-                layout: Mutex::new(VK_IMAGE_LAYOUT_UNDEFINED),
-                ctx: self.clone(),
-            }))
+            Ok(of(SpareImage { image, memory, view, sample_view, bytes: reqs.size }, false))
         }
     }
 
@@ -632,9 +687,9 @@ impl VulkanContext {
             s_type: VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
             p_next: std::ptr::null(),
             flags: 0,
-            depth_clamp_enable: 0,
+            depth_clamp_enable: u32::from(spec.raster.clamps),
             rasterizer_discard_enable: u32::from(!spec.rasterization_enabled),
-            polygon_mode: 0,
+            polygon_mode: u32::from(spec.raster.lines),
             cull_mode: 0,
             front_face: 1,
             depth_bias_enable: 0,
@@ -987,6 +1042,14 @@ impl VulkanContext {
 
     fn transition_full(&self, cmd: *mut c_void, img: &VulkanImageFull, new_layout: u32) {
         let mut cur = img.layout.lock().unwrap_or_else(|e| e.into_inner());
+        if *cur == VK_IMAGE_LAYOUT_UNDEFINED && img.used {
+            let to = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            self.cmd_transition_image(cmd, img.image, img.aspect, 0, img.mip_levels, 0, img.array_layers, *cur, to);
+            self.cmd_wipe(cmd, img.image, img.aspect);
+            // The layout may stay the same, and what follows still has to wait for the wipe.
+            self.cmd_transition_image(cmd, img.image, img.aspect, 0, img.mip_levels, 0, img.array_layers, to, VK_IMAGE_LAYOUT_GENERAL);
+            *cur = VK_IMAGE_LAYOUT_GENERAL;
+        }
         if *cur != new_layout {
             self.cmd_transition_image(
                 cmd,
@@ -1074,7 +1137,7 @@ impl VulkanContext {
             Ok(())
         });
 
-        self.destroy_buffer(&staging);
+        self.destroy_buffer(staging);
         res
     }
 
@@ -1133,12 +1196,32 @@ impl VulkanContext {
         } else {
             Vec::new()
         };
-        self.destroy_buffer(&staging);
+        self.destroy_buffer(staging);
         res.map(|()| out)
     }
 
     /// Read back the entire 2D image and convert to canonical RGBA8888 for presentation.
-    pub fn readback_image_rgba8(&self, img: &VulkanImageFull) -> Result<Vec<u8>, String> {
+    pub fn readback_image_rgba8(self: &Arc<Self>, img: &VulkanImageFull) -> Result<Vec<u8>, String> {
+        // The GPU turns one kind of pixel into another far quicker than can be done here.
+        if img.sample_count == 1 && matches!(img.bytes_per_pixel, 4 | 8 | 16) && matches!(pixel_format_info(img.mtl_format).kind, PixelKind::Float | PixelKind::Unorm | PixelKind::Srgb) {
+            let srgb = pixel_format_info(img.mtl_format).kind == PixelKind::Srgb;
+            let plain = if srgb { VK_FORMAT_R8G8B8A8_SRGB } else { VK_FORMAT_R8G8B8A8_UNORM };
+            if img.vk_format == plain {
+                return self.download_image_region(img, 0, 0, img.width, img.height, 0, 0);
+            }
+            let whole = |i: &VulkanImageFull| (VkImageSubresourceLayers { aspect_mask: 1, mip_level: 0, base_array_layer: 0, layer_count: 1 }, [[0, 0, 0], [i.width as i32, i.height as i32, 1]]);
+            let as_rgba = self.create_image_full(img.width, img.height, 1, if srgb { 71 } else { 70 }, 1, 1, 1)?;
+            self.run_one_shot(|cmd| {
+                self.transition_full(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                self.transition_full(cmd, &as_rgba, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                let ((src_subresource, src_offsets), (dst_subresource, dst_offsets)) = (whole(img), whole(&as_rgba));
+                let blit = VkImageBlit { src_subresource, src_offsets, dst_subresource, dst_offsets };
+                let (from, to) = (VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                unsafe { (self.fns.cmd_blit_image)(cmd, img.image, from, as_rgba.image, to, 1, &blit, 0) };
+                Ok(())
+            })?;
+            return self.download_image_region(&as_rgba, 0, 0, img.width, img.height, 0, 0);
+        }
         let mut raw = self.download_image_region(img, 0, 0, img.width, img.height, 0, 0)?;
         let npix = (img.width as usize) * (img.height as usize);
         if img.bytes_per_pixel == 4 {
@@ -1454,6 +1537,7 @@ impl VulkanContext {
             return Ok(());
         }
         self.run_one_shot(|cmd| {
+            self.transition_full(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             let cur_layout = {
                 let g = img.layout.lock().unwrap_or_else(|e| e.into_inner());
                 *g
@@ -1529,7 +1613,7 @@ impl VulkanContext {
         vs_or_cs: &StageBindingsExec,
         fs: Option<&StageBindingsExec>,
         is_compute: bool,
-        temp_bufs: &mut Vec<VulkanBufferAlloc>,
+        temp_bufs: &mut Temps,
     ) -> Result<u64, String> {
         let alloc_info = VkDescriptorSetAllocateInfo {
             s_type: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
@@ -1656,10 +1740,14 @@ impl VulkanContext {
         Ok(set)
     }
 
+    fn needs_copy(&self, offset: u64) -> bool {
+        !offset.is_multiple_of(self.info.storage_buffer_alignment as u64)
+    }
+
     fn materialize_buf_info(
         &self,
         slot: &Option<BufferBind>,
-        temp_bufs: &mut Vec<VulkanBufferAlloc>,
+        temp_bufs: &mut Temps,
     ) -> Result<VkDescriptorBufferInfo, String> {
         self.materialize_buf_info_opt(slot.as_ref(), temp_bufs)
     }
@@ -1667,25 +1755,19 @@ impl VulkanContext {
     fn materialize_buf_info_opt(
         &self,
         slot: Option<&BufferBind>,
-        temp_bufs: &mut Vec<VulkanBufferAlloc>,
+        temp_bufs: &mut Temps,
     ) -> Result<VkDescriptorBufferInfo, String> {
         match slot {
             Some(BufferBind::Vk { buffer, offset, range, mapped }) if *buffer != 0 => {
-                // Vulkan storage buffers require minStorageBufferOffsetAlignment (up to 64B on NVIDIA).
-                // If guest sub-allocated at an unaligned offset from a host-mapped buffer, stage at offset 0.
-                if (*offset & 63) != 0 && *mapped >= 0x1000 && *range > 0 {
-                    let copy_len = (*range as usize).min(64 * 1024);
-                    let sz = copy_len.max(16) as u64;
-                    let tmp = self.create_buffer(sz)?;
-                    unsafe {
-                        let src = (*mapped as *const u8).add(*offset as usize);
-                        std::ptr::copy_nonoverlapping(src, tmp.mapped, copy_len);
-                    }
-                    let info = VkDescriptorBufferInfo {
-                        buffer: tmp.buffer,
-                        offset: 0,
-                        range: sz,
-                    };
+                // Metal lets a shader's part start where the GPU cannot, and then it is given a copy.
+                if self.needs_copy(*offset) && *mapped >= 0x1000 && *range > 0 {
+                    let length = *range as usize;
+                    let tmp = self.create_buffer((length.max(16)) as u64)?;
+                    let from = (*mapped + *offset as usize) as *mut u8;
+                    let before = unsafe { std::slice::from_raw_parts(from, length) }.to_vec();
+                    unsafe { std::ptr::copy_nonoverlapping(before.as_ptr(), tmp.mapped, length) };
+                    let info = VkDescriptorBufferInfo { buffer: tmp.buffer, offset: 0, range: length.max(16) as u64 };
+                    temp_bufs.copies.push(Copied { from, before, at: tmp.mapped });
                     temp_bufs.push(tmp);
                     return Ok(info);
                 }
@@ -1722,7 +1804,7 @@ impl VulkanContext {
     /// Execute a full Metal render pass on Vulkan 1.3 dynamic rendering.
     pub fn execute_render_pass(&self, pass: &RenderPassExec) -> Result<(), String> {
         let _guard = self.exec_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut temp_bufs: Vec<VulkanBufferAlloc> = Vec::new();
+        let mut temp_bufs = Temps::default();
         let mut allocated_sets: Vec<u64> = Vec::new();
 
         // Pre-allocate descriptor sets & inline vertex buffers for all draws before recording.
@@ -2015,7 +2097,10 @@ impl VulkanContext {
                 );
             }
         }
-        for b in &temp_bufs {
+        if res.is_ok() {
+            temp_bufs.write_back();
+        }
+        for b in temp_bufs.buffers {
             self.destroy_buffer(b);
         }
         res
@@ -2026,8 +2111,14 @@ impl VulkanContext {
         if dispatches.is_empty() {
             return Ok(());
         }
+        // One that works on a copy only has its results in place once it is done, so that the
+        // next has to wait for it.
+        let copies = |d: &ComputeDispatchExec| d.bindings.buffers.iter().flatten().any(|b| matches!(b, BufferBind::Vk { offset, .. } if self.needs_copy(*offset)));
+        if dispatches.len() > 1 && dispatches.iter().any(copies) {
+            return dispatches.iter().try_for_each(|d| self.execute_compute_pass(std::slice::from_ref(d)));
+        }
         let _guard = self.exec_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut temp_bufs: Vec<VulkanBufferAlloc> = Vec::new();
+        let mut temp_bufs = Temps::default();
         let mut allocated_sets: Vec<u64> = Vec::new();
 
         for d in dispatches {
@@ -2098,7 +2189,10 @@ impl VulkanContext {
                 );
             }
         }
-        for b in &temp_bufs {
+        if res.is_ok() {
+            temp_bufs.write_back();
+        }
+        for b in temp_bufs.buffers {
             self.destroy_buffer(b);
         }
         res

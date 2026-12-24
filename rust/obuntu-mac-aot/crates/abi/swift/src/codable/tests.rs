@@ -255,3 +255,15 @@ fn geometry_is_written_as_arrays() {
     assert_eq!(encode(out.as_ptr() as u64, rect, encoder_object()), "[[1,2.5],[3,4]]");
     assert!(decode("[1,2]", rect, &mut out).is_err());
 }
+
+#[test]
+fn decimal_decodes_and_encodes_for_host_and_foreign_metadata() {
+    let d = crate::gtype::plain_descriptor(crate::gtype::module_descriptor("__C"), "NSDecimal", false) as *const c_void;
+    symbol(DECODE);
+    let foreign_dec = crate::metadata::intern_mangled_type("test.NSDecimal", crate::metadata::KIND_STRUCT, 20, 4, d).0 as u64;
+    let mut out = [0u64; 3];
+    decode("12.75", foreign_dec, &mut out).unwrap();
+    let dec = unsafe { *(out.as_ptr() as *const crate::foundation_overlay::SwiftDecimal) };
+    assert!((dec.to_f64() - 12.75).abs() < 1e-9);
+    assert_eq!(encode(out.as_ptr() as u64, foreign_dec, encoder_object()), "12.75");
+}

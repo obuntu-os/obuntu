@@ -192,7 +192,8 @@ pub fn video_enum_format(formats: &[u32], def_w: u32, def_h: u32, fps: u32, max_
         o.key(FORMAT_MEDIA_SUBTYPE);
         o.id(SUBTYPE_RAW);
         o.key(VIDEO_FORMAT);
-        let vals: Vec<Vec<u8>> = formats.iter().map(|f| f.to_ne_bytes().to_vec()).collect();
+        // The first is only the one liked best; what can be had comes after it, so it is there twice.
+        let vals: Vec<Vec<u8>> = formats.first().into_iter().chain(formats).map(|f| f.to_ne_bytes().to_vec()).collect();
         o.choice(CHOICE_ENUM, T_ID, 4, &vals);
         o.key(VIDEO_SIZE);
         let rect = |w: u32, h: u32| {
@@ -210,6 +211,36 @@ pub fn video_enum_format(formats: &[u32], def_w: u32, def_h: u32, fps: u32, max_
             b
         };
         o.choice(CHOICE_RANGE, T_FRACTION, 8, &[fr(fps.max(1), 1), fr(0, 1), fr(240, 1)]);
+    });
+    p.buf
+}
+
+/// The one kind of picture a screen has.
+#[cfg(any(test, feature = "testing"))]
+pub fn screen_format(format: u32, w: u32, h: u32) -> Vec<u8> {
+    let mut p = Pod::new();
+    p.object(OBJ_FORMAT, PARAM_ENUM_FORMAT, |o| {
+        for (key, v) in [(FORMAT_MEDIA_TYPE, MEDIA_VIDEO), (FORMAT_MEDIA_SUBTYPE, SUBTYPE_RAW), (VIDEO_FORMAT, format)] {
+            o.key(key);
+            o.id(v);
+        }
+        o.key(VIDEO_SIZE);
+        o.rect(w, h);
+        o.key(VIDEO_FRAMERATE);
+        o.fraction(0, 1);
+    });
+    p.buf
+}
+
+/// How a stream's buffers are to be: one block of memory each.
+#[cfg(any(test, feature = "testing"))]
+pub fn buffers(size: u32, row: u32) -> Vec<u8> {
+    let mut p = Pod::new();
+    p.object(OBJ_PARAM_BUFFERS, PARAM_BUFFERS, |o| {
+        for (key, v) in [(1, 4), (2, 1), (3, size), (4, row)] {
+            o.key(key);
+            o.int(v as i32);
+        }
     });
     p.buf
 }
@@ -360,6 +391,9 @@ mod tests {
         let get = |k| props.iter().find(|(kk, _)| *kk == k).map(|(_, v)| v.clone());
         assert_eq!(get(VIDEO_FORMAT), Some(Val::Id(VF_BGRA)));
         assert_eq!(get(VIDEO_SIZE), Some(Val::Rect(1280, 720)));
+        let (_, _, places) = object_value_offsets(&b).unwrap();
+        let offered = alternatives(&b, places.iter().find(|p| p.0 == VIDEO_FORMAT).unwrap().1);
+        assert_eq!(offered[1..], [Val::Id(VF_BGRA), Val::Id(VF_BGRX)]);
     }
 
     #[test]

@@ -368,6 +368,27 @@ fn dropping_a_stream_tells_its_producer() {
 }
 
 #[test]
+fn direct_make_async_iterator_reads_self_and_retains() {
+    setup();
+    let (stream, continuation, ty, _) = new_stream(None);
+    let it_ty = symbol_type("_$sScS8IteratorVMa", int());
+    let it = alloc(size_of(it_ty).max(8), 7);
+    // Direct method passes &stream in self_ (r13/x20) and Element metadata in arg0.
+    call(symbol("_$sScS17makeAsyncIteratorScS0C0Vyx_GyF"), stream, it, &[int()]);
+    assert_eq!(rd64(it), rd64(stream));
+    // Releasing the stream must keep the iterator's reference alive.
+    destroy(ty, stream);
+    let cont_ty = symbol_type("_$sScS12ContinuationVMa", int());
+    let val = alloc(8, 7);
+    let yield_out = alloc(16, 7);
+    wr64(val, 42);
+    call(symbol("_$sScS12ContinuationV5yieldyAB11YieldResultOyx__GxnF"), continuation, yield_out, &[val, cont_ty]);
+    call(symbol("_$sScS12ContinuationV6finishyyF"), continuation, 0, &[]);
+    destroy(cont_ty, continuation);
+    destroy(it_ty, it);
+}
+
+#[test]
 fn the_librarys_types_are_found_by_name() {
     setup();
     for name in ["ScCySis5Error_pG", "SccySis5Error_pG", "ScTySis5NeverOG", "ScSySiG", "ScsySis5Error_pG", "ScS12ContinuationVySi_G", "ScS8IteratorVySi_G", "ScGySiG", "s9TaskLocalCySiG", "ScP", "ScM", "s15ContinuousClockV7InstantV"] {

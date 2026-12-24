@@ -305,16 +305,39 @@ pub extern "C" fn swift_dynamicCast(
 
     // 4. ObjC class wrapper cast
     if dst_kind == KIND_OBJC_CLASS_WRAPPER {
-        let obj = unsafe { *(src as *const *mut c_void) };
         let cls = swift_getObjCClassFromMetadata(target_type);
-        if !swift_dynamicCastObjCClass(obj, cls).is_null() {
-            if !take_on_success && !obj.is_null() {
-                swift_retain(obj as *mut SwiftHeapObject);
+        let is_src_obj = src_kind == KIND_CLASS || src_kind >= 0x10000 || src_kind == KIND_OBJC_CLASS_WRAPPER;
+        if is_src_obj {
+            let obj = unsafe { *(src as *const *mut c_void) };
+            if !swift_dynamicCastObjCClass(obj, cls).is_null() {
+                if !take_on_success && !obj.is_null() {
+                    swift_retain(obj as *mut SwiftHeapObject);
+                }
+                unsafe {
+                    *(dest as *mut *mut c_void) = obj;
+                }
+                return true;
             }
-            unsafe {
-                *(dest as *mut *mut c_void) = obj;
+            return fail();
+        }
+        // Swift value type (String, Array, Dictionary, Int, Data, Date, ...): bridge to ObjC
+        // if it has a real ObjC representation (not an opaque `_SwiftValue` box) matching `cls`.
+        let bridged = crate::bridge_values::bridge_value_at(src as *const c_void, src_type);
+        if !bridged.is_null() {
+            let is_box = {
+                let bcls = object_getClass(bridged);
+                !bcls.is_null() && unsafe { (*bcls).name == "_SwiftValue" }
+            };
+            if !is_box && !swift_dynamicCastObjCClass(bridged, cls).is_null() {
+                if take_on_success {
+                    vwt_destroy_value(src, src_type);
+                }
+                unsafe {
+                    *(dest as *mut *mut c_void) = bridged;
+                }
+                return true;
             }
-            return true;
+            obuntu_abi_objc::runtime::objc_release(bridged);
         }
         return fail();
     }
@@ -335,9 +358,25 @@ pub extern "C" fn swift_dynamicCast(
         }
     }
 
-    // 6. A Swift value from the Objective-C object it bridges to
+    // 6. Covariant Swift standard collection casts: Array<S> -> Array<T>,
+    //    Dictionary<K1, V1> -> Dictionary<K2, V2>, Set<S> -> Set<T>.
+    if src_kind == KIND_STRUCT && dst_kind == KIND_STRUCT {
+        if let Some(ok) = try_cast_collection(dest, src, src_type, target_type, take_on_success) {
+            return if ok { true } else { fail() };
+        }
+    }
+
+    // 7. A Swift value from the Objective-C object it bridges to (including `_SwiftValue` boxes)
     if src_kind == KIND_CLASS || src_kind >= 0x10000 || src_kind == KIND_OBJC_CLASS_WRAPPER {
         let obj = unsafe { *(src as *const u64) };
+        if let Some((inner_ptr, inner_meta)) = crate::stdlib::unbox_swift_value(obj as *const c_void) {
+            if swift_dynamicCast(dest, inner_ptr as *mut c_void, inner_meta, target_type, 0) {
+                if take_on_success {
+                    crate::rt::release(obj);
+                }
+                return true;
+            }
+        }
         if crate::from_objc::bridge(obj, target_type as u64, dest as u64) {
             if take_on_success {
                 crate::rt::release(obj);
@@ -347,6 +386,199 @@ pub extern "C" fn swift_dynamicCast(
     }
 
     fail()
+}
+
+fn try_cast_collection(
+    dest: *mut c_void,
+    src: *mut c_void,
+    src_type: *const c_void,
+    target_type: *const c_void,
+    take_on_success: bool,
+) -> Option<bool> {
+    let st = crate::stdlib::stdlib_types();
+    let src_desc = unsafe { *((src_type as *const usize).add(1)) } as *const c_void;
+    let dst_desc = unsafe { *((target_type as *const usize).add(1)) } as *const c_void;
+    if src_desc != dst_desc || src_desc.is_null() {
+        return None;
+    }
+
+    // Array<S> -> Array<T>
+    if src_desc == st.t_array.desc as *const c_void {
+        let s_elem = unsafe { *((src_type as *const usize).add(2)) } as *const c_void;
+        let d_elem = unsafe { *((target_type as *const usize).add(2)) } as *const c_void;
+        let raw = unsafe { *(src as *const u64) };
+        let empty = crate::stdlib::empty_array_storage_ptr() as u64;
+        if raw < 0x1000 || raw == empty {
+            unsafe { *(dest as *mut u64) = empty };
+            return Some(true);
+        }
+        let ptr = raw & !0xC000_0000_0000_0000;
+        if (raw >> 62) != 0 || is_objc_instance(ptr as *const c_void) {
+            if crate::from_objc::bridge(ptr, target_type as u64, dest as u64) {
+                if take_on_success {
+                    crate::heap::swift_bridgeObjectRelease(raw as *mut c_void);
+                }
+                return Some(true);
+            }
+            return Some(false);
+        }
+        let count = crate::rt::rd64(raw + 16) as usize;
+        if count == 0 {
+            unsafe { *(dest as *mut u64) = empty };
+            if take_on_success {
+                crate::heap::swift_bridgeObjectRelease(raw as *mut c_void);
+            }
+            return Some(true);
+        }
+        let out = crate::array_ext::alloc_native_array(d_elem as u64, count, count);
+        let s_off = crate::array_ext::elem_offset(s_elem as u64);
+        let d_off = crate::array_ext::elem_offset(d_elem as u64);
+        let s_stride = crate::rt::stride_of(s_elem as u64) as u64;
+        let d_stride = crate::rt::stride_of(d_elem as u64) as u64;
+        for i in 0..count {
+            let sp = (raw + s_off + i as u64 * s_stride) as *mut c_void;
+            let dp = (out + d_off + i as u64 * d_stride) as *mut c_void;
+            if !swift_dynamicCast(dp, sp, s_elem, d_elem, 0) {
+                for j in 0..i {
+                    vwt_destroy_value((out + d_off + j as u64 * d_stride) as *mut c_void, d_elem);
+                }
+                crate::rt::wr64(out + 16, 0);
+                crate::heap::swift_bridgeObjectRelease(out as *mut c_void);
+                return Some(false);
+            }
+        }
+        unsafe { *(dest as *mut u64) = out };
+        if take_on_success {
+            crate::heap::swift_bridgeObjectRelease(raw as *mut c_void);
+        }
+        return Some(true);
+    }
+
+    // Dictionary<K1, V1> -> Dictionary<K2, V2>
+    if src_desc == st.t_dict.desc as *const c_void {
+        let sk = unsafe { *((src_type as *const usize).add(2)) } as *const c_void;
+        let sv = unsafe { *((src_type as *const usize).add(3)) } as *const c_void;
+        let dk = unsafe { *((target_type as *const usize).add(2)) } as *const c_void;
+        let dv = unsafe { *((target_type as *const usize).add(3)) } as *const c_void;
+        let raw = unsafe { *(src as *const u64) };
+        let empty = crate::stdlib::empty_dictionary_singleton_ptr() as u64;
+        if raw < 0x1000 || raw == empty {
+            unsafe { *(dest as *mut u64) = empty };
+            return Some(true);
+        }
+        let ptr = raw & !0xC000_0000_0000_0000;
+        if (raw >> 62) != 0 || is_objc_instance(ptr as *const c_void) {
+            if crate::from_objc::bridge(ptr, target_type as u64, dest as u64) {
+                if take_on_success {
+                    crate::heap::swift_bridgeObjectRelease(raw as *mut c_void);
+                }
+                return Some(true);
+            }
+            return Some(false);
+        }
+        let dk_hash = swift_conformsToProtocol(dk, crate::rt::known_protocol("SH") as *const c_void) as u64;
+        if dk_hash == 0 {
+            return Some(false);
+        }
+        let src_tbl = crate::hash_table::Table::at(raw, sk as u64, sv as u64, 0);
+        let occupied = src_tbl.occupied();
+        if occupied.is_empty() {
+            unsafe { *(dest as *mut u64) = empty };
+            if take_on_success {
+                crate::heap::swift_bridgeObjectRelease(raw as *mut c_void);
+            }
+            return Some(true);
+        }
+        let dst_tbl = crate::hash_table::Table::new(dk as u64, dv as u64, dk_hash, occupied.len());
+        let ktmp = crate::rt::alloc(metadata_size(dk).max(1), metadata_align(dk).saturating_sub(1));
+        let vtmp = crate::rt::alloc(metadata_size(dv).max(1), metadata_align(dv).saturating_sub(1));
+        let mut ok = true;
+        for b in occupied {
+            if !swift_dynamicCast(ktmp as *mut c_void, src_tbl.key_at(b) as *mut c_void, sk, dk, 0) {
+                ok = false;
+                break;
+            }
+            if !swift_dynamicCast(vtmp as *mut c_void, src_tbl.value_at(b) as *mut c_void, sv, dv, 0) {
+                vwt_destroy_value(ktmp as *mut c_void, dk);
+                ok = false;
+                break;
+            }
+            if !dst_tbl.insert(ktmp, vtmp) {
+                vwt_destroy_value(ktmp as *mut c_void, dk);
+                vwt_destroy_value(vtmp as *mut c_void, dv);
+            }
+        }
+        crate::rt::dealloc(ktmp);
+        crate::rt::dealloc(vtmp);
+        if !ok {
+            crate::heap::swift_bridgeObjectRelease(dst_tbl.storage as *mut c_void);
+            return Some(false);
+        }
+        unsafe { *(dest as *mut u64) = dst_tbl.storage };
+        if take_on_success {
+            crate::heap::swift_bridgeObjectRelease(raw as *mut c_void);
+        }
+        return Some(true);
+    }
+
+    // Set<S> -> Set<T>
+    if src_desc == st.t_set.desc as *const c_void {
+        let se = unsafe { *((src_type as *const usize).add(2)) } as *const c_void;
+        let de = unsafe { *((target_type as *const usize).add(2)) } as *const c_void;
+        let raw = unsafe { *(src as *const u64) };
+        let empty = crate::stdlib::empty_set_singleton_ptr() as u64;
+        if raw < 0x1000 || raw == empty {
+            unsafe { *(dest as *mut u64) = empty };
+            return Some(true);
+        }
+        let ptr = raw & !0xC000_0000_0000_0000;
+        if (raw >> 62) != 0 || is_objc_instance(ptr as *const c_void) {
+            if crate::from_objc::bridge(ptr, target_type as u64, dest as u64) {
+                if take_on_success {
+                    crate::heap::swift_bridgeObjectRelease(raw as *mut c_void);
+                }
+                return Some(true);
+            }
+            return Some(false);
+        }
+        let de_hash = swift_conformsToProtocol(de, crate::rt::known_protocol("SH") as *const c_void) as u64;
+        if de_hash == 0 {
+            return Some(false);
+        }
+        let src_tbl = crate::hash_table::Table::at(raw, se as u64, 0, 0);
+        let occupied = src_tbl.occupied();
+        if occupied.is_empty() {
+            unsafe { *(dest as *mut u64) = empty };
+            if take_on_success {
+                crate::heap::swift_bridgeObjectRelease(raw as *mut c_void);
+            }
+            return Some(true);
+        }
+        let dst_tbl = crate::hash_table::Table::new(de as u64, 0, de_hash, occupied.len());
+        let tmp = crate::rt::alloc(metadata_size(de).max(1), metadata_align(de).saturating_sub(1));
+        let mut ok = true;
+        for b in occupied {
+            if !swift_dynamicCast(tmp as *mut c_void, src_tbl.key_at(b) as *mut c_void, se, de, 0) {
+                ok = false;
+                break;
+            }
+            if !dst_tbl.insert(tmp, 0) {
+                vwt_destroy_value(tmp as *mut c_void, de);
+            }
+        }
+        crate::rt::dealloc(tmp);
+        if !ok {
+            crate::heap::swift_bridgeObjectRelease(dst_tbl.storage as *mut c_void);
+            return Some(false);
+        }
+        unsafe { *(dest as *mut u64) = dst_tbl.storage };
+        if take_on_success {
+            crate::heap::swift_bridgeObjectRelease(raw as *mut c_void);
+        }
+        return Some(true);
+    }
+
+    None
 }
 
 /// Resolve a raw Mach-O or Swift-wrapped class pointer to its canonical realized `ObjcClass*`.
@@ -396,12 +628,12 @@ pub extern "C" fn swift_dynamicCastClass(
     obj: *mut c_void,
     target_type: *const c_void,
 ) -> *mut c_void {
-    if obj.is_null() || target_type.is_null() {
+    if !crate::metadata::is_valid_user_ptr(obj as usize, 8) || target_type.is_null() {
         return std::ptr::null_mut();
     }
     let canon_target = canonicalize_target_class(target_type);
 
-    if is_objc_instance(obj) {
+    if is_objc_instance(obj) || obuntu_abi_objc::runtime::is_cf_bridged_object(obj) {
         let obj_cls = object_getClass(obj);
         if objc_class_inherits_from(obj_cls, canon_target as *const ObjcClass)
             || objc_class_inherits_from(obj_cls, target_type as *const ObjcClass)
@@ -450,13 +682,13 @@ pub extern "C" fn swift_dynamicCastObjCClass(
     obj: *mut c_void,
     target_class: *const c_void,
 ) -> *mut c_void {
-    if obj.is_null() || target_class.is_null() {
+    if !crate::metadata::is_valid_user_ptr(obj as usize, 8) || target_class.is_null() {
         return std::ptr::null_mut();
     }
     let canon_target = canonicalize_target_class(target_class);
     let cls = canon_target as *const ObjcClass;
-    if is_objc_instance(obj) {
-        let obj_cls = object_getClass(obj);
+    let obj_cls = object_getClass(obj);
+    if is_objc_instance(obj) || obuntu_abi_objc::runtime::is_cf_bridged_object(obj) || !obj_cls.is_null() {
         if objc_class_inherits_from(obj_cls, cls)
             || objc_class_inherits_from(obj_cls, target_class as *const ObjcClass)
             || (!cls.is_null() && objc_opt_isKindOfClass(obj, cls))
@@ -524,7 +756,7 @@ pub extern "C" fn swift_dynamicCastForeignClass(
     if target_type.is_null() {
         return obj;
     }
-    if is_objc_instance(obj) {
+    if is_objc_instance(obj) || obuntu_abi_objc::runtime::is_cf_bridged_object(obj) {
         let cast = swift_dynamicCastObjCClass(obj, target_type);
         if !cast.is_null() {
             return cast;
@@ -573,7 +805,7 @@ pub extern "C" fn swift_dynamicCastUnknownClass(
     if obj.is_null() || target_type.is_null() {
         return std::ptr::null_mut();
     }
-    if is_objc_instance(obj) {
+    if is_objc_instance(obj) || obuntu_abi_objc::runtime::is_cf_bridged_object(obj) {
         return swift_dynamicCastObjCClass(obj, target_type);
     }
     swift_dynamicCastClass(obj, target_type)
@@ -613,7 +845,7 @@ pub extern "C" fn swift_getDynamicType(
     if !value.is_null() && (kind == 0 || kind >= 0x10000 || kind == KIND_OBJC_CLASS_WRAPPER) {
         let obj = unsafe { *(value as *const *const c_void) };
         if !obj.is_null() {
-            if is_objc_instance(obj) {
+            if is_objc_instance(obj) || obuntu_abi_objc::runtime::is_cf_bridged_object(obj) {
                 let cls = object_getClass(obj);
                 if !cls.is_null() {
                     let raw_swift = unsafe { (*cls).raw_swift_cls };
@@ -647,5 +879,98 @@ pub extern "C" fn swift_copyKeyPathTrivialIndices(
         unsafe {
             std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, bytes);
         }
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+    use crate::combine::tests::symbols;
+    use crate::metadata::lookup_known_mangled_type;
+    use crate::stdlib::{ma_array, ma_dict, SwiftString};
+
+    #[test]
+    fn covariant_collection_dynamic_casts_convert_array_and_dictionary_elements() {
+        let _ = symbols();
+        let int_ty = lookup_known_mangled_type("Si").unwrap();
+        let str_ty = lookup_known_mangled_type("SS").unwrap();
+        let any_ty = lookup_known_mangled_type("yp").unwrap();
+        let str_hash = swift_conformsToProtocol(str_ty, crate::rt::known_protocol("SH") as *const c_void) as usize;
+
+        // 1. Array<Int> -> Array<Any>
+        let arr_int_ty = ma_array(0, int_ty).value;
+        let arr_any_ty = ma_array(0, any_ty).value;
+        let mut src_arr = crate::array_ext::alloc_native_array(int_ty as u64, 2, 2);
+        crate::rt::wr64(src_arr + 32, 11);
+        crate::rt::wr64(src_arr + 40, 22);
+        let mut dst_arr: u64 = 0;
+        assert!(swift_dynamicCast(
+            &mut dst_arr as *mut u64 as *mut c_void,
+            &mut src_arr as *mut u64 as *mut c_void,
+            arr_int_ty,
+            arr_any_ty,
+            0,
+        ));
+        assert_eq!(crate::rt::rd64(dst_arr + 16), 2);
+        assert_eq!(crate::rt::rd64(dst_arr + 32), 11);
+        assert_eq!(crate::rt::rd64(dst_arr + 32 + 24), int_ty as u64);
+        assert_eq!(crate::rt::rd64(dst_arr + 64), 22);
+
+        // 2. Dictionary<String, Int> -> Dictionary<String, Any>
+        let dict_si_ty = ma_dict(0, str_ty, int_ty, str_hash).value;
+        let dict_sa_ty = ma_dict(0, str_ty, any_ty, str_hash).value;
+        let tbl = crate::hash_table::Table::new(str_ty as u64, int_ty as u64, str_hash as u64, 4);
+        let mut k = SwiftString::from_bytes(b"answer");
+        let mut v: u64 = 42;
+        assert!(tbl.insert(&mut k as *mut SwiftString as u64, &mut v as *mut u64 as u64));
+        let mut src_dict = tbl.storage;
+        let mut dst_dict: u64 = 0;
+        assert!(swift_dynamicCast(
+            &mut dst_dict as *mut u64 as *mut c_void,
+            &mut src_dict as *mut u64 as *mut c_void,
+            dict_si_ty,
+            dict_sa_ty,
+            0,
+        ));
+        let out_tbl = crate::hash_table::Table::at(dst_dict, str_ty as u64, any_ty as u64, str_hash as u64);
+        assert_eq!(out_tbl.count(), 1);
+        let b = out_tbl.occupied()[0];
+        assert_eq!(crate::rt::rd64(out_tbl.value_at(b)), 42);
+        assert_eq!(crate::rt::rd64(out_tbl.value_at(b) + 24), int_ty as u64);
+    }
+
+    #[test]
+    fn casting_swift_string_to_objc_class_wrapper_bridges_or_fails_cleanly() {
+        obuntu_abi_foundation::init_foundation_classes();
+        let _ = symbols();
+        let str_ty = lookup_known_mangled_type("SS").unwrap();
+        let ns_str_cls = obuntu_abi_objc::runtime::objc_getClass(c"NSString".as_ptr()) as *const c_void;
+        let ns_num_cls = obuntu_abi_objc::runtime::objc_getClass(c"NSNumber".as_ptr()) as *const c_void;
+        let ns_str_meta = crate::metadata::swift_getObjCClassMetadata(ns_str_cls);
+        let ns_num_meta = crate::metadata::swift_getObjCClassMetadata(ns_num_cls);
+
+        // Long Swift String (first word has tagged 0xd000... high bits) -> NSString succeeds
+        let mut s = SwiftString::from_bytes(b"a long native swift string over 15 bytes");
+        let mut out: *mut c_void = std::ptr::null_mut();
+        assert!(swift_dynamicCast(
+            &mut out as *mut *mut c_void as *mut c_void,
+            &mut s as *mut SwiftString as *mut c_void,
+            str_ty,
+            ns_str_meta,
+            0,
+        ));
+        assert!(!out.is_null());
+        obuntu_abi_objc::runtime::objc_release(out);
+
+        // Long Swift String -> NSNumber fails cleanly without crashing
+        let mut out2: *mut c_void = std::ptr::null_mut();
+        assert!(!swift_dynamicCast(
+            &mut out2 as *mut *mut c_void as *mut c_void,
+            &mut s as *mut SwiftString as *mut c_void,
+            str_ty,
+            ns_num_meta,
+            0,
+        ));
+        assert!(out2.is_null());
     }
 }

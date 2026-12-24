@@ -36,6 +36,10 @@ pub enum AtomicOp {
     Clr,
     Eor,
     Set,
+    Smax,
+    Smin,
+    Umax,
+    Umin,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +62,7 @@ pub enum A64Insn {
     Nop,
     PacStrip,
     Barrier,
+    Clrex,
     Svc(u16),
     Brk(u16),
     Mrs { rt: u8, sysreg: u16 },
@@ -113,16 +118,22 @@ pub enum A64Insn {
     Ldxr { is64: bool, rt: u8, rn: u8 },
     Stxr { is64: bool, rs: u8, rt: u8, rn: u8 },
     LoadAcquire { width: MemWidth, rt: u8, rn: u8 },
-    StoreRelease { width: MemWidth, rt: u8, rn: u8 },
+    StoreRelease { width: MemWidth, rt: u8, rn: u8, offset: i64 },
+    LdxrSmall { width: u8, rt: u8, rn: u8 },
+    StxrSmall { width: u8, rs: u8, rt: u8, rn: u8 },
+    Ldxp { is64: bool, rt: u8, rt2: u8, rn: u8 },
+    Stxp { is64: bool, rs: u8, rt: u8, rt2: u8, rn: u8 },
+    /// Compare and swap a pair of registers.
+    Casp { is64: bool, rs: u8, rt: u8, rn: u8 },
     LseAtomic { width: u8, op: AtomicOp, rs: u8, rt: u8, rn: u8 }, // width: 1,2,4,8 bytes
 
     // Scalar FP
     FmovReg { is64: bool, rd: u8, rn: u8 },
-    FmovImm { is64: bool, rd: u8, imm8: u8 },
     FmovGp { is64: bool, to_fp: bool, rd: u8, rn: u8 },
     FpArith { is64: bool, op: u8, rd: u8, rn: u8, rm: u8 }, // 0=MUL,1=DIV,2=ADD,3=SUB
     FpUnary { is64: bool, op: u8, rd: u8, rn: u8 }, // 0=ABS,1=NEG,2=SQRT,3=CVT_S_TO_D,4=CVT_D_TO_S
-    FpMadd { is64: bool, sub: bool, rd: u8, rn: u8, rm: u8, ra: u8 },
+    /// `ra` plus or (`sub`) minus the product, the sum's sign first turned with `neg`.
+    FpMadd { is64: bool, neg: bool, sub: bool, rd: u8, rn: u8, rm: u8, ra: u8 },
     Fcmp { is64: bool, zero: bool, rn: u8, rm: u8 },
     Fcsel { is64: bool, cond: u8, rd: u8, rn: u8, rm: u8 },
     FpToInt { fp64: bool, int64: bool, unsigned: bool, rd: u8, rn: u8 },
@@ -338,7 +349,11 @@ fn decode_branch_sys(w: u32) -> A64Insn {
         return A64Insn::PacStrip;
     }
 
-    // Barriers: DSB / DMB / ISB / CLREX
+    if w & 0xffff_f0ff == 0xd503_305f {
+        return A64Insn::Clrex;
+    }
+
+    // Barriers: DSB / DMB / ISB
     if (w & 0xffff_f01f) == 0xd503_301f {
         return A64Insn::Barrier;
     }
@@ -348,11 +363,19 @@ fn decode_branch_sys(w: u32) -> A64Insn {
         let is_mrs = ((w >> 21) & 1) != 0;
         let sysreg = ((w >> 5) & 0x7fff) as u16;
         let rt = (w & 0x1f) as u8;
+        if !matches!(sysreg, 0x5e82 | 0x5e83 | 0x5a10) {
+            return A64Insn::SimdExec(w);
+        }
         return if is_mrs {
             A64Insn::Mrs { rt, sysreg }
         } else {
             A64Insn::Msr { rt, sysreg }
         };
+    }
+
+    // Cache operations and the instructions that change flags
+    if (w & 0xfff0_0000) == 0xd500_0000 {
+        return A64Insn::SimdExec(w);
     }
 
     // Unconditional branch register: BR, BLR, RET, BRAA, BLRAA, RETAA, RETAB
@@ -400,6 +423,20 @@ fn decode_ldst(w: u32) -> A64Insn {
         };
     }
 
+    // Compare and swap
+    if (w & 0x3fa0_7c00) == 0x08a0_7c00 {
+        let size = (w >> 30) & 0x3;
+        let rs = ((w >> 16) & 0x1f) as u8;
+        let rn = ((w >> 5) & 0x1f) as u8;
+        let rt = (w & 0x1f) as u8;
+        return A64Insn::LseAtomic {
+            width: 1u8 << size,
+            op: AtomicOp::Cas,
+            rs,
+            rt,
+            rn,
+        };
+    }
     // Load/store exclusive & Load-Acquire / Store-Release (LDXR/STXR/LDAR/STLR/LDARB/STLRB/LDARH/STLRH)
     if (w & 0x3f00_0000) == 0x0800_0000 {
         let size = (w >> 30) & 0x3;
@@ -408,7 +445,18 @@ fn decode_ldst(w: u32) -> A64Insn {
         let rs = ((w >> 16) & 0x1f) as u8;
         let rn = ((w >> 5) & 0x1f) as u8;
         let rt = (w & 0x1f) as u8;
-        if o2 == 1 {
+        let rt2 = ((w >> 10) & 0x1f) as u8;
+        if o2 == 0 && ((w >> 21) & 1) != 0 {
+            if size >= 2 {
+                let is64 = size == 3;
+                return if is_load { A64Insn::Ldxp { is64, rt, rt2, rn } } else { A64Insn::Stxp { is64, rs, rt, rt2, rn } };
+            }
+            if rt2 == 31 && (rs | rt) & 1 == 0 {
+                return A64Insn::Casp { is64: size == 1, rs, rt, rn };
+            }
+            return A64Insn::Unknown(w);
+        }
+        if o2 == 1 && ((w >> 21) & 1) == 0 {
             // LDAR / STLR / LDARB / STLRB / LDARH / STLRH / LDLAR / STLLR
             let width = match size {
                 0 => MemWidth::B,
@@ -419,23 +467,54 @@ fn decode_ldst(w: u32) -> A64Insn {
             return if is_load {
                 A64Insn::LoadAcquire { width, rt, rn }
             } else {
-                A64Insn::StoreRelease { width, rt, rn }
+                A64Insn::StoreRelease { width, rt, rn, offset: 0 }
             };
         }
-        if size >= 2 {
+        if o2 == 0 && size >= 2 {
             return if is_load {
                 A64Insn::Ldxr { is64: size == 3, rt, rn }
             } else {
                 A64Insn::Stxr { is64: size == 3, rs, rt, rn }
             };
         }
-        // 8/16-bit exclusive fallback to acquire/release load/store
-        let width = if size == 0 { MemWidth::B } else { MemWidth::H };
-        return if is_load {
-            A64Insn::LoadAcquire { width, rt, rn }
-        } else {
-            A64Insn::StoreRelease { width, rt, rn }
+        if o2 == 0 {
+            let width = 1 << size;
+            return if is_load { A64Insn::LdxrSmall { width, rt, rn } } else { A64Insn::StxrSmall { width, rs, rt, rn } };
+        }
+    }
+
+    // LDAPUR* / STLUR*
+    if (w & 0x3f20_0c00) == 0x1900_0000 {
+        let size = (w >> 30) & 0x3;
+        let offset = sext(((w >> 12) & 0x1ff) as u64, 9);
+        let rn = ((w >> 5) & 0x1f) as u8;
+        let rt = (w & 0x1f) as u8;
+        let width = match (size, (w >> 22) & 3) {
+            (0, 0 | 1) => MemWidth::B,
+            (1, 0 | 1) => MemWidth::H,
+            (2, 0 | 1) => MemWidth::W,
+            (3, 0 | 1) => MemWidth::X,
+            (0, 2) => MemWidth::Sb64,
+            (0, _) => MemWidth::Sb32,
+            (1, 2) => MemWidth::Sh64,
+            (1, _) => MemWidth::Sh32,
+            (2, 2) => MemWidth::Sw64,
+            _ => return A64Insn::Unknown(w),
         };
+        return if (w >> 22) & 3 == 0 {
+            A64Insn::StoreRelease { width, rt, rn, offset }
+        } else {
+            // Loads are never moved ahead of older loads here.
+            A64Insn::LdrImm { width, mode: AddrMode::UnsignedOffset, rt, rn, offset }
+        };
+    }
+
+    // LDRAA / LDRAB: a load through a signed pointer. Pointers carry no signature here.
+    if (w & 0xff20_0400) == 0xf820_0400 {
+        let offset = sext((((w >> 22) & 1) << 9 | (w >> 12) & 0x1ff) as u64, 10) << 3;
+        let mode = if (w >> 11) & 1 != 0 { AddrMode::PreIndex } else { AddrMode::UnsignedOffset };
+        let (rn, rt) = (((w >> 5) & 0x1f) as u8, (w & 0x1f) as u8);
+        return A64Insn::LdrImm { width: MemWidth::X, mode, rt, rn, offset };
     }
 
     // ARMv8.3-RCPC LDAPR / LDAPRB / LDAPRH (`xx11 1000 1011 1111 1100 00..`)
@@ -457,32 +536,23 @@ fn decode_ldst(w: u32) -> A64Insn {
         return A64Insn::SimdExec(w);
     }
 
-    // LSE Atomics: CAS/CASB/CASH (`xx00 1000 1...`) and LDADD/LDCLR/LDEOR/LDSET/SWP (all widths 1,2,4,8!)
-    if (w & 0x3f20_fc00) == 0x08a0_7c00 || (w & 0x3f20_fc00) == 0x08a0_fc00 {
-        let size = (w >> 30) & 0x3;
-        let rs = ((w >> 16) & 0x1f) as u8;
-        let rn = ((w >> 5) & 0x1f) as u8;
-        let rt = (w & 0x1f) as u8;
-        return A64Insn::LseAtomic {
-            width: 1u8 << size,
-            op: AtomicOp::Cas,
-            rs,
-            rt,
-            rn,
-        };
-    }
-    if (w & 0x3b20_0c00) == 0x3820_0000 {
+    // Atomic changes in place
+    if (w & 0x3f20_0c00) == 0x3820_0000 {
         let size = (w >> 30) & 0x3;
         let opc = (w >> 12) & 0x7;
         let rs = ((w >> 16) & 0x1f) as u8;
         let rn = ((w >> 5) & 0x1f) as u8;
         let rt = (w & 0x1f) as u8;
-        let op = match opc {
-            0 => Some(AtomicOp::Add),
-            1 => Some(AtomicOp::Clr),
-            2 => Some(AtomicOp::Eor),
-            3 => Some(AtomicOp::Set),
-            _ if ((w >> 10) & 0x3f) == 0x20 => Some(AtomicOp::Swp),
+        let op = match ((w >> 15) & 1, opc) {
+            (0, 0) => Some(AtomicOp::Add),
+            (0, 1) => Some(AtomicOp::Clr),
+            (0, 2) => Some(AtomicOp::Eor),
+            (0, 3) => Some(AtomicOp::Set),
+            (0, 4) => Some(AtomicOp::Smax),
+            (0, 5) => Some(AtomicOp::Smin),
+            (0, 6) => Some(AtomicOp::Umax),
+            (0, _) => Some(AtomicOp::Umin),
+            (_, 0) => Some(AtomicOp::Swp),
             _ => None,
         };
         if let Some(op) = op {
@@ -525,6 +595,9 @@ fn decode_ldst(w: u32) -> A64Insn {
                 A64Insn::StpVec { bytes, mode, vt: rt, vt2: rt2, rn, offset }
             };
         } else {
+            if opc == 3 || opc == 1 && !is_load {
+                return A64Insn::Unknown(w);
+            }
             let is64 = opc == 2;
             let signed_w = opc == 1;
             let scale = if is64 { 8 } else { 4 };
@@ -706,6 +779,9 @@ fn decode_dp_reg(w: u32) -> A64Insn {
 
     // Add/subtract with carry (ADC/ADCS/SBC/SBCS)
     if op1 == 1 && op2 == 0 {
+        if (w >> 10) & 0x3f != 0 {
+            return A64Insn::SimdExec(w); // RMIF / SETF8 / SETF16
+        }
         let sub = op0 != 0;
         let set_flags = ((w >> 29) & 1) != 0;
         return A64Insn::Adc { is64: sf, set_flags, sub, rd, rn, rm };
@@ -793,23 +869,18 @@ fn decode_fp_simd(w: u32) -> A64Insn {
     let rn = ((w >> 5) & 0x1f) as u8;
     let rm = ((w >> 16) & 0x1f) as u8;
 
-    // Scalar FP immediate: FMOV Sd/Dd, #imm8 (`0x1e20_1000` / `0x1e60_1000`)
-    if (w & 0xff20_1fe0) == 0x1e20_1000 {
-        let ftype = (w >> 22) & 0x3;
-        let imm8 = ((w >> 13) & 0xff) as u8;
-        if ftype <= 1 {
-            return A64Insn::FmovImm { is64: ftype == 1, rd, imm8 };
-        }
-    }
-
-    // Advanced SIMD modified immediate (`MOVI` / `MVNI` / `ORR` / `BIC` / `FMOV` vector)
-    if (w & 0x9ff8_0400) == 0x0f00_0400 {
-        let [lo, hi] = crate::simd_exec::decode_simd_mod_imm(w);
-        return A64Insn::VecMovi { vd: rd, lo, hi };
+    // Constants: FMOV, MOVI and MVNI, except those that change what is in the register
+    let cmode = (w >> 12) & 0xf;
+    if (w & 0xff20_1fe0) == 0x1e20_1000 || (w & 0x9ff8_0400) == 0x0f00_0400 && (cmode >= 12 || cmode & 1 == 0) {
+        let mut c = crate::context::Arm64Context::default();
+        return match crate::simd_exec::execute(&mut c, w) {
+            Ok(()) => A64Insn::VecMovi { vd: rd, lo: c.v[rd as usize][0], hi: c.v[rd as usize][1] },
+            Err(_) => A64Insn::Unknown(w),
+        };
     }
 
     // Conversion between FP and integer + FMOV GP <-> FP + FRINT/rounding FCVT + fixed-point UCVTF/SCVTF
-    if (w & 0x5f20_fc00) == 0x1e20_0000 {
+    if (w & 0x7f20_fc00) == 0x1e20_0000 {
         let sf = ((w >> 31) & 1) != 0;
         let ftype = (w >> 22) & 0x3;
         let rmode = (w >> 19) & 0x3;
@@ -817,6 +888,7 @@ fn decode_fp_simd(w: u32) -> A64Insn {
         let fp64 = ftype == 1;
         if ftype <= 1 {
             match (rmode, opcode) {
+                (0, 6 | 7) if sf != fp64 => return A64Insn::Unknown(w),
                 (0, 6) => return A64Insn::FmovGp { is64: fp64, to_fp: false, rd, rn },
                 (0, 7) => return A64Insn::FmovGp { is64: fp64, to_fp: true, rd, rn },
                 (3, 0) => return A64Insn::FpToInt { fp64, int64: sf, unsigned: false, rd, rn },
@@ -827,7 +899,7 @@ fn decode_fp_simd(w: u32) -> A64Insn {
             }
         }
     }
-    if (w & 0x5f20_0000) == 0x1e00_0000 {
+    if (w & 0x7f20_0000) == 0x1e00_0000 {
         return A64Insn::SimdExec(w); // Fixed-point SCVTF/UCVTF/FCVTZS/FCVTZU
     }
 
@@ -884,7 +956,8 @@ fn decode_fp_simd(w: u32) -> A64Insn {
         let o0 = ((w >> 15) & 1) != 0;
         let ra = ((w >> 10) & 0x1f) as u8;
         if ftype <= 1 {
-            return A64Insn::FpMadd { is64: ftype == 1, sub: o0, rd, rn, rm, ra };
+            let neg = ((w >> 21) & 1) != 0;
+            return A64Insn::FpMadd { is64: ftype == 1, neg, sub: o0, rd, rn, rm, ra };
         }
     }
 
@@ -897,7 +970,7 @@ fn decode_fp_simd(w: u32) -> A64Insn {
         let op = match (u, opcode) {
             (false, 0x10) => Some(VecArith::Add),
             (true, 0x10) => Some(VecArith::Sub),
-            (false, 0x13) => Some(VecArith::Mul),
+            (false, 0x13) if size == 1 || size == 2 => Some(VecArith::Mul),
             (false, 0x03) if size == 0 => Some(VecArith::And),
             (false, 0x03) if size == 1 => Some(VecArith::Bic),
             (false, 0x03) if size == 2 => Some(VecArith::Orr),
@@ -914,14 +987,14 @@ fn decode_fp_simd(w: u32) -> A64Insn {
     }
 
     // Advanced SIMD DUP (general)
-    if (w & 0xbfe0_fc00) == 0x0e00_0c00 {
+    if (w & 0xbfe0_fc00) == 0x0e00_0c00 && (w >> 16) & 0xf != 0 {
         let q = ((w >> 30) & 1) != 0;
         let imm5 = (w >> 16) & 0x1f;
         let size = imm5.trailing_zeros().min(3) as u8;
         return A64Insn::VecDup { q, size, vd: rd, rn };
     }
 
-    // Remaining Advanced SIMD / Crypto / Scalar-SIMD instructions (UMOV/SMOV/INS/EXT/TBL/CNT/UADDLV/USHLL/FABD/FMLA/etc.)
+    // Everything else runs in `simd_exec`, which also stops at instructions that do not exist.
     A64Insn::SimdExec(w)
 }
 

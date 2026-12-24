@@ -8,8 +8,31 @@
 
 use crate::arena;
 use crate::metadata::{self, MetadataResponse};
-use crate::rt::{conforms, wr16, wr32, wr8};
+use crate::rt::{conforms, rd32, wr16, wr32, wr8};
+use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::{Mutex, OnceLock};
+
+fn req_proto_slots() -> &'static Mutex<Vec<(u64, u64)>> {
+    static SLOTS: OnceLock<Mutex<Vec<(u64, u64)>>> = OnceLock::new();
+    SLOTS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Re-points every `GenericRequirementDescriptor` protocol reference on host-defined generic
+/// descriptors from our built-in protocol descriptors to Apple's `libswiftCore.dylib` canonical
+/// protocol descriptors so `swift_getTypeByMangledNameInContext` resolves requirements natively.
+pub fn remap_external_protocols(remap: &HashMap<u64, u64>) {
+    if remap.is_empty() {
+        return;
+    }
+    let mut slots = req_proto_slots().lock().unwrap();
+    for (slot, proto) in slots.iter_mut() {
+        if let Some(&ext) = remap.get(proto) {
+            arena::set_rel_indirect(*slot, ext);
+            *proto = ext;
+        }
+    }
+}
 
 /// `T: P` requirements: `(parameter index, protocol descriptor)`, in canonical order.
 pub type Requirements = [(u16, u64)];
@@ -38,9 +61,21 @@ fn context_size(params: u16, reqs: &Requirements) -> usize {
     16 + (params as usize).next_multiple_of(4) + 12 * reqs.len()
 }
 
-/// Writes the generic context (no instantiation cache or pattern: the runtime builds the
-/// metadata itself), parameter flags and requirements at `at`.
+/// Writes the generic context (zeroed cache & pattern so Apple's `libswiftCore.dylib`
+/// `isCanonicalStaticallySpecializedGenericMetadata` reads valid `PatternFlags == 0`),
+/// parameter flags and requirements at `at`.
 fn write_context(at: u64, params: u16, reqs: &Requirements) {
+    // Apple's `libswiftCore.dylib` uses `InstantiationCache` (`at + 0`) as a 16-pointer
+    // `TargetGenericMetadataInstantiationCache` (128 bytes, with a `swift_once_t` at `+0x48`),
+    // and dereferences `DefaultInstantiationPattern` (`at + 4`) in
+    // `isCanonicalStaticallySpecializedGenericMetadata` (`PatternFlags` at `+0x08`).
+    // Setting `PatternFlags = 0x2` (`HasExtraDataPattern`) alongside the trailing `0x2`
+    // canonical flag on our host generic metadata lets `swift_checkMetadataState` return
+    // `{ md, Complete }` directly without searching `libswiftCore`'s internal cache.
+    arena::set_rel(at, arena::alloc(128, 8));
+    let pattern = arena::alloc(32, 8);
+    wr32(pattern + 8, 0x2);
+    arena::set_rel(at + 4, pattern);
     let counts = at + 8;
     wr16(counts, params);
     wr16(counts + 2, reqs.len() as u16);
@@ -49,10 +84,12 @@ fn write_context(at: u64, params: u16, reqs: &Requirements) {
         wr8(counts + 8 + i, KEY_PARAMETER);
     }
     let mut r = counts + 8 + (params as u64).next_multiple_of(4);
+    let mut slots = req_proto_slots().lock().unwrap();
     for &(param, proto) in reqs {
         wr32(r, KEY_PROTOCOL_REQUIREMENT);
         arena::set_rel(r + 4, parameter_name(param));
         arena::set_rel_indirect(r + 8, proto);
+        slots.push((r + 8, proto));
         r += 12;
     }
 }
@@ -68,12 +105,60 @@ fn register(d: u64, params: u16, reqs: &Requirements, instantiate: metadata::Hos
     d
 }
 
+extern "C" fn gtype_accessor_dispatch(
+    request: usize,
+    arg0: usize,
+    arg1: usize,
+    arg2: usize,
+    desc: u64,
+) -> MetadataResponse {
+    if (rd32(desc) & GENERIC) != 0 {
+        let kind = rd32(desc) & 0x1f;
+        let num_key_args = if matches!(kind, CONTEXT_STRUCT | CONTEXT_ENUM) {
+            unsafe { *((desc + 28 + 12) as *const u16) }
+        } else {
+            0
+        };
+        if num_key_args >= 4 && arg0 >= 0x1000 {
+            return metadata::swift_getGenericMetadata(request, arg0 as *const *const c_void, desc as *const c_void);
+        }
+        access(desc, [arg0, arg1, arg2])
+    } else {
+        metadata::host_descriptor_metadata_accessor(desc as usize, request)
+    }
+}
+
+/// Emits a small metadata-accessor trampoline in `arena::alloc_exec` and binds it to
+/// `AccessFunctionPtr` (`d + 12`) so Apple's `libswiftCore.dylib` can instantiate both
+/// concrete and bound-generic host descriptors via mangled names.
+fn attach_accessor(d: u64) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let tramp = arena::alloc_exec(22, 16);
+        let dispatch = gtype_accessor_dispatch as *const () as usize as u64;
+        let mut code = [0u8; 22];
+        // movabs $d, %r8         (10 bytes)
+        code[0..2].copy_from_slice(&[0x49, 0xb8]);
+        code[2..10].copy_from_slice(&d.to_le_bytes());
+        // movabs $dispatch, %rax (10 bytes)
+        code[10..12].copy_from_slice(&[0x48, 0xb8]);
+        code[12..20].copy_from_slice(&dispatch.to_le_bytes());
+        // jmp *%rax              (2 bytes)
+        code[20..22].copy_from_slice(&[0xff, 0xe0]);
+        unsafe {
+            std::ptr::copy_nonoverlapping(code.as_ptr(), tramp as *mut u8, code.len());
+        }
+        arena::set_rel(d + 12, tramp);
+    }
+}
+
 fn value_descriptor(kind: u32, parent: u64, name: &str, params: u16, reqs: &Requirements, counts: [u32; 2]) -> u64 {
     let generic = params != 0;
     let d = arena::alloc(28 + if generic { context_size(params, reqs) } else { 0 }, 8);
     wr32(d, kind | UNIQUE | if generic { GENERIC } else { 0 });
     arena::set_rel_indirect(d + 4, parent);
     arena::set_rel(d + 8, arena::cstr(name));
+    attach_accessor(d);
     wr32(d + 20, counts[0]);
     wr32(d + 24, counts[1]);
     if generic {
@@ -110,16 +195,207 @@ pub fn enum_descriptor(
     register(d, params, reqs, instantiate)
 }
 
+/// Build an anonymous parent context carrying `params` generic type parameters for
+/// `TargetOpaqueTypeDescriptor`. In Darwin's `libswiftCore.dylib`,
+/// `DecodedMetadataBuilder::resolveOpaqueType` gathers generic arguments from
+/// `opaqueDesc->getParent()`, then resolves the underlying mangled name relative to
+/// `opaqueDesc` (which inherits those generic parameters from its parent).
+fn opaque_parent_context(params: u16) -> u64 {
+    const CONTEXT_ANONYMOUS: u32 = 2;
+    let mod_desc = module_descriptor("SwiftUI");
+    if params == 0 {
+        return mod_desc;
+    }
+    let generic_bytes = 8 + (params as usize).next_multiple_of(4);
+    let p = arena::alloc(8 + generic_bytes, 8);
+    wr32(p, CONTEXT_ANONYMOUS | UNIQUE | GENERIC);
+    arena::set_rel(p + 4, mod_desc);
+    // TargetGenericContextDescriptorHeader: NumParams, NumRequirements, NumKeyArguments, Flags
+    wr16(p + 8, params);
+    wr16(p + 10, 0);
+    wr16(p + 12, params);
+    wr16(p + 14, 0);
+    for i in 0..params as u64 {
+        wr8(p + 16 + i, KEY_PARAMETER);
+    }
+    p
+}
+
+/// Real Darwin `TargetOpaqueTypeDescriptor` (`ContextDescriptorKind::OpaqueType = 4`)
+/// compatible with `libswiftCore.dylib`'s `_swift_getTypeByMangledNameInContext` and
+/// `_swift_getOpaqueTypeMetadata2`.
+///
+/// Both `parent` (`AnonymousContext`) and `opaqueDesc` itself carry the cumulative
+/// `TargetGenericContextDescriptorHeader` with `params` key parameters:
+/// `resolveOpaqueType` gathers arguments from `opaqueDesc->getParent()`, while
+/// `SubstGenericParametersFromMetadata::buildDescriptorPath` reads the `GenericParamDescriptor`
+/// array from the leaf `opaqueDesc + 0x10` and computes each level's local count as
+/// `desc->NumParams - parent->NumParams` (`params - 0 = params` for `parent`, `params - params = 0`
+/// for `opaqueDesc`).
+pub fn opaque_descriptor(params: u16, underlying_mangled: &[u8]) -> u64 {
+    const CONTEXT_OPAQUE: u32 = 4;
+    let parent = opaque_parent_context(params);
+    let generic_bytes = if params > 0 {
+        8 + (params as usize).next_multiple_of(4)
+    } else {
+        0
+    };
+    let d = arena::alloc(8 + generic_bytes + 4, 8);
+    let flags = CONTEXT_OPAQUE | UNIQUE | if params > 0 { GENERIC } else { 0 } | (1u32 << 16);
+    wr32(d, flags);
+    arena::set_rel(d + 4, parent);
+    let mut at = d + 8;
+    if params > 0 {
+        wr16(at, params);
+        wr16(at + 2, 0);
+        wr16(at + 4, params);
+        wr16(at + 6, 0);
+        for i in 0..params as u64 {
+            wr8(at + 8 + i, KEY_PARAMETER);
+        }
+        at += 8 + (params as u64).next_multiple_of(4);
+    }
+    let name_buf = arena::alloc(underlying_mangled.len().max(1), 4);
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            underlying_mangled.as_ptr(),
+            name_buf as *mut u8,
+            underlying_mangled.len(),
+        );
+    }
+    arena::set_rel(at, name_buf);
+    d
+}
+
+/// Build a real Darwin `TargetOpaqueTypeDescriptor` whose underlying type is
+/// `generic_desc<Self, second_desc>` (e.g. `ModifiedContent<Self, _OBModifier>`).
+pub fn opaque_descriptor_modified_self(params: u16, generic_desc: u64, second_desc: u64) -> u64 {
+    const CONTEXT_OPAQUE: u32 = 4;
+    let parent = opaque_parent_context(params);
+    let generic_bytes = if params > 0 {
+        8 + (params as usize).next_multiple_of(4)
+    } else {
+        0
+    };
+    let d = arena::alloc(8 + generic_bytes + 4, 8);
+    let flags = CONTEXT_OPAQUE | UNIQUE | if params > 0 { GENERIC } else { 0 } | (1u32 << 16);
+    wr32(d, flags);
+    arena::set_rel(d + 4, parent);
+    let mut at = d + 8;
+    if params > 0 {
+        wr16(at, params);
+        wr16(at + 2, 0);
+        wr16(at + 4, params);
+        wr16(at + 6, 0);
+        for i in 0..params as u64 {
+            wr8(at + 8 + i, KEY_PARAMETER);
+        }
+        at += 8 + (params as u64).next_multiple_of(4);
+    }
+    // Symbolic mangled name using indirect symbolic refs (`\x02<rel32 to ptr_cell>`) so
+    // `generic_desc` / `second_desc` may live anywhere in the 64-bit address space:
+    // `\x02<rel32(&generic_desc)>yx\x02<rel32(&second_desc)>G\0`
+    let g_cell = arena::alloc(8, 8);
+    crate::rt::wr64(g_cell, generic_desc);
+    let s_cell = arena::alloc(8, 8);
+    crate::rt::wr64(s_cell, second_desc);
+    let name_buf = arena::alloc(16, 4);
+    wr8(name_buf, 0x02);
+    arena::set_rel(name_buf + 1, g_cell);
+    wr8(name_buf + 5, b'y');
+    wr8(name_buf + 6, b'x');
+    wr8(name_buf + 7, 0x02);
+    arena::set_rel(name_buf + 8, s_cell);
+    wr8(name_buf + 12, b'G');
+    wr8(name_buf + 13, 0);
+    arena::set_rel(at, name_buf);
+    d
+}
+
+/// Build a real Darwin `TargetOpaqueTypeDescriptor` whose underlying type is
+/// `generic_desc<Self, inner_desc<T>>` (e.g. `ModifiedContent<Self, _EnvironmentKeyWritingModifier<T>>`),
+/// where `T` is generic parameter `(depth=0, index=1)` (`q_`).
+pub fn opaque_descriptor_modified_generic_arg(
+    params: u16,
+    generic_desc: u64,
+    inner_desc: u64,
+) -> u64 {
+    const CONTEXT_OPAQUE: u32 = 4;
+    let params = params.max(2);
+    let parent = opaque_parent_context(params);
+    let generic_bytes = 8 + (params as usize).next_multiple_of(4);
+    let d = arena::alloc(8 + generic_bytes + 4, 8);
+    let flags = CONTEXT_OPAQUE | UNIQUE | GENERIC | (1u32 << 16);
+    wr32(d, flags);
+    arena::set_rel(d + 4, parent);
+    let mut at = d + 8;
+    wr16(at, params);
+    wr16(at + 2, 0);
+    wr16(at + 4, params);
+    wr16(at + 6, 0);
+    for i in 0..params as u64 {
+        wr8(at + 8 + i, KEY_PARAMETER);
+    }
+    at += generic_bytes as u64;
+    // `\x02<rel32(&generic_desc)>yx\x02<rel32(&inner_desc)>yq_GG\0`
+    let g_cell = arena::alloc(8, 8);
+    crate::rt::wr64(g_cell, generic_desc);
+    let i_cell = arena::alloc(8, 8);
+    crate::rt::wr64(i_cell, inner_desc);
+    let name_buf = arena::alloc(20, 4);
+    wr8(name_buf, 0x02);
+    arena::set_rel(name_buf + 1, g_cell);
+    wr8(name_buf + 5, b'y');
+    wr8(name_buf + 6, b'x');
+    wr8(name_buf + 7, 0x02);
+    arena::set_rel(name_buf + 8, i_cell);
+    wr8(name_buf + 12, b'y');
+    wr8(name_buf + 13, b'q');
+    wr8(name_buf + 14, b'_');
+    wr8(name_buf + 15, b'G');
+    wr8(name_buf + 16, b'G');
+    wr8(name_buf + 17, 0);
+    arena::set_rel(at, name_buf);
+    d
+}
+
 /// Descriptor of a struct, or of an enum used as a namespace, that is not generic.
 pub fn plain_descriptor(parent: u64, name: &str, is_enum: bool) -> u64 {
     value_descriptor(if is_enum { CONTEXT_ENUM } else { CONTEXT_STRUCT }, parent, name, 0, &[], [0, 0])
 }
 
+/// Descriptor of a foreign (non-unique) C struct in module `parent` (typically `__C`),
+/// with `IsUnique` (`0x40`) clear so Apple's `libswiftCore.dylib` matches conformances across
+/// images by canonical foreign type name (e.g. `CGRect`, `CGPoint`, `CGSize`, `_NSRange`).
+pub fn foreign_struct_descriptor(parent: u64, name: &str) -> u64 {
+    let d = arena::alloc(28, 8);
+    wr32(d, CONTEXT_STRUCT | 0x0002_0000);
+    arena::set_rel_indirect(d + 4, parent);
+    arena::set_rel(d + 8, arena::cstr(name));
+    attach_accessor(d);
+    d
+}
+
 /// Descriptor of a module, the outermost context of the types it declares.
 pub fn module_descriptor(name: &str) -> u64 {
     let d = arena::alloc(12, 8);
-    wr32(d, UNIQUE);
+    // `__C` is synthesized per-image by Swift, so its module descriptor is non-unique (`0`);
+    // `swift::equalContexts` rejects any descriptor with `IsUnique` (`0x40`) set.
+    wr32(d, if name == "__C" { 0 } else { UNIQUE });
     arena::set_rel(d + 8, arena::cstr(name));
+    d
+}
+
+/// Descriptor of an `extension` context in `parent_module` extending the type whose Swift
+/// mangled name is `extended_mangled` (e.g. `"So6NSViewC"` for `extension NSView`).
+/// Required as the parent of generic types nested in an extension (whose mangled bound
+/// generic arguments start with `y_` — an empty outer argument list for the extended type).
+pub fn extension_descriptor(parent_module: u64, extended_mangled: &str) -> u64 {
+    const CONTEXT_EXTENSION: u32 = 1;
+    let d = arena::alloc(12, 8);
+    wr32(d, CONTEXT_EXTENSION | UNIQUE);
+    arena::set_rel_indirect(d + 4, parent_module);
+    arena::set_rel(d + 8, arena::cstr(extended_mangled));
     d
 }
 
@@ -136,6 +412,7 @@ pub fn class_descriptor(
     wr32(d, CONTEXT_CLASS | UNIQUE | GENERIC);
     arena::set_rel_indirect(d + 4, parent);
     arena::set_rel(d + 8, arena::cstr(name));
+    attach_accessor(d);
     wr32(d + 24, 2); // words before the address point
     wr32(d + 28, 10 + key); // words from it
     wr32(d + 32, key); // immediate members

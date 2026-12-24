@@ -4,14 +4,19 @@
 #[cfg(test)]
 mod render_tests;
 pub mod fmt;
+pub mod host_memory;
 pub mod metal;
+mod cv_metal;
+mod heap;
 mod metal_props;
 pub mod metallib;
 pub mod msl_parse;
 pub mod msl_spirv;
 mod objc_encoders;
+mod objc_own;
 pub mod objc_metal;
 mod objc_state;
+mod spares;
 pub mod spirv;
 pub mod video;
 pub mod vk_exec;
@@ -30,26 +35,16 @@ pub use metal::{
     PresentCallback, SpirvDiskCache,
 };
 pub use msl_spirv::{compile_msl_entry, compile_msl_library, CompiledShader};
-pub use video::{
-    iosurface_create, iosurface_create_mach_port, iosurface_get_alloc_size,
-    iosurface_get_base_address, iosurface_get_base_address_of_plane,
-    iosurface_get_bytes_per_element, iosurface_get_bytes_per_element_of_plane,
-    iosurface_get_bytes_per_row, iosurface_get_bytes_per_row_of_plane, iosurface_get_height,
-    iosurface_get_height_of_plane, iosurface_get_id, iosurface_get_pixel_format,
-    iosurface_get_plane_count, iosurface_get_width, iosurface_get_width_of_plane, iosurface_lock,
-    iosurface_lookup_from_mach_port, iosurface_unlock, probe_video_decoders,
-    vt_decompression_session_create, vt_decompression_session_decode_frame,
-    vt_decompression_session_invalidate, vt_is_hardware_decode_supported,
-    vt_register_supplemental_video_decoder_if_available, HwDecoderBackend, IoSurfaceHandle, VTDecompressionSession,
-    VideoDecoderCaps, IOSURFACE_HANDLE_MAGIC, IOSURFACE_SHM_HEADER_BYTES,
-};
+pub use obuntu_bridge_surface::surface::*;
 pub use vulkan::{
     probe_gpu_capabilities, GpuCapabilities, VulkanBufferAlloc, VulkanContext, VulkanDeviceInfo,
     VulkanImageAlloc,
 };
 
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
-    let entries: [(&'static str, usize); 31] = [
+    obuntu_bridge_surface::register_symbols(syms);
+    cv_metal::register(syms);
+    let entries: [(&'static str, usize); 7] = [
         ("_MTLCreateSystemDefaultDevice", objc_metal::objc_system_default_metal_device as *const () as usize),
         ("_MTLDeviceNewCommandQueue", mtl_device_new_command_queue as *const () as usize),
         ("_MTLCommandQueueCommandBuffer", mtl_command_queue_command_buffer as *const () as usize),
@@ -57,38 +52,10 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_MTLDeviceNewBufferWithLength", mtl_device_new_buffer as *const () as usize),
         ("_MTLBufferContents", mtl_buffer_contents as *const () as usize),
         ("_MTLDeviceNewTexture", mtl_device_new_texture_2d as *const () as usize),
-        ("_VTDecompressionSessionCreate", vt_decompression_session_create as *const () as usize),
-        ("_VTDecompressionSessionDecodeFrame", vt_decompression_session_decode_frame as *const () as usize),
-        ("_VTDecompressionSessionInvalidate", vt_decompression_session_invalidate as *const () as usize),
-        ("_VTIsHardwareDecodeSupported", vt_is_hardware_decode_supported as *const () as usize),
-        (
-            "_VTRegisterSupplementalVideoDecoderIfAvailable",
-            vt_register_supplemental_video_decoder_if_available as *const () as usize,
-        ),
-        ("_IOSurfaceCreate", iosurface_create as *const () as usize),
-        ("_IOSurfaceGetWidth", iosurface_get_width as *const () as usize),
-        ("_IOSurfaceGetHeight", iosurface_get_height as *const () as usize),
-        ("_IOSurfaceGetBytesPerRow", iosurface_get_bytes_per_row as *const () as usize),
-        ("_IOSurfaceGetBaseAddress", iosurface_get_base_address as *const () as usize),
-        ("_IOSurfaceLock", iosurface_lock as *const () as usize),
-        ("_IOSurfaceUnlock", iosurface_unlock as *const () as usize),
-        ("_IOSurfaceCreateMachPort", iosurface_create_mach_port as *const () as usize),
-        ("_IOSurfaceLookupFromMachPort", iosurface_lookup_from_mach_port as *const () as usize),
-        ("_IOSurfaceGetID", iosurface_get_id as *const () as usize),
-        ("_IOSurfaceGetPixelFormat", iosurface_get_pixel_format as *const () as usize),
-        ("_IOSurfaceGetAllocSize", iosurface_get_alloc_size as *const () as usize),
-        ("_IOSurfaceGetBytesPerElement", iosurface_get_bytes_per_element as *const () as usize),
-        ("_IOSurfaceGetPlaneCount", iosurface_get_plane_count as *const () as usize),
-        ("_IOSurfaceGetWidthOfPlane", iosurface_get_width_of_plane as *const () as usize),
-        ("_IOSurfaceGetHeightOfPlane", iosurface_get_height_of_plane as *const () as usize),
-        ("_IOSurfaceGetBytesPerRowOfPlane", iosurface_get_bytes_per_row_of_plane as *const () as usize),
-        ("_IOSurfaceGetBytesPerElementOfPlane", iosurface_get_bytes_per_element_of_plane as *const () as usize),
-        ("_IOSurfaceGetBaseAddressOfPlane", iosurface_get_base_address_of_plane as *const () as usize),
     ];
     for (k, v) in entries {
         syms.insert(k, v);
     }
-    syms.entry("_kIOSurfaceIsGlobal").or_insert_with(video::k_iosurface_is_global_slot);
     objc_metal::register_metal_objc_symbols(syms);
 }
 
@@ -98,6 +65,7 @@ pub fn record_submission(dev: &MetalDeviceHandle) {
 
 #[cfg(test)]
 mod tests {
+    use crate::objc_own::sent::*;
     use super::*;
     use obuntu_abi_foundation::strings::nsstring_from_str;
     use obuntu_abi_objc::dispatch::set_msg_fp_and_rect;
@@ -152,26 +120,6 @@ mod tests {
         assert_eq!(spv1[0], 0x0723_0203);
         assert!(spv1.len() > 20, "real MSL compiler must emit full SPIR-V module, got {} words", spv1.len());
         let _ = std::fs::remove_dir_all(&tmp_cache);
-
-        // VideoToolbox: no decoder yet, so sessions are refused (apps fall back to software).
-        let mut session_ptr: *mut c_void = 1 as *mut c_void;
-        assert_eq!(
-            vt_decompression_session_create(
-                std::ptr::null(), std::ptr::null(), std::ptr::null(),
-                std::ptr::null(), std::ptr::null(), &mut session_ptr
-            ),
-            -12906
-        );
-        assert!(session_ptr.is_null());
-        assert!(!vt_is_hardware_decode_supported(u32::from_be_bytes(*b"avc1")));
-
-        let surf = iosurface_create(std::ptr::null());
-        assert_eq!(iosurface_get_width(surf), 1920);
-        assert_eq!(iosurface_get_height(surf), 1080);
-        assert_eq!(iosurface_lock(surf, 0, std::ptr::null_mut()), 0);
-        assert!(!iosurface_get_base_address(surf).is_null());
-        assert_eq!(iosurface_unlock(surf, 0, std::ptr::null_mut()), 0);
-        drop(unsafe { Box::from_raw(surf as *mut IoSurfaceHandle) });
     }
 
     #[test]
@@ -266,6 +214,7 @@ mod tests {
             depth_vk_format: 0, stencil_vk_format: 0, sample_count: 1, rasterization_enabled: true,
             alpha_to_coverage: false, alpha_to_one: false, vertex_bindings: vec![], vertex_attrs: vec![],
             topology: 3,
+            raster: Default::default(),
         };
         let test_pipe = vk.create_graphics_pipeline(&test_spec).expect("vkCreateGraphicsPipelines must succeed");
         vk.destroy_pipeline(test_pipe);
@@ -400,24 +349,10 @@ mod tests {
             }
         }
         let region: [usize; 6] = [0, 0, 0, 16, 16, 1];
-        objc_msgSend(
-            tex_src,
-            intern_sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"),
-            region.as_ptr() as usize,
-            0,
-            src_pixels.as_ptr() as usize,
-            16 * 4,
-        );
+        replace_region(tex_src, region, src_pixels.as_ptr() as usize, 16 * 4);
 
         let mut readback = vec![0u8; 16 * 16 * 4];
-        objc_msgSend(
-            tex_src,
-            intern_sel("getBytes:bytesPerRow:fromRegion:mipmapLevel:"),
-            readback.as_mut_ptr() as usize,
-            16 * 4,
-            region.as_ptr() as usize,
-            0,
-        );
+        get_bytes(tex_src, region, readback.as_mut_ptr() as usize, 16 * 4);
         assert_eq!(readback, src_pixels, "texture replaceRegion -> getBytes must match byte-for-byte on real GPU");
 
         // 2. Blit copyFromTexture:toTexture: + copyFromBuffer:toBuffer: + fillBuffer:
@@ -452,14 +387,7 @@ mod tests {
         objc_msgSend(cmd, intern_sel("waitUntilCompleted"), 0, 0, 0, 0);
 
         let mut dst_readback = vec![0u8; 16 * 16 * 4];
-        objc_msgSend(
-            tex_dst,
-            intern_sel("getBytes:bytesPerRow:fromRegion:mipmapLevel:"),
-            dst_readback.as_mut_ptr() as usize,
-            16 * 4,
-            region.as_ptr() as usize,
-            0,
-        );
+        get_bytes(tex_dst, region, dst_readback.as_mut_ptr() as usize, 16 * 4);
         assert_eq!(dst_readback, src_pixels, "GPU blit copyFromTexture:toTexture: must match byte-for-byte");
 
         let b_ptr = objc_msgSend(buf_b, intern_sel("contents"), 0, 0, 0, 0) as *const u8;
@@ -509,14 +437,7 @@ mod tests {
         objc_msgSend(enc, intern_sel("setBuffer:offset:atIndex:"), buf as usize, 0, 0, 0);
         let groups: [usize; 3] = [4, 1, 1];
         let threads: [usize; 3] = [1, 1, 1];
-        objc_msgSend(
-            enc,
-            intern_sel("dispatchThreadgroups:threadsPerThreadgroup:"),
-            groups.as_ptr() as usize,
-            threads.as_ptr() as usize,
-            0,
-            0,
-        );
+        dispatch(enc, "dispatchThreadgroups:threadsPerThreadgroup:", groups, threads);
         objc_msgSend(enc, intern_sel("endEncoding"), 0, 0, 0, 0);
         objc_msgSend(cb, intern_sel("commit"), 0, 0, 0, 0);
 
@@ -631,7 +552,7 @@ mod tests {
         let tex = objc_msgSend(dev, intern_sel("newTextureWithDescriptor:"), td as usize, 0, 0, 0);
         let tex_pixels: [u8; 16] = [200, 200, 200, 255, 200, 200, 200, 255, 200, 200, 200, 255, 200, 200, 200, 255];
         let reg2: [usize; 6] = [0, 0, 0, 2, 2, 1];
-        objc_msgSend(tex, intern_sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), reg2.as_ptr() as usize, 0, tex_pixels.as_ptr() as usize, 8);
+        replace_region(tex, reg2, tex_pixels.as_ptr() as usize, 8);
         let sd_cls = objc_getClass(b"MTLSamplerDescriptor\0".as_ptr() as *const c_char);
         let sd = objc_alloc_init(sd_cls);
         let samp = objc_msgSend(dev, intern_sel("newSamplerStateWithDescriptor:"), sd as usize, 0, 0, 0);
@@ -886,6 +807,7 @@ mod tests {
             vertex_bindings: vec![vk_exec::VertexBindingSpec { binding: 0, stride: 12, input_rate: 0 }],
             vertex_attrs: vec![vk_exec::VertexAttrSpec { location: 0, binding: 0, vk_format: 106, offset: 0 }],
             topology: 3,
+            raster: Default::default(),
         }).expect("representative Blender VkGraphicsPipeline must succeed on RTX 2000 Ada");
         vk.destroy_pipeline(pipe);
 
@@ -931,6 +853,7 @@ mod tests {
                     vertex_bindings: vec![],
                     vertex_attrs: vec![],
                     topology: 3,
+                    raster: Default::default(),
                 }).unwrap_or_else(|e| panic!("vkCreateGraphicsPipelines failed for {label}: {e}"));
                 vk.destroy_pipeline(p);
             }
@@ -1039,6 +962,7 @@ mod tests {
             vertex_bindings: vec![],
             vertex_attrs: vec![],
             topology: 3,
+            raster: Default::default(),
         }).expect("msl2 vertex VkGraphicsPipeline must succeed");
         vk.destroy_pipeline(gpipe);
 
@@ -1066,6 +990,7 @@ mod tests {
                     vertex_bindings: vec![],
                     vertex_attrs: vec![],
                     topology: 3,
+                    raster: Default::default(),
                 }).unwrap_or_else(|e| panic!("VkGraphicsPipeline failed for {path}: {e}"));
                 vk.destroy_pipeline(p);
             }
@@ -1223,9 +1148,9 @@ mod tests {
         let cb = objc_msgSend(q, intern_sel("commandBuffer"), 0, 0, 0, 0);
         let enc = objc_msgSend(cb, intern_sel("renderCommandEncoderWithDescriptor:"), rpass as usize, 0, 0, 0);
         objc_msgSend(enc, intern_sel("setRenderPipelineState:"), pso as usize, 0, 0, 0);
-        // Simulate ARM64 dirty x3..x5 registers on setScissorRect: and 3-arg drawPrimitives:!
+        // Registers past the arguments may hold anything.
         let scissor: [usize; 4] = [0, 0, 64, 64];
-        objc_msgSend(enc, intern_sel("setScissorRect:"), scissor.as_ptr() as usize, 0xdead_beef, 0x1234_5678, 0xfeed_face);
+        set_scissor(enc, scissor);
         objc_msgSend(enc, intern_sel("setVertexBuffer:offset:atIndex:"), vbuf as usize, 0, 0, 0);
 
         let red: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
@@ -1371,6 +1296,7 @@ mod tests {
             vertex_bindings: vec![],
             vertex_attrs: vec![],
             topology: 3,
+            raster: Default::default(),
         }).expect("msl3 VkGraphicsPipeline must succeed");
         vk.destroy_pipeline(pipe);
 
@@ -1394,6 +1320,7 @@ mod tests {
                     vertex_bindings: vec![],
                     vertex_attrs: vec![],
                     topology: 3,
+                    raster: Default::default(),
                 }).unwrap_or_else(|e| panic!("VkGraphicsPipeline failed for {path}: {e}"));
                 vk.destroy_pipeline(p);
             }
@@ -1500,6 +1427,7 @@ mod tests {
             vertex_bindings: vec![],
             vertex_attrs: vec![],
             topology: 3,
+            raster: Default::default(),
         }).expect("msl4 VkGraphicsPipeline must succeed");
         vk.destroy_pipeline(pipe);
 
@@ -1541,6 +1469,7 @@ mod tests {
                 vertex_bindings: vec![],
                 vertex_attrs: vec![],
                 topology: 3,
+                raster: Default::default(),
             }).unwrap_or_else(|e| panic!("VkGraphicsPipeline failed for {path}: {e}"));
             vk.destroy_pipeline(p);
         }
@@ -1558,6 +1487,7 @@ mod tests {
                 vertex_bindings: vec![],
                 vertex_attrs: vec![],
                 topology: 3,
+                raster: Default::default(),
             }).unwrap_or_else(|e| panic!("VkGraphicsPipeline failed for {path}: {e}"));
             vk.destroy_pipeline(p);
         }
@@ -1628,19 +1558,12 @@ mod tests {
             px.copy_from_slice(&[250, 120, 10, 255]);
         }
         let reg: [usize; 6] = [0, 0, 0, 4, 4, 1];
-        objc_msgSend(tex_src, intern_sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), reg.as_ptr() as usize, 0, pixels.as_ptr() as usize, 16);
+        replace_region(tex_src, reg, pixels.as_ptr() as usize, 16);
 
         let q = objc_msgSend(dev, intern_sel("newCommandQueue"), 0, 0, 0, 0);
         let cb = objc_msgSend(q, intern_sel("commandBuffer"), 0, 0, 0, 0);
         let benc = objc_msgSend(cb, intern_sel("blitCommandEncoder"), 0, 0, 0, 0);
-        objc_msgSend(
-            benc,
-            intern_sel("copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:"),
-            tex_src as usize,
-            0,
-            0,
-            tex_dst as usize,
-        );
+        copy_texture(benc, tex_src, tex_dst, [4, 4, 1]);
         objc_msgSend(benc, intern_sel("endEncoding"), 0, 0, 0, 0);
         objc_msgSend(cb, intern_sel("commit"), 0, 0, 0, 0);
 
@@ -1704,6 +1627,7 @@ mod tests {
             vertex_bindings: vec![],
             vertex_attrs: vec![],
             topology: 3,
+            raster: Default::default(),
         }).expect("msl5 VkGraphicsPipeline must succeed on RTX 2000 Ada");
         vk.destroy_pipeline(pipe);
 
@@ -1731,6 +1655,7 @@ mod tests {
                 vertex_bindings: vec![],
                 vertex_attrs: vec![],
                 topology: 3,
+                raster: Default::default(),
             }).unwrap_or_else(|e| panic!("VkGraphicsPipeline failed for {path}: {e}"));
             vk.destroy_pipeline(p);
         }
@@ -2228,13 +2153,6 @@ mod tests {
         let dev = objc_metal::objc_system_default_metal_device();
         let queue = objc_msgSend(dev, intern_sel("newCommandQueue"), 0, 0, 0, 0);
 
-        // 1. Verify IOSurfaceCreate(NULL) preserves 1920x1080 fallback
-        let null_surf = iosurface_create(std::ptr::null());
-        assert_eq!(iosurface_get_width(null_surf), 1920);
-        assert_eq!(iosurface_get_height(null_surf), 1080);
-        assert_eq!(iosurface_get_bytes_per_row(null_surf), 1920 * 4);
-        unsafe { drop(Box::from_raw(null_surf as *mut IoSurfaceHandle)); }
-
         // 2. Verify IOSurfaceCreate(CFDictionaryRef) parses width/height/bpe/bpr/pixelFormat (padded 256B row stride, BGRA)
         let cf_str = |s: &[u8]| cf_string_create_with_cstr(std::ptr::null(), s.as_ptr() as *const c_char, 0x0800_0100);
         let cf_i32 = |v: i32| cf_number_create(std::ptr::null(), 3, &v as *const i32 as *const c_void);
@@ -2405,10 +2323,8 @@ mod tests {
         register_symbols(&mut syms);
         assert!(syms.contains_key("_kIOSurfaceIsGlobal"), "missing _kIOSurfaceIsGlobal symbol");
 
-        unsafe {
-            drop(Box::from_raw(bgra_surf as *mut IoSurfaceHandle));
-            drop(Box::from_raw(rgba_surf as *mut IoSurfaceHandle));
-        }
+        obuntu_abi_darwin::sysctl::cf_release(bgra_surf);
+        obuntu_abi_darwin::sysctl::cf_release(rgba_surf);
     }
 
     #[test]
@@ -2728,6 +2644,7 @@ mod tests {
             vertex_bindings: Vec::new(),
             vertex_attrs: Vec::new(),
             topology: 3,
+            raster: Default::default(),
         };
         let pso = vk.create_graphics_pipeline(&spec).expect("Tint VkGraphicsPipeline creation");
         vk.destroy_pipeline(pso);
@@ -2878,7 +2795,7 @@ mod tests {
             std::ptr::null(),
             std::ptr::null(),
         );
-        let surf = video::iosurface_create(props);
+        let surf = iosurface_create(props);
         assert!(!surf.is_null());
 
         let res_td = objc_msgSend(
@@ -2921,9 +2838,9 @@ mod tests {
         objc_msgSend(cb, intern_sel("commit"), 0, 0, 0, 0);
 
         // Read back IOSurface BGRA pixels at center (16, 16) -> expected (R≈32, G≈223, B≈128, A=255) in BGRA order!
-        video::iosurface_lock(surf, 1, std::ptr::null_mut());
-        let base = video::iosurface_get_base_address(surf) as *const u8;
-        let bpr = video::iosurface_get_bytes_per_row(surf);
+        iosurface_lock(surf, 1, std::ptr::null_mut());
+        let base = iosurface_get_base_address(surf) as *const u8;
+        let bpr = iosurface_get_bytes_per_row(surf);
         let px = unsafe { std::slice::from_raw_parts(base.add(16 * bpr + 16 * 4), 4) };
         assert!(
             (px[0] as i32 - 128).abs() <= 4
@@ -2933,7 +2850,7 @@ mod tests {
             "expected BGRA≈(128, 223, 32, 255) resolved from 4x MSAA Tint shader into IOSurface, got {:?}",
             px
         );
-        video::iosurface_unlock(surf, 1, std::ptr::null_mut());
+        iosurface_unlock(surf, 1, std::ptr::null_mut());
 
         // 3. Compile ALL 5 real dumped Spotify Tint/Dawn shaders from /tmp/obuntu-aot-diag/spot_msl/ if present,
         //    and build real VkGraphicsPipelines for VS+FS pairs on RTX 2000 Ada!
@@ -2973,6 +2890,7 @@ mod tests {
                     vertex_bindings: Vec::new(),
                     vertex_attrs: Vec::new(),
                     topology: 3,
+                    raster: Default::default(),
                 };
                 let pipe = vk
                     .create_graphics_pipeline(&pspec)
@@ -3022,6 +2940,7 @@ mod tests {
             vertex_bindings: Vec::new(),
             vertex_attrs: Vec::new(),
             topology: 3,
+            raster: Default::default(),
         };
         let pso = vk.create_graphics_pipeline(&spec).expect("ldexp VkGraphicsPipeline creation");
         vk.destroy_pipeline(pso);
@@ -3056,9 +2975,6 @@ mod tests {
 
         let surf1 = iosurface_create(props);
         assert!(!surf1.is_null());
-        let h1 = unsafe { &*(surf1 as *const IoSurfaceHandle) };
-        assert_eq!(h1.magic, IOSURFACE_HANDLE_MAGIC);
-        assert!(h1.fd >= 0, "IOSurface must be backed by a real Linux memfd");
         assert_eq!(iosurface_get_width(surf1), 64);
         assert_eq!(iosurface_get_height(surf1), 32);
         assert_eq!(iosurface_get_bytes_per_element(surf1), 4);
@@ -3106,10 +3022,10 @@ mod tests {
         }
 
         // Drop surf1 first and confirm surf2 remains valid & readable on its own fd/mapping!
-        drop(unsafe { Box::from_raw(surf1 as *mut IoSurfaceHandle) });
+        obuntu_abi_darwin::sysctl::cf_release(surf1);
         unsafe {
             assert_eq!(std::slice::from_raw_parts(base2.add(256), 4), &[0xDE, 0xAD, 0xBE, 0xEF]);
         }
-        drop(unsafe { Box::from_raw(surf2 as *mut IoSurfaceHandle) });
+        obuntu_abi_darwin::sysctl::cf_release(surf2);
     }
 }

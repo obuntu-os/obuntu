@@ -143,7 +143,8 @@ pub fn pin_immortal(obj: *mut c_void) -> *mut c_void {
 /// `obj` must be null or a readable pointer to a live object for lifetime `'a`.
 pub unsafe fn payload_ref<'a, T: 'static>(obj: *const c_void) -> Option<&'a T> {
     if !has_payload_slot(obj) {
-        return None;
+        // One of Core Foundation's objects: what is asked for is in its mirror.
+        return crate::toll_free::mirror_of(obj).and_then(|m| unsafe { payload_ref::<T>(m) });
     }
     let ptr = unsafe { (*(obj as *const PayloadObject<c_void>)).payload };
     if !is_valid_payload_ptr(ptr) {
@@ -163,7 +164,8 @@ pub unsafe fn payload_ref<'a, T: 'static>(obj: *const c_void) -> Option<&'a T> {
 /// Caller must ensure exclusive mutable access to `obj`'s payload for lifetime `'a`.
 pub unsafe fn payload_mut<'a, T: 'static>(obj: *mut c_void) -> Option<&'a mut T> {
     if !has_payload_slot(obj) {
-        return None;
+        // One of Core Foundation's objects: what is asked for is in its mirror.
+        return crate::toll_free::mirror_of(obj).and_then(|m| unsafe { payload_mut::<T>(m) });
     }
     let ptr = unsafe { (*(obj as *mut PayloadObject<c_void>)).payload };
     if !is_valid_payload_ptr(ptr) {
@@ -180,7 +182,8 @@ pub unsafe fn payload_mut<'a, T: 'static>(obj: *mut c_void) -> Option<&'a mut T>
 /// Caller must ensure `obj` was allocated for a class whose payload type is `T`.
 pub unsafe fn payload_init_if_null<T: Default + 'static>(obj: *mut c_void) -> Option<&'static T> {
     if !has_payload_slot(obj) {
-        return None;
+        // One of Core Foundation's objects: what is asked for is in its mirror.
+        return crate::toll_free::mirror_of(obj).and_then(|m| unsafe { payload_init_if_null::<T>(m) });
     }
     let slot = unsafe { &mut (*(obj as *mut PayloadObject<c_void>)).payload };
     if slot.is_null() {

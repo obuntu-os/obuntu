@@ -38,6 +38,40 @@ pub(crate) fn let_go(o: usize, kind: Held) {
     if o < 0x1000 {
         return;
     }
+    let mut drawn = drawn();
+    if drawn.0 > 0 {
+        return drawn.1.push((o, kind));
+    }
+    drop(drawn);
+    release(o, kind);
+}
+/// How many are drawing layers, and what layers let go of since.
+type Drawn = (usize, Vec<(usize, Held)>);
+fn drawn() -> std::sync::MutexGuard<'static, Drawn> {
+    static DRAWN: std::sync::Mutex<Drawn> = std::sync::Mutex::new((0, Vec::new()));
+    DRAWN.lock().unwrap_or_else(|e| e.into_inner())
+}
+/// While there is one of these, all that layers hold stays: drawing works on copies of their
+/// states, and other threads change the layers meanwhile. Made before the first copy.
+pub(crate) struct Drawing(());
+impl Drawing {
+    pub(crate) fn begin() -> Drawing {
+        drawn().0 += 1;
+        Drawing(())
+    }
+}
+impl Drop for Drawing {
+    fn drop(&mut self) {
+        let mut d = drawn();
+        d.0 -= 1;
+        let gone = if d.0 == 0 { std::mem::take(&mut d.1) } else { Vec::new() };
+        drop(d);
+        for (o, kind) in gone {
+            release(o, kind);
+        }
+    }
+}
+fn release(o: usize, kind: Held) {
     if is_objc_object(o as *const c_void) {
         return obuntu_abi_objc::dispatch::objc_release(o as Id);
     }
@@ -70,7 +104,7 @@ pub(crate) fn share(st: &ObjCLayerState) {
 }
 pub(crate) fn black() -> usize {
     static BLACK: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    let b = *BLACK.get_or_init(|| Box::into_raw(Box::new(CGColor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })) as usize);
+    let b = *BLACK.get_or_init(|| obuntu_abi_darwin::counted::own(CGColor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }) as usize);
     keep(b);
     b
 }
@@ -150,7 +184,7 @@ extern "C-unwind" fn la_display(l: Id, _: Sel) {
     }
     c.translate_ctm(-st.bounds.origin.x, -st.bounds.origin.y);
     send(l, "drawInContext:", &[&mut c as *mut CGContext as usize]);
-    let img = Box::into_raw(Box::new(c.to_image())) as usize;
+    let img = obuntu_abi_darwin::counted::own(c.to_image()) as usize;
     crate::ca_layers::replace_held(l as usize, |s| &mut s.contents, img, Held::Image);
     crate::cg_image_release(img as *mut c_void);
 }
@@ -238,6 +272,7 @@ extern "C" fn la_time_to(l: Id, _: Sel, t: f64, other: Id) -> f64 {
     show::convert_time(t, l as usize, other as usize)
 }
 extern "C" fn la_preferred(l: Id, _: Sel) -> CGSize {
+    let _still = Drawing::begin();
     let Some(s) = layer_state_snapshot(l) else { return CGSize::default() };
     match crate::ca_layers::contents_size(s.contents) {
         Some((w, h)) => CGSize { width: w as f64 / s.contents_scale.max(1.0), height: h as f64 / s.contents_scale.max(1.0) },
@@ -286,7 +321,7 @@ extern "C-unwind" fn la_presentation(l: Id, _: Sel) -> Id {
     let c = send(send(object_getClass(l) as Id, "alloc", &[]), "initWithLayer:", &[l as usize]);
     let mut st = look.st;
     st.frame = framed(&st);
-    let color = |c: Option<[f32; 4]>| c.map_or(0, |[r, g, b, a]| Box::into_raw(Box::new(CGColor { r, g, b, a })) as usize);
+    let color = |c: Option<[f32; 4]>| c.map_or(0, |[r, g, b, a]| obuntu_abi_darwin::counted::own(CGColor { r, g, b, a }) as usize);
     crate::ca_layers::change(c as usize, |s| {
         (s.frame, s.bounds, s.position, s.anchor_point, s.z_position) = (st.frame, st.bounds, st.position, st.anchor_point, st.z_position);
         (s.transform, s.sublayer_transform, s.opacity, s.hidden) = (st.transform, st.sublayer_transform, st.opacity, st.hidden);
@@ -694,6 +729,31 @@ mod tests {
         send(c, "commit", &[]);
         send(c, "commit", &[]);
         assert!(send(c, "valueForKey:", &[text("own") as usize]).is_null());
+    }
+
+    #[test]
+    fn what_a_layer_shows_may_change_while_it_is_drawn() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let qc = crate::ca_layers::init_quartzcore_classes();
+        let layer = send(qc.ca_layer as Id, "new", &[]);
+        put(layer, "bounds", boxed(&AnimValue::Rect(CGRect::new(0.0, 0.0, 256.0, 256.0))));
+        let (done, l) = (AtomicBool::new(false), layer as usize);
+        std::thread::scope(|t| {
+            t.spawn(|| {
+                for _ in 0..3000 {
+                    let wanted = obuntu_bridge_surface::surface::Wanted { width: 256, height: 256, format: u32::from_be_bytes(*b"BGRA"), ..Default::default() };
+                    let s = obuntu_bridge_surface::surface::new(wanted);
+                    send(l as Id, "setContents:", &[s as usize]);
+                    obuntu_abi_objc::dispatch::objc_release(s);
+                }
+                done.store(true, Ordering::Release);
+            });
+            t.spawn(|| {
+                while !done.load(Ordering::Acquire) {
+                    crate::composite_objc_layer(l as *const c_void, &mut crate::CGContext::new(256, 256));
+                }
+            });
+        });
     }
 
     #[test]

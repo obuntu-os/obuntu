@@ -563,6 +563,35 @@ crate::swift_entry!(obuntu_aot_lossless_init_thunk, body_lossless_init_thunk);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_assertion_failure, body_assertion_failure);
 
+#[cfg(target_arch = "x86_64")]
+fn shared_witness_tables() -> &'static [usize; 4] {
+    static WTS: OnceLock<[usize; 4]> = OnceLock::new();
+    WTS.get_or_init(|| {
+        use crate::swift_entry_addr as addr;
+        let table = |words: &[usize]| Box::leak([&[0], words].concat().into_boxed_slice()).as_ptr() as usize;
+        let description = table(&[addr!(obuntu_aot_csc_desc_thunk)]);
+        let none = addr!(obuntu_aot_err_nil_obj);
+        [
+            table(&[addr!(obuntu_aot_interp_append_str)]),
+            description,
+            table(&[description, addr!(obuntu_aot_lossless_init_thunk)]),
+            table(&[addr!(obuntu_aot_err_domain_thunk), addr!(obuntu_aot_err_code_thunk), none, none]),
+        ]
+    })
+}
+
+/// Witness table for `any Error: Swift.Error` self-conformance (and standard `Error` boxes).
+pub fn error_existential_witness_table() -> usize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        shared_witness_tables()[3]
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        0
+    }
+}
+
 pub fn register_protocol_thunk_symbols(syms: &mut HashMap<&'static str, usize>) {
     let pt = proto_stdlib_types();
 
@@ -577,19 +606,7 @@ pub fn register_protocol_thunk_symbols(syms: &mut HashMap<&'static str, usize>) 
     // they are passed, or are the same function for each.
     #[cfg(target_arch = "x86_64")]
     {
-        static WTS: OnceLock<[usize; 4]> = OnceLock::new();
-        let &[text_output, description, lossless, error] = WTS.get_or_init(|| {
-            use crate::swift_entry_addr as addr;
-            let table = |words: &[usize]| Box::leak([&[0], words].concat().into_boxed_slice()).as_ptr() as usize;
-            let description = table(&[addr!(obuntu_aot_csc_desc_thunk)]);
-            let none = addr!(obuntu_aot_err_nil_obj);
-            [
-                table(&[addr!(obuntu_aot_interp_append_str)]),
-                description,
-                table(&[description, addr!(obuntu_aot_lossless_init_thunk)]),
-                table(&[addr!(obuntu_aot_err_domain_thunk), addr!(obuntu_aot_err_code_thunk), none, none]),
-            ]
-        });
+        let &[text_output, description, lossless, error] = shared_witness_tables();
         syms.insert("_$ss26DefaultStringInterpolationVs16TextOutputStreamsWP", text_output);
         syms.insert("_$sSSs16TextOutputStreamsWP", text_output);
         for sym in [
@@ -619,6 +636,7 @@ pub fn register_protocol_thunk_symbols(syms: &mut HashMap<&'static str, usize>) 
         }
         for sym in [
             "_$ss5NeverOs5ErrorsWP",
+            "_$ss5Error_psABsWP",
             "_$ss11_MergeErrorOs0B0sWP",
             "_$ss13DecodingErrorOs0B0sWP",
             "_$ss13EncodingErrorOs0B0sWP",
@@ -627,16 +645,105 @@ pub fn register_protocol_thunk_symbols(syms: &mut HashMap<&'static str, usize>) 
         }
     }
 
-    // Additional protocol descriptors
-    static EXTRA_PROTOS: OnceLock<(usize, usize)> = OnceLock::new();
-    let &(p_cdsc, p_lossless) = EXTRA_PROTOS.get_or_init(|| {
-        (
-            crate::metadata::alloc_protocol_descriptor("CustomDebugStringConvertible", 1) as usize,
-            crate::metadata::alloc_protocol_descriptor("LosslessStringConvertible", 2) as usize,
-        )
+    // Additional protocol descriptors (stdlib & Foundation overlays).
+    static EXTRA_PROTOS: OnceLock<Vec<(&'static str, usize)>> = OnceLock::new();
+    let extra = EXTRA_PROTOS.get_or_init(|| {
+        use crate::metadata::{
+            alloc_protocol_descriptor, alloc_protocol_with_requirements, lookup_known_protocol,
+            register_known_protocol, set_associated_conformance_protocol, ProtocolDescriptor,
+            REQ_ASSOCIATED_CONFORMANCE, REQ_ASSOCIATED_TYPE, REQ_BASE_PROTOCOL, REQ_GETTER, REQ_INIT,
+            REQ_INSTANCE, REQ_METHOD,
+        };
+        let p_cdsc = crate::stdlib_collections::protocol("s28CustomDebugStringConvertibleP");
+        let p_lossless = alloc_protocol_descriptor("LosslessStringConvertible", 2);
+        register_known_protocol("s28CustomDebugStringConvertibleP", p_cdsc);
+        register_known_protocol("s25LosslessStringConvertibleP", p_lossless);
+        let mut out = vec![
+            ("_$ss28CustomDebugStringConvertibleMp", p_cdsc as usize),
+            ("_$ss25LosslessStringConvertibleMp", p_lossless as usize),
+        ];
+        // Register a Foundation protocol with its requirement descriptors (`Mp`, `TL`, `Tq`/`Tl`/`Tn`/`Tb`).
+        let mut reg = |mangled: &'static str, name: &'static str, reqs: &[(&'static str, u32, Option<&'static str>)]| {
+            let flags: Vec<(u32, usize)> = reqs.iter().map(|&(_, f, _)| (f, 0)).collect();
+            let assoc_names: Vec<&str> = reqs.iter().filter(|&&(s, _, _)| s.ends_with("Tl")).filter_map(|&(s, _, _)| {
+                let r = s.strip_prefix("_$s")?;
+                let d = r.bytes().take_while(u8::is_ascii_digit).count();
+                let n: usize = r[..d].parse().ok()?;
+                r.get(d..d + n)
+            }).collect();
+            let (proto, addrs) = alloc_protocol_with_requirements(name, &flags, &assoc_names);
+            register_known_protocol(mangled, proto);
+            let stem = mangled.strip_suffix('P').unwrap_or(mangled);
+            out.push((Box::leak(format!("_$s{stem}Mp").into_boxed_str()), proto as usize));
+            if let Some(&first) = addrs.first() {
+                out.push((Box::leak(format!("_$s{stem}TL").into_boxed_str()), first - 8));
+            }
+            for (&(sym, _, target), &addr) in reqs.iter().zip(addrs.iter()) {
+                out.push((sym, addr));
+                if let Some(t) = target {
+                    if let Some(tp) = lookup_known_protocol(t) {
+                        set_associated_conformance_protocol(addr, tp as *const ProtocolDescriptor);
+                    }
+                }
+            }
+        };
+
+        reg("10Foundation14LocalizedErrorP", "LocalizedError", &[
+            ("_$s10Foundation14LocalizedErrorPs0C0Tb", REQ_BASE_PROTOCOL, Some("s5ErrorP")),
+            ("_$s10Foundation14LocalizedErrorP16errorDescriptionSSSgvgTq", REQ_GETTER | REQ_INSTANCE, None),
+            ("_$s10Foundation14LocalizedErrorP13failureReasonSSSgvgTq", REQ_GETTER | REQ_INSTANCE, None),
+            ("_$s10Foundation14LocalizedErrorP18recoverySuggestionSSSgvgTq", REQ_GETTER | REQ_INSTANCE, None),
+            ("_$s10Foundation14LocalizedErrorP10helpAnchorSSSgvgTq", REQ_GETTER | REQ_INSTANCE, None),
+        ]);
+        reg("10Foundation13CustomNSErrorP", "CustomNSError", &[
+            ("_$s10Foundation13CustomNSErrorPs5ErrorTb", REQ_BASE_PROTOCOL, Some("s5ErrorP")),
+            ("_$s10Foundation13CustomNSErrorP11errorDomainSSvgZTq", REQ_GETTER, None),
+            ("_$s10Foundation13CustomNSErrorP9errorCodeSivgTq", REQ_GETTER | REQ_INSTANCE, None),
+            ("_$s10Foundation13CustomNSErrorP13errorUserInfoSDySSypGvgTq", REQ_GETTER | REQ_INSTANCE, None),
+        ]);
+        reg("10Foundation16RecoverableErrorP", "RecoverableError", &[
+            ("_$s10Foundation16RecoverableErrorPs0C0Tb", REQ_BASE_PROTOCOL, Some("s5ErrorP")),
+            ("_$s10Foundation16RecoverableErrorP15recoveryOptionsSaySSGvgTq", REQ_GETTER | REQ_INSTANCE, None),
+            ("_$s10Foundation16RecoverableErrorP15attemptRecovery11optionIndex13resultHandlerySi_ySbctFTq", REQ_METHOD | REQ_INSTANCE, None),
+            ("_$s10Foundation16RecoverableErrorP15attemptRecovery11optionIndexSbSi_tFTq", REQ_METHOD | REQ_INSTANCE, None),
+        ]);
+        reg("10Foundation15ContiguousBytesP", "ContiguousBytes", &[]);
+        reg("10Foundation26_ObjectiveCBridgeableErrorP", "_ObjectiveCBridgeableError", &[
+            ("_$s10Foundation26_ObjectiveCBridgeableErrorPs0D0Tb", REQ_BASE_PROTOCOL, Some("s5ErrorP")),
+            ("_$s10Foundation26_ObjectiveCBridgeableErrorP15_bridgedNSErrorxSgSo0F0Ch_tcfCTq", REQ_INIT, None),
+        ]);
+        reg("10Foundation21_BridgedStoredNSErrorP", "_BridgedStoredNSError", &[
+            ("_$s10Foundation21_BridgedStoredNSErrorPAA26_ObjectiveCBridgeableErrorTb", REQ_BASE_PROTOCOL, Some("10Foundation26_ObjectiveCBridgeableErrorP")),
+            ("_$s10Foundation21_BridgedStoredNSErrorPAA06CustomD0Tb", REQ_BASE_PROTOCOL, Some("10Foundation13CustomNSErrorP")),
+            ("_$s10Foundation21_BridgedStoredNSErrorPSHTb", REQ_BASE_PROTOCOL, Some("SH")),
+            ("_$s4Code10Foundation21_BridgedStoredNSErrorPTl", REQ_ASSOCIATED_TYPE, None),
+            ("_$s10Foundation21_BridgedStoredNSErrorP4CodeAC_AA06_ErrorE8ProtocolTn", REQ_ASSOCIATED_CONFORMANCE, None),
+            ("_$s10Foundation21_BridgedStoredNSErrorP4CodeAC_SYTn", REQ_ASSOCIATED_CONFORMANCE, Some("SY")),
+            ("_$s10Foundation21_BridgedStoredNSErrorP4CodeAC_8RawValueSYs17FixedWidthIntegerTn", REQ_ASSOCIATED_CONFORMANCE, None),
+            ("_$s10Foundation21_BridgedStoredNSErrorP8_nsErrorSo0D0CvgTq", REQ_GETTER | REQ_INSTANCE, None),
+            ("_$s10Foundation21_BridgedStoredNSErrorP8_nsErrorxSo0D0C_tcfCTq", REQ_INIT, None),
+        ]);
+        reg("10Foundation18_ErrorCodeProtocolP", "_ErrorCodeProtocol", &[
+            ("_$s10Foundation18_ErrorCodeProtocolPSQTb", REQ_BASE_PROTOCOL, Some("SQ")),
+            ("_$s10_ErrorType10Foundation01_A12CodeProtocolPTl", REQ_ASSOCIATED_TYPE, None),
+            ("_$s10Foundation18_ErrorCodeProtocolP01_B4TypeAC_AA21_BridgedStoredNSErrorTn", REQ_ASSOCIATED_CONFORMANCE, Some("10Foundation21_BridgedStoredNSErrorP")),
+        ]);
+        reg("10Foundation40CustomLocalizedStringResourceConvertibleP", "CustomLocalizedStringResourceConvertible", &[
+            ("_$s10Foundation40CustomLocalizedStringResourceConvertibleP09localizeddE0AA0cdE0VvgTq", REQ_GETTER | REQ_INSTANCE, None),
+        ]);
+        out
     });
-    syms.insert("_$ss28CustomDebugStringConvertibleMp", p_cdsc);
-    syms.insert("_$ss25LosslessStringConvertibleMp", p_lossless);
+    for &(sym, addr) in extra {
+        syms.insert(sym, addr);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        static CONFORMANCES_REGISTERED: OnceLock<()> = OnceLock::new();
+        CONFORMANCES_REGISTERED.get_or_init(|| {
+            crate::metadata::register_host_conformance_lookup(shared_protocol_conformance_lookup);
+        });
+    }
 
     #[cfg(target_arch = "x86_64")]
     let entries: &[(&'static str, usize)] = &[
@@ -666,6 +773,9 @@ pub fn register_protocol_thunk_symbols(syms: &mut HashMap<&'static str, usize>) 
         ("_$sSS19stringInterpolationSSs013DefaultStringB0V_tcfC", crate::swift_entry_addr!(obuntu_aot_str_from_interp)),
         ("_$ss32ExpressibleByStringInterpolationPss07DefaultcD0V0cD0RtzrlE06stringD0xAD_tcfC", crate::swift_entry_addr!(obuntu_aot_str_from_interp)),
         ("_$sSS10describingSSx_tclufC", crate::swift_entry_addr!(obuntu_aot_str_describing)),
+        // `String(_:)` of something that is text already, a `Character` or `Substring`, or can be written losslessly.
+        ("_$sSSySSxcs25LosslessStringConvertibleRzSTRzSJ7ElementSTRtzlufC", crate::swift_entry_addr!(obuntu_aot_str_describing)),
+        ("_$sSSySSxcs25LosslessStringConvertibleRzlufC", crate::swift_entry_addr!(obuntu_aot_str_describing)),
         ("_$sSS10reflectingSSx_tclufC", crate::swift_entry_addr!(obuntu_aot_str_reflecting)),
         // _StringGuts & string comparison helpers
         ("_$ss11_StringGutsV4growyySiF", crate::swift_entry_addr!(obuntu_aot_guts_grow)),
@@ -689,5 +799,56 @@ pub fn register_protocol_thunk_symbols(syms: &mut HashMap<&'static str, usize>) 
 
     for &(k, v) in entries {
         syms.insert(k, v);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn shared_protocol_conformance_lookup(ty: usize, proto: usize) -> Option<usize> {
+    let &[_, description, lossless, error] = shared_witness_tables();
+    let ty_ptr = ty as *const c_void;
+    if crate::metadata::lookup_known_protocol("s5ErrorP") == Some(proto) {
+        const ERROR_TYPES: &[&str] = &["s5NeverO", "s11_MergeErrorO", "s13DecodingErrorO", "s13EncodingErrorO"];
+        if ERROR_TYPES.iter().any(|n| crate::metadata::lookup_known_mangled_type(n) == Some(ty_ptr)) {
+            return Some(error);
+        }
+    }
+    if crate::metadata::lookup_known_protocol("s23CustomStringConvertibleP") == Some(proto) {
+        const CSC_TYPES: &[&str] = &[
+            "Si", "Su", "SS", "Sb", "Sd", "Sf", "s4Int8V", "s5Int16V", "s5Int32V", "s5Int64V",
+            "s5UInt8V", "s6UInt16V", "s6UInt32V", "s6UInt64V",
+        ];
+        if CSC_TYPES.iter().any(|n| crate::metadata::lookup_known_mangled_type(n) == Some(ty_ptr)) {
+            return Some(description);
+        }
+    }
+    if crate::metadata::lookup_known_protocol("s25LosslessStringConvertibleP") == Some(proto) {
+        const LOSSLESS_TYPES: &[&str] = &["SS", "Sb", "Ss"];
+        if LOSSLESS_TYPES.iter().any(|n| crate::metadata::lookup_known_mangled_type(n) == Some(ty_ptr)) {
+            return Some(lossless);
+        }
+    }
+    None
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+    use crate::metadata::{lookup_known_mangled_type, lookup_known_protocol, swift_conformsToProtocol};
+
+    #[test]
+    fn shared_stdlib_conformances_resolve_at_runtime() {
+        let mut syms = HashMap::new();
+        crate::stdlib::register_stdlib_symbols(&mut syms);
+        register_protocol_thunk_symbols(&mut syms);
+
+        let never_ty = lookup_known_mangled_type("s5NeverO").unwrap();
+        let err_proto = lookup_known_protocol("s5ErrorP").unwrap() as *const c_void;
+        let wt = swift_conformsToProtocol(never_ty, err_proto);
+        assert_eq!(wt as usize, syms["_$ss5NeverOs5ErrorsWP"]);
+
+        let int_ty = lookup_known_mangled_type("Si").unwrap();
+        let csc_proto = lookup_known_protocol("s23CustomStringConvertibleP").unwrap() as *const c_void;
+        let csc_wt = swift_conformsToProtocol(int_ty, csc_proto);
+        assert_eq!(csc_wt as usize, syms["_$sSis23CustomStringConvertiblesWP"]);
     }
 }

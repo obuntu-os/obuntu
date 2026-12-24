@@ -63,14 +63,16 @@ pub(crate) fn class_add_ivar_at_offset(
         return;
     }
     let mut ivars = unsafe { (*cls).ivars.write().unwrap() };
-    if ivars.iter().any(|iv| iv.name == name) {
-        return;
-    }
     let end = offset.saturating_add(size.max(1));
     unsafe {
         if end > (*cls).instance_size {
             (*cls).instance_size = end;
         }
+    }
+    if let Some(existing) = ivars.iter_mut().find(|iv| iv.name == name) {
+        existing.offset = offset;
+        existing.size = size.max(1);
+        return;
     }
     ivars.push(Box::new(ObjcIvar {
         name,

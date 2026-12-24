@@ -1,7 +1,8 @@
 //! Complete AppKit `NSColor` semantic/system palette (appearance-aware) and component accessors.
 
-use crate::extra_classes::{add_class_method, add_method, current_appearance, reg_class};
+use crate::extra_classes::{add_class_method, add_method, reg_class};
 use crate::state::{extract_string, store};
+use obuntu_abi_foundation::support::{call, keep_block, Held};
 use obuntu_abi_foundation::collections::nsarray_from_vec;
 use obuntu_abi_foundation::init_foundation_classes;
 use obuntu_abi_foundation::strings::nsstring_from_str;
@@ -9,12 +10,27 @@ use obuntu_abi_objc::runtime::{
     class_createInstance, objc_getClass, objc_msgSend, objc_retain, ObjcClass,
 };
 use obuntu_abi_objc::selector::intern_sel;
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
+use std::sync::{Mutex, OnceLock};
+
+/// A colour that is another in the dark: both, or an app's own block that is asked.
+#[derive(Clone)]
+enum Dynamic {
+    Pair([f32; 4], [f32; 4]),
+    Asked(Held),
+}
+fn dynamics() -> &'static Mutex<HashMap<usize, Dynamic>> {
+    static D: OnceLock<Mutex<HashMap<usize, Dynamic>>> = OnceLock::new();
+    D.get_or_init(Default::default)
+}
 
 /// Construct an `NSColor` with RGBA components in `[0.0, 1.0]`.
 pub fn make_color(r: f32, g: f32, b: f32, a: f32) -> *mut c_void {
     let cls = objc_getClass(b"NSColor\0".as_ptr() as *const c_char);
     let inst = class_createInstance(cls, 0);
+    // One that is gone may have been at this address.
+    dynamics().lock().unwrap().remove(&(inst as usize));
     store()
         .lock()
         .unwrap()
@@ -22,34 +38,66 @@ pub fn make_color(r: f32, g: f32, b: f32, a: f32) -> *mut c_void {
         .insert(inst as usize, [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0), a.clamp(0.0, 1.0)]);
     inst
 }
+fn dynamic(of: Dynamic) -> *mut c_void {
+    let c = obuntu_abi_objc::runtime::pin_objc_immortal(make_color(0.0, 0.0, 0.0, 1.0));
+    dynamics().lock().unwrap().insert(c as usize, of);
+    c
+}
 
-fn color_rgba_for(this: *mut c_void) -> [f32; 4] {
-    store()
-        .lock()
-        .unwrap()
-        .colors
-        .get(&(this as usize))
-        .copied()
-        .unwrap_or([0.15, 0.16, 0.18, 1.0])
+/// Another colour that changes as this one does, if it does.
+pub(crate) fn twin(color: usize) -> Option<*mut c_void> {
+    let of = dynamics().lock().unwrap().get(&color).cloned()?;
+    Some(dynamic(of))
+}
+/// What a colour is as things look now. Not for those who hold the store.
+pub fn rgba(color: usize) -> Option<[f32; 4]> {
+    let kind = dynamics().lock().unwrap().get(&color).cloned();
+    match kind {
+        Some(Dynamic::Pair(dark, light)) => Some(if is_dark_appearance() { dark } else { light }),
+        Some(Dynamic::Asked(block)) => {
+            let c = call(block.get(), &[crate::appearance::current() as u64]) as usize;
+            if c == color { None } else { rgba(c) }
+        }
+        None => store().lock().unwrap().colors.get(&color).copied(),
+    }
+}
+/// The mark of the ink a view begins with.
+pub(crate) const USUAL_INK: usize = 1;
+/// The mark of the colour a window begins with.
+pub(crate) const USUAL_WINDOW: usize = 2;
+/// A colour somebody keeps the parts of, by where they are from; none for one that never changes.
+pub(crate) fn kept(from: usize) -> Option<[f32; 4]> {
+    let dark = || is_dark_appearance();
+    match from {
+        0 => None,
+        USUAL_INK => Some(if dark() { [0.95, 0.96, 0.98, 1.0] } else { [0.0, 0.0, 0.0, 0.85] }),
+        USUAL_WINDOW => Some(if dark() { [0.11, 0.12, 0.15, 1.0] } else { [0.93, 0.93, 0.93, 1.0] }),
+        c => rgba(c),
+    }
+}
+/// Where the parts of a colour that is kept are from, for [`kept`].
+pub(crate) fn source_of(color: usize) -> usize {
+    if dynamics().lock().unwrap().contains_key(&color) { color } else { 0 }
+}
+
+pub(crate) fn color_rgba_for(this: *mut c_void) -> [f32; 4] {
+    rgba(this as usize).unwrap_or([0.15, 0.16, 0.18, 1.0])
 }
 
 pub(crate) fn is_dark_appearance() -> bool {
-    let ap = current_appearance();
-    if ap.is_null() {
-        return true;
-    }
-    let name_obj = objc_msgSend(ap, intern_sel("name"), 0, 0, 0, 0);
-    let name = extract_string(name_obj);
-    if name.is_empty() {
-        true
-    } else {
-        name.contains("Dark")
-    }
+    crate::appearance::is_dark()
 }
 
+/// The one colour that is `dark` in the dark and else `light`.
 fn make_themed(dark: [f32; 4], light: [f32; 4]) -> *mut c_void {
-    let [r, g, b, a] = if is_dark_appearance() { dark } else { light };
-    make_color(r, g, b, a)
+    static ALL: OnceLock<Mutex<HashMap<[u32; 8], usize>>> = OnceLock::new();
+    let mut key = [0; 8];
+    dark.iter().chain(&light).zip(&mut key).for_each(|(c, k)| *k = c.to_bits());
+    let mut all = ALL.get_or_init(Default::default).lock().unwrap();
+    *all.entry(key).or_insert_with(|| dynamic(Dynamic::Pair(dark, light)) as usize) as *mut c_void
+}
+extern "C" fn color_provided(_: *mut c_void, _: *const c_char, _name: *mut c_void, block: *mut c_void) -> *mut c_void {
+    dynamic(Dynamic::Asked(keep_block(block)))
 }
 
 // --- Explicit constructors ---
@@ -113,13 +161,13 @@ extern "C" fn color_with_cg_color(_cls: *mut c_void, _sel: *const c_char, cg: *m
 extern "C" fn color_white(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(1.0, 1.0, 1.0, 1.0) }
 extern "C" fn color_black(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.0, 0.0, 0.0, 1.0) }
 extern "C" fn color_clear(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.0, 0.0, 0.0, 0.0) }
-extern "C" fn color_red(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.92, 0.26, 0.24, 1.0) }
-extern "C" fn color_green(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.22, 0.78, 0.42, 1.0) }
-extern "C" fn color_blue(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.20, 0.52, 0.98, 1.0) }
-extern "C" fn color_gray(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.50, 0.50, 0.50, 1.0) }
+extern "C" fn color_red(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(1.0, 0.0, 0.0, 1.0) }
+extern "C" fn color_green(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.0, 1.0, 0.0, 1.0) }
+extern "C" fn color_blue(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.0, 0.0, 1.0, 1.0) }
+extern "C" fn color_gray(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.5, 0.5, 0.5, 1.0) }
 extern "C" fn color_dark_gray(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.33, 0.33, 0.33, 1.0) }
 extern "C" fn color_light_gray(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.67, 0.67, 0.67, 1.0) }
-extern "C" fn color_yellow(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(1.0, 0.90, 0.10, 1.0) }
+extern "C" fn color_yellow(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(1.0, 1.0, 0.0, 1.0) }
 extern "C" fn color_orange(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(1.0, 0.50, 0.0, 1.0) }
 extern "C" fn color_purple(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.50, 0.0, 0.50, 1.0) }
 extern "C" fn color_brown(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.60, 0.40, 0.20, 1.0) }
@@ -237,17 +285,19 @@ extern "C" fn color_named_in(cls: *mut c_void, _: *const c_char, name: *mut c_vo
         bundle
     };
     let name = extract_string(name);
-    let Some(c) = crate::image::bundle_catalog(bundle).and_then(|cat| cat.color(&name, is_dark_appearance())) else {
-        return std::ptr::null_mut();
-    };
+    let catalog = crate::image::bundle_catalog(bundle);
+    let of = |dark: bool| catalog.as_ref().and_then(|cat| cat.color(&name, dark));
+    let Some(c) = of(is_dark_appearance()) else { return std::ptr::null_mut() };
     if let Some(system) = &c.system {
         let sel = intern_sel(system);
         if !objc_msgSend(cls, intern_sel("respondsToSelector:"), sel as usize, 0, 0, 0).is_null() {
             return objc_msgSend(cls, sel, 0, 0, 0, 0);
         }
     }
-    let [r, g, b, a] = c.rgba;
-    make_color(r, g, b, a)
+    match (of(true), of(false)) {
+        (Some(dark), Some(light)) => make_themed(dark.rgba, light.rgba),
+        _ => make_color(c.rgba[0], c.rgba[1], c.rgba[2], c.rgba[3]),
+    }
 }
 
 extern "C" fn color_selected_control(_: *mut c_void, _: *const c_char) -> *mut c_void {
@@ -472,6 +522,7 @@ pub fn register_color_class(ns_obj: *const ObjcClass) -> *const ObjcClass {
     add_class_method(color, "greenColor", color_green as *const c_void);
     add_class_method(color, "blueColor", color_blue as *const c_void);
     add_class_method(color, "grayColor", color_gray as *const c_void);
+    add_class_method(color, "colorWithName:dynamicProvider:", color_provided as *const c_void);
     add_class_method(color, "darkGrayColor", color_dark_gray as *const c_void);
     add_class_method(color, "lightGrayColor", color_light_gray as *const c_void);
     add_class_method(color, "yellowColor", color_yellow as *const c_void);

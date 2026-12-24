@@ -20,6 +20,7 @@ use obuntu_abi_objc::runtime::{
     objc_allocateClassPair, objc_getClass, objc_msgSend, objc_registerClassPair, object_getClass,
     ObjcClass,
 };
+use crate::objc_own::lent;
 use obuntu_abi_objc::selector::intern_sel;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CString};
@@ -135,7 +136,7 @@ pub struct MtlSizeRet {
 }
 
 extern "C" fn mtl_desc_new(cls: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    objc_alloc_init(cls as *const ObjcClass)
+    lent(objc_alloc_init(cls as *const ObjcClass))
 }
 
 extern "C" fn mtl_noop(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -144,7 +145,7 @@ extern "C" fn mtl_noop(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: 
 
 extern "C" fn mtl_label_get(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let s = metal_store().lock().unwrap().labels.get(&(obj as usize)).cloned().unwrap_or_default();
-    if s.is_empty() { std::ptr::null_mut() } else { nsstring_from_str(&s) }
+    if s.is_empty() { std::ptr::null_mut() } else { lent(nsstring_from_str(&s)) }
 }
 
 extern "C" fn mtl_label_set(obj: *mut c_void, _: *const c_char, lbl: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -158,7 +159,7 @@ extern "C" fn mtl_label_set(obj: *mut c_void, _: *const c_char, lbl: usize, _: u
 extern "C" fn mtl_dev_name(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let name = &default_metal_device().name;
     let display = if name.is_empty() { "Apple M2 Pro (Obuntu Vulkan)" } else { name.as_str() };
-    nsstring_from_str(display)
+    lent(nsstring_from_str(display))
 }
 extern "C" fn mtl_dev_registry_id(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     0x1000_0001usize as *mut c_void
@@ -236,7 +237,7 @@ extern "C" fn mtl_dev_cur_alloc_size(_: *mut c_void, _: *const c_char, _: usize,
 extern "C" fn mtl_dev_counter_sets(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let arr_cls = objc_getClass(b"NSArray\0".as_ptr() as *const c_char);
     if !arr_cls.is_null() {
-        objc_alloc_init(arr_cls)
+        lent(objc_alloc_init(arr_cls))
     } else {
         std::ptr::null_mut()
     }
@@ -253,17 +254,17 @@ extern "C" fn mtl_dev_new_queue(_: *mut c_void, _: *const c_char, _: usize, _: u
 extern "C" fn mtl_queue_cmd_buf(queue: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"ObuntuMTLCommandBuffer\0".as_ptr() as *const c_char);
     let obj = objc_alloc_init(cls);
-    metal_store().lock().unwrap().command_buffers.insert(
-        obj as usize,
-        CommandBufferObjState { queue_obj: queue as usize, ..CommandBufferObjState::default() },
-    );
-    obj
+    let mut st = metal_store().lock().unwrap();
+    st.command_buffers.insert(obj as usize, CommandBufferObjState { queue_obj: queue as usize, ..CommandBufferObjState::default() });
+    st.keep(obj as usize, "queue", queue as usize);
+    drop(st);
+    lent(obj)
 }
 
 extern "C" fn mtl_dev_new_buf(_: *mut c_void, _: *const c_char, length: usize, _opts: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"ObuntuMTLBuffer\0".as_ptr() as *const c_char);
     let obj = objc_alloc_init(cls);
-    let buf = default_metal_device().new_buffer(length.max(16));
+    let buf = default_metal_device().new_buffer(length);
     metal_store().lock().unwrap().buffers.insert(obj as usize, buf);
     obj
 }
@@ -271,7 +272,7 @@ extern "C" fn mtl_dev_new_buf(_: *mut c_void, _: *const c_char, length: usize, _
 extern "C" fn mtl_dev_new_buf_bytes(_: *mut c_void, _: *const c_char, bytes: usize, length: usize, _opts: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"ObuntuMTLBuffer\0".as_ptr() as *const c_char);
     let obj = objc_alloc_init(cls);
-    let mut buf = default_metal_device().new_buffer(length.max(16));
+    let mut buf = default_metal_device().new_buffer(length);
     if bytes != 0 && length > 0 {
         let dst = buf.contents();
         if !dst.is_null() {
@@ -320,7 +321,7 @@ extern "C" fn mtl_dev_new_tex_iosurface(
 ) -> *mut c_void {
     let cls = objc_getClass(b"ObuntuMTLTexture\0".as_ptr() as *const c_char);
     let obj = objc_alloc_init(cls);
-    let surf_info = crate::video::iosurface_info(iosurface_ptr);
+    let surf_info = crate::video::iosurface_info(iosurface_ptr, plane);
     let mut desc = metal_store()
         .lock()
         .unwrap()
@@ -355,9 +356,10 @@ extern "C" fn mtl_dev_new_tex_iosurface(
     let synced_gen = crate::video::iosurface_cpu_gen(iosurface_ptr);
     let mut st = metal_store().lock().unwrap();
     if vk_handle != 0 && iosurface_ptr >= 0x1000 {
-        st.vk_image_to_iosurface.insert(vk_handle, iosurface_ptr);
+        st.vk_image_to_iosurface.insert(vk_handle, (iosurface_ptr, plane));
         st.vk_image_synced_gen.insert(vk_handle, synced_gen);
     }
+    st.keep(obj as usize, "surface", iosurface_ptr);
     st.textures.insert(obj as usize, state);
     obj
 }
@@ -448,7 +450,7 @@ extern "C" fn mtl_dev_new_lib_source(_: *mut c_void, _: *const c_char, src_ptr: 
             if let Ok(dir) = std::env::var("OBUNTU_MAC_DUMP_MSL") {
                 static DUMP_IDX: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
                 let n = DUMP_IDX.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if n < 5 {
+                if n < 200 {
                     let _ = std::fs::create_dir_all(&dir);
                     let _ = std::fs::write(format!("{dir}/shader_{n}.metal"), &source);
                 }
@@ -649,13 +651,14 @@ extern "C" fn mtl_lib_fn_names(lib: *mut c_void, _: *const c_char, _: usize, _: 
     for n in names {
         let ns = nsstring_from_str(&n);
         objc_msgSend(arr, intern_sel("addObject:"), ns as usize, 0, 0, 0);
+        obuntu_abi_objc::dispatch::objc_release(ns);
     }
-    arr
+    lent(arr)
 }
 
 extern "C" fn mtl_fn_name(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let n = metal_store().lock().unwrap().functions.get(&(obj as usize)).map(|f| f.name.clone()).unwrap_or_default();
-    nsstring_from_str(&n)
+    lent(nsstring_from_str(&n))
 }
 
 extern "C" fn mtl_fn_type(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -712,7 +715,7 @@ fn create_rps_from_desc(desc_ptr: usize, err_out: usize) -> *mut c_void {
                 match vk.create_graphics_pipeline(&spec) {
                     Ok(p) => {
                         let cfmts: Vec<u32> = spec.color_attachments.iter().map(|c| c.vk_format).collect();
-                        pipelines.insert((spec.topology, cfmts, spec.depth_vk_format, spec.sample_count.max(1)), p);
+                        pipelines.insert((spec.topology, cfmts, spec.depth_vk_format, spec.sample_count.max(1), spec.raster), p);
                     }
                     Err(e) => {
                         return pipeline_error(err_out, &format!("render pipeline {label:?}: {e}"));
@@ -831,7 +834,9 @@ extern "C" fn cpd_fn(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: us
     metal_store().lock().unwrap().compute_pipe_descs.get(&(o as usize)).copied().unwrap_or(0) as *mut c_void
 }
 extern "C" fn cpd_set_fn(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    metal_store().lock().unwrap().compute_pipe_descs.insert(o as usize, v);
+    let mut st = metal_store().lock().unwrap();
+    st.keep(o as usize, "function", v);
+    st.compute_pipe_descs.insert(o as usize, v);
     std::ptr::null_mut()
 }
 
@@ -907,11 +912,6 @@ extern "C" fn mtl_dev_new_binary_archive(_: *mut c_void, _: *const c_char, _desc
     objc_alloc_init(cls)
 }
 
-extern "C" fn mtl_dev_new_heap(_: *mut c_void, _: *const c_char, _desc: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let cls = objc_getClass(b"ObuntuMTLHeap\0".as_ptr() as *const c_char);
-    objc_alloc_init(cls)
-}
-
 extern "C" fn mtl_dev_new_counter_buf(_: *mut c_void, _: *const c_char, _desc: usize, err_out: usize, _: usize, _: usize) -> *mut c_void {
     if err_out >= 0x1000 {
         unsafe { *(err_out as *mut usize) = 0; }
@@ -952,6 +952,7 @@ extern "C" fn mtl_se_notify_listener(o: *mut c_void, _: *const c_char, _listener
     };
     if let Some(cur) = fire_now {
         invoke_event_block(blk_ptr, o as usize, cur);
+        obuntu_abi_objc::blocks::block_release(blk_ptr as *mut c_void);
     }
     std::ptr::null_mut()
 }
@@ -1039,6 +1040,7 @@ extern "C" fn co_set_macros(o: *mut c_void, _: *const c_char, dict: usize, _: us
     let co = st.compile_options.entry(o as usize).or_default();
     co.preprocessor_macros_obj = dict;
     co.macros = parsed;
+    st.keep(o as usize, "macros", dict);
     std::ptr::null_mut()
 }
 
@@ -1063,7 +1065,7 @@ extern "C" fn td_2d_class(cls: *mut c_void, _: *const c_char, fmt: usize, w: usi
             ..TextureDescState::default()
         },
     );
-    obj
+    lent(obj)
 }
 
 extern "C" fn td_cube_class(cls: *mut c_void, _: *const c_char, fmt: usize, sz: usize, mip: usize, _: usize) -> *mut c_void {
@@ -1082,7 +1084,7 @@ extern "C" fn td_cube_class(cls: *mut c_void, _: *const c_char, fmt: usize, sz: 
             ..TextureDescState::default()
         },
     );
-    obj
+    lent(obj)
 }
 
 macro_rules! td_prop {
@@ -1132,6 +1134,7 @@ extern "C" fn vd_attributes(o: *mut c_void, _: *const c_char, _: usize, _: usize
     let mut st = metal_store().lock().unwrap();
     st.vertex_descs.entry(o as usize).or_default().attributes_arr_obj = arr as usize;
     st.array_parents.insert(arr as usize, ArrayKind::VertexAttr(o as usize));
+    st.own(o as usize, "attributes", 0, arr as usize);
     arr
 }
 
@@ -1147,11 +1150,14 @@ extern "C" fn vd_layouts(o: *mut c_void, _: *const c_char, _: usize, _: usize, _
     let mut st = metal_store().lock().unwrap();
     st.vertex_descs.entry(o as usize).or_default().layouts_arr_obj = arr as usize;
     st.array_parents.insert(arr as usize, ArrayKind::VertexLayout(o as usize));
+    st.own(o as usize, "layouts", 0, arr as usize);
     arr
 }
 
 extern "C" fn vd_reset(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    metal_store().lock().unwrap().vertex_descs.remove(&(o as usize));
+    let mut st = metal_store().lock().unwrap();
+    st.vertex_descs.remove(&(o as usize));
+    st.kept.remove(&(o as usize));
     std::ptr::null_mut()
 }
 
@@ -1203,7 +1209,7 @@ extern "C" fn vlay_set_step_rate(o: *mut c_void, _: *const c_char, v: usize, _: 
 
 extern "C" fn rpd_label(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let s = metal_store().lock().unwrap().render_pipe_descs.get(&(o as usize)).map(|d| d.label.clone()).unwrap_or_default();
-    if s.is_empty() { std::ptr::null_mut() } else { nsstring_from_str(&s) }
+    if s.is_empty() { std::ptr::null_mut() } else { lent(nsstring_from_str(&s)) }
 }
 extern "C" fn rpd_set_label(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pipe_descs.entry(o as usize).or_default().label = read_nsstring(v);
@@ -1213,14 +1219,18 @@ extern "C" fn rpd_vs(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: us
     metal_store().lock().unwrap().render_pipe_descs.get(&(o as usize)).map(|d| d.vertex_function).unwrap_or(0) as *mut c_void
 }
 extern "C" fn rpd_set_vs(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    metal_store().lock().unwrap().render_pipe_descs.entry(o as usize).or_default().vertex_function = v;
+    let mut st = metal_store().lock().unwrap();
+    st.keep(o as usize, "vertex function", v);
+    st.render_pipe_descs.entry(o as usize).or_default().vertex_function = v;
     std::ptr::null_mut()
 }
 extern "C" fn rpd_fs(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pipe_descs.get(&(o as usize)).map(|d| d.fragment_function).unwrap_or(0) as *mut c_void
 }
 extern "C" fn rpd_set_fs(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    metal_store().lock().unwrap().render_pipe_descs.entry(o as usize).or_default().fragment_function = v;
+    let mut st = metal_store().lock().unwrap();
+    st.keep(o as usize, "fragment function", v);
+    st.render_pipe_descs.entry(o as usize).or_default().fragment_function = v;
     std::ptr::null_mut()
 }
 extern "C" fn rpd_vd(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -1243,10 +1253,13 @@ extern "C" fn rpd_vd(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: us
         .entry(o as usize)
         .or_default()
         .vertex_descriptor = vd as usize;
+    metal_store().lock().unwrap().own(o as usize, "vertices", 0, vd as usize);
     vd
 }
 extern "C" fn rpd_set_vd(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    metal_store().lock().unwrap().render_pipe_descs.entry(o as usize).or_default().vertex_descriptor = v;
+    let mut st = metal_store().lock().unwrap();
+    st.keep(o as usize, "vertices", v);
+    st.render_pipe_descs.entry(o as usize).or_default().vertex_descriptor = v;
     std::ptr::null_mut()
 }
 extern "C" fn rpd_depth_fmt(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -1303,10 +1316,13 @@ extern "C" fn rpd_color_attachments(o: *mut c_void, _: *const c_char, _: usize, 
     let mut st = metal_store().lock().unwrap();
     st.render_pipe_descs.entry(o as usize).or_default().color_attachments_arr_obj = arr as usize;
     st.array_parents.insert(arr as usize, ArrayKind::RenderPipelineColor(o as usize));
+    st.own(o as usize, "colours", 0, arr as usize);
     arr
 }
 extern "C" fn rpd_reset(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    metal_store().lock().unwrap().render_pipe_descs.remove(&(o as usize));
+    let mut st = metal_store().lock().unwrap();
+    st.render_pipe_descs.remove(&(o as usize));
+    st.kept.remove(&(o as usize));
     std::ptr::null_mut()
 }
 
@@ -1352,6 +1368,7 @@ extern "C" fn rpass_color_attachments(o: *mut c_void, _: *const c_char, _: usize
     let mut st = metal_store().lock().unwrap();
     st.render_pass_descs.entry(o as usize).or_default().color_attachments_arr_obj = arr as usize;
     st.array_parents.insert(arr as usize, ArrayKind::RenderPassColor(o as usize));
+    st.own(o as usize, "colours", 0, arr as usize);
     arr
 }
 
@@ -1367,6 +1384,7 @@ extern "C" fn rpass_depth_attachment(o: *mut c_void, _: *const c_char, _: usize,
     let mut st = metal_store().lock().unwrap();
     st.render_pass_descs.entry(o as usize).or_default().depth_att_obj = att as usize;
     st.render_pass_depth_atts.entry(att as usize).or_default();
+    st.own(o as usize, "depth", 0, att as usize);
     att
 }
 
@@ -1382,6 +1400,7 @@ extern "C" fn rpass_stencil_attachment(o: *mut c_void, _: *const c_char, _: usiz
     let mut st = metal_store().lock().unwrap();
     st.render_pass_descs.entry(o as usize).or_default().stencil_att_obj = att as usize;
     st.render_pass_stencil_atts.entry(att as usize).or_default();
+    st.own(o as usize, "stencil", 0, att as usize);
     att
 }
 
@@ -1409,6 +1428,7 @@ extern "C" fn mtl_array_subscript(arr: *mut c_void, _: *const c_char, idx: usize
             let mut st = metal_store().lock().unwrap();
             st.render_pass_descs.entry(parent).or_default().color_att_objs[i] = obj as usize;
             st.render_pass_color_atts.entry(obj as usize).or_default();
+            st.own(parent, "colour", i, obj as usize);
             obj
         }
         Some(ArrayKind::RenderPipelineColor(parent)) => {
@@ -1422,6 +1442,7 @@ extern "C" fn mtl_array_subscript(arr: *mut c_void, _: *const c_char, idx: usize
             let mut st = metal_store().lock().unwrap();
             st.render_pipe_descs.entry(parent).or_default().color_att_objs[i] = obj as usize;
             st.render_pipe_color_atts.entry(obj as usize).or_default();
+            st.own(parent, "colour", i, obj as usize);
             obj
         }
         Some(ArrayKind::VertexAttr(parent)) => {
@@ -1435,6 +1456,7 @@ extern "C" fn mtl_array_subscript(arr: *mut c_void, _: *const c_char, idx: usize
             let mut st = metal_store().lock().unwrap();
             st.vertex_descs.entry(parent).or_default().attr_objs[i] = obj as usize;
             st.vertex_attrs.entry(obj as usize).or_default();
+            st.own(parent, "attribute", i, obj as usize);
             obj
         }
         Some(ArrayKind::VertexLayout(parent)) => {
@@ -1448,11 +1470,12 @@ extern "C" fn mtl_array_subscript(arr: *mut c_void, _: *const c_char, idx: usize
             let mut st = metal_store().lock().unwrap();
             st.vertex_descs.entry(parent).or_default().layout_objs[i] = obj as usize;
             st.vertex_layouts.entry(obj as usize).or_default();
+            st.own(parent, "layout", i, obj as usize);
             obj
         }
         None => {
             let cls = objc_getClass(b"MTLRenderPassColorAttachmentDescriptor\0".as_ptr() as *const c_char);
-            objc_alloc_init(cls)
+            lent(objc_alloc_init(cls))
         }
     }
 }
@@ -1460,6 +1483,18 @@ extern "C" fn mtl_array_subscript(arr: *mut c_void, _: *const c_char, idx: usize
 extern "C" fn mtl_array_set_subscript(arr: *mut c_void, _: *const c_char, obj: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     let kind = st.array_parents.get(&(arr as usize)).copied();
+    let part = match kind {
+        Some(ArrayKind::RenderPassColor(p) | ArrayKind::RenderPipelineColor(p)) => Some((p, "colour", 7)),
+        Some(ArrayKind::VertexAttr(p)) => Some((p, "attribute", 31)),
+        Some(ArrayKind::VertexLayout(p)) => Some((p, "layout", 31)),
+        None => None,
+    };
+    if let Some((parent, what, last)) = part {
+        if obj >= 0x1000 {
+            obuntu_abi_objc::dispatch::objc_retain(obj as *mut c_void);
+        }
+        st.own(parent, what, idx.min(last), obj);
+    }
     match kind {
         Some(ArrayKind::RenderPassColor(parent)) => {
             st.render_pass_descs.entry(parent).or_default().color_att_objs[idx.min(7)] = obj;
@@ -1483,7 +1518,9 @@ extern "C" fn ca_tex(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: us
     metal_store().lock().unwrap().render_pass_color_atts.get(&(o as usize)).map(|a| a.texture).unwrap_or(0) as *mut c_void
 }
 extern "C" fn ca_set_tex(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    metal_store().lock().unwrap().render_pass_color_atts.entry(o as usize).or_default().texture = v;
+    let mut st = metal_store().lock().unwrap();
+    st.keep(o as usize, "texture", v);
+    st.render_pass_color_atts.entry(o as usize).or_default().texture = v;
     std::ptr::null_mut()
 }
 extern "C" fn ca_load(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -1509,7 +1546,9 @@ extern "C" fn ca_resolve(o: *mut c_void, _: *const c_char, _: usize, _: usize, _
     metal_store().lock().unwrap().render_pass_color_atts.get(&(o as usize)).map(|a| a.resolve_texture).unwrap_or(0) as *mut c_void
 }
 extern "C" fn ca_set_resolve(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    metal_store().lock().unwrap().render_pass_color_atts.entry(o as usize).or_default().resolve_texture = v;
+    let mut st = metal_store().lock().unwrap();
+    st.keep(o as usize, "resolved", v);
+    st.render_pass_color_atts.entry(o as usize).or_default().resolve_texture = v;
     std::ptr::null_mut()
 }
 extern "C" fn ca_level(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -1532,7 +1571,9 @@ extern "C" fn da_tex(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: us
     metal_store().lock().unwrap().render_pass_depth_atts.get(&(o as usize)).map(|a| a.texture).unwrap_or(0) as *mut c_void
 }
 extern "C" fn da_set_tex(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    metal_store().lock().unwrap().render_pass_depth_atts.entry(o as usize).or_default().texture = v;
+    let mut st = metal_store().lock().unwrap();
+    st.keep(o as usize, "texture", v);
+    st.render_pass_depth_atts.entry(o as usize).or_default().texture = v;
     std::ptr::null_mut()
 }
 extern "C" fn da_load(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -1555,7 +1596,9 @@ extern "C" fn da_set_clear_depth(o: *mut c_void, _: *const c_char, a0: usize, _:
     std::ptr::null_mut()
 }
 extern "C" fn da_set_resolve(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    metal_store().lock().unwrap().render_pass_depth_atts.entry(o as usize).or_default().resolve_texture = v;
+    let mut st = metal_store().lock().unwrap();
+    st.keep(o as usize, "resolved", v);
+    st.render_pass_depth_atts.entry(o as usize).or_default().resolve_texture = v;
     std::ptr::null_mut()
 }
 extern "C" fn da_set_level(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -1572,7 +1615,9 @@ extern "C" fn sa_tex(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: us
     metal_store().lock().unwrap().render_pass_stencil_atts.get(&(o as usize)).map(|a| a.texture).unwrap_or(0) as *mut c_void
 }
 extern "C" fn sa_set_tex(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    metal_store().lock().unwrap().render_pass_stencil_atts.entry(o as usize).or_default().texture = v;
+    let mut st = metal_store().lock().unwrap();
+    st.keep(o as usize, "texture", v);
+    st.render_pass_stencil_atts.entry(o as usize).or_default().texture = v;
     std::ptr::null_mut()
 }
 extern "C" fn sa_set_load(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -1598,40 +1643,43 @@ extern "C" fn dsd_set_write(o: *mut c_void, _: *const c_char, v: usize, _: usize
     std::ptr::null_mut()
 }
 /// The face's stencil descriptor, made on first use so it can be edited in place.
-fn dsd_face(o: *mut c_void, pick: fn(&mut crate::objc_state::DepthStencilDescState) -> &mut usize) -> *mut c_void {
-    let existing = *pick(metal_store().lock().unwrap().depth_stencil_descs.entry(o as usize).or_default());
+fn dsd_face(o: *mut c_void, face: usize) -> *mut c_void {
+    let existing = *stencil_of(metal_store().lock().unwrap().depth_stencil_descs.entry(o as usize).or_default(), face);
     if existing != 0 {
         return existing as *mut c_void;
     }
     let made = objc_alloc_init(objc_getClass(c"MTLStencilDescriptor".as_ptr()));
-    *pick(metal_store().lock().unwrap().depth_stencil_descs.entry(o as usize).or_default()) = made as usize;
+    put_face(o, face, made as usize);
     made
 }
+fn stencil_of(d: &mut crate::objc_state::DepthStencilDescState, face: usize) -> &mut usize {
+    if face == 0 { &mut d.front_face_stencil } else { &mut d.back_face_stencil }
+}
+/// Takes over the reference to `v`.
+fn put_face(o: *mut c_void, face: usize, v: usize) {
+    let mut st = metal_store().lock().unwrap();
+    st.own(o as usize, "face", face, v);
+    *stencil_of(st.depth_stencil_descs.entry(o as usize).or_default(), face) = v;
+}
 extern "C" fn dsd_front(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    dsd_face(o, |d| &mut d.front_face_stencil)
+    dsd_face(o, 0)
 }
 extern "C" fn dsd_back(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    dsd_face(o, |d| &mut d.back_face_stencil)
+    dsd_face(o, 1)
+}
+fn dsd_set_face(o: *mut c_void, face: usize, v: usize) -> *mut c_void {
+    if v >= 0x1000 {
+        obuntu_abi_objc::dispatch::objc_retain(v as *mut c_void);
+    }
+    put_face(o, face, v);
+    crate::objc_own::let_go();
+    std::ptr::null_mut()
 }
 extern "C" fn dsd_set_front(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if v >= 0x1000 {
-        obuntu_abi_objc::dispatch::objc_retain(v as *mut c_void);
-    }
-    let old = std::mem::replace(&mut metal_store().lock().unwrap().depth_stencil_descs.entry(o as usize).or_default().front_face_stencil, v);
-    if old >= 0x1000 {
-        obuntu_abi_objc::dispatch::objc_release(old as *mut c_void);
-    }
-    std::ptr::null_mut()
+    dsd_set_face(o, 0, v)
 }
 extern "C" fn dsd_set_back(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if v >= 0x1000 {
-        obuntu_abi_objc::dispatch::objc_retain(v as *mut c_void);
-    }
-    let old = std::mem::replace(&mut metal_store().lock().unwrap().depth_stencil_descs.entry(o as usize).or_default().back_face_stencil, v);
-    if old >= 0x1000 {
-        obuntu_abi_objc::dispatch::objc_release(old as *mut c_void);
-    }
-    std::ptr::null_mut()
+    dsd_set_face(o, 1, v)
 }
 
 extern "C" fn sd_min(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -1911,7 +1959,7 @@ pub fn init_metal_objc_classes() -> &'static [(&'static str, usize, usize)] {
                         add_m(c, "newCommandQueueWithDescriptor:", mtl_dev_new_queue);
                         add_m(c, "newBufferWithLength:options:", mtl_dev_new_buf);
                         add_m(c, "newBufferWithBytes:length:options:", mtl_dev_new_buf_bytes);
-                        add_m(c, "newBufferWithBytesNoCopy:length:options:deallocator:", mtl_dev_new_buf_bytes);
+                        add_m(c, "newBufferWithBytesNoCopy:length:options:deallocator:", crate::host_memory::new_buffer_no_copy);
                         add_m(c, "newTextureWithDescriptor:", mtl_dev_new_tex);
                         add_m(c, "newTextureWithDescriptor:iosurface:plane:", mtl_dev_new_tex_iosurface);
                         add_m(c, "newDefaultLibrary", mtl_dev_new_default_lib);
@@ -1931,7 +1979,6 @@ pub fn init_metal_objc_classes() -> &'static [(&'static str, usize, usize)] {
                         add_m(c, "newEvent", mtl_dev_new_shared_event);
                         add_m(c, "newFence", mtl_dev_new_shared_event);
                         add_m(c, "newBinaryArchiveWithDescriptor:error:", mtl_dev_new_binary_archive);
-                        add_m(c, "newHeapWithDescriptor:", mtl_dev_new_heap);
                         add_m(c, "newCounterSampleBufferWithDescriptor:error:", mtl_dev_new_counter_buf);
                     }
                     "ObuntuMTLSharedEvent" => {
@@ -2211,6 +2258,9 @@ pub fn init_metal_objc_classes() -> &'static [(&'static str, usize, usize)] {
                     }
                     _ => {}
                 }
+                if !matches!(name, "MTKView" | "ObuntuMTLDevice") {
+                    add_m_raw(c, "dealloc", crate::objc_own::dealloc as *const c_void);
+                }
                 objc_registerClassPair(c);
                 c
             };
@@ -2247,6 +2297,7 @@ pub fn init_metal_objc_classes() -> &'static [(&'static str, usize, usize)] {
         class_addMethod(ca_metal, intern_sel("device"), mtk_view_device as *const c_void, std::ptr::null());
         class_addMethod(ca_metal, intern_sel("pixelFormat"), mtl_layer_pixel_format as *const c_void, std::ptr::null());
         crate::metal_props::register();
+        crate::heap::register();
 
         out
     })
@@ -2296,20 +2347,6 @@ pub fn active_device_observer_count() -> usize {
     metal_store().lock().unwrap().observers.len()
 }
 
-pub extern "C" fn cgl_tex_image_iosurface_2d(
-    _ctx: *mut c_void,
-    _target: u32,
-    _internal_format: u32,
-    _width: i32,
-    _height: i32,
-    _format: u32,
-    _type_: u32,
-    _io_surface: *mut c_void,
-    _plane: u32,
-) -> i32 {
-    0
-}
-
 pub fn register_metal_objc_symbols(syms: &mut HashMap<&'static str, usize>) {
     let globals = mtl_string_globals();
     syms.insert("_MTLCopyAllDevices", mtl_copy_all_devices as *const () as usize);
@@ -2319,7 +2356,6 @@ pub fn register_metal_objc_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_MTLCommonCounterTimestamp", (&globals.counter_timestamp as *const usize) as usize);
     syms.insert("_MTLDeviceRemovalRequestedNotification", (&globals.device_removal_requested as *const usize) as usize);
     syms.insert("_MTLDeviceWasRemovedNotification", (&globals.device_was_removed as *const usize) as usize);
-    syms.insert("_CGLTexImageIOSurface2D", cgl_tex_image_iosurface_2d as *const () as usize);
     for &(name, cls, meta) in init_metal_objc_classes() {
         let c_key: &'static str = Box::leak(format!("_OBJC_CLASS_$_{name}").into_boxed_str());
         let m_key: &'static str = Box::leak(format!("_OBJC_METACLASS_$_{name}").into_boxed_str());

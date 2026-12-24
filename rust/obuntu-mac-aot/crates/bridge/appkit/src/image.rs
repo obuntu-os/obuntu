@@ -477,8 +477,16 @@ pub(crate) fn init_image_from_rgba(obj: *mut c_void, w: u32, h: u32, rgba: Vec<u
 /// the image.
 extern "C" fn img_with_size_handler(cls: *mut c_void, _sel: *const c_char, w: f64, h: f64, flipped: bool, handler: *mut c_void) -> *mut c_void {
     let (wf, hf) = (if w.is_finite() { w.clamp(0.0, 8192.0) } else { 0.0 }, if h.is_finite() { h.clamp(0.0, 8192.0) } else { 0.0 });
-    let (pw, ph) = (wf.ceil().max(1.0) as u32, hf.ceil().max(1.0) as u32);
-    let ctx = Box::into_raw(Box::new(obuntu_bridge_cg::CGContext::new(pw, ph)));
+    // Two pixels for each point, for screens that are that fine.
+    let fine = if wf.max(hf) <= 4096.0 { 2.0 } else { 1.0 };
+    let (pw, ph) = ((wf * fine).ceil().max(1.0) as u32, (hf * fine).ceil().max(1.0) as u32);
+    let mut ctx = obuntu_bridge_cg::CGContext::new(pw, ph);
+    ctx.scale_ctm(fine, fine);
+    if !flipped {
+        ctx.translate_ctm(0.0, hf);
+        ctx.scale_ctm(1.0, -1.0);
+    }
+    let ctx = Box::into_raw(Box::new(ctx));
     let gfx_cls = objc_getClass(c"NSGraphicsContext".as_ptr()) as *mut c_void;
     let gfx = objc_msgSend(gfx_cls, intern_sel("graphicsContextWithCGContext:flipped:"), ctx as usize, flipped as usize, 0, 0);
     let prev = objc_msgSend(gfx_cls, intern_sel("currentContext"), 0, 0, 0, 0);
@@ -556,6 +564,11 @@ pub(crate) fn catalog_image(bundle: *mut c_void, name: &str) -> *mut c_void {
 fn named_images() -> &'static Mutex<HashMap<String, usize>> {
     static N: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
     N.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Has images be looked up again: they may be others in the dark.
+pub(crate) fn forget_named_images() {
+    named_images().lock().unwrap().clear();
 }
 
 /// Finds the file for an image name in the main bundle's resources: the name as given if
@@ -1149,8 +1162,25 @@ extern "C" fn bmp_color_space(_obj: *mut c_void, _sel: *const c_char) -> *mut c_
     if cs.is_null() { class_createInstance(cls, 0) } else { cs }
 }
 
-extern "C" fn bmp_draw_in_rect(_obj: *mut c_void, _sel: *const c_char) -> usize {
-    1
+/// Snapshot a bitmap representation's current pixels and point size for direct drawing.
+pub(crate) fn rep_snapshot(rep: usize) -> Option<(CGImage, CGSize)> {
+    let st = img_store().lock().unwrap();
+    let r = st.reps.get(&rep)?;
+    if !r.bitmap_rgba.is_empty() && r.pixels_wide > 0 && r.pixels_high > 0 {
+        return Some((
+            CGImage {
+                width: r.pixels_wide,
+                height: r.pixels_high,
+                rgba: r.bitmap_rgba.to_vec(),
+            },
+            r.size,
+        ));
+    }
+    if r.cg_image != 0 {
+        let img = unsafe { &*(r.cg_image as *const CGImage) };
+        return Some((img.clone(), r.size));
+    }
+    None
 }
 
 /// Return `(width, height)` for an `NSBitmapImageRep` (used by `NSGraphicsContext`).
@@ -1279,11 +1309,6 @@ pub fn register_image_classes(ns_obj: *const ObjcClass) -> *const ObjcClass {
     add_method(bitmap_rep, "bytesPerRow", bmp_bytes_per_row as *const c_void);
     add_method(bitmap_rep, "bitsPerPixel", bmp_bits_per_pixel as *const c_void);
     add_method(bitmap_rep, "colorSpace", bmp_color_space as *const c_void);
-    add_method(
-        bitmap_rep,
-        "drawInRect:fromRect:operation:fraction:respectFlipped:hints:",
-        bmp_draw_in_rect as *const c_void,
-    );
     add_method(bitmap_rep, "getPixel:atX:y:", bmp_get_pixel as *const c_void);
     add_method(bitmap_rep, "representationUsingType:properties:", bmp_representation_using_type as *const c_void);
 

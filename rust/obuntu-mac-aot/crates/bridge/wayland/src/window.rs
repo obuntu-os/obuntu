@@ -43,6 +43,13 @@ pub enum WaylandEvent {
     Ping(u32),
     /// The compositor ended a popup: something else was clicked.
     PopupDone { popup: u32 },
+    /// Something is dragged over the window, from this program or another.
+    DragEnter { x: f64, y: f64 },
+    DragMotion { x: f64, y: f64 },
+    DragLeave,
+    DragDrop,
+    /// What this window dragged was dropped, and what was done with it; 0 is nothing.
+    DragDone { action: u32 },
 }
 
 extern "C" {
@@ -73,14 +80,15 @@ struct GlobalIds {
     seat: Option<(u32, u32)>,
     cursor_shapes: Option<(u32, u32)>,
     data_devices: Option<(u32, u32)>,
+    activation: Option<(u32, u32)>,
 }
 
 #[derive(Default)]
 pub(crate) struct WlIds {
     registry: u32, pub(crate) compositor: u32, pub(crate) shm: u32, pub(crate) xdg_wm_base: u32,
-    pub(crate) seat: u32, pointer: u32, keyboard: u32, surface: u32,
+    pub(crate) seat: u32, pointer: u32, keyboard: u32, pub(crate) surface: u32,
     pub(crate) xdg_surface: u32, xdg_toplevel: u32, shm_pool: u32, buffer: u32,
-    cursor_shapes: u32, cursor_device: u32,
+    cursor_shapes: u32, cursor_device: u32, activation: u32,
 }
 
 /// How small and how large a window may be, in pixels; 0 is no limit.
@@ -112,15 +120,26 @@ pub struct NativeWaylandWindow {
     buffer_scale: u32,
     /// The user is dragging an edge (`xdg_toplevel` state `resizing`), pending and current.
     pending_resizing: bool, pub resizing: bool,
+    /// What the desktop makes of the window: as large as it can be, over everything.
+    pending_large: (bool, bool), pub maximized: bool, pub fullscreen: bool,
     pub configured: bool, pub closed: bool, buffer_busy: bool, last_frame: Instant,
     /// Serial of the pointer's last entry, while it is inside, and the cursor given to it.
     pointer_serial: Option<u32>, cursor_shown: Option<Cursor>,
+    /// An app's own picture of a pointer that is shown, by its address, and what holds it.
+    cursor_picture: (usize, Option<(u32, u32, u32, ShmBuffer)>),
     pub(crate) popups: Vec<crate::popup::Popup>,
     /// Serial of the last press of a button or key, and the surface the pointer is in.
-    pub(crate) press_serial: Option<u32>, pointer_surface: u32,
+    pub(crate) press_serial: Option<u32>,
+    /// The press of a button that is still held.
+    pub(crate) button_serial: Option<u32>,
+    pub(crate) pointer_surface: u32,
+    pub(crate) drag: crate::drag::Drag,
     /// Events that came while something else was waited for.
     pub(crate) waiting: Vec<WaylandEvent>,
     pub(crate) clipboard: crate::clipboard::Clipboard,
+    /// When the app last looked at its events, and what came while it did not.
+    looked: Instant,
+    unseen: Vec<WireMessage>,
 }
 
 /// What the pointer looks like, with the numbers of `wp_cursor_shape_device_v1`.
@@ -130,6 +149,7 @@ pub enum Cursor {
     Hidden = 0,
     Arrow = 1,
     ContextMenu = 2,
+    Help = 3,
     PointingHand = 4,
     Crosshair = 8,
     Text = 9,
@@ -152,6 +172,22 @@ pub enum Cursor {
 }
 
 static CURSOR: std::sync::Mutex<Cursor> = std::sync::Mutex::new(Cursor::Arrow);
+
+/// A pointer an app drew: its pixels, and which of them points.
+pub struct Picture {
+    pub rgba: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    /// Pixels per point.
+    pub scale: u32,
+    /// In points.
+    pub at: (i32, i32),
+}
+static OWN: std::sync::Mutex<Option<std::sync::Arc<Picture>>> = std::sync::Mutex::new(None);
+/// Shows a picture as the pointer instead of one of the desktop's own shapes.
+pub fn set_cursor_picture(p: Option<std::sync::Arc<Picture>>) {
+    *OWN.lock().unwrap_or_else(|e| e.into_inner()) = p;
+}
 
 /// Sets how the pointer looks over this app's windows, from the next event pump on.
 pub fn set_cursor(c: Cursor) {
@@ -223,14 +259,20 @@ impl NativeWaylandWindow {
             buffer_scale: 1,
             pending_resizing: false,
             resizing: false,
+            pending_large: (false, false), maximized: false, fullscreen: false,
             configured: false,
             closed: false,
             buffer_busy: false,
             last_frame: Instant::now(),
             pointer_serial: None,
             cursor_shown: None,
+            cursor_picture: (0, None),
             popups: Vec::new(),
             press_serial: None,
+            looked: Instant::now(),
+            unseen: Vec::new(),
+            button_serial: None,
+            drag: Default::default(),
             pointer_surface: 0,
             waiting: Vec::new(),
             clipboard: Default::default(),
@@ -288,6 +330,7 @@ impl NativeWaylandWindow {
                                 "wl_seat" => globals.seat = Some((name, ver.min(5))),
                                 "wl_data_device_manager" => globals.data_devices = Some((name, ver.min(3))),
                                 "wp_cursor_shape_manager_v1" => globals.cursor_shapes = Some((name, 1)),
+                                "xdg_activation_v1" => globals.activation = Some((name, 1)),
                                 _ => {}
                             }
                         }
@@ -308,10 +351,14 @@ impl NativeWaylandWindow {
         }
         if let Some((n, v)) = globals.data_devices {
             self.clipboard.manager = self.bind_global(n, "wl_data_device_manager", v)?;
+            self.clipboard.version = v;
             self.open_clipboard()?;
         }
         if let Some((n, v)) = globals.cursor_shapes {
             self.ids.cursor_shapes = self.bind_global(n, "wp_cursor_shape_manager_v1", v)?;
+        }
+        if let Some((n, v)) = globals.activation {
+            self.ids.activation = self.bind_global(n, "xdg_activation_v1", v)?;
         }
         Ok(())
     }
@@ -354,6 +401,23 @@ impl NativeWaylandWindow {
         Ok(())
     }
 
+    /// Lets the pointer through to what is behind the window, or not.
+    pub fn set_pointer_passes(&mut self, passes: bool) -> Result<(), String> {
+        // An empty region takes nothing, and none at all takes everything.
+        let region = if passes { self.alloc_id() } else { 0 };
+        if passes {
+            let mut e = WireEncoder::new(self.ids.compositor, WL_COMPOSITOR_CREATE_REGION);
+            e.push_u32(region);
+            self.send(e)?;
+        }
+        let mut e = WireEncoder::new(self.ids.surface, WL_SURFACE_SET_INPUT_REGION);
+        e.push_u32(region);
+        self.send(e)?;
+        if passes {
+            self.send(WireEncoder::new(region, WL_REGION_DESTROY))?;
+        }
+        self.send(WireEncoder::new(self.ids.surface, WL_SURFACE_COMMIT))
+    }
     pub fn set_title(&mut self, title: &str) -> Result<(), String> {
         self.title = title.to_owned();
         if self.ids.xdg_toplevel != 0 {
@@ -365,6 +429,18 @@ impl NativeWaylandWindow {
     }
 
     /// Tells the compositor how the window may be resized (applied with the next frame).
+    /// Has the desktop bring the window to the front and give it the keys. `token` is what the
+    /// desktop gave for something the person did, such as a click on a notification.
+    pub fn activate(&mut self, token: &str) -> Result<(), String> {
+        const XDG_ACTIVATION_V1_ACTIVATE: u16 = 2;
+        if self.ids.activation == 0 {
+            return Ok(());
+        }
+        let mut enc = WireEncoder::new(self.ids.activation, XDG_ACTIVATION_V1_ACTIVATE);
+        enc.push_string(token).push_u32(self.ids.surface);
+        self.send(enc)
+    }
+
     pub fn set_size_limits(&mut self, limits: SizeLimits) -> Result<(), String> {
         if limits != self.limits {
             self.limits = limits;
@@ -380,6 +456,28 @@ impl NativeWaylandWindow {
         let mut enc = WireEncoder::new(self.ids.xdg_toplevel, XDG_TOPLEVEL_MOVE);
         enc.push_u32(self.ids.seat).push_u32(serial);
         self.send(enc)
+    }
+
+    /// Asks the desktop to make the window as large as it can be, or as it was.
+    pub fn set_maximized(&mut self, on: bool) -> Result<(), String> {
+        const SET: u16 = 9;
+        const UNSET: u16 = 10;
+        self.send(WireEncoder::new(self.ids.xdg_toplevel, if on { SET } else { UNSET }))
+    }
+    /// Asks for the whole screen, or to have less again.
+    pub fn set_fullscreen(&mut self, on: bool) -> Result<(), String> {
+        const SET: u16 = 11;
+        const UNSET: u16 = 12;
+        let mut enc = WireEncoder::new(self.ids.xdg_toplevel, if on { SET } else { UNSET });
+        if on {
+            enc.push_u32(0);
+        }
+        self.send(enc)
+    }
+    /// Asks the desktop to put the window away, in the way it does that.
+    pub fn set_minimized(&mut self) -> Result<(), String> {
+        const SET: u16 = 13;
+        self.send(WireEncoder::new(self.ids.xdg_toplevel, SET))
     }
 
     fn send_size_limits(&self) -> Result<(), String> {
@@ -447,7 +545,23 @@ impl NativeWaylandWindow {
     /// Gives the pointer the app's current cursor while it is inside this window.
     fn show_cursor(&mut self) -> Result<(), String> {
         let (Some(serial), want) = (self.pointer_serial, cursor()) else { return Ok(()) };
-        if self.cursor_shown == Some(want) {
+        let own = OWN.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|_| want != Cursor::Hidden);
+        let is = own.as_ref().map_or(0, |p| std::sync::Arc::as_ptr(p) as usize);
+        if self.cursor_shown == Some(want) && self.cursor_picture.0 == is {
+            return Ok(());
+        }
+        if let Some(p) = own {
+            let surface = self.alloc_id();
+            let mut e = WireEncoder::new(self.ids.compositor, WL_COMPOSITOR_CREATE_SURFACE);
+            e.push_u32(surface);
+            self.send(e)?;
+            let mut e = WireEncoder::new(self.ids.pointer, WL_POINTER_SET_CURSOR);
+            e.push_u32(serial).push_u32(surface).push_i32(p.at.0).push_i32(p.at.1);
+            self.send(e)?;
+            let shown = self.show_picture(surface, crate::drag::Icon { rgba: &p.rgba, width: p.width, height: p.height, scale: p.scale, at: (0, 0) })?;
+            let old = std::mem::replace(&mut self.cursor_picture, (is, Some(shown)));
+            self.drop_picture(old.1)?;
+            self.cursor_shown = Some(want);
             return Ok(());
         }
         if want == Cursor::Hidden {
@@ -461,12 +575,25 @@ impl NativeWaylandWindow {
             self.send(shape)?;
         }
         self.cursor_shown = Some(want);
+        let old = std::mem::replace(&mut self.cursor_picture, (0, None));
+        self.drop_picture(old.1)
+    }
+    fn drop_picture(&self, old: Option<(u32, u32, u32, ShmBuffer)>) -> Result<(), String> {
+        if let Some((surface, buffer, pool, _pixels)) = old {
+            for (id, op) in [(surface, WL_SURFACE_DESTROY), (buffer, WL_BUFFER_DESTROY), (pool, WL_SHM_POOL_DESTROY)] {
+                self.send(WireEncoder::new(id, op))?;
+            }
+        }
         Ok(())
     }
 
     pub fn pump_events(&mut self, timeout_ms: i32) -> Result<Vec<WaylandEvent>, String> {
+        self.looked = Instant::now();
         self.show_cursor()?;
         let mut events = std::mem::take(&mut self.waiting);
+        for msg in std::mem::take(&mut self.unseen) {
+            self.handle_message(msg, &mut events)?;
+        }
         let timeout_ms = if events.is_empty() { timeout_ms } else { 0 };
         if !poll_readable(self.stream.as_raw_fd(), timeout_ms).map_err(|e| format!("poll: {e}"))? {
             return Ok(events);
@@ -485,6 +612,34 @@ impl NativeWaylandWindow {
         Ok(events)
     }
 
+    /// Answers the desktop's question whether the app is still there, for one that is busy: it
+    /// is not stuck for that, and the desktop would offer to end it. For others than the thread
+    /// that looks at events. One that is busy for very long is left to the desktop after all.
+    pub fn answer_while_busy(&mut self) {
+        const BUSY: Duration = Duration::from_millis(1500);
+        const STUCK: Duration = Duration::from_secs(90);
+        if !(BUSY..STUCK).contains(&self.looked.elapsed()) {
+            return;
+        }
+        while poll_readable(self.stream.as_raw_fd(), 0).unwrap_or(false) {
+            let mut fds = Vec::new();
+            // The end, or an error, is there for the app to see too.
+            let Ok(1..) = recv_wire_fds(self.stream.as_raw_fd(), &mut self.recv_buf, &mut fds) else { return };
+            self.recv_fds.extend(fds);
+            for msg in WireMessage::parse_stream(&mut self.recv_buf) {
+                let ping = msg.object_id == self.ids.xdg_wm_base && msg.opcode == XDG_WM_BASE_EV_PING;
+                match msg.reader().read_u32().filter(|_| ping) {
+                    Some(serial) => {
+                        let mut pong = WireEncoder::new(self.ids.xdg_wm_base, XDG_WM_BASE_PONG);
+                        pong.push_u32(serial);
+                        let _ = self.send(pong);
+                    }
+                    None => self.unseen.push(msg),
+                }
+            }
+        }
+    }
+
     fn handle_message(&mut self, msg: WireMessage, events: &mut Vec<WaylandEvent>) -> Result<(), String> {
         let mut r = msg.reader();
         if msg.object_id == WL_DISPLAY_ID && msg.opcode == WL_DISPLAY_EV_ERROR {
@@ -494,7 +649,7 @@ impl NativeWaylandWindow {
         if msg.object_id == WL_DISPLAY_ID && msg.opcode == WL_DISPLAY_EV_DELETE_ID {
             return Ok(());
         }
-        if self.clipboard_message(&msg)? || self.popup_message(&msg, events)? {
+        if self.drag_message(&msg, events)? || self.clipboard_message(&msg)? || self.popup_message(&msg, events)? {
             return Ok(());
         }
         if msg.object_id == self.ids.xdg_wm_base && msg.opcode == XDG_WM_BASE_EV_PING {
@@ -508,10 +663,12 @@ impl NativeWaylandWindow {
             let (w, h) = (r.read_i32().unwrap_or(0).max(0) as u32, r.read_i32().unwrap_or(0).max(0) as u32);
             if w > 0 { self.pending_width = w; }
             if h > 0 { self.pending_height = h; }
-            const XDG_TOPLEVEL_STATE_RESIZING: u32 = 3;
-            self.pending_resizing = r
-                .read_array()
-                .is_some_and(|a| a.chunks_exact(4).any(|s| u32::from_ne_bytes(s.try_into().unwrap()) == XDG_TOPLEVEL_STATE_RESIZING));
+            const MAXIMIZED: u32 = 1;
+            const FULLSCREEN: u32 = 2;
+            const RESIZING: u32 = 3;
+            let states: Vec<u32> = r.read_array().map(|a| a.chunks_exact(4).map(|s| u32::from_ne_bytes(s.try_into().unwrap())).collect()).unwrap_or_default();
+            self.pending_resizing = states.contains(&RESIZING);
+            self.pending_large = (states.contains(&MAXIMIZED), states.contains(&FULLSCREEN));
         } else if msg.object_id == self.ids.xdg_toplevel && msg.opcode == XDG_TOPLEVEL_EV_CLOSE {
             self.closed = true;
             events.push(WaylandEvent::Close);
@@ -525,6 +682,7 @@ impl NativeWaylandWindow {
                 if w > 0 { self.width = w; }
                 if h > 0 { self.height = h; }
                 self.resizing = self.pending_resizing;
+                (self.maximized, self.fullscreen) = self.pending_large;
                 self.configured = true;
                 events.push(WaylandEvent::Configure { width: self.width, height: self.height, serial });
             }
@@ -581,6 +739,7 @@ impl NativeWaylandWindow {
                         if st != 0 {
                             self.press_serial = serial;
                         }
+                        self.button_serial = serial.filter(|_| st != 0);
                         events.push(WaylandEvent::PointerButton { button, pressed: st != 0 });
                     }
                 }
@@ -709,5 +868,52 @@ mod app_id_tests {
         super::set_app_id("com.example.Notes");
         super::set_app_id("com.example.Other");
         assert_eq!(super::app_id(), "com.example.Notes");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clipboard::tests::Compositor;
+
+    #[test]
+    fn a_busy_app_answers_the_desktop_and_misses_nothing() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (tell, go) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut c = Compositor::new(theirs);
+            c.serve(Duration::from_millis(300));
+            let base = c.of("xdg_wm_base");
+            let pings = |c: &Compositor| c.asked.iter().filter(|a| a.0 == "xdg_wm_base" && a.1 == XDG_WM_BASE_PONG).map(|a| a.2[0]).collect::<Vec<_>>();
+            for serial in [41, 42] {
+                c.say(base, XDG_WM_BASE_EV_PING, |e| {
+                    e.push_u32(serial);
+                });
+            }
+            let pointer = c.of("pointer");
+            c.say(pointer, 1, |e| {
+                e.push_u32(5).push_u32(1);
+            });
+            c.serve(Duration::from_millis(100));
+            let before = pings(&c);
+            tell.send(()).unwrap();
+            c.serve(Duration::from_millis(400));
+            (before, pings(&c))
+        });
+        let mut w = NativeWaylandWindow::over(ours, "busy", 100, 100, SizeLimits::default()).unwrap();
+        w.pump_events(0).unwrap();
+        go.recv().unwrap();
+        // It has looked just now, so its own turn will do.
+        w.answer_while_busy();
+        assert!(w.unseen.is_empty());
+        w.looked -= Duration::from_secs(120);
+        w.answer_while_busy();
+        assert!(w.unseen.is_empty(), "one that is stuck is left to the desktop");
+        w.looked += Duration::from_secs(110);
+        w.answer_while_busy();
+        let (before, after) = server.join().unwrap();
+        assert_eq!((before, after), (vec![], vec![41, 42]));
+        let seen = w.pump_events(0).unwrap();
+        assert!(seen.contains(&WaylandEvent::PointerLeave), "{seen:?}");
     }
 }

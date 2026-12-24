@@ -503,6 +503,76 @@ pub fn list(items: &[String], locale: &str) -> String {
     text
 }
 
+/// Text in upper or lower case (`u_strToUpper`, `u_strToLower`) as a language writes it.
+pub fn change_case(text: &str, how: &str, locale: &str) -> Option<String> {
+    type Case = unsafe extern "C" fn(Buffer, i32, Text, i32, *const c_char, Status) -> i32;
+    let from: Vec<u16> = text.encode_utf16().collect();
+    let id = CString::new(locale).ok()?;
+    // SAFETY: the function's own declaration.
+    let f: Case = unsafe { std::mem::transmute(symbol(how)?) };
+    Some(filled(|b, n, s| unsafe { f(b, n, from.as_ptr(), from.len() as i32, id.as_ptr(), s) }))
+}
+/// Where the pieces of a text end: characters (0), words (1), lines (2) or sentences (3); and
+/// whether each is a word, rather than what is between words.
+pub fn breaks(text: &[u16], kind: i32) -> Vec<(usize, bool)> {
+    type Open = unsafe extern "C" fn(i32, *const c_char, *const u16, i32, *mut i32) -> *mut c_void;
+    let [Some(open), Some(next), Some(status), Some(close)] = ["ubrk_open", "ubrk_next", "ubrk_getRuleStatus", "ubrk_close"].map(symbol) else { return Vec::new() };
+    let mut all = Vec::new();
+    // SAFETY: the functions' own declarations, over text that stays until the end.
+    unsafe {
+        let open: Open = std::mem::transmute(open);
+        let next: unsafe extern "C" fn(*mut c_void) -> i32 = std::mem::transmute(next);
+        let status: unsafe extern "C" fn(*mut c_void) -> i32 = std::mem::transmute(status);
+        let close: unsafe extern "C" fn(*mut c_void) = std::mem::transmute(close);
+        let mut error = 0;
+        let b = open(kind, c"".as_ptr(), text.as_ptr(), text.len() as i32, &mut error);
+        if b.is_null() {
+            return all;
+        }
+        loop {
+            let end = next(b);
+            if end < 0 {
+                break;
+            }
+            const NO_WORD: i32 = 100;
+            all.push((end as usize, status(b) >= NO_WORD));
+        }
+        close(b);
+    }
+    all
+}
+/// Text put through one of ICU's transforms, such as `Cyrillic-Latin`; `None` if there is none
+/// of that name.
+pub fn transform(text: &str, id: &str, back: bool) -> Option<String> {
+    type Open = unsafe extern "C" fn(*const u16, i32, i32, *const u16, i32, *mut c_void, *mut i32) -> *mut c_void;
+    type Change = unsafe extern "C" fn(*mut c_void, *mut u16, *mut i32, i32, i32, *mut i32, *mut i32);
+    let [open, change, close] = ["utrans_openU", "utrans_transUChars", "utrans_close"].map(symbol);
+    // SAFETY: the functions' own declarations.
+    let (open, change, close): (Open, Change, unsafe extern "C" fn(*mut c_void)) = unsafe { (std::mem::transmute(open?), std::mem::transmute(change?), std::mem::transmute(close?)) };
+    let id: Vec<u16> = id.encode_utf16().collect();
+    let from: Vec<u16> = text.encode_utf16().collect();
+    let mut error = 0;
+    let t = unsafe { open(id.as_ptr(), id.len() as i32, back as i32, std::ptr::null(), 0, std::ptr::null_mut(), &mut error) };
+    if t.is_null() || error > 0 {
+        return None;
+    }
+    let mut room = from.len() * 4 + 64;
+    let made = loop {
+        let mut buffer = from.clone();
+        buffer.resize(room, 0);
+        let (mut n, mut limit, mut error) = (from.len() as i32, from.len() as i32, 0);
+        unsafe { change(t, buffer.as_mut_ptr(), &mut n, room as i32, 0, &mut limit, &mut error) };
+        const OVERFLOW: i32 = 15;
+        if error == OVERFLOW {
+            room = room.max(n.max(0) as usize) * 2;
+            continue;
+        }
+        break (error <= 0).then(|| String::from_utf16_lossy(&buffer[..n.max(0) as usize]));
+    };
+    unsafe { close(t) };
+    made
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

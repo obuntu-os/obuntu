@@ -20,6 +20,7 @@ macro_rules! swift_fns {
 }
 
 pub mod alignment;
+pub mod app;
 pub mod boxes;
 pub mod conformances;
 pub mod control_styles;
@@ -58,6 +59,7 @@ fn init() {
         observed::define_types();
         env_values::define_types();
         misc::define_types();
+        app::define_types();
         representable::define_types();
         modifiers::define_types();
         control_styles::define_types();
@@ -77,8 +79,15 @@ pub fn trace() -> bool {
     *ON.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_SWIFTUI").is_some())
 }
 
+/// Resolve dynamically synthesized SwiftUI symbols (such as macOS 14/15/26 `View` modifier
+/// opaque return type descriptors `...QOMQ`) on demand during Mach-O linking.
+pub fn resolve_dynamic_symbol(sym: &str) -> Option<usize> {
+    modifiers::resolve_dynamic_qomq(sym)
+}
+
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     init();
+    obuntu_bridge_appkit::appearance::on_change(host::invalidate_all);
     protocols::protocols().register_symbols(syms);
     types::register_symbols(syms);
     values::register(syms);
@@ -87,6 +96,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     env_values::register(syms);
     frozen_inits::register_swift_fns(syms);
     misc::register(syms);
+    app::register(syms);
     representable::register_swift_fns(syms);
     views::register(syms);
     modifiers::register(syms);
@@ -98,7 +108,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
 
 /// Resolves SwiftUI symbols made on demand: conformance descriptors and witness tables.
 pub fn resolve_symbol(sym: &str) -> Option<usize> {
-    if !sym.starts_with("_$s7SwiftUI") {
+    if !sym.starts_with("_$s") || !sym.contains("7SwiftUI") {
         return None;
     }
     init();

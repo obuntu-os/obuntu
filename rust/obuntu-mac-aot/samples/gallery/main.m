@@ -32,8 +32,12 @@ char other; // the first letter of an argument: another window
     return s;
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
-    extern void show_lists(void), show_grid(void), show_layers(void), show_words(void);
-    if (other) { other == 'g' ? show_grid() : other == 'm' ? show_layers() : other == 'w' ? show_words() : show_lists(); return; }
+    extern void show_lists(void), show_grid(void), show_layers(void), show_words(void), show_dragging(void), check_runtime(void), show_playing(void), check_system(void), check_nearby(void);
+    if (other == 'r') check_runtime();
+    if (other == 's') check_system();
+    if (other == 'n') check_nearby();
+    if (other == 'p') { show_playing(); return; }
+    if (other) { other == 'g' ? show_grid() : other == 'm' ? show_layers() : other == 'w' ? show_words() : other == 'd' ? show_dragging() : show_lists(); return; }
     window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 460, 700) styleMask:15 backing:2 defer:NO];
     [window setTitle:@"Control gallery"];
     said = [NSTextField labelWithString:@"Nothing yet"]; [said setFont:[NSFont boldSystemFontOfSize:17]];

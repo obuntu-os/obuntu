@@ -15,6 +15,8 @@ pub struct VulkanDeviceInfo {
     pub api_major: u32,
     pub api_minor: u32,
     pub max_storage_buffer: u32,
+    /// Where in a buffer a shader's part of it may start.
+    pub storage_buffer_alignment: u32,
     pub max_shared_memory: u32,
     pub max_group_threads: u32,
     pub max_group_size: [u32; 3],
@@ -32,6 +34,10 @@ pub struct VulkanBufferAlloc {
     pub memory: u64,
     pub size: u64,
     pub mapped: *mut u8,
+    /// The memory is an app's own and was never mapped here.
+    pub lent: bool,
+    /// It had another use before and still holds what that left.
+    pub used: bool,
 }
 
 unsafe impl Send for VulkanBufferAlloc {}
@@ -93,6 +99,8 @@ pub(crate) struct VkFns {
     pub cmd_copy_buffer: unsafe extern "C" fn(*mut c_void, u64, u64, u32, *const VkBufferCopy),
     pub cmd_copy_buffer_to_image: unsafe extern "C" fn(*mut c_void, u64, u64, u32, u32, *const VkBufferImageCopy),
     pub cmd_copy_image_to_buffer: unsafe extern "C" fn(*mut c_void, u64, u32, u64, u32, *const VkBufferImageCopy),
+    pub cmd_clear_color_image: unsafe extern "C" fn(*mut c_void, u64, u32, *const [f32; 4], u32, *const VkImageSubresourceRange),
+    pub cmd_clear_depth_stencil_image: unsafe extern "C" fn(*mut c_void, u64, u32, *const VkClearDepthStencilValue, u32, *const VkImageSubresourceRange),
     pub cmd_copy_image: unsafe extern "C" fn(*mut c_void, u64, u32, u64, u32, u32, *const VkImageCopy),
     pub cmd_blit_image: unsafe extern "C" fn(*mut c_void, u64, u32, u64, u32, u32, *const VkImageBlit, u32),
     pub cmd_fill_buffer: unsafe extern "C" fn(*mut c_void, u64, u64, u64, u32),
@@ -138,6 +146,8 @@ pub struct VulkanContext {
     pub(crate) mem_props: VkPhysicalDeviceMemoryProperties,
     /// Fragment shaders can read barycentric coordinates.
     pub fragment_barycentric: bool,
+    /// Asks what an app's memory can be used as, if the driver can use it at all.
+    pub(crate) host_pointer_properties: Option<crate::host_memory::HostPointerPropertiesFn>,
     pub(crate) fns: VkFns,
     pub(crate) cmd_pool: u64,
     pub(crate) desc_set_layout: u64,
@@ -149,6 +159,7 @@ pub struct VulkanContext {
     pub(crate) dummy_img_view: u64,
     pub(crate) dummy_sampler: u64,
     pub(crate) exec_lock: Mutex<()>,
+    pub(crate) spares: crate::spares::Spares,
 }
 
 impl VulkanContext {
@@ -280,6 +291,7 @@ impl VulkanContext {
             // The device is created with every core, 1.1, 1.2 and 1.3 feature it reports, plus the
             // extensions Metal features map to.
             const BARYCENTRIC: &std::ffi::CStr = c"VK_KHR_fragment_shader_barycentric";
+            const HOST_MEMORY: &CStr = c"VK_EXT_external_memory_host";
             let vk_enum_ext = vk_fn!(lib, "vkEnumerateDeviceExtensionProperties", extern "C" fn(*mut c_void, *const c_char, *mut u32, *mut VkExtensionProperties) -> i32);
             let vk_get_features = vk_fn!(lib, "vkGetPhysicalDeviceFeatures2", extern "C" fn(*mut c_void, *mut VkPhysicalDeviceFeatures2));
             let mut ext_count = 0u32;
@@ -288,7 +300,9 @@ impl VulkanContext {
             if vk_enum_ext(chosen, std::ptr::null(), &mut ext_count, exts.as_mut_ptr()) >= 0 {
                 exts.set_len((ext_count as usize).min(exts.capacity()));
             }
-            let has_barycentric_ext = exts.iter().any(|e| std::ffi::CStr::from_ptr(e.extension_name.as_ptr()) == BARYCENTRIC);
+            let has_ext = |name: &CStr| exts.iter().any(|e| CStr::from_ptr(e.extension_name.as_ptr()) == name);
+            let has_barycentric_ext = has_ext(BARYCENTRIC);
+            let has_host_memory = has_ext(HOST_MEMORY);
 
             let mut bary_feats: VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR = std::mem::zeroed();
             bary_feats.s_type = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR;
@@ -314,7 +328,7 @@ impl VulkanContext {
             // Bounds-checked buffer access costs speed and Metal does not promise it.
             feats.features[0] = 0;
             let fragment_barycentric = has_barycentric_ext && bary_feats.fragment_shader_barycentric != 0;
-            let ext_names: Vec<*const c_char> = fragment_barycentric.then_some(BARYCENTRIC.as_ptr()).into_iter().collect();
+            let ext_names: Vec<*const c_char> = fragment_barycentric.then_some(BARYCENTRIC.as_ptr()).into_iter().chain(has_host_memory.then_some(HOST_MEMORY.as_ptr())).collect();
 
             let dci = VkDeviceCreateInfo {
                 s_type: VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
@@ -340,6 +354,8 @@ impl VulkanContext {
             let mut mem_props: VkPhysicalDeviceMemoryProperties = std::mem::zeroed();
             vk_get_mem(chosen, &mut mem_props);
 
+            let ask = has_host_memory.then(|| vk_get_dev_proc(device, c"vkGetMemoryHostPointerPropertiesEXT".as_ptr())).filter(|f| !f.is_null());
+            let host_pointer_properties = ask.map(|f| std::mem::transmute::<*mut c_void, crate::host_memory::HostPointerPropertiesFn>(f));
             let fns = VkFns {
                 create_buffer: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkCreateBuffer", _),
                 destroy_buffer: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkDestroyBuffer", _),
@@ -386,6 +402,8 @@ impl VulkanContext {
                 cmd_copy_buffer: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkCmdCopyBuffer", _),
                 cmd_copy_buffer_to_image: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkCmdCopyBufferToImage", _),
                 cmd_copy_image_to_buffer: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkCmdCopyImageToBuffer", _),
+                cmd_clear_color_image: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkCmdClearColorImage", _),
+                cmd_clear_depth_stencil_image: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkCmdClearDepthStencilImage", _),
                 cmd_copy_image: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkCmdCopyImage", _),
                 cmd_blit_image: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkCmdBlitImage", _),
                 cmd_fill_buffer: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkCmdFillBuffer", _),
@@ -627,6 +645,7 @@ impl VulkanContext {
                 info: chosen_info,
                 mem_props,
                 fragment_barycentric,
+                host_pointer_properties,
                 fns,
                 cmd_pool,
                 desc_set_layout,
@@ -638,6 +657,7 @@ impl VulkanContext {
                 dummy_img_view,
                 dummy_sampler,
                 exec_lock: Mutex::new(()),
+                spares: Default::default(),
             };
             // Transition dummy image once to GENERAL so it is always valid for sampling or storage.
             let _ = ctx.transition_image_once(dummy_img, 1, 1, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
@@ -651,12 +671,26 @@ impl VulkanContext {
 
     /// Allocate a real host-visible coherent `VkBuffer` and map its memory.
     pub fn create_buffer(&self, size: u64) -> Result<VulkanBufferAlloc, String> {
-        unsafe { alloc_buffer_raw(&self.fns, self.device, &self.mem_props, size) }
+        let room = crate::spares::room(size);
+        if let Some(kept) = self.spares.buffer(room) {
+            return Ok(kept);
+        }
+        let made = || unsafe { alloc_buffer_raw(&self.fns, self.device, &self.mem_props, room) };
+        made().or_else(|e| if self.free_spares() { made() } else { Err(e) })
     }
 
-    pub fn destroy_buffer(&self, alloc: &VulkanBufferAlloc) {
+    /// Done with a buffer no GPU work uses any more: kept for the next one its size, or freed.
+    pub fn destroy_buffer(&self, alloc: VulkanBufferAlloc) {
+        if let Err(alloc) = self.spares.keep_buffer(VulkanBufferAlloc { used: true, ..alloc }) {
+            self.free_buffer(&alloc);
+        }
+    }
+
+    pub(crate) fn free_buffer(&self, alloc: &VulkanBufferAlloc) {
         unsafe {
-            (self.fns.unmap_mem)(self.device, alloc.memory);
+            if !alloc.lent {
+                (self.fns.unmap_mem)(self.device, alloc.memory);
+            }
             (self.fns.destroy_buffer)(self.device, alloc.buffer, std::ptr::null());
             (self.fns.free_mem)(self.device, alloc.memory, std::ptr::null());
         }
@@ -733,13 +767,35 @@ impl VulkanContext {
     }
 }
 
-fn find_mem_type(mem_props: &VkPhysicalDeviceMemoryProperties, type_bits: u32, required: u32) -> Option<u32> {
+pub(crate) fn find_mem_type(mem_props: &VkPhysicalDeviceMemoryProperties, type_bits: u32, required: u32) -> Option<u32> {
     for i in 0..mem_props.memory_type_count.min(32) {
         if (type_bits & (1 << i)) != 0 && (mem_props.memory_types[i as usize].property_flags & required) == required {
             return Some(i);
         }
     }
     None
+}
+
+impl VkBufferCreateInfo {
+    /// For anything Metal does with buffers.
+    pub(crate) fn of(size: u64) -> VkBufferCreateInfo {
+        VkBufferCreateInfo {
+            s_type: VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            p_next: std::ptr::null(),
+            flags: 0,
+            size,
+            usage: VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+                | VK_BUFFER_USAGE_TRANSFER_DST_BIT
+                | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
+                | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+                | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+                | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+                | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+            sharing_mode: 0,
+            queue_family_index_count: 0,
+            p_queue_family_indices: std::ptr::null(),
+        }
+    }
 }
 
 unsafe fn alloc_buffer_raw(
@@ -749,22 +805,7 @@ unsafe fn alloc_buffer_raw(
     size: u64,
 ) -> Result<VulkanBufferAlloc, String> {
     let size = size.max(16);
-    let bci = VkBufferCreateInfo {
-        s_type: VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        p_next: std::ptr::null(),
-        flags: 0,
-        size,
-        usage: VK_BUFFER_USAGE_TRANSFER_SRC_BIT
-            | VK_BUFFER_USAGE_TRANSFER_DST_BIT
-            | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
-            | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
-            | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
-            | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
-            | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
-        sharing_mode: 0,
-        queue_family_index_count: 0,
-        p_queue_family_indices: std::ptr::null(),
-    };
+    let bci = VkBufferCreateInfo::of(size);
     unsafe {
         let mut buffer = 0u64;
         let rc = (fns.create_buffer)(device, &bci, std::ptr::null(), &mut buffer);
@@ -774,7 +815,10 @@ unsafe fn alloc_buffer_raw(
 
         let mut reqs: VkMemoryRequirements = std::mem::zeroed();
         (fns.get_buffer_mem_reqs)(device, buffer, &mut reqs);
-        let mem_idx = find_mem_type(mem_props, reqs.memory_type_bits, VK_MEMORY_HOST_VISIBLE_COHERENT)
+        // An app's side of a buffer is ordinary memory on a Mac, as quick to read as to write.
+        // Without a CPU cache in front of it, reading takes tens of times as long.
+        let mem_idx = find_mem_type(mem_props, reqs.memory_type_bits, VK_MEMORY_HOST_VISIBLE_COHERENT | VK_MEMORY_HOST_CACHED)
+            .or_else(|| find_mem_type(mem_props, reqs.memory_type_bits, VK_MEMORY_HOST_VISIBLE_COHERENT))
             .ok_or("no host-visible Vulkan memory type")?;
         let ai = VkMemoryAllocateInfo {
             s_type: VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
@@ -806,6 +850,8 @@ unsafe fn alloc_buffer_raw(
             memory,
             size,
             mapped: mapped as *mut u8,
+            lent: false,
+            used: false,
         })
     }
 }
@@ -818,7 +864,8 @@ impl Drop for VulkanContext {
             (self.fns.destroy_image_view)(self.device, self.dummy_img_view, std::ptr::null());
             (self.fns.destroy_image)(self.device, self.dummy_img, std::ptr::null());
             (self.fns.free_mem)(self.device, self.dummy_img_mem, std::ptr::null());
-            self.destroy_buffer(&self.dummy_buf);
+            self.free_spares();
+            self.free_buffer(&self.dummy_buf);
             (self.fns.destroy_desc_pool)(self.device, self.desc_pool, std::ptr::null());
             (self.fns.destroy_pipeline_layout)(self.device, self.pipeline_layout, std::ptr::null());
             (self.fns.destroy_desc_set_layout)(self.device, self.desc_set_layout, std::ptr::null());
@@ -864,6 +911,7 @@ unsafe fn read_device_info(
     };
     VulkanDeviceInfo {
         max_storage_buffer: limit(28),
+        storage_buffer_alignment: limit(328).max(1),
         max_shared_memory: limit(216),
         max_group_threads: limit(232),
         max_group_size: [limit(236), limit(240), limit(244)],

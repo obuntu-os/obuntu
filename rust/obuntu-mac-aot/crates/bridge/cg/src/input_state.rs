@@ -24,6 +24,8 @@ struct Shared {
     keys: [AtomicU64; 2],
     /// `CLOCK_MONOTONIC` nanoseconds of the last event of each `CGEventType`, then of any.
     last: [AtomicU64; 33],
+    /// How many of each there have been.
+    count: [AtomicU64; 33],
 }
 
 const NONE_HELD: Shared = Shared {
@@ -31,6 +33,7 @@ const NONE_HELD: Shared = Shared {
     buttons: AtomicU64::new(0),
     keys: [const { AtomicU64::new(0) }; 2],
     last: [const { AtomicU64::new(0) }; 33],
+    count: [const { AtomicU64::new(0) }; 33],
 };
 
 fn shared() -> &'static Shared {
@@ -72,6 +75,10 @@ pub fn record_event(event_type: usize) {
         l.store(t, Ordering::Relaxed);
     }
     s.last[32].store(t, Ordering::Relaxed);
+    if let Some(c) = s.count[..32].get(event_type) {
+        c.fetch_add(1, Ordering::Relaxed);
+    }
+    s.count[32].fetch_add(1, Ordering::Relaxed);
 }
 
 pub fn set_flags(flags: u64) {
@@ -114,6 +121,11 @@ extern "C" fn source_key(_state: i32, key: u16) -> bool {
 
 extern "C" fn source_button(_state: i32, button: u32) -> bool {
     button < 64 && shared().buttons.load(Ordering::Relaxed) >> button & 1 != 0
+}
+
+pub(crate) extern "C" fn source_counter(_state: i32, event_type: u32) -> u32 {
+    let c = shared().count.get(if event_type == u32::MAX { 32 } else { (event_type as usize).min(31) });
+    c.map_or(0, |c| c.load(Ordering::Relaxed)) as u32
 }
 
 extern "C" fn source_seconds_since(_state: i32, event_type: u32) -> f64 {

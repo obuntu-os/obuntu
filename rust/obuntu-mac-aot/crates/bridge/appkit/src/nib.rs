@@ -5,20 +5,21 @@
 //! hierarchies, wiring submenus, key equivalents, modifier masks, tags, control actions,
 //! outlets, and `NSApplication` special menus (`mainMenu`, `windowsMenu`, `helpMenu`, `servicesMenu`).
 
-use crate::state::{extract_string, store, MenuItemState, MenuState};
+use crate::nib_load::{load, Loaded, Request};
+use crate::state::{extract_string, store};
 pub use crate::storyboard::load_scene_nib_from_path;
 use obuntu_abi_foundation::collections::nsarray_from_vec;
 use obuntu_abi_foundation::init_foundation_classes;
 use obuntu_abi_foundation::strings::nsstring_from_str;
 use obuntu_abi_foundation::values::nsdata_to_vec;
 use obuntu_abi_objc::runtime::{
-    class_addMethod, class_createInstance, class_getName, class_replaceMethod,
-    class_respondsToSelector, objc_allocateClassPair, objc_getClass, objc_msgSend,
-    objc_registerClassPair, object_getClass, pin_objc_immortal, ObjcClass,
+    class_addMethod, class_replaceMethod,
+    objc_allocateClassPair, objc_getClass, objc_msgSend,
+    objc_registerClassPair, object_getClass, ObjcClass,
 };
 use obuntu_abi_objc::selector::intern_sel;
-use std::collections::{HashMap, HashSet};
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::collections::HashMap;
+use std::ffi::{c_char, c_void, CString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -42,16 +43,8 @@ pub struct NibObject<'a> {
 #[derive(Debug)]
 pub struct NibArchive<'a> {
     pub objects: Vec<NibObject<'a>>,
-}
-
-#[derive(Debug, Default)]
-pub struct NibLoadResult {
-    pub main_menu: *mut c_void,
-    pub windows_menu: *mut c_void,
-    pub help_menu: *mut c_void,
-    pub services_menu: *mut c_void,
-    pub delegate: *mut c_void,
-    pub top_level_objects: Vec<*mut c_void>,
+    /// Texts in the app's language, by the keys the file gives them.
+    pub words: HashMap<String, String>,
 }
 
 fn read_u32_le(data: &[u8], off: usize) -> Option<u32> {
@@ -190,7 +183,90 @@ pub fn parse_nib_archive(data: &[u8]) -> Option<NibArchive<'_>> {
         objects.push(NibObject { class_name, fields });
     }
 
-    Some(NibArchive { objects })
+    Some(NibArchive { objects, words: HashMap::new() })
+}
+
+/// Reads a file in either form, and the words for its texts in the app's language.
+pub fn read<'a>(bytes: &'a [u8], path: Option<&Path>) -> Option<NibArchive<'a>> {
+    let mut a = parse_nib_archive(bytes).or_else(|| keyed(bytes))?;
+    a.words = path.map(translations).unwrap_or_default();
+    Some(a)
+}
+/// Older files are keyed archives. Their texts are kept for good: they are few and small.
+fn keyed(bytes: &[u8]) -> Option<NibArchive<'static>> {
+    use obuntu_macho::PlistValue as V;
+    let V::Dict(d) = obuntu_macho::plist::parse_plist(bytes).ok()? else { return None };
+    let d: &'static std::collections::BTreeMap<String, V> = Box::leak(Box::new(d));
+    let V::Array(all) = d.get("$objects")? else { return None };
+    let class_at = |v: &V| match v {
+        V::Uid(n) => all.get(*n as usize).and_then(|c| c.as_dict()).and_then(|c| c.get("$classname")).and_then(|n| n.as_str()).unwrap_or("NSObject"),
+        _ => "NSObject",
+    };
+    let one = |v: &'static V| match v {
+        V::Integer(n) => NibVal::Int(*n),
+        V::Bool(b) => NibVal::Bool(*b),
+        V::Real(r) => NibVal::Float(*r),
+        V::Data(b) => NibVal::Data(b),
+        V::String(s) => NibVal::Data(s.as_bytes()),
+        V::Uid(0) => NibVal::Nil,
+        V::Uid(n) => NibVal::Obj(*n as usize),
+        _ => NibVal::Nil,
+    };
+    const ITEM: &str = "UINibEncoderEmptyKey";
+    let objects = all.iter().map(|o| match o {
+        V::Dict(d) => {
+            let class_name = d.get("$class").map_or("NSObject", class_at);
+            let list = |k: &str| match d.get(k) {
+                Some(V::Array(a)) => a.iter().collect(),
+                _ => Vec::new(),
+            };
+            let (keys, values) = (list("NS.keys"), list("NS.objects"));
+            let mut fields: Vec<(&'static str, NibVal<'static>)> = d.iter().filter(|(k, v)| *k != "$class" && !matches!(v, V::Array(_))).map(|(k, v)| (k.as_str(), one(v))).collect();
+            // A text or data that can change keeps it in an object of its own.
+            for f in fields.iter_mut().filter(|f| ["NS.string", "NS.data"].contains(&f.0)) {
+                if let NibVal::Obj(n) = f.1 {
+                    f.1 = all.get(n).map_or(NibVal::Nil, one);
+                }
+                f.0 = "NS.bytes";
+            }
+            if keys.is_empty() {
+                fields.extend(values.into_iter().map(|v| (ITEM, one(v))));
+            } else {
+                fields.extend(keys.into_iter().zip(values).flat_map(|(k, v)| [(ITEM, one(k)), (ITEM, one(v))]));
+            }
+            NibObject { class_name, fields }
+        }
+        V::String(s) => NibObject { class_name: "NSString", fields: if s == "$null" { Vec::new() } else { vec![("NS.bytes", NibVal::Data(s.as_bytes()))] } },
+        V::Data(b) => NibObject { class_name: "NSData", fields: vec![("NS.bytes", NibVal::Data(b))] },
+        V::Integer(n) => NibObject { class_name: "NSNumber", fields: vec![("NS.intval", NibVal::Int(*n))] },
+        V::Bool(b) => NibObject { class_name: "NSNumber", fields: vec![("NS.boolval", NibVal::Bool(*b))] },
+        V::Real(r) => NibObject { class_name: "NSNumber", fields: vec![("NS.dblval", NibVal::Float(*r))] },
+        _ => NibObject { class_name: "NSNull", fields: Vec::new() },
+    });
+    Some(NibArchive { objects: objects.collect(), words: HashMap::new() })
+}
+/// The `.strings` file beside an interface file, in the language the app is shown in.
+fn translations(file: &Path) -> HashMap<String, String> {
+    let found = || {
+        // A file in a folder form has its name on the folder.
+        let file = file.ancestors().find(|p| p.extension().is_some_and(|e| e == "nib")).unwrap_or(file);
+        let folder = file.parent()?;
+        if folder.extension()? != "lproj" {
+            return None;
+        }
+        let resources = folder.parent()?;
+        let bundle = resources.parent()?;
+        let s = |t: &str| nsstring_from_str(t) as usize;
+        let ask = |o: *mut c_void, m: &str, a: usize| objc_msgSend(o, intern_sel(m), a, 0, 0, 0);
+        let b = ask(objc_getClass(c"NSBundle".as_ptr()) as *mut c_void, "bundleWithPath:", s(&bundle.to_string_lossy()));
+        let langs = obuntu_abi_foundation::collections::nsarray_to_vec(ask(b, "preferredLocalizations", 0))?;
+        let lang = extract_string(*langs.first()?);
+        let words = resources.join(format!("{lang}.lproj")).join(file.file_stem()?).with_extension("strings");
+        let d = ask(objc_getClass(c"NSDictionary".as_ptr()) as *mut c_void, "dictionaryWithContentsOfFile:", s(words.exists().then(|| words.to_string_lossy())?.as_ref()));
+        let pairs = obuntu_abi_foundation::collections::nsdict_to_pairs(d)?;
+        Some(pairs.into_iter().map(|(k, v)| (extract_string(k), extract_string(v))).collect())
+    };
+    found().unwrap_or_default()
 }
 
 impl<'a> NibArchive<'a> {
@@ -216,6 +292,11 @@ impl<'a> NibArchive<'a> {
             return None;
         }
         let obj = self.objects.get(obj_idx)?;
+        if obj.class_name == "NSLocalizableString" && !self.words.is_empty() {
+            if let Some(w) = self.resolve_obj_field(obj_idx, "NSKey").and_then(|k| self.resolve_string_depth(k, depth + 1)).and_then(|k| self.words.get(&k)) {
+                return Some(w.clone());
+            }
+        }
         for (k, v) in &obj.fields {
             if *k == "NS.bytes" {
                 if let NibVal::Data(bytes) = v {
@@ -292,380 +373,6 @@ impl<'a> NibArchive<'a> {
     }
 }
 
-fn create_menu_instance(swapped_class: Option<&str>) -> *mut c_void {
-    let fallback = objc_getClass(b"NSMenu\0".as_ptr() as *const c_char);
-    let cls = swapped_class
-        .and_then(|name| CString::new(name).ok())
-        .map(|cs| objc_getClass(cs.as_ptr()))
-        .filter(|c| !c.is_null())
-        .unwrap_or(fallback);
-    if cls.is_null() {
-        return std::ptr::null_mut();
-    }
-    pin_objc_immortal(class_createInstance(cls, 0))
-}
-
-fn create_menu_item_instance(swapped_class: Option<&str>) -> *mut c_void {
-    let fallback = objc_getClass(b"NSMenuItem\0".as_ptr() as *const c_char);
-    let cls = swapped_class
-        .and_then(|name| CString::new(name).ok())
-        .map(|cs| objc_getClass(cs.as_ptr()))
-        .filter(|c| !c.is_null())
-        .unwrap_or(fallback);
-    if cls.is_null() {
-        return std::ptr::null_mut();
-    }
-    pin_objc_immortal(class_createInstance(cls, 0))
-}
-
-fn objc_class_name(obj: *mut c_void) -> String {
-    if obj.is_null() {
-        return String::new();
-    }
-    let cls = object_getClass(obj as *const c_void);
-    if cls.is_null() {
-        return String::new();
-    }
-    let name = class_getName(cls);
-    if name.is_null() {
-        return String::new();
-    }
-    unsafe { CStr::from_ptr(name).to_string_lossy().into_owned() }
-}
-
-/// Instantiate the `NSMenu` / `NSMenuItem` hierarchy and connectors from a parsed `NibArchive`.
-pub fn instantiate_nib_archive(
-    archive: &NibArchive<'_>,
-    owner: *mut c_void,
-    existing_delegate: *mut c_void,
-) -> NibLoadResult {
-    crate::init_appkit_classes();
-    let mut res = NibLoadResult {
-        delegate: existing_delegate,
-        ..NibLoadResult::default()
-    };
-
-    // Identify delegate NSCustomObject declared via NSApplication.delegate outlet (if any).
-    let mut nib_delegate_idx: Option<usize> = None;
-    for (idx, obj) in archive.objects.iter().enumerate() {
-        if obj.class_name != "NSNibOutletConnector" {
-            continue;
-        }
-        let Some(label) = archive.resolve_string_field(idx, "NSLabel") else { continue };
-        if label != "delegate" {
-            continue;
-        }
-        let Some(src_idx) = archive.resolve_obj_field(idx, "NSSource") else { continue };
-        let Some(dst_idx) = archive.resolve_obj_field(idx, "NSDestination") else { continue };
-        if archive.objects.get(src_idx).is_some_and(|o| o.class_name == "NSCustomObject")
-            && archive.resolve_string_field(src_idx, "NSClassName").as_deref() == Some("NSApplication")
-        {
-            nib_delegate_idx = Some(dst_idx);
-            break;
-        }
-    }
-
-    // If no delegate exists yet and the nib specifies one whose class is registered, instantiate it.
-    if res.delegate.is_null() {
-        if let Some(d_idx) = nib_delegate_idx {
-            if let Some(cls_name) = archive.resolve_string_field(d_idx, "NSClassName") {
-                if let Ok(cs) = CString::new(cls_name.as_str()) {
-                    let cls = objc_getClass(cs.as_ptr());
-                    if !cls.is_null() {
-                        let raw = objc_msgSend(cls as *mut c_void, intern_sel("alloc"), 0, 0, 0, 0);
-                        let del = if raw.is_null() {
-                            class_createInstance(cls, 0)
-                        } else {
-                            objc_msgSend(raw, intern_sel("init"), 0, 0, 0, 0)
-                        };
-                        if !del.is_null() {
-                            res.delegate = del;
-                            crate::app::set_app_delegate_raw(del as usize);
-                            if !owner.is_null() {
-                                objc_msgSend(owner, intern_sel("setDelegate:"), del as usize, 0, 0, 0);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let delegate_class_name = objc_class_name(res.delegate);
-    let mut obj_map: HashMap<usize, *mut c_void> = HashMap::new();
-    let mut menu_indices: Vec<usize> = Vec::new();
-    let mut item_indices: Vec<usize> = Vec::new();
-
-    // Step 1: Map NSCustomObjects
-    for (idx, obj) in archive.objects.iter().enumerate() {
-        if obj.class_name != "NSCustomObject" {
-            continue;
-        }
-        let cname = archive.resolve_string_field(idx, "NSClassName").unwrap_or_default();
-        if cname == "NSApplication" {
-            if !owner.is_null() {
-                obj_map.insert(idx, owner);
-            }
-        } else if cname == "FirstResponder" {
-            // Nil target for FirstResponder actions
-        } else if cname == "NSFontManager" {
-            let fm_cls = objc_getClass(b"NSFontManager\0".as_ptr() as *const c_char);
-            if !fm_cls.is_null() {
-                let fm = objc_msgSend(fm_cls as *mut c_void, intern_sel("sharedFontManager"), 0, 0, 0, 0);
-                if !fm.is_null() {
-                    obj_map.insert(idx, fm);
-                }
-            }
-        } else if !res.delegate.is_null()
-            && (nib_delegate_idx == Some(idx) || (!delegate_class_name.is_empty() && cname == delegate_class_name))
-        {
-            obj_map.insert(idx, res.delegate);
-        }
-    }
-
-    // Step 2: Instantiate all NSMenu and NSMenuItem objects (including NSClassSwapper subclasses)
-    for (idx, obj) in archive.objects.iter().enumerate() {
-        let (kind, swapped_name) = if obj.class_name == "NSMenu" {
-            ("NSMenu", None)
-        } else if obj.class_name == "NSMenuItem" {
-            ("NSMenuItem", None)
-        } else if obj.class_name == "NSClassSwapper" {
-            let orig = archive.resolve_string_field(idx, "NSOriginalClassName").unwrap_or_default();
-            let swapped = archive.resolve_string_field(idx, "NSClassName");
-            if orig == "NSMenu" {
-                ("NSMenu", swapped)
-            } else if orig == "NSMenuItem" {
-                ("NSMenuItem", swapped)
-            } else {
-                continue;
-            }
-        } else {
-            continue;
-        };
-
-        if kind == "NSMenu" {
-            let ptr = create_menu_instance(swapped_name.as_deref());
-            if ptr.is_null() {
-                continue;
-            }
-            let title = archive.resolve_string_field(idx, "NSTitle").unwrap_or_default();
-            let nib_name = archive.resolve_string_field(idx, "NSName").unwrap_or_default();
-            store().lock().unwrap().menus.insert(ptr as usize, MenuState {
-                title,
-                items: Vec::new(),
-                delegate: 0,
-                supermenu: 0,
-            });
-            obj_map.insert(idx, ptr);
-            menu_indices.push(idx);
-            match nib_name.as_str() {
-                "_NSMainMenu" => res.main_menu = ptr,
-                "_NSWindowsMenu" => res.windows_menu = ptr,
-                "_NSHelpMenu" => res.help_menu = ptr,
-                "_NSServicesMenu" => res.services_menu = ptr,
-                _ => {}
-            }
-        } else {
-            let ptr = create_menu_item_instance(swapped_name.as_deref());
-            if ptr.is_null() {
-                continue;
-            }
-            let title = archive.resolve_string_field(idx, "NSTitle").unwrap_or_default();
-            let key_equivalent = archive.resolve_string_field(idx, "NSKeyEquiv").unwrap_or_default();
-            // Interface Builder omits NSKeyEquivModMask when the modifier mask is 0 (bare key).
-            let key_equivalent_modifier_mask = archive
-                .resolve_int_field(idx, "NSKeyEquivModMask")
-                .map(|v| v as usize)
-                .unwrap_or(0);
-            let is_separator = archive.resolve_bool_field(idx, "NSIsSeparator").unwrap_or(false);
-            let disabled = archive.resolve_bool_field(idx, "NSIsDisabled").unwrap_or(false);
-            let hidden = archive.resolve_bool_field(idx, "NSIsHidden").unwrap_or(false);
-            let tag = archive.resolve_int_field(idx, "NSTag").unwrap_or(0) as isize;
-            let state = archive.resolve_int_field(idx, "NSState").unwrap_or(0) as isize;
-            store().lock().unwrap().menu_items.insert(ptr as usize, MenuItemState {
-                title,
-                action_sel: 0,
-                key_equivalent,
-                submenu: 0,
-                target: 0,
-                enabled: !disabled && !is_separator,
-                state,
-                tag,
-                represented_object: 0,
-                key_equivalent_modifier_mask,
-                is_separator,
-                hidden,
-                parent_menu: 0,
-            });
-            obj_map.insert(idx, ptr);
-            item_indices.push(idx);
-        }
-    }
-
-    // Step 3: Wire menu -> items and item -> submenu links
-    let mut referenced_submenus: HashSet<usize> = HashSet::new();
-    {
-        let mut st = store().lock().unwrap();
-        for &m_idx in &menu_indices {
-            let Some(&menu_ptr) = obj_map.get(&m_idx) else { continue };
-            let Some(arr_idx) = archive.resolve_obj_field(m_idx, "NSMenuItems") else { continue };
-            let item_objs = archive.resolve_array_objs(arr_idx);
-            let mut item_ptrs = Vec::with_capacity(item_objs.len());
-            for it_idx in item_objs {
-                if let Some(&it_ptr) = obj_map.get(&it_idx) {
-                    item_ptrs.push(it_ptr as usize);
-                    if let Some(mi) = st.menu_items.get_mut(&(it_ptr as usize)) {
-                        mi.parent_menu = menu_ptr as usize;
-                    }
-                }
-            }
-            if let Some(m) = st.menus.get_mut(&(menu_ptr as usize)) {
-                m.items = item_ptrs;
-            }
-        }
-
-        for &it_idx in &item_indices {
-            let Some(&it_ptr) = obj_map.get(&it_idx) else { continue };
-            let Some(sub_idx) = archive.resolve_obj_field(it_idx, "NSSubmenu") else { continue };
-            let Some(&sub_ptr) = obj_map.get(&sub_idx) else { continue };
-            referenced_submenus.insert(sub_idx);
-            let parent_menu = if let Some(mi) = st.menu_items.get_mut(&(it_ptr as usize)) {
-                mi.submenu = sub_ptr as usize;
-                mi.parent_menu
-            } else {
-                0
-            };
-            if parent_menu != 0 {
-                if let Some(sm) = st.menus.get_mut(&(sub_ptr as usize)) {
-                    sm.supermenu = parent_menu;
-                }
-            }
-        }
-
-        // Step 4: Wire NSNibControlConnector action selectors and targets
-        for (idx, obj) in archive.objects.iter().enumerate() {
-            if obj.class_name != "NSNibControlConnector" {
-                continue;
-            }
-            let Some(src_idx) = archive.resolve_obj_field(idx, "NSSource") else { continue };
-            let Some(&src_ptr) = obj_map.get(&src_idx) else { continue };
-            let Some(label) = archive.resolve_string_field(idx, "NSLabel") else { continue };
-            if label.is_empty() {
-                continue;
-            }
-            let target_ptr = archive
-                .resolve_obj_field(idx, "NSDestination")
-                .and_then(|d| obj_map.get(&d).copied())
-                .unwrap_or(std::ptr::null_mut());
-            if let Some(mi) = st.menu_items.get_mut(&(src_ptr as usize)) {
-                mi.action_sel = intern_sel(&label) as usize;
-                mi.target = target_ptr as usize;
-            }
-        }
-    }
-
-    // Step 5: Wire NSNibOutletConnector (menu delegates in store + ObjC @IBOutlet setters)
-    let mut pending_outlets: Vec<(*mut c_void, String, *mut c_void)> = Vec::new();
-    {
-        let mut st = store().lock().unwrap();
-        for (idx, obj) in archive.objects.iter().enumerate() {
-            if obj.class_name != "NSNibOutletConnector" {
-                continue;
-            }
-            let Some(src_idx) = archive.resolve_obj_field(idx, "NSSource") else { continue };
-            let Some(dst_idx) = archive.resolve_obj_field(idx, "NSDestination") else { continue };
-            let Some(label) = archive.resolve_string_field(idx, "NSLabel") else { continue };
-            let Some(&src_ptr) = obj_map.get(&src_idx) else { continue };
-            let Some(&dst_ptr) = obj_map.get(&dst_idx) else { continue };
-            if src_ptr.is_null() || dst_ptr.is_null() || label.is_empty() {
-                continue;
-            }
-            if label == "delegate" {
-                if let Some(menu) = st.menus.get_mut(&(src_ptr as usize)) {
-                    menu.delegate = dst_ptr as usize;
-                    continue;
-                }
-                if src_ptr == owner {
-                    continue;
-                }
-            }
-            pending_outlets.push((src_ptr, label, dst_ptr));
-        }
-    }
-    for (src_ptr, label, dst_ptr) in pending_outlets {
-        let mut chars = label.chars();
-        if let Some(first) = chars.next() {
-            let setter = format!("set{}{}:", first.to_uppercase(), chars.as_str());
-            let sel = intern_sel(&setter);
-            let cls = object_getClass(src_ptr as *const c_void);
-            if !cls.is_null() && class_respondsToSelector(cls, sel) {
-                objc_msgSend(src_ptr, sel, dst_ptr as usize, 0, 0, 0);
-            }
-        }
-    }
-
-    // Step 6: Fallback root main_menu selection if no menu had NSName == "_NSMainMenu"
-    if res.main_menu.is_null() {
-        let st = store().lock().unwrap();
-        let mut best: (*mut c_void, usize) = (std::ptr::null_mut(), 0);
-        for &m_idx in &menu_indices {
-            if referenced_submenus.contains(&m_idx) {
-                continue;
-            }
-            if let Some(&ptr) = obj_map.get(&m_idx) {
-                let count = st.menus.get(&(ptr as usize)).map(|m| m.items.len()).unwrap_or(0);
-                if best.0.is_null() || count > best.1 {
-                    best = (ptr, count);
-                }
-            }
-        }
-        res.main_menu = best.0;
-    }
-
-    // Collect top-level menus + delegate
-    for &m_idx in &menu_indices {
-        if !referenced_submenus.contains(&m_idx) {
-            if let Some(&ptr) = obj_map.get(&m_idx) {
-                res.top_level_objects.push(ptr);
-            }
-        }
-    }
-    if !res.delegate.is_null() {
-        res.top_level_objects.push(res.delegate);
-    }
-
-    // Step 7: Wire special menus onto NSApplication owner when present
-    if !owner.is_null() {
-        let owner_cls = object_getClass(owner as *const c_void);
-        if !res.main_menu.is_null() {
-            let sel = intern_sel("setMainMenu:");
-            if !owner_cls.is_null() && class_respondsToSelector(owner_cls, sel) {
-                objc_msgSend(owner, sel, res.main_menu as usize, 0, 0, 0);
-            }
-        }
-        if !res.windows_menu.is_null() {
-            let sel = intern_sel("setWindowsMenu:");
-            if !owner_cls.is_null() && class_respondsToSelector(owner_cls, sel) {
-                objc_msgSend(owner, sel, res.windows_menu as usize, 0, 0, 0);
-            }
-        }
-        if !res.help_menu.is_null() {
-            let sel = intern_sel("setHelpMenu:");
-            if !owner_cls.is_null() && class_respondsToSelector(owner_cls, sel) {
-                objc_msgSend(owner, sel, res.help_menu as usize, 0, 0, 0);
-            }
-        }
-        if !res.services_menu.is_null() {
-            let sel = intern_sel("setServicesMenu:");
-            if !owner_cls.is_null() && class_respondsToSelector(owner_cls, sel) {
-                objc_msgSend(owner, sel, res.services_menu as usize, 0, 0, 0);
-            }
-        }
-    }
-
-    res
-}
-
 /// Resolve a `.nib` path (handling both flat `NIBArchive` files and directory `.nib` bundles).
 pub fn resolve_nib_file_path(path: &Path) -> Option<PathBuf> {
     if path.is_file() {
@@ -682,25 +389,12 @@ pub fn resolve_nib_file_path(path: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Load and instantiate a `NIBArchive` from raw bytes.
-pub fn load_nib_from_bytes(
-    bytes: &[u8],
-    owner: *mut c_void,
-    delegate: *mut c_void,
-) -> Option<NibLoadResult> {
-    let archive = parse_nib_archive(bytes)?;
-    Some(instantiate_nib_archive(&archive, owner, delegate))
-}
-
-/// Load and instantiate a `.nib` file (or `.nib` bundle directory) from disk.
-pub fn load_nib_from_path(
-    path: &Path,
-    owner: *mut c_void,
-    delegate: *mut c_void,
-) -> Option<NibLoadResult> {
+/// Makes what is in a file, for an owner.
+pub fn load_nib_from_path(path: &Path, owner: *mut c_void) -> Option<Loaded> {
     let file = resolve_nib_file_path(path)?;
     let bytes = std::fs::read(&file).ok()?;
-    load_nib_from_bytes(&bytes, owner, delegate)
+    let archive = read(&bytes, Some(&file))?;
+    Some(load(&archive, Request { owner, storyboard: std::ptr::null_mut(), folder: file.parent(), creator: std::ptr::null_mut() }))
 }
 
 /// Search an `NSBundle` for `<nib_name>.nib` across localized resource directories.
@@ -750,12 +444,8 @@ pub fn find_nib_in_bundle(bundle: *mut c_void, nib_name: &str) -> Option<PathBuf
 
     let file_name = format!("{clean_name}.nib");
     for dir in res_dirs {
-        for sub in ["Base.lproj", "en.lproj", "English.lproj", ""] {
-            let cand = if sub.is_empty() {
-                dir.join(&file_name)
-            } else {
-                dir.join(sub).join(&file_name)
-            };
+        for sub in obuntu_abi_foundation::system::folders_for_languages(&dir.to_string_lossy(), None).into_iter().chain([String::new()]) {
+            let cand = dir.join(sub).join(&file_name);
             if let Some(resolved) = resolve_nib_file_path(&cand) {
                 return Some(resolved);
             }
@@ -768,7 +458,7 @@ static MAIN_NIB_ATTEMPTED: AtomicBool = AtomicBool::new(false);
 
 /// Load the bundle's `NSMainNibFile` (defaulting to `"MainMenu"`) once per process to populate
 /// `NSApp.mainMenu` (and `windowsMenu` / `helpMenu` / `servicesMenu` / delegate outlets).
-pub fn load_main_nib_for_app(app: *mut c_void, delegate: *mut c_void) -> Option<NibLoadResult> {
+pub fn load_main_nib_for_app(app: *mut c_void, _delegate: *mut c_void) -> Option<Loaded> {
     if app.is_null() {
         return None;
     }
@@ -801,7 +491,7 @@ pub fn load_main_nib_for_app(app: *mut c_void, delegate: *mut c_void) -> Option<
     };
     let path = find_nib_in_bundle(main_bundle, &nib_name)?;
     let trace = std::env::var_os("OBUNTU_MAC_TRACE_APP").is_some();
-    let res = load_nib_from_path(&path, app, delegate)?;
+    let res = load_nib_from_path(&path, app)?;
     if trace {
         let count = if !res.main_menu.is_null() {
             store().lock().unwrap().menus.get(&(res.main_menu as usize)).map(|m| m.items.len()).unwrap_or(0)
@@ -875,8 +565,6 @@ extern "C" fn nib_instantiate_with_owner_tlo(
             None => None,
         }
     };
-    let owner_ptr = owner as *mut c_void;
-    let del_ptr = crate::app::get_app_delegate_raw() as *mut c_void;
     let bytes_opt = match src {
         Some((Some((name, bundle_addr)), None)) => {
             let bundle = if bundle_addr != 0 {
@@ -890,37 +578,25 @@ extern "C" fn nib_instantiate_with_owner_tlo(
                 }
             };
             find_nib_in_bundle(bundle, &name)
-                .and_then(|p| std::fs::read(&p).ok().map(|b| (b, p.parent().map(|d| d.to_path_buf()))))
+                .and_then(|p| std::fs::read(&p).ok().map(|b| (b, Some(p))))
         }
         Some((None, Some(bytes))) => Some((bytes, None)),
         _ => None,
     };
-    if let Some((bytes, nib_dir)) = bytes_opt {
-        if let Some(archive) = parse_nib_archive(&bytes) {
-            let tlo_vec = if crate::storyboard::is_scene_nib_archive(&archive) {
-                let loaded = crate::storyboard::instantiate_scene_nib_archive(
-                    &archive,
-                    owner_ptr,
-                    std::ptr::null_mut(),
-                    nib_dir.as_deref(),
-                    std::ptr::null_mut(),
-                );
-                loaded.top_level_objects
-            } else {
-                let loaded = instantiate_nib_archive(&archive, owner_ptr, del_ptr);
-                loaded.top_level_objects
-            };
-            if tlo_out != 0 {
-                init_foundation_classes();
-                let arr = nsarray_from_vec(tlo_vec);
-                unsafe {
-                    *(tlo_out as *mut *mut c_void) = arr;
-                }
-            }
-            return 1usize as *mut c_void;
-        }
+    let Some((bytes, path)) = bytes_opt else { return std::ptr::null_mut() };
+    let Some(archive) = read(&bytes, path.as_deref()) else { return std::ptr::null_mut() };
+    let folder = path.as_deref().and_then(Path::parent);
+    let loaded = load(&archive, Request { owner: owner as *mut c_void, storyboard: std::ptr::null_mut(), folder, creator: std::ptr::null_mut() });
+    give_top_level(tlo_out, loaded);
+    1usize as *mut c_void
+}
+/// Leaves a file's outermost objects where a caller asked for them. They are the caller's to
+/// keep; without that they stay as long as the app does.
+fn give_top_level(out: usize, loaded: Loaded) {
+    if out != 0 {
+        // SAFETY: a place of the caller's.
+        unsafe { *(out as *mut *mut c_void) = obuntu_abi_objc::dispatch::objc_autorelease(nsarray_from_vec(loaded.top_level_objects)) };
     }
-    std::ptr::null_mut()
 }
 
 extern "C" fn bundle_load_nib_appkit(
@@ -932,61 +608,22 @@ extern "C" fn bundle_load_nib_appkit(
     _: usize,
 ) -> *mut c_void {
     let name = extract_string(nib_name as *const c_void);
-    let owner_ptr = owner as *mut c_void;
-    let del_ptr = crate::app::get_app_delegate_raw() as *mut c_void;
-    if let Some(path) = find_nib_in_bundle(bundle, &name) {
-        if let Ok(bytes) = std::fs::read(&path) {
-            if let Some(archive) = parse_nib_archive(&bytes) {
-                let (tlo_vec, new_delegate) = if crate::storyboard::is_scene_nib_archive(&archive) {
-                    let loaded = crate::storyboard::instantiate_scene_nib_archive(
-                        &archive,
-                        owner_ptr,
-                        std::ptr::null_mut(),
-                        path.parent(),
-                        std::ptr::null_mut(),
-                    );
-                    (loaded.top_level_objects, std::ptr::null_mut())
-                } else {
-                    let loaded = instantiate_nib_archive(&archive, owner_ptr, del_ptr);
-                    (loaded.top_level_objects, loaded.delegate)
-                };
-                if tlo_out != 0 {
-                    init_foundation_classes();
-                    let arr = nsarray_from_vec(tlo_vec);
-                    unsafe {
-                        *(tlo_out as *mut *mut c_void) = arr;
-                    }
-                }
-                if !new_delegate.is_null() && del_ptr.is_null() {
-                    objc_msgSend(new_delegate, intern_sel("awakeFromNib"), 0, 0, 0, 0);
-                }
-                return 1usize as *mut c_void;
-            }
-        }
-    }
-    // Fallback: instantiate known app delegate classes if owner is non-null and no delegate yet
-    if !owner_ptr.is_null() && del_ptr.is_null() {
-        for cand in ["AppDelegate", "NSAppDelegate", "AppController", "SPTAppDelegate"] {
-            if let Ok(cs) = CString::new(cand) {
-                let cls = objc_getClass(cs.as_ptr());
-                if !cls.is_null() {
-                    let raw = objc_msgSend(cls as *mut c_void, intern_sel("alloc"), 0, 0, 0, 0);
-                    let del = if raw.is_null() {
-                        class_createInstance(cls, 0)
-                    } else {
-                        objc_msgSend(raw, intern_sel("init"), 0, 0, 0, 0)
-                    };
-                    if !del.is_null() {
-                        crate::app::set_app_delegate_raw(del as usize);
-                        objc_msgSend(owner_ptr, intern_sel("setDelegate:"), del as usize, 0, 0, 0);
-                        objc_msgSend(del, intern_sel("awakeFromNib"), 0, 0, 0, 0);
-                        break;
-                    }
-                }
-            }
-        }
-    }
+    let Some(loaded) = find_nib_in_bundle(bundle, &name).and_then(|p| load_nib_from_path(&p, owner as *mut c_void)) else { return std::ptr::null_mut() };
+    give_top_level(tlo_out, loaded);
     1usize as *mut c_void
+}
+/// The older way: it answers whether there was such a file.
+extern "C" fn bundle_load_nib_named(_: *mut c_void, _: *const c_char, name: usize, owner: usize, _: usize, _: usize) -> *mut c_void {
+    let bundles = objc_getClass(c"NSBundle".as_ptr()) as *mut c_void;
+    let class = object_getClass(owner as *const c_void);
+    let own = if owner == 0 { std::ptr::null_mut() } else { objc_msgSend(bundles, intern_sel("bundleForClass:"), class as usize, 0, 0, 0) };
+    let main = objc_msgSend(bundles, intern_sel("mainBundle"), 0, 0, 0, 0);
+    let file = [own, main].into_iter().filter(|b| !b.is_null()).find_map(|b| find_nib_in_bundle(b, &extract_string(name as *const c_void)));
+    usize::from(file.is_some_and(|f| load_nib_from_path(&f, owner as *mut c_void).is_some())) as *mut c_void
+}
+extern "C" fn bundle_load_nib_file(_: *mut c_void, _: *const c_char, path: usize, table: usize, _zone: usize, _: usize) -> *mut c_void {
+    let owner = objc_msgSend(table as *mut c_void, intern_sel("objectForKey:"), nsstring_from_str("NSOwner") as usize, 0, 0, 0);
+    usize::from(load_nib_from_path(Path::new(&extract_string(path as *const c_void)), owner).is_some()) as *mut c_void
 }
 
 /// Register `NSNib` and install AppKit's `-[NSBundle loadNibNamed:owner:topLevelObjects:]` override.
@@ -1014,5 +651,8 @@ pub fn register_nib_classes() {
             bundle_load_nib_appkit as *const c_void,
             std::ptr::null(),
         );
+        for (sel, f) in [("loadNibNamed:owner:", bundle_load_nib_named as *const c_void), ("loadNibFile:externalNameTable:withZone:", bundle_load_nib_file as *const c_void)] {
+            obuntu_abi_foundation::payload::override_class_method(bundle_cls, sel, f);
+        }
     }
 }

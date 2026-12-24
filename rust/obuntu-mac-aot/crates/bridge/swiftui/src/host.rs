@@ -40,6 +40,11 @@ struct Host {
     hovered: HashSet<(usize, usize)>,
     /// Whether the view tracks the pointer (made once it has hover areas).
     tracking: bool,
+    sizing_options: u64,
+    safe_area_regions: u64,
+    scene_bridging_options: u64,
+    last_ideal: (f64, f64),
+    last_min: (f64, f64),
 }
 
 thread_local! {
@@ -53,6 +58,9 @@ fn with_host<R>(view: usize, f: impl FnOnce(&mut Host) -> R) -> Option<R> {
 /// Marks a hosting view for re-evaluation and redraw.
 pub fn schedule_update(host: u64) {
     with_host(host as usize, |h| h.dirty = true);
+    if host >= 0x1000 {
+        objc_msgSend(host as usize as *mut c_void, intern_sel("setNeedsLayout:"), 1, 0, 0, 0);
+    }
     obuntu_bridge_appkit::views::mark_window_of_view_dirty(host as usize);
 }
 
@@ -77,6 +85,7 @@ fn base_class() -> usize {
             class_addMethod(cls, intern_sel(sel), imp as *const c_void, std::ptr::null());
         };
         add("drawRect:", host_draw_rect as *const () as usize);
+        add("layout", host_layout as *const () as usize);
         add("isFlipped", host_is_flipped as *const () as usize);
         add("intrinsicContentSize", host_size as *const () as usize);
         add("fittingSize", host_size as *const () as usize);
@@ -113,6 +122,27 @@ fn content_types() -> &'static Mutex<HashMap<usize, usize>> {
     M.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn hosting_descs() -> (usize, usize) {
+    *HOSTING_DESCS.get_or_init(|| {
+        let swiftui = obuntu_abi_swift::gtype::module_descriptor("SwiftUI");
+        let v = obuntu_abi_swift::gtype::class_descriptor(
+            swiftui,
+            "NSHostingView",
+            1,
+            &[],
+            instantiate_hosting,
+        ) as usize;
+        let c = obuntu_abi_swift::gtype::class_descriptor(
+            swiftui,
+            "NSHostingController",
+            1,
+            &[],
+            instantiate_hosting,
+        ) as usize;
+        (v, c)
+    })
+}
+
 fn class_for(controller: bool, content: usize) -> usize {
     let mut m = classes().lock().unwrap();
     if let Some(&c) = m.get(&(controller, content)) {
@@ -126,16 +156,34 @@ fn class_for(controller: bool, content: usize) -> usize {
     );
     let cname = CString::new(name).unwrap();
     let existing = objc_getClass(cname.as_ptr()) as usize;
-    let cls = if existing != 0 {
+    let objc_cls = if existing != 0 {
         existing
     } else {
         let c = objc_allocateClassPair(base as *const ObjcClass, cname.as_ptr(), 0);
         objc_registerClassPair(c);
         c as usize
     };
-    m.insert((controller, content), cls);
-    content_types().lock().unwrap().insert(cls, content);
-    cls
+    let (v_desc, c_desc) = hosting_descs();
+    let desc = if controller { c_desc } else { v_desc };
+    let arg_ptr = content as *const c_void;
+    let swift_meta = obuntu_abi_swift::generic_class::allocate(desc, &arg_ptr, 1, 0, 0);
+    unsafe {
+        // Point Darwin `TargetClassMetadata::Superclass` at the ObjC base class (`NSView` /
+        // `NSViewController` subclass) and record its instance size so Swift subclasses
+        // (like `InspectorPaneHostingController: NSHostingController<...>`) compute valid
+        // superclass bounds and ivar offsets in `libswiftCore.dylib`.
+        *((swift_meta + 0x08) as *mut usize) = base;
+        *((swift_meta + 0x30) as *mut u32) = 16;
+        let oc = objc_cls as *mut ObjcClass;
+        (*oc).raw_swift_cls = swift_meta;
+        (*oc).instance_size = (*oc).instance_size.max(16);
+    }
+    obuntu_abi_objc::macho_init::register_swift_class_alias(swift_meta, objc_cls);
+    m.insert((controller, content), swift_meta);
+    let mut ct = content_types().lock().unwrap();
+    ct.insert(swift_meta, content);
+    ct.insert(objc_cls, content);
+    swift_meta
 }
 
 /// The content type a hosting class (or a subclass of one) was made for.
@@ -166,19 +214,30 @@ fn ensure_view_state(view: usize) {
     store().lock().unwrap().views.entry(view).or_insert_with(|| ViewState::new(ViewKind::Plain, CGRect::new(0.0, 0.0, 0.0, 0.0)));
 }
 
+/// Creates a standalone `SwiftUI.NSHostingView` hosting `root` (used by `WindowGroup` scenes).
+pub fn make_hosting_view(root: Value) -> *mut c_void {
+    let view = class_createInstance(base_class() as *const ObjcClass, 0);
+    if !view.is_null() {
+        install_root(view as usize, root);
+    }
+    view
+}
+
 fn install_root(view: usize, root: Value) {
-    let size = {
+    let (size, min_sz) = {
         let mut ev = Evaluator::new(view as u64);
         let node = ev.eval(root.addr(), root.meta);
-        crate::layout::ideal_size(&node)
+        (crate::layout::ideal_size(&node), crate::layout::min_size(&node))
     };
+    let ideal = (size.0.ceil(), size.1.ceil());
+    let min_sz = (min_sz.0.ceil(), min_sz.1.ceil());
     ensure_view_state(view);
     {
         let mut st = store().lock().unwrap();
         if let Some(v) = st.views.get_mut(&view) {
             if v.frame.size.width < 1.0 && v.frame.size.height < 1.0 {
-                v.frame.size.width = size.0.ceil();
-                v.frame.size.height = size.1.ceil();
+                v.frame.size.width = ideal.0;
+                v.frame.size.height = ideal.1;
             }
         }
     }
@@ -198,12 +257,18 @@ fn install_root(view: usize, root: Value) {
                 focus: HashMap::new(),
                 hovered: HashSet::new(),
                 tracking: false,
+                sizing_options: 7,
+                safe_area_regions: 3,
+                scene_bridging_options: 0,
+                last_ideal: ideal,
+                last_min: min_sz,
             },
         )
     });
     if crate::trace() {
-        eprintln!("[swiftui] hosting view {view:#x}: ideal size {size:?}");
+        eprintln!("[swiftui] hosting view {view:#x}: ideal size {size:?} min size {min_sz:?}");
     }
+    objc_msgSend(view as *mut c_void, intern_sel("setNeedsLayout:"), 1, 0, 0, 0);
     obuntu_bridge_appkit::views::mark_window_of_view_dirty(view);
 }
 
@@ -252,11 +317,8 @@ extern "C" fn hv_root_set(f: &mut SwiftFrame) {
     let meta = host_root_ptr(view).map(|r| r.1);
     if let Some(meta) = meta {
         let v = Value::take_from(meta, f.arg(0) as usize);
-        with_host(view, |h| {
-            h.root = v;
-            h.dirty = true;
-        });
-        obuntu_bridge_appkit::views::mark_window_of_view_dirty(view);
+        with_host(view, |h| h.root = v);
+        schedule_update(view as u64);
     }
 }
 
@@ -301,6 +363,124 @@ extern "C" fn hc_init_instance(f: &mut SwiftFrame) {
     f.ret1(vc as u64);
 }
 
+fn controller_view(vc: usize) -> usize {
+    if vc < 0x1000 {
+        return 0;
+    }
+    objc_msgSend(vc as *mut c_void, intern_sel("view"), 0, 0, 0, 0) as usize
+}
+
+fn read_resilient_opt_u64(raw: u64) -> u64 {
+    if raw >= 0x1000 && raw < 0x0000_8000_0000_0000 && (raw & 7) == 0 {
+        unsafe { *(raw as *const u64) }
+    } else {
+        raw
+    }
+}
+
+extern "C" fn hv_get_sizing_options(f: &mut SwiftFrame) {
+    let view = f.self_ as usize;
+    let opts = with_host(view, |h| h.sizing_options).unwrap_or(0xf);
+    if f.indirect >= 0x1000 {
+        unsafe { *(f.indirect as *mut u64) = opts };
+    }
+    f.ret1(opts);
+}
+
+extern "C" fn hv_set_sizing_options(f: &mut SwiftFrame) {
+    let view = f.self_ as usize;
+    let opts = read_resilient_opt_u64(f.arg(0));
+    if crate::trace() {
+        eprintln!("[swiftui] hosting view {view:#x}: sizingOptions = {opts:#x}");
+    }
+    with_host(view, |h| h.sizing_options = opts);
+    schedule_update(view as u64);
+}
+
+extern "C" fn hv_get_safe_area_regions(f: &mut SwiftFrame) {
+    let view = f.self_ as usize;
+    let regions = with_host(view, |h| h.safe_area_regions).unwrap_or(0x7);
+    f.ret1(regions);
+}
+
+extern "C" fn hv_set_safe_area_regions(f: &mut SwiftFrame) {
+    let view = f.self_ as usize;
+    with_host(view, |h| h.safe_area_regions = f.arg(0));
+}
+
+extern "C" fn hc_get_sizing_options(f: &mut SwiftFrame) {
+    let view = controller_view(f.self_ as usize);
+    let opts = with_host(view, |h| h.sizing_options).unwrap_or(0xf);
+    if f.indirect >= 0x1000 {
+        unsafe { *(f.indirect as *mut u64) = opts };
+    }
+    f.ret1(opts);
+}
+
+extern "C" fn hc_set_sizing_options(f: &mut SwiftFrame) {
+    let opts = read_resilient_opt_u64(f.arg(0));
+    let view = controller_view(f.self_ as usize);
+    if crate::trace() {
+        eprintln!("[swiftui] hosting controller -> view {view:#x}: sizingOptions = {opts:#x}");
+    }
+    with_host(view, |h| h.sizing_options = opts);
+    if view != 0 {
+        schedule_update(view as u64);
+    }
+}
+
+extern "C" fn hc_get_safe_area_regions(f: &mut SwiftFrame) {
+    let view = controller_view(f.self_ as usize);
+    let regions = with_host(view, |h| h.safe_area_regions).unwrap_or(0x7);
+    f.ret1(regions);
+}
+
+extern "C" fn hc_set_safe_area_regions(f: &mut SwiftFrame) {
+    let regions = f.arg(0);
+    let view = controller_view(f.self_ as usize);
+    with_host(view, |h| h.safe_area_regions = regions);
+}
+
+extern "C" fn hc_set_scene_bridging_options(f: &mut SwiftFrame) {
+    let opts = read_resilient_opt_u64(f.arg(0));
+    let view = controller_view(f.self_ as usize);
+    with_host(view, |h| h.scene_bridging_options = opts);
+}
+
+extern "C" fn hc_root_get(f: &mut SwiftFrame) {
+    let view = controller_view(f.self_ as usize);
+    if let Some((ptr, meta)) = host_root_ptr(view) {
+        obuntu_abi_swift::metadata::value_copy(meta as *const c_void, f.indirect as *mut u8, ptr as *const u8);
+    }
+}
+
+extern "C" fn hc_root_set(f: &mut SwiftFrame) {
+    let view = controller_view(f.self_ as usize);
+    let meta = host_root_ptr(view).map(|r| r.1);
+    if let Some(meta) = meta {
+        let v = Value::take_from(meta, f.arg(0) as usize);
+        with_host(view, |h| h.root = v);
+        schedule_update(view as u64);
+    }
+}
+
+extern "C" fn hc_root_modify(f: &mut SwiftFrame) {
+    let view = controller_view(f.self_ as usize);
+    let ptr = host_root_ptr(view).map(|r| r.0).unwrap_or(0);
+    MODIFYING.with(|m| m.set(view));
+    f.ret2(hv_root_modify_resume as *const () as usize as u64, ptr as u64);
+}
+
+extern "C" fn hc_size_that_fits(f: &mut SwiftFrame) {
+    let prop_w = f64::from_bits(f.xmm[0]);
+    let prop_h = f64::from_bits(f.xmm[1]);
+    let view = controller_view(f.self_ as usize);
+    let (iw, ih) = fitting_size(view).unwrap_or((0.0, 0.0));
+    let w = if prop_w.is_finite() && prop_w > 0.0 && prop_w < 1e10 { iw.min(prop_w) } else { iw };
+    let h = if prop_h.is_finite() && prop_h > 0.0 && prop_h < 1e10 { ih.min(prop_h) } else { ih };
+    f.ret_f64(&[w.ceil(), h.ceil()]);
+}
+
 // --- Drawing and events ---
 
 extern "C" fn host_is_flipped(_v: *mut c_void, _s: *const c_char) -> usize {
@@ -311,16 +491,78 @@ fn view_size(view: usize) -> (f64, f64) {
     store().lock().ok().and_then(|s| s.views.get(&view).map(|v| (v.frame.size.width, v.frame.size.height))).unwrap_or((0.0, 0.0))
 }
 
+extern "C" fn host_layout(view: *mut c_void, _sel: *const c_char) {
+    update_inner(view as usize, true);
+}
+
 /// Evaluates and lays out a hosting view if its state or size changed.
 fn update(view: usize) {
-    let size = view_size(view);
+    update_inner(view, false);
+}
+
+fn update_inner(view: usize, allow_resize: bool) {
+    let mut size = view_size(view);
     let needs = with_host(view, |h| h.dirty || h.size != size).unwrap_or(false);
     if !needs {
         return;
     }
     let Some((ptr, meta)) = host_root_ptr(view) else { return };
-    let mut ev = Evaluator::new(view as u64);
-    let node = ev.eval(ptr, meta);
+    let mut ev = Evaluator::with_size(view as u64, size);
+    let mut node = ev.eval(ptr, meta);
+    let ideal = {
+        let s = crate::layout::ideal_size(&node);
+        (s.0.ceil(), s.1.ceil())
+    };
+    let min_sz = {
+        let s = crate::layout::min_size(&node);
+        (s.0.ceil(), s.1.ceil())
+    };
+    let sizing_change = with_host(view, |h| {
+        let opts = h.sizing_options;
+        let ideal_changed = (ideal.0 - h.last_ideal.0).abs() > 0.5 || (ideal.1 - h.last_ideal.1).abs() > 0.5;
+        let min_changed = (min_sz.0 - h.last_min.0).abs() > 0.5 || (min_sz.1 - h.last_min.1).abs() > 0.5;
+        h.last_ideal = ideal;
+        h.last_min = min_sz;
+        (opts, ideal_changed, min_changed)
+    });
+    if let Some((opts, ideal_changed, _min_changed)) = sizing_change {
+        if ideal_changed && (opts & 2) != 0 {
+            objc_msgSend(view as *mut c_void, intern_sel("invalidateIntrinsicContentSize"), 0, 0, 0, 0);
+        }
+        if allow_resize && (opts & (1 | 8)) != 0 {
+            let win = objc_msgSend(view as *mut c_void, intern_sel("window"), 0, 0, 0, 0);
+            if !win.is_null() && objc_msgSend(win, intern_sel("contentView"), 0, 0, 0, 0) as usize == view {
+                let target = if (opts & 8) != 0 && ideal.0 >= 1.0 && ideal.1 >= 1.0 {
+                    (ideal.0.min(1920.0), ideal.1.min(1080.0))
+                } else if (opts & 1) != 0 {
+                    (min_sz.0.min(1920.0).max(size.0), min_sz.1.min(1080.0).max(size.1))
+                } else {
+                    size
+                };
+                if (target.0 - size.0).abs() > 0.5 || (target.1 - size.1).abs() > 0.5 {
+                    if crate::trace() {
+                        eprintln!(
+                            "[swiftui] hosting view {view:#x}: resizing window {win:?} from {size:?} to {target:?} (opts={opts:#x}, ideal={ideal:?}, min={min_sz:?})"
+                        );
+                    }
+                    let sel = intern_sel("setContentSize:");
+                    let imp = obuntu_abi_objc::runtime::class_getMethodImplementation(
+                        obuntu_abi_objc::runtime::object_getClass(win as *const c_void),
+                        sel,
+                    ) as usize;
+                    if imp != 0 {
+                        obuntu_abi_darwin::guest_call::call_c_fp(imp, &[win as u64, sel as u64], &[target.0, target.1]);
+                        let new_size = view_size(view);
+                        if (new_size.0 - size.0).abs() > 0.5 || (new_size.1 - size.1).abs() > 0.5 {
+                            size = new_size;
+                            ev = Evaluator::with_size(view as u64, size);
+                            node = ev.eval(ptr, meta);
+                        }
+                    }
+                }
+            }
+        }
+    }
     let items = layout(&node, size.0, size.1);
     // Views that are gone are forgotten, so that they start afresh when they come back.
     let mut before = with_host(view, |h| std::mem::take(&mut h.watched)).unwrap_or_default();
@@ -342,11 +584,20 @@ fn update(view: usize) {
         fresh
     })
     .unwrap_or_default();
+    objc_msgSend(view as *mut c_void, intern_sel("setNeedsLayout:"), 0, 0, 0, 0);
     sync_subviews(view);
     for c in appear {
+        if crate::trace() {
+            eprintln!("[swiftui] appear {view:#x}: fn={:#x} ctx={:#x}", c.func, c.ctx);
+        }
         c.call0();
     }
-    changes.into_iter().for_each(|call| call());
+    for (i, call) in changes.into_iter().enumerate() {
+        if crate::trace() {
+            eprintln!("[swiftui] change {view:#x}: #{i}");
+        }
+        call();
+    }
 }
 
 /// Places app `NSView`s and native text fields where layout put them.
@@ -719,28 +970,36 @@ crate::swift_fns! {
     "_$s7SwiftUI13NSHostingViewC04rootD0xvgTj" => obuntu_sui_hv_root_get: hv_root_get,
     "_$s7SwiftUI13NSHostingViewC04rootD0xvsTj" => obuntu_sui_hv_root_set: hv_root_set,
     "_$s7SwiftUI13NSHostingViewC04rootD0xvMTj" => obuntu_sui_hv_root_modify: hv_root_modify,
+    "_$s7SwiftUI13NSHostingViewC13sizingOptionsAA0c6SizingF0VvgTj" => obuntu_sui_hv_get_sizing: hv_get_sizing_options,
+    "_$s7SwiftUI13NSHostingViewC13sizingOptionsAA0c6SizingF0VvsTj" => obuntu_sui_hv_set_sizing: hv_set_sizing_options,
+    "_$s7SwiftUI13NSHostingViewC15safeAreaRegionsAA04SafefG0VvgTj" => obuntu_sui_hv_get_sar: hv_get_safe_area_regions,
+    "_$s7SwiftUI13NSHostingViewC15safeAreaRegionsAA04SafefG0VvsTj" => obuntu_sui_hv_set_sar: hv_set_safe_area_regions,
     "_$s7SwiftUI19NSHostingControllerC8rootViewACyxGx_tcfC" => obuntu_sui_hc_init_alloc: hc_init_alloc,
     "_$s7SwiftUI19NSHostingControllerC8rootViewACyxGx_tcfc" => obuntu_sui_hc_init_instance: hc_init_instance,
     "_$s7SwiftUI19NSHostingControllerC5coder8rootViewACyxGSgSo7NSCoderC_xtcfC" => obuntu_sui_hc_init_coder_alloc: hv_init_coder,
     "_$s7SwiftUI19NSHostingControllerC5coder8rootViewACyxGSgSo7NSCoderC_xtcfc" => obuntu_sui_hc_init_coder: hv_init_coder,
+    "_$s7SwiftUI19NSHostingControllerC8rootViewxvgTj" => obuntu_sui_hc_root_get: hc_root_get,
+    "_$s7SwiftUI19NSHostingControllerC8rootViewxvsTj" => obuntu_sui_hc_root_set: hc_root_set,
+    "_$s7SwiftUI19NSHostingControllerC8rootViewxvMTj" => obuntu_sui_hc_root_modify: hc_root_modify,
+    "_$s7SwiftUI19NSHostingControllerC13sizingOptionsAA0c6SizingF0VvgTj" => obuntu_sui_hc_get_sizing: hc_get_sizing_options,
+    "_$s7SwiftUI19NSHostingControllerC13sizingOptionsAA0c6SizingF0VvsTj" => obuntu_sui_hc_set_sizing: hc_set_sizing_options,
+    "_$s7SwiftUI19NSHostingControllerC15safeAreaRegionsAA04SafefG0VvgTj" => obuntu_sui_hc_get_safe_area: hc_get_safe_area_regions,
+    "_$s7SwiftUI19NSHostingControllerC15safeAreaRegionsAA04SafefG0VvsTj" => obuntu_sui_hc_set_safe_area: hc_set_safe_area_regions,
+    "_$s7SwiftUI19NSHostingControllerC20sceneBridgingOptionsAA0c5ScenefG0VvsTj" => obuntu_sui_hc_set_bridging: hc_set_scene_bridging_options,
+    "_$s7SwiftUI19NSHostingControllerC12sizeThatFits2inSo6CGSizeVAG_tFTj" => obuntu_sui_hc_size_that_fits: hc_size_that_fits,
 }
 
 fn instantiate_hosting(desc: *const c_void, args: &[usize]) -> *const c_void {
     let controller = HOSTING_DESCS.get().map(|d| d.1 == desc as usize).unwrap_or(false);
-    class_for(controller, args[0]) as *const c_void
+    let content = args.first().copied().unwrap_or(0);
+    class_for(controller, content) as *const c_void
 }
 
 static HOSTING_DESCS: OnceLock<(usize, usize)> = OnceLock::new();
 
 pub fn register(syms: &mut HashMap<&'static str, usize>) {
     register_swift_fns(syms);
-    let &(view_desc, controller_desc) = HOSTING_DESCS.get_or_init(|| {
-        let v = obuntu_abi_swift::metadata::alloc_nominal_descriptor(0x50, "NSHostingView") as usize;
-        let c = obuntu_abi_swift::metadata::alloc_nominal_descriptor(0x50, "NSHostingController") as usize;
-        obuntu_abi_swift::metadata::register_host_generic_type(v as *const c_void, 1, instantiate_hosting);
-        obuntu_abi_swift::metadata::register_host_generic_type(c as *const c_void, 1, instantiate_hosting);
-        (v, c)
-    });
+    let (view_desc, controller_desc) = hosting_descs();
     syms.insert("_$s7SwiftUI13NSHostingViewCMn", view_desc);
     syms.insert("_$s7SwiftUI19NSHostingControllerCMn", controller_desc);
     syms.insert("_$s7SwiftUI13NSHostingViewCMa", ma_hosting_view as *const () as usize);

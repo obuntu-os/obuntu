@@ -1,5 +1,6 @@
 //! Tests that draw through the Metal API on the real GPU and check the pixels.
 
+use crate::objc_own::sent::*;
 use crate::{default_metal_device, latest_presented_frame, objc_metal};
 use obuntu_abi_foundation::strings::nsstring_from_str;
 use obuntu_abi_objc::dispatch::set_msg_fp_and_rect;
@@ -239,7 +240,7 @@ fn dispatch_threads_stops_at_the_grid() {
     let buf = c.buffer(&[0; 8]);
     send(c.enc, "setBuffer:offset:atIndex:", [buf as usize, 0, 0, 0]);
     let (grid, per) = ([6usize, 1, 1], [4usize, 1, 1]);
-    send(c.enc, "dispatchThreads:threadsPerThreadgroup:", [grid.as_ptr() as usize, per.as_ptr() as usize, 0, 0]);
+    dispatch(c.enc, "dispatchThreads:threadsPerThreadgroup:", grid, per);
     c.run();
     assert_eq!(words(buf, 8), [2401, 2402, 2403, 2404, 2411, 2412, 0, 0]);
 }
@@ -252,11 +253,7 @@ fn dispatch_reads_group_count_from_buffer() {
     let (buf, args) = (c.buffer(&[0; 8]), c.buffer(&[9, 3, 1, 1]));
     send(c.enc, "setBuffer:offset:atIndex:", [buf as usize, 0, 0, 0]);
     let per = [2usize, 1, 1];
-    send(
-        c.enc,
-        "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:",
-        [args as usize, 4, per.as_ptr() as usize, 0],
-    );
+    dispatch_indirect(c.enc, args, 4, per);
     c.run();
     assert_eq!(words(buf, 8), [3201, 3202, 3211, 3212, 3221, 3222, 0, 0]);
 }
@@ -271,10 +268,31 @@ fn dispatches_run_in_order() {
     send(c.enc, "setBuffer:offset:atIndex:", [buf as usize, 0, 0, 0]);
     let (groups, per) = ([N / 64, 1, 1], [64usize, 1, 1]);
     for _ in 0..10 {
-        send(c.enc, "dispatchThreadgroups:threadsPerThreadgroup:", [groups.as_ptr() as usize, per.as_ptr() as usize, 0, 0]);
+        dispatch(c.enc, "dispatchThreadgroups:threadsPerThreadgroup:", groups, per);
     }
     c.run();
     assert!(words(buf, N).iter().all(|&v| v == 1023));
+}
+
+/// A buffer may be bound from any whole word on, and all of it from there is the shader's.
+#[test]
+fn kernels_write_to_buffers_bound_from_any_word() {
+    let align = default_metal_device().vulkan.as_ref().map_or(1, |v| v.info.storage_buffer_alignment);
+    assert!(align.is_power_of_two() && align <= 256, "{align} is no alignment");
+    let s = Scene::new(KERNELS);
+    for skip in [1, 4, 7] {
+        let c = Compute::new(&s, "twice_plus_one");
+        const N: usize = 40_960;
+        let buf = c.buffer(&[0; N + 8]);
+        send(c.enc, "setBuffer:offset:atIndex:", [buf as usize, skip * 4, 0, 0]);
+        for _ in 0..5 {
+            dispatch(c.enc, "dispatchThreadgroups:threadsPerThreadgroup:", [N / 64, 1, 1], [64usize, 1, 1]);
+        }
+        c.run();
+        let got = words(buf, N + 8);
+        assert!(got[..skip].iter().chain(&got[skip + N..]).all(|&v| v == 0), "wrote outside of its part, from {skip}");
+        assert!(got[skip..skip + N].iter().all(|&v| v == 31), "from word {skip}");
+    }
 }
 
 /// Draws whose counts come from a buffer, and a direct draw of no instances.
@@ -336,7 +354,7 @@ fn run_kernel(source: &str, input: &[u32], n: usize) -> Vec<u32> {
     send(c.enc, "setBuffer:offset:atIndex:", [input as usize, 0, 1, 0]);
     send(c.enc, "setBuffer:offset:atIndex:", [out as usize, 0, 2, 0]);
     let one = [1usize, 1, 1];
-    send(c.enc, "dispatchThreadgroups:threadsPerThreadgroup:", [one.as_ptr() as usize, one.as_ptr() as usize, 0, 0]);
+    dispatch(c.enc, "dispatchThreadgroups:threadsPerThreadgroup:", one, one);
     c.run();
     words(out, n)
 }
@@ -415,6 +433,34 @@ fn control_flow_runs_as_written() {
     assert_eq!(out, [1 + 9 + 1000 + 10000, 12, 4, 11, 2, 1]);
 }
 
+/// As shaders put through SPIRV-Cross are written: helpers with attributes, and `fast::`.
+#[test]
+fn helpers_with_attributes_and_fast_functions_run() {
+    let out = run_kernel(
+        r#"
+        #pragma clang diagnostic ignored "-Wmissing-prototypes"
+        #include <metal_stdlib>
+        #include <simd/simd.h>
+        using namespace metal;
+        static inline __attribute__((always_inline))
+        float qdot(thread const float2& a, thread const float2& b)
+        {
+            return (a.x * b.x) + (a.y * b.y);
+        }
+        kernel void k(device uint* v [[buffer(1)]], device uint* o [[buffer(2)]]) {
+          float2 p = float2(float(v[0]), float(v[1]));
+          float2 q = float2(2.0, 1.0);
+          o[0] = uint(qdot(p, q));
+          o[1] = uint(fast::min(p.x, p.y) + precise::max(p.x, p.y));
+          o[2] = uint(length(fast::normalize(p)) * 10.0 + 0.5);
+        }
+        "#,
+        &[3, 4],
+        3,
+    );
+    assert_eq!(out, [10, 7, 10]);
+}
+
 /// Structures are laid out as Metal lays them out: one-byte `bool`, 16-byte `float3`, 12-byte
 /// `packed_float3`, and 8- and 16-bit scalars, read and written in place.
 #[test]
@@ -491,4 +537,161 @@ fn small_types_are_stored_at_their_own_size() {
     assert_eq!(out[1], 1 | 9 << 16);
     assert_eq!(out[2..6], [f(3.0), f(5.0), f(3.0), 77]);
     assert_eq!(out[7..12], [2 | 9 << 16, f(4.0), f(5.0), f(3.0), 77]);
+}
+
+/// The GPU reads and writes the app's own memory, which is given back with the last use.
+#[test]
+fn a_buffer_can_be_the_apps_own_memory() {
+    use crate::host_memory::PAGE;
+    let s = Scene::new("#include <metal_stdlib>\nusing namespace metal;\nkernel void k(device uint* m [[buffer(1)]]) { m[1] = m[0] * 2; }");
+    let c = Compute::new(&s, "k");
+    let layout = std::alloc::Layout::from_size_align(PAGE * 2, PAGE).unwrap();
+    let at = unsafe { std::alloc::alloc_zeroed(layout) } as *mut u32;
+    let given_back = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let told = given_back.clone();
+    let block = obuntu_abi_objc::blocks::host_block(2, move |a| told.lock().unwrap().push((a[0] as usize, a[1] as usize)));
+    let make = |at: usize, length: usize| send(s.dev, "newBufferWithBytesNoCopy:length:options:deallocator:", [at, length, 0, block as usize]);
+    assert!(make(at as usize + 4, PAGE).is_null(), "not on a page");
+    let buffer = make(at as usize, PAGE * 2);
+    assert!(!buffer.is_null());
+    assert_eq!(send(buffer, "contents", [0; 4]) as usize, at as usize);
+    assert_eq!(send(buffer, "length", [0; 4]) as usize, PAGE * 2);
+    // Written after the buffer was made, so a copy would not have it.
+    unsafe { at.write_volatile(21) };
+    send(c.enc, "setBuffer:offset:atIndex:", [buffer as usize, 0, 1, 0]);
+    let one = [1usize, 1, 1];
+    dispatch(c.enc, "dispatchThreadgroups:threadsPerThreadgroup:", one, one);
+    c.run();
+    assert_eq!(unsafe { at.add(1).read_volatile() }, 42);
+    assert!(given_back.lock().unwrap().is_empty());
+    obuntu_abi_objc::dispatch::objc_release(buffer);
+    // The commands that used it may be let go on another thread.
+    let done = (0..200).any(|_| !given_back.lock().unwrap().is_empty() || {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        false
+    });
+    assert_eq!((done, given_back.lock().unwrap().as_slice()), (true, &[(at as usize, PAGE * 2)][..]));
+    unsafe { std::alloc::dealloc(at as *mut u8, layout) };
+}
+
+/// Files work too, whether they may be written to or not, and the app sees its own memory.
+#[test]
+fn a_buffer_can_be_a_file() {
+    use crate::host_memory::PAGE;
+    use std::os::fd::AsRawFd;
+    extern "C" {
+        fn mmap(at: *mut std::ffi::c_void, length: usize, rights: i32, how: i32, file: i32, from: i64) -> *mut std::ffi::c_void;
+        fn memfd_create(name: *const std::ffi::c_char, flags: u32) -> i32;
+    }
+    let s = Scene::new("#include <metal_stdlib>\nusing namespace metal;\nkernel void k(device const uint* m [[buffer(1)]], device uint* o [[buffer(2)]]) { o[0] = m[1]; }");
+    let path = std::env::temp_dir().join(format!("obuntu-lent-{}", std::process::id()));
+    std::fs::write(&path, [7u32, 9].iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+    let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+    let shared = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(memfd_create(c"lent".as_ptr(), 0)) };
+    std::io::Write::write_all(&mut &shared, &std::fs::read(&path).unwrap()).unwrap();
+    shared.set_len(PAGE as u64).unwrap();
+    // Read only and private, writable and private, read only and shared; memory shared with others;
+    // and what no GPU can hold on to.
+    for (file, rights, how) in [(&file, 1, 2), (&file, 3, 2), (&file, 1, 1), (&shared, 3, 1), (&file, 3, 1)] {
+        let at = unsafe { mmap(std::ptr::null_mut(), PAGE, rights, how, file.as_raw_fd(), 0) };
+        let buffer = send(s.dev, "newBufferWithBytesNoCopy:length:options:deallocator:", [at as usize, 8, 0, 0]);
+        if (rights, how) == (3, 1) && !std::ptr::eq(file, &shared) {
+            assert!(buffer.is_null());
+            continue;
+        }
+        assert!(!buffer.is_null(), "rights {rights}, {how}");
+        assert_eq!(send(buffer, "contents", [0; 4]) as usize, at as usize);
+        for _ in 0..2 {
+            let c = Compute::new(&s, "k");
+            let out = c.buffer(&[0; 4]);
+            send(c.enc, "setBuffer:offset:atIndex:", [buffer as usize, 0, 1, 0]);
+            send(c.enc, "setBuffer:offset:atIndex:", [out as usize, 0, 2, 0]);
+            let one = [1usize, 1, 1];
+            dispatch(c.enc, "dispatchThreadgroups:threadsPerThreadgroup:", one, one);
+            c.run();
+            assert_eq!(words(out, 1), [9], "rights {rights}, {how}");
+        }
+    }
+    std::fs::remove_file(&path).unwrap();
+}
+
+/// A triangle that fills the whole picture, with its depth given, drawn as `how` says.
+fn whole(z: &str, how: impl FnOnce(Obj)) -> Vec<u8> {
+    let s = Scene::new(&format!(
+        r#"
+        #include <metal_stdlib>
+        using namespace metal;
+        struct Out {{ float4 position [[position]]; }};
+        constant float2 corners[3] = {{ float2(-0.9, 0.9), float2(-0.9, -0.9), float2(0.9, 0.9) }};
+        vertex Out vs(uint vid [[vertex_id]]) {{
+            Out out;
+            out.position = float4(corners[vid], {z}, 1.0);
+            return out;
+        }}
+        fragment float4 fs(Out in [[stage_in]]) {{ return float4(1.0); }}
+        "#
+    ));
+    let pso = s.pipeline("vs", "fs", 15, 0);
+    s.render(std::ptr::null_mut(), |enc| {
+        set(enc, "setRenderPipelineState:", pso as usize);
+        how(enc);
+        send(enc, "drawPrimitives:vertexStart:vertexCount:", [3, 0, 3, 0]);
+    })
+}
+#[test]
+fn triangles_are_drawn_as_their_edges_when_asked() {
+    if default_metal_device().vulkan.is_none() {
+        return;
+    }
+    let lit = |px: &[u8]| px.chunks_exact(4).filter(|p| p[0] > 200).count();
+    let (full, lines) = (whole("0.0", |_| ()), whole("0.0", |e| set(e, "setTriangleFillMode:", 1)));
+    assert_eq!((pixel(&full, 15, 15), pixel(&lines, 15, 15)), ([255; 3], [0; 3]));
+    assert!(lit(&lines) > SIZE && lit(&lines) < lit(&full) / 3, "{} of {}", lit(&lines), lit(&full));
+}
+#[test]
+fn what_is_too_deep_is_left_out_or_kept_at_the_end() {
+    if default_metal_device().vulkan.is_none() {
+        return;
+    }
+    let (clipped, kept) = (whole("2.0", |_| ()), whole("2.0", |e| set(e, "setDepthClipMode:", 1)));
+    assert_eq!((pixel(&clipped, 15, 15), pixel(&kept, 15, 15)), ([0; 3], [255; 3]));
+}
+#[test]
+fn commands_wait_for_an_event_and_those_behind_them_too() {
+    let dev = objc_metal::objc_system_default_metal_device();
+    let (queue, other) = (send(dev, "newCommandQueue", [0; 4]), send(dev, "newCommandQueue", [0; 4]));
+    let event = send(dev, "newSharedEvent", [0; 4]);
+    let new = |q: Obj| send(q, "commandBuffer", [0; 4]);
+    let state = |c: Obj| send(c, "status", [0; 4]) as usize;
+    let (first, second, third) = (new(queue), new(queue), new(other));
+    // It says 1, and then waits for the 2 that another queue says after it heard the 1.
+    send(first, "encodeSignalEvent:value:", [event as usize, 1, 0, 0]);
+    send(first, "encodeWaitForEvent:value:", [event as usize, 2, 0, 0]);
+    send(first, "encodeSignalEvent:value:", [event as usize, 3, 0, 0]);
+    set(first, "commit", 0);
+    set(second, "commit", 0);
+    assert_eq!((state(first), state(second), send(event, "signaledValue", [0; 4]) as usize), (2, 2, 1));
+    let waits = first as usize;
+    let done = std::thread::spawn(move || send(waits as Obj, "waitUntilCompleted", [0; 4]) as usize);
+    send(third, "encodeWaitForEvent:value:", [event as usize, 1, 0, 0]);
+    send(third, "encodeSignalEvent:value:", [event as usize, 2, 0, 0]);
+    set(third, "commit", 0);
+    done.join().unwrap();
+    assert_eq!((state(first), state(second), state(third), send(event, "signaledValue", [0; 4]) as usize), (4, 4, 4, 3));
+}
+#[test]
+fn a_heap_gives_what_there_is_room_for() {
+    let dev = objc_metal::objc_system_default_metal_device();
+    let d = new("MTLHeapDescriptor");
+    assert!(send(dev, "newHeapWithDescriptor:", [d as usize, 0, 0, 0]).is_null());
+    set(d, "setSize:", 200_000);
+    let heap = send(dev, "newHeapWithDescriptor:", [d as usize, 0, 0, 0]);
+    let get = |k: &str| send(heap, k, [0; 4]) as usize;
+    let buffer = |n: usize| send(heap, "newBufferWithLength:options:", [n, 0, 0, 0]);
+    let (a, b) = (buffer(100_000), buffer(1000));
+    assert_eq!((send(a, "length", [0; 4]) as usize, send(a, "heap", [0; 4]), get("usedSize")), (100_000, heap, 3 * 65_536));
+    assert!(!b.is_null() && buffer(1000).is_null());
+    obuntu_abi_objc::dispatch::objc_release(b);
+    assert_eq!((get("usedSize"), send(heap, "maxAvailableSizeWithAlignment:", [256, 0, 0, 0]) as usize), (2 * 65_536, 65_536));
+    obuntu_abi_objc::dispatch::objc_release(a);
 }

@@ -1,5 +1,6 @@
 //! AppKit `NSApplication` singleton, main Wayland runloop, delegate notifications, and `NSApplicationMain`.
 
+use obuntu_abi_darwin::runloop;
 use crate::state::{extract_string, post_notification_and_delegate, release_objc, retain_objc, store};
 use crate::window::{attach_and_present_wayland, pump_all_windows, save_window_screenshot, windows};
 use obuntu_abi_foundation::collections::nsarray_from_vec;
@@ -16,15 +17,14 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// `NSApplicationOcclusionStateVisible` (`1 << 13` = `8192`).
-pub const NS_APPLICATION_OCCLUSION_STATE_VISIBLE: usize = 1 << 13;
+/// `NSApplicationOcclusionStateVisible`, with a bit that is set beside it.
+pub const NS_APPLICATION_OCCLUSION_STATE_VISIBLE: usize = 1 << 1 | 1 << 13;
 
 /// Exported global `NSApp` symbol (`_NSApp`).
 pub static NS_APP: AtomicUsize = AtomicUsize::new(0);
 
-static APP_DELEGATE: AtomicUsize = AtomicUsize::new(0);
+pub(crate) static APP_DELEGATE: AtomicUsize = AtomicUsize::new(0);
 static APP_MAIN_MENU: AtomicUsize = AtomicUsize::new(0);
-static APP_APPEARANCE: AtomicUsize = AtomicUsize::new(0);
 static APP_TOUCH_BAR: AtomicUsize = AtomicUsize::new(0);
 static APP_DOCK_TILE: AtomicUsize = AtomicUsize::new(0);
 static APP_ACTIVATION_POLICY: AtomicIsize = AtomicIsize::new(0);
@@ -42,6 +42,7 @@ fn dock_tile_state() -> &'static Mutex<DockTileState> {
 
 extern "C" fn dock_tile_set_badge(_: *mut c_void, _: *const c_char, label: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let s = extract_string(label as *const c_void);
+    crate::effects::mark_icon(&s);
     dock_tile_state().lock().unwrap().badge_label = s;
     std::ptr::null_mut()
 }
@@ -61,7 +62,9 @@ extern "C" fn dock_tile_content_view(_: *mut c_void, _: *const c_char, _: usize,
 }
 
 extern "C" fn dock_tile_set_content_view(_: *mut c_void, _: *const c_char, view: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    dock_tile_state().lock().unwrap().content_view = view;
+    retain_objc(view);
+    let old = std::mem::replace(&mut dock_tile_state().lock().unwrap().content_view, view);
+    release_objc(old);
     std::ptr::null_mut()
 }
 static APP_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -70,7 +73,7 @@ static APP_RUNNING: AtomicBool = AtomicBool::new(false);
 pub fn is_running() -> bool {
     APP_RUNNING.load(Ordering::Acquire)
 }
-static APP_ACTIVE: AtomicBool = AtomicBool::new(false);
+pub(crate) static APP_ACTIVE: AtomicBool = AtomicBool::new(false);
 static APP_FINISHED_LAUNCHING: AtomicBool = AtomicBool::new(false);
 
 /// Retrieve or lazily instantiate the process-wide `NSApplication` (or subclass) singleton.
@@ -84,6 +87,10 @@ pub fn shared_application_for_class(requested_cls: *const ObjcClass) -> *mut c_v
     if cls.is_null() {
         return std::ptr::null_mut();
     }
+    // What goes on in all of an app's modes does so while a panel or the mouse has it, too.
+    for mode in [crate::appkit_ext::MODAL_MODE, crate::appkit_ext::TRACKING_MODE] {
+        runloop::cf_runloop_add_common_mode(runloop::cf_runloop_get_main(), obuntu_abi_foundation::support::text(mode));
+    }
     let inst = class_createInstance(cls, 0);
     if inst.is_null() && !ns_app_cls.is_null() && cls != ns_app_cls {
         let fallback = class_createInstance(ns_app_cls, 0);
@@ -95,7 +102,13 @@ pub fn shared_application_for_class(requested_cls: *const ObjcClass) -> *mut c_v
     }
     let addr = inst as usize;
     match NS_APP.compare_exchange(0, addr, Ordering::AcqRel, Ordering::Acquire) {
-        Ok(_) => inst,
+        // Its own `init` may ask for the shared one, which it is by now.
+        Ok(_) => {
+            if class_respondsToSelector(cls, intern_sel("init")) {
+                objc_msgSend(inst, intern_sel("init"), 0, 0, 0, 0);
+            }
+            inst
+        }
         Err(prev) => prev as *mut c_void,
     }
 }
@@ -109,6 +122,14 @@ extern "C" fn app_shared(cls: *mut c_void, _: *const c_char, _: usize, _: usize,
     shared_application_for_class(cls as *const ObjcClass)
 }
 
+/// The app object, if there is one: a part of an app without windows has none, and does not get
+/// one by being asked about.
+pub(crate) fn application_if_any() -> *mut c_void {
+    NS_APP.load(Ordering::Acquire) as *mut c_void
+}
+pub(crate) fn set_policy(policy: isize) {
+    APP_ACTIVATION_POLICY.store(policy, Ordering::Release);
+}
 extern "C" fn app_set_policy(_: *mut c_void, _: *const c_char, policy: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     APP_ACTIVATION_POLICY.store(policy as isize, Ordering::Release);
     1usize as *mut c_void
@@ -125,10 +146,6 @@ extern "C" fn app_set_delegate(_: *mut c_void, _: *const c_char, del: usize, _: 
 
 extern "C" fn app_delegate(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     APP_DELEGATE.load(Ordering::Acquire) as *mut c_void
-}
-
-pub(crate) fn set_app_delegate_raw(del: usize) {
-    APP_DELEGATE.store(del, Ordering::Release);
 }
 
 pub(crate) fn get_app_delegate_raw() -> usize {
@@ -230,29 +247,9 @@ extern "C" fn app_unregister_search_handler(_: *mut c_void, _: *const c_char, ha
     std::ptr::null_mut()
 }
 
-extern "C" fn app_activate(app: *mut c_void, _: *const c_char, _flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let was_active = APP_ACTIVE.swap(true, Ordering::AcqRel);
-    if !was_active {
-        let del = APP_DELEGATE.load(Ordering::Acquire) as *mut c_void;
-        post_notification_and_delegate(
-            "NSApplicationWillBecomeActiveNotification",
-            app,
-            del,
-            "applicationWillBecomeActive:",
-        );
-        post_notification_and_delegate(
-            "NSApplicationDidBecomeActiveNotification",
-            app,
-            del,
-            "applicationDidBecomeActive:",
-        );
-        post_notification_and_delegate(
-            "NSApplicationDidChangeOcclusionStateNotification",
-            app,
-            del,
-            "applicationDidChangeOcclusionState:",
-        );
-    }
+extern "C" fn app_activate(_: *mut c_void, _: *const c_char, _flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    crate::focus::become_active();
+    crate::focus::hopes_for_keys();
     std::ptr::null_mut()
 }
 
@@ -277,6 +274,7 @@ extern "C" fn app_finish_launching(app: *mut c_void, _: *const c_char, _: usize,
         del,
         "applicationDidFinishLaunching:",
     );
+    open_untitled_document_if_needed(app, del);
     post_notification_and_delegate(
         "NSApplicationWillBecomeActiveNotification",
         app,
@@ -298,6 +296,54 @@ extern "C" fn app_finish_launching(app: *mut c_void, _: *const c_char, _: usize,
     std::ptr::null_mut()
 }
 
+fn open_untitled_document_if_needed(app: *mut c_void, del: *mut c_void) {
+    let has_visible_window = windows().lock().unwrap().values().any(|w| w.visible && !w.closed);
+    let has_doc_types = crate::constants::has_editor_document_types();
+    trace_app(format_args!("open_untitled: has_visible={has_visible_window} has_doc_types={has_doc_types}"));
+    if has_visible_window || !has_doc_types {
+        return;
+    }
+    let should_open = if !del.is_null() {
+        let sel = intern_sel("applicationShouldOpenUntitledFile:");
+        let resp = objc_msgSend(del, intern_sel("respondsToSelector:"), sel as usize, 0, 0, 0) as usize;
+        if (resp & 1) != 0 {
+            (objc_msgSend(del, sel, app as usize, 0, 0, 0) as usize & 1) != 0
+        } else {
+            true
+        }
+    } else {
+        true
+    };
+    trace_app(format_args!("open_untitled: should_open={should_open}"));
+    if !should_open {
+        return;
+    }
+    if !del.is_null() {
+        let sel = intern_sel("applicationOpenUntitledFile:");
+        let resp = objc_msgSend(del, intern_sel("respondsToSelector:"), sel as usize, 0, 0, 0) as usize;
+        if (resp & 1) != 0 {
+            let handled = (objc_msgSend(del, sel, app as usize, 0, 0, 0) as usize & 1) != 0;
+            trace_app(format_args!("open_untitled: delegate handled={handled}"));
+            if handled {
+                return;
+            }
+        }
+    }
+    let dc_cls = objc_getClass(b"NSDocumentController\0".as_ptr() as *const c_char);
+    if dc_cls.is_null() {
+        return;
+    }
+    let ctrl = objc_msgSend(dc_cls as *mut c_void, intern_sel("sharedDocumentController"), 0, 0, 0, 0);
+    trace_app(format_args!("open_untitled: ctrl={ctrl:p}"));
+    if !ctrl.is_null() {
+        let mut err: *mut c_void = std::ptr::null_mut();
+        let doc = objc_msgSend(ctrl, intern_sel("openUntitledDocumentAndDisplay:error:"), 1, &mut err as *mut *mut c_void as usize, 0, 0);
+        let win_count = windows().lock().unwrap().len();
+        let vis_count = windows().lock().unwrap().values().filter(|w| w.visible && !w.closed).count();
+        trace_app(format_args!("open_untitled: doc={doc:p} err={err:p} wins={win_count} visible={vis_count}"));
+    }
+}
+
 /// `OBUNTU_MAC_TRACE_APP=1`: logs the application lifecycle (run, stop, terminate protocol).
 fn trace_app(what: std::fmt::Arguments) {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -308,15 +354,24 @@ fn trace_app(what: std::fmt::Arguments) {
     }
 }
 
-extern "C" fn app_run(app: *mut c_void, sel: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C" fn app_run(app: *mut c_void, _sel: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     trace_app(format_args!("-run (nested={})", APP_RUNNING.load(Ordering::Acquire)));
     APP_RUNNING.store(true, Ordering::Release);
     instantiate_nib_app_delegate(app);
-    let rl = obuntu_abi_darwin::runloop::cf_runloop_get_current();
-    obuntu_abi_darwin::runloop::cf_runloop_notify_observers(rl, obuntu_abi_darwin::runloop::K_CF_RUN_LOOP_ENTRY);
+    let rl = runloop::cf_runloop_get_current();
+    runloop::cf_runloop_notify_observers(rl, runloop::K_CF_RUN_LOOP_ENTRY);
     // Pump any pre-signaled CFRunLoop sources/timers (e.g. Chromium/CEF initialization)
-    obuntu_abi_darwin::runloop::cf_runloop_pump_current(32);
-    app_finish_launching(app, sel, 0, 0, 0, 0);
+    runloop::cf_runloop_pump_current(32);
+    // The app has launched before its loop first wakes from a wait.
+    runloop::cf_runloop_end_wait();
+    // Dispatch through Objective-C so NSApplication subclasses that override
+    // `-finishLaunching` (to build menus/windows before `[super finishLaunching]`) run.
+    static FINISH_LAUNCHING_SENT: AtomicBool = AtomicBool::new(false);
+    if !APP_FINISHED_LAUNCHING.load(Ordering::Acquire)
+        && !FINISH_LAUNCHING_SENT.swap(true, Ordering::AcqRel)
+    {
+        objc_msgSend(app, intern_sel("finishLaunching"), 0, 0, 0, 0);
+    }
 
     // Attach any visible NSWindows not yet attached to native Hyprland Wayland surfaces
     let (visible_ids, first_win): (Vec<usize>, Option<usize>) = {
@@ -353,7 +408,7 @@ extern "C" fn app_run(app: *mut c_void, sel: *const c_char, _: usize, _: usize, 
             }
             objc_msgSend(app, intern_sel("sendEvent:"), ev as usize, 0, 0, 0);
         }
-        let cf_work = obuntu_abi_darwin::runloop::cf_runloop_pump_current(16);
+        let cf_work = runloop::cf_runloop_pump_current(16);
         let active = pump_all_windows(if cf_work { 0 } else { 16 });
         if active > 0 {
             had_active_window = true;
@@ -396,7 +451,7 @@ extern "C" fn app_run(app: *mut c_void, sel: *const c_char, _: usize, _: usize, 
             let _ = save_window_screenshot(wid, Path::new(p));
         }
     }
-    obuntu_abi_darwin::runloop::cf_runloop_notify_observers(rl, obuntu_abi_darwin::runloop::K_CF_RUN_LOOP_EXIT);
+    runloop::cf_runloop_notify_observers(rl, runloop::K_CF_RUN_LOOP_EXIT);
     APP_RUNNING.store(false, Ordering::Release);
     trace_app(format_args!("-run returns"));
     std::ptr::null_mut()
@@ -571,17 +626,24 @@ static EVENT_LOOP_SHOT_SAVED: AtomicBool = AtomicBool::new(false);
 
 /// `-nextEventMatchingMask:untilDate:inMode:dequeue:`: services the run loop and windows
 /// until an event matching `mask` is queued or `until` passes (nil `until` polls once).
-extern "C" fn app_next_event(app: *mut c_void, _sel: *const c_char, mask: u64, until: *mut c_void, _mode: usize, dequeue: bool) -> *mut c_void {
+extern "C" fn app_next_event(app: *mut c_void, _sel: *const c_char, mask: u64, until: *mut c_void, mode: *const c_void, dequeue: bool) -> *mut c_void {
     let deadline = obuntu_abi_foundation::url_date::nsdate_to_unix_secs(until).map(|unix| {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
         Instant::now() + Duration::from_secs_f64((unix - now).clamp(0.0, 3600.0 * 24.0))
     });
     loop {
+        // Give the current run loop (and main dispatch queue) a non-blocking turn between
+        // events so a continuous stream of queued events never starves main-queue work.
+        if runloop::is_default_mode(mode) {
+            runloop::cf_runloop_pump_once(runloop::cf_runloop_get_current());
+        } else {
+            runloop::cf_runloop_run_in_mode(mode, 0.0, true);
+        }
         let ev = crate::events::take_queued_event(mask, dequeue);
         if !ev.is_null() {
             return ev;
         }
-        service_app_once(app);
+        service_app_once(app, mode);
         let ev = crate::events::take_queued_event(mask, dequeue);
         if !ev.is_null() {
             return ev;
@@ -590,7 +652,7 @@ extern "C" fn app_next_event(app: *mut c_void, _sel: *const c_char, mask: u64, u
         match deadline {
             Some(d) if d > now => {
                 let ms = (d - now).as_millis().min(16) as i32;
-                obuntu_abi_darwin::runloop::cf_runloop_wait_current(ms.max(1));
+                wait_in(mode, ms.max(1));
             }
             _ => return std::ptr::null_mut(),
         }
@@ -600,11 +662,27 @@ extern "C" fn app_next_event(app: *mut c_void, _sel: *const c_char, mask: u64, u
     }
 }
 
+/// Waits for something to do in a mode, for so many milliseconds at most.
+fn wait_in(mode: *const c_void, ms: i32) {
+    const FINISHED: i32 = 1;
+    if runloop::is_default_mode(mode) {
+        runloop::cf_runloop_wait_current(ms);
+    } else if runloop::cf_runloop_run_in_mode(mode, f64::from(ms) / 1000.0, true) == FINISHED {
+        // Nothing is in this mode, but events may still come.
+        std::thread::sleep(Duration::from_millis(ms as u64));
+    }
+}
+
 /// One pass of the work `-nextEventMatchingMask:` does between checks of the queue: run
 /// loop sources and timers, window input and presentation, test screenshots, auto-close.
-fn service_app_once(app: *mut c_void) {
+fn service_app_once(app: *mut c_void, mode: *const c_void) {
     let started = EVENT_LOOP_STARTED.get_or_init(Instant::now);
-    let _ = obuntu_abi_darwin::runloop::cf_runloop_pump_current(16);
+    if runloop::is_default_mode(mode) {
+        runloop::cf_runloop_pump_current(16);
+    } else {
+        // A run of its own, inside of the app's.
+        runloop::cf_runloop_run_in_mode(mode, 0.0, false);
+    }
     // Ensure any visible NSWindows are attached to live native Wayland surfaces
     let need_wl: Vec<usize> = {
         let map = windows().lock().unwrap();
@@ -634,10 +712,7 @@ fn service_app_once(app: *mut c_void) {
 }
 
 extern "C" fn app_is_active(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let active = APP_ACTIVE.load(Ordering::Acquire)
-        || APP_RUNNING.load(Ordering::Acquire)
-        || APP_FINISHED_LAUNCHING.load(Ordering::Acquire);
-    (active as usize) as *mut c_void
+    APP_ACTIVE.load(Ordering::Acquire) as usize as *mut c_void
 }
 
 extern "C" fn app_occlusion_state(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -649,6 +724,9 @@ extern "C" fn app_occlusion_state(_: *mut c_void, _: *const c_char, _: usize, _:
 }
 
 extern "C" fn app_key_window(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    if !APP_ACTIVE.load(Ordering::Acquire) && APP_FINISHED_LAUNCHING.load(Ordering::Acquire) {
+        return std::ptr::null_mut();
+    }
     let map = windows().lock().unwrap();
     map.iter()
         .find(|(_, w)| w.is_key && !w.closed)
@@ -657,30 +735,44 @@ extern "C" fn app_key_window(_: *mut c_void, _: *const c_char, _: usize, _: usiz
         .unwrap_or(0) as *mut c_void
 }
 
+fn is_live_nswindow(id: usize) -> bool {
+    let ptr = id as *const c_void;
+    if !obuntu_abi_objc::runtime::is_objc_instance(ptr) {
+        return false;
+    }
+    let ns_win = obuntu_abi_objc::runtime::objc_getClass(c"NSWindow".as_ptr());
+    !ns_win.is_null() && obuntu_abi_objc::runtime::objc_opt_isKindOfClass(ptr as *mut c_void, ns_win)
+}
+
 extern "C" fn app_main_window(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    if !APP_ACTIVE.load(Ordering::Acquire) && APP_FINISHED_LAUNCHING.load(Ordering::Acquire) {
+        return std::ptr::null_mut();
+    }
     let map = windows().lock().unwrap();
     map.iter()
-        .find(|(_, w)| (w.is_main || w.is_key) && !w.closed)
-        .or_else(|| map.iter().find(|(_, w)| w.visible && !w.closed))
+        .find(|(&id, w)| (w.is_main || w.is_key) && !w.closed && is_live_nswindow(id))
+        .or_else(|| map.iter().find(|(&id, w)| w.visible && !w.closed && is_live_nswindow(id)))
         .map(|(&id, _)| id)
         .unwrap_or(0) as *mut c_void
 }
 
 extern "C" fn app_windows(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let wins: Vec<*mut c_void> = windows()
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(_, w)| !w.closed)
-        .map(|(&id, _)| id as *mut c_void)
-        .collect();
+    let wins: Vec<*mut c_void> = {
+        let mut map = windows().lock().unwrap();
+        map.retain(|&id, _| is_live_nswindow(id));
+        map.iter()
+            .filter(|(_, w)| !w.closed)
+            .map(|(&id, _)| id as *mut c_void)
+            .collect()
+    };
     init_foundation_classes();
     nsarray_from_vec(wins)
 }
 
 extern "C" fn app_ordered_windows(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let wins: Vec<*mut c_void> = {
-        let map = windows().lock().unwrap();
+        let mut map = windows().lock().unwrap();
+        map.retain(|&id, _| is_live_nswindow(id));
         let mut vis: Vec<*mut c_void> = map
             .iter()
             .filter(|(_, w)| w.visible && !w.closed)
@@ -697,24 +789,6 @@ extern "C" fn app_ordered_windows(_: *mut c_void, _: *const c_char, _: usize, _:
     };
     init_foundation_classes();
     nsarray_from_vec(wins)
-}
-
-extern "C" fn app_appearance(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    APP_APPEARANCE.load(Ordering::Acquire) as *mut c_void
-}
-
-extern "C" fn app_set_appearance(_: *mut c_void, _: *const c_char, ap: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    APP_APPEARANCE.store(ap, Ordering::Release);
-    std::ptr::null_mut()
-}
-
-extern "C" fn app_effective_appearance(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let ap = APP_APPEARANCE.load(Ordering::Acquire);
-    if ap != 0 {
-        ap as *mut c_void
-    } else {
-        crate::extra_classes::current_appearance()
-    }
 }
 
 extern "C" fn app_dock_tile(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -779,9 +853,6 @@ pub fn register_application_class(responder: *const ObjcClass) -> *const ObjcCla
     class_addMethod(cls, intern_sel("mainWindow"), app_main_window as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("windows"), app_windows as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("orderedWindows"), app_ordered_windows as *const c_void, std::ptr::null());
-    class_addMethod(cls, intern_sel("appearance"), app_appearance as *const c_void, std::ptr::null());
-    class_addMethod(cls, intern_sel("setAppearance:"), app_set_appearance as *const c_void, std::ptr::null());
-    class_addMethod(cls, intern_sel("effectiveAppearance"), app_effective_appearance as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("dockTile"), app_dock_tile as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("setTouchBar:"), app_set_touch_bar as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("touchBar"), app_touch_bar as *const c_void, std::ptr::null());
@@ -813,6 +884,10 @@ pub fn register_application_class(responder: *const ObjcClass) -> *const ObjcCla
     if objc_getClass(dt_name.as_ptr()).is_null() {
         let dt = objc_allocateClassPair(ns_obj, dt_name.as_ptr(), 0);
         class_addMethod(dt, intern_sel("setBadgeLabel:"), dock_tile_set_badge as *const c_void, std::ptr::null());
+        extern "C" fn dock_tile_size(_: *mut c_void, _: *const c_char) -> obuntu_bridge_cg::CGSize {
+            obuntu_bridge_cg::CGSize { width: 128.0, height: 128.0 }
+        }
+        class_addMethod(dt, intern_sel("size"), dock_tile_size as *const c_void, std::ptr::null());
         class_addMethod(dt, intern_sel("badgeLabel"), dock_tile_badge as *const c_void, std::ptr::null());
         class_addMethod(dt, intern_sel("display"), dock_tile_display as *const c_void, std::ptr::null());
         class_addMethod(dt, intern_sel("contentView"), dock_tile_content_view as *const c_void, std::ptr::null());
@@ -853,18 +928,29 @@ fn instantiate_nib_app_delegate(app: *mut c_void) {
         return;
     }
     let existing = APP_DELEGATE.load(Ordering::Acquire) as *mut c_void;
-    if let Some(loaded) = crate::nib::load_main_nib_for_app(app, existing) {
-        if existing.is_null() && !loaded.delegate.is_null() {
-            objc_msgSend(loaded.delegate, intern_sel("awakeFromNib"), 0, 0, 0, 0);
-        }
+    let _ = crate::nib::load_main_nib_for_app(app, existing);
+    crate::storyboard::load_main_menu_scene();
+}
+
+/// The app's own kind of `NSApplication`, if its `Info.plist` names one.
+fn principal_class() -> *const ObjcClass {
+    use obuntu_abi_foundation::support::{class, send, string, text};
+    let name = send(send(class("NSBundle"), "mainBundle", &[]), "objectForInfoDictionaryKey:", &[text("NSPrincipalClass") as usize]);
+    let own = string(name).and_then(|n| CString::new(n).ok()).map_or(std::ptr::null(), |n| objc_getClass(n.as_ptr()));
+    let app = objc_getClass(c"NSApplication".as_ptr());
+    let mut up = own;
+    while !up.is_null() && up != app {
+        // SAFETY: a class's superclass is a class, or null.
+        up = unsafe { (*up).superclass };
     }
+    if up.is_null() { std::ptr::null() } else { own }
 }
 
 /// Entry point for standard macOS Cocoa binaries (`_NSApplicationMain`).
 pub extern "C" fn ns_application_main(_argc: c_int, _argv: *const *const c_char) -> c_int {
     let trace = std::env::var_os("OBUNTU_MAC_TRACE_APP").is_some();
     crate::init_appkit_classes();
-    let app = shared_application();
+    let app = shared_application_for_class(principal_class());
     instantiate_nib_app_delegate(app);
     if trace {
         eprintln!("[appkit] NSApplicationMain app={app:p} delegate={:#x}", APP_DELEGATE.load(Ordering::Acquire));

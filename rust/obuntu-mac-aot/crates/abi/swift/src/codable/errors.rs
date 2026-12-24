@@ -31,8 +31,9 @@ pub struct Errors {
 /// `{ codingPath: [any CodingKey], debugDescription: String, underlyingError: (any Error)? }`
 fn context(parent: u64, key: &str) -> u64 {
     let st = stdlib_types();
-    let error = metadata::swift_getExistentialTypeMetadata(1, std::ptr::null(), 1, [st.p_error as *const c_void].as_ptr()) as u64;
-    let fields = [array_of(protocols::any_coding_key()), st.t_string.meta as u64, optional_of(error)].map(|t| t as usize);
+    let p_error = metadata::lookup_known_protocol("s5ErrorP").map(|p| p as *const c_void).unwrap_or(st.p_error as *const c_void);
+    let error = metadata::swift_getExistentialTypeMetadata(1, std::ptr::null(), 1, [p_error].as_ptr()) as u64;
+    let fields = [array_of(protocols::any_coding_key()), protocols::string_meta(), optional_of(error)].map(|t| t as usize);
     let d = gtype::plain_descriptor(parent, "Context", false);
     let md = tuple_meta::host_struct_metadata(d as *const c_void, &[], &fields);
     metadata::register_mangled_type(key, md);
@@ -43,18 +44,40 @@ pub fn errors() -> &'static Errors {
     static E: OnceLock<Errors> = OnceLock::new();
     E.get_or_init(|| {
         let st = stdlib_types();
+        let ext = stdlib::external_stdlib();
         let swift = gtype::module_descriptor("Swift");
+        let any_type = metadata::swift_getExistentialMetatypeMetadata(st.t_any.meta) as u64;
+        if ext.decoding_error_meta != 0 && ext.decoding_error_ctx_meta != 0 && ext.decoding_error_wt != 0
+            && ext.encoding_error_meta != 0 && ext.encoding_error_ctx_meta != 0 && ext.encoding_error_wt != 0
+        {
+            let decoding_context = ext.decoding_error_ctx_meta;
+            let encoding_context = ext.encoding_error_ctx_meta;
+            let payload_with_type = tuple(&[any_type, decoding_context]);
+            let payload_with_key = tuple(&[protocols::any_coding_key(), decoding_context]);
+            let payload_with_value = tuple(&[st.t_any.meta as u64, encoding_context]);
+            return Errors {
+                decoding: ext.decoding_error_meta,
+                decoding_context,
+                encoding: ext.encoding_error_meta,
+                encoding_context,
+                any_type,
+                payload_with_type,
+                payload_with_key,
+                payload_with_value,
+                decoding_table: ext.decoding_error_wt,
+                encoding_table: ext.encoding_error_wt,
+            };
+        }
         // The contexts are nested types; what they are nested in only matters for names.
         let decoding_context = context(gtype::plain_descriptor(swift, "DecodingError", true), "s13DecodingErrorO7ContextV");
         let encoding_context = context(gtype::plain_descriptor(swift, "EncodingError", true), "s13EncodingErrorO7ContextV");
-        let any_type = metadata::swift_getExistentialMetatypeMetadata(st.t_any.meta) as u64;
         let payload_with_type = tuple(&[any_type, decoding_context]);
         let payload_with_key = tuple(&[protocols::any_coding_key(), decoding_context]);
         let payload_with_value = tuple(&[st.t_any.meta as u64, encoding_context]);
         let cases = [payload_with_type, payload_with_type, payload_with_key, decoding_context].map(Payload::Of);
         let decoding = define(swift, "DecodingError", "s13DecodingErrorO", &cases, 0);
         let encoding = define(swift, "EncodingError", "s13EncodingErrorO", &[Payload::Of(payload_with_value)], 0);
-        let p_error = st.p_error as u64;
+        let p_error = metadata::lookup_known_protocol("s5ErrorP").map(|p| p as u64).unwrap_or(st.p_error as u64);
         for md in [decoding, encoding] {
             crate::conformance::define(descriptor_of(md), p_error, None, |_| {
                 vec![(1, crate::swift_entry_addr!(obuntu_aot_codable_error_domain) as u64), (2, crate::swift_entry_addr!(obuntu_aot_codable_error_code) as u64)]

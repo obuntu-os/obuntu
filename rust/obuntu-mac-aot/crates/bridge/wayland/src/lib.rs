@@ -2,6 +2,7 @@
 //! glyph rasterization, and `xdg-desktop-portal` bridge for Obuntu Mac AOT.
 
 pub mod clipboard;
+pub mod drag;
 pub mod display;
 pub mod keyboard;
 pub mod popup;

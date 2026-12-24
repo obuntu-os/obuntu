@@ -488,9 +488,7 @@ extern "C-unwind" fn b_click(this: Id, _: Sel, _sender: Id) {
     if next != v.control_state {
         send(this, "setState:", &[next as usize]);
     }
-    if v.action_sel != 0 {
-        send(this, "sendAction:to:", &[v.action_sel, v.target]);
-    }
+    crate::bindings::act(this, v.action_sel, v.target);
 }
 extern "C-unwind" fn b_set_next_state(this: Id, _: Sel) {
     if let Some(v) = view(this) {

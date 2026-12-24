@@ -31,7 +31,7 @@ extern NSString *const NSFontAttributeName, *const NSForegroundColorAttributeNam
 @interface NSMenuItem : NSObject + (NSMenuItem *)separatorItem; - (void)setSubmenu:(NSMenu *)m; - (void)setTarget:(id)t; - (void)setState:(NSInteger)s; - (NSString *)title; @end
 @interface NSResponder : NSObject @end
 @interface NSView : NSResponder
-- (instancetype)initWithFrame:(NSRect)r; - (void)addSubview:(NSView *)v; - (void)setIdentifier:(NSString *)i; - (void)setAutoresizingMask:(NSUInteger)m; - (void)setFrame:(NSRect)r; - (void)setMenu:(NSMenu *)m; - (void)setNeedsDisplay:(BOOL)b; - (void)setAlphaValue:(CGFloat)a; - (id)animator; - (void)setWantsLayer:(BOOL)b; - (id)layer;
+- (instancetype)initWithFrame:(NSRect)r; - (void)addSubview:(NSView *)v; - (void)setIdentifier:(NSString *)i; - (void)setAutoresizingMask:(NSUInteger)m; - (void)setFrame:(NSRect)r; - (void)setMenu:(NSMenu *)m; - (void)setNeedsDisplay:(BOOL)b; - (void)setAlphaValue:(CGFloat)a; - (id)animator; - (void)setWantsLayer:(BOOL)b; - (id)layer; - (void)registerForDraggedTypes:(NSArray *)t; - (id)beginDraggingSessionWithItems:(NSArray *)i event:(NSEvent *)e source:(id)s;
 - (void)setTranslatesAutoresizingMaskIntoConstraints:(BOOL)b; - (NSRect)bounds; - (NSRect)visibleRect; - (id)leadingAnchor; - (id)trailingAnchor; - (id)topAnchor; - (id)bottomAnchor; - (id)widthAnchor; - (id)heightAnchor;
 @end
 @interface NSControl : NSView - (void)setTarget:(id)t; - (void)setAction:(SEL)a; - (double)doubleValue; - (void)setDoubleValue:(double)d; - (NSInteger)integerValue; - (void)setStringValue:(NSString *)s; - (NSString *)stringValue; - (void)setFont:(NSFont *)f; @end
@@ -51,7 +51,7 @@ extern NSString *const NSFontAttributeName, *const NSForegroundColorAttributeNam
 @interface NSTableColumn : NSObject - (instancetype)initWithIdentifier:(NSString *)i; - (NSString *)identifier; - (void)setTitle:(NSString *)t; - (void)setWidth:(CGFloat)w; - (void)setSortDescriptorPrototype:(id)d; @end
 @interface NSTableHeaderView : NSView @end
 @interface NSTableCellView : NSView @end
-@interface NSTableView : NSControl - (void)addTableColumn:(NSTableColumn *)c; - (void)setDataSource:(id)d; - (void)setDelegate:(id)d; - (void)setHeaderView:(NSTableHeaderView *)h; - (void)setRowHeight:(CGFloat)h; - (void)setAllowsMultipleSelection:(BOOL)b; - (void)setUsesAlternatingRowBackgroundColors:(BOOL)b; - (void)setStyle:(NSInteger)s; - (id)makeViewWithIdentifier:(NSString *)i owner:(id)o; - (NSInteger)selectedRow; - (void)reloadData; - (NSArray *)sortDescriptors; @end
+@interface NSTableView : NSControl - (void)addTableColumn:(NSTableColumn *)c; - (void)setDataSource:(id)d; - (void)setDelegate:(id)d; - (void)setHeaderView:(NSTableHeaderView *)h; - (void)setRowHeight:(CGFloat)h; - (void)setAllowsMultipleSelection:(BOOL)b; - (void)setUsesAlternatingRowBackgroundColors:(BOOL)b; - (void)setStyle:(NSInteger)s; - (id)makeViewWithIdentifier:(NSString *)i owner:(id)o; - (NSInteger)selectedRow; - (void)reloadData; - (NSArray *)sortDescriptors; - (void)setDropRow:(NSInteger)r dropOperation:(NSUInteger)o; - (void)setDraggingSourceOperationMask:(NSUInteger)m forLocal:(BOOL)l; @end
 @interface NSOutlineView : NSTableView - (void)expandItem:(id)i; - (void)setOutlineTableColumn:(NSTableColumn *)c; @end
 @interface NSSortDescriptor : NSObject + (instancetype)sortDescriptorWithKey:(NSString *)k ascending:(BOOL)a; - (BOOL)ascending; @end
 @interface NSWindow : NSResponder - (instancetype)initWithContentRect:(NSRect)r styleMask:(NSUInteger)m backing:(NSUInteger)b defer:(BOOL)d; - (void)setTitle:(NSString *)t; - (void)setContentView:(NSView *)v; - (void)setContentViewController:(id)c; - (void)setToolbar:(NSToolbar *)t; - (void)makeKeyAndOrderFront:(id)s; - (void)center; @end
@@ -77,7 +77,7 @@ typedef struct { CGFloat top, leading, bottom, trailing; } NSDirectionalEdgeInse
 - (void)setCollectionViewLayout:(NSCollectionViewLayout *)l; - (void)setDataSource:(id)d; - (void)setDelegate:(id)d; - (void)setSelectable:(BOOL)b; - (void)setAllowsMultipleSelection:(BOOL)b;
 - (void)registerClass:(Class)c forItemWithIdentifier:(NSString *)i; - (void)registerClass:(Class)c forSupplementaryViewOfKind:(NSString *)k withIdentifier:(NSString *)i;
 - (id)makeItemWithIdentifier:(NSString *)i forIndexPath:(NSIndexPath *)p; - (id)makeSupplementaryViewOfKind:(NSString *)k withIdentifier:(NSString *)i forIndexPath:(NSIndexPath *)p;
-- (void)insertItemsAtIndexPaths:(NSSet *)p; - (void)deleteItemsAtIndexPaths:(NSSet *)p; - (NSSet *)selectionIndexPaths; - (void)performBatchUpdates:(void (^)(void))u completionHandler:(void (^)(BOOL))d;
+- (void)insertItemsAtIndexPaths:(NSSet *)p; - (void)deleteItemsAtIndexPaths:(NSSet *)p; - (NSSet *)selectionIndexPaths; - (void)reloadData; - (void)performBatchUpdates:(void (^)(void))u completionHandler:(void (^)(BOOL))d;
 @end
 @interface NSCollectionLayoutDimension : NSObject + (instancetype)fractionalWidthDimension:(CGFloat)f; + (instancetype)fractionalHeightDimension:(CGFloat)f; + (instancetype)absoluteDimension:(CGFloat)f; + (instancetype)estimatedDimension:(CGFloat)f; @end
 @interface NSCollectionLayoutSize : NSObject + (instancetype)sizeWithWidthDimension:(NSCollectionLayoutDimension *)w heightDimension:(NSCollectionLayoutDimension *)h; @end
@@ -101,3 +101,9 @@ extern CGPathRef CGPathCreateWithEllipseInRect(NSRect r, const void *m); extern 
 @interface NSAnimationContext : NSObject + (void)runAnimationGroup:(void (^)(NSAnimationContext *))b completionHandler:(void (^)(void))d; - (void)setDuration:(double)d; @end
 @interface NSPopover : NSResponder - (void)setContentViewController:(NSViewController *)c; - (void)setBehavior:(NSInteger)b; - (void)setDelegate:(id)d; - (void)showRelativeToRect:(NSRect)r ofView:(NSView *)v preferredEdge:(NSUInteger)e; - (void)performClose:(id)s; - (BOOL)isShown; @end
 @interface NSGraphicsContext : NSObject + (NSGraphicsContext *)currentContext; - (void *)CGContext; @end
+@interface NSPasteboard : NSObject - (NSString *)stringForType:(NSString *)t; - (NSArray *)types; - (NSArray *)readObjectsForClasses:(NSArray *)c options:(id)o; @end
+@interface NSPasteboardItem : NSObject - (BOOL)setString:(NSString *)s forType:(NSString *)t; @end
+@interface NSURL : NSObject - (NSString *)path; - (NSString *)lastPathComponent; @end
+@interface NSImage : NSObject + (instancetype)imageWithSize:(NSSize)s flipped:(BOOL)f drawingHandler:(BOOL (^)(NSRect))h; @end
+@interface NSDraggingItem : NSObject - (instancetype)initWithPasteboardWriter:(id)w; - (void)setDraggingFrame:(NSRect)r contents:(id)c; @end
+@protocol NSDraggingInfo - (NSPasteboard *)draggingPasteboard; - (NSUInteger)draggingSourceOperationMask; - (NSPoint)draggingLocation; - (id)draggingSource; @end

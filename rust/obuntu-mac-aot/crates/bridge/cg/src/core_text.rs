@@ -412,7 +412,7 @@ struct RunState {
 /// Core Text's font for a file and size, kept for as long as the app runs, as fonts are few.
 fn font_object(f: &CTFont) -> usize {
     static FONTS: Mutex<Option<HashMap<(String, u64), usize>>> = Mutex::new(None);
-    *FONTS.lock().unwrap().get_or_insert_with(HashMap::new).entry((f.font_path.clone(), f.size_pt.to_bits())).or_insert_with(|| Box::into_raw(Box::new(f.clone())) as usize)
+    *FONTS.lock().unwrap().get_or_insert_with(HashMap::new).entry((f.font_path.clone(), f.size_pt.to_bits())).or_insert_with(|| obuntu_abi_darwin::counted::own(f.clone()) as usize)
 }
 fn runs(s: &LineState) -> Vec<RunState> {
     let mut out = Vec::new();
@@ -552,7 +552,10 @@ fn draw_glyphs(r: &RunState, c: &mut CGContext, x: f64, y: f64, from: usize, end
     let (glyphs, at): (Vec<u16>, Vec<CGPoint>) = (from..end).filter(|&i| r.glyphs[i] != 0xffff).map(|i| (r.glyphs[i], CGPoint { x: x + r.positions[i].x, y: y + r.positions[i].y * up })).unzip();
     let saved = c.gstate.fill_color;
     c.gstate.fill_color = r.color.unwrap_or(saved);
+    // `at` is from the start of the space already.
+    let from = (std::mem::take(&mut c.text_x), std::mem::take(&mut c.text_y));
     ct_font_draw_glyphs(&r.font as *const CTFont as Ref, glyphs.as_ptr(), at.as_ptr(), glyphs.len(), c as *mut CGContext as *mut c_void);
+    (c.text_x, c.text_y) = from;
     c.gstate.fill_color = saved;
 }
 extern "C" fn run_draw(run: Ref, ctx: *mut c_void, r: CfRange) {

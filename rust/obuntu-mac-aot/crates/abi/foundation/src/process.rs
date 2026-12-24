@@ -20,6 +20,8 @@ struct PollFd {
 const POLLIN: i16 = 1;
 const POLLOUT: i16 = 4;
 const EINTR: i32 = 4;
+// `poll` takes the same array under another name in each file here.
+#[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     fn read(fd: i32, to: *mut c_void, n: usize) -> isize;
     fn write(fd: i32, from: *const c_void, n: usize) -> isize;
@@ -502,10 +504,10 @@ fn launch(this: Id) -> Result<(), Error> {
     let (path, arguments, environment, directory, streams) =
         task(this, |t| (t.path.clone(), t.arguments.clone(), t.environment.clone(), t.directory.clone(), t.streams.clone()));
     let path = string(path.get()).ok_or_else(|| bad("launch path not set"))?;
-    let mut line = obuntu_abi_darwin::mach_sys::engine_command(&path).unwrap_or_else(|| vec![path.clone()]);
-    line.extend(crate::collections::nsarray_to_vec(arguments.get()).unwrap_or_default().into_iter().filter_map(string));
-    let mut command = std::process::Command::new(&line[0]);
-    command.args(&line[1..]);
+    let arguments: Vec<String> = crate::collections::nsarray_to_vec(arguments.get()).unwrap_or_default().into_iter().filter_map(string).collect();
+    let (program, arguments) = obuntu_abi_darwin::programs::command_for(&path, &arguments);
+    let mut command = std::process::Command::new(program);
+    command.args(arguments);
     if !environment.get().is_null() {
         command.env_clear();
         for k in crate::collections::nsarray_to_vec(send(environment.get(), "allKeys", &[])).unwrap_or_default() {

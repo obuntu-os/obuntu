@@ -1,196 +1,17 @@
-//! Foundation `NSURLResponse`, `NSHTTPURLResponse`,
-//! `NSKeyedArchiver`, and `NSKeyedUnarchiver`.
+//! Foundation `NSURLResponse` and `NSHTTPURLResponse`.
 
-use crate::collections::{
-    nsdata_from_bytes, nsdata_to_vec, nsdict_from_pairs, nsdict_to_pairs, nsnumber_to_val,
-    NumberVal,
-};
+use crate::collections::nsdict_from_pairs;
 use crate::payload::{
     add_class_method, add_method, alloc_with_payload, define_class, payload_init_if_null,
     payload_ref,
 };
 use crate::strings::{nsstring_from_str, nsstring_to_string};
 use obuntu_abi_objc::runtime::{objc_release, objc_retain, ObjcClass};
-use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 static NS_URLRESP_CLS: OnceLock<usize> = OnceLock::new();
 static NS_HTTPURLRESP_CLS: OnceLock<usize> = OnceLock::new();
-static NS_ARCHIVER_CLS: OnceLock<usize> = OnceLock::new();
-static NS_UNARCHIVER_CLS: OnceLock<usize> = OnceLock::new();
-
-#[derive(Default)]
-struct UnarchiverData {
-    entries: Mutex<HashMap<String, String>>,
-    finished: AtomicBool,
-}
-
-fn parse_simple_kv(bytes: &[u8]) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    for line in String::from_utf8_lossy(bytes).lines() {
-        if let Some((k, v)) = line.split_once('=') {
-            map.insert(k.trim().to_owned(), v.trim().to_owned());
-        }
-    }
-    map
-}
-
-extern "C" fn unarch_init_data(_obj: *mut c_void, _sel: *const c_char, data: *const c_void, _err: *mut *mut c_void) -> *mut c_void {
-    let entries = nsdata_to_vec(data).map(|b| parse_simple_kv(&b)).unwrap_or_default();
-    alloc_with_payload(*NS_UNARCHIVER_CLS.get().unwrap() as *const ObjcClass, UnarchiverData {
-        entries: Mutex::new(entries),
-        finished: AtomicBool::new(false),
-    })
-}
-extern "C" fn unarch_contains(obj: *const c_void, _sel: *const c_char, key: *const c_void) -> bool {
-    let (Some(u), Some(k)) = (unsafe { payload_ref::<UnarchiverData>(obj) }, nsstring_to_string(key)) else { return false };
-    u.entries.lock().unwrap().contains_key(&k)
-}
-extern "C" fn unarch_decode_obj(obj: *const c_void, _sel: *const c_char, key: *const c_void) -> *mut c_void {
-    let (Some(u), Some(k)) = (unsafe { payload_ref::<UnarchiverData>(obj) }, nsstring_to_string(key)) else { return std::ptr::null_mut() };
-    u.entries.lock().unwrap().get(&k).map(|v| nsstring_from_str(v)).unwrap_or(std::ptr::null_mut())
-}
-extern "C" fn unarch_decode_int(obj: *const c_void, _sel: *const c_char, key: *const c_void) -> i64 {
-    let (Some(u), Some(k)) = (unsafe { payload_ref::<UnarchiverData>(obj) }, nsstring_to_string(key)) else { return 0 };
-    u.entries.lock().unwrap().get(&k).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0)
-}
-extern "C" fn unarch_decode_bool(obj: *const c_void, _sel: *const c_char, key: *const c_void) -> bool {
-    let (Some(u), Some(k)) = (unsafe { payload_ref::<UnarchiverData>(obj) }, nsstring_to_string(key)) else { return false };
-    u.entries.lock().unwrap().get(&k).is_some_and(|v| v == "true" || v == "1" || v == "YES")
-}
-extern "C" fn unarch_finish(obj: *mut c_void, _sel: *const c_char) {
-    if let Some(u) = unsafe { payload_ref::<UnarchiverData>(obj) } {
-        u.finished.store(true, Ordering::Release);
-    }
-}
-
-// --- NSKeyedArchiver ---
-
-#[derive(Default)]
-struct ArchiverData {
-    entries: Mutex<Vec<(String, String)>>,
-    finished: AtomicBool,
-}
-
-fn value_to_archive_string(val: *const c_void) -> String {
-    if let Some(s) = nsstring_to_string(val) {
-        return s;
-    }
-    if let Some(n) = nsnumber_to_val(val) {
-        return match n {
-            NumberVal::Int(v) => v.to_string(),
-            NumberVal::UInt(v) => v.to_string(),
-            NumberVal::Double(v) => v.to_string(),
-            NumberVal::Bool(v) => if v { "true".into() } else { "false".into() },
-        };
-    }
-    String::new()
-}
-
-fn archive_root_to_bytes(root: *const c_void) -> Option<Vec<u8>> {
-    if root.is_null() {
-        return None;
-    }
-    if let Some(bytes) = nsdata_to_vec(root) {
-        return Some(bytes);
-    }
-    if let Some(s) = nsstring_to_string(root) {
-        return Some(s.into_bytes());
-    }
-    if let Some(pairs) = nsdict_to_pairs(root) {
-        let mut out = String::new();
-        for (k, v) in pairs {
-            if let Some(ks) = nsstring_to_string(k) {
-                out.push_str(&ks);
-                out.push('=');
-                out.push_str(&value_to_archive_string(v));
-                out.push('\n');
-            }
-        }
-        return Some(out.into_bytes());
-    }
-    if let Some(json_bytes) = crate::json::serialize_objc_to_json_bytes(root, false) {
-        return Some(json_bytes);
-    }
-    if let Some(n) = nsnumber_to_val(root) {
-        return Some(
-            match n {
-                NumberVal::Int(v) => v.to_string(),
-                NumberVal::UInt(v) => v.to_string(),
-                NumberVal::Double(v) => v.to_string(),
-                NumberVal::Bool(v) => if v { "true".into() } else { "false".into() },
-            }
-            .into_bytes(),
-        );
-    }
-    Some(Vec::new())
-}
-
-extern "C" fn arch_cls_archived_secure(
-    _cls: *const ObjcClass,
-    _sel: *const c_char,
-    root: *const c_void,
-    _req_secure: bool,
-    err_out: *mut *mut c_void,
-) -> *mut c_void {
-    if !err_out.is_null() {
-        unsafe { *err_out = std::ptr::null_mut(); }
-    }
-    match archive_root_to_bytes(root) {
-        Some(bytes) => nsdata_from_bytes(&bytes),
-        None => {
-            if !err_out.is_null() {
-                unsafe {
-                    *err_out = crate::extras::nserror_new("NSCocoaErrorDomain", 4866, "Cannot archive nil root object");
-                }
-            }
-            std::ptr::null_mut()
-        }
-    }
-}
-
-extern "C" fn arch_cls_archived(
-    cls: *const ObjcClass,
-    sel: *const c_char,
-    root: *const c_void,
-) -> *mut c_void {
-    arch_cls_archived_secure(cls, sel, root, false, std::ptr::null_mut())
-}
-
-extern "C" fn arch_init_secure(obj: *mut c_void, _sel: *const c_char, _req_secure: bool) -> *mut c_void {
-    let _ = unsafe { payload_init_if_null::<ArchiverData>(obj) };
-    obj
-}
-extern "C" fn arch_encode_obj(obj: *mut c_void, _sel: *const c_char, val: *const c_void, key: *const c_void) {
-    let (Some(a), Some(k)) = (unsafe { payload_ref::<ArchiverData>(obj) }, nsstring_to_string(key)) else { return };
-    a.entries.lock().unwrap().push((k, value_to_archive_string(val)));
-}
-extern "C" fn arch_encode_int(obj: *mut c_void, _sel: *const c_char, val: i64, key: *const c_void) {
-    let (Some(a), Some(k)) = (unsafe { payload_ref::<ArchiverData>(obj) }, nsstring_to_string(key)) else { return };
-    a.entries.lock().unwrap().push((k, val.to_string()));
-}
-extern "C" fn arch_encode_bool(obj: *mut c_void, _sel: *const c_char, val: bool, key: *const c_void) {
-    let (Some(a), Some(k)) = (unsafe { payload_ref::<ArchiverData>(obj) }, nsstring_to_string(key)) else { return };
-    a.entries.lock().unwrap().push((k, if val { "true".into() } else { "false".into() }));
-}
-extern "C" fn arch_finish(obj: *mut c_void, _sel: *const c_char) {
-    if let Some(a) = unsafe { payload_ref::<ArchiverData>(obj) } {
-        a.finished.store(true, Ordering::Release);
-    }
-}
-extern "C" fn arch_encoded_data(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
-    let Some(a) = (unsafe { payload_ref::<ArchiverData>(obj) }) else { return nsdata_from_bytes(&[]) };
-    let mut out = String::new();
-    for (k, v) in a.entries.lock().unwrap().iter() {
-        out.push_str(k);
-        out.push('=');
-        out.push_str(v);
-        out.push('\n');
-    }
-    nsdata_from_bytes(out.as_bytes())
-}
 
 // --- NSURLResponse & NSHTTPURLResponse ---
 
@@ -345,24 +166,4 @@ pub fn register_net_archive_classes() {
     add_method(http_resp, "allHeaderFields", httpresp_all_headers as *const c_void);
     add_method(http_resp, "URL", urlresp_url as *const c_void);
     let _ = NS_HTTPURLRESP_CLS.set(http_resp as usize);
-
-    let arch = define_class::<ArchiverData>("NSKeyedArchiver", std::ptr::null());
-    add_class_method(arch, "archivedDataWithRootObject:requiringSecureCoding:error:", arch_cls_archived_secure as *const c_void);
-    add_class_method(arch, "archivedDataWithRootObject:", arch_cls_archived as *const c_void);
-    add_method(arch, "initRequiringSecureCoding:", arch_init_secure as *const c_void);
-    add_method(arch, "encodeObject:forKey:", arch_encode_obj as *const c_void);
-    add_method(arch, "encodeInteger:forKey:", arch_encode_int as *const c_void);
-    add_method(arch, "encodeBool:forKey:", arch_encode_bool as *const c_void);
-    add_method(arch, "finishEncoding", arch_finish as *const c_void);
-    add_method(arch, "encodedData", arch_encoded_data as *const c_void);
-    let _ = NS_ARCHIVER_CLS.set(arch as usize);
-
-    let unarch = define_class::<UnarchiverData>("NSKeyedUnarchiver", std::ptr::null());
-    add_method(unarch, "initForReadingFromData:error:", unarch_init_data as *const c_void);
-    add_method(unarch, "containsValueForKey:", unarch_contains as *const c_void);
-    add_method(unarch, "decodeObjectForKey:", unarch_decode_obj as *const c_void);
-    add_method(unarch, "decodeIntegerForKey:", unarch_decode_int as *const c_void);
-    add_method(unarch, "decodeBoolForKey:", unarch_decode_bool as *const c_void);
-    add_method(unarch, "finishDecoding", unarch_finish as *const c_void);
-    let _ = NS_UNARCHIVER_CLS.set(unarch as usize);
 }

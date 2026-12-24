@@ -278,23 +278,6 @@ pub fn hosted_context_ids() -> Vec<u32> {
     ids
 }
 
-pub const IOSURFACE_HANDLE_MAGIC: u64 = 0x494f_5355_5246_3031; // "IOSURF01"
-
-#[repr(C)]
-pub struct GpuIoSurfaceLayout {
-    pub magic: u64,
-    pub width: u32,
-    pub height: u32,
-    pub bytes_per_element: u32,
-    pub bytes_per_row: u32,
-    pub pixel_format: u32,
-    pub alloc_size: u32,
-    pub base_ptr: *const u8,
-    pub map_len: usize,
-    pub fd: i32,
-    pub id: u32,
-}
-
 #[derive(Clone, Copy, Debug)]
 enum ContentsPixelOrder {
     Bgra,
@@ -351,56 +334,13 @@ fn inspect_layer_contents(contents: usize) -> Option<(u32, u32, usize, ContentsP
     if contents < 0x1000 || (contents & 7) != 0 {
         return None;
     }
-    // 1. Check `obuntu-bridge-gpu` zero-copy memfd `IoSurfaceHandle` layout
-    let surf = unsafe { &*(contents as *const GpuIoSurfaceLayout) };
-    if surf.magic == IOSURFACE_HANDLE_MAGIC {
-        let order = ContentsPixelOrder::from_fourcc(surf.pixel_format)
-            .unwrap_or(ContentsPixelOrder::Bgra);
-        if surf.width >= 1
-            && surf.width <= 16384
-            && surf.height >= 1
-            && surf.height <= 16384
-            && surf.bytes_per_element == 4
-            && surf.bytes_per_row >= surf.width * 4
-            && surf.bytes_per_row <= surf.width * 4 + 65536
-        {
-            let needed = (surf.bytes_per_row as usize).saturating_mul(surf.height as usize);
-            let mapped_ok = surf.map_len == 0 || surf.map_len >= needed;
-            if (surf.alloc_size as usize) >= needed
-                && mapped_ok
-                && (surf.base_ptr as usize) >= 0x1000
-            {
-                return Some((
-                    surf.width,
-                    surf.height,
-                    surf.bytes_per_row as usize,
-                    order,
-                    surf.base_ptr,
-                ));
-            }
-        }
+    if let Some(s) = obuntu_bridge_surface::surface::of(contents as *const c_void) {
+        // Pictures for video are turned into others before they are shown.
+        let p = s.plane(0).filter(|p| s.planes() == 0 && p.bytes_per_element == 4 && p.width > 0 && p.height > 0)?;
+        let order = ContentsPixelOrder::from_fourcc(s.format()).unwrap_or(ContentsPixelOrder::Bgra);
+        return Some((p.width, p.height, p.bytes_per_row as usize, order, s.base()));
     }
-    // 2. Check `cv_display::IOSurfaceHandle` layout (from CVPixelBufferGetIOSurface)
-    let cv_surf = unsafe { &*(contents as *const crate::cv_display::IOSurfaceHandle) };
-    if let Some(order) = ContentsPixelOrder::from_fourcc(cv_surf.pixel_format) {
-        if cv_surf.width >= 1
-            && cv_surf.width <= 16384
-            && cv_surf.height >= 1
-            && cv_surf.height <= 16384
-            && cv_surf.bytes_per_row >= cv_surf.width * 4
-            && cv_surf.bytes_per_row <= cv_surf.width * 4 + 65536
-            && (cv_surf.base_address as usize) >= 0x1000
-        {
-            return Some((
-                cv_surf.width as u32,
-                cv_surf.height as u32,
-                cv_surf.bytes_per_row,
-                order,
-                cv_surf.base_address as *const u8,
-            ));
-        }
-    }
-    // 3. Check `CGImage` layout
+    // Or a `CGImage`.
     let img = unsafe { &*(contents as *const crate::types::CGImage) };
     if img.width >= 1 && img.width <= 16384 && img.height >= 1 && img.height <= 16384 {
         let needed = (img.width as usize).saturating_mul(img.height as usize).saturating_mul(4);
@@ -421,6 +361,7 @@ fn inspect_layer_contents(contents: usize) -> Option<(u32, u32, usize, ContentsP
 /// `CAMetalLayer.drawable_size`, and sublayers).
 /// One line per layer of a tree (for traces).
 pub fn describe_layer_tree(root: *const c_void) -> String {
+    let _still = crate::ca_more::Drawing::begin();
     fn walk(id: usize, depth: usize, out: &mut String) {
         let Some(st) = layer_state_snapshot(id as *const c_void) else { return };
         let (f, b, r) = (&st.frame, &st.bounds, &st.contents_rect);
@@ -445,6 +386,7 @@ pub fn describe_layer_tree(root: *const c_void) -> String {
 /// Size in points of everything a layer tree draws right of and below its root's origin,
 /// and the largest contents scale in it.
 pub fn layer_tree_extent(root: *const c_void) -> (f64, f64, f64) {
+    let _still = crate::ca_more::Drawing::begin();
     fn walk(id: usize, m: CGAffineTransform, clipped: bool, depth: usize, out: &mut (f64, f64, f64)) {
         if depth > 64 {
             return;
@@ -490,6 +432,7 @@ pub fn layer_tree_extent(root: *const c_void) -> (f64, f64, f64) {
 }
 
 pub fn layer_tree_pixel_size(root: *const c_void) -> (u32, u32) {
+    let _still = crate::ca_more::Drawing::begin();
     let mut best_w = 0u32;
     let mut best_h = 0u32;
     let mut stack = vec![root as usize];
@@ -591,9 +534,7 @@ pub(crate) fn is_surface(contents: usize) -> bool {
     if contents < 0x1000 || contents & 7 != 0 {
         return false;
     }
-    let surf = unsafe { &*(contents as *const GpuIoSurfaceLayout) };
-    let other = unsafe { &*(contents as *const crate::cv_display::IOSurfaceHandle) };
-    surf.magic == IOSURFACE_HANDLE_MAGIC || (ContentsPixelOrder::from_fourcc(other.pixel_format).is_some() && (1..=16384).contains(&other.width) && (1..=16384).contains(&other.height) && other.base_address as usize >= 0x1000)
+    obuntu_bridge_surface::surface::of(contents as *const c_void).is_some()
 }
 /// The picture of an object that has one, such as an `NSImage`.
 fn picture_of(contents: usize) -> usize {
@@ -1111,6 +1052,15 @@ static LAYER_TREE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 static LAYER_TREE_CONSUMED_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[inline]
+/// Whether what a renderer draws in its layer hides what is behind it, as it does unless the
+/// layer was told otherwise.
+pub fn layer_is_opaque(layer: usize) -> bool {
+    obuntu_abi_foundation::props::load_or(layer as *mut c_void, "opaque", 1) != 0
+}
+/// Has the windows drawn again that show layers.
+pub fn layer_tree_changed() {
+    mark_layer_tree_dirty();
+}
 pub(crate) fn mark_layer_tree_dirty() {
     LAYER_TREE_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
 }

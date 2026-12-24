@@ -5,8 +5,8 @@
 use crate::cf::{
     cf_array_append_value, cf_array_create_mutable, cf_dict_create_mutable, cf_dict_set_value,
     cf_number_get_value, cf_preferences_copy_app_value, CfArrayObj, CfDictObj, CfErrorObj,
-    CfExtHeader, CfLocaleObj, CfUuidObj, SyncConstPtr, CF_EXT_MAGIC, KIND_ARRAY, KIND_CF_FD,
-    KIND_CHARSET, KIND_DATE, KIND_DICT, KIND_ERROR, KIND_LOCALE, KIND_UUID, STATIC_REFCOUNT,
+    CfExtHeader, CfUuidObj, SyncConstPtr, CF_EXT_MAGIC, KIND_ARRAY, KIND_CF_FD,
+    KIND_CHARSET, KIND_DATE, KIND_DICT, KIND_ERROR, KIND_UUID, STATIC_REFCOUNT,
 };
 use crate::cf_extra::{
     cf_equal, cf_get_type_id, cf_string_create_with_bytes, cf_string_to_rust,
@@ -20,29 +20,28 @@ use crate::sysctl::{
     cf_string_append, cf_string_create_with_cstr, is_valid_ptr,
 };
 use std::collections::HashMap;
-use std::ffi::{c_char, c_int, c_void, CString};
+use std::ffi::{c_char, c_int, c_void};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 pub const K_CF_FILE_DESCRIPTOR_READ_CALLBACK: usize = 1 << 0;
 pub const K_CF_FILE_DESCRIPTOR_WRITE_CALLBACK: usize = 1 << 1;
 
-const POLLIN: i16 = 0x0001;
+pub(crate) const POLLIN: i16 = 0x0001;
 const POLLOUT: i16 = 0x0004;
 const POLLERR: i16 = 0x0008;
 const POLLHUP: i16 = 0x0010;
 
 #[repr(C)]
-struct PollFd {
-    fd: c_int,
-    events: i16,
-    revents: i16,
+pub(crate) struct PollFd {
+    pub fd: c_int,
+    pub events: i16,
+    pub revents: i16,
 }
 
 extern "C" {
     fn close(fd: c_int) -> c_int;
-    fn poll(fds: *mut PollFd, nfds: usize, timeout: c_int) -> c_int;
-    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    pub(crate) fn poll(fds: *mut PollFd, nfds: usize, timeout: c_int) -> c_int;
 }
 
 // --- CFFileDescriptor ---
@@ -78,7 +77,6 @@ pub(crate) struct CfFileDescriptorObj {
     pub(crate) ctx: Mutex<CfFileDescriptorContext>,
     pub(crate) enabled_cbs: AtomicUsize,
     pub(crate) invalidated: AtomicBool,
-    pub(crate) attached_rl: AtomicUsize,
     pub(crate) runloop_source: AtomicUsize,
 }
 
@@ -118,7 +116,7 @@ pub extern "C" fn cf_file_descriptor_create(
     };
     Box::into_raw(Box::new(CfFileDescriptorObj {
         hdr: CfExtHeader {
-            magic: CF_EXT_MAGIC,
+            magic: CF_EXT_MAGIC, mutable: 0,
             kind: KIND_CF_FD,
             refcount: AtomicUsize::new(1),
         },
@@ -128,7 +126,6 @@ pub extern "C" fn cf_file_descriptor_create(
         ctx: Mutex::new(ctx),
         enabled_cbs: AtomicUsize::new(0),
         invalidated: AtomicBool::new(false),
-        attached_rl: AtomicUsize::new(0),
         runloop_source: AtomicUsize::new(0),
     })) as *mut c_void
 }
@@ -154,52 +151,41 @@ pub extern "C" fn cf_file_descriptor_get_context(
     }
 }
 
+const CALLBACKS: usize = K_CF_FILE_DESCRIPTOR_READ_CALLBACK | K_CF_FILE_DESCRIPTOR_WRITE_CALLBACK;
 pub extern "C" fn cf_file_descriptor_enable_callbacks(f: *mut c_void, callback_types: usize) {
     let Some(o) = as_cf_fd(f) else { return; };
-    if o.invalidated.load(Ordering::Acquire) {
-        return;
-    }
-    let bits = callback_types & (K_CF_FILE_DESCRIPTOR_READ_CALLBACK | K_CF_FILE_DESCRIPTOR_WRITE_CALLBACK);
-    let new_mask = o.enabled_cbs.fetch_or(bits, Ordering::AcqRel) | bits;
-    let rl = o.attached_rl.load(Ordering::Acquire);
-    let fd = o.fd.load(Ordering::Acquire);
-    if rl != 0 && fd >= 0 {
-        crate::runloop::epoll_sync_fd(rl as *mut c_void, fd, new_mask);
+    if !o.invalidated.load(Ordering::Acquire) {
+        o.enabled_cbs.fetch_or(callback_types & CALLBACKS, Ordering::AcqRel);
+        crate::runloop_items::source_changed(o.runloop_source.load(Ordering::Acquire) as *mut c_void);
     }
 }
 
 pub extern "C" fn cf_file_descriptor_disable_callbacks(f: *mut c_void, callback_types: usize) {
     let Some(o) = as_cf_fd(f) else { return; };
-    let bits = callback_types & (K_CF_FILE_DESCRIPTOR_READ_CALLBACK | K_CF_FILE_DESCRIPTOR_WRITE_CALLBACK);
-    let new_mask = o.enabled_cbs.fetch_and(!bits, Ordering::AcqRel) & !bits;
-    let rl = o.attached_rl.load(Ordering::Acquire);
-    let fd = o.fd.load(Ordering::Acquire);
-    if rl != 0 && fd >= 0 {
-        crate::runloop::epoll_sync_fd(rl as *mut c_void, fd, new_mask);
-    }
+    o.enabled_cbs.fetch_and(!(callback_types & CALLBACKS), Ordering::AcqRel);
+    crate::runloop_items::source_changed(o.runloop_source.load(Ordering::Acquire) as *mut c_void);
 }
 
 pub extern "C" fn cf_file_descriptor_invalidate(f: *mut c_void) {
     let Some(o) = as_cf_fd(f) else { return; };
-    if !o.invalidated.swap(true, Ordering::AcqRel) {
-        o.enabled_cbs.store(0, Ordering::Release);
-        let rl = o.attached_rl.swap(0, Ordering::AcqRel);
-        let fd = if o.close_on_invalidate {
-            o.fd.swap(-1, Ordering::AcqRel)
-        } else {
-            o.fd.load(Ordering::Acquire)
-        };
-        if rl != 0 && fd >= 0 {
-            crate::runloop::epoll_sync_fd(rl as *mut c_void, fd, 0);
-        }
-        let rls = o.runloop_source.load(Ordering::Acquire);
-        if rls != 0 {
-            crate::runloop::cf_runloop_source_invalidate(rls as *mut c_void);
-        }
-        if o.close_on_invalidate && fd >= 0 {
+    if o.invalidated.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    // Its source, which goes now, may be the last to have it.
+    crate::sysctl::cf_retain(f);
+    o.enabled_cbs.store(0, Ordering::Release);
+    let s = o.runloop_source.swap(0, Ordering::AcqRel) as *mut c_void;
+    if !s.is_null() {
+        crate::runloop::cf_runloop_source_invalidate(s);
+        crate::sysctl::cf_release(s);
+    }
+    if o.close_on_invalidate {
+        let fd = o.fd.swap(-1, Ordering::AcqRel);
+        if fd >= 0 {
             unsafe { close(fd); }
         }
     }
+    crate::sysctl::cf_release(f);
 }
 
 pub extern "C" fn cf_file_descriptor_is_valid(f: *const c_void) -> bool {
@@ -210,42 +196,30 @@ pub extern "C" fn cf_file_descriptor_is_valid(f: *const c_void) -> bool {
 pub extern "C" fn cf_file_descriptor_create_run_loop_source(
     _alloc: *const c_void,
     f: *mut c_void,
-    _order: isize,
+    order: isize,
 ) -> *mut c_void {
     let Some(o) = as_cf_fd(f) else { return std::ptr::null_mut(); };
     if o.invalidated.load(Ordering::Acquire) || o.fd.load(Ordering::Acquire) < 0 {
         return std::ptr::null_mut();
     }
-    let existing = o.runloop_source.load(Ordering::Acquire);
-    if existing != 0 {
-        return existing as *mut c_void;
-    }
-    let rls = crate::runloop::create_fd_runloop_source(f);
-    o.runloop_source.store(rls as usize, Ordering::Release);
-    rls
+    let had = o.runloop_source.load(Ordering::Acquire) as *mut c_void;
+    let s = if had.is_null() { crate::runloop_items::source_of_file(f, order) } else { had };
+    o.runloop_source.store(s as usize, Ordering::Release);
+    // One use is the descriptor's, and one the caller's.
+    crate::sysctl::cf_retain(s)
 }
 
 pub extern "C" fn cf_file_descriptor_get_type_id() -> usize {
     CF_TYPE_ID_CF_FD
 }
 
-pub(crate) fn on_attach_runloop(f: *mut c_void, rl_ptr: *mut c_void) {
-    let Some(o) = as_cf_fd(f) else { return; };
-    o.attached_rl.store(rl_ptr as usize, Ordering::Release);
-    let mask = o.enabled_cbs.load(Ordering::Acquire);
-    let fd = o.fd.load(Ordering::Acquire);
-    if mask != 0 && fd >= 0 && !o.invalidated.load(Ordering::Acquire) {
-        crate::runloop::epoll_sync_fd(rl_ptr, fd, mask);
-    }
-}
-
-pub(crate) fn on_detach_runloop(f: *mut c_void, rl_ptr: *mut c_void) {
-    let Some(o) = as_cf_fd(f) else { return; };
-    let fd = o.fd.load(Ordering::Acquire);
-    if fd >= 0 {
-        crate::runloop::epoll_sync_fd(rl_ptr, fd, 0);
-    }
-    let _ = o.attached_rl.compare_exchange(rl_ptr as usize, 0, Ordering::AcqRel, Ordering::Acquire);
+/// The descriptor and what is waited for on it, if anything is.
+pub(crate) fn wanted(f: *const c_void) -> Option<(c_int, i16)> {
+    let o = as_cf_fd(f)?;
+    let (mask, fd) = (o.enabled_cbs.load(Ordering::Acquire), o.fd.load(Ordering::Acquire));
+    let bit = |m: usize, e: i16| if mask & m != 0 { e } else { 0 };
+    let events = bit(K_CF_FILE_DESCRIPTOR_READ_CALLBACK, POLLIN) | bit(K_CF_FILE_DESCRIPTOR_WRITE_CALLBACK, POLLOUT);
+    (fd >= 0 && events != 0).then_some((fd, events))
 }
 
 /// Non-blocking readiness check + one-shot Apple `CFFileDescriptor` callback dispatch.
@@ -284,15 +258,11 @@ pub(crate) fn poll_and_dispatch(f: *mut c_void) -> bool {
     if ready == 0 {
         return false;
     }
-    // Apple CFFileDescriptor callbacks are one-shot: disable fired bits before invoking callout.
-    let remaining = o.enabled_cbs.fetch_and(!ready, Ordering::AcqRel) & !ready;
-    let rl = o.attached_rl.load(Ordering::Acquire);
-    if rl != 0 {
-        crate::runloop::epoll_sync_fd(rl as *mut c_void, fd, remaining);
-    }
+    // Each is told of once, until it is asked for again.
+    o.enabled_cbs.fetch_and(!ready, Ordering::AcqRel);
     if let Some(cb) = o.callout {
         let info = o.ctx.lock().map(|c| c.info).unwrap_or(std::ptr::null_mut());
-        cb(f, ready, info);
+        crate::runloop_items::callout(cb as usize, &[f as usize, ready, info as usize]);
     }
     true
 }
@@ -308,7 +278,7 @@ pub(crate) struct CfDateObj {
 pub extern "C" fn cf_date_create(_alloc: *const c_void, at: f64) -> *mut c_void {
     Box::into_raw(Box::new(CfDateObj {
         hdr: CfExtHeader {
-            magic: CF_EXT_MAGIC,
+            magic: CF_EXT_MAGIC, mutable: 0,
             kind: KIND_DATE,
             refcount: AtomicUsize::new(1),
         },
@@ -320,7 +290,7 @@ pub extern "C" fn cf_date_get_absolute_time(date: *const c_void) -> f64 {
     if !is_valid_ptr(date) {
         return 0.0;
     }
-    let d = unsafe { &*(date as *const CfDateObj) };
+    let d = unsafe { &*(crate::bridging::readable(date as *const c_void) as *const CfDateObj) };
     if d.hdr.magic == CF_EXT_MAGIC && d.hdr.kind == KIND_DATE {
         d.abs_time
     } else {
@@ -343,7 +313,7 @@ pub(crate) struct CfCharSetObj {
 fn new_charset_obj(bitmap: Box<[u8; 8192]>) -> *mut c_void {
     Box::into_raw(Box::new(CfCharSetObj {
         hdr: CfExtHeader {
-            magic: CF_EXT_MAGIC,
+            magic: CF_EXT_MAGIC, mutable: 0,
             kind: KIND_CHARSET,
             refcount: AtomicUsize::new(1),
         },
@@ -395,7 +365,7 @@ pub extern "C" fn cf_character_set_get_predefined(ident: isize) -> *const c_void
     }
     let obj = Box::into_raw(Box::new(CfCharSetObj {
         hdr: CfExtHeader {
-            magic: CF_EXT_MAGIC,
+            magic: CF_EXT_MAGIC, mutable: 0,
             kind: KIND_CHARSET,
             refcount: AtomicUsize::new(STATIC_REFCOUNT),
         },
@@ -409,7 +379,7 @@ pub extern "C" fn cf_character_set_add_chars_in_range(cset: *mut c_void, range: 
     if !is_valid_ptr(cset) || range.location < 0 || range.length <= 0 {
         return;
     }
-    let obj = unsafe { &*(cset as *const CfCharSetObj) };
+    let obj = unsafe { &*(crate::bridging::readable(cset as *const c_void) as *const CfCharSetObj) };
     if obj.hdr.magic != CF_EXT_MAGIC || obj.hdr.kind != KIND_CHARSET {
         return;
     }
@@ -425,7 +395,7 @@ pub extern "C" fn cf_character_set_add_chars_in_string(cset: *mut c_void, s: *co
     if !is_valid_ptr(cset) {
         return;
     }
-    let obj = unsafe { &*(cset as *const CfCharSetObj) };
+    let obj = unsafe { &*(crate::bridging::readable(cset as *const c_void) as *const CfCharSetObj) };
     if obj.hdr.magic != CF_EXT_MAGIC || obj.hdr.kind != KIND_CHARSET {
         return;
     }
@@ -440,8 +410,8 @@ pub extern "C" fn cf_character_set_union(dst: *mut c_void, src: *const c_void) {
     if !is_valid_ptr(dst) || !is_valid_ptr(src) {
         return;
     }
-    let d = unsafe { &*(dst as *const CfCharSetObj) };
-    let s = unsafe { &*(src as *const CfCharSetObj) };
+    let d = unsafe { &*(crate::bridging::readable(dst as *const c_void) as *const CfCharSetObj) };
+    let s = unsafe { &*(crate::bridging::readable(src as *const c_void) as *const CfCharSetObj) };
     if d.hdr.magic != CF_EXT_MAGIC
         || d.hdr.kind != KIND_CHARSET
         || s.hdr.magic != CF_EXT_MAGIC
@@ -460,7 +430,7 @@ pub extern "C" fn cf_character_set_is_long_char_member(cset: *const c_void, ch: 
     if !is_valid_ptr(cset) {
         return false;
     }
-    let obj = unsafe { &*(cset as *const CfCharSetObj) };
+    let obj = unsafe { &*(crate::bridging::readable(cset as *const c_void) as *const CfCharSetObj) };
     if obj.hdr.magic != CF_EXT_MAGIC || obj.hdr.kind != KIND_CHARSET {
         return false;
     }
@@ -472,7 +442,7 @@ pub extern "C" fn cf_character_set_create_bitmap_rep(
     cset: *const c_void,
 ) -> *mut c_void {
     if is_valid_ptr(cset) {
-        let obj = unsafe { &*(cset as *const CfCharSetObj) };
+        let obj = unsafe { &*(crate::bridging::readable(cset as *const c_void) as *const CfCharSetObj) };
         if obj.hdr.magic == CF_EXT_MAGIC && obj.hdr.kind == KIND_CHARSET {
             let bmp = obj.bitmap.lock().unwrap();
             return cf_data_create(alloc, bmp.as_ptr(), 8192);
@@ -484,10 +454,6 @@ pub extern "C" fn cf_character_set_create_bitmap_rep(
 
 // --- Collections, Allocator, Error, Bundle, UUID, String, Locale, Prefs, Plist ---
 
-pub extern "C" fn cf_allocator_create(_alloc: *const c_void, _ctx: *const c_void) -> *const c_void {
-    K_CF_ALLOCATOR_DEFAULT.0
-}
-
 pub extern "C" fn cf_array_create_copy(_alloc: *const c_void, arr: *const c_void) -> *mut c_void {
     let out = cf_array_create_mutable(
         std::ptr::null(),
@@ -495,7 +461,7 @@ pub extern "C" fn cf_array_create_copy(_alloc: *const c_void, arr: *const c_void
         &K_CF_TYPE_ARRAY_CALLBACKS as *const CfArrayCallBacks as *const c_void,
     );
     if is_valid_ptr(arr) {
-        let a = unsafe { &*(arr as *const CfArrayObj) };
+        let a = unsafe { &*(crate::bridging::readable(arr as *const c_void) as *const CfArrayObj) };
         if a.hdr.magic == CF_EXT_MAGIC && a.hdr.kind == KIND_ARRAY {
             let items = a.items.lock().unwrap().clone();
             for v in items {
@@ -514,7 +480,7 @@ pub extern "C" fn cf_array_contains_value(
     if !is_valid_ptr(arr) || range.location < 0 || range.length <= 0 {
         return false;
     }
-    let a = unsafe { &*(arr as *const CfArrayObj) };
+    let a = unsafe { &*(crate::bridging::readable(arr as *const c_void) as *const CfArrayObj) };
     if a.hdr.magic != CF_EXT_MAGIC || a.hdr.kind != KIND_ARRAY {
         return false;
     }
@@ -539,7 +505,7 @@ pub extern "C" fn cf_dict_create_mutable_copy(
         &K_CF_TYPE_DICT_VALUE_CALLBACKS as *const CfDictionaryValueCallBacks as *const c_void,
     );
     if is_valid_ptr(dict) {
-        let d = unsafe { &*(dict as *const CfDictObj) };
+        let d = unsafe { &*(crate::bridging::readable(dict as *const c_void) as *const CfDictObj) };
         if d.hdr.magic == CF_EXT_MAGIC && d.hdr.kind == KIND_DICT {
             let entries: Vec<(usize, usize)> = d.entries.lock().unwrap().values().copied().collect();
             for (k, v) in entries {
@@ -555,6 +521,9 @@ pub extern "C" fn cf_dict_create_copy(alloc: *const c_void, dict: *const c_void)
 }
 
 pub extern "C" fn cf_error_copy_user_info(err: *const c_void) -> *mut c_void {
+    if let Some(info) = crate::bridging::ask(err, "userInfo", &[]).filter(|&i| i != 0) {
+        return crate::sysctl::cf_retain(info as *mut c_void);
+    }
     let dict = cf_dict_create_mutable(
         std::ptr::null(),
         1,
@@ -562,7 +531,7 @@ pub extern "C" fn cf_error_copy_user_info(err: *const c_void) -> *mut c_void {
         &K_CF_TYPE_DICT_VALUE_CALLBACKS as *const CfDictionaryValueCallBacks as *const c_void,
     );
     if is_valid_ptr(err) {
-        let e = unsafe { &*(err as *const CfErrorObj) };
+        let e = unsafe { &*(crate::bridging::readable(err as *const c_void) as *const CfErrorObj) };
         if e.hdr.magic == CF_EXT_MAGIC && e.hdr.kind == KIND_ERROR {
             let desc = new_cf_string_from_str(&e.description);
             cf_dict_set_value(dict, K_CF_ERROR_DESCRIPTION_KEY.0, desc as *const c_void);
@@ -571,17 +540,23 @@ pub extern "C" fn cf_error_copy_user_info(err: *const c_void) -> *mut c_void {
     dict
 }
 
-pub extern "C" fn cf_bundle_get_function_pointer_for_name(
-    _bundle: *const c_void,
-    func_name: *const c_void,
-) -> *mut c_void {
-    let Some(name) = cf_string_to_rust(func_name) else {
-        return std::ptr::null_mut();
-    };
-    let Ok(cstr) = CString::new(name) else {
-        return std::ptr::null_mut();
-    };
-    unsafe { dlsym(std::ptr::null_mut(), cstr.as_ptr()) }
+/// Finds a function or constant as `dlsym` does for programs.
+type Finder = fn(&str) -> usize;
+static FINDER: OnceLock<Finder> = OnceLock::new();
+pub fn set_symbol_finder(f: Finder) {
+    let _ = FINDER.set(f);
+}
+pub extern "C" fn cf_bundle_get_function_pointer_for_name(_bundle: *const c_void, name: *const c_void) -> *mut c_void {
+    let (Some(name), Some(f)) = (cf_string_to_rust(name), FINDER.get()) else { return std::ptr::null_mut() };
+    f(&name) as *mut c_void
+}
+/// Several at once; what is not there is null.
+pub extern "C" fn cf_bundle_get_function_pointers_for_names(bundle: *const c_void, names: *const c_void, out: *mut *mut c_void) {
+    use crate::cf::{cf_array_get_count, cf_array_get_value_at_index};
+    for i in 0..cf_array_get_count(names) {
+        // SAFETY: a list of the caller's, as long as the names are.
+        unsafe { *out.add(i as usize) = cf_bundle_get_function_pointer_for_name(bundle, cf_array_get_value_at_index(names, i)) };
+    }
 }
 
 pub extern "C" fn cf_bundle_get_package_info(
@@ -603,18 +578,26 @@ pub extern "C" fn cf_string_create_with_bytes_nocopy(
     num_bytes: isize,
     enc: u32,
     is_ext: bool,
-    _dealloc: *const c_void,
+    dealloc: *const c_void,
 ) -> *mut c_void {
-    cf_string_create_with_bytes(alloc, bytes, num_bytes, enc, is_ext)
+    let s = cf_string_create_with_bytes(alloc, bytes, num_bytes, enc, is_ext);
+    if !s.is_null() {
+        crate::cf_extra::cf_allocator_deallocate(dealloc, bytes as *mut c_void);
+    }
+    s
 }
 
 pub extern "C" fn cf_string_create_with_cstr_nocopy(
     alloc: *const c_void,
     cstr: *const c_char,
     enc: u32,
-    _dealloc: *const c_void,
+    dealloc: *const c_void,
 ) -> *mut c_void {
-    cf_string_create_with_cstr(alloc, cstr, enc)
+    let s = cf_string_create_with_cstr(alloc, cstr, enc);
+    if !s.is_null() {
+        crate::cf_extra::cf_allocator_deallocate(dealloc, cstr as *mut c_void);
+    }
+    s
 }
 
 pub extern "C" fn cf_string_get_char_at_index(s: *const c_void, idx: isize) -> u16 {
@@ -725,7 +708,7 @@ pub extern "C" fn cf_uuid_get_constant_uuid_with_bytes(
     }
     let ptr = Box::into_raw(Box::new(CfUuidObj {
         hdr: CfExtHeader {
-            magic: CF_EXT_MAGIC,
+            magic: CF_EXT_MAGIC, mutable: 0,
             kind: KIND_UUID,
             refcount: AtomicUsize::new(STATIC_REFCOUNT),
         },
@@ -733,18 +716,6 @@ pub extern "C" fn cf_uuid_get_constant_uuid_with_bytes(
     })) as usize;
     map.insert(bytes, ptr);
     ptr as *const c_void
-}
-
-pub extern "C" fn cf_locale_create(_alloc: *const c_void, ident: *const c_void) -> *mut c_void {
-    let s = cf_string_to_rust(ident).unwrap_or_else(|| "en_US".to_owned());
-    Box::into_raw(Box::new(CfLocaleObj {
-        hdr: CfExtHeader {
-            magic: CF_EXT_MAGIC,
-            kind: KIND_LOCALE,
-            refcount: AtomicUsize::new(1),
-        },
-        identifier: s,
-    })) as *mut c_void
 }
 
 pub extern "C" fn cf_null_get_type_id() -> usize {
@@ -889,7 +860,6 @@ pub fn register_cf_fd_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_CFCharacterSetCreateBitmapRepresentation", cf_character_set_create_bitmap_rep as *const () as usize);
 
     // Allocators, collections, data, error, bundle, string, uuid, locale, prefs, plist
-    syms.insert("_CFAllocatorCreate", cf_allocator_create as *const () as usize);
     syms.insert("_kCFAllocatorSystemDefault", (&K_CF_ALLOCATOR_DEFAULT as *const SyncConstPtr) as usize);
     syms.insert("_kCFAllocatorMalloc", (&K_CF_ALLOCATOR_DEFAULT as *const SyncConstPtr) as usize);
     syms.insert("_kCFAllocatorMallocZone", (&K_CF_ALLOCATOR_DEFAULT as *const SyncConstPtr) as usize);
@@ -900,6 +870,9 @@ pub fn register_cf_fd_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_CFDataAppendBytes", cf_data_append_bytes as *const () as usize);
     syms.insert("_CFErrorCopyUserInfo", cf_error_copy_user_info as *const () as usize);
     syms.insert("_CFBundleGetFunctionPointerForName", cf_bundle_get_function_pointer_for_name as *const () as usize);
+    syms.insert("_CFBundleGetDataPointerForName", cf_bundle_get_function_pointer_for_name as *const () as usize);
+    syms.insert("_CFBundleGetFunctionPointersForNames", cf_bundle_get_function_pointers_for_names as *const () as usize);
+    syms.insert("_CFBundleGetDataPointersForNames", cf_bundle_get_function_pointers_for_names as *const () as usize);
     syms.insert("_CFBundleGetPackageInfo", cf_bundle_get_package_info as *const () as usize);
     syms.insert("_CFStringCreateWithBytesNoCopy", cf_string_create_with_bytes_nocopy as *const () as usize);
     syms.insert("_CFStringCreateWithCStringNoCopy", cf_string_create_with_cstr_nocopy as *const () as usize);
@@ -911,7 +884,6 @@ pub fn register_cf_fd_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_CFStringGetHyphenationLocationBeforeIndex", cf_string_get_hyphenation_location as *const () as usize);
     syms.insert("_CFStringGetRangeOfCharacterClusterAtIndex", cf_string_get_range_of_cluster as *const () as usize);
     syms.insert("_CFUUIDGetConstantUUIDWithBytes", cf_uuid_get_constant_uuid_with_bytes as *const () as usize);
-    syms.insert("_CFLocaleCreate", cf_locale_create as *const () as usize);
     syms.insert("_CFNullGetTypeID", cf_null_get_type_id as *const () as usize);
     syms.insert("_CFCopyTypeIDDescription", cf_copy_type_id_description as *const () as usize);
     syms.insert("_CFPreferencesAppValueIsForced", cf_preferences_app_value_is_forced as *const () as usize);
@@ -1055,10 +1027,8 @@ mod tests {
             "_CFFileDescriptorIsValid",
             "_CFFileDescriptorCreateRunLoopSource",
             "_CFFileDescriptorGetTypeID",
-            "_CFAllocatorCreate",
             "_CFArrayCreateCopy",
             "_CFArrayContainsValue",
-            "_CFBundleGetFunctionPointerForName",
             "_CFBundleGetPackageInfo",
             "_CFCharacterSetCreateBitmapRepresentation",
             "_CFCharacterSetCreateMutable",

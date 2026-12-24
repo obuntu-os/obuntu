@@ -297,7 +297,7 @@ unsafe fn opt_xform<'a>(m: *const CGAffineTransform) -> Option<&'a CGAffineTrans
 // --- CGPath C ABI Exports ---
 
 pub extern "C" fn cg_path_create_mutable() -> *mut c_void {
-    Box::into_raw(Box::new(CGPath::new())) as *mut c_void
+    obuntu_abi_darwin::counted::own(CGPath::new())
 }
 
 pub extern "C" fn cg_path_create_copy(path: *const c_void) -> *mut c_void {
@@ -305,7 +305,7 @@ pub extern "C" fn cg_path_create_copy(path: *const c_void) -> *mut c_void {
         return std::ptr::null_mut();
     }
     let cloned = unsafe { (*(path as *const CGPath)).clone() };
-    Box::into_raw(Box::new(cloned)) as *mut c_void
+    obuntu_abi_darwin::counted::own(cloned)
 }
 
 pub extern "C" fn cg_path_retain(path: *mut c_void) -> *mut c_void {
@@ -321,6 +321,7 @@ pub extern "C" fn cg_path_release(path: *mut c_void) {
     }
     let prev = unsafe { (*(path as *const CGPath)).refcount.fetch_sub(1, Ordering::AcqRel) };
     if prev <= 1 {
+        obuntu_abi_darwin::counted::leave(path);
         drop(unsafe { Box::from_raw(path as *mut CGPath) });
     }
 }
@@ -512,10 +513,10 @@ pub extern "C" fn cg_affine_transform_is_identity(t: CGAffineTransform) -> bool 
 // --- ColorSpace C ABI Exports ---
 
 pub extern "C" fn cg_color_space_create_device_gray() -> *mut c_void {
-    Box::into_raw(Box::new(CGColorSpace {
+    obuntu_abi_darwin::counted::own(CGColorSpace {
         name: "kCGColorSpaceDeviceGray".into(),
         components: 1,
-    })) as *mut c_void
+    })
 }
 
 pub extern "C" fn cg_color_space_create_with_name(name: *const c_void) -> *mut c_void {
@@ -532,12 +533,6 @@ pub extern "C" fn cg_color_space_get_number_of_components(space: *const c_void) 
 
 // --- Display & Cursor Management ---
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CGDisplayUUID {
-    pub bytes: [u8; 16],
-}
-
 static CURSOR_POS: Mutex<CGPoint> = Mutex::new(CGPoint { x: 0.0, y: 0.0 });
 static MOUSE_ASSOCIATED: AtomicBool = AtomicBool::new(true);
 
@@ -551,13 +546,9 @@ pub fn is_mouse_cursor_associated() -> bool {
 
 pub extern "C" fn cg_display_create_uuid_from_display_id(display: u32) -> *mut c_void {
     let b = display.to_be_bytes();
-    let uuid = CGDisplayUUID {
-        bytes: [
-            0x0B, 0x01, 0x00, 0x70, 0xD1, 0x5A, 0x4A, 0x07,
-            0x80, 0x00, 0x00, 0x00, b[0], b[1], b[2], b[3],
-        ],
-    };
-    Box::into_raw(Box::new(uuid)) as *mut c_void
+    let bytes = [0x0B, 0x01, 0x00, 0x70, 0xD1, 0x5A, 0x4A, 0x07, 0x80, 0x00, 0x00, 0x00, b[0], b[1], b[2], b[3]];
+    let bytes = obuntu_abi_darwin::cf_extra::CfUuidBytes { bytes };
+    obuntu_abi_darwin::cf_extra::cf_uuid_create_from_bytes(std::ptr::null(), bytes)
 }
 
 pub extern "C" fn cg_display_unit_number(display: u32) -> u32 {

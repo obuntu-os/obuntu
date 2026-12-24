@@ -12,6 +12,12 @@ obuntu-abi-objc = { path = "../../abi/objc" }
 obuntu-abi-swift = { path = "../../abi/swift" }
 obuntu-bridge-audio = { path = "../audio" }
 obuntu-bridge-cg = { path = "../cg" }
+obuntu-bridge-desktop = { path = "../desktop" }
+obuntu-bridge-wayland = { path = "../wayland" }
+
+[dev-dependencies]
+obuntu-bridge-audio = { path = "../audio", features = ["testing"] }
+obuntu-bridge-desktop = { path = "../desktop", features = ["testing"] }
 
 [lints]
 workspace = true

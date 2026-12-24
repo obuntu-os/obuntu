@@ -247,6 +247,10 @@ fn words_of(bytes: &[u8]) -> impl Iterator<Item = u64> + '_ {
     })
 }
 
+fn word_of(bytes: &[u8]) -> u64 {
+    words_of(bytes).next().unwrap_or(0)
+}
+
 fn put_word(bytes: &mut [u8], n: usize, word: u64) {
     if let Some(c) = bytes.chunks_mut(8).nth(n) {
         c.copy_from_slice(&word.to_le_bytes()[..c.len()]);
@@ -290,6 +294,87 @@ fn result_to_frame(l: &Layout, bytes: &[u8], frame: &mut CallFrame) {
         }
         None => {}
     }
+}
+
+/// The type of one argument of a method, by its types; the third is the first a sender gives.
+pub(crate) fn argument_type(types: &[u8], n: usize) -> Vec<u8> {
+    read_method_types(types).get(n + 1).map_or(b"@".to_vec(), |t| t.encoding.to_bytes().to_vec())
+}
+/// Calls a method with the bytes of its arguments, and gives those of its result.
+pub fn call_typed(o: *mut c_void, sel: *const c_char, imp: *const c_void, types: &[u8], given: &[Vec<u8>]) -> Vec<u8> {
+    let mut all = read_method_types(types).into_iter();
+    let Some(result) = all.next() else { return Vec::new() };
+    let types: Vec<TypedValue> = all.take(2 + given.len()).collect();
+    let mut args = vec![(o as u64).to_le_bytes().to_vec(), (sel as u64).to_le_bytes().to_vec()];
+    args.extend(given.iter().cloned());
+    if guest_imps_are_hooked() {
+        if let Some(r) = call_arm64(imp, &types, &args, &result.layout) {
+            return r;
+        }
+    }
+    let stret = returned_in_memory(&result.layout);
+    let (places, words) = place_arguments(&types, stret);
+    let (mut frame, mut stack) = (CallFrame::new(), vec![0u64; words.next_multiple_of(2)]);
+    for (arg, places) in args.iter().zip(places) {
+        for (p, w) in places.into_iter().zip(words_of(arg)) {
+            match p {
+                Place::Int(n) => frame.ints[n] = w,
+                Place::Vector(n) => frame.vectors[n][0] = w,
+                Place::Stack(n) => stack[n] = w,
+            }
+        }
+    }
+    let mut memory = vec![0u64; result.layout.size.div_ceil(8)];
+    if stret {
+        frame.ints[0] = memory.as_mut_ptr() as u64;
+    }
+    frame.returns_x87 = (!stret && result.layout.size > 0 && eightbytes(&result.layout).is_none()) as u64;
+    (frame.stack, frame.stack_words) = (stack.as_mut_ptr(), stack.len());
+    // A few of our methods read numbers where a sent message leaves them.
+    #[cfg(target_arch = "x86_64")]
+    let imp = if class_getMethodImplementation(object_getClass(o), sel) != imp {
+        imp
+    } else if stret {
+        obuntu_abi_objc::dispatch::objc_msgSend_stret_x64_trampoline as *const c_void
+    } else {
+        obuntu_abi_objc::dispatch::objc_msgSend_x64_trampoline as *const c_void
+    };
+    // SAFETY: the method, with its arguments where its types have them.
+    unsafe { obuntu_abi_objc::forward::call_frame(&mut frame, imp) };
+    if stret {
+        memory.iter().flat_map(|w| w.to_le_bytes()).take(result.layout.size).collect()
+    } else {
+        result_from_frame(&result.layout, &frame)
+    }
+}
+/// The same for a method of an Apple Silicon program, whose processor has other rules: up to
+/// four numbers of one kind go in as many registers, and bigger things by where they are.
+/// `None` if this is not one, or gives its result where only its own code can get it.
+fn call_arm64(imp: *const c_void, types: &[TypedValue], args: &[Vec<u8>], result: &Layout) -> Option<Vec<u8>> {
+    let alike = |l: &Layout| (1..=4).contains(&l.scalars.len()) && l.scalars.iter().all(|s| s.1 == Scalar::Float) && l.size == l.scalars.len() * l.align;
+    if result.size > 16 && !alike(result) {
+        return None;
+    }
+    let (mut ints, mut reals) = (Vec::new(), Vec::new());
+    for (a, t) in args.iter().zip(types) {
+        if alike(&t.layout) {
+            let wide = t.layout.align;
+            reals.extend(a.chunks(wide).map(|c| {
+                let mut w = [0u8; 8];
+                w[..c.len()].copy_from_slice(c);
+                f64::from_le_bytes(w)
+            }));
+        } else if a.len() > 16 {
+            ints.push(a.as_ptr() as u64);
+        } else {
+            ints.extend(words_of(a));
+        }
+    }
+    let (x, d) = obuntu_abi_darwin::guest_call::try_foreign_fp(imp as usize, &ints, &reals)?;
+    if alike(result) {
+        return Some(d[..result.scalars.len()].iter().flat_map(|v| v.to_le_bytes()[..result.align].to_vec()).collect());
+    }
+    Some(x.to_le_bytes().into_iter().chain([0; 8]).take(result.size).collect())
 }
 
 // --- NSMethodSignature ---
@@ -537,6 +622,16 @@ fn invoke(obj: *mut c_void) {
         }
     };
     let typed = sig.typed;
+    if typed && guest_imps_are_hooked() {
+        let (target, sel) = (word_of(&g.args[0]) as *mut c_void, word_of(&g.args[1]) as *const c_char);
+        let args = g.args.clone();
+        drop(g);
+        let Some(to) = obuntu_abi_objc::dispatch::destination(target, sel).filter(|d| !d.imp.is_null()) else { return send_frame(&mut frame, stret) };
+        let types: Vec<u8> = std::iter::once(&sig.result).chain(&sig.args).flat_map(|t| t.encoding.to_bytes().to_vec()).collect();
+        let r = call_typed(to.receiver, sel, to.imp, &types, &args[2..]);
+        m.lock().unwrap().result = r;
+        return;
+    }
     let mut memory = vec![0u64; if typed { sig.result.layout.size.div_ceil(8) } else { 0 }];
     if stret && typed {
         frame.ints[0] = memory.as_mut_ptr() as u64;

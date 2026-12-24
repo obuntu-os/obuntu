@@ -93,11 +93,11 @@ fn objects(f: &EntryFrame) -> Vec<*mut c_void> {
     v
 }
 extern "C-unwind" fn array_of_objects(f: &EntryFrame) -> u64 {
-    let items = objects(f).into_iter().map(|o| objc_retain(o) as usize).collect();
-    build(f.gp[0], ArrayPayload(Mutex::new(items)))
+    let items: Vec<usize> = objects(f).into_iter().map(|o| objc_retain(o) as usize).collect();
+    build(f.gp[0], ArrayPayload(Mutex::new(items.into())))
 }
 extern "C-unwind" fn set_of_objects(f: &EntryFrame) -> u64 {
-    build(f.gp[0], ArrayPayload(Mutex::new(dedup_retained_items(&objects(f)))))
+    build(f.gp[0], ArrayPayload(Mutex::new(dedup_retained_items(&objects(f)).into())))
 }
 extern "C-unwind" fn dictionary_of_objects_and_keys(f: &EntryFrame) -> u64 {
     let mut pairs: Vec<(usize, usize)> = Vec::new();
@@ -108,9 +108,17 @@ extern "C-unwind" fn dictionary_of_objects_and_keys(f: &EntryFrame) -> u64 {
             pairs.push((objc_retain(key) as usize, objc_retain(value) as usize));
         }
     }
-    build(f.gp[0], DictPayload(Mutex::new(pairs)))
+    build(f.gp[0], DictPayload(Mutex::new(pairs.into())))
 }
 
+/// `NSDictionaryOfVariableBindings(a, b)`: the names as they are written, then what they stand for.
+extern "C-unwind" fn dictionary_of_variables(f: &EntryFrame) -> u64 {
+    let names = nsstring_to_string(object(f.gp[0])).unwrap_or_default();
+    let mut values = vec![object(f.gp[1])];
+    values.extend(VaArgs::after(f, 2).objects_to_nil());
+    let pairs: Vec<(usize, usize)> = names.split(',').zip(values).filter(|p| !p.1.is_null()).map(|(n, v)| (nsstring_from_str(n.trim()) as usize, objc_retain(v) as usize)).collect();
+    obuntu_abi_objc::dispatch::objc_autorelease(alloc_with_payload(get_class("NSDictionary"), DictPayload(Mutex::new(pairs.into())))) as u64
+}
 fn log(text: &str) -> u64 {
     eprintln!("[NSLog] {text}");
     0
@@ -165,6 +173,7 @@ entries! {
     e_array = array_of_objects,
     e_set = set_of_objects,
     e_dictionary = dictionary_of_objects_and_keys,
+    e_variables = dictionary_of_variables,
     e_ns_log = ns_log,
     e_ns_logv = ns_logv,
     e_cf_string = cf_string_with_format,
@@ -203,6 +212,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     for (name, e) in [
         ("_NSLog", e_ns_log as unsafe extern "C-unwind" fn()),
         ("_NSLogv", e_ns_logv),
+        ("__NSDictionaryOfVariableBindings", e_variables),
         ("_CFStringCreateWithFormat", e_cf_string),
         ("_CFStringCreateWithFormatAndArguments", e_cf_string_arguments),
         ("_CFStringAppendFormat", e_cf_append),

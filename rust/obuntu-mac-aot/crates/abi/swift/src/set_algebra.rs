@@ -38,7 +38,7 @@ static PROTOCOLS: &[Protocol] = &[
             ("_$ss10SetAlgebraP5unionyxxnFTq", METHOD, 2),
             ("_$ss10SetAlgebraP12intersectionyxxFTq", METHOD, 2),
             ("_$ss10SetAlgebraP19symmetricDifferenceyxxnFTq", METHOD, 2),
-            (INSERT, METHOD, 2),
+            (INSERT, METHOD, 3),
             ("_$ss10SetAlgebraP6removey7ElementQzSgAEFTq", METHOD, 2),
             ("_$ss10SetAlgebraP6update4with7ElementQzSgAFn_tFTq", METHOD, 2),
             ("_$ss10SetAlgebraP9formUnionyyxnFTq", METHOD, 2),
@@ -73,9 +73,10 @@ fn fill(ty: u64, wt: u64, out: u64, items: impl IntoIterator<Item = Val>) {
     call(table().witness(wt, EMPTY), 0, out, &[ty, wt]);
     let insert = table().witness(wt, INSERT);
     for item in items {
-        // What is in the set afterwards comes back, and is not wanted.
+        // What is in the set afterwards comes back via arg0 (partially indirect tuple return),
+        // and is not wanted.
         drop(Val::make(element, |after| {
-            item.consume(|p| call(insert, out, after, &[p, ty, wt]));
+            item.consume(|p| call(insert, out, 0, &[after, p, ty, wt]));
         }));
     }
 }
@@ -138,10 +139,11 @@ witnesses! {
     obuntu_aot_options_union w_union |f, ty| 1, put(ty, f.indirect, bits(ty, f.self_) | bits(ty, f.arg(0)));
     obuntu_aot_options_intersection w_intersection |f, ty| 1, put(ty, f.indirect, bits(ty, f.self_) & bits(ty, f.arg(0)));
     obuntu_aot_options_difference w_difference |f, ty| 1, put(ty, f.indirect, bits(ty, f.self_) ^ bits(ty, f.arg(0)));
-    obuntu_aot_options_insert w_insert |f, ty| 1, {
-        let (own, m) = (bits(ty, f.self_), bits(ty, f.arg(0)));
+    obuntu_aot_options_insert w_insert |f, ty| 2, {
+        let (out_elem, m) = (f.arg(0), bits(ty, f.arg(1)));
+        let own = bits(ty, f.self_);
         put(ty, f.self_, own | m);
-        put(ty, f.indirect, if own & m == m { own & m } else { m });
+        put(ty, out_elem, if own & m == m { own & m } else { m });
         f.ret1((own & m != m) as u64);
     };
     obuntu_aot_options_remove w_remove |f, ty| 1, {
@@ -249,15 +251,21 @@ pub extern "C" fn members_witness<T: Members, const N: usize>(f: &mut SwiftFrame
         2 => own().with(&other()).put(f.indirect),
         3 => both(&own(), &other()).put(f.indirect),
         4 => either(&own(), &other()).put(f.indirect),
-        5 | 7 => {
+        5 => {
+            // `insert(_:) -> (inserted: Bool, memberAfterInsert: Element)`:
+            // arg0 = &memberAfterInsert, arg1 = &newMember, arg2 = Self, arg3 = wt.
+            let out_elem = f.arg(0);
+            let m = member::<T>(f.arg(1));
+            let (set, there) = (own(), own().has(m));
+            replace(f.self_, set.with(&T::one(m)));
+            put_member::<T>(out_elem, m);
+            f.ret1(!there as u64);
+        }
+        7 => {
             let m = member::<T>(f.arg(0));
             let (set, there) = (own(), own().has(m));
             replace(f.self_, set.with(&T::one(m)));
-            if N == 7 {
-                return give_member::<T>(f, m, there);
-            }
-            put_member::<T>(f.indirect, m);
-            f.ret1(!there as u64);
+            give_member::<T>(f, m, there);
         }
         6 => {
             let m = member::<T>(f.arg(0));
@@ -371,7 +379,7 @@ mod tests {
         let member = place();
         put(ty, member, 1);
         let after = place();
-        let r = call(syms["_$ss10SetAlgebraP6insertySb8inserted_7ElementQz17memberAfterInserttAFnFTj"] as u64, out, after, &[member, ty, wt]);
+        let r = call(syms["_$ss10SetAlgebraP6insertySb8inserted_7ElementQz17memberAfterInserttAFnFTj"] as u64, out, 0, &[after, member, ty, wt]);
         assert_eq!((r.ints[0] & 1, bits(ty, after), bits(ty, out)), (0, 1, 17));
         call(syms["_$ss10SetAlgebraPxycfCTj"] as u64, 0, out, &[ty, wt]);
         assert_eq!(call(syms["_$ss10SetAlgebraPsE7isEmptySbvg"] as u64, out, 0, &[ty, wt]).ints[0] & 1, 1);

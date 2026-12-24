@@ -40,6 +40,9 @@ fn key_dtors() -> &'static Mutex<[Option<extern "C" fn(*mut c_void)>; MAX_KEYS]>
     KEY_DTORS.get_or_init(|| Mutex::new([None; MAX_KEYS]))
 }
 
+/// Where the address of the thread's error number is.
+const ERRNO: usize = 1;
+
 struct ThreadGsGuard {
     ptr: *mut [usize; MAX_KEYS],
 }
@@ -60,7 +63,7 @@ impl Drop for ThreadGsGuard {
                         break;
                     }
                     let mut ran = false;
-                    for k in 1..MAX_KEYS {
+                    for k in ERRNO + 1..MAX_KEYS {
                         if PROCESS_EXITING.load(Ordering::Acquire) {
                             break;
                         }
@@ -68,7 +71,7 @@ impl Drop for ThreadGsGuard {
                         if val != 0 {
                             if let Some(dtor) = dtors[k] {
                                 unsafe { (*self.ptr)[k] = 0; }
-                                dtor(val as *mut c_void);
+                                crate::guest_call::call_c(dtor as usize, &[val as u64]);
                                 ran = true;
                             }
                         }
@@ -112,7 +115,13 @@ pub fn ensure_darwin_gs_tls() -> *mut usize {
         return existing as *mut usize;
     }
     ensure_atexit_hook();
-    let raw = Box::into_raw(Box::new([0usize; MAX_KEYS]));
+    let mut slots = Box::new([0usize; MAX_KEYS]);
+    // The first are the system's own, and code compiled for macOS reads them where they are:
+    // Qt knows its threads by the thread itself in the first.
+    const THREAD: usize = 0;
+    slots[THREAD] = crate::threads::current() as usize;
+    slots[ERRNO] = crate::darwin_error() as usize;
+    let raw = Box::into_raw(slots);
     let base = raw as *mut usize;
     arm_gs_base(base);
     let _ = GS_PTR.try_with(|c| c.set(base as usize));
@@ -134,6 +143,19 @@ pub extern "C" fn darwin_pthread_key_create(
     key_dtors().lock().unwrap()[k] = destructor;
     // Darwin `pthread_key_t` is 64-bit (`unsigned long`), while glibc uses 32-bit; write full word safely.
     unsafe { *key_out = k; }
+    let _ = ensure_darwin_gs_tls();
+    0
+}
+
+pub extern "C" fn darwin_pthread_key_init_np(
+    key: c_int,
+    destructor: Option<extern "C" fn(*mut c_void)>,
+) -> c_int {
+    let k = key as usize;
+    if key < 0 || k >= MAX_KEYS {
+        return 22; // EINVAL
+    }
+    key_dtors().lock().unwrap()[k] = destructor;
     let _ = ensure_darwin_gs_tls();
     0
 }
@@ -165,6 +187,7 @@ pub extern "C" fn darwin_pthread_setspecific(key: usize, val: *const c_void) -> 
 struct TrampolineArgs {
     start_fn: extern "C" fn(*mut c_void) -> *mut c_void,
     arg: *mut c_void,
+    thread: *mut crate::threads::Thread,
 }
 unsafe impl Send for TrampolineArgs {}
 
@@ -229,11 +252,30 @@ where
     })
 }
 
-extern "C" fn darwin_thread_entry(raw: *mut c_void) -> *mut c_void {
+/// The same with a stack of a size, 0 being the usual one.
+pub fn spawn_sized<F>(name: &str, stack: usize, f: F) -> std::io::Result<std::thread::JoinHandle<()>>
+where
+    F: FnOnce() + Send + 'static,
+{
+    let mut b = std::thread::Builder::new().name(name.replace('\0', ""));
+    if stack != 0 {
+        // Ours take more of it than an app reckons with.
+        b = b.stack_size(stack.max(2 << 20));
+    }
+    b.spawn(move || {
+        let _ = ensure_darwin_gs_tls();
+        let alt = install_thread_alt_stack();
+        f();
+        remove_thread_alt_stack(alt);
+    })
+}
+
+extern "C-unwind" fn darwin_thread_entry(raw: *mut c_void) -> *mut c_void {
+    let TrampolineArgs { start_fn, arg, thread } = *unsafe { Box::from_raw(raw as *mut TrampolineArgs) };
+    crate::threads::began(thread);
     let _ = ensure_darwin_gs_tls();
     let alt = install_thread_alt_stack();
-    let boxed = unsafe { Box::from_raw(raw as *mut TrampolineArgs) };
-    let ret = (boxed.start_fn)(boxed.arg);
+    let ret = crate::guest_call::call_c(start_fn as usize, &[arg as u64]) as *mut c_void;
     remove_thread_alt_stack(alt);
     ret
 }
@@ -284,32 +326,65 @@ pub extern "C" fn darwin_pthread_create(
         fn pthread_create(
             thread: *mut usize,
             attr: *const c_void,
-            start: extern "C" fn(*mut c_void) -> *mut c_void,
+            start: extern "C-unwind" fn(*mut c_void) -> *mut c_void,
             arg: *mut c_void,
         ) -> c_int;
     }
     unsafe extern "C" {
         fn pthread_attr_destroy(a: *mut u8) -> c_int;
     }
-    let payload = Box::into_raw(Box::new(TrampolineArgs { start_fn, arg })) as *mut c_void;
     let mut attr = GlibcAttr([0; 64]);
     let have_attr = host_attr_from_guest(guest_attr, &mut attr);
+    unsafe extern "C" {
+        fn pthread_attr_getdetachstate(a: *const c_void, s: *mut c_int) -> c_int;
+    }
+    let mut detached = 0;
+    if have_attr {
+        unsafe { pthread_attr_getdetachstate(&attr as *const GlibcAttr as *const c_void, &mut detached) };
+    }
+    let thread = crate::threads::expect(detached != 0);
+    // The thread may look at what its maker was given at once.
+    if let Some(out) = unsafe { thread_out.as_mut() } {
+        *out = thread as usize;
+    }
+    let payload = Box::into_raw(Box::new(TrampolineArgs { start_fn, arg, thread })) as *mut c_void;
     let attr_ptr = if have_attr { &attr as *const GlibcAttr as *const c_void } else { std::ptr::null() };
-    let rc = unsafe { pthread_create(thread_out, attr_ptr, darwin_thread_entry, payload) };
+    let mut host = 0;
+    let rc = unsafe { pthread_create(&mut host, attr_ptr, darwin_thread_entry, payload) };
     if have_attr {
         unsafe { pthread_attr_destroy(&mut attr as *mut GlibcAttr as *mut u8) };
     }
     if rc != 0 {
         drop(unsafe { Box::from_raw(payload as *mut TrampolineArgs) });
+        crate::threads::never(thread);
         return crate::sysctl::linux_to_darwin_errno(rc);
     }
+    crate::threads::is_host(thread, host);
     0
 }
 
 pub fn register_gs_tls_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_pthread_key_create", darwin_pthread_key_create as *const () as usize);
+    syms.insert("_pthread_key_init_np", darwin_pthread_key_init_np as *const () as usize);
     syms.insert("_pthread_key_delete", darwin_pthread_key_delete as *const () as usize);
     syms.insert("_pthread_getspecific", darwin_pthread_getspecific as *const () as usize);
     syms.insert("_pthread_setspecific", darwin_pthread_setspecific as *const () as usize);
     syms.insert("_pthread_create", darwin_pthread_create as *const () as usize);
+}
+
+#[cfg(test)]
+mod tests {
+    /// Qt's `QThread::currentThreadId()` is this one instruction.
+    #[test]
+    fn the_first_slot_is_the_thread() {
+        let read = || {
+            super::ensure_darwin_gs_tls();
+            let id: usize;
+            // SAFETY: the table was put there above.
+            unsafe { std::arch::asm!("mov {}, gs:0", out(reg) id) };
+            (id, crate::threads::current() as usize)
+        };
+        let (mine, theirs) = (read(), std::thread::spawn(read).join().unwrap());
+        assert!(mine.0 == mine.1 && theirs.0 == theirs.1 && mine.0 != theirs.0);
+    }
 }

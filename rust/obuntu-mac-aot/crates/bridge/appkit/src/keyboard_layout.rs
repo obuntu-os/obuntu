@@ -504,6 +504,16 @@ pub fn text_of_key(key: u16, modifiers: u32) -> String {
     String::from_utf16_lossy(&out[..n])
 }
 
+/// The first layout that writes a language, the chosen one if it does.
+pub(crate) extern "C" fn source_for_language(language: *const c_void) -> *mut c_void {
+    let Some(wanted) = nsstring_to_string(language) else { return std::ptr::null_mut() };
+    let key = obuntu_abi_foundation::support::text("TISPropertyInputSourceLanguages");
+    let writes = |s: *mut c_void| obuntu_abi_foundation::support::list(get_property(s, key) as *mut c_void).into_iter().any(|l| nsstring_to_string(l).is_some_and(|l| l == wanted || l.split('-').next() == Some(&wanted)));
+    let (list, active) = sources();
+    let chosen = list.get(active).copied();
+    retained(chosen.into_iter().chain(list.iter().copied()).find(|&s| writes(s)).unwrap_or(std::ptr::null_mut()))
+}
+
 /// `TISCreateInputSourceList(properties, includeAllInstalled)`: the layouts in the keymap are
 /// the ones installed.
 extern "C" fn create_source_list(wanted: *const c_void, _all_installed: bool) -> *mut c_void {
@@ -520,6 +530,10 @@ extern "C" fn select_source(source: *const c_void) -> i32 {
     if list.get(active).is_some_and(|&s| s as *const c_void == source) { NO_ERR } else { PARAM_ERR }
 }
 
+/// Which of the three shapes a keyboard type has: `kKeyboardANSI` or `kKeyboardISO` here.
+extern "C" fn layout_type(kind: i16) -> u32 {
+    u32::from_be_bytes(if kind == 41 { *b"ISO " } else { *b"ANSI" })
+}
 /// Gestalt keyboard types: 40 is an ANSI keyboard and 41 an ISO one, which has a key more.
 extern "C" fn keyboard_type() -> u8 {
     let ansi = desktop_keyboard().is_none_or(|(kb, group)| {
@@ -544,7 +558,7 @@ extern "C" fn is_secure_input() -> u8 {
     (SECURE_INPUT.load(Ordering::Relaxed) > 0) as u8
 }
 
-pub fn symbols() -> [(&'static str, usize); 14] {
+pub fn symbols() -> [(&'static str, usize); 15] {
     [
         ("_UCKeyTranslate", uc_key_translate as *const () as usize),
         ("_TISCopyCurrentKeyboardInputSource", copy_current_source as *const () as usize),
@@ -555,12 +569,29 @@ pub fn symbols() -> [(&'static str, usize); 14] {
         ("_TISCreateInputSourceList", create_source_list as *const () as usize),
         ("_TISCreateASCIICapableInputSourceList", create_ascii_source_list as *const () as usize),
         ("_TISSelectInputSource", select_source as *const () as usize),
+        ("_KBGetLayoutType", layout_type as *const () as usize),
         ("_LMGetKbdType", keyboard_type as *const () as usize),
         ("_LMGetKbdLast", keyboard_type as *const () as usize),
         ("_EnableSecureEventInput", enable_secure_input as *const () as usize),
         ("_DisableSecureEventInput", disable_secure_input as *const () as usize),
         ("_IsSecureEventInputEnabled", is_secure_input as *const () as usize),
     ]
+}
+
+/// The names of the desktop's keyboard layouts, as input sources.
+pub(crate) fn source_names() -> Vec<String> {
+    let all = create_source_list(std::ptr::null(), false);
+    let names = obuntu_abi_foundation::collections::nsarray_to_vec(all).unwrap_or_default().into_iter().map(source_name).collect();
+    obuntu_abi_darwin::sysctl::cf_release(all);
+    names
+}
+pub(crate) fn current_source_name() -> String {
+    source_name(copy_current_source())
+}
+fn source_name(source: *mut c_void) -> String {
+    let sources = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
+    let id = sources.as_ref().and_then(|s| s.by_address.get(&(source as usize))?.properties.get("TISPropertyInputSourceID").copied());
+    id.and_then(|i| nsstring_to_string(i as *const c_void)).unwrap_or_default()
 }
 
 #[cfg(test)]

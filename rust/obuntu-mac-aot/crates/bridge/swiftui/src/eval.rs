@@ -30,6 +30,8 @@ pub enum ViewSpec {
     Scroll { axes: (bool, bool), content: Value },
     Stack { axis: Axis, alignment: Alignment, spacing: Option<f64>, content: Value },
     Label { title: Value, icon: Value },
+    Labeled { label: Value, content: Value },
+    DisclosureGroup { label: Value, content: Value, is_expanded: Value },
     /// Views from a builder closure evaluated with an argument each (`ForEach`).
     Each(Vec<Value>),
     /// A container whose content is laid out like a vertical stack (`List`, `Form`).
@@ -96,6 +98,7 @@ pub struct Evaluator {
     /// What the evaluated views' `onChange` modifiers watch.
     pub watched: Vec<Watched>,
     pub host: u64,
+    pub size: (f64, f64),
     path: Vec<u32>,
     depth: usize,
     /// Content of the `ViewModifier` whose body is being evaluated.
@@ -106,7 +109,11 @@ pub struct Evaluator {
 
 impl Evaluator {
     pub fn new(host: u64) -> Self {
-        Evaluator { watched: Vec::new(), host, path: Vec::new(), depth: 0, modifier_content: Vec::new(), styles: Vec::new() }
+        Self::with_size(host, (0.0, 0.0))
+    }
+
+    pub fn with_size(host: u64, size: (f64, f64)) -> Self {
+        Evaluator { watched: Vec::new(), host, size, path: Vec::new(), depth: 0, modifier_content: Vec::new(), styles: Vec::new() }
     }
 
     /// Position of the view being evaluated.
@@ -158,7 +165,26 @@ impl Evaluator {
                 None => Node::Empty,
             },
             Some(TUPLE_VIEW) => self.eval_tuple(ptr, arg(meta, 0)),
-            Some(GROUP) => self.child(0, |e| e.eval(ptr, arg(meta, 0))),
+            Some(GROUP) | Some(ID_VIEW) => self.child(0, |e| e.eval(ptr, arg(meta, 0))),
+            Some(GEOMETRY_READER) => {
+                let Some(cl) = Closure::read(ptr) else {
+                    return Node::Empty;
+                };
+                let content_ty = arg(meta, 0);
+                if content_ty < 0x1000 {
+                    return Node::Empty;
+                }
+                let (w, h) = if self.size.0 > 0.0 && self.size.1 > 0.0 {
+                    self.size
+                } else {
+                    (800.0, 600.0)
+                };
+                let proxy = [0.0f64, 0.0, w, h];
+                let out = Value::init_with(content_ty, |buf| {
+                    cl.call(buf, &[proxy.as_ptr() as u64], &[]);
+                });
+                self.child(0, |e| e.eval(out.addr(), content_ty))
+            }
             Some(VSTACK) | Some(HSTACK) | Some(ZSTACK) => {
                 let o = offs();
                 let kind = type_of(meta);
@@ -178,16 +204,70 @@ impl Evaluator {
                     Some(ENV_WRITER) => {
                         let mo = field_offsets(mmeta);
                         let kp = word(mptr + mo[0]) as usize;
-                        return crate::env_values::with_keypath_value(kp, arg(mmeta, 0), mptr + mo[1], || {
+                        let val_ptr = mptr + mo[1];
+                        let val_ty = arg(mmeta, 0);
+                        let n = crate::env_values::with_keypath_value(kp, val_ty, val_ptr, || {
                             self.child(0, |e| e.eval(ptr + o[0], arg(meta, 0)))
                         });
+                        if let Some(idx) = crate::env_values::key_of_keypath(kp) {
+                            let visual = match crate::env_values::key_name(idx) {
+                                "foregroundColor" => {
+                                    let c = word(val_ptr);
+                                    (c != 0).then(|| Modifier::Foreground(crate::values::read_color(c)))
+                                }
+                                "tintColor" => {
+                                    let c = word(val_ptr);
+                                    (c != 0).then(|| Modifier::Tint(crate::values::read_color(c)))
+                                }
+                                "tint" => {
+                                    let s = word(val_ptr);
+                                    (s != 0).then(|| {
+                                        Modifier::Tint(crate::styles::read_shape_style(
+                                            val_ptr,
+                                            crate::types::meta("7SwiftUI13AnyShapeStyleV"),
+                                        ))
+                                    })
+                                }
+                                "font" => crate::values::read_font(word(val_ptr)).map(Modifier::Font),
+                                "lineLimit" => {
+                                    let l = (unsafe { *((val_ptr + 8) as *const u8) } & 1 == 0)
+                                        .then(|| word(val_ptr) as usize);
+                                    Some(Modifier::LineLimit(l))
+                                }
+                                "multilineTextAlignment" => {
+                                    let tag = unsafe { *(val_ptr as *const u8) };
+                                    Some(Modifier::TextAlignment(tag as f64 / 2.0))
+                                }
+                                _ => None,
+                            };
+                            if let Some(m) = visual {
+                                return Node::Modified(Rc::new(n), m);
+                            }
+                        }
+                        return n;
                     }
                     Some(ENV_TRANSFORM) => {
                         let mo = field_offsets(mmeta);
                         let kp = word(mptr + mo[0]) as usize;
+                        if kp < 0x1000 {
+                            return self.child(0, |e| e.eval(ptr + o[0], arg(meta, 0)));
+                        }
                         let transform = Closure::read(mptr + mo[1]);
+                        let is_en = crate::env_values::key_of_keypath(kp)
+                            == Some(crate::env_values::is_enabled_key());
                         return crate::env_values::with_transformed_value(kp, arg(mmeta, 0), transform, || {
-                            self.child(0, |e| e.eval(ptr + o[0], arg(meta, 0)))
+                            let n = self.child(0, |e| e.eval(ptr + o[0], arg(meta, 0)));
+                            if is_en {
+                                let mut enabled = 1u8;
+                                crate::env_values::read_key(
+                                    crate::env_values::is_enabled_key(),
+                                    &mut enabled as *mut u8 as usize,
+                                );
+                                if enabled == 0 {
+                                    return Node::Modified(Rc::new(n), Modifier::Disabled(true));
+                                }
+                            }
+                            n
                         });
                     }
                     Some(OB_MODIFIER) => match crate::boxes::get::<ModSpec>(word(mptr) as usize) {
@@ -384,6 +464,42 @@ impl Evaluator {
                     children: Node::flatten(vec![icon, title]),
                 }
             }
+            ViewSpec::Labeled { label, content } => {
+                if let Some(style) = self.style_for(&[Kind::Labeled]) {
+                    let c = Configuration { parts: [Some(label.clone()), Some(content.clone())], ..Default::default() };
+                    if let Some(look) = self.styled(&style, c) {
+                        return look;
+                    }
+                }
+                let label = self.child(0, |e| e.eval(label.addr(), label.meta));
+                let content = self.child(1, |e| e.eval(content.addr(), content.meta));
+                Node::Stack {
+                    axis: Axis::Horizontal,
+                    alignment: Alignment::CENTER,
+                    spacing: Some(8.0),
+                    children: Node::flatten(vec![label, content]),
+                }
+            }
+            ViewSpec::DisclosureGroup { label, content, is_expanded } => {
+                if let Some(style) = self.style_for(&[Kind::DisclosureGroup]) {
+                    let c = Configuration {
+                        parts: [Some(label.clone()), Some(content.clone())],
+                        is_on: Some(is_expanded.clone()),
+                        ..Default::default()
+                    };
+                    if let Some(look) = self.styled(&style, c) {
+                        return look;
+                    }
+                }
+                let label = self.child(0, |e| e.eval(label.addr(), label.meta));
+                let content = self.child(1, |e| e.eval(content.addr(), content.meta));
+                Node::Stack {
+                    axis: Axis::Vertical,
+                    alignment: Alignment { x: 0.0, y: 0.5 },
+                    spacing: Some(4.0),
+                    children: Node::flatten(vec![label, content]),
+                }
+            }
             ViewSpec::Each(items) => {
                 let children = items.iter().enumerate().map(|(i, v)| self.child(i as u32, |e| e.eval(v.addr(), v.meta))).collect();
                 Node::List(children)
@@ -457,6 +573,9 @@ impl Evaluator {
     }
 
     fn apply_modifier(&mut self, content: Node, ptr: usize, meta: usize) -> Node {
+        if crate::trace() && std::env::var_os("OBUNTU_MAC_TRACE_SWIFTUI_EVAL").is_some() {
+            eprintln!("[swiftui] {:indent$}apply_modifier {} @{ptr:#x}", "", type_name(meta), indent = self.depth);
+        }
         let m = |m: Modifier| Node::Modified(Rc::new(content.clone()), m);
         let offs = || field_offsets(meta);
         match type_of(meta) {
@@ -511,7 +630,10 @@ impl Evaluator {
                 let b = unsafe { *(ptr as *const [u8; 2]) };
                 m(Modifier::FixedSize(b[0] != 0, b[1] != 0))
             }
-            Some(ASPECT_RATIO) => m(Modifier::AspectRatio(read_opt_f64(ptr), unsafe { *((ptr + 16) as *const u8) } != 0)),
+            Some(ASPECT_RATIO) => {
+                let o = offs();
+                m(Modifier::AspectRatio(read_opt_f64(ptr), unsafe { *((ptr + o[1]) as *const u8) } != 0))
+            }
             Some(SHADOW) => {
                 let color = crate::values::read_color(word(ptr));
                 let w = unsafe { *((ptr + 8) as *const [f64; 3]) };
@@ -575,6 +697,37 @@ impl Evaluator {
                 m(Modifier::Background(Rc::new(Node::Paint(paint)), Alignment::CENTER))
             }
             Some(FOREGROUND_STYLE) => m(Modifier::Foreground(crate::styles::read_shape_style(ptr, arg(meta, 0)))),
+            Some(TRAIT_WRITER) => {
+                if type_of(arg(meta, 0)) == Some(LAYOUT_PRIORITY_KEY) {
+                    m(Modifier::LayoutPriority(unsafe { *(ptr as *const f64) }))
+                } else {
+                    content
+                }
+            }
+            Some(VALUE_ACTION) => {
+                let o = offs();
+                let v_ty = arg(meta, 0);
+                if let Some(action) = Closure::read(ptr + o[1]) {
+                    let value = Value::copy_from(v_ty, ptr + o[0]);
+                    let equatable = obuntu_abi_swift::metadata::lookup_known_protocol("SQ")
+                        .map(|p| {
+                            obuntu_abi_swift::metadata::swift_conformsToProtocol(
+                                v_ty as *const c_void,
+                                p as *const c_void,
+                            ) as usize
+                        })
+                        .unwrap_or(0);
+                    self.watched.push(Watched {
+                        path: self.path.clone(),
+                        value,
+                        equatable,
+                        initial: false,
+                        action: Rc::new(action),
+                        takes: Takes::New,
+                    });
+                }
+                content
+            }
             Some(HIT_TESTING) | Some(SCALE) | Some(ROTATION) | Some(BLUR) | Some(ENV_WRITER) => content,
             Some(_) => content,
             None => self.apply_app_modifier(content, ptr, meta),
@@ -603,7 +756,19 @@ impl Evaluator {
         .value as usize;
         let body_fn = unsafe { *((wt as *const usize).add(slot)) };
         if body_type < 0x1000 || body_fn < 0x1000 {
+            if crate::trace() {
+                eprintln!("[swiftui] {} (ViewModifier): no body (type {body_type:#x}, witness {body_fn:#x})", type_name(meta));
+            }
             return content;
+        }
+        if crate::trace() {
+            eprintln!(
+                "[swiftui] {:indent$}{} (ViewModifier) → body {} (witness {body_fn:#x} at slot {slot})",
+                "",
+                type_name(meta),
+                type_name(body_type),
+                indent = self.depth
+            );
         }
         crate::state::link_state(self.host, &self.path, ptr, meta);
         let placeholder = [0u64; 2];

@@ -21,8 +21,70 @@ const TASK_BASIC_INFO_32: u32 = 4;
 const TASK_BASIC_INFO_64: u32 = 5;
 const TASK_EVENTS_INFO: u32 = 2;
 const TASK_THREAD_TIMES_INFO: u32 = 3;
+const TASK_DYLD_INFO: u32 = 17;
 const MACH_TASK_BASIC_INFO: u32 = 20;
 const TASK_VM_INFO: u32 = 22;
+
+const TASK_DYLD_ALL_IMAGE_INFO_64: u32 = 1;
+
+/// Minimal valid 64-bit Mach-O dylinker header (`MH_MAGIC_64`, `MH_DYLINKER`, 0 load commands)
+/// so crash reporters (e.g. Sentry) inspecting `dyld_all_image_infos.dyldImageLoadAddress`
+/// read a real Mach-O header instead of dereferencing NULL.
+#[repr(C, align(16))]
+struct SyntheticDyldMachHeader {
+    magic: u32,
+    cputype: i32,
+    cpusubtype: i32,
+    filetype: u32,
+    ncmds: u32,
+    sizeofcmds: u32,
+    flags: u32,
+    reserved: u32,
+}
+
+static SYNTHETIC_DYLD_HEADER: SyntheticDyldMachHeader = SyntheticDyldMachHeader {
+    magic: 0xfeed_facf, // MH_MAGIC_64
+    cputype: 0x0100_000c, // CPU_TYPE_ARM64
+    cpusubtype: 0,
+    filetype: 7, // MH_DYLINKER
+    ncmds: 0,
+    sizeofcmds: 0,
+    flags: 0,
+    reserved: 0,
+};
+
+/// 64-bit Darwin `struct dyld_all_image_infos` prefix (`<mach-o/dyld_images.h>`), with
+/// `dyldImageLoadAddress` at exact offset `+0x20`.
+#[repr(C, align(8))]
+struct DyldAllImageInfos {
+    version: u32,
+    info_array_count: u32,
+    info_array: usize,
+    notification: usize,
+    process_detached_from_shared_region: u8,
+    lib_system_initialized: u8,
+    _pad: [u8; 6],
+    dyld_image_load_address: usize,
+    _rest: [usize; 32],
+}
+
+fn dyld_all_image_infos_ptr() -> (u64, u64) {
+    static INFOS: std::sync::OnceLock<Box<DyldAllImageInfos>> = std::sync::OnceLock::new();
+    let p = INFOS.get_or_init(|| {
+        Box::new(DyldAllImageInfos {
+            version: 15,
+            info_array_count: 0,
+            info_array: 0,
+            notification: 0,
+            process_detached_from_shared_region: 0,
+            lib_system_initialized: 1,
+            _pad: [0; 6],
+            dyld_image_load_address: &raw const SYNTHETIC_DYLD_HEADER as usize,
+            _rest: [0; 32],
+        })
+    });
+    (p.as_ref() as *const DyldAllImageInfos as u64, std::mem::size_of::<DyldAllImageInfos>() as u64)
+}
 
 fn pid_of(task: u32) -> Option<u32> {
     match task {
@@ -231,6 +293,13 @@ pub extern "C" fn darwin_task_info(task: u32, flavor: u32, info_out: *mut u32, c
             o.u64(0x7fff_ffff_f000); // max_address
             0
         }
+        TASK_DYLD_INFO => {
+            let (addr, size) = dyld_all_image_infos_ptr();
+            o.u64(addr);
+            o.u64(size);
+            o.u32(TASK_DYLD_ALL_IMAGE_INFO_64);
+            5
+        }
         _ => return KERN_INVALID_ARGUMENT,
     };
     // Fixed-size flavors need the whole structure; TASK_VM_INFO is versioned by count.
@@ -279,6 +348,14 @@ mod tests {
         assert_eq!(darwin_task_info(TASK_SELF, TASK_VM_INFO, vm.as_mut_ptr(), &mut count), KERN_SUCCESS);
         let footprint = vm[36] as u64 | (vm[37] as u64) << 32;
         assert!(footprint > 0);
+        let mut dyld = [0u32; 5];
+        let mut dyld_count = 5u32;
+        assert_eq!(darwin_task_info(TASK_SELF, TASK_DYLD_INFO, dyld.as_mut_ptr(), &mut dyld_count), KERN_SUCCESS);
+        assert_eq!(dyld_count, 5);
+        assert_eq!(dyld[4], TASK_DYLD_ALL_IMAGE_INFO_64);
+        let all_infos_addr = dyld[0] as u64 | (dyld[1] as u64) << 32;
+        let dyld_hdr_addr = unsafe { *((all_infos_addr + 0x20) as *const usize) };
+        assert_eq!(unsafe { *(dyld_hdr_addr as *const u32) }, 0xfeed_facf);
         assert_eq!(darwin_task_info(TASK_SELF, 999, vm.as_mut_ptr(), &mut count), KERN_INVALID_ARGUMENT);
         child.kill().ok();
         child.wait().ok();

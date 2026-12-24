@@ -11,5 +11,9 @@ obuntu-abi-foundation = { path = "../../abi/foundation" }
 obuntu-abi-objc = { path = "../../abi/objc" }
 obuntu-abi-swift = { path = "../../abi/swift" }
 
+[features]
+# What only tests of other crates need.
+testing = []
+
 [lints]
 workspace = true

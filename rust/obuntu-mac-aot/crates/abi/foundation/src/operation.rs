@@ -107,15 +107,26 @@ extern "C" fn op_start(obj: *mut c_void, _sel: *const c_char) {
         let mut st = d.state.lock().unwrap();
         st.executing = false;
         st.finished = true;
-        st.completion
+        std::mem::take(&mut st.completion)
     };
     d.done.notify_all();
     key_change(obj, "isFinished", false);
     key_change(obj, "isExecuting", false);
     if completion != 0 {
-        let c = block_copy(completion as *const c_void);
-        let q = obuntu_abi_darwin::sync::dispatch_get_global_queue(0, 0);
-        obuntu_abi_darwin::sync::dispatch_async_f(q, c, completion_trampoline);
+        complete_with(completion);
+    }
+}
+fn complete_with(block: usize) {
+    let q = obuntu_abi_darwin::sync::dispatch_get_global_queue(0, 0);
+    obuntu_abi_darwin::sync::dispatch_async_f(q, block as *mut c_void, completion_trampoline);
+}
+/// An operation that ran by its own `start` has finished: runs what is to follow it.
+pub(crate) fn ended(op: *mut c_void) {
+    let Some(d) = data(op) else { return };
+    let c = std::mem::take(&mut d.state.lock().unwrap().completion);
+    d.done.notify_all();
+    if c != 0 {
+        complete_with(c);
     }
 }
 
@@ -148,9 +159,13 @@ extern "C" fn op_no(_obj: *mut c_void, _sel: *const c_char) -> bool {
 
 extern "C" fn op_wait(obj: *mut c_void, _sel: *const c_char) {
     let Some(d) = data(obj) else { return };
-    let mut st = d.state.lock().unwrap();
-    while !st.finished {
-        st = d.done.wait(st).unwrap();
+    // One with states of its own does not say here when it ends, and is asked now and then.
+    let over = || objc_msgSend(obj, intern_sel("isFinished"), 0, 0, 0, 0) as usize & 0xff != 0;
+    while !over() {
+        let st = d.state.lock().unwrap();
+        if !st.finished {
+            drop(d.done.wait_timeout(st, std::time::Duration::from_millis(5)));
+        }
     }
 }
 

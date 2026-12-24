@@ -56,15 +56,18 @@ fn exported_methods(class: *const ObjcClass) -> (BTreeMap<String, String>, HashM
     let mut methods = BTreeMap::new();
     let mut renames = HashMap::new();
     for p in export_protocols(class) {
-        for (&sel, types) in unsafe { &*p }.methods.read().unwrap_or_else(|e| e.into_inner()).iter() {
-            let sel = unsafe { CStr::from_ptr(sel as *const c_char) }.to_string_lossy().into_owned();
+        for m in unsafe { &*p }.methods.read().unwrap_or_else(|e| e.into_inner()).iter() {
+            let types = m.full_types.as_ref().unwrap_or(&m.types);
+            let sel = unsafe { CStr::from_ptr(m.sel as *const c_char) }.to_string_lossy().into_owned();
             match sel.split_once(RENAME_MARK) {
                 Some((real, name)) => {
                     renames.insert(real.to_owned(), name.trim_end_matches(':').to_owned());
                 }
-                None => {
+                // Those that may be left out are only there to tell names.
+                None if m.required => {
                     methods.insert(sel, types.clone());
                 }
+                None => {}
             }
         }
     }

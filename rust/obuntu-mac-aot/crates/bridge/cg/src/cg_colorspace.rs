@@ -319,14 +319,14 @@ pub extern "C" fn cg_color_space_create_with_name(name: *const c_void) -> *mut c
     } else {
         3
     };
-    Box::into_raw(Box::new(CGColorSpace { name: resolved, components })) as *mut c_void
+    obuntu_abi_darwin::counted::own(CGColorSpace { name: resolved, components })
 }
 
 pub extern "C" fn cg_color_space_create_device_cmyk() -> *mut c_void {
-    Box::into_raw(Box::new(CGColorSpace {
+    obuntu_abi_darwin::counted::own(CGColorSpace {
         name: "kCGColorSpaceDeviceCMYK".into(),
         components: 4,
-    })) as *mut c_void
+    })
 }
 
 pub extern "C" fn cg_color_space_create_with_icc_data(data: *const c_void) -> *mut c_void {

@@ -37,6 +37,8 @@ const NAMED: [(&str, Cursor); 21] = [
 #[derive(Default)]
 struct Cursors {
     shapes: HashMap<usize, Cursor>,
+    /// Those an app drew.
+    pictures: HashMap<usize, std::sync::Arc<obuntu_bridge_wayland::window::Picture>>,
     named: HashMap<&'static str, usize>,
     /// Cursors pushed, then the current one last.
     stack: Vec<usize>,
@@ -54,11 +56,20 @@ fn with<R>(f: impl FnOnce(&mut Cursors) -> R) -> R {
     let mut g = CURSORS.lock().unwrap();
     let c = g.get_or_insert_with(Default::default);
     let r = f(c);
+    let own = c.stack.last().and_then(|o| c.pictures.get(o)).cloned();
+    obuntu_bridge_wayland::window::set_cursor_picture(own);
     let shape = c.stack.last().and_then(|o| c.shapes.get(o)).copied().unwrap_or(Cursor::Arrow);
     set_cursor(if c.hidden > 0 || c.hidden_until_moved { Cursor::Hidden } else { shape });
     r
 }
 
+/// The pointer is an app's picture from now on.
+pub(crate) fn own_picture(cursor: *mut c_void, image: *mut c_void, hot: CGPoint) {
+    let Some((size, rgba, w, h)) = crate::dragging::pixels_of(image) else { return };
+    let scale = ((w as f64 / size.0.max(1.0)).round() as u32).max(1);
+    let p = obuntu_bridge_wayland::window::Picture { rgba, width: w, height: h, scale, at: (hot.x.round() as i32, hot.y.round() as i32) };
+    with(|c| c.pictures.insert(cursor as usize, std::sync::Arc::new(p)));
+}
 fn named(selector: &'static str, shape: Cursor) -> *mut c_void {
     with(|c| {
         if let Some(&o) = c.named.get(selector) {
@@ -202,6 +213,16 @@ pub fn register() {
     add_class_method(cursor, "unhide", unhide as *const c_void);
     add_class_method(cursor, "pop", pop as *const c_void);
     add_class_method(cursor, "setHiddenUntilMouseMoves:", set_hidden_until_moved as *const c_void);
+    // The desktop's own shapes for what macOS keeps to itself or names otherwise.
+    macro_rules! also {
+        ($($n:literal $shape:ident)*) => { $({
+            extern "C" fn f(_: *mut c_void, _: *const c_char) -> *mut c_void {
+                named($n, Cursor::$shape)
+            }
+            add_class_method(cursor, $n, f as *const c_void);
+        })* };
+    }
+    also!("_helpCursor" Help "_windowResizeEastWestCursor" LeftRight "_windowResizeNorthSouthCursor" UpDown "columnResizeCursor" LeftRight "rowResizeCursor" UpDown "disappearingItemCursor" Arrow);
     add_method(cursor, "set", set as *const c_void);
     add_method(cursor, "push", push as *const c_void);
     add_method(cursor, "pop", pop as *const c_void);

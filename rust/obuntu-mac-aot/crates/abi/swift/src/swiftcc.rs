@@ -144,7 +144,126 @@ std::arch::global_asm!(
     "mov r12, [rsp + 64]",
     "leave",
     "ret",
+
+    ".globl obuntu_aot_swift_async_inbound",
+    "obuntu_aot_swift_async_inbound:",
+    "push rbp",
+    "mov rbp, rsp",
+    "sub rsp, 320",
+    "mov [rsp + 0], rdi",
+    "mov [rsp + 8], rsi",
+    "mov [rsp + 16], rdx",
+    "mov [rsp + 24], rcx",
+    "mov [rsp + 32], r8",
+    "mov [rsp + 40], r9",
+    "mov [rsp + 48], rax",
+    "mov [rsp + 56], r13",
+    "mov [rsp + 64], r12",
+    "mov [rsp + 72], r14",
+    "xor eax, eax",
+    "mov [rsp + 80], rax",
+    "mov [rsp + 88], rax",
+    "mov [rsp + 96], rax",
+    "mov [rsp + 104], rax",
+    "movq [rsp + 112], xmm0",
+    "movq [rsp + 120], xmm1",
+    "movq [rsp + 128], xmm2",
+    "movq [rsp + 136], xmm3",
+    "movq [rsp + 144], xmm4",
+    "movq [rsp + 152], xmm5",
+    "movq [rsp + 160], xmm6",
+    "movq [rsp + 168], xmm7",
+    "mov [rsp + 176], rax",
+    "mov [rsp + 184], rax",
+    "mov [rsp + 192], rax",
+    "mov [rsp + 200], rax",
+    "lea r10, [rbp + 16]",
+    "mov [rsp + 208], r10",
+    "mov [rsp + 216], rax",
+    "mov [rsp + 224], rax",
+    "mov [rsp + 232], rax",
+    "mov [rsp + 304], r11",
+    "call obuntu_aot_enter_async_entry",
+    "mov rdi, rsp",
+    "mov r11, [rsp + 304]",
+    "call r11",
+    "lea rdi, [rsp + 240]",
+    "call obuntu_aot_take_async_tail",
+    "cmp rax, 1",
+    "je 2f",
+    "cmp rax, 2",
+    "je 3f",
+    "mov rax, [rsp + 80]",
+    "mov rdx, [rsp + 88]",
+    "mov rcx, [rsp + 96]",
+    "mov r8, [rsp + 104]",
+    "movq xmm0, [rsp + 176]",
+    "movq xmm1, [rsp + 184]",
+    "movq xmm2, [rsp + 192]",
+    "movq xmm3, [rsp + 200]",
+    "mov r12, [rsp + 64]",
+    "leave",
+    "ret",
+    "2:",
+    "mov r11, [rsp + 240]",
+    "mov rdi, [rsp + 248]",
+    "mov rsi, [rsp + 256]",
+    "mov rdx, [rsp + 264]",
+    "mov rcx, [rsp + 272]",
+    "mov r13, [rsp + 280]",
+    "mov r14, [rsp + 288]",
+    "leave",
+    "jmp r11",
+    "3:",
+    "leave",
+    "ret 8",
+
+    ".globl obuntu_aot_swift_tail_call",
+    "obuntu_aot_swift_tail_call:",
+    "push rbp",
+    "mov rbp, rsp",
+    "push rbx",
+    "push r12",
+    "push r13",
+    "push r14",
+    "push r15",
+    "sub rsp, 8",
+    "mov r11, [rdi + 0]",
+    "mov rsi, [rdi + 16]",
+    "mov rdx, [rdi + 24]",
+    "mov rcx, [rdi + 32]",
+    "mov r13, [rdi + 40]",
+    "mov r14, [rdi + 48]",
+    "mov rdi, [rdi + 8]",
+    "call r11",
+    "lea rsp, [rbp - 40]",
+    "pop r15",
+    "pop r14",
+    "pop r13",
+    "pop r12",
+    "pop rbx",
+    "pop rbp",
+    "ret",
 );
+
+/// Define a `swifttailcc` x86_64 assembly entry `$entry` for host-implemented Swift async
+/// functions. When invoked from Apple's `libswift_Concurrency.dylib`, synchronously completed
+/// continuations musttail-jump directly to `ctx->resume` and suspensions return with `ret 8`;
+/// when invoked from our Rust `run_chain`, returns normally so `run_chain` drains `NEXT`.
+#[cfg(target_arch = "x86_64")]
+#[macro_export]
+macro_rules! swift_async_entry {
+    ($entry:ident, $body:path) => {
+        std::arch::global_asm!(
+            ".text",
+            concat!(".globl ", stringify!($entry)),
+            concat!(stringify!($entry), ":"),
+            "lea r11, [rip + {f}]",
+            "jmp obuntu_aot_swift_async_inbound",
+            f = sym $body,
+        );
+    };
+}
 
 /// Define a `swiftcc` x86_64 assembly entry `$entry` forwarding into `extern "C" fn(&mut SwiftFrame)`.
 #[cfg(target_arch = "x86_64")]
@@ -252,34 +371,8 @@ pub fn call_swift_thunk(
     if func < 0x1000 {
         return (0, 0, 0);
     }
-    let mut r0: u64;
-    let mut r1: u64;
-    let mut err: u64;
-    unsafe {
-        std::arch::asm!(
-            "push r13",
-            "push r12",
-            "mov r13, {self_in}",
-            "xor r12d, r12d",
-            "call {f}",
-            "mov rcx, r12",
-            "pop r12",
-            "pop r13",
-            f = in(reg) func,
-            self_in = in(reg) self_reg,
-            inout("rax") indirect => r0,
-            in("rdi") a0,
-            in("rsi") a1,
-            inout("rdx") a2 => r1,
-            inout("rcx") a3 => err,
-            out("r8") _,
-            out("r9") _,
-            out("r10") _,
-            out("r11") _,
-            clobber_abi("C"),
-        );
-    }
-    (r0, r1, err)
+    let r = crate::rt::call(func, self_reg, indirect, &[a0, a1, a2, a3]);
+    (r.ints[0], r.ints[1], r.error)
 }
 
 /// Test helper that invokes a `swiftcc` x86_64 entry point with explicit `r13` (`self_`),
@@ -338,34 +431,8 @@ pub fn call_swift_thunk_ret4(
     if func < 0x1000 {
         return (0, 0, 0, 0);
     }
-    let mut r0: u64;
-    let mut r1: u64;
-    let mut r2: u64;
-    let mut r3: u64;
-    unsafe {
-        std::arch::asm!(
-            "push r13",
-            "push r12",
-            "mov r13, {self_in}",
-            "xor r12d, r12d",
-            "call {f}",
-            "pop r12",
-            "pop r13",
-            f = in(reg) func,
-            self_in = in(reg) self_reg,
-            inout("rax") indirect => r0,
-            in("rdi") a0,
-            in("rsi") a1,
-            inout("rdx") a2 => r1,
-            inout("rcx") a3 => r2,
-            inout("r8") a4 => r3,
-            out("r9") _,
-            out("r10") _,
-            out("r11") _,
-            clobber_abi("C"),
-        );
-    }
-    (r0, r1, r2, r3)
+    let r = crate::rt::call(func, self_reg, indirect, &[a0, a1, a2, a3, a4]);
+    (r.ints[0], r.ints[1], r.ints[2], r.ints[3])
 }
 
 /// A complete outbound `swiftcc` call: `swiftself`, the indirect-result pointer, six

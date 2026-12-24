@@ -5,6 +5,7 @@ use crate::exports::{read_sleb128, read_uleb128};
 use crate::parser::{
     MachOImage, S_LAZY_SYMBOL_POINTERS, S_NON_LAZY_SYMBOL_POINTERS, S_SYMBOL_STUBS,
 };
+use crate::Arch;
 use crate::{read_cstr, read_u16_le, read_u32_le, read_u64_le, MachoError, Result};
 
 const DYLD_CHAINED_IMPORT: u32 = 1;
@@ -510,9 +511,49 @@ fn emit_bind(
     }
 }
 
+/// What each arm64 stub does, from its instructions: it loads an address from a slot and goes
+/// there. The table of stubs is not to be relied on, because a Mac has no use for it; Go's linker
+/// gives a wrong size there.
+fn read_arm64_stubs(img: &MachOImage, data: &[u8], out: &mut FixupAnalysis) {
+    let slots: std::collections::HashMap<u64, &str> = out.binds.iter().map(|b| (b.address, b.symbol.as_str())).collect();
+    let mut found = Vec::new();
+    for sec in img.segments.iter().flat_map(|s| &s.sections).filter(|s| s.section_type() == S_SYMBOL_STUBS) {
+        let mut known = [None::<u64>; 32];
+        let mut from = sec.addr;
+        for at in (0..sec.size).step_by(4) {
+            let Ok(w) = read_u32_le(data, sec.offset as usize + at as usize) else { break };
+            let pc = sec.addr + at;
+            let (rd, rn) = ((w & 31) as usize, (w >> 5 & 31) as usize);
+            if w & 0x1f00_0000 == 0x1000_0000 {
+                // adr, adrp
+                let distance = ((w as i32) << 8 >> 13) as i64 * 4 + (w >> 29 & 3) as i64;
+                known[rd] = Some(if w >> 31 != 0 { (pc & !0xfff).wrapping_add_signed(distance << 12) } else { pc.wrapping_add_signed(distance) });
+            } else if w & 0xffc0_0000 == 0x9100_0000 {
+                known[rd] = known[rn].map(|v| v + (w >> 10 & 0xfff) as u64);
+            } else if w & 0xffc0_0000 == 0xf940_0000 {
+                // The slot, and what is in it is where this goes.
+                known[rd] = known[rn].map(|v| v + (w >> 10 & 0xfff) as u64 * 8);
+            } else if w & 0xfe1f_f000 == 0xd61f_0000 || w & 0xfeff_f000 == 0xd61f_0000 {
+                // br, braa
+                if let Some((slot, symbol)) = known[rn].and_then(|v| Some((v, *slots.get(&v)?))) {
+                    found.push(StubMapping { stub_va: from, stub_size: (pc + 4 - from) as u32, got_va: Some(slot), symbol: symbol.to_owned() });
+                }
+                (known, from) = ([None; 32], pc + 4);
+            }
+        }
+    }
+    out.stubs = found;
+}
+
 /// Map `__TEXT,__stubs` entries directly to their imported symbol names using the indirect symbol table
 /// (and fallback to matching GOT/lazy-pointer binds).
 fn analyze_stubs(img: &MachOImage, data: &[u8], out: &mut FixupAnalysis) {
+    if img.arch == Arch::Arm64 {
+        read_arm64_stubs(img, data, out);
+        if !out.stubs.is_empty() {
+            return;
+        }
+    }
     if let Some((ind_off, ind_count)) = img.indirect_symtab {
         let syms = img.parse_symtab(data);
         if !syms.is_empty() {

@@ -54,31 +54,6 @@ pub struct DarwinSigaction {
 
 const _: () = assert!(std::mem::size_of::<DarwinSigaction>() == 16);
 
-/// Exact Linux x86_64 glibc `struct sigaction` (152 bytes).
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct LinuxSigaction {
-    sa_handler: usize,
-    sa_mask: [u64; 16],
-    sa_flags: c_int,
-    _pad: c_int,
-    sa_restorer: usize,
-}
-
-const _: () = assert!(std::mem::size_of::<LinuxSigaction>() == 152);
-
-impl Default for LinuxSigaction {
-    fn default() -> Self {
-        Self {
-            sa_handler: 0,
-            sa_mask: [0; 16],
-            sa_flags: 0,
-            _pad: 0,
-            sa_restorer: 0,
-        }
-    }
-}
-
 extern "C" {
     fn opendir(name: *const c_char) -> *mut c_void;
     fn fdopendir(fd: c_int) -> *mut c_void;
@@ -88,8 +63,6 @@ extern "C" {
     fn telldir(dirp: *mut c_void) -> isize;
     fn seekdir(dirp: *mut c_void, loc: isize);
     fn closedir(dirp: *mut c_void) -> c_int;
-    fn sigaction(signum: c_int, act: *const LinuxSigaction, oldact: *mut LinuxSigaction) -> c_int;
-    fn signal(signum: c_int, handler: usize) -> usize;
 }
 
 fn wrap_linux_dir(real: *mut c_void) -> *mut c_void {
@@ -310,32 +283,6 @@ pub fn linux_to_darwin_sig(sig: c_int) -> c_int {
     }
 }
 
-fn darwin_to_linux_sa_flags(df: c_int) -> c_int {
-    let mut lf: u32 = 0;
-    let d = df as u32;
-    if (d & 0x0001) != 0 { lf |= 0x0800_0000; } // SA_ONSTACK
-    if (d & 0x0002) != 0 { lf |= 0x1000_0000; } // SA_RESTART
-    if (d & 0x0004) != 0 { lf |= 0x8000_0000; } // SA_RESETHAND
-    if (d & 0x0008) != 0 { lf |= 0x0000_0001; } // SA_NOCLDSTOP
-    if (d & 0x0010) != 0 { lf |= 0x4000_0000; } // SA_NODEFER
-    if (d & 0x0020) != 0 { lf |= 0x0000_0002; } // SA_NOCLDWAIT
-    if (d & 0x0040) != 0 { lf |= 0x0000_0004; } // SA_SIGINFO
-    lf as c_int
-}
-
-fn linux_to_darwin_sa_flags(lf: c_int) -> c_int {
-    let mut df: u32 = 0;
-    let l = lf as u32;
-    if (l & 0x0800_0000) != 0 { df |= 0x0001; } // SA_ONSTACK
-    if (l & 0x1000_0000) != 0 { df |= 0x0002; } // SA_RESTART
-    if (l & 0x8000_0000) != 0 { df |= 0x0004; } // SA_RESETHAND
-    if (l & 0x0000_0001) != 0 { df |= 0x0008; } // SA_NOCLDSTOP
-    if (l & 0x4000_0000) != 0 { df |= 0x0010; } // SA_NODEFER
-    if (l & 0x0000_0002) != 0 { df |= 0x0020; } // SA_NOCLDWAIT
-    if (l & 0x0000_0004) != 0 { df |= 0x0040; } // SA_SIGINFO
-    df as c_int
-}
-
 pub(crate) fn darwin_to_linux_sigmask(dmask: u32) -> [u64; 16] {
     let mut lmask = [0u64; 16];
     for dsig in 1..=31 {
@@ -346,6 +293,7 @@ pub(crate) fn darwin_to_linux_sigmask(dmask: u32) -> [u64; 16] {
             }
         }
     }
+    lmask[0] &= !crate::signals::never_blocked();
     lmask
 }
 
@@ -360,57 +308,6 @@ pub(crate) fn linux_to_darwin_sigmask(lmask: &[u64; 16]) -> u32 {
         }
     }
     dmask
-}
-
-pub extern "C" fn darwin_sigaction(
-    sig: c_int,
-    act: *const DarwinSigaction,
-    oldact: *mut DarwinSigaction,
-) -> c_int {
-    let lsig = darwin_to_linux_sig(sig);
-    if ((lsig == 11 || lsig == 5 || lsig == 4) && std::env::var_os("OBUNTU_MAC_KEEP_CRASH_HANDLER").is_some()
-        || lsig == 6 && std::env::var_os("OBUNTU_MAC_TRACE_ABORT").is_some())
-        && !act.is_null()
-    {
-        return 0;
-    }
-    let mut lact = LinuxSigaction::default();
-    let lact_ptr = if act.is_null() {
-        std::ptr::null()
-    } else {
-        let da = unsafe { *act };
-        lact.sa_handler = da.sa_handler;
-        lact.sa_mask = darwin_to_linux_sigmask(da.sa_mask);
-        lact.sa_flags = darwin_to_linux_sa_flags(da.sa_flags);
-        &lact as *const LinuxSigaction
-    };
-    let mut lold = LinuxSigaction::default();
-    let lold_ptr = if oldact.is_null() {
-        std::ptr::null_mut()
-    } else {
-        &mut lold as *mut LinuxSigaction
-    };
-    let rc = unsafe { sigaction(lsig, lact_ptr, lold_ptr) };
-    if rc == 0 && !oldact.is_null() {
-        unsafe {
-            *oldact = DarwinSigaction {
-                sa_handler: lold.sa_handler,
-                sa_mask: linux_to_darwin_sigmask(&lold.sa_mask),
-                sa_flags: linux_to_darwin_sa_flags(lold.sa_flags),
-            };
-        }
-    }
-    rc
-}
-
-pub extern "C" fn darwin_signal(sig: c_int, handler: usize) -> usize {
-    let lsig = darwin_to_linux_sig(sig);
-    if (lsig == 11 || lsig == 5 || lsig == 4) && std::env::var_os("OBUNTU_MAC_KEEP_CRASH_HANDLER").is_some()
-        || lsig == 6 && std::env::var_os("OBUNTU_MAC_TRACE_ABORT").is_some()
-    {
-        return 0;
-    }
-    unsafe { signal(lsig, handler) }
 }
 
 fn darwin_to_linux_how(how: c_int) -> c_int {
@@ -496,6 +393,54 @@ static LOCAL_ARCH_INFO: NXArchInfo = NXArchInfo {
 
 pub extern "C" fn darwin_nx_get_local_arch_info() -> *const NXArchInfo {
     &LOCAL_ARCH_INFO as *const NXArchInfo
+}
+
+/// `getsegmentdata(header, name, &size)`: a segment of a loaded image.
+pub extern "C" fn darwin_getsegmentdata(mhp: *const u8, segname: *const c_char, size_out: *mut usize) -> *mut u8 {
+    const SEGMENT_64: u32 = 0x19;
+    const HEADER: usize = 32;
+    let mut found = std::ptr::null_mut();
+    let mut size = 0;
+    if !mhp.is_null() && !segname.is_null() {
+        // SAFETY: the header of a loaded image and what follows it; the program's string.
+        unsafe {
+            let want = std::ffi::CStr::from_ptr(segname).to_bytes();
+            let word = |p: *const u8| p.cast::<u32>().read_unaligned();
+            let long = |p: *const u8| p.cast::<u64>().read_unaligned();
+            let mut slide = None;
+            let mut p = mhp.add(HEADER);
+            for _ in 0..word(mhp.add(16)) {
+                if word(p) == SEGMENT_64 {
+                    let name = std::slice::from_raw_parts(p.add(8), 16).split(|&b| b == 0).next().unwrap_or_default();
+                    if name == b"__TEXT" {
+                        slide = Some((mhp as u64).wrapping_sub(long(p.add(24))));
+                    }
+                    if name == want {
+                        (found, size) = (long(p.add(24)) as *mut u8, long(p.add(32)) as usize);
+                    }
+                }
+                p = p.add(word(p.add(4)) as usize);
+            }
+            if !found.is_null() || size != 0 {
+                found = (found as u64).wrapping_add(slide.unwrap_or(0)) as *mut u8;
+            }
+        }
+    }
+    if !size_out.is_null() {
+        // SAFETY: the program's variable.
+        unsafe { *size_out = size };
+    }
+    found
+}
+
+/// Whether the program runs with more rights than whoever started it.
+pub extern "C" fn darwin_issetugid() -> c_int {
+    extern "C" {
+        fn getauxval(what: u64) -> u64;
+    }
+    const AT_SECURE: u64 = 23;
+    // SAFETY: asks for a number.
+    (unsafe { getauxval(AT_SECURE) } != 0) as c_int
 }
 
 /// Real `<mach-o/getsect.h>` `getsectiondata(mhp, segname, sectname, &size)`.
@@ -634,7 +579,7 @@ pub extern "C" fn darwin_pthread_kill(thread: usize, sig: c_int) -> c_int {
         fn pthread_kill(thread: usize, sig: c_int) -> c_int;
     }
     let lsig = if sig == 0 { 0 } else { darwin_to_linux_sig(sig) };
-    unsafe { pthread_kill(thread, lsig) }
+    unsafe { pthread_kill(crate::threads::host_of(thread), lsig) }
 }
 
 pub extern "C" fn darwin_raise(sig: c_int) -> c_int {
@@ -665,15 +610,20 @@ pub fn register_dir_sig_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_closedir", darwin_closedir as *const () as usize);
     syms.insert("_scandir", darwin_scandir as *const () as usize);
     syms.insert("_scandir$INODE64", darwin_scandir as *const () as usize);
-    syms.insert("_sigaction", darwin_sigaction as *const () as usize);
+    syms.insert("_sigaction", crate::signals::darwin_sigaction as *const () as usize);
     syms.insert("_sigprocmask", darwin_sigprocmask as *const () as usize);
     syms.insert("_pthread_sigmask", darwin_pthread_sigmask as *const () as usize);
-    syms.insert("_signal", darwin_signal as *const () as usize);
+    syms.insert("_signal", crate::signals::darwin_signal as *const () as usize);
     syms.insert("_kill", darwin_kill as *const () as usize);
     syms.insert("_killpg", darwin_killpg as *const () as usize);
     syms.insert("_pthread_kill", darwin_pthread_kill as *const () as usize);
     syms.insert("_raise", darwin_raise as *const () as usize);
     syms.insert("_NXGetLocalArchInfo", darwin_nx_get_local_arch_info as *const () as usize);
+    crate::xpc::symbols(syms);
+    crate::block_calls::symbols(syms);
+    crate::compression::register(syms);
+    syms.insert("_getsegmentdata", darwin_getsegmentdata as *const () as usize);
+    syms.insert("_issetugid", darwin_issetugid as *const () as usize);
     syms.insert("_getsectiondata", darwin_getsectiondata as *const () as usize);
 }
 

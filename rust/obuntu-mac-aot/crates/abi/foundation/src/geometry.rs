@@ -271,6 +271,80 @@ fn ensure_string_constants() {
     });
 }
 
+/// The numbers in a text such as `{{1, 2}, {3, 4}}`.
+fn numbers<const N: usize>(s: *mut c_void) -> [f64; N] {
+    let s = crate::support::string(s).unwrap_or_default();
+    let mut all = s.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))).filter_map(|n| n.parse::<f64>().ok());
+    std::array::from_fn(|_| all.next().unwrap_or(0.0))
+}
+extern "C" fn ns_point_from_string(s: *mut c_void) -> NSPoint {
+    let [x, y] = numbers(s);
+    NSPoint { x, y }
+}
+extern "C" fn ns_size_from_string(s: *mut c_void) -> NSSize {
+    let [width, height] = numbers(s);
+    NSSize { width, height }
+}
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct NSRange {
+    location: usize,
+    length: usize,
+}
+extern "C" fn ns_range_from_string(s: *mut c_void) -> NSRange {
+    let [a, b] = numbers(s);
+    NSRange { location: a as usize, length: b as usize }
+}
+extern "C" fn ns_string_from_range(r: NSRange) -> *mut c_void {
+    crate::support::text(&format!("{{{}, {}}}", r.location, r.length))
+}
+extern "C" fn ns_union_range(a: NSRange, b: NSRange) -> NSRange {
+    let from = a.location.min(b.location);
+    let to = a.location.wrapping_add(a.length).max(b.location.wrapping_add(b.length));
+    NSRange { location: from, length: to.wrapping_sub(from) }
+}
+/// Whether the pointer is in a rectangle: the edge at the top, where y is largest unless the view
+/// is flipped, is in it, and the one at the foot is not.
+extern "C" fn ns_mouse_in_rect(p: NSPoint, r: NSRect, flipped: bool) -> bool {
+    let (left, foot) = (r.origin.x, r.origin.y);
+    let (right, top) = (left + r.size.width, foot + r.size.height);
+    let tall = if flipped { p.y >= foot && p.y < top } else { p.y > foot && p.y <= top };
+    p.x >= left && p.x < right && tall
+}
+/// Moves each edge to a whole number as its option says: inwards, outwards or to the nearest.
+extern "C" fn ns_integral_rect_with_options(r: NSRect, options: u64) -> NSRect {
+    const INWARD: u64 = 0;
+    const OUTWARD: u64 = 8;
+    const NEAREST: u64 = 16;
+    const FLIPPED: u64 = 1 << 63;
+    let is = |edge: u64, how: u64| options & 1 << (edge + how) != 0;
+    // Edges: least x, least y, largest x, largest y; and the width and height.
+    let one = |low: f64, size: f64, e: u64, whole: u64, up: bool| {
+        let round = |v: f64, edge: u64, is_low: bool| {
+            if is(edge, INWARD) {
+                Some(if is_low { v.ceil() } else { v.floor() })
+            } else if is(edge, OUTWARD) {
+                Some(if is_low { v.floor() } else { v.ceil() })
+            } else if is(edge, NEAREST) {
+                Some(if up { (v - 0.5).ceil() } else { (v + 0.5).floor() })
+            } else {
+                None
+            }
+        };
+        let (a, b) = (round(low, e, true), round(low + size, e + 2, false));
+        let length = if is(whole, INWARD) { size.floor() } else if is(whole, OUTWARD) { size.ceil() } else { size.round() };
+        match (a, b) {
+            (Some(a), Some(b)) => (a, (b - a).max(0.0)),
+            (Some(a), None) => (a, length),
+            (None, Some(b)) => (b - length, length),
+            (None, None) => (low, size),
+        }
+    };
+    let (x, width) = one(r.origin.x, r.size.width, 0, 4, false);
+    let (y, height) = one(r.origin.y, r.size.height, 1, 5, options & FLIPPED != 0);
+    NSRect::new(x, y, width, height)
+}
+
 pub fn register_geometry_and_constants(syms: &mut HashMap<&'static str, usize>) {
     ensure_string_constants();
     for (i, &(sym, _)) in FOUNDATION_STRING_CONSTS.iter().enumerate() {
@@ -287,6 +361,13 @@ pub fn register_geometry_and_constants(syms: &mut HashMap<&'static str, usize>) 
         ("_NSIntegralRect", ns_integral_rect as *const () as usize),
         ("_NSUnionRect", ns_union_rect as *const () as usize),
         ("_NSIntersectionRect", ns_intersection_rect as *const () as usize),
+        ("_NSPointFromString", ns_point_from_string as *const () as usize),
+        ("_NSSizeFromString", ns_size_from_string as *const () as usize),
+        ("_NSRangeFromString", ns_range_from_string as *const () as usize),
+        ("_NSStringFromRange", ns_string_from_range as *const () as usize),
+        ("_NSUnionRange", ns_union_range as *const () as usize),
+        ("_NSMouseInRect", ns_mouse_in_rect as *const () as usize),
+        ("_NSIntegralRectWithOptions", ns_integral_rect_with_options as *const () as usize),
         ("_NSPointInRect", ns_point_in_rect as *const () as usize),
         ("_NSStringFromRect", ns_string_from_rect as *const () as usize),
         ("_NSStringFromSize", ns_string_from_size as *const () as usize),
@@ -300,5 +381,32 @@ pub fn register_geometry_and_constants(syms: &mut HashMap<&'static str, usize>) 
     ];
     for &(k, v) in geom_entries {
         syms.insert(k, v);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texts_and_ranges_go_both_ways() {
+        crate::init_foundation_classes();
+        let t = crate::support::text;
+        assert_eq!((ns_point_from_string(t("{1.5, -2}")).x, ns_size_from_string(t("{3, 4e1}")).height), (1.5, 40.0));
+        let r = NSRange { location: 3, length: 4 };
+        assert_eq!(ns_range_from_string(ns_string_from_range(r)), r);
+        assert_eq!(ns_union_range(r, NSRange { location: 5, length: 9 }), NSRange { location: 3, length: 11 });
+    }
+
+    #[test]
+    fn edges_go_where_they_are_told() {
+        let r = NSRect::new(0.4, 0.6, 2.0, 2.0);
+        const ALL_IN: u64 = 0xf;
+        assert_eq!(ns_integral_rect_with_options(r, ALL_IN), NSRect::new(1.0, 1.0, 1.0, 1.0));
+        assert_eq!(ns_integral_rect_with_options(r, ALL_IN << 8), NSRect::new(0.0, 0.0, 3.0, 3.0));
+        assert_eq!(ns_integral_rect_with_options(r, ALL_IN << 16), NSRect::new(0.0, 1.0, 2.0, 2.0));
+        let (r, p) = (NSRect::new(0.0, 0.0, 10.0, 10.0), |x, y| NSPoint { x, y });
+        assert_eq!((ns_mouse_in_rect(p(5.0, 10.0), r, false), ns_mouse_in_rect(p(5.0, 0.0), r, false)), (true, false));
+        assert_eq!((ns_mouse_in_rect(p(5.0, 10.0), r, true), ns_mouse_in_rect(p(5.0, 0.0), r, true)), (false, true));
     }
 }

@@ -8,6 +8,7 @@
 //! Timing operators run on the scheduler they were given: dispatch queues, run loops,
 //! operation queues, or an app's own scheduler.
 
+pub mod async_pub;
 pub mod classes;
 pub mod core;
 pub mod kvo;
@@ -47,4 +48,5 @@ pub fn register_combine_symbols(syms: &mut HashMap<&'static str, usize>) {
     classes::register_symbols(syms);
     published::register_symbols(syms);
     subscribers::register_symbols(syms);
+    async_pub::register_symbols(syms);
 }

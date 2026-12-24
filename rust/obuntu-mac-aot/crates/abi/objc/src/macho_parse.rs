@@ -1,7 +1,7 @@
 //! Low-level Mach-O ObjC2 metadata list parsers (methods, ivars, properties, protocols).
 
-use crate::ivar::{add_property, class_add_ivar_at_offset};
-use crate::protocol::{class_addProtocol, register_named_protocol};
+use crate::ivar::{add_property, class_add_ivar_at_offset, ObjcProperty};
+use crate::protocol::{class_addProtocol, protocol_addProtocol, register_named_protocol, ObjcProtocol, ProtocolMethod, ProtocolProperty};
 use crate::runtime::ObjcClass;
 use crate::selector::{intern_sel, is_known_sel};
 use std::collections::HashSet;
@@ -68,6 +68,13 @@ fn resolve_sel_ptr(addr: usize, lo: usize, hi: usize) -> *const c_char {
 }
 
 pub(crate) fn parse_method_list(list: usize, lo: usize, hi: usize) -> Vec<(*const c_char, *const c_char, *const c_void)> {
+    let mut all = parse_methods(list, lo, hi);
+    all.retain(|m| !m.0.is_null() && !m.2.is_null());
+    all
+}
+
+/// Every entry of a method list, those without a name or code too.
+fn parse_methods(list: usize, lo: usize, hi: usize) -> Vec<(*const c_char, *const c_char, *const c_void)> {
     let mut out = Vec::new();
     if !in_range(list, 8, lo, hi) { return out; }
     let ef = rd_u32(list);
@@ -106,11 +113,46 @@ pub(crate) fn parse_method_list(list: usize, lo: usize, hi: usize) -> Vec<(*cons
                 .unwrap_or(std::ptr::null());
             (resolve_sel_ptr(rd_u64(ent), lo, hi), types, rd_u64(ent + 16) as *const c_void)
         };
-        if !sel.is_null() && !imp.is_null() {
-            out.push((sel, types, imp));
-        }
+        out.push((sel, types, imp));
     }
     out
+}
+
+/// Reads what an image's `protocol_t` has into the protocol.
+pub(crate) fn fill_protocol(p: &ObjcProtocol, raw: usize, lo: usize, hi: usize) {
+    if !in_range(raw, 72, lo, hi) {
+        return;
+    }
+    let others = rd_u64(raw + 16);
+    if in_range(others, 8, lo, hi) {
+        for k in 0..rd_u64(others).min(256) {
+            let other = rd_u64(others + 8 + k * 8);
+            if let Some(name) = in_range(other, 16, lo, hi).then(|| read_cstr(rd_u64(other + 8), lo, hi)).flatten() {
+                protocol_addProtocol(p as *const _ as *mut _, register_named_protocol(&name));
+            }
+        }
+    }
+    // Later fields are only there if the structure is said to be that large.
+    let size = rd_u32(raw + 64) as usize;
+    let field = |at: usize| if size >= at + 8 && in_range(raw, at + 8, lo, hi) { rd_u64(raw + at) } else { 0 };
+    // The full types of all four lists are in one, in the same order.
+    let (full, mut n) = (field(72), 0);
+    for (at, required, instance) in [(24, true, true), (32, true, false), (40, false, true), (48, false, false)] {
+        for (sel, types, _) in parse_methods(rd_u64(raw + at), lo, hi) {
+            let entry = full + n * 8;
+            let full_types = (full != 0 && in_range(entry, 8, lo, hi)).then(|| read_cstr(rd_u64(entry), lo, hi)).flatten();
+            n += 1;
+            if !sel.is_null() {
+                let types = if types.is_null() { String::new() } else { unsafe { std::ffi::CStr::from_ptr(types) }.to_string_lossy().into_owned() };
+                p.add_method(ProtocolMethod { sel: sel as usize, types, full_types, required, instance });
+            }
+        }
+    }
+    for (list, instance) in [(rd_u64(raw + 56), true), (field(88), false)] {
+        for property in parse_properties(list, lo, hi) {
+            p.add_property(ProtocolProperty { property: Box::new(property), required: true, instance });
+        }
+    }
 }
 
 pub(crate) fn attach_protocols_from_list(cls: *mut ObjcClass, list: usize, lo: usize, hi: usize) {
@@ -128,18 +170,26 @@ pub(crate) fn attach_protocols_from_list(cls: *mut ObjcClass, list: usize, lo: u
     }
 }
 
-pub(crate) fn attach_properties_from_list(cls: *mut ObjcClass, list: usize, lo: usize, hi: usize) {
-    if !in_range(list, 8, lo, hi) { return; }
+fn parse_properties(list: usize, lo: usize, hi: usize) -> Vec<ObjcProperty> {
+    let mut out = Vec::new();
+    if !in_range(list, 8, lo, hi) { return out; }
     let entsize = ((rd_u32(list) & !3) as usize).max(16);
     let count = (rd_u32(list + 4) as usize).min(MAX_ENTRIES);
-    if entsize > 64 { return; }
+    if entsize > 64 { return out; }
     for i in 0..count {
         let ent = list + 8 + i * entsize;
         if !in_range(ent, 16, lo, hi) { break; }
         if let Some(name) = read_cstr(rd_u64(ent), lo, hi) {
-            let attrs = read_cstr(rd_u64(ent + 8), lo, hi).unwrap_or_default();
-            add_property(cls, name, attrs);
+            let attributes = read_cstr(rd_u64(ent + 8), lo, hi).unwrap_or_default();
+            out.push(ObjcProperty { name, attributes });
         }
+    }
+    out
+}
+
+pub(crate) fn attach_properties_from_list(cls: *mut ObjcClass, list: usize, lo: usize, hi: usize) {
+    for p in parse_properties(list, lo, hi) {
+        add_property(cls, p.name, p.attributes);
     }
 }
 

@@ -280,7 +280,7 @@ pub extern "C" fn cg_pdf_context_create(
     } else {
         (612, 792)
     };
-    Box::into_raw(Box::new(CGContext::new(w, h))) as *mut c_void
+    obuntu_abi_darwin::counted::own(CGContext::new(w, h))
 }
 
 pub extern "C" fn cg_pdf_context_begin_page(_ctx: *mut c_void, _page_info: *const c_void) {}

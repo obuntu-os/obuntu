@@ -203,7 +203,8 @@ pub fn labelled_tuple_metadata(elems: &[usize], labels: &str) -> *const c_void {
     for &e in elems {
         let v = vwt_of(e as *const c_void);
         let (size, eflags, exi) = v.map(|v| (v.size, v.flags, v.extra_inhabitant_count)).unwrap_or((8, 7, 0));
-        let mask = (eflags & VWF_ALIGN_MASK) as usize;
+        let raw_mask = (eflags & VWF_ALIGN_MASK) as usize;
+        let mask = (raw_mask + 1).next_power_of_two().min(256) - 1;
         offset = (offset + mask) & !mask;
         offsets.push(offset);
         offset += size;
@@ -336,12 +337,27 @@ pub fn host_struct_metadata(desc: *const c_void, args: &[usize], fields: &[usize
     }));
     let offsets: Vec<u32> = elements_of(t).iter().map(|e| e.offset as u32).collect();
     let offset_words = offsets.len().div_ceil(2);
-    let mut words = vec![0usize; 4 + args.len() + offset_words];
+    let desc_num_fields = if !desc.is_null() {
+        let nf = unsafe { *((desc as *const u8).add(0x14) as *const u32) } as usize;
+        if nf == 0 && !offsets.is_empty() {
+            unsafe { *((desc as *mut u8).add(0x14) as *mut u32) = offsets.len() as u32 };
+            offsets.len()
+        } else {
+            nf
+        }
+    } else {
+        offsets.len()
+    };
+    let tail_word = offset_words.max(desc_num_fields.div_ceil(2));
+    let mut words = vec![0usize; 4 + args.len() + tail_word + 1];
     words[0] = t as usize;
     words[1] = vwt as usize;
     words[2] = crate::metadata::KIND_STRUCT;
     words[3] = desc as usize;
     words[4..4 + args.len()].copy_from_slice(args);
+    // Canonical specialization flag (`0x2`) checked by Apple's `libswiftCore.dylib`
+    // `isCanonicalStaticallySpecializedGenericMetadata` right after the field-offset vector.
+    words[4 + args.len() + tail_word] = 0x2;
     let base = Box::leak(words.into_boxed_slice()).as_mut_ptr();
     let offs = unsafe { base.add(4 + args.len()) } as *mut u32;
     for (i, &o) in offsets.iter().enumerate() {
@@ -517,11 +533,27 @@ pub fn host_enum_metadata(desc: *const c_void, args: &[usize], payloads: &[usize
         destructive_project_enum_data: enum_project,
         destructive_inject_enum_tag: enum_inject,
     }));
-    let mut words = vec![0usize; 3 + args.len()];
+    let mut words = vec![0usize; 3 + args.len() + 2];
     words[0] = vwt as usize;
     words[1] = crate::metadata::KIND_ENUM;
     words[2] = desc as usize;
-    words[3..].copy_from_slice(args);
+    words[3..3 + args.len()].copy_from_slice(args);
+    // Darwin `TargetEnumDescriptor`: `NumPayloadCasesAndPayloadSizeOffset` (+0x14) stores
+    // `(payloadSizeOffset << 24) | numPayloadCases`, where `meta[payloadSizeOffset]` holds
+    // the payload byte size used by `libswiftCore.dylib`'s `swift_getEnumCaseMultiPayload`
+    // and `swift_storeEnumTagMultiPayload`.
+    let payload_size_word_offset = 2 + args.len();
+    words[3 + args.len()] = size;
+    // Trailing canonical-specialization flag byte (`0x2`) so `libswiftCore.dylib`
+    // `swift_checkMetadataState` treats host generic enum metadata as Complete.
+    words[4 + args.len()] = 0x2;
+    if (desc as usize) >= 0x1000 && payload_size_word_offset < 256 {
+        let packed = ((payload_size_word_offset as u32) << 24) | (payloads.len() as u32 & 0x00ff_ffff);
+        unsafe {
+            *((desc as usize + 0x14) as *mut u32) = packed;
+            *((desc as usize + 0x18) as *mut u32) = num_empty;
+        }
+    }
     let meta = unsafe { Box::leak(words.into_boxed_slice()).as_ptr().add(1) } as usize;
     host_enums()
         .lock()
@@ -559,5 +591,21 @@ mod tests {
         let ptr = value.as_mut_ptr() as *mut c_void;
         swift_storeEnumTagMultiPayload(ptr, meta, 2);
         assert_eq!(swift_getEnumCaseMultiPayload(ptr, meta), 2);
+
+        // Verify Darwin TargetEnumDescriptor payload-size word offset and counts
+        // for both non-generic and generic host enums (read by libswiftCore.dylib).
+        let packed = unsafe { *((desc as usize + 0x14) as *const u32) };
+        let empty = unsafe { *((desc as usize + 0x18) as *const u32) };
+        assert_eq!(packed & 0x00ff_ffff, 2);
+        assert_eq!(packed >> 24, 2);
+        assert_eq!(empty, 1);
+        assert_eq!(unsafe { *(meta as *const usize).add(2) }, 8);
+
+        let gdesc = alloc_nominal_descriptor(0x52, "GenEither") as *const c_void;
+        let gmeta = host_enum_metadata(gdesc, &[int], &[int, int], 0);
+        let gpacked = unsafe { *((gdesc as usize + 0x14) as *const u32) };
+        assert_eq!(gpacked & 0x00ff_ffff, 2);
+        assert_eq!(gpacked >> 24, 3);
+        assert_eq!(unsafe { *(gmeta as *const usize).add(3) }, 8);
     }
 }

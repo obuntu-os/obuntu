@@ -2,6 +2,8 @@
 //! Thin Objective-C 2.0 runtime (`libobjc.A.dylib`) & Blocks ABI for Obuntu Mac AOT.
 
 pub mod assoc;
+pub mod block_method;
+pub mod cache;
 pub mod blocks;
 pub mod dispatch;
 pub mod forward;
@@ -12,6 +14,7 @@ pub mod macho_init;
 mod macho_parse;
 pub mod method;
 pub mod protocol;
+pub mod reflect;
 pub mod runtime;
 pub mod selector;
 pub mod sync_eh;
@@ -26,6 +29,8 @@ pub struct ObjcEmptyCache([usize; 2]);
 pub static OBJC_EMPTY_CACHE: ObjcEmptyCache = ObjcEmptyCache([0, 0]);
 
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
+    obuntu_abi_darwin::queues::set_autorelease_pools(dispatch::objc_autoreleasePoolPush, dispatch::objc_autoreleasePoolPop);
+    obuntu_abi_darwin::work_blocks::set_heap_block_class(blocks::_NSConcreteMallocBlock.as_ptr() as usize);
     #[cfg(target_arch = "x86_64")]
     obuntu_abi_darwin::guest_call::set_caught_exception_handler(exceptions::handle_escaped_exception);
     let entries: &[(&'static str, usize)] = &[
@@ -38,6 +43,13 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_objc_getMetaClass", runtime::objc_getMetaClass as *const () as usize),
         ("_objc_allocateClassPair", runtime::objc_allocateClassPair as *const () as usize),
         ("_objc_registerClassPair", runtime::objc_registerClassPair as *const () as usize),
+        ("_class_setSuperclass", runtime::class_setSuperclass as *const () as usize),
+        ("_objc_setHook_getClass", runtime::objc_setHook_getClass as *const () as usize),
+        ("_objc_setHook_getImageName", runtime::objc_setHook_getImageName as *const () as usize),
+        ("_objc_setHook_lazyClassNamer", runtime::objc_setHook_lazyClassNamer as *const () as usize),
+        ("_objc_readClassPair", macho_init::objc_readClassPair as *const () as usize),
+        ("__objc_realizeClassFromSwift", macho_init::objc_realizeClassFromSwift as *const () as usize),
+        ("__objc_rootAutorelease", runtime::objc_rootAutorelease as *const () as usize),
         ("_class_addMethod", runtime::class_addMethod as *const () as usize),
         ("_class_replaceMethod", runtime::class_replaceMethod as *const () as usize),
         ("_class_getName", runtime::class_getName as *const () as usize),
@@ -89,6 +101,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_objc_destroyWeak", weak::objc_destroyWeak as *const () as usize),
         ("_objc_copyWeak", weak::objc_copyWeak as *const () as usize),
         ("_objc_moveWeak", weak::objc_moveWeak as *const () as usize),
+        ("_object_getClassName", runtime::object_getClassName as *const () as usize),
+        ("_object_getIndexedIvars", runtime::object_getIndexedIvars as *const () as usize),
         ("_object_getClass", runtime::object_getClass as *const () as usize),
         ("_objc_msgSend", {
             #[cfg(target_arch = "x86_64")]
@@ -145,6 +159,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_objc_storeStrong", sync_eh::objc_storeStrong as *const () as usize),
         ("_objc_autoreleasePoolPush", runtime::objc_autoreleasePoolPush as *const () as usize),
         ("_objc_autoreleasePoolPop", runtime::objc_autoreleasePoolPop as *const () as usize),
+        ("__objc_autoreleasePoolPush", runtime::objc_autoreleasePoolPush as *const () as usize),
+        ("__objc_autoreleasePoolPop", runtime::objc_autoreleasePoolPop as *const () as usize),
         ("_objc_alloc", runtime::objc_alloc as *const () as usize),
         ("_objc_allocWithZone", runtime::objc_alloc as *const () as usize),
         ("_objc_alloc_init", runtime::objc_alloc_init as *const () as usize),
@@ -184,6 +200,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         syms.insert(k, v);
     }
     introspection::register(syms);
+    reflect::register(syms);
     blocks::register_block_classes();
 }
 
@@ -832,5 +849,70 @@ mod tests {
         let enc_new = CString::new("Q@:").unwrap();
         let _ = runtime::class_replaceMethod(cls, get_sel, stub_imp as *const c_void, enc_new.as_ptr());
         assert_eq!(read_enc(method::class_getInstanceMethod(cls, get_sel)), "Q@:");
+    }
+
+    static CUSTOM_RETAIN_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static CUSTOM_RELEASE_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static SELF_FREE_DEALLOC_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    extern "C" fn custom_rr_retain(obj: *mut c_void, sel: *const c_char) -> *mut c_void {
+        CUSTOM_RETAIN_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        // Simulate `[super retain]` calling NSObject's default retain without recursing.
+        dispatch::nsobject_retain(obj, sel)
+    }
+
+    extern "C" fn custom_rr_release(obj: *mut c_void, sel: *const c_char) {
+        CUSTOM_RELEASE_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        dispatch::nsobject_release(obj, sel);
+    }
+
+    extern "C" fn self_freeing_dealloc(obj: *mut c_void, _sel: *const c_char) {
+        SELF_FREE_DEALLOC_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        runtime::objc_destructInstance(obj);
+        // Simulate `-[__SwiftValue dealloc]` freeing caller-managed storage itself.
+        unsafe {
+            extern "C" { fn free(ptr: *mut c_void); }
+            free(obj);
+        }
+    }
+
+    #[test]
+    fn custom_retain_release_and_self_freeing_constructed_dealloc() {
+        let cname = CString::new("ObuntuCustomRRTestCls").unwrap();
+        let cls = runtime::objc_allocateClassPair(std::ptr::null(), cname.as_ptr(), 0);
+        runtime::class_addMethod(cls, selector::intern_sel("retain"), custom_rr_retain as *const c_void, std::ptr::null());
+        runtime::class_addMethod(cls, selector::intern_sel("release"), custom_rr_release as *const c_void, std::ptr::null());
+        runtime::objc_registerClassPair(cls);
+
+        let r0 = CUSTOM_RETAIN_CALLS.load(std::sync::atomic::Ordering::SeqCst);
+        let d0 = CUSTOM_RELEASE_CALLS.load(std::sync::atomic::Ordering::SeqCst);
+        let inst = runtime::objc_alloc_init(cls);
+        assert_eq!(runtime::objc_retain_count(inst), 1);
+        runtime::objc_retain(inst);
+        assert_eq!(CUSTOM_RETAIN_CALLS.load(std::sync::atomic::Ordering::SeqCst), r0 + 1);
+        assert_eq!(runtime::objc_retain_count(inst), 2);
+        runtime::objc_release(inst);
+        assert_eq!(CUSTOM_RELEASE_CALLS.load(std::sync::atomic::Ordering::SeqCst), d0 + 1);
+        assert_eq!(runtime::objc_retain_count(inst), 1);
+        runtime::objc_release(inst);
+        assert_eq!(CUSTOM_RELEASE_CALLS.load(std::sync::atomic::Ordering::SeqCst), d0 + 2);
+        assert!(!runtime::is_objc_instance(inst));
+
+        // Caller-managed `objc_constructInstance` whose `dealloc` frees `obj` itself
+        // (matching `libswiftCore.dylib`'s `-[__SwiftValue dealloc]`) must not touch `*obj`
+        // or double-free after `dealloc` returns.
+        let sv_name = CString::new("ObuntuSelfFreeingConstructedCls").unwrap();
+        let sv_cls = runtime::objc_allocateClassPair(std::ptr::null(), sv_name.as_ptr(), 32);
+        runtime::class_addMethod(sv_cls, selector::intern_sel("dealloc"), self_freeing_dealloc as *const c_void, std::ptr::null());
+        runtime::objc_registerClassPair(sv_cls);
+
+        let f0 = SELF_FREE_DEALLOC_CALLS.load(std::sync::atomic::Ordering::SeqCst);
+        extern "C" { fn calloc(nmemb: usize, size: usize) -> *mut c_void; }
+        let raw = unsafe { calloc(1, 48) };
+        let obj = runtime::objc_constructInstance(sv_cls, raw);
+        assert!(runtime::is_objc_instance(obj));
+        runtime::objc_release(obj);
+        assert_eq!(SELF_FREE_DEALLOC_CALLS.load(std::sync::atomic::Ordering::SeqCst), f0 + 1);
+        assert!(!runtime::is_objc_instance(obj));
     }
 }

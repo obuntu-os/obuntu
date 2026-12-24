@@ -108,6 +108,7 @@ pub(crate) fn shadow_offset(id: usize) -> CGSize {
     CGSize { width: at("shadowOffsetX", 0.0), height: at("shadowOffsetY", -3.0) }
 }
 pub(crate) fn look_model(id: usize) -> Option<Look> {
+    let _still = crate::ca_more::Drawing::begin();
     model(id)
 }
 fn model(id: usize) -> Option<Look> {
@@ -770,6 +771,7 @@ pub(crate) fn is_animated(id: usize) -> bool {
     running().lock().unwrap().contains_key(&id)
 }
 pub(crate) fn look_now(id: usize) -> Option<Look> {
+    let _still = crate::ca_more::Drawing::begin();
     let st = layer_state_snapshot(id as *const c_void)?;
     let outer = if st.superlayer != 0 { local_time(st.superlayer, CACurrentMediaTime()) } else { CACurrentMediaTime() };
     look_at(id, outer).map(|l| l.0)
@@ -884,10 +886,12 @@ type Inside<'a> = Option<&'a mut dyn FnMut(&mut CGContext, bool)>;
 
 /// Paints a layer and all in it at the top left of the context.
 pub fn paint_tree(root: *const c_void, ctx: &mut CGContext) {
+    let _still = crate::ca_more::Drawing::begin();
     paint(root as usize, ctx, Seat::Alone { size: None, down: false }, CACurrentMediaTime(), &mut None, 0);
 }
 /// Paints a view's layer over the view's box; `inside` draws the view and those in it.
 pub fn paint_view_layer(layer: *const c_void, ctx: &mut CGContext, size: CGSize, down: bool, inside: &mut dyn FnMut(&mut CGContext, bool)) {
+    let _still = crate::ca_more::Drawing::begin();
     paint(layer as usize, ctx, Seat::Alone { size: Some(size), down }, CACurrentMediaTime(), &mut Some(inside), 0);
 }
 
@@ -1088,6 +1092,9 @@ fn sublayers(id: usize, st: &ObjCLayerState, ctx: &mut CGContext, own: CGRect, u
 }
 
 fn contents(id: usize, st: &ObjCLayerState, ctx: &mut CGContext, own: CGRect, up: bool) {
+    if let Some(p) = crate::frames::last(id) {
+        return ctx.draw_image(own, &p);
+    }
     let Some((w, h)) = crate::ca_layers::contents_size(st.contents) else { return };
     let scale = st.contents_scale.max(0.01);
     let mut part = st.contents_rect;
@@ -1344,6 +1351,7 @@ fn with_point(id: usize, m: &str, p: CGPoint) -> u64 {
 }
 /// The deepest layer at a point of the one that `id` is in.
 pub(crate) fn hit(id: usize, p: CGPoint) -> usize {
+    let _still = crate::ca_more::Drawing::begin();
     let Some(st) = layer_state_snapshot(id as *const c_void) else { return 0 };
     if st.hidden || st.opacity <= 0.0 {
         return 0;

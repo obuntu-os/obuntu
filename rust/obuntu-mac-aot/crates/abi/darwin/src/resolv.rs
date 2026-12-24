@@ -327,7 +327,12 @@ pub extern "C" fn res_9_setservers(
 type ResQueryFn = unsafe extern "C" fn(*const c_char, c_int, c_int, *mut u8, c_int) -> c_int;
 type DnExpandFn = unsafe extern "C" fn(*const u8, *const u8, *const u8, *mut c_char, c_int) -> c_int;
 
+type ResMkQueryFn = unsafe extern "C" fn(c_int, *const c_char, c_int, c_int, *const u8, c_int, *const u8, *mut u8, c_int) -> c_int;
+type ResSendFn = unsafe extern "C" fn(*const u8, c_int, *mut u8, c_int) -> c_int;
+
 struct HostResolv {
+    res_mkquery: Option<ResMkQueryFn>,
+    res_send: Option<ResSendFn>,
     res_query: Option<ResQueryFn>,
     res_search: Option<ResQueryFn>,
     dn_expand: Option<DnExpandFn>,
@@ -356,7 +361,11 @@ fn host_resolv() -> &'static HostResolv {
         let q = find(&[b"res_query\0", b"__res_query\0"]);
         let s = find(&[b"res_search\0", b"__res_search\0"]);
         let e = find(&[b"dn_expand\0", b"__dn_expand\0"]);
+        let m = find(&[b"res_mkquery\0", b"__res_mkquery\0"]);
+        let d = find(&[b"res_send\0", b"__res_send\0"]);
         HostResolv {
+            res_mkquery: if m.is_null() { None } else { Some(unsafe { std::mem::transmute(m) }) },
+            res_send: if d.is_null() { None } else { Some(unsafe { std::mem::transmute(d) }) },
             res_query: if q.is_null() { None } else { Some(unsafe { std::mem::transmute(q) }) },
             res_search: if s.is_null() { None } else { Some(unsafe { std::mem::transmute(s) }) },
             dn_expand: if e.is_null() { None } else { Some(unsafe { std::mem::transmute(e) }) },
@@ -386,6 +395,21 @@ pub extern "C" fn res_9_nquery(
     anslen: c_int,
 ) -> c_int {
     res_9_query(dname, class, ty, answer, anslen)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn res_9_mkquery(op: c_int, name: *const c_char, class: c_int, ty: c_int, data: *const u8, n: c_int, more: *const u8, to: *mut u8, room: c_int) -> c_int {
+    host_resolv().res_mkquery.map_or(-1, |f| unsafe { f(op, name, class, ty, data, n, more, to, room) })
+}
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn res_9_nmkquery(_statp: *mut u8, op: c_int, name: *const c_char, class: c_int, ty: c_int, data: *const u8, n: c_int, more: *const u8, to: *mut u8, room: c_int) -> c_int {
+    res_9_mkquery(op, name, class, ty, data, n, more, to, room)
+}
+pub extern "C" fn res_9_send(message: *const u8, n: c_int, answer: *mut u8, room: c_int) -> c_int {
+    host_resolv().res_send.map_or(-1, |f| unsafe { f(message, n, answer, room) })
+}
+pub extern "C" fn res_9_nsend(_statp: *mut u8, message: *const u8, n: c_int, answer: *mut u8, room: c_int) -> c_int {
+    res_9_send(message, n, answer, room)
 }
 
 pub extern "C" fn res_9_search(
@@ -583,6 +607,10 @@ pub fn register_resolv_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_res_query", res_9_query as *const () as usize);
     syms.insert("_res_9_nquery", res_9_nquery as *const () as usize);
     syms.insert("_res_nquery", res_9_nquery as *const () as usize);
+    syms.insert("_res_9_mkquery", res_9_mkquery as *const () as usize);
+    syms.insert("_res_9_nmkquery", res_9_nmkquery as *const () as usize);
+    syms.insert("_res_9_send", res_9_send as *const () as usize);
+    syms.insert("_res_9_nsend", res_9_nsend as *const () as usize);
     syms.insert("_res_9_search", res_9_search as *const () as usize);
     syms.insert("_res_search", res_9_search as *const () as usize);
     syms.insert("_res_9_nsearch", res_9_nsearch as *const () as usize);
@@ -598,6 +626,14 @@ pub fn register_resolv_symbols(syms: &mut HashMap<&'static str, usize>) {
 mod tests {
     use super::*;
     use std::ffi::CStr;
+
+    #[test]
+    fn a_question_is_written_as_it_is_sent() {
+        let mut b = [0u8; 64];
+        let n = res_9_nmkquery(std::ptr::null_mut(), 0, c"ab.c".as_ptr(), 1, 1, std::ptr::null(), 0, std::ptr::null(), b.as_mut_ptr(), 64);
+        assert_eq!(n, 22);
+        assert_eq!(&b[4..22], b"\0\x01\0\0\0\0\0\0\x02ab\x01c\0\0\x01\0\x01");
+    }
 
     #[test]
     fn res_9_ninit_getservers_ndestroy_and_parse_resolv_conf() {

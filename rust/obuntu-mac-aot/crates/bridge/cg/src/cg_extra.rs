@@ -14,16 +14,11 @@ use obuntu_abi_darwin::cf_extra::{
 use obuntu_abi_darwin::sysctl::{
     cf_data_get_byte_ptr, cf_data_get_length, cf_string_create_with_cstr,
 };
-use obuntu_abi_objc::runtime::{
-    class_addMethod, class_add_class_method, class_createInstance, is_objc_instance,
-    objc_allocateClassPair, objc_getClass, objc_msgSend, objc_registerClassPair, object_getClass,
-    ObjcClass,
-};
+use obuntu_abi_objc::runtime::{is_objc_instance, objc_msgSend};
 use obuntu_abi_objc::selector::intern_sel;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 pub const CG_RECT_NULL: CGRect = CGRect {
     origin: CGPoint { x: f64::INFINITY, y: f64::INFINITY },
@@ -305,44 +300,15 @@ pub(crate) fn default_srgb_space_ptr() -> *const c_void {
     (s.as_ref() as *const CGColorSpace) as *const c_void
 }
 
+/// How many parts a colour of a space has beside its cover.
 pub extern "C" fn cg_color_create(space: *const c_void, components: *const f64) -> *mut c_void {
     if components.is_null() {
-        return Box::into_raw(Box::new(CGColor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })) as *mut c_void;
+        return obuntu_abi_darwin::counted::own(CGColor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 });
     }
-    let n_comp = if (space as usize) > 0x1000 {
-        unsafe { (*(space as *const CGColorSpace)).components }
-    } else {
-        3
-    };
-    let color = unsafe {
-        match n_comp {
-            1 => {
-                let g = *components as f32;
-                let a = *components.add(1) as f32;
-                CGColor { r: g, g, b: g, a }
-            }
-            4 => {
-                let c = *components as f32;
-                let m = *components.add(1) as f32;
-                let y = *components.add(2) as f32;
-                let k = *components.add(3) as f32;
-                let a = *components.add(4) as f32;
-                CGColor {
-                    r: (1.0 - c) * (1.0 - k),
-                    g: (1.0 - m) * (1.0 - k),
-                    b: (1.0 - y) * (1.0 - k),
-                    a,
-                }
-            }
-            _ => CGColor {
-                r: *components as f32,
-                g: *components.add(1) as f32,
-                b: *components.add(2) as f32,
-                a: *components.add(3) as f32,
-            },
-        }
-    };
-    Box::into_raw(Box::new(color)) as *mut c_void
+    // SAFETY: the caller's list is as long as the space needs.
+    let [r, g, b, a] = unsafe { crate::drawing_more::Parts::of(space).colour_at(components) };
+    let color = CGColor { r, g, b, a };
+    obuntu_abi_darwin::counted::own(color)
 }
 
 pub extern "C" fn cg_color_create_copy(color: *const c_void) -> *mut c_void {
@@ -350,7 +316,7 @@ pub extern "C" fn cg_color_create_copy(color: *const c_void) -> *mut c_void {
         return std::ptr::null_mut();
     }
     let c = unsafe { *(color as *const CGColor) };
-    Box::into_raw(Box::new(c)) as *mut c_void
+    obuntu_abi_darwin::counted::own(c)
 }
 
 pub extern "C" fn cg_color_create_copy_with_alpha(color: *const c_void, alpha: f64) -> *mut c_void {
@@ -359,7 +325,7 @@ pub extern "C" fn cg_color_create_copy_with_alpha(color: *const c_void, alpha: f
     }
     let mut c = unsafe { *(color as *const CGColor) };
     c.a = alpha as f32;
-    Box::into_raw(Box::new(c)) as *mut c_void
+    obuntu_abi_darwin::counted::own(c)
 }
 
 pub extern "C" fn cg_color_get_color_space(color: *const c_void) -> *const c_void {
@@ -470,7 +436,6 @@ pub extern "C" fn cg_rect_intersects_rect(r1: CGRect, r2: CGRect) -> bool {
     !cg_rect_is_null(cg_rect_intersection(r1, r2))
 }
 
-pub extern "C" fn cg_context_set_text_matrix(_ctx: *mut c_void, _t: CGAffineTransform) {}
 
 pub extern "C" fn cg_context_set_should_subpixel_position_fonts(ctx: *mut c_void, should: bool) {
     cg_context_set_allows_font_subpixel_positioning(ctx, should);
@@ -493,7 +458,7 @@ pub extern "C" fn cg_context_copy_path(ctx: *const c_void) -> *mut c_void {
         return std::ptr::null_mut();
     }
     let path = unsafe { (*(ctx as *const CGContext)).copy_path() };
-    Box::into_raw(Box::new(path)) as *mut c_void
+    obuntu_abi_darwin::counted::own(path)
 }
 
 pub extern "C" fn cg_context_replace_path_with_stroked_path(ctx: *mut c_void) {
@@ -587,7 +552,7 @@ pub extern "C" fn cg_image_create_with_image_in_rect(
             rgba.extend(std::iter::repeat_n(0u8, w * 4));
         }
     }
-    Box::into_raw(Box::new(CGImage { width: w as u32, height: h as u32, rgba })) as *mut c_void
+    obuntu_abi_darwin::counted::own(CGImage { width: w as u32, height: h as u32, rgba })
 }
 
 #[derive(Debug, Clone)]
@@ -712,7 +677,7 @@ fn build_image_source(raw_bytes: Vec<u8>) -> *mut c_void {
             (w, h) => (w, h, 1),
         }
     };
-    Box::into_raw(Box::new(CGImageSource { width, height, count, raw_bytes })) as *mut c_void
+    obuntu_abi_darwin::counted::own(CGImageSource { width, height, count, raw_bytes })
 }
 
 pub extern "C" fn cg_image_source_create_with_data(
@@ -758,7 +723,7 @@ pub extern "C" fn cg_image_source_create_image_at_index(
     let Some(img) = crate::image_decode::decode_image(&src.raw_bytes) else {
         return std::ptr::null_mut();
     };
-    Box::into_raw(Box::new(CGImage { width: img.width, height: img.height, rgba: img.rgba })) as *mut c_void
+    obuntu_abi_darwin::counted::own(CGImage { width: img.width, height: img.height, rgba: img.rgba })
 }
 
 pub extern "C" fn cg_image_source_copy_properties_at_index(
@@ -801,25 +766,17 @@ pub extern "C" fn cg_request_screen_capture_access() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CGEvent {
     pub event_type: u32,
     pub flags: u64,
     pub timestamp: u64,
     pub location: CGPoint,
     pub int_fields: HashMap<u32, i64>,
+    /// Those that were given with a fraction.
+    pub real_fields: HashMap<u32, f64>,
     /// What a key event types, when it was given text of its own.
     pub text: Vec<u16>,
-}
-
-pub struct CGEventTap {
-    pub enabled: AtomicBool,
-    pub tap: u32,
-    pub place: u32,
-    pub options: u32,
-    pub events_of_interest: u64,
-    pub callback: usize,
-    pub user_info: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -835,7 +792,7 @@ pub extern "C" fn cg_event_create(_source: *const c_void) -> *mut c_void {
         location: current_cursor_position(),
         ..Default::default()
     };
-    Box::into_raw(Box::new(ev)) as *mut c_void
+    obuntu_abi_darwin::counted::own(ev)
 }
 
 pub extern "C" fn cg_event_keyboard_set_unicode_string(event: *mut c_void, len: usize, text: *const u16) {
@@ -876,43 +833,8 @@ pub extern "C" fn cg_event_get_location(event: *const c_void) -> CGPoint {
     }
 }
 
-pub extern "C" fn cg_event_tap_create(
-    tap: u32,
-    place: u32,
-    options: u32,
-    events_of_interest: u64,
-    callback: *const c_void,
-    user_info: *mut c_void,
-) -> *mut c_void {
-    let handle = CGEventTap {
-        enabled: AtomicBool::new(true),
-        tap,
-        place,
-        options,
-        events_of_interest,
-        callback: callback as usize,
-        user_info: user_info as usize,
-    };
-    Box::into_raw(Box::new(handle)) as *mut c_void
-}
-
-pub extern "C" fn cg_event_tap_enable(tap: *mut c_void, enable: bool) {
-    if !tap.is_null() {
-        unsafe { (*(tap as *const CGEventTap)).enabled.store(enable, Ordering::Release); }
-    }
-}
-
-pub extern "C" fn cg_event_post(_tap: u32, event: *mut c_void) {
-    if !event.is_null() {
-        let loc = unsafe { (*(event as *const CGEvent)).location };
-        if loc.x.is_finite() && loc.y.is_finite() {
-            let _ = crate::cg_path::cg_display_move_cursor_to_point(1, loc);
-        }
-    }
-}
-
 pub extern "C" fn cg_region_create_with_rect(rect: CGRect) -> *mut c_void {
-    Box::into_raw(Box::new(CGRegion { rect })) as *mut c_void
+    obuntu_abi_darwin::counted::own(CGRegion { rect })
 }
 
 pub extern "C" fn cgs_set_window_capture_exclude_shape(
@@ -923,439 +845,7 @@ pub extern "C" fn cgs_set_window_capture_exclude_shape(
     0
 }
 
-// --- CoreImage Objective-C Classes (`CIImage` & `CIContext`) ---
-
-#[derive(Debug, Clone)]
-pub struct CIImageState {
-    pub extent: CGRect,
-    pub cg_image: usize,
-}
-
-impl Default for CIImageState {
-    fn default() -> Self {
-        Self { extent: CGRect::default(), cg_image: 0 }
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct CIContextState {
-    pub metal_device: usize,
-    pub cg_context: usize,
-}
-
-#[derive(Default)]
-struct CIStore {
-    images: HashMap<usize, CIImageState>,
-    contexts: HashMap<usize, CIContextState>,
-}
-
-static CI_STORE: OnceLock<Mutex<CIStore>> = OnceLock::new();
-static CI_CLASSES: OnceLock<(usize, usize)> = OnceLock::new();
-
-fn ci_store() -> &'static Mutex<CIStore> {
-    CI_STORE.get_or_init(|| Mutex::new(CIStore::default()))
-}
-
-pub fn ci_image_state_snapshot(obj: *const c_void) -> Option<CIImageState> {
-    ci_store().lock().unwrap().images.get(&(obj as usize)).cloned()
-}
-
-fn ci_read_rect(a0: usize, a1: usize, a2: usize, a3: usize) -> CGRect {
-    let [x, y, w, h] = obuntu_abi_objc::dispatch::msg_rect([a0, a1, a2, a3]);
-    CGRect::new(x, y, w, h)
-}
-
-fn ci_state_from_cgimage(cg_img: usize) -> CIImageState {
-    if cg_img > 0x1000 {
-        let img = unsafe { &*(cg_img as *const CGImage) };
-        CIImageState {
-            extent: CGRect::new(0.0, 0.0, img.width as f64, img.height as f64),
-            cg_image: cg_img,
-        }
-    } else {
-        CIImageState::default()
-    }
-}
-
-extern "C" fn ci_image_with_cgimage(
-    cls: *mut c_void,
-    _: *const c_char,
-    cg_img: usize,
-    _: usize,
-    _: usize,
-    _: usize,
-) -> *mut c_void {
-    let inst = class_createInstance(cls as *const ObjcClass, 0);
-    if !inst.is_null() {
-        ci_store().lock().unwrap().images.insert(inst as usize, ci_state_from_cgimage(cg_img));
-    }
-    inst
-}
-
-extern "C" fn ci_image_init_with_cgimage(
-    obj: *mut c_void,
-    _: *const c_char,
-    cg_img: usize,
-    _: usize,
-    _: usize,
-    _: usize,
-) -> *mut c_void {
-    if !obj.is_null() {
-        ci_store().lock().unwrap().images.insert(obj as usize, ci_state_from_cgimage(cg_img));
-    }
-    obj
-}
-
-extern "C" fn ci_image_with_data(
-    cls: *mut c_void,
-    _: *const c_char,
-    data: usize,
-    _: usize,
-    _: usize,
-    _: usize,
-) -> *mut c_void {
-    let inst = class_createInstance(cls as *const ObjcClass, 0);
-    if !inst.is_null() {
-        let bytes = read_cf_or_ns_data(data as *const c_void);
-        let (w, h) = if bytes.is_empty() { (0, 0) } else { probe_image_dimensions(&bytes) };
-        let cg_img = if w > 0 && h > 0 {
-            let rgba = vec![255u8; (w as usize) * (h as usize) * 4];
-            Box::into_raw(Box::new(CGImage { width: w, height: h, rgba })) as usize
-        } else {
-            0
-        };
-        ci_store().lock().unwrap().images.insert(
-            inst as usize,
-            CIImageState { extent: CGRect::new(0.0, 0.0, w as f64, h as f64), cg_image: cg_img },
-        );
-    }
-    inst
-}
-
-extern "C" fn ci_image_init_with_data(
-    obj: *mut c_void,
-    _: *const c_char,
-    data: usize,
-    _: usize,
-    _: usize,
-    _: usize,
-) -> *mut c_void {
-    if !obj.is_null() {
-        let bytes = read_cf_or_ns_data(data as *const c_void);
-        let (w, h) = if bytes.is_empty() { (0, 0) } else { probe_image_dimensions(&bytes) };
-        ci_store().lock().unwrap().images.insert(
-            obj as usize,
-            CIImageState { extent: CGRect::new(0.0, 0.0, w as f64, h as f64), cg_image: 0 },
-        );
-    }
-    obj
-}
-
-extern "C" fn ci_image_with_url(
-    cls: *mut c_void,
-    _: *const c_char,
-    url: usize,
-    _: usize,
-    _: usize,
-    _: usize,
-) -> *mut c_void {
-    let inst = class_createInstance(cls as *const ObjcClass, 0);
-    if !inst.is_null() {
-        let (w, h) = read_cf_or_ns_url_path(url as *const c_void)
-            .and_then(|p| std::fs::read(p).ok())
-            .map(|b| probe_image_dimensions(&b))
-            .unwrap_or((0, 0));
-        ci_store().lock().unwrap().images.insert(
-            inst as usize,
-            CIImageState { extent: CGRect::new(0.0, 0.0, w as f64, h as f64), cg_image: 0 },
-        );
-    }
-    inst
-}
-
-extern "C" fn ci_image_empty(
-    cls: *mut c_void,
-    _: *const c_char,
-    _: usize,
-    _: usize,
-    _: usize,
-    _: usize,
-) -> *mut c_void {
-    let inst = class_createInstance(cls as *const ObjcClass, 0);
-    if !inst.is_null() {
-        ci_store().lock().unwrap().images.insert(inst as usize, CIImageState::default());
-    }
-    inst
-}
-
-extern "C" fn ci_image_cgimage(
-    obj: *mut c_void,
-    _: *const c_char,
-    _: usize,
-    _: usize,
-    _: usize,
-    _: usize,
-) -> *mut c_void {
-    ci_store()
-        .lock()
-        .unwrap()
-        .images
-        .get(&(obj as usize))
-        .map(|s| s.cg_image)
-        .unwrap_or(0) as *mut c_void
-}
-
-extern "C" fn ci_image_by_cropping(
-    obj: *mut c_void,
-    _: *const c_char,
-    a0: usize,
-    a1: usize,
-    a2: usize,
-    a3: usize,
-) -> *mut c_void {
-    let rect = ci_read_rect(a0, a1, a2, a3);
-    let cls = objc_getClass(b"CIImage\0".as_ptr() as *const c_char);
-    let inst = class_createInstance(cls, 0);
-    if !inst.is_null() {
-        let mut st = ci_store().lock().unwrap();
-        let src_cg = st.images.get(&(obj as usize)).map(|s| s.cg_image).unwrap_or(0);
-        let cropped_cg = if src_cg > 0x1000 {
-            cg_image_create_with_image_in_rect(src_cg as *const c_void, rect) as usize
-        } else {
-            0
-        };
-        st.images.insert(inst as usize, CIImageState { extent: rect, cg_image: cropped_cg });
-    }
-    inst
-}
-
-extern "C" fn ci_image_self_ret(
-    obj: *mut c_void,
-    _: *const c_char,
-    _: usize,
-    _: usize,
-    _: usize,
-    _: usize,
-) -> *mut c_void {
-    obj
-}
-
-extern "C" fn ci_image_dealloc(
-    obj: *mut c_void,
-    _: *const c_char,
-    _: usize,
-    _: usize,
-    _: usize,
-    _: usize,
-) -> *mut c_void {
-    ci_store().lock().unwrap().images.remove(&(obj as usize));
-    std::ptr::null_mut()
-}
-
-extern "C" fn ci_context_create(
-    cls: *mut c_void,
-    _: *const c_char,
-    _: usize,
-    _: usize,
-    _: usize,
-    _: usize,
-) -> *mut c_void {
-    let inst = class_createInstance(cls as *const ObjcClass, 0);
-    if !inst.is_null() {
-        ci_store().lock().unwrap().contexts.insert(inst as usize, CIContextState::default());
-    }
-    inst
-}
-
-extern "C" fn ci_context_with_mtl(
-    cls: *mut c_void,
-    _: *const c_char,
-    dev: usize,
-    _: usize,
-    _: usize,
-    _: usize,
-) -> *mut c_void {
-    let inst = class_createInstance(cls as *const ObjcClass, 0);
-    if !inst.is_null() {
-        ci_store()
-            .lock()
-            .unwrap()
-            .contexts
-            .insert(inst as usize, CIContextState { metal_device: dev, cg_context: 0 });
-    }
-    inst
-}
-
-extern "C" fn ci_context_with_cg(
-    cls: *mut c_void,
-    _: *const c_char,
-    cg_ctx: usize,
-    _: usize,
-    _: usize,
-    _: usize,
-) -> *mut c_void {
-    let inst = class_createInstance(cls as *const ObjcClass, 0);
-    if !inst.is_null() {
-        ci_store()
-            .lock()
-            .unwrap()
-            .contexts
-            .insert(inst as usize, CIContextState { metal_device: 0, cg_context: cg_ctx });
-    }
-    inst
-}
-
-extern "C" fn ci_context_init(
-    obj: *mut c_void,
-    _: *const c_char,
-    _: usize,
-    _: usize,
-    _: usize,
-    _: usize,
-) -> *mut c_void {
-    if !obj.is_null() {
-        ci_store().lock().unwrap().contexts.entry(obj as usize).or_default();
-    }
-    obj
-}
-
-extern "C" fn ci_context_create_cgimage(
-    _obj: *mut c_void,
-    _: *const c_char,
-    ci_img: usize,
-    a1: usize,
-    a2: usize,
-    a3: usize,
-) -> *mut c_void {
-    let st = ci_store().lock().unwrap().images.get(&ci_img).cloned();
-    let r_arg = obuntu_abi_objc::dispatch::msg_rect_arg();
-    let rect = if r_arg[2] > 0.0 && r_arg[3] > 0.0 && r_arg.iter().all(|v| v.is_finite()) {
-        CGRect::new(r_arg[0], r_arg[1], r_arg[2], r_arg[3])
-    } else if let Some(ref s) = st {
-        if s.extent.size.width > 0.0 && s.extent.size.height > 0.0 {
-            s.extent
-        } else {
-            CGRect::new(0.0, 0.0, (a1.max(1) as f64).min(4096.0), (a2.max(1) as f64).min(4096.0))
-        }
-    } else {
-        let _ = a3;
-        CGRect::new(0.0, 0.0, 1.0, 1.0)
-    };
-    if let Some(s) = st {
-        if s.cg_image > 0x1000 {
-            let cropped = cg_image_create_with_image_in_rect(s.cg_image as *const c_void, rect);
-            if !cropped.is_null() {
-                return cropped;
-            }
-        }
-    }
-    let w = (rect.size.width.abs().ceil() as u32).clamp(1, 8192);
-    let h = (rect.size.height.abs().ceil() as u32).clamp(1, 8192);
-    let rgba = vec![255u8; (w as usize) * (h as usize) * 4];
-    Box::into_raw(Box::new(CGImage { width: w, height: h, rgba })) as *mut c_void
-}
-
-extern "C" fn ci_context_noop(
-    _obj: *mut c_void,
-    _: *const c_char,
-    _: usize,
-    _: usize,
-    _: usize,
-    _: usize,
-) -> *mut c_void {
-    std::ptr::null_mut()
-}
-
-extern "C" fn ci_context_dealloc(
-    obj: *mut c_void,
-    _: *const c_char,
-    _: usize,
-    _: usize,
-    _: usize,
-    _: usize,
-) -> *mut c_void {
-    ci_store().lock().unwrap().contexts.remove(&(obj as usize));
-    std::ptr::null_mut()
-}
-
-pub fn init_coreimage_classes() -> (*const ObjcClass, *const ObjcClass) {
-    let &(img_addr, ctx_addr) = CI_CLASSES.get_or_init(|| {
-        let ns_obj = objc_getClass(b"NSObject\0".as_ptr() as *const c_char);
-
-        let ci_img_name = CString::new("CIImage").unwrap();
-        let existing_img = objc_getClass(ci_img_name.as_ptr());
-        let ci_img_cls = if !existing_img.is_null() {
-            existing_img
-        } else {
-            let c = objc_allocateClassPair(ns_obj, ci_img_name.as_ptr(), 0);
-            for &(sel, imp) in &[
-                ("imageWithCGImage:", ci_image_with_cgimage as *const c_void),
-                ("imageWithCGImage:options:", ci_image_with_cgimage as *const c_void),
-                ("imageWithData:", ci_image_with_data as *const c_void),
-                ("imageWithData:options:", ci_image_with_data as *const c_void),
-                ("imageWithContentsOfURL:", ci_image_with_url as *const c_void),
-                ("imageWithContentsOfURL:options:", ci_image_with_url as *const c_void),
-                ("imageWithColor:", ci_image_empty as *const c_void),
-                ("emptyImage", ci_image_empty as *const c_void),
-            ] {
-                class_add_class_method(c, intern_sel(sel), imp);
-            }
-            for &(sel, imp) in &[
-                ("initWithCGImage:", ci_image_init_with_cgimage as *const c_void),
-                ("initWithCGImage:options:", ci_image_init_with_cgimage as *const c_void),
-                ("initWithData:", ci_image_init_with_data as *const c_void),
-                ("initWithData:options:", ci_image_init_with_data as *const c_void),
-                ("initWithContentsOfURL:", ci_image_self_ret as *const c_void),
-                ("initWithContentsOfURL:options:", ci_image_self_ret as *const c_void),
-                ("CGImage", ci_image_cgimage as *const c_void),
-                ("imageByCroppingToRect:", ci_image_by_cropping as *const c_void),
-                ("imageByApplyingTransform:", ci_image_self_ret as *const c_void),
-                ("imageByApplyingFilter:withInputParameters:", ci_image_self_ret as *const c_void),
-                ("dealloc", ci_image_dealloc as *const c_void),
-            ] {
-                class_addMethod(c, intern_sel(sel), imp, std::ptr::null());
-            }
-            objc_registerClassPair(c);
-            c as *const ObjcClass
-        };
-
-        let ci_ctx_name = CString::new("CIContext").unwrap();
-        let existing_ctx = objc_getClass(ci_ctx_name.as_ptr());
-        let ci_ctx_cls = if !existing_ctx.is_null() {
-            existing_ctx
-        } else {
-            let c = objc_allocateClassPair(ns_obj, ci_ctx_name.as_ptr(), 0);
-            for &(sel, imp) in &[
-                ("context", ci_context_create as *const c_void),
-                ("contextWithOptions:", ci_context_create as *const c_void),
-                ("contextWithCGContext:options:", ci_context_with_cg as *const c_void),
-                ("contextWithMTLDevice:", ci_context_with_mtl as *const c_void),
-                ("contextWithMTLDevice:options:", ci_context_with_mtl as *const c_void),
-            ] {
-                class_add_class_method(c, intern_sel(sel), imp);
-            }
-            for &(sel, imp) in &[
-                ("init", ci_context_init as *const c_void),
-                ("initWithOptions:", ci_context_init as *const c_void),
-                ("createCGImage:fromRect:", ci_context_create_cgimage as *const c_void),
-                ("render:toBitmap:rowBytes:bounds:format:colorSpace:", ci_context_noop as *const c_void),
-                ("drawImage:inRect:fromRect:", ci_context_noop as *const c_void),
-                ("clearCaches", ci_context_noop as *const c_void),
-                ("dealloc", ci_context_dealloc as *const c_void),
-            ] {
-                class_addMethod(c, intern_sel(sel), imp, std::ptr::null());
-            }
-            objc_registerClassPair(c);
-            c as *const ObjcClass
-        };
-
-        (ci_img_cls as usize, ci_ctx_cls as usize)
-    });
-    (img_addr as *const ObjcClass, ctx_addr as *const ObjcClass)
-}
-
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
-    let (ci_img_cls, ci_ctx_cls) = init_coreimage_classes();
     let entries: &[(&'static str, usize)] = &[
         // CGRect
         ("_CGRectEqualToRect", cg_rect_equal_to_rect as *const () as usize),
@@ -1383,7 +873,6 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CGRectZero", &CG_RECT_ZERO as *const CGRect as usize),
         ("_CGRectNull", &CG_RECT_NULL as *const CGRect as usize),
         ("_CGRectInfinite", &CG_RECT_INFINITE as *const CGRect as usize),
-        ("_CGContextSetTextMatrix", cg_context_set_text_matrix as *const () as usize),
         ("_CGContextSetShouldSubpixelPositionFonts", cg_context_set_should_subpixel_position_fonts as *const () as usize),
         ("_CGContextSetShouldSubpixelQuantizeFonts", cg_context_set_should_subpixel_quantize_fonts as *const () as usize),
         // CGAffineTransform (completing the set with cg_path.rs)
@@ -1441,16 +930,9 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CGEventGetFlags", cg_event_get_flags as *const () as usize),
         ("_CGEventGetIntegerValueField", cg_event_get_integer_value_field as *const () as usize),
         ("_CGEventGetLocation", cg_event_get_location as *const () as usize),
-        ("_CGEventTapCreate", cg_event_tap_create as *const () as usize),
-        ("_CGEventTapEnable", cg_event_tap_enable as *const () as usize),
-        ("_CGEventPost", cg_event_post as *const () as usize),
         ("_CGRegionCreateWithRect", cg_region_create_with_rect as *const () as usize),
         ("_CGSSetWindowCaptureExcludeShape", cgs_set_window_capture_exclude_shape as *const () as usize),
         // CoreImage ObjC classes
-        ("_OBJC_CLASS_$_CIImage", ci_img_cls as usize),
-        ("_OBJC_METACLASS_$_CIImage", object_getClass(ci_img_cls as *const c_void) as usize),
-        ("_OBJC_CLASS_$_CIContext", ci_ctx_cls as usize),
-        ("_OBJC_METACLASS_$_CIContext", object_getClass(ci_ctx_cls as *const c_void) as usize),
     ];
     for &(k, v) in entries {
         syms.insert(k, v);

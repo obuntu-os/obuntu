@@ -152,6 +152,10 @@ pub(crate) fn moved(win: usize) {
     }
 }
 /// Draws those over a window that is not on a screen into its picture.
+/// Whether a panel is drawn in a window.
+pub(crate) fn is_over(host: usize) -> bool {
+    seats(|s| s.values().any(|o| o.host == host && o.popup.is_none()))
+}
 pub(crate) fn draw_over(host: usize, c: &mut CGContext, scale: f64) {
     let mut all: Vec<(usize, Seat)> = seats(|s| s.iter().filter(|(_, o)| o.host == host && o.popup.is_none()).map(|(w, s)| (*w, *s)).collect());
     // What opened from another is over it.
@@ -249,7 +253,7 @@ fn window_of(p: Id) -> Id {
 }
 fn is_shown(p: Id) -> bool {
     let w = window_of(p) as usize;
-    w != 0 && is_seated(w)
+    w != 0 && (is_seated(w) || props::load(w as Id, "alone") != 0 && yes(w as Id, "isVisible"))
 }
 fn tell(p: Id, name: &str, message: &str) {
     let d = send(p, "delegate", &[]);
@@ -311,7 +315,8 @@ extern "C-unwind" fn po_show(p: Id, _: Sel, r: CGRect, over: Id, edge: usize) {
     if !was {
         tell(p, "NSPopoverWillShowNotification", "popoverWillShow:");
     }
-    if place(p) && !was {
+    let placed = if is_a(from, "NSStatusBarWindow") { place_alone(p) } else { place(p) };
+    if placed && !was {
         let c = send(p, "contentViewController", &[]);
         send(c, "viewWillAppear", &[]);
         let w = window_of(p);
@@ -378,6 +383,7 @@ fn place(p: Id) -> bool {
     let tip = if beside { mid.1 - at.1 } else { mid.0 - at.0 };
 
     let win = popover_window(p);
+    props::store(win, "alone", Kind::Int, 0);
     let size = CGSize { width: w + 2.0 * SHADE, height: t + 2.0 * SHADE };
     let frame_view = {
         let mut map = windows().lock().unwrap();
@@ -403,6 +409,38 @@ fn place(p: Id) -> bool {
     let fleeting = matches!(number(p, "behavior"), TRANSIENT | SEMITRANSIENT);
     sit_at(win as usize, from, (at.0 - SHADE, at.1 - SHADE), fleeting)
 }
+/// A popover of something on the desktop's bar, which is no window of the app's: it is a window
+/// by itself, and goes when it is left.
+fn place_alone(p: Id) -> bool {
+    let (s, win) = (content_size(p), popover_window(p));
+    let size = CGSize { width: s.width + 2.0 * SHADE, height: s.height + ARROW + 2.0 * SHADE };
+    crate::window::set_frame_size(win as usize, size.width, size.height);
+    let skin = send(win, "contentView", &[]);
+    set_view_frame(skin, CGRect::new(0.0, 0.0, size.width, size.height));
+    props::store(skin, "side", Kind::Int, BELOW as u64);
+    props::store(skin, "tip", Kind::Real, (size.width * 0.5).to_bits());
+    let v = send(send(p, "contentViewController", &[]), "view", &[]);
+    if view(v).is_some_and(|x| x.superview != skin as usize) {
+        view_add_subview(skin, v);
+    }
+    crate::views::change_view_frame(v, CGRect::new(SHADE, SHADE + ARROW, s.width, s.height));
+    props::store(win, "alone", Kind::Int, 1);
+    send(win, "orderFront:", &[0]);
+    const APPS_OWN: u64 = 0;
+    if number(p, "behavior") as u64 != APPS_OWN && props::load(win, "leaves") == 0 {
+        // Another window of the desktop's is a click elsewhere.
+        props::store(win, "leaves", Kind::Int, 1);
+        let weak = Weak::new(p);
+        let block = objc_autorelease(obuntu_abi_objc::blocks::host_block(1, move |_| {
+            let p = weak.held();
+            if !p.get().is_null() && is_shown(p.get()) {
+                send(p.get(), "close", &[]);
+            }
+        }) as Id);
+        send(send(class("NSNotificationCenter"), "defaultCenter", &[]), "addObserverForName:object:queue:usingBlock:", &[text("NSWindowDidResignKeyNotification") as usize, win as usize, 0, block as usize]);
+    }
+    true
+}
 fn call_rect(o: Id, m: &str) -> CGRect {
     let s = obuntu_abi_objc::selector::intern_sel(m);
     let f = obuntu_abi_objc::runtime::class_getMethodImplementation(obuntu_abi_objc::runtime::object_getClass(o), s) as usize;
@@ -417,7 +455,7 @@ fn popover_window(p: Id) -> Id {
     let w = crate::window::create_window("", 10, 10);
     if let Some(s) = windows().lock().unwrap().get_mut(&(w as usize)) {
         s.style_mask = 0;
-        s.background_color = [0.0; 4];
+        (s.background_color, s.background_from) = ([0.0; 4], 0);
         s.released_when_closed = false;
     }
     let skin = objc_autorelease(send(send(class("_ObuntuPopoverView"), "alloc", &[]), "init", &[]));

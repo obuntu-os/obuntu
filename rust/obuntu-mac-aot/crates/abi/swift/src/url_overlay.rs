@@ -136,6 +136,31 @@ functions! {
         crate::heap::swift_bridgeObjectRelease(f.arg(1) as *mut _);
         destroy(optional_of(url()), f.arg(3));
     };
+    obuntu_aot_url_for_dir, u_for_dir, ["3for2in14appropriateFor6createACSo21NSSearchPathDirectoryV_So0hI10DomainMaskVACSgSbtKcfC"], |f| {
+        let dir = f.arg(0) as usize;
+        let domain = f.arg(1) as usize;
+        let approx_ptr = f.arg(2);
+        let approx = if approx_ptr >= 0x1000 && !is_nil(url(), approx_ptr) {
+            rd64(approx_ptr) as *const c_void
+        } else {
+            std::ptr::null()
+        };
+        let create = (f.arg(3) & 1) != 0;
+        let mut error: *mut c_void = std::ptr::null_mut();
+        let out = obuntu_abi_foundation::system::url_for_directory(dir, domain, approx, create, &mut error);
+        if approx_ptr >= 0x1000 {
+            destroy(optional_of(url()), approx_ptr);
+        }
+        if !out.is_null() {
+            wr64(f.indirect, out as u64);
+        } else if !error.is_null() {
+            f.error = retain(error as u64);
+        } else {
+            let domain_str = obuntu_abi_foundation::strings::nsstring_from_str("NSCocoaErrorDomain") as u64;
+            let err = send(class(c"NSError"), "errorWithDomain:code:userInfo:", &[domain_str, 4, 0]);
+            f.error = retain(err);
+        }
+    };
 
     obuntu_aot_url_append_mut, u_append_mut, ["19appendPathComponentyySSF"], |f| change(f.self_, |u| u.appending(&string(f, 0), None));
     obuntu_aot_url_append_folder_mut, u_append_folder_mut, ["19appendPathComponent_11isDirectoryySS_SbtF"], |f|
@@ -334,5 +359,19 @@ mod tests {
         let r = call(f("24checkResourceIsReachableSbyKF"), file, 0, &[]);
         assert_ne!(r.error, 0);
         assert_eq!(said("4pathSSvg", file).as_deref(), Some("/no/such/ä file"));
+
+        // URL.init(for:in:appropriateFor:create:) with NSCachesDirectory (13), NSUserDomainMask (1)
+        let dir_url = value();
+        let nil_approx = value();
+        store_nil(url(), nil_approx, true);
+        let r_dir = call(
+            f("3for2in14appropriateFor6createACSo21NSSearchPathDirectoryV_So0hI10DomainMaskVACSgSbtKcfC"),
+            0,
+            dir_url,
+            &[13, 1, nil_approx, 0],
+        );
+        assert_eq!(r_dir.error, 0);
+        let dir_path = said("4pathSSvg", dir_url).unwrap_or_default();
+        assert!(!dir_path.is_empty(), "caches URL path must be non-empty");
     }
 }

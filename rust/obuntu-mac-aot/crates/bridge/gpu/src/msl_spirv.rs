@@ -2805,6 +2805,10 @@ impl<'a> Codegen<'a> {
     }
 
     fn eval_call(&mut self, name: &str, args: &[Expr]) -> Result<Val, String> {
+        // `metal::fast` and `metal::precise` have the same functions at another speed.
+        if let Some(name) = name.strip_prefix("fast::").or_else(|| name.strip_prefix("precise::")) {
+            return self.eval_call(name, args);
+        }
         if name == "is_function_constant_defined" {
             let defined = args.first().and_then(|e| match e {
                 Expr::Ident(s) => Some(self.is_fc_defined(s)),

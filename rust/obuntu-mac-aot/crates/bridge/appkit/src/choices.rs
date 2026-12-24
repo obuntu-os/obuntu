@@ -7,17 +7,17 @@ use obuntu_abi_foundation::props::{self, Kind};
 use obuntu_abi_foundation::support::*;
 use obuntu_bridge_cg::{CGContext, CGPoint, CGRect, CGSize, CTFont, CTLine};
 
-fn semantic(name: &str) -> [f32; 4] {
+pub(crate) fn semantic(name: &str) -> [f32; 4] {
     colour(send(class("NSColor"), name, &[]))
 }
-fn number(o: Id, message: &str) -> usize {
+pub(crate) fn number(o: Id, message: &str) -> usize {
     send(o, message, &[]) as usize
 }
-fn redraw(o: Id) {
+pub(crate) fn redraw(o: Id) {
     crate::autolayout::may_have_changed();
     mark_window_of_view_dirty(o as usize);
 }
-fn fade(c: [f32; 4], live: bool) -> [f32; 4] {
+pub(crate) fn fade(c: [f32; 4], live: bool) -> [f32; 4] {
     if live { c } else { [c[0], c[1], c[2], c[3] * 0.4] }
 }
 
@@ -233,7 +233,7 @@ extern "C" fn pp_show_chosen(this: Id, _: Sel) {
 const ARROWS: f64 = 24.0;
 const EDGE: f64 = 11.0;
 const GAP: f64 = 6.0;
-fn font(this: Id) -> (CTFont, f64) {
+pub(crate) fn font(this: Id) -> (CTFont, f64) {
     view(this).map_or_else(|| (CTFont::styled("", 13.0, false), 13.0), |v| (CTFont::styled(&v.font_family, v.font_size, v.font_bold), v.font_size))
 }
 fn has_arrows(this: Id) -> bool {
@@ -285,7 +285,7 @@ extern "C" fn pp_draw(this: Id, _: Sel, _dirty: CGRect) {
         }
     }
 }
-fn cut(text: &str, f: &CTFont, room: f64) -> String {
+pub(crate) fn cut(text: &str, f: &CTFont, room: f64) -> String {
     crate::controls::truncate(text, f, room)
 }
 const HEIGHTS: [f64; 5] = [24.0, 20.0, 16.0, 28.0, 36.0];
@@ -338,8 +338,10 @@ extern "C-unwind" fn pp_click(this: Id, _: Sel, _: Id) {
         choose(this, i as isize);
     }
     // An item's own action goes before the button's.
-    if send(picked, "action", &[]).is_null() && v.action_sel != 0 {
-        send(this, "sendAction:to:", &[v.action_sel, v.target]);
+    if send(picked, "action", &[]).is_null() {
+        crate::bindings::act(this, v.action_sel, v.target);
+    } else {
+        crate::bindings::changed(this);
     }
 }
 
@@ -489,9 +491,7 @@ extern "C-unwind" fn sg_up(this: Id, _: Sel, event: Id) {
         let x: f64 = widths(this)[..i].iter().sum();
         crate::menus::open_at(m, NIL, CGPoint { x, y: v.frame.size.height + 2.0 }, this, 0.0);
     }
-    if v.action_sel != 0 {
-        send(this, "sendAction:to:", &[v.action_sel, v.target]);
-    }
+    crate::bindings::act(this, v.action_sel, v.target);
 }
 extern "C" fn sg_size(this: Id, _: Sel) -> CGSize {
     let (f, _) = font(this);

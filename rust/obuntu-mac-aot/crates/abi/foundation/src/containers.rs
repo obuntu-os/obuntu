@@ -114,11 +114,11 @@ fn unique(items: &[Id]) -> Vec<usize> {
     out
 }
 fn new_set(class: Id, items: &[Id]) -> Id {
-    objc_autorelease(crate::payload::alloc_with_payload(class as *const ObjcClass, ArrayPayload(Mutex::new(unique(items)))))
+    objc_autorelease(crate::payload::alloc_with_payload(class as *const ObjcClass, ArrayPayload(Mutex::new(unique(items).into()))))
 }
 fn put(this: Id, items: &[Id]) -> Id {
     if let Some(a) = unsafe { payload_init_if_null::<ArrayPayload>(this) } {
-        let old = std::mem::replace(&mut *a.0.lock().unwrap(), unique(items));
+        let old = std::mem::replace(&mut *a.0.lock().unwrap(), unique(items).into());
         old.into_iter().for_each(|o| objc_release(o as Id));
     }
     this

@@ -9,8 +9,9 @@
 
 use crate::heap::swift_allocObject;
 use crate::metadata::{
-    alloc_nominal_descriptor, alloc_protocol_descriptor, intern_mangled_type,
+    alloc_nominal_descriptor, alloc_protocol_with_requirements, intern_mangled_type,
     MetadataResponse, NominalTypeDescriptor, KIND_CLASS, KIND_ENUM, KIND_STRUCT,
+    REQ_BASE_PROTOCOL, REQ_GETTER, REQ_INSTANCE,
 };
 use crate::stdlib::{empty_array_storage_ptr, SwiftString};
 use crate::swiftcc::SwiftFrame;
@@ -112,6 +113,20 @@ fn tipkit_types() -> &'static TipKitTypes {
     TIPKIT_TYPES.get_or_init(|| {
         let alloc_desc4 = || Box::into_raw(Box::new([0u32; 4])) as usize;
         let alloc_wt = || Box::into_raw(Box::new([0usize; 8])) as usize;
+        let (p_tip, tip_reqs) = alloc_protocol_with_requirements(
+            "Tip",
+            &[
+                (REQ_BASE_PROTOCOL, 0),
+                (REQ_GETTER | REQ_INSTANCE, 0),
+                (REQ_GETTER | REQ_INSTANCE, 0),
+                (REQ_GETTER | REQ_INSTANCE, 0),
+                (REQ_GETTER | REQ_INSTANCE, 0),
+                (REQ_GETTER | REQ_INSTANCE, 0),
+                (REQ_GETTER | REQ_INSTANCE, 0),
+                (REQ_GETTER | REQ_INSTANCE, 0),
+            ],
+            &[],
+        );
         TipKitTypes {
             t_display_freq: make_tip_value(
                 "6TipKit4TipsO19ConfigurationOptionV16DisplayFrequencyV",
@@ -163,8 +178,8 @@ fn tipkit_types() -> &'static TipKitTypes {
             t_mini_style: make_tip_value("6TipKit04MiniA9ViewStyleV", "MiniTipViewStyle", KIND_STRUCT, 8, 8),
             t_tip_nsview: make_tip_class("6TipKit0A6NSViewC", "TipNSView"),
             t_tip_nspopover: make_tip_class("6TipKit0A9NSPopoverC", "TipNSPopover"),
-            p_tip: alloc_protocol_descriptor("Tip", 7) as usize,
-            tb_identifiable: alloc_desc4(),
+            p_tip: p_tip as usize,
+            tb_identifiable: tip_reqs[0],
             mc_mini_style: alloc_desc4(),
             wp_max_display: alloc_wt(),
             wp_ignores_freq: alloc_wt(),
@@ -172,13 +187,13 @@ fn tipkit_types() -> &'static TipKitTypes {
             opaque_opts_first: alloc_opaque_desc(),
             opaque_opts_next: alloc_opaque_desc(),
             tq_descs: [
-                alloc_desc4(),
-                alloc_desc4(),
-                alloc_desc4(),
-                alloc_desc4(),
-                alloc_desc4(),
-                alloc_desc4(),
-                alloc_desc4(),
+                tip_reqs[1],
+                tip_reqs[2],
+                tip_reqs[3],
+                tip_reqs[4],
+                tip_reqs[5],
+                tip_reqs[6],
+                tip_reqs[7],
             ],
         }
     })
@@ -354,13 +369,13 @@ extern "C" fn body_tip_should_display(f: &mut SwiftFrame) {
 
 #[cfg(target_arch = "x86_64")]
 extern "C" fn body_tip_status_updates(f: &mut SwiftFrame) {
-    // Return an empty AsyncStream-like handle (zeroed indirect / 0).
+    let stream = crate::concurrency::stream::make_finished_stream(tipkit_types().t_status.meta as u64);
     if valid_ptr(f.indirect) {
         unsafe {
-            std::ptr::write_bytes(f.indirect as *mut u8, 0, 16);
+            *(f.indirect as *mut u64) = stream;
         }
     }
-    f.ret2(0, 0);
+    f.ret1(stream);
 }
 
 #[cfg(target_arch = "x86_64")]

@@ -17,7 +17,6 @@ pub fn syms() -> &'static HashMap<&'static str, usize> {
         obuntu_abi_darwin::register_symbols(&mut syms);
         obuntu_abi_foundation::register_symbols(&mut syms);
         obuntu_bridge_cg::register_symbols(&mut syms);
-        crate::test_cv::register(&mut syms);
         crate::register_symbols(&mut syms);
         syms
     })

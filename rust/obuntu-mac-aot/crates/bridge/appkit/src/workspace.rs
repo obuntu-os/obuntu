@@ -13,7 +13,7 @@ use obuntu_abi_foundation::props;
 use obuntu_abi_foundation::strings::{nsstring_from_str, nsstring_to_string};
 use obuntu_abi_objc::blocks::{block_copy, block_release};
 use obuntu_abi_objc::dispatch::objc_autorelease;
-use obuntu_abi_objc::runtime::{objc_getClass, objc_msgSend, ObjcClass};
+use obuntu_abi_objc::runtime::{objc_getClass, objc_msgSend, objc_retain, ObjcClass};
 use obuntu_abi_objc::selector::intern_sel;
 use std::ffi::{c_char, c_void};
 use std::path::{Path, PathBuf};
@@ -37,7 +37,8 @@ fn path_of(object: Id) -> Option<PathBuf> {
     if object.is_null() {
         return None;
     }
-    text(object).or_else(|| text(send(object, "path", std::ptr::null_mut()))).map(PathBuf::from)
+    let text_of_url = || text(send(object, "path", std::ptr::null_mut()));
+    if obuntu_abi_foundation::support::is_a(object, "NSURL") { text_of_url() } else { text(object) }.filter(|p| !p.is_empty()).map(PathBuf::from)
 }
 fn file_url(path: &Path) -> Id {
     let p = objc_autorelease(nsstring_from_str(&path.to_string_lossy()));
@@ -400,13 +401,11 @@ extern "C" fn set_default_for_type(_: Id, _: Sel, application: Id, kind: Id, com
 }
 
 extern "C" fn is_file_package(_: Id, _: Sel, path: Id) -> bool {
-    const PACKAGES: &[&str] = &["app", "bundle", "framework", "plugin", "kext", "xpc", "appex", "rtfd", "pkg", "photoslibrary", "sketchplugin"];
-    let known = |p: &PathBuf| p.extension().is_some_and(|e| PACKAGES.contains(&e.to_string_lossy().to_ascii_lowercase().as_str()));
-    path_of(path).is_some_and(|p| p.is_dir() && known(&p))
+    path_of(path).is_some_and(|p| obuntu_abi_foundation::uttypes::is_package(&p))
 }
 
 /// The picture of an icon the desktop's theme has under one of `names`, or null.
-fn themed_icon(names: &[&str]) -> Id {
+pub(crate) fn themed_icon(names: &[&str]) -> Id {
     names
         .iter()
         .find_map(|n| crate::appkit_ext::theme_icon_path(n))
@@ -445,11 +444,104 @@ extern "C" fn icon_for_type(_: Id, _: Sel, kind: Id) -> Id {
     themed_icon(&[&mime.replace('/', "-"), &general, "text-x-generic"])
 }
 
+/// The name of a type, given its identifier, a file name ending or a `UTType`.
+fn type_named(kind: Id) -> Option<String> {
+    use obuntu_abi_foundation::uttypes;
+    uttypes::id_of(kind).or_else(|| text(kind).and_then(|t| if t.contains('.') { Some(t) } else { uttypes::for_extension(&t) }))
+}
+extern "C" fn icon_for_file_type(this: Id, s: Sel, kind: Id) -> Id {
+    icon_for_type(this, s, type_named(kind).map_or(std::ptr::null_mut(), |t| obuntu_abi_foundation::uttypes::uttype(&t)))
+}
+extern "C" fn type_of_file(_: Id, _: Sel, path: Id, error: *mut Id) -> Id {
+    use obuntu_abi_foundation::support;
+    match path_of(path).and_then(|p| obuntu_abi_foundation::uttypes::of_file(&p)) {
+        Some(t) => support::text(&t),
+        None => {
+            const NO_FILE: isize = 260;
+            if !error.is_null() {
+                let e = obuntu_abi_foundation::extras::nserror_new("NSCocoaErrorDomain", NO_FILE, "The file could not be opened because there is no such file.");
+                unsafe { *error = objc_autorelease(e) };
+            }
+            std::ptr::null_mut()
+        }
+    }
+}
+extern "C" fn type_conforms(_: Id, _: Sel, a: Id, b: Id) -> bool {
+    matches!((text(a), text(b)), (Some(a), Some(b)) if obuntu_abi_foundation::uttypes::conforms(&a, &b))
+}
+extern "C" fn ending_of_type(_: Id, _: Sel, kind: Id) -> Id {
+    use obuntu_abi_foundation::{support, uttypes};
+    let e = text(kind).and_then(|k| uttypes::tags(&k, uttypes::EXTENSION).into_iter().next());
+    e.map_or(std::ptr::null_mut(), |e| support::text(&e))
+}
+extern "C" fn ending_is_of(_: Id, _: Sel, ending: Id, kind: Id) -> bool {
+    use obuntu_abi_foundation::uttypes;
+    matches!((text(ending), text(kind)), (Some(e), Some(k)) if uttypes::tags(&k, uttypes::EXTENSION).iter().any(|t| t.eq_ignore_ascii_case(&e)))
+}
+extern "C" fn description_of_type(_: Id, _: Sel, kind: Id) -> Id {
+    use obuntu_abi_foundation::{support, uttypes};
+    text(kind).map_or(std::ptr::null_mut(), |k| support::send(uttypes::uttype(&k), "localizedDescription", &[]))
+}
+
 /// The desktop sees changes to files by itself.
 extern "C" fn note_file_system_changed(_: Id, _: Sel, _: Id) {}
 
 extern "C" fn new_configuration(class: Id, _: Sel) -> Id {
     objc_autorelease(send(send(class, "alloc", std::ptr::null_mut()), "init", std::ptr::null_mut()))
+}
+
+// --- Launch Services ---
+
+const NOT_FOUND: i32 = -10814;
+fn found(app: Option<PathBuf>, error: *mut Id) -> Id {
+    if !error.is_null() {
+        let e = if app.is_some() { std::ptr::null_mut() } else { nserror_new("NSOSStatusErrorDomain", NOT_FOUND as i64 as _, "No application knows this kind of document") };
+        // SAFETY: the caller's variable.
+        unsafe { *error = e };
+    }
+    app.map_or(std::ptr::null_mut(), |a| objc_retain(file_url(&a)))
+}
+extern "C" fn ls_app_for_url(url: Id, _roles: u32, error: *mut Id) -> Id {
+    found(address(url).and_then(|a| application_for(&kind_of(&a, path_of(url).as_deref())?)), error)
+}
+extern "C" fn ls_app_for_type(kind: Id, _roles: u32, error: *mut Id) -> Id {
+    let t = send(objc_getClass(c"UTType".as_ptr()) as Id, "typeWithIdentifier:", kind);
+    let mime = if t.is_null() { None } else { text(send(t, "preferredMIMEType", std::ptr::null_mut())) };
+    found(mime.and_then(|m| application_for(&m)), error)
+}
+extern "C" fn ls_open(url: Id, opened: *mut Id) -> i32 {
+    let space = send(objc_getClass(c"NSWorkspace".as_ptr()) as Id, "sharedWorkspace", std::ptr::null_mut());
+    if send(space, "openURL:", url) as usize & 0xff == 0 {
+        return NOT_FOUND;
+    }
+    if !opened.is_null() {
+        // SAFETY: the caller's variable.
+        unsafe { *opened = ls_app_for_url(url, u32::MAX, std::ptr::null_mut()) };
+    }
+    0
+}
+/// Where the ending of a file's name begins; -1 when it has none.
+extern "C" fn ls_extension(n: usize, name: *const u16, at: *mut isize) -> i32 {
+    if name.is_null() || at.is_null() {
+        return -50;
+    }
+    // SAFETY: a name of that many characters, and the caller's variable.
+    unsafe {
+        let s = std::slice::from_raw_parts(name, n);
+        let dot = s.iter().rposition(|&c| c == b'.' as u16).filter(|&d| d > 0 && d + 1 < n && !s[d..].contains(&(b' ' as u16)));
+        *at = dot.map_or(-1, |d| d as isize + 1);
+    }
+    0
+}
+pub fn symbols(syms: &mut std::collections::HashMap<&'static str, usize>) {
+    type P = *const c_void;
+    let all: [(&'static str, P); 4] = [
+        ("_LSCopyDefaultApplicationURLForURL", ls_app_for_url as P),
+        ("_LSCopyDefaultApplicationURLForContentType", ls_app_for_type as P),
+        ("_LSOpenCFURLRef", ls_open as P),
+        ("_LSGetExtensionInfo", ls_extension as P),
+    ];
+    syms.extend(all.map(|(n, f)| (n, f as usize)));
 }
 
 pub fn register() {
@@ -476,6 +568,12 @@ pub fn register() {
         ("isFilePackageAtPath:", is_file_package as _),
         ("iconForFile:", icon_for_file as _),
         ("iconForContentType:", icon_for_type as _),
+        ("iconForFileType:", icon_for_file_type as _),
+        ("typeOfFile:error:", type_of_file as _),
+        ("type:conformsToType:", type_conforms as _),
+        ("preferredFilenameExtensionForType:", ending_of_type as _),
+        ("filenameExtension:isValidForType:", ending_is_of as _),
+        ("localizedDescriptionForType:", description_of_type as _),
         ("noteFileSystemChanged:", note_file_system_changed as _),
     ] {
         add_method(w, selector, f);

@@ -8,6 +8,7 @@
 //! - `probe`                       Verify host Vulkan 1.3, NVDEC/VA-API, Wayland, PipeWire, OpenSSL 3
 
 mod audit;
+mod messages;
 mod identity;
 
 use obuntu_aot_arm64::compile_macho_to_elf;
@@ -49,7 +50,7 @@ fn usage() {
          Usage:\n  \
            obuntu-mac-aot probe\n  \
            obuntu-mac-aot inspect <path> [--arch auto|arm64|x86_64]\n  \
-           obuntu-mac-aot audit <path...> [--arch auto|arm64|x86_64] [--top N]\n  \
+           obuntu-mac-aot audit <path...> [--arch auto|arm64|x86_64] [--top N] [--messages]\n  \
            obuntu-mac-aot compile <macho> -o <out.aot.elf> [--arch auto|arm64|x86_64]\n  \
            obuntu-mac-aot install <app|dmg|pkg|zip|tar|macho> [--arch auto|arm64|x86_64] [--cache-dir <dir>] [--desktop-dir <dir>]\n  \
            obuntu-mac-aot brew <cask-or-formula> [--arch auto|arm64|x86_64] [--cache-dir <dir>] [--desktop-dir <dir>] [--dry-run]\n  \

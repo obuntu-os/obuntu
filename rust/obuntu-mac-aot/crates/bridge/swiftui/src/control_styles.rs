@@ -29,6 +29,7 @@ pub enum Kind {
     Progress,
     Labeled,
     TextField,
+    DisclosureGroup,
 }
 
 struct Spec {
@@ -76,6 +77,11 @@ fn spec(kind: Kind) -> Spec {
             "_$s5_Body7SwiftUI14TextFieldStylePTl",
             "_$s7SwiftUI14TextFieldStyleP5_body13configuration5_BodyQzAA0cD0VyAA01_cdE5LabelVG_tFTq",
         ),
+        Kind::DisclosureGroup => s(
+            "7SwiftUI20DisclosureGroupStyleP",
+            "_$s4Body7SwiftUI20DisclosureGroupStylePTl",
+            "_$s7SwiftUI20DisclosureGroupStyleP8makeBody13configuration0G0QzAA0cdE13ConfigurationV_tFTq",
+        ),
     }
 }
 
@@ -116,6 +122,9 @@ const TYPES: &[(&str, &str)] = &[
     ("7SwiftUI32LabeledContentStyleConfigurationV", "LabeledContentStyleConfiguration"),
     ("7SwiftUI32LabeledContentStyleConfigurationV5LabelV", "Label"),
     ("7SwiftUI32LabeledContentStyleConfigurationV0D0V", "Content"),
+    ("7SwiftUI33DisclosureGroupStyleConfigurationV", "DisclosureGroupStyleConfiguration"),
+    ("7SwiftUI33DisclosureGroupStyleConfigurationV5LabelV", "Label"),
+    ("7SwiftUI33DisclosureGroupStyleConfigurationV7ContentV", "Content"),
     (TEXT_FIELD_LABEL, "_TextFieldStyleLabel"),
 ];
 
@@ -292,6 +301,11 @@ crate::swift_fns! {
     "_$s7SwiftUI30ProgressViewStyleConfigurationV17fractionCompletedSdSgvg" => obuntu_sui_cfg_progress_fraction: fraction,
     "_$s7SwiftUI32LabeledContentStyleConfigurationV5labelAC5LabelVvg" => obuntu_sui_cfg_labeled_label: first_part,
     "_$s7SwiftUI32LabeledContentStyleConfigurationV7contentAC0D0Vvg" => obuntu_sui_cfg_labeled_content: second_part,
+    "_$s7SwiftUI33DisclosureGroupStyleConfigurationV5labelAC5LabelVvg" => obuntu_sui_cfg_disclosure_label: first_part,
+    "_$s7SwiftUI33DisclosureGroupStyleConfigurationV7contentAC7ContentVvg" => obuntu_sui_cfg_disclosure_content: second_part,
+    "_$s7SwiftUI33DisclosureGroupStyleConfigurationV11$isExpandedAA7BindingVySbGvg" => obuntu_sui_cfg_disclosure_binding: is_on_binding,
+    "_$s7SwiftUI33DisclosureGroupStyleConfigurationV10isExpandedSbvg" => obuntu_sui_cfg_disclosure_get: is_on,
+    "_$s7SwiftUI33DisclosureGroupStyleConfigurationV10isExpandedSbvs" => obuntu_sui_cfg_disclosure_set: set_is_on,
 }
 
 pub fn register(syms: &mut HashMap<&'static str, usize>) {

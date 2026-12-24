@@ -14,8 +14,7 @@
 use crate::abi_host;
 use obuntu_abi_darwin::posix::{darwin_tlv_get_addr, TlvDescriptor};
 use obuntu_abi_darwin::xnu_syscall;
-use obuntu_aot_arm64::context::{Arm64Context, OFF_GUEST_BASE, OFF_X};
-use obuntu_aot_arm64::x64_asm::{Reg, X64Emitter};
+use obuntu_aot_arm64::context::Arm64Context;
 use obuntu_aot_arm64::{translate_arm64_text, AOT_EXIT_SENTINEL};
 use obuntu_macho::exports::parse_exports;
 use obuntu_macho::fat::{select_slice, ArchPreference};
@@ -37,6 +36,9 @@ extern "C" {
 }
 
 extern "C" fn crash_sigsegv_handler(sig: c_int, info: *const u8, uctx: *const u8) {
+    if crate::arm64_nest::answer_fault(sig, info, uctx.cast_mut()) {
+        return;
+    }
     let si_addr = if info.is_null() { 0u64 } else { unsafe { *(info.add(16) as *const u64) } };
     let rip = if uctx.is_null() { 0u64 } else { unsafe { *(uctx.add(40 + 16 * 8) as *const u64) } };
     let rsp = if uctx.is_null() { 0u64 } else { unsafe { *(uctx.add(40 + 15 * 8) as *const u64) } };
@@ -219,13 +221,20 @@ extern "C" fn crash_sigsegv_handler(sig: c_int, info: *const u8, uctx: *const u8
             eprintln!("[obuntu-mac-aot]   {lbl}: {fn_s}+{off:#x} ({sn_s})");
         }
     }
+    if let Some(x) = crate::arm64_nest::registers() {
+        for (row, v) in x.chunks(4).enumerate() {
+            let v: Vec<String> = v.iter().enumerate().map(|(i, v)| format!("x{:<2} {v:#018x}", row * 4 + i)).collect();
+            eprintln!("[obuntu-mac-aot]   {}", v.join("  "));
+        }
+        eprintln!("[obuntu-mac-aot]   called from {}", describe_pc(x[30]));
+    }
     if let Ok(reg) = arm64_reg().try_lock() {
         for r in reg.iter() {
             let nt = r.native_text as u64;
             if rip >= nt && rip < nt + r.native_len as u64 {
                 let off = (rip - nt) as u32;
                 let gva = r.pcmap.iter().rev().find(|e| e.native_off <= off).map(|e| e.guest_va.wrapping_sub(r.guest_base));
-                eprintln!("[obuntu-mac-aot]   in ARM64 image {} native_off={off:#x} guest_rel_va={gva:#x?}", r.image_id);
+                eprintln!("[obuntu-mac-aot]   in ARM64 image {} native_off={off:#x} guest_rel_va={:#x}", r.image_id, gva.unwrap_or(0));
             }
         }
     }
@@ -494,6 +503,8 @@ static GLOBAL_EXPORTS: OnceLock<Mutex<HashMap<String, ResolvedTarget>>> = OnceLo
 static DLOPEN_HANDLES: OnceLock<Mutex<HashMap<usize, HashMap<String, usize>>>> = OnceLock::new();
 static DLOPEN_KEEPALIVE: OnceLock<Mutex<Vec<MappedImage>>> = OnceLock::new();
 static MAIN_ARCH_GLOBAL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static MAIN_EXEC_HEADER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static OBJC_LOAD_IMAGE_FUNCS: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
 static GUEST_ARGC: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
 static GUEST_ARGV: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -573,14 +584,72 @@ fn global_exports() -> &'static Mutex<HashMap<String, ResolvedTarget>> {
     GLOBAL_EXPORTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Every image that is loaded, by its path, and how far it was moved.
+fn loaded_at() -> &'static Mutex<HashMap<PathBuf, i64>> {
+    static ALL: OnceLock<Mutex<HashMap<PathBuf, i64>>> = OnceLock::new();
+    ALL.get_or_init(Default::default)
+}
+/// The program's own folder and where it says its libraries are, which hold for what it loads
+/// later too.
+fn main_places() -> &'static Mutex<(PathBuf, Vec<String>)> {
+    static PLACES: OnceLock<Mutex<(PathBuf, Vec<String>)>> = OnceLock::new();
+    PLACES.get_or_init(Default::default)
+}
+
+/// One thread loads at a time, and what begins as a library is loaded may load more. Another that
+/// wants the same library waits until it is all there and has begun, as with dyld.
+struct Loading;
+static LOADING: (Mutex<(Option<std::thread::ThreadId>, u32)>, std::sync::Condvar) = (Mutex::new((None, 0)), std::sync::Condvar::new());
+impl Loading {
+    fn begin() -> Loading {
+        let me = std::thread::current().id();
+        let mut now = LOADING.0.lock().unwrap_or_else(|e| e.into_inner());
+        while now.0.is_some_and(|t| t != me) {
+            now = LOADING.1.wait(now).unwrap_or_else(|e| e.into_inner());
+        }
+        *now = (Some(me), now.1 + 1);
+        Loading
+    }
+}
+impl Drop for Loading {
+    fn drop(&mut self) {
+        let mut now = LOADING.0.lock().unwrap_or_else(|e| e.into_inner());
+        now.1 -= 1;
+        if now.1 == 0 {
+            now.0 = None;
+            LOADING.1.notify_one();
+        }
+    }
+}
+
 /// Dynamically load a Mach-O `.so`/`.dylib`/bundle at runtime via `dlopen(path, mode)`
 /// (e.g., Blender's embedded Python `math.cpython-311-darwin.so`, `numpy`, Cycles, AudioUnits).
+///
+/// One thread loads at a time, and what it loads may load more: another that wants the same
+/// waits until that is ready to be used, as with dyld.
 pub fn dlopen_macho_image(path: &Path) -> Option<usize> {
-    static DLOPEN_PATH_CACHE: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
     let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    if let Some(&h) = DLOPEN_PATH_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap().get(&canon) {
-        return Some(h);
-    }
+    let ready = || opened().lock().unwrap().get(&canon).copied();
+    ready().or_else(|| {
+        let _turn = Loading::begin();
+        ready().or_else(|| load_image(&canon))
+    })
+}
+/// Whether a library is loaded already.
+pub fn is_loaded(path: &Path) -> bool {
+    let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    opened().lock().unwrap().contains_key(&canon) || loaded_at().lock().unwrap().contains_key(&canon)
+}
+/// The handles of all that was opened and is ready.
+fn opened() -> &'static Mutex<HashMap<PathBuf, usize>> {
+    static ALL: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
+    ALL.get_or_init(Default::default)
+}
+fn load_image(canon: &Path) -> Option<usize> {
+    let canon = canon.to_path_buf();
+    let path = canon.as_path();
+    // A library the program was started with, or that came with another, is there already.
+    let there = loaded_at().lock().unwrap().get(&canon).copied();
     let raw = fs::read(&canon).ok()?;
     if raw.len() < 4 {
         return None;
@@ -595,13 +664,28 @@ pub fn dlopen_macho_image(path: &Path) -> Option<usize> {
         2 => ArchPreference::X86_64,
         _ => ArchPreference::Auto,
     };
+    if let Some(slide) = there {
+        let sel = select_slice(&raw, pref).ok()?;
+        let slice = &raw[sel.offset..sel.offset + sel.size];
+        let symbols = MachOImage::parse(slice).ok()?.parse_symtab(slice);
+        const KIND: u8 = 0x0e;
+        let all = symbols.into_iter().filter(|s| !s.name.is_empty() && s.n_value != 0 && s.n_type & KIND == KIND);
+        let all = all.map(|s| (s.name, s.n_value.wrapping_add_signed(slide) as usize)).collect();
+        // Handles count from here by their images; those without a new one count down.
+        static ALREADY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0x4f42_444c_0000_ffff);
+        let handle = ALREADY.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        DLOPEN_HANDLES.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap().insert(handle, all);
+        opened().lock().unwrap().insert(canon.clone(), handle);
+        return Some(handle);
+    }
+    let (main_dir, main_rpaths) = main_places().lock().unwrap().clone();
     let tel = TelemetrySink::new();
     // Never clone the 150k+ global_exports table! Only track newly loaded exports here and query global_exports by ref.
     let mut loader = RecursiveLinker {
         pref,
-        exec_dir: canon.parent().unwrap_or(Path::new(".")).to_path_buf(),
+        exec_dir: main_dir,
         search_dirs: Vec::new(),
-        rpaths: Vec::new(),
+        rpaths: main_rpaths,
         visited: HashSet::new(),
         images: Vec::new(),
         exports: HashMap::new(),
@@ -614,7 +698,10 @@ pub fn dlopen_macho_image(path: &Path) -> Option<usize> {
         for img in &mut loader.images {
             for r in &img.rebases {
                 let live_addr = r.address.wrapping_add(img.slide as u64);
-                let live_target = r.target_va.wrapping_add(img.slide as u64);
+                let high8 = r.target_va & 0xff00_0000_0000_0000;
+                let low56 = (r.target_va & 0x00ff_ffff_ffff_ffff).wrapping_add(img.slide as u64)
+                    & 0x00ff_ffff_ffff_ffff;
+                let live_target = high8 | low56;
                 if in_image_bounds(img, live_addr) {
                     unsafe { std::ptr::write_unaligned(live_addr as *mut u64, live_target); }
                 }
@@ -693,6 +780,7 @@ pub fn dlopen_macho_image(path: &Path) -> Option<usize> {
                 obuntu_abi_objc::introspection::register_image_path(lo, hi, &img.path.display().to_string());
                 let _ = obuntu_abi_objc::macho_init::register_macho_objc_sections(lo, hi, &img.objc_sections);
             }
+            notify_objc_load_image_funcs(img.base_ptr as usize);
             if img.arch == Arch::X86_64 {
                 if let Ok(spec) = std::env::var("OBUNTU_MAC_BREAK_VA") {
                     for entry in spec.split(',') {
@@ -746,6 +834,17 @@ pub fn dlopen_macho_image(path: &Path) -> Option<usize> {
             }
         }
     }
+    for img in loader.images.iter().filter(|i| i.arch == Arch::Arm64) {
+        let at = |va: u64| va.wrapping_add(img.slide as u64);
+        // SAFETY: tables of the image just loaded.
+        let pointers = img.mod_init_spans.iter().flat_map(|&(va, size)| (0..size / 8).map(move |i| unsafe { *((at(va) + i * 8) as *const u64) }));
+        let offsets = img.init_offset_spans.iter().flat_map(|&(va, size)| {
+            (0..size / 4).map(move |i| unsafe { *((at(va) + i * 4) as *const u32) } as u64).filter(|&o| o != 0).map(|o| img.base_ptr as u64 + o)
+        });
+        for f in pointers.chain(offsets).filter(|&f| f != 0) {
+            obuntu_abi_darwin::guest_call::call_c(f as usize, &[0, 0, 0, 0]);
+        }
+    }
     // Extract direct exports of ONLY the newly opened image(s)
     {
         let mut gexp = global_exports().lock().unwrap();
@@ -777,7 +876,7 @@ pub fn dlopen_macho_image(path: &Path) -> Option<usize> {
     let handle = 0x4f42_444c_0001_0000usize + keep.len() + 1;
     keep.extend(loader.images);
     DLOPEN_HANDLES.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap().insert(handle, handle_syms);
-    DLOPEN_PATH_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap().insert(canon, handle);
+    opened().lock().unwrap().insert(canon.clone(), handle);
     Some(handle)
 }
 
@@ -804,6 +903,79 @@ pub fn dlsym_macho_handle(handle: usize, sym: &str) -> Option<usize> {
 
 fn arm64_reg() -> &'static Mutex<Vec<Arm64ImageRuntime>> {
     ARM64_REGISTRY.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn arm64_tables_of() -> &'static Mutex<Vec<crate::arm64_unwind::Tables>> {
+    static ALL: OnceLock<Mutex<Vec<crate::arm64_unwind::Tables>>> = OnceLock::new();
+    ALL.get_or_init(Default::default)
+}
+
+/// What describes the frames of the arm64 image that `pc` is in.
+pub(crate) fn arm64_tables(pc: u64) -> Option<crate::arm64_unwind::Tables> {
+    arm64_tables_of().lock().unwrap().iter().find(|t| (t.base..t.end).contains(&pc)).copied()
+}
+
+/// Makes the image that `pc` is in the one `ctx` runs; gives back the translated code for `pc`.
+pub(crate) fn select_arm64_image(ctx: &mut Arm64Context, pc: u64) -> Option<u64> {
+    let reg = arm64_reg().lock().unwrap();
+    let Some(r) = reg.iter().find(|r| (r.va_start..r.va_end).contains(&pc)) else {
+        drop(reg);
+        return crate::arm64_jit::select(ctx, pc);
+    };
+    let i = r.pcmap.binary_search_by_key(&pc, |e| e.guest_va).ok()?;
+    ctx.guest_base = r.guest_base;
+    ctx.native_text = r.native_text as u64;
+    ctx.pcmap_ptr = r.pcmap.as_ptr() as u64;
+    ctx.pcmap_len = r.pcmap.len() as u64;
+    ctx.got_ptr = r.image_id as u64;
+    Some((r.native_text + r.pcmap[i].native_off as usize) as u64)
+}
+
+/// Which arm64 instruction translated code is at, and whether it is at its start.
+pub(crate) fn arm64_pc(native: u64) -> Option<(u64, bool)> {
+    let reg = arm64_reg().try_lock().ok()?;
+    let Some(r) = reg.iter().find(|r| (r.native_text as u64..(r.native_text + r.native_len) as u64).contains(&native)) else {
+        return crate::arm64_jit::pc(native);
+    };
+    let off = (native - r.native_text as u64) as u32;
+    let i = r.pcmap.partition_point(|e| e.native_off <= off).checked_sub(1)?;
+    Some((r.pcmap[i].guest_va, r.pcmap[i].native_off == off))
+}
+
+/// Calls an arm64 function on a stack of the program's.
+pub(crate) fn run_arm64_on(function: usize, whole: &[u64], sp: u64) {
+    let Some(image) = arm64_image_of(function as u64) else { return };
+    let mut ctx = arm64_context();
+    ctx.x[31] = sp;
+    ctx.x[..whole.len()].copy_from_slice(whole);
+    drop(call_arm64_in_image(&mut ctx, image, function as u64));
+}
+
+/// Registers for a new stretch of arm64 code.
+fn arm64_context() -> Arm64Context {
+    Arm64Context {
+        svc_dispatch: xnu_syscall::dispatch_arm64_svc as *const () as usize as u64,
+        abi_call: linker_arm64_abi_call as *const () as usize as u64,
+        ibr_dispatch: linker_arm64_ibr_dispatch as *const () as usize as u64,
+        simd_exec: obuntu_aot_arm64::simd_exec::obuntu_a64_simd_exec as *const () as usize as u64,
+        ..Default::default()
+    }
+}
+
+/// Calls an arm64 function with these registers, whole numbers past the eighth on the stack.
+pub(crate) fn call_arm64(function: u64, whole: &[u64], real: &[[u64; 2]; 8]) -> Option<([u64; 2], [[u64; 2]; 2])> {
+    let image = arm64_image_of(function)?;
+    let stack = GuestStack::take();
+    let mut ctx = Arm64Context::default();
+    ctx.x[31] = with_the_rest(stack.top(), whole);
+    ctx.x[..whole.len().min(8)].copy_from_slice(&whole[..whole.len().min(8)]);
+    ctx.v[..8].copy_from_slice(real);
+    ctx.svc_dispatch = xnu_syscall::dispatch_arm64_svc as *const () as usize as u64;
+    ctx.abi_call = linker_arm64_abi_call as *const () as usize as u64;
+    ctx.ibr_dispatch = linker_arm64_ibr_dispatch as *const () as usize as u64;
+    ctx.simd_exec = obuntu_aot_arm64::simd_exec::obuntu_a64_simd_exec as *const () as usize as u64;
+    call_arm64_in_image(&mut ctx, image, function).ok()?;
+    Some(([ctx.x[0], ctx.x[1]], [ctx.v[0], ctx.v[1]]))
 }
 
 /// Exported dyld API: `_NSGetExecutablePath(buf, bufsize)`.
@@ -929,6 +1101,73 @@ pub extern "C" fn dyld_register_func_for_add_image(cb: Option<extern "C" fn(*con
 
 pub extern "C" fn dyld_register_func_for_remove_image(_cb: *const c_void) {}
 
+pub extern "C" fn dyld_ns_get_mach_execute_header() -> *const c_void {
+    let h = MAIN_EXEC_HEADER.load(std::sync::atomic::Ordering::Acquire);
+    if h != 0 {
+        return h as *const c_void;
+    }
+    dyld_get_image_header(0)
+}
+
+pub extern "C" fn dyld_is_objc_constant(addr: *const c_void) -> bool {
+    let a = addr as usize;
+    if a < 0x1000 {
+        return false;
+    }
+    loaded_img_info()
+        .lock()
+        .ok()
+        .map(|imgs| imgs.iter().any(|(_, base, span, _)| a >= *base && a < base.saturating_add(*span)))
+        .unwrap_or(false)
+}
+
+pub extern "C" fn objc_add_load_image_func(cb: *const c_void) {
+    let f = cb as usize;
+    if f < 0x1000 {
+        return;
+    }
+    {
+        let mut funcs = OBJC_LOAD_IMAGE_FUNCS.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
+        if !funcs.contains(&f) {
+            funcs.push(f);
+        }
+    }
+    let headers: Vec<usize> = loaded_img_info()
+        .lock()
+        .map(|v| v.iter().map(|x| x.1).collect())
+        .unwrap_or_default();
+    for mh in headers {
+        let _ = obuntu_abi_darwin::guest_call::call_c(f, &[mh as u64]);
+    }
+}
+
+fn notify_objc_load_image_funcs(mh: usize) {
+    if mh < 0x1000 {
+        return;
+    }
+    let funcs: Vec<usize> = OBJC_LOAD_IMAGE_FUNCS
+        .get()
+        .and_then(|m| m.lock().ok())
+        .map(|v| v.clone())
+        .unwrap_or_default();
+    for f in funcs {
+        let _ = obuntu_abi_darwin::guest_call::call_c(f, &[mh as u64]);
+    }
+}
+
+fn adopt_external_swift_stdlib() {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let gexp = global_exports().lock().unwrap();
+        obuntu_abi_swift::stdlib::adopt_external_stdlib(|sym| {
+            gexp.get(sym).and_then(|t| match t {
+                ResolvedTarget::GuestX64 { live_addr } => Some(*live_addr as u64),
+                _ => None,
+            })
+        });
+    }
+}
+
 struct MappedImage {
     image_id: usize,
     path: PathBuf,
@@ -937,6 +1176,8 @@ struct MappedImage {
     span_size: usize,
     slide: i64,
     entry_va: Option<u64>,
+    /// Its start is given as registers (`LC_UNIXTHREAD`) and not as a `main`.
+    starts_on_stack: bool,
     text_seg_range: Option<(usize, usize)>,
     unwind_info: Option<(u64, usize)>,
     eh_frame: Option<(u64, usize)>,
@@ -1001,6 +1242,9 @@ pub fn load_macho_program(
     obuntu_abi_foundation::system::set_main_bundle_executable(main_path);
     obuntu_abi_darwin::cf::set_cf_main_bundle_executable(main_path);
     LOADED_IMAGE_NAMES.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap().clear();
+    OBJC_LOAD_IMAGE_FUNCS.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap().clear();
+    MAIN_EXEC_HEADER.store(0, std::sync::atomic::Ordering::Release);
+    loaded_at().lock().unwrap().clear();
 
     let mut loader = RecursiveLinker {
         pref,
@@ -1033,6 +1277,8 @@ pub fn load_macho_program(
     }
 
     let main_idx = loader.load_recursive(main_path)?;
+    *main_places().lock().unwrap() = (loader.exec_dir.clone(), loader.rpaths.clone());
+    MAIN_EXEC_HEADER.store(loader.images[main_idx].base_ptr as usize, std::sync::atomic::Ordering::Release);
     let arch = loader.images[main_idx].arch;
     MAIN_ARCH_GLOBAL.store(if arch == Arch::Arm64 { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
     {
@@ -1065,7 +1311,10 @@ pub fn load_macho_program(
         // 1. Apply internal pointer rebases
         for r in &img.rebases {
             let live_addr = r.address.wrapping_add(img.slide as u64);
-            let live_target = r.target_va.wrapping_add(img.slide as u64);
+            let high8 = r.target_va & 0xff00_0000_0000_0000;
+            let low56 = (r.target_va & 0x00ff_ffff_ffff_ffff).wrapping_add(img.slide as u64)
+                & 0x00ff_ffff_ffff_ffff;
+            let live_target = high8 | low56;
             if in_image_bounds(img, live_addr) {
                 unsafe { std::ptr::write_unaligned(live_addr as *mut u64, live_target); }
                 rebases_applied += 1;
@@ -1223,11 +1472,21 @@ pub fn load_macho_program(
 impl LinkedProgram {
     /// Run all `__mod_init_func` constructors in dependency order, then invoke `LC_MAIN(argc, argv, envp, apple[])`!
     pub fn run_main(&self, program_args: &[String]) -> Result<i32, String> {
+        // What tells this desktop's own programs how to draw is not for a Mac program, whose copy
+        // of the same toolkit would look for a part it was not built with.
+        const TOOLKITS: [&str; 12] = ["QT_", "SDL_", "GDK_", "GTK_", "GSK_", "CLUTTER_", "MOZ_", "ELECTRON_", "OZONE_", "NIXOS_OZONE", "_JAVA_AWT", "WINIT_"];
+        for (name, _) in std::env::vars_os() {
+            if name.to_str().is_some_and(|n| TOOLKITS.iter().any(|t| n.starts_with(t))) {
+                // SAFETY: before the program and its threads start.
+                unsafe { std::env::remove_var(&name) };
+            }
+        }
         let _ = obuntu_abi_darwin::gs_tls::ensure_darwin_gs_tls();
         obuntu_abi_darwin::os_identity::set_guest_arm64(self.arch == Arch::Arm64);
-        // x86_64 frames have unwind tables registered with the host unwinder; translated arm64
-        // code does not yet, so Objective-C exceptions only unwind for x86_64 programs.
-        obuntu_abi_objc::exceptions::set_unwinding_enabled(self.arch == Arch::X86_64);
+        obuntu_abi_darwin::commpage::map(self.arch == Arch::Arm64);
+        // x86_64 frames have unwind tables registered with the host unwinder; `arm64_unwind` reads
+        // those of arm64 code.
+        obuntu_abi_objc::exceptions::set_unwinding_enabled(true);
         obuntu_abi_darwin::runloop::mark_main_thread();
         obuntu_abi_foundation::system::set_guest_process_args(
             &self.main_path.to_string_lossy(),
@@ -1241,25 +1500,25 @@ impl LinkedProgram {
         for a in program_args {
             c_args.push(CString::new(a.as_str()).unwrap_or_else(|_| CString::new("").unwrap()));
         }
-        let mut argv: Vec<*const c_char> = c_args.iter().map(|s| s.as_ptr()).collect();
-        argv.push(std::ptr::null());
-        GUEST_ARGC.store(c_args.len() as i32, std::sync::atomic::Ordering::Release);
-        GUEST_ARGV.store(argv.as_ptr() as usize, std::sync::atomic::Ordering::Release);
-        obuntu_abi_darwin::posix::set_darwin_argc_argv(
-            c_args.len() as c_int,
-            argv.as_mut_ptr() as *mut *mut c_char,
-        );
-
         let c_envs: Vec<CString> = std::env::vars()
             .filter_map(|(k, v)| CString::new(format!("{k}={v}")).ok())
             .collect();
-        let mut envp: Vec<*const c_char> = c_envs.iter().map(|s| s.as_ptr()).collect();
-        envp.push(std::ptr::null());
-
         let exec_apple = CString::new(format!("executable_path={}", self.main_path.display())).unwrap();
-        let apple: [*const c_char; 2] = [exec_apple.as_ptr(), std::ptr::null()];
+        // The number of arguments, the arguments, the environment and the loader's own words lie
+        // one after the other: programs find each from the one before.
+        let mut words: Vec<*const c_char> = vec![c_args.len() as *const c_char];
+        words.extend(c_args.iter().map(|s| s.as_ptr()));
+        words.push(std::ptr::null());
+        words.extend(c_envs.iter().map(|s| s.as_ptr()));
+        words.extend([std::ptr::null(), exec_apple.as_ptr(), std::ptr::null()]);
+        let argv = &words[1..];
+        let envp = &argv[c_args.len() + 1..];
+        let apple = &envp[c_envs.len() + 1..];
+        let argc = c_args.len() as i32;
+        GUEST_ARGC.store(argc, std::sync::atomic::Ordering::Release);
+        GUEST_ARGV.store(argv.as_ptr() as usize, std::sync::atomic::Ordering::Release);
+        obuntu_abi_darwin::posix::set_darwin_argc_argv(argc, argv.as_ptr() as *mut *mut c_char);
 
-        let argc = (argv.len() - 1) as i32;
         let main_img = &self.images[self.main_idx];
         let entry_va = main_img.entry_va.ok_or("main Mach-O has no LC_MAIN / entry point")?;
 
@@ -1310,11 +1569,19 @@ impl LinkedProgram {
                             }
                         }
                     }
+                    if img.path.file_name().and_then(|s| s.to_str()) == Some("libswiftCore.dylib") {
+                        adopt_external_swift_stdlib();
+                        obuntu_abi_swift::from_objc::register_external_objc_bridgeable_conformances();
+                    }
                 }
                 if trace_init {
                     eprintln!("[init] entering LC_MAIN va={entry_va:#x}");
                 }
                 let entry_live = entry_va.wrapping_add(main_img.slide as u64) as usize;
+                if main_img.starts_on_stack {
+                    // SAFETY: the program's first instruction, which finds its arguments there.
+                    unsafe { start_on_stack(words.as_ptr().cast(), words.len(), entry_live) }
+                }
                 let main_fn: extern "C" fn(c_int, *const *const c_char, *const *const c_char, *const *const c_char) -> c_int =
                     unsafe { std::mem::transmute(entry_live) };
                 Ok(main_fn(argc, argv.as_ptr(), envp.as_ptr(), apple.as_ptr()))
@@ -1322,7 +1589,7 @@ impl LinkedProgram {
             Arch::Arm64 => {
                 install_crash_reporter();
                 install_main_sampler();
-                let mut guest_stack = vec![0u8; 2 * 1024 * 1024]; // 2 MiB guest stack
+                let mut guest_stack = vec![0u8; 8 * 1024 * 1024]; // as large as a Mac gives the main thread
                 let sp = (guest_stack.as_mut_ptr() as u64 + guest_stack.len() as u64 - 128) & !15;
                 // Run __mod_init_func initializers in dependency order
                 for img in &self.images {
@@ -1357,6 +1624,10 @@ impl LinkedProgram {
                             }
                         }
                     }
+                    if img.path.file_name().and_then(|s| s.to_str()) == Some("libswiftCore.dylib") {
+                        adopt_external_swift_stdlib();
+                        obuntu_abi_swift::from_objc::register_external_objc_bridgeable_conformances();
+                    }
                 }
                 let entry_live = entry_va.wrapping_add(main_img.slide as u64);
                 let ret = run_arm64_guest_fn(
@@ -1369,6 +1640,25 @@ impl LinkedProgram {
             }
         }
     }
+}
+
+/// Starts a program that has no `main` for the loader to call: it finds the number of arguments,
+/// the arguments, the environment and the loader's own words on the stack, and never returns.
+#[unsafe(naked)]
+unsafe extern "C" fn start_on_stack(words: *const usize, count: usize, entry: usize) -> ! {
+    std::arch::naked_asm!(
+        "mov rcx, rsi",
+        "lea rax, [rsi * 8 + 15]",
+        "and rax, -16",
+        "and rsp, -16",
+        "sub rsp, rax",
+        "mov rsi, rdi",
+        "mov rdi, rsp",
+        "cld",
+        "rep movsq",
+        "xor ebp, ebp",
+        "jmp rdx",
+    );
 }
 
 struct RecursiveLinker<'a> {
@@ -1388,7 +1678,7 @@ impl<'a> RecursiveLinker<'a> {
         if let Some(idx) = self.images.iter().position(|i| i.path == canon) {
             return Ok(idx);
         }
-        if !self.visited.insert(canon.clone()) {
+        if !self.visited.insert(canon.clone()) || loaded_at().lock().unwrap().contains_key(&canon) {
             return Ok(0);
         }
 
@@ -1412,6 +1702,12 @@ impl<'a> RecursiveLinker<'a> {
 
         // Recursively load non-system dylib dependencies FIRST (topological order!)
         for dep in &macho.dylibs {
+            if cfg!(target_arch = "x86_64") && macho.arch == Arch::X86_64 {
+                if let Some(swift_path) = find_swift_runtime_dylib(&dep.path) {
+                    let _ = self.load_recursive(&swift_path)?;
+                    continue;
+                }
+            }
             if is_system_apple_dylib(&dep.path) {
                 continue;
             }
@@ -1437,6 +1733,7 @@ impl<'a> RecursiveLinker<'a> {
                 mapped.entry_va
             );
         }
+        loaded_at().lock().unwrap().insert(canon, mapped.slide);
         self.images.push(mapped);
         Ok(idx)
     }
@@ -1477,6 +1774,7 @@ impl<'a> RecursiveLinker<'a> {
         slice: &[u8],
     ) -> Result<MappedImage, String> {
         let fixups = analyze_fixups(macho, slice).map_err(|e| e.to_string())?;
+        abi_host::note_called(fixups.stubs.iter().map(|s| s.symbol.as_str()));
         let preferred_base = macho.preferred_base();
 
         // Compute contiguous VM span across all non-PAGEZERO segments
@@ -1530,10 +1828,18 @@ impl<'a> RecursiveLinker<'a> {
         let mut exported_syms = parse_exports(macho, slice);
         if exported_syms.is_empty() {
             for s in macho.parse_symtab(slice) {
-                if !s.name.is_empty() && (s.n_type & 0x0e) == 0x0e && (s.n_type & 0x01) != 0 {
+                let kind_bits = s.n_type & 0x0e;
+                if !s.name.is_empty()
+                    && (s.n_type & 0x01) != 0
+                    && (kind_bits == 0x0e || kind_bits == 0x02)
+                {
                     exported_syms.push(obuntu_macho::ExportEntry {
                         name: s.name,
-                        kind: obuntu_macho::ExportKind::Regular,
+                        kind: if kind_bits == 0x02 {
+                            obuntu_macho::ExportKind::Absolute
+                        } else {
+                            obuntu_macho::ExportKind::Regular
+                        },
                         address: s.n_value,
                         other: 0,
                         import_name: None,
@@ -1542,10 +1848,16 @@ impl<'a> RecursiveLinker<'a> {
             }
         }
         for exp in exported_syms {
-            if exp.kind == obuntu_macho::ExportKind::Reexport || exp.address == 0 {
+            if exp.kind == obuntu_macho::ExportKind::Reexport
+                || (exp.kind != obuntu_macho::ExportKind::Absolute && exp.address == 0)
+            {
                 continue;
             }
-            let live_va = exp.address.wrapping_add(slide as u64);
+            let live_va = if exp.kind == obuntu_macho::ExportKind::Absolute {
+                exp.address
+            } else {
+                exp.address.wrapping_add(slide as u64)
+            };
             let target = match macho.arch {
                 Arch::X86_64 => ResolvedTarget::GuestX64 { live_addr: live_va as usize },
                 Arch::Arm64 => ResolvedTarget::GuestArm64 { image_id, live_va },
@@ -1620,6 +1932,20 @@ impl<'a> RecursiveLinker<'a> {
                     })
                     .collect();
 
+                let at = base_ptr as u64;
+                let spread = |segment: &str, section: &str| {
+                    macho.section(segment, section).map_or((0, 0), |s| (s.addr.wrapping_add(slide as u64), s.size as usize))
+                };
+                arm64_tables_of().lock().unwrap().push(crate::arm64_unwind::Tables {
+                    base: at,
+                    end: at + span as u64,
+                    info: spread("__TEXT", "__unwind_info"),
+                    frames: spread("__TEXT", "__eh_frame"),
+                });
+                crate::arm64_nest::add_image(at, at + span as u64);
+                crate::arm64_unwind::adopt_cxx_library();
+                crate::arm64_nest::take_signals();
+                crate::arm64_jit::watch();
                 arm64_reg().lock().unwrap().push(Arm64ImageRuntime {
                     image_id,
                     guest_base: preferred_base.wrapping_add(slide as u64),
@@ -1701,6 +2027,7 @@ impl<'a> RecursiveLinker<'a> {
             span_size: span,
             slide,
             entry_va: macho.entry_va,
+            starts_on_stack: macho.entryoff.is_none(),
             text_seg_range,
             unwind_info,
             eh_frame,
@@ -1726,6 +2053,49 @@ fn in_image_bounds(img: &MappedImage, addr: u64) -> bool {
     let lo = img.base_ptr as u64;
     let hi = lo + img.span_size as u64;
     addr >= lo && addr + 8 <= hi
+}
+
+fn swift_runtime_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(env_dir) = std::env::var("OBUNTU_MAC_SWIFT_RUNTIME_DIR") {
+        let t = env_dir.trim();
+        if t == "0" || t.eq_ignore_ascii_case("none") || t.eq_ignore_ascii_case("off") {
+            return dirs;
+        }
+        if !t.is_empty() {
+            dirs.push(PathBuf::from(t));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            dirs.push(parent.join("swift"));
+        }
+    }
+    dirs.push(PathBuf::from("/usr/share/obuntu/mac-aot/swift"));
+    dirs.push(PathBuf::from("/usr/local/share/obuntu/mac-aot/swift"));
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+        let t = xdg.trim();
+        if !t.is_empty() {
+            dirs.push(PathBuf::from(t).join("obuntu/mac-aot/swift"));
+        }
+    } else if let Ok(home) = std::env::var("HOME") {
+        dirs.push(PathBuf::from(home).join(".local/share/obuntu/mac-aot/swift"));
+    }
+    dirs
+}
+
+fn find_swift_runtime_dylib(dep_path: &str) -> Option<PathBuf> {
+    let name = Path::new(dep_path).file_name()?.to_str()?;
+    if !name.starts_with("libswift") || !name.ends_with(".dylib") {
+        return None;
+    }
+    for dir in swift_runtime_dirs() {
+        let cand = dir.join(name);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
 }
 
 fn is_system_apple_dylib(p: &str) -> bool {
@@ -1754,6 +2124,20 @@ fn find_file_recursive(dir: &Path, filename: &str, max_depth: usize) -> Option<P
 }
 
 fn resolve_linked_symbol(sym: &str, exports: &HashMap<String, ResolvedTarget>) -> Option<ResolvedTarget> {
+    // Route opaque-type metadata/conformance queries through our host dispatcher first so
+    // host-synthesized SwiftUI `QOMQ` descriptors resolve through our opaque resolvers while
+    // guest opaque descriptors forward to `libswiftCore.dylib`.
+    if matches!(
+        sym,
+        "_swift_getOpaqueTypeMetadata"
+            | "_swift_getOpaqueTypeMetadata2"
+            | "_swift_getOpaqueTypeConformance"
+            | "_swift_getOpaqueTypeConformance2"
+    ) {
+        if let Some(addr) = abi_host::resolve_symbol(sym) {
+            return Some(ResolvedTarget::HostNative { addr, symbol: sym.to_owned() });
+        }
+    }
     if let Some(t) = exports.get(sym) {
         return Some(t.clone());
     }
@@ -1774,18 +2158,40 @@ fn arm64_objc_imp_hook(
     a2: usize,
     a3: usize,
 ) -> Option<*mut c_void> {
-    let img_id = {
-        let reg = arm64_reg().lock().unwrap();
-        reg.iter()
-            .find(|r| (imp as u64) >= r.va_start && (imp as u64) < r.va_end)
-            .map(|r| r.image_id)
-    }?;
+    if let Some(r) = with_block_method(imp, &[target as u64, sel as u64, a0 as u64, a1 as u64, a2 as u64, a3 as u64], arm64_guest_c_invoker) {
+        return Some(r as *mut c_void);
+    }
+    let img_id = arm64_image_of(imp as u64)?;
     // Allocate a clean 256 KiB stack for re-entrant ARM64 ObjC delegate/IMP callbacks
     let stack = GuestStack::take();
     let sp = stack.top();
     let args = [target as u64, sel as u64, a0 as u64, a1 as u64, a2 as u64, a3 as u64];
     let ret = run_arm64_guest_fn(img_id, imp as u64, sp, &args).unwrap_or(0);
     Some(ret as *mut c_void)
+}
+
+/// Calls a method that is an arm64 block (`imp_implementationWithBlock`), if that is what `f` is:
+/// it gets the block where the object was and the object where the selector was.
+fn with_block_method<R>(f: usize, ints: &[u64], call: impl FnOnce(usize, &[u64]) -> Option<R>) -> Option<R> {
+    let block = obuntu_abi_objc::block_method::block_of(f)?;
+    let code = obuntu_abi_objc::block_method::code_of(block);
+    if !is_arm64_code(code) || ints.len() < 2 {
+        return None;
+    }
+    let mut a = ints.to_vec();
+    (a[1], a[0]) = (a[0], block as u64);
+    call(code, &a)
+}
+/// The same for a call from arm64 code, whose registers are as it left them.
+fn call_block_method(c: &mut Arm64Context, f: usize) -> bool {
+    let Some(block) = obuntu_abi_objc::block_method::block_of(f) else { return false };
+    let code = obuntu_abi_objc::block_method::code_of(block);
+    (c.x[1], c.x[0]) = (c.x[0], block as u64);
+    match arm64_image_of(code as u64) {
+        Some(image) => drop(call_arm64_in_image(c, image, code as u64)),
+        None => crate::arm64_bridge::call_function(c, code, ""),
+    }
+    true
 }
 
 /// Whether `addr` is in the code of a loaded arm64 image.
@@ -1800,12 +2206,7 @@ fn arm64_swift_generic_invoker(
     a2: usize,
     a3: usize,
 ) -> Option<(usize, usize)> {
-    let img_id = {
-        let reg = arm64_reg().lock().unwrap();
-        reg.iter()
-            .find(|r| (fn_addr as u64) >= r.va_start && (fn_addr as u64) < r.va_end)
-            .map(|r| r.image_id)
-    }?;
+    let img_id = arm64_image_of(fn_addr as u64)?;
     let stack = GuestStack::take();
     let sp = stack.top();
     let mut ctx = Arm64Context::default();
@@ -1823,15 +2224,22 @@ fn arm64_swift_generic_invoker(
 }
 
 /// Runs an arm64 guest C callback (`x0..x5` = `args`) for libSystem APIs such as `funopen`.
+/// Puts the arguments that have no register on the stack; gives back where it ends then.
+fn with_the_rest(top: u64, ints: &[u64]) -> u64 {
+    let rest = ints.get(8..).unwrap_or_default();
+    let sp = top - (rest.len() as u64 * 8).next_multiple_of(16);
+    for (i, &a) in rest.iter().enumerate() {
+        unsafe { ((sp + i as u64 * 8) as *mut u64).write(a) };
+    }
+    sp
+}
 fn arm64_guest_c_invoker(fn_addr: usize, args: &[u64]) -> Option<u64> {
-    let img_id = {
-        let reg = arm64_reg().lock().unwrap();
-        reg.iter()
-            .find(|r| (fn_addr as u64) >= r.va_start && (fn_addr as u64) < r.va_end)
-            .map(|r| r.image_id)
-    }?;
+    if let Some(r) = with_block_method(fn_addr, args, arm64_guest_c_invoker) {
+        return Some(r);
+    }
+    let img_id = arm64_image_of(fn_addr as u64)?;
     let stack = GuestStack::take();
-    let sp = stack.top();
+    let sp = with_the_rest(stack.top(), args);
     let mut ctx = Arm64Context::default();
     ctx.x[31] = sp;
     for (i, &a) in args.iter().take(8).enumerate() {
@@ -1846,14 +2254,12 @@ fn arm64_guest_c_invoker(fn_addr: usize, args: &[u64]) -> Option<u64> {
 }
 
 fn arm64_guest_c_fp_invoker(fn_addr: usize, ints: &[u64], fps: &[f64]) -> Option<(u64, [f64; 4])> {
-    let img_id = {
-        let reg = arm64_reg().lock().unwrap();
-        reg.iter()
-            .find(|r| (fn_addr as u64) >= r.va_start && (fn_addr as u64) < r.va_end)
-            .map(|r| r.image_id)
-    }?;
+    if let Some(r) = with_block_method(fn_addr, ints, |f, a| arm64_guest_c_fp_invoker(f, a, fps)) {
+        return Some(r);
+    }
+    let img_id = arm64_image_of(fn_addr as u64)?;
     let stack = GuestStack::take();
-    let sp = stack.top();
+    let sp = with_the_rest(stack.top(), ints);
     let mut ctx = Arm64Context::default();
     ctx.x[31] = sp;
     for (i, &a) in ints.iter().take(8).enumerate() {
@@ -1923,12 +2329,7 @@ fn arm64_swift_closure_invoker(
     indirect: usize,
     arg0: usize,
 ) -> Option<(u64, u64, u64)> {
-    let img_id = {
-        let reg = arm64_reg().lock().unwrap();
-        reg.iter()
-            .find(|r| (fn_addr as u64) >= r.va_start && (fn_addr as u64) < r.va_end)
-            .map(|r| r.image_id)
-    }?;
+    let img_id = arm64_image_of(fn_addr as u64)?;
     let stack = GuestStack::take();
     let sp = stack.top();
     let mut ctx = Arm64Context::default();
@@ -2002,6 +2403,14 @@ fn run_arm64_guest_fn(image_id: usize, target_live_va: u64, sp: u64, args: &[u64
 }
 
 fn call_arm64_in_image(ctx: &mut Arm64Context, image_id: usize, target_live_va: u64) -> Result<(), String> {
+    if image_id == crate::arm64_jit::IMAGE {
+        let saved = (ctx.guest_base, ctx.native_text, ctx.pcmap_ptr, ctx.pcmap_len, ctx.got_ptr, ctx.x[30]);
+        let native = crate::arm64_jit::select(ctx, target_live_va).ok_or("no arm64 code there")?;
+        ctx.tpidrro = obuntu_abi_darwin::gs_tls::ensure_darwin_gs_tls() as u64;
+        crate::arm64_nest::enter(ctx, saved.5, |ctx| invoke_arm64_trampoline(ctx, native as *const u8));
+        (ctx.guest_base, ctx.native_text, ctx.pcmap_ptr, ctx.pcmap_len, ctx.got_ptr, ctx.x[30]) = saved;
+        return Ok(());
+    }
     let (guest_base, native_text, pcmap_ptr, pcmap_len, entry_ptr) = {
         let reg = arm64_reg().lock().unwrap();
         let rt = reg.iter().find(|r| r.image_id == image_id).ok_or("ARM64 image not found")?;
@@ -2027,7 +2436,10 @@ fn call_arm64_in_image(ctx: &mut Arm64Context, image_id: usize, target_live_va: 
     ctx.pcmap_len = pcmap_len;
     ctx.got_ptr = image_id as u64; // identify active image_id in ctx.got_ptr
 
-    unsafe { invoke_arm64_trampoline(ctx, entry_ptr)?; }
+    // Where programs look for this thread's keys by themselves.
+    ctx.tpidrro = obuntu_abi_darwin::gs_tls::ensure_darwin_gs_tls() as u64;
+    let caller = ctx.x[30];
+    crate::arm64_nest::enter(ctx, caller, |ctx| invoke_arm64_trampoline(ctx, entry_ptr));
 
     ctx.guest_base = saved.0;
     ctx.native_text = saved.1;
@@ -2101,19 +2513,19 @@ extern "C" fn linker_arm64_abi_call(ctx: *mut Arm64Context, import_idx: u32) {
 }
 
 fn invoke_host_c_from_arm64(c: &mut Arm64Context, fn_addr: usize, symbol: &str) {
+    if symbol.is_empty() && call_block_method(c, fn_addr) {
+        return;
+    }
     // Variadic and va_list functions (Apple arm64 passes `...` on the stack).
     if crate::arm64_variadic::bridge(c, fn_addr, symbol) {
+        return;
+    }
+    if crate::arm64_nest::jump(c, symbol) {
         return;
     }
     match symbol {
         "___chkstk_darwin" | "____chkstk_darwin" => {
             // Apple stack probe ABI preserves ALL registers (including x0..x8!)
-            return;
-        }
-        "___cxa_atexit" | "_atexit" | "___cxa_thread_atexit" => {
-            // Guest ARM64 exit destructor callbacks are ARM64 code addresses, not native x86_64 code;
-            // registering them directly with glibc `__run_exit_handlers` would jump to ARM64 bytes as x86_64.
-            c.x[0] = 0;
             return;
         }
         "_pthread_once" => {
@@ -2182,431 +2594,37 @@ fn invoke_host_c_from_arm64(c: &mut Arm64Context, fn_addr: usize, symbol: &str) 
             }
             return;
         }
-        "_objc_msgSend"
-        | "_objc_msgSend_fpret"
-        | "_objc_msgSend_stret"
-        | "_objc_msgSendSuper"
-        | "_objc_msgSendSuper2" => {
-            let fp = [
-                f64::from_bits(c.v[0][0]),
-                f64::from_bits(c.v[1][0]),
-                f64::from_bits(c.v[2][0]),
-                f64::from_bits(c.v[3][0]),
-            ];
-            let prev_fp = obuntu_abi_objc::dispatch::msg_fp_args();
-            let prev_rect = obuntu_abi_objc::dispatch::msg_rect_arg();
-            obuntu_abi_objc::dispatch::set_app_msg_fp_and_rect(fp, fp);
-            let prev_unnamed = obuntu_abi_objc::variadic::set_arm64_message_stack(c.x[31] as usize);
-            let sel_name = if c.x[1] >= 0x1000 {
-                unsafe { std::ffi::CStr::from_ptr(c.x[1] as *const c_char).to_str().unwrap_or("") }
-            } else {
-                ""
+        "_objc_msgSend" | "_objc_msgSendSuper" | "_objc_msgSendSuper2" => {
+            let sel = c.x[1] as *const c_char;
+            let to = match symbol {
+                "_objc_msgSend" => obuntu_abi_objc::dispatch::destination(c.x[0] as *mut c_void, sel),
+                _ => obuntu_abi_objc::dispatch::super_destination(c.x[0] as *const _, symbol == "_objc_msgSendSuper2", sel),
             };
-            if matches!(symbol, "_objc_msgSend" | "_objc_msgSend_stret")
-                && matches!(sel_name, "operatingSystemVersion")
-            {
-                // AAPCS64 returns >16B non-HFA structs via x8 indirect ptr; x86_64 SysV via rdi (`objc_msgSend_stret`).
-                let f: extern "C" fn(u64, u64, u64, u64, u64, u64) =
-                    unsafe { std::mem::transmute(obuntu_abi_objc::dispatch::objc_msgSend_stret as *const () as usize) };
-                f(c.x[8], c.x[0], c.x[1], c.x[2], c.x[3], c.x[4]);
-            } else if matches!(symbol, "_objc_msgSend" | "_objc_msgSend_stret")
-                && matches!(
-                    sel_name,
-                    "frame"
-                        | "bounds"
-                        | "visibleFrame"
-                        | "visibleRect"
-                        | "contentLayoutRect"
-                        | "contentRectForFrameRect:"
-                        | "frameRectForContentRect:"
-                        | "convertRectToScreen:"
-                        | "convertRectFromScreen:"
-                        | "convertRect:toView:"
-                        | "convertRect:fromView:"
-                        | "convertRectToBacking:"
-                        | "convertRectFromBacking:"
-                        | "alignmentRectForFrame:"
-                        | "frameForAlignmentRect:"
-                        | "accessibilityFrame"
-                )
-            {
-                // AAPCS64 returns 4-double HFA (NSRect/CGRect) in d0..d3; x86_64 host uses sret via objc_msgSend_stret.
-                let mut rect = [0.0f64; 4];
-                let f: extern "C" fn(*mut [f64; 4], u64, u64, u64, u64, u64) =
-                    unsafe { std::mem::transmute(obuntu_abi_objc::dispatch::objc_msgSend_stret as *const () as usize) };
-                f(&mut rect, c.x[0], c.x[1], c.x[2], c.x[3], c.x[4]);
-                for i in 0..4 {
-                    c.v[i][0] = rect[i].to_bits();
-                    c.v[i][1] = 0;
-                }
-            } else {
-                let target_fn = match symbol {
-                    "_objc_msgSend" | "_objc_msgSend_fpret" | "_objc_msgSend_stret" => {
-                        obuntu_abi_objc::runtime::objc_msgSend as *const () as usize
-                    }
-                    "_objc_msgSendSuper" | "_objc_msgSendSuper_stret" => {
-                        obuntu_abi_objc::runtime::objc_msgSendSuper as *const () as usize
-                    }
-                    "_objc_msgSendSuper2" | "_objc_msgSendSuper2_stret" => {
-                        obuntu_abi_objc::runtime::objc_msgSendSuper2 as *const () as usize
-                    }
-                    _ => fn_addr,
-                };
-                let f: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(target_fn) };
-                c.x[0] = f(c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5]);
-            }
-            obuntu_abi_objc::variadic::set_arm64_message_stack(prev_unnamed);
-            obuntu_abi_objc::dispatch::set_msg_fp_and_rect(prev_fp, prev_rect);
-            return;
-        }
-        // Standard double-precision libm functions (v0 -> xmm0, v1 -> xmm1, return xmm0 -> v0)
-        "_sin" | "_cos" | "_tan" | "_asin" | "_acos" | "_atan" | "_sinh" | "_cosh" | "_tanh"
-        | "_asinh" | "_acosh" | "_atanh" | "_exp" | "_exp2" | "_expm1" | "___exp10" | "_log"
-        | "_log10" | "_log1p" | "_log2" | "_logb" | "_cbrt" | "_erf" | "_erfc" | "_lgamma"
-        | "_tgamma" | "_j0" | "_j1" | "_y0" | "_y1" | "_floor" | "_ceil" | "_round" | "_trunc"
-        | "_sqrt" | "_fabs" => {
-            let f: extern "C" fn(f64) -> f64 = unsafe { std::mem::transmute(fn_addr) };
-            c.v[0] = [f(f64::from_bits(c.v[0][0])).to_bits(), 0];
-            return;
-        }
-        "_pow" | "_atan2" | "_hypot" | "_fmod" | "_remainder" | "_fdim" | "_nextafter" | "_scalb" => {
-            let f: extern "C" fn(f64, f64) -> f64 = unsafe { std::mem::transmute(fn_addr) };
-            c.v[0] = [f(f64::from_bits(c.v[0][0]), f64::from_bits(c.v[1][0])).to_bits(), 0];
-            return;
-        }
-        "_fma" => {
-            let f: extern "C" fn(f64, f64, f64) -> f64 = unsafe { std::mem::transmute(fn_addr) };
-            c.v[0] = [
-                f(f64::from_bits(c.v[0][0]), f64::from_bits(c.v[1][0]), f64::from_bits(c.v[2][0])).to_bits(),
-                0,
-            ];
-            return;
-        }
-        "_ldexp" | "_scalbln" => {
-            let f: extern "C" fn(f64, i64) -> f64 = unsafe { std::mem::transmute(fn_addr) };
-            c.v[0] = [f(f64::from_bits(c.v[0][0]), c.x[0] as i64).to_bits(), 0];
-            return;
-        }
-        "_frexp" | "_modf" | "_lgamma_r" => {
-            let f: extern "C" fn(f64, u64) -> f64 = unsafe { std::mem::transmute(fn_addr) };
-            c.v[0] = [f(f64::from_bits(c.v[0][0]), c.x[0]).to_bits(), 0];
-            return;
-        }
-        "_jn" | "_yn" => {
-            let f: extern "C" fn(i32, f64) -> f64 = unsafe { std::mem::transmute(fn_addr) };
-            c.v[0] = [f(c.x[0] as i32, f64::from_bits(c.v[0][0])).to_bits(), 0];
-            return;
-        }
-        "_strtod" | "_atof" => {
-            let f: extern "C" fn(u64, u64) -> f64 = unsafe { std::mem::transmute(fn_addr) };
-            c.v[0] = [f(c.x[0], c.x[1]).to_bits(), 0];
-            return;
-        }
-        "_CACurrentMediaTime" => {
-            let f: extern "C" fn() -> f64 = unsafe { std::mem::transmute(fn_addr) };
-            c.v[0] = [f().to_bits(), 0];
-            return;
-        }
-        "_CATransform3DMakeScale" | "_CATransform3DMakeTranslation" => {
-            let f: extern "C" fn(f64, f64, f64) -> obuntu_bridge_cg::CATransform3D = unsafe { std::mem::transmute(fn_addr) };
-            let out = f(f64::from_bits(c.v[0][0]), f64::from_bits(c.v[1][0]), f64::from_bits(c.v[2][0]));
-            if c.x[8] != 0 { unsafe { *(c.x[8] as *mut obuntu_bridge_cg::CATransform3D) = out; } }
-            return;
-        }
-        "_CATransform3DMakeRotation" => {
-            let f: extern "C" fn(f64, f64, f64, f64) -> obuntu_bridge_cg::CATransform3D = unsafe { std::mem::transmute(fn_addr) };
-            let out = f(f64::from_bits(c.v[0][0]), f64::from_bits(c.v[1][0]), f64::from_bits(c.v[2][0]), f64::from_bits(c.v[3][0]));
-            if c.x[8] != 0 { unsafe { *(c.x[8] as *mut obuntu_bridge_cg::CATransform3D) = out; } }
-            return;
-        }
-        "_CATransform3DConcat" => {
-            let f: extern "C" fn(obuntu_bridge_cg::CATransform3D, obuntu_bridge_cg::CATransform3D) -> obuntu_bridge_cg::CATransform3D =
-                unsafe { std::mem::transmute(fn_addr) };
-            if c.x[0] != 0 && c.x[1] != 0 {
-                let a = unsafe { *(c.x[0] as *const obuntu_bridge_cg::CATransform3D) };
-                let b = unsafe { *(c.x[1] as *const obuntu_bridge_cg::CATransform3D) };
-                let out = f(a, b);
-                if c.x[8] != 0 { unsafe { *(c.x[8] as *mut obuntu_bridge_cg::CATransform3D) = out; } }
-            }
-            return;
-        }
-        "_CATransform3DInvert" => {
-            let f: extern "C" fn(obuntu_bridge_cg::CATransform3D) -> obuntu_bridge_cg::CATransform3D =
-                unsafe { std::mem::transmute(fn_addr) };
-            if c.x[0] != 0 {
-                let a = unsafe { *(c.x[0] as *const obuntu_bridge_cg::CATransform3D) };
-                let out = f(a);
-                if c.x[8] != 0 { unsafe { *(c.x[8] as *mut obuntu_bridge_cg::CATransform3D) = out; } }
-            }
-            return;
-        }
-        "_CMTimeMake" => {
-            #[repr(C)] #[derive(Clone, Copy)] struct CmTime { value: i64, timescale: i32, flags: u32, epoch: i64 }
-            let f: extern "C" fn(i64, i32) -> CmTime = unsafe { std::mem::transmute(fn_addr) };
-            let out = f(c.x[0] as i64, c.x[1] as i32);
-            if c.x[8] != 0 { unsafe { *(c.x[8] as *mut CmTime) = out; } }
-            return;
-        }
-        "_CMTimeGetSeconds" => {
-            #[repr(C)] #[derive(Clone, Copy)] struct CmTime { value: i64, timescale: i32, flags: u32, epoch: i64 }
-            let f: extern "C" fn(CmTime) -> f64 = unsafe { std::mem::transmute(fn_addr) };
-            if c.x[0] != 0 {
-                let t = unsafe { *(c.x[0] as *const CmTime) };
-                c.v[0] = [f(t).to_bits(), 0];
-            }
-            return;
-        }
-        "_swift_once" | "_dispatch_once_f" => {
-            let pred = c.x[0] as *mut std::sync::atomic::AtomicIsize;
-            let (fn_va, arg0) = if symbol == "_swift_once" {
-                (c.x[1], c.x[2])
-            } else {
-                (c.x[2], c.x[1])
+            let Some(to) = to else {
+                // A message to nil gives back nothing of every kind.
+                c.x[..2].fill(0);
+                c.v[..4].fill([0, 0]);
+                return;
             };
-            if !pred.is_null() {
-                let p = unsafe { &*pred };
-                if p.compare_exchange(0, -1, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire).is_ok() {
-                    let target_img = arm64_reg().lock().unwrap().iter()
-                        .find(|r| fn_va >= r.va_start && fn_va < r.va_end)
-                        .map(|r| r.image_id);
-                    if let Some(tid) = target_img {
-                        let saved_x0 = c.x[0];
-                        c.x[0] = arg0;
-                        let _ = call_arm64_in_image(c, tid, fn_va);
-                        c.x[0] = saved_x0;
-                    }
-                }
-            }
-            return;
-        }
-        "_dispatch_once" => {
-            let pred = c.x[0] as *mut std::sync::atomic::AtomicIsize;
-            let block = c.x[1];
-            if !pred.is_null() && block >= 0x1000 {
-                let p = unsafe { &*pred };
-                if p.compare_exchange(0, -1, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire).is_ok() {
-                    let invoke = unsafe { *((block + 16) as *const u64) };
-                    let target_img = arm64_reg().lock().unwrap().iter()
-                        .find(|r| invoke >= r.va_start && invoke < r.va_end)
-                        .map(|r| r.image_id);
-                    if let Some(tid) = target_img {
-                        let saved_x0 = c.x[0];
-                        c.x[0] = block;
-                        let _ = call_arm64_in_image(c, tid, invoke);
-                        c.x[0] = saved_x0;
-                    }
-                }
-            }
-            return;
-        }
-        "_dispatch_sync_f" | "_dispatch_barrier_sync_f" => {
-            let arg0 = c.x[1];
-            let fn_va = c.x[2];
-            let target_img = arm64_reg().lock().unwrap().iter()
-                .find(|r| fn_va >= r.va_start && fn_va < r.va_end)
-                .map(|r| r.image_id);
-            if let Some(tid) = target_img {
-                let saved_x0 = c.x[0];
-                c.x[0] = arg0;
-                let _ = call_arm64_in_image(c, tid, fn_va);
-                c.x[0] = saved_x0;
-            }
-            return;
-        }
-        "_dispatch_sync" | "_dispatch_barrier_sync" => {
-            let block = c.x[1];
-            if block >= 0x1000 {
-                let invoke = unsafe { *((block + 16) as *const u64) };
-                let target_img = arm64_reg().lock().unwrap().iter()
-                    .find(|r| invoke >= r.va_start && invoke < r.va_end)
-                    .map(|r| r.image_id);
-                if let Some(tid) = target_img {
-                    let saved_x0 = c.x[0];
-                    c.x[0] = block;
-                    let _ = call_arm64_in_image(c, tid, invoke);
-                    c.x[0] = saved_x0;
-                }
-            }
-            return;
-        }
-        "_dispatch_async" | "_dispatch_barrier_async" | "_dispatch_async_f" | "_dispatch_barrier_async_f"
-        | "_dispatch_after" | "_dispatch_group_async" => {
-            let (queue, when, is_after, fn_va, arg0) = match symbol {
-                "_dispatch_async" | "_dispatch_barrier_async" => {
-                    let blk = obuntu_abi_objc::blocks::block_copy(c.x[1] as *const c_void) as u64;
-                    let inv = if blk >= 0x1000 { unsafe { *((blk + 16) as *const u64) } } else { 0 };
-                    (c.x[0], 0u64, false, inv, blk)
-                }
-                "_dispatch_after" => {
-                    let blk = obuntu_abi_objc::blocks::block_copy(c.x[2] as *const c_void) as u64;
-                    let inv = if blk >= 0x1000 { unsafe { *((blk + 16) as *const u64) } } else { 0 };
-                    (c.x[1], c.x[0], true, inv, blk)
-                }
-                "_dispatch_group_async" => {
-                    let blk = obuntu_abi_objc::blocks::block_copy(c.x[2] as *const c_void) as u64;
-                    let inv = if blk >= 0x1000 { unsafe { *((blk + 16) as *const u64) } } else { 0 };
-                    (c.x[1], 0u64, false, inv, blk)
-                }
-                _ => (c.x[0], 0u64, false, c.x[2], c.x[1]),
-            };
-            let target_img = arm64_reg().lock().unwrap().iter()
-                .find(|r| fn_va >= r.va_start && fn_va < r.va_end)
-                .map(|r| r.image_id);
-            if let Some(tid) = target_img {
-                extern "C" fn run_arm64_async_job(raw: *mut c_void) {
-                    let (tid, fn_va, arg0) = unsafe { *Box::from_raw(raw as *mut (usize, u64, u64)) };
-                    let mut stack = vec![0u8; 512 * 1024];
-                    let sp_top = ((stack.as_mut_ptr() as usize + stack.len() - 64) & !15) as u64;
-                    let mut sub_ctx = Arm64Context {
-                        abi_call: linker_arm64_abi_call as *const () as usize as u64,
-                        ..Default::default()
-                    };
-                    sub_ctx.x[31] = sp_top;
-                    sub_ctx.x[0] = arg0;
-                    let _ = call_arm64_in_image(&mut sub_ctx, tid, fn_va);
-                }
-                let boxed = Box::into_raw(Box::new((tid, fn_va, arg0))) as *mut c_void;
-                if is_after {
-                    obuntu_abi_darwin::sync::dispatch_after_f(when, queue as *mut c_void, boxed, run_arm64_async_job);
-                } else {
-                    obuntu_abi_darwin::sync::dispatch_async_f(queue as *mut c_void, boxed, run_arm64_async_job);
-                }
+            c.x[0] = to.receiver as u64;
+            if to.imp.is_null() {
+                let _message = obuntu_abi_objc::dispatch::AppMessage::new([0, 1, 2, 3].map(|i| f64::from_bits(c.v[i][0])));
+                let a = [2, 3, 4, 5].map(|i| c.x[i] as usize);
+                c.x[0] = obuntu_abi_objc::runtime::objc_msgSend(to.receiver, sel, a[0], a[1], a[2], a[3]) as u64;
                 return;
             }
-            return;
-        }
-        // Functions returning C/Rust `bool` (`al` only on x86_64 SysV ABI): mask to 0/1 so ARM64
-        // `cbz w0` / `cbnz w0` never inspects undefined upper bytes of `rax`.
-        "_swift_dynamicCast"
-        | "_swift_isUniquelyReferenced_nonNull_native"
-        | "_swift_isUniquelyReferenced_native"
-        | "_swift_isUniquelyReferenced_nonNull_bridgeObject"
-        | "_swift_unownedCheck"
-        | "_swift_task_isCancelled"
-        | "_swift_task_isCurrentExecutor"
-        | "_swift_stdlib_isStackAllocationSafe"
-        | "_objc_opt_isKindOfClass"
-        | "_objc_opt_respondsToSelector"
-        | "_class_addMethod"
-        | "_class_isMetaClass"
-        | "_class_respondsToSelector"
-        | "_class_addProtocol"
-        | "_sel_isEqual"
-        | "_os_unfair_lock_trylock"
-        | "_os_log_type_enabled"
-        | "_CFEqual"
-        | "_CFBooleanGetValue"
-        | "_CFDictionaryContainsKey"
-        | "_CFSetContainsValue"
-        | "_CFNumberGetValue"
-        | "_CFNumberIsFloatType"
-        | "_CFURLGetFileSystemRepresentation"
-        | "_CFStringGetFileSystemRepresentation"
-        | "_CFStringHasPrefix"
-        | "_CFStringHasSuffix"
-        | "_CFURLHasDirectoryPath"
-        | "_CFPreferencesAppSynchronize"
-        | "_CFRunLoopContainsSource"
-        | "_CFRunLoopContainsTimer"
-        | "_CFRunLoopContainsObserver"
-        | "_SCNetworkReachabilityGetFlags" => {
-            let f: extern "C" fn(u64, u64, u64, u64, u64, u64) -> bool =
-                unsafe { std::mem::transmute(fn_addr) };
-            c.x[0] = f(c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5]) as u64;
+            // The app's own methods take the registers as they are.
+            match arm64_image_of(to.imp as u64) {
+                Some(image) => drop(call_arm64_in_image(c, image, to.imp as u64)),
+                None if call_block_method(c, to.imp as usize) => {}
+                None => crate::arm64_bridge::call_method(c, to.imp as usize),
+            }
             return;
         }
         _ => {}
     }
 
-    #[cfg(target_arch = "x86_64")]
-    if let Some(body) = obuntu_abi_swift::swiftcc::swift_entry_body(fn_addr) {
-        // Runtime-implemented Swift functions take the arm64 registers as they are: all
-        // eight integer and FP argument registers, the stack, and four return registers.
-        let mut f = obuntu_abi_swift::swiftcc::SwiftFrame {
-            gpr: [c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5]],
-            indirect: c.x[8],
-            self_: c.x[20],
-            error: c.x[21],
-            async_ctx: c.x[22],
-            xmm: [0, 1, 2, 3, 4, 5, 6, 7].map(|i| c.v[i][0]),
-            stack: c.x[31],
-            gpr_ext: [c.x[6], c.x[7]],
-            arch: 1,
-            ..Default::default()
-        };
-        body(&mut f);
-        c.x[..4].copy_from_slice(&f.ret);
-        for i in 0..4 {
-            c.v[i] = [f.fret[i], 0];
-        }
-        c.x[21] = f.error;
-        return;
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    if symbol.starts_with("_$s") || symbol.starts_with("_swift_") {
-        let in_regs: [u64; 9] = [
-            c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5], c.x[20], c.x[21], c.x[8],
-        ];
-        let mut out_regs = [0u64; 5];
-        unsafe {
-            invoke_x64_swiftcc_raw(fn_addr, in_regs.as_ptr(), out_regs.as_mut_ptr());
-        }
-        c.x[0] = out_regs[0];
-        c.x[1] = out_regs[1];
-        c.x[2] = out_regs[2];
-        c.x[3] = out_regs[3];
-        c.x[21] = out_regs[4];
-        return;
-    }
-
-    // Arguments 1-8 arrive in x0-x7; AAPCS64 puts arguments 9+ on the stack, in 8-byte slots
-    // for pointer/64-bit types (Apple packs narrower types tighter). Passing extra trailing
-    // arguments is harmless for callees that take fewer.
-    let sp = c.x[31] as *const u64;
-    let st = |i: usize| -> u64 { if sp.is_null() { 0 } else { unsafe { *sp.add(i) } } };
-    type HostFn14 = extern "C" fn(u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64) -> u64;
-    let f: HostFn14 = unsafe { std::mem::transmute(fn_addr) };
-    c.x[0] = f(
-        c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5], c.x[6], c.x[7],
-        st(0), st(1), st(2), st(3), st(4), st(5),
-    );
-}
-
-#[cfg(target_arch = "x86_64")]
-#[unsafe(naked)]
-unsafe extern "C" fn invoke_x64_swiftcc_raw(
-    _fn_addr: usize,
-    _in_regs: *const u64,
-    _out_regs: *mut u64,
-) {
-    std::arch::naked_asm!(
-        "push r12",
-        "push r13",
-        "push rbx",
-        "mov r10, rdi",
-        "mov r11, rsi",
-        "mov rbx, rdx",
-        "mov rdi, [r11 + 0]",
-        "mov rsi, [r11 + 8]",
-        "mov rdx, [r11 + 16]",
-        "mov rcx, [r11 + 24]",
-        "mov r8,  [r11 + 32]",
-        "mov r9,  [r11 + 40]",
-        "mov r13, [r11 + 48]",
-        "mov r12, [r11 + 56]",
-        "mov rax, [r11 + 64]",
-        "call r10",
-        "mov [rbx + 0], rax",
-        "mov [rbx + 8], rdx",
-        "mov [rbx + 16], rcx",
-        "mov [rbx + 24], r8",
-        "mov [rbx + 32], r12",
-        "pop rbx",
-        "pop r13",
-        "pop r12",
-        "ret",
-    );
+    crate::arm64_bridge::call_function(c, fn_addr, symbol);
 }
 
 /// Indirect branch/call (`BR`/`BLR`) dispatcher supporting intra-image jump tables,
@@ -2629,15 +2647,31 @@ extern "C" fn linker_arm64_ibr_dispatch(ctx: *mut Arm64Context, target_va: u64) 
     }
 
     // Slow path: check if target_va belongs to another loaded ARM64 image (cross-image callback!)
-    let target_img = {
-        let reg = arm64_reg().lock().unwrap();
-        reg.iter()
-            .find(|r| target_va >= r.va_start && target_va < r.va_end)
-            .map(|r| r.image_id)
-    };
-    if let Some(img_id) = target_img {
+    if c.got_ptr as usize == crate::arm64_jit::IMAGE {
+        if let Some(native) = crate::arm64_jit::same_region(c, target_va) {
+            return native as *const c_void;
+        }
+    }
+    if let Some(img_id) = arm64_image_of(target_va) {
+        // Between code the program makes while it runs and the rest it may go for good, as LuaJIT's
+        // interpreter does when it enters what it made and when that is left. So this is no call
+        // of ours: the thread goes on there, and what returns finds its way by its address.
+        let made = crate::arm64_jit::IMAGE;
+        if img_id == made || c.got_ptr as usize == made {
+            if let Some(native) = select_arm64_image(c, target_va) {
+                // SAFETY: the stretch of arm64 code this was called from, which nothing here holds.
+                unsafe { crate::arm64_nest::land(c, c.host_base, native as u64) }
+            }
+        }
         let _ = call_arm64_in_image(c, img_id, target_va);
         return std::ptr::null(); // already executed cleanly; BLR skips `call rax` when null!
+    }
+
+    // The way to a thread's own variables, which leaves every other register as it is.
+    if target_va as usize == darwin_tlv_get_addr as *const () as usize {
+        // SAFETY: the descriptor the program names.
+        c.x[0] = unsafe { darwin_tlv_get_addr(c.x[0] as *mut TlvDescriptor) } as u64;
+        return std::ptr::null();
     }
 
     // Apple `___chkstk_darwin` called indirectly via GOT (`BLR x16`) preserves ALL registers (`x0..x30`)!
@@ -2666,6 +2700,11 @@ extern "C" fn linker_arm64_ibr_dispatch(ctx: *mut Arm64Context, target_va: u64) 
     std::ptr::null()
 }
 
+/// The loaded image whose code an address is in.
+fn arm64_image_of(va: u64) -> Option<usize> {
+    let image = arm64_reg().lock().unwrap().iter().find(|r| (r.va_start..r.va_end).contains(&va)).map(|r| r.image_id);
+    image.or_else(|| crate::arm64_jit::is_code(va).then_some(crate::arm64_jit::IMAGE))
+}
 fn call_arm64_va_anywhere(c: &mut Arm64Context, target_va: u64) -> Result<(), String> {
     let img_id = {
         let reg = arm64_reg().lock().unwrap();
@@ -2680,34 +2719,13 @@ fn call_arm64_va_anywhere(c: &mut Arm64Context, target_va: u64) -> Result<(), St
 /// Cached W^X entry trampoline shared across all ARM64 invocations (allocated once, zero per-call mmap!).
 static ARM64_TRAMPOLINE: OnceLock<usize> = OnceLock::new();
 
-unsafe fn invoke_arm64_trampoline(ctx: &mut Arm64Context, entry: *const u8) -> Result<(), String> {
+fn invoke_arm64_trampoline(ctx: &mut Arm64Context, entry: *const u8) {
     let tptr = *ARM64_TRAMPOLINE.get_or_init(|| {
-        let mut asm = X64Emitter::with_capacity(64);
-        asm.push(Reg::Rbx);
-        asm.push(Reg::Rbp);
-        asm.push(Reg::R12);
-        asm.push(Reg::R13);
-        asm.push(Reg::R14);
-        asm.push(Reg::R15);
-        asm.mov_rr(Reg::R15, Reg::Rdi);
-        asm.mov_rm(Reg::R14, Reg::R15, OFF_GUEST_BASE);
-        asm.mov_ri64(Reg::Rax, AOT_EXIT_SENTINEL);
-        asm.mov_mr(Reg::R15, OFF_X + 30 * 8, Reg::Rax);
-        asm.push(Reg::Rax);
-        asm.call_r(Reg::Rsi);
-        asm.add_ri(Reg::Rsp, 8, true);
-        asm.pop(Reg::R15);
-        asm.pop(Reg::R14);
-        asm.pop(Reg::R13);
-        asm.pop(Reg::R12);
-        asm.pop(Reg::Rbp);
-        asm.pop(Reg::Rbx);
-        asm.ret();
-
+        let code = obuntu_aot_arm64::entry_trampoline();
         let p = unsafe { mmap(std::ptr::null_mut(), 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE_ANON, -1, 0) };
         assert!(!p.is_null() && p as isize != -1);
         unsafe {
-            std::ptr::copy_nonoverlapping(asm.bytes().as_ptr(), p, asm.bytes().len());
+            std::ptr::copy_nonoverlapping(code.as_ptr(), p, code.len());
             assert_eq!(mprotect(p, 4096, PROT_READ | PROT_EXEC), 0);
         }
         p as usize
@@ -2715,5 +2733,29 @@ unsafe fn invoke_arm64_trampoline(ctx: &mut Arm64Context, entry: *const u8) -> R
 
     let func: extern "C" fn(*mut Arm64Context, *const u8) = unsafe { std::mem::transmute(tptr) };
     func(ctx as *mut Arm64Context, entry);
-    Ok(())
+}
+
+#[cfg(test)]
+mod loading_tests {
+    use super::Loading;
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+
+    #[test]
+    fn one_thread_loads_at_a_time_and_may_load_within() {
+        static INSIDE: AtomicU32 = AtomicU32::new(0);
+        let all: Vec<_> = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    for _ in 0..200 {
+                        let _a = Loading::begin();
+                        let _b = Loading::begin();
+                        assert_eq!(INSIDE.fetch_add(1, SeqCst), 0);
+                        std::thread::yield_now();
+                        INSIDE.fetch_sub(1, SeqCst);
+                    }
+                })
+            })
+            .collect();
+        all.into_iter().for_each(|t| t.join().unwrap());
+    }
 }

@@ -80,9 +80,11 @@ pub fn call(block: Id, args: &[u64]) -> u64 {
     obuntu_abi_darwin::guest_call::call_c(unsafe { *(block as *const usize).add(2) }, &all)
 }
 pub fn methods(c: Id, list: &[(&str, P)]) {
+    debug_assert!(!c.is_null(), "{} is for a class that is not there yet", list[0].0);
     list.iter().for_each(|&(s, f)| add_method(c as *mut ObjcClass, s, f));
 }
 pub fn class_methods(c: Id, list: &[(&str, P)]) {
+    debug_assert!(!c.is_null(), "{} is for a class that is not there yet", list[0].0);
     list.iter().for_each(|&(s, f)| add_class_method(c as *mut ObjcClass, s, f));
 }
 pub fn define<T: 'static>(name: &str, parent: &str) -> Id {
@@ -111,6 +113,14 @@ impl Weak {
         let o = obuntu_abi_objc::weak::objc_loadWeakRetained(&*self.0 as *const Id as *mut Id);
         if o.is_null() { NIL } else { objc_autorelease(o) }
     }
+    /// Whether the object is gone, without holding on to it.
+    pub fn is_gone(&self) -> bool {
+        unsafe { (&raw const *self.0).read_volatile() }.is_null()
+    }
+    /// The object for as long as the answer is there, no longer.
+    pub fn held(&self) -> Held {
+        Held::owned(obuntu_abi_objc::weak::objc_loadWeakRetained(&*self.0 as *const Id as *mut Id))
+    }
 }
 impl Default for Weak {
     fn default() -> Weak {
@@ -119,7 +129,7 @@ impl Default for Weak {
 }
 impl Clone for Weak {
     fn clone(&self) -> Weak {
-        Weak::new(self.get())
+        Weak::new(self.held().get())
     }
 }
 impl Drop for Weak {
@@ -129,7 +139,7 @@ impl Drop for Weak {
 }
 /// A block kept: one on the stack has to be copied.
 pub fn keep_block(block: Id) -> Held {
-    if block.is_null() { Held::default() } else { Held::new(objc_autorelease(obuntu_abi_objc::blocks::block_copy(block))) }
+    if block.is_null() { Held::default() } else { Held::owned(obuntu_abi_objc::blocks::block_copy(block)) }
 }
 /// Runs `f` with what it autoreleases let go afterwards.
 pub fn pooled<R>(f: impl FnOnce() -> R) -> R {

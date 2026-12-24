@@ -739,3 +739,8 @@ pub fn layout(root: &Node, w: f64, h: f64) -> Vec<Item> {
 pub fn ideal_size(root: &Node) -> (f64, f64) {
     size(root, Proposal::IDEAL, &Env::default())
 }
+
+/// The smallest size `root` accepts when proposed `0×0` (a hosting view's minimum size).
+pub fn min_size(root: &Node) -> (f64, f64) {
+    size(root, Proposal::new(0.0, 0.0), &Env::default())
+}

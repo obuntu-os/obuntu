@@ -19,19 +19,19 @@ use std::sync::OnceLock;
 
 // ---------------------------------------------------------------- Protocols
 
-const STYLE_INPUT: &str = "_$s11FormatInput10Foundation0A5StylePTl";
-const STYLE_OUTPUT: &str = "_$s12FormatOutput10Foundation0A5StylePTl";
-const STYLE_HASHABLE: &str = "_$s10Foundation11FormatStylePSHTb";
-const FORMAT: &str = "_$s10Foundation11FormatStyleP6formaty0B6OutputQz0B5InputQzFTq";
-const LOCALE: &str = "_$s10Foundation11FormatStyleP6localeyxAA6LocaleVFTq";
-const STRATEGY_INPUT: &str = "_$s10ParseInput10Foundation0A8StrategyPTl";
-const STRATEGY_OUTPUT: &str = "_$s11ParseOutput10Foundation0A8StrategyPTl";
-const STRATEGY_HASHABLE: &str = "_$s10Foundation13ParseStrategyPSHTb";
-const PARSE: &str = "_$s10Foundation13ParseStrategyP5parsey0B6OutputQz0B5InputQzKFTq";
-const PARSEABLE_STYLE: &str = "_$s10Foundation20ParseableFormatStylePAA0cD0Tb";
-const STRATEGY: &str = "_$s8Strategy10Foundation20ParseableFormatStylePTl";
-const STRATEGY_CONFORMS: &str = "_$s10Foundation20ParseableFormatStyleP8StrategyAC_AA05ParseE0Tn";
-const STRATEGY_GETTER: &str = "_$s10Foundation20ParseableFormatStyleP13parseStrategy0F0QzvgTq";
+pub(crate) const STYLE_INPUT: &str = "_$s11FormatInput10Foundation0A5StylePTl";
+pub(crate) const STYLE_OUTPUT: &str = "_$s12FormatOutput10Foundation0A5StylePTl";
+pub(crate) const STYLE_HASHABLE: &str = "_$s10Foundation11FormatStylePSHTb";
+pub(crate) const FORMAT: &str = "_$s10Foundation11FormatStyleP6formaty0B6OutputQz0B5InputQzFTq";
+pub(crate) const LOCALE: &str = "_$s10Foundation11FormatStyleP6localeyxAA6LocaleVFTq";
+pub(crate) const STRATEGY_INPUT: &str = "_$s10ParseInput10Foundation0A8StrategyPTl";
+pub(crate) const STRATEGY_OUTPUT: &str = "_$s11ParseOutput10Foundation0A8StrategyPTl";
+pub(crate) const STRATEGY_HASHABLE: &str = "_$s10Foundation13ParseStrategyPSHTb";
+pub(crate) const PARSE: &str = "_$s10Foundation13ParseStrategyP5parsey0B6OutputQz0B5InputQzKFTq";
+pub(crate) const PARSEABLE_STYLE: &str = "_$s10Foundation20ParseableFormatStylePAA0cD0Tb";
+pub(crate) const STRATEGY: &str = "_$s8Strategy10Foundation20ParseableFormatStylePTl";
+pub(crate) const STRATEGY_CONFORMS: &str = "_$s10Foundation20ParseableFormatStyleP8StrategyAC_AA05ParseE0Tn";
+pub(crate) const STRATEGY_GETTER: &str = "_$s10Foundation20ParseableFormatStyleP13parseStrategy0F0QzvgTq";
 
 static PROTOCOLS: &[Protocol] = &[
     Protocol {
@@ -80,7 +80,7 @@ static PROTOCOLS: &[Protocol] = &[
     },
 ];
 
-fn table() -> &'static Table {
+pub(crate) fn table() -> &'static Table {
     static T: OnceLock<Table> = OnceLock::new();
     T.get_or_init(|| {
         let t = Table::new(PROTOCOLS, |requirement| match requirement {
@@ -115,6 +115,396 @@ extern "C" fn b_parsed(f: &mut SwiftFrame) {
     f.error = r.error;
 }
 crate::swift_entry!(obuntu_aot_strategy_parsed, b_parsed);
+
+#[inline]
+fn ret_str_indirect(f: &mut SwiftFrame, text: &str) {
+    let s = SwiftString::from_bytes(text.as_bytes());
+    if f.indirect >= 0x1000 {
+        wr64(f.indirect, s.count_and_flags);
+        wr64(f.indirect + 8, s.object);
+    }
+    f.ret2(s.count_and_flags, s.object);
+}
+
+#[inline]
+fn ret_str_direct(f: &mut SwiftFrame, text: &str) {
+    let s = SwiftString::from_bytes(text.as_bytes());
+    f.ret2(s.count_and_flags, s.object);
+}
+
+/// `FormatStyle.format(_:)Tj` dispatch thunk: `self` = &style, `arg0` = &input, `arg1` = Self, `arg2` = Self: FormatStyle.
+extern "C" fn b_format_thunk(f: &mut SwiftFrame) {
+    let (input, ty, wt) = (f.arg(0), f.arg(1), f.arg(2));
+    let func = table().witness(wt, FORMAT);
+    if func >= 0x1000 {
+        let r = call(func, f.self_, f.indirect, &[input, ty, wt]);
+        f.ret = r.ints;
+    } else {
+        ret_str_indirect(f, "");
+    }
+}
+crate::swift_entry!(obuntu_aot_format_style_format_tj, b_format_thunk);
+
+fn format_int_grouped(n: i64) -> String {
+    let neg = n < 0;
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
+    if neg {
+        out.push('-');
+    }
+    for (i, ch) in digits.chars().enumerate() {
+        let rem = digits.len() - i;
+        if i > 0 && rem.is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn read_binary_int(ptr: u64, ty: u64) -> i64 {
+    if ptr < 0x1000 {
+        return 0;
+    }
+    let sz = size_of(ty);
+    unsafe {
+        match sz {
+            1 => *(ptr as *const i8) as i64,
+            2 => *(ptr as *const i16) as i64,
+            4 => *(ptr as *const i32) as i64,
+            _ => *(ptr as *const i64),
+        }
+    }
+}
+
+fn read_binary_float(ptr: u64, ty: u64) -> f64 {
+    if ptr < 0x1000 {
+        return 0.0;
+    }
+    unsafe {
+        if size_of(ty) == 4 {
+            *(ptr as *const f32) as f64
+        } else {
+            *(ptr as *const f64)
+        }
+    }
+}
+
+/// `BinaryInteger.formatted() -> String`: `self` = &int, `arg0` = Self.Type, `arg1` = Self: BinaryInteger.
+extern "C" fn b_int_formatted_default(f: &mut SwiftFrame) {
+    let v = read_binary_int(f.self_, f.arg(0));
+    ret_str_direct(f, &format_int_grouped(v));
+}
+crate::swift_entry!(obuntu_aot_fs_int_formatted_default, b_int_formatted_default);
+
+/// `BinaryInteger.formatted<S>(_ format: S)` (both `S.FormatInput == Self` and `S.FormatInput: BinaryInteger`):
+/// `self` = &int, `arg0` = &style, `arg1` = Self.Type, `arg2` = S.Type, `arg3` = Self: BinaryInteger, `arg4` = S: FormatStyle.
+extern "C" fn b_int_formatted_style(f: &mut SwiftFrame) {
+    let (style, self_ty, s_ty, s_wt) = (f.arg(0), f.arg(1), f.arg(2), f.arg(4));
+    let func = table().witness(s_wt, FORMAT);
+    if func >= 0x1000 {
+        call(func, style, f.indirect, &[f.self_, s_ty, s_wt]);
+    } else {
+        ret_str_indirect(f, &format_int_grouped(read_binary_int(f.self_, self_ty)));
+    }
+}
+crate::swift_entry!(obuntu_aot_int_formatted_style, b_int_formatted_style);
+
+/// `BinaryFloatingPoint.formatted() -> String`: `self` = &float, `arg0` = Self.Type.
+extern "C" fn b_float_formatted_default(f: &mut SwiftFrame) {
+    let v = read_binary_float(f.self_, f.arg(0));
+    let text = if v.fract() == 0.0 && v.abs() < 1e15 { format!("{v:.0}") } else { format!("{v:.2}") };
+    ret_str_direct(f, &text);
+}
+crate::swift_entry!(obuntu_aot_float_formatted_default, b_float_formatted_default);
+
+/// `BinaryFloatingPoint.formatted<S>(_ format: S)`: `arg0` = &style, `arg1` = Self.Type, `arg2` = S.Type, `arg4` = S: FormatStyle.
+extern "C" fn b_float_formatted_style(f: &mut SwiftFrame) {
+    let (style, self_ty, s_ty, s_wt) = (f.arg(0), f.arg(1), f.arg(2), f.arg(4));
+    let func = table().witness(s_wt, FORMAT);
+    if func >= 0x1000 {
+        call(func, style, f.indirect, &[f.self_, s_ty, s_wt]);
+    } else {
+        let v = read_binary_float(f.self_, self_ty);
+        ret_str_indirect(f, &format!("{v:.2}"));
+    }
+}
+crate::swift_entry!(obuntu_aot_float_formatted_style, b_float_formatted_style);
+
+/// `Sequence.formatted<S>(_ format: S)`: `arg0` = &style, `arg1` = Self.Type, `arg2` = S.Type, `arg4` = S: FormatStyle.
+extern "C" fn b_seq_formatted_style(f: &mut SwiftFrame) {
+    let (style, s_ty, s_wt) = (f.arg(0), f.arg(2), f.arg(4));
+    let func = table().witness(s_wt, FORMAT);
+    if func >= 0x1000 {
+        call(func, style, f.indirect, &[f.self_, s_ty, s_wt]);
+    } else {
+        ret_str_indirect(f, "");
+    }
+}
+crate::swift_entry!(obuntu_aot_seq_formatted_style, b_seq_formatted_style);
+
+/// `Date.formatted(date:time:) -> String`: `self` = &Date (`f64` ref secs).
+extern "C" fn b_date_formatted_dt(f: &mut SwiftFrame) {
+    let secs = if f.self_ >= 0x1000 { unsafe { *(f.self_ as *const f64) } } else { 0.0 };
+    let iso = Iso { fields: YEAR | MONTH | DAY | TIME, date_dash: true, space_before_time: true, time_colon: true, ..Default::default() };
+    ret_str_direct(f, &iso.format(secs));
+}
+crate::swift_entry!(obuntu_aot_date_formatted_dt, b_date_formatted_dt);
+
+/// `ByteCountFormatStyle.format(_ value: Int64) -> String` (witness).
+extern "C" fn b_byte_count_format_w(f: &mut SwiftFrame) {
+    let bytes = if f.arg(0) >= 0x1000 { unsafe { *(f.arg(0) as *const i64) } } else { 0 };
+    let abs = bytes.unsigned_abs() as f64;
+    let text = if abs < 1000.0 {
+        format!("{bytes} bytes")
+    } else if abs < 1_000_000.0 {
+        format!("{:.1} KB", abs / 1000.0)
+    } else if abs < 1_000_000_000.0 {
+        format!("{:.1} MB", abs / 1_000_000.0)
+    } else {
+        format!("{:.2} GB", abs / 1_000_000_000.0)
+    };
+    ret_str_indirect(f, &text);
+}
+crate::swift_entry!(obuntu_aot_byte_count_format_w, b_byte_count_format_w);
+
+/// `URL.FormatStyle.format(_ value: URL) -> String` (witness).
+extern "C" fn b_url_format_w(f: &mut SwiftFrame) {
+    let nsurl = if f.arg(0) >= 0x1000 { unsafe { *(f.arg(0) as *const usize) } } else { 0 };
+    let text = if nsurl >= 0x1000 {
+        let p = objc_msgSend(nsurl as *mut c_void, intern_sel("path"), 0, 0, 0, 0);
+        let s = if !p.is_null() { p } else { objc_msgSend(nsurl as *mut c_void, intern_sel("absoluteString"), 0, 0, 0, 0) };
+        if !s.is_null() {
+            obuntu_abi_foundation::strings::nsstring_to_string(s).unwrap_or_default()
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+    ret_str_indirect(f, &text);
+}
+crate::swift_entry!(obuntu_aot_url_format_w, b_url_format_w);
+
+/// `Date.FormatStyle.format(_ value: Date) -> String` (witness).
+extern "C" fn b_date_style_format_w(f: &mut SwiftFrame) {
+    let secs = if f.arg(0) >= 0x1000 { unsafe { *(f.arg(0) as *const f64) } } else { 0.0 };
+    let iso = Iso { fields: YEAR | MONTH | DAY | TIME, date_dash: true, space_before_time: true, time_colon: true, ..Default::default() };
+    ret_str_indirect(f, &iso.format(secs));
+}
+crate::swift_entry!(obuntu_aot_date_style_format_w, b_date_style_format_w);
+
+/// `IntegerFormatStyle.format(_ value: Value) -> String` (witness).
+extern "C" fn b_int_style_format_w(f: &mut SwiftFrame) {
+    let val_ty = if f.arg(1) >= 0x1000 { unsafe { *((f.arg(1) as *const u64).add(2)) } } else { 0 };
+    let v = read_binary_int(f.arg(0), val_ty);
+    ret_str_indirect(f, &format_int_grouped(v));
+}
+crate::swift_entry!(obuntu_aot_int_style_format_w, b_int_style_format_w);
+
+/// `FloatingPointFormatStyle.format(_ value: Value) -> String` (witness).
+extern "C" fn b_float_style_format_w(f: &mut SwiftFrame) {
+    let val_ty = if f.arg(1) >= 0x1000 { unsafe { *((f.arg(1) as *const u64).add(2)) } } else { 0 };
+    let v = read_binary_float(f.arg(0), val_ty);
+    ret_str_indirect(f, &format!("{v:.2}"));
+}
+crate::swift_entry!(obuntu_aot_float_style_format_w, b_float_style_format_w);
+
+/// `ListFormatStyle.format(_ value: Base) -> String` (witness).
+extern "C" fn b_list_style_format_w(f: &mut SwiftFrame) {
+    ret_str_indirect(f, "");
+}
+crate::swift_entry!(obuntu_aot_list_style_format_w, b_list_style_format_w);
+
+/// Zero-init resilient 8-byte POD style/option into `f.indirect` (and `ret1`).
+extern "C" fn b_pod_zero(f: &mut SwiftFrame) {
+    if f.indirect >= 0x1000 {
+        wr64(f.indirect, 0);
+    }
+    f.ret1(0);
+}
+crate::swift_entry!(obuntu_aot_style_pod_zero, b_pod_zero);
+
+/// `ByteCountFormatStyle`, `URL.FormatStyle`, `Date.FormatStyle`, `IntegerFormatStyle`,
+/// `FloatingPointFormatStyle`, `ListFormatStyle` resilient POD descriptors + conformances.
+fn register_extra_format_styles(syms: &mut HashMap<&'static str, usize>) {
+    use crate::swift_entry_addr as addr;
+    let foundation = crate::gtype::module_descriptor("Foundation");
+    let proto_fs = table().protocol("FormatStyle");
+    let proto_pfs = table().protocol("ParseableFormatStyle");
+
+    fn fs_witnesses(ty: u64, input_ty: u64, fmt_fn: usize) -> Vec<(usize, u64)> {
+        let s = |r| table().slot(r);
+        vec![
+            (s(STYLE_HASHABLE), conforms(ty, known_protocol("SH"))),
+            (s(STYLE_INPUT), input_ty),
+            (s(STYLE_OUTPUT), known_type("SS")),
+            (s(FORMAT), fmt_fn as u64),
+            (s(LOCALE), crate::swift_entry_addr!(obuntu_aot_style_locale) as u64),
+        ]
+    }
+    fn w_byte_count(ty: u64) -> Vec<(usize, u64)> {
+        fs_witnesses(ty, known_type("s5Int64V"), crate::swift_entry_addr!(obuntu_aot_byte_count_format_w))
+    }
+    fn w_url(ty: u64) -> Vec<(usize, u64)> {
+        fs_witnesses(ty, known_type("10Foundation3URLV"), crate::swift_entry_addr!(obuntu_aot_url_format_w))
+    }
+    fn w_date(ty: u64) -> Vec<(usize, u64)> {
+        fs_witnesses(ty, known_type("10Foundation4DateV"), crate::swift_entry_addr!(obuntu_aot_date_style_format_w))
+    }
+    fn w_int(ty: u64) -> Vec<(usize, u64)> {
+        let in_ty = unsafe { *((ty as *const u64).add(2)) };
+        fs_witnesses(ty, in_ty, crate::swift_entry_addr!(obuntu_aot_int_style_format_w))
+    }
+    fn w_float(ty: u64) -> Vec<(usize, u64)> {
+        let in_ty = unsafe { *((ty as *const u64).add(2)) };
+        fs_witnesses(ty, in_ty, crate::swift_entry_addr!(obuntu_aot_float_style_format_w))
+    }
+    fn w_list(ty: u64) -> Vec<(usize, u64)> {
+        let in_ty = unsafe { *((ty as *const u64).add(3)) };
+        fs_witnesses(ty, in_ty, crate::swift_entry_addr!(obuntu_aot_list_style_format_w))
+    }
+
+    // Non-generic 8-byte POD resilient types (`Ma`, `Mn`, `N`, plus optional `FormatStyle` Mc).
+    struct PodSpec {
+        stem: &'static str,
+        name: &'static str,
+        mc: Option<(&'static str, fn(u64) -> Vec<(usize, u64)>)>,
+    }
+    let pod_specs: &[PodSpec] = &[
+        PodSpec { stem: "10Foundation20ByteCountFormatStyleV", name: "ByteCountFormatStyle", mc: Some(("AA0dE0AAMc", w_byte_count)) },
+        PodSpec { stem: "10Foundation20ByteCountFormatStyleV10AttributedV", name: "Attributed", mc: Some(("AA0dE0AAMc", w_byte_count)) },
+        PodSpec { stem: "10Foundation20ByteCountFormatStyleV0E0O", name: "Style", mc: None },
+        PodSpec { stem: "10Foundation20ByteCountFormatStyleV5UnitsV", name: "Units", mc: None },
+        PodSpec { stem: "10Foundation3URLV11FormatStyleV", name: "FormatStyle", mc: Some(("AadAMc", w_url)) },
+        PodSpec { stem: "10Foundation3URLV11FormatStyleV22ComponentDisplayOptionV", name: "ComponentDisplayOption", mc: None },
+        PodSpec { stem: "10Foundation4DateV11FormatStyleV", name: "FormatStyle", mc: Some(("AadAMc", w_date)) },
+        PodSpec { stem: "10Foundation4DateV11FormatStyleV0bD0V", name: "DateStyle", mc: None },
+        PodSpec { stem: "10Foundation4DateV11FormatStyleV04TimeD0V", name: "TimeStyle", mc: None },
+        PodSpec { stem: "10Foundation30NumberFormatStyleConfigurationO8GroupingV", name: "Grouping", mc: None },
+        PodSpec { stem: "10Foundation30NumberFormatStyleConfigurationO9PrecisionV", name: "Precision", mc: None },
+    ];
+
+    static POD_METAS: OnceLock<Vec<u64>> = OnceLock::new();
+    let metas = POD_METAS.get_or_init(|| {
+        pod_specs
+            .iter()
+            .map(|sp| {
+                let is_enum = sp.stem.ends_with('O');
+                let d = crate::gtype::plain_descriptor(foundation, sp.name, is_enum);
+                let kind = if is_enum { metadata::KIND_ENUM } else { KIND_STRUCT };
+                let (sz, al) = if is_enum { (1, 1) } else { (8, 8) };
+                let m = metadata::alloc_type_metadata_with_vwt(
+                    metadata::make_pod_vwt_with_xi(sz, al, 0),
+                    kind,
+                    d as *const c_void,
+                    0,
+                    0,
+                ) as u64;
+                metadata::register_mangled_type(sp.stem, m as *const c_void);
+                m
+            })
+            .collect()
+    });
+
+    extern "C" fn pod_ma<const I: usize>(_req: usize) -> MetadataResponse {
+        let m = POD_METAS.get().and_then(|v| v.get(I)).copied().unwrap_or(0);
+        MetadataResponse { value: m as *const c_void, state: 0 }
+    }
+    let pod_accessors: [extern "C" fn(usize) -> MetadataResponse; 11] = [
+        pod_ma::<0>, pod_ma::<1>, pod_ma::<2>, pod_ma::<3>, pod_ma::<4>, pod_ma::<5>,
+        pod_ma::<6>, pod_ma::<7>, pod_ma::<8>, pod_ma::<9>, pod_ma::<10>,
+    ];
+
+    for (i, sp) in pod_specs.iter().enumerate() {
+        let m = metas[i];
+        let d = descriptor_of(m);
+        syms.insert(format!("_$s{}N", sp.stem).leak(), m as usize);
+        syms.insert(format!("_$s{}Mn", sp.stem).leak(), d as usize);
+        syms.insert(format!("_$s{}Ma", sp.stem).leak(), pod_accessors[i] as usize);
+        if let Some((suffix, witnesses)) = sp.mc {
+            let fs_mc = conformance::define(d, proto_fs, None, witnesses);
+            syms.insert(format!("_$s{}{suffix}", sp.stem).leak(), fs_mc as usize);
+        }
+    }
+
+    // Generic POD resilient format styles (`IntegerFormatStyle`, `FloatingPointFormatStyle`, `ListFormatStyle`).
+    fn gen_pod_inst(desc: *const c_void, args: &[usize]) -> *const c_void {
+        let mut words = vec![0usize; 3 + args.len() + 1];
+        words[0] = metadata::make_pod_vwt_with_xi(8, 8, 0) as usize;
+        words[1] = KIND_STRUCT;
+        words[2] = desc as usize;
+        words[3..3 + args.len()].copy_from_slice(args);
+        words[3 + args.len()] = 0x2;
+        unsafe { Box::leak(words.into_boxed_slice()).as_ptr().add(1) as *const c_void }
+    }
+    let reg_gen = |syms: &mut HashMap<&'static str, usize>,
+                   stem: &'static str,
+                   name: &'static str,
+                   params: u16,
+                   fs_suffix: Option<(&'static str, fn(u64) -> Vec<(usize, u64)>)>,
+                   pfs_suffix: Option<&'static str>| {
+        let d = crate::gtype::struct_descriptor(foundation, name, params, &[], 0, gen_pod_inst);
+        metadata::register_host_generic_name(stem, d as *const c_void);
+        syms.insert(format!("_$s{stem}Mn").leak(), d as usize);
+        if let Some((suf, witnesses)) = fs_suffix {
+            let fs_mc = conformance::define(d, proto_fs, None, witnesses);
+            syms.insert(format!("_$s{stem}{suf}").leak(), fs_mc as usize);
+        }
+        if let Some(suf) = pfs_suffix {
+            let pfs_mc = conformance::define(d, proto_pfs, None, |ty| {
+                let s = |r| table().slot(r);
+                vec![(s(PARSEABLE_STYLE), conforms(ty, table().protocol("FormatStyle")))]
+            });
+            syms.insert(format!("_$s{stem}{suf}").leak(), pfs_mc as usize);
+        }
+    };
+    reg_gen(syms, "10Foundation18IntegerFormatStyleV", "IntegerFormatStyle", 1, Some(("yxGAA0cD0AAMc", w_int)), Some("yxGAA09ParseablecD0AAMc"));
+    reg_gen(syms, "10Foundation18IntegerFormatStyleV7PercentV", "Percent", 1, Some(("yx_GAA0cD0AAMc", w_int)), None);
+    reg_gen(syms, "10Foundation24FloatingPointFormatStyleV", "FloatingPointFormatStyle", 1, Some(("yxGAA0dE0AAMc", w_float)), Some("yxGAA09ParseabledE0AAMc"));
+    reg_gen(syms, "10Foundation24FloatingPointFormatStyleV7PercentV", "Percent", 1, Some(("yx_GAA0dE0AAMc", w_float)), Some("yx_GAA09ParseabledE0AAMc"));
+    reg_gen(syms, "10Foundation15ListFormatStyleV", "ListFormatStyle", 2, Some(("yxq_GAA0cD0AAMc", w_list)), None);
+    reg_gen(syms, "10Foundation15ListFormatStyleV0B4TypeO", "ListType", 2, None, None);
+    reg_gen(syms, "10Foundation15ListFormatStyleV5WidthO", "Width", 2, None, None);
+
+    let pod = addr!(obuntu_aot_style_pod_zero);
+    syms.extend([
+        ("_$s10Foundation11FormatStyleP6formaty0B6OutputQz0B5InputQzFTj", addr!(obuntu_aot_format_style_format_tj)),
+        ("_$sSz10FoundationE9formattedSSyF", addr!(obuntu_aot_fs_int_formatted_default)),
+        ("_$sSz10FoundationE9formattedy12FormatOutputQyd__qd__0C5InputQyd__RszAA0C5StyleRd__lF", addr!(obuntu_aot_int_formatted_style)),
+        ("_$sSz10FoundationE9formattedy12FormatOutputQyd__qd__AA0C5StyleRd__Sz0C5InputRpd__lF", addr!(obuntu_aot_int_formatted_style)),
+        ("_$sSB10FoundationE9formattedSSyF", addr!(obuntu_aot_float_formatted_default)),
+        ("_$sSB10FoundationE9formattedy12FormatOutputQyd__qd__0C5InputQyd__RszAA0C5StyleRd__lF", addr!(obuntu_aot_float_formatted_style)),
+        ("_$sST10FoundationE9formattedy12FormatOutputQyd__qd__0C5InputQyd__RszAA0C5StyleRd__lF", addr!(obuntu_aot_seq_formatted_style)),
+        ("_$s10Foundation4DateV9formatted4date4timeSSAC11FormatStyleV0bG0V_AH04TimeG0VtF", addr!(obuntu_aot_date_formatted_dt)),
+        ("_$s10Foundation3URLV9formattedy12FormatOutputQzxAA0D5StyleRzAC0D5InputRtzlF", addr!(obuntu_aot_style_formatted)),
+        ("_$s10Foundation11FormatStylePA2A09ByteCountbC0VRszrlE04byteE05style12allowedUnits13spellsOutZero014includesActualdE0A2E0C0O_AE0I0VS2btFZ", pod),
+        ("_$s10Foundation11FormatStylePA2A3URLVABVRszrlE3urlAFvgZ", pod),
+        ("_$s10Foundation11FormatStylePA2A4DateVABVRszrlE8dateTimeAFvgZ", pod),
+        ("_$s10Foundation11FormatStylePAAE4list4type5widthAA04ListbC0VyAA06StringC0Vqd__GAH0G4TypeOyAJqd___G_AH5WidthOyAJqd___GtAKRszSTRd__SS7ElementRtd__lFZ", pod),
+        ("_$s10Foundation18IntegerFormatStyleV6localeACyxGAA6LocaleV_tcfC", pod),
+        ("_$s10Foundation18IntegerFormatStyleV7PercentV6localeAEyx_GAA6LocaleV_tcfC", pod),
+        ("_$s10Foundation18IntegerFormatStyleV8groupingyACyxGAA06NumbercD13ConfigurationO8GroupingVF", pod),
+        ("_$s10Foundation20ByteCountFormatStyleV10attributedAC10AttributedVvg", pod),
+        ("_$s10Foundation20ByteCountFormatStyleV5UnitsV3allAEvgZ", pod),
+        ("_$s10Foundation20ByteCountFormatStyleV5UnitsV5bytesAEvgZ", pod),
+        ("_$s10Foundation24FloatingPointFormatStyleV13parseStrategyAA0bc5ParseG0VyACyxGGvg", pod),
+        ("_$s10Foundation24FloatingPointFormatStyleV6localeACyxGAA6LocaleV_tcfC", pod),
+        ("_$s10Foundation24FloatingPointFormatStyleV6localeyACyxGAA6LocaleVF", pod),
+        ("_$s10Foundation24FloatingPointFormatStyleV7PercentV6localeAEyx_GAA6LocaleV_tcfC", pod),
+        ("_$s10Foundation24FloatingPointFormatStyleV7PercentV9precisionyAEyx_GAA06NumberdE13ConfigurationO9PrecisionVF", pod),
+        ("_$s10Foundation24FloatingPointFormatStyleV9precisionyACyxGAA06NumberdE13ConfigurationO9PrecisionVF", pod),
+        ("_$s10Foundation30NumberFormatStyleConfigurationO8GroupingV5neverAEvgZ", pod),
+        ("_$s10Foundation30NumberFormatStyleConfigurationO9PrecisionV14fractionLengthyAESiFZ", pod),
+        ("_$s10Foundation30NumberFormatStyleConfigurationO9PrecisionV14fractionLengthyAExSXRzSi5BoundRtzlFZ", pod),
+        ("_$s10Foundation3URLV11FormatStyleV22ComponentDisplayOptionV5neverAGvgZ", pod),
+        ("_$s10Foundation3URLV11FormatStyleV6schemeyA2E22ComponentDisplayOptionVF", pod),
+        ("_$s10Foundation4DateV11FormatStyleV04TimeD0V7omittedAGvgZ", pod),
+        ("_$s10Foundation4DateV11FormatStyleV04TimeD0V9shortenedAGvgZ", pod),
+        ("_$s10Foundation4DateV11FormatStyleV0bD0V11abbreviatedAGvgZ", pod),
+        ("_$s10Foundation4DateV11FormatStyleV0bD0V4longAGvgZ", pod),
+    ]);
+}
 
 // ---------------------------------------------------------------- Date.ISO8601FormatStyle
 
@@ -594,6 +984,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_$s10Foundation4DateV_8strategyAC10ParseInputQz_xtKcAA0D8StrategyRzAC0D6OutputRtzlufC", parsed),
         ("_$s10Foundation3URLV_8strategyAC10ParseInputQz_xtKcAA0D8StrategyRzAC0D6OutputRtzlufC", parsed),
     ]);
+    register_extra_format_styles(syms);
 }
 
 #[cfg(test)]

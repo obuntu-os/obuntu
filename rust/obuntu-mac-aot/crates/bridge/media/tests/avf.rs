@@ -72,6 +72,22 @@ fn an_asset_describes_its_tracks() {
     assert_eq!(msg!(err, "code"() -> i64), -11828);
 }
 
+/// Of two sounds the file has one switched off.
+#[test]
+fn a_track_that_is_off_says_so() {
+    let path = movie().with_file_name(format!("two-{}.mp4", std::process::id()));
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=0.2", "-map", "0:a", "-map", "0:a", "-c:a", "aac"])
+        .args(["-disposition:a:0", "default", "-disposition:a:1", "0"])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let on: Vec<u8> = array_items(msg!(asset(&path), "tracks"() -> u64)).into_iter().map(|t| msg!(t, "isEnabled"() -> u8)).collect();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(on, [1, 0]);
+}
+
 #[test]
 fn values_box_times() {
     syms();

@@ -108,7 +108,9 @@ impl Reader<'_> {
         objc_autorelease(crate::color::make_color(r, g, b, a))
     }
     fn image(&self, i: usize, key: &str) -> Id {
-        let Some(o) = self.object(i, key) else { return NIL };
+        self.object(i, key).map_or(NIL, |o| self.picture(o))
+    }
+    fn picture(&self, o: usize) -> Id {
         let (name, system) = match self.class(o) {
             "NSCustomResource" => (self.archive.resolve_string_field(o, "NSResourceName"), self.archive.resolve_string_field(o, "NSCatalogName").as_deref() == Some("system")),
             "NSButtonImageSource" => (self.archive.resolve_string_field(o, "NSImageName"), false),
@@ -135,6 +137,14 @@ impl Reader<'_> {
 /// A picture an object of a file has under a key.
 pub(crate) fn image_in(archive: &NibArchive<'_>, known: &Known, i: usize, key: &str) -> Id {
     Reader { archive, known, folder: None }.image(i, key)
+}
+/// A font of a file, by its place.
+pub(crate) fn font_in(archive: &NibArchive<'_>, i: usize) -> Id {
+    font(&archive.resolve_string_field(i, "NSName").unwrap_or_default(), archive.resolve_real_field(i, "NSSize").unwrap_or(13.0))
+}
+/// A picture of a file, by its own place.
+pub(crate) fn picture_in(archive: &NibArchive<'_>, known: &Known, folder: Option<&Path>, i: usize) -> Id {
+    Reader { archive, known, folder }.picture(i)
 }
 /// A colour of a file, by its place.
 pub(crate) fn color_in(archive: &NibArchive<'_>, known: &Known, o: usize) -> Id {
@@ -236,6 +246,9 @@ fn configure(this: Id, r: &Reader<'_>, i: usize) {
 }
 
 fn from_cell(this: Id, r: &Reader<'_>, i: usize, cell: usize) {
+    if let Some(&f) = r.object(cell, "NSFormatter").and_then(|f| r.known.get(&f)) {
+        send(this, "setFormatter:", &[f as usize]);
+    }
     let (one, two) = (r.whole(cell, "NSCellFlags").unwrap_or(0), r.whole(cell, "NSCellFlags2").unwrap_or(0));
     let bit = |n: u32| one >> n & 1;
     let f = r.font(cell, "NSSupport");

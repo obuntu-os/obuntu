@@ -7,7 +7,7 @@
 
 use obuntu_abi_swift::metadata::{
     alloc_nominal_descriptor, alloc_type_metadata_with_vwt, lookup_known_mangled_type, make_class_existential_vwt,
-    make_optional_metadata, make_pod_vwt_with_xi, register_host_generic_type, register_mangled_type, MetadataResponse,
+    make_optional_metadata, make_pod_vwt_with_xi, register_mangled_type, MetadataResponse,
     KIND_ENUM, KIND_STRUCT,
 };
 use obuntu_abi_swift::tuple_meta::{host_enum_metadata, host_struct_metadata};
@@ -28,8 +28,12 @@ pub enum Layout {
     Generic(usize, fn(&[usize]) -> Vec<usize>),
     /// An enum with this many cases and no payloads (one tag byte).
     Cases(u32),
+    /// A non-generic enum with payload cases plus empty cases.
+    Enum(fn() -> Vec<usize>, u32),
     /// A generic enum: payload types from the generic arguments, plus empty cases.
     GenericEnum(usize, fn(&[usize]) -> Vec<usize>, u32),
+    /// A generic Swift class with `n` type parameters.
+    GenericClass(usize),
 }
 
 pub struct TypeEntry {
@@ -80,9 +84,16 @@ fn key_requirements(mangled: &str) -> &'static [(usize, &'static str)] {
         "7SwiftUI24_BackgroundStyleModifierV" | "7SwiftUI24_ForegroundStyleModifierV" | "7SwiftUI18_OpacityShapeStyleV" => {
             &[(0, STYLE)]
         }
-        "7SwiftUI18_AnimationModifierV" | "7SwiftUI20_ValueActionModifierV" => &[(0, EQUATABLE)],
+        "7SwiftUI18_AnimationModifierV"
+        | "7SwiftUI20_ValueActionModifierV"
+        | "7SwiftUI18_TaskValueModifierV"
+        | "7SwiftUI19_TaskValueModifier2V" => &[(0, EQUATABLE)],
         "7SwiftUI14ObservedObjectV" | "7SwiftUI11StateObjectV" | "7SwiftUI11StateObjectV7StorageO" => &[(0, OBSERVABLE)],
-        "7SwiftUI10FocusStateV" | "7SwiftUI10FocusStateV7BindingV" => &[(0, HASHABLE)],
+        "7SwiftUI10FocusStateV"
+        | "7SwiftUI10FocusStateV7BindingV"
+        | "7SwiftUI23AccessibilityFocusStateV"
+        | "7SwiftUI23AccessibilityFocusStateV7BindingV" => &[(0, HASHABLE)],
+        "7SwiftUI12ScaledMetricV" => &[(0, "s19BinaryFloatingPointP")],
         "7SwiftUI26NSViewRepresentableContextV" => &[(0, "7SwiftUI19NSViewRepresentableP")],
         "7SwiftUI36NSViewControllerRepresentableContextV" => &[(0, "7SwiftUI29NSViewControllerRepresentableP")],
         "7SwiftUI6ButtonV" | "7SwiftUI6ToggleV" | "7SwiftUI9TextFieldV" | "7SwiftUI11SecureFieldV" | "7SwiftUI4LinkV" => &[(0, VIEW)],
@@ -91,6 +102,8 @@ fn key_requirements(mangled: &str) -> &'static [(usize, &'static str)] {
         "7SwiftUI4ListV" => &[(0, HASHABLE), (1, VIEW)],
         "7SwiftUI7ForEachV" => &[(0, "Sk"), (1, HASHABLE)],
         "7SwiftUI6PickerV" => &[(0, VIEW), (1, HASHABLE), (2, VIEW)],
+        "7SwiftUI6IDViewV" => &[(0, VIEW), (1, HASHABLE)],
+        "7SwiftUI21_TraitWritingModifierV" => &[(0, "7SwiftUI13_ViewTraitKeyP")],
         _ => &[],
     }
 }
@@ -101,27 +114,6 @@ fn protocol_descriptor(mangled: &str) -> usize {
         0 => obuntu_abi_swift::metadata::lookup_known_protocol(mangled).unwrap_or(0),
         p => p,
     }
-}
-
-/// The witness tables of a generic SwiftUI type's key arguments.
-fn key_witnesses(desc: *const c_void, type_args: &[usize]) -> Vec<usize> {
-    let mangled = {
-        let r = registry().lock().unwrap();
-        match r.by_desc.get(&(desc as usize)) {
-            Some(&i) => r.entries[i].mangled,
-            None => return Vec::new(),
-        }
-    };
-    key_requirements(mangled)
-        .iter()
-        .map(|&(param, proto)| {
-            let (ty, p) = (type_args.get(param).copied().unwrap_or(0), protocol_descriptor(proto));
-            if ty < 0x1000 || p == 0 {
-                return 0;
-            }
-            obuntu_abi_swift::metadata::swift_conformsToProtocol(ty as *const c_void, p as *const c_void) as usize
-        })
-        .collect()
 }
 
 fn kind_flags(mangled: &str) -> u32 {
@@ -141,8 +133,17 @@ fn instantiate(desc: *const c_void, args: &[usize]) -> *const c_void {
     match layout {
         Layout::Generic(_, fields) => host_struct_metadata(desc, args, &fields(args)),
         Layout::GenericEnum(_, payloads, empty) => host_enum_metadata(desc, args, &payloads(args), empty),
+        Layout::GenericClass(_) => {
+            let ptrs: Vec<*const c_void> = args.iter().map(|&a| a as *const c_void).collect();
+            obuntu_abi_swift::generic_class::allocate(desc as usize, ptrs.as_ptr(), ptrs.len(), 0, 0) as *const c_void
+        }
         _ => std::ptr::null(),
     }
+}
+
+fn swiftui_module() -> u64 {
+    static M: OnceLock<u64> = OnceLock::new();
+    *M.get_or_init(|| obuntu_abi_swift::gtype::module_descriptor("SwiftUI"))
 }
 
 /// Defines a SwiftUI type. Returns its index in the registry.
@@ -150,7 +151,56 @@ pub fn define(mangled: &'static str, name: &'static str, layout: Layout) -> usiz
     if let Some(&i) = registry().lock().unwrap().by_mangled.get(mangled) {
         return i;
     }
-    let desc = alloc_nominal_descriptor(kind_flags(mangled), name) as usize;
+    let desc = match layout {
+        Layout::Generic(n, _) => {
+            let reqs: Vec<(u16, u64)> = key_requirements(mangled)
+                .iter()
+                .map(|&(p, proto)| (p as u16, protocol_descriptor(proto) as u64))
+                .collect();
+            let d = obuntu_abi_swift::gtype::struct_descriptor(
+                swiftui_module(),
+                name,
+                n as u16,
+                &reqs,
+                0,
+                instantiate,
+            ) as usize;
+            obuntu_abi_swift::metadata::register_host_generic_name(mangled, d as *const c_void);
+            d
+        }
+        Layout::GenericEnum(n, _, empty) => {
+            let reqs: Vec<(u16, u64)> = key_requirements(mangled)
+                .iter()
+                .map(|&(p, proto)| (p as u16, protocol_descriptor(proto) as u64))
+                .collect();
+            let d = obuntu_abi_swift::gtype::enum_descriptor(
+                swiftui_module(),
+                name,
+                n as u16,
+                &reqs,
+                [0, empty],
+                instantiate,
+            ) as usize;
+            obuntu_abi_swift::metadata::register_host_generic_name(mangled, d as *const c_void);
+            d
+        }
+        Layout::GenericClass(n) => {
+            let reqs: Vec<(u16, u64)> = key_requirements(mangled)
+                .iter()
+                .map(|&(p, proto)| (p as u16, protocol_descriptor(proto) as u64))
+                .collect();
+            let d = obuntu_abi_swift::gtype::class_descriptor(
+                swiftui_module(),
+                name,
+                n as u16,
+                &reqs,
+                instantiate,
+            ) as usize;
+            obuntu_abi_swift::metadata::register_host_generic_name(mangled, d as *const c_void);
+            d
+        }
+        _ => alloc_nominal_descriptor(kind_flags(mangled), name) as usize,
+    };
     let meta = match layout {
         Layout::Pod(size, align, xi) => {
             let kind = if mangled.ends_with('O') { KIND_ENUM } else { KIND_STRUCT };
@@ -161,22 +211,8 @@ pub fn define(mangled: &'static str, name: &'static str, layout: Layout) -> usiz
         }
         Layout::Fields(fields) => host_struct_metadata(desc as *const c_void, &[], &fields()) as usize,
         Layout::Cases(n) => host_enum_metadata(desc as *const c_void, &[], &[], n) as usize,
-        Layout::Generic(n, _) | Layout::GenericEnum(n, _, _) => {
-            let w = key_requirements(mangled).len();
-            if w == 0 {
-                register_host_generic_type(desc as *const c_void, n, instantiate);
-            } else {
-                obuntu_abi_swift::metadata::register_host_generic_type_with_witnesses(
-                    desc as *const c_void,
-                    n,
-                    w,
-                    key_witnesses,
-                    instantiate,
-                );
-            }
-            obuntu_abi_swift::metadata::register_host_generic_name(mangled, desc as *const c_void);
-            0
-        }
+        Layout::Enum(payloads, empty) => host_enum_metadata(desc as *const c_void, &[], &payloads(), empty) as usize,
+        Layout::Generic(_, _) | Layout::GenericEnum(_, _, _) | Layout::GenericClass(_) => 0,
     };
     if meta != 0 {
         register_mangled_type(mangled, meta as *const c_void);
@@ -193,6 +229,12 @@ pub fn define(mangled: &'static str, name: &'static str, layout: Layout) -> usiz
 pub fn desc(mangled: &str) -> usize {
     let r = registry().lock().unwrap();
     r.by_mangled.get(mangled).map(|&i| r.entries[i].desc).unwrap_or(0)
+}
+
+/// All defined `(mangled_name, type_descriptor)` pairs in the SwiftUI registry.
+pub fn all_descriptors() -> Vec<(&'static str, usize)> {
+    let r = registry().lock().unwrap();
+    r.entries.iter().map(|e| (e.mangled, e.desc)).collect()
 }
 
 /// Metadata of a non-generic defined type.

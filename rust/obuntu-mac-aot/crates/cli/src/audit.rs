@@ -37,6 +37,23 @@ fn classify_symbol(sym: &str) -> &'static str {
     }
 }
 
+/// Every Mach-O file below a folder that is not known yet.
+fn add_programs_in(folder: &Path, known: &mut Vec<PathBuf>) {
+    for e in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let p = e.path();
+        // Links lead to what is there under its own name.
+        let Ok(kind) = e.file_type() else { continue };
+        if kind.is_dir() {
+            add_programs_in(&p, known);
+        } else if kind.is_file() && !known.contains(&p) {
+            let mut head = [0u8; 4];
+            let read = fs::File::open(&p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head));
+            if read.is_ok() && matches!(u32::from_le_bytes(head), 0xfeed_facf | 0xbeba_feca) && !known.iter().any(|k| fs::canonicalize(k).ok() == fs::canonicalize(&p).ok()) {
+                known.push(p);
+            }
+        }
+    }
+}
 fn collect_macho_paths(app_path: &Path) -> Result<(String, Vec<PathBuf>), String> {
     if app_path.is_dir() && app_path.extension().and_then(|e| e.to_str()) == Some("app") {
         let insp = inspect_app_bundle(app_path).map_err(|e| e.to_string())?;
@@ -46,6 +63,8 @@ fn collect_macho_paths(app_path: &Path) -> Result<(String, Vec<PathBuf>), String
                 paths.push(fw.full_path);
             }
         }
+        // Plug-ins and helpers are programs of the app's too.
+        add_programs_in(app_path, &mut paths);
         Ok((insp.bundle_name, paths))
     } else {
         Ok((
@@ -58,6 +77,7 @@ fn collect_macho_paths(app_path: &Path) -> Result<(String, Vec<PathBuf>), String
 pub fn cmd_audit(args: &[String]) -> Result<(), String> {
     let mut pref = ArchPreference::Auto;
     let mut top_n: usize = 25;
+    let mut messages = false;
     let mut targets: Vec<PathBuf> = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -65,6 +85,10 @@ pub fn cmd_audit(args: &[String]) -> Result<(), String> {
             "--arch" if i + 1 < args.len() => {
                 pref = super::parse_arch(&args[i + 1]);
                 i += 2;
+            }
+            "--messages" => {
+                messages = true;
+                i += 1;
             }
             "--top" if i + 1 < args.len() => {
                 top_n = args[i + 1].parse().unwrap_or(25);
@@ -80,6 +104,14 @@ pub fn cmd_audit(args: &[String]) -> Result<(), String> {
         return Err("audit requires one or more <app-or-macho> paths".into());
     }
 
+    if messages {
+        let all: Vec<_> = targets.iter().map(|t| collect_macho_paths(t)).collect::<Result<_, _>>()?;
+        abi_host::resolve_symbol("_NSLog"); // has every class made
+        crate::messages::report(&all, pref);
+        return Ok(());
+    }
+
+    let mut guesses: BTreeMap<String, usize> = BTreeMap::new();
     let mut global_by_cat: BTreeMap<&'static str, HashMap<String, usize>> = BTreeMap::new();
 
     for target in &targets {
@@ -98,6 +130,7 @@ pub fn cmd_audit(args: &[String]) -> Result<(), String> {
                 }
             }
             let Ok(fix) = analyze_fixups(&img, slice) else { continue; };
+            abi_host::note_called(fix.stubs.iter().map(|s| s.symbol.as_str()));
             let mut syms: Vec<String> = Vec::new();
             let mut seen: HashSet<String> = HashSet::new();
             for b in &fix.binds {
@@ -145,6 +178,9 @@ pub fn cmd_audit(args: &[String]) -> Result<(), String> {
                     resolved_bundle += 1;
                 } else if abi_host::resolve_symbol(sym).is_some() {
                     resolved_sys += 1;
+                    if abi_host::is_guessed(sym) {
+                        *guesses.entry(sym.clone()).or_insert(0) += 1;
+                    }
                 } else {
                     unresolved_sys.push(sym.clone());
                     let cat = classify_symbol(sym);
@@ -174,6 +210,12 @@ pub fn cmd_audit(args: &[String]) -> Result<(), String> {
         }
     }
 
+    if !guesses.is_empty() {
+        println!("\n=== CONSTANTS KNOWN ONLY BY NAME: {} (each stands for its own name) ===", guesses.len());
+        for (sym, cnt) in guesses.iter().take(top_n) {
+            println!("  {cnt}x  {sym}");
+        }
+    }
     println!("\n=== TOP MISSING SYSTEM SYMBOLS BY CATEGORY (ACROSS ALL TARGETS) ===");
     for (cat, map) in &global_by_cat {
         let mut items: Vec<(&String, &usize)> = map.iter().collect();

@@ -1,10 +1,13 @@
 //! Unified macOS package format detector, extractor (`.dmg`, `.pkg`, `.zip`, `.tar.*`, `.app`,
 //! universal Mach-O), and Homebrew (`brew` / Cask & Formula) resolver for Obuntu's install-time AOT pipeline.
 
+pub mod apfs;
 pub mod archive;
 pub mod brew;
 pub mod compress;
+pub mod decmpfs;
 pub mod dmg;
+pub mod hfs;
 pub mod lzfse;
 pub mod pkg;
 
@@ -63,6 +66,14 @@ pub fn safe_join(root: &Path, member: &str) -> Result<PathBuf, String> {
 pub fn safe_write_entry(root: &Path, member: &str, mode: u32, body: &[u8]) -> Result<(), String> {
     use std::os::unix::fs::{symlink, PermissionsExt};
     let dest = safe_join(root, member)?;
+    // A link from the package must not lead a later file out of `root`.
+    let mut up = dest.parent();
+    while let Some(dir) = up.filter(|d| *d != root && d.starts_with(root)) {
+        if fs::symlink_metadata(dir).is_ok_and(|m| m.is_symlink()) {
+            return Err(format!("refusing to write through a link: {member}"));
+        }
+        up = dir.parent();
+    }
     match mode & 0o170000 {
         0o040000 => {
             fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
@@ -99,6 +110,17 @@ pub fn detect_format(path: &Path) -> PackageFormat {
     let Ok(mut f) = File::open(path) else {
         return PackageFormat::Unknown;
     };
+    // A disk image is known by its last 512 bytes. It starts with its first compressed piece, which
+    // looks like a compressed archive, so this comes first.
+    if f.seek(SeekFrom::End(-512)).is_ok() {
+        let mut tail = [0u8; 4];
+        if f.read_exact(&mut tail).is_ok() && &tail == b"koly" {
+            return PackageFormat::Dmg;
+        }
+    }
+    if f.rewind().is_err() {
+        return PackageFormat::Unknown;
+    }
     let mut head = [0u8; 512];
     let n = f.read(&mut head).unwrap_or(0);
     if n >= 4 {
@@ -126,13 +148,6 @@ pub fn detect_format(path: &Path) -> PackageFormat {
             || (n >= 263 && &head[257..262] == b"ustar")
         {
             return PackageFormat::Tar;
-        }
-    }
-    // Check UDIF `koly` trailer at EOF - 512
-    if f.seek(SeekFrom::End(-512)).is_ok() {
-        let mut tail = [0u8; 4];
-        if f.read_exact(&mut tail).is_ok() && &tail == b"koly" {
-            return PackageFormat::Dmg;
         }
     }
     // Fallback check for extension `.dmg` raw HFS+/APFS
@@ -234,6 +249,38 @@ mod tests {
     use super::*;
     use crate::brew::{parse_cask_json, parse_formula_json, sha256_bytes_hex};
     use crate::compress::{compress_zlib, decompress_zlib};
+
+    #[test]
+    fn a_disk_image_that_starts_like_an_archive_is_a_disk_image() {
+        let tmp = std::env::temp_dir().join(format!("obuntu-detect-test-{}", std::process::id()));
+        fs::create_dir_all(&tmp).unwrap();
+        for magic in [&b"BZh9"[..], &[0x1f, 0x8b, 8, 0], b"PK\x03\x04", &[0xfd, b'7', b'z', b'X', b'Z', 0]] {
+            let mut file = magic.to_vec();
+            file.resize(2048, 0);
+            let path = tmp.join("a");
+            fs::write(&path, &file).unwrap();
+            assert_ne!(detect_format(&path), PackageFormat::Dmg);
+            file[2048 - 512..][..4].copy_from_slice(b"koly");
+            fs::write(&path, &file).unwrap();
+            assert_eq!(detect_format(&path), PackageFormat::Dmg);
+        }
+        fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_written_through_a_link() {
+        let tmp = std::env::temp_dir().join(format!("obuntu-link-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let (root, outside) = (tmp.join("root"), tmp.join("outside"));
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        safe_write_entry(&root, "out", 0o120777, outside.to_str().unwrap().as_bytes()).unwrap();
+        assert!(safe_write_entry(&root, "out/file", 0o100644, b"x").is_err());
+        assert!(!outside.join("file").exists());
+        safe_write_entry(&root, "in/file", 0o100644, b"x").unwrap();
+        assert_eq!(fs::read(root.join("in/file")).unwrap(), b"x");
+        fs::remove_dir_all(&tmp).unwrap();
+    }
 
     #[test]
     fn zlib_compress_roundtrip_and_cpio_extract_work() {

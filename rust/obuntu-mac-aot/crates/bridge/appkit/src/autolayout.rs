@@ -17,7 +17,7 @@ use obuntu_abi_objc::runtime::{class_getMethodImplementation, object_getClass};
 use obuntu_abi_objc::selector::intern_sel;
 use obuntu_bridge_cg::{CGPoint, CGRect, CGSize};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::Mutex;
 
 /// `NSLayoutAttribute`.
@@ -59,10 +59,32 @@ static ACTIVE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 fn active() -> Vec<usize> {
     ACTIVE.lock().unwrap().clone()
 }
-static CHANGED: AtomicBool = AtomicBool::new(false);
+/// How often anything changed, and up to which of those each window was laid out: what one
+/// window has seen says nothing of the others.
+static CHANGES: AtomicU64 = AtomicU64::new(1);
+static SEEN: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+/// Every window is marked as one to be shown again, and none was looked at since.
+static MARKED: AtomicBool = AtomicBool::new(false);
+fn seen(win: usize) -> u64 {
+    SEEN.lock().unwrap().iter().find(|s| s.0 == win).map_or(0, |s| s.1)
+}
+fn has_seen(win: usize, n: u64) {
+    MARKED.store(false, SeqCst);
+    let mut all = SEEN.lock().unwrap();
+    match all.iter_mut().find(|s| s.0 == win) {
+        Some(s) => s.1 = n,
+        None => all.push((win, n)),
+    }
+    // A window's place may be another's later, which begins anew.
+    if all.len() > 64 {
+        let open = windows().lock().unwrap();
+        all.retain(|s| open.contains_key(&s.0));
+    }
+}
 /// Has every window laid out again before it is next shown.
 pub(crate) fn changed() {
-    if !CHANGED.swap(true, SeqCst) {
+    CHANGES.fetch_add(1, SeqCst);
+    if !MARKED.swap(true, SeqCst) {
         windows().lock().unwrap().values_mut().for_each(|w| w.dirty = true);
     }
 }
@@ -299,7 +321,7 @@ extern "C-unwind" fn co_visual(_: Id, _: Sel, format: Id, options: usize, metric
     match read {
         Some(all) => array(all),
         None => {
-            obuntu_abi_foundation::extras::raise("NSInvalidArgumentException", &format!("Unable to parse constraint format: {t}"));
+            obuntu_abi_foundation::extras::raise("NSInvalidArgumentException", &format!("Unable to parse constraint format: {t}; the views are {}", string(send(views, "description", &[])).unwrap_or_else(|| "nil".into())));
             NIL
         }
     }
@@ -1187,14 +1209,22 @@ pub(crate) fn lay_out_window(win: usize) {
     if BUSY.replace(true) {
         return;
     }
-    let place = windows().lock().unwrap().get(&win).map(|w| (w.content_view, w.frame_view, w.frame.size));
-    // The content has what the toolbar leaves of the window.
-    let above = crate::toolbar::above_content(win);
-    let place = place.map(|(c, f, s)| (c, f, CGSize { width: s.width, height: (s.height - above).max(0.0) }));
-    if let Some((content, frame_view, size)) = place.filter(|p| p.0 != 0) {
+    let has_content = windows().lock().unwrap().get(&win).is_some_and(|w| w.content_view != 0);
+    if has_content {
         // Laying out may change what is laid out; it settles in a few rounds or not at all.
         for _ in 0..4 {
-            CHANGED.store(false, SeqCst);
+            let above = crate::toolbar::above_content(win);
+            let Some((content, frame_view, size)) = windows()
+                .lock()
+                .unwrap()
+                .get(&win)
+                .filter(|w| w.content_view != 0)
+                .map(|w| (w.content_view, w.frame_view, CGSize { width: w.frame.size.width, height: (w.frame.size.height - above).max(0.0) }))
+            else {
+                break;
+            };
+            let now = CHANGES.load(SeqCst);
+            has_seen(win, now);
             update_constraints(frame_view);
             let frames = solve(content, Size::Window(size.width, size.height));
             if let Some(r) = frames.get(&content) {
@@ -1207,7 +1237,7 @@ pub(crate) fn lay_out_window(win: usize) {
             }
             apply(content, &frames);
             send_layout(frame_view);
-            if !CHANGED.load(SeqCst) {
+            if CHANGES.load(SeqCst) == now {
                 break;
             }
         }
@@ -1231,7 +1261,7 @@ pub(crate) fn before_showing(win: usize) {
     };
     let waits = !WAITING.lock().unwrap().is_empty() || !UPDATING.lock().unwrap().is_empty();
     // Each window is asked in turn, so one that was not changed is only looked at again.
-    if waits || in_use() && (resized || CHANGED.load(SeqCst)) {
+    if waits || in_use() && (resized || seen(win) < CHANGES.load(SeqCst)) {
         lay_out_window(win);
     }
 }
@@ -1253,6 +1283,28 @@ pub(crate) fn from_nib(archive: &crate::nib::NibArchive<'_>, known: &HashMap<usi
             if let Some(o) = archive.resolve_obj_field(i, key).filter(|o| archive.objects[*o].class_name.contains("LayoutGuide")) {
                 objects.insert(o, g(v, std::ptr::null()));
             }
+        }
+    }
+    // Newer files list them, the view's own among those that were added to it.
+    for (&i, &v) in known.iter().filter(|(_, v)| is_a(**v, "NSView")) {
+        let Some(list) = archive.resolve_obj_field(i, "NSViewLayoutGuides") else { continue };
+        for o in archive.resolve_array_objs(list) {
+            if archive.objects[o].class_name != "NSLayoutGuide" {
+                continue;
+            }
+            let g = match archive.resolve_string_field(o, "NSLayoutGuideIdentifier").as_deref() {
+                Some("NSViewSafeAreaLayoutGuide") => v_safe_guide(v, std::ptr::null()),
+                Some("NSViewLayoutMarginsGuide") => v_margins_guide(v, std::ptr::null()),
+                name => {
+                    let g = make(class("NSLayoutGuide"), Guide::default());
+                    if let Some(n) = name {
+                        gu_set_identifier(g, std::ptr::null(), text(n));
+                    }
+                    v_add_guide(v, std::ptr::null(), g);
+                    g
+                }
+            };
+            objects.insert(o, g);
         }
     }
     let objects = &objects;
@@ -1504,6 +1556,29 @@ mod tests {
         crate::init_appkit_classes();
         let win = crate::window::create_window("layout", w, h);
         (win, send(win, "contentView", &[]))
+    }
+
+    #[test]
+    fn a_change_reaches_every_window() {
+        let (one, a) = window(200, 100);
+        let (two, b) = window(200, 100);
+        let labels = [a, b].map(|c| {
+            let t = make_text_field("a", CGRect::default());
+            send(t, "setTranslatesAutoresizingMaskIntoConstraints:", &[0]);
+            view_add_subview(c, t);
+            tie(t, "leadingAnchor", c, "leadingAnchor", 0.0);
+            t
+        });
+        let show = || [one, two].iter().for_each(|w| before_showing(*w as usize));
+        show();
+        let before = labels.map(|l| frame(l)[2]);
+        labels.iter().for_each(|l| {
+            send(*l, "setStringValue:", &[text("a good deal longer") as usize]);
+        });
+        show();
+        let after = labels.map(|l| frame(l)[2]);
+        assert!(after[0] > before[0] && after[1] > before[1], "{before:?} {after:?}");
+        [one, two].iter().for_each(|w| drop(windows().lock().unwrap().remove(&(*w as usize))));
     }
 
     #[test]

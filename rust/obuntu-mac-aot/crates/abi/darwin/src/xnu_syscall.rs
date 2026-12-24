@@ -110,7 +110,6 @@ extern "C" {
     fn readlinkat(dirfd: c_int, path: *const c_char, buf: *mut c_char, bufsiz: usize) -> isize;
     fn munmap(addr: *mut c_void, len: usize) -> c_int;
     fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
-    fn madvise(addr: *mut c_void, len: usize, advice: c_int) -> c_int;
     fn gettimeofday(tv: *mut c_void, tz: *mut c_void) -> c_int;
     fn getrandom(buf: *mut c_void, len: usize, flags: u32) -> isize;
     fn clock_nanosleep(clockid: c_int, flags: c_int, req: *const [i64; 2], rem: *mut [i64; 2]) -> c_int;
@@ -119,7 +118,7 @@ extern "C" {
     #[cfg(target_arch = "x86_64")]
     fn prctl(option: c_int, a2: u64, a3: u64, a4: u64, a5: u64) -> c_int;
     #[cfg(target_arch = "x86_64")]
-    fn sigaction(signum: c_int, act: *const LinuxSigaction, oldact: *mut LinuxSigaction) -> c_int;
+    pub(crate) fn sigaction(signum: c_int, act: *const LinuxSigaction, oldact: *mut LinuxSigaction) -> c_int;
     fn syscall(num: i64, ...) -> i64;
 }
 
@@ -745,8 +744,7 @@ fn dispatch_bsd_syscall(nr: u32, a: &[u64; 6], arm_ctx: Option<&mut Arm64Context
         74 => check_i32(unsafe { mprotect(a[0] as *mut c_void, a[1] as usize, a[2] as c_int) }),
         // 75: madvise
         75 => {
-            let _ = unsafe { madvise(a[0] as *mut c_void, a[1] as usize, a[2] as c_int) };
-            (0, false)
+            check_i32(crate::libc_differs::madvise(a[0] as *mut c_void, a[1] as usize, a[2] as c_int))
         }
         // 92: fcntl / 406: fcntl_nocancel
         92 | 406 => check_i32(posix::darwin_fcntl(a[0] as c_int, a[1] as c_int, a[2] as isize)),
@@ -1042,12 +1040,12 @@ pub(crate) fn darwin_to_linux_open_flags(df: c_int) -> c_int {
 
 #[cfg(target_arch = "x86_64")]
 #[repr(C)]
-struct LinuxSigaction {
-    sa_handler: usize,
-    sa_mask: [u64; 16],
-    sa_flags: c_int,
-    _pad: c_int,
-    sa_restorer: usize,
+pub(crate) struct LinuxSigaction {
+    pub(crate) sa_handler: usize,
+    pub(crate) sa_mask: [u64; 16],
+    pub(crate) sa_flags: c_int,
+    pub(crate) _pad: c_int,
+    pub(crate) sa_restorer: usize,
 }
 
 #[cfg(target_arch = "x86_64")]

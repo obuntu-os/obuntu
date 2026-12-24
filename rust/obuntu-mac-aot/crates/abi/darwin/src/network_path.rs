@@ -422,6 +422,25 @@ fn route_change_socket() -> Option<c_int> {
     Some(fd)
 }
 
+/// Calls `f` after each change of the computer's networks, for as long as the program runs.
+pub fn each_change(f: fn()) {
+    extern "C" {
+        fn recv(fd: c_int, buf: *mut c_void, n: usize, flags: c_int) -> isize;
+    }
+    let Some(fd) = route_change_socket() else { return };
+    let mut buf = vec![0u8; 16384];
+    loop {
+        if unsafe { recv(fd, buf.as_mut_ptr().cast(), buf.len(), 0) } <= 0 {
+            // More at once than there was room for: it is looked at all the same.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        const QUIET: c_int = 200;
+        let mut p = crate::cf_fd::PollFd { fd, events: 1, revents: 0 };
+        while unsafe { crate::cf_fd::poll(&mut p, 1, QUIET) } > 0 && unsafe { recv(fd, buf.as_mut_ptr().cast(), buf.len(), 0) } > 0 {}
+        f();
+    }
+}
+
 /// Watches netlink until the monitor is cancelled or released, re-evaluating on changes.
 fn watch(mon: usize, stop: Arc<AtomicBool>) {
     #[repr(C)]

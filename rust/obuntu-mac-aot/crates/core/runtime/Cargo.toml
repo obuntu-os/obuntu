@@ -16,7 +16,12 @@ obuntu-bridge-appkit = { path = "../../bridge/appkit" }
 obuntu-bridge-audio = { path = "../../bridge/audio" }
 obuntu-bridge-media = { path = "../../bridge/media" }
 obuntu-bridge-cg = { path = "../../bridge/cg" }
+obuntu-bridge-desktop = { path = "../../bridge/desktop" }
 obuntu-bridge-gpu = { path = "../../bridge/gpu" }
+obuntu-bridge-hid = { path = "../../bridge/hid" }
+obuntu-bridge-coreimage = { path = "../../bridge/coreimage" }
+obuntu-bridge-nearby = { path = "../../bridge/nearby" }
+obuntu-bridge-print = { path = "../../bridge/print" }
 obuntu-bridge-security = { path = "../../bridge/security" }
 obuntu-bridge-swiftui = { path = "../../bridge/swiftui" }
 obuntu-bridge-wayland = { path = "../../bridge/wayland" }

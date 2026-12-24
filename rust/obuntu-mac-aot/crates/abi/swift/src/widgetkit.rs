@@ -44,7 +44,7 @@ crate::swift_entry!(obuntu_aot_widget_control_center, body_shared);
 extern "C" fn body_current(f: &mut SwiftFrame) {
     finish_with(f.async_ctx, &[crate::stdlib::empty_array_storage_ptr() as u64]);
 }
-crate::swift_entry!(obuntu_aot_widget_current_controls, body_current);
+crate::swift_async_entry!(obuntu_aot_widget_current_controls, body_current);
 // reloadAllControls(), reloadControls(ofKind:): every control in use, which is none
 extern "C" fn body_reload(_: &mut SwiftFrame) {}
 crate::swift_entry!(obuntu_aot_widget_reload_controls, body_reload);

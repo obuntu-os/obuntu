@@ -40,6 +40,24 @@ pub const FOUNDATION: [&str; 5] = ["10Foundation4DateV", "10Foundation3URLV", "1
 /// C structs written as arrays: their names, and as symbols have them.
 pub const GEOMETRY: [(&str, &str); 4] = [("CGPoint", "So7CGPointV"), ("CGSize", "So6CGSizeV"), ("CGVector", "So8CGVectorV"), ("CGRect", "So6CGRectV")];
 
+/// Whether `ty` is `Foundation.Decimal` / `NSDecimal` (either host-interned or app foreign metadata).
+pub fn is_decimal(ty: u64) -> bool {
+    if metadata::lookup_known_mangled_type("So9NSDecimala").is_some_and(|t| t as u64 == ty) {
+        return true;
+    }
+    if kind(ty) != metadata::KIND_STRUCT {
+        return false;
+    }
+    let desc = descriptor_of(ty);
+    if matches!(
+        crate::conformance::c_type_name(desc).as_deref(),
+        Some("Decimal" | "NSDecimal")
+    ) {
+        return true;
+    }
+    matches!(crate::rt::type_name(ty).as_str(), "Decimal" | "NSDecimal")
+}
+
 /// How many pairs of doubles such a struct is: a rectangle is two, each an array of its own.
 pub fn geometry(ty: u64) -> Option<u64> {
     if kind(ty) != metadata::KIND_STRUCT {
@@ -53,8 +71,34 @@ pub fn geometry(ty: u64) -> Option<u64> {
 const WIDE: [&str; 2] = ["s6Int128V", "s7UInt128V"];
 
 pub fn prim_type(n: usize) -> u64 {
-    static T: OnceLock<[u64; 14]> = OnceLock::new();
-    T.get_or_init(|| PRIMS.map(|(name, _)| known_type(name)))[n]
+    known_type(PRIMS[n].0)
+}
+
+pub fn is_array_desc(d: u64) -> bool {
+    let ext = crate::stdlib::external_stdlib().array_desc;
+    d == crate::stdlib::stdlib_types().t_array.desc as u64
+        || d == crate::array_ext::contiguous_array_desc() as u64
+        || (ext != 0 && d == ext)
+}
+pub fn is_set_desc(d: u64) -> bool {
+    let ext = crate::stdlib::external_stdlib().set_desc;
+    d == crate::stdlib::stdlib_types().t_set.desc as u64 || (ext != 0 && d == ext)
+}
+pub fn is_dict_desc(d: u64) -> bool {
+    let ext = crate::stdlib::external_stdlib().dict_desc;
+    d == crate::stdlib::stdlib_types().t_dict.desc as u64 || (ext != 0 && d == ext)
+}
+pub fn is_string_meta(m: u64) -> bool {
+    let ext = crate::stdlib::external_stdlib().string_meta;
+    m == crate::stdlib::stdlib_types().t_string.meta as u64 || (ext != 0 && m == ext)
+}
+pub fn is_int_meta(m: u64) -> bool {
+    let ext = crate::stdlib::external_stdlib().int_meta;
+    m == crate::stdlib::stdlib_types().t_int.meta as u64 || (ext != 0 && m == ext)
+}
+pub fn string_meta() -> u64 {
+    let ext = crate::stdlib::external_stdlib().string_meta;
+    if ext != 0 { ext } else { crate::stdlib::stdlib_types().t_string.meta as u64 }
 }
 
 /// Whether mangling abbreviates a second mention of the type (`S2b`) or refers back to it.
@@ -125,12 +169,18 @@ fn r(name: &str, flags: u32, table_at: usize) -> Req {
 /// A coding protocol: where each requirement is in its witness tables.
 pub struct Proto {
     pub descriptor: u64,
+    key: &'static str,
     prefix: &'static str,
     slots: HashMap<String, usize>,
     defaults: Vec<u64>,
 }
 
 impl Proto {
+    /// Returns the active protocol descriptor (the canonical `libswiftCore.dylib`
+    /// `*Mp` when adopted, otherwise the host fallback descriptor).
+    pub fn current_descriptor(&self) -> u64 {
+        metadata::lookup_known_protocol(self.key).map(|p| p as u64).unwrap_or(self.descriptor)
+    }
     pub fn slot(&self, name: &str) -> usize {
         *self.slots.get(name).unwrap_or_else(|| fatal(&format!("{} has no requirement {name}", self.prefix)))
     }
@@ -154,7 +204,7 @@ static SYMBOLS: Mutex<Symbols> = Mutex::new(Vec::new());
 /// Entry points standing in for requirements a conformance leaves out, by requirement name.
 type Defaults = fn(&str) -> usize;
 
-fn define(name: &'static str, prefix: &'static str, key: &str, reqs: Vec<Req>, assoc: &[&str], default: Defaults) -> Proto {
+fn define(name: &'static str, prefix: &'static str, key: &'static str, reqs: Vec<Req>, assoc: &[&str], default: Defaults) -> Proto {
     let list: Vec<(u32, usize)> = reqs.iter().map(|q| (q.flags, default(&q.name))).collect();
     let (proto, addrs) = metadata::alloc_protocol_with_requirements(name, &list, assoc);
     metadata::register_known_protocol(key, proto);
@@ -177,6 +227,7 @@ fn define(name: &'static str, prefix: &'static str, key: &str, reqs: Vec<Req>, a
     }
     Proto {
         descriptor: proto as u64,
+        key,
         prefix,
         slots: reqs.iter().enumerate().map(|(i, q)| (q.name.clone(), i + 1)).collect(),
         defaults: list.iter().map(|&(_, d)| d as u64).collect(),
@@ -230,13 +281,16 @@ once!(encoder, define("Encoder", "_$ss7EncoderP", "s7EncoderP", vec![
     r("20singleValueContainers06Singlec8EncodingD0_pyF", M, 1),
 ], &[], no_defaults));
 
-/// One requirement per type, then the generic one.
+/// One requirement per type (matching Swift 6.2 stdlib order: `Int128` after `Int64`,
+/// `UInt128` after `UInt64`), then the generic one.
 fn each(reqs: &mut Vec<Req>, name: impl Fn(&str) -> String, table_at: impl Fn(Option<Prim>) -> usize, generic: (&str, usize)) {
     for (t, p) in PRIMS {
         reqs.push(r(&name(t), M, table_at(Some(p))));
-    }
-    for t in WIDE {
-        reqs.push(r(&name(t), M, table_at(None)));
+        if t == "s5Int64V" {
+            reqs.push(r(&name(WIDE[0]), M, table_at(None)));
+        } else if t == "s6UInt64V" {
+            reqs.push(r(&name(WIDE[1]), M, table_at(None)));
+        }
     }
     reqs.push(r(generic.0, M, generic.1));
 }
@@ -270,8 +324,8 @@ pub const KEYED_DECODE_ANY_IF_PRESENT: &str = "15decodeIfPresent_6forKeyqd__Sgqd
 
 once!(keyed_decoding, {
     let mut q = vec![
-        r("_$s3Keys30KeyedDecodingContainerProtocolPTl", REQ_ASSOCIATED_TYPE, 0),
         r("_$ss30KeyedDecodingContainerProtocolP3KeyAB_s06CodingE0Tn", REQ_ASSOCIATED_CONFORMANCE, 0),
+        r("_$s3Keys30KeyedDecodingContainerProtocolPTl", REQ_ASSOCIATED_TYPE, 0),
         r(CODING_PATH, G, 1),
         r("7allKeysSay3KeyQzGvg", G, 1),
         r("8containsySb3KeyQzF", M, 2),
@@ -300,17 +354,19 @@ once!(unkeyed_encoding, {
     let mut q = vec![r(CODING_PATH, G, 1), r("5countSivg", G, 1), r("9encodeNilyyKF", M, 1)];
     each(&mut q, encode_name, after(words, 0), (ENCODE_ANY, 4));
     q.push(r(CONDITIONAL, M, 4));
-    q.push(r("06nestedC07keyedBys05KeyedbC0Vyqd__Gqd__m_ts9CodingKeyRd__lF", M, 4));
-    q.push(r("06nestedaC0sAA_pyF", M, 1));
-    q.push(r("12superEncoders0E0_pyF", M, 1));
     // `encode(contentsOf:)`: `(sequence, S, S: Sequence, (S.Element: Encodable,) Self, table)`.
     for (t, _) in PRIMS {
         q.push(r(&format!("6encode10contentsOfyqd___tKSTRd__{t}7ElementRtd__lF"), M, 4));
-    }
-    for t in WIDE {
-        q.push(r(&format!("6encode10contentsOfyqd___tKSTRd__{t}7ElementRtd__lF"), M, 4));
+        if t == "s5Int64V" {
+            q.push(r(&format!("6encode10contentsOfyqd___tKSTRd__{}7ElementRtd__lF", WIDE[0]), M, 4));
+        } else if t == "s6UInt64V" {
+            q.push(r(&format!("6encode10contentsOfyqd___tKSTRd__{}7ElementRtd__lF", WIDE[1]), M, 4));
+        }
     }
     q.push(r("6encode10contentsOfyqd___tKSTRd__SE7ElementRpd__lF", M, 5));
+    q.push(r("06nestedC07keyedBys05KeyedbC0Vyqd__Gqd__m_ts9CodingKeyRd__lF", M, 4));
+    q.push(r("06nestedaC0sAA_pyF", M, 1));
+    q.push(r("12superEncoders0E0_pyF", M, 1));
     define("UnkeyedEncodingContainer", "_$ss24UnkeyedEncodingContainerP", "s24UnkeyedEncodingContainerP", q, &[], super::encode::unkeyed_default)
 });
 
@@ -320,14 +376,14 @@ pub const KEYED_CONDITIONAL: &str = "17encodeConditional_6forKeyyqd___0H0QztKRld
 
 once!(keyed_encoding, {
     let mut q = vec![
-        r("_$s3Keys30KeyedEncodingContainerProtocolPTl", REQ_ASSOCIATED_TYPE, 0),
         r("_$ss30KeyedEncodingContainerProtocolP3KeyAB_s06CodingE0Tn", REQ_ASSOCIATED_CONFORMANCE, 0),
+        r("_$s3Keys30KeyedEncodingContainerProtocolPTl", REQ_ASSOCIATED_TYPE, 0),
         r(CODING_PATH, G, 1),
         r("9encodeNil6forKeyy0H0Qz_tKF", M, 2),
     ];
     each(&mut q, |t| keyed_encode_name(t, "_0G0QztKF"), after(words, 1), (KEYED_ENCODE_ANY, 5));
-    each(&mut q, |t| keyed_encode_if_present_name(t, "_0I0QztKF"), after(optional_words, 1), (KEYED_ENCODE_ANY_IF_PRESENT, 5));
     q.push(r(KEYED_CONDITIONAL, M, 5));
+    each(&mut q, |t| keyed_encode_if_present_name(t, "_0I0QztKF"), after(optional_words, 1), (KEYED_ENCODE_ANY_IF_PRESENT, 5));
     q.push(r("06nestedC07keyedBy6forKeys0abC0Vyqd__Gqd__m_0I0Qzts06CodingI0Rd__lF", M, 5));
     q.push(r("013nestedUnkeyedC06forKeys0fbC0_p0H0Qz_tF", M, 2));
     q.push(r("12superEncoders0F0_pyF", M, 1));
@@ -346,11 +402,8 @@ fn associate_key(p: &Proto, requirement: &str) {
 
 /// `any CodingKey`.
 pub fn any_coding_key() -> u64 {
-    static T: OnceLock<u64> = OnceLock::new();
-    *T.get_or_init(|| {
-        let p = [coding_key().descriptor as *const c_void];
-        metadata::swift_getExistentialTypeMetadata(1, std::ptr::null(), 1, p.as_ptr()) as u64
-    })
+    let p = [coding_key().current_descriptor() as *const c_void];
+    metadata::swift_getExistentialTypeMetadata(1, std::ptr::null(), 1, p.as_ptr()) as u64
 }
 
 /// Puts a copy of the value at `value`, of type `ty`, into the existential at `out`.

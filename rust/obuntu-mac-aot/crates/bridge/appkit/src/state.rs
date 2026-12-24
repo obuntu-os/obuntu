@@ -51,6 +51,9 @@ pub struct ViewState {
     pub font_size: f64,
     pub font_bold: bool,
     pub text_color: [f32; 4],
+    /// Where the ink and the background are from, if they are others in the dark.
+    pub text_from: usize,
+    pub bg_from: usize,
     pub bg_color: [f32; 4],
     pub border_color: [f32; 4],
     pub corner_radius: f64,
@@ -98,6 +101,8 @@ impl ViewState {
             font_size: 13.0,
             font_bold: false,
             text_color: [0.95, 0.96, 0.98, 1.0],
+            text_from: crate::color::USUAL_INK,
+            bg_from: 0,
             bg_color: bg,
             border_color: border,
             corner_radius: radius,
@@ -409,6 +414,7 @@ fn call_draw_rect(view: usize, ctx: &mut CGContext, w: f64, h: f64, flipped: boo
             return;
         }
     }
+    crate::opengl::before_draw(view as *mut c_void);
     let imp = obuntu_abi_objc::runtime::class_getMethodImplementation(cls, sel) as usize;
     if imp == 0 || imp == view_draw_rect_base as *const () as usize || !class_respondsToSelector(cls, sel) {
         return;
@@ -429,7 +435,9 @@ fn call_draw_rect(view: usize, ctx: &mut CGContext, w: f64, h: f64, flipped: boo
     let gfx = objc_msgSend(gfx_cls, intern_sel("graphicsContextWithCGContext:flipped:"), ctx as *mut CGContext as usize, flipped as usize, 0, 0);
     let prev = objc_msgSend(gfx_cls, intern_sel("currentContext"), 0, 0, 0, 0);
     objc_msgSend(gfx_cls, intern_sel("setCurrentContext:"), gfx as usize, 0, 0, 0);
-    obuntu_abi_darwin::guest_call::call_c_with_rect(imp, &[view as u64, sel as u64], rect);
+    if !crate::cell_objects::draws(view) {
+        obuntu_abi_darwin::guest_call::call_c_with_rect(imp, &[view as u64, sel as u64], rect);
+    }
     objc_msgSend(gfx_cls, intern_sel("setCurrentContext:"), prev as usize, 0, 0, 0);
     ctx.restore_gstate();
 }
@@ -441,6 +449,13 @@ pub(crate) fn class_named(name: &str) -> *mut c_void {
 
 /// Renders one view. `parent` is the superview's (height, flipped); `None` for the root.
 fn render_view(view_ptr: usize, ctx: &mut CGContext, parent: Option<(f64, bool)>) {
+    let look = crate::appearance::of(view_ptr);
+    crate::appearance::drawing(look, || {
+        crate::appearance::refresh(view_ptr);
+        render_as_it_is(view_ptr, ctx, parent)
+    })
+}
+fn render_as_it_is(view_ptr: usize, ctx: &mut CGContext, parent: Option<(f64, bool)>) {
     let view = {
         let Ok(st) = store().lock() else { return; };
         st.views.get(&view_ptr).cloned()
@@ -461,7 +476,7 @@ fn render_view(view_ptr: usize, ctx: &mut CGContext, parent: Option<(f64, bool)>
     render_solid(view_ptr, &v, ctx, parent);
 }
 /// What a view draws, or else the views in it.
-fn draw_inside(view_ptr: usize, v: &ViewState, ctx: &mut CGContext, views: bool) {
+fn draw_inside(view_ptr: usize, v: &ViewState, ctx: &mut CGContext, views: bool, asked: bool) {
     let (w, h) = (v.frame.size.width, v.frame.size.height);
     let local = CGRect::new(0.0, 0.0, w, h);
     ctx.save_gstate();
@@ -476,7 +491,15 @@ fn draw_inside(view_ptr: usize, v: &ViewState, ctx: &mut CGContext, views: bool)
             }
         }
 
-        call_draw_rect(view_ptr, ctx, w, h, flipped, v.bounds);
+        // One that shows what its own renderer made still has that, and is only to draw when it
+        // was asked to. Asked every time, it would answer each frame it shows with another.
+        let own = obuntu_bridge_cg::frames::last(view_ptr);
+        if asked || own.is_none() && (v.objc_layer == 0 || obuntu_bridge_cg::frames::last(v.objc_layer).is_none()) {
+            call_draw_rect(view_ptr, ctx, w, h, flipped, v.bounds);
+        }
+        if let Some(p) = obuntu_bridge_cg::frames::last(view_ptr).or(own) {
+            ctx.draw_image(local, &p);
+        }
         return ctx.restore_gstate();
     }
     if v.clips_to_bounds {
@@ -496,7 +519,16 @@ fn draw_inside(view_ptr: usize, v: &ViewState, ctx: &mut CGContext, views: bool)
     }
     ctx.restore_gstate();
 }
+/// Has a view that fills its own layer do that, when it was asked to be drawn again; whether it was.
+fn fill_layer(view: usize, v: &ViewState) -> bool {
+    let asked = store().lock().is_ok_and(|mut s| s.views.get_mut(&view).is_some_and(|v| std::mem::replace(&mut v.needs_display, false)));
+    if asked && v.objc_layer != 0 && v.wants_layer && class_respondsToSelector(object_getClass(view as *const c_void), intern_sel("displayLayer:")) {
+        objc_msgSend(view as *mut c_void, intern_sel("displayLayer:"), v.objc_layer, 0, 0, 0);
+    }
+    asked
+}
 fn render_solid(view_ptr: usize, v: &ViewState, ctx: &mut CGContext, parent: Option<(f64, bool)>) {
+    let asked = fill_layer(view_ptr, v);
     let (w, h) = (v.frame.size.width, v.frame.size.height);
     // Cocoa frames are in the superview's coordinates: measured from its bottom edge unless
     // the superview is flipped.
@@ -517,13 +549,48 @@ fn render_solid(view_ptr: usize, v: &ViewState, ctx: &mut CGContext, parent: Opt
         // One an app made itself keeps the scale it was given.
         obuntu_bridge_cg::fit_view_layer(layer, v.frame, b, if v.wants_layer { ctx.scale() } else { 1.0 });
         let down = view_is_flipped(view_ptr);
-        obuntu_bridge_cg::ca_show::paint_view_layer(layer, ctx, v.frame.size, down, &mut |ctx, views| draw_inside(view_ptr, v, ctx, views));
+        obuntu_bridge_cg::ca_show::paint_view_layer(layer, ctx, v.frame.size, down, &mut |ctx, views| draw_inside(view_ptr, v, ctx, views, asked));
     } else {
         if let Some(ref layer) = v.layer {
             layer.composite(ctx);
         }
-        draw_inside(view_ptr, v, ctx, false);
-        draw_inside(view_ptr, v, ctx, true);
+        draw_inside(view_ptr, v, ctx, false, asked);
+        draw_inside(view_ptr, v, ctx, true, asked);
     }
     ctx.restore_gstate();
+}
+
+#[cfg(test)]
+mod own_picture_tests {
+    use super::*;
+    use obuntu_abi_foundation::support::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static DRAWN: AtomicUsize = AtomicUsize::new(0);
+    extern "C-unwind" fn draw(_: Id, _: Sel, _: CGRect) {
+        DRAWN.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_view_with_a_renderer_of_its_own_draws_when_asked_only() {
+        crate::init_appkit_classes();
+        let _l = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        let kind = define::<u8>("ObuntuTestOwnRenderer", "NSView");
+        methods(kind, &[("drawRect:", draw as P)]);
+        let v = obuntu_abi_objc::runtime::class_createInstance(kind as _, 0) as Id;
+        store().lock().unwrap().views.insert(v as usize, ViewState::new(ViewKind::Plain, CGRect::new(0.0, 0.0, 20.0, 10.0)));
+        let mut c = CGContext::new(20, 10);
+        let mut drawn = || {
+            let before = DRAWN.load(Ordering::SeqCst);
+            render_view(v as usize, &mut c, None);
+            DRAWN.load(Ordering::SeqCst) - before
+        };
+        assert_eq!((drawn(), drawn()), (1, 1), "one that draws itself does so each time");
+        obuntu_bridge_cg::frames::keep(v as usize, std::sync::Arc::new(obuntu_bridge_cg::CGImage { width: 20, height: 10, rgba: vec![255; 800] }));
+        assert_eq!(drawn(), 0);
+        send(v, "setNeedsDisplay:", &[1]);
+        assert_eq!((drawn(), drawn()), (1, 0));
+        send(v, "display", &[]);
+        assert_eq!(drawn(), 1);
+    }
 }

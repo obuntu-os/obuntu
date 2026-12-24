@@ -13,7 +13,6 @@ use crate::vk_exec::{
 };
 use obuntu_abi_foundation::strings::nsstring_from_str;
 use obuntu_abi_objc::blocks::block_copy;
-use obuntu_abi_objc::dispatch::msg_rect_arg;
 use obuntu_abi_objc::runtime::{
     class_addMethod, objc_alloc_init, objc_getClass, objc_msgSend, ObjcClass,
 };
@@ -89,7 +88,7 @@ extern "C" fn mtl_get_label(obj: *mut c_void, _: *const c_char, _: usize, _: usi
     if s.is_empty() {
         std::ptr::null_mut()
     } else {
-        nsstring_from_str(&s)
+        crate::objc_own::lent(nsstring_from_str(&s))
     }
 }
 
@@ -100,6 +99,12 @@ extern "C" fn mtl_set_label(obj: *mut c_void, _: *const c_char, lbl: usize, _: u
 }
 
 // ---- CommandBuffer ----
+
+/// An encoder is not the caller's to release, and has its command buffer stay until it is.
+fn lend_encoder(enc: *mut c_void, command: *mut c_void) -> *mut c_void {
+    metal_store().lock().unwrap().keep(enc as usize, "command", command as usize);
+    crate::objc_own::lent(enc)
+}
 
 extern "C" fn cmd_render_encoder(obj: *mut c_void, _: *const c_char, desc_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"ObuntuMTLRenderCommandEncoder\0".as_ptr() as *const c_char);
@@ -207,6 +212,7 @@ extern "C" fn cmd_render_encoder(obj: *mut c_void, _: *const c_char, desc_ptr: u
             scissor: [0, 0, w, h],
             cull_mode: 0,
             front_face: 1, // CW default in Metal
+            raster: Default::default(),
             blend_color: [0.0; 4],
             depth_bias: [0.0; 3],
             stencil_ref: [0; 2],
@@ -215,7 +221,8 @@ extern "C" fn cmd_render_encoder(obj: *mut c_void, _: *const c_char, desc_ptr: u
             label: String::new(),
         },
     );
-    enc
+    drop(st);
+    lend_encoder(enc, obj)
 }
 
 extern "C" fn cmd_blit_encoder(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -230,7 +237,7 @@ extern "C" fn cmd_blit_encoder(obj: *mut c_void, _: *const c_char, _: usize, _: 
             label: String::new(),
         },
     );
-    enc
+    lend_encoder(enc, obj)
 }
 
 extern "C" fn cmd_compute_encoder(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -247,19 +254,14 @@ extern "C" fn cmd_compute_encoder(obj: *mut c_void, _: *const c_char, _: usize, 
             label: String::new(),
         },
     );
-    enc
+    lend_encoder(enc, obj)
 }
 
 extern "C" fn cmd_present_drawable(obj: *mut c_void, _: *const c_char, drawable: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if drawable != 0 {
-        metal_store()
-            .lock()
-            .unwrap()
-            .command_buffers
-            .entry(obj as usize)
-            .or_default()
-            .present_drawables
-            .push(drawable);
+        let mut st = metal_store().lock().unwrap();
+        st.uses(obj as usize, drawable);
+        st.command_buffers.entry(obj as usize).or_default().present_drawables.push(drawable);
     }
     std::ptr::null_mut()
 }
@@ -279,12 +281,7 @@ extern "C" fn cmd_commit(obj: *mut c_void, _: *const c_char, _: usize, _: usize,
 }
 
 extern "C" fn cmd_wait_completed(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let mut st = metal_store().lock().unwrap();
-    if let Some(cb) = st.command_buffers.get_mut(&(obj as usize)) {
-        if cb.status < 4 {
-            cb.status = 4;
-        }
-    }
+    wait_for_command_buffer(obj as usize);
     std::ptr::null_mut()
 }
 
@@ -328,21 +325,21 @@ extern "C" fn cmd_status(obj: *mut c_void, _: *const c_char, _: usize, _: usize,
         .unwrap_or(4) as *mut c_void
 }
 
-extern "C" fn cmd_encode_signal_event(obj: *mut c_void, _: *const c_char, ev: usize, val: usize, _: usize, _: usize) -> *mut c_void {
-    if ev >= 0x1000 {
-        metal_store()
-            .lock()
-            .unwrap()
-            .command_buffers
-            .entry(obj as usize)
-            .or_default()
-            .signal_events
-            .push((ev, val as u64));
+fn add_step(cmd: *mut c_void, event: usize, step: EventStep) {
+    if event >= 0x1000 {
+        let mut st = metal_store().lock().unwrap();
+        st.uses(cmd as usize, event);
+        let cb = st.command_buffers.entry(cmd as usize).or_default();
+        cb.steps.push_back((cb.passes.len(), step));
     }
+}
+extern "C" fn cmd_encode_signal_event(obj: *mut c_void, _: *const c_char, ev: usize, val: usize, _: usize, _: usize) -> *mut c_void {
+    add_step(obj, ev, EventStep::Signal(ev, val as u64));
     std::ptr::null_mut()
 }
 
-extern "C" fn cmd_encode_wait_event(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C" fn cmd_encode_wait_event(obj: *mut c_void, _: *const c_char, ev: usize, val: usize, _: usize, _: usize) -> *mut c_void {
+    add_step(obj, ev, EventStep::Wait(ev, val as u64));
     std::ptr::null_mut()
 }
 
@@ -359,7 +356,9 @@ extern "C" fn cmd_queue(obj: *mut c_void, _: *const c_char, _: usize, _: usize, 
 // ---- RenderCommandEncoder ----
 
 extern "C" fn renc_set_pipeline(obj: *mut c_void, _: *const c_char, pso: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)) {
+    let mut st = metal_store().lock().unwrap();
+    st.uses(obj as usize, pso);
+    if let Some(enc) = st.render_encoders.get_mut(&(obj as usize)) {
         enc.pipeline_obj = pso;
     }
     std::ptr::null_mut()
@@ -374,57 +373,11 @@ extern "C" fn renc_set_dss(obj: *mut c_void, _: *const c_char, dss: usize, _: us
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_viewport(
-    obj: *mut c_void,
-    _: *const c_char,
-    a0: usize,
-    _: usize,
-    _: usize,
-    _: usize,
-    vp_stack: MtlViewport,
-) -> *mut c_void {
-    let mut st = metal_store().lock().unwrap();
-    if let Some(enc) = st.render_encoders.get_mut(&(obj as usize)) {
-        // On x86_64 SysV ABI, 48-byte MTLViewport is passed on the stack ([rsp+8..+56]).
-        if vp_stack.ox.is_finite()
-            && vp_stack.oy.is_finite()
-            && vp_stack.w.is_finite()
-            && vp_stack.h.is_finite()
-            && vp_stack.znear.is_finite()
-            && vp_stack.zfar.is_finite()
-            && vp_stack.ox.abs() <= 16384.0
-            && vp_stack.oy.abs() <= 16384.0
-            && vp_stack.w >= 1.0
-            && vp_stack.w <= 16384.0
-            && vp_stack.h >= 1.0
-            && vp_stack.h <= 16384.0
-        {
-            let znear = (vp_stack.znear as f32).clamp(0.0, 1.0);
-            let zfar = if vp_stack.zfar == 0.0 { 1.0 } else { (vp_stack.zfar as f32).clamp(0.0, 1.0) };
-            enc.viewport = [vp_stack.ox as f32, vp_stack.oy as f32, vp_stack.w as f32, vp_stack.h as f32, znear, zfar];
-            return std::ptr::null_mut();
-        }
-        // Fallback for ARM64 / pointer-based test callers.
-        if a0 >= 0x10000 {
-            let v = unsafe { *(a0 as *const [f64; 6]) };
-            if v.iter().all(|x| x.is_finite())
-                && v[0].abs() <= 16384.0
-                && v[1].abs() <= 16384.0
-                && v[2] >= 1.0
-                && v[2] <= 16384.0
-                && v[3] >= 1.0
-                && v[3] <= 16384.0
-            {
-                let znear = (v[4] as f32).clamp(0.0, 1.0);
-                let zfar = if v[5] == 0.0 { 1.0 } else { (v[5] as f32).clamp(0.0, 1.0) };
-                enc.viewport = [v[0] as f32, v[1] as f32, v[2] as f32, v[3] as f32, znear, zfar];
-                return std::ptr::null_mut();
-            }
-        }
-        let r = msg_rect_arg();
-        if r[2] >= 1.0 && r[2] <= 16384.0 && r[3] >= 1.0 && r[3] <= 16384.0 && r.iter().all(|x| x.is_finite()) {
-            enc.viewport = [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32, 0.0, 1.0];
-        }
+extern "C" fn renc_set_viewport(obj: *mut c_void, _: *const c_char, v: MtlViewport) -> *mut c_void {
+    let fine = [v.ox, v.oy, v.w, v.h, v.znear, v.zfar].iter().all(|x| x.is_finite() && x.abs() <= 16384.0) && v.w >= 1.0 && v.h >= 1.0;
+    if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)).filter(|_| fine) {
+        let far = if v.zfar == 0.0 { 1.0 } else { (v.zfar as f32).clamp(0.0, 1.0) };
+        enc.viewport = [v.ox as f32, v.oy as f32, v.w as f32, v.h as f32, (v.znear as f32).clamp(0.0, 1.0), far];
     }
     std::ptr::null_mut()
 }
@@ -432,54 +385,15 @@ extern "C" fn renc_set_viewport(
 extern "C" fn renc_set_viewports(obj: *mut c_void, _: *const c_char, ptr: usize, count: usize, _: usize, _: usize) -> *mut c_void {
     if ptr >= 0x10000 && count > 0 {
         let vp = unsafe { *(ptr as *const MtlViewport) };
-        renc_set_viewport(obj, std::ptr::null(), 0, 0, 0, 0, vp);
+        renc_set_viewport(obj, std::ptr::null(), vp);
     }
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_scissor(
-    obj: *mut c_void,
-    _: *const c_char,
-    a0: usize,
-    a1: usize,
-    a2: usize,
-    a3: usize,
-    sr_stack: MtlScissorRect,
-) -> *mut c_void {
-    let mut st = metal_store().lock().unwrap();
-    if let Some(enc) = st.render_encoders.get_mut(&(obj as usize)) {
-        // On x86_64 SysV ABI, 32-byte MTLScissorRect is passed on the stack ([rsp+8..+40]).
-        if sr_stack.x < enc.width as usize
-            && sr_stack.y < enc.height as usize
-            && sr_stack.w > 0
-            && sr_stack.w <= 16384
-            && sr_stack.h > 0
-            && sr_stack.h <= 16384
-        {
-            enc.scissor = [sr_stack.x as u32, sr_stack.y as u32, sr_stack.w as u32, sr_stack.h as u32];
-            return std::ptr::null_mut();
-        }
-        // Fallback for ARM64 pointer-in-a0 or register-based unit tests.
-        let (x, y, w, h) = if a0 >= 0x10000 {
-            let raw = unsafe { *(a0 as *const [usize; 4]) };
-            if raw[0] < enc.width as usize
-                && raw[1] < enc.height as usize
-                && raw[2] > 0
-                && raw[2] <= 16384
-                && raw[3] > 0
-                && raw[3] <= 16384
-            {
-                (raw[0] as u32, raw[1] as u32, raw[2] as u32, raw[3] as u32)
-            } else {
-                return std::ptr::null_mut();
-            }
-        } else if a0 < enc.width as usize && a1 < enc.height as usize && a2 > 0 && a2 <= 16384 && a3 > 0 && a3 <= 16384 {
-            (a0 as u32, a1 as u32, a2 as u32, a3 as u32)
-        } else {
-            return std::ptr::null_mut();
-        };
-        if w > 0 && h > 0 {
-            enc.scissor = [x, y, w, h];
+extern "C" fn renc_set_scissor(obj: *mut c_void, _: *const c_char, r: MtlScissorRect) -> *mut c_void {
+    if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)) {
+        if r.x < enc.width as usize && r.y < enc.height as usize && (1..=16384).contains(&r.w) && (1..=16384).contains(&r.h) {
+            enc.scissor = [r.x as u32, r.y as u32, r.w as u32, r.h as u32];
         }
     }
     std::ptr::null_mut()
@@ -488,7 +402,7 @@ extern "C" fn renc_set_scissor(
 extern "C" fn renc_set_scissors(obj: *mut c_void, _: *const c_char, ptr: usize, count: usize, _: usize, _: usize) -> *mut c_void {
     if ptr >= 0x10000 && count > 0 {
         let sr = unsafe { *(ptr as *const MtlScissorRect) };
-        renc_set_scissor(obj, std::ptr::null(), 0, 0, 0, 0, sr);
+        renc_set_scissor(obj, std::ptr::null(), sr);
     }
     std::ptr::null_mut()
 }
@@ -496,6 +410,20 @@ extern "C" fn renc_set_scissors(obj: *mut c_void, _: *const c_char, ptr: usize, 
 extern "C" fn renc_set_cull(obj: *mut c_void, _: *const c_char, mode: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)) {
         enc.cull_mode = mtl_cull_and_front(mode as u32, 0).0;
+    }
+    std::ptr::null_mut()
+}
+
+extern "C" fn renc_set_fill(obj: *mut c_void, _: *const c_char, mode: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)) {
+        enc.raster.lines = mode == 1;
+    }
+    std::ptr::null_mut()
+}
+
+extern "C" fn renc_set_clip(obj: *mut c_void, _: *const c_char, mode: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)) {
+        enc.raster.clamps = mode == 1;
     }
     std::ptr::null_mut()
 }
@@ -540,6 +468,7 @@ extern "C" fn renc_set_vs_buf(obj: *mut c_void, _: *const c_char, buf: usize, of
     if idx >= MAX_STAGE_BUFFERS { return std::ptr::null_mut(); }
     let mut st = metal_store().lock().unwrap();
     let bind = make_buffer_bind(&st, buf, off);
+    st.uses(obj as usize, buf);
     if let Some(enc) = st.render_encoders.get_mut(&(obj as usize)) {
         enc.vs.buffers[idx] = bind;
     }
@@ -592,6 +521,7 @@ extern "C" fn renc_set_fs_buf(obj: *mut c_void, _: *const c_char, buf: usize, of
     if idx >= MAX_STAGE_BUFFERS { return std::ptr::null_mut(); }
     let mut st = metal_store().lock().unwrap();
     let bind = make_buffer_bind(&st, buf, off);
+    st.uses(obj as usize, buf);
     if let Some(enc) = st.render_encoders.get_mut(&(obj as usize)) {
         enc.fs.buffers[idx] = bind;
     }
@@ -648,6 +578,7 @@ extern "C" fn renc_set_vs_bufs_range(obj: *mut c_void, _: *const c_char, bufs: u
         let b = unsafe { *((bufs as *const usize).add(i)) };
         let o = if offs >= 0x1000 { unsafe { *((offs as *const usize).add(i)) } } else { 0 };
         binds.push((loc + i, make_buffer_bind(&st, b, o)));
+        st.uses(obj as usize, b);
     }
     if let Some(enc) = st.render_encoders.get_mut(&(obj as usize)) {
         for (slot, bind) in binds {
@@ -667,6 +598,7 @@ extern "C" fn renc_set_fs_bufs_range(obj: *mut c_void, _: *const c_char, bufs: u
         let b = unsafe { *((bufs as *const usize).add(i)) };
         let o = if offs >= 0x1000 { unsafe { *((offs as *const usize).add(i)) } } else { 0 };
         binds.push((loc + i, make_buffer_bind(&st, b, o)));
+        st.uses(obj as usize, b);
     }
     if let Some(enc) = st.render_encoders.get_mut(&(obj as usize)) {
         for (slot, bind) in binds {
@@ -765,9 +697,10 @@ fn record_draw_call(enc_obj: usize, prim: u32, kind: DrawKind) {
         ),
         _ => return,
     };
+    let raster = st.render_encoders.get(&enc_obj).map(|e| e.raster).unwrap_or_default();
     let vk_topo = mtl_prim_to_vk(prim);
     let (vk_pipe, vbinds) = match st.render_pipelines.get_mut(&pso_obj) {
-        Some(pso) => (pso.pipeline_for_pass(vk_topo, &color_fmts, depth_fmt, samples), pso.vertex_bindings.clone()),
+        Some(pso) => (pso.pipeline_for_pass(vk_topo, &color_fmts, depth_fmt, samples, raster), pso.vertex_bindings.clone()),
         None => (0, Vec::new()),
     };
     if let Some(enc) = st.render_encoders.get_mut(&enc_obj) {
@@ -862,6 +795,7 @@ fn record_indexed_inner(
         .get(&ibuf)
         .map(|b| (b.vk_buffer(), b.length))
         .unwrap_or((0, 0));
+    metal_store().lock().unwrap().uses(obj as usize, ibuf);
     let safe_off = if ibuf_off < buf_len { ibuf_off as u64 } else { 0 };
     let safe_inst = inst_count as u32;
     let safe_bv = if (-10_000_000..=10_000_000).contains(&base_vertex) { base_vertex as i32 } else { 0 };
@@ -935,6 +869,7 @@ fn trace_indirect(buf: usize, offset: usize, words: usize) {
 extern "C" fn renc_draw_indirect(obj: *mut c_void, _: *const c_char, prim: usize, buf: usize, offset: usize, _: usize) -> *mut c_void {
     let arguments = metal_store().lock().unwrap().buffers.get(&buf).map(|b| b.vk_buffer()).unwrap_or(0);
     trace_indirect(buf, offset, 4);
+    metal_store().lock().unwrap().uses(obj as usize, buf);
     if arguments != 0 {
         record_draw_call(obj as usize, prim as u32, DrawKind::Indirect { arguments, offset: offset as u64 });
     }
@@ -958,6 +893,7 @@ extern "C" fn renc_draw_indexed_indirect(
         (vk(index_buf), vk(buf))
     };
     trace_indirect(buf, offset, 5);
+    [index_buf, buf].into_iter().for_each(|b| metal_store().lock().unwrap().uses(obj as usize, b));
     if index_buffer != 0 && arguments != 0 {
         let kind = DrawKind::IndexedIndirect {
             index_buffer,
@@ -993,7 +929,10 @@ extern "C" fn renc_end_encoding(obj: *mut c_void, _: *const c_char, _: usize, _:
                 .passes
                 .push(RecordedPass::Render(pass));
         }
+        st.pass_on_uses(obj as usize, cmd_obj);
     }
+    drop(st);
+    crate::objc_own::let_go();
     std::ptr::null_mut()
 }
 
@@ -1018,6 +957,7 @@ extern "C" fn benc_copy_buf_to_buf(
     } else {
         0
     };
+    [src, dst].into_iter().for_each(|b| st.uses(obj as usize, b));
     if let Some(enc) = st.blit_encoders.get_mut(&(obj as usize)) {
         enc.ops.push(BlitOp::CopyBufToBuf {
             src_buf_obj: src,
@@ -1034,7 +974,9 @@ extern "C" fn benc_copy_tex_to_tex_simple(obj: *mut c_void, _: *const c_char, sr
     if std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some() {
         eprintln!("[metal-blit] copyFromTexture:toTexture: src=0x{:x} dst=0x{:x}", src, dst);
     }
-    if let Some(enc) = metal_store().lock().unwrap().blit_encoders.get_mut(&(obj as usize)) {
+    let mut st = metal_store().lock().unwrap();
+    [src, dst].into_iter().for_each(|t| st.uses(obj as usize, t));
+    if let Some(enc) = st.blit_encoders.get_mut(&(obj as usize)) {
         enc.ops.push(BlitOp::CopyTexToTex {
             src_tex_obj: src,
             src_x: 0,
@@ -1057,7 +999,9 @@ extern "C" fn benc_copy_tex_to_tex_sl(obj: *mut c_void, _: *const c_char, src: u
     if std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some() {
         eprintln!("[metal-blit] copyFromTexture:slice:level:toTexture: src=0x{:x} dst=0x{:x}", src, dst);
     }
-    if let Some(enc) = metal_store().lock().unwrap().blit_encoders.get_mut(&(obj as usize)) {
+    let mut st = metal_store().lock().unwrap();
+    [src, dst].into_iter().for_each(|t| st.uses(obj as usize, t));
+    if let Some(enc) = st.blit_encoders.get_mut(&(obj as usize)) {
         enc.ops.push(BlitOp::CopyTexToTex {
             src_tex_obj: src,
             src_x: 0,
@@ -1082,21 +1026,16 @@ extern "C" fn benc_copy_tex_to_tex_9(
     src: usize,
     src_slice: usize,
     src_level: usize,
-    a3: usize,
     src_origin: MtlOrigin,
     src_size: MtlSize,
+    dst: usize,
     dst_slice: usize,
     dst_level: usize,
     dst_origin: MtlOrigin,
 ) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
-    let dst_opt = if st.textures.contains_key(&a3) {
-        Some(a3)
-    } else if st.textures.contains_key(&src_slice) {
-        Some(src_slice)
-    } else {
-        None
-    };
+    let dst_opt = Some(dst).filter(|d| st.textures.contains_key(d));
+    [src, dst].into_iter().for_each(|t| st.uses(obj as usize, t));
     let (sx, sy, sw, sh, dx, dy, ds, dl) = if src_size.width > 0
         && src_size.width <= 16384
         && src_size.height > 0
@@ -1157,36 +1096,22 @@ extern "C" fn benc_copy_buf_to_tex(
     src_buf: usize,
     src_off: usize,
     src_bpr: usize,
-    src_bpi_or_dst: usize,
+    src_bpi: usize,
     src_size: MtlSize,
-    dst_tex_stack: usize,
+    dst_tex: usize,
     dst_slice: usize,
     dst_level: usize,
     dst_origin: MtlOrigin,
 ) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
-    // Real x86_64 SysV ABI: dst_tex is on stack at [rsp+32]; fallback to 4-arg test shorthand in a3.
-    let (dst_tex, bpi, dx, dy, w, h, mip, slice) = if st.textures.contains_key(&dst_tex_stack) {
-        let valid_sz = src_size.width > 0
-            && src_size.width <= 16384
-            && src_size.height > 0
-            && src_size.height <= 16384;
-        let valid_orig = dst_origin.x < 16384 && dst_origin.y < 16384;
-        (
-            dst_tex_stack,
-            src_bpi_or_dst as u32,
-            if valid_orig { dst_origin.x as u32 } else { 0 },
-            if valid_orig { dst_origin.y as u32 } else { 0 },
-            if valid_sz { src_size.width as u32 } else { 0 },
-            if valid_sz { src_size.height as u32 } else { 0 },
-            if dst_level < 32 { dst_level as u32 } else { 0 },
-            if dst_slice < 2048 { dst_slice as u32 } else { 0 },
-        )
-    } else if st.textures.contains_key(&src_bpi_or_dst) {
-        (src_bpi_or_dst, 0, 0, 0, 0, 0, 0, 0)
-    } else {
-        (0, 0, 0, 0, 0, 0, 0, 0)
-    };
+    let (w, h, dx, dy) = (src_size.width as u32, src_size.height as u32, dst_origin.x as u32, dst_origin.y as u32);
+    let (mip, slice) = (dst_level as u32, dst_slice as u32);
+    let bpi = src_bpi as u32;
+    let fits = |n: usize| (1..=16384).contains(&n);
+    if !st.textures.contains_key(&dst_tex) || !fits(src_size.width) || !fits(src_size.height) {
+        return std::ptr::null_mut();
+    }
+    [src_buf, dst_tex].into_iter().for_each(|o| st.uses(obj as usize, o));
     if std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some() {
         static LOG_N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         if LOG_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16 {
@@ -1197,22 +1122,20 @@ extern "C" fn benc_copy_buf_to_tex(
             );
         }
     }
-    if dst_tex != 0 {
-        if let Some(enc) = st.blit_encoders.get_mut(&(obj as usize)) {
-            enc.ops.push(BlitOp::CopyBufToTex {
-                src_buf_obj: src_buf,
-                src_off: src_off as u64,
-                src_bpr: src_bpr as u32,
-                src_bpi: bpi,
-                dst_tex_obj: dst_tex,
-                dst_x: dx,
-                dst_y: dy,
-                w,
-                h,
-                dst_mip: mip,
-                dst_slice: slice,
-            });
-        }
+    if let Some(enc) = st.blit_encoders.get_mut(&(obj as usize)) {
+        enc.ops.push(BlitOp::CopyBufToTex {
+            src_buf_obj: src_buf,
+            src_off: src_off as u64,
+            src_bpr: src_bpr as u32,
+            src_bpi: bpi,
+            dst_tex_obj: dst_tex,
+            dst_x: dx,
+            dst_y: dy,
+            w,
+            h,
+            dst_mip: mip,
+            dst_slice: slice,
+        });
     }
     std::ptr::null_mut()
 }
@@ -1223,15 +1146,16 @@ extern "C" fn benc_copy_tex_to_buf(
     src_tex: usize,
     src_slice: usize,
     src_level: usize,
-    dst_buf: usize,
     src_origin: MtlOrigin,
     src_size: MtlSize,
+    dst_buf: usize,
     dst_off: usize,
     dst_bpr: usize,
     dst_bpi: usize,
 ) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     if st.textures.contains_key(&src_tex) && st.buffers.contains_key(&dst_buf) {
+        [src_tex, dst_buf].into_iter().for_each(|o| st.uses(obj as usize, o));
         let valid_sz = src_size.width > 0
             && src_size.width <= 16384
             && src_size.height > 0
@@ -1259,7 +1183,9 @@ extern "C" fn benc_copy_tex_to_buf(
 }
 
 extern "C" fn benc_fill_buffer(obj: *mut c_void, _: *const c_char, buf: usize, loc: usize, len: usize, val: usize) -> *mut c_void {
-    if let Some(enc) = metal_store().lock().unwrap().blit_encoders.get_mut(&(obj as usize)) {
+    let mut st = metal_store().lock().unwrap();
+    st.uses(obj as usize, buf);
+    if let Some(enc) = st.blit_encoders.get_mut(&(obj as usize)) {
         enc.ops.push(BlitOp::FillBuf {
             dst_buf_obj: buf,
             offset: loc as u64,
@@ -1271,7 +1197,9 @@ extern "C" fn benc_fill_buffer(obj: *mut c_void, _: *const c_char, buf: usize, l
 }
 
 extern "C" fn benc_gen_mipmaps(obj: *mut c_void, _: *const c_char, tex: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if let Some(enc) = metal_store().lock().unwrap().blit_encoders.get_mut(&(obj as usize)) {
+    let mut st = metal_store().lock().unwrap();
+    st.uses(obj as usize, tex);
+    if let Some(enc) = st.blit_encoders.get_mut(&(obj as usize)) {
         enc.ops.push(BlitOp::GenMipmaps { tex_obj: tex });
     }
     std::ptr::null_mut()
@@ -1293,14 +1221,19 @@ extern "C" fn benc_end_encoding(obj: *mut c_void, _: *const c_char, _: usize, _:
                 .passes
                 .push(RecordedPass::Blit(ops));
         }
+        st.pass_on_uses(obj as usize, cmd_obj);
     }
+    drop(st);
+    crate::objc_own::let_go();
     std::ptr::null_mut()
 }
 
 // ---- ComputeCommandEncoder ----
 
 extern "C" fn cenc_set_pipeline(obj: *mut c_void, _: *const c_char, pso: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if let Some(enc) = metal_store().lock().unwrap().compute_encoders.get_mut(&(obj as usize)) {
+    let mut st = metal_store().lock().unwrap();
+    st.uses(obj as usize, pso);
+    if let Some(enc) = st.compute_encoders.get_mut(&(obj as usize)) {
         enc.pipeline_obj = pso;
     }
     std::ptr::null_mut()
@@ -1310,6 +1243,7 @@ extern "C" fn cenc_set_buf(obj: *mut c_void, _: *const c_char, buf: usize, off: 
     if idx >= MAX_STAGE_BUFFERS { return std::ptr::null_mut(); }
     let mut st = metal_store().lock().unwrap();
     let bind = make_buffer_bind(&st, buf, off);
+    st.uses(obj as usize, buf);
     if let Some(enc) = st.compute_encoders.get_mut(&(obj as usize)) {
         enc.bindings.buffers[idx] = bind;
     }
@@ -1358,25 +1292,13 @@ extern "C" fn cenc_set_samp(obj: *mut c_void, _: *const c_char, samp: usize, idx
     std::ptr::null_mut()
 }
 
-/// The `MTLSize` arguments of a dispatch: by value on the stack from x86_64 code, by
-/// reference (`refs`) from arm64 code and the runtime itself.
-fn dispatch_sizes(stack: [MtlSize; 2], refs: [usize; 2]) -> [[u32; 3]; 2] {
-    let read = |i: usize| {
-        let s = if obuntu_abi_objc::dispatch::msg_has_stack_args() {
-            stack[i]
-        } else if refs[i] >= 0x1000 {
-            unsafe { *(refs[i] as *const MtlSize) }
-        } else {
-            MtlSize { width: 0, height: 0, depth: 0 }
-        };
-        [s.width as u32, s.height as u32, s.depth as u32]
-    };
-    [read(0), read(1)]
+fn sizes(s: MtlSize) -> [u32; 3] {
+    [s.width as u32, s.height as u32, s.depth as u32]
 }
 
 fn record_dispatch(obj: *mut c_void, groups: Groups, group: [u32; 3], grid: [u32; 3]) {
     if std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some() {
-        eprintln!("[metal-dispatch] enc={obj:?} groups={groups:?} group={group:?} grid={grid:?} stack={}", obuntu_abi_objc::dispatch::msg_has_stack_args());
+        eprintln!("[metal-dispatch] enc={obj:?} groups={groups:?} group={group:?} grid={grid:?}");
     }
     if group.contains(&0) || matches!(groups, Groups::Direct(g) if g.contains(&0)) {
         return;
@@ -1395,16 +1317,15 @@ fn record_dispatch(obj: *mut c_void, groups: Groups, group: [u32; 3], grid: [u32
 const WHOLE: [u32; 3] = [crate::msl_spirv::WHOLE_GROUPS; 3];
 
 /// `dispatchThreadgroups:threadsPerThreadgroup:`.
-extern "C" fn cenc_dispatch_groups(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, _: usize, _: usize, s0: MtlSize, s1: MtlSize) -> *mut c_void {
-    let [groups, group] = dispatch_sizes([s0, s1], [a0, a1]);
-    record_dispatch(obj, Groups::Direct(groups), group, WHOLE);
+extern "C" fn cenc_dispatch_groups(obj: *mut c_void, _: *const c_char, groups: MtlSize, group: MtlSize) -> *mut c_void {
+    record_dispatch(obj, Groups::Direct(sizes(groups)), sizes(group), WHOLE);
     std::ptr::null_mut()
 }
 
 /// `dispatchThreads:threadsPerThreadgroup:`: a grid of threads, not necessarily a whole
 /// number of threadgroups.
-extern "C" fn cenc_dispatch_threads(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, _: usize, _: usize, s0: MtlSize, s1: MtlSize) -> *mut c_void {
-    let [grid, group] = dispatch_sizes([s0, s1], [a0, a1]);
+extern "C" fn cenc_dispatch_threads(obj: *mut c_void, _: *const c_char, grid: MtlSize, group: MtlSize) -> *mut c_void {
+    let (grid, group) = (sizes(grid), sizes(group));
     if group.contains(&0) {
         return std::ptr::null_mut();
     }
@@ -1415,11 +1336,11 @@ extern "C" fn cenc_dispatch_threads(obj: *mut c_void, _: *const c_char, a0: usiz
 }
 
 /// `dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:`.
-extern "C" fn cenc_dispatch_indirect(obj: *mut c_void, _: *const c_char, buf: usize, offset: usize, a2: usize, _: usize, s0: MtlSize) -> *mut c_void {
-    let [group, _] = dispatch_sizes([s0, s0], [a2, a2]);
+extern "C" fn cenc_dispatch_indirect(obj: *mut c_void, _: *const c_char, buf: usize, offset: usize, group: MtlSize) -> *mut c_void {
+    metal_store().lock().unwrap().uses(obj as usize, buf);
     let arguments = metal_store().lock().unwrap().buffers.get(&buf).map(|b| b.vk_buffer()).unwrap_or(0);
     if arguments != 0 {
-        record_dispatch(obj, Groups::Indirect { arguments, offset: offset as u64 }, group, WHOLE);
+        record_dispatch(obj, Groups::Indirect { arguments, offset: offset as u64 }, sizes(group), WHOLE);
     }
     std::ptr::null_mut()
 }
@@ -1440,7 +1361,10 @@ extern "C" fn cenc_end_encoding(obj: *mut c_void, _: *const c_char, _: usize, _:
                 .passes
                 .push(RecordedPass::Compute(dispatches));
         }
+        st.pass_on_uses(obj as usize, cmd_obj);
     }
+    drop(st);
+    crate::objc_own::let_go();
     std::ptr::null_mut()
 }
 
@@ -1500,12 +1424,12 @@ fn upload_tex_region_common(
     if bytes_ptr < 0x1000 || w == 0 || h == 0 {
         return;
     }
-    let (vk_img, desc, iosurface_ptr) = {
+    let (vk_img, desc, iosurface_ptr, plane) = {
         let st = metal_store().lock().unwrap();
         let Some(tex) = st.textures.get(&(obj as usize)) else {
             return;
         };
-        (tex.vk_image.clone(), tex.desc.clone(), tex.iosurface_ptr)
+        (tex.vk_image.clone(), tex.desc.clone(), tex.iosurface_ptr, tex.iosurface_plane)
     };
     let pinfo = pixel_format_info(desc.pixel_format);
     let bpp = pinfo.bytes_per_pixel.max(1) as usize;
@@ -1541,6 +1465,7 @@ fn upload_tex_region_common(
     if iosurface_ptr >= 0x1000 && mip == 0 && slice == 0 {
         crate::video::iosurface_write_raw_region(
             iosurface_ptr,
+            plane,
             x,
             y,
             w,
@@ -1557,77 +1482,27 @@ fn upload_tex_region_common(
     }
 }
 
-extern "C" fn tex_replace_region(
-    obj: *mut c_void,
-    _: *const c_char,
-    a0: usize,
-    a1: usize,
-    a2: usize,
-    a3: usize,
-    region_stack: MtlRegion,
-) -> *mut c_void {
-    let (def_w, def_h) = metal_store()
-        .lock()
-        .unwrap()
-        .textures
-        .get(&(obj as usize))
-        .map(|t| (t.desc.width, t.desc.height))
-        .unwrap_or((1, 1));
-    // Disambiguate real x86_64 SysV ABI (`a0=mip<32, a1=bytes>=0x10000, a2=bpr, stack=region`)
-    // vs 4-arg Rust test shorthand (`a0=&region>=0x10000, a1=mip<32, a2=bytes>=0x10000, a3=bpr`).
-    if a0 >= 0x10000 && a1 < 32 && a2 >= 0x10000 {
-        let (x, y, w, h) = read_mtl_region(a0, def_w, def_h);
-        upload_tex_region_common(obj, x, y, w, h, a1 as u32, 0, a2, a3);
-    } else if a0 < 32 && a1 >= 0x10000 {
-        let (x, y, w, h) = if valid_region(&region_stack, def_w, def_h) {
-            (
-                region_stack.origin.x as u32,
-                region_stack.origin.y as u32,
-                region_stack.size.width as u32,
-                region_stack.size.height as u32,
-            )
-        } else {
-            (0, 0, def_w, def_h)
-        };
-        upload_tex_region_common(obj, x, y, w, h, a0 as u32, 0, a1, a2);
+/// The part of a texture a region is, if it can be one.
+fn region_in(obj: *mut c_void, r: &MtlRegion) -> Option<[u32; 4]> {
+    let (w, h) = metal_store().lock().unwrap().textures.get(&(obj as usize)).map(|t| (t.desc.width, t.desc.height))?;
+    valid_region(r, w, h).then_some([r.origin.x as u32, r.origin.y as u32, r.size.width as u32, r.size.height as u32])
+}
+
+/// Fills a whole texture.
+pub(crate) fn fill_texture(t: *mut c_void, w: u32, h: u32, from: usize, row: usize) {
+    upload_tex_region_common(t, 0, 0, w, h, 0, 0, from, row);
+}
+
+extern "C" fn tex_replace_region(obj: *mut c_void, _: *const c_char, r: MtlRegion, mip: usize, bytes: usize, bpr: usize) -> *mut c_void {
+    if let Some([x, y, w, h]) = region_in(obj, &r) {
+        upload_tex_region_common(obj, x, y, w, h, mip as u32, 0, bytes, bpr);
     }
     std::ptr::null_mut()
 }
 
-extern "C" fn tex_replace_region_slice(
-    obj: *mut c_void,
-    _: *const c_char,
-    a0: usize,
-    a1: usize,
-    a2: usize,
-    a3: usize,
-    region_stack: MtlRegion,
-    _bpi: usize,
-) -> *mut c_void {
-    let (def_w, def_h) = metal_store()
-        .lock()
-        .unwrap()
-        .textures
-        .get(&(obj as usize))
-        .map(|t| (t.desc.width, t.desc.height))
-        .unwrap_or((1, 1));
-    // Real x86_64 SysV ABI: `a0=mip<32, a1=slice<2048, a2=bytes>=0x10000, a3=bpr, stack=region, bpi`.
-    // 4-arg test shorthand: `a0=&region>=0x10000, a1=mip<32, a2=slice<2048, a3=bytes>=0x10000`.
-    if a0 >= 0x10000 && a1 < 32 && a2 < 2048 && a3 >= 0x10000 {
-        let (x, y, w, h) = read_mtl_region(a0, def_w, def_h);
-        upload_tex_region_common(obj, x, y, w, h, a1 as u32, a2 as u32, a3, 0);
-    } else if a0 < 32 && a1 < 2048 && a2 >= 0x10000 {
-        let (x, y, w, h) = if valid_region(&region_stack, def_w, def_h) {
-            (
-                region_stack.origin.x as u32,
-                region_stack.origin.y as u32,
-                region_stack.size.width as u32,
-                region_stack.size.height as u32,
-            )
-        } else {
-            (0, 0, def_w, def_h)
-        };
-        upload_tex_region_common(obj, x, y, w, h, a0 as u32, a1 as u32, a2, a3);
+extern "C" fn tex_replace_region_slice(obj: *mut c_void, _: *const c_char, r: MtlRegion, mip: usize, slice: usize, bytes: usize, bpr: usize, _bpi: usize) -> *mut c_void {
+    if let Some([x, y, w, h]) = region_in(obj, &r) {
+        upload_tex_region_common(obj, x, y, w, h, mip as u32, slice as u32, bytes, bpr);
     }
     std::ptr::null_mut()
 }
@@ -1688,76 +1563,16 @@ fn download_tex_region_common(
     }
 }
 
-extern "C" fn tex_get_bytes(
-    obj: *mut c_void,
-    _: *const c_char,
-    dst_ptr: usize,
-    bpr: usize,
-    a2: usize,
-    a3: usize,
-    region_stack: MtlRegion,
-) -> *mut c_void {
-    let (def_w, def_h) = metal_store()
-        .lock()
-        .unwrap()
-        .textures
-        .get(&(obj as usize))
-        .map(|t| (t.desc.width, t.desc.height))
-        .unwrap_or((1, 1));
-    // 4-arg test shorthand: `a2 = &region >= 0x10000, a3 = mip`.
-    // Real x86_64 SysV ABI: `a2 = mip < 32, stack = region`.
-    if a2 >= 0x10000 {
-        let (x, y, w, h) = read_mtl_region(a2, def_w, def_h);
-        download_tex_region_common(obj, dst_ptr, bpr, x, y, w, h, a3 as u32, 0);
-    } else {
-        let (x, y, w, h) = if valid_region(&region_stack, def_w, def_h) {
-            (
-                region_stack.origin.x as u32,
-                region_stack.origin.y as u32,
-                region_stack.size.width as u32,
-                region_stack.size.height as u32,
-            )
-        } else {
-            (0, 0, def_w, def_h)
-        };
-        download_tex_region_common(obj, dst_ptr, bpr, x, y, w, h, a2 as u32, 0);
+extern "C" fn tex_get_bytes(obj: *mut c_void, _: *const c_char, to: usize, bpr: usize, r: MtlRegion, mip: usize) -> *mut c_void {
+    if let Some([x, y, w, h]) = region_in(obj, &r) {
+        download_tex_region_common(obj, to, bpr, x, y, w, h, mip as u32, 0);
     }
     std::ptr::null_mut()
 }
 
-extern "C" fn tex_get_bytes_slice(
-    obj: *mut c_void,
-    _: *const c_char,
-    dst_ptr: usize,
-    bpr: usize,
-    _bpi: usize,
-    a3: usize,
-    region_stack: MtlRegion,
-    slice_stack: usize,
-) -> *mut c_void {
-    let (def_w, def_h) = metal_store()
-        .lock()
-        .unwrap()
-        .textures
-        .get(&(obj as usize))
-        .map(|t| (t.desc.width, t.desc.height))
-        .unwrap_or((1, 1));
-    if a3 >= 0x10000 {
-        let (x, y, w, h) = read_mtl_region(a3, def_w, def_h);
-        download_tex_region_common(obj, dst_ptr, bpr, x, y, w, h, 0, 0);
-    } else {
-        let (x, y, w, h) = if valid_region(&region_stack, def_w, def_h) {
-            (
-                region_stack.origin.x as u32,
-                region_stack.origin.y as u32,
-                region_stack.size.width as u32,
-                region_stack.size.height as u32,
-            )
-        } else {
-            (0, 0, def_w, def_h)
-        };
-        let sl = if slice_stack < 2048 { slice_stack as u32 } else { 0 };
-        download_tex_region_common(obj, dst_ptr, bpr, x, y, w, h, a3 as u32, sl);
+extern "C" fn tex_get_bytes_slice(obj: *mut c_void, _: *const c_char, to: usize, bpr: usize, _bpi: usize, r: MtlRegion, mip: usize, slice: usize) -> *mut c_void {
+    if let Some([x, y, w, h]) = region_in(obj, &r) {
+        download_tex_region_common(obj, to, bpr, x, y, w, h, mip as u32, slice as u32);
     }
     std::ptr::null_mut()
 }
@@ -1789,6 +1604,8 @@ extern "C" fn tex_new_view(obj: *mut c_void, _: *const c_char, pixel_fmt: usize,
                 iosurface_plane,
             },
         );
+        st.keep(view_obj as usize, "parent", obj as usize);
+        st.keep(view_obj as usize, "surface", iosurface_ptr);
     }
     view_obj
 }
@@ -1820,15 +1637,14 @@ pub extern "C" fn mtl_layer_pixel_format(obj: *mut c_void, _: *const c_char, _: 
 
 pub extern "C" fn mtl_layer_next_drawable(layer: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let layer_ptr = layer as usize;
-    let (w, h, fmt) = {
-        let st = metal_store().lock().unwrap();
-        let (w, h) = st.layer_sizes.get(&layer_ptr).copied().unwrap_or((1280, 720));
-        let fmt = st.layer_formats.get(&layer_ptr).copied().unwrap_or_else(|| {
-            let pf = objc_msgSend(layer, intern_sel("pixelFormat"), 0, 0, 0, 0) as u32;
-            if pf != 0 { pf } else { 80 }
-        });
-        (w.max(1), h.max(1), fmt)
-    };
+    // The layer is asked without the store, which it needs to answer.
+    let known = metal_store().lock().unwrap().layer_formats.get(&layer_ptr).copied();
+    let fmt = known.unwrap_or_else(|| match objc_msgSend(layer, intern_sel("pixelFormat"), 0, 0, 0, 0) as u32 {
+        0 => 80,
+        f => f,
+    });
+    let (w, h) = metal_store().lock().unwrap().layer_sizes.get(&layer_ptr).copied().unwrap_or((1280, 720));
+    let (w, h) = (w.max(1), h.max(1));
 
     let tex_cls = objc_getClass(b"ObuntuMTLTexture\0".as_ptr() as *const c_char);
     let tex_obj = objc_alloc_init(tex_cls);
@@ -1862,7 +1678,10 @@ pub extern "C" fn mtl_layer_next_drawable(layer: *mut c_void, _: *const c_char, 
             presented: false,
         },
     );
-    drw_obj
+    st.own(drw_obj as usize, "texture", 0, tex_obj as usize);
+    st.keep(drw_obj as usize, "layer", layer_ptr);
+    drop(st);
+    crate::objc_own::lent(drw_obj)
 }
 
 extern "C" fn drawable_texture(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -1947,9 +1766,9 @@ pub fn register_render_encoder_methods(c: *mut ObjcClass) {
     add_m(c, "setScissorRects:count:", renc_set_scissors);
     add_m(c, "setCullMode:", renc_set_cull);
     add_m(c, "setFrontFacingWinding:", renc_set_winding);
-    add_m(c, "setTriangleFillMode:", mtl_noop);
+    add_m(c, "setTriangleFillMode:", renc_set_fill);
     add_m(c, "setDepthBias:slopeScale:clamp:", renc_set_depth_bias);
-    add_m(c, "setDepthClipMode:", mtl_noop);
+    add_m(c, "setDepthClipMode:", renc_set_clip);
     add_m(c, "setStencilReferenceValue:", renc_set_stencil_ref);
     add_m(c, "setStencilFrontReferenceValue:backReferenceValue:", renc_set_stencil_refs);
     add_m(c, "setBlendColorRed:green:blue:alpha:", renc_set_blend_color);

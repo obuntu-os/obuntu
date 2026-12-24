@@ -51,9 +51,11 @@ pub const VK_QUEUE_GRAPHICS_BIT: u32 = 1;
 pub const VK_QUEUE_COMPUTE_BIT: u32 = 2;
 pub const VK_MEMORY_DEVICE_LOCAL: u32 = 0x1;
 pub const VK_MEMORY_HOST_VISIBLE_COHERENT: u32 = 0x2 | 0x4;
+pub const VK_MEMORY_HOST_CACHED: u32 = 0x8;
 pub const VK_IMAGE_TYPE_2D: u32 = 1;
 pub const VK_IMAGE_VIEW_TYPE_2D: u32 = 1;
 pub const VK_FORMAT_R8G8B8A8_UNORM: u32 = 37;
+pub const VK_FORMAT_R8G8B8A8_SRGB: u32 = 43;
 pub const VK_FORMAT_B8G8R8A8_UNORM: u32 = 44;
 
 // Buffer usage bits

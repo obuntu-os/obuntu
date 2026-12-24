@@ -9,6 +9,7 @@ description = "Zero-copy Metal->Vulkan 1.3 bridge, SPIR-V shader cache, and NVDE
 obuntu-abi-darwin = { path = "../../abi/darwin" }
 obuntu-abi-objc = { path = "../../abi/objc" }
 obuntu-abi-foundation = { path = "../../abi/foundation" }
+obuntu-bridge-surface = { path = "../surface" }
 
 [lints]
 workspace = true

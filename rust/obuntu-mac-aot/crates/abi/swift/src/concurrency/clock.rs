@@ -219,6 +219,11 @@ extern "C" fn body_resolution(f: &mut SwiftFrame) {
     wr128(f.indirect, 1_000_000_000);
 }
 crate::swift_entry!(obuntu_aot_clock_resolution, body_resolution);
+// minimumResolution, direct concrete getter: returns Duration directly in 2 regs
+extern "C" fn body_min_resolution_direct(f: &mut SwiftFrame) {
+    ret128(f, 1_000_000_000);
+}
+crate::swift_entry!(obuntu_aot_clock_min_resolution_direct, body_min_resolution_direct);
 
 // Instants are durations since the clock's start.
 // advanced(by:): self = &instant, arg0-1 = duration
@@ -232,6 +237,31 @@ extern "C" fn body_duration(f: &mut SwiftFrame) {
     ret128(f, d);
 }
 crate::swift_entry!(obuntu_aot_instant_duration, body_duration);
+// Instant.<(_:_:): arg0 = &lhs, arg1 = &rhs -> Bool
+extern "C" fn body_instant_less(f: &mut SwiftFrame) {
+    f.ret1((rd128(f.arg(0)) < rd128(f.arg(1))) as u64);
+}
+crate::swift_entry!(obuntu_aot_instant_less, body_instant_less);
+// Instant.==(_:_:): arg0 = &lhs, arg1 = &rhs -> Bool
+extern "C" fn body_instant_eq(f: &mut SwiftFrame) {
+    f.ret1((rd128(f.arg(0)) == rd128(f.arg(1))) as u64);
+}
+crate::swift_entry!(obuntu_aot_instant_eq, body_instant_eq);
+// Instant.hash(into:): self = &instant, arg0 = &hasher
+extern "C" fn body_instant_hash_into(f: &mut SwiftFrame) {
+    let h = crate::hasher::SwiftHasher::at(f.arg(0));
+    h.u64(rd64(f.self_));
+    h.u64(rd64(f.self_ + 8));
+}
+crate::swift_entry!(obuntu_aot_instant_hash_into, body_instant_hash_into);
+// Instant.hashValue: self = &instant -> Int
+extern "C" fn body_instant_hash_value(f: &mut SwiftFrame) {
+    let mut h = crate::hasher::SwiftHasher::new(0);
+    h.u64(rd64(f.self_));
+    h.u64(rd64(f.self_ + 8));
+    f.ret1(h.finish());
+}
+crate::swift_entry!(obuntu_aot_instant_hash_value, body_instant_hash_value);
 // The same as `InstantProtocol` witnesses: durations by address
 extern "C" fn body_advanced_witness(f: &mut SwiftFrame) {
     wr128(f.indirect, rd128(f.self_) + rd128(f.arg(0)));
@@ -371,12 +401,18 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         }
         let [init, now, sleep] = codes[i];
         add(format!("{stem}ABycfC"), init);
+        add(format!("{stem}17minimumResolutions8DurationVvg"), crate::swift_entry_addr!(obuntu_aot_clock_min_resolution_direct));
         add(format!("{stem}3nowAB7InstantVvg"), now);
         add(format!("{stem}3nowAB7InstantVvgZ"), now);
         add(format!("{stem}7InstantV3nowADvgZ"), now);
         add(format!("{stem}7InstantV8advanced2byADs8DurationV_tF"), crate::swift_entry_addr!(obuntu_aot_instant_advanced));
         add(format!("{stem}7InstantV8duration2tos8DurationVAD_tF"), crate::swift_entry_addr!(obuntu_aot_instant_duration));
+        add(format!("{stem}7InstantV1loiySbAD_ADtFZ"), crate::swift_entry_addr!(obuntu_aot_instant_less));
+        add(format!("{stem}7InstantV2eeoiySbAD_ADtFZ"), crate::swift_entry_addr!(obuntu_aot_instant_eq));
+        add(format!("{stem}7InstantV4hash4intoys6HasherVz_tF"), crate::swift_entry_addr!(obuntu_aot_instant_hash_into));
+        add(format!("{stem}7InstantV9hashValueSivg"), crate::swift_entry_addr!(obuntu_aot_instant_hash_value));
         add(format!("{stem}s0B0sMc"), conformances[i].0 as usize);
+        add(format!("{stem}s0B0sWP"), conforms(clock, proto::protocol("Clock")) as usize);
         add(format!("{stem}7InstantVs0C8ProtocolsMc"), conformances[i].1 as usize);
         let sleep_name = format!("{stem}5sleep5until9toleranceyAB7InstantV_s8DurationVSgtYaKF");
         add(sleep_name.clone(), sleep);
@@ -435,5 +471,37 @@ mod tests {
         assert_eq!(describe(ATTOSECONDS * 3 / 2), "1.5 seconds");
         assert_eq!(describe(-ATTOSECONDS / 4), "-0.25 seconds");
         assert_eq!(describe(ATTOSECONDS * 7), "7.0 seconds");
+    }
+
+    #[test]
+    fn clock_instant_comparison_and_hashing() {
+        use crate::combine::tests::BOTH;
+        for arch in BOTH {
+            let mut a: [u64; 2] = [100, 0];
+            let mut b: [u64; 2] = [200, 0];
+            let ap = a.as_mut_ptr() as u64;
+            let bp = b.as_mut_ptr() as u64;
+            for sym in [
+                "_$ss15SuspendingClockV7InstantV1loiySbAD_ADtFZ",
+                "_$ss15ContinuousClockV7InstantV1loiySbAD_ADtFZ",
+            ] {
+                assert_eq!(arch.call(sym, 0, 0, &[ap, bp]).ints[0], 1);
+                assert_eq!(arch.call(sym, 0, 0, &[bp, ap]).ints[0], 0);
+                assert_eq!(arch.call(sym, 0, 0, &[ap, ap]).ints[0], 0);
+            }
+            for sym in [
+                "_$ss15SuspendingClockV7InstantV2eeoiySbAD_ADtFZ",
+                "_$ss15ContinuousClockV7InstantV2eeoiySbAD_ADtFZ",
+            ] {
+                assert_eq!(arch.call(sym, 0, 0, &[ap, ap]).ints[0], 1);
+                assert_eq!(arch.call(sym, 0, 0, &[ap, bp]).ints[0], 0);
+            }
+            let h1 = arch.call("_$ss15SuspendingClockV7InstantV9hashValueSivg", ap, 0, &[]).ints[0];
+            let h2 = arch.call("_$ss15ContinuousClockV7InstantV9hashValueSivg", ap, 0, &[]).ints[0];
+            assert_eq!(h1, h2);
+            let res = arch.call("_$ss15SuspendingClockV17minimumResolutions8DurationVvg", 0, 0, &[]).ints;
+            assert_eq!(res[0], 1_000_000_000);
+            assert_eq!(res[1], 0);
+        }
     }
 }

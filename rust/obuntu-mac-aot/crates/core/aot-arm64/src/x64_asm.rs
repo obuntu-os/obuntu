@@ -429,6 +429,22 @@ impl X64Emitter {
 
     // --- Stack & Control Flow ---
 
+    /// `lock cmpxchg [base], src` on 1, 2, 4 or 8 bytes. `base` must not be rsp, rbp, r12 or r13.
+    pub fn lock_cmpxchg_n(&mut self, base: Reg, src: Reg, width: u8) {
+        self.emit(0xf0);
+        if width == 2 {
+            self.emit(0x66);
+        }
+        let (b, s) = (base as u8, src as u8);
+        self.emit(0x40 | ((width == 8) as u8) << 3 | (s >> 3) << 2 | b >> 3);
+        self.emit_slice(&[0x0f, if width == 1 { 0xb0 } else { 0xb1 }, (s & 7) << 3 | b & 7]);
+    }
+
+    /// `lock cmpxchg16b [r8]`: compares rdx:rax, stores rcx:rbx.
+    pub fn lock_cmpxchg16b_r8(&mut self) {
+        self.emit_slice(&[0xf0, 0x49, 0x0f, 0xc7, 0x08]);
+    }
+
     pub fn push(&mut self, r: Reg) {
         self.rex(false, 0, 0, r.hi());
         self.emit(0x50 + r.lo());

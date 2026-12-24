@@ -4,6 +4,7 @@ pub use crate::dispatch::{
     objc_alloc, objc_alloc_init, objc_autorelease, objc_autoreleasePoolPop,
     objc_autoreleasePoolPush, objc_msgSend, objc_msgSendSuper, objc_msgSendSuper2, objc_opt_class,
     objc_opt_isKindOfClass, objc_opt_respondsToSelector, objc_release, objc_retain,
+    objc_try_retain,
 };
 
 use crate::ivar::{ObjcIvar, ObjcProperty};
@@ -17,6 +18,11 @@ use std::sync::{Mutex, OnceLock, RwLock};
 pub struct ObjcClass {
     pub isa: *const ObjcClass,
     pub superclass: *const ObjcClass,
+    /// Darwin `objc_class` cache (16 bytes at +0x10..+0x20) and `class_data_bits_t` (+0x20).
+    /// Kept zero on pure ObjC classes so `libswiftCore`'s `isTypeMetadata()` (`bits & 0x3`) is
+    /// guaranteed false and never mistakes Rust `String` length bytes for Swift class flags.
+    pub _darwin_cache: [usize; 2],
+    pub _darwin_data: usize,
     pub name: String,
     pub instance_size: usize,
     pub is_meta: bool,
@@ -28,6 +34,8 @@ pub struct ObjcClass {
     pub ivars: RwLock<Vec<Box<ObjcIvar>>>,
     pub protocols: RwLock<Vec<usize>>,
     pub properties: RwLock<Vec<Box<ObjcProperty>>>,
+    /// Whether it was told to set itself up.
+    pub ready: crate::cache::Ready,
 }
 
 unsafe impl Send for ObjcClass {}
@@ -72,6 +80,42 @@ fn side_shard(addr: usize) -> &'static Mutex<HashMap<usize, ObjMeta>> {
 fn is_valid_obj_addr(obj: *const c_void) -> bool {
     let addr = obj as usize;
     addr >= 0x1000 && addr < 0x0000_8000_0000_0000 && (addr & 7) == 0 && !is_tagged_pointer(obj)
+}
+
+static CF_ISA_BASE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static CF_ISA_EXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static CF_ISA_CONST_STR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Register the live ISA pointers used by `obuntu-abi-darwin` CoreFoundation objects so
+/// `object_getClass` / `is_objc_instance` recognize toll-free bridged CF objects cleanly.
+pub fn register_cf_isa(base: usize, ext: usize) {
+    CF_ISA_BASE.store(base, std::sync::atomic::Ordering::Release);
+    CF_ISA_EXT.store(ext, std::sync::atomic::Ordering::Release);
+}
+
+/// Register the address of `___CFConstantStringClassReference` so Mach-O `__cfstring` literals
+/// are recognized as toll-free bridged `NSString` instances everywhere.
+pub fn register_cf_const_str_isa(addr: usize) {
+    CF_ISA_CONST_STR.store(addr, std::sync::atomic::Ordering::Release);
+}
+
+#[inline]
+pub fn is_cf_const_str_isa(word0: u64) -> bool {
+    let cstr = CF_ISA_CONST_STR.load(std::sync::atomic::Ordering::Relaxed) as u64;
+    cstr != 0 && word0 == cstr
+}
+
+#[inline]
+pub fn is_cf_isa_word(word0: u64) -> Option<bool> {
+    let base = CF_ISA_BASE.load(std::sync::atomic::Ordering::Relaxed) as u64;
+    let ext = CF_ISA_EXT.load(std::sync::atomic::Ordering::Relaxed) as u64;
+    if word0 == 0x4346_4f42_4a30_3031 || (base != 0 && word0 == base) {
+        Some(true)
+    } else if word0 == 0x4346_4558_5430_3032 || (ext != 0 && word0 == ext) {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// Check if an Objective-C `id` is an arm64/x86_64 tagged pointer (MSB or LSB set).
@@ -126,8 +170,19 @@ pub fn is_objc_instance(obj: *const c_void) -> bool {
     side_shard(addr).lock().unwrap().contains_key(&addr)
 }
 
-/// Returns `true` if `obj` is a live (non-deallocating) runtime-managed Objective-C instance
-/// OR an object whose `isa` points to a known registered Objective-C class.
+/// Returns `true` if `obj` is a CoreFoundation toll-free bridged object (`CFString`, `CFArray`, etc.).
+#[inline]
+pub fn is_cf_bridged_object(obj: *const c_void) -> bool {
+    if !is_valid_obj_addr(obj) {
+        return false;
+    }
+    let word0 = unsafe { *(obj as *const u64) };
+    is_cf_isa_word(word0).is_some() || is_cf_const_str_isa(word0)
+}
+
+/// Returns `true` if `obj` is a live (non-deallocating) runtime-managed Objective-C instance,
+/// a toll-free bridged CoreFoundation object, OR an object whose `isa` points to a known
+/// registered Objective-C class.
 #[inline]
 pub fn is_objc_object(obj: *const c_void) -> bool {
     if !is_valid_obj_addr(obj) {
@@ -138,7 +193,24 @@ pub fn is_objc_object(obj: *const c_void) -> bool {
         return (meta.flags & FLAG_DEALLOCATING) == 0;
     }
     let isa = unsafe { (*(obj as *const ObjcObject)).isa } as usize;
-    is_known_objc_class(isa) || crate::macho_init::canonical_objc_class(isa).is_some()
+    is_known_objc_class(isa)
+        || crate::macho_init::canonical_objc_class(isa).is_some()
+        || is_cf_isa_word(isa as u64).is_some()
+        || is_cf_const_str_isa(isa as u64)
+}
+
+/// Returns `true` if `obj` is in the `SideTable` and currently marked `FLAG_DEALLOCATING`.
+#[inline]
+pub fn is_objc_deallocating(obj: *const c_void) -> bool {
+    if !is_valid_obj_addr(obj) {
+        return false;
+    }
+    let addr = obj as usize;
+    side_shard(addr)
+        .lock()
+        .unwrap()
+        .get(&addr)
+        .is_some_and(|m| (m.flags & FLAG_DEALLOCATING) != 0)
 }
 
 #[inline]
@@ -153,6 +225,26 @@ pub(crate) fn side_table_retain(obj: *mut c_void) {
             meta.refcount = meta.refcount.saturating_add(1);
         }
     }
+}
+
+/// Atomically retains `obj` in the `SideTable` only if it is NOT deallocating.
+/// Returns `Some(true)` if retained/immortal, `Some(false)` if already `FLAG_DEALLOCATING`,
+/// or `None` if `obj` is not tracked in the side table (e.g., static literal or class object).
+#[inline]
+pub(crate) fn side_table_try_retain(obj: *mut c_void) -> Option<bool> {
+    if !is_valid_obj_addr(obj) {
+        return None;
+    }
+    let addr = obj as usize;
+    let mut shard = side_shard(addr).lock().unwrap();
+    let meta = shard.get_mut(&addr)?;
+    if (meta.flags & FLAG_DEALLOCATING) != 0 {
+        return Some(false);
+    }
+    if (meta.flags & FLAG_IMMORTAL) == 0 {
+        meta.refcount = meta.refcount.saturating_add(1);
+    }
+    Some(true)
 }
 
 #[inline]
@@ -198,6 +290,24 @@ pub(crate) fn side_table_remove(obj: *const c_void) -> Option<u8> {
     }
     let addr = obj as usize;
     side_shard(addr).lock().unwrap().remove(&addr).map(|m| m.flags)
+}
+
+/// Removes `obj` from the side table only if it is still marked `FLAG_DEALLOCATING`
+/// (preventing removal of a freshly allocated object that reused the same address
+/// after a custom `dealloc` freed caller-managed storage).
+#[inline]
+pub(crate) fn side_table_remove_deallocating(obj: *const c_void) -> bool {
+    if !is_valid_obj_addr(obj) {
+        return false;
+    }
+    let addr = obj as usize;
+    let mut shard = side_shard(addr).lock().unwrap();
+    if shard.get(&addr).is_some_and(|m| (m.flags & FLAG_DEALLOCATING) != 0) {
+        shard.remove(&addr);
+        true
+    } else {
+        false
+    }
 }
 
 struct ClassRegistry {
@@ -327,6 +437,8 @@ fn new_class_box(
         cls: ObjcClass {
             isa,
             superclass,
+            _darwin_cache: [0; 2],
+            _darwin_data: 0,
             name,
             instance_size,
             is_meta,
@@ -336,6 +448,7 @@ fn new_class_box(
             ivars: RwLock::new(Vec::new()),
             protocols: RwLock::new(Vec::new()),
             properties: RwLock::new(Vec::new()),
+            ready: Default::default(),
         },
     }));
     unsafe { std::ptr::addr_of_mut!((*raw).cls) }
@@ -362,8 +475,8 @@ fn registry() -> &'static RwLock<ClassRegistry> {
             (*ns_meta).isa = ns_meta;
             let mut m = (*ns_obj).methods.write().unwrap();
             m.insert(intern_sel("init") as usize, nsobject_init as *const () as usize);
-            m.insert(intern_sel("retain") as usize, objc_retain as *const () as usize);
-            m.insert(intern_sel("release") as usize, objc_release as *const () as usize);
+            m.insert(intern_sel("retain") as usize, crate::dispatch::nsobject_retain as *const () as usize);
+            m.insert(intern_sel("release") as usize, crate::dispatch::nsobject_release as *const () as usize);
             m.insert(intern_sel("autorelease") as usize, objc_autorelease as *const () as usize);
             m.insert(intern_sel("dealloc") as usize, nsobject_dealloc as *const () as usize);
             m.insert(intern_sel("class") as usize, objc_opt_class as *const () as usize);
@@ -387,7 +500,7 @@ fn registry() -> &'static RwLock<ClassRegistry> {
             cm.insert(intern_sel("alloc") as usize, nsobject_alloc as *const () as usize);
             cm.insert(intern_sel("allocWithZone:") as usize, nsobject_alloc_with_zone as *const () as usize);
             cm.insert(intern_sel("new") as usize, nsobject_new as *const () as usize);
-            cm.insert(intern_sel("initialize") as usize, nsobject_dealloc as *const () as usize);
+            cm.insert(intern_sel("initialize") as usize, nsobject_initialize as *const () as usize);
             cm.insert(intern_sel("load") as usize, nsobject_dealloc as *const () as usize);
             cm.insert(intern_sel("class") as usize, nsobject_init as *const () as usize);
             cm.insert(intern_sel("superclass") as usize, nsobject_cls_superclass as *const () as usize);
@@ -409,6 +522,9 @@ fn registry() -> &'static RwLock<ClassRegistry> {
         })
     })
 }
+
+/// The root class has nothing to set up.
+pub(crate) extern "C" fn nsobject_initialize(_: *mut c_void, _: *const c_char) {}
 
 pub fn ns_object_class() -> *const ObjcClass {
     registry().read().unwrap().ns_object as *const ObjcClass
@@ -499,10 +615,94 @@ extern "C" fn nsobject_is_subclass_of(cls: *const ObjcClass, _sel: *const c_char
     false
 }
 
+static HOOK_GET_CLASS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static HOOK_GET_IMAGE_NAME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static HOOK_LAZY_CLASS_NAMER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+extern "C" fn default_hook_get_class(_name: *const c_char, _out: *mut *const ObjcClass) -> bool {
+    false
+}
+extern "C" fn default_hook_get_image_name(_cls: *const ObjcClass, _out: *mut *const c_char) -> bool {
+    false
+}
+extern "C" fn default_hook_lazy_class_namer(_cls: *const ObjcClass) -> *const c_char {
+    std::ptr::null()
+}
+
+pub extern "C" fn objc_setHook_getClass(new_val: *const c_void, out_old: *mut *const c_void) {
+    let prev = HOOK_GET_CLASS.swap(new_val as usize, std::sync::atomic::Ordering::AcqRel);
+    if !out_old.is_null() {
+        let old_fn = if prev != 0 { prev } else { default_hook_get_class as *const () as usize };
+        unsafe { *out_old = old_fn as *const c_void; }
+    }
+}
+
+pub extern "C" fn objc_setHook_getImageName(new_val: *const c_void, out_old: *mut *const c_void) {
+    let prev = HOOK_GET_IMAGE_NAME.swap(new_val as usize, std::sync::atomic::Ordering::AcqRel);
+    if !out_old.is_null() {
+        let old_fn = if prev != 0 { prev } else { default_hook_get_image_name as *const () as usize };
+        unsafe { *out_old = old_fn as *const c_void; }
+    }
+}
+
+pub extern "C" fn objc_setHook_lazyClassNamer(new_val: *const c_void, out_old: *mut *const c_void) {
+    let prev = HOOK_LAZY_CLASS_NAMER.swap(new_val as usize, std::sync::atomic::Ordering::AcqRel);
+    if !out_old.is_null() {
+        let old_fn = if prev != 0 { prev } else { default_hook_lazy_class_namer as *const () as usize };
+        unsafe { *out_old = old_fn as *const c_void; }
+    }
+}
+
+pub extern "C" fn class_setSuperclass(cls: *mut ObjcClass, new_super: *const ObjcClass) -> *const ObjcClass {
+    if cls.is_null() {
+        return std::ptr::null();
+    }
+    let canon = crate::macho_init::canonical_objc_class(cls as usize)
+        .map(|p| p as *mut ObjcClass)
+        .unwrap_or(cls);
+    let old = unsafe { (*canon).superclass };
+    unsafe { (*canon).superclass = new_super; }
+    crate::cache::forget();
+    old
+}
+
+pub extern "C" fn objc_rootAutorelease(obj: *mut c_void) -> *mut c_void {
+    objc_autorelease(obj)
+}
+
 pub extern "C" fn objc_getClass(name: *const c_char) -> *const ObjcClass {
     if name.is_null() { return std::ptr::null(); }
     let s = unsafe { CStr::from_ptr(name).to_string_lossy() };
-    registry().read().unwrap().by_name.get(s.as_ref()).copied().unwrap_or(0) as *const ObjcClass
+    let found = registry().read().unwrap().by_name.get(s.as_ref()).copied().unwrap_or(0) as *const ObjcClass;
+    if !found.is_null() {
+        return found;
+    }
+    let hook = HOOK_GET_CLASS.load(std::sync::atomic::Ordering::Acquire);
+    if hook != 0 {
+        std::thread_local! {
+            static IN_HOOK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        let entered = IN_HOOK.with(|c| {
+            if c.get() {
+                false
+            } else {
+                c.set(true);
+                true
+            }
+        });
+        if entered {
+            let mut out_cls: *const ObjcClass = std::ptr::null();
+            let ok = obuntu_abi_darwin::guest_call::call_c(
+                hook,
+                &[name as u64, (&mut out_cls as *mut *const ObjcClass) as u64],
+            );
+            IN_HOOK.with(|c| c.set(false));
+            if (ok & 0xff) != 0 && !out_cls.is_null() {
+                return out_cls;
+            }
+        }
+    }
+    std::ptr::null()
 }
 
 pub extern "C" fn objc_getMetaClass(name: *const c_char) -> *const ObjcClass {
@@ -558,6 +758,21 @@ pub extern "C" fn objc_registerClassPair(cls: *mut ObjcClass) {
     registry().write().unwrap().by_name.insert(name, cls as usize);
 }
 
+/// Takes a class away again. Its memory stays, for what still points to it.
+pub extern "C" fn objc_disposeClassPair(cls: *mut ObjcClass) {
+    if !is_known_objc_class(cls as usize) {
+        return;
+    }
+    let (name, meta) = unsafe { ((*cls).name.clone(), (*cls).isa as usize) };
+    let mut r = registry().write().unwrap_or_else(|e| e.into_inner());
+    if r.by_name.get(&name) == Some(&(cls as usize)) {
+        r.by_name.remove(&name);
+    }
+    r.known_ptrs.remove(&(cls as usize));
+    r.known_ptrs.remove(&meta);
+    crate::cache::forget();
+}
+
 fn store_method_type(cls: *mut ObjcClass, sel_key: usize, types: *const c_char) {
     if types.is_null() {
         return;
@@ -582,6 +797,7 @@ pub extern "C" fn class_addMethod(cls: *mut ObjcClass, sel: *const c_char, imp: 
         if methods.contains_key(&key) { return false; }
         methods.insert(key, imp as usize);
     }
+    crate::cache::forget();
     store_method_type(cls, key, types);
     true
 }
@@ -593,6 +809,7 @@ pub extern "C" fn class_replaceMethod(cls: *mut ObjcClass, sel: *const c_char, i
         let mut methods = unsafe { (*cls).methods.write().unwrap() };
         methods.insert(key, imp as usize).unwrap_or(0) as *const c_void
     };
+    crate::cache::forget();
     store_method_type(cls, key, types);
     prev
 }
@@ -636,6 +853,15 @@ pub extern "C" fn class_getName(cls: *const ObjcClass) -> *const c_char {
     if canon.is_null() { b"nil\0".as_ptr() as *const c_char } else { intern_sel(unsafe { &(*canon).name }) }
 }
 
+pub extern "C" fn object_getClassName(obj: *const c_void) -> *const c_char {
+    class_getName(object_getClass(obj))
+}
+/// The room asked for behind an object's own variables.
+pub extern "C" fn object_getIndexedIvars(obj: *mut c_void) -> *mut c_void {
+    let size = class_getInstanceSize(object_getClass(obj));
+    if obj.is_null() || size == 0 { std::ptr::null_mut() } else { (obj as usize + size.next_multiple_of(8)) as *mut c_void }
+}
+
 pub extern "C" fn class_getSuperclass(cls: *const ObjcClass) -> *const ObjcClass {
     let addr = cls as usize;
     if addr < 0x1000 || (addr & 7) != 0 {
@@ -664,7 +890,25 @@ pub extern "C" fn class_getInstanceSize(cls: *const ObjcClass) -> usize {
     let cls = crate::macho_init::canonical_objc_class(cls as usize)
         .map(|c| c as *const ObjcClass)
         .unwrap_or(cls);
-    if !is_known_objc_class(cls as usize) { 0 } else { unsafe { (*cls).instance_size } }
+    if is_known_objc_class(cls as usize) {
+        return unsafe { (*cls).instance_size };
+    }
+    // Swift generic class metadata allocated by `libswiftCore.dylib` isn't in `known_ptrs`,
+    // but carries `FAST_IS_SWIFT_LEGACY | FAST_IS_SWIFT_STABLE` (`bits & 3 != 0`) at `+0x20`
+    // and its Darwin `InstanceSize` (u32) at `+0x30`. Returning 0 here caused
+    // `_swift_initClassMetadataImpl` to recompute subclass ivar offsets and fault writing
+    // into read-only `__TEXT,__const`.
+    let addr = cls as usize;
+    if addr >= 0x1000 && addr < 0x0000_8000_0000_0000 && (addr & 7) == 0 {
+        let bits = unsafe { *((addr + 0x20) as *const usize) };
+        if (bits & 3) != 0 {
+            let sz = unsafe { *((addr + 0x30) as *const u32) } as usize;
+            if sz > 0 && sz < 0x100_0000 {
+                return sz;
+            }
+        }
+    }
+    0
 }
 
 pub extern "C" fn class_createInstance(cls: *const ObjcClass, extra_bytes: usize) -> *mut c_void {
@@ -679,12 +923,15 @@ pub extern "C" fn class_createInstance(cls: *const ObjcClass, extra_bytes: usize
         }
         return std::ptr::null_mut();
     }
+    crate::cache::initialize_class(cls);
     let size = unsafe { (*cls).instance_size.max(std::mem::size_of::<ObjcObject>()) + extra_bytes };
     // Keep 16-byte alignment + 16-byte tail slack inside the raw heap allocation while `cls.instance_size` stays exact.
     let alloc_size = (size.max(16).saturating_add(16) + 15) & !15;
     extern "C" { fn calloc(nmemb: usize, size: usize) -> *mut c_void; }
     let ptr = unsafe { calloc(1, alloc_size) } as *mut u8;
     if ptr.is_null() { return std::ptr::null_mut(); }
+    // Whatever was here before is not.
+    obuntu_abi_darwin::counted::leave(ptr.cast());
     unsafe {
         let obj = &mut *(ptr as *mut ObjcObject);
         let raw_swift = (*cls).raw_swift_cls;
@@ -787,41 +1034,40 @@ pub extern "C" fn object_getClass(obj: *const c_void) -> *const ObjcClass {
             return canon_isa as *const ObjcClass;
         }
     }
-    // Recognize CoreFoundation toll-free bridged objects (`CF_MAGIC = 0x43464f424a303031` and `CF_EXT_MAGIC = 0x4346455854303032`)
+    // Recognize CoreFoundation toll-free bridged objects (valid dummy ISA headers registered by darwin).
     let word0 = isa as usize as u64;
-    let word1 = unsafe { *((addr + 8) as *const u64) };
-    if word0 == 0x4346_4f42_4a30_3031 {
-        let type_id = (word1 & 0xffff_ffff) as u32;
-        let cname: Option<&[u8]> = match type_id {
-            7 => Some(b"NSString\0"),
-            20 => Some(b"NSData\0"),
-            _ => None,
-        };
-        if let Some(n) = cname {
-            let c = objc_getClass(n.as_ptr() as *const c_char);
-            if !c.is_null() {
-                return c;
-            }
+    if is_cf_const_str_isa(word0) {
+        let cls = objc_getClass(c"NSString".as_ptr());
+        if !cls.is_null() {
+            return cls;
         }
     }
-    if word0 == 0x4346_4558_5430_3032 {
-        let kind = (word1 & 0xffff_ffff) as u32;
-        let cname: Option<&[u8]> = match kind {
-            1 => Some(b"NSArray\0"),
-            2 => Some(b"NSDictionary\0"),
-            3 | 7 => Some(b"NSNumber\0"),
-            4 => Some(b"NSURL\0"),
-            5 => Some(b"NSBundle\0"),
-            6 => Some(b"NSRunLoop\0"),
-            8 => Some(b"NSLocale\0"),
-            _ => None,
+    let word1 = unsafe { *((addr + 8) as *const u64) };
+    if let Some(is_base) = is_cf_isa_word(word0) {
+        // The kind, and whether it can be changed.
+        let name = match (is_base, word1 as u32, word1 >> 32 != 0) {
+            (true, 7, false) => c"NSString",
+            (true, 7, true) => c"NSMutableString",
+            (true, 20, false) => c"NSData",
+            (true, 20, true) => c"NSMutableData",
+            (false, 1, false) => c"NSArray",
+            (false, 1, true) => c"NSMutableArray",
+            (false, 2, false) => c"NSDictionary",
+            (false, 2, true) => c"NSMutableDictionary",
+            (false, 3 | 7, _) => c"NSNumber",
+            (false, 4, _) => c"NSURL",
+            (false, 5, _) => c"NSBundle",
+            (false, 6, _) => c"NSRunLoop",
+            (false, 8, _) => c"NSLocale",
+            (false, 9, _) => c"NSError",
+            (false, 11, _) => c"NSTimeZone",
+            (false, 13, false) => c"NSSet",
+            (false, 13, true) => c"NSMutableSet",
+            (false, 27, _) => c"NSDate",
+            (false, 28, _) => c"NSCharacterSet",
+            _ => return std::ptr::null(),
         };
-        if let Some(n) = cname {
-            let c = objc_getClass(n.as_ptr() as *const c_char);
-            if !c.is_null() {
-                return c;
-            }
-        }
+        return objc_getClass(name.as_ptr());
     }
     // Recognize Mach-O `__DATA,__cfstring` constant NSString literals (`flags` at +8 = 0x7c8 / 0x7d0 / 0x7c0)
     if (word1 & 0xffff_ff00) == 0x700 {
@@ -830,10 +1076,31 @@ pub extern "C" fn object_getClass(obj: *const c_void) -> *const ObjcClass {
             return ns_str;
         }
     }
+    // Swift runtime dynamically allocated class metadata (not yet registered via objc_readClassPair):
+    // `isa` at +0 is the raw metaclass pointer and `data` at +32 has FAST_IS_SWIFT_{LEGACY,STABLE}.
+    let isa_addr = isa as usize;
+    if isa_addr >= 0x10000 && (isa_addr & 7) == 0 && (isa_addr >> 48) == 0 {
+        let data_bits = unsafe { *((addr + 32) as *const usize) };
+        if (data_bits & 0x3) != 0 && (data_bits & !0x7) >= 0x10000 {
+            return isa;
+        }
+    }
     std::ptr::null()
 }
 
 pub extern "C" fn class_getMethodImplementation(cls: *const ObjcClass, sel: *const c_char) -> *const c_void {
+    if let Some(imp) = crate::cache::recall(cls as usize, sel as usize) {
+        return imp;
+    }
+    let now = crate::cache::age();
+    let imp = find_method_implementation(cls, sel);
+    // One that is not set up yet has to come by the longer way, once.
+    if !imp.is_null() && crate::cache::is_ready(cls) {
+        crate::cache::remember(cls as usize, sel as usize, now, imp);
+    }
+    imp
+}
+fn find_method_implementation(cls: *const ObjcClass, sel: *const c_char) -> *const c_void {
     let start = canonicalize_class_ptr(cls);
     if start.is_null() || sel.is_null() { return std::ptr::null(); }
     let sel_key = sel as usize;

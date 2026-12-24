@@ -271,10 +271,47 @@ fn ensure_reader_shm<'a>(
 /// Publish every active `CAContext`'s root `CALayer` into its triple-buffered BGRA8 `mmap`
 /// shared-memory buffer and atomically advance `active_slot` and `seq` (`Release`).
 ///
-/// Called automatically from `CATransaction::flush()` and `CATransaction::commit()`.
+/// Called automatically from `CATransaction::flush()` and `CATransaction::commit()`, on whichever
+/// thread that is. One draws at a time: a thread with an older picture must not be done last.
+static TURN: Mutex<()> = Mutex::new(());
+thread_local! {
+    static DRAWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 pub fn publish_all_ca_contexts() {
+    if DRAWS.with(|d| d.replace(true)) {
+        // An app's layer that is drawn for this changes others: they are seen to below.
+        return;
+    }
+    const MOST: usize = 4;
+    for _ in 0..MOST {
+        let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let before = crate::ca_layers::layer_tree_generation();
+        let handlers = publish_in_turn();
+        drop(turn);
+        for h in handlers {
+            obuntu_abi_darwin::work_blocks::run_block(h as *mut c_void);
+            obuntu_abi_objc::blocks::block_release(h as *mut c_void);
+        }
+        if crate::ca_layers::layer_tree_generation() == before {
+            break;
+        }
+    }
+    DRAWS.with(|d| d.set(false));
+}
+/// `OBUNTU_MAC_TRACE_PUBLISH=1`: every frame that is sent and taken, and how many colours it has.
+fn trace_frame(what: &str, cid: u32, number: u64, dots: &[u8]) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_PUBLISH").is_some()) {
+        let colours: std::collections::HashSet<&[u8]> = dots.chunks_exact(4).step_by(397).collect();
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() % 1000.0);
+        eprintln!("[publish] {at:.3} {:?} {what} cid={cid} n={number} colours={}", std::thread::current().name().unwrap_or("?"), colours.len());
+    }
+}
+/// Draws what changed, and gives the blocks that wait to hear of it.
+fn publish_in_turn() -> Vec<usize> {
+    let mut handlers = Vec::new();
     let targets: Vec<(u32, usize, usize)> = {
-        let Ok(st) = ctx_store().lock() else { return };
+        let Ok(st) = ctx_store().lock() else { return handlers };
         st.contexts
             .values()
             .filter(|c| c.valid && c.layer != 0)
@@ -317,8 +354,13 @@ pub fn publish_all_ca_contexts() {
         let stride = (w as usize) * 4;
         let frame_bytes = stride * (h as usize);
         let src_rgba = cg.pixels();
+        trace_frame("publishes", cid, generation, src_rgba);
 
         if let Ok(mut st) = ctx_store().lock() {
+            // It may have been invalidated while it was drawn: its file is gone for good then.
+            if !st.contexts.values().any(|c| c.valid && c.context_id == cid) {
+                continue;
+            }
             if let Some(mapped) = ensure_writer_shm(&mut st.writers, cid, frame_bytes) {
                 let hdr = mapped.header();
                 let slot_bytes = hdr.slot_bytes.load(Ordering::Acquire) as usize;
@@ -355,15 +397,16 @@ pub fn publish_all_ca_contexts() {
             }
         }
 
-        // Invoke Apple Block commitHandler if set via setFencePort:commitHandler:
+        // The block of `setFencePort:commitHandler:`.
         if commit_handler > 0x1000 {
-            let invoke_addr = unsafe { *((commit_handler as *const usize).add(2)) };
-            if invoke_addr > 0x1000 {
-                let invoke: extern "C" fn(*const c_void) = unsafe { std::mem::transmute(invoke_addr) };
-                invoke(commit_handler as *const c_void);
+            // It is told once.
+            let mut st = ctx_store().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(c) = st.contexts.values_mut().find(|c| c.context_id == cid && c.commit_handler == commit_handler) {
+                handlers.push(std::mem::take(&mut c.commit_handler));
             }
         }
     }
+    handlers
 }
 
 /// Blit the latest BGRA8 frame published in `cacontext_<cid>.shm` directly into `dst` at `rect`.
@@ -395,6 +438,7 @@ pub fn composite_remote_ca_context(cid: u32, dst: &mut CGContext, rect: CGRect) 
     if stride.saturating_mul(src_h as usize) > bgra.len() {
         return false;
     }
+    trace_frame("takes", cid, seq, &bgra[..stride * src_h as usize]);
 
     let eff_rect = if rect.size.width > 0.0 && rect.size.height > 0.0 {
         rect
@@ -616,6 +660,8 @@ extern "C" fn ca_ctx_invalidate(
     _: usize,
     _: usize,
 ) -> *mut c_void {
+    // What another thread is drawing now is done first, and not written once this is gone.
+    let _turn = (!DRAWS.with(|d| d.get())).then(|| TURN.lock().unwrap_or_else(|e| e.into_inner()));
     let cid_opt = {
         let mut st = ctx_store().lock().unwrap();
         let cid = st.contexts.get_mut(&(obj as usize)).map(|c| {
@@ -739,9 +785,19 @@ extern "C" fn ca_ctx_set_fence_port(
     _: usize,
     _: usize,
 ) -> *mut c_void {
-    if let Some(c) = ctx_store().lock().unwrap().contexts.get_mut(&(obj as usize)) {
-        c.fence_port = port as u32;
-        c.commit_handler = handler;
+    let kept = if handler > 0x1000 { obuntu_abi_objc::blocks::block_copy(handler as *const c_void) as usize } else { 0 };
+    let old = {
+        let mut st = ctx_store().lock().unwrap_or_else(|e| e.into_inner());
+        match st.contexts.get_mut(&(obj as usize)) {
+            Some(c) => {
+                c.fence_port = port as u32;
+                std::mem::replace(&mut c.commit_handler, kept)
+            }
+            None => kept,
+        }
+    };
+    if old != 0 {
+        obuntu_abi_objc::blocks::block_release(old as *mut c_void);
     }
     std::ptr::null_mut()
 }
@@ -1111,27 +1167,53 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
 mod tests {
     use super::*;
     use crate::ca_animation::CATransaction;
-    use crate::ca_layers::{GpuIoSurfaceLayout, IOSURFACE_HANDLE_MAGIC};
     use crate::cg_color_create_generic_rgb;
     use crate::cg_color_release;
     use obuntu_abi_objc::runtime::{objc_msgSend, objc_release};
 
-    fn make_test_iosurface(w: u32, h: u32, pixel_format: u32, buf: &[u8]) -> Box<GpuIoSurfaceLayout> {
-        let bpr = w * 4;
-        let alloc_size = bpr * h;
-        Box::new(GpuIoSurfaceLayout {
-            magic: IOSURFACE_HANDLE_MAGIC,
-            width: w,
-            height: h,
-            bytes_per_element: 4,
-            bytes_per_row: bpr,
-            pixel_format,
-            alloc_size,
-            base_ptr: buf.as_ptr(),
-            map_len: buf.len(),
-            fd: -1,
-            id: 42,
-        })
+    /// What is shown last is what the layer has last, whichever threads publish.
+    #[test]
+    fn an_older_picture_never_takes_the_place_of_a_newer_one() {
+        let qc = crate::ca_layers::init_quartzcore_classes();
+        let (cls, _) = init_ca_context_classes();
+        let layer = objc_msgSend(qc.ca_layer as *mut c_void, intern_sel("new"), 0, 0, 0, 0) as usize;
+        crate::ca_layers::change(layer, |l| l.bounds = CGRect::new(0.0, 0.0, 400.0, 400.0));
+        let ctx = create_ca_context_instance(cls as *mut c_void, 0) as usize;
+        ca_ctx_set_layer(ctx as *mut c_void, std::ptr::null(), layer, 0, 0, 0);
+        let cid = ca_context_state_snapshot(ctx as *const c_void).unwrap().context_id;
+        const WHITE: u32 = u32::MAX;
+        for round in 0..60 {
+            std::thread::scope(|t| {
+                for k in 0..3u32 {
+                    t.spawn(move || {
+                        for i in 0..3u32 {
+                            let shade = (round * 9 + k * 3 + i) as u8;
+                            let s = make_test_iosurface(400, 400, u32::from_be_bytes(*b"BGRA"), &[[shade, shade, shade, 255]; 160_000].concat());
+                            objc_msgSend(layer as *mut c_void, intern_sel("setContents:"), s as usize, 0, 0, 0);
+                            objc_release(s);
+                            publish_all_ca_contexts();
+                        }
+                    });
+                }
+            });
+            let of = |f: &dyn Fn(&mut CGContext)| {
+                let mut c = CGContext::new(400, 400);
+                f(&mut c);
+                u32::from_ne_bytes(c.pixels()[..4].try_into().unwrap())
+            };
+            let has = of(&|c| composite_objc_layer(layer as *const c_void, c));
+            let shows = of(&|c| assert!(composite_remote_ca_context(cid, c, CGRect::new(0.0, 0.0, 400.0, 400.0))));
+            assert_ne!(has, WHITE);
+            assert_eq!(shows, has, "round {round}");
+        }
+        ca_ctx_invalidate(ctx as *mut c_void, std::ptr::null(), 0, 0, 0, 0);
+    }
+
+    fn make_test_iosurface(width: u32, height: u32, format: u32, bytes: &[u8]) -> *mut c_void {
+        use obuntu_bridge_surface::surface;
+        let s = surface::new(surface::Wanted { width, height, format, element: 4, ..Default::default() });
+        surface::of(s).unwrap().bytes_mut(0).copy_from_slice(bytes);
+        s
     }
 
     #[test]
@@ -1201,7 +1283,7 @@ mod tests {
         objc_msgSend(
             root_layer,
             intern_sel("setContents:"),
-            (&*surf as *const GpuIoSurfaceLayout) as usize,
+            surf as usize,
             0, 0, 0,
         );
 
@@ -1364,7 +1446,7 @@ mod tests {
             32.0f64.to_bits() as usize,
             24.0f64.to_bits() as usize,
         );
-        objc_msgSend(hidpi_root, intern_sel("setContents:"), (&*surf as *const GpuIoSurfaceLayout) as usize, 0, 0, 0);
+        objc_msgSend(hidpi_root, intern_sel("setContents:"), surf as usize, 0, 0, 0);
         objc_msgSend(ctx, intern_sel("setLayer:"), hidpi_root as usize, 0, 0, 0);
         // 1-arg setFencePort: outside CATransaction publishes immediately!
         objc_msgSend(ctx, intern_sel("setFencePort:"), 99, 0, 0, 0);

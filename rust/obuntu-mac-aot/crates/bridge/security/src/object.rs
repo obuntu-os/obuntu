@@ -97,35 +97,3 @@ pub fn text(p: CFRef, kind: Kind, name: &str) -> Option<String> {
 pub extern "C" fn cf_get_type_id(p: CFRef) -> usize {
     kind_of(p).map(Kind::type_id).unwrap_or_else(|| cf_extra::cf_get_type_id(p))
 }
-
-/// Whether `p` is an `NSError` object (CFError and NSError are bridged; errors made here are
-/// NSError, which CoreFoundation's own accessors do not read).
-fn is_nserror(p: CFRef) -> bool {
-    let class = cf::error_class();
-    !p.is_null() && cf_extra::cf_get_type_id(p) == 0 && !class.is_null() && cf::send(p, "isKindOfClass:", class as usize, 0, 0) & 0xff != 0
-}
-
-pub extern "C" fn cf_error_get_code(error: CFRef) -> isize {
-    if is_nserror(error) {
-        cf::send(error, "code", 0, 0, 0) as isize
-    } else {
-        cf_extra::cf_error_get_code(error)
-    }
-}
-
-pub extern "C" fn cf_error_get_domain(error: CFRef) -> CFRef {
-    if is_nserror(error) {
-        cf::send(error, "domain", 0, 0, 0) as CFRef
-    } else {
-        cf_extra::cf_error_get_domain(error)
-    }
-}
-
-pub extern "C" fn cf_error_copy_description(error: CFRef) -> CFRef {
-    if is_nserror(error) {
-        let text = cf::send(error, "localizedDescription", 0, 0, 0) as CFRef;
-        cf::read_string(text).map_or(std::ptr::null(), |s| cf::string(&s))
-    } else {
-        cf_extra::cf_error_copy_description(error)
-    }
-}

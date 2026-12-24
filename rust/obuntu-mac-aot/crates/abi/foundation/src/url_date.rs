@@ -97,6 +97,16 @@ fn resolve_url_resource_value(url: *const c_void, key_str: &str) -> Option<(*mut
                 .unwrap_or(0.0);
             nsdate_from_unix_secs(secs)
         }
+        "NSURLContentTypeKey" => objc_retain(crate::uttypes::uttype(&crate::uttypes::of_file(std::path::Path::new(&path))?)),
+        "NSURLTypeIdentifierKey" => nsstring_from_str(&crate::uttypes::of_file(std::path::Path::new(&path))?),
+        "NSURLLocalizedTypeDescriptionKey" => {
+            let kind = crate::uttypes::uttype(&crate::uttypes::of_file(std::path::Path::new(&path))?);
+            objc_retain(crate::support::send(kind, "localizedDescription", &[]))
+        }
+        "NSURLIsPackageKey" => nsnumber_bool(crate::uttypes::is_package(std::path::Path::new(&path))),
+        "NSURLIsApplicationKey" => {
+            nsnumber_bool(crate::uttypes::of_file(std::path::Path::new(&path)).is_some_and(|t| crate::uttypes::conforms(&t, "com.apple.application")))
+        }
         _ => return None,
     };
     Some((computed, true))
@@ -163,7 +173,7 @@ extern "C" fn url_get_resource_value(
         if !val_out.is_null() { unsafe { *val_out = std::ptr::null_mut(); } }
         return false;
     };
-    let resolved = resolve_url_resource_value(obj, &k).map(|(p, _)| p).unwrap_or(std::ptr::null_mut());
+    let resolved = resolve_url_resource_value(obj, &k).map_or(std::ptr::null_mut(), |(p, owned)| if owned { obuntu_abi_objc::dispatch::objc_autorelease(p) } else { p });
     if !val_out.is_null() {
         unsafe { *val_out = resolved; }
     }

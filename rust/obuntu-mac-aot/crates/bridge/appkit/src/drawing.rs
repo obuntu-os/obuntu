@@ -17,7 +17,7 @@ pub(crate) fn context() -> Option<&'static mut CGContext> {
     unsafe { (current_graphics_cg_context() as *mut CGContext).as_mut() }
 }
 pub(crate) fn colour(o: Id) -> [f32; 4] {
-    store().lock().unwrap().colors.get(&(o as usize)).copied().unwrap_or([0.0, 0.0, 0.0, 1.0])
+    crate::color::rgba(o as usize).unwrap_or([0.0, 0.0, 0.0, 1.0])
 }
 /// Whether y counts down in the context being drawn in.
 fn flipped() -> bool {
@@ -37,14 +37,26 @@ pub(crate) fn while_current(c: &mut CGContext, flipped: bool, f: impl FnOnce(&mu
 
 // ---------------------------------------------------------------- NSColor
 
+/// Fills with a colour from now on, or with the picture it is made of.
+fn use_colour(c: &mut CGContext, this: Id) {
+    c.gstate.fill_color = colour(this);
+    c.gstate.fill_pattern = None;
+    let image = crate::colors_fonts::pattern_of(this);
+    if !image.is_null() {
+        if let Some((size, pixels, width, height)) = crate::dragging::pixels_of(image) {
+            obuntu_bridge_cg::patterns::fill_with_image(c, &obuntu_bridge_cg::CGImage { width, height, rgba: pixels }, size);
+        }
+    }
+}
 extern "C" fn color_set(this: Id, _: Sel) {
     if let Some(c) = context() {
-        (c.gstate.fill_color, c.gstate.stroke_color) = (colour(this), colour(this));
+        use_colour(c, this);
+        c.gstate.stroke_color = colour(this);
     }
 }
 extern "C" fn color_set_fill(this: Id, _: Sel) {
     if let Some(c) = context() {
-        c.gstate.fill_color = colour(this);
+        use_colour(c, this);
     }
 }
 extern "C" fn color_set_stroke(this: Id, _: Sel) {
@@ -55,7 +67,7 @@ extern "C" fn color_set_stroke(this: Id, _: Sel) {
 extern "C" fn color_swatch(this: Id, _: Sel, r: CGRect) {
     if let Some(c) = context() {
         c.save_gstate();
-        c.gstate.fill_color = colour(this);
+        use_colour(c, this);
         c.fill_rect(r);
         c.restore_gstate();
     }
@@ -774,11 +786,20 @@ fn blend_mode(operation: usize) -> i32 {
         _ => 0,
     }
 }
-/// Draws the part of an image in `from` (its own points, y up; all when empty) over `to`.
-pub(crate) fn draw_image(image: Id, to: CGRect, from: CGRect, operation: usize, opacity: f64, respect_flipped: bool) {
-    let mut whole = CGRect::default();
-    let bitmap = objc_image(image, &mut whole);
-    let (Some(c), Some(img)) = (context(), unsafe { (bitmap as *const CGImage).as_ref() }) else { return };
+/// Draws `img` (whose point box is `whole`) from sub-rect `from` (y up; all when empty) into `to`.
+fn draw_cg_image(
+    img: &CGImage,
+    whole: CGRect,
+    to: CGRect,
+    from: CGRect,
+    operation: usize,
+    opacity: f64,
+    respect_flipped: bool,
+) -> bool {
+    let Some(c) = context() else { return false };
+    if img.width == 0 || img.height == 0 || to.size.width <= 0.0 || to.size.height <= 0.0 {
+        return false;
+    }
     let part;
     let img = if from.size.width <= 0.0 || from.size.height <= 0.0 {
         img
@@ -801,6 +822,41 @@ pub(crate) fn draw_image(image: Id, to: CGRect, from: CGRect, operation: usize, 
     // An image is upright where y counts up; where it counts down only when asked for.
     if respect_flipped && flipped() { c.draw_image(to, img) } else { c.draw_image_from_foot(to, img) }
     c.restore_gstate();
+    true
+}
+/// Draws the part of an image in `from` (its own points, y up; all when empty) over `to`.
+pub(crate) fn draw_image(image: Id, to: CGRect, from: CGRect, operation: usize, opacity: f64, respect_flipped: bool) {
+    let mut whole = CGRect::default();
+    let bitmap = objc_image(image, &mut whole);
+    let Some(img) = (unsafe { (bitmap as *const CGImage).as_ref() }) else { return };
+    draw_cg_image(img, whole, to, from, operation, opacity, respect_flipped);
+}
+fn draw_rep(rep: Id, to: CGRect, from: CGRect, operation: usize, opacity: f64, respect_flipped: bool) -> bool {
+    if rep.is_null() {
+        return false;
+    }
+    if let Some((img, size)) = crate::image::rep_snapshot(rep as usize) {
+        let whole = CGRect::new(0.0, 0.0, size.width.max(1.0), size.height.max(1.0));
+        return draw_cg_image(&img, whole, to, from, operation, opacity, respect_flipped);
+    }
+    let bitmap = send(rep, "CGImage", &[]);
+    let Some(img) = (unsafe { (bitmap as *const CGImage).as_ref() }) else { return false };
+    let whole = CGRect::new(0.0, 0.0, img.width as f64, img.height as f64);
+    draw_cg_image(img, whole, to, from, operation, opacity, respect_flipped)
+}
+extern "C" fn rep_draw(this: Id, _: Sel) -> bool {
+    let (w, h) = crate::image::bitmap_rep_dimensions(this);
+    draw_rep(this, CGRect::new(0.0, 0.0, w as f64, h as f64), CGRect::default(), SOURCE_OVER, 1.0, false)
+}
+extern "C" fn rep_draw_at(this: Id, _: Sel, at: CGPoint) -> bool {
+    let (w, h) = crate::image::bitmap_rep_dimensions(this);
+    draw_rep(this, CGRect::new(at.x, at.y, w as f64, h as f64), CGRect::default(), SOURCE_OVER, 1.0, false)
+}
+extern "C" fn rep_draw_in_rect(this: Id, _: Sel, to: CGRect) -> bool {
+    draw_rep(this, to, CGRect::default(), SOURCE_OVER, 1.0, false)
+}
+extern "C" fn rep_draw_hinted(this: Id, _: Sel, to: CGRect, from: CGRect, operation: usize, opacity: f64, respect: bool, _hints: Id) -> bool {
+    draw_rep(this, to, from, operation, opacity, respect)
 }
 /// The image's bitmap; `all` becomes its box.
 fn objc_image(image: Id, all: &mut CGRect) -> Id {
@@ -854,6 +910,7 @@ extern "C" fn im_lock_flipped(this: Id, _: Sel, flipped: bool) {
 }
 extern "C" fn im_unlock(_: Id, _: Sel) {
     let Some((image, c, before)) = FOCUSED.lock().unwrap().pop() else { return };
+    obuntu_abi_darwin::counted::leave(c as *mut _);
     let c = unsafe { Box::from_raw(c as *mut CGContext) };
     send(class("NSGraphicsContext"), "setCurrentContext:", &[before]);
     crate::image::init_image_from_rgba(image as Id, c.width, c.height, c.pixels().to_vec(), image_size(image as Id));
@@ -1188,6 +1245,12 @@ pub fn register() {
         ("lockFocusFlipped:", im_lock_flipped as P),
         ("unlockFocus", im_unlock as P),
     ]);
+    methods(class("NSImageRep"), &[
+        ("draw", rep_draw as P),
+        ("drawAtPoint:", rep_draw_at as P),
+        ("drawInRect:", rep_draw_in_rect as P),
+        ("drawInRect:fromRect:operation:fraction:respectFlipped:hints:", rep_draw_hinted as P),
+    ]);
     methods(class("NSImageView"), &[("drawRect:", iv_draw as P)]);
     obuntu_abi_foundation::payload::override_method(class("NSImageView") as *mut _, "intrinsicContentSize", iv_size as P);
     obuntu_abi_foundation::props::property(class("NSImageView") as *mut _, "contentTintColor", obuntu_abi_foundation::props::Kind::Strong, None, 0);
@@ -1224,6 +1287,25 @@ mod tests {
         });
         // y counts up, so the shape is near the foot.
         assert_eq!((at(6, 15), at(6, 17), at(6, 5)[3]), ([255, 0, 0, 255], [0, 0, 255, 255], 0));
+    }
+
+    #[test]
+    fn a_picture_an_app_draws_is_the_right_way_up() {
+        crate::init_appkit_classes();
+        for flipped in [false, true] {
+            let block = obuntu_abi_objc::blocks::host_block(0, |_| {
+                send(crate::views::make_color(1.0, 0.0, 0.0, 1.0), "setFill", &[]);
+                send(bp_rect(class("NSBezierPath"), std::ptr::null(), CGRect::new(0.0, 0.0, 10.0, 5.0)), "fill", &[]);
+            });
+            let sel = obuntu_abi_objc::selector::intern_sel("imageWithSize:flipped:drawingHandler:");
+            let c = class("NSImage");
+            let make: extern "C" fn(Id, Sel, CGSize, bool, Id) -> Id = unsafe { std::mem::transmute(obuntu_abi_objc::runtime::class_getMethodImplementation(obuntu_abi_objc::runtime::object_getClass(c), sel)) };
+            let image = make(c, sel, CGSize { width: 20.0, height: 10.0 }, flipped, block);
+            let p = unsafe { &*(send(image, "CGImageForProposedRect:context:hints:", &[0, 0, 0]) as *const obuntu_bridge_cg::CGImage) };
+            assert_eq!((p.width, p.height), (40, 20), "two pixels for a point");
+            let red = |x: usize, y: usize| p.rgba[(y * 40 + x) * 4 + 3] != 0;
+            assert_eq!((red(2, 17), red(2, 2), red(30, 17)), (!flipped, flipped, false));
+        }
     }
 
     #[test]
@@ -1270,5 +1352,41 @@ mod tests {
         im_unlock(canvas, std::ptr::null());
         let at = drawn(false, || im_draw(canvas, std::ptr::null(), all));
         assert_eq!((at(10, 3)[3], at(10, 16)), (0, [0, 255, 0, 255]));
+    }
+
+    #[test]
+    fn bitmap_rep_draws_and_window_centers_and_status_item_removes() {
+        let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        crate::init_appkit_classes();
+        // 1. NSBitmapImageRep draws its live bitmapData pixels into the current CGContext.
+        let rep = obuntu_abi_objc::runtime::objc_alloc_init(obuntu_abi_foundation::payload::get_class("NSBitmapImageRep"));
+        let data = send(rep, "bitmapData", &[]) as *mut u8;
+        assert!(!data.is_null());
+        for i in 0..(16 * 16) {
+            unsafe {
+                std::ptr::copy_nonoverlapping([240u8, 40, 20, 255].as_ptr(), data.add(i * 4), 4);
+            }
+        }
+        let all = CGRect::new(0.0, 0.0, 20.0, 20.0);
+        let at = drawn(false, || {
+            assert!(rep_draw_hinted(rep, std::ptr::null(), all, CGRect::default(), SOURCE_OVER, 1.0, false, NIL));
+        });
+        assert_eq!(at(10, 10), [240, 40, 20, 255]);
+
+        // 2. NSWindow center moves window from (0, 0) to macOS centered screen coordinates (horizontally centered, 2/3 up vertically).
+        let win = crate::window::create_window("CenterTest", 200, 100);
+        send(win, "center", &[]);
+        let sf = crate::extra_classes::screen_frame_rect(send(win, "screen", &[]));
+        let frame = crate::window::windows().lock().unwrap().get(&(win as usize)).unwrap().frame;
+        let over = (sf.size.height - 100.0).max(0.0) / 3.0;
+        assert!((frame.origin.x - (sf.origin.x + ((sf.size.width - 200.0) * 0.5).round())).abs() <= 1.0);
+        assert!((frame.origin.y - (sf.origin.y + (sf.size.height - 100.0 - over).round())).abs() <= 1.0);
+
+        // 3. NSStatusBar removeStatusItem: hides and removes the status item.
+        let bar = send(class("NSStatusBar"), "systemStatusBar", &[]);
+        let item = send(bar, "statusItemWithLength:", &[0]);
+        assert_eq!(send(item, "isVisible", &[]) as usize, 1);
+        send(bar, "removeStatusItem:", &[item as usize]);
+        assert_eq!(send(item, "isVisible", &[]) as usize, 0);
     }
 }

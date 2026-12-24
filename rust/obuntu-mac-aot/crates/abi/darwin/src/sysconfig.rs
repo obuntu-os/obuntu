@@ -4,29 +4,27 @@
 //! and refcounted CoreFoundation objects.
 
 use crate::cf::{
-    cf_array_append_value, cf_array_create_mutable, cf_dict_create_mutable, cf_dict_set_value,
-    CfExtHeader, SyncConstPtr, CF_EXT_MAGIC, KIND_SC_CONNECTION, KIND_SC_DYNAMIC_STORE,
-    KIND_SC_INTERFACE, KIND_SC_PREFS, KIND_SC_REACHABILITY, KIND_SC_SERVICE,
+    cf_array_append_value, cf_array_create_mutable,
+    CfExtHeader, SyncConstPtr, CF_EXT_MAGIC, KIND_SC_CONNECTION,
+    KIND_SC_INTERFACE, KIND_SC_PREFS, KIND_SC_SERVICE,
 };
 use crate::cf_extra::{
-    cf_string_to_rust, k_cf_type_dict_key_callbacks_ptr, make_const_cfstring,
-    new_cf_string_from_str, CfArrayCallBacks, CfConstString, CfDictionaryValueCallBacks,
-    CF_TYPE_ID_SC_DYNAMIC_STORE, CF_TYPE_ID_SC_INTERFACE, CF_TYPE_ID_SC_PREFS,
-    CF_TYPE_ID_SC_REACHABILITY, CF_TYPE_ID_SC_SERVICE, K_CF_TYPE_ARRAY_CALLBACKS,
-    K_CF_TYPE_DICT_VALUE_CALLBACKS,
+    cf_string_to_rust, make_const_cfstring,
+    new_cf_string_from_str, CfArrayCallBacks, CfConstString,
+    CF_TYPE_ID_SC_INTERFACE, CF_TYPE_ID_SC_PREFS,
+    CF_TYPE_ID_SC_SERVICE, K_CF_TYPE_ARRAY_CALLBACKS,
 };
 use crate::sysctl::{cf_release, is_valid_ptr};
 use std::collections::HashMap;
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{c_char, c_void};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 
 extern "C" {
     fn getuid() -> u32;
     fn getgid() -> u32;
 }
 
-const K_SC_NETWORK_REACHABILITY_FLAGS_REACHABLE: u32 = 1 << 1; // 2
 const K_SC_NETWORK_CONNECTION_CONNECTED: i32 = 2;
 const K_SC_NETWORK_CONNECTION_DISCONNECTED: i32 = 0;
 
@@ -142,15 +140,6 @@ fn host_computer_name() -> String {
         .unwrap_or_else(|| "obuntu".to_owned())
 }
 
-fn new_empty_dict() -> *mut c_void {
-    cf_dict_create_mutable(
-        std::ptr::null(),
-        0,
-        k_cf_type_dict_key_callbacks_ptr(),
-        &K_CF_TYPE_DICT_VALUE_CALLBACKS as *const CfDictionaryValueCallBacks as *const c_void,
-    )
-}
-
 // --- Refcounted CoreFoundation SystemConfiguration Objects ---
 
 #[repr(C)]
@@ -207,37 +196,9 @@ impl Drop for CfScServiceObj {
 }
 
 #[repr(C)]
-pub(crate) struct CfScReachabilityObj {
-    pub(crate) hdr: CfExtHeader,
-    pub(crate) _target: String,
-    pub(crate) callback: AtomicUsize,
-    pub(crate) info: AtomicUsize,
-    pub(crate) runloop: AtomicUsize,
-    pub(crate) queue: AtomicUsize,
-}
-
-#[repr(C)]
-pub(crate) struct CfScDynamicStoreObj {
-    pub(crate) hdr: CfExtHeader,
-    pub(crate) _name: String,
-    pub(crate) _callout: AtomicUsize,
-    pub(crate) _info: AtomicUsize,
-    pub(crate) queue: AtomicUsize,
-}
-
-#[repr(C)]
 pub(crate) struct CfScConnectionObj {
     pub(crate) hdr: CfExtHeader,
     pub(crate) _service_id: String,
-}
-
-#[repr(C)]
-struct ScContext {
-    version: isize,
-    info: *mut c_void,
-    retain: *const c_void,
-    release: *const c_void,
-    copy_description: *const c_void,
 }
 
 fn alloc_interface_obj(info: &LinuxNetIf) -> *mut c_void {
@@ -256,7 +217,7 @@ fn alloc_interface_obj(info: &LinuxNetIf) -> *mut c_void {
     let display_name_cf = new_cf_string_from_str(&display_name);
     Box::into_raw(Box::new(CfScInterfaceObj {
         hdr: CfExtHeader {
-            magic: CF_EXT_MAGIC,
+            magic: CF_EXT_MAGIC, mutable: 0,
             kind: KIND_SC_INTERFACE,
             refcount: AtomicUsize::new(1),
         },
@@ -283,22 +244,6 @@ fn as_service<'a>(ptr: *const c_void) -> Option<&'a CfScServiceObj> {
     (o.hdr.magic == CF_EXT_MAGIC && o.hdr.kind == KIND_SC_SERVICE).then_some(o)
 }
 
-fn as_reachability<'a>(ptr: *const c_void) -> Option<&'a CfScReachabilityObj> {
-    if !is_valid_ptr(ptr) {
-        return None;
-    }
-    let o = unsafe { &*(ptr as *const CfScReachabilityObj) };
-    (o.hdr.magic == CF_EXT_MAGIC && o.hdr.kind == KIND_SC_REACHABILITY).then_some(o)
-}
-
-fn as_dynamic_store<'a>(ptr: *const c_void) -> Option<&'a CfScDynamicStoreObj> {
-    if !is_valid_ptr(ptr) {
-        return None;
-    }
-    let o = unsafe { &*(ptr as *const CfScDynamicStoreObj) };
-    (o.hdr.magic == CF_EXT_MAGIC && o.hdr.kind == KIND_SC_DYNAMIC_STORE).then_some(o)
-}
-
 fn as_connection<'a>(ptr: *const c_void) -> Option<&'a CfScConnectionObj> {
     if !is_valid_ptr(ptr) {
         return None;
@@ -316,7 +261,7 @@ pub extern "C" fn sc_preferences_create(
 ) -> *mut c_void {
     Box::into_raw(Box::new(CfScPrefsObj {
         hdr: CfExtHeader {
-            magic: CF_EXT_MAGIC,
+            magic: CF_EXT_MAGIC, mutable: 0,
             kind: KIND_SC_PREFS,
             refcount: AtomicUsize::new(1),
         },
@@ -411,7 +356,7 @@ pub extern "C" fn sc_network_service_copy_all(_prefs: *const c_void) -> *mut c_v
         };
         let svc = Box::into_raw(Box::new(CfScServiceObj {
             hdr: CfExtHeader {
-                magic: CF_EXT_MAGIC,
+                magic: CF_EXT_MAGIC, mutable: 0,
                 kind: KIND_SC_SERVICE,
                 refcount: AtomicUsize::new(1),
             },
@@ -453,177 +398,7 @@ pub extern "C" fn sc_network_service_get_type_id() -> usize {
 
 // --- SCNetworkReachability ---
 
-fn new_reachability(target: String) -> *mut c_void {
-    Box::into_raw(Box::new(CfScReachabilityObj {
-        hdr: CfExtHeader {
-            magic: CF_EXT_MAGIC,
-            kind: KIND_SC_REACHABILITY,
-            refcount: AtomicUsize::new(1),
-        },
-        _target: target,
-        callback: AtomicUsize::new(0),
-        info: AtomicUsize::new(0),
-        runloop: AtomicUsize::new(0),
-        queue: AtomicUsize::new(0),
-    })) as *mut c_void
-}
-
-pub extern "C" fn sc_network_reachability_create_with_name(
-    _alloc: *const c_void,
-    nodename: *const c_char,
-) -> *mut c_void {
-    let target = if nodename.is_null() {
-        String::new()
-    } else {
-        unsafe { CStr::from_ptr(nodename).to_string_lossy().into_owned() }
-    };
-    new_reachability(target)
-}
-
-pub extern "C" fn sc_network_reachability_create_with_address(
-    _alloc: *const c_void,
-    _address: *const c_void,
-) -> *mut c_void {
-    new_reachability("address".to_owned())
-}
-
-pub extern "C" fn sc_network_reachability_create_with_address_pair(
-    _alloc: *const c_void,
-    _local_address: *const c_void,
-    _remote_address: *const c_void,
-) -> *mut c_void {
-    new_reachability("address-pair".to_owned())
-}
-
-pub extern "C" fn sc_network_reachability_get_flags(
-    _target: *const c_void,
-    flags: *mut u32,
-) -> bool {
-    if flags.is_null() {
-        return false;
-    }
-    unsafe { *flags = K_SC_NETWORK_REACHABILITY_FLAGS_REACHABLE; }
-    true
-}
-
-pub extern "C" fn sc_network_reachability_set_callback(
-    target: *mut c_void,
-    callout: *const c_void,
-    context: *const c_void,
-) -> bool {
-    let Some(r) = as_reachability(target) else { return false; };
-    r.callback.store(callout as usize, Ordering::Release);
-    let info = if is_valid_ptr(context) {
-        unsafe { (*(context as *const ScContext)).info as usize }
-    } else {
-        0
-    };
-    r.info.store(info, Ordering::Release);
-    true
-}
-
-pub extern "C" fn sc_network_reachability_schedule_with_run_loop(
-    target: *mut c_void,
-    run_loop: *mut c_void,
-    _mode: *const c_void,
-) -> bool {
-    let Some(r) = as_reachability(target) else { return false; };
-    r.runloop.store(run_loop as usize, Ordering::Release);
-    true
-}
-
-pub extern "C" fn sc_network_reachability_unschedule_from_run_loop(
-    target: *mut c_void,
-    _run_loop: *mut c_void,
-    _mode: *const c_void,
-) -> bool {
-    let Some(r) = as_reachability(target) else { return false; };
-    r.runloop.store(0, Ordering::Release);
-    true
-}
-
-pub extern "C" fn sc_network_reachability_set_dispatch_queue(
-    target: *mut c_void,
-    queue: *mut c_void,
-) -> bool {
-    let Some(r) = as_reachability(target) else { return false; };
-    r.queue.store(queue as usize, Ordering::Release);
-    true
-}
-
-pub extern "C" fn sc_network_reachability_get_type_id() -> usize {
-    CF_TYPE_ID_SC_REACHABILITY
-}
-
 // --- SCDynamicStore ---
-
-pub extern "C" fn sc_dynamic_store_create(
-    _alloc: *const c_void,
-    name: *const c_void,
-    callout: *const c_void,
-    context: *const c_void,
-) -> *mut c_void {
-    let info = if is_valid_ptr(context) {
-        unsafe { (*(context as *const ScContext)).info as usize }
-    } else {
-        0
-    };
-    Box::into_raw(Box::new(CfScDynamicStoreObj {
-        hdr: CfExtHeader {
-            magic: CF_EXT_MAGIC,
-            kind: KIND_SC_DYNAMIC_STORE,
-            refcount: AtomicUsize::new(1),
-        },
-        _name: cf_string_to_rust(name).unwrap_or_default(),
-        _callout: AtomicUsize::new(callout as usize),
-        _info: AtomicUsize::new(info),
-        queue: AtomicUsize::new(0),
-    })) as *mut c_void
-}
-
-pub extern "C" fn sc_dynamic_store_copy_value(
-    _store: *const c_void,
-    key: *const c_void,
-) -> *mut c_void {
-    let Some(k) = cf_string_to_rust(key) else {
-        return std::ptr::null_mut();
-    };
-    if k.ends_with("/Proxies") {
-        return new_empty_dict();
-    }
-    if k == "State:/Network/Global/DNS" {
-        let dict = new_empty_dict();
-        let arr = cf_array_create_mutable(
-            std::ptr::null(),
-            4,
-            &K_CF_TYPE_ARRAY_CALLBACKS as *const CfArrayCallBacks as *const c_void,
-        );
-        for s in crate::resolv::system_dns_server_strings() {
-            let cs = new_cf_string_from_str(&s);
-            cf_array_append_value(arr, cs as *const c_void);
-        }
-        let key_sa = new_cf_string_from_str("ServerAddresses");
-        cf_dict_set_value(dict, key_sa as *const c_void, arr as *const c_void);
-        cf_release(key_sa);
-        return dict;
-    }
-    if k == "State:/Network/Global/IPv4" || k == "State:/Network/Global/IPv6" {
-        let ifaces = discover_linux_net_interfaces();
-        if let Some(primary) = ifaces.first() {
-            let dict = new_empty_dict();
-            let if_val = new_cf_string_from_str(&primary.bsd_name);
-            let svc_val = new_cf_string_from_str(&format!("OBUNTU-SVC-{}", primary.bsd_name));
-            cf_dict_set_value(dict, K_SC_PROP_NET_PRIMARY_INTERFACE.0, if_val as *const c_void);
-            cf_dict_set_value(dict, K_SC_PROP_NET_PRIMARY_SERVICE.0, svc_val as *const c_void);
-            return dict;
-        }
-    }
-    std::ptr::null_mut()
-}
-
-pub extern "C" fn sc_dynamic_store_copy_proxies(_store: *const c_void) -> *mut c_void {
-    new_empty_dict()
-}
 
 pub extern "C" fn sc_dynamic_store_copy_computer_name(
     _store: *const c_void,
@@ -654,32 +429,6 @@ pub extern "C" fn sc_dynamic_store_copy_console_user(
         .or_else(|_| std::env::var("LOGNAME"))
         .unwrap_or_else(|_| "user".to_owned());
     new_cf_string_from_str(&user)
-}
-
-pub extern "C" fn sc_dynamic_store_create_run_loop_source(
-    alloc: *const c_void,
-    _store: *const c_void,
-    order: isize,
-) -> *mut c_void {
-    crate::runloop::cf_runloop_source_create(alloc, order, std::ptr::null())
-}
-
-pub extern "C" fn sc_dynamic_store_set_notification_keys(
-    _store: *mut c_void,
-    _keys: *const c_void,
-    _patterns: *const c_void,
-) -> bool {
-    true
-}
-
-pub extern "C" fn sc_dynamic_store_set_dispatch_queue(
-    store: *mut c_void,
-    queue: *mut c_void,
-) -> bool {
-    if let Some(s) = as_dynamic_store(store) {
-        s.queue.store(queue as usize, Ordering::Release);
-    }
-    true
 }
 
 pub extern "C" fn sc_dynamic_store_key_create_network_global_entity(
@@ -720,10 +469,6 @@ pub extern "C" fn sc_dynamic_store_key_create_proxies(_alloc: *const c_void) -> 
     new_cf_string_from_str("State:/Network/Global/Proxies")
 }
 
-pub extern "C" fn sc_dynamic_store_get_type_id() -> usize {
-    CF_TYPE_ID_SC_DYNAMIC_STORE
-}
-
 // --- SCNetworkConnection & SCError ---
 
 pub extern "C" fn sc_network_connection_create_with_service_id(
@@ -734,7 +479,7 @@ pub extern "C" fn sc_network_connection_create_with_service_id(
 ) -> *mut c_void {
     Box::into_raw(Box::new(CfScConnectionObj {
         hdr: CfExtHeader {
-            magic: CF_EXT_MAGIC,
+            magic: CF_EXT_MAGIC, mutable: 0,
             kind: KIND_SC_CONNECTION,
             refcount: AtomicUsize::new(1),
         },
@@ -802,65 +547,14 @@ pub fn register_sysconfig_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_SCNetworkInterfaceGetTypeID", sc_network_interface_get_type_id as *const () as usize);
 
     // SCNetworkReachability
-    syms.insert(
-        "_SCNetworkReachabilityCreateWithName",
-        sc_network_reachability_create_with_name as *const () as usize,
-    );
-    syms.insert(
-        "_SCNetworkReachabilityCreateWithAddress",
-        sc_network_reachability_create_with_address as *const () as usize,
-    );
-    syms.insert(
-        "_SCNetworkReachabilityCreateWithAddressPair",
-        sc_network_reachability_create_with_address_pair as *const () as usize,
-    );
-    syms.insert(
-        "_SCNetworkReachabilityGetFlags",
-        sc_network_reachability_get_flags as *const () as usize,
-    );
-    syms.insert(
-        "_SCNetworkReachabilitySetCallback",
-        sc_network_reachability_set_callback as *const () as usize,
-    );
-    syms.insert(
-        "_SCNetworkReachabilityScheduleWithRunLoop",
-        sc_network_reachability_schedule_with_run_loop as *const () as usize,
-    );
-    syms.insert(
-        "_SCNetworkReachabilityUnscheduleFromRunLoop",
-        sc_network_reachability_unschedule_from_run_loop as *const () as usize,
-    );
-    syms.insert(
-        "_SCNetworkReachabilitySetDispatchQueue",
-        sc_network_reachability_set_dispatch_queue as *const () as usize,
-    );
-    syms.insert(
-        "_SCNetworkReachabilityGetTypeID",
-        sc_network_reachability_get_type_id as *const () as usize,
-    );
 
     // SCDynamicStore
-    syms.insert("_SCDynamicStoreCreate", sc_dynamic_store_create as *const () as usize);
-    syms.insert("_SCDynamicStoreCopyValue", sc_dynamic_store_copy_value as *const () as usize);
-    syms.insert("_SCDynamicStoreCopyProxies", sc_dynamic_store_copy_proxies as *const () as usize);
     syms.insert("_SCDynamicStoreCopyComputerName", sc_dynamic_store_copy_computer_name as *const () as usize);
     syms.insert(
         "_SCDynamicStoreCopyLocalHostName",
         sc_dynamic_store_copy_local_host_name as *const () as usize,
     );
     syms.insert("_SCDynamicStoreCopyConsoleUser", sc_dynamic_store_copy_console_user as *const () as usize);
-    syms.insert(
-        "_SCDynamicStoreCreateRunLoopSource",
-        sc_dynamic_store_create_run_loop_source as *const () as usize,
-    );
-    syms.insert(
-        "_SCDynamicStoreSetNotificationKeys",
-        sc_dynamic_store_set_notification_keys as *const () as usize,
-    );
-    syms.insert(
-        "_SCDynamicStoreSetDispatchQueue",
-        sc_dynamic_store_set_dispatch_queue as *const () as usize,
-    );
     syms.insert(
         "_SCDynamicStoreKeyCreateNetworkGlobalEntity",
         sc_dynamic_store_key_create_network_global_entity as *const () as usize,
@@ -874,7 +568,6 @@ pub fn register_sysconfig_symbols(syms: &mut HashMap<&'static str, usize>) {
         sc_dynamic_store_key_create_network_service_entity as *const () as usize,
     );
     syms.insert("_SCDynamicStoreKeyCreateProxies", sc_dynamic_store_key_create_proxies as *const () as usize);
-    syms.insert("_SCDynamicStoreGetTypeID", sc_dynamic_store_get_type_id as *const () as usize);
 
     // SCNetworkConnection & SCError
     syms.insert(
@@ -920,9 +613,8 @@ pub fn register_sysconfig_symbols(syms: &mut HashMap<&'static str, usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cf::{cf_array_get_count, cf_array_get_value_at_index, cf_dict_get_value};
-    use crate::cf_extra::{cf_get_type_id, cf_string_get_cstring};
-    use std::ffi::CString;
+    use crate::cf::{cf_array_get_count, cf_array_get_value_at_index};
+    use crate::cf_extra::cf_get_type_id;
 
     #[test]
     fn sysconfig_services_interfaces_reachability_and_dynamic_store_work() {
@@ -966,58 +658,6 @@ mod tests {
         }
         cf_release(ifaces);
 
-        // SCNetworkReachability
-        let host = CString::new("teams.microsoft.com").unwrap();
-        let reach = sc_network_reachability_create_with_name(std::ptr::null(), host.as_ptr());
-        assert_eq!(cf_get_type_id(reach), sc_network_reachability_get_type_id());
-        let mut flags = 0u32;
-        assert!(sc_network_reachability_get_flags(reach, &mut flags));
-        assert_eq!(flags, 2);
-        assert!(sc_network_reachability_set_callback(reach, std::ptr::null(), std::ptr::null()));
-        assert!(sc_network_reachability_schedule_with_run_loop(reach, std::ptr::null_mut(), std::ptr::null()));
-        assert!(sc_network_reachability_unschedule_from_run_loop(reach, std::ptr::null_mut(), std::ptr::null()));
-        assert!(sc_network_reachability_set_dispatch_queue(reach, std::ptr::null_mut()));
-        cf_release(reach);
-
-        // SCDynamicStore
-        let store = sc_dynamic_store_create(std::ptr::null(), app, std::ptr::null(), std::ptr::null());
-        assert_eq!(cf_get_type_id(store), sc_dynamic_store_get_type_id());
-        let key_v4 = sc_dynamic_store_key_create_network_global_entity(
-            std::ptr::null(),
-            K_SC_DOMAIN_STATE.0,
-            K_SC_ENT_NET_IPV4.0,
-        );
-        let mut kbuf = [0i8; 64];
-        assert!(cf_string_get_cstring(key_v4, kbuf.as_mut_ptr(), 64, 0x0800_0100));
-        assert_eq!(unsafe { CStr::from_ptr(kbuf.as_ptr()).to_str().unwrap() }, "State:/Network/Global/IPv4");
-        let v4_dict = sc_dynamic_store_copy_value(store, key_v4);
-        assert!(!v4_dict.is_null());
-        assert!(!cf_dict_get_value(v4_dict, K_SC_PROP_NET_PRIMARY_INTERFACE.0).is_null());
-        cf_release(v4_dict);
-        cf_release(key_v4);
-
-        let proxies = sc_dynamic_store_copy_proxies(store);
-        assert!(!proxies.is_null());
-        cf_release(proxies);
-
-        let mut enc = 0u32;
-        let cname = sc_dynamic_store_copy_computer_name(store, &mut enc);
-        assert_eq!(enc, 0x0800_0100);
-        assert!(!cname.is_null());
-        cf_release(cname);
-
-        let mut uid = u32::MAX;
-        let mut gid = u32::MAX;
-        let user = sc_dynamic_store_copy_console_user(store, &mut uid, &mut gid);
-        assert!(!user.is_null() && uid != u32::MAX && gid != u32::MAX);
-        cf_release(user);
-
-        let rls = sc_dynamic_store_create_run_loop_source(std::ptr::null(), store, 0);
-        assert!(!rls.is_null());
-        assert!(sc_dynamic_store_set_notification_keys(store, std::ptr::null(), std::ptr::null()));
-        assert!(sc_dynamic_store_set_dispatch_queue(store, std::ptr::null_mut()));
-        cf_release(store);
-
         // SCNetworkConnection & SCError
         let conn = sc_network_connection_create_with_service_id(std::ptr::null(), app, std::ptr::null(), std::ptr::null());
         assert_eq!(sc_network_connection_get_status(conn), K_SC_NETWORK_CONNECTION_CONNECTED);
@@ -1052,29 +692,13 @@ mod tests {
             "_SCNetworkInterfaceGetLocalizedDisplayName",
             "_SCNetworkInterfaceGetInterface",
             "_SCNetworkInterfaceGetTypeID",
-            "_SCNetworkReachabilityCreateWithName",
-            "_SCNetworkReachabilityCreateWithAddress",
-            "_SCNetworkReachabilityCreateWithAddressPair",
-            "_SCNetworkReachabilityGetFlags",
-            "_SCNetworkReachabilitySetCallback",
-            "_SCNetworkReachabilityScheduleWithRunLoop",
-            "_SCNetworkReachabilityUnscheduleFromRunLoop",
-            "_SCNetworkReachabilitySetDispatchQueue",
-            "_SCNetworkReachabilityGetTypeID",
-            "_SCDynamicStoreCreate",
-            "_SCDynamicStoreCopyValue",
-            "_SCDynamicStoreCopyProxies",
             "_SCDynamicStoreCopyComputerName",
             "_SCDynamicStoreCopyLocalHostName",
             "_SCDynamicStoreCopyConsoleUser",
-            "_SCDynamicStoreCreateRunLoopSource",
-            "_SCDynamicStoreSetNotificationKeys",
-            "_SCDynamicStoreSetDispatchQueue",
             "_SCDynamicStoreKeyCreateNetworkGlobalEntity",
             "_SCDynamicStoreKeyCreateNetworkInterfaceEntity",
             "_SCDynamicStoreKeyCreateNetworkServiceEntity",
             "_SCDynamicStoreKeyCreateProxies",
-            "_SCDynamicStoreGetTypeID",
             "_SCNetworkConnectionCreateWithServiceID",
             "_SCNetworkConnectionGetStatus",
             "_SCError",

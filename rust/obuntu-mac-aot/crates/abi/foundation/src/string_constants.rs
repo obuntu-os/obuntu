@@ -20,6 +20,16 @@ const STRINGS: &[(&str, &str)] = &[
     ("_AVLayerVideoGravityResize", "AVLayerVideoGravityResize"),
     ("_AVLayerVideoGravityResizeAspect", "AVLayerVideoGravityResizeAspect"),
     ("_AVLayerVideoGravityResizeAspectFill", "AVLayerVideoGravityResizeAspectFill"),
+    // CFNetwork
+    ("_kCFProxyAutoConfigurationURLKey", "kCFProxyAutoConfigurationURLKey"),
+    ("_kCFProxyAutoConfigurationJavaScriptKey", "kCFProxyAutoConfigurationJavaScriptKey"),
+    ("_kCFProxyAutoConfigurationHTTPResponseKey", "kCFProxyAutoConfigurationHTTPResponseKey"),
+    ("_kCFProxyUsernameKey", "kCFProxyUsernameKey"),
+    ("_kCFProxyPasswordKey", "kCFProxyPasswordKey"),
+    ("_kCFProxyTypeFTP", "kCFProxyTypeFTP"),
+    ("_kCFHTTPVersion1_0", "HTTP/1.0"),
+    ("_kCFHTTPVersion1_1", "HTTP/1.1"),
+    ("_kCFHTTPVersion2_0", "HTTP/2.0"),
     // CoreImage detectors and filter keys
     ("_CIDetectorAccuracy", "CIDetectorAccuracy"),
     ("_CIDetectorAccuracyHigh", "CIDetectorAccuracyHigh"),

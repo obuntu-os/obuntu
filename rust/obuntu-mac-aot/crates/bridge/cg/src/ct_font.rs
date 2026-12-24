@@ -6,6 +6,7 @@
 //! `hmtx`, `post`) directly from the underlying font bytes so Skia (`SkTypeface_Mac`), HarfBuzz,
 //! Chromium/CEF, and Sketch can read real glyph outlines, metrics, advances, and tables natively.
 
+use crate::font_catalog::{Asked, Face};
 use crate::cg_extra::cg_rect_union;
 use crate::context::CGContext;
 use crate::text::CTFont;
@@ -549,7 +550,7 @@ fn sfnt_cache() -> &'static Mutex<HashMap<String, Arc<SfntFont>>> {
     SFNT_PATH_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn load_sfnt_from_path(path: &str, family_hint: &str) -> Option<Arc<SfntFont>> {
+pub(crate) fn load_sfnt_from_path(path: &str, family_hint: &str) -> Option<Arc<SfntFont>> {
     if path.is_empty() {
         return None;
     }
@@ -625,7 +626,7 @@ fn make_cf_string(s: &str) -> *mut c_void {
     cf_string_create_with_cstr(std::ptr::null(), cs.as_ptr(), 0x0800_0100)
 }
 
-fn read_cf_or_ns_string(ptr: *const c_void) -> Option<String> {
+pub(crate) fn read_cf_or_ns_string(ptr: *const c_void) -> Option<String> {
     if (ptr as usize) <= 0x1000 {
         return None;
     }
@@ -647,7 +648,7 @@ fn read_cf_or_ns_string(ptr: *const c_void) -> Option<String> {
     None
 }
 
-fn read_cf_data_bytes(data: *const c_void) -> Vec<u8> {
+pub(crate) fn read_cf_data_bytes(data: *const c_void) -> Vec<u8> {
     if (data as usize) <= 0x1000 {
         return Vec::new();
     }
@@ -737,11 +738,11 @@ fn ct_font_ext_store() -> &'static Mutex<HashMap<usize, CTFontExt>> {
     CT_FONT_EXT_STORE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-struct ResolvedFont {
-    sfnt: Arc<SfntFont>,
-    size_pt: f64,
+pub(crate) struct ResolvedFont {
+    pub(crate) sfnt: Arc<SfntFont>,
+    pub(crate) size_pt: f64,
     matrix: CGAffineTransform,
-    traits: u32,
+    pub(crate) traits: u32,
 }
 
 impl ResolvedFont {
@@ -757,7 +758,7 @@ impl ResolvedFont {
 }
 
 /// Safely resolve either a `CTFont*` OR a toll-free bridged `NSFont*` into real SFNT font data.
-fn resolve_ct_font(font: *const c_void) -> ResolvedFont {
+pub(crate) fn resolve_ct_font(font: *const c_void) -> ResolvedFont {
     if (font as usize) <= 0x1000 {
         let sfnt = default_sfnt_font();
         let traits = sfnt.symbolic_traits();
@@ -820,6 +821,14 @@ pub(crate) fn same_font_data(a: *const c_void, b: *const c_void) -> bool {
     Arc::ptr_eq(&resolve_ct_font(a).sfnt, &resolve_ct_font(b).sfnt)
 }
 
+pub(crate) extern "C" fn ct_font_release(font: *mut c_void) {
+    if crate::cg_drawing::should_drop_ptr(font) {
+        obuntu_abi_darwin::counted::leave(font);
+        ct_font_ext_store().lock().unwrap().remove(&(font as usize));
+        drop(unsafe { Box::from_raw(font as *mut CTFont) });
+    }
+}
+
 fn alloc_ct_font(
     family: &str,
     size_pt: f64,
@@ -833,7 +842,7 @@ fn alloc_ct_font(
         font_path: sfnt.font_path.clone(),
         size_pt: sz,
     };
-    let ptr = Box::into_raw(Box::new(ct)) as *mut c_void;
+    let ptr = obuntu_abi_darwin::counted::own(ct);
     ct_font_ext_store().lock().unwrap().insert(
         ptr as usize,
         CTFontExt { sfnt, matrix, traits_override },
@@ -877,7 +886,7 @@ pub extern "C" fn cg_data_provider_create_with_data(
         release_size: size,
         release_cb: release_data,
     };
-    Box::into_raw(Box::new(obj)) as *mut c_void
+    obuntu_abi_darwin::counted::own(obj)
 }
 
 pub extern "C" fn cg_data_provider_create_with_cfdata(data: *const c_void) -> *mut c_void {
@@ -891,7 +900,7 @@ pub extern "C" fn cg_data_provider_create_with_cfdata(data: *const c_void) -> *m
         release_size: 0,
         release_cb: None,
     };
-    Box::into_raw(Box::new(obj)) as *mut c_void
+    obuntu_abi_darwin::counted::own(obj)
 }
 
 pub extern "C" fn cg_data_provider_copy_data(provider: *const c_void) -> *mut c_void {
@@ -922,6 +931,7 @@ pub extern "C" fn cg_data_provider_release(provider: *mut c_void) {
     }
     let prev = unsafe { (*(provider as *const CGDataProviderObj)).refcount.fetch_sub(1, Ordering::AcqRel) };
     if prev <= 1 {
+        obuntu_abi_darwin::counted::leave(provider);
         let obj = unsafe { Box::from_raw(provider as *mut CGDataProviderObj) };
         if let Some(cb) = obj.release_cb {
             cb(obj.release_info as *mut c_void, obj.release_ptr as *const c_void, obj.release_size);
@@ -939,11 +949,11 @@ pub struct CGFontObj {
 }
 
 fn cg_font_from_sfnt(sfnt: Arc<SfntFont>) -> *mut c_void {
-    Box::into_raw(Box::new(CGFontObj {
+    obuntu_abi_darwin::counted::own(CGFontObj {
         magic: CG_FONT_MAGIC,
         refcount: AtomicUsize::new(1),
         sfnt,
-    })) as *mut c_void
+    })
 }
 
 pub(crate) fn cg_font_sfnt(font: *const c_void) -> Option<Arc<SfntFont>> {
@@ -1119,6 +1129,7 @@ pub extern "C" fn cg_font_release(font: *mut c_void) {
     }
     let prev = unsafe { (*(font as *const CGFontObj)).refcount.fetch_sub(1, Ordering::AcqRel) };
     if prev <= 1 {
+        obuntu_abi_darwin::counted::leave(font);
         drop(unsafe { Box::from_raw(font as *mut CGFontObj) });
     }
 }
@@ -1136,6 +1147,10 @@ pub extern "C" fn cg_font_rendering_get_font_smoothing_disabled() -> bool {
 #[repr(C)]
 pub struct CTFontDescriptorObj {
     magic: u64,
+    /// The font of the catalogue it is, if that is known without reading it.
+    face: Option<Arc<Face>>,
+    /// What it asks for, when it is not a certain font yet.
+    asked: Option<Asked>,
     refcount: AtomicUsize,
     pub family: String,
     pub postscript_name: String,
@@ -1146,7 +1161,7 @@ pub struct CTFontDescriptorObj {
 }
 
 fn alloc_descriptor(desc: CTFontDescriptorObj) -> *mut c_void {
-    Box::into_raw(Box::new(desc)) as *mut c_void
+    obuntu_abi_darwin::counted::own(desc)
 }
 
 fn descriptor_ref<'a>(ptr: *const c_void) -> Option<&'a CTFontDescriptorObj> {
@@ -1227,6 +1242,66 @@ fn copy_font_attr_value(sfnt: &SfntFont, size_pt: f64, traits: u32, attr: *const
     }
 }
 
+/// The font of a descriptor, or the one most like it.
+fn font_of(d: &CTFontDescriptorObj) -> Arc<SfntFont> {
+    let asked = || d.asked.as_ref().and_then(|a| crate::font_catalog::matching(a).first()?.load());
+    d.face.as_ref().and_then(|f| f.load()).or_else(asked).or_else(|| d.sfnt.clone()).unwrap_or_else(|| load_sfnt_for_family(&d.family))
+}
+/// What a descriptor asks for; `None` for one that is a certain font.
+pub(crate) fn descriptor_asks(d: *const c_void) -> Option<Asked> {
+    descriptor_ref(d)?.asked.clone()
+}
+pub(crate) fn descriptor_size(d: *const c_void) -> f64 {
+    descriptor_ref(d).map_or(0.0, |d| d.size_pt)
+}
+/// A descriptor of a font in the catalogue, which is not read for that.
+pub(crate) fn descriptor_of_face(f: Arc<Face>, size_pt: f64) -> *mut c_void {
+    alloc_descriptor(CTFontDescriptorObj {
+        magic: CT_DESC_MAGIC,
+        asked: None,
+        refcount: AtomicUsize::new(1),
+        family: f.family.clone(),
+        postscript_name: f.postscript.clone(),
+        style_name: f.style.clone(),
+        size_pt,
+        traits: f.traits,
+        sfnt: None,
+        face: Some(f),
+    })
+}
+/// A descriptor of a font at a size.
+pub(crate) fn descriptor_of(sfnt: Arc<SfntFont>, size_pt: f64) -> *mut c_void {
+    alloc_descriptor(CTFontDescriptorObj {
+        magic: CT_DESC_MAGIC,
+        face: None,
+        asked: None,
+        refcount: AtomicUsize::new(1),
+        family: sfnt.family_name.clone(),
+        postscript_name: sfnt.postscript_name.clone(),
+        style_name: sfnt.style_name.clone(),
+        size_pt,
+        traits: sfnt.symbolic_traits(),
+        sfnt: Some(sfnt),
+    })
+}
+/// The font of a descriptor that has one.
+pub(crate) fn descriptor_font(d: *const c_void) -> Option<Arc<SfntFont>> {
+    let d = descriptor_ref(d)?;
+    d.face.as_ref().and_then(|f| f.load()).or_else(|| d.sfnt.clone())
+}
+/// The shapes asked for in a descriptor's attributes (bold, italic, fixed width).
+fn asked_traits(attributes: *const c_void) -> Option<u32> {
+    if (attributes as usize) <= 0x1000 || obuntu_abi_objc::runtime::is_objc_instance(attributes) {
+        return None;
+    }
+    let t = cf_dict_get_value(attributes, make_cf_string("NSCTFontTraitsAttribute"));
+    if t.is_null() {
+        return None;
+    }
+    let n = cf_dict_get_value(t, make_cf_string("NSCTFontSymbolicTrait"));
+    let mut v = 0i64;
+    (!n.is_null() && cf_number_get_value(n, 4, (&raw mut v).cast())).then_some(v as u32)
+}
 pub extern "C" fn ct_font_descriptor_create_with_attributes(attrs: *const c_void) -> *mut c_void {
     let mut family = "Helvetica".to_owned();
     let mut family_given = false;
@@ -1263,6 +1338,11 @@ pub extern "C" fn ct_font_descriptor_create_with_attributes(attrs: *const c_void
             }
         }
     }
+    let given = |k: &str| {
+        let there = (attrs as usize) > 0x1000 && !obuntu_abi_objc::runtime::is_objc_instance(attrs);
+        if there { read_cf_or_ns_string(cf_dict_get_value(attrs, make_cf_string(k))).filter(|s| !s.is_empty()) } else { None }
+    };
+    let asked = Asked { family: given("NSFontFamilyAttribute"), postscript: given("NSFontNameAttribute"), style: given("NSFontFaceAttribute"), traits: asked_traits(attrs) };
     // Attributes that name no font (a size or a variation alone) change the font they are
     // applied to; they do not stand for a default one.
     let names_font = !ps_name.is_empty() || family_given;
@@ -1274,6 +1354,8 @@ pub extern "C" fn ct_font_descriptor_create_with_attributes(attrs: *const c_void
     let traits = sfnt.symbolic_traits();
     alloc_descriptor(CTFontDescriptorObj {
         magic: CT_DESC_MAGIC,
+        face: None,
+        asked: Some(asked),
         refcount: AtomicUsize::new(1),
         family: sfnt.family_name.clone(),
         postscript_name: ps_name,
@@ -1293,6 +1375,8 @@ pub extern "C" fn ct_font_descriptor_create_with_name_and_size(
     let traits = sfnt.symbolic_traits();
     alloc_descriptor(CTFontDescriptorObj {
         magic: CT_DESC_MAGIC,
+        face: None,
+        asked: None,
         refcount: AtomicUsize::new(1),
         family: sfnt.family_name.clone(),
         postscript_name: sfnt.postscript_name.clone(),
@@ -1308,7 +1392,16 @@ pub extern "C" fn ct_font_descriptor_copy_attribute(
     attr: *const c_void,
 ) -> *mut c_void {
     if let Some(d) = descriptor_ref(desc) {
-        let sfnt = d.sfnt.clone().unwrap_or_else(|| load_sfnt_for_family(&d.family));
+        if let Some(f) = &d.face {
+            match read_cf_or_ns_string(attr).as_deref() {
+                Some("NSFontFamilyAttribute") => return make_cf_string(&f.family),
+                Some("NSFontNameAttribute") => return make_cf_string(&f.postscript),
+                Some("NSFontFaceAttribute") => return make_cf_string(&f.style),
+                Some("NSFontSizeAttribute") => return cf_number_create(std::ptr::null(), 13, (&raw const d.size_pt).cast()),
+                _ => {}
+            }
+        }
+        let sfnt = font_of(d);
         return copy_font_attr_value(&sfnt, d.size_pt, d.traits, attr);
     }
     let rf = resolve_ct_font(desc);
@@ -1335,7 +1428,7 @@ pub extern "C" fn ct_font_descriptor_copy_attributes(desc: *const c_void) -> *mu
     );
     let (sfnt, size_pt, traits) = if let Some(d) = descriptor_ref(desc) {
         (
-            d.sfnt.clone().unwrap_or_else(|| load_sfnt_for_family(&d.family)),
+            font_of(d),
             d.size_pt,
             d.traits,
         )
@@ -1355,52 +1448,6 @@ pub extern "C" fn ct_font_descriptor_copy_attributes(desc: *const c_void) -> *mu
     dict
 }
 
-pub extern "C" fn ct_font_descriptor_create_matching_font_descriptor(
-    desc: *const c_void,
-    _mandatory_attrs: *const c_void,
-) -> *mut c_void {
-    if let Some(d) = descriptor_ref(desc) {
-        return alloc_descriptor(CTFontDescriptorObj {
-            magic: CT_DESC_MAGIC,
-            refcount: AtomicUsize::new(1),
-            family: d.family.clone(),
-            postscript_name: d.postscript_name.clone(),
-            style_name: d.style_name.clone(),
-            size_pt: d.size_pt,
-            traits: d.traits,
-            sfnt: d.sfnt.clone(),
-        });
-    }
-    let sfnt = default_sfnt_font();
-    let traits = sfnt.symbolic_traits();
-    alloc_descriptor(CTFontDescriptorObj {
-        magic: CT_DESC_MAGIC,
-        refcount: AtomicUsize::new(1),
-        family: sfnt.family_name.clone(),
-        postscript_name: sfnt.postscript_name.clone(),
-        style_name: sfnt.style_name.clone(),
-        size_pt: 13.0,
-        traits,
-        sfnt: Some(sfnt),
-    })
-}
-
-pub extern "C" fn ct_font_descriptor_create_matching_font_descriptors(
-    desc: *const c_void,
-    mandatory_attrs: *const c_void,
-) -> *mut c_void {
-    let arr = cf_array_create_mutable(
-        std::ptr::null(),
-        1,
-        &K_CF_TYPE_ARRAY_CALLBACKS as *const _ as *const c_void,
-    );
-    let m = ct_font_descriptor_create_matching_font_descriptor(desc, mandatory_attrs);
-    if !m.is_null() {
-        cf_array_append_value(arr, m);
-    }
-    arr
-}
-
 pub extern "C" fn ct_font_descriptor_get_type_id() -> usize {
     CF_TYPE_ID_CT_FONT_DESCRIPTOR
 }
@@ -1413,20 +1460,6 @@ pub extern "C" fn ct_font_descriptor_is_system_ui_font(desc: *const c_void) -> b
     }
 }
 
-pub extern "C" fn ct_font_collection_create_matching_for_family(
-    family: *const c_void,
-    _options: *const c_void,
-) -> *mut c_void {
-    let arr = cf_array_create_mutable(
-        std::ptr::null(),
-        1,
-        &K_CF_TYPE_ARRAY_CALLBACKS as *const _ as *const c_void,
-    );
-    let desc = ct_font_descriptor_create_with_name_and_size(family, 13.0);
-    cf_array_append_value(arr, desc);
-    arr
-}
-
 pub extern "C" fn ct_font_manager_create_font_descriptor_from_data(data: *const c_void) -> *mut c_void {
     let bytes = read_cf_data_bytes(data);
     let Some(sfnt) = SfntFont::from_bytes(bytes, "WebFont", String::new()) else {
@@ -1436,6 +1469,8 @@ pub extern "C" fn ct_font_manager_create_font_descriptor_from_data(data: *const 
     let sfnt = Arc::new(sfnt);
     alloc_descriptor(CTFontDescriptorObj {
         magic: CT_DESC_MAGIC,
+        face: None,
+        asked: None,
         refcount: AtomicUsize::new(1),
         family: sfnt.family_name.clone(),
         postscript_name: sfnt.postscript_name.clone(),
@@ -1461,6 +1496,8 @@ pub extern "C" fn ct_font_manager_create_font_descriptors_from_url(url: *const c
                 let traits = sfnt.symbolic_traits();
                 let desc = alloc_descriptor(CTFontDescriptorObj {
                     magic: CT_DESC_MAGIC,
+        face: None,
+        asked: None,
                     refcount: AtomicUsize::new(1),
                     family: sfnt.family_name.clone(),
                     postscript_name: sfnt.postscript_name.clone(),
@@ -1729,6 +1766,8 @@ pub extern "C" fn ct_font_copy_font_descriptor(font: *const c_void) -> *mut c_vo
     let rf = resolve_ct_font(font);
     alloc_descriptor(CTFontDescriptorObj {
         magic: CT_DESC_MAGIC,
+        face: None,
+        asked: None,
         refcount: AtomicUsize::new(1),
         family: rf.sfnt.family_name.clone(),
         postscript_name: rf.sfnt.postscript_name.clone(),
@@ -1750,7 +1789,7 @@ pub extern "C" fn ct_font_create_with_font_descriptor(
         unsafe { *matrix }
     };
     if let Some(d) = descriptor_ref(desc) {
-        let sfnt = d.sfnt.clone().unwrap_or_else(|| load_sfnt_for_family(&d.family));
+        let sfnt = font_of(d);
         let sz = if size.is_finite() && size > 0.0 { size } else { d.size_pt };
         return alloc_ct_font(&d.family, sz, sfnt, mat, Some(d.traits));
     }
@@ -1769,7 +1808,7 @@ pub extern "C" fn ct_font_create_copy_with_attributes(
     let base = resolve_ct_font(font);
     let mat = if matrix.is_null() { base.matrix } else { unsafe { *matrix } };
     let sz = if size.is_finite() && size > 0.0 { size } else { base.size_pt };
-    if let Some((d, sfnt)) = descriptor_ref(attributes).and_then(|d| Some((d, d.sfnt.clone()?))) {
+    if let Some((d, sfnt)) = descriptor_ref(attributes).and_then(|d| Some((d, d.face.as_ref().and_then(|f| f.load()).or_else(|| d.sfnt.clone())?))) {
         return alloc_ct_font(&d.family, sz, sfnt, mat, Some(d.traits));
     }
     let fam = base.sfnt.family_name.clone();
@@ -1824,7 +1863,7 @@ pub extern "C" fn ct_font_create_path_for_glyph(
     if !matrix.is_null() {
         m = m.concat(unsafe { *matrix });
     }
-    Box::into_raw(Box::new(outline.transformed(&m))) as *mut c_void
+    obuntu_abi_darwin::counted::own(outline.transformed(&m))
 }
 
 pub extern "C" fn ct_font_draw_glyphs(
@@ -2040,11 +2079,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CTFontDescriptorCopyAttribute", ct_font_descriptor_copy_attribute as *const () as usize),
         ("_CTFontDescriptorCopyLocalizedAttribute", ct_font_descriptor_copy_localized_attribute as *const () as usize),
         ("_CTFontDescriptorCopyAttributes", ct_font_descriptor_copy_attributes as *const () as usize),
-        ("_CTFontDescriptorCreateMatchingFontDescriptor", ct_font_descriptor_create_matching_font_descriptor as *const () as usize),
-        ("_CTFontDescriptorCreateMatchingFontDescriptors", ct_font_descriptor_create_matching_font_descriptors as *const () as usize),
         ("_CTFontDescriptorGetTypeID", ct_font_descriptor_get_type_id as *const () as usize),
         ("_CTFontDescriptorIsSystemUIFont", ct_font_descriptor_is_system_ui_font as *const () as usize),
-        ("_CTFontCollectionCreateMatchingFontDescriptorsForFamily", ct_font_collection_create_matching_for_family as *const () as usize),
         ("_CTFontManagerCreateFontDescriptorFromData", ct_font_manager_create_font_descriptor_from_data as *const () as usize),
         ("_CTFontManagerCreateFontDescriptorsFromURL", ct_font_manager_create_font_descriptors_from_url as *const () as usize),
     ];

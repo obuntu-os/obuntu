@@ -4,6 +4,7 @@
 pub mod codec;
 pub mod compress;
 pub mod decompress;
+mod encoders;
 pub mod hw;
 pub mod props;
 #[cfg(test)]
@@ -100,5 +101,6 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     props::register_symbols(syms);
     decompress::register_symbols(syms);
     compress::register_symbols(syms);
+    encoders::register_symbols(syms);
     transfer::register_symbols(syms);
 }

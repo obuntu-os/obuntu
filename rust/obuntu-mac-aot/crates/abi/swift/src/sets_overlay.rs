@@ -474,7 +474,7 @@ fn index_type(c: u64, table: u64) -> u64 {
     associated(c, table, "_$s5IndexSlTl", "_$sSlSTTb")
 }
 fn element_type(c: u64) -> u64 {
-    associated(c, conforms(c, known_protocol("ST")), "_$s7ElementSTTl", "_$s7ElementSTTl")
+    associated(c, conforms(c, known_protocol("ST")), "_$s7ElementSTTl", "_$sST8IteratorST_StTn")
 }
 fn position_offset(c: u64, index: u64) -> u64 {
     let mask = align_mask_of(index);

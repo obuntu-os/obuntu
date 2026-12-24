@@ -2,17 +2,16 @@
 //! `libdispatch` (Grand Central Dispatch) queues, barriers, `dispatch_apply_f`, semaphores,
 //! groups, `dispatch_once`, timers/sources, and `os_log`.
 
-use std::collections::VecDeque;
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::ffi::{c_char, c_int, c_void, CStr};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 const SYS_FUTEX: i64 = 202;
 const FUTEX_WAIT_PRIVATE: i32 = 128;
 const FUTEX_WAKE_PRIVATE: i32 = 129;
 
-const DISPATCH_QUEUE_MAGIC: u64 = 0x4743_4451_5545_5545; // "GCDQUEUE"
+pub(crate) const DISPATCH_QUEUE_MAGIC: u64 = 0x4743_4451_5545_5545; // "GCDQUEUE"
 const DISPATCH_SOURCE_MAGIC: u64 = 0x4743_4453_5243_3031; // "GCDSRC01"
 const DISPATCH_SEMA_MAGIC: u64 = 0x4743_4453_454d_4131; // "GCDSEMA1"
 const DISPATCH_GROUP_MAGIC: u64 = 0x4743_4447_5250_3031; // "GCDGRP01"
@@ -47,18 +46,20 @@ extern "C" {
     fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
     fn close(fd: c_int) -> c_int;
     fn ioctl(fd: c_int, req: u64, ...) -> c_int;
+    fn kill(pid: c_int, sig: c_int) -> c_int;
+    fn __errno_location() -> *mut c_int;
 }
 
 #[repr(C)]
-struct DispatchMeta {
-    magic: u64,
+pub(crate) struct DispatchMeta {
+    pub(crate) magic: u64,
     refcount: AtomicUsize,
     context: AtomicUsize,
     finalizer: AtomicUsize,
 }
 
 impl DispatchMeta {
-    const fn new(magic: u64) -> Self {
+    pub(crate) const fn new(magic: u64) -> Self {
         Self {
             magic,
             refcount: AtomicUsize::new(1),
@@ -67,7 +68,7 @@ impl DispatchMeta {
         }
     }
 
-    const fn new_static(magic: u64) -> Self {
+    pub(crate) const fn new_static(magic: u64) -> Self {
         Self {
             magic,
             refcount: AtomicUsize::new(DISPATCH_STATIC_REFCOUNT),
@@ -95,8 +96,7 @@ fn run_dispatch_finalizer(meta: &DispatchMeta) {
     let fin = meta.finalizer.swap(0, Ordering::AcqRel);
     if fin > 0x1000 {
         let ctx = meta.context.load(Ordering::Acquire) as *mut c_void;
-        let f: extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(fin) };
-        f(ctx);
+        crate::queues::call(fin, ctx as usize);
     }
 }
 
@@ -153,9 +153,98 @@ pub extern "C" fn os_unfair_lock_unlock(lock: *mut AtomicU32) {
     }
 }
 
+/// Exact 8-byte Darwin `os_unfair_recursive_lock_s`.
+#[repr(C)]
+pub struct OsUnfairRecursiveLock {
+    pub ourl_lock: AtomicU32,
+    pub ourl_count: u32,
+}
+
+const RECURSIVE_CONTENDED: u32 = 0x8000_0000;
+
+#[inline]
+fn current_linux_tid() -> u32 {
+    unsafe extern "C" {
+        fn gettid() -> i32;
+    }
+    let tid = unsafe { gettid() } as u32;
+    (tid & !RECURSIVE_CONTENDED).max(1)
+}
+
+pub extern "C" fn os_unfair_recursive_lock_lock_with_options(
+    lock: *mut OsUnfairRecursiveLock,
+    _options: u32,
+) {
+    if lock.is_null() {
+        return;
+    }
+    let tid = current_linux_tid();
+    let l = unsafe { &mut *lock };
+    let cur = l.ourl_lock.load(Ordering::Relaxed);
+    if (cur & !RECURSIVE_CONTENDED) == tid {
+        l.ourl_count = l.ourl_count.saturating_add(1);
+        return;
+    }
+    if l.ourl_lock.compare_exchange(0, tid, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+        l.ourl_count = 0;
+        return;
+    }
+    loop {
+        let state = l.ourl_lock.load(Ordering::Relaxed);
+        if state == 0 {
+            if l.ourl_lock
+                .compare_exchange(0, tid | RECURSIVE_CONTENDED, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+            {
+                l.ourl_count = 0;
+                return;
+            }
+            continue;
+        }
+        let waited = if (state & RECURSIVE_CONTENDED) == 0 {
+            let marked = state | RECURSIVE_CONTENDED;
+            if l.ourl_lock.compare_exchange(state, marked, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+                continue;
+            }
+            marked
+        } else {
+            state
+        };
+        unsafe { futex_wait(&l.ourl_lock as *const AtomicU32, waited, 0); }
+    }
+}
+
+pub extern "C" fn os_unfair_recursive_lock_unlock(lock: *mut OsUnfairRecursiveLock) {
+    if lock.is_null() {
+        return;
+    }
+    let l = unsafe { &mut *lock };
+    if l.ourl_count > 0 {
+        l.ourl_count -= 1;
+        return;
+    }
+    let prev = l.ourl_lock.swap(0, Ordering::Release);
+    if (prev & RECURSIVE_CONTENDED) != 0 {
+        unsafe { futex_wake(&l.ourl_lock as *const AtomicU32, 1); }
+    }
+}
+
+pub extern "C" fn dispatch_main() {
+    crate::runloop::cf_runloop_run();
+    loop {
+        std::thread::park();
+    }
+}
+
 pub extern "C" fn ulock_wait(_op: u32, addr: *const AtomicU32, value: u64, timeout_us: u32) -> i32 {
     if addr.is_null() { return -1; }
     unsafe { futex_wait(addr, value as u32, timeout_us) as i32 }
+}
+
+/// As above, with nanoseconds to wait at most; none is for ever.
+pub extern "C" fn ulock_wait2(op: u32, addr: *const AtomicU32, value: u64, timeout_ns: u64, _value2: u64) -> i32 {
+    let us = if timeout_ns == 0 { 0 } else { timeout_ns.div_ceil(1000).min(u32::MAX as u64) as u32 };
+    ulock_wait(op, addr, value, us)
 }
 
 pub extern "C" fn ulock_wake(op: u32, addr: *const AtomicU32, _wake_val: u64) -> i32 {
@@ -166,29 +255,33 @@ pub extern "C" fn ulock_wake(op: u32, addr: *const AtomicU32, _wake_val: u64) ->
 
 // --- libdispatch (GCD) ---
 
-pub extern "C" fn dispatch_once_f(
-    predicate: *mut AtomicI64,
-    context: *mut c_void,
-    function: extern "C" fn(*mut c_void),
-) {
-    if predicate.is_null() { return; }
-    let p = unsafe { &*predicate };
-    if p.load(Ordering::Acquire) == -1 {
+pub extern "C" fn dispatch_once_f(predicate: *mut AtomicI64, context: *mut c_void, work: extern "C" fn(*mut c_void)) {
+    once(predicate, || crate::queues::call(work as *const () as usize, context as usize));
+}
+/// Does `work` if nobody has; those that come meanwhile wait until it is done.
+pub(crate) fn once(predicate: *mut AtomicI64, work: impl FnOnce()) {
+    // Apps look for this themselves, before they call.
+    const DONE: i64 = -1;
+    const DOING: i64 = 1;
+    if predicate.is_null() {
         return;
     }
-    match p.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire) {
-        Ok(_) => {
-            function(context);
-            p.store(-1, Ordering::Release);
-            unsafe { futex_wake(predicate as *const AtomicU32, i32::MAX); }
-        }
-        Err(_) => {
-            while p.load(Ordering::Acquire) != -1 {
-                std::hint::spin_loop();
-            }
+    let p = unsafe { &*predicate };
+    if p.compare_exchange(0, DOING, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        work();
+        return p.store(DONE, Ordering::Release);
+    }
+    let mut looked = 0;
+    while p.load(Ordering::Acquire) != DONE {
+        looked += 1;
+        if looked < 100 {
+            std::hint::spin_loop();
+        } else {
+            std::thread::sleep(Duration::from_micros(50));
         }
     }
 }
+
 
 #[repr(C)]
 struct DispatchSemaphore {
@@ -260,224 +353,8 @@ pub extern "C" fn dispatch_semaphore_wait(sema: *mut c_void, timeout: u64) -> is
     0
 }
 
-struct SerialFifoState {
-    tasks: VecDeque<(usize, usize)>,
-    worker_started: bool,
-    worker_tid: Option<std::thread::ThreadId>,
-    closed: bool,
-}
-
-struct SerialFifo {
-    state: Mutex<SerialFifoState>,
-    cv: Condvar,
-    exec_lock: Mutex<()>,
-}
-
-impl SerialFifo {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            state: Mutex::new(SerialFifoState {
-                tasks: VecDeque::new(),
-                worker_started: false,
-                worker_tid: None,
-                closed: false,
-            }),
-            cv: Condvar::new(),
-            exec_lock: Mutex::new(()),
-        })
-    }
-
-    fn ensure_worker_locked(self: &Arc<Self>, st: &mut SerialFifoState) {
-        if !st.worker_started {
-            st.worker_started = true;
-            let worker_fifo = Arc::clone(self);
-            let _ = crate::gs_tls::spawn_named("gcd-serial", move || {
-                {
-                    let mut s = worker_fifo.state.lock().unwrap();
-                    s.worker_tid = Some(std::thread::current().id());
-                }
-                loop {
-                    let task = {
-                        let mut s = worker_fifo.state.lock().unwrap();
-                        while s.tasks.is_empty() && !s.closed {
-                            s = worker_fifo.cv.wait(s).unwrap();
-                        }
-                        match s.tasks.pop_front() {
-                            Some(t) => t,
-                            None => break,
-                        }
-                    };
-                    let _exec = worker_fifo.exec_lock.lock().unwrap();
-                    let f: extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(task.0) };
-                    f(task.1 as *mut c_void);
-                }
-            });
-        }
-    }
-
-    fn enqueue(self: &Arc<Self>, fn_addr: usize, ctx_addr: usize) {
-        let mut st = self.state.lock().unwrap();
-        st.tasks.push_back((fn_addr, ctx_addr));
-        self.ensure_worker_locked(&mut st);
-        self.cv.notify_one();
-    }
-
-    fn run_sync(self: &Arc<Self>, work: extern "C" fn(*mut c_void), ctx: *mut c_void) {
-        let cur_tid = std::thread::current().id();
-        {
-            let mut st = self.state.lock().unwrap();
-            if st.worker_tid == Some(cur_tid) {
-                drop(st);
-                work(ctx);
-                return;
-            }
-            if !st.worker_started && st.tasks.is_empty() {
-                drop(st);
-                let _exec = self.exec_lock.lock().unwrap();
-                work(ctx);
-                return;
-            }
-            struct SyncTask {
-                work: extern "C" fn(*mut c_void),
-                ctx: usize,
-                done: Mutex<bool>,
-                cv: Condvar,
-            }
-            extern "C" fn exec_sync_task(ptr: *mut c_void) {
-                let t = unsafe { &*(ptr as *const SyncTask) };
-                (t.work)(t.ctx as *mut c_void);
-                let mut d = t.done.lock().unwrap();
-                *d = true;
-                t.cv.notify_one();
-            }
-            let sync_task = SyncTask {
-                work,
-                ctx: ctx as usize,
-                done: Mutex::new(false),
-                cv: Condvar::new(),
-            };
-            st.tasks.push_back((exec_sync_task as *const () as usize, &sync_task as *const SyncTask as usize));
-            self.ensure_worker_locked(&mut st);
-            self.cv.notify_one();
-            drop(st);
-            let mut d = sync_task.done.lock().unwrap();
-            while !*d {
-                d = sync_task.cv.wait(d).unwrap();
-            }
-        }
-    }
-
-    fn close(&self) {
-        if let Ok(mut st) = self.state.lock() {
-            st.closed = true;
-            self.cv.notify_all();
-        }
-    }
-}
-
-#[repr(C)]
-pub struct DispatchQueue {
-    meta: DispatchMeta,
-    pub serial: bool,
-    pub label: String,
-    label_cstr: CString,
-    target: AtomicUsize,
-    lock: RwLock<()>,
-    suspend_count: AtomicI64,
-    fifo: Option<Arc<SerialFifo>>,
-}
-
-impl Drop for DispatchQueue {
-    fn drop(&mut self) {
-        if let Some(fifo) = &self.fifo {
-            fifo.close();
-        }
-    }
-}
-
-static MAIN_QUEUE: std::sync::OnceLock<Box<DispatchQueue>> = std::sync::OnceLock::new();
-static GLOBAL_QUEUE: std::sync::OnceLock<Box<DispatchQueue>> = std::sync::OnceLock::new();
-
-pub extern "C" fn dispatch_get_main_queue() -> *mut c_void {
-    let q = MAIN_QUEUE.get_or_init(|| {
-        Box::new(DispatchQueue {
-            meta: DispatchMeta::new_static(DISPATCH_QUEUE_MAGIC),
-            serial: true,
-            label: "com.apple.main-thread".into(),
-            label_cstr: CString::new("com.apple.main-thread").unwrap(),
-            target: AtomicUsize::new(0),
-            lock: RwLock::new(()),
-            suspend_count: AtomicI64::new(0),
-            fifo: None,
-        })
-    });
-    q.as_ref() as *const DispatchQueue as *mut c_void
-}
-
-pub extern "C" fn dispatch_get_global_queue(_ident: isize, _flags: usize) -> *mut c_void {
-    let q = GLOBAL_QUEUE.get_or_init(|| {
-        Box::new(DispatchQueue {
-            meta: DispatchMeta::new_static(DISPATCH_QUEUE_MAGIC),
-            serial: false,
-            label: "com.apple.root.default-qos".into(),
-            label_cstr: CString::new("com.apple.root.default-qos").unwrap(),
-            target: AtomicUsize::new(0),
-            lock: RwLock::new(()),
-            suspend_count: AtomicI64::new(0),
-            fifo: None,
-        })
-    });
-    q.as_ref() as *const DispatchQueue as *mut c_void
-}
-
-pub extern "C" fn dispatch_queue_create_with_target(
-    label: *const c_char,
-    attr: *const c_void,
-    target: *mut c_void,
-) -> *mut c_void {
-    let name = if label.is_null() {
-        "com.obuntu.queue".to_owned()
-    } else {
-        unsafe { CStr::from_ptr(label).to_string_lossy().into_owned() }
-    };
-    let clean_cstr = CString::new(name.replace('\0', "")).unwrap_or_else(|_| CString::new("").unwrap());
-    let concurrent = !attr.is_null();
-    let serial = !concurrent;
-    Box::into_raw(Box::new(DispatchQueue {
-        meta: DispatchMeta::new(DISPATCH_QUEUE_MAGIC),
-        serial,
-        label: name,
-        label_cstr: clean_cstr,
-        target: AtomicUsize::new(target as usize),
-        lock: RwLock::new(()),
-        suspend_count: AtomicI64::new(0),
-        fifo: if serial { Some(SerialFifo::new()) } else { None },
-    })) as *mut c_void
-}
-
-pub extern "C" fn dispatch_queue_create(label: *const c_char, attr: *const c_void) -> *mut c_void {
-    dispatch_queue_create_with_target(label, attr, std::ptr::null_mut())
-}
-
-pub extern "C" fn dispatch_queue_get_label(queue: *const c_void) -> *const c_char {
-    if queue.is_null() {
-        return if crate::runloop::is_main_thread() {
-            b"com.apple.main-thread\0".as_ptr() as *const c_char
-        } else {
-            b"com.apple.root.default-qos\0".as_ptr() as *const c_char
-        };
-    }
-    if (queue as usize) == (std::ptr::addr_of!(crate::mach_sys::DISPATCH_MAIN_Q) as usize) {
-        return b"com.apple.main-thread\0".as_ptr() as *const c_char;
-    }
-    if is_valid_ptr(queue) {
-        let q = unsafe { &*(queue as *const DispatchQueue) };
-        if q.meta.magic == DISPATCH_QUEUE_MAGIC {
-            return q.label_cstr.as_ptr();
-        }
-    }
-    b"\0".as_ptr() as *const c_char
-}
+pub use crate::queues::*;
+pub use crate::work_blocks::{dispatch_block_create, dispatch_block_wait};
 
 pub(crate) fn is_main_queue(queue: *const c_void) -> bool {
     if queue.is_null() {
@@ -487,231 +364,7 @@ pub(crate) fn is_main_queue(queue: *const c_void) -> bool {
     if addr == (std::ptr::addr_of!(crate::mach_sys::DISPATCH_MAIN_Q) as usize) {
         return true;
     }
-    if let Some(q) = MAIN_QUEUE.get() {
-        if addr == (q.as_ref() as *const DispatchQueue as usize) {
-            return true;
-        }
-    }
-    false
-}
-
-pub extern "C" fn dispatch_sync_f(queue: *mut c_void, context: *mut c_void, work: extern "C" fn(*mut c_void)) {
-    if is_main_queue(queue) {
-        if crate::runloop::is_main_thread() {
-            work(context);
-        } else {
-            struct SyncMain {
-                work: extern "C" fn(*mut c_void),
-                ctx: usize,
-                done: Mutex<bool>,
-                cv: Condvar,
-            }
-            extern "C" fn run_sync_main(ptr: *mut c_void) {
-                let s = unsafe { &*(ptr as *const SyncMain) };
-                (s.work)(s.ctx as *mut c_void);
-                let mut d = s.done.lock().unwrap();
-                *d = true;
-                s.cv.notify_one();
-            }
-            let sync = SyncMain {
-                work,
-                ctx: context as usize,
-                done: Mutex::new(false),
-                cv: Condvar::new(),
-            };
-            crate::runloop::cf_runloop_enqueue_main_fn(
-                &sync as *const SyncMain as *mut c_void,
-                run_sync_main,
-            );
-            let mut d = sync.done.lock().unwrap();
-            while !*d {
-                d = sync.cv.wait(d).unwrap();
-            }
-        }
-        return;
-    }
-    if is_valid_ptr(queue) {
-        let q = unsafe { &*(queue as *const DispatchQueue) };
-        if q.meta.magic == DISPATCH_QUEUE_MAGIC {
-            if q.serial {
-                if let Some(fifo) = &q.fifo {
-                    fifo.run_sync(work, context);
-                } else {
-                    let _g = q.lock.write().unwrap();
-                    work(context);
-                }
-            } else {
-                let _g = q.lock.read().unwrap();
-                work(context);
-            }
-            return;
-        }
-    }
-    work(context);
-}
-
-/// `OBUNTU_MAC_TRACE_DISPATCH=1`: logs concurrent-queue work items as they start and end.
-fn trace_dispatch() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_DISPATCH").is_some())
-}
-
-/// Runs `f` on the main queue, later.
-pub fn on_main_queue(f: impl FnOnce() + Send + 'static) {
-    type Job = Box<dyn FnOnce() + Send>;
-    extern "C" fn run(job: *mut c_void) {
-        let job = unsafe { Box::from_raw(job as *mut Job) };
-        job();
-    }
-    let job: Job = Box::new(f);
-    dispatch_async_f(dispatch_get_main_queue(), Box::into_raw(Box::new(job)) as *mut c_void, run);
-}
-
-pub extern "C" fn dispatch_async_f(queue: *mut c_void, context: *mut c_void, work: extern "C" fn(*mut c_void)) {
-    if is_main_queue(queue) {
-        crate::runloop::cf_runloop_enqueue_main_fn(context, work);
-        return;
-    }
-    if is_valid_ptr(queue) {
-        let q = unsafe { &*(queue as *const DispatchQueue) };
-        if q.meta.magic == DISPATCH_QUEUE_MAGIC && q.serial {
-            if let Some(fifo) = &q.fifo {
-                fifo.enqueue(work as *const () as usize, context as usize);
-                return;
-            }
-        }
-    }
-    dispatch_retain(queue);
-    let q_addr = queue as usize;
-    let ctx_addr = context as usize;
-    let fn_addr = work as *const () as usize;
-    let trace = trace_dispatch();
-    if trace {
-        eprintln!("[dispatch] async q={q_addr:#x} fn={fn_addr:#x} ctx={ctx_addr:#x}");
-    }
-    let spawned = crate::gs_tls::spawn_named("gcd-worker", move || {
-        let f: extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(fn_addr) };
-        dispatch_sync_f(q_addr as *mut c_void, ctx_addr as *mut c_void, f);
-        dispatch_release(q_addr as *mut c_void);
-        if trace {
-            eprintln!("[dispatch] done  q={q_addr:#x} fn={fn_addr:#x} ctx={ctx_addr:#x}");
-        }
-    });
-    if let Err(e) = spawned {
-        eprintln!("[dispatch] could not start a worker thread: {e}");
-    }
-}
-
-pub extern "C" fn dispatch_barrier_sync_f(
-    queue: *mut c_void,
-    context: *mut c_void,
-    work: extern "C" fn(*mut c_void),
-) {
-    if is_main_queue(queue) {
-        dispatch_sync_f(queue, context, work);
-        return;
-    }
-    if is_valid_ptr(queue) {
-        let q = unsafe { &*(queue as *const DispatchQueue) };
-        if q.meta.magic == DISPATCH_QUEUE_MAGIC {
-            if q.serial {
-                if let Some(fifo) = &q.fifo {
-                    fifo.run_sync(work, context);
-                    return;
-                }
-            }
-            let _g = q.lock.write().unwrap();
-            work(context);
-            return;
-        }
-    }
-    work(context);
-}
-
-pub extern "C" fn dispatch_barrier_async_f(
-    queue: *mut c_void,
-    context: *mut c_void,
-    work: extern "C" fn(*mut c_void),
-) {
-    if is_main_queue(queue) {
-        crate::runloop::cf_runloop_enqueue_main_fn(context, work);
-        return;
-    }
-    if is_valid_ptr(queue) {
-        let q = unsafe { &*(queue as *const DispatchQueue) };
-        if q.meta.magic == DISPATCH_QUEUE_MAGIC && q.serial {
-            if let Some(fifo) = &q.fifo {
-                fifo.enqueue(work as *const () as usize, context as usize);
-                return;
-            }
-        }
-    }
-    dispatch_retain(queue);
-    let q_addr = queue as usize;
-    let ctx_addr = context as usize;
-    let fn_addr = work as *const () as usize;
-    let _ = crate::gs_tls::spawn_named("gcd-barrier", move || {
-        let f: extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(fn_addr) };
-        dispatch_barrier_sync_f(q_addr as *mut c_void, ctx_addr as *mut c_void, f);
-        dispatch_release(q_addr as *mut c_void);
-    });
-}
-
-pub extern "C" fn dispatch_apply_f(
-    iterations: usize,
-    queue: *mut c_void,
-    context: *mut c_void,
-    work: extern "C" fn(*mut c_void, usize),
-) {
-    if iterations == 0 {
-        return;
-    }
-    let is_serial = if is_valid_ptr(queue) {
-        let q = unsafe { &*(queue as *const DispatchQueue) };
-        q.meta.magic == DISPATCH_QUEUE_MAGIC && q.serial
-    } else {
-        false
-    };
-
-    if is_serial || iterations == 1 {
-        if is_serial {
-            let q = unsafe { &*(queue as *const DispatchQueue) };
-            let _g = q.lock.write().unwrap();
-            for i in 0..iterations {
-                work(context, i);
-            }
-        } else {
-            for i in 0..iterations {
-                work(context, i);
-            }
-        }
-        return;
-    }
-
-    let n_threads = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .min(16)
-        .min(iterations);
-    let next_idx = AtomicUsize::new(0);
-    let ctx_addr = context as usize;
-    let fn_addr = work as *const () as usize;
-
-    std::thread::scope(|s| {
-        for _ in 0..n_threads {
-            let next_ref = &next_idx;
-            s.spawn(move || {
-                let f: extern "C" fn(*mut c_void, usize) = unsafe { std::mem::transmute(fn_addr) };
-                loop {
-                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                    if idx >= iterations {
-                        break;
-                    }
-                    f(ctx_addr as *mut c_void, idx);
-                }
-            });
-        }
-    });
+    addr == crate::queues::dispatch_get_main_queue() as usize
 }
 
 // --- GCD Groups, Timers & Time ---
@@ -949,7 +602,7 @@ pub static DISPATCH_DATA_EMPTY: DispatchData = DispatchData {
 pub extern "C" fn dispatch_data_create(
     buffer: *const c_void,
     size: usize,
-    _queue: *mut c_void,
+    queue: *mut c_void,
     destructor: *const c_void,
 ) -> *mut c_void {
     let bytes = if !buffer.is_null() && size > 0 {
@@ -962,6 +615,9 @@ pub extern "C" fn dispatch_data_create(
             unsafe { free(buffer as *mut c_void); }
         } else if destructor == (&DISPATCH_DATA_DESTRUCTOR_MUNMAP as *const u64 as *const c_void) && size > 0 {
             unsafe { munmap(buffer as *mut c_void, size); }
+        } else {
+            // The bytes were copied, so the app's are done with.
+            crate::work_blocks::dispatch_async(queue, destructor as *mut c_void);
         }
     }
     Box::into_raw(Box::new(DispatchData {
@@ -1028,9 +684,33 @@ pub extern "C" fn dispatch_data_apply(data: *mut c_void, applier: *mut c_void) -
     if invoke <= 0x1000 {
         return true;
     }
-    let f: extern "C" fn(*mut c_void, *mut c_void, usize, *const c_void, usize) -> bool =
-        unsafe { std::mem::transmute(invoke) };
-    f(applier, data, 0, d.bytes.as_ptr() as *const c_void, d.bytes.len())
+    crate::guest_call::call_c(invoke, &[applier as u64, data as u64, 0, d.bytes.as_ptr() as u64, d.bytes.len() as u64]) as u8 != 0
+}
+
+fn data_bytes<'a>(data: *const c_void) -> &'a [u8] {
+    if is_valid_ptr(data) { unsafe { &*(data as *const DispatchData) }.bytes() } else { &[] }
+}
+fn data_of(bytes: Vec<u8>) -> *mut c_void {
+    Box::into_raw(Box::new(DispatchData { meta: DispatchMeta::new(DISPATCH_DATA_MAGIC), bytes })) as *mut c_void
+}
+pub extern "C" fn dispatch_data_create_concat(a: *const c_void, b: *const c_void) -> *mut c_void {
+    data_of([data_bytes(a), data_bytes(b)].concat())
+}
+pub extern "C" fn dispatch_data_create_subrange(data: *const c_void, from: usize, length: usize) -> *mut c_void {
+    let all = data_bytes(data);
+    let from = from.min(all.len());
+    data_of(all[from..from.saturating_add(length).min(all.len())].to_vec())
+}
+/// The part that has what is at a place, which is all of it here.
+pub extern "C" fn dispatch_data_copy_region(data: *mut c_void, place: usize, from: *mut usize) -> *mut c_void {
+    if !from.is_null() {
+        unsafe { *from = if place < data_bytes(data).len() { 0 } else { data_bytes(data).len() } };
+    }
+    if place >= data_bytes(data).len() {
+        return data_of(Vec::new());
+    }
+    dispatch_retain(data);
+    data
 }
 
 #[repr(C)]
@@ -1097,9 +777,13 @@ pub(crate) fn block_copy(block: *mut c_void) -> *mut c_void {
                     | BLOCK_NEEDS_FREE
                     | 2;
                 unsafe { (*(dst as *mut AppleBlockLiteral)).flags = new_flags; }
+                let class = crate::work_blocks::heap_block_class();
+                if class != 0 {
+                    unsafe { (*(dst as *mut AppleBlockLiteral)).isa = class as *const c_void };
+                }
                 if (flags & BLOCK_HAS_COPY_DISPOSE) != 0 {
                     if let Some(copy_fn) = desc.copy_helper {
-                        copy_fn(dst, block as *const c_void);
+                        crate::guest_call::call_c(copy_fn as *const () as usize, &[dst as u64, block as u64]);
                     }
                 }
                 return dst;
@@ -1136,7 +820,7 @@ pub(crate) fn block_release(block: *mut c_void) {
                 if (cur & BLOCK_HAS_COPY_DISPOSE) != 0 && is_valid_ptr(blk.descriptor as *const c_void) {
                     let desc = unsafe { &*blk.descriptor };
                     if let Some(dispose_fn) = desc.dispose_helper {
-                        dispose_fn(block);
+                        crate::queues::call(dispose_fn as *const () as usize, block as usize);
                     }
                 }
                 unsafe { free(block); }
@@ -1151,30 +835,102 @@ pub(crate) fn block_release(block: *mut c_void) {
     }
 }
 
-pub extern "C" fn dispatch_block_create(_flags: usize, block: *mut c_void) -> *mut c_void {
-    block_copy(block)
+/// Something to do later, the soonest first; what is due at once is in the order it came.
+struct Later {
+    when: u64,
+    number: u64,
+    queue: usize,
+    context: usize,
+    work: extern "C" fn(*mut c_void),
+}
+impl PartialEq for Later {
+    fn eq(&self, o: &Self) -> bool {
+        self.number == o.number
+    }
+}
+impl Eq for Later {}
+impl PartialOrd for Later {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Later {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (o.when, o.number).cmp(&(self.when, self.number))
+    }
+}
+static LATER: Mutex<std::collections::BinaryHeap<Later>> = Mutex::new(std::collections::BinaryHeap::new());
+static SOONER: std::sync::Condvar = std::sync::Condvar::new();
+
+/// One thread waits for all that is to be done later.
+fn wait_for_later() {
+    let mut all = LATER.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let Some(next) = all.peek() else {
+            all = SOONER.wait(all).unwrap_or_else(|e| e.into_inner());
+            continue;
+        };
+        let left = next.when.saturating_sub(crate::mach_ipc::mach_absolute_time());
+        if left > 0 {
+            all = SOONER.wait_timeout(all, Duration::from_nanos(left)).unwrap_or_else(|e| e.into_inner()).0;
+            continue;
+        }
+        let Some(l) = all.pop() else { continue };
+        drop(all);
+        let (queue, context) = (l.queue as *mut c_void, l.context as *mut c_void);
+        if is_main_queue(queue) {
+            crate::runloop::cf_runloop_enqueue_main_fn(context, l.work);
+        } else {
+            dispatch_async_f(queue, context, l.work);
+        }
+        dispatch_release(queue);
+        all = LATER.lock().unwrap_or_else(|e| e.into_inner());
+    }
 }
 
 pub extern "C" fn dispatch_after_f(when: u64, queue: *mut c_void, context: *mut c_void, work: extern "C" fn(*mut c_void)) {
-    let now = crate::mach_ipc::mach_absolute_time();
-    let delay_ns = when.saturating_sub(now);
+    const FOREVER: u64 = u64::MAX;
+    if when == FOREVER {
+        return;
+    }
+    static NUMBER: AtomicU64 = AtomicU64::new(0);
+    static WAITING: std::sync::Once = std::sync::Once::new();
+    // A time on the clock comes as a negative number.
+    let when = if (when as i64) < 0 {
+        crate::mach_ipc::mach_absolute_time().saturating_add(dispatch_timeout_remaining(when).as_nanos() as u64)
+    } else {
+        when
+    };
     dispatch_retain(queue);
-    let q_addr = queue as usize;
-    let ctx_addr = context as usize;
-    let fn_addr = work as *const () as usize;
-    let _ = crate::gs_tls::spawn_named("gcd-timer", move || {
-        if delay_ns > 0 {
-            std::thread::sleep(Duration::from_nanos(delay_ns.min(10_000_000_000)));
-        }
-        let f: extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(fn_addr) };
-        let q = q_addr as *mut c_void;
-        if is_main_queue(q) {
-            crate::runloop::cf_runloop_enqueue_main_fn(ctx_addr as *mut c_void, f);
-        } else {
-            dispatch_async_f(q, ctx_addr as *mut c_void, f);
-        }
-        dispatch_release(q);
+    let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+    LATER.lock().unwrap_or_else(|e| e.into_inner()).push(Later { when, number, queue: queue as usize, context: context as usize, work });
+    WAITING.call_once(|| {
+        let _ = crate::gs_tls::spawn_named("gcd-timer", wait_for_later);
     });
+    SOONER.notify_one();
+}
+
+#[cfg(test)]
+mod later_tests {
+    use super::*;
+
+    #[test]
+    fn what_is_due_first_is_done_first() {
+        static DONE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+        extern "C" fn note(n: *mut c_void) {
+            DONE.lock().unwrap().push(n as usize);
+        }
+        let q = dispatch_queue_create(c"later".as_ptr(), std::ptr::null_mut());
+        let at = |ms: i64| dispatch_time(0, ms * 1_000_000);
+        // The long one is not cut short, and does not hold the others up.
+        for (ms, n) in [(3_600_000, 9), (120, 3), (40, 1), (80, 2)] {
+            dispatch_after_f(at(ms), q, n as *mut c_void, note);
+        }
+        dispatch_after_f(u64::MAX, q, 8 as *mut c_void, note);
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(*DONE.lock().unwrap(), [1, 2, 3]);
+        assert!(LATER.lock().unwrap().iter().any(|l| l.context == 9 && l.when > at(3_000_000)));
+    }
 }
 
 // --- GCD Dispatch Sources ---
@@ -1191,6 +947,7 @@ enum DispatchSourceKind {
     Read,
     Write,
     MachRecv,
+    Proc,
     DataAdd,
     DataOr,
     Other,
@@ -1206,6 +963,8 @@ fn classify_source_type(source_type: *const c_void) -> DispatchSourceKind {
         DispatchSourceKind::Write
     } else if addr == (&DISPATCH_SOURCE_TYPES[5] as *const u64) as usize {
         DispatchSourceKind::MachRecv
+    } else if addr == (&DISPATCH_SOURCE_TYPES[6] as *const u64) as usize {
+        DispatchSourceKind::Proc
     } else if addr == (&DISPATCH_SOURCE_TYPES[9] as *const u64) as usize {
         DispatchSourceKind::DataAdd
     } else if addr == (&DISPATCH_SOURCE_TYPES[10] as *const u64) as usize {
@@ -1232,19 +991,8 @@ fn source_drain_evfd(fd: c_int) {
 }
 
 #[inline]
-fn invoke_source_block(block: *mut c_void) {
-    if !is_valid_ptr(block) {
-        return;
-    }
-    let hdr = unsafe { &*(block as *const AppleBlockLiteral) };
-    if !hdr.invoke.is_null() {
-        let f: extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(hdr.invoke) };
-        f(block);
-    }
-}
-
 extern "C" fn run_source_block_and_release(block: *mut c_void) {
-    invoke_source_block(block);
+    crate::work_blocks::run_block(block);
     block_release(block);
 }
 
@@ -1315,6 +1063,9 @@ struct DispatchSourceState {
     cancel_fn: Option<extern "C" fn(*mut c_void)>,
     cancel_block: usize,
     cancel_fired: bool,
+    reg_fn: Option<extern "C" fn(*mut c_void)>,
+    reg_block: usize,
+    reg_fired: bool,
     context: usize,
     pending_data: usize,
     current_data: usize,
@@ -1343,12 +1094,16 @@ impl Drop for DispatchSource {
         if let Ok(mut st) = self.state.lock() {
             let eb = std::mem::replace(&mut st.event_block, 0);
             let cb = std::mem::replace(&mut st.cancel_block, 0);
+            let rb = std::mem::replace(&mut st.reg_block, 0);
             drop(st);
             if eb != 0 {
                 block_release(eb as *mut c_void);
             }
             if cb != 0 {
                 block_release(cb as *mut c_void);
+            }
+            if rb != 0 {
+                block_release(rb as *mut c_void);
             }
         }
         if self.wake_evfd >= 0 {
@@ -1410,7 +1165,7 @@ fn spawn_source_timer_worker(src: Arc<DispatchSource>) {
                     }
                     st.current_data = 1;
                     let retained_blk = if st.event_block != 0 {
-                        dispatch_block_create(0, st.event_block as *mut c_void) as usize
+                        block_copy(st.event_block as *mut c_void) as usize
                     } else {
                         0
                     };
@@ -1527,7 +1282,7 @@ fn spawn_source_io_worker(src: Arc<DispatchSource>) {
                 }
                 st.current_data = avail_data;
                 let retained_blk = if st.event_block != 0 {
-                    dispatch_block_create(0, st.event_block as *mut c_void) as usize
+                    block_copy(st.event_block as *mut c_void) as usize
                 } else {
                     0
                 };
@@ -1567,7 +1322,7 @@ fn spawn_source_data_worker(src: Arc<DispatchSource>) {
                     }
                     st.current_data = std::mem::replace(&mut st.pending_data, 0);
                     let retained_blk = if st.event_block != 0 {
-                        dispatch_block_create(0, st.event_block as *mut c_void) as usize
+                        block_copy(st.event_block as *mut c_void) as usize
                     } else {
                         0
                     };
@@ -1586,6 +1341,90 @@ fn spawn_source_data_worker(src: Arc<DispatchSource>) {
     });
 }
 
+const DISPATCH_PROC_EXIT: usize = 0x8000_0000;
+
+fn spawn_source_proc_worker(src: Arc<DispatchSource>) {
+    let _ = crate::gs_tls::spawn_named("gcd-source-proc", move || {
+        let pid = src.handle as c_int;
+        if pid <= 0 {
+            return;
+        }
+        loop {
+            if src.cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            const EPERM: c_int = 1;
+            let alive = unsafe { kill(pid, 0) == 0 || *__errno_location() == EPERM };
+            if !alive {
+                if src.mask & DISPATCH_PROC_EXIT == 0 {
+                    return;
+                }
+                let (ev_fn, ev_block, ctx, q_addr) = {
+                    let mut st = src.state.lock().unwrap();
+                    loop {
+                        if src.cancelled.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if st.suspend_count > 0 || (st.event_fn.is_none() && st.event_block == 0) {
+                            st = src.cv.wait(st).unwrap();
+                            continue;
+                        }
+                        st.current_data = DISPATCH_PROC_EXIT;
+                        let retained_blk = if st.event_block != 0 {
+                            block_copy(st.event_block as *mut c_void) as usize
+                        } else {
+                            0
+                        };
+                        break (st.event_fn, retained_blk, st.context, src.queue.load(Ordering::Acquire));
+                    }
+                };
+                if src.cancelled.load(Ordering::Acquire) {
+                    if ev_block != 0 {
+                        block_release(ev_block as *mut c_void);
+                    }
+                    return;
+                }
+                dispatch_source_invoke_sync(&src, q_addr, ev_fn, ev_block, ctx);
+                return;
+            }
+            let st = src.state.lock().unwrap();
+            let _ = src.cv.wait_timeout(st, Duration::from_millis(50));
+        }
+    });
+}
+
+fn take_registration_job(
+    src: &DispatchSource,
+    st: &mut DispatchSourceState,
+) -> Option<(Option<extern "C" fn(*mut c_void)>, usize, usize, usize)> {
+    if st.reg_fired
+        || !st.activated
+        || st.suspend_count != 0
+        || src.cancelled.load(Ordering::Acquire)
+        || (st.reg_fn.is_none() && st.reg_block == 0)
+    {
+        return None;
+    }
+    st.reg_fired = true;
+    let blk = if st.reg_block != 0 {
+        block_copy(st.reg_block as *mut c_void) as usize
+    } else {
+        0
+    };
+    Some((st.reg_fn, blk, st.context, src.queue.load(Ordering::Acquire)))
+}
+
+fn enqueue_source_callback(job: Option<(Option<extern "C" fn(*mut c_void)>, usize, usize, usize)>) {
+    if let Some((cfn, cblk, ctx, q_addr)) = job {
+        let q = if q_addr == 0 { dispatch_get_global_queue(0, 0) } else { q_addr as *mut c_void };
+        if cblk != 0 {
+            dispatch_async_f(q, cblk as *mut c_void, run_source_block_and_release);
+        } else if let Some(f) = cfn {
+            dispatch_async_f(q, ctx as *mut c_void, f);
+        }
+    }
+}
+
 fn maybe_start_source_worker(raw: *const DispatchSource, st: &mut DispatchSourceState) {
     let src = unsafe { &*raw };
     if st.suspend_count != 0 || st.worker_started || src.cancelled.load(Ordering::Acquire) {
@@ -1594,7 +1433,9 @@ fn maybe_start_source_worker(raw: *const DispatchSource, st: &mut DispatchSource
     let has_handler = st.event_fn.is_some() || st.event_block != 0;
     let should_start = match src.kind {
         DispatchSourceKind::Timer => st.timer.is_some() && has_handler,
-        DispatchSourceKind::MachRecv | DispatchSourceKind::Read | DispatchSourceKind::Write => has_handler,
+        DispatchSourceKind::MachRecv | DispatchSourceKind::Read | DispatchSourceKind::Write | DispatchSourceKind::Proc => {
+            has_handler
+        }
         DispatchSourceKind::DataAdd | DispatchSourceKind::DataOr => st.pending_data != 0 && has_handler,
         DispatchSourceKind::Other => st.timer.is_some() && has_handler,
     };
@@ -1611,6 +1452,7 @@ fn maybe_start_source_worker(raw: *const DispatchSource, st: &mut DispatchSource
         DispatchSourceKind::MachRecv | DispatchSourceKind::Read | DispatchSourceKind::Write => {
             spawn_source_io_worker(arc);
         }
+        DispatchSourceKind::Proc => spawn_source_proc_worker(arc),
         DispatchSourceKind::DataAdd | DispatchSourceKind::DataOr => spawn_source_data_worker(arc),
     }
 }
@@ -1643,6 +1485,9 @@ pub extern "C" fn dispatch_source_create(
             cancel_fn: None,
             cancel_block: 0,
             cancel_fired: false,
+            reg_fn: None,
+            reg_block: 0,
+            reg_fired: false,
             context: 0,
             pending_data: 0,
             current_data: 0,
@@ -1704,7 +1549,7 @@ pub extern "C" fn dispatch_source_set_event_handler(source: *mut c_void, block: 
     let src = unsafe { &*raw };
     if src.meta.magic != DISPATCH_SOURCE_MAGIC { return; }
     let copied = if is_valid_ptr(block) {
-        dispatch_block_create(0, block) as usize
+        block_copy(block) as usize
     } else {
         0
     };
@@ -1744,7 +1589,7 @@ pub extern "C" fn dispatch_source_set_cancel_handler(source: *mut c_void, block:
     let src = unsafe { &*(source as *const DispatchSource) };
     if src.meta.magic != DISPATCH_SOURCE_MAGIC { return; }
     let copied = if is_valid_ptr(block) {
-        dispatch_block_create(0, block) as usize
+        block_copy(block) as usize
     } else {
         0
     };
@@ -1757,6 +1602,52 @@ pub extern "C" fn dispatch_source_set_cancel_handler(source: *mut c_void, block:
     if old_blk != 0 {
         block_release(old_blk as *mut c_void);
     }
+}
+
+pub extern "C" fn dispatch_source_set_registration_handler_f(
+    source: *mut c_void,
+    handler: Option<extern "C" fn(*mut c_void)>,
+) {
+    if !is_valid_ptr(source) { return; }
+    let src = unsafe { &*(source as *const DispatchSource) };
+    if src.meta.magic != DISPATCH_SOURCE_MAGIC { return; }
+    let (old_blk, reg_job) = {
+        let mut st = src.state.lock().unwrap();
+        let old = std::mem::replace(&mut st.reg_block, 0);
+        st.reg_fn = handler;
+        let job = take_registration_job(src, &mut st);
+        (old, job)
+    };
+    if old_blk != 0 {
+        block_release(old_blk as *mut c_void);
+    }
+    enqueue_source_callback(reg_job);
+}
+
+pub extern "C" fn dispatch_source_set_registration_handler(source: *mut c_void, block: *mut c_void) {
+    if !is_valid_ptr(source) { return; }
+    let src = unsafe { &*(source as *const DispatchSource) };
+    if src.meta.magic != DISPATCH_SOURCE_MAGIC { return; }
+    let copied = if is_valid_ptr(block) {
+        block_copy(block) as usize
+    } else {
+        0
+    };
+    let (old_blk, reg_job) = {
+        let mut st = src.state.lock().unwrap();
+        let old = std::mem::replace(&mut st.reg_block, copied);
+        st.reg_fn = None;
+        let job = take_registration_job(src, &mut st);
+        (old, job)
+    };
+    if old_blk != 0 {
+        block_release(old_blk as *mut c_void);
+    }
+    enqueue_source_callback(reg_job);
+}
+
+pub extern "C" fn dispatch_source_get_extended_data(source: *const c_void) -> usize {
+    dispatch_source_get_data(source)
 }
 
 pub extern "C" fn dispatch_source_get_data(source: *const c_void) -> usize {
@@ -1810,24 +1701,34 @@ pub extern "C" fn dispatch_activate(obj: *mut c_void) {
     if magic == DISPATCH_SOURCE_MAGIC {
         let raw = obj as *const DispatchSource;
         let src = unsafe { &*raw };
-        let mut st = src.state.lock().unwrap();
-        if !st.activated {
-            st.activated = true;
-            if st.suspend_count > 0 {
-                st.suspend_count -= 1;
+        let reg_job = {
+            let mut st = src.state.lock().unwrap();
+            if !st.activated {
+                st.activated = true;
+                if st.suspend_count > 0 {
+                    st.suspend_count -= 1;
+                }
+                maybe_start_source_worker(raw, &mut st);
+                src.cv.notify_all();
+                source_poke_evfd(src.wake_evfd);
+                take_registration_job(src, &mut st)
+            } else {
+                None
             }
-            maybe_start_source_worker(raw, &mut st);
-            src.cv.notify_all();
-            source_poke_evfd(src.wake_evfd);
-        }
+        };
+        enqueue_source_callback(reg_job);
     } else {
-        dispatch_resume(obj);
+        crate::queues::activate(obj);
     }
 }
 
 pub extern "C" fn dispatch_set_target_queue(obj: *mut c_void, target: *mut c_void) {
-    if !is_valid_ptr(obj) || target.is_null() { return; }
+    if !is_valid_ptr(obj) { return; }
     let magic = unsafe { *(obj as *const u64) };
+    if magic == DISPATCH_QUEUE_MAGIC {
+        return crate::queues::set_target(obj, target);
+    }
+    if target.is_null() { return; }
     if magic == DISPATCH_SOURCE_MAGIC {
         let src = unsafe { &*(obj as *const DispatchSource) };
         src.queue.store(target as usize, Ordering::Release);
@@ -1840,28 +1741,20 @@ pub extern "C" fn dispatch_resume(obj: *mut c_void) {
     if magic == DISPATCH_SOURCE_MAGIC {
         let raw = obj as *const DispatchSource;
         let src = unsafe { &*raw };
-        let mut st = src.state.lock().unwrap();
-        st.activated = true;
-        if st.suspend_count > 0 {
-            st.suspend_count -= 1;
-        }
-        maybe_start_source_worker(raw, &mut st);
-        src.cv.notify_all();
-        source_poke_evfd(src.wake_evfd);
-    } else if magic == DISPATCH_QUEUE_MAGIC {
-        let q = unsafe { &*(obj as *const DispatchQueue) };
-        let mut cur = q.suspend_count.load(Ordering::Acquire);
-        while cur > 0 {
-            match q.suspend_count.compare_exchange_weak(
-                cur,
-                cur - 1,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => break,
-                Err(actual) => cur = actual,
+        let reg_job = {
+            let mut st = src.state.lock().unwrap();
+            st.activated = true;
+            if st.suspend_count > 0 {
+                st.suspend_count -= 1;
             }
-        }
+            maybe_start_source_worker(raw, &mut st);
+            src.cv.notify_all();
+            source_poke_evfd(src.wake_evfd);
+            take_registration_job(src, &mut st)
+        };
+        enqueue_source_callback(reg_job);
+    } else {
+        crate::queues::resume(obj);
     }
 }
 
@@ -1874,9 +1767,8 @@ pub extern "C" fn dispatch_suspend(obj: *mut c_void) {
         st.suspend_count += 1;
         src.cv.notify_all();
         source_poke_evfd(src.wake_evfd);
-    } else if magic == DISPATCH_QUEUE_MAGIC {
-        let q = unsafe { &*(obj as *const DispatchQueue) };
-        q.suspend_count.fetch_add(1, Ordering::AcqRel);
+    } else {
+        crate::queues::suspend(obj);
     }
 }
 
@@ -1892,7 +1784,7 @@ pub extern "C" fn dispatch_source_cancel(source: *mut c_void) {
         if !st.cancel_fired && (st.cancel_fn.is_some() || st.cancel_block != 0) {
             st.cancel_fired = true;
             let blk = if st.cancel_block != 0 {
-                dispatch_block_create(0, st.cancel_block as *mut c_void) as usize
+                block_copy(st.cancel_block as *mut c_void) as usize
             } else {
                 0
             };
@@ -2015,7 +1907,20 @@ pub extern "C" fn os_log_create(subsystem: *const c_char, category: *const c_cha
     })) as *mut c_void
 }
 
-pub extern "C" fn os_log_type_enabled(_oslog: *const c_void, log_type: u8) -> bool {
+/// `_os_log_create`, which is also told which image asks.
+pub extern "C" fn os_log_create_for(_image: *const c_void, subsystem: *const c_char, category: *const c_char) -> *mut c_void {
+    os_log_create(subsystem, category)
+}
+/// `OS_LOG_DISABLED`: the log that takes nothing.
+pub fn os_log_disabled() -> usize {
+    static LOG: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LOG.get_or_init(|| os_log_create(std::ptr::null(), c"disabled".as_ptr()) as usize)
+}
+
+pub extern "C" fn os_log_type_enabled(oslog: *const c_void, log_type: u8) -> bool {
+    if oslog as usize == os_log_disabled() {
+        return false;
+    }
     match log_type {
         0x00 | 0x01 | 0x10 | 0x11 => true, // DEFAULT, INFO, ERROR, FAULT
         0x02 => std::env::var_os("OBUNTU_OS_LOG_DEBUG").is_some(), // DEBUG

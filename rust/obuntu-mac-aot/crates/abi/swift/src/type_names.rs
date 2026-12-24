@@ -1527,16 +1527,28 @@ impl<'e> Resolver<'e> {
             TypeNode::Known(k, b'P') => crate::metadata::lookup_known_protocol(k),
             TypeNode::Nominal { kind: b'P', .. } => {
                 let key = canonical_name(node)?;
+                if let Some(p) = crate::metadata::lookup_known_protocol(&key) {
+                    return Some(p);
+                }
                 if let TypeNode::Nominal { ctx, name, .. } = node {
                     if let (TypeNode::Module(m), TypeNode::Ident(n)) = (ctx.as_ref(), name.as_ref()) {
+                        let lookup_objc = |s: &str| {
+                            let c = std::ffi::CString::new(s).ok()?;
+                            let p = obuntu_abi_objc::protocol::objc_getProtocol(c.as_ptr()) as usize;
+                            valid(p).then_some(p | OBJC_PROTOCOL_BIT)
+                        };
                         if m == "__C" {
-                            let n = std::ffi::CString::new(n.as_str()).ok()?;
-                            let p = obuntu_abi_objc::protocol::objc_getProtocol(n.as_ptr()) as usize;
-                            return valid(p).then_some(p | OBJC_PROTOCOL_BIT);
+                            return lookup_objc(n);
+                        }
+                        // Swift `@objc protocol Foo` in module `Mod` is registered in the ObjC
+                        // runtime as `_TtP{len(Mod)}{Mod}{len(Foo)}{Foo}_` (or `Foo` if `@objc(Foo)`).
+                        let ttp = format!("_TtP{}{}{}{}_", m.len(), m, n.len(), n);
+                        if let Some(p) = lookup_objc(&ttp).or_else(|| lookup_objc(n)) {
+                            return Some(p);
                         }
                     }
                 }
-                crate::metadata::lookup_known_protocol(&key)
+                None
             }
             _ => None,
         }
@@ -1612,11 +1624,19 @@ pub fn gather_key_args(desc: usize, type_args: &[usize]) -> Option<Vec<usize>> {
     let Some(shape) = generic_shape(desc) else {
         return Some(type_args.to_vec());
     };
+    let is_opaque = context_kind(desc) == Some(KIND_OPAQUE_CTX);
     let num_params = shape.param_key_slots.len();
     let mut key = vec![0usize; shape.num_key_args.max(num_params)];
     let mut ti = type_args.iter();
     for slot in shape.param_key_slots.iter() {
-        let a = *ti.next()?;
+        let Some(&a) = ti.next() else {
+            // Swift 5.9+ opaque type descriptors carry an extra trailing generic parameter
+            // representing the opaque archetype itself (beyond the caller-supplied parent args).
+            if is_opaque {
+                break;
+            }
+            return None;
+        };
         if let Some(k) = slot {
             if *k < key.len() {
                 key[*k] = a;
@@ -1630,7 +1650,12 @@ pub fn gather_key_args(desc: usize, type_args: &[usize]) -> Option<Vec<usize>> {
         if r.proto == 0 {
             continue;
         }
-        let subject = Resolver::new(&env).metadata(&r.param)?;
+        let Some(subject) = Resolver::new(&env).metadata(&r.param).filter(|&s| valid(s)) else {
+            if is_opaque {
+                continue;
+            }
+            return None;
+        };
         let wt = swift_conformsToProtocol(subject as *const c_void, r.proto as *const c_void) as usize;
         if !valid(wt) {
             let needs = crate::metadata::protocol_name(r.proto);
@@ -1989,5 +2014,94 @@ mod tests {
             im.name[4..8].copy_from_slice(b"SiSi");
             assert_eq!(resolve_type_name(at as *const u8, 11, 0, std::ptr::null()), None, "kind {kind:#x}");
         }
+    }
+
+    #[test]
+    fn indirect_protocol_descriptor_from_mp_symbol_resolves_existential() {
+        let desc = crate::metadata::named_descriptor_for_symbol("_$s10Foundation15ContiguousBytesMp").expect("Mp descriptor");
+        assert!(is_protocol_descriptor(desc));
+        #[repr(C, align(8))]
+        struct Image {
+            got_slot: usize,
+            name: [u8; 16],
+        }
+        // `(any Foundation.ContiguousBytes)?`: `\x02<rel32>_pSg`
+        let mut im = Image { got_slot: desc, name: *b"\x02\0\0\0\0_pSg\0\0\0\0\0\0\0" };
+        let at = &raw const im.name as usize;
+        let rel = (&raw const im.got_slot as isize - (at as isize + 1)) as i32;
+        im.name[1..5].copy_from_slice(&rel.to_le_bytes());
+        let opt = resolve_type_name(at as *const u8, 9, 0, std::ptr::null()).expect("Optional<any ContiguousBytes>");
+        assert_ne!(opt, 0);
+        let ex = resolve_type_name(at as *const u8, 7, 0, std::ptr::null()).expect("any ContiguousBytes");
+        let info = crate::metadata::lookup_existential_info(ex as *const c_void).unwrap();
+        assert_eq!(info.protocols, [desc]);
+    }
+
+    #[test]
+    fn swift_objc_protocol_resolves_via_objc_runtime_ttp_name() {
+        let proto = obuntu_abi_objc::protocol::objc_allocateProtocol(c"_TtP7DemoMod9DemoProto_".as_ptr());
+        obuntu_abi_objc::protocol::objc_registerProtocol(proto);
+        let ex = resolve(b"7DemoMod9DemoProto_p");
+        let info = crate::metadata::lookup_existential_info(ex as *const c_void).unwrap();
+        assert_eq!(info.protocols, [proto as usize | OBJC_PROTOCOL_BIT]);
+        assert_eq!(crate::metadata::metadata_size(ex as *const c_void), 8);
+    }
+
+    #[test]
+    fn opaque_type_with_trailing_self_archetype_param_resolves_with_parent_args() {
+        // Simulates Swift 5.9+ opaque type descriptor (flags 0x200c4, np=2: parent param `x` +
+        // trailing opaque-self param `qd__`) resolved when caller provides only the 1 parent arg.
+        #[repr(C, align(8))]
+        struct OpaqueImg {
+            // Anonymous parent context: flags=0xc2, parent=0, np=1, nr=0, nkey=1, nextra=0, param=[0x80]
+            p_flags: u32,
+            p_parent: i32,
+            p_np: u16,
+            p_nr: u16,
+            p_nkey: u16,
+            p_nextra: u16,
+            p_params: [u8; 4],
+            // Opaque type descriptor: flags=0x100c4 (num_under=1, generic, unique, kind=4),
+            // parent -> p_flags, np=2, nr=0, nkey=2, nextra=0, params=[0x80, 0x80], under[0] -> "xSg"
+            o_flags: u32,
+            o_parent: i32,
+            o_np: u16,
+            o_nr: u16,
+            o_nkey: u16,
+            o_nextra: u16,
+            o_params: [u8; 4],
+            o_under0: i32,
+            under_name: [u8; 8],
+        }
+        let mut img = Box::new(OpaqueImg {
+            p_flags: 0x0000_00c2,
+            p_parent: 0,
+            p_np: 1,
+            p_nr: 0,
+            p_nkey: 1,
+            p_nextra: 0,
+            p_params: [0x80, 0, 0, 0],
+            o_flags: 0x0001_00c4,
+            o_parent: 0,
+            o_np: 2,
+            o_nr: 0,
+            o_nkey: 2,
+            o_nextra: 0,
+            o_params: [0x80, 0x80, 0, 0],
+            o_under0: 0,
+            under_name: *b"xSg\0\0\0\0\0",
+        });
+        let p = &mut *img as *mut OpaqueImg;
+        unsafe {
+            (*p).o_parent = ((&raw const (*p).p_flags as isize) - (&raw const (*p).o_parent as isize)) as i32;
+            (*p).o_under0 = ((&raw const (*p).under_name[0] as isize) - (&raw const (*p).o_under0 as isize)) as i32;
+            let o_desc = &raw const (*p).o_flags as usize;
+            let int_ty = crate::rt::known_type("Si") as usize;
+            let key = gather_key_args(o_desc, &[int_ty]).expect("gather_key_args with 1 parent arg");
+            assert_eq!(key[0], int_ty);
+            let res = crate::metadata::opaque_type_metadata(o_desc, &key, 0).expect("resolved Optional<Int>");
+            assert_eq!(res, crate::metadata::make_optional_metadata(int_ty as *const c_void) as usize);
+        }
+        std::mem::forget(img);
     }
 }

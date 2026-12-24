@@ -15,7 +15,16 @@ pub fn set_guest_c_invoker(invoker: GuestCInvoker) {
     INVOKER.store(invoker as usize, Ordering::Release);
 }
 
-/// Calls a guest C function with up to six integer/pointer arguments; returns `x0`/`rax`.
+/// Calls code of another processor's; `None` if this is not that.
+pub fn try_foreign(fn_addr: usize, args: &[u64]) -> Option<u64> {
+    let hook = INVOKER.load(Ordering::Acquire);
+    if hook == 0 {
+        return None;
+    }
+    let hook: GuestCInvoker = unsafe { std::mem::transmute(hook) };
+    hook(fn_addr, args)
+}
+/// Calls a guest C function with up to ten integer/pointer arguments; returns `x0`/`rax`.
 pub fn call_c(fn_addr: usize, args: &[u64]) -> u64 {
     let hook = INVOKER.load(Ordering::Acquire);
     if hook != 0 {
@@ -25,6 +34,12 @@ pub fn call_c(fn_addr: usize, args: &[u64]) -> u64 {
         }
     }
     let a = |i: usize| args.get(i).copied().unwrap_or(0);
+    if args.len() > 6 {
+        fits(args, 10);
+        type F = extern "C" fn(u64, u64, u64, u64, u64, u64, u64, u64, u64, u64) -> u64;
+        let f: F = unsafe { std::mem::transmute(fn_addr) };
+        return f(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7), a(8), a(9));
+    }
     let f: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(fn_addr) };
     f(a(0), a(1), a(2), a(3), a(4), a(5))
 }
@@ -38,6 +53,17 @@ static FP_INVOKER: AtomicUsize = AtomicUsize::new(0);
 
 pub fn set_guest_c_fp_invoker(invoker: GuestCFpInvoker) {
     FP_INVOKER.store(invoker as usize, Ordering::Release);
+}
+
+/// The same for code of another processor's only: `None` if this is not that.
+pub fn try_foreign_fp(fn_addr: usize, ints: &[u64], fps: &[f64]) -> Option<(u64, [f64; 4])> {
+    let hook = FP_INVOKER.load(Ordering::Acquire);
+    if hook == 0 {
+        return None;
+    }
+    // SAFETY: only `set_guest_c_fp_invoker` puts one there.
+    let hook: GuestCFpInvoker = unsafe { std::mem::transmute(hook) };
+    hook(fn_addr, ints, fps)
 }
 
 /// `CGRect`/`NSRect` passed by value.
@@ -62,20 +88,10 @@ pub fn call_c_with_rect(fn_addr: usize, ints: &[u64], rect: GuestRect) -> u64 {
         }
     }
     let a = |i: usize| ints.get(i).copied().unwrap_or(0);
-    match ints.len() {
-        0 => {
-            let f: extern "C" fn(GuestRect) -> u64 = unsafe { std::mem::transmute(fn_addr) };
-            f(rect)
-        }
-        1 => {
-            let f: extern "C" fn(u64, GuestRect) -> u64 = unsafe { std::mem::transmute(fn_addr) };
-            f(a(0), rect)
-        }
-        _ => {
-            let f: extern "C" fn(u64, u64, GuestRect) -> u64 = unsafe { std::mem::transmute(fn_addr) };
-            f(a(0), a(1), rect)
-        }
-    }
+    fits(ints, 6);
+    // The rectangle is on the stack wherever it stands, and the rest are in registers.
+    let f: extern "C" fn(u64, u64, u64, u64, u64, u64, GuestRect) -> u64 = unsafe { std::mem::transmute(fn_addr) };
+    f(a(0), a(1), a(2), a(3), a(4), a(5), rect)
 }
 
 // --- Catching guest exceptions at top-level callouts ---
@@ -249,7 +265,12 @@ mod catch_tests {
     }
 }
 
-/// Calls `fn(a0, a1, d0, d1, ...)` — two pointer arguments then up to four doubles in
+/// An argument that has no place in a call would be lost without a word.
+fn fits<T>(args: &[T], most: usize) {
+    assert!(args.len() <= most, "{} arguments for a call that takes {most}", args.len());
+}
+
+/// Calls a function with up to eight plain arguments and up to eight doubles in
 /// floating-point registers (an Objective-C method taking a `CGPoint`/`CGSize`, or
 /// scalars), returning the integer result.
 pub fn call_c_fp(fn_addr: usize, ints: &[u64], fps: &[f64]) -> u64 {
@@ -264,8 +285,11 @@ pub fn call_c_fp(fn_addr: usize, ints: &[u64], fps: &[f64]) -> u64 {
     let d = |i: usize| fps.get(i).copied().unwrap_or(0.0);
     // System V passes integer and floating-point arguments in separate register files, so
     // unused trailing slots of either kind are ignored by the callee.
-    let f: extern "C" fn(u64, u64, u64, u64, f64, f64, f64, f64) -> u64 = unsafe { std::mem::transmute(fn_addr) };
-    f(a(0), a(1), a(2), a(3), d(0), d(1), d(2), d(3))
+    fits(ints, 8);
+    fits(fps, 8);
+    type F = extern "C" fn(u64, u64, u64, u64, u64, u64, f64, f64, f64, f64, f64, f64, f64, f64, u64, u64) -> u64;
+    let f: F = unsafe { std::mem::transmute(fn_addr) };
+    f(a(0), a(1), a(2), a(3), a(4), a(5), d(0), d(1), d(2), d(3), d(4), d(5), d(6), d(7), a(6), a(7))
 }
 
 /// Calls a method that gives back two doubles, such as an `NSSize`.
@@ -281,8 +305,10 @@ pub fn call_c_for_pair(fn_addr: usize, ints: &[u64], fps: &[f64]) -> (f64, f64) 
     struct Pair(f64, f64);
     let a = |i: usize| ints.get(i).copied().unwrap_or(0);
     let d = |i: usize| fps.get(i).copied().unwrap_or(0.0);
-    let f: extern "C" fn(u64, u64, u64, u64, f64, f64) -> Pair = unsafe { std::mem::transmute(fn_addr) };
-    let p = f(a(0), a(1), a(2), a(3), d(0), d(1));
+    fits(ints, 6);
+    fits(fps, 4);
+    let f: extern "C" fn(u64, u64, u64, u64, u64, u64, f64, f64, f64, f64) -> Pair = unsafe { std::mem::transmute(fn_addr) };
+    let p = f(a(0), a(1), a(2), a(3), a(4), a(5), d(0), d(1), d(2), d(3));
     (p.0, p.1)
 }
 
@@ -298,8 +324,9 @@ pub fn call_c_for_four(fn_addr: usize, ints: &[u64]) -> [f64; 4] {
     #[repr(C)]
     struct Four([f64; 4]);
     let a = |i: usize| ints.get(i).copied().unwrap_or(0);
-    let f: extern "C" fn(u64, u64) -> Four = unsafe { std::mem::transmute(fn_addr) };
-    f(a(0), a(1)).0
+    fits(ints, 5);
+    let f: extern "C" fn(u64, u64, u64, u64, u64) -> Four = unsafe { std::mem::transmute(fn_addr) };
+    f(a(0), a(1), a(2), a(3), a(4)).0
 }
 
 /// Calls a method that takes a rectangle and gives one back.
@@ -312,8 +339,9 @@ pub fn call_c_rect_for_rect(fn_addr: usize, ints: &[u64], r: GuestRect) -> Guest
         }
     }
     let a = |i: usize| ints.get(i).copied().unwrap_or(0);
-    let f: extern "C" fn(u64, u64, GuestRect) -> GuestRect = unsafe { std::mem::transmute(fn_addr) };
-    f(a(0), a(1), r)
+    fits(ints, 5);
+    let f: extern "C" fn(u64, u64, u64, u64, u64, GuestRect) -> GuestRect = unsafe { std::mem::transmute(fn_addr) };
+    f(a(0), a(1), a(2), a(3), a(4), r)
 }
 
 /// Calls a block that takes two rectangles, with plain arguments before and after them.
@@ -328,4 +356,23 @@ pub fn call_c_with_two_rects(fn_addr: usize, before: u64, rects: [GuestRect; 2],
     }
     let f: extern "C" fn(u64, GuestRect, GuestRect, u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(fn_addr) };
     f(before, rects[0], rects[1], after[0], after[1], after[2], after[3])
+}
+
+#[cfg(test)]
+mod argument_tests {
+    use super::*;
+
+    extern "C" fn many(a: u64, _: u64, _: u64, p: f64, q: f64, b: u64, c: u64, d: u64, e: u64, g: u64) -> u64 {
+        a + 10 * (b + c + d) + 100 * e + 1000 * g + 10000 * (p + q) as u64
+    }
+    extern "C" fn after_rect(a: u64, _: u64, r: GuestRect, b: u64) -> u64 {
+        a + 10 * b + 100 * r.h as u64
+    }
+
+    /// No argument is lost, wherever it stands among the others.
+    #[test]
+    fn every_argument_arrives() {
+        assert_eq!(call_c_fp(many as *const () as usize, &[1, 0, 0, 1, 1, 1, 4, 5], &[2.0, 1.0]), 35431);
+        assert_eq!(call_c_with_rect(after_rect as *const () as usize, &[1, 0, 2], GuestRect { x: 0.0, y: 0.0, w: 0.0, h: 3.0 }), 321);
+    }
 }

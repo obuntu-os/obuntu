@@ -88,7 +88,10 @@ pub extern "C" fn method_setImplementation(m: *mut ObjcMethod, imp: *const c_voi
         return std::ptr::null();
     }
     let mut methods = unsafe { (*cls).methods.write().unwrap() };
-    methods.insert(sel as usize, imp as usize).unwrap_or(0) as *const c_void
+    let was = methods.insert(sel as usize, imp as usize).unwrap_or(0) as *const c_void;
+    drop(methods);
+    crate::cache::forget();
+    was
 }
 
 pub extern "C" fn method_exchangeImplementations(m1: *mut ObjcMethod, m2: *mut ObjcMethod) {

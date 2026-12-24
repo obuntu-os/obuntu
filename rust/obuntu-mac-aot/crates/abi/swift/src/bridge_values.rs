@@ -7,7 +7,7 @@
 
 use crate::metadata::{
     is_valid_user_ptr, lookup_existential_info, metadata_stride, metadata_vwt, optional_elem_meta,
-    optional_is_none, KIND_EXISTENTIAL, KIND_OPTIONAL,
+    optional_is_none, KIND_EXISTENTIAL, KIND_EXISTENTIAL_METATYPE, KIND_METATYPE, KIND_OPTIONAL,
 };
 use crate::stdlib::{stdlib_types, swift_bridge_anything_to_objc};
 use obuntu_abi_foundation::collections::{nsarray_from_vec, nsdict_from_pairs};
@@ -94,6 +94,13 @@ pub extern "C" fn bridge_value_at(value: *const c_void, meta: *const c_void) -> 
                 None => ns_null(),
             }
         }
+        KIND_METATYPE | KIND_EXISTENTIAL_METATYPE => {
+            let mut cls = unsafe { *(value as *const *mut c_void) };
+            if !cls.is_null() && meta_kind(cls as *const c_void) == crate::metadata::KIND_OBJC_CLASS_WRAPPER {
+                cls = meta_word(cls as *const c_void, 1) as *mut c_void;
+            }
+            if cls.is_null() { ns_null() } else { cls }
+        }
         KIND_OPTIONAL => {
             let elem = optional_elem_meta(meta);
             if elem.is_null() || optional_is_none(value, elem) {
@@ -104,17 +111,20 @@ pub extern "C" fn bridge_value_at(value: *const c_void, meta: *const c_void) -> 
         }
         _ => {
             let desc = meta_word(meta, 1);
+            let ext = crate::stdlib::external_stdlib();
             let storage = unsafe { *(value as *const *const c_void) };
-            if desc == st.t_array.desc as *const c_void {
+            if desc == st.t_array.desc as *const c_void || (ext.array_desc != 0 && desc as u64 == ext.array_desc) {
                 return bridge_array_storage(storage, meta_word(meta, 2));
             }
-            if desc == st.t_dict.desc as *const c_void {
+            if desc == st.t_dict.desc as *const c_void || (ext.dict_desc != 0 && desc as u64 == ext.dict_desc) {
                 return bridge_dict_storage(storage, meta_word(meta, 2), meta_word(meta, 3));
             }
-            if desc == st.t_set.desc as *const c_void {
+            if desc == st.t_set.desc as *const c_void || (ext.set_desc != 0 && desc as u64 == ext.set_desc) {
                 return bridge_set_storage(storage, meta_word(meta, 2));
             }
-            if meta as u64 == crate::any_hashable::any_hashable_type() {
+            if meta as u64 == crate::any_hashable::any_hashable_type()
+                || (ext.any_hashable_meta != 0 && meta as u64 == ext.any_hashable_meta)
+            {
                 let (inner, ty) = crate::any_hashable::project(value as u64);
                 return bridge_value_at(inner as *const c_void, ty as *const c_void);
             }
@@ -127,13 +137,40 @@ pub extern "C" fn bridge_value_at(value: *const c_void, meta: *const c_void) -> 
 
 /// The Foundation structs that are not references to the object already.
 fn bridge_foundation_value(value: *const c_void, meta: *const c_void) -> Option<*mut c_void> {
-    use crate::foundation_overlay::{swift_data_bridge_to_objc, swift_date_bridge_to_objc, SwiftData, SwiftDate};
+    use crate::foundation_overlay::{
+        swift_data_bridge_to_objc, swift_date_bridge_to_objc, SwiftData, SwiftDate, SwiftURL,
+        SwiftUUID,
+    };
     let is = |name: &str| crate::metadata::lookup_known_mangled_type(name) == Some(meta);
+    if is("12CoreGraphics7CGFloatV") {
+        return Some(obuntu_abi_foundation::collections::nsnumber_double(unsafe { *(value as *const f64) }));
+    }
     if is("10Foundation4DateV") {
         return Some(swift_date_bridge_to_objc(unsafe { std::ptr::read(value as *const SwiftDate) }));
     }
     if is("10Foundation4DataV") {
         return Some(swift_data_bridge_to_objc(unsafe { std::ptr::read(value as *const SwiftData) }));
+    }
+    if is("10Foundation3URLV") {
+        let u = unsafe { std::ptr::read(value as *const SwiftURL) };
+        return Some(if u.nsurl.is_null() { std::ptr::null_mut() } else { objc_retain(u.nsurl) });
+    }
+    if is("10Foundation4UUIDV") {
+        let u = unsafe { std::ptr::read(value as *const SwiftUUID) };
+        let cls = obuntu_abi_objc::runtime::objc_getClass(c"NSUUID".as_ptr()) as *mut c_void;
+        let alloc = obuntu_abi_objc::runtime::objc_msgSend(cls, obuntu_abi_objc::selector::intern_sel("alloc"), 0, 0, 0, 0);
+        return Some(obuntu_abi_objc::runtime::objc_msgSend(
+            alloc,
+            obuntu_abi_objc::selector::intern_sel("initWithUUIDBytes:"),
+            u.bytes.as_ptr() as usize,
+            0,
+            0,
+            0,
+        ));
+    }
+    if crate::from_objc::object_backed_class(meta as u64).is_some() {
+        let obj = unsafe { *(value as *const *mut c_void) };
+        return Some(if obj.is_null() { std::ptr::null_mut() } else { objc_retain(obj) });
     }
     None
 }
@@ -146,7 +183,11 @@ fn bridge_through_conformance(value: u64, ty: u64) -> Option<*mut c_void> {
         return None;
     }
     let slot = crate::stdlib_collections::slot("_$ss21_ObjectiveCBridgeableP09_bridgeToA1C01_A5CTypeQzyFTq");
-    Some(call(rd64(wt + 8 * slot as u64), value, 0, &[ty, wt]).ints[0] as *mut c_void)
+    let fn_ptr = rd64(wt + 8 * slot as u64);
+    if fn_ptr < 0x1000 || crate::from_objc::is_host_bridge_witness(fn_ptr) {
+        return None;
+    }
+    Some(call(fn_ptr, value, 0, &[ty, wt]).ints[0] as *mut c_void)
 }
 
 /// Bridges `count` elements laid out from `base` with the stride of `elem_meta`.
@@ -167,10 +208,18 @@ fn release_all(objs: &[*mut c_void]) {
 
 /// `_ContiguousArrayStorage`: header 16 bytes, `count` at +16, capacity at +24, elements at +32.
 pub fn bridge_array_storage(storage: *const c_void, elem_meta: *const c_void) -> *mut c_void {
-    if !is_valid_user_ptr(storage as usize, 8) || !is_valid_user_ptr(elem_meta as usize, 8) {
+    let untagged = ((storage as usize) & !0x4000_0000_0000_0000) as *mut c_void;
+    if !is_valid_user_ptr(untagged as usize, 8) {
         return nsarray_from_vec(Vec::new());
     }
-    let raw = storage as *const u8;
+    if is_objc_instance(untagged) {
+        objc_retain(untagged);
+        return untagged;
+    }
+    if !is_valid_user_ptr(elem_meta as usize, 8) || untagged as *const _ == crate::stdlib::empty_array_storage_ptr() as *const _ {
+        return nsarray_from_vec(Vec::new());
+    }
+    let raw = untagged as *const u8;
     let count = unsafe { *(raw.add(16) as *const usize) };
     let items = bridge_elements(unsafe { raw.add(32) }, count, elem_meta);
     let items: Vec<*mut c_void> = items.into_iter().filter(|p| !p.is_null()).collect();
@@ -185,7 +234,18 @@ pub extern "C" fn bridge_dict_storage(
     key_meta: *const c_void,
     val_meta: *const c_void,
 ) -> *mut c_void {
-    let table = crate::hash_table::Table::at(storage as u64, key_meta as u64, val_meta as u64, 0);
+    let untagged = ((storage as usize) & !0x4000_0000_0000_0000) as *mut c_void;
+    if !is_valid_user_ptr(untagged as usize, 8) {
+        return nsdict_from_pairs(Vec::new());
+    }
+    if is_objc_instance(untagged) {
+        objc_retain(untagged);
+        return untagged;
+    }
+    if untagged as *const _ == crate::stdlib::empty_dictionary_singleton_ptr() as *const _ {
+        return nsdict_from_pairs(Vec::new());
+    }
+    let table = crate::hash_table::Table::at(untagged as u64, key_meta as u64, val_meta as u64, 0);
     let pairs: Vec<_> = table
         .occupied()
         .into_iter()
@@ -211,4 +271,161 @@ pub extern "C" fn bridge_set_storage(storage: *const c_void, elem_meta: *const c
     let set = objc_retain(objc_msgSend(cls, intern_sel("setWithArray:"), arr as usize, 0, 0, 0));
     objc_release(arr);
     set
+}
+
+fn is_mutable_subclass(self_meta: u64, mutable_name: &std::ffi::CStr) -> bool {
+    let mcls = objc_getClass(mutable_name.as_ptr()) as usize;
+    if mcls == 0 || self_meta < 0x1000 {
+        return false;
+    }
+    let raw = self_meta as usize;
+    if raw == mcls {
+        return true;
+    }
+    let resolved = obuntu_abi_objc::macho_init::canonical_objc_class(raw).unwrap_or(raw);
+    resolved == mcls
+}
+
+/// `NSDictionary.init(dictionaryLiteral elements: (Any, Any)...)`:
+/// `arg(0)` = `+1` owned `Array<(Any, Any)>` storage; `self_` = `NSDictionary` (or subclass) metatype.
+extern "C" fn body_nsdictionary_literal(f: &mut crate::swiftcc::SwiftFrame) {
+    let storage_raw = f.arg(0) as usize;
+    let untagged = storage_raw & !0x4000_0000_0000_0000;
+    let st = stdlib_types();
+    let mut pairs: Vec<(*mut c_void, *mut c_void)> = Vec::new();
+    let mut flat: Vec<*mut c_void> = Vec::new();
+    if is_valid_user_ptr(untagged, 8)
+        && untagged != crate::stdlib::empty_array_storage_ptr() as usize
+    {
+        let raw = untagged as *const u8;
+        let count = unsafe { *(raw.add(16) as *const usize) }.min(MAX_BRIDGED_ELEMENTS);
+        let base = unsafe { raw.add(32) };
+        pairs.reserve(count);
+        flat.reserve(count * 2);
+        for i in 0..count {
+            let elem = unsafe { base.add(i * 64) };
+            let k = bridge_value_at(elem as *const c_void, st.t_any.meta);
+            let v = bridge_value_at(unsafe { elem.add(32) } as *const c_void, st.t_any.meta);
+            if !k.is_null() && !v.is_null() {
+                pairs.push((k, v));
+            }
+            if !k.is_null() {
+                flat.push(k);
+            }
+            if !v.is_null() {
+                flat.push(v);
+            }
+        }
+    }
+    let mut dict = nsdict_from_pairs(pairs);
+    release_all(&flat);
+    if is_mutable_subclass(f.self_, c"NSMutableDictionary") && !dict.is_null() {
+        let mut_copy = objc_msgSend(dict, intern_sel("mutableCopy"), 0, 0, 0, 0);
+        if !mut_copy.is_null() {
+            objc_release(dict);
+            dict = mut_copy;
+        }
+    }
+    if storage_raw != 0 {
+        crate::heap::swift_bridgeObjectRelease(storage_raw as *mut c_void);
+    }
+    f.ret1(dict as u64);
+}
+crate::swift_entry!(obuntu_aot_nsdictionary_literal, body_nsdictionary_literal);
+
+/// `NSArray.init(arrayLiteral elements: Any...)`.
+extern "C" fn body_nsarray_literal(f: &mut crate::swiftcc::SwiftFrame) {
+    let storage_raw = f.arg(0) as usize;
+    let st = stdlib_types();
+    let mut arr = bridge_array_storage(storage_raw as *const c_void, st.t_any.meta);
+    if is_mutable_subclass(f.self_, c"NSMutableArray") && !arr.is_null() {
+        let mut_copy = objc_msgSend(arr, intern_sel("mutableCopy"), 0, 0, 0, 0);
+        if !mut_copy.is_null() {
+            objc_release(arr);
+            arr = mut_copy;
+        }
+    }
+    if storage_raw != 0 {
+        crate::heap::swift_bridgeObjectRelease(storage_raw as *mut c_void);
+    }
+    f.ret1(arr as u64);
+}
+crate::swift_entry!(obuntu_aot_nsarray_literal, body_nsarray_literal);
+
+/// `NSSet.init(arrayLiteral elements: Any...)`.
+extern "C" fn body_nsset_literal(f: &mut crate::swiftcc::SwiftFrame) {
+    let storage_raw = f.arg(0) as usize;
+    let st = stdlib_types();
+    let arr = bridge_array_storage(storage_raw as *const c_void, st.t_any.meta);
+    let cls_name = if is_mutable_subclass(f.self_, c"NSMutableSet") {
+        c"NSMutableSet"
+    } else {
+        c"NSSet"
+    };
+    let cls = objc_getClass(cls_name.as_ptr()) as *mut c_void;
+    let set = objc_retain(objc_msgSend(cls, intern_sel("setWithArray:"), arr as usize, 0, 0, 0));
+    objc_release(arr);
+    if storage_raw != 0 {
+        crate::heap::swift_bridgeObjectRelease(storage_raw as *mut c_void);
+    }
+    f.ret1(set as u64);
+}
+crate::swift_entry!(obuntu_aot_nsset_literal, body_nsset_literal);
+
+pub fn register_literal_symbols(syms: &mut std::collections::HashMap<&'static str, usize>) {
+    syms.insert(
+        "_$sSo12NSDictionaryC10FoundationE17dictionaryLiteralAByp_yptd_tcfC",
+        crate::swift_entry_addr!(obuntu_aot_nsdictionary_literal),
+    );
+    syms.insert(
+        "_$sSo7NSArrayC10FoundationE12arrayLiteralABypd_tcfC",
+        crate::swift_entry_addr!(obuntu_aot_nsarray_literal),
+    );
+    syms.insert(
+        "_$sSo5NSSetC10FoundationE12arrayLiteralABypd_tcfC",
+        crate::swift_entry_addr!(obuntu_aot_nsset_literal),
+    );
+}
+
+#[cfg(test)]
+mod literal_tests {
+    use super::*;
+    use crate::stdlib::SwiftString;
+
+    #[test]
+    fn nsdictionary_literal_bridges_any_pairs() {
+        obuntu_abi_foundation::init_foundation_classes();
+        let st = stdlib_types();
+        // Build a synthetic _ContiguousArrayStorage<(Any, Any)> with 1 entry ("k": 42).
+        let mut storage = vec![0u64; 4 + 8];
+        storage[2] = 1; // count = 1
+        storage[3] = 2; // capacity
+        let key_str = SwiftString::from_bytes(b"hello");
+        storage[4] = key_str.count_and_flags;
+        storage[5] = key_str.object;
+        storage[6] = 0;
+        storage[7] = st.t_string.meta as u64;
+        storage[8] = 42;
+        storage[9] = 0;
+        storage[10] = 0;
+        storage[11] = st.t_int.meta as u64;
+
+        let mut frame = crate::swiftcc::SwiftFrame {
+            gpr: [storage.as_ptr() as u64, 0, 0, 0, 0, 0],
+            self_: objc_getClass(c"NSDictionary".as_ptr()) as u64,
+            ..Default::default()
+        };
+        body_nsdictionary_literal(&mut frame);
+        let dict = frame.ret[0] as *mut c_void;
+        assert!(!dict.is_null());
+        let count = objc_msgSend(dict, intern_sel("count"), 0, 0, 0, 0) as usize;
+        assert_eq!(count, 1);
+        let k = obuntu_abi_foundation::strings::nsstring_from_str("hello");
+        let v = objc_msgSend(dict, intern_sel("objectForKey:"), k as usize, 0, 0, 0);
+        assert!(!v.is_null());
+        let n = objc_msgSend(v, intern_sel("integerValue"), 0, 0, 0, 0) as isize;
+        assert_eq!(n, 42);
+        objc_release(k);
+        objc_release(dict);
+    }
 }

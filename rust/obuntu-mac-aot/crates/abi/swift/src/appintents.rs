@@ -8,7 +8,10 @@
 //! There is no Shortcuts service on Linux, so asking it to refresh an app's shortcut
 //! parameters has nothing to notify and completes immediately.
 
-use crate::metadata::alloc_protocol_descriptor;
+use crate::metadata::{
+    alloc_protocol_with_requirements, REQ_ASSOCIATED_CONFORMANCE, REQ_ASSOCIATED_TYPE,
+    REQ_BASE_PROTOCOL, REQ_GETTER, REQ_INIT, REQ_INSTANCE, REQ_METHOD,
+};
 use std::collections::HashMap;
 
 /// AppIntents protocols: (mangled protocol symbol, name, requirement symbols).
@@ -95,14 +98,33 @@ const PROTOCOLS: &[(&str, &str, &[&str])] = &[
 /// Linux, so there is nothing to refresh.
 extern "C" fn update_app_shortcut_parameters() {}
 
+fn req_flags_for_sym(sym: &str) -> u32 {
+    if sym.ends_with("Tb") {
+        REQ_BASE_PROTOCOL
+    } else if sym.ends_with("Tl") {
+        REQ_ASSOCIATED_TYPE
+    } else if sym.ends_with("Tn") {
+        REQ_ASSOCIATED_CONFORMANCE
+    } else if sym.ends_with("cfCTq") {
+        REQ_INIT
+    } else if sym.ends_with("vgZTq") {
+        REQ_GETTER
+    } else if sym.ends_with("vgTq") {
+        REQ_GETTER | REQ_INSTANCE
+    } else if sym.ends_with("FZTq") {
+        REQ_METHOD
+    } else {
+        REQ_METHOD | REQ_INSTANCE
+    }
+}
+
 pub fn register_appintents_symbols(syms: &mut HashMap<&'static str, usize>) {
     for &(sym, name, reqs) in PROTOCOLS {
-        // Requirement descriptors live in the protocol's trailing requirements array.
-        let proto = alloc_protocol_descriptor(name, reqs.len() as u32) as usize;
-        let table = Box::leak(vec![[0u32; 2]; reqs.len().max(1)].into_boxed_slice());
-        syms.insert(sym, proto);
-        for (i, r) in reqs.iter().enumerate() {
-            syms.insert(r, &table[i] as *const [u32; 2] as usize);
+        let req_flags: Vec<(u32, usize)> = reqs.iter().map(|r| (req_flags_for_sym(r), 0)).collect();
+        let (proto, addrs) = alloc_protocol_with_requirements(name, &req_flags, &[]);
+        syms.insert(sym, proto as usize);
+        for (&r, &addr) in reqs.iter().zip(addrs.iter()) {
+            syms.insert(r, addr);
         }
     }
     syms.insert(

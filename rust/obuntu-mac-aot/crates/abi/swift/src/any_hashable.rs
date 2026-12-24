@@ -116,7 +116,7 @@ fn canonical(p: u64, ty: u64) -> Option<Canonical> {
         _ if other("s6UInt16V") => Canonical::Integer(read(2) as i128),
         _ if is_class(ty) => {
             let object = rd64(p) as *const c_void;
-            if !obuntu_abi_objc::runtime::is_objc_instance(object) {
+            if obuntu_abi_objc::runtime::object_getClass(object).is_null() {
                 return None;
             }
             match nsnumber_to_val(object) {

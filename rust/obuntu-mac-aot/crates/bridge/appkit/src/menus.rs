@@ -116,7 +116,7 @@ fn title(item: Id) -> String {
 
 /// What a menu needs before it opens: its delegate fills it in, and its items are asked
 /// whether they can be used.
-fn prepare(menu: Id) {
+pub fn prepare(menu: Id) {
     let delegate = send(menu, "delegate", &[]);
     if responds(delegate, "menuNeedsUpdate:") {
         send(delegate, "menuNeedsUpdate:", &[menu as usize]);
@@ -142,7 +142,7 @@ fn prepare(menu: Id) {
         send(delegate, "menuWillOpen:", &[menu as usize]);
     }
 }
-fn finished(menu: Id) {
+pub fn finished(menu: Id) {
     let delegate = send(menu, "delegate", &[]);
     if responds(delegate, "menuDidClose:") {
         send(delegate, "menuDidClose:", &[menu as usize]);
@@ -271,6 +271,10 @@ fn draw_row(c: &mut CGContext, l: &Level, i: usize, r: &Row) {
 
 /// Menus that are open, for windows that are not on a screen, whose pictures show them.
 static SHOWN: Mutex<Vec<(usize, (f64, f64), u32, u32, Vec<u8>)>> = Mutex::new(Vec::new());
+/// Whether a menu is drawn in a window.
+pub(crate) fn is_over(win: usize) -> bool {
+    SHOWN.lock().unwrap().iter().any(|s| s.0 == win)
+}
 pub(crate) fn draw_over(win: usize, c: &mut CGContext, scale: f64) {
     for (_, at, w, h, pixels) in SHOWN.lock().unwrap().iter().filter(|s| s.0 == win) {
         let (left, top) = ((at.0 * scale) as i32, (at.1 * scale) as i32);
@@ -583,7 +587,7 @@ pub(crate) fn open_at(menu: Id, item: Id, at: CGPoint, over: Id, least: f64) -> 
         }
         t.after_waiting();
         t.show();
-        pooled(|| crate::appkit_ext::turn_app(0.01));
+        pooled(|| crate::appkit_ext::turn_app(0.01, crate::appkit_ext::TRACKING_MODE));
     };
     let from = picked.and_then(|p| t.levels.iter().find(|l| l.rows.iter().any(|r| r.item == p)).map(|l| l.menu));
     let kept = picked.map(Held::new);
@@ -626,7 +630,8 @@ extern "C" fn me_cancel(_: Id, _: Sel) {
 extern "C-unwind" fn me_perform(this: Id, _: Sel, i: isize) {
     let item = send(this, "itemAtIndex:", &[i as usize]);
     let action = if item.is_null() { NIL } else { send(item, "action", &[]) };
-    if !action.is_null() {
+    let done = !item.is_null() && crate::bindings::chosen(item);
+    if !action.is_null() || done {
         notify("NSMenuWillSendActionNotification", this, NIL);
         send(crate::app::shared_application(), "sendAction:to:from:", &[action as usize, send(item, "target", &[]) as usize, item as usize]);
         notify("NSMenuDidSendActionNotification", this, NIL);

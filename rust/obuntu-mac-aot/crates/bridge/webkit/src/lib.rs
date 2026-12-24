@@ -7,6 +7,7 @@
 pub mod jsc;
 pub mod jsobjc;
 mod objc;
+mod pac;
 mod wk;
 
 use std::collections::HashMap;
@@ -24,6 +25,7 @@ fn register_class_symbols(syms: &mut HashMap<&'static str, usize>, names: &[&'st
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     obuntu_abi_foundation::init_foundation_classes();
     jsc::register_symbols(syms);
+    pac::register();
     register_class_symbols(syms, jsobjc::register());
     jsobjc::value::register_symbols(syms);
     let web = wk::register_symbols(syms);

@@ -70,10 +70,31 @@ pub(crate) fn map_raw_class(raw: usize, canon: usize) {
     insert_realized_raw(raw, canon);
 }
 
+/// Registers an alias pointer (such as a Swift `KIND_OBJC_CLASS_WRAPPER` metadata box)
+/// so ObjC runtime entry points (`objc_allocWithZone`, `class_createInstance`,
+/// `objc_msgSendSuper2`, `objc_msgSend`, ...) resolve it to its canonical `ObjcClass*`.
+pub fn register_class_alias(alias: usize, cls: usize) {
+    if alias == 0 || cls == 0 {
+        return;
+    }
+    let resolved = canonical_objc_class(cls).unwrap_or(cls);
+    if is_known_objc_class(resolved) {
+        global_realized().write().unwrap().insert(alias, resolved);
+        HAS_REALIZED_RAW_CLASSES.store(true, Ordering::Release);
+    }
+}
+
 fn insert_realized_raw(raw: usize, canon: usize) {
     global_realized().write().unwrap().insert(raw, canon);
     global_canon_to_raw().write().unwrap().entry(canon).or_insert(raw);
     HAS_REALIZED_RAW_CLASSES.store(true, Ordering::Release);
+    crate::cache::forget();
+}
+
+/// Associate a host-allocated Darwin `TargetClassMetadata` (such as a generic `NSHostingView<T>`
+/// or `NSHostingController<T>`) with its canonical `ObjcClass*`.
+pub fn register_swift_class_alias(raw_swift: usize, canon_objc: usize) {
+    insert_realized_raw(raw_swift, canon_objc);
 }
 
 #[derive(Debug, Clone)]
@@ -161,6 +182,7 @@ fn realize_macho_class(
             }
             if !creates_cycle {
                 unsafe { (*cls).superclass = super_cls; }
+                crate::cache::forget();
             }
         }
     }
@@ -181,9 +203,20 @@ fn realize_macho_class(
     let super_size = if !super_cls.is_null() {
         unsafe { (*super_cls).instance_size }.max(min_base)
     } else {
-        min_base
+        // Root classes (`NSObject`, `Swift._SwiftObject`) own offset 0 (`isa`) and have
+        // `ro_start == 0`; never slide them by `min_base` or every Swift class shifts +8!
+        0
     };
     let ivar_slide = if super_size > ro_start { (super_size - ro_start + 7) & !7 } else { 0 };
+    if ivar_slide > 0 && in_range(ro, 12, lo, hi) && (rd_u32(ro) & 1) == 0 {
+        // Keep `ro->instanceStart` / `ro->instanceSize` in sync with our superclass size so
+        // `libswiftCore.dylib`'s `_swift_updateClassMetadataImpl` starts resilient field layout
+        // after `superclass->instance_size` instead of at offset 0 (`self->isa`).
+        unsafe {
+            *((ro + 4) as *mut u32) = (ro_start + ivar_slide) as u32;
+            *((ro + 8) as *mut u32) = (ro_size.saturating_add(ivar_slide)) as u32;
+        }
+    }
     let max_ivar_end = attach_ivars_from_list(cls, rd_u64(ro + 48), lo, hi, ivar_slide);
     let swift_meta_size = if (raw_data & 0x3) != 0 && in_range(raw_cls, 0x34, lo, hi) {
         let s = rd_u32(raw_cls + 0x30) as usize;
@@ -192,6 +225,7 @@ fn realize_macho_class(
         0
     };
     let computed_size = super_size
+        .max(min_base)
         .max(ro_size.saturating_add(ivar_slide))
         .max(max_ivar_end)
         .max(swift_meta_size);
@@ -212,6 +246,78 @@ fn realize_macho_class(
                 class_add_class_method_with_types(cls, sel, imp, types);
             }
         }
+    }
+    Some(cls)
+}
+
+/// Realizes a heap-allocated generic Swift subclass of an Objective-C class so `objc_alloc` /
+/// `class_createInstance` and Objective-C dispatch recognize it as a distinct ObjC class whose
+/// `raw_swift_cls` points back to `raw_cls`.
+pub fn realize_dynamic_swift_objc_class(
+    raw_cls: usize,
+    raw_super: usize,
+    ro: usize,
+    instance_size: usize,
+) -> Option<*mut ObjcClass> {
+    if raw_cls < 0x10000 || raw_cls >= 0x0000_8000_0000_0000 {
+        return None;
+    }
+    if let Some(canon) = canonical_objc_class(raw_cls) {
+        let cls = canon as *mut ObjcClass;
+        let aligned = (instance_size.saturating_add(16) + 15) & !15;
+        unsafe {
+            if (*cls).instance_size < aligned {
+                (*cls).instance_size = aligned;
+            }
+        }
+        return Some(cls);
+    }
+    let super_cls: *const ObjcClass = if let Some(sc) = canonical_objc_class(raw_super) {
+        sc as *const ObjcClass
+    } else if is_known_objc_class(raw_super) {
+        raw_super as *const ObjcClass
+    } else {
+        return None;
+    };
+    const USER_LO: usize = 0x10000;
+    const USER_HI: usize = 0x0000_8000_0000_0000;
+    let valid_ro = in_range(ro, 72, USER_LO, USER_HI) && (rd_u32(ro) & RO_META) == 0;
+    let base_name = if valid_ro {
+        read_cstr(rd_u64(ro + 24), USER_LO, USER_HI)
+    } else {
+        None
+    };
+    // Distinct generic specializations share the pattern's `ro->name`; give each instantiation
+    // a unique runtime class name so `raw_swift_cls` and `instance_size` never collide.
+    let unique_name = match base_name {
+        Some(n) => format!("{n}@{raw_cls:#x}"),
+        None => format!("_SwiftGenericObjC_{raw_cls:#x}"),
+    };
+    let cname = CString::new(unique_name).ok()?;
+    let cls = objc_allocateClassPair(super_cls, cname.as_ptr(), 0);
+    if cls.is_null() {
+        return None;
+    }
+    objc_registerClassPair(cls);
+    insert_realized_raw(raw_cls, cls as usize);
+    let min_base = std::mem::size_of::<crate::runtime::ObjcObject>();
+    let super_size = unsafe { (*super_cls).instance_size }.max(min_base);
+    let aligned = (instance_size.saturating_add(16) + 15) & !15;
+    unsafe {
+        (*cls).raw_swift_cls = raw_cls;
+        (*cls).instance_size = (*cls).instance_size.max(super_size).max(aligned);
+    }
+    if valid_ro {
+        for (sel, types, imp) in parse_method_list(rd_u64(ro + 32), USER_LO, USER_HI) {
+            class_replaceMethod(cls, sel, imp, types);
+        }
+        attach_protocols_from_list(cls, rd_u64(ro + 40), USER_LO, USER_HI);
+        attach_properties_from_list(cls, rd_u64(ro + 64), USER_LO, USER_HI);
+    }
+    // Give the raw Swift metadata record its Objective-C metaclass `isa` when currently 0.
+    let meta_cls = crate::runtime::object_getClass(cls as *const std::ffi::c_void) as usize;
+    if meta_cls != 0 && rd_u64(raw_cls) == 0 {
+        wr_u64(raw_cls, meta_cls);
     }
     Some(cls)
 }
@@ -241,20 +347,7 @@ pub fn register_macho_objc_sections(
             if in_range(proto_ptr, 16, image_lo, image_hi) {
                 if let Some(name) = read_cstr(rd_u64(proto_ptr + 8), image_lo, image_hi) {
                     let canon = register_named_protocol(&name);
-                    // Also attach any inherited protocols listed at `protocol_t->protocols` (+16)
-                    let plist = rd_u64(proto_ptr + 16);
-                    if in_range(plist, 8, image_lo, image_hi) {
-                        let count = rd_u64(plist).min(256);
-                        for k in 0..count {
-                            let sub_p = rd_u64(plist + 8 + k * 8);
-                            if in_range(sub_p, 16, image_lo, image_hi) {
-                                if let Some(sname) = read_cstr(rd_u64(sub_p + 8), image_lo, image_hi) {
-                                    let sub_canon = register_named_protocol(&sname);
-                                    crate::protocol::protocol_addProtocol(canon as *mut _, sub_canon);
-                                }
-                            }
-                        }
-                    }
+                    crate::macho_parse::fill_protocol(unsafe { &*canon }, proto_ptr, image_lo, image_hi);
                     report.protocols_registered += 1;
                 }
             }
@@ -344,4 +437,142 @@ pub fn register_macho_objc_sections(
     }
 
     report
+}
+
+const USER_ADDR_LO: usize = 0x1000;
+const USER_ADDR_HI: usize = 0x0000_7fff_ffff_f000;
+
+/// Realize a dynamically or statically allocated Swift ObjC-compatible class structure
+/// (`objc_readClassPair` / `_objc_realizeClassFromSwift`) and return the raw Swift class pointer
+/// so Swift retains its metadata header, value witness table (`-8`), and vtable (`+0x50+`).
+fn realize_swift_class_pair(raw_cls: usize) -> *mut std::ffi::c_void {
+    if raw_cls < USER_ADDR_LO || raw_cls >= USER_ADDR_HI {
+        return raw_cls as *mut std::ffi::c_void;
+    }
+    if let Some(canon_addr) = canonical_objc_class(raw_cls) {
+        // `libswiftCore.dylib` invokes `_objc_realizeClassFromSwift` after `_swift_updateClassMetadata2`
+        // finishes computing resilient field offsets and `InstanceSize`. Sync the canonical ObjC class's
+        // `instance_size` and ivar table with the updated Mach-O `class_ro_t` and Swift metadata.
+        let raw_data = rd_u64(raw_cls + 32);
+        let ro = raw_data & FAST_DATA_MASK;
+        if in_range(ro, 72, USER_ADDR_LO, USER_ADDR_HI) {
+            let canon_cls = canon_addr as *mut ObjcClass;
+            let super_cls = unsafe { (*canon_cls).superclass };
+            let min_base = std::mem::size_of::<crate::runtime::ObjcObject>();
+            let super_size = if !super_cls.is_null() {
+                unsafe { (*super_cls).instance_size }.max(min_base)
+            } else {
+                0
+            };
+            let ro_start = rd_u32(ro + 4) as usize;
+            let ro_size = rd_u32(ro + 8) as usize;
+            let ivar_slide = if super_size > ro_start { (super_size - ro_start + 7) & !7 } else { 0 };
+            if ivar_slide > 0 && (rd_u32(ro) & 1) == 0 {
+                unsafe {
+                    *((ro + 4) as *mut u32) = (ro_start + ivar_slide) as u32;
+                    *((ro + 8) as *mut u32) = (ro_size.saturating_add(ivar_slide)) as u32;
+                }
+            }
+            let max_ivar_end = attach_ivars_from_list(canon_cls, rd_u64(ro + 48), USER_ADDR_LO, USER_ADDR_HI, ivar_slide);
+            let swift_meta_size = rd_u32(raw_cls + 0x30) as usize;
+            let swift_sz = if swift_meta_size <= 65536 { swift_meta_size.saturating_add(ivar_slide) } else { 0 };
+            let computed_size = super_size
+                .max(min_base)
+                .max(ro_size.saturating_add(ivar_slide))
+                .max(max_ivar_end)
+                .max(swift_sz);
+            unsafe {
+                (*canon_cls).instance_size = (*canon_cls).instance_size.max(computed_size);
+            }
+        }
+        return raw_cls as *mut std::ffi::c_void;
+    }
+    let raw_data = rd_u64(raw_cls + 32);
+    let ro = raw_data & FAST_DATA_MASK;
+    if !in_range(ro, 72, USER_ADDR_LO, USER_ADDR_HI) {
+        return raw_cls as *mut std::ffi::c_void;
+    }
+    let name = read_cstr(rd_u64(ro + 24), USER_ADDR_LO, USER_ADDR_HI)
+        .unwrap_or_else(|| format!("_SwiftClass_{raw_cls:x}"));
+    let raw_super = rd_u64(raw_cls + 8);
+    let super_cls: *const ObjcClass = if raw_super >= USER_ADDR_LO && raw_super != raw_cls {
+        if let Some(sc) = canonical_objc_class(raw_super) {
+            sc as *const ObjcClass
+        } else if is_known_objc_class(raw_super) {
+            raw_super as *const ObjcClass
+        } else {
+            std::ptr::null()
+        }
+    } else {
+        std::ptr::null()
+    };
+    let Ok(cname) = CString::new(name.as_str()) else {
+        return raw_cls as *mut std::ffi::c_void;
+    };
+    let existing = objc_getClass(cname.as_ptr());
+    let cls = if !existing.is_null() {
+        existing as *mut ObjcClass
+    } else {
+        let c = objc_allocateClassPair(super_cls, cname.as_ptr(), 0);
+        objc_registerClassPair(c);
+        c
+    };
+    insert_realized_raw(raw_cls, cls as usize);
+    unsafe {
+        (*cls).raw_swift_cls = raw_cls;
+    }
+    let ro_start = rd_u32(ro + 4) as usize;
+    let ro_size = rd_u32(ro + 8) as usize;
+    let min_base = std::mem::size_of::<crate::runtime::ObjcObject>();
+    let super_size = if !super_cls.is_null() {
+        unsafe { (*super_cls).instance_size }.max(min_base)
+    } else {
+        0
+    };
+    let ivar_slide = if super_size > ro_start { (super_size - ro_start + 7) & !7 } else { 0 };
+    if ivar_slide > 0 && (rd_u32(ro) & 1) == 0 {
+        unsafe {
+            *((ro + 4) as *mut u32) = (ro_start + ivar_slide) as u32;
+            *((ro + 8) as *mut u32) = (ro_size.saturating_add(ivar_slide)) as u32;
+        }
+    }
+    for (sel, types, imp) in parse_method_list(rd_u64(ro + 32), USER_ADDR_LO, USER_ADDR_HI) {
+        class_replaceMethod(cls, sel, imp, types);
+    }
+    attach_protocols_from_list(cls, rd_u64(ro + 40), USER_ADDR_LO, USER_ADDR_HI);
+    let max_ivar_end = attach_ivars_from_list(cls, rd_u64(ro + 48), USER_ADDR_LO, USER_ADDR_HI, ivar_slide);
+    let swift_meta_size = rd_u32(raw_cls + 0x30) as usize;
+    let swift_sz = if swift_meta_size <= 65536 { swift_meta_size.saturating_add(ivar_slide) } else { 0 };
+    let computed_size = super_size
+        .max(min_base)
+        .max(ro_size.saturating_add(ivar_slide))
+        .max(max_ivar_end)
+        .max(swift_sz);
+    unsafe {
+        (*cls).instance_size = (*cls).instance_size.max(computed_size);
+    }
+    attach_properties_from_list(cls, rd_u64(ro + 64), USER_ADDR_LO, USER_ADDR_HI);
+
+    let raw_meta = rd_u64(raw_cls);
+    if raw_meta >= USER_ADDR_LO && raw_meta < USER_ADDR_HI && raw_meta != raw_cls {
+        let canon_meta = crate::runtime::object_getClass(cls as *const std::ffi::c_void) as usize;
+        if canon_meta != 0 {
+            insert_realized_raw(raw_meta, canon_meta);
+        }
+        let meta_ro = rd_u64(raw_meta + 32) & FAST_DATA_MASK;
+        if in_range(meta_ro, 40, USER_ADDR_LO, USER_ADDR_HI) {
+            for (sel, types, imp) in parse_method_list(rd_u64(meta_ro + 32), USER_ADDR_LO, USER_ADDR_HI) {
+                class_add_class_method_with_types(cls, sel, imp, types);
+            }
+        }
+    }
+    raw_cls as *mut std::ffi::c_void
+}
+
+pub extern "C" fn objc_readClassPair(cls: *mut std::ffi::c_void, _info: *const std::ffi::c_void) -> *mut std::ffi::c_void {
+    realize_swift_class_pair(cls as usize)
+}
+
+pub extern "C" fn objc_realizeClassFromSwift(cls: *mut std::ffi::c_void, _prev: *mut std::ffi::c_void) -> *mut std::ffi::c_void {
+    realize_swift_class_pair(cls as usize)
 }

@@ -217,7 +217,7 @@ const CLONE_NOFOLLOW: u32 = 0x1;
 const FICLONE: u64 = 0x4004_9409;
 
 #[repr(C)]
-struct Timespec {
+pub(crate) struct Timespec {
     sec: i64,
     nsec: i64,
 }
@@ -227,7 +227,7 @@ extern "C" {
     fn close(fd: c_int) -> c_int;
     fn ioctl(fd: c_int, req: u64, ...) -> c_int;
     fn fchmod(fd: c_int, mode: u32) -> c_int;
-    fn futimens(fd: c_int, times: *const Timespec) -> c_int;
+    pub(crate) fn futimens(fd: c_int, times: *const Timespec) -> c_int;
     fn unlinkat(dirfd: c_int, path: *const c_char, flags: c_int) -> c_int;
 }
 

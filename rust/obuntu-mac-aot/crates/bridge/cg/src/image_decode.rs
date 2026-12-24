@@ -35,6 +35,9 @@ struct Pixbuf {
     get_pixels: extern "C" fn(*const c_void) -> *const u8,
     object_unref: extern "C" fn(*mut c_void),
     error_free: extern "C" fn(*mut c_void),
+    free: extern "C" fn(*mut c_void),
+    new_from_data: extern "C" fn(*const u8, c_int, c_int, c_int, c_int, c_int, c_int, *const c_void, *const c_void) -> *mut c_void,
+    save_to_buffer: extern "C" fn(*mut c_void, *mut *mut u8, *mut usize, *const c_char, *const *const c_char, *const *const c_char, *mut *mut c_void) -> c_int,
 }
 
 unsafe impl Send for Pixbuf {}
@@ -72,6 +75,9 @@ fn pixbuf() -> Option<&'static Pixbuf> {
             get_pixels: sym!(lib, "gdk_pixbuf_get_pixels"),
             object_unref: sym!(gobj, "g_object_unref"),
             error_free: sym!(glib, "g_error_free"),
+            free: sym!(glib, "g_free"),
+            new_from_data: sym!(lib, "gdk_pixbuf_new_from_data"),
+            save_to_buffer: sym!(lib, "gdk_pixbuf_save_to_bufferv"),
         })
     })
     .as_ref()
@@ -184,6 +190,46 @@ pub fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     obuntu_bridge_wayland::png_bytes(w, h, rgba)
 }
 
+/// Writes a picture in one of the formats gdk-pixbuf writes (`png`, `jpeg`, `tiff`, `bmp`), from
+/// straight RGBA. `quality` is from 0 to 1 and only means something for JPEG.
+pub fn encode(format: &str, w: u32, h: u32, rgba: &[u8], quality: Option<f64>) -> Option<Vec<u8>> {
+    if w == 0 || h == 0 || rgba.len() < w as usize * h as usize * 4 {
+        return None;
+    }
+    let p = pixbuf()?;
+    // JPEG has no see-through parts: what is behind them is white, as on a page.
+    let flat = format == "jpeg" || format == "bmp";
+    let bytes: Vec<u8> = if flat {
+        rgba.chunks_exact(4).flat_map(|p| [0, 1, 2].map(|i| ((p[i] as u32 * p[3] as u32 + 255 * (255 - p[3] as u32)) / 255) as u8)).collect()
+    } else {
+        rgba.to_vec()
+    };
+    let channels = if flat { 3 } else { 4 };
+    let kind = std::ffi::CString::new(format).ok()?;
+    let level = std::ffi::CString::new(((quality.unwrap_or(0.9).clamp(0.0, 1.0) * 100.0) as i32).to_string()).ok()?;
+    let keys = [if format == "jpeg" { c"quality".as_ptr() } else { std::ptr::null() }, std::ptr::null()];
+    let values = [if format == "jpeg" { level.as_ptr() } else { std::ptr::null() }, std::ptr::null()];
+    let (mut out, mut len, mut error) = (std::ptr::null_mut::<u8>(), 0usize, std::ptr::null_mut::<c_void>());
+    // SAFETY: `bytes` outlives the picture made over it; what comes back is freed with its own function.
+    unsafe {
+        let image = (p.new_from_data)(bytes.as_ptr(), 0, (channels == 4) as c_int, 8, w as c_int, h as c_int, (w * channels) as c_int, std::ptr::null(), std::ptr::null());
+        if image.is_null() {
+            return None;
+        }
+        let ok = (p.save_to_buffer)(image, &mut out, &mut len, kind.as_ptr(), keys.as_ptr(), values.as_ptr(), &mut error);
+        (p.object_unref)(image);
+        if !error.is_null() {
+            (p.error_free)(error);
+        }
+        if ok == 0 || out.is_null() {
+            return None;
+        }
+        let all = std::slice::from_raw_parts(out, len).to_vec();
+        (p.free)(out.cast());
+        Some(all)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,3 +260,4 @@ mod tests {
         assert!(decode_image(b"not an image").is_none());
     }
 }
+

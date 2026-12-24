@@ -7,7 +7,7 @@ use super::convert::{self, Pcm};
 use super::types::*;
 use crate::cf::{self, CFTypeRef};
 use crate::guest;
-use obuntu_abi_darwin::runloop::{cf_runloop_perform_block, cf_runloop_wake_up};
+use obuntu_abi_darwin::runloop::{cf_runloop_bring, common_modes, mode_names};
 use obuntu_abi_objc::blocks::host_block;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
@@ -51,6 +51,8 @@ struct Callback {
     queue: u64,
     /// Run loop the C callback runs on (0 = one of the queue's own threads).
     run_loop: u64,
+    /// The mode it is called in there, by a name that stays.
+    mode: usize,
 }
 
 #[derive(Default)]
@@ -214,9 +216,8 @@ fn deliver(s: &Arc<Shared>, h: u64, output: bool, cb: Callback, buf: u64, n_pack
         guest::run_on(cb.queue, run);
     } else if cb.block == 0 && cb.run_loop != 0 {
         let block = host_block(0, move |_| run());
-        cf_runloop_perform_block(cb.run_loop as *mut c_void, std::ptr::null(), block);
+        cf_runloop_bring(cb.run_loop as *mut c_void, cb.mode as *const c_void, block);
         guest::release_block(block as u64);
-        cf_runloop_wake_up(cb.run_loop as *mut c_void);
     } else {
         run();
     }
@@ -289,11 +290,14 @@ fn create(output: bool, fmt: *const Asbd, cb: Callback, out: *mut u64) -> OSStat
     NO_ERR
 }
 
-pub unsafe extern "C" fn AudioQueueNewOutput(fmt: *const Asbd, func: u64, user: u64, run_loop: u64, _mode: u64, _flags: u32, out: *mut u64) -> OSStatus {
-    create(true, fmt, Callback { func, user, run_loop, ..Default::default() }, out)
+fn mode_name(m: u64) -> usize {
+    if m == 0 { common_modes() as usize } else { mode_names(m as *const c_void)[0] as usize }
 }
-pub unsafe extern "C" fn AudioQueueNewInput(fmt: *const Asbd, func: u64, user: u64, run_loop: u64, _mode: u64, _flags: u32, out: *mut u64) -> OSStatus {
-    create(false, fmt, Callback { func, user, run_loop, ..Default::default() }, out)
+pub unsafe extern "C" fn AudioQueueNewOutput(fmt: *const Asbd, func: u64, user: u64, run_loop: u64, mode: u64, _flags: u32, out: *mut u64) -> OSStatus {
+    create(true, fmt, Callback { func, user, run_loop, mode: mode_name(mode), ..Default::default() }, out)
+}
+pub unsafe extern "C" fn AudioQueueNewInput(fmt: *const Asbd, func: u64, user: u64, run_loop: u64, mode: u64, _flags: u32, out: *mut u64) -> OSStatus {
+    create(false, fmt, Callback { func, user, run_loop, mode: mode_name(mode), ..Default::default() }, out)
 }
 pub unsafe extern "C" fn AudioQueueNewOutputWithDispatchQueue(out: *mut u64, fmt: *const Asbd, _flags: u32, queue: u64, block: *mut u8) -> OSStatus {
     let b = crate::guest::copy_block(block as u64);

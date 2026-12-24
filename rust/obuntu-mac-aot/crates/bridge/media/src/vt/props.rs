@@ -165,6 +165,27 @@ pub unsafe extern "C" fn VTSessionCopySupportedPropertyDictionary(s: CFTypeRef, 
 
 /// Constants whose text is their name after the first underscore, as the framework defines them.
 const NAMES: &[&str] = &[
+    "_kVTCompressionPropertyKey_AllowTemporalCompression",
+    "_kVTCompressionPropertyKey_FieldCount",
+    "_kVTCompressionPropertyKey_FieldDetail",
+    "_kVTCompressionPropertyKey_H264EntropyMode",
+    "_kVTCompressionPropertyKey_MaxH264SliceBytes",
+    "_kVTCompressionPropertyKey_MultiPassStorage",
+    "_kVTCompressionPropertyKey_PixelAspectRatio",
+    "_kVTCompressionPropertyKey_PreserveDynamicHDRMetadata",
+    "_kVTCompressionPropertyKey_Quality",
+    "_kVTCompressionPropertyKey_SpatialAdaptiveQPLevel",
+    "_kVTCompressionPropertyKey_SuggestedLookAheadFrameCount",
+    "_kVTDownsamplingMode_Average",
+    "_kVTDownsamplingMode_Decimate",
+    "_kVTH264EntropyMode_CABAC",
+    "_kVTH264EntropyMode_CAVLC",
+    "_kVTPixelRotationPropertyKey_FlipHorizontalOrientation",
+    "_kVTPixelRotationPropertyKey_FlipVerticalOrientation",
+    "_kVTPixelRotationPropertyKey_Rotation",
+    "_kVTPixelTransferPropertyKey_DestinationCleanAperture",
+    "_kVTPixelTransferPropertyKey_DownsamplingMode",
+    "_kVTVideoEncoderSpecification_RequiredEncoderGPURegistryID",
     "_kVTCompressionPropertyKey_AllowFrameReordering",
     "_kVTCompressionPropertyKey_AverageBitRate",
     "_kVTCompressionPropertyKey_BaseLayerBitRateFraction",
@@ -261,6 +282,22 @@ const NAMES: &[&str] = &[
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     for name in NAMES {
         let text = name[1..].split_once('_').map_or(*name, |(_, t)| t);
+        syms.insert(name, consts::str_cell(text));
+    }
+    // What describes a property, and the turns a picture can make.
+    for (name, text) in [
+        ("_kVTPropertyTypeKey", "PropertyType"),
+        ("_kVTPropertyReadWriteStatusKey", "ReadWriteStatus"),
+        ("_kVTPropertyShouldBeSerializedKey", "ShouldBeSerialized"),
+        ("_kVTPropertySupportedValueMinimumKey", "SupportedValueMinimum"),
+        ("_kVTPropertySupportedValueMaximumKey", "SupportedValueMaximum"),
+        ("_kVTPropertySupportedValueListKey", "SupportedValueList"),
+        ("_kVTPropertyDocumentationKey", "Documentation"),
+        ("_kVTRotation_0", "0"),
+        ("_kVTRotation_CW90", "CW90"),
+        ("_kVTRotation_180", "180"),
+        ("_kVTRotation_CCW90", "CCW90"),
+    ] {
         syms.insert(name, consts::str_cell(text));
     }
     let entries: &[(&'static str, *const ())] = &[

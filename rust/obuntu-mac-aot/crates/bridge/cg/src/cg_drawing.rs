@@ -1,13 +1,13 @@
 //! Extended CoreGraphics drawing, text rasterization, bitmap context accessors, `CGColor` /
 //! `CGColorSpace` / `CGGradient`, `CGPath` geometry & boolean ops, `CGImage` / `CGImageDestination`,
-//! `CGEvent` full API, `CGDisplayStream` / `CGWindowList` / `CGS*`, `IOSurface` extended accessors,
+//! `CGEvent` full API, `CGWindowList` / `CGS*`, `IOSurface` extended accessors,
 //! and CoreGraphics / IOSurface `CFStringRef` global constants.
 
 use crate::raster::FillRule;
 use crate::types::Shadow;
 use std::sync::Arc;
 use crate::cg_extra::{
-    cg_rect_apply_affine_transform, cg_rect_is_empty, cg_rect_is_null, cg_rect_standardize,
+    cg_rect_apply_affine_transform, cg_rect_is_null, cg_rect_standardize,
     default_srgb_space_ptr, probe_image_dimensions, CGEvent, CGImageSource, CG_RECT_NULL,
 };
 use crate::cg_path::{cg_display_move_cursor_to_point, CGPath, CGPathElement};
@@ -15,12 +15,12 @@ use crate::context::CGContext;
 use crate::ct_font::{cg_data_provider_copy_data, cg_data_provider_create_with_data, cg_font_sfnt};
 use crate::types::{CGAffineTransform, CGColor, CGColorSpace, CGImage, CGPoint, CGRect, CGSize};
 use obuntu_abi_darwin::cf::{
-    cf_array_create_mutable, cf_array_get_count, cf_array_get_value_at_index,
+    cf_array_get_count, cf_array_get_value_at_index,
     cf_dict_create_mutable, cf_dict_get_value, cf_dict_set_value, cf_number_create,
     cf_number_get_value, cf_url_get_fs_rep,
 };
 use obuntu_abi_darwin::cf_extra::{
-    K_CF_TYPE_ARRAY_CALLBACKS, K_CF_TYPE_DICT_KEY_CALLBACKS, K_CF_TYPE_DICT_VALUE_CALLBACKS,
+    K_CF_TYPE_DICT_KEY_CALLBACKS, K_CF_TYPE_DICT_VALUE_CALLBACKS,
 };
 use obuntu_abi_darwin::sysctl::{
     cf_data_create, cf_data_get_byte_ptr, cf_data_get_length, cf_data_get_mutable_byte_ptr,
@@ -28,14 +28,13 @@ use obuntu_abi_darwin::sysctl::{
 };
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 const CF_TYPE_ID_CG_COLOR: usize = 0x1042;
 const CG_GRADIENT_MAGIC: u64 = 0x4347_4752_4144_3031;
 const CG_DATA_CONSUMER_MAGIC: u64 = 0x4347_4443_4f4e_3031;
 const CG_IMAGE_DEST_MAGIC: u64 = 0x4347_4944_5354_3031;
-const CG_DISPLAY_STREAM_MAGIC: u64 = 0x4347_4453_5452_3031;
 
 fn make_cf_string(s: &str) -> *mut c_void {
     let cs = CString::new(s).unwrap_or_else(|_| CString::new("").unwrap());
@@ -80,7 +79,7 @@ fn ref_store() -> &'static Mutex<RefStore> {
     REF_STORE.get_or_init(|| Mutex::new(RefStore::default()))
 }
 
-fn retain_ptr(ptr: *mut c_void) -> *mut c_void {
+pub(crate) extern "C" fn retain_ptr(ptr: *mut c_void) -> *mut c_void {
     if (ptr as usize) > 0x1000 {
         let mut st = ref_store().lock().unwrap();
         if !st.static_ptrs.contains(&(ptr as usize)) {
@@ -186,6 +185,7 @@ pub extern "C" fn cg_context_set_gray_fill_color(ctx: *mut c_void, gray: f64, al
     if !ctx.is_null() {
         let g = gray as f32;
         unsafe { (*(ctx as *mut CGContext)).set_rgb_fill_color(g, g, g, alpha as f32); }
+        unsafe { (*(ctx as *mut CGContext)).gstate.fill_parts = crate::drawing_more::Parts::Grey; }
     }
 }
 
@@ -193,23 +193,9 @@ pub extern "C" fn cg_context_set_gray_stroke_color(ctx: *mut c_void, gray: f64, 
     if !ctx.is_null() {
         let g = gray as f32;
         unsafe { (*(ctx as *mut CGContext)).set_rgb_stroke_color(g, g, g, alpha as f32); }
+        unsafe { (*(ctx as *mut CGContext)).gstate.stroke_parts = crate::drawing_more::Parts::Grey; }
     }
 }
-
-pub extern "C" fn cg_context_set_fill_color(ctx: *mut c_void, components: *const f64) {
-    if !ctx.is_null() && !components.is_null() {
-        unsafe {
-            (*(ctx as *mut CGContext)).set_rgb_fill_color(
-                *components as f32,
-                *components.add(1) as f32,
-                *components.add(2) as f32,
-                *components.add(3) as f32,
-            );
-        }
-    }
-}
-
-pub extern "C" fn cg_context_set_fill_color_space(_ctx: *mut c_void, _space: *const c_void) {}
 
 pub extern "C" fn cg_context_set_line_cap(ctx: *mut c_void, cap: i32) {
     if !ctx.is_null() { unsafe { (*(ctx as *mut CGContext)).gstate.line_cap = cap; } }
@@ -373,7 +359,7 @@ static CONSTANT_COLORS: OnceLock<ConstantColors> = OnceLock::new();
 fn constant_colors() -> &'static ConstantColors {
     CONSTANT_COLORS.get_or_init(|| {
         let mk = |r, g, b, a| -> usize {
-            let p = Box::into_raw(Box::new(CGColor { r, g, b, a })) as usize;
+            let p = obuntu_abi_darwin::counted::own(CGColor { r, g, b, a }) as usize;
             ref_store().lock().unwrap().static_ptrs.push(p);
             p
         };
@@ -387,7 +373,7 @@ fn constant_colors() -> &'static ConstantColors {
 
 pub extern "C" fn cg_color_create_generic_gray(gray: f64, alpha: f64) -> *mut c_void {
     let g = gray as f32;
-    Box::into_raw(Box::new(CGColor { r: g, g, b: g, a: alpha as f32 })) as *mut c_void
+    obuntu_abi_darwin::counted::own(CGColor { r: g, g, b: g, a: alpha as f32 })
 }
 
 pub extern "C" fn cg_color_create_copy_by_matching_to_color_space(
@@ -443,10 +429,10 @@ pub extern "C" fn cg_color_space_create_icc_based(
     _alternate: *const c_void,
 ) -> *mut c_void {
     let comps = n_components.clamp(1, 4) as u32;
-    Box::into_raw(Box::new(CGColorSpace {
+    obuntu_abi_darwin::counted::own(CGColorSpace {
         name: "kCGColorSpaceICCBased".into(),
         components: comps,
-    })) as *mut c_void
+    })
 }
 
 pub extern "C" fn cg_color_space_create_indexed(
@@ -454,10 +440,10 @@ pub extern "C" fn cg_color_space_create_indexed(
     _last_index: usize,
     _color_table: *const u8,
 ) -> *mut c_void {
-    Box::into_raw(Box::new(CGColorSpace {
+    obuntu_abi_darwin::counted::own(CGColorSpace {
         name: "kCGColorSpaceIndexed".into(),
         components: 1,
-    })) as *mut c_void
+    })
 }
 
 pub extern "C" fn cg_color_space_retain(space: *mut c_void) -> *mut c_void {
@@ -645,7 +631,7 @@ pub extern "C" fn cg_path_create_copy_by_transforming_path(
     }
     let xform = if m.is_null() { None } else { Some(unsafe { &*m }) };
     let out = transform_path(unsafe { &*(path as *const CGPath) }, xform);
-    Box::into_raw(Box::new(out)) as *mut c_void
+    obuntu_abi_darwin::counted::own(out)
 }
 
 pub extern "C" fn cg_path_create_mutable_copy(path: *const c_void) -> *mut c_void {
@@ -655,7 +641,7 @@ pub extern "C" fn cg_path_create_mutable_copy(path: *const c_void) -> *mut c_voi
 pub extern "C" fn cg_path_create_with_rect(rect: CGRect, m: *const CGAffineTransform) -> *mut c_void {
     let mut p = CGPath::new();
     p.add_rect(unsafe { m.as_ref() }, rect);
-    Box::into_raw(Box::new(p)) as *mut c_void
+    obuntu_abi_darwin::counted::own(p)
 }
 
 pub extern "C" fn cg_path_create_with_ellipse_in_rect(
@@ -665,7 +651,7 @@ pub extern "C" fn cg_path_create_with_ellipse_in_rect(
     let mut p = CGPath::new();
     let xform = if m.is_null() { None } else { Some(unsafe { &*m }) };
     p.add_ellipse_in_rect(xform, rect);
-    Box::into_raw(Box::new(p)) as *mut c_void
+    obuntu_abi_darwin::counted::own(p)
 }
 
 pub extern "C" fn cg_path_create_with_rounded_rect(
@@ -695,7 +681,7 @@ pub extern "C" fn cg_path_create_with_rounded_rect(
         p.add_curve_to(xform, x, y + ry * (1.0 - K), x + rx * (1.0 - K), y, x + rx, y);
         p.close_subpath();
     }
-    Box::into_raw(Box::new(p)) as *mut c_void
+    obuntu_abi_darwin::counted::own(p)
 }
 
 pub extern "C" fn cg_path_create_copy_by_stroking_path(
@@ -728,7 +714,7 @@ pub extern "C" fn cg_path_create_copy_by_boolean_op(
     if !path2.is_null() {
         out.elements.extend_from_slice(&unsafe { &*(path2 as *const CGPath) }.elements);
     }
-    Box::into_raw(Box::new(out)) as *mut c_void
+    obuntu_abi_darwin::counted::own(out)
 }
 
 pub extern "C" fn cg_path_equal_to_path(p1: *const c_void, p2: *const c_void) -> bool {
@@ -816,7 +802,7 @@ pub extern "C" fn cg_image_create(
             }
         }
     }
-    Box::into_raw(Box::new(CGImage { width: w, height: h, rgba })) as *mut c_void
+    obuntu_abi_darwin::counted::own(CGImage { width: w, height: h, rgba })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -838,7 +824,7 @@ pub extern "C" fn cg_image_create_with_mask(img: *const c_void, _mask: *const c_
         return std::ptr::null_mut();
     }
     let cloned = unsafe { (*(img as *const CGImage)).clone() };
-    Box::into_raw(Box::new(cloned)) as *mut c_void
+    obuntu_abi_darwin::counted::own(cloned)
 }
 
 pub extern "C" fn cg_image_create_with_encoded_provider(
@@ -863,7 +849,7 @@ pub extern "C" fn cg_image_create_with_encoded_provider(
         (1, 1)
     };
     let rgba = vec![255u8; (w as usize) * (h as usize) * 4];
-    Box::into_raw(Box::new(CGImage { width: w, height: h, rgba })) as *mut c_void
+    obuntu_abi_darwin::counted::own(CGImage { width: w, height: h, rgba })
 }
 
 pub extern "C" fn cg_image_retain(img: *mut c_void) -> *mut c_void {
@@ -911,80 +897,137 @@ pub extern "C" fn cg_image_source_get_type(isrc: *const c_void) -> *mut c_void {
         "com.compuserve.gif"
     } else if src.raw_bytes.starts_with(b"BM") {
         "com.microsoft.bmp"
+    } else if src.raw_bytes.starts_with(b"II*\0") || src.raw_bytes.starts_with(b"MM\0*") {
+        "public.tiff"
+    } else if src.raw_bytes.starts_with(b"RIFF") && src.raw_bytes.get(8..12) == Some(b"WEBP") {
+        "org.webmproject.webp"
+    } else if src.raw_bytes.starts_with(b"icns") {
+        "com.apple.icns"
+    } else if src.raw_bytes.starts_with(&[0, 0, 1, 0]) {
+        "com.microsoft.ico"
+    } else if src.raw_bytes.get(4..12) == Some(b"ftypheic") {
+        "public.heic"
+    } else if src.raw_bytes.get(4..12) == Some(b"ftypavif") {
+        "public.avif"
+    } else if src.raw_bytes.starts_with(b"%PDF") {
+        "com.adobe.pdf"
     } else {
-        "public.png"
+        return std::ptr::null_mut();
     };
     make_cf_string(uti)
 }
 
+/// Takes what is written, piece by piece, and then nothing more.
+type Sink = Box<dyn FnMut(Option<&[u8]>)>;
+
 #[repr(C)]
-struct CGDataConsumerObj {
+pub(crate) struct CGDataConsumerObj {
     magic: u64,
-    cf_data: usize,
+    uses: AtomicUsize,
+    sink: Mutex<Sink>,
+}
+impl Drop for CGDataConsumerObj {
+    fn drop(&mut self) {
+        (self.sink.get_mut().unwrap_or_else(|e| e.into_inner()))(None);
+    }
+}
+
+pub(crate) fn consumer_that(sink: Sink) -> *mut c_void {
+    obuntu_abi_darwin::counted::own(CGDataConsumerObj { magic: CG_DATA_CONSUMER_MAGIC, uses: AtomicUsize::new(1), sink: Mutex::new(sink) })
+}
+fn append_to(cf_d: *mut c_void, bytes: &[u8]) {
+    let old_len = cf_data_get_length(cf_d).max(0) as usize;
+    cf_data_increase_length(cf_d, bytes.len() as isize);
+    let dst = cf_data_get_mutable_byte_ptr(cf_d);
+    if !dst.is_null() {
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst.add(old_len), bytes.len()) };
+    }
 }
 
 pub extern "C" fn cg_data_consumer_create_with_cfdata(data: *mut c_void) -> *mut c_void {
-    Box::into_raw(Box::new(CGDataConsumerObj {
-        magic: CG_DATA_CONSUMER_MAGIC,
-        cf_data: data as usize,
-    })) as *mut c_void
+    let data = obuntu_abi_darwin::sysctl::cf_retain(data) as usize;
+    consumer_that(Box::new(move |bytes| match bytes {
+        Some(b) => append_to(data as *mut c_void, b),
+        None => obuntu_abi_darwin::sysctl::cf_release(data as *mut c_void),
+    }))
 }
 
-pub extern "C" fn cg_data_consumer_release(consumer: *mut c_void) {
-    if (consumer as usize) > 0x1000 && unsafe { *(consumer as *const u64) } == CG_DATA_CONSUMER_MAGIC {
-        drop(unsafe { Box::from_raw(consumer as *mut CGDataConsumerObj) });
+fn consumer<'a>(c: *mut c_void) -> Option<&'a CGDataConsumerObj> {
+    ((c as usize) > 0x1000 && unsafe { *(c as *const u64) } == CG_DATA_CONSUMER_MAGIC).then(|| unsafe { &*(c as *const CGDataConsumerObj) })
+}
+pub extern "C" fn cg_data_consumer_retain(c: *mut c_void) -> *mut c_void {
+    if let Some(o) = consumer(c) {
+        o.uses.fetch_add(1, Ordering::Relaxed);
+    }
+    c
+}
+pub extern "C" fn cg_data_consumer_release(c: *mut c_void) {
+    if consumer(c).is_some_and(|o| o.uses.fetch_sub(1, Ordering::AcqRel) == 1) {
+        obuntu_abi_darwin::counted::leave(c);
+        drop(unsafe { Box::from_raw(c as *mut CGDataConsumerObj) });
     }
 }
 
+enum Target {
+    Data(usize),
+    Path(String),
+    Consumer(usize),
+}
 #[repr(C)]
-struct CGImageDestinationObj {
+pub(crate) struct CGImageDestinationObj {
     magic: u64,
-    target_data: usize,
-    target_path: Option<String>,
+    target: Option<Target>,
+    /// What to write, as gdk-pixbuf calls it.
+    format: String,
+    quality: Option<f64>,
     images: Vec<CGImage>,
 }
-
-pub extern "C" fn cg_image_destination_create_with_data(
-    data: *mut c_void,
-    _uti: *const c_void,
-    _count: usize,
-    _options: *const c_void,
-) -> *mut c_void {
-    Box::into_raw(Box::new(CGImageDestinationObj {
-        magic: CG_IMAGE_DEST_MAGIC,
-        target_data: data as usize,
-        target_path: None,
-        images: Vec::new(),
-    })) as *mut c_void
+fn destination(target: Option<Target>, uti: *const c_void) -> *mut c_void {
+    let uti = obuntu_abi_darwin::cf_extra::cf_string_to_rust(uti).unwrap_or_default();
+    let format = match uti.as_str() {
+        "public.jpeg" => "jpeg",
+        "public.tiff" => "tiff",
+        "com.microsoft.bmp" => "bmp",
+        "public.png" => "png",
+        // One that cannot be written is not made, and the program is told so by that.
+        _ => return std::ptr::null_mut(),
+    };
+    obuntu_abi_darwin::counted::own(CGImageDestinationObj { magic: CG_IMAGE_DEST_MAGIC, target, format: format.into(), quality: None, images: Vec::new() })
+}
+pub(crate) extern "C" fn image_destination_to_consumer(c: *mut c_void, uti: *const c_void, _count: usize, _options: *const c_void) -> *mut c_void {
+    let Some(o) = consumer(c) else { return std::ptr::null_mut() };
+    let d = destination(Some(Target::Consumer(c as usize)), uti);
+    if !d.is_null() {
+        o.uses.fetch_add(1, Ordering::Relaxed);
+    }
+    d
+}
+pub(crate) extern "C" fn image_source_from_provider(p: *const c_void, options: *const c_void) -> *mut c_void {
+    let d = crate::ct_font::cg_data_provider_copy_data(p);
+    let s = crate::cg_extra::cg_image_source_create_with_data(d, options);
+    obuntu_abi_darwin::sysctl::cf_release(d);
+    s
 }
 
-pub extern "C" fn cg_image_destination_create_with_url(
-    url: *const c_void,
-    _uti: *const c_void,
-    _count: usize,
-    _options: *const c_void,
-) -> *mut c_void {
-    let mut path = None;
-    if (url as usize) > 0x1000 {
-        let mut buf = [0u8; 4096];
-        if cf_url_get_fs_rep(url, true, buf.as_mut_ptr(), buf.len() as isize) {
-            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-            path = Some(String::from_utf8_lossy(&buf[..end]).into_owned());
-        }
-    }
-    Box::into_raw(Box::new(CGImageDestinationObj {
-        magic: CG_IMAGE_DEST_MAGIC,
-        target_data: 0,
-        target_path: path,
-        images: Vec::new(),
-    })) as *mut c_void
+pub extern "C" fn cg_image_destination_create_with_data(data: *mut c_void, uti: *const c_void, _count: usize, _options: *const c_void) -> *mut c_void {
+    destination(Some(Target::Data(data as usize)), uti)
+}
+
+pub extern "C" fn cg_image_destination_create_with_url(url: *const c_void, uti: *const c_void, _count: usize, _options: *const c_void) -> *mut c_void {
+    let mut buf = [0u8; 4096];
+    let path = ((url as usize) > 0x1000 && cf_url_get_fs_rep(url, true, buf.as_mut_ptr(), buf.len() as isize)).then(|| {
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        Target::Path(String::from_utf8_lossy(&buf[..end]).into_owned())
+    });
+    if path.is_none() { std::ptr::null_mut() } else { destination(path, uti) }
 }
 
 pub extern "C" fn cg_image_destination_add_image(
     dest: *mut c_void,
     img: *const c_void,
-    _props: *const c_void,
+    props: *const c_void,
 ) {
+    cg_image_destination_set_properties(dest, props);
     if (dest as usize) > 0x1000
         && !img.is_null()
         && unsafe { *(dest as *const u64) } == CG_IMAGE_DEST_MAGIC
@@ -994,58 +1037,47 @@ pub extern "C" fn cg_image_destination_add_image(
     }
 }
 
-pub extern "C" fn cg_image_destination_set_properties(_dest: *mut c_void, _props: *const c_void) {}
+/// How good a JPEG is to be, if the properties say so.
+fn quality_in(props: *const c_void) -> Option<f64> {
+    if props.is_null() {
+        return None;
+    }
+    let key = crate::cg_colorspace::intern_cf_name("kCGImageDestinationLossyCompressionQuality");
+    let n = obuntu_abi_darwin::cf::cf_dict_get_value(props, key);
+    let mut q = 0.0f64;
+    const DOUBLE: isize = 13;
+    (!n.is_null() && obuntu_abi_darwin::cf::cf_number_get_value(n, DOUBLE, (&raw mut q).cast())).then_some(q)
+}
+pub extern "C" fn cg_image_destination_set_properties(dest: *mut c_void, props: *const c_void) {
+    if (dest as usize) > 0x1000 && unsafe { *(dest as *const u64) } == CG_IMAGE_DEST_MAGIC {
+        let d = unsafe { &mut *(dest as *mut CGImageDestinationObj) };
+        d.quality = quality_in(props).or(d.quality);
+    }
+}
 
 pub extern "C" fn cg_image_destination_finalize(dest: *mut c_void) -> bool {
     if (dest as usize) <= 0x1000 || unsafe { *(dest as *const u64) } != CG_IMAGE_DEST_MAGIC {
         return false;
     }
-    let d = unsafe { &*(dest as *const CGImageDestinationObj) };
-    let Some(img) = d.images.first() else {
-        return true;
-    };
-    // Encode uncompressed 32-bit BMP (universally valid, zero external dependencies)
-    let w = img.width;
-    let h = img.height;
-    let pixel_bytes = (w as usize) * (h as usize) * 4;
-    let file_size = 54 + pixel_bytes;
-    let mut out = Vec::with_capacity(file_size);
-    out.extend_from_slice(b"BM");
-    out.extend_from_slice(&(file_size as u32).to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&54u32.to_le_bytes());
-    out.extend_from_slice(&40u32.to_le_bytes());
-    out.extend_from_slice(&(w as i32).to_le_bytes());
-    out.extend_from_slice(&(h as i32).to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&32u16.to_le_bytes());
-    out.extend_from_slice(&[0u8; 24]);
-    for y in (0..h as usize).rev() {
-        for x in 0..w as usize {
-            let off = (y * (w as usize) + x) * 4;
-            if off + 4 <= img.rgba.len() {
-                out.push(img.rgba[off + 2]);
-                out.push(img.rgba[off + 1]);
-                out.push(img.rgba[off]);
-                out.push(img.rgba[off + 3]);
-            } else {
-                out.extend_from_slice(&[0, 0, 0, 255]);
+    let d = unsafe { &mut *(dest as *mut CGImageDestinationObj) };
+    let Some(img) = d.images.first() else { return false };
+    let Some(out) = crate::image_decode::encode(&d.format, img.width, img.height, &img.rgba, d.quality) else { return false };
+    match d.target.take() {
+        Some(Target::Path(p)) => std::fs::write(p, &out).is_ok(),
+        Some(Target::Data(data)) => {
+            append_to(data as *mut c_void, &out);
+            true
+        }
+        Some(Target::Consumer(c)) => {
+            let c = c as *mut c_void;
+            if let Some(o) = consumer(c) {
+                (o.sink.lock().unwrap_or_else(|e| e.into_inner()))(Some(&out));
             }
+            cg_data_consumer_release(c);
+            true
         }
+        None => false,
     }
-    if let Some(ref p) = d.target_path {
-        let _ = std::fs::write(p, &out);
-    }
-    if d.target_data > 0x1000 {
-        let cf_d = d.target_data as *mut c_void;
-        let old_len = cf_data_get_length(cf_d).max(0) as usize;
-        cf_data_increase_length(cf_d, out.len() as isize);
-        let dst = cf_data_get_mutable_byte_ptr(cf_d);
-        if !dst.is_null() {
-            unsafe { std::ptr::copy_nonoverlapping(out.as_ptr(), dst.add(old_len), out.len()); }
-        }
-    }
-    true
 }
 
 // --- Geometry Dictionary Representations & Extra Geometry ---
@@ -1182,7 +1214,7 @@ pub extern "C" fn cg_event_create_copy(event: *const c_void) -> *mut c_void {
         return std::ptr::null_mut();
     }
     let cloned = unsafe { (*(event as *const CGEvent)).clone() };
-    Box::into_raw(Box::new(cloned)) as *mut c_void
+    obuntu_abi_darwin::counted::own(cloned)
 }
 
 pub extern "C" fn cg_event_create_data(_alloc: *const c_void, event: *const c_void) -> *mut c_void {
@@ -1220,7 +1252,7 @@ pub extern "C" fn cg_event_create_from_data(_alloc: *const c_void, data: *const 
         int_fields: HashMap::new(),
         ..Default::default()
     };
-    Box::into_raw(Box::new(ev)) as *mut c_void
+    obuntu_abi_darwin::counted::own(ev)
 }
 
 pub extern "C" fn cg_event_create_keyboard_event(
@@ -1238,7 +1270,7 @@ pub extern "C" fn cg_event_create_keyboard_event(
         int_fields: fields,
         ..Default::default()
     };
-    Box::into_raw(Box::new(ev)) as *mut c_void
+    obuntu_abi_darwin::counted::own(ev)
 }
 
 pub extern "C" fn cg_event_create_scroll_wheel_event(
@@ -1257,7 +1289,7 @@ pub extern "C" fn cg_event_create_scroll_wheel_event(
         int_fields: fields,
         ..Default::default()
     };
-    Box::into_raw(Box::new(ev)) as *mut c_void
+    obuntu_abi_darwin::counted::own(ev)
 }
 
 pub extern "C" fn cg_event_create_next_event(_cid: i32) -> *mut c_void {
@@ -1270,10 +1302,6 @@ pub extern "C" fn cg_event_get_type(event: *const c_void) -> u32 {
 
 pub extern "C" fn cg_event_set_flags(event: *mut c_void, flags: u64) {
     if !event.is_null() { unsafe { (*(event as *mut CGEvent)).flags = flags; } }
-}
-
-pub extern "C" fn cg_event_set_integer_value_field(event: *mut c_void, field: u32, value: i64) {
-    if !event.is_null() { unsafe { (*(event as *mut CGEvent)).int_fields.insert(field, value); } }
 }
 
 pub extern "C" fn cg_event_set_location(event: *mut c_void, location: CGPoint) {
@@ -1305,71 +1333,6 @@ pub extern "C" fn cg_get_displays_with_point(
     0
 }
 
-pub extern "C" fn cg_display_create_image(_display: u32) -> *mut c_void {
-    let (w, h) = (64u32, 64u32);
-    Box::into_raw(Box::new(CGImage { width: w, height: h, rgba: vec![0u8; (w * h * 4) as usize] }))
-        as *mut c_void
-}
-
-pub extern "C" fn cg_display_id_to_opengl_display_mask(_display: u32) -> u32 { 1 }
-
-pub extern "C" fn cg_direct_display_copy_current_metal_device(_display: u32) -> *mut c_void {
-    let cls = obuntu_abi_objc::runtime::objc_getClass(b"ObuntuMTLDevice\0".as_ptr() as *const c_char);
-    if !cls.is_null() {
-        obuntu_abi_objc::runtime::objc_alloc_init(cls)
-    } else {
-        std::ptr::null_mut()
-    }
-}
-
-#[repr(C)]
-struct CGDisplayStreamObj {
-    magic: u64,
-    running: AtomicBool,
-}
-
-pub extern "C" fn cg_display_stream_create(
-    _display: u32,
-    _output_width: usize,
-    _output_height: usize,
-    _pixel_format: i32,
-    _properties: *const c_void,
-    _handler: *const c_void,
-) -> *mut c_void {
-    Box::into_raw(Box::new(CGDisplayStreamObj {
-        magic: CG_DISPLAY_STREAM_MAGIC,
-        running: AtomicBool::new(false),
-    })) as *mut c_void
-}
-
-pub extern "C" fn cg_display_stream_get_run_loop_source(_stream: *const c_void) -> *mut c_void {
-    std::ptr::null_mut()
-}
-
-pub extern "C" fn cg_display_stream_start(stream: *mut c_void) -> i32 {
-    if (stream as usize) > 0x1000 && unsafe { *(stream as *const u64) } == CG_DISPLAY_STREAM_MAGIC {
-        unsafe { (*(stream as *const CGDisplayStreamObj)).running.store(true, Ordering::Release); }
-    }
-    0
-}
-
-pub extern "C" fn cg_display_stream_stop(stream: *mut c_void) -> i32 {
-    if (stream as usize) > 0x1000 && unsafe { *(stream as *const u64) } == CG_DISPLAY_STREAM_MAGIC {
-        unsafe { (*(stream as *const CGDisplayStreamObj)).running.store(false, Ordering::Release); }
-    }
-    0
-}
-
-pub extern "C" fn cg_display_stream_update_get_rects(
-    _update: *const c_void,
-    _rect_type: i32,
-    rect_count: *mut usize,
-) -> *const CGRect {
-    if !rect_count.is_null() {
-        unsafe { *rect_count = 0; }
-    }
-    std::ptr::null()
-}
 
 pub extern "C" fn cgs_main_connection_id() -> i32 { 1 }
 pub extern "C" fn cgs_get_event_port(_cid: i32, port_out: *mut u32) -> i32 {
@@ -1388,235 +1351,6 @@ pub extern "C" fn cgs_set_window_warp(
 ) -> i32 {
     0
 }
-
-pub extern "C" fn cg_window_list_create_description_from_array(_ids: *const c_void) -> *mut c_void {
-    cf_array_create_mutable(
-        std::ptr::null(),
-        0,
-        &K_CF_TYPE_ARRAY_CALLBACKS as *const _ as *const c_void,
-    )
-}
-
-pub extern "C" fn cg_window_list_create_image(
-    bounds: CGRect,
-    _list_opt: u32,
-    _wid: u32,
-    _img_opt: u32,
-) -> *mut c_void {
-    let s = cg_rect_standardize(bounds);
-    let w = if cg_rect_is_empty(s) { 64 } else { (s.size.width.ceil() as u32).clamp(1, 4096) };
-    let h = if cg_rect_is_empty(s) { 64 } else { (s.size.height.ceil() as u32).clamp(1, 4096) };
-    Box::into_raw(Box::new(CGImage { width: w, height: h, rgba: vec![0u8; (w * h * 4) as usize] }))
-        as *mut c_void
-}
-
-pub extern "C" fn cg_window_list_create_image_from_array(
-    bounds: CGRect,
-    _ids: *const c_void,
-    img_opt: u32,
-) -> *mut c_void {
-    cg_window_list_create_image(bounds, 0, 0, img_opt)
-}
-
-// --- IOSurface Extended Accessors (compatible with obuntu-bridge-gpu's #[repr(C)] IoSurfaceHandle) ---
-
-use crate::ca_layers::{GpuIoSurfaceLayout, IOSURFACE_HANDLE_MAGIC};
-
-#[derive(Default)]
-struct IoSurfaceMeta {
-    id: u32,
-    use_count: usize,
-    purgeable: u32,
-}
-
-static IOSURFACE_META: OnceLock<Mutex<HashMap<usize, IoSurfaceMeta>>> = OnceLock::new();
-static IOSURFACE_PORTS: OnceLock<Mutex<HashMap<u32, usize>>> = OnceLock::new();
-static NEXT_IOSURFACE_ID: AtomicU32 = AtomicU32::new(100);
-
-fn iosurface_meta() -> &'static Mutex<HashMap<usize, IoSurfaceMeta>> {
-    IOSURFACE_META.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn iosurface_ports() -> &'static Mutex<HashMap<u32, usize>> {
-    IOSURFACE_PORTS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-pub extern "C" fn iosurface_align_property(_prop: *const c_void, value: usize) -> usize {
-    (value + 15) & !15
-}
-
-pub extern "C" fn iosurface_get_alloc_size(surf: *const c_void) -> usize {
-    if (surf as usize) <= 0x1000 {
-        return 0;
-    }
-    let s = unsafe { &*(surf as *const GpuIoSurfaceLayout) };
-    if s.magic == IOSURFACE_HANDLE_MAGIC {
-        s.alloc_size as usize
-    } else {
-        0
-    }
-}
-
-pub extern "C" fn iosurface_get_bytes_per_element(surf: *const c_void) -> usize {
-    if (surf as usize) <= 0x1000 {
-        return 0;
-    }
-    let s = unsafe { &*(surf as *const GpuIoSurfaceLayout) };
-    if s.magic == IOSURFACE_HANDLE_MAGIC {
-        s.bytes_per_element as usize
-    } else {
-        0
-    }
-}
-
-pub extern "C" fn iosurface_get_pixel_format(surf: *const c_void) -> u32 {
-    if (surf as usize) <= 0x1000 {
-        return 0;
-    }
-    let s = unsafe { &*(surf as *const GpuIoSurfaceLayout) };
-    if s.magic == IOSURFACE_HANDLE_MAGIC {
-        s.pixel_format
-    } else {
-        0
-    }
-}
-
-pub extern "C" fn iosurface_get_plane_count(_surf: *const c_void) -> usize { 0 }
-
-pub extern "C" fn iosurface_get_width_of_plane(surf: *const c_void, _plane: usize) -> usize {
-    if (surf as usize) <= 0x1000 {
-        return 0;
-    }
-    let s = unsafe { &*(surf as *const GpuIoSurfaceLayout) };
-    if s.magic == IOSURFACE_HANDLE_MAGIC {
-        s.width as usize
-    } else {
-        0
-    }
-}
-
-pub extern "C" fn iosurface_get_height_of_plane(surf: *const c_void, _plane: usize) -> usize {
-    if (surf as usize) <= 0x1000 {
-        return 0;
-    }
-    let s = unsafe { &*(surf as *const GpuIoSurfaceLayout) };
-    if s.magic == IOSURFACE_HANDLE_MAGIC {
-        s.height as usize
-    } else {
-        0
-    }
-}
-
-pub extern "C" fn iosurface_get_bytes_per_row_of_plane(surf: *const c_void, _plane: usize) -> usize {
-    if (surf as usize) <= 0x1000 {
-        return 0;
-    }
-    let s = unsafe { &*(surf as *const GpuIoSurfaceLayout) };
-    if s.magic == IOSURFACE_HANDLE_MAGIC {
-        s.bytes_per_row as usize
-    } else {
-        0
-    }
-}
-
-pub extern "C" fn iosurface_get_bytes_per_element_of_plane(surf: *const c_void, _plane: usize) -> usize {
-    iosurface_get_bytes_per_element(surf)
-}
-
-pub extern "C" fn iosurface_get_base_address_of_plane(surf: *mut c_void, _plane: usize) -> *mut c_void {
-    if (surf as usize) <= 0x1000 {
-        return std::ptr::null_mut();
-    }
-    let s = unsafe { &*(surf as *const GpuIoSurfaceLayout) };
-    if s.magic == IOSURFACE_HANDLE_MAGIC && (s.base_ptr as usize) >= 0x1000 {
-        s.base_ptr as *mut c_void
-    } else {
-        std::ptr::null_mut()
-    }
-}
-
-pub extern "C" fn iosurface_get_id(surf: *const c_void) -> u32 {
-    if (surf as usize) <= 0x1000 {
-        return 0;
-    }
-    let s = unsafe { &*(surf as *const GpuIoSurfaceLayout) };
-    if s.magic == IOSURFACE_HANDLE_MAGIC && s.id != 0 {
-        return s.id;
-    }
-    let mut map = iosurface_meta().lock().unwrap();
-    let entry = map.entry(surf as usize).or_insert_with(|| IoSurfaceMeta {
-        id: NEXT_IOSURFACE_ID.fetch_add(1, Ordering::Relaxed),
-        use_count: 0,
-        purgeable: 0,
-    });
-    entry.id
-}
-
-pub extern "C" fn iosurface_increment_use_count(surf: *mut c_void) {
-    if (surf as usize) > 0x1000 {
-        let mut map = iosurface_meta().lock().unwrap();
-        let entry = map.entry(surf as usize).or_default();
-        entry.use_count = entry.use_count.saturating_add(1);
-    }
-}
-
-pub extern "C" fn iosurface_decrement_use_count(surf: *mut c_void) {
-    if (surf as usize) > 0x1000 {
-        if let Some(entry) = iosurface_meta().lock().unwrap().get_mut(&(surf as usize)) {
-            entry.use_count = entry.use_count.saturating_sub(1);
-        }
-    }
-}
-
-pub extern "C" fn iosurface_is_in_use(surf: *const c_void) -> bool {
-    if (surf as usize) <= 0x1000 {
-        return false;
-    }
-    iosurface_meta()
-        .lock()
-        .unwrap()
-        .get(&(surf as usize))
-        .map(|e| e.use_count > 0)
-        .unwrap_or(false)
-}
-
-pub extern "C" fn iosurface_create_mach_port(surf: *mut c_void) -> u32 {
-    if (surf as usize) <= 0x1000 {
-        return 0;
-    }
-    let port = NEXT_IOSURFACE_ID.fetch_add(1, Ordering::Relaxed);
-    iosurface_ports().lock().unwrap().insert(port, surf as usize);
-    port
-}
-
-pub extern "C" fn iosurface_lookup_from_mach_port(port: u32) -> *mut c_void {
-    iosurface_ports()
-        .lock()
-        .unwrap()
-        .get(&port)
-        .copied()
-        .unwrap_or(0) as *mut c_void
-}
-
-pub extern "C" fn iosurface_set_purgeable(
-    surf: *mut c_void,
-    new_state: u32,
-    old_state: *mut u32,
-) -> i32 {
-    let mut map = iosurface_meta().lock().unwrap();
-    let entry = map.entry(surf as usize).or_default();
-    if !old_state.is_null() {
-        unsafe { *old_state = entry.purgeable; }
-    }
-    entry.purgeable = new_state;
-    0
-}
-
-pub extern "C" fn iosurface_set_value(
-    _surf: *mut c_void,
-    _key: *const c_void,
-    _value: *const c_void,
-) {}
 
 // --- CoreGraphics & IOSurface CFStringRef Global Constants ---
 
@@ -1685,6 +1419,15 @@ fn cg_const_globals() -> &'static CgConstGlobals {
     })
 }
 
+pub extern "C" fn cg_direct_display_copy_current_metal_device(_display: u32) -> *mut c_void {
+    let cls = obuntu_abi_objc::runtime::objc_getClass(b"ObuntuMTLDevice\0".as_ptr() as *const c_char);
+    if !cls.is_null() {
+        obuntu_abi_objc::runtime::objc_alloc_init(cls)
+    } else {
+        std::ptr::null_mut()
+    }
+}
+
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     let entries: &[(&'static str, usize)] = &[
         // CGContext text, glyphs & drawing
@@ -1698,8 +1441,6 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CGContextShowGlyphsAtPositions", cg_context_show_glyphs_at_positions as *const () as usize),
         ("_CGContextSetGrayFillColor", cg_context_set_gray_fill_color as *const () as usize),
         ("_CGContextSetGrayStrokeColor", cg_context_set_gray_stroke_color as *const () as usize),
-        ("_CGContextSetFillColor", cg_context_set_fill_color as *const () as usize),
-        ("_CGContextSetFillColorSpace", cg_context_set_fill_color_space as *const () as usize),
         ("_CGContextSetLineCap", cg_context_set_line_cap as *const () as usize),
         ("_CGContextSetLineJoin", cg_context_set_line_join as *const () as usize),
         ("_CGContextSetMiterLimit", cg_context_set_miter_limit as *const () as usize),
@@ -1777,6 +1518,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CGImageSourceGetPrimaryImageIndex", cg_image_source_get_primary_image_index as *const () as usize),
         ("_CGImageSourceGetType", cg_image_source_get_type as *const () as usize),
         ("_CGDataConsumerCreateWithCFData", cg_data_consumer_create_with_cfdata as *const () as usize),
+        ("_CGDataConsumerRetain", cg_data_consumer_retain as *const () as usize),
         ("_CGDataConsumerRelease", cg_data_consumer_release as *const () as usize),
         ("_CGImageDestinationCreateWithData", cg_image_destination_create_with_data as *const () as usize),
         ("_CGImageDestinationCreateWithURL", cg_image_destination_create_with_url as *const () as usize),
@@ -1801,20 +1543,12 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CGEventCreateNextEvent", cg_event_create_next_event as *const () as usize),
         ("_CGEventGetType", cg_event_get_type as *const () as usize),
         ("_CGEventSetFlags", cg_event_set_flags as *const () as usize),
-        ("_CGEventSetIntegerValueField", cg_event_set_integer_value_field as *const () as usize),
         ("_CGEventSetLocation", cg_event_set_location as *const () as usize),
         ("_CGEventSetTimestamp", cg_event_set_timestamp as *const () as usize),
         // Displays, DisplayStream, CGS, WindowList
         ("_CGWarpMouseCursorPosition", cg_warp_mouse_cursor_position as *const () as usize),
         ("_CGGetDisplaysWithPoint", cg_get_displays_with_point as *const () as usize),
-        ("_CGDisplayCreateImage", cg_display_create_image as *const () as usize),
-        ("_CGDisplayIDToOpenGLDisplayMask", cg_display_id_to_opengl_display_mask as *const () as usize),
         ("_CGDirectDisplayCopyCurrentMetalDevice", cg_direct_display_copy_current_metal_device as *const () as usize),
-        ("_CGDisplayStreamCreate", cg_display_stream_create as *const () as usize),
-        ("_CGDisplayStreamGetRunLoopSource", cg_display_stream_get_run_loop_source as *const () as usize),
-        ("_CGDisplayStreamStart", cg_display_stream_start as *const () as usize),
-        ("_CGDisplayStreamStop", cg_display_stream_stop as *const () as usize),
-        ("_CGDisplayStreamUpdateGetRects", cg_display_stream_update_get_rects as *const () as usize),
         ("_CGSMainConnectionID", cgs_main_connection_id as *const () as usize),
         ("_CGSDefaultConnection", cgs_main_connection_id as *const () as usize),
         ("__CGSDefaultConnection", cgs_main_connection_id as *const () as usize),
@@ -1825,28 +1559,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CGSSetWindowAlpha", cgs_set_window_alpha as *const () as usize),
         ("_CGSSetWindowTransform", cgs_set_window_transform as *const () as usize),
         ("_CGSSetWindowWarp", cgs_set_window_warp as *const () as usize),
-        ("_CGWindowListCreateDescriptionFromArray", cg_window_list_create_description_from_array as *const () as usize),
-        ("_CGWindowListCreateImage", cg_window_list_create_image as *const () as usize),
-        ("_CGWindowListCreateImageFromArray", cg_window_list_create_image_from_array as *const () as usize),
         // IOSurface extended
-        ("_IOSurfaceAlignProperty", iosurface_align_property as *const () as usize),
-        ("_IOSurfaceGetAllocSize", iosurface_get_alloc_size as *const () as usize),
-        ("_IOSurfaceGetBytesPerElement", iosurface_get_bytes_per_element as *const () as usize),
-        ("_IOSurfaceGetPixelFormat", iosurface_get_pixel_format as *const () as usize),
-        ("_IOSurfaceGetPlaneCount", iosurface_get_plane_count as *const () as usize),
-        ("_IOSurfaceGetWidthOfPlane", iosurface_get_width_of_plane as *const () as usize),
-        ("_IOSurfaceGetHeightOfPlane", iosurface_get_height_of_plane as *const () as usize),
-        ("_IOSurfaceGetBytesPerRowOfPlane", iosurface_get_bytes_per_row_of_plane as *const () as usize),
-        ("_IOSurfaceGetBytesPerElementOfPlane", iosurface_get_bytes_per_element_of_plane as *const () as usize),
-        ("_IOSurfaceGetBaseAddressOfPlane", iosurface_get_base_address_of_plane as *const () as usize),
-        ("_IOSurfaceGetID", iosurface_get_id as *const () as usize),
-        ("_IOSurfaceIncrementUseCount", iosurface_increment_use_count as *const () as usize),
-        ("_IOSurfaceDecrementUseCount", iosurface_decrement_use_count as *const () as usize),
-        ("_IOSurfaceIsInUse", iosurface_is_in_use as *const () as usize),
-        ("_IOSurfaceCreateMachPort", iosurface_create_mach_port as *const () as usize),
-        ("_IOSurfaceLookupFromMachPort", iosurface_lookup_from_mach_port as *const () as usize),
-        ("_IOSurfaceSetPurgeable", iosurface_set_purgeable as *const () as usize),
-        ("_IOSurfaceSetValue", iosurface_set_value as *const () as usize),
     ];
     for &(k, v) in entries {
         syms.insert(k, v);

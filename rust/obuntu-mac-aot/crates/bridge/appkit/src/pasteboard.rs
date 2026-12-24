@@ -3,6 +3,7 @@
 
 use obuntu_abi_foundation::props::{self, Kind};
 use obuntu_abi_foundation::support::*;
+use obuntu_abi_foundation::uttypes;
 use obuntu_bridge_wayland::NativeWaylandWindow;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -13,7 +14,7 @@ const LINK: &str = "public.url";
 const FILES: &str = "NSFilenamesPboardType";
 
 /// Names that mean the same, by the one used now.
-fn modern(kind: &str) -> &str {
+pub(crate) fn modern(kind: &str) -> &str {
     match kind {
         "NSStringPboardType" | "public.text" | "public.plain-text" | "NSPasteboardTypeString" => TEXT,
         "NSPasteboardTypeHTML" | "NSHTMLPboardType" | "Apple HTML pasteboard type" => "public.html",
@@ -37,12 +38,13 @@ fn mimes(kind: &str) -> Vec<String> {
         "com.adobe.pdf" => &["application/pdf"],
         "public.svg-image" => &["image/svg+xml"],
         FILE | LINK => &["text/uri-list"],
-        k => return vec![k.to_owned()],
+        // Programs here know the type by what the web calls it, others from a Mac by its own name.
+        k => return uttypes::tags(k, uttypes::MIME).into_iter().chain([k.to_owned()]).collect(),
     };
     known.iter().map(|s| s.to_string()).collect()
 }
-fn kind_of(mime: &str) -> Option<&'static str> {
-    Some(match mime {
+fn kind_of(mime: &str) -> Option<String> {
+    let known = match mime {
         "text/plain;charset=utf-8" | "text/plain" | "UTF8_STRING" | "STRING" | "TEXT" => TEXT,
         "text/html" => "public.html",
         "text/rtf" | "application/rtf" => "public.rtf",
@@ -52,8 +54,10 @@ fn kind_of(mime: &str) -> Option<&'static str> {
         "image/gif" => "com.compuserve.gif",
         "image/svg+xml" => "public.svg-image",
         "application/pdf" => "com.adobe.pdf",
-        _ => return None,
-    })
+        // Only what is declared: the desktop offers names that are no types, too.
+        _ => return uttypes::for_mime(mime).filter(|t| !t.starts_with("dyn.")),
+    };
+    Some(known.to_owned())
 }
 
 // ---------------------------------------------------------------- Items
@@ -63,6 +67,8 @@ enum Value {
     Data(Vec<u8>),
     /// Another program's, read when it is wanted, by its MIME type.
     Desktop(String),
+    /// Something dragged from another program over a window.
+    Dragged(usize, String),
     /// An object that gives it when it is wanted, and whether it belongs to the board.
     Promised(Held, bool),
 }
@@ -89,6 +95,11 @@ fn bytes(i: Id, kind: &str) -> Option<Vec<u8>> {
         Value::Data(d) => Some(d),
         Value::Desktop(mime) => {
             let d = read_desktop(&mime)?;
+            put(i, kind, Value::Data(d.clone()));
+            Some(d)
+        }
+        Value::Dragged(host, mime) => {
+            let d = read_dragged(host, &mime)?;
             put(i, kind, Value::Data(d.clone()));
             Some(d)
         }
@@ -193,6 +204,53 @@ fn read_desktop(mime: &str) -> Option<Vec<u8>> {
     let newest = crate::window::windows().lock().unwrap().values().filter_map(|w| w.wayland.as_ref()).map(|w| w.clipboard_change()).max()?;
     windows(|w| (w.clipboard_change() == newest).then(|| w.read_clipboard(mime)).flatten())
 }
+fn read_dragged(host: usize, mime: &str) -> Option<Vec<u8>> {
+    crate::window::windows().lock().unwrap().get_mut(&host)?.wayland.as_mut()?.read_drag(mime)
+}
+/// The items for what a program offers. What each is comes when it is wanted, but for files
+/// and links, which are read to know how many there are.
+fn offered(types: &[String], later: impl Fn(String) -> Value, links: impl FnOnce() -> Option<Vec<u8>>) -> Vec<Id> {
+    let mut values: Vec<(String, Value)> = Vec::new();
+    for mime in types {
+        // One program offers the same text under several names.
+        let kind = kind_of(mime).unwrap_or_else(|| mime.clone());
+        if mime != "text/uri-list" && !values.iter().any(|v| v.0 == kind) {
+            let best = mimes(&kind).into_iter().find(|m| types.contains(m)).unwrap_or_else(|| mime.clone());
+            values.push((kind, later(best)));
+        }
+    }
+    let mut items = Vec::new();
+    if types.iter().any(|t| t == "text/uri-list") {
+        // Each file or link is an item of its own.
+        let links = links().map(|d| String::from_utf8_lossy(&d).into_owned()).unwrap_or_default();
+        for l in links.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let kind = if l.starts_with("file:") { FILE } else { LINK };
+            items.push(new_item(vec![(kind.to_owned(), Value::Data(l.as_bytes().to_vec()))]));
+        }
+    }
+    match items.first() {
+        Some(&first) => item(first, |x| x.values.extend(values)),
+        None if !values.is_empty() => items.push(new_item(values)),
+        None => {}
+    }
+    items
+}
+/// Puts what is dragged over a window on a board.
+pub(crate) fn load_drag(board: Id, host: usize) {
+    let types = crate::window::windows().lock().unwrap().get(&host).and_then(|w| w.wayland.as_ref()).map(|w| w.drag_types()).unwrap_or_default();
+    let items = offered(&types, |m| Value::Dragged(host, m), || read_dragged(host, "text/uri-list"));
+    state(board, |b| {
+        b.items = items.into_iter().map(Held::new).collect();
+        b.count += 1;
+    });
+    own(board);
+}
+pub(crate) fn named_board(name: &str) -> Id {
+    board(name)
+}
+pub(crate) fn kinds_on(board: Id) -> Vec<String> {
+    items(board).into_iter().flat_map(kinds).collect()
+}
 /// Takes note of what other programs copied since.
 fn look(board: Id) {
     if !is_general(board) {
@@ -212,29 +270,7 @@ fn look(board: Id) {
         }
         *seen = newest;
     }
-    let mut values: Vec<(String, Value)> = Vec::new();
-    for mime in &types {
-        // One program offers the same text under several names.
-        let kind = kind_of(mime).map_or_else(|| mime.clone(), str::to_owned);
-        if mime != "text/uri-list" && !values.iter().any(|v| v.0 == kind) {
-            let best = mimes(&kind).into_iter().find(|m| types.contains(m)).unwrap_or_else(|| mime.clone());
-            values.push((kind, Value::Desktop(best)));
-        }
-    }
-    let mut items = Vec::new();
-    if types.iter().any(|t| t == "text/uri-list") {
-        // Each file or link is an item of its own.
-        let links = read_desktop("text/uri-list").map(|d| String::from_utf8_lossy(&d).into_owned()).unwrap_or_default();
-        for l in links.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-            let kind = if l.starts_with("file:") { FILE } else { LINK };
-            items.push(new_item(vec![(kind.to_owned(), Value::Data(l.as_bytes().to_vec()))]));
-        }
-    }
-    match items.first() {
-        Some(&first) => item(first, |x| x.values.extend(values)),
-        None if !values.is_empty() => items.push(new_item(values)),
-        None => {}
-    }
+    let items = offered(&types, Value::Desktop, || read_desktop("text/uri-list"));
     state(board, |b| {
         b.items = items.into_iter().map(Held::new).collect();
         b.count += 1;
@@ -255,11 +291,9 @@ fn offer(board: Id) {
     use obuntu_abi_darwin::sync::{dispatch_after_f, dispatch_get_main_queue, dispatch_time};
     dispatch_after_f(dispatch_time(0, 1_000_000), dispatch_get_main_queue(), board, now);
 }
-fn give(board: Id) {
-    let items = state(board, |b| {
-        b.waits = false;
-        b.items.iter().map(Held::get).collect::<Vec<_>>()
-    });
+/// All that is on a board, by what the desktop calls it.
+pub(crate) fn contents(board: Id) -> Vec<(String, Vec<u8>)> {
+    let items = state(board, |b| b.items.iter().map(Held::get).collect::<Vec<_>>());
     let mut all: Vec<(String, Vec<u8>)> = Vec::new();
     let mut links = String::new();
     for i in items {
@@ -290,6 +324,11 @@ fn give(board: Id) {
     if !links.is_empty() {
         all.push(("text/uri-list".into(), links.into_bytes()));
     }
+    all
+}
+fn give(board: Id) {
+    state(board, |b| b.waits = false);
+    let all = contents(board);
     if all.is_empty() {
         return;
     }
@@ -584,14 +623,8 @@ extern "C-unwind" fn pb_can_read_types(this: Id, _: Sel, types: Id) -> bool {
     let have: Vec<String> = items(this).into_iter().flat_map(kinds).collect();
     // A type is asked for by itself or by what it is a kind of.
     let is = |h: &str, w: &str| {
-        h == w
-            || match w {
-                "public.image" => matches!(h, "public.png" | "public.tiff" | "public.jpeg" | "com.compuserve.gif" | "public.svg-image"),
-                "public.text" | "public.plain-text" => matches!(h, TEXT | "public.html" | "public.rtf"),
-                "public.url" => h == FILE,
-                "public.data" | "public.content" | "public.item" => true,
-                _ => false,
-            }
+        // What an app made up is data of some kind.
+        uttypes::conforms(h, w) || matches!(w, "public.data" | "public.content" | "public.item")
     };
     list(types).into_iter().filter_map(string).any(|w| have.iter().any(|h| is(h, &w)))
 }

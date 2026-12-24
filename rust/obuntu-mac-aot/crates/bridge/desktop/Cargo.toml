@@ -1,0 +1,20 @@
+[package]
+name = "obuntu-bridge-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Notifications and now playing (UserNotifications, NSUserNotification, MediaPlayer) on the desktop's own services"
+
+[dependencies]
+obuntu-abi-darwin = { path = "../../abi/darwin" }
+obuntu-abi-objc = { path = "../../abi/objc" }
+obuntu-abi-foundation = { path = "../../abi/foundation" }
+obuntu-bridge-appkit = { path = "../appkit" }
+obuntu-bridge-cg = { path = "../cg" }
+
+[features]
+# A bus of their own for the tests of other crates.
+testing = []
+
+[lints]
+workspace = true

@@ -21,7 +21,7 @@ fn ns_class_color(sel: &str) -> Option<[f32; 4]> {
 }
 
 fn ns_color_rgba(c: usize) -> Option<[f32; 4]> {
-    obuntu_bridge_appkit::state::store().lock().ok()?.colors.get(&c).copied()
+    obuntu_bridge_appkit::color::rgba(c)
 }
 
 /// RGBA of a paint in the current appearance.

@@ -11,7 +11,58 @@ pub struct ObjcProtocol {
     pub isa: *const ObjcClass,
     pub name: String,
     pub adopted: RwLock<Vec<usize>>,
-    pub methods: RwLock<HashMap<usize, String>>,
+    pub methods: RwLock<Vec<ProtocolMethod>>,
+    pub properties: RwLock<Vec<ProtocolProperty>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ProtocolMethod {
+    pub sel: usize,
+    pub types: String,
+    /// The types with classes and blocks named, as a compiler writes them.
+    pub full_types: Option<String>,
+    pub required: bool,
+    pub instance: bool,
+}
+pub struct ProtocolProperty {
+    pub property: Box<crate::ivar::ObjcProperty>,
+    pub required: bool,
+    pub instance: bool,
+}
+
+impl ObjcProtocol {
+    fn new(name: String) -> ObjcProtocol {
+        ObjcProtocol { isa: protocol_class(), name, adopted: RwLock::default(), methods: RwLock::default(), properties: RwLock::default() }
+    }
+    /// Adds a method, unless it is there; each image that knows a protocol has a list of them.
+    pub fn add_method(&self, m: ProtocolMethod) {
+        let mut all = self.methods.write().unwrap_or_else(|e| e.into_inner());
+        match all.iter_mut().find(|o| o.sel == m.sel && o.required == m.required && o.instance == m.instance) {
+            Some(o) if o.full_types.is_none() => *o = m,
+            Some(_) => {}
+            None => all.push(m),
+        }
+    }
+    pub fn add_property(&self, p: ProtocolProperty) {
+        let mut all = self.properties.write().unwrap_or_else(|e| e.into_inner());
+        if !all.iter().any(|o| o.property.name == p.property.name && o.required == p.required && o.instance == p.instance) {
+            all.push(p);
+        }
+    }
+}
+/// The class that protocols are objects of.
+fn protocol_class() -> *const ObjcClass {
+    static CLASS: OnceLock<usize> = OnceLock::new();
+    *CLASS.get_or_init(|| {
+        use crate::runtime::{objc_allocateClassPair, objc_getClass, objc_registerClassPair};
+        let known = objc_getClass(c"Protocol".as_ptr());
+        if !known.is_null() {
+            return known as usize;
+        }
+        let c = objc_allocateClassPair(objc_getClass(c"NSObject".as_ptr()), c"Protocol".as_ptr(), 0);
+        objc_registerClassPair(c);
+        c as usize
+    }) as *const ObjcClass
 }
 
 unsafe impl Send for ObjcProtocol {}
@@ -30,12 +81,7 @@ pub fn register_named_protocol(name: &str) -> *const ObjcProtocol {
             return ptr as *const ObjcProtocol;
         }
     }
-    let proto = Box::into_raw(Box::new(ObjcProtocol {
-        isa: std::ptr::null(),
-        name: name.to_owned(),
-        adopted: RwLock::new(Vec::new()),
-        methods: RwLock::new(HashMap::new()),
-    }));
+    let proto = Box::into_raw(Box::new(ObjcProtocol::new(name.to_owned())));
     let mut reg = proto_registry().write().unwrap();
     let ptr = *reg.entry(name.to_owned()).or_insert(proto as usize);
     if ptr != proto as usize {
@@ -66,12 +112,7 @@ pub extern "C" fn objc_allocateProtocol(name: *const c_char) -> *mut ObjcProtoco
     } else {
         unsafe { CStr::from_ptr(name).to_string_lossy().into_owned() }
     };
-    Box::into_raw(Box::new(ObjcProtocol {
-        isa: std::ptr::null(),
-        name: pname,
-        adopted: RwLock::new(Vec::new()),
-        methods: RwLock::new(HashMap::new()),
-    }))
+    Box::into_raw(Box::new(ObjcProtocol::new(pname)))
 }
 
 pub extern "C" fn objc_registerProtocol(proto: *mut ObjcProtocol) {

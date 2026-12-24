@@ -135,10 +135,7 @@ extern "C" fn str_is_absolute_path(obj: *const c_void, _sel: *const c_char) -> b
 /// `getCString:maxLength:encoding:` (UTF-8 and ASCII; NUL-terminated, fails when too long).
 extern "C" fn str_get_cstring(obj: *const c_void, _sel: *const c_char, buf: *mut u8, max: usize, enc: usize) -> bool {
     let t = text(obj);
-    if buf.is_null() || (enc == 1 && !t.is_ascii()) {
-        return false;
-    }
-    let bytes = t.as_bytes();
+    let Some(bytes) = crate::encodings::encode(&t, enc, false).filter(|_| !buf.is_null()) else { return false };
     if bytes.len() + 1 > max {
         return false;
     }

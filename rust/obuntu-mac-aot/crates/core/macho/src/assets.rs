@@ -65,14 +65,14 @@ pub fn inspect_app_bundle(bundle_path: &Path) -> Result<BundleInspection> {
         .to_owned();
     let bundle_name = plist
         .get_str("CFBundleDisplayName")
-        .or_else(|| plist.get_str("CFBundleName"))
+        .filter(|n| !n.is_empty())
+        .or_else(|| plist.get_str("CFBundleName").filter(|n| !n.is_empty()))
         .or_else(|| bundle_path.file_stem().and_then(|s| s.to_str()))
         .unwrap_or("Unknown")
         .to_owned();
-    let executable_name = plist
-        .get_str("CFBundleExecutable")
-        .unwrap_or(&bundle_name)
-        .to_owned();
+    // Without a name for it (or with an empty one) the program is named like the app.
+    let file_name = bundle_path.file_stem().and_then(|s| s.to_str()).unwrap_or(&bundle_name);
+    let executable_name = plist.get_str("CFBundleExecutable").filter(|n| !n.is_empty()).unwrap_or(file_name).to_owned();
     let short_version = plist
         .get_str("CFBundleShortVersionString")
         .or_else(|| plist.get_str("CFBundleVersion"))

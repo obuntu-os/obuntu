@@ -4,7 +4,7 @@
 //! taken from (62); any other major version leaves the codec layer "unavailable".
 
 use super::dl::Lib;
-use std::ffi::{c_char, c_int, c_void, CString};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::OnceLock;
 
 crate::dl_api! {
@@ -524,6 +524,8 @@ pub struct StreamInfo {
     pub bit_rate: i64,
     pub frame_rate: Rational,
     pub bits_per_sample: u32,
+    /// Whether the file says that the track is to be used.
+    pub enabled: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -565,6 +567,9 @@ impl Demux {
             }
             let n = get_i32(ctx, 44) as usize;
             let arr = get_ptr(ctx, 48) as *const *mut c_void;
+            // Only this family of files can have tracks that are switched off; it marks the others.
+            let format = get_ptr(get_ptr(ctx, 8), 0) as *const c_char;
+            let marks = !format.is_null() && CStr::from_ptr(format).to_bytes().starts_with(b"mov");
             let mut streams = Vec::new();
             for i in 0..n {
                 let st = *arr.add(i);
@@ -589,6 +594,7 @@ impl Demux {
                     bit_rate: get_i64(par, 48),
                     frame_rate: Rational { num: get_i32(st, 88), den: get_i32(st, 92) },
                     bits_per_sample: get_i32(par, 60).max(get_i32(par, 56)).max(0) as u32,
+                    enabled: !marks || get_i32(st, 64) & 1 != 0,
                 });
             }
             let dur = get_i64(ctx, 104);

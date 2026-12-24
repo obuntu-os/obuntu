@@ -67,8 +67,16 @@ pub struct TypeLayout {
     pub extra_inhabitant_count: u32,
 }
 
+/// Default Swift `HeapMetadata::destroy` callback placed at `meta - 0x10` on host-allocated
+/// metadata so `libswiftCore.dylib`'s `_swift_release_dealloc` (`call *-0x10(%rax)`) runs
+/// host heap cleanup cleanly instead of jumping into allocator chunk headers.
+pub extern "C" fn host_heap_metadata_destroy(obj: *mut c_void) {
+    crate::heap::swift_deallocObject(obj as *mut crate::heap::SwiftHeapObject, 0, 7);
+}
+
 #[repr(C)]
 pub struct FullTypeMetadata {
+    pub destroy: extern "C" fn(*mut c_void),
     pub vwt: *const ValueWitnessTable,
     pub kind: usize,
     pub descriptor: *const c_void,
@@ -76,6 +84,16 @@ pub struct FullTypeMetadata {
     pub arg1: usize,
     pub arg2: usize,
     pub arg3: usize,
+    /// Padding at `+0x30..+0x50` with valid Swift `ClassMetadata` instance size (64) and
+    /// align mask (7) so any Swift code inspecting `+0x30`/`+0x34` on a `KIND_CLASS` metadata
+    /// never reads past the allocation into allocator metadata.
+    pub instance_size: u32,
+    pub instance_align_mask: u16,
+    pub _reserved: u16,
+    pub class_size: u32,
+    pub class_address_point: u32,
+    pub class_descriptor: *const c_void,
+    pub ivar_destroyer: *const c_void,
 }
 
 /// Compact nominal type descriptor (`*Mn`) for stdlib and overlay types.
@@ -909,17 +927,23 @@ fn descriptor_mangled_names() -> &'static Mutex<HashMap<usize, String>> {
 /// for it is whatever the runtime registered under that name, and protocols resolve by name.
 pub fn named_descriptor_for_symbol(symbol: &str) -> Option<usize> {
     let mangled = symbol.strip_prefix("_$s")?;
-    let (ty, is_proto) = if let Some(t) = mangled.strip_suffix("Mn") {
-        (t, false)
+    let (ty, kind, is_proto) = if let Some(t) = mangled.strip_suffix("Mn") {
+        let kind = t.as_bytes().last().copied()?;
+        if !matches!(kind, b'V' | b'O' | b'C') {
+            return None;
+        }
+        (t.to_owned(), kind, false)
     } else if let Some(t) = mangled.strip_suffix("Mp") {
-        (t, true)
+        if t.is_empty() {
+            return None;
+        }
+        // In Swift mangling, `Mp` replaces the protocol `P` suffix (`10Foundation15ContiguousBytesMp`
+        // names the protocol whose type mangling is `10Foundation15ContiguousBytesP`).
+        let ty = if t.ends_with('P') { t.to_owned() } else { format!("{t}P") };
+        (ty, b'P', true)
     } else {
         return None;
     };
-    let kind = ty.as_bytes().last().copied()?;
-    if !matches!(kind, b'V' | b'O' | b'C' | b'P') || (kind == b'P') != is_proto {
-        return None;
-    }
     if let Some(&d) = named_descriptors().lock().unwrap().get(symbol) {
         return Some(d);
     }
@@ -928,7 +952,7 @@ pub fn named_descriptor_for_symbol(symbol: &str) -> Option<usize> {
     let simple: &'static str = Box::leak(crate::type_names::simple_name(&node)?.into_boxed_str());
     let desc = if is_proto {
         let p = alloc_protocol_descriptor(simple, 0);
-        register_known_protocol(ty, p);
+        register_known_protocol(Box::leak(ty.clone().into_boxed_str()), p);
         p as usize
     } else {
         let flags = match kind {
@@ -938,7 +962,7 @@ pub fn named_descriptor_for_symbol(symbol: &str) -> Option<usize> {
         };
         alloc_nominal_descriptor(flags, simple) as usize
     };
-    descriptor_mangled_names().lock().unwrap().insert(desc, ty.to_owned());
+    descriptor_mangled_names().lock().unwrap().insert(desc, ty);
     named_descriptors().lock().unwrap().insert(symbol.to_owned(), desc);
     Some(desc)
 }
@@ -965,19 +989,136 @@ pub fn host_descriptor_name(desc: usize) -> Option<String> {
     Some(unsafe { std::ffi::CStr::from_ptr(name_ptr) }.to_string_lossy().into_owned())
 }
 
+pub(crate) extern "C" fn host_descriptor_metadata_accessor(desc: usize, _request: usize) -> MetadataResponse {
+    if let Some(&meta) = meta_reg().lock().unwrap().desc_to_meta.get(&desc) {
+        return MetadataResponse {
+            value: meta as *const c_void,
+            state: 0,
+        };
+    }
+    if let Some(mangled) = named_descriptor_type(desc) {
+        if let Some(meta) = lookup_known_mangled_type(&mangled) {
+            meta_reg().lock().unwrap().desc_to_meta.insert(desc, meta as usize);
+            return MetadataResponse { value: meta, state: 0 };
+        }
+        let kind_bits = unsafe { *(desc as *const u32) } & 0x1f;
+        let kind = match kind_bits {
+            0x10 => KIND_CLASS,
+            0x12 => KIND_ENUM,
+            _ => KIND_STRUCT,
+        };
+        let (meta, _) = intern_mangled_type(&mangled, kind, 8, 8, desc as *const c_void);
+        return MetadataResponse { value: meta, state: 0 };
+    }
+    MetadataResponse {
+        value: std::ptr::null(),
+        state: 0,
+    }
+}
+
+struct NominalDescArena {
+    base: *mut u8,
+    used: usize,
+    cap: usize,
+}
+unsafe impl Send for NominalDescArena {}
+
+impl NominalDescArena {
+    fn alloc_slab(size: usize) -> Self {
+        unsafe extern "C" {
+            fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut c_void;
+        }
+        const PROT_RWX: i32 = 1 | 2 | 4;
+        const MAP_PRIVATE_ANON: i32 = 0x02 | 0x20;
+        let ptr = unsafe { mmap(std::ptr::null_mut(), size, PROT_RWX, MAP_PRIVATE_ANON, -1, 0) };
+        if ptr.is_null() || ptr as isize == -1 {
+            panic!("failed to mmap NominalDescArena");
+        }
+        // Reserve offset 0..24 for a shared `ModuleContextDescriptor` ("Swift") so every
+        // `NominalTypeDescriptor` in this slab has a valid non-null Darwin `Parent` pointer.
+        let base = ptr as *mut u8;
+        unsafe {
+            *(base as *mut u32) = 0x40; // ContextDescriptorKind::Module (0) | IsUnique (0x40)
+            *(base.add(4) as *mut i32) = 0;
+            *(base.add(8) as *mut i32) = 4; // name at base + 12
+            std::ptr::copy_nonoverlapping(b"Swift\0".as_ptr(), base.add(12), 6);
+        }
+        Self { base, used: 24, cap: size }
+    }
+
+    fn alloc(&mut self, len: usize) -> (*mut u8, *mut u8) {
+        let aligned = (self.used + 7) & !7;
+        if aligned + len > self.cap {
+            *self = Self::alloc_slab((len + 65536).max(512 * 1024));
+        }
+        let start = (self.used + 7) & !7;
+        self.used = start + len;
+        (unsafe { self.base.add(start) }, self.base)
+    }
+}
+
+fn nominal_desc_arena() -> &'static Mutex<NominalDescArena> {
+    static ARENA: OnceLock<Mutex<NominalDescArena>> = OnceLock::new();
+    ARENA.get_or_init(|| Mutex::new(NominalDescArena::alloc_slab(512 * 1024)))
+}
+
 pub fn alloc_nominal_descriptor(kind_flags: u32, name: &'static str) -> *const NominalTypeDescriptor {
-    let cstr = std::ffi::CString::new(name).unwrap_or_else(|_| std::ffi::CString::new("").unwrap());
-    let name_ptr = cstr.into_raw() as *const c_char;
-    Box::into_raw(Box::new(NominalTypeDescriptor {
-        flags: kind_flags,
-        parent: 0,
-        name_offset: 0,
-        access_fn_offset: 0,
-        fields_offset: 0,
-        num_fields: 0,
-        field_offset_vector_offset: 0,
-        name_ptr,
-    }))
+    // Layout inside RWX arena (all within +/-128 bytes so 32-bit relative offsets are exact):
+    //   +0..+40  : NominalTypeDescriptor (40 bytes)
+    //   +40..+64 : machine-code metadata accessor trampoline (calls host_descriptor_metadata_accessor)
+    //   +64..    : NUL-terminated UTF-8 name bytes
+    const DESC_SZ: usize = std::mem::size_of::<NominalTypeDescriptor>();
+    const TRAMP_OFF: usize = (DESC_SZ + 7) & !7; // 40
+    const NAME_OFF: usize = TRAMP_OFF + 24;      // 64
+    let name_bytes = name.as_bytes();
+    let total = NAME_OFF + name_bytes.len() + 1;
+
+    let (base, slab_mod) = nominal_desc_arena().lock().unwrap().alloc(total);
+    let parent_rel = (slab_mod as isize - (base as isize + 4)) as i32;
+    let name_dst = unsafe { base.add(NAME_OFF) };
+    unsafe {
+        std::ptr::copy_nonoverlapping(name_bytes.as_ptr(), name_dst, name_bytes.len());
+        *name_dst.add(name_bytes.len()) = 0;
+    }
+
+    let target = host_descriptor_metadata_accessor as *const () as usize as u64;
+    let tramp = unsafe { base.add(TRAMP_OFF) };
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        // movq %rdi, %rsi            (3 bytes: +0..+3)
+        // leaq -50(%rip), %rdi       (7 bytes: +3..+10; next RIP is base+50, 50-50 = base+0)
+        // movabs $target, %rax       (10 bytes: +10..+20)
+        // jmp *%rax                  (2 bytes: +20..+22)
+        let disp: i32 = -((TRAMP_OFF + 10) as i32);
+        let mut code = [0u8; 22];
+        code[0..3].copy_from_slice(&[0x48, 0x89, 0xfe]);
+        code[3..6].copy_from_slice(&[0x48, 0x8d, 0x3d]);
+        code[6..10].copy_from_slice(&disp.to_le_bytes());
+        code[10..12].copy_from_slice(&[0x48, 0xb8]);
+        code[12..20].copy_from_slice(&target.to_le_bytes());
+        code[20..22].copy_from_slice(&[0xff, 0xe0]);
+        std::ptr::copy_nonoverlapping(code.as_ptr(), tramp, code.len());
+    }
+
+    let desc_ptr = base as *mut NominalTypeDescriptor;
+    let name_rel = (NAME_OFF as i32) - 8;       // relative to &self.name_offset (+8)
+    let access_rel = (TRAMP_OFF as i32) - 12;   // relative to &self.access_fn_offset (+12)
+    unsafe {
+        std::ptr::write(
+            desc_ptr,
+            NominalTypeDescriptor {
+                flags: kind_flags,
+                parent: parent_rel,
+                name_offset: name_rel,
+                access_fn_offset: access_rel,
+                fields_offset: 0,
+                num_fields: 0,
+                field_offset_vector_offset: 0,
+                name_ptr: name_dst as *const c_char,
+            },
+        );
+    }
+    desc_ptr as *const NominalTypeDescriptor
 }
 
 /// Requirement kinds (`ProtocolRequirementFlags`).
@@ -1008,18 +1149,42 @@ fn runtime_protocols() -> &'static Mutex<HashMap<usize, RuntimeProtocol>> {
 }
 
 /// Defines a resilient protocol with `reqs` = `(flags, default implementation or 0)` in
-/// witness-table order. Returns the descriptor and each requirement descriptor's address
-/// (the `Tq`/`Tl`/`Tn` symbols conformances and callers refer to); the base descriptor
-/// (`TL`) is the address of the first requirement.
+/// witness-table order. Allocates the 24-byte `ProtocolDescriptor` and its trailing
+/// `ProtocolRequirement[reqs.len()]` contiguously in `arena` so both this runtime and
+/// Apple's `libswiftCore.dylib` see every requirement descriptor in-bounds of the protocol.
 pub fn alloc_protocol_with_requirements(
     name: &'static str,
     reqs: &[(u32, usize)],
     assoc_names: &[&str],
 ) -> (*const ProtocolDescriptor, Vec<usize>) {
-    let proto = alloc_protocol_descriptor(name, reqs.len() as u32);
-    let table: &'static mut [[u32; 2]] = Box::leak(reqs.iter().map(|&(f, _)| [f, 0u32]).collect::<Vec<_>>().into_boxed_slice());
-    let base = table.as_ptr() as usize;
-    let addrs = (0..reqs.len()).map(|i| base + i * 8).collect();
+    let total = 24 + reqs.len() * 8;
+    let proto_addr = crate::arena::alloc(total, 8);
+    // ContextDescriptorKind::Protocol (3) | IsUnique (0x40) | IsSwift (1 << 16) | ClassConstraint::Any (1 << 17)
+    crate::rt::wr32(proto_addr, 0x0003_0043);
+    crate::arena::set_rel_indirect(proto_addr + 4, crate::gtype::module_descriptor("Swift"));
+    let name_cstr = crate::arena::cstr(name);
+    crate::arena::set_rel(proto_addr + 8, name_cstr);
+    crate::rt::wr32(proto_addr + 12, 0);
+    crate::rt::wr32(proto_addr + 16, reqs.len() as u32);
+    if !assoc_names.is_empty() {
+        let joined = assoc_names.join(" ");
+        let assoc_cstr = crate::arena::cstr(&joined);
+        crate::arena::set_rel(proto_addr + 20, assoc_cstr);
+    }
+    let base = (proto_addr + 24) as usize;
+    let mut addrs = Vec::with_capacity(reqs.len());
+    for (i, &(flags, default_impl)) in reqs.iter().enumerate() {
+        let req_addr = proto_addr + 24 + (i as u64) * 8;
+        crate::rt::wr32(req_addr, flags);
+        if default_impl != 0 {
+            let delta = default_impl as i64 - (req_addr + 4) as i64;
+            if let Ok(d) = i32::try_from(delta) {
+                crate::rt::wr32(req_addr + 4, d as u32);
+            }
+        }
+        addrs.push(req_addr as usize);
+    }
+    let proto = proto_addr as *const ProtocolDescriptor;
     runtime_protocols().lock().unwrap().insert(
         proto as usize,
         RuntimeProtocol {
@@ -1161,7 +1326,10 @@ pub fn accessor_arguments(num_key_args: usize, registers: [usize; 3]) -> Vec<usi
     }
 }
 
-fn apply_resilient_witnesses(conf: usize, wt: *mut usize, wt_words: usize, resilient_off: Option<usize>) {
+/// Applies resilient witnesses and default implementations to a newly allocated witness
+/// table, returning any `REQ_BASE_PROTOCOL` slots `(idx, req_addr, tagged_entry)` whose
+/// low bit is set so the caller can invoke their accessors after releasing runtime locks.
+fn apply_resilient_witnesses(conf: usize, wt: *mut usize, wt_words: usize, resilient_off: Option<usize>) -> Vec<(usize, usize, usize)> {
     let proto = resolve_rel_indirectable(conf);
     let reg = runtime_protocols().lock().unwrap();
     let compiled;
@@ -1172,7 +1340,7 @@ fn apply_resilient_witnesses(conf: usize, wt: *mut usize, wt_words: usize, resil
                 compiled = c;
                 &compiled
             }
-            None => return,
+            None => return Vec::new(),
         },
     };
     let mut filled = vec![false; rp.count];
@@ -1208,6 +1376,21 @@ fn apply_resilient_witnesses(conf: usize, wt: *mut usize, wt_words: usize, resil
             unsafe { *wt.add(1 + idx) = d };
         }
     }
+    let mut base_pending = Vec::new();
+    for idx in 0..rp.count {
+        if 1 + idx >= wt_words {
+            break;
+        }
+        let req = rp.requirements + idx * 8;
+        let kind = unsafe { *(req as *const u32) } & 0x0f;
+        if kind == REQ_BASE_PROTOCOL {
+            let entry = unsafe { *wt.add(1 + idx) };
+            if (entry & 1) == 1 && is_valid_user_ptr(entry & !1, 1) {
+                base_pending.push((idx, req, entry));
+            }
+        }
+    }
+    base_pending
 }
 
 /// Number of witness-table words a conformance to a runtime protocol needs.
@@ -1237,16 +1420,54 @@ pub fn alloc_type_metadata_with_vwt_args(
     vwt: *const ValueWitnessTable,
     kind: usize,
     descriptor: *const c_void,
-    args: [usize; 4],
+    mut args: [usize; 4],
 ) -> *const c_void {
+    // Mark generic host structs/enums with canonical-specialization flag `0x2` right after
+    // their generic key arguments (and field offsets) so Apple's `libswiftCore.dylib`
+    // `swift_checkMetadataState` returns `{ md, Complete }` without searching `InstantiationCache`.
+    if (kind == KIND_STRUCT || kind == KIND_ENUM)
+        && is_valid_user_ptr(descriptor as usize, 4)
+        && (unsafe { *(descriptor as *const u32) } & 0x80) != 0
+    {
+        let num_keys = unsafe { *((descriptor as *const u8).add(0x28) as *const u16) } as usize;
+        let extra_words = if kind == KIND_STRUCT {
+            let nf = unsafe { *((descriptor as *const u8).add(0x14) as *const u32) } as usize;
+            nf.div_ceil(2)
+        } else {
+            let has_payload_size = unsafe { *((descriptor as *const u8).add(0x14) as *const u32) } >= 0x0100_0000;
+            usize::from(has_payload_size)
+        };
+        let flag_slot = num_keys + extra_words;
+        if flag_slot < 4 && args[flag_slot] == 0 {
+            args[flag_slot] = 0x2;
+        }
+    }
+    // Darwin `TargetClassMetadata` puts `Superclass` at `+0x08` (`descriptor` field),
+    // Swift `Data` bits at `+0x20` (`arg2`, bit 1 = `isTypeMetadata`), and the
+    // `TargetClassDescriptor*` at `+0x40` (`class_descriptor`). Keeping `descriptor`
+    // null and setting bit 1 on `arg2` lets `libswiftCore.dylib` inspect host Swift
+    // classes safely without mistaking the descriptor pointer for a superclass metadata.
+    let (slot1_descriptor, arg2) = if kind == KIND_CLASS {
+        (std::ptr::null(), args[2] | 0x2)
+    } else {
+        (descriptor, args[2])
+    };
     let full = Box::into_raw(Box::new(FullTypeMetadata {
+        destroy: host_heap_metadata_destroy,
         vwt,
         kind,
-        descriptor,
+        descriptor: slot1_descriptor,
         arg0: args[0],
         arg1: args[1],
-        arg2: args[2],
+        arg2,
         arg3: args[3],
+        instance_size: 64,
+        instance_align_mask: 7,
+        _reserved: 0,
+        class_size: 0x50,
+        class_address_point: 0x10,
+        class_descriptor: descriptor,
+        ivar_destroyer: std::ptr::null(),
     }));
     // Swift metadata pointer points to `kind` (offset +8 inside FullTypeMetadata).
     unsafe { &(*full).kind as *const usize as *const c_void }
@@ -1413,7 +1634,7 @@ struct MetadataRegistry {
 
 static META_REG: OnceLock<Mutex<MetadataRegistry>> = OnceLock::new();
 
-fn alloc_type_metadata_args_xi(
+pub(crate) fn alloc_type_metadata_args_xi(
     kind: usize,
     size: usize,
     align: usize,
@@ -1422,14 +1643,32 @@ fn alloc_type_metadata_args_xi(
     args: [usize; 4],
 ) -> *const c_void {
     let vwt = make_pod_vwt_with_xi(size, align, xi);
+    // Darwin `TargetClassMetadata` puts `Superclass` at `+0x08` (`descriptor` field),
+    // Swift `Data` bits at `+0x20` (`arg2`, bit 1 = `isTypeMetadata`), and the
+    // `TargetClassDescriptor*` at `+0x40` (`class_descriptor`). Keeping `descriptor`
+    // null and setting bit 1 on `arg2` lets `libswiftCore.dylib` inspect host Swift
+    // classes safely without mistaking the descriptor pointer for a superclass metadata.
+    let (slot1_descriptor, arg2) = if kind == KIND_CLASS {
+        (std::ptr::null(), args[2] | 0x2)
+    } else {
+        (descriptor, args[2])
+    };
     let full = Box::into_raw(Box::new(FullTypeMetadata {
+        destroy: host_heap_metadata_destroy,
         vwt,
         kind,
-        descriptor,
+        descriptor: slot1_descriptor,
         arg0: args[0],
         arg1: args[1],
-        arg2: args[2],
+        arg2,
         arg3: args[3],
+        instance_size: 64,
+        instance_align_mask: 7,
+        _reserved: 0,
+        class_size: 0x50,
+        class_address_point: 0x10,
+        class_descriptor: descriptor,
+        ivar_destroyer: std::ptr::null(),
     }));
     unsafe { (&(*full).kind) as *const usize as *const c_void }
 }
@@ -1451,6 +1690,7 @@ fn meta_reg() -> &'static Mutex<MetadataRegistry> {
         mangled.insert("Sh".into(), alloc_type_metadata_args_xi(KIND_STRUCT, 8, 8, 0x7fff_ffff, std::ptr::null(), fb) as usize);
         mangled.insert("Sq".into(), alloc_type_metadata_args(KIND_OPTIONAL, 16, 8, std::ptr::null(), fb) as usize);
         let yp_full = Box::into_raw(Box::new(FullTypeMetadata {
+            destroy: host_heap_metadata_destroy,
             vwt: make_opaque_existential_vwt(32),
             kind: KIND_EXISTENTIAL,
             descriptor: std::ptr::null(),
@@ -1458,6 +1698,13 @@ fn meta_reg() -> &'static Mutex<MetadataRegistry> {
             arg1: 1,
             arg2: 0,
             arg3: 0,
+            instance_size: 32,
+            instance_align_mask: 7,
+            _reserved: 0,
+            class_size: 0x50,
+            class_address_point: 0x10,
+            class_descriptor: std::ptr::null(),
+            ivar_destroyer: std::ptr::null(),
         }));
         mangled.insert("yp".into(), unsafe { (&(*yp_full).kind) as *const usize as usize });
         mangled.insert("yt".into(), alloc_type_metadata_args(KIND_TUPLE, 0, 1, std::ptr::null(), fb) as usize);
@@ -1477,6 +1724,14 @@ fn meta_reg() -> &'static Mutex<MetadataRegistry> {
         mangled.insert("10Foundation4DataV".into(), alloc_type_metadata_args_xi(KIND_STRUCT, 16, 8, 0x7fff_ffff, std::ptr::null(), fb) as usize);
         mangled.insert("10Foundation4DateV".into(), alloc_type_metadata_args(KIND_STRUCT, 8, 8, std::ptr::null(), fb) as usize);
         mangled.insert("10Foundation4UUIDV".into(), alloc_type_metadata_args(KIND_STRUCT, 16, 8, std::ptr::null(), fb) as usize);
+        // Non-null raw/typed/opaque pointers wrap `Builtin.RawPointer` and carry extra inhabitants
+        // (null = `.none`), so `Optional<Unsafe*Pointer>` and `Optional<UnsafeContinuation>` are 8 bytes.
+        for ptr_key in ["Sv", "SV", "Sp", "SP", "SO", "s13OpaquePointerV"] {
+            mangled.insert(
+                ptr_key.into(),
+                alloc_type_metadata_args_xi(KIND_STRUCT, 8, 8, 0x7fff_ffff, std::ptr::null(), fb) as usize,
+            );
+        }
         // Values that hold references copy through witnesses that retain them.
         for (key, vwt) in [
             ("SS", crate::value_witness::string_vwt()),
@@ -1552,6 +1807,13 @@ pub fn lookup_known_mangled_type(name: &str) -> Option<*const c_void> {
         .map(|p| p as *const c_void)
 }
 
+pub fn meta_for_descriptor(desc: usize) -> Option<usize> {
+    if desc == 0 {
+        return None;
+    }
+    meta_reg().lock().unwrap().desc_to_meta.get(&desc).copied()
+}
+
 pub fn register_mangled_type(name: &str, meta: *const c_void) {
     let desc = swift_getTypeContextDescriptor(meta);
     let mut reg = meta_reg().lock().unwrap();
@@ -1601,6 +1863,14 @@ pub fn intern_mangled_type(
     (meta, vwt)
 }
 
+pub(crate) fn register_nominal_metadata(mangled: &str, descriptor: *const c_void, meta: *const c_void) {
+    let mut reg = meta_reg().lock().unwrap();
+    reg.mangled.insert(mangled.to_owned(), meta as usize);
+    if !descriptor.is_null() {
+        reg.desc_to_meta.insert(descriptor as usize, meta as usize);
+    }
+}
+
 pub fn register_protocol_conformance(
     type_meta: *const c_void,
     proto: *const c_void,
@@ -1645,8 +1915,41 @@ pub extern "C" fn swift_conformsToProtocol(
         meta_reg().lock().unwrap().witnesses.insert(key, wt);
         return wt as *const c_void;
     }
-    // Collect descriptor chain (type itself + Swift class superclasses) to match conformances.
+    // `any Error` self-conforms to `Swift.Error`.
+    if is_error_existential(type_meta) && lookup_known_protocol("s5ErrorP") == Some(proto as usize) {
+        let wt = crate::protocols::error_existential_witness_table();
+        if wt != 0 {
+            meta_reg().lock().unwrap().witnesses.insert(key, wt);
+            return wt as *const c_void;
+        }
+    }
+    let ext_c2p = crate::stdlib::external_stdlib().conforms_to_protocol2;
+    if ext_c2p != 0
+        && !is_known_objc_class(type_meta as usize)
+        && !runtime_protocols().lock().unwrap().contains_key(&(proto as usize))
+    {
+        #[cfg(target_arch = "x86_64")]
+        {
+            thread_local! {
+                static IN_EXT_C2P: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+            }
+            if !IN_EXT_C2P.with(|c| c.replace(true)) {
+                let f: extern "C" fn(*const c_void, *const c_void) -> *const c_void =
+                    unsafe { std::mem::transmute(ext_c2p as usize) };
+                let wt = f(type_meta, proto);
+                IN_EXT_C2P.with(|c| c.set(false));
+                if !wt.is_null() {
+                    meta_reg().lock().unwrap().witnesses.insert(key, wt as usize);
+                    return wt;
+                }
+            }
+        }
+    }
+    // Collect descriptor chain (type itself + Swift class superclasses) and ObjC class chain
+    // (pointers + names) to match both Swift nominal and Objective-C extension conformances.
     let mut type_descs = Vec::new();
+    let mut objc_class_ptrs = Vec::new();
+    let mut objc_class_names: Vec<String> = Vec::new();
     let mut cur_meta = type_meta;
     for _ in 0..16 {
         if !is_valid_user_ptr(cur_meta as usize, 8) {
@@ -1656,9 +1959,9 @@ pub extern "C" fn swift_conformsToProtocol(
         if is_valid_user_ptr(td, 4) && !type_descs.contains(&td) {
             type_descs.push(td);
         }
-        // Walk Swift class superclass at +0x08 when Swift class bit (+0x20 & 2) is set
+        // Walk Swift class superclass at +0x08 when Swift class bit (+0x20 & 3) is set
         let data_bits = unsafe { *((cur_meta as *const usize).add(4)) };
-        if (data_bits & 0x2) != 0 {
+        if (data_bits & 0x3) != 0 {
             let sup = unsafe { *((cur_meta as *const usize).add(1)) } as *const c_void;
             if sup.is_null() || sup == cur_meta {
                 break;
@@ -1668,7 +1971,44 @@ pub extern "C" fn swift_conformsToProtocol(
             break;
         }
     }
-    if type_descs.is_empty() {
+    let mut objc_cls = {
+        let unwrapped = swift_getObjCClassFromMetadata(type_meta);
+        if !unwrapped.is_null() {
+            unwrapped as *const obuntu_abi_objc::runtime::ObjcClass
+        } else if obuntu_abi_objc::runtime::is_known_objc_class(type_meta as usize) {
+            type_meta as *const obuntu_abi_objc::runtime::ObjcClass
+        } else {
+            std::ptr::null()
+        }
+    };
+    for _ in 0..32 {
+        if objc_cls.is_null() {
+            break;
+        }
+        let raw = objc_cls as usize;
+        let canon = obuntu_abi_objc::macho_init::canonical_objc_class(raw).unwrap_or(raw);
+        if !objc_class_ptrs.contains(&raw) {
+            objc_class_ptrs.push(raw);
+        }
+        if !objc_class_ptrs.contains(&canon) {
+            objc_class_ptrs.push(canon);
+        }
+        let cls_ref = canon as *const obuntu_abi_objc::runtime::ObjcClass;
+        if obuntu_abi_objc::runtime::is_known_objc_class(canon) {
+            let name = unsafe { &(*cls_ref).name };
+            if !name.is_empty() && !objc_class_names.iter().any(|n| n == name) {
+                objc_class_names.push(name.clone());
+            }
+            let sup = obuntu_abi_objc::runtime::class_getSuperclass(cls_ref);
+            if sup == cls_ref {
+                break;
+            }
+            objc_cls = sup;
+        } else {
+            break;
+        }
+    }
+    if type_descs.is_empty() && objc_class_ptrs.is_empty() && objc_class_names.is_empty() {
         return std::ptr::null();
     }
     {
@@ -1710,20 +2050,48 @@ pub extern "C" fn swift_conformsToProtocol(
             }
             let flags = unsafe { *((conf + 0x0c) as *const u32) };
             let ref_kind = (flags >> 3) & 0x7;
-            let conf_type_ref = match ref_kind {
-                0 => resolve_rel_direct(conf + 4),
+            let matches_type = match ref_kind {
+                0 => {
+                    let tref = resolve_rel_direct(conf + 4);
+                    type_descs.contains(&tref)
+                }
                 1 => {
                     let ind = resolve_rel_direct(conf + 4);
-                    if is_valid_user_ptr(ind, 8) {
-                        unsafe { *(ind as *const usize) }
+                    is_valid_user_ptr(ind, 8) && type_descs.contains(&unsafe { *(ind as *const usize) })
+                }
+                2 => {
+                    // DirectObjCClassName: relative pointer to NUL-terminated ObjC class name
+                    let name_ptr = resolve_rel_direct(conf + 4) as *const c_char;
+                    if is_valid_user_ptr(name_ptr as usize, 1) {
+                        let cname = unsafe { std::ffi::CStr::from_ptr(name_ptr) }.to_str().unwrap_or("");
+                        objc_class_names.iter().any(|n| n == cname)
                     } else {
-                        0
+                        false
                     }
                 }
-                _ => 0,
+                3 => {
+                    // IndirectObjCClass: relative pointer to GOT slot holding ObjC class pointer
+                    let ind = resolve_rel_direct(conf + 4);
+                    if is_valid_user_ptr(ind, 8) {
+                        let cls_ptr = unsafe { *(ind as *const usize) };
+                        let canon = obuntu_abi_objc::macho_init::canonical_objc_class(cls_ptr).unwrap_or(cls_ptr);
+                        objc_class_ptrs.contains(&cls_ptr) || objc_class_ptrs.contains(&canon)
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
             };
-            if type_descs.contains(&conf_type_ref) {
-                let wt = swift_getWitnessTable(conf as *const c_void, type_meta, std::ptr::null());
+            if matches_type {
+                let Some(cond_wts) = evaluate_conditional_requirements(conf, type_meta) else {
+                    continue;
+                };
+                let args_ptr = if cond_wts.is_empty() {
+                    std::ptr::null()
+                } else {
+                    cond_wts.as_ptr() as *const *const c_void
+                };
+                let wt = swift_getWitnessTable(conf as *const c_void, type_meta, args_ptr);
                 if !wt.is_null() {
                     meta_reg().lock().unwrap().witnesses.insert(key, wt as usize);
                     return wt;
@@ -1733,10 +2101,11 @@ pub extern "C" fn swift_conformsToProtocol(
     }
     if trace_types() {
         eprintln!(
-            "[types] {:?} does not conform to {:?} (type descriptors {:x?}, protocol {proto:?}, layout known {known_layout}, {scanned} sections)",
-            crate::type_names::descriptor_name(type_descs[0]),
+            "[types] {:?} does not conform to {:?} (type descriptors {:x?}, objc classes {:?}, protocol {proto:?}, layout known {known_layout}, {scanned} sections)",
+            type_descs.first().map(|&d| crate::type_names::descriptor_name(d)),
             crate::type_names::descriptor_name(proto as usize),
-            type_descs
+            type_descs,
+            objc_class_names
         );
     }
     let mut reg = meta_reg().lock().unwrap();
@@ -1753,11 +2122,11 @@ pub extern "C" fn swift_getTypeContextDescriptor(meta: *const c_void) -> *const 
     if matches!(k, KIND_STRUCT | KIND_ENUM | KIND_OPTIONAL | KIND_FOREIGN_CLASS | KIND_OBJC_CLASS_WRAPPER) {
         return unsafe { *((meta as *const usize).add(1)) as *const c_void };
     }
-    // Real Darwin Swift `TargetClassMetadata` stores Swift data bits at +0x20 (bit 1 set)
+    // Real Darwin Swift `TargetClassMetadata` stores Swift data bits at +0x20 (bit 0 or 1 set)
     // and its `TargetClassDescriptor*` at +0x40; synthetic `FullTypeMetadata` stores it at +0x08.
     if k == KIND_CLASS || k >= 0x10000 {
         let data_bits = unsafe { *((meta as *const usize).add(4)) };
-        if (data_bits & 0x2) != 0 {
+        if (data_bits & 0x3) != 0 {
             let desc = unsafe { *((meta as *const usize).add(8)) };
             if desc >= 0x1000 {
                 return desc as *const c_void;
@@ -2178,6 +2547,66 @@ fn host_generic_metadata(args: *const *const c_void, description: *const c_void)
     Some(*t.cache.entry(key).or_insert(meta as usize) as *const c_void)
 }
 
+/// Tracks metadata pointers currently executing `completion_fn` / `install_superclass`
+/// so recursive calls on the same thread (or mutually recursive cycles across threads)
+/// proceed immediately while non-cyclic sibling threads wait until completion finishes.
+#[derive(Default)]
+struct MetaInitState {
+    owners: HashMap<usize, std::thread::ThreadId>,
+    waiting_on: HashMap<std::thread::ThreadId, std::thread::ThreadId>,
+}
+
+fn meta_init_sync() -> &'static (Mutex<MetaInitState>, std::sync::Condvar) {
+    static S: OnceLock<(Mutex<MetaInitState>, std::sync::Condvar)> = OnceLock::new();
+    S.get_or_init(|| (Mutex::new(MetaInitState::default()), std::sync::Condvar::new()))
+}
+
+fn wait_metadata_complete(meta: usize) {
+    let me = std::thread::current().id();
+    let (lock, cvar) = meta_init_sync();
+    let mut state = lock.lock().unwrap();
+    loop {
+        let Some(&owner) = state.owners.get(&meta) else {
+            break;
+        };
+        if owner == me {
+            break;
+        }
+        // Break cross-thread mutually-recursive metadata cycles without deadlocking.
+        let mut cur = owner;
+        let mut cycle = false;
+        while let Some(&next) = state.waiting_on.get(&cur) {
+            if next == me {
+                cycle = true;
+                break;
+            }
+            cur = next;
+        }
+        if cycle {
+            break;
+        }
+        state.waiting_on.insert(me, owner);
+        state = cvar.wait(state).unwrap();
+        state.waiting_on.remove(&me);
+    }
+}
+
+struct MetadataCompleteGuard(usize);
+impl MetadataCompleteGuard {
+    fn begin(meta: usize) -> Self {
+        let (lock, _) = meta_init_sync();
+        lock.lock().unwrap().owners.insert(meta, std::thread::current().id());
+        Self(meta)
+    }
+}
+impl Drop for MetadataCompleteGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = meta_init_sync();
+        lock.lock().unwrap().owners.remove(&self.0);
+        cvar.notify_all();
+    }
+}
+
 pub extern "C" fn swift_getGenericMetadata(
     _request: usize,
     args: *const *const c_void,
@@ -2195,7 +2624,9 @@ pub extern "C" fn swift_getGenericMetadata(
     }
     let key_args: Vec<usize> = (0..info.num_key_args as usize).map(|i| unsafe { *args.add(i) as usize }).collect();
     let key = (description as usize, key_args);
-    if let Some(&cached) = meta_reg().lock().unwrap().generics.get(&key) {
+    let cached = meta_reg().lock().unwrap().generics.get(&key).copied();
+    if let Some(cached) = cached {
+        wait_metadata_complete(cached);
         return MetadataResponse { value: cached as *const c_void, state: 0 };
     }
 
@@ -2216,23 +2647,32 @@ pub extern "C" fn swift_getGenericMetadata(
         }
     });
 
-    // Cached before completion, so recursive generic types find themselves.
+    // Mark in-progress BEFORE publishing into the cache so same-thread recursion finds `meta`
+    // while other threads wait until completion finishes.
+    let _complete_guard = MetadataCompleteGuard::begin(meta);
     let entry = *meta_reg().lock().unwrap().generics.entry(key.clone()).or_insert(meta);
     if entry != meta {
+        drop(_complete_guard);
+        wait_metadata_complete(entry);
         return MetadataResponse { value: entry as *const c_void, state: 0 };
     }
 
     // The completion function resolves the field types and lays the type out.
+    let mut ok = true;
     if info.completion_fn != 0 {
         let mut context = [0usize; 4];
         let ran = invoke_generic_callback(info.completion_fn, meta, context.as_mut_ptr() as usize, info.pattern as usize);
         if ran.is_none() {
             report_type_error("generic type could not be completed", &describe_descriptor(description));
-            meta_reg().lock().unwrap().generics.remove(&key);
-            return MetadataResponse { value: std::ptr::null(), state: 0 };
+            ok = false;
         }
     } else if info.ctx_kind == 16 {
         crate::generic_class::install_superclass(meta);
+    }
+
+    if !ok {
+        meta_reg().lock().unwrap().generics.remove(&key);
+        return MetadataResponse { value: std::ptr::null(), state: 0 };
     }
     MetadataResponse { value: meta as *const c_void, state: 0 }
 }
@@ -2395,7 +2835,7 @@ pub extern "C" fn swift_allocateGenericValueMetadata(
 
 /// Length of a Swift mangled type name (null-terminated; symbolic reference escapes carry
 /// payloads that may contain zero bytes).
-fn symbolic_mangled_name_len(ptr: *const u8) -> usize {
+pub(crate) fn symbolic_mangled_name_len(ptr: *const u8) -> usize {
     if !is_valid_user_ptr(ptr as usize, 1) {
         return 0;
     }
@@ -2413,7 +2853,7 @@ pub(crate) fn generic_args_ptr_for_metadata(meta: *const c_void) -> *const *cons
     }
     // A class keeps them after the members it inherits.
     let data_bits = unsafe { *((meta as *const usize).add(4)) };
-    if (data_bits & 0x2) != 0 {
+    if (data_bits & 0x3) != 0 {
         let desc = swift_getTypeContextDescriptor(meta) as usize;
         return (meta as usize + crate::generic_class::immediate_members_offset(desc)) as *const *const c_void;
     }
@@ -2469,6 +2909,99 @@ pub fn missing_import(at: usize) -> String {
     IMPORT_NAME.get().and_then(|f| f(slot)).map(|n| format!(" ({n})")).unwrap_or_default()
 }
 
+/// Evaluates a conformance descriptor's conditional generic requirements against `type_meta`.
+/// Returns `None` if a requirement is definitely unsatisfied, or `Some(cond_wts)` with the
+/// key-argument witness tables to pass to `swift_getWitnessTable` (in order).
+fn evaluate_conditional_requirements(conf: usize, type_meta: *const c_void) -> Option<Vec<usize>> {
+    if !is_valid_user_ptr(conf, 4) {
+        return Some(Vec::new());
+    }
+    let flags = unsafe { *((conf + 0x0c) as *const u32) };
+    let num_cond_reqs = ((flags >> 8) & 0xff) as usize;
+    if num_cond_reqs == 0 {
+        return Some(Vec::new());
+    }
+    let has_retroactive = (flags & 0x0000_0040) != 0;
+    let cond_reqs_off = 0x10 + if has_retroactive { 4 } else { 0 };
+    let type_desc = swift_getTypeContextDescriptor(type_meta);
+    let gargs = generic_args_ptr_for_metadata(type_meta);
+    let mut cond_wts = Vec::new();
+    for i in 0..num_cond_reqs {
+        let rec = conf + cond_reqs_off + i * 12;
+        let req_flags = unsafe { *(rec as *const u32) };
+        let kind = req_flags & 0x1f;
+        let has_key_arg = (req_flags & 0x80) != 0;
+        let param_ptr = resolve_rel_direct(rec + 4) as *const u8;
+        let param_ty = if is_valid_user_ptr(param_ptr as usize, 1) {
+            let len = symbolic_mangled_name_len(param_ptr);
+            if len > 0 {
+                let bytes = unsafe { std::slice::from_raw_parts(param_ptr, len) };
+                if bytes == b"x" && is_valid_user_ptr(gargs as usize, 8) {
+                    unsafe { *gargs }
+                } else if bytes == b"q_" && is_valid_user_ptr(gargs as usize, 8) {
+                    unsafe { *gargs.add(1) }
+                } else if bytes == b"q0_" && is_valid_user_ptr(gargs as usize, 8) {
+                    unsafe { *gargs.add(2) }
+                } else {
+                    crate::demangle::resolve_mangled_type(param_ptr, len, type_desc, gargs)
+                }
+            } else {
+                std::ptr::null()
+            }
+        } else {
+            std::ptr::null()
+        };
+        match kind {
+            0 => {
+                // Protocol requirement: `param_ty: req_proto`
+                let raw = unsafe { std::ptr::read_unaligned((rec + 8) as *const i32) };
+                let req_proto = if (raw & 2) != 0 {
+                    0
+                } else {
+                    let target = (rec + 8).wrapping_add_signed((raw & !3) as isize);
+                    if (raw & 1) == 0 {
+                        target
+                    } else if is_valid_user_ptr(target, 8) {
+                        unsafe { *(target as *const usize) }
+                    } else {
+                        0
+                    }
+                };
+                if is_valid_user_ptr(param_ty as usize, 8) && is_valid_user_ptr(req_proto, 4) {
+                    let wt = swift_conformsToProtocol(param_ty, req_proto as *const c_void) as usize;
+                    if wt == 0 {
+                        return None;
+                    }
+                    if has_key_arg {
+                        cond_wts.push(wt);
+                    }
+                } else if has_key_arg {
+                    return None;
+                }
+            }
+            1 => {
+                // SameType requirement: `param_ty == rhs_ty`
+                let rhs_ptr = resolve_rel_direct(rec + 8) as *const u8;
+                if is_valid_user_ptr(param_ty as usize, 8) && is_valid_user_ptr(rhs_ptr as usize, 1) {
+                    let len = symbolic_mangled_name_len(rhs_ptr);
+                    if len > 0 {
+                        let rhs_ty = crate::demangle::resolve_mangled_type(rhs_ptr, len, type_desc, gargs);
+                        if is_valid_user_ptr(rhs_ty as usize, 8) && rhs_ty != param_ty {
+                            return None;
+                        }
+                    }
+                }
+            }
+            _ => {
+                if has_key_arg {
+                    cond_wts.push(0);
+                }
+            }
+        }
+    }
+    Some(cond_wts)
+}
+
 pub extern "C" fn swift_getWitnessTable(
     conformance: *const c_void,
     type_meta: *const c_void,
@@ -2497,8 +3030,8 @@ pub extern "C" fn swift_getWitnessTable(
         let has_pattern = is_valid_user_ptr(pat_addr, 8);
         let proto = resolve_rel_indirectable(conf);
         let layout_known = runtime_protocols().lock().unwrap().contains_key(&proto) || compiled_protocol(proto).is_some();
-        if has_pattern || (has_resilient_witnesses && layout_known) {
-            if !has_generic_wt && !has_resilient_witnesses {
+        if has_pattern || layout_known {
+            if has_pattern && !has_generic_wt && !has_resilient_witnesses {
                 // Non-generic conformance: `WitnessTablePattern` is the complete static witness table.
                 let mut reg = meta_reg().lock().unwrap();
                 let ptr = *reg.witness_tables.entry(key).or_insert(pat_addr);
@@ -2510,14 +3043,24 @@ pub extern "C" fn swift_getWitnessTable(
             if has_retroactive {
                 off += 4;
             }
+            let cond_reqs_off = off;
+            let mut num_cond_key_args = 0usize;
+            for i in 0..num_cond_reqs {
+                let req_flags = unsafe { *((conf + cond_reqs_off + i * 12) as *const u32) };
+                if (req_flags & 0x80) != 0 {
+                    num_cond_key_args += 1;
+                }
+            }
             off += num_cond_reqs * 12;
+            let num_cond_pack_shapes = ((flags >> 24) & 0xff) as usize;
+            off += num_cond_pack_shapes * 8;
             let resilient_off = has_resilient_witnesses.then_some(off);
             if has_resilient_witnesses {
                 let num_resilient = (unsafe { *((conf + off) as *const u32) } as usize).min(256);
                 off += 4 + num_resilient * 8;
             }
 
-            let (wt_size_words, priv_words, instantiator) = if has_generic_wt {
+            let (wt_size_words, mut priv_words, instantiator) = if has_generic_wt {
                 let sz = (unsafe { *((conf + off) as *const u16) } as usize).clamp(1, 256);
                 let priv_and_req = unsafe { *((conf + off + 2) as *const u16) };
                 let priv_w = ((priv_and_req >> 1) as usize).min(64);
@@ -2526,6 +3069,7 @@ pub extern "C" fn swift_getWitnessTable(
             } else {
                 (16usize, 0usize, 0usize)
             };
+            priv_words = priv_words.max(num_cond_key_args);
             // A conformance to a resilient protocol only carries the pattern's prefix; the
             // table must have a slot for every requirement.
             let full_words = runtime_protocol_wt_words(conf).map(|w| w.max(wt_size_words)).unwrap_or(wt_size_words);
@@ -2554,9 +3098,23 @@ pub extern "C" fn swift_getWitnessTable(
             } else {
                 buf[priv_words] = conf;
             }
+            // Populate conditional conformance witness-table arguments into negative private slots
+            // `wt[-1] = args[0], wt[-2] = args[1], ...` before resolving base protocol accessors
+            // (which read `wt[-1]` to derive base-protocol conditional conformances).
+            if num_cond_key_args > 0 {
+                if is_valid_user_ptr(instantiation_args as usize, 8) {
+                    for k in 0..num_cond_key_args {
+                        buf[priv_words - 1 - k] = unsafe { *(instantiation_args as *const usize).add(k) };
+                    }
+                } else if let Some(cond_wts) = evaluate_conditional_requirements(conf, type_meta) {
+                    for k in 0..num_cond_key_args.min(cond_wts.len()) {
+                        buf[priv_words - 1 - k] = cond_wts[k];
+                    }
+                }
+            }
             let raw = Box::into_raw(buf) as *mut usize;
             let wt_ptr = unsafe { raw.add(priv_words) as usize };
-            apply_resilient_witnesses(conf, wt_ptr as *mut usize, full_words, resilient_off);
+            let base_pending = apply_resilient_witnesses(conf, wt_ptr as *mut usize, full_words, resilient_off);
 
             {
                 let mut reg = meta_reg().lock().unwrap();
@@ -2565,6 +3123,18 @@ pub extern "C" fn swift_getWitnessTable(
                 }
                 reg.witness_tables.insert(key, wt_ptr);
                 reg.mutable_witness_tables.insert(wt_ptr);
+            }
+
+            for (idx, req, entry) in base_pending {
+                if let Some(base_wt) = resolve_associated_conformance(
+                    entry & !1,
+                    wt_ptr as *const c_void,
+                    type_meta,
+                    type_meta,
+                    req as *const c_void,
+                ) {
+                    unsafe { *(wt_ptr as *mut usize).add(1 + idx) = base_wt };
+                }
             }
 
             if instantiator != 0 {
@@ -2592,12 +3162,33 @@ pub extern "C" fn swift_getWitnessTable(
 }
 
 pub extern "C" fn swift_getAssociatedTypeWitness(
-    _request: usize,
+    request: usize,
     wtable: *const c_void,
     conforming_type: *const c_void,
     req_base: *const c_void,
     assoc_type: *const c_void,
 ) -> MetadataResponse {
+    let ext = crate::stdlib::external_stdlib().get_assoc_type;
+    if ext != 0
+        && is_valid_user_ptr(wtable as usize, 8)
+        && is_valid_user_ptr(req_base as usize, 4)
+        && (assoc_type as usize) >= (req_base as usize)
+    {
+        #[cfg(target_arch = "x86_64")]
+        {
+            let f: extern "C" fn(
+                usize,
+                *const c_void,
+                *const c_void,
+                *const c_void,
+                *const c_void,
+            ) -> MetadataResponse = unsafe { std::mem::transmute(ext as usize) };
+            let r = f(request, wtable, conforming_type, req_base, assoc_type);
+            if !r.value.is_null() {
+                return r;
+            }
+        }
+    }
     let key = (wtable as usize, conforming_type as usize, assoc_type as usize);
     if let Some(&cached) = meta_reg().lock().unwrap().assoc_types.get(&key) {
         return MetadataResponse {
@@ -2626,7 +3217,10 @@ pub extern "C" fn swift_getAssociatedTypeWitness(
                 }
             } else {
                 // Bit 0 set: tagged pointer to mangled associated type name (`"yt"`, `"x"`, `"q_"`, etc.).
-                let name_ptr = (entry & !1) as *const u8;
+                let mut name_ptr = (entry & !1) as *const u8;
+                if is_valid_user_ptr(name_ptr as usize, 1) && unsafe { *name_ptr } == 0xff {
+                    name_ptr = unsafe { name_ptr.add(1) };
+                }
                 let name_len = symbolic_mangled_name_len(name_ptr);
                 if name_len > 0 {
                     let bytes = unsafe { std::slice::from_raw_parts(name_ptr, name_len) };
@@ -2678,12 +3272,15 @@ pub extern "C" fn swift_getAssociatedTypeWitness(
 /// (possibly indirect) relative pointer, or a mangled conformance resolved by looking up
 /// the associated type's conformance to the requirement's protocol.
 fn resolve_associated_conformance(
-    name: usize,
+    mut name: usize,
     wtable: *const c_void,
     conforming_type: *const c_void,
     assoc_type: *const c_void,
     assoc_conformance: *const c_void,
 ) -> Option<usize> {
+    if unsafe { *(name as *const u8) } == 0xff {
+        name += 1;
+    }
     let tag = unsafe { *(name as *const u8) };
     if tag == 0x07 || tag == 0x08 {
         let rel = unsafe { std::ptr::read_unaligned((name + 1) as *const i32) } as isize;
@@ -2731,6 +3328,27 @@ pub extern "C" fn swift_getAssociatedConformanceWitness(
     req_base: *const c_void,
     assoc_conformance: *const c_void,
 ) -> *const c_void {
+    let ext = crate::stdlib::external_stdlib().get_assoc_conf;
+    if ext != 0
+        && is_valid_user_ptr(wtable as usize, 8)
+        && is_valid_user_ptr(req_base as usize, 4)
+        && (assoc_conformance as usize) >= (req_base as usize)
+    {
+        #[cfg(target_arch = "x86_64")]
+        {
+            let f: extern "C" fn(
+                *const c_void,
+                *const c_void,
+                *const c_void,
+                *const c_void,
+                *const c_void,
+            ) -> *const c_void = unsafe { std::mem::transmute(ext as usize) };
+            let r = f(wtable, conforming_type, assoc_type, req_base, assoc_conformance);
+            if !r.is_null() {
+                return r;
+            }
+        }
+    }
     let key = (wtable as usize, assoc_type as usize, assoc_conformance as usize);
     if let Some(&cached) = meta_reg().lock().unwrap().assoc_confs.get(&key) {
         return cached as *const c_void;
@@ -2797,7 +3415,17 @@ fn opaque_key_args(desc: usize, arguments: *const *const c_void) -> Vec<usize> {
     let n = if let Some(&(n, _)) = host_opaque_types().lock().unwrap().get(&desc) {
         n
     } else {
-        crate::type_names::generic_counts(desc).map(|c| c.2).unwrap_or(0)
+        let own = crate::type_names::generic_counts(desc).map(|c| c.2).unwrap_or(0);
+        // Swift 5.9+ opaque type descriptors append the opaque archetype itself (and its
+        // protocol conformances) to their own generic header; callers only supply the
+        // enclosing generic context's key arguments.
+        let parent = resolve_rel_direct(desc + 4);
+        let parent_n = if is_valid_user_ptr(parent, 4) && (unsafe { *(parent as *const u32) } & 0x1f) == 2 {
+            crate::type_names::generic_counts(parent).map(|c| c.2).unwrap_or(own)
+        } else {
+            own
+        };
+        own.min(parent_n)
     };
     if arguments.is_null() {
         return Vec::new();
@@ -2829,6 +3457,34 @@ pub fn opaque_type_metadata(desc: usize, args: &[usize], index: usize) -> Option
             None => desc + 8,
         };
         let name = resolve_rel_direct(names + index * 4) as *const u8;
+        if is_valid_user_ptr(name as usize, 1) {
+            let b0 = unsafe { *name };
+            let b1 = unsafe { *name.add(1) };
+            // Swift 5.9+ opaque conformance accessor: `0xff 0x09 <rel32 direct>` or `0xff 0x0a <rel32 indirect>`,
+            // `extern "C" fn(arguments: *const *const c_void) -> *const WitnessTable`.
+            if b0 == 0xff && (b1 == 0x09 || b1 == 0x0a) {
+                let rel_addr = name as usize + 2;
+                let rel = unsafe { std::ptr::read_unaligned(rel_addr as *const i32) };
+                let accessor = if b1 == 0x09 {
+                    (rel_addr as isize).wrapping_add(rel as isize) as usize
+                } else {
+                    let slot = (rel_addr as isize).wrapping_add((rel & !1) as isize) as usize;
+                    if (rel & 1) != 0 && is_valid_user_ptr(slot, 8) {
+                        unsafe { *(slot as *const usize) }
+                    } else {
+                        slot
+                    }
+                };
+                if is_valid_user_ptr(accessor, 1) {
+                    let wt = crate::rt::call(accessor as u64, 0, 0, &[args.as_ptr() as u64]).ints[0] as usize;
+                    if is_valid_user_ptr(wt, 8) {
+                        opaque_cache().lock().unwrap().insert(key, wt);
+                        return Some(wt);
+                    }
+                }
+                return None;
+            }
+        }
         let len = crate::type_names::mangled_name_len(name);
         crate::type_names::resolve_type_name(name, len, desc, args.as_ptr() as *const *const c_void)
     };
@@ -2843,11 +3499,23 @@ fn trace_types() -> bool {
 }
 
 pub extern "C" fn swift_getOpaqueTypeMetadata2(
-    _request: usize,
+    request: usize,
     arguments: *const *const c_void,
     descriptor: *const c_void,
     index: usize,
 ) -> MetadataResponse {
+    let is_host = host_opaque_types().lock().unwrap().contains_key(&(descriptor as usize));
+    if !is_host {
+        let ext = crate::stdlib::external_stdlib().get_opaque_metadata2;
+        if ext != 0 {
+            #[cfg(target_arch = "x86_64")]
+            {
+                let f: extern "C" fn(usize, *const *const c_void, *const c_void, usize) -> MetadataResponse =
+                    unsafe { std::mem::transmute(ext as usize) };
+                return f(request, arguments, descriptor, index);
+            }
+        }
+    }
     let key_args = opaque_key_args(descriptor as usize, arguments);
     if let Some(m) = opaque_type_metadata(descriptor as usize, &key_args, index) {
         return MetadataResponse { value: m as *const c_void, state: 0 };
@@ -2887,6 +3555,18 @@ pub extern "C" fn swift_getOpaqueTypeConformance2(
     descriptor: *const c_void,
     index: usize,
 ) -> *const c_void {
+    let is_host = host_opaque_types().lock().unwrap().contains_key(&(descriptor as usize));
+    if !is_host {
+        let ext = crate::stdlib::external_stdlib().get_opaque_conformance2;
+        if ext != 0 {
+            #[cfg(target_arch = "x86_64")]
+            {
+                let f: extern "C" fn(*const *const c_void, *const c_void, usize) -> *const c_void =
+                    unsafe { std::mem::transmute(ext as usize) };
+                return f(arguments, descriptor, index);
+            }
+        }
+    }
     let key_args = opaque_key_args(descriptor as usize, arguments);
     if let Some(wt) = opaque_type_metadata(descriptor as usize, &key_args, index) {
         return wt as *const c_void;
@@ -3209,6 +3889,7 @@ pub extern "C" fn swift_getExistentialTypeMetadata(
         make_opaque_existential_vwt(size)
     };
     let full = Box::into_raw(Box::new(FullTypeMetadata {
+        destroy: host_heap_metadata_destroy,
         vwt,
         kind: KIND_EXISTENTIAL,
         descriptor: superclass,
@@ -3216,6 +3897,13 @@ pub extern "C" fn swift_getExistentialTypeMetadata(
         arg1: class_constraint as usize,
         arg2: proto0,
         arg3: 0,
+        instance_size: 32,
+        instance_align_mask: 7,
+        _reserved: 0,
+        class_size: 0x50,
+        class_address_point: 0x10,
+        class_descriptor: superclass,
+        ivar_destroyer: std::ptr::null(),
     }));
     let ptr = unsafe { (&(*full).kind) as *const usize as usize };
     reg.existentials.insert(key, ptr);
@@ -3250,6 +3938,9 @@ fn swift_class_metadata_for(cls: usize) -> Option<usize> {
         }
         return None;
     }
+    if metadata_kind(cls as *const c_void) == KIND_OBJC_CLASS_WRAPPER {
+        return None;
+    }
     if obuntu_abi_objc::macho_init::canonical_objc_class(cls).is_some() {
         let data_bits = unsafe { *((cls + 0x20) as *const usize) };
         if data_bits & 0x3 != 0 {
@@ -3265,6 +3956,9 @@ pub extern "C" fn swift_getObjCClassMetadata(the_class: *const c_void) -> *const
     if the_class.is_null() {
         return std::ptr::null();
     }
+    if metadata_kind(the_class) == KIND_OBJC_CLASS_WRAPPER {
+        return the_class;
+    }
     if let Some(swift) = swift_class_metadata_for(the_class as usize) {
         return swift as *const c_void;
     }
@@ -3277,6 +3971,8 @@ pub extern "C" fn swift_getObjCClassMetadata(the_class: *const c_void) -> *const
     let wrapper = alloc_type_metadata_with_vwt(vwt, KIND_OBJC_CLASS_WRAPPER, the_class, 0, 0) as usize;
     reg.objc_classes.insert(the_class as usize, wrapper);
     reg.objc_wrapper_to_class.insert(wrapper, the_class as usize);
+    drop(reg);
+    obuntu_abi_objc::macho_init::register_class_alias(wrapper, the_class as usize);
     wrapper as *const c_void
 }
 
@@ -3604,6 +4300,12 @@ fn layout_class_metadata_fields(
             if c.instance_size < aligned {
                 c.instance_size = aligned;
             }
+        } else if (data_bits & 0x3) != 0 {
+            let raw_super = unsafe { *(base.add(8) as *const usize) };
+            let ro = data_bits & 0x0000_7fff_ffff_fff8;
+            let _ = obuntu_abi_objc::macho_init::realize_dynamic_swift_objc_class(
+                maddr, raw_super, ro, final_size,
+            );
         }
     }
     // Return `MetadataDependency::None` (`rax = 0, rdx = 0`) so completion callers see complete layout.
@@ -3904,10 +4606,12 @@ pub extern "C" fn swift_getEnumTagSinglePayloadGeneric(
         if pxi > 0 {
             if let Some(f) = get_extra_inhabitant_tag {
                 let fn_addr = f as usize;
+                // Swift ABI passes `vwt->extraInhabitantCount` (`pxi`), NOT `empty_cases`,
+                // as the second argument so resilient structs can match which field owns their XIs.
                 let xi_idx = if let Some((res, _)) = invoke_generic_callback(
                     fn_addr,
                     value as usize,
-                    empty_cases.min(pxi) as usize,
+                    pxi as usize,
                     payload_meta as usize,
                 ) {
                     res as u32
@@ -4011,7 +4715,7 @@ pub extern "C" fn swift_storeEnumTagSinglePayloadGeneric(
                 f as usize,
                 value as usize,
                 which_case as usize,
-                empty_cases.min(pxi) as usize,
+                pxi as usize,
                 payload_meta as usize,
             );
         }
@@ -4160,8 +4864,9 @@ pub extern "C" fn swift_getSingletonMetadata(
                     0
                 };
                 if cache_ptr >= 0x1000 && cache_ptr.is_multiple_of(8) {
-                    let cached = unsafe { *(cache_ptr as *const usize) };
+                    let cached = unsafe { &*(cache_ptr as *const AtomicUsize) }.load(Ordering::Acquire);
                     if cached >= 0x1000 {
+                        wait_metadata_complete(cached);
                         return MetadataResponse {
                             value: cached as *const c_void,
                             state: 0,
@@ -4174,8 +4879,22 @@ pub extern "C" fn swift_getSingletonMetadata(
                     if meta_rel != 0 {
                         let meta_ptr = (meta_slot as isize).wrapping_add(meta_rel as isize) as usize;
                         if meta_ptr >= 0x1000 && meta_ptr.is_multiple_of(8) {
+                            let _complete_guard = MetadataCompleteGuard::begin(meta_ptr);
                             if cache_ptr >= 0x1000 && cache_ptr.is_multiple_of(8) {
-                                unsafe { *(cache_ptr as *mut usize) = meta_ptr; }
+                                let cell = unsafe { &*(cache_ptr as *const AtomicUsize) };
+                                if let Err(existing) = cell.compare_exchange(
+                                    0,
+                                    meta_ptr,
+                                    Ordering::AcqRel,
+                                    Ordering::Acquire,
+                                ) {
+                                    drop(_complete_guard);
+                                    wait_metadata_complete(existing);
+                                    return MetadataResponse {
+                                        value: existing as *const c_void,
+                                        state: 0,
+                                    };
+                                }
                             }
                             let comp_slot = base.wrapping_add(off + 8);
                             let comp_rel = unsafe { *(comp_slot as *const i32) };
@@ -4394,5 +5113,373 @@ pub fn value_enum_tag(meta: *const c_void, ptr: *const u8) -> u32 {
     match witness(meta, |v| v.get_enum_tag as usize) {
         Some(f) => invoke_generic_callback(f, ptr as usize, meta as usize, 0).map(|r| r.0 as u32).unwrap_or(0),
         None => 0,
+    }
+}
+
+/// `destructiveInjectEnumTag` of an enum value (case index).
+pub fn value_inject_enum_tag(meta: *const c_void, ptr: *mut u8, tag: u32) {
+    if let Some(f) = witness(meta, |v| v.destructive_inject_enum_tag as usize) {
+        let _ = invoke_generic_callback(f, ptr as usize, tag as usize, meta as usize);
+    }
+}
+
+#[cfg(test)]
+mod pointer_xi_tests {
+    use super::*;
+
+    #[test]
+    fn raw_pointer_and_optional_unsafe_continuation_use_null_extra_inhabitant() {
+        let mut syms = HashMap::new();
+        crate::stdlib::register_stdlib_symbols(&mut syms);
+        crate::concurrency::register_symbols(&mut syms);
+
+        for key in ["Sv", "SV", "Sp", "SP", "SO", "s13OpaquePointerV"] {
+            let m = lookup_known_mangled_type(key).expect(key);
+            assert_eq!(metadata_size(m), 8, "{key} size");
+            assert!(metadata_extra_inhabitants(m) >= 1, "{key} extra inhabitants");
+            let opt = make_optional_metadata(m);
+            assert_eq!(metadata_size(opt), 8, "Optional<{key}> must fit in 8 bytes");
+        }
+
+        // UnsafeContinuation<Int, Never> wraps `Sv`; Optional<UnsafeContinuation> must store nil as 0.
+        let int_m = lookup_known_mangled_type("Si").unwrap();
+        let never_m = lookup_known_mangled_type("s5NeverO").unwrap();
+        let acc: extern "C" fn(usize, usize, usize, usize) -> MetadataResponse =
+            unsafe { std::mem::transmute(syms["_$sSccMa"]) };
+        let cont_m = acc(0, int_m as usize, never_m as usize, 0).value;
+        assert_eq!(metadata_size(cont_m), 8);
+        assert!(metadata_extra_inhabitants(cont_m) >= 1);
+
+        let opt_cont_m = make_optional_metadata(cont_m);
+        assert_eq!(metadata_size(opt_cont_m), 8);
+
+        let mut slot: u64 = 0xdead_beef_cafe_babe;
+        value_store_enum_tag_single_payload(cont_m, &mut slot as *mut u64 as *mut u8, 1, 1);
+        assert_eq!(slot, 0, "nil UnsafeContinuation must be represented as 0");
+        assert_eq!(value_enum_tag_single_payload(cont_m, &slot as *const u64 as *const u8, 1), 1);
+
+        slot = 0x0000_7fff_1234_5678;
+        assert_eq!(value_enum_tag_single_payload(cont_m, &slot as *const u64 as *const u8, 1), 0);
+    }
+
+    #[test]
+    fn concurrent_generic_metadata_completion_never_exposes_uncompleted_vwt() {
+        #[repr(C)]
+        struct FakeDesc {
+            flags: u32,
+            parent: i32,
+            name: i32,
+            access: i32,
+            fields: i32,
+            num_fields: u32,
+            field_off_vec_off: u32,
+            inst_cache: i32,
+            pattern: i32,
+            num_params: u16,
+            num_reqs: u16,
+            num_key_args: u16,
+            extra_flags: u16,
+        }
+        #[repr(C)]
+        struct FakePattern {
+            inst_fn: i32,
+            comp_fn: i32,
+            flags: u32,
+            vwt: i32,
+        }
+        #[repr(C)]
+        struct Bundle {
+            desc: FakeDesc,
+            pat: FakePattern,
+            name: [u8; 16],
+        }
+        extern "C" fn slow_complete(meta: *mut c_void, _ctx: *mut c_void, _pat: *const c_void) -> usize {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let tl = TypeLayout { size: 24, stride: 24, flags: 7, extra_inhabitant_count: 0x7fff_ffff };
+            swift_initEnumMetadataSingleCase(meta, 0, &tl);
+            0
+        }
+        static mut BUNDLE: Bundle = Bundle {
+            desc: FakeDesc {
+                flags: 0x0000_00d2, // generic enum (kind 18 | 0x80 | 0x40)
+                parent: 0,
+                name: 0,
+                access: 0,
+                fields: 0,
+                num_fields: 1,
+                field_off_vec_off: 0,
+                inst_cache: 0,
+                pattern: 0,
+                num_params: 1,
+                num_reqs: 0,
+                num_key_args: 1,
+                extra_flags: 0,
+            },
+            pat: FakePattern {
+                inst_fn: 0,
+                comp_fn: 0,
+                flags: (KIND_ENUM as u32) << 21,
+                vwt: 0,
+            },
+            name: *b"SlowEnum\0\0\0\0\0\0\0\0",
+        };
+        let b = &raw mut BUNDLE;
+        unsafe {
+            let name_slot = &raw const (*b).desc.name as isize;
+            (*b).desc.name = ((&raw const (*b).name as isize) - name_slot) as i32;
+            let pat_slot = &raw const (*b).desc.pattern as isize;
+            (*b).desc.pattern = ((&raw const (*b).pat as isize) - pat_slot) as i32;
+            let comp_slot = &raw const (*b).pat.comp_fn as isize;
+            (*b).pat.comp_fn = ((slow_complete as *const () as usize as isize) - comp_slot) as i32;
+        }
+        let desc_addr = b as usize;
+        let arg_addr = lookup_known_mangled_type("Si").unwrap() as usize;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let bar = barrier.clone();
+                std::thread::spawn(move || {
+                    bar.wait();
+                    let args = [arg_addr as *const c_void];
+                    let m = swift_getGenericMetadata(0, args.as_ptr(), desc_addr as *const c_void).value;
+                    assert!(!m.is_null());
+                    assert_eq!(metadata_size(m), 24, "every thread must observe completed size");
+                    assert_eq!(metadata_extra_inhabitants(m), 0x7fff_ffff);
+                    let opt = make_optional_metadata(m);
+                    assert_eq!(metadata_size(opt), 24, "Optional<SlowEnum> must never be cached as 1 byte");
+                    m as usize
+                })
+            })
+            .collect();
+        let results: Vec<usize> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        for &r in &results[1..] {
+            assert_eq!(r, results[0]);
+        }
+    }
+
+    #[test]
+    fn enum_tag_single_payload_generic_passes_full_xi_count_to_callbacks() {
+        const STRUCT_XI: u32 = 0x7fff_fffe;
+        let meta = alloc_type_metadata_args_xi(KIND_STRUCT, 16, 8, STRUCT_XI, std::ptr::null(), [0; 4]);
+        extern "C" fn get_xi(val: *const c_void, num_xi: u32, _meta: *const c_void) -> u32 {
+            assert_eq!(num_xi, STRUCT_XI, "getExtraInhabitantTag must receive vwt.extra_inhabitant_count");
+            let w = unsafe { *((val as *const u64).add(1)) };
+            if w > 0 && w <= STRUCT_XI as u64 { w as u32 } else { 0 }
+        }
+        extern "C" fn store_xi(val: *mut c_void, which: u32, num_xi: u32, _meta: *const c_void) {
+            assert_eq!(num_xi, STRUCT_XI, "storeExtraInhabitantTag must receive vwt.extra_inhabitant_count");
+            unsafe { *((val as *mut u64).add(1)) = which as u64 };
+        }
+        let mut buf: [u64; 2] = [0x1111_2222_3333_4444, 0x5555_6666_7777_8888];
+        swift_storeEnumTagSinglePayloadGeneric(buf.as_mut_ptr() as *mut c_void, 1, 1, meta, Some(store_xi));
+        assert_eq!(buf[1], 1);
+        assert_eq!(
+            swift_getEnumTagSinglePayloadGeneric(buf.as_ptr() as *const c_void, 1, meta, Some(get_xi)),
+            1
+        );
+    }
+
+    #[test]
+    fn resilient_base_protocol_tagged_accessor_resolves_at_instantiation() {
+        let (proto, reqs) = alloc_protocol_with_requirements(
+            "TestDerivedProto",
+            &[(REQ_BASE_PROTOCOL, 0), (REQ_METHOD, 0)],
+            &[],
+        );
+        static BASE_WT: [usize; 2] = [0x1111_2222, 0x3333_4444];
+        extern "C" fn base_accessor(_self_ty: *const c_void, _conforming_ty: *const c_void, wt: *const c_void) -> *const c_void {
+            // Verify negative private slot `wt[-1]` was already populated from `instantiation_args[0]`
+            let cond = unsafe { *((wt as *const usize).sub(1)) };
+            assert_eq!(cond, 0xCAFE_BABE);
+            BASE_WT.as_ptr() as *const c_void
+        }
+
+        // Build a 0xff 0x08 <rel32> tagged entry pointing at `base_accessor` inside a single
+        // heap allocation along with a conditional resilient conformance descriptor.
+        #[repr(C)]
+        struct Layout {
+            proto_slot: usize,
+            req_slot: usize,
+            accessor_slot: usize,
+            tag_entry: [u8; 8], // 0xff, 0x08, rel32 -> accessor_slot
+            conf_proto_rel: i32,
+            conf_type_rel: i32,
+            conf_pat_rel: i32,
+            conf_flags: u32,
+            cond_req_flags: u32,
+            cond_req_param: i32,
+            cond_req_proto: i32,
+            num_resilient: u32,
+            rw_req_rel: i32,
+            rw_impl_rel: i32,
+        }
+        let mut lay = Box::new(Layout {
+            proto_slot: proto as usize,
+            req_slot: reqs[0],
+            accessor_slot: base_accessor as *const () as usize,
+            tag_entry: [0; 8],
+            conf_proto_rel: 0,
+            conf_type_rel: 0,
+            conf_pat_rel: 0,
+            conf_flags: 0x0001_0100, // has_resilient_witnesses | 1 conditional requirement
+            cond_req_flags: 0x80,    // HasKeyArgument
+            cond_req_param: 0,
+            cond_req_proto: 0,
+            num_resilient: 1,
+            rw_req_rel: 0,
+            rw_impl_rel: 0,
+        });
+        let p = &mut *lay as *mut Layout;
+        unsafe {
+            // tag_entry[0..6] = [0xff, 0x08, rel32(to accessor_slot)]
+            (*p).tag_entry[0] = 0xff;
+            (*p).tag_entry[1] = 0x08;
+            let rel_acc = (&raw const (*p).accessor_slot as isize) - (&raw const (*p).tag_entry[2] as isize);
+            let bytes = (rel_acc as i32).to_le_bytes();
+            (*p).tag_entry[2] = bytes[0];
+            (*p).tag_entry[3] = bytes[1];
+            (*p).tag_entry[4] = bytes[2];
+            (*p).tag_entry[5] = bytes[3];
+
+            // conf_proto_rel -> indirect to proto_slot (bit 0 = 1)
+            let conf_proto_field = &raw const (*p).conf_proto_rel as isize;
+            (*p).conf_proto_rel = (((&raw const (*p).proto_slot as isize) - conf_proto_field) as i32) | 1;
+            // rw_req_rel -> indirect to req_slot (bit 0 = 1)
+            let rw_req_field = &raw const (*p).rw_req_rel as isize;
+            (*p).rw_req_rel = (((&raw const (*p).req_slot as isize) - rw_req_field) as i32) | 1;
+            // rw_impl_rel -> &tag_entry[0] | 1 (bit 0 set = tagged base protocol entry)
+            let rw_impl_field = &raw const (*p).rw_impl_rel as isize;
+            (*p).rw_impl_rel = (((&raw const (*p).tag_entry[0] as isize) - rw_impl_field) as i32) | 1;
+
+            let conf_ptr = &raw const (*p).conf_proto_rel as *const c_void;
+            let int_ty = lookup_known_mangled_type("Si").unwrap();
+            let inst_args = [0xCAFE_BABEusize as *const c_void];
+            let wt = swift_getWitnessTable(conf_ptr, int_ty, inst_args.as_ptr()) as *const usize;
+            assert!(!wt.is_null());
+            assert_eq!(*wt.sub(1), 0xCAFE_BABE);
+            assert_eq!(*wt.add(1), BASE_WT.as_ptr() as usize);
+        }
+    }
+
+    #[test]
+    fn objc_class_conformance_via_direct_name_resolves() {
+        obuntu_abi_foundation::init_foundation_classes();
+        let (proto, reqs) = alloc_protocol_with_requirements("TestObjCExtProto", &[(REQ_METHOD, 0)], &[]);
+        extern "C" fn dummy_method() {}
+
+        #[repr(C)]
+        struct ObjCConfLayout {
+            proto_slot: usize,
+            req_slot: usize,
+            cls_name: [u8; 16],
+            section_entry: i32,
+            conf_proto_rel: i32,
+            conf_type_rel: i32,
+            conf_pat_rel: i32,
+            conf_flags: u32,
+            num_resilient: u32,
+            rw_req_rel: i32,
+            rw_impl_rel: i32,
+        }
+        let mut lay = Box::new(ObjCConfLayout {
+            proto_slot: proto as usize,
+            req_slot: reqs[0],
+            cls_name: *b"NSString\0\0\0\0\0\0\0\0",
+            section_entry: 0,
+            conf_proto_rel: 0,
+            conf_type_rel: 0,
+            conf_pat_rel: 0,
+            conf_flags: (2 << 3) | 0x0001_0000, // ref_kind=2 (DirectObjCClassName) | has_resilient_witnesses
+            num_resilient: 1,
+            rw_req_rel: 0,
+            rw_impl_rel: 0,
+        });
+        let p = &mut *lay as *mut ObjCConfLayout;
+        unsafe {
+            let sec_ptr = &raw const (*p).section_entry as isize;
+            let conf_ptr = &raw const (*p).conf_proto_rel as isize;
+            (*p).section_entry = (conf_ptr - sec_ptr) as i32;
+            (*p).conf_proto_rel = (((&raw const (*p).proto_slot as isize) - conf_ptr) as i32) | 1;
+            (*p).conf_type_rel = ((&raw const (*p).cls_name[0] as isize) - (&raw const (*p).conf_type_rel as isize)) as i32;
+            (*p).rw_req_rel = (((&raw const (*p).req_slot as isize) - (&raw const (*p).rw_req_rel as isize)) as i32) | 1;
+            let _ = dummy_method;
+            meta_reg().lock().unwrap().registered_conformances.push((sec_ptr as usize, (sec_ptr as usize) + 4));
+            let ns_str_cls = obuntu_abi_objc::runtime::objc_getClass(c"NSString".as_ptr()) as *const c_void;
+            let ns_str_meta = swift_getObjCClassMetadata(ns_str_cls);
+            let wt = swift_conformsToProtocol(ns_str_meta, proto as *const c_void);
+            assert!(!wt.is_null(), "NSString wrapper must conform via DirectObjCClassName");
+        }
+        std::mem::forget(lay);
+    }
+
+    #[test]
+    fn zero_requirement_resilient_protocol_conformance_without_pattern_builds_witness_table() {
+        let (proto, _) = alloc_protocol_with_requirements("TestZeroReqProto", &[], &[]);
+        let type_desc = alloc_nominal_descriptor(0x0000_0051, "TestZeroReqStruct");
+        let (type_meta, _) = intern_mangled_type("test.ZeroReqStruct", KIND_STRUCT, 8, 8, type_desc as *const c_void);
+        #[repr(C)]
+        struct ZeroReqConf {
+            proto_slot: usize,
+            conf_proto_rel: i32,
+            conf_type_rel: i32,
+            conf_pat_rel: i32,
+            conf_flags: u32,
+        }
+        let mut lay = Box::new(ZeroReqConf {
+            proto_slot: proto as usize,
+            conf_proto_rel: 0,
+            conf_type_rel: 0,
+            conf_pat_rel: 0,
+            conf_flags: 0, // no pattern, no resilient witnesses, no generic wt
+        });
+        let p = &mut *lay as *mut ZeroReqConf;
+        unsafe {
+            let conf_ptr = &raw const (*p).conf_proto_rel as isize;
+            (*p).conf_proto_rel = (((&raw const (*p).proto_slot as isize) - conf_ptr) as i32) | 1;
+            let wt = swift_getWitnessTable(conf_ptr as *const c_void, type_meta, std::ptr::null());
+            assert!(!wt.is_null(), "zero-req resilient protocol conformance must produce a witness table");
+            assert_eq!(*(wt as *const usize), conf_ptr as usize);
+        }
+        std::mem::forget(lay);
+    }
+
+    #[test]
+    fn opaque_type_conformance_ff09_accessor_is_invoked() {
+        static FAKE_WT: [usize; 2] = [0x1111, 0x2222];
+        extern "C" fn test_opaque_conf_accessor(args: *const *const c_void) -> *const c_void {
+            let arg0 = unsafe { *args as usize };
+            assert_eq!(arg0, 0xdead_beef);
+            FAKE_WT.as_ptr() as *const c_void
+        }
+        // Build an executable-free 0xff 0x0a indirect slot so the rel32 can reach any address.
+        #[repr(C, align(8))]
+        struct OpaqueConfLayout {
+            accessor_slot: usize,
+            o_flags: u32,
+            o_parent: i32,
+            o_under0: i32,
+            o_under1: i32,
+            under1_bytes: [u8; 8],
+        }
+        let mut lay = Box::new(OpaqueConfLayout {
+            accessor_slot: test_opaque_conf_accessor as *const () as usize,
+            o_flags: 0x0002_0044, // num_under=2, unique, kind=4 (non-generic)
+            o_parent: 0,
+            o_under0: 0,
+            o_under1: 0,
+            under1_bytes: [0xff, 0x0a, 0, 0, 0, 0, 0, 0],
+        });
+        let p = &mut *lay as *mut OpaqueConfLayout;
+        unsafe {
+            let rel_u1 = ((&raw const (*p).under1_bytes[0] as isize) - (&raw const (*p).o_under1 as isize)) as i32;
+            (*p).o_under1 = rel_u1;
+            let rel_acc = (((&raw const (*p).accessor_slot as isize) - (&raw const (*p).under1_bytes[2] as isize)) as i32) | 1;
+            let bytes = rel_acc.to_le_bytes();
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), (&raw mut (*p).under1_bytes[2]), 4);
+            let o_desc = &raw const (*p).o_flags as usize;
+            let got = opaque_type_metadata(o_desc, &[0xdead_beef], 1).expect("0xff 0x0a accessor must return witness table");
+            assert_eq!(got, FAKE_WT.as_ptr() as usize);
+        }
+        std::mem::forget(lay);
     }
 }

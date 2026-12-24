@@ -137,3 +137,36 @@ fn the_app_can_decide_on_the_peer_and_then_talk() {
     cf::release(client);
     cf::release(server);
 }
+
+#[test]
+fn both_ends_agree_on_a_cipher_and_a_protocol() {
+    foundation();
+    let a = authority();
+    let (client_end, server_end) = ends();
+    let client = context(1, &client_end);
+    let server = server(&a, &server_end);
+    ssl::ssl_set_session_option(client, 0, 1);
+    let mut n = 0;
+    assert_eq!(ssl::ssl_get_number_supported_ciphers(client, &mut n), status::SUCCESS);
+    let mut all = vec![0u32; n];
+    assert_eq!(ssl::ssl_get_supported_ciphers(client, all.as_mut_ptr().cast(), &mut n), status::SUCCESS);
+    const ECDHE_RSA_AES_256_GCM: u32 = 0xc030;
+    assert!(all.contains(&ECDHE_RSA_AES_256_GCM) && all.contains(&0x1301), "{all:x?}");
+    let one = [0x1303u32];
+    assert_eq!(ssl::ssl_set_enabled_ciphers(client, one.as_ptr().cast(), 1), status::SUCCESS);
+    assert_ne!(ssl::ssl_set_enabled_ciphers(client, [0xfeedu32].as_ptr().cast(), 1), status::SUCCESS);
+    let names = |all: &[&str]| array(&all.iter().map(|n| cf::string(n) as CFRef).collect::<Vec<_>>());
+    assert_eq!(ssl::ssl_set_alpn_protocols(client, names(&["http/1.1", "h2"])), status::SUCCESS);
+    assert_eq!(ssl::ssl_set_alpn_protocols(server, names(&["h2", "http/1.1"])), status::SUCCESS);
+    assert_eq!(handshake(client, server).0, ssl::PEER_AUTH_COMPLETED);
+    assert_eq!(ssl::ssl_handshake(client), status::SUCCESS);
+    let mut cipher = 0u32;
+    assert_eq!(ssl::ssl_get_negotiated_cipher(client, (&raw mut cipher).cast()), status::SUCCESS);
+    assert_eq!(cipher, 0x1303);
+    let mut chosen = std::ptr::null();
+    assert_eq!(ssl::ssl_copy_alpn_protocols(client, &mut chosen), status::SUCCESS);
+    let first = obuntu_abi_darwin::cf::cf_array_get_value_at_index(chosen, 0);
+    assert_eq!(obuntu_abi_darwin::cf_extra::cf_string_to_rust(first).as_deref(), Some("h2"), "what the server likes best");
+    cf::release(client);
+    cf::release(server);
+}

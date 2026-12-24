@@ -3,7 +3,7 @@
 //! `-performSelector:withObject:afterDelay:` schedules a one-shot timer on the calling
 //! thread's run loop, like Foundation; the target and argument are retained until it fires
 //! or `+cancelPreviousPerformRequestsWithTarget:` removes it. Main-thread performs go
-//! through the main queue (serviced by the main run loop), synchronously when asked to wait.
+//! by the main thread's run loop, and wait for it when asked to.
 
 use crate::payload::{get_class, override_class_method as add_class_method, override_method as add_method};
 use crate::strings::nsstring_from_str;
@@ -38,6 +38,10 @@ extern "C" fn delayed_fire(timer: *mut c_void, _info: *mut c_void) {
         p.iter().position(|e| e.timer == timer as usize).map(|i| p.remove(i))
     };
     runloop::cf_runloop_timer_invalidate(timer);
+    if entry.is_some() {
+        // The one use of it that was made here.
+        obuntu_abi_darwin::sysctl::cf_release(timer);
+    }
     if let Some(e) = entry {
         objc_msgSend(e.target as *mut c_void, e.sel as *const c_char, e.arg, 0, 0, 0);
         objc_release(e.target as *mut c_void);
@@ -47,7 +51,12 @@ extern "C" fn delayed_fire(timer: *mut c_void, _info: *mut c_void) {
     }
 }
 
-extern "C" fn perform_after_delay(obj: *mut c_void, _sel: *const c_char, sel: *const c_char, arg: *mut c_void, delay: f64) {
+extern "C" fn perform_after_delay(obj: *mut c_void, s: *const c_char, sel: *const c_char, arg: *mut c_void, delay: f64) {
+    perform_after_delay_modes(obj, s, sel, arg, delay, std::ptr::null());
+}
+
+/// In the modes of a list, or the default one.
+extern "C" fn perform_after_delay_modes(obj: *mut c_void, _sel: *const c_char, sel: *const c_char, arg: *mut c_void, delay: f64, modes: *const c_void) {
     if sel.is_null() {
         return;
     }
@@ -67,16 +76,14 @@ extern "C" fn perform_after_delay(obj: *mut c_void, _sel: *const c_char, sel: *c
         &ctx as *const TimerContext as *const c_void,
     );
     PENDING.lock().unwrap().push(Pending { target: obj as usize, sel: sel as usize, arg: arg as usize, timer: timer as usize });
-    runloop::cf_runloop_add_timer(runloop::cf_runloop_get_current(), timer, std::ptr::null());
+    for m in runloop::mode_names(modes) {
+        runloop::cf_runloop_add_timer(runloop::cf_runloop_get_current(), timer, m);
+    }
 }
 
 /// Sends `message` when the calling thread's run loop next turns.
 pub fn perform_soon(obj: *mut c_void, message: &str) {
-    perform_after_delay(obj, std::ptr::null(), obuntu_abi_objc::selector::intern_sel(message), std::ptr::null_mut(), 0.0);
-}
-
-extern "C" fn perform_after_delay_modes(obj: *mut c_void, s: *const c_char, sel: *const c_char, arg: *mut c_void, delay: f64, _modes: *const c_void) {
-    perform_after_delay(obj, s, sel, arg, delay);
+    perform_after_delay_modes(obj, std::ptr::null(), obuntu_abi_objc::selector::intern_sel(message), std::ptr::null_mut(), 0.0, runloop::common_modes());
 }
 
 fn cancel_where(f: impl Fn(&Pending) -> bool) {
@@ -88,6 +95,7 @@ fn cancel_where(f: impl Fn(&Pending) -> bool) {
     };
     for e in removed {
         runloop::cf_runloop_timer_invalidate(e.timer as *mut c_void);
+        obuntu_abi_darwin::sysctl::cf_release(e.timer as *mut c_void);
         objc_release(e.target as *mut c_void);
         if e.arg != 0 {
             objc_release(e.arg as *mut c_void);
@@ -107,14 +115,14 @@ extern "C" fn cancel_target_sel_obj(_cls: *const ObjcClass, _sel: *const c_char,
     cancel_where(|e| e.target == target as usize && e.sel == sel as usize && eq(e.arg));
 }
 
-struct MainPerform {
+struct Perform {
     target: usize,
     sel: usize,
     arg: usize,
 }
 
-extern "C" fn main_perform(ctx: *mut c_void) {
-    let p = unsafe { Box::from_raw(ctx as *mut MainPerform) };
+extern "C" fn perform(ctx: *mut c_void) {
+    let p = unsafe { Box::from_raw(ctx as *mut Perform) };
     objc_msgSend(p.target as *mut c_void, p.sel as *const c_char, p.arg, 0, 0, 0);
     objc_release(p.target as *mut c_void);
     if p.arg != 0 {
@@ -122,29 +130,16 @@ extern "C" fn main_perform(ctx: *mut c_void) {
     }
 }
 
-extern "C" fn perform_on_main(obj: *mut c_void, _sel: *const c_char, sel: *const c_char, arg: *mut c_void, wait: bool) {
-    if sel.is_null() {
-        return;
-    }
-    if wait && runloop::is_main_thread() {
-        objc_msgSend(obj, sel, arg as usize, 0, 0, 0);
-        return;
-    }
-    objc_retain(obj);
-    if !arg.is_null() {
-        objc_retain(arg);
-    }
-    let ctx = Box::into_raw(Box::new(MainPerform { target: obj as usize, sel: sel as usize, arg: arg as usize })) as *mut c_void;
-    let q = obuntu_abi_darwin::sync::dispatch_get_main_queue();
-    if wait {
-        obuntu_abi_darwin::sync::dispatch_sync_f(q, ctx, main_perform);
-    } else {
-        obuntu_abi_darwin::sync::dispatch_async_f(q, ctx, main_perform);
-    }
+extern "C" fn perform_on_main(obj: *mut c_void, s: *const c_char, sel: *const c_char, arg: *mut c_void, wait: bool) {
+    perform_on_main_modes(obj, s, sel, arg, wait, runloop::common_modes());
 }
 
-extern "C" fn perform_on_main_modes(obj: *mut c_void, s: *const c_char, sel: *const c_char, arg: *mut c_void, wait: bool, _modes: *const c_void) {
-    perform_on_main(obj, s, sel, arg, wait);
+extern "C" fn perform_on_main_modes(obj: *mut c_void, _: *const c_char, sel: *const c_char, arg: *mut c_void, wait: bool, modes: *const c_void) {
+    use crate::support::{class, send};
+    if !sel.is_null() {
+        let main = send(class("NSThread"), "mainThread", &[]);
+        send(obj, "performSelector:onThread:withObject:waitUntilDone:modes:", &[sel as usize, main as usize, arg as usize, wait as usize, modes as usize]);
+    }
 }
 
 extern "C" fn perform_in_background(obj: *mut c_void, _sel: *const c_char, sel: *const c_char, arg: *mut c_void) {
@@ -155,9 +150,9 @@ extern "C" fn perform_in_background(obj: *mut c_void, _sel: *const c_char, sel: 
     if !arg.is_null() {
         objc_retain(arg);
     }
-    let p = MainPerform { target: obj as usize, sel: sel as usize, arg: arg as usize };
+    let p = Perform { target: obj as usize, sel: sel as usize, arg: arg as usize };
     let ctx = Box::into_raw(Box::new(p)) as usize;
-    let _ = obuntu_abi_darwin::gs_tls::spawn_named("NSThread", move || main_perform(ctx as *mut c_void));
+    let _ = obuntu_abi_darwin::gs_tls::spawn_named("NSThread", move || perform(ctx as *mut c_void));
 }
 
 fn class_name(obj: *const c_void) -> String {
@@ -177,11 +172,46 @@ extern "C" fn obj_class_for_coder(obj: *mut c_void, _sel: *const c_char) -> *mut
     object_getClass(obj) as *mut c_void
 }
 
+extern "C" fn retain_count(o: *const c_void, _: *const c_char) -> usize {
+    obuntu_abi_objc::runtime::objc_retain_count(o).max(0) as usize
+}
+
+// --- NSComparisonMethods, for scripts and predicates ---
+
+fn order(o: *mut c_void, other: *mut c_void) -> isize {
+    crate::support::send(o, "compare:", &[other as usize]) as i32 as isize
+}
+extern "C-unwind" fn is_equal_to(o: *mut c_void, _: *const c_char, other: *mut c_void) -> bool {
+    crate::support::asks(o, "isEqual:", &[other as usize])
+}
+extern "C-unwind" fn is_not_equal_to(o: *mut c_void, s: *const c_char, other: *mut c_void) -> bool {
+    !is_equal_to(o, s, other)
+}
+extern "C-unwind" fn is_less(o: *mut c_void, _: *const c_char, other: *mut c_void) -> bool {
+    order(o, other) < 0
+}
+extern "C-unwind" fn is_less_or_equal(o: *mut c_void, _: *const c_char, other: *mut c_void) -> bool {
+    order(o, other) <= 0
+}
+extern "C-unwind" fn is_greater(o: *mut c_void, _: *const c_char, other: *mut c_void) -> bool {
+    order(o, other) > 0
+}
+extern "C-unwind" fn is_greater_or_equal(o: *mut c_void, _: *const c_char, other: *mut c_void) -> bool {
+    order(o, other) >= 0
+}
+
 pub fn register() {
     let o = get_class("NSObject") as *mut ObjcClass;
     if o.is_null() {
         return;
     }
+    add_method(o, "retainCount", retain_count as *const c_void);
+    add_method(o, "isEqualTo:", is_equal_to as *const c_void);
+    add_method(o, "isNotEqualTo:", is_not_equal_to as *const c_void);
+    add_method(o, "isLessThan:", is_less as *const c_void);
+    add_method(o, "isLessThanOrEqualTo:", is_less_or_equal as *const c_void);
+    add_method(o, "isGreaterThan:", is_greater as *const c_void);
+    add_method(o, "isGreaterThanOrEqualTo:", is_greater_or_equal as *const c_void);
     add_method(o, "performSelector:withObject:afterDelay:", perform_after_delay as *const c_void);
     add_method(o, "performSelector:withObject:afterDelay:inModes:", perform_after_delay_modes as *const c_void);
     add_method(o, "performSelectorOnMainThread:withObject:waitUntilDone:", perform_on_main as *const c_void);

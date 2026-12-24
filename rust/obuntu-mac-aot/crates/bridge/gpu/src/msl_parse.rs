@@ -1110,6 +1110,23 @@ impl Parser {
                     self.bump();
                     self.bump();
                 }
+                // `__attribute__((always_inline))` and the like, which change nothing here.
+                Tok::Ident(s) if s == "__attribute__" => {
+                    self.bump();
+                    let mut depth = 0;
+                    loop {
+                        match self.peek() {
+                            Tok::LParen => depth += 1,
+                            Tok::RParen => depth -= 1,
+                            Tok::Eof => break,
+                            _ => {}
+                        }
+                        self.bump();
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                }
                 _ => break,
             }
         }

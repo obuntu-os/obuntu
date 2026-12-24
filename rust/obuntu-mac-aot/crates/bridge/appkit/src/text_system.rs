@@ -178,6 +178,7 @@ pub(crate) struct Page {
     pub lines: Layout,
     pub width: f64,
     pub padding: f64,
+    look: usize,
 }
 fn manager<R>(m: Id, f: impl FnOnce(&mut Manager) -> R) -> R {
     with::<Manager, R>(m, f)
@@ -201,9 +202,15 @@ fn changed(m: Id, characters: bool, r: NSRange, delta: isize) {
     }
 }
 pub(crate) fn page(m: Id) -> Arc<Page> {
-    if let Some(p) = manager(m, |m| m.page.clone()) {
+    // Colours are others in the dark, and the text is laid out with them in it.
+    let v = send(container(m), "textView", &[]);
+    let look = if v.is_null() { crate::appearance::current() } else { crate::appearance::of(v as usize) };
+    if let Some(p) = manager(m, |m| m.page.clone()).filter(|p| p.look == look as usize) {
         return p;
     }
+    crate::appearance::drawing(look, || new_page(m, look as usize))
+}
+fn new_page(m: Id, look: usize) -> Arc<Page> {
     let (s, c) = (storage(m), container(m));
     let size = with::<Shape, _>(c, |s| s.size);
     let padding = props::load_or(c, "lineFragmentPadding", 5f64.to_bits());
@@ -218,7 +225,7 @@ pub(crate) fn page(m: Id) -> Arc<Page> {
         r = Rich::plain(dots, style, r.paragraphs[0].1.clone());
     }
     let lines = layout(&r, (width - 2.0 * padding).max(1.0), if c.is_null() { 0 } else { number(c, "maximumNumberOfLines") });
-    let p = Arc::new(Page { rich: r, lines, width, padding });
+    let p = Arc::new(Page { rich: r, lines, width, padding, look });
     manager(m, |m| m.page = Some(p.clone()));
     let d = send(m, "delegate", &[]);
     if responds(d, "layoutManager:didCompleteLayoutForTextContainer:atEnd:") {

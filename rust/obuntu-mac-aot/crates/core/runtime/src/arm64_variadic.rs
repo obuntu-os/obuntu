@@ -46,6 +46,14 @@ const FORMAT_VARIADICS: &[(&str, usize, &str)] = &[
     ("_warnx", 1, "_vwarnx"),
     ("_err", 2, "_verr"),
     ("_errx", 2, "_verrx"),
+    ("___sprintf_chk", 4, "___vsprintf_chk"),
+    ("___snprintf_chk", 5, "___vsnprintf_chk"),
+    ("_snprintf_l", 4, "_vsnprintf_l"),
+    ("_asprintf_l", 3, "_vasprintf_l"),
+    ("_asl_log", 4, "_asl_vlog"),
+    ("_sqlite3_mprintf", 1, "_sqlite3_vmprintf"),
+    ("_sqlite3_snprintf", 3, "_sqlite3_vsnprintf"),
+    ("_sqlite3_str_appendf", 2, "_sqlite3_str_vappendf"),
     ("_NSLog", 1, "_NSLogv"),
     ("_CFStringCreateWithFormat", 3, "_CFStringCreateWithFormatAndArguments"),
     ("_CFStringAppendFormat", 3, "_CFStringAppendFormatAndArguments"),
@@ -73,6 +81,14 @@ const VA_LIST_FUNCTIONS: &[(&str, usize)] = &[
     ("_vwarnx", 1),
     ("_verr", 2),
     ("_verrx", 2),
+    ("___vsprintf_chk", 4),
+    ("___vsnprintf_chk", 5),
+    ("_vsnprintf_l", 4),
+    ("_vasprintf_l", 3),
+    ("_asl_vlog", 4),
+    ("_sqlite3_vmprintf", 1),
+    ("_sqlite3_vsnprintf", 3),
+    ("_sqlite3_str_vappendf", 2),
     ("_NSLogv", 1),
     ("_CFStringCreateWithFormatAndArguments", 3),
     ("_CFStringAppendFormatAndArguments", 3),
@@ -85,7 +101,15 @@ const SCALAR_VARIADICS: &[(&str, usize, usize)] = &[
     ("_fcntl", 2, 1),
     ("_ioctl", 2, 1),
     ("_sem_open", 2, 2),
+    ("_shm_open", 2, 1),
     ("_syscall", 1, 5),
+    ("_semctl", 3, 1),
+    ("_curl_easy_setopt", 2, 1),
+    ("_curl_easy_getinfo", 2, 1),
+    ("_curl_multi_setopt", 2, 1),
+    ("_curl_share_setopt", 2, 1),
+    ("_sqlite3_config", 1, 3),
+    ("_sqlite3_db_config", 2, 3),
 ];
 
 fn call6(fn_addr: usize, a: [u64; 6]) -> u64 {
@@ -126,12 +150,37 @@ pub fn bridge(c: &mut Arm64Context, fn_addr: usize, symbol: &str) -> bool {
         c.x[0] = call6(fn_addr, a);
         return true;
     }
+    // A list of texts that ends with none.
+    if let Some(list) = match symbol {
+        "_execl" => Some("_execv"),
+        "_execlp" => Some("_execvp"),
+        _ => None,
+    } {
+        let Some(f) = crate::abi_host::resolve_symbol(list) else { return false };
+        let mut all = vec![c.x[1]];
+        // SAFETY: the program ends its list, as the function asks.
+        while all[all.len() - 1] != 0 {
+            all.push(unsafe { *(sp as *const u64).add(all.len() - 1) });
+        }
+        c.x[0] = call6(f, [c.x[0], all.as_ptr() as u64, 0, 0, 0, 0]);
+        return true;
+    }
     false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_of_arguments_is_told_by_its_end() {
+        // Told by a program that is not there, as one that is would take this one's place.
+        let args = [c"b".as_ptr() as u64, 0, 7];
+        let mut c = Arm64Context::default();
+        (c.x[0], c.x[1], c.x[31]) = (c"/nowhere/at/all".as_ptr() as u64, c"a".as_ptr() as u64, args.as_ptr() as u64);
+        assert!(bridge(&mut c, 1, "_execl"));
+        assert_eq!(c.x[0] as i32, -1);
+    }
 
     #[test]
     fn snprintf_reads_integer_and_double_arguments_from_the_arm64_stack() {

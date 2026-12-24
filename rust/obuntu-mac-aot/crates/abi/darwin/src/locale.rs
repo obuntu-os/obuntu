@@ -137,8 +137,69 @@ pub extern "C" fn darwin_toupper(c: i32) -> i32 {
     if (0..256).contains(&c) { DEFAULT_RUNE_LOCALE.mapupper[c as usize] } else { c }
 }
 
-pub extern "C" fn darwin_setlocale(_category: c_int, _locale: *const c_char) -> *const c_char {
-    b"C.UTF-8\0".as_ptr() as *const c_char
+/// macOS's categories from `LC_COLLATE` (1) on: glibc's number for each, and its variable.
+const CATEGORIES: [(c_int, &str); 6] = [(3, "LC_COLLATE"), (0, "LC_CTYPE"), (4, "LC_MONETARY"), (1, "LC_NUMERIC"), (2, "LC_TIME"), (5, "LC_MESSAGES")];
+
+/// The locale glibc has for one of macOS's names. macOS has them all; one that is not installed
+/// here still has its encoding, by which text is read and written.
+fn set_host_locale(category: c_int, name: &str) -> bool {
+    unsafe extern "C" {
+        fn setlocale(category: c_int, name: *const c_char) -> *const c_char;
+    }
+    let set = |n: &str| std::ffi::CString::new(n).is_ok_and(|n| unsafe { !setlocale(category, n.as_ptr()).is_null() });
+    // `UTF-8` alone is a locale of macOS's, for characters.
+    if name == "UTF-8" {
+        return set("C.UTF-8");
+    }
+    let plain = |s: &str, sizes: std::ops::RangeInclusive<usize>| sizes.contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric());
+    let (place, encoding) = name.split_once('.').unwrap_or((name, ""));
+    let is_name = place.split_once('_').is_some_and(|(l, c)| plain(l, 2..=3) && plain(c, 2..=4));
+    set(name) || is_name && set(if encoding.eq_ignore_ascii_case("UTF-8") { "C.UTF-8" } else { "C" })
+}
+pub extern "C" fn darwin_setlocale(category: c_int, locale: *const c_char) -> *const c_char {
+    static NAMES: std::sync::Mutex<[String; 6]> = std::sync::Mutex::new([const { String::new() }; 6]);
+    let which = match category {
+        0 => 0..6,
+        1..=6 => category as usize - 1..category as usize,
+        _ => return std::ptr::null(),
+    };
+    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    if !locale.is_null() {
+        let given = unsafe { std::ffi::CStr::from_ptr(locale) }.to_string_lossy();
+        let variable = |n: &str| std::env::var(n).ok().filter(|v| !v.is_empty());
+        let mut new = names.clone();
+        for i in which.clone() {
+            new[i] = match given.split_once('/') {
+                // As the answer for all of them is written when they differ.
+                Some(_) => given.split('/').nth(i).unwrap_or("C").to_owned(),
+                None if given.is_empty() => variable("LC_ALL").or_else(|| variable(CATEGORIES[i].1)).or_else(|| variable("LANG")).unwrap_or_else(|| "C".into()),
+                None => given.clone().into_owned(),
+            };
+        }
+        let done = which.clone().find(|&i| !set_host_locale(CATEGORIES[i].0, &new[i]));
+        if done.is_some() {
+            // All of it or none.
+            which.for_each(|i| {
+                set_host_locale(CATEGORIES[i].0, if names[i].is_empty() { "C" } else { &names[i] });
+            });
+            return std::ptr::null();
+        }
+        *names = new;
+    }
+    let named = |i: usize| if names[i].is_empty() { "C" } else { names[i].as_str() };
+    let answer = if which.clone().all(|i| named(i) == named(which.start)) { named(which.start).to_owned() } else { which.map(named).collect::<Vec<_>>().join("/") };
+    kept_name(&answer)
+}
+/// The same text at the same place each time, as callers do not free it.
+fn kept_name(name: &str) -> *const c_char {
+    static KEPT: std::sync::Mutex<Vec<&'static std::ffi::CStr>> = std::sync::Mutex::new(Vec::new());
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = kept.iter().find(|k| k.to_bytes() == name.as_bytes()) {
+        return k.as_ptr();
+    }
+    let new: &'static std::ffi::CStr = Box::leak(std::ffi::CString::new(name).unwrap_or_default().into_boxed_c_str());
+    kept.push(new);
+    new.as_ptr()
 }
 
 /// Exact 64-bit Darwin & Linux glibc `struct tm` (56 bytes — identical layout on x86_64/arm64).
@@ -454,6 +515,11 @@ pub extern "C" fn darwin_wctomb_l(s: *mut c_char, wc: i32, _loc: *mut c_void) ->
 pub extern "C" fn darwin_mbrtowc_l(pwc: *mut i32, s: *const c_char, n: usize, ps: *mut c_void, _loc: *mut c_void) -> usize {
     extern "C" { fn mbrtowc(pwc: *mut i32, s: *const c_char, n: usize, ps: *mut c_void) -> usize; }
     unsafe { mbrtowc(pwc, s, n, ps) }
+}
+
+pub extern "C" fn darwin_mbrlen_l(s: *const c_char, n: usize, ps: *mut c_void, _loc: *mut c_void) -> usize {
+    extern "C" { fn mbrlen(s: *const c_char, n: usize, ps: *mut c_void) -> usize; }
+    unsafe { mbrlen(s, n, ps) }
 }
 
 pub extern "C" fn darwin_wcrtomb_l(s: *mut c_char, wc: i32, ps: *mut c_void, _loc: *mut c_void) -> usize {
@@ -821,6 +887,20 @@ pub fn register_locale_symbols(syms: &mut HashMap<&'static str, usize>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_locale_is_set_and_told_as_on_a_mac() {
+        let told = |c: c_int, l: *const c_char| unsafe { let p = super::darwin_setlocale(c, l); (!p.is_null()).then(|| std::ffi::CStr::from_ptr(p).to_str().unwrap()) };
+        let codeset = || { unsafe extern "C" { fn nl_langinfo(i: c_int) -> *mut c_char; } unsafe { std::ffi::CStr::from_ptr(nl_langinfo(14)) }.to_str().unwrap() };
+        assert_eq!(told(0, std::ptr::null()), Some("C"));
+        assert_eq!(told(2, c"en_US.UTF-8".as_ptr()), Some("en_US.UTF-8"));
+        assert_eq!(codeset(), "UTF-8");
+        assert_eq!(told(0, std::ptr::null()), Some("C/en_US.UTF-8/C/C/C/C"));
+        assert_eq!(told(2, c"no such place".as_ptr()), None);
+        assert_eq!(told(2, std::ptr::null()), Some("en_US.UTF-8"));
+        assert_eq!(told(0, c"C".as_ptr()), Some("C"));
+        assert_ne!(codeset(), "UTF-8");
+    }
+
     use super::*;
     use std::ffi::CStr;
 

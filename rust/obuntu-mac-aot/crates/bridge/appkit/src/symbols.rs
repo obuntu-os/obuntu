@@ -105,6 +105,7 @@ const ICONS: &[(&str, &[&str])] = &[
     ("externaldrive", &["drive-harddisk"]),
     ("eye", &["view-reveal"]),
     ("eye.slash", &["view-conceal"]),
+    ("nosign", &["action-unavailable", "process-stop"]),
     ("eyedropper", &["color-select"]),
     ("face.smiling", &["face-smile"]),
     ("faceid", &["auth-face"]),
