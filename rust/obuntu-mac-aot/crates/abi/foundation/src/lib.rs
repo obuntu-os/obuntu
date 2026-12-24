@@ -68,6 +68,7 @@ mod folders;
 pub mod url_date;
 pub mod url_session;
 pub mod user_activity;
+mod xpc_connection;
 pub mod uttypes;
 mod boxed;
 pub mod values;
@@ -246,6 +247,10 @@ const CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSCondition", "_OBJC_CLASS_$_NSCondition", "_OBJC_METACLASS_$_NSCondition"),
     ("NSURLComponents", "_OBJC_CLASS_$_NSURLComponents", "_OBJC_METACLASS_$_NSURLComponents"),
     ("NSURLQueryItem", "_OBJC_CLASS_$_NSURLQueryItem", "_OBJC_METACLASS_$_NSURLQueryItem"),
+    ("NSXPCConnection", "_OBJC_CLASS_$_NSXPCConnection", "_OBJC_METACLASS_$_NSXPCConnection"),
+    ("NSXPCInterface", "_OBJC_CLASS_$_NSXPCInterface", "_OBJC_METACLASS_$_NSXPCInterface"),
+    ("NSXPCListener", "_OBJC_CLASS_$_NSXPCListener", "_OBJC_METACLASS_$_NSXPCListener"),
+    ("NSXPCListenerEndpoint", "_OBJC_CLASS_$_NSXPCListenerEndpoint", "_OBJC_METACLASS_$_NSXPCListenerEndpoint"),
 ];
 
 static UNCAUGHT_EXC_HANDLER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

@@ -171,8 +171,26 @@ fn fill_paint(ctx: &mut CGContext, r: &Rect, shape: ShapeKind, paint: &Paint) {
     fill_shape(ctx, r, shape, resolve(paint));
 }
 
+/// Hosting-view state used when drawing `Item::Platform` and `Item::TextInput`
+/// subviews inline at their exact Z-order inside `SwiftUI.NSHostingView`.
+pub struct HostDraw<'a> {
+    pub host_height: f64,
+    pub fields: &'a [usize],
+    pub field_idx: usize,
+}
+
 /// Draws a display list (coordinates: top-left origin, y down).
 pub fn draw(ctx: &mut CGContext, items: &[Item]) {
+    draw_inner(ctx, items, None);
+}
+
+/// Draws a display list for a `SwiftUI.NSHostingView`, rendering hosted AppKit
+/// subviews (`NSViewRepresentable`, `NSTextField`) inline in exact Z-order.
+pub fn draw_in_host(ctx: &mut CGContext, items: &[Item], host: &mut HostDraw<'_>) {
+    draw_inner(ctx, items, Some(host));
+}
+
+fn draw_inner(ctx: &mut CGContext, items: &[Item], mut host: Option<&mut HostDraw<'_>>) {
     let mut depth = 0usize;
     for item in items {
         match item {
@@ -259,18 +277,29 @@ pub fn draw(ctx: &mut CGContext, items: &[Item]) {
                 let a = ctx.gstate.alpha;
                 ctx.set_alpha(a * *o as f32);
             }
-            Item::Masked { content, mask } => draw_masked(ctx, content, mask),
-            Item::Filtered { content, filter } => draw_filtered(ctx, content, filter),
-            Item::Blended { content, mode } => draw_blended(ctx, content, *mode),
+            Item::Masked { content, mask } => draw_masked(ctx, content, mask, host.as_deref_mut()),
+            Item::Filtered { content, filter } => draw_filtered(ctx, content, filter, host.as_deref_mut()),
+            Item::Blended { content, mode } => draw_blended(ctx, content, *mode, host.as_deref_mut()),
             Item::Pop => {
                 if depth > 0 {
                     ctx.restore_gstate();
                     depth -= 1;
                 }
             }
-            Item::Platform { .. }
-            | Item::TextInput { .. }
-            | Item::Hit { .. }
+            Item::Platform { view, .. } => {
+                if let Some(h) = host.as_deref() {
+                    obuntu_bridge_appkit::state::render_subview_inline(*view, h.host_height, true, ctx);
+                }
+            }
+            Item::TextInput { .. } => {
+                if let Some(h) = host.as_deref_mut() {
+                    if let Some(&field) = h.fields.get(h.field_idx) {
+                        obuntu_bridge_appkit::state::render_subview_inline(field, h.host_height, true, ctx);
+                    }
+                    h.field_idx += 1;
+                }
+            }
+            Item::Hit { .. }
             | Item::Appear(_)
             | Item::Disappear(_)
             | Item::Tooltip { .. }
@@ -285,15 +314,15 @@ pub fn draw(ctx: &mut CGContext, items: &[Item]) {
 
 /// Draws `content` into a layer, `mask` into another, and composites the content onto
 /// `ctx` scaled by the mask's alpha.
-fn draw_masked(ctx: &mut CGContext, content: &[Item], mask: &[Item]) {
-    let layer = |items: &[Item]| {
-        let mut l = CGContext::new(ctx.width, ctx.height);
-        l.gstate = ctx.gstate.clone();
-        l.gstate.alpha = 1.0;
-        draw(&mut l, items);
-        l
-    };
-    let (body, shape) = (layer(content), layer(mask));
+fn draw_masked(ctx: &mut CGContext, content: &[Item], mask: &[Item], mut host: Option<&mut HostDraw<'_>>) {
+    let mut body = CGContext::new(ctx.width, ctx.height);
+    body.gstate = ctx.gstate.clone();
+    body.gstate.alpha = 1.0;
+    draw_inner(&mut body, content, host.as_deref_mut());
+    let mut shape = CGContext::new(ctx.width, ctx.height);
+    shape.gstate = ctx.gstate.clone();
+    shape.gstate.alpha = 1.0;
+    draw_inner(&mut shape, mask, host);
     let (bp, sp) = (body.pixels(), shape.pixels());
     for y in 0..ctx.height as usize {
         for x in 0..ctx.width as usize {
@@ -310,12 +339,12 @@ fn draw_masked(ctx: &mut CGContext, content: &[Item], mask: &[Item]) {
 }
 
 /// Draws `content` into a layer, changes its colours and composites it onto `ctx`.
-fn draw_filtered(ctx: &mut CGContext, content: &[Item], filter: &crate::model::ColorFilter) {
+fn draw_filtered(ctx: &mut CGContext, content: &[Item], filter: &crate::model::ColorFilter, host: Option<&mut HostDraw<'_>>) {
     use crate::model::ColorFilter as F;
     let mut layer = CGContext::new(ctx.width, ctx.height);
     layer.gstate = ctx.gstate.clone();
     layer.gstate.alpha = 1.0;
-    draw(&mut layer, content);
+    draw_inner(&mut layer, content, host);
     const LUM: [f32; 3] = [0.2126, 0.7152, 0.0722];
     // Rows of a matrix that moves colours `s` of the way from gray, turned by an angle.
     let hue = |a: f32| {
@@ -360,11 +389,11 @@ fn draw_filtered(ctx: &mut CGContext, content: &[Item], filter: &crate::model::C
 
 /// Draws `content` into a layer and composites it onto `ctx` with `BlendMode` case `mode`
 /// (W3C compositing formulas, non-premultiplied source over the blended colour).
-fn draw_blended(ctx: &mut CGContext, content: &[Item], mode: u8) {
+fn draw_blended(ctx: &mut CGContext, content: &[Item], mode: u8, host: Option<&mut HostDraw<'_>>) {
     let mut layer = CGContext::new(ctx.width, ctx.height);
     layer.gstate = ctx.gstate.clone();
     layer.gstate.alpha = 1.0;
-    draw(&mut layer, content);
+    draw_inner(&mut layer, content, host);
     let lp = layer.pixels().to_vec();
     let bpr = layer.bytes_per_row;
     for y in 0..ctx.height as usize {

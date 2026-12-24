@@ -603,7 +603,7 @@ fn update_inner(view: usize, allow_resize: bool) {
 /// Places app `NSView`s and native text fields where layout put them.
 fn sync_subviews(view: usize) {
     let items = with_host(view, |h| h.items.clone()).unwrap_or_default();
-    if items.iter().any(|i| matches!(i, Item::Hover { .. })) && with_host(view, |h| !std::mem::replace(&mut h.tracking, true)).unwrap_or(false) {
+    if has_hover(&items) && with_host(view, |h| !std::mem::replace(&mut h.tracking, true)).unwrap_or(false) {
         // NSTrackingMouseEnteredAndExited | MouseMoved | ActiveAlways | InVisibleRect.
         let cls = objc_getClass(c"NSTrackingArea".as_ptr()) as *mut c_void;
         let area = objc_msgSend(cls, intern_sel("alloc"), 0, 0, 0, 0);
@@ -611,7 +611,20 @@ fn sync_subviews(view: usize) {
         objc_msgSend(view as *mut c_void, intern_sel("addTrackingArea:"), area as usize, 0, 0, 0);
     }
     let mut field_index = 0usize;
-    for it in &items {
+    sync_items(view, &items, &mut field_index);
+}
+
+fn has_hover(items: &[Item]) -> bool {
+    items.iter().any(|i| match i {
+        Item::Hover { .. } => true,
+        Item::Masked { content, mask } => has_hover(content) || has_hover(mask),
+        Item::Filtered { content, .. } | Item::Blended { content, .. } => has_hover(content),
+        _ => false,
+    })
+}
+
+fn sync_items(view: usize, items: &[Item], field_index: &mut usize) {
+    for it in items {
         match it {
             Item::Platform { rect, view: sub } => {
                 let known = with_host(view, |h| !h.platform.insert(*sub)).unwrap_or(true);
@@ -621,17 +634,18 @@ fn sync_subviews(view: usize) {
                 obuntu_bridge_appkit::views::set_view_frame(*sub as *mut c_void, CGRect::new(rect.x, rect.y, rect.w, rect.h));
             }
             Item::TextInput { rect, binding, prompt, focus, .. } => {
+                let idx = *field_index;
                 let current = read_string_binding(binding);
-                let existing = with_host(view, |h| h.fields.get(field_index).cloned()).flatten();
+                let existing = with_host(view, |h| h.fields.get(idx).cloned()).flatten();
                 let field = match existing {
                     Some((field, last)) => {
                         let shown = field_text(field);
                         if shown != last {
                             write_string_binding(binding, &shown);
-                            with_host(view, |h| h.fields[field_index].1 = shown.clone());
+                            with_host(view, |h| h.fields[idx].1 = shown.clone());
                         } else if current != last {
                             set_field_text(field, &current);
-                            with_host(view, |h| h.fields[field_index].1 = current.clone());
+                            with_host(view, |h| h.fields[idx].1 = current.clone());
                         }
                         field
                     }
@@ -649,7 +663,14 @@ fn sync_subviews(view: usize) {
                 if let Some(spec) = focus {
                     sync_focus(view, field, spec);
                 }
-                field_index += 1;
+                *field_index += 1;
+            }
+            Item::Masked { content, mask } => {
+                sync_items(view, content, field_index);
+                sync_items(view, mask, field_index);
+            }
+            Item::Filtered { content, .. } | Item::Blended { content, .. } => {
+                sync_items(view, content, field_index);
             }
             _ => {}
         }
@@ -730,7 +751,11 @@ extern "C" fn host_draw_rect(view: *mut c_void, _sel: *const c_char, _x: f64, _y
     if ctx.is_null() {
         return;
     }
-    let items = with_host(view, |h| h.items.clone()).unwrap_or_default();
+    let (items, fields, host_height) = with_host(view, |h| {
+        let fields: Vec<usize> = h.fields.iter().map(|(f, _)| *f).collect();
+        (h.items.clone(), fields, h.size.1)
+    })
+    .unwrap_or_default();
     if crate::trace() {
         let kinds: Vec<&str> = items.iter().map(crate::layout::item_kind).collect();
         eprintln!("[swiftui] draw {view:#x}: {} items {:?}", items.len(), kinds.iter().take(40).collect::<Vec<_>>());
@@ -738,7 +763,8 @@ extern "C" fn host_draw_rect(view: *mut c_void, _sel: *const c_char, _x: f64, _y
             trace_items(&items, 1);
         }
     }
-    crate::render::draw(unsafe { &mut *ctx }, &items);
+    let mut host_draw = crate::render::HostDraw { host_height, fields: &fields, field_idx: 0 };
+    crate::render::draw_in_host(unsafe { &mut *ctx }, &items, &mut host_draw);
 }
 
 /// Lists what is drawn, and what is inside of it.

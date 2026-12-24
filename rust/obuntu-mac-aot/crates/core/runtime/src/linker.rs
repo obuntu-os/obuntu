@@ -428,7 +428,7 @@ fn install_crash_reporter() {
     let mut sa = [0u8; 152];
     let handler = crash_sigsegv_handler as *const () as usize as u64;
     sa[0..8].copy_from_slice(&handler.to_le_bytes());
-    let flags: i32 = 4 | 0x0800_0000; // SA_SIGINFO | SA_ONSTACK (Linux x86_64 glibc sigaction.sa_flags is at offset 136!)
+    let flags: i32 = 4 | 0x0800_0000 | 0x4000_0000; // SA_SIGINFO | SA_ONSTACK | SA_NODEFER (Linux x86_64 glibc sigaction.sa_flags is at offset 136!)
     sa[136..140].copy_from_slice(&flags.to_le_bytes());
     unsafe {
         sigaction(11, sa.as_ptr(), std::ptr::null_mut());

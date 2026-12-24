@@ -230,7 +230,7 @@ fn remove_thread_alt_stack(mem: *mut c_void) {
     if mem.is_null() {
         return;
     }
-    const SS_DISABLE: c_int = 4;
+    const SS_DISABLE: c_int = 2; // Linux SS_DISABLE (Darwin is 4)
     let ss = StackT { ss_sp: std::ptr::null_mut(), ss_flags: SS_DISABLE, ss_size: 0 };
     unsafe {
         sigaltstack(&ss, std::ptr::null_mut());

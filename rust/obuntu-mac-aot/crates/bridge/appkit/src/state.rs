@@ -475,6 +475,41 @@ fn render_as_it_is(view_ptr: usize, ctx: &mut CGContext, parent: Option<(f64, bo
     }
     render_solid(view_ptr, &v, ctx, parent);
 }
+thread_local! {
+    static INLINE_DRAWN: std::cell::RefCell<Vec<std::collections::HashSet<usize>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct InlineScope;
+impl InlineScope {
+    fn enter() -> Self {
+        INLINE_DRAWN.with(|s| s.borrow_mut().push(std::collections::HashSet::new()));
+        Self
+    }
+}
+impl Drop for InlineScope {
+    fn drop(&mut self) {
+        INLINE_DRAWN.with(|s| {
+            s.borrow_mut().pop();
+        });
+    }
+}
+
+/// Renders a direct subview of the currently drawing view inline at its exact Z-order
+/// (for example an `NSViewRepresentable` or native text field hosted by `SwiftUI.NSHostingView`)
+/// and records it so the parent's post-`drawRect:` subview pass does not draw it a second time.
+pub fn render_subview_inline(sub_ptr: usize, parent_height: f64, parent_flipped: bool, ctx: &mut CGContext) {
+    if sub_ptr < 0x1000 {
+        return;
+    }
+    INLINE_DRAWN.with(|s| {
+        if let Some(top) = s.borrow_mut().last_mut() {
+            top.insert(sub_ptr);
+        }
+    });
+    render_view(sub_ptr, ctx, Some((parent_height, parent_flipped)));
+}
+
 /// What a view draws, or else the views in it.
 fn draw_inside(view_ptr: usize, v: &ViewState, ctx: &mut CGContext, views: bool, asked: bool) {
     let (w, h) = (v.frame.size.width, v.frame.size.height);
@@ -514,7 +549,11 @@ fn draw_inside(view_ptr: usize, v: &ViewState, ctx: &mut CGContext, views: bool,
         }
         ctx.translate_ctm(-b.origin.x, if flipped { -b.origin.y } else { b.origin.y });
     }
+    let drawn: std::collections::HashSet<usize> = INLINE_DRAWN.with(|s| s.borrow().last().cloned().unwrap_or_default());
     for &sub in &v.subviews {
+        if drawn.contains(&sub) {
+            continue;
+        }
         render_view(sub, ctx, Some((inner, flipped)));
     }
     ctx.restore_gstate();
@@ -528,6 +567,7 @@ fn fill_layer(view: usize, v: &ViewState) -> bool {
     asked
 }
 fn render_solid(view_ptr: usize, v: &ViewState, ctx: &mut CGContext, parent: Option<(f64, bool)>) {
+    let _inline_scope = InlineScope::enter();
     let asked = fill_layer(view_ptr, v);
     let (w, h) = (v.frame.size.width, v.frame.size.height);
     // Cocoa frames are in the superview's coordinates: measured from its bottom edge unless
@@ -592,5 +632,63 @@ mod own_picture_tests {
         assert_eq!((drawn(), drawn()), (1, 0));
         send(v, "display", &[]);
         assert_eq!(drawn(), 1);
+    }
+
+    static INLINE_CHILD_DRAWN: AtomicUsize = AtomicUsize::new(0);
+    static INLINE_CHILD_PTR: AtomicUsize = AtomicUsize::new(0);
+
+    extern "C-unwind" fn draw_inline_child(_: Id, _: Sel, _: CGRect) {
+        INLINE_CHILD_DRAWN.fetch_add(1, Ordering::SeqCst);
+        if let Some(c) = crate::drawing::context() {
+            c.set_rgb_fill_color(0.0, 0.0, 1.0, 1.0);
+            c.fill_rect(CGRect::new(0.0, 0.0, 20.0, 10.0));
+        }
+    }
+
+    extern "C-unwind" fn draw_inline_parent(_: Id, _: Sel, _: CGRect) {
+        let child = INLINE_CHILD_PTR.load(Ordering::SeqCst);
+        if let Some(c) = crate::drawing::context() {
+            // Draw background child inline first, then paint red foreground on top.
+            render_subview_inline(child, 10.0, true, c);
+            c.set_rgb_fill_color(1.0, 0.0, 0.0, 1.0);
+            c.fill_rect(CGRect::new(0.0, 0.0, 20.0, 10.0));
+        }
+    }
+
+    extern "C-unwind" fn flipped_yes(_: Id, _: Sel) -> bool {
+        true
+    }
+
+    #[test]
+    fn render_subview_inline_preserves_z_order_without_double_draw() {
+        crate::init_appkit_classes();
+        let _l = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        let parent_cls = define::<u8>("ObuntuTestInlineParent", "NSView");
+        methods(parent_cls, &[("drawRect:", draw_inline_parent as P), ("isFlipped", flipped_yes as P)]);
+        let child_cls = define::<u8>("ObuntuTestInlineChild", "NSView");
+        methods(child_cls, &[("drawRect:", draw_inline_child as P)]);
+
+        let parent = obuntu_abi_objc::runtime::class_createInstance(parent_cls as _, 0) as Id;
+        let child = obuntu_abi_objc::runtime::class_createInstance(child_cls as _, 0) as Id;
+        INLINE_CHILD_PTR.store(child as usize, Ordering::SeqCst);
+        INLINE_CHILD_DRAWN.store(0, Ordering::SeqCst);
+
+        {
+            let mut st = store().lock().unwrap();
+            let mut pv = ViewState::new(ViewKind::Plain, CGRect::new(0.0, 0.0, 20.0, 10.0));
+            pv.subviews.push(child as usize);
+            st.views.insert(parent as usize, pv);
+            let mut cv = ViewState::new(ViewKind::Plain, CGRect::new(0.0, 0.0, 20.0, 10.0));
+            cv.superview = parent as usize;
+            st.views.insert(child as usize, cv);
+        }
+
+        let mut ctx = CGContext::new(20, 10);
+        render_view(parent as usize, &mut ctx, None);
+
+        assert_eq!(INLINE_CHILD_DRAWN.load(Ordering::SeqCst), 1, "inline child must be drawn exactly once");
+        let px = ctx.pixels();
+        let mid = 5 * ctx.bytes_per_row + 10 * 4;
+        assert_eq!((px[mid], px[mid + 1], px[mid + 2], px[mid + 3]), (255, 0, 0, 255), "foreground drawn after inline subview must stay on top");
     }
 }
