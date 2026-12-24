@@ -961,6 +961,9 @@ class TokenSavingTests(unittest.TestCase):
         self.assertEqual(a, PL.screen_signature("<screen>x</screen>", "ab"))
         self.assertNotEqual(a, PL.screen_signature("<screen>x</screen>", "ac"))
         self.assertNotEqual(a, PL.screen_signature("<screen>y</screen>", "ab"))
+        bar1 = '  [u9] button "Stop computer pilot, PILOT 1/20"\n  [u11] button "Processor 24%, memory 22%"\n  [e1] button "Send"'
+        bar2 = '  [u9] button "Stop computer pilot, PILOT 2/20"\n  [u11] button "Processor 41%, memory 23%"\n  [e1] button "Send"'
+        self.assertEqual(PL.screen_signature(bar1, "ab"), PL.screen_signature(bar2, "ab"))
 
 
 class ResolveTests(unittest.TestCase):
