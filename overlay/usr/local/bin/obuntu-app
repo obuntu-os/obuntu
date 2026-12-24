@@ -36,7 +36,7 @@ KIND_OF = (
     (re.compile(r"^(foot|org\.codeberg\.dnkl\.foot)", re.I), "the terminal"),
     (re.compile(r"^(nm-connection-editor|blueman-manager)", re.I), "part of the network and Bluetooth settings"),
 )
-SOURCE_LABEL = {"apt": "apt package", "snap": "Snap", "flatpak": "Flatpak", "appimage": "AppImage",
+SOURCE_LABEL = {"tui": "Terminal app", "apt": "apt package", "snap": "Snap", "flatpak": "Flatpak", "appimage": "AppImage",
                 "webapp": "Web app", "user": "Launcher entry", "unknown": "Unknown"}
 USER_DATA_NOTE = "Your personal files, settings, and project folders are kept."
 
@@ -102,6 +102,8 @@ def classify(path, entry):
         return {"source": "webapp", "package": stem[len("obuntu-webapp-"):]}
     if stem.startswith("obuntu-appimage-"):
         return {"source": "appimage", "package": stem[len("obuntu-appimage-"):], "binary": entry.get("X-Obuntu-AppImage", "")}
+    if stem.startswith("obuntu-tui-") and entry.get("X-Obuntu-TUI") == "true":     # added by the person with obuntu-tui
+        return {"source": "tui", "package": stem[len("obuntu-tui-"):]}
     if "X-SnapInstanceName" in entry or sp.startswith(str(SNAP_DIR)):
         return {"source": "snap", "package": entry.get("X-SnapInstanceName") or stem.split("_")[0]}
     if "flatpak/exports" in sp or "X-Flatpak" in entry:
@@ -118,7 +120,7 @@ def classify(path, entry):
 
 def core_reason(ident, name, entry, src):
     """A plain sentence when this app must not be removed, else ''."""
-    if src["source"] in ("webapp", "appimage"):
+    if src["source"] in ("webapp", "appimage", "tui"):
         return ""
     pkg = src.get("package", "")
     ident = ident[:-8] if ident.endswith(".desktop") else ident
@@ -187,6 +189,8 @@ def uninstall_cmd(src, path):
         return ["flatpak", "uninstall", "-y", "--system" if sysw else "--user", pkg], sysw, f"the Flatpak {pkg}"
     if s == "appimage":
         return ["obuntu-appimage", "remove", pkg], False, f"the AppImage {pkg} (its file, launcher and icon)"
+    if s == "tui":
+        return ["obuntu-tui", "remove", pkg], False, f"the terminal app {pkg} (its launcher; the program it runs is left alone)"
     if s == "webapp":
         return None, False, f"the web app {pkg} (its launcher and icon; saved sign-ins stay in your data folder)"
     if s == "user":

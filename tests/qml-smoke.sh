@@ -142,6 +142,9 @@ if [[ -z "${custom_steps:-}" ]]; then
   expect "nothing holds the keyboard when every popup is closed" [ -z "$(kb)" ]
   expect "no click catcher left behind" no_vis "obuntu-panel-backdrop"
   ipc panel open network >/dev/null; sleep 0.5
+  nf="$(ipc ui describe | python3 -c 'import json,sys
+print(next((c["name"] for w in json.load(sys.stdin)["windows"] for c in w["controls"] if c.get("focused") and w["ns"]=="obuntu-panel"), "none"))')"
+  expect "network panel: the keyboard starts on a tab, never on Aeroplane mode (got: $nf)" [ "$nf" != "Aeroplane mode" ] && [ "$nf" != none ]
   expect "open panel takes the keyboard" has_kb "obuntu-panel"
   expect "a panel opened over IPC becomes visible" has_vis "obuntu-panel "
   ipc harness event openwindow "a1b2,1,hyprpolkitagent,Authenticate" >/dev/null; sleep 0.5

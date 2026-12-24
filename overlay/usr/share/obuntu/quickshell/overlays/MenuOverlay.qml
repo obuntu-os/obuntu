@@ -1692,6 +1692,7 @@ PanelWindow {
                         ColumnLayout {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 96
+                            Layout.rightMargin: pinChip.visible ? pinChip.width + 8 : 0     // a long description ends before the pin button
                             spacing: 1
                             Text {
                                 Layout.fillWidth: true
@@ -1830,6 +1831,7 @@ PanelWindow {
                     }
                     // Pin / unpin this app in the dock
                     Rectangle {
+                        id: pinChip
                         readonly property bool pinned: overlay.isPinned(modelData)
                         visible: modelData.kind === "app" && !appMenu.visible && (rowMa.containsMouse || pinMa.containsMouse || overlay.selectedIndex === index)
                         anchors.right: parent.right

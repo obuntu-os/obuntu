@@ -481,6 +481,28 @@ def monitor_usable_area(monitors: list[dict[str, Any]], monitor_id: Any = None) 
     return int(m["x"] + left), int(m["y"] + top), max(200, int(w - left - right)), max(160, int(h - top - bottom))
 
 
+def float_new_window(
+    addr: str,
+    *,
+    hj: Callable[..., Any] | None = None,
+    disp: Callable[..., None] | None = None,
+) -> bool:
+    """Float a window that just opened on an all-floating workspace, centred below the top bar like in Freedom.
+    Left alone, Hyprland gave it the full screen, with its title bar behind the top bar. A window that already
+    floats (a dialog) keeps its own size. True when it was placed."""
+    hj, disp = hj or _default_hj, disp or _default_disp
+    clients = hj("clients") or []
+    c = next((c for c in clients if c.get("address") == addr), None)
+    if not c or c.get("floating"):
+        return False
+    others = sum(1 for o in clients if o.get("workspace") == c.get("workspace") and o is not c and o.get("mapped", True))
+    x, y, w, h = compute_cascade_rect(monitor_usable_area(hj("monitors") or [], c.get("monitor")), others, others + 1)
+    disp("setfloating", f"address:{addr}")
+    disp("resizewindowpixel", f"exact {w} {h},address:{addr}")
+    disp("movewindowpixel", f"exact {x} {y},address:{addr}")
+    return True
+
+
 def _load_runtime_state(path: pathlib.Path | None = None) -> dict[str, Any]:
     p = path or runtime_state_path()
     try:
