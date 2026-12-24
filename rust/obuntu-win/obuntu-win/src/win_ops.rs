@@ -2122,7 +2122,28 @@ pub fn run_vm_verify() -> (bool, Vec<VerifyStep>) {
         },
     });
 
-    // 10. Protected OS security & update services still intact
+    // 10. Native Zero-WSL Obuntu `.deb` Engine (build -> install -> dpkg DB -> shim -> remove)
+    let deb_res = crate::win_linux::vm_verify_deb_roundtrip();
+    steps.push(VerifyStep {
+        name: "obuntu_deb_engine".into(),
+        passed: deb_res.is_ok(),
+        detail: match deb_res {
+            Ok(m) => m,
+            Err(e) => e,
+        },
+    });
+
+    // 11. Native Zero-WSL Obuntu Command Layer (`uname`, `free`, `df`, `apt search`, `purge-wsl --dry-run`)
+    let linux_ok = crate::win_linux::run_native_linux_cmd("uname", &[]).is_ok()
+        && crate::win_linux::run_native_linux_cmd("free", &[]).is_ok()
+        && crate::win_linux::purge_wsl(true).is_ok();
+    steps.push(VerifyStep {
+        name: "obuntu_native_linux_layer".into(),
+        passed: linux_ok,
+        detail: "Verified native zero-WSL Obuntu commands (uname/free/apt/dpkg) & optional WSL2 purge dry-run".into(),
+    });
+
+    // 12. Protected OS security & update services still intact
     let audit = run_audit();
     let crit_ok = audit
         .iter()

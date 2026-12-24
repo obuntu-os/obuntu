@@ -70,6 +70,8 @@ param(
     [switch]$ThemeVsCode,
     [switch]$InstallTailscale,
     [switch]$InstallOllama,
+    [switch]$WithObuntuLinux,
+    [switch]$PurgeWsl,
     [switch]$CreateRestorePoint,
 
     [string]$RepoBranch = "master"
@@ -156,8 +158,10 @@ if ($RustExe) {
         $rArgs += @("doctor")
     } elseif ($Defaults) {
         $rArgs += @("apply", "--profile", $Profile, "--shell", $ShellMode, "--theme", $Theme, "--browser", $Browser)
-        if ($KeepXbox)     { $rArgs += "--keep-xbox" }
-        if ($KeepOneDrive) { $rArgs += "--keep-onedrive" }
+        if ($KeepXbox)        { $rArgs += "--keep-xbox" }
+        if ($KeepOneDrive)    { $rArgs += "--keep-onedrive" }
+        if ($WithObuntuLinux) { $rArgs += "--with-linux" }
+        if ($PurgeWsl)        { $rArgs += "--purge-wsl" }
     }
     if ($rArgs.Count -gt 0) {
         if ($DryRun) { $rArgs += "--dry-run" }

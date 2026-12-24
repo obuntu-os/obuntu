@@ -85,6 +85,13 @@ obuntu-win mcp --self-test --computer  # Verifies JSON-RPC handshake, tools/list
 obuntu-win ai enable --mcp             # Opt-in to gated computer control (Alt+Shift+Esc = emergency Stop)
 ```
 
+### Optional Native Zero-WSL Obuntu `.deb` & Command Layer
+
+Opt-in (`obuntu-win apply --with-linux` or `obuntu-win linux install-shims`, plus optional `--purge-wsl` / `obuntu-win linux purge-wsl` to remove WSL2 & `VirtualMachinePlatform` hypervisor overhead):
+- **Native Rust `.deb` engine** (`obuntu-win deb -i <file.deb>` / `dpkg -l` / `dpkg -r <pkg>`): pure-Rust GNU `ar` parser + native `tar.exe` extraction into `%LOCALAPPDATA%\Obuntu\rootfs\` with standard `/var/lib/dpkg/status` database and auto-generated command shims in `%LOCALAPPDATA%\Obuntu\linux-bin\` (0 MB VM RAM).
+- **34 identical Obuntu/Linux commands on Windows PATH**: `apt`, `apt-get`, `dpkg`, `sudo` (official UAC), `systemctl`, `journalctl`, `uname`, `free`, `df`, `uptime`, `ls`/`ll`/`la`, `cat`, `head`, `tail`, `grep`, `find`, `which`, `touch`, `pwd`, `ps`, `kill`, `obuntu-doctor`, `obuntu-diagnose`, `obuntu-open`, `obuntu-theme`, `obuntu-mcp`, `obuntu-computer`, `obuntu-plugin`, `obuntu-scaffold`, `obuntu-capture`, `flea`, `obuntu-notes`.
+- **Optional WSL2 purge** (`obuntu-win linux purge-wsl`): cleanly shuts down WSL, disables `WSLService` / `Microsoft-Windows-Subsystem-Linux` / `VirtualMachinePlatform`, and removes the WSL AppX package when you no longer want Hyper-V/`vmmemWSL` overhead.
+
 ### Instant Rollback (Never Locked Out)
 
 ```powershell

@@ -363,3 +363,62 @@ fn wm_user_config_rules_and_roundtrip_work() {
     assert_eq!(cfg.workspace_rule_for("Zen Browser", "MozillaWindowClass"), Some(2));
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn native_deb_ar_parser_control_elf_and_dpkg_db_work() {
+    use crate::linux_compat::{
+        build_ar_archive, detect_shebang_interpreter, is_elf_binary, load_dpkg_db,
+        lookup_ubuntu_pkg, parse_ar_archive, parse_deb_control, save_dpkg_db, InstalledDeb,
+        NATIVE_LINUX_SHIMS,
+    };
+    use std::collections::BTreeMap;
+
+    let ctrl_raw = "Package: obuntu-hello\nVersion: 1.2.3\nArchitecture: all\nMaintainer: Obuntu\nDepends: python3\nDescription: Native test package\n Multi-line desc\n";
+    let deb = build_ar_archive(&[
+        ("debian-binary", b"2.0\n"),
+        ("control.tar", ctrl_raw.as_bytes()),
+        ("data.tar", b"payload"),
+    ]);
+    let members = parse_ar_archive(&deb).expect("parse ar");
+    assert_eq!(members.len(), 3);
+    assert_eq!(members[0].name, "debian-binary");
+    assert_eq!(members[0].data, b"2.0\n");
+
+    let ctrl = parse_deb_control(ctrl_raw);
+    assert_eq!(ctrl.package, "obuntu-hello");
+    assert_eq!(ctrl.version, "1.2.3");
+    assert!(ctrl.description.contains("Multi-line desc"));
+
+    assert!(is_elf_binary(b"\x7fELF\x02\x01\x01\x00"));
+    assert!(!is_elf_binary(b"#!/usr/bin/env python3\nprint(1)\n"));
+    assert_eq!(
+        detect_shebang_interpreter(b"#!/usr/bin/env python3\nprint(1)\n").as_deref(),
+        Some("python3")
+    );
+    assert_eq!(
+        detect_shebang_interpreter(b"#!/bin/sh\necho hi\n").as_deref(),
+        Some("sh")
+    );
+
+    assert!(lookup_ubuntu_pkg("ripgrep").is_some());
+    assert!(lookup_ubuntu_pkg("busybox").is_some());
+    assert!(NATIVE_LINUX_SHIMS.len() >= 30);
+
+    let tmp = std::env::temp_dir().join(format!("obuntu-dpkg-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let mut db = BTreeMap::new();
+    db.insert(
+        ctrl.package.clone(),
+        InstalledDeb {
+            control: ctrl.clone(),
+            installed_files: vec!["usr/bin/obuntu-hello".into()],
+            shims: vec!["obuntu-hello.cmd".into()],
+            elf_binaries: Vec::new(),
+        },
+    );
+    save_dpkg_db(&tmp, &db).unwrap();
+    let back = load_dpkg_db(&tmp);
+    assert_eq!(back.get("obuntu-hello").unwrap().control.version, "1.2.3");
+    assert!(tmp.join("var/lib/dpkg/status").is_file());
+    let _ = std::fs::remove_dir_all(&tmp);
+}

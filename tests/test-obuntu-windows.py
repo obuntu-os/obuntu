@@ -40,6 +40,7 @@ class ObuntuWindowsTests(unittest.TestCase):
             REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/lib.rs",
             REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/ai_control.rs",
             REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/browsers.rs",
+            REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/linux_compat.rs",
             REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/plugins.rs",
             REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/redact.rs",
             REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/replacements.rs",
@@ -48,6 +49,7 @@ class ObuntuWindowsTests(unittest.TestCase):
             REPO_ROOT / "rust/obuntu-win/obuntu-win-shell/src/win_shell.rs",
             REPO_ROOT / "rust/obuntu-win/obuntu-win-files/src/win_gui.rs",
             REPO_ROOT / "rust/obuntu-win/obuntu-win/src/win_ai.rs",
+            REPO_ROOT / "rust/obuntu-win/obuntu-win/src/win_linux.rs",
             REPO_ROOT / "rust/obuntu-win/obuntu-win/src/win_ops.rs",
             REPO_ROOT / "scripts/build-obuntu-windows.sh",
             REPO_ROOT / "docs/OBUNTU-WINDOWS.md",
@@ -187,6 +189,30 @@ class ObuntuWindowsTests(unittest.TestCase):
                 r"https?://[^\s\"']+\.iso\b",
                 f"{ps} must never hardcode or redistribute a Windows ISO URL",
             )
+
+
+    def test_portable_plugin_scaffold_matches_linux_and_windows_schema(self) -> None:
+        import os
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, HOME=tmp)
+            res = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "overlay/usr/local/bin/obuntu-scaffold"), "plugin", "Net Info", "--portable"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, f"obuntu-scaffold --portable failed:\n{res.stdout}\n{res.stderr}")
+            pdir = pathlib.Path(tmp) / ".config/obuntu/plugins/net-info"
+            manifest = json.loads((pdir / "plugin.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["id"], "net-info")
+            self.assertGreaterEqual(manifest["interval_ms"], 5000)
+            self.assertTrue(manifest["command_windows"])
+            self.assertTrue(manifest["command_linux"])
+            for f in ("plugin.py", "plugin.sh", "plugin.ps1"):
+                self.assertTrue((pdir / f).is_file(), f"Missing portable plugin script: {f}")
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ pub mod footprint;
 pub mod ipc;
 pub mod launcher;
 pub mod layout;
+pub mod linux_compat;
 pub mod manifests;
 pub mod plugins;
 pub mod redact;

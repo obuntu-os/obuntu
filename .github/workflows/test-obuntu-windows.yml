@@ -56,14 +56,16 @@ jobs:
           }
           Write-Host "=== 1. Baseline VM Audit ==="
           Invoke-Checked @(".\dist\windows\obuntu-win.exe", "audit")
-          Write-Host "=== 2. Automated vm-verify (MUST pass 10/10) ==="
+          Write-Host "=== 2. Automated vm-verify (MUST pass 12/12) ==="
           Invoke-Checked @(".\dist\windows\obuntu-win.exe", "vm-verify")
-          Write-Host "=== 2b. Browser Selector, Replacements, AI/MCP, Plugins & Obuntu Doctor ==="
+          Write-Host "=== 2b. Browser Selector, Replacements, AI/MCP, Plugins, Zero-WSL Obuntu Layer & Doctor ==="
           Invoke-Checked @(".\dist\windows\obuntu-win.exe", "browser", "list")
           Invoke-Checked @(".\dist\windows\obuntu-win.exe", "replacements")
           Invoke-Checked @(".\dist\windows\obuntu-win.exe", "ai", "status")
           Invoke-Checked @(".\dist\windows\obuntu-win.exe", "mcp", "--self-test", "--computer")
           Invoke-Checked @(".\dist\windows\obuntu-win.exe", "plugin", "list")
+          Invoke-Checked @(".\dist\windows\obuntu-win.exe", "linux", "status")
+          Invoke-Checked @(".\dist\windows\obuntu-win.exe", "apt", "search", "ripgrep")
           Invoke-Checked @(".\dist\windows\obuntu-win.exe", "doctor")
           Write-Host "=== 3. Live Explorer-Free Apply inside disposable VM ==="
           Invoke-Checked @(".\dist\windows\obuntu-win.exe", "apply", "--profile", "workstation", "--shell", "replace", "--theme", "obuntu-obsidian")

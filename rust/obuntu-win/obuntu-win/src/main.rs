@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod win_ai;
 #[cfg(windows)]
+mod win_linux;
+#[cfg(windows)]
 mod win_ops;
 
 #[cfg(not(windows))]
@@ -21,7 +23,10 @@ USAGE:
   obuntu-win audit [--json]
   obuntu-win debloat [--profile minimal|workstation|enterprise] [--keep-xbox] [--keep-onedrive] [--dry-run]
   obuntu-win harden [--dry-run]
-  obuntu-win apply [--profile workstation] [--shell replace|overlay] [--theme obuntu-obsidian] [--browser auto|zen|brave|firefox|librewolf|vivaldi|chromium|chrome|keep-edge] [--keep-xbox] [--keep-onedrive] [--dry-run]
+  obuntu-win apply [--profile workstation] [--shell replace|overlay] [--theme obuntu-obsidian] [--browser auto|zen|...] [--with-linux] [--purge-wsl] [--keep-xbox] [--keep-onedrive] [--dry-run]
+  obuntu-win deb|dpkg -l|-I <file.deb>|-i <file.deb>|-r <pkg>   (native zero-WSL Obuntu .deb engine)
+  obuntu-win apt update|search [q]|list|install <pkg|file.deb>|remove <pkg>
+  obuntu-win linux status|install-shims|remove-shims|purge-wsl|cmd <name> [--dry-run] [--json]
   obuntu-win browser list|auto|pick|set <id>|purge-edge [--force] [--no-install] [--dry-run]
   obuntu-win doctor [--fix] [--json]
   obuntu-win open <path-or-url>
@@ -432,6 +437,51 @@ fn main() {
                 println!("[linux] plugin CLI manages portable plugins in ~/.config/obuntu/plugins/");
             }
         }
+        "deb" | "dpkg" => {
+            #[cfg(windows)]
+            {
+                if let Err(e) = win_linux::dpkg_cli(&args[1..]) {
+                    eprintln!("dpkg error: {e}");
+                    std::process::exit(1);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                println!("[linux] native Obuntu .deb engine runs on Windows");
+            }
+        }
+        "apt" | "apt-get" => {
+            #[cfg(windows)]
+            {
+                if let Err(e) = win_linux::apt_cli(&args[1..]) {
+                    eprintln!("apt error: {e}");
+                    std::process::exit(1);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                println!(
+                    "[linux] Obuntu zero-WSL apt bridge ({} packages)",
+                    obuntu_win_core::linux_compat::UBUNTU_PACKAGE_BRIDGE.len()
+                );
+            }
+        }
+        "linux" => {
+            #[cfg(windows)]
+            {
+                if let Err(e) = win_linux::linux_cli(&args, dry_run, as_json) {
+                    eprintln!("linux error: {e}");
+                    std::process::exit(1);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                println!(
+                    "[linux] Obuntu native zero-WSL layer ({} command shims)",
+                    obuntu_win_core::linux_compat::NATIVE_LINUX_SHIMS.len()
+                );
+            }
+        }
         "elevate" => {
             #[cfg(windows)]
             {
@@ -542,10 +592,18 @@ fn main() {
                         std::process::exit(1);
                     }
                 };
+                let with_linux = has_flag(&args, "--with-linux");
+                let do_purge_wsl = has_flag(&args, "--purge-wsl");
                 let _ = win_ops::run_debloat(profile, keep_xbox, _keep_onedrive, dry_run);
                 let _ = win_ops::run_purge_replaced(true, dry_run);
                 let _ = win_ai::purge_windows_builtin_ai(dry_run);
                 let _ = win_ops::select_browser(&browser_choice, browser_choice != "auto", browser_choice != "keep-edge", dry_run);
+                if with_linux {
+                    let _ = win_linux::install_linux_shims(dry_run);
+                }
+                if do_purge_wsl {
+                    let _ = win_linux::purge_wsl(dry_run);
+                }
                 let _ = win_ops::run_privacy_and_hardening(false, dry_run);
                 let _ = win_ops::apply_theme(&theme_id, dry_run);
                 let kill_now = shell_mode == "replace";
