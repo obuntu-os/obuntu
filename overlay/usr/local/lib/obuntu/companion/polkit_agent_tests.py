@@ -704,7 +704,8 @@ class Transports(unittest.TestCase):
         qml = (overlay / "usr/share/obuntu/quickshell/overlays/PolkitPrompt.qml").read_text()
         for need in ("import Quickshell.Services.Polkit", "polkit-desk-off", "polkit-shell.pid", 'field.text = ""'):
             self.assertIn(need, qml)
-        self.assertIn("PolkitPrompt {", (overlay / "usr/share/obuntu/quickshell/shell.qml").read_text())
+        qs = overlay / "usr/share/obuntu/quickshell"
+        self.assertIn("PolkitPrompt {", (qs / "shell.qml").read_text() + (qs / "Late.qml").read_text())
 
     def test_shell_agent_registered_needs_a_live_quickshell_pid(self):
         state = pathlib.Path(tempfile.mkdtemp())

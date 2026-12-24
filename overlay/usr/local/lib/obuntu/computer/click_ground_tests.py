@@ -367,6 +367,40 @@ class LoopTests(unittest.TestCase):
         self.assertIn("changed nothing", sess.history[0])
         self.assertIn("double-click", sess.history[0])
 
+    def test_browser_and_editable_skip_pointer_retry_while_named_retry_stays(self):
+        els = [el("b1", "Guess", 500, 100, 60, 30), el("b2", "Submit", 570, 100, 60, 30),
+               el("f1", "Your guess", 400, 100, 90, 30, role="entry", editable=True)]
+        gb = CG.ground(screen(els, "brave-browser"), 530, 115, mode_="retry")
+        self.assertEqual(gb.app, "browser")
+        self.assertIsNone(CG.retry_target(gb, "Clicking Guess", "AT-SPI(rust) press on Guess [b1]"))
+        pick = CG.retry_target(gb, "Clicking Submit", "AT-SPI(rust) press on Guess [b1]")
+        self.assertIsNotNone(pick)
+        self.assertEqual((pick[0].id, pick[2]), ("b2", "named"))
+        ge = CG.ground(screen(els, "thunar"), 440, 115, mode_="retry")
+        self.assertIsNone(CG.retry_target(ge, "Clicking Your guess", "AT-SPI(rust) activate on Your guess [f1]"))
+
+    def test_file_manager_no_effect_click_retries_as_double_click(self):
+        from unittest import mock
+        st = screen([], "thunar")
+        g = CG.ground(st, 384, 156, mode_="retry")
+        act = P.PilotAction(kind="click", x=384, y=156, say="Clicking Desktop")
+        cc = {"n": 3, "g": g, "act": act, "detail": "clicked (384, 156) [left]", "vd": {"effect": "worked", "signals": {}},
+              "vnote": "", "before_region": [10] * 256, "before_dhash": "0" * 16, "retried": False, "gated": False}
+        sess = type("S", (), {"history": []})()
+        task = PL.TaskRecorder("g", backend={})
+        geo = P.Geometry(0, 0, 1920, 1080)
+        ran = []
+        def fake_run(ract, rclicks, gm):
+            ran.append((ract.kind, ract.x, ract.y, gm))
+            rclicks.append({"n": 4, "g": g, "act": ract, "ok": True, "detail": "clicked (384, 156) [left] x2"})
+            return P.ActionOutcome("", ok=True, detail="clicked (384, 156) [left] x2"), False
+        with mock.patch.object(CG, "region_signature", return_value=[10] * 256):
+            ret = PL._check_click(cc, st, "/tmp/x.png", geo, "0" * 16, task, sess, [],
+                                  ground_mode="retry", step=3, stopped=False, run=fake_run)
+        self.assertIsNotNone(ret)
+        self.assertEqual(ran, [("double_click", 384, 156, "off")])
+        self.assertIn("double-click", sess.history[0])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

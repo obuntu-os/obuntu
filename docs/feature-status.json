@@ -2326,6 +2326,16 @@
       "verified": "obuntu-computer pilot-model status auto-discovered the exported obuntu-actor-Q8_0.gguf (1749 MiB, valid GGUF) and mmproj-f16.gguf (781 MiB) plus obuntu-s2-Q4_K_M.gguf, generated the loopback-only llama-server command, and passed all local_models_tests."
     },
     {
+      "id": "local-ai-idle-vram",
+      "name": "Local AI frees GPU memory when idle",
+      "description": "The local Pilot actor service and voice cleanup/assistant models stay unloaded at boot (0 MB VRAM) and unload automatically after 3 minutes idle (configurable via OBUNTU_PILOT_IDLE_TIMEOUT and obuntu-voice set llm_idle_seconds), reloading transparently on use. Status probes never wake the GPU, obuntu-computer pilot-model unload and obuntu-voice unload free VRAM immediately, and obuntu-inferd receives --idle-evict automatically when supported.",
+      "area": "AI",
+      "status": "experimental",
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "pilot_engine_tests and voice/llm_idle_tests verified zero-wake probes, transparent start/streaming, automatic idle eviction back to zero processes, orphan PID reaping, and optional assistant sharing; awaiting live install verification."
+    },
+    {
       "id": "agent-layer",
       "name": "Agent layer (optional, off by default)",
       "description": "obuntu-agent-layer on starts obuntu-agentd, a live desktop model that stitches Hyprland events and AT-SPI accessibility events into global coordinates, so Pilot and other agents read the screen from a cache, act on widgets directly and wait for events instead of polling; it also turns on GTK, Qt and Chromium accessibility. Off puts everything back.",
@@ -2526,6 +2536,13 @@
       "verified": "Verified live on Dell Precision 7680 (PR #126) alongside unit tests covering Terminal=true launch in Ghostty and native Quickshell (Recommended) app install prompts for unhandled types."
     },
     {
+      "id": "tailscale-multi-simultaneous",
+      "name": "Multiple Tailscale accounts connected at once",
+      "description": "Connect two or more Tailscale accounts at the same time, each kept completely separate via isolated unprivileged userspace-networking daemons (obuntu-tailscale-profile@<name>.service) with dedicated sockets and loopback SOCKS5/HTTP proxies (obuntu-tailscale multi).",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
       "id": "real-memory-ai-headroom",
       "name": "Real memory accounting & 3-tier AI model headroom",
       "description": "Accurate RAM and swap accounting (obuntu-mem, obuntu-llm memory) separating kswapd watermarks, ZRAM compression savings, cgroup buckets, and D3cold hybrid-GPU battery safety to compute 3-tier local AI model headroom.",
@@ -2566,9 +2583,16 @@
       "verified": "Verified live on Dell Precision 7680 (PR #135) alongside unit tests and obuntu-mcp --self-test --computer (9 read-only + 22 gated computer-control tools) covering Co-Pilot mouse-free MCP mode, Pause/Resume HUD, and deliberate mouse-yank override."
     },
     {
+      "id": "hardware-check",
+      "name": "Check my hardware",
+      "description": "Super+Space, Check my hardware: shows in a few seconds which parts of this computer work (graphics, Wi-Fi, sound, camera, sleep and more) and asks what only you can tell. Changes nothing. If you like, share the result on the public hardware page; you see everything that is shared first, and names, serial numbers and networks are never in it.",
+      "area": "System",
+      "status": "experimental"
+    },
+    {
       "id": "obuntu-windows-native",
       "name": "Obuntu for Windows (native Rust WM, AppBar/Dock shell, Flea files, Explorer-free RAM debloater)",
-      "description": "All-in native Rust suite for Windows 10/11 (obuntu-win, obuntu-win-wm, obuntu-win-shell, obuntu-win-files; zero ISO redistribution, zero WebView2/.NET) with reversible snapshots, safe AppX/service/telemetry stripping (keeping Windows Update, Defender, Firewall, Secure Boot & BitLocker intact), Hyprland-parity Win32/DWM tiling WM, 24px AppBar top bar + 36px bottom dock + Alt+Space palette, native Rust Flea file manager, all 27 live Obuntu themes, Explorer-free shell replacement mode, and a local BYO-ISO DISM slimmer.",
+      "description": "All-in native Rust suite for Windows 10/11 (obuntu-win, obuntu-win-wm, obuntu-win-shell, obuntu-win-files; zero ISO redistribution, zero WebView2/.NET) with reversible snapshots, safe AppX/service/telemetry stripping (keeping Windows Update, Defender, Firewall, Secure Boot & BitLocker intact), Hyprland-parity Win32/DWM tiling WM, 24px AppBar top bar + 36px bottom dock + Alt+Space palette, native Perf/Clipboard/Switcher/Capture/Scratchpad replacements, purge-replaced engine, native Rust Flea file manager, all 27 live Obuntu themes, Explorer-free shell replacement mode, and a local BYO-ISO DISM slimmer.",
       "area": "Install",
       "status": "tested",
       "tested_on": "2026-12-24",
