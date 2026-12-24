@@ -368,6 +368,7 @@ Scope {
         property string text: ""
         property string sub: ""
         property bool checked: false
+        property bool notFirst: false      // the panel must not open with the keyboard on it (Theme.firstFocusable)
         signal toggled()
         Layout.fillWidth: true
         Layout.topMargin: 4
@@ -378,7 +379,7 @@ Scope {
             Text { text: sr.text; color: qp.theme.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
             Text { visible: sr.sub !== ""; Layout.fillWidth: true; text: sr.sub; wrapMode: Text.WordWrap; color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs }
         }
-        ObToggle { checked: sr.checked; label: sr.text; description: sr.sub; onToggled: sr.toggled() }
+        ObToggle { readonly property bool notFirst: sr.notFirst; checked: sr.checked; label: sr.text; description: sr.sub; onToggled: sr.toggled() }
     }
     component Title: Text {
         color: qp.theme.fg
@@ -3315,6 +3316,7 @@ Scope {
                     // Screen name + on/off
                     SwitchRow {
                         visible: !!dispCol.m
+                        notFirst: true         // one Enter on a just-opened panel would turn the screen off
                         text: dispCol.m ? ((dispCol.ms.length > 1 ? (dispCol.ms.indexOf(dispCol.m) + 1) + ". " : "") + (dispCol.m.builtin ? "Built-in screen" : dispCol.m.label)) : ""
                         sub: dispCol.m ? (dispCol.m.width + " × " + dispCol.m.height + " · " + Math.round(dispCol.m.refresh) + " Hz · " + Math.round(dispCol.m.scale * 100) + "%" + (dispCol.m.builtin ? "" : " · " + dispCol.m.name)) : ""
                         checked: !!dispCol.m && dispCol.m.enabled
