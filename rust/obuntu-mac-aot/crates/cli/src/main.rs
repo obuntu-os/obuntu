@@ -10,6 +10,7 @@
 mod audit;
 mod messages;
 mod identity;
+mod store_cmd;
 
 use obuntu_aot_arm64::compile_macho_to_elf;
 use obuntu_macho::assets::inspect_app_bundle;
@@ -54,6 +55,7 @@ fn usage() {
            obuntu-mac-aot compile <macho> -o <out.aot.elf> [--arch auto|arm64|x86_64]\n  \
            obuntu-mac-aot install <app|dmg|pkg|zip|tar|macho> [--arch auto|arm64|x86_64] [--cache-dir <dir>] [--desktop-dir <dir>]\n  \
            obuntu-mac-aot brew <cask-or-formula> [--arch auto|arm64|x86_64] [--cache-dir <dir>] [--desktop-dir <dir>] [--dry-run]\n  \
+           obuntu-mac-aot store <featured|categories|search|info|install|installed|update|remove> [opts]\n  \
            obuntu-mac-aot run --elf <path.aot.elf> [--cache <bundle.omc>] [--telemetry-json <path>]\n  \
            obuntu-mac-aot exec <macho-or-app> [--arch auto|arm64|x86_64] [--lib-dir <dir>] [--verbose] [-- <args...>]\n  \
            obuntu-mac-aot bench <path...> [--arch auto|arm64|x86_64] [--cache-dir <dir>] [--json <path>]"
@@ -80,6 +82,7 @@ fn main() {
         "compile" => cmd_compile(&args[2..]),
         "install" => cmd_install(&args[2..]),
         "brew" => cmd_brew(&args[2..]),
+        "store" => store_cmd::cmd_store(&args[2..], &default_cache_dir(), parse_arch),
         "run" => cmd_run(&args[2..]),
         "exec" => cmd_exec(&args[2..]),
         "bench" => cmd_bench(&args[2..]),

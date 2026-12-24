@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""
+obuntu-mac-store: Linux-native Mac App Store & Catalog browser for Obuntu.
+
+When invoked with arguments, passes directly through to `obuntu-mac-aot store ...`:
+  obuntu-mac-store featured [--category <name>]
+  obuntu-mac-store search <query> [--mas]
+  obuntu-mac-store info <token|name|apple-store-url|id> [--mas]
+  obuntu-mac-store install <token|apple-store-url|id>
+  obuntu-mac-store installed [--check-updates]
+  obuntu-mac-store update [<token>]
+  obuntu-mac-store remove <name|bundle-id>
+
+When invoked with no arguments on a terminal, opens an interactive Mac App Store menu.
+"""
+import os
+import shutil
+import subprocess
+import sys
+
+
+def find_engine() -> str:
+    for candidate in (
+        os.environ.get("OBUNTU_MAC_AOT"),
+        shutil.which("obuntu-mac-aot"),
+        shutil.which("obuntu-mac"),
+        os.path.expanduser("~/.local/bin/obuntu-mac-aot"),
+    ):
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    sys.stderr.write(
+        "obuntu-mac-store: obuntu-mac-aot binary not found. "
+        "Install Mac app compatibility from Apps > Get apps > Mac apps.\n"
+    )
+    sys.exit(2)
+
+
+def run_store(engine: str, args: list[str]) -> int:
+    return subprocess.run([engine, "store", *args]).returncode
+
+
+def interactive(engine: str) -> int:
+    print("============================================================")
+    print("   Obuntu Mac App Store (Native macOS AOT Catalog)")
+    print("============================================================")
+    while True:
+        print(
+            "\n  1) Featured & Verified Mac apps\n"
+            "  2) Browse categories\n"
+            "  3) Search catalog (7,000+ Mac apps)\n"
+            "  4) Search with Apple Mac App Store ratings (--mas)\n"
+            "  5) Install app (token, name, or apps.apple.com URL)\n"
+            "  6) Installed Mac apps & update check\n"
+            "  7) Update all installed Mac apps\n"
+            "  8) Remove an installed Mac app\n"
+            "  q) Quit"
+        )
+        try:
+            choice = input("\nSelect option: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+        if choice in ("q", "quit", "exit"):
+            return 0
+        elif choice == "1":
+            run_store(engine, ["featured"])
+        elif choice == "2":
+            run_store(engine, ["categories"])
+            cat = input("Filter category (or Enter to skip): ").strip()
+            if cat:
+                run_store(engine, ["featured", "--category", cat])
+        elif choice == "3":
+            q = input("Search Mac apps: ").strip()
+            if q:
+                run_store(engine, ["search", q])
+        elif choice == "4":
+            q = input("Search Mac App Store + Catalog: ").strip()
+            if q:
+                run_store(engine, ["search", q, "--mas"])
+        elif choice == "5":
+            target = input("App token or apps.apple.com URL to install: ").strip()
+            if target:
+                run_store(engine, ["install", target])
+        elif choice == "6":
+            run_store(engine, ["installed", "--check-updates"])
+        elif choice == "7":
+            run_store(engine, ["update"])
+        elif choice == "8":
+            target = input("Installed app name or bundle ID to remove: ").strip()
+            if target:
+                run_store(engine, ["remove", target])
+        else:
+            print("Unknown choice.")
+
+
+def main() -> int:
+    engine = find_engine()
+    if len(sys.argv) > 1:
+        return run_store(engine, sys.argv[1:])
+    return interactive(engine)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

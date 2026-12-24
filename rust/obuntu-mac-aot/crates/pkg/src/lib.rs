@@ -10,6 +10,7 @@ pub mod dmg;
 pub mod hfs;
 pub mod lzfse;
 pub mod pkg;
+pub mod store;
 
 use obuntu_macho::fat::parse_slices;
 use std::fs::{self, File};

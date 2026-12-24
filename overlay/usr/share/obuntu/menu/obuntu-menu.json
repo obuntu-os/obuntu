@@ -3065,9 +3065,15 @@
           "action": "obuntu-install-item mac-sketch"
         },
         {
+          "id": "mac_store",
+          "icon": "󰀵",
+          "label": "Browse Mac App Store",
+          "action": "obuntu-task --show 'Mac App Store' 'obuntu-mac-store'"
+        },
+        {
           "id": "mac_chatgpt",
           "icon": "󰚩",
-          "label": "ChatGPT / OpenAI Desktop (doesn't open yet)",
+          "label": "ChatGPT / OpenAI Desktop",
           "action": "obuntu-install-item mac-chatgpt"
         }
       ]

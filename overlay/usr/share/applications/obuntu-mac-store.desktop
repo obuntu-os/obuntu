@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Mac App Store
+GenericName=Mac App Catalog
+Comment=Browse, search, install, and update native macOS apps on Obuntu
+Exec=obuntu-mac-store
+Icon=system-software-install
+Terminal=true
+Categories=System;PackageManager;Utility;
+Keywords=Mac;macOS;Apple;App Store;Homebrew;Cask;DMG;PKG;install;
