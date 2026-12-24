@@ -138,9 +138,11 @@ launch_webapp() {
   # GPU video decode/encode flags for this machine's GPU (VA-API on Intel/AMD; none on NVIDIA-only)
   local gpu_flags=()
   command -v obuntu-gpu >/dev/null 2>&1 && mapfile -t gpu_flags < <(obuntu-gpu chromium-flags 2>/dev/null || true)
+  # form-controls: Chromium tells the desktop which text or password box has the keyboard (nothing else of the page).
+  # Without it, voice typing takes a sentence spoken into a web app's text box for a task and hands it to the Pilot.
   for b in chromium chromium-browser google-chrome brave-browser; do
     if command -v "$b" >/dev/null 2>&1; then
-      exec "$b" "${gpu_flags[@]}" --app="$url" --user-data-dir="$pdir" --class="obuntu-webapp-${slug}"
+      exec "$b" "${gpu_flags[@]}" --force-renderer-accessibility=form-controls --app="$url" --user-data-dir="$pdir" --class="obuntu-webapp-${slug}"
     fi
   done
   exec xdg-open "$url"
