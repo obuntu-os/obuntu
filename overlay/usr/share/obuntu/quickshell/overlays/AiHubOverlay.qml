@@ -71,8 +71,10 @@ FloatingWindow {
             const li = ts[i].lastIpcObject || {};
             if (li.class !== "dev.obuntu.ai") continue;
             const addr = "0x" + String(ts[i].address).replace(/^0x/, "");
-            if (li.workspace && li.workspace.name === "special:minimized") Quickshell.execDetached(["obuntu-window", "restore", addr]);
-            Hyprland.dispatch("focuswindow address:" + addr);
+            // .workspace follows the window; lastIpcObject keeps the workspace it had when it was last read
+            const ws = ts[i].workspace ? ts[i].workspace.name : (li.workspace ? li.workspace.name : "");
+            if (ws === "special:minimized") Quickshell.execDetached(["obuntu-window", "restore", addr]);      // also focuses it
+            else Hyprland.dispatch("focuswindow address:" + addr);
             return;
         }
     }
