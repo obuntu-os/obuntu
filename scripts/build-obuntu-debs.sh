@@ -421,7 +421,7 @@ exit 0
     },
     "obuntu-desktop": {
         "depends": (
-            f"obuntu-core (= {version}), quickshell, qt6-wayland, mako-notifier, zenity, qrencode, wl-clipboard, brightnessctl, libnotify-bin, "
+            f"obuntu-core (= {version}), quickshell, qt6-wayland, qt6-svg-plugins, adwaita-icon-theme-legacy, mako-notifier, zenity, qrencode, wl-clipboard, brightnessctl, libnotify-bin, "
             # Runtime tools the shell/scripts call; listed here so `apt upgrade` machines get them too.
             "alsa-utils, alsa-ucm-conf, locales, less, rfkill, wlsunset, pulseaudio-utils, x11-xserver-utils, xdg-desktop-portal-hyprland, hyprpolkitagent, pkexec, "
             "wtype, grim, slurp, jq, python3-dbus"

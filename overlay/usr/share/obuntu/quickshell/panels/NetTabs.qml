@@ -41,6 +41,7 @@ ColumnLayout {
             font.family: Theme.font; font.pixelSize: Theme.textSm
         }
         ObToggle {
+            readonly property bool notFirst: true       // one Enter on a just-opened panel would cut the connection
             label: "Aeroplane mode"
             description: "Turns every radio off: Wi-Fi, Bluetooth, mobile broadband"
             checked: nt.airplane
