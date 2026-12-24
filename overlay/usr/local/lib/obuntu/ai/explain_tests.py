@@ -278,6 +278,12 @@ class NamedService(unittest.TestCase):
         self.assertIn("size=0 is wrong", ex.render(p))
         self.assertFalse(any("--since" in a for a in asked))
 
+    def test_bare_service_name_pulls_its_log(self):
+        def runner(argv):
+            return "Dec 24 notes[1]: ~/.config/notes/notes.conf: size=0 is not valid\n" if "--user" in argv and "notes.service" in argv else ""
+        p = ex.build_pack("notification", "9", title="notes failed", body="A background service stopped working.", component="Obuntu Doctor", runner=runner, names=[])
+        self.assertIn("size=0 is not valid", ex.render(p))
+
     def test_the_form_becomes_a_readable_answer(self):
         self.assertEqual(ex.from_form('{"what_went_wrong": "Size is 0.", "steps": ["1. Open `a`", "", "Set it"]}'), "Size is 0.\n\n1. Open `a`\n2. Set it")
         for other in ("Just words", '{"x": 1}', "{broken"):

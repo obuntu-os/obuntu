@@ -342,6 +342,9 @@ def _security_fixes() -> list[dict[str, Any]]:
 
 
 # --------------------------------------------------------------------------- is it gone? Decided by looking, not by the AI
+_BARE_UNIT_RX = re.compile(r"(?<![\w/.-])([A-Za-z0-9@_][A-Za-z0-9@_.:-]{1,78})\s+(?:service\s+)?(?:failed|stopped|crashed|exited)\b", re.I)
+
+
 def find_probe(pack: dict[str, Any], run_: Run = run, checks: Callable[[], dict[str, bool]] | None = None) -> dict[str, Any]:
     """How this computer can tell the problem is gone, worked out before anything is changed."""
     if pack.get("kind") == "check":
@@ -349,7 +352,12 @@ def find_probe(pack: dict[str, Any], run_: Run = run, checks: Callable[[], dict[
         if (checks or diag_checks)().get(cid) is False:
             return {"type": "check", "id": cid}
     text = "\n".join(s["text"] for s in pack.get("sections", []))
-    for unit in dict.fromkeys(re.findall(r"[A-Za-z0-9@_.:-]{1,120}\.service\b", text)):
+    cands = list(dict.fromkeys(re.findall(r"[A-Za-z0-9@_.:-]{1,120}\.service\b", text)))
+    for m in _BARE_UNIT_RX.finditer(text):
+        name = m.group(1).strip(".:-")
+        if name and "." not in name and (name + ".service") not in cands:
+            cands.append(name + ".service")
+    for unit in cands:
         for user in (False, True):
             st = _show(run_, unit, user)
             if st.get("LoadState") == "loaded" and st.get("ActiveState") == "failed":
@@ -464,10 +472,11 @@ class Fixer:
         self.spawn(["obuntu-ai", "fix", "work", jid])
         return public(j)
 
-    def _named_files(self, j: dict[str, Any], c: Ctx) -> list[str]:
+    def _named_files(self, j: dict[str, Any], c: Ctx, extra: str = "") -> list[str]:
         """Small settings files the problem itself names, if AI may change them. Only ever given to an AI on this computer."""
         out = []
-        for path in dict.fromkeys(re.findall(r"~/\.config/[A-Za-z0-9._/@+-]{3,150}", "\n".join(s["text"] for s in j["pack"].get("sections", [])))):
+        blob = "\n".join([*(s["text"] for s in j["pack"].get("sections", [])), extra]).replace(str(c.home) + "/", "~/")
+        for path in dict.fromkeys(re.findall(r"~/\.config/[A-Za-z0-9._/@+-]{3,150}", blob)):
             with contextlib.suppress(FixError, OSError, UnicodeError):
                 p, _rel = _below(c, path.rstrip(".:,"), (".config",))
                 if p.is_file() and p.stat().st_size <= 3000:
@@ -478,13 +487,20 @@ class Fixer:
         from ai import explain as ex
         rows = []
         p = j["probe"]
+        unit_journal = ""
         if p["type"] == "unit":
             st = _show(self.run, p["unit"], p["user"])
             rows.append("%s (%s service) is %s, result %s" % (p["unit"], "user" if p["user"] else "system", st.get("ActiveState"), st.get("Result")))
+            if not any(s.get("name") == "Log of the service" for s in j["pack"].get("sections", [])):
+                rc, jout = self.run(["journalctl", *(["--user"] if p["user"] else []), "-u", p["unit"], "-n", "12", "--no-pager", "-o", "cat"], 15)
+                lines = [ln for ln in jout.splitlines() if ln.strip() and not ln.startswith("-- ")] if rc == 0 else []
+                if lines:
+                    unit_journal = "\n".join(lines[-12:])[-1500:]
+                    rows.append("Recent log of %s:\n%s" % (p["unit"], unit_journal))
         fixes = c.security_fixes() if j["pack"].get("kind") == "check" else []
         rows += ["Security Center can fix: %s (id %s)" % (f["title"], f["id"]) for f in fixes[:10]]
         if local:
-            rows += self._named_files(j, c)
+            rows += self._named_files(j, c, extra=unit_journal)
         if j.get("explained"):
             rows.append("An earlier explanation, which may be wrong:\n" + j["explained"][:2500])
         for t in j["tried"]:
@@ -504,6 +520,11 @@ class Fixer:
         a = parse(self.chat(text, SYSTEM, r))
         steps, left = make_steps((a.get("actions") if isinstance(a.get("actions"), list) else [])[:MAX_STEPS], c)
         p = j["probe"]
+        if steps and p["type"] == "ask":
+            for s in steps:
+                if s["action"].get("type") in ("restart_service", "enable_service") and s.get("touches"):
+                    j["probe"] = p = {"type": "unit", "unit": s["touches"][0], "user": not s["root"]}
+                    break
         if steps and p["type"] == "unit" and not any(p["unit"] in (s.get("touches") or []) for s in steps):
             # a stopped service does not notice a repair by itself
             steps, _none = make_steps([s["action"] | {"why": s["why"]} for s in steps]

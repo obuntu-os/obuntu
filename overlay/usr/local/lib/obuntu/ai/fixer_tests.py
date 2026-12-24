@@ -27,6 +27,7 @@ class Machine:
     def __init__(self) -> None:
         self.units: dict[tuple[str, bool], dict[str, str]] = {("notes.service", True): dict(LoadState="loaded", ActiveState="failed", Result="exit-code", NRestarts="5", Type="simple", UnitFileState="disabled")}
         self.packages, self.available = {"notes"}, {"cpio"}
+        self.logs: dict[tuple[str, bool], str] = {}
         self.ran: list[list[str]] = []
         self.fixes_it = True
         self.password = True
@@ -35,6 +36,8 @@ class Machine:
         if argv[0] == "systemctl" and "show" in argv:
             u = self.units.get((argv[argv.index("show") + 1], "--user" in argv))
             return 0, "\n".join("%s=%s" % kv for kv in (u or {"LoadState": "not-found"}).items())
+        if argv[0] == "journalctl" and "-u" in argv:
+            return 0, self.logs.get((argv[argv.index("-u") + 1], "--user" in argv), "")
         if argv[0] == "dpkg-query":
             return (0, "install ok installed") if argv[-1] in self.packages else (1, "")
         if argv[0] == "apt-cache":
@@ -149,6 +152,23 @@ class Works(Base):
         self.assertEqual(self.go()["stage"], "fixed")
         with self.assertRaises(fx.FixError):
             self.f.approve(j["id"], j["hash"])                                  # once
+
+    def test_bare_service_alert_finds_unit_log_and_config(self) -> None:
+        self.m.logs[("notes.service", True)] = "notes: ~/.config/notes/notes.conf: size=0 is not valid\n"
+        pack = {**PACK, "sections": [{"name": "Problem", "text": "notes failed\nA background service stopped working."}, {"name": "Where it came from", "text": "Obuntu Doctor"}]}
+        j = self.plan({"type": "edit_setting", "path": "~/.config/notes/notes.conf", "find": "size=0", "replace": "size=9"}, pack=pack)
+        self.assertTrue(j["checked"])
+        self.assertIn("size=0 is not valid", self.asked[0])
+        self.assertIn("name=x", self.asked[0])
+        self.assertEqual([s["title"] for s in j["steps"]], ["Change one setting in ~/.config/notes/notes.conf", "Restart notes"])
+
+    def test_restart_step_always_verifies_unit(self) -> None:
+        self.m.fixes_it = False
+        pack = {**PACK, "sections": [{"name": "Problem", "text": "Something went wrong in the background"}]}
+        j = self.plan({"type": "restart_service", "unit": "notes.service"}, pack=pack)
+        self.assertTrue(j["checked"])
+        self.f.approve(j["id"], j["hash"])
+        self.assertEqual(self.go()["stage"], "not_fixed")
 
     def test_not_fixed_is_put_back_and_the_next_try_is_told(self) -> None:
         self.m.fixes_it = False

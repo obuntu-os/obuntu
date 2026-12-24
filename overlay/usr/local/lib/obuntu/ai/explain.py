@@ -253,10 +253,27 @@ def journal_lines(units: list[str], component: str, runner: Callable[[list[str]]
     return "\n".join(out)
 
 
+_BARE_UNIT_RX = re.compile(r"(?<![\w/.-])([A-Za-z0-9@_][A-Za-z0-9@_.:-]{1,78})\s+(?:service\s+)?(?:failed|stopped|crashed|exited)\b", re.I)
+_BARE_UNIT_SKIP = {"app", "service", "it", "this", "that", "one", "process", "task", "sync", "check", "update",
+                   "backup", "capture", "download", "system", "network", "connection", "job"}
+
+
+def _unit_candidates(text: str) -> list[str]:
+    units = list(dict.fromkeys(re.findall(r"(?<![\w/])[A-Za-z0-9@_][A-Za-z0-9@_.:-]{1,78}\.service\b", text)))
+    for m in _BARE_UNIT_RX.finditer(text):
+        name = m.group(1).strip(".:-")
+        if not name or "." in name or name.lower() in _BARE_UNIT_SKIP:
+            continue
+        cand = name + ".service"
+        if cand not in units:
+            units.append(cand)
+    return units
+
+
 def unit_log(title: str, body: str, component: str, runner: Callable[[list[str]], str] = _run) -> str:
     """What the services named in the problem last said, system-wide or in your own session, however long ago that was."""
     out: list[str] = []
-    for u in list(dict.fromkeys(re.findall(r"(?<![\w/])[A-Za-z0-9@_][A-Za-z0-9@_.:-]{1,78}\.service\b", "\n".join((component or "", title or "", body or "")))))[:2]:
+    for u in _unit_candidates("\n".join((component or "", title or "", body or "")))[:3]:
         for scope in ([], ["--user"]):
             got = [ln for ln in runner(["journalctl", *scope, "-u", u, "-n", str(CAP_JOURNAL_LINES), "--no-pager", "-o", "short"]).splitlines()
                    if ln.strip() and not ln.startswith("-- ")]
