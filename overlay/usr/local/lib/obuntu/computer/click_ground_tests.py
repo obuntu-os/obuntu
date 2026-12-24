@@ -274,6 +274,35 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(len(clicks), 1, f"a send is never clicked twice by Pilot itself (even with --no-confirm): {clicks}")
         self.assertTrue(rows[0]["gated"])
 
+    def test_retry_prefers_strictly_better_name_match_over_partial_hit(self):
+        menu = [el("m1", "Create Folder...", 100, 100, 160, 24, role="menuitem"),
+                el("m2", "Create Document", 100, 126, 160, 24, role="menu")]
+        g = CG.ground(screen(menu, "thunar"), 150, 137, mode_="retry")
+        self.assertEqual(g.el.id, "m2")
+        pick = CG.retry_target(g, "Clicking Create Folder...", "clicked (150, 137) [left]")
+        self.assertIsNotNone(pick)
+        self.assertEqual((pick[0].id, pick[2]), ("m1", "named"))
+        # equal score (1 == 1) does not jump sideways
+        self.assertIsNone(CG.retry_target(g, "Clicking Create", "clicked (150, 137) [left]"))
+
+    def test_no_effect_click_in_file_manager_tells_model_to_double_click(self):
+        from unittest import mock
+        st = screen([], "thunar")
+        g = CG.ground(st, 384, 156, mode_="off")
+        act = P.PilotAction(kind="click", x=384, y=156, say="Clicking Desktop")
+        cc = {"n": 3, "g": g, "act": act, "detail": "clicked (384, 156) [left]", "vd": {"effect": "worked", "signals": {}},
+              "vnote": "", "before_region": [10] * 256, "before_dhash": "0" * 16, "retried": False, "gated": False}
+        sess = type("S", (), {"history": []})()
+        task = PL.TaskRecorder("g", backend={})
+        geo = P.Geometry(0, 0, 1920, 1080)
+        with mock.patch.object(CG, "region_signature", return_value=[10] * 256):
+            ret = PL._check_click(cc, st, "/tmp/x.png", geo, "0" * 16, task, sess, [],
+                                  ground_mode="off", step=3, stopped=False, run=lambda *_a: (None, False))
+        self.assertIsNone(ret)
+        self.assertEqual(len(sess.history), 1)
+        self.assertIn("changed nothing", sess.history[0])
+        self.assertIn("double-click", sess.history[0])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

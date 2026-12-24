@@ -1002,7 +1002,10 @@ def run_native_task(
                             lc["retried"] = False
                             pending_verify["click"] = lc
                 aw_key = str((state.active_window or {}).get("address") or (state.active_window or {}).get("title") or "")
-                sig = tuple([aw_key] + [f"{a.kind}|{a.target}|{a.text}|{a.x}|{a.y}" for a in res.actions])
+                sig = tuple([aw_key] + [
+                    f"{a.kind}|{a.target}|{a.text}|{a.x // 16 if a.x is not None else None}|{a.y // 16 if a.y is not None else None}"
+                    for a in res.actions
+                ])
                 repeat_count = repeat_count + 1 if sig == last_sig else 1
                 last_sig = sig
                 if repeat_count >= REPEAT_HANDOFF and res.actions and not stop_all and not monitor.is_paused():
@@ -1081,6 +1084,7 @@ def _geo_rect(geo: Any) -> Rect:
 
 
 RETRY_KINDS = ("click", "double_click", "right_click")
+_FILE_MANAGERS = ("thunar", "nautilus", "nemo", "dolphin", "pcmanfm")
 
 
 def _check_click(cc: dict[str, Any], state: ScreenState, shot_path: str, geo: Any, cur_dhash: str, task: TaskRecorder,
@@ -1120,6 +1124,12 @@ def _check_click(cc: dict[str, Any], state: ScreenState, shot_path: str, geo: An
                 ract = PilotAction(kind=act.kind, x=rx, y=ry, call_id="",
                                    say=(f"Retrying on {alt.name[:40]}" if how == "named" and alt.name else act.say))
     if ract is None or alt is None:
+        if not vnote and effect == "no_effect":
+            cls = str((state.active_window or {}).get("class") or "").lower()
+            hint = (" (in a file manager, double-click a folder or file to open it)"
+                    if act.kind == "click" and g.el is None and g.hit is None
+                    and any(fm in cls for fm in _FILE_MANAGERS) else "")
+            vnote = f"Check: the last click ('{act.caption()}') changed nothing on the screen. Try something different{hint}."
         if vnote:
             session.history.append(vnote)
         return None

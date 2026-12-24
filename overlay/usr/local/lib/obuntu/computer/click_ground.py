@@ -205,11 +205,17 @@ def retry_target(g: Grounding, say: str, detail: str) -> tuple[UIElement, tuple[
     if not want:
         return None
     first = g.el or g.hit
-    if first is not None and want & _words(first.name):
-        return None   # the model's caption names what was already clicked: nothing better nearby
+    first_score = len(want & _words(first.name)) if first is not None else 0
+    best: UIElement | None = None
+    best_score = first_score
     for e in g.alternates:
-        if e is not first and want & _words(e.name):
-            return e, (e.rect.cx, e.rect.cy), "named"
+        if e is first:
+            continue
+        sc = len(want & _words(e.name))
+        if sc > best_score:
+            best, best_score = e, sc
+    if best is not None:
+        return best, (best.rect.cx, best.rect.cy), "named"
     return None
 
 
