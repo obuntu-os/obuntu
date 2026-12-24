@@ -66,5 +66,22 @@ class PointerClockTests(unittest.TestCase):
         self.assertEqual((first, second - first), (5_000_000, 1500))
 
 
+class PointerScrollTests(unittest.TestCase):
+    def test_a_wheel_scroll_never_sends_axis_stop(self):
+        """In one frame with the scroll, axis_stop cancels it in Chromium browsers (nothing moved)."""
+        import struct
+        from computer import wl_pointer as W
+        vp, sent = W.WaylandVirtualPointer(), []
+        vp._vp_id = 9
+        with mock.patch.object(vp, "_send", sent.append), mock.patch.object(vp, "roundtrip"):
+            vp.scroll(dy_steps=5, dx_steps=-2)
+        data, ops = b"".join(sent), []
+        while data:
+            _obj, head = struct.unpack("=II", data[:8])
+            ops.append(head & 0xFFFF)
+            data = data[head >> 16:]
+        self.assertEqual(ops, [W.ZWLR_VP_AXIS_SOURCE, W.ZWLR_VP_AXIS_DISCRETE, W.ZWLR_VP_AXIS_DISCRETE, W.ZWLR_VP_FRAME])
+
+
 if __name__ == "__main__":
     unittest.main()

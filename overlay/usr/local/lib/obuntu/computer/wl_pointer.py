@@ -49,7 +49,6 @@ ZWLR_VP_BUTTON = 2
 ZWLR_VP_AXIS = 3
 ZWLR_VP_FRAME = 4
 ZWLR_VP_AXIS_SOURCE = 5
-ZWLR_VP_AXIS_STOP = 6
 ZWLR_VP_AXIS_DISCRETE = 7
 ZWLR_VP_DESTROY = 8
 
@@ -236,17 +235,16 @@ class WaylandVirtualPointer:
             self._held_buttons.discard(code)
 
     def scroll(self, dy_steps: int = 0, dx_steps: int = 0) -> None:
-        """Native wheel scrolling via axis_discrete + axis_stop (zero subprocess forks)."""
+        """Native wheel scrolling via axis_discrete (zero subprocess forks). No axis_stop: that ends a finger scroll, a
+        wheel never sends it, and in the same frame it cancels the scroll in Chromium browsers."""
         assert self._vp_id is not None
         t = self._now_ms()
         msgs = bytearray()
         msgs.extend(_wl_msg(self._vp_id, ZWLR_VP_AXIS_SOURCE, struct.pack("=I", 0)))
         if dy_steps:
             msgs.extend(_wl_msg(self._vp_id, ZWLR_VP_AXIS_DISCRETE, struct.pack("=IIii", t, 0, _wl_fixed(dy_steps * 15.0), int(dy_steps))))
-            msgs.extend(_wl_msg(self._vp_id, ZWLR_VP_AXIS_STOP, struct.pack("=II", t, 0)))
         if dx_steps:
             msgs.extend(_wl_msg(self._vp_id, ZWLR_VP_AXIS_DISCRETE, struct.pack("=IIii", t, 1, _wl_fixed(dx_steps * 15.0), int(dx_steps))))
-            msgs.extend(_wl_msg(self._vp_id, ZWLR_VP_AXIS_STOP, struct.pack("=II", t, 1)))
         msgs.extend(_wl_msg(self._vp_id, ZWLR_VP_FRAME))
         self._send(bytes(msgs))
         self.roundtrip()

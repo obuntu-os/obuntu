@@ -23,8 +23,8 @@ MODEL_SCHEMA = "obuntu-verifier-model/1"
 MODEL_PATHS = (os.environ.get("OBUNTU_VERIFIER_MODEL", ""), str(Path.home() / ".local/share/obuntu/models/verifier/verifier-v1.json"),
                "/usr/share/obuntu/models/verifier/verifier-v1.json")
 
-# parts of the shell that tick by themselves (clock, CPU, alerts): never evidence that a step did something
-_VOLATILE = re.compile(r"^(?:performance|clock and calendar|security alert)", re.I)
+# parts of the shell that tick by themselves (clock, CPU, Pilot step counter, alerts): never evidence that a step did something
+_VOLATILE = re.compile(r"^(?:performance|processor\b|clock and calendar|security alert|stop computer pilot\b|\d+\s+ai tasks? running)", re.I)
 _TOKEN = re.compile(r"[a-z0-9][a-z0-9_.\-]*")
 _STOP = frozenset("a an the to of in on at for and or my me i it is this that with from into please can you could would just then "
                   "up out as be do make get put set turn use all some new one its by are was were will your our their".split())
