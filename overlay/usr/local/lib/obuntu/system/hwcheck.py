@@ -281,7 +281,7 @@ def window(r: dict) -> int:
     lines = [f"{'✓' if p['status'] == 'works' else '✗' if p['status'] == 'no' else '~'}  {PARTS[k]}" + (f": {p['note']}" if p.get("note") else "") for k, p in r["parts"].items() if p["status"] in ("works", "partly", "no")]
     asked = [k for k in ASK if r["parts"].get(k, {}).get("status") == "untested"]
     a = form({"title": f"{r['maker']} {r['model']}", "icon": "computer", "text": summary(r), "ok": "Save", "cancel": "Close", "buttons": [{"id": "share", "label": "Share it…", "kind": "ghost"}],
-              "fields": [{"id": "found", "type": "info", "label": "\n".join(lines)}] + [{"id": k, "type": "choice", "label": ASK[k], "value": "untested", "options": [{"value": v, "label": t} for v, t in ANSWERS]} for k in asked]})
+              "fields": [{"id": "found", "type": "info", "label": "Found by itself", "value": "\n".join(lines)}] + [{"id": k, "type": "choice", "label": ASK[k], "value": "untested", "options": [{"value": v, "label": t} for v, t in ANSWERS]} for k in asked]})
     if not a.get("ok"):
         return 0
     for k in asked:
@@ -294,7 +294,7 @@ def window(r: dict) -> int:
         return 0
     b = form({"title": "Share this report?", "icon": "computer", "ok": "Open GitHub", "cancel": "Don't share",
               "text": "This is everything that is shared. It opens in your browser, filled in; nothing is sent until you press the button there. You need a GitHub account.",
-              "fields": [{"id": "all", "type": "info", "label": text(r)}]})
+              "fields": [{"id": "all", "type": "info", "label": "The whole report", "value": re.sub(r"^  (.*?)  +", r"\1: ", text(r), flags=re.M)}]})
     if b.get("ok"):
         subprocess.Popen(["xdg-open", share_url(r)], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:

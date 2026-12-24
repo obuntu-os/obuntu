@@ -143,7 +143,7 @@ class HardwareCheck(unittest.TestCase):
             self.assertEqual([f["id"] for f in forms[0]["fields"]], ["found", "speakers", "external_screen"])
             self.assertNotIn("camera", [f["id"] for f in forms[0]["fields"]])
             self.assertEqual(opened, [], "not shared without a yes")
-            self.assertIn("LENOVO ThinkPad", forms[1]["fields"][0]["label"], "the whole report is shown first")
+            self.assertIn("LENOVO ThinkPad", forms[1]["fields"][0]["value"], "the whole report is shown first")
             forms.clear(); answers = [{"ok": True, "button": "share", "values": {"speakers": "works"}}, {"ok": True}]
             H.window(r)
         self.assertEqual(opened[0][0], "xdg-open"); self.assertTrue(opened[0][1].startswith("https://github.com/obuntu-os/obuntu/issues/new?template=hardware.yml&"))
