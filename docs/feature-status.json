@@ -344,9 +344,9 @@
       "description": "snapd and Ghostty come installed (foot is kept as a hidden helper); Brave only if you choose it; Flatpak, CUPS (printing) and ModemManager are not preinstalled; add them with apt if you need them.",
       "area": "Apps",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, snapd (2.76.3) and ghostty (1.3.0) came preinstalled with working snap version, while flatpak and cups were intentionally omitted."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "snap version reported snap and snapd 2.78+ubuntu26.04 on kernel 7.0.0-48-generic and ghostty --version reported Ghostty 1.3.0-dev+0000000; flatpak, cupsd and ModemManager are absent as expected."
     },
     {
       "id": "ai-claude",
@@ -384,9 +384,9 @@
       "description": "One-click installs for Antigravity, Codex, Gemini CLI, Cursor, Kiro, Pi, OpenCode and GitHub Copilot.",
       "area": "AI",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-ai agents listed Antigravity, Codex, Gemini CLI, Cursor, Kiro, Pi, OpenCode, and GitHub Copilot with install commands cleanly."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "obuntu-ai agents listed 13 AI tools, reported installed paths for 7 of them (including Ollama and CLI harnesses), and showed obuntu-install-item commands for the rest. No install was run during this check."
     },
     {
       "id": "ai-local-models",
@@ -752,7 +752,7 @@
     {
       "id": "layout-cycle",
       "name": "Layout cycle and floating workspaces",
-      "description": "Cycle Dwindle → Master → Scrolling (when the hyprscrolling plugin is installed); make one workspace all-floating, including windows opened there later, and back.",
+      "description": "Cycle Freedom (floating) → Stacked (tabs) → Tiling → Master, plus Scrolling when the hyprscrolling plugin is installed; make one workspace all-floating, including windows opened there later, and back.",
       "area": "Desktop",
       "status": "tested",
       "tested_on": "2026-12-16",
@@ -845,9 +845,9 @@
       "description": "Add any terminal program (with a name and icon) to the app launcher; it opens in its own terminal window.",
       "area": "Apps",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-tui add created a valid .desktop entry, gio launch opened the terminal app window, and remove cleaned it up."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "obuntu-tui add created a .desktop launcher that passed desktop-file-validate, obuntu-tui list showed it and obuntu-tui remove deleted it cleanly. The terminal window was not launched during this check."
     },
     {
       "id": "more-apps",
@@ -962,9 +962,9 @@
       "description": "obuntu-input-method: installs Fcitx 5 with Chinese (Pinyin, Zhuyin, Rime), Japanese (Mozc, Anthy), Korean, Vietnamese and m17n engines from a form, sets the session environment and autostart, and colours the candidate popup from the current theme.",
       "area": "Desktop",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-input-method status and install mozc/pinyin/m17n --dry-run succeeded cleanly, and the native obuntu-form opened and closed on Esc."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "obuntu-input-method status reported Fcitx 5 not installed; install mozc --dry-run printed the package, environment, Hyprland autostart, profile and theme plan without modifying files. Full installation and CJK typing were not run to avoid adding packages."
     },
     {
       "id": "region-formats",
@@ -1032,9 +1032,9 @@
       "description": "obuntu-remove-apps: checklist of optional preinstalled apps (Brave, Ghostty, mpv, imv, Zathura, Xarchiver, Podman, gh, build-essential, Fastfetch); simulates first and refuses anything that would take Obuntu or core packages with it.",
       "area": "Apps",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-remove-apps listed the 10 optional apps, simulated mpv purge with --dry-run, and refused core system/Obuntu packages."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "obuntu-remove-apps --list showed all 10 optional preinstalled apps installed; --dry-run mpv printed the pkexec apt-get remove plan without changing anything; --dry-run bash was refused with Unknown app."
     },
     {
       "id": "wallpaper-picker",
@@ -1159,9 +1159,9 @@
       "description": "Automatic updates cover apt, third-party repos, Flatpak, Snap, npm CLIs, Claude Code and GitHub-release apps, not just Ubuntu packages.",
       "area": "System",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-update --status exited 0 and reported pending upgradable packages cleanly."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "obuntu-update --status ran cleanly (0 upgradable packages). The scheduled obuntu-instant-update.service run on 2026-12-24 refreshed signed APT repositories (Ubuntu, Obuntu and third-party), checked Zen (1.28b up to date), updated global and per-user npm CLIs (10 and 4 packages), checked OpenWhispr (v1.12.7) and reported all snaps up to date. Flatpak is not installed on this laptop."
     },
     {
       "id": "show-desktop",
@@ -1549,9 +1549,9 @@
       "description": "The top-bar Wi-Fi panel joins networks through obuntu-network wifi-connect, which hands the password to NetworkManager over D-Bus and reports wrong-password and out-of-range errors in plain English.",
       "area": "Networking",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-network wifi-connect read the password from stdin and kept it completely absent from every process argv snapshot and output."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "With a dummy password on stdin, obuntu-network wifi-connect reported an out-of-range test network in plain English; with --hidden --dry-run it produced the NetworkManager D-Bus plan with psk shown as <hidden> and never echoed the password. No live Wi-Fi network was joined or disconnected."
     },
     {
       "id": "obuntu-voice",
@@ -1659,9 +1659,9 @@
       "description": "A thread can hand a self-contained sub-task to another thread (`obuntu-ai threads delegate`, the Sub-threads box in the AI Hub, or the AI itself when it was started with \"Can start sub-threads\"). The sub-thread runs in its own sandbox on the cheapest model that can do it (this computer, then a small model such as Haiku or Flash, then a bigger one; plans before pay-per-use keys; quota-aware), and its report comes back to the parent as a message. A parent that finished while sub-threads still work shows \"Waiting for sub-threads\" and continues by itself when the last one reports. Threads have four states (running, waiting, done, failed), groups, Queue (sent after the current run) and Steer (interrupt and continue), Cancel all (thread and sub-threads), Retry on a larger model, Settle (archive and free the sandbox) and per-thread token counts (counts only). Limits: 8 sub-threads per thread, 3 levels. Tested with stand-in AI tools only.",
       "area": "AI",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, delegated child sub-threads linked accurately under their parent and archived together on settle, and ai.tasks.orchestra_tests passed 35/35."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "obuntu-ai threads list and providers reported 9 provider/account entries live, including usage-limit state with reset time, a ready second account, ready local Ollama and unauthenticated CLIs marked not signed in. Live cloud sub-threads were not started to avoid spending paid quota."
     },
     {
       "id": "ai-threads-import",

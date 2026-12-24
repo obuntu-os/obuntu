@@ -56,7 +56,9 @@ while glob.glob(os.path.join(state, "floating-ws-*")):
         addr, ws = arg.split(",", 2)[:2]
         flag = os.path.join(state, "floating-ws-" + ws.replace("/", "_"))
         if os.path.exists(flag):
-            subprocess.run(["hyprctl", "dispatch", "setfloating", f"address:0x{addr}"], stdout=subprocess.DEVNULL)
+            sys.path.insert(0, "/usr/local/lib/obuntu")
+            from desktop import window_layout
+            window_layout.float_new_window(f"0x{addr}")
             with open(flag, "a") as f:
                 f.write(f"0x{addr}\n")
 PY
