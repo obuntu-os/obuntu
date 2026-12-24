@@ -147,7 +147,8 @@ class HardwareCheck(unittest.TestCase):
             forms.clear(); answers = [{"ok": True, "button": "share", "values": {"speakers": "works"}}, {"ok": True}]
             H.window(r)
         self.assertEqual(opened[0][0], "xdg-open"); self.assertTrue(opened[0][1].startswith("https://github.com/obuntu-os/obuntu/issues/new?template=hardware.yml&"))
-        saved = json.loads((pathlib.Path(os.environ["XDG_STATE_HOME"]) / "obuntu/hardware-check.json").read_text())
+        state_dir = pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home() / ".local/state")
+        saved = json.loads((state_dir / "obuntu/hardware-check.json").read_text())
         self.assertEqual(saved["parts"]["speakers"], {**r["parts"]["speakers"], "status": "works", "by": "person"})
 
 

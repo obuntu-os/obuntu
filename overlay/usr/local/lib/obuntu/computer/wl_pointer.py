@@ -100,7 +100,6 @@ class WaylandVirtualPointer:
         self._mgr_id: int | None = None
         self._vp_id: int | None = None
         self._held_buttons: set[int] = set()
-        self._t0 = time.monotonic()
 
     def _alloc_id(self) -> int:
         oid = self._next_id
@@ -108,7 +107,10 @@ class WaylandVirtualPointer:
         return oid
 
     def _now_ms(self) -> int:
-        return int((time.monotonic() - self._t0) * 1000.0) & 0xFFFFFFFF
+        """Event time: the system's monotonic clock, like a real mouse. Never relative to this connection: each click
+        opens a new one, so every click would claim to come milliseconds after the last. GTK menus then ignore the
+        click as part of the one that opened them, and two separate clicks can count as a double-click."""
+        return int(time.monotonic() * 1000.0) & 0xFFFFFFFF
 
     def _send(self, data: bytes) -> None:
         if self._sock is None:

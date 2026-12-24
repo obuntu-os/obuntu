@@ -1372,14 +1372,35 @@ def describe_obuntu_ui(run: Callable[..., Any] | None = None) -> dict[str, Any] 
     return d if isinstance(d, dict) and isinstance(d.get("windows"), list) else None
 
 
+# Layers that take the keyboard while they are up. A question for the person (password prompt, script form, screen-share
+# picker) is never described to an agent, so it has to be recognised here: otherwise the app underneath looked focused.
+PRIVATE_LAYERS = {"obuntu-form", "obuntu-polkit", "obuntu-share-picker"}
+KEY_LAYERS = {"obuntu-dock-keys"}                    # the dock's window picker
+
+
+def open_layers() -> set[str]:
+    return {x["ns"] for x in _layer_rects(hypr_request("layers", as_json=True))}
+
+
+def private_prompt() -> str:
+    """The layer of an open question for the person, or ''."""
+    return next(iter(sorted(open_layers() & PRIVATE_LAYERS)), "")
+
+
 def keyboard_focus(desc: dict[str, Any] | None = None, active: dict[str, Any] | None = None,
                    *, describe: Callable[[], dict[str, Any] | None] | None = None) -> dict[str, Any]:
     """Where the NEXT key press goes. An Obuntu panel (layer surface) that holds the keyboard wins
     over Hyprland's active window, which stays the app underneath while a panel is focused:
       {"kind": "obuntu-ui", "ns", "name", "role"}   a control in an Obuntu panel
       {"kind": "obuntu-layer", "ns"}                 an Obuntu panel, no control focused
+      {"kind": "obuntu-private", "ns"}               a question for the person: agents never type into it
       {"kind": "window", "address", "class"}          an app window
       {"kind": "none"}"""
+    up = open_layers()
+    if up & PRIVATE_LAYERS:
+        return {"kind": "obuntu-private", "ns": sorted(up & PRIVATE_LAYERS)[0]}
+    if up & KEY_LAYERS:
+        return {"kind": "obuntu-layer", "ns": sorted(up & KEY_LAYERS)[0]}
     if desc is None:
         desc = (describe or describe_obuntu_ui)()
     for w in (desc or {}).get("windows") or []:
@@ -1404,6 +1425,8 @@ def focus_label(f: dict[str, Any]) -> str:
         return f"the Obuntu control \"{f.get('name') or f.get('role')}\""
     if k == "obuntu-layer":
         return "an Obuntu panel"
+    if k == "obuntu-private":
+        return "a question for the person at the computer"
     if k == "window":
         return f"the {f.get('class') or 'app'} window"
     return "nothing"
@@ -1436,6 +1459,9 @@ def keyboard_refusal(target: dict[str, Any] | None, focus: dict[str, Any], keys:
     """'' when keys/text may go ahead, else a plain refusal. Keys go only where the agent aimed:
     the Obuntu control it clicked (focus still in an Obuntu panel) or the app window it worked in.
     Destructive combos (select-all, delete, close...) need such a target, never a guess."""
+    if focus.get("kind") == "obuntu-private":
+        return ("Refused: a question for the person at the computer is open (a password, a confirmation or a screen share). "
+                "Nothing was typed. Wait until they have answered it.")
     destructive = bool(keys) and _norm_combo(keys) in DESTRUCTIVE_KEYS
     if target is None:
         if destructive:

@@ -43,20 +43,18 @@ wm_class_for() {
 
 # The site's own icon, fetched from the site itself (no third-party icon service)
 fetch_icon() {
-  local slug="$1" url="$2" host icon_dir out
-  host="${url#*://}"; host="${host%%/*}"
-  icon_dir="${XDG_DATA_HOME:-$HOME/.local/share}/obuntu/webapp-icons"
-  mkdir -p "$icon_dir"
-  out="${icon_dir}/${slug}.png"
-  [[ -s "$out" ]] && { echo "$out"; return; }
-  for path in apple-touch-icon.png apple-touch-icon-precomposed.png favicon.ico; do
-    if curl -fsSL --max-time 6 -o "${out}.tmp" "https://${host}/${path}" 2>/dev/null \
-       && [[ "$(head -c 4 "${out}.tmp" | od -An -tx1 | tr -d ' \n')" =~ ^(89504e47|00000100) ]]; then
-      mv "${out}.tmp" "$out"; echo "$out"; return
-    fi
-  done
-  rm -f "${out}.tmp"
-  echo "web-browser"
+  local slug="$1" url="$2" dir f
+  dir="${XDG_DATA_HOME:-$HOME/.local/share}/obuntu/webapp-icons"
+  for f in "${dir}/${slug}.png" "${dir}/${slug}.svg"; do [[ -s "$f" ]] && { echo "$f"; return; }; done
+  python3 /usr/local/lib/obuntu/desktop/webapp_icon.py "$url" "${dir}/${slug}" 2>/dev/null || echo "web-browser"
+}
+
+# An app added while the site couldn't be reached keeps the plain icon: look again whenever it is opened
+retry_icon() {
+  local slug="$1" url="$2" desk="${APP_DIR}/obuntu-webapp-$1.desktop" icon
+  grep -qx 'Icon=web-browser' "$desk" 2>/dev/null || return 0
+  icon="$(fetch_icon "$slug" "$url")"
+  [[ "$icon" == web-browser ]] || sed -i "s|^Icon=web-browser\$|Icon=${icon}|" "$desk"
 }
 
 create_webapp() {
@@ -135,6 +133,7 @@ launch_webapp() {
   local pdir="${PROFILE_ROOT}/${slug}"
   mkdir -p "$pdir"
   seed_media_permissions "$slug" "$pdir"
+  ( retry_icon "$slug" "$url" ) >/dev/null 2>&1 &
   # GPU video decode/encode flags for this machine's GPU (VA-API on Intel/AMD; none on NVIDIA-only)
   local gpu_flags=()
   command -v obuntu-gpu >/dev/null 2>&1 && mapfile -t gpu_flags < <(obuntu-gpu chromium-flags 2>/dev/null || true)
