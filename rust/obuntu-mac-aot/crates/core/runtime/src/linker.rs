@@ -506,6 +506,7 @@ struct Arm64ImageRuntime {
 }
 
 static ARM64_REGISTRY: OnceLock<Mutex<Vec<Arm64ImageRuntime>>> = OnceLock::new();
+static NEXT_IMAGE_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[derive(Clone, Copy)]
 enum FastResolvedTarget {
@@ -841,6 +842,20 @@ fn load_image(canon: &Path) -> Option<usize> {
                         eprintln!("[link] unresolved {} ({})", b.symbol, path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
                     }
                 }
+            }
+            if img.arch == Arch::Arm64 {
+                for entry in &mut img.arm64_got_slots {
+                    if entry.target.is_none() {
+                        entry.target = resolve_linked_symbol(&entry.symbol, &loader.exports)
+                            .or_else(|| resolve_linked_symbol(&entry.symbol, &gexp));
+                    }
+                }
+                let mut reg = arm64_reg().lock().unwrap();
+                if let Some(rt) = reg.iter_mut().find(|r| r.image_id == img.image_id) {
+                    rt.got_slots = img.arm64_got_slots.clone();
+                }
+                drop(reg);
+                publish_fast_arm64_slots(img.image_id, &img.arm64_got_slots);
             }
             let img_path_str = img.path.display().to_string();
             obuntu_abi_foundation::system::register_image_range(
@@ -1992,7 +2007,7 @@ impl<'a> RecursiveLinker<'a> {
             }
         }
 
-        let image_id = self.images.len();
+        let image_id = NEXT_IMAGE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         // Register all exported symbols from LC_DYLD_EXPORTS_TRIE (and defined symtab entries)
         let mut exported_syms = parse_exports(macho, slice);
