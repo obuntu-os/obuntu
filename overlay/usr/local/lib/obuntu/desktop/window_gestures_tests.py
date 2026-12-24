@@ -917,7 +917,7 @@ class ConfigAndUnixSocketTests(unittest.TestCase):
         ):
             self.assertIn(expected, svc_txt)
 
-        shell_qml = (SHARE / "quickshell/shell.qml").read_text(encoding="utf-8")
+        shell_qml = (SHARE / "quickshell/shell.qml").read_text(encoding="utf-8") + (SHARE / "quickshell/Late.qml").read_text(encoding="utf-8")
         self.assertIn("SnapOverlay", shell_qml)
         self.assertIn('target: "snapPreview"', shell_qml)
 
