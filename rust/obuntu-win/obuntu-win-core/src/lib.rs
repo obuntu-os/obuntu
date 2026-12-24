@@ -4,15 +4,18 @@
 //! (safety guards, 27-theme parity, Dwindle/Master tiling geometry, IPC protocol,
 //! fuzzy launcher scoring, and footprint delta math) is verified cross-platform.
 
+pub mod ai_control;
 pub mod browsers;
 pub mod footprint;
 pub mod ipc;
 pub mod launcher;
 pub mod layout;
 pub mod manifests;
+pub mod plugins;
 pub mod redact;
 pub mod replacements;
 pub mod theme;
+pub mod wm_config;
 
 #[cfg(test)]
 mod tests;

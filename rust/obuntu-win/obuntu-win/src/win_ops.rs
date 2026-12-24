@@ -1347,6 +1347,91 @@ pub fn purge_microsoft_edge(force: bool, dry_run: bool) -> Result<(), String> {
 // Obuntu Smart Opener (`obuntu-win open <path-or-url>`) & Obuntu Doctor
 // ============================================================================
 
+/// Spawns `obuntu-win-shell.exe --supervisor` outside any transient caller Job Object!
+/// Uses a one-shot interactive Task Scheduler launch (`/IT`) first so Task Scheduler
+/// (`svchost.exe`) hosts the supervisor directly in interactive Session 1 (`WinSta0\Default`)
+/// completely immune to `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Falls back to Win32 breakaway.
+pub fn spawn_persistent_supervisor(shell_exe: &Path) {
+    let task_name = "ObuntuWinShellLaunch";
+    let tr = format!("\"{}\" --supervisor", shell_exe.display());
+    let created = Command::new("schtasks.exe")
+        .args([
+            "/Create",
+            "/TN",
+            task_name,
+            "/TR",
+            &tr,
+            "/SC",
+            "ONCE",
+            "/ST",
+            "00:00",
+            "/F",
+            "/IT",
+        ])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if created {
+        let ran = Command::new("schtasks.exe")
+            .args(["/Run", "/TN", task_name])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        std::thread::sleep(Duration::from_millis(500));
+        let _ = Command::new("schtasks.exe")
+            .args(["/Delete", "/TN", task_name, "/F"])
+            .output();
+        if ran {
+            return;
+        }
+    }
+
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    if Command::new(shell_exe)
+        .arg("--supervisor")
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB)
+        .spawn()
+        .is_err()
+    {
+        let _ = Command::new(shell_exe)
+            .arg("--supervisor")
+            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+            .spawn();
+    }
+}
+
+/// Triggers the official Windows UAC elevation consent prompt (`ShellExecuteW("runas")`)
+/// so a user in Explorer-Free mode can run an elevated `obuntu-win` command or Admin PowerShell
+/// with a single UAC "Yes" click (zero Start Menu needed).
+pub fn launch_elevated_uac(args: &str) -> Result<(), String> {
+    let cur = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let ps_cmd = if args.trim().eq_ignore_ascii_case("shell") || args.trim().eq_ignore_ascii_case("pwsh") {
+        "-NoExit".to_string()
+    } else {
+        format!("-NoExit -Command \"& '{}' {args}\"", cur.display())
+    };
+    let verb = to_wide("runas");
+    let file = to_wide("powershell.exe");
+    let params = to_wide(&ps_cmd);
+    let h = unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            params.as_ptr(),
+            std::ptr::null(),
+            1, // SW_SHOWNORMAL
+        )
+    };
+    if (h as usize) <= 32 {
+        return Err(format!("UAC elevation cancelled or failed (ShellExecuteW={})", h as usize));
+    }
+    println!("[elevate] Official Windows UAC prompt launched.");
+    Ok(())
+}
+
 pub fn smart_open(target: &str) -> Result<(), String> {
     let t = target.trim();
     let cur_dir = default_state_root().join("current");
@@ -1565,20 +1650,7 @@ pub fn configure_shell_mode(mode: &str, bin_dir: &Path, kill_waste_now: bool, dr
                 "[shell] Explorer-Free mode active: terminated {killed} waste processes (~{freed_mb} MB immediately freed)."
             );
             if shell_exe.is_file() {
-                const DETACHED_PROCESS: u32 = 0x0000_0008;
-                const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-                const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-                if Command::new(&shell_exe)
-                    .arg("--supervisor")
-                    .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB)
-                    .spawn()
-                    .is_err()
-                {
-                    let _ = Command::new(&shell_exe)
-                        .arg("--supervisor")
-                        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
-                        .spawn();
-                }
+                spawn_persistent_supervisor(&shell_exe);
             }
         }
     } else {
@@ -1987,7 +2059,49 @@ pub fn run_vm_verify() -> (bool, Vec<VerifyStep>) {
         ),
     });
 
-    // 8. Protected OS security & update services still intact
+    // 8. Portable Top Bar Plugin scaffold -> discover -> execute -> disable/enable lifecycle
+    let plug_tmp = std::env::temp_dir().join(format!("obuntu-vm-plug-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&plug_tmp);
+    let plug_ok = match obuntu_win_core::plugins::scaffold_portable_plugin(&plug_tmp, "VM Health Chip") {
+        Ok(_) => {
+            let found = obuntu_win_core::plugins::discover_plugins(&plug_tmp);
+            let run_ok = found
+                .first()
+                .and_then(|p| crate::win_ai::run_plugin_command(p).ok())
+                .map(|o| o.visible && o.text.contains("vm-health-chip"))
+                .unwrap_or(false);
+            let dis_ok = obuntu_win_core::plugins::set_plugin_enabled(&plug_tmp, "vm-health-chip", false).is_ok()
+                && obuntu_win_core::plugins::discover_plugins(&plug_tmp)
+                    .first()
+                    .map(|p| !p.enabled)
+                    .unwrap_or(false);
+            let _ = std::fs::remove_dir_all(&plug_tmp);
+            run_ok && dis_ok
+        }
+        Err(_) => false,
+    };
+    steps.push(VerifyStep {
+        name: "plugins_portable_lifecycle".into(),
+        passed: plug_ok,
+        detail: if plug_ok {
+            "Scaffolded, executed (JSON stdout), and disabled/toggled portable Top Bar plugin cleanly".into()
+        } else {
+            "Portable plugin scaffold/execute/toggle failed".into()
+        },
+    });
+
+    // 9. Local MCP server (--computer) handshake, tools/list, read-only call & safety-gate denial
+    let mcp_res = crate::win_ai::run_mcp_self_test(true);
+    steps.push(VerifyStep {
+        name: "ai_mcp_and_safety_gate".into(),
+        passed: mcp_res.is_ok(),
+        detail: match mcp_res {
+            Ok(m) => m,
+            Err(e) => e,
+        },
+    });
+
+    // 10. Protected OS security & update services still intact
     let audit = run_audit();
     let crit_ok = audit
         .iter()

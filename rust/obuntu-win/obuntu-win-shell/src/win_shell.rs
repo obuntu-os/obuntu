@@ -1,6 +1,10 @@
 //! Native Win32 GDI AppBar 24px Top Bar, Alt+Space Command Palette, and Explorer-Free Supervisor.
 //! Zero WebView2, zero Chromium, zero .NET — ~4 MB idle RAM.
 
+use obuntu_win_core::ai_control::{
+    default_ai_dir, load_ai_policy, load_control_state, now_unix, render_mcp_client_config,
+    save_ai_policy, save_control_state, AiControlState, AiPolicy,
+};
 use obuntu_win_core::browsers::resolve_preferred_browser;
 use obuntu_win_core::ipc::{
     decode_line, encode_line, WindowInfo, WmCommand, WmResponse, WmStateSnapshot, WM_PIPE_NAME,
@@ -9,12 +13,17 @@ use obuntu_win_core::launcher::{
     builtin_palette_items, search_palette, PaletteAction, PaletteItem,
 };
 use obuntu_win_core::layout::{DEFAULT_TOP_BAR_HEIGHT, WORKSPACE_COUNT};
+use obuntu_win_core::plugins::{
+    default_plugins_dir, discover_plugins, parse_plugin_stdout, resolve_plugin_color,
+};
 use obuntu_win_core::redact::redact_secrets;
 use obuntu_win_core::theme::{
     default_state_root, hex_to_colorref, load_active_theme, on_color, Theme, ThemeCatalog,
 };
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
@@ -40,6 +49,7 @@ use windows_sys::Win32::System::DataExchange::{
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
@@ -51,6 +61,9 @@ use windows_sys::Win32::System::Threading::{
     CreateMutexW, GetSystemTimes, OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_TERMINATE, PROCESS_VM_READ,
 };
+use windows_sys::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, SetFocus, keybd_event, KEYEVENTF_KEYUP, VK_CONTROL, VK_VOLUME_DOWN,
     VK_VOLUME_MUTE, VK_VOLUME_UP,
@@ -61,16 +74,60 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW, KillTimer, MoveWindow, PostQuitMessage,
-    RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowTextW,
-    ShowWindow, TranslateMessage, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, WM_CHAR,
-    WM_CTLCOLOREDIT, WM_DESTROY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_PAINT, WM_SETFONT,
-    WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
+    GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW, KillTimer, LoadCursorW, MoveWindow,
+    PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos,
+    SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage, HWND_TOPMOST, IDC_ARROW,
+    MSG, SM_CXSCREEN, SM_CYSCREEN, SPIF_SENDCHANGE, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOW, SW_SHOWNOACTIVATE, WM_CHAR, WM_CTLCOLOREDIT, WM_DESTROY,
+    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_PAINT, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSW,
+    WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WS_VISIBLE, WS_VSCROLL,
 };
 
 const TIMER_REFRESH: usize = 1;
 const CF_UNICODETEXT: u32 = 13;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub fn enable_dpi_awareness() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+fn reserve_os_workarea(screen_w: i32, screen_h: i32, top_h: i32, bottom_h: i32) {
+    let mut rc = RECT {
+        left: 0,
+        top: top_h,
+        right: screen_w,
+        bottom: (screen_h - bottom_h).max(top_h + 200),
+    };
+    unsafe {
+        SystemParametersInfoW(
+            SPI_SETWORKAREA,
+            0,
+            &mut rc as *mut RECT as *mut _,
+            SPIF_SENDCHANGE,
+        );
+    }
+}
+
+fn force_topmost_visible(hwnd: HWND, x: i32, y: i32, w: i32, h: i32) {
+    unsafe {
+        // Call ShowWindow twice so any inherited STARTUPINFO.wShowWindow=SW_HIDE is neutralized!
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            x,
+            y,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        InvalidateRect(hwnd, std::ptr::null(), 1);
+    }
+}
 
 fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(Some(0)).collect()
@@ -303,6 +360,97 @@ fn make_font(height: i32, bold: bool) -> windows_sys::Win32::Graphics::Gdi::HFON
 // 1. 24px Native AppBar Top Bar
 // ============================================================================
 
+#[derive(Clone)]
+struct PluginChip {
+    id: String,
+    slot: String,
+    text: String,
+    color_token: Option<String>,
+    on_click: Option<String>,
+    dir: PathBuf,
+}
+
+static PLUGIN_CHIPS: OnceLock<Mutex<Vec<PluginChip>>> = OnceLock::new();
+
+fn spawn_plugin_worker() {
+    let _ = PLUGIN_CHIPS.set(Mutex::new(Vec::new()));
+    std::thread::spawn(|| {
+        let mut last_run: HashMap<String, Instant> = HashMap::new();
+        let mut cached: HashMap<String, PluginChip> = HashMap::new();
+        loop {
+            let dir = default_plugins_dir();
+            let discovered = discover_plugins(&dir);
+            let mut active_ids = Vec::new();
+            for p in discovered {
+                if !p.enabled {
+                    continue;
+                }
+                let id = p.manifest.id.clone();
+                active_ids.push(id.clone());
+                let interval = p.manifest.effective_interval_ms();
+                let due = match last_run.get(&id) {
+                    None => true,
+                    Some(prev) => interval > 0 && prev.elapsed() >= Duration::from_millis(interval),
+                };
+                if due {
+                    last_run.insert(id.clone(), Instant::now());
+                    let cmd_str = p.manifest.effective_command().trim().to_string();
+                    let out = if cmd_str.is_empty() {
+                        obuntu_win_core::plugins::PluginOutput {
+                            text: p.manifest.name.clone(),
+                            color: Some("muted".into()),
+                            tooltip: None,
+                            visible: true,
+                            on_click: None,
+                        }
+                    } else {
+                        Command::new("cmd.exe")
+                            .args(["/C", &cmd_str])
+                            .current_dir(&p.dir)
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .output()
+                            .map(|o| parse_plugin_stdout(&String::from_utf8_lossy(&o.stdout)))
+                            .unwrap_or(obuntu_win_core::plugins::PluginOutput {
+                                text: String::new(),
+                                color: None,
+                                tooltip: None,
+                                visible: false,
+                                on_click: None,
+                            })
+                    };
+                    if out.visible && !out.text.trim().is_empty() {
+                        let click = out
+                            .on_click
+                            .or_else(|| p.manifest.effective_on_click().map(String::from));
+                        cached.insert(
+                            id.clone(),
+                            PluginChip {
+                                id,
+                                slot: p.manifest.slot.clone(),
+                                text: out.text.chars().take(28).collect(),
+                                color_token: out.color,
+                                on_click: click,
+                                dir: p.dir.clone(),
+                            },
+                        );
+                    } else {
+                        cached.remove(&id);
+                    }
+                }
+            }
+            cached.retain(|k, _| active_ids.contains(k));
+            let mut list: Vec<PluginChip> = cached.values().cloned().collect();
+            list.sort_by(|a, b| a.id.cmp(&b.id));
+            if let Some(lock) = PLUGIN_CHIPS.get() {
+                if let Ok(mut guard) = lock.lock() {
+                    *guard = list;
+                }
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    });
+}
+
 struct BarState {
     theme: Theme,
     wm_state: Option<WmStateSnapshot>,
@@ -314,9 +462,12 @@ struct BarState {
     total_ram_mb: u64,
     ram_pct: u32,
     clock: String,
+    ai_control: AiControlState,
     ws_hitboxes: Vec<(u8, RECT)>,
+    plugin_hitboxes: Vec<(RECT, PathBuf, String)>,
     layout_box: RECT,
     menu_box: RECT,
+    ai_box: RECT,
     perf_box: RECT,
     clip_box: RECT,
     shot_box: RECT,
@@ -338,6 +489,7 @@ fn refresh_bar_state() {
     let (idle, tot) = sample_cpu_times();
     let bat = query_battery_label();
     let clock = format_clock();
+    let ai_control = load_control_state(&default_ai_dir());
     if let Some(lock) = BAR_STATE.get() {
         if let Ok(mut st) = lock.lock() {
             let d_idle = idle.saturating_sub(st.prev_idle);
@@ -355,6 +507,7 @@ fn refresh_bar_state() {
             st.total_ram_mb = total;
             st.ram_pct = pct;
             st.clock = clock;
+            st.ai_control = ai_control;
         }
     }
 }
@@ -400,6 +553,16 @@ unsafe extern "system" fn topbar_wnd_proc(
     match msg {
         WM_TIMER => {
             refresh_bar_state();
+            // Reinforce TOPMOST so fullscreen/Electron apps never bury our Top Bar
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
             InvalidateRect(hwnd, std::ptr::null(), 0);
             0
         }
@@ -407,8 +570,11 @@ unsafe extern "system" fn topbar_wnd_proc(
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut action = None;
+            let mut plugin_click: Option<(PathBuf, String)> = None;
+            let mut ai_active = false;
             if let Some(lock) = BAR_STATE.get() {
                 if let Ok(st) = lock.lock() {
+                    ai_active = st.ai_control.owner.is_some() && !st.ai_control.aborted;
                     if point_in_rect(x, y, &st.menu_box) {
                         action = Some(0u8);
                     } else if point_in_rect(x, y, &st.layout_box) {
@@ -425,21 +591,52 @@ unsafe extern "system" fn topbar_wnd_proc(
                         action = Some(94u8);
                     } else if point_in_rect(x, y, &st.vol_up_box) {
                         action = Some(93u8);
+                    } else if point_in_rect(x, y, &st.ai_box) {
+                        action = Some(92u8);
                     } else {
-                        for (ws, rc) in &st.ws_hitboxes {
+                        for (rc, dir, cmd) in &st.plugin_hitboxes {
                             if point_in_rect(x, y, rc) {
-                                action = Some(*ws);
+                                plugin_click = Some((dir.clone(), cmd.clone()));
                                 break;
+                            }
+                        }
+                        if plugin_click.is_none() {
+                            for (ws, rc) in &st.ws_hitboxes {
+                                if point_in_rect(x, y, rc) {
+                                    action = Some(*ws);
+                                    break;
+                                }
                             }
                         }
                     }
                 }
+            }
+            if let Some((dir, cmd)) = plugin_click {
+                let _ = Command::new("cmd.exe")
+                    .args(["/C", &cmd])
+                    .current_dir(dir)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn();
+                return 0;
             }
             match action {
                 Some(0) => {
                     let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
                         .arg("--palette")
                         .spawn();
+                }
+                Some(92) => {
+                    if ai_active {
+                        // Instant one-click human Stop pill when an AI agent holds control!
+                        let _ = Command::new(sibling_exe("obuntu-win.exe"))
+                            .args(["ai", "stop"])
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .spawn();
+                    } else {
+                        let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                            .arg("--ai")
+                            .spawn();
+                    }
                 }
                 Some(93) => send_volume_key(VK_VOLUME_UP),
                 Some(94) => send_volume_key(VK_VOLUME_DOWN),
@@ -699,6 +896,66 @@ unsafe extern "system" fn topbar_wnd_proc(
                     let shw = to_wide("Shot");
                     let mut shd = shot_rc;
                     DrawTextW(hdc, shw.as_ptr(), -1, &mut shd, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    rx -= 44;
+
+                    // Clickable [AI] or active [AI: <owner> | STOP] HUD pill
+                    let ai_active = st.ai_control.owner.is_some() && !st.ai_control.aborted;
+                    let ai_label = if ai_active {
+                        let own = st.ai_control.owner.as_deref().unwrap_or("agent");
+                        format!("AI: {} | STOP", own.chars().take(12).collect::<String>())
+                    } else {
+                        "AI".into()
+                    };
+                    let ai_w = if ai_active { 128 } else { 28 };
+                    let ai_rc = RECT { left: rx - ai_w, top: 3, right: rx, bottom: client.bottom - 3 };
+                    st.ai_box = ai_rc;
+                    if ai_active {
+                        FillRect(hdc, &ai_rc, accent_brush);
+                        SetTextColor(hdc, hex_to_colorref(on_color(&c.accent)));
+                    } else {
+                        FillRect(hdc, &ai_rc, surf_brush);
+                        SetTextColor(hdc, hex_to_colorref(&c.cyan));
+                    }
+                    let aiw = to_wide(&ai_label);
+                    let mut aid = ai_rc;
+                    DrawTextW(hdc, aiw.as_ptr(), -1, &mut aid, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    rx -= ai_w + 6;
+
+                    // Portable Top Bar Plugins (auto-loaded from %LOCALAPPDATA%\Obuntu\plugins\)
+                    st.plugin_hitboxes.clear();
+                    let chips: Vec<PluginChip> = PLUGIN_CHIPS
+                        .get()
+                        .and_then(|l| l.lock().ok())
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    let mut lx = layout_rc.right + 8;
+                    for chip in chips {
+                        let cw = ((chip.text.len() as i32) * 7 + 16).clamp(36, 180);
+                        let chip_rc = if chip.slot == "left" {
+                            if lx + cw > client.right / 2 - 40 {
+                                continue;
+                            }
+                            let r = RECT { left: lx, top: 3, right: lx + cw, bottom: client.bottom - 3 };
+                            lx += cw + 4;
+                            r
+                        } else {
+                            if rx - cw < client.right / 2 + 40 {
+                                continue;
+                            }
+                            let r = RECT { left: rx - cw, top: 3, right: rx, bottom: client.bottom - 3 };
+                            rx -= cw + 4;
+                            r
+                        };
+                        FillRect(hdc, &chip_rc, surf_brush);
+                        let hex = resolve_plugin_color(chip.color_token.as_deref(), &c);
+                        SetTextColor(hdc, hex_to_colorref(hex));
+                        let pw = to_wide(&chip.text);
+                        let mut pd = chip_rc;
+                        DrawTextW(hdc, pw.as_ptr(), -1, &mut pd, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                        if let Some(cmd) = chip.on_click {
+                            st.plugin_hitboxes.push((chip_rc, chip.dir, cmd));
+                        }
+                    }
 
                     DeleteObject(font_sm as _);
                     DeleteObject(font_bold as _);
@@ -714,6 +971,9 @@ unsafe extern "system" fn topbar_wnd_proc(
         WM_DESTROY => {
             KillTimer(hwnd, TIMER_REFRESH);
             unregister_appbar(hwnd);
+            let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
+            let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
+            reserve_os_workarea(sw, sh, 0, 0);
             PostQuitMessage(0);
             0
         }
@@ -738,9 +998,12 @@ pub fn run_topbar() -> Result<(), String> {
         total_ram_mb: total,
         ram_pct: pct,
         clock: format_clock(),
+        ai_control: load_control_state(&default_ai_dir()),
         ws_hitboxes: Vec::new(),
+        plugin_hitboxes: Vec::new(),
         layout_box: zero_rc,
         menu_box: zero_rc,
+        ai_box: zero_rc,
         perf_box: zero_rc,
         clip_box: zero_rc,
         shot_box: zero_rc,
@@ -749,10 +1012,17 @@ pub fn run_topbar() -> Result<(), String> {
         vol_up_box: zero_rc,
     }));
 
+    spawn_plugin_worker();
+
     let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(800);
+    let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(600);
+    let bar_h = DEFAULT_TOP_BAR_HEIGHT.max(28);
+    let hinst = unsafe { GetModuleHandleW(std::ptr::null()) };
     let class_name = to_wide("ObuntuTopBarClass");
     let wc = WNDCLASSW {
         lpfnWndProc: Some(topbar_wnd_proc),
+        hInstance: hinst,
+        hCursor: unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) },
         lpszClassName: class_name.as_ptr(),
         ..unsafe { std::mem::zeroed() }
     };
@@ -767,10 +1037,10 @@ pub fn run_topbar() -> Result<(), String> {
             0,
             0,
             screen_w,
-            DEFAULT_TOP_BAR_HEIGHT,
+            bar_h,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            std::ptr::null_mut(),
+            hinst,
             std::ptr::null(),
         )
     };
@@ -778,10 +1048,12 @@ pub fn run_topbar() -> Result<(), String> {
         return Err("CreateWindowExW for top bar failed".into());
     }
 
-    register_appbar(hwnd, screen_w, DEFAULT_TOP_BAR_HEIGHT);
+    register_appbar(hwnd, screen_w, bar_h);
+    // Directly reserve OS work area for both Top Bar & Bottom Dock even when explorer.exe is killed!
+    reserve_os_workarea(screen_w, screen_h, bar_h, DOCK_HEIGHT + 4);
     refresh_bar_state();
+    force_topmost_visible(hwnd, 0, 0, screen_w, bar_h);
     unsafe {
-        ShowWindow(hwnd, SW_SHOW);
         SetTimer(hwnd, TIMER_REFRESH, 1000, None);
     }
 
@@ -919,6 +1191,31 @@ fn execute_palette_action(action: &PaletteAction) {
             "power" => {
                 let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
                     .arg("--power")
+                    .spawn();
+            }
+            "ai_control" => {
+                let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                    .arg("--ai")
+                    .spawn();
+            }
+            "purge_windows_ai" => {
+                let cli = sibling_exe("obuntu-win.exe");
+                let _ = Command::new("powershell.exe")
+                    .args([
+                        "-NoExit",
+                        "-Command",
+                        &format!("& '{}' ai purge-windows-ai", cli.display()),
+                    ])
+                    .spawn();
+            }
+            "plugins" => {
+                let cli = sibling_exe("obuntu-win.exe");
+                let _ = Command::new("powershell.exe")
+                    .args([
+                        "-NoExit",
+                        "-Command",
+                        &format!("& '{}' plugin list", cli.display()),
+                    ])
                     .spawn();
             }
             "doctor" => {
@@ -1224,6 +1521,27 @@ pub fn run_palette() -> Result<(), String> {
     let cur_dir = default_state_root().join("current");
     let theme = load_active_theme(Some(&cur_dir));
     let mut all_items = builtin_palette_items();
+    // Inject portable plugin palette actions from %LOCALAPPDATA%\Obuntu\plugins\
+    for p in discover_plugins(&default_plugins_dir()) {
+        if !p.enabled {
+            continue;
+        }
+        for act in p.manifest.palette_actions {
+            let cmd = act.effective_command().trim().to_string();
+            if !cmd.is_empty() {
+                all_items.push(PaletteItem {
+                    title: act.title,
+                    subtitle: if act.subtitle.is_empty() {
+                        format!("Plugin '{}'", p.manifest.name)
+                    } else {
+                        act.subtitle
+                    },
+                    category: "Plugin".into(),
+                    action: PaletteAction::LaunchFile(cmd),
+                });
+            }
+        }
+    }
     all_items.extend(scan_start_menu_shortcuts());
     let filtered = search_palette("", &all_items, 9);
 
@@ -1320,14 +1638,51 @@ pub fn run_supervisor() -> Result<(), String> {
         return Err(format!("{} missing; fell back to explorer.exe", wm_exe.display()));
     }
 
-    // Start the 24px native top bar and 36px native bottom dock
+    // Start the native Top Bar and Bottom Dock (monitored & auto-restarted below)
     let mut bar_child = Command::new(&shell_exe).spawn().ok();
     let mut dock_child = Command::new(&shell_exe).arg("--dock").spawn().ok();
     let mut crashes: Vec<Instant> = Vec::new();
 
     loop {
-        let status = Command::new(&wm_exe).status();
-        let exit_ok = matches!(status, Ok(s) if s.success());
+        let started_at = Instant::now();
+        let mut wm_child = match Command::new(&wm_exe).spawn() {
+            Ok(c) => c,
+            Err(_) => {
+                let _ = Command::new("explorer.exe").spawn();
+                return Err("failed to spawn obuntu-win-wm.exe".into());
+            }
+        };
+
+        let exit_status = loop {
+            // Keep Top Bar & Bottom Dock alive even if one is accidentally closed
+            if let Some(ref mut b) = bar_child {
+                if matches!(b.try_wait(), Ok(Some(_))) {
+                    bar_child = Command::new(&shell_exe).spawn().ok();
+                }
+            } else {
+                bar_child = Command::new(&shell_exe).spawn().ok();
+            }
+            if let Some(ref mut d) = dock_child {
+                if matches!(d.try_wait(), Ok(Some(_))) {
+                    dock_child = Command::new(&shell_exe).arg("--dock").spawn().ok();
+                }
+            } else {
+                dock_child = Command::new(&shell_exe).arg("--dock").spawn().ok();
+            }
+
+            match wm_child.try_wait() {
+                Ok(Some(st)) => break Ok(st),
+                Ok(None) => std::thread::sleep(Duration::from_millis(500)),
+                Err(e) => break Err(e),
+            }
+        };
+
+        // Code 42 = another WM instance already holds Local\ObuntuWinWmSingleton; keep bar/dock alive!
+        if matches!(&exit_status, Ok(s) if s.code() == Some(42)) {
+            std::thread::sleep(Duration::from_secs(2));
+            continue;
+        }
+        let exit_ok = matches!(&exit_status, Ok(s) if s.success()) && started_at.elapsed() >= Duration::from_secs(2);
         if exit_ok {
             // Intentional WM exit (Alt+Shift+Q): cleanly launch explorer.exe so user isn't stranded
             if let Some(mut bar) = bar_child.take() {
@@ -1408,6 +1763,15 @@ unsafe extern "system" fn dock_wnd_proc(
     match msg {
         WM_TIMER => {
             refresh_dock_state();
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
             InvalidateRect(hwnd, std::ptr::null(), 0);
             0
         }
@@ -1634,13 +1998,16 @@ pub fn run_dock() -> Result<(), String> {
 
     let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(800);
     let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(600);
-    let dock_w = (screen_w * 72 / 100).clamp(520, 960);
+    let dock_w = (screen_w * 72 / 100).clamp(620, 1080);
     let dock_x = (screen_w - dock_w) / 2;
     let dock_y = screen_h - DOCK_HEIGHT - 4;
+    let hinst = unsafe { GetModuleHandleW(std::ptr::null()) };
 
     let class_name = to_wide("ObuntuDockClass");
     let wc = WNDCLASSW {
         lpfnWndProc: Some(dock_wnd_proc),
+        hInstance: hinst,
+        hCursor: unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) },
         lpszClassName: class_name.as_ptr(),
         ..unsafe { std::mem::zeroed() }
     };
@@ -1658,7 +2025,7 @@ pub fn run_dock() -> Result<(), String> {
             DOCK_HEIGHT,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            std::ptr::null_mut(),
+            hinst,
             std::ptr::null(),
         )
     };
@@ -1681,11 +2048,11 @@ pub fn run_dock() -> Result<(), String> {
             &border as *const u32 as *const _,
             std::mem::size_of::<u32>() as u32,
         );
-        ShowWindow(hwnd, SW_SHOW);
         SetTimer(hwnd, TIMER_DOCK_REFRESH, 1000, None);
     }
 
     refresh_dock_state();
+    force_topmost_visible(hwnd, dock_x, dock_y, dock_w, DOCK_HEIGHT);
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
         unsafe {
@@ -2751,4 +3118,206 @@ pub fn run_power_overlay() -> Result<(), String> {
     let theme = load_active_theme(Some(&cur_dir));
     let _ = POWER_THEME.set(theme.clone());
     run_centered_popup("ObuntuPowerClass", "Obuntu Power", 420, 280, power_wnd_proc, &theme)
+}
+
+// ============================================================================
+// 11. Native Obuntu AI Control & MCP Panel (Alt+Shift+A / --ai)
+// ============================================================================
+
+struct AiPanelState {
+    theme: Theme,
+    policy: AiPolicy,
+    control: AiControlState,
+    status_line: String,
+}
+
+static AI_PANEL_STATE: OnceLock<Mutex<AiPanelState>> = OnceLock::new();
+
+fn refresh_ai_panel() {
+    let ai_dir = default_ai_dir();
+    if let Some(lock) = AI_PANEL_STATE.get() {
+        if let Ok(mut st) = lock.lock() {
+            st.policy = load_ai_policy(&ai_dir);
+            st.control = load_control_state(&ai_dir);
+        }
+    }
+}
+
+unsafe extern "system" fn ai_panel_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_KILLFOCUS => {
+            DestroyWindow(hwnd);
+            0
+        }
+        WM_KEYDOWN => {
+            let vk = wparam as u32;
+            let ai_dir = default_ai_dir();
+            if vk == 0x1B {
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            if let Some(lock) = AI_PANEL_STATE.get() {
+                if let Ok(mut st) = lock.lock() {
+                    match vk {
+                        0x31 => {
+                            st.policy.enabled = !st.policy.enabled;
+                            let _ = save_ai_policy(&ai_dir, &st.policy);
+                            st.status_line = format!("AI Computer Control = {}", st.policy.enabled);
+                        }
+                        0x32 => {
+                            st.policy.allow_mcp_control = !st.policy.allow_mcp_control;
+                            if st.policy.allow_mcp_control {
+                                st.policy.enabled = true;
+                            }
+                            let _ = save_ai_policy(&ai_dir, &st.policy);
+                            st.status_line = format!("MCP Computer Control = {}", st.policy.allow_mcp_control);
+                        }
+                        0x33 => {
+                            st.policy.allow_clipboard_read = !st.policy.allow_clipboard_read;
+                            let _ = save_ai_policy(&ai_dir, &st.policy);
+                            st.status_line = format!("Clipboard Read = {}", st.policy.allow_clipboard_read);
+                        }
+                        0x50 => {
+                            st.control.paused = !st.control.paused;
+                            st.control.aborted = false;
+                            st.control.updated_unix = now_unix();
+                            let _ = save_control_state(&ai_dir, &st.control);
+                            st.status_line = if st.control.paused {
+                                "Agent PAUSED".into()
+                            } else {
+                                "Agent RESUMED".into()
+                            };
+                        }
+                        0x53 => {
+                            st.control.owner = None;
+                            st.control.aborted = true;
+                            st.control.paused = false;
+                            st.control.updated_unix = now_unix();
+                            let _ = save_control_state(&ai_dir, &st.control);
+                            st.status_line = "Emergency STOP sent — human owns desktop".into();
+                        }
+                        0x57 => {
+                            let _ = Command::new(sibling_exe("obuntu-win.exe"))
+                                .args(["ai", "purge-windows-ai"])
+                                .creation_flags(CREATE_NO_WINDOW)
+                                .spawn();
+                            st.status_line = "Purging Windows built-in AI (Copilot/Recall/ClickToDo)...".into();
+                        }
+                        0x4D => {
+                            let cli = sibling_exe("obuntu-win.exe");
+                            let cfg = render_mcp_client_config(&cli.display().to_string(), true);
+                            copy_text_to_clipboard(&cfg);
+                            st.status_line = "Copied MCP client JSON config to clipboard!".into();
+                        }
+                        0x4C => {
+                            let log = ai_dir.join("audit.jsonl");
+                            let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                                .arg("--notes")
+                                .arg(&log)
+                                .spawn();
+                            DestroyWindow(hwnd);
+                            return 0;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+            0
+        }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc = RECT { left: 0, top: 0, right: 560, bottom: 390 };
+            GetClientRect(hwnd, &mut rc);
+            if let Some(lock) = AI_PANEL_STATE.get() {
+                if let Ok(st) = lock.lock() {
+                    let c = &st.theme.colors;
+                    let bg = CreateSolidBrush(hex_to_colorref(&c.bg));
+                    let surf = CreateSolidBrush(hex_to_colorref(&c.surface));
+                    FillRect(hdc, &rc, bg);
+                    SetBkMode(hdc, TRANSPARENT as i32);
+
+                    let f_hdr = make_font(15, true);
+                    let f_row = make_font(13, false);
+                    let f_sub = make_font(11, false);
+
+                    SelectObject(hdc, f_hdr as _);
+                    SetTextColor(hdc, hex_to_colorref(&c.accent2));
+                    let mut hrc = RECT { left: 16, top: 12, right: rc.right - 16, bottom: 38 };
+                    let hw = to_wide("Obuntu AI Control & Local MCP  (Alt+Shift+Esc = Emergency Stop)");
+                    DrawTextW(hdc, hw.as_ptr(), -1, &mut hrc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+                    let rows = [
+                        format!("[1]  AI Computer Control:      {}", if st.policy.enabled { "ENABLED" } else { "OFF (opt-in)" }),
+                        format!("[2]  MCP Computer Control:     {}", if st.policy.allow_mcp_control { "ENABLED" } else { "OFF (read-only MCP)" }),
+                        format!("[3]  Allow Clipboard Read:     {}", if st.policy.allow_clipboard_read { "ON" } else { "BLOCKED (privacy shield)" }),
+                        format!("[P]  Active Agent State:       {:?} (paused={})", st.control.owner.as_deref().unwrap_or("none"), st.control.paused),
+                        "[S]  Emergency Stop Agent      (release control & clear HUD)".to_string(),
+                        "[W]  Purge Windows Built-in AI (Copilot, Recall, ClickToDo, AIFabric)".to_string(),
+                        "[M]  Copy MCP Client Config    (JSON for Claude/Codex/T3/Cursor)".to_string(),
+                        "[L]  View AI Audit Trail       (redacted ai\\audit.jsonl)".to_string(),
+                    ];
+                    SelectObject(hdc, f_row as _);
+                    let mut y = 48;
+                    for (i, label) in rows.iter().enumerate() {
+                        let row = RECT { left: 14, top: y, right: rc.right - 14, bottom: y + 32 };
+                        FillRect(hdc, &row, surf);
+                        SetTextColor(
+                            hdc,
+                            if i == 4 {
+                                hex_to_colorref(&c.red)
+                            } else if i == 5 {
+                                hex_to_colorref(&c.yellow)
+                            } else {
+                                hex_to_colorref(&c.fg)
+                            },
+                        );
+                        let mut trc = RECT { left: row.left + 12, top: row.top, right: row.right - 12, bottom: row.bottom };
+                        let lw = to_wide(label);
+                        DrawTextW(hdc, lw.as_ptr(), -1, &mut trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                        y += 36;
+                    }
+
+                    SelectObject(hdc, f_sub as _);
+                    SetTextColor(hdc, hex_to_colorref(&c.cyan));
+                    let mut src = RECT { left: 16, top: rc.bottom - 28, right: rc.right - 16, bottom: rc.bottom - 6 };
+                    let sw = to_wide(&st.status_line);
+                    DrawTextW(hdc, sw.as_ptr(), -1, &mut src, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+                    DeleteObject(f_hdr as _);
+                    DeleteObject(f_row as _);
+                    DeleteObject(f_sub as _);
+                    DeleteObject(bg as _);
+                    DeleteObject(surf as _);
+                }
+            }
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+pub fn run_ai_overlay() -> Result<(), String> {
+    let cur_dir = default_state_root().join("current");
+    let theme = load_active_theme(Some(&cur_dir));
+    let ai_dir = default_ai_dir();
+    let _ = AI_PANEL_STATE.set(Mutex::new(AiPanelState {
+        theme: theme.clone(),
+        policy: load_ai_policy(&ai_dir),
+        control: load_control_state(&ai_dir),
+        status_line: "Press 1/2/3/P/S/W/M/L or Esc to close".into(),
+    }));
+    refresh_ai_panel();
+    run_centered_popup("ObuntuAiPanelClass", "Obuntu AI Control", 560, 386, ai_panel_wnd_proc, &theme)
 }

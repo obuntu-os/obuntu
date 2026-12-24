@@ -547,6 +547,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 }
 
 pub fn run(start_dir: PathBuf) -> Result<(), String> {
+    unsafe {
+        let _ = windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
     let cur_dir = default_state_root().join("current");
     let theme = load_active_theme(Some(&cur_dir));
     let browser = BrowserState::open(start_dir);

@@ -249,6 +249,24 @@ pub fn builtin_palette_items() -> Vec<PaletteItem> {
             action: PaletteAction::BuiltIn("power".into()),
         },
         PaletteItem {
+            title: "AI Control, Pilot & Local MCP (Obuntu)".into(),
+            subtitle: "Toggle Computer Control, pause/stop agents, purge Windows AI (Alt+Shift+A)".into(),
+            category: "AI".into(),
+            action: PaletteAction::BuiltIn("ai_control".into()),
+        },
+        PaletteItem {
+            title: "Purge Windows Built-in AI (Copilot/Recall/ClickToDo)".into(),
+            subtitle: "Strip all Microsoft AI bloat while keeping Defender & updates intact".into(),
+            category: "AI".into(),
+            action: PaletteAction::BuiltIn("purge_windows_ai".into()),
+        },
+        PaletteItem {
+            title: "Portable Top Bar Plugins (List / Scaffold)".into(),
+            subtitle: "Manage Linux-compatible Obuntu plugins in %LOCALAPPDATA%\\Obuntu\\plugins".into(),
+            category: "Plugins".into(),
+            action: PaletteAction::BuiltIn("plugins".into()),
+        },
+        PaletteItem {
             title: "Obuntu Doctor (Health & Bloat Check)".into(),
             subtitle: "Security, RAM, browser & bloat report — replaces Get Help".into(),
             category: "Security".into(),

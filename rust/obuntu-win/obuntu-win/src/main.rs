@@ -1,6 +1,8 @@
 //! `obuntu-win` — Native Rust CLI Orchestrator for Obuntu for Windows.
 
 #[cfg(windows)]
+mod win_ai;
+#[cfg(windows)]
 mod win_ops;
 
 #[cfg(not(windows))]
@@ -31,6 +33,11 @@ USAGE:
   obuntu-win capture [--save <path.bmp>]
   obuntu-win clean-disk [--dry-run]
   obuntu-win purge-replaced [--include-capabilities] [--dry-run]
+  obuntu-win ai status|models|enable [--mcp]|disable|pause|resume|stop|purge-windows-ai [--dry-run] [--json]
+  obuntu-win computer observe|click|hover|drag|type|key|scroll|focus|open-app|open-url|screenshot|stop [--json]
+  obuntu-win mcp [--computer] [--print-config] [--self-test]
+  obuntu-win plugin list|new <name>|enable <id>|disable <id>|test <id>|dir [--json]
+  obuntu-win elevate [args...]   (triggers official Windows UAC consent prompt for admin apply/shell)
   obuntu-win replacements [--json]
   obuntu-win vm-verify [--json]",
         env!("CARGO_PKG_VERSION")
@@ -361,6 +368,88 @@ fn main() {
                 println!("[linux] open '{target}' runs on Windows");
             }
         }
+        "ai" => {
+            #[cfg(windows)]
+            {
+                if let Err(e) = win_ai::ai_cli(&args, dry_run, as_json) {
+                    eprintln!("ai error: {e}");
+                    std::process::exit(1);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                println!("[linux] ai control CLI runs on Windows");
+            }
+        }
+        "computer" => {
+            #[cfg(windows)]
+            {
+                if let Err(e) = win_ai::computer_cli(&args, as_json) {
+                    eprintln!("computer error: {e}");
+                    std::process::exit(1);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                println!("[linux] computer control CLI runs on Windows");
+            }
+        }
+        "mcp" => {
+            let include_computer = has_flag(&args, "--computer");
+            #[cfg(windows)]
+            {
+                if has_flag(&args, "--print-config") {
+                    win_ai::print_mcp_config(include_computer);
+                } else if has_flag(&args, "--self-test") {
+                    match win_ai::run_mcp_self_test(include_computer) {
+                        Ok(msg) => println!("{msg}"),
+                        Err(e) => {
+                            eprintln!("mcp self-test failed: {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                } else if let Err(e) = win_ai::run_mcp_stdio(include_computer) {
+                    eprintln!("mcp error: {e}");
+                    std::process::exit(1);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let tools = obuntu_win_core::ai_control::mcp_tools_list(include_computer);
+                println!("[linux] obuntu-win mcp exposes {} tools (computer={include_computer})", tools.len());
+            }
+        }
+        "plugin" => {
+            #[cfg(windows)]
+            {
+                if let Err(e) = win_ai::plugin_cli(&args, as_json) {
+                    eprintln!("plugin error: {e}");
+                    std::process::exit(1);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                println!("[linux] plugin CLI manages portable plugins in ~/.config/obuntu/plugins/");
+            }
+        }
+        "elevate" => {
+            #[cfg(windows)]
+            {
+                let pass_args = if args.len() > 1 {
+                    args[1..].join(" ")
+                } else {
+                    "apply --profile workstation --shell replace --theme obuntu-obsidian --browser auto".into()
+                };
+                if let Err(e) = win_ops::launch_elevated_uac(&pass_args) {
+                    eprintln!("elevate error: {e}");
+                    std::process::exit(1);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                println!("[linux] elevate triggers official Windows UAC consent prompt on Windows");
+            }
+        }
         "replacements" => {
             if as_json {
                 println!(
@@ -455,6 +544,7 @@ fn main() {
                 };
                 let _ = win_ops::run_debloat(profile, keep_xbox, _keep_onedrive, dry_run);
                 let _ = win_ops::run_purge_replaced(true, dry_run);
+                let _ = win_ai::purge_windows_builtin_ai(dry_run);
                 let _ = win_ops::select_browser(&browser_choice, browser_choice != "auto", browser_choice != "keep-edge", dry_run);
                 let _ = win_ops::run_privacy_and_hardening(false, dry_run);
                 let _ = win_ops::apply_theme(&theme_id, dry_run);

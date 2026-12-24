@@ -14,10 +14,10 @@ Instead of stacking heavy WebView2/Electron/.NET desktop replacements on top of 
 
 | Binary | Role | Linux Obuntu Twin | Highlights |
 |---|---|---|---|
-| **`obuntu-win-wm.exe`** | Native Win32/DWM tiling window manager | Hyprland | Single-instance guard, lock-free `SetWinEventHook` + atomic `DeferWindowPos` tiling (Dwindle / Master / Float), 9 workspaces + scratchpad (`Alt+S`/`Alt+Shift+S`), master resize (`Alt+-`/`Alt+=`), `DWMWA_BORDER_COLOR` + `DWMWA_CLOAK`, Obuntu hotkeys (`Alt+Enter`, `Alt+B` chosen browser, `Alt+E` Flea, `Alt+Space` palette, `Alt+Shift+N` notes, `Alt+Shift+P` perf, `Alt+Shift+V` clipboard, `Alt+Shift+C` screenshot, `Alt+F1` shortcuts, `Alt+Shift+E` power, ``Alt+` `` switcher), and `\\.\pipe\obuntu-win-wm` IPC. |
-| **`obuntu-win-shell.exe`** | Native GDI Top Bar + Dock + Palette + Notes + Perf + Clipboard + Switcher + Cheat Sheet + Power + Explorer-Free Supervisor | Quickshell | Single-instance supervisor, 24 px `SHAppBarMessage` top bar (live CPU %, RAM, Battery %, clickable `[Shot]` `[Clip]` `[-][Vol][+]` `[Perf]`), 36 px bottom dock (`--dock` with `[Web]` bound to chosen non-Edge browser), `Alt+Space` fuzzy launcher + `=calc` (`--palette`), native Notes/Scratchpad editor (`--notes`), RAM/process killer (`--perf`), RAM-only secret-redacting clipboard (`--clipboard`), workspace switcher (`--switcher`), Shortcut Cheat Sheet (`--cheatsheet`), Power/Session menu (`--power`), and 3-crash auto-fallback to `explorer.exe`. |
-| **`obuntu-win-files.exe`** | Native Rust Flea file manager + GDI+ image viewer for Windows | Flea (`obuntu-flea`) | Win32 GUI + CLI (`--list --json`) + native Win32/GDI+ image viewer (`--view <imgpath>`, replacing Windows Photos/Paint), Places + live Windows logical drives (`GetLogicalDrives` + free GB), instant fuzzy filter (`/`), Quick Look text/hex preview (`Space`), New Folder (`N`), Copy/Paste (`C`/`P`), Recycle Bin delete (`Del`), terminal-here (`T`), and live `colors.toml` theme sync. |
-| **`obuntu-win.exe`** | Native Rust debloater, browser picker/Edge purger, replacement purger, doctor, smart opener, screenshot capture, hardener, rollback & `vm-verify` | `obuntu-customize` / `obuntu-doctor` / `obuntu-open` / `obuntu-capture` | Direct Win32 Registry & ToolHelp32/PSAPI + `EmptyWorkingSet` RAM trim, `browser list|pick|set|purge-edge` (select Zen/Brave/Firefox/LibreWolf/Vivaldi/Chromium/Chrome & safely purge Microsoft Edge + IE11 once an alternative is verified), `doctor [--fix]`, `open <path-or-url>`, `purge-replaced` (12 replacement groups + ContentDeliveryManager ad suppression + >24 h stale temp/thumb/CrashDump caches), `capture` (RAM-only `BitBlt` clipboard screenshot), CE+ v3.3.1 audit, 27-theme sync, full rollback snapshots, and 8/8 `vm-verify`. |
+| **`obuntu-win-wm.exe`** | Native Win32/DWM tiling window manager | Hyprland | Per-Monitor DPI V2, single-instance guard, `wm.json` config (gaps, master split, floating & workspace rules, live `Alt+Shift+R` reload), lock-free `SetWinEventHook` + atomic `DeferWindowPos` tiling (Dwindle / Master / Float), Linux-style dark/themed app titlebars (`DWMWA_CAPTION_COLOR` + `Alt+Shift+B` borderless toggle), 9 workspaces + scratchpad (`Alt+S`/`Alt+Shift+S`), master resize (`Alt+-`/`Alt+=`), AI shortcuts (`Alt+Shift+A` panel, `Alt+Shift+Esc` emergency stop), and `\\.\pipe\obuntu-win-wm` IPC. |
+| **`obuntu-win-shell.exe`** | Native GDI Top Bar + Dock + Portable Plugin Runner + AI Control HUD/Panel + Palette + Notes + Perf + Clipboard + Switcher + Cheat Sheet + Power + Explorer-Free Supervisor | Quickshell | Per-Monitor DPI V2 + direct `SPI_SETWORKAREA` (works with zero `explorer.exe`), monitored/auto-restarted Top Bar & Bottom Dock, live **portable Top Bar plugins** (`%LOCALAPPDATA%\Obuntu\plugins\<id>\plugin.json`, hot-reloaded, `>= 5000 ms` battery clamp, clickable chips + palette actions), live **`[AI: <owner> \| STOP]`** HUD pill + native AI Control Panel (`--ai`, `Alt+Shift+A`), `Alt+Space` fuzzy launcher + `=calc`, Notes (`--notes`), Perf (`--perf`), Clipboard Redactor (`--clipboard`), Switcher (`--switcher`), Cheat Sheet (`--cheatsheet`), Power Menu (`--power`), and 3-crash auto-fallback to `explorer.exe`. |
+| **`obuntu-win-files.exe`** | Native Rust Flea file manager + GDI+ image viewer for Windows | Flea (`obuntu-flea`) | Per-Monitor DPI V2 Win32 GUI + CLI (`--list --json`) + native Win32/GDI+ image viewer (`--view <imgpath>`, replacing Windows Photos/Paint), Places + live Windows logical drives (`GetLogicalDrives` + free GB), instant fuzzy filter (`/`), Quick Look text/hex preview (`Space`), New Folder (`N`), Copy/Paste (`C`/`P`), Recycle Bin delete (`Del`), terminal-here (`T`), and live `colors.toml` theme sync. |
+| **`obuntu-win.exe`** | Native Rust debloater, AI control & local MCP server, Windows AI purger, portable plugin CLI, browser picker/Edge purger, doctor, smart opener, screenshot capture, UAC elevator, rollback & `vm-verify` | `obuntu-customize` / `obuntu-mcp` / `obuntu-computer` / `obuntu-doctor` / `obuntu-scaffold` | Direct Win32 Registry & ToolHelp32/PSAPI + `EmptyWorkingSet` RAM trim, **`ai purge-windows-ai`** (22 HKCU/HKLM policies + Copilot/Recall/ClickToDo/AIFabric/AugLoop/CoreAI/Cortana removal), **`mcp [--computer]`** (0 MB idle stdio JSON-RPC 2.0 MCP server with PII redaction, opt-in gates, lock-screen guard, mouse-yank override & audit log), **`computer`** (Win32 semantic observe/click/type/key/scroll/focus), **`plugin`** (`list\|new\|enable\|disable\|test` sharing exact Linux `plugin.json` contract), **`browser`**, **`doctor`**, **`open`**, **`capture`**, **`elevate`** (official UAC consent prompt), Task Scheduler job-escaped persistent shell launch, and **10/10 `vm-verify`**. |
 
 ### Removing What We Replace (`obuntu-win purge-replaced` & `obuntu-win browser`)
 
@@ -63,6 +63,26 @@ All four binaries share **`obuntu-win-core`**, which embeds Obuntu's canonical 2
 .\dist\windows\obuntu-win.exe capture                     # RAM-only screenshot (replaces Snipping Tool)
 .\dist\windows\obuntu-win.exe open C:\Users\You\photo.png # Native GDI+ image viewer (replaces Photos)
 .\dist\windows\obuntu-win-shell.exe --notes               # Native Notes/Scratchpad (replaces Notepad)
+```
+
+### Portable Cross-Platform Plugins (Linux + Windows)
+
+Plugins use the **exact same `plugin.json` manifest and 1-line JSON stdout contract** on both Obuntu Linux (`obuntu-scaffold plugin <name> --portable` in `~/.config/obuntu/plugins/`) and Obuntu for Windows (`obuntu-win plugin new <name>` in `%LOCALAPPDATA%\Obuntu\plugins\`):
+
+```powershell
+obuntu-win plugin new git-status       # Scaffolds plugin.json + plugin.py / plugin.ps1 / plugin.sh
+obuntu-win plugin test git-status      # Runs with 4s timeout and previews rendered Top Bar chip
+obuntu-win plugin disable git-status   # Creates `disabled` file without deleting (identical to Linux)
+```
+
+### Local AI Control, MCP Server & Windows Built-In AI Removal
+
+```powershell
+obuntu-win ai purge-windows-ai         # Strips Copilot, Recall, Click to Do, Paint/Notepad AI, AIFabric
+obuntu-win ai status                   # Inspect detected local/CLI AI providers & Windows AI removal
+obuntu-win mcp --print-config --computer  # Ready-to-paste MCP config for Claude/Codex/T3/Cursor
+obuntu-win mcp --self-test --computer  # Verifies JSON-RPC handshake, tools/list & safety-gate denial
+obuntu-win ai enable --mcp             # Opt-in to gated computer control (Alt+Shift+Esc = emergency Stop)
 ```
 
 ### Instant Rollback (Never Locked Out)

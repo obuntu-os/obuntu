@@ -6,7 +6,8 @@ use obuntu_win_core::ipc::{
 };
 use obuntu_win_core::layout::{find_neighbor, Direction, Rect, WorkspaceManager, WORKSPACE_COUNT};
 use obuntu_win_core::theme::{default_state_root, hex_to_colorref, load_active_theme, Theme};
-use std::collections::VecDeque;
+use obuntu_win_core::wm_config::WmUserConfig;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
@@ -30,21 +31,28 @@ use windows_sys::Win32::System::Pipes::{
 };
 use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows_sys::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, MOD_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BeginDeferWindowPos, CreateWindowExW, DefWindowProcW, DeferWindowPos, DispatchMessageW,
     EndDeferWindowPos, EnumWindows, GetClassNameW, GetForegroundWindow, GetMessageW,
-    GetWindowLongW, GetWindowTextW, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
-    PostQuitMessage, PostThreadMessageW, RegisterClassW, SetForegroundWindow, ShowWindow,
-    SystemParametersInfoW, TranslateMessage, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY,
-    EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
-    EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, GWL_EXSTYLE, GWL_STYLE,
-    HWND_MESSAGE, MSG, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_RESTORE,
-    SW_SHOW, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_HOTKEY, WM_QUIT, WNDCLASSW, WS_CAPTION,
-    WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    GetSystemMetrics, GetWindowLongW, GetWindowTextW, IsIconic, IsWindow, IsWindowVisible,
+    PostMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassW, SetForegroundWindow,
+    SetWindowLongW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
+    EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
+    EVENT_SYSTEM_MOVESIZEEND, GWL_EXSTYLE, GWL_STYLE, HWND_MESSAGE, MSG, SM_CYSCREEN,
+    SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_HIDE, SW_RESTORE, SW_SHOW, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_HOTKEY, WM_QUIT,
+    WNDCLASSW, WS_CAPTION, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
+
+const DWMWA_CAPTION_COLOR_VAL: u32 = 35;
+const DWMWA_TEXT_COLOR_VAL: u32 = 36;
 
 const WM_OBUNTU_REAPPLY: u32 = WM_APP + 10;
 const WM_OBUNTU_IPC_WAKE: u32 = WM_APP + 11;
@@ -73,6 +81,9 @@ const HK_NOTES: i32 = 40;
 const HK_CHEATSHEET: i32 = 41;
 const HK_POWER: i32 = 42;
 const HK_BROWSER: i32 = 43;
+const HK_AI_PANEL: i32 = 44;
+const HK_AI_STOP: i32 = 45;
+const HK_BORDERLESS: i32 = 46;
 
 const HK_FOCUS_L: i32 = 20;
 const HK_FOCUS_R: i32 = 21;
@@ -94,6 +105,8 @@ const HK_MOVE_WS_BASE: i32 = 200; // 201..209
 struct WmRuntime {
     manager: WorkspaceManager,
     theme: Theme,
+    user_cfg: WmUserConfig,
+    borderless_ids: HashSet<u64>,
     ui_thread_id: u32,
     pending_cmds: VecDeque<WmCommand>,
 }
@@ -182,6 +195,10 @@ fn is_manageable_window(hwnd: HWND, allow_cloaked: bool) -> bool {
             | "ObuntuPerfClass"
             | "ObuntuClipClass"
             | "ObuntuSwitcherClass"
+            | "ObuntuNotesClass"
+            | "ObuntuCheatClass"
+            | "ObuntuPowerClass"
+            | "ObuntuAiPanelClass"
             | "#32770"
     ) {
         return false;
@@ -190,7 +207,7 @@ fn is_manageable_window(hwnd: HWND, allow_cloaked: bool) -> bool {
     !title.trim().is_empty()
 }
 
-fn get_work_area() -> Rect {
+fn get_work_area_for_cfg(cfg: &WmUserConfig) -> Rect {
     let mut rc = RECT {
         left: 0,
         top: 0,
@@ -200,14 +217,26 @@ fn get_work_area() -> Rect {
     unsafe {
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rc as *mut RECT as *mut _, 0);
     }
-    // Ensure at least 24px top clearance even if the AppBar hasn't registered yet
-    let top = rc.top.max(24);
+    let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(600);
+    let top = rc.top.max(cfg.top_bar_height.max(28));
+    let bottom = rc
+        .bottom
+        .min((screen_h - cfg.bottom_dock_height - 6).max(top + 240));
     Rect::new(
         rc.left,
         top,
         (rc.right - rc.left).max(320),
-        (rc.bottom - top).max(240),
+        (bottom - top).max(240),
     )
+}
+
+fn get_work_area() -> Rect {
+    if let Some(lock) = STATE.get() {
+        if let Ok(rt) = lock.lock() {
+            return get_work_area_for_cfg(&rt.user_cfg);
+        }
+    }
+    get_work_area_for_cfg(&WmUserConfig::default())
 }
 
 fn set_window_cloaked(hwnd: HWND, cloak: bool) {
@@ -234,6 +263,8 @@ fn style_window_dwm(hwnd: HWND, theme: &Theme, focused: bool) {
     } else {
         &theme.colors.border
     });
+    let caption_bg = hex_to_colorref(&theme.colors.bg);
+    let caption_fg = hex_to_colorref(&theme.colors.fg);
     let dark_mode: BOOL = if theme.is_light() { 0 } else { 1 };
     let corner: u32 = DWMWCP_ROUND as u32;
     unsafe {
@@ -241,6 +272,18 @@ fn style_window_dwm(hwnd: HWND, theme: &Theme, focused: bool) {
             hwnd,
             DWMWA_BORDER_COLOR as u32,
             &border as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR_VAL,
+            &caption_bg as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TEXT_COLOR_VAL,
+            &caption_fg as *const u32 as *const _,
             std::mem::size_of::<u32>() as u32,
         );
         DwmSetWindowAttribute(
@@ -255,6 +298,29 @@ fn style_window_dwm(hwnd: HWND, theme: &Theme, focused: bool) {
             &dark_mode as *const BOOL as *const _,
             std::mem::size_of::<BOOL>() as u32,
         );
+    }
+}
+
+fn set_window_borderless(hwnd: HWND, strip: bool) {
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let next = if strip {
+            style & !WS_CAPTION
+        } else {
+            style | WS_CAPTION
+        };
+        if next != style {
+            SetWindowLongW(hwnd, GWL_STYLE, next as i32);
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
     }
 }
 
@@ -282,7 +348,7 @@ fn build_layout_plan_locked(rt: &mut WmRuntime) -> LayoutPlan {
         }
     }
 
-    let work_area = get_work_area();
+    let work_area = get_work_area_for_cfg(&rt.user_cfg);
     LayoutPlan {
         hidden_ids: rt.manager.hidden_workspace_windows(),
         active_ids: rt.manager.active_workspace_windows(),
@@ -346,16 +412,25 @@ fn apply_layout() {
 }
 
 fn uncloak_all() {
-    let all_ids: Vec<u64> = {
+    let (all_ids, stripped): (Vec<u64>, Vec<u64>) = {
         let Some(lock) = STATE.get() else { return };
-        let Ok(rt) = lock.lock() else { return };
-        rt.manager
+        let Ok(mut rt) = lock.lock() else { return };
+        let all = rt
+            .manager
             .workspaces
             .values()
             .flat_map(|l| l.iter().copied())
-            .collect()
+            .collect();
+        let bl: Vec<u64> = rt.borderless_ids.drain().collect();
+        (all, bl)
     };
     IS_APPLYING.store(true, Ordering::SeqCst);
+    for id in stripped {
+        let hwnd = id_to_hwnd(id);
+        if unsafe { IsWindow(hwnd) != 0 } {
+            set_window_borderless(hwnd, false);
+        }
+    }
     for id in all_ids {
         let hwnd = id_to_hwnd(id);
         if unsafe { IsWindow(hwnd) != 0 } {
@@ -459,11 +534,26 @@ fn launch_capture() {
     }
 }
 
+fn add_window_with_rules(rt: &mut WmRuntime, hwnd: HWND, id: u64) {
+    let existed = rt.manager.find_window_workspace(id).is_some();
+    rt.manager.add_window(id);
+    if !existed {
+        let title = get_window_title(hwnd);
+        let cls = get_window_class(hwnd);
+        if rt.user_cfg.should_float(&title, &cls) {
+            rt.manager.toggle_floating(id);
+        }
+        if let Some(ws) = rt.user_cfg.workspace_rule_for(&title, &cls) {
+            rt.manager.move_window_to_workspace(id, ws);
+        }
+    }
+}
+
 unsafe extern "system" fn enum_windows_cb(hwnd: HWND, _lparam: LPARAM) -> BOOL {
     if is_manageable_window(hwnd, false) {
         if let Some(lock) = STATE.get() {
             if let Ok(mut rt) = lock.lock() {
-                rt.manager.add_window(hwnd_to_id(hwnd));
+                add_window_with_rules(&mut rt, hwnd, hwnd_to_id(hwnd));
             }
         }
     }
@@ -490,7 +580,7 @@ unsafe extern "system" fn win_event_cb(
     match event {
         EVENT_OBJECT_CREATE | EVENT_OBJECT_SHOW | EVENT_SYSTEM_MINIMIZEEND => {
             if is_manageable_window(hwnd, false) {
-                rt.manager.add_window(id);
+                add_window_with_rules(&mut rt, hwnd, id);
                 changed = true;
             }
         }
@@ -578,6 +668,36 @@ fn handle_hotkey(hotkey_id: i32) {
             }
             return;
         }
+        HK_AI_PANEL => {
+            launch_shell_overlay("--ai");
+            return;
+        }
+        HK_AI_STOP => {
+            let exe = sibling_exe("obuntu-win.exe");
+            if exe.is_file() {
+                let _ = Command::new(exe).args(["ai", "stop"]).spawn();
+            }
+            return;
+        }
+        HK_BORDERLESS => {
+            let toggle: Option<(u64, bool)> = STATE.get().and_then(|l| l.lock().ok()).and_then(|mut rt| {
+                let fg = unsafe { GetForegroundWindow() };
+                let id = if !fg.is_null() { Some(hwnd_to_id(fg)) } else { rt.manager.focused }?;
+                let now_strip = if rt.borderless_ids.contains(&id) {
+                    rt.borderless_ids.remove(&id);
+                    false
+                } else {
+                    rt.borderless_ids.insert(id);
+                    true
+                };
+                Some((id, now_strip))
+            });
+            if let Some((id, strip)) = toggle {
+                set_window_borderless(id_to_hwnd(id), strip);
+                apply_layout();
+            }
+            return;
+        }
         HK_EXIT => {
             uncloak_all();
             unsafe { PostQuitMessage(0) };
@@ -657,6 +777,8 @@ fn handle_hotkey(hotkey_id: i32) {
             HK_RELOAD => {
                 let cur_dir = default_state_root().join("current");
                 rt.theme = load_active_theme(Some(&cur_dir));
+                rt.user_cfg = WmUserConfig::load_or_create(&cur_dir);
+                rt.manager.config = rt.user_cfg.to_layout_config();
                 need_apply = true;
             }
             HK_FOCUS_L | HK_FOCUS_AL | HK_FOCUS_R | HK_FOCUS_AR | HK_FOCUS_U | HK_FOCUS_AU
@@ -931,6 +1053,9 @@ fn register_hotkeys(hwnd: HWND) {
         (HK_CHEATSHEET, alt, 0x70),    // Alt+F1
         (HK_POWER, alt_shift, b'E' as u32),
         (HK_BROWSER, alt, b'B' as u32),
+        (HK_AI_PANEL, alt_shift, b'A' as u32),
+        (HK_AI_STOP, alt_shift, 0x1B), // Alt+Shift+Escape = instant human takeover
+        (HK_BORDERLESS, alt_shift, b'B' as u32),
         (HK_FOCUS_L, alt, b'H' as u32),
         (HK_FOCUS_R, alt, b'L' as u32),
         (HK_FOCUS_U, alt, b'K' as u32),
@@ -965,21 +1090,31 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 }
 
 pub fn run() -> Result<(), String> {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+
     // Single-instance guard so duplicate WM instances never compete for hotkeys or IPC pipe
     let mutex_name = to_wide("Local\\ObuntuWinWmSingleton");
     let _singleton = unsafe { CreateMutexW(std::ptr::null(), 1, mutex_name.as_ptr()) };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        return Ok(());
+        std::process::exit(42);
     }
 
     let ui_thread_id = unsafe { GetCurrentThreadId() };
     let cur_dir = default_state_root().join("current");
     let theme = load_active_theme(Some(&cur_dir));
+    let user_cfg = WmUserConfig::load_or_create(&cur_dir);
+    let mut manager = WorkspaceManager::default();
+    manager.config = user_cfg.to_layout_config();
+    manager.layout = user_cfg.parsed_layout_mode();
 
     STATE
         .set(Mutex::new(WmRuntime {
-            manager: WorkspaceManager::default(),
+            manager,
             theme,
+            user_cfg,
+            borderless_ids: HashSet::new(),
             ui_thread_id,
             pending_cmds: VecDeque::new(),
         }))

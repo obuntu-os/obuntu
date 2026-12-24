@@ -271,8 +271,39 @@ def test_theme_has_accent():
 # ---------------------------------------------------------------------------
 # Quickshell plugins (auto-loaded by the main Obuntu shell)
 # ---------------------------------------------------------------------------
-def scaffold_plugin(name, force=False):
+def scaffold_plugin(name, force=False, portable=False):
     slug = slugify(name)
+    if portable:
+        root = HOME / ".config/obuntu/plugins" / slug
+        prepare_root(root, force)
+        manifest = {
+            "id": slug,
+            "name": name.strip(),
+            "slot": "right",
+            "interval_ms": 10000,
+            "command": "python3 plugin.py",
+            "command_windows": "powershell -NoProfile -ExecutionPolicy Bypass -File plugin.ps1",
+            "command_linux": "sh plugin.sh",
+            "palette_actions": [
+                {
+                    "title": f"Plugin: {name.strip()}",
+                    "subtitle": f"Run portable Obuntu plugin '{slug}'",
+                    "command": "python3 plugin.py",
+                    "command_windows": "powershell -NoProfile -ExecutionPolicy Bypass -File plugin.ps1",
+                    "command_linux": "sh plugin.sh",
+                }
+            ],
+        }
+        write(root / "plugin.json", json.dumps(manifest, indent=2) + "\n")
+        write(root / "plugin.py", f'#!/usr/bin/env python3\nimport json\nprint(json.dumps({{"text": "{slug}", "color": "cyan", "visible": True}}))\n')
+        write(root / "plugin.sh", f'#!/usr/bin/env sh\nprintf \'{{"text":"%s","color":"cyan","visible":true}}\\n\' \'{slug}\'\n')
+        write(root / "plugin.ps1", f"Set-StrictMode -Version Latest\n@{{ text = '{slug}'; color = 'cyan'; visible = $true }} | ConvertTo-Json -Compress\n")
+        (root / "plugin.py").chmod(0o755)
+        (root / "plugin.sh").chmod(0o755)
+        print(f"Scaffolded cross-platform portable Obuntu plugin (Linux + Windows): {root}")
+        print(f"  Manifest: {root / 'plugin.json'}")
+        print(f"  Disable:  touch {root / 'disabled'}  (identical on Linux & Windows)")
+        return root
     root = PLUGIN_DIR / slug
     prepare_root(root, force)
     write(root / "shell.qml", f"""import Quickshell
@@ -874,8 +905,9 @@ def main():
     ps.add_argument("--ai", metavar="PROMPT")
     ps.add_argument("--force", action="store_true")
 
-    pp = sub.add_parser("plugin", help="Quickshell plugin (auto-loaded by the Obuntu shell)")
+    pp = sub.add_parser("plugin", help="Quickshell or portable Linux+Windows plugin")
     pp.add_argument("name")
+    pp.add_argument("--portable", action="store_true", help="Create cross-platform plugin.json compatible with both Obuntu Linux and Obuntu for Windows")
     pp.add_argument("--ai", metavar="PROMPT")
     pp.add_argument("--force", action="store_true")
 
@@ -902,7 +934,7 @@ def main():
         if a.ai:
             launch_agent("obuntu-make-service", a.ai, root)
     elif a.cmd == "plugin":
-        root = scaffold_plugin(a.name, a.force)
+        root = scaffold_plugin(a.name, a.force, portable=a.portable)
         if a.ai:
             launch_agent("obuntu-make-plugin", a.ai, root)
     elif a.cmd == "theme":

@@ -251,3 +251,115 @@ fn browser_catalog_and_state_roundtrip_work() {
     assert_eq!(loaded, active);
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn portable_plugins_scaffold_discover_clamp_and_toggle_work() {
+    use crate::plugins::{
+        discover_plugins, parse_plugin_stdout, resolve_plugin_color, scaffold_portable_plugin,
+        set_plugin_enabled, MIN_POLL_INTERVAL_MS,
+    };
+
+    let tmp = std::env::temp_dir().join(format!("obuntu-plugin-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let dir = scaffold_portable_plugin(&tmp, "Git Branch").expect("scaffold");
+    assert!(dir.join("plugin.json").is_file());
+    assert!(dir.join("plugin.py").is_file());
+    assert!(dir.join("plugin.ps1").is_file());
+    assert!(dir.join("plugin.sh").is_file());
+
+    let found = discover_plugins(&tmp);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].manifest.id, "git-branch");
+    assert!(found[0].enabled);
+    assert!(found[0].manifest.effective_interval_ms() >= MIN_POLL_INTERVAL_MS);
+
+    // Battery/D3cold clamp check
+    let mut fast = found[0].manifest.clone();
+    fast.interval_ms = 500;
+    assert_eq!(fast.effective_interval_ms(), MIN_POLL_INTERVAL_MS);
+    fast.interval_ms = 0;
+    assert_eq!(fast.effective_interval_ms(), 0);
+
+    // Disable without deleting (`touch disabled`)
+    set_plugin_enabled(&tmp, "git-branch", false).unwrap();
+    let found2 = discover_plugins(&tmp);
+    assert!(!found2[0].enabled);
+    set_plugin_enabled(&tmp, "git-branch", true).unwrap();
+    assert!(discover_plugins(&tmp)[0].enabled);
+
+    // JSON & plain-text stdout parsing + theme token color binding
+    let parsed = parse_plugin_stdout(r#"{"text":"main*","color":"cyan","visible":true}"#);
+    assert_eq!(parsed.text, "main*");
+    assert!(parsed.visible);
+    let cat = ThemeCatalog::embedded().unwrap();
+    let obs = cat.get("obuntu-obsidian").unwrap();
+    assert_eq!(resolve_plugin_color(parsed.color.as_deref(), &obs.colors), obs.colors.cyan);
+
+    let plain = parse_plugin_stdout("42C");
+    assert_eq!(plain.text, "42C");
+    assert!(plain.visible);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn ai_control_policy_mcp_schemas_and_windows_ai_purge_guards_hold() {
+    use crate::ai_control::{
+        append_audit_entry, detect_sensitive_action, load_ai_policy, mcp_tools_list,
+        render_mcp_client_config, save_ai_policy, AiPolicy, WINDOWS_AI_APPX_PACKAGES,
+        WINDOWS_AI_POLICIES,
+    };
+
+    // Policy opt-in defaults
+    let def = AiPolicy::default();
+    assert!(!def.enabled);
+    assert!(!def.allow_mcp_control);
+    assert!(!def.allow_clipboard_read);
+    assert!(def.mouse_yank_override);
+
+    let tmp = std::env::temp_dir().join(format!("obuntu-ai-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    save_ai_policy(&tmp, &def).unwrap();
+    assert_eq!(load_ai_policy(&tmp), def);
+
+    // Sensitive action guard & redacted audit log
+    assert!(detect_sensitive_action("type", "rm -rf /important").is_some());
+    assert!(detect_sensitive_action("type", "enter password here").is_some());
+    assert!(detect_sensitive_action("click", "Settings").is_none());
+
+    append_audit_entry(&tmp, "computer_type", "ok", "token=supersecret999 user@example.com");
+    let log = std::fs::read_to_string(tmp.join("audit.jsonl")).unwrap();
+    assert!(!log.contains("supersecret999"));
+    assert!(!log.contains("user@example.com"));
+
+    // MCP schemas & client config
+    let ro = mcp_tools_list(false);
+    let cu = mcp_tools_list(true);
+    assert_eq!(ro.len(), 7);
+    assert!(cu.len() >= 18);
+    let cfg = render_mcp_client_config(r"C:\Users\You\AppData\Local\Obuntu\bin\obuntu-win.exe", true);
+    assert!(cfg.contains("obuntu-computer"));
+
+    // Windows AI purge catalog never collides with security guards
+    let appx = BloatAppxManifest::embedded().unwrap();
+    assert!(WINDOWS_AI_POLICIES.len() >= 20);
+    for pkg in WINDOWS_AI_APPX_PACKAGES {
+        assert!(!appx.is_protected(pkg), "Windows AI pkg '{pkg}' collided with protected guard!");
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn wm_user_config_rules_and_roundtrip_work() {
+    use crate::wm_config::WmUserConfig;
+    let tmp = std::env::temp_dir().join(format!("obuntu-wmcfg-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let mut cfg = WmUserConfig::load_or_create(&tmp);
+    assert!(tmp.join("wm.json").is_file());
+    assert!(cfg.should_float("Obuntu Power", "ObuntuPowerClass"));
+    assert!(!cfg.should_float("Visual Studio Code", "Chrome_WidgetWin_1"));
+    cfg.workspace_rules.insert("zen".into(), 2);
+    assert_eq!(cfg.workspace_rule_for("Zen Browser", "MozillaWindowClass"), Some(2));
+    let _ = std::fs::remove_dir_all(&tmp);
+}

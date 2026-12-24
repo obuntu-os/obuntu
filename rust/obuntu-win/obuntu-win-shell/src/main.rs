@@ -12,6 +12,7 @@ fn main() {
 
     #[cfg(windows)]
     {
+        win_shell::enable_dpi_awareness();
         let res = if args.iter().any(|a| a == "--supervisor") {
             win_shell::run_supervisor()
         } else if args.iter().any(|a| a == "--palette") {
@@ -24,6 +25,8 @@ fn main() {
             win_shell::run_clipboard_overlay()
         } else if args.iter().any(|a| a == "--switcher") {
             win_shell::run_switcher_overlay()
+        } else if args.iter().any(|a| a == "--ai") {
+            win_shell::run_ai_overlay()
         } else if let Some(pos) = args.iter().position(|a| a == "--notes") {
             let file = args.get(pos + 1).filter(|a| !a.starts_with('-')).map(std::path::PathBuf::from);
             win_shell::run_notes_overlay(file)
