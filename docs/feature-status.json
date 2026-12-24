@@ -2597,7 +2597,7 @@
       "status": "tested",
       "tested_on": "2026-12-24",
       "hardware": "desktop-c3cgfur",
-      "verified": "Verified end-to-end in a disposable Windows Server 2025 VM (PR #355: 6/6 vm-verify, -494 MB RAM, 0 MB explorer.exe, full snapshot rollback) and live on DESKTOP-C3CGFUR (Windows 11 Home 26H2 build 26300: 6/6 vm-verify, RAM dropped 8,361 MB -> 6,054 MB [-2,307 MB], explorer.exe 0 MB, desktop waste 928 MB -> 0 MB, 4-process Obuntu Rust suite at 5.71 MB private / 34.95 MB WS, Windows Update/Defender/Firewall/UAC intact)."
+      "verified": "Verified end-to-end in a disposable Windows Server 2025 VM (PR #355 run 51602644505: 8/8 vm-verify, live Microsoft Edge purge after verifying Firefox, +1.33 GB disk reclaimed, 0 MB explorer.exe & desktop waste, 7/7 security/update audit, full snapshot rollback) and live on DESKTOP-C3CGFUR (Windows 11 Home 26H2 build 26300: 8/8 vm-verify, 1.68 MiB total across all 4 native MSVC EXEs, initial Explorer-free RAM drop 8,361 MB -> 6,054 MB [-2,307 MB] plus -636 MB further trim, +11.39 GiB [+12.22 GB] disk reclaimed across 25,740 stale temp/thumb files, Zen Browser auto-selected with Microsoft.MicrosoftEdge.Stable / Calculator / StartExperiencesApp / DevHome / CrossDevice / Teams startup removed, persistent 4-process Obuntu Rust suite at 5.59 MB private / 35.03 MB WS, Windows Update/Defender/Firewall/UAC all intact)."
     }
   ]
 }

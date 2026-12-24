@@ -4,7 +4,7 @@
 
 Obuntu for Windows brings Obuntu Linux's exact philosophy to existing Windows 10/11 machines: strip consumer bloat, telemetry, and expensive desktop shells (`explorer.exe`, `SearchHost`, `Widgets`, `msedgewebview2`, `StartMenuExperienceHost`, `OneDrive`, `SysMain`, `WSearch`, `DiagTrack`) to drastically cut default idle RAM, while keeping genuine Windows Update, Defender, Firewall, BitLocker, TPM 2.0, and Secure Boot 100% intact.
 
-> **Honest status:** **Tested** (2026-12-24, tracked in [feature-status.json](feature-status.json)). Verified end-to-end in a disposable Windows Server 2025 VM (PR #355: 6/6 `vm-verify`, -494 MB sustained RAM, `explorer.exe` = 0 MB, full rollback verified) and live on `DESKTOP-C3CGFUR` (Windows 11 Home 26H2 build 26300: 6/6 `vm-verify`, RAM dropped `8,361 MB` → `6,054 MB` / `-2,307 MB`, `explorer.exe` = 0 MB, desktop waste `928 MB` → `0 MB`, entire 4-process Obuntu Rust suite at `5.71 MB` private / `34.95 MB` working set, Windows Update / Defender / Firewall / UAC all intact).
+> **Honest status:** **Tested** (2026-12-24, tracked in [feature-status.json](feature-status.json)). Verified end-to-end in a disposable Windows Server 2025 VM (PR #355: **8/8 `vm-verify`**, live Microsoft Edge purge, `+1.33 GB` disk reclaimed, `explorer.exe` = `0 MB`, 7/7 security audit, full rollback verified) and live on `DESKTOP-C3CGFUR` (Windows 11 Home 26H2 build 26300: **8/8 `vm-verify`**, all 4 MSVC EXEs total `1.68 MiB`, Explorer-free RAM drop `8,361 MB` → `6,054 MB` [`-2,307 MB`] + further `-636 MB` trim, **`+11.39 GiB` / `+12.22 GB` disk reclaimed**, Zen Browser auto-selected with Edge AppX / Calculator / StartExperiences / DevHome / CrossDevice / Teams Run removed, persistent 4-process Obuntu Rust suite at **`5.59 MB` private / `35.03 MB` working set**, Windows Update / Defender / Firewall / UAC all intact).
 
 ---
 
@@ -42,19 +42,27 @@ All four binaries share **`obuntu-win-core`**, which embeds Obuntu's canonical 2
 ## Quick Start (On an Existing Windows 10/11 Machine)
 
 ```powershell
-# 1. Read-only RAM footprint, desktop waste & CE+ audit
-.\dist\windows\obuntu-win.exe audit
+# 1. Read-only RAM footprint, browser/bloat check & CE+ health report
+.\dist\windows\obuntu-win.exe doctor
 
-# 2. Dry-run preview of full Explorer-free lightweight setup
-.\dist\windows\obuntu-win.exe apply --profile workstation --shell replace --theme obuntu-obsidian --dry-run
+# 2. Pick your browser (Zen, Brave, Firefox, LibreWolf, Vivaldi, Chromium, Chrome) & purge Microsoft Edge
+.\dist\windows\obuntu-win.exe browser pick
+# Or directly: .\dist\windows\obuntu-win.exe browser set zen
 
-# 3. Apply (automatically saves rollback snapshot first, kills explorer/Widgets/SearchHost/WebView2 waste,
+# 3. Dry-run preview of full Explorer-free lightweight setup
+.\dist\windows\obuntu-win.exe apply --profile workstation --shell replace --theme obuntu-obsidian --browser auto --dry-run
+
+# 4. Apply (saves rollback snapshot first, removes replaced Windows apps/bloat & Edge once an alternative
+#    browser is present, reclaims stale temp/thumb caches, kills explorer/Widgets/SearchHost/WebView2 waste,
 #    switches Winlogon\Shell to obuntu-win-shell.exe --supervisor, registers Flea for folders)
-.\dist\windows\obuntu-win.exe apply --profile workstation --shell replace --theme obuntu-obsidian
+.\dist\windows\obuntu-win.exe apply --profile workstation --shell replace --theme obuntu-obsidian --browser auto
 
-# 4. Switch any of Obuntu's 27 themes live
+# 5. Switch any of Obuntu's 27 themes live & launch native lightweight tools
 .\dist\windows\obuntu-win.exe theme list
 .\dist\windows\obuntu-win.exe theme set tokyo-night
+.\dist\windows\obuntu-win.exe capture                     # RAM-only screenshot (replaces Snipping Tool)
+.\dist\windows\obuntu-win.exe open C:\Users\You\photo.png # Native GDI+ image viewer (replaces Photos)
+.\dist\windows\obuntu-win-shell.exe --notes               # Native Notes/Scratchpad (replaces Notepad)
 ```
 
 ### Instant Rollback (Never Locked Out)

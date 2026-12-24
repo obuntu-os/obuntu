@@ -45,12 +45,16 @@ param(
 
     [string]$Theme = "obuntu-obsidian",
 
+    [ValidateSet("auto", "zen", "brave", "firefox", "librewolf", "vivaldi", "chromium", "chrome", "keep-edge")]
+    [string]$Browser = "auto",
+
     [ValidateSet("flea", "yazi", "explorer")]
     [string]$FileManager = "flea",
 
     [switch]$Defaults,
     [switch]$DryRun,
     [switch]$Audit,
+    [switch]$Doctor,
     [switch]$BackupOnly,
     [string]$Restore = "",
     [switch]$RestoreShell,
@@ -148,8 +152,10 @@ if ($RustExe) {
         $rArgs += @("snapshot", "create", "manual")
     } elseif ($Audit) {
         $rArgs += @("audit")
+    } elseif ($Doctor) {
+        $rArgs += @("doctor")
     } elseif ($Defaults) {
-        $rArgs += @("apply", "--profile", $Profile, "--shell", $ShellMode, "--theme", $Theme)
+        $rArgs += @("apply", "--profile", $Profile, "--shell", $ShellMode, "--theme", $Theme, "--browser", $Browser)
         if ($KeepXbox)     { $rArgs += "--keep-xbox" }
         if ($KeepOneDrive) { $rArgs += "--keep-onedrive" }
     }
@@ -293,14 +299,6 @@ if ($optPackages) {
 if ($optDesktop) {
     Install-ObuntuDesktopConfigs -WindowsRoot $WindowsRoot -ShellMode $ShellMode -DryRun:$DryRun
     Set-ObuntuWindowsTheme -WindowsRoot $WindowsRoot -ThemeId $Theme -IncludeVsCode:$ThemeVsCode -DryRun:$DryRun | Out-Null
-
-    # Optional default file manager handler (Flea / Yazi)
-    if ($FileManager -ne "explorer") {
-        $handlerScript = Join-Path $WindowsRoot "flea\register-flea-handler.ps1"
-        if (Test-Path $handlerScript) {
-            & $handlerScript -Preferred $FileManager -DryRun:$DryRun
-        }
-    }
 }
 
 $after = Get-ObuntuSystemFootprint
