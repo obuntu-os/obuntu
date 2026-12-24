@@ -87,7 +87,6 @@ pub struct WaylandVirtualPointer {
     mgr_id: Option<u32>,
     vp_id: Option<u32>,
     held_buttons: HashSet<u32>,
-    t0: Instant,
     timeout: Duration,
 }
 
@@ -106,7 +105,6 @@ impl WaylandVirtualPointer {
             mgr_id: None,
             vp_id: None,
             held_buttons: HashSet::new(),
-            t0: Instant::now(),
             timeout,
         };
 
@@ -154,8 +152,12 @@ impl WaylandVirtualPointer {
         id
     }
 
+    /// Event time: the system's monotonic clock, like a real mouse. Never relative to this connection: each click
+    /// opens a new one, so every click would claim to come milliseconds after the last, and GTK menus then ignore it
+    /// as part of the click that opened them.
     fn now_ms(&self) -> u32 {
-        self.t0.elapsed().as_millis() as u32
+        let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+        (t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000) as u32
     }
 
     fn send(&mut self, data: &[u8]) -> Result<(), String> {
