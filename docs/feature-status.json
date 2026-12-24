@@ -2525,6 +2525,13 @@
       "verified": "Verified live on Dell Precision 7680 (PR #126) alongside unit tests covering Terminal=true launch in Ghostty and native Quickshell (Recommended) app install prompts for unhandled types."
     },
     {
+      "id": "qualys-on-demand",
+      "name": "Qualys Cloud Agent on-demand mode",
+      "description": "Optional on-demand mode for qualys-cloud-agent (obuntu-qualys mode on-demand): keeps the agent stopped between check-ins (0 MB idle RAM) and runs a daily or manual check-in window via obuntu-qualys-ondemand.timer, reflected honestly in obuntu-diag.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
       "id": "real-memory-ai-headroom",
       "name": "Real memory accounting & 3-tier AI model headroom",
       "description": "Accurate RAM and swap accounting (obuntu-mem, obuntu-llm memory) separating kswapd watermarks, ZRAM compression savings, cgroup buckets, and D3cold hybrid-GPU battery safety to compute 3-tier local AI model headroom.",
