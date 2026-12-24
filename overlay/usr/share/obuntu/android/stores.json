@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "_comment": "Optional open-source Android app stores Obuntu can install into Waydroid. Every APK download is an official release pinned by SHA-256; Obuntu refuses the file if the hash differs. Organisations can add or override entries in /etc/obuntu/android/stores.d/*.json.",
+  "stores": [
+    {
+      "id": "fdroid",
+      "name": "F-Droid",
+      "package": "org.fdroid.fdroid",
+      "version": "2.0.3",
+      "description": "Official open-source Android app store for free and open-source software (zero Google account needed)",
+      "homepage": "https://f-droid.org",
+      "url": "https://f-droid.org/repo/org.fdroid.fdroid_2000053.apk",
+      "sha256": "dac55a0d17b1edf7e7286b48cfbd70c7c52fbb32a00af062c68830a437c47959",
+      "size": 12774751,
+      "verified_by": "F-Droid official repository (f-droid.org/api/v1/packages/org.fdroid.fdroid)",
+      "requires_gapps": false
+    },
+    {
+      "id": "aurora",
+      "name": "Aurora Store",
+      "package": "com.aurora.store",
+      "version": "4.8.4",
+      "description": "Open-source Google Play frontend with anonymous login (works on Vanilla Waydroid with no Google account)",
+      "homepage": "https://auroraoss.com",
+      "url": "https://f-droid.org/repo/com.aurora.store_76.apk",
+      "sha256": "fd9c75d90d0f4a7c132b9b4a5a2cf1992a45e03b8d8ff988b7dcfbc0db2c4d11",
+      "size": 9360088,
+      "verified_by": "F-Droid official repository (f-droid.org/api/v1/packages/com.aurora.store)",
+      "requires_gapps": false
+    },
+    {
+      "id": "obtainium",
+      "name": "Obtainium",
+      "package": "dev.imranr.obtainium.fdroid",
+      "version": "1.7.6",
+      "description": "Install and update Android APKs directly from official GitHub, GitLab, and Codeberg releases",
+      "homepage": "https://obtainium.imranr.dev",
+      "url": "https://github.com/ImranR98/Obtainium/releases/download/v1.7.6/app-fdroid-release.apk",
+      "sha256": "39129aa70a7f39b3256924c0e3f58aa0b0310a6ed7b36fdb567c1065da4bc4c3",
+      "size": 93769141,
+      "arches": {
+        "x86_64": {
+          "url": "https://github.com/ImranR98/Obtainium/releases/download/v1.7.6/app-x86_64-fdroid-release.apk",
+          "sha256": "4ec95615cb7472e5212ae2fdc098f78521b8d727023dc92d0601daac34ca529d",
+          "size": 36555423
+        },
+        "aarch64": {
+          "url": "https://github.com/ImranR98/Obtainium/releases/download/v1.7.6/app-arm64-v8a-fdroid-release.apk",
+          "sha256": "a4259bc2b4c105e925e3d7104efea77f07e68a714fd601baecfc511644be7e26",
+          "size": 34351790
+        }
+      },
+      "verified_by": "GitHub release asset SHA-256 digests (ImranR98/Obtainium v1.7.6)",
+      "requires_gapps": false
+    }
+  ]
+}
