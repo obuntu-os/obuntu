@@ -51,7 +51,7 @@ UNIT = "obuntu-phone-view"
 SHARP, BALANCED, SAVER = "sharp", "balanced", "saver"
 STEP_DOWN = {SHARP: BALANCED, BALANCED: SAVER, SAVER: SAVER}
 # quality: (longest side in pixels, constant quality for VA-API / NVENC, for x264, frames a second)
-QUALITY = {SHARP: (0, 25, 23, 60), BALANCED: (1280, 27, 26, 60), SAVER: (960, 32, 31, 20)}
+QUALITY = {SHARP: (0, 25, 23, 30), BALANCED: (1280, 27, 26, 30), SAVER: (960, 32, 31, 20)}
 
 
 # --------------------------------------------------------------------------- keys and records
@@ -156,9 +156,17 @@ def picture_size(mon: dict[str, Any], quality: str) -> tuple[int, int]:
     return w // 2 * 2, h // 2 * 2
 
 
+def _render_vendor(dev: pathlib.Path) -> str:
+    try:
+        return (pathlib.Path("/sys/class/drm") / dev.name / "device/vendor").read_text().strip().lower()
+    except OSError:
+        return ""
+
+
 def encoders() -> list[tuple[str, str]]:
     """(codec, device) to try, best first: the graphics chip, then the processor."""
-    out = [("h264_vaapi", str(d)) for d in sorted(pathlib.Path("/dev/dri").glob("renderD*"))]
+    # NVIDIA DRM nodes (0x10de) have no VA-API driver; skip them so probing does not stall or touch the wrong GPU.
+    out = [("h264_vaapi", str(d)) for d in sorted(pathlib.Path("/dev/dri").glob("renderD*")) if _render_vendor(d) != "0x10de"]
     if pathlib.Path("/dev/nvidiactl").exists():
         out.append(("h264_nvenc", ""))
     return out + [("libx264", "")]
@@ -169,9 +177,9 @@ def capture_argv(mon: dict[str, Any], quality: str, enc: tuple[str, str]) -> lis
     _side, qp, crf, fps = QUALITY[quality]
     w, h = picture_size(mon, quality)
     scaled = (w, h) != (int(mon["width"]), int(mon["height"]))
-    a = ["wf-recorder", "-y", "-o", str(mon["name"]), "-m", "h264", "-c", codec, "-b", "0", "-p", "g=%d" % (fps * 4)]
-    if fps < 60:
-        a += ["-r", str(fps)]
+    # -D (--no-damage) + bounded framerate guarantees frame 0 arrives immediately even on a still desktop,
+    # never misses subtle compositor updates, and delivers a fresh keyframe every 2s (g=fps*2) for fast recovery.
+    a = ["wf-recorder", "-y", "-D", "-r", str(fps), "-o", str(mon["name"]), "-m", "h264", "-c", codec, "-b", "0", "-p", "g=%d" % (fps * 2)]
     if codec == "h264_vaapi":
         a += ["-d", dev, "-p", "qp=%d" % qp, "-p", "async_depth=1"]
         if scaled:
