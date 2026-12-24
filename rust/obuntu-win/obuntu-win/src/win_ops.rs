@@ -16,6 +16,7 @@ use obuntu_win_core::theme::{default_state_root, hex_to_dwm_abgr, Theme, ThemeCa
 use serde::Serialize;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -923,7 +924,20 @@ pub fn configure_shell_mode(mode: &str, bin_dir: &Path, kill_waste_now: bool, dr
                 "[shell] Explorer-Free mode active: terminated {killed} waste processes (~{freed_mb} MB immediately freed)."
             );
             if shell_exe.is_file() {
-                let _ = Command::new(&shell_exe).arg("--supervisor").spawn();
+                const DETACHED_PROCESS: u32 = 0x0000_0008;
+                const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+                const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+                if Command::new(&shell_exe)
+                    .arg("--supervisor")
+                    .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB)
+                    .spawn()
+                    .is_err()
+                {
+                    let _ = Command::new(&shell_exe)
+                        .arg("--supervisor")
+                        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+                        .spawn();
+                }
             }
         }
     } else {

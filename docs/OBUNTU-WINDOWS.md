@@ -4,7 +4,7 @@
 
 Obuntu for Windows brings Obuntu Linux's exact philosophy to existing Windows 10/11 machines: strip consumer bloat, telemetry, and expensive desktop shells (`explorer.exe`, `SearchHost`, `Widgets`, `msedgewebview2`, `StartMenuExperienceHost`, `OneDrive`, `SysMain`, `WSearch`, `DiagTrack`) to drastically cut default idle RAM, while keeping genuine Windows Update, Defender, Firewall, BitLocker, TPM 2.0, and Secure Boot 100% intact.
 
-> **Honest status:** **Experimental** (tracked in [feature-status.json](feature-status.json)). Rust unit tests, manifest/safety-guard tests, and `x86_64-pc-windows-msvc` release cross-compilation pass; live Windows VM proof and real-laptop verification on `DESKTOP-C3CGFUR` are the active next gate.
+> **Honest status:** **Tested** (2026-12-24, tracked in [feature-status.json](feature-status.json)). Verified end-to-end in a disposable Windows Server 2025 VM (PR #355: 6/6 `vm-verify`, -494 MB sustained RAM, `explorer.exe` = 0 MB, full rollback verified) and live on `DESKTOP-C3CGFUR` (Windows 11 Home 26H2 build 26300: 6/6 `vm-verify`, RAM dropped `8,361 MB` → `6,054 MB` / `-2,307 MB`, `explorer.exe` = 0 MB, desktop waste `928 MB` → `0 MB`, entire 4-process Obuntu Rust suite at `5.71 MB` private / `34.95 MB` working set, Windows Update / Defender / Firewall / UAC all intact).
 
 ---
 

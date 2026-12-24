@@ -4,7 +4,8 @@
   "updated": "2026-12-24",
   "hardware": {
     "precision-7680": "Dell Precision 7680 (Intel Raptor Lake, NVIDIA RTX 2000 Ada, Realtek ALC289 audio, LUKS2 + LVM + ext4)",
-    "obuntu-vm": "Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obuntu installed from the release ISO, demo data only; tools/vm)"
+    "obuntu-vm": "Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obuntu installed from the release ISO, demo data only; tools/vm)",
+    "desktop-c3cgfur": "DESKTOP-C3CGFUR (Intel Core i7-8550U, 16 GB RAM, Windows 11 Home 26H2 build 26300) + disposable Windows Server 2025 VM (windows-latest)"
   },
   "areas": [
     "Desktop",
@@ -2566,11 +2567,13 @@
     },
     {
       "id": "obuntu-windows-native",
-      "name": "Obuntu for Windows (lightweight customizer, GlazeWM + Zebar, Flea kit, BYO-ISO slimmer)",
-      "description": "Native lightweight Windows 10/11 customizer (scripts/obuntu-windows.ps1) with reversible snapshots, safe AppX/service/telemetry stripping (keeping Windows Update, Defender, Firewall, Secure Boot & BitLocker intact), Hyprland-parity GlazeWM + 24px Zebar bar, all 27 live Obuntu themes, optional Explorer-free shell replacement mode, Flea Windows porting kit, and a local zero-redistribution BYO-ISO DISM slimmer.",
+      "name": "Obuntu for Windows (native Rust WM, AppBar/Dock shell, Flea files, Explorer-free RAM debloater)",
+      "description": "All-in native Rust suite for Windows 10/11 (obuntu-win, obuntu-win-wm, obuntu-win-shell, obuntu-win-files; zero ISO redistribution, zero WebView2/.NET) with reversible snapshots, safe AppX/service/telemetry stripping (keeping Windows Update, Defender, Firewall, Secure Boot & BitLocker intact), Hyprland-parity Win32/DWM tiling WM, 24px AppBar top bar + 36px bottom dock + Alt+Space palette, native Rust Flea file manager, all 27 live Obuntu themes, Explorer-free shell replacement mode, and a local BYO-ISO DISM slimmer.",
       "area": "Install",
-      "status": "experimental",
-      "notes": "Shipped with Linux unit tests and Windows CI syntax/dry-run checks; pending end-to-end verification in a Windows 11 VM and on target Windows hardware."
+      "status": "tested",
+      "tested_on": "2026-12-24",
+      "hardware": "desktop-c3cgfur",
+      "verified": "Verified end-to-end in a disposable Windows Server 2025 VM (PR #355: 6/6 vm-verify, -494 MB RAM, 0 MB explorer.exe, full snapshot rollback) and live on DESKTOP-C3CGFUR (Windows 11 Home 26H2 build 26300: 6/6 vm-verify, RAM dropped 8,361 MB -> 6,054 MB [-2,307 MB], explorer.exe 0 MB, desktop waste 928 MB -> 0 MB, 4-process Obuntu Rust suite at 5.71 MB private / 34.95 MB WS, Windows Update/Defender/Firewall/UAC intact)."
     }
   ]
 }
