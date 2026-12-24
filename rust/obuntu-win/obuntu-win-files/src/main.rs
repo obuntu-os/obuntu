@@ -5,12 +5,143 @@ mod browser;
 mod win_gui;
 
 use browser::{default_home_dir, list_directory};
+use obuntu_win_core::flea_compat::{
+    add_flea_plugin, disable_flea_plugin, enable_flea_plugin, flea_plugins_dir,
+    invoke_flea_plugin_hello, list_flea_plugins, remove_flea_plugin, validate_flea_plugin,
+};
 use std::path::PathBuf;
+
+fn handle_plugin_cli(args: &[String]) -> i32 {
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
+    let store = flea_plugins_dir();
+    match sub {
+        "list" => {
+            let as_json = args.iter().any(|a| a == "--json");
+            let plugins = list_flea_plugins(&store);
+            if as_json {
+                let rows: Vec<serde_json::Value> = plugins
+                    .iter()
+                    .map(|p| {
+                        serde_json::json!({
+                            "id": p.manifest.id,
+                            "name": p.manifest.name,
+                            "version": p.manifest.version,
+                            "state": p.state,
+                            "kinds": p.manifest.kinds,
+                            "author": p.manifest.author,
+                            "description": p.manifest.description,
+                        })
+                    })
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rows).unwrap_or_else(|_| "[]".into())
+                );
+            } else {
+                // Exact upstream Flea tab-separated format: id \t state \t version \t kinds
+                for p in &plugins {
+                    println!(
+                        "{}\t{}\t{}\t{}",
+                        p.manifest.id,
+                        p.state,
+                        p.manifest.version,
+                        p.manifest.kinds.join(",")
+                    );
+                }
+            }
+            0
+        }
+        "validate" => {
+            let Some(dir) = args.get(1) else {
+                eprintln!("usage: flea plugin validate <dir>");
+                return 2;
+            };
+            match validate_flea_plugin(&PathBuf::from(dir)) {
+                Ok(_) => 0,
+                Err(e) => {
+                    eprintln!("flea plugin validate failed: {e}");
+                    1
+                }
+            }
+        }
+        "add" => {
+            let Some(dir) = args.get(1) else {
+                eprintln!("usage: flea plugin add <dir>");
+                return 2;
+            };
+            match add_flea_plugin(&store, &PathBuf::from(dir)) {
+                Ok(_) => 0,
+                Err(e) => {
+                    eprintln!("flea plugin add failed: {e}");
+                    1
+                }
+            }
+        }
+        "enable" => {
+            let Some(id) = args.get(1) else {
+                eprintln!("usage: flea plugin enable <id>");
+                return 2;
+            };
+            if let Err(e) = enable_flea_plugin(&store, id) {
+                eprintln!("flea plugin enable failed: {e}");
+                return 1;
+            }
+            // Verify startup handshake (hello -> ready) matching upstream PLUGINS.md
+            if let Some(p) = list_flea_plugins(&store).into_iter().find(|p| p.manifest.id == *id) {
+                if let Err(e) = invoke_flea_plugin_hello(&p) {
+                    eprintln!("warning: plugin '{id}' enabled, startup check failed: {e}");
+                }
+            }
+            0
+        }
+        "disable" => {
+            let Some(id) = args.get(1) else {
+                eprintln!("usage: flea plugin disable <id>");
+                return 2;
+            };
+            match disable_flea_plugin(&store, id) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("flea plugin disable failed: {e}");
+                    1
+                }
+            }
+        }
+        "remove" => {
+            let Some(id) = args.get(1) else {
+                eprintln!("usage: flea plugin remove <id>");
+                return 2;
+            };
+            match remove_flea_plugin(&store, id) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("flea plugin remove failed: {e}");
+                    1
+                }
+            }
+        }
+        other => {
+            eprintln!(
+                "unknown flea plugin command '{other}' (expected list|validate|add|enable|disable|remove)"
+            );
+            2
+        }
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("obuntu-win-files {}", env!("CARGO_PKG_VERSION"));
+        println!("obuntu-win-files {} (Flea 0.6.0 protocol v1)", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+
+    // Exact upstream Flea Plugin CLI (`flea plugin list|validate|add|enable|disable|remove`)
+    if args.get(1).map(|s| s.as_str()) == Some("plugin") {
+        let code = handle_plugin_cli(&args[2..]);
+        if code != 0 {
+            std::process::exit(code);
+        }
         return;
     }
 

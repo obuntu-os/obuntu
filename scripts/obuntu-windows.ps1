@@ -221,6 +221,8 @@ $optDesktop   = -not $SkipDesktop
 $optPackages  = -not $SkipPackages
 $optTailscale = [bool]$InstallTailscale
 $optOllama    = [bool]$InstallOllama
+$optObuntuLin = [bool]$WithObuntuLinux
+$optPurgeWsl  = [bool]$PurgeWsl
 
 if (-not $Defaults -and [Environment]::UserInteractive) {
     function Mark([bool]$v) { if ($v) { "x" } else { " " } }
@@ -238,17 +240,21 @@ if (-not $Defaults -and [Environment]::UserInteractive) {
         Write-Host ("  6) [ ] Toggle shell mode (currently: {0} — overlay=safe default, replace=Explorer-free)" -f $ShellMode)
         Write-Host ("  7) [{0}] Optional: Install Tailscale Mesh VPN" -f (Mark $optTailscale))
         Write-Host ("  8) [{0}] Optional: Install Ollama local LLM engine" -f (Mark $optOllama))
+        Write-Host ("  9) [{0}] Optional: Native zero-WSL Obuntu .deb & command layer (apt/dpkg/systemctl/obuntu-*)" -f (Mark $optObuntuLin))
+        Write-Host (" 10) [{0}] Optional: Remove WSL2 / VirtualMachinePlatform overhead" -f (Mark $optPurgeWsl))
         Write-Host ""
-        $ans = Read-Host "Toggle 1-8, [a] Apply now, [d] Dry-run preview, or [q] Quit"
+        $ans = Read-Host "Toggle 1-10, [a] Apply now, [d] Dry-run preview, or [q] Quit"
         switch ($ans.ToLowerInvariant()) {
-            "1" { $optDebloat   = -not $optDebloat }
-            "2" { $optPrivacy   = -not $optPrivacy }
-            "3" { $optHardening = -not $optHardening }
-            "4" { $optPackages  = -not $optPackages }
-            "5" { $optDesktop   = -not $optDesktop }
-            "6" { $ShellMode = if ($ShellMode -eq "overlay") { "replace" } else { "overlay" } }
-            "7" { $optTailscale = -not $optTailscale }
-            "8" { $optOllama    = -not $optOllama }
+            "1"  { $optDebloat   = -not $optDebloat }
+            "2"  { $optPrivacy   = -not $optPrivacy }
+            "3"  { $optHardening = -not $optHardening }
+            "4"  { $optPackages  = -not $optPackages }
+            "5"  { $optDesktop   = -not $optDesktop }
+            "6"  { $ShellMode = if ($ShellMode -eq "overlay") { "replace" } else { "overlay" } }
+            "7"  { $optTailscale = -not $optTailscale }
+            "8"  { $optOllama    = -not $optOllama }
+            "9"  { $optObuntuLin = -not $optObuntuLin }
+            "10" { $optPurgeWsl  = -not $optPurgeWsl }
             "d" { $DryRun = $true; break }
             "a" { break }
             ""  { break }
@@ -303,6 +309,18 @@ if ($optPackages) {
 if ($optDesktop) {
     Install-ObuntuDesktopConfigs -WindowsRoot $WindowsRoot -ShellMode $ShellMode -DryRun:$DryRun
     Set-ObuntuWindowsTheme -WindowsRoot $WindowsRoot -ThemeId $Theme -IncludeVsCode:$ThemeVsCode -DryRun:$DryRun | Out-Null
+}
+
+# Step 6: Optional Native Zero-WSL Obuntu .deb & command layer + optional WSL2 removal
+if ($optObuntuLin -and $RustExe) {
+    $lArgs = @("linux", "install-shims")
+    if ($DryRun) { $lArgs += "--dry-run" }
+    & $RustExe @lArgs
+}
+if ($optPurgeWsl -and $RustExe) {
+    $wArgs = @("linux", "purge-wsl")
+    if ($DryRun) { $wArgs += "--dry-run" }
+    & $RustExe @wArgs
 }
 
 $after = Get-ObuntuSystemFootprint

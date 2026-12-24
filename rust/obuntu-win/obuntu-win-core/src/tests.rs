@@ -25,7 +25,7 @@ fn embedded_themes_load_all_27_with_obsidian_default() {
     assert_eq!(on_color("#c8f560"), "#0b0e14");
 
     let toml = obs.to_flea_colors_toml();
-    assert!(toml.contains("[colors]"));
+    assert!(toml.contains("background = \"#0b0e14\""));
     assert!(toml.contains("accent = \"#3b6dff\""));
 }
 
@@ -352,15 +352,136 @@ fn ai_control_policy_mcp_schemas_and_windows_ai_purge_guards_hold() {
 
 #[test]
 fn wm_user_config_rules_and_roundtrip_work() {
-    use crate::wm_config::WmUserConfig;
+    use crate::wm_config::{parse_hyprland_conf_str, WmUserConfig};
+    use std::collections::HashSet;
     let tmp = std::env::temp_dir().join(format!("obuntu-wmcfg-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
-    let mut cfg = WmUserConfig::load_or_create(&tmp);
-    assert!(tmp.join("wm.json").is_file());
+    let mut cfg = WmUserConfig::default();
     assert!(cfg.should_float("Obuntu Power", "ObuntuPowerClass"));
     assert!(!cfg.should_float("Visual Studio Code", "Chrome_WidgetWin_1"));
     cfg.workspace_rules.insert("zen".into(), 2);
     assert_eq!(cfg.workspace_rule_for("Zen Browser", "MozillaWindowClass"), Some(2));
+
+    // Exact Hyprland 0.53 .conf syntax parsing parity
+    let hypr_sample = r#"
+general {
+    gaps_in = 6
+    gaps_out = 12
+    border_size = 3
+    layout = master
+}
+decoration {
+    rounding = 10
+}
+master {
+    mfact = 0.62
+}
+windowrule {
+    name = float-calc
+    match:title = ^(Calculator|Bitwarden)$
+    float = yes
+    workspace = 4
+}
+bind = $mod, Return, exec, obuntu-launch terminal
+"#;
+    let mut visited = HashSet::new();
+    parse_hyprland_conf_str(&mut cfg, hypr_sample, &mut visited);
+    assert_eq!(cfg.gap_px, 6);
+    assert_eq!(cfg.outer_gap_px, 12);
+    assert_eq!(cfg.border_size, 3);
+    assert_eq!(cfg.rounding, 10);
+    assert_eq!(cfg.master_ratio_pct, 62);
+    assert_eq!(cfg.default_layout, "master");
+    assert!(cfg.should_float("Calculator", ""));
+    assert_eq!(cfg.workspace_rule_for("Bitwarden", ""), Some(4));
+    assert_eq!(cfg.custom_binds.len(), 1);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn obuntu_config_and_flea_plugin_protocol_v1_work() {
+    use crate::flea_compat::{
+        add_flea_plugin, apply_flea_colors_toml, disable_flea_plugin, enable_flea_plugin,
+        list_flea_plugins, menu_action_matches, validate_flea_plugin, FleaConfig, FleaMenuWhen,
+        FleaViewMode,
+    };
+    use crate::obuntu_config::{default_dock_pins, BarConfig, DockSettings};
+    use crate::plugins::parse_quickshell_qml_fallback;
+    use crate::theme::ThemeCatalog;
+    use std::path::PathBuf;
+
+    // 1. Exact Obuntu Linux TopBar & Dock config schemas
+    let bar = BarConfig::default();
+    assert!(bar.visible && !bar.autohide && bar.clock == "24h" && bar.date == "long");
+    let dock = DockSettings::default();
+    assert_eq!(dock.pixel_height(), 36);
+    assert_eq!(default_dock_pins().len(), 6);
+
+    // 2. Exact Flea 0.6.0 flat colors.toml + config.toml
+    let base = ThemeCatalog::embedded().unwrap().default_or_first().unwrap().clone();
+    let flat_toml = base.to_flea_colors_toml();
+    assert!(flat_toml.contains("background = "));
+    assert!(flat_toml.contains("dark_background = "));
+    let overridden = apply_flea_colors_toml(&base, "background = \"#010203\"\naccent = \"#00ff9c\"\n");
+    assert_eq!(overridden.colors.bg, "#010203");
+    assert_eq!(overridden.colors.accent, "#00ff9c");
+
+    let fcfg = FleaConfig::parse_toml("default_view = \"dual\"\nshow_hidden = true\nshow_preview = false\n");
+    assert_eq!(fcfg.default_view, FleaViewMode::Dual);
+    assert!(fcfg.show_hidden);
+    assert!(!fcfg.show_preview);
+
+    // 3. Exact Flea Plugin Protocol v1 lifecycle (validate -> add -> enable -> disable -> list)
+    let tmp = std::env::temp_dir().join(format!("obuntu-flea-proto-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let src = tmp.join("src-plugin");
+    let store = tmp.join("plugins");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(
+        src.join("manifest.json"),
+        r#"{
+          "schemaVersion": 1,
+          "id": "example.hello",
+          "name": "Hello",
+          "version": "0.1.0",
+          "kinds": ["menu-action"],
+          "entryPoints": {"run": "run.py"},
+          "menuActions": [{"id": "ping", "label": "Ping", "when": {"minItems": 1, "folders": false, "extensions": ["txt"]}}]
+        }"#,
+    )
+    .unwrap();
+    std::fs::write(src.join("run.py"), "#!/usr/bin/env python3\n").unwrap();
+    assert!(validate_flea_plugin(&src).is_ok());
+    add_flea_plugin(&store, &src).unwrap();
+    let list = list_flea_plugins(&store);
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].state, "disabled");
+    enable_flea_plugin(&store, "example.hello").unwrap();
+    assert_eq!(list_flea_plugins(&store)[0].state, "enabled");
+    disable_flea_plugin(&store, "example.hello").unwrap();
+    assert_eq!(list_flea_plugins(&store)[0].state, "disabled");
+
+    let when = FleaMenuWhen {
+        min_items: Some(1),
+        max_items: Some(2),
+        folders: Some(false),
+        mime: vec![],
+        extensions: vec!["txt".into()],
+    };
+    assert!(menu_action_matches(&when, &[(PathBuf::from("a.txt"), false)]));
+    assert!(!menu_action_matches(&when, &[(PathBuf::from("dir"), true)]));
+
+    // 4. Quickshell shell.qml fallback parser
+    let qml_dir = tmp.join("my-widget");
+    std::fs::create_dir_all(&qml_dir).unwrap();
+    let parsed = parse_quickshell_qml_fallback(
+        &qml_dir,
+        "Process { command: [\"python3\", \"status.py\"] }\nTimer { interval: 2000 }\n",
+    )
+    .unwrap();
+    assert_eq!(parsed.id, "my-widget");
+    assert_eq!(parsed.command, "python3 status.py");
+    assert_eq!(parsed.effective_interval_ms(), 5_000);
     let _ = std::fs::remove_dir_all(&tmp);
 }
 

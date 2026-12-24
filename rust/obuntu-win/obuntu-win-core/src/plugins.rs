@@ -225,10 +225,69 @@ pub fn slugify_plugin_name(name: &str) -> String {
 }
 
 pub fn default_plugins_dir() -> PathBuf {
-    crate::theme::default_state_root().join("plugins")
+    // Canonical Obuntu Linux Quickshell plugin directory (`~/.config/quickshell/obuntu/plugins`)
+    crate::obuntu_config::quickshell_plugins_dir()
 }
 
-/// Discovers all valid `plugin.json` plugins inside `plugins_dir`.
+/// All Obuntu plugin directories searched on both Linux and Windows (canonical Quickshell
+/// path first, then `~/.config/obuntu/plugins`, then `%LOCALAPPDATA%\Obuntu\plugins`).
+pub fn all_plugin_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![
+        crate::obuntu_config::quickshell_plugins_dir(),
+        crate::obuntu_config::obuntu_config_dir().join("plugins"),
+        crate::theme::default_state_root().join("plugins"),
+    ];
+    dirs.dedup();
+    dirs
+}
+
+/// Parses a pure Linux Quickshell `shell.qml` plugin (created by `obuntu-scaffold plugin`)
+/// into a `PluginManifest` when `plugin.json` is absent, extracting `Process { command: [...] }`
+/// and `Timer { interval: ... }` so Linux plugins load cleanly on Windows too!
+pub fn parse_quickshell_qml_fallback(dir: &Path, raw: &str) -> Option<PluginManifest> {
+    let id = dir.file_name()?.to_str()?.to_string();
+    let mut interval_ms = MIN_POLL_INTERVAL_MS;
+    for line in raw.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("interval:") {
+            if let Ok(ms) = rest.trim().trim_end_matches(';').parse::<u64>() {
+                interval_ms = ms.max(MIN_POLL_INTERVAL_MS);
+            }
+        }
+    }
+    // Look for `command: ["...", "..."]`
+    let mut command = String::new();
+    if let Some(pos) = raw.find("command:") {
+        let after = &raw[pos + "command:".len()..];
+        if let (Some(lb), Some(rb)) = (after.find('['), after.find(']')) {
+            if rb > lb {
+                let items: Vec<String> = after[lb + 1..rb]
+                    .split(',')
+                    .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !items.is_empty() {
+                    command = items.join(" ");
+                }
+            }
+        }
+    }
+    Some(PluginManifest {
+        id: id.clone(),
+        name: id,
+        slot: "right".into(),
+        interval_ms,
+        command,
+        command_windows: None,
+        command_linux: None,
+        on_click: None,
+        on_click_windows: None,
+        on_click_linux: None,
+        palette_actions: Vec::new(),
+    })
+}
+
+/// Discovers all valid `plugin.json` (and Quickshell `shell.qml`) plugins inside `plugins_dir`.
 /// Malformed manifests are skipped cleanly so they never crash the shell.
 pub fn discover_plugins(plugins_dir: &Path) -> Vec<DiscoveredPlugin> {
     let Ok(rd) = std::fs::read_dir(plugins_dir) else {
@@ -241,10 +300,14 @@ pub fn discover_plugins(plugins_dir: &Path) -> Vec<DiscoveredPlugin> {
             continue;
         }
         let manifest_path = dir.join("plugin.json");
-        let Ok(raw) = std::fs::read_to_string(&manifest_path) else {
-            continue;
+        let manifest = if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
+            serde_json::from_str::<PluginManifest>(&raw).ok()
+        } else if let Ok(qml_raw) = std::fs::read_to_string(dir.join("shell.qml")) {
+            parse_quickshell_qml_fallback(&dir, &qml_raw)
+        } else {
+            None
         };
-        let Ok(manifest) = serde_json::from_str::<PluginManifest>(&raw) else {
+        let Some(manifest) = manifest else {
             continue;
         };
         let enabled = !dir.join("disabled").exists();
@@ -258,7 +321,24 @@ pub fn discover_plugins(plugins_dir: &Path) -> Vec<DiscoveredPlugin> {
     out
 }
 
-/// Scaffolds a ready-to-run portable plugin that works identically on Linux & Windows!
+/// Discovers plugins across all Obuntu search directories (`~/.config/quickshell/obuntu/plugins`,
+/// `~/.config/obuntu/plugins`, `%LOCALAPPDATA%\Obuntu\plugins`), deduplicated by `id`.
+pub fn discover_all_plugins() -> Vec<DiscoveredPlugin> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for dir in all_plugin_search_dirs() {
+        for p in discover_plugins(&dir) {
+            if seen.insert(p.manifest.id.clone()) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
+    out
+}
+
+/// Scaffolds a ready-to-run Obuntu plugin with BOTH `plugin.json` AND Quickshell
+/// `shell.qml` so the exact same folder works identically on Obuntu Linux & Windows!
 pub fn scaffold_portable_plugin(plugins_dir: &Path, name: &str) -> Result<PathBuf, String> {
     let slug = slugify_plugin_name(name);
     let root = plugins_dir.join(&slug);
@@ -287,6 +367,12 @@ pub fn scaffold_portable_plugin(plugins_dir: &Path, name: &str) -> Result<PathBu
         .map_err(|e| format!("serialize plugin.json: {e}"))?;
     std::fs::write(root.join("plugin.json"), manifest_json)
         .map_err(|e| format!("write plugin.json: {e}"))?;
+
+    let shell_qml = format!(
+        "import Quickshell\nimport Quickshell.Io\nimport QtQuick\n\n// {slug}: cross-platform Obuntu plugin (Linux Quickshell + Windows native shell)\nScope {{\n    id: root\n    property string label: \"{slug}\"\n    Process {{\n        id: proc\n        command: [\"sh\", \"plugin.sh\"]\n        stdout: StdioCollector {{\n            onStreamFinished: {{\n                try {{ const j = JSON.parse(this.text.trim()); if (j && j.text) root.label = j.text; }} catch (e) {{}}\n            }}\n        }}\n    }}\n    Timer {{ interval: 10000; running: true; repeat: true; triggeredOnStart: true; onTriggered: if (!proc.running) proc.running = true }}\n}}\n"
+    );
+    std::fs::write(root.join("shell.qml"), shell_qml)
+        .map_err(|e| format!("write shell.qml: {e}"))?;
 
     let py = format!(
         "#!/usr/bin/env python3\nimport json\nprint(json.dumps({{\"text\": \"{slug}\", \"color\": \"cyan\", \"visible\": True}}))\n"

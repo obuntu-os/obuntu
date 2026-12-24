@@ -6,12 +6,14 @@
 
 pub mod ai_control;
 pub mod browsers;
+pub mod flea_compat;
 pub mod footprint;
 pub mod ipc;
 pub mod launcher;
 pub mod layout;
 pub mod linux_compat;
 pub mod manifests;
+pub mod obuntu_config;
 pub mod plugins;
 pub mod redact;
 pub mod replacements;

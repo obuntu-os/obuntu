@@ -13,8 +13,12 @@ use obuntu_win_core::launcher::{
     builtin_palette_items, search_palette, PaletteAction, PaletteItem,
 };
 use obuntu_win_core::layout::{DEFAULT_TOP_BAR_HEIGHT, WORKSPACE_COUNT};
+use obuntu_win_core::obuntu_config::{
+    ensure_default_obuntu_configs, load_dock_pins, obuntu_config_dir, AppearanceConfig, BarConfig,
+    DockPin, DockSettings,
+};
 use obuntu_win_core::plugins::{
-    default_plugins_dir, discover_plugins, parse_plugin_stdout, resolve_plugin_color,
+    discover_all_plugins, parse_plugin_stdout, resolve_plugin_color,
 };
 use obuntu_win_core::redact::redact_secrets;
 use obuntu_win_core::theme::{
@@ -30,15 +34,17 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HWND, INVALID_HANDLE_VALUE, LPARAM,
-    LRESULT, RECT, SYSTEMTIME, WPARAM,
+    LRESULT, POINT, RECT, SYSTEMTIME, WPARAM,
 };
 use windows_sys::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
-    InvalidateRect, SelectObject, SetBkMode, SetTextColor, DT_CENTER, DT_LEFT, DT_NOPREFIX,
-    DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FW_BOLD, FW_NORMAL, PAINTSTRUCT, TRANSPARENT,
+    Arc, BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC,
+    CreateFontW, CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint,
+    FillRect, InvalidateRect, LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode, SetTextColor,
+    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
+    FW_BOLD, FW_NORMAL, HDC, HFONT, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_GENERIC_READ, FILE_GENERIC_WRITE, OPEN_EXISTING,
@@ -73,15 +79,18 @@ use windows_sys::Win32::UI::Shell::{
     APPBARDATA,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW, KillTimer, LoadCursorW, MoveWindow,
-    PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos,
-    SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage, HWND_TOPMOST, IDC_ARROW,
-    MSG, SM_CXSCREEN, SM_CYSCREEN, SPIF_SENDCHANGE, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOW, SW_SHOWNOACTIVATE, WM_CHAR, WM_CTLCOLOREDIT, WM_DESTROY,
-    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_PAINT, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSW,
-    WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
-    WS_VISIBLE, WS_VSCROLL, WM_CLOSE, WM_SYSCOMMAND, SC_CLOSE,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+    DispatchMessageW, GetClientRect, GetMessageW, GetSystemMetrics, GetWindowTextLengthW,
+    GetWindowTextW, KillTimer, LoadCursorW, MoveWindow, PostQuitMessage, RegisterClassW,
+    SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow,
+    SystemParametersInfoW, TrackPopupMenu, TranslateMessage, HWND_TOPMOST, IDC_ARROW,
+    MF_SEPARATOR, MF_STRING, MSG, SC_CLOSE, SM_CXSCREEN, SM_CYSCREEN, SPIF_SENDCHANGE,
+    SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
+    SW_SHOWNOACTIVATE, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WM_CHAR, WM_CLOSE,
+    WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_SETFONT, WM_SIZE, WM_SYSCOMMAND,
+    WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
 };
 
 const TIMER_REFRESH: usize = 1;
@@ -213,18 +222,241 @@ fn query_memory_mb() -> (u64, u64, u32) {
     (0, 0, 0)
 }
 
-fn format_clock() -> String {
+fn format_clock_with_cfg(cfg: &BarConfig) -> String {
     let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
     unsafe { GetLocalTime(&mut st) };
+    let days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     let months = [
         "", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
+    let dow = days.get(st.wDayOfWeek as usize).copied().unwrap_or("");
     let mon = months.get(st.wMonth as usize).copied().unwrap_or("");
-    format!(
-        "{:02}:{:02} · {} {}",
-        st.wHour, st.wMinute, st.wDay, mon
-    )
+    let time_part = if cfg.clock.eq_ignore_ascii_case("12h") {
+        let (h12, ap) = match st.wHour {
+            0 => (12, "AM"),
+            1..=11 => (st.wHour, "AM"),
+            12 => (12, "PM"),
+            h => (h - 12, "PM"),
+        };
+        if cfg.seconds {
+            format!("{}:{:02}:{:02} {}", h12, st.wMinute, st.wSecond, ap)
+        } else {
+            format!("{}:{:02} {}", h12, st.wMinute, ap)
+        }
+    } else if cfg.seconds {
+        format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond)
+    } else {
+        format!("{:02}:{:02}", st.wHour, st.wMinute)
+    };
+    match cfg.date.trim().to_ascii_lowercase().as_str() {
+        "off" => time_part,
+        "short" => format!("{dow} {}  {time_part}", st.wDay),
+        _ => format!("{dow} {:02} {mon}  {time_part}", st.wDay),
+    }
 }
+
+fn query_battery_info() -> Option<(u8, bool)> {
+    let mut sps: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    if unsafe { GetSystemPowerStatus(&mut sps) } != 0 {
+        if sps.BatteryLifePercent <= 100 && (sps.BatteryFlag & 128) == 0 {
+            return Some((sps.BatteryLifePercent, sps.ACLineStatus == 1));
+        }
+    }
+    None
+}
+
+fn make_font_face(height: i32, bold: bool, face_name: &str) -> HFONT {
+    let face = to_wide(face_name);
+    unsafe {
+        CreateFontW(
+            -height,
+            0,
+            0,
+            0,
+            if bold { FW_BOLD as i32 } else { FW_NORMAL as i32 },
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            5,
+            0,
+            face.as_ptr(),
+        )
+    }
+}
+
+fn fill_round_rect_shell(hdc: HDC, rc: &RECT, r: i32, fill_hex: &str, border_hex: Option<&str>) {
+    unsafe {
+        let br = CreateSolidBrush(hex_to_colorref(fill_hex));
+        let pen = CreatePen(
+            PS_SOLID as i32,
+            1,
+            hex_to_colorref(border_hex.unwrap_or(fill_hex)),
+        );
+        let ob = SelectObject(hdc, br as _);
+        let op = SelectObject(hdc, pen as _);
+        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, r, r);
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        DeleteObject(br as _);
+        DeleteObject(pen as _);
+    }
+}
+
+fn stroke_line(hdc: HDC, x1: i32, y1: i32, x2: i32, y2: i32, col: u32, w: i32) {
+    unsafe {
+        let pen = CreatePen(PS_SOLID as i32, w, col);
+        let op = SelectObject(hdc, pen as _);
+        MoveToEx(hdc, x1, y1, std::ptr::null_mut());
+        LineTo(hdc, x2, y2);
+        SelectObject(hdc, op);
+        DeleteObject(pen as _);
+    }
+}
+
+/// Exact Obuntu vector logo mark (3/4 ring arc + top-right rounded tiled square)
+/// matching `TopBar.qml` (`logoMark`) and `Dock.qml` (`menuBtn`).
+fn draw_obuntu_logo_mark(hdc: HDC, x: i32, y: i32, sz: i32, ring_hex: &str, tile_hex: &str) {
+    let ring_col = hex_to_colorref(ring_hex);
+    let cx = x + (sz * 46) / 100;
+    let cy = y + (sz * 55) / 100;
+    let r = ((sz * 34) / 100).max(4);
+    unsafe {
+        let pen = CreatePen(PS_SOLID as i32, 2, ring_col);
+        let op = SelectObject(hdc, pen as _);
+        // 270-degree open arc leaving top-right quadrant open for the floating tile
+        Arc(
+            hdc,
+            cx - r,
+            cy - r,
+            cx + r,
+            cy + r,
+            cx,
+            cy - r,
+            cx + r,
+            cy,
+        );
+        SelectObject(hdc, op);
+        DeleteObject(pen as _);
+    }
+    let tx = x + (sz * 56) / 100;
+    let ty = y + (sz * 10) / 100;
+    let tw = ((sz * 34) / 100).max(4);
+    let trc = RECT {
+        left: tx,
+        top: ty,
+        right: tx + tw,
+        bottom: ty + tw,
+    };
+    fill_round_rect_shell(hdc, &trc, 2, tile_hex, Some(tile_hex));
+}
+
+/// Draws the exact 6 minimal 1.75px-stroke monochrome vector icons from Obuntu `Dock.qml`.
+fn draw_dock_vector_glyph(hdc: HDC, cx: i32, cy: i32, glyph: &str, stroke_hex: &str, bg_hex: &str) {
+    let col = hex_to_colorref(stroke_hex);
+    match glyph {
+        "terminal" => {
+            // `>_` prompt matching `M4 17l6-5-6-5 M12 17h8`
+            stroke_line(hdc, cx - 6, cy - 4, cx - 1, cy, col, 2);
+            stroke_line(hdc, cx - 1, cy, cx - 6, cy + 4, col, 2);
+            stroke_line(hdc, cx + 1, cy + 4, cx + 7, cy + 4, col, 2);
+        }
+        "browser" => {
+            // Globe outline + equator + meridian matching `Dock.qml`
+            unsafe {
+                let pen = CreatePen(PS_SOLID as i32, 1, col);
+                let br = CreateSolidBrush(hex_to_colorref(bg_hex));
+                let op = SelectObject(hdc, pen as _);
+                let ob = SelectObject(hdc, br as _);
+                Ellipse(hdc, cx - 7, cy - 7, cx + 8, cy + 8);
+                Ellipse(hdc, cx - 3, cy - 7, cx + 4, cy + 8);
+                SelectObject(hdc, ob);
+                SelectObject(hdc, op);
+                DeleteObject(br as _);
+                DeleteObject(pen as _);
+            }
+            stroke_line(hdc, cx - 7, cy, cx + 7, cy, col, 1);
+        }
+        "files" => {
+            // Clean folder outline matching `M3 7a2 2...`
+            let body = RECT {
+                left: cx - 7,
+                top: cy - 3,
+                right: cx + 7,
+                bottom: cy + 6,
+            };
+            fill_round_rect_shell(hdc, &body, 3, bg_hex, Some(stroke_hex));
+            let tab = RECT {
+                left: cx - 7,
+                top: cy - 6,
+                right: cx - 1,
+                bottom: cy - 2,
+            };
+            fill_round_rect_shell(hdc, &tab, 2, stroke_hex, Some(stroke_hex));
+        }
+        "monitor" => {
+            // Clean pulse waveform matching `M3 12h4l3-7 4 14 3-7h4`
+            stroke_line(hdc, cx - 8, cy, cx - 4, cy, col, 2);
+            stroke_line(hdc, cx - 4, cy, cx - 2, cy - 6, col, 2);
+            stroke_line(hdc, cx - 2, cy - 6, cx + 2, cy + 6, col, 2);
+            stroke_line(hdc, cx + 2, cy + 6, cx + 4, cy, col, 2);
+            stroke_line(hdc, cx + 4, cy, cx + 8, cy, col, 2);
+        }
+        "ai" => {
+            // 4-point sparkle star matching `M12 3l2.2 6.8L21 12...`
+            stroke_line(hdc, cx, cy - 7, cx + 2, cy - 2, col, 2);
+            stroke_line(hdc, cx + 2, cy - 2, cx + 7, cy, col, 2);
+            stroke_line(hdc, cx + 7, cy, cx + 2, cy + 2, col, 2);
+            stroke_line(hdc, cx + 2, cy + 2, cx, cy + 7, col, 2);
+            stroke_line(hdc, cx, cy + 7, cx - 2, cy + 2, col, 2);
+            stroke_line(hdc, cx - 2, cy + 2, cx - 7, cy, col, 2);
+            stroke_line(hdc, cx - 7, cy, cx - 2, cy - 2, col, 2);
+            stroke_line(hdc, cx - 2, cy - 2, cx, cy - 7, col, 2);
+        }
+        "settings" => {
+            // Two slider tracks + knobs matching `Dock.qml`
+            stroke_line(hdc, cx - 7, cy - 3, cx + 7, cy - 3, col, 1);
+            stroke_line(hdc, cx - 7, cy + 3, cx + 7, cy + 3, col, 1);
+            let k1 = RECT { left: cx + 1, top: cy - 5, right: cx + 5, bottom: cy - 1 };
+            let k2 = RECT { left: cx - 5, top: cy + 1, right: cx - 1, bottom: cy + 5 };
+            fill_round_rect_shell(hdc, &k1, 4, bg_hex, Some(stroke_hex));
+            fill_round_rect_shell(hdc, &k2, 4, bg_hex, Some(stroke_hex));
+        }
+        _ => {
+            let dot = RECT { left: cx - 3, top: cy - 3, right: cx + 4, bottom: cy + 4 };
+            fill_round_rect_shell(hdc, &dot, 4, stroke_hex, Some(stroke_hex));
+        }
+    }
+}
+
+/// Clean vector speaker glyph for TopBar (scroll wheel adjusts volume, click toggles mute).
+fn draw_volume_icon(hdc: HDC, x: i32, cy: i32, col_hex: &str) {
+    let col = hex_to_colorref(col_hex);
+    let body = RECT { left: x, top: cy - 2, right: x + 4, bottom: cy + 3 };
+    fill_round_rect_shell(hdc, &body, 1, col_hex, Some(col_hex));
+    stroke_line(hdc, x + 3, cy - 2, x + 7, cy - 5, col, 1);
+    stroke_line(hdc, x + 7, cy - 5, x + 7, cy + 5, col, 1);
+    stroke_line(hdc, x + 7, cy + 5, x + 3, cy + 2, col, 1);
+    stroke_line(hdc, x + 10, cy - 3, x + 11, cy, col, 1);
+    stroke_line(hdc, x + 11, cy, x + 10, cy + 3, col, 1);
+}
+
+/// Clean vector power icon (open ring + top stem) matching `TopBar.qml`.
+fn draw_power_icon(hdc: HDC, cx: i32, cy: i32, col_hex: &str) {
+    let col = hex_to_colorref(col_hex);
+    unsafe {
+        let pen = CreatePen(PS_SOLID as i32, 1, col);
+        let op = SelectObject(hdc, pen as _);
+        Arc(hdc, cx - 5, cy - 5, cx + 6, cy + 6, cx - 2, cy - 5, cx + 3, cy - 5);
+        SelectObject(hdc, op);
+        DeleteObject(pen as _);
+    }
+    stroke_line(hdc, cx, cy - 6, cx, cy, col, 2);
+}
+
+
 
 fn read_clipboard_text() -> String {
     unsafe {
@@ -302,16 +534,7 @@ fn sample_cpu_times() -> (u64, u64) {
     (0, 0)
 }
 
-fn query_battery_label() -> Option<String> {
-    let mut sps: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
-    if unsafe { GetSystemPowerStatus(&mut sps) } != 0 {
-        if sps.BatteryLifePercent <= 100 && (sps.BatteryFlag & 128) == 0 {
-            let chg = if sps.ACLineStatus == 1 { "+" } else { "" };
-            return Some(format!("BAT {}%{}", sps.BatteryLifePercent, chg));
-        }
-    }
-    None
-}
+
 
 fn copy_text_to_clipboard(text: &str) {
     let wide = to_wide(text);
@@ -363,7 +586,6 @@ fn make_font(height: i32, bold: bool) -> windows_sys::Win32::Graphics::Gdi::HFON
 #[derive(Clone)]
 struct PluginChip {
     id: String,
-    slot: String,
     text: String,
     color_token: Option<String>,
     on_click: Option<String>,
@@ -378,8 +600,7 @@ fn spawn_plugin_worker() {
         let mut last_run: HashMap<String, Instant> = HashMap::new();
         let mut cached: HashMap<String, PluginChip> = HashMap::new();
         loop {
-            let dir = default_plugins_dir();
-            let discovered = discover_plugins(&dir);
+            let discovered = discover_all_plugins();
             let mut active_ids = Vec::new();
             for p in discovered {
                 if !p.enabled {
@@ -427,7 +648,6 @@ fn spawn_plugin_worker() {
                             id.clone(),
                             PluginChip {
                                 id,
-                                slot: p.manifest.slot.clone(),
                                 text: out.text.chars().take(28).collect(),
                                 color_token: out.color,
                                 on_click: click,
@@ -454,27 +674,30 @@ fn spawn_plugin_worker() {
 
 struct BarState {
     theme: Theme,
+    bar_cfg: BarConfig,
+    mono_font: String,
     wm_state: Option<WmStateSnapshot>,
     cpu_pct: u32,
     prev_idle: u64,
     prev_total: u64,
-    battery_label: Option<String>,
+    battery_info: Option<(u8, bool)>,
     used_ram_mb: u64,
     total_ram_mb: u64,
     ram_pct: u32,
     clock: String,
     ai_control: AiControlState,
+    hover_x: i32,
+    hover_y: i32,
     ws_hitboxes: Vec<(u8, RECT)>,
     plugin_hitboxes: Vec<(RECT, PathBuf, String)>,
-    layout_box: RECT,
     menu_box: RECT,
+    close_win_box: RECT,
+    pilot_box: RECT,
     ai_box: RECT,
     perf_box: RECT,
-    clip_box: RECT,
-    shot_box: RECT,
     vol_box: RECT,
-    vol_down_box: RECT,
-    vol_up_box: RECT,
+    bat_box: RECT,
+    power_box: RECT,
 }
 
 static BAR_STATE: OnceLock<Mutex<BarState>> = OnceLock::new();
@@ -482,14 +705,16 @@ static BAR_STATE: OnceLock<Mutex<BarState>> = OnceLock::new();
 fn refresh_bar_state() {
     let cur_dir = default_state_root().join("current");
     let theme = load_active_theme(Some(&cur_dir));
+    let bar_cfg = BarConfig::load();
+    let appear = AppearanceConfig::load();
     let wm_state = match send_wm_ipc(&WmCommand::GetState) {
         Some(WmResponse::Ok { state }) => state,
         _ => None,
     };
     let (used, total, pct) = query_memory_mb();
     let (idle, tot) = sample_cpu_times();
-    let bat = query_battery_label();
-    let clock = format_clock();
+    let bat = query_battery_info();
+    let clock = format_clock_with_cfg(&bar_cfg);
     let ai_control = load_control_state(&default_ai_dir());
     if let Some(lock) = BAR_STATE.get() {
         if let Ok(mut st) = lock.lock() {
@@ -501,8 +726,14 @@ fn refresh_bar_state() {
             }
             st.prev_idle = idle;
             st.prev_total = tot;
-            st.battery_label = bat;
+            st.battery_info = bat;
             st.theme = theme;
+            st.bar_cfg = bar_cfg;
+            st.mono_font = if appear.mono_font.is_empty() {
+                "Consolas".into()
+            } else {
+                appear.mono_font
+            };
             st.wm_state = wm_state;
             st.used_ram_mb = used;
             st.total_ram_mb = total;
@@ -545,6 +776,81 @@ fn point_in_rect(x: i32, y: i32, rc: &RECT) -> bool {
     x >= rc.left && x <= rc.right && y >= rc.top && y <= rc.bottom
 }
 
+fn show_bar_settings_menu(hwnd: HWND, cx: i32, cy: i32) {
+    let mut pt = POINT { x: cx, y: cy };
+    unsafe {
+        ClientToScreen(hwnd, &mut pt);
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return;
+        }
+        let add = |id: usize, txt: &str| {
+            let w = to_wide(txt);
+            AppendMenuW(menu, MF_STRING, id, w.as_ptr());
+        };
+        add(1, "Toggle 12h / 24h Clock");
+        add(2, "Toggle Seconds in Clock");
+        add(3, "Cycle Date Format (Long / Short / Off)");
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        add(4, "Edit ~/.config/obuntu/bar.json");
+        add(5, "Edit ~/.config/hypr/user.conf");
+        add(6, "Reload Config & Theme");
+        let pick = TrackPopupMenu(
+            menu,
+            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD,
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            std::ptr::null(),
+        ) as usize;
+        DestroyMenu(menu);
+        match pick {
+            1..=3 => {
+                let mut cfg = BarConfig::load();
+                match pick {
+                    1 => cfg.clock = if cfg.clock == "12h" { "24h".into() } else { "12h".into() },
+                    2 => cfg.seconds = !cfg.seconds,
+                    3 => {
+                        cfg.date = match cfg.date.as_str() {
+                            "long" => "short".into(),
+                            "short" => "off".into(),
+                            _ => "long".into(),
+                        };
+                    }
+                    _ => {}
+                }
+                let dir = obuntu_config_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                if let Ok(j) = serde_json::to_string_pretty(&cfg) {
+                    let _ = std::fs::write(dir.join("bar.json"), j);
+                }
+                refresh_bar_state();
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+            }
+            4 => {
+                let p = obuntu_config_dir().join("bar.json");
+                let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                    .args(["--notes", &p.display().to_string()])
+                    .spawn();
+            }
+            5 => {
+                let p = obuntu_win_core::obuntu_config::hypr_config_dir().join("user.conf");
+                let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                    .args(["--notes", &p.display().to_string()])
+                    .spawn();
+            }
+            6 => {
+                let tid = load_active_theme(Some(&default_state_root().join("current"))).id;
+                let _ = send_wm_ipc(&WmCommand::ReloadTheme { theme_id: tid });
+                refresh_bar_state();
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+            }
+            _ => {}
+        }
+    }
+}
+
 unsafe extern "system" fn topbar_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -554,18 +860,55 @@ unsafe extern "system" fn topbar_wnd_proc(
     match msg {
         WM_CLOSE => 0, // Protected shell surface: cannot be closed via Alt+F4 / WM_CLOSE
         WM_SYSCOMMAND if (wparam as u32 & 0xFFF0) == SC_CLOSE => 0,
+        WM_ERASEBKGND => 1,
+        WM_MOUSEMOVE => {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            if let Some(lock) = BAR_STATE.get() {
+                if let Ok(mut st) = lock.lock() {
+                    st.hover_x = x;
+                    st.hover_y = y;
+                }
+            }
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+            0
+        }
+        WM_MOUSEWHEEL => {
+            // Scroll wheel over volume icon adjusts volume +-5% (exact TopBar.qml UX)
+            let delta = ((wparam >> 16) as u16) as i16;
+            if delta > 0 {
+                send_volume_key(VK_VOLUME_UP);
+            } else if delta < 0 {
+                send_volume_key(VK_VOLUME_DOWN);
+            }
+            0
+        }
+        WM_RBUTTONDOWN => {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            show_bar_settings_menu(hwnd, x, y);
+            0
+        }
         WM_TIMER => {
             refresh_bar_state();
-            // Reinforce TOPMOST so fullscreen/Electron apps never bury our Top Bar
-            SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
+            let visible = BAR_STATE
+                .get()
+                .and_then(|l| l.lock().ok())
+                .map(|s| s.bar_cfg.visible)
+                .unwrap_or(true);
+            if visible {
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            } else {
+                ShowWindow(hwnd, SW_HIDE);
+            }
             InvalidateRect(hwnd, std::ptr::null(), 0);
             0
         }
@@ -574,28 +917,22 @@ unsafe extern "system" fn topbar_wnd_proc(
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut action = None;
             let mut plugin_click: Option<(PathBuf, String)> = None;
-            let mut ai_active = false;
             if let Some(lock) = BAR_STATE.get() {
                 if let Ok(st) = lock.lock() {
-                    ai_active = st.ai_control.owner.is_some() && !st.ai_control.aborted;
                     if point_in_rect(x, y, &st.menu_box) {
                         action = Some(0u8);
-                    } else if point_in_rect(x, y, &st.layout_box) {
-                        action = Some(99u8);
+                    } else if point_in_rect(x, y, &st.close_win_box) {
+                        action = Some(91u8);
+                    } else if point_in_rect(x, y, &st.pilot_box) {
+                        action = Some(92u8);
+                    } else if point_in_rect(x, y, &st.ai_box) {
+                        action = Some(93u8);
                     } else if point_in_rect(x, y, &st.perf_box) {
-                        action = Some(98u8);
-                    } else if point_in_rect(x, y, &st.clip_box) {
-                        action = Some(97u8);
-                    } else if point_in_rect(x, y, &st.shot_box) {
-                        action = Some(96u8);
+                        action = Some(94u8);
                     } else if point_in_rect(x, y, &st.vol_box) {
                         action = Some(95u8);
-                    } else if point_in_rect(x, y, &st.vol_down_box) {
-                        action = Some(94u8);
-                    } else if point_in_rect(x, y, &st.vol_up_box) {
-                        action = Some(93u8);
-                    } else if point_in_rect(x, y, &st.ai_box) {
-                        action = Some(92u8);
+                    } else if point_in_rect(x, y, &st.bat_box) || point_in_rect(x, y, &st.power_box) {
+                        action = Some(96u8);
                     } else {
                         for (rc, dir, cmd) in &st.plugin_hitboxes {
                             if point_in_rect(x, y, rc) {
@@ -628,41 +965,43 @@ unsafe extern "system" fn topbar_wnd_proc(
                         .arg("--palette")
                         .spawn();
                 }
-                Some(92) => {
-                    if ai_active {
-                        // Instant one-click human Stop pill when an AI agent holds control!
-                        let _ = Command::new(sibling_exe("obuntu-win.exe"))
-                            .args(["ai", "stop"])
-                            .creation_flags(CREATE_NO_WINDOW)
-                            .spawn();
-                    } else {
-                        let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
-                            .arg("--ai")
-                            .spawn();
+                Some(91) => {
+                    // × close focused window (matches TopBar.qml killactive)
+                    if let Some(hwnd_id) = BAR_STATE
+                        .get()
+                        .and_then(|l| l.lock().ok())
+                        .and_then(|s| s.wm_state.as_ref().and_then(|w| w.windows.iter().find(|i| i.focused).map(|i| i.hwnd)))
+                    {
+                        windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                            hwnd_id as usize as HWND,
+                            WM_CLOSE,
+                            0,
+                            0,
+                        );
                     }
                 }
-                Some(93) => send_volume_key(VK_VOLUME_UP),
-                Some(94) => send_volume_key(VK_VOLUME_DOWN),
-                Some(95) => toggle_system_mute(),
-                Some(96) => {
+                Some(92) => {
+                    // Instant one-click human STOP PILOT pill
                     let _ = Command::new(sibling_exe("obuntu-win.exe"))
-                        .arg("capture")
+                        .args(["ai", "stop"])
+                        .creation_flags(CREATE_NO_WINDOW)
                         .spawn();
                 }
-                Some(97) => {
+                Some(93) => {
                     let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
-                        .arg("--clipboard")
+                        .arg("--ai")
                         .spawn();
                 }
-                Some(98) => {
+                Some(94) => {
                     let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
                         .arg("--perf")
                         .spawn();
                 }
-                Some(99) => {
-                    let _ = send_wm_ipc(&WmCommand::CycleLayout);
-                    refresh_bar_state();
-                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                Some(95) => toggle_system_mute(),
+                Some(96) => {
+                    let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                        .arg("--power")
+                        .spawn();
                 }
                 Some(ws) => {
                     let _ = send_wm_ipc(&WmCommand::FocusWorkspace { workspace: ws });
@@ -675,7 +1014,7 @@ unsafe extern "system" fn topbar_wnd_proc(
         }
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
-            let hdc = BeginPaint(hwnd, &mut ps);
+            let real_hdc = BeginPaint(hwnd, &mut ps);
             let mut client = RECT {
                 left: 0,
                 top: 0,
@@ -683,291 +1022,261 @@ unsafe extern "system" fn topbar_wnd_proc(
                 bottom: DEFAULT_TOP_BAR_HEIGHT,
             };
             GetClientRect(hwnd, &mut client);
+            let w = (client.right - client.left).max(1);
+            let h = (client.bottom - client.top).max(1);
+
+            let hdc = CreateCompatibleDC(real_hdc);
+            let bmp = CreateCompatibleBitmap(real_hdc, w, h);
+            let old_bmp = SelectObject(hdc, bmp as _);
 
             if let Some(lock) = BAR_STATE.get() {
                 if let Ok(mut st) = lock.lock() {
                     let c = st.theme.colors.clone();
                     let bg_brush = CreateSolidBrush(hex_to_colorref(&c.bg));
-                    let surf_brush = CreateSolidBrush(hex_to_colorref(&c.surface));
                     let accent_brush = CreateSolidBrush(hex_to_colorref(&c.accent));
                     let border_brush = CreateSolidBrush(hex_to_colorref(&c.border));
 
+                    // Flush razor-thin 24px obsidian background + 1px bottom hairline (ZERO pill boxes!)
                     FillRect(hdc, &client, bg_brush);
-                    // 1px bottom border
-                    let bottom_line = RECT {
-                        left: 0,
-                        top: client.bottom - 1,
-                        right: client.right,
-                        bottom: client.bottom,
-                    };
+                    let bottom_line = RECT { left: 0, top: h - 1, right: w, bottom: h };
                     FillRect(hdc, &bottom_line, border_brush);
 
                     SetBkMode(hdc, TRANSPARENT as i32);
-                    let font_sm = make_font(12, false);
-                    let font_bold = make_font(11, true);
+                    let font_mono = make_font_face(11, false, &st.mono_font);
+                    let font_mono_b = make_font_face(11, true, &st.mono_font);
 
-                    // Left: OBUNTU button (opens command palette)
-                    SelectObject(hdc, font_bold as _);
-                    let menu_rc = RECT {
-                        left: 8,
-                        top: 3,
-                        right: 70,
-                        bottom: client.bottom - 3,
-                    };
-                    st.menu_box = menu_rc;
-                    FillRect(hdc, &menu_rc, surf_brush);
-                    SetTextColor(hdc, hex_to_colorref(&c.accent2));
-                    let brand_w = to_wide("OBUNTU");
-                    let mut menu_draw = menu_rc;
-                    DrawTextW(
-                        hdc,
-                        brand_w.as_ptr(),
-                        -1,
-                        &mut menu_draw,
-                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                    );
+                    // ---- LEFT: Obuntu vector logo mark + Workspaces 1..5 + × Focused Title + Silent PILOT ----
+                    let logo_rc = RECT { left: 10, top: 4, right: 25, bottom: 19 };
+                    st.menu_box = RECT { left: 6, top: 0, right: 30, bottom: h };
+                    let logo_hov = point_in_rect(st.hover_x, st.hover_y, &st.menu_box);
+                    let mark_col = if logo_hov { &c.cyan } else { &c.accent };
+                    draw_obuntu_logo_mark(hdc, logo_rc.left, logo_rc.top, 15, mark_col, mark_col);
 
-                    // Workspace pills 1..9
+                    // Workspaces (exact TopBar.qml: 1..5 + active, 18px wide, NO boxes, 2px bottom accent underline!)
                     st.ws_hitboxes.clear();
-                    let active_ws = st.wm_state.as_ref().map_or(1, |w| w.active_workspace);
-                    let mut x = 78;
+                    let active_ws = st.wm_state.as_ref().map_or(1, |wm| wm.active_workspace);
+                    let mut x = 38;
                     for ws in 1..=WORKSPACE_COUNT {
+                        let is_focused = ws == active_ws;
                         let count = st
                             .wm_state
                             .as_ref()
-                            .and_then(|w| w.workspaces.iter().find(|i| i.id == ws))
+                            .and_then(|wm| wm.workspaces.iter().find(|i| i.id == ws))
                             .map_or(0, |i| i.window_count);
-                        if ws != active_ws && count == 0 && ws > 4 {
+                        if ws > 5 && !is_focused && count == 0 {
                             continue;
                         }
-                        let pill = RECT {
-                            left: x,
-                            top: 3,
-                            right: x + 22,
-                            bottom: client.bottom - 3,
-                        };
-                        if ws == active_ws {
-                            FillRect(hdc, &pill, accent_brush);
-                            SetTextColor(hdc, hex_to_colorref(on_color(&c.accent)));
-                        } else if count > 0 {
-                            FillRect(hdc, &pill, surf_brush);
-                            SetTextColor(hdc, hex_to_colorref(&c.fg));
-                        } else {
-                            SetTextColor(hdc, hex_to_colorref(&c.muted));
-                        }
-                        let label = to_wide(&ws.to_string());
-                        let mut pdraw = pill;
-                        DrawTextW(
+                        let slot = RECT { left: x, top: 0, right: x + 18, bottom: h - 1 };
+                        SelectObject(hdc, if is_focused { font_mono_b } else { font_mono } as _);
+                        SetTextColor(
                             hdc,
-                            label.as_ptr(),
-                            -1,
-                            &mut pdraw,
-                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                            hex_to_colorref(if is_focused { &c.fg } else { &c.muted }),
                         );
-                        st.ws_hitboxes.push((ws, pill));
-                        x += 26;
+                        let lbl = to_wide(&ws.to_string());
+                        let mut d = slot;
+                        DrawTextW(hdc, lbl.as_ptr(), -1, &mut d, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                        if is_focused {
+                            let ul = RECT { left: x + 3, top: h - 3, right: x + 15, bottom: h - 1 };
+                            FillRect(hdc, &ul, accent_brush);
+                        }
+                        st.ws_hitboxes.push((ws, slot));
+                        x += 20;
                     }
 
-                    // Layout badge
-                    let layout_label = st
+                    // Active window `×` close + elided muted title (exact TopBar.qml)
+                    x += 10;
+                    let focused_title = st
                         .wm_state
                         .as_ref()
-                        .map_or("Dwindle", |w| w.layout.label());
-                    let layout_rc = RECT {
-                        left: x + 4,
-                        top: 3,
-                        right: x + 64,
-                        bottom: client.bottom - 3,
-                    };
-                    st.layout_box = layout_rc;
-                    FillRect(hdc, &layout_rc, surf_brush);
-                    SetTextColor(hdc, hex_to_colorref(&c.cyan));
-                    let lw = to_wide(layout_label);
-                    let mut ldraw = layout_rc;
-                    DrawTextW(
-                        hdc,
-                        lw.as_ptr(),
-                        -1,
-                        &mut ldraw,
-                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                    );
+                        .map(|wm| wm.focused_title.clone())
+                        .unwrap_or_default();
+                    if !focused_title.is_empty() && focused_title != "Desktop" {
+                        let x_rc = RECT { left: x, top: 0, right: x + 18, bottom: h - 1 };
+                        st.close_win_box = x_rc;
+                        let x_hov = point_in_rect(st.hover_x, st.hover_y, &x_rc);
+                        SelectObject(hdc, font_mono_b as _);
+                        SetTextColor(hdc, hex_to_colorref(if x_hov { &c.red } else { &c.muted }));
+                        let xw = to_wide("×");
+                        let mut xd = x_rc;
+                        DrawTextW(hdc, xw.as_ptr(), -1, &mut xd, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                        x += 20;
 
-                    // Center: focused window title
-                    SelectObject(hdc, font_sm as _);
-                    SetTextColor(hdc, hex_to_colorref(&c.muted));
-                    let title = st
-                        .wm_state
-                        .as_ref()
-                        .map_or("Desktop", |w| w.focused_title.as_str());
-                    let center_rc = RECT {
-                        left: client.right / 4,
-                        top: 0,
-                        right: (client.right * 3) / 4,
-                        bottom: client.bottom - 1,
-                    };
-                    let title_w = to_wide(title);
-                    let mut cdraw = center_rc;
-                    DrawTextW(
-                        hdc,
-                        title_w.as_ptr(),
-                        -1,
-                        &mut cdraw,
-                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                    );
-
-                    // Right: Quick chips [Shot] [Clip] [Perf] [Vol] + CPU/RAM/Battery + Clock
-                    let mut rx = client.right - 8;
-                    let clock_w = 104;
-                    let clock_rc = RECT {
-                        left: rx - clock_w,
-                        top: 0,
-                        right: rx,
-                        bottom: client.bottom - 1,
-                    };
-                    SetTextColor(hdc, hex_to_colorref(&c.fg));
-                    let cw = to_wide(&st.clock);
-                    let mut c_draw = clock_rc;
-                    DrawTextW(hdc, cw.as_ptr(), -1, &mut c_draw, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-                    rx -= clock_w + 6;
-
-                    if let Some(bat) = &st.battery_label {
-                        let bw = 64;
-                        let brc = RECT { left: rx - bw, top: 3, right: rx, bottom: client.bottom - 3 };
-                        FillRect(hdc, &brc, surf_brush);
-                        SetTextColor(hdc, hex_to_colorref(&c.green));
-                        let b_w = to_wide(bat);
-                        let mut b_d = brc;
-                        DrawTextW(hdc, b_w.as_ptr(), -1, &mut b_d, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-                        rx -= bw + 4;
+                        let max_title_r = (w / 2 - 110).min(x + 320).max(x);
+                        if max_title_r > x + 20 {
+                            SelectObject(hdc, font_mono as _);
+                            SetTextColor(hdc, hex_to_colorref(&c.muted));
+                            let mut trc = RECT { left: x, top: 0, right: max_title_r, bottom: h - 1 };
+                            let tw = to_wide(&focused_title);
+                            DrawTextW(
+                                hdc,
+                                tw.as_ptr(),
+                                -1,
+                                &mut trc,
+                                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                            );
+                            x = max_title_r + 10;
+                        }
+                    } else {
+                        st.close_win_box = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                     }
 
-                    // Clickable CPU + RAM chip -> opens native Perf Overlay
-                    let perf_label = format!("CPU {}% · RAM {}M", st.cpu_pct, st.used_ram_mb);
-                    let perf_w = 136;
-                    let perf_rc = RECT { left: rx - perf_w, top: 3, right: rx, bottom: client.bottom - 3 };
-                    st.perf_box = perf_rc;
-                    FillRect(hdc, &perf_rc, surf_brush);
-                    SetTextColor(hdc, hex_to_colorref(&c.fg));
-                    let pf_w = to_wide(&perf_label);
-                    let mut pf_d = perf_rc;
-                    DrawTextW(hdc, pf_w.as_ptr(), -1, &mut pf_d, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-                    rx -= perf_w + 4;
-
-                    // Clickable [-] [Vol] [+] audio controls (replaces ShellExperienceHost volume flyout)
-                    let vu_rc = RECT { left: rx - 18, top: 3, right: rx, bottom: client.bottom - 3 };
-                    st.vol_up_box = vu_rc;
-                    FillRect(hdc, &vu_rc, surf_brush);
-                    SetTextColor(hdc, hex_to_colorref(&c.muted));
-                    let vuw = to_wide("+");
-                    let mut vud = vu_rc;
-                    DrawTextW(hdc, vuw.as_ptr(), -1, &mut vud, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-                    rx -= 20;
-
-                    let vol_rc = RECT { left: rx - 30, top: 3, right: rx, bottom: client.bottom - 3 };
-                    st.vol_box = vol_rc;
-                    FillRect(hdc, &vol_rc, surf_brush);
-                    SetTextColor(hdc, hex_to_colorref(&c.muted));
-                    let vw = to_wide("Vol");
-                    let mut vd = vol_rc;
-                    DrawTextW(hdc, vw.as_ptr(), -1, &mut vd, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-                    rx -= 32;
-
-                    let vd_rc = RECT { left: rx - 18, top: 3, right: rx, bottom: client.bottom - 3 };
-                    st.vol_down_box = vd_rc;
-                    FillRect(hdc, &vd_rc, surf_brush);
-                    SetTextColor(hdc, hex_to_colorref(&c.muted));
-                    let vdw = to_wide("-");
-                    let mut vdd = vd_rc;
-                    DrawTextW(hdc, vdw.as_ptr(), -1, &mut vdd, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-                    rx -= 22;
-
-                    // Clickable [Clip] privacy clipboard redactor
-                    let clip_rc = RECT { left: rx - 38, top: 3, right: rx, bottom: client.bottom - 3 };
-                    st.clip_box = clip_rc;
-                    FillRect(hdc, &clip_rc, surf_brush);
-                    SetTextColor(hdc, hex_to_colorref(&c.muted));
-                    let clw = to_wide("Clip");
-                    let mut cld = clip_rc;
-                    DrawTextW(hdc, clw.as_ptr(), -1, &mut cld, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-                    rx -= 42;
-
-                    // Clickable [Shot] RAM-only screenshot
-                    let shot_rc = RECT { left: rx - 40, top: 3, right: rx, bottom: client.bottom - 3 };
-                    st.shot_box = shot_rc;
-                    FillRect(hdc, &shot_rc, surf_brush);
-                    SetTextColor(hdc, hex_to_colorref(&c.muted));
-                    let shw = to_wide("Shot");
-                    let mut shd = shot_rc;
-                    DrawTextW(hdc, shw.as_ptr(), -1, &mut shd, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-                    rx -= 44;
-
-                    // Clickable [AI] or active [AI: <owner> | STOP] HUD pill
+                    // Silent-until-active Computer Pilot indicator (`● PILOT` / `× STOP PILOT`)
                     let ai_active = st.ai_control.owner.is_some() && !st.ai_control.aborted;
-                    let ai_label = if ai_active {
-                        let own = st.ai_control.owner.as_deref().unwrap_or("agent");
-                        format!("AI: {} | STOP", own.chars().take(12).collect::<String>())
-                    } else {
-                        "AI".into()
-                    };
-                    let ai_w = if ai_active { 128 } else { 28 };
-                    let ai_rc = RECT { left: rx - ai_w, top: 3, right: rx, bottom: client.bottom - 3 };
-                    st.ai_box = ai_rc;
                     if ai_active {
-                        FillRect(hdc, &ai_rc, accent_brush);
-                        SetTextColor(hdc, hex_to_colorref(on_color(&c.accent)));
+                        let prc = RECT { left: x, top: 0, right: x + 98, bottom: h - 1 };
+                        st.pilot_box = prc;
+                        let phov = point_in_rect(st.hover_x, st.hover_y, &prc);
+                        SelectObject(hdc, font_mono_b as _);
+                        SetTextColor(hdc, hex_to_colorref(if phov { &c.red } else { &c.cyan }));
+                        let ptxt = if phov { "× STOP PILOT" } else { "● PILOT" };
+                        let pw = to_wide(ptxt);
+                        let mut pd = prc;
+                        DrawTextW(hdc, pw.as_ptr(), -1, &mut pd, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                     } else {
-                        FillRect(hdc, &ai_rc, surf_brush);
-                        SetTextColor(hdc, hex_to_colorref(&c.cyan));
+                        st.pilot_box = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                     }
-                    let aiw = to_wide(&ai_label);
-                    let mut aid = ai_rc;
-                    DrawTextW(hdc, aiw.as_ptr(), -1, &mut aid, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-                    rx -= ai_w + 6;
 
-                    // Portable Top Bar Plugins (auto-loaded from %LOCALAPPDATA%\Obuntu\plugins\)
+                    // ---- CENTER: True screen-centered crisp bold mono clock (exact TopBar.qml) ----
+                    SelectObject(hdc, font_mono_b as _);
+                    SetTextColor(hdc, hex_to_colorref(&c.fg));
+                    let clk_w = 180;
+                    let mut clk_rc = RECT {
+                        left: (w - clk_w) / 2,
+                        top: 0,
+                        right: (w + clk_w) / 2,
+                        bottom: h - 1,
+                    };
+                    let cw = to_wide(&st.clock);
+                    DrawTextW(hdc, cw.as_ptr(), -1, &mut clk_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+                    // ---- RIGHT: Flush monochrome icons & silent-until-needed indicators (ZERO pill boxes!) ----
+                    let mut rx = w - 10;
+
+                    // 1. Power glyph (rightmost, matching TopBar.qml)
+                    let pwr_rc = RECT { left: rx - 16, top: 0, right: rx, bottom: h - 1 };
+                    st.power_box = pwr_rc;
+                    let pwr_hov = point_in_rect(st.hover_x, st.hover_y, &pwr_rc);
+                    draw_power_icon(hdc, rx - 8, h / 2, if pwr_hov { &c.red } else { &c.muted });
+                    rx -= 26;
+
+                    // 2. Horizontal vector battery shell + proportional fill + % (laptops only, exact TopBar.qml)
+                    if let Some((pct, charging)) = st.battery_info {
+                        let show_pct = st.bar_cfg.battery_pct;
+                        let pct_w = if show_pct { 34 } else { 0 };
+                        let total_bw = 22 + pct_w;
+                        let brc = RECT { left: rx - total_bw, top: 0, right: rx, bottom: h - 1 };
+                        st.bat_box = brc;
+                        let col_hex = if pct <= 15 && !charging {
+                            &c.red
+                        } else if pct <= 25 && !charging {
+                            &c.yellow
+                        } else if charging {
+                            &c.green
+                        } else {
+                            &c.fg
+                        };
+                        let shell_l = brc.left;
+                        let shell_t = (h - 10) / 2;
+                        let shell_rc = RECT { left: shell_l, top: shell_t, right: shell_l + 18, bottom: shell_t + 10 };
+                        fill_round_rect_shell(hdc, &shell_rc, 2, &c.bg, Some(col_hex));
+                        let nub_rc = RECT { left: shell_l + 18, top: shell_t + 3, right: shell_l + 20, bottom: shell_t + 7 };
+                        fill_round_rect_shell(hdc, &nub_rc, 1, col_hex, Some(col_hex));
+                        let fill_w = ((14 * pct as i32) / 100).clamp(if pct > 0 { 1 } else { 0 }, 14);
+                        if fill_w > 0 {
+                            let frc = RECT { left: shell_l + 2, top: shell_t + 2, right: shell_l + 2 + fill_w, bottom: shell_t + 8 };
+                            fill_round_rect_shell(hdc, &frc, 1, col_hex, Some(col_hex));
+                        }
+                        if show_pct {
+                            SelectObject(hdc, font_mono as _);
+                            SetTextColor(hdc, hex_to_colorref(col_hex));
+                            let mut prc = RECT { left: shell_l + 23, top: 0, right: rx, bottom: h - 1 };
+                            let bw = to_wide(&format!("{pct}%"));
+                            DrawTextW(hdc, bw.as_ptr(), -1, &mut prc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                        }
+                        rx -= total_bw + 12;
+                    } else {
+                        st.bat_box = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                    }
+
+                    // 3. Volume icon (click = mute, wheel = +-5%)
+                    let vol_rc = RECT { left: rx - 16, top: 0, right: rx, bottom: h - 1 };
+                    st.vol_box = vol_rc;
+                    let vhov = point_in_rect(st.hover_x, st.hover_y, &vol_rc);
+                    draw_volume_icon(hdc, rx - 14, h / 2, if vhov { &c.cyan } else { &c.fg });
+                    rx -= 26;
+
+                    // 4. Performance: single clean CPU% (or RAM% in red when >= 85%, exact TopBar.qml)
+                    let mem_tight = st.ram_pct >= 85;
+                    let cpu_tight = st.cpu_pct >= 90;
+                    let perf_txt = if mem_tight {
+                        format!("RAM {}%", st.ram_pct)
+                    } else {
+                        format!("CPU {}%", st.cpu_pct)
+                    };
+                    let perf_w = (perf_txt.len() as i32 * 7 + 4).max(46);
+                    let perf_rc = RECT { left: rx - perf_w, top: 0, right: rx, bottom: h - 1 };
+                    st.perf_box = perf_rc;
+                    SelectObject(hdc, font_mono as _);
+                    SetTextColor(
+                        hdc,
+                        hex_to_colorref(if mem_tight || cpu_tight { &c.red } else { &c.muted }),
+                    );
+                    let pfw = to_wide(&perf_txt);
+                    let mut pfd = perf_rc;
+                    DrawTextW(hdc, pfw.as_ptr(), -1, &mut pfd, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                    rx -= perf_w + 12;
+
+                    // 5. AI Sparkle `✦` (muted when idle, cyan when active — exact TopBar.qml)
+                    let ai_rc = RECT { left: rx - 16, top: 0, right: rx, bottom: h - 1 };
+                    st.ai_box = ai_rc;
+                    let aihov = point_in_rect(st.hover_x, st.hover_y, &ai_rc);
+                    SelectObject(hdc, if ai_active { font_mono_b } else { font_mono } as _);
+                    SetTextColor(
+                        hdc,
+                        hex_to_colorref(if ai_active || aihov { &c.cyan } else { &c.muted }),
+                    );
+                    let aiw = to_wide("✦");
+                    let mut aid = ai_rc;
+                    DrawTextW(hdc, aiw.as_ptr(), -1, &mut aid, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    rx -= 26;
+
+                    // 6. Portable Plugins (flush monochrome text, ZERO pill boxes!)
                     st.plugin_hitboxes.clear();
                     let chips: Vec<PluginChip> = PLUGIN_CHIPS
                         .get()
                         .and_then(|l| l.lock().ok())
                         .map(|g| g.clone())
                         .unwrap_or_default();
-                    let mut lx = layout_rc.right + 8;
                     for chip in chips {
-                        let cw = ((chip.text.len() as i32) * 7 + 16).clamp(36, 180);
-                        let chip_rc = if chip.slot == "left" {
-                            if lx + cw > client.right / 2 - 40 {
-                                continue;
-                            }
-                            let r = RECT { left: lx, top: 3, right: lx + cw, bottom: client.bottom - 3 };
-                            lx += cw + 4;
-                            r
-                        } else {
-                            if rx - cw < client.right / 2 + 40 {
-                                continue;
-                            }
-                            let r = RECT { left: rx - cw, top: 3, right: rx, bottom: client.bottom - 3 };
-                            rx -= cw + 4;
-                            r
-                        };
-                        FillRect(hdc, &chip_rc, surf_brush);
+                        let cw = ((chip.text.len() as i32) * 7 + 6).clamp(24, 160);
+                        if rx - cw < (w / 2) + 100 {
+                            continue;
+                        }
+                        let chip_rc = RECT { left: rx - cw, top: 0, right: rx, bottom: h - 1 };
                         let hex = resolve_plugin_color(chip.color_token.as_deref(), &c);
+                        SelectObject(hdc, font_mono as _);
                         SetTextColor(hdc, hex_to_colorref(hex));
                         let pw = to_wide(&chip.text);
                         let mut pd = chip_rc;
-                        DrawTextW(hdc, pw.as_ptr(), -1, &mut pd, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                        DrawTextW(hdc, pw.as_ptr(), -1, &mut pd, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                         if let Some(cmd) = chip.on_click {
                             st.plugin_hitboxes.push((chip_rc, chip.dir, cmd));
                         }
+                        rx -= cw + 12;
                     }
 
-                    DeleteObject(font_sm as _);
-                    DeleteObject(font_bold as _);
+                    DeleteObject(font_mono as _);
+                    DeleteObject(font_mono_b as _);
                     DeleteObject(bg_brush as _);
-                    DeleteObject(surf_brush as _);
                     DeleteObject(accent_brush as _);
                     DeleteObject(border_brush as _);
                 }
             }
+
+            BitBlt(real_hdc, 0, 0, w, h, hdc, 0, 0, SRCCOPY);
+            SelectObject(hdc, old_bmp);
+            DeleteObject(bmp as _);
+            DeleteDC(hdc);
             EndPaint(hwnd, &ps);
             0
         }
@@ -985,41 +1294,58 @@ unsafe extern "system" fn topbar_wnd_proc(
 }
 
 pub fn run_topbar() -> Result<(), String> {
+    ensure_default_obuntu_configs();
     let cur_dir = default_state_root().join("current");
     let theme = load_active_theme(Some(&cur_dir));
+    let bar_cfg = BarConfig::load();
+    let appear = AppearanceConfig::load();
     let (used, total, pct) = query_memory_mb();
     let (idle0, tot0) = sample_cpu_times();
     let zero_rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     let _ = BAR_STATE.set(Mutex::new(BarState {
         theme,
+        bar_cfg: bar_cfg.clone(),
+        mono_font: if appear.mono_font.is_empty() {
+            "Consolas".into()
+        } else {
+            appear.mono_font
+        },
         wm_state: None,
         cpu_pct: 0,
         prev_idle: idle0,
         prev_total: tot0,
-        battery_label: query_battery_label(),
+        battery_info: query_battery_info(),
         used_ram_mb: used,
         total_ram_mb: total,
         ram_pct: pct,
-        clock: format_clock(),
+        clock: format_clock_with_cfg(&bar_cfg),
         ai_control: load_control_state(&default_ai_dir()),
+        hover_x: -1,
+        hover_y: -1,
         ws_hitboxes: Vec::new(),
         plugin_hitboxes: Vec::new(),
-        layout_box: zero_rc,
         menu_box: zero_rc,
+        close_win_box: zero_rc,
+        pilot_box: zero_rc,
         ai_box: zero_rc,
         perf_box: zero_rc,
-        clip_box: zero_rc,
-        shot_box: zero_rc,
         vol_box: zero_rc,
-        vol_down_box: zero_rc,
-        vol_up_box: zero_rc,
+        bat_box: zero_rc,
+        power_box: zero_rc,
     }));
 
     spawn_plugin_worker();
 
     let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(800);
     let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(600);
-    let bar_h = DEFAULT_TOP_BAR_HEIGHT.max(28);
+    // Exact 24px flush TopBar.qml height!
+    let bar_h = DEFAULT_TOP_BAR_HEIGHT;
+    let dock_cfg = DockSettings::load();
+    let dock_reserve = if !DockSettings::is_hidden() && dock_cfg.autohide.eq_ignore_ascii_case("off") {
+        dock_cfg.pixel_height() + 10
+    } else {
+        0
+    };
     let hinst = unsafe { GetModuleHandleW(std::ptr::null()) };
     let class_name = to_wide("ObuntuTopBarClass");
     let wc = WNDCLASSW {
@@ -1052,8 +1378,7 @@ pub fn run_topbar() -> Result<(), String> {
     }
 
     register_appbar(hwnd, screen_w, bar_h);
-    // Directly reserve OS work area for both Top Bar & Bottom Dock even when explorer.exe is killed!
-    reserve_os_workarea(screen_w, screen_h, bar_h, DOCK_HEIGHT + 4);
+    reserve_os_workarea(screen_w, screen_h, if bar_cfg.visible { bar_h } else { 0 }, dock_reserve);
     refresh_bar_state();
     force_topmost_visible(hwnd, 0, 0, screen_w, bar_h);
     unsafe {
@@ -1535,7 +1860,7 @@ pub fn run_palette() -> Result<(), String> {
     let theme = load_active_theme(Some(&cur_dir));
     let mut all_items = builtin_palette_items();
     // Inject portable plugin palette actions from %LOCALAPPDATA%\Obuntu\plugins\
-    for p in discover_plugins(&default_plugins_dir()) {
+    for p in discover_all_plugins() {
         if !p.enabled {
             continue;
         }
@@ -1726,43 +2051,251 @@ pub fn run_supervisor() -> Result<(), String> {
 }
 
 // ============================================================================
-// 4. Native 36px Bottom Dock (Pinned Apps + Live Running Windows from WM IPC)
+// 4. Razor-Thin Obsidian Bottom Command Dock (Exact Obuntu `Dock.qml` Parity)
 // ============================================================================
 
 const DOCK_HEIGHT: i32 = 36;
 const TIMER_DOCK_REFRESH: usize = 2;
 
+#[derive(Clone)]
 enum DockClick {
-    LaunchBrowser,
-    LaunchTerminal,
-    LaunchFiles,
-    LaunchNotes,
-    LaunchPalette,
-    LaunchPerf,
-    LaunchKeys,
-    LaunchPower,
+    Menu,
+    Pin(DockPin),
     FocusWindow(u64),
 }
 
 struct DockState {
     theme: Theme,
+    settings: DockSettings,
+    pins: Vec<DockPin>,
+    hidden_by_user: bool,
+    mono_font: String,
     wm_state: Option<WmStateSnapshot>,
+    hover_x: i32,
+    hover_y: i32,
     hitboxes: Vec<(RECT, DockClick)>,
+    last_w: i32,
+    last_h: i32,
 }
 
 static DOCK_STATE: OnceLock<Mutex<DockState>> = OnceLock::new();
 
-fn refresh_dock_state() {
+fn pin_matches_window(pin: &DockPin, win: &WindowInfo) -> bool {
+    let tl = win.title.to_ascii_lowercase();
+    pin.app_ids.iter().any(|id| {
+        let low = id.to_ascii_lowercase();
+        !low.is_empty() && tl.contains(&low)
+    })
+}
+
+fn launch_dock_pin(pin: &DockPin) {
+    let cmd = pin.cmd.trim().to_ascii_lowercase();
+    if cmd.contains("browser") || pin.glyph == "browser" {
+        launch_chosen_browser();
+    } else if cmd.contains("files") || pin.glyph == "files" {
+        let _ = Command::new(sibling_exe("obuntu-win-files.exe")).spawn();
+    } else if cmd.contains("terminal") || pin.glyph == "terminal" {
+        if Command::new("wt.exe").spawn().is_err() {
+            let _ = Command::new("powershell.exe").arg("-NoLogo").spawn();
+        }
+    } else if cmd.contains("monitor") || cmd.contains("btop") || pin.glyph == "monitor" {
+        let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+            .arg("--perf")
+            .spawn();
+    } else if cmd.contains("obuntu-ai") || pin.glyph == "ai" {
+        let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+            .arg("--ai")
+            .spawn();
+    } else if cmd.contains("setup") || pin.glyph == "settings" {
+        let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+            .arg("--cheatsheet")
+            .spawn();
+    } else if !pin.cmd.trim().is_empty() {
+        let _ = Command::new("cmd.exe")
+            .args(["/C", &pin.cmd])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+}
+
+fn unpinned_running_windows(pins: &[DockPin], wm_state: Option<&WmStateSnapshot>) -> Vec<WindowInfo> {
+    let Some(wm) = wm_state else {
+        return Vec::new();
+    };
+    wm.windows
+        .iter()
+        .filter(|w| !pins.iter().any(|p| pin_matches_window(p, w)))
+        .take(8)
+        .cloned()
+        .collect()
+}
+
+fn compute_dock_size(pins: &[DockPin], others_count: usize, settings: &DockSettings) -> (i32, i32) {
+    let k = settings.scale_factor();
+    let tile_w = (34.0 * k).round() as i32;
+    let gap = (2.0 * k).round() as i32;
+    let sep = (8.0 * k).round() as i32;
+    let pad = (16.0 * k).round() as i32;
+    let mut w = pad + tile_w + sep + (pins.len() as i32) * (tile_w + gap);
+    if others_count > 0 {
+        w += sep + (others_count as i32) * (tile_w + gap);
+    }
+    let h = settings.pixel_height().clamp(32, 60);
+    (w.clamp(180, 960), h)
+}
+
+fn refresh_dock_state(hwnd: HWND) {
     let cur_dir = default_state_root().join("current");
     let theme = load_active_theme(Some(&cur_dir));
+    let settings = DockSettings::load();
+    let pins = load_dock_pins();
+    let hidden = DockSettings::is_hidden();
+    let appear = AppearanceConfig::load();
     let wm_state = match send_wm_ipc(&WmCommand::GetState) {
         Some(WmResponse::Ok { state }) => state,
         _ => None,
     };
+    let others = unpinned_running_windows(&pins, wm_state.as_ref());
+    let (want_w, want_h) = compute_dock_size(&pins, others.len(), &settings);
+    let mut need_move = false;
     if let Some(lock) = DOCK_STATE.get() {
         if let Ok(mut st) = lock.lock() {
             st.theme = theme;
+            st.settings = settings;
+            st.pins = pins;
+            st.hidden_by_user = hidden;
+            st.mono_font = if appear.mono_font.is_empty() {
+                "Consolas".into()
+            } else {
+                appear.mono_font
+            };
             st.wm_state = wm_state;
+            if st.last_w != want_w || st.last_h != want_h {
+                st.last_w = want_w;
+                st.last_h = want_h;
+                need_move = true;
+            }
+        }
+    }
+    let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(800);
+    let sh = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(600);
+    let x = (sw - want_w) / 2;
+    let y = sh - want_h - 6;
+    if hidden {
+        unsafe { ShowWindow(hwnd, SW_HIDE) };
+    } else if need_move {
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                x,
+                y,
+                want_w,
+                want_h,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    } else {
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    }
+}
+
+fn show_dock_context_menu(hwnd: HWND, cx: i32, cy: i32, target: Option<DockClick>) {
+    let mut pt = POINT { x: cx, y: cy };
+    unsafe {
+        ClientToScreen(hwnd, &mut pt);
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return;
+        }
+        let add = |id: usize, txt: &str| {
+            let w = to_wide(txt);
+            AppendMenuW(menu, MF_STRING, id, w.as_ptr());
+        };
+        if let Some(DockClick::Pin(ref p)) = target {
+            add(1, &format!("New {} Window", p.name));
+            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        } else if let Some(DockClick::FocusWindow(_)) = target {
+            add(2, "Focus Window");
+            add(3, "Close Window");
+            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        }
+        add(10, "Dock Size: Small (36px)");
+        add(11, "Dock Size: Medium (45px)");
+        add(12, "Dock Size: Large (56px)");
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        add(20, "Edit ~/.config/obuntu/dock.json");
+        add(21, "Edit ~/.config/obuntu/dock-settings.json");
+
+        let pick = TrackPopupMenu(
+            menu,
+            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD,
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            std::ptr::null(),
+        ) as usize;
+        DestroyMenu(menu);
+        match pick {
+            1 => {
+                if let Some(DockClick::Pin(p)) = target {
+                    launch_dock_pin(&p);
+                }
+            }
+            2 => {
+                if let Some(DockClick::FocusWindow(h)) = target {
+                    let _ = send_wm_ipc(&WmCommand::FocusWindow { hwnd: h });
+                }
+            }
+            3 => {
+                if let Some(DockClick::FocusWindow(h)) = target {
+                    windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        h as usize as HWND,
+                        WM_CLOSE,
+                        0,
+                        0,
+                    );
+                }
+            }
+            10..=12 => {
+                let mut cfg = DockSettings::load();
+                cfg.size = match pick {
+                    11 => "medium".into(),
+                    12 => "large".into(),
+                    _ => "small".into(),
+                };
+                let dir = obuntu_config_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                if let Ok(j) = serde_json::to_string_pretty(&cfg) {
+                    let _ = std::fs::write(dir.join("dock-settings.json"), j);
+                }
+                refresh_dock_state(hwnd);
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+            }
+            20 => {
+                let p = obuntu_config_dir().join("dock.json");
+                let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                    .args(["--notes", &p.display().to_string()])
+                    .spawn();
+            }
+            21 => {
+                let p = obuntu_config_dir().join("dock-settings.json");
+                let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                    .args(["--notes", &p.display().to_string()])
+                    .spawn();
+            }
+            _ => {}
         }
     }
 }
@@ -1776,220 +2309,263 @@ unsafe extern "system" fn dock_wnd_proc(
     match msg {
         WM_CLOSE => 0, // Protected shell surface: cannot be closed via Alt+F4 / WM_CLOSE
         WM_SYSCOMMAND if (wparam as u32 & 0xFFF0) == SC_CLOSE => 0,
+        WM_ERASEBKGND => 1,
+        WM_MOUSEMOVE => {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            if let Some(lock) = DOCK_STATE.get() {
+                if let Ok(mut st) = lock.lock() {
+                    st.hover_x = x;
+                    st.hover_y = y;
+                }
+            }
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+            0
+        }
+        WM_RBUTTONDOWN => {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let target = DOCK_STATE
+                .get()
+                .and_then(|l| l.lock().ok())
+                .and_then(|st| {
+                    st.hitboxes
+                        .iter()
+                        .find(|(rc, _)| point_in_rect(x, y, rc))
+                        .map(|(_, act)| act.clone())
+                });
+            show_dock_context_menu(hwnd, x, y, target);
+            0
+        }
         WM_TIMER => {
-            refresh_dock_state();
-            SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
+            refresh_dock_state(hwnd);
             InvalidateRect(hwnd, std::ptr::null(), 0);
             0
         }
         WM_LBUTTONDOWN => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-            let mut action = None;
+            let mut chosen: Option<DockClick> = None;
+            let mut wm_snap: Option<WmStateSnapshot> = None;
             if let Some(lock) = DOCK_STATE.get() {
                 if let Ok(st) = lock.lock() {
+                    wm_snap = st.wm_state.clone();
                     for (rc, act) in &st.hitboxes {
                         if point_in_rect(x, y, rc) {
-                            action = Some(match act {
-                                DockClick::LaunchTerminal => 1u64,
-                                DockClick::LaunchFiles => 2u64,
-                                DockClick::LaunchPalette => 3u64,
-                                DockClick::LaunchPerf => 4u64,
-                                DockClick::LaunchBrowser => 5u64,
-                                DockClick::LaunchNotes => 6u64,
-                                DockClick::LaunchKeys => 7u64,
-                                DockClick::LaunchPower => 8u64,
-                                DockClick::FocusWindow(h) => 100 + *h,
-                            });
+                            chosen = Some(act.clone());
                             break;
                         }
                     }
                 }
             }
-            match action {
-                Some(1) => {
-                    if Command::new("wt.exe").spawn().is_err() {
-                        let _ = Command::new("powershell.exe").arg("-NoLogo").spawn();
-                    }
-                }
-                Some(2) => {
-                    let _ = Command::new(sibling_exe("obuntu-win-files.exe")).spawn();
-                }
-                Some(3) => {
+            match chosen {
+                Some(DockClick::Menu) => {
                     let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
                         .arg("--palette")
                         .spawn();
                 }
-                Some(4) => {
-                    let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
-                        .arg("--perf")
-                        .spawn();
+                Some(DockClick::Pin(pin)) => {
+                    // Focus existing running window for this pin, or launch if not open (exact Dock.qml!)
+                    let matching: Vec<u64> = wm_snap
+                        .as_ref()
+                        .map(|wm| {
+                            wm.windows
+                                .iter()
+                                .filter(|w| pin_matches_window(&pin, w))
+                                .map(|w| w.hwnd)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if let Some(&first_h) = matching.first() {
+                        let _ = send_wm_ipc(&WmCommand::FocusWindow { hwnd: first_h });
+                    } else {
+                        launch_dock_pin(&pin);
+                    }
                 }
-                Some(5) => {
-                    launch_chosen_browser();
-                }
-                Some(6) => {
-                    let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
-                        .arg("--notes")
-                        .spawn();
-                }
-                Some(7) => {
-                    let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
-                        .arg("--cheatsheet")
-                        .spawn();
-                }
-                Some(8) => {
-                    let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
-                        .arg("--power")
-                        .spawn();
-                }
-                Some(code) if code >= 100 => {
-                    let _ = send_wm_ipc(&WmCommand::FocusWindow { hwnd: code - 100 });
-                    refresh_dock_state();
+                Some(DockClick::FocusWindow(h)) => {
+                    let _ = send_wm_ipc(&WmCommand::FocusWindow { hwnd: h });
+                    refresh_dock_state(hwnd);
                     InvalidateRect(hwnd, std::ptr::null(), 0);
                 }
-                _ => {}
+                None => {}
             }
             0
         }
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
-            let hdc = BeginPaint(hwnd, &mut ps);
-            let mut rc = RECT {
-                left: 0,
-                top: 0,
-                right: 640,
-                bottom: DOCK_HEIGHT,
-            };
+            let real_hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc = RECT { left: 0, top: 0, right: 300, bottom: DOCK_HEIGHT };
             GetClientRect(hwnd, &mut rc);
+            let w = (rc.right - rc.left).max(1);
+            let h = (rc.bottom - rc.top).max(1);
+
+            let hdc = CreateCompatibleDC(real_hdc);
+            let bmp = CreateCompatibleBitmap(real_hdc, w, h);
+            let old_bmp = SelectObject(hdc, bmp as _);
 
             if let Some(lock) = DOCK_STATE.get() {
                 if let Ok(mut st) = lock.lock() {
                     let c = st.theme.colors.clone();
-                    let bg_brush = CreateSolidBrush(hex_to_colorref(&c.bg));
-                    let surf_brush = CreateSolidBrush(hex_to_colorref(&c.surface));
-                    let accent_brush = CreateSolidBrush(hex_to_colorref(&c.accent));
-                    let border_brush = CreateSolidBrush(hex_to_colorref(&c.border));
+                    let k = st.settings.scale_factor();
+                    let tile_w = (34.0 * k).round() as i32;
+                    let tile_h = (h - 6).max(24);
+                    let gap = (2.0 * k).round() as i32;
+                    let sep = (8.0 * k).round() as i32;
 
+                    // Crisp flat obsidian strip matching Dock.qml (`radius: 4`, `1px theme.border`)
+                    let bg_brush = CreateSolidBrush(hex_to_colorref(&c.bg));
+                    let border_brush = CreateSolidBrush(hex_to_colorref(&c.border));
+                    let accent_brush = CreateSolidBrush(hex_to_colorref(&c.accent));
+                    let muted_brush = CreateSolidBrush(hex_to_colorref(&c.muted));
                     FillRect(hdc, &rc, bg_brush);
-                    // Top 1px border
-                    let top_line = RECT {
-                        left: 0,
-                        top: 0,
-                        right: rc.right,
-                        bottom: 1,
-                    };
-                    FillRect(hdc, &top_line, border_brush);
+                    fill_round_rect_shell(hdc, &rc, 4, &c.bg, Some(&c.border));
 
                     SetBkMode(hdc, TRANSPARENT as i32);
-                    let font = make_font(12, false);
-                    let font_b = make_font(12, true);
+                    let font_mono_b = make_font_face((13.0 * k).round() as i32, true, &st.mono_font);
                     st.hitboxes.clear();
 
-                    let mut x = 10;
-                    // Pinned launchers (100% native Obuntu Rust + user's chosen non-Edge browser)
-                    for (label, click) in [
-                        ("Menu", DockClick::LaunchPalette),
-                        ("Web", DockClick::LaunchBrowser),
-                        ("Files", DockClick::LaunchFiles),
-                        ("Term", DockClick::LaunchTerminal),
-                        ("Notes", DockClick::LaunchNotes),
-                        ("Perf", DockClick::LaunchPerf),
-                        ("Keys", DockClick::LaunchKeys),
-                        ("Power", DockClick::LaunchPower),
-                    ] {
-                        let pill = RECT {
-                            left: x,
-                            top: 5,
-                            right: x + 48,
-                            bottom: DOCK_HEIGHT - 5,
-                        };
-                        FillRect(hdc, &pill, surf_brush);
-                        SelectObject(hdc, font_b as _);
-                        SetTextColor(hdc, hex_to_colorref(&c.accent2));
-                        let lw = to_wide(label);
-                        let mut pdraw = pill;
-                        DrawTextW(
-                            hdc,
-                            lw.as_ptr(),
-                            -1,
-                            &mut pdraw,
-                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                        );
-                        st.hitboxes.push((pill, click));
-                        x += 53;
+                    let mut x = (8.0 * k).round() as i32;
+                    let ty = (h - tile_h) / 2;
+
+                    // 1. Obuntu vector logo mark launcher (left anchor, exact Dock.qml)
+                    let menu_tile = RECT { left: x, top: ty, right: x + tile_w, bottom: ty + tile_h };
+                    let m_hov = point_in_rect(st.hover_x, st.hover_y, &menu_tile);
+                    if m_hov {
+                        fill_round_rect_shell(hdc, &menu_tile, 4, &c.surface, None);
                     }
+                    let logo_sz = (16.0 * k).round() as i32;
+                    draw_obuntu_logo_mark(
+                        hdc,
+                        menu_tile.left + (tile_w - logo_sz) / 2,
+                        menu_tile.top + (tile_h - logo_sz) / 2,
+                        logo_sz,
+                        if m_hov { &c.cyan } else { &c.accent },
+                        if m_hov { &c.accent2 } else { &c.accent },
+                    );
+                    st.hitboxes.push((menu_tile, DockClick::Menu));
+                    x += tile_w + gap;
 
-                    // Divider
-                    let div = RECT {
-                        left: x + 2,
-                        top: 7,
-                        right: x + 3,
-                        bottom: DOCK_HEIGHT - 7,
-                    };
-                    FillRect(hdc, &div, border_brush);
-                    x += 10;
+                    // 1px × 16px vertical hairline separator
+                    let sep_x = x + (sep / 2) - 1;
+                    let sep_rc = RECT { left: sep_x, top: (h - 16) / 2, right: sep_x + 1, bottom: (h + 16) / 2 };
+                    FillRect(hdc, &sep_rc, border_brush);
+                    x += sep;
 
-                    // Running windows from WM IPC
-                    SelectObject(hdc, font as _);
-                    let wins = st
-                        .wm_state
-                        .as_ref()
-                        .map(|w| w.windows.clone())
-                        .unwrap_or_default();
-                    for win in wins.into_iter().take(6) {
-                        if x + 110 > rc.right - 8 {
-                            break;
-                        }
-                        let pill = RECT {
-                            left: x,
-                            top: 5,
-                            right: x + 108,
-                            bottom: DOCK_HEIGHT - 5,
-                        };
-                        if win.focused {
-                            FillRect(hdc, &pill, accent_brush);
-                            SetTextColor(hdc, hex_to_colorref(on_color(&c.accent)));
+                    // 2. Pinned monochrome vector app tiles from `~/.config/obuntu/dock.json`
+                    let pins = st.pins.clone();
+                    let wm_snap = st.wm_state.clone();
+                    for pin in &pins {
+                        let tile = RECT { left: x, top: ty, right: x + tile_w, bottom: ty + tile_h };
+                        let hov = point_in_rect(st.hover_x, st.hover_y, &tile);
+                        let matching: Vec<&WindowInfo> = wm_snap
+                            .as_ref()
+                            .map(|wm| wm.windows.iter().filter(|w| pin_matches_window(pin, w)).collect())
+                            .unwrap_or_default();
+                        let is_open = !matching.is_empty();
+                        let is_focused = matching.iter().any(|w| w.focused);
+                        let tile_bg = if hov {
+                            fill_round_rect_shell(hdc, &tile, 4, &c.surface, None);
+                            c.surface.as_str()
                         } else {
-                            FillRect(hdc, &pill, surf_brush);
-                            SetTextColor(hdc, hex_to_colorref(&c.fg));
-                        }
-                        let short: String = win.title.chars().take(13).collect();
-                        let label = format!("[{}] {}", win.workspace, short);
-                        let lw = to_wide(&label);
-                        let mut pdraw = RECT {
-                            left: pill.left + 6,
-                            top: pill.top,
-                            right: pill.right - 4,
-                            bottom: pill.bottom,
+                            c.bg.as_str()
                         };
-                        DrawTextW(
+                        let stroke_hex = if hov {
+                            &c.cyan
+                        } else if is_focused {
+                            &c.accent
+                        } else if is_open {
+                            &c.fg
+                        } else {
+                            &c.muted
+                        };
+                        draw_dock_vector_glyph(
                             hdc,
-                            lw.as_ptr(),
-                            -1,
-                            &mut pdraw,
-                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                            tile.left + tile_w / 2,
+                            tile.top + tile_h / 2 - 1,
+                            &pin.glyph,
+                            stroke_hex,
+                            tile_bg,
                         );
-                        st.hitboxes.push((pill, DockClick::FocusWindow(win.hwnd)));
-                        x += 114;
+                        // Razor-thin 2px active bar / window dots (exact Dock.qml!)
+                        if is_open {
+                            let dot_count = matching.len().min(3);
+                            let total_dw = (if is_focused { 10 } else { 4 })
+                                + ((dot_count.saturating_sub(1)) as i32) * 6;
+                            let mut dx = tile.left + (tile_w - total_dw) / 2;
+                            for i in 0..dot_count {
+                                let dw = if is_focused && i == 0 { 10 } else { 4 };
+                                let drc = RECT { left: dx, top: h - 3, right: dx + dw, bottom: h - 1 };
+                                FillRect(hdc, &drc, if is_focused { accent_brush } else { muted_brush });
+                                dx += dw + 2;
+                            }
+                        }
+                        st.hitboxes.push((tile, DockClick::Pin(pin.clone())));
+                        x += tile_w + gap;
                     }
 
-                    DeleteObject(font as _);
-                    DeleteObject(font_b as _);
+                    // 3. Hairline + unpinned running apps (mono initial + running dots, exact Dock.qml!)
+                    let others = unpinned_running_windows(&pins, wm_snap.as_ref());
+                    if !others.is_empty() {
+                        let sep2_x = x + (sep / 2) - 1;
+                        let sep2_rc = RECT { left: sep2_x, top: (h - 16) / 2, right: sep2_x + 1, bottom: (h + 16) / 2 };
+                        FillRect(hdc, &sep2_rc, border_brush);
+                        x += sep;
+
+                        SelectObject(hdc, font_mono_b as _);
+                        for win in others {
+                            if x + tile_w > w - 4 {
+                                break;
+                            }
+                            let tile = RECT { left: x, top: ty, right: x + tile_w, bottom: ty + tile_h };
+                            let hov = point_in_rect(st.hover_x, st.hover_y, &tile);
+                            if hov {
+                                fill_round_rect_shell(hdc, &tile, 4, &c.surface, None);
+                            }
+                            let initial = win
+                                .title
+                                .chars()
+                                .find(|ch| ch.is_alphanumeric())
+                                .unwrap_or('?')
+                                .to_ascii_uppercase()
+                                .to_string();
+                            SetTextColor(
+                                hdc,
+                                hex_to_colorref(if hov {
+                                    &c.cyan
+                                } else if win.focused {
+                                    &c.accent
+                                } else {
+                                    &c.fg
+                                }),
+                            );
+                            let iw = to_wide(&initial);
+                            let mut id = tile;
+                            DrawTextW(hdc, iw.as_ptr(), -1, &mut id, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                            let dw = if win.focused { 10 } else { 4 };
+                            let drc = RECT {
+                                left: tile.left + (tile_w - dw) / 2,
+                                top: h - 3,
+                                right: tile.left + (tile_w + dw) / 2,
+                                bottom: h - 1,
+                            };
+                            FillRect(hdc, &drc, if win.focused { accent_brush } else { muted_brush });
+                            st.hitboxes.push((tile, DockClick::FocusWindow(win.hwnd)));
+                            x += tile_w + gap;
+                        }
+                    }
+
+                    DeleteObject(font_mono_b as _);
                     DeleteObject(bg_brush as _);
-                    DeleteObject(surf_brush as _);
-                    DeleteObject(accent_brush as _);
                     DeleteObject(border_brush as _);
+                    DeleteObject(accent_brush as _);
+                    DeleteObject(muted_brush as _);
                 }
             }
+
+            BitBlt(real_hdc, 0, 0, w, h, hdc, 0, 0, SRCCOPY);
+            SelectObject(hdc, old_bmp);
+            DeleteObject(bmp as _);
+            DeleteDC(hdc);
             EndPaint(hwnd, &ps);
             0
         }
@@ -2003,19 +2579,36 @@ unsafe extern "system" fn dock_wnd_proc(
 }
 
 pub fn run_dock() -> Result<(), String> {
+    ensure_default_obuntu_configs();
     let cur_dir = default_state_root().join("current");
     let theme = load_active_theme(Some(&cur_dir));
+    let settings = DockSettings::load();
+    let pins = load_dock_pins();
+    let appear = AppearanceConfig::load();
+    let (dock_w, dock_h) = compute_dock_size(&pins, 0, &settings);
+
     let _ = DOCK_STATE.set(Mutex::new(DockState {
         theme: theme.clone(),
+        settings,
+        pins,
+        hidden_by_user: DockSettings::is_hidden(),
+        mono_font: if appear.mono_font.is_empty() {
+            "Consolas".into()
+        } else {
+            appear.mono_font
+        },
         wm_state: None,
+        hover_x: -1,
+        hover_y: -1,
         hitboxes: Vec::new(),
+        last_w: dock_w,
+        last_h: dock_h,
     }));
 
     let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(800);
     let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(600);
-    let dock_w = (screen_w * 72 / 100).clamp(620, 1080);
     let dock_x = (screen_w - dock_w) / 2;
-    let dock_y = screen_h - DOCK_HEIGHT - 4;
+    let dock_y = screen_h - dock_h - 6;
     let hinst = unsafe { GetModuleHandleW(std::ptr::null()) };
 
     let class_name = to_wide("ObuntuDockClass");
@@ -2037,7 +2630,7 @@ pub fn run_dock() -> Result<(), String> {
             dock_x,
             dock_y,
             dock_w,
-            DOCK_HEIGHT,
+            dock_h,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             hinst,
@@ -2066,8 +2659,10 @@ pub fn run_dock() -> Result<(), String> {
         SetTimer(hwnd, TIMER_DOCK_REFRESH, 1000, None);
     }
 
-    refresh_dock_state();
-    force_topmost_visible(hwnd, dock_x, dock_y, dock_w, DOCK_HEIGHT);
+    refresh_dock_state(hwnd);
+    if !DockSettings::is_hidden() {
+        force_topmost_visible(hwnd, dock_x, dock_y, dock_w, dock_h);
+    }
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
         unsafe {

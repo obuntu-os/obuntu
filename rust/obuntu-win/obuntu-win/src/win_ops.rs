@@ -2143,7 +2143,41 @@ pub fn run_vm_verify() -> (bool, Vec<VerifyStep>) {
         detail: "Verified native zero-WSL Obuntu commands (uname/free/apt/dpkg) & optional WSL2 purge dry-run".into(),
     });
 
-    // 12. Protected OS security & update services still intact
+    // 12. Unified Obuntu ~/.config/ (bar.json, dock.json, hyprland.conf) + Flea Plugin Protocol v1
+    obuntu_win_core::obuntu_config::ensure_default_obuntu_configs();
+    obuntu_win_core::wm_config::ensure_default_hypr_configs();
+    let cfg_ok = obuntu_win_core::obuntu_config::obuntu_config_dir().join("bar.json").is_file()
+        && obuntu_win_core::obuntu_config::obuntu_config_dir().join("dock.json").is_file()
+        && obuntu_win_core::obuntu_config::hypr_config_dir().join("hyprland.conf").is_file();
+    let flea_tmp = std::env::temp_dir().join(format!("obuntu-vm-flea-plug-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&flea_tmp);
+    let flea_src = flea_tmp.join("src");
+    let flea_store = flea_tmp.join("store");
+    let flea_plug_ok = std::fs::create_dir_all(&flea_src).is_ok()
+        && std::fs::write(
+            flea_src.join("manifest.json"),
+            r#"{"schemaVersion":1,"id":"obuntu.vmcheck","name":"VM Check","version":"1.0.0","kinds":["menu-action"],"entryPoints":{"run":"run.ps1"},"menuActions":[{"id":"ping","label":"Ping"}]}"#,
+        ).is_ok()
+        && std::fs::write(
+            flea_src.join("run.ps1"),
+            "while ($line = [Console]::In.ReadLine()) { if ($line -match 'hello') { Write-Output '{\"op\":\"ready\",\"protocolVersion\":1}' } elseif ($line -match 'run') { Write-Output '{\"op\":\"done\",\"message\":\"ok\"}' } elseif ($line -match 'cancel') { break } }\n",
+        ).is_ok()
+        && obuntu_win_core::flea_compat::add_flea_plugin(&flea_store, &flea_src).is_ok()
+        && obuntu_win_core::flea_compat::enable_flea_plugin(&flea_store, "obuntu.vmcheck").is_ok()
+        && obuntu_win_core::flea_compat::list_flea_plugins(&flea_store)
+            .first()
+            .map(|p| p.enabled && obuntu_win_core::flea_compat::invoke_flea_plugin_hello(p).is_ok())
+            .unwrap_or(false);
+    let _ = std::fs::remove_dir_all(&flea_tmp);
+    steps.push(VerifyStep {
+        name: "obuntu_config_and_flea_plugins".into(),
+        passed: cfg_ok && flea_plug_ok,
+        detail: format!(
+            "Unified ~/.config/{{obuntu,hypr}} configs ({cfg_ok}) & Flea Protocol v1 plugin handshake ({flea_plug_ok})"
+        ),
+    });
+
+    // 13. Protected OS security & update services still intact
     let audit = run_audit();
     let crit_ok = audit
         .iter()
