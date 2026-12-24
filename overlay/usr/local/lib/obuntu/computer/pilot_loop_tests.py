@@ -1234,7 +1234,8 @@ class ScrollPosTests(unittest.TestCase):
     def _tiled_state(self):
         left = {"address": "0x1", "class": "thunar", "workspace": "1", "x": 10, "y": 34, "w": 944, "h": 988}
         right = {"address": "0x2", "class": "brave-browser", "workspace": "1", "x": 966, "y": 34, "w": 944, "h": 988}
-        return PL.ScreenState(timestamp=0.0, monitors=[], windows=[left, right], active_window=right, elements=[])
+        return PL.ScreenState(timestamp=0.0, monitors=[], windows=[left, right], active_window=right,
+                              cursor=(0, 0), elements=[], tiers_used=[])
 
     def test_scroll_in_gap_between_tiled_windows_moves_into_active_window(self):
         st = self._tiled_state()
