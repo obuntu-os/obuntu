@@ -1248,6 +1248,10 @@ pub(crate) extern "C" fn nsobject_retain(obj: *mut c_void, _sel: *const c_char) 
     if crate::blocks::block_kind(obj).is_some() {
         return crate::blocks::block_retain(obj);
     }
+    if obuntu_abi_darwin::sync::dispatch_object_class_name(obj).is_some() {
+        obuntu_abi_darwin::sync::dispatch_retain(obj);
+        return obj;
+    }
     if obuntu_abi_darwin::bridging::is_ours(obj) {
         return obuntu_abi_darwin::sysctl::cf_retain(obj);
     }
@@ -1264,6 +1268,10 @@ pub extern "C" fn objc_retain(obj: *mut c_void) -> *mut c_void {
     }
     if crate::blocks::block_kind(obj).is_some() {
         return crate::blocks::block_retain(obj);
+    }
+    if obuntu_abi_darwin::sync::dispatch_object_class_name(obj).is_some() {
+        obuntu_abi_darwin::sync::dispatch_retain(obj);
+        return obj;
     }
     if obuntu_abi_darwin::bridging::is_ours(obj) {
         return obuntu_abi_darwin::sysctl::cf_retain(obj);
@@ -1306,6 +1314,10 @@ pub fn objc_try_retain(obj: *mut c_void) -> *mut c_void {
 pub(crate) extern "C" fn nsobject_release(obj: *mut c_void, _sel: *const c_char) {
     if crate::blocks::block_kind(obj).is_some() {
         crate::blocks::block_release(obj);
+        return;
+    }
+    if obuntu_abi_darwin::sync::dispatch_object_class_name(obj).is_some() {
+        obuntu_abi_darwin::sync::dispatch_release(obj);
         return;
     }
     if obuntu_abi_darwin::bridging::is_ours(obj) {
@@ -1366,6 +1378,10 @@ pub extern "C" fn objc_release(obj: *mut c_void) {
         crate::blocks::block_release(obj);
         return;
     }
+    if obuntu_abi_darwin::sync::dispatch_object_class_name(obj).is_some() {
+        obuntu_abi_darwin::sync::dispatch_release(obj);
+        return;
+    }
     if obuntu_abi_darwin::bridging::is_ours(obj) {
         return obuntu_abi_darwin::sysctl::cf_release(obj);
     }
@@ -1382,6 +1398,7 @@ pub extern "C" fn objc_release(obj: *mut c_void) {
 pub extern "C" fn objc_autorelease(obj: *mut c_void) -> *mut c_void {
     if side_table_can_autorelease(obj)
         || crate::blocks::block_kind(obj) == Some(crate::blocks::BlockKind::Malloc)
+        || obuntu_abi_darwin::sync::dispatch_object_class_name(obj).is_some()
         || obuntu_abi_darwin::bridging::is_ours(obj)
         || obuntu_abi_darwin::counted::kind_of(obj).is_some()
         || custom_release_imp(obj).is_some()
@@ -1535,5 +1552,30 @@ mod release_tests {
         objc_release(other);
         assert!(weak.is_null());
         own.iter_mut().for_each(|o| objc_release(*o));
+    }
+
+    #[test]
+    fn dispatch_objects_expose_objc_class_and_refcount() {
+        let q = obuntu_abi_darwin::sync::dispatch_queue_create(c"org.obuntu.test.q".as_ptr(), std::ptr::null());
+        assert!(!q.is_null());
+        let cls = object_getClass(q);
+        assert!(!cls.is_null());
+        let name = unsafe { std::ffi::CStr::from_ptr(crate::runtime::class_getName(cls)) }.to_string_lossy();
+        assert_eq!(name, "OS_dispatch_queue");
+        let base = crate::runtime::objc_getClass(c"OS_dispatch_object".as_ptr());
+        assert!(objc_opt_isKindOfClass(q, base));
+        // Retain/release through ObjC ARC must stay balanced without crashing.
+        objc_retain(q);
+        objc_release(q);
+        objc_release(q);
+
+        let src = obuntu_abi_darwin::sync::dispatch_source_create(1usize as *const c_void, 0, 0, std::ptr::null_mut());
+        assert!(!src.is_null());
+        let scls = object_getClass(src);
+        let sname = unsafe { std::ffi::CStr::from_ptr(crate::runtime::class_getName(scls)) }.to_string_lossy();
+        assert_eq!(sname, "OS_dispatch_source");
+        objc_retain(src);
+        objc_release(src);
+        objc_release(src);
     }
 }

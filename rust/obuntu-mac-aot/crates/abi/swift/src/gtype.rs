@@ -195,6 +195,44 @@ pub fn enum_descriptor(
     register(d, params, reqs, instantiate)
 }
 
+/// Generic struct descriptor with a single variadic type pack parameter (`<repeat each T>`),
+/// matching Swift 5.9+ `TargetStructDescriptor` + `GenericPackShapeHeader`.
+pub fn struct_pack_descriptor(
+    parent: u64,
+    name: &str,
+    fields: u32,
+    instantiate: metadata::HostGenericInstantiator,
+) -> u64 {
+    // 28B struct header + 16B generic header + 4B param flags + 4B pack header + 8B pack desc = 60B
+    let d = arena::alloc(60, 8);
+    wr32(d, CONTEXT_STRUCT | UNIQUE | GENERIC);
+    arena::set_rel(d + 4, parent);
+    arena::set_rel(d + 8, arena::cstr(name));
+    wr32(d + 20, fields);
+    wr32(d + 24, 2 + 2); // 2 key arguments: (shape_count, pack_metadata_ptr)
+    let at = d + 28;
+    arena::set_rel(at, arena::alloc(128, 8));
+    let pattern = arena::alloc(32, 8);
+    wr32(pattern + 8, 0x2);
+    arena::set_rel(at + 4, pattern);
+    let counts = at + 8;
+    wr16(counts, 1); // NumParams = 1
+    wr16(counts + 2, 0); // NumRequirements = 0
+    wr16(counts + 4, 2); // NumKeyArguments = 2 (shape_count + pack ptr)
+    wr16(counts + 6, 1); // GenericContextDescriptorFlags::HasTypePacks = 1
+    wr8(counts + 8, KEY_PARAMETER | 0x01); // GenericParamKind::TypePack
+    let pack_hdr = counts + 12;
+    wr16(pack_hdr, 1); // NumPacks = 1
+    wr16(pack_hdr + 2, 1); // NumShapeClasses = 1
+    // GenericPackShapeDescriptor[0]: Kind=0 (Metadata), Index=0, ShapeClass=0, Unused=0
+    wr16(pack_hdr + 4, 0);
+    wr16(pack_hdr + 6, 0);
+    wr16(pack_hdr + 8, 0);
+    wr16(pack_hdr + 10, 0);
+    attach_accessor(d);
+    register(d, 2, &[], instantiate)
+}
+
 /// Build an anonymous parent context carrying `params` generic type parameters for
 /// `TargetOpaqueTypeDescriptor`. In Darwin's `libswiftCore.dylib`,
 /// `DecodedMetadataBuilder::resolveOpaqueType` gathers generic arguments from

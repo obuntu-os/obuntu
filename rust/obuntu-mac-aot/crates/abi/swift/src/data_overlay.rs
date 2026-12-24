@@ -1085,6 +1085,61 @@ extern "C" fn body_data_range_of(f: &mut SwiftFrame) {
     }
 }
 
+extern "C" fn body_data_iter_next_wt(f: &mut SwiftFrame) {
+    let u8_ty = crate::rt::known_type("s5UInt8V");
+    if !valid_ptr(f.self_) {
+        crate::rt::store_nil(u8_ty, f.indirect, true);
+        return;
+    }
+    let p = f.self_ as *mut u64;
+    let d = unsafe { SwiftData { w0: *p, w1: *p.add(1) } };
+    let idx = unsafe { *p.add(2) as usize };
+    let bytes = d.to_vec();
+    if idx < bytes.len() {
+        unsafe {
+            *p.add(2) = (idx + 1) as u64;
+            *(f.indirect as *mut u8) = bytes[idx];
+        }
+        crate::rt::store_nil(u8_ty, f.indirect, false);
+    } else {
+        crate::rt::store_nil(u8_ty, f.indirect, true);
+    }
+}
+
+extern "C" fn body_data_make_iter_wt(f: &mut SwiftFrame) {
+    let d = if valid_ptr(f.self_) {
+        let p = f.self_ as *const u64;
+        unsafe { SwiftData { w0: *p, w1: *p.add(1) } }
+    } else {
+        SwiftData { w0: 0, w1: 0 }
+    };
+    if (d.w1 >> 62) == DATA_TAG_SLICE || (d.w1 >> 62) == DATA_TAG_LARGE_SLICE {
+        swift_retain((d.w1 & DATA_PTR_MASK) as *mut SwiftHeapObject);
+    }
+    if valid_ptr(f.indirect) {
+        unsafe {
+            let out = f.indirect as *mut u64;
+            *out = d.w0;
+            *out.add(1) = d.w1;
+            *out.add(2) = 0;
+        }
+    }
+}
+
+extern "C" fn body_data_underestimated_wt(f: &mut SwiftFrame) {
+    let n = if valid_ptr(f.self_) {
+        let p = f.self_ as *const u64;
+        unsafe { SwiftData { w0: *p, w1: *p.add(1) } }.to_vec().len()
+    } else {
+        0
+    };
+    f.ret1(n as u64);
+}
+
+crate::swift_entry!(obuntu_aot_data_iter_next_wt, body_data_iter_next_wt);
+crate::swift_entry!(obuntu_aot_data_make_iter_wt, body_data_make_iter_wt);
+crate::swift_entry!(obuntu_aot_data_underestimated_wt, body_data_underestimated_wt);
+
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_dealloc_free, body_dealloc_free);
 #[cfg(target_arch = "x86_64")]
@@ -1176,6 +1231,46 @@ pub fn register_data_overlay_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_$s10Foundation4DataV8IteratorVMn", dt.iter_desc as usize);
 
     // Conformance descriptors & witness tables
+    let iter_st = crate::conformance::define(
+        dt.iter_desc as u64,
+        crate::rt::known_protocol("St"),
+        None,
+        |_| {
+            vec![
+                (crate::stdlib_collections::slot("_$s7ElementStTl"), crate::rt::known_type("s5UInt8V")),
+                (
+                    crate::stdlib_collections::slot("_$sSt4next7ElementQzSgyFTq"),
+                    crate::swift_entry_addr!(obuntu_aot_data_iter_next_wt) as u64,
+                ),
+            ]
+        },
+    );
+    syms.insert("_$s10Foundation4DataV8IteratorVStAAMc", iter_st as usize);
+    let data_desc = crate::rt::descriptor_of(crate::rt::known_type("10Foundation4DataV"));
+    let data_st = crate::conformance::define_in_steps(
+        data_desc,
+        crate::rt::known_protocol("ST"),
+        |_| vec![(crate::stdlib_collections::slot("_$s7ElementSTTl"), crate::rt::known_type("s5UInt8V"))],
+        |_| {
+            let iter_meta = data_overlay_types().iter_meta as u64;
+            vec![
+                (crate::stdlib_collections::slot("_$s8IteratorSTTl"), iter_meta),
+                (
+                    crate::stdlib_collections::slot("_$sST8IteratorST_StTn"),
+                    crate::rt::conforms(iter_meta, crate::rt::known_protocol("St")),
+                ),
+                (
+                    crate::stdlib_collections::slot("_$sST12makeIterator0B0QzyFTq"),
+                    crate::swift_entry_addr!(obuntu_aot_data_make_iter_wt) as u64,
+                ),
+                (
+                    crate::stdlib_collections::slot("_$sST19underestimatedCountSivgTq"),
+                    crate::swift_entry_addr!(obuntu_aot_data_underestimated_wt) as u64,
+                ),
+            ]
+        },
+    );
+    syms.insert("_$s10Foundation4DataVSTAAMc", data_st as usize);
 
     #[cfg(target_arch = "x86_64")]
     {

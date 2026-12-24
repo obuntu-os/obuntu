@@ -670,10 +670,17 @@ pub extern "C" fn objc_rootAutorelease(obj: *mut c_void) -> *mut c_void {
     objc_autorelease(obj)
 }
 
+/// Look up a class in the ObjC registry without invoking `HOOK_GET_CLASS`
+/// (which calls back into `libswiftCore`'s `getObjCClassByMangledName` and would
+/// self-deadlock if called while Swift is realizing that class's metadata).
+pub(crate) fn lookup_registered_class(name: &str) -> *const ObjcClass {
+    registry().read().unwrap().by_name.get(name).copied().unwrap_or(0) as *const ObjcClass
+}
+
 pub extern "C" fn objc_getClass(name: *const c_char) -> *const ObjcClass {
     if name.is_null() { return std::ptr::null(); }
     let s = unsafe { CStr::from_ptr(name).to_string_lossy() };
-    let found = registry().read().unwrap().by_name.get(s.as_ref()).copied().unwrap_or(0) as *const ObjcClass;
+    let found = lookup_registered_class(s.as_ref());
     if !found.is_null() {
         return found;
     }
@@ -1012,6 +1019,43 @@ pub extern "C" fn object_dispose(obj: *mut c_void) -> *mut c_void {
     std::ptr::null_mut()
 }
 
+fn ensure_dispatch_class(name: &str) -> *const ObjcClass {
+    let existing = lookup_registered_class(name);
+    if !existing.is_null() {
+        return existing;
+    }
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let existing = lookup_registered_class(name);
+    if !existing.is_null() {
+        return existing;
+    }
+    let ensure_parent = |parent_name: &str, super_cls: *const ObjcClass| -> *const ObjcClass {
+        let p = lookup_registered_class(parent_name);
+        if !p.is_null() {
+            return p;
+        }
+        let Ok(cname) = std::ffi::CString::new(parent_name) else {
+            return super_cls;
+        };
+        let c = objc_allocateClassPair(super_cls, cname.as_ptr(), 0);
+        if c.is_null() {
+            return lookup_registered_class(parent_name);
+        }
+        objc_registerClassPair(c);
+        c
+    };
+    let os_obj = ensure_parent("OS_object", ns_object_class());
+    let super_cls = if name == "OS_object" {
+        return os_obj;
+    } else if name == "OS_dispatch_object" || name == "OS_os_log" {
+        os_obj
+    } else {
+        ensure_parent("OS_dispatch_object", os_obj)
+    };
+    ensure_parent(name, super_cls)
+}
+
 pub extern "C" fn object_getClass(obj: *const c_void) -> *const ObjcClass {
     let addr = obj as usize;
     if addr < 0x1000 || (addr & 7) != 0 || is_tagged_pointer(obj) {
@@ -1033,6 +1077,9 @@ pub extern "C" fn object_getClass(obj: *const c_void) -> *const ObjcClass {
         if is_known_objc_class(canon_isa) {
             return canon_isa as *const ObjcClass;
         }
+    }
+    if let Some(cls_name) = obuntu_abi_darwin::sync::dispatch_object_class_name(obj) {
+        return ensure_dispatch_class(cls_name);
     }
     // Recognize CoreFoundation toll-free bridged objects (valid dummy ISA headers registered by darwin).
     let word0 = isa as usize as u64;

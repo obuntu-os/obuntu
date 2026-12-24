@@ -325,6 +325,50 @@ fn read_keypath(kp: usize, dst: usize, value_type: usize) -> bool {
     there
 }
 
+/// Marker boxed inside `Environment<T>` (case 0) when initialized via `Environment(T.self)`
+/// for an `@Observable` object type `T`.
+struct ObservableEnvKey(usize);
+
+thread_local! {
+    static OBSERVABLE_OVERRIDES: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn last_observable_map() -> &'static std::sync::Mutex<HashMap<usize, usize>> {
+    static M: std::sync::OnceLock<std::sync::Mutex<HashMap<usize, usize>>> = std::sync::OnceLock::new();
+    M.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+/// Evaluates `f` with `@Observable` object `obj` (nullable) bound in the environment for `ty`.
+pub fn with_observable<R>(ty: usize, obj: usize, f: impl FnOnce() -> R) -> R {
+    if obj >= 0x1000 {
+        crate::swift::retain_object(obj);
+        if let Some(prev) = last_observable_map().lock().unwrap().insert(ty, obj) {
+            if prev >= 0x1000 {
+                crate::swift::release_object(prev);
+            }
+        }
+    }
+    OBSERVABLE_OVERRIDES.with(|v| v.borrow_mut().push((ty, obj)));
+    let res = f();
+    OBSERVABLE_OVERRIDES.with(|v| {
+        v.borrow_mut().pop();
+    });
+    res
+}
+
+fn lookup_observable(ty: usize) -> usize {
+    if let Some(obj) = OBSERVABLE_OVERRIDES.with(|v| {
+        v.borrow()
+            .iter()
+            .rev()
+            .find(|(k, _)| *k == ty)
+            .map(|(_, o)| *o)
+    }) {
+        return obj;
+    }
+    last_observable_map().lock().unwrap().get(&ty).copied().unwrap_or(0)
+}
+
 /// Resolves the `Environment` property at `ptr` (type `meta`) to `.value(current)`.
 pub fn link_environment(ptr: usize, meta_env: usize) {
     let value_type = arg(meta_env, 0);
@@ -334,6 +378,17 @@ pub fn link_environment(ptr: usize, meta_env: usize) {
         return;
     }
     let kp = unsafe { *(ptr as *const usize) };
+    if let Some(obs_key) = crate::boxes::get::<ObservableEnvKey>(kp) {
+        let obj = lookup_observable(obs_key.0);
+        if obj >= 0x1000 {
+            crate::swift::retain_object(obj);
+            crate::swift::release_object(kp);
+            unsafe { *(ptr as *mut usize) = obj };
+            let size = obuntu_abi_swift::metadata::metadata_size(content_meta as *const c_void);
+            unsafe { *((ptr + size - 1) as *mut u8) = 1 };
+        }
+        return;
+    }
     match key_of_keypath(kp) {
         Some(key) => {
             crate::swift::release_object(kp);
@@ -368,6 +423,14 @@ extern "C" fn environment_init(f: &mut SwiftFrame) {
     }
 }
 
+/// `Environment(_ objectType: T.Type)` where `T: Observable` (iOS 17 / macOS 14).
+/// Since `T: AnyObject`, `Environment<T>` is frozen at 9 bytes and returned in `(rax, rdx)`.
+extern "C" fn environment_init_observable(f: &mut SwiftFrame) {
+    let value_type = if f.arg(1) >= 0x1000 { f.arg(1) as usize } else { f.arg(0) as usize };
+    let key_box = crate::boxes::new_box(ObservableEnvKey(value_type)) as u64;
+    f.ret2(key_box, 0);
+}
+
 /// `Environment.wrappedValue`: self by address, `Self`.
 extern "C" fn environment_get(f: &mut SwiftFrame) {
     let env_meta = f.arg(0) as usize;
@@ -379,6 +442,14 @@ extern "C" fn environment_get(f: &mut SwiftFrame) {
         return;
     }
     let kp = unsafe { *(f.self_ as *const usize) };
+    if let Some(obs_key) = crate::boxes::get::<ObservableEnvKey>(kp) {
+        let obj = lookup_observable(obs_key.0);
+        if obj >= 0x1000 {
+            crate::swift::retain_object(obj);
+        }
+        unsafe { *(f.indirect as *mut usize) = obj };
+        return;
+    }
     match key_of_keypath(kp) {
         Some(key) => read_key(key, f.indirect as usize),
         None => {
@@ -397,6 +468,7 @@ mod wrapper {
     use super::*;
 crate::swift_fns! {
     "_$s7SwiftUI11EnvironmentVyACyxGs7KeyPathCyAA0C6ValuesVxGcfC" => obuntu_sui_env_init: environment_init,
+    "_$s7SwiftUI11EnvironmentVyACyxGxmcRlzC11Observation10ObservableRzlufC" => obuntu_sui_env_init_obs: environment_init_observable,
     "_$s7SwiftUI11EnvironmentV12wrappedValuexvg" => obuntu_sui_env_get: environment_get,
     "_$s7SwiftUI13OpenURLActionV14callAsFunctionyy10Foundation3URLVF" => obuntu_sui_open_url: open_url_call,
 }

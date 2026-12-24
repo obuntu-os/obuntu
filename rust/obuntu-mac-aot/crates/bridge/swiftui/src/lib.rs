@@ -104,6 +104,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     host::register(syms);
     alignment::register_swift_fns(syms);
     obuntu_abi_swift::set_algebra::register_option_set(syms, "7SwiftUI21PinnedScrollableViewsV");
+    obuntu_abi_swift::set_algebra::register_option_set(syms, "7SwiftUI19AccessibilityTraitsV");
+    obuntu_abi_swift::set_algebra::register_option_set(syms, "7SwiftUI8KeyPressV6PhasesV");
 }
 
 /// Resolves SwiftUI symbols made on demand: conformance descriptors and witness tables.

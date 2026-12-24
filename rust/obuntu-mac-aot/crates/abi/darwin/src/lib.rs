@@ -108,6 +108,9 @@ extern "C" fn darwin_error() -> *mut c_int {
 }
 
 extern "C" fn darwin_c_exit(code: c_int) -> ! {
+    if std::env::var_os("OBUNTU_MAC_TRACE_APP").is_some() {
+        eprintln!("[darwin] exit({code})");
+    }
     gs_tls::mark_process_exiting();
     unsafe { exit(code) }
 }

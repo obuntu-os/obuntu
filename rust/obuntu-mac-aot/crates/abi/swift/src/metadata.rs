@@ -947,6 +947,21 @@ pub fn named_descriptor_for_symbol(symbol: &str) -> Option<usize> {
     if let Some(&d) = named_descriptors().lock().unwrap().get(symbol) {
         return Some(d);
     }
+    if is_proto {
+        if let Some(existing) = lookup_known_protocol(&ty) {
+            let desc = existing as usize;
+            descriptor_mangled_names().lock().unwrap().insert(desc, ty.to_owned());
+            named_descriptors().lock().unwrap().insert(symbol.to_owned(), desc);
+            return Some(desc);
+        }
+    } else if let Some(meta) = lookup_known_mangled_type(&ty) {
+        let existing = swift_getTypeContextDescriptor(meta) as usize;
+        if existing >= 0x1000 {
+            descriptor_mangled_names().lock().unwrap().insert(existing, ty.to_owned());
+            named_descriptors().lock().unwrap().insert(symbol.to_owned(), existing);
+            return Some(existing);
+        }
+    }
     let text = ty.as_bytes();
     let node = crate::type_names::parse_type_name(text, text.as_ptr() as usize)?;
     let simple: &'static str = Box::leak(crate::type_names::simple_name(&node)?.into_boxed_str());
@@ -3885,15 +3900,41 @@ pub extern "C" fn swift_getExistentialMetatypeMetadata(
 }
 
 pub fn lookup_existential_info(meta: *const c_void) -> Option<ExistentialTypeInfo> {
-    if (meta as usize) < 0x1000 {
+    let addr = meta as usize;
+    if !is_valid_user_ptr(addr, 8) {
         return None;
     }
-    meta_reg()
-        .lock()
-        .unwrap()
-        .existential_info
-        .get(&(meta as usize))
-        .cloned()
+    if let Some(info) = meta_reg().lock().unwrap().existential_info.get(&addr).cloned() {
+        return Some(info);
+    }
+    // Parse live `TargetExistentialTypeMetadata` created by `libswiftCore.dylib` or app code:
+    // +0x00: kind (0x303), +0x08: flags (u32), +0x0c: num_protocols (u32),
+    // +0x10: optional superclass (usize, if bit 30 of flags), then protocols[num_protocols].
+    if metadata_kind(meta) != KIND_EXISTENTIAL {
+        return None;
+    }
+    let flags = unsafe { *((addr + 8) as *const u32) };
+    let num_protocols = unsafe { *((addr + 12) as *const u32) } as usize;
+    if num_protocols > 64 {
+        return None;
+    }
+    let class_constraint = if (flags & 0x8000_0000) != 0 { 1 } else { 0 };
+    let has_superclass = (flags & 0x4000_0000) != 0;
+    let superclass = if has_superclass {
+        unsafe { *((addr + 16) as *const usize) }
+    } else {
+        0
+    };
+    let proto_base = addr + 16 + if has_superclass { 8 } else { 0 };
+    let mut protocols = Vec::with_capacity(num_protocols);
+    for i in 0..num_protocols {
+        protocols.push(unsafe { *((proto_base + i * 8) as *const usize) });
+    }
+    Some(ExistentialTypeInfo {
+        class_constraint,
+        superclass,
+        protocols,
+    })
 }
 
 /// Marks an Objective-C protocol in a list of protocol references.

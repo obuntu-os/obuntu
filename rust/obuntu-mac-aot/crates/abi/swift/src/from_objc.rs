@@ -12,7 +12,7 @@ use crate::{any_hashable, cast, metadata};
 use obuntu_abi_foundation::collections::{nsarray_to_vec, nsdict_to_pairs};
 use obuntu_abi_foundation::strings::nsstring_to_string;
 use obuntu_abi_foundation::values::{nsnumber_to_val, NumberVal};
-use obuntu_abi_objc::runtime::{is_objc_instance, objc_getClass, objc_msgSend, objc_opt_isKindOfClass, object_getClass};
+use obuntu_abi_objc::runtime::{is_objc_instance, objc_getClass, objc_msgSend, objc_opt_isKindOfClass};
 use obuntu_abi_objc::selector::intern_sel;
 use std::collections::HashMap;
 use std::ffi::{c_void, CStr};
@@ -266,7 +266,7 @@ pub(crate) fn set_items(set: u64) -> Vec<(u64, u64)> {
 pub fn bridge(object: u64, ty: u64, out: u64) -> bool {
     if !is_objc_instance(object as *const c_void)
         && !obuntu_abi_objc::runtime::is_cf_bridged_object(object as *const c_void)
-        && object_getClass(object as *const c_void).is_null()
+        && obuntu_abi_objc::runtime::object_getClass(object as *const c_void).is_null()
     {
         return false;
     }
@@ -411,6 +411,16 @@ fn through_conformance(object: u64, ty: u64, out: u64) -> bool {
     dealloc(result);
     made
 }
+/// Bridge an `NSDictionary` to Swift `[AnyHashable: Any]` storage (returns 0 if null or empty fails).
+pub fn nsdict_to_swift_any_hashable(object: u64) -> u64 {
+    if object < 0x1000 || !is_kind(object, c"NSDictionary") {
+        return 0;
+    }
+    let k = any_hashable::any_hashable_type();
+    let v = stdlib_types().t_any.meta as u64;
+    table(&dictionary_items(object), k, v, hashable(k)).unwrap_or(0)
+}
+
 /// `_ObjectiveCBridgeable._ObjectiveCType`.
 pub const OBJC_TYPE: &str = "_$s15_ObjectiveCTypes01_A11CBridgeablePTl";
 

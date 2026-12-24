@@ -102,7 +102,13 @@ pub fn define_types() {
     define("7SwiftUI9MenuOrderV", "MenuOrder", Layout::Pod(1, 1, 0));
     define("7Symbols19SymbolEffectOptionsV", "SymbolEffectOptions", Layout::Pod(8, 8, 0));
     define("7Symbols21DisappearSymbolEffectV", "DisappearSymbolEffect", Layout::Pod(8, 8, 0));
+    define("7Symbols19ReplaceSymbolEffectV", "ReplaceSymbolEffect", Layout::Pod(8, 8, 0));
     define("7Symbols25SymbolEffectConfigurationV", "SymbolEffectConfiguration", Layout::Pod(8, 8, 0));
+    define("7SwiftUI11DragGestureV5ValueV", "Value", Layout::Pod(32, 8, 0));
+    define("7SwiftUI11DragGestureV", "DragGesture", Layout::Pod(16, 8, 0));
+    define("7SwiftUI17DragConfigurationV", "DragConfiguration", Layout::Pod(8, 8, 0));
+    define("7SwiftUI12DropProposalV", "DropProposal", Layout::Pod(8, 8, 0));
+    define("7SwiftUI14_TaskModifier2V", "_TaskModifier2", Layout::Pod(8, 8, 0));
 }
 
 fn ret_bytes(f: &mut SwiftFrame, v: u64) {
@@ -544,6 +550,20 @@ extern "C" fn ax_child_contain(f: &mut SwiftFrame) {
     f.ret1(0);
 }
 
+extern "C" fn zero_byte_indirect(f: &mut SwiftFrame) {
+    if f.indirect >= 0x1000 {
+        unsafe { *(f.indirect as *mut u8) = 0 };
+    }
+    f.ret1(0);
+}
+
+extern "C" fn zero_u32_indirect(f: &mut SwiftFrame) {
+    if f.indirect >= 0x1000 {
+        unsafe { *(f.indirect as *mut u32) = 0 };
+    }
+    f.ret1(0);
+}
+
 extern "C" fn zero_word_indirect(f: &mut SwiftFrame) {
     if f.indirect >= 0x1000 {
         unsafe { *(f.indirect as *mut u64) = 0 };
@@ -569,6 +589,105 @@ extern "C" fn entitlement_state_value(f: &mut SwiftFrame) {
 
 /// Zero-sized style initializers (`PlainButtonStyle()`, ...): nothing to store.
 extern "C" fn empty_init(_f: &mut SwiftFrame) {}
+
+extern "C" fn ret_zero_f64_2(f: &mut SwiftFrame) {
+    f.ret_f64(&[0.0, 0.0]);
+}
+extern "C" fn ret_zero_f64_1(f: &mut SwiftFrame) {
+    f.ret_f64(&[0.0]);
+}
+extern "C" fn ret_zero_u64(f: &mut SwiftFrame) {
+    f.ret1(0);
+}
+extern "C" fn ret_one_u64(f: &mut SwiftFrame) {
+    f.ret1(1);
+}
+extern "C" fn ret_nil_int(f: &mut SwiftFrame) {
+    f.ret2(0, 1);
+}
+extern "C" fn noop_misc(_f: &mut SwiftFrame) {}
+
+extern "C" fn geom_proxy_size(f: &mut SwiftFrame) {
+    if f.self_ >= 0x1000 {
+        let w = unsafe { *(f.self_ as *const f64) };
+        let h = unsafe { *((f.self_ + 8) as *const f64) };
+        f.ret_f64(&[if w > 0.0 { w } else { 400.0 }, if h > 0.0 { h } else { 400.0 }]);
+    } else {
+        f.ret_f64(&[400.0, 400.0]);
+    }
+}
+
+extern "C" fn geom_proxy_frame(f: &mut SwiftFrame) {
+    if f.self_ >= 0x1000 {
+        let w = unsafe { *(f.self_ as *const f64) };
+        let h = unsafe { *((f.self_ + 8) as *const f64) };
+        f.ret_f64(&[0.0, 0.0, if w > 0.0 { w } else { 400.0 }, if h > 0.0 { h } else { 400.0 }]);
+    } else {
+        f.ret_f64(&[0.0, 0.0, 400.0, 400.0]);
+    }
+}
+
+extern "C" fn drag_gesture_init(f: &mut SwiftFrame) {
+    if f.indirect >= 0x1000 {
+        unsafe {
+            *(f.indirect as *mut u64) = f.xmm[0];
+            *((f.indirect + 8) as *mut u64) = 0;
+        }
+    }
+    f.ret1(0);
+}
+
+extern "C" fn gesture_wrap_copy(f: &mut SwiftFrame) {
+    if f.indirect >= 0x1000 {
+        unsafe { *(f.indirect as *mut u64) = 0 };
+    }
+}
+
+extern "C" fn with_animation_completion(f: &mut SwiftFrame) {
+    let body_fn = f.arg(2) as usize;
+    let body_ctx = f.arg(3) as usize;
+    if body_fn >= 0x1000 {
+        let r = crate::swift::call(body_fn, body_ctx, f.indirect as usize, &[]);
+        f.error = r.error;
+    }
+    let comp_fn = f.arg(4) as usize;
+    let comp_ctx = f.arg(5) as usize;
+    if f.error == 0 && comp_fn >= 0x1000 {
+        crate::swift::call(comp_fn, comp_ctx, 0, &[]);
+    }
+}
+
+extern "C" fn nsvr_ctx_env(f: &mut SwiftFrame) {
+    let env = crate::env_values::current_values();
+    if f.indirect >= 0x1000 {
+        unsafe { *(f.indirect as *mut u64) = env as u64 };
+    } else {
+        f.ret1(env as u64);
+    }
+}
+
+extern "C" fn key_home(f: &mut SwiftFrame) {
+    let w = make_string("\u{F729}");
+    f.ret2(w[0], w[1]);
+}
+extern "C" fn key_end(f: &mut SwiftFrame) {
+    let w = make_string("\u{F72B}");
+    f.ret2(w[0], w[1]);
+}
+extern "C" fn key_page_up(f: &mut SwiftFrame) {
+    let w = make_string("\u{F72C}");
+    f.ret2(w[0], w[1]);
+}
+extern "C" fn key_page_down(f: &mut SwiftFrame) {
+    let w = make_string("\u{F72D}");
+    f.ret2(w[0], w[1]);
+}
+extern "C" fn key_delete_forward(f: &mut SwiftFrame) {
+    let w = make_string("\u{F728}");
+    f.ret2(w[0], w[1]);
+}
+extern "C" fn modifiers_numeric_pad(f: &mut SwiftFrame) { ret_bytes(f, 32); }
+extern "C" fn modifiers_caps_lock(f: &mut SwiftFrame) { ret_bytes(f, 1); }
 
 crate::swift_fns! {
     "_$s7SwiftUI15SafeAreaRegionsV3allACvgZ" => obuntu_sui_sar_all: safe_area_all,
@@ -703,10 +822,92 @@ crate::swift_fns! {
     "_$s7SwiftUI19AccessibilityTraitsV13isSearchFieldACvgZ" => obuntu_sui_ax_search: zero_word_indirect,
     "_$s7SwiftUI19AccessibilityTraitsV17updatesFrequentlyACvgZ" => obuntu_sui_ax_updates: zero_word_indirect,
     "_$s7SwiftUI19AccessibilityTraitsV8isHeaderACvgZ" => obuntu_sui_ax_header: zero_word_indirect,
-    "_$s7SwiftUI26AccessibilityChildBehaviorV7combineACvgZ" => obuntu_sui_ax_combine: zero_word_indirect,
-    "_$s7SwiftUI20TableColumnAlignmentV8trailingACvgZ" => obuntu_sui_tbl_col_trailing: zero_word_indirect,
-    "_$s7SwiftUI12ButtonSizingV8flexibleACvgZ" => obuntu_sui_btn_sizing_flex: zero_word_indirect,
+    "_$s7SwiftUI26AccessibilityChildBehaviorV7combineACvgZ" => obuntu_sui_ax_combine: zero_byte_indirect,
+    "_$s7SwiftUI20TableColumnAlignmentV8trailingACvgZ" => obuntu_sui_tbl_col_trailing: zero_byte_indirect,
+    "_$s7SwiftUI12ButtonSizingV8flexibleACvgZ" => obuntu_sui_btn_sizing_flex: zero_byte_indirect,
     "_$s7SwiftUI15LayoutDirectionO2eeoiySbAC_ACtFZ" => obuntu_sui_layout_dir_eq: enum_ptr_eq,
+    // Gestures, Drag/Drop, GeometryProxy
+    "_$s7SwiftUI11DragGestureV15minimumDistance15coordinateSpaceAC12CoreGraphics7CGFloatV_xtcAA010CoordinateH8ProtocolRzlufC" => obuntu_sui_drag_gesture_init: drag_gesture_init,
+    "_$s7SwiftUI11DragGestureV5ValueV11translationSo6CGSizeVvg" => obuntu_sui_drag_val_trans: ret_zero_f64_2,
+    "_$s7SwiftUI7GesturePAAE7onEndedyAA01_eC0VyxGy5ValueQzcF" => obuntu_sui_gesture_ended: gesture_wrap_copy,
+    "_$s7SwiftUI7GesturePAASQ5ValueRpzrlE9onChangedyAA01_fC0VyxGyAEcF" => obuntu_sui_gesture_changed: gesture_wrap_copy,
+    "_$s7SwiftUI11DragSessionV5phaseAC5PhaseOvg" => obuntu_sui_drag_sess_phase: zero_byte_indirect,
+    "_$s7SwiftUI11DropSessionV4sizeSo6CGSizeVvg" => obuntu_sui_drop_sess_size: ret_zero_f64_2,
+    "_$s7SwiftUI11DropSessionV5phaseAC5PhaseOvg" => obuntu_sui_drop_sess_phase: zero_byte_indirect,
+    "_$s7SwiftUI11DropSessionV8locationSo7CGPointVvg" => obuntu_sui_drop_sess_loc: ret_zero_f64_2,
+    "_$s7SwiftUI8DropInfoV18hasItemsConforming2toSbSay22UniformTypeIdentifiers6UTTypeVG_tF" => obuntu_sui_drop_info_has: ret_zero_u64,
+    "_$s7SwiftUI8DropInfoV8locationSo7CGPointVvg" => obuntu_sui_drop_info_loc: ret_zero_f64_2,
+    "_$s7SwiftUI12DropProposalV9operationAcA0C9OperationO_tcfC" => obuntu_sui_drop_proposal: zero_word_indirect,
+    "_$s7SwiftUI12DropDelegatePAAE10dropExited4infoyAA0C4InfoV_tF" => obuntu_sui_drop_del_exit: noop_misc,
+    "_$s7SwiftUI17DragConfigurationV19OperationsWithinAppV9allowCopy0H4Move0H6DeleteAESb_S2btcfC" => obuntu_sui_drag_cfg_in: zero_u32_indirect,
+    "_$s7SwiftUI17DragConfigurationV20OperationsOutsideAppV9allowCopy0H4Move0H6DeleteAESb_S2btcfC" => obuntu_sui_drag_cfg_out: zero_u32_indirect,
+    "_$s7SwiftUI17DragConfigurationV19operationsWithinApp0e7OutsideG0A2C010OperationsfG0V_AC0ihG0VtcfC" => obuntu_sui_drag_cfg_init: zero_word_indirect,
+    "_$s7SwiftUI13GeometryProxyV4sizeSo6CGSizeVvg" => obuntu_sui_geom_size: geom_proxy_size,
+    "_$s7SwiftUI13GeometryProxyV5frame2inSo6CGRectVx_tAA23CoordinateSpaceProtocolRzlF" => obuntu_sui_geom_frame: geom_proxy_frame,
+    // Keys, Shortcuts, Modifiers, Triggers, Accessibility, Animations, Styles
+    "_$s7SwiftUI13KeyEquivalentV4homeACvgZ" => obuntu_sui_key_home: key_home,
+    "_$s7SwiftUI13KeyEquivalentV3endACvgZ" => obuntu_sui_key_end: key_end,
+    "_$s7SwiftUI13KeyEquivalentV6pageUpACvgZ" => obuntu_sui_key_pgup: key_page_up,
+    "_$s7SwiftUI13KeyEquivalentV8pageDownACvgZ" => obuntu_sui_key_pgdn: key_page_down,
+    "_$s7SwiftUI13KeyEquivalentV13deleteForwardACvgZ" => obuntu_sui_key_delfwd: key_delete_forward,
+    "_$s7SwiftUI13KeyEquivalentVyACSJcfC" => obuntu_sui_keyeq_char: identity2,
+    "_$s7SwiftUI14EventModifiersV10numericPadACvgZ" => obuntu_sui_mod_numpad: modifiers_numeric_pad,
+    "_$s7SwiftUI14EventModifiersV8capsLockACvgZ" => obuntu_sui_mod_capslock: modifiers_caps_lock,
+    "_$s7SwiftUI16KeyboardShortcutV12LocalizationV6customAEvgZ" => obuntu_sui_sc_loc_custom: zero_byte_indirect,
+    "_$s7SwiftUI16KeyboardShortcutV_9modifiers12localizationAcA13KeyEquivalentV_AA14EventModifiersVAC12LocalizationVtcfC" => obuntu_sui_sc_init3: shortcut_init,
+    "_$s7SwiftUI14SubmitTriggersV4textACvgZ" => obuntu_sui_submit_text: zero_u32_indirect,
+    "_$s7SwiftUI19SymbolRenderingModeV10multicolorACvgZ" => obuntu_sui_sym_multicolor: zero_byte_indirect,
+    "_$s7SwiftUI22ContentMarginPlacementV16scrollIndicatorsACvgZ" => obuntu_sui_cm_scroll: zero_byte_indirect,
+    "_$s7SwiftUI23AccessibilityActionKindV7defaultACvgZ" => obuntu_sui_ax_action_def: zero_word_indirect,
+    "_$s7SwiftUI19AccessibilityTraitsV10isSelectedACvgZ" => obuntu_sui_ax_selected: zero_word_indirect,
+    "_$s7SwiftUI19AccessibilityTraitsV8isButtonACvgZ" => obuntu_sui_ax_button: zero_word_indirect,
+    "_$s7SwiftUI26AccessibilityChildBehaviorV6ignoreACvgZ" => obuntu_sui_ax_ignore: zero_byte_indirect,
+    "_$s7SwiftUI27AnimationCompletionCriteriaV7removedACvgZ" => obuntu_sui_anim_crit_rem: zero_byte_indirect,
+    "_$s7SwiftUI9AnimationV5speedyACSdF" => obuntu_sui_anim_speed: animation_delay,
+    "_$s7SwiftUI13withAnimation_18completionCriteria_0E0xAA0D0VSg_AA0d10CompletionF0VxyKXEyyctKlF" => obuntu_sui_with_anim_comp: with_animation_completion,
+    "_$s7SwiftUI11TransactionV9animationAA9AnimationVSgvs" => obuntu_sui_tx_anim_set: noop_misc,
+    "_$s7SwiftUI18IdentityTransitionVACycfC" => obuntu_sui_id_trans_init: empty_init,
+    "_$s7SwiftUI14PlainListStyleVACycfC" => obuntu_sui_plain_list_style: empty_init,
+    "_$s7SwiftUI27RoundedBorderTextFieldStyleVACycfC" => obuntu_sui_rb_tf_style: empty_init,
+    "_$s7SwiftUI28BorderedProminentButtonStyleVACycfC" => obuntu_sui_bp_btn_style: empty_init,
+    "_$s7SwiftUI8MaterialV4thinACvgZ" => obuntu_sui_material_thin2: material_thin,
+    "_$s7SwiftUI8MaterialV10ultraThickACvgZ" => obuntu_sui_material_uthick: material_bar,
+    "_$s7SwiftUI8KeyPressV6PhasesV4downAEvgZ" => obuntu_sui_kp_down: ret_one_u64,
+    "_$s7SwiftUI8KeyPressV6PhasesV6repeatAEvgZ" => obuntu_sui_kp_repeat: ret_one_u64,
+    "_$s7SwiftUI15ScrollViewProxyV8scrollTo_6anchoryx_AA9UnitPointVSgtSHRzlF" => obuntu_sui_svp_scroll: noop_misc,
+    "_$s7SwiftUI19HorizontalAlignmentVyAcA0D2ID_pXpcfC" => obuntu_sui_halign_init: ret_zero_u64,
+    "_$s7SwiftUI11AlignmentIDPAAE16_combineExplicit10childValue_4intoy12CoreGraphics7CGFloatV_SiAISgztFZ" => obuntu_sui_align_combine: noop_misc,
+    "_$s7SwiftUI14ViewDimensionsVy12CoreGraphics7CGFloatVAA19HorizontalAlignmentVcig" => obuntu_sui_vdim_halign: ret_zero_f64_1,
+    "_$s7SwiftUI14_TaskModifier2V4name18executorPreference8priority6actionACSS_Sch_pSgScPyyYaYAcntcfC" => obuntu_sui_task_mod2: zero_word_indirect,
+    "_$s7SwiftUI18_TaskValueModifierV5value8priority6actionACyxGx_ScPyyYaYbctcfC" => obuntu_sui_task_val_mod: zero_word_indirect,
+    "_$s7SwiftUI19_TaskValueModifier2V2id4name18executorPreference8priority6actionACyxGx_SSSch_pSgScPyyYaYAcntcfC" => obuntu_sui_task_val_mod2: zero_word_indirect,
+    "_$s7SwiftUI23_GeometryActionModifierV5value6actionACyxGxAA0C5ProxyVc_yxctcfC" => obuntu_sui_geom_act_mod: zero_word_indirect,
+    "_$s7SwiftUI26NSViewRepresentableContextV11environmentAA17EnvironmentValuesVvg" => obuntu_sui_nsvr_ctx_env: nsvr_ctx_env,
+    // Protocol extension defaults
+    "_$s7SwiftUI4ViewPAAE05_makeC04view6inputsAA01_C7OutputsVAA11_GraphValueVyxG_AA01_C6InputsVtFZ" => obuntu_sui_view_make: zero_word_indirect,
+    "_$s7SwiftUI4ViewPAAE05_makeC4List4view6inputsAA01_cE7OutputsVAA11_GraphValueVyxG_AA01_cE6InputsVtFZ" => obuntu_sui_view_makelist: zero_word_indirect,
+    "_$s7SwiftUI4ViewPAAE14_viewListCount6inputsSiSgAA01_ceF6InputsV_tFZ" => obuntu_sui_view_listcnt: ret_nil_int,
+    "_$s7SwiftUI12ViewModifierPAAE05_makeC08modifier6inputs4bodyAA01_C7OutputsVAA11_GraphValueVyxG_AA01_C6InputsVAiA01_J0V_ANtctFZ" => obuntu_sui_vm_make: zero_word_indirect,
+    "_$s7SwiftUI12ViewModifierPAAE05_makeC4List8modifier6inputs4bodyAA01_cF7OutputsVAA11_GraphValueVyxG_AA01_cF6InputsVAiA01_K0V_ANtctFZ" => obuntu_sui_vm_makelist: zero_word_indirect,
+    "_$s7SwiftUI12ViewModifierPAAE14_viewListCount6inputs4bodySiSgAA01_cfG6InputsV_AgIXEtFZ" => obuntu_sui_vm_listcnt: ret_nil_int,
+    "_$s7SwiftUI13PreferenceKeyPAAE17_isReadableByHostSbvgZ" => obuntu_sui_pk_readable: ret_zero_u64,
+    "_$s7SwiftUI13PreferenceKeyPAAE22_includesRemovedValuesSbvgZ" => obuntu_sui_pk_removed: ret_zero_u64,
+    "_$s7SwiftUI13PreferenceKeyPAASQ5ValueRpzrlE22_preferenceValuesEqualySbAE_AEtFZ" => obuntu_sui_pk_eq: ret_zero_u64,
+    "_$s7SwiftUI14EnvironmentKeyPAAE12_valuesEqualySb5ValueQz_AFtFZ" => obuntu_sui_ek_eq1: ret_zero_u64,
+    "_$s7SwiftUI14EnvironmentKeyPAASQ5ValueRpzrlE12_valuesEqualySbAE_AEtFZ" => obuntu_sui_ek_eq2: ret_zero_u64,
+    "_$s7SwiftUI15DynamicPropertyPAAE05_makeD02in9container11fieldOffset6inputsyAA01_cD6BufferVz_AA11_GraphValueVyqd__GSiAA01_L6InputsVztlFZ" => obuntu_sui_dp_make: noop_misc,
+    "_$s7SwiftUI15DynamicPropertyPAAE18_propertyBehaviorss6UInt32VvgZ" => obuntu_sui_dp_behav: ret_zero_u64,
+    "_$s7SwiftUI15DynamicPropertyPAAE20_propertyStorageSizeSiSgvgZ" => obuntu_sui_dp_size: ret_nil_int,
+    "_$s7SwiftUI15DynamicPropertyPAAE6updateyyF" => obuntu_sui_dp_update: noop_misc,
+    "_$s7SwiftUI19NSViewRepresentablePAAE14_layoutOptionsyAA013_PlatformViewd6LayoutF0V0C4TypeQzFZ" => obuntu_sui_nsvr_lo: ret_zero_u64,
+    "_$s7SwiftUI19NSViewRepresentablePAAE19_identifiedViewTree2inAA011_IdentifiedfG0O0C4TypeQz_tF" => obuntu_sui_nsvr_ivt: zero_word_indirect,
+    "_$s7SwiftUI19NSViewRepresentablePAAE21_overrideLayoutTraits_3foryAA01_fG0Vz_0C4TypeQztF" => obuntu_sui_nsvr_olt: noop_misc,
+    "_$s7SwiftUI19NSViewRepresentablePAAE21_overrideSizeThatFits_2in6nsViewySo6CGSizeVz_AA09_ProposedF0V0C4TypeQztF" => obuntu_sui_nsvr_ostf: noop_misc,
+    "_$s7SwiftUI19NSViewRepresentablePAAE24_modifyBridgedViewInputsyyAA01_gH0VzFZ" => obuntu_sui_nsvr_mbi: noop_misc,
+    "_$s7SwiftUI19NSViewRepresentablePAAE35_invalidatesSizeOnConstraintChangesSbvgZ" => obuntu_sui_nsvr_inv: ret_zero_u64,
+    // Symbols
+    "_$s7Symbols19ReplaceSymbolEffectVACycfC" => obuntu_sui_sym_rep_init: zero_word_indirect,
+    "_$s7Symbols19ReplaceSymbolEffectV5offUpACvg" => obuntu_sui_sym_rep_offup: zero_word_indirect,
 }
 
 /// Enum case tags (`…WC`) of the enums defined here.
@@ -850,5 +1051,17 @@ pub fn register(syms: &mut HashMap<&'static str, usize>) {
     if disappear_td >= 0x1000 {
         let mc = obuntu_abi_swift::conformance::define(disappear_td, sym_proto, None, |_| Vec::new()) as usize;
         syms.insert("_$s7Symbols21DisappearSymbolEffectVAA0cD0AAMc", mc);
+    }
+    let replace_td = crate::types::desc("7Symbols19ReplaceSymbolEffectV") as u64;
+    if replace_td >= 0x1000 {
+        let mc = obuntu_abi_swift::conformance::define(replace_td, sym_proto, None, |_| Vec::new()) as usize;
+        syms.insert("_$s7Symbols19ReplaceSymbolEffectVAA0cD0AAMc", mc);
+    }
+    let drag_val_td = crate::types::desc("7SwiftUI11DragGestureV5ValueV") as u64;
+    if drag_val_td >= 0x1000 {
+        let mc = obuntu_abi_swift::conformance::define(drag_val_td, obuntu_abi_swift::rt::known_protocol("SQ"), None, |_| {
+            vec![(obuntu_abi_swift::stdlib_collections::slot("_$sSQ2eeoiySbx_xtFZTq"), obuntu_abi_swift::swift_entry_addr!(obuntu_sui_layout_dir_eq) as u64)]
+        }) as usize;
+        syms.insert("_$s7SwiftUI11DragGestureV5ValueVSQAAMc", mc);
     }
 }

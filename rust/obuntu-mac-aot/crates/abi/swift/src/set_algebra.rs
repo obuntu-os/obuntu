@@ -339,6 +339,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         "So24OS_dispatch_queue_serialC8DispatchE10AttributesV",
         "So18OS_dispatch_sourceC8DispatchE10TimerFlagsV",
         "So18OS_dispatch_sourceC8DispatchE15FileSystemEventV",
+        "So18OS_dispatch_sourceC8DispatchE19MemoryPressureEventV",
     ] {
         register_option_set(syms, stem);
     }

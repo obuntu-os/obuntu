@@ -40,7 +40,7 @@ pub mod containers;
 mod equality;
 pub mod icu;
 pub mod format;
-mod formatters;
+pub mod formatters;
 pub mod regex;
 pub mod geometry;
 pub mod http_client;
@@ -214,6 +214,11 @@ const CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSDateComponentsFormatter", "_OBJC_CLASS_$_NSDateComponentsFormatter", "_OBJC_METACLASS_$_NSDateComponentsFormatter"),
     ("NSRelativeDateTimeFormatter", "_OBJC_CLASS_$_NSRelativeDateTimeFormatter", "_OBJC_METACLASS_$_NSRelativeDateTimeFormatter"),
     ("NSListFormatter", "_OBJC_CLASS_$_NSListFormatter", "_OBJC_METACLASS_$_NSListFormatter"),
+    ("NSMeasurementFormatter", "_OBJC_CLASS_$_NSMeasurementFormatter", "_OBJC_METACLASS_$_NSMeasurementFormatter"),
+    ("NSMeasurement", "_OBJC_CLASS_$_NSMeasurement", "_OBJC_METACLASS_$_NSMeasurement"),
+    ("NSUnit", "_OBJC_CLASS_$_NSUnit", "_OBJC_METACLASS_$_NSUnit"),
+    ("NSDimension", "_OBJC_CLASS_$_NSDimension", "_OBJC_METACLASS_$_NSDimension"),
+    ("NSUnitTemperature", "_OBJC_CLASS_$_NSUnitTemperature", "_OBJC_METACLASS_$_NSUnitTemperature"),
     ("NSNumberFormatter", "_OBJC_CLASS_$_NSNumberFormatter", "_OBJC_METACLASS_$_NSNumberFormatter"),
     ("NSPipe", "_OBJC_CLASS_$_NSPipe", "_OBJC_METACLASS_$_NSPipe"),
     ("NSFileHandle", "_OBJC_CLASS_$_NSFileHandle", "_OBJC_METACLASS_$_NSFileHandle"),
@@ -247,6 +252,19 @@ const CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSCondition", "_OBJC_CLASS_$_NSCondition", "_OBJC_METACLASS_$_NSCondition"),
     ("NSURLComponents", "_OBJC_CLASS_$_NSURLComponents", "_OBJC_METACLASS_$_NSURLComponents"),
     ("NSURLQueryItem", "_OBJC_CLASS_$_NSURLQueryItem", "_OBJC_METACLASS_$_NSURLQueryItem"),
+    ("SMAppService", "_OBJC_CLASS_$_SMAppService", "_OBJC_METACLASS_$_SMAppService"),
+    ("LAContext", "_OBJC_CLASS_$_LAContext", "_OBJC_METACLASS_$_LAContext"),
+    ("CWWiFiClient", "_OBJC_CLASS_$_CWWiFiClient", "_OBJC_METACLASS_$_CWWiFiClient"),
+    ("CWInterface", "_OBJC_CLASS_$_CWInterface", "_OBJC_METACLASS_$_CWInterface"),
+    ("CWChannel", "_OBJC_CLASS_$_CWChannel", "_OBJC_METACLASS_$_CWChannel"),
+    ("CBCentralManager", "_OBJC_CLASS_$_CBCentralManager", "_OBJC_METACLASS_$_CBCentralManager"),
+    ("CBPeripheral", "_OBJC_CLASS_$_CBPeripheral", "_OBJC_METACLASS_$_CBPeripheral"),
+    ("CBService", "_OBJC_CLASS_$_CBService", "_OBJC_METACLASS_$_CBService"),
+    ("CBCharacteristic", "_OBJC_CLASS_$_CBCharacteristic", "_OBJC_METACLASS_$_CBCharacteristic"),
+    ("CBUUID", "_OBJC_CLASS_$_CBUUID", "_OBJC_METACLASS_$_CBUUID"),
+    ("IOBluetoothDevice", "_OBJC_CLASS_$_IOBluetoothDevice", "_OBJC_METACLASS_$_IOBluetoothDevice"),
+    ("CLLocationManager", "_OBJC_CLASS_$_CLLocationManager", "_OBJC_METACLASS_$_CLLocationManager"),
+    ("NSBackgroundActivityScheduler", "_OBJC_CLASS_$_NSBackgroundActivityScheduler", "_OBJC_METACLASS_$_NSBackgroundActivityScheduler"),
     ("NSXPCConnection", "_OBJC_CLASS_$_NSXPCConnection", "_OBJC_METACLASS_$_NSXPCConnection"),
     ("NSXPCInterface", "_OBJC_CLASS_$_NSXPCInterface", "_OBJC_METACLASS_$_NSXPCInterface"),
     ("NSXPCListener", "_OBJC_CLASS_$_NSXPCListener", "_OBJC_METACLASS_$_NSXPCListener"),

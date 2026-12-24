@@ -152,6 +152,10 @@ pub fn init_appkit_classes() -> &'static AppKitClasses {
         sheets::register();
         chooser_panels::register();
         file_panel::register();
+        let gr = obuntu_abi_foundation::payload::subclass("NSGestureRecognizer", "NSObject");
+        let _ = obuntu_abi_foundation::payload::subclass("NSClickGestureRecognizer", "NSGestureRecognizer");
+        let _ = obuntu_abi_foundation::payload::subclass("NSGridView", "NSView");
+        let _ = gr;
         appearance::register_owners();
         constants::init_string_constants();
         obuntu_bridge_gpu::register_present_callback(frames::metal);
@@ -280,6 +284,12 @@ const APPKIT_CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSTabViewController", "_OBJC_CLASS_$_NSTabViewController", "_OBJC_METACLASS_$_NSTabViewController"),
     ("NSToolbar", "_OBJC_CLASS_$_NSToolbar", "_OBJC_METACLASS_$_NSToolbar"),
     ("NSToolbarItem", "_OBJC_CLASS_$_NSToolbarItem", "_OBJC_METACLASS_$_NSToolbarItem"),
+    ("NSGestureRecognizer", "_OBJC_CLASS_$_NSGestureRecognizer", "_OBJC_METACLASS_$_NSGestureRecognizer"),
+    ("NSClickGestureRecognizer", "_OBJC_CLASS_$_NSClickGestureRecognizer", "_OBJC_METACLASS_$_NSClickGestureRecognizer"),
+    ("NSGridView", "_OBJC_CLASS_$_NSGridView", "_OBJC_METACLASS_$_NSGridView"),
+    ("NSTextFieldCell", "_OBJC_CLASS_$_NSTextFieldCell", "_OBJC_METACLASS_$_NSTextFieldCell"),
+    ("NSColorPanel", "_OBJC_CLASS_$_NSColorPanel", "_OBJC_METACLASS_$_NSColorPanel"),
+    ("NSColorWell", "_OBJC_CLASS_$_NSColorWell", "_OBJC_METACLASS_$_NSColorWell"),
 ];
 
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {

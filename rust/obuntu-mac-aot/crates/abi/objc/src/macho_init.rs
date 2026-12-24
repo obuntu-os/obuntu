@@ -7,7 +7,7 @@ use crate::macho_parse::{
 use crate::protocol::register_named_protocol;
 use crate::runtime::{
     class_add_class_method_with_types, class_replaceMethod, is_known_objc_class,
-    objc_allocateClassPair, objc_getClass, objc_registerClassPair, ObjcClass,
+    lookup_registered_class, objc_allocateClassPair, objc_registerClassPair, ObjcClass,
 };
 use crate::selector::intern_sel;
 use std::collections::HashMap;
@@ -158,7 +158,7 @@ fn realize_macho_class(
     };
 
     let cname = CString::new(name.as_str()).ok()?;
-    let existing = objc_getClass(cname.as_ptr());
+    let existing = lookup_registered_class(&name);
     let cls = if !existing.is_null() {
         existing as *mut ObjcClass
     } else {
@@ -509,7 +509,7 @@ fn realize_swift_class_pair(raw_cls: usize) -> *mut std::ffi::c_void {
     let Ok(cname) = CString::new(name.as_str()) else {
         return raw_cls as *mut std::ffi::c_void;
     };
-    let existing = objc_getClass(cname.as_ptr());
+    let existing = lookup_registered_class(&name);
     let cls = if !existing.is_null() {
         existing as *mut ObjcClass
     } else {

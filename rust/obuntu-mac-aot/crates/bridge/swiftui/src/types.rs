@@ -104,6 +104,7 @@ fn key_requirements(mangled: &str) -> &'static [(usize, &'static str)] {
         "7SwiftUI6PickerV" => &[(0, VIEW), (1, HASHABLE), (2, VIEW)],
         "7SwiftUI6IDViewV" => &[(0, VIEW), (1, HASHABLE)],
         "7SwiftUI21_TraitWritingModifierV" => &[(0, "7SwiftUI13_ViewTraitKeyP")],
+        "7SwiftUI16SubscriptionViewV" => &[(0, "7Combine9PublisherP"), (1, VIEW)],
         _ => &[],
     }
 }

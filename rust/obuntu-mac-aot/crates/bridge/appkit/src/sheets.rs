@@ -328,6 +328,11 @@ fn place(content: Id, v: Id, frame: CGRect) {
 }
 extern "C-unwind" fn al_run(this: Id, _: Sel) -> isize {
     let kept = Held::new(this);
+    if std::env::var_os("OBUNTU_MAC_TRACE_APP").is_some() {
+        let msg = string(send(this, "messageText", &[])).unwrap_or_default();
+        let info = string(send(this, "informativeText", &[])).unwrap_or_default();
+        eprintln!("[appkit] NSAlert runModal: message={msg:?} info={info:?}");
+    }
     send(this, "layout", &[]);
     let w = al_window(this, std::ptr::null());
     let code = send(crate::app::shared_application(), "runModalForWindow:", &[w as usize]) as isize;

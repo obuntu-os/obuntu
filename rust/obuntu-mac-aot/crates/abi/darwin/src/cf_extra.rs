@@ -1377,6 +1377,46 @@ pub fn register_cf_extra_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_IOMainPort", io_main_port as *const () as usize);
     syms.insert("_IOMasterPort", io_main_port as *const () as usize);
     syms.insert("_IODisplayCreateInfoDictionary", ls_null_ret as *const () as usize);
+    syms.insert("_IORegistryEntryGetParentIterator", io_err_5 as *const () as usize);
+    syms.insert("_IOIteratorIsValid", io_zero_1 as *const () as usize);
+    syms.insert("_IODestroyPlugInInterface", io_zero_1 as *const () as usize);
+    syms.insert("_SCNetworkInterfaceCopyMediaOptions", io_zero_1 as *const () as usize);
+
+    // libIOReport (Apple Silicon thermal/energy channels — unavailable on x86_64 Linux)
+    syms.insert("_IOReportCopyChannelsInGroup", ls_null_ret as *const () as usize);
+    syms.insert("_IOReportMergeChannels", io_zero_2 as *const () as usize);
+    syms.insert("_IOReportCreateSubscription", ls_null_ret as *const () as usize);
+    syms.insert("_IOReportCreateSamples", ls_null_ret as *const () as usize);
+    syms.insert("_IOReportCreateSamplesDelta", ls_null_ret as *const () as usize);
+    syms.insert("_IOReportChannelGetGroup", ls_null_ret as *const () as usize);
+    syms.insert("_IOReportChannelGetSubGroup", ls_null_ret as *const () as usize);
+    syms.insert("_IOReportChannelGetChannelName", ls_null_ret as *const () as usize);
+    syms.insert("_IOReportChannelGetUnitLabel", ls_null_ret as *const () as usize);
+    syms.insert("_IOReportStateGetCount", io_zero_1 as *const () as usize);
+    syms.insert("_IOReportStateGetNameForIndex", ls_null_ret as *const () as usize);
+    syms.insert("_IOReportStateGetResidency", io_zero_1 as *const () as usize);
+
+    // IOHIDEventSystemClient (private Apple Silicon HID sensor queries)
+    syms.insert("_IOHIDEventSystemClientCreate", ls_null_ret as *const () as usize);
+    syms.insert("_IOHIDEventSystemClientSetMatching", io_zero_2 as *const () as usize);
+    syms.insert("_IOHIDEventSystemClientCopyServices", ls_null_ret as *const () as usize);
+    syms.insert("_IOHIDServiceClientCopyProperty", ls_null_ret as *const () as usize);
+    syms.insert("_IOHIDServiceClientCopyEvent", ls_null_ret as *const () as usize);
+    syms.insert("_IOHIDEventGetFloatValue", ma_zero_f64 as *const () as usize);
+
+    // DiskArbitration & CoreServices disk recovery
+    syms.insert("_DASessionCreate", ls_null_ret as *const () as usize);
+    syms.insert("_DADiskCreateFromVolumePath", ls_null_ret as *const () as usize);
+    syms.insert("_DADiskCopyDescription", ls_null_ret as *const () as usize);
+    syms.insert("_DADiskCopyIOMedia", io_zero_1 as *const () as usize);
+    syms.insert("_DADiskGetBSDName", ls_null_ret as *const () as usize);
+    syms.insert("_CSDiskSpaceGetRecoveryEstimate", io_zero_1 as *const () as usize);
+
+    // CFHost & Darwin voucher
+    syms.insert("_CFHostCreateWithName", ls_null_ret as *const () as usize);
+    syms.insert("_CFHostGetAddressing", ls_null_ret as *const () as usize);
+    syms.insert("_CFHostStartInfoResolution", io_zero_2 as *const () as usize);
+    syms.insert("_voucher_adopt", ls_null_ret as *const () as usize);
 
     // ApplicationServices ProcessManager
     syms.insert("__CSCheckFixDisable", cs_check_fix_disable as *const () as usize);
@@ -2035,6 +2075,9 @@ pub extern "C" fn cs_check_fix_disable() {}
 pub extern "C" fn ls_zero_u32(_a: usize, _b: usize) -> u32 { 0 }
 pub extern "C" fn ma_default_f64(_a: usize, _b: *mut usize) -> f64 { 1.0 }
 pub extern "C" fn ma_zero_f64(_a: usize, _b: *mut usize) -> f64 { 0.0 }
+pub extern "C" fn io_zero_1(_a: usize) -> i32 { 0 }
+pub extern "C" fn io_zero_2(_a: usize, _b: usize) -> i32 { 0 }
+pub extern "C" fn io_err_5(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize) -> i32 { -536870212 }
 
 
 #[repr(C)]

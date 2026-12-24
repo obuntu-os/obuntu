@@ -280,7 +280,7 @@ functions! {
     obuntu_aot_url_caches, u_caches, ["15cachesDirectoryACvgZ"], |f| directory(f, 13);
     obuntu_aot_url_library, u_library, ["16libraryDirectoryACvgZ"], |f| directory(f, 5);
     obuntu_aot_url_support, u_support, ["27applicationSupportDirectoryACvgZ"], |f| directory(f, 14);
-    obuntu_aot_url_documents, u_documents, ["17documentsDirectoryACvgZ"], |f| directory(f, 9);
+    obuntu_aot_url_documents, u_documents, ["18documentsDirectoryACvgZ", "17documentsDirectoryACvgZ"], |f| directory(f, 9);
     obuntu_aot_url_desktop, u_desktop, ["16desktopDirectoryACvgZ"], |f| directory(f, 12);
     obuntu_aot_url_downloads, u_downloads, ["18downloadsDirectoryACvgZ"], |f| directory(f, 15);
     obuntu_aot_url_movies, u_movies, ["15moviesDirectoryACvgZ"], |f| directory(f, 17);
@@ -303,6 +303,17 @@ functions! {
     };
 }
 
+extern "C" fn body_url_from_data_rep(f: &mut SwiftFrame) {
+    let data = crate::data_overlay::SwiftData { w0: f.arg(0), w1: f.arg(1) };
+    let bytes = data.to_vec();
+    let base = maybe_at(f.arg(2));
+    let u = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|s| if s.is_empty() { None } else { UrlData::new(s, base) });
+    result(f, u);
+}
+crate::swift_entry!(obuntu_aot_url_from_data_rep, body_url_from_data_rep);
+
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     obuntu_abi_foundation::init_foundation_classes();
     register_functions(syms);
@@ -310,6 +321,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     let mut put = |name: &str, value: u64| {
         syms.insert(format!("_$s10Foundation3URLV{name}").leak(), value as usize);
     };
+    put("18dataRepresentation10relativeTo10isAbsoluteACSgAA4DataVh_AGhSbtcfC", crate::swift_entry_addr!(obuntu_aot_url_from_data_rep) as u64);
     put("13DirectoryHintOMa", m_hint as *const () as u64);
     put("13DirectoryHintOMn", descriptor_of(ty));
     put("13DirectoryHintON", ty);

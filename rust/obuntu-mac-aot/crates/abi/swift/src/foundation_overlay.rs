@@ -120,6 +120,24 @@ pub extern "C" fn swift_date_get_ref(d: SwiftDate) -> f64 {
     d.ref_secs
 }
 
+pub extern "C" fn swift_date_get_since_now(d: SwiftDate) -> f64 {
+    d.ref_secs - (now_unix_secs() - APPLE_REF_EPOCH_OFFSET)
+}
+
+pub extern "C" fn swift_date_add(lhs: SwiftDate, rhs: f64) -> SwiftDate {
+    SwiftDate { ref_secs: lhs.ref_secs + rhs }
+}
+
+pub extern "C" fn swift_date_compare(lhs: SwiftDate, rhs: SwiftDate) -> isize {
+    if lhs.ref_secs < rhs.ref_secs {
+        -1
+    } else if lhs.ref_secs > rhs.ref_secs {
+        1
+    } else {
+        0
+    }
+}
+
 pub extern "C" fn swift_date_static_ref_now() -> f64 {
     now_unix_secs() - APPLE_REF_EPOCH_OFFSET
 }
@@ -148,6 +166,123 @@ pub extern "C" fn swift_date_bridge_from_objc(nsdate: *const c_void) -> SwiftDat
         ref_secs: unix - APPLE_REF_EPOCH_OFFSET,
     }
 }
+
+#[inline]
+fn rd_date(ptr: u64) -> SwiftDate {
+    if ptr >= 0x1000 && ptr < 0x0000_8000_0000_0000 && (ptr & 7) == 0 {
+        SwiftDate {
+            ref_secs: f64::from_bits(crate::rt::rd64(ptr)),
+        }
+    } else {
+        SwiftDate { ref_secs: 0.0 }
+    }
+}
+
+#[inline]
+fn ret_date(f: &mut crate::swiftcc::SwiftFrame, d: SwiftDate) {
+    f.write_indirect_u64(d.ref_secs.to_bits());
+    f.ret_f64(&[d.ref_secs]);
+}
+
+extern "C" fn body_date_init_now(f: &mut crate::swiftcc::SwiftFrame) {
+    ret_date(f, swift_date_init_now());
+}
+extern "C" fn body_date_distant_past(f: &mut crate::swiftcc::SwiftFrame) {
+    ret_date(f, swift_date_distant_past());
+}
+extern "C" fn body_date_distant_future(f: &mut crate::swiftcc::SwiftFrame) {
+    ret_date(f, swift_date_distant_future());
+}
+extern "C" fn body_date_init_since_1970(f: &mut crate::swiftcc::SwiftFrame) {
+    ret_date(f, swift_date_init_since_1970(f.f64_arg(0)));
+}
+extern "C" fn body_date_init_since_ref(f: &mut crate::swiftcc::SwiftFrame) {
+    ret_date(f, swift_date_init_since_ref(f.f64_arg(0)));
+}
+extern "C" fn body_date_init_since_now(f: &mut crate::swiftcc::SwiftFrame) {
+    ret_date(f, swift_date_init_since_now(f.f64_arg(0)));
+}
+extern "C" fn body_date_adding_time_interval(f: &mut crate::swiftcc::SwiftFrame) {
+    let base = rd_date(f.self_);
+    ret_date(f, swift_date_add(base, f.f64_arg(0)));
+}
+extern "C" fn body_date_add_time_interval_mut(f: &mut crate::swiftcc::SwiftFrame) {
+    if f.self_ >= 0x1000 && f.self_ < 0x0000_8000_0000_0000 && (f.self_ & 7) == 0 {
+        let next = swift_date_add(rd_date(f.self_), f.f64_arg(0));
+        crate::rt::wr64(f.self_, next.ref_secs.to_bits());
+    }
+}
+extern "C" fn body_date_time_interval_since(f: &mut crate::swiftcc::SwiftFrame) {
+    f.ret_f64(&[swift_date_time_interval_since(rd_date(f.self_), rd_date(f.arg(0)))]);
+}
+extern "C" fn body_date_get_1970(f: &mut crate::swiftcc::SwiftFrame) {
+    f.ret_f64(&[swift_date_get_1970(rd_date(f.self_))]);
+}
+extern "C" fn body_date_get_ref(f: &mut crate::swiftcc::SwiftFrame) {
+    f.ret_f64(&[swift_date_get_ref(rd_date(f.self_))]);
+}
+extern "C" fn body_date_get_since_now(f: &mut crate::swiftcc::SwiftFrame) {
+    f.ret_f64(&[swift_date_get_since_now(rd_date(f.self_))]);
+}
+extern "C" fn body_date_add_op(f: &mut crate::swiftcc::SwiftFrame) {
+    ret_date(f, swift_date_add(rd_date(f.arg(0)), f.f64_arg(0)));
+}
+extern "C" fn body_date_sub_op(f: &mut crate::swiftcc::SwiftFrame) {
+    ret_date(f, swift_date_add(rd_date(f.arg(0)), -f.f64_arg(0)));
+}
+extern "C" fn body_date_compare(f: &mut crate::swiftcc::SwiftFrame) {
+    f.ret1(swift_date_compare(rd_date(f.self_), rd_date(f.arg(0))) as u64);
+}
+extern "C" fn body_date_static_ref_now(f: &mut crate::swiftcc::SwiftFrame) {
+    f.ret_f64(&[swift_date_static_ref_now()]);
+}
+extern "C" fn body_date_eq(f: &mut crate::swiftcc::SwiftFrame) {
+    f.ret1(swift_date_eq(rd_date(f.arg(0)), rd_date(f.arg(1))) as u64);
+}
+extern "C" fn body_date_lt(f: &mut crate::swiftcc::SwiftFrame) {
+    f.ret1(swift_date_lt(rd_date(f.arg(0)), rd_date(f.arg(1))) as u64);
+}
+extern "C" fn body_date_gt(f: &mut crate::swiftcc::SwiftFrame) {
+    f.ret1(swift_date_gt(rd_date(f.arg(0)), rd_date(f.arg(1))) as u64);
+}
+extern "C" fn body_date_le(f: &mut crate::swiftcc::SwiftFrame) {
+    let (a, b) = (rd_date(f.arg(0)), rd_date(f.arg(1)));
+    f.ret1((a.ref_secs <= b.ref_secs) as u64);
+}
+extern "C" fn body_date_ge(f: &mut crate::swiftcc::SwiftFrame) {
+    let (a, b) = (rd_date(f.arg(0)), rd_date(f.arg(1)));
+    f.ret1((a.ref_secs >= b.ref_secs) as u64);
+}
+extern "C" fn body_date_bridge_to_objc(f: &mut crate::swiftcc::SwiftFrame) {
+    f.ret1(swift_date_bridge_to_objc(rd_date(f.self_)) as u64);
+}
+extern "C" fn body_date_bridge_from_objc(f: &mut crate::swiftcc::SwiftFrame) {
+    ret_date(f, swift_date_bridge_from_objc(f.arg(0) as *const c_void));
+}
+
+crate::swift_entry!(obuntu_aot_date_init_now, body_date_init_now);
+crate::swift_entry!(obuntu_aot_date_distant_past, body_date_distant_past);
+crate::swift_entry!(obuntu_aot_date_distant_future, body_date_distant_future);
+crate::swift_entry!(obuntu_aot_date_init_since_1970, body_date_init_since_1970);
+crate::swift_entry!(obuntu_aot_date_init_since_ref, body_date_init_since_ref);
+crate::swift_entry!(obuntu_aot_date_init_since_now, body_date_init_since_now);
+crate::swift_entry!(obuntu_aot_date_adding_ti, body_date_adding_time_interval);
+crate::swift_entry!(obuntu_aot_date_add_ti_mut, body_date_add_time_interval_mut);
+crate::swift_entry!(obuntu_aot_date_ti_since, body_date_time_interval_since);
+crate::swift_entry!(obuntu_aot_date_get_1970, body_date_get_1970);
+crate::swift_entry!(obuntu_aot_date_get_ref, body_date_get_ref);
+crate::swift_entry!(obuntu_aot_date_get_since_now, body_date_get_since_now);
+crate::swift_entry!(obuntu_aot_date_add_op, body_date_add_op);
+crate::swift_entry!(obuntu_aot_date_sub_op, body_date_sub_op);
+crate::swift_entry!(obuntu_aot_date_compare, body_date_compare);
+crate::swift_entry!(obuntu_aot_date_static_ref_now, body_date_static_ref_now);
+crate::swift_entry!(obuntu_aot_date_eq, body_date_eq);
+crate::swift_entry!(obuntu_aot_date_lt, body_date_lt);
+crate::swift_entry!(obuntu_aot_date_gt, body_date_gt);
+crate::swift_entry!(obuntu_aot_date_le, body_date_le);
+crate::swift_entry!(obuntu_aot_date_ge, body_date_ge);
+crate::swift_entry!(obuntu_aot_date_bridge_to_objc, body_date_bridge_to_objc);
+crate::swift_entry!(obuntu_aot_date_bridge_from_objc, body_date_bridge_from_objc);
 
 // --- Foundation.Data (re-exported from `data_overlay` with exact Darwin `_Representation`) ---
 
@@ -362,14 +497,6 @@ extern "C" fn body_date_distance(f: &mut SwiftFrame) {
 }
 
 #[cfg(target_arch = "x86_64")]
-extern "C" fn body_date_compare(f: &mut SwiftFrame) {
-    let a = if f.self_ >= 0x1000 { f64::from_bits(crate::rt::rd64(f.self_)) } else { 0.0 };
-    let b = if f.arg(0) >= 0x1000 { f64::from_bits(crate::rt::rd64(f.arg(0))) } else { 0.0 };
-    let ord: isize = if a < b { -1 } else if a > b { 1 } else { 0 };
-    f.ret1(ord as u64);
-}
-
-#[cfg(target_arch = "x86_64")]
 extern "C" fn body_date_description(f: &mut SwiftFrame) {
     let secs = if f.self_ >= 0x1000 { f64::from_bits(crate::rt::rd64(f.self_)) } else { 0.0 };
     let text = format!("{:.0}", secs + APPLE_REF_EPOCH_OFFSET);
@@ -395,8 +522,6 @@ crate::swift_entry!(obuntu_aot_uuid_bridge_from_objc, body_uuid_bridge_from_objc
 crate::swift_entry!(obuntu_aot_date_advanced, body_date_advanced);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_date_distance, body_date_distance);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_date_compare, body_date_compare);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_date_description, body_date_description);
 
@@ -928,24 +1053,172 @@ crate::swift_entry!(obuntu_aot_notification_init, body_notification_init);
 
 extern "C" fn body_notification_bridge_to_objc(f: &mut crate::swiftcc::SwiftFrame) {
     init_foundation_classes();
-    let self_ptr = f.self_ as usize;
-    let notif = if self_ptr >= 0x1000 && self_ptr < 0x0000_8000_0000_0000 && (self_ptr & 7) == 0 {
-        if is_objc_instance(self_ptr as *const c_void) {
-            self_ptr as *mut c_void
-        } else {
-            let w0 = unsafe { *(self_ptr as *const usize) };
-            if w0 >= 0x1000 && w0 < 0x0000_8000_0000_0000 && is_objc_instance(w0 as *const c_void) {
-                w0 as *mut c_void
-            } else {
-                std::ptr::null_mut()
-            }
-        }
-    } else {
-        std::ptr::null_mut()
-    };
+    let notif = extract_nsnotification(f.self_ as usize);
     f.ret1(swift_notification_bridge_to_objc(notif) as u64);
 }
 crate::swift_entry!(obuntu_aot_notification_bridge_to_objc, body_notification_bridge_to_objc);
+
+fn extract_nsnotification(self_ptr: usize) -> *mut c_void {
+    if self_ptr >= 0x1000 && self_ptr < 0x0000_8000_0000_0000 && (self_ptr & 7) == 0 {
+        if is_objc_instance(self_ptr as *const c_void) {
+            return self_ptr as *mut c_void;
+        }
+        let w0 = unsafe { *(self_ptr as *const usize) };
+        if w0 >= 0x1000 && w0 < 0x0000_8000_0000_0000 && is_objc_instance(w0 as *const c_void) {
+            return w0 as *mut c_void;
+        }
+    }
+    std::ptr::null_mut()
+}
+
+// `Notification.name: Notification.Name` -> SwiftString (NSNotificationName is bridged String)
+extern "C" fn body_notification_name(f: &mut SwiftFrame) {
+    init_foundation_classes();
+    let notif = extract_nsnotification(f.self_ as usize);
+    let s = if !notif.is_null() {
+        let name = objc_msgSend(notif, intern_sel("name"), 0, 0, 0, 0);
+        nsstring_to_string(name).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let sw = SwiftString::from_bytes(s.as_bytes());
+    f.ret2(sw.count_and_flags, sw.object);
+}
+crate::swift_entry!(obuntu_aot_notification_name, body_notification_name);
+
+// `Notification.object: Any?` -> indirect Optional<Any> (32 bytes)
+extern "C" fn body_notification_object(f: &mut SwiftFrame) {
+    init_foundation_classes();
+    let notif = extract_nsnotification(f.self_ as usize);
+    let obj = if !notif.is_null() {
+        objc_msgSend(notif, intern_sel("object"), 0, 0, 0, 0)
+    } else {
+        std::ptr::null_mut()
+    };
+    let dst = f.indirect;
+    let any_ty = crate::stdlib::stdlib_types().t_any.meta as u64;
+    if dst >= 0x1000 {
+        if !obj.is_null() {
+            objc_retain(obj);
+            crate::rt::wr64(dst, obj as u64);
+            crate::rt::wr64(dst + 8, 0);
+            crate::rt::wr64(dst + 16, 0);
+            crate::rt::wr64(dst + 24, crate::stdlib::stdlib_types().t_any_object_meta as u64);
+            crate::rt::store_nil(any_ty, dst, false);
+        } else {
+            crate::rt::store_nil(any_ty, dst, true);
+        }
+    }
+}
+crate::swift_entry!(obuntu_aot_notification_object, body_notification_object);
+
+// `Notification.userInfo: [AnyHashable: Any]?` -> direct nullable Dictionary storage pointer
+extern "C" fn body_notification_userinfo(f: &mut SwiftFrame) {
+    init_foundation_classes();
+    let notif = extract_nsnotification(f.self_ as usize);
+    let dict = if !notif.is_null() {
+        objc_msgSend(notif, intern_sel("userInfo"), 0, 0, 0, 0)
+    } else {
+        std::ptr::null_mut()
+    };
+    let storage = if !dict.is_null() {
+        crate::from_objc::nsdict_to_swift_any_hashable(dict as u64)
+    } else {
+        0
+    };
+    f.ret1(storage);
+}
+crate::swift_entry!(obuntu_aot_notification_userinfo, body_notification_userinfo);
+
+// `URLResourceValues.allValues: [URLResourceKey: Any]`
+extern "C" fn body_url_rv_all_values(f: &mut SwiftFrame) {
+    f.ret1(crate::stdlib::empty_dictionary_singleton_ptr() as u64);
+}
+crate::swift_entry!(obuntu_aot_url_rv_all_values, body_url_rv_all_values);
+
+// `NSNumber.init(integerLiteral: Int)` / `init(floatLiteral: Double)` / `NSString.init(stringLiteral: StaticString)`
+extern "C" fn body_nsnumber_int_lit(f: &mut SwiftFrame) {
+    init_foundation_classes();
+    let v = f.arg(0) as i64;
+    let obj = obuntu_abi_foundation::values::nsnumber_int(v);
+    f.ret1(obj as u64);
+}
+crate::swift_entry!(obuntu_aot_nsnumber_int_lit, body_nsnumber_int_lit);
+
+extern "C" fn swift_nsnumber_float_lit(v: f64) -> *mut c_void {
+    init_foundation_classes();
+    nsnumber_double(v)
+}
+
+extern "C" fn body_nsstring_static_lit(f: &mut SwiftFrame) {
+    init_foundation_classes();
+    let ptr = f.arg(0) as *const u8;
+    let len = f.arg(1) as usize;
+    let s = if !ptr.is_null() && len > 0 {
+        std::str::from_utf8(unsafe { std::slice::from_raw_parts(ptr, len) }).unwrap_or("")
+    } else {
+        ""
+    };
+    f.ret1(nsstring_from_str(s) as u64);
+}
+crate::swift_entry!(obuntu_aot_nsstring_static_lit, body_nsstring_static_lit);
+
+// `_NSRange.init(_:in:)` (converts Range<String.Index> in StringProtocol to NSRange {location, length})
+extern "C" fn body_nsrange_from_str_range(f: &mut SwiftFrame) {
+    let range_ptr = f.arg(0);
+    let str_ptr = f.arg(1);
+    let s = if str_ptr >= 0x1000 {
+        crate::string_overlay::read_str_proto(str_ptr)
+    } else {
+        String::new()
+    };
+    let (start_b, end_b) = if range_ptr >= 0x1000 {
+        ((crate::rt::rd64(range_ptr) >> 16) as usize, (crate::rt::rd64(range_ptr + 8) >> 16) as usize)
+    } else {
+        (0, 0)
+    };
+    let sb = start_b.min(s.len());
+    let eb = end_b.min(s.len()).max(sb);
+    let loc = s[..sb].encode_utf16().count() as u64;
+    let len = s[sb..eb].encode_utf16().count() as u64;
+    f.ret2(loc, len);
+}
+crate::swift_entry!(obuntu_aot_nsrange_from_str_range, body_nsrange_from_str_range);
+
+// `ContiguousBytes.withUnsafeBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) throws -> R` (`FTj`)
+extern "C" fn body_contiguous_bytes_with_unsafe(f: &mut SwiftFrame) {
+    let fn_ptr = f.arg(0);
+    let ctx_ptr = f.arg(1);
+    let self_ty = f.arg(3);
+    let bytes: Vec<u8> = if f.self_ >= 0x1000 && self_ty == foundation_types().t_data.meta as u64 {
+        SwiftData { w0: crate::rt::rd64(f.self_), w1: crate::rt::rd64(f.self_ + 8) }.to_vec()
+    } else if f.self_ >= 0x1000 {
+        let storage = crate::rt::rd64(f.self_);
+        if storage >= 0x1000 {
+            let count = crate::rt::rd64(storage + 16) as usize;
+            unsafe { std::slice::from_raw_parts((storage + 32) as *const u8, count) }.to_vec()
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+    let ptr = if bytes.is_empty() { 0u64 } else { bytes.as_ptr() as u64 };
+    let res = crate::rt::call(fn_ptr, ctx_ptr, f.indirect, &[ptr, bytes.len() as u64]);
+    f.error = res.error;
+}
+crate::swift_entry!(obuntu_aot_contiguous_bytes_with_unsafe, body_contiguous_bytes_with_unsafe);
+
+// `Darwin.open(_ path: UnsafePointer<CChar>, _ oflag: Int32) -> Int32`
+extern "C" fn swift_darwin_open(path: *const std::ffi::c_char, oflag: i32) -> i32 {
+    unsafe extern "C" {
+        fn open(path: *const std::ffi::c_char, oflag: i32, ...) -> i32;
+    }
+    if path.is_null() {
+        return -1;
+    }
+    unsafe { open(path, oflag, 0o644) }
+}
 
 pub extern "C" fn swift_notification_bridge_to_objc(notif: *mut c_void) -> *mut c_void {
     init_foundation_classes();
@@ -982,7 +1255,7 @@ extern "C" fn body_notification_bridge_from_objc(f: &mut crate::swiftcc::SwiftFr
 }
 
 #[cfg(target_arch = "x86_64")]
-extern "C" fn body_notification_object(f: &mut crate::swiftcc::SwiftFrame) {
+extern "C" fn body_notif_object(f: &mut crate::swiftcc::SwiftFrame) {
     if f.indirect < 0x1000 {
         return;
     }
@@ -1040,7 +1313,7 @@ extern "C" fn body_notification_user_info(f: &mut crate::swiftcc::SwiftFrame) {
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_notif_bridge_from_objc, body_notification_bridge_from_objc);
 #[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_notif_object, body_notification_object);
+crate::swift_entry!(obuntu_aot_notif_object, body_notif_object);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_notif_user_info, body_notification_user_info);
 
@@ -1195,6 +1468,23 @@ extern "C" fn swift_darwin_errno_set(val: i32) {
         *__errno_location() = val;
     }
 }
+
+extern "C" fn swift_iokit_ret_success() -> i32 { 0 }
+extern "C" fn swift_iokit_ret_error() -> i32 { 0xe000_02bc_u32 as i32 }
+extern "C" fn swift_iokit_ret_bad_arg() -> i32 { 0xe000_02c2_u32 as i32 }
+extern "C" fn swift_iokit_ret_unsupported() -> i32 { 0xe000_02c7_u32 as i32 }
+extern "C" fn swift_iokit_ret_not_found() -> i32 { 0xe000_02f0_u32 as i32 }
+
+extern "C" fn body_posix_error_code_init(f: &mut crate::swiftcc::SwiftFrame) {
+    // POSIXErrorCode(rawValue: Int32) -> POSIXErrorCode? (Int32 value + 1-byte nil tag in rdx)
+    let raw = f.arg(0) as i32;
+    if raw > 0 {
+        f.ret2(raw as u32 as u64, 0);
+    } else {
+        f.ret2(0, 1);
+    }
+}
+crate::swift_entry!(obuntu_aot_posix_error_code_init, body_posix_error_code_init);
 
 /// `String.init(localized:table:bundle:locale:comment:)` / `String.init(localized:defaultValue:...)`
 pub extern "C" fn swift_string_init_localized(key_or_val: *const c_void) -> SwiftString {
@@ -1512,6 +1802,33 @@ extern "C" fn body_url_rv_volume_is_local(f: &mut crate::swiftcc::SwiftFrame) {
 }
 crate::swift_entry!(obuntu_aot_url_rv_volume_is_local, body_url_rv_volume_is_local);
 
+extern "C" fn body_url_rv_volume_avail_i64(f: &mut crate::swiftcc::SwiftFrame) {
+    #[repr(C)]
+    struct StatVfs {
+        f_bsize: u64,
+        f_frsize: u64,
+        f_blocks: u64,
+        f_bfree: u64,
+        f_bavail: u64,
+        _pad: [u64; 16],
+    }
+    extern "C" {
+        fn statvfs(path: *const std::ffi::c_char, buf: *mut StatVfs) -> i32;
+    }
+    let path = url_rv_path(f.self_).unwrap_or_else(|| "/".to_string());
+    if let Ok(cpath) = std::ffi::CString::new(path) {
+        let mut st = StatVfs { f_bsize: 0, f_frsize: 0, f_blocks: 0, f_bfree: 0, f_bavail: 0, _pad: [0; 16] };
+        if unsafe { statvfs(cpath.as_ptr(), &mut st) } == 0 {
+            let unit = if st.f_frsize > 0 { st.f_frsize } else { st.f_bsize };
+            let avail = st.f_bavail.saturating_mul(unit).min(i64::MAX as u64);
+            f.ret2(avail, 0); // Optional<Int64>.some(avail)
+            return;
+        }
+    }
+    f.ret2(0, 1); // Optional<Int64>.none
+}
+crate::swift_entry!(obuntu_aot_url_rv_volume_avail_i64, body_url_rv_volume_avail_i64);
+
 extern "C" fn body_url_rv_is_readable(f: &mut crate::swiftcc::SwiftFrame) {
     let res = url_rv_path(f.self_)
         .and_then(|p| std::ffi::CString::new(p).ok())
@@ -1670,6 +1987,182 @@ extern "C" fn body_url_rv_mod_date(f: &mut crate::swiftcc::SwiftFrame) {
 }
 crate::swift_entry!(obuntu_aot_url_rv_mod_date, body_url_rv_mod_date);
 
+// --- Foundation.Measurement<UnitType> & NSMeasurementFormatter ---
+
+fn measurement_descriptor() -> *const c_void {
+    static DESC: OnceLock<usize> = OnceLock::new();
+    *DESC.get_or_init(|| {
+        fn build(desc: *const c_void, key: &[usize]) -> *const c_void {
+            let unit_ty = key.first().copied().unwrap_or(0);
+            let dbl_ty = crate::rt::known_type("Sd") as usize;
+            crate::tuple_meta::host_struct_metadata(desc, key, &[unit_ty, dbl_ty])
+        }
+        let fnd = crate::gtype::module_descriptor("Foundation");
+        let desc = crate::gtype::struct_descriptor(fnd, "Measurement", 1, &[], 2, build) as *const c_void;
+        crate::metadata::register_host_generic_name("10Foundation11MeasurementV", desc);
+        desc as usize
+    }) as *const c_void
+}
+
+pub extern "C" fn ma_measurement(request: usize, unit_meta: *const c_void) -> MetadataResponse {
+    let args = [unit_meta];
+    crate::metadata::swift_getGenericMetadata(request, args.as_ptr(), measurement_descriptor())
+}
+
+extern "C" fn body_measurement_init(f: &mut crate::swiftcc::SwiftFrame) {
+    // Measurement(value: Double, unit: UnitType) -> indirect out [unit, value]; `unit` is +1 owned.
+    let val = f.f64_arg(0);
+    let unit = f.arg(0);
+    let out = f.indirect;
+    if out >= 0x1000 && (out & 7) == 0 {
+        crate::rt::wr64(out, unit);
+        crate::rt::wr64(out + 8, val.to_bits());
+    }
+    f.ret2(unit, val.to_bits());
+}
+crate::swift_entry!(obuntu_aot_measurement_init, body_measurement_init);
+
+extern "C" fn body_measurement_get_value(f: &mut crate::swiftcc::SwiftFrame) {
+    let val = if f.self_ >= 0x1000 && (f.self_ & 7) == 0 {
+        f64::from_bits(crate::rt::rd64(f.self_ + 8))
+    } else {
+        0.0
+    };
+    f.ret_f64(&[val]);
+}
+crate::swift_entry!(obuntu_aot_measurement_get_value, body_measurement_get_value);
+
+extern "C" fn body_measurement_set_value(f: &mut crate::swiftcc::SwiftFrame) {
+    if f.self_ >= 0x1000 && (f.self_ & 7) == 0 {
+        crate::rt::wr64(f.self_ + 8, f.f64_arg(0).to_bits());
+    }
+}
+crate::swift_entry!(obuntu_aot_measurement_set_value, body_measurement_set_value);
+
+extern "C" fn body_measurement_get_unit(f: &mut crate::swiftcc::SwiftFrame) {
+    let unit = if f.self_ >= 0x1000 && (f.self_ & 7) == 0 {
+        let u = crate::rt::rd64(f.self_);
+        if u >= 0x1000 {
+            objc_retain(u as *mut c_void);
+        }
+        u
+    } else {
+        0
+    };
+    f.ret1(unit);
+}
+crate::swift_entry!(obuntu_aot_measurement_get_unit, body_measurement_get_unit);
+
+extern "C" fn body_measurement_convert(f: &mut crate::swiftcc::SwiftFrame) {
+    // mutating func convert(to otherUnit: UnitType) (`otherUnit` is borrowed)
+    let to_unit = f.arg(0);
+    if f.self_ >= 0x1000 && (f.self_ & 7) == 0 {
+        let old_unit = crate::rt::rd64(f.self_);
+        let old_val = f64::from_bits(crate::rt::rd64(f.self_ + 8));
+        let new_val = obuntu_abi_foundation::formatters::nsunit_convert(
+            old_val,
+            old_unit as *const c_void,
+            to_unit as *const c_void,
+        );
+        if to_unit >= 0x1000 {
+            objc_retain(to_unit as *mut c_void);
+        }
+        if old_unit >= 0x1000 {
+            obuntu_abi_objc::dispatch::objc_release(old_unit as *mut c_void);
+        }
+        crate::rt::wr64(f.self_, to_unit);
+        crate::rt::wr64(f.self_ + 8, new_val.to_bits());
+    }
+}
+crate::swift_entry!(obuntu_aot_measurement_convert, body_measurement_convert);
+
+extern "C" fn body_measurement_converted(f: &mut crate::swiftcc::SwiftFrame) {
+    // func converted(to otherUnit: UnitType) -> Measurement<UnitType>
+    let to_unit = f.arg(0);
+    let old_unit = if f.self_ >= 0x1000 && (f.self_ & 7) == 0 { crate::rt::rd64(f.self_) } else { 0 };
+    let old_val = if f.self_ >= 0x1000 && (f.self_ & 7) == 0 {
+        f64::from_bits(crate::rt::rd64(f.self_ + 8))
+    } else {
+        0.0
+    };
+    let new_val = obuntu_abi_foundation::formatters::nsunit_convert(
+        old_val,
+        old_unit as *const c_void,
+        to_unit as *const c_void,
+    );
+    if to_unit >= 0x1000 {
+        objc_retain(to_unit as *mut c_void);
+    }
+    let out = f.indirect;
+    if out >= 0x1000 && (out & 7) == 0 {
+        crate::rt::wr64(out, to_unit);
+        crate::rt::wr64(out + 8, new_val.to_bits());
+    }
+    f.ret2(to_unit, new_val.to_bits());
+}
+crate::swift_entry!(obuntu_aot_measurement_converted, body_measurement_converted);
+
+extern "C" fn body_measurement_formatter_string(f: &mut crate::swiftcc::SwiftFrame) {
+    // NSMeasurementFormatter.string(from: Measurement<UnitType>) -> String
+    let meas_ptr = f.arg(0);
+    let (unit, val) = if meas_ptr >= 0x1000 && (meas_ptr & 7) == 0 {
+        (crate::rt::rd64(meas_ptr), f64::from_bits(crate::rt::rd64(meas_ptr + 8)))
+    } else {
+        (0, 0.0)
+    };
+    let formatted = obuntu_abi_foundation::formatters::nsmeasurement_format(
+        f.self_ as *const c_void,
+        val,
+        unit as *const c_void,
+    );
+    let s = SwiftString::from_bytes(formatted.as_bytes());
+    f.ret2(s.count_and_flags, s.object);
+}
+crate::swift_entry!(obuntu_aot_measurement_fmt_string, body_measurement_formatter_string);
+
+// --- URLSessionWebSocketTask.Message ---
+
+static WS_MSG_CASE_DATA: u32 = 0;
+static WS_MSG_CASE_STRING: u32 = 1;
+
+fn ws_message_meta() -> (*const c_void, *const c_void) {
+    static REC: OnceLock<(usize, usize)> = OnceLock::new();
+    let (meta, desc) = *REC.get_or_init(|| {
+        let desc = crate::metadata::alloc_nominal_descriptor(0x52, "Message") as *const c_void;
+        let data_ty = crate::rt::known_type("10Foundation4DataV") as usize;
+        let str_ty = crate::rt::known_type("SS") as usize;
+        let meta = crate::tuple_meta::host_enum_metadata(desc, &[], &[data_ty, str_ty], 0);
+        crate::metadata::register_mangled_type(
+            "So25NSURLSessionWebSocketTaskC10FoundationE7MessageO",
+            meta,
+        );
+        (meta as usize, desc as usize)
+    });
+    (meta as *const c_void, desc as *const c_void)
+}
+
+extern "C" fn ma_ws_message(_request: usize) -> MetadataResponse {
+    MetadataResponse { value: ws_message_meta().0, state: 0 }
+}
+
+extern "C" fn body_ws_send_noop(f: &mut crate::swiftcc::SwiftFrame) {
+    // Release the @escaping completion closure context in arg2 (arg0 = &message, arg1 = fn, arg2 = ctx)
+    let ctx = f.arg(2);
+    if ctx >= 0x1000 && (ctx & 7) == 0 {
+        crate::heap::swift_release(ctx as *mut crate::heap::SwiftHeapObject);
+    }
+}
+crate::swift_entry!(obuntu_aot_ws_send_noop, body_ws_send_noop);
+
+extern "C" fn body_ws_receive_noop(f: &mut crate::swiftcc::SwiftFrame) {
+    // Release the @escaping completion closure context in arg1 (arg0 = fn, arg1 = ctx)
+    let ctx = f.arg(1);
+    if ctx >= 0x1000 && (ctx & 7) == 0 {
+        crate::heap::swift_release(ctx as *mut crate::heap::SwiftHeapObject);
+    }
+}
+crate::swift_entry!(obuntu_aot_ws_receive_noop, body_ws_receive_noop);
+
 fn register_fnd_triple(
     syms: &mut HashMap<&'static str, usize>,
     ma_sym: &'static str,
@@ -1768,6 +2261,13 @@ pub fn register_foundation_overlay_symbols(syms: &mut HashMap<&'static str, usiz
         syms.insert("_$sSo9NSDecimalaSQ10FoundationMc", dec_eq as usize);
         syms.insert("_$s10Foundation10CocoaErrorV4CodeVSQAAMc", ce_code_eq as usize);
         syms.insert("_$sSo10CFErrorRefas5Error10FoundationMc", cferr_mc as usize);
+        let uuid_desc_mc = crate::conformance::define(
+            ft.t_uuid.desc as u64,
+            crate::rt::known_protocol("s23CustomStringConvertibleP"),
+            None,
+            |_| vec![(1, crate::swift_entry_addr!(obuntu_aot_uuid_string) as u64)],
+        );
+        syms.insert("_$s10Foundation4UUIDVs23CustomStringConvertibleAAMc", uuid_desc_mc as usize);
         let fast_enum_st = crate::conformance::define(
             ft.t_fast_enum_iter.desc as u64,
             crate::rt::known_protocol("St"),
@@ -1840,23 +2340,31 @@ pub fn register_foundation_overlay_symbols(syms: &mut HashMap<&'static str, usiz
     }
 
     let methods: &[(&'static str, usize)] = &[
-        // Date
-        ("_$s10Foundation4DateVACycfC", swift_date_init_now as *const () as usize),
-        ("_$s10Foundation4DateV3nowACvgZ", swift_date_init_now as *const () as usize),
-        ("_$s10Foundation4DateV11distantPastACvgZ", swift_date_distant_past as *const () as usize),
-        ("_$s10Foundation4DateV13distantFutureACvgZ", swift_date_distant_future as *const () as usize),
-        ("_$s10Foundation4DateV21timeIntervalSince1970ACSd_tcfC", swift_date_init_since_1970 as *const () as usize),
-        ("_$s10Foundation4DateV026timeIntervalSinceReferenceB0ACSd_tcfC", swift_date_init_since_ref as *const () as usize),
-        ("_$s10Foundation4DateV20timeIntervalSinceNowACSd_tcfC", swift_date_init_since_now as *const () as usize),
-        ("_$s10Foundation4DateV17timeIntervalSinceySdACF", swift_date_time_interval_since as *const () as usize),
-        ("_$s10Foundation4DateV21timeIntervalSince1970Sdvg", swift_date_get_1970 as *const () as usize),
-        ("_$s10Foundation4DateV026timeIntervalSinceReferenceB0Sdvg", swift_date_get_ref as *const () as usize),
-        ("_$s10Foundation4DateV026timeIntervalSinceReferenceB0SdvgZ", swift_date_static_ref_now as *const () as usize),
-        ("_$s10Foundation4DateV2eeoiySbAC_ACtFZ", swift_date_eq as *const () as usize),
-        ("_$s10Foundation4DateV1loiySbAC_ACtFZ", swift_date_lt as *const () as usize),
-        ("_$s10Foundation4DateV1goiySbAC_ACtFZ", swift_date_gt as *const () as usize),
-        ("_$s10Foundation4DateV19_bridgeToObjectiveCSo6NSDateCyF", swift_date_bridge_to_objc as *const () as usize),
-        ("_$s10Foundation4DateV36_unconditionallyBridgeFromObjectiveCyACSo6NSDateCSgFZ", swift_date_bridge_from_objc as *const () as usize),
+        // Date (resilient struct: indirect return via rax/x8, self via r13/x20)
+        ("_$s10Foundation4DateVACycfC", crate::swift_entry_addr!(obuntu_aot_date_init_now)),
+        ("_$s10Foundation4DateV3nowACvgZ", crate::swift_entry_addr!(obuntu_aot_date_init_now)),
+        ("_$s10Foundation4DateV11distantPastACvgZ", crate::swift_entry_addr!(obuntu_aot_date_distant_past)),
+        ("_$s10Foundation4DateV13distantFutureACvgZ", crate::swift_entry_addr!(obuntu_aot_date_distant_future)),
+        ("_$s10Foundation4DateV21timeIntervalSince1970ACSd_tcfC", crate::swift_entry_addr!(obuntu_aot_date_init_since_1970)),
+        ("_$s10Foundation4DateV026timeIntervalSinceReferenceB0ACSd_tcfC", crate::swift_entry_addr!(obuntu_aot_date_init_since_ref)),
+        ("_$s10Foundation4DateV20timeIntervalSinceNowACSd_tcfC", crate::swift_entry_addr!(obuntu_aot_date_init_since_now)),
+        ("_$s10Foundation4DateV18addingTimeIntervalyACSdF", crate::swift_entry_addr!(obuntu_aot_date_adding_ti)),
+        ("_$s10Foundation4DateV15addTimeIntervalyySdF", crate::swift_entry_addr!(obuntu_aot_date_add_ti_mut)),
+        ("_$s10Foundation4DateV17timeIntervalSinceySdACF", crate::swift_entry_addr!(obuntu_aot_date_ti_since)),
+        ("_$s10Foundation4DateV21timeIntervalSince1970Sdvg", crate::swift_entry_addr!(obuntu_aot_date_get_1970)),
+        ("_$s10Foundation4DateV026timeIntervalSinceReferenceB0Sdvg", crate::swift_entry_addr!(obuntu_aot_date_get_ref)),
+        ("_$s10Foundation4DateV20timeIntervalSinceNowSdvg", crate::swift_entry_addr!(obuntu_aot_date_get_since_now)),
+        ("_$s10Foundation4DateV1poiyA2C_SdtFZ", crate::swift_entry_addr!(obuntu_aot_date_add_op)),
+        ("_$s10Foundation4DateV1soiyA2C_SdtFZ", crate::swift_entry_addr!(obuntu_aot_date_sub_op)),
+        ("_$s10Foundation4DateV7compareySo18NSComparisonResultVACF", crate::swift_entry_addr!(obuntu_aot_date_compare)),
+        ("_$s10Foundation4DateV026timeIntervalSinceReferenceB0SdvgZ", crate::swift_entry_addr!(obuntu_aot_date_static_ref_now)),
+        ("_$s10Foundation4DateV2eeoiySbAC_ACtFZ", crate::swift_entry_addr!(obuntu_aot_date_eq)),
+        ("_$s10Foundation4DateV1loiySbAC_ACtFZ", crate::swift_entry_addr!(obuntu_aot_date_lt)),
+        ("_$s10Foundation4DateV1goiySbAC_ACtFZ", crate::swift_entry_addr!(obuntu_aot_date_gt)),
+        ("_$s10Foundation4DateV2leoiySbAC_ACtFZ", crate::swift_entry_addr!(obuntu_aot_date_le)),
+        ("_$s10Foundation4DateV2geoiySbAC_ACtFZ", crate::swift_entry_addr!(obuntu_aot_date_ge)),
+        ("_$s10Foundation4DateV19_bridgeToObjectiveCSo6NSDateCyF", crate::swift_entry_addr!(obuntu_aot_date_bridge_to_objc)),
+        ("_$s10Foundation4DateV36_unconditionallyBridgeFromObjectiveCyACSo6NSDateCSgFZ", crate::swift_entry_addr!(obuntu_aot_date_bridge_from_objc)),
         // Data
         ("_$s10Foundation4DataVACycfC", swift_data_init_empty as *const () as usize),
         ("_$s10Foundation4DataV5countSivg", swift_data_count as *const () as usize),
@@ -1868,17 +2376,26 @@ pub fn register_foundation_overlay_symbols(syms: &mut HashMap<&'static str, usiz
         ("_$s10Foundation11JSONDecoderC11allowsJSON5SbvsTj", crate::swift_entry_addr!(obuntu_aot_foundation_noop_setter)),
         ("_$s10Foundation19PropertyListEncoderC12outputFormatSo010NSPropertycF0VvsTj", crate::swift_entry_addr!(obuntu_aot_foundation_noop_setter)),
         // Notification / Coders / Decimal
-        ("_$s10Foundation12NotificationV19_bridgeToObjectiveCSo14NSNotificationCyF", swift_notification_bridge_to_objc as *const () as usize),
+        ("_$s10Foundation12NotificationV19_bridgeToObjectiveCSo14NSNotificationCyF", crate::swift_entry_addr!(obuntu_aot_notification_bridge_to_objc)),
+        ("_$s10Foundation12NotificationV4name6object8userInfoACSo18NSNotificationNamea_ypSgSDys11AnyHashableVypGSgtcfC", crate::swift_entry_addr!(obuntu_aot_notification_init)),
+        ("_$s10Foundation12NotificationV4nameSo18NSNotificationNameavg", crate::swift_entry_addr!(obuntu_aot_notification_name)),
+        ("_$s10Foundation12NotificationV6objectypSgvg", crate::swift_entry_addr!(obuntu_aot_notification_object)),
+        ("_$s10Foundation12NotificationV8userInfoSDys11AnyHashableVypGSgvg", crate::swift_entry_addr!(obuntu_aot_notification_userinfo)),
         #[cfg(target_arch = "x86_64")]
         ("_$s10Foundation12NotificationV36_unconditionallyBridgeFromObjectiveCyACSo14NSNotificationCSgFZ", crate::swift_entry_addr!(obuntu_aot_notif_bridge_from_objc)),
         #[cfg(not(target_arch = "x86_64"))]
-        ("_$s10Foundation12NotificationV4name6object8userInfoACSo18NSNotificationNamea_ypSgSDys11AnyHashableVypGSgtcfC", crate::swift_entry_addr!(obuntu_aot_notification_init)),
-        ("_$s10Foundation12NotificationV19_bridgeToObjectiveCSo14NSNotificationCyF", crate::swift_entry_addr!(obuntu_aot_notification_bridge_to_objc)),
         ("_$s10Foundation12NotificationV36_unconditionallyBridgeFromObjectiveCyACSo14NSNotificationCSgFZ", swift_objc_wrapper_identity as *const () as usize),
         #[cfg(target_arch = "x86_64")]
         ("_$s10Foundation12NotificationV6objectypSgvg", crate::swift_entry_addr!(obuntu_aot_notif_object)),
         #[cfg(target_arch = "x86_64")]
         ("_$s10Foundation12NotificationV8userInfoSDys11AnyHashableVypGSgvg", crate::swift_entry_addr!(obuntu_aot_notif_user_info)),
+        ("_$s10Foundation15ContiguousBytesP010withUnsafeC0yqd__qd__SWKXEKlFTj", crate::swift_entry_addr!(obuntu_aot_contiguous_bytes_with_unsafe)),
+        ("_$s10Foundation17URLResourceValuesV03allC0SDySo16NSURLResourceKeyaypGvg", crate::swift_entry_addr!(obuntu_aot_url_rv_all_values)),
+        ("_$sSo8NSNumberC10FoundationE14integerLiteralABSi_tcfC", crate::swift_entry_addr!(obuntu_aot_nsnumber_int_lit)),
+        ("_$sSo8NSNumberC10FoundationE12floatLiteralABSd_tcfC", swift_nsnumber_float_lit as *const () as usize),
+        ("_$sSo8NSStringC10FoundationE13stringLiteralABs12StaticStringV_tcfC", crate::swift_entry_addr!(obuntu_aot_nsstring_static_lit)),
+        ("_$sSo8_NSRangeV10FoundationE_2inABx_q_tcSXRzSyR_SS5IndexV5BoundRtzr0_lufC", crate::swift_entry_addr!(obuntu_aot_nsrange_from_str_range)),
+        ("_$s6Darwin4openys5Int32VSPys4Int8VG_ADtF", swift_darwin_open as *const () as usize),
         ("_$sSo18NSNotificationNamea8rawValueABSS_tcfC", swift_notification_name_init as *const () as usize),
         ("_$s10Foundation11JSONDecoderCACycfC", swift_json_decoder_init as *const () as usize),
         ("_$s10Foundation11JSONEncoderCACycfC", swift_json_encoder_init as *const () as usize),
@@ -1907,10 +2424,18 @@ pub fn register_foundation_overlay_symbols(syms: &mut HashMap<&'static str, usiz
         ("_$s6Darwin6stderrSpySo7__sFILEVGvg", swift_darwin_stderr as *const () as usize),
         ("_$s6Darwin5errnos5Int32Vvg", swift_darwin_errno_get as *const () as usize),
         ("_$s6Darwin5errnos5Int32Vvs", swift_darwin_errno_set as *const () as usize),
+        ("_$s6Darwin14POSIXErrorCodeO8rawValueACSgs5Int32V_tcfC", crate::swift_entry_addr!(obuntu_aot_posix_error_code_init)),
+        // IOKit return code getters
+        ("_$s5IOKit16kIOReturnSuccesss5Int32Vvg", swift_iokit_ret_success as *const () as usize),
+        ("_$s5IOKit14kIOReturnErrors5Int32Vvg", swift_iokit_ret_error as *const () as usize),
+        ("_$s5IOKit20kIOReturnBadArguments5Int32Vvg", swift_iokit_ret_bad_arg as *const () as usize),
+        ("_$s5IOKit20kIOReturnUnsupporteds5Int32Vvg", swift_iokit_ret_unsupported as *const () as usize),
+        ("_$s5IOKit17kIOReturnNotFounds5Int32Vvg", swift_iokit_ret_not_found as *const () as usize),
         // Primitive scalar -> NSNumber Foundation bridging
         ("_$sSd10FoundationE19_bridgeToObjectiveCSo8NSNumberCyF", swift_double_bridge_to_nsnumber as *const () as usize),
         ("_$sSf10FoundationE19_bridgeToObjectiveCSo8NSNumberCyF", swift_float_bridge_to_nsnumber as *const () as usize),
         ("_$s14CoreFoundation7CGFloatV0B0E19_bridgeToObjectiveCSo8NSNumberCyF", swift_double_bridge_to_nsnumber as *const () as usize),
+        ("_$s12CoreGraphics7CGFloatV10FoundationE19_bridgeToObjectiveCSo8NSNumberCyF", swift_double_bridge_to_nsnumber as *const () as usize),
         ("_$sSi10FoundationE19_bridgeToObjectiveCSo8NSNumberCyF", swift_int_bridge_to_nsnumber as *const () as usize),
         ("_$ss5Int64V10FoundationE19_bridgeToObjectiveCSo8NSNumberCyF", swift_int_bridge_to_nsnumber as *const () as usize),
         ("_$ss5Int32V10FoundationE19_bridgeToObjectiveCSo8NSNumberCyF", swift_int32_bridge_to_nsnumber as *const () as usize),
@@ -1929,6 +2454,8 @@ pub fn register_foundation_overlay_symbols(syms: &mut HashMap<&'static str, usiz
         ("_$s10Foundation17URLResourceValuesV13isRegularFileSbSgvg", crate::swift_entry_addr!(obuntu_aot_url_rv_is_regular_file)),
         ("_$s10Foundation17URLResourceValuesV14isSymbolicLinkSbSgvg", crate::swift_entry_addr!(obuntu_aot_url_rv_is_symlink)),
         ("_$s10Foundation17URLResourceValuesV13volumeIsLocalSbSgvg", crate::swift_entry_addr!(obuntu_aot_url_rv_volume_is_local)),
+        ("_$s10Foundation17URLResourceValuesV40volumeAvailableCapacityForImportantUsages5Int64VSgvg", crate::swift_entry_addr!(obuntu_aot_url_rv_volume_avail_i64)),
+        ("_$s10Foundation17URLResourceValuesV23volumeAvailableCapacitySiSgvg", crate::swift_entry_addr!(obuntu_aot_url_rv_volume_avail_i64)),
         ("_$s10Foundation17URLResourceValuesV10isReadableSbSgvg", crate::swift_entry_addr!(obuntu_aot_url_rv_is_readable)),
         ("_$s10Foundation17URLResourceValuesV10isWritableSbSgvg", crate::swift_entry_addr!(obuntu_aot_url_rv_is_writable)),
         ("_$s10Foundation17URLResourceValuesV12isExecutableSbSgvg", crate::swift_entry_addr!(obuntu_aot_url_rv_is_executable)),
@@ -1949,6 +2476,24 @@ pub fn register_foundation_overlay_symbols(syms: &mut HashMap<&'static str, usiz
         ("_$sSo7NSArrayC10FoundationE12makeIteratorAC017NSFastEnumerationD0VyF", crate::swift_entry_addr!(obuntu_aot_fast_enum_make_iter)),
         ("_$sSo12NSOrderedSetC10FoundationE12makeIteratorAC017NSFastEnumerationE0VyF", crate::swift_entry_addr!(obuntu_aot_fast_enum_make_iter)),
         ("_$sSo5NSSetC10FoundationE12makeIteratorAC017NSFastEnumerationD0VyF", crate::swift_entry_addr!(obuntu_aot_fast_enum_make_iter)),
+        // Foundation.Measurement<UnitType> & NSMeasurementFormatter
+        ("_$s10Foundation11MeasurementVMa", ma_measurement as *const () as usize),
+        ("_$s10Foundation11MeasurementVMn", measurement_descriptor() as usize),
+        ("_$s10Foundation11MeasurementV5value4unitACyxGSd_xtcfC", crate::swift_entry_addr!(obuntu_aot_measurement_init)),
+        ("_$s10Foundation11MeasurementV5valueSdvg", crate::swift_entry_addr!(obuntu_aot_measurement_get_value)),
+        ("_$s10Foundation11MeasurementV5valueSdvs", crate::swift_entry_addr!(obuntu_aot_measurement_set_value)),
+        ("_$s10Foundation11MeasurementV4unitxvg", crate::swift_entry_addr!(obuntu_aot_measurement_get_unit)),
+        ("_$s10Foundation11MeasurementVAASo11NSDimensionCRbzrlE7convert2toyx_tF", crate::swift_entry_addr!(obuntu_aot_measurement_convert)),
+        ("_$s10Foundation11MeasurementVAASo11NSDimensionCRbzrlE9converted2toACyxGx_tF", crate::swift_entry_addr!(obuntu_aot_measurement_converted)),
+        ("_$sSo22NSMeasurementFormatterC10FoundationE6string4fromSSAC11MeasurementVyxG_tSo6NSUnitCRbzlF", crate::swift_entry_addr!(obuntu_aot_measurement_fmt_string)),
+        // URLSessionWebSocketTask.Message
+        ("_$sSo25NSURLSessionWebSocketTaskC10FoundationE7MessageOMa", ma_ws_message as *const () as usize),
+        ("_$sSo25NSURLSessionWebSocketTaskC10FoundationE7MessageOMn", ws_message_meta().1 as usize),
+        ("_$sSo25NSURLSessionWebSocketTaskC10FoundationE7MessageON", ws_message_meta().0 as usize),
+        ("_$sSo25NSURLSessionWebSocketTaskC10FoundationE7MessageO4datayAeC4DataVcAEmFWC", (&WS_MSG_CASE_DATA as *const u32) as usize),
+        ("_$sSo25NSURLSessionWebSocketTaskC10FoundationE7MessageO6stringyAESScAEmFWC", (&WS_MSG_CASE_STRING as *const u32) as usize),
+        ("_$sSo25NSURLSessionWebSocketTaskC10FoundationE4send_17completionHandleryAbCE7MessageO_ys5Error_pSgctF", crate::swift_entry_addr!(obuntu_aot_ws_send_noop)),
+        ("_$sSo25NSURLSessionWebSocketTaskC10FoundationE7receive17completionHandleryys6ResultOyAbCE7MessageOs5Error_pGc_tF", crate::swift_entry_addr!(obuntu_aot_ws_receive_noop)),
     ];
     crate::data_overlay::register_data_overlay_symbols(syms);
     for &(k, v) in methods {

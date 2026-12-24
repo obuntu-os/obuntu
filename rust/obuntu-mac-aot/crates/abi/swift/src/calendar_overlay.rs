@@ -304,8 +304,23 @@ functions! {
         let at = nsdate_time_interval_since_ref(start as *const c_void).unwrap_or_default();
         wr64(f.indirect, if found { interval_object(at, at + length) } else { 0 });
     };
+    obuntu_aot_calendar_month_symbols, c_month_symbols, [
+        "8CalendarV12monthSymbolsSaySSGvg",
+        "8CalendarV22standaloneMonthSymbolsSaySSGvg"
+    ], |f| {
+        let months = [
+            "January", "February", "March", "April", "May", "June",
+            "July", "August", "September", "October", "November", "December",
+        ]
+        .map(str::to_string);
+        f.ret1(strings(&months));
+    };
 
     // --- TimeZone
+    obuntu_aot_zone_known_ids, z_known_ids, ["8TimeZoneV05knownbC11IdentifiersSaySSGvgZ"], |f| {
+        let known = string_array(send(class(c"NSTimeZone"), "knownTimeZoneNames", &[]));
+        f.ret1(known);
+    };
     obuntu_aot_zone_current, z_current, ["8TimeZoneV7currentACvgZ", "8TimeZoneV19autoupdatingCurrentACvgZ"], |f|
         give(f, send(class(c"NSTimeZone"), "localTimeZone", &[]));
     obuntu_aot_zone_gmt, z_gmt, ["8TimeZoneV3gmtACvgZ"], |f| give(f, send(class(c"NSTimeZone"), "timeZoneWithName:", &[ns("GMT")]));

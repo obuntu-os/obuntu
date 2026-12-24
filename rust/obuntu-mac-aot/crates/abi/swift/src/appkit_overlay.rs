@@ -467,6 +467,40 @@ extern "C" fn body_numeric_raw_add(f: &mut SwiftFrame) {
 }
 crate::swift_entry!(obuntu_aot_numeric_raw_add, body_numeric_raw_add);
 
+// NSEvent.specialKey -> NSEvent.SpecialKey? (8-byte struct + 1-byte optional tag in rdx)
+extern "C" fn body_nsevent_special_key(f: &mut SwiftFrame) {
+    let ev = f.self_ as *mut c_void;
+    if !ev.is_null() {
+        let chars = objc_msgSend(ev, intern_sel("charactersIgnoringModifiers"), 0, 0, 0, 0);
+        if let Some(s) = obuntu_abi_foundation::strings::nsstring_to_string(chars) {
+            if let Some(ch) = s.chars().next() {
+                let cp = ch as u32;
+                if (0xF700..=0xF8FF).contains(&cp)
+                    || matches!(cp, 0x0003 | 0x0008 | 0x0009 | 0x000A | 0x000D | 0x0019 | 0x007F)
+                {
+                    f.ret2(cp as u64, 0);
+                    return;
+                }
+            }
+        }
+    }
+    f.ret2(0, 1);
+}
+crate::swift_entry!(obuntu_aot_nsevent_special_key, body_nsevent_special_key);
+
+extern "C" fn body_nssound_beep(_f: &mut SwiftFrame) {}
+crate::swift_entry!(obuntu_aot_nssound_beep, body_nssound_beep);
+
+extern "C" fn body_nsimage_literal(f: &mut SwiftFrame) {
+    let name = SwiftString { count_and_flags: f.arg(0), object: f.arg(1) }.to_utf8_string();
+    let cls = objc_getClass(c"NSImage".as_ptr()) as *mut c_void;
+    let ns = nsstring_from_str(&name);
+    let img = objc_msgSend(cls, intern_sel("imageNamed:"), ns as usize, 0, 0, 0);
+    objc_release(ns);
+    f.ret1(objc_retain(img) as u64);
+}
+crate::swift_entry!(obuntu_aot_nsimage_literal, body_nsimage_literal);
+
 // NSStoryboard.instantiateInitialController(creator:) -> Controller?
 extern "C" fn body_storyboard_init_ctrl(f: &mut SwiftFrame) {
     let sb = f.self_ as *mut c_void;
@@ -485,6 +519,18 @@ pub fn register_appkit_overlay_symbols(syms: &mut HashMap<&'static str, usize>) 
     syms.insert(
         "_$sSo10NSMenuItemC6AppKitE13sectionHeader5titleABSS_tFZ",
         crate::swift_entry_addr!(obuntu_aot_menu_item_section_header),
+    );
+    syms.insert(
+        "_$sSo7NSEventC6AppKitE10specialKeyAbCE07SpecialE0VSgvg",
+        crate::swift_entry_addr!(obuntu_aot_nsevent_special_key),
+    );
+    syms.insert(
+        "_$sSo7NSSoundC6AppKitE4beepyyFZ",
+        crate::swift_entry_addr!(obuntu_aot_nssound_beep),
+    );
+    syms.insert(
+        "_$sSo7NSImageC6AppKitE24imageLiteralResourceNameABSS_tcfC",
+        crate::swift_entry_addr!(obuntu_aot_nsimage_literal),
     );
 
     // NSEvent.SpecialKey

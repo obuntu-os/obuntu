@@ -39,10 +39,11 @@ pub fn define_types() {
     define(APP_STORAGE, "AppStorage", Layout::Generic(1, |_| vec![object_t()]));
     define(BINDABLE, "Bindable", Layout::Generic(1, |a| vec![a[0]]));
     // `FocusState<Value>`: `{ value: Value; location: AnyLocation<Value>?; resetValue: Value }`.
+    // `FocusState<Value>.Binding`: wraps `Binding<Value>` (`{ transaction, location, _value }`).
     define(FOCUS_STATE, "FocusState", Layout::Generic(1, |a| vec![a[0], object_t(), a[0]]));
-    define(FOCUS_BINDING, "Binding", Layout::Generic(1, |a| vec![generic(FOCUS_STATE, a)]));
+    define(FOCUS_BINDING, "Binding", Layout::Generic(1, |a| vec![generic(BINDING, a)]));
     define(AX_FOCUS_STATE, "AccessibilityFocusState", Layout::Generic(1, |a| vec![a[0], object_t(), a[0]]));
-    define(AX_FOCUS_BINDING, "Binding", Layout::Generic(1, |a| vec![generic(AX_FOCUS_STATE, a)]));
+    define(AX_FOCUS_BINDING, "Binding", Layout::Generic(1, |a| vec![generic(BINDING, a)]));
     define(SCALED_METRIC, "ScaledMetric", Layout::Generic(1, |a| vec![a[0]]));
     define(GESTURE_STATE, "GestureState", Layout::Generic(1, |a| vec![a[0], object_t(), crate::types::closure_t()]));
     define("7SwiftUI012GestureStateC0V", "GestureStateGesture", Layout::Generic(2, |a| vec![a[0], a[1]]));
@@ -417,53 +418,65 @@ extern "C" fn focus_set(f: &mut SwiftFrame) {
     obuntu_abi_swift::metadata::value_destroy(value_type as *const c_void, f.arg(0) as *mut u8);
 }
 
-/// `FocusState.projectedValue`: a `FocusState.Binding` wrapping a copy of the state.
+/// `FocusState.projectedValue`: a `FocusState.Binding` wrapping a `Binding<Value>` to the
+/// state's location.
 extern "C" fn focus_projected(f: &mut SwiftFrame) {
+    let state_meta = f.arg(0) as usize;
+    let (value_ptr, value_type, loc) = focus_parts(f.self_ as usize, state_meta);
+    let offs = crate::core_types::field_offsets(state_meta);
+    let (obj, temp) = match loc {
+        Some(_) => (unsafe { *((f.self_ as usize + offs[1]) as *const usize) }, false),
+        None => (new_box(Location::Constant(Value::copy_from(value_type, value_ptr))), true),
+    };
+    make_binding(f.indirect as usize, value_type, obj);
+    if temp {
+        crate::swift::release_object(obj);
+    }
+}
+
+/// `FocusState.Binding.projectedValue`: a copy of the binding itself.
+extern "C" fn focus_binding_projected(f: &mut SwiftFrame) {
     let meta = f.arg(0) as usize;
     obuntu_abi_swift::metadata::value_copy(meta as *const c_void, f.indirect as *mut u8, f.self_ as *const u8);
 }
 
 /// Reads the value of the `FocusState<V>.Binding` at `ptr` (type `binding_meta`).
 pub fn focus_binding_read(ptr: usize, binding_meta: usize, dst: usize) {
-    let state_meta = generic(FOCUS_STATE, &[arg(binding_meta, 0)]);
-    let (value_ptr, value_type, loc) = focus_parts(ptr, state_meta);
-    match loc {
-        Some(l) => l.read(dst),
-        None => obuntu_abi_swift::metadata::value_copy(value_type as *const c_void, dst as *mut u8, value_ptr as *const u8),
-    }
+    let b_meta = generic(BINDING, &[arg(binding_meta, 0)]);
+    binding_read(ptr, b_meta, dst);
 }
 
 /// Writes (copies) `src` through the `FocusState<V>.Binding` at `ptr`.
 pub fn focus_binding_write(ptr: usize, binding_meta: usize, src: usize) {
-    let state_meta = generic(FOCUS_STATE, &[arg(binding_meta, 0)]);
-    if let (_, _, Some(l)) = focus_parts(ptr, state_meta) {
-        l.write(src);
-    }
+    let b_meta = generic(BINDING, &[arg(binding_meta, 0)]);
+    binding_write(ptr, b_meta, src);
 }
 
 /// Stores the focus state's reset value (`false` / `nil`: nothing focused).
 pub fn focus_binding_reset(ptr: usize, binding_meta: usize) {
-    let state_meta = generic(FOCUS_STATE, &[arg(binding_meta, 0)]);
-    let offs = crate::core_types::field_offsets(state_meta);
-    focus_binding_write(ptr, binding_meta, ptr + offs[2]);
+    let value_type = arg(binding_meta, 0);
+    let reset = Value::init_with(value_type, |p| {
+        if value_type == crate::types::bool_t() {
+            unsafe { *(p as *mut u8) = 0 };
+        } else if obuntu_abi_swift::metadata::metadata_kind(value_type as *const c_void)
+            == obuntu_abi_swift::metadata::KIND_OPTIONAL
+        {
+            let inner = arg(value_type, 0) as u64;
+            obuntu_abi_swift::rt::store_nil(inner, p as u64, true);
+        }
+    });
+    focus_binding_write(ptr, binding_meta, reset.addr());
 }
 
-/// `FocusState.Binding.wrappedValue` get/set: through the wrapped state.
+/// `FocusState.Binding.wrappedValue` get/set: through the wrapped `Binding<Value>`.
 extern "C" fn focus_binding_get(f: &mut SwiftFrame) {
-    let state_meta = generic(FOCUS_STATE, &[arg(f.arg(0) as usize, 0)]);
-    let (value_ptr, value_type, loc) = focus_parts(f.self_ as usize, state_meta);
-    match loc {
-        Some(l) => l.read(f.indirect as usize),
-        None => obuntu_abi_swift::metadata::value_copy(value_type as *const c_void, f.indirect as *mut u8, value_ptr as *const u8),
-    }
+    focus_binding_read(f.self_ as usize, f.arg(0) as usize, f.indirect as usize);
 }
 
 extern "C" fn focus_binding_set(f: &mut SwiftFrame) {
-    let state_meta = generic(FOCUS_STATE, &[arg(f.arg(1) as usize, 0)]);
-    let (_, value_type, loc) = focus_parts(f.self_ as usize, state_meta);
-    if let Some(l) = loc {
-        l.write(f.arg(0) as usize);
-    }
+    let binding_meta = f.arg(1) as usize;
+    let value_type = arg(binding_meta, 0);
+    focus_binding_write(f.self_ as usize, binding_meta, f.arg(0) as usize);
     obuntu_abi_swift::metadata::value_destroy(value_type as *const c_void, f.arg(0) as *mut u8);
 }
 
@@ -1104,7 +1117,7 @@ crate::swift_fns! {
     "_$s7SwiftUI10FocusStateV14projectedValueAC7BindingVyx_Gvg" => obuntu_sui_focus_projected: focus_projected,
     "_$s7SwiftUI10FocusStateV7BindingV12wrappedValuexvg" => obuntu_sui_focus_binding_get: focus_binding_get,
     "_$s7SwiftUI10FocusStateV7BindingV12wrappedValuexvs" => obuntu_sui_focus_binding_set: focus_binding_set,
-    "_$s7SwiftUI10FocusStateV7BindingV14projectedValueAEyx_Gvg" => obuntu_sui_focus_binding_projected: focus_projected,
+    "_$s7SwiftUI10FocusStateV7BindingV14projectedValueAEyx_Gvg" => obuntu_sui_focus_binding_projected: focus_binding_projected,
     "_$s7SwiftUI23AccessibilityFocusStateVACySbGycSbRszrlufC" => obuntu_sui_axfocus_init_bool: focus_init_bool,
     "_$s7SwiftUI23AccessibilityFocusStateVACyqd__SgGycADRszSHRd__lufC" => obuntu_sui_axfocus_init_opt: focus_init_optional,
     "_$s7SwiftUI23AccessibilityFocusStateV12wrappedValuexvg" => obuntu_sui_axfocus_get: focus_get,
@@ -1112,7 +1125,7 @@ crate::swift_fns! {
     "_$s7SwiftUI23AccessibilityFocusStateV14projectedValueAC7BindingVyx_Gvg" => obuntu_sui_axfocus_projected: focus_projected,
     "_$s7SwiftUI23AccessibilityFocusStateV7BindingV12wrappedValuexvg" => obuntu_sui_axfocus_binding_get: focus_binding_get,
     "_$s7SwiftUI23AccessibilityFocusStateV7BindingV12wrappedValuexvs" => obuntu_sui_axfocus_binding_set: focus_binding_set,
-    "_$s7SwiftUI23AccessibilityFocusStateV7BindingV14projectedValueAEyx_Gvg" => obuntu_sui_axfocus_binding_projected: focus_projected,
+    "_$s7SwiftUI23AccessibilityFocusStateV7BindingV14projectedValueAEyx_Gvg" => obuntu_sui_axfocus_binding_projected: focus_binding_projected,
     "_$s7SwiftUI9LazyStateV12wrappedValuexvg" => obuntu_sui_lazy_get: lazy_state_get,
     "_$s7SwiftUI9LazyStateV12wrappedValuexvs" => obuntu_sui_lazy_set: lazy_state_set,
     "_$s7SwiftUI9LazyStateV14projectedValueAA7BindingVyxGvg" => obuntu_sui_lazy_projected: lazy_state_projected,

@@ -2404,6 +2404,8 @@ pub fn init_quartzcore_classes() -> &'static QuartzCoreClasses {
             &[("setAnimations:", grp_set_animations as *const c_void), ("animations", held::<4> as *const c_void)],
         );
 
+        let _ca_transition = reg_class("CATransition", ca_animation, &[], &[]);
+
         let ca_transaction = reg_class(
             "CATransaction",
             std::ptr::null(),
@@ -2485,6 +2487,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         (c"CAReplicatorLayer", "_OBJC_CLASS_$_CAReplicatorLayer", "_OBJC_METACLASS_$_CAReplicatorLayer"),
         (c"CAScrollLayer", "_OBJC_CLASS_$_CAScrollLayer", "_OBJC_METACLASS_$_CAScrollLayer"),
         (c"CATiledLayer", "_OBJC_CLASS_$_CATiledLayer", "_OBJC_METACLASS_$_CATiledLayer"),
+        (c"CATransition", "_OBJC_CLASS_$_CATransition", "_OBJC_METACLASS_$_CATransition"),
     ] {
         let ptr = objc_getClass(name.as_ptr());
         syms.insert(cls_sym, ptr as usize);

@@ -6,7 +6,7 @@
 
 use crate::heap::{swift_release, swift_retain, SwiftHeapObject};
 use crate::metadata::{
-    self, alloc_nominal_descriptor, intern_mangled_type, metadata_vwt, swift_getGenericMetadata,
+    self, alloc_nominal_descriptor, intern_mangled_type, metadata_vwt,
     MetadataResponse, NominalTypeDescriptor, KIND_CLASS, KIND_ENUM, KIND_STRUCT,
 };
 use crate::stdlib::SwiftString;
@@ -16,10 +16,10 @@ use obuntu_abi_darwin::sync::{
     dispatch_after_f, dispatch_async_f, dispatch_barrier_async_f, dispatch_barrier_sync_f,
     dispatch_data_create, dispatch_data_get_size, dispatch_get_global_queue,
     dispatch_get_main_queue, dispatch_group_enter, dispatch_group_leave, dispatch_group_wait,
-    dispatch_queue_create_with_target, dispatch_retain, dispatch_resume, dispatch_semaphore_signal,
-    dispatch_semaphore_wait, dispatch_source_cancel, dispatch_source_create,
-    dispatch_source_set_timer, dispatch_suspend,
-    dispatch_sync_f, dispatch_time, dispatch_walltime, DispatchTimespec,
+    dispatch_queue_create_with_target, dispatch_release, dispatch_retain, dispatch_resume,
+    dispatch_semaphore_signal, dispatch_semaphore_wait, dispatch_source_cancel,
+    dispatch_source_create, dispatch_source_set_timer, dispatch_suspend, dispatch_sync_f,
+    dispatch_time, dispatch_walltime, DispatchTimespec,
 };
 use obuntu_abi_objc::blocks::{block_copy, block_release};
 use std::collections::HashMap;
@@ -104,6 +104,7 @@ extern "C" fn run_block_job(ctx: *mut c_void) {
     block_release(job.block);
     if !job.group.is_null() {
         dispatch_group_leave(job.group);
+        dispatch_release(job.group);
     }
 }
 
@@ -113,6 +114,7 @@ fn submit_block(queue: *mut c_void, group: *mut c_void, flags: u64, block: *mut 
         return;
     }
     if !group.is_null() {
+        dispatch_retain(group);
         dispatch_group_enter(group);
     }
     let ctx = Box::into_raw(Box::new(BlockJob {
@@ -162,6 +164,7 @@ pub struct DispatchTypes {
     pub t_scheduler_options: DispatchTypeRecord,
     pub t_timer_flags: DispatchTypeRecord,
     pub t_fs_event: DispatchTypeRecord,
+    pub t_mem_pressure: DispatchTypeRecord,
 }
 
 unsafe impl Sync for DispatchTypes {}
@@ -207,6 +210,7 @@ pub fn dispatch_types() -> &'static DispatchTypes {
         t_scheduler_options: make_dispatch_type("So17OS_dispatch_queueC8DispatchE16SchedulerOptionsV", "DispatchQueue.SchedulerOptions", KIND_STRUCT, 24, 8),
         t_timer_flags: make_dispatch_type("So18OS_dispatch_sourceC8DispatchE10TimerFlagsV", "DispatchSource.TimerFlags", KIND_STRUCT, 8, 8),
         t_fs_event: make_dispatch_type("So18OS_dispatch_sourceC8DispatchE15FileSystemEventV", "DispatchSource.FileSystemEvent", KIND_STRUCT, 8, 8),
+        t_mem_pressure: make_dispatch_type("So18OS_dispatch_sourceC8DispatchE19MemoryPressureEventV", "DispatchSource.MemoryPressureEvent", KIND_STRUCT, 8, 8),
     })
 }
 
@@ -239,20 +243,38 @@ def_dispatch_accessor!(ma_scheduler_stride, t_scheduler_stride);
 def_dispatch_accessor!(ma_scheduler_options, t_scheduler_options);
 def_dispatch_accessor!(ma_timer_flags, t_timer_flags);
 def_dispatch_accessor!(ma_fs_event, t_fs_event);
+def_dispatch_accessor!(ma_mem_pressure, t_mem_pressure);
 
-pub extern "C" fn ma_specific_key(request: usize, val_meta: *const c_void) -> MetadataResponse {
+fn specific_key_descriptor() -> u64 {
+    fn instantiate(desc: *const c_void, key: &[usize]) -> *const c_void {
+        let args = [key.first().copied().unwrap_or(0) as *const c_void];
+        let md = crate::generic_class::allocate(desc as usize, args.as_ptr(), 1, 0, 0) as u64;
+        crate::rt::wr32(md + 0x30, 16);
+        crate::rt::wr16(md + 0x34, 7);
+        md as *const c_void
+    }
+    static D: OnceLock<u64> = OnceLock::new();
+    *D.get_or_init(|| {
+        let d = crate::gtype::class_descriptor(
+            crate::gtype::module_descriptor("Dispatch"),
+            "DispatchSpecificKey",
+            1,
+            &[],
+            instantiate,
+        );
+        crate::metadata::register_host_generic_name("8Dispatch0A11SpecificKeyC", d as *const c_void);
+        d
+    })
+}
+
+pub extern "C" fn ma_specific_key(_request: usize, val_meta: *const c_void) -> MetadataResponse {
     if val_meta.is_null() {
         return MetadataResponse {
             value: dispatch_types().t_specific_key.meta,
             state: 0,
         };
     }
-    let args = [val_meta, std::ptr::null()];
-    swift_getGenericMetadata(
-        request,
-        args.as_ptr(),
-        dispatch_types().t_specific_key.desc as *const c_void,
-    )
+    crate::gtype::access(specific_key_descriptor(), [val_meta as usize, 0, 0])
 }
 
 // --- Enum case tag constants (*FWC) ---
@@ -309,6 +331,14 @@ extern "C" fn body_qos_preset<const CLASS: u8>(f: &mut SwiftFrame) {
 
 extern "C" fn body_option<const BITS: u64>(f: &mut SwiftFrame) {
     f.write_indirect_u64(BITS);
+}
+
+extern "C" fn body_option_raw_value(f: &mut SwiftFrame) {
+    f.ret1(rd64(f.self_));
+}
+
+extern "C" fn body_option_init_raw(f: &mut SwiftFrame) {
+    f.write_indirect_u64(f.arg(0));
 }
 
 extern "C" fn body_time_now(f: &mut SwiftFrame) {
@@ -522,23 +552,56 @@ fn layout_of(ty: *const c_void) -> std::alloc::Layout {
     std::alloc::Layout::from_size_align(t.size.max(1), align).unwrap_or(std::alloc::Layout::new::<[u64; 2]>())
 }
 
-/// `setSpecific(key:value:)` for a `T`, whose type comes last.
+fn specific_key_value_type(key: u64, fallback_ty: u64) -> *const c_void {
+    if valid_ptr(key) {
+        let isa = rd64(key);
+        if valid_ptr(isa) && crate::rt::descriptor_of(isa) == specific_key_descriptor() {
+            let t = crate::rt::generic_arg(isa, 0);
+            if valid_ptr(t) {
+                return t as *const c_void;
+            }
+        }
+    }
+    if valid_ptr(fallback_ty) {
+        fallback_ty as *const c_void
+    } else {
+        crate::stdlib::stdlib_types().t_void.meta
+    }
+}
+
+/// `setSpecific(key:value:)` for a `T` (whose metadata lives on `key: DispatchSpecificKey<T>`).
 extern "C" fn body_set_specific(f: &mut SwiftFrame) {
-    let (key, value, ty) = (f.arg(0) as *const c_void, f.arg(1), f.arg(2) as *const c_void);
+    let key = f.arg(0);
+    let value = f.arg(1);
+    let ty = specific_key_value_type(key, f.arg(2));
     let none = metadata::value_enum_tag_single_payload(ty, value as *const u8, 1) != 0;
     if none {
-        return queues::dispatch_queue_set_specific(f.self_ as *mut c_void, key, std::ptr::null_mut(), std::ptr::null());
+        return queues::dispatch_queue_set_specific(f.self_ as *mut c_void, key as *const c_void, std::ptr::null_mut(), std::ptr::null());
     }
     let at = unsafe { std::alloc::alloc(layout_of(ty)) };
     metadata::value_copy(ty, at, value as *const u8);
     let kept = Box::into_raw(Box::new(Kept { ty, value: at as *mut c_void }));
-    queues::dispatch_queue_set_specific(f.self_ as *mut c_void, key, kept as *mut c_void, end_kept as *const c_void);
+    queues::dispatch_queue_set_specific(f.self_ as *mut c_void, key as *const c_void, kept as *mut c_void, end_kept as *const c_void);
 }
 
-/// `getSpecific(key:)`: the value of the queue this runs on, or none.
+/// `static getSpecific(key:)`: the value of the queue this runs on, or none.
 extern "C" fn body_get_specific(f: &mut SwiftFrame) {
-    let (key, ty, to) = (f.arg(0) as *const c_void, f.arg(1) as *const c_void, f.indirect);
-    let kept = queues::dispatch_get_specific(key) as *const Kept;
+    let key = f.arg(0);
+    let ty = specific_key_value_type(key, f.arg(1));
+    let to = f.indirect;
+    let kept = queues::dispatch_get_specific(key as *const c_void) as *const Kept;
+    if let Some(k) = unsafe { kept.as_ref() } {
+        metadata::value_copy(ty, to as *mut u8, k.value as *const u8);
+    }
+    metadata::value_store_enum_tag_single_payload(ty, to as *mut u8, kept.is_null() as u32, 1);
+}
+
+/// Instance `queue.getSpecific(key:)`: the value attached to `self`, or none.
+extern "C" fn body_queue_get_specific(f: &mut SwiftFrame) {
+    let key = f.arg(0);
+    let ty = specific_key_value_type(key, f.arg(1));
+    let to = f.indirect;
+    let kept = queues::dispatch_queue_get_specific(f.self_ as *mut c_void, key as *const c_void) as *const Kept;
     if let Some(k) = unsafe { kept.as_ref() } {
         metadata::value_copy(ty, to as *mut u8, k.value as *const u8);
     }
@@ -546,11 +609,81 @@ extern "C" fn body_get_specific(f: &mut SwiftFrame) {
 }
 
 // --- DispatchWorkItem ---
-// Object layout: +0 isa, +8 refcounts, +16 block, +24 flags, +32 cancelled
+// Object layout: +0 isa, +8 refcounts, +16 block, +24 flags, +32 cancelled, +40 done (AtomicU32)
 
 const ITEM_BLOCK: u64 = 16;
 const ITEM_FLAGS: u64 = 24;
 const ITEM_CANCELLED: u64 = 32;
+const ITEM_DONE: u64 = 40;
+
+#[cfg(target_os = "linux")]
+fn futex_wait_u32(addr: *const std::sync::atomic::AtomicU32, expected: u32) {
+    const SYS_FUTEX: std::ffi::c_long = if cfg!(target_arch = "x86_64") { 202 } else { 98 };
+    const FUTEX_WAIT_PRIVATE: std::ffi::c_int = 128;
+    extern "C" {
+        fn syscall(num: std::ffi::c_long, ...) -> std::ffi::c_long;
+    }
+    unsafe {
+        let _ = syscall(
+            SYS_FUTEX,
+            addr as *const u32,
+            FUTEX_WAIT_PRIVATE,
+            expected,
+            std::ptr::null::<c_void>(),
+            std::ptr::null::<u32>(),
+            0u32,
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn futex_wait_u32_timeout(addr: *const std::sync::atomic::AtomicU32, expected: u32, timeout_ns: u64) {
+    const SYS_FUTEX: std::ffi::c_long = if cfg!(target_arch = "x86_64") { 202 } else { 98 };
+    const FUTEX_WAIT_PRIVATE: std::ffi::c_int = 128;
+    #[repr(C)]
+    struct Ts {
+        tv_sec: i64,
+        tv_nsec: i64,
+    }
+    extern "C" {
+        fn syscall(num: std::ffi::c_long, ...) -> std::ffi::c_long;
+    }
+    let ts = Ts {
+        tv_sec: (timeout_ns / 1_000_000_000) as i64,
+        tv_nsec: (timeout_ns % 1_000_000_000) as i64,
+    };
+    unsafe {
+        let _ = syscall(
+            SYS_FUTEX,
+            addr as *const u32,
+            FUTEX_WAIT_PRIVATE,
+            expected,
+            &ts as *const Ts,
+            std::ptr::null::<u32>(),
+            0u32,
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn futex_wake_all_u32(addr: *const std::sync::atomic::AtomicU32) {
+    const SYS_FUTEX: std::ffi::c_long = if cfg!(target_arch = "x86_64") { 202 } else { 98 };
+    const FUTEX_WAKE_PRIVATE: std::ffi::c_int = 129;
+    extern "C" {
+        fn syscall(num: std::ffi::c_long, ...) -> std::ffi::c_long;
+    }
+    unsafe {
+        let _ = syscall(SYS_FUTEX, addr as *const u32, FUTEX_WAKE_PRIVATE, i32::MAX);
+    }
+}
+
+fn mark_work_item_done(item: u64) {
+    if valid_ptr(item) {
+        let done = unsafe { &*((item + ITEM_DONE) as *const std::sync::atomic::AtomicU32) };
+        done.store(1, Ordering::Release);
+        futex_wake_all_u32(done);
+    }
+}
 
 fn init_work_item(obj: u64, flags: u64, block: u64) -> u64 {
     if valid_ptr(obj) {
@@ -558,6 +691,7 @@ fn init_work_item(obj: u64, flags: u64, block: u64) -> u64 {
         wr64(obj + ITEM_BLOCK, copied as u64);
         wr64(obj + ITEM_FLAGS, flags);
         wr64(obj + ITEM_CANCELLED, 0);
+        wr64(obj + ITEM_DONE, 0);
     }
     obj
 }
@@ -596,10 +730,44 @@ extern "C" fn body_work_item_perform(f: &mut SwiftFrame) {
         if cancelled == 0 {
             invoke_objc_block(rd64(f.self_ + ITEM_BLOCK) as *mut c_void);
         }
+        mark_work_item_done(f.self_);
     }
 }
 
-extern "C" fn body_work_item_wait(_f: &mut SwiftFrame) {}
+extern "C" fn body_work_item_wait(f: &mut SwiftFrame) {
+    if !valid_ptr(f.self_) {
+        return;
+    }
+    let done = unsafe { &*((f.self_ + ITEM_DONE) as *const std::sync::atomic::AtomicU32) };
+    while done.load(Ordering::Acquire) == 0 {
+        futex_wait_u32(done, 0);
+    }
+}
+
+extern "C" fn body_work_item_wait_timeout(f: &mut SwiftFrame) {
+    if !valid_ptr(f.self_) {
+        f.ret1(0);
+        return;
+    }
+    let deadline = rd64(f.arg(0));
+    let done = unsafe { &*((f.self_ + ITEM_DONE) as *const std::sync::atomic::AtomicU32) };
+    loop {
+        if done.load(Ordering::Acquire) != 0 {
+            f.ret1(0); // .success
+            return;
+        }
+        if deadline == DISPATCH_TIME_FOREVER {
+            futex_wait_u32(done, 0);
+            continue;
+        }
+        let now = dispatch_time(0, 0);
+        if now >= deadline {
+            f.ret1(1); // .timedOut
+            return;
+        }
+        futex_wait_u32_timeout(done, 0, deadline - now);
+    }
+}
 
 extern "C" fn run_work_item(ctx: *mut c_void) {
     let item = ctx as u64;
@@ -608,6 +776,7 @@ extern "C" fn run_work_item(ctx: *mut c_void) {
         if cancelled == 0 {
             invoke_objc_block(rd64(item + ITEM_BLOCK) as *mut c_void);
         }
+        mark_work_item_done(item);
         swift_release(item as *mut SwiftHeapObject);
     }
 }
@@ -777,6 +946,18 @@ crate::swift_entry!(obuntu_aot_dfs_write, body_option::<0x2>);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_dfs_rename, body_option::<0x20>);
 #[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_dmp_normal, body_option::<0x1>);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_dmp_warning, body_option::<0x2>);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_dmp_critical, body_option::<0x4>);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_dmp_all, body_option::<0x7>);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_dopt_raw, body_option_raw_value);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_dopt_init_raw, body_option_init_raw);
+#[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_dtime_now, body_time_now);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_dtime_future, body_time_distant_future);
@@ -821,6 +1002,8 @@ crate::swift_entry!(obuntu_aot_dq_set_spec, body_set_specific);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_dq_get_spec, body_get_specific);
 #[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_dq_get_spec_inst, body_queue_get_specific);
+#[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_dwi_init_qos, body_work_item_init_qos);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_dwi_init, body_work_item_init);
@@ -832,6 +1015,8 @@ crate::swift_entry!(obuntu_aot_dwi_is_cancelled, body_work_item_is_cancelled);
 crate::swift_entry!(obuntu_aot_dwi_perform, body_work_item_perform);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_dwi_wait, body_work_item_wait);
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_dwi_wait_to, body_work_item_wait_timeout);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_dq_async_item, body_queue_async_item);
 #[cfg(target_arch = "x86_64")]
@@ -900,7 +1085,9 @@ pub fn register_dispatch_overlay_symbols(syms: &mut HashMap<&'static str, usize>
     register_triple(syms, "_$s8Dispatch0A8WorkItemCMa", "_$s8Dispatch0A8WorkItemCMn", "_$s8Dispatch0A8WorkItemCN", dt.t_work_item, ma_work_item as *const () as usize);
     register_triple(syms, "_$s8Dispatch0A13WorkItemFlagsVMa", "_$s8Dispatch0A13WorkItemFlagsVMn", "_$s8Dispatch0A13WorkItemFlagsVN", dt.t_work_item_flags, ma_work_item_flags as *const () as usize);
     register_triple(syms, "_$s8Dispatch0A9PredicateOMa", "_$s8Dispatch0A9PredicateOMn", "_$s8Dispatch0A9PredicateON", dt.t_predicate, ma_predicate as *const () as usize);
-    register_triple(syms, "_$s8Dispatch0A11SpecificKeyCMa", "_$s8Dispatch0A11SpecificKeyCMn", "_$s8Dispatch0A11SpecificKeyCN", dt.t_specific_key, ma_specific_key as *const () as usize);
+    syms.insert("_$s8Dispatch0A11SpecificKeyCMa", ma_specific_key as *const () as usize);
+    syms.insert("_$s8Dispatch0A11SpecificKeyCMn", specific_key_descriptor() as usize);
+    syms.insert("_$s8Dispatch0A11SpecificKeyCN", dt.t_specific_key.meta as usize);
     register_triple(syms, "_$s8Dispatch0A4DataVMa", "_$s8Dispatch0A4DataVMn", "_$s8Dispatch0A4DataVN", dt.t_data, ma_data as *const () as usize);
     register_triple(syms, "_$sSo17OS_dispatch_queueC8DispatchE10AttributesVMa", "_$sSo17OS_dispatch_queueC8DispatchE10AttributesVMn", "_$sSo17OS_dispatch_queueC8DispatchE10AttributesVN", dt.t_queue_attributes, ma_queue_attributes as *const () as usize);
     register_triple(syms, "_$sSo24OS_dispatch_queue_serialC8DispatchE10AttributesVMa", "_$sSo24OS_dispatch_queue_serialC8DispatchE10AttributesVMn", "_$sSo24OS_dispatch_queue_serialC8DispatchE10AttributesVN", dt.t_serial_attributes, ma_serial_attributes as *const () as usize);
@@ -910,6 +1097,7 @@ pub fn register_dispatch_overlay_symbols(syms: &mut HashMap<&'static str, usize>
     register_triple(syms, "_$sSo17OS_dispatch_queueC8DispatchE16SchedulerOptionsVMa", "_$sSo17OS_dispatch_queueC8DispatchE16SchedulerOptionsVMn", "_$sSo17OS_dispatch_queueC8DispatchE16SchedulerOptionsVN", dt.t_scheduler_options, ma_scheduler_options as *const () as usize);
     register_triple(syms, "_$sSo18OS_dispatch_sourceC8DispatchE10TimerFlagsVMa", "_$sSo18OS_dispatch_sourceC8DispatchE10TimerFlagsVMn", "_$sSo18OS_dispatch_sourceC8DispatchE10TimerFlagsVN", dt.t_timer_flags, ma_timer_flags as *const () as usize);
     register_triple(syms, "_$sSo18OS_dispatch_sourceC8DispatchE15FileSystemEventVMa", "_$sSo18OS_dispatch_sourceC8DispatchE15FileSystemEventVMn", "_$sSo18OS_dispatch_sourceC8DispatchE15FileSystemEventVN", dt.t_fs_event, ma_fs_event as *const () as usize);
+    register_triple(syms, "_$sSo18OS_dispatch_sourceC8DispatchE19MemoryPressureEventVMa", "_$sSo18OS_dispatch_sourceC8DispatchE19MemoryPressureEventVMn", "_$sSo18OS_dispatch_sourceC8DispatchE19MemoryPressureEventVN", dt.t_mem_pressure, ma_mem_pressure as *const () as usize);
 
     // Value witness tables for key Dispatch types
     syms.insert("_$sSo17OS_dispatch_queueC8DispatchE20AutoreleaseFrequencyOWV", metadata_vwt(dt.t_autorelease_freq.meta) as usize);
@@ -968,6 +1156,12 @@ pub fn register_dispatch_overlay_symbols(syms: &mut HashMap<&'static str, usize>
         ("_$sSo18OS_dispatch_sourceC8DispatchE15FileSystemEventV6deleteAEvgZ", crate::swift_entry_addr!(obuntu_aot_dfs_delete)),
         ("_$sSo18OS_dispatch_sourceC8DispatchE15FileSystemEventV5writeAEvgZ", crate::swift_entry_addr!(obuntu_aot_dfs_write)),
         ("_$sSo18OS_dispatch_sourceC8DispatchE15FileSystemEventV6renameAEvgZ", crate::swift_entry_addr!(obuntu_aot_dfs_rename)),
+        ("_$sSo18OS_dispatch_sourceC8DispatchE19MemoryPressureEventV6normalAEvgZ", crate::swift_entry_addr!(obuntu_aot_dmp_normal)),
+        ("_$sSo18OS_dispatch_sourceC8DispatchE19MemoryPressureEventV7warningAEvgZ", crate::swift_entry_addr!(obuntu_aot_dmp_warning)),
+        ("_$sSo18OS_dispatch_sourceC8DispatchE19MemoryPressureEventV8criticalAEvgZ", crate::swift_entry_addr!(obuntu_aot_dmp_critical)),
+        ("_$sSo18OS_dispatch_sourceC8DispatchE19MemoryPressureEventV3allAEvgZ", crate::swift_entry_addr!(obuntu_aot_dmp_all)),
+        ("_$sSo18OS_dispatch_sourceC8DispatchE19MemoryPressureEventV8rawValueSuvg", crate::swift_entry_addr!(obuntu_aot_dopt_raw)),
+        ("_$sSo18OS_dispatch_sourceC8DispatchE19MemoryPressureEventV8rawValueAESu_tcfC", crate::swift_entry_addr!(obuntu_aot_dopt_init_raw)),
         // DispatchTime & DispatchWallTime & DispatchTimeoutResult
         ("_$s8Dispatch0A4TimeV3nowACyFZ", crate::swift_entry_addr!(obuntu_aot_dtime_now)),
         ("_$s8Dispatch0A4TimeV13distantFutureACvgZ", crate::swift_entry_addr!(obuntu_aot_dtime_future)),
@@ -978,6 +1172,8 @@ pub fn register_dispatch_overlay_symbols(syms: &mut HashMap<&'static str, usize>
         ("_$s8Dispatch0A8WallTimeV8timespecACSo0D0V_tcfC", crate::swift_entry_addr!(obuntu_aot_dwall_ts)),
         ("_$s8Dispatch1poiyAA0A4TimeVAD_AA0aB8IntervalOtF", crate::swift_entry_addr!(obuntu_aot_dtime_plus_int)),
         ("_$s8Dispatch1poiyAA0A4TimeVAD_SdtF", crate::swift_entry_addr!(obuntu_aot_dtime_plus_dbl)),
+        ("_$s8Dispatch1poiyAA0A8WallTimeVAD_AA0aD8IntervalOtF", crate::swift_entry_addr!(obuntu_aot_dtime_plus_int)),
+        ("_$s8Dispatch1poiyAA0A8WallTimeVAD_SdtF", crate::swift_entry_addr!(obuntu_aot_dtime_plus_dbl)),
         ("_$s8Dispatch0A13TimeoutResultO2eeoiySbAC_ACtFZ", crate::swift_entry_addr!(obuntu_aot_dtimeout_eq)),
         // DispatchQueue
         ("_$sSo17OS_dispatch_queueC8DispatchE4mainABvgZ", crate::swift_entry_addr!(obuntu_aot_dq_main)),
@@ -996,6 +1192,7 @@ pub fn register_dispatch_overlay_symbols(syms: &mut HashMap<&'static str, usize>
         ("_$s8Dispatch0A11SpecificKeyCACyxGycfc", crate::swift_entry_addr!(obuntu_aot_dspec_init)),
         ("_$sSo17OS_dispatch_queueC8DispatchE11setSpecific3key5valueyAC0dF3KeyCyxG_xSgtlF", crate::swift_entry_addr!(obuntu_aot_dq_set_spec)),
         ("_$sSo17OS_dispatch_queueC8DispatchE11getSpecific3keyxSgAC0dF3KeyCyxG_tlFZ", crate::swift_entry_addr!(obuntu_aot_dq_get_spec)),
+        ("_$sSo17OS_dispatch_queueC8DispatchE11getSpecific3keyxSgAC0dF3KeyCyxG_tlF", crate::swift_entry_addr!(obuntu_aot_dq_get_spec_inst)),
         // DispatchWorkItem
         ("_$s8Dispatch0A8WorkItemC3qos5flags5blockAcA0A3QoSV_AA0abC5FlagsVyyXBtcfc", crate::swift_entry_addr!(obuntu_aot_dwi_init_qos)),
         ("_$s8Dispatch0A8WorkItemC5flags5blockAcA0abC5FlagsV_yyXBtcfc", crate::swift_entry_addr!(obuntu_aot_dwi_init)),
@@ -1003,6 +1200,8 @@ pub fn register_dispatch_overlay_symbols(syms: &mut HashMap<&'static str, usize>
         ("_$s8Dispatch0A8WorkItemC11isCancelledSbvgTj", crate::swift_entry_addr!(obuntu_aot_dwi_is_cancelled)),
         ("_$s8Dispatch0A8WorkItemC7performyyFTj", crate::swift_entry_addr!(obuntu_aot_dwi_perform)),
         ("_$s8Dispatch0A8WorkItemC4waityyFTj", crate::swift_entry_addr!(obuntu_aot_dwi_wait)),
+        ("_$s8Dispatch0A8WorkItemC4wait7timeoutAA0A13TimeoutResultOAA0A4TimeV_tFTj", crate::swift_entry_addr!(obuntu_aot_dwi_wait_to)),
+        ("_$s8Dispatch0A8WorkItemC4wait11wallTimeoutAA0A13TimeoutResultOAA0A8WallTimeV_tFTj", crate::swift_entry_addr!(obuntu_aot_dwi_wait_to)),
         // DispatchGroup & DispatchSemaphore
         ("_$sSo17OS_dispatch_groupC8DispatchE4waityyF", crate::swift_entry_addr!(obuntu_aot_dg_wait)),
         ("_$sSo17OS_dispatch_groupC8DispatchE4wait7timeoutAC0D13TimeoutResultOAC0D4TimeV_tF", crate::swift_entry_addr!(obuntu_aot_dg_wait_to)),
@@ -1019,8 +1218,11 @@ pub fn register_dispatch_overlay_symbols(syms: &mut HashMap<&'static str, usize>
         ("_$sSo18OS_dispatch_sourceP8DispatchE7suspendyyF", crate::swift_entry_addr!(obuntu_aot_dsrc_suspend)),
         ("_$sSo18OS_dispatch_sourceP8DispatchE6cancelyyF", crate::swift_entry_addr!(obuntu_aot_dsrc_cancel)),
         ("_$sSo18OS_dispatch_sourceP8DispatchE8activateyyF", crate::swift_entry_addr!(obuntu_aot_dsrc_resume)),
+        ("_$sSo24OS_dispatch_source_vnodeP8DispatchE4dataSo0a1_b1_C0CACE15FileSystemEventVvg", crate::swift_entry_addr!(obuntu_aot_dsrc_vnode_data)),
         ("_$sSo24OS_dispatch_source_timerP8DispatchE8schedule8deadline9repeating6leewayyAC0E4TimeV_AC0eJ8IntervalOAKtF", crate::swift_entry_addr!(obuntu_aot_dsrc_sched_int)),
         ("_$sSo24OS_dispatch_source_timerP8DispatchE8schedule8deadline9repeating6leewayyAC0E4TimeV_SdAC0eJ8IntervalOtF", crate::swift_entry_addr!(obuntu_aot_dsrc_sched_dbl)),
+        ("_$sSo24OS_dispatch_source_timerP8DispatchE8schedule12wallDeadline9repeating6leewayyAC0E8WallTimeV_AC0eL8IntervalOAKtF", crate::swift_entry_addr!(obuntu_aot_dsrc_sched_int)),
+        ("_$sSo24OS_dispatch_source_timerP8DispatchE8schedule12wallDeadline9repeating6leewayyAC0E8WallTimeV_SdAC0eL8IntervalOtF", crate::swift_entry_addr!(obuntu_aot_dsrc_sched_dbl)),
         // DispatchData
         ("_$s8Dispatch0A4DataV5emptyACvgZ", crate::swift_entry_addr!(obuntu_aot_ddata_empty)),
         ("_$s8Dispatch0A4DataV5countSivg", crate::swift_entry_addr!(obuntu_aot_ddata_count)),
@@ -1033,5 +1235,75 @@ pub fn register_dispatch_overlay_symbols(syms: &mut HashMap<&'static str, usize>
 
     for &(k, v) in funcs {
         syms.insert(k, v);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn body_dsrc_vnode_data(f: &mut SwiftFrame) {
+    let data = if f.self_ >= 0x1000 {
+        sync::dispatch_source_get_data(f.self_ as *mut c_void) as u64
+    } else {
+        0
+    };
+    f.ret1(data);
+}
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_dsrc_vnode_data, body_dsrc_vnode_data);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn specific_key_generic_metadata_and_live_existential_parsing() {
+        let int_ty = crate::stdlib::stdlib_types().t_int.meta;
+        let resp = ma_specific_key(0, int_ty);
+        assert!(!resp.value.is_null());
+        assert_eq!(crate::rt::descriptor_of(resp.value as u64), specific_key_descriptor());
+        assert_eq!(crate::rt::generic_arg(resp.value as u64, 0), int_ty as u64);
+
+        // Verify live TargetExistentialTypeMetadata parsing for class-bound (AnyObject) vs opaque (Any)
+        #[repr(C)]
+        struct RawExistential {
+            kind: usize,
+            flags: u32,
+            num_protocols: u32,
+        }
+        let any_obj = RawExistential { kind: metadata::KIND_EXISTENTIAL, flags: 0, num_protocols: 0 };
+        let any_val = RawExistential { kind: metadata::KIND_EXISTENTIAL, flags: 0x8000_0000, num_protocols: 0 };
+        let info_obj = metadata::lookup_existential_info(&any_obj as *const _ as *const c_void).unwrap();
+        let info_any = metadata::lookup_existential_info(&any_val as *const _ as *const c_void).unwrap();
+        assert_eq!(info_obj.class_constraint, 0);
+        assert_eq!(info_any.class_constraint, 1);
+    }
+
+    #[test]
+    fn work_item_wait_blocks_until_marked_done_and_times_out() {
+        let mut obj = [0u64; 6];
+        let ptr = obj.as_mut_ptr() as u64;
+        // Wait with already-expired deadline should time out (1)
+        let mut deadline = 1u64;
+        let mut f = SwiftFrame::default();
+        f.self_ = ptr;
+        f.gpr[0] = &mut deadline as *mut u64 as u64;
+        body_work_item_wait_timeout(&mut f);
+        assert_eq!(f.ret[0], 1);
+
+        // Background thread marks work item done; wait() returns immediately once signaled.
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            mark_work_item_done(ptr);
+        });
+        let mut f2 = SwiftFrame::default();
+        f2.self_ = ptr;
+        body_work_item_wait(&mut f2);
+        handle.join().unwrap();
+
+        // Now wait(timeout:) sees done == 1 -> .success (0)
+        let mut f3 = SwiftFrame::default();
+        f3.self_ = ptr;
+        f3.gpr[0] = &mut deadline as *mut u64 as u64;
+        body_work_item_wait_timeout(&mut f3);
+        assert_eq!(f3.ret[0], 0);
     }
 }

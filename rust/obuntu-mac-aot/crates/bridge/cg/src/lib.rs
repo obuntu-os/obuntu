@@ -194,6 +194,10 @@ pub extern "C" fn cg_color_space_release(space: *mut c_void) {
     }
 }
 
+pub extern "C" fn cg_color_clear() -> *mut c_void {
+    cg_color_create_generic_rgb(0.0, 0.0, 0.0, 0.0)
+}
+
 pub extern "C" fn cg_color_create_generic_rgb(r: f64, g: f64, b: f64, a: f64) -> *mut c_void {
     obuntu_abi_darwin::counted::own(CGColor { r: r as f32, g: g as f32, b: b as f32, a: a as f32 })
 }
@@ -546,6 +550,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CGColorSpaceCreateDeviceRGB", cg_color_space_create_device_rgb as *const () as usize),
         ("_CGColorSpaceRelease", cg_color_space_release as *const () as usize),
         ("_CGColorCreateGenericRGB", cg_color_create_generic_rgb as *const () as usize),
+        ("_$sSo10CGColorRefa12CoreGraphicsE5clearABvgZ", cg_color_clear as *const () as usize),
         ("_CGColorGetAlpha", cg_color_get_alpha as *const () as usize),
         ("_CGColorGetNumberOfComponents", cg_color_get_num_components as *const () as usize),
         ("_CGColorRelease", cg_color_release as *const () as usize),

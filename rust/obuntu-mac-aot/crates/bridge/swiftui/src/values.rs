@@ -109,6 +109,29 @@ extern "C" fn color_ns(f: &mut SwiftFrame) {
     f.ret1(color_value(Paint::NSColor(ns)));
 }
 
+/// `Color.cgColor: CGColor?`
+extern "C" fn color_cg_get(f: &mut SwiftFrame) {
+    let paint = read_color(f.arg(0));
+    let [r, g, b, a] = crate::render::resolve(&paint);
+    let cg = obuntu_bridge_cg::cg_color_create_generic_rgb(r as f64, g as f64, b as f64, a as f64);
+    f.ret1(cg as u64);
+}
+
+/// `NSColor.init(_ color: SwiftUI.Color)`
+extern "C" fn nscolor_from_swiftui(f: &mut SwiftFrame) {
+    let paint = read_color(f.arg(0));
+    let [r, g, b, a] = crate::render::resolve(&paint);
+    let cls = obuntu_abi_objc::runtime::objc_getClass(c"NSColor".as_ptr()) as *mut c_void;
+    let sel = obuntu_abi_objc::selector::intern_sel("colorWithSRGBRed:green:blue:alpha:");
+    let f_send: extern "C" fn(*mut c_void, *const std::ffi::c_char, f64, f64, f64, f64) -> *mut c_void =
+        unsafe { std::mem::transmute(obuntu_abi_objc::runtime::objc_msgSend as *const ()) };
+    let ns = f_send(cls, sel, r as f64, g as f64, b as f64, a as f64);
+    if !ns.is_null() {
+        obuntu_abi_objc::runtime::objc_retain(ns);
+    }
+    f.ret1(ns as u64);
+}
+
 /// `Color(cgColor:)` / `Color(_: CGColor)`.
 extern "C" fn color_cg(f: &mut SwiftFrame) {
     let cg = f.arg(0) as usize;
@@ -273,6 +296,30 @@ extern "C" fn font_system_size(f: &mut SwiftFrame) {
     f.ret1(font_value(Font { size: f.f64_arg(0), weight, italic: false, design }));
 }
 
+/// `Font.system(size:weight:design:)` (non-optional `Weight` and `Design` overload).
+extern "C" fn font_system_size_nonopt(f: &mut SwiftFrame) {
+    let weight = css_weight(f64::from_bits(f.arg(0)));
+    let design = read_design_tag(read_tag(f.arg(1)));
+    f.ret1(font_value(Font { size: f.f64_arg(0), weight, italic: false, design }));
+}
+
+/// `Font.system(_ style:design:)` (non-optional `Design`, no weight).
+extern "C" fn font_system_style_design(f: &mut SwiftFrame) {
+    let style = TEXT_STYLES.get(read_tag(f.arg(0)) as usize).copied().unwrap_or(TextStyle::Body);
+    let mut font = Font::style(style);
+    font.design = read_design_tag(read_tag(f.arg(1)));
+    f.ret1(font_value(font));
+}
+
+fn read_design_tag(tag: u8) -> FontDesign {
+    match tag {
+        1 => FontDesign::Serif,
+        2 => FontDesign::Rounded,
+        3 => FontDesign::Monospaced,
+        _ => FontDesign::Default,
+    }
+}
+
 /// `Font.system(_ style:design:weight:)`: style (indirect), `Design?` (indirect), `Weight?`.
 extern "C" fn font_system_style(f: &mut SwiftFrame) {
     let style = TEXT_STYLES.get(read_tag(f.arg(0)) as usize).copied().unwrap_or(TextStyle::Body);
@@ -435,7 +482,24 @@ extern "C" fn text_localized_resource(f: &mut SwiftFrame) {
 
 /// `Text(_ attributedContent: AttributedString)`: resilient `AttributedString` by address.
 extern "C" fn text_attributed_string(f: &mut SwiftFrame) {
-    ret_text_plain(f, "");
+    let s = obuntu_abi_swift::swiftdata::attributed_string_text(f.arg(0));
+    ret_text_plain(f, &s);
+}
+
+extern "C" fn text_date_style_date(f: &mut SwiftFrame) {
+    if f.indirect >= 0x1000 {
+        unsafe { *(f.indirect as *mut u64) = 0 };
+    }
+}
+extern "C" fn text_date_style_time(f: &mut SwiftFrame) {
+    if f.indirect >= 0x1000 {
+        unsafe { *(f.indirect as *mut u64) = 1 };
+    }
+}
+extern "C" fn text_line_style_single(f: &mut SwiftFrame) {
+    if f.indirect >= 0x1000 {
+        unsafe { *(f.indirect as *mut u64) = 0 };
+    }
 }
 
 /// `Text(_ image: Image)`: drawn as the image's name for symbol images.
@@ -779,6 +843,8 @@ crate::swift_fns! {
     "_$s7SwiftUI5ColorVyACSo7NSColorCcfC" => obuntu_sui_color_ns2: color_ns,
     "_$s7SwiftUI5ColorV02cgC0ACSo10CGColorRefa_tcfC" => obuntu_sui_color_cg: color_cg,
     "_$s7SwiftUI5ColorVyACSo10CGColorRefacfC" => obuntu_sui_color_cg2: color_cg,
+    "_$s7SwiftUI5ColorV02cgC0So10CGColorRefaSgvg" => obuntu_sui_color_cg_get: color_cg_get,
+    "_$sSo7NSColorC7SwiftUIEyAbC5ColorVcfC" => obuntu_sui_nscolor_from_color: nscolor_from_swiftui,
     "_$s7SwiftUI5ColorV_6bundleACSS_So8NSBundleCSgtcfC" => obuntu_sui_color_named: color_named,
     "_$s7SwiftUI5ColorVyAC21DeveloperToolsSupport0C8ResourceVcfC" => obuntu_sui_color_resource: color_resource,
     "_$s7SwiftUI5ColorV7opacityyACSdF" => obuntu_sui_color_opacity: color_opacity,
@@ -795,7 +861,9 @@ crate::swift_fns! {
     "_$s7SwiftUI4FontV7captionACvgZ" => obuntu_sui_font_caption: font_caption,
     "_$s7SwiftUI4FontV8caption2ACvgZ" => obuntu_sui_font_caption2: font_caption2,
     "_$s7SwiftUI4FontV6system4size6weight6designAC12CoreGraphics7CGFloatV_AC6WeightVSgAC6DesignOSgtFZ" => obuntu_sui_font_system_size: font_system_size,
+    "_$s7SwiftUI4FontV6system4size6weight6designAC12CoreGraphics7CGFloatV_AC6WeightVAC6DesignOtFZ" => obuntu_sui_font_system_size_nonopt: font_system_size_nonopt,
     "_$s7SwiftUI4FontV6system_6design6weightA2C9TextStyleO_AC6DesignOSgAC6WeightVSgtFZ" => obuntu_sui_font_system_style: font_system_style,
+    "_$s7SwiftUI4FontV6system_6designA2C9TextStyleO_AC6DesignOtFZ" => obuntu_sui_font_system_style_design: font_system_style_design,
     "_$s7SwiftUI4FontV6custom_4sizeACSS_12CoreGraphics7CGFloatVtFZ" => obuntu_sui_font_custom: font_custom,
     "_$s7SwiftUI4FontV4boldACyF" => obuntu_sui_font_bold: font_bold,
     "_$s7SwiftUI4FontV6italicACyF" => obuntu_sui_font_italic: font_italic,
@@ -835,6 +903,9 @@ crate::swift_fns! {
     "_$s7SwiftUI4TextV18accessibilityLabelyAcA18LocalizedStringKeyVF" => obuntu_sui_text_ax_label_key: text_accessibility_label_4,
     "_$s7SwiftUI4TextV_6formatAC11FormatInputQz_xtc10Foundation0E5StyleRzSQAFRQSS0E6OutputRtzlufC" => obuntu_sui_text_format: text_format,
     "_$s7SwiftUI4TextV_5styleAC10Foundation4DateV_AC0F5StyleVtcfC" => obuntu_sui_text_date_style: text_date_style,
+    "_$s7SwiftUI4TextV9DateStyleV4dateAEvgZ" => obuntu_sui_text_date_style_date: text_date_style_date,
+    "_$s7SwiftUI4TextV9DateStyleV4timeAEvgZ" => obuntu_sui_text_date_style_time: text_date_style_time,
+    "_$s7SwiftUI4TextV9LineStyleV6singleAEvgZ" => obuntu_sui_text_line_style_single: text_line_style_single,
     "_$s7SwiftUI18LocalizedStringKeyV13stringLiteralACSS_tcfC" => obuntu_sui_key_literal: key_from_string,
     "_$s7SwiftUI18LocalizedStringKeyVyACSScfC" => obuntu_sui_key_string: key_from_string,
     "_$s7SwiftUI18LocalizedStringKeyV0D13InterpolationV15literalCapacity18interpolationCountAESi_SitcfC" => obuntu_sui_interp_init: interp_init,

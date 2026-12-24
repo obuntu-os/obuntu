@@ -48,6 +48,8 @@ pub enum ModSpec {
     Style(Rc<Style>),
     /// `onChange(of:)`: what to compare with the last evaluation, and what to call.
     Change { value: Value, equatable: usize, initial: bool, action: Rc<Closure>, takes: Takes },
+    /// An `@Observable` object injected into the environment by `.environment(obj)`.
+    EnvObservable(usize, usize),
     /// Modifiers that change nothing visible here (accessibility, focus, drag & drop
     /// registration without a running drop session, ...).
     Inert,
@@ -165,7 +167,7 @@ impl Evaluator {
                 None => Node::Empty,
             },
             Some(TUPLE_VIEW) => self.eval_tuple(ptr, arg(meta, 0)),
-            Some(GROUP) | Some(ID_VIEW) => self.child(0, |e| e.eval(ptr, arg(meta, 0))),
+            Some(GROUP) => self.child(0, |e| e.eval(ptr, arg(meta, 0))),
             Some(GEOMETRY_READER) => {
                 let Some(cl) = Closure::read(ptr) else {
                     return Node::Empty;
@@ -277,6 +279,11 @@ impl Evaluator {
                             self.styles.pop();
                             return n;
                         }
+                        Some(ModSpec::EnvObservable(ty, obj)) => {
+                            return crate::env_values::with_observable(*ty, *obj, || {
+                                self.child(0, |e| e.eval(ptr + o[0], arg(meta, 0)))
+                            });
+                        }
                         // SwiftUI's own button styles replace an app one from further out.
                         Some(ModSpec::Plain(m @ Modifier::ButtonStyle(_))) => {
                             self.styles.push((Kind::Button, None));
@@ -300,6 +307,14 @@ impl Evaluator {
                 let case = obuntu_abi_swift::tuple_meta::host_enum_case(ptr as *const c_void, crate::types::generic(CONDITIONAL_STORAGE, &[arg(meta, 0), arg(meta, 1)]) as *const c_void);
                 let ty = arg(meta, case.min(1) as usize);
                 self.child(case, |e| e.eval(ptr, ty))
+            }
+            Some(SUBSCRIPTION_VIEW) => {
+                let o = offs();
+                self.child(0, |e| e.eval(ptr + o[0], arg(meta, 1)))
+            }
+            Some(ID_VIEW) => {
+                let o = offs();
+                self.child(0, |e| e.eval(ptr + o[0], arg(meta, 0)))
             }
             Some(VIEW_MODIFIER_CONTENT) => self.modifier_content.last().cloned().unwrap_or(Node::Empty),
             Some(RECTANGLE) => shape(ShapeKind::Rectangle),
@@ -598,7 +613,7 @@ impl Evaluator {
                     self.watched.push(Watched { path, value: value.clone(), equatable: *equatable, initial: *initial, action: action.clone(), takes: *takes });
                     content
                 }
-                Some(ModSpec::Style(_)) | Some(ModSpec::Inert) | None => content,
+                Some(ModSpec::Style(_)) | Some(ModSpec::EnvObservable(_, _)) | Some(ModSpec::Inert) | None => content,
             },
             Some(PADDING) => {
                 let edges = unsafe { *(ptr as *const u8) };

@@ -481,19 +481,20 @@ extern "C" fn transform_environment(f: &mut SwiftFrame) {
     }
 }
 
-/// `focused(_ condition: FocusState<Bool>.Binding)`: the binding exploded `(value,
-/// location, resetValue)`, `Self`.
+/// `focused(_ condition: FocusState<Bool>.Binding)`: the binding exploded `(transaction,
+/// location, value)`, `Self`.
 extern "C" fn focused_bool(f: &mut SwiftFrame) {
     let bool_t = crate::types::bool_t();
     let binding_meta = generic("7SwiftUI10FocusStateV7BindingV", &[bool_t]);
-    let state_meta = generic(crate::state::FOCUS_STATE, &[bool_t]);
-    let offs = field_offsets(state_meta);
-    let (value, loc, reset) = (f.arg(0), f.arg(1) as usize, f.arg(2));
+    let b_meta = generic(crate::state::BINDING, &[bool_t]);
+    let offs = field_offsets(b_meta);
+    let (tx, loc, value) = (f.arg(0) as usize, f.arg(1) as usize, f.arg(2));
+    crate::swift::retain_object(tx);
     crate::swift::retain_object(loc);
     let binding = Value::init_with(binding_meta, |p| unsafe {
-        *((p + offs[0]) as *mut u8) = value as u8 & 1;
+        *((p + offs[0]) as *mut usize) = tx;
         *((p + offs[1]) as *mut usize) = loc;
-        *((p + offs[2]) as *mut u8) = reset as u8 & 1;
+        *((p + offs[2]) as *mut u8) = value as u8 & 1;
     });
     let equals = Value::init_with(bool_t, |p| unsafe { *(p as *mut u8) = 1 });
     let spec = crate::model::FocusSpec { binding, equals, equatable: 0 };
@@ -831,6 +832,46 @@ macro_rules! inert {
     };
 }
 
+/// `.environment(_ object: T?)` where `T: Observable`: arg0 = obj?, arg1 = Self.Type, arg2 = T.Type, arg3 = T:Observable wt.
+extern "C" fn environment_observable(f: &mut SwiftFrame) {
+    let obj = f.arg(0) as usize;
+    let ty = f.arg(2) as usize;
+    if obj >= 0x1000 {
+        crate::swift::retain_object(obj);
+    }
+    finish(f, 1, ModSpec::EnvObservable(ty, obj));
+}
+
+/// `.accessibilityAction(named:_)` returning `ModifiedContent<Self, AccessibilityAttachmentModifier>`:
+/// arg0..4 = Text (4 words), arg4..6 = closure (2 words), arg6 = Self.Type.
+extern "C" fn accessibility_action_named(f: &mut SwiftFrame) {
+    let self_meta = f.arg(6) as usize;
+    if self_meta >= 0x1000 {
+        obuntu_abi_swift::metadata::value_copy(self_meta as *const c_void, f.indirect as *mut u8, f.self_ as *const u8);
+    }
+}
+
+extern "C" fn modified_accessibility_copy_4(f: &mut SwiftFrame) {
+    let self_meta = f.arg(4) as usize;
+    if self_meta >= 0x1000 {
+        obuntu_abi_swift::metadata::value_copy(self_meta as *const c_void, f.indirect as *mut u8, f.self_ as *const u8);
+    }
+}
+
+extern "C" fn modified_accessibility_copy_6(f: &mut SwiftFrame) {
+    let self_meta = f.arg(6) as usize;
+    if self_meta >= 0x1000 {
+        obuntu_abi_swift::metadata::value_copy(self_meta as *const c_void, f.indirect as *mut u8, f.self_ as *const u8);
+    }
+}
+
+extern "C" fn modified_accessibility_copy_3(f: &mut SwiftFrame) {
+    let self_meta = f.arg(3) as usize;
+    if self_meta >= 0x1000 {
+        obuntu_abi_swift::metadata::value_copy(self_meta as *const c_void, f.indirect as *mut u8, f.self_ as *const u8);
+    }
+}
+
 inert! {
     inert0: 0,
     inert1: 1,
@@ -953,7 +994,6 @@ crate::swift_fns! {
     "_$s7SwiftUI4ViewPAAE12labelsHiddenQryF" => obuntu_sui_m_labels_hidden: inert0,
     "_$s7SwiftUI4ViewPAAE10unredactedQryF" => obuntu_sui_m_unredacted: inert0,
     "_$s7SwiftUI4ViewPAAE8redacted6reasonQrAA16RedactionReasonsV_tF" => obuntu_sui_m_redacted: inert1,
-    "_$s7SwiftUI4ViewPAAE5sheet4item9onDismiss7contentQrAA7BindingVyqd__SgG_yycSgqd_0_qd__cts12IdentifiableRd__AaBRd_0_r0_lF" => obuntu_sui_m_sheet_item: inert5,
     "_$s7SwiftUI4ViewPAAE7popover4item16attachmentAnchor9arrowEdge7contentQrAA7BindingVyqd__SgG_AA017PopoverAttachmentG0OAA0I0Oqd_0_qd__cts12IdentifiableRd__AaBRd_0_r0_lF" => obuntu_sui_m_popover_item: inert5,
     "_$s7SwiftUI4ViewPAAE7popover11isPresented16attachmentAnchor9arrowEdge7contentQrAA7BindingVySbG_AA017PopoverAttachmentH0OAA0J0Oqd__yctAaBRd__lF" => obuntu_sui_m_popover_pres: inert7,
     "_$s7SwiftUI4ViewPAAE11popoverCore4item16attachmentAnchor10arrowEdges7contentQrAA7BindingVyqd__SgG_AA017PopoverAttachmentH0OAA4EdgeO3SetVSgqd_0_qd__cts12IdentifiableRd__AaBRd_0_r0_lF" => obuntu_sui_m_popover_core_item: inert5,
@@ -1010,6 +1050,37 @@ crate::swift_fns! {
     "_$s7SwiftUI4ViewPAAE15monospacedDigitQryF" => obuntu_sui_m_monospaced_digit: inert0,
     "_$s7SwiftUI4ViewPAAE16compositingGroupQryF" => obuntu_sui_m_compositing: compositing_group,
     "_$s7SwiftUI4ViewPAAE14layoutPriorityyQrSdF" => obuntu_sui_m_layout_priority: layout_priority,
+    "_$s7SwiftUI4ViewPAAE11environmentyQrqd__SgRld__C11Observation10ObservableRd__lF" => obuntu_sui_m_env_obs: environment_observable,
+    "_$s7SwiftUI4ViewPAAE10background_2in9fillStyleQrqd___qd_0_AA04FillG0VtAA05ShapeG0Rd__AA0I0Rd_0_r0_lF" => obuntu_sui_m_bg_in_shape: inert3,
+    "_$s7SwiftUI4ViewPAAE10onKeyPress6phases6actionQrAA0eF0V6PhasesV_AH6ResultOAHctF" => obuntu_sui_m_on_keypress: inert3,
+    "_$s7SwiftUI4ViewPAAE10transitionyQrAA13AnyTransitionVF" => obuntu_sui_m_transition: inert1,
+    "_$s7SwiftUI4ViewPAAE11scaleEffect_6anchorQr12CoreGraphics7CGFloatV_AA9UnitPointVtF" => obuntu_sui_m_scale_effect: inert0,
+    "_$s7SwiftUI4ViewPAAE12drawingGroup6opaque9colorModeQrSb_AA014ColorRenderingH0OtF" => obuntu_sui_m_drawing_group: inert2,
+    "_$s7SwiftUI4ViewPAAE13onExitCommand7performQryycSg_tF" => obuntu_sui_m_on_exit_cmd: inert2,
+    "_$s7SwiftUI4ViewPAAE15onDeleteCommand7performQryycSg_tF" => obuntu_sui_m_on_del_cmd: inert2,
+    "_$s7SwiftUI4ViewPAAE14alignmentGuide_12computeValueQrAA19HorizontalAlignmentV_12CoreGraphics7CGFloatVAA0C10DimensionsVctF" => obuntu_sui_m_align_guide: inert3,
+    "_$s7SwiftUI4ViewPAAE14contentMargins__3forQrAA4EdgeO3SetV_12CoreGraphics7CGFloatVSgAA22ContentMarginPlacementVtF" => obuntu_sui_m_content_margins: inert4,
+    "_$s7SwiftUI4ViewPAAE14truncationModeyQrAA4TextV010TruncationE0OF" => obuntu_sui_m_truncation: inert1,
+    "_$s7SwiftUI4ViewPAAE16allowsHitTestingyQrSbF" => obuntu_sui_m_hit_test: inert1,
+    "_$s7SwiftUI4ViewPAAE17dragConfigurationyQrAA04DragE0VF" => obuntu_sui_m_drag_cfg: inert1,
+    "_$s7SwiftUI4ViewPAAE18confirmationDialog_11isPresented15titleVisibility7actionsQrAA18LocalizedStringKeyV_AA7BindingVySbGAA0I0Oqd__yXEtAaBRd__lF" => obuntu_sui_m_confirm_dlg: inert10,
+    "_$s7SwiftUI4ViewPAAE19accessibilityAction5named_AA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGAA4TextV_yyctF" => obuntu_sui_m_ax_act_named: accessibility_action_named,
+    "_$s7SwiftUI15ModifiedContentVA2A31AccessibilityAttachmentModifierVRs_rlE18accessibilityValueyACyxAEGAA4TextVF" => obuntu_sui_m_mod_ax_val: modified_accessibility_copy_4,
+    "_$s7SwiftUI15ModifiedContentVA2A31AccessibilityAttachmentModifierVRs_rlE19accessibilityAction5named_ACyxAEGAA4TextV_yyctF" => obuntu_sui_m_mod_ax_act_named: modified_accessibility_copy_6,
+    "_$s7SwiftUI15ModifiedContentVA2A31AccessibilityAttachmentModifierVRs_rlE19accessibilityActionyACyxAEGAA0eI4KindV_yyctF" => obuntu_sui_m_mod_ax_act_kind: modified_accessibility_copy_3,
+    "_$s7SwiftUI15ModifiedContentVA2A31AccessibilityAttachmentModifierVRs_rlE19accessibilityHiddenyACyxAEGSbF" => obuntu_sui_m_mod_ax_hidden: modified_accessibility_copy,
+    "_$s7SwiftUI4ViewPAAE20onDragSessionUpdatedyQryAA0eF0VcF" => obuntu_sui_m_on_drag_sess: inert2,
+    "_$s7SwiftUI4ViewPAAE20onDropSessionUpdatedyQryAA0eF0VcF" => obuntu_sui_m_on_drop_sess: inert2,
+    "_$s7SwiftUI4ViewPAAE23dialogSuppressionToggle12isSuppressedQrAA7BindingVySbG_tF" => obuntu_sui_m_dlg_suppress: inert3,
+    "_$s7SwiftUI4ViewPAAE5sheet4item9onDismiss7contentQrAA7BindingVyqd__SgG_yycSgqd_0_qd__cts12IdentifiableRd__AaBRd_0_r0_lF" => obuntu_sui_m_sheet_item: inert7,
+    "_$s7SwiftUI4ViewPAAE6onDrag_7previewQrSo14NSItemProviderCyc_qd__yXEtAaBRd__lF" => obuntu_sui_m_on_drag_prev: inert4,
+    "_$s7SwiftUI4ViewPAAE6onDrop2of10isTargeted7performQrSay22UniformTypeIdentifiers6UTTypeVG_AA7BindingVySbGSgSbSaySo14NSItemProviderCGctF" => obuntu_sui_m_on_drop_perf: inert6,
+    "_$s7SwiftUI4ViewPAAE6onDrop2of8delegateQrSay22UniformTypeIdentifiers6UTTypeVG_AA0E8Delegate_ptF" => obuntu_sui_m_on_drop_del: inert2,
+    "_$s7SwiftUI4ViewPAAE7clipped11antialiasedQrSb_tF" => obuntu_sui_m_clipped_aa: inert1,
+    "_$s7SwiftUI4ViewPAAE7gesture_9includingQrqd___AA11GestureMaskVtAA0F0Rd__lF" => obuntu_sui_m_gesture: inert2,
+    "_$s7SwiftUI4ViewPAAE7tabItemyQrqd__yXEAaBRd__lF" => obuntu_sui_m_tab_item: inert2,
+    "_$s7SwiftUI4ViewPAAE8onSubmit2of_QrAA0E8TriggersV_yyctF" => obuntu_sui_m_on_submit: inert3,
+    "_$s7SwiftUI4ViewPAAE23scrollContentBackgroundyQrAA10VisibilityOF" => obuntu_sui_m_scroll_bg: inert1,
 }
 
 fn view_opaque(result: usize, index: usize) -> Option<usize> {

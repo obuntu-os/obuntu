@@ -943,6 +943,201 @@ pub fn register() {
         &[("locale", lf_locale as P, lf_set_locale as P), ("itemFormatter", lf_item as P, lf_set_item as P)],
     );
     add_class_method(lf, "localizedStringByJoiningStrings:", lf_join as P);
+
+    register_units_and_measurements();
+    define::<MeasurementFmt>(
+        "NSMeasurementFormatter",
+        &[
+            ("stringFromMeasurement:", mf_string_from_measurement as P),
+            ("stringFromUnit:", mf_string_from_unit as P),
+            ("stringForObjectValue:", mf_string_from_measurement as P),
+        ],
+        &[
+            ("unitOptions", mf_options as P, mf_set_options as P),
+            ("unitStyle", mf_style as P, mf_set_style as P),
+            ("locale", mf_locale as P, mf_set_locale as P),
+            ("numberFormatter", mf_number_formatter as P, mf_set_number_formatter as P),
+        ],
+    );
+}
+
+// ---------------------------------------------------------------- NSUnit / NSDimension / NSMeasurement / NSMeasurementFormatter
+
+#[derive(Clone)]
+struct UnitInfo {
+    symbol: String,
+    coeff: f64,
+    constant: f64,
+}
+impl Default for UnitInfo {
+    fn default() -> Self {
+        Self { symbol: String::new(), coeff: 1.0, constant: 0.0 }
+    }
+}
+
+fn make_unit(class_name: &str, symbol: &str, coeff: f64, constant: f64) -> Id {
+    let cls = get_class(class_name);
+    crate::payload::alloc_with_payload(
+        cls,
+        Mutex::new(UnitInfo { symbol: symbol.to_string(), coeff, constant }),
+    )
+}
+
+extern "C" fn unit_init_symbol(this: Id, _: Sel, sym: Id) -> Id {
+    let s = string(sym).unwrap_or_default();
+    change::<UnitInfo>(this, |u| u.symbol = s);
+    this
+}
+extern "C" fn unit_symbol(this: Id, _: Sel) -> Id {
+    text(&read::<UnitInfo>(this).symbol)
+}
+extern "C" fn unit_is_equal(this: Id, _: Sel, other: Id) -> bool {
+    if this == other { return true; }
+    if this.is_null() || other.is_null() { return false; }
+    let a = read::<UnitInfo>(this);
+    let b = read::<UnitInfo>(other);
+    a.symbol == b.symbol && (a.coeff - b.coeff).abs() < 1e-12 && (a.constant - b.constant).abs() < 1e-12
+}
+extern "C" fn unit_temp_celsius(_: Id, _: Sel) -> Id {
+    static U: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *U.get_or_init(|| make_unit("NSUnitTemperature", "°C", 1.0, 273.15) as usize) as Id
+}
+extern "C" fn unit_temp_fahrenheit(_: Id, _: Sel) -> Id {
+    static U: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *U.get_or_init(|| make_unit("NSUnitTemperature", "°F", 5.0 / 9.0, 255.3722222222222) as usize) as Id
+}
+extern "C" fn unit_temp_kelvin(_: Id, _: Sel) -> Id {
+    static U: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *U.get_or_init(|| make_unit("NSUnitTemperature", "K", 1.0, 0.0) as usize) as Id
+}
+
+/// Convert a numeric `value` from `from_unit` to `to_unit` using their linear converters.
+pub fn nsunit_convert(value: f64, from_unit: *const c_void, to_unit: *const c_void) -> f64 {
+    if from_unit.is_null() || to_unit.is_null() || from_unit == to_unit {
+        return value;
+    }
+    let from = read::<UnitInfo>(from_unit as Id);
+    let to = read::<UnitInfo>(to_unit as Id);
+    if to.coeff == 0.0 {
+        return value;
+    }
+    let base = value * from.coeff + from.constant;
+    (base - to.constant) / to.coeff
+}
+
+#[derive(Clone, Default)]
+struct MeasurementState {
+    value: f64,
+    unit: Held,
+}
+extern "C" fn meas_init_value_unit(this: Id, _: Sel, unit_ptr: Id) -> Id {
+    let val = obuntu_abi_objc::dispatch::msg_f64(0, 0);
+    change::<MeasurementState>(this, |m| {
+        m.value = val;
+        m.unit = Held::new(unit_ptr);
+    });
+    this
+}
+extern "C" fn meas_double_value(this: Id, _: Sel) -> f64 {
+    read::<MeasurementState>(this).value
+}
+extern "C" fn meas_unit(this: Id, _: Sel) -> Id {
+    read::<MeasurementState>(this).unit.get()
+}
+extern "C" fn meas_convert(this: Id, _: Sel, to_unit: Id) -> Id {
+    let m = read::<MeasurementState>(this);
+    let converted = nsunit_convert(m.value, m.unit.get(), to_unit);
+    let cls = get_class("NSMeasurement");
+    let state = MeasurementState { value: converted, unit: Held::new(to_unit) };
+    objc_autorelease(crate::payload::alloc_with_payload(cls, Mutex::new(state)))
+}
+
+#[derive(Clone)]
+struct MeasurementFmt {
+    unit_options: usize,
+    unit_style: isize,
+    locale: Held,
+    number_formatter: Held,
+}
+impl Default for MeasurementFmt {
+    fn default() -> Self {
+        Self { unit_options: 0, unit_style: 2, locale: Held::default(), number_formatter: Held::default() }
+    }
+}
+accessors! { MeasurementFmt;
+    mf_options, mf_set_options: usize, |s| s.unit_options, |s, v| s.unit_options = v;
+    mf_style, mf_set_style: isize, |s| s.unit_style, |s, v| s.unit_style = v;
+    mf_locale, mf_set_locale: Id, |s| s.locale.get(), |s, v| s.locale = Held::new(v);
+}
+extern "C" fn mf_number_formatter(this: Id, _: Sel) -> Id {
+    let mut out = NIL;
+    change::<MeasurementFmt>(this, |s| {
+        if s.number_formatter.get().is_null() {
+            let nf = objc_msgSend(get_class("NSNumberFormatter") as Id, intern_sel("new"), 0, 0, 0, 0);
+            s.number_formatter = Held::owned(nf);
+        }
+        out = s.number_formatter.get();
+    });
+    out
+}
+extern "C" fn mf_set_number_formatter(this: Id, _: Sel, v: Id) {
+    change::<MeasurementFmt>(this, |s| s.number_formatter = Held::new(v));
+}
+
+/// Format `(value, unit)` using an `NSMeasurementFormatter` instance.
+pub fn nsmeasurement_format(formatter: *const c_void, value: f64, unit: *const c_void) -> String {
+    let nf = if formatter.is_null() { NIL } else { mf_number_formatter(formatter as Id, intern_sel("numberFormatter")) };
+    let num_str = if !nf.is_null() {
+        let num = objc_autorelease(nsnumber_double(value));
+        let formatted = objc_msgSend(nf, intern_sel("stringFromNumber:"), num as usize, 0, 0, 0);
+        string(formatted).unwrap_or_else(|| format!("{value:.1}"))
+    } else {
+        format!("{value:.1}")
+    };
+    let sym = if unit.is_null() { String::new() } else { read::<UnitInfo>(unit as Id).symbol };
+    if sym.is_empty() {
+        num_str
+    } else if sym.starts_with('°') {
+        format!("{num_str}{sym}")
+    } else {
+        format!("{num_str} {sym}")
+    }
+}
+
+extern "C" fn mf_string_from_measurement(this: Id, _: Sel, m: Id) -> Id {
+    if m.is_null() {
+        return text("");
+    }
+    let st = read::<MeasurementState>(m);
+    text(&nsmeasurement_format(this, st.value, st.unit.get()))
+}
+extern "C" fn mf_string_from_unit(_: Id, _: Sel, u: Id) -> Id {
+    if u.is_null() { text("") } else { text(&read::<UnitInfo>(u).symbol) }
+}
+
+fn register_units_and_measurements() {
+    let ns_object = get_class("NSObject");
+    let ns_unit = define_class::<Mutex<UnitInfo>>("NSUnit", ns_object);
+    add_method(ns_unit, "initWithSymbol:", unit_init_symbol as P);
+    add_method(ns_unit, "symbol", unit_symbol as P);
+    add_method(ns_unit, "isEqual:", unit_is_equal as P);
+    add_method(ns_unit, "copyWithZone:", copy::<UnitInfo> as P);
+
+    let ns_dim = define_class::<Mutex<UnitInfo>>("NSDimension", ns_unit);
+    add_class_method(ns_dim, "baseUnit", unit_temp_kelvin as P);
+
+    let ns_temp = define_class::<Mutex<UnitInfo>>("NSUnitTemperature", ns_dim);
+    add_class_method(ns_temp, "celsius", unit_temp_celsius as P);
+    add_class_method(ns_temp, "fahrenheit", unit_temp_fahrenheit as P);
+    add_class_method(ns_temp, "kelvin", unit_temp_kelvin as P);
+    add_class_method(ns_temp, "baseUnit", unit_temp_kelvin as P);
+
+    let ns_meas = define_class::<Mutex<MeasurementState>>("NSMeasurement", ns_object);
+    add_method(ns_meas, "initWithDoubleValue:unit:", meas_init_value_unit as P);
+    add_method(ns_meas, "doubleValue", meas_double_value as P);
+    add_method(ns_meas, "unit", meas_unit as P);
+    add_method(ns_meas, "measurementByConvertingToUnit:", meas_convert as P);
+    add_method(ns_meas, "copyWithZone:", copy::<MeasurementState> as P);
 }
 
 #[cfg(test)]
@@ -1011,5 +1206,23 @@ mod tests {
         let past = Relative { locale: locale("en"), ..Default::default() };
         assert_eq!([past.of(-7200.0), past.of(86_400.0)], ["2 hours ago", "in 1 day"]);
         assert_eq!(Relative { named: true, ..past }.of(-86_400.0), "yesterday");
+    }
+
+    #[test]
+    fn temperature_units_convert_and_format() {
+        crate::init_foundation_classes();
+        let temp_cls = get_class("NSUnitTemperature") as Id;
+        let c = objc_msgSend(temp_cls, intern_sel("celsius"), 0, 0, 0, 0);
+        let f = objc_msgSend(temp_cls, intern_sel("fahrenheit"), 0, 0, 0, 0);
+        let k = objc_msgSend(temp_cls, intern_sel("kelvin"), 0, 0, 0, 0);
+        assert!((nsunit_convert(0.0, c, f) - 32.0).abs() < 1e-6);
+        assert!((nsunit_convert(100.0, c, f) - 212.0).abs() < 1e-6);
+        assert!((nsunit_convert(25.0, c, k) - 298.15).abs() < 1e-6);
+        assert!((nsunit_convert(212.0, f, c) - 100.0).abs() < 1e-6);
+
+        let fmt = objc_msgSend(get_class("NSMeasurementFormatter") as Id, intern_sel("new"), 0, 0, 0, 0);
+        let s = nsmeasurement_format(fmt, 42.0, c);
+        assert!(s.contains("42") && s.contains("°C"), "unexpected formatted measurement: {s}");
+        obuntu_abi_objc::dispatch::objc_release(fmt);
     }
 }

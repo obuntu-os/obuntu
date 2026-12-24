@@ -21,9 +21,8 @@ fn ret_view(f: &mut SwiftFrame, spec: ViewSpec) {
     f.ret1(obj);
 }
 
-/// Calls a `() -> V` builder closure (`args i, i+1`) producing a `V`.
-/// Evaluates a `@noescape` `@ViewBuilder` closure synchronously without touching refcounts
-/// (Swift allocates non-escaping closure contexts on the caller's stack).
+/// Calls a `@noescape () -> V` builder closure (`args i, i+1`) producing a `V` without
+/// retaining its (possibly stack-allocated) context.
 fn build(f: &SwiftFrame, i: usize, view_type: usize) -> Value {
     let func = f.arg(i) as usize;
     let ctx = f.arg(i + 1) as usize;
@@ -534,13 +533,12 @@ extern "C" fn labeled_content_label(f: &mut SwiftFrame) {
 /// `Binding<Bool>` (`0..3`), `@escaping` owned content closure (`3..5`), `@noescape` label closure (`5..7`), `Label` (`7`), `Content` (`8`).
 extern "C" fn disclosure_group_expanded(f: &mut SwiftFrame) {
     let is_expanded = binding_value(bool_type(), &[f.arg(0), f.arg(1), f.arg(2)]);
-    let content_c = Closure { func: f.arg(3) as usize, ctx: f.arg(4) as usize };
-    let content = Value::init_with(f.arg(8) as usize, |buf| {
-        if content_c.func >= 0x1000 {
-            content_c.call(buf, &[], &[]);
-        }
-    });
-    drop(content_c);
+    let content = build(f, 3, f.arg(8) as usize);
+    // `content` is `@escaping () -> Content` (owned); release its context after calling.
+    let content_ctx = f.arg(4) as usize;
+    if content_ctx >= 0x1000 {
+        obuntu_abi_swift::heap::swift_release(content_ctx as *mut obuntu_abi_swift::heap::SwiftHeapObject);
+    }
     let label = build(f, 5, f.arg(7) as usize);
     ret_view(f, ViewSpec::DisclosureGroup { label, content, is_expanded });
 }
@@ -596,6 +594,83 @@ extern "C" fn picker_selection_label_content(f: &mut SwiftFrame) {
     } else {
         ret_view(f, ViewSpec::Node(Node::Empty));
     }
+}
+
+/// `ControlGroup(content:)` / `GroupBox(content:)` / `TabView(content:)`: `content` (`0..2`), `Content` (`2`).
+extern "C" fn container_content_0(f: &mut SwiftFrame) {
+    ret_view(f, ViewSpec::Container(build(f, 0, f.arg(2) as usize)));
+}
+
+/// `List(selection: Binding<SelectionValue>, content:)`: selection (`0..3`), content (`3..5`), SelectionValue (`5`), Content (`6`).
+extern "C" fn list_selection_nonopt_content(f: &mut SwiftFrame) {
+    ret_view(f, ViewSpec::Container(build(f, 3, f.arg(6) as usize)));
+}
+
+fn localized_key_text(f: &SwiftFrame) -> String {
+    let key = crate::swift::string_from_words(f.arg(0), f.arg(1));
+    crate::values::localize(&key, None, 0)
+}
+
+/// `Label(_ titleKey: LocalizedStringKey, systemImage: String)`: key (`0..4`), name (`4..6`).
+extern "C" fn label_key_system_image(f: &mut SwiftFrame) {
+    let title = localized_key_text(f);
+    let sym = crate::swift::string_from_words(f.arg(4), f.arg(5));
+    let label = text_value(&title);
+    let icon = Value::init_with(meta(IMAGE), |buf| unsafe {
+        *(buf as *mut u64) = new_box(crate::values::ImageBox(
+            crate::model::ImageSource::System(sym),
+            crate::model::ImageOptions::default(),
+        )) as u64;
+    });
+    ret_view(f, ViewSpec::Label { title: label, icon });
+}
+
+/// `Button(_ titleKey: LocalizedStringKey, role: ButtonRole?, action:)`: key (`0..4`), role (`4`), action (`5..7`).
+extern "C" fn button_key_role(f: &mut SwiftFrame) {
+    let title = localized_key_text(f);
+    let role = read_role(f.arg(4));
+    let action = owned_closure(f, 5);
+    ret_view(f, ViewSpec::Button { label: text_value(&title), action, role });
+}
+
+/// `Picker(_ titleKey: LocalizedStringKey, selection: Binding<S>, content:)`: key (`0..4`), selection (`4..7`), content (`7..9`).
+extern "C" fn picker_key_selection(f: &mut SwiftFrame) {
+    let title = localized_key_text(f);
+    ret_view(f, ViewSpec::Wrapped(text_value(&title)));
+}
+
+/// `Stepper(_ titleKey: LocalizedStringKey, value:in:step:onEditingChanged:)`: renders its title cleanly.
+extern "C" fn stepper_key(f: &mut SwiftFrame) {
+    let title = localized_key_text(f);
+    ret_view(f, ViewSpec::Wrapped(text_value(&title)));
+}
+
+/// `TextField(_ titleKey: LocalizedStringKey, value:formatter:onEditingChanged:onCommit:)`: renders a text field.
+extern "C" fn text_field_key_formatter(f: &mut SwiftFrame) {
+    let title = localized_key_text(f);
+    ret_view(f, ViewSpec::Wrapped(text_value(&title)));
+}
+
+/// `ProgressView(_ titleKey: LocalizedStringKey)`: indeterminate spinner + label.
+extern "C" fn progress_key(f: &mut SwiftFrame) {
+    let title = localized_key_text(f);
+    ret_view(f, ViewSpec::Wrapped(text_value(&title)));
+}
+
+/// `ContentUnavailableView(_ titleKey:, systemImage:, description:)`.
+extern "C" fn content_unavailable_key(f: &mut SwiftFrame) {
+    let title = localized_key_text(f);
+    ret_view(f, ViewSpec::Wrapped(text_value(&title)));
+}
+
+/// `AsyncImage(url:scale:transaction:content:)`: renders empty phase safely.
+extern "C" fn async_image_init(f: &mut SwiftFrame) {
+    ret_view(f, ViewSpec::Node(Node::Empty));
+}
+
+/// `AsyncImagePhase.image: Image?` -> nil (0).
+extern "C" fn async_image_phase_image(f: &mut SwiftFrame) {
+    f.ret1(0);
 }
 
 /// Empty placeholder for views not yet laid out (e.g. `Table`, `TableColumn`).
@@ -672,6 +747,19 @@ crate::swift_fns! {
     "_$s7SwiftUI4MenuV7content5labelACyxq_Gq_yXE_xyXEtcfC" => obuntu_sui_v_menu: menu_content_label,
     "_$s7SwiftUI4MenuV7content5label13primaryActionACyxq_Gq_yXE_xyXEyyctcfC" => obuntu_sui_v_menu_action: menu_content_label_action,
     "_$s7SwiftUI4ListV9selection7contentACyxq_GAA7BindingVyxSgGSg_q_yXEtcfC" => obuntu_sui_v_list_sel: list_selection_content,
+    "_$s7SwiftUI4ListV9selection7contentACyxq_GAA7BindingVyxG_q_yXEtcfC" => obuntu_sui_v_list_sel_nonopt: list_selection_nonopt_content,
+    "_$s7SwiftUI12ControlGroupV7contentACyxGxyXE_tcfC" => obuntu_sui_v_control_group: container_content_0,
+    "_$s7SwiftUI8GroupBoxVA2A9EmptyViewVRszrlE7contentACyAEq_Gq_yXE_tcfC" => obuntu_sui_v_group_box: container_content_0,
+    "_$s7SwiftUI7TabViewVAASiRszrlE7contentACySiq_Gq_yXE_tcfC" => obuntu_sui_v_tab_view: container_content_0,
+    "_$s7SwiftUI5LabelVA2A4TextVRszAA5ImageVRs_rlE_06systemE0ACyAeGGAA18LocalizedStringKeyV_SStcfC" => obuntu_sui_v_label_key_sys: label_key_system_image,
+    "_$s7SwiftUI6ButtonVA2A4TextVRszrlE_4role6actionACyAEGAA18LocalizedStringKeyV_AA0C4RoleVSgyyctcfC" => obuntu_sui_v_button_key_role: button_key_role,
+    "_$s7SwiftUI6PickerVA2A4TextVRszrlE_9selection7contentACyAEq_q0_GAA18LocalizedStringKeyV_AA7BindingVyq_Gq0_yXEtcfC" => obuntu_sui_v_picker_key: picker_key_selection,
+    "_$s7SwiftUI7StepperVA2A4TextVRszrlE_5value2in4step16onEditingChangedACyAEGAA18LocalizedStringKeyV_AA7BindingVyqd__GSNyqd__G6StrideQyd__ySbctcSxRd__lufC" => obuntu_sui_v_stepper_key: stepper_key,
+    "_$s7SwiftUI9TextFieldVA2A0C0VRszrlE_5value9formatter16onEditingChanged0G6CommitACyAEGAA18LocalizedStringKeyV_AA7BindingVyqd__GSo11NSFormatterCySbcyyctclufC" => obuntu_sui_v_tf_formatter: text_field_key_formatter,
+    "_$s7SwiftUI12ProgressViewVA2A05EmptyD0VRs_rlEyACyAA4TextVAEGAA18LocalizedStringKeyVcAGRszrlufC" => obuntu_sui_v_progress_key: progress_key,
+    "_$s7SwiftUI22ContentUnavailableViewVA2A5LabelVyAA4TextVAA5ImageVGRszAGSgRs_AA05EmptyE0VRs0_rlE_06systemH011descriptionACyAjkMGAA18LocalizedStringKeyV_SSAKtcfC" => obuntu_sui_v_cuv_key: content_unavailable_key,
+    "_$s7SwiftUI10AsyncImageV3url5scale11transaction7contentACyxG10Foundation3URLVSg_12CoreGraphics7CGFloatVAA11TransactionVxAA0cD5PhaseOctcfC" => obuntu_sui_v_async_img: async_image_init,
+    "_$s7SwiftUI15AsyncImagePhaseO5imageAA0D0VSgvg" => obuntu_sui_v_async_img_phase: async_image_phase_image,
     "_$s7SwiftUI6PickerV9selection5label7contentACyxq_q0_GAA7BindingVyq_G_xq0_yXEtcfC" => obuntu_sui_v_picker: picker_selection_label_content,
     "_$s7SwiftUI5TableV_9selection9sortOrder7columnsACyxAA0C14ForEachContentVyqd__Gq0_Gqd___AA7BindingVy2IDQzSgGALySayqd_0_GGq0_yXEtcAIRs_SkRd__10Foundation14SortComparatorRd_0_7ElementQyd__0C8RowValueRt0_8ComparedQyd_0_AVRSr0_lufC" => obuntu_sui_v_table: empty_runtime_view,
     "_$s7SwiftUI11TableColumnVAA10Foundation17KeyPathComparatorVyxGRs_AA4TextVRs1_rlE_5value7contentACyxAGq0_AIGAI_s0fG0Cyxqd__Gq0_xctcSLRd__lufC" => obuntu_sui_v_table_col1: empty_runtime_view,

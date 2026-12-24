@@ -50,17 +50,55 @@ extern "C" {
     fn __errno_location() -> *mut c_int;
 }
 
+#[repr(C, align(8))]
+struct StaticDispatchIsa([usize; 10]);
+
+// Zeroed pure-ObjC dummy `isa` (80 bytes, zero at `+0x20` so `libswiftCore`'s
+// `swift_getObjectType` treats GCD/os_log objects as non-Swift ObjC instances and calls `-class`).
+static STATIC_DISPATCH_ISA: StaticDispatchIsa = StaticDispatchIsa([0; 10]);
+
+#[inline]
+const fn static_dispatch_isa() -> *const c_void {
+    &STATIC_DISPATCH_ISA as *const StaticDispatchIsa as *const c_void
+}
+
+/// If `obj` is a Darwin `libdispatch` or `os_log` object, return its Objective-C class name.
+pub fn dispatch_object_class_name(obj: *const c_void) -> Option<&'static str> {
+    if !is_valid_ptr(obj) {
+        return None;
+    }
+    let meta = unsafe { &*(obj as *const DispatchMeta) };
+    if meta.isa != static_dispatch_isa() {
+        return None;
+    }
+    match meta.magic {
+        DISPATCH_QUEUE_MAGIC => Some("OS_dispatch_queue"),
+        DISPATCH_SOURCE_MAGIC => Some("OS_dispatch_source"),
+        DISPATCH_SEMA_MAGIC => Some("OS_dispatch_semaphore"),
+        DISPATCH_GROUP_MAGIC => Some("OS_dispatch_group"),
+        DISPATCH_DATA_MAGIC => Some("OS_dispatch_data"),
+        OS_LOG_MAGIC => Some("OS_os_log"),
+        _ => None,
+    }
+}
+
 #[repr(C)]
 pub(crate) struct DispatchMeta {
+    isa: *const c_void,
     pub(crate) magic: u64,
     refcount: AtomicUsize,
     context: AtomicUsize,
     finalizer: AtomicUsize,
 }
 
+// SAFETY: `isa` always points to the immutable `STATIC_DISPATCH_ISA` static.
+unsafe impl Send for DispatchMeta {}
+unsafe impl Sync for DispatchMeta {}
+
 impl DispatchMeta {
     pub(crate) const fn new(magic: u64) -> Self {
         Self {
+            isa: static_dispatch_isa(),
             magic,
             refcount: AtomicUsize::new(1),
             context: AtomicUsize::new(0),
@@ -70,6 +108,7 @@ impl DispatchMeta {
 
     pub(crate) const fn new_static(magic: u64) -> Self {
         Self {
+            isa: static_dispatch_isa(),
             magic,
             refcount: AtomicUsize::new(DISPATCH_STATIC_REFCOUNT),
             context: AtomicUsize::new(0),
@@ -103,7 +142,7 @@ fn run_dispatch_finalizer(meta: &DispatchMeta) {
 #[inline]
 fn is_valid_ptr(p: *const c_void) -> bool {
     let addr = p as usize;
-    addr >= 0x1000 && (addr & 7) == 0
+    addr >= 0x1000 && (addr & 7) == 0 && (addr >> 48) == 0
 }
 
 #[inline]
@@ -1106,6 +1145,10 @@ impl Drop for DispatchSource {
                 block_release(rb as *mut c_void);
             }
         }
+        let q = self.queue.swap(0, Ordering::AcqRel);
+        if is_valid_ptr(q as *const c_void) {
+            dispatch_release(q as *mut c_void);
+        }
         if self.wake_evfd >= 0 {
             unsafe { close(self.wake_evfd); }
         }
@@ -1470,6 +1513,9 @@ pub extern "C" fn dispatch_source_create(
         }
         _ => -1,
     };
+    if is_valid_ptr(queue) {
+        dispatch_retain(queue);
+    }
     let src = Arc::new(DispatchSource {
         meta: DispatchMeta::new(DISPATCH_SOURCE_MAGIC),
         kind,
@@ -1697,7 +1743,7 @@ pub extern "C" fn dispatch_source_merge_data(source: *mut c_void, value: usize) 
 
 pub extern "C" fn dispatch_activate(obj: *mut c_void) {
     if !is_valid_ptr(obj) { return; }
-    let magic = unsafe { *(obj as *const u64) };
+    let magic = unsafe { (*(obj as *const DispatchMeta)).magic };
     if magic == DISPATCH_SOURCE_MAGIC {
         let raw = obj as *const DispatchSource;
         let src = unsafe { &*raw };
@@ -1724,20 +1770,24 @@ pub extern "C" fn dispatch_activate(obj: *mut c_void) {
 
 pub extern "C" fn dispatch_set_target_queue(obj: *mut c_void, target: *mut c_void) {
     if !is_valid_ptr(obj) { return; }
-    let magic = unsafe { *(obj as *const u64) };
+    let magic = unsafe { (*(obj as *const DispatchMeta)).magic };
     if magic == DISPATCH_QUEUE_MAGIC {
         return crate::queues::set_target(obj, target);
     }
     if target.is_null() { return; }
     if magic == DISPATCH_SOURCE_MAGIC {
         let src = unsafe { &*(obj as *const DispatchSource) };
-        src.queue.store(target as usize, Ordering::Release);
+        dispatch_retain(target);
+        let old = src.queue.swap(target as usize, Ordering::AcqRel);
+        if is_valid_ptr(old as *const c_void) {
+            dispatch_release(old as *mut c_void);
+        }
     }
 }
 
 pub extern "C" fn dispatch_resume(obj: *mut c_void) {
     if !is_valid_ptr(obj) { return; }
-    let magic = unsafe { *(obj as *const u64) };
+    let magic = unsafe { (*(obj as *const DispatchMeta)).magic };
     if magic == DISPATCH_SOURCE_MAGIC {
         let raw = obj as *const DispatchSource;
         let src = unsafe { &*raw };
@@ -1760,7 +1810,7 @@ pub extern "C" fn dispatch_resume(obj: *mut c_void) {
 
 pub extern "C" fn dispatch_suspend(obj: *mut c_void) {
     if !is_valid_ptr(obj) { return; }
-    let magic = unsafe { *(obj as *const u64) };
+    let magic = unsafe { (*(obj as *const DispatchMeta)).magic };
     if magic == DISPATCH_SOURCE_MAGIC {
         let src = unsafe { &*(obj as *const DispatchSource) };
         let mut st = src.state.lock().unwrap();

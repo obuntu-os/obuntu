@@ -201,7 +201,7 @@ pub extern "C" fn swift_dynamicCast(
             None => (1, 0, Vec::new()),
         };
 
-        let is_src_class = src_kind == KIND_CLASS || src_kind >= 0x10000;
+        let is_src_class = src_kind == KIND_CLASS || src_kind == KIND_OBJC_CLASS_WRAPPER || src_kind >= 0x10000;
         let effective_src_type = if is_src_class {
             let obj = unsafe { *(src as *const *mut c_void) };
             if !obj.is_null() {

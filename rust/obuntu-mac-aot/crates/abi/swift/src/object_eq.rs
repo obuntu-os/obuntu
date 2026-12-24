@@ -49,6 +49,23 @@ extern "C" fn body_raw_hash(f: &mut SwiftFrame) {
 }
 crate::swift_entry!(obuntu_aot_nsobject_raw_hash, body_raw_hash);
 
+fn description_for(object: u64, sel: &str) -> String {
+    if object != 0 && is_objc_instance(object as *const c_void) {
+        let ns = objc_msgSend(object as *mut c_void, intern_sel(sel), 0, 0, 0, 0) as u64;
+        if let Some(s) = crate::calendar_overlay::text_of(ns) {
+            return s;
+        }
+        let cname = obuntu_abi_objc::runtime::object_getClassName(object as *const c_void);
+        let name = if cname.is_null() {
+            "NSObject".to_string()
+        } else {
+            unsafe { CStr::from_ptr(cname) }.to_string_lossy().into_owned()
+        };
+        return format!("<{name}: {object:#x}>");
+    }
+    format!("<object: {object:#x}>")
+}
+
 // Witnesses: the objects by address
 extern "C" fn body_eq_w(f: &mut SwiftFrame) {
     f.ret1(equal(rd64(f.arg(0)), rd64(f.arg(1))) as u64);
@@ -66,6 +83,16 @@ extern "C" fn body_raw_hash_w(f: &mut SwiftFrame) {
     f.ret1(hash_u64(f.arg(0), hash(rd64(f.self_))));
 }
 crate::swift_entry!(obuntu_aot_nsobject_raw_hash_w, body_raw_hash_w);
+extern "C" fn body_description_w(f: &mut SwiftFrame) {
+    let s = description_for(rd64(f.self_), "description");
+    crate::calendar_overlay::give_string(f, Some(s));
+}
+crate::swift_entry!(obuntu_aot_nsobject_desc_w, body_description_w);
+extern "C" fn body_debug_description_w(f: &mut SwiftFrame) {
+    let s = description_for(rd64(f.self_), "debugDescription");
+    crate::calendar_overlay::give_string(f, Some(s));
+}
+crate::swift_entry!(obuntu_aot_nsobject_debug_desc_w, body_debug_description_w);
 
 /// The name of a selector, which is what identifies it.
 pub fn selector_name<'a>(selector: u64) -> &'a [u8] {
@@ -118,9 +145,11 @@ crate::swift_entry!(obuntu_aot_selector_raw_hash_w, body_selector_raw_hash_w);
 
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     use crate::swift_entry_addr as addr;
-    static C: OnceLock<[u64; 4]> = OnceLock::new();
-    let [object_eq, object_hash, selector_eq, selector_hash] = *C.get_or_init(|| {
+    static C: OnceLock<[u64; 6]> = OnceLock::new();
+    let [object_eq, object_hash, object_desc, object_debug_desc, selector_eq, selector_hash] = *C.get_or_init(|| {
         let (eq, hash) = (known_protocol("SQ"), known_protocol("SH"));
+        let desc = known_protocol("s23CustomStringConvertibleP");
+        let debug_desc = known_protocol("s28CustomDebugStringConvertibleP");
         let object = obuntu_abi_objc::runtime::ns_object_class() as u64;
         let selector = descriptor_of(known_type("10ObjectiveC8SelectorV"));
         [
@@ -133,6 +162,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
                     (4, addr!(obuntu_aot_nsobject_raw_hash_w) as u64),
                 ]
             }),
+            conformance::define(object, desc, None, |_| vec![(1, addr!(obuntu_aot_nsobject_desc_w) as u64)]),
+            conformance::define(object, debug_desc, None, |_| vec![(1, addr!(obuntu_aot_nsobject_debug_desc_w) as u64)]),
             conformance::define(selector, eq, None, |_| vec![(1, addr!(obuntu_aot_selector_eq_w) as u64)]),
             conformance::define(selector, hash, None, |ty| {
                 vec![
@@ -147,6 +178,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.extend([
         ("_$sSo8NSObjectCSQ10ObjectiveCMc", object_eq as usize),
         ("_$sSo8NSObjectCSH10ObjectiveCMc", object_hash as usize),
+        ("_$sSo8NSObjectCs23CustomStringConvertible10FoundationMc", object_desc as usize),
+        ("_$sSo8NSObjectCs28CustomDebugStringConvertible10FoundationMc", object_debug_desc as usize),
         ("_$s10ObjectiveC8SelectorVSQAAMc", selector_eq as usize),
         ("_$s10ObjectiveC8SelectorVSHAAMc", selector_hash as usize),
         ("_$sSo8NSObjectC10ObjectiveCE2eeoiySbAB_ABtFZ", addr!(obuntu_aot_nsobject_eq)),

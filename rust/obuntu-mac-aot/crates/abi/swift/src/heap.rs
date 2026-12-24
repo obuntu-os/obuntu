@@ -50,6 +50,22 @@ fn is_valid_heap_ptr(obj: *const SwiftHeapObject) -> bool {
 extern "C" {
     fn aligned_alloc(align: usize, size: usize) -> *mut c_void;
     fn free(ptr: *mut c_void);
+    fn mincore(addr: *mut c_void, length: usize, vec: *mut u8) -> i32;
+}
+
+/// Verifies that the memory range `[ptr, ptr + 48)` is mapped in the Linux page tables before
+/// inspecting raw `isa`/magic headers on unverified pointers (e.g. non-pointer Swift payloads).
+#[inline]
+fn is_mapped_readable(ptr: *const c_void) -> bool {
+    let addr = ptr as usize;
+    if addr < 0x10000 || (addr & 7) != 0 || (addr >> 48) != 0 {
+        return false;
+    }
+    let page = (addr & !4095) as *mut c_void;
+    let off = addr & 4095;
+    let len = if off + 48 > 4096 { 8192 } else { 4096 };
+    let mut vec = [0u8; 2];
+    unsafe { mincore(page, len, vec.as_mut_ptr()) == 0 }
 }
 
 static SWIFT_ALLOCATED_OBJECTS: OnceLock<Mutex<HashMap<usize, usize>>> = OnceLock::new();
@@ -167,6 +183,19 @@ pub extern "C" fn swift_allocObject(
     ptr
 }
 
+#[inline]
+fn is_objc_or_bridged(obj: *const c_void) -> bool {
+    if is_objc_instance(obj) || obuntu_abi_darwin::counted::kind_of(obj).is_some() {
+        return true;
+    }
+    if is_swift_allocated_object(obj) || !is_mapped_readable(obj) {
+        return false;
+    }
+    obuntu_abi_objc::runtime::is_cf_bridged_object(obj)
+        || obuntu_abi_objc::blocks::block_kind(obj).is_some()
+        || obuntu_abi_darwin::sync::dispatch_object_class_name(obj).is_some()
+}
+
 pub extern "C" fn swift_deallocObject(
     obj: *mut SwiftHeapObject,
     _alloc_size: usize,
@@ -175,7 +204,7 @@ pub extern "C" fn swift_deallocObject(
     if !is_valid_heap_ptr(obj) {
         return;
     }
-    if is_objc_instance(obj as *const c_void) {
+    if is_objc_or_bridged(obj as *const c_void) {
         objc_release(obj as *mut c_void);
         return;
     }
@@ -222,7 +251,7 @@ pub extern "C" fn swift_retain(obj: *mut SwiftHeapObject) -> *mut SwiftHeapObjec
     if !is_valid_heap_ptr(obj) {
         return obj;
     }
-    if is_objc_instance(obj as *const c_void) {
+    if is_objc_or_bridged(obj as *const c_void) {
         objc_retain(obj as *mut c_void);
         return obj;
     }
@@ -250,7 +279,7 @@ pub extern "C" fn swift_retain_n(obj: *mut SwiftHeapObject, n: u32) -> *mut Swif
     if !is_valid_heap_ptr(obj) || n == 0 {
         return obj;
     }
-    if is_objc_instance(obj as *const c_void) {
+    if is_objc_or_bridged(obj as *const c_void) {
         for _ in 0..n {
             objc_retain(obj as *mut c_void);
         }
@@ -295,7 +324,7 @@ pub extern "C" fn swift_tryRetain(obj: *mut SwiftHeapObject) -> *mut SwiftHeapOb
     if !is_valid_heap_ptr(obj) {
         return std::ptr::null_mut();
     }
-    if is_objc_instance(obj as *const c_void) {
+    if is_objc_or_bridged(obj as *const c_void) {
         return objc_try_retain(obj as *mut c_void) as *mut SwiftHeapObject;
     }
     if !is_swift_allocated_object(obj as *const c_void) {
@@ -363,7 +392,7 @@ pub extern "C" fn swift_release(obj: *mut SwiftHeapObject) {
     if !is_valid_heap_ptr(obj) {
         return;
     }
-    if is_objc_instance(obj as *const c_void) {
+    if is_objc_or_bridged(obj as *const c_void) {
         objc_release(obj as *mut c_void);
         return;
     }
@@ -389,7 +418,7 @@ pub extern "C" fn swift_release_n(obj: *mut SwiftHeapObject, n: u32) {
     if !is_valid_heap_ptr(obj) || n == 0 {
         return;
     }
-    if is_objc_instance(obj as *const c_void) {
+    if is_objc_or_bridged(obj as *const c_void) {
         for _ in 0..n {
             objc_release(obj as *mut c_void);
         }
@@ -822,7 +851,7 @@ fn decode_bridge_object(p: *mut c_void) -> Option<(*mut c_void, bool)> {
 }
 
 pub extern "C" fn swift_bridgeObjectRetain(p: *mut c_void) -> *mut c_void {
-    if (p as usize >> 62) == 0 && is_objc_instance(p) {
+    if (p as usize >> 62) == 0 && is_objc_or_bridged(p) {
         objc_retain(p);
         return p;
     }
@@ -836,8 +865,8 @@ pub extern "C" fn swift_bridgeObjectRetain(p: *mut c_void) -> *mut c_void {
         }
     }
     if let Some((ptr, is_objc_tag)) = decode_bridge_object(p) {
-        if is_objc_tag || is_objc_instance(ptr) {
-            if is_objc_instance(ptr) {
+        if is_objc_tag || is_objc_or_bridged(ptr) {
+            if is_objc_or_bridged(ptr) {
                 objc_retain(ptr);
             }
         } else {
@@ -849,8 +878,8 @@ pub extern "C" fn swift_bridgeObjectRetain(p: *mut c_void) -> *mut c_void {
 
 pub extern "C" fn swift_bridgeObjectRetain_n(p: *mut c_void, n: u32) -> *mut c_void {
     if let Some((ptr, is_objc_tag)) = decode_bridge_object(p) {
-        if is_objc_tag || is_objc_instance(ptr) {
-            if is_objc_instance(ptr) {
+        if is_objc_tag || is_objc_or_bridged(ptr) {
+            if is_objc_or_bridged(ptr) {
                 for _ in 0..n {
                     objc_retain(ptr);
                 }
@@ -863,7 +892,7 @@ pub extern "C" fn swift_bridgeObjectRetain_n(p: *mut c_void, n: u32) -> *mut c_v
 }
 
 pub extern "C" fn swift_bridgeObjectRelease(p: *mut c_void) {
-    if (p as usize >> 62) == 0 && is_objc_instance(p) {
+    if (p as usize >> 62) == 0 && is_objc_or_bridged(p) {
         objc_release(p);
         return;
     }
@@ -878,8 +907,8 @@ pub extern "C" fn swift_bridgeObjectRelease(p: *mut c_void) {
         }
     }
     if let Some((ptr, is_objc_tag)) = decode_bridge_object(p) {
-        if is_objc_tag || is_objc_instance(ptr) {
-            if is_objc_instance(ptr) {
+        if is_objc_tag || is_objc_or_bridged(ptr) {
+            if is_objc_or_bridged(ptr) {
                 objc_release(ptr);
             }
         } else {
@@ -890,8 +919,8 @@ pub extern "C" fn swift_bridgeObjectRelease(p: *mut c_void) {
 
 pub extern "C" fn swift_bridgeObjectRelease_n(p: *mut c_void, n: u32) {
     if let Some((ptr, is_objc_tag)) = decode_bridge_object(p) {
-        if is_objc_tag || is_objc_instance(ptr) {
-            if is_objc_instance(ptr) {
+        if is_objc_tag || is_objc_or_bridged(ptr) {
+            if is_objc_or_bridged(ptr) {
                 for _ in 0..n {
                     objc_release(ptr);
                 }
@@ -924,7 +953,7 @@ pub extern "C" fn swift_unknownObjectRetain(p: *mut c_void) -> *mut c_void {
     if p.is_null() || ((p as usize) & 1) != 0 || ((p as usize) >> 63) != 0 {
         return p;
     }
-    if is_objc_instance(p) {
+    if is_objc_or_bridged(p) {
         objc_retain(p);
         return p;
     }
@@ -951,7 +980,7 @@ pub extern "C" fn swift_unknownObjectRelease(p: *mut c_void) {
     if p.is_null() || ((p as usize) & 1) != 0 || ((p as usize) >> 63) != 0 {
         return;
     }
-    if is_objc_instance(p) {
+    if is_objc_or_bridged(p) {
         objc_release(p);
         return;
     }
@@ -1036,5 +1065,14 @@ mod weak_cleanup_tests {
         stop.store(true, Ordering::Relaxed);
         let _ = reader.join().unwrap();
         swift_weakDestroy(slot_addr as *mut *mut c_void);
+    }
+
+    #[test]
+    fn unmapped_non_object_payload_does_not_fault_on_retain_release() {
+        let bogus = 0x0000_0007_0000_0040usize as *mut SwiftHeapObject;
+        assert!(!is_objc_or_bridged(bogus as *const c_void));
+        assert_eq!(swift_retain(bogus), bogus);
+        assert_eq!(swift_tryRetain(bogus), bogus);
+        swift_release(bogus);
     }
 }

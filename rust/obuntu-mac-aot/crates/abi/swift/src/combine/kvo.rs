@@ -283,10 +283,15 @@ extern "C" fn body_invalidate(f: &mut SwiftFrame) {
     }
 }
 crate::swift_entry!(obuntu_aot_comb_kvo_invalidate, body_invalidate);
-// NSKeyValueObservedChange.newValue / oldValue: self = &change, arg0 = its type
+// NSKeyValueObservedChange.newValue / oldValue: self = &change, arg0 = Value.Type (or Change<Value>.Type)
 extern "C" fn body_change_value<const FIELD: usize>(f: &mut SwiftFrame) {
     let ty = f.arg(0);
-    init_copy(optional_of(generic_arg(ty, 0)), f.indirect, f.self_ + gtype::field_offset(ty, FIELD));
+    let (change_ty, val_ty) = if metadata::swift_getTypeContextDescriptor(ty as *const c_void) as u64 == descriptor(&CHANGE) {
+        (ty, generic_arg(ty, 0))
+    } else {
+        (metadata_for(&CHANGE, &[ty]), ty)
+    };
+    init_copy(optional_of(val_ty), f.indirect, f.self_ + gtype::field_offset(change_ty, FIELD));
 }
 crate::swift_entry!(obuntu_aot_comb_kvo_new_value, body_change_value::<1>);
 crate::swift_entry!(obuntu_aot_comb_kvo_old_value, body_change_value::<2>);

@@ -109,9 +109,9 @@ extern "C" fn add_types(handler: usize, n: usize, wants: *const [u32; 2]) -> i32
     let Some(h) = a.handlers.iter_mut().find(|h| h.id == handler) else {
         return BAD_ARGUMENT;
     };
-    for &[class, kind] in slice {
-        if !h.wants.contains(&(class, kind)) {
-            h.wants.push((class, kind));
+    for &[cls, kind] in slice {
+        if !h.wants.contains(&(cls, kind)) {
+            h.wants.push((cls, kind));
         }
     }
     DONE
@@ -125,8 +125,8 @@ extern "C" fn remove_types(handler: usize, n: usize, wants: *const [u32; 2]) -> 
     let Some(h) = a.handlers.iter_mut().find(|h| h.id == handler) else {
         return BAD_ARGUMENT;
     };
-    for &[class, kind] in slice {
-        h.wants.retain(|&w| w != (class, kind));
+    for &[cls, kind] in slice {
+        h.wants.retain(|&w| w != (cls, kind));
     }
     DONE
 }

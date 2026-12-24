@@ -26,6 +26,8 @@ pub const GEOMETRY_READER: &str = "7SwiftUI14GeometryReaderV";
 pub const GEOMETRY_PROXY: &str = "7SwiftUI13GeometryProxyV";
 pub const CONDITIONAL: &str = "7SwiftUI19_ConditionalContentV";
 pub const CONDITIONAL_STORAGE: &str = "7SwiftUI19_ConditionalContentV7StorageO";
+pub const SUBSCRIPTION_VIEW: &str = "7SwiftUI16SubscriptionViewV";
+pub const ID_VIEW: &str = "7SwiftUI6IDViewV";
 pub const VARIADIC_TREE: &str = "7SwiftUI13_VariadicViewO4TreeV";
 pub const VSTACK_LAYOUT: &str = "7SwiftUI13_VStackLayoutV";
 pub const HSTACK_LAYOUT: &str = "7SwiftUI13_HStackLayoutV";
@@ -67,7 +69,6 @@ pub const MASK: &str = "7SwiftUI11_MaskEffectV";
 pub const MASK_ALIGNMENT: &str = "7SwiftUI20_MaskAlignmentEffectV";
 pub const ANIMATION_MODIFIER: &str = "7SwiftUI18_AnimationModifierV";
 pub const VALUE_ACTION: &str = "7SwiftUI20_ValueActionModifierV";
-pub const ID_VIEW: &str = "7SwiftUI6IDViewV";
 pub const TRAIT_WRITER: &str = "7SwiftUI21_TraitWritingModifierV";
 pub const LAYOUT_PRIORITY_KEY: &str = "7SwiftUI22LayoutPriorityTraitKeyV";
 pub const Z_INDEX_KEY: &str = "7SwiftUI14ZIndexTraitKeyV";
@@ -196,7 +197,6 @@ const POD_RESILIENT_TYPES: &[(&str, &str, usize)] = &[
     ("7SwiftUI12MenuBarExtraV", "MenuBarExtra", 2),
     ("7SwiftUI12TimelineViewV", "TimelineView", 2),
     ("7SwiftUI12TimelineViewV7ContextV", "Context", 2),
-    ("7SwiftUI16SubscriptionViewV", "SubscriptionView", 2),
     ("7SwiftUI16_TupleTabContentV", "_TupleTabContent", 2),
     ("7SwiftUI17TabContentBuilderV0D0V", "Content", 2),
     ("7SwiftUI21TableHeaderRowContentV", "TableHeaderRowContent", 2),
@@ -392,6 +392,10 @@ pub fn define_all() {
     define(MASK_ALIGNMENT, "_MaskAlignmentEffect", Layout::Generic(1, |a| vec![a[0], alignment_t()]));
     define(ANIMATION_MODIFIER, "_AnimationModifier", Layout::Generic(1, |a| vec![object_t(), a[0]]));
     define(VALUE_ACTION, "_ValueActionModifier", Layout::Generic(1, |a| vec![a[0], closure_t()]));
+    // `@frozen public struct SubscriptionView<PublisherType: Publisher, Content: View>: View`
+    // `{ public var content: Content; public var publisher: PublisherType; public var action: (PublisherType.Output) -> Void }`
+    define(SUBSCRIPTION_VIEW, "SubscriptionView", Layout::Generic(2, |a| vec![a[1], a[0], closure_t()]));
+    // `@frozen public struct IDView<Content: View, ID: Hashable>: View { public var content: Content; public var id: ID }`
     define(ID_VIEW, "IDView", Layout::Generic(2, |a| vec![a[0], a[1]]));
     define(TRAIT_WRITER, "_TraitWritingModifier", Layout::Generic(1, |a| vec![trait_value_type(a[0])]));
     define("7SwiftUI13_TaskModifierV", "_TaskModifier", Layout::Fields(|| vec![closure_t(), pod(1, 1)]));
@@ -413,7 +417,17 @@ pub fn define_all() {
     define("7SwiftUI17ButtonBorderShapeV", "ButtonBorderShape", Layout::Pod(1, 1, 0));
     define("7SwiftUI15BadgeProminenceV", "BadgeProminence", Layout::Pod(1, 1, 0));
     define("7SwiftUI21ScrollEdgeEffectStyleV", "ScrollEdgeEffectStyle", Layout::Pod(1, 1, 0));
-    define("7SwiftUI22UnevenRoundedRectangleV", "UnevenRoundedRectangle", Layout::Pod(32, 8, 0));
+    define("7SwiftUI22NSHostingSizingOptionsV", "NSHostingSizingOptions", Layout::Pod(8, 8, 0));
+    define(
+        "7SwiftUI22UnevenRoundedRectangleV",
+        "UnevenRoundedRectangle",
+        Layout::Fields(|| {
+            vec![
+                crate::types::meta("7SwiftUI20RectangleCornerRadiiV"),
+                crate::types::meta("7SwiftUI18RoundedCornerStyleO"),
+            ]
+        }),
+    );
     define("7SwiftUI16RoundedRectangleV6_InsetV", "_Inset", Layout::Pod(24, 8, 0));
 }
 

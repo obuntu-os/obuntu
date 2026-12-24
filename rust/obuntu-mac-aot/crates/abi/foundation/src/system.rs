@@ -854,7 +854,8 @@ extern "C" fn bundle_load_nib(_obj: *const c_void, _sel: *const c_char, _nib: *c
 }
 type Texts = std::sync::Arc<HashMap<String, String>>;
 /// The texts of one file, which are read once: a file of its own for a language, or a part of
-/// one that has all languages in it.
+/// one that has all languages in it (supports binary/XML plists, `.loctable`, and OpenStep
+/// UTF-8/UTF-16 `.strings`).
 fn texts_of(file: &Path, language: Option<&str>) -> Texts {
     type All = HashMap<(PathBuf, Option<String>), Texts>;
     static KNOWN: Mutex<Option<All>> = Mutex::new(None);
@@ -863,13 +864,19 @@ fn texts_of(file: &Path, language: Option<&str>) -> Texts {
         return t.clone();
     }
     use obuntu_macho::PlistValue;
-    let read = std::fs::read(file).ok().and_then(|b| obuntu_macho::plist::parse_plist(&b).ok());
+    let bytes = std::fs::read(file).ok();
+    let read = bytes.as_deref().and_then(|b| obuntu_macho::plist::parse_plist(b).ok());
     let own = match (read, language) {
         (Some(PlistValue::Dict(all)), Some(l)) => all.into_iter().find(|(k, _)| k == l).map(|(_, v)| v),
         (v, _) => v,
     };
     let texts = match own {
         Some(PlistValue::Dict(all)) => all.into_iter().filter_map(|(k, v)| if let PlistValue::String(s) = v { Some((k, s)) } else { None }).collect(),
+        _ if language.is_none() => bytes
+            .as_deref()
+            .and_then(decode_strings_text)
+            .map(|text| parse_openstep_strings(&text))
+            .unwrap_or_default(),
         _ => HashMap::new(),
     };
     let t = Texts::new(texts);
@@ -888,6 +895,117 @@ fn said_in(b: &BundleData, table: &str, key: &str) -> Option<String> {
         if all.is_file() { languages.into_iter().find_map(|l| texts_of(&all, Some(&l)).get(key).cloned()) } else { None }
     })
 }
+fn decode_strings_text(bytes: &[u8]) -> Option<String> {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        return Some(String::from_utf16_lossy(&units));
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        return Some(String::from_utf16_lossy(&units));
+    }
+    let slice = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    std::str::from_utf8(slice).ok().map(str::to_owned)
+}
+
+fn parse_openstep_strings(text: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let skip_ws = |i: &mut usize| {
+        while *i < len {
+            let b = bytes[*i];
+            if b.is_ascii_whitespace() {
+                *i += 1;
+            } else if b == b'/' && *i + 1 < len && bytes[*i + 1] == b'/' {
+                *i += 2;
+                while *i < len && bytes[*i] != b'\n' {
+                    *i += 1;
+                }
+            } else if b == b'/' && *i + 1 < len && bytes[*i + 1] == b'*' {
+                *i += 2;
+                while *i + 1 < len && !(bytes[*i] == b'*' && bytes[*i + 1] == b'/') {
+                    *i += 1;
+                }
+                if *i + 1 < len {
+                    *i += 2;
+                }
+            } else {
+                break;
+            }
+        }
+    };
+    let read_str = |i: &mut usize| -> Option<String> {
+        skip_ws(i);
+        if *i >= len {
+            return None;
+        }
+        if bytes[*i] == b'"' {
+            *i += 1;
+            let mut s = String::new();
+            while *i < len {
+                let ch = text[*i..].chars().next()?;
+                *i += ch.len_utf8();
+                if ch == '"' {
+                    return Some(s);
+                }
+                if ch == '\\' && *i < len {
+                    let esc = text[*i..].chars().next()?;
+                    *i += esc.len_utf8();
+                    match esc {
+                        'n' => s.push('\n'),
+                        'r' => s.push('\r'),
+                        't' => s.push('\t'),
+                        '"' => s.push('"'),
+                        '\\' => s.push('\\'),
+                        'U' | 'u' if *i + 4 <= len => {
+                            if let Ok(code) = u32::from_str_radix(&text[*i..*i + 4], 16) {
+                                if let Some(c) = char::from_u32(code) {
+                                    s.push(c);
+                                }
+                                *i += 4;
+                            }
+                        }
+                        other => s.push(other),
+                    }
+                } else {
+                    s.push(ch);
+                }
+            }
+            None
+        } else {
+            let start = *i;
+            while *i < len && !bytes[*i].is_ascii_whitespace() && bytes[*i] != b'=' && bytes[*i] != b';' {
+                *i += 1;
+            }
+            (*i > start).then(|| text[start..*i].to_owned())
+        }
+    };
+    while i < len {
+        let Some(k) = read_str(&mut i) else { break };
+        skip_ws(&mut i);
+        if i >= len || bytes[i] != b'=' {
+            while i < len && bytes[i] != b';' {
+                i += 1;
+            }
+            if i < len {
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+        if let Some(v) = read_str(&mut i) {
+            out.insert(k, v);
+        }
+        skip_ws(&mut i);
+        if i < len && bytes[i] == b';' {
+            i += 1;
+        }
+    }
+    out
+}
+
 extern "C" fn bundle_localized_string(
     obj: *const c_void,
     _sel: *const c_char,
@@ -2129,6 +2247,87 @@ pub fn register_system_classes() {
     add_method(uuid_cls, "UUIDString", uuid_string as *const c_void);
     add_method(uuid_cls, "isEqual:", uuid_is_equal as *const c_void);
     let _ = NS_UUID_CLS.set(uuid_cls as usize);
+
+    register_platform_service_classes();
+}
+
+extern "C" fn ps_ret_false(_: *mut c_void, _: *const c_char) -> bool { false }
+extern "C" fn ps_ret_nil(_: *mut c_void, _: *const c_char) -> *mut c_void { std::ptr::null_mut() }
+extern "C" fn ps_ret_self(this: *mut c_void, _: *const c_char) -> *mut c_void { this }
+extern "C" fn ps_ret_empty_array(_: *mut c_void, _: *const c_char) -> *mut c_void {
+    obuntu_abi_objc::dispatch::objc_autorelease(crate::collections::nsarray_from_vec(Vec::new()))
+}
+extern "C" fn ps_ret_two(_: *mut c_void, _: *const c_char) -> isize { 2 }
+extern "C" fn ps_noop(_: *mut c_void, _: *const c_char) {}
+extern "C" fn ps_wifi_shared(cls: *mut c_void, _: *const c_char) -> *mut c_void {
+    static SHARED: OnceLock<usize> = OnceLock::new();
+    *SHARED.get_or_init(|| {
+        obuntu_abi_objc::runtime::class_createInstance(cls as *const ObjcClass, 0) as usize
+    }) as *mut c_void
+}
+extern "C" fn ps_la_can_eval(_: *mut c_void, _: *const c_char, _policy: isize, err_out: *mut *mut c_void) -> bool {
+    if !err_out.is_null() {
+        unsafe { *err_out = obuntu_abi_objc::dispatch::objc_autorelease(crate::extras::nserror_new("com.apple.LocalAuthentication", -6, "Biometry not available")); }
+    }
+    false
+}
+extern "C" fn ps_cb_init_delegate(this: *mut c_void, _: *const c_char, _del: *mut c_void, _q: *mut c_void, _opts: *mut c_void) -> *mut c_void {
+    this
+}
+
+fn register_platform_service_classes() {
+    let la = define_class::<()>("LAContext", std::ptr::null());
+    add_method(la, "canEvaluatePolicy:error:", ps_la_can_eval as *const c_void);
+    add_method(la, "interactionNotAllowed", ps_ret_false as *const c_void);
+    add_method(la, "setInteractionNotAllowed:", ps_noop as *const c_void);
+    add_method(la, "invalidate", ps_noop as *const c_void);
+
+    let cw_client = define_class::<()>("CWWiFiClient", std::ptr::null());
+    add_class_method(cw_client, "sharedWiFiClient", ps_wifi_shared as *const c_void);
+    add_method(cw_client, "interface", ps_ret_nil as *const c_void);
+    add_method(cw_client, "interfaceWithName:", ps_ret_nil as *const c_void);
+    add_method(cw_client, "interfaces", ps_ret_empty_array as *const c_void);
+    add_method(cw_client, "interfaceNames", ps_ret_empty_array as *const c_void);
+    add_method(cw_client, "setDelegate:", ps_noop as *const c_void);
+    add_method(cw_client, "startMonitoringEventWithType:error:", ps_ret_false as *const c_void);
+    add_method(cw_client, "stopMonitoringAllEventsAndReturnError:", ps_ret_false as *const c_void);
+    let _ = define_class::<()>("CWInterface", std::ptr::null());
+    let _ = define_class::<()>("CWChannel", std::ptr::null());
+
+    let cb_mgr = define_class::<()>("CBCentralManager", std::ptr::null());
+    add_method(cb_mgr, "initWithDelegate:queue:", ps_cb_init_delegate as *const c_void);
+    add_method(cb_mgr, "initWithDelegate:queue:options:", ps_cb_init_delegate as *const c_void);
+    add_method(cb_mgr, "state", ps_ret_two as *const c_void);
+    add_method(cb_mgr, "isScanning", ps_ret_false as *const c_void);
+    add_method(cb_mgr, "scanForPeripheralsWithServices:options:", ps_noop as *const c_void);
+    add_method(cb_mgr, "stopScan", ps_noop as *const c_void);
+    let _ = define_class::<()>("CBPeripheral", std::ptr::null());
+    let _ = define_class::<()>("CBService", std::ptr::null());
+    let _ = define_class::<()>("CBCharacteristic", std::ptr::null());
+    let cb_uuid = define_class::<()>("CBUUID", std::ptr::null());
+    add_class_method(cb_uuid, "UUIDWithString:", ps_ret_nil as *const c_void);
+
+    let iobt = define_class::<()>("IOBluetoothDevice", std::ptr::null());
+    add_class_method(iobt, "pairedDevices", ps_ret_empty_array as *const c_void);
+
+    let cl = define_class::<()>("CLLocationManager", std::ptr::null());
+    add_class_method(cl, "locationServicesEnabled", ps_ret_false as *const c_void);
+    add_class_method(cl, "authorizationStatus", ps_ret_two as *const c_void);
+    add_method(cl, "authorizationStatus", ps_ret_two as *const c_void);
+    add_method(cl, "setDelegate:", ps_noop as *const c_void);
+    add_method(cl, "requestWhenInUseAuthorization", ps_noop as *const c_void);
+    add_method(cl, "requestAlwaysAuthorization", ps_noop as *const c_void);
+    add_method(cl, "startUpdatingLocation", ps_noop as *const c_void);
+    add_method(cl, "stopUpdatingLocation", ps_noop as *const c_void);
+
+    let bg = define_class::<()>("NSBackgroundActivityScheduler", std::ptr::null());
+    add_method(bg, "initWithIdentifier:", ps_ret_self as *const c_void);
+    add_method(bg, "setRepeats:", ps_noop as *const c_void);
+    add_method(bg, "setInterval:", ps_noop as *const c_void);
+    add_method(bg, "setTolerance:", ps_noop as *const c_void);
+    add_method(bg, "setQualityOfService:", ps_noop as *const c_void);
+    add_method(bg, "scheduleWithBlock:", ps_noop as *const c_void);
+    add_method(bg, "invalidate", ps_noop as *const c_void);
 }
 
 struct UuidData([u8; 16]);
@@ -2634,6 +2833,22 @@ mod search_path_tests {
         objc_release(root_s);
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn openstep_strings_decodes_utf8_and_utf16le() {
+        let src = "/* Header */\n\"hello\" = \"Hello\\nWorld\";\n// comment\n\"btn.ok\" = \"Continue\";\n";
+        let map_utf8 = parse_openstep_strings(src);
+        assert_eq!(map_utf8.get("hello").map(String::as_str), Some("Hello\nWorld"));
+        assert_eq!(map_utf8.get("btn.ok").map(String::as_str), Some("Continue"));
+
+        let mut utf16le = vec![0xFFu8, 0xFEu8];
+        for u in src.encode_utf16() {
+            utf16le.extend_from_slice(&u.to_le_bytes());
+        }
+        let decoded = decode_strings_text(&utf16le).unwrap();
+        let map_utf16 = parse_openstep_strings(&decoded);
+        assert_eq!(map_utf16, map_utf8);
     }
 }
 
