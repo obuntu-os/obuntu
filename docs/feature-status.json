@@ -2601,6 +2601,13 @@
       "description": "Optional on-demand mode for qualys-cloud-agent (obuntu-qualys mode on-demand): keeps the agent stopped between check-ins (0 MB idle RAM) and runs a daily or manual check-in window via obuntu-qualys-ondemand.timer, reflected honestly in obuntu-diag.",
       "area": "Security",
       "status": "experimental"
+    },
+    {
+      "id": "phone-virtual-screen",
+      "name": "Virtual screen shaped for the phone",
+      "description": "Create and remove a Hyprland headless display sized and scaled for a phone (portrait, compact or landscape via obuntu-phone virtual-screen or Super+Space), placed beside your physical monitors and cleaned up without stranding windows.",
+      "area": "Networking",
+      "status": "experimental"
     }
   ]
 }

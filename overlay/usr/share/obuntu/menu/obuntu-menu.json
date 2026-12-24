@@ -1881,6 +1881,30 @@
           "hint": "Super+Ctrl+D"
         },
         {
+          "id": "dev_phone_vscreen",
+          "icon": "󰄜",
+          "label": "Virtual screen shaped for your phone",
+          "keywords": "phone virtual screen headless portrait landscape",
+          "state": "obuntu-phone virtual-screen state",
+          "choices": [
+            {
+              "value": "portrait",
+              "label": "Portrait (1080×2400)",
+              "cmd": "obuntu-task 'Virtual phone screen' 'obuntu-phone virtual-screen start --preset portrait'"
+            },
+            {
+              "value": "landscape",
+              "label": "Landscape (2400×1080)",
+              "cmd": "obuntu-task 'Virtual phone screen' 'obuntu-phone virtual-screen start --preset landscape'"
+            },
+            {
+              "value": "off",
+              "label": "Off",
+              "cmd": "obuntu-phone virtual-screen stop"
+            }
+          ]
+        },
+        {
           "id": "hw_audio",
           "icon": "󰕾",
           "label": "Sound",
