@@ -1237,6 +1237,28 @@ def _adopt_background_window(query: str, current: dict[str, Any] | None) -> dict
 CG_KINDS = ("click", "double_click", "triple_click", "right_click", "type")
 
 
+def _scroll_pos(act: PilotAction, state: ScreenState) -> tuple[int, int] | None:
+    """Where a wheel scroll goes: the requested point if it sits inside a window on this workspace, else the centre
+    of the active window. Models often scroll at (500, 500), which lands in the gap between two tiled windows."""
+    aw = state.active_window or {}
+    aw_w, aw_h = int(aw.get("w") or 0), int(aw.get("h") or 0)
+    aw_centre = (int(aw.get("x") or 0) + aw_w // 2, int(aw.get("y") or 0) + aw_h // 2) if aw_w > 40 and aw_h > 40 else None
+    if act.x is None or act.y is None:
+        return aw_centre
+    x, y = int(act.x), int(act.y)
+    ws = str(aw.get("workspace") or "")
+    wins = [w for w in (state.windows or []) if not ws or not w.get("workspace") or str(w.get("workspace")) == ws]
+    if aw_w > 40 and aw_h > 40 and aw not in wins:
+        wins.append(aw)
+    if not wins:
+        return (x, y)
+    for w in wins:
+        wx, wy, ww, wh = int(w.get("x") or 0), int(w.get("y") or 0), int(w.get("w") or 0), int(w.get("h") or 0)
+        if ww > 40 and wh > 40 and wx <= x < wx + ww and wy <= y < wy + wh:
+            return (x, y)
+    return aw_centre or (x, y)
+
+
 def _find_el(state: ScreenState, el_id: str) -> UIElement | None:
     low = (el_id or "").strip().lower()
     return next((e for e in state.elements if e.id.lower() == low), None)
@@ -1401,7 +1423,7 @@ def _execute(act: PilotAction, state: ScreenState, actuator: Any, monitor: Any, 
             monitor.mark_ai_cursor_move(act.x2, act.y2, grace_s=2.0)
         return actuator.drag(act.x, act.y, act.x2, act.y2, expected_window_addr=addr)
     if k == "scroll":
-        pos = (act.x, act.y) if act.x is not None else None
+        pos = _scroll_pos(act, state)
         return actuator.scroll(act.direction or "down", max(1, min(15, act.amount or 3)), pos=pos)
     if k == "type":
         if act.x is not None:  # Gemini type_text_at: click the field first

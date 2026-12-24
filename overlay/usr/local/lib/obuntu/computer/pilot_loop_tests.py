@@ -1233,5 +1233,26 @@ class KeepFramesTests(unittest.TestCase):
         self.assertEqual((t.dir / "f003.txt").read_text(), "<screen>x</screen>")
 
 
+class ScrollPosTests(unittest.TestCase):
+    def _tiled_state(self):
+        left = {"address": "0x1", "class": "thunar", "workspace": "1", "x": 10, "y": 34, "w": 944, "h": 988}
+        right = {"address": "0x2", "class": "brave-browser", "workspace": "1", "x": 966, "y": 34, "w": 944, "h": 988}
+        return PL.ScreenState(timestamp=0.0, monitors=[], windows=[left, right], active_window=right,
+                              cursor=(0, 0), elements=[], tiers_used=[])
+
+    def test_scroll_in_gap_between_tiled_windows_moves_into_active_window(self):
+        st = self._tiled_state()
+        self.assertEqual(PL._scroll_pos(P.PilotAction(kind="scroll", x=960, y=660), st), (1438, 528))
+
+    def test_scroll_without_coords_uses_active_window_centre(self):
+        st = self._tiled_state()
+        self.assertEqual(PL._scroll_pos(P.PilotAction(kind="scroll"), st), (1438, 528))
+
+    def test_scroll_inside_any_window_keeps_its_point(self):
+        st = self._tiled_state()
+        self.assertEqual(PL._scroll_pos(P.PilotAction(kind="scroll", x=300, y=400), st), (300, 400))
+        self.assertEqual(PL._scroll_pos(P.PilotAction(kind="scroll", x=1200, y=400), st), (1200, 400))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
