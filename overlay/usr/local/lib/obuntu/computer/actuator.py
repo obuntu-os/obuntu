@@ -74,6 +74,8 @@ MOD_HYPR = {
 }
 
 BLOCKED_MODS = {"super", "meta", "win", "logo"}
+PRIVATE_PROMPT = ("a question for the person at the computer is open (a password, a confirmation or a screen share): "
+                  "nothing was typed, wait until they have answered it")
 A11Y_ENV_PREFIX = "env ACCESSIBILITY_ENABLED=1 GNOME_ACCESSIBILITY=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1"
 
 
@@ -618,6 +620,8 @@ class WaylandActuator:
         lines = clean.split("\n")
         for li, line in enumerate(lines):
             for offset in range(0, len(line), 32):
+                if self._private_prompt():
+                    return False, PRIVATE_PROMPT
                 if self.monitor and self.monitor.aborted:
                     return False, "aborted during typing"
                 if self.window_changed(expected_window_addr):
@@ -639,6 +643,14 @@ class WaylandActuator:
             time.sleep(0.05)
             self.press_key("Return")
         return True, f"typed {len(clean)} chars" + (" + Return" if submit else "")
+
+    def _private_prompt(self) -> bool:
+        """A password prompt, form or screen-share question has the keyboard: it is the person's to answer."""
+        try:
+            from .perception import private_prompt
+            return bool(private_prompt())
+        except Exception:
+            return False
 
     def _layer_has_keyboard(self) -> bool:
         try:
@@ -672,6 +684,9 @@ class WaylandActuator:
             return False, f"blocked privileged keysym '{combo}'"
         if "CTRL" in norm_mods and "ALT" in norm_mods and re.fullmatch(r"F(?:[1-9]|1[0-2])", key_norm):
             return False, f"blocked VT-switch shortcut '{combo}'"
+
+        if self._private_prompt():
+            return False, PRIVATE_PROMPT
 
         # Rate-limit Escape presses so the agent can never trigger its own Double-Escape kill switch
         if key_norm == "Escape":

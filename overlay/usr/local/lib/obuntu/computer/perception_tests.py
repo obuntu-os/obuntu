@@ -306,6 +306,35 @@ class KeyboardFocusTests(unittest.TestCase):
         other = {"kind": "window", "address": "0xother", "class": "firefox"}
         self.assertIn("Refused", perception.keyboard_refusal(win_target, perception.keyboard_focus({"windows": []}, other)))
 
+    @staticmethod
+    def layers(*names):
+        return mock.patch.object(perception, "hypr_request", side_effect=lambda what, **k: {"eDP-1": {"levels": {"3": [
+            {"namespace": n, "x": 0, "y": 0, "w": 1, "h": 1} for n in names]}}} if what == "layers" else {})
+
+    def test_password_prompts_and_forms_are_the_persons(self):
+        """Seen live: with a password prompt open, an agent's Escape went to the app window underneath."""
+        from computer import actuator
+        win_target = {"kind": "window", "address": "0xt3", "class": "com.t3tools.T3Code"}
+        for ns in ("obuntu-form", "obuntu-polkit", "obuntu-share-picker"):
+            with self.layers("quickshell", ns), mock.patch.object(actuator, "hypr_dispatch") as sent, \
+                    mock.patch.object(actuator.subprocess, "run") as ran, \
+                    mock.patch.object(actuator.shutil, "which", return_value="/usr/bin/wtype"):
+                f = perception.keyboard_focus({"windows": []}, T3)
+                self.assertEqual(f, {"kind": "obuntu-private", "ns": ns})
+                for target in (None, win_target):
+                    self.assertIn("Refused", perception.keyboard_refusal(target, f, "Tab"))
+                act = actuator.WaylandActuator()
+                self.assertEqual(act.press_key("Return"), (False, actuator.PRIVATE_PROMPT))
+                self.assertEqual(act.type_text("hello"), (False, actuator.PRIVATE_PROMPT))
+                sent.assert_not_called()
+                ran.assert_not_called()
+
+    def test_the_docks_window_picker_gets_the_keys(self):
+        with self.layers("quickshell", "obuntu-dock", "obuntu-dock-keys"):
+            self.assertEqual(perception.keyboard_focus({"windows": []}, T3), {"kind": "obuntu-layer", "ns": "obuntu-dock-keys"})
+        with self.layers("quickshell", "obuntu-dock"):
+            self.assertEqual(perception.keyboard_focus({"windows": []}, T3)["kind"], "window")
+
     def test_destructive_combos_need_a_target(self):
         on_app = perception.keyboard_focus({"windows": []}, T3)
         for combo in ("Ctrl+A", "control+a", "Delete", "BackSpace", "ctrl+w", "Ctrl+Q", "alt+F4"):
