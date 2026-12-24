@@ -25,13 +25,14 @@ struct Found {
     age: usize,
     imp: usize,
 }
-const PLACES: usize = 2048;
+const PLACES: usize = 4096;
 thread_local! {
     static FOUND: [Cell<Found>; PLACES] = const { [const { Cell::new(Found { class: 0, sel: 0, age: 0, imp: 0 }) }; PLACES] };
 }
 #[inline]
 fn place(class: usize, sel: usize) -> usize {
-    ((class >> 4) ^ (sel >> 3) ^ (sel >> 14)) % PLACES
+    let h = class.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ sel.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    (h ^ (h >> 27)) & (PLACES - 1)
 }
 #[inline]
 pub(crate) fn recall(class: usize, sel: usize) -> Option<*const c_void> {

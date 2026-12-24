@@ -312,6 +312,12 @@ fn draw_inner(ctx: &mut CGContext, items: &[Item], mut host: Option<&mut HostDra
     }
 }
 
+#[inline]
+fn row_is_empty(row: &[u8]) -> bool {
+    let (pre, mid, post) = unsafe { row.align_to::<u64>() };
+    pre.iter().all(|&b| b == 0) && mid.iter().all(|&w| w == 0) && post.iter().all(|&b| b == 0)
+}
+
 /// Draws `content` into a layer, `mask` into another, and composites the content onto
 /// `ctx` scaled by the mask's alpha.
 fn draw_masked(ctx: &mut CGContext, content: &[Item], mask: &[Item], mut host: Option<&mut HostDraw<'_>>) {
@@ -324,15 +330,21 @@ fn draw_masked(ctx: &mut CGContext, content: &[Item], mask: &[Item], mut host: O
     shape.gstate.alpha = 1.0;
     draw_inner(&mut shape, mask, host);
     let (bp, sp) = (body.pixels(), shape.pixels());
+    let (bbpr, sbpr, w) = (body.bytes_per_row, shape.bytes_per_row, ctx.width as usize);
     for y in 0..ctx.height as usize {
-        for x in 0..ctx.width as usize {
-            let ob = y * body.bytes_per_row + x * 4;
-            let ma = sp[y * shape.bytes_per_row + x * 4 + 3];
-            let ca = bp[ob + 3];
+        let brow = &bp[y * bbpr..y * bbpr + w * 4];
+        let srow = &sp[y * sbpr..y * sbpr + w * 4];
+        if row_is_empty(brow) || row_is_empty(srow) {
+            continue;
+        }
+        for x in 0..w {
+            let ob = x * 4;
+            let ma = srow[ob + 3];
+            let ca = brow[ob + 3];
             if ma == 0 || ca == 0 {
                 continue;
             }
-            let c = [bp[ob] as f32 / 255.0, bp[ob + 1] as f32 / 255.0, bp[ob + 2] as f32 / 255.0, ca as f32 / 255.0];
+            let c = [brow[ob] as f32 / 255.0, brow[ob + 1] as f32 / 255.0, brow[ob + 2] as f32 / 255.0, ca as f32 / 255.0];
             ctx.blend_pixel(x as i32, y as i32, c, ma as f32 / 255.0);
         }
     }
@@ -359,14 +371,19 @@ fn draw_filtered(ctx: &mut CGContext, content: &[Item], filter: &crate::model::C
     let tint = if let F::Multiply(p) = filter { resolve(p) } else { [1.0; 4] };
     let bpr = layer.bytes_per_row;
     let px = layer.pixels();
+    let w = ctx.width as usize;
     for y in 0..ctx.height as usize {
-        for x in 0..ctx.width as usize {
-            let o = y * bpr + x * 4;
-            if px[o + 3] == 0 {
+        let row = &px[y * bpr..y * bpr + w * 4];
+        if row_is_empty(row) {
+            continue;
+        }
+        for x in 0..w {
+            let o = x * 4;
+            if row[o + 3] == 0 {
                 continue;
             }
-            let c = [px[o], px[o + 1], px[o + 2]].map(|v| v as f32 / 255.0);
-            let mut a = px[o + 3] as f32 / 255.0;
+            let c = [row[o], row[o + 1], row[o + 2]].map(|v| v as f32 / 255.0);
+            let mut a = row[o + 3] as f32 / 255.0;
             let c = match filter {
                 F::Contrast(k) => c.map(|v| (v - 0.5) * *k as f32 + 0.5),
                 F::Brightness(b) => c.map(|v| v + *b as f32),
@@ -396,14 +413,19 @@ fn draw_blended(ctx: &mut CGContext, content: &[Item], mode: u8, host: Option<&m
     draw_inner(&mut layer, content, host);
     let lp = layer.pixels().to_vec();
     let bpr = layer.bytes_per_row;
+    let w = ctx.width as usize;
     for y in 0..ctx.height as usize {
-        for x in 0..ctx.width as usize {
-            let o = y * bpr + x * 4;
-            let sa = lp[o + 3];
+        let row = &lp[y * bpr..y * bpr + w * 4];
+        if row_is_empty(row) {
+            continue;
+        }
+        for x in 0..w {
+            let o = x * 4;
+            let sa = row[o + 3];
             if sa == 0 {
                 continue;
             }
-            let s = [lp[o] as f32 / 255.0, lp[o + 1] as f32 / 255.0, lp[o + 2] as f32 / 255.0];
+            let s = [row[o] as f32 / 255.0, row[o + 1] as f32 / 255.0, row[o + 2] as f32 / 255.0];
             let d_off = y * ctx.bytes_per_row + x * 4;
             let dp = ctx.pixels();
             let d = [dp[d_off] as f32 / 255.0, dp[d_off + 1] as f32 / 255.0, dp[d_off + 2] as f32 / 255.0];

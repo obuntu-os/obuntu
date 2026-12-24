@@ -15,7 +15,7 @@ use crate::abi_host;
 use obuntu_abi_darwin::posix::{darwin_tlv_get_addr, TlvDescriptor};
 use obuntu_abi_darwin::xnu_syscall;
 use obuntu_aot_arm64::context::Arm64Context;
-use obuntu_aot_arm64::{translate_arm64_text, AOT_EXIT_SENTINEL};
+use obuntu_aot_arm64::AOT_EXIT_SENTINEL;
 use obuntu_macho::exports::parse_exports;
 use obuntu_macho::fat::{select_slice, ArchPreference};
 use obuntu_macho::fixups::analyze_fixups;
@@ -31,8 +31,18 @@ extern "C" {
     fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
     fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
     fn munmap(addr: *mut u8, len: usize) -> i32;
+    fn madvise(addr: *mut u8, len: usize, advice: i32) -> i32;
     fn pthread_key_create(key: *mut u32, dtor: *const c_void) -> c_int;
     fn sigaction(sig: c_int, act: *const u8, old: *mut u8) -> c_int;
+}
+
+/// Hint Linux transparent huge pages (2 MiB TLB entries) for large anonymous mappings.
+#[inline]
+fn advise_hugepages(ptr: *mut u8, len: usize) {
+    const MADV_HUGEPAGE: i32 = 14;
+    if len >= 2 * 1024 * 1024 && !ptr.is_null() {
+        unsafe { madvise(ptr, len, MADV_HUGEPAGE); }
+    }
 }
 
 extern "C" fn crash_sigsegv_handler(sig: c_int, info: *const u8, uctx: *const u8) {
@@ -496,6 +506,99 @@ struct Arm64ImageRuntime {
 }
 
 static ARM64_REGISTRY: OnceLock<Mutex<Vec<Arm64ImageRuntime>>> = OnceLock::new();
+
+#[derive(Clone, Copy)]
+enum FastResolvedTarget {
+    Missing,
+    HostNative { addr: usize, symbol: &'static str },
+    GuestX64 { live_addr: usize },
+    GuestArm64 { image_id: usize, live_va: u64 },
+}
+
+#[derive(Clone, Copy)]
+struct FastArm64Slot {
+    symbol: &'static str,
+    target: FastResolvedTarget,
+}
+
+struct FastArm64SlotTable {
+    slots: Box<[FastArm64Slot]>,
+}
+
+const FAST_ARM64_MAX_IMAGES: usize = 512;
+static FAST_ARM64_SLOTS: [std::sync::atomic::AtomicPtr<FastArm64SlotTable>; FAST_ARM64_MAX_IMAGES] =
+    [const { std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()) }; FAST_ARM64_MAX_IMAGES];
+
+fn publish_fast_arm64_slots(image_id: usize, got_slots: &[Arm64SlotTarget]) {
+    if image_id >= FAST_ARM64_MAX_IMAGES {
+        return;
+    }
+    let slots: Vec<FastArm64Slot> = got_slots
+        .iter()
+        .map(|s| {
+            let sym: &'static str = Box::leak(s.symbol.clone().into_boxed_str());
+            let target = match &s.target {
+                None => FastResolvedTarget::Missing,
+                Some(ResolvedTarget::HostNative { addr, symbol }) => {
+                    let tsym: &'static str = if symbol == sym {
+                        sym
+                    } else {
+                        Box::leak(symbol.clone().into_boxed_str())
+                    };
+                    FastResolvedTarget::HostNative { addr: *addr, symbol: tsym }
+                }
+                Some(ResolvedTarget::GuestX64 { live_addr }) => FastResolvedTarget::GuestX64 { live_addr: *live_addr },
+                Some(ResolvedTarget::GuestArm64 { image_id, live_va }) => {
+                    FastResolvedTarget::GuestArm64 { image_id: *image_id, live_va: *live_va }
+                }
+            };
+            FastArm64Slot { symbol: sym, target }
+        })
+        .collect();
+    let tbl = Box::into_raw(Box::new(FastArm64SlotTable { slots: slots.into_boxed_slice() }));
+    FAST_ARM64_SLOTS[image_id].store(tbl, std::sync::atomic::Ordering::Release);
+}
+
+#[inline]
+fn fast_arm64_slot(image_id: usize, import_idx: usize) -> Option<FastArm64Slot> {
+    if image_id >= FAST_ARM64_MAX_IMAGES {
+        return None;
+    }
+    let ptr = FAST_ARM64_SLOTS[image_id].load(std::sync::atomic::Ordering::Acquire);
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: published tables are immutable and never freed for the process lifetime.
+    unsafe { (&*ptr).slots.get(import_idx).copied() }
+}
+
+struct FastArm64Range {
+    va_start: u64,
+    va_end: u64,
+    image_id: usize,
+    next: *mut FastArm64Range,
+}
+
+static FAST_ARM64_RANGES: std::sync::atomic::AtomicPtr<FastArm64Range> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+fn publish_fast_arm64_range(va_start: u64, va_end: u64, image_id: usize) {
+    use std::sync::atomic::Ordering;
+    let node = Box::into_raw(Box::new(FastArm64Range {
+        va_start,
+        va_end,
+        image_id,
+        next: FAST_ARM64_RANGES.load(Ordering::Acquire),
+    }));
+    while let Err(head) = FAST_ARM64_RANGES.compare_exchange(
+        unsafe { (*node).next },
+        node,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
+        unsafe { (*node).next = head };
+    }
+}
 static EXEC_PATH_GLOBAL: OnceLock<Mutex<String>> = OnceLock::new();
 static LOADED_IMAGE_NAMES: OnceLock<Mutex<Vec<CString>>> = OnceLock::new();
 static LOADED_IMAGE_INFO: OnceLock<Mutex<Vec<(String, usize, usize, i64)>>> = OnceLock::new();
@@ -915,6 +1018,26 @@ pub(crate) fn arm64_tables(pc: u64) -> Option<crate::arm64_unwind::Tables> {
     arm64_tables_of().lock().unwrap().iter().find(|t| (t.base..t.end).contains(&pc)).copied()
 }
 
+/// O(1) direct index lookup into a contiguous 4-byte-stride ARM64 `pcmap`, falling back to
+/// binary search for non-contiguous maps.
+#[inline(always)]
+fn pcmap_lookup(table: &[PcMapEntry], target_va: u64) -> Option<usize> {
+    if let Some(first) = table.first() {
+        if target_va >= first.guest_va {
+            let diff = target_va - first.guest_va;
+            if (diff & 3) == 0 {
+                let idx = (diff >> 2) as usize;
+                if let Some(e) = table.get(idx) {
+                    if e.guest_va == target_va {
+                        return Some(idx);
+                    }
+                }
+            }
+        }
+    }
+    table.binary_search_by_key(&target_va, |e| e.guest_va).ok()
+}
+
 /// Makes the image that `pc` is in the one `ctx` runs; gives back the translated code for `pc`.
 pub(crate) fn select_arm64_image(ctx: &mut Arm64Context, pc: u64) -> Option<u64> {
     let reg = arm64_reg().lock().unwrap();
@@ -922,7 +1045,7 @@ pub(crate) fn select_arm64_image(ctx: &mut Arm64Context, pc: u64) -> Option<u64>
         drop(reg);
         return crate::arm64_jit::select(ctx, pc);
     };
-    let i = r.pcmap.binary_search_by_key(&pc, |e| e.guest_va).ok()?;
+    let i = pcmap_lookup(&r.pcmap, pc)?;
     ctx.guest_base = r.guest_base;
     ctx.native_text = r.native_text as u64;
     ctx.pcmap_ptr = r.pcmap.as_ptr() as u64;
@@ -1366,12 +1489,14 @@ pub fn load_macho_program(
             }
         }
 
-        // Sync finalized ARM64 GOT slots into the global runtime registry
+        // Sync finalized ARM64 GOT slots into the global runtime registry & lock-free dispatch table
         if img.arch == Arch::Arm64 {
             let mut reg = arm64_reg().lock().unwrap();
             if let Some(rt) = reg.iter_mut().find(|r| r.image_id == img.image_id) {
                 rt.got_slots = img.arm64_got_slots.clone();
             }
+            drop(reg);
+            publish_fast_arm64_slots(img.image_id, &img.arm64_got_slots);
         }
 
         // 3. Initialize Darwin TLV (`__thread_vars`) descriptors with exact `__thread_data + __thread_bss` template
@@ -1672,6 +1797,49 @@ struct RecursiveLinker<'a> {
     telemetry: &'a TelemetrySink,
 }
 
+/// Read-only zero-copy `mmap` of a Mach-O file on disk so universal (fat) binaries never read
+/// or heap-copy the unused CPU slice into RAM during recursive dylib loading.
+struct MmapFile {
+    ptr: *mut u8,
+    len: usize,
+}
+
+impl MmapFile {
+    fn open(path: &Path) -> Result<Self, String> {
+        use std::os::unix::io::AsRawFd;
+        let file = fs::File::open(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        let len = file
+            .metadata()
+            .map_err(|e| format!("stat {}: {e}", path.display()))?
+            .len() as usize;
+        if len == 0 {
+            return Ok(Self { ptr: std::ptr::null_mut(), len: 0 });
+        }
+        const MAP_PRIVATE: i32 = 0x02;
+        let ptr = unsafe { mmap(std::ptr::null_mut(), len, PROT_READ, MAP_PRIVATE, file.as_raw_fd(), 0) };
+        if ptr.is_null() || ptr as isize == -1 {
+            return Err(format!("mmap {}: failed", path.display()));
+        }
+        Ok(Self { ptr, len })
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        if self.len == 0 || self.ptr.is_null() {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+        }
+    }
+}
+
+impl Drop for MmapFile {
+    fn drop(&mut self) {
+        if self.len > 0 && !self.ptr.is_null() {
+            unsafe { munmap(self.ptr, self.len); }
+        }
+    }
+}
+
 impl<'a> RecursiveLinker<'a> {
     fn load_recursive(&mut self, path: &Path) -> Result<usize, String> {
         let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -1682,7 +1850,8 @@ impl<'a> RecursiveLinker<'a> {
             return Ok(0);
         }
 
-        let raw = fs::read(&canon).map_err(|e| format!("read {}: {e}", canon.display()))?;
+        let mapped_file = MmapFile::open(&canon)?;
+        let raw = mapped_file.as_slice();
         let sel = select_slice(&raw, self.pref).map_err(|e| format!("{}: {e}", canon.display()))?;
         let slice = &raw[sel.offset..sel.offset + sel.size];
         let macho = MachOImage::parse(slice).map_err(|e| format!("{}: {e}", canon.display()))?;
@@ -1812,6 +1981,7 @@ impl<'a> RecursiveLinker<'a> {
                 unsafe { munmap(base_ptr, span); }
                 return Err(format!("mmap(MAP_FIXED) failed for segment {}", seg.name));
             }
+            advise_hugepages(seg_ptr, seg_len);
             let foff = seg.fileoff as usize;
             let flen = (seg.filesize as usize).min(slice.len().saturating_sub(foff)).min(seg_len);
             if flen > 0 {
@@ -1907,26 +2077,26 @@ impl<'a> RecursiveLinker<'a> {
                         }
                     }
                 }
-                let aot = translate_arm64_text(&slice[start..end], sec.addr, preferred_base, &stub_targets);
-                self.telemetry.record_aot_stats(aot.stats.total_insns as u64, aot.stats.emitted_bytes as u64);
+                let aot = crate::arm64_cache::load_or_translate_mapped(
+                    &slice[start..end],
+                    sec.addr,
+                    preferred_base,
+                    &stub_targets,
+                )?;
+                self.telemetry.record_aot_stats(aot.total_insns, aot.emitted_bytes);
 
-                let nlen = page_align(aot.native_text.len());
-                let nptr = unsafe { mmap(std::ptr::null_mut(), nlen, PROT_READ | PROT_WRITE, MAP_PRIVATE_ANON, -1, 0) };
-                if nptr.is_null() || nptr as isize == -1 {
-                    return Err("mmap failed for ARM64 AOT native text".into());
-                }
-                unsafe {
-                    std::ptr::copy_nonoverlapping(aot.native_text.as_ptr(), nptr, aot.native_text.len());
-                    mprotect(nptr, nlen, PROT_READ | PROT_EXEC); // strict W^X!
-                }
+                let nptr = aot.native_ptr;
+                let nlen = aot.native_len;
                 arm64_native_ptr = nptr;
                 arm64_native_len = nlen;
 
+                let first_live_va = aot.first_guest_va.wrapping_add(slide as u64);
                 let pcmap: Vec<PcMapEntry> = aot
-                    .pc_map
+                    .pc_offsets
                     .into_iter()
-                    .map(|(va, off)| PcMapEntry {
-                        guest_va: va.wrapping_add(slide as u64),
+                    .enumerate()
+                    .map(|(i, off)| PcMapEntry {
+                        guest_va: first_live_va.wrapping_add((i as u64) * 4),
                         native_off: off,
                         _pad: 0,
                     })
@@ -1956,6 +2126,7 @@ impl<'a> RecursiveLinker<'a> {
                     pcmap,
                     got_slots: arm64_got_slots.clone(),
                 });
+                publish_fast_arm64_range(base_ptr as u64, (base_ptr as u64) + (span as u64), image_id);
             }
         } else if let Some(sec) = macho.section("__TEXT", "__text") {
             let start = sec.offset as usize;
@@ -2414,10 +2585,8 @@ fn call_arm64_in_image(ctx: &mut Arm64Context, image_id: usize, target_live_va: 
     let (guest_base, native_text, pcmap_ptr, pcmap_len, entry_ptr) = {
         let reg = arm64_reg().lock().unwrap();
         let rt = reg.iter().find(|r| r.image_id == image_id).ok_or("ARM64 image not found")?;
-        let idx = rt
-            .pcmap
-            .binary_search_by_key(&target_live_va, |e| e.guest_va)
-            .map_err(|_| format!("ARM64 entry {target_live_va:#x} not found in image {image_id}"))?;
+        let idx = pcmap_lookup(&rt.pcmap, target_live_va)
+            .ok_or_else(|| format!("ARM64 entry {target_live_va:#x} not found in image {image_id}"))?;
         let off = rt.pcmap[idx].native_off as usize;
         (
             rt.guest_base,
@@ -2467,6 +2636,45 @@ extern "C" fn linker_arm64_abi_call(ctx: *mut Arm64Context, import_idx: u32) {
     }
     let c = unsafe { &mut *ctx };
     let cur_image_id = c.got_ptr as usize;
+    if let Some(fast) = fast_arm64_slot(cur_image_id, import_idx as usize) {
+        match fast.target {
+            FastResolvedTarget::Missing => {
+                eprintln!("[obuntu-mac-aot] the app called {}, which this version does not provide (image {cur_image_id})", fast.symbol);
+                std::process::abort();
+            }
+            FastResolvedTarget::GuestArm64 { image_id, live_va } => {
+                crate::diag::record_event(|| {
+                    format!("arm64_abi img={cur_image_id} arm64_dylib x0={:#x} x1={:#x} x2={:#x}", c.x[0], c.x[1], c.x[2])
+                });
+                if trace_arm64_calls() {
+                    let sym = if image_id == 1 { "libjq" } else { "arm64_dylib" };
+                    eprintln!("[abi] img={cur_image_id} -> {sym} x0={:#x} x1={:#x} x2={:#x}", c.x[0], c.x[1], c.x[2]);
+                }
+                let _ = call_arm64_in_image(c, image_id, live_va);
+                return;
+            }
+            FastResolvedTarget::GuestX64 { live_addr } => {
+                crate::diag::record_event(|| {
+                    format!("arm64_abi img={cur_image_id} x64_dylib x0={:#x} x1={:#x} x2={:#x}", c.x[0], c.x[1], c.x[2])
+                });
+                if trace_arm64_calls() {
+                    eprintln!("[abi] img={cur_image_id} -> x64_dylib x0={:#x} x1={:#x} x2={:#x}", c.x[0], c.x[1], c.x[2]);
+                }
+                invoke_host_c_from_arm64(c, live_addr, "");
+                return;
+            }
+            FastResolvedTarget::HostNative { addr, symbol } => {
+                crate::diag::record_event(|| {
+                    format!("arm64_abi img={cur_image_id} {symbol} x0={:#x} x1={:#x} x2={:#x}", c.x[0], c.x[1], c.x[2])
+                });
+                if trace_arm64_calls() {
+                    eprintln!("[abi] img={cur_image_id} -> {symbol} x0={:#x} x1={:#x} x2={:#x}", c.x[0], c.x[1], c.x[2]);
+                }
+                invoke_host_c_from_arm64(c, addr, symbol);
+                return;
+            }
+        }
+    }
     let slot = {
         let reg = arm64_reg().lock().unwrap();
         reg.iter()
@@ -2640,7 +2848,7 @@ extern "C" fn linker_arm64_ibr_dispatch(ctx: *mut Arm64Context, target_va: u64) 
     let ptr = c.pcmap_ptr as *const PcMapEntry;
     if !ptr.is_null() && len > 0 {
         let table = unsafe { std::slice::from_raw_parts(ptr, len) };
-        if let Ok(idx) = table.binary_search_by_key(&target_va, |e| e.guest_va) {
+        if let Some(idx) = pcmap_lookup(table, target_va) {
             let off = table[idx].native_off as usize;
             return unsafe { (c.native_text as *const u8).add(off) as *const c_void };
         }
@@ -2700,10 +2908,17 @@ extern "C" fn linker_arm64_ibr_dispatch(ctx: *mut Arm64Context, target_va: u64) 
     std::ptr::null()
 }
 
-/// The loaded image whose code an address is in.
+/// The loaded image whose code an address is in (lock-free fast path).
 fn arm64_image_of(va: u64) -> Option<usize> {
-    let image = arm64_reg().lock().unwrap().iter().find(|r| (r.va_start..r.va_end).contains(&va)).map(|r| r.image_id);
-    image.or_else(|| crate::arm64_jit::is_code(va).then_some(crate::arm64_jit::IMAGE))
+    let mut node = FAST_ARM64_RANGES.load(std::sync::atomic::Ordering::Acquire);
+    // SAFETY: nodes in FAST_ARM64_RANGES are append-only and live for the process lifetime.
+    while let Some(r) = unsafe { node.as_ref() } {
+        if (r.va_start..r.va_end).contains(&va) {
+            return Some(r.image_id);
+        }
+        node = r.next;
+    }
+    crate::arm64_jit::is_code(va).then_some(crate::arm64_jit::IMAGE)
 }
 fn call_arm64_va_anywhere(c: &mut Arm64Context, target_va: u64) -> Result<(), String> {
     let img_id = {

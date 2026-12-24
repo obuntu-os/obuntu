@@ -1871,6 +1871,48 @@ pub(crate) fn register_nominal_metadata(mangled: &str, descriptor: *const c_void
     }
 }
 
+static WITNESS_EPOCH: AtomicUsize = AtomicUsize::new(1);
+
+#[derive(Clone, Copy)]
+struct WitnessCacheSlot {
+    type_meta: usize,
+    proto: usize,
+    epoch: usize,
+    wt: usize,
+}
+
+const WITNESS_CACHE_SIZE: usize = 512;
+
+thread_local! {
+    static WITNESS_TL_CACHE: [std::cell::Cell<WitnessCacheSlot>; WITNESS_CACHE_SIZE] = const {
+        [const { std::cell::Cell::new(WitnessCacheSlot { type_meta: 0, proto: 0, epoch: 0, wt: 0 }) }; WITNESS_CACHE_SIZE]
+    };
+}
+
+#[inline]
+fn witness_cache_idx(type_meta: usize, proto: usize) -> usize {
+    let h = type_meta.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ proto.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    (h ^ (h >> 27)) & (WITNESS_CACHE_SIZE - 1)
+}
+
+#[inline]
+fn witness_tl_get(type_meta: usize, proto: usize, epoch: usize) -> Option<usize> {
+    WITNESS_TL_CACHE
+        .try_with(|c| {
+            let s = c[witness_cache_idx(type_meta, proto)].get();
+            (s.epoch == epoch && s.type_meta == type_meta && s.proto == proto).then_some(s.wt)
+        })
+        .ok()
+        .flatten()
+}
+
+#[inline]
+fn witness_tl_put(type_meta: usize, proto: usize, epoch: usize, wt: usize) {
+    let _ = WITNESS_TL_CACHE.try_with(|c| {
+        c[witness_cache_idx(type_meta, proto)].set(WitnessCacheSlot { type_meta, proto, epoch, wt });
+    });
+}
+
 pub fn register_protocol_conformance(
     type_meta: *const c_void,
     proto: *const c_void,
@@ -1881,6 +1923,7 @@ pub fn register_protocol_conformance(
         .unwrap()
         .witnesses
         .insert((type_meta as usize, proto as usize), witness_table as usize);
+    WITNESS_EPOCH.fetch_add(1, Ordering::Release);
 }
 
 pub fn register_opaque_type(descriptor: *const c_void, index: usize, underlying_meta: *const c_void) {
@@ -1896,12 +1939,19 @@ pub extern "C" fn swift_conformsToProtocol(
     proto: *const c_void,
 ) -> *const c_void {
     let key = (type_meta as usize, proto as usize);
+    let epoch = WITNESS_EPOCH.load(Ordering::Acquire);
+    if !trace_types() {
+        if let Some(wt) = witness_tl_get(key.0, key.1, epoch) {
+            return wt as *const c_void;
+        }
+    }
     let sections: Vec<(usize, usize)> = {
         let reg = meta_reg().lock().unwrap();
         if let Some(&wt) = reg.witnesses.get(&key) {
             if trace_types() && wt == 0 {
                 eprintln!("[types] cached non-conformance {key:x?}");
             }
+            witness_tl_put(key.0, key.1, epoch, wt);
             return wt as *const c_void;
         }
         reg.registered_conformances.clone()
@@ -4944,6 +4994,7 @@ pub extern "C" fn swift_registerProtocolConformances(begin: *const c_void, end: 
             .unwrap()
             .registered_conformances
             .push((begin as usize, end as usize));
+        WITNESS_EPOCH.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -5404,6 +5455,7 @@ mod pointer_xi_tests {
             (*p).rw_req_rel = (((&raw const (*p).req_slot as isize) - (&raw const (*p).rw_req_rel as isize)) as i32) | 1;
             let _ = dummy_method;
             meta_reg().lock().unwrap().registered_conformances.push((sec_ptr as usize, (sec_ptr as usize) + 4));
+            WITNESS_EPOCH.fetch_add(1, Ordering::Release);
             let ns_str_cls = obuntu_abi_objc::runtime::objc_getClass(c"NSString".as_ptr()) as *const c_void;
             let ns_str_meta = swift_getObjCClassMetadata(ns_str_cls);
             let wt = swift_conformsToProtocol(ns_str_meta, proto as *const c_void);

@@ -49,8 +49,8 @@ pub fn translate_arm64_text(
     stub_targets: &HashMap<u64, u32>,
 ) -> AotCodeOutput {
     let insn_count = text_bytes.len() / 4;
+    let text_end_va = text_va.wrapping_add((insn_count as u64) * 4);
     let mut asm = X64Emitter::with_capacity(insn_count.saturating_mul(16).max(256));
-    let mut va_to_off = HashMap::<u64, usize>::with_capacity(insn_count);
     let mut pc_map = Vec::<(u64, u32)>::with_capacity(insn_count);
     let mut pending = Vec::<PendingBranch>::with_capacity(insn_count / 6);
     let mut stats = AotTranslationStats {
@@ -68,7 +68,6 @@ pub fn translate_arm64_text(
         ]);
         let guest_va = text_va + (off as u64);
         let native_off = asm.pos();
-        va_to_off.insert(guest_va, native_off);
         pc_map.push((guest_va, native_off as u32));
 
         let insn = decode(word);
@@ -104,9 +103,19 @@ pub fn translate_arm64_text(
     asm.patch_rel32(zero_ret, ret_pos);
     asm.ret();
 
-    // Patch all static branches & calls.
+    // Patch all static branches & calls (O(1) direct index into pc_map — no HashMap).
     for pb in pending {
-        if let Some(&target_off) = va_to_off.get(&pb.target_va) {
+        let target_off = if pb.target_va >= text_va && pb.target_va < text_end_va {
+            let diff = pb.target_va - text_va;
+            if (diff & 3) == 0 {
+                pc_map.get((diff >> 2) as usize).map(|&(_, off)| off as usize)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(target_off) = target_off {
             asm.patch_rel32(pb.patch_off, target_off);
             stats.direct_branches_patched += 1;
         } else {

@@ -545,6 +545,94 @@ impl CGContext {
         }
     }
 
+    #[inline]
+    fn clip_bounds(&self, mut x0: i32, mut y0: i32, mut x1: i32, mut y1: i32) -> (i32, i32, i32, i32) {
+        x0 = x0.max(0);
+        y0 = y0.max(0);
+        x1 = x1.min(self.width as i32);
+        y1 = y1.min(self.height as i32);
+        if let Some(c) = self.gstate.clip_rect {
+            x0 = x0.max(c.origin.x.ceil() as i32);
+            y0 = y0.max(c.origin.y.ceil() as i32);
+            x1 = x1.min((c.origin.x + c.size.width).ceil() as i32);
+            y1 = y1.min((c.origin.y + c.size.height).ceil() as i32);
+        }
+        (x0, y0, x1, y1)
+    }
+
+    /// Vectorizable fast horizontal/rectangular fill for RGBA contexts without clip masks or
+    /// non-normal blend modes. Matches `blend_pixel` output while hoisting clip, format, and
+    /// color calculations out of the inner pixel loop.
+    fn fill_box_fast(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, color: [f32; 4]) {
+        let (x0, y0, x1, y1) = self.clip_bounds(x0, y0, x1, y1);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        if self.gstate.clip_mask.is_some() || self.gstate.blend_mode != 0 || self.format != PixelFormat::RGBA {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    self.blend_pixel(x, y, color, 1.0);
+                }
+            }
+            return;
+        }
+        let sa = (color[3] * self.gstate.alpha).clamp(0.0, 1.0);
+        if sa <= 0.0 {
+            return;
+        }
+        let bpr = self.bytes_per_row;
+        let (ux0, ux1) = (x0 as usize * 4, x1 as usize * 4);
+        if sa >= 0.999 {
+            let px = [
+                (color[0].clamp(0.0, 1.0) * 255.0) as u8,
+                (color[1].clamp(0.0, 1.0) * 255.0) as u8,
+                (color[2].clamp(0.0, 1.0) * 255.0) as u8,
+                255u8,
+            ];
+            let buf = self.pixels_mut();
+            for y in y0 as usize..y1 as usize {
+                let row = &mut buf[y * bpr + ux0..y * bpr + ux1];
+                for chunk in row.chunks_exact_mut(4) {
+                    chunk.copy_from_slice(&px);
+                }
+            }
+            return;
+        }
+        let inv = 1.0 - sa;
+        let sr = color[0].clamp(0.0, 1.0);
+        let sg = color[1].clamp(0.0, 1.0);
+        let sb = color[2].clamp(0.0, 1.0);
+        let sra = sr * sa;
+        let sga = sg * sa;
+        let sba = sb * sa;
+        let sra255 = sra * 255.0;
+        let sga255 = sga * 255.0;
+        let sba255 = sba * 255.0;
+        let buf = self.pixels_mut();
+        for y in y0 as usize..y1 as usize {
+            let row = &mut buf[y * bpr + ux0..y * bpr + ux1];
+            for p in row.chunks_exact_mut(4) {
+                if p[3] == 255 {
+                    p[0] = (sra255 + p[0] as f32 * inv).clamp(0.0, 255.0) as u8;
+                    p[1] = (sga255 + p[1] as f32 * inv).clamp(0.0, 255.0) as u8;
+                    p[2] = (sba255 + p[2] as f32 * inv).clamp(0.0, 255.0) as u8;
+                } else {
+                    let da = p[3] as f32 * (1.0 / 255.0);
+                    let da_inv = da * inv;
+                    let oa = (sa + da_inv).clamp(0.0, 1.0);
+                    if oa > 0.0 {
+                        let scale = 255.0 / oa;
+                        let dscale = da_inv * (1.0 / 255.0);
+                        p[0] = ((sra + p[0] as f32 * dscale) * scale).clamp(0.0, 255.0) as u8;
+                        p[1] = ((sga + p[1] as f32 * dscale) * scale).clamp(0.0, 255.0) as u8;
+                        p[2] = ((sba + p[2] as f32 * dscale) * scale).clamp(0.0, 255.0) as u8;
+                    }
+                    p[3] = (oa * 255.0) as u8;
+                }
+            }
+        }
+    }
+
     pub fn fill_rect(&mut self, rect: CGRect) {
         let m = self.device_matrix();
         let upright = m.b.abs() < 1e-9 && m.c.abs() < 1e-9 || m.a.abs() < 1e-9 && m.d.abs() < 1e-9;
@@ -559,11 +647,7 @@ impl CGContext {
         }
         let (x0, y0, x1, y1) = self.transform_rect_bounds(rect);
         let color = self.gstate.fill_color;
-        for y in y0..y1 {
-            for x in x0..x1 {
-                self.blend_pixel(x, y, color, 1.0);
-            }
-        }
+        self.fill_box_fast(x0, y0, x1, y1, color);
     }
 
     pub fn fill_rounded_rect(&mut self, rect: CGRect, radius: f64) {
@@ -577,21 +661,70 @@ impl CGContext {
         let (lx, rx) = (x0.min(x1), x0.max(x1));
         let (ty, by) = (y0.min(y1), y0.max(y1));
         let color = self.gstate.fill_color;
-        let ix0 = (lx.floor() as i32).max(0);
-        let iy0 = (ty.floor() as i32).max(0);
-        let ix1 = (rx.ceil() as i32).min(self.width as i32);
-        let iy1 = (by.ceil() as i32).min(self.height as i32);
-        for y in iy0..iy1 {
+        let (ix0, iy0, ix1, iy1) = self.clip_bounds(
+            lx.floor() as i32,
+            ty.floor() as i32,
+            rx.ceil() as i32,
+            by.ceil() as i32,
+        );
+        if ix0 >= ix1 || iy0 >= iy1 {
+            return;
+        }
+        // Fast interior spans (no sqrt needed when inside the corner-free middle band).
+        let mid_y0 = ((ty + r).ceil() as i32).clamp(iy0, iy1);
+        let mid_y1 = ((by - r).floor() as i32).clamp(mid_y0, iy1);
+        let mid_x0 = ((lx + r).ceil() as i32).clamp(ix0, ix1);
+        let mid_x1 = ((rx - r).floor() as i32).clamp(mid_x0, ix1);
+
+        // Middle band: full horizontal span is strictly inside if pixel centers fall inside [lx, rx].
+        let full_x0 = (lx.ceil() as i32).clamp(ix0, ix1);
+        let full_x1 = (rx.floor() as i32).clamp(full_x0, ix1);
+        let full_y0 = (ty.ceil() as i32).clamp(iy0, iy1);
+        let full_y1 = (by.floor() as i32).clamp(full_y0, iy1);
+        if mid_y0 < mid_y1 && full_x0 < full_x1 {
+            self.fill_box_fast(full_x0, mid_y0, full_x1, mid_y1, color);
+        }
+        // Top and bottom flat interior bands between the rounded corners.
+        if full_y0 < mid_y0 && mid_x0 < mid_x1 {
+            self.fill_box_fast(mid_x0, full_y0, mid_x1, mid_y0, color);
+        }
+        if mid_y1 < full_y1 && mid_x0 < mid_x1 {
+            self.fill_box_fast(mid_x0, mid_y1, mid_x1, full_y1, color);
+        }
+
+        // Only run per-pixel SDF evaluation on the thin edge strips and 4 rounded corners.
+        let eval_row = |ctx: &mut Self, y: i32, xs: std::ops::Range<i32>| {
             let py = y as f64 + 0.5;
-            for x in ix0..ix1 {
+            let dy = (ty + r - py).max(0.0).max(py - (by - r));
+            let dy2 = dy * dy;
+            for x in xs {
                 let px = x as f64 + 0.5;
                 let dx = (lx + r - px).max(0.0).max(px - (rx - r));
-                let dy = (ty + r - py).max(0.0).max(py - (by - r));
-                let dist = (dx * dx + dy * dy).sqrt() - r;
+                let dist = (dx * dx + dy2).sqrt() - r;
                 if dist <= 0.5 {
                     let cov = (0.5 - dist).clamp(0.0, 1.0) as f32;
-                    self.blend_pixel(x, y, color, cov);
+                    ctx.blend_pixel(x, y, color, cov);
                 }
+            }
+        };
+        for y in iy0..mid_y0 {
+            if y < full_y0 {
+                eval_row(self, y, ix0..ix1);
+            } else {
+                eval_row(self, y, ix0..mid_x0);
+                eval_row(self, y, mid_x1..ix1);
+            }
+        }
+        for y in mid_y0..mid_y1 {
+            eval_row(self, y, ix0..full_x0);
+            eval_row(self, y, full_x1..ix1);
+        }
+        for y in mid_y1..iy1 {
+            if y >= full_y1 {
+                eval_row(self, y, ix0..ix1);
+            } else {
+                eval_row(self, y, ix0..mid_x0);
+                eval_row(self, y, mid_x1..ix1);
             }
         }
     }
@@ -931,5 +1064,59 @@ mod drawing_tests {
         let middle = CGPoint { x: 15.0, y: 15.0 };
         c.draw_radial_stops((middle, 0.0), (middle, 15.0), &stops, 0);
         assert!(at(&c, 15, 15)[0] > 200 && at(&c, 22, 15)[1] > 200 && at(&c, 0, 0)[3] == 0);
+    }
+
+    #[test]
+    fn fast_fill_rect_and_rounded_rect_match_per_pixel_blending() {
+        let mut fast = CGContext::new(64, 64);
+        let mut ref_ctx = CGContext::new(64, 64);
+
+        // 1. Translucent over transparent, then translucent over opaque, with clip rect.
+        let r1 = CGRect::new(4.0, 6.0, 50.0, 40.0);
+        let c1 = [0.2, 0.5, 0.8, 0.5];
+        fast.set_rgb_fill_color(c1[0], c1[1], c1[2], c1[3]);
+        fast.fill_rect(r1);
+        for y in 6..46 {
+            for x in 4..54 {
+                ref_ctx.blend_pixel(x, y, c1, 1.0);
+            }
+        }
+        for (a, b) in fast.pixels().iter().zip(ref_ctx.pixels().iter()) {
+            assert!((*a as i32 - *b as i32).abs() <= 1, "translucent mismatch: {a} vs {b}");
+        }
+
+        let r2 = CGRect::new(10.0, 10.0, 30.0, 30.0);
+        let c2 = [0.9, 0.3, 0.1, 1.0];
+        fast.set_rgb_fill_color(c2[0], c2[1], c2[2], c2[3]);
+        fast.fill_rect(r2);
+        for y in 10..40 {
+            for x in 10..40 {
+                ref_ctx.blend_pixel(x, y, c2, 1.0);
+            }
+        }
+        assert_eq!(fast.pixels(), ref_ctx.pixels());
+
+        let clip = CGRect::new(15.0, 15.0, 20.0, 20.0);
+        let c3 = [0.1, 0.8, 0.4, 0.4];
+        fast.clip_to_rect(clip);
+        ref_ctx.clip_to_rect(clip);
+        fast.set_rgb_fill_color(c3[0], c3[1], c3[2], c3[3]);
+        fast.fill_rect(CGRect::new(0.0, 0.0, 64.0, 64.0));
+        for y in 0..64 {
+            for x in 0..64 {
+                ref_ctx.blend_pixel(x, y, c3, 1.0);
+            }
+        }
+        for (a, b) in fast.pixels().iter().zip(ref_ctx.pixels().iter()) {
+            assert!((*a as i32 - *b as i32).abs() <= 1, "clipped overlay mismatch: {a} vs {b}");
+        }
+
+        // 2. Rounded rect: corner pixel transparent, center opaque, anti-aliased corner edge.
+        let mut rr = CGContext::new(60, 40);
+        rr.set_rgb_fill_color(0.25, 0.5, 0.75, 1.0);
+        rr.fill_rounded_rect(CGRect::new(5.0, 5.0, 50.0, 30.0), 10.0);
+        assert_eq!(at(&rr, 5, 5)[3], 0, "outer corner of rounded rect must be transparent");
+        assert_eq!(at(&rr, 30, 20), [63, 127, 191, 255], "interior of rounded rect must be exact");
+        assert_eq!(at(&rr, 30, 6)[3], 255, "top interior band must be filled");
     }
 }

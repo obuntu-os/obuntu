@@ -1174,7 +1174,34 @@ fn is_instance_for_custom_rr(obj: *const c_void) -> bool {
 }
 
 #[inline]
-fn custom_release_imp(obj: *const c_void) -> Option<*const c_void> {
+fn cached_custom_rr_imp(
+    obj: *const c_void,
+    sel: *const c_char,
+    default_imp: *const c_void,
+    runtime_imp: *const c_void,
+) -> Option<*const c_void> {
+    let addr = obj as usize;
+    if addr < 0x1000 || (addr & 7) != 0 || (addr >> 63) != 0 {
+        return None;
+    }
+    // Fast path: check thread-local method cache directly using the object's isa word.
+    // Only non-metaclass instances are stored in the cache for `retain`/`release`, so a
+    // hit is guaranteed to be a live instance and avoids `RwLock` superclass walks.
+    let isa = unsafe { *(addr as *const usize) };
+    if let Some(imp) = crate::cache::recall(isa, sel as usize) {
+        return (imp != default_imp && imp != runtime_imp).then_some(imp);
+    }
+    custom_rr_imp_slow(obj, isa, sel, default_imp, runtime_imp)
+}
+
+#[cold]
+fn custom_rr_imp_slow(
+    obj: *const c_void,
+    isa: usize,
+    sel: *const c_char,
+    default_imp: *const c_void,
+    runtime_imp: *const c_void,
+) -> Option<*const c_void> {
     if !is_instance_for_custom_rr(obj) {
         return None;
     }
@@ -1182,15 +1209,39 @@ fn custom_release_imp(obj: *const c_void) -> Option<*const c_void> {
     if cls.is_null() {
         return None;
     }
-    let imp = class_getMethodImplementation(cls, release_sel_ptr());
+    let now = crate::cache::age();
+    let imp = class_getMethodImplementation(cls, sel);
     if !imp.is_null()
-        && imp != nsobject_release as *const c_void
-        && imp != objc_release as *const c_void
+        && unsafe { !(*cls).is_meta }
+        && (isa == cls as usize || crate::macho_init::canonical_objc_class(isa) == Some(cls as usize))
     {
+        crate::cache::remember(isa, sel as usize, now, imp);
+    }
+    if !imp.is_null() && imp != default_imp && imp != runtime_imp {
         Some(imp)
     } else {
         None
     }
+}
+
+#[inline]
+fn custom_retain_imp(obj: *const c_void) -> Option<*const c_void> {
+    cached_custom_rr_imp(
+        obj,
+        retain_sel_ptr(),
+        nsobject_retain as *const c_void,
+        objc_retain as *const c_void,
+    )
+}
+
+#[inline]
+fn custom_release_imp(obj: *const c_void) -> Option<*const c_void> {
+    cached_custom_rr_imp(
+        obj,
+        release_sel_ptr(),
+        nsobject_release as *const c_void,
+        objc_release as *const c_void,
+    )
 }
 
 pub(crate) extern "C" fn nsobject_retain(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
@@ -1220,18 +1271,8 @@ pub extern "C" fn objc_retain(obj: *mut c_void) -> *mut c_void {
     if let Some(k) = obuntu_abi_darwin::counted::kind_of(obj) {
         return (k.retain)(obj);
     }
-    if is_instance_for_custom_rr(obj) {
-        let cls = crate::runtime::object_getClass(obj);
-        if !cls.is_null() {
-            let sel = retain_sel_ptr();
-            let imp = class_getMethodImplementation(cls, sel);
-            if !imp.is_null()
-                && imp != nsobject_retain as *const c_void
-                && imp != objc_retain as *const c_void
-            {
-                return dispatch_imp(imp, obj, sel, 0, 0, 0, 0);
-            }
-        }
+    if let Some(imp) = custom_retain_imp(obj) {
+        return dispatch_imp(imp, obj, retain_sel_ptr(), 0, 0, 0, 0);
     }
     side_table_retain(obj);
     obj
@@ -1253,18 +1294,8 @@ pub fn objc_try_retain(obj: *mut c_void) -> *mut c_void {
     if let Some(k) = obuntu_abi_darwin::counted::kind_of(obj) {
         return (k.retain)(obj);
     }
-    if is_instance_for_custom_rr(obj) {
-        let cls = crate::runtime::object_getClass(obj);
-        if !cls.is_null() {
-            let sel = retain_sel_ptr();
-            let imp = class_getMethodImplementation(cls, sel);
-            if !imp.is_null()
-                && imp != nsobject_retain as *const c_void
-                && imp != objc_retain as *const c_void
-            {
-                return dispatch_imp(imp, obj, sel, 0, 0, 0, 0);
-            }
-        }
+    if let Some(imp) = custom_retain_imp(obj) {
+        return dispatch_imp(imp, obj, retain_sel_ptr(), 0, 0, 0, 0);
     }
     match crate::runtime::side_table_try_retain(obj) {
         Some(true) | None => obj,
@@ -1368,14 +1399,31 @@ pub extern "C" fn objc_autoreleasePoolPush() -> *mut c_void {
 
 pub extern "C" fn objc_autoreleasePoolPop(token: *mut c_void) {
     let mark = (token as usize).saturating_sub(1);
-    let to_release: Vec<usize> = AUTORELEASE_STACK
-        .try_with(|s| {
-            let mut v = s.borrow_mut();
-            if mark <= v.len() { v.drain(mark..).collect() } else { Vec::new() }
-        })
-        .unwrap_or_default();
-    for ptr in to_release.into_iter().rev() {
-        objc_release(ptr as *mut c_void);
+    let mut small = [0usize; 16];
+    let mut small_len = 0usize;
+    let mut overflow: Option<Vec<usize>> = None;
+    let _ = AUTORELEASE_STACK.try_with(|s| {
+        let mut v = s.borrow_mut();
+        if mark >= v.len() {
+            return;
+        }
+        let n = v.len() - mark;
+        if n <= small.len() {
+            small[..n].copy_from_slice(&v[mark..]);
+            v.truncate(mark);
+            small_len = n;
+        } else {
+            overflow = Some(v.drain(mark..).collect());
+        }
+    });
+    if let Some(to_release) = overflow {
+        for ptr in to_release.into_iter().rev() {
+            objc_release(ptr as *mut c_void);
+        }
+    } else {
+        for &ptr in small[..small_len].iter().rev() {
+            objc_release(ptr as *mut c_void);
+        }
     }
 }
 
