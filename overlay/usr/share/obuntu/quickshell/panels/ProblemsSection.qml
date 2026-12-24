@@ -255,6 +255,10 @@ ColumnLayout {
                     }
                 }
 
+                ObButton { kind: "secondary"; icon: "󰁨"; text: "Let AI fix it"
+                           description: "Shows what the AI would get, then each step it wants to take. Nothing changes until you approve it."
+                           onClicked: pr.qp.askAi("task", "", item.modelData.title, "", item.modelData.component || item.modelData.subject || "", "") }
+
                 // ---- what Doctor found: known fixes first
                 Text { visible: !!pr.diag && (pr.diag.fixes || []).length === 0; Layout.fillWidth: true; text: "No known fix matches this one. You can ask the AI, or report it."
                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; wrapMode: Text.WordWrap }

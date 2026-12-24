@@ -3,7 +3,7 @@ package dev.obuntu.companion.model
 import org.json.JSONArray
 import org.json.JSONObject
 
-private fun <T> JSONArray?.mapObjects(f: (JSONObject) -> T): List<T> =
+internal fun <T> JSONArray?.mapObjects(f: (JSONObject) -> T): List<T> =
     if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }.map(f)
 
 private fun JSONArray?.strings(): List<String> =
@@ -54,9 +54,9 @@ data class AskPreview(val id: String, val title: String, val text: String, val r
 }
 
 /** state: thinking, done, failed. */
-data class AskAnswer(val id: String, val title: String, val state: String, val text: String) {
+data class AskAnswer(val id: String, val title: String, val state: String, val text: String, val canFix: Boolean = false) {
     companion object {
         fun listFrom(a: JSONArray?): List<AskAnswer> =
-            a.mapObjects { AskAnswer(it.optString("id"), it.optString("title"), it.optString("state"), it.optString("text")) }
+            a.mapObjects { AskAnswer(it.optString("id"), it.optString("title"), it.optString("state"), it.optString("text"), it.optBoolean("can_fix")) }
     }
 }

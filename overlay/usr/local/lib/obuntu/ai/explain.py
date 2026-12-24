@@ -253,6 +253,36 @@ def journal_lines(units: list[str], component: str, runner: Callable[[list[str]]
     return "\n".join(out)
 
 
+_BARE_UNIT_RX = re.compile(r"(?<![\w/.-])([A-Za-z0-9@_][A-Za-z0-9@_.:-]{1,78})\s+(?:service\s+)?(?:failed|stopped|crashed|exited)\b", re.I)
+_BARE_UNIT_SKIP = {"app", "service", "it", "this", "that", "one", "process", "task", "sync", "check", "update",
+                   "backup", "capture", "download", "system", "network", "connection", "job"}
+
+
+def _unit_candidates(text: str) -> list[str]:
+    units = list(dict.fromkeys(re.findall(r"(?<![\w/])[A-Za-z0-9@_][A-Za-z0-9@_.:-]{1,78}\.service\b", text)))
+    for m in _BARE_UNIT_RX.finditer(text):
+        name = m.group(1).strip(".:-")
+        if not name or "." in name or name.lower() in _BARE_UNIT_SKIP:
+            continue
+        cand = name + ".service"
+        if cand not in units:
+            units.append(cand)
+    return units
+
+
+def unit_log(title: str, body: str, component: str, runner: Callable[[list[str]], str] = _run) -> str:
+    """What the services named in the problem last said, system-wide or in your own session, however long ago that was."""
+    out: list[str] = []
+    for u in _unit_candidates("\n".join((component or "", title or "", body or "")))[:3]:
+        for scope in ([], ["--user"]):
+            got = [ln for ln in runner(["journalctl", *scope, "-u", u, "-n", str(CAP_JOURNAL_LINES), "--no-pager", "-o", "short"]).splitlines()
+                   if ln.strip() and not ln.startswith("-- ")]
+            if got:
+                out += got
+                break
+    return "\n".join(out)
+
+
 def find_check(check_id: str, diag_file: pathlib.Path = DIAG_FILE) -> dict[str, Any] | None:
     try:
         data = json.loads(pathlib.Path(diag_file).read_text())
@@ -333,7 +363,9 @@ def build_pack(kind: str, ident: str = "", *, title: str = "", body: str = "", c
     add("Where it came from", ("App: " + component) if foreign else component, chars=CAP_COMPONENT)
     add("Recent output", log, CAP_OUTPUT_LINES, CAP_OUTPUT_CHARS)
     add("Check result", check_text, chars=CAP_CHECK)
-    jr = journal_lines(units, component, runner, app=foreign)
+    ul = unit_log(title, body, component, runner) if kind != "check" else ""
+    add("Log of the service", ul, CAP_JOURNAL_LINES, CAP_JOURNAL_CHARS)
+    jr = "" if ul else journal_lines(units, component, runner, app=foreign)
     add(f"System log (last {JOURNAL_MINUTES} min)", jr, CAP_JOURNAL_LINES, CAP_JOURNAL_CHARS)
     # Total cap: trim the biggest sections (the end of a log is kept) until it fits
     while sum(len(s["text"]) for s in sections) > CAP_TOTAL:
@@ -443,7 +475,22 @@ def preview(pack: dict[str, Any], cfg: dict[str, Any] | None = None) -> dict[str
 SYSTEM_PROMPT = ("You are Obuntu's helper on Ubuntu 26.04 LTS + Hyprland. The user pressed 'Ask AI' on a problem. "
                  "Explain in plain words what went wrong, then give the safest fix as short numbered steps. "
                  "Prefer Obuntu's menu/panel actions; give a shell command only if needed, and never a destructive one. "
-                 "Names and addresses in the context are hidden on purpose.")
+                 "Names and addresses in the context are hidden on purpose. At most 120 words.")
+
+
+# Small local models think out loud when they may write freely: a form to fill in keeps the answer short and to the point
+FORM = {"type": "object", "additionalProperties": False, "required": ["what_went_wrong", "steps"], "properties": {
+    "what_went_wrong": {"type": "string", "maxLength": 320}, "steps": {"type": "array", "maxItems": 5, "items": {"type": "string", "maxLength": 200}}}}
+
+
+def from_form(ans: str) -> str:
+    """The filled-in form as Markdown; anything else as it is."""
+    try:
+        d = json.loads(ans[ans.index("{"):ans.rindex("}") + 1])
+        what, steps = str(d["what_went_wrong"]).strip(), [re.sub(r"^\s*(?:\d+[.)]|[-*])\s+", "", str(x)).strip() for x in d["steps"]]
+    except (ValueError, KeyError, TypeError):
+        return ans
+    return "\n\n".join(x for x in (what, "\n".join("%d. %s" % (i, x) for i, x in enumerate((x for x in steps if x), 1))) if x)
 
 
 def send(text: str, cfg: dict[str, Any] | None = None, infer: Callable[..., tuple[str, str]] | None = None) -> dict[str, Any]:
@@ -455,6 +502,12 @@ def send(text: str, cfg: dict[str, Any] | None = None, infer: Callable[..., tupl
     if not r["ok"]:
         return {"ok": False, "error": r["note"], "route": r}
     clean = redact(text)[:CAP_TOTAL + 400]
-    fn = infer or (lambda p, s, **kw: ap.chat_complete([{"role": "user", "content": p}], system_prompt=s, cfg=cfg, task="explain", **kw))
+    fn = infer or (lambda p, s, **kw: ap.chat_complete([{"role": "user", "content": p}], system_prompt=s, cfg=cfg, task="explain", timeout=300, max_tokens=500 if r["local"] else None,
+                                                                    **({"think": False, "json_schema": FORM} if r["local"] else {}), **kw))
     ans, backend = fn(clean, SYSTEM_PROMPT, role="default", provider=r["provider"], model=r["model"])
+    if not (ans or "").strip() or ans.startswith("[AI unavailable"):          # its long help text is no answer
+        slow = "timed out" in (ans or "")
+        return {"ok": False, "route": r, "error": "The AI took too long: this computer is very busy. Try again in a while." if slow
+                else "The AI did not answer. Look in the AI Hub whether it is ready."}
+    ans = from_form(ans) if r["local"] else ans
     return {"ok": True, "backend": backend, "response": ans, "route": r, "sent_chars": len(clean)}

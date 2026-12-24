@@ -1708,6 +1708,13 @@
       "status": "experimental"
     },
     {
+      "id": "ai-fix",
+      "name": "Let AI fix it",
+      "description": "After Ask AI explains a problem, on the PC or in the phone app, AI can propose a fix. It picks only from a fixed list of safe steps, shows each one before anything changes, and the computer itself checks whether the problem is gone; what did not help is put back. When a program's own code is at fault, AI can write a change for that project and open a draft pull request, after you have read exactly what would be public. Tested with a real local model on a throwaway failing service (found, fixed, undone) and with stand-ins for GitHub; no real pull request has been opened with it yet.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
       "id": "phone-post-quantum",
       "name": "Quantum-safe phone passwords",
       "description": "Every password typed on a paired phone (the pairing password, Obuntu password cards, and root / polkit / sudo prompts answered on the phone) is sealed with a post-quantum hybrid: ML-KEM-768 (FIPS 203) plus P-256, so traffic recorded today cannot be opened later by a quantum computer as long as either half holds. The computer's ML-KEM key comes from OpenSSL 3.5, is signed by its identity key and pinned by the phone (a later reply without it is refused as a downgrade). Android uses Bouncy Castle; iPhones use CryptoKit on iOS 26 and later, and older iPhones and the web page keep P-256 + AES-GCM. \"Quantum-safe phones only\" in the Phone companion panel (obuntu-phone quantum-safe on), or organisation policy phone_require_post_quantum, refuses anything else with an \"update the app\" message. The phone link's TLS also negotiates X25519MLKEM768 with phones that offer it. Tested with the stand-in phone and shared test vectors (OpenSSL, Bouncy Castle and CryptoKit in CI); not yet with a real phone.",

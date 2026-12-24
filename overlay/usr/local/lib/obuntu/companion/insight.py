@@ -9,6 +9,7 @@ the normal password card. Ask AI is `ai/explain.py`: the phone first gets the ex
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import threading
 import time
@@ -48,14 +49,28 @@ def send_question(pack: dict[str, Any], text: str) -> dict[str, Any]:
     """`obuntu-ai explain --send`, exactly what the desktop card runs on Send: the AI policy decides again there."""
     ex = _explain()
     ex.save_pack(pack)
-    _rc, out = in_own_unit(["obuntu-ai", "explain", "--send", pack["id"], "--stdin", "--json"], text, timeout=300)
+    _rc, out = in_own_unit(["obuntu-ai", "explain", "--send", pack["id"], "--stdin", "--json"], text, timeout=400)
     try:
         r = json.loads(out.strip().splitlines()[-1])
         return r if isinstance(r, dict) else {"ok": False}
     except (ValueError, IndexError):
         return {"ok": False}
     finally:
-        ex.discard_pack(pack["id"])
+        if '"fix": "' not in out:                # kept for "Let AI fix it" only when there is an answer to go on from
+            ex.discard_pack(pack["id"])
+
+
+FIX_OPS = {"start": 1, "show": 1, "approve": 2, "answer": 2, "retry": 1, "undo": 1, "upstream": 1, "post": 2}
+
+
+def fix_cli(args: list[str]) -> dict[str, Any]:
+    """`obuntu-ai fix ...`, exactly what the desktop card runs."""
+    _rc, out = in_own_unit(["obuntu-ai", "fix", *args], timeout=600)
+    try:
+        r = json.loads(out.strip().splitlines()[-1])
+        return r if isinstance(r, dict) else {"error": "The computer did not answer."}
+    except (ValueError, IndexError):
+        return {"error": "The computer did not answer."}
 
 
 def _texts(v: Any, n: int, cap: int, red: Callable[[str], str]) -> list[str]:
@@ -86,10 +101,11 @@ class Insight:
                  redactor: Callable[[str], str] = core.redact_text, wake: Callable[[], None] = lambda: None,
                  spawn: Callable[[list[str]], int] | None = None,
                  ask: Callable[[dict[str, Any], str], dict[str, Any]] = send_question, mono: Callable[[], float] = time.monotonic,
-                 thread: Callable[[Callable[[], None]], None] | None = None) -> None:
+                 thread: Callable[[Callable[[], None]], None] | None = None, fix: Callable[[list[str]], dict[str, Any]] | None = None) -> None:
         self._collect, self._explain_mod, self._notes, self._red, self._wake, self._mono = collect, explain, notes, redactor, wake, mono
         self._spawn = spawn or (lambda argv: in_own_unit(argv)[0])
         self._ask = ask
+        self._fix_cli = fix or fix_cli
         self._thread = thread or (lambda fn: threading.Thread(target=fn, daemon=True).start())
         self._lock = threading.Lock()
         self._report_lock = threading.Lock()
@@ -173,19 +189,40 @@ class Insight:
         self._changed()
 
         def work() -> None:
+            r: dict[str, Any] = {}
             try:
                 r = self._ask(pack, text)
                 state, out = ("done", str(r.get("response") or "")) if r.get("ok") else ("failed", str(r.get("error") or ""))
             except Exception:
                 state, out = "failed", ""
             with self._lock:
+                a["fix"] = str(r.get("fix") or "") if state == "done" else ""
                 a.update(state=state if out.strip() else "failed", text=(out.strip() or "The AI did not answer. Try again.")[:ANSWER_CAP])
             self._changed()
         self._thread(work)
         return 200, {"ok": True}
 
+    # ---- let AI fix it (ai/fixer.py): the phone sees the same steps and approves the same hash as the desktop card
+    def ai_fix(self, req: dict[str, Any], owner: str) -> tuple[int, dict[str, Any]]:
+        op, arg = str(req.get("op", "")), [str(req.get("id", ""))]
+        if op not in FIX_OPS or not re.fullmatch(r"[0-9a-f]{12}", arg[0]):
+            return 400, {"error": "bad request"}
+        if op == "start":
+            with self._lock:
+                a = self._asks.get(arg[0])
+                if not a or a["owner"] != owner or not a.get("fix"):
+                    return 404, {"error": "That question has expired. Ask again."}
+                a["fix"], arg = "", [a["fix"]]
+        if FIX_OPS[op] == 2:
+            v = str(req.get("hash" if op in ("approve", "post") else "answer", ""))
+            if not re.fullmatch(r"[0-9a-f]{32}" if op in ("approve", "post") else r"gone|still", v):
+                return 400, {"error": "bad request"}
+            arg.append(v)
+        r = self._fix_cli([op, *arg])
+        return (409, {"error": str(r["error"])[:400]}) if r.get("error") and "stage" not in r else (200, {"fix": r})
+
     def answers(self, owner: str) -> list[dict[str, Any]]:
         """This phone's own questions, newest first."""
         with self._lock:
             mine = [a for a in self._asks.values() if a["owner"] == owner and a["state"] != "preview"]
-            return [{k: a[k] for k in ("id", "title", "state", "text")} for a in sorted(mine, key=lambda a: -a["at"])]
+            return [{**{k: a[k] for k in ("id", "title", "state", "text")}, "can_fix": bool(a.get("fix"))} for a in sorted(mine, key=lambda a: -a["at"])]

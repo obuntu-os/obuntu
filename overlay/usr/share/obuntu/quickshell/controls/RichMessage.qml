@@ -157,6 +157,8 @@ ColumnLayout {
             readonly property real naturalWidth: implicitWidth
             width: parent ? parent.width : 0
             text: itemData.html || ""
+            Accessible.role: Accessible.StaticText
+            Accessible.name: RT.words(itemData.html || "")
             textFormat: Text.RichText
             wrapMode: Text.Wrap
             color: root.textColor
@@ -196,6 +198,8 @@ ColumnLayout {
                 x: root.indentStep
                 width: parent.width - x
                 text: itemData.html || ""
+                Accessible.role: Accessible.StaticText
+                Accessible.name: RT.words(itemData.html || "")
                 textFormat: Text.RichText
                 wrapMode: Text.Wrap
                 color: root.textColor
@@ -253,6 +257,8 @@ ColumnLayout {
                 anchors.leftMargin: Theme.space3 + 2
                 anchors.rightMargin: Theme.space3
                 text: itemData.html || ""
+                Accessible.role: Accessible.StaticText
+                Accessible.name: RT.words(itemData.html || "")
                 textFormat: Text.RichText
                 wrapMode: Text.Wrap
                 color: Theme.c.muted
@@ -309,6 +315,8 @@ ColumnLayout {
                                 wrapMode: Text.Wrap
                                 textFormat: Text.RichText
                                 text: modelData
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: RT.words(modelData)
                                 color: Theme.c.fg
                                 linkColor: Theme.c.accent
                                 font.family: Theme.font
@@ -353,6 +361,8 @@ ColumnLayout {
                                     wrapMode: Text.Wrap
                                     textFormat: Text.RichText
                                     text: modelData
+                                    Accessible.role: Accessible.StaticText
+                                    Accessible.name: RT.words(modelData)
                                     color: root.textColor
                                     linkColor: Theme.c.accent
                                     font.family: Theme.font
@@ -480,6 +490,8 @@ ColumnLayout {
                         anchors.top: parent.top
                         anchors.margins: Theme.space3
                         text: itemData.safePreviewHtml || ""
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: RT.words(itemData.safePreviewHtml || "")
                         textFormat: Text.RichText
                         wrapMode: Text.Wrap
                         color: root.textColor
@@ -570,6 +582,8 @@ ColumnLayout {
                     Layout.fillWidth: true
                     Layout.margins: itemData.isComplex ? Theme.space3 : 0
                     text: itemData.safeHtml || ""
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: RT.words(itemData.safeHtml || "")
                     textFormat: Text.RichText
                     wrapMode: Text.Wrap
                     color: root.textColor

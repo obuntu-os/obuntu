@@ -2,6 +2,7 @@ package dev.obuntu.companion.net
 
 import dev.obuntu.companion.crypto.ObuntuCrypto
 import dev.obuntu.companion.crypto.ViewHandshake
+import dev.obuntu.companion.model.AiFix
 import dev.obuntu.companion.model.AskAnswer
 import dev.obuntu.companion.model.AskPreview
 import dev.obuntu.companion.model.CompanionCard
@@ -126,6 +127,13 @@ class CompanionApi(
     }
 
     suspend fun fetchAnswers(): List<AskAnswer> = AskAnswer.listFrom(signedCall("GET", "/api/ask", null).optJSONArray("answers"))
+
+    /** Let AI fix it, one operation at a time (PROTOCOL.md section 8). [extra]: the hash that was shown, or "gone" / "still". */
+    suspend fun aiFix(op: String, id: String, extra: String = ""): AiFix {
+        val body = JSONObject().put("op", op).put("id", id)
+        if (extra.isNotEmpty()) body.put(if (op == "answer") "answer" else "hash", extra)
+        return AiFix.fromJson(signedCall("POST", "/api/ask/fix", body).getJSONObject("fix"))
+    }
 
     suspend fun answerCard(
         card: CompanionCard,

@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import dev.obuntu.companion.model.AiFix
 import dev.obuntu.companion.model.AskAnswer
 import dev.obuntu.companion.model.AskPreview
 import kotlinx.coroutines.launch
@@ -47,6 +48,7 @@ fun AskSheet(
     answers: List<AskAnswer>,
     onPreview: suspend (String, Any) -> Result<AskPreview>,
     onSend: suspend (String) -> Result<Unit>,
+    onFix: suspend (String, String, String) -> Result<AiFix>,
     onClose: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -79,6 +81,7 @@ fun AskSheet(
                 answer != null -> {
                     SelectionContainer { MarkdownText(answer.text) }
                     Text("Written by AI. Check a step before you follow it.", style = MaterialTheme.typography.bodySmall, color = ObuntuMuted)
+                    if (answer.state == "done") AiFixPanel(answer.id, answer.canFix, onFix)
                 }
                 error != null -> Text(error!!, style = MaterialTheme.typography.bodyMedium, color = ObuntuWarn)
                 p == null -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)

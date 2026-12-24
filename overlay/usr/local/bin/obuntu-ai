@@ -1558,7 +1558,14 @@ def cmd_explain(args, cfg: dict):
             pack = ex.load_pack(args.send)
             text = args.text if args.text is not None else (sys.stdin.read() if args.stdin else ex.render(pack))
             res = ex.send(text, cfg)
-            ex.discard_pack(args.send)
+            if res.get("ok"):                # kept (an hour at most) so "Let AI fix it" can go on from here: `obuntu-ai fix start ID`
+                if text != ex.render(pack):  # the person changed what is shared: only that may be used again
+                    pack["sections"] = [{"name": "Problem", "text": ex.redact(text)[:ex.CAP_TOTAL]}]
+                pack.update(answer=res["response"], provider=res["route"]["provider"])
+                ex.save_pack(pack)
+                res["fix"] = pack["id"]
+            else:
+                ex.discard_pack(args.send)
             out(res) if args.json else print(res.get("response") or res.get("error") or "")
             return 0 if res.get("ok") else 1
         if args.cancel:
@@ -1590,7 +1597,76 @@ def cmd_explain(args, cfg: dict):
         return 1
 
 
+def _tell_fix(j: dict) -> None:
+    """The fix moved on while its card was closed: a notification that opens it again."""
+    said = {"plan": "Found a fix. Look at it before anything changes.", "advice": "AI can't fix this one itself. It has advice.", "ask": "The change is made. Is the problem gone?",
+            "fixed": "Fixed. You can still undo it.", "not_fixed": "That did not fix it. Everything it could undo is put back.", "failed": "It did not work out.",
+            "broken": "Something could not be put back."}.get(j["stage"])
+    cfg = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "quickshell/obuntu/shell.qml")
+    qs = ["qs", "-p", cfg if os.path.isfile(cfg) else "/usr/share/obuntu/quickshell/shell.qml", "ipc", "call", "askai"]
+    try:
+        if not said or '"open":true' in subprocess.run([*qs, "state"], capture_output=True, text=True, timeout=10).stdout:
+            return
+        r = subprocess.run(["notify-send", "-a", "Obuntu AI", "-A", "open=Look", j["title"], said], capture_output=True, text=True, timeout=900)
+        if r.stdout.strip() == "open":
+            subprocess.run([*qs, "fix", j["id"]], timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def cmd_fix(argv: list[str]) -> int:
+    """Let AI fix a problem it was asked about (lib/obuntu/ai/fixer.py, upstream.py). Every answer is JSON.
+
+  obuntu-ai fix start ID              ID from `explain --send --json` ("fix")
+  obuntu-ai fix show ID | list
+  obuntu-ai fix approve ID HASH       run exactly the steps that were shown
+  obuntu-ai fix answer ID gone|still  when the computer cannot tell by itself
+  obuntu-ai fix retry|undo ID
+  obuntu-ai fix upstream ID           write a change for the project whose code is at fault
+  obuntu-ai fix post ID HASH          open exactly the draft pull request that was shown"""
+    from ai import explain as ex, fixer as fx, upstream as up
+    f = fx.Fixer()
+    u = up.Upstream(f)
+    op, a = (argv or ["help"])[0], argv[1:]
+    try:
+        if op == "start" and len(a) == 1:
+            pack = ex.load_pack(a[0])
+            if not pack.get("provider"):
+                raise fx.FixError("Ask AI about it first.")
+            out = f.start({k: pack[k] for k in ("id", "kind", "ref", "title", "sections", "question")}, pack.get("answer", ""), pack["provider"])
+            ex.discard_pack(a[0])
+        elif op == "list":
+            out = [fx.public(j) for j in f.store.all()]
+        elif op == "show" and len(a) == 1:
+            out = u.look(a[0])
+        elif op == "approve" and len(a) == 2:
+            out = f.approve(*a)
+        elif op == "answer" and len(a) == 2 and a[1] in ("gone", "still"):
+            out = f.answer(a[0], a[1] == "gone")
+        elif op in ("retry", "undo") and len(a) == 1:
+            out = getattr(f, op)(a[0])
+        elif op == "upstream" and len(a) == 1:
+            out = u.begin(a[0])
+        elif op == "post" and len(a) == 2:
+            out = u.post(*a)
+        elif op == "work" and len(a) == 1:              # the slow part, in a unit of its own
+            out = fx.public(f.work(a[0]))
+            _tell_fix(out)
+        elif op == "upstream-work" and len(a) == 1:
+            out = fx.public(u.work(a[0]))
+        else:
+            print(cmd_fix.__doc__)
+            return 0 if op in ("help", "-h", "--help") else 2
+    except (ValueError, OSError) as e:
+        print(json.dumps({"error": str(e) if isinstance(e, fx.FixError) else "That question is no longer here. Ask again."}))
+        return 1
+    print(json.dumps(out))
+    return 0
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "fix":
+        sys.exit(cmd_fix(sys.argv[2:]))
     if len(sys.argv) > 1 and sys.argv[1] in ("threads", "tasks", "accounts"):
         # Obuntu AI threads (lib/obuntu/ai/tasks; contract in docs/AI-THREADS-API.md)
         from ai.tasks import cli as ai_tasks  # noqa: E402
@@ -1691,6 +1767,7 @@ def main():
     p_st.add_argument("--json", action="store_true")
     sub.add_parser("threads", help="Obuntu AI threads: several AI coding threads at once, routed and sandboxed (obuntu-ai threads --help)")
     sub.add_parser("accounts", help="AI accounts per provider (--json)")
+    sub.add_parser("fix", help="Let AI fix a problem it explained: shown first, can be undone, checked afterwards (obuntu-ai fix help)")
     p_ex = sub.add_parser("explain", help="Ask AI about a problem: shows exactly what will be shared first (nothing is sent before Send)")
     p_ex.add_argument("--from", dest="source", choices=("notification", "task", "check"))
     p_ex.add_argument("--id", default="", help="notification id, or the Security check id (e.g. CE-03)")
