@@ -200,13 +200,15 @@ pub fn find_neighbor(placements: &[(u64, Rect)], focused_id: u64, dir: Direction
     best.map(|(_, id)| id)
 }
 
-/// Manages 9 virtual workspaces, floating/fullscreen flags, and layout state.
+/// Manages 9 virtual workspaces, scratchpad, floating/fullscreen flags, and layout state.
 #[derive(Debug, Clone)]
 pub struct WorkspaceManager {
     pub active_workspace: u8,
     pub layout: LayoutMode,
     pub config: LayoutConfig,
     pub workspaces: BTreeMap<u8, Vec<u64>>,
+    pub scratchpad: Vec<u64>,
+    pub scratchpad_visible: bool,
     pub floating: HashSet<u64>,
     pub fullscreen: Option<u64>,
     pub focused: Option<u64>,
@@ -224,6 +226,8 @@ impl Default for WorkspaceManager {
             layout: LayoutMode::Dwindle,
             config: LayoutConfig::default(),
             workspaces,
+            scratchpad: Vec::new(),
+            scratchpad_visible: false,
             floating: HashSet::new(),
             fullscreen: None,
             focused: None,
@@ -247,6 +251,7 @@ impl WorkspaceManager {
         for list in self.workspaces.values_mut() {
             list.retain(|&w| w != id);
         }
+        self.scratchpad.retain(|&w| w != id);
         self.floating.remove(&id);
         if self.fullscreen == Some(id) {
             self.fullscreen = None;
@@ -257,6 +262,44 @@ impl WorkspaceManager {
                 .get(&self.active_workspace)
                 .and_then(|l| l.last().copied());
         }
+    }
+
+    pub fn send_to_scratchpad(&mut self, id: u64) {
+        for list in self.workspaces.values_mut() {
+            list.retain(|&w| w != id);
+        }
+        if !self.scratchpad.contains(&id) {
+            self.scratchpad.push(id);
+        }
+        self.floating.insert(id);
+        self.scratchpad_visible = false;
+        if self.focused == Some(id) {
+            self.focused = self
+                .workspaces
+                .get(&self.active_workspace)
+                .and_then(|l| l.last().copied());
+        }
+    }
+
+    pub fn toggle_scratchpad(&mut self) -> bool {
+        if self.scratchpad.is_empty() {
+            self.scratchpad_visible = false;
+            return false;
+        }
+        self.scratchpad_visible = !self.scratchpad_visible;
+        if self.scratchpad_visible {
+            self.focused = self.scratchpad.last().copied();
+        } else {
+            self.focused = self
+                .workspaces
+                .get(&self.active_workspace)
+                .and_then(|l| l.last().copied());
+        }
+        self.scratchpad_visible
+    }
+
+    pub fn resize_master(&mut self, delta_pct: i32) {
+        self.config.master_ratio_pct = (self.config.master_ratio_pct + delta_pct).clamp(25, 80);
     }
 
     pub fn find_window_workspace(&self, id: u64) -> Option<u8> {
@@ -363,10 +406,15 @@ impl WorkspaceManager {
     }
 
     pub fn active_workspace_windows(&self) -> Vec<u64> {
-        self.workspaces
+        let mut out = self
+            .workspaces
             .get(&self.active_workspace)
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if self.scratchpad_visible {
+            out.extend(self.scratchpad.iter().copied());
+        }
+        out
     }
 
     pub fn hidden_workspace_windows(&self) -> Vec<u64> {
@@ -375,6 +423,9 @@ impl WorkspaceManager {
             if self.show_desktop || ws != self.active_workspace {
                 out.extend(list.iter().copied());
             }
+        }
+        if self.show_desktop || !self.scratchpad_visible {
+            out.extend(self.scratchpad.iter().copied());
         }
         out
     }

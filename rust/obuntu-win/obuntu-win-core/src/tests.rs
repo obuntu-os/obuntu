@@ -179,3 +179,48 @@ fn ipc_and_footprint_and_launcher_work() {
         .iter()
         .any(|i| i.title.to_ascii_lowercase().contains("tokyo")));
 }
+
+#[test]
+fn redactor_masks_tokens_passwords_emails_and_luhn_cards() {
+    use crate::redact::redact_secrets;
+    let sample = "token=supersecret1234 sk-ant-api03-abcdefghijklmno Bearer eyJhbGciOiJIUzI1NiJ9 test@example.com 4532-0151-1283-0366";
+    let (out, n) = redact_secrets(sample);
+    assert!(n >= 4, "expected >=4 redactions, got {n}: {out}");
+    assert!(!out.contains("supersecret1234"));
+    assert!(!out.contains("sk-ant-api03-abcdefghijklmno"));
+    assert!(!out.contains("test@example.com"));
+    assert!(!out.contains("4532-0151-1283-0366"));
+}
+
+#[test]
+fn scratchpad_and_master_resize_and_replacement_guards_hold() {
+    use crate::replacements::{all_replaced_appx, REPLACED_COMPONENTS};
+
+    let mut wm = WorkspaceManager::default();
+    wm.add_window(1);
+    wm.add_window(2);
+    wm.send_to_scratchpad(2);
+    assert!(!wm.active_workspace_windows().contains(&2));
+    assert!(wm.hidden_workspace_windows().contains(&2));
+    assert!(wm.toggle_scratchpad());
+    assert!(wm.active_workspace_windows().contains(&2));
+    wm.resize_master(10);
+    assert_eq!(wm.config.master_ratio_pct, 65);
+
+    let appx = BloatAppxManifest::embedded().unwrap();
+    let svcs = ServicesManifest::embedded().unwrap();
+    for pkg in all_replaced_appx() {
+        assert!(
+            !appx.is_protected(pkg),
+            "Replaced AppX '{pkg}' collides with protected_never_remove!"
+        );
+    }
+    for comp in REPLACED_COMPONENTS {
+        for svc in comp.disable_services {
+            assert!(
+                !svcs.is_protected(svc),
+                "Replaced service '{svc}' collides with protected_never_touch!"
+            );
+        }
+    }
+}

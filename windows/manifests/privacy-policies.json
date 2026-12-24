@@ -203,6 +203,30 @@
       "description": "Hide redundant Search bar on taskbar"
     },
     {
+      "category": "replaced_clipboard",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+      "name": "AllowClipboardHistory",
+      "type": "DWord",
+      "value": 0,
+      "description": "Disable Windows disk/cloud clipboard history (replaced by RAM-only obuntu-win-shell --clipboard)"
+    },
+    {
+      "category": "replaced_clipboard",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+      "name": "AllowCrossDeviceClipboard",
+      "type": "DWord",
+      "value": 0,
+      "description": "Disable Windows cross-device cloud clipboard sync"
+    },
+    {
+      "category": "replaced_clipboard",
+      "path": "HKCU:\\Software\\Microsoft\\Clipboard",
+      "name": "EnableClipboardHistory",
+      "type": "DWord",
+      "value": 0,
+      "description": "Disable per-user Windows clipboard history (replaced by Obuntu RAM-only clipboard)"
+    },
+    {
       "category": "browser_edge",
       "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
       "name": "DiagnosticData",

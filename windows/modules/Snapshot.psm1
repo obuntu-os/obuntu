@@ -140,8 +140,8 @@ function Restore-ObuntuShellOnly {
         Remove-Item -Path $dirOpen -Recurse -Force -ErrorAction SilentlyContinue
     }
 
-    # Stop custom shell supervisor if running and ensure explorer.exe is up
-    Get-Process -Name "glazewm", "zebar" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    # Stop custom Obuntu shell/WM if running and ensure explorer.exe is up
+    Get-Process -Name "obuntu-win-wm", "obuntu-win-shell" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     if (-not (Get-Process -Name "explorer" -ErrorAction SilentlyContinue)) {
         Start-Process "explorer.exe"
     }

@@ -18,6 +18,12 @@ fn main() {
             win_shell::run_palette()
         } else if args.iter().any(|a| a == "--dock") {
             win_shell::run_dock()
+        } else if args.iter().any(|a| a == "--perf") {
+            win_shell::run_perf_overlay()
+        } else if args.iter().any(|a| a == "--clipboard") {
+            win_shell::run_clipboard_overlay()
+        } else if args.iter().any(|a| a == "--switcher") {
+            win_shell::run_switcher_overlay()
         } else {
             win_shell::run_topbar()
         };

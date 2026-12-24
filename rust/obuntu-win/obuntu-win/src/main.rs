@@ -8,6 +8,7 @@ use obuntu_win_core::manifests::{
     BloatAppxManifest, CePlusManifest, PrivacyManifest, ServicesManifest,
 };
 use obuntu_win_core::manifests::Profile;
+use obuntu_win_core::replacements::REPLACED_COMPONENTS;
 use obuntu_win_core::theme::ThemeCatalog;
 
 fn print_help() {
@@ -24,6 +25,10 @@ USAGE:
   obuntu-win snapshot create [label]|restore <latest|path> [--dry-run]
   obuntu-win kill-waste [--dry-run]
   obuntu-win trim-ram [--dry-run]
+  obuntu-win capture [--save <path.bmp>]
+  obuntu-win clean-disk [--dry-run]
+  obuntu-win purge-replaced [--include-capabilities] [--dry-run]
+  obuntu-win replacements [--json]
   obuntu-win vm-verify [--json]",
         env!("CARGO_PKG_VERSION")
     );
@@ -205,6 +210,73 @@ fn main() {
                 println!("[linux] trim-ram runs on Windows");
             }
         }
+        "capture" => {
+            let save = flag_val(&args, "--save");
+            #[cfg(windows)]
+            {
+                let path = save.as_deref().map(std::path::Path::new);
+                match win_ops::capture_screenshot(path) {
+                    Ok((w, h, bytes)) => {
+                        if let Some(p) = save {
+                            println!("[capture] Captured {w}x{h} ({} KB) to RAM clipboard and saved -> {p}", bytes / 1024);
+                        } else {
+                            println!("[capture] Captured {w}x{h} ({} KB) to RAM clipboard (zero disk files written).", bytes / 1024);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("capture error: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = save;
+                println!("[linux] capture runs on Windows");
+            }
+        }
+        "clean-disk" => {
+            #[cfg(windows)]
+            {
+                let (files, mb) = win_ops::clean_disk_caches(dry_run);
+                println!("[clean-disk] {} {files} cache files (~{mb} MB reclaimed).", if dry_run { "Would remove" } else { "Removed" });
+            }
+            #[cfg(not(windows))]
+            {
+                println!("[linux] clean-disk runs on Windows");
+            }
+        }
+        "purge-replaced" => {
+            let include_caps = has_flag(&args, "--include-capabilities");
+            #[cfg(windows)]
+            {
+                if let Err(e) = win_ops::run_purge_replaced(include_caps, dry_run) {
+                    eprintln!("purge-replaced error: {e}");
+                    std::process::exit(1);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                println!(
+                    "[linux-dry-run] purge-replaced covers {} replacement groups (include_capabilities={include_caps})",
+                    REPLACED_COMPONENTS.len()
+                );
+            }
+        }
+        "replacements" => {
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(REPLACED_COMPONENTS).unwrap_or_else(|_| "[]".into())
+                );
+            } else {
+                println!("=== Windows Components Natively Replaced by Obuntu Rust ===");
+                for c in REPLACED_COMPONENTS {
+                    println!("  {:<28} -> {}", c.id, c.obuntu_replacement);
+                    println!("      Replaces: {}", c.windows_component);
+                }
+            }
+        }
         "shell" => {
             let sub = args.get(1).map(String::as_str).unwrap_or("status");
             #[cfg(windows)]
@@ -283,6 +355,7 @@ fn main() {
                     }
                 };
                 let _ = win_ops::run_debloat(profile, keep_xbox, _keep_onedrive, dry_run);
+                let _ = win_ops::run_purge_replaced(true, dry_run);
                 let _ = win_ops::run_privacy_and_hardening(false, dry_run);
                 let _ = win_ops::apply_theme(&theme_id, dry_run);
                 let kill_now = shell_mode == "replace";

@@ -31,27 +31,32 @@ class ObuntuWindowsTests(unittest.TestCase):
             WIN_ROOT / "modules/PrivacyAndSecurity.psm1",
             WIN_ROOT / "modules/Desktop.psm1",
             WIN_ROOT / "modules/ThemeSync.psm1",
-            WIN_ROOT / "desktop/glazewm/config.yaml",
-            WIN_ROOT / "desktop/zebar/obuntu-bar.html",
-            WIN_ROOT / "desktop/zebar/obuntu-bar.css",
-            WIN_ROOT / "desktop/zebar/settings.json",
-            WIN_ROOT / "desktop/shell/obuntu-win-shell.ps1",
             WIN_ROOT / "flea/PORTING-PLAN.md",
-            WIN_ROOT / "flea/build-flea-windows.ps1",
-            WIN_ROOT / "flea/register-flea-handler.ps1",
             WIN_ROOT / "scripts/build-slim-iso.ps1",
+            WIN_ROOT / "scripts/run-win-vm.sh",
             WIN_ROOT / "scripts/sync-themes.py",
             WIN_ROOT / "themes/themes.json",
             REPO_ROOT / "rust/obuntu-win/Cargo.toml",
             REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/lib.rs",
+            REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/redact.rs",
+            REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/replacements.rs",
             REPO_ROOT / "rust/obuntu-win/obuntu-win-wm/src/win_wm.rs",
             REPO_ROOT / "rust/obuntu-win/obuntu-win-shell/src/win_shell.rs",
             REPO_ROOT / "rust/obuntu-win/obuntu-win-files/src/win_gui.rs",
             REPO_ROOT / "rust/obuntu-win/obuntu-win/src/win_ops.rs",
+            REPO_ROOT / "scripts/build-obuntu-windows.sh",
             REPO_ROOT / "docs/OBUNTU-WINDOWS.md",
         ]
         for path in expected:
             self.assertTrue(path.is_file(), f"Missing required file: {path}")
+
+        # Verify superseded third-party WebView2/GlazeWM/Zebar shell scaffolding was removed
+        for removed in (
+            WIN_ROOT / "desktop/glazewm/config.yaml",
+            WIN_ROOT / "desktop/zebar/obuntu-bar.html",
+            WIN_ROOT / "desktop/shell/obuntu-win-shell.ps1",
+        ):
+            self.assertFalse(removed.exists(), f"Superseded third-party file should be removed: {removed}")
 
     def test_appx_never_removes_protected_packages(self) -> None:
         data = json.loads((MANIFESTS / "bloat-appx.json").read_text(encoding="utf-8"))
@@ -152,20 +157,12 @@ class ObuntuWindowsTests(unittest.TestCase):
             self.assertIn(req, ids)
 
         pkgs = json.loads((MANIFESTS / "packages.json").read_text(encoding="utf-8"))["packages"]
-        for req in ("glazewm", "zebar", "flow-launcher", "windows-terminal", "yazi"):
+        for req in ("windows-terminal", "ripgrep", "fd"):
             self.assertIn(req, pkgs)
             self.assertTrue(pkgs[req]["winget_id"])
-
-    def test_glazewm_config_has_theme_markers_and_obuntu_bindings(self) -> None:
-        cfg = (WIN_ROOT / "desktop/glazewm/config.yaml").read_text(encoding="utf-8")
-        self.assertIn("# obuntu-active-border", cfg)
-        self.assertIn("# obuntu-inactive-border", cfg)
-        self.assertIn('bindings: ["alt+enter"]', cfg)
-        self.assertIn('bindings: ["alt+w", "alt+q"]', cfg)
-        self.assertIn('bindings: ["alt+t"]', cfg)
-        self.assertIn('bindings: ["alt+f"]', cfg)
-        for ws in range(1, 10):
-            self.assertIn(f'bindings: ["alt+{ws}"]', cfg)
+        # Third-party WebView2/WM shells must stay removed now that Obuntu ships native Rust binaries
+        for superseded in ("glazewm", "zebar", "flow-launcher"):
+            self.assertNotIn(superseded, pkgs)
 
     def test_powershell_scripts_safety_and_no_iso_redistribution(self) -> None:
         entry = (REPO_ROOT / "scripts/obuntu-windows.ps1").read_text(encoding="utf-8")

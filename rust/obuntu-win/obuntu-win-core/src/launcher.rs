@@ -225,6 +225,42 @@ pub fn builtin_palette_items() -> Vec<PaletteItem> {
             action: PaletteAction::BuiltIn("taskmgr".into()),
         },
         PaletteItem {
+            title: "Performance & Process Killer (Obuntu)".into(),
+            subtitle: "Native Rust live RAM/process monitor (Alt+Shift+P)".into(),
+            category: "System".into(),
+            action: PaletteAction::BuiltIn("perf".into()),
+        },
+        PaletteItem {
+            title: "Clipboard Privacy & Redactor (RAM-only)".into(),
+            subtitle: "Inspect, redact secrets, or wipe clipboard (Alt+Shift+V)".into(),
+            category: "Security".into(),
+            action: PaletteAction::BuiltIn("clipboard".into()),
+        },
+        PaletteItem {
+            title: "Screenshot to Clipboard (RAM-only)".into(),
+            subtitle: "Capture full screen directly to RAM (replaces Snipping Tool)".into(),
+            category: "Capture".into(),
+            action: PaletteAction::BuiltIn("capture".into()),
+        },
+        PaletteItem {
+            title: "Window Switcher (All Workspaces)".into(),
+            subtitle: "Jump to any window across workspaces 1-9 (Alt+Tab)".into(),
+            category: "Windows".into(),
+            action: PaletteAction::BuiltIn("switcher".into()),
+        },
+        PaletteItem {
+            title: "Trim Idle RAM (EmptyWorkingSet)".into(),
+            subtitle: "Reclaim standby working-set RAM immediately".into(),
+            category: "System".into(),
+            action: PaletteAction::BuiltIn("trim_ram".into()),
+        },
+        PaletteItem {
+            title: "Purge Replaced Windows Bloat & Caches".into(),
+            subtitle: "Remove replaced Windows apps & reclaim temp/thumb caches".into(),
+            category: "System".into(),
+            action: PaletteAction::BuiltIn("purge_replaced".into()),
+        },
+        PaletteItem {
             title: "Audit: RAM Footprint & CE+ Security".into(),
             subtitle: "Run obuntu-win audit in terminal".into(),
             category: "Security".into(),

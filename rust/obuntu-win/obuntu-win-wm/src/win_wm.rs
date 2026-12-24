@@ -14,7 +14,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{
-    GetLastError, BOOL, ERROR_PIPE_CONNECTED, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM,
+    GetLastError, BOOL, ERROR_ALREADY_EXISTS, ERROR_PIPE_CONNECTED, HANDLE, HWND, LPARAM, LRESULT,
+    RECT, WPARAM,
 };
 use windows_sys::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_CLOAKED,
@@ -27,7 +28,7 @@ use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
     PIPE_WAIT,
 };
-use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, MOD_SHIFT,
@@ -60,6 +61,14 @@ const HK_LAYOUT: i32 = 8;
 const HK_DESKTOP: i32 = 9;
 const HK_RELOAD: i32 = 10;
 const HK_EXIT: i32 = 11;
+const HK_SCRATCH_TOGGLE: i32 = 12;
+const HK_SCRATCH_SEND: i32 = 13;
+const HK_MASTER_SHRINK: i32 = 14;
+const HK_MASTER_GROW: i32 = 15;
+const HK_PERF: i32 = 16;
+const HK_CLIPBOARD: i32 = 17;
+const HK_SWITCHER: i32 = 18;
+const HK_CAPTURE: i32 = 19;
 
 const HK_FOCUS_L: i32 = 20;
 const HK_FOCUS_R: i32 = 21;
@@ -166,6 +175,9 @@ fn is_manageable_window(hwnd: HWND, allow_cloaked: bool) -> bool {
             | "ObuntuTopBarClass"
             | "ObuntuDockClass"
             | "ObuntuPaletteClass"
+            | "ObuntuPerfClass"
+            | "ObuntuClipClass"
+            | "ObuntuSwitcherClass"
             | "#32770"
     ) {
         return false;
@@ -429,6 +441,20 @@ fn launch_palette() {
     }
 }
 
+fn launch_shell_overlay(flag: &str) {
+    let exe = sibling_exe("obuntu-win-shell.exe");
+    if exe.is_file() {
+        let _ = Command::new(exe).arg(flag).spawn();
+    }
+}
+
+fn launch_capture() {
+    let exe = sibling_exe("obuntu-win.exe");
+    if exe.is_file() {
+        let _ = Command::new(exe).arg("capture").spawn();
+    }
+}
+
 unsafe extern "system" fn enum_windows_cb(hwnd: HWND, _lparam: LPARAM) -> BOOL {
     if is_manageable_window(hwnd, false) {
         if let Some(lock) = STATE.get() {
@@ -511,6 +537,22 @@ fn handle_hotkey(hotkey_id: i32) {
             launch_palette();
             return;
         }
+        HK_PERF => {
+            launch_shell_overlay("--perf");
+            return;
+        }
+        HK_CLIPBOARD => {
+            launch_shell_overlay("--clipboard");
+            return;
+        }
+        HK_SWITCHER => {
+            launch_shell_overlay("--switcher");
+            return;
+        }
+        HK_CAPTURE => {
+            launch_capture();
+            return;
+        }
         HK_EXIT => {
             uncloak_all();
             unsafe { PostQuitMessage(0) };
@@ -566,6 +608,25 @@ fn handle_hotkey(hotkey_id: i32) {
             }
             HK_DESKTOP => {
                 rt.manager.show_desktop = !rt.manager.show_desktop;
+                need_apply = true;
+            }
+            HK_SCRATCH_TOGGLE => {
+                rt.manager.toggle_scratchpad();
+                focus_after = rt.manager.focused;
+                need_apply = true;
+            }
+            HK_SCRATCH_SEND => {
+                if let Some(id) = focused_id {
+                    rt.manager.send_to_scratchpad(id);
+                    need_apply = true;
+                }
+            }
+            HK_MASTER_SHRINK => {
+                rt.manager.resize_master(-5);
+                need_apply = true;
+            }
+            HK_MASTER_GROW => {
+                rt.manager.resize_master(5);
                 need_apply = true;
             }
             HK_RELOAD => {
@@ -833,6 +894,14 @@ fn register_hotkeys(hwnd: HWND) {
         (HK_DESKTOP, alt, b'D' as u32),
         (HK_RELOAD, alt_shift, b'R' as u32),
         (HK_EXIT, alt_shift, b'Q' as u32),
+        (HK_SCRATCH_TOGGLE, alt, b'S' as u32),
+        (HK_SCRATCH_SEND, alt_shift, b'S' as u32),
+        (HK_MASTER_SHRINK, alt, 0xBD), // Alt+-
+        (HK_MASTER_GROW, alt, 0xBB),   // Alt+=
+        (HK_PERF, alt_shift, b'P' as u32),
+        (HK_CLIPBOARD, alt_shift, b'V' as u32),
+        (HK_SWITCHER, alt, 0xC0),      // Alt+` (tilde/grave)
+        (HK_CAPTURE, alt_shift, b'C' as u32),
         (HK_FOCUS_L, alt, b'H' as u32),
         (HK_FOCUS_R, alt, b'L' as u32),
         (HK_FOCUS_U, alt, b'K' as u32),
@@ -867,6 +936,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 }
 
 pub fn run() -> Result<(), String> {
+    // Single-instance guard so duplicate WM instances never compete for hotkeys or IPC pipe
+    let mutex_name = to_wide("Local\\ObuntuWinWmSingleton");
+    let _singleton = unsafe { CreateMutexW(std::ptr::null(), 1, mutex_name.as_ptr()) };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        return Ok(());
+    }
+
     let ui_thread_id = unsafe { GetCurrentThreadId() };
     let cur_dir = default_state_root().join("current");
     let theme = load_active_theme(Some(&cur_dir));

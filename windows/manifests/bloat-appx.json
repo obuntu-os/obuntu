@@ -15,7 +15,6 @@
     "Microsoft.WindowsTerminal",
     "Microsoft.WindowsCalculator",
     "Microsoft.WindowsCamera",
-    "Microsoft.ScreenSketch",
     "Microsoft.Windows.Photos",
     "Microsoft.VP9VideoExtensions",
     "Microsoft.WebMediaExtensions",
@@ -83,6 +82,17 @@
         "MicrosoftWindows.Client.WebExperience",
         "Microsoft.Windows.Ai.Copilot.Provider",
         "Microsoft.WidgetsPlatformRuntime"
+      ]
+    },
+    "replaced_by_obuntu": {
+      "description": "Inbox Windows utilities natively replaced by Obuntu Rust binaries (Snipping Tool -> obuntu-win capture, StartExperiences -> obuntu-win-shell --palette, DevHome/CrossDevice/PeopleExperience)",
+      "default_remove": true,
+      "packages": [
+        "Microsoft.ScreenSketch",
+        "Microsoft.StartExperiencesApp",
+        "Microsoft.Windows.DevHome",
+        "Microsoft.Windows.PeopleExperienceHost",
+        "MicrosoftWindows.CrossDevice"
       ]
     },
     "teams_consumer": {

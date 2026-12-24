@@ -12,6 +12,10 @@ use obuntu_win_core::ipc::{decode_line, encode_line, WmCommand, WmResponse, WM_P
 use obuntu_win_core::manifests::{
     BloatAppxManifest, CePlusManifest, PrivacyManifest, Profile, RegistryPolicy, ServicesManifest,
 };
+use obuntu_win_core::redact::redact_secrets;
+use obuntu_win_core::replacements::{
+    all_replaced_appx, all_replaced_capabilities, REPLACED_COMPONENTS,
+};
 use obuntu_win_core::theme::{default_state_root, hex_to_dwm_abgr, Theme, ThemeCatalog};
 use serde::Serialize;
 use std::ffi::OsStr;
@@ -21,6 +25,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Graphics::Gdi::{
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
+    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
+};
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
+use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, GetDiskFreeSpaceExW, ReadFile, WriteFile, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
     OPEN_EXISTING,
@@ -493,6 +508,7 @@ pub fn trim_working_sets(dry_run: bool) -> usize {
 pub fn prune_startup_bloat(dry_run: bool) -> usize {
     let bloat_entries = [
         "OneDrive",
+        "Teams",
         "MicrosoftEdgeAutoLaunch",
         "com.squirrel.Teams.Teams",
         "Skype",
@@ -803,6 +819,269 @@ pub fn run_debloat(profile: Profile, keep_xbox: bool, keep_onedrive: bool, dry_r
     if !dry_run {
         println!("[debloat] Trimmed working sets on {trimmed} processes (EmptyWorkingSet).");
     }
+    Ok(())
+}
+
+/// Captures the full virtual screen directly into RAM clipboard (`CF_DIB`, zero disk writes
+/// by default — matching Obuntu Linux's RAM-only screenshots; replaces Windows Snipping Tool).
+/// Optionally writes a BMP file when `save_path` is provided.
+pub fn capture_screenshot(save_path: Option<&Path>) -> Result<(i32, i32, usize), String> {
+    const CF_DIB: u32 = 8;
+    unsafe {
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
+
+        let hdc_screen = GetDC(std::ptr::null_mut());
+        if hdc_screen.is_null() {
+            return Err("GetDC(NULL) failed".into());
+        }
+        let hdc_mem = CreateCompatibleDC(hdc_screen);
+        let hbm = CreateCompatibleBitmap(hdc_screen, vw, vh);
+        let old = SelectObject(hdc_mem, hbm as _);
+        BitBlt(hdc_mem, 0, 0, vw, vh, hdc_screen, vx, vy, SRCCOPY);
+        SelectObject(hdc_mem, old);
+
+        let stride = ((vw as usize * 3 + 3) & !3) as usize;
+        let pixel_bytes = stride * vh as usize;
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = vw;
+        bi.bmiHeader.biHeight = vh;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 24;
+        bi.bmiHeader.biCompression = BI_RGB;
+        bi.bmiHeader.biSizeImage = pixel_bytes as u32;
+
+        let mut pixels = vec![0u8; pixel_bytes];
+        let rows = GetDIBits(
+            hdc_mem,
+            hbm,
+            0,
+            vh as u32,
+            pixels.as_mut_ptr() as *mut _,
+            &mut bi,
+            DIB_RGB_COLORS,
+        );
+
+        DeleteObject(hbm as _);
+        DeleteDC(hdc_mem);
+        ReleaseDC(std::ptr::null_mut(), hdc_screen);
+
+        if rows == 0 {
+            return Err("GetDIBits failed".into());
+        }
+
+        // Put CF_DIB directly into RAM clipboard
+        let hdr_size = std::mem::size_of::<BITMAPINFOHEADER>();
+        let dib_size = hdr_size + pixel_bytes;
+        if OpenClipboard(std::ptr::null_mut()) != 0 {
+            EmptyClipboard();
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, dib_size);
+            if !hmem.is_null() {
+                let dst = GlobalLock(hmem) as *mut u8;
+                if !dst.is_null() {
+                    std::ptr::copy_nonoverlapping(
+                        &bi.bmiHeader as *const BITMAPINFOHEADER as *const u8,
+                        dst,
+                        hdr_size,
+                    );
+                    std::ptr::copy_nonoverlapping(pixels.as_ptr(), dst.add(hdr_size), pixel_bytes);
+                    GlobalUnlock(hmem);
+                    SetClipboardData(CF_DIB, hmem);
+                }
+            }
+            CloseClipboard();
+        }
+
+        if let Some(out_path) = save_path {
+            // 14-byte BITMAPFILEHEADER + 40-byte BITMAPINFOHEADER + pixels
+            let file_size = (14 + dib_size) as u32;
+            let pixel_offset = (14 + hdr_size) as u32;
+            let mut file_buf = Vec::with_capacity(file_size as usize);
+            file_buf.extend_from_slice(b"BM");
+            file_buf.extend_from_slice(&file_size.to_le_bytes());
+            file_buf.extend_from_slice(&0u32.to_le_bytes());
+            file_buf.extend_from_slice(&pixel_offset.to_le_bytes());
+            let hdr_bytes = std::slice::from_raw_parts(
+                &bi.bmiHeader as *const BITMAPINFOHEADER as *const u8,
+                hdr_size,
+            );
+            file_buf.extend_from_slice(hdr_bytes);
+            file_buf.extend_from_slice(&pixels);
+            std::fs::write(out_path, &file_buf)
+                .map_err(|e| format!("write screenshot {}: {e}", out_path.display()))?;
+        }
+
+        Ok((vw, vh, dib_size))
+    }
+}
+
+/// Recursively deletes stale files (>24h old when `min_age_secs > 0`) inside safe temp/cache dirs.
+fn clean_dir_recursive(
+    dir: &Path,
+    prefix_filter: Option<&str>,
+    min_age_secs: u64,
+    dry_run: bool,
+    depth: usize,
+    removed_files: &mut usize,
+    freed_bytes: &mut u64,
+) {
+    if depth > 6 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let now = SystemTime::now();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if depth == 0 {
+            if let Some(pfx) = prefix_filter {
+                if !name.to_ascii_lowercase().starts_with(pfx) {
+                    continue;
+                }
+            }
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            clean_dir_recursive(&path, None, min_age_secs, dry_run, depth + 1, removed_files, freed_bytes);
+            if !dry_run {
+                let _ = std::fs::remove_dir(&path); // only removes if now empty
+            }
+        } else if meta.is_file() {
+            if min_age_secs > 0 {
+                let age = meta
+                    .modified()
+                    .ok()
+                    .and_then(|m| now.duration_since(m).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                if age < min_age_secs {
+                    continue;
+                }
+            }
+            let sz = meta.len();
+            if dry_run {
+                *removed_files += 1;
+                *freed_bytes += sz;
+            } else if std::fs::remove_file(&path).is_ok() {
+                *removed_files += 1;
+                *freed_bytes += sz;
+            }
+        }
+    }
+}
+
+/// Safely purges stale (>24h) temp files, Explorer thumbcache, CrashDumps & WER caches.
+/// Returns `(files_removed, mb_reclaimed)`.
+pub fn clean_disk_caches(dry_run: bool) -> (usize, u64) {
+    const ONE_DAY_SECS: u64 = 86_400;
+    let mut targets: Vec<(PathBuf, Option<&str>, u64)> = Vec::new();
+    if let Ok(t) = std::env::var("TEMP") {
+        targets.push((PathBuf::from(t), None, ONE_DAY_SECS));
+    }
+    if let Ok(la) = std::env::var("LOCALAPPDATA") {
+        targets.push((PathBuf::from(&la).join(r"Microsoft\Windows\Explorer"), Some("thumbcache_"), 0));
+        targets.push((PathBuf::from(&la).join("CrashDumps"), None, 0));
+    }
+    targets.push((PathBuf::from(r"C:\Windows\Temp"), None, ONE_DAY_SECS));
+    targets.push((PathBuf::from(r"C:\ProgramData\Microsoft\Windows\WER\ReportArchive"), None, 0));
+
+    let mut removed_files = 0usize;
+    let mut freed_bytes = 0u64;
+    for (dir, pfx, min_age) in targets {
+        clean_dir_recursive(&dir, pfx, min_age, dry_run, 0, &mut removed_files, &mut freed_bytes);
+    }
+    (removed_files, freed_bytes / (1024 * 1024))
+}
+
+/// Actively removes every Windows inbox app, legacy capability (FOD), waste process,
+/// and disk cache that Obuntu for Windows natively replaces in Rust.
+pub fn run_purge_replaced(include_capabilities: bool, dry_run: bool) -> Result<(), String> {
+    let appx_manifest = BloatAppxManifest::embedded()?;
+    let svcs_manifest = ServicesManifest::embedded()?;
+
+    println!(
+        "[purge-replaced] Removing Windows components natively replaced by Obuntu ({} replacement groups)...",
+        REPLACED_COMPONENTS.len()
+    );
+
+    // 1. Remove every replaced AppX package (strictly respecting protected_never_remove)
+    let replaced_appx: Vec<&str> = all_replaced_appx()
+        .into_iter()
+        .filter(|p| !appx_manifest.is_protected(p))
+        .collect();
+    if dry_run {
+        println!(
+            "[dry-run] Would purge {} replaced inbox AppX packages (including ScreenSketch, WebExperience, BingSearch, Copilot, CrossDevice)",
+            replaced_appx.len()
+        );
+    } else if !replaced_appx.is_empty() {
+        let lit = replaced_appx
+            .iter()
+            .map(|p| format!("'{}'", p.replace('\'', "")))
+            .collect::<Vec<_>>()
+            .join(",");
+        let ps = format!(
+            "$pkgs = @({lit}); foreach ($n in $pkgs) {{ \
+               Get-AppxPackage -AllUsers -Name $n -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue; \
+               Get-AppxPackage -Name $n -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue; \
+               Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object {{ $_.DisplayName -eq $n }} | Remove-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Out-Null; \
+             }}"
+        );
+        let _ = Command::new("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+            .output();
+    }
+
+    // 2. Remove replaced legacy Windows Optional Capabilities (requires Admin; harmless skip if non-admin)
+    if include_capabilities {
+        let caps = all_replaced_capabilities();
+        if dry_run {
+            for c in &caps {
+                println!("[dry-run] Remove-WindowsCapability -Online -Name {c}");
+            }
+        } else {
+            let lit = caps
+                .iter()
+                .map(|c| format!("'{c}'"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let ps = format!(
+                "$caps = @({lit}); foreach ($c in $caps) {{ \
+                   $st = Get-WindowsCapability -Online -Name $c -ErrorAction SilentlyContinue; \
+                   if ($st -and $st.State -eq 'Installed') {{ Remove-WindowsCapability -Online -Name $c -ErrorAction SilentlyContinue | Out-Null }} \
+                 }}"
+            );
+            let _ = Command::new("powershell.exe")
+                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+                .output();
+        }
+    }
+
+    // 3. Disable replaced services (strictly respecting protected_never_touch)
+    for comp in REPLACED_COMPONENTS {
+        for &svc in comp.disable_services {
+            if svcs_manifest.is_protected(svc) {
+                continue;
+            }
+            if dry_run {
+                println!("[dry-run] sc config {svc} start= disabled");
+            } else {
+                let _ = Command::new("sc.exe").args(["stop", svc]).output();
+                let _ = Command::new("sc.exe").args(["config", svc, "start= disabled"]).output();
+            }
+        }
+    }
+
+    // 4. Purge safe disk caches (temp, Explorer thumbcache, CrashDumps, WER)
+    let (files, mb) = clean_disk_caches(dry_run);
+    println!(
+        "[purge-replaced] Disk caches: {} {files} files (~{mb} MB reclaimed).",
+        if dry_run { "would remove" } else { "removed" }
+    );
+
     Ok(())
 }
 
@@ -1315,7 +1594,23 @@ pub fn run_vm_verify() -> (bool, Vec<VerifyStep>) {
         detail: format!("set={set_val:?} -> restored={after_val:?}"),
     });
 
-    // 6. Protected OS security & update services still intact
+    // 6. Native RAM-only screenshot capture + redactor self-check
+    let cap = capture_screenshot(None);
+    let (redacted_out, redact_n) = redact_secrets("sk-ant-api03-abcdefghijklmno test@example.com");
+    let cap_ok = cap.is_ok() && redact_n >= 2 && !redacted_out.contains("test@example.com");
+    steps.push(VerifyStep {
+        name: "capture_and_redactor".into(),
+        passed: cap_ok,
+        detail: match cap {
+            Ok((w, h, bytes)) => format!(
+                "Captured {w}x{h} ({} KB DIB to RAM clipboard) & redacted {redact_n} secrets",
+                bytes / 1024
+            ),
+            Err(e) => e,
+        },
+    });
+
+    // 7. Protected OS security & update services still intact
     let audit = run_audit();
     let crit_ok = audit
         .iter()

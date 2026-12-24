@@ -2,12 +2,13 @@
 //! Zero WebView2, zero Chromium, zero .NET — ~4 MB idle RAM.
 
 use obuntu_win_core::ipc::{
-    decode_line, encode_line, WmCommand, WmResponse, WmStateSnapshot, WM_PIPE_NAME,
+    decode_line, encode_line, WindowInfo, WmCommand, WmResponse, WmStateSnapshot, WM_PIPE_NAME,
 };
 use obuntu_win_core::launcher::{
     builtin_palette_items, search_palette, PaletteAction, PaletteItem,
 };
 use obuntu_win_core::layout::{DEFAULT_TOP_BAR_HEIGHT, WORKSPACE_COUNT};
+use obuntu_win_core::redact::redact_secrets;
 use obuntu_win_core::theme::{
     default_state_root, hex_to_colorref, load_active_theme, on_color, Theme, ThemeCatalog,
 };
@@ -18,7 +19,8 @@ use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, RECT, SYSTEMTIME, WPARAM,
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HWND, INVALID_HANDLE_VALUE, LPARAM,
+    LRESULT, RECT, SYSTEMTIME, WPARAM,
 };
 use windows_sys::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
@@ -32,12 +34,24 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_GENERIC_READ, FILE_GENERIC_WRITE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::Shutdown::LockWorkStation;
 use windows_sys::Win32::System::SystemInformation::{
     GetLocalTime, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+};
+use windows_sys::Win32::System::Threading::{
+    CreateMutexW, GetSystemTimes, OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_TERMINATE, PROCESS_VM_READ,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    keybd_event, KEYEVENTF_KEYUP, VK_VOLUME_MUTE,
 };
 use windows_sys::Win32::UI::Shell::{
     SHAppBarMessage, ShellExecuteW, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS,
@@ -151,6 +165,73 @@ fn format_clock() -> String {
     )
 }
 
+fn read_clipboard_text() -> String {
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return String::new();
+        }
+        let h = GetClipboardData(CF_UNICODETEXT);
+        let mut out = String::new();
+        if !h.is_null() {
+            let ptr = GlobalLock(h) as *const u16;
+            if !ptr.is_null() {
+                let mut len = 0usize;
+                while len < 65_536 && *ptr.add(len) != 0 {
+                    len += 1;
+                }
+                let slice = std::slice::from_raw_parts(ptr, len);
+                out = String::from_utf16_lossy(slice);
+                GlobalUnlock(h);
+            }
+        }
+        CloseClipboard();
+        out
+    }
+}
+
+fn wipe_clipboard() {
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) != 0 {
+            EmptyClipboard();
+            CloseClipboard();
+        }
+    }
+}
+
+fn toggle_system_mute() {
+    unsafe {
+        keybd_event(VK_VOLUME_MUTE as u8, 0, 0, 0);
+        keybd_event(VK_VOLUME_MUTE as u8, 0, KEYEVENTF_KEYUP, 0);
+    }
+}
+
+fn filetime_to_u64(ft: FILETIME) -> u64 {
+    ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
+}
+
+fn sample_cpu_times() -> (u64, u64) {
+    let mut idle: FILETIME = unsafe { std::mem::zeroed() };
+    let mut kernel: FILETIME = unsafe { std::mem::zeroed() };
+    let mut user: FILETIME = unsafe { std::mem::zeroed() };
+    if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } != 0 {
+        let i = filetime_to_u64(idle);
+        let total = filetime_to_u64(kernel).saturating_add(filetime_to_u64(user));
+        return (i, total);
+    }
+    (0, 0)
+}
+
+fn query_battery_label() -> Option<String> {
+    let mut sps: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    if unsafe { GetSystemPowerStatus(&mut sps) } != 0 {
+        if sps.BatteryLifePercent <= 100 && (sps.BatteryFlag & 128) == 0 {
+            let chg = if sps.ACLineStatus == 1 { "+" } else { "" };
+            return Some(format!("BAT {}%{}", sps.BatteryLifePercent, chg));
+        }
+    }
+    None
+}
+
 fn copy_text_to_clipboard(text: &str) {
     let wide = to_wide(text);
     let bytes = wide.len() * 2;
@@ -201,6 +282,10 @@ fn make_font(height: i32, bold: bool) -> windows_sys::Win32::Graphics::Gdi::HFON
 struct BarState {
     theme: Theme,
     wm_state: Option<WmStateSnapshot>,
+    cpu_pct: u32,
+    prev_idle: u64,
+    prev_total: u64,
+    battery_label: Option<String>,
     used_ram_mb: u64,
     total_ram_mb: u64,
     ram_pct: u32,
@@ -208,6 +293,10 @@ struct BarState {
     ws_hitboxes: Vec<(u8, RECT)>,
     layout_box: RECT,
     menu_box: RECT,
+    perf_box: RECT,
+    clip_box: RECT,
+    shot_box: RECT,
+    vol_box: RECT,
 }
 
 static BAR_STATE: OnceLock<Mutex<BarState>> = OnceLock::new();
@@ -220,9 +309,20 @@ fn refresh_bar_state() {
         _ => None,
     };
     let (used, total, pct) = query_memory_mb();
+    let (idle, tot) = sample_cpu_times();
+    let bat = query_battery_label();
     let clock = format_clock();
     if let Some(lock) = BAR_STATE.get() {
         if let Ok(mut st) = lock.lock() {
+            let d_idle = idle.saturating_sub(st.prev_idle);
+            let d_tot = tot.saturating_sub(st.prev_total);
+            if d_tot > 0 {
+                let busy = d_tot.saturating_sub(d_idle);
+                st.cpu_pct = ((busy * 100) / d_tot).min(100) as u32;
+            }
+            st.prev_idle = idle;
+            st.prev_total = tot;
+            st.battery_label = bat;
             st.theme = theme;
             st.wm_state = wm_state;
             st.used_ram_mb = used;
@@ -287,6 +387,14 @@ unsafe extern "system" fn topbar_wnd_proc(
                         action = Some(0u8);
                     } else if point_in_rect(x, y, &st.layout_box) {
                         action = Some(99u8);
+                    } else if point_in_rect(x, y, &st.perf_box) {
+                        action = Some(98u8);
+                    } else if point_in_rect(x, y, &st.clip_box) {
+                        action = Some(97u8);
+                    } else if point_in_rect(x, y, &st.shot_box) {
+                        action = Some(96u8);
+                    } else if point_in_rect(x, y, &st.vol_box) {
+                        action = Some(95u8);
                     } else {
                         for (ws, rc) in &st.ws_hitboxes {
                             if point_in_rect(x, y, rc) {
@@ -301,6 +409,22 @@ unsafe extern "system" fn topbar_wnd_proc(
                 Some(0) => {
                     let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
                         .arg("--palette")
+                        .spawn();
+                }
+                Some(95) => toggle_system_mute(),
+                Some(96) => {
+                    let _ = Command::new(sibling_exe("obuntu-win.exe"))
+                        .arg("capture")
+                        .spawn();
+                }
+                Some(97) => {
+                    let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                        .arg("--clipboard")
+                        .spawn();
+                }
+                Some(98) => {
+                    let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                        .arg("--perf")
                         .spawn();
                 }
                 Some(99) => {
@@ -459,27 +583,72 @@ unsafe extern "system" fn topbar_wnd_proc(
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
                     );
 
-                    // Right: RAM usage + Clock
-                    let right_text = format!(
-                        "RAM {} / {} MB ({}%)   {}",
-                        st.used_ram_mb, st.total_ram_mb, st.ram_pct, st.clock
-                    );
-                    SetTextColor(hdc, hex_to_colorref(&c.fg));
-                    let right_rc = RECT {
-                        left: (client.right * 2) / 3,
+                    // Right: Quick chips [Shot] [Clip] [Perf] [Vol] + CPU/RAM/Battery + Clock
+                    let mut rx = client.right - 8;
+                    let clock_w = 104;
+                    let clock_rc = RECT {
+                        left: rx - clock_w,
                         top: 0,
-                        right: client.right - 10,
+                        right: rx,
                         bottom: client.bottom - 1,
                     };
-                    let rw = to_wide(&right_text);
-                    let mut rdraw = right_rc;
-                    DrawTextW(
-                        hdc,
-                        rw.as_ptr(),
-                        -1,
-                        &mut rdraw,
-                        DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                    );
+                    SetTextColor(hdc, hex_to_colorref(&c.fg));
+                    let cw = to_wide(&st.clock);
+                    let mut c_draw = clock_rc;
+                    DrawTextW(hdc, cw.as_ptr(), -1, &mut c_draw, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    rx -= clock_w + 6;
+
+                    if let Some(bat) = &st.battery_label {
+                        let bw = 64;
+                        let brc = RECT { left: rx - bw, top: 3, right: rx, bottom: client.bottom - 3 };
+                        FillRect(hdc, &brc, surf_brush);
+                        SetTextColor(hdc, hex_to_colorref(&c.green));
+                        let b_w = to_wide(bat);
+                        let mut b_d = brc;
+                        DrawTextW(hdc, b_w.as_ptr(), -1, &mut b_d, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                        rx -= bw + 4;
+                    }
+
+                    // Clickable CPU + RAM chip -> opens native Perf Overlay
+                    let perf_label = format!("CPU {}% · RAM {}M", st.cpu_pct, st.used_ram_mb);
+                    let perf_w = 136;
+                    let perf_rc = RECT { left: rx - perf_w, top: 3, right: rx, bottom: client.bottom - 3 };
+                    st.perf_box = perf_rc;
+                    FillRect(hdc, &perf_rc, surf_brush);
+                    SetTextColor(hdc, hex_to_colorref(&c.fg));
+                    let pf_w = to_wide(&perf_label);
+                    let mut pf_d = perf_rc;
+                    DrawTextW(hdc, pf_w.as_ptr(), -1, &mut pf_d, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    rx -= perf_w + 4;
+
+                    // Clickable [Vol] mute toggle
+                    let vol_rc = RECT { left: rx - 34, top: 3, right: rx, bottom: client.bottom - 3 };
+                    st.vol_box = vol_rc;
+                    FillRect(hdc, &vol_rc, surf_brush);
+                    SetTextColor(hdc, hex_to_colorref(&c.muted));
+                    let vw = to_wide("Vol");
+                    let mut vd = vol_rc;
+                    DrawTextW(hdc, vw.as_ptr(), -1, &mut vd, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    rx -= 38;
+
+                    // Clickable [Clip] privacy clipboard redactor
+                    let clip_rc = RECT { left: rx - 38, top: 3, right: rx, bottom: client.bottom - 3 };
+                    st.clip_box = clip_rc;
+                    FillRect(hdc, &clip_rc, surf_brush);
+                    SetTextColor(hdc, hex_to_colorref(&c.muted));
+                    let clw = to_wide("Clip");
+                    let mut cld = clip_rc;
+                    DrawTextW(hdc, clw.as_ptr(), -1, &mut cld, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    rx -= 42;
+
+                    // Clickable [Shot] RAM-only screenshot
+                    let shot_rc = RECT { left: rx - 40, top: 3, right: rx, bottom: client.bottom - 3 };
+                    st.shot_box = shot_rc;
+                    FillRect(hdc, &shot_rc, surf_brush);
+                    SetTextColor(hdc, hex_to_colorref(&c.muted));
+                    let shw = to_wide("Shot");
+                    let mut shd = shot_rc;
+                    DrawTextW(hdc, shw.as_ptr(), -1, &mut shd, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
                     DeleteObject(font_sm as _);
                     DeleteObject(font_bold as _);
@@ -506,26 +675,26 @@ pub fn run_topbar() -> Result<(), String> {
     let cur_dir = default_state_root().join("current");
     let theme = load_active_theme(Some(&cur_dir));
     let (used, total, pct) = query_memory_mb();
+    let (idle0, tot0) = sample_cpu_times();
+    let zero_rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     let _ = BAR_STATE.set(Mutex::new(BarState {
         theme,
         wm_state: None,
+        cpu_pct: 0,
+        prev_idle: idle0,
+        prev_total: tot0,
+        battery_label: query_battery_label(),
         used_ram_mb: used,
         total_ram_mb: total,
         ram_pct: pct,
         clock: format_clock(),
         ws_hitboxes: Vec::new(),
-        layout_box: RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        },
-        menu_box: RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        },
+        layout_box: zero_rc,
+        menu_box: zero_rc,
+        perf_box: zero_rc,
+        clip_box: zero_rc,
+        shot_box: zero_rc,
+        vol_box: zero_rc,
     }));
 
     let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(800);
@@ -678,6 +847,41 @@ fn execute_palette_action(action: &PaletteAction) {
             }
             "taskmgr" => {
                 let _ = Command::new("taskmgr.exe").spawn();
+            }
+            "perf" => {
+                let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                    .arg("--perf")
+                    .spawn();
+            }
+            "clipboard" => {
+                let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                    .arg("--clipboard")
+                    .spawn();
+            }
+            "capture" => {
+                let _ = Command::new(sibling_exe("obuntu-win.exe"))
+                    .arg("capture")
+                    .spawn();
+            }
+            "switcher" => {
+                let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                    .arg("--switcher")
+                    .spawn();
+            }
+            "trim_ram" => {
+                let _ = Command::new(sibling_exe("obuntu-win.exe"))
+                    .arg("trim-ram")
+                    .spawn();
+            }
+            "purge_replaced" => {
+                let cli = sibling_exe("obuntu-win.exe");
+                let _ = Command::new("powershell.exe")
+                    .args([
+                        "-NoExit",
+                        "-Command",
+                        &format!("& '{}' purge-replaced", cli.display()),
+                    ])
+                    .spawn();
             }
             "audit" => {
                 let cli = sibling_exe("obuntu-win.exe");
@@ -1012,6 +1216,13 @@ pub fn run_palette() -> Result<(), String> {
 // ============================================================================
 
 pub fn run_supervisor() -> Result<(), String> {
+    // Single-instance mutex so Winlogon + `obuntu-win apply` never spawn duplicate stacks
+    let mutex_name = to_wide("Local\\ObuntuWinShellSupervisor");
+    let _singleton = unsafe { CreateMutexW(std::ptr::null(), 1, mutex_name.as_ptr()) };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        return Ok(());
+    }
+
     let wm_exe = sibling_exe("obuntu-win-wm.exe");
     let shell_exe = std::env::current_exe().unwrap_or_else(|_| sibling_exe("obuntu-win-shell.exe"));
 
@@ -1354,6 +1565,544 @@ pub fn run_dock() -> Result<(), String> {
     }
 
     refresh_dock_state();
+    let mut msg: MSG = unsafe { std::mem::zeroed() };
+    while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+        unsafe {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    Ok(())
+}
+
+
+// ============================================================================
+// 5. Native Rust Performance & Process Killer Overlay (--perf, Alt+Shift+P)
+// ============================================================================
+
+struct ProcRow {
+    pid: u32,
+    name: String,
+    ws_mb: u64,
+}
+
+struct PerfOverlayState {
+    theme: Theme,
+    rows: Vec<ProcRow>,
+    selected: usize,
+    status: String,
+}
+
+static PERF_STATE: OnceLock<Mutex<PerfOverlayState>> = OnceLock::new();
+
+fn sample_top_processes(limit: usize) -> Vec<ProcRow> {
+    let mut rows = Vec::new();
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap.is_null() || snap == INVALID_HANDLE_VALUE {
+        return rows;
+    }
+    let mut pe: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    pe.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    if unsafe { Process32FirstW(snap, &mut pe) } != 0 {
+        loop {
+            let end = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
+            let name = String::from_utf16_lossy(&pe.szExeFile[..end]);
+            let h = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
+                    0,
+                    pe.th32ProcessID,
+                )
+            };
+            let ws_mb = if !h.is_null() {
+                let mut pmc: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+                pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+                let mb = if unsafe { GetProcessMemoryInfo(h, &mut pmc, pmc.cb) } != 0 {
+                    (pmc.WorkingSetSize as u64) / (1024 * 1024)
+                } else {
+                    0
+                };
+                unsafe { CloseHandle(h) };
+                mb
+            } else {
+                0
+            };
+            if ws_mb > 0 {
+                rows.push(ProcRow {
+                    pid: pe.th32ProcessID,
+                    name,
+                    ws_mb,
+                });
+            }
+            if unsafe { Process32NextW(snap, &mut pe) } == 0 {
+                break;
+            }
+        }
+    }
+    unsafe { CloseHandle(snap) };
+    rows.sort_by(|a, b| b.ws_mb.cmp(&a.ws_mb));
+    rows.truncate(limit);
+    rows
+}
+
+unsafe extern "system" fn perf_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_KILLFOCUS => {
+            DestroyWindow(hwnd);
+            0
+        }
+        WM_KEYDOWN => {
+            let vk = wparam as u32;
+            let mut close = false;
+            if let Some(lock) = PERF_STATE.get() {
+                if let Ok(mut st) = lock.lock() {
+                    match vk {
+                        0x1B => close = true,
+                        0x26 => st.selected = st.selected.saturating_sub(1),
+                        0x28 => {
+                            if st.selected + 1 < st.rows.len() {
+                                st.selected += 1;
+                            }
+                        }
+                        0x4B | 0x2E => {
+                            // K or Del -> terminate selected process
+                            if let Some(row) = st.rows.get(st.selected) {
+                                let pid = row.pid;
+                                let name = row.name.clone();
+                                let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+                                if !h.is_null() {
+                                    let ok = TerminateProcess(h, 0) != 0;
+                                    CloseHandle(h);
+                                    st.status = if ok {
+                                        format!("Terminated {name} (PID {pid})")
+                                    } else {
+                                        format!("Access denied terminating {name}")
+                                    };
+                                }
+                                st.rows = sample_top_processes(12);
+                                st.selected = st.selected.min(st.rows.len().saturating_sub(1));
+                            }
+                        }
+                        0x54 => {
+                            // T -> trim RAM
+                            let _ = Command::new(sibling_exe("obuntu-win.exe"))
+                                .arg("trim-ram")
+                                .output();
+                            st.rows = sample_top_processes(12);
+                            st.status = "Trimmed working sets (EmptyWorkingSet)".into();
+                        }
+                        0x52 => {
+                            st.rows = sample_top_processes(12);
+                            st.status = "Refreshed".into();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if close {
+                DestroyWindow(hwnd);
+            } else {
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+            }
+            0
+        }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc = RECT { left: 0, top: 0, right: 560, bottom: 420 };
+            GetClientRect(hwnd, &mut rc);
+            if let Some(lock) = PERF_STATE.get() {
+                if let Ok(st) = lock.lock() {
+                    let c = &st.theme.colors;
+                    let bg = CreateSolidBrush(hex_to_colorref(&c.bg));
+                    let surf = CreateSolidBrush(hex_to_colorref(&c.surface));
+                    let acc = CreateSolidBrush(hex_to_colorref(&c.accent));
+                    FillRect(hdc, &rc, bg);
+                    SetBkMode(hdc, TRANSPARENT as i32);
+                    let f_hdr = make_font(14, true);
+                    let f_row = make_font(13, false);
+
+                    let (used, total, pct) = query_memory_mb();
+                    let hdr = format!("Obuntu Performance — RAM {used} / {total} MB ({pct}%)");
+                    SelectObject(hdc, f_hdr as _);
+                    SetTextColor(hdc, hex_to_colorref(&c.accent2));
+                    let mut hrc = RECT { left: 14, top: 10, right: rc.right - 14, bottom: 34 };
+                    let hw = to_wide(&hdr);
+                    DrawTextW(hdc, hw.as_ptr(), -1, &mut hrc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+                    SelectObject(hdc, f_row as _);
+                    let mut y = 42;
+                    for (idx, row) in st.rows.iter().enumerate() {
+                        let rrc = RECT { left: 14, top: y, right: rc.right - 14, bottom: y + 26 };
+                        let sel = idx == st.selected;
+                        FillRect(hdc, &rrc, if sel { acc } else { surf });
+                        SetTextColor(hdc, hex_to_colorref(if sel { on_color(&c.accent) } else { &c.fg }));
+                        let mut nrc = RECT { left: rrc.left + 8, top: rrc.top, right: rrc.right - 90, bottom: rrc.bottom };
+                        let nw = to_wide(&format!("{} (PID {})", row.name, row.pid));
+                        DrawTextW(hdc, nw.as_ptr(), -1, &mut nrc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                        let mut mrc = RECT { left: rrc.right - 88, top: rrc.top, right: rrc.right - 8, bottom: rrc.bottom };
+                        let mw = to_wide(&format!("{} MB", row.ws_mb));
+                        DrawTextW(hdc, mw.as_ptr(), -1, &mut mrc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                        y += 28;
+                    }
+
+                    let mut frc = RECT { left: 14, top: rc.bottom - 28, right: rc.right - 14, bottom: rc.bottom - 6 };
+                    SetTextColor(hdc, hex_to_colorref(&c.muted));
+                    let fw = to_wide(&format!("{}  |  K/Del: Kill · T: Trim RAM · R: Refresh · Esc: Close", st.status));
+                    DrawTextW(hdc, fw.as_ptr(), -1, &mut frc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+                    DeleteObject(f_hdr as _);
+                    DeleteObject(f_row as _);
+                    DeleteObject(bg as _);
+                    DeleteObject(surf as _);
+                    DeleteObject(acc as _);
+                }
+            }
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+pub fn run_perf_overlay() -> Result<(), String> {
+    let cur_dir = default_state_root().join("current");
+    let theme = load_active_theme(Some(&cur_dir));
+    let _ = PERF_STATE.set(Mutex::new(PerfOverlayState {
+        theme: theme.clone(),
+        rows: sample_top_processes(12),
+        selected: 0,
+        status: "Top RAM processes".into(),
+    }));
+    run_centered_popup("ObuntuPerfClass", "Obuntu Performance", 560, 420, perf_wnd_proc, &theme)
+}
+
+// ============================================================================
+// 6. Native RAM-Only Clipboard Privacy & Secret Redactor (--clipboard, Alt+Shift+V)
+// ============================================================================
+
+struct ClipState {
+    theme: Theme,
+    raw: String,
+    redacted: String,
+    secret_count: usize,
+    status: String,
+}
+
+static CLIP_STATE: OnceLock<Mutex<ClipState>> = OnceLock::new();
+
+unsafe extern "system" fn clip_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_KILLFOCUS => {
+            DestroyWindow(hwnd);
+            0
+        }
+        WM_KEYDOWN => {
+            let vk = wparam as u32;
+            let mut close = false;
+            if let Some(lock) = CLIP_STATE.get() {
+                if let Ok(mut st) = lock.lock() {
+                    match vk {
+                        0x1B => close = true,
+                        0x52 => {
+                            // R -> redact clipboard in-place
+                            copy_text_to_clipboard(&st.redacted);
+                            st.raw = st.redacted.clone();
+                            st.secret_count = 0;
+                            st.status = "Clipboard redacted in RAM".into();
+                        }
+                        0x57 => {
+                            // W -> wipe clipboard
+                            wipe_clipboard();
+                            st.raw.clear();
+                            st.redacted.clear();
+                            st.secret_count = 0;
+                            st.status = "Clipboard wiped".into();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if close {
+                DestroyWindow(hwnd);
+            } else {
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+            }
+            0
+        }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc = RECT { left: 0, top: 0, right: 560, bottom: 240 };
+            GetClientRect(hwnd, &mut rc);
+            if let Some(lock) = CLIP_STATE.get() {
+                if let Ok(st) = lock.lock() {
+                    let c = &st.theme.colors;
+                    let bg = CreateSolidBrush(hex_to_colorref(&c.bg));
+                    let surf = CreateSolidBrush(hex_to_colorref(&c.surface));
+                    FillRect(hdc, &rc, bg);
+                    SetBkMode(hdc, TRANSPARENT as i32);
+                    let f_hdr = make_font(14, true);
+                    let f_txt = make_font(13, false);
+
+                    SelectObject(hdc, f_hdr as _);
+                    SetTextColor(hdc, hex_to_colorref(if st.secret_count > 0 { &c.red } else { &c.accent2 }));
+                    let hdr = if st.secret_count > 0 {
+                        format!("Obuntu Clipboard (RAM-only) — {} secret(s) detected!", st.secret_count)
+                    } else {
+                        "Obuntu Clipboard (RAM-only, Cloud Sync OFF)".into()
+                    };
+                    let mut hrc = RECT { left: 14, top: 12, right: rc.right - 14, bottom: 36 };
+                    let hw = to_wide(&hdr);
+                    DrawTextW(hdc, hw.as_ptr(), -1, &mut hrc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+                    let box_rc = RECT { left: 14, top: 44, right: rc.right - 14, bottom: rc.bottom - 44 };
+                    FillRect(hdc, &box_rc, surf);
+                    SelectObject(hdc, f_txt as _);
+                    SetTextColor(hdc, hex_to_colorref(&c.fg));
+                    let preview: String = if st.redacted.is_empty() {
+                        "(clipboard is empty or holds image data)".into()
+                    } else {
+                        st.redacted.chars().take(180).collect()
+                    };
+                    let mut prc = RECT { left: box_rc.left + 10, top: box_rc.top + 10, right: box_rc.right - 10, bottom: box_rc.bottom - 10 };
+                    let pw = to_wide(&preview);
+                    DrawTextW(hdc, pw.as_ptr(), -1, &mut prc, DT_LEFT | DT_NOPREFIX);
+
+                    SetTextColor(hdc, hex_to_colorref(&c.muted));
+                    let mut frc = RECT { left: 14, top: rc.bottom - 30, right: rc.right - 14, bottom: rc.bottom - 8 };
+                    let fw = to_wide(&format!("{}  |  R: Redact Secrets · W: Wipe · Esc: Close", st.status));
+                    DrawTextW(hdc, fw.as_ptr(), -1, &mut frc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+                    DeleteObject(f_hdr as _);
+                    DeleteObject(f_txt as _);
+                    DeleteObject(bg as _);
+                    DeleteObject(surf as _);
+                }
+            }
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+pub fn run_clipboard_overlay() -> Result<(), String> {
+    let cur_dir = default_state_root().join("current");
+    let theme = load_active_theme(Some(&cur_dir));
+    let raw = read_clipboard_text();
+    let (redacted, count) = redact_secrets(&raw);
+    let _ = CLIP_STATE.set(Mutex::new(ClipState {
+        theme: theme.clone(),
+        raw,
+        redacted,
+        secret_count: count,
+        status: "Ready".into(),
+    }));
+    run_centered_popup("ObuntuClipClass", "Obuntu Clipboard", 560, 240, clip_wnd_proc, &theme)
+}
+
+// ============================================================================
+// 7. Native Window Switcher Overlay across Workspaces 1-9 (--switcher, Alt+`)
+// ============================================================================
+
+struct SwitcherState {
+    theme: Theme,
+    windows: Vec<WindowInfo>,
+    selected: usize,
+}
+
+static SWITCHER_STATE: OnceLock<Mutex<SwitcherState>> = OnceLock::new();
+
+unsafe extern "system" fn switcher_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_KILLFOCUS => {
+            DestroyWindow(hwnd);
+            0
+        }
+        WM_KEYDOWN => {
+            let vk = wparam as u32;
+            let mut close = false;
+            let mut focus_target = None;
+            if let Some(lock) = SWITCHER_STATE.get() {
+                if let Ok(mut st) = lock.lock() {
+                    match vk {
+                        0x1B => close = true,
+                        0x26 => st.selected = st.selected.saturating_sub(1),
+                        0x28 | 0x09 => {
+                            if !st.windows.is_empty() {
+                                st.selected = (st.selected + 1) % st.windows.len();
+                            }
+                        }
+                        0x0D => {
+                            focus_target = st.windows.get(st.selected).map(|w| w.hwnd);
+                            close = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if let Some(h) = focus_target {
+                let _ = send_wm_ipc(&WmCommand::FocusWindow { hwnd: h });
+            }
+            if close {
+                DestroyWindow(hwnd);
+            } else {
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+            }
+            0
+        }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc = RECT { left: 0, top: 0, right: 540, bottom: 360 };
+            GetClientRect(hwnd, &mut rc);
+            if let Some(lock) = SWITCHER_STATE.get() {
+                if let Ok(st) = lock.lock() {
+                    let c = &st.theme.colors;
+                    let bg = CreateSolidBrush(hex_to_colorref(&c.bg));
+                    let surf = CreateSolidBrush(hex_to_colorref(&c.surface));
+                    let acc = CreateSolidBrush(hex_to_colorref(&c.accent));
+                    FillRect(hdc, &rc, bg);
+                    SetBkMode(hdc, TRANSPARENT as i32);
+                    let f_hdr = make_font(14, true);
+                    let f_row = make_font(13, false);
+
+                    SelectObject(hdc, f_hdr as _);
+                    SetTextColor(hdc, hex_to_colorref(&c.accent2));
+                    let mut hrc = RECT { left: 14, top: 10, right: rc.right - 14, bottom: 34 };
+                    let hw = to_wide("Obuntu Window Switcher (Workspaces 1-9)");
+                    DrawTextW(hdc, hw.as_ptr(), -1, &mut hrc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+                    SelectObject(hdc, f_row as _);
+                    let mut y = 42;
+                    for (idx, w) in st.windows.iter().take(9).enumerate() {
+                        let rrc = RECT { left: 14, top: y, right: rc.right - 14, bottom: y + 30 };
+                        let sel = idx == st.selected;
+                        FillRect(hdc, &rrc, if sel { acc } else { surf });
+                        SetTextColor(hdc, hex_to_colorref(if sel { on_color(&c.accent) } else { &c.fg }));
+                        let mut trc = RECT { left: rrc.left + 10, top: rrc.top, right: rrc.right - 10, bottom: rrc.bottom };
+                        let tw = to_wide(&format!("[WS {}]  {}", w.workspace, w.title));
+                        DrawTextW(hdc, tw.as_ptr(), -1, &mut trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                        y += 32;
+                    }
+
+                    DeleteObject(f_hdr as _);
+                    DeleteObject(f_row as _);
+                    DeleteObject(bg as _);
+                    DeleteObject(surf as _);
+                    DeleteObject(acc as _);
+                }
+            }
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+pub fn run_switcher_overlay() -> Result<(), String> {
+    let cur_dir = default_state_root().join("current");
+    let theme = load_active_theme(Some(&cur_dir));
+    let windows = match send_wm_ipc(&WmCommand::GetState) {
+        Some(WmResponse::Ok { state: Some(s) }) => s.windows,
+        _ => Vec::new(),
+    };
+    let _ = SWITCHER_STATE.set(Mutex::new(SwitcherState {
+        theme: theme.clone(),
+        windows,
+        selected: 0,
+    }));
+    run_centered_popup("ObuntuSwitcherClass", "Obuntu Switcher", 540, 360, switcher_wnd_proc, &theme)
+}
+
+fn run_centered_popup(
+    class_str: &str,
+    title_str: &str,
+    w: i32,
+    h: i32,
+    proc_fn: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+    theme: &Theme,
+) -> Result<(), String> {
+    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(800);
+    let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(600);
+    let x = (screen_w - w) / 2;
+    let y = (screen_h - h) / 3;
+
+    let class_name = to_wide(class_str);
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(proc_fn),
+        lpszClassName: class_name.as_ptr(),
+        ..unsafe { std::mem::zeroed() }
+    };
+    unsafe { RegisterClassW(&wc) };
+
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            class_name.as_ptr(),
+            to_wide(title_str).as_ptr(),
+            WS_POPUP | WS_VISIBLE,
+            x,
+            y,
+            w,
+            h,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    if hwnd.is_null() {
+        return Err(format!("CreateWindowExW for {class_str} failed"));
+    }
+
+    let corner = DWMWCP_ROUND as u32;
+    let border = hex_to_colorref(&theme.colors.accent);
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            &corner as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR as u32,
+            &border as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+    }
+
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
         unsafe {

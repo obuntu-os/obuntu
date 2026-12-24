@@ -9,6 +9,8 @@ pub mod ipc;
 pub mod launcher;
 pub mod layout;
 pub mod manifests;
+pub mod redact;
+pub mod replacements;
 pub mod theme;
 
 #[cfg(test)]

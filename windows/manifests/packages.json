@@ -1,41 +1,11 @@
 {
-  "_comment": "Pinned winget package catalog for Obuntu for Windows. All installations use exact winget IDs with --exact --source winget.",
-  "schema_version": 1,
+  "_comment": "Pinned optional winget package catalog for Obuntu for Windows. Desktop WM, top bar, dock, command palette, file manager, clipboard redactor, screenshot capture, and perf overlay are shipped natively in Rust (rust/obuntu-win/) with zero third-party WebView2/.NET dependencies.",
+  "schema_version": 2,
   "packages": {
-    "glazewm": {
-      "winget_id": "glzr-io.glazewm",
-      "role": "wm",
-      "description": "Native Rust tiling window manager for Windows (Hyprland-parity keybindings)",
-      "profiles": ["minimal", "workstation", "enterprise"]
-    },
-    "zebar": {
-      "winget_id": "glzr-io.zebar",
-      "role": "bar",
-      "description": "Lightweight 24px top bar matching Obuntu Quickshell design tokens",
-      "profiles": ["minimal", "workstation", "enterprise"]
-    },
-    "flow-launcher": {
-      "winget_id": "Flow-Launcher.Flow-Launcher",
-      "role": "launcher",
-      "description": "Fast keyboard command palette (Super+Space / Alt+Space)",
-      "profiles": ["minimal", "workstation", "enterprise"]
-    },
     "windows-terminal": {
       "winget_id": "Microsoft.WindowsTerminal",
       "role": "terminal",
       "description": "GPU-accelerated Windows Terminal themed with Obuntu palettes",
-      "profiles": ["minimal", "workstation", "enterprise"]
-    },
-    "wezterm": {
-      "winget_id": "wez.wezterm",
-      "role": "terminal_alt",
-      "description": "Cross-platform Rust GPU terminal (optional alternative)",
-      "profiles": ["workstation"]
-    },
-    "yazi": {
-      "winget_id": "sxyazi.yazi",
-      "role": "file_manager_tui",
-      "description": "Blazing-fast Rust terminal file manager (instant fallback alongside Flea)",
       "profiles": ["minimal", "workstation", "enterprise"]
     },
     "zen-browser": {
