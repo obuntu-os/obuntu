@@ -281,7 +281,57 @@ def _collect_atspi_rust(
     return out
 
 
+MAX_TABS = 6   # tabs listed for the model; the rest would push the page itself off the list
+
+
+def _thin_tabs(els: list[UIElement], win: dict[str, Any], keep: int = MAX_TABS) -> list[UIElement]:
+    """With many tabs open, keep the active one and a few others with names of their own, and drop the rest along with
+    their close buttons. 40 open tabs once took 40 of the 45 places in the model's list."""
+    tabs = [e for e in els if (e.role or "").lower() in ("tab", "page tab")]
+    if len(tabs) <= keep:
+        return els
+    title = str(win.get("title") or "")
+    active = next((t for t in reversed(tabs) if t.focused or (len(t.name) > 2 and title.startswith(t.name))), None)
+    seen: set[str] = set()
+    kept: list[UIElement] = [active] if active is not None else []
+    for t in sorted(tabs, key=lambda t: t is not active):
+        if len(kept) >= keep:
+            break
+        if t is not active and t.name not in seen:
+            kept.append(t)
+        seen.add(t.name)
+    gone = [t for t in tabs if not any(t is k for k in kept)]
+    out = []
+    for e in els:
+        if any(e is t for t in gone):
+            continue
+        inside = any(t.rect.x <= e.rect.cx < t.rect.x + t.rect.w and t.rect.y <= e.rect.cy < t.rect.y + t.rect.h
+                     and e.rect.w * e.rect.h < t.rect.w * t.rect.h for t in gone)
+        if not inside:
+            out.append(e)
+    return out
+
+
 def collect_atspi_elements(
+    active_window: dict[str, Any],
+    *,
+    max_elements: int = 70,
+    budget_s: float = 1.0,
+    redact_pii: bool = True,
+) -> list[UIElement]:
+    """The window's accessibility elements in reading order, at most `max_elements`. The walk itself looks further, so
+    that thinning out a long row of tabs leaves room for the page."""
+    els = _walk_atspi_elements(active_window, max_elements=min(200, max_elements * 3), budget_s=budget_s, redact_pii=redact_pii)
+    els = _thin_tabs(els, active_window)
+    if len(els) > max_elements:
+        els = sorted(els, key=lambda e: (-e.score, e.rect.y, e.rect.x))[:max_elements]
+        els.sort(key=lambda e: (e.rect.y // 24, e.rect.x))
+    for i, e in enumerate(els, 1):
+        e.id = f"e{i}"
+    return els
+
+
+def _walk_atspi_elements(
     active_window: dict[str, Any],
     *,
     max_elements: int = 70,
@@ -1372,14 +1422,35 @@ def describe_obuntu_ui(run: Callable[..., Any] | None = None) -> dict[str, Any] 
     return d if isinstance(d, dict) and isinstance(d.get("windows"), list) else None
 
 
+# Layers that take the keyboard while they are up. A question for the person (password prompt, script form, screen-share
+# picker) is never described to an agent, so it has to be recognised here: otherwise the app underneath looked focused.
+PRIVATE_LAYERS = {"obuntu-form", "obuntu-polkit", "obuntu-share-picker"}
+KEY_LAYERS = {"obuntu-dock-keys"}                    # the dock's window picker
+
+
+def open_layers() -> set[str]:
+    return {x["ns"] for x in _layer_rects(hypr_request("layers", as_json=True))}
+
+
+def private_prompt() -> str:
+    """The layer of an open question for the person, or ''."""
+    return next(iter(sorted(open_layers() & PRIVATE_LAYERS)), "")
+
+
 def keyboard_focus(desc: dict[str, Any] | None = None, active: dict[str, Any] | None = None,
                    *, describe: Callable[[], dict[str, Any] | None] | None = None) -> dict[str, Any]:
     """Where the NEXT key press goes. An Obuntu panel (layer surface) that holds the keyboard wins
     over Hyprland's active window, which stays the app underneath while a panel is focused:
       {"kind": "obuntu-ui", "ns", "name", "role"}   a control in an Obuntu panel
       {"kind": "obuntu-layer", "ns"}                 an Obuntu panel, no control focused
+      {"kind": "obuntu-private", "ns"}               a question for the person: agents never type into it
       {"kind": "window", "address", "class"}          an app window
       {"kind": "none"}"""
+    up = open_layers()
+    if up & PRIVATE_LAYERS:
+        return {"kind": "obuntu-private", "ns": sorted(up & PRIVATE_LAYERS)[0]}
+    if up & KEY_LAYERS:
+        return {"kind": "obuntu-layer", "ns": sorted(up & KEY_LAYERS)[0]}
     if desc is None:
         desc = (describe or describe_obuntu_ui)()
     for w in (desc or {}).get("windows") or []:
@@ -1404,6 +1475,8 @@ def focus_label(f: dict[str, Any]) -> str:
         return f"the Obuntu control \"{f.get('name') or f.get('role')}\""
     if k == "obuntu-layer":
         return "an Obuntu panel"
+    if k == "obuntu-private":
+        return "a question for the person at the computer"
     if k == "window":
         return f"the {f.get('class') or 'app'} window"
     return "nothing"
@@ -1436,6 +1509,9 @@ def keyboard_refusal(target: dict[str, Any] | None, focus: dict[str, Any], keys:
     """'' when keys/text may go ahead, else a plain refusal. Keys go only where the agent aimed:
     the Obuntu control it clicked (focus still in an Obuntu panel) or the app window it worked in.
     Destructive combos (select-all, delete, close...) need such a target, never a guess."""
+    if focus.get("kind") == "obuntu-private":
+        return ("Refused: a question for the person at the computer is open (a password, a confirmation or a screen share). "
+                "Nothing was typed. Wait until they have answered it.")
     destructive = bool(keys) and _norm_combo(keys) in DESTRUCTIVE_KEYS
     if target is None:
         if destructive:

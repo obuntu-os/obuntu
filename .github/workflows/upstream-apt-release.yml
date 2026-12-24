@@ -178,8 +178,8 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
-          if [[ -n "${R2_ACCESS_KEY_ID:-}" && -f build/site/try/obuntu-desktop.ext4 ]]; then
-            python3 ./scripts/upload-r2.py obuntu-assets obuntu-desktop.ext4 build/site/try/obuntu-desktop.ext4 application/octet-stream "public, max-age=86400"
+          if [[ -n "${R2_ACCESS_KEY_ID:-}" && -f build/site/try/obuntu-desktop.erofs ]]; then
+            python3 ./scripts/upload-r2.py obuntu-assets obuntu-desktop.erofs build/site/try/obuntu-desktop.erofs application/octet-stream "public, max-age=86400"
           else
             echo "Skipping R2 upload (R2_ACCESS_KEY_ID not set or demo image absent)."
           fi
@@ -195,7 +195,7 @@ jobs:
           if [[ -n "${CLOUDFLARE_API_TOKEN:-}" ]]; then
             rm -rf build/cf-pages
             cp -a build/apt-repo build/cf-pages
-            rm -f build/cf-pages/try/obuntu-desktop.ext4
+            rm -f build/cf-pages/try/obuntu-desktop.erofs
             sudo chmod -R a+rX build/cf-pages
             sudo chown -R "$(id -u):$(id -g)" build/cf-pages
             # Pages refuses the whole deploy over one file above 25 MiB (such as Qt's source archive)

@@ -1,0 +1,15 @@
+[Unit]
+Description=Obuntu Pilot Local Vision Actor (on-demand loopback server, 0 MB idle VRAM)
+After=default.target
+
+[Service]
+Type=simple
+Slice=obuntu-agent.slice
+# Keeps 127.0.0.1:8080 ready with 0 MB VRAM when idle; loads the model transparently on use
+# and unloads it after OBUNTU_PILOT_IDLE_TIMEOUT (default 180 s).
+ExecStart=/usr/local/bin/obuntu-computer pilot-model serve --port 8080
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

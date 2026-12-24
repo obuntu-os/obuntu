@@ -21,6 +21,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import secrets
 import shutil
 import time
@@ -28,6 +29,7 @@ from typing import Any, Callable
 
 from . import click_ground as CG
 from . import cloud_guard
+from . import verifier
 from . import PAUSE_FLAG_PATH, RUNTIME_DIR, Rect, ScreenState, UIElement, control, get_runtime_dir
 from .browser_cdp import activate_tab
 from .hypr_ipc import HoldFocus, hypr_dispatch, hypr_request
@@ -162,8 +164,15 @@ def clear_history() -> int:
     return len(tasks) - len(live)
 
 
+def keep_frames_enabled() -> bool:
+    """Full-size frames per turn are kept only on a throwaway VM: OBUNTU_PILOT_KEEP_FRAMES=1 is ignored
+    unless OBUNTU_DATAGEN_DISPOSABLE=1 is set as well (the Gym guest sets both)."""
+    return os.environ.get("OBUNTU_PILOT_KEEP_FRAMES") == "1" and os.environ.get("OBUNTU_DATAGEN_DISPOSABLE") == "1"
+
+
 class TaskRecorder:
-    """One Pilot run. Never stores screenshots beyond small local thumbnails with sensitive fields blacked out."""
+    """One Pilot run. Never stores screenshots beyond small local thumbnails with sensitive fields blacked out
+    (the one exception: full-size frames on a disposable Gym VM, see keep_frames_enabled)."""
 
     def __init__(self, goal: str, *, backend: dict[str, Any], mode: str = "foreground", max_steps: int = 20,
                  task_id: str | None = None) -> None:
@@ -184,6 +193,7 @@ class TaskRecorder:
         except Exception:
             pass
         self._n = 0
+        self.keep_frames = keep_frames_enabled()
         self._flush()  # register before pruning, or prune would treat our new dir as orphaned
         try:
             prune_tasks()
@@ -236,6 +246,27 @@ class TaskRecorder:
             return str(out)
         except Exception:
             return ""
+
+    def frame(self, turn: int, image_path: str, a11y_text: str) -> None:
+        """Disposable Gym VMs only (keep_frames_enabled): the full-size picture (sensitive fields already
+        blacked out) and the accessibility text the model saw on this turn, as f<turn>.jpg / f<turn>.txt,
+        so plan and grounding changes can be replayed offline. A no-op everywhere else."""
+        if not self.keep_frames:
+            return
+        try:
+            txt = self.dir / f"f{turn:03d}.txt"
+            fd = os.open(txt, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(a11y_text)
+            if image_path and pathlib.Path(image_path).is_file():
+                from PIL import Image  # type: ignore
+                out = self.dir / f"f{turn:03d}.jpg"
+                with Image.open(image_path) as im:
+                    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                    with os.fdopen(fd, "wb") as f:
+                        im.convert("RGB").save(f, format="JPEG", quality=90)
+        except Exception:
+            pass
 
     def add_tokens(self, usage: dict[str, Any]) -> dict[str, Any]:
         """Adds one model call's token counts (normalised, counts only) to this task's row."""
@@ -367,8 +398,13 @@ def _wants_image(be: PilotProvider, policy: dict[str, Any], state: ScreenState |
     return sum(1 for e in state.elements if e.source in ("atspi", "cdp")) < RICH_TREE
 
 
+_UI_LINE_RE = re.compile(r'^\s*\[u\d+\]\s+\S+\s+"([^"]*)"')
+
+
 def screen_signature(a11y_text: str, dhash: str = "") -> str:
-    return hashlib.sha1(f"{a11y_text}\x00{dhash}".encode("utf-8", "replace")).hexdigest()
+    stable = "\n".join(ln for ln in (a11y_text or "").splitlines()
+                       if not ((m := _UI_LINE_RE.match(ln)) and verifier._ticking(m.group(1))))
+    return hashlib.sha1(f"{stable}\x00{dhash}".encode("utf-8", "replace")).hexdigest()
 
 
 def _record_tokens(be: PilotProvider, task: "TaskRecorder", res: StepResult, ms: float) -> None:
@@ -596,6 +632,7 @@ def run_native_task(
     session = be.start(f"{goal}\n\n{_ctx}" if _ctx else goal)
     pending_verify: dict[str, Any] | None = None
     ground_mode = CG.mode(policy)
+    type_focus = CG.type_focus_mode(policy)
     click_check: dict[str, Any] | None = None   # last turn's pointer click, judged once the new screen is captured
     first_view: dict[str, Any] | None = None   # the task's first screen, for the optional learned verifier layer
     from . import verifier
@@ -844,6 +881,7 @@ def run_native_task(
                         except Exception:
                             pass
                         task.thumbnail(shot_path, region, state.elements)
+                task.frame(step, shot_path, obs.a11y_text)
                 cur_dhash = state.dhash or (compute_dhash(shot_path) if shot_path else "")
                 sig = screen_signature(obs.a11y_text, cur_dhash)
                 obs.screen_unchanged = bool(prev_screen) and sig == prev_screen
@@ -924,7 +962,7 @@ def run_native_task(
                     emit({"step": step, "backend": res.label, "action": act.to_agent_action()})
                     outcome, stop_all = _run_one(act, state, be, actuator, hud, monitor, task, step, steps_limit,
                                                  confirm_enabled, dry_run, background, redact, res.label,
-                                                 ground_mode=ground_mode, clicks=turn_clicks)
+                                                 ground_mode=ground_mode, type_focus=type_focus, clicks=turn_clicks)
                     if outcome.detail.startswith("HANDOFF:"):
                         why = outcome.detail[len("HANDOFF:"):].strip()
                         hand_off("sign_in", why, step)
@@ -972,7 +1010,10 @@ def run_native_task(
                             lc["retried"] = False
                             pending_verify["click"] = lc
                 aw_key = str((state.active_window or {}).get("address") or (state.active_window or {}).get("title") or "")
-                sig = tuple([aw_key] + [f"{a.kind}|{a.target}|{a.text}|{a.x}|{a.y}" for a in res.actions])
+                sig = tuple([aw_key] + [
+                    f"{a.kind}|{a.target}|{a.text}|{a.x // 16 if a.x is not None else None}|{a.y // 16 if a.y is not None else None}"
+                    for a in res.actions
+                ])
                 repeat_count = repeat_count + 1 if sig == last_sig else 1
                 last_sig = sig
                 if repeat_count >= REPEAT_HANDOFF and res.actions and not stop_all and not monitor.is_paused():
@@ -1051,6 +1092,7 @@ def _geo_rect(geo: Any) -> Rect:
 
 
 RETRY_KINDS = ("click", "double_click", "right_click")
+_FILE_MANAGERS = ("thunar", "nautilus", "nemo", "dolphin", "pcmanfm")
 
 
 def _check_click(cc: dict[str, Any], state: ScreenState, shot_path: str, geo: Any, cur_dhash: str, task: TaskRecorder,
@@ -1076,6 +1118,7 @@ def _check_click(cc: dict[str, Any], state: ScreenState, shot_path: str, geo: An
     vnote = cc.get("vnote") or ""
     ract: PilotAction | None = None
     alt: UIElement | None = None
+    how = ""
     if (ground_mode == "retry" and effect == "no_effect" and not cc.get("retried") and not cc.get("gated")
             and not stopped and act.kind in RETRY_KINDS):
         pick = CG.retry_target(g, act.say, str(cc.get("detail") or ""))
@@ -1089,7 +1132,22 @@ def _check_click(cc: dict[str, Any], state: ScreenState, shot_path: str, geo: An
             if not gated and still_there:   # a send / buy / delete is the model's call, with the person's OK
                 ract = PilotAction(kind=act.kind, x=rx, y=ry, call_id="",
                                    say=(f"Retrying on {alt.name[:40]}" if how == "named" and alt.name else act.say))
-    if ract is None or alt is None:
+        elif (act.kind == "click" and g.el is None and g.hit is None
+              and any(fm in str((state.active_window or {}).get("class") or "").lower() for fm in _FILE_MANAGERS)):
+            probe = PilotAction(kind="double_click", x=g.x, y=g.y, say=act.say)
+            pa = probe.to_agent_action()
+            gated, _why = classify_action_safety(pa["action"], pa, active_window=state.active_window,
+                                                 target_element=None, dest_element=None)
+            if not gated:
+                how = "double_click"
+                ract = PilotAction(kind="double_click", x=g.x, y=g.y, call_id="", say=act.say)
+    if ract is None:
+        if not vnote and effect == "no_effect":
+            cls = str((state.active_window or {}).get("class") or "").lower()
+            hint = (" (in a file manager, double-click a folder or file to open it)"
+                    if act.kind == "click" and g.el is None and g.hit is None
+                    and any(fm in cls for fm in _FILE_MANAGERS) else "")
+            vnote = f"Check: the last click ('{act.caption()}') changed nothing on the screen. Try something different{hint}."
         if vnote:
             session.history.append(vnote)
         return None
@@ -1104,10 +1162,11 @@ def _check_click(cc: dict[str, Any], state: ScreenState, shot_path: str, geo: An
     rc["retry_of"] = cc["n"]
     rc["before_region"] = CG.region_signature(shot_path, rc["g"].x, rc["g"].y, _geo_rect(geo)) if shot_path else None
     rc["before_dhash"] = cur_dhash
-    what = f"“{alt.name[:40]}”" if alt.name else "it"
+    what = f"“{alt.name[:40]}”" if alt is not None and alt.name else "it"
+    how_txt = ("with a double-click" if how == "double_click"
+               else "with the mouse" if how == "pointer" else "on the matching control nearby")
     note = (f"Pilot: the click for '{act.caption()}' changed nothing, so Pilot clicked {what} again "
-            f"{'with the mouse' if how == 'pointer' else 'on the matching control nearby'}"
-            f" ({'ok' if outcome.ok else outcome.detail[:80]}). Check the screen before going on.")
+            f"{how_txt} ({'ok' if outcome.ok else outcome.detail[:80]}). Check the screen before going on.")
     session.history.append(note)
     history_out.append(f"Step {step}: {note}")
     return rc
@@ -1200,6 +1259,28 @@ def _adopt_background_window(query: str, current: dict[str, Any] | None) -> dict
 CG_KINDS = ("click", "double_click", "triple_click", "right_click", "type")
 
 
+def _scroll_pos(act: PilotAction, state: ScreenState) -> tuple[int, int] | None:
+    """Where a wheel scroll goes: the requested point if it sits inside a window on this workspace, else the centre
+    of the active window. Models often scroll at (500, 500), which lands in the gap between two tiled windows."""
+    aw = state.active_window or {}
+    aw_w, aw_h = int(aw.get("w") or 0), int(aw.get("h") or 0)
+    aw_centre = (int(aw.get("x") or 0) + aw_w // 2, int(aw.get("y") or 0) + aw_h // 2) if aw_w > 40 and aw_h > 40 else None
+    if act.x is None or act.y is None:
+        return aw_centre
+    x, y = int(act.x), int(act.y)
+    ws = str(aw.get("workspace") or "")
+    wins = [w for w in (state.windows or []) if not ws or not w.get("workspace") or str(w.get("workspace")) == ws]
+    if aw_w > 40 and aw_h > 40 and aw not in wins:
+        wins.append(aw)
+    if not wins:
+        return (x, y)
+    for w in wins:
+        wx, wy, ww, wh = int(w.get("x") or 0), int(w.get("y") or 0), int(w.get("w") or 0), int(w.get("h") or 0)
+        if ww > 40 and wh > 40 and wx <= x < wx + ww and wy <= y < wy + wh:
+            return (x, y)
+    return aw_centre or (x, y)
+
+
 def _find_el(state: ScreenState, el_id: str) -> UIElement | None:
     low = (el_id or "").strip().lower()
     return next((e for e in state.elements if e.id.lower() == low), None)
@@ -1207,7 +1288,7 @@ def _find_el(state: ScreenState, el_id: str) -> UIElement | None:
 
 def _run_one(act: PilotAction, state: ScreenState, be: PilotProvider, actuator: Any, hud: Any, monitor: Any,
              task: TaskRecorder, step: int, steps_limit: int, confirm_enabled: bool, dry_run: bool,
-             background: bool, redact: bool, label: str, ground_mode: str = "off",
+             background: bool, redact: bool, label: str, ground_mode: str = "off", type_focus: bool = False,
              clicks: list[dict[str, Any]] | None = None) -> tuple[ActionOutcome, bool]:
     """Safety gate + execution for one action. Returns (outcome, stop_everything).
 
@@ -1228,11 +1309,18 @@ def _run_one(act: PilotAction, state: ScreenState, be: PilotProvider, actuator: 
     if g is not None and g.el is not None:
         target_el = g.el
     focus_field = None
-    if act.kind == "type" and act.x is None and ground_mode != "off" and not background:
+    if act.kind == "type" and act.x is None and type_focus and not background:
+        note = ""
         try:
-            focus_field = CG.type_focus_target(state, act.caption())
+            again = getattr(task, "not_typed", None) == act.text and not act.submit   # told once already; never submit a guess
+            focus_field = CG.type_focus_target(state, act.caption(), act.text, insist=again)
+            note = "" if focus_field is not None else CG.not_typed_note(state, act.text)
         except Exception:
             focus_field = None
+        task.not_typed = act.text if note else None
+        if note:    # typing now would go nowhere, and "typed N chars" would tell the model it worked
+            task.step(act.caption(), act.kind, ok=False, detail="not typed: no field has the keyboard")
+            return ActionOutcome(act.call_id, ok=False, detail=note), False
         if focus_field is not None:
             target_el = focus_field     # the safety check sees the field the text goes into
     dest_el = element_at(state, act.x2, act.y2) if act.kind == "drag" else None
@@ -1364,7 +1452,7 @@ def _execute(act: PilotAction, state: ScreenState, actuator: Any, monitor: Any, 
             monitor.mark_ai_cursor_move(act.x2, act.y2, grace_s=2.0)
         return actuator.drag(act.x, act.y, act.x2, act.y2, expected_window_addr=addr)
     if k == "scroll":
-        pos = (act.x, act.y) if act.x is not None else None
+        pos = _scroll_pos(act, state)
         return actuator.scroll(act.direction or "down", max(1, min(15, act.amount or 3)), pos=pos)
     if k == "type":
         if act.x is not None:  # Gemini type_text_at: click the field first

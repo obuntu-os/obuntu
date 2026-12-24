@@ -31,7 +31,7 @@
 <meta name="twitter:description" content="See the Obuntu desktop: tiling windows, a launcher for everything, drop-down settings, a dock and 27 themes, built on Ubuntu 26.04 LTS.">
 <meta name="twitter:image" content="https://obuntu.dev/img/cards/desktop.jpg">
 <meta name="twitter:image:alt" content="Obuntu desktop: Hyprland tiling, launcher and 27 themes">
-<link rel="stylesheet" href="../fonts/fonts.css">
+<link rel="stylesheet" href="../fonts.css">
 <meta name="color-scheme" content="light">
 <link rel="stylesheet" href="../style.css">
 <link rel="stylesheet" href="../skin.css">
@@ -70,6 +70,7 @@
     <div class="page-actions">
       <a class="btn" href="../download/#try-native">Try Obuntu native</a>
       <a class="btn btn-ghost" href="../try/?boot=1">Boot Obuntu in browser</a>
+      <a class="btn btn-ghost" href="../benchmarks/">Repeatable speed tests</a>
     </div>
   </header>
 
@@ -102,12 +103,12 @@
       <article class="cell">
         <span class="cell-k">FILES, APPS &amp; CURSORS <span class="fs-badge fs-tested fs-hidden" data-feature="thunar-remote" hidden></span></span>
         <h3>Flea, Tailscale shares &amp; AppImages</h3>
-        <p>Flea (native Rust/GPUI, with Thunar selectable during install or anytime) handles <code>smb://</code>, <code>sftp://</code>, <code>davs://</code>, archive extraction, Taildrop and live Tailscale peer browsing via <code>obuntu-connect</code> (after installing Tailscale from the top bar). Drop any <code>.AppImage</code> into <code>~/Applications</code> and it pulls the real icon and adds Wayland hints automatically <span class="fs-badge fs-vm" data-feature="appimages" title="Tested 2026-12-17 in Obuntu test VM (real hardware test pending)">VM tested</span>. <code>obuntu-open</code> launches <code>Terminal=true</code> handlers visibly in Ghostty and offers native Quickshell installs for unhandled file types <span class="fs-badge fs-tested fs-hidden" data-feature="smart-file-opener" hidden></span>.</p>
+        <p>Flea (native Rust/GPUI, with Thunar selectable during install or anytime) handles <code>smb://</code>, <code>sftp://</code>, <code>davs://</code>, archive extraction, Taildrop and live Tailscale peer browsing via <code>obuntu-connect</code> (after installing Tailscale from the top bar). Drop any <code>.AppImage</code> into <code>~/Applications</code> and it pulls the real icon and adds Wayland hints automatically <span class="fs-badge fs-tested fs-hidden" data-feature="appimages" hidden></span>. <code>obuntu-open</code> launches <code>Terminal=true</code> handlers visibly in Ghostty and offers native Quickshell installs for unhandled file types <span class="fs-badge fs-tested fs-hidden" data-feature="smart-file-opener" hidden></span>.</p>
       </article>
       <article class="cell">
         <span class="cell-k">HARDWARE <span class="fs-badge fs-tested fs-hidden" data-feature="laptop-hardware" hidden></span></span>
         <h3>Laptops, docks &amp; hybrid GPUs</h3>
-        <p>Official Ubuntu drivers handle NVIDIA and Wi-Fi. Hybrid-GPU laptops keep the discrete card asleep until needed, with Thunderbolt docking, lid handling, TPM 2.0 unlock and battery charge caps wired in. <code>obuntu-gpu</code> shows whether video, screen recording and AI use the GPU, with one-click driver installs <span class="fs-badge fs-tested fs-hidden" data-feature="gpu-accel" hidden></span>, and WireGuard VPNs connect from the menu without extra apps <span class="fs-badge fs-vm" data-feature="vpn-wireguard" title="Tested 2026-12-16 in Obuntu test VM (real hardware test pending)">VM tested</span>.</p>
+        <p>Official Ubuntu drivers handle NVIDIA and Wi-Fi. Hybrid-GPU laptops keep the discrete card asleep until needed, with Thunderbolt docking, lid handling, TPM 2.0 unlock and battery charge caps wired in. <code>obuntu-gpu</code> shows whether video, screen recording and AI use the GPU, with one-click driver installs <span class="fs-badge fs-tested fs-hidden" data-feature="gpu-accel" hidden></span>, and WireGuard VPNs connect from the menu without extra apps <span class="fs-badge fs-tested fs-hidden" data-feature="vpn-wireguard" hidden></span>.</p>
       </article>
       <article class="cell">
         <span class="cell-k">SPOTLIGHT &amp; EXPOSÉ <span class="fs-badge fs-tested fs-hidden" data-feature="unified-spotlight" hidden></span><span class="fs-badge fs-tested fs-hidden" data-feature="obuntu-expose" hidden></span></span>
@@ -159,13 +160,13 @@
     <div class="shot-grid wide">
       <figure class="shot-tile">
         <img src="../img/obuntu-osd.webp" width="1456" height="170" loading="lazy" decoding="async" alt="Volume at 62% and brightness at 80% on-screen bars above the dock">
-        <figcaption><strong>Volume &amp; brightness.</strong> A quiet bar above the dock that never takes focus <span class="fs-badge fs-vm" data-feature="osd-native" title="Tested 2026-12-17 in Obuntu test VM (real hardware test pending)">VM tested</span></figcaption>
+        <figcaption><strong>Volume &amp; brightness.</strong> A quiet bar above the dock that never takes focus <span class="fs-badge fs-tested fs-hidden" data-feature="osd-native" hidden></span></figcaption>
       </figure>
     </div>
     <div class="shot-grid wide">
       <figure class="shot-tile">
         <img src="../img/obuntu-enterprise-center.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="Enterprise Center standalone desktop app showing all 11 sidebar sections (Overview, Join or leave, Policy and permissions, Compliance, Devices, Users and groups, Updates, Network and access, Remote support, Apps, Diagnostics), Standard and Admin view switch, and live Cyber Essentials Plus compliance status">
-        <figcaption><strong>Enterprise Center.</strong> Standalone desktop app for organisation join, signed policy, permissions, compliance and fleet management (100% optional — standalone PCs stay unmanaged) <span class="fs-badge fs-vm" data-feature="enterprise-center" title="Tested 2026-12-17 in Obuntu test VM (real hardware test pending)">VM tested</span></figcaption>
+        <figcaption><strong>Enterprise Center.</strong> Standalone desktop app for organisation join, signed policy, permissions, compliance and fleet management (100% optional — standalone PCs stay unmanaged) <span class="fs-badge fs-tested fs-hidden" data-feature="enterprise-center" hidden></span></figcaption>
       </figure>
     </div>
   </section>
@@ -173,7 +174,7 @@
   <section class="sec" id="themes">
     <div class="sec-head">
       <div class="sec-head-copy">
-        <p class="eyebrow">Live Themes &amp; Custom Artwork <span class="fs-badge fs-vm" data-feature="themes" title="Tested 2026-12-16 in Obuntu test VM (real hardware test pending)">VM tested</span></p>
+        <p class="eyebrow">Live Themes &amp; Custom Artwork <span class="fs-badge fs-tested fs-hidden" data-feature="themes" hidden></span></p>
         <h2>Pick a look and everything follows</h2>
         <p class="intro">Click any signature theme below to preview its real full-resolution wallpaper, animated Hyprland border glow, Quickshell bar, dock, GTK, Foot, Ghostty and Neovim palette switched in one command via <code>obuntu-theme-set</code>.</p>
       </div>
@@ -275,7 +276,7 @@
       <article class="cell hi">
         <span class="cell-k">UNIVERSAL AI HUB &amp; LLM TUNER · SUPER+CTRL+X <span class="fs-badge fs-tested fs-hidden" data-feature="ai-hub" hidden></span></span>
         <h3>23 providers + 4-tier <code>obuntu-llm</code> splitter</h3>
-        <p>Plugs into local engines (Ollama, llama-server, vLLM, LM Studio), keyring-backed APIs (including OpenCode Zen) and subscription CLIs (Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Kiro, Pi, OpenCode, GitHub Copilot). <code>obuntu-llm</code> profiles your CPU/GPU/NVMe, plans 4-tier VRAM → RAM → NVMe → Tailscale RPC GGUF splits, and builds optimised engines (<code>llama-cpp</code>, <code>xolotl</code>, <code>rustingstrata</code>). Claude Code, Codex, Gemini CLI, Copilot, Cursor, OpenCode, Antigravity and Kiro install and sign in from the AI Hub (sign-in opens a small window and your browser). Cloud stays off until you run <code>sudo obuntu-ai policy hybrid</code>. Claude subscription <span class="fs-badge fs-tested fs-hidden" data-feature="ai-claude" hidden></span> · other agent installs <span class="fs-badge fs-vm" data-feature="ai-agent-installs" title="Tested 2026-12-17 in Obuntu test VM (real hardware test pending)">VM tested</span> · offline local models <span class="fs-badge fs-tested fs-hidden" data-feature="ai-local-models" hidden></span></p>
+        <p>Plugs into local engines (Ollama, llama-server, vLLM, LM Studio), keyring-backed APIs (including OpenCode Zen) and subscription CLIs (Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Kiro, Pi, OpenCode, GitHub Copilot). <code>obuntu-llm</code> profiles your CPU/GPU/NVMe, plans 4-tier VRAM → RAM → NVMe → Tailscale RPC GGUF splits, and builds optimised engines (<code>llama-cpp</code>, <code>xolotl</code>, <code>rustingstrata</code>). Claude Code, Codex, Gemini CLI, Copilot, Cursor, OpenCode, Antigravity and Kiro install and sign in from the AI Hub (sign-in opens a small window and your browser). Cloud stays off until you run <code>sudo obuntu-ai policy hybrid</code>. Claude subscription <span class="fs-badge fs-tested fs-hidden" data-feature="ai-claude" hidden></span> · other agent installs <span class="fs-badge fs-tested fs-hidden" data-feature="ai-agent-installs" hidden></span> · offline local models <span class="fs-badge fs-tested fs-hidden" data-feature="ai-local-models" hidden></span></p>
       </article>
       <article class="cell hi">
         <span class="cell-k">COMPUTER CONTROL · SUPER+ALT+A <span class="fs-badge fs-tested fs-hidden" data-feature="ai-computer-pilot" hidden></span></span>
@@ -383,7 +384,7 @@
           <tr data-cat="core"><th scope="row">Exposé &amp; Mission Control <span class="fs-badge fs-tested fs-hidden" data-feature="obuntu-expose" hidden></span></th><td><kbd>Super</kbd> <kbd>E</kbd></td><td>Live window overview with CE+ privacy blur, workspace strip drag-to-move and <kbd>Space</kbd> Quick Look (also 4-finger swipe up / Hot Corners)</td></tr>
           <tr data-cat="core"><th scope="row">Terminal <span class="fs-badge fs-tested fs-hidden" data-feature="ghostty-default-terminal" hidden></span></th><td><kbd>Super</kbd> <kbd>Return</kbd></td><td>Ghostty (change it in Setup › Defaults)</td></tr>
           <tr data-cat="core"><th scope="row">Close window</th><td><kbd>Super</kbd> <kbd>W</kbd></td><td>Closes the active window</td></tr>
-          <tr data-cat="core"><th scope="row">Live cheat sheet <span class="fs-badge fs-vm" data-feature="shortcut-sheet" title="Tested 2026-12-16 in Obuntu test VM (real hardware test pending)">VM tested</span></th><td><kbd>Super</kbd> <kbd>K</kbd></td><td>Lists Obuntu's shortcuts straight from your Hyprland config</td></tr>
+          <tr data-cat="core"><th scope="row">Live cheat sheet <span class="fs-badge fs-tested fs-hidden" data-feature="shortcut-sheet" hidden></span></th><td><kbd>Super</kbd> <kbd>K</kbd></td><td>Lists Obuntu's shortcuts straight from your Hyprland config</td></tr>
           <tr data-cat="ai"><th scope="row">Universal AI Hub <span class="fs-badge fs-tested fs-hidden" data-feature="ai-hub" hidden></span></th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>X</kbd></td><td>23 providers, task routing, MCP/skill sync and local usage stats</td></tr>
           <tr data-cat="ai"><th scope="row">AI bar / scratchpad <span class="fs-badge fs-tested fs-hidden" data-feature="ai-hub" hidden></span></th><td><kbd>Super</kbd> <kbd>A</kbd> / <kbd>Super</kbd> <kbd>X</kbd></td><td>Ask AI, run desktop tasks (<code>@</code>), or open the AI scratchpad</td></tr>
           <tr data-cat="ai"><th scope="row">Computer control / Guide <span class="fs-badge fs-tested fs-hidden" data-feature="ai-computer-pilot" hidden></span></th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>A</kbd> / <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>Alt</kbd> <kbd>A</kbd></td><td>Wayland automation or Visual Guide mode (highlights without clicking)</td></tr>
@@ -433,9 +434,11 @@
         <a href="../security/">Security</a>
         <a href="../enterprise/">Enterprise</a>
         <a href="../status/">Feature status</a>
+        <a href="../hardware/">Hardware</a>
         <a href="../download/">Download</a>
         <a href="../share/">Share</a>
         <a href="../try/?boot=1">Try live</a>
+        <a href="../about/">About</a>
         <a href="https://github.com/obuntu-os/obuntu">GitHub</a>
       </div>
       <div>Obuntu is an independent, unofficial project. It is not affiliated with, sponsored by, or endorsed by Canonical Ltd, Ubuntu, Hyprland, Aqua Security (Trivy), or any other company or project mentioned on this site. All trademarks belong to their respective owners.</div>

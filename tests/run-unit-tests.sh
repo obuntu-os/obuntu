@@ -75,7 +75,7 @@ run "test-hypridle-sources.sh" bash "$ROOT/tests/test-hypridle-sources.sh"
 run "test-keep-awake-nolock.sh" bash "$ROOT/tests/test-keep-awake-nolock.sh"
 
 # Shell tests that use stand-in programs only
-for t in test-launch-terminal.sh test-connect-remote.sh test-scaffold.sh test-shell-cli.sh test-greeter-directory-user.sh test-model-fetch-turn.sh test-notify-ask-ai.sh test-mako-ask-ai.sh test-clipboard-redact.sh test-memory-profile.sh test-flea-integration.sh test-capture.sh test-base-image.sh; do
+for t in test-launch-terminal.sh test-connect-remote.sh test-scaffold.sh test-shell-cli.sh test-greeter-directory-user.sh test-model-fetch-turn.sh test-notify-ask-ai.sh test-mako-ask-ai.sh test-clipboard-redact.sh test-memory-profile.sh test-flea-integration.sh test-capture.sh test-base-image.sh test-ai-sandbox.sh; do
   [[ -f "$ROOT/tests/$t" ]] && run "$t" bash "$ROOT/tests/$t"
 done
 
@@ -104,6 +104,8 @@ run "test-privacy-hwctl.sh" bash "$ROOT/tests/test-privacy-hwctl.sh"
 run "test-site-badges.py" python3 "$ROOT/tests/test-site-badges.py"
 run "test-site-downloads.py" python3 "$ROOT/tests/test-site-downloads.py"
 run "test-site-designs.py" python3 "$ROOT/tests/test-site-designs.py"
+run "test-hardware-page.py" python3 "$ROOT/tests/test-hardware-page.py"
+run "test-benchmarks-page.py" python3 "$ROOT/tests/test-benchmarks-page.py"
 run "test-offload-large-files.py" python3 "$ROOT/tests/test-offload-large-files.py"
 run "test-feature-status-totals.py" python3 "$ROOT/tests/test-feature-status-totals.py"
 

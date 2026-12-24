@@ -142,6 +142,7 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-voice-profiles",
         "etc/systemd/user/obuntu-voice-listen.service",
         "etc/systemd/user/obuntu-dictate.service",
+        "etc/systemd/user/obuntu-pilot-actor.service",
         "etc/systemd/user/obuntu-doctor.service",
     }
     ai_prefixes = (
@@ -421,14 +422,14 @@ exit 0
     },
     "obuntu-desktop": {
         "depends": (
-            f"obuntu-core (= {version}), quickshell, qt6-wayland, mako-notifier, zenity, qrencode, wl-clipboard, brightnessctl, libnotify-bin, "
+            f"obuntu-core (= {version}), quickshell, qt6-wayland, qt6-svg-plugins, adwaita-icon-theme-legacy, mako-notifier, zenity, qrencode, wl-clipboard, brightnessctl, libnotify-bin, "
             # Runtime tools the shell/scripts call; listed here so `apt upgrade` machines get them too.
             "alsa-utils, alsa-ucm-conf, locales, less, rfkill, wlsunset, pulseaudio-utils, x11-xserver-utils, xdg-desktop-portal-hyprland, hyprpolkitagent, pkexec, "
             "wtype, grim, slurp, jq, python3-dbus"
         ),
         # Window title bars (obuntu-titlebars); optional, the desktop works without it
         # Kept lean ("Bare"): title bars, QR decode, pactl (mic+desktop audio, OpenWhispr) and Ghostty.
-        "recommends": "obuntu-flea, hyprland-plugin-hyprbars, python3-pil, pulseaudio-utils, ghostty, network-manager-openvpn, libsecret-tools, vainfo",
+        "recommends": "obuntu-flea, hyprland-plugin-hyprbars, python3-pil, pulseaudio-utils, ghostty, network-manager-openvpn, libsecret-tools, vainfo, aardvark-dns",
         # Used when present: webcam overlay (mpv), monitor brightness (ddcutil), rootless Podman (uidmap)
         "suggests": "mpv, ddcutil, uidmap",
         "description": "Obuntu Hyprland + Quickshell desktop shell, 27 themes, cursors & Plymouth splash\n"

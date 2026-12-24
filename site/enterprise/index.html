@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Obuntu for organisations: Linux fleet policy you host</title>
-<meta name="description" content="Manage Linux desktops with Active Directory or Samba sign-in, signed policy and audit evidence, on your own server or cloud. Open source, optional and no staff monitoring.">
+<meta name="description" content="Manage Linux desktops with Active Directory or Samba sign-in, signed policy and audit evidence, on your own server or cloud. Public source, optional and no staff monitoring.">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
 <meta name="theme-color" content="#ffffff">
 <script src="../design.js"></script>
@@ -19,7 +19,7 @@
 <meta property="og:locale" content="en_GB">
 <meta property="og:url" content="https://obuntu.dev/enterprise/">
 <meta property="og:title" content="Obuntu for organisations: Linux fleet policy you host">
-<meta property="og:description" content="Manage Linux desktops with Active Directory or Samba sign-in, signed policy and audit evidence, on your own server or cloud. Open source, optional and no staff monitoring.">
+<meta property="og:description" content="Manage Linux desktops with Active Directory or Samba sign-in, signed policy and audit evidence, on your own server or cloud. Public source, optional and no staff monitoring.">
 <meta property="og:image" content="https://obuntu.dev/img/cards/enterprise.jpg">
 <meta property="og:image:secure_url" content="https://obuntu.dev/img/cards/enterprise.jpg">
 <meta property="og:image:type" content="image/jpeg">
@@ -28,10 +28,10 @@
 <meta property="og:image:alt" content="Obuntu for organisations: Linux fleet policy you host">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Obuntu for organisations: Linux fleet policy you host">
-<meta name="twitter:description" content="Manage Linux desktops with Active Directory or Samba sign-in, signed policy and audit evidence, on your own server or cloud. Open source, optional and no staff monitoring.">
+<meta name="twitter:description" content="Manage Linux desktops with Active Directory or Samba sign-in, signed policy and audit evidence, on your own server or cloud. Public source, optional and no staff monitoring.">
 <meta name="twitter:image" content="https://obuntu.dev/img/cards/enterprise.jpg">
 <meta name="twitter:image:alt" content="Obuntu for organisations: Linux fleet policy you host">
-<link rel="stylesheet" href="../fonts/fonts.css">
+<link rel="stylesheet" href="../fonts.css">
 <meta name="color-scheme" content="light">
 <script src="../coi-serviceworker.js"></script>
 <link rel="stylesheet" href="../style.css">
@@ -43,7 +43,7 @@
   "@type": "WebPage",
   "name": "Enterprise & Fleet Management | Obuntu",
   "url": "https://obuntu.dev/enterprise/",
-  "description": "Optional open-source directory sign-in, minisign-signed TOML policy, self-hosted Enterprise Center and Obuntu Cloud for Ubuntu 26.04 LTS fleets.",
+  "description": "Optional public-source directory sign-in, minisign-signed TOML policy, self-hosted Enterprise Center and Obuntu Cloud for Ubuntu 26.04 LTS fleets.",
   "isPartOf": { "@type": "WebSite", "name": "Obuntu", "url": "https://obuntu.dev/" },
   "breadcrumb": {
     "@type": "BreadcrumbList",
@@ -68,7 +68,7 @@
     <div class="ent-hero-copy">
       <p class="eyebrow">Obuntu Enterprise &amp; Fleet Management</p>
       <h1>Manage a fleet without watching people</h1>
-      <p class="lede">Obuntu never phones home and never needs an account, Ubuntu Pro, ADSys or Landscape. When a team wants central sign-in, cryptographically signed policy, audit evidence or remote screen lock, everything is open source and runs on your own infrastructure or your own Cloudflare account.</p>
+      <p class="lede">Obuntu never phones home and never needs an account, Ubuntu Pro, ADSys or Landscape. When a team wants central sign-in, cryptographically signed policy, audit evidence or remote screen lock, the source of everything is public, and it runs on your own infrastructure or your own Cloudflare account.</p>
       <div class="page-actions">
         <span class="btn btn-ghost" aria-disabled="true">Obuntu Cloud Console &mdash; Coming soon (Invite-only)</span>
         <a class="btn btn-ghost" href="#console-preview">Preview the console</a>
@@ -86,7 +86,7 @@
       <div><dt>Cryptography</dt><dd>Hybrid ML-KEM TLS 1.3 &amp; SSH <span>· LUKS2 512-bit XTS PQ audit · <code>obuntu-crypto</code></span> <span class="fs-badge fs-tested fs-hidden" data-feature="pqc-and-kernel7" hidden></span></dd></div>
       <div><dt>Rollout</dt><dd><code>canary</code> → <code>pilot</code> → <code>standard</code> <span>· custom rings · health-gated</span></dd></div>
       <div><dt>Evidence</dt><dd>Cyber Essentials Plus archives <span>for your assessor · signed · retention-locked</span></dd></div>
-      <div><dt>Status</dt><dd><span class="fs-badge fs-vm" data-feature="enterprise-center" title="Tested 2026-12-17 in Obuntu test VM (real hardware test pending)">VM tested</span> <a href="../status/">Feature status</a></dd></div>
+      <div><dt>Status</dt><dd><span class="fs-badge fs-tested fs-hidden" data-feature="enterprise-center" hidden></span> <a href="../status/">Feature status</a></dd></div>
       </dl>
     </div>
   </header>
@@ -119,7 +119,7 @@
         <h2 id="console-preview-h">Try the console before you install it</h2>
         <p class="intro">A faithful, working model of the <code>obuntu-console</code> web console. Click through the fleet inventory, the twelve-section Policy Studio and the directory, roles and evidence view. Every host name, realm and number here is demo data.</p>
       </div>
-      <p class="ec-aside small"><span class="fs-badge fs-vm" data-feature="enterprise-center" title="Tested 2026-12-17 in Obuntu test VM (real hardware test pending)">VM tested</span> Same views on your own server or your own Cloudflare account.</p>
+      <p class="ec-aside small"><span class="fs-badge fs-tested fs-hidden" data-feature="enterprise-center" hidden></span> Same views on your own server or your own Cloudflare account.</p>
     </div>
   </div>
   <div class="wrap wrap-wide">
@@ -838,7 +838,7 @@ obuntu-enterprise preflight ad --domain corp.example.com --admin Administrator</
         <div class="bento bento-3">
           <article class="cell">
             <span class="cell-k">YOUR OWN CLOUDFLARE <span class="fs-badge fs-tested fs-hidden" data-feature="cloud-service" hidden></span></span>
-            <h3>Open-source Workers + isolated D1</h3>
+            <h3>Public-source Workers + isolated D1</h3>
             <p><a href="https://github.com/obuntu-os/obuntu-cloud"><code>obuntu-os/obuntu-cloud</code></a> runs in your own Cloudflare account — there is no vendor-hosted SaaS middleman. Supports per-tenant isolated D1 databases and <code>global</code>, <code>eu</code>, <code>uk</code>, <code>us</code> and <code>fedramp</code> jurisdiction tags.</p>
           </article>
           <article class="cell">
@@ -944,7 +944,7 @@ obuntu-enterprise join --cloud https://console.example.com --code JOIN-XXXX-YYYY
       <div class="sec-head-copy">
         <p class="eyebrow">Inspect &amp; Verify</p>
         <h2>Open code, plain commands</h2>
-        <p class="intro">Every client enforcer on the workstation and every route on the server is open-source code you can read, self-test offline and audit before rolling out.</p>
+        <p class="intro">Every client enforcer on the workstation and every route on the server is public code you can read, self-test offline and audit before rolling out.</p>
       </div>
     </div>
 
@@ -1005,9 +1005,11 @@ obuntu-enterprise join --cloud https://console.example.com --code JOIN-XXXX-YYYY
         <a href="../security/">Security</a>
         <a href="./">Enterprise</a>
         <a href="../status/">Feature status</a>
+        <a href="../hardware/">Hardware</a>
         <a href="../download/">Download</a>
         <a href="../share/">Share</a>
         <a href="../try/?boot=1">Try live</a>
+        <a href="../about/">About</a>
         <a href="https://github.com/obuntu-os/obuntu">GitHub</a>
       </div>
       <div>Obuntu is an independent, unofficial project. It is not affiliated with, sponsored by, or endorsed by Canonical Ltd, Ubuntu, Hyprland, Cloudflare, Microsoft, Aqua Security (Trivy), or any other company or project mentioned on this site. All trademarks belong to their respective owners.</div>

@@ -961,6 +961,9 @@ class TokenSavingTests(unittest.TestCase):
         self.assertEqual(a, PL.screen_signature("<screen>x</screen>", "ab"))
         self.assertNotEqual(a, PL.screen_signature("<screen>x</screen>", "ac"))
         self.assertNotEqual(a, PL.screen_signature("<screen>y</screen>", "ab"))
+        bar1 = '  [u9] button "Stop computer pilot, PILOT 1/20"\n  [u11] button "Processor 24%, memory 22%"\n  [e1] button "Send"'
+        bar2 = '  [u9] button "Stop computer pilot, PILOT 2/20"\n  [u11] button "Processor 41%, memory 23%"\n  [e1] button "Send"'
+        self.assertEqual(PL.screen_signature(bar1, "ab"), PL.screen_signature(bar2, "ab"))
 
 
 class ResolveTests(unittest.TestCase):
@@ -1197,6 +1200,58 @@ class CloudScreenshotGuardTests(unittest.TestCase):
                             active_window={"class": "teams-for-linux", "title": "t"})
         out = be.guard_observation(obs, policy())
         self.assertEqual(out.screenshot_b64, "")
+
+
+class KeepFramesTests(unittest.TestCase):
+    def test_frames_only_on_a_disposable_vm(self):
+        for env, want in (({"OBUNTU_PILOT_KEEP_FRAMES": "1"}, False),
+                          ({"OBUNTU_PILOT_KEEP_FRAMES": "1", "OBUNTU_DATAGEN_DISPOSABLE": "1"}, True),
+                          ({"OBUNTU_DATAGEN_DISPOSABLE": "1"}, False)):
+            with unittest.mock.patch.dict(os.environ, env, clear=False):
+                for k in ("OBUNTU_PILOT_KEEP_FRAMES", "OBUNTU_DATAGEN_DISPOSABLE"):
+                    if k not in env:
+                        os.environ.pop(k, None)
+                rec = Recorder({"content": [tool("t1", "left_click", {"coordinate": [250, 115]})], "stop_reason": "tool_use"}, END)
+                res, _hud, _act = run(P.AnthropicComputerUse(transport=rec, key_lookup=keys))
+                d = PL.TASKS_DIR / res["task_id"]
+                self.assertEqual((d / "f001.txt").is_file(), want, env)
+                if want:
+                    self.assertIn("<screen", (d / "f001.txt").read_text())
+
+    def test_frame_keeps_full_size_picture(self):
+        try:
+            from PIL import Image  # type: ignore
+        except ImportError:
+            self.skipTest("no PIL")
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_PILOT_KEEP_FRAMES": "1", "OBUNTU_DATAGEN_DISPOSABLE": "1"}):
+            t = PL.TaskRecorder("g", backend={})
+        src = t.dir / "shot.png"
+        Image.new("RGB", (1280, 800), "white").save(src)
+        t.frame(3, str(src), "<screen>x</screen>")
+        with Image.open(t.dir / "f003.jpg") as im:
+            self.assertEqual(im.size, (1280, 800))
+        self.assertEqual((t.dir / "f003.txt").read_text(), "<screen>x</screen>")
+
+
+class ScrollPosTests(unittest.TestCase):
+    def _tiled_state(self):
+        left = {"address": "0x1", "class": "thunar", "workspace": "1", "x": 10, "y": 34, "w": 944, "h": 988}
+        right = {"address": "0x2", "class": "brave-browser", "workspace": "1", "x": 966, "y": 34, "w": 944, "h": 988}
+        return PL.ScreenState(timestamp=0.0, monitors=[], windows=[left, right], active_window=right,
+                              cursor=(0, 0), elements=[], tiers_used=[])
+
+    def test_scroll_in_gap_between_tiled_windows_moves_into_active_window(self):
+        st = self._tiled_state()
+        self.assertEqual(PL._scroll_pos(P.PilotAction(kind="scroll", x=960, y=660), st), (1438, 528))
+
+    def test_scroll_without_coords_uses_active_window_centre(self):
+        st = self._tiled_state()
+        self.assertEqual(PL._scroll_pos(P.PilotAction(kind="scroll"), st), (1438, 528))
+
+    def test_scroll_inside_any_window_keeps_its_point(self):
+        st = self._tiled_state()
+        self.assertEqual(PL._scroll_pos(P.PilotAction(kind="scroll", x=300, y=400), st), (300, 400))
+        self.assertEqual(PL._scroll_pos(P.PilotAction(kind="scroll", x=1200, y=400), st), (1200, 400))
 
 
 if __name__ == "__main__":

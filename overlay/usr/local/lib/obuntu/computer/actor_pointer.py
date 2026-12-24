@@ -14,6 +14,8 @@ import pathlib
 import threading
 from typing import Any, Sequence
 
+import onnx_quiet
+
 MODEL_NAME = "obuntu-actor-pointer.int8.onnx"
 TOKENIZER_NAME = "tokenizer.json"
 DEFAULT_MAX_LEN = 64
@@ -84,9 +86,7 @@ class Pointer:
         self.tok.enable_padding(pad_id=pad_id, pad_token="[PAD]")
         so = ort.SessionOptions()
         so.intra_op_num_threads = max(2, min(4, (os.cpu_count() or 4) // 2))
-        self.session = ort.InferenceSession(
-            str(model_dir / MODEL_NAME), sess_options=so, providers=["CPUExecutionProvider"]
-        )
+        self.session = onnx_quiet.session(model_dir / MODEL_NAME, so)
 
     def score(self, query: str, descriptions: Sequence[str]) -> list[float]:
         import numpy as np

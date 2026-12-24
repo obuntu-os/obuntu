@@ -178,7 +178,10 @@ install_action() {
       ;;
     pi-agent)
       echo "Installing Pi coding agent..."
-      npm_user_install @mariozechner/pi-coding-agent
+      # the package's old name (no more updates) owns the same `pi` command, so it has to go first
+      [[ ! -d "${HOME}/.local/lib/node_modules/@mariozechner/pi-coding-agent" ]] \
+        || as_desktop_user "npm uninstall -g --prefix \"\$HOME/.local\" --no-fund --no-audit @mariozechner/pi-coding-agent"
+      npm_user_install @earendil-works/pi-coding-agent
       ;;
     t3-code)
       echo "T3 Code Desktop: download signed .deb / AppImage from https://t3.codes"

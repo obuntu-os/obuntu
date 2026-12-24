@@ -12,6 +12,7 @@ import os
 import pathlib
 import tempfile
 import unittest
+import unittest.mock
 from unittest import mock
 
 from computer import Rect, perception
@@ -306,6 +307,35 @@ class KeyboardFocusTests(unittest.TestCase):
         other = {"kind": "window", "address": "0xother", "class": "firefox"}
         self.assertIn("Refused", perception.keyboard_refusal(win_target, perception.keyboard_focus({"windows": []}, other)))
 
+    @staticmethod
+    def layers(*names):
+        return mock.patch.object(perception, "hypr_request", side_effect=lambda what, **k: {"eDP-1": {"levels": {"3": [
+            {"namespace": n, "x": 0, "y": 0, "w": 1, "h": 1} for n in names]}}} if what == "layers" else {})
+
+    def test_password_prompts_and_forms_are_the_persons(self):
+        """Seen live: with a password prompt open, an agent's Escape went to the app window underneath."""
+        from computer import actuator
+        win_target = {"kind": "window", "address": "0xt3", "class": "com.t3tools.T3Code"}
+        for ns in ("obuntu-form", "obuntu-polkit", "obuntu-share-picker"):
+            with self.layers("quickshell", ns), mock.patch.object(actuator, "hypr_dispatch") as sent, \
+                    mock.patch.object(actuator.subprocess, "run") as ran, \
+                    mock.patch.object(actuator.shutil, "which", return_value="/usr/bin/wtype"):
+                f = perception.keyboard_focus({"windows": []}, T3)
+                self.assertEqual(f, {"kind": "obuntu-private", "ns": ns})
+                for target in (None, win_target):
+                    self.assertIn("Refused", perception.keyboard_refusal(target, f, "Tab"))
+                act = actuator.WaylandActuator()
+                self.assertEqual(act.press_key("Return"), (False, actuator.PRIVATE_PROMPT))
+                self.assertEqual(act.type_text("hello"), (False, actuator.PRIVATE_PROMPT))
+                sent.assert_not_called()
+                ran.assert_not_called()
+
+    def test_the_docks_window_picker_gets_the_keys(self):
+        with self.layers("quickshell", "obuntu-dock", "obuntu-dock-keys"):
+            self.assertEqual(perception.keyboard_focus({"windows": []}, T3), {"kind": "obuntu-layer", "ns": "obuntu-dock-keys"})
+        with self.layers("quickshell", "obuntu-dock"):
+            self.assertEqual(perception.keyboard_focus({"windows": []}, T3)["kind"], "window")
+
     def test_destructive_combos_need_a_target(self):
         on_app = perception.keyboard_focus({"windows": []}, T3)
         for combo in ("Ctrl+A", "control+a", "Delete", "BackSpace", "ctrl+w", "Ctrl+Q", "alt+F4"):
@@ -441,6 +471,36 @@ class DevicePixelTests(unittest.TestCase):
         out = perception.fix_device_px(els, self.WIN, scale=1.25)
         self.assertEqual(out[1].rect, Rect(20, 50, 28, 28))
         self.assertEqual(out[0].rect, Rect(10, 114, 1516, 692))
+
+
+class ManyTabsTests(unittest.TestCase):
+    WIN = {"title": "Feed - Brave", "x": 0, "y": 0, "w": 1900, "h": 1000}
+
+    @staticmethod
+    def _els(n):
+        from computer import perception as PC
+        E, R = PC.UIElement, PC.Rect
+        out = []
+        for i in range(n):
+            out.append(E(id=f"e{i}", role="tab", name="Feed" if i == n - 1 else f"Page {i % 9}", rect=R(i * 40, 5, 40, 30), score=2.0))
+            out.append(E(id=f"c{i}", role="button", name="Close", rect=R(i * 40 + 28, 12, 10, 10), score=2.0))
+        out += [E(id=f"p{i}", role="button", name=f"Like {i}", rect=R(300, 200 + i * 30, 60, 24), score=2.0) for i in range(30)]
+        return out
+
+    def test_many_tabs_leave_room_for_the_page(self):
+        from computer import perception as PC
+        with unittest.mock.patch.object(PC, "_walk_atspi_elements", lambda *_a, **k: self._els(40)[:k["max_elements"]]):
+            els = PC.collect_atspi_elements(self.WIN, max_elements=65)
+        tabs = [e.name for e in els if e.role == "tab"]
+        self.assertEqual((len(tabs), "Feed" in tabs, len(set(tabs))), (PC.MAX_TABS, True, PC.MAX_TABS))
+        self.assertEqual(sum(e.name.startswith("Like") for e in els), 30)
+        self.assertEqual(sum(e.name == "Close" for e in els), PC.MAX_TABS)   # only the kept tabs' own close buttons
+        self.assertEqual([e.id for e in els], [f"e{i}" for i in range(1, len(els) + 1)])
+
+    def test_a_few_tabs_are_left_alone(self):
+        from computer import perception as PC
+        els = self._els(5)
+        self.assertIs(PC._thin_tabs(els, self.WIN), els)
 
 
 if __name__ == "__main__":

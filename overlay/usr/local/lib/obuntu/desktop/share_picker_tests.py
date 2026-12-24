@@ -347,7 +347,7 @@ class Manager(Sandbox):
 
 class ShellSide(unittest.TestCase):
     def test_the_picker_is_wired_into_the_shell_and_answers_the_same_ipc(self):
-        shell = (QS / "shell.qml").read_text()
+        shell = (QS / "shell.qml").read_text() + (QS / "Late.qml").read_text()
         self.assertIn("SharePicker {", shell)
         self.assertRegex(shell, r"roots: \[[^\]]*sharePicker")
         qml = (QS / "overlays/SharePicker.qml").read_text()

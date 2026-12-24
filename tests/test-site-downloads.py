@@ -11,7 +11,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("stamp", ROOT / "scripts" / "stamp-site.py")
 stamp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(stamp)
-PAGES = [ROOT / "site/release/index.html", ROOT / "site/download/index.html"]
+PAGES = [ROOT / "site/download/index.html"]
 
 
 class SiteDownloads(unittest.TestCase):
@@ -67,6 +67,30 @@ class SiteDownloads(unittest.TestCase):
         name = "googleabf537489c67afd3.html"
         self.assertEqual((ROOT / "site" / name).read_text(), f"google-site-verification: {name}")
         self.assertIn(name, (ROOT / "scripts/build-site.sh").read_text())
+
+    def test_licence_is_named_as_in_the_licence_file(self):
+        """Obuntu uses the OSI-approved MIT License everywhere."""
+        lic = (ROOT / "LICENSE").read_text()
+        self.assertTrue(lic.startswith("MIT License\n"))
+        self.assertNotIn("MITNC-1.0", lic)
+        for page in [ROOT / "README.md", ROOT / "site/404.html", *(ROOT / "site").glob("**/index.html")]:
+            text = page.read_text()
+            self.assertNotRegex(text, r"MITNC-1\.0|MIT \+ NO CLAUDE", page)
+
+    def test_fonts_reach_visitors(self):
+        """/fonts/ is cached for a year, so only font files may live there, never the stylesheet that lists them."""
+        site = ROOT / "site"
+        self.assertEqual([f.name for f in (site / "fonts").iterdir() if f.suffix not in (".woff2", ".txt")], [])
+        css = (site / "fonts.css").read_text()
+        for src in re.findall(r"url\(([^)]+)\)", css):
+            self.assertTrue((site / src).is_file(), src)
+        for family in ("Onest", "Martian Mono"):
+            self.assertIn(f"font-family: '{family}'", css)
+        for page in [site / "404.html", *site.glob("**/index.html")]:
+            href = re.search(r'<link rel="stylesheet" href="([^"]*fonts[^"]*)"', page.read_text())[1]
+            target = site / href.lstrip("/") if href.startswith("/") else (page.parent / href).resolve()
+            self.assertEqual(target, site / "fonts.css", page)
+        self.assertIn("site/fonts.css", (ROOT / "scripts/build-site.sh").read_text())
 
 
 if __name__ == "__main__":

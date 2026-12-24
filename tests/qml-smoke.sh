@@ -24,7 +24,7 @@ while [[ $# -gt 0 ]]; do
 done
 command -v qs >/dev/null || { echo "qs not installed: skipped"; exit 0; }
 
-T="$(mktemp -d /tmp/qsh.XXXXXX)"      # short: the IPC socket path must fit
+T="$(mktemp -d "${TMPDIR:-/tmp}/qsh.XXXXXX")"      # short: the IPC socket path must fit
 pid=""
 cleanup() { [[ -n "${QML_SMOKE_LOG:-}" ]] && cp "$T/log.txt" "$QML_SMOKE_LOG"; [[ -n "$pid" ]] && kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rm -rf "$T"; }
 trap cleanup EXIT
@@ -77,6 +77,13 @@ for _ in $(seq 1 60); do
   if ipc harness count >/dev/null 2>&1; then up=1; break; fi
 done
 if (( ! up )); then echo "shell did not start"; sed 's/\x1b\[[0-9;]*m//g' "$T/log.txt" | tail -30; exit 1; fi
+# shell.qml paints TopBar and Dock first, then loads Late.qml asynchronously; wait for Late.qml before calling panel IPC.
+if [[ "$ENTRY" == "shell.qml" ]]; then
+  for _ in $(seq 1 40); do
+    [[ "$(ipc shell ready 2>/dev/null | tr -d '[:space:]')" == "true" ]] && break
+    sleep 0.25
+  done
+fi
 
 custom_steps="$steps"
 if [[ -z "$steps" ]]; then
@@ -142,6 +149,9 @@ if [[ -z "${custom_steps:-}" ]]; then
   expect "nothing holds the keyboard when every popup is closed" [ -z "$(kb)" ]
   expect "no click catcher left behind" no_vis "obuntu-panel-backdrop"
   ipc panel open network >/dev/null; sleep 0.5
+  nf="$(ipc ui describe | python3 -c 'import json,sys
+print(next((c["name"] for w in json.load(sys.stdin)["windows"] for c in w["controls"] if c.get("focused") and w["ns"]=="obuntu-panel"), "none"))')"
+  expect "network panel: the keyboard starts on a tab, never on Aeroplane mode (got: $nf)" [ "$nf" != "Aeroplane mode" ] && [ "$nf" != none ]
   expect "open panel takes the keyboard" has_kb "obuntu-panel"
   expect "a panel opened over IPC becomes visible" has_vis "obuntu-panel "
   ipc harness event openwindow "a1b2,1,hyprpolkitagent,Authenticate" >/dev/null; sleep 0.5

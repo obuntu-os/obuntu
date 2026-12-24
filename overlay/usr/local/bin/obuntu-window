@@ -20,6 +20,7 @@ Minimised windows live on the hidden special:minimized workspace.
   obuntu-window float-pin [address]  pop the window out: float it, pin it on every
                                      workspace and keep it above; run again to put it back
   obuntu-window close [addr]         title-bar close: quits the app with its last window (Title bars › Close button)
+  obuntu-window raise CLASS          bring an app's window to the front, also when it is minimised
   obuntu-window close-all            close every window (asks first)
   obuntu-window aspect [address]     a lone tiled window is centred at a 4:3 width
                                      instead of full width; run again to undo
@@ -73,6 +74,19 @@ def minimised() -> list:
     cs = [c for c in hj("clients") or [] if c["workspace"]["name"] == WS]
     # focusHistoryID: lower = used more recently
     return sorted(cs, key=lambda c: c.get("focusHistoryID", 0))
+
+
+def raise_window(cls: str) -> int:
+    """Bring the app's window to the front; a minimised one comes back to the workspace you are on."""
+    c = min((c for c in hj("clients") or [] if c.get("class") == cls), key=lambda c: c.get("focusHistoryID", 0), default=None)
+    if not c:
+        return 1
+    if c["workspace"]["name"] == WS:
+        ws = current_ws()
+        close_overlay()
+        disp("movetoworkspace", f"{ws},address:{c['address']}")
+    disp("focuswindow", f"address:{c['address']}")
+    return 0
 
 
 def state_file() -> str:
@@ -630,6 +644,11 @@ def main(a: list[str]) -> int:
             return 1
         disp("movetoworkspace", f"{current_ws()},address:{addr}")
         disp("focuswindow", f"address:{addr}")
+    elif cmd == "raise":
+        if len(a) < 2:
+            print("usage: obuntu-window raise CLASS", file=sys.stderr)
+            return 2
+        return raise_window(a[1])
     elif cmd == "restore-all":
         close_overlay()
         ws = current_ws()

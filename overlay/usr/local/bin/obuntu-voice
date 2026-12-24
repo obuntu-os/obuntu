@@ -592,6 +592,8 @@ def main() -> int:
     s.add_argument("--json", action="store_true")
     s = sub.add_parser("status")
     s.add_argument("--json", action="store_true")
+    s = sub.add_parser("unload", help="Unload local voice cleanup/assistant LLMs immediately to free GPU VRAM")
+    s.add_argument("--json", action="store_true")
     s = sub.add_parser("always-on")
     s.add_argument("state", nargs="?", default="status", choices=("on", "off", "toggle", "status"))
     for name in ("route", "test-file"):
@@ -655,6 +657,13 @@ def main() -> int:
         return 0
     if cmd == "status":
         return cmd_status(args)
+    if cmd == "unload":
+        from voice import engine as ve
+        daemon_reply = ve.daemon_send("unload")
+        orphans = ve.unload_all_tracked()
+        msg = daemon_reply or (f"unloaded ({orphans})" if orphans else "already idle")
+        return out({"ok": True, "daemon": daemon_reply or "not running", "tracked_stopped": orphans, "message": msg},
+                   args.json, msg)
     if cmd in ("key-down", "key-up"):
         return cmd_key(args, cmd == "key-down")
     if cmd == "history":
@@ -685,16 +694,18 @@ def main() -> int:
         from voice import speak
         if not speak.speak_text(" ".join(args.text)):
             print("Spoken replies are off or no voice is installed (obuntu-voice set speak_replies on; "
-                  "obuntu-voice-models download kokoro-v1.0-int8)", file=sys.stderr)
+                  "obuntu-voice-models download pokka-mini-q8)", file=sys.stderr)
             return 1
         return 0
     if cmd == "voices":
         from voice import speak
         from voice import store as vs
-        cur = vs.get("speak_voice") or speak.DEFAULT_VOICE
-        rows = [{"id": k, "label": v[1], "selected": k == cur} for k, v in speak.VOICES.items()]
+        d = speak.find_model()
+        voices = speak.voices_for(d)
+        cur = vs.get("speak_voice") if vs.get("speak_voice") in voices else speak.default_voice(d)
+        rows = [{"id": k, "label": v, "selected": k == cur} for k, v in voices.items()]
         if args.json:
-            print(json.dumps({"voices": rows, "speak_replies": bool(vs.get("speak_replies")), "installed": speak.find_model() is not None}))
+            print(json.dumps({"voices": rows, "speak_replies": bool(vs.get("speak_replies")), "installed": d is not None}))
         else:
             for r in rows:
                 print(f"{'*' if r['selected'] else ' '} {r['id']:<12} {r['label']}")

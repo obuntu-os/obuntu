@@ -1,5 +1,144 @@
 # Changelog
 
+## [1.8.0](https://github.com/obuntu-os/obuntu/compare/v1.7.0...v1.8.0) (2026-12-23)
+
+
+### Features
+
+* **flea:** ready for 0.6: test builds, bundled plugins, AirDrop switched off, no double Tailscale list ([e8bfa5e](https://github.com/obuntu-os/obuntu/commit/e8bfa5ef5b69fb9fc0cd27662f22f91cfd49a6c1))
+* **pilot:** faster repeated wording on obuntu-inferd ([3ac06d2](https://github.com/obuntu-os/obuntu/commit/3ac06d201caa5d63809d1a4ce67d3ca0791c9d2e))
+* **pilot:** faster repeated wording on obuntu-inferd ([669dbb4](https://github.com/obuntu-os/obuntu/commit/669dbb445310f12e8fcdfeec3d618766f5f7c17d))
+* **pilot:** keep full-size frames per turn on disposable Gym VMs ([449963b](https://github.com/obuntu-os/obuntu/commit/449963b622b5d0605d393001542fe71c73d8d0b9))
+* **pilot:** keep full-size frames per turn on disposable Gym VMs ([22a4f2c](https://github.com/obuntu-os/obuntu/commit/22a4f2c046dbb2d8019a9abbf6361485e1ff75a9))
+* **site:** About page ([7a8f8e7](https://github.com/obuntu-os/obuntu/commit/7a8f8e7bb87ba308db8cb412df668b401b0eeb32))
+* **site:** About page, linked from every footer ([c716bdc](https://github.com/obuntu-os/obuntu/commit/c716bdcd02aac48b0ae260110c20c947be1199cc))
+* **site:** dark mode, and a design that mixes 1 and 2 ([ce191c9](https://github.com/obuntu-os/obuntu/commit/ce191c9e0715d08721e42e6898954b625890680f))
+* **site:** dark mode, and a design that mixes 1 and 2 ([#275](https://github.com/obuntu-os/obuntu/issues/275)) ([8796a07](https://github.com/obuntu-os/obuntu/commit/8796a07f1b7dc5fbbd23e333a5b89bcd6c16371d))
+* **site:** new visitors see design 1+2; only real choices are remembered ([16b1128](https://github.com/obuntu-os/obuntu/commit/16b11287d77c4a189b4ce608e457c1a8539a10db))
+* **site:** one design, with a sharp vector header picture ([16487d7](https://github.com/obuntu-os/obuntu/commit/16487d7177bf0cbab728e0b98fc80fe861e9b67c))
+* **site:** one design, with a sharp vector header picture ([#310](https://github.com/obuntu-os/obuntu/issues/310)) ([137ee0d](https://github.com/obuntu-os/obuntu/commit/137ee0dfb3c58d74879e3a9d62a6026a348e3742))
+* **voice:** Pokka Mini as an optional voice for spoken replies ([#309](https://github.com/obuntu-os/obuntu/issues/309)) ([942e180](https://github.com/obuntu-os/obuntu/commit/942e180c50d2c99f5ed250c0e4a0b7d380d91b4b))
+* **voice:** Pokka Mini is the default voice for spoken replies ([#311](https://github.com/obuntu-os/obuntu/issues/311)) ([318a0a2](https://github.com/obuntu-os/obuntu/commit/318a0a2dccd927eead183d35e7eb82827b425c29))
+
+
+### Bug Fixes
+
+* **ci:** ISO release stopped on files owned by root ([73b52f8](https://github.com/obuntu-os/obuntu/commit/73b52f80a790275e9579453b25e150fe21715197))
+* **ci:** ISO release stopped on files owned by root ([6541104](https://github.com/obuntu-os/obuntu/commit/654110445e9241ab76f3dc13896cd25d2d39e16f))
+* **flea:** Tailscale machines are listed once, under Tailnet, also when they are switched off ([e81b1b7](https://github.com/obuntu-os/obuntu/commit/e81b1b7201d121e682e4ab29de413abed856c756))
+* **gestures:** stop at once, also when no window is in front ([686b6aa](https://github.com/obuntu-os/obuntu/commit/686b6aa578973ac1f8a57845519e80c798161b5b))
+* **installer:** check the Wi-Fi password and the internet before erasing anything ([184b675](https://github.com/obuntu-os/obuntu/commit/184b67596b2012790c837aeb4dcfb7c249e52b5d))
+* **installer:** check the Wi-Fi password and the internet before erasing anything ([06059ba](https://github.com/obuntu-os/obuntu/commit/06059ba1ea2d06f9adc1651b1caeea257b6cf5e2))
+* **install:** new installs could not start after a kernel update ([c2e70f7](https://github.com/obuntu-os/obuntu/commit/c2e70f75a06d8257ee513102c8f55d75c1bb9bc6))
+* **install:** new installs could not start after a kernel update ([4069705](https://github.com/obuntu-os/obuntu/commit/4069705c386753b42f96f4a4a7bb602945619c38))
+* **llm:** Engram apply.sh refuses a tree with an older patch version ([#305](https://github.com/obuntu-os/obuntu/issues/305)) ([58ea952](https://github.com/obuntu-os/obuntu/commit/58ea952016719295dc38e36cb57f2802b5984d5b))
+* **pilot:** read clicks where the on-device model dropped the y key ([5915ed0](https://github.com/obuntu-os/obuntu/commit/5915ed03b58d70eb112956ca0ef94c8f56ea3aeb))
+* **pilot:** read clicks where the on-device model dropped the y key ([e27ac19](https://github.com/obuntu-os/obuntu/commit/e27ac190374907bd08a94d5d0713ee1cb9a103d2))
+* **site:** load the new fonts, and show the desktop twice as fast ([de54083](https://github.com/obuntu-os/obuntu/commit/de54083638c81ec88825292ed3f425949717966c))
+* **try:** the browser preview had no bar, dock or wallpaper ([f023498](https://github.com/obuntu-os/obuntu/commit/f023498825b2f38006ca9e88e662d128d596c9c7))
+* **try:** the browser preview had no bar, dock or wallpaper ([cca2a62](https://github.com/obuntu-os/obuntu/commit/cca2a629fc53bd3c1988d76921557a941d4344ae))
+
+
+### Performance Improvements
+
+* **gestures:** rest while the mouse is still ([4b374bf](https://github.com/obuntu-os/obuntu/commit/4b374bf19f88c6543777b17065036bb33201a376))
+* **llm:** Engram llama.cpp patch splits Vulkan matmuls from k = 1024 on NVIDIA ([#297](https://github.com/obuntu-os/obuntu/issues/297)) ([80aa98d](https://github.com/obuntu-os/obuntu/commit/80aa98d72209f64a3fb504241d0dd768c1b380e5))
+* **try:** browser preview downloads less than half, bar and dock first ([b47de09](https://github.com/obuntu-os/obuntu/commit/b47de09b27fabd322f7118ecc504ce18600b4291))
+* **try:** the browser preview downloads less than half and shows the bar and dock first ([80453a6](https://github.com/obuntu-os/obuntu/commit/80453a62437d37fd1831c366295cae4ac4034966))
+
+
+### Documentation
+
+* name the MITNC-1.0 licence everywhere ([88ddb05](https://github.com/obuntu-os/obuntu/commit/88ddb056e914f30135f181f4221e5c62d6258d73))
+* name the MITNC-1.0 licence everywhere ([9cf056a](https://github.com/obuntu-os/obuntu/commit/9cf056a5bbe49da461d7cf76eea77c11607f447d))
+
+## [1.7.0](https://github.com/obuntu-os/obuntu/compare/v1.6.0...v1.7.0) (2026-12-23)
+
+
+### Features
+
+* **agent-layer:** Chromium browsers expose their pages to AT-SPI when the layer is on ([9677adb](https://github.com/obuntu-os/obuntu/commit/9677adbf53218121bd34ff7c2ffc79a16cb3c8e5))
+* **agent-layer:** Chromium browsers expose their pages to AT-SPI when the layer is on ([dfc66bc](https://github.com/obuntu-os/obuntu/commit/dfc66bc748e0dccfa310299aadf46882c4646879))
+* **backports:** find fixes through Ubuntu's public CVE tracker, and by title in maintenance releases ([650f3e9](https://github.com/obuntu-os/obuntu/commit/650f3e9daff09e29cbf7ce43c2f3eb756c19c9c2))
+* **computer:** focus the meant text field before a type with no position ([9b0cbba](https://github.com/obuntu-os/obuntu/commit/9b0cbbac71a56a2a8176c90ce05934cebb7ab071))
+* **computer:** focus the meant text field before a type with no position ([053e93e](https://github.com/obuntu-os/obuntu/commit/053e93e13170c9cde6205d2aa719484bf834f689))
+* **iso:** Obuntu without a desktop ([dbce4a6](https://github.com/obuntu-os/obuntu/commit/dbce4a6b376517355b5c2fe87e57f285baeef2d1))
+* **iso:** Obuntu without a desktop ([8b5e21a](https://github.com/obuntu-os/obuntu/commit/8b5e21a0fcbcc2f1535aee5266dcb5bd98878283))
+* **iso:** small 1.3 GB desktop image with a text installer ([ab6e21a](https://github.com/obuntu-os/obuntu/commit/ab6e21a90a10143c9e2664acffdc0d7cc6cb35da))
+* **iso:** small netinstall image of the desktop with a text installer ([532a12a](https://github.com/obuntu-os/obuntu/commit/532a12a9a41e1b9c6cd85568caddfb770662cdc5))
+* **llm:** Engram patch places the table on the first Engram layer's device ([#276](https://github.com/obuntu-os/obuntu/issues/276)) ([8f95ac5](https://github.com/obuntu-os/obuntu/commit/8f95ac5a286807305b2513e04610c85488aa3e87))
+* **llm:** engram patch set quantises the Engram table to q4_0 natively ([#251](https://github.com/obuntu-os/obuntu/issues/251)) ([022bf0c](https://github.com/obuntu-os/obuntu/commit/022bf0c8ae77843aed6a26221cc50ba4d6005aa4))
+* **llm:** opt-in llama.cpp patch sets; `engram` runs Llama + Engram GGUFs ([#243](https://github.com/obuntu-os/obuntu/issues/243)) ([081a540](https://github.com/obuntu-os/obuntu/commit/081a540158024880b55d6c4036817d87ff3b21c6))
+* **malware:** Test my protection, with the harmless standard test file ([df516a4](https://github.com/obuntu-os/obuntu/commit/df516a484cfd35ae0d2a80eaf378e97c958f5128))
+* **models:** download screen vision and the faster S1 from pinned releases ([#263](https://github.com/obuntu-os/obuntu/issues/263)) ([540aaae](https://github.com/obuntu-os/obuntu/commit/540aaaeff857256cad34f8e07f27c1815852deb1))
+* **network:** several Tailscale accounts, switched from the panel ([277c726](https://github.com/obuntu-os/obuntu/commit/277c726efbdec362433be56f817febf4cd922ee7))
+* **network:** several VPNs at once, each for all traffic or only its own network ([a430a99](https://github.com/obuntu-os/obuntu/commit/a430a9941f1938da9aea33c26e5986283522d968))
+* **notifications:** clear one notification: Clear on hover, two-finger swipe, Delete, with Undo ([172c3b7](https://github.com/obuntu-os/obuntu/commit/172c3b751fa7b5fdb1d557de7e53a8674d9f3b98))
+* **notifications:** with a mouse, point and press Clear instead of dragging ([e87956a](https://github.com/obuntu-os/obuntu/commit/e87956a092167844cabf48597260f8742d8c53d6))
+* **phone:** security screen and Ask AI; fix the Android app crashing after 6 hours ([cdf30c0](https://github.com/obuntu-os/obuntu/commit/cdf30c0765a6f8e4bd5424491255fff062e0cf94))
+* **pilot:** click grounding for vision clicks, logged per click (off by default) ([90a04d7](https://github.com/obuntu-os/obuntu/commit/90a04d7d2c6899681261ff970393e64c268b0b06))
+* **pilot:** click grounding for vision clicks, logged per click (off by default) ([ffd3d29](https://github.com/obuntu-os/obuntu/commit/ffd3d29c2e82a8a25b542d4033f7b3e29cb3eb82))
+* **pilot:** optional obuntu-inferd engine with fallback to llama-server ([82e9fb0](https://github.com/obuntu-os/obuntu/commit/82e9fb036fdb068ee32787ca1f171b3ce2e8e9f2))
+* **pilot:** optional obuntu-inferd engine, with automatic fallback to llama-server ([78a95dd](https://github.com/obuntu-os/obuntu/commit/78a95dd70744e4a09530589ed570387fb939200f))
+* **site:** every page in all three designs, and a proper phone menu ([fb9f36f](https://github.com/obuntu-os/obuntu/commit/fb9f36f4a076379fe7d0823b149a1d8af1dee370))
+* **site:** every page in all three designs, and one menu that works on phones ([35556bd](https://github.com/obuntu-os/obuntu/commit/35556bd52f1caeb462709e4896724932ba6d8373))
+* **site:** new design with three homepages, AI and Hyprland pages, share cards and search data ([e932774](https://github.com/obuntu-os/obuntu/commit/e932774f6ed05116647686047f027557e52f354f))
+* **site:** new design, three homepages to compare, AI page and search work ([69fdf1e](https://github.com/obuntu-os/obuntu/commit/69fdf1eddd0c0092f58d3c6f1b39889b016b1e81))
+* **site:** prove ownership to Google Search Console ([0fe392f](https://github.com/obuntu-os/obuntu/commit/0fe392f9b917b82a3452032304713ab11bff9c35))
+
+
+### Bug Fixes
+
+* **backports:** a package without Ubuntu patches can be built from a new release ([62ed437](https://github.com/obuntu-os/obuntu/commit/62ed4379822dcd2379bdeda0706a040f437814f6))
+* **backports:** an unapproved publish no longer blocks later ones; approved ones are signed by themselves ([18abb8e](https://github.com/obuntu-os/obuntu/commit/18abb8e65656614fcd54ea679cea723d1553ebc5))
+* **backports:** apt source finds every backport's source ([d2c5127](https://github.com/obuntu-os/obuntu/commit/d2c51279e8d1af5c49eeaa0d837826bb4304ae80))
+* **backports:** keep the whole build log when a build fails ([222ef5f](https://github.com/obuntu-os/obuntu/commit/222ef5f7dbddf47d8b032eed1ae536e9005470a7))
+* **cards:** a card closes when its question no longer matters, and never closes someone else's card ([b00b42e](https://github.com/obuntu-os/obuntu/commit/b00b42e47df1b9828b07ef269d8a61accb987edd))
+* **ci:** files over 25 MiB no longer block every update from reaching obuntu.dev ([1f0629e](https://github.com/obuntu-os/obuntu/commit/1f0629ec33f2f3af2b1a4defb2f51d7aa87d5758))
+* **computer:** Chromium page boxes on scaled displays ([4a80de5](https://github.com/obuntu-os/obuntu/commit/4a80de594ea8d4c1458096882436392a24d1d0b5))
+* **computer:** Chromium page boxes on scaled displays (device px -&gt; logical) ([f9b61d7](https://github.com/obuntu-os/obuntu/commit/f9b61d7f044595f722a87350fc6164410f3ebb1b))
+* **computer:** click check needs pixel evidence; per-turn timing log ([b33fb5d](https://github.com/obuntu-os/obuntu/commit/b33fb5dcf14aa2581aadd79067dc10540c76302d))
+* **computer:** click check needs pixels or a strong signal; per-turn timing log ([39fa627](https://github.com/obuntu-os/obuntu/commit/39fa627a7d9974d8ec690a1117599c5e285956ad))
+* **computer:** the window under the pointer notices it, so hover menus and hover buttons work ([288cd82](https://github.com/obuntu-os/obuntu/commit/288cd820fc1bc26bbfda44bb8066520c257a8007))
+* **desktop:** faster window switching: Alt+Tab raises the window, no endless border animation, shorter animations ([409f67a](https://github.com/obuntu-os/obuntu/commit/409f67a0c496ab3cc0780c042ad5f6f3378e3d14))
+* **desktop:** the window that gets the focus always comes to the front ([c5c6f8a](https://github.com/obuntu-os/obuntu/commit/c5c6f8ac654c1751b038f6f9a7ab87424dd2f481))
+* **iso:** find every package the small ISO left files out of ([b124595](https://github.com/obuntu-os/obuntu/commit/b124595cc4d1b86b43e009c5020903d0dd4b7cfd))
+* **iso:** netinstall verifier ([7736443](https://github.com/obuntu-os/obuntu/commit/7736443a45a5b820ca9297f05422c1a67a66e358))
+* **iso:** no snaps without a desktop; required-file check can fail ([d32ae95](https://github.com/obuntu-os/obuntu/commit/d32ae95adb47fae06b85ffadcf5779bd1702508f))
+* **llm:** build-engine works without CUDA, never replaces the stock llama-server ([#279](https://github.com/obuntu-os/obuntu/issues/279)) ([50e321e](https://github.com/obuntu-os/obuntu/commit/50e321ed07016519a654b2c64eabd25e2951f349))
+* **mac-native:** call video, clean shutdown and faster messaging for Mac apps ([f0d8edf](https://github.com/obuntu-os/obuntu/commit/f0d8edf41215b998fe54bf830f046a353070e33b))
+* **mac-native:** Teams call video, clean shutdown and faster messaging ([937402b](https://github.com/obuntu-os/obuntu/commit/937402b8c7815b85a6f07afa0b760683abcc4e2d))
+* **mac-native:** windows that stayed black, and state left by closed layers ([6bf0807](https://github.com/obuntu-os/obuntu/commit/6bf0807a8da970b0f4b41884cadb9e1f34c5c1bf))
+* **malware:** files over 25 MB are really read, and anything not fully read is said, not called OK ([441bd86](https://github.com/obuntu-os/obuntu/commit/441bd86be2da2383accdca10b6a6f056d50b6075))
+* **malware:** Full mode scheduled scans weren't reading files; odd names can't stop or escape a scan ([3b12c5f](https://github.com/obuntu-os/obuntu/commit/3b12c5f05f8a15f1d86982ff499e974dae4be8bb))
+* **malware:** give the scanner time to stop while it reloads its signatures ([431cc02](https://github.com/obuntu-os/obuntu/commit/431cc028db753fd8dafcaf65007caf733450cf85))
+* **pilot:** a named retry target may sit up to 160 px from the model's point ([158cdcd](https://github.com/obuntu-os/obuntu/commit/158cdcd8ddd090cfa28e0182b89e10e4a562ab9a))
+* **privacy:** also remove hwctl at the first start of a new install ([2c63641](https://github.com/obuntu-os/obuntu/commit/2c636418d6a1cbb5d9d718bb9fed13b700319022))
+* **privacy:** hwctl stayed on new desktop installs ([23087bd](https://github.com/obuntu-os/obuntu/commit/23087bd027397047ac84fc55c1657f78beff44d8))
+* **privacy:** remove hwctl on the real first start, and never save it as the owner's choice ([d9a8ed3](https://github.com/obuntu-os/obuntu/commit/d9a8ed3c7c52526e1de0a94d5f36506a531e70c1))
+* **privacy:** remove Ubuntu's hwctl hardware-reporting snap ([f80f341](https://github.com/obuntu-os/obuntu/commit/f80f34111baf62652c9eecab7fa929333abb4e3a))
+* **privacy:** remove Ubuntu's hwctl snap, which can send hardware details to Canonical ([0ea172d](https://github.com/obuntu-os/obuntu/commit/0ea172dad75782eeced012ea831589e2450749d7))
+* **s1:** the resident daemon loads an updated model instead of silently keeping the old one ([#266](https://github.com/obuntu-os/obuntu/issues/266)) ([27f4b6a](https://github.com/obuntu-os/obuntu/commit/27f4b6a8fe3ce14d9b4a56b84696c76d0e519bda))
+* **security:** fail2ban's bans did nothing without nftables ([48d6495](https://github.com/obuntu-os/obuntu/commit/48d6495082d465544496bba5183473b35afdcdd4))
+* **security:** install nftables, so fail2ban's bans really block ([c1ca536](https://github.com/obuntu-os/obuntu/commit/c1ca5368b6517c370a931a28a2120bd9dc8f456a))
+* **site:** download button pointed at GitHub, where the ISOs no longer are; show live ISO sizes ([3d4e478](https://github.com/obuntu-os/obuntu/commit/3d4e478b8824a5a1dcce3f1e1e090531817cc698))
+* **site:** plain headings, download first, correct rollback note; fix README Try links ([b1f3e12](https://github.com/obuntu-os/obuntu/commit/b1f3e126952580c9f1d449f43372b1548d3e7e9f))
+* **site:** plain headings, download first; fix README Try links and rollback note ([d82a9b7](https://github.com/obuntu-os/obuntu/commit/d82a9b76633adae26f8ffcba2495a0c4200dd520))
+* **updates:** wait for another install instead of failing ([d02362d](https://github.com/obuntu-os/obuntu/commit/d02362de2d6b5580c744b98306cb32242a9b3ff2))
+
+
+### Performance Improvements
+
+* **llm:** Engram patch issues about 10 GPU dispatches per layer instead of 17 ([#277](https://github.com/obuntu-os/obuntu/issues/277)) ([899d63d](https://github.com/obuntu-os/obuntu/commit/899d63d47b56cfa69b88c0a5bc3d4aa163a78a5d))
+
+
+### Documentation
+
+* no-desktop edition tested in the VM; steadier package-list tests ([f168dc1](https://github.com/obuntu-os/obuntu/commit/f168dc145eb282f7d69eed0cb986c2812b3a420a))
+* **site:** list the no-desktop images ([c74156c](https://github.com/obuntu-os/obuntu/commit/c74156c6cec61131630f7585c2ceeedd74ef24e1))
+* **site:** right size for the small ISO ([e9cdf9d](https://github.com/obuntu-os/obuntu/commit/e9cdf9d8a10331409d0ea85f0384bd1e0de2aa23))
+* small ISO tested in the VM ([724410e](https://github.com/obuntu-os/obuntu/commit/724410e6ef876e58c0c06276f0c4dc245028f0cc))
+
 ## [1.6.0](https://github.com/obuntu-os/obuntu/compare/v1.5.0...v1.6.0) (2026-12-22)
 
 
