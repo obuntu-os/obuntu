@@ -281,7 +281,57 @@ def _collect_atspi_rust(
     return out
 
 
+MAX_TABS = 6   # tabs listed for the model; the rest would push the page itself off the list
+
+
+def _thin_tabs(els: list[UIElement], win: dict[str, Any], keep: int = MAX_TABS) -> list[UIElement]:
+    """With many tabs open, keep the active one and a few others with names of their own, and drop the rest along with
+    their close buttons. 40 open tabs once took 40 of the 45 places in the model's list."""
+    tabs = [e for e in els if (e.role or "").lower() in ("tab", "page tab")]
+    if len(tabs) <= keep:
+        return els
+    title = str(win.get("title") or "")
+    active = next((t for t in reversed(tabs) if t.focused or (len(t.name) > 2 and title.startswith(t.name))), None)
+    seen: set[str] = set()
+    kept: list[UIElement] = [active] if active is not None else []
+    for t in sorted(tabs, key=lambda t: t is not active):
+        if len(kept) >= keep:
+            break
+        if t is not active and t.name not in seen:
+            kept.append(t)
+        seen.add(t.name)
+    gone = [t for t in tabs if not any(t is k for k in kept)]
+    out = []
+    for e in els:
+        if any(e is t for t in gone):
+            continue
+        inside = any(t.rect.x <= e.rect.cx < t.rect.x + t.rect.w and t.rect.y <= e.rect.cy < t.rect.y + t.rect.h
+                     and e.rect.w * e.rect.h < t.rect.w * t.rect.h for t in gone)
+        if not inside:
+            out.append(e)
+    return out
+
+
 def collect_atspi_elements(
+    active_window: dict[str, Any],
+    *,
+    max_elements: int = 70,
+    budget_s: float = 1.0,
+    redact_pii: bool = True,
+) -> list[UIElement]:
+    """The window's accessibility elements in reading order, at most `max_elements`. The walk itself looks further, so
+    that thinning out a long row of tabs leaves room for the page."""
+    els = _walk_atspi_elements(active_window, max_elements=min(200, max_elements * 3), budget_s=budget_s, redact_pii=redact_pii)
+    els = _thin_tabs(els, active_window)
+    if len(els) > max_elements:
+        els = sorted(els, key=lambda e: (-e.score, e.rect.y, e.rect.x))[:max_elements]
+        els.sort(key=lambda e: (e.rect.y // 24, e.rect.x))
+    for i, e in enumerate(els, 1):
+        e.id = f"e{i}"
+    return els
+
+
+def _walk_atspi_elements(
     active_window: dict[str, Any],
     *,
     max_elements: int = 70,

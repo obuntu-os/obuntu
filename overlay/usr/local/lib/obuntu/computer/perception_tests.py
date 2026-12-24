@@ -12,6 +12,7 @@ import os
 import pathlib
 import tempfile
 import unittest
+import unittest.mock
 from unittest import mock
 
 from computer import Rect, perception
@@ -441,6 +442,36 @@ class DevicePixelTests(unittest.TestCase):
         out = perception.fix_device_px(els, self.WIN, scale=1.25)
         self.assertEqual(out[1].rect, Rect(20, 50, 28, 28))
         self.assertEqual(out[0].rect, Rect(10, 114, 1516, 692))
+
+
+class ManyTabsTests(unittest.TestCase):
+    WIN = {"title": "Feed - Brave", "x": 0, "y": 0, "w": 1900, "h": 1000}
+
+    @staticmethod
+    def _els(n):
+        from computer import perception as PC
+        E, R = PC.UIElement, PC.Rect
+        out = []
+        for i in range(n):
+            out.append(E(id=f"e{i}", role="tab", name="Feed" if i == n - 1 else f"Page {i % 9}", rect=R(i * 40, 5, 40, 30), score=2.0))
+            out.append(E(id=f"c{i}", role="button", name="Close", rect=R(i * 40 + 28, 12, 10, 10), score=2.0))
+        out += [E(id=f"p{i}", role="button", name=f"Like {i}", rect=R(300, 200 + i * 30, 60, 24), score=2.0) for i in range(30)]
+        return out
+
+    def test_many_tabs_leave_room_for_the_page(self):
+        from computer import perception as PC
+        with unittest.mock.patch.object(PC, "_walk_atspi_elements", lambda *_a, **k: self._els(40)[:k["max_elements"]]):
+            els = PC.collect_atspi_elements(self.WIN, max_elements=65)
+        tabs = [e.name for e in els if e.role == "tab"]
+        self.assertEqual((len(tabs), "Feed" in tabs, len(set(tabs))), (PC.MAX_TABS, True, PC.MAX_TABS))
+        self.assertEqual(sum(e.name.startswith("Like") for e in els), 30)
+        self.assertEqual(sum(e.name == "Close" for e in els), PC.MAX_TABS)   # only the kept tabs' own close buttons
+        self.assertEqual([e.id for e in els], [f"e{i}" for i in range(1, len(els) + 1)])
+
+    def test_a_few_tabs_are_left_alone(self):
+        from computer import perception as PC
+        els = self._els(5)
+        self.assertIs(PC._thin_tabs(els, self.WIN), els)
 
 
 if __name__ == "__main__":
