@@ -1117,17 +1117,24 @@ pub fn run_audit() -> Vec<AuditCheck> {
 
 pub fn send_wm_ipc(cmd: &WmCommand) -> Option<WmResponse> {
     let pipe_w = to_wide(WM_PIPE_NAME);
-    let handle = unsafe {
-        CreateFileW(
-            pipe_w.as_ptr(),
-            FILE_GENERIC_READ | FILE_GENERIC_WRITE,
-            0,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            0,
-            std::ptr::null_mut(),
-        )
-    };
+    let mut handle = INVALID_HANDLE_VALUE;
+    for _ in 0..8 {
+        handle = unsafe {
+            CreateFileW(
+                pipe_w.as_ptr(),
+                FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
     if handle.is_null() || handle == INVALID_HANDLE_VALUE {
         return None;
     }

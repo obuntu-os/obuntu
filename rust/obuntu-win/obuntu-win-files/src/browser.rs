@@ -107,6 +107,49 @@ impl BrowserState {
         }
     }
 
+    pub fn create_new_folder(&mut self) -> Result<PathBuf, String> {
+        let mut idx = 0usize;
+        let target = loop {
+            let name = if idx == 0 {
+                "New Folder".to_string()
+            } else {
+                format!("New Folder ({idx})")
+            };
+            let cand = self.cwd.join(&name);
+            if !cand.exists() {
+                break cand;
+            }
+            idx += 1;
+        };
+        fs::create_dir(&target).map_err(|e| format!("create folder: {e}"))?;
+        self.reload();
+        if let Some(pos) = self.filtered.iter().position(|e| e.path == target) {
+            self.selected = pos;
+        }
+        self.status_msg = format!("Created {}", target.file_name().unwrap_or_default().to_string_lossy());
+        Ok(target)
+    }
+
+    pub fn copy_item_to_cwd(&mut self, src: &Path) -> Result<PathBuf, String> {
+        let fname = src
+            .file_name()
+            .ok_or_else(|| "invalid source path".to_string())?
+            .to_string_lossy()
+            .to_string();
+        let mut dst = self.cwd.join(&fname);
+        if dst.exists() {
+            dst = self.cwd.join(format!("copy-of-{fname}"));
+        }
+        if src.is_dir() {
+            copy_dir_recursive(src, &dst)?;
+        } else {
+            fs::copy(src, &dst).map_err(|e| format!("copy file: {e}"))?;
+        }
+        self.reload();
+        self.status_msg = format!("Copied -> {}", dst.file_name().unwrap_or_default().to_string_lossy());
+        Ok(dst)
+    }
+
     pub fn selected_entry(&self) -> Option<&FileEntry> {
         self.filtered.get(self.selected)
     }
@@ -339,6 +382,20 @@ fn collect_windows_drives() -> Vec<DrivePlace> {
     drives
 }
 
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("mkdir {}: {e}", dst.display()))?;
+    for entry in fs::read_dir(src).map_err(|e| format!("readdir: {e}"))?.flatten() {
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if from.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else {
+            fs::copy(&from, &to).map_err(|e| format!("copy {}: {e}", from.display()))?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,6 +427,11 @@ mod tests {
         st.show_hidden = true;
         st.reload();
         assert_eq!(st.filtered.len(), 3);
+
+        let nf = st.create_new_folder().unwrap();
+        assert!(nf.is_dir());
+        let copied = st.copy_item_to_cwd(&tmp.join("zeta.txt")).unwrap();
+        assert!(copied.is_file());
 
         let _ = fs::remove_dir_all(&tmp);
     }

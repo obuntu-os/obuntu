@@ -38,6 +38,7 @@ const ROW_H: i32 = 24;
 struct GuiApp {
     browser: BrowserState,
     theme: Theme,
+    yanked_path: Option<PathBuf>,
 }
 
 static APP: OnceLock<Mutex<GuiApp>> = OnceLock::new();
@@ -203,6 +204,27 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             }
                             0x52 => {
                                 app.browser.reload();
+                            }
+                            0x4E => {
+                                // N -> New Folder
+                                if let Err(e) = app.browser.create_new_folder() {
+                                    app.browser.status_msg = e;
+                                }
+                            }
+                            0x43 => {
+                                // C -> Yank selected file/dir for paste
+                                if let Some(entry) = app.browser.selected_entry().cloned() {
+                                    app.browser.status_msg = format!("Copied: {}", entry.name);
+                                    app.yanked_path = Some(entry.path);
+                                }
+                            }
+                            0x50 => {
+                                // P -> Paste yanked item into current directory
+                                if let Some(src) = app.yanked_path.clone() {
+                                    if let Err(e) = app.browser.copy_item_to_cwd(&src) {
+                                        app.browser.status_msg = e;
+                                    }
+                                }
                             }
                             0x54 => {
                                 let cwd = app.browser.cwd.clone();
@@ -451,7 +473,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     SelectObject(hdc, font_ui as _);
                     SetTextColor(hdc, hex_to_colorref(&c.muted));
                     let foot_text = format!(
-                        " {}   |   Enter: Open · Backspace: Up · /: Filter · Space: Preview · H: Hidden · T: Terminal · Del: Recycle",
+                        " {}   |   Enter: Open · Bksp: Up · /: Filter · Space: Preview · N: NewDir · C/P: Copy/Paste · H: Hidden · T: Term · Del: Recycle",
                         app.browser.status_msg
                     );
                     let mut ftxt = foot_rc;
@@ -487,6 +509,7 @@ pub fn run(start_dir: PathBuf) -> Result<(), String> {
     let _ = APP.set(Mutex::new(GuiApp {
         browser,
         theme: theme.clone(),
+        yanked_path: None,
     }));
 
     let class_name = to_wide("ObuntuWinFilesClass");

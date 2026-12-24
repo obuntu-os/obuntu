@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, BOOL, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM,
+    GetLastError, BOOL, ERROR_PIPE_CONNECTED, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
 use windows_sys::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_CLOAKED,
@@ -600,25 +600,24 @@ fn handle_hotkey(hotkey_id: i32) {
 fn spawn_ipc_server() {
     std::thread::spawn(|| {
         let pipe_w = to_wide(WM_PIPE_NAME);
+        let pipe: HANDLE = unsafe {
+            CreateNamedPipeW(
+                pipe_w.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                8,
+                8192,
+                8192,
+                0,
+                std::ptr::null(),
+            )
+        };
+        if pipe.is_null() || pipe == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+            return;
+        }
         loop {
-            let pipe: HANDLE = unsafe {
-                CreateNamedPipeW(
-                    pipe_w.as_ptr(),
-                    PIPE_ACCESS_DUPLEX,
-                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                    8,
-                    8192,
-                    8192,
-                    0,
-                    std::ptr::null(),
-                )
-            };
-            if pipe.is_null() || pipe == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                continue;
-            }
-
-            let connected = unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) } != 0;
+            let ok_conn = unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) };
+            let connected = ok_conn != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
             if connected {
                 let mut buf = [0u8; 4096];
                 let mut read_n = 0u32;
@@ -652,8 +651,9 @@ fn spawn_ipc_server() {
                     }
                 }
                 unsafe { DisconnectNamedPipe(pipe) };
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            unsafe { CloseHandle(pipe) };
         }
     });
 }
