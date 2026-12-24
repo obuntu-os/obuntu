@@ -63,7 +63,8 @@ ours_running() {
   done
   return 1
 }
-if command -v obuntu-spacedock >/dev/null 2>&1; then
+# Only when one is running: starting Python for this delays the bar, by many seconds on slow machines.
+if command -v obuntu-spacedock >/dev/null 2>&1 && pgrep -u "$(id -u)" -f spacedock >/dev/null 2>&1; then
   obuntu-spacedock stop >/dev/null 2>&1 || true
 fi
 kill_ours quickshell

@@ -134,7 +134,7 @@ kbd{font:600 11.5px "Martian Mono",monospace;border:1px solid var(--rule);border
           <li data-step="desktop">Stream Hyprland, Quickshell, dock &amp; Thunar</li>
         </ol>
         <p id="progress-line" hidden style="font:500 12.5px 'Martian Mono',monospace;color:var(--accent);margin:-6px 0 0"></p>
-        <p id="note"><strong>No-install preview.</strong> A Linux kernel compiled to WebAssembly boots a cut-down arm64 build of the desktop: Canonical's Ubuntu 26.04.1 with Hyprland, Quickshell, the bottom dock, Thunar and Foot locally in your tab. First cold boot streams ~60&nbsp;MB on demand (~15-45s).</p>
+        <p id="note"><strong>No-install preview.</strong> A Linux kernel compiled to WebAssembly boots a cut-down arm64 build of the desktop: Canonical's Ubuntu 26.04.1 with Hyprland, Quickshell, the bottom dock, Thunar and Foot locally in your tab. The first visit downloads about 180&nbsp;MB. The desktop appears in about half a minute and is complete after about a minute; slower computers and connections take longer.</p>
         <p style="font-size:13px"><strong>Want native speed, audio &amp; real Super keys?</strong> Grab the native Try Obuntu app: <a href="https://github.com/obuntu-os/obuntu/releases/download/rolling/Try-Obuntu-macOS-arm64.dmg" download>macOS (109&nbsp;KB)</a> · <a href="https://github.com/obuntu-os/obuntu/releases/download/rolling/Try-Obuntu-Windows-x64.exe" download>Windows (30&nbsp;KB)</a> · <a href="../download/#try-native" target="_top">Linux KVM &amp; PowerShell →</a></p>
         <div class="keys"><span><kbd>Super</kbd> <kbd>Space</kbd> menu</span><span><kbd>Super</kbd> <kbd>Return</kbd> terminal</span><span><kbd>Super</kbd> <kbd>W</kbd> close</span><span><kbd>Super</kbd> <kbd>K</kbd> all keys</span></div>
         <p style="font-size:12.5px;opacity:.72">Independent, unofficial project. Not affiliated with, sponsored by, or endorsed by Canonical Ltd, Ubuntu, Hyprland, Aqua Security, or any other company or project.</p>
@@ -156,7 +156,7 @@ if (typeof PerformanceObserver !== "undefined") {
   try {
     new PerformanceObserver((list) => {
       for (const e of list.getEntries()) {
-        if (e.name && e.name.includes("obuntu-desktop.ext4")) {
+        if (e.name && e.name.includes("obuntu-desktop.erofs")) {
           const sz = e.transferSize || e.encodedBodySize || 0;
           if (sz > 0 && sz < 50 * 1024 * 1024) streamedBytes += sz;
         }
@@ -217,8 +217,8 @@ async function start() {
   canvas.width = d.width; canvas.height = d.height;
   try {
     const distroUrl = /^(localhost|127\.0\.0\.1)$/.test(location.hostname)
-      ? new URL("obuntu-desktop.ext4", location.href).href
-      : "https://assets.obuntu.dev/obuntu-desktop.ext4";
+      ? new URL("obuntu-desktop.erofs", location.href).href
+      : "https://assets.obuntu.dev/obuntu-desktop.erofs";
     vm = await uk.createKernel({
       distro: distroUrl,
       gl: true, gpu: true, display: d,

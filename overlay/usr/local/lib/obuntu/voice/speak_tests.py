@@ -166,6 +166,104 @@ class StreamTests(unittest.TestCase):
             self.assertFalse(S.speak_text("hello"))
 
 
+class PokkaTests(unittest.TestCase):
+    """Pokka Mini through a fake pokka module: the bundle is recognised, the CPU backend and a 4-thread pool are
+    used, its own voices are offered, and the audio comes back as s16le at the model's rate."""
+
+    @staticmethod
+    def bundle(d):
+        d = pathlib.Path(d)
+        for f in ("model.safetensors", "tokenizer-v5.json", "voices/voices.json"):
+            (d / f).parent.mkdir(parents=True, exist_ok=True)
+            (d / f).write_text("x")
+        return d
+
+    def test_bundle_kind_and_voices(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = self.bundle(td)
+            self.assertEqual(S._kind(d), "pokka")
+            self.assertIn("en-gb-m", S.voices_for(d))
+            self.assertNotIn("af_heart", S.voices_for(d))
+            self.assertEqual(S.default_voice(d), S.POKKA_DEFAULT_VOICE)
+            self.assertEqual(S.default_voice(None), S.DEFAULT_VOICE)
+            self.assertIn("af_heart", S.voices_for(None))
+            with unittest.mock.patch.dict(os.environ, {"OBUNTU_TTS_DIR": td}):
+                self.assertEqual(S.find_model(), d)
+
+    @unittest.skipUnless(__import__("importlib.util").util.find_spec("numpy"), "numpy is in the voice venv, not here")
+    def test_a_runaway_clip_is_retried_then_trimmed(self):
+        import types
+        import numpy as np
+        calls = []
+
+        class LoopTTS:
+            SAMPLE_RATE = 1000
+
+            @classmethod
+            def from_pretrained(cls, path, backend="auto", **k):
+                return cls()
+
+            def generate(self, text, lang="en", voice=None, seed=None, **k):
+                calls.append(seed)
+                n = 900 if seed == 3 else 30000                     # the default and seed 2 run away, seed 3 is normal
+                return np.ones(n, dtype=np.float32), {}
+
+        with tempfile.TemporaryDirectory() as td, \
+             unittest.mock.patch.dict(sys.modules, {"pokka": types.SimpleNamespace(PokkaTTS=LoopTTS)}):
+            syn = S.Synth(self.bundle(td))
+            self.assertEqual(len(syn._pokka_bounded("Hello there.")), 900)
+            self.assertEqual(calls, [None, 2, 3])
+            LoopTTS.generate = lambda self, text, **k: (np.ones(30000, dtype=np.float32), {})   # never stops
+            out = syn._pokka_bounded("Hello there.")
+        cap = int((S.Synth.POKKA_S_PER_CHAR * 12 + S.Synth.POKKA_SLACK_S) * 1000)
+        self.assertEqual(len(out), cap)
+        self.assertAlmostEqual(float(out[-1]), 0.0)                  # faded, no click
+
+    def test_speech_language_follows_the_setting_then_the_locale(self):
+        from voice import store as vs
+        from voice import models as vm
+        for setting, locale_langs, want in (("de", ["en"], "de"), ("pt-BR", ["en"], "pt"), ("auto", ["fr", "en"], "fr"),
+                                            ("auto", ["nl"], "en"), ("sv", ["en"], "en")):
+            with unittest.mock.patch.object(vs, "get", side_effect=lambda k, *a: setting if k == "language" else None), \
+                 unittest.mock.patch.object(vm, "_system_languages", return_value=locale_langs):
+                self.assertEqual(S.speech_language(), want, (setting, locale_langs))
+
+    @unittest.skipUnless(__import__("importlib.util").util.find_spec("numpy"), "numpy is in the voice venv, not here")
+    def test_synth_uses_the_cpu_and_its_own_voice(self):
+        import types
+        import numpy as np
+        seen = {}
+
+        class FakeTTS:
+            SAMPLE_RATE = 24000
+
+            @classmethod
+            def from_pretrained(cls, path, backend="auto", **k):
+                seen["load"] = (str(path), backend, os.environ.get("RAYON_NUM_THREADS"))
+                return cls()
+
+            def generate(self, text, lang="en", voice=None, **k):
+                seen["gen"] = (text, lang, voice)
+                return np.full(2400, 2.0, dtype=np.float32), {}      # out of range: must be clipped
+
+        with tempfile.TemporaryDirectory() as td, \
+             unittest.mock.patch.dict(sys.modules, {"pokka": types.SimpleNamespace(PokkaTTS=FakeTTS)}), \
+             unittest.mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("RAYON_NUM_THREADS", None)
+            d = self.bundle(td)
+            syn = S.Synth(d, voice="af_heart")          # a Kokoro voice id falls back to Pokka's default
+            pcm, rate = syn.generate("Hello there.")
+        self.assertEqual(seen["load"], (str(d), "cpu", "4"))
+        self.assertEqual(seen["gen"], ("Hello there.", "en", S.POKKA_DEFAULT_VOICE))
+        with tempfile.TemporaryDirectory() as td, \
+             unittest.mock.patch.dict(sys.modules, {"pokka": types.SimpleNamespace(PokkaTTS=FakeTTS)}), \
+             unittest.mock.patch.object(S, "speech_language", return_value="de"):
+            S.Synth(self.bundle(td), voice="en-gb-m").generate("Guten Tag.")
+        self.assertEqual(seen["gen"], ("Guten Tag.", "de", None))     # the bundle picks its German voice
+        self.assertEqual((rate, len(pcm)), (24000, 4800))
+        self.assertEqual(int.from_bytes(pcm[:2], "little", signed=True), 32767)
+
+
 class SSEHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass

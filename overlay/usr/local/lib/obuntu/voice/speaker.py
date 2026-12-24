@@ -21,6 +21,8 @@ import os
 import pathlib
 import threading
 
+import onnx_quiet
+
 RATE = 16000
 MIN_SECONDS = 0.8           # shorter phrases are not identified (the session's last speaker is kept)
 MAX_SECONDS = 8.0           # longer phrases: the middle 8 s is plenty and keeps it fast
@@ -108,7 +110,7 @@ class OnnxEmbedder:
         so.inter_op_num_threads = 1
         so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         so.log_severity_level = 3
-        self.sess = ort.InferenceSession(str(path), so, providers=["CPUExecutionProvider"])
+        self.sess = onnx_quiet.session(path, so)
         self.input = self.sess.get_inputs()[0].name
         self.path = path
         self.lock = threading.Lock()

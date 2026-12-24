@@ -99,7 +99,7 @@ obuntu_package_list() {
     # Optional Thunar alternative (bundled in ISO offline pool so users can pick Thunar during install)
     thunar tumbler thunar-archive-plugin
     # Developer tools add-on (ffmpeg CLI too; obuntu-transcode / obuntu-gpu install it on first use)
-    neovim gh build-essential podman podman-compose ffmpeg
+    neovim gh build-essential podman podman-compose aardvark-dns ffmpeg
     # Optional antivirus add-on (Light / Full): ClamAV + rkhunter from Ubuntu. The signatures
     # (~300 MB) are not bundled: freshclam fetches them when there is internet.
     clamav clamav-freshclam clamav-daemon clamdscan rkhunter
@@ -605,6 +605,27 @@ if [[ -f "${OFFLINE_SOURCES}" ]]; then
   rm -f "${OFFLINE_SOURCES}"
   rm -f /var/lib/apt/lists/*obuntu-install_offline* 2>/dev/null || true
 fi
+
+# Rebuild the boot menu last. Ubuntu's kernel hook does this after an update, but it skips itself in a container, and
+# the installer's chroot has its own process list, which systemd-detect-virt takes for one. A kernel update together
+# with a GRUB update then leaves a menu whose first entry has no initrd, and the computer can't start.
+refresh_boot_menu() {
+  local boot="${OBUNTU_BOOT_DIR:-/boot}" img ver
+  [[ -f "${boot}/grub/grub.cfg" ]] && command -v update-grub >/dev/null 2>&1 || return 0
+  for img in "${boot}"/vmlinuz-*; do
+    ver="${img##*/vmlinuz-}"
+    [[ -e "${img}" && ! -s "${boot}/initrd.img-${ver}" ]] && { update-initramfs -c -k "${ver}" || true; }
+  done
+  update-grub || true
+  for img in "${boot}"/vmlinuz-*; do
+    ver="${img##*/vmlinuz-}"
+    [[ -e "${img}" ]] || continue
+    grep -qE "^[[:space:]]*initrd[[:space:]].*/initrd\.img-${ver//./\\.}([[:space:]]|$)" "${boot}/grub/grub.cfg" && continue
+    echo "boot menu: no initrd for ${ver}" >> "$INSTALL_WARNINGS"
+    echo "  WARNING: the boot menu has no initrd for kernel ${ver}." >&2
+  done
+}
+refresh_boot_menu
 
 grep -q '^ID=ubuntu' /etc/os-release
 [[ "${EDITION}" == server ]] && echo "[obuntu] No-desktop edition: sign in at the console$([[ -x /usr/sbin/sshd ]] && echo " or over SSH"), then run obuntu-diag."
