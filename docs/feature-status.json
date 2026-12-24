@@ -334,9 +334,9 @@
       "description": "Double-click a .deb (or Super+Space › Install › .deb File) to see what it is, confirm, and install it with its dependencies; progress shows in the top-bar panel.",
       "area": "Apps",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-deb-install opened the native obuntu-form confirmation without zenity (Esc cancelled cleanly) and installed and removed a test .deb cleanly."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "Built a temporary dummy .deb package and ran obuntu-deb-install on workspace 9; visually confirmed the native Install package card (package name, version, description, warning, Cancel/Install, no zenity), cancelled on Esc and deleted the temporary package. Did not install it."
     },
     {
       "id": "everyday-apps",
@@ -1259,9 +1259,9 @@
       "description": "Installs the browser you choose from its official source (Zen release, Mozilla APT, Flathub Chromium, Brave/Google APT) and makes it the default.",
       "area": "Apps",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-default-apps filtered out stale .desktop entries whose binary was absent, returned non-zero on invalid browser choices, and switched valid browsers cleanly."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "obuntu-default-apps installable listed Firefox and Chromium, list browser listed 4 installed browsers (brave-browser, google-chrome, org.ladybird.Ladybird, zen), and get browser matched xdg-settings. The current default browser was not changed."
     },
     {
       "id": "ghostty-default-terminal",
@@ -1479,9 +1479,9 @@
       "description": "While Obuntu listens, thinks or speaks, two thin monochrome lines in the bottom-right corner follow your voice, breathe or pulse in the theme's text colour. Click-through, hidden on the lock screen, can be turned off.",
       "area": "Voice",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "tests/qml-smoke-voice.sh verified the DictateHud corner indicator pill states cleanly on Quickshell."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "Wrote a temporary listening state to dictate-hud.json on workspace 9 (original restored afterwards) and visually confirmed both the voice pill and the two thin monochrome corner lines in the bottom-right corner."
     },
     {
       "id": "voice-gpu-placement",
@@ -1569,9 +1569,9 @@
       "description": "Optional always-on listening for \"Hey Obuntu …\", processed only on this computer: a voice detector wakes a small CPU speech model only when someone speaks, so idle use is about 0.2% of one core and the GPU can sleep. A red \"Hey Obuntu\" chip in the top bar shows the microphone is open (click to turn it off). Pauses on battery saver, when the screen is locked, when the mic is muted and during Alt+Space.",
       "area": "Voice",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-voice always-on defaulted to off, toggled on with honest status when no speech model was loaded, and turned off cleanly without hanging."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "Turned on obuntu-voice always-on briefly on workspace 9; visually confirmed the red Hey Obuntu chip in the top bar and notification (always_on=True, listening=True), then turned it off and restored voice.json and voice-listen.json. End-to-end spoken wake word execution was not repeated here."
     },
     {
       "id": "voice-history-dictionary",
@@ -2053,9 +2053,9 @@
       "description": "Computer control and voice commands open the installed app, web app or Obuntu panel for a job (mail, calendar, music, chat, files, settings) and only use a website when no app fits or you name the site; websites open in your default browser.",
       "area": "AI",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-computer open-app Thunar launched a real Thunar window (class=thunar) in 500 ms and closed cleanly (plus apps_tests)."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "computer.actuator.resolve_app_command mapped browser, files, terminal, settings, ai hub, monitor and mail to the installed apps, web apps and Obuntu panels on this laptop cleanly. Apps were not launched during this check."
     },
     {
       "id": "capture-smart-region",
@@ -2073,9 +2073,9 @@
       "description": "Rarely used tools (screen recorder, ffmpeg) are not preinstalled; the first time you need one, Obuntu asks, installs it with progress in the top bar, and carries on.",
       "area": "Desktop",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-need opened the native confirmation card; pressing Esc cancelled cleanly (rc 1) with no apt started and no package installed."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "Ran obuntu-need for a nonexistent test command and package on workspace 9; visually confirmed the native confirmation card and cancelled on Esc with no apt started."
     },
     {
       "id": "touchpad-gestures",
@@ -2140,9 +2140,9 @@
       "description": "Keyring and PIN prompts float centred and keep focus instead of being tiled.",
       "area": "Desktop",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, Hyprland windowrules floated, pinned, and centred a pinentry-gnome3 prompt (700x500 at 610,278) cleanly."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "Opened pinentry-gnome3 with a test prompt on workspace 9 (closed by exact PID afterwards); Hyprland placed gcr-prompter floating and pinned at 607,392 (322x151), visually confirmed centred with focus in the password field."
     },
     {
       "id": "openwhispr-autostart",
@@ -2150,9 +2150,9 @@
       "description": "OpenWhispr starts hidden at login once set up, so its shortcuts work straight away (turn off with obuntu-voice set openwhispr_autostart off).",
       "area": "AI",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-voice set openwhispr_autostart toggled voice.json cleanly, obuntu-dictate autostart exited 0 both ways, and Hyprland exec-once wiring was present."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "Backed up voice.json, ran obuntu-voice set openwhispr_autostart off and on, confirmed voice.json updated both times, and restored the original file."
     },
     {
       "id": "dock-default-browser",
@@ -2350,9 +2350,9 @@
       "description": "Obuntu's top bar, dock, AI Hub, Pilot panel and quick panels describe their controls to computer-use agents (qs ipc call ui describe): role, name, exact position and state. Pilot and MCP agents can find and use the AI Hub search box, tabs, job pickers, dock icons and bar items like any app button. The approval card and script forms are never offered to an AI; password and key fields never show their text. Keys and typing go to the panel that holds the keyboard, never to the app underneath, and an agent's keys are refused when keyboard focus is not on what it last clicked or named (select-all, delete and close shortcuts always need such a target).",
       "area": "AI",
       "status": "tested",
-      "tested_on": "2026-12-16",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM an agent found the AI Hub model search box among 65 Obuntu controls, clicked it at the reported position, typed a query and read it back; the approval card was never listed. With an app window active under the AI Hub, the agent's Ctrl+A and Backspace cleared the Hub search box and no key reached the app; after the Hub closed, its keys were refused."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "With the Obuntu launcher open on workspace 9, qs ipc call ui describe returned 48 live controls across obuntu-launcher (16), the top bar (18) and the dock (14) with roles and positions; no approval or password card was exposed."
     },
     {
       "id": "computer-privacy",
