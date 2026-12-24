@@ -20,6 +20,8 @@ import pathlib
 import threading
 from typing import Any, Callable
 
+import onnx_quiet
+
 from . import Rect, UIElement, screen_ocr
 
 MODEL_NAME = "obuntu-screen-det-v1.onnx"
@@ -216,7 +218,7 @@ class Detector:
         self.meta = load_meta(model)
         so.intra_op_num_threads = thread_count(self.meta)
         # CPU only: the GPU may be busy (or asleep) and the model is small.
-        self.session = ort.InferenceSession(str(model), sess_options=so, providers=["CPUExecutionProvider"])
+        self.session = onnx_quiet.session(model, so)
         self.input = self.session.get_inputs()[0].name
 
     def input_size(self) -> int:

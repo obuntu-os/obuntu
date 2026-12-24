@@ -924,6 +924,28 @@ def add_wireguard_form():
     created(name, uuid, now)
 
 
+def ovpn_own_network(text: str) -> bool:
+    """True when an .ovpn file says not to take all internet traffic (`route-nopull`, or the server's
+    redirect-gateway filtered out). NetworkManager's importer drops those lines and then sends everything
+    through the VPN."""
+    own, block = False, ""
+    for line in text.splitlines():
+        line = line.strip()
+        if block:
+            block = "" if line == f"</{block}>" else block
+            continue
+        m = re.fullmatch(r"<([a-z0-9-]+)>", line)
+        if m:
+            block = m.group(1)
+            continue
+        w = re.split(r"\s+", line.replace('"', " ").replace("'", " ").strip())
+        if w[0] == "redirect-gateway":
+            return False
+        if w[0] == "route-nopull" or (w[:2] == ["pull-filter", "ignore"] and w[2:3] == ["redirect-gateway"]):
+            own = True
+    return own
+
+
 def import_file(path: str | None, name: str = "", dry_run: bool = False):
     if not path:
         if not gui():
@@ -966,11 +988,14 @@ def import_file(path: str | None, name: str = "", dry_run: bool = False):
         created(name, uuid, now)
         return 0
     # OpenVPN: NetworkManager's own importer (handles inline and referenced certificates)
+    own = ["ipv4.never-default", "yes", "ipv6.never-default", "yes"] \
+        if ovpn_own_network(pathlib.Path(path).read_text(errors="ignore")) else []
     if dry_run:
         print(json.dumps({"type": "openvpn", "file": path, "name": name,
                           "plugin_installed": plugin_installed("openvpn"),
                           "steps": [f"nmcli connection import type openvpn file {path}",
-                                    f"connection.id={name}, connection.permissions=user:{USER}, autoconnect=no"]}, indent=2))
+                                    f"connection.id={name}, connection.permissions=user:{USER}, autoconnect=no"
+                                    + (", only its own network (as the file says)" if own else "")]}, indent=2))
         return 0
     if not ensure_plugin("openvpn", ["import", path]):
         return 1
@@ -980,8 +1005,12 @@ def import_file(path: str | None, name: str = "", dry_run: bool = False):
         say("Couldn't add the VPN", "NetworkManager couldn't read this OpenVPN file.", (r.stderr or r.stdout).strip()[-800:])
         return 1
     uuid = m.group(1)
-    run(["nmcli", "connection", "modify", "uuid", uuid, "connection.id", name,
-         "connection.permissions", f"user:{USER}", "connection.autoconnect", "no"])
+    r = run(["nmcli", "connection", "modify", "uuid", uuid, "connection.id", name,
+             "connection.permissions", f"user:{USER}", "connection.autoconnect", "no", *own])
+    if own and r.returncode != 0:       # never leave a VPN behind that would take all traffic against the file
+        run(["nmcli", "connection", "delete", "uuid", uuid])
+        say("Couldn't add the VPN", "Its traffic setting couldn't be saved.", (r.stderr or r.stdout).strip()[-800:])
+        return 1
     print(f"Added OpenVPN '{name}' ({uuid})")
     created(name, uuid, now)
     return 0
@@ -1510,11 +1539,29 @@ def disconnect(v: dict) -> bool:
     return False
 
 
+# where NetworkManager's importer writes the certificates and private key found inside an .ovpn file
+OVPN_FILES = pathlib.Path(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")) / "networkmanagement/certificates/nm-openvpn"
+
+
+def extracted_files(uuid: str) -> set[pathlib.Path]:
+    """The importer's own copies this OpenVPN uses. Never a file the user picked from somewhere else."""
+    data = nm_settings(uuid).get("vpn", {}).get("data", {}) or {}
+    return {pathlib.Path(str(x)) for x in dict(data).values() if pathlib.Path(str(x)).parent == OVPN_FILES}
+
+
 def remove(v: dict) -> bool:
+    files: set[pathlib.Path] = set()
+    if v.get("type") == "openvpn":
+        files = extracted_files(v["uuid"])
+        for o in list_vpns() if files else []:
+            if o["uuid"] != v["uuid"] and o["type"] == "openvpn":
+                files -= extracted_files(o["uuid"])
     r = run(["nmcli", "connection", "delete", "uuid", v["uuid"]])
     if r.returncode != 0:
         say("Couldn't remove the VPN", v["name"], (r.stderr or r.stdout).strip()[-400:])
         return False
+    for f in files:                     # the private key would otherwise stay on disk for good
+        f.unlink(missing_ok=True)
     keyring("clear", v["uuid"])
     st = state_load()
     if st.pop(v["uuid"], None) is not None:

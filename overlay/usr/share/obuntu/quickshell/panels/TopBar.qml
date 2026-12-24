@@ -982,8 +982,10 @@ PanelWindow {
                 anchors.verticalCenter: parent.verticalCenter
                 readonly property bool wired: bar.netText === "Wired"
                 readonly property bool tunnel: bar.vpnUp || bar.tsState === "Running"
-                readonly property string say: (bar.netText ? (wired ? "Connected by cable" : "Wi-Fi: " + bar.netText) : "Offline")
-                    + (bar.vpnUp ? ", VPN on" : "") + (bar.tsState === "Running" ? ", Tailscale on" : bar.tsState !== "" ? ", Tailscale off" : "")
+                readonly property string links: (bar.vpnUp ? ", VPN on" : "") + (bar.tsState === "Running" ? ", Tailscale on" : bar.tsState !== "" ? ", Tailscale off" : "")
+                readonly property string say: (bar.netText ? (wired ? "Connected by cable" : "Wi-Fi: " + bar.netText) : "Offline") + links
+                // for AI agents (overlays/UiDescribe.qml): never the network's name
+                readonly property string uiName: (bar.netText ? (wired ? "Connected by cable" : "Wi-Fi connected") : "Offline") + links
                 implicitWidth: netRow.implicitWidth
                 implicitHeight: 16
                 activeFocusOnTab: bar.kbActive
