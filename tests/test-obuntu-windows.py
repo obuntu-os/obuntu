@@ -40,7 +40,9 @@ class ObuntuWindowsTests(unittest.TestCase):
             REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/lib.rs",
             REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/ai_control.rs",
             REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/browsers.rs",
+            REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/flea_compat.rs",
             REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/linux_compat.rs",
+            REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/obuntu_config.rs",
             REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/plugins.rs",
             REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/redact.rs",
             REPO_ROOT / "rust/obuntu-win/obuntu-win-core/src/replacements.rs",
@@ -213,6 +215,19 @@ class ObuntuWindowsTests(unittest.TestCase):
             self.assertTrue(manifest["command_linux"])
             for f in ("plugin.py", "plugin.sh", "plugin.ps1"):
                 self.assertTrue((pdir / f).is_file(), f"Missing portable plugin script: {f}")
+
+            # Default `obuntu-scaffold plugin` (without --portable) also emits both shell.qml and plugin.json!
+            res2 = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "overlay/usr/local/bin/obuntu-scaffold"), "plugin", "Dual Widget"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res2.returncode, 0, f"obuntu-scaffold plugin failed:\n{res2.stdout}\n{res2.stderr}")
+            qdir = pathlib.Path(tmp) / ".config/quickshell/obuntu/plugins/dual-widget"
+            self.assertTrue((qdir / "shell.qml").is_file())
+            self.assertTrue((qdir / "plugin.json").is_file())
 
 
 if __name__ == "__main__":
