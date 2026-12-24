@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily on-demand Qualys Cloud Agent check-in (0 MB idle RAM between runs)
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=45m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

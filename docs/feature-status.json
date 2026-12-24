@@ -2594,6 +2594,13 @@
       "description": "Super+Space, Check my hardware: shows in a few seconds which parts of this computer work (graphics, Wi-Fi, sound, camera, sleep and more) and asks what only you can tell. Changes nothing. If you like, share the result on the public hardware page; you see everything that is shared first, and names, serial numbers and networks are never in it.",
       "area": "System",
       "status": "experimental"
+    },
+    {
+      "id": "qualys-on-demand",
+      "name": "Qualys Cloud Agent on-demand mode",
+      "description": "Optional on-demand mode for qualys-cloud-agent (obuntu-qualys mode on-demand): keeps the agent stopped between check-ins (0 MB idle RAM) and runs a daily or manual check-in window via obuntu-qualys-ondemand.timer, reflected honestly in obuntu-diag.",
+      "area": "Security",
+      "status": "experimental"
     }
   ]
 }
