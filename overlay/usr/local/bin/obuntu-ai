@@ -848,10 +848,35 @@ def cmd_agents(args):
         ("t3-code", "t3-code", "T3 Code Desktop Orchestrator"),
         ("ollama", "ollama", "Ollama Local LLM Engine"),
     ]
+    def find_agent_path(bin_name):
+        path = shutil.which(bin_name)
+        if path or bin_name != "t3-code":
+            return path
+        alt = shutil.which("t3code")
+        if alt:
+            return alt
+        home = pathlib.Path.home()
+        for app_dir in (home / "Applications",):
+            if app_dir.is_dir():
+                for candidate in sorted(app_dir.glob("*.AppImage")):
+                    if "t3" in candidate.name.lower() and "code" in candidate.name.lower():
+                        return str(candidate)
+        for desk in (
+            home / ".local/share/applications/com.t3tools.T3Code.desktop",
+            pathlib.Path("/usr/share/applications/com.t3tools.T3Code.desktop"),
+        ):
+            if desk.is_file():
+                return str(desk)
+        local_apps = home / ".local/share/applications"
+        if local_apps.is_dir():
+            for desk in sorted(local_apps.glob("obuntu-appimage-t3-code*.desktop")):
+                return str(desk)
+        return None
+
     if sub == "status":
         print("=== Obuntu AI Coding Agents & Subscription Harnesses ===")
         for bin_name, item, desc in known:
-            path = shutil.which(bin_name)
+            path = find_agent_path(bin_name)
             st = f"[OK] {path}" if path else f"[--] install: obuntu-install-item {item}"
             print(f"  {bin_name:14s} | {st:46s} | {desc}")
         print("\nRun agents 100% locally via Ollama:")
