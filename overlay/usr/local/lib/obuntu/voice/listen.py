@@ -238,9 +238,9 @@ def handle_segment(seg: bytes, wm: WakeModel, dry_run: bool, emit) -> None:
         ev.update(speaker=speaker.get("display_name") or "unknown", speaker_p=speaker.get("p", 0.0),
                   speaker_score=speaker.get("score", 0.0))
     emit(ev)
-    write_state(heard=text[-80:])
     if dry_run:
         return
+    write_state(heard=text[-80:])
     if r["kind"] == "wake":
         ve.daemon_up_and_send("vstart wake")
     elif r["kind"] in ("command", "text", "stop"):
