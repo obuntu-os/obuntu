@@ -1,0 +1,19 @@
+{
+  "files": [
+    {"path": "README.md", "description": "Obuntu OS overview, core architecture, and user-facing features."},
+    {"path": "Makefile", "description": "Top-level build, test, and packaging targets."},
+    {"path": "docs/ARCHITECTURE-AND-FEATURES.md", "description": "Full system architecture, subsystems, and feature contracts."},
+    {"path": "docs/CYBER-ESSENTIALS-PLUS-AND-QUALYS.md", "description": "Cyber Essentials Plus v3.3.1 controls and Qualys Cloud Agent requirements."},
+    {"path": "docs/CODE-SIGNING-POLICY.md", "description": "Package and artifact signing policy."},
+    {"path": "docs/SECURITY-BACKPORTS-PIPELINE.md", "description": "Signed security backports pipeline and approval gates."},
+    {"path": "docs/security-malware.md", "description": "Malware scanning, confinement, and security boundaries."},
+    {"path": "docs/OBUNTU-DOCTOR.md", "description": "Crash and unit failure diagnostics and safe remediation contracts."},
+    {"path": "docs/PHONE-COMPANION.md", "description": "Phone companion architecture, pairing, and encrypted remote control."},
+    {"path": "docs/PHONE-COMPANION-PHASE2.md", "description": "Phase 2 phone companion screen streaming and protocol details."},
+    {"path": "docs/agent-layer.md", "description": "Obuntu computer-use, safety gates, and local AI agent architecture."},
+    {"path": "docs/OBUNTU-MODELS-PLAN.md", "description": "Local AI model tiers, VRAM budgets, and inference runtime setup."},
+    {"path": "docs/UI-DESIGN-TOKENS.md", "description": "Quickshell and native desktop UI design tokens and layout rules."},
+    {"path": "docs/UPSTREAM-SYNC.md", "description": "Upstream package sync policy and release automation."},
+    {"path": "docs/ENTERPRISE.md", "description": "Enterprise policy, greeter, and fleet management architecture."}
+  ]
+}
