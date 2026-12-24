@@ -335,8 +335,8 @@ fn ai_control_policy_mcp_schemas_and_windows_ai_purge_guards_hold() {
     // MCP schemas & client config
     let ro = mcp_tools_list(false);
     let cu = mcp_tools_list(true);
-    assert_eq!(ro.len(), 7);
-    assert!(cu.len() >= 18);
+    assert_eq!(ro.len(), 8);
+    assert!(cu.len() >= 19);
     let cfg = render_mcp_client_config(r"C:\Users\You\AppData\Local\Obuntu\bin\obuntu-win.exe", true);
     assert!(cfg.contains("obuntu-computer"));
 

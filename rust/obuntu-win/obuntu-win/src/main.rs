@@ -33,7 +33,7 @@ USAGE:
   obuntu-win capture [--save <path.bmp>]
   obuntu-win clean-disk [--dry-run]
   obuntu-win purge-replaced [--include-capabilities] [--dry-run]
-  obuntu-win ai status|models|enable [--mcp]|disable|pause|resume|stop|purge-windows-ai [--dry-run] [--json]
+  obuntu-win ai status|models|enable [--mcp]|disable|pause|resume|stop|purge-windows-ai|diagnose [--ask] [--dry-run] [--json]
   obuntu-win computer observe|click|hover|drag|type|key|scroll|focus|open-app|open-url|screenshot|stop [--json]
   obuntu-win mcp [--computer] [--print-config] [--self-test]
   obuntu-win plugin list|new <name>|enable <id>|disable <id>|test <id>|dir [--json]

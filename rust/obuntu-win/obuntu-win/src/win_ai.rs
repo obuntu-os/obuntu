@@ -963,6 +963,10 @@ fn handle_mcp_tool_call(name: &str, args: &Value, allow_computer_tools: bool) ->
             let plugins = discover_plugins(&default_plugins_dir());
             Ok(serde_json::to_string_pretty(&plugins).unwrap_or_default())
         }
+        "obuntu_diagnose" => {
+            let rep = collect_diagnose_report();
+            Ok(serde_json::to_string_pretty(&rep).unwrap_or_default())
+        }
         _ if allow_computer_tools && name.starts_with("computer_") => match name {
             "computer_observe" => {
                 let inc_clip = args.get("include_clipboard").and_then(Value::as_bool).unwrap_or(false);
@@ -1184,12 +1188,13 @@ pub fn run_plugin_command(plugin: &DiscoveredPlugin) -> Result<PluginOutput, Str
         .args(["/C", cmd_str])
         .current_dir(&plugin.dir)
         .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("spawn plugin '{}': {e}", plugin.manifest.id))?;
 
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + Duration::from_secs(12);
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
@@ -1197,7 +1202,7 @@ pub fn run_plugin_command(plugin: &DiscoveredPlugin) -> Result<PluginOutput, Str
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("plugin '{}' timed out after 4s", plugin.manifest.id));
+                return Err(format!("plugin '{}' timed out after 12s", plugin.manifest.id));
             }
         }
     }
@@ -1367,8 +1372,166 @@ pub fn ai_cli(args: &[String], dry_run: bool, as_json: bool) -> Result<(), Strin
             Ok(())
         }
         "purge-windows-ai" => purge_windows_builtin_ai(dry_run),
-        _ => Err("usage: obuntu-win ai status|models|enable [--mcp]|disable|pause|resume|stop|purge-windows-ai".into()),
+        "diagnose" => {
+            let ask_ai = args.iter().any(|a| a == "--ask");
+            run_ai_diagnose(ask_ai, as_json)
+        }
+        _ => Err("usage: obuntu-win ai status|models|enable [--mcp]|disable|pause|resume|stop|purge-windows-ai|diagnose [--ask]".into()),
     }
+}
+
+// ============================================================================
+// 6. AI Crash & System Diagnostic (`obuntu-win ai diagnose [--ask]`)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DiagnoseReport {
+    pub ts: u64,
+    pub footprint: obuntu_win_core::footprint::SystemFootprint,
+    pub wm_pipe_alive: bool,
+    pub shell_processes: usize,
+    pub wm_processes: usize,
+    pub watchdog_registered: bool,
+    pub security_checks: Vec<crate::win_ops::AuditCheck>,
+    pub windows_ai: WindowsAiStatus,
+    pub recent_event_errors: Vec<String>,
+    pub recommendations: Vec<String>,
+}
+
+pub fn collect_diagnose_report() -> DiagnoseReport {
+    let footprint = collect_footprint();
+    let wm_pipe_alive = send_wm_ipc(&WmCommand::GetState).is_some();
+    let security_checks = run_audit();
+    let windows_ai = check_windows_ai_status();
+
+    let ps_diag = r#"
+        $sh = @(Get-Process -Name 'obuntu-win-shell' -ErrorAction SilentlyContinue).Count
+        $wm = @(Get-Process -Name 'obuntu-win-wm' -ErrorAction SilentlyContinue).Count
+        $wd = [bool](Get-ScheduledTask -TaskName 'ObuntuWinShellWatchdog' -ErrorAction SilentlyContinue)
+        $errs = @(Get-WinEvent -FilterHashtable @{LogName=@('Application','System'); Level=2; StartTime=(Get-Date).AddHours(-24)} -MaxEvents 12 -ErrorAction SilentlyContinue | ForEach-Object {
+            "$($_.TimeCreated.ToString('HH:mm:ss')) [$($_.ProviderName)] $(($_.Message -replace '\s+',' ').Substring(0, [Math]::Min(140, ($_.Message -replace '\s+',' ').Length)))"
+        })
+        [PSCustomObject]@{ shell=$sh; wm=$wm; watchdog=$wd; errors=$errs } | ConvertTo-Json -Compress
+    "#;
+    let mut shell_processes = 0usize;
+    let mut wm_processes = 0usize;
+    let mut watchdog_registered = false;
+    let mut recent_event_errors = Vec::new();
+
+    if let Ok(out) = Command::new("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_diag])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        if let Ok(v) = serde_json::from_str::<Value>(&String::from_utf8_lossy(&out.stdout)) {
+            shell_processes = v["shell"].as_u64().unwrap_or(0) as usize;
+            wm_processes = v["wm"].as_u64().unwrap_or(0) as usize;
+            watchdog_registered = v["watchdog"].as_bool().unwrap_or(false);
+            if let Some(arr) = v["errors"].as_array() {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        let (safe, _) = redact_secrets(s);
+                        recent_event_errors.push(safe);
+                    }
+                }
+            } else if let Some(s) = v["errors"].as_str() {
+                let (safe, _) = redact_secrets(s);
+                recent_event_errors.push(safe);
+            }
+        }
+    }
+
+    let mut recommendations = Vec::new();
+    if shell_processes < 3 || wm_processes == 0 || !wm_pipe_alive {
+        recommendations.push("Obuntu Top Bar / Dock / WM stack is incomplete — run `obuntu-win shell replace --kill-waste` to restore & register the self-healing watchdog.".into());
+    }
+    if !watchdog_registered {
+        recommendations.push("Self-healing Task Scheduler watchdog (`ObuntuWinShellWatchdog`) not registered yet — re-run `obuntu-win apply --shell replace`.".into());
+    }
+    if !windows_ai.remaining_ai_appx.is_empty() || !windows_ai.copilot_disabled_policy {
+        recommendations.push("Windows built-in AI remnants detected — run `obuntu-win ai purge-windows-ai`.".into());
+    }
+    if footprint.explorer_running && footprint.active_shell.contains("obuntu-win-shell") {
+        recommendations.push("explorer.exe is still consuming RAM — run `obuntu-win kill-waste`.".into());
+    }
+    if recommendations.is_empty() {
+        recommendations.push("All checks healthy: Explorer-free Obuntu shell, WM pipe, watchdog, security & Windows AI removal look clean.".into());
+    }
+
+    let rep = DiagnoseReport {
+        ts: now_unix(),
+        footprint,
+        wm_pipe_alive,
+        shell_processes,
+        wm_processes,
+        watchdog_registered,
+        security_checks,
+        windows_ai,
+        recent_event_errors,
+        recommendations,
+    };
+
+    let ai_dir = default_ai_dir();
+    let _ = std::fs::create_dir_all(&ai_dir);
+    if let Ok(json_s) = serde_json::to_string_pretty(&rep) {
+        let _ = std::fs::write(ai_dir.join("last-diagnose.json"), json_s);
+    }
+    rep
+}
+
+pub fn run_ai_diagnose(ask_ai: bool, as_json: bool) -> Result<(), String> {
+    let rep = collect_diagnose_report();
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+        return Ok(());
+    }
+    println!("=== Obuntu AI System & Crash Diagnostic ===");
+    println!("  OS:                {}", rep.footprint.os_name);
+    println!(
+        "  RAM Used / Total:  {} MB / {} MB ({} MB free)",
+        rep.footprint.used_ram_mb, rep.footprint.total_ram_mb, rep.footprint.free_ram_mb
+    );
+    println!(
+        "  Shell Stack:       obuntu-win-shell={} procs, obuntu-win-wm={} procs, WM IPC={}, Watchdog={}",
+        rep.shell_processes, rep.wm_processes, rep.wm_pipe_alive, rep.watchdog_registered
+    );
+    println!(
+        "  Windows AI Purged: Copilot={} Recall={} ClickToDo={} RemainingAppX={:?}",
+        rep.windows_ai.copilot_disabled_policy,
+        rep.windows_ai.recall_disabled_policy,
+        rep.windows_ai.click_to_do_disabled_policy,
+        rep.windows_ai.remaining_ai_appx
+    );
+    println!("\n=== Recent Redacted Windows Errors (24h, {}) ===", rep.recent_event_errors.len());
+    if rep.recent_event_errors.is_empty() {
+        println!("  (none)");
+    } else {
+        for e in &rep.recent_event_errors {
+            println!("  - {e}");
+        }
+    }
+    println!("\n=== Recommendations ===");
+    for r in &rep.recommendations {
+        println!("  * {r}");
+    }
+    println!("\nSaved redacted diagnostic bundle -> {}", default_ai_dir().join("last-diagnose.json").display());
+
+    if ask_ai {
+        let inv = collect_ai_inventory();
+        let prompt = format!(
+            "Diagnose this redacted Obuntu for Windows health/crash bundle and suggest concrete fixes:\n{}",
+            serde_json::to_string(&rep).unwrap_or_default()
+        );
+        if let Some(model) = inv.ollama_models.first() {
+            println!("\n=== Asking local Ollama ({model}) ===");
+            if let Ok(out) = Command::new("ollama").args(["run", model, &prompt]).output() {
+                println!("{}", String::from_utf8_lossy(&out.stdout));
+            }
+        } else {
+            println!("[ai-diagnose] No local Ollama model installed; connect any agent via `obuntu-win mcp` and call `obuntu_diagnose`!");
+        }
+    }
+    Ok(())
 }
 
 pub fn computer_cli(args: &[String], as_json: bool) -> Result<(), String> {

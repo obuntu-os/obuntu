@@ -81,7 +81,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOW, SW_SHOWNOACTIVATE, WM_CHAR, WM_CTLCOLOREDIT, WM_DESTROY,
     WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_PAINT, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSW,
     WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
-    WS_VISIBLE, WS_VSCROLL,
+    WS_VISIBLE, WS_VSCROLL, WM_CLOSE, WM_SYSCOMMAND, SC_CLOSE,
 };
 
 const TIMER_REFRESH: usize = 1;
@@ -408,6 +408,7 @@ fn spawn_plugin_worker() {
                             .args(["/C", &cmd_str])
                             .current_dir(&p.dir)
                             .creation_flags(CREATE_NO_WINDOW)
+                            .stdin(std::process::Stdio::null())
                             .output()
                             .map(|o| parse_plugin_stdout(&String::from_utf8_lossy(&o.stdout)))
                             .unwrap_or(obuntu_win_core::plugins::PluginOutput {
@@ -551,6 +552,8 @@ unsafe extern "system" fn topbar_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_CLOSE => 0, // Protected shell surface: cannot be closed via Alt+F4 / WM_CLOSE
+        WM_SYSCOMMAND if (wparam as u32 & 0xFFF0) == SC_CLOSE => 0,
         WM_TIMER => {
             refresh_bar_state();
             // Reinforce TOPMOST so fullscreen/Electron apps never bury our Top Bar
@@ -1198,6 +1201,16 @@ fn execute_palette_action(action: &PaletteAction) {
                     .arg("--ai")
                     .spawn();
             }
+            "ai_diagnose" => {
+                let cli = sibling_exe("obuntu-win.exe");
+                let _ = Command::new("powershell.exe")
+                    .args([
+                        "-NoExit",
+                        "-Command",
+                        &format!("& '{}' ai diagnose", cli.display()),
+                    ])
+                    .spawn();
+            }
             "purge_windows_ai" => {
                 let cli = sibling_exe("obuntu-win.exe");
                 let _ = Command::new("powershell.exe")
@@ -1761,6 +1774,8 @@ unsafe extern "system" fn dock_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_CLOSE => 0, // Protected shell surface: cannot be closed via Alt+F4 / WM_CLOSE
+        WM_SYSCOMMAND if (wparam as u32 & 0xFFF0) == SC_CLOSE => 0,
         WM_TIMER => {
             refresh_dock_state();
             SetWindowPos(
@@ -3223,6 +3238,18 @@ unsafe extern "system" fn ai_panel_wnd_proc(
                             DestroyWindow(hwnd);
                             return 0;
                         }
+                        0x44 => {
+                            let cli = sibling_exe("obuntu-win.exe");
+                            let _ = Command::new("powershell.exe")
+                                .args([
+                                    "-NoExit",
+                                    "-Command",
+                                    &format!("& '{}' ai diagnose", cli.display()),
+                                ])
+                                .spawn();
+                            DestroyWindow(hwnd);
+                            return 0;
+                        }
                         _ => {}
                     }
                 }
@@ -3261,6 +3288,7 @@ unsafe extern "system" fn ai_panel_wnd_proc(
                         "[S]  Emergency Stop Agent      (release control & clear HUD)".to_string(),
                         "[W]  Purge Windows Built-in AI (Copilot, Recall, ClickToDo, AIFabric)".to_string(),
                         "[M]  Copy MCP Client Config    (JSON for Claude/Codex/T3/Cursor)".to_string(),
+                        "[D]  AI Crash & Health Diag    (redacted Event Log + Shell + RAM)".to_string(),
                         "[L]  View AI Audit Trail       (redacted ai\\audit.jsonl)".to_string(),
                     ];
                     SelectObject(hdc, f_row as _);
@@ -3319,5 +3347,5 @@ pub fn run_ai_overlay() -> Result<(), String> {
         status_line: "Press 1/2/3/P/S/W/M/L or Esc to close".into(),
     }));
     refresh_ai_panel();
-    run_centered_popup("ObuntuAiPanelClass", "Obuntu AI Control", 560, 386, ai_panel_wnd_proc, &theme)
+    run_centered_popup("ObuntuAiPanelClass", "Obuntu AI Control", 560, 424, ai_panel_wnd_proc, &theme)
 }

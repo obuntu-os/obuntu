@@ -614,6 +614,11 @@ pub fn restore_shell_only(dry_run: bool) -> Result<(), String> {
     );
     reg_delete_tree(r"HKCU\Software\Classes\Directory\shell\open\command");
 
+    // Unregister self-healing Obuntu shell watchdog first so it doesn't restart the shell
+    let _ = Command::new("schtasks.exe")
+        .args(["/Delete", "/TN", "ObuntuWinShellWatchdog", "/F"])
+        .output();
+
     // Gracefully exit WM if running so all windows are uncloaked
     let _ = send_wm_ipc(&WmCommand::Exit);
     let _ = Command::new("taskkill.exe")
@@ -1347,26 +1352,40 @@ pub fn purge_microsoft_edge(force: bool, dry_run: bool) -> Result<(), String> {
 // Obuntu Smart Opener (`obuntu-win open <path-or-url>`) & Obuntu Doctor
 // ============================================================================
 
-/// Spawns `obuntu-win-shell.exe --supervisor` outside any transient caller Job Object!
-/// Uses a one-shot interactive Task Scheduler launch (`/IT`) first so Task Scheduler
-/// (`svchost.exe`) hosts the supervisor directly in interactive Session 1 (`WinSta0\Default`)
-/// completely immune to `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Falls back to Win32 breakaway.
+/// Registers a self-healing interactive Windows Task Scheduler Watchdog (`ObuntuWinShellWatchdog`)
+/// for `obuntu-win-shell.exe --supervisor` (LogonTrigger + RestartOnFailure 1m / 999 retries +
+/// unlimited execution time) and launches it immediately in Session 1 (`WinSta0\Default`)
+/// completely outside any caller Job Object! Falls back to `schtasks` one-shot or Win32 breakaway.
 pub fn spawn_persistent_supervisor(shell_exe: &Path) {
+    let exe_esc = shell_exe.display().to_string().replace('\'', "''");
+    let ps = format!(
+        "$ErrorActionPreference='SilentlyContinue'; \
+         $a = New-ScheduledTaskAction -Execute '{exe_esc}' -Argument '--supervisor'; \
+         $t = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; \
+         $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries \
+              -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Seconds 0) \
+              -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) \
+              -MultipleInstances IgnoreNew; \
+         $p = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited; \
+         Register-ScheduledTask -TaskName 'ObuntuWinShellWatchdog' -Action $a -Trigger $t -Settings $s -Principal $p -Force | Out-Null; \
+         Start-ScheduledTask -TaskName 'ObuntuWinShellWatchdog'"
+    );
+    let ok = Command::new("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if ok {
+        std::thread::sleep(Duration::from_millis(600));
+        return;
+    }
+
+    // Fallback: one-shot schtasks /IT
     let task_name = "ObuntuWinShellLaunch";
     let tr = format!("\"{}\" --supervisor", shell_exe.display());
     let created = Command::new("schtasks.exe")
         .args([
-            "/Create",
-            "/TN",
-            task_name,
-            "/TR",
-            &tr,
-            "/SC",
-            "ONCE",
-            "/ST",
-            "00:00",
-            "/F",
-            "/IT",
+            "/Create", "/TN", task_name, "/TR", &tr, "/SC", "ONCE", "/ST", "00:00", "/F", "/IT",
         ])
         .output()
         .map(|o| o.status.success())
@@ -2062,32 +2081,34 @@ pub fn run_vm_verify() -> (bool, Vec<VerifyStep>) {
     // 8. Portable Top Bar Plugin scaffold -> discover -> execute -> disable/enable lifecycle
     let plug_tmp = std::env::temp_dir().join(format!("obuntu-vm-plug-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&plug_tmp);
-    let plug_ok = match obuntu_win_core::plugins::scaffold_portable_plugin(&plug_tmp, "VM Health Chip") {
+    let (plug_ok, plug_detail) = match obuntu_win_core::plugins::scaffold_portable_plugin(&plug_tmp, "VM Health Chip") {
         Ok(_) => {
             let found = obuntu_win_core::plugins::discover_plugins(&plug_tmp);
-            let run_ok = found
+            let run_res = found
                 .first()
-                .and_then(|p| crate::win_ai::run_plugin_command(p).ok())
-                .map(|o| o.visible && o.text.contains("vm-health-chip"))
-                .unwrap_or(false);
+                .ok_or_else(|| "plugin not discovered".to_string())
+                .and_then(crate::win_ai::run_plugin_command);
             let dis_ok = obuntu_win_core::plugins::set_plugin_enabled(&plug_tmp, "vm-health-chip", false).is_ok()
                 && obuntu_win_core::plugins::discover_plugins(&plug_tmp)
                     .first()
                     .map(|p| !p.enabled)
                     .unwrap_or(false);
             let _ = std::fs::remove_dir_all(&plug_tmp);
-            run_ok && dis_ok
+            match run_res {
+                Ok(o) if o.visible && o.text.contains("vm-health-chip") && dis_ok => (
+                    true,
+                    format!("Scaffolded, executed (text='{}'), and disabled/toggled portable Top Bar plugin cleanly", o.text),
+                ),
+                Ok(o) => (false, format!("Unexpected plugin output={o:?} dis_ok={dis_ok}")),
+                Err(e) => (false, format!("Plugin exec failed: {e}")),
+            }
         }
-        Err(_) => false,
+        Err(e) => (false, format!("Plugin scaffold failed: {e}")),
     };
     steps.push(VerifyStep {
         name: "plugins_portable_lifecycle".into(),
         passed: plug_ok,
-        detail: if plug_ok {
-            "Scaffolded, executed (JSON stdout), and disabled/toggled portable Top Bar plugin cleanly".into()
-        } else {
-            "Portable plugin scaffold/execute/toggle failed".into()
-        },
+        detail: plug_detail,
     });
 
     // 9. Local MCP server (--computer) handshake, tools/list, read-only call & safety-gate denial

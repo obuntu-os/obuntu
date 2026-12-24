@@ -345,6 +345,11 @@ pub fn mcp_tools_list(include_computer: bool) -> Vec<Value> {
             "description": "Read-only list of portable Obuntu Top Bar & Palette plugins installed on this machine.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
         }),
+        json!({
+            "name": "obuntu_diagnose",
+            "description": "Read-only AI crash & system diagnostic: checks Obuntu Top Bar/Dock/WM/watchdog health, recent redacted Windows Event Log errors, top RAM processes, security integrity, and Windows AI purge status.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        }),
     ];
 
     if include_computer {

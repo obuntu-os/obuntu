@@ -255,6 +255,12 @@ pub fn builtin_palette_items() -> Vec<PaletteItem> {
             action: PaletteAction::BuiltIn("ai_control".into()),
         },
         PaletteItem {
+            title: "AI Crash & System Diagnostic (Obuntu Diagnose)".into(),
+            subtitle: "Inspect redacted Windows Event Log crashes, shell/watchdog health & RAM".into(),
+            category: "AI".into(),
+            action: PaletteAction::BuiltIn("ai_diagnose".into()),
+        },
+        PaletteItem {
             title: "Purge Windows Built-in AI (Copilot/Recall/ClickToDo)".into(),
             subtitle: "Strip all Microsoft AI bloat while keeping Defender & updates intact".into(),
             category: "AI".into(),

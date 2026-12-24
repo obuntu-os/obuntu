@@ -724,7 +724,11 @@ fn handle_hotkey(hotkey_id: i32) {
         match hotkey_id {
             HK_CLOSE_W | HK_CLOSE_Q => {
                 if let Some(id) = focused_id {
-                    unsafe { PostMessageW(id_to_hwnd(id), WM_CLOSE, 0, 0) };
+                    let h = id_to_hwnd(id);
+                    let cls = get_window_class(h);
+                    if !cls.starts_with("ObuntuTopBar") && !cls.starts_with("ObuntuDock") {
+                        unsafe { PostMessageW(h, WM_CLOSE, 0, 0) };
+                    }
                 }
             }
             HK_FLOAT => {
