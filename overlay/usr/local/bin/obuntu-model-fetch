@@ -22,7 +22,7 @@ REPO_URL="https://github.com/obuntu-os/obuntu/releases/download"
 # name|release tag|file|sha256
 MODELS=(
   "s1|model-s1-v4|obuntu-model-s1-v4.tar.gz|ee90774d0d6783fa1ea8b1fe37d8a58bb1378e08f9369a60990cb3498a25f659"
-  "vision|model-vision-v1|obuntu-model-vision-v1.tar.gz|0f0f18de3a2b24f9e9312b7c1cc6b815ea883dd5a1c8c9de37e03f8eb68b6e71"
+  "vision|model-vision-v2|obuntu-model-vision-v2.tar.gz|78a3c3c5fb43b4572ea7f7dda06178a4320984fb12d3b6dda6bf4da99a1e5f1b"
   "verifier|model-verifier-v2|obuntu-model-verifier-v2.tar.gz|85f2692a6cd4d593ca72050730140125109bf0fe80cecdf56d4d403b3e3a5cba"
   "speaker|model-speaker-v1|obuntu-model-speaker-v1.tar.gz|ddb6be803e4a972fbc511da0d514a9c5828c6552ec8a0fad6f66b7feb92b6545"
 )
