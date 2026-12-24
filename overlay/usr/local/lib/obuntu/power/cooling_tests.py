@@ -287,6 +287,37 @@ class Daemon(unittest.TestCase):
         self.assertNotIn("held", c.load_state(f.env))
         f.close()
 
+    def test_lowering_the_power_profile_takes_the_bios_off_performance(self):
+        f = Fake(platform="performance", ppd="performance", bios="UltraPerformance")
+        c.save_state(f.env, {"mode": "performance", "bios_value": "UltraPerformance"})
+        f.run(["powerprofilesctl", "set", "balanced"])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(c.reconcile(f.env), "adopted:balanced")
+        self.assertEqual(f.fwval(), "Optimized")
+        self.assertEqual(c.load_state(f.env)["bios_value"], "Optimized")
+        self.assertTrue(c.status(f.env)["restart"], "the BIOS change needs a restart to apply fully")
+        f.close()
+
+    def test_a_power_profile_change_never_raises_the_bios(self):
+        f = Fake(platform="cool", ppd="balanced", bios="Cool")
+        c.save_state(f.env, {"mode": "cool", "bios_value": "Cool"})
+        f.run(["powerprofilesctl", "set", "performance"])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(c.reconcile(f.env), "adopted:performance")
+        self.assertEqual(f.fwval(), "Cool")
+        f.close()
+
+    def test_the_saved_bios_value_is_corrected_from_the_firmware(self):
+        f = Fake(platform="cool", ppd="balanced", bios="Optimized")
+        c.save_state(f.env, {"mode": "cool", "bios_value": "UltraPerformance"})
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(c.sync_bios(f.env), "Optimized")
+        self.assertIn("really Optimized", err.getvalue())
+        self.assertEqual(c.load_state(f.env)["bios_value"], "Optimized")
+        self.assertEqual(f.fwval(), "Optimized", "reading never changes the firmware")
+        f.close()
+
     def test_idle_without_a_saved_mode(self):
         f = Fake()
         self.assertEqual(c.reconcile(f.env), "")

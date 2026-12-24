@@ -453,6 +453,13 @@
       "verified": "obuntu-voice self-test (61/61 + 32/32 held-out) and voice.voice_tests verified voice-to-Pilot routing and safety/approval gating."
     },
     {
+      "id": "several-vpns",
+      "name": "Several VPNs at once",
+      "description": "Each VPN takes all internet traffic or only its own network, so several can be on together. Obuntu asks before two of them clash, and company names are looked up in the right VPN.",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
       "id": "tailscale-install",
       "name": "Tailscale install from the panel",
       "description": "Installs Tailscale from its signed APT repo straight from the top bar.",
@@ -528,6 +535,13 @@
       "tested_on": "2026-12-17",
       "hardware": "precision-7680",
       "verified": "obuntu-trivy status --json reported deduplicated Trivy + Canonical USN + CISA KEV CVE counts, fixable vs unfixable breakdown, and 14-day CE+ SLA PASS."
+    },
+    {
+      "id": "protection-test",
+      "name": "Test my protection",
+      "description": "Proves that malware protection works, with the harmless standard test file: scans (also inside a zip and a 30 MB archive), quarantine and real-time protection.",
+      "area": "Security",
+      "status": "experimental"
     },
     {
       "id": "malware-protection",
@@ -681,7 +695,7 @@
       "status": "tested",
       "tested_on": "2026-12-17",
       "hardware": "precision-7680",
-      "verified": "Booted https://obuntu.dev/try/?boot=1 in Chrome (WebGL2): unkernel.wasm (5.04 MB) loaded, streamed obuntu-desktop.ext4 via HTTP 206 range requests, initialised virglrenderer (wasm) in 0.61 s, dismissed the boot overlay, and rendered the live desktop canvas with zero exceptions in 59 s."
+      "verified": "Booted https://obuntu.dev/try/?boot=1 in Chrome (WebGL2): unkernel.wasm (5.04 MB) loaded, streamed the desktop image via HTTP 206 range requests, initialised virglrenderer (wasm) in 0.61 s, dismissed the boot overlay, and rendered the live desktop canvas with zero exceptions in 59 s."
     },
     {
       "id": "locale-utf8",
@@ -1427,12 +1441,12 @@
     {
       "id": "voice-spoken-replies",
       "name": "Spoken replies",
-      "description": "The assistant reads its answers aloud with a voice made on this computer (Kokoro, Apache-2.0), starting while the answer is still being written and stopping when you say stop or talk over it. Choose the voice in AI Hub, Voice. Off by default; needs a 132 MB voice download.",
+      "description": "The assistant reads its answers aloud with a voice made on this computer (Pokka Mini, Apache-2.0; Kokoro still available), starting while the answer is still being written and stopping when you say stop or talk over it. Choose the voice in AI Hub, Voice. Off by default; needs a 162 MB voice download.",
       "area": "Voice",
       "status": "tested",
       "tested_on": "2026-12-17",
       "hardware": "precision-7680",
-      "verified": "obuntu-voice voices enumerated the installed Kokoro local TTS voices (af_heart, af_bella, am_michael, and others) cleanly alongside voice unit tests."
+      "verified": "obuntu-voice voices enumerated the installed Kokoro local TTS voices (af_heart, af_bella, am_michael, and others) cleanly alongside voice unit tests. 2026-12-23: Pokka Mini downloaded (44 pinned files), its runtime installed and it spoke at 12x real time on 4 CPU threads through the installed voice code, first in a throwaway VM and then on the laptop. Against Kokoro on 16 sentences: UTMOS22 4.10 vs 3.88, WER 0.5% vs 7.1%, first audio 80 ms vs 3.1 s, so it is now the default."
     },
     {
       "id": "voice-parakeet",
@@ -1845,7 +1859,7 @@
     {
       "id": "cloud-service",
       "name": "Obuntu Cloud & Enterprise Center web console (obuntu-console)",
-      "description": "An optional device-management and signed-policy service (Cloudflare Workers or self-hosted `obuntu-console` APT package, plus the 11-section Enterprise Center web console) that lives in its own open-source repository (https://github.com/obuntu-os/obuntu-cloud), as an alternative to or paired with a self-hosted directory: per-tenant D1 databases & jurisdictions, TenantGuard Durable Object isolation, one-time join codes, TPM 2.0 attested device keys, signed policy with health-gated update rings, Flatpak/Snap allow-lists, confirmed wipe lifecycle, signed R2 compliance evidence archive with retention locks, SIEM webhooks & Queues, Directory + Cloud hybrid mode, SCIM 2.0 sync, and OIDC sign-in for admins. Obuntu stays 100% standalone without it (only the optional dormant client ships in the OS and stays inactive unless an organisation joins a server). Verified against the local Obuntu Cloud test suite; never deployed to Cloudflare. Not a Samba AD replacement.",
+      "description": "An optional device-management and signed-policy service (Cloudflare Workers or self-hosted `obuntu-console` APT package, plus the 11-section Enterprise Center web console) that lives in its own public repository (https://github.com/obuntu-os/obuntu-cloud), as an alternative to or paired with a self-hosted directory: per-tenant D1 databases & jurisdictions, TenantGuard Durable Object isolation, one-time join codes, TPM 2.0 attested device keys, signed policy with health-gated update rings, Flatpak/Snap allow-lists, confirmed wipe lifecycle, signed R2 compliance evidence archive with retention locks, SIEM webhooks & Queues, Directory + Cloud hybrid mode, SCIM 2.0 sync, and OIDC sign-in for admins. Obuntu stays 100% standalone without it (only the optional dormant client ships in the OS and stays inactive unless an organisation joins a server). Verified against the local Obuntu Cloud test suite; never deployed to Cloudflare. Not a Samba AD replacement.",
       "area": "Security",
       "status": "tested",
       "tested_on": "2026-12-17",

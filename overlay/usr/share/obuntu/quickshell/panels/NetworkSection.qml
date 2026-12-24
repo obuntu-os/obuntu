@@ -591,8 +591,8 @@ ColumnLayout {
                             Text { Layout.fillWidth: true; text: vr.v.name; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.text; font.weight: vr.st === "on" ? Font.DemiBold : Font.Normal; elide: Text.ElideRight }
                             Text {
                                 Layout.fillWidth: true
-                                text: vr.v.label + " · " + (vr.st === "on" ? (vr.busyAs === "disconnecting" ? "disconnecting…" : ns.since(vr.v.since))
-                                                            : vr.st === "connecting" ? "connecting…" : vr.failed ? "didn't connect" : "off")
+                                text: vr.st === "on" ? (vr.v.traffic === "own" ? "Own network · " : "All traffic · ") + (vr.busyAs === "disconnecting" ? "disconnecting…" : ns.since(vr.v.since))
+                                    : vr.v.label + " · " + (vr.st === "connecting" ? "connecting…" : vr.failed ? "didn't connect" : "off")
                                 color: vr.failed ? Theme.redText : Theme.c.muted
                                 font.family: Theme.font; font.pixelSize: Theme.textSm
                                 elide: Text.ElideRight
@@ -612,6 +612,8 @@ ColumnLayout {
                         }
                     }
                 }
+
+                Sub { visible: vr.st === "on" && !!vr.v.note; Layout.leftMargin: 18; text: vr.v.note || ""; color: Theme.yellowText }
 
                 // --- ⋯ menu, inline
                 ColumnLayout {
@@ -650,8 +652,9 @@ ColumnLayout {
                     border.color: vr.failed ? Theme.c.red : Theme.c.border
                     readonly property var needs: (vr.q && vr.q.needs) || []
                     function has(n) { return box.needs.indexOf(n) >= 0; }
-                    function submit() {
-                        const inp = {};
+                    readonly property var choices: (vr.q && vr.q.choices) || []
+                    function submit(choice) {
+                        const inp = typeof choice === "string" ? { choice: choice } : {};
                         if (box.has("password")) { inp.password = pwF.text; inp.user = userF.text; inp.remember = remT.checked; }
                         if (box.has("code")) inp.code = codeF.text;
                         if (box.has("psk")) inp.psk = pskF.text;
@@ -707,6 +710,18 @@ ColumnLayout {
                             ObToggle { id: remT; label: "Remember password" }
                             Sub { text: "Remember password"; Layout.fillWidth: false }
                         }
+                        // One under the other: VPN names can be long
+                        Repeater {
+                            model: box.choices
+                            delegate: ObButton {
+                                required property var modelData
+                                required property int index
+                                Layout.fillWidth: true
+                                kind: index === 0 ? "primary" : "secondary"; implicitHeight: 28
+                                text: modelData.label
+                                onClicked: box.submit(modelData.id)
+                            }
+                        }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 6
@@ -717,7 +732,7 @@ ColumnLayout {
                                 onClicked: ns.installPlugin(vr.q.install || vr.v.type, () => ns.connectVpn(vr.v, {}))
                             }
                             ObButton {
-                                visible: !box.has("install")
+                                visible: !box.has("install") && box.choices.length === 0
                                 kind: vr.failed && !box.has("confirm") ? "secondary" : (vr.q && vr.q.danger ? "danger" : "primary")
                                 implicitHeight: 28
                                 text: box.has("confirm") ? (vr.q.ok || "Continue") : vr.failed ? "Retry" : "Connect"
@@ -771,6 +786,43 @@ ColumnLayout {
                                     ns.details = Object.assign({}, ns.details, { autoconnect: on });
                                     ns.act(["edit", vr.v.uuid, "--autoconnect", on ? "yes" : "no", "--panel"], {}, () => {});
                                 }
+                            }
+                        }
+                        RowLayout {
+                            visible: !!detCol.d
+                            Layout.fillWidth: true
+                            Text { text: "Use for all internet traffic"; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; Layout.fillWidth: true }
+                            ObToggle {
+                                label: "Use " + vr.v.name + " for all internet traffic"
+                                checked: !!(detCol.d && detCol.d.traffic === "all")
+                                onToggled: {
+                                    const t = detCol.d && detCol.d.traffic === "all" ? "own" : "all";
+                                    ns.details = Object.assign({}, ns.details, { traffic: t });
+                                    ns.act(["edit", vr.v.uuid, "--traffic", t, "--panel"], {}, res => { if (!res.ok) ns.ask = ns.set(ns.ask, vr.v.uuid, res); ns.refresh(); });
+                                }
+                            }
+                        }
+                        Sub {
+                            visible: !!detCol.d
+                            text: !detCol.d ? "" : (detCol.d.traffic === "all" ? "One VPN at a time can do this." : "Only its own network goes through it" + (detCol.d.networks.length ? " (" + detCol.d.networks.join(", ") + ")" : "") + ". Other VPNs can be on too.")
+                                  + (vr.st === "on" ? " A change applies the next time it connects." : "")
+                        }
+                        RowLayout {
+                            visible: !!(detCol.d && detCol.d.traffic === "own")
+                            Layout.fillWidth: true
+                            spacing: 6
+                            ObField {
+                                id: domF
+                                Layout.fillWidth: true; implicitHeight: 30
+                                placeholder: "Company names, e.g. corp.example"
+                                accessibleName: "Names that " + vr.v.name + " looks up"
+                                text: detCol.d ? detCol.d.domains || "" : ""
+                            }
+                            ObButton {
+                                kind: "ghost"; text: "Save"; implicitHeight: 28
+                                enabled_: !!detCol.d && domF.text.trim() !== (detCol.d.domains || "")
+                                accessibleName: "Save the names for " + vr.v.name
+                                onClicked: ns.act(["edit", vr.v.uuid, "--domains", domF.text.trim(), "--panel"], {}, res => { if (!res.ok) ns.ask = ns.set(ns.ask, vr.v.uuid, res); else ns.details = Object.assign({}, ns.details, { domains: domF.text.trim() }); })
                             }
                         }
                         Link {

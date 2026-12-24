@@ -2,7 +2,7 @@
 
 Obuntu works 100% standalone — you never need a cloud account or management server to use Obuntu.
 
-The optional **Obuntu Cloud** server (Cloudflare Workers + D1 service, 11-section Enterprise Center web console, and self-hosted console server) lives in its own open-source repository:
+The optional **Obuntu Cloud** server (Cloudflare Workers + D1 service, 11-section Enterprise Center web console, and self-hosted console server) lives in its own public repository:
 
 - **Repository:** https://github.com/obuntu-os/obuntu-cloud
 - **Optional APT package (`obuntu.dev`):** `sudo apt install obuntu-console` (installs `/opt/obuntu-console`, `/usr/sbin/obuntu-console-setup`, and `obuntu-console.service` without starting any unconfigured service; also available in **Super+Space → Apps → Install → Service**).

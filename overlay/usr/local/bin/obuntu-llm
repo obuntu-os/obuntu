@@ -310,7 +310,8 @@ def cmd_bench(args):
 def cmd_build_engine(args):
     hw = le.probe_hardware(allow_wake_gpu=True, run_bench=False)
     prof, prov = le.load_effective_profile(hw, explicit_profile=args.profile)
-    default_dir = pathlib.Path.home() / ".local/share/obuntu/llm-engines" / args.engine
+    suffix = le.engine_suffix(le.engine_patch_sets(prof, args.patch)) if args.engine == "llama.cpp" else ""
+    default_dir = pathlib.Path.home() / ".local/share/obuntu/llm-engines" / f"{args.engine}{suffix}"
     target_dir = pathlib.Path(args.dir) if args.dir else default_dir
     try:
         recipe = le.build_engine_recipe(args.engine, prof, target_dir, portable=args.portable, patch_sets=args.patch)
@@ -321,6 +322,8 @@ def cmd_build_engine(args):
         return
     print(f"=== Build Recipe: {args.engine} (profile={prov['effective_profile_id']}, portable={args.portable}, "
           f"patches={','.join(recipe.get('patch_sets') or []) or 'none'}) ===")
+    if recipe.get("note"):
+        print(f"  note: {recipe['note']}")
     for i, st in enumerate(recipe["steps"], 1):
         print(f"  [{i}] {st}")
     if args.dry_run:

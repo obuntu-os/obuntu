@@ -33,6 +33,8 @@ window; exit 0 done, 3 needs an answer, 1 failed with a plain-words reason):
   obuntu-vpn connect NAME --panel  stdin: {"password","user","code","psk","remember","confirm"}
   obuntu-vpn disconnect|details|clear-error|forget-password|remove NAME --panel
   obuntu-vpn edit NAME [--new-name N] [--server S] [--user U] [--autoconnect yes|no] --panel
+  obuntu-vpn edit NAME --traffic all|own [--domains "corp.example"] --panel
+        all: all internet traffic; own: only the VPN's own network, so several can be on at once
   obuntu-vpn add-quick --type wireguard|l2tp|ikev2|openconnect --name N --server S
         [--user U] [--protocol P] [--peer-key K --address A] [--dry-run] --panel
         stdin: {"psk", "password", "remember", "private_key"}
@@ -922,6 +924,28 @@ def add_wireguard_form():
     created(name, uuid, now)
 
 
+def ovpn_own_network(text: str) -> bool:
+    """True when an .ovpn file says not to take all internet traffic (`route-nopull`, or the server's
+    redirect-gateway filtered out). NetworkManager's importer drops those lines and then sends everything
+    through the VPN."""
+    own, block = False, ""
+    for line in text.splitlines():
+        line = line.strip()
+        if block:
+            block = "" if line == f"</{block}>" else block
+            continue
+        m = re.fullmatch(r"<([a-z0-9-]+)>", line)
+        if m:
+            block = m.group(1)
+            continue
+        w = re.split(r"\s+", line.replace('"', " ").replace("'", " ").strip())
+        if w[0] == "redirect-gateway":
+            return False
+        if w[0] == "route-nopull" or (w[:2] == ["pull-filter", "ignore"] and w[2:3] == ["redirect-gateway"]):
+            own = True
+    return own
+
+
 def import_file(path: str | None, name: str = "", dry_run: bool = False):
     if not path:
         if not gui():
@@ -964,11 +988,14 @@ def import_file(path: str | None, name: str = "", dry_run: bool = False):
         created(name, uuid, now)
         return 0
     # OpenVPN: NetworkManager's own importer (handles inline and referenced certificates)
+    own = ["ipv4.never-default", "yes", "ipv6.never-default", "yes"] \
+        if ovpn_own_network(pathlib.Path(path).read_text(errors="ignore")) else []
     if dry_run:
         print(json.dumps({"type": "openvpn", "file": path, "name": name,
                           "plugin_installed": plugin_installed("openvpn"),
                           "steps": [f"nmcli connection import type openvpn file {path}",
-                                    f"connection.id={name}, connection.permissions=user:{USER}, autoconnect=no"]}, indent=2))
+                                    f"connection.id={name}, connection.permissions=user:{USER}, autoconnect=no"
+                                    + (", only its own network (as the file says)" if own else "")]}, indent=2))
         return 0
     if not ensure_plugin("openvpn", ["import", path]):
         return 1
@@ -978,8 +1005,12 @@ def import_file(path: str | None, name: str = "", dry_run: bool = False):
         say("Couldn't add the VPN", "NetworkManager couldn't read this OpenVPN file.", (r.stderr or r.stdout).strip()[-800:])
         return 1
     uuid = m.group(1)
-    run(["nmcli", "connection", "modify", "uuid", uuid, "connection.id", name,
-         "connection.permissions", f"user:{USER}", "connection.autoconnect", "no"])
+    r = run(["nmcli", "connection", "modify", "uuid", uuid, "connection.id", name,
+             "connection.permissions", f"user:{USER}", "connection.autoconnect", "no", *own])
+    if own and r.returncode != 0:       # never leave a VPN behind that would take all traffic against the file
+        run(["nmcli", "connection", "delete", "uuid", uuid])
+        say("Couldn't add the VPN", "Its traffic setting couldn't be saved.", (r.stderr or r.stdout).strip()[-800:])
+        return 1
     print(f"Added OpenVPN '{name}' ({uuid})")
     created(name, uuid, now)
     return 0
@@ -1508,11 +1539,29 @@ def disconnect(v: dict) -> bool:
     return False
 
 
+# where NetworkManager's importer writes the certificates and private key found inside an .ovpn file
+OVPN_FILES = pathlib.Path(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")) / "networkmanagement/certificates/nm-openvpn"
+
+
+def extracted_files(uuid: str) -> set[pathlib.Path]:
+    """The importer's own copies this OpenVPN uses. Never a file the user picked from somewhere else."""
+    data = nm_settings(uuid).get("vpn", {}).get("data", {}) or {}
+    return {pathlib.Path(str(x)) for x in dict(data).values() if pathlib.Path(str(x)).parent == OVPN_FILES}
+
+
 def remove(v: dict) -> bool:
+    files: set[pathlib.Path] = set()
+    if v.get("type") == "openvpn":
+        files = extracted_files(v["uuid"])
+        for o in list_vpns() if files else []:
+            if o["uuid"] != v["uuid"] and o["type"] == "openvpn":
+                files -= extracted_files(o["uuid"])
     r = run(["nmcli", "connection", "delete", "uuid", v["uuid"]])
     if r.returncode != 0:
         say("Couldn't remove the VPN", v["name"], (r.stderr or r.stdout).strip()[-400:])
         return False
+    for f in files:                     # the private key would otherwise stay on disk for good
+        f.unlink(missing_ok=True)
     keyring("clear", v["uuid"])
     st = state_load()
     if st.pop(v["uuid"], None) is not None:
@@ -1713,6 +1762,100 @@ TYPE_CHOICES = [
 ]
 
 
+# ---------------------------------------------------------------- several VPNs at once
+def _nets(values) -> list:
+    """Networks out of texts such as "10.1.0.0/16"; never a default route, a single address or link-local / multicast."""
+    out = []
+    for x in values:
+        try:
+            n = ipaddress.ip_network(str(x).strip(), strict=False)
+        except ValueError:
+            continue
+        if n.prefixlen and n.prefixlen < n.max_prefixlen and not n.is_link_local and not n.is_multicast:
+            out.append(n)
+    return out
+
+
+def _wg_allowed(s: dict) -> list[str]:
+    return [str(x) for p in s.get("wireguard", {}).get("peers", []) for x in p.get("allowed-ips", [])]
+
+
+def wants_all(s: dict, kind: str) -> bool:
+    """True when this VPN takes all internet traffic, False when it is only for its own network."""
+    parts = [s.get(k, {}) for k in ("ipv4", "ipv6")]
+    used = [p for p in parts if str(p.get("method", "auto")) not in ("disabled", "ignore")] or parts
+    if all(bool(p.get("never-default", False)) for p in used):
+        return False
+    if kind == "wireguard":          # the usual ways to write "everything": 0.0.0.0/0, or its two halves
+        return any(x.endswith("/0") or x in ("0.0.0.0/1", "128.0.0.0/1", "::/1", "8000::/1") for x in _wg_allowed(s))
+    return True
+
+
+def own_nets(v: dict, s: dict) -> list:
+    """The networks a VPN is for: what it really routes when connected, else what its settings say."""
+    if v.get("active"):
+        r = run(["nmcli", "-g", "IP4.ROUTE,IP6.ROUTE", "connection", "show", "uuid", v["uuid"]])
+        return _nets(re.findall(r"dst = ([0-9A-Fa-f:.\\]+/\d+)", r.stdout.replace("\\:", ":")))
+    vals = [f"{r.get('dest')}/{int(r.get('prefix', 0))}" for k in ("ipv4", "ipv6") for r in s.get(k, {}).get("route-data", [])]
+    if v.get("type") == "wireguard":
+        vals += _wg_allowed(s) + [f"{a.get('address')}/{int(a.get('prefix', 32))}" for k in ("ipv4", "ipv6") for a in s.get(k, {}).get("address-data", [])]
+        vals = [x for x in vals if x not in ("0.0.0.0/1", "128.0.0.0/1", "::/1", "8000::/1")]
+    return _nets(vals)
+
+
+def shared_net(a: list, b: list) -> str:
+    """The network two VPNs both claim, or ""."""
+    for x in a:
+        for y in b:
+            if x.version == y.version and x.overlaps(y):
+                return str(x if x.prefixlen >= y.prefixlen else y)
+    return ""
+
+
+def set_traffic(v: dict, mode: str = "", domains: str | None = None) -> None:
+    """mode "all" or "own"; domains: names that belong to this VPN ("corp.example"), so only they are asked there."""
+    s = nm_settings(v["uuid"])
+    mode = mode or ("all" if wants_all(s, v.get("type", "")) else "own")
+    no = "yes" if mode == "own" else "no"
+    args = ["ipv4.never-default", no, "ipv6.never-default", no]
+    old = [str(x) for x in s.get("ipv4", {}).get("dns-search", [])]
+    names = [x.strip().strip(".").lower() for x in split_list(domains)] if domains is not None else [x.lstrip("~") for x in old if x.strip("~")]
+    for n in names:
+        if not re.fullmatch(r"(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?", n):
+            raise ValueError(f"'{n}' isn't a name like corp.example.")
+    for fam in ("ipv4", "ipv6"):
+        if str(s.get(fam, {}).get("method", "auto")) in ("disabled", "ignore"):
+            continue
+        everything = mode == "all" and v.get("type") == "wireguard" and bool(s.get(fam, {}).get("dns"))
+        args += [f"{fam}.dns-search", ",".join(["~"] * everything + ["~" + n for n in names]), f"{fam}.dns-priority", "-50" if everything else "0"]
+    r = run(["nmcli", "connection", "modify", "uuid", v["uuid"], *args])
+    if r.returncode != 0:
+        raise PanelStop({"ok": False, "code": "error", "text": "Couldn't save that.", "detail": (r.stderr or r.stdout)[-600:]})
+
+
+def check_clash(v: dict) -> None:
+    """Panel mode, before connecting: ask when this VPN and a connected one can't both have what they want."""
+    others = [o for o in list_vpns() if o["active"] and o["uuid"] != v["uuid"]]
+    if not others:
+        return
+    s = nm_settings(v["uuid"])
+    mine = own_nets(v, s)
+    for o in others:
+        os_ = nm_settings(o["uuid"])
+        switch = {"id": "switch:" + o["uuid"], "label": f"Switch: turn off {o['name']}"}
+        if wants_all(s, v["type"]) and wants_all(os_, o["type"]):
+            text = f"{o['name']} already carries all your internet traffic, and only one VPN can."
+            # A WireGuard VPN that only says "everything" has no network of its own to keep
+            if mine or v["type"] != "wireguard":
+                need(["confirm"], text + f" {v['name']} can connect for its own network only.", code="confirm",
+                     choices=[{"id": "own", "label": "Connect for its own network"}, switch])
+            need(["confirm"], text, code="confirm", choices=[switch])
+        net = shared_net(mine, own_nets(o, os_))
+        if net:
+            need(["confirm"], f"{v['name']} and {o['name']} both use the addresses {net}. With both on, those reach only one of them.",
+                 code="confirm", choices=[switch, {"id": "both", "label": "Connect anyway"}])
+
+
 def panel_status() -> dict:
     """Everything the Network panel's VPN tab shows, in one JSON."""
     vs = list_vpns(detail=True)
@@ -1720,6 +1863,8 @@ def panel_status() -> dict:
     now = int(time.time())
     changed = False
     out = []
+    full = {v["uuid"]: nm_settings(v["uuid"]) for v in vs}
+    live = {v["uuid"]: own_nets(v, full[v["uuid"]]) for v in vs if v["active"]} if sum(v["active"] for v in vs) > 1 else {}
     for v in vs:
         me = st.get(v["uuid"], {})
         if v["active"] and not me.get("since"):
@@ -1733,7 +1878,12 @@ def panel_status() -> dict:
         state = "on" if v["active"] else "connecting" if v["state"] == "activating" else "failed" if err else "off"
         out.append({"name": v["name"], "uuid": v["uuid"], "type": v["type"], "label": kind_label(v),
                     "state": state, "since": me.get("since") if v["active"] else None, "error": err,
-                    "sso": bool(me.get("sso"))})
+                    "sso": bool(me.get("sso")), "traffic": "all" if wants_all(full[v["uuid"]], v["type"]) else "own", "note": ""})
+        for o in vs:
+            net = shared_net(live[v["uuid"]], live[o["uuid"]]) if v["uuid"] in live and o["uuid"] in live and o is not v else ""
+            if net:
+                out[-1]["note"] = f"{o['name']} uses {net} too: those addresses reach only one of them."
+                break
     if changed:
         try:
             state_save(st)
@@ -1758,6 +1908,8 @@ def panel_details(v: dict) -> dict:
     me = state_load().get(v["uuid"], {})
     return {"name": v["name"], "uuid": v["uuid"], "type": kind, "label": kind_label(v), "server": server,
             "user": user, "autoconnect": auto, "saved_password": has_saved_password(v),
+            "traffic": "all" if wants_all(s, kind) else "own", "networks": [str(n) for n in own_nets(v, s)][:6],
+            "domains": " ".join(str(x).lstrip("~") for x in (s or {}).get("ipv4", {}).get("dns-search", []) if str(x).strip("~")),
             "state": v["state"], "error": me.get("error"), "editable": kind in ("l2tp", "ikev2", "pptp", "openconnect")}
 
 
@@ -1806,6 +1958,17 @@ def panel_connect(v: dict):
     if kind == "l2tp" and PANEL_IN.get("psk"):
         update_vpn(v["uuid"], data={"ipsec-psk-flags": "0"}, secrets={"ipsec-psk": str(PANEL_IN["psk"])})
     mark_state(v["uuid"], error=None)
+    choice = str(PANEL_IN.get("choice") or "")
+    if choice == "own":
+        set_traffic(v, "own")
+    elif choice.startswith("switch:"):
+        other = find_vpn(choice.split(":", 1)[1])
+        if other and other["active"]:
+            disconnect(other)
+    elif choice == "both":
+        mark_state(v["uuid"], both=int(time.time()))        # not asked again when a password question follows
+    if time.time() - state_load().get(v["uuid"], {}).get("both", 0) > 300:
+        check_clash(v)          # still something else in the way: ask about that too
     password = str(PANEL_IN.get("password") or "") or None
     if password and kind in KINDS and kind != "openvpn":
         ukey = USER_KEY[kind]
@@ -1924,6 +2087,7 @@ def main() -> int:
     p = sub.add_parser("edit"); p.add_argument("name"); p.add_argument("--new-name", default="")
     p.add_argument("--server", default=""); p.add_argument("--user", default="")
     p.add_argument("--autoconnect", choices=["yes", "no"]); p.add_argument("--panel", action="store_true")
+    p.add_argument("--traffic", choices=["all", "own"], default=""); p.add_argument("--domains")
     p = sub.add_parser("add-quick")
     p.add_argument("--type", required=True, choices=[k for k, _, _ in TYPE_CHOICES] + ["pptp"])
     p.add_argument("--name", required=True); p.add_argument("--server", default="")
@@ -2008,6 +2172,11 @@ def main() -> int:
                     if r.returncode != 0:
                         raise PanelStop({"ok": False, "code": "error", "text": "Couldn't rename it.",
                                          "detail": (r.stderr or r.stdout)[-600:]})
+                if a.traffic or a.domains is not None:
+                    try:
+                        set_traffic(v, a.traffic, a.domains)
+                    except ValueError as e:
+                        raise PanelStop({"ok": False, "code": "error", "text": str(e)})
                 if a.autoconnect:
                     run(["nmcli", "connection", "modify", "uuid", v["uuid"], "connection.autoconnect", a.autoconnect])
                 kind = v.get("type")

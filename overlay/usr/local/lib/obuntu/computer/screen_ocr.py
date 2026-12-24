@@ -20,6 +20,8 @@ import pathlib
 import threading
 from typing import Any
 
+import onnx_quiet
+
 MODEL_NAME = "obuntu-ocr-rec-v1.onnx"
 MAX_WIDTH = 320
 PAD = 2
@@ -104,7 +106,7 @@ class Reader:
         import onnxruntime as ort  # type: ignore  # optional dependency
         so = ort.SessionOptions()
         so.intra_op_num_threads = 1            # tiny model, called per box: threads would only add overhead
-        self.session = ort.InferenceSession(str(model), sess_options=so, providers=["CPUExecutionProvider"])
+        self.session = onnx_quiet.session(model, so)
         self.meta = json.loads(model.with_suffix(".json").read_text())
         self.input = self.session.get_inputs()[0].name
         self.height = int(self.meta["height"])

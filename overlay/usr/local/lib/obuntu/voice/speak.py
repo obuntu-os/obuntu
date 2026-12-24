@@ -4,13 +4,17 @@ The assistant's answer is spoken while the language model is still writing it: t
 boundaries (". ", "? ", "; ", a long comma), each clause is synthesised as soon as it is complete and played
 while the next one is being made, so the first words come out after the first clause instead of after the
 whole answer. Everything runs on this computer: Kokoro-82M (Apache-2.0) through sherpa-onnx, which the voice
-stack already uses for speech recognition. No model, no sherpa-onnx or no player means silence, never an error.
+stack already uses for speech recognition, or Pokka Mini (bgub/pokka, Apache-2.0; Kyutai Mimi CC-BY-4.0) through
+the pokka-tts runtime. No model, no runtime or no player means silence, never an error.
 
 Talk-over: while a reply plays, `Speaker` can watch the echo-free microphone (voice/duplex.py) with the Silero
 voice detector and stop at once when you start talking. Media ducking (voice/duck.py) turns other apps down
 while it speaks. Both only when their settings are on.
 
-Model: `obuntu-voice-models download kokoro-v1.0-int8` (132 MB, sha256 pinned), then `obuntu-voice set speak_replies on`.
+Model: `obuntu-voice-models download pokka-mini-q8` (162 MB, pinned revision and sha256), then `obuntu-voice set
+speak_replies on`. It is the default since 2026-12-23: on this project's test laptop (CPU, 4 threads, 16 assistant
+sentences) it scored UTMOS22 4.10 against Kokoro's 3.88 (higher on 13 of 16), 0.5% WER against 7.1% (Kokoro skips
+words its lexicon lacks) and first audio after 80 ms against 3.1 s. Kokoro (`kokoro-v1.0-int8`, 132 MB) still works.
 """
 from __future__ import annotations
 
@@ -33,6 +37,35 @@ VOICES: dict[str, tuple[int, str]] = {
     "bm_george": (26, "George (UK, male)"), "bm_daniel": (24, "Daniel (UK, male)"), "bm_lewis": (27, "Lewis (UK, male)"),
 }
 DEFAULT_VOICE = "af_heart"
+# Pokka Mini's English studio presets (voices/voices.json of the bundle; CC0-1.0 or CC-BY-4.0, credited there)
+POKKA_VOICES: dict[str, str] = {
+    "en-us-f": "US, female (Kyutai donation, CC0)", "en-us-f2": "US, female 2 (VCTK)", "en-us-m": "US, male (LibriSpeech)",
+    "en-us-m2": "US/CA, male 2 (VCTK)", "en-gb-f": "UK, female (VCTK)", "en-gb-m": "UK, male (VCTK)",
+    "en-gb-m2": "UK, male 2 (Voice-Zero, CC0)", "en-gb-m3": "UK, male 3 (Hi-Fi TTS)", "en-au-m": "Australian, male (VCTK)",
+    "en-intl-f": "International, female (Kyutai donation, CC0)", "en-intl-m": "International, male (Kyutai donation, CC0)",
+}
+POKKA_DEFAULT_VOICE = "en-us-f"
+# Languages Pokka Mini speaks (its bundle's voices/voices.json default_by_lang); others are spoken in English
+POKKA_LANGS = ("en", "fr", "de", "es", "it", "pt", "ru", "ar", "zh", "ja", "ko", "hi", "cs", "uk", "fa")
+
+
+def speech_language() -> str:
+    """The language replies are spoken in: the voice setting `language` (auto = the system locale), as a base code
+    Pokka Mini speaks, else English."""
+    lang = ""
+    try:
+        from voice import store as vs
+        lang = str(vs.get("language") or "auto")
+    except Exception:  # noqa: BLE001
+        pass
+    if lang in ("", "auto"):
+        try:
+            from voice import models as vm
+            lang = vm._system_languages()[0]
+        except Exception:  # noqa: BLE001
+            lang = "en"
+    base = re.split(r"[_.@-]", lang)[0].lower()
+    return base if base in POKKA_LANGS else "en"
 FIRST_CLAUSE_MIN = 12          # chars: the first clause may be short (speed to first audio)
 CLAUSE_MIN = 24                # later clauses are joined up to about this length for smoother speech
 COMMA_MIN = 40                 # a comma ends a clause only after this many chars
@@ -88,17 +121,30 @@ def split_clauses(buf: str, final: bool = False, first: bool = True) -> tuple[li
 def _kind(d: pathlib.Path) -> str:
     if (d / "model.int8.onnx").is_file() and (d / "voices.bin").is_file():
         return "kokoro"
+    if (d / "model.safetensors").is_file() and (d / "tokenizer-v5.json").is_file() and (d / "voices/voices.json").is_file():
+        return "pokka"
     return ""
 
 
+def voices_for(d: pathlib.Path | None) -> dict[str, str]:
+    """id -> label of the voices the installed speech model has (Kokoro's when none is installed)."""
+    if d is not None and _kind(d) == "pokka":
+        return dict(POKKA_VOICES)
+    return {k: v[1] for k, v in VOICES.items()}
+
+
+def default_voice(d: pathlib.Path | None) -> str:
+    return POKKA_DEFAULT_VOICE if d is not None and _kind(d) == "pokka" else DEFAULT_VOICE
+
+
 def find_model() -> pathlib.Path | None:
-    """The speech model folder: $OBUNTU_TTS_DIR, or the one the model finder installed (Kokoro)."""
+    """The speech model folder: $OBUNTU_TTS_DIR, else the one chosen in the model finder, else Pokka Mini, else Kokoro."""
     cands = []
     if os.environ.get("OBUNTU_TTS_DIR"):
         cands.append(pathlib.Path(os.environ["OBUNTU_TTS_DIR"]))
     try:
         from voice import models as vm
-        for mid in (str(vm.load_config().get("speech") or ""), "kokoro-v1.0-int8"):
+        for mid in (str(vm.load_config().get("speech") or ""), "pokka-mini-q8", "kokoro-v1.0-int8"):
             m = vm.find_model(mid) if mid else None
             p, _ = vm.installed_path(m) if m else (None, "")
             if p:
@@ -109,12 +155,23 @@ def find_model() -> pathlib.Path | None:
 
 
 class Synth:
-    """Kokoro through sherpa-onnx. generate(text) -> (s16le mono bytes, sample rate)."""
+    """Kokoro through sherpa-onnx, or Pokka Mini through pokka-tts (CPU). generate(text) -> (s16le mono bytes, rate)."""
 
     def __init__(self, model_dir: pathlib.Path, voice: str = DEFAULT_VOICE, speed: float = 1.0, threads: int = 4):
-        import sherpa_onnx as so
         d = str(model_dir)
         kind = _kind(model_dir)
+        self.speed = max(0.6, min(1.5, float(speed or 1.0)))
+        if kind == "pokka":
+            # Rayon reads this once, when its pool starts: keep the same small share of the CPU as Kokoro
+            os.environ.setdefault("RAYON_NUM_THREADS", str(threads))
+            from pokka import PokkaTTS
+            self.pokka = PokkaTTS.from_pretrained(d, backend="cpu")     # never the shared GPU
+            self.lang = speech_language()
+            # the English presets are choosable; another language uses the bundle's own voice for it
+            self.voice = (voice if voice in POKKA_VOICES else POKKA_DEFAULT_VOICE) if self.lang == "en" else None
+            self.kind, self.rate = kind, int(self.pokka.SAMPLE_RATE)
+            return
+        import sherpa_onnx as so
         if kind == "kokoro":
             m = so.OfflineTtsModelConfig(kokoro=so.OfflineTtsKokoroModelConfig(
                 model=f"{d}/model.int8.onnx", voices=f"{d}/voices.bin", tokens=f"{d}/tokens.txt",
@@ -124,14 +181,40 @@ class Synth:
             raise OSError("no speech model in " + d)
         self.tts = so.OfflineTts(so.OfflineTtsConfig(model=m))
         self.kind = kind
-        self.speed = max(0.6, min(1.5, float(speed or 1.0)))
         self.rate = int(self.tts.sample_rate)
+
+    # Pokka can fail to stop and repeat the clause (1 of 40 French clips over 10 seeds, 0 of 160 in en/de/es/it on the
+    # test laptop; without a seed it is deterministic, so one bad clause always runs away). Normal speech took at most
+    # 0.073 s per character, a runaway 0.11-0.12: past this bound, try up to three other seeds, then trim with a fade.
+    POKKA_S_PER_CHAR, POKKA_SLACK_S = 0.09, 0.8
+
+    def _pokka_bounded(self, text: str):
+        import numpy as np
+        cap = int((self.POKKA_S_PER_CHAR * len(text) + self.POKKA_SLACK_S) * self.rate)
+        best = None
+        for seed in (None, 2, 3, 5):
+            kw = {} if seed is None else {"seed": seed}
+            wav, _ = self.pokka.generate(text, lang=self.lang, voice=self.voice, **kw)
+            wav = np.asarray(wav, dtype=np.float32).reshape(-1)
+            if best is None or len(wav) < len(best):
+                best = wav
+            if len(best) <= cap:
+                return best
+        fade = min(len(best), cap, int(0.05 * self.rate))
+        out = best[:cap].copy()
+        if fade:
+            out[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
+        return out
 
     def generate(self, text: str) -> tuple[bytes, int]:
         import numpy as np
-        a = self.tts.generate(text, sid=self.sid, speed=self.speed)
-        pcm = (np.clip(np.asarray(a.samples, dtype=np.float32), -1, 1) * 32767).astype("<i2").tobytes()
-        return pcm, int(a.sample_rate)
+        if self.kind == "pokka":      # speed: Pokka has no rate control; the setting applies to Kokoro only
+            samples, rate = self._pokka_bounded(text), self.rate
+        else:
+            a = self.tts.generate(text, sid=self.sid, speed=self.speed)
+            samples, rate = a.samples, int(a.sample_rate)
+        pcm = (np.clip(np.asarray(samples, dtype=np.float32).reshape(-1), -1, 1) * 32767).astype("<i2").tobytes()
+        return pcm, rate
 
 
 class Player:
@@ -274,7 +357,7 @@ class Speaker:
     @classmethod
     def from_settings(cls) -> "Speaker | None":
         """The speaker for the current settings. The model stays loaded between replies (~0.6 GB); None when spoken
-        replies are off, no voice is installed or sherpa-onnx is missing."""
+        replies are off, no voice is installed or its runtime (sherpa-onnx, pokka-tts) is missing."""
         global _CACHE
         try:
             from voice import store as vs
@@ -283,7 +366,7 @@ class Speaker:
             d = find_model()
             if d is None:
                 return None
-            key = (str(d), vs.get("speak_voice") or DEFAULT_VOICE, float(vs.get("speak_speed") or 1.0))
+            key = (str(d), vs.get("speak_voice") or default_voice(d), float(vs.get("speak_speed") or 1.0))
             if _CACHE is None or _CACHE[0] != key:
                 _CACHE = (key, Synth(d, key[1], key[2]))
             synth = _CACHE[1]
