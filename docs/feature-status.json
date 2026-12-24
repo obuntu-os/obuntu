@@ -2425,6 +2425,13 @@
       "verified": "obuntu-computer training defaults to off (0 sessions) and toggles on/off cleanly under isolated HOME without capturing screenshots, titles, or clipboard."
     },
     {
+      "id": "sleep-check",
+      "name": "Sleep check",
+      "description": "Power panel > Sleep: how long the last sleep was, how much battery it used and how deeply the hardware really slept, with a hint and one notification a week at most when it went badly. Measured on this computer only.",
+      "area": "System",
+      "status": "experimental"
+    },
+    {
       "id": "cooling-control",
       "name": "Cooling control (fans and thermal mode)",
       "description": "Power panel > Cooling: Cool, Balanced, Quiet or Performance, each with a one-line explanation, the live CPU and skin temperature and fan speeds (read only while the panel is open). Sets the ACPI platform profile and power-profiles-daemon together so they never fight, and where the firmware allows it (Dell, and Lenovo/HP when they expose a matching setting) the BIOS thermal mode too, with a 'restart to fully apply' note. One password prompt, only when something needs it; skipped when a BIOS password guards the setting. A small service keeps your choice after restarts and follows a power-profile change you make. obuntu-power cooling status|set. Tested only with fake hardware files and offscreen; Lenovo/HP untested.",
