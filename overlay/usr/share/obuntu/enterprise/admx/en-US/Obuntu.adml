@@ -58,6 +58,8 @@
       <string id="ai_allow_phone_polkit_Help">Permit administrator password, sudo and USB approval prompts on a paired phone.</string>
       <string id="ai_allow_phone_admin_commands">Allow admin commands on phone</string>
       <string id="ai_allow_phone_admin_commands_Help">Permit commands run as administrator (pkexec, GUI sudo) to be approved from a paired phone, which shows the exact command first. Off on each phone until the person turns it on.</string>
+      <string id="ai_allow_phone_view">Allow seeing the screen on phone</string>
+      <string id="ai_allow_phone_view_Help">Permit a paired phone to see and, if the person allows it, use this computer's screen. Chat, mail and password windows are never shown. Off on each phone until the person turns it on.</string>
       <string id="ai_allow_phone_while_locked">Allow phone prompts while screen is locked</string>
       <string id="ai_allow_phone_while_locked_Help">Permit approval and authentication prompts on a paired phone while the computer's screen is locked.</string>
       <string id="ai_allow_cloud_screenshots">Allow screenshots to cloud AI</string>

@@ -45,6 +45,15 @@
             </intent-filter>
         </activity>
 
+        <!-- The computer's screen. Turning the phone or opening its keyboard must not end the session -->
+        <activity
+            android:name=".screen.ScreenActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:screenOrientation="fullUser"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustResize" />
+
         <service
             android:name=".service.CompanionEventService"
             android:exported="false"

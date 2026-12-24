@@ -279,7 +279,14 @@ data class NativeInfo(
     val promptsActive: Boolean,
     val promptsReason: String,
     /** The computer offers the security report and Ask AI (older ones do not). */
-    val hasSecurity: Boolean = false
+    val hasSecurity: Boolean = false,
+    /** The computer's own name. */
+    val computer: String = "",
+    /** Seeing its screen from this phone: "off", "watch", "control", or "" when it can't do that yet. */
+    val view: String = "",
+    /** This phone may ask for it, and how that stands: "waiting" (a card is up on the computer), "refused" or "". */
+    val canAskView: Boolean = false,
+    val viewAsk: String = ""
 ) {
     companion object {
         fun fromJson(o: JSONObject): NativeInfo {
@@ -302,7 +309,11 @@ data class NativeInfo(
                 allowWhileLocked = o.optBoolean("allow_while_locked", true),
                 promptsActive = o.optBoolean("prompts_active", false),
                 promptsReason = o.optString("prompts_reason"),
-                hasSecurity = o.optString("security_path").isNotEmpty()
+                hasSecurity = o.optString("security_path").isNotEmpty(),
+                computer = o.optString("computer"),
+                view = o.optString("view"),
+                canAskView = o.optString("view_ask_path").isNotEmpty(),
+                viewAsk = o.optString("view_ask")
             )
         }
     }

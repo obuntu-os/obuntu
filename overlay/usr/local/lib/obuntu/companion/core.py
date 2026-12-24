@@ -255,6 +255,20 @@ def policy_allows_admin_commands(c: dict[str, Any] | None = None) -> tuple[bool,
     return True, ""
 
 
+def policy_allows_view(c: dict[str, Any] | None = None) -> tuple[bool, str]:
+    """Organisation policy [computer] allow_phone_view = false forbids showing this screen on a phone. Unset: allowed, behind
+    the per-phone switch. Fails closed when unreadable."""
+    if c is None:
+        try:
+            from ai import providers as ap
+            c = ap.load_full_policy()["computer"]
+        except Exception:
+            return False, "Obuntu could not read the policy."
+    if c.get("allow_phone_view", True) is False:
+        return False, "Seeing this screen on a phone is turned off by your organisation."
+    return True, ""
+
+
 _RUN_CMD_RE = re.compile(r"to run [`'\"](.+?)[`'\"] as ")
 
 
@@ -714,7 +728,7 @@ class Devices:
                 return None
             d = {"id": secrets.token_hex(8), "name": clean_name(name), "pub": b64u(pub),
                  "added": datetime.datetime.fromtimestamp(now or time.time(), datetime.timezone.utc).isoformat(timespec="seconds"),
-                 "last_seen": "", "allow_polkit": False, "allow_admin_commands": False}
+                 "last_seen": "", "allow_polkit": False, "allow_admin_commands": False, "view": "off"}
             self._save(devs + [d])
             return d
 
@@ -746,6 +760,17 @@ class Devices:
             if n:
                 self._save(devs)
             return n
+
+    def set_view(self, mode: str, key: str | None = None) -> int:
+        """off | watch | control: whether this phone may see (and use) this computer's screen."""
+        with _Lock(self.path):
+            devs = self.list()
+            hit = [d for d in devs if key is None or d["id"] == key or d["name"] == key]
+            for d in hit:
+                d["view"] = mode
+            if hit:
+                self._save(devs)
+            return len(hit)
 
     def touch(self, did: str, now: float) -> None:
         with _Lock(self.path):

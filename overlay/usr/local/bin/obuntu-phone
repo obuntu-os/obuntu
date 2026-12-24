@@ -23,6 +23,8 @@ or a private network you choose. Super+Space, Connect, "Phone companion" (a pane
                                      malware checks, updates, requests) or every app's
   obuntu-phone admin-commands on|off [ID|NAME]   also send admin commands (pkexec / GUI sudo of any program) to the
                                      phone, showing the exact command and who it runs as (off by default; per phone)
+  obuntu-phone view off|watch|control [ID|NAME]   let a phone see, or see and use, this screen (off by default; per phone).
+                                     Chat, mail and password windows are never shown. `view stop` ends it now
   obuntu-phone locked on|off         keep asking the phone while this screen is locked (on by default; the screen stays locked)
   obuntu-phone quantum-safe on|off   only accept passwords encrypted with the post-quantum hybrid (ML-KEM-768 + P-256);
                                      phone apps too old for it are refused instead of falling back (off by default)
@@ -82,6 +84,16 @@ def _setup_url(st: dict) -> str:
     return ""
 
 
+def _viewing() -> dict | None:
+    """The phone that is seeing this screen right now."""
+    from companion import view
+    try:
+        d = json.loads(view.state_path().read_text())
+        return d if isinstance(d, dict) and d.get("name") else None
+    except (OSError, ValueError):
+        return None
+
+
 def _status() -> dict:
     from companion import core, screen, server
     cfg = core.load_config()
@@ -103,7 +115,7 @@ def _status() -> dict:
                                                    for i in ifaces if any(core.is_private_addr(a, False) for a in i["addrs"])],
         "default_interface": next((i["name"] for i in ifaces if i["kind"] == "tailscale"), ""),
         "devices": [{"id": d["id"], "name": d["name"], "added": d["added"], "last_seen": d["last_seen"], "allow_polkit": bool(d.get("allow_polkit")),
-                     "allow_admin_commands": bool(d.get("allow_admin_commands"))}
+                     "allow_admin_commands": bool(d.get("allow_admin_commands")), "view": str(d.get("view") or "off")}
                     for d in devs],
         "pairing_seconds": int(core.pairing_active()),
         "tls_mode": _tls_mode(st.get("urls", [])), "ca_setup_url": _setup_url(st),
@@ -114,6 +126,7 @@ def _status() -> dict:
         "admin_commands_allowed": admin_ok, "admin_commands_why": admin_why,
         "allow_while_locked": prefs["allow_while_locked"], "locked_allowed": lock_pol_ok, "locked_why": lock_pol_why,
         "post_quantum": _pq_status(prefs),
+        "view_allowed": core.policy_allows_view()[0], "view_why": core.policy_allows_view()[1], "viewing": _viewing(),
         "screen": scr,
     }
 
@@ -488,6 +501,26 @@ def main(argv: list[str]) -> int:
         elif not anyon:
             _systemctl("disable", "--now", AGENT_UNIT)
         _say({"ok": True, "polkit_enabled": anyon}, js, f"Root & permission prompts on phone: {'on' if anyon else 'off'}.")
+        return 0
+    if cmd == "view" and rest == ["stop"]:
+        from companion import view
+        on = _viewing()
+        view.state_path().unlink(missing_ok=True)         # the service ends the session within half a second
+        _say({"ok": True, "was": on}, js, f"{on['name']} no longer sees this screen." if on else "No phone is seeing this screen.")
+        return 0
+    if cmd == "view" and rest[:1] in (["off"], ["watch"], ["control"]) and len(rest) <= 2:
+        key = rest[1] if len(rest) == 2 else None
+        if rest[0] != "off":
+            ok, why = core.policy_allows_view()
+            if not ok:
+                print(why, file=sys.stderr)
+                return 2
+        n = core.Devices().set_view(rest[0], key)
+        if not n:
+            print("No such phone. Pair one first." if key or not core.Devices().list() else "Nothing to change.", file=sys.stderr)
+            return 1
+        _say({"ok": True, "view": rest[0]}, js, {"off": "The phone can't see this screen.", "watch": "The phone can see this screen (not use it).",
+                                                "control": "The phone can see and use this screen."}[rest[0]])
         return 0
     if cmd == "alerts" and rest[:1] in (["obuntu"], ["all"]) and len(rest) == 1:
         prefs = core.load_prefs()
