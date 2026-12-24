@@ -2325,6 +2325,16 @@
       "verified": "obuntu-computer pilot-model status auto-discovered the exported obuntu-actor-Q8_0.gguf (1749 MiB, valid GGUF) and mmproj-f16.gguf (781 MiB) plus obuntu-s2-Q4_K_M.gguf, generated the loopback-only llama-server command, and passed all local_models_tests."
     },
     {
+      "id": "local-ai-idle-vram",
+      "name": "Local AI frees GPU memory when idle",
+      "description": "The local Pilot actor service and voice cleanup/assistant models stay unloaded at boot (0 MB VRAM) and unload automatically after 3 minutes idle (configurable via OBUNTU_PILOT_IDLE_TIMEOUT and obuntu-voice set llm_idle_seconds), reloading transparently on use. Status probes never wake the GPU, obuntu-computer pilot-model unload and obuntu-voice unload free VRAM immediately, and obuntu-inferd receives --idle-evict automatically when supported.",
+      "area": "AI",
+      "status": "experimental",
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "pilot_engine_tests and voice/llm_idle_tests verified zero-wake probes, transparent start/streaming, automatic idle eviction back to zero processes, orphan PID reaping, and optional assistant sharing; awaiting live install verification."
+    },
+    {
       "id": "agent-layer",
       "name": "Agent layer (optional, off by default)",
       "description": "obuntu-agent-layer on starts obuntu-agentd, a live desktop model that stitches Hyprland events and AT-SPI accessibility events into global coordinates, so Pilot and other agents read the screen from a cache, act on widgets directly and wait for events instead of polling; it also turns on GTK, Qt and Chromium accessibility. Off puts everything back.",
@@ -2523,6 +2533,13 @@
       "tested_on": "2026-12-18",
       "hardware": "precision-7680",
       "verified": "Verified live on Dell Precision 7680 (PR #126) alongside unit tests covering Terminal=true launch in Ghostty and native Quickshell (Recommended) app install prompts for unhandled types."
+    },
+    {
+      "id": "hardware-check",
+      "name": "Check my hardware",
+      "description": "Super+Space, Check my hardware: shows in a few seconds which parts of this computer work (graphics, Wi-Fi, sound, camera, sleep and more) and asks what only you can tell. Changes nothing. If you like, share the result on the public hardware page; you see everything that is shared first, and names, serial numbers and networks are never in it.",
+      "area": "System",
+      "status": "experimental"
     },
     {
       "id": "speed-benchmarks",
