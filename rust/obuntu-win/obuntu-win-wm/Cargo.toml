@@ -1,0 +1,15 @@
+[package]
+name = "obuntu-win-wm"
+description = "Obuntu for Windows native Rust Win32/DWM tiling window manager (Hyprland parity: Dwindle/Master/Float, 9 workspaces, DWM borders & cloaking, named-pipe IPC)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "obuntu-win-wm"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+obuntu-win-core = { path = "../obuntu-win-core" }
+serde_json.workspace = true
+windows-sys.workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "obuntu-win-shell"
+description = "Obuntu for Windows native Rust 24px AppBar top bar, Alt+Space command palette, and Explorer-free Winlogon shell supervisor (zero WebView2, ~4 MB idle RAM)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "obuntu-win-shell"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+obuntu-win-core = { path = "../obuntu-win-core" }
+serde_json.workspace = true
+windows-sys.workspace = true

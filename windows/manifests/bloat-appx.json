@@ -1,0 +1,137 @@
+{
+  "_comment": "Curated Windows 10/11 inbox AppX bloat manifest for Obuntu for Windows. Protected entries are strictly enforced by Debloat.psm1 and build-slim-iso.ps1 and can NEVER be removed.",
+  "schema_version": 1,
+  "protected_never_remove": [
+    "Microsoft.SecHealthUI",
+    "Microsoft.Windows.SecHealthUI",
+    "Microsoft.VCLibs",
+    "Microsoft.UI.Xaml",
+    "Microsoft.WindowsAppRuntime",
+    "Microsoft.NET.Native",
+    "Microsoft.Services.Store.Engagement",
+    "Microsoft.DesktopAppInstaller",
+    "Microsoft.StorePurchaseApp",
+    "Microsoft.WindowsStore",
+    "Microsoft.WindowsTerminal",
+    "Microsoft.WindowsCamera",
+    "Microsoft.VP9VideoExtensions",
+    "Microsoft.WebMediaExtensions",
+    "Microsoft.HEIFImageExtension",
+    "Microsoft.AV1VideoExtension",
+    "Microsoft.AAD.BrokerPlugin",
+    "Microsoft.AccountsControl",
+    "Microsoft.Windows.CloudExperienceHost",
+    "Microsoft.Windows.ShellExperienceHost",
+    "Microsoft.Windows.StartMenuExperienceHost",
+    "Microsoft.LockApp",
+    "Microsoft.CredDialogHost",
+    "Microsoft.BioEnrollment",
+    "Microsoft.Windows.AssignedAccessLockApp",
+    "NVIDIACorp.NVIDIAControlPanel",
+    "AppUp.IntelGraphicsExperience",
+    "AdvancedMicroDevicesInc-2.AMDRadeonSoftware",
+    "RealtekSemiconductorCorp.RealtekAudioControl"
+  ],
+  "categories": {
+    "consumer_ads": {
+      "description": "Preinstalled consumer bloat, ads, news, weather, solitaire and tips",
+      "default_remove": true,
+      "packages": [
+        "Microsoft.BingNews",
+        "Microsoft.BingWeather",
+        "Microsoft.BingFinance",
+        "Microsoft.BingSports",
+        "Microsoft.BingSearch",
+        "Microsoft.GetHelp",
+        "Microsoft.Getstarted",
+        "Microsoft.MicrosoftSolitaireCollection",
+        "Microsoft.Todos",
+        "Microsoft.ZuneMusic",
+        "Microsoft.ZuneVideo",
+        "Clipchamp.Clipchamp",
+        "Microsoft.WindowsFeedbackHub",
+        "Microsoft.WindowsMaps",
+        "Microsoft.YourPhone",
+        "Microsoft.People",
+        "Microsoft.549981C3F5F10",
+        "Microsoft.WindowsSoundRecorder",
+        "Microsoft.PowerAutomateDesktop",
+        "MicrosoftCorporationII.QuickAssist",
+        "MicrosoftCorporationII.MicrosoftFamily",
+        "Microsoft.MicrosoftStickyNotes",
+        "Microsoft.MixedReality.Portal",
+        "Microsoft.3DBuilder",
+        "Microsoft.Microsoft3DViewer",
+        "Microsoft.Print3D",
+        "Microsoft.SkypeApp",
+        "Microsoft.WindowsAlarms",
+        "Microsoft.OutlookForWindows",
+        "microsoft.windowscommunicationsapps",
+        "Microsoft.MicrosoftOfficeHub",
+        "Microsoft.Office.OneNote",
+        "Microsoft.DevHome"
+      ]
+    },
+    "ai_widgets": {
+      "description": "Windows Copilot, Widgets / WebExperience pack and AI recall consumer hooks",
+      "default_remove": true,
+      "packages": [
+        "Microsoft.Copilot",
+        "MicrosoftWindows.Client.WebExperience",
+        "Microsoft.Windows.Ai.Copilot.Provider",
+        "Microsoft.WidgetsPlatformRuntime"
+      ]
+    },
+    "replaced_by_obuntu": {
+      "description": "Inbox Windows utilities natively replaced by lightweight Obuntu Rust ports (Calculator -> =calc, Photos/Paint -> Flea --view, Notepad/StickyNotes -> --notes, Snipping Tool/CapturePicker -> capture, StartExperiences -> --palette/--cheatsheet, DevHome/CrossDevice/PeopleExperience/ContentDelivery/AI bloat)",
+      "default_remove": true,
+      "packages": [
+        "Microsoft.ScreenSketch",
+        "Microsoft.Windows.CapturePicker",
+        "Microsoft.WindowsCalculator",
+        "Microsoft.Windows.Photos",
+        "Microsoft.WindowsNotepad",
+        "Microsoft.Paint",
+        "Microsoft.StartExperiencesApp",
+        "Microsoft.Windows.DevHome",
+        "Microsoft.Windows.PeopleExperienceHost",
+        "MicrosoftWindows.CrossDevice",
+        "Microsoft.Windows.ContentDeliveryManager",
+        "Microsoft.Windows.ParentalControls",
+        "Microsoft.Windows.NarratorQuickStart",
+        "Microsoft.Windows.AugLoop.CBS",
+        "Microsoft.AIFabric.CBS.1.6",
+        "MicrosoftWindows.Client.CoreAI"
+      ]
+    },
+    "teams_consumer": {
+      "description": "Consumer Microsoft Teams chat integration (does not touch work Teams MSIX)",
+      "default_remove": true,
+      "packages": [
+        "MicrosoftTeams",
+        "MSTeams"
+      ]
+    },
+    "xbox_gaming": {
+      "description": "Xbox companion apps and Game Bar (skipped automatically if user keeps gaming)",
+      "default_remove": true,
+      "enterprise_force_remove": true,
+      "packages": [
+        "Microsoft.XboxApp",
+        "Microsoft.XboxGameOverlay",
+        "Microsoft.XboxGamingOverlay",
+        "Microsoft.XboxIdentityProvider",
+        "Microsoft.XboxSpeechToTextOverlay",
+        "Microsoft.GamingApp",
+        "Microsoft.Xbox.TCUI",
+        "Microsoft.XboxGameCallableUI"
+      ]
+    }
+  },
+  "win32_bloat": {
+    "onedrive_consumer": {
+      "description": "Consumer OneDrive auto-setup binary (opt-out if you sync work OneDrive)",
+      "default_remove": true
+    }
+  }
+}

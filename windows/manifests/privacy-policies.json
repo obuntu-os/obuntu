@@ -1,0 +1,337 @@
+{
+  "_comment": "Zero-telemetry baseline, desktop declutter, browser managed privacy policies, and 17 CLI/SDK opt-out env vars mirroring Obuntu Linux (/etc/profile.d/99-obuntu-privacy.sh and obuntu-privacy).",
+  "schema_version": 1,
+  "registry_policies": [
+    {
+      "category": "telemetry",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection",
+      "name": "AllowTelemetry",
+      "type": "DWord",
+      "value": 0,
+      "description": "Set diagnostic data to Security/Required minimum"
+    },
+    {
+      "category": "telemetry",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection",
+      "name": "DoNotShowFeedbackNotifications",
+      "type": "DWord",
+      "value": 1,
+      "description": "Silence Windows feedback prompts"
+    },
+    {
+      "category": "telemetry",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\AdvertisingInfo",
+      "name": "DisabledByGroupPolicy",
+      "type": "DWord",
+      "value": 1,
+      "description": "Disable Windows Advertising ID"
+    },
+    {
+      "category": "telemetry",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+      "name": "EnableActivityFeed",
+      "type": "DWord",
+      "value": 0,
+      "description": "Disable Activity History feed"
+    },
+    {
+      "category": "telemetry",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+      "name": "PublishUserActivities",
+      "type": "DWord",
+      "value": 0,
+      "description": "Do not publish user activities to Microsoft"
+    },
+    {
+      "category": "telemetry",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+      "name": "UploadUserActivities",
+      "type": "DWord",
+      "value": 0,
+      "description": "Do not upload user activities to Microsoft"
+    },
+    {
+      "category": "telemetry",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent",
+      "name": "DisableWindowsConsumerFeatures",
+      "type": "DWord",
+      "value": 1,
+      "description": "Stop Windows from auto-installing suggested consumer apps"
+    },
+    {
+      "category": "telemetry",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent",
+      "name": "DisableSoftLanding",
+      "type": "DWord",
+      "value": 1,
+      "description": "Disable Windows tips and tricks notifications"
+    },
+    {
+      "category": "telemetry",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent",
+      "name": "DisableTailoredExperiencesWithDiagnosticData",
+      "type": "DWord",
+      "value": 1,
+      "description": "Disable tailored ad/recommendation experiences"
+    },
+    {
+      "category": "telemetry",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization",
+      "name": "DODownloadMode",
+      "type": "DWord",
+      "value": 0,
+      "description": "Disable P2P Windows Update bandwidth sharing (HTTP only)"
+    },
+    {
+      "category": "ai_bloat",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsCopilot",
+      "name": "TurnOffWindowsCopilot",
+      "type": "DWord",
+      "value": 1,
+      "description": "Disable Windows Copilot system integration"
+    },
+    {
+      "category": "ai_bloat",
+      "path": "HKCU:\\Software\\Policies\\Microsoft\\Windows\\WindowsCopilot",
+      "name": "TurnOffWindowsCopilot",
+      "type": "DWord",
+      "value": 1,
+      "description": "Disable Windows Copilot for current user"
+    },
+    {
+      "category": "ai_bloat",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI",
+      "name": "DisableAIDataAnalysis",
+      "type": "DWord",
+      "value": 1,
+      "description": "Disable Windows Recall screen snapshot capture"
+    },
+    {
+      "category": "ai_bloat",
+      "path": "HKCU:\\Software\\Policies\\Microsoft\\Windows\\WindowsAI",
+      "name": "DisableAIDataAnalysis",
+      "type": "DWord",
+      "value": 1,
+      "description": "Disable Windows Recall for current user"
+    },
+    {
+      "category": "desktop_declutter",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Dsh",
+      "name": "AllowNewsAndInterests",
+      "type": "DWord",
+      "value": 0,
+      "description": "Disable Widgets / News and Interests"
+    },
+    {
+      "category": "desktop_declutter",
+      "path": "HKCU:\\Software\\Policies\\Microsoft\\Windows\\Explorer",
+      "name": "DisableSearchBoxSuggestions",
+      "type": "DWord",
+      "value": 1,
+      "description": "Disable Bing web search suggestions in Start Menu"
+    },
+    {
+      "category": "desktop_declutter",
+      "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Search",
+      "name": "BingSearchEnabled",
+      "type": "DWord",
+      "value": 0,
+      "description": "Keep Start search strictly local"
+    },
+    {
+      "category": "desktop_declutter",
+      "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+      "name": "SilentInstalledAppsEnabled",
+      "type": "DWord",
+      "value": 0,
+      "description": "Prevent silent background app installs"
+    },
+    {
+      "category": "desktop_declutter",
+      "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+      "name": "SubscribedContent-338389Enabled",
+      "type": "DWord",
+      "value": 0,
+      "description": "Disable tips and suggestions"
+    },
+    {
+      "category": "desktop_declutter",
+      "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+      "name": "RotatingLockScreenOverlayEnabled",
+      "type": "DWord",
+      "value": 0,
+      "description": "Disable lock-screen facts and ads"
+    },
+    {
+      "category": "desktop_declutter",
+      "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+      "name": "HideFileExt",
+      "type": "DWord",
+      "value": 0,
+      "description": "Always show full file extensions (security best practice)"
+    },
+    {
+      "category": "desktop_declutter",
+      "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+      "name": "TaskbarDa",
+      "type": "DWord",
+      "value": 0,
+      "description": "Hide Widgets button on taskbar"
+    },
+    {
+      "category": "desktop_declutter",
+      "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+      "name": "TaskbarMn",
+      "type": "DWord",
+      "value": 0,
+      "description": "Hide Chat button on taskbar"
+    },
+    {
+      "category": "desktop_declutter",
+      "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+      "name": "ShowTaskViewButton",
+      "type": "DWord",
+      "value": 0,
+      "description": "Hide Task View button on taskbar"
+    },
+    {
+      "category": "desktop_declutter",
+      "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Search",
+      "name": "SearchboxTaskbarMode",
+      "type": "DWord",
+      "value": 0,
+      "description": "Hide redundant Search bar on taskbar"
+    },
+    {
+      "category": "replaced_clipboard",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+      "name": "AllowClipboardHistory",
+      "type": "DWord",
+      "value": 0,
+      "description": "Disable Windows disk/cloud clipboard history (replaced by RAM-only obuntu-win-shell --clipboard)"
+    },
+    {
+      "category": "replaced_clipboard",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+      "name": "AllowCrossDeviceClipboard",
+      "type": "DWord",
+      "value": 0,
+      "description": "Disable Windows cross-device cloud clipboard sync"
+    },
+    {
+      "category": "replaced_clipboard",
+      "path": "HKCU:\\Software\\Microsoft\\Clipboard",
+      "name": "EnableClipboardHistory",
+      "type": "DWord",
+      "value": 0,
+      "description": "Disable per-user Windows clipboard history (replaced by Obuntu RAM-only clipboard)"
+    },
+    {
+      "category": "browser_edge",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+      "name": "DiagnosticData",
+      "type": "DWord",
+      "value": 0,
+      "description": "Disable Edge diagnostic telemetry (Safe Browsing / SmartScreen kept ON)"
+    },
+    {
+      "category": "browser_edge",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+      "name": "HubsSidebarEnabled",
+      "type": "DWord",
+      "value": 0,
+      "description": "Disable Edge Copilot/shopping sidebar"
+    },
+    {
+      "category": "browser_edge",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+      "name": "StartupBoostEnabled",
+      "type": "DWord",
+      "value": 0,
+      "description": "Stop Edge from preloading in RAM at boot"
+    },
+    {
+      "category": "browser_edge",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+      "name": "BackgroundModeEnabled",
+      "type": "DWord",
+      "value": 0,
+      "description": "Stop Edge from staying resident in RAM after closing"
+    },
+    {
+      "category": "browser_chrome",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Google\\Chrome",
+      "name": "MetricsReportingEnabled",
+      "type": "DWord",
+      "value": 0,
+      "description": "Disable Chrome usage metrics (Safe Browsing kept ON)"
+    },
+    {
+      "category": "browser_chrome",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Google\\Chrome",
+      "name": "BackgroundModeEnabled",
+      "type": "DWord",
+      "value": 0,
+      "description": "Stop Chrome background RAM residency"
+    },
+    {
+      "category": "browser_brave",
+      "path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+      "name": "BraveRewardsDisabled",
+      "type": "DWord",
+      "value": 1,
+      "description": "Disable Brave Rewards crypto clutter"
+    },
+    {
+      "category": "browser_brave",
+      "path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+      "name": "BraveWalletDisabled",
+      "type": "DWord",
+      "value": 1,
+      "description": "Disable Brave Wallet clutter"
+    },
+    {
+      "category": "browser_brave",
+      "path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+      "name": "BraveVPNDisabled",
+      "type": "DWord",
+      "value": 1,
+      "description": "Disable Brave VPN upsell"
+    },
+    {
+      "category": "browser_firefox",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Mozilla\\Firefox",
+      "name": "DisableTelemetry",
+      "type": "DWord",
+      "value": 1,
+      "description": "Disable Firefox/Zen telemetry (Safe Browsing kept ON)"
+    },
+    {
+      "category": "browser_firefox",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Mozilla\\Firefox",
+      "name": "DisableFirefoxStudies",
+      "type": "DWord",
+      "value": 1,
+      "description": "Disable Normandy/Shield studies"
+    }
+  ],
+  "cli_env_optouts": {
+    "DO_NOT_TRACK": "1",
+    "HF_HUB_DISABLE_TELEMETRY": "1",
+    "ANONYMIZED_TELEMETRY": "False",
+    "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+    "NEXT_TELEMETRY_DISABLED": "1",
+    "HOMEBREW_NO_ANALYTICS": "1",
+    "CHECKPOINT_DISABLE": "1",
+    "POWERSHELL_TELEMETRY_OPTOUT": "1",
+    "AZURE_CORE_COLLECT_TELEMETRY": "0",
+    "SAM_CLI_TELEMETRY": "0",
+    "ASTRO_TELEMETRY_DISABLED": "1",
+    "NUXT_TELEMETRY_DISABLED": "1",
+    "GATSBY_TELEMETRY_DISABLED": "1",
+    "TURBO_TELEMETRY_DISABLED": "1",
+    "EXPO_NO_TELEMETRY": "1",
+    "SCARF_NO_ANALYTICS": "true",
+    "VCPKG_DISABLE_METRICS": "1"
+  }
+}

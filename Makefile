@@ -1,4 +1,4 @@
-.PHONY: all quickshell repo iso test clean feature-status feature-status-check
+.PHONY: all quickshell repo iso windows test clean feature-status feature-status-check
 
 all: quickshell repo iso test
 
@@ -10,6 +10,9 @@ repo:
 
 iso: repo
 	./scripts/build-iso.sh
+
+windows:
+	./scripts/build-obuntu-windows.sh
 
 test:
 	./tests/test-installer.sh
