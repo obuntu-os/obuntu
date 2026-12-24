@@ -1912,6 +1912,12 @@
           "submenu": "devices.gpu"
         },
         {
+          "id": "hw_check",
+          "icon": "󰄬",
+          "label": "Check my hardware",
+          "action": "obuntu-hardware check"
+        },
+        {
           "id": "dev_region",
           "icon": "󰗊",
           "label": "Region & language",
@@ -2524,6 +2530,13 @@
           "icon": "󰀉",
           "label": "Profile: standard / developer / enterprise",
           "action": "obuntu-setup profile"
+        },
+        {
+          "id": "sys_speed_bench",
+          "icon": "󰓅",
+          "label": "Speed tests (repeatable benchmark)",
+          "keywords": "benchmark speed performance memory boot repeatable",
+          "action": "obuntu-bench"
         },
         {
           "id": "sys_about",
