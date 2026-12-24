@@ -99,7 +99,7 @@ obuntu_package_list() {
     # Optional Thunar alternative (bundled in ISO offline pool so users can pick Thunar during install)
     thunar tumbler thunar-archive-plugin
     # Developer tools add-on (ffmpeg CLI too; obuntu-transcode / obuntu-gpu install it on first use)
-    neovim gh build-essential podman podman-compose ffmpeg
+    neovim gh build-essential podman podman-compose aardvark-dns ffmpeg
     # Optional antivirus add-on (Light / Full): ClamAV + rkhunter from Ubuntu. The signatures
     # (~300 MB) are not bundled: freshclam fetches them when there is internet.
     clamav clamav-freshclam clamav-daemon clamdscan rkhunter
