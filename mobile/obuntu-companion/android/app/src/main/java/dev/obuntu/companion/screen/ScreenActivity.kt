@@ -108,7 +108,7 @@ import kotlin.math.abs
 class ScreenActivity : FragmentActivity() {
     private var link by mutableStateOf<ScreenLink?>(null)
     private var decoder: ScreenDecoder? = null
-    private var surface: Surface? = null
+    @Volatile private var surfaceTexture: SurfaceTexture? = null
     private var unlocked = false
     private var asking = false
     private var seen by mutableStateOf(false)
@@ -178,12 +178,12 @@ class ScreenActivity : FragmentActivity() {
     }
 
     private fun connect() {
-        val s = surface ?: return                       // the picture's place is not ready yet: it calls again
+        val st = surfaceTexture ?: return                // the picture's place is not ready yet: it calls again
         val store = DeviceStore(this)
         val host = store.activeHost() ?: return finish()
         if (!unlocked) return
         end()
-        val d = ScreenDecoder(s) { runOnUiThread { seen = true } }
+        val d = ScreenDecoder({ surfaceTexture?.takeIf { it === st }?.let { Surface(it) } }) { runOnUiThread { seen = true } }
         val l = ScreenLink({ (store.activeHost() ?: host).let { CompanionApi(it, ObuntuCrypto.generateOrLoadKeystoreKey(it.keyAlias)) } }, quality, d)
         decoder = d
         link = l
@@ -354,15 +354,15 @@ class ScreenActivity : FragmentActivity() {
                     TextureView(ctx).apply {
                         surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                             override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) {
-                                surface = Surface(t)
+                                surfaceTexture = t
                                 if (unlocked) connect()
                             }
 
                             override fun onSurfaceTextureSizeChanged(t: SurfaceTexture, w: Int, h: Int) = Unit
                             override fun onSurfaceTextureUpdated(t: SurfaceTexture) = Unit
                             override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean {
+                                surfaceTexture = null
                                 end()
-                                surface = null
                                 return true
                             }
                         }

@@ -462,6 +462,13 @@ class Pictures(unittest.TestCase):
         a = view.capture_argv(MON, view.SAVER, ("h264_vaapi", "/dev/dri/renderD128"))
         self.assertIn("scale_vaapi=w=960:h=600:format=nv12:out_range=full", a)
         self.assertEqual(a[a.index("-o") + 1], "DP-1")
+        self.assertIn("-D", a)
+        self.assertEqual(a[a.index("-r") + 1], "20")
+        self.assertIn("g=40", a)
+        b = view.capture_argv(MON, view.SHARP, ("h264_vaapi", "/dev/dri/renderD128"))
+        self.assertIn("-D", b)
+        self.assertEqual(b[b.index("-r") + 1], "30")
+        self.assertIn("g=60", b)
 
     def test_falls_back_to_an_encoder_that_works(self) -> None:
         tried = []
