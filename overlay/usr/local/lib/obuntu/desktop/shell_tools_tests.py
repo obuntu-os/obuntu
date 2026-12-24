@@ -35,6 +35,49 @@ def note(i: int, summary: str) -> dict:
     return {"id": i, "app": "Demo", "icon": "", "summary": summary, "body": "", "urgency": 1, "desktop_entry": ""}
 
 
+class ThemeFromGit(unittest.TestCase):
+    """Themes people share keep the terminal's colours in a flat colors.toml (no [colors] table)."""
+    FLAT = ('accent = "#6E6A58"\nforeground = "#ebdbb2"\nbackground = "#0D0D0D"\n'
+            + "".join(f'color{i} = "#{i:02x}{i:02x}{i + 16:02x}"\n' for i in range(16)))
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ts = load("obuntu-theme-set")
+        self.ts.USER_THEMES_DIR = Path(self.tmp.name) / "themes"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def install(self, colors: str, images: tuple[str, ...] = ()) -> Path:
+        def clone(cmd, **_kw):
+            repo = Path(cmd[-1])
+            (repo / "backgrounds").mkdir(parents=True)
+            (repo / "colors.toml").write_text(colors)
+            (repo / "hyprland.conf").write_text("exec = evil")
+            for n in images:
+                (repo / "backgrounds" / n).write_bytes(n.encode())
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        with unittest.mock.patch.object(self.ts.subprocess, "run", side_effect=clone):
+            return self.ts.USER_THEMES_DIR / self.ts.install_theme("https://github.com/a/omarchy-black-gold-theme")
+
+    def test_flat_terminal_colours_become_a_theme(self):
+        d = self.install(self.FLAT, ("b.png", "a.png"))
+        self.assertEqual(d.name, "black-gold")
+        c = self.ts.validate_colors(d / "colors.toml")
+        self.assertEqual(sorted(c), sorted(self.ts.REQUIRED_COLORS))
+        self.assertEqual((c["bg"], c["fg"], c["accent"], c["red"], c["cyan"], c["muted"]),
+                         ("#0d0d0d", "#ebdbb2", "#6e6a58", "#010111", "#060616", "#080818"))
+        self.assertIn('appearance = "dark"', (d / "theme.toml").read_text())
+        self.assertEqual((d / "wallpaper.png").read_bytes(), b"a.png")      # the first background
+        self.assertFalse((d / "hyprland.conf").exists())
+
+    def test_a_file_without_enough_colours_is_refused(self):
+        with self.assertRaises(self.ts.ThemeError):
+            self.install('background = "#000000"\nforeground = "#ffffff"\n')
+        with self.assertRaises(self.ts.ThemeError):
+            self.install(self.FLAT.replace('color1 = "#010111"', 'color1 = "rgb(1,1,1)"'))
+
+
 class NotifyHistory(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
