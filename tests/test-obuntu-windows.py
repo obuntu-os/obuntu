@@ -198,7 +198,7 @@ class ObuntuWindowsTests(unittest.TestCase):
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
-            env = dict(os.environ, HOME=tmp)
+            env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=str(pathlib.Path(tmp) / ".config"))
             res = subprocess.run(
                 [sys.executable, str(REPO_ROOT / "overlay/usr/local/bin/obuntu-scaffold"), "plugin", "Net Info", "--portable"],
                 env=env,
