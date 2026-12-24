@@ -200,7 +200,9 @@ def retry_target(g: Grounding, say: str, detail: str) -> tuple[UIElement, tuple[
     Never "just the next box over": a control the model did not mean is worse than no retry."""
     d = (detail or "").strip().lower()
     semantic = bool(d) and not d.startswith(("clicked (", "[dry-run]"))   # actuator.click says "clicked (x, y) [...]"
-    if g.el is not None and g.el.source in TREE_SOURCES and semantic:
+    # Browser AT-SPI invokes either already fired or target an inactive control (0/115 pointer retries worked in Gym),
+    # and focusing an editable box barely changes pixels; toolkit pointer retries worked 5/9 (56%).
+    if g.el is not None and g.el.source in TREE_SOURCES and semantic and g.app != "browser" and not g.el.editable:
         return g.el, (g.el.rect.cx, g.el.rect.cy), "pointer"
     want = _words(say)
     if not want:

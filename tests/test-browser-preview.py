@@ -10,23 +10,26 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SHELL = ROOT / "overlay/usr/share/obuntu/quickshell/shell.qml"
+LATE = ROOT / "overlay/usr/share/obuntu/quickshell/Late.qml"
 
 
 class BrowserPreview(unittest.TestCase):
     def test_shell_splits(self):
-        """If this fails, shell.qml changed shape: update site/try/split-shell.py, or the preview gets slow again."""
+        """shell.qml loads TopBar and Dock first and defers Late.qml; split-shell.py extends the delay for browser preview."""
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copy(SHELL, tmp)
+            shutil.copy(LATE, tmp)
             run = subprocess.run([sys.executable, ROOT / "site/try/split-shell.py", tmp], capture_output=True, text=True)
             self.assertEqual((run.returncode, run.stderr), (0, ""))
             first, late = (pathlib.Path(tmp, n).read_text(encoding="utf-8") for n in ("shell.qml", "Late.qml"))
-        whole = SHELL.read_text(encoding="utf-8")
         parts = lambda s: re.findall(r"^ {4,8}([A-Z]\w+) \{", s, re.M)
-        for name in set(parts(whole)):
-            self.assertGreaterEqual(parts(first).count(name) + parts(late).count(name), parts(whole).count(name), f"{name} got lost")
         self.assertIn("TopBar", parts(first))
         self.assertIn("Dock", parts(first))
+        self.assertNotIn("QuickPanel", parts(first))
+        self.assertNotIn("AiHubOverlay", parts(first))
         self.assertIn("QuickPanel", parts(late))
+        self.assertIn("AiHubOverlay", parts(late))
+        self.assertIn(": 12000;", first)
         for text in (first, late):
             self.assertEqual(text.count("{"), text.count("}"))
 

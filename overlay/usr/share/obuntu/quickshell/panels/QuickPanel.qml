@@ -945,10 +945,16 @@ Scope {
     property var tsPeers: []
     property bool tsHasExit: false
     property var tsAccounts: []          // [{id, nickname, tailnet, account, selected}]
+    property var tsMulti: []             // [{slug, label, running, backend, ip, socks_port, http_port, socks_proxy}]
     Process {
         id: tsAcctProc
         command: ["obuntu-tailscale", "accounts"]
         stdout: StdioCollector { onStreamFinished: { try { qp.tsAccounts = JSON.parse(this.text) || []; } catch (e) { qp.tsAccounts = []; } } }
+    }
+    Process {
+        id: tsMultiProc
+        command: ["obuntu-tailscale", "multi", "list", "--json"]
+        stdout: StdioCollector { onStreamFinished: { try { qp.tsMulti = JSON.parse(this.text) || []; } catch (e) { qp.tsMulti = []; } } }
     }
     function tsAccountName(a) { return a.nickname || a.tailnet || a.account || "Account"; }
     Process {
@@ -990,7 +996,7 @@ Scope {
         repeat: true
         running: qp.section === "tailscale" || qp.section === "share"
         triggeredOnStart: true
-        onTriggered: { if (!tsProc.running) tsProc.running = true; if (!tsAcctProc.running) tsAcctProc.running = true; }
+        onTriggered: { if (!tsProc.running) tsProc.running = true; if (!tsAcctProc.running) tsAcctProc.running = true; if (!tsMultiProc.running) tsMultiProc.running = true; }
     }
     readonly property string userName: Quickshell.env("USER") || ""
     function tsUp() {
@@ -2377,8 +2383,50 @@ Scope {
                     }
                     Label {
                         visible: qp.tsAccounts.length > 1
-                        text: "One account is connected at a time. Your phone reaches this PC over the one in use, or over Wi-Fi."
+                        text: "Main accounts switch one at a time. To keep two or more connected at once, add an isolated extra account below."
                         wrapMode: Text.WordWrap; elide: Text.ElideNone
+                    }
+                    Label { visible: qp.tsInstalled; text: "Extra accounts (connected at the same time)" }
+                    Repeater {
+                        model: qp.tsInstalled ? qp.tsMulti : []
+                        delegate: RowLayout {
+                            id: mprof
+                            required property var modelData
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Btn {
+                                Layout.fillWidth: true
+                                icon: "󰌘"
+                                label: mprof.modelData.label || mprof.modelData.slug
+                                active: mprof.modelData.backend === "Running"
+                                detail: mprof.modelData.ip ? (mprof.modelData.ip + " · :" + mprof.modelData.socks_port) : (mprof.modelData.running ? mprof.modelData.backend : "off")
+                                onClicked: {
+                                    if (mprof.modelData.running)
+                                        qp.runTask("Stopping " + (mprof.modelData.label || mprof.modelData.slug), ["obuntu-tailscale", "multi", "down", mprof.modelData.slug]);
+                                    else
+                                        qp.runTask("Connecting " + (mprof.modelData.label || mprof.modelData.slug), ["obuntu-tailscale", "multi", "up", mprof.modelData.slug]);
+                                }
+                            }
+                            ObButton {
+                                visible: mprof.modelData.backend === "Running"
+                                text: "Proxy"; kind: "ghost"; implicitHeight: 28
+                                accessibleName: "Copy proxy address for " + (mprof.modelData.label || mprof.modelData.slug)
+                                onClicked: {
+                                    Quickshell.execDetached(["wl-copy", mprof.modelData.socks_proxy || ("socks5h://127.0.0.1:" + mprof.modelData.socks_port)]);
+                                    Quickshell.execDetached(["notify-send", "-a", "Tailscale", "Copied proxy address", mprof.modelData.socks_proxy || ""]);
+                                }
+                            }
+                            ObButton {
+                                text: "Remove"; kind: "ghost"; implicitHeight: 28
+                                accessibleName: "Remove isolated profile " + (mprof.modelData.label || mprof.modelData.slug)
+                                onClicked: qp.runTask("Removing " + (mprof.modelData.label || mprof.modelData.slug), ["obuntu-tailscale", "multi", "remove", mprof.modelData.slug])
+                            }
+                        }
+                    }
+                    Btn {
+                        visible: qp.tsInstalled
+                        icon: "󰌘"; label: "Connect another account at the same time"
+                        onClicked: { Quickshell.execDetached(["obuntu-tailscale", "multi", "add-gui"]); qp.close(); }
                     }
                     Label { visible: qp.tsBackend === "Running"; text: "Devices (click to copy address)" }
                     Label { visible: qp.tsBackend === "Running" && qp.tsPeers.length === 0; text: "No other devices yet. Install Tailscale on your phone or laptop and sign in with the same account." ; wrapMode: Text.WordWrap; elide: Text.ElideNone }

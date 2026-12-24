@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+lib="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/obuntu" && pwd)"
+case "${1:-status}" in
+  mode|run-now)
+    if (( EUID != 0 )); then
+      exec pkexec "$(readlink -f "${BASH_SOURCE[0]}")" "$@"
+    fi
+    ;;
+esac
+exec python3 "${lib}/security/qualys_ondemand.py" "$@"

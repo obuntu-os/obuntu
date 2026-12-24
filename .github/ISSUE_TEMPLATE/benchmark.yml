@@ -1,0 +1,22 @@
+name: Speed test report
+description: Share repeatable speed numbers from your computer
+title: "Speed test: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        On Obuntu, press Super+Space, open **Speed tests** and choose **Share it**. On any other Linux, run `python3 obuntu-bench.py --json` and paste the output below.
+        The report holds the make, model, processor, memory, OS, desktop and the measured numbers. Please don't add serial numbers or hostnames.
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: Made by obuntu-bench. Leave it as it is.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Conditions
+      description: AC power or battery, fresh boot or apps open, anything unusual.
