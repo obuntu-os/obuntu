@@ -6,10 +6,12 @@ use obuntu_win_core::ipc::{
 };
 use obuntu_win_core::layout::{find_neighbor, Direction, Rect, WorkspaceManager, WORKSPACE_COUNT};
 use obuntu_win_core::theme::{default_state_root, hex_to_colorref, load_active_theme, Theme};
+use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{
     GetLastError, BOOL, ERROR_PIPE_CONNECTED, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM,
@@ -80,10 +82,11 @@ struct WmRuntime {
     manager: WorkspaceManager,
     theme: Theme,
     ui_thread_id: u32,
-    pending_cmd: Option<WmCommand>,
+    pending_cmds: VecDeque<WmCommand>,
 }
 
 static STATE: OnceLock<Mutex<WmRuntime>> = OnceLock::new();
+static IS_APPLYING: AtomicBool = AtomicBool::new(false);
 
 fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(Some(0)).collect()
@@ -239,7 +242,17 @@ fn style_window_dwm(hwnd: HWND, theme: &Theme, focused: bool) {
     }
 }
 
-fn apply_layout_locked(rt: &mut WmRuntime) {
+/// Snapshot of window operations computed under `STATE` lock and executed
+/// completely WITHOUT holding the lock (preventing WinEvent re-entrancy deadlocks).
+struct LayoutPlan {
+    hidden_ids: Vec<u64>,
+    active_ids: Vec<u64>,
+    placements: Vec<(u64, Rect)>,
+    focused: Option<u64>,
+    theme: Theme,
+}
+
+fn build_layout_plan_locked(rt: &mut WmRuntime) -> LayoutPlan {
     // Prune closed windows
     let all_ids: Vec<u64> = rt
         .manager
@@ -253,24 +266,30 @@ fn apply_layout_locked(rt: &mut WmRuntime) {
         }
     }
 
-    // Hide inactive workspace windows
-    for hidden_id in rt.manager.hidden_workspace_windows() {
-        set_window_cloaked(id_to_hwnd(hidden_id), true);
-    }
-
-    // Uncloak active workspace windows
-    for active_id in rt.manager.active_workspace_windows() {
-        set_window_cloaked(id_to_hwnd(active_id), false);
-    }
-
     let work_area = get_work_area();
-    let placements = rt.manager.solve_active(work_area);
-    let focused = rt.manager.focused;
+    LayoutPlan {
+        hidden_ids: rt.manager.hidden_workspace_windows(),
+        active_ids: rt.manager.active_workspace_windows(),
+        placements: rt.manager.solve_active(work_area),
+        focused: rt.manager.focused,
+        theme: rt.theme.clone(),
+    }
+}
 
-    if !placements.is_empty() {
+fn execute_layout_plan(plan: LayoutPlan) {
+    IS_APPLYING.store(true, Ordering::SeqCst);
+
+    for hidden_id in &plan.hidden_ids {
+        set_window_cloaked(id_to_hwnd(*hidden_id), true);
+    }
+    for active_id in &plan.active_ids {
+        set_window_cloaked(id_to_hwnd(*active_id), false);
+    }
+
+    if !plan.placements.is_empty() {
         unsafe {
-            let mut hdwp = BeginDeferWindowPos(placements.len() as i32);
-            for &(id, rect) in &placements {
+            let mut hdwp = BeginDeferWindowPos(plan.placements.len() as i32);
+            for &(id, rect) in &plan.placements {
                 let hwnd = id_to_hwnd(id);
                 if IsIconic(hwnd) != 0 {
                     ShowWindow(hwnd, SW_RESTORE);
@@ -294,20 +313,40 @@ fn apply_layout_locked(rt: &mut WmRuntime) {
         }
     }
 
-    for id in rt.manager.active_workspace_windows() {
-        style_window_dwm(id_to_hwnd(id), &rt.theme, focused == Some(id));
+    for id in &plan.active_ids {
+        style_window_dwm(id_to_hwnd(*id), &plan.theme, plan.focused == Some(*id));
     }
+
+    IS_APPLYING.store(false, Ordering::SeqCst);
 }
 
-fn uncloak_all_locked(rt: &WmRuntime) {
-    for list in rt.manager.workspaces.values() {
-        for &id in list {
-            let hwnd = id_to_hwnd(id);
-            if unsafe { IsWindow(hwnd) != 0 } {
-                set_window_cloaked(hwnd, false);
-            }
+fn apply_layout() {
+    let plan = {
+        let Some(lock) = STATE.get() else { return };
+        let Ok(mut rt) = lock.lock() else { return };
+        build_layout_plan_locked(&mut rt)
+    };
+    execute_layout_plan(plan);
+}
+
+fn uncloak_all() {
+    let all_ids: Vec<u64> = {
+        let Some(lock) = STATE.get() else { return };
+        let Ok(rt) = lock.lock() else { return };
+        rt.manager
+            .workspaces
+            .values()
+            .flat_map(|l| l.iter().copied())
+            .collect()
+    };
+    IS_APPLYING.store(true, Ordering::SeqCst);
+    for id in all_ids {
+        let hwnd = id_to_hwnd(id);
+        if unsafe { IsWindow(hwnd) != 0 } {
+            set_window_cloaked(hwnd, false);
         }
     }
+    IS_APPLYING.store(false, Ordering::SeqCst);
 }
 
 fn snapshot_locked(rt: &WmRuntime) -> WmStateSnapshot {
@@ -410,7 +449,7 @@ unsafe extern "system" fn win_event_cb(
     _event_thread: u32,
     _event_time: u32,
 ) {
-    if id_object != 0 || hwnd.is_null() {
+    if id_object != 0 || hwnd.is_null() || IS_APPLYING.load(Ordering::SeqCst) {
         return;
     }
     let Some(lock) = STATE.get() else { return };
@@ -473,127 +512,137 @@ fn handle_hotkey(hotkey_id: i32) {
             return;
         }
         HK_EXIT => {
-            if let Some(lock) = STATE.get() {
-                if let Ok(rt) = lock.lock() {
-                    uncloak_all_locked(&rt);
-                }
-            }
+            uncloak_all();
             unsafe { PostQuitMessage(0) };
             return;
         }
         _ => {}
     }
 
-    let Some(lock) = STATE.get() else { return };
-    let Ok(mut rt) = lock.lock() else { return };
+    let mut need_apply = false;
+    let mut focus_after: Option<u64> = None;
+    let mut float_rect_after: Option<(u64, Rect)> = None;
 
-    let fg = unsafe { GetForegroundWindow() };
-    let focused_id = if !fg.is_null() && rt.manager.find_window_workspace(hwnd_to_id(fg)).is_some() {
-        Some(hwnd_to_id(fg))
-    } else {
-        rt.manager.focused
-    };
+    {
+        let Some(lock) = STATE.get() else { return };
+        let Ok(mut rt) = lock.lock() else { return };
 
-    match hotkey_id {
-        HK_CLOSE_W | HK_CLOSE_Q => {
-            if let Some(id) = focused_id {
-                unsafe { PostMessageW(id_to_hwnd(id), WM_CLOSE, 0, 0) };
+        let fg = unsafe { GetForegroundWindow() };
+        let focused_id = if !fg.is_null() && rt.manager.find_window_workspace(hwnd_to_id(fg)).is_some() {
+            Some(hwnd_to_id(fg))
+        } else {
+            rt.manager.focused
+        };
+
+        match hotkey_id {
+            HK_CLOSE_W | HK_CLOSE_Q => {
+                if let Some(id) = focused_id {
+                    unsafe { PostMessageW(id_to_hwnd(id), WM_CLOSE, 0, 0) };
+                }
             }
-        }
-        HK_FLOAT => {
-            if let Some(id) = focused_id {
-                let is_now_floating = rt.manager.toggle_floating(id);
-                if is_now_floating {
-                    let wa = get_work_area();
-                    let fw = (wa.width * 70 / 100).max(640);
-                    let fh = (wa.height * 72 / 100).max(420);
-                    let fx = wa.x + (wa.width - fw) / 2;
-                    let fy = wa.y + (wa.height - fh) / 2;
-                    unsafe {
-                        windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(
-                            id_to_hwnd(id),
-                            std::ptr::null_mut(),
-                            fx,
-                            fy,
-                            fw,
-                            fh,
-                            SWP_NOZORDER,
-                        );
+            HK_FLOAT => {
+                if let Some(id) = focused_id {
+                    let is_now_floating = rt.manager.toggle_floating(id);
+                    if is_now_floating {
+                        let wa = get_work_area();
+                        let fw = (wa.width * 70 / 100).max(640);
+                        let fh = (wa.height * 72 / 100).max(420);
+                        let fx = wa.x + (wa.width - fw) / 2;
+                        let fy = wa.y + (wa.height - fh) / 2;
+                        float_rect_after = Some((id, Rect::new(fx, fy, fw, fh)));
+                    }
+                    need_apply = true;
+                }
+            }
+            HK_FULLSCREEN => {
+                if let Some(id) = focused_id {
+                    rt.manager.toggle_fullscreen(id);
+                    need_apply = true;
+                }
+            }
+            HK_LAYOUT => {
+                rt.manager.layout = rt.manager.layout.next();
+                need_apply = true;
+            }
+            HK_DESKTOP => {
+                rt.manager.show_desktop = !rt.manager.show_desktop;
+                need_apply = true;
+            }
+            HK_RELOAD => {
+                let cur_dir = default_state_root().join("current");
+                rt.theme = load_active_theme(Some(&cur_dir));
+                need_apply = true;
+            }
+            HK_FOCUS_L | HK_FOCUS_AL | HK_FOCUS_R | HK_FOCUS_AR | HK_FOCUS_U | HK_FOCUS_AU
+            | HK_FOCUS_D | HK_FOCUS_AD => {
+                let dir = match hotkey_id {
+                    HK_FOCUS_L | HK_FOCUS_AL => Direction::Left,
+                    HK_FOCUS_R | HK_FOCUS_AR => Direction::Right,
+                    HK_FOCUS_U | HK_FOCUS_AU => Direction::Up,
+                    _ => Direction::Down,
+                };
+                if let Some(cur) = focused_id {
+                    let placements = rt.manager.solve_active(get_work_area());
+                    if let Some(next_id) = find_neighbor(&placements, cur, dir) {
+                        rt.manager.focused = Some(next_id);
+                        focus_after = Some(next_id);
+                        need_apply = true;
                     }
                 }
-                apply_layout_locked(&mut rt);
             }
-        }
-        HK_FULLSCREEN => {
-            if let Some(id) = focused_id {
-                rt.manager.toggle_fullscreen(id);
-                apply_layout_locked(&mut rt);
-            }
-        }
-        HK_LAYOUT => {
-            rt.manager.layout = rt.manager.layout.next();
-            apply_layout_locked(&mut rt);
-        }
-        HK_DESKTOP => {
-            rt.manager.show_desktop = !rt.manager.show_desktop;
-            apply_layout_locked(&mut rt);
-        }
-        HK_RELOAD => {
-            let cur_dir = default_state_root().join("current");
-            rt.theme = load_active_theme(Some(&cur_dir));
-            apply_layout_locked(&mut rt);
-        }
-        HK_FOCUS_L | HK_FOCUS_AL | HK_FOCUS_R | HK_FOCUS_AR | HK_FOCUS_U | HK_FOCUS_AU
-        | HK_FOCUS_D | HK_FOCUS_AD => {
-            let dir = match hotkey_id {
-                HK_FOCUS_L | HK_FOCUS_AL => Direction::Left,
-                HK_FOCUS_R | HK_FOCUS_AR => Direction::Right,
-                HK_FOCUS_U | HK_FOCUS_AU => Direction::Up,
-                _ => Direction::Down,
-            };
-            if let Some(cur) = focused_id {
-                let placements = rt.manager.solve_active(get_work_area());
-                if let Some(next_id) = find_neighbor(&placements, cur, dir) {
-                    rt.manager.focused = Some(next_id);
-                    unsafe { SetForegroundWindow(id_to_hwnd(next_id)) };
-                    apply_layout_locked(&mut rt);
+            HK_SWAP_L | HK_SWAP_R | HK_SWAP_U | HK_SWAP_D => {
+                let dir = match hotkey_id {
+                    HK_SWAP_L => Direction::Left,
+                    HK_SWAP_R => Direction::Right,
+                    HK_SWAP_U => Direction::Up,
+                    _ => Direction::Down,
+                };
+                if let Some(cur) = focused_id {
+                    let placements = rt.manager.solve_active(get_work_area());
+                    if let Some(next_id) = find_neighbor(&placements, cur, dir) {
+                        rt.manager.swap_windows(cur, next_id);
+                        need_apply = true;
+                    }
                 }
             }
-        }
-        HK_SWAP_L | HK_SWAP_R | HK_SWAP_U | HK_SWAP_D => {
-            let dir = match hotkey_id {
-                HK_SWAP_L => Direction::Left,
-                HK_SWAP_R => Direction::Right,
-                HK_SWAP_U => Direction::Up,
-                _ => Direction::Down,
-            };
-            if let Some(cur) = focused_id {
-                let placements = rt.manager.solve_active(get_work_area());
-                if let Some(next_id) = find_neighbor(&placements, cur, dir) {
-                    rt.manager.swap_windows(cur, next_id);
-                    apply_layout_locked(&mut rt);
+            id if (HK_WS_BASE + 1..=HK_WS_BASE + WORKSPACE_COUNT as i32).contains(&id) => {
+                let ws = (id - HK_WS_BASE) as u8;
+                if rt.manager.switch_workspace(ws) {
+                    focus_after = rt.manager.focused;
+                    need_apply = true;
                 }
             }
-        }
-        id if (HK_WS_BASE + 1..=HK_WS_BASE + WORKSPACE_COUNT as i32).contains(&id) => {
-            let ws = (id - HK_WS_BASE) as u8;
-            if rt.manager.switch_workspace(ws) {
-                apply_layout_locked(&mut rt);
-                if let Some(f) = rt.manager.focused {
-                    unsafe { SetForegroundWindow(id_to_hwnd(f)) };
+            id if (HK_MOVE_WS_BASE + 1..=HK_MOVE_WS_BASE + WORKSPACE_COUNT as i32).contains(&id) => {
+                let ws = (id - HK_MOVE_WS_BASE) as u8;
+                if let Some(cur) = focused_id {
+                    if rt.manager.move_window_to_workspace(cur, ws) {
+                        focus_after = Some(cur);
+                        need_apply = true;
+                    }
                 }
             }
+            _ => {}
         }
-        id if (HK_MOVE_WS_BASE + 1..=HK_MOVE_WS_BASE + WORKSPACE_COUNT as i32).contains(&id) => {
-            let ws = (id - HK_MOVE_WS_BASE) as u8;
-            if let Some(cur) = focused_id {
-                if rt.manager.move_window_to_workspace(cur, ws) {
-                    apply_layout_locked(&mut rt);
-                    unsafe { SetForegroundWindow(id_to_hwnd(cur)) };
-                }
-            }
+    }
+
+    if let Some((id, r)) = float_rect_after {
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(
+                id_to_hwnd(id),
+                std::ptr::null_mut(),
+                r.x,
+                r.y,
+                r.width,
+                r.height,
+                SWP_NOZORDER,
+            );
         }
-        _ => {}
+    }
+    if need_apply {
+        apply_layout();
+    }
+    if let Some(f) = focus_after {
+        unsafe { SetForegroundWindow(id_to_hwnd(f)) };
     }
 }
 
@@ -675,7 +724,7 @@ fn process_ipc_command(cmd: WmCommand) -> WmResponse {
         },
         other => {
             let tid = rt.ui_thread_id;
-            rt.pending_cmd = Some(other);
+            rt.pending_cmds.push_back(other);
             drop(rt);
             unsafe { PostThreadMessageW(tid, WM_OBUNTU_IPC_WAKE, 0, 0) };
             WmResponse::Ok { state: None }
@@ -683,52 +732,89 @@ fn process_ipc_command(cmd: WmCommand) -> WmResponse {
     }
 }
 
-fn drain_pending_ipc_cmd() {
-    let Some(lock) = STATE.get() else { return };
-    let Ok(mut rt) = lock.lock() else { return };
-    let Some(cmd) = rt.pending_cmd.take() else { return };
+fn drain_pending_ipc_cmds() {
+    let cmds: Vec<WmCommand> = {
+        let Some(lock) = STATE.get() else { return };
+        let Ok(mut rt) = lock.lock() else { return };
+        rt.pending_cmds.drain(..).collect()
+    };
 
-    match cmd {
-        WmCommand::FocusWorkspace { workspace } => {
-            if rt.manager.switch_workspace(workspace) {
-                apply_layout_locked(&mut rt);
-                if let Some(f) = rt.manager.focused {
-                    unsafe { SetForegroundWindow(id_to_hwnd(f)) };
+    let mut need_apply = false;
+    let mut focus_after: Option<u64> = None;
+    let mut should_exit = false;
+
+    for cmd in cmds {
+        match cmd {
+            WmCommand::FocusWorkspace { workspace } => {
+                if let Some(lock) = STATE.get() {
+                    if let Ok(mut rt) = lock.lock() {
+                        if rt.manager.switch_workspace(workspace) {
+                            focus_after = rt.manager.focused;
+                            need_apply = true;
+                        }
+                    }
                 }
             }
-        }
-        WmCommand::FocusWindow { hwnd } => {
-            if let Some(ws) = rt.manager.find_window_workspace(hwnd) {
-                rt.manager.switch_workspace(ws);
-                rt.manager.focused = Some(hwnd);
-                apply_layout_locked(&mut rt);
-                unsafe { SetForegroundWindow(id_to_hwnd(hwnd)) };
-            }
-        }
-        WmCommand::CycleLayout => {
-            rt.manager.layout = rt.manager.layout.next();
-            apply_layout_locked(&mut rt);
-        }
-        WmCommand::ReloadTheme { theme_id } => {
-            if let Ok(cat) = obuntu_win_core::theme::ThemeCatalog::embedded() {
-                if let Some(t) = cat.get(&theme_id) {
-                    rt.theme = t.clone();
-                } else {
-                    let cur_dir = default_state_root().join("current");
-                    rt.theme = load_active_theme(Some(&cur_dir));
+            WmCommand::FocusWindow { hwnd } => {
+                if let Some(lock) = STATE.get() {
+                    if let Ok(mut rt) = lock.lock() {
+                        if let Some(ws) = rt.manager.find_window_workspace(hwnd) {
+                            rt.manager.switch_workspace(ws);
+                            rt.manager.focused = Some(hwnd);
+                            focus_after = Some(hwnd);
+                            need_apply = true;
+                        }
+                    }
                 }
             }
-            apply_layout_locked(&mut rt);
+            WmCommand::CycleLayout => {
+                if let Some(lock) = STATE.get() {
+                    if let Ok(mut rt) = lock.lock() {
+                        rt.manager.layout = rt.manager.layout.next();
+                        need_apply = true;
+                    }
+                }
+            }
+            WmCommand::ReloadTheme { theme_id } => {
+                if let Some(lock) = STATE.get() {
+                    if let Ok(mut rt) = lock.lock() {
+                        if let Ok(cat) = obuntu_win_core::theme::ThemeCatalog::embedded() {
+                            if let Some(t) = cat.get(&theme_id) {
+                                rt.theme = t.clone();
+                            } else {
+                                let cur_dir = default_state_root().join("current");
+                                rt.theme = load_active_theme(Some(&cur_dir));
+                            }
+                        }
+                        need_apply = true;
+                    }
+                }
+            }
+            WmCommand::ToggleShowDesktop => {
+                if let Some(lock) = STATE.get() {
+                    if let Ok(mut rt) = lock.lock() {
+                        rt.manager.show_desktop = !rt.manager.show_desktop;
+                        need_apply = true;
+                    }
+                }
+            }
+            WmCommand::Exit => {
+                should_exit = true;
+            }
+            WmCommand::GetState => {}
         }
-        WmCommand::ToggleShowDesktop => {
-            rt.manager.show_desktop = !rt.manager.show_desktop;
-            apply_layout_locked(&mut rt);
-        }
-        WmCommand::Exit => {
-            uncloak_all_locked(&rt);
-            unsafe { PostQuitMessage(0) };
-        }
-        WmCommand::GetState => {}
+    }
+
+    if should_exit {
+        uncloak_all();
+        unsafe { PostQuitMessage(0) };
+        return;
+    }
+    if need_apply {
+        apply_layout();
+    }
+    if let Some(f) = focus_after {
+        unsafe { SetForegroundWindow(id_to_hwnd(f)) };
     }
 }
 
@@ -790,7 +876,7 @@ pub fn run() -> Result<(), String> {
             manager: WorkspaceManager::default(),
             theme,
             ui_thread_id,
-            pending_cmd: None,
+            pending_cmds: VecDeque::new(),
         }))
         .map_err(|_| "wm state already initialized")?;
 
@@ -827,11 +913,7 @@ pub fn run() -> Result<(), String> {
 
     // Enumerate currently open top-level windows & apply initial tiling
     unsafe { EnumWindows(Some(enum_windows_cb), 0) };
-    if let Some(lock) = STATE.get() {
-        if let Ok(mut rt) = lock.lock() {
-            apply_layout_locked(&mut rt);
-        }
-    }
+    apply_layout();
 
     // Hook window lifecycle and foreground changes
     let hook1 = unsafe {
@@ -860,15 +942,11 @@ pub fn run() -> Result<(), String> {
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
         if msg.message == WM_OBUNTU_REAPPLY {
-            if let Some(lock) = STATE.get() {
-                if let Ok(mut rt) = lock.lock() {
-                    apply_layout_locked(&mut rt);
-                }
-            }
+            apply_layout();
             continue;
         }
         if msg.message == WM_OBUNTU_IPC_WAKE {
-            drain_pending_ipc_cmd();
+            drain_pending_ipc_cmds();
             continue;
         }
         if msg.message == WM_QUIT {
@@ -901,10 +979,6 @@ pub fn run() -> Result<(), String> {
         }
     }
 
-    if let Some(lock) = STATE.get() {
-        if let Ok(rt) = lock.lock() {
-            uncloak_all_locked(&rt);
-        }
-    }
+    uncloak_all();
     Ok(())
 }
