@@ -154,9 +154,9 @@
       "description": "Super+Space, Apps, All apps (or obuntu-menu grid): every installed app as an icon grid with search, category chips and keyboard navigation, with the same right-click options menu as Super+Space on each tile.",
       "area": "Desktop",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM (launcher_menu_e2e), the All apps icon grid filled its card, real right-click on a tile opened the options menu with Uninstall…, and keyboard/mouse actions worked."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "obuntu-menu grid opened cleanly on workspace 9 showing all 49 apps, search bar, category chips (All, Internet, Office, Media, Development, System, Utilities) and footer hints, and closed cleanly on Esc."
     },
     {
       "id": "dock",
@@ -264,9 +264,9 @@
       "description": "Lists every active shortcut, read from your Hyprland config.",
       "area": "Desktop",
       "status": "tested",
-      "tested_on": "2026-12-16",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, Super+K opened the searchable shortcut list read from the live Hyprland config, and Esc closed it."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "obuntu-hotkeys opened cleanly on workspace 9 listing 225 live shortcuts grouped under Quick actions and Apps with search box, keycaps and editor buttons, and closed cleanly on Esc."
     },
     {
       "id": "capture",
@@ -755,9 +755,9 @@
       "description": "Cycle Freedom (floating) → Stacked (tabs) → Tiling → Master, plus Scrolling when the hyprscrolling plugin is installed; make one workspace all-floating, including windows opened there later, and back.",
       "area": "Desktop",
       "status": "tested",
-      "tested_on": "2026-12-16",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, Super+L switched Dwindle and Master; Super+Shift+Space floated every window in place (new ones too) and tiled them again."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "Toggled workspace 9 to floating (notification confirmed); a new foot window opened floating and centred below the top bar (1167x748 at 184,93) instead of covering the whole screen. Closed the test window and restored the workspace layout."
     },
     {
       "id": "record-mic-webcam",
@@ -1249,9 +1249,9 @@
       "description": "A first-login form (and Setup › Defaults › Apps & Browser later) to pick Bare/Standard, the default browser and add-ons, installed with progress in the top bar.",
       "area": "Apps",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, the native obuntu-form opened cleanly and Esc dismissed it reliably 3/3 times."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "obuntu-apps-setup opened the native Set up your Obuntu form on workspace 9 showing Bare/Standard, file manager, browser and add-on options, and Esc cancelled cleanly without changing installed packages."
     },
     {
       "id": "default-browser-choice",
@@ -1723,9 +1723,9 @@
       "description": "The AI Hub (Super+Ctrl+X, `obuntu-ai panel`, the dock's AI icon) is now an app window with its own app id (dev.obuntu.ai): a dock icon with a running dot, minimise, maximise, move, tile and close (window button or Super+W) like any app. One instance: opening it again brings it to the front, even from the minimised shelf. It remembers its size and last tab, and closing it never stops a running thread.",
       "area": "AI",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-ai panel opened the AI Hub as a normal desktop window (dev.obuntu.ai) without spawning a terminal."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "Opened dev.obuntu.ai on workspace 9 (1198x748), minimised it to special:minimized, ran obuntu-ai panel again and verified it returned mapped to workspace 9 with its dock icon and running dot, then closed it cleanly."
     },
     {
       "id": "ai-orchestrator",
@@ -1763,9 +1763,9 @@
       "description": "Pick Claude Code, Codex, OpenCode or Aider, a local Ollama model (shows which ones fit this PC's GPU and memory) and a project folder in a form. A missing agent, Ollama or model is installed/downloaded with one click and progress in the top bar; your default terminal then opens straight into the agent in that folder.",
       "area": "AI",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-ai-workspace local opened the native obuntu-form overlay surface and Esc closed it cleanly."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "obuntu-ai-workspace local --dry-run opened the native Local AI coding agent form on workspace 9 showing installed and installable coding agents and searchable local models annotated with GPU/memory fit, and Esc cancelled cleanly."
     },
     {
       "id": "ai-sandbox-form",
@@ -1803,9 +1803,9 @@
       "description": "Tasks that only need app controls (not the mouse) can run on a hidden workspace while you keep working; a step that needs the mouse asks to come to the front.",
       "area": "AI",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-task displayed the top-bar QuickPanel task chip (state running) without stealing keyboard focus from the active window and cleared cleanly on completion."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "obuntu-task displayed a live progress chip in the top bar on workspace 9 without stealing keyboard focus and cleared cleanly on completion."
     },
     {
       "id": "enterprise-join-ad",
@@ -2490,9 +2490,9 @@
       "description": "On Alt+Space release, decides locally from keyboard focus (AT-SPI / Hyprland) and your words whether to type into the focused field, run a spoken edit, carry out a desktop action, hand off to Pilot, answer a question, or refuse in a password field. The voice pill shows the decision with Undo / Stop and immediate \"no, type it\" / \"no, do it\" flips. Verified by 18 unit tests, voice QML smoke and 23/23 real-Hyprland checks in the practice VM.",
       "area": "Voice",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM (onekey_e2e 23/23), one-key voice typed plain words into text boxes, respected forced type/edit phrases, blocked password boxes, routed clear commands and ambiguous requests to Pilot, and handled 'no, do it' / 'no, type it' cleanly."
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "Inside dictate-venv against a live Chrome test page on workspace 9, detect_focused_input recognised the normal text field as entry (onekey.decide returned type) and the password field as password text (onekey.decide returned refuse). End-to-end spoken audio was not repeated in this pass."
     },
     {
       "id": "unified-spotlight",
