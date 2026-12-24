@@ -752,7 +752,7 @@
     {
       "id": "layout-cycle",
       "name": "Layout cycle and floating workspaces",
-      "description": "Cycle Dwindle → Master → Scrolling (when the hyprscrolling plugin is installed); make one workspace all-floating, including windows opened there later, and back.",
+      "description": "Cycle Freedom (floating) → Stacked (tabs) → Tiling → Master, plus Scrolling when the hyprscrolling plugin is installed; make one workspace all-floating, including windows opened there later, and back.",
       "area": "Desktop",
       "status": "tested",
       "tested_on": "2026-12-16",
