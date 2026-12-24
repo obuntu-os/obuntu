@@ -100,6 +100,7 @@ PanelWindow {
         signal picked()
         readonly property bool _menuItem: true
         Layout.fillWidth: true
+        implicitWidth: itemRow.implicitWidth + 20      // the menu is as wide as its longest row
         implicitHeight: 30
         radius: Theme.radiusSm
         color: ma.containsMouse ? Theme.c.surface : "transparent"
@@ -121,6 +122,7 @@ PanelWindow {
         Accessible.onPressAction: it.picked()
         FocusRing { gap: -Theme.focusWidth }
         RowLayout {
+            id: itemRow
             anchors.fill: parent
             anchors.leftMargin: 10
             anchors.rightMargin: 10
