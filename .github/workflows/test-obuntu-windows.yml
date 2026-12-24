@@ -46,13 +46,21 @@ jobs:
           Copy-Item target\release\obuntu-win*.exe ..\..\dist\windows\ -Force
           Get-ChildItem ..\..\dist\windows\*.exe | Format-Table Name, Length
 
-      - name: Run native Rust audit, dry-run & vm-verify on Windows
+      - name: Run full disposable-VM proof (audit before -> vm-verify -> live Explorer-free apply -> audit after -> rollback)
         shell: pwsh
         run: |
+          Write-Host "=== 1. Baseline VM Audit ==="
           .\dist\windows\obuntu-win.exe audit
-          .\dist\windows\obuntu-win.exe apply --shell replace --theme obuntu-obsidian --dry-run
-          .\dist\windows\obuntu-win-files.exe --list C:\ --json | Out-Null
+          Write-Host "=== 2. Automated vm-verify (snapshot, themes, Flea, WM named-pipe IPC, shell replace/restore, protected services) ==="
           .\dist\windows\obuntu-win.exe vm-verify
+          Write-Host "=== 3. Live Explorer-Free Apply inside disposable VM ==="
+          .\dist\windows\obuntu-win.exe apply --profile workstation --shell replace --theme obuntu-obsidian
+          Start-Sleep -Seconds 3
+          Write-Host "=== 4. Post-Apply Audit (RAM delta & 0 MB explorer.exe) ==="
+          .\dist\windows\obuntu-win.exe audit
+          Write-Host "=== 5. Full Rollback Verification ==="
+          .\dist\windows\obuntu-win.exe snapshot restore latest
+          .\dist\windows\obuntu-win.exe audit
 
       - name: Parse-check all PowerShell scripts & modules (AST validation)
         shell: pwsh

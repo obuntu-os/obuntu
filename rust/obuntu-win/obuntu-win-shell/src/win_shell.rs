@@ -1013,8 +1013,9 @@ pub fn run_supervisor() -> Result<(), String> {
         return Err(format!("{} missing; fell back to explorer.exe", wm_exe.display()));
     }
 
-    // Start the 24px native top bar
+    // Start the 24px native top bar and 36px native bottom dock
     let mut bar_child = Command::new(&shell_exe).spawn().ok();
+    let mut dock_child = Command::new(&shell_exe).arg("--dock").spawn().ok();
     let mut crashes: Vec<Instant> = Vec::new();
 
     loop {
@@ -1024,6 +1025,9 @@ pub fn run_supervisor() -> Result<(), String> {
             // Intentional WM exit (Alt+Shift+Q): cleanly launch explorer.exe so user isn't stranded
             if let Some(mut bar) = bar_child.take() {
                 let _ = bar.kill();
+            }
+            if let Some(mut dock) = dock_child.take() {
+                let _ = dock.kill();
             }
             let _ = Command::new("explorer.exe").spawn();
             return Ok(());
@@ -1036,9 +1040,319 @@ pub fn run_supervisor() -> Result<(), String> {
             if let Some(mut bar) = bar_child.take() {
                 let _ = bar.kill();
             }
+            if let Some(mut dock) = dock_child.take() {
+                let _ = dock.kill();
+            }
             let _ = Command::new("explorer.exe").spawn();
             return Err("obuntu-win-wm crashed 3x in 30s; fell back to explorer.exe".into());
         }
         std::thread::sleep(Duration::from_millis(800));
     }
+}
+
+// ============================================================================
+// 4. Native 36px Bottom Dock (Pinned Apps + Live Running Windows from WM IPC)
+// ============================================================================
+
+const DOCK_HEIGHT: i32 = 36;
+const TIMER_DOCK_REFRESH: usize = 2;
+
+enum DockClick {
+    LaunchTerminal,
+    LaunchFiles,
+    LaunchPalette,
+    LaunchTaskMgr,
+    FocusWindow(u64),
+}
+
+struct DockState {
+    theme: Theme,
+    wm_state: Option<WmStateSnapshot>,
+    hitboxes: Vec<(RECT, DockClick)>,
+}
+
+static DOCK_STATE: OnceLock<Mutex<DockState>> = OnceLock::new();
+
+fn refresh_dock_state() {
+    let cur_dir = default_state_root().join("current");
+    let theme = load_active_theme(Some(&cur_dir));
+    let wm_state = match send_wm_ipc(&WmCommand::GetState) {
+        Some(WmResponse::Ok { state }) => state,
+        _ => None,
+    };
+    if let Some(lock) = DOCK_STATE.get() {
+        if let Ok(mut st) = lock.lock() {
+            st.theme = theme;
+            st.wm_state = wm_state;
+        }
+    }
+}
+
+unsafe extern "system" fn dock_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_TIMER => {
+            refresh_dock_state();
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let mut action = None;
+            if let Some(lock) = DOCK_STATE.get() {
+                if let Ok(st) = lock.lock() {
+                    for (rc, act) in &st.hitboxes {
+                        if point_in_rect(x, y, rc) {
+                            action = Some(match act {
+                                DockClick::LaunchTerminal => 1u64,
+                                DockClick::LaunchFiles => 2u64,
+                                DockClick::LaunchPalette => 3u64,
+                                DockClick::LaunchTaskMgr => 4u64,
+                                DockClick::FocusWindow(h) => 100 + *h,
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
+            match action {
+                Some(1) => {
+                    if Command::new("wt.exe").spawn().is_err() {
+                        let _ = Command::new("powershell.exe").arg("-NoLogo").spawn();
+                    }
+                }
+                Some(2) => {
+                    let _ = Command::new(sibling_exe("obuntu-win-files.exe")).spawn();
+                }
+                Some(3) => {
+                    let _ = Command::new(sibling_exe("obuntu-win-shell.exe"))
+                        .arg("--palette")
+                        .spawn();
+                }
+                Some(4) => {
+                    let _ = Command::new("taskmgr.exe").spawn();
+                }
+                Some(code) if code >= 100 => {
+                    let _ = send_wm_ipc(&WmCommand::FocusWindow { hwnd: code - 100 });
+                    refresh_dock_state();
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc = RECT {
+                left: 0,
+                top: 0,
+                right: 640,
+                bottom: DOCK_HEIGHT,
+            };
+            GetClientRect(hwnd, &mut rc);
+
+            if let Some(lock) = DOCK_STATE.get() {
+                if let Ok(mut st) = lock.lock() {
+                    let c = st.theme.colors.clone();
+                    let bg_brush = CreateSolidBrush(hex_to_colorref(&c.bg));
+                    let surf_brush = CreateSolidBrush(hex_to_colorref(&c.surface));
+                    let accent_brush = CreateSolidBrush(hex_to_colorref(&c.accent));
+                    let border_brush = CreateSolidBrush(hex_to_colorref(&c.border));
+
+                    FillRect(hdc, &rc, bg_brush);
+                    // Top 1px border
+                    let top_line = RECT {
+                        left: 0,
+                        top: 0,
+                        right: rc.right,
+                        bottom: 1,
+                    };
+                    FillRect(hdc, &top_line, border_brush);
+
+                    SetBkMode(hdc, TRANSPARENT as i32);
+                    let font = make_font(12, false);
+                    let font_b = make_font(12, true);
+                    st.hitboxes.clear();
+
+                    let mut x = 10;
+                    // Pinned launchers
+                    for (label, click) in [
+                        ("Menu", DockClick::LaunchPalette),
+                        ("Term", DockClick::LaunchTerminal),
+                        ("Files", DockClick::LaunchFiles),
+                        ("Tasks", DockClick::LaunchTaskMgr),
+                    ] {
+                        let pill = RECT {
+                            left: x,
+                            top: 5,
+                            right: x + 56,
+                            bottom: DOCK_HEIGHT - 5,
+                        };
+                        FillRect(hdc, &pill, surf_brush);
+                        SelectObject(hdc, font_b as _);
+                        SetTextColor(hdc, hex_to_colorref(&c.accent2));
+                        let lw = to_wide(label);
+                        let mut pdraw = pill;
+                        DrawTextW(
+                            hdc,
+                            lw.as_ptr(),
+                            -1,
+                            &mut pdraw,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                        );
+                        st.hitboxes.push((pill, click));
+                        x += 62;
+                    }
+
+                    // Divider
+                    let div = RECT {
+                        left: x + 2,
+                        top: 7,
+                        right: x + 3,
+                        bottom: DOCK_HEIGHT - 7,
+                    };
+                    FillRect(hdc, &div, border_brush);
+                    x += 10;
+
+                    // Running windows from WM IPC
+                    SelectObject(hdc, font as _);
+                    let wins = st
+                        .wm_state
+                        .as_ref()
+                        .map(|w| w.windows.clone())
+                        .unwrap_or_default();
+                    for win in wins.into_iter().take(6) {
+                        if x + 110 > rc.right - 8 {
+                            break;
+                        }
+                        let pill = RECT {
+                            left: x,
+                            top: 5,
+                            right: x + 108,
+                            bottom: DOCK_HEIGHT - 5,
+                        };
+                        if win.focused {
+                            FillRect(hdc, &pill, accent_brush);
+                            SetTextColor(hdc, hex_to_colorref(on_color(&c.accent)));
+                        } else {
+                            FillRect(hdc, &pill, surf_brush);
+                            SetTextColor(hdc, hex_to_colorref(&c.fg));
+                        }
+                        let short: String = win.title.chars().take(13).collect();
+                        let label = format!("[{}] {}", win.workspace, short);
+                        let lw = to_wide(&label);
+                        let mut pdraw = RECT {
+                            left: pill.left + 6,
+                            top: pill.top,
+                            right: pill.right - 4,
+                            bottom: pill.bottom,
+                        };
+                        DrawTextW(
+                            hdc,
+                            lw.as_ptr(),
+                            -1,
+                            &mut pdraw,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                        );
+                        st.hitboxes.push((pill, DockClick::FocusWindow(win.hwnd)));
+                        x += 114;
+                    }
+
+                    DeleteObject(font as _);
+                    DeleteObject(font_b as _);
+                    DeleteObject(bg_brush as _);
+                    DeleteObject(surf_brush as _);
+                    DeleteObject(accent_brush as _);
+                    DeleteObject(border_brush as _);
+                }
+            }
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_DESTROY => {
+            KillTimer(hwnd, TIMER_DOCK_REFRESH);
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+pub fn run_dock() -> Result<(), String> {
+    let cur_dir = default_state_root().join("current");
+    let theme = load_active_theme(Some(&cur_dir));
+    let _ = DOCK_STATE.set(Mutex::new(DockState {
+        theme: theme.clone(),
+        wm_state: None,
+        hitboxes: Vec::new(),
+    }));
+
+    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(800);
+    let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(600);
+    let dock_w = (screen_w * 72 / 100).clamp(520, 960);
+    let dock_x = (screen_w - dock_w) / 2;
+    let dock_y = screen_h - DOCK_HEIGHT - 4;
+
+    let class_name = to_wide("ObuntuDockClass");
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(dock_wnd_proc),
+        lpszClassName: class_name.as_ptr(),
+        ..unsafe { std::mem::zeroed() }
+    };
+    unsafe { RegisterClassW(&wc) };
+
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class_name.as_ptr(),
+            to_wide("Obuntu Dock").as_ptr(),
+            WS_POPUP | WS_VISIBLE,
+            dock_x,
+            dock_y,
+            dock_w,
+            DOCK_HEIGHT,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    if hwnd.is_null() {
+        return Err("CreateWindowExW for dock failed".into());
+    }
+
+    let corner = DWMWCP_ROUND as u32;
+    let border = hex_to_colorref(&theme.colors.border);
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            &corner as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR as u32,
+            &border as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+        ShowWindow(hwnd, SW_SHOW);
+        SetTimer(hwnd, TIMER_DOCK_REFRESH, 1000, None);
+    }
+
+    refresh_dock_state();
+    let mut msg: MSG = unsafe { std::mem::zeroed() };
+    while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+        unsafe {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    Ok(())
 }

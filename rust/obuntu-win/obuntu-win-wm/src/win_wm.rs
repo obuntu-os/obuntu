@@ -1,7 +1,8 @@
 //! Native Win32/DWM Hyprland-parity tiling window manager implementation.
 
 use obuntu_win_core::ipc::{
-    decode_line, encode_line, WmCommand, WmResponse, WmStateSnapshot, WorkspaceInfo, WM_PIPE_NAME,
+    decode_line, encode_line, WindowInfo, WmCommand, WmResponse, WmStateSnapshot, WorkspaceInfo,
+    WM_PIPE_NAME,
 };
 use obuntu_win_core::layout::{find_neighbor, Direction, Rect, WorkspaceManager, WORKSPACE_COUNT};
 use obuntu_win_core::theme::{default_state_root, hex_to_colorref, load_active_theme, Theme};
@@ -160,6 +161,7 @@ fn is_manageable_window(hwnd: HWND, allow_cloaked: bool) -> bool {
             | "Windows.UI.Core.CoreWindow"
             | "ApplicationFrameWindow"
             | "ObuntuTopBarClass"
+            | "ObuntuDockClass"
             | "ObuntuPaletteClass"
             | "#32770"
     ) {
@@ -316,15 +318,27 @@ fn snapshot_locked(rt: &WmRuntime) -> WmStateSnapshot {
         "Desktop".into()
     };
     let mut workspaces = Vec::with_capacity(WORKSPACE_COUNT as usize);
+    let mut windows = Vec::new();
     let mut managed_count = 0usize;
     for ws in 1..=WORKSPACE_COUNT {
-        let count = rt.manager.workspaces.get(&ws).map_or(0, Vec::len);
+        let list = rt.manager.workspaces.get(&ws);
+        let count = list.map_or(0, Vec::len);
         managed_count += count;
         workspaces.push(WorkspaceInfo {
             id: ws,
             active: ws == rt.manager.active_workspace,
             window_count: count,
         });
+        if let Some(ids) = list {
+            for &id in ids {
+                windows.push(WindowInfo {
+                    hwnd: id,
+                    title: get_window_title(id_to_hwnd(id)),
+                    workspace: ws,
+                    focused: id == focused_hwnd,
+                });
+            }
+        }
     }
     WmStateSnapshot {
         active_workspace: rt.manager.active_workspace,
@@ -334,6 +348,7 @@ fn snapshot_locked(rt: &WmRuntime) -> WmStateSnapshot {
         managed_count,
         theme_id: rt.theme.id.clone(),
         workspaces,
+        windows,
     }
 }
 
@@ -487,7 +502,25 @@ fn handle_hotkey(hotkey_id: i32) {
         }
         HK_FLOAT => {
             if let Some(id) = focused_id {
-                rt.manager.toggle_floating(id);
+                let is_now_floating = rt.manager.toggle_floating(id);
+                if is_now_floating {
+                    let wa = get_work_area();
+                    let fw = (wa.width * 70 / 100).max(640);
+                    let fh = (wa.height * 72 / 100).max(420);
+                    let fx = wa.x + (wa.width - fw) / 2;
+                    let fy = wa.y + (wa.height - fh) / 2;
+                    unsafe {
+                        windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(
+                            id_to_hwnd(id),
+                            std::ptr::null_mut(),
+                            fx,
+                            fy,
+                            fw,
+                            fh,
+                            SWP_NOZORDER,
+                        );
+                    }
+                }
                 apply_layout_locked(&mut rt);
             }
         }
@@ -662,6 +695,14 @@ fn drain_pending_ipc_cmd() {
                 if let Some(f) = rt.manager.focused {
                     unsafe { SetForegroundWindow(id_to_hwnd(f)) };
                 }
+            }
+        }
+        WmCommand::FocusWindow { hwnd } => {
+            if let Some(ws) = rt.manager.find_window_workspace(hwnd) {
+                rt.manager.switch_workspace(ws);
+                rt.manager.focused = Some(hwnd);
+                apply_layout_locked(&mut rt);
+                unsafe { SetForegroundWindow(id_to_hwnd(hwnd)) };
             }
         }
         WmCommand::CycleLayout => {

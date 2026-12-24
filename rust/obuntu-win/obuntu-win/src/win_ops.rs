@@ -27,7 +27,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
-use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows_sys::Win32::System::ProcessStatus::{
+    EmptyWorkingSet, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+};
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
     RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE,
@@ -35,8 +37,8 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
-    PROCESS_VM_READ,
+    OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
+    PROCESS_TERMINATE, PROCESS_VM_READ,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -438,6 +440,69 @@ pub fn kill_ram_waste_processes(dry_run: bool) -> (usize, u64) {
     (killed, freed_bytes / (1024 * 1024))
 }
 
+/// Trims working sets of accessible processes via Win32 `EmptyWorkingSet` to reclaim idle RAM.
+pub fn trim_working_sets(dry_run: bool) -> usize {
+    if dry_run {
+        println!("[dry-run] Would invoke EmptyWorkingSet across user processes to reclaim idle RAM");
+        return 0;
+    }
+    let mut trimmed = 0usize;
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap.is_null() || snap == INVALID_HANDLE_VALUE {
+        return 0;
+    }
+    let mut pe: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    pe.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    if unsafe { Process32FirstW(snap, &mut pe) } != 0 {
+        loop {
+            let h = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA,
+                    0,
+                    pe.th32ProcessID,
+                )
+            };
+            if !h.is_null() {
+                if unsafe { EmptyWorkingSet(h) } != 0 {
+                    trimmed += 1;
+                }
+                unsafe { CloseHandle(h) };
+            }
+            if unsafe { Process32NextW(snap, &mut pe) } == 0 {
+                break;
+            }
+        }
+    }
+    unsafe { CloseHandle(snap) };
+    trimmed
+}
+
+/// Removes noisy consumer autostart entries from HKCU Run (backed up in snapshot first).
+pub fn prune_startup_bloat(dry_run: bool) -> usize {
+    let bloat_entries = [
+        "OneDrive",
+        "MicrosoftEdgeAutoLaunch",
+        "com.squirrel.Teams.Teams",
+        "Skype",
+        "Cortana",
+        "BingWallpaperApp",
+        "GameBarPresenceWriter",
+    ];
+    let run_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    let mut removed = 0usize;
+    for name in bloat_entries {
+        if reg_query_sz(run_key, name).is_some() {
+            if dry_run {
+                println!("[dry-run] Would remove startup bloat HKCU Run\\{name}");
+            } else {
+                reg_delete_value(run_key, name);
+            }
+            removed += 1;
+        }
+    }
+    removed
+}
+
 pub fn create_snapshot(label: &str, dry_run: bool) -> Result<PathBuf, String> {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -486,6 +551,7 @@ pub fn create_snapshot(label: &str, dry_run: bool) -> Result<PathBuf, String> {
 
     for (file, key) in [
         ("hkcu-winlogon.reg", r"HKCU\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"),
+        ("hkcu-run.reg", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"),
         ("hkcu-explorer-adv.reg", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"),
         ("hkcu-classes-dir.reg", r"HKCU\Software\Classes\Directory\shell"),
         ("hklm-policies-win.reg", r"HKLM\SOFTWARE\Policies\Microsoft\Windows"),
@@ -701,6 +767,14 @@ pub fn run_debloat(profile: Profile, keep_xbox: bool, keep_onedrive: bool, dry_r
         } else {
             let _ = reg_set_dword(path, name, val);
         }
+    }
+    let pruned = prune_startup_bloat(dry_run);
+    if pruned > 0 {
+        println!("[debloat] Pruned {pruned} consumer startup Run entries.");
+    }
+    let trimmed = trim_working_sets(dry_run);
+    if !dry_run {
+        println!("[debloat] Trimmed working sets on {trimmed} processes (EmptyWorkingSet).");
     }
     Ok(())
 }

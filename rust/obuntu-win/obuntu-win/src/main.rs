@@ -23,6 +23,7 @@ USAGE:
   obuntu-win theme list|set <theme-id> [--dry-run]
   obuntu-win snapshot create [label]|restore <latest|path> [--dry-run]
   obuntu-win kill-waste [--dry-run]
+  obuntu-win trim-ram [--dry-run]
   obuntu-win vm-verify [--json]",
         env!("CARGO_PKG_VERSION")
     );
@@ -185,6 +186,23 @@ fn main() {
             #[cfg(not(windows))]
             {
                 println!("[linux] kill-waste runs on Windows");
+            }
+        }
+        "trim-ram" => {
+            #[cfg(windows)]
+            {
+                let before = win_ops::collect_footprint();
+                let n = win_ops::trim_working_sets(dry_run);
+                let after = win_ops::collect_footprint();
+                let delta = after.diff_since(&before);
+                println!(
+                    "[ram] Trimmed working sets on {n} processes (used RAM: {} MB -> {} MB, delta {} MB).",
+                    before.used_ram_mb, after.used_ram_mb, delta.ram_freed_mb
+                );
+            }
+            #[cfg(not(windows))]
+            {
+                println!("[linux] trim-ram runs on Windows");
             }
         }
         "shell" => {

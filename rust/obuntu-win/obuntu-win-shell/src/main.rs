@@ -16,6 +16,8 @@ fn main() {
             win_shell::run_supervisor()
         } else if args.iter().any(|a| a == "--palette") {
             win_shell::run_palette()
+        } else if args.iter().any(|a| a == "--dock") {
+            win_shell::run_dock()
         } else {
             win_shell::run_topbar()
         };

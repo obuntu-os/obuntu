@@ -13,6 +13,14 @@ pub struct WorkspaceInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WindowInfo {
+    pub hwnd: u64,
+    pub title: String,
+    pub workspace: u8,
+    pub focused: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WmStateSnapshot {
     pub active_workspace: u8,
     pub layout: LayoutMode,
@@ -21,6 +29,8 @@ pub struct WmStateSnapshot {
     pub managed_count: usize,
     pub theme_id: String,
     pub workspaces: Vec<WorkspaceInfo>,
+    #[serde(default)]
+    pub windows: Vec<WindowInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -28,6 +38,7 @@ pub struct WmStateSnapshot {
 pub enum WmCommand {
     GetState,
     FocusWorkspace { workspace: u8 },
+    FocusWindow { hwnd: u64 },
     CycleLayout,
     ReloadTheme { theme_id: String },
     ToggleShowDesktop,
