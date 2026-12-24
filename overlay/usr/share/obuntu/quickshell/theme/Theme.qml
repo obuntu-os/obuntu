@@ -197,9 +197,15 @@ Singleton {
         for (let p = item; p; p = p.parent) if (p === ancestor) return true;
         return false;
     }
-    // First Tab stop inside `box` (or null)
+    // First Tab stop inside `box` (or null). A control with `notFirst: true` is passed over: an Enter meant
+    // for something else must not reach it the moment a panel opens. Tab still gets there.
     function firstFocusable(box) {
-        const it = box ? box.nextItemInFocusChain(true) : null;
+        let it = box ? box.nextItemInFocusChain(true) : null;
+        const start = it;
+        while (it && it.notFirst === true && within(box, it)) {
+            it = it.nextItemInFocusChain(true);
+            if (it === start) return null;
+        }
         return it && within(box, it) ? it : null;
     }
     // Shift+F10 or the Menu key: open a control's context menu

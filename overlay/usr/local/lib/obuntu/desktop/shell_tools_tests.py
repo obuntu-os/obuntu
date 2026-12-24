@@ -470,6 +470,16 @@ class AppSourceAndUninstall(unittest.TestCase):
         self.assertTrue(i["needs_root"])
         self.assertIn("apt package zathura", i["what"])
 
+    def test_a_terminal_app_you_added_can_be_removed(self):
+        """obuntu-tui's launchers start with obuntu-, and were refused as "part of Obuntu itself"."""
+        apps = self.app.DATA_HOME / "applications"
+        self.desktop("obuntu-tui-disk", "X-Obuntu-TUI=true\n", where=apps)
+        i = self.app.info("obuntu-tui-disk")
+        self.assertEqual((i["source"], i["package"], i["removable"], i["needs_root"]), ("tui", "disk", True, False))
+        self.assertEqual(self.app.uninstall_cmd({"source": "tui", "package": "disk"}, apps)[0], ["obuntu-tui", "remove", "disk"])
+        self.desktop("obuntu-tui-fake", where=self.sysapps)
+        self.assertFalse(self.app.info("obuntu-tui-fake")["removable"])
+
     def test_other_sources_map_to_their_installer(self):
         snaps = self.root / "snapd"
         snaps.mkdir()
