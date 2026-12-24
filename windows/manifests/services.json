@@ -1,0 +1,269 @@
+{
+  "_comment": "Safe Windows background service, process & scheduled task tuning for maximum idle RAM/CPU savings while strictly protecting Windows Update, Defender, Firewall, BitLocker, networking and audio.",
+  "schema_version": 1,
+  "protected_never_touch": [
+    "wuauserv",
+    "UsoSvc",
+    "WaaSMedicSvc",
+    "TrustedInstaller",
+    "CryptSvc",
+    "BITS",
+    "WinDefend",
+    "WdNisSvc",
+    "Sense",
+    "SecurityHealthService",
+    "wscsvc",
+    "mpssvc",
+    "BFE",
+    "BDESVC",
+    "Dhcp",
+    "Dnscache",
+    "NlaSvc",
+    "Netman",
+    "WlanSvc",
+    "Audiosrv",
+    "AudioEndpointBuilder",
+    "EventLog",
+    "RpcSs",
+    "DcomLaunch",
+    "LSM",
+    "SamSs",
+    "VaultSvc",
+    "KeyIso",
+    "ProfSvc",
+    "Schedule",
+    "Power",
+    "PlugPlay",
+    "UserManager"
+  ],
+  "ram_waste_processes_kill_in_shell_replace": [
+    "explorer",
+    "SearchHost",
+    "SearchApp",
+    "SearchIndexer",
+    "Widgets",
+    "WidgetService",
+    "StartMenuExperienceHost",
+    "ShellExperienceHost",
+    "PhoneExperienceHost",
+    "TextInputHost",
+    "OneDrive",
+    "msedgewebview2",
+    "GameBar",
+    "GameBarFTServer",
+    "Cortana",
+    "CrossDeviceService",
+    "Copilot"
+  ],
+  "services": [
+    {
+      "name": "DiagTrack",
+      "display": "Connected User Experiences and Telemetry",
+      "target_startup": "Disabled",
+      "stop_now": true,
+      "category": "telemetry",
+      "reason": "Eliminates background telemetry collector RAM and network chatter"
+    },
+    {
+      "name": "dmwappushservice",
+      "display": "Device Management Wireless Application Protocol Push",
+      "target_startup": "Disabled",
+      "stop_now": true,
+      "category": "telemetry",
+      "reason": "Telemetry/WAP push routing service unnecessary on workstations"
+    },
+    {
+      "name": "diagnosticshub.standardcollector.service",
+      "display": "Microsoft Diagnostics Hub Standard Collector",
+      "target_startup": "Disabled",
+      "stop_now": true,
+      "category": "telemetry",
+      "reason": "Diagnostic telemetry collector"
+    },
+    {
+      "name": "WerSvc",
+      "display": "Windows Error Reporting Service",
+      "target_startup": "Manual",
+      "stop_now": true,
+      "category": "telemetry",
+      "reason": "Prevents automatic crash dump uploads (matches stripping apport/whoopsie on Obuntu)"
+    },
+    {
+      "name": "MapsBroker",
+      "display": "Downloaded Maps Manager",
+      "target_startup": "Disabled",
+      "stop_now": true,
+      "category": "bloat",
+      "reason": "Background offline maps updater unused on developer workstations"
+    },
+    {
+      "name": "RetailDemo",
+      "display": "Retail Demo Service",
+      "target_startup": "Disabled",
+      "stop_now": true,
+      "category": "bloat",
+      "reason": "Store kiosk demo mode"
+    },
+    {
+      "name": "RemoteRegistry",
+      "display": "Remote Registry",
+      "target_startup": "Disabled",
+      "stop_now": true,
+      "category": "security",
+      "reason": "Attack surface reduction (CE+ hardening)"
+    },
+    {
+      "name": "lfsvc",
+      "display": "Geolocation Service",
+      "target_startup": "Manual",
+      "stop_now": true,
+      "category": "privacy",
+      "reason": "Avoids continuous background location polling"
+    },
+    {
+      "name": "Fax",
+      "display": "Fax Service",
+      "target_startup": "Disabled",
+      "stop_now": true,
+      "category": "bloat",
+      "reason": "Legacy telephony service"
+    },
+    {
+      "name": "WalletService",
+      "display": "WalletService",
+      "target_startup": "Disabled",
+      "stop_now": true,
+      "category": "bloat",
+      "reason": "Unused Microsoft Wallet consumer service"
+    },
+    {
+      "name": "PhoneSvc",
+      "display": "Phone Service",
+      "target_startup": "Manual",
+      "stop_now": true,
+      "category": "bloat",
+      "reason": "Background telephony state host"
+    },
+    {
+      "name": "wisvc",
+      "display": "Windows Insider Service",
+      "target_startup": "Disabled",
+      "stop_now": true,
+      "category": "telemetry",
+      "reason": "Windows Insider telemetry/flighting infrastructure"
+    },
+    {
+      "name": "edgeupdate",
+      "display": "Microsoft Edge Update Service",
+      "target_startup": "Manual",
+      "stop_now": true,
+      "category": "bloat",
+      "reason": "Prevents resident Edge background updater overhead"
+    },
+    {
+      "name": "edgeupdatem",
+      "display": "Microsoft Edge Update Service (Manual)",
+      "target_startup": "Manual",
+      "stop_now": true,
+      "category": "bloat",
+      "reason": "Prevents resident Edge background updater overhead"
+    },
+    {
+      "name": "MicrosoftEdgeElevationService",
+      "display": "Microsoft Edge Elevation Service",
+      "target_startup": "Manual",
+      "stop_now": true,
+      "category": "bloat",
+      "reason": "Avoids Edge background elevation overhead"
+    },
+    {
+      "name": "PcaSvc",
+      "display": "Program Compatibility Assistant",
+      "target_startup": "Manual",
+      "stop_now": true,
+      "category": "performance",
+      "reason": "Reduces background compatibility telemetry and memory tracking"
+    },
+    {
+      "name": "CDPSvc",
+      "display": "Connected Devices Platform Service",
+      "target_startup": "Manual",
+      "stop_now": true,
+      "category": "bloat",
+      "reason": "Cross-device sync/Nearby sharing background RAM hog"
+    },
+    {
+      "name": "XblAuthManager",
+      "display": "Xbox Live Auth Manager",
+      "target_startup": "Manual",
+      "stop_now": true,
+      "category": "xbox_gaming",
+      "reason": "Only start on demand if gaming"
+    },
+    {
+      "name": "XblGameSave",
+      "display": "Xbox Live Game Save",
+      "target_startup": "Manual",
+      "stop_now": true,
+      "category": "xbox_gaming",
+      "reason": "Only start on demand if gaming"
+    },
+    {
+      "name": "XboxGipSvc",
+      "display": "Xbox Accessory Management Service",
+      "target_startup": "Manual",
+      "stop_now": true,
+      "category": "xbox_gaming",
+      "reason": "Only start on demand if gaming"
+    },
+    {
+      "name": "XboxNetApiSvc",
+      "display": "Xbox Live Networking Service",
+      "target_startup": "Manual",
+      "stop_now": true,
+      "category": "xbox_gaming",
+      "reason": "Only start on demand if gaming"
+    },
+    {
+      "name": "SysMain",
+      "display": "SysMain (Superfetch)",
+      "target_startup": "Disabled",
+      "stop_now": true,
+      "category": "performance",
+      "reason": "Eliminates heavy background RAM pre-caching and NVMe I/O on modern SSDs"
+    },
+    {
+      "name": "WSearch",
+      "display": "Windows Search Indexer",
+      "target_startup": "Disabled",
+      "stop_now": true,
+      "category": "performance",
+      "optional": false,
+      "reason": "Eliminates 150-350 MB SearchIndexer/SearchHost RAM waste; obuntu-win-files + ripgrep provide instant search"
+    }
+  ],
+  "scheduled_tasks_disable": [
+    "\\Microsoft\\Windows\\Application Experience\\Microsoft Compatibility Appraiser",
+    "\\Microsoft\\Windows\\Application Experience\\ProgramDataUpdater",
+    "\\Microsoft\\Windows\\Application Experience\\StartupAppTask",
+    "\\Microsoft\\Windows\\Application Experience\\PcaPatchDbTask",
+    "\\Microsoft\\Windows\\Autochk\\Proxy",
+    "\\Microsoft\\Windows\\CloudExperienceHost\\CreateObjectTask",
+    "\\Microsoft\\Windows\\Customer Experience Improvement Program\\Consolidator",
+    "\\Microsoft\\Windows\\Customer Experience Improvement Program\\UsbCeip",
+    "\\Microsoft\\Windows\\Customer Experience Improvement Program\\KernelCeipTask",
+    "\\Microsoft\\Windows\\DiskDiagnostic\\Microsoft-Windows-DiskDiagnosticDataCollector",
+    "\\Microsoft\\Windows\\Feedback\\Siuf\\DmClient",
+    "\\Microsoft\\Windows\\Feedback\\Siuf\\DmClientOnScenarioDownload",
+    "\\Microsoft\\Windows\\Maps\\MapsToastTask",
+    "\\Microsoft\\Windows\\Maps\\MapsUpdateTask",
+    "\\Microsoft\\Windows\\PI\\Sqm-Tasks",
+    "\\Microsoft\\Windows\\Power Efficiency Diagnostics\\AnalyzeSystem",
+    "\\Microsoft\\Windows\\Windows Error Reporting\\QueueReporting",
+    "\\Microsoft\\Windows\\Diagnosis\\Scheduled",
+    "\\Microsoft\\Windows\\Flighting\\FeatureConfig\\ReconcileFeatures",
+    "\\Microsoft\\Windows\\Flighting\\FeatureConfig\\UsageDataFlushing",
+    "\\Microsoft\\Windows\\Flighting\\FeatureConfig\\UsageDataReporting",
+    "\\Microsoft\\Windows\\Flighting\\OneSettings\\RefreshCache"
+  ]
+}

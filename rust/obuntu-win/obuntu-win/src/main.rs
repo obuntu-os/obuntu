@@ -1,0 +1,324 @@
+//! `obuntu-win` — Native Rust CLI Orchestrator for Obuntu for Windows.
+
+#[cfg(windows)]
+mod win_ops;
+
+#[cfg(not(windows))]
+use obuntu_win_core::manifests::{
+    BloatAppxManifest, CePlusManifest, PrivacyManifest, ServicesManifest,
+};
+use obuntu_win_core::manifests::Profile;
+use obuntu_win_core::theme::ThemeCatalog;
+
+fn print_help() {
+    println!(
+        "obuntu-win {} — Native Rust Lightweight Windows Orchestrator (Zero ISO Redistribution)
+
+USAGE:
+  obuntu-win audit [--json]
+  obuntu-win debloat [--profile minimal|workstation|enterprise] [--keep-xbox] [--keep-onedrive] [--dry-run]
+  obuntu-win harden [--dry-run]
+  obuntu-win apply [--profile workstation] [--shell replace|overlay] [--theme obuntu-obsidian] [--keep-xbox] [--keep-onedrive] [--dry-run]
+  obuntu-win shell status|replace|overlay|restore [--kill-waste] [--dry-run]
+  obuntu-win theme list|set <theme-id> [--dry-run]
+  obuntu-win snapshot create [label]|restore <latest|path> [--dry-run]
+  obuntu-win kill-waste [--dry-run]
+  obuntu-win vm-verify [--json]",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+fn flag_val(args: &[String], flag: &str) -> Option<String> {
+    args.iter()
+        .position(|a| a == flag)
+        .and_then(|i| args.get(i + 1))
+        .cloned()
+}
+
+fn has_flag(args: &[String], flag: &str) -> bool {
+    args.iter().any(|a| a == flag)
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() || has_flag(&args, "-h") || has_flag(&args, "--help") {
+        print_help();
+        return;
+    }
+    if has_flag(&args, "-V") || has_flag(&args, "--version") {
+        println!("obuntu-win {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+
+    let dry_run = has_flag(&args, "--dry-run");
+    let as_json = has_flag(&args, "--json");
+    let keep_xbox = has_flag(&args, "--keep-xbox");
+    let _keep_onedrive = has_flag(&args, "--keep-onedrive");
+    let profile = flag_val(&args, "--profile")
+        .as_deref()
+        .and_then(Profile::parse)
+        .unwrap_or(Profile::Workstation);
+
+    match args[0].as_str() {
+        "theme" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("list");
+            if sub == "list" {
+                let cat = ThemeCatalog::embedded().expect("embedded themes");
+                for id in cat.list_ids() {
+                    if let Some(t) = cat.get(&id) {
+                        println!("{:<24} {:<6} {}", t.id, t.mode, t.name);
+                    }
+                }
+                return;
+            }
+            if sub == "set" {
+                let id = args.get(2).map(String::as_str).unwrap_or("obuntu-obsidian");
+                #[cfg(windows)]
+                {
+                    if let Err(e) = win_ops::apply_theme(id, dry_run) {
+                        eprintln!("error: {e}");
+                        std::process::exit(1);
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    let cat = ThemeCatalog::embedded().expect("themes");
+                    match cat.get(id) {
+                        Some(t) => println!("[linux-preview] Theme '{}' ({}) valid (accent {})", t.name, t.id, t.colors.accent),
+                        None => {
+                            eprintln!("error: unknown theme '{id}'");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+            }
+        }
+        "audit" => {
+            #[cfg(windows)]
+            {
+                let fp = win_ops::collect_footprint();
+                let checks = win_ops::run_audit();
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "footprint": fp,
+                            "checks": checks
+                        }))
+                        .unwrap()
+                    );
+                } else {
+                    println!("=== Obuntu for Windows — Footprint ===");
+                    println!("  OS:             {}", fp.os_name);
+                    println!(
+                        "  RAM Used/Total: {} MB / {} MB ({} MB free)",
+                        fp.used_ram_mb, fp.total_ram_mb, fp.free_ram_mb
+                    );
+                    println!(
+                        "  Processes:      {} (explorer.exe: {} MB, desktop waste: {} MB)",
+                        fp.process_count, fp.explorer_ram_mb, fp.waste_ram_mb
+                    );
+                    println!("  C: Free Disk:   {:.2} GB", fp.c_free_gb);
+                    println!("  Active Shell:   {}", fp.active_shell);
+                    println!("\n=== Security, Privacy & Update Integrity ===");
+                    for c in checks {
+                        println!("  [{:<4}] {:<26} {}", c.status, c.id, c.detail);
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let appx = BloatAppxManifest::embedded().unwrap();
+                let svcs = ServicesManifest::embedded().unwrap();
+                let priv_m = PrivacyManifest::embedded().unwrap();
+                let ce = CePlusManifest::embedded().unwrap();
+                println!(
+                    "obuntu-win audit (Linux host check): {} protected AppX guards, {} protected service guards, {} privacy policies, {} CE+ rules",
+                    appx.protected_never_remove.len(),
+                    svcs.protected_never_touch.len(),
+                    priv_m.registry_policies.len(),
+                    ce.registry_hardening.len()
+                );
+            }
+        }
+        "debloat" => {
+            #[cfg(windows)]
+            {
+                if let Err(e) = win_ops::run_debloat(profile, keep_xbox, _keep_onedrive, dry_run) {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let appx = BloatAppxManifest::embedded().unwrap();
+                let svcs = ServicesManifest::embedded().unwrap();
+                println!(
+                    "[linux-dry-run] Profile {}: {} removable AppX, {} tunable services, {} tasks",
+                    profile.as_str(),
+                    appx.removable_for_profile(profile, keep_xbox).len(),
+                    svcs.tunable_services(profile, keep_xbox, true).len(),
+                    svcs.scheduled_tasks_disable.len()
+                );
+            }
+        }
+        "harden" => {
+            #[cfg(windows)]
+            {
+                if let Err(e) = win_ops::run_privacy_and_hardening(false, dry_run) {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (dry_run, as_json);
+                println!("[linux-dry-run] Windows privacy & CE+ hardening requires Windows host");
+            }
+        }
+        "kill-waste" => {
+            #[cfg(windows)]
+            {
+                let (n, mb) = win_ops::kill_ram_waste_processes(dry_run);
+                println!("[ram] Terminated {n} desktop waste processes (~{mb} MB reclaimed).");
+            }
+            #[cfg(not(windows))]
+            {
+                println!("[linux] kill-waste runs on Windows");
+            }
+        }
+        "shell" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("status");
+            #[cfg(windows)]
+            {
+                match sub {
+                    "restore" => {
+                        if let Err(e) = win_ops::restore_shell_only(dry_run) {
+                            eprintln!("error: {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                    "replace" | "overlay" => {
+                        let bin_dir = win_ops::install_native_binaries(dry_run).unwrap();
+                        let kill_now = has_flag(&args, "--kill-waste");
+                        if let Err(e) = win_ops::configure_shell_mode(sub, &bin_dir, kill_now, dry_run) {
+                            eprintln!("error: {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                    _ => {
+                        let fp = win_ops::collect_footprint();
+                        println!(
+                            "shell={} explorer_running={} explorer_ram_mb={}",
+                            fp.active_shell, fp.explorer_running, fp.explorer_ram_mb
+                        );
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                println!("[linux] shell {sub} runs on Windows");
+            }
+        }
+        "snapshot" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("create");
+            #[cfg(windows)]
+            {
+                match sub {
+                    "create" => {
+                        let label = args.get(2).map(String::as_str).unwrap_or("manual");
+                        if let Err(e) = win_ops::create_snapshot(label, dry_run) {
+                            eprintln!("error: {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                    "restore" => {
+                        let target = args.get(2).map(String::as_str).unwrap_or("latest");
+                        if let Err(e) = win_ops::restore_snapshot(target, dry_run) {
+                            eprintln!("error: {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                    _ => print_help(),
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                println!("[linux] snapshot {sub} runs on Windows");
+            }
+        }
+        "apply" => {
+            let shell_mode = flag_val(&args, "--shell").unwrap_or_else(|| "replace".into());
+            let theme_id = flag_val(&args, "--theme").unwrap_or_else(|| "obuntu-obsidian".into());
+            #[cfg(windows)]
+            {
+                let before = win_ops::collect_footprint();
+                if let Err(e) = win_ops::create_snapshot("pre-apply", dry_run) {
+                    eprintln!("snapshot error: {e}");
+                    std::process::exit(1);
+                }
+                let bin_dir = match win_ops::install_native_binaries(dry_run) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        eprintln!("install error: {e}");
+                        std::process::exit(1);
+                    }
+                };
+                let _ = win_ops::run_debloat(profile, keep_xbox, _keep_onedrive, dry_run);
+                let _ = win_ops::run_privacy_and_hardening(false, dry_run);
+                let _ = win_ops::apply_theme(&theme_id, dry_run);
+                let kill_now = shell_mode == "replace";
+                if let Err(e) = win_ops::configure_shell_mode(&shell_mode, &bin_dir, kill_now, dry_run) {
+                    eprintln!("shell error: {e}");
+                    std::process::exit(1);
+                }
+                let after = win_ops::collect_footprint();
+                let delta = after.diff_since(&before);
+                println!("\n=== Obuntu for Windows Applied ({shell_mode} mode, theme: {theme_id}) ===");
+                println!(
+                    "  RAM freed now:       {} MB (explorer freed: {} MB, desktop waste freed: {} MB)",
+                    delta.ram_freed_mb, delta.explorer_ram_freed_mb, delta.waste_ram_freed_mb
+                );
+                println!("  Processes reduced:   {}", delta.processes_reduced);
+                println!("  Restore shell:       obuntu-win shell restore");
+                println!("  Full rollback:       obuntu-win snapshot restore latest");
+            }
+            #[cfg(not(windows))]
+            {
+                println!("[linux-dry-run] apply profile={} shell={} theme={}", profile.as_str(), shell_mode, theme_id);
+            }
+        }
+        "vm-verify" => {
+            #[cfg(windows)]
+            {
+                let (ok, steps) = win_ops::run_vm_verify();
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "passed": ok,
+                            "steps": steps
+                        }))
+                        .unwrap()
+                    );
+                } else {
+                    for s in &steps {
+                        let tag = if s.passed { "PASS" } else { "FAIL" };
+                        println!("  [{tag}] {:<28} {}", s.name, s.detail);
+                    }
+                }
+                if !ok {
+                    std::process::exit(1);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                println!("[linux] vm-verify executes inside a Windows VM");
+            }
+        }
+        _ => {
+            print_help();
+            std::process::exit(2);
+        }
+    }
+}

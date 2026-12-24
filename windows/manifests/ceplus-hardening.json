@@ -1,0 +1,89 @@
+{
+  "_comment": "Cyber Essentials Plus v3.3.1 baseline hardening for genuine Windows 10/11 workstations. Keeps official Windows Update, Defender, Firewall, Secure Boot and BitLocker intact.",
+  "schema_version": 1,
+  "registry_hardening": [
+    {
+      "id": "uac-secure-desktop",
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
+      "name": "PromptOnSecureDesktop",
+      "type": "DWord",
+      "value": 1,
+      "description": "Require UAC prompts on the secure desktop"
+    },
+    {
+      "id": "uac-admin-consent",
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
+      "name": "ConsentPromptBehaviorAdmin",
+      "type": "DWord",
+      "value": 2,
+      "description": "Prompt for consent on the secure desktop for elevation"
+    },
+    {
+      "id": "disable-autorun",
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+      "name": "NoDriveTypeAutoRun",
+      "type": "DWord",
+      "value": 255,
+      "description": "Disable AutoRun on all drive types (USB malware prevention)"
+    },
+    {
+      "id": "disable-autoplay",
+      "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+      "name": "NoAutorun",
+      "type": "DWord",
+      "value": 1,
+      "description": "Disable AutoPlay command execution"
+    },
+    {
+      "id": "disable-llmnr",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient",
+      "name": "EnableMulticast",
+      "type": "DWord",
+      "value": 0,
+      "description": "Disable LLMNR multicast name resolution (credential relay defense)"
+    },
+    {
+      "id": "disable-smbv1",
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\Parameters",
+      "name": "SMB1",
+      "type": "DWord",
+      "value": 0,
+      "description": "Ensure legacy SMBv1 protocol is disabled"
+    },
+    {
+      "id": "powershell-scriptblock-log",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging",
+      "name": "EnableScriptBlockLogging",
+      "type": "DWord",
+      "value": 1,
+      "description": "Enable PowerShell ScriptBlock audit logging"
+    },
+    {
+      "id": "rdp-require-nla",
+      "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\WinStations\\RDP-Tcp",
+      "name": "UserAuthentication",
+      "type": "DWord",
+      "value": 1,
+      "description": "Require Network Level Authentication whenever RDP is enabled"
+    },
+    {
+      "id": "defender-pua",
+      "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\MpEngine",
+      "name": "MpEnablePus",
+      "type": "DWord",
+      "value": 1,
+      "description": "Block Potentially Unwanted Applications (PUA) via Windows Defender"
+    }
+  ],
+  "audit_checks": [
+    "firewall_all_profiles",
+    "defender_realtime",
+    "windows_update_service",
+    "secure_boot",
+    "tpm_present",
+    "bitlocker_system_drive",
+    "uac_enabled",
+    "smbv1_disabled",
+    "telemetry_minimised"
+  ]
+}

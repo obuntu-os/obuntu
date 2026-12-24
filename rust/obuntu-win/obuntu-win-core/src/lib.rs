@@ -1,0 +1,15 @@
+//! Obuntu for Windows — Shared Core Library
+//!
+//! Compiles and unit-tests cleanly on both Linux and Windows so every invariant
+//! (safety guards, 27-theme parity, Dwindle/Master tiling geometry, IPC protocol,
+//! fuzzy launcher scoring, and footprint delta math) is verified cross-platform.
+
+pub mod footprint;
+pub mod ipc;
+pub mod launcher;
+pub mod layout;
+pub mod manifests;
+pub mod theme;
+
+#[cfg(test)]
+mod tests;

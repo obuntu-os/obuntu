@@ -1,0 +1,494 @@
+{
+  "_generated_by": "windows/scripts/sync-themes.py",
+  "_source": "overlay/usr/share/obuntu/themes/*/colors.toml",
+  "default_theme": "obuntu-obsidian",
+  "count": 27,
+  "themes": {
+    "catppuccin": {
+      "id": "catppuccin",
+      "name": "catppuccin",
+      "mode": "dark",
+      "colors": {
+        "bg": "#1e1e2e",
+        "surface": "#313244",
+        "fg": "#cdd6f4",
+        "muted": "#6c7086",
+        "accent": "#89b4fa",
+        "accent2": "#cba6f7",
+        "border": "#45475a",
+        "red": "#f38ba8",
+        "green": "#a6e3a1",
+        "yellow": "#f9e2af",
+        "cyan": "#94e2d5"
+      }
+    },
+    "catppuccin-latte": {
+      "id": "catppuccin-latte",
+      "name": "catppuccin-latte",
+      "mode": "light",
+      "colors": {
+        "bg": "#eff1f5",
+        "surface": "#ccd0da",
+        "fg": "#4c4f69",
+        "muted": "#8c8fa1",
+        "accent": "#1e66f5",
+        "accent2": "#8839ef",
+        "border": "#bcc0cc",
+        "red": "#d20f39",
+        "green": "#40a02b",
+        "yellow": "#df8e1d",
+        "cyan": "#179299"
+      }
+    },
+    "dracula": {
+      "id": "dracula",
+      "name": "dracula",
+      "mode": "dark",
+      "colors": {
+        "bg": "#282a36",
+        "surface": "#44475a",
+        "fg": "#f8f8f2",
+        "muted": "#6272a4",
+        "accent": "#bd93f9",
+        "accent2": "#ff79c6",
+        "border": "#6272a4",
+        "red": "#ff5555",
+        "green": "#50fa7b",
+        "yellow": "#f1fa8c",
+        "cyan": "#8be9fd"
+      }
+    },
+    "everforest": {
+      "id": "everforest",
+      "name": "everforest",
+      "mode": "dark",
+      "colors": {
+        "bg": "#2d353b",
+        "surface": "#343f44",
+        "fg": "#d3c6aa",
+        "muted": "#859289",
+        "accent": "#a7c080",
+        "accent2": "#7fbbb3",
+        "border": "#475258",
+        "red": "#e67e80",
+        "green": "#a7c080",
+        "yellow": "#dbbc7f",
+        "cyan": "#83c092"
+      }
+    },
+    "flexoki-light": {
+      "id": "flexoki-light",
+      "name": "flexoki-light",
+      "mode": "light",
+      "colors": {
+        "bg": "#fffcf0",
+        "surface": "#f2f0e5",
+        "fg": "#100f0f",
+        "muted": "#6f6e69",
+        "accent": "#205ea6",
+        "accent2": "#5e409d",
+        "border": "#cecdc3",
+        "red": "#af3029",
+        "green": "#66800b",
+        "yellow": "#ad8301",
+        "cyan": "#24837b"
+      }
+    },
+    "gruvbox": {
+      "id": "gruvbox",
+      "name": "gruvbox",
+      "mode": "dark",
+      "colors": {
+        "bg": "#282828",
+        "surface": "#3c3836",
+        "fg": "#ebdbb2",
+        "muted": "#928374",
+        "accent": "#fe8019",
+        "accent2": "#d3869b",
+        "border": "#504945",
+        "red": "#fb4934",
+        "green": "#b8bb26",
+        "yellow": "#fabd2f",
+        "cyan": "#8ec07c"
+      }
+    },
+    "hackerman": {
+      "id": "hackerman",
+      "name": "hackerman",
+      "mode": "dark",
+      "colors": {
+        "bg": "#080f0d",
+        "surface": "#10201a",
+        "fg": "#d8f5e5",
+        "muted": "#4b7b66",
+        "accent": "#00ff9c",
+        "accent2": "#00d4ff",
+        "border": "#1c3b2e",
+        "red": "#ff4d6d",
+        "green": "#00ff9c",
+        "yellow": "#ffe66d",
+        "cyan": "#00d4ff"
+      }
+    },
+    "kanagawa": {
+      "id": "kanagawa",
+      "name": "kanagawa",
+      "mode": "dark",
+      "colors": {
+        "bg": "#1f1f28",
+        "surface": "#2a2a37",
+        "fg": "#dcd7ba",
+        "muted": "#727169",
+        "accent": "#7e9cd8",
+        "accent2": "#957fb8",
+        "border": "#363646",
+        "red": "#c34043",
+        "green": "#76946a",
+        "yellow": "#dca561",
+        "cyan": "#6a9589"
+      }
+    },
+    "matte-black": {
+      "id": "matte-black",
+      "name": "matte-black",
+      "mode": "dark",
+      "colors": {
+        "bg": "#0b0b0d",
+        "surface": "#16161a",
+        "fg": "#e6e6eb",
+        "muted": "#6b6b76",
+        "accent": "#e5e5ef",
+        "accent2": "#9a9aa8",
+        "border": "#2a2a32",
+        "red": "#ef4444",
+        "green": "#22c55e",
+        "yellow": "#eab308",
+        "cyan": "#38bdf8"
+      }
+    },
+    "nord": {
+      "id": "nord",
+      "name": "nord",
+      "mode": "dark",
+      "colors": {
+        "bg": "#2e3440",
+        "surface": "#3b4252",
+        "fg": "#eceff4",
+        "muted": "#616e88",
+        "accent": "#88c0d0",
+        "accent2": "#81a1c1",
+        "border": "#4c566a",
+        "red": "#bf616a",
+        "green": "#a3be8c",
+        "yellow": "#ebcb8b",
+        "cyan": "#8fbcbb"
+      }
+    },
+    "obuntu-acid-bauhaus": {
+      "id": "obuntu-acid-bauhaus",
+      "name": "obuntu-acid-bauhaus",
+      "mode": "dark",
+      "colors": {
+        "bg": "#0f1115",
+        "surface": "#191d24",
+        "fg": "#f3f4f6",
+        "muted": "#949aa6",
+        "accent": "#3354f5",
+        "accent2": "#c8f560",
+        "border": "#2c323d",
+        "red": "#ff5733",
+        "green": "#c8f560",
+        "yellow": "#facc15",
+        "cyan": "#38bdf8"
+      }
+    },
+    "obuntu-aurora-code": {
+      "id": "obuntu-aurora-code",
+      "name": "obuntu-aurora-code",
+      "mode": "dark",
+      "colors": {
+        "bg": "#0a1018",
+        "surface": "#131e2c",
+        "fg": "#e8f2fa",
+        "muted": "#829bb3",
+        "accent": "#2dd4bf",
+        "accent2": "#3b82f6",
+        "border": "#22364d",
+        "red": "#f43f5e",
+        "green": "#34d399",
+        "yellow": "#fbbf24",
+        "cyan": "#2dd4bf"
+      }
+    },
+    "obuntu-kinetic-flow": {
+      "id": "obuntu-kinetic-flow",
+      "name": "obuntu-kinetic-flow",
+      "mode": "dark",
+      "colors": {
+        "bg": "#0a0d14",
+        "surface": "#141926",
+        "fg": "#eff3f9",
+        "muted": "#8894ab",
+        "accent": "#3354f5",
+        "accent2": "#c8f560",
+        "border": "#242e45",
+        "red": "#f43f5e",
+        "green": "#c8f560",
+        "yellow": "#fbbf24",
+        "cyan": "#38bdf8"
+      }
+    },
+    "obuntu-matrix-forge": {
+      "id": "obuntu-matrix-forge",
+      "name": "obuntu-matrix-forge",
+      "mode": "dark",
+      "colors": {
+        "bg": "#070c0a",
+        "surface": "#0f1a15",
+        "fg": "#e7f7ef",
+        "muted": "#7ca392",
+        "accent": "#10b981",
+        "accent2": "#c8f560",
+        "border": "#1d382d",
+        "red": "#fb7185",
+        "green": "#10b981",
+        "yellow": "#facc15",
+        "cyan": "#2dd4bf"
+      }
+    },
+    "obuntu-obsidian": {
+      "id": "obuntu-obsidian",
+      "name": "obuntu-obsidian",
+      "mode": "dark",
+      "colors": {
+        "bg": "#0b0e14",
+        "surface": "#141a24",
+        "fg": "#edf2f7",
+        "muted": "#8b98ad",
+        "accent": "#3b6dff",
+        "accent2": "#c8f560",
+        "border": "#263145",
+        "red": "#f43f5e",
+        "green": "#c8f560",
+        "yellow": "#f59e0b",
+        "cyan": "#22d3ee"
+      }
+    },
+    "obuntu-phosphor-crt": {
+      "id": "obuntu-phosphor-crt",
+      "name": "obuntu-phosphor-crt",
+      "mode": "dark",
+      "colors": {
+        "bg": "#08090d",
+        "surface": "#12151e",
+        "fg": "#ecf2f8",
+        "muted": "#8590a8",
+        "accent": "#22d3ee",
+        "accent2": "#ff9e3b",
+        "border": "#252b3b",
+        "red": "#fb7185",
+        "green": "#4ade80",
+        "yellow": "#ff9e3b",
+        "cyan": "#22d3ee"
+      }
+    },
+    "obuntu-rust-horizon": {
+      "id": "obuntu-rust-horizon",
+      "name": "obuntu-rust-horizon",
+      "mode": "dark",
+      "colors": {
+        "bg": "#0b0d13",
+        "surface": "#161a24",
+        "fg": "#f3efe9",
+        "muted": "#99938c",
+        "accent": "#f97316",
+        "accent2": "#60a5fa",
+        "border": "#2c3140",
+        "red": "#ef4444",
+        "green": "#4ade80",
+        "yellow": "#fb923c",
+        "cyan": "#38bdf8"
+      }
+    },
+    "obuntu-shibuya-rain": {
+      "id": "obuntu-shibuya-rain",
+      "name": "obuntu-shibuya-rain",
+      "mode": "dark",
+      "colors": {
+        "bg": "#0b0e1a",
+        "surface": "#161b2e",
+        "fg": "#e8ecf8",
+        "muted": "#8a94b8",
+        "accent": "#f43f5e",
+        "accent2": "#2dd4bf",
+        "border": "#2b3454",
+        "red": "#f43f5e",
+        "green": "#2dd4bf",
+        "yellow": "#fbbf24",
+        "cyan": "#38bdf8"
+      }
+    },
+    "obuntu-spacedock-dark": {
+      "id": "obuntu-spacedock-dark",
+      "name": "obuntu-spacedock-dark",
+      "mode": "dark",
+      "colors": {
+        "bg": "#0d141e",
+        "surface": "#152030",
+        "fg": "#edf2f7",
+        "muted": "#8aa0b8",
+        "accent": "#e87335",
+        "accent2": "#29b6c7",
+        "border": "#243449",
+        "red": "#f45d6d",
+        "green": "#4cc38a",
+        "yellow": "#f2a93b",
+        "cyan": "#29b6c7"
+      }
+    },
+    "obuntu-spacedock-light": {
+      "id": "obuntu-spacedock-light",
+      "name": "obuntu-spacedock-light",
+      "mode": "light",
+      "colors": {
+        "bg": "#fffaf0",
+        "surface": "#f3ebd9",
+        "fg": "#142c41",
+        "muted": "#4c6073",
+        "accent": "#b33d0c",
+        "accent2": "#00666e",
+        "border": "#d9cdb8",
+        "red": "#a61f36",
+        "green": "#196038",
+        "yellow": "#8a5500",
+        "cyan": "#00666e"
+      }
+    },
+    "obuntu-studio-blueprint": {
+      "id": "obuntu-studio-blueprint",
+      "name": "obuntu-studio-blueprint",
+      "mode": "light",
+      "colors": {
+        "bg": "#f4f1ea",
+        "surface": "#e7e2d7",
+        "fg": "#161b22",
+        "muted": "#5c6470",
+        "accent": "#2340e8",
+        "accent2": "#4ea818",
+        "border": "#cfc8b9",
+        "red": "#e85d3f",
+        "green": "#3f8f14",
+        "yellow": "#c27803",
+        "cyan": "#0e7490"
+      }
+    },
+    "obuntu-synth-lab": {
+      "id": "obuntu-synth-lab",
+      "name": "obuntu-synth-lab",
+      "mode": "dark",
+      "colors": {
+        "bg": "#0a0c14",
+        "surface": "#141826",
+        "fg": "#eceff8",
+        "muted": "#8891ab",
+        "accent": "#22d3ee",
+        "accent2": "#ff9e3b",
+        "border": "#28304a",
+        "red": "#fb7185",
+        "green": "#c8f560",
+        "yellow": "#ff9e3b",
+        "cyan": "#22d3ee"
+      }
+    },
+    "ristretto": {
+      "id": "ristretto",
+      "name": "ristretto",
+      "mode": "dark",
+      "colors": {
+        "bg": "#2c2525",
+        "surface": "#403838",
+        "fg": "#e6d9db",
+        "muted": "#948a8b",
+        "accent": "#f38d70",
+        "accent2": "#a8a9eb",
+        "border": "#5b5353",
+        "red": "#fd6883",
+        "green": "#adda78",
+        "yellow": "#f9cc6c",
+        "cyan": "#85dacc"
+      }
+    },
+    "rose-pine": {
+      "id": "rose-pine",
+      "name": "rose-pine",
+      "mode": "dark",
+      "colors": {
+        "bg": "#191724",
+        "surface": "#26233a",
+        "fg": "#e0def4",
+        "muted": "#6e6a86",
+        "accent": "#c4a7e7",
+        "accent2": "#ebbcba",
+        "border": "#403d52",
+        "red": "#eb6f92",
+        "green": "#31748f",
+        "yellow": "#f6c177",
+        "cyan": "#9ccfd8"
+      }
+    },
+    "rose-pine-dawn": {
+      "id": "rose-pine-dawn",
+      "name": "rose-pine-dawn",
+      "mode": "light",
+      "colors": {
+        "bg": "#faf4ed",
+        "surface": "#f2e9e1",
+        "fg": "#575279",
+        "muted": "#9893a5",
+        "accent": "#907aa9",
+        "accent2": "#d7827e",
+        "border": "#dfdad9",
+        "red": "#b4637a",
+        "green": "#286983",
+        "yellow": "#ea9d34",
+        "cyan": "#56949f"
+      }
+    },
+    "solarized": {
+      "id": "solarized",
+      "name": "solarized",
+      "mode": "dark",
+      "colors": {
+        "bg": "#002b36",
+        "surface": "#073642",
+        "fg": "#93a1a1",
+        "muted": "#586e75",
+        "accent": "#268bd2",
+        "accent2": "#6c71c4",
+        "border": "#586e75",
+        "red": "#dc322f",
+        "green": "#859900",
+        "yellow": "#b58900",
+        "cyan": "#2aa198"
+      }
+    },
+    "tokyo-night": {
+      "id": "tokyo-night",
+      "name": "tokyo-night",
+      "mode": "dark",
+      "colors": {
+        "bg": "#1a1b26",
+        "surface": "#24283b",
+        "fg": "#c0caf5",
+        "muted": "#565f89",
+        "accent": "#7aa2f7",
+        "accent2": "#bb9af7",
+        "border": "#414868",
+        "red": "#f7768e",
+        "green": "#9ece6a",
+        "yellow": "#e0af68",
+        "cyan": "#7dcfff"
+      }
+    }
+  }
+}

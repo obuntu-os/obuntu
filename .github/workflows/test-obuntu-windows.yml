@@ -1,0 +1,79 @@
+name: Build & Test Obuntu for Windows (Native Rust Suite)
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'scripts/obuntu-windows.ps1'
+      - 'windows/**'
+      - 'rust/obuntu-win/**'
+      - 'tests/test-obuntu-windows.py'
+      - 'overlay/usr/share/obuntu/themes/**'
+      - '.github/workflows/test-obuntu-windows.yml'
+  pull_request:
+    paths:
+      - 'scripts/obuntu-windows.ps1'
+      - 'windows/**'
+      - 'rust/obuntu-win/**'
+      - 'tests/test-obuntu-windows.py'
+      - 'overlay/usr/share/obuntu/themes/**'
+      - '.github/workflows/test-obuntu-windows.yml'
+  workflow_dispatch:
+
+jobs:
+  manifest-and-rust-core-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Python manifest, safety guard & theme-sync unit tests
+        run: python3 tests/test-obuntu-windows.py
+      - name: Run Rust workspace unit tests (obuntu-win-core + obuntu-win-files)
+        working-directory: rust/obuntu-win
+        run: cargo test --workspace
+
+  windows-native-build-and-verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build native Rust Windows suite (obuntu-win, obuntu-win-wm, obuntu-win-shell, obuntu-win-files)
+        shell: pwsh
+        working-directory: rust/obuntu-win
+        run: |
+          cargo test --workspace
+          cargo build --release --workspace
+          New-Item -ItemType Directory -Force -Path ..\..\dist\windows | Out-Null
+          Copy-Item target\release\obuntu-win*.exe ..\..\dist\windows\ -Force
+          Get-ChildItem ..\..\dist\windows\*.exe | Format-Table Name, Length
+
+      - name: Run native Rust audit, dry-run & vm-verify on Windows
+        shell: pwsh
+        run: |
+          .\dist\windows\obuntu-win.exe audit
+          .\dist\windows\obuntu-win.exe apply --shell replace --theme obuntu-obsidian --dry-run
+          .\dist\windows\obuntu-win-files.exe --list C:\ --json | Out-Null
+          .\dist\windows\obuntu-win.exe vm-verify
+
+      - name: Parse-check all PowerShell scripts & modules (AST validation)
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Path scripts/obuntu-windows.ps1, windows -Include *.ps1,*.psm1 -Recurse
+          $errors = @()
+          foreach ($f in $files) {
+            $tokens = $null; $parseErrors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$parseErrors)
+            if ($parseErrors -and $parseErrors.Count -gt 0) {
+              foreach ($e in $parseErrors) {
+                $errors += "$($f.FullName):$($e.Extent.StartLineNumber): $($e.Message)"
+              }
+            }
+          }
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_ }
+            exit 1
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: obuntu-windows-x64-exes
+          path: dist/windows/*.exe

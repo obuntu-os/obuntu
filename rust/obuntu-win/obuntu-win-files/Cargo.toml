@@ -1,0 +1,18 @@
+[package]
+name = "obuntu-win-files"
+description = "Obuntu Flea native Rust file manager for Windows (Win32 GUI + Quick Look + Drives sidebar + Recycle Bin + live 27-theme sync; zero Explorer/WebView2)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "obuntu-win-files"
+path = "src/main.rs"
+
+[dependencies]
+obuntu-win-core = { path = "../obuntu-win-core" }
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

@@ -1,0 +1,185 @@
+# Obuntu for Windows — GlazeWM v3 Configuration
+# Mirrors Obuntu Linux Hyprland layout, gaps, borders, and muscle-memory keybindings
+# (overlay/usr/share/obuntu/hypr/hyprland.conf & bindings.conf).
+# Note: Windows reserves many Win+<key> shortcuts at the kernel level, so Obuntu for
+# Windows uses Alt as the primary WM modifier (cleanly avoiding OS conflicts) alongside
+# familiar Obuntu keys (Return=Terminal, W/Q=Close, T=Float, F=Fullscreen, 1-9=Workspaces).
+
+general:
+  startup_commands:
+    - "shell-exec zebar"
+  shutdown_commands:
+    - "shell-exec taskkill /IM zebar.exe /F"
+  config_reload_commands: []
+  focus_follows_cursor: false
+  toggle_workspace_on_refocus: false
+  cursor_jump:
+    enabled: false
+    trigger: "window_focus"
+  hide_method: "cloak"
+  show_all_in_taskbar: false
+
+gaps:
+  scale_with_dpi: true
+  inner_gap: "4px"
+  outer_gap:
+    top: "30px"
+    right: "8px"
+    bottom: "8px"
+    left: "8px"
+
+window_effects:
+  focused_window:
+    border:
+      enabled: true
+      # obuntu-active-border
+      color: "#3b6dff"
+    hide_title_bar:
+      enabled: false
+    corner_style:
+      enabled: true
+      style: "small_rounded"
+  other_windows:
+    border:
+      enabled: true
+      # obuntu-inactive-border
+      color: "#263145"
+    corner_style:
+      enabled: true
+      style: "small_rounded"
+
+window_behavior:
+  initial_state: "tiling"
+  state_defaults:
+    floating:
+      centered: true
+      shown_on_top: false
+    fullscreen:
+      maximized: false
+      shown_on_top: false
+
+workspaces:
+  - name: "1"
+  - name: "2"
+  - name: "3"
+  - name: "4"
+  - name: "5"
+  - name: "6"
+  - name: "7"
+  - name: "8"
+  - name: "9"
+
+window_rules:
+  # Always ignore/float OS overlays, UAC/credential prompts, Zebar, and launcher
+  - commands: ["ignore"]
+    match:
+      - window_process: { equals: "zebar" }
+      - window_process: { equals: "Flow.Launcher" }
+      - window_process: { regex: "Taskmgr|ScreenClippingHost|SnippingTool|CredentialUIBroker" }
+      - window_title: { regex: "[Pp]icture.in.[Pp]icture" }
+      - window_class: { regex: "HwndWrapper.*Flow\\.Launcher" }
+  - commands: ["set-floating"]
+    match:
+      - window_process: { regex: "SystemSettings|CalculatorApp|msiexec|mmc" }
+      - window_class: { equals: "#32770" }
+
+binding_modes:
+  - name: "resize"
+    keybindings:
+      - commands: ["resize --width -3%"]
+        bindings: ["h", "left"]
+      - commands: ["resize --width +3%"]
+        bindings: ["l", "right"]
+      - commands: ["resize --height +3%"]
+        bindings: ["k", "up"]
+      - commands: ["resize --height -3%"]
+        bindings: ["j", "down"]
+      - commands: ["wm-disable-binding-mode --name resize"]
+        bindings: ["escape", "enter"]
+
+keybindings:
+  # Core apps (Obuntu parity)
+  - commands: ["shell-exec wt.exe"]
+    bindings: ["alt+enter"]
+  - commands: ["shell-exec %LOCALAPPDATA%\\Obuntu\\bin\\obuntu-files.cmd"]
+    bindings: ["alt+e"]
+  - commands: ["close"]
+    bindings: ["alt+w", "alt+q"]
+
+  # Focus movement (Arrows + Vim)
+  - commands: ["focus --direction left"]
+    bindings: ["alt+h", "alt+left"]
+  - commands: ["focus --direction right"]
+    bindings: ["alt+l", "alt+right"]
+  - commands: ["focus --direction up"]
+    bindings: ["alt+k", "alt+up"]
+  - commands: ["focus --direction down"]
+    bindings: ["alt+j", "alt+down"]
+
+  # Move windows
+  - commands: ["move --direction left"]
+    bindings: ["alt+shift+h", "alt+shift+left"]
+  - commands: ["move --direction right"]
+    bindings: ["alt+shift+l", "alt+shift+right"]
+  - commands: ["move --direction up"]
+    bindings: ["alt+shift+k", "alt+shift+up"]
+  - commands: ["move --direction down"]
+    bindings: ["alt+shift+j", "alt+shift+down"]
+
+  # Layout & window state (Obuntu parity: T=float, F=fullscreen, V=tiling split, M=minimise)
+  - commands: ["toggle-floating --centered"]
+    bindings: ["alt+t"]
+  - commands: ["toggle-fullscreen"]
+    bindings: ["alt+f"]
+  - commands: ["toggle-tiling-direction"]
+    bindings: ["alt+v"]
+  - commands: ["toggle-minimized"]
+    bindings: ["alt+m"]
+  - commands: ["wm-enable-binding-mode --name resize"]
+    bindings: ["alt+r"]
+
+  # Workspaces 1-9
+  - commands: ["focus --workspace 1"]
+    bindings: ["alt+1"]
+  - commands: ["focus --workspace 2"]
+    bindings: ["alt+2"]
+  - commands: ["focus --workspace 3"]
+    bindings: ["alt+3"]
+  - commands: ["focus --workspace 4"]
+    bindings: ["alt+4"]
+  - commands: ["focus --workspace 5"]
+    bindings: ["alt+5"]
+  - commands: ["focus --workspace 6"]
+    bindings: ["alt+6"]
+  - commands: ["focus --workspace 7"]
+    bindings: ["alt+7"]
+  - commands: ["focus --workspace 8"]
+    bindings: ["alt+8"]
+  - commands: ["focus --workspace 9"]
+    bindings: ["alt+9"]
+
+  # Move focused window to workspace 1-9
+  - commands: ["move --workspace 1", "focus --workspace 1"]
+    bindings: ["alt+shift+1"]
+  - commands: ["move --workspace 2", "focus --workspace 2"]
+    bindings: ["alt+shift+2"]
+  - commands: ["move --workspace 3", "focus --workspace 3"]
+    bindings: ["alt+shift+3"]
+  - commands: ["move --workspace 4", "focus --workspace 4"]
+    bindings: ["alt+shift+4"]
+  - commands: ["move --workspace 5", "focus --workspace 5"]
+    bindings: ["alt+shift+5"]
+  - commands: ["move --workspace 6", "focus --workspace 6"]
+    bindings: ["alt+shift+6"]
+  - commands: ["move --workspace 7", "focus --workspace 7"]
+    bindings: ["alt+shift+7"]
+  - commands: ["move --workspace 8", "focus --workspace 8"]
+    bindings: ["alt+shift+8"]
+  - commands: ["move --workspace 9", "focus --workspace 9"]
+    bindings: ["alt+shift+9"]
+
+  # Reload / exit WM
+  - commands: ["wm-reload-config"]
+    bindings: ["alt+shift+r"]
+  - commands: ["wm-exit"]
+    bindings: ["alt+shift+e"]

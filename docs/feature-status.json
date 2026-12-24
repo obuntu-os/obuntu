@@ -2563,6 +2563,14 @@
       "tested_on": "2026-12-18",
       "hardware": "precision-7680",
       "verified": "Verified live on Dell Precision 7680 (PR #135) alongside unit tests and obuntu-mcp --self-test --computer (9 read-only + 22 gated computer-control tools) covering Co-Pilot mouse-free MCP mode, Pause/Resume HUD, and deliberate mouse-yank override."
+    },
+    {
+      "id": "obuntu-windows-native",
+      "name": "Obuntu for Windows (lightweight customizer, GlazeWM + Zebar, Flea kit, BYO-ISO slimmer)",
+      "description": "Native lightweight Windows 10/11 customizer (scripts/obuntu-windows.ps1) with reversible snapshots, safe AppX/service/telemetry stripping (keeping Windows Update, Defender, Firewall, Secure Boot & BitLocker intact), Hyprland-parity GlazeWM + 24px Zebar bar, all 27 live Obuntu themes, optional Explorer-free shell replacement mode, Flea Windows porting kit, and a local zero-redistribution BYO-ISO DISM slimmer.",
+      "area": "Install",
+      "status": "experimental",
+      "notes": "Shipped with Linux unit tests and Windows CI syntax/dry-run checks; pending end-to-end verification in a Windows 11 VM and on target Windows hardware."
     }
   ]
 }

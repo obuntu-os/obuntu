@@ -1,0 +1,18 @@
+[package]
+name = "obuntu-win"
+description = "Obuntu for Windows native Rust orchestrator: deep RAM/Explorer/bloat stripper, CE+ hardener & auditor, 27-theme sync, Explorer-free shell manager, snapshot/rollback, BYO-ISO slimmer, and vm-verify"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "obuntu-win"
+path = "src/main.rs"
+
+[dependencies]
+obuntu-win-core = { path = "../obuntu-win-core" }
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
