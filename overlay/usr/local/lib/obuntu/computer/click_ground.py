@@ -234,34 +234,56 @@ def _focused_page(state: ScreenState) -> UIElement | None:
                  and (e.role or "").lower().startswith("document")), None)
 
 
-def unfocused_fields(state: ScreenState, text: str = "") -> list[UIElement]:
-    """The text fields a `type` with no position could have meant when the tree shows none of them focused. In a web
-    page only the page's fields count, not the browser's own bars, unless the text is an address."""
+def _type_fields(state: ScreenState, text: str = "") -> list[UIElement]:
+    """The text fields a `type` with no position could mean. In a web page only the page's fields count, not the
+    browser's own bars, unless the text is an address."""
     tree = [e for e in state.elements if e.source in TREE_SOURCES]
-    if any(e.focused and e.editable for e in tree):
-        return []
     win = _win_rect(state)
+    docs = [e for e in tree if (e.role or "").lower().startswith("document")]
     cands = [e for e in tree if e.editable and not e.sensitive and target_ok(e, win) and _in_rect(e.rect, win)
-             and not (e.role or "").lower().startswith("document")]
-    page = _focused_page(state)
+             and not any(e is d for d in docs)]
+    page = _focused_page(state) or max(docs, key=lambda d: d.rect.w * d.rect.h, default=None)
     if page is not None and not _URLISH.match(text or ""):
         cands = [e for e in cands if _in_rect(e.rect, page.rect)]
     return cands
 
 
-def type_focus_target(state: ScreenState, say: str, text: str = "") -> UIElement | None:
-    """The one field a `type` with no position clearly meant while nothing has the keyboard, else None: the field whose
-    name shares the most words with the model's caption, or the only field there."""
-    cands = unfocused_fields(state, text)
-    if not cands:
+def unfocused_fields(state: ScreenState, text: str = "") -> list[UIElement]:
+    """_type_fields when none of the window's fields has the keyboard, else []."""
+    if any(e.focused and e.editable for e in state.elements if e.source in TREE_SOURCES):
+        return []
+    return _type_fields(state, text)
+
+
+def type_focus_target(state: ScreenState, say: str, text: str = "", *, insist: bool = False) -> UIElement | None:
+    """The field a `type` with no position clearly means, when that is not the one with the keyboard; else None.
+
+    The field whose name shares the most words with the model's caption ("Typing the date into Date" while Title has the
+    keyboard moves to Date; a date's Month, Day and Year parts count as one field, entered at the first). With no field
+    focused, also the only field there is. `insist`: the model was told that nothing was typed and asked again, so take
+    the first empty field in reading order."""
+    fields = _type_fields(state, text)
+    if not fields:
+        return None
+    focused = next((e for e in state.elements if e.focused and e.editable and e.source in TREE_SOURCES), None)
+    if focused is not None and focused.sensitive:
         return None
     want = _words(say) - _TYPE_STOP - _words(text)     # words of the typed text say nothing about the field
-    score = {id(e): len(want & _words(e.name)) for e in cands}
+    score = {id(e): len(want & _words(e.name)) for e in fields}
     best = max(score.values())
-    top = [e for e in cands if score[id(e)] == best]
-    if best > 0 and len(top) == 1:
-        return top[0]
-    return cands[0] if len(cands) == 1 else None
+    top = sorted((e for e in fields if score[id(e)] == best), key=lambda e: (e.rect.y // 24, e.rect.x))
+    if best > 0:
+        row = all(abs(e.rect.cy - top[0].rect.cy) <= 12 and len(want & _words(e.name)) == best for e in top)
+        if any(e is focused for e in top):
+            return None                                # already in (a part of) the field it names
+        if len(top) == 1 or (row and all((e.role or "").lower() in ("number", "spinbutton", "spin button") for e in top)):
+            return top[0]
+        return None
+    if focused is not None:
+        return None
+    if len(fields) == 1:
+        return fields[0]
+    return next((e for e in top if not e.value), None) if insist else None
 
 
 def not_typed_note(state: ScreenState, text: str = "") -> str:

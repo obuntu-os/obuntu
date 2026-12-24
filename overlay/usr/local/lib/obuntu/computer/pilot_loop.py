@@ -1262,10 +1262,12 @@ def _run_one(act: PilotAction, state: ScreenState, be: PilotProvider, actuator: 
     if act.kind == "type" and act.x is None and type_focus and not background:
         note = ""
         try:
-            focus_field = CG.type_focus_target(state, act.caption(), act.text)
+            again = getattr(task, "not_typed", None) == act.text and not act.submit   # told once already; never submit a guess
+            focus_field = CG.type_focus_target(state, act.caption(), act.text, insist=again)
             note = "" if focus_field is not None else CG.not_typed_note(state, act.text)
         except Exception:
             focus_field = None
+        task.not_typed = act.text if note else None
         if note:    # typing now would go nowhere, and "typed N chars" would tell the model it worked
             task.step(act.caption(), act.kind, ok=False, detail="not typed: no field has the keyboard")
             return ActionOutcome(act.call_id, ok=False, detail=note), False
