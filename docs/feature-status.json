@@ -2542,6 +2542,13 @@
       "status": "experimental"
     },
     {
+      "id": "speed-benchmarks",
+      "name": "Repeatable speed tests",
+      "description": "Super+Space, Speed tests (obuntu-bench): measures boot time, desktop stack memory (PSS), idle desktop CPU, file listing, synced disk write and single-core CPU reference, with a standalone Python script anyone can run on Obuntu or any other Linux and a public results page at obuntu.dev/benchmarks/.",
+      "area": "System",
+      "status": "experimental"
+    },
+    {
       "id": "real-memory-ai-headroom",
       "name": "Real memory accounting & 3-tier AI model headroom",
       "description": "Accurate RAM and swap accounting (obuntu-mem, obuntu-llm memory) separating kswapd watermarks, ZRAM compression savings, cgroup buckets, and D3cold hybrid-GPU battery safety to compute 3-tier local AI model headroom.",

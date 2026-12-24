@@ -2532,6 +2532,13 @@
           "action": "obuntu-setup profile"
         },
         {
+          "id": "sys_speed_bench",
+          "icon": "󰓅",
+          "label": "Speed tests (repeatable benchmark)",
+          "keywords": "benchmark speed performance memory boot repeatable",
+          "action": "obuntu-bench"
+        },
+        {
           "id": "sys_about",
           "icon": "󰋼",
           "label": "About Obuntu",
