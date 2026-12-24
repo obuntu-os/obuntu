@@ -34,6 +34,8 @@ or a private network you choose. Super+Space, Connect, "Phone companion" (a pane
                      [--serial S] [--dex] [--resolution WxH] [--dpi N] [--host HOST:PORT] [--code N] [--json]
                                      mirror & control Android (scrcpy), launch Android DeX virtual desktop, or mirror
                                      iOS via AirPlay (uxplay); tools are installed on demand only
+  obuntu-phone virtual-screen [status|state|start|stop] [--preset portrait|compact|landscape] [--width W --height H --scale S] [--json]
+                                     create or remove a Hyprland headless display shaped for a phone screen
   obuntu-phone serve                 the service itself (systemctl --user, only while turned on)
 
 Pairing needs the one-time QR AND the login password of this computer's user (typed on the phone, encrypted end to end).
@@ -536,6 +538,56 @@ def main(argv: list[str]) -> int:
         return _usb_prompt(rest, js)
     if cmd == "screen":
         return _screen(rest, js)
+    if cmd == "virtual-screen":
+        from companion import virtual_display as vd
+        sub = rest[0] if rest and not rest[0].startswith("-") else "status"
+        args = rest[1:] if rest and not rest[0].startswith("-") else rest
+        opts: dict[str, str] = {}
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a in ("--preset", "--width", "--height", "--scale", "--refresh") and i + 1 < len(args):
+                opts[a] = args[i + 1]
+                i += 2
+            elif "=" in a and a.split("=", 1)[0] in ("--preset", "--width", "--height", "--scale", "--refresh"):
+                k, v = a.split("=", 1)
+                opts[k] = v
+                i += 1
+            else:
+                print(f"Unknown virtual-screen option: {a}", file=sys.stderr)
+                return 2
+        if sub == "state":
+            print("on" if vd.active_phone_display() else "off")
+            return 0
+        if sub == "status":
+            cur = vd.active_phone_display()
+            if js:
+                print(json.dumps(cur or {"active": False}))
+            elif cur:
+                print(f"Virtual phone screen: active ({cur['name']}, {cur['width']}x{cur['height']} @ {cur['scale']}x)")
+            else:
+                print("Virtual phone screen: off")
+            return 0
+        if sub == "start":
+            try:
+                info = vd.create_phone_display(
+                    preset=opts.get("--preset"),
+                    width=int(opts["--width"]) if "--width" in opts else None,
+                    height=int(opts["--height"]) if "--height" in opts else None,
+                    scale=float(opts["--scale"]) if "--scale" in opts else None,
+                    refresh=int(opts["--refresh"]) if "--refresh" in opts else None,
+                )
+            except (ValueError, RuntimeError) as exc:
+                _say({"ok": False, "error": str(exc)}, js, str(exc))
+                return 1
+            _say({"ok": True, **info}, js, f"Virtual phone screen ready: {info['name']} ({info['width']}x{info['height']} @ {info['scale']}x).")
+            return 0
+        if sub == "stop":
+            removed = vd.remove_phone_display()
+            _say({"ok": True, "removed": removed}, js, "Virtual phone screen removed." if removed else "No virtual phone screen was active.")
+            return 0
+        print("Usage: obuntu-phone virtual-screen [status|state|start|stop]", file=sys.stderr)
+        return 2
     if cmd == "pair-cancel":
         core.cancel_pairing()
         return 0

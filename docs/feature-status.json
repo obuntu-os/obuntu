@@ -2525,6 +2525,13 @@
       "verified": "Verified live on Dell Precision 7680 (PR #126) alongside unit tests covering Terminal=true launch in Ghostty and native Quickshell (Recommended) app install prompts for unhandled types."
     },
     {
+      "id": "phone-virtual-screen",
+      "name": "Virtual screen shaped for the phone",
+      "description": "Create and remove a Hyprland headless display sized and scaled for a phone (portrait, compact or landscape via obuntu-phone virtual-screen or Super+Space), placed beside your physical monitors and cleaned up without stranding windows.",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
       "id": "real-memory-ai-headroom",
       "name": "Real memory accounting & 3-tier AI model headroom",
       "description": "Accurate RAM and swap accounting (obuntu-mem, obuntu-llm memory) separating kswapd watermarks, ZRAM compression savings, cgroup buckets, and D3cold hybrid-GPU battery safety to compute 3-tier local AI model headroom.",
