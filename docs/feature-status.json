@@ -2546,7 +2546,10 @@
       "name": "Repeatable speed tests",
       "description": "Super+Space, Speed tests (obuntu-bench): measures boot time, desktop stack memory (PSS), idle desktop CPU, file listing, synced disk write and single-core CPU reference, with a standalone Python script anyone can run on Obuntu or any other Linux and a public results page at obuntu.dev/benchmarks/.",
       "area": "System",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "obuntu-bench --text --window 1.0 --disk-mb 32 completed cleanly with no changes: 17.27 s boot (4.71 s kernel, 12.56 s userspace to desktop), 262.5 MB desktop PSS across 16 processes, 1.0% idle desktop CPU, 4.73 ms median to list 2000 files, 798.8 MB/s write+fsync, 1118.4 MB/s SHA-256 and 247.3 MB/s zlib."
     },
     {
       "id": "real-memory-ai-headroom",
@@ -2593,7 +2596,10 @@
       "name": "Check my hardware",
       "description": "Super+Space, Check my hardware: shows in a few seconds which parts of this computer work (graphics, Wi-Fi, sound, camera, sleep and more) and asks what only you can tell. Changes nothing. If you like, share the result on the public hardware page; you see everything that is shared first, and names, serial numbers and networks are never in it.",
       "area": "System",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "obuntu-hardware check --json probed 19 parts on this laptop (10 works, 7 untested, 2 absent) with zero hostname, username, serial or UUID strings in the output. The public submission form was not submitted."
     },
     {
       "id": "qualys-on-demand",
@@ -2607,7 +2613,10 @@
       "name": "Virtual screen shaped for the phone",
       "description": "Create and remove a Hyprland headless display sized and scaled for a phone (portrait, compact or landscape via obuntu-phone virtual-screen or Super+Space), placed beside your physical monitors and cleaned up without stranding windows.",
       "area": "Networking",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "obuntu-phone virtual-screen start --preset portrait created a live Hyprland headless output (HEADLESS-OBUNTU-PHONE-1 at 1080x2400 @ 2.0x), status reported it active, and stop removed it cleanly leaving only the built-in display. Streaming to a paired phone was not tested."
     }
   ]
 }
