@@ -23,7 +23,6 @@ const ZWLR_VP_MOTION_ABSOLUTE: u16 = 1;
 const ZWLR_VP_BUTTON: u16 = 2;
 const ZWLR_VP_FRAME: u16 = 4;
 const ZWLR_VP_AXIS_SOURCE: u16 = 5;
-const ZWLR_VP_AXIS_STOP: u16 = 6;
 const ZWLR_VP_AXIS_DISCRETE: u16 = 7;
 const ZWLR_VP_DESTROY: u16 = 8;
 
@@ -275,6 +274,8 @@ impl WaylandVirtualPointer {
         self.send(&out)
     }
 
+    /// A mouse-wheel scroll. No axis_stop: that ends a finger scroll, a wheel never sends it, and in the same frame
+    /// it cancels the scroll in Chromium browsers.
     pub fn scroll(&mut self, dy_steps: i32, dx_steps: i32) -> Result<(), String> {
         let vp = self.vp_id.ok_or_else(|| "virtual pointer missing".to_string())?;
         let t = self.now_ms();
@@ -286,10 +287,6 @@ impl WaylandVirtualPointer {
             p.extend_from_slice(&wl_fixed((dy_steps as f64) * 15.0).to_ne_bytes());
             p.extend_from_slice(&dy_steps.to_ne_bytes());
             out.extend_from_slice(&wl_msg(vp, ZWLR_VP_AXIS_DISCRETE, &p));
-            let mut st = Vec::with_capacity(8);
-            st.extend_from_slice(&t.to_ne_bytes());
-            st.extend_from_slice(&0u32.to_ne_bytes());
-            out.extend_from_slice(&wl_msg(vp, ZWLR_VP_AXIS_STOP, &st));
         }
         if dx_steps != 0 {
             let mut p = Vec::with_capacity(16);
@@ -298,10 +295,6 @@ impl WaylandVirtualPointer {
             p.extend_from_slice(&wl_fixed((dx_steps as f64) * 15.0).to_ne_bytes());
             p.extend_from_slice(&dx_steps.to_ne_bytes());
             out.extend_from_slice(&wl_msg(vp, ZWLR_VP_AXIS_DISCRETE, &p));
-            let mut st = Vec::with_capacity(8);
-            st.extend_from_slice(&t.to_ne_bytes());
-            st.extend_from_slice(&1u32.to_ne_bytes());
-            out.extend_from_slice(&wl_msg(vp, ZWLR_VP_AXIS_STOP, &st));
         }
         out.extend_from_slice(&wl_msg(vp, ZWLR_VP_FRAME, &[]));
         self.send(&out)?;
