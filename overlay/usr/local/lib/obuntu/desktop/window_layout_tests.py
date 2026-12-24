@@ -378,6 +378,31 @@ class SnapAndLiveSwitchTests(unittest.TestCase):
         self.assertEqual(dispatches.count(("togglegroup",)), 1)
 
 
+class FloatNewWindowTests(unittest.TestCase):
+    MON = [{"id": 0, "x": 0, "y": 0, "width": 1920, "height": 1200, "scale": 1.25, "reserved": [0, 24, 0, 48], "focused": True}]
+
+    def run_for(self, **new):
+        ws = {"id": 8}
+        clients = [{"address": "0xa", "workspace": ws, "floating": True, "monitor": 0},
+                   {"address": "0xb", "workspace": ws, "floating": False, "monitor": 0, **new}]
+        calls = []
+        placed = wl.float_new_window("0xb", hj=lambda what: {"clients": clients, "monitors": self.MON}[what],
+                                     disp=lambda *a: calls.append(a))
+        return placed, calls
+
+    def test_new_window_fits_between_top_bar_and_dock(self):
+        placed, calls = self.run_for()
+        self.assertTrue(placed)
+        self.assertEqual([c[0] for c in calls], ["setfloating", "resizewindowpixel", "movewindowpixel"])
+        w, h = map(int, calls[1][1].split(",")[0].split()[1:])
+        x, y = map(int, calls[2][1].split(",")[0].split()[1:])
+        self.assertTrue(x >= 0 and y >= 24 and x + w <= 1536 and y + h <= 912, (x, y, w, h))
+
+    def test_dialogs_and_closed_windows_are_left_alone(self):
+        self.assertEqual(self.run_for(floating=True), (False, []))
+        self.assertEqual(self.run_for(address="0xgone"), (False, []))
+
+
 class BindingsAndWindowRulesAuditTests(unittest.TestCase):
     def test_zero_duplicate_or_conflicting_hyprland_keybindings(self):
         text = (SHARE / "hypr/bindings.conf").read_text()

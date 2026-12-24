@@ -632,6 +632,7 @@ def run_native_task(
     session = be.start(f"{goal}\n\n{_ctx}" if _ctx else goal)
     pending_verify: dict[str, Any] | None = None
     ground_mode = CG.mode(policy)
+    type_focus = CG.type_focus_mode(policy)
     click_check: dict[str, Any] | None = None   # last turn's pointer click, judged once the new screen is captured
     first_view: dict[str, Any] | None = None   # the task's first screen, for the optional learned verifier layer
     from . import verifier
@@ -961,7 +962,7 @@ def run_native_task(
                     emit({"step": step, "backend": res.label, "action": act.to_agent_action()})
                     outcome, stop_all = _run_one(act, state, be, actuator, hud, monitor, task, step, steps_limit,
                                                  confirm_enabled, dry_run, background, redact, res.label,
-                                                 ground_mode=ground_mode, clicks=turn_clicks)
+                                                 ground_mode=ground_mode, type_focus=type_focus, clicks=turn_clicks)
                     if outcome.detail.startswith("HANDOFF:"):
                         why = outcome.detail[len("HANDOFF:"):].strip()
                         hand_off("sign_in", why, step)
@@ -1009,7 +1010,10 @@ def run_native_task(
                             lc["retried"] = False
                             pending_verify["click"] = lc
                 aw_key = str((state.active_window or {}).get("address") or (state.active_window or {}).get("title") or "")
-                sig = tuple([aw_key] + [f"{a.kind}|{a.target}|{a.text}|{a.x}|{a.y}" for a in res.actions])
+                sig = tuple([aw_key] + [
+                    f"{a.kind}|{a.target}|{a.text}|{a.x // 16 if a.x is not None else None}|{a.y // 16 if a.y is not None else None}"
+                    for a in res.actions
+                ])
                 repeat_count = repeat_count + 1 if sig == last_sig else 1
                 last_sig = sig
                 if repeat_count >= REPEAT_HANDOFF and res.actions and not stop_all and not monitor.is_paused():
@@ -1088,6 +1092,7 @@ def _geo_rect(geo: Any) -> Rect:
 
 
 RETRY_KINDS = ("click", "double_click", "right_click")
+_FILE_MANAGERS = ("thunar", "nautilus", "nemo", "dolphin", "pcmanfm")
 
 
 def _check_click(cc: dict[str, Any], state: ScreenState, shot_path: str, geo: Any, cur_dhash: str, task: TaskRecorder,
@@ -1127,6 +1132,12 @@ def _check_click(cc: dict[str, Any], state: ScreenState, shot_path: str, geo: An
                 ract = PilotAction(kind=act.kind, x=rx, y=ry, call_id="",
                                    say=(f"Retrying on {alt.name[:40]}" if how == "named" and alt.name else act.say))
     if ract is None or alt is None:
+        if not vnote and effect == "no_effect":
+            cls = str((state.active_window or {}).get("class") or "").lower()
+            hint = (" (in a file manager, double-click a folder or file to open it)"
+                    if act.kind == "click" and g.el is None and g.hit is None
+                    and any(fm in cls for fm in _FILE_MANAGERS) else "")
+            vnote = f"Check: the last click ('{act.caption()}') changed nothing on the screen. Try something different{hint}."
         if vnote:
             session.history.append(vnote)
         return None
@@ -1266,7 +1277,7 @@ def _find_el(state: ScreenState, el_id: str) -> UIElement | None:
 
 def _run_one(act: PilotAction, state: ScreenState, be: PilotProvider, actuator: Any, hud: Any, monitor: Any,
              task: TaskRecorder, step: int, steps_limit: int, confirm_enabled: bool, dry_run: bool,
-             background: bool, redact: bool, label: str, ground_mode: str = "off",
+             background: bool, redact: bool, label: str, ground_mode: str = "off", type_focus: bool = False,
              clicks: list[dict[str, Any]] | None = None) -> tuple[ActionOutcome, bool]:
     """Safety gate + execution for one action. Returns (outcome, stop_everything).
 
@@ -1287,11 +1298,18 @@ def _run_one(act: PilotAction, state: ScreenState, be: PilotProvider, actuator: 
     if g is not None and g.el is not None:
         target_el = g.el
     focus_field = None
-    if act.kind == "type" and act.x is None and ground_mode != "off" and not background:
+    if act.kind == "type" and act.x is None and type_focus and not background:
+        note = ""
         try:
-            focus_field = CG.type_focus_target(state, act.caption())
+            again = getattr(task, "not_typed", None) == act.text and not act.submit   # told once already; never submit a guess
+            focus_field = CG.type_focus_target(state, act.caption(), act.text, insist=again)
+            note = "" if focus_field is not None else CG.not_typed_note(state, act.text)
         except Exception:
             focus_field = None
+        task.not_typed = act.text if note else None
+        if note:    # typing now would go nowhere, and "typed N chars" would tell the model it worked
+            task.step(act.caption(), act.kind, ok=False, detail="not typed: no field has the keyboard")
+            return ActionOutcome(act.call_id, ok=False, detail=note), False
         if focus_field is not None:
             target_el = focus_field     # the safety check sees the field the text goes into
     dest_el = element_at(state, act.x2, act.y2) if act.kind == "drag" else None
