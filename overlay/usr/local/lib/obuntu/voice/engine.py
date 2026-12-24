@@ -18,17 +18,20 @@ Audio never leaves the machine: Whisper always runs locally.
 """
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import pathlib
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import threading
 import time
 import urllib.request
+import weakref
 from typing import Callable
 
 from voice import router as vr
@@ -188,15 +191,154 @@ def always_on_pause_reason() -> str:
 
 
 # ---------------------------------------------------------------- LLM backends
-class LLM:
-    """One local text model (cleanup or assistant). Thread-safe enough for one daemon."""
+DEFAULT_LLM_IDLE_SECONDS = 180
 
-    def __init__(self, role: str):
+
+def llm_idle_seconds() -> float:
+    """Idle seconds before unloading a local voice GGUF server from GPU memory (0 = disabled)."""
+    raw = os.environ.get("OBUNTU_VOICE_LLM_IDLE_SECONDS", "").strip()
+    if raw:
+        try:
+            v = float(raw)
+            if v >= 0:
+                return v
+        except ValueError:
+            pass
+    v = setting("llm_idle_seconds")
+    if v is not None and not isinstance(v, bool):
+        try:
+            f = float(v)
+            if f >= 0:
+                return f
+        except (TypeError, ValueError):
+            pass
+    return float(DEFAULT_LLM_IDLE_SECONDS)
+
+
+def _llm_pid_file(role: str) -> pathlib.Path:
+    return RUNTIME / f"voice-llm-{role}.pid"
+
+
+def _pid_matches_llama_port(pid: int, port: int) -> bool:
+    """Verify /proc/<pid>/cmdline is a llama-server bound to `--port <port>` before signalling."""
+    if pid <= 1:
+        return False
+    try:
+        raw = pathlib.Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return False
+    args = [a.decode("utf-8", "replace") for a in raw.split(b"\x00") if a]
+    if not args:
+        return False
+    # Matches both direct `llama-server` binaries and interpreter-wrapped `llama-server` test scripts.
+    if not any("llama-server" in os.path.basename(a) for a in args[:3]):
+        return False
+    try:
+        idx = args.index("--port")
+        return idx + 1 < len(args) and args[idx + 1] == str(port)
+    except ValueError:
+        return False
+
+
+def _terminate_pid(pid: int, timeout: float = 3.0) -> bool:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return False
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            return True
+        time.sleep(0.05)
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+    return True
+
+
+def _write_pid_file(role: str, pid: int, port: int, spec: str) -> None:
+    try:
+        RUNTIME.mkdir(parents=True, exist_ok=True)
+        p = _llm_pid_file(role)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"pid": pid, "port": port, "spec": spec, "ts": time.time()}))
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def _stop_tracked_pid(role: str, port: int) -> bool:
+    """Stop a previously spawned voice llama-server recorded in the role's PID file."""
+    p = _llm_pid_file(role)
+    stopped = False
+    try:
+        data = json.loads(p.read_text())
+        pid = int(data.get("pid", 0))
+        if _pid_matches_llama_port(pid, port):
+            stopped = _terminate_pid(pid)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    try:
+        p.unlink()
+    except OSError:
+        pass
+    return stopped
+
+
+def unload_all_tracked() -> int:
+    """Stop any tracked local voice llama-server processes (cleanup, assistant)."""
+    count = 0
+    for role in ("cleanup", "assistant"):
+        port = 18400 + ROLES.index(role) * 7 + (os.getuid() % 7)
+        if _stop_tracked_pid(role, port):
+            count += 1
+    return count
+
+
+def _find_voice_llama_server() -> str | None:
+    override = os.environ.get("OBUNTU_LLAMA_SERVER", "").strip()
+    cands = [
+        override or None,
+        shutil.which("llama-server"),
+        str(pathlib.Path.home() / ".local/bin/llama-server"),
+        str(pathlib.Path.home() / ".local/share/obuntu/llm-engines/bin/llama-server"),
+        str(pathlib.Path.home() / ".local/share/obuntu/llm-engines/llama-cuda/llama-server"),
+    ]
+    return next((c for c in cands if c and os.path.isfile(c) and os.access(c, os.X_OK)), None)
+
+
+def _close_weak_llm(ref: "weakref.ReferenceType[LLM]") -> None:
+    obj = ref()
+    if obj is not None:
+        obj.close()
+
+
+class LLM:
+    """One local text model (cleanup or assistant). Unloads its GGUF server when idle to free VRAM."""
+
+    def __init__(self, role: str, *, idle_seconds: float | None = None):
         self.role = role
         self.spec = model_for(role)
         self.proc: subprocess.Popen | None = None
         self.port = 18400 + ROLES.index(role) * 7 + (os.getuid() % 7)
         self.lock = threading.Lock()
+        self._idle_override = idle_seconds
+        self._in_flight = 0
+        self._last_used = 0.0
+        self._timer: threading.Timer | None = None
+        atexit.register(_close_weak_llm, weakref.ref(self))
+
+    @property
+    def idle_seconds(self) -> float:
+        return float(self._idle_override) if self._idle_override is not None else llm_idle_seconds()
 
     @property
     def available(self) -> bool:
@@ -205,28 +347,94 @@ class LLM:
     def label(self) -> str:
         return os.path.basename(self.spec or "") or "none"
 
+    def is_running(self) -> bool:
+        """True when a local server for this role is currently awake."""
+        if not self.spec:
+            return False
+        if self.spec.startswith(("http://", "https://")):
+            return True
+        if self.spec.endswith(".gguf"):
+            if self.proc is not None and self.proc.poll() is None:
+                return True
+            return _http_ok(f"http://127.0.0.1:{self.port}/health")
+        return False
+
+    def _cancel_timer_locked(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
+    def _arm_idle_timer_locked(self, delay: float | None = None) -> None:
+        self._cancel_timer_locked()
+        idle_s = self.idle_seconds
+        if idle_s <= 0 or self._in_flight > 0:
+            return
+        has_server = (self.proc is not None and self.proc.poll() is None) or _llm_pid_file(self.role).exists()
+        if not has_server:
+            return
+        wait_s = idle_s if delay is None else max(0.05, delay)
+        t = threading.Timer(wait_s, self.evict_if_idle)
+        t.daemon = True
+        self._timer = t
+        t.start()
+
+    def _close_locked(self) -> bool:
+        self._cancel_timer_locked()
+        stopped = False
+        if self.proc is not None:
+            if self.proc.poll() is None:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait()
+                stopped = True
+            self.proc = None
+        if _stop_tracked_pid(self.role, self.port):
+            stopped = True
+        return stopped
+
+    def evict_if_idle(self) -> bool:
+        """Stop the local GGUF server when it has been idle for `idle_seconds` with no active request."""
+        with self.lock:
+            idle_s = self.idle_seconds
+            if idle_s <= 0 or self._in_flight > 0:
+                return False
+            alive = (self.proc is not None and self.proc.poll() is None) or _llm_pid_file(self.role).exists()
+            if not alive:
+                return False
+            elapsed = time.monotonic() - self._last_used
+            if elapsed < idle_s:
+                self._arm_idle_timer_locked(delay=idle_s - elapsed)
+                return False
+            return self._close_locked()
+
     def _gguf_server(self, timeout: float) -> str:
         url = f"http://127.0.0.1:{self.port}"
         with self.lock:
+            self._last_used = time.monotonic()
             if self.proc is None or self.proc.poll() is not None:
                 if not _http_ok(url + "/health"):
-                    exe = next((c for c in (shutil.which("llama-server"),
-                                            str(pathlib.Path.home() / ".local/bin/llama-server"),
-                                            str(pathlib.Path.home() / ".local/share/obuntu/llm-engines/bin/llama-server"))
-                                if c and os.access(c, os.X_OK)), None)
+                    exe = _find_voice_llama_server()
                     if not exe:
                         raise RuntimeError("llama-server isn't installed")
                     self.proc = subprocess.Popen(
                         [exe, "-m", self.spec, "--host", "127.0.0.1", "--port", str(self.port), "--log-disable",
                          *llama_args(self.role)],
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                    _write_pid_file(self.role, self.proc.pid, self.port, self.spec or "")
             deadline = time.monotonic() + max(timeout, 20)
             while time.monotonic() < deadline:
                 if _http_ok(url + "/health"):
+                    self._last_used = time.monotonic()
+                    self._arm_idle_timer_locked()
                     return url + "/v1"
                 if self.proc and self.proc.poll() is not None:
+                    self._close_locked()
                     raise RuntimeError("llama-server exited")
                 time.sleep(0.2)
+            self._close_locked()
         raise RuntimeError("llama-server didn't start in time")
 
     def warm(self) -> None:
@@ -250,8 +458,18 @@ class LLM:
                 raise RuntimeError("voice may not use a cloud AI server (set by your organisation)")
             return _openai_chat(base.rstrip("/"), model or "local", system, user, timeout, max_tokens, on_delta)
         if spec.endswith(".gguf"):
-            base = self._gguf_server(timeout)
-            return _openai_chat(base, "local", system, user, timeout, max_tokens, on_delta)
+            with self.lock:
+                self._in_flight += 1
+                self._cancel_timer_locked()
+                self._last_used = time.monotonic()
+            try:
+                base = self._gguf_server(timeout)
+                return _openai_chat(base, "local", system, user, timeout, max_tokens, on_delta)
+            finally:
+                with self.lock:
+                    self._in_flight = max(0, self._in_flight - 1)
+                    self._last_used = time.monotonic()
+                    self._arm_idle_timer_locked()
         tag = spec[len("ollama:"):] if spec.startswith("ollama:") else spec
         from ai import providers as ap
         text, _ = ap.chat_complete([{"role": "user", "content": user}], system_prompt=system, provider="ollama",
@@ -259,9 +477,9 @@ class LLM:
                                    max_tokens=max_tokens, task="voice")
         return text
 
-    def close(self):
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
+    def close(self) -> bool:
+        with self.lock:
+            return self._close_locked()
 
 
 def _http_ok(url: str) -> bool:
@@ -373,8 +591,20 @@ def _custom_words() -> list[str]:
 
 
 class Cleaner:
-    def __init__(self):
+    def __init__(self, assistant: "LLM | None" = None):
         self.llm = LLM("cleanup")
+        self.assistant = assistant
+
+    def _pick_llm(self) -> tuple["LLM", bool]:
+        """Return (llm, is_tuned). Optionally reuses an already-awake assistant server to avoid two models in VRAM."""
+        if (setting("cleanup_share_assistant")
+                and self.assistant is not None
+                and self.assistant.available
+                and self.assistant.is_running()
+                and not self.llm.is_running()):
+            return self.assistant, False
+        tuned = bool(re.search(r"openwhispr-(?:text-edit|cleanup)-", self.llm.spec or ""))
+        return self.llm, tuned
 
     def clean(self, text: str, budget: float | None = None, preset: str | None = None) -> tuple[str, str]:
         """Return (cleaned, how) where how is 'model', 'rules', 'raw' or 'rules (model too slow)'."""
@@ -383,13 +613,13 @@ class Cleaner:
             return text.strip(), "raw" if preset == "raw" else "off"
         base = rule_cleanup(text)
         style = vs.PRESETS.get(preset, ("", ""))[1]
-        if style is None or not self.llm.available or len(base.split()) < 3:
+        active_llm, tuned = self._pick_llm()
+        if style is None or not active_llm.available or len(base.split()) < 3:
             return base, "rules"
         budget = float(budget if budget is not None else setting("cleanup_timeout"))
-        if (self.llm.spec or "").endswith(".gguf") and not _http_ok(f"http://127.0.0.1:{self.llm.port}/health"):
+        if (active_llm.spec or "").endswith(".gguf") and not _http_ok(f"http://127.0.0.1:{active_llm.port}/health"):
             budget += 8.0        # first use: the model server is still starting (it stays up afterwards)
         # OpenWhispr's tuned cleanup models were trained on exactly this request shape
-        tuned = re.search(r"openwhispr-(?:text-edit|cleanup)-", self.llm.spec or "")
         system, user = ((TUNED_CLEANUP_PROMPT, f"<transcript>\n{text}\n</transcript>") if tuned
                         else (CLEANUP_PROMPT, f"<transcript>{text}</transcript>"))
         vocab = _custom_words()
@@ -397,8 +627,8 @@ class Cleaner:
             system += "\n\nCUSTOM DICTIONARY: " + ", ".join(vocab)
         if style:
             system += "\n\n" + style
-        out = with_budget(lambda: self.llm.chat(system, user,
-                                                timeout=budget, max_tokens=max(64, len(text) // 2 + 64)), budget)
+        out = with_budget(lambda: active_llm.chat(system, user,
+                                                  timeout=budget, max_tokens=max(64, len(text) // 2 + 64)), budget)
         if out is None:
             return base, "rules (model too slow)"
         out = re.sub(r"(?s)<think>.*?</think>|</?transcript>", "", out).strip().strip('"')
