@@ -224,10 +224,33 @@ class Dictation:
 
     # ---- Obuntu Voice: route, clean up, type / act ----
     def _llms(self):
-        if self.cleaner is None:
-            self.cleaner = ve.Cleaner()
         if self.assistant is None:
             self.assistant = ve.LLM("assistant")
+        if self.cleaner is None:
+            self.cleaner = ve.Cleaner(assistant=self.assistant)
+
+    def should_warm_cleanup(self, editable: bool = True) -> bool:
+        """Only warm the cleanup LLM when dictation cleanup will actually run (avoid waking VRAM for commands)."""
+        if not editable or not ve.setting("cleanup_enabled"):
+            return False
+        if str(ve.setting("cleanup_preset") or "default") in ("raw", "light"):
+            return False
+        if not (self.cleaner and self.cleaner.llm.available):
+            return False
+        if (ve.setting("cleanup_share_assistant")
+                and self.assistant is not None
+                and self.assistant.available
+                and self.assistant.is_running()):
+            return False
+        return True
+
+    def unload_llms(self) -> str:
+        """Immediately stop local voice cleanup/assistant llama-server processes to free VRAM."""
+        stopped = 0
+        for llm in (self.cleaner.llm if self.cleaner else None, self.assistant):
+            if llm is not None and llm.close():
+                stopped += 1
+        return f"unloaded ({stopped})" if stopped else "already idle"
 
     def decide_approval(self, token: str, decision: str) -> str:
         ap = self.approval
@@ -270,7 +293,6 @@ class Dictation:
         if flipped and self.last and time.monotonic() - self.last.get("t", 0) <= 30 and not self.last.get("pending"):
             return self._flip_by_voice(flipped)
         ctx = self._ctx(focus)
-        self.cleaner.llm.warm()
         self.hud.set(force=True, state="thinking", mode="voice", text=text[-120:], message="Thinking…",
                      route="", answer="", can_flip=False, level=0.0, decision="", label="", can_undo=False, can_stop=False)
         if ve.setting("assistant_enabled") is False:
@@ -279,6 +301,8 @@ class Dictation:
         else:
             r = ok.decide(text, ctx)
         print(f"obuntu-voice: {source}: {r['kind']} ({r['reason']}) {text!r}", file=sys.stderr, flush=True)
+        if r["kind"] == "text" and self.should_warm_cleanup(editable=True):
+            self.cleaner.llm.warm()
         if r["kind"] in ("ignore", "stop"):
             if r["kind"] == "stop":
                 try:
@@ -571,10 +595,6 @@ class Session:
         return not self.done.is_set()
 
     def begin(self):
-        if self.mode == "voice":
-            self.d._llms()
-            self.d.cleaner.llm.warm()            # ready by the time you stop talking
-            threading.Thread(target=ok.warm, daemon=True).start()   # so is the decision model
         self.focus = ve.focus_context() if self.mode == "voice" else dl.detect_focused_input()
         if self.focus.get("password") and self.mode != "voice":
             self.hud.set(force=True, state="error", message="Won't dictate into a password field", text="")
@@ -582,6 +602,11 @@ class Session:
             threading.Timer(2.5, lambda: self.hud.set(force=True, state="idle")).start()
             return
         self.editable = bool(self.focus.get("editable")) and not self.focus.get("password")
+        if self.mode == "voice":
+            self.d._llms()
+            if self.d.should_warm_cleanup(self.editable):
+                self.d.cleaner.llm.warm()            # ready by the time you stop talking (only when typing into a field)
+            threading.Thread(target=ok.warm, daemon=True).start()   # so is the decision model
         self.vocab = vs.vocab_prompt(self.focus.get("context_tail", ""))
         self.tracker = None              # set up on the first phrase, never in the way of recording
         self.tracker_checked = False
@@ -950,6 +975,9 @@ def serve():
         try:
             conn, _ = srv.accept()
         except socket.timeout:
+            for llm in (d.cleaner.llm if d.cleaner else None, d.assistant):
+                if llm is not None:
+                    llm.evict_if_idle()
             idle = not (d.session and d.session.alive())
             if idle and time.monotonic() - d.last_used > IDLE_EXIT:
                 break
@@ -986,7 +1014,7 @@ def serve():
                 continue
             reply = {"start": d.start, "stop": d.stop, "toggle": d.toggle, "status": d.status,
                      "cancel": lambda: d.stop(cancel=True), "vtoggle": d.vtoggle, "flip": d.flip,
-                     "undo": d.undo, "stop-action": d.stop_action,
+                     "undo": d.undo, "stop-action": d.stop_action, "unload": d.unload_llms,
                      "vstart": lambda: d.start(mode="voice", autostop=(arg == "wake"))}.get(cmd)
             if cmd in ("approve", "deny"):          # the owner's approval card (voice profiles)
                 try:

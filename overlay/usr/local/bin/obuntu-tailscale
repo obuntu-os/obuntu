@@ -113,6 +113,10 @@ case "$cmd" in
     command -v tailscale >/dev/null 2>&1 || { echo "[]"; exit 0; }
     tailscale switch --list --json 2>/dev/null || echo "[]"
     ;;
+  multi)                         # simultaneous isolated Tailscale accounts (separate daemon + proxy each)
+    lib="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/obuntu" && pwd)"
+    exec python3 "${lib}/system/tailscale_multi.py" "$@"
+    ;;
   switch-account)                # ID: use another signed-in account (one at a time)
     ts_id "${1:-}"
     # Tailscale remembers per account who may control it: an account added elsewhere may need the password once

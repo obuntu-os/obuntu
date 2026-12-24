@@ -142,6 +142,7 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-voice-profiles",
         "etc/systemd/user/obuntu-voice-listen.service",
         "etc/systemd/user/obuntu-dictate.service",
+        "etc/systemd/user/obuntu-pilot-actor.service",
         "etc/systemd/user/obuntu-doctor.service",
     }
     ai_prefixes = (
