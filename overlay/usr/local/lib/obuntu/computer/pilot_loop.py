@@ -1118,6 +1118,7 @@ def _check_click(cc: dict[str, Any], state: ScreenState, shot_path: str, geo: An
     vnote = cc.get("vnote") or ""
     ract: PilotAction | None = None
     alt: UIElement | None = None
+    how = ""
     if (ground_mode == "retry" and effect == "no_effect" and not cc.get("retried") and not cc.get("gated")
             and not stopped and act.kind in RETRY_KINDS):
         pick = CG.retry_target(g, act.say, str(cc.get("detail") or ""))
@@ -1131,7 +1132,16 @@ def _check_click(cc: dict[str, Any], state: ScreenState, shot_path: str, geo: An
             if not gated and still_there:   # a send / buy / delete is the model's call, with the person's OK
                 ract = PilotAction(kind=act.kind, x=rx, y=ry, call_id="",
                                    say=(f"Retrying on {alt.name[:40]}" if how == "named" and alt.name else act.say))
-    if ract is None or alt is None:
+        elif (act.kind == "click" and g.el is None and g.hit is None
+              and any(fm in str((state.active_window or {}).get("class") or "").lower() for fm in _FILE_MANAGERS)):
+            probe = PilotAction(kind="double_click", x=g.x, y=g.y, say=act.say)
+            pa = probe.to_agent_action()
+            gated, _why = classify_action_safety(pa["action"], pa, active_window=state.active_window,
+                                                 target_element=None, dest_element=None)
+            if not gated:
+                how = "double_click"
+                ract = PilotAction(kind="double_click", x=g.x, y=g.y, call_id="", say=act.say)
+    if ract is None:
         if not vnote and effect == "no_effect":
             cls = str((state.active_window or {}).get("class") or "").lower()
             hint = (" (in a file manager, double-click a folder or file to open it)"
@@ -1152,10 +1162,11 @@ def _check_click(cc: dict[str, Any], state: ScreenState, shot_path: str, geo: An
     rc["retry_of"] = cc["n"]
     rc["before_region"] = CG.region_signature(shot_path, rc["g"].x, rc["g"].y, _geo_rect(geo)) if shot_path else None
     rc["before_dhash"] = cur_dhash
-    what = f"“{alt.name[:40]}”" if alt.name else "it"
+    what = f"“{alt.name[:40]}”" if alt is not None and alt.name else "it"
+    how_txt = ("with a double-click" if how == "double_click"
+               else "with the mouse" if how == "pointer" else "on the matching control nearby")
     note = (f"Pilot: the click for '{act.caption()}' changed nothing, so Pilot clicked {what} again "
-            f"{'with the mouse' if how == 'pointer' else 'on the matching control nearby'}"
-            f" ({'ok' if outcome.ok else outcome.detail[:80]}). Check the screen before going on.")
+            f"{how_txt} ({'ok' if outcome.ok else outcome.detail[:80]}). Check the screen before going on.")
     session.history.append(note)
     history_out.append(f"Step {step}: {note}")
     return rc

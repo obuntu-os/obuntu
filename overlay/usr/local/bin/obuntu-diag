@@ -27,6 +27,8 @@ RUN_JSON = pathlib.Path("/run/obuntu/diagnostics.json")
 INSTALL_WARNINGS = pathlib.Path("/var/log/obuntu/install-warnings")
 QUALYS_CONF = pathlib.Path("/etc/qualys/cloud-agent/qualys-cloud-agent.conf")
 QUALYS_HOSTID = pathlib.Path("/etc/qualys/hostid")
+QUALYS_MODE_CONF = pathlib.Path("/etc/obuntu/qualys.conf")
+QUALYS_LAST_CHECKIN = pathlib.Path("/var/lib/obuntu/qualys-last-checkin")
 # "Inst pkg [old] (new Origin:ver/suite[, Origin:ver/suite...] [arch])"
 APT_INST_RE = re.compile(r"^Inst\s+(\S+)(?:\s+\[[^\]]*\])?\s+\((\S+)\s+([^\[)]*)")
 AI_POLICY = pathlib.Path("/etc/obuntu/ai-policy.toml")
@@ -98,6 +100,29 @@ def check_qualys():
         return {"installed": False, "service": "n/a", "activation": "n/a", "verdict": "NOT INSTALLED"}
     _, svc, _ = run_cmd(["systemctl", "is-active", "qualys-cloud-agent"])
     svc = svc or "unknown"
+    mode = "always"
+    try:
+        for ln in QUALYS_MODE_CONF.read_text(errors="ignore").splitlines():
+            if ln.strip().startswith("MODE="):
+                v = ln.split("=", 1)[1].strip()
+                if v in ("always", "on-demand"):
+                    mode = v
+    except OSError:
+        pass
+    last_checkin = None
+    checkin_fresh = False
+    if mode == "on-demand":
+        try:
+            raw = QUALYS_LAST_CHECKIN.read_text(errors="ignore").strip()
+            if raw:
+                dt = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=datetime.timezone.utc)
+                age_h = (datetime.datetime.now(datetime.timezone.utc) - dt).total_seconds() / 3600.0
+                last_checkin = dt.isoformat()
+                checkin_fresh = age_h <= 72.0
+        except (OSError, ValueError):
+            pass
     try:
         conf = QUALYS_CONF.read_text(errors="ignore")
         vals = dict(ln.split("=", 1) for ln in conf.splitlines() if "=" in ln)
@@ -113,13 +138,18 @@ def check_qualys():
         verdict = "INSTALLED, NOT ACTIVATED"
     elif activation == "configured-not-registered":
         verdict = "INSTALLED, NOT REGISTERED"
+    elif mode == "on-demand" and svc != "active":
+        if checkin_fresh:
+            verdict = "ON-DEMAND (RECENT CHECK-IN)"
+        else:
+            verdict = "ON-DEMAND, CHECK-IN OVERDUE"
     elif svc != "active":
         verdict = f"INSTALLED, SERVICE {svc.upper()}"
     elif activation == "unknown":
         verdict = "RUNNING, ACTIVATION UNKNOWN (needs root)"
     else:
         verdict = "ACTIVE"
-    return {"installed": True, "service": svc, "activation": activation, "verdict": verdict}
+    return {"installed": True, "mode": mode, "service": svc, "activation": activation, "last_checkin": last_checkin, "verdict": verdict}
 
 
 def check_os_rollback():
@@ -262,7 +292,7 @@ def collect():
         {"id": "CE-06", "area": "Boot",      "name": "UEFI Secure Boot Enabled",                           "pass": sb_enabled,      "detail": out_sb or "Non-UEFI / Container"},
         {"id": "CE-07", "area": "Storage",   "name": "LUKS2 Full-Disk Encryption Active",                  "pass": luks_active,     "detail": "LUKS2 active" if luks_active else "Not detected (VM/container/unencrypted)"},
         {"id": "CE-08", "area": "Privilege", "name": "Passwordless Sudo Disabled",                         "pass": no_nopasswd is not False, "detail": sudo_detail},
-        {"id": "QL-01", "area": "Qualys",    "name": "Qualys Cloud Agent Installed, Running & Activated",  "pass": qualys["verdict"] == "ACTIVE", "detail": f"{qualys['verdict']} (service={qualys['service']}, activation={qualys['activation']}); OS prerequisites ok={qualys_ready}"},
+        {"id": "QL-01", "area": "Qualys",    "name": "Qualys Cloud Agent Installed, Running & Activated",  "pass": qualys["verdict"] in ("ACTIVE", "ON-DEMAND (RECENT CHECK-IN)"), "detail": f"{qualys['verdict']} (mode={qualys.get('mode', 'always')}, service={qualys['service']}, activation={qualys['activation']}); OS prerequisites ok={qualys_ready}"},
         {"id": "PR-01", "area": "Privacy",   "name": "Zero-Telemetry Baseline (Canonical/Browsers/CLI)",   "pass": priv_all_blocked,"detail": priv_detail},
         {"id": "DE-01", "area": "Desktop",   "name": "Obuntu Hyprland + Quickshell Stack Installed",       "pass": hypr_installed and qs_installed, "detail": f"Hyprland={hypr_installed}, Quickshell={qs_installed}"},
         {"id": "SY-01", "area": "Systemd",   "name": "Zero Failed Systemd Services",                       "pass": len(failed_units) == 0, "detail": "0 failed" if not failed_units else ", ".join(failed_units)},
