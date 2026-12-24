@@ -41,9 +41,10 @@
    "driver": "e1000e"
   },
   "speakers": {
-   "status": "untested",
+   "status": "works",
    "chip": "Intel Raptor Lake High Definition Audio Controller",
-   "driver": "snd_hda_intel"
+   "driver": "snd_hda_intel",
+   "by": "person"
   },
   "microphone": {
    "status": "works",
@@ -51,12 +52,13 @@
    "by": "person"
   },
   "camera": {
-   "status": "untested",
-   "note": "Switched off in Obuntu's privacy settings",
-   "chip": "Integrated Webcam FHD"
+   "status": "works",
+   "chip": "Integrated Webcam FHD",
+   "by": "person"
   },
   "touchpad": {
-   "status": "untested"
+   "status": "works",
+   "by": "person"
   },
   "touchscreen": {
    "status": "absent"
