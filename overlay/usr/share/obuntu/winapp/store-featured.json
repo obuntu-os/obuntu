@@ -1,0 +1,134 @@
+{
+  "schema": 1,
+  "_comment": "Featured Windows apps for Obuntu's optional winget-backed Windows Store. Every entry points to an official Microsoft winget-pkgs PackageIdentifier; installer URLs and SHA-256 hashes are always fetched directly from github.com/microsoft/winget-pkgs and verified before anything runs. Organisations can add or override entries in /etc/obuntu/winapps/store.d/*.json.",
+  "apps": [
+    {
+      "id": "7zip.7zip",
+      "name": "7-Zip",
+      "publisher": "Igor Pavlov",
+      "category": "Utility",
+      "description": "File archiver for .7z, .zip, .rar, .tar and more",
+      "prefer": "wine"
+    },
+    {
+      "id": "Notepad++.Notepad++",
+      "name": "Notepad++",
+      "publisher": "Notepad++ Team",
+      "category": "Development",
+      "description": "Fast source-code and text editor",
+      "prefer": "wine"
+    },
+    {
+      "id": "PuTTY.PuTTY",
+      "name": "PuTTY",
+      "publisher": "Simon Tatham",
+      "category": "Network",
+      "description": "SSH, Telnet, and serial console client",
+      "prefer": "wine"
+    },
+    {
+      "id": "VideoLAN.VLC",
+      "name": "VLC media player",
+      "publisher": "VideoLAN",
+      "category": "Media",
+      "description": "Open-source multimedia player for video and audio",
+      "prefer": "wine"
+    },
+    {
+      "id": "voidtools.Everything",
+      "name": "Everything",
+      "publisher": "voidtools",
+      "category": "Utility",
+      "description": "Instant filename search utility for Windows",
+      "prefer": "wine"
+    },
+    {
+      "id": "KeePassXCTeam.KeePassXC",
+      "name": "KeePassXC",
+      "publisher": "KeePassXC Team",
+      "category": "Security",
+      "description": "Offline cross-platform password manager",
+      "prefer": "wine"
+    },
+    {
+      "id": "IrfanSkiljan.IrfanView",
+      "name": "IrfanView",
+      "publisher": "Irfan Skiljan",
+      "category": "Graphics",
+      "description": "Compact image viewer, editor, and batch converter",
+      "prefer": "wine"
+    },
+    {
+      "id": "SumatraPDF.SumatraPDF",
+      "name": "SumatraPDF",
+      "publisher": "Krzysztof Kowalczyk",
+      "category": "Office",
+      "description": "Lightweight PDF, eBook, and comic book reader",
+      "prefer": "wine"
+    },
+    {
+      "id": "WinSCP.WinSCP",
+      "name": "WinSCP",
+      "publisher": "Martin Prikryl",
+      "category": "Network",
+      "description": "SFTP, FTP, WebDAV, and S3 file transfer client",
+      "prefer": "wine"
+    },
+    {
+      "id": "GIMP.GIMP",
+      "name": "GIMP",
+      "publisher": "The GIMP Team",
+      "category": "Graphics",
+      "description": "GNU Image Manipulation Program",
+      "prefer": "wine"
+    },
+    {
+      "id": "Audacity.Audacity",
+      "name": "Audacity",
+      "publisher": "Audacity Team",
+      "category": "Media",
+      "description": "Multi-track audio editor and recorder",
+      "prefer": "wine"
+    },
+    {
+      "id": "ShareX.ShareX",
+      "name": "ShareX",
+      "publisher": "ShareX Team",
+      "category": "Utility",
+      "description": "Screen capture, annotation, and workflow utility",
+      "prefer": "wine"
+    },
+    {
+      "id": "Obsidian.Obsidian",
+      "name": "Obsidian",
+      "publisher": "Obsidian",
+      "category": "Office",
+      "description": "Markdown knowledge base and note-taking app",
+      "prefer": "wine"
+    },
+    {
+      "id": "Microsoft.VisualStudioCode",
+      "name": "Visual Studio Code",
+      "publisher": "Microsoft",
+      "category": "Development",
+      "description": "Code editor redefined and optimized for modern apps",
+      "prefer": "wine"
+    },
+    {
+      "id": "BlenderFoundation.Blender",
+      "name": "Blender",
+      "publisher": "Blender Foundation",
+      "category": "Graphics",
+      "description": "Open-source 3D creation suite",
+      "prefer": "wine"
+    },
+    {
+      "id": "dotPDN.PaintDotNet",
+      "name": "paint.net",
+      "publisher": "dotPDN LLC",
+      "category": "Graphics",
+      "description": "Image and photo editor (best in optional Windows VM)",
+      "prefer": "vm"
+    }
+  ]
+}

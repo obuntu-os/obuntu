@@ -147,7 +147,7 @@ def save_apps(apps: dict) -> None:
 # --------------------------------------------------------------------------- organisation policy
 
 POLICY_DEFAULT = {"enabled": True, "allow_wine": True, "allow_vm": True, "allow_own_installers": True,
-                  "allowed_apps": [], "blocked_apps": [], "backends": {}}
+                  "allow_windows_store": True, "allowed_apps": [], "blocked_apps": [], "backends": {}}
 
 
 def load_policy() -> dict:
@@ -177,7 +177,8 @@ def load_policy() -> dict:
     for sec, org in found:
         pol["managed"] = True
         pol["org"] = pol["org"] or org if isinstance(org, str) else pol["org"]
-        for k, kind in (("enabled", bool), ("allow_wine", bool), ("allow_vm", bool), ("allow_own_installers", bool)):
+        for k, kind in (("enabled", bool), ("allow_wine", bool), ("allow_vm", bool),
+                        ("allow_own_installers", bool), ("allow_windows_store", bool)):
             if isinstance(sec.get(k), kind):
                 pol[k] = sec[k]
         for k in ("allowed_apps", "blocked_apps"):
@@ -204,6 +205,23 @@ def app_allowed(policy: dict, app_id: str, own_installer: bool = False) -> tuple
     allowed = policy.get("allowed_apps", [])
     if allowed and not _match(app_id, allowed):
         return False, f"This Windows app is not on the approved list{org}."
+    return True, ""
+
+
+def store_allowed(policy: dict, app_id: str = "", winget_id: str = "") -> tuple[bool, str]:
+    """Check whether Obuntu's optional Windows Store (and an optional package ID) is allowed by policy."""
+    org = f" by {policy['org']}" if policy.get("org") else " by your organisation"
+    if not policy.get("enabled", True):
+        return False, policy.get("error") or f"Windows apps are turned off{org}."
+    if not policy.get("allow_windows_store", True):
+        return False, f"The optional Windows app store is turned off{org}."
+    if app_id or winget_id:
+        for candidate in (c for c in (app_id, winget_id) if c):
+            if _match(candidate, policy.get("blocked_apps", [])):
+                return False, f"This Windows app is blocked{org}."
+        allowed = policy.get("allowed_apps", [])
+        if allowed and not any(_match(c, allowed) for c in (app_id, winget_id) if c):
+            return False, f"This Windows app is not on the approved list{org}."
     return True, ""
 
 
@@ -236,7 +254,8 @@ def validate_catalog_entry(e) -> list[str]:
     if e.get("kind") not in ("installer", "portable", "msi"):
         errs.append("kind must be installer, msi or portable")
     if not (isinstance(e.get("exe"), str) and re.match(r"^[A-Za-z]:\\", e["exe"])):
-        errs.append("exe must be a Windows path such as C:\\Program Files\\App\\app.exe")
+        if not (e.get("winget_id") and e.get("kind") in ("installer", "msi") and e.get("exe", "") == ""):
+            errs.append("exe must be a Windows path such as C:\\Program Files\\App\\app.exe")
     if e.get("prefer", "wine") not in ("wine", "vm"):
         errs.append("prefer must be wine or vm")
     return errs
