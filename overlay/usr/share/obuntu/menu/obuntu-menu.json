@@ -1936,6 +1936,12 @@
           "submenu": "devices.gpu"
         },
         {
+          "id": "hw_check",
+          "icon": "󰄬",
+          "label": "Check my hardware",
+          "action": "obuntu-hardware check"
+        },
+        {
           "id": "dev_region",
           "icon": "󰗊",
           "label": "Region & language",
@@ -2550,6 +2556,13 @@
           "action": "obuntu-setup profile"
         },
         {
+          "id": "sys_speed_bench",
+          "icon": "󰓅",
+          "label": "Speed tests (repeatable benchmark)",
+          "keywords": "benchmark speed performance memory boot repeatable",
+          "action": "obuntu-bench"
+        },
+        {
           "id": "sys_about",
           "icon": "󰋼",
           "label": "About Obuntu",
@@ -2956,6 +2969,34 @@
           "icon": "󰍉",
           "label": "Qualys Cloud Agent guide",
           "action": "obuntu-setup qualys"
+        },
+        {
+          "id": "sec_qualys_mode",
+          "icon": "󰍛",
+          "label": "Qualys agent mode",
+          "keywords": "qualys on-demand memory ram save",
+          "when": "dpkg-query -W -f='${Status}' qualys-cloud-agent 2>/dev/null | grep -q 'install ok installed'",
+          "state": "obuntu-qualys state",
+          "choices": [
+            {
+              "value": "always",
+              "label": "Always on",
+              "cmd": "obuntu-task 'Qualys: always on' 'obuntu-qualys mode always'"
+            },
+            {
+              "value": "on-demand",
+              "label": "On demand (saves RAM)",
+              "cmd": "obuntu-task 'Qualys: on demand' 'obuntu-qualys mode on-demand'"
+            }
+          ]
+        },
+        {
+          "id": "sec_qualys_now",
+          "icon": "󰑓",
+          "label": "Run Qualys check-in now",
+          "keywords": "qualys scan checkin on-demand",
+          "when": "dpkg-query -W -f='${Status}' qualys-cloud-agent 2>/dev/null | grep -q 'install ok installed'",
+          "action": "obuntu-task --show 'Qualys check-in' 'obuntu-qualys run-now'"
         }
       ]
     },

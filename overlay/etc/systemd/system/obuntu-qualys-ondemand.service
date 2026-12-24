@@ -1,0 +1,13 @@
+[Unit]
+Description=Obuntu Qualys Cloud Agent on-demand check-in
+Documentation=file:///usr/share/doc/obuntu/CYBER-ESSENTIALS-PLUS-AND-QUALYS.md
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/usr/local/bin/obuntu-qualys
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/obuntu-qualys run-now
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle
