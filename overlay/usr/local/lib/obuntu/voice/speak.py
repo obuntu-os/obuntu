@@ -45,6 +45,27 @@ POKKA_VOICES: dict[str, str] = {
     "en-intl-f": "International, female (Kyutai donation, CC0)", "en-intl-m": "International, male (Kyutai donation, CC0)",
 }
 POKKA_DEFAULT_VOICE = "en-us-f"
+# Languages Pokka Mini speaks (its bundle's voices/voices.json default_by_lang); others are spoken in English
+POKKA_LANGS = ("en", "fr", "de", "es", "it", "pt", "ru", "ar", "zh", "ja", "ko", "hi", "cs", "uk", "fa")
+
+
+def speech_language() -> str:
+    """The language replies are spoken in: the voice setting `language` (auto = the system locale), as a base code
+    Pokka Mini speaks, else English."""
+    lang = ""
+    try:
+        from voice import store as vs
+        lang = str(vs.get("language") or "auto")
+    except Exception:  # noqa: BLE001
+        pass
+    if lang in ("", "auto"):
+        try:
+            from voice import models as vm
+            lang = vm._system_languages()[0]
+        except Exception:  # noqa: BLE001
+            lang = "en"
+    base = re.split(r"[_.@-]", lang)[0].lower()
+    return base if base in POKKA_LANGS else "en"
 FIRST_CLAUSE_MIN = 12          # chars: the first clause may be short (speed to first audio)
 CLAUSE_MIN = 24                # later clauses are joined up to about this length for smoother speech
 COMMA_MIN = 40                 # a comma ends a clause only after this many chars
@@ -145,7 +166,9 @@ class Synth:
             os.environ.setdefault("RAYON_NUM_THREADS", str(threads))
             from pokka import PokkaTTS
             self.pokka = PokkaTTS.from_pretrained(d, backend="cpu")     # never the shared GPU
-            self.voice = voice if voice in POKKA_VOICES else POKKA_DEFAULT_VOICE
+            self.lang = speech_language()
+            # the English presets are choosable; another language uses the bundle's own voice for it
+            self.voice = (voice if voice in POKKA_VOICES else POKKA_DEFAULT_VOICE) if self.lang == "en" else None
             self.kind, self.rate = kind, int(self.pokka.SAMPLE_RATE)
             return
         import sherpa_onnx as so
@@ -160,11 +183,33 @@ class Synth:
         self.kind = kind
         self.rate = int(self.tts.sample_rate)
 
+    # Pokka can fail to stop and repeat the clause (1 of 40 French clips over 10 seeds, 0 of 160 in en/de/es/it on the
+    # test laptop; without a seed it is deterministic, so one bad clause always runs away). Normal speech took at most
+    # 0.073 s per character, a runaway 0.11-0.12: past this bound, try up to three other seeds, then trim with a fade.
+    POKKA_S_PER_CHAR, POKKA_SLACK_S = 0.09, 0.8
+
+    def _pokka_bounded(self, text: str):
+        import numpy as np
+        cap = int((self.POKKA_S_PER_CHAR * len(text) + self.POKKA_SLACK_S) * self.rate)
+        best = None
+        for seed in (None, 2, 3, 5):
+            kw = {} if seed is None else {"seed": seed}
+            wav, _ = self.pokka.generate(text, lang=self.lang, voice=self.voice, **kw)
+            wav = np.asarray(wav, dtype=np.float32).reshape(-1)
+            if best is None or len(wav) < len(best):
+                best = wav
+            if len(best) <= cap:
+                return best
+        fade = min(len(best), cap, int(0.05 * self.rate))
+        out = best[:cap].copy()
+        if fade:
+            out[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
+        return out
+
     def generate(self, text: str) -> tuple[bytes, int]:
         import numpy as np
         if self.kind == "pokka":      # speed: Pokka has no rate control; the setting applies to Kokoro only
-            wav, _ = self.pokka.generate(text, lang="en", voice=self.voice)
-            samples, rate = wav, self.rate
+            samples, rate = self._pokka_bounded(text), self.rate
         else:
             a = self.tts.generate(text, sid=self.sid, speed=self.speed)
             samples, rate = a.samples, int(a.sample_rate)
