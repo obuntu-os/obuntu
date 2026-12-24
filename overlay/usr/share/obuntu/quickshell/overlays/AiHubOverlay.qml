@@ -64,18 +64,9 @@ FloatingWindow {
     // the window's close button (or Super+W) hides it: keep `open` in step
     onVisibleChanged: if (!visible && open) open = false
     function stepAside() { if (!hub.windowed) hub.open = false; }
-    // Open, or bring the existing window to the front (restoring it when it was minimised)
-    function focusWindow() {
-        const ts = Hyprland.toplevels.values || [];
-        for (let i = 0; i < ts.length; i++) {
-            const li = ts[i].lastIpcObject || {};
-            if (li.class !== "dev.obuntu.ai") continue;
-            const addr = "0x" + String(ts[i].address).replace(/^0x/, "");
-            if (li.workspace && li.workspace.name === "special:minimized") Quickshell.execDetached(["obuntu-window", "restore", addr]);
-            Hyprland.dispatch("focuswindow address:" + addr);
-            return;
-        }
-    }
+    // Bring the open window to the front, also from the minimised shelf. Asks Hyprland itself: the shell's own list
+    // (Hyprland.toplevels' lastIpcObject) is empty for a new window and keeps the workspace it had when it was read.
+    function focusWindow() { Quickshell.execDetached(["obuntu-window", "raise", "dev.obuntu.ai"]); }
     FileView {
         id: winState
         path: Quickshell.env("HOME") + "/.local/state/obuntu/ai-hub-window.json"
