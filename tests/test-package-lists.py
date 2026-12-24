@@ -40,6 +40,13 @@ class WlsunsetInPackageLists(unittest.TestCase):
                 text = (ROOT / rel).read_text()
                 self.assertRegex(text, r"(?<![\w-])pulseaudio-utils(?![\w-])", f"{rel} does not list pulseaudio-utils")
 
+    def test_each_list_names_the_icon_packages(self):
+        # without the first, apps with only an SVG icon are blank tiles; the second has the pictures for names like web-browser
+        for rel in LISTS:
+            for pkg in ("qt6-svg-plugins", "adwaita-icon-theme-legacy"):
+                with self.subTest(file=rel, package=pkg):
+                    self.assertRegex((ROOT / rel).read_text(), rf"(?<![\w-]){pkg}(?![\w-])", f"{rel} does not list {pkg}")
+
     def test_obuntu_desktop_depends_on_pactl_package(self):
         text = (ROOT / "scripts/build-obuntu-debs.sh").read_text()
         m = re.search(r'"obuntu-desktop": \{\s*"depends": \((.*?)\),\s*#', text, re.S)
