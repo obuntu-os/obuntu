@@ -33,7 +33,7 @@ apt-get install -y --no-install-recommends \
   sudo locales ca-certificates curl gnupg git gh \
   neovim tmux fzf ripgrep fd-find bat eza btop fastfetch direnv jq zoxide bash-completion \
   python3 python3-yaml python3-venv python3-tomli-w build-essential \
-  podman podman-compose wslu xclip wl-clipboard \
+  podman podman-compose aardvark-dns wslu xclip wl-clipboard \
   ufw libsecret-tools pciutils usbutils
 
 # Install starship prompt if available in Ubuntu universe (or official binary fallback)
