@@ -358,4 +358,4 @@ def to_action(obj: dict[str, Any], obs: Observation, *, mode: str, tars_scale: f
     if a == "scroll":
         return PilotAction(kind="scroll", x=x, y=y, direction=str(obj.get("direction") or "down"),
                            amount=int(obj.get("amount") or 3), say=say)
-    raise ProviderError(f"unsupported action {a!r}")
+    raise ProviderError(f"unsupported action {a!r}; use one of: {', '.join(PIXEL_ACTIONS)}")
