@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 _TMP = tempfile.mkdtemp(prefix="obuntu-click-ground-tests-")
 atexit.register(shutil.rmtree, _TMP, True)
@@ -245,11 +246,74 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(CG.type_focus_target(screen(two), "Typing last name").id, "b")
         focused = [dict_el for dict_el in two]
         focused[0].focused = True
-        self.assertIsNone(CG.type_focus_target(screen(focused), "Typing last name"))
+        self.assertEqual(CG.type_focus_target(screen(focused), "Typing last name").id, "b")   # names the other field
+        self.assertIsNone(CG.type_focus_target(screen(focused), "Typing first name"))
         pw = [el("p", "Password", 0, 0, 200, 30, role="password text", editable=True, sensitive=True)]
         self.assertIsNone(CG.type_focus_target(screen(pw), "Typing password"))
         self.assertEqual(CG.type_focus_target(screen([two[1].__class__(**{**two[1].__dict__, "focused": False})]),
                                               "Typing Alice").id, "b")   # the only field
+
+    @staticmethod
+    def _page(*fields, focused="document"):
+        bar = el("e1", "Address and search bar", 400, 40, 900, 30, role="textbox", editable=True)
+        doc = el("e2", "Calendar", 10, 110, 1900, 900, role="document web")
+        doc.focused = focused == "document"
+        return [bar, doc, *fields]
+
+    def test_type_focus_ignores_the_browsers_own_bar(self):
+        msg = el("m1", "Message Nina", 600, 650, 400, 30, role="textbox", editable=True)
+        st = screen(self._page(msg), "brave-browser")
+        self.assertEqual(CG.type_focus_target(st, "Typing message").id, "m1")
+        self.assertEqual(CG.type_focus_target(st, "Typing REF107484", "REF107484").id, "m1")   # the page's only field
+        self.assertEqual(CG.type_focus_target(st, "Typing the address", "example.com/page").id, "e1")
+
+    def test_type_moves_to_the_field_the_model_names(self):
+        t = el("t", "Title", 600, 500, 300, 30, role="textbox", editable=True)
+        t.focused = True
+        parts = [el(f"d{i}", f"{n} Date", 600 + i * 30, 540, 28, 24, role="number", editable=True)
+                 for i, n in enumerate(("Month", "Day", "Year"))]
+        loc = el("l", "Location", 600, 600, 300, 30, role="textbox", editable=True)
+        st = screen(self._page(t, *parts, loc, focused=""), "brave-browser")
+        self.assertEqual(CG.type_focus_target(st, "Typing 01/18/2027 into Date", "01/18/2027").id, "d0")
+        self.assertEqual(CG.type_focus_target(st, "Typing into Location", "Oskel library").id, "l")
+        self.assertIsNone(CG.type_focus_target(st, "Typing Haircut into Title", "Haircut"))   # already there
+        self.assertIsNone(CG.type_focus_target(st, "Typing Haircut", "Haircut"))              # names none: stay
+        t.focused, parts[1].focused = False, True
+        self.assertIsNone(CG.type_focus_target(st, "Typing 18 into Date", "18"))              # a part of Date has it
+
+    def test_asked_again_takes_the_first_empty_field_but_never_submits_a_guess(self):
+        f = [el("t", "Title", 600, 500, 300, 30, role="textbox", editable=True),
+             el("l", "Location", 600, 600, 300, 30, role="textbox", editable=True)]
+        f[0].value = "x"
+        st = screen(self._page(*f), "brave-browser")
+        self.assertIsNone(CG.type_focus_target(st, "Typing Dentist", "Dentist"))
+        self.assertEqual(CG.type_focus_target(st, "Typing Dentist", "Dentist", insist=True).id, "l")
+        f[0].value = ""
+        t = {"content": [tool("t1", "type", {"text": "Dentist"})], "stop_reason": "tool_use"}
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_PILOT_TYPE_FOCUS": "1"}):
+            _res, act, _rows = run_loop(st, [t, t, END], "off")
+        self.assertEqual([c[0] for c in act.calls][:2], ["click_element", "type_text"])
+        self.assertEqual(act.calls[0][3], "t")
+
+    def test_typing_into_nothing_is_reported_instead_of_done(self):
+        f = [el("t", "Title", 600, 500, 300, 30, role="textbox", editable=True),
+             el("l", "Location", 600, 600, 300, 30, role="textbox", editable=True)]
+        typing = [{"content": [tool("t1", "type", {"text": "Dentist"})], "stop_reason": "tool_use"}, END]
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_PILOT_TYPE_FOCUS": "1"}):
+            st = screen(self._page(*f), "brave-browser")
+            res, act, _rows = run_loop(st, typing, "off")
+            self.assertEqual([c for c in act.calls if c[0] == "type_text"], [])
+            self.assertIn("'Title', 'Location'", CG.not_typed_note(st, "Dentist"))
+            step = json.loads((PL.TASKS_DIR / res["task_id"] / "steps.jsonl").read_text().splitlines()[0])
+            self.assertEqual((step["ok"], step["detail"]), (False, "not typed: no field has the keyboard"))
+            f[0].focused = True     # a focused field: type as always
+            _res, act, _rows = run_loop(screen(self._page(*f, focused="")), typing, "off")
+            self.assertEqual(act.calls[0][0], "type_text")
+        # not a web page (type to find in a list), and the switch off: type as always
+        f[0].focused = False
+        self.assertEqual(CG.not_typed_note(screen(f)), "")
+        _res, act, _rows = run_loop(screen(self._page(*f), "brave-browser"), typing, "off")
+        self.assertEqual(act.calls[0][0], "type_text")
 
     def test_snap_moves_a_near_miss_onto_the_element(self):
         res, act, rows = run_loop(screen(TOOLBAR), [{"content": [tool("t1", "left_click", {"coordinate": [515, 136]})],
