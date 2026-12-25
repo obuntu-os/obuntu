@@ -120,6 +120,11 @@ PIXELS_SYSTEM = (
 def build_user_prompt(goal: str, obs: Observation, history: list[str], step: int, max_history: int = 8) -> str:
     hist = "\n".join(f"{i + 1}. {h}" for i, h in enumerate(history[-max_history:])) or "(none yet)"
     parts = [f"GOAL: {goal}", f"STEP: {step + 1}", f"HISTORY:\n{hist}"]
+    if obs.memory_hint:
+        parts.append(
+            "SIMILAR PAST TASK (hint only — adapt names/values to the current GOAL and verify on screen):\n"
+            + obs.memory_hint
+        )
     if obs.a11y_text:
         parts.append(obs.a11y_text)
     elif obs.active_window:

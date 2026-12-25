@@ -29,6 +29,7 @@ from typing import Any, Callable
 
 from . import click_ground as CG
 from . import cloud_guard
+from . import episodic_memory
 from . import verifier
 from . import PAUSE_FLAG_PATH, RUNTIME_DIR, Rect, ScreenState, UIElement, control, get_runtime_dir
 from .browser_cdp import activate_tab
@@ -702,6 +703,18 @@ def run_native_task(
     empty_turns = 0
     extensions = 0
     hold = None if background else HoldFocus()
+    mem_on = not dry_run and episodic_memory.enabled(policy)
+    memory_hint = ""
+    if mem_on:
+        try:
+            _ep, _sim = episodic_memory.retrieve(goal)
+            if _ep is not None:
+                memory_hint = episodic_memory.format_hint(_ep)
+        except Exception:
+            memory_hint = ""
+    mem_windows: list[dict[str, Any]] = []
+    mem_win_seen: set[tuple[str, str, str]] = set()
+    mem_steps: list[dict[str, Any]] = []
 
     def hand_off(kind: str, reason: str, step: int, key: str = "") -> bool:
         """Pause and show "Something needs you". Returns False when this exact situation was already handed off."""
@@ -789,6 +802,21 @@ def run_native_task(
             # --- observe -------------------------------------------------------------
             t_turn = time.monotonic()
             state = _observe(obs_fn, background, bg_window, redact, hud if observe_override is None else None)
+            if mem_on:
+                try:
+                    for _w in [state.active_window] + cloud_guard.visible_windows(
+                            state.windows, state.active_window, state.monitors):
+                        if not isinstance(_w, dict):
+                            continue
+                        _k = (str(_w.get("class") or ""), str(_w.get("title") or ""), str(_w.get("url") or ""))
+                        if _k not in mem_win_seen:
+                            mem_win_seen.add(_k)
+                            mem_windows.append({
+                                "class": _k[0], "initialClass": str(_w.get("initialClass") or ""),
+                                "app_id": str(_w.get("app_id") or ""), "title": _k[1], "url": _k[2],
+                            })
+                except Exception:
+                    pass
             ho = detect_handoff(state.active_window, state.elements, state.windows)
             if ho:
                 aw = state.active_window or {}
@@ -854,6 +882,7 @@ def run_native_task(
                     a11y_text=a11y,
                     element_ids=[e.id for e in els], active_window=view.active_window,
                     url=str(view.active_window.get("url", "")), cursor=state.cursor, blocked_apps=list(guard_apps),
+                    memory_hint=memory_hint,
                 )
                 mon = focused_monitor_rect(state.monitors)
                 obs.geometry = Geometry(mon.x, mon.y, mon.w, mon.h)
@@ -987,6 +1016,21 @@ def run_native_task(
                             pass
                     if act.kind in ("open_app", "focus_window") and background and outcome.ok:
                         bg_window = _adopt_background_window(act.target, bg_window)
+                    if mem_on and outcome.ok and not outcome.skipped:
+                        try:
+                            _mtgt = _find_el(state, act.element_id) if act.element_id else element_at(state, act.x, act.y)
+                            mem_steps.append({
+                                "kind": act.kind,
+                                "target": (_mtgt.name if _mtgt and _mtgt.name else act.target),
+                                "text": act.text if act.kind in ("set", "open_url", "key") else "",
+                                "keys": act.keys,
+                                "direction": act.direction,
+                                "submit": bool(act.submit),
+                                "sensitive": bool(_mtgt and _mtgt.sensitive),
+                                "say": act.say,
+                            })
+                        except Exception:
+                            pass
                     outcomes.append(outcome)
                     history_out.append(f"Step {step}: {act.caption()} -> {'ok' if outcome.ok else outcome.detail[:120]}")
                     if stop_all or not outcome.ok:
@@ -1066,6 +1110,11 @@ def run_native_task(
         except Exception:
             pass
         task.finish(final_status, final_summary)
+        if mem_on and final_status == "done" and steps_taken > 0 and mem_steps:
+            try:
+                episodic_memory.record_episode(goal, mem_steps, windows=mem_windows)
+            except Exception:
+                pass
         if trec is not None:
             try:
                 trec.finish()
