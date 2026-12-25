@@ -156,7 +156,9 @@ class LocalVisionPilot(PilotProvider):
             system = system.replace(
                 "Coordinates are on a 0..1000 grid over the screenshot (0,0 top-left, 1000,1000 bottom-right).",
                 f"Coordinates are pixels of the {obs.geometry.image_w}x{obs.geometry.image_h} screenshot.")
-        prompt = jsonplan.build_user_prompt(session.goal, obs, session.history, session.steps)
+        prompt = jsonplan.build_user_prompt(
+            session.goal, obs, session.history, session.steps, policy=session.state.get("_policy"),
+        )
         schema = jsonplan.action_schema(mode)
         if self.protocol == "ollama":
             body: dict[str, Any] = {
@@ -186,6 +188,34 @@ class LocalVisionPilot(PilotProvider):
             return str((ch[0].get("message") or {}).get("content") or "")
         raise ProviderError("local model returned no message")
 
+    @staticmethod
+    def _extract_usage(data: dict[str, Any]) -> dict[str, Any]:
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        if usage:
+            return dict(usage)
+        if "prompt_eval_count" in data or "eval_count" in data:
+            return {
+                "prompt_tokens": int(data.get("prompt_eval_count") or 0),
+                "completion_tokens": int(data.get("eval_count") or 0),
+            }
+        return {}
+
+    @staticmethod
+    def _add_usage(dst: dict[str, Any], add: dict[str, Any]) -> None:
+        if not add:
+            return
+        pt = int(add.get("prompt_tokens") or add.get("prompt_eval_count") or 0)
+        ct = int(add.get("completion_tokens") or add.get("eval_count") or 0)
+        cached = int((add.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+        if not (pt or ct):
+            return
+        dst["prompt_tokens"] = int(dst.get("prompt_tokens") or 0) + pt
+        dst["completion_tokens"] = int(dst.get("completion_tokens") or 0) + ct
+        if cached or isinstance(dst.get("prompt_tokens_details"), dict):
+            det = dict(dst.get("prompt_tokens_details") or {})
+            det["cached_tokens"] = int(det.get("cached_tokens") or 0) + cached
+            dst["prompt_tokens_details"] = det
+
     def parse_response(self, data: dict[str, Any], obs: Observation) -> StepResult:
         obj = jsonplan.parse_reply(self.reply_text(data))
         if self.coordinate_space == "image":
@@ -195,13 +225,16 @@ class LocalVisionPilot(PilotProvider):
             act = jsonplan.to_action(obj, obs, mode="pixels", tars_scale=0)
         else:
             act = jsonplan.to_action(obj, obs, mode="pixels")
-        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-        if not usage and ("prompt_eval_count" in data or "eval_count" in data):
-            usage = {"prompt_tokens": int(data.get("prompt_eval_count") or 0),
-                     "completion_tokens": int(data.get("eval_count") or 0)}
-        return _single(act, f"{self.protocol}:{self.model}", usage=usage)
+        return _single(act, f"{self.protocol}:{self.model}", usage=self._extract_usage(data))
 
-    def _query_crop(self, url: str, crop_b64: str, instr: str) -> str:
+    def _query_crop(
+        self,
+        url: str,
+        crop_b64: str,
+        instr: str,
+        *,
+        usage_out: dict[str, Any] | None = None,
+    ) -> str:
         prompt = _ZOOM_PROMPT.format(instr=instr)
         if self.protocol == "ollama":
             body: dict[str, Any] = {
@@ -217,7 +250,10 @@ class LocalVisionPilot(PilotProvider):
                     {"type": "text", "text": prompt},
                 ]}],
             }
-        return self.reply_text(self.transport(url, body, {}, self.timeout))
+        data = self.transport(url, body, {}, self.timeout)
+        if usage_out is not None:
+            self._add_usage(usage_out, self._extract_usage(data))
+        return self.reply_text(data)
 
     def _refine_ground_cascade(self, url: str, session: Session, obs: Observation, res: StepResult) -> StepResult:
         """3-stage GroundCascade: native-res 1024px zoom + selective 512px tight-crop refinement.
@@ -256,7 +292,7 @@ class LocalVisionPilot(PilotProvider):
             buf = io.BytesIO()
             im.crop((cx0, cy0, cx1, cy1)).save(buf, format="PNG")
             pt2 = _parse_crop_point(
-                self._query_crop(url, base64.b64encode(buf.getvalue()).decode(), instr),
+                self._query_crop(url, base64.b64encode(buf.getvalue()).decode(), instr, usage_out=res.usage),
                 cx1 - cx0, cy1 - cy0,
             )
             if pt2 is None:
@@ -268,7 +304,7 @@ class LocalVisionPilot(PilotProvider):
                 buf3 = io.BytesIO()
                 im.crop((tx0, ty0, tx1, ty1)).save(buf3, format="PNG")
                 pt3 = _parse_crop_point(
-                    self._query_crop(url, base64.b64encode(buf3.getvalue()).decode(), instr),
+                    self._query_crop(url, base64.b64encode(buf3.getvalue()).decode(), instr, usage_out=res.usage),
                     tx1 - tx0, ty1 - ty0,
                 )
                 if pt3 is not None:

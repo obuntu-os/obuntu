@@ -533,6 +533,7 @@ class PilotProvider:
         if not ok:
             raise ProviderUnavailable(why)
         obs = self.guard_observation(obs, policy)
+        session.state["_policy"] = policy
         result = self._step(session, obs)
         session.steps += 1
         session.pending = list(result.actions)

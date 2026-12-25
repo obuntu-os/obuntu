@@ -140,8 +140,16 @@ def history_k(policy: dict[str, Any] | None = None) -> int | None:
     return None if n <= 0 else max(1, min(200, n))
 
 
-def build_user_prompt(goal: str, obs: Observation, history: list[str], step: int, max_history: Any = _UNSET) -> str:
-    cap = history_k() if max_history is _UNSET else max_history
+def build_user_prompt(
+    goal: str,
+    obs: Observation,
+    history: list[str],
+    step: int,
+    max_history: Any = _UNSET,
+    *,
+    policy: dict[str, Any] | None = None,
+) -> str:
+    cap = history_k(policy) if max_history is _UNSET else max_history
     if cap is not None and cap > 0 and len(history) > cap:
         shown = history[-cap:]
         offset = len(history) - len(shown)

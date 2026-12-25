@@ -145,7 +145,7 @@ class AnthropicComputerUse(PilotProvider):
 
     def build_request(self, session: Session, obs: Observation) -> tuple[dict[str, Any], dict[str, str]]:
         msgs = self.build_messages(session, obs)
-        keep_k = jsonplan.history_k()
+        keep_k = jsonplan.history_k(session.state.get("_policy"))
         if keep_k is not None:
             msgs = trim_tool_observations(msgs, keep_k)
         body: dict[str, Any] = {
@@ -382,7 +382,9 @@ class ClaudeSubscription(PilotProvider):
     def stream_prompt(self, session: Session, obs: Observation, mode: str) -> str:
         """First turn: the full prompt. Later turns: only what changed (the CLI remembers the rest)."""
         if not session.state.get("stream_turns"):
-            return jsonplan.build_user_prompt(session.goal, obs, session.history, session.steps) + (
+            return jsonplan.build_user_prompt(
+                session.goal, obs, session.history, session.steps, policy=session.state.get("_policy"),
+            ) + (
                 "\nReply with ONLY the JSON object, no prose." if mode == "elements" or obs.has_image else "")
         since = session.history[session.state.get("stream_hist", 0):] or ["(no action ran)"]
         parts = [f"STEP: {session.steps + 1}", "RESULT OF YOUR LAST ACTION:\n" + "\n".join(since[-4:])]
@@ -427,7 +429,9 @@ class ClaudeSubscription(PilotProvider):
                     res.usage = dict(st.last_usage)
                     return res
         schema = jsonplan.action_schema(mode, obs.element_ids)
-        prompt = jsonplan.build_user_prompt(session.goal, obs, session.history, session.steps)
+        prompt = jsonplan.build_user_prompt(
+            session.goal, obs, session.history, session.steps, policy=session.state.get("_policy"),
+        )
         stdin = self.build_stdin(prompt, obs)
         cmd = self.build_command(schema, system, model)
         r = self.runner(cmd, input=stdin, capture_output=True, text=True, timeout=self.timeout)
