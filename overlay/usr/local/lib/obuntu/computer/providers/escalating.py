@@ -1,7 +1,8 @@
 """CPU-floor-first escalating Pilot provider.
 
-Wraps a lightweight local CPU text/AT-SPI2/DOM planner (`fast`, e.g. `TextOnlyPlanner` on a small
-local model) in front of a local GPU vision-language model (`strong`, e.g. `LocalVisionPilot`).
+Wraps a lightweight local CPU text/AT-SPI2/DOM planner (`fast`, e.g. `TextOnlyPlanner` on a
+loopback CPU-only model) in front of a local GPU vision-language model (`strong`, e.g.
+`LocalVisionPilot`).
 
 Lifecycle per task (opt-in via `OBUNTU_PILOT_CPU_FIRST=1` or `policy["computer"]["cpu_first"]`):
   * On rich AT-SPI2/CDP screens (`>= RICH_TREE` elements, `obs.has_image == False`), steps plan on
@@ -10,12 +11,17 @@ Lifecycle per task (opt-in via `OBUNTU_PILOT_CPU_FIRST=1` or `policy["computer"]
   * As soon as a step hits a thin/unlabelled screen (canvas, games, Electron -> `obs.has_image`),
     or a step fails, repeats, or produces an unusable answer (`escalate()`), the session latches
     onto `strong` for the rest of the task.
-  * Strict local-only privacy: `sends_screenshots_off_device()` reflects both wrapped providers,
-    and `resolve_backend()` only builds an `EscalatingProvider` from verified local providers.
+  * Strict local-only & CPU-enforced guarantees:
+      - Rejects cloud-proxied Ollama tags (`*-cloud`) and non-loopback endpoints unconditionally.
+      - Ollama CPU tier explicitly passes `options.num_gpu = 0` so Ollama keeps the model on CPU
+        (0 MiB VRAM) even on GPU-equipped machines.
+      - `local-openai` CPU tier requires an explicit loopback `OBUNTU_PILOT_CPU_URL` (a dedicated
+        CPU-only server) and never reuses a remote URL.
 """
 from __future__ import annotations
 
 import os
+import re
 from typing import Any
 
 from .base import (
@@ -25,8 +31,14 @@ from .base import (
     ProviderUnavailable,
     Session,
     StepResult,
+    Transport,
     default_policy,
+    http_post_json,
+    is_loopback_url,
 )
+from .text_planner import TextOnlyPlanner
+
+_CLOUD_TAG = re.compile(r"(?:^|[-:/.])cloud(?:$|[:/.-])", re.I)
 
 
 def enabled(policy: dict[str, Any] | None = None) -> bool:
@@ -55,6 +67,86 @@ def cpu_spec(policy: dict[str, Any] | None = None) -> tuple[str, str]:
         pid, _, model = raw.partition(":")
         return pid.strip(), model.strip()
     return "ollama", raw
+
+
+def _configured_cpu_url(pid: str, policy: dict[str, Any] | None = None) -> str:
+    env_url = (os.environ.get("OBUNTU_PILOT_CPU_URL") or "").strip()
+    if env_url:
+        return env_url
+    pol_url = str(((policy or {}).get("computer") or {}).get("cpu_url") or "").strip()
+    if pol_url:
+        return pol_url
+    if pid == "ollama":
+        try:
+            from ai import providers as ap  # type: ignore
+            u = str((ap.load_user_providers().get("providers", {}).get("ollama") or {}).get("base_url") or "").strip()
+            if u:
+                return u
+        except Exception:
+            pass
+        return "http://127.0.0.1:11434"
+    # local-openai requires an explicit dedicated loopback CPU URL so we never hit a remote endpoint
+    # or accidentally wake the GPU VLM server.
+    return ""
+
+
+def build_local_cpu_planner(
+    pid: str,
+    model: str,
+    *,
+    policy: dict[str, Any] | None = None,
+    base_url: str | None = None,
+    transport: Transport | None = None,
+    timeout: int = 45,
+) -> TextOnlyPlanner | None:
+    """Build a strictly loopback, CPU-enforced `TextOnlyPlanner`, or None if unsafe/unconfigured."""
+    if pid not in ("ollama", "local-openai") or not model:
+        return None
+    if _CLOUD_TAG.search(model):
+        return None
+    url = (base_url if base_url is not None else _configured_cpu_url(pid, policy)).strip().rstrip("/")
+    if not url or not is_loopback_url(url):
+        return None
+    tx = transport or http_post_json
+
+    if pid == "ollama":
+        endpoint = url if url.endswith("/api/chat") else url + "/api/chat"
+
+        def complete_ollama(messages: list[dict[str, str]], system: str, schema: dict[str, Any]) -> tuple[str, str]:
+            body = {
+                "model": model,
+                "stream": False,
+                "format": schema,
+                "options": {"temperature": 0.0, "num_predict": 384, "num_gpu": 0},
+                "messages": [{"role": "system", "content": system}] + list(messages),
+            }
+            data = tx(endpoint, body, {}, timeout)
+            msg = data.get("message") if isinstance(data, dict) else None
+            if not isinstance(msg, dict) or not str(msg.get("content") or "").strip():
+                raise ProviderError("CPU Ollama planner returned no message")
+            return str(msg["content"]), f"ollama-cpu:{model}"
+
+        return TextOnlyPlanner(route_provider="ollama", model=model, complete=complete_ollama)
+
+    endpoint = url if url.endswith("/chat/completions") else url + "/chat/completions"
+
+    def complete_openai(messages: list[dict[str, str]], system: str, schema: dict[str, Any]) -> tuple[str, str]:
+        body: dict[str, Any] = {
+            "model": model,
+            "temperature": 0.0,
+            "max_tokens": 384,
+            "messages": [{"role": "system", "content": system}] + list(messages),
+        }
+        data = tx(endpoint, body, {}, timeout)
+        ch = data.get("choices") if isinstance(data, dict) else None
+        if not ch:
+            raise ProviderError("CPU local-openai planner returned no choices")
+        content = str(((ch[0] or {}).get("message") or {}).get("content") or "")
+        if not content.strip():
+            raise ProviderError("CPU local-openai planner returned empty message")
+        return content, f"local-cpu:{model}"
+
+    return TextOnlyPlanner(route_provider="local-openai", model=model, complete=complete_openai)
 
 
 class EscalatingProvider(PilotProvider):

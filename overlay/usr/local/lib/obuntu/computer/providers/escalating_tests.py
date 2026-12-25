@@ -186,6 +186,31 @@ class EscalatingProviderTests(unittest.TestCase):
             self.assertTrue(ESC.enabled({}))
             self.assertEqual(ESC.cpu_spec({}), ("ollama", "qwen3:1.7b"))
 
+    def test_build_local_cpu_planner_enforces_loopback_rejects_cloud_and_sets_num_gpu_zero(self):
+        # Cloud-proxied Ollama tag is rejected
+        self.assertIsNone(ESC.build_local_cpu_planner("ollama", "qwen3:1.7b-cloud", base_url="http://127.0.0.1:11434"))
+        # Remote endpoints are unconditionally rejected
+        self.assertIsNone(ESC.build_local_cpu_planner("ollama", "qwen3:1.7b", base_url="https://remote.example.com"))
+        self.assertIsNone(ESC.build_local_cpu_planner("local-openai", "actor-lite", base_url="http://192.168.1.50:8081/v1"))
+        # local-openai without explicit loopback CPU URL is rejected (never guesses GPU server)
+        with mock.patch.dict(os.environ, {"OBUNTU_PILOT_CPU_URL": ""}, clear=False):
+            self.assertIsNone(ESC.build_local_cpu_planner("local-openai", "actor-lite", policy={}))
+
+        # Valid loopback Ollama planner explicitly passes options.num_gpu = 0
+        seen_bodies = []
+
+        def fake_tx(url, body, _hdr, _to):
+            seen_bodies.append((url, body))
+            return {"message": {"content": '{"action":"done","text":"ok"}'}}
+
+        tp = ESC.build_local_cpu_planner("ollama", "qwen3:1.7b", base_url="http://127.0.0.1:11434", transport=fake_tx)
+        self.assertIsNotNone(tp)
+        out, lbl = tp.complete([{"role": "user", "content": "hi"}], "sys", {"type": "object"})
+        self.assertIn("done", out)
+        self.assertEqual(lbl, "ollama-cpu:qwen3:1.7b")
+        self.assertEqual(seen_bodies[0][0], "http://127.0.0.1:11434/api/chat")
+        self.assertEqual(seen_bodies[0][1]["options"]["num_gpu"], 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

@@ -341,13 +341,13 @@ def resolve_backend(backend: str | None, provider: str | None, model: str | None
 
 
 def _maybe_wrap_cpu_first(be: PilotProvider, policy: dict[str, Any]) -> PilotProvider:
-    """When opt-in CPU-first escalation is enabled, place a local CPU text planner in front of LocalVisionPilot."""
+    """When opt-in CPU-first escalation is enabled, place a verified loopback CPU planner in front of LocalVisionPilot."""
     if not _escalating.enabled(policy) or not isinstance(be, LocalVisionPilot):
         return be
     pid, cpu_model = _escalating.cpu_spec(policy)
-    if not pid or not cpu_model:
+    fast = _escalating.build_local_cpu_planner(pid, cpu_model, policy=policy)
+    if fast is None:
         return be
-    fast = TextOnlyPlanner(route_provider=pid, model=cpu_model)
     return EscalatingProvider(fast, be)
 
 
