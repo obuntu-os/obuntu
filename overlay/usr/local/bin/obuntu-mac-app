@@ -52,7 +52,7 @@ def notify(title: str, body: str):
 
 
 def runtime() -> str:
-    m = os.environ.get("OBUNTU_MAC") or shutil.which("obuntu-mac")
+    m = os.environ.get("OBUNTU_MAC") or shutil.which("obuntu-mac-aot") or shutil.which("obuntu-mac")
     if not m:
         die("Mac app compatibility isn't installed. Add it from Apps › Get apps › Mac apps.", 2)
     return m
@@ -500,6 +500,21 @@ def cmd_list():
         print(f"{i:10} {a['name']:20} {a.get('status', ''):13} {state}")
 
 
+def cmd_install_file(path_str: str, open_after: bool = True):
+    """Install any macOS .dmg/.pkg/.zip/.app via obuntu-mac-aot, add to Apps, and open it."""
+    m = runtime()
+    src = pathlib.Path(path_str).expanduser().resolve()
+    if not src.exists():
+        die(f"file not found: {src}")
+    notify("Installing Mac app", f"Adding {src.name} to Apps...")
+    args = [m, "install", str(src)]
+    if open_after:
+        args.append("--open")
+    rc = subprocess.run(args).returncode
+    if rc != 0:
+        die(f"could not install {src.name} (exit {rc})", rc)
+
+
 def main():
     argv = sys.argv[1:]
     if not argv or argv[0] in ("-h", "--help"):
@@ -508,11 +523,16 @@ def main():
     cmd, rest = argv[0], argv[1:]
     if cmd == "list":
         cmd_list()
+    elif cmd == "install-file" and rest:
+        cmd_install_file(rest[0], open_after="--no-open" not in rest)
     elif cmd == "install" and rest:
         src = rest[rest.index("--from") + 1] if "--from" in rest else None
         cmd_install(rest[0], src, "--keep-download" in rest)
     elif cmd == "open" and rest:
-        cmd_open(rest[0], rest[1:])
+        if pathlib.Path(rest[0]).exists():
+            cmd_install_file(rest[0], open_after=True)
+        else:
+            cmd_open(rest[0], rest[1:])
     elif cmd == "remove" and rest:
         cmd_remove(rest[0])
     else:

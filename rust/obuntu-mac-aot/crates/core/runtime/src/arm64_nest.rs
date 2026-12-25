@@ -234,6 +234,10 @@ struct Passed {
     function: u64,
     stack: *const u64,
     real: [[u64; 2]; 8],
+    rax: u64,
+    r13: u64,
+    r12: u64,
+    r14: u64,
 }
 
 #[unsafe(naked)]
@@ -249,8 +253,8 @@ unsafe extern "C" fn from_x86() {
         "mov [rsp + 32], r8",
         "mov [rsp + 40], r9",
         "mov [rsp + 48], r11",
-        "lea rax, [rbp + 16]",
-        "mov [rsp + 56], rax",
+        "lea r10, [rbp + 16]",
+        "mov [rsp + 56], r10",
         "movups [rsp + 64], xmm0",
         "movups [rsp + 80], xmm1",
         "movups [rsp + 96], xmm2",
@@ -259,19 +263,28 @@ unsafe extern "C" fn from_x86() {
         "movups [rsp + 144], xmm5",
         "movups [rsp + 160], xmm6",
         "movups [rsp + 176], xmm7",
+        "mov [rsp + 192], rax",
+        "mov [rsp + 200], r13",
+        "mov [rsp + 208], r12",
+        "mov [rsp + 216], r14",
         "mov rdi, rsp",
         "call {call}",
         "mov rax, [rsp]",
         "mov rdx, [rsp + 8]",
+        "mov rcx, [rsp + 16]",
+        "mov r8, [rsp + 24]",
+        "mov r12, [rsp + 208]",
         "movups xmm0, [rsp + 64]",
         "movups xmm1, [rsp + 80]",
+        "movups xmm2, [rsp + 96]",
+        "movups xmm3, [rsp + 112]",
         "leave",
         "ret",
         size = const std::mem::size_of::<Passed>(),
         call = sym call_passed,
     );
 }
-const _: () = assert!(std::mem::size_of::<Passed>() == 192);
+const _: () = assert!(std::mem::size_of::<Passed>() == 224);
 
 unsafe extern "C" fn call_passed(p: *mut Passed) {
     let p = unsafe { &mut *p };
@@ -282,10 +295,11 @@ unsafe extern "C" fn call_passed(p: *mut Passed) {
     let mut whole = [0; 8 + MORE];
     whole[..6].copy_from_slice(&p.whole);
     whole[6..].copy_from_slice(&stack);
-    match crate::linker::call_arm64(p.function, &whole, &p.real) {
-        Some((x, v)) => {
-            p.whole[..2].copy_from_slice(&x);
-            p.real[..2].copy_from_slice(&v);
+    match crate::linker::call_arm64_ext(p.function, &whole, &p.real, p.rax, p.r13, p.r12, p.r14) {
+        Some((x, v, err)) => {
+            p.whole[..4].copy_from_slice(&x);
+            p.real[..4].copy_from_slice(&v);
+            p.r12 = err;
         }
         None => {
             eprintln!("[obuntu-mac-aot] no arm64 function starts at {:#x}", p.function);

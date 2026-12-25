@@ -3,7 +3,10 @@
 use obuntu_macho::assets::inspect_app_bundle;
 use obuntu_macho::cache::BundleCacheWriter;
 use obuntu_macho::fat::ArchPreference;
-use obuntu_mac_pkg::brew::{download_brew_artifact, write_app_desktop_entry};
+use obuntu_mac_pkg::brew::{
+    download_brew_artifact, extract_bundle_icon_png, write_app_desktop_entry_with_category,
+    xdg_categories_from_apple,
+};
 use obuntu_mac_pkg::extract_package;
 use obuntu_mac_pkg::store::{
     default_mac_apps_dir, entry_to_json, extract_apple_store_id, featured_apps, installed_to_json,
@@ -531,14 +534,27 @@ fn install_store_app(
             dest_app.display()
         );
         if let Some(ddir) = desktop_dir {
-            let desktop = write_app_desktop_entry(
+            let ls_cat = insp.plist_strings.get("LSApplicationCategoryType").map(String::as_str);
+            let categories = xdg_categories_from_apple(ls_cat, &insp.bundle_id);
+            let icon_out = ddir
+                .parent()
+                .unwrap_or(ddir)
+                .join("obuntu/mac-icons")
+                .join(format!("{}.png", insp.bundle_id.replace('/', "_")));
+            let icon = extract_bundle_icon_png(
+                &dest_app,
+                insp.plist_strings.get("CFBundleIconFile").map(String::as_str),
+                &icon_out,
+            );
+            let desktop = write_app_desktop_entry_with_category(
                 ddir,
                 &insp.bundle_id,
                 &insp.bundle_name,
                 &self_exe,
                 &dest_app,
                 arch_str,
-                None,
+                icon.as_deref(),
+                categories,
             )?;
             println!("  Launcher: {}", desktop.display());
         }

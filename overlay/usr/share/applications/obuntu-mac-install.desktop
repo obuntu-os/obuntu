@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Open & Install Mac App
+Comment=Install this macOS app to Apps and open it natively on Obuntu
+Exec=obuntu-mac-app install-file %f
+Icon=application-x-apple-diskimage
+Terminal=false
+NoDisplay=true
+Categories=Utility;
+MimeType=application/x-apple-diskimage;application/vnd.apple.installer+xml;application/x-xar;
+X-Obuntu-MacAOT-Opener=true

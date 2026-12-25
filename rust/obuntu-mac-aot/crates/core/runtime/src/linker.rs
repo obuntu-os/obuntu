@@ -1094,19 +1094,35 @@ fn arm64_context() -> Arm64Context {
 }
 
 /// Calls an arm64 function with these registers, whole numbers past the eighth on the stack.
-pub(crate) fn call_arm64(function: u64, whole: &[u64], real: &[[u64; 2]; 8]) -> Option<([u64; 2], [[u64; 2]; 2])> {
+pub(crate) fn call_arm64_ext(
+    function: u64,
+    whole: &[u64],
+    real: &[[u64; 2]; 8],
+    indirect_x8: u64,
+    self_x20: u64,
+    error_x21: u64,
+    async_x22: u64,
+) -> Option<([u64; 4], [[u64; 2]; 4], u64)> {
     let image = arm64_image_of(function)?;
     let stack = GuestStack::take();
     let mut ctx = Arm64Context::default();
     ctx.x[31] = with_the_rest(stack.top(), whole);
     ctx.x[..whole.len().min(8)].copy_from_slice(&whole[..whole.len().min(8)]);
+    ctx.x[8] = indirect_x8;
+    ctx.x[20] = self_x20;
+    ctx.x[21] = error_x21;
+    ctx.x[22] = async_x22;
     ctx.v[..8].copy_from_slice(real);
     ctx.svc_dispatch = xnu_syscall::dispatch_arm64_svc as *const () as usize as u64;
     ctx.abi_call = linker_arm64_abi_call as *const () as usize as u64;
     ctx.ibr_dispatch = linker_arm64_ibr_dispatch as *const () as usize as u64;
     ctx.simd_exec = obuntu_aot_arm64::simd_exec::obuntu_a64_simd_exec as *const () as usize as u64;
     call_arm64_in_image(&mut ctx, image, function).ok()?;
-    Some(([ctx.x[0], ctx.x[1]], [ctx.v[0], ctx.v[1]]))
+    Some((
+        [ctx.x[0], ctx.x[1], ctx.x[2], ctx.x[3]],
+        [ctx.v[0], ctx.v[1], ctx.v[2], ctx.v[3]],
+        ctx.x[21],
+    ))
 }
 
 /// Exported dyld API: `_NSGetExecutablePath(buf, bufsize)`.
@@ -1293,6 +1309,7 @@ fn adopt_external_swift_stdlib() {
         obuntu_abi_swift::stdlib::adopt_external_stdlib(|sym| {
             gexp.get(sym).and_then(|t| match t {
                 ResolvedTarget::GuestX64 { live_addr } => Some(*live_addr as u64),
+                ResolvedTarget::GuestArm64 { live_va, .. } => Some(*live_va),
                 _ => None,
             })
         });
@@ -1883,7 +1900,7 @@ impl<'a> RecursiveLinker<'a> {
 
         // Recursively load non-system dylib dependencies FIRST (topological order!)
         for dep in &macho.dylibs {
-            if cfg!(target_arch = "x86_64") && macho.arch == Arch::X86_64 {
+            if cfg!(target_arch = "x86_64") && matches!(macho.arch, Arch::X86_64 | Arch::Arm64) {
                 if let Some(swift_path) = find_swift_runtime_dylib(&dep.path) {
                     let _ = self.load_recursive(&swift_path)?;
                     continue;
