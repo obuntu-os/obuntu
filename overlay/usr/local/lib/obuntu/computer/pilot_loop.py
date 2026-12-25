@@ -972,6 +972,12 @@ def run_native_task(
                             use_type_focus = True
                         except Exception:
                             pass
+                        if stopped() or monitor.is_paused() or lockstate.is_locked():
+                            reason = ("the user stopped the task" if stopped() else
+                                      "the screen locked, so it is paused until the owner unlocks" if lockstate.is_locked() else "the user took over")
+                            outcomes += [ActionOutcome(a.call_id, ok=False, skipped=True, detail=f"Not executed: {reason}.")
+                                         for a in res.actions[i:]]
+                            break
                     emit({"step": step, "backend": res.label, "action": act.to_agent_action()})
                     outcome, stop_all = _run_one(act, state, be, actuator, hud, monitor, task, step, steps_limit,
                                                  confirm_enabled, dry_run, background, redact, res.label,
