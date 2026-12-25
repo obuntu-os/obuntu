@@ -3039,42 +3039,6 @@
           "icon": "󰀵",
           "label": "Mac app compatibility",
           "action": "obuntu-install-item mac-apps"
-        },
-        {
-          "id": "mac_spotify",
-          "icon": "󰓇",
-          "label": "Spotify",
-          "action": "obuntu-install-item mac-spotify"
-        },
-        {
-          "id": "mac_teams",
-          "icon": "󰊻",
-          "label": "Microsoft Teams",
-          "action": "obuntu-install-item mac-teams"
-        },
-        {
-          "id": "mac_blender",
-          "icon": "󰂫",
-          "label": "Blender",
-          "action": "obuntu-install-item mac-blender"
-        },
-        {
-          "id": "mac_sketch",
-          "icon": "󰏘",
-          "label": "Sketch",
-          "action": "obuntu-install-item mac-sketch"
-        },
-        {
-          "id": "mac_store",
-          "icon": "󰀵",
-          "label": "Browse Mac App Store",
-          "action": "obuntu-task --show 'Mac App Store' 'obuntu-mac-store'"
-        },
-        {
-          "id": "mac_chatgpt",
-          "icon": "󰚩",
-          "label": "ChatGPT / OpenAI Desktop",
-          "action": "obuntu-install-item mac-chatgpt"
         }
       ]
     },
@@ -3087,36 +3051,6 @@
           "icon": "󰀵",
           "label": "Mac app compatibility",
           "action": "obuntu-install-item mac-apps-remove"
-        },
-        {
-          "id": "rem_mac_spotify",
-          "icon": "󰓇",
-          "label": "Spotify",
-          "action": "obuntu-install-item mac-spotify-remove"
-        },
-        {
-          "id": "rem_mac_teams",
-          "icon": "󰊻",
-          "label": "Microsoft Teams",
-          "action": "obuntu-install-item mac-teams-remove"
-        },
-        {
-          "id": "rem_mac_blender",
-          "icon": "󰂫",
-          "label": "Blender",
-          "action": "obuntu-install-item mac-blender-remove"
-        },
-        {
-          "id": "rem_mac_sketch",
-          "icon": "󰏘",
-          "label": "Sketch",
-          "action": "obuntu-install-item mac-sketch-remove"
-        },
-        {
-          "id": "rem_mac_chatgpt",
-          "icon": "󰚩",
-          "label": "ChatGPT / OpenAI Desktop",
-          "action": "obuntu-install-item mac-chatgpt-remove"
         }
       ]
     }
