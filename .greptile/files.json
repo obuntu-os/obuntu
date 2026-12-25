@@ -9,7 +9,7 @@
     {"path": "docs/security-malware.md", "description": "Malware scanning, confinement, and security boundaries."},
     {"path": "docs/OBUNTU-DOCTOR.md", "description": "Crash and unit failure diagnostics and safe remediation contracts."},
     {"path": "docs/PHONE-COMPANION.md", "description": "Phone companion architecture, pairing, and encrypted remote control."},
-    {"path": "docs/PHONE-COMPANION-PHASE2.md", "description": "Phase 2 phone companion screen streaming and protocol details."},
+    {"path": "docs/PHONE-COMPANION-PHASE2.md", "description": "Phone companion administrator passwords, permission requests, and USB approvals."},
     {"path": "docs/agent-layer.md", "description": "Obuntu computer-use, safety gates, and local AI agent architecture."},
     {"path": "docs/OBUNTU-MODELS-PLAN.md", "description": "Local AI model tiers, VRAM budgets, and inference runtime setup."},
     {"path": "docs/UI-DESIGN-TOKENS.md", "description": "Quickshell and native desktop UI design tokens and layout rules."},
