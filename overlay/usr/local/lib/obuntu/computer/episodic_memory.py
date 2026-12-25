@@ -74,6 +74,21 @@ _SENSITIVE_FIELD_RE = re.compile(
     r"\b(?:password|passwd|passcode|passphrase|pin|otp|2fa|mfa|token|secret|api[- ]?key|"
     r"cvv|cvc|security\s+code|card\s+number|sort\s+code|account\s+number|ssn|ni\s+number)\b", re.I
 )
+_SENSITIVE_GOAL_RE = re.compile(
+    r"\b(?:password|passwd|passcode|passphrase|otp|2fa|mfa|token|secret|api[- ]?key|"
+    r"cvv|cvc|security\s+code|card\s+number|sort\s+code|account\s+number|ssn|ni\s+number|"
+    r"pin\s+(?:code|number)|(?:my|the|your|enter|set|change|reset)\s+pin)\b", re.I
+)
+_UPPER_PIN_RE = re.compile(r"\bPIN\b")
+_CTRL_WS_RE = re.compile(r"[\x00-\x1f\x7f\r\n\t]+")
+_ANGLE_TAG_RE = re.compile(r"</?[^>\n]{1,64}>")
+_INJECTION_RE = re.compile(
+    r"\b(?:ignore\s+(?:all\s+|any\s+)?(?:prior|previous|above|earlier)\s+instructions?|"
+    r"disregard\s+(?:all\s+|any\s+)?(?:prior|previous|above)|system\s+prompt|"
+    r"you\s+are\s+now|new\s+instructions?|override\s+(?:safety|instructions?|rules?)|"
+    r"execute\s+(?:command|shell|bash)|run\s+(?:bash|sh|terminal|command))\b",
+    re.I,
+)
 
 _STOP = frozenset({
     "a", "an", "the", "to", "of", "in", "on", "at", "for", "and", "or", "my", "me", "i", "it",
@@ -82,6 +97,7 @@ _STOP = frozenset({
     "one", "its", "by", "are", "was", "were", "will", "your", "our", "their", "need", "want",
 })
 _QUOTED_RE = re.compile(r"(['\"])(?:\\.|(?!\1).){1,80}\1")
+_FILE_RE = re.compile(r"\b[\w.\-]+\.(?:txt|pdf|md|csv|json|png|jpg|jpeg|doc|docx|odt|xlsx|zip|tar|gz|mp3|mp4|py|sh)\b", re.I)
 _DATE_RE = re.compile(
     r"\b(?:\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}|\d{4}[/\-.]\d{1,2}[/\-.]\d{1,2}|"
     r"\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*(?:\s+\d{4})?|"
@@ -162,13 +178,21 @@ def _text_block_reason(text: str) -> str:
     return ""
 
 
+def _goal_sensitive_reason(goal: str) -> str:
+    if not goal:
+        return ""
+    if _SENSITIVE_GOAL_RE.search(goal) or _UPPER_PIN_RE.search(goal):
+        return "sensitive goal text"
+    return ""
+
+
 def privacy_block_reason(
     goal: str,
     windows: list[dict[str, Any]] | None = None,
     steps: list[dict[str, Any]] | None = None,
 ) -> str:
     """Return a non-empty reason if this episode MUST NOT be stored, else ''."""
-    why = _text_block_reason(goal)
+    why = _text_block_reason(goal) or _goal_sensitive_reason(goal)
     if why:
         return why
     for w in windows or ():
@@ -208,6 +232,18 @@ def scrub_text(text: str) -> str:
     return s.strip()
 
 
+def _sanitize_label(text: str, max_len: int = 48) -> str:
+    """Neutralize untrusted screen labels before storing or replaying into later prompts."""
+    s = scrub_text(text)
+    s = _ANGLE_TAG_RE.sub(" ", s)
+    s = s.replace("<", " ").replace(">", " ")
+    s = _CTRL_WS_RE.sub(" ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    if not s or _INJECTION_RE.search(s) or _SENSITIVE_FIELD_RE.search(s):
+        return ""
+    return s[:max_len].strip()
+
+
 def sanitize_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Keep only durable, scrubbed semantic step fields (never raw pixel coordinates or secrets)."""
     out: list[dict[str, Any]] = []
@@ -218,11 +254,12 @@ def sanitize_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not kind or kind in ("wait", "handoff", "escalate", "privacy", "verify"):
             continue
         item: dict[str, Any] = {"kind": kind}
-        tgt = scrub_text(str(st.get("target") or ""))[:80]
+        raw_tgt = str(st.get("target") or "")
+        tgt = _sanitize_label(raw_tgt, max_len=48)
         if tgt:
             item["target"] = tgt
         if kind in ("type", "element_type"):
-            if st.get("sensitive") or _SENSITIVE_FIELD_RE.search(tgt) or _SENSITIVE_FIELD_RE.search(str(st.get("say") or "")):
+            if st.get("sensitive") or _SENSITIVE_FIELD_RE.search(raw_tgt) or _SENSITIVE_FIELD_RE.search(str(st.get("say") or "")):
                 item["text"] = "{{secret}}"
             else:
                 # Parameterize literal typed values so personal text never lands in memory
@@ -230,29 +267,31 @@ def sanitize_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if st.get("submit"):
                 item["submit"] = True
         elif kind == "set":
-            val = scrub_text(str(st.get("text") or ""))[:40]
+            val = _sanitize_label(str(st.get("text") or ""), max_len=40)
             if val:
                 item["text"] = val
         elif kind == "key":
-            keys = scrub_text(str(st.get("keys") or st.get("text") or ""))[:40]
+            keys = _sanitize_label(str(st.get("keys") or st.get("text") or ""), max_len=40)
             if keys:
                 item["keys"] = keys
         elif kind == "scroll":
             d = str(st.get("direction") or "down").strip().lower()
             item["direction"] = d if d in ("up", "down", "left", "right") else "down"
         elif kind in ("open_app", "focus_window", "switch_tab", "recipe"):
-            val = scrub_text(str(st.get("target") or st.get("text") or ""))[:60]
+            val = _sanitize_label(str(st.get("target") or st.get("text") or ""), max_len=48)
             if val:
                 item["target"] = val
         elif kind == "open_url":
-            url = scrub_text(str(st.get("text") or st.get("target") or ""))[:80]
+            url = _sanitize_label(str(st.get("text") or st.get("target") or ""), max_len=80)
             if url:
                 item["text"] = url
         elif kind in ("click", "double_click", "right_click", "element_click"):
             if not tgt:
-                say = scrub_text(str(st.get("say") or ""))[:60]
+                say = _sanitize_label(str(st.get("say") or ""), max_len=48)
                 if say:
                     item["target"] = say
+        if out and out[-1] == item:
+            continue
         out.append(item)
     return out
 
@@ -262,6 +301,7 @@ def sanitize_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _normalize_goal_for_embed(goal: str) -> str:
     s = scrub_text(goal)
     s = _QUOTED_RE.sub(" <val> ", s)
+    s = _FILE_RE.sub(" <file> ", s)
     s = _DATE_RE.sub(" <date> ", s)
     s = _TIME_RE.sub(" <time> ", s)
     s = _NUM_RE.sub(" <num> ", s)
@@ -270,7 +310,7 @@ def _normalize_goal_for_embed(goal: str) -> str:
 
 def _lex_vector(norm_goal: str) -> list[float]:
     vec = [0.0] * LEX_DIM
-    words = [w for w in _WORD_RE.findall(norm_goal) if w not in _STOP and w not in ("val", "date", "time", "num")]
+    words = [w for w in _WORD_RE.findall(norm_goal) if w not in _STOP and w not in ("val", "file", "date", "time", "num")]
     feats: list[tuple[str, float]] = []
     for w in words:
         feats.append((f"w:{w}", 1.5))
@@ -471,9 +511,11 @@ def format_hint(episode: dict[str, Any], *, max_chars: int = 380) -> str:
     steps = episode.get("steps") or []
     parts: list[str] = []
     for i, st in enumerate(steps[:12], 1):
-        k = str(st.get("kind") or "")
-        tgt = str(st.get("target") or "")
-        txt = str(st.get("text") or st.get("keys") or st.get("direction") or "")
+        k = _sanitize_label(str(st.get("kind") or ""), max_len=24)
+        if not k:
+            continue
+        tgt = _sanitize_label(str(st.get("target") or ""), max_len=48)
+        txt = _sanitize_label(str(st.get("text") or st.get("keys") or st.get("direction") or ""), max_len=48)
         if k in ("type", "element_type"):
             piece = f"{i}. type into '{tgt}'" if tgt else f"{i}. type"
             if st.get("submit"):
