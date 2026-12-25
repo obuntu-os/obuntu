@@ -53,6 +53,7 @@ from .perception import (
 )
 from .providers import (
     ActionOutcome,
+    EscalatingProvider,
     Geometry,
     Observation,
     PilotAction,
@@ -66,6 +67,8 @@ from .providers import (
     make,
     normalize_usage,
 )
+from .providers import escalating as _escalating
+from .providers.local_vlm import LocalVisionPilot
 from .recipes import run_recipe
 import lockstate
 from .safety import classify_action_safety, detect_handoff, log_computer_audit
@@ -319,7 +322,7 @@ def resolve_backend(backend: str | None, provider: str | None, model: str | None
             return None, str(e)
         if isinstance(be, TextOnlyPlanner):
             return None, note
-        return be, note
+        return _maybe_wrap_cpu_first(be, policy), note
     if backend == "legacy":
         return None, ""
     if backend == "text":
@@ -334,7 +337,18 @@ def resolve_backend(backend: str | None, provider: str | None, model: str | None
         if "screenshot" in why.lower():
             return TextOnlyPlanner(route_provider=be.route_provider or provider or None), f"{be.label}: {why}"
         raise ProviderUnavailable(why)
-    return be, ""
+    return _maybe_wrap_cpu_first(be, policy), ""
+
+
+def _maybe_wrap_cpu_first(be: PilotProvider, policy: dict[str, Any]) -> PilotProvider:
+    """When opt-in CPU-first escalation is enabled, place a local CPU text planner in front of LocalVisionPilot."""
+    if not _escalating.enabled(policy) or not isinstance(be, LocalVisionPilot):
+        return be
+    pid, cpu_model = _escalating.cpu_spec(policy)
+    if not pid or not cpu_model:
+        return be
+    fast = TextOnlyPlanner(route_provider=pid, model=cpu_model)
+    return EscalatingProvider(fast, be)
 
 
 def _cloud_bound(be: PilotProvider) -> bool:
@@ -918,6 +932,7 @@ def run_native_task(
                 except ProviderError as e:
                     retries += 1
                     if be.escalate(session, "unusable answer"):
+                        look_next = True
                         task.step("Using a stronger model for the rest of this task", "escalate", ok=True,
                                   detail="the last answer was unusable")
                     history_out.append(f"Step {step}: model error: {e}")
