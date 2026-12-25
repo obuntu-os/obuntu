@@ -396,15 +396,68 @@ fn find_matching_mac_icon(bundle_name: &str) -> Option<PathBuf> {
     None
 }
 
+pub(crate) fn sanitize_path_component(raw: &str, fallback: &str) -> String {
+    let mut s: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    while s.starts_with('.') {
+        s.remove(0);
+    }
+    if s.is_empty() || s == "." || s == ".." {
+        fallback.to_owned()
+    } else {
+        s
+    }
+}
+
+pub(crate) fn safe_cache_child(base: &Path, raw: &str, fallback: &str) -> Result<PathBuf, String> {
+    let clean = sanitize_path_component(raw, fallback);
+    let mut comps = Path::new(&clean).components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(_)), None) => {
+            let joined = base.join(&clean);
+            if !joined.starts_with(base) {
+                return Err(format!("refusing path outside cache directory: {raw}"));
+            }
+            Ok(joined)
+        }
+        _ => Err(format!("refusing unsafe cache path component: {raw}")),
+    }
+}
+
+pub(crate) struct StagingGuard(pub(crate) PathBuf);
+impl Drop for StagingGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 fn install_source(
     source: &Path,
     pref: ArchPreference,
     cache_dir: &Path,
     desktop_dir: Option<&Path>,
 ) -> Result<Vec<PathBuf>, String> {
+    static STAGING_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let tel = TelemetrySink::new();
-    let staging = cache_dir.join("staging");
-    let extracted = extract_package(source, &staging)?;
+    let seq = STAGING_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let staging_guard = StagingGuard(cache_dir.join(format!(
+        "staging-{}-{stamp}-{seq}",
+        std::process::id()
+    )));
+    let _ = fs::remove_dir_all(&staging_guard.0);
+    let extracted = extract_package(source, &staging_guard.0)?;
     println!(
         "Package {} ({}) -> {} .app bundle(s), {} standalone Mach-O(s)",
         source.display(),
@@ -424,7 +477,8 @@ fn install_source(
             move_bundle_to_apps(app, &apps_root)?
         };
         let insp = inspect_app_bundle(&final_app).map_err(|e| e.to_string())?;
-        let app_cache_dir = cache_dir.join(&insp.bundle_id);
+        let safe_id = sanitize_path_component(&insp.bundle_id, "unknown.app");
+        let app_cache_dir = safe_cache_child(cache_dir, &safe_id, "unknown.app")?;
         fs::create_dir_all(&app_cache_dir).map_err(|e| e.to_string())?;
 
         // 1. Pre-index Info.plist + nibs + Assets.car + frameworks into zero-copy bundle.omc
@@ -435,7 +489,8 @@ fn install_source(
         // 2. AOT-compile main Mach-O executable into native Linux ELF64
         let macho_bytes = fs::read(&insp.main_executable).map_err(|e| e.to_string())?;
         let (elf_bytes, summary) = compile_macho_to_elf(&macho_bytes, pref, &tel)?;
-        let elf_path = app_cache_dir.join(format!("{}.{}.aot.elf", insp.executable_name, summary.source_arch.as_str()));
+        let safe_exec = sanitize_path_component(&insp.executable_name, "app");
+        let elf_path = app_cache_dir.join(format!("{safe_exec}.{}.aot.elf", summary.source_arch.as_str()));
         fs::write(&elf_path, &elf_bytes).map_err(|e| e.to_string())?;
 
         let ls_cat = insp.plist_strings.get("LSApplicationCategoryType").map(String::as_str);
@@ -453,11 +508,6 @@ fn install_source(
         );
 
         if let Some(ddir) = desktop_dir {
-            let safe_id: String = insp
-                .bundle_id
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
-                .collect();
             let icon_out = default_icons_dir().join(format!("{safe_id}.png"));
             let icon_file = insp.plist_strings.get("CFBundleIconFile").map(String::as_str);
             let icon = extract_bundle_icon_png(&final_app, icon_file, &icon_out)
@@ -483,7 +533,8 @@ fn install_source(
     }
 
     for macho in &extracted.discovered_machos {
-        let stem = macho.file_name().and_then(|s| s.to_str()).unwrap_or("binary");
+        let raw_stem = macho.file_name().and_then(|s| s.to_str()).unwrap_or("binary");
+        let stem = sanitize_path_component(raw_stem, "binary");
         let bytes = fs::read(macho).map_err(|e| e.to_string())?;
         let (elf_bytes, summary) = compile_macho_to_elf(&bytes, pref, &tel)?;
         let out_dir = cache_dir.join("bin");
@@ -928,4 +979,33 @@ fn cmd_bench(args: &[String]) -> Result<(), String> {
         fs::write(&out, tel.snapshot().to_json()).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_cache_child_blocks_traversal_and_absolute_bundle_ids() {
+        let base = Path::new("/tmp/obuntu-cache-root");
+        for bad in ["../../etc/cron.d", "/tmp/outside", "..", ".", ".../escape", ""] {
+            let p = safe_cache_child(base, bad, "unknown.app").expect("sanitized");
+            assert!(p.starts_with(base), "escaped base for {bad}: {}", p.display());
+            assert_eq!(p.parent(), Some(base), "nested path for {bad}: {}", p.display());
+        }
+        let ok = safe_cache_child(base, "com.example.MyApp-1", "unknown.app").unwrap();
+        assert_eq!(ok, base.join("com.example.MyApp-1"));
+    }
+
+    #[test]
+    fn staging_guard_cleans_up_temp_directory() {
+        let tmp = env::temp_dir().join(format!("obuntu-staging-guard-{}", std::process::id()));
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(tmp.join("stale"), b"old").unwrap();
+        {
+            let _g = StagingGuard(tmp.clone());
+            assert!(tmp.is_dir());
+        }
+        assert!(!tmp.exists());
+    }
 }

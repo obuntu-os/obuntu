@@ -45,7 +45,7 @@ ARCH="$(dpkg --print-architecture)"
 P=/pkg
 D=$P/usr/share/doc/obuntu-mac
 S=$P/usr/share/obuntu/mac-aot/swift
-mkdir -p $P/usr/bin $D $S /out
+mkdir -p $P/usr/bin $D $S $P/DEBIAN /out
 install -m 0755 target/release/obuntu-mac-aot $P/usr/bin/obuntu-mac-aot
 ln -sf obuntu-mac-aot $P/usr/bin/obuntu-mac
 

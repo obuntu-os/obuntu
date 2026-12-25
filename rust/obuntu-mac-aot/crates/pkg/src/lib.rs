@@ -65,7 +65,13 @@ pub fn safe_join(root: &Path, member: &str) -> Result<PathBuf, String> {
 
 /// Write a file, directory, or symlink entry safely under `root`.
 pub fn safe_write_entry(root: &Path, member: &str, mode: u32, body: &[u8]) -> Result<(), String> {
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::io::Write;
+    use std::os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt};
+    #[cfg(target_arch = "aarch64")]
+    const O_NOFOLLOW: i32 = 0o100000;
+    #[cfg(not(target_arch = "aarch64"))]
+    const O_NOFOLLOW: i32 = 0o400000;
+
     let dest = safe_join(root, member)?;
     // A link from the package must not lead a later file out of `root`.
     let mut up = dest.parent();
@@ -77,6 +83,9 @@ pub fn safe_write_entry(root: &Path, member: &str, mode: u32, body: &[u8]) -> Re
     }
     match mode & 0o170000 {
         0o040000 => {
+            if fs::symlink_metadata(&dest).is_ok_and(|m| m.is_symlink()) {
+                return Err(format!("refusing to write through a link: {member}"));
+            }
             fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
         }
         0o120000 => {
@@ -89,12 +98,22 @@ pub fn safe_write_entry(root: &Path, member: &str, mode: u32, body: &[u8]) -> Re
             }
         }
         _ => {
+            if fs::symlink_metadata(&dest).is_ok_and(|m| m.is_symlink()) {
+                return Err(format!("refusing to write through a link: {member}"));
+            }
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            fs::write(&dest, body).map_err(|e| format!("{}: {e}", dest.display()))?;
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .custom_flags(O_NOFOLLOW)
+                .open(&dest)
+                .map_err(|e| format!("{}: {e}", dest.display()))?;
+            file.write_all(body).map_err(|e| format!("{}: {e}", dest.display()))?;
             let perms = fs::Permissions::from_mode((mode & 0o755) | 0o600);
-            let _ = fs::set_permissions(&dest, perms);
+            let _ = file.set_permissions(perms);
         }
     }
     Ok(())
@@ -278,6 +297,11 @@ mod tests {
         safe_write_entry(&root, "out", 0o120777, outside.to_str().unwrap().as_bytes()).unwrap();
         assert!(safe_write_entry(&root, "out/file", 0o100644, b"x").is_err());
         assert!(!outside.join("file").exists());
+        let victim = outside.join("victim.txt");
+        fs::write(&victim, b"safe").unwrap();
+        safe_write_entry(&root, "direct", 0o120777, victim.to_str().unwrap().as_bytes()).unwrap();
+        assert!(safe_write_entry(&root, "direct", 0o100644, b"overwritten").is_err());
+        assert_eq!(fs::read(&victim).unwrap(), b"safe");
         safe_write_entry(&root, "in/file", 0o100644, b"x").unwrap();
         assert_eq!(fs::read(root.join("in/file")).unwrap(), b"x");
         fs::remove_dir_all(&tmp).unwrap();

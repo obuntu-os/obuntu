@@ -452,6 +452,15 @@ extern "C" fn body_view_edge_insets(f: &mut SwiftFrame) {
 }
 crate::swift_entry!(obuntu_aot_view_edge_insets, body_view_edge_insets);
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CgRectAbi {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
 // CGRect.fill(using:) -> draws into current NSGraphicsContext via NSBezierPath.fillRect:
 extern "C" fn body_cgrect_fill(f: &mut SwiftFrame) {
     let bp_cls = objc_getClass(c"NSBezierPath".as_ptr()) as *mut c_void;
@@ -475,9 +484,9 @@ extern "C" fn body_cgrect_fill(f: &mut SwiftFrame) {
         } else {
             (f.f64_arg(0), f.f64_arg(1), f.f64_arg(2), f.f64_arg(3))
         };
-        let rect_fn: extern "C" fn(*mut c_void, *const std::ffi::c_char, f64, f64, f64, f64) =
+        let rect_fn: extern "C" fn(*mut c_void, *const std::ffi::c_char, CgRectAbi) =
             unsafe { std::mem::transmute(imp) };
-        rect_fn(bp_cls, sel, x, y, w, h);
+        rect_fn(bp_cls, sel, CgRectAbi { x, y, w, h });
     }
 }
 crate::swift_entry!(obuntu_aot_cgrect_fill, body_cgrect_fill);
@@ -504,9 +513,9 @@ extern "C" fn body_cgrect_frame(f: &mut SwiftFrame) {
         } else {
             (f.f64_arg(1), f.f64_arg(2), f.f64_arg(3), f.f64_arg(4))
         };
-        let rect_fn: extern "C" fn(*mut c_void, *const std::ffi::c_char, f64, f64, f64, f64) =
+        let rect_fn: extern "C" fn(*mut c_void, *const std::ffi::c_char, CgRectAbi) =
             unsafe { std::mem::transmute(imp) };
-        rect_fn(bp_cls, sel, x, y, w, h);
+        rect_fn(bp_cls, sel, CgRectAbi { x, y, w, h });
     }
 }
 crate::swift_entry!(obuntu_aot_cgrect_frame, body_cgrect_frame);
@@ -658,5 +667,46 @@ mod tests {
         )
         .ints[0];
         assert_eq!(scalar, 0xf700);
+    }
+
+    #[test]
+    fn cgrect_fill_and_frame_pass_struct_by_value() {
+        use std::sync::Mutex;
+        static CAPTURED: OnceLock<Mutex<Vec<(usize, f64, f64, f64, f64)>>> = OnceLock::new();
+        extern "C" fn mock_fill(_cls: *mut c_void, _sel: *const std::ffi::c_char, r: CgRectAbi) {
+            CAPTURED.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap().push((1, r.x, r.y, r.w, r.h));
+        }
+        extern "C" fn mock_stroke(_cls: *mut c_void, _sel: *const std::ffi::c_char, r: CgRectAbi) {
+            CAPTURED.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap().push((2, r.x, r.y, r.w, r.h));
+        }
+        let ns_obj = objc_getClass(c"NSObject".as_ptr());
+        let bp_cls = if objc_getClass(c"NSBezierPath".as_ptr()).is_null() {
+            let cls = obuntu_abi_objc::runtime::objc_allocateClassPair(ns_obj, c"NSBezierPath".as_ptr(), 0);
+            obuntu_abi_objc::runtime::objc_registerClassPair(cls);
+            cls as *mut c_void
+        } else {
+            objc_getClass(c"NSBezierPath".as_ptr()) as *mut c_void
+        };
+        let meta = obuntu_abi_objc::runtime::object_getClass(bp_cls) as *mut obuntu_abi_objc::runtime::ObjcClass;
+        let prev_fill = obuntu_abi_objc::runtime::class_replaceMethod(meta, intern_sel("fillRect:"), mock_fill as *const c_void, c"v@:{CGRect={CGPoint=dd}{CGSize=dd}}".as_ptr());
+        let prev_stroke = obuntu_abi_objc::runtime::class_replaceMethod(meta, intern_sel("strokeRect:"), mock_stroke as *const c_void, c"v@:{CGRect={CGPoint=dd}{CGSize=dd}}".as_ptr());
+        CAPTURED.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap().clear();
+
+        let rect = CgRectAbi { x: 10.5, y: 20.25, w: 300.0, h: 150.75 };
+        let mut syms = HashMap::new();
+        register_appkit_overlay_symbols(&mut syms);
+        call(syms["_$sSo6CGRectV6AppKitE4fill5usingySo22NSCompositingOperationV_tF"] as u64, &raw const rect as u64, 0, &[2]);
+        call(syms["_$sSo6CGRectV6AppKitE5frame9withWidth5usingy12CoreGraphics7CGFloatV_So22NSCompositingOperationVtF"] as u64, &raw const rect as u64, 0, &[2]);
+
+        // Restore any previous implementations
+        if !prev_fill.is_null() {
+            obuntu_abi_objc::runtime::class_replaceMethod(meta, intern_sel("fillRect:"), prev_fill, c"v@:{CGRect={CGPoint=dd}{CGSize=dd}}".as_ptr());
+        }
+        if !prev_stroke.is_null() {
+            obuntu_abi_objc::runtime::class_replaceMethod(meta, intern_sel("strokeRect:"), prev_stroke, c"v@:{CGRect={CGPoint=dd}{CGSize=dd}}".as_ptr());
+        }
+
+        let got = CAPTURED.get().unwrap().lock().unwrap().clone();
+        assert_eq!(got, vec![(1, 10.5, 20.25, 300.0, 150.75), (2, 10.5, 20.25, 300.0, 150.75)]);
     }
 }

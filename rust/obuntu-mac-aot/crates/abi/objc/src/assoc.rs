@@ -1,6 +1,6 @@
 //! Objective-C Associated Objects (`objc_setAssociatedObject`, `objc_getAssociatedObject`, `objc_removeAssociatedObjects`).
 
-use crate::runtime::{objc_msgSend, objc_release, objc_retain};
+use crate::runtime::{objc_autorelease, objc_msgSend, objc_release, objc_retain};
 use crate::selector::intern_sel;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -40,6 +40,11 @@ fn policy_retains(policy: usize) -> bool {
 #[inline]
 fn policy_copies(policy: usize) -> bool {
     matches!(policy, OBJC_ASSOCIATION_COPY_NONATOMIC | OBJC_ASSOCIATION_COPY)
+}
+
+#[inline]
+fn policy_atomic(policy: usize) -> bool {
+    matches!(policy, OBJC_ASSOCIATION_RETAIN | OBJC_ASSOCIATION_COPY)
 }
 
 fn acquire_value(value: *mut c_void, policy: usize) -> *mut c_void {
@@ -100,11 +105,25 @@ pub extern "C" fn objc_getAssociatedObject(
     if object.is_null() || key.is_null() {
         return std::ptr::null_mut();
     }
-    let tbl = assoc_table().read().unwrap();
-    tbl.get(&(object as usize))
-        .and_then(|m| m.get(&(key as usize)))
-        .map(|e| e.value as *mut c_void)
-        .unwrap_or(std::ptr::null_mut())
+    let (val, should_autorelease) = {
+        let tbl = assoc_table().read().unwrap();
+        match tbl.get(&(object as usize)).and_then(|m| m.get(&(key as usize))).copied() {
+            Some(entry) if entry.value != 0 => {
+                let ptr = entry.value as *mut c_void;
+                if policy_atomic(entry.policy) {
+                    (objc_retain(ptr), true)
+                } else {
+                    (ptr, false)
+                }
+            }
+            _ => (std::ptr::null_mut(), false),
+        }
+    };
+    if should_autorelease && !val.is_null() {
+        objc_autorelease(val)
+    } else {
+        val
+    }
 }
 
 pub extern "C" fn objc_removeAssociatedObjects(object: *mut c_void) {
@@ -121,5 +140,39 @@ pub extern "C" fn objc_removeAssociatedObjects(object: *mut c_void) {
                 objc_release(entry.value as *mut c_void);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::{
+        is_objc_deallocating, objc_alloc_init, objc_autoreleasePoolPop, objc_autoreleasePoolPush,
+        objc_getClass,
+    };
+
+    #[test]
+    fn atomic_associated_object_stays_alive_across_removal_until_pool_pop() {
+        let ns_obj = objc_getClass(c"NSObject".as_ptr());
+        let host = objc_alloc_init(ns_obj);
+        let value = objc_alloc_init(ns_obj);
+        let key: u8 = 0;
+
+        objc_setAssociatedObject(host, (&key as *const u8).cast(), value, OBJC_ASSOCIATION_RETAIN);
+        // Drop our own strong ref; only the association keeps `value` alive.
+        objc_release(value);
+
+        let pool = objc_autoreleasePoolPush();
+        let got = objc_getAssociatedObject(host, (&key as *const u8).cast());
+        assert_eq!(got, value);
+        // Clearing the association while `got` is in the autorelease pool must not free `got`.
+        objc_setAssociatedObject(host, (&key as *const u8).cast(), std::ptr::null_mut(), OBJC_ASSOCIATION_ASSIGN);
+        assert!(!is_objc_deallocating(got));
+        // Retaining `got` succeeds because the pool still holds a live reference.
+        objc_retain(got);
+        objc_autoreleasePoolPop(pool);
+        assert!(!is_objc_deallocating(got));
+        objc_release(got);
+        objc_release(host);
     }
 }

@@ -214,89 +214,6 @@ fn corrupted(what: &str) -> u64 {
     errors::corrupted(&Path::default(), what)
 }
 
-/// Strip JSON5 single-line (`//`) and block (`/* */`) comments and trailing commas outside
-/// string literals so standard JSON parsing accepts common JSON5 inputs.
-fn strip_json5(src: &[u8]) -> Vec<u8> {
-    let mut no_comments = Vec::with_capacity(src.len());
-    let mut i = 0usize;
-    let mut in_str: Option<u8> = None;
-    let mut escape = false;
-    while i < src.len() {
-        let b = src[i];
-        if let Some(q) = in_str {
-            no_comments.push(b);
-            if escape {
-                escape = false;
-            } else if b == b'\\' {
-                escape = true;
-            } else if b == q {
-                in_str = None;
-            }
-            i += 1;
-            continue;
-        }
-        if b == b'"' {
-            in_str = Some(b);
-            no_comments.push(b);
-            i += 1;
-        } else if b == b'/' && i + 1 < src.len() && src[i + 1] == b'/' {
-            i += 2;
-            while i < src.len() && src[i] != b'\n' {
-                i += 1;
-            }
-        } else if b == b'/' && i + 1 < src.len() && src[i + 1] == b'*' {
-            i += 2;
-            while i + 1 < src.len() && !(src[i] == b'*' && src[i + 1] == b'/') {
-                i += 1;
-            }
-            i = (i + 2).min(src.len());
-        } else {
-            no_comments.push(b);
-            i += 1;
-        }
-    }
-    // Strip trailing commas before `}` or `]` outside strings.
-    let mut out = Vec::with_capacity(no_comments.len());
-    let mut j = 0usize;
-    let mut in_str = false;
-    let mut escape = false;
-    while j < no_comments.len() {
-        let b = no_comments[j];
-        if in_str {
-            out.push(b);
-            if escape {
-                escape = false;
-            } else if b == b'\\' {
-                escape = true;
-            } else if b == b'"' {
-                in_str = false;
-            }
-            j += 1;
-            continue;
-        }
-        if b == b'"' {
-            in_str = true;
-            out.push(b);
-            j += 1;
-        } else if b == b',' {
-            let mut k = j + 1;
-            while k < no_comments.len() && matches!(no_comments[k], b' ' | b'\t' | b'\r' | b'\n') {
-                k += 1;
-            }
-            if k < no_comments.len() && matches!(no_comments[k], b'}' | b']') {
-                j += 1; // skip trailing comma
-            } else {
-                out.push(b);
-                j += 1;
-            }
-        } else {
-            out.push(b);
-            j += 1;
-        }
-    }
-    out
-}
-
 /// `decode(_:from:)`: `(T.Type, data, T, T: Decodable)`.
 extern "C" fn decode_json(f: &mut SwiftFrame) {
     let c = coder(f.self_);
@@ -308,8 +225,8 @@ extern "C" fn decode_json(f: &mut SwiftFrame) {
             o.allows_json5,
         )
     };
-    let data = if allows_json5 { strip_json5(&raw) } else { raw };
-    let document = value::parse(&data).map_err(|e| corrupted(&format!("The given data was not valid JSON. {e}")));
+    let parsed = if allows_json5 { value::parse_json5(&raw) } else { value::parse(&raw) };
+    let document = parsed.map_err(|e| corrupted(&format!("The given data was not valid JSON. {e}")));
     match document.and_then(|d| decode::decode_document(d, settings, f.arg(3), f.arg(4), f.indirect)) {
         Ok(()) => f.error = 0,
         Err(e) => throw(f, e),
@@ -544,22 +461,39 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
 
 #[cfg(test)]
 mod json5_tests {
-    use super::strip_json5;
+    use super::value::{self, Value};
 
     #[test]
-    fn strip_json5_handles_comments_trailing_commas_and_preserves_strings() {
+    fn json5_parses_single_quotes_unquoted_keys_comments_trailing_commas_and_numbers() {
         let src = br#"{
             // single-line comment
-            "url": "https://example.com/*not-a-comment*/",
+            'name': 'demo',
+            url: 'https://example.com//not-a-comment/*still-string*/',
+            quoted: 'it\'s "ok"',
             /* block
                comment */
-            "arr": [1, 2, 3,],
+            $hex: 0x2a,
+            _plus: +3.5,
+            leadDot: .5,
+            trailDot: 5.,
+            arr: [1, 2, 3,],
         }"#;
-        let cleaned = strip_json5(src);
-        let s = std::str::from_utf8(&cleaned).unwrap();
-        assert!(s.contains("\"https://example.com/*not-a-comment*/\""));
-        assert!(!s.contains("single-line"));
-        assert!(!s.contains("block"));
-        assert!(super::value::parse(&cleaned).is_ok(), "cleaned JSON5 failed to parse: {s}");
+        let doc = value::parse_json5(src).expect("valid JSON5 should parse");
+        assert_eq!(doc.get("name"), Some(&Value::String("demo".into())));
+        assert_eq!(
+            doc.get("url"),
+            Some(&Value::String("https://example.com//not-a-comment/*still-string*/".into()))
+        );
+        assert_eq!(doc.get("quoted"), Some(&Value::String("it's \"ok\"".into())));
+        assert_eq!(doc.get("$hex"), Some(&Value::Number("42".into())));
+        assert_eq!(doc.get("_plus"), Some(&Value::Number("3.5".into())));
+        assert_eq!(doc.get("leadDot"), Some(&Value::Number("0.5".into())));
+        assert_eq!(doc.get("trailDot"), Some(&Value::Number("5.0".into())));
+        assert!(matches!(doc.get("arr"), Some(Value::Array(a)) if a.len() == 3));
+
+        // Strict JSON parser must still reject JSON5-only forms.
+        assert!(value::parse(b"{'name':'demo'}").is_err());
+        assert!(value::parse(b"{name: \"demo\"}").is_err());
+        assert!(value::parse(b"[1,]").is_err());
     }
 }

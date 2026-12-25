@@ -32,12 +32,29 @@ fn desc_allocs() -> &'static Mutex<HashSet<usize>> {
     S.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
+#[derive(Clone, Default)]
 struct AeStorage {
     bytes: Vec<u8>,
     event_class: u32,
     event_id: u32,
-    params: HashMap<u32, (u32, Vec<u8>)>,
-    list_items: Vec<(u32, Vec<u8>)>,
+    params: HashMap<u32, (u32, AeStorage)>,
+    list_items: Vec<(u32, AeStorage)>,
+}
+
+fn alloc_desc_from_storage(type_code: u32, storage: AeStorage, result: *mut AeDesc) -> i16 {
+    if result.is_null() {
+        return PARAM_ERR;
+    }
+    let handle = Box::into_raw(Box::new(storage)) as *mut c_void;
+    desc_allocs().lock().unwrap_or_else(|e| e.into_inner()).insert(handle as usize);
+    unsafe {
+        *result = AeDesc {
+            descriptor_type: type_code,
+            _pad: 0,
+            data_handle: handle,
+        };
+    }
+    NO_ERR
 }
 
 pub extern "C" fn ae_install_event_handler(
@@ -252,12 +269,12 @@ pub extern "C" fn ae_put_param_desc(
         if !allocs.contains(&(handle as usize)) {
             return PARAM_ERR;
         }
-        let bytes = if !src_h.is_null() && allocs.contains(&(src_h as usize)) {
-            unsafe { (*(src_h as *const AeStorage)).bytes.clone() }
+        let st = if !src_h.is_null() && allocs.contains(&(src_h as usize)) {
+            unsafe { (*(src_h as *const AeStorage)).clone() }
         } else {
-            Vec::new()
+            AeStorage::default()
         };
-        (ty, bytes)
+        (ty, st)
     };
     unsafe {
         (*(handle as *mut AeStorage)).params.insert(keyword, (ty, data));
@@ -286,8 +303,9 @@ pub extern "C" fn ae_put_param_ptr(
     } else {
         Vec::new()
     };
+    let st = AeStorage { bytes, ..AeStorage::default() };
     unsafe {
-        (*(handle as *mut AeStorage)).params.insert(keyword, (type_code, bytes));
+        (*(handle as *mut AeStorage)).params.insert(keyword, (type_code, st));
     }
     NO_ERR
 }
@@ -330,22 +348,22 @@ pub extern "C" fn ae_put_desc(
     let handle = unsafe { (*list).data_handle };
     let src_h = unsafe { (*desc).data_handle };
     let ty = unsafe { (*desc).descriptor_type };
-    let bytes = {
+    let item_st = {
         let allocs = desc_allocs().lock().unwrap_or_else(|e| e.into_inner());
         if handle.is_null() || !allocs.contains(&(handle as usize)) {
             return PARAM_ERR;
         }
         if !src_h.is_null() && allocs.contains(&(src_h as usize)) {
-            unsafe { (*(src_h as *const AeStorage)).bytes.clone() }
+            unsafe { (*(src_h as *const AeStorage)).clone() }
         } else {
-            Vec::new()
+            AeStorage::default()
         }
     };
     let st = unsafe { &mut *(handle as *mut AeStorage) };
     if index <= 0 || (index as usize) > st.list_items.len() {
-        st.list_items.push((ty, bytes));
+        st.list_items.push((ty, item_st));
     } else {
-        st.list_items[(index as usize) - 1] = (ty, bytes);
+        st.list_items[(index as usize) - 1] = (ty, item_st);
     }
     NO_ERR
 }
@@ -403,12 +421,16 @@ pub extern "C" fn ae_get_param_desc(
 ) -> i16 {
     if !evt.is_null() && !result.is_null() {
         let handle = unsafe { (*evt).data_handle };
-        if !handle.is_null()
-            && desc_allocs().lock().unwrap_or_else(|e| e.into_inner()).contains(&(handle as usize))
-        {
-            if let Some((ty, bytes)) = unsafe { (*(handle as *const AeStorage)).params.get(&keyword).cloned() } {
-                return ae_create_desc(ty, bytes.as_ptr() as *const c_void, bytes.len() as isize, result);
+        let found = {
+            let allocs = desc_allocs().lock().unwrap_or_else(|e| e.into_inner());
+            if !handle.is_null() && allocs.contains(&(handle as usize)) {
+                unsafe { (*(handle as *const AeStorage)).params.get(&keyword).cloned() }
+            } else {
+                None
             }
+        };
+        if let Some((ty, st)) = found {
+            return alloc_desc_from_storage(ty, st, result);
         }
     }
     if !result.is_null() {
@@ -424,14 +446,45 @@ pub extern "C" fn ae_get_param_desc(
 }
 
 pub extern "C" fn ae_get_param_ptr(
-    _evt: *const AeDesc,
-    _keyword: u32,
+    evt: *const AeDesc,
+    keyword: u32,
     _desired_type: u32,
     actual_type: *mut u32,
-    _data_ptr: *mut c_void,
-    _max_size: isize,
+    data_ptr: *mut c_void,
+    max_size: isize,
     actual_size: *mut isize,
 ) -> i16 {
+    if !evt.is_null() && max_size >= 0 {
+        let handle = unsafe { (*evt).data_handle };
+        let found = {
+            let allocs = desc_allocs().lock().unwrap_or_else(|e| e.into_inner());
+            if !handle.is_null() && allocs.contains(&(handle as usize)) {
+                unsafe {
+                    (*(handle as *const AeStorage))
+                        .params
+                        .get(&keyword)
+                        .map(|(ty, st)| (*ty, st.bytes.clone()))
+                }
+            } else {
+                None
+            }
+        };
+        if let Some((ty, bytes)) = found {
+            if !actual_type.is_null() {
+                unsafe { *actual_type = ty; }
+            }
+            if !actual_size.is_null() {
+                unsafe { *actual_size = bytes.len() as isize; }
+            }
+            if !data_ptr.is_null() && max_size > 0 {
+                let n = bytes.len().min(max_size as usize);
+                if n > 0 {
+                    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), data_ptr as *mut u8, n); }
+                }
+            }
+            return NO_ERR;
+        }
+    }
     if !actual_type.is_null() {
         unsafe { *actual_type = 0x6e75_6c6c; }
     }
@@ -453,23 +506,51 @@ pub extern "C" fn ae_get_attribute_ptr(
     ae_get_param_ptr(evt, keyword, desired_type, actual_type, data_ptr, max_size, actual_size)
 }
 
-pub extern "C" fn ae_count_items(_list: *const AeDesc, count: *mut isize) -> i16 {
+pub extern "C" fn ae_count_items(list: *const AeDesc, count: *mut isize) -> i16 {
     if count.is_null() {
         return PARAM_ERR;
     }
-    unsafe { *count = 0; }
+    if list.is_null() {
+        unsafe { *count = 0; }
+        return PARAM_ERR;
+    }
+    let handle = unsafe { (*list).data_handle };
+    let n = {
+        let allocs = desc_allocs().lock().unwrap_or_else(|e| e.into_inner());
+        if !handle.is_null() && allocs.contains(&(handle as usize)) {
+            unsafe { (*(handle as *const AeStorage)).list_items.len() as isize }
+        } else {
+            0
+        }
+    };
+    unsafe { *count = n; }
     NO_ERR
 }
 
 pub extern "C" fn ae_get_nth_desc(
-    _list: *const AeDesc,
-    _index: isize,
+    list: *const AeDesc,
+    index: isize,
     _desired_type: u32,
     keyword_out: *mut u32,
     result: *mut AeDesc,
 ) -> i16 {
     if !keyword_out.is_null() {
         unsafe { *keyword_out = 0; }
+    }
+    if !list.is_null() && !result.is_null() && index >= 1 {
+        let handle = unsafe { (*list).data_handle };
+        let found = {
+            let allocs = desc_allocs().lock().unwrap_or_else(|e| e.into_inner());
+            if !handle.is_null() && allocs.contains(&(handle as usize)) {
+                let items = unsafe { &(*(handle as *const AeStorage)).list_items };
+                items.get((index as usize) - 1).cloned()
+            } else {
+                None
+            }
+        };
+        if let Some((ty, st)) = found {
+            return alloc_desc_from_storage(ty, st, result);
+        }
     }
     if !result.is_null() {
         unsafe {
@@ -484,17 +565,44 @@ pub extern "C" fn ae_get_nth_desc(
 }
 
 pub extern "C" fn ae_get_nth_ptr(
-    _list: *const AeDesc,
-    _index: isize,
+    list: *const AeDesc,
+    index: isize,
     _desired_type: u32,
     keyword_out: *mut u32,
     actual_type: *mut u32,
-    _data_ptr: *mut c_void,
-    _max_size: isize,
+    data_ptr: *mut c_void,
+    max_size: isize,
     actual_size: *mut isize,
 ) -> i16 {
     if !keyword_out.is_null() {
         unsafe { *keyword_out = 0; }
+    }
+    if !list.is_null() && index >= 1 && max_size >= 0 {
+        let handle = unsafe { (*list).data_handle };
+        let found = {
+            let allocs = desc_allocs().lock().unwrap_or_else(|e| e.into_inner());
+            if !handle.is_null() && allocs.contains(&(handle as usize)) {
+                let items = unsafe { &(*(handle as *const AeStorage)).list_items };
+                items.get((index as usize) - 1).map(|(ty, st)| (*ty, st.bytes.clone()))
+            } else {
+                None
+            }
+        };
+        if let Some((ty, bytes)) = found {
+            if !actual_type.is_null() {
+                unsafe { *actual_type = ty; }
+            }
+            if !actual_size.is_null() {
+                unsafe { *actual_size = bytes.len() as isize; }
+            }
+            if !data_ptr.is_null() && max_size > 0 {
+                let n = bytes.len().min(max_size as usize);
+                if n > 0 {
+                    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), data_ptr as *mut u8, n); }
+                }
+            }
+            return NO_ERR;
+        }
     }
     if !actual_type.is_null() {
         unsafe { *actual_type = 0x6e75_6c6c; }
@@ -643,5 +751,51 @@ mod tests {
         assert_eq!(CALLED.load(std::sync::atomic::Ordering::SeqCst), 105);
         assert_eq!(ae_remove_event_handler(EV_CLS, EV_ID, handle_ev as *const c_void, 0), NO_ERR);
         assert_eq!(ae_dispose_desc(&mut evt), NO_ERR);
+
+        // List descriptors survive AEPutParamDesc -> AEGetParamDesc and support AECountItems / AEGetNthDesc / AEGetNthPtr
+        let mut list = AeDesc { descriptor_type: 0, _pad: 0, data_handle: std::ptr::null_mut() };
+        assert_eq!(ae_create_list(std::ptr::null(), 0, 0, &mut list), NO_ERR);
+        let mut d1 = AeDesc { descriptor_type: 0, _pad: 0, data_handle: std::ptr::null_mut() };
+        let mut d2 = AeDesc { descriptor_type: 0, _pad: 0, data_handle: std::ptr::null_mut() };
+        assert_eq!(ae_create_desc(0x6675_726c, b"file:///a.txt".as_ptr().cast(), 13, &mut d1), NO_ERR);
+        assert_eq!(ae_create_desc(0x6675_726c, b"file:///b.txt".as_ptr().cast(), 13, &mut d2), NO_ERR);
+        assert_eq!(ae_put_desc(&mut list, 0, &d1), NO_ERR);
+        assert_eq!(ae_put_desc(&mut list, 0, &d2), NO_ERR);
+        let mut odoc = AeDesc { descriptor_type: 0, _pad: 0, data_handle: std::ptr::null_mut() };
+        assert_eq!(ae_create_apple_event(EV_CLS, EV_ID, std::ptr::null(), 0, 0, &mut odoc), NO_ERR);
+        assert_eq!(ae_put_param_desc(&mut odoc, KEY_DIRECT, &list), NO_ERR);
+        assert_eq!(ae_dispose_desc(&mut d1), NO_ERR);
+        assert_eq!(ae_dispose_desc(&mut d2), NO_ERR);
+        assert_eq!(ae_dispose_desc(&mut list), NO_ERR);
+
+        let mut extracted_list = AeDesc { descriptor_type: 0, _pad: 0, data_handle: std::ptr::null_mut() };
+        assert_eq!(ae_get_param_desc(&odoc, KEY_DIRECT, 0, &mut extracted_list), NO_ERR);
+        let mut count = -1isize;
+        assert_eq!(ae_count_items(&extracted_list, &mut count), NO_ERR);
+        assert_eq!(count, 2);
+
+        let mut item1 = AeDesc { descriptor_type: 0, _pad: 0, data_handle: std::ptr::null_mut() };
+        let mut kw = 99u32;
+        assert_eq!(ae_get_nth_desc(&extracted_list, 1, 0, &mut kw, &mut item1), NO_ERR);
+        assert_eq!(kw, 0);
+        assert_eq!(ae_get_desc_data_size(&item1), 13);
+        let mut buf = [0u8; 32];
+        assert_eq!(ae_get_desc_data(&item1, buf.as_mut_ptr().cast(), 32), NO_ERR);
+        assert_eq!(&buf[..13], b"file:///a.txt");
+
+        let mut actual_ty = 0u32;
+        let mut actual_sz = 0isize;
+        assert_eq!(
+            ae_get_nth_ptr(&extracted_list, 2, 0, &mut kw, &mut actual_ty, buf.as_mut_ptr().cast(), 32, &mut actual_sz),
+            NO_ERR
+        );
+        assert_eq!(actual_ty, 0x6675_726c);
+        assert_eq!(actual_sz, 13);
+        assert_eq!(&buf[..13], b"file:///b.txt");
+        assert_eq!(ae_get_nth_desc(&extracted_list, 3, 0, &mut kw, &mut item1), ERR_AE_DESC_NOT_FOUND);
+
+        assert_eq!(ae_dispose_desc(&mut item1), NO_ERR);
+        assert_eq!(ae_dispose_desc(&mut extracted_list), NO_ERR);
+        assert_eq!(ae_dispose_desc(&mut odoc), NO_ERR);
     }
 }

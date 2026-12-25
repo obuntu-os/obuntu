@@ -39,19 +39,33 @@ pub extern "C" fn vimage_buffer_init(buf: *mut Buffer, height: usize, width: usi
     if pixel_bits == 0 || height == 0 || width == 0 {
         return INVALID_PARAMETER;
     }
-    let min_row = (width * pixel_bits as usize).div_ceil(8);
-    let row_bytes = min_row.div_ceil(ROW_ALIGN) * ROW_ALIGN;
-    b.height = height;
-    b.width = width;
-    b.row_bytes = row_bytes;
+    let Some(bits) = width.checked_mul(pixel_bits as usize) else {
+        return MEMORY_ALLOCATION_ERROR;
+    };
+    let min_row = bits.div_ceil(8);
+    let Some(row_bytes) = min_row.checked_next_multiple_of(ROW_ALIGN) else {
+        return MEMORY_ALLOCATION_ERROR;
+    };
+    let Some(total_bytes) = row_bytes.checked_mul(height) else {
+        return MEMORY_ALLOCATION_ERROR;
+    };
+    if total_bytes > isize::MAX as usize {
+        return MEMORY_ALLOCATION_ERROR;
+    }
     if flags & NO_ALLOCATE != 0 {
+        b.height = height;
+        b.width = width;
+        b.row_bytes = row_bytes;
         return ROW_ALIGN as VImageError;
     }
     let mut data = std::ptr::null_mut();
-    if unsafe { posix_memalign(&mut data, ROW_ALIGN, row_bytes * height) } != 0 {
+    if unsafe { posix_memalign(&mut data, ROW_ALIGN, total_bytes) } != 0 {
         return MEMORY_ALLOCATION_ERROR;
     }
     b.data = data;
+    b.height = height;
+    b.width = width;
+    b.row_bytes = row_bytes;
     NO_ERROR
 }
 
@@ -185,5 +199,21 @@ mod tests {
             free(src.data);
             free(dst.data);
         }
+    }
+
+    #[test]
+    fn buffer_init_rejects_overflow_without_mutating_buffer() {
+        let mut b = Buffer { data: std::ptr::null_mut(), height: 7, width: 9, row_bytes: 11 };
+        // width * pixel_bits overflow
+        assert_eq!(vimage_buffer_init(&mut b, 1, usize::MAX / 2, 32, 0), MEMORY_ALLOCATION_ERROR);
+        assert_eq!((b.height, b.width, b.row_bytes), (7, 9, 11));
+        assert!(b.data.is_null());
+        // row_bytes * height overflow
+        assert_eq!(vimage_buffer_init(&mut b, usize::MAX / 4, 64, 32, 0), MEMORY_ALLOCATION_ERROR);
+        assert_eq!((b.height, b.width, b.row_bytes), (7, 9, 11));
+        assert!(b.data.is_null());
+        // row_bytes alignment overflow
+        assert_eq!(vimage_buffer_init(&mut b, 1, usize::MAX - 1, 8, NO_ALLOCATE), MEMORY_ALLOCATION_ERROR);
+        assert_eq!((b.height, b.width, b.row_bytes), (7, 9, 11));
     }
 }

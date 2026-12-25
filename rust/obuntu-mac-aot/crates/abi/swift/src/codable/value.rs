@@ -42,21 +42,32 @@ struct Reader<'a> {
     text: &'a [u8],
     at: usize,
     depth: usize,
+    json5: bool,
 }
 
-/// Reads a JSON document. The error says what is wrong and where.
+/// Reads a strict JSON document. The error says what is wrong and where.
 pub fn parse(bytes: &[u8]) -> Result<Value, String> {
+    parse_with(bytes, false)
+}
+
+/// Reads a JSON5 document (single-quoted strings, unquoted identifier keys, comments, trailing
+/// commas, signed/hex/leading-or-trailing-dot numbers, `Infinity`, `NaN`).
+pub fn parse_json5(bytes: &[u8]) -> Result<Value, String> {
+    parse_with(bytes, true)
+}
+
+fn parse_with(bytes: &[u8], json5: bool) -> Result<Value, String> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     if let Err(e) = std::str::from_utf8(bytes) {
         return Err(format!("Unable to convert data to a string around character {}.", e.valid_up_to()));
     }
-    let mut r = Reader { text: bytes, at: 0, depth: 0 };
-    r.space();
+    let mut r = Reader { text: bytes, at: 0, depth: 0, json5 };
+    r.space()?;
     if r.at == bytes.len() {
         return Err("Unexpected end of file".into());
     }
     let v = r.value()?;
-    r.space();
+    r.space()?;
     if r.at != bytes.len() {
         return Err(r.unexpected("after the document"));
     }
@@ -67,9 +78,55 @@ impl Reader<'_> {
     fn peek(&self) -> Option<u8> {
         self.text.get(self.at).copied()
     }
-    fn space(&mut self) {
-        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-            self.at += 1;
+    fn space(&mut self) -> Result<(), String> {
+        loop {
+            while let Some(b) = self.peek() {
+                if matches!(b, b' ' | b'\t' | b'\n' | b'\r')
+                    || (self.json5 && matches!(b, 0x0b | 0x0c))
+                {
+                    self.at += 1;
+                } else if self.json5 && self.text[self.at..].starts_with("\u{00a0}".as_bytes()) {
+                    self.at += 2;
+                } else if self.json5
+                    && (self.text[self.at..].starts_with("\u{feff}".as_bytes())
+                        || self.text[self.at..].starts_with("\u{2028}".as_bytes())
+                        || self.text[self.at..].starts_with("\u{2029}".as_bytes()))
+                {
+                    self.at += 3;
+                } else {
+                    break;
+                }
+            }
+            if !self.json5 {
+                return Ok(());
+            }
+            if self.text[self.at..].starts_with(b"//") {
+                self.at += 2;
+                while let Some(b) = self.peek() {
+                    self.at += 1;
+                    if b == b'\n' || b == b'\r' {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if self.text[self.at..].starts_with(b"/*") {
+                self.at += 2;
+                let mut closed = false;
+                while self.at + 1 < self.text.len() {
+                    if self.text[self.at] == b'*' && self.text[self.at + 1] == b'/' {
+                        self.at += 2;
+                        closed = true;
+                        break;
+                    }
+                    self.at += 1;
+                }
+                if !closed {
+                    return Err("Unterminated block comment".into());
+                }
+                continue;
+            }
+            return Ok(());
         }
     }
     fn unexpected(&self, place: &str) -> String {
@@ -101,16 +158,18 @@ impl Reader<'_> {
                 self.depth += 1;
                 let mut o = Vec::new();
                 self.list(b'}', |r| {
-                    if r.peek() != Some(b'"') {
-                        return Err(r.unexpected("where a key should be"));
-                    }
-                    let k = r.string()?;
-                    r.space();
+                    let k = match r.peek() {
+                        Some(b'"') => r.string(b'"')?,
+                        Some(b'\'') if r.json5 => r.string(b'\'')?,
+                        Some(_) if r.json5 => r.identifier_key()?,
+                        _ => return Err(r.unexpected("where a key should be")),
+                    };
+                    r.space()?;
                     if r.peek() != Some(b':') {
                         return Err(r.unexpected("after a key"));
                     }
                     r.at += 1;
-                    r.space();
+                    r.space()?;
                     o.push((k, r.value()?));
                     Ok(())
                 })?;
@@ -124,10 +183,14 @@ impl Reader<'_> {
                 self.depth -= 1;
                 Ok(Value::Array(a))
             }
-            Some(b'"') => self.string().map(Value::String),
+            Some(b'"') => self.string(b'"').map(Value::String),
+            Some(b'\'') if self.json5 => self.string(b'\'').map(Value::String),
             Some(b't') => self.word("true", Value::Bool(true)),
             Some(b'f') => self.word("false", Value::Bool(false)),
             Some(b'n') => self.word("null", Value::Null),
+            Some(b'I') if self.json5 => self.word("Infinity", Value::Number("inf".into())),
+            Some(b'N') if self.json5 => self.word("NaN", Value::Number("NaN".into())),
+            Some(b'+' | b'.') if self.json5 => self.number(),
             Some(b'-' | b'0'..=b'9') => self.number(),
             _ => Err(self.unexpected("where a value should be")),
         }
@@ -135,17 +198,26 @@ impl Reader<'_> {
     /// The items between a bracket and `end`, separated by commas.
     fn list(&mut self, end: u8, mut item: impl FnMut(&mut Self) -> Result<(), String>) -> Result<(), String> {
         self.at += 1;
-        self.space();
+        self.space()?;
         if self.peek() == Some(end) {
             self.at += 1;
             return Ok(());
         }
         loop {
-            self.space();
+            self.space()?;
             item(self)?;
-            self.space();
+            self.space()?;
             match self.peek() {
-                Some(b',') => self.at += 1,
+                Some(b',') => {
+                    self.at += 1;
+                    if self.json5 {
+                        self.space()?;
+                        if self.peek() == Some(end) {
+                            self.at += 1;
+                            return Ok(());
+                        }
+                    }
+                }
                 Some(c) if c == end => {
                     self.at += 1;
                     return Ok(());
@@ -153,6 +225,37 @@ impl Reader<'_> {
                 _ => return Err(self.unexpected("in a list")),
             }
         }
+    }
+    fn identifier_key(&mut self) -> Result<String, String> {
+        let mut out = String::new();
+        let mut first = true;
+        loop {
+            if self.text[self.at..].starts_with(b"\\u") {
+                self.at += 2;
+                let code = self.hex4()?;
+                let ch = char::from_u32(code).ok_or_else(|| self.unexpected("in a key"))?;
+                out.push(ch);
+                first = false;
+                continue;
+            }
+            let rest = std::str::from_utf8(&self.text[self.at..]).unwrap_or("");
+            let Some(ch) = rest.chars().next() else { break };
+            let ok = if first {
+                ch == '$' || ch == '_' || ch.is_alphabetic()
+            } else {
+                ch == '$' || ch == '_' || ch.is_alphanumeric() || ch == '\u{200c}' || ch == '\u{200d}'
+            };
+            if !ok {
+                break;
+            }
+            out.push(ch);
+            self.at += ch.len_utf8();
+            first = false;
+        }
+        if out.is_empty() {
+            return Err(self.unexpected("where a key should be"));
+        }
+        Ok(out)
     }
     fn number(&mut self) -> Result<Value, String> {
         let start = self.at;
@@ -163,18 +266,55 @@ impl Reader<'_> {
             }
             r.at - from
         };
+        let mut neg = false;
+        let mut has_plus = false;
         if self.peek() == Some(b'-') {
+            neg = true;
+            self.at += 1;
+        } else if self.json5 && self.peek() == Some(b'+') {
+            has_plus = true;
             self.at += 1;
         }
+        if self.json5 {
+            if self.text[self.at..].starts_with(b"Infinity") {
+                self.at += 8;
+                return Ok(Value::Number(if neg { "-inf".into() } else { "inf".into() }));
+            }
+            if self.text[self.at..].starts_with(b"NaN") {
+                self.at += 3;
+                return Ok(Value::Number("NaN".into()));
+            }
+            if self.text[self.at..].starts_with(b"0x") || self.text[self.at..].starts_with(b"0X") {
+                self.at += 2;
+                let hex_start = self.at;
+                while self.peek().is_some_and(|c| c.is_ascii_hexdigit()) {
+                    self.at += 1;
+                }
+                if self.at == hex_start {
+                    return Err(self.unexpected("in a hex number"));
+                }
+                let hex_str = std::str::from_utf8(&self.text[hex_start..self.at]).unwrap_or("");
+                let val = u128::from_str_radix(hex_str, 16).map_err(|_| self.unexpected("in a hex number"))?;
+                return Ok(Value::Number(if neg { format!("-{val}") } else { val.to_string() }));
+            }
+        }
+        let num_start = self.at;
         let zero = self.peek() == Some(b'0');
         let n = digits(self);
-        if n == 0 || (zero && n > 1) {
+        let leading_dot = self.json5 && n == 0 && self.peek() == Some(b'.');
+        if (!leading_dot && n == 0) || (zero && n > 1) {
             return Err(self.unexpected("in a number"));
         }
+        let mut trailing_dot = false;
         if self.peek() == Some(b'.') {
             self.at += 1;
-            if digits(self) == 0 {
-                return Err(self.unexpected("in a number"));
+            let frac = digits(self);
+            if frac == 0 {
+                if self.json5 && n > 0 {
+                    trailing_dot = true;
+                } else {
+                    return Err(self.unexpected("in a number"));
+                }
             }
         }
         if matches!(self.peek(), Some(b'e' | b'E')) {
@@ -186,7 +326,36 @@ impl Reader<'_> {
                 return Err(self.unexpected("in a number"));
             }
         }
-        Ok(Value::Number(String::from_utf8_lossy(&self.text[start..self.at]).into_owned()))
+        if !has_plus && !leading_dot && !trailing_dot {
+            return Ok(Value::Number(String::from_utf8_lossy(&self.text[start..self.at]).into_owned()));
+        }
+        let raw = std::str::from_utf8(&self.text[num_start..self.at]).unwrap_or("");
+        let mut norm = String::with_capacity(raw.len() + 3);
+        if neg {
+            norm.push('-');
+        }
+        if leading_dot {
+            norm.push('0');
+        }
+        if trailing_dot {
+            if let Some(pos) = raw.find('.') {
+                norm.push_str(&raw[..=pos]);
+                norm.push('0');
+                norm.push_str(&raw[pos + 1..]);
+            } else {
+                norm.push_str(raw);
+            }
+        } else {
+            norm.push_str(raw);
+        }
+        Ok(Value::Number(norm))
+    }
+    fn hex2(&mut self) -> Result<u32, String> {
+        let h = self.text.get(self.at..self.at + 2).and_then(|h| std::str::from_utf8(h).ok());
+        let v = h.filter(|h| h.bytes().all(|c| c.is_ascii_hexdigit())).and_then(|h| u32::from_str_radix(h, 16).ok());
+        let v = v.ok_or_else(|| self.unexpected("in an escape"))?;
+        self.at += 2;
+        Ok(v)
     }
     fn hex4(&mut self) -> Result<u32, String> {
         let h = self.text.get(self.at..self.at + 4).and_then(|h| std::str::from_utf8(h).ok());
@@ -195,17 +364,20 @@ impl Reader<'_> {
         self.at += 4;
         Ok(v)
     }
-    fn string(&mut self) -> Result<String, String> {
+    fn string(&mut self, quote: u8) -> Result<String, String> {
         self.at += 1;
         let mut out = String::new();
         loop {
             let from = self.at;
-            while !matches!(self.peek(), None | Some(b'"' | b'\\' | 0..=0x1f)) {
+            while let Some(b) = self.peek() {
+                if b == quote || b == b'\\' || (!self.json5 && b < 0x20) || (self.json5 && matches!(b, b'\n' | b'\r')) {
+                    break;
+                }
                 self.at += 1;
             }
             out.push_str(std::str::from_utf8(&self.text[from..self.at]).unwrap_or_default());
             match self.peek() {
-                Some(b'"') => {
+                Some(b) if b == quote => {
                     self.at += 1;
                     return Ok(out);
                 }
@@ -213,13 +385,26 @@ impl Reader<'_> {
                     self.at += 1;
                     let c = self.peek();
                     self.at += 1;
-                    out.push(match c {
-                        Some(c @ (b'"' | b'\\' | b'/')) => c as char,
-                        Some(b'b') => '\u{8}',
-                        Some(b'f') => '\u{c}',
-                        Some(b'n') => '\n',
-                        Some(b'r') => '\r',
-                        Some(b't') => '\t',
+                    match c {
+                        Some(c @ (b'"' | b'\\' | b'/')) => out.push(c as char),
+                        Some(b'\'') if self.json5 => out.push('\''),
+                        Some(b'b') => out.push('\u{8}'),
+                        Some(b'f') => out.push('\u{c}'),
+                        Some(b'n') => out.push('\n'),
+                        Some(b'r') => out.push('\r'),
+                        Some(b't') => out.push('\t'),
+                        Some(b'v') if self.json5 => out.push('\u{b}'),
+                        Some(b'0') if self.json5 && !self.peek().is_some_and(|n| n.is_ascii_digit()) => out.push('\0'),
+                        Some(b'\n') if self.json5 => {} // JSON5 line continuation
+                        Some(b'\r') if self.json5 => {
+                            if self.peek() == Some(b'\n') {
+                                self.at += 1;
+                            }
+                        }
+                        Some(b'x') if self.json5 => {
+                            let code = self.hex2()?;
+                            out.push(char::from_u32(code).ok_or_else(|| self.unexpected("in an escape"))?);
+                        }
                         Some(b'u') => {
                             let hi = self.hex4()?;
                             let code = if (0xd800..0xdc00).contains(&hi) {
@@ -232,13 +417,21 @@ impl Reader<'_> {
                             } else {
                                 hi
                             };
-                            char::from_u32(code).ok_or_else(|| self.unexpected("after half a character"))?
+                            out.push(char::from_u32(code).ok_or_else(|| self.unexpected("after half a character"))?);
+                        }
+                        Some(other) if self.json5 && !other.is_ascii_digit() => {
+                            // JSON5 SingleEscapeCharacter / NonEscapeCharacter
+                            self.at -= 1;
+                            let rest = std::str::from_utf8(&self.text[self.at..]).unwrap_or("");
+                            let ch = rest.chars().next().ok_or_else(|| self.unexpected("in an escape"))?;
+                            self.at += ch.len_utf8();
+                            out.push(ch);
                         }
                         _ => {
                             self.at -= 1;
                             return Err(self.unexpected("in an escape"));
                         }
-                    });
+                    }
                 }
                 _ => return Err(self.unexpected("in a string")),
             }

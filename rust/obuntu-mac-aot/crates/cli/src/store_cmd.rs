@@ -456,7 +456,7 @@ pub fn cmd_store(args: &[String], cache_dir: &Path, parse_arch: fn(&str) -> Arch
                 })
                 .ok_or_else(|| format!("no installed Mac app matches '{target}' in {}", apps_dir.display()))?;
             fs::remove_dir_all(&found.path).map_err(|e| format!("remove {}: {e}", found.path.display()))?;
-            let slug = found.bundle_id.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '.', "_");
+            let slug = crate::sanitize_path_component(&found.bundle_id, "unknown.app");
             let desktop = desktop_dir.join(format!("obuntu-mac-aot-{slug}.desktop"));
             let _ = fs::remove_file(&desktop);
             println!("Removed {} ({}). User data in ~/Library was preserved.", found.name, found.bundle_id);
@@ -493,11 +493,13 @@ fn install_store_app(
 
     let dl_dir = cache_dir.join("store-downloads");
     let artifact = download_brew_artifact(&spec, &dl_dir)?;
-    let staging = cache_dir.join("store-staging").join(&spec.token);
-    let _ = fs::remove_dir_all(&staging);
-    let extracted = extract_package(&artifact, &staging)?;
+    let safe_token = crate::sanitize_path_component(&spec.token, "pkg");
+    let staging_guard = crate::StagingGuard(
+        cache_dir.join("store-staging").join(format!("{safe_token}-{}", std::process::id())),
+    );
+    let _ = fs::remove_dir_all(&staging_guard.0);
+    let extracted = extract_package(&artifact, &staging_guard.0)?;
     if extracted.discovered_apps.is_empty() {
-        let _ = fs::remove_dir_all(&staging);
         return Err(format!(
             "downloaded {} ({}) did not contain a macOS .app bundle",
             artifact.display(),
@@ -521,7 +523,8 @@ fn install_store_app(
         let insp = inspect_app_bundle(&dest_app).map_err(|e| e.to_string())?;
 
         // Pre-index Info.plist + nibs + Assets.car + frameworks into zero-copy bundle.omc
-        let app_cache_dir = cache_dir.join(&insp.bundle_id);
+        let safe_id = crate::sanitize_path_component(&insp.bundle_id, "unknown.app");
+        let app_cache_dir = crate::safe_cache_child(cache_dir, &safe_id, "unknown.app")?;
         fs::create_dir_all(&app_cache_dir).map_err(|e| e.to_string())?;
         let cache_bytes = BundleCacheWriter::from_inspection(&insp).finish();
         fs::write(app_cache_dir.join("bundle.omc"), &cache_bytes).map_err(|e| e.to_string())?;
@@ -540,7 +543,7 @@ fn install_store_app(
                 .parent()
                 .unwrap_or(ddir)
                 .join("obuntu/mac-icons")
-                .join(format!("{}.png", insp.bundle_id.replace('/', "_")));
+                .join(format!("{safe_id}.png"));
             let icon = extract_bundle_icon_png(
                 &dest_app,
                 insp.plist_strings.get("CFBundleIconFile").map(String::as_str),
@@ -560,6 +563,6 @@ fn install_store_app(
         }
     }
 
-    let _ = fs::remove_dir_all(&staging);
+    drop(staging_guard);
     Ok(())
 }
