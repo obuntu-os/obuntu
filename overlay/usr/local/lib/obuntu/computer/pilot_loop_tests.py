@@ -137,7 +137,7 @@ class NativeLoopTests(unittest.TestCase):
         be = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
         res, hud, act = run(be)
         self.assertEqual(res["status"], "done", res)
-        self.assertEqual([c[0] for c in act.calls], ["click", "type_text"])
+        self.assertEqual([c[0] for c in act.calls], ["click_element", "click_element", "type_text"])
         self.assertEqual(act.calls[0][1][:2], (250, 115))
         results = rec.calls[1]["messages"][2]["content"]
         self.assertTrue(all(not r.get("is_error") for r in results))
@@ -204,7 +204,7 @@ class NativeLoopTests(unittest.TestCase):
         res, hud, act = run(be)
         self.assertEqual(res["status"], "done", res)
         self.assertGreaterEqual(time.monotonic() - t0, 0.25, "it waited for the unlock")
-        self.assertEqual([c[0] for c in act.calls], ["click"], "and then did the step")
+        self.assertEqual([c[0] for c in act.calls], ["click_element"], "and then did the step")
         paused = [u for u in hud.updates if u.get("status") == "paused"]
         self.assertTrue(paused and paused[0]["caption"] == "Paused: screen locked", hud.updates)
         self.assertEqual(len(rec.calls), 2, "the model was not asked anything while locked")
