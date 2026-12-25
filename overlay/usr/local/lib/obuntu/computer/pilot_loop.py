@@ -1293,16 +1293,16 @@ def _find_el(state: ScreenState, el_id: str) -> UIElement | None:
     return next((e for e in state.elements if e.id.lower() == low), None)
 
 
-_FOCUS_KEYS = frozenset({
-    "tab", "shift+tab", "iso_left_tab", "ctrl+l", "alt+d", "ctrl+f", "ctrl+k", "f6", "slash", "/",
-})
+_FOCUS_KEYS = frozenset({"tab", "shift+tab", "iso_left_tab", "f6", "slash", "/"})
+_FOCUS_MOD_PREFIXES = ("ctrl+", "alt+", "super+", "meta+")
 
 
 def _batch_focuses_input(act: PilotAction) -> bool:
     if act.kind in ("click", "double_click", "triple_click", "element_click", "open_app", "focus_window"):
         return True
     if act.kind == "key":
-        return (act.keys or "").strip().lower() in _FOCUS_KEYS
+        k = (act.keys or "").strip().lower()
+        return k in _FOCUS_KEYS or any(k.startswith(p) for p in _FOCUS_MOD_PREFIXES)
     return False
 
 

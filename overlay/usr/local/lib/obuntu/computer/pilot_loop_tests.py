@@ -186,6 +186,26 @@ class NativeLoopTests(unittest.TestCase):
         self.assertEqual(res["status"], "done", res)
         self.assertEqual([c[0] for c in act.calls], ["press_key", "click_element", "type_text"])
 
+    def test_batched_ctrl_t_then_type_skips_stale_focus_check(self):
+        from computer import Rect, ScreenState, UIElement
+        els = [
+            UIElement(id="d1", role="document web", name="Form", rect=Rect(0, 0, 1200, 800), focused=True, source="atspi"),
+            UIElement(id="e1", role="entry", name="First", rect=Rect(100, 100, 200, 30), editable=True, clickable=True, source="atspi"),
+            UIElement(id="e2", role="entry", name="Last", rect=Rect(100, 160, 200, 30), editable=True, clickable=True, source="atspi"),
+        ]
+        st = ScreenState(timestamp=0.0, monitors=[{"x": 0, "y": 0, "w": 1920, "h": 1080, "focused": True}],
+                         windows=[{"address": "0x1", "class": "brave-browser", "title": "Form", "workspace": "1",
+                                   "x": 0, "y": 0, "w": 1200, "h": 800}],
+                         active_window={"address": "0x1", "class": "brave-browser", "title": "Form", "workspace": "1",
+                                        "x": 0, "y": 0, "w": 1200, "h": 800},
+                         cursor=(0, 0), elements=els, tiers_used=["atspi"])
+        rec = Recorder({"content": [tool("t1", "key", {"text": "Ctrl+T"}),
+                                    tool("t2", "type", {"text": "example.org"})], "stop_reason": "tool_use"}, END)
+        be = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
+        res, _hud, act = run(be, st=st)
+        self.assertEqual(res["status"], "done", res)
+        self.assertEqual([c[0] for c in act.calls], ["press_key", "type_text"])
+
     def test_send_button_needs_approval_and_decline_is_reported(self):
         rec = Recorder({"content": [tool("t1", "left_click", {"coordinate": [540, 115]})], "stop_reason": "tool_use"}, END)
         be = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
