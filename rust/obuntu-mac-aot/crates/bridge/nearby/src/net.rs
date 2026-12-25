@@ -250,9 +250,7 @@ mod tests {
     use std::sync::mpsc;
 
     /// On a network of the test's own, which nobody else is on.
-    #[test]
-    #[ignore = "run by the next one, in its own network"]
-    fn within() {
+    fn within_isolated_network() {
         assert_eq!(networks(), [Ipv4Addr::LOCALHOST], "this is not a network of its own");
         let wait = Duration::from_secs(8);
         let teller = || {
@@ -279,13 +277,29 @@ mod tests {
     }
     #[test]
     fn services_are_told_of_found_and_lost_on_a_network() {
-        let run = |args: &[&str]| std::process::Command::new("bwrap").args(["--dev-bind", "/", "/", "--unshare-net", "--"]).args(args).output();
+        if std::env::var_os("OBUNTU_NEARBY_IN_NETNS").is_some() {
+            within_isolated_network();
+            return;
+        }
+        let run = |args: &[&str]| {
+            std::process::Command::new("bwrap")
+                .args(["--dev-bind", "/", "/", "--unshare-net", "--"])
+                .args(args)
+                .env("OBUNTU_NEARBY_IN_NETNS", "1")
+                .output()
+        };
         // Where a system does not let programs have a network of their own there is nothing to test on.
         if !run(&["true"]).is_ok_and(|o| o.status.success()) {
             return eprintln!("no network of its own here: not tested");
         }
         let me = std::env::current_exe().unwrap();
-        let o = run(&[me.to_str().unwrap(), "--exact", "net::tests::within", "--ignored", "--nocapture"]).unwrap();
+        let o = run(&[
+            me.to_str().unwrap(),
+            "--exact",
+            "net::tests::services_are_told_of_found_and_lost_on_a_network",
+            "--nocapture",
+        ])
+        .unwrap();
         assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
         assert!(String::from_utf8_lossy(&o.stdout).contains("1 passed"));
     }

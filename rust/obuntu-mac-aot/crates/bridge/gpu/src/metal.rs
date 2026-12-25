@@ -290,10 +290,26 @@ impl Drop for MTLTexture {
 
 static DEFAULT_MTL_DEVICE: OnceLock<Box<MetalDeviceHandle>> = OnceLock::new();
 
+extern "C" fn flush_default_vk_cache_atexit() {
+    if let Some(dev) = DEFAULT_MTL_DEVICE.get() {
+        if let Some(ref vk) = dev.vulkan {
+            vk.flush_pipeline_cache();
+        }
+    }
+}
+
 pub fn default_metal_device() -> &'static MetalDeviceHandle {
     DEFAULT_MTL_DEVICE.get_or_init(|| {
         let caps = probe_gpu_capabilities();
         let vulkan = VulkanContext::create().ok().map(Arc::new);
+        if vulkan.is_some() {
+            extern "C" {
+                fn atexit(func: extern "C" fn()) -> std::ffi::c_int;
+            }
+            unsafe {
+                atexit(flush_default_vk_cache_atexit);
+            }
+        }
         let (name, vendor_id) = if let Some(ref vk) = vulkan {
             (vk.info.name.clone(), vk.info.vendor_id)
         } else {

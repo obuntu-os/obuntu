@@ -281,6 +281,7 @@ pub(crate) mod tests {
                                 });
                             }
                         }
+                        ("wl_compositor", 0) => drop(self.made.insert(r.read_u32().unwrap(), "surface")),
                         ("wl_seat", 0) => drop(self.made.insert(r.read_u32().unwrap(), "pointer")),
                         ("xdg_wm_base", 2) => {
                             let id = r.read_u32().unwrap();

@@ -178,6 +178,10 @@ pub extern "C" fn os_unfair_lock_lock(lock: *mut AtomicU32) {
     }
 }
 
+pub extern "C" fn os_unfair_lock_lock_with_options(lock: *mut AtomicU32, _options: u32) {
+    os_unfair_lock_lock(lock);
+}
+
 pub extern "C" fn os_unfair_lock_trylock(lock: *mut AtomicU32) -> bool {
     if lock.is_null() { return false; }
     let l = unsafe { &*lock };

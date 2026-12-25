@@ -452,9 +452,64 @@ extern "C" fn body_view_edge_insets(f: &mut SwiftFrame) {
 }
 crate::swift_entry!(obuntu_aot_view_edge_insets, body_view_edge_insets);
 
-// CGRect.fill(using:) / CGRect.frame(withWidth:using:) — safe no-op if called outside CG context
-extern "C" fn body_cgrect_fill_noop(_f: &mut SwiftFrame) {}
-crate::swift_entry!(obuntu_aot_cgrect_fill_noop, body_cgrect_fill_noop);
+// CGRect.fill(using:) -> draws into current NSGraphicsContext via NSBezierPath.fillRect:
+extern "C" fn body_cgrect_fill(f: &mut SwiftFrame) {
+    let bp_cls = objc_getClass(c"NSBezierPath".as_ptr()) as *mut c_void;
+    if bp_cls.is_null() {
+        return;
+    }
+    let imp = obuntu_abi_objc::runtime::class_getMethodImplementation(
+        obuntu_abi_objc::runtime::object_getClass(bp_cls),
+        intern_sel("fillRect:"),
+    );
+    if !imp.is_null() {
+        let sel = intern_sel("fillRect:");
+        // Swift passes `self: CGRect` in xmm0..xmm3 (4 f64s) on x86_64/arm64, or in f.self_ pointer.
+        let (x, y, w, h) = if f.self_ >= 0x1000 {
+            (
+                f64::from_bits(rd64(f.self_)),
+                f64::from_bits(rd64(f.self_ + 8)),
+                f64::from_bits(rd64(f.self_ + 16)),
+                f64::from_bits(rd64(f.self_ + 24)),
+            )
+        } else {
+            (f.f64_arg(0), f.f64_arg(1), f.f64_arg(2), f.f64_arg(3))
+        };
+        let rect_fn: extern "C" fn(*mut c_void, *const std::ffi::c_char, f64, f64, f64, f64) =
+            unsafe { std::mem::transmute(imp) };
+        rect_fn(bp_cls, sel, x, y, w, h);
+    }
+}
+crate::swift_entry!(obuntu_aot_cgrect_fill, body_cgrect_fill);
+
+// CGRect.frame(withWidth:using:) -> strokes into current NSGraphicsContext via NSBezierPath.strokeRect:
+extern "C" fn body_cgrect_frame(f: &mut SwiftFrame) {
+    let bp_cls = objc_getClass(c"NSBezierPath".as_ptr()) as *mut c_void;
+    if bp_cls.is_null() {
+        return;
+    }
+    let imp = obuntu_abi_objc::runtime::class_getMethodImplementation(
+        obuntu_abi_objc::runtime::object_getClass(bp_cls),
+        intern_sel("strokeRect:"),
+    );
+    if !imp.is_null() {
+        let sel = intern_sel("strokeRect:");
+        let (x, y, w, h) = if f.self_ >= 0x1000 {
+            (
+                f64::from_bits(rd64(f.self_)),
+                f64::from_bits(rd64(f.self_ + 8)),
+                f64::from_bits(rd64(f.self_ + 16)),
+                f64::from_bits(rd64(f.self_ + 24)),
+            )
+        } else {
+            (f.f64_arg(1), f.f64_arg(2), f.f64_arg(3), f.f64_arg(4))
+        };
+        let rect_fn: extern "C" fn(*mut c_void, *const std::ffi::c_char, f64, f64, f64, f64) =
+            unsafe { std::mem::transmute(imp) };
+        rect_fn(bp_cls, sel, x, y, w, h);
+    }
+}
+crate::swift_entry!(obuntu_aot_cgrect_frame, body_cgrect_frame);
 
 // _AppKitNumericRawRepresentable.+ (e.g. NSLayoutPriority + Float)
 // arg0 = &lhs (f32), arg1 = &rhs (f32), f.indirect = &out (f32)
@@ -488,7 +543,12 @@ extern "C" fn body_nsevent_special_key(f: &mut SwiftFrame) {
 }
 crate::swift_entry!(obuntu_aot_nsevent_special_key, body_nsevent_special_key);
 
-extern "C" fn body_nssound_beep(_f: &mut SwiftFrame) {}
+extern "C" fn body_nssound_beep(_f: &mut SwiftFrame) {
+    let cls = objc_getClass(c"NSSound".as_ptr()) as *mut c_void;
+    if !cls.is_null() {
+        objc_msgSend(cls, intern_sel("beep"), 0, 0, 0, 0);
+    }
+}
 crate::swift_entry!(obuntu_aot_nssound_beep, body_nssound_beep);
 
 extern "C" fn body_nsimage_literal(f: &mut SwiftFrame) {
@@ -572,8 +632,8 @@ pub fn register_appkit_overlay_symbols(syms: &mut HashMap<&'static str, usize>) 
     syms.insert("_$sSo6NSViewC6AppKitE10edgeInsets3forSo06NSEdgeE0VAbCE12LayoutRegionV_tF", crate::swift_entry_addr!(obuntu_aot_view_edge_insets));
 
     // CGRect drawing helpers, NSLayoutPriority arithmetic, NSStoryboard
-    syms.insert("_$sSo6CGRectV6AppKitE4fill5usingySo22NSCompositingOperationV_tF", crate::swift_entry_addr!(obuntu_aot_cgrect_fill_noop));
-    syms.insert("_$sSo6CGRectV6AppKitE5frame9withWidth5usingy12CoreGraphics7CGFloatV_So22NSCompositingOperationVtF", crate::swift_entry_addr!(obuntu_aot_cgrect_fill_noop));
+    syms.insert("_$sSo6CGRectV6AppKitE4fill5usingySo22NSCompositingOperationV_tF", crate::swift_entry_addr!(obuntu_aot_cgrect_fill));
+    syms.insert("_$sSo6CGRectV6AppKitE5frame9withWidth5usingy12CoreGraphics7CGFloatV_So22NSCompositingOperationVtF", crate::swift_entry_addr!(obuntu_aot_cgrect_frame));
     syms.insert("_$s6AppKit01_abB23NumericRawRepresentablePAAE1poiyxx_0D5ValueQztFZ", crate::swift_entry_addr!(obuntu_aot_numeric_raw_add));
     syms.insert("_$sSo16NSLayoutPrioritya6AppKit01_cdD23NumericRawRepresentableACMc", t.layout_priority_num_mc as usize);
     syms.insert("_$sSo12NSStoryboardC6AppKitE28instantiateInitialController7creatorxSgAFSo7NSCoderCcSg_tSo06NSViewF0CRbzlF", crate::swift_entry_addr!(obuntu_aot_storyboard_init_ctrl));

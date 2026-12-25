@@ -373,14 +373,19 @@ mod tests {
         );
         let buf_b = objc_msgSend(dev, intern_sel("newBufferWithLength:options:"), seed.len(), 0, 0, 0);
         let buf_c = objc_msgSend(dev, intern_sel("newBufferWithLength:options:"), 64, 0, 0, 0);
-        objc_msgSend(
-            blit,
-            intern_sel("copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:"),
-            buf_a as usize,
-            0,
-            buf_b as usize,
-            0,
-        );
+        let copy_buf: unsafe extern "C" fn(*mut c_void, *const std::ffi::c_char, usize, usize, usize, usize, usize) =
+            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+        unsafe {
+            copy_buf(
+                blit,
+                intern_sel("copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:"),
+                buf_a as usize,
+                0,
+                buf_b as usize,
+                0,
+                seed.len(),
+            );
+        }
         objc_msgSend(blit, intern_sel("fillBuffer:range:value:"), buf_c as usize, 0, 64, 0x5A);
         objc_msgSend(blit, intern_sel("endEncoding"), 0, 0, 0, 0);
         objc_msgSend(cmd, intern_sel("commit"), 0, 0, 0, 0);

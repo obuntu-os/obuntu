@@ -40,13 +40,68 @@ const PAGE_SIZE: usize = 4096;
 const FILE_MAGIC: &[u8; 8] = b"OMACAOT2";
 const HEADER_LEN: usize = 48;
 
+/// Backing storage for the compact 4-byte-per-instruction `u32` native-offset table.
+/// On warm cache hits, backed directly by a read-only `mmap` of the `OMACAOT2` cache file
+/// (zero private heap RSS, zero startup copy, demand-paged from Linux page cache).
+pub(crate) enum PcOffsets {
+    Mmap { ptr: *const u32, len: usize, map_len: usize },
+    Owned(Vec<u32>),
+}
+
+unsafe impl Send for PcOffsets {}
+unsafe impl Sync for PcOffsets {}
+
+impl PcOffsets {
+    #[inline(always)]
+    pub fn as_slice(&self) -> &[u32] {
+        match self {
+            PcOffsets::Mmap { ptr, len, .. } => {
+                if *len == 0 || ptr.is_null() {
+                    &[]
+                } else {
+                    unsafe { std::slice::from_raw_parts(*ptr, *len) }
+                }
+            }
+            PcOffsets::Owned(v) => v.as_slice(),
+        }
+    }
+
+    #[inline(always)]
+    pub fn as_ptr(&self) -> *const u32 {
+        match self {
+            PcOffsets::Mmap { ptr, .. } => *ptr,
+            PcOffsets::Owned(v) => v.as_ptr(),
+        }
+    }
+
+    #[inline(always)]
+    pub fn len(&self) -> usize {
+        match self {
+            PcOffsets::Mmap { len, .. } => *len,
+            PcOffsets::Owned(v) => v.len(),
+        }
+    }
+}
+
+impl Drop for PcOffsets {
+    fn drop(&mut self) {
+        if let PcOffsets::Mmap { ptr, map_len, .. } = *self {
+            if !ptr.is_null() && map_len > 0 {
+                unsafe {
+                    munmap(ptr as *mut u8, map_len);
+                }
+            }
+        }
+    }
+}
+
 pub(crate) struct MappedArm64Code {
     pub native_ptr: *mut u8,
     pub native_len: usize,
     pub emitted_bytes: u64,
     pub total_insns: u64,
     pub first_guest_va: u64,
-    pub pc_offsets: Vec<u32>,
+    pub pc_offsets: PcOffsets,
 }
 
 #[inline]
@@ -276,23 +331,52 @@ fn read_cache_file_mapped(path: &Path) -> Option<MappedArm64Code> {
         native_ptr = p;
     }
 
-    // Read compact 4-byte-per-instruction native_off array.
-    if file.seek(SeekFrom::Start((PAGE_SIZE + native_padded_len) as u64)).is_err() {
-        unsafe { munmap(native_ptr, native_padded_len); }
-        return None;
-    }
-    let mut pc_offsets = vec![0u32; pcmap_len];
-    let pc_byte_slice = unsafe {
-        std::slice::from_raw_parts_mut(pc_offsets.as_mut_ptr() as *mut u8, pcmap_bytes)
+    // Zero-copy demand-paged read-only mmap of the packed `u32` native_off table!
+    // Offset `PAGE_SIZE + native_padded_len` is always 4 KiB page-aligned.
+    let pc_file_off = (PAGE_SIZE + native_padded_len) as i64;
+    let pc_offsets = if pcmap_bytes == 0 {
+        PcOffsets::Owned(Vec::new())
+    } else {
+        #[cfg(target_endian = "little")]
+        let mapped = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                pcmap_bytes,
+                PROT_READ,
+                MAP_PRIVATE,
+                file.as_raw_fd(),
+                pc_file_off,
+            )
+        };
+        #[cfg(target_endian = "big")]
+        let mapped = std::ptr::null_mut::<u8>();
+
+        if !mapped.is_null() && mapped as isize != -1 {
+            PcOffsets::Mmap {
+                ptr: mapped as *const u32,
+                len: pcmap_len,
+                map_len: pcmap_bytes,
+            }
+        } else {
+            if file.seek(SeekFrom::Start(pc_file_off as u64)).is_err() {
+                unsafe { munmap(native_ptr, native_padded_len); }
+                return None;
+            }
+            let mut vec = vec![0u32; pcmap_len];
+            let pc_byte_slice = unsafe {
+                std::slice::from_raw_parts_mut(vec.as_mut_ptr() as *mut u8, pcmap_bytes)
+            };
+            if file.read_exact(pc_byte_slice).is_err() {
+                unsafe { munmap(native_ptr, native_padded_len); }
+                return None;
+            }
+            #[cfg(target_endian = "big")]
+            for v in &mut vec {
+                *v = u32::from_le(*v);
+            }
+            PcOffsets::Owned(vec)
+        }
     };
-    if file.read_exact(pc_byte_slice).is_err() {
-        unsafe { munmap(native_ptr, native_padded_len); }
-        return None;
-    }
-    #[cfg(target_endian = "big")]
-    for v in &mut pc_offsets {
-        *v = u32::from_le(*v);
-    }
 
     Some(MappedArm64Code {
         native_ptr,
@@ -399,7 +483,7 @@ pub(crate) fn load_or_translate_mapped(
         emitted_bytes,
         total_insns,
         first_guest_va: sec_addr,
-        pc_offsets,
+        pc_offsets: PcOffsets::Owned(pc_offsets),
     })
 }
 
@@ -431,7 +515,7 @@ mod tests {
         assert_eq!(loaded.total_insns, aot.stats.total_insns as u64);
         assert_eq!(loaded.emitted_bytes, aot.native_text.len() as u64);
         assert_eq!(loaded.first_guest_va, 0x1000_0000);
-        assert_eq!(loaded.pc_offsets, offsets);
+        assert_eq!(loaded.pc_offsets.as_slice(), offsets.as_slice());
         let mapped_bytes = unsafe { std::slice::from_raw_parts(loaded.native_ptr, loaded.emitted_bytes as usize) };
         assert_eq!(mapped_bytes, aot.native_text.as_slice());
         unsafe { munmap(loaded.native_ptr, loaded.native_len); }

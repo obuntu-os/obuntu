@@ -214,6 +214,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_kqueue", kqueue::darwin_kqueue as *const () as usize),
         ("_kevent", kqueue::darwin_kevent as *const () as usize),
         ("_os_unfair_lock_lock", sync::os_unfair_lock_lock as *const () as usize),
+        ("_os_unfair_lock_lock_with_options", sync::os_unfair_lock_lock_with_options as *const () as usize),
+        ("_os_unfair_lock_lock_no_tsd", sync::os_unfair_lock_lock as *const () as usize),
         ("_os_unfair_lock_trylock", sync::os_unfair_lock_trylock as *const () as usize),
         ("_os_unfair_lock_unlock", sync::os_unfair_lock_unlock as *const () as usize),
         ("_os_unfair_recursive_lock_lock_with_options", sync::os_unfair_recursive_lock_lock_with_options as *const () as usize),

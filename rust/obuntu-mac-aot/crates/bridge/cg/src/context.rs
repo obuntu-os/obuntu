@@ -907,11 +907,33 @@ impl CGContext {
                 self.pixels_mut()[at..at + from.len()].copy_from_slice(from);
                 continue;
             }
-            for (i, p) in from.chunks_exact(4).enumerate() {
-                match p[3] {
+            let dst_row = &mut self.pixels_mut()[at..at + from.len()];
+            for (s, d) in from.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
+                let sa = s[3];
+                match sa {
                     0 => {}
-                    255 => self.pixels_mut()[at + i * 4..][..4].copy_from_slice(p),
-                    _ => self.blend_pixel(x0 + i as i32, y, [0, 1, 2, 3].map(|c| p[c] as f32 / 255.0), 1.0),
+                    255 => d.copy_from_slice(s),
+                    _ if d[3] == 255 => {
+                        let a = sa as u32;
+                        let inv = 255 - a;
+                        d[0] = ((s[0] as u32 * a + d[0] as u32 * inv + 127) / 255) as u8;
+                        d[1] = ((s[1] as u32 * a + d[1] as u32 * inv + 127) / 255) as u8;
+                        d[2] = ((s[2] as u32 * a + d[2] as u32 * inv + 127) / 255) as u8;
+                    }
+                    _ => {
+                        let saf = sa as f32 * (1.0 / 255.0);
+                        let inv = 1.0 - saf;
+                        let daf = d[3] as f32 * (1.0 / 255.0);
+                        let da_inv = daf * inv;
+                        let oa = (saf + da_inv).clamp(0.0, 1.0);
+                        if oa > 0.0 {
+                            let inv_oa = 1.0 / oa;
+                            d[0] = ((s[0] as f32 * saf + d[0] as f32 * da_inv) * inv_oa).clamp(0.0, 255.0) as u8;
+                            d[1] = ((s[1] as f32 * saf + d[1] as f32 * da_inv) * inv_oa).clamp(0.0, 255.0) as u8;
+                            d[2] = ((s[2] as f32 * saf + d[2] as f32 * da_inv) * inv_oa).clamp(0.0, 255.0) as u8;
+                        }
+                        d[3] = (oa * 255.0) as u8;
+                    }
                 }
             }
         }
@@ -920,12 +942,72 @@ impl CGContext {
 
     /// Blit an 8-bit anti-aliased alpha bitmap (e.g. from FreeType) using current fill color.
     pub fn blend_alpha_mask(&mut self, dst_x: i32, dst_y: i32, w: u32, h: u32, mask: &[u8]) {
+        if w == 0 || h == 0 || mask.len() < (w as usize) * (h as usize) {
+            return;
+        }
         let color = self.gstate.fill_color;
-        for row in 0..h as usize {
-            for col in 0..w as usize {
-                let alpha = mask[row * (w as usize) + col];
-                if alpha > 0 {
-                    self.blend_pixel(dst_x + col as i32, dst_y + row as i32, color, alpha as f32 / 255.0);
+        let (x0, y0, x1, y1) = self.clip_bounds(dst_x, dst_y, dst_x + w as i32, dst_y + h as i32);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        if self.gstate.clip_mask.is_some() || self.gstate.blend_mode != 0 || self.format != PixelFormat::RGBA {
+            for y in y0..y1 {
+                let mrow = ((y - dst_y) as usize) * (w as usize);
+                for x in x0..x1 {
+                    let alpha = mask[mrow + (x - dst_x) as usize];
+                    if alpha > 0 {
+                        self.blend_pixel(x, y, color, alpha as f32 * (1.0 / 255.0));
+                    }
+                }
+            }
+            return;
+        }
+        let base_a = (color[3] * self.gstate.alpha).clamp(0.0, 1.0);
+        if base_a <= 0.0 {
+            return;
+        }
+        let sr = (color[0].clamp(0.0, 1.0) * 255.0) as u32;
+        let sg = (color[1].clamp(0.0, 1.0) * 255.0) as u32;
+        let sb = (color[2].clamp(0.0, 1.0) * 255.0) as u32;
+        let base_a255 = (base_a * 255.0 + 0.5) as u32;
+        let bpr = self.bytes_per_row;
+        let buf = self.pixels_mut();
+        for y in y0..y1 {
+            let mrow = ((y - dst_y) as usize) * (w as usize);
+            let drow = (y as usize) * bpr;
+            for x in x0..x1 {
+                let cov = mask[mrow + (x - dst_x) as usize] as u32;
+                if cov == 0 {
+                    continue;
+                }
+                let sa = (cov * base_a255 + 127) / 255;
+                if sa == 0 {
+                    continue;
+                }
+                let off = drow + (x as usize) * 4;
+                if sa >= 255 {
+                    buf[off] = sr as u8;
+                    buf[off + 1] = sg as u8;
+                    buf[off + 2] = sb as u8;
+                    buf[off + 3] = 255;
+                } else if buf[off + 3] == 255 {
+                    let inv = 255 - sa;
+                    buf[off] = ((sr * sa + buf[off] as u32 * inv + 127) / 255) as u8;
+                    buf[off + 1] = ((sg * sa + buf[off + 1] as u32 * inv + 127) / 255) as u8;
+                    buf[off + 2] = ((sb * sa + buf[off + 2] as u32 * inv + 127) / 255) as u8;
+                } else {
+                    let saf = sa as f32 * (1.0 / 255.0);
+                    let inv = 1.0 - saf;
+                    let daf = buf[off + 3] as f32 * (1.0 / 255.0);
+                    let da_inv = daf * inv;
+                    let oa = (saf + da_inv).clamp(0.0, 1.0);
+                    if oa > 0.0 {
+                        let inv_oa = 1.0 / oa;
+                        buf[off] = ((sr as f32 * saf + buf[off] as f32 * da_inv) * inv_oa).clamp(0.0, 255.0) as u8;
+                        buf[off + 1] = ((sg as f32 * saf + buf[off + 1] as f32 * da_inv) * inv_oa).clamp(0.0, 255.0) as u8;
+                        buf[off + 2] = ((sb as f32 * saf + buf[off + 2] as f32 * da_inv) * inv_oa).clamp(0.0, 255.0) as u8;
+                    }
+                    buf[off + 3] = (oa * 255.0) as u8;
                 }
             }
         }

@@ -1153,8 +1153,62 @@ pub fn register_extra_classes(
 
     let running_app = reg_class("NSRunningApplication", ns_obj);
 
+    let titlebar_acc = reg_class("NSTitlebarAccessoryViewController", view_controller);
+    {
+        use obuntu_abi_foundation::props::{self, Kind};
+        props::property(titlebar_acc as *mut ObjcClass, "layoutAttribute", Kind::Int, None, 4); // NSLayoutAttributeBottom
+        props::property(titlebar_acc as *mut ObjcClass, "fullScreenMinHeight", Kind::Real, None, 0);
+        props::property(titlebar_acc as *mut ObjcClass, "automaticallyAdjustsSize", Kind::Int, None, 1);
+        props::property(titlebar_acc as *mut ObjcClass, "hidden", Kind::Int, Some("isHidden"), 0);
+    }
+
+    let glass_view = reg_class("NSGlassEffectView", ns_view);
+    {
+        use obuntu_abi_foundation::props::{self, Kind};
+        props::property(glass_view as *mut ObjcClass, "contentView", Kind::Strong, None, 0);
+        props::property(glass_view as *mut ObjcClass, "cornerRadius", Kind::Real, None, 0);
+        props::property(glass_view as *mut ObjcClass, "tintColor", Kind::Copy, None, 0);
+        props::property(glass_view as *mut ObjcClass, "style", Kind::Int, None, 0);
+    }
+
+    extern "C" fn sound_beep(_self: *mut c_void, _cmd: *const std::ffi::c_char) {
+        beep();
+    }
+    extern "C" fn sound_named(_cls: *mut c_void, _cmd: *const std::ffi::c_char, name: *mut c_void) -> *mut c_void {
+        let cls = objc_getClass(c"NSSound".as_ptr()) as *mut c_void;
+        let obj = objc_msgSend(cls, intern_sel("alloc"), 0, 0, 0, 0);
+        let obj = objc_msgSend(obj, intern_sel("init"), 0, 0, 0, 0);
+        if !name.is_null() {
+            objc_msgSend(obj, intern_sel("setName:"), name as usize, 0, 0, 0);
+        }
+        obj
+    }
+    extern "C" fn sound_play(_self: *mut c_void, _cmd: *const std::ffi::c_char) -> u8 {
+        beep();
+        1
+    }
+    extern "C" fn sound_stop(_self: *mut c_void, _cmd: *const std::ffi::c_char) -> u8 {
+        1
+    }
+    let ns_sound = reg_class("NSSound", ns_obj);
+    add_class_method(ns_sound, "beep", sound_beep as *const c_void);
+    add_class_method(ns_sound, "soundNamed:", sound_named as *const c_void);
+    add_method(ns_sound, "play", sound_play as *const c_void);
+    add_method(ns_sound, "stop", sound_stop as *const c_void);
+    {
+        use obuntu_abi_foundation::props::{self, Kind};
+        props::property(ns_sound as *mut ObjcClass, "name", Kind::Copy, None, 0);
+        props::property(ns_sound as *mut ObjcClass, "volume", Kind::Real, None, 1.0f64.to_bits());
+        props::property(ns_sound as *mut ObjcClass, "loops", Kind::Int, None, 0);
+        props::property(ns_sound as *mut ObjcClass, "playing", Kind::Int, Some("isPlaying"), 0);
+    }
+
+    let next_step_frame = reg_class("NSNextStepFrame", ns_view);
+    let sf_cert_panel = reg_class("SFCertificatePanel", panel);
+
     vec![
         ("NSViewController", view_controller),
+        ("NSTitlebarAccessoryViewController", titlebar_acc),
         ("NSWindowController", window_controller),
         ("NSScreen", screen),
         ("NSEvent", event),
@@ -1163,9 +1217,13 @@ pub fn register_extra_classes(
         ("NSPanel", panel),
         ("NSOpenPanel", open_panel),
         ("NSSavePanel", save_panel),
+        ("SFCertificatePanel", sf_cert_panel),
+        ("NSSound", ns_sound),
         ("NSOpenGLContext", gl_context),
         ("NSOpenGLPixelFormat", gl_pixel_format),
         ("NSOpenGLView", gl_view_cls),
+        ("NSGlassEffectView", glass_view),
+        ("NSNextStepFrame", next_step_frame),
         ("NSTrackingArea", tracking_area),
         ("NSCursor", cursor),
         ("NSGraphicsContext", gfx_ctx),

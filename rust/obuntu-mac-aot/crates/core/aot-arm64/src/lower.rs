@@ -37,6 +37,160 @@ struct PendingBranch {
     target_va: u64,
 }
 
+#[inline]
+fn reads_nzcv(insn: A64Insn) -> bool {
+    matches!(
+        insn,
+        A64Insn::BCond { .. }
+            | A64Insn::CondSelect { .. }
+            | A64Insn::CondCmp { .. }
+            | A64Insn::Adc { .. }
+            | A64Insn::Fcsel { .. }
+            | A64Insn::Mrs { .. }
+            | A64Insn::SimdExec(_)
+            | A64Insn::Unknown(_)
+    )
+}
+
+#[inline]
+fn clobbers_nzcv_or_ends_block(insn: A64Insn) -> bool {
+    matches!(
+        insn,
+        A64Insn::AddImm { set_flags: true, .. }
+            | A64Insn::SubImm { set_flags: true, .. }
+            | A64Insn::AddReg { set_flags: true, .. }
+            | A64Insn::SubReg { set_flags: true, .. }
+            | A64Insn::AddExt { set_flags: true, .. }
+            | A64Insn::LogicImm { op: 3, .. }
+            | A64Insn::LogicReg { op: 3, .. }
+            | A64Insn::Fcmp { .. }
+            | A64Insn::Bl { .. }
+            | A64Insn::Blr { .. }
+            | A64Insn::Ret { .. }
+            | A64Insn::B { .. }
+            | A64Insn::Br { .. }
+            | A64Insn::Svc(_)
+            | A64Insn::Brk(_)
+            | A64Insn::Udf(_)
+    )
+}
+
+/// Conservatively check whether NZCV could be read starting at instruction index `start_idx`.
+fn nzcv_may_be_live(text_bytes: &[u8], insn_count: usize, start_idx: usize) -> bool {
+    for k in 0..8 {
+        let i = start_idx + k;
+        if i >= insn_count {
+            return false;
+        }
+        let off = i * 4;
+        let w = u32::from_le_bytes([
+            text_bytes[off],
+            text_bytes[off + 1],
+            text_bytes[off + 2],
+            text_bytes[off + 3],
+        ]);
+        let insn = decode(w);
+        if reads_nzcv(insn) {
+            return true;
+        }
+        if clobbers_nzcv_or_ends_block(insn) {
+            return false;
+        }
+    }
+    true
+}
+
+#[inline]
+fn sub_cond_to_x64_cc(cond: u8) -> Option<Cc> {
+    Some(match cond {
+        0 => Cc::E,
+        1 => Cc::Ne,
+        2 => Cc::Ae,
+        3 => Cc::B,
+        4 => Cc::S,
+        5 => Cc::Ns,
+        6 => Cc::O,
+        7 => Cc::No,
+        8 => Cc::A,
+        9 => Cc::Be,
+        10 => Cc::Ge,
+        11 => Cc::L,
+        12 => Cc::G,
+        13 => Cc::Le,
+        _ => return None,
+    })
+}
+
+#[inline]
+fn tst_cond_to_x64_cc(cond: u8) -> Option<Cc> {
+    Some(match cond {
+        0 => Cc::E,
+        1 => Cc::Ne,
+        4 => Cc::S,
+        5 => Cc::Ns,
+        _ => return None,
+    })
+}
+
+#[inline]
+fn add_cond_to_x64_cc(cond: u8) -> Option<Cc> {
+    Some(match cond {
+        0 => Cc::E,
+        1 => Cc::Ne,
+        2 => Cc::B,
+        3 => Cc::Ae,
+        4 => Cc::S,
+        5 => Cc::Ns,
+        6 => Cc::O,
+        7 => Cc::No,
+        10 => Cc::Ge,
+        11 => Cc::L,
+        12 => Cc::G,
+        13 => Cc::Le,
+        _ => return None,
+    })
+}
+
+/// Mark every instruction index that is the target of an intra-section static branch so
+/// peephole fusion never merges across a branch target boundary.
+fn compute_branch_targets(text_bytes: &[u8], insn_count: usize) -> Vec<u64> {
+    let mut bits = vec![0u64; insn_count.div_ceil(64)];
+    let mut mark = |idx: i64| {
+        if idx >= 0 && (idx as usize) < insn_count {
+            let u = idx as usize;
+            bits[u >> 6] |= 1u64 << (u & 63);
+        }
+    };
+    for i in 0..insn_count {
+        let off = i * 4;
+        let w = u32::from_le_bytes([
+            text_bytes[off],
+            text_bytes[off + 1],
+            text_bytes[off + 2],
+            text_bytes[off + 3],
+        ]);
+        let top6 = w >> 26;
+        if top6 == 0x05 || top6 == 0x25 {
+            let mut imm = (w & 0x03ff_ffff) as i32;
+            if (imm & 0x0200_0000) != 0 { imm |= !0x03ff_ffff; }
+            mark(i as i64 + imm as i64);
+        } else if (w & 0xff00_0010) == 0x5400_0000 {
+            let mut imm = ((w >> 5) & 0x7ffff) as i32;
+            if (imm & 0x40000) != 0 { imm |= !0x7ffff; }
+            mark(i as i64 + imm as i64);
+        } else if (w & 0x7e00_0000) == 0x3400_0000 {
+            let mut imm = ((w >> 5) & 0x7ffff) as i32;
+            if (imm & 0x40000) != 0 { imm |= !0x7ffff; }
+            mark(i as i64 + imm as i64);
+        } else if (w & 0x7e00_0000) == 0x3600_0000 {
+            let mut imm = ((w >> 5) & 0x3fff) as i32;
+            if (imm & 0x2000) != 0 { imm |= !0x3fff; }
+            mark(i as i64 + imm as i64);
+        }
+    }
+    bits
+}
+
 /// Translate an ARM64 `__TEXT,__text` byte slice into native x86_64 machine code.
 ///
 /// - `text_va`: guest virtual address of the start of `text_bytes`.
@@ -50,15 +204,21 @@ pub fn translate_arm64_text(
 ) -> AotCodeOutput {
     let insn_count = text_bytes.len() / 4;
     let text_end_va = text_va.wrapping_add((insn_count as u64) * 4);
-    let mut asm = X64Emitter::with_capacity(insn_count.saturating_mul(16).max(256));
+    let target_bits = compute_branch_targets(text_bytes, insn_count);
+    let is_target = |i: usize| -> bool {
+        i < insn_count && ((target_bits[i >> 6] >> (i & 63)) & 1) != 0
+    };
+    let mut asm = X64Emitter::with_capacity(insn_count.saturating_mul(12).max(256));
     let mut pc_map = Vec::<(u64, u32)>::with_capacity(insn_count);
     let mut pending = Vec::<PendingBranch>::with_capacity(insn_count / 6);
+    let mut pending_slow_rets = Vec::<usize>::with_capacity(insn_count / 16);
     let mut stats = AotTranslationStats {
         total_insns: insn_count,
         ..Default::default()
     };
 
-    for idx in 0..insn_count {
+    let mut idx = 0usize;
+    while idx < insn_count {
         let off = idx * 4;
         let word = u32::from_le_bytes([
             text_bytes[off],
@@ -77,6 +237,125 @@ pub fn translate_arm64_text(
             stats.decoded_insns += 1;
         }
 
+        // Peephole fusion when the following instruction is not a branch target.
+        if idx + 1 < insn_count && !is_target(idx + 1) {
+            let off2 = (idx + 1) * 4;
+            let word2 = u32::from_le_bytes([
+                text_bytes[off2],
+                text_bytes[off2 + 1],
+                text_bytes[off2 + 2],
+                text_bytes[off2 + 3],
+            ]);
+            let insn2 = decode(word2);
+
+            // 1. Fuse `ADRP Xd, page` + `ADD Xd, Xd, #imm` -> single `lea + store` (~2.5x smaller)
+            if let (
+                A64Insn::Adrp { rd, imm: page_off },
+                A64Insn::AddImm { is64: true, set_flags: false, rd: rd2, rn: rn2, imm: lo_off },
+            ) = (insn, insn2)
+            {
+                if rd < 31 && rd2 == rd && rn2 == rd {
+                    let page = (guest_va & !0xfff).wrapping_add(page_off as u64);
+                    let full = page.wrapping_add(lo_off);
+                    emit_guest_va(&mut asm, Reg::Rax, full, image_base);
+                    store_xr(&mut asm, rd, Reg::Rax, true);
+                    stats.decoded_insns += 1;
+                    pc_map.push((guest_va + 4, asm.pos() as u32));
+                    idx += 2;
+                    continue;
+                }
+            }
+
+            // 2. Fuse `CMP/CMN/TST` (`rd == 31, set_flags`) + `B.cc` directly to x86_64 `cmp/test + jcc`
+            //    when NZCV is provably dead on both fallthrough and branch target (~6.7x smaller!).
+            if let A64Insn::BCond { cond, imm: b_imm } = insn2 {
+                if cond < 14 {
+                    let b_va = guest_va + 4;
+                    let b_target = b_va.wrapping_add(b_imm as u64);
+                    let target_in_text = b_target >= text_va && b_target < text_end_va && ((b_target - text_va) & 3) == 0;
+                    let target_live = if target_in_text {
+                        nzcv_may_be_live(text_bytes, insn_count, ((b_target - text_va) >> 2) as usize)
+                    } else {
+                        true
+                    };
+                    if !target_live && !nzcv_may_be_live(text_bytes, insn_count, idx + 2) {
+                        let fused_cc = match insn {
+                            A64Insn::SubImm { is64, set_flags: true, rd: 31, rn, imm } => {
+                                if let (Some(cc), Ok(i32_imm)) = (sub_cond_to_x64_cc(cond), i32::try_from(imm)) {
+                                    load_xs(&mut asm, Reg::Rax, rn, is64);
+                                    asm.cmp_ri(Reg::Rax, i32_imm, is64);
+                                    Some(cc)
+                                } else {
+                                    None
+                                }
+                            }
+                            A64Insn::SubReg { is64, set_flags: true, rd: 31, rn, rm, shift, amount } => {
+                                if let Some(cc) = sub_cond_to_x64_cc(cond) {
+                                    load_xr(&mut asm, Reg::Rax, rn, is64);
+                                    load_xr(&mut asm, Reg::Rcx, rm, is64);
+                                    apply_shift_imm(&mut asm, Reg::Rcx, shift, amount, is64);
+                                    asm.cmp_rr(Reg::Rax, Reg::Rcx, is64);
+                                    Some(cc)
+                                } else {
+                                    None
+                                }
+                            }
+                            A64Insn::LogicImm { is64, op: 3, rd: 31, rn, imm } => {
+                                if let Some(cc) = tst_cond_to_x64_cc(cond) {
+                                    load_xr(&mut asm, Reg::Rax, rn, is64);
+                                    asm.mov_ri64(Reg::Rcx, imm);
+                                    asm.test_rr(Reg::Rax, Reg::Rcx, is64);
+                                    Some(cc)
+                                } else {
+                                    None
+                                }
+                            }
+                            A64Insn::LogicReg { is64, op: 3, invert: false, rd: 31, rn, rm, shift, amount } => {
+                                if let Some(cc) = tst_cond_to_x64_cc(cond) {
+                                    load_xr(&mut asm, Reg::Rax, rn, is64);
+                                    load_xr(&mut asm, Reg::Rcx, rm, is64);
+                                    apply_shift_imm(&mut asm, Reg::Rcx, shift, amount, is64);
+                                    asm.test_rr(Reg::Rax, Reg::Rcx, is64);
+                                    Some(cc)
+                                } else {
+                                    None
+                                }
+                            }
+                            A64Insn::AddImm { is64, set_flags: true, rd: 31, rn, imm } => {
+                                if let (Some(cc), Ok(i32_imm)) = (add_cond_to_x64_cc(cond), i32::try_from(imm)) {
+                                    load_xs(&mut asm, Reg::Rax, rn, is64);
+                                    asm.add_ri(Reg::Rax, i32_imm, is64);
+                                    Some(cc)
+                                } else {
+                                    None
+                                }
+                            }
+                            A64Insn::AddReg { is64, set_flags: true, rd: 31, rn, rm, shift, amount } => {
+                                if let Some(cc) = add_cond_to_x64_cc(cond) {
+                                    load_xr(&mut asm, Reg::Rax, rn, is64);
+                                    load_xr(&mut asm, Reg::Rcx, rm, is64);
+                                    apply_shift_imm(&mut asm, Reg::Rcx, shift, amount, is64);
+                                    asm.add_rr(Reg::Rax, Reg::Rcx, is64);
+                                    Some(cc)
+                                } else {
+                                    None
+                                }
+                            }
+                            _ => None,
+                        };
+                        if let Some(cc) = fused_cc {
+                            pc_map.push((b_va, asm.pos() as u32));
+                            let patch = asm.jcc_rel32_placeholder(cc);
+                            pending.push(PendingBranch { patch_off: patch, target_va: b_target });
+                            stats.decoded_insns += 1;
+                            idx += 2;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
         lower_insn(
             &mut asm,
             insn,
@@ -85,9 +364,34 @@ pub fn translate_arm64_text(
             image_base,
             stub_targets,
             &mut pending,
+            &mut pending_slow_rets,
             &mut stats,
         );
+        idx += 1;
     }
+
+    // Shared slow-return epilogue: expects target guest VA in `rsi`.
+    // Resets host RSP to `host_base - 8`, exits cleanly on `AOT_EXIT_SENTINEL`, or dispatches
+    // through `ibr_dispatch` (handling JIT/longjmp/exception/stack-switch returns cleanly).
+    let slow_ret_off = asm.pos();
+    asm.mov_rm(Reg::Rsp, Reg::R15, OFF_HOST_BASE);
+    asm.sub_ri(Reg::Rsp, 8, true);
+    asm.mov_ri64(Reg::Rdx, AOT_EXIT_SENTINEL);
+    asm.cmp_rr(Reg::Rsi, Reg::Rdx, true);
+    let not_exit = asm.jcc_rel32_placeholder(Cc::Ne);
+    asm.ret();
+    let dispatch_pos = asm.pos();
+    asm.patch_rel32(not_exit, dispatch_pos);
+    asm.mov_rr(Reg::Rdi, Reg::R15);
+    asm.sub_ri(Reg::Rsp, 8, true);
+    asm.call_m(Reg::R15, OFF_IBR_DISPATCH);
+    asm.add_ri(Reg::Rsp, 8, true);
+    asm.test_rr(Reg::Rax, Reg::Rax, true);
+    let ret_done = asm.jcc_rel32_placeholder(Cc::E);
+    asm.jmp_r(Reg::Rax);
+    let end_slow = asm.pos();
+    asm.patch_rel32(ret_done, end_slow);
+    asm.ret();
 
     // Emit shared fallback trap/ibr tail if a branch leaves `__text`.
     let fallback_ibr_off = asm.pos();
@@ -101,7 +405,11 @@ pub fn translate_arm64_text(
     asm.jmp_r(Reg::Rax);
     let ret_pos = asm.pos();
     asm.patch_rel32(zero_ret, ret_pos);
-    asm.ret();
+    emit_ret_reg(&mut asm, 30, &mut pending_slow_rets);
+
+    for patch_off in pending_slow_rets {
+        asm.patch_rel32(patch_off, slow_ret_off);
+    }
 
     // Patch all static branches & calls (O(1) direct index into pc_map — no HashMap).
     for pb in pending {
@@ -290,6 +598,20 @@ fn emit_guest_va(asm: &mut X64Emitter, dst: Reg, target_va: u64, image_base: u64
     }
 }
 
+/// Emit a compact RSB-checked ARM64 return to register `rn` (normally `x30`/LR).
+/// Fast path checks whether `x[rn]` matches `[rsp + 8]` (pushed by `BL` / entry trampoline)
+/// and executes `ret` in 4 instructions; mismatch jumps to the shared `slow_ret_off` stub so
+/// tail calls after JIT/longjmp/exception/stack-switch (`arm64_nest::land`) return to `x[rn]`.
+fn emit_ret_reg(asm: &mut X64Emitter, rn: u8, pending_slow_rets: &mut Vec<usize>) {
+    load_xr(asm, Reg::Rsi, rn, true);
+    asm.mov_rm(Reg::Rdx, Reg::Rsp, 8);
+    asm.cmp_rr(Reg::Rsi, Reg::Rdx, true);
+    let slow_ret = asm.jcc_rel32_placeholder(Cc::Ne);
+    pending_slow_rets.push(slow_ret);
+    asm.ret();
+}
+
+#[allow(clippy::too_many_arguments)]
 fn lower_insn(
     asm: &mut X64Emitter,
     insn: A64Insn,
@@ -298,6 +620,7 @@ fn lower_insn(
     image_base: u64,
     stub_targets: &HashMap<u64, u32>,
     pending: &mut Vec<PendingBranch>,
+    pending_slow_rets: &mut Vec<usize>,
     stats: &mut AotTranslationStats,
 ) {
     match insn {
@@ -376,7 +699,7 @@ fn lower_insn(
                 asm.sub_ri(Reg::Rsp, 8, true);
                 asm.call_m(Reg::R15, OFF_ABI_CALL);
                 asm.add_ri(Reg::Rsp, 8, true);
-                asm.ret();
+                emit_ret_reg(asm, 30, pending_slow_rets);
             } else {
                 let patch = asm.jmp_rel32_placeholder();
                 pending.push(PendingBranch {
@@ -464,7 +787,7 @@ fn lower_insn(
             asm.jmp_r(Reg::Rax);
             let end = asm.pos();
             asm.patch_rel32(done_jump, end);
-            asm.ret();
+            emit_ret_reg(asm, 30, pending_slow_rets);
         }
 
         A64Insn::Blr { rn } => {
@@ -485,34 +808,7 @@ fn lower_insn(
         }
 
         A64Insn::Ret { rn } => {
-            load_xr(asm, Reg::Rsi, rn, true);
-            // Fast RSB path: check if target LR matches `[rsp + 8]` (pushed by BL / entry trampoline).
-            asm.mov_rm(Reg::Rdx, Reg::Rsp, 8);
-            asm.cmp_rr(Reg::Rsi, Reg::Rdx, true);
-            let slow_ret = asm.jcc_rel32_placeholder(Cc::Ne);
-            asm.ret();
-            let slow_pos = asm.pos();
-            asm.patch_rel32(slow_ret, slow_pos);
-            // The caller is not the last one that called here: a stack was switched, or this is the
-            // end. What the PC's stack says of older callers is of no more use, so start it afresh.
-            asm.mov_rm(Reg::Rsp, Reg::R15, OFF_HOST_BASE);
-            asm.sub_ri(Reg::Rsp, 8, true);
-            asm.mov_ri64(Reg::Rdx, AOT_EXIT_SENTINEL);
-            asm.cmp_rr(Reg::Rsi, Reg::Rdx, true);
-            let not_exit = asm.jcc_rel32_placeholder(Cc::Ne);
-            asm.ret();
-            let dispatch_pos = asm.pos();
-            asm.patch_rel32(not_exit, dispatch_pos);
-            asm.mov_rr(Reg::Rdi, Reg::R15);
-            asm.sub_ri(Reg::Rsp, 8, true);
-            asm.call_m(Reg::R15, OFF_IBR_DISPATCH);
-            asm.add_ri(Reg::Rsp, 8, true);
-            asm.test_rr(Reg::Rax, Reg::Rax, true);
-            let ret_done = asm.jcc_rel32_placeholder(Cc::E);
-            asm.jmp_r(Reg::Rax);
-            let end = asm.pos();
-            asm.patch_rel32(ret_done, end);
-            asm.ret();
+            emit_ret_reg(asm, rn, pending_slow_rets);
         }
 
         // --- Immediate ALU ---

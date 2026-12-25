@@ -2209,9 +2209,6 @@ extern "C" fn body_unarchived_object_of_class(f: &mut crate::swiftcc::SwiftFrame
 }
 crate::swift_entry!(obuntu_aot_unarchived_object_of_class, body_unarchived_object_of_class);
 
-extern "C" fn body_noop_setter(_f: &mut crate::swiftcc::SwiftFrame) {}
-crate::swift_entry!(obuntu_aot_foundation_noop_setter, body_noop_setter);
-
 pub fn register_foundation_overlay_symbols(syms: &mut HashMap<&'static str, usize>) {
     let ft = foundation_types();
 
@@ -2373,8 +2370,6 @@ pub fn register_foundation_overlay_symbols(syms: &mut HashMap<&'static str, usiz
         ("_$s10Foundation4DataV11referencingACSo6NSDataCh_tcfC", swift_data_bridge_from_objc as *const () as usize),
         // NSKeyedUnarchiver / Coders
         ("_$sSo17NSKeyedUnarchiverC10FoundationE16unarchivedObject7ofClass4fromxSgxm_AC4DataVtKSo8NSObjectCRbzSo8NSCodingRzlFZ", crate::swift_entry_addr!(obuntu_aot_unarchived_object_of_class)),
-        ("_$s10Foundation11JSONDecoderC11allowsJSON5SbvsTj", crate::swift_entry_addr!(obuntu_aot_foundation_noop_setter)),
-        ("_$s10Foundation19PropertyListEncoderC12outputFormatSo010NSPropertycF0VvsTj", crate::swift_entry_addr!(obuntu_aot_foundation_noop_setter)),
         // Notification / Coders / Decimal
         ("_$s10Foundation12NotificationV19_bridgeToObjectiveCSo14NSNotificationCyF", crate::swift_entry_addr!(obuntu_aot_notification_bridge_to_objc)),
         ("_$s10Foundation12NotificationV4name6object8userInfoACSo18NSNotificationNamea_ypSgSDys11AnyHashableVypGSgtcfC", crate::swift_entry_addr!(obuntu_aot_notification_init)),

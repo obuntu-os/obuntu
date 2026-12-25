@@ -1,6 +1,6 @@
 //! Extended Darwin Mach kernel, malloc zone, sysctl MIB, GCD block, and system runtime symbols.
 
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{c_char, c_int, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 
@@ -149,6 +149,47 @@ pub extern "C" fn darwin_mstats() -> MStats {
 
 /// Numeric MIB `sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen)`.
 pub use crate::sysctl_db::darwin_sysctl;
+
+pub extern "C" fn darwin_abort_report_np(fmt: *const c_char) -> ! {
+    if !fmt.is_null() {
+        if let Ok(s) = unsafe { CStr::from_ptr(fmt) }.to_str() {
+            eprintln!("[obuntu-mac-aot] abort_report_np: {s}");
+        }
+    }
+    std::process::abort()
+}
+
+pub extern "C" fn darwin_task_suspend(_task: u32) -> c_int { 0 }
+pub extern "C" fn darwin_task_resume(_task: u32) -> c_int { 0 }
+pub extern "C" fn darwin_task_create_identity_token(task: u32, token_out: *mut u32) -> c_int {
+    if !token_out.is_null() {
+        unsafe { *token_out = if task == 0 { crate::mach_ipc::mach_task_self() } else { task }; }
+    }
+    0
+}
+pub extern "C" fn darwin_task_identity_token_get_task_port(
+    token: u32,
+    _flavor: c_int,
+    task_out: *mut u32,
+) -> c_int {
+    if !task_out.is_null() {
+        unsafe { *task_out = if token == 0 { crate::mach_ipc::mach_task_self() } else { token }; }
+    }
+    0
+}
+pub extern "C" fn darwin_proc_get_wakemon_params(
+    _pid: c_int,
+    rate_hz: *mut c_int,
+    flags: *mut c_int,
+) -> c_int {
+    if !rate_hz.is_null() {
+        unsafe { *rate_hz = 0; }
+    }
+    if !flags.is_null() {
+        unsafe { *flags = 0; }
+    }
+    0
+}
 
 pub extern "C" fn darwin_proc_pid_rusage(_pid: c_int, _flavor: c_int, buf: *mut u8) -> c_int {
     if buf.is_null() {
@@ -2103,6 +2144,12 @@ pub fn register_mach_sys_symbols(syms: &mut std::collections::HashMap<&'static s
     syms.insert("_sysctl", darwin_sysctl as *const () as usize);
     syms.insert("_sysctlnametomib", crate::sysctl_db::darwin_sysctlnametomib as *const () as usize);
     syms.insert("_proc_pid_rusage", darwin_proc_pid_rusage as *const () as usize);
+    syms.insert("_proc_get_wakemon_params", darwin_proc_get_wakemon_params as *const () as usize);
+    syms.insert("_abort_report_np", darwin_abort_report_np as *const () as usize);
+    syms.insert("_task_suspend", darwin_task_suspend as *const () as usize);
+    syms.insert("_task_resume", darwin_task_resume as *const () as usize);
+    syms.insert("_task_create_identity_token", darwin_task_create_identity_token as *const () as usize);
+    syms.insert("_task_identity_token_get_task_port", darwin_task_identity_token_get_task_port as *const () as usize);
     syms.insert("_pthread_threadid_np", darwin_pthread_threadid_np as *const () as usize);
     syms.insert("_pthread_mach_thread_np", darwin_pthread_mach_thread_np as *const () as usize);
     syms.insert("_pthread_from_mach_thread_np", darwin_pthread_from_mach_thread_np as *const () as usize);

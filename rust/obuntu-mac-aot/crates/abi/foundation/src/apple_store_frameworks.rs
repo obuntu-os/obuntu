@@ -1387,12 +1387,114 @@ const FRAMEWORK_CLASSES: &[(&str, &str, &str)] = &[
     ("CKModifyRecordsOperation", "_OBJC_CLASS_$_CKModifyRecordsOperation", "_OBJC_METACLASS_$_CKModifyRecordsOperation"),
     ("CKQueryOperation", "_OBJC_CLASS_$_CKQueryOperation", "_OBJC_METACLASS_$_CKQueryOperation"),
     ("CKSubscription", "_OBJC_CLASS_$_CKSubscription", "_OBJC_METACLASS_$_CKSubscription"),
-    // SafariServices / AuthenticationServices
+    // SafariServices / AuthenticationServices / WebAuthn Passkeys
     ("SFSafariApplication", "_OBJC_CLASS_$_SFSafariApplication", "_OBJC_METACLASS_$_SFSafariApplication"),
     ("SFSafariExtensionManager", "_OBJC_CLASS_$_SFSafariExtensionManager", "_OBJC_METACLASS_$_SFSafariExtensionManager"),
     ("SFContentBlockerManager", "_OBJC_CLASS_$_SFContentBlockerManager", "_OBJC_METACLASS_$_SFContentBlockerManager"),
     ("ASWebAuthenticationSession", "_OBJC_CLASS_$_ASWebAuthenticationSession", "_OBJC_METACLASS_$_ASWebAuthenticationSession"),
+    ("ASAuthorizationController", "_OBJC_CLASS_$_ASAuthorizationController", "_OBJC_METACLASS_$_ASAuthorizationController"),
+    ("ASAuthorizationWebBrowserPublicKeyCredentialManager", "_OBJC_CLASS_$_ASAuthorizationWebBrowserPublicKeyCredentialManager", "_OBJC_METACLASS_$_ASAuthorizationWebBrowserPublicKeyCredentialManager"),
+    ("ASAuthorizationPlatformPublicKeyCredentialProvider", "_OBJC_CLASS_$_ASAuthorizationPlatformPublicKeyCredentialProvider", "_OBJC_METACLASS_$_ASAuthorizationPlatformPublicKeyCredentialProvider"),
+    ("ASAuthorizationPlatformPublicKeyCredentialDescriptor", "_OBJC_CLASS_$_ASAuthorizationPlatformPublicKeyCredentialDescriptor", "_OBJC_METACLASS_$_ASAuthorizationPlatformPublicKeyCredentialDescriptor"),
+    ("ASAuthorizationPlatformPublicKeyCredentialRegistration", "_OBJC_CLASS_$_ASAuthorizationPlatformPublicKeyCredentialRegistration", "_OBJC_METACLASS_$_ASAuthorizationPlatformPublicKeyCredentialRegistration"),
+    ("ASAuthorizationPlatformPublicKeyCredentialAssertion", "_OBJC_CLASS_$_ASAuthorizationPlatformPublicKeyCredentialAssertion", "_OBJC_METACLASS_$_ASAuthorizationPlatformPublicKeyCredentialAssertion"),
+    ("ASAuthorizationPublicKeyCredentialLargeBlobRegistrationInput", "_OBJC_CLASS_$_ASAuthorizationPublicKeyCredentialLargeBlobRegistrationInput", "_OBJC_METACLASS_$_ASAuthorizationPublicKeyCredentialLargeBlobRegistrationInput"),
+    ("ASAuthorizationPublicKeyCredentialLargeBlobAssertionInput", "_OBJC_CLASS_$_ASAuthorizationPublicKeyCredentialLargeBlobAssertionInput", "_OBJC_METACLASS_$_ASAuthorizationPublicKeyCredentialLargeBlobAssertionInput"),
+    ("ASAuthorizationPublicKeyCredentialPRFRegistrationInput", "_OBJC_CLASS_$_ASAuthorizationPublicKeyCredentialPRFRegistrationInput", "_OBJC_METACLASS_$_ASAuthorizationPublicKeyCredentialPRFRegistrationInput"),
+    ("ASAuthorizationPublicKeyCredentialPRFAssertionInput", "_OBJC_CLASS_$_ASAuthorizationPublicKeyCredentialPRFAssertionInput", "_OBJC_METACLASS_$_ASAuthorizationPublicKeyCredentialPRFAssertionInput"),
+    ("ASAuthorizationPublicKeyCredentialPRFAssertionInputValues", "_OBJC_CLASS_$_ASAuthorizationPublicKeyCredentialPRFAssertionInputValues", "_OBJC_METACLASS_$_ASAuthorizationPublicKeyCredentialPRFAssertionInputValues"),
+    // CoreML
+    ("MLModel", "_OBJC_CLASS_$_MLModel", "_OBJC_METACLASS_$_MLModel"),
+    ("MLModelConfiguration", "_OBJC_CLASS_$_MLModelConfiguration", "_OBJC_METACLASS_$_MLModelConfiguration"),
+    ("MLComputePlan", "_OBJC_CLASS_$_MLComputePlan", "_OBJC_METACLASS_$_MLComputePlan"),
+    ("MLCPUComputeDevice", "_OBJC_CLASS_$_MLCPUComputeDevice", "_OBJC_METACLASS_$_MLCPUComputeDevice"),
+    ("MLGPUComputeDevice", "_OBJC_CLASS_$_MLGPUComputeDevice", "_OBJC_METACLASS_$_MLGPUComputeDevice"),
+    ("MLNeuralEngineComputeDevice", "_OBJC_CLASS_$_MLNeuralEngineComputeDevice", "_OBJC_METACLASS_$_MLNeuralEngineComputeDevice"),
+    ("MLMultiArray", "_OBJC_CLASS_$_MLMultiArray", "_OBJC_METACLASS_$_MLMultiArray"),
+    ("MLFeatureValue", "_OBJC_CLASS_$_MLFeatureValue", "_OBJC_METACLASS_$_MLFeatureValue"),
+    ("MLPredictionOptions", "_OBJC_CLASS_$_MLPredictionOptions", "_OBJC_METACLASS_$_MLPredictionOptions"),
+    // CoreHaptics
+    ("CHHapticEngine", "_OBJC_CLASS_$_CHHapticEngine", "_OBJC_METACLASS_$_CHHapticEngine"),
+    ("CHHapticDynamicParameter", "_OBJC_CLASS_$_CHHapticDynamicParameter", "_OBJC_METACLASS_$_CHHapticDynamicParameter"),
+    ("CHHapticEventParameter", "_OBJC_CLASS_$_CHHapticEventParameter", "_OBJC_METACLASS_$_CHHapticEventParameter"),
+    ("CHHapticEvent", "_OBJC_CLASS_$_CHHapticEvent", "_OBJC_METACLASS_$_CHHapticEvent"),
+    ("CHHapticPattern", "_OBJC_CLASS_$_CHHapticPattern", "_OBJC_METACLASS_$_CHHapticPattern"),
 ];
+
+#[derive(Default)]
+struct MlMultiArrayData {
+    data_type: isize,
+    shape: Vec<isize>,
+    strides: Vec<isize>,
+    bytes: Vec<u8>,
+}
+
+fn ml_elem_size(dtype: isize) -> usize {
+    match dtype {
+        0x10010 => 2, // Float16
+        0x10020 | 0x20000 => 4, // Float32 / Int32
+        0x10040 => 8, // Double
+        _ => 4,
+    }
+}
+
+extern "C" fn ml_array_init(obj: Id, _sel: Sel, shape_arr: Id, dtype: isize, _err: *mut Id) -> Id {
+    let mut dims = Vec::new();
+    for item in arr_to_vec(shape_arr) {
+        dims.push((send(item, "integerValue", &[]) as isize).max(1));
+    }
+    let mut strides = vec![1isize; dims.len()];
+    let mut acc = 1isize;
+    for i in (0..dims.len()).rev() {
+        strides[i] = acc;
+        acc = acc.saturating_mul(dims[i]);
+    }
+    let byte_len = (acc.max(0) as usize).saturating_mul(ml_elem_size(dtype));
+    if let Some(d) = unsafe { payload_mut_or_init::<MlMultiArrayData>(obj) } {
+        d.data_type = dtype;
+        d.shape = dims;
+        d.strides = strides;
+        d.bytes = vec![0u8; byte_len];
+    }
+    obj
+}
+
+extern "C" fn ml_array_data_ptr(obj: Id, _sel: Sel) -> *mut c_void {
+    unsafe { payload_mut_or_init::<MlMultiArrayData>(obj) }
+        .map(|d| d.bytes.as_mut_ptr() as *mut c_void)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+extern "C" fn ml_array_count(obj: Id, _sel: Sel) -> isize {
+    unsafe { payload_ref::<MlMultiArrayData>(obj) }
+        .map(|d| d.shape.iter().copied().product::<isize>())
+        .unwrap_or(0)
+}
+
+extern "C" fn ml_array_dtype(obj: Id, _sel: Sel) -> isize {
+    unsafe { payload_ref::<MlMultiArrayData>(obj) }.map(|d| d.data_type).unwrap_or(0x10020)
+}
+
+extern "C" fn ml_array_shape(obj: Id, _sel: Sel) -> Id {
+    let vals: Vec<Id> = unsafe { payload_ref::<MlMultiArrayData>(obj) }
+        .map(|d| d.shape.iter().map(|&n| send(class("NSNumber"), "numberWithInteger:", &[n as usize])).collect())
+        .unwrap_or_default();
+    arr_from_slice(&vals)
+}
+
+extern "C" fn ml_array_strides(obj: Id, _sel: Sel) -> Id {
+    let vals: Vec<Id> = unsafe { payload_ref::<MlMultiArrayData>(obj) }
+        .map(|d| d.strides.iter().map(|&n| send(class("NSNumber"), "numberWithInteger:", &[n as usize])).collect())
+        .unwrap_or_default();
+    arr_from_slice(&vals)
+}
+
+extern "C" fn ml_all_compute_devices(_cls: Id, _sel: Sel) -> Id {
+    let cpu = make_instance::<()>(payload::get_class("MLCPUComputeDevice"), ());
+    let arr = arr_from_slice(&[cpu]);
+    objc_release(cpu);
+    arr
+}
 
 pub fn register() {
     // StoreKit
@@ -1649,7 +1751,7 @@ pub fn register() {
     let _ck_qop = define::<()>("CKQueryOperation", "CKOperation");
     let _ck_sub = define::<()>("CKSubscription", "NSObject");
 
-    // SafariServices & AuthenticationServices
+    // SafariServices & AuthenticationServices / Passkeys
     let _sf_app = define::<()>("SFSafariApplication", "NSObject");
     let _sf_ext = define::<()>("SFSafariExtensionManager", "NSObject");
     let _sf_cb = define::<()>("SFContentBlockerManager", "NSObject");
@@ -1658,6 +1760,56 @@ pub fn register() {
     add(as_web, "setPresentationContextProvider:", noop_1 as *const c_void);
     add(as_web, "start", ret_zero as *const c_void);
     add(as_web, "cancel", noop_1 as *const c_void);
+
+    let as_ctrl = define::<()>("ASAuthorizationController", "NSObject");
+    add(as_ctrl, "initWithAuthorizationRequests:", ret_self as *const c_void);
+    add(as_ctrl, "setDelegate:", noop_1 as *const c_void);
+    add(as_ctrl, "setPresentationContextProvider:", noop_1 as *const c_void);
+    add(as_ctrl, "performRequests", noop_1 as *const c_void);
+    add(as_ctrl, "cancel", noop_1 as *const c_void);
+    for name in [
+        "ASAuthorizationWebBrowserPublicKeyCredentialManager",
+        "ASAuthorizationPlatformPublicKeyCredentialProvider",
+        "ASAuthorizationPlatformPublicKeyCredentialDescriptor",
+        "ASAuthorizationPlatformPublicKeyCredentialRegistration",
+        "ASAuthorizationPlatformPublicKeyCredentialAssertion",
+        "ASAuthorizationPublicKeyCredentialLargeBlobRegistrationInput",
+        "ASAuthorizationPublicKeyCredentialLargeBlobAssertionInput",
+        "ASAuthorizationPublicKeyCredentialPRFRegistrationInput",
+        "ASAuthorizationPublicKeyCredentialPRFAssertionInput",
+        "ASAuthorizationPublicKeyCredentialPRFAssertionInputValues",
+    ] {
+        let _ = define::<()>(name, "NSObject");
+    }
+
+    // CoreML
+    let ml_model = define::<()>("MLModel", "NSObject");
+    add_class(ml_model, "availableComputeDevices", ml_all_compute_devices as *const c_void);
+    let _ml_cfg = define::<()>("MLModelConfiguration", "NSObject");
+    let _ml_plan = define::<()>("MLComputePlan", "NSObject");
+    let _ml_cpu = define::<()>("MLCPUComputeDevice", "NSObject");
+    let _ml_gpu = define::<()>("MLGPUComputeDevice", "NSObject");
+    let _ml_ane = define::<()>("MLNeuralEngineComputeDevice", "NSObject");
+    let ml_arr = define::<MlMultiArrayData>("MLMultiArray", "NSObject");
+    add(ml_arr, "initWithShape:dataType:error:", ml_array_init as *const c_void);
+    add(ml_arr, "dataPointer", ml_array_data_ptr as *const c_void);
+    add(ml_arr, "count", ml_array_count as *const c_void);
+    add(ml_arr, "dataType", ml_array_dtype as *const c_void);
+    add(ml_arr, "shape", ml_array_shape as *const c_void);
+    add(ml_arr, "strides", ml_array_strides as *const c_void);
+    let _ml_fv = define::<()>("MLFeatureValue", "NSObject");
+    let _ml_po = define::<()>("MLPredictionOptions", "NSObject");
+
+    // CoreHaptics
+    for name in [
+        "CHHapticEngine",
+        "CHHapticDynamicParameter",
+        "CHHapticEventParameter",
+        "CHHapticEvent",
+        "CHHapticPattern",
+    ] {
+        let _ = define::<()>(name, "NSObject");
+    }
 }
 
 fn leaked_str_var(s: &str) -> usize {
@@ -1685,6 +1837,11 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_AMSErrorDomain", leaked_str_var("AMSErrorDomain"));
     syms.insert("_CKErrorDomain", leaked_str_var("CKErrorDomain"));
     syms.insert("_AKAuthenticationErrorDomain", leaked_str_var("AKAuthenticationError"));
+    syms.insert("_ASAuthorizationErrorDomain", leaked_str_var("com.apple.AuthenticationServices.AuthorizationError"));
+    syms.insert("_ASAuthorizationPublicKeyCredentialAttestationKindNone", leaked_str_var("none"));
+    syms.insert("_ASAuthorizationPublicKeyCredentialUserVerificationPreferenceDiscouraged", leaked_str_var("discouraged"));
+    syms.insert("_ASAuthorizationPublicKeyCredentialUserVerificationPreferencePreferred", leaked_str_var("preferred"));
+    syms.insert("_ASAuthorizationPublicKeyCredentialUserVerificationPreferenceRequired", leaked_str_var("required"));
 }
 
 #[cfg(test)]
@@ -1757,5 +1914,29 @@ mod tests {
         objc_release(acct);
         objc_release(atype);
         objc_release(tid);
+
+        // CoreML MLMultiArray typed storage + strides
+        let d2 = crate::values::nsnumber_int(2);
+        let d3 = crate::values::nsnumber_int(3);
+        let shape = arr_from_slice(&[d2, d3]);
+        let mut ml_err: Id = std::ptr::null_mut();
+        let arr = send(
+            send(class("MLMultiArray"), "alloc", &[]),
+            "initWithShape:dataType:error:",
+            &[shape as usize, 65568usize /* Float32 */, &raw mut ml_err as usize],
+        );
+        assert!(!arr.is_null());
+        assert!(ml_err.is_null());
+        assert_eq!(send(arr, "count", &[]) as isize, 6);
+        assert_eq!(send(arr, "dataType", &[]) as isize, 65568);
+        assert!(!send(arr, "dataPointer", &[]).is_null());
+        objc_release(arr);
+        objc_release(shape);
+        objc_release(d2);
+        objc_release(d3);
+
+        // CoreHaptics + AuthenticationServices Passkey classes exist
+        assert!(!class("CHHapticEngine").is_null());
+        assert!(!class("ASAuthorizationPlatformPublicKeyCredentialProvider").is_null());
     }
 }

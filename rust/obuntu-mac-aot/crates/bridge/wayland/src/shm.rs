@@ -74,15 +74,106 @@ impl ShmBuffer {
     /// Convert RGBA8888 pixels into Wayland little-endian `WL_SHM_FORMAT_ARGB8888` (`[B, G, R, A]`).
     pub fn write_rgba(&mut self, rgba: &[u8]) {
         let dst = self.as_mut_slice();
-        let pixels = (dst.len() / 4).min(rgba.len() / 4);
-        for i in 0..pixels {
-            let o = i * 4;
-            dst[o] = rgba[o + 2];
-            dst[o + 1] = rgba[o + 1];
-            dst[o + 2] = rgba[o];
-            dst[o + 3] = rgba[o + 3];
+        let bytes = (dst.len().min(rgba.len())) & !3;
+        swizzle_rgba_to_bgra(&rgba[..bytes], &mut dst[..bytes]);
+    }
+
+    /// Convert only rows `y_start..y_end` of RGBA8888 pixels into `WL_SHM_FORMAT_ARGB8888`.
+    pub fn write_rgba_rows(&mut self, rgba: &[u8], y_start: usize, y_end: usize) {
+        let row_bytes = (self.width as usize) * 4;
+        let y0 = y_start.min(self.height as usize);
+        let y1 = y_end.min(self.height as usize);
+        if y0 >= y1 || row_bytes == 0 {
+            return;
+        }
+        let start = y0 * row_bytes;
+        let end = (y1 * row_bytes).min(self.size).min(rgba.len()) & !3;
+        if start < end {
+            let dst = self.as_mut_slice();
+            swizzle_rgba_to_bgra(&rgba[start..end], &mut dst[start..end]);
         }
     }
+
+    /// Convert a sub-span `[x_start..x_end]` of a single row `y` into `WL_SHM_FORMAT_ARGB8888`.
+    pub fn write_rgba_span(&mut self, rgba: &[u8], y: usize, x_start: usize, x_end: usize) {
+        if y >= self.height as usize || x_start >= x_end {
+            return;
+        }
+        let x1 = x_end.min(self.width as usize);
+        let start = (y * (self.width as usize) + x_start) * 4;
+        let end = ((y * (self.width as usize) + x1) * 4).min(self.size).min(rgba.len()) & !3;
+        if start < end {
+            let dst = self.as_mut_slice();
+            swizzle_rgba_to_bgra(&rgba[start..end], &mut dst[start..end]);
+        }
+    }
+}
+
+/// Fast SIMD-accelerated RGBA8888 -> BGRA8888 (`WL_SHM_FORMAT_ARGB8888`) swizzle.
+/// Uses runtime-detected AVX2 (32 bytes/iter) or SSSE3 (16 bytes/iter) on x86_64,
+/// falling back to a branchless 32-bit word swizzle on tails and other architectures.
+pub fn swizzle_rgba_to_bgra(src: &[u8], dst: &mut [u8]) {
+    let n = src.len().min(dst.len()) & !3;
+    let mut off = 0usize;
+    #[cfg(target_arch = "x86_64")]
+    {
+        if n >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+            unsafe {
+                off = swizzle_avx2(src.as_ptr(), dst.as_mut_ptr(), n);
+            }
+        } else if n >= 16 && std::arch::is_x86_feature_detected!("ssse3") {
+            unsafe {
+                off = swizzle_ssse3(src.as_ptr(), dst.as_mut_ptr(), n);
+            }
+        }
+    }
+    swizzle_scalar(&src[off..n], &mut dst[off..n]);
+}
+
+#[inline]
+fn swizzle_scalar(src: &[u8], dst: &mut [u8]) {
+    for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+        let px = u32::from_ne_bytes([s[0], s[1], s[2], s[3]]);
+        let bgra = (px & 0xff00_ff00) | ((px & 0x00ff_0000) >> 16) | ((px & 0x0000_00ff) << 16);
+        d.copy_from_slice(&bgra.to_ne_bytes());
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn swizzle_avx2(src: *const u8, dst: *mut u8, n: usize) -> usize {
+    use std::arch::x86_64::*;
+    let mask = _mm256_setr_epi8(
+        2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15,
+        2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15,
+    );
+    let mut i = 0usize;
+    unsafe {
+        while i + 32 <= n {
+            let v = _mm256_loadu_si256(src.add(i) as *const __m256i);
+            let s = _mm256_shuffle_epi8(v, mask);
+            _mm256_storeu_si256(dst.add(i) as *mut __m256i, s);
+            i += 32;
+        }
+    }
+    i
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn swizzle_ssse3(src: *const u8, dst: *mut u8, n: usize) -> usize {
+    use std::arch::x86_64::*;
+    let mask = _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
+    let mut i = 0usize;
+    unsafe {
+        while i + 16 <= n {
+            let v = _mm_loadu_si128(src.add(i) as *const __m128i);
+            let s = _mm_shuffle_epi8(v, mask);
+            _mm_storeu_si128(dst.add(i) as *mut __m128i, s);
+            i += 16;
+        }
+    }
+    i
 }
 
 impl Drop for ShmBuffer {
@@ -190,4 +281,24 @@ fn zlib_store(data: &[u8]) -> Vec<u8> {
     }
     out.extend_from_slice(&((b << 16) | a).to_be_bytes());
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simd_swizzle_matches_scalar_for_all_pixel_counts() {
+        for pixels in [0usize, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 255, 1023] {
+            let src: Vec<u8> = (0..pixels * 4).map(|i| ((i * 37 + 11) & 0xff) as u8).collect();
+            let mut got = vec![0u8; src.len()];
+            let mut want = vec![0u8; src.len()];
+            swizzle_rgba_to_bgra(&src, &mut got);
+            swizzle_scalar(&src, &mut want);
+            assert_eq!(got, want, "mismatch for {pixels} pixels");
+            for (s, g) in src.chunks_exact(4).zip(got.chunks_exact(4)) {
+                assert_eq!(g, [s[2], s[1], s[0], s[3]]);
+            }
+        }
+    }
 }

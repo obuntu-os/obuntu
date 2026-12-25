@@ -122,7 +122,7 @@ pub struct NativeWaylandWindow {
     pending_resizing: bool, pub resizing: bool,
     /// What the desktop makes of the window: as large as it can be, over everything.
     pending_large: (bool, bool), pub maximized: bool, pub fullscreen: bool,
-    pub configured: bool, pub closed: bool, buffer_busy: bool, last_frame: Instant,
+    pub configured: bool, pub closed: bool, buffer_busy: bool, frame_presented: bool, last_frame: Instant,
     /// Serial of the pointer's last entry, while it is inside, and the cursor given to it.
     pointer_serial: Option<u32>, cursor_shown: Option<Cursor>,
     /// An app's own picture of a pointer that is shown, by its address, and what holds it.
@@ -263,6 +263,7 @@ impl NativeWaylandWindow {
             configured: false,
             closed: false,
             buffer_busy: false,
+            frame_presented: false,
             last_frame: Instant::now(),
             pointer_serial: None,
             cursor_shown: None,
@@ -509,6 +510,7 @@ impl NativeWaylandWindow {
         self.ids.shm_pool = pool_id;
         self.ids.buffer = buf_id;
         self.shm = Some(shm);
+        self.frame_presented = false;
         Ok(())
     }
 
@@ -522,20 +524,70 @@ impl NativeWaylandWindow {
             enc.push_i32(scale as i32);
             self.send(enc)?;
             self.buffer_scale = scale;
+            self.frame_presented = false;
         }
-        if let Some(shm) = &mut self.shm { shm.write_rgba(rgba); }
         let expected = (w as usize) * (h as usize) * 4;
-        self.rgba_cache.resize(expected, 0);
-        let n = expected.min(rgba.len());
-        self.rgba_cache[..n].copy_from_slice(&rgba[..n]);
+        let row_bytes = (w as usize) * 4;
+        let (dmg_x, dmg_y, dmg_w, dmg_h) = if self.frame_presented
+            && self.rgba_cache.len() == expected
+            && rgba.len() >= expected
+        {
+            let mut min_x = w as usize;
+            let mut max_x = 0usize;
+            let mut min_y = h as usize;
+            let mut max_y = 0usize;
+            for y in 0..h as usize {
+                let off = y * row_bytes;
+                let src_row = &rgba[off..off + row_bytes];
+                let cache_row = &mut self.rgba_cache[off..off + row_bytes];
+                if src_row == cache_row {
+                    continue;
+                }
+                let mut lx = 0usize;
+                while lx < w as usize && src_row[lx * 4..lx * 4 + 4] == cache_row[lx * 4..lx * 4 + 4] {
+                    lx += 1;
+                }
+                let mut rx = w as usize;
+                while rx > lx && src_row[(rx - 1) * 4..rx * 4] == cache_row[(rx - 1) * 4..rx * 4] {
+                    rx -= 1;
+                }
+                if lx < rx {
+                    cache_row[lx * 4..rx * 4].copy_from_slice(&src_row[lx * 4..rx * 4]);
+                    if let Some(shm) = &mut self.shm {
+                        shm.write_rgba_span(rgba, y, lx, rx);
+                    }
+                    min_x = min_x.min(lx);
+                    max_x = max_x.max(rx);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y + 1);
+                }
+            }
+            if min_y >= max_y || min_x >= max_x {
+                // Frame is pixel-identical to the currently attached buffer; skip redundant commit.
+                return Ok(());
+            }
+            (min_x as i32, min_y as i32, (max_x - min_x) as i32, (max_y - min_y) as i32)
+        } else {
+            if let Some(shm) = &mut self.shm {
+                shm.write_rgba(rgba);
+            }
+            self.rgba_cache.resize(expected, 0);
+            let n = expected.min(rgba.len());
+            self.rgba_cache[..n].copy_from_slice(&rgba[..n]);
+            if n < expected {
+                self.rgba_cache[n..].fill(0);
+            }
+            (0i32, 0i32, w as i32, h as i32)
+        };
 
         let mut att = WireEncoder::new(self.ids.surface, WL_SURFACE_ATTACH);
         att.push_u32(self.ids.buffer).push_i32(0).push_i32(0);
         self.send(att)?;
         let mut dmg = WireEncoder::new(self.ids.surface, WL_SURFACE_DAMAGE_BUFFER);
-        dmg.push_i32(0).push_i32(0).push_i32(w as i32).push_i32(h as i32);
+        dmg.push_i32(dmg_x).push_i32(dmg_y).push_i32(dmg_w).push_i32(dmg_h);
         self.send(dmg)?;
         self.send(WireEncoder::new(self.ids.surface, WL_SURFACE_COMMIT))?;
+        self.frame_presented = true;
         self.buffer_busy = true;
         telemetry().record_frame_ns(self.last_frame.elapsed().as_nanos() as u64);
         self.last_frame = Instant::now();
@@ -915,5 +967,40 @@ mod tests {
         assert_eq!((before, after), (vec![], vec![41, 42]));
         let seen = w.pump_events(0).unwrap();
         assert!(seen.contains(&WaylandEvent::PointerLeave), "{seen:?}");
+    }
+
+    #[test]
+    fn present_rgba_skips_identical_frames_and_sends_tight_damage_rects() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut c = Compositor::new(theirs);
+            c.serve(Duration::from_millis(200));
+            let _ = done_rx.recv_timeout(Duration::from_secs(2));
+            c.serve(Duration::from_millis(150));
+            c.asked
+                .into_iter()
+                .filter(|a| a.0 == "surface" && a.1 == WL_SURFACE_DAMAGE_BUFFER)
+                .map(|a| (a.2[0] as i32, a.2[1] as i32, a.2[2] as i32, a.2[3] as i32))
+                .collect::<Vec<_>>()
+        });
+        let mut w = NativeWaylandWindow::over(ours, "dirty", 64, 48, SizeLimits::default()).unwrap();
+        let mut frame = vec![0x20u8; 64 * 48 * 4];
+        // Frame 1: full damage (0, 0, 64, 48)
+        w.present_rgba(&frame, 64, 48, 1).unwrap();
+        // Frame 2: pixel-identical -> skipped (no second damage/commit)
+        w.present_rgba(&frame, 64, 48, 1).unwrap();
+        // Frame 3: touch pixels (10..14, 20..22) -> tight damage (10, 20, 4, 2)
+        for y in 20..22usize {
+            for x in 10..14usize {
+                let o = (y * 64 + x) * 4;
+                frame[o..o + 4].copy_from_slice(&[0xff, 0x80, 0x40, 0xff]);
+            }
+        }
+        w.present_rgba(&frame, 64, 48, 1).unwrap();
+        let _ = done_tx.send(());
+        drop(w);
+        let damages = server.join().unwrap();
+        assert_eq!(damages, vec![(0, 0, 64, 48), (10, 20, 4, 2)]);
     }
 }

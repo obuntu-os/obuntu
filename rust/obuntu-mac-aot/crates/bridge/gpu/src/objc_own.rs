@@ -208,7 +208,19 @@ mod tests {
         let to = tell(dev, "newBufferWithLength:options:", [64, 0, 0, 0]);
         let command = tell(queue, "commandBuffer", [0; 4]);
         let encoder = tell(command, "blitCommandEncoder", [0; 4]);
-        tell(encoder, "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", [from as usize, 0, to as usize, 0]);
+        let copy_buf: unsafe extern "C" fn(*mut c_void, *const std::ffi::c_char, usize, usize, usize, usize, usize) =
+            unsafe { std::mem::transmute(obuntu_abi_objc::runtime::objc_msgSend as *const ()) };
+        unsafe {
+            copy_buf(
+                encoder,
+                obuntu_abi_objc::selector::intern_sel("copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:"),
+                from as usize,
+                0,
+                to as usize,
+                0,
+                64,
+            );
+        }
         let gone_with = Weak::new(from);
         objc_release(from);
         assert!(is_held(from));

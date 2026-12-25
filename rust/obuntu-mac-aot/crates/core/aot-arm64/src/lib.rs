@@ -395,4 +395,44 @@ mod tests {
         assert_eq!(ctx.x[6], 63, "64-bit CLS(0) must be 63");
         assert_eq!(ctx.x[8], 31, "32-bit CLS(-1) must be 31");
     }
+
+    #[test]
+    fn arm64_peephole_adrp_add_and_cmp_bcc_fuse_and_execute() {
+        // 0x1000_0000: adrp x1, +0x1000      (0x9000_0001 -> page = 0x1000_0000)
+        // 0x1000_0004: add  x1, x1, #0x123   (0x9104_8c21 -> x1 = 0x1000_0123)
+        // 0x1000_0008: cmp  x0, #42          (0xf100_a81f)
+        // 0x1000_000c: b.ne +8 (to 0x14)     (0x5400_0041)
+        // 0x1000_0010: movz x2, #1           (0xd280_0022)
+        // 0x1000_0014: ret                   (0xd65f_03c0)
+        let insns: [u32; 6] = [
+            0x9000_0001,
+            0x9104_8c21,
+            0xf100_a81f,
+            0x5400_0041,
+            0xd280_0022,
+            0xd65f_03c0,
+        ];
+        let mut bytes = Vec::new();
+        for w in insns {
+            bytes.extend_from_slice(&w.to_le_bytes());
+        }
+        let out = translate_arm64_text(&bytes, 0x1000_0000, 0x1000_0000, &HashMap::new());
+        assert_eq!(out.stats.unknown_insns, 0);
+        // Fused CMP+B.cc + ADRP+ADD must keep the 6-instruction block compact.
+        assert!(out.native_text.len() < 200, "expected compact fused codegen, got {} bytes", out.native_text.len());
+
+        let mut ctx = Arm64Context::default();
+        ctx.guest_base = 0x1000_0000;
+        ctx.x[0] = 42;
+        ctx.x[2] = 0;
+        unsafe { run_aot_native(&out.native_text, &mut ctx) };
+        assert_eq!(ctx.x[1], 0x1000_0123);
+        assert_eq!(ctx.x[2], 1, "b.ne must not be taken when x0 == 42");
+
+        ctx.x[0] = 7;
+        ctx.x[2] = 0;
+        unsafe { run_aot_native(&out.native_text, &mut ctx) };
+        assert_eq!(ctx.x[1], 0x1000_0123);
+        assert_eq!(ctx.x[2], 0, "b.ne must be taken when x0 != 42");
+    }
 }

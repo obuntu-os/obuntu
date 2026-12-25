@@ -312,6 +312,142 @@ pub extern "C" fn ax_value_get_value(
     true
 }
 
+const CF_TYPE_ID_AX_ELEMENT: usize = 610;
+const CF_TYPE_ID_AX_TEXT_MARKER: usize = 611;
+const CF_TYPE_ID_AX_TEXT_MARKER_RANGE: usize = 612;
+
+#[repr(C)]
+struct AxTextMarkerObj {
+    magic: u64,
+    bytes: Vec<u8>,
+}
+
+const AX_MARKER_MAGIC: u64 = 0x4158_4d4b_5231_0001;
+const AX_RANGE_MAGIC: u64 = 0x4158_524e_4731_0002;
+
+#[repr(C)]
+struct AxTextMarkerRangeObj {
+    magic: u64,
+    start: Vec<u8>,
+    end: Vec<u8>,
+}
+
+pub extern "C" fn ax_ui_element_get_type_id() -> usize {
+    CF_TYPE_ID_AX_ELEMENT
+}
+
+pub extern "C" fn ax_ui_element_copy_names(
+    _element: *const c_void,
+    names_out: *mut *mut c_void,
+) -> i32 {
+    if !names_out.is_null() {
+        unsafe { *names_out = crate::cf::cf_array_create_mutable(std::ptr::null(), 0, std::ptr::null()); }
+    }
+    K_AX_ERROR_SUCCESS
+}
+
+pub extern "C" fn ax_ui_element_perform_action(
+    _element: *const c_void,
+    _action: *const c_void,
+) -> i32 {
+    K_AX_ERROR_ATTRIBUTE_UNSUPPORTED
+}
+
+pub extern "C" fn ax_observer_create_with_info(
+    pid: c_int,
+    callback: *const c_void,
+    out_observer: *mut *mut c_void,
+) -> i32 {
+    ax_observer_create(pid, callback, out_observer)
+}
+
+pub extern "C" fn ax_text_marker_get_type_id() -> usize {
+    CF_TYPE_ID_AX_TEXT_MARKER
+}
+
+pub extern "C" fn ax_text_marker_create(
+    _allocator: *const c_void,
+    bytes: *const u8,
+    length: isize,
+) -> *mut c_void {
+    let data = if !bytes.is_null() && length > 0 {
+        unsafe { std::slice::from_raw_parts(bytes, length as usize).to_vec() }
+    } else {
+        Vec::new()
+    };
+    Box::into_raw(Box::new(AxTextMarkerObj {
+        magic: AX_MARKER_MAGIC,
+        bytes: data,
+    })) as *mut c_void
+}
+
+pub extern "C" fn ax_text_marker_get_byte_ptr(marker: *const c_void) -> *const u8 {
+    if !is_valid_ptr(marker) {
+        return std::ptr::null();
+    }
+    let m = unsafe { &*(marker as *const AxTextMarkerObj) };
+    if m.magic != AX_MARKER_MAGIC {
+        return std::ptr::null();
+    }
+    m.bytes.as_ptr()
+}
+
+pub extern "C" fn ax_text_marker_get_length(marker: *const c_void) -> isize {
+    if !is_valid_ptr(marker) {
+        return 0;
+    }
+    let m = unsafe { &*(marker as *const AxTextMarkerObj) };
+    if m.magic != AX_MARKER_MAGIC {
+        return 0;
+    }
+    m.bytes.len() as isize
+}
+
+pub extern "C" fn ax_text_marker_range_get_type_id() -> usize {
+    CF_TYPE_ID_AX_TEXT_MARKER_RANGE
+}
+
+pub extern "C" fn ax_text_marker_range_create(
+    _allocator: *const c_void,
+    start_marker: *const c_void,
+    end_marker: *const c_void,
+) -> *mut c_void {
+    let read_marker = |p: *const c_void| -> Vec<u8> {
+        if !is_valid_ptr(p) {
+            return Vec::new();
+        }
+        let m = unsafe { &*(p as *const AxTextMarkerObj) };
+        if m.magic == AX_MARKER_MAGIC { m.bytes.clone() } else { Vec::new() }
+    };
+    Box::into_raw(Box::new(AxTextMarkerRangeObj {
+        magic: AX_RANGE_MAGIC,
+        start: read_marker(start_marker),
+        end: read_marker(end_marker),
+    })) as *mut c_void
+}
+
+pub extern "C" fn ax_text_marker_range_copy_start(range: *const c_void) -> *mut c_void {
+    if !is_valid_ptr(range) {
+        return std::ptr::null_mut();
+    }
+    let r = unsafe { &*(range as *const AxTextMarkerRangeObj) };
+    if r.magic != AX_RANGE_MAGIC {
+        return std::ptr::null_mut();
+    }
+    ax_text_marker_create(std::ptr::null(), r.start.as_ptr(), r.start.len() as isize)
+}
+
+pub extern "C" fn ax_text_marker_range_copy_end(range: *const c_void) -> *mut c_void {
+    if !is_valid_ptr(range) {
+        return std::ptr::null_mut();
+    }
+    let r = unsafe { &*(range as *const AxTextMarkerRangeObj) };
+    if r.magic != AX_RANGE_MAGIC {
+        return std::ptr::null_mut();
+    }
+    ax_text_marker_create(std::ptr::null(), r.end.as_ptr(), r.end.len() as isize)
+}
+
 pub fn register_io_ax_symbols(syms: &mut HashMap<&'static str, usize>) {
     // IOKit / IOPM / SystemConfiguration
     syms.insert("_IOPMCopyAssertionsByProcess", io_pm_copy_assertions_by_process as *const () as usize);
@@ -325,13 +461,52 @@ pub fn register_io_ax_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_AXUIElementCopyElementAtPosition", ax_ui_element_copy_element_at_position as *const () as usize);
     syms.insert("_AXUIElementSetAttributeValue", ax_ui_element_set_attribute_value as *const () as usize);
     syms.insert("_AXUIElementGetPid", ax_ui_element_get_pid as *const () as usize);
+    syms.insert("_AXUIElementGetTypeID", ax_ui_element_get_type_id as *const () as usize);
+    syms.insert("_AXUIElementCopyActionNames", ax_ui_element_copy_names as *const () as usize);
+    syms.insert("_AXUIElementCopyAttributeNames", ax_ui_element_copy_names as *const () as usize);
+    syms.insert("_AXUIElementCopyParameterizedAttributeNames", ax_ui_element_copy_names as *const () as usize);
+    syms.insert("_AXUIElementPerformAction", ax_ui_element_perform_action as *const () as usize);
     syms.insert("_AXObserverCreate", ax_observer_create as *const () as usize);
+    syms.insert("_AXObserverCreateWithInfoCallback", ax_observer_create_with_info as *const () as usize);
     syms.insert("_AXObserverGetRunLoopSource", ax_observer_get_run_loop_source as *const () as usize);
     syms.insert("_AXObserverAddNotification", ax_observer_add_notification as *const () as usize);
     syms.insert("_AXObserverRemoveNotification", ax_observer_remove_notification as *const () as usize);
+    syms.insert("_AXTextMarkerCreate", ax_text_marker_create as *const () as usize);
+    syms.insert("_AXTextMarkerGetBytePtr", ax_text_marker_get_byte_ptr as *const () as usize);
+    syms.insert("_AXTextMarkerGetLength", ax_text_marker_get_length as *const () as usize);
+    syms.insert("_AXTextMarkerGetTypeID", ax_text_marker_get_type_id as *const () as usize);
+    syms.insert("_AXTextMarkerRangeCreate", ax_text_marker_range_create as *const () as usize);
+    syms.insert("_AXTextMarkerRangeCopyStartMarker", ax_text_marker_range_copy_start as *const () as usize);
+    syms.insert("_AXTextMarkerRangeCopyEndMarker", ax_text_marker_range_copy_end as *const () as usize);
+    syms.insert("_AXTextMarkerRangeGetTypeID", ax_text_marker_range_get_type_id as *const () as usize);
     syms.insert("_AXValueCreate", ax_value_create as *const () as usize);
     syms.insert("_AXValueGetType", ax_value_get_type as *const () as usize);
     syms.insert("_AXValueGetTypeID", ax_value_get_type_id as *const () as usize);
     syms.insert("_AXValueGetValue", ax_value_get_value as *const () as usize);
+}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ax_text_marker_and_range_round_trip() {
+        let a = b"start-marker";
+        let b = b"end-marker-xyz";
+        let ma = ax_text_marker_create(std::ptr::null(), a.as_ptr(), a.len() as isize);
+        let mb = ax_text_marker_create(std::ptr::null(), b.as_ptr(), b.len() as isize);
+        assert!(!ma.is_null() && !mb.is_null());
+        assert_eq!(ax_text_marker_get_length(ma), a.len() as isize);
+        let got_a = unsafe { std::slice::from_raw_parts(ax_text_marker_get_byte_ptr(ma), a.len()) };
+        assert_eq!(got_a, a);
+
+        let range = ax_text_marker_range_create(std::ptr::null(), ma, mb);
+        assert!(!range.is_null());
+        let rs = ax_text_marker_range_copy_start(range);
+        let re = ax_text_marker_range_copy_end(range);
+        assert_eq!(ax_text_marker_get_length(rs), a.len() as isize);
+        assert_eq!(ax_text_marker_get_length(re), b.len() as isize);
+        assert_ne!(ax_ui_element_get_type_id(), ax_text_marker_get_type_id());
+        assert_ne!(ax_text_marker_get_type_id(), ax_text_marker_range_get_type_id());
+    }
 }

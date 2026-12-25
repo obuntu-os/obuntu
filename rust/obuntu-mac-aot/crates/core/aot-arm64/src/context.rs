@@ -24,6 +24,7 @@ pub const OFF_EXCL_VAL: i32 = 896;
 pub const OFF_SIMD_EXEC: i32 = 904;
 pub const OFF_EXCL_VAL2: i32 = 912;
 pub const OFF_HOST_BASE: i32 = 920;
+pub const OFF_PCMAP_BASE_VA: i32 = 928;
 
 /// `excl_addr` when no exclusive load is waiting for its store.
 pub const NO_ADDRESS: u64 = u64::MAX;
@@ -60,6 +61,8 @@ pub struct Arm64Context {
     pub excl_val2: u64,
     /// The PC's stack pointer where this arm64 code was called from.
     pub host_base: u64,
+    /// First live guest VA corresponding to `pcmap_ptr[0]` (4-byte instruction stride).
+    pub pcmap_base_va: u64,
 }
 
 const _: () = {
@@ -77,6 +80,7 @@ const _: () = {
     assert!(std::mem::offset_of!(Arm64Context, simd_exec) == OFF_SIMD_EXEC as usize);
     assert!(std::mem::offset_of!(Arm64Context, excl_val2) == OFF_EXCL_VAL2 as usize);
     assert!(std::mem::offset_of!(Arm64Context, host_base) == OFF_HOST_BASE as usize);
+    assert!(std::mem::offset_of!(Arm64Context, pcmap_base_va) == OFF_PCMAP_BASE_VA as usize);
 };
 
 impl Default for Arm64Context {
@@ -104,6 +108,7 @@ impl Default for Arm64Context {
             simd_exec: 0,
             excl_val2: 0,
             host_base: 0,
+            pcmap_base_va: 0,
         }
     }
 }

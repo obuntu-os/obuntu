@@ -24,6 +24,8 @@ struct Options {
     format: u64,
     /// `PropertyListEncoder.outputFormat` (`NSPropertyListFormat`: 100 = XML, 200 = binary).
     plist_format: u64,
+    /// `JSONDecoder.allowsJSON5`.
+    allows_json5: bool,
 }
 struct Coder {
     options: Mutex<Options>,
@@ -191,6 +193,12 @@ extern "C" fn get_plist_format(f: &mut SwiftFrame) {
 extern "C" fn set_plist_format(f: &mut SwiftFrame) {
     coder(f.self_).options.lock().unwrap().plist_format = f.arg(0);
 }
+extern "C" fn get_allows_json5(f: &mut SwiftFrame) {
+    f.ret1(u64::from(coder(f.self_).options.lock().unwrap().allows_json5));
+}
+extern "C" fn set_allows_json5(f: &mut SwiftFrame) {
+    coder(f.self_).options.lock().unwrap().allows_json5 = (f.arg(0) & 1) != 0;
+}
 extern "C" fn user_info(f: &mut SwiftFrame) {
     f.ret1(retain(unsafe { *coder(f.self_).user_info.get() }));
 }
@@ -206,14 +214,101 @@ fn corrupted(what: &str) -> u64 {
     errors::corrupted(&Path::default(), what)
 }
 
+/// Strip JSON5 single-line (`//`) and block (`/* */`) comments and trailing commas outside
+/// string literals so standard JSON parsing accepts common JSON5 inputs.
+fn strip_json5(src: &[u8]) -> Vec<u8> {
+    let mut no_comments = Vec::with_capacity(src.len());
+    let mut i = 0usize;
+    let mut in_str: Option<u8> = None;
+    let mut escape = false;
+    while i < src.len() {
+        let b = src[i];
+        if let Some(q) = in_str {
+            no_comments.push(b);
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == q {
+                in_str = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = Some(b);
+            no_comments.push(b);
+            i += 1;
+        } else if b == b'/' && i + 1 < src.len() && src[i + 1] == b'/' {
+            i += 2;
+            while i < src.len() && src[i] != b'\n' {
+                i += 1;
+            }
+        } else if b == b'/' && i + 1 < src.len() && src[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < src.len() && !(src[i] == b'*' && src[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(src.len());
+        } else {
+            no_comments.push(b);
+            i += 1;
+        }
+    }
+    // Strip trailing commas before `}` or `]` outside strings.
+    let mut out = Vec::with_capacity(no_comments.len());
+    let mut j = 0usize;
+    let mut in_str = false;
+    let mut escape = false;
+    while j < no_comments.len() {
+        let b = no_comments[j];
+        if in_str {
+            out.push(b);
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            j += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            out.push(b);
+            j += 1;
+        } else if b == b',' {
+            let mut k = j + 1;
+            while k < no_comments.len() && matches!(no_comments[k], b' ' | b'\t' | b'\r' | b'\n') {
+                k += 1;
+            }
+            if k < no_comments.len() && matches!(no_comments[k], b'}' | b']') {
+                j += 1; // skip trailing comma
+            } else {
+                out.push(b);
+                j += 1;
+            }
+        } else {
+            out.push(b);
+            j += 1;
+        }
+    }
+    out
+}
+
 /// `decode(_:from:)`: `(T.Type, data, T, T: Decodable)`.
 extern "C" fn decode_json(f: &mut SwiftFrame) {
     let c = coder(f.self_);
-    let data = SwiftData { w0: f.arg(1), w1: f.arg(2) }.to_vec();
-    let settings = {
+    let raw = SwiftData { w0: f.arg(1), w1: f.arg(2) }.to_vec();
+    let (settings, allows_json5) = {
         let o = c.options.lock().unwrap();
-        decode::Settings { dates: o.dates, keys: o.keys, user_info: unsafe { *c.user_info.get() }, is_plist: false }
+        (
+            decode::Settings { dates: o.dates, keys: o.keys, user_info: unsafe { *c.user_info.get() }, is_plist: false },
+            o.allows_json5,
+        )
     };
+    let data = if allows_json5 { strip_json5(&raw) } else { raw };
     let document = value::parse(&data).map_err(|e| corrupted(&format!("The given data was not valid JSON. {e}")));
     match document.and_then(|d| decode::decode_document(d, settings, f.arg(3), f.arg(4), f.indirect)) {
         Ok(()) => f.error = 0,
@@ -362,6 +457,8 @@ entries! {
     obuntu_codable_set_format = set_format;
     obuntu_codable_get_plist_format = get_plist_format;
     obuntu_codable_set_plist_format = set_plist_format;
+    obuntu_codable_get_allows_json5 = get_allows_json5;
+    obuntu_codable_set_allows_json5 = set_allows_json5;
     obuntu_codable_coder_deinit = deinitialize;
     obuntu_codable_coder_user_info = user_info;
     obuntu_codable_change_user_info = change_user_info;
@@ -413,6 +510,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         add(format!("_$s10Foundation19PropertyListEncoderC6encodeyAA4DataVxKSERzlF{suffix}"), crate::swift_entry_addr!(obuntu_codable_encode_plist));
         add(format!("_$s10Foundation19PropertyListEncoderC12outputFormatSo010NSPropertycF0Vvg{suffix}"), crate::swift_entry_addr!(obuntu_codable_get_plist_format));
         add(format!("_$s10Foundation19PropertyListEncoderC12outputFormatSo010NSPropertycF0Vvs{suffix}"), crate::swift_entry_addr!(obuntu_codable_set_plist_format));
+        add(format!("{json_decoder}11allowsJSON5Sbvg{suffix}"), crate::swift_entry_addr!(obuntu_codable_get_allows_json5));
+        add(format!("{json_decoder}11allowsJSON5Sbvs{suffix}"), crate::swift_entry_addr!(obuntu_codable_set_allows_json5));
         add(format!("{json_decoder}20dateDecodingStrategyAC04DatedE0Ovs{suffix}"), crate::swift_entry_addr!(obuntu_codable_set_decode_dates));
         add(format!("{json_encoder}20dateEncodingStrategyAC04DatedE0Ovs{suffix}"), crate::swift_entry_addr!(obuntu_codable_set_encode_dates));
         add(format!("{json_decoder}19keyDecodingStrategyAC03KeydE0Ovs{suffix}"), crate::swift_entry_addr!(obuntu_codable_set_decode_keys));
@@ -441,4 +540,26 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         add(format!("{name}{snake}yA2EmFWC"), case(SNAKE_CASE));
     }
     const _: () = assert!(CUSTOM_KEY == 0);
+}
+
+#[cfg(test)]
+mod json5_tests {
+    use super::strip_json5;
+
+    #[test]
+    fn strip_json5_handles_comments_trailing_commas_and_preserves_strings() {
+        let src = br#"{
+            // single-line comment
+            "url": "https://example.com/*not-a-comment*/",
+            /* block
+               comment */
+            "arr": [1, 2, 3,],
+        }"#;
+        let cleaned = strip_json5(src);
+        let s = std::str::from_utf8(&cleaned).unwrap();
+        assert!(s.contains("\"https://example.com/*not-a-comment*/\""));
+        assert!(!s.contains("single-line"));
+        assert!(!s.contains("block"));
+        assert!(super::value::parse(&cleaned).is_ok(), "cleaned JSON5 failed to parse: {s}");
+    }
 }

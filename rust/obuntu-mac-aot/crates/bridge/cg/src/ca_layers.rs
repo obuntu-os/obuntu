@@ -2253,6 +2253,13 @@ pub fn init_quartzcore_classes() -> &'static QuartzCoreClasses {
             ],
         );
 
+        let ca_opengl_layer = reg_class("CAOpenGLLayer", ca_layer, &[], &[]);
+        {
+            use obuntu_abi_foundation::props::{self, Kind};
+            props::property(ca_opengl_layer as *mut ObjcClass, "asynchronous", Kind::Int, Some("isAsynchronous"), 0);
+            props::property(ca_opengl_layer as *mut ObjcClass, "canDrawConcurrently", Kind::Int, None, 0);
+        }
+
         let ca_shape_layer = reg_class(
             "CAShapeLayer",
             ca_layer,
@@ -2484,6 +2491,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         syms.insert(meta_sym, object_getClass(ptr as *const c_void) as usize);
     }
     for (name, cls_sym, meta_sym) in [
+        (c"CAOpenGLLayer", "_OBJC_CLASS_$_CAOpenGLLayer", "_OBJC_METACLASS_$_CAOpenGLLayer"),
         (c"CAReplicatorLayer", "_OBJC_CLASS_$_CAReplicatorLayer", "_OBJC_METACLASS_$_CAReplicatorLayer"),
         (c"CAScrollLayer", "_OBJC_CLASS_$_CAScrollLayer", "_OBJC_METACLASS_$_CAScrollLayer"),
         (c"CATiledLayer", "_OBJC_CLASS_$_CATiledLayer", "_OBJC_METACLASS_$_CATiledLayer"),

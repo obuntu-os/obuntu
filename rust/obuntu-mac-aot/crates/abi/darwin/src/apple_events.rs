@@ -34,6 +34,10 @@ fn desc_allocs() -> &'static Mutex<HashSet<usize>> {
 
 struct AeStorage {
     bytes: Vec<u8>,
+    event_class: u32,
+    event_id: u32,
+    params: HashMap<u32, (u32, Vec<u8>)>,
+    list_items: Vec<(u32, Vec<u8>)>,
 }
 
 pub extern "C" fn ae_install_event_handler(
@@ -117,7 +121,13 @@ pub extern "C" fn ae_create_desc(
     } else {
         Vec::new()
     };
-    let handle = Box::into_raw(Box::new(AeStorage { bytes })) as *mut c_void;
+    let handle = Box::into_raw(Box::new(AeStorage {
+        bytes,
+        event_class: 0,
+        event_id: 0,
+        params: HashMap::new(),
+        list_items: Vec::new(),
+    })) as *mut c_void;
     desc_allocs().lock().unwrap_or_else(|e| e.into_inner()).insert(handle as usize);
     unsafe {
         *result = AeDesc {
@@ -194,12 +204,213 @@ pub extern "C" fn ae_get_desc_data(
     NO_ERR
 }
 
+pub extern "C" fn ae_create_apple_event(
+    event_class: u32,
+    event_id: u32,
+    _target: *const AeDesc,
+    _return_id: i16,
+    _transaction_id: i32,
+    result: *mut AeDesc,
+) -> i16 {
+    if result.is_null() {
+        return PARAM_ERR;
+    }
+    let handle = Box::into_raw(Box::new(AeStorage {
+        bytes: Vec::new(),
+        event_class,
+        event_id,
+        params: HashMap::new(),
+        list_items: Vec::new(),
+    })) as *mut c_void;
+    desc_allocs().lock().unwrap_or_else(|e| e.into_inner()).insert(handle as usize);
+    unsafe {
+        *result = AeDesc {
+            descriptor_type: 0x6165_7674, // 'aevt'
+            _pad: 0,
+            data_handle: handle,
+        };
+    }
+    NO_ERR
+}
+
+pub extern "C" fn ae_put_param_desc(
+    evt: *mut AeDesc,
+    keyword: u32,
+    desc: *const AeDesc,
+) -> i16 {
+    if evt.is_null() || desc.is_null() {
+        return PARAM_ERR;
+    }
+    let handle = unsafe { (*evt).data_handle };
+    if handle.is_null() {
+        return PARAM_ERR;
+    }
+    let (ty, data) = {
+        let src_h = unsafe { (*desc).data_handle };
+        let ty = unsafe { (*desc).descriptor_type };
+        let allocs = desc_allocs().lock().unwrap_or_else(|e| e.into_inner());
+        if !allocs.contains(&(handle as usize)) {
+            return PARAM_ERR;
+        }
+        let bytes = if !src_h.is_null() && allocs.contains(&(src_h as usize)) {
+            unsafe { (*(src_h as *const AeStorage)).bytes.clone() }
+        } else {
+            Vec::new()
+        };
+        (ty, bytes)
+    };
+    unsafe {
+        (*(handle as *mut AeStorage)).params.insert(keyword, (ty, data));
+    }
+    NO_ERR
+}
+
+pub extern "C" fn ae_put_param_ptr(
+    evt: *mut AeDesc,
+    keyword: u32,
+    type_code: u32,
+    data_ptr: *const c_void,
+    data_size: isize,
+) -> i16 {
+    if evt.is_null() || data_size < 0 {
+        return PARAM_ERR;
+    }
+    let handle = unsafe { (*evt).data_handle };
+    if handle.is_null()
+        || !desc_allocs().lock().unwrap_or_else(|e| e.into_inner()).contains(&(handle as usize))
+    {
+        return PARAM_ERR;
+    }
+    let bytes = if !data_ptr.is_null() && data_size > 0 {
+        unsafe { std::slice::from_raw_parts(data_ptr as *const u8, data_size as usize).to_vec() }
+    } else {
+        Vec::new()
+    };
+    unsafe {
+        (*(handle as *mut AeStorage)).params.insert(keyword, (type_code, bytes));
+    }
+    NO_ERR
+}
+
+pub extern "C" fn ae_create_list(
+    _factoring_ptr: *const c_void,
+    _factored_size: isize,
+    is_record: u8,
+    result: *mut AeDesc,
+) -> i16 {
+    if result.is_null() {
+        return PARAM_ERR;
+    }
+    let handle = Box::into_raw(Box::new(AeStorage {
+        bytes: Vec::new(),
+        event_class: 0,
+        event_id: 0,
+        params: HashMap::new(),
+        list_items: Vec::new(),
+    })) as *mut c_void;
+    desc_allocs().lock().unwrap_or_else(|e| e.into_inner()).insert(handle as usize);
+    unsafe {
+        *result = AeDesc {
+            descriptor_type: if is_record != 0 { 0x7265_636f } else { 0x6c69_7374 }, // 'reco' / 'list'
+            _pad: 0,
+            data_handle: handle,
+        };
+    }
+    NO_ERR
+}
+
+pub extern "C" fn ae_put_desc(
+    list: *mut AeDesc,
+    index: isize,
+    desc: *const AeDesc,
+) -> i16 {
+    if list.is_null() || desc.is_null() {
+        return PARAM_ERR;
+    }
+    let handle = unsafe { (*list).data_handle };
+    let src_h = unsafe { (*desc).data_handle };
+    let ty = unsafe { (*desc).descriptor_type };
+    let bytes = {
+        let allocs = desc_allocs().lock().unwrap_or_else(|e| e.into_inner());
+        if handle.is_null() || !allocs.contains(&(handle as usize)) {
+            return PARAM_ERR;
+        }
+        if !src_h.is_null() && allocs.contains(&(src_h as usize)) {
+            unsafe { (*(src_h as *const AeStorage)).bytes.clone() }
+        } else {
+            Vec::new()
+        }
+    };
+    let st = unsafe { &mut *(handle as *mut AeStorage) };
+    if index <= 0 || (index as usize) > st.list_items.len() {
+        st.list_items.push((ty, bytes));
+    } else {
+        st.list_items[(index as usize) - 1] = (ty, bytes);
+    }
+    NO_ERR
+}
+
+pub extern "C" fn ae_send_message(
+    evt: *const AeDesc,
+    reply: *mut AeDesc,
+    _send_mode: i32,
+    _timeout_ticks: isize,
+) -> i32 {
+    if !reply.is_null() {
+        unsafe {
+            *reply = AeDesc {
+                descriptor_type: 0x6e75_6c6c,
+                _pad: 0,
+                data_handle: std::ptr::null_mut(),
+            };
+        }
+    }
+    if evt.is_null() {
+        return PARAM_ERR as i32;
+    }
+    let handle = unsafe { (*evt).data_handle };
+    if handle.is_null()
+        || !desc_allocs().lock().unwrap_or_else(|e| e.into_inner()).contains(&(handle as usize))
+    {
+        return ERR_AE_EVENT_NOT_HANDLED as i32;
+    }
+    let (cls, id) = unsafe {
+        let st = &*(handle as *const AeStorage);
+        (st.event_class, st.event_id)
+    };
+    let found = {
+        let map = handlers().lock().unwrap_or_else(|e| e.into_inner());
+        map.get(&(cls, id, false)).or_else(|| map.get(&(cls, id, true))).copied()
+    };
+    if let Some((h, rc)) = found {
+        let mut local_reply = AeDesc {
+            descriptor_type: 0x6e75_6c6c,
+            _pad: 0,
+            data_handle: std::ptr::null_mut(),
+        };
+        let reply_ptr = if reply.is_null() { &mut local_reply as *mut AeDesc } else { reply };
+        let res = crate::guest_call::call_c(h, &[evt as u64, reply_ptr as u64, rc as u64]) as i16;
+        return res as i32;
+    }
+    ERR_AE_EVENT_NOT_HANDLED as i32
+}
+
 pub extern "C" fn ae_get_param_desc(
-    _evt: *const AeDesc,
-    _keyword: u32,
+    evt: *const AeDesc,
+    keyword: u32,
     _desired_type: u32,
     result: *mut AeDesc,
 ) -> i16 {
+    if !evt.is_null() && !result.is_null() {
+        let handle = unsafe { (*evt).data_handle };
+        if !handle.is_null()
+            && desc_allocs().lock().unwrap_or_else(|e| e.into_inner()).contains(&(handle as usize))
+        {
+            if let Some((ty, bytes)) = unsafe { (*(handle as *const AeStorage)).params.get(&keyword).cloned() } {
+                return ae_create_desc(ty, bytes.as_ptr() as *const c_void, bytes.len() as isize, result);
+            }
+        }
+    }
     if !result.is_null() {
         unsafe {
             *result = AeDesc {
@@ -319,6 +530,13 @@ pub fn register_apple_events_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_AECountItems", ae_count_items as *const () as usize);
     syms.insert("_AEGetNthDesc", ae_get_nth_desc as *const () as usize);
     syms.insert("_AEGetNthPtr", ae_get_nth_ptr as *const () as usize);
+    syms.insert("_AECreateAppleEvent", ae_create_apple_event as *const () as usize);
+    syms.insert("_AEPutParamDesc", ae_put_param_desc as *const () as usize);
+    syms.insert("_AEPutParamPtr", ae_put_param_ptr as *const () as usize);
+    syms.insert("_AECreateList", ae_create_list as *const () as usize);
+    syms.insert("_AEPutDesc", ae_put_desc as *const () as usize);
+    syms.insert("_AESendMessage", ae_send_message as *const () as usize);
+    syms.insert("_AEProcessEvent", ae_process_apple_event as *const () as usize);
     syms.insert("_AEProcessAppleEvent", ae_process_apple_event as *const () as usize);
     syms.insert("_NewAEEventHandlerUPP", new_ae_event_handler_upp as *const () as usize);
     syms.insert("_DisposeAEEventHandlerUPP", dispose_ae_event_handler_upp as *const () as usize);
@@ -401,5 +619,29 @@ mod tests {
         assert_eq!(crate::cf_extra::io_main_port(0, &mut mp), 0);
         assert_eq!(mp, 0);
         assert_eq!(crate::cf_extra::io_main_port(0, std::ptr::null_mut()), 4);
+
+        // Stateful AECreateAppleEvent + AEPutParamPtr + AEGetParamDesc + AESendMessage dispatch
+        const EV_CLS: u32 = 0x6165_7674; // 'aevt'
+        const EV_ID: u32 = 0x6f64_6f63;  // 'odoc'
+        const KEY_DIRECT: u32 = 0x2d2d_2d2d; // '----'
+        static CALLED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        extern "C" fn handle_ev(evt: *const AeDesc, _reply: *mut AeDesc, refcon: usize) -> i16 {
+            let mut param = AeDesc { descriptor_type: 0, _pad: 0, data_handle: std::ptr::null_mut() };
+            if ae_get_param_desc(evt, KEY_DIRECT, 0, &mut param) == NO_ERR {
+                let sz = ae_get_desc_data_size(&param) as usize;
+                CALLED.store(refcon + sz, std::sync::atomic::Ordering::SeqCst);
+                ae_dispose_desc(&mut param);
+            }
+            NO_ERR
+        }
+        assert_eq!(ae_install_event_handler(EV_CLS, EV_ID, handle_ev as *const c_void, 100, 0), NO_ERR);
+        let mut evt = AeDesc { descriptor_type: 0, _pad: 0, data_handle: std::ptr::null_mut() };
+        assert_eq!(ae_create_apple_event(EV_CLS, EV_ID, std::ptr::null(), 0, 0, &mut evt), NO_ERR);
+        assert_eq!(ae_put_param_ptr(&mut evt, KEY_DIRECT, 0x5445_5854, b"hello".as_ptr() as *const c_void, 5), NO_ERR);
+        let mut reply = AeDesc { descriptor_type: 0, _pad: 0, data_handle: std::ptr::null_mut() };
+        assert_eq!(ae_send_message(&evt, &mut reply, 0, 0), i32::from(NO_ERR));
+        assert_eq!(CALLED.load(std::sync::atomic::Ordering::SeqCst), 105);
+        assert_eq!(ae_remove_event_handler(EV_CLS, EV_ID, handle_ev as *const c_void, 0), NO_ERR);
+        assert_eq!(ae_dispose_desc(&mut evt), NO_ERR);
     }
 }

@@ -4,6 +4,8 @@
 
 use crate::vk_sys::*;
 use std::ffi::{c_char, c_void, CStr};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 #[derive(Debug, Clone)]
@@ -14,6 +16,8 @@ pub struct VulkanDeviceInfo {
     pub device_type: &'static str,
     pub api_major: u32,
     pub api_minor: u32,
+    pub pipeline_cache_uuid: [u8; 16],
+    pub max_sampler_anisotropy: f32,
     pub max_storage_buffer: u32,
     /// Where in a buffer a shader's part of it may start.
     pub storage_buffer_alignment: u32,
@@ -84,6 +88,9 @@ pub(crate) struct VkFns {
     pub create_graphics_pipelines: unsafe extern "C" fn(*mut c_void, u64, u32, *const VkGraphicsPipelineCreateInfo, *const c_void, *mut u64) -> i32,
     pub create_compute_pipelines: unsafe extern "C" fn(*mut c_void, u64, u32, *const VkComputePipelineCreateInfo, *const c_void, *mut u64) -> i32,
     pub destroy_pipeline: unsafe extern "C" fn(*mut c_void, u64, *const c_void),
+    pub create_pipeline_cache: unsafe extern "C" fn(*mut c_void, *const VkPipelineCacheCreateInfo, *const c_void, *mut u64) -> i32,
+    pub destroy_pipeline_cache: unsafe extern "C" fn(*mut c_void, u64, *const c_void),
+    pub get_pipeline_cache_data: unsafe extern "C" fn(*mut c_void, u64, *mut usize, *mut c_void) -> i32,
     pub create_cmd_pool: unsafe extern "C" fn(*mut c_void, *const VkCommandPoolCreateInfo, *const c_void, *mut u64) -> i32,
     pub destroy_cmd_pool: unsafe extern "C" fn(*mut c_void, u64, *const c_void),
     pub alloc_cmd_bufs: unsafe extern "C" fn(*mut c_void, *const VkCommandBufferAllocateInfo, *mut *mut c_void) -> i32,
@@ -146,12 +153,18 @@ pub struct VulkanContext {
     pub(crate) mem_props: VkPhysicalDeviceMemoryProperties,
     /// Fragment shaders can read barycentric coordinates.
     pub fragment_barycentric: bool,
+    /// Hardware anisotropic texture filtering enabled on this device.
+    pub sampler_anisotropy: bool,
     /// Asks what an app's memory can be used as, if the driver can use it at all.
     pub(crate) host_pointer_properties: Option<crate::host_memory::HostPointerPropertiesFn>,
     pub(crate) fns: VkFns,
     pub(crate) cmd_pool: u64,
     pub(crate) desc_set_layout: u64,
     pub(crate) pipeline_layout: u64,
+    pub(crate) pipeline_cache: u64,
+    pipeline_cache_path: Option<PathBuf>,
+    pub(crate) pipeline_cache_dirty: AtomicBool,
+    pipeline_cache_builds: AtomicU32,
     pub(crate) desc_pool: u64,
     pub(crate) dummy_buf: VulkanBufferAlloc,
     pub(crate) dummy_img: u64,
@@ -327,6 +340,7 @@ impl VulkanContext {
             }
             // Bounds-checked buffer access costs speed and Metal does not promise it.
             feats.features[0] = 0;
+            let sampler_anisotropy = feats.features[19] != 0;
             let fragment_barycentric = has_barycentric_ext && bary_feats.fragment_shader_barycentric != 0;
             let ext_names: Vec<*const c_char> = fragment_barycentric.then_some(BARYCENTRIC.as_ptr()).into_iter().chain(has_host_memory.then_some(HOST_MEMORY.as_ptr())).collect();
 
@@ -387,6 +401,9 @@ impl VulkanContext {
                 create_graphics_pipelines: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkCreateGraphicsPipelines", _),
                 create_compute_pipelines: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkCreateComputePipelines", _),
                 destroy_pipeline: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkDestroyPipeline", _),
+                create_pipeline_cache: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkCreatePipelineCache", _),
+                destroy_pipeline_cache: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkDestroyPipelineCache", _),
+                get_pipeline_cache_data: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkGetPipelineCacheData", _),
                 create_cmd_pool: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkCreateCommandPool", _),
                 destroy_cmd_pool: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkDestroyCommandPool", _),
                 alloc_cmd_bufs: vk_dev_fn!(vk_get_dev_proc, device, lib, "vkAllocateCommandBuffers", _),
@@ -636,6 +653,31 @@ impl VulkanContext {
                 return Err(format!("dummy sampler failed: {rc}"));
             }
 
+            // Disk-backed VkPipelineCache keyed by vendor, device, and driver pipelineCacheUUID.
+            let pipeline_cache_path = vk_pipeline_cache_path(&chosen_info);
+            let initial_cache_blob = pipeline_cache_path
+                .as_ref()
+                .and_then(|p| std::fs::read(p).ok())
+                .unwrap_or_default();
+            let mut pipeline_cache = 0u64;
+            let pc_ci = VkPipelineCacheCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+                p_next: std::ptr::null(),
+                flags: 0,
+                initial_data_size: initial_cache_blob.len(),
+                p_initial_data: if initial_cache_blob.is_empty() {
+                    std::ptr::null()
+                } else {
+                    initial_cache_blob.as_ptr() as *const c_void
+                },
+            };
+            let _ = (fns.create_pipeline_cache)(device, &pc_ci, std::ptr::null(), &mut pipeline_cache);
+
+            let device_local_bytes = {
+                let heaps = &mem_props.memory_heaps[..mem_props.memory_heap_count.min(16) as usize];
+                heaps.iter().filter(|h| h.flags & 1 != 0).map(|h| h.size).max().unwrap_or(0)
+            };
+
             let ctx = Self {
                 lib,
                 instance,
@@ -645,11 +687,16 @@ impl VulkanContext {
                 info: chosen_info,
                 mem_props,
                 fragment_barycentric,
+                sampler_anisotropy,
                 host_pointer_properties,
                 fns,
                 cmd_pool,
                 desc_set_layout,
                 pipeline_layout,
+                pipeline_cache,
+                pipeline_cache_path,
+                pipeline_cache_dirty: AtomicBool::new(false),
+                pipeline_cache_builds: AtomicU32::new(0),
                 desc_pool,
                 dummy_buf,
                 dummy_img,
@@ -657,11 +704,50 @@ impl VulkanContext {
                 dummy_img_view,
                 dummy_sampler,
                 exec_lock: Mutex::new(()),
-                spares: Default::default(),
+                spares: crate::spares::Spares::for_hardware(device_local_bytes),
             };
             // Transition dummy image once to GENERAL so it is always valid for sampling or storage.
             let _ = ctx.transition_image_once(dummy_img, 1, 1, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
             Ok(ctx)
+        }
+    }
+
+    /// Record that a new Vulkan pipeline was compiled into the cache and periodically flush
+    /// to disk (so even apps exiting via `_exit` persist their compiled pipeline cache).
+    pub(crate) fn note_pipeline_built(&self) {
+        if self.pipeline_cache == 0 || self.pipeline_cache_path.is_none() {
+            return;
+        }
+        self.pipeline_cache_dirty.store(true, Ordering::Release);
+        let n = self.pipeline_cache_builds.fetch_add(1, Ordering::Relaxed) + 1;
+        if n == 1 || n == 4 || n == 16 || n % 32 == 0 {
+            self.flush_pipeline_cache();
+        }
+    }
+
+    /// Persist the Vulkan pipeline cache to disk atomically when new pipelines were compiled.
+    pub fn flush_pipeline_cache(&self) {
+        if self.pipeline_cache == 0 || !self.pipeline_cache_dirty.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let Some(path) = self.pipeline_cache_path.as_ref() else { return };
+        let mut size = 0usize;
+        let rc = unsafe { (self.fns.get_pipeline_cache_data)(self.device, self.pipeline_cache, &mut size, std::ptr::null_mut()) };
+        if rc != 0 || size == 0 || size > (128 << 20) {
+            return;
+        }
+        let mut data = vec![0u8; size];
+        let rc = unsafe { (self.fns.get_pipeline_cache_data)(self.device, self.pipeline_cache, &mut size, data.as_mut_ptr() as *mut c_void) };
+        if rc != 0 || size == 0 {
+            return;
+        }
+        data.truncate(size);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = path.with_extension(format!("bin.tmp.{}", std::process::id()));
+        if std::fs::write(&tmp, &data).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
         }
     }
 
@@ -860,6 +946,10 @@ impl Drop for VulkanContext {
     fn drop(&mut self) {
         unsafe {
             let _ = (self.fns.device_wait_idle)(self.device);
+            self.flush_pipeline_cache();
+            if self.pipeline_cache != 0 {
+                (self.fns.destroy_pipeline_cache)(self.device, self.pipeline_cache, std::ptr::null());
+            }
             (self.fns.destroy_sampler)(self.device, self.dummy_sampler, std::ptr::null());
             (self.fns.destroy_image_view)(self.device, self.dummy_img_view, std::ptr::null());
             (self.fns.destroy_image)(self.device, self.dummy_img, std::ptr::null());
@@ -909,12 +999,18 @@ unsafe fn read_device_info(
         let at = 4 + offset;
         u32::from_ne_bytes(props._limits_and_sparse[at..at + 4].try_into().unwrap())
     };
+    let limit_f32 = |offset: usize| {
+        let at = 4 + offset;
+        f32::from_ne_bytes(props._limits_and_sparse[at..at + 4].try_into().unwrap())
+    };
     VulkanDeviceInfo {
         max_storage_buffer: limit(28),
         storage_buffer_alignment: limit(328).max(1),
         max_shared_memory: limit(216),
         max_group_threads: limit(232),
         max_group_size: [limit(236), limit(240), limit(244)],
+        pipeline_cache_uuid: props.pipeline_cache_uuid,
+        max_sampler_anisotropy: limit_f32(272).clamp(1.0, 16.0),
         name,
         vendor_id: props.vendor_id,
         device_id: props.device_id,
@@ -922,6 +1018,24 @@ unsafe fn read_device_info(
         api_major: (props.api_version >> 22) & 0x7f,
         api_minor: (props.api_version >> 12) & 0x3ff,
     }
+}
+
+fn vk_pipeline_cache_path(info: &VulkanDeviceInfo) -> Option<PathBuf> {
+    if matches!(std::env::var("OBUNTU_MAC_VK_CACHE").as_deref(), Ok("0" | "false" | "off")) {
+        return None;
+    }
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
+    let mut uuid_hex = String::with_capacity(32);
+    for b in info.pipeline_cache_uuid {
+        use std::fmt::Write;
+        let _ = write!(&mut uuid_hex, "{b:02x}");
+    }
+    Some(base.join("obuntu-mac-aot").join("vk-pipeline-cache").join(format!(
+        "{:04x}-{:04x}-{uuid_hex}.bin",
+        info.vendor_id, info.device_id
+    )))
 }
 
 pub fn probe_gpu_capabilities() -> GpuCapabilities {
@@ -991,5 +1105,27 @@ fn enumerate_vulkan_devices() -> Result<Vec<VulkanDeviceInfo>, String> {
         vk_destroy_inst(instance, std::ptr::null());
         dlclose(lib);
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod pipeline_cache_tests {
+    use super::*;
+    use crate::vk_exec::SamplerSpec;
+    use std::sync::Arc;
+
+    #[test]
+    fn vulkan_pipeline_cache_and_anisotropic_sampler_work() {
+        let Ok(ctx) = VulkanContext::create() else { return };
+        let ctx = Arc::new(ctx);
+        assert!(ctx.info.max_sampler_anisotropy >= 1.0 && ctx.info.max_sampler_anisotropy <= 16.0);
+        // Pipeline cache handle is created on any compliant Vulkan 1.3 driver.
+        assert_ne!(ctx.pipeline_cache, 0, "VkPipelineCache must be initialized");
+        let spec = SamplerSpec {
+            max_anisotropy: 8.0,
+            ..Default::default()
+        };
+        let samp = ctx.create_sampler(&spec).expect("anisotropic sampler creation failed");
+        assert_ne!(samp.sampler, 0);
     }
 }

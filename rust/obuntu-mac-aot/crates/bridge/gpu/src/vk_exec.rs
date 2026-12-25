@@ -556,8 +556,8 @@ impl VulkanContext {
             address_mode_v: clamp_unnorm_addr(spec.t_address),
             address_mode_w: clamp_unnorm_addr(spec.r_address),
             mip_lod_bias: 0.0,
-            anisotropy_enable: 0,
-            max_anisotropy: spec.max_anisotropy.clamp(1.0, 16.0),
+            anisotropy_enable: u32::from(self.sampler_anisotropy && !unnorm && spec.max_anisotropy > 1.0),
+            max_anisotropy: spec.max_anisotropy.clamp(1.0, self.info.max_sampler_anisotropy.max(1.0)),
             compare_enable: u32::from(!unnorm && spec.compare_enable),
             compare_op: spec.compare_op,
             min_lod,
@@ -827,18 +827,22 @@ impl VulkanContext {
                 vbinds.len()
             );
         }
-        let _guard = self.exec_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut pipeline = 0u64;
-        let rc = unsafe {
-            (self.fns.create_graphics_pipelines)(self.device, 0, 1, &gp, std::ptr::null(), &mut pipeline)
+        let rc = {
+            let _guard = self.exec_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let rc = unsafe {
+                (self.fns.create_graphics_pipelines)(self.device, self.pipeline_cache, 1, &gp, std::ptr::null(), &mut pipeline)
+            };
+            self.destroy_shader_module(vs_mod);
+            if fs_mod != 0 {
+                self.destroy_shader_module(fs_mod);
+            }
+            rc
         };
-        self.destroy_shader_module(vs_mod);
-        if fs_mod != 0 {
-            self.destroy_shader_module(fs_mod);
-        }
         if rc != 0 {
             return Err(format!("vkCreateGraphicsPipelines failed: {rc}"));
         }
+        self.note_pipeline_built();
         Ok(pipeline)
     }
 
@@ -877,15 +881,19 @@ impl VulkanContext {
             base_pipeline_handle: 0,
             base_pipeline_index: -1,
         };
-        let _guard = self.exec_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut pipeline = 0u64;
-        let rc = unsafe {
-            (self.fns.create_compute_pipelines)(self.device, 0, 1, &cp, std::ptr::null(), &mut pipeline)
+        let rc = {
+            let _guard = self.exec_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let rc = unsafe {
+                (self.fns.create_compute_pipelines)(self.device, self.pipeline_cache, 1, &cp, std::ptr::null(), &mut pipeline)
+            };
+            self.destroy_shader_module(cs_mod);
+            rc
         };
-        self.destroy_shader_module(cs_mod);
         if rc != 0 {
             return Err(format!("vkCreateComputePipelines failed: {rc}"));
         }
+        self.note_pipeline_built();
         Ok(pipeline)
     }
 

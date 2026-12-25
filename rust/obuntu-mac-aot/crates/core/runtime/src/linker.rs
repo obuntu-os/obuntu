@@ -243,7 +243,11 @@ extern "C" fn crash_sigsegv_handler(sig: c_int, info: *const u8, uctx: *const u8
             let nt = r.native_text as u64;
             if rip >= nt && rip < nt + r.native_len as u64 {
                 let off = (rip - nt) as u32;
-                let gva = r.pcmap.iter().rev().find(|e| e.native_off <= off).map(|e| e.guest_va.wrapping_sub(r.guest_base));
+                let table = r.pcmap.as_slice();
+                let gva = table
+                    .partition_point(|&o| o <= off)
+                    .checked_sub(1)
+                    .map(|i| r.pcmap_base_va.wrapping_add((i as u64) * 4).wrapping_sub(r.guest_base));
                 eprintln!("[obuntu-mac-aot]   in ARM64 image {} native_off={off:#x} guest_rel_va={:#x}", r.image_id, gva.unwrap_or(0));
             }
         }
@@ -357,7 +361,11 @@ fn sample_arm64_guest(uctx: *const u8) {
         return;
     };
     let off = (rip - rt.native_text as u64) as u32;
-    let guest = rt.pcmap.iter().filter(|e| e.native_off <= off).max_by_key(|e| e.native_off).map(|e| e.guest_va);
+    let table = rt.pcmap.as_slice();
+    let guest = table
+        .partition_point(|&o| o <= off)
+        .checked_sub(1)
+        .map(|i| rt.pcmap_base_va.wrapping_add((i as u64) * 4));
     drop(reg);
     let ctx = r15 as *const Arm64Context;
     let (lr, mut fp) = unsafe { ((*ctx).x[30], (*ctx).x[29]) };
@@ -473,14 +481,6 @@ fn page_align(n: usize) -> usize {
     (n.max(1) + 4095) & !4095
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct PcMapEntry {
-    guest_va: u64,
-    native_off: u32,
-    _pad: u32,
-}
-
 #[derive(Clone, Debug)]
 enum ResolvedTarget {
     HostNative { addr: usize, symbol: String },
@@ -501,7 +501,8 @@ struct Arm64ImageRuntime {
     va_end: u64,
     native_text: usize,
     native_len: usize,
-    pcmap: Vec<PcMapEntry>,
+    pcmap_base_va: u64,
+    pcmap: crate::arm64_cache::PcOffsets,
     got_slots: Vec<Arm64SlotTarget>,
 }
 
@@ -1033,24 +1034,14 @@ pub(crate) fn arm64_tables(pc: u64) -> Option<crate::arm64_unwind::Tables> {
     arm64_tables_of().lock().unwrap().iter().find(|t| (t.base..t.end).contains(&pc)).copied()
 }
 
-/// O(1) direct index lookup into a contiguous 4-byte-stride ARM64 `pcmap`, falling back to
-/// binary search for non-contiguous maps.
+/// O(1) direct index lookup into a zero-copy 4-byte-stride ARM64 `u32` offset table.
 #[inline(always)]
-fn pcmap_lookup(table: &[PcMapEntry], target_va: u64) -> Option<usize> {
-    if let Some(first) = table.first() {
-        if target_va >= first.guest_va {
-            let diff = target_va - first.guest_va;
-            if (diff & 3) == 0 {
-                let idx = (diff >> 2) as usize;
-                if let Some(e) = table.get(idx) {
-                    if e.guest_va == target_va {
-                        return Some(idx);
-                    }
-                }
-            }
-        }
+fn pcmap_lookup(base_va: u64, table: &[u32], target_va: u64) -> Option<u32> {
+    let diff = target_va.checked_sub(base_va)?;
+    if (diff & 3) != 0 {
+        return None;
     }
-    table.binary_search_by_key(&target_va, |e| e.guest_va).ok()
+    table.get((diff >> 2) as usize).copied()
 }
 
 /// Makes the image that `pc` is in the one `ctx` runs; gives back the translated code for `pc`.
@@ -1060,13 +1051,14 @@ pub(crate) fn select_arm64_image(ctx: &mut Arm64Context, pc: u64) -> Option<u64>
         drop(reg);
         return crate::arm64_jit::select(ctx, pc);
     };
-    let i = pcmap_lookup(&r.pcmap, pc)?;
+    let off = pcmap_lookup(r.pcmap_base_va, r.pcmap.as_slice(), pc)?;
     ctx.guest_base = r.guest_base;
     ctx.native_text = r.native_text as u64;
     ctx.pcmap_ptr = r.pcmap.as_ptr() as u64;
     ctx.pcmap_len = r.pcmap.len() as u64;
+    ctx.pcmap_base_va = r.pcmap_base_va;
     ctx.got_ptr = r.image_id as u64;
-    Some((r.native_text + r.pcmap[i].native_off as usize) as u64)
+    Some((r.native_text + off as usize) as u64)
 }
 
 /// Which arm64 instruction translated code is at, and whether it is at its start.
@@ -1076,8 +1068,9 @@ pub(crate) fn arm64_pc(native: u64) -> Option<(u64, bool)> {
         return crate::arm64_jit::pc(native);
     };
     let off = (native - r.native_text as u64) as u32;
-    let i = r.pcmap.partition_point(|e| e.native_off <= off).checked_sub(1)?;
-    Some((r.pcmap[i].guest_va, r.pcmap[i].native_off == off))
+    let table = r.pcmap.as_slice();
+    let i = table.partition_point(|&o| o <= off).checked_sub(1)?;
+    Some((r.pcmap_base_va.wrapping_add((i as u64) * 4), table[i] == off))
 }
 
 /// Calls an arm64 function on a stack of the program's.
@@ -2118,16 +2111,6 @@ impl<'a> RecursiveLinker<'a> {
                 arm64_native_len = nlen;
 
                 let first_live_va = aot.first_guest_va.wrapping_add(slide as u64);
-                let pcmap: Vec<PcMapEntry> = aot
-                    .pc_offsets
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, off)| PcMapEntry {
-                        guest_va: first_live_va.wrapping_add((i as u64) * 4),
-                        native_off: off,
-                        _pad: 0,
-                    })
-                    .collect();
 
                 let at = base_ptr as u64;
                 let spread = |segment: &str, section: &str| {
@@ -2150,7 +2133,8 @@ impl<'a> RecursiveLinker<'a> {
                     va_end: (base_ptr as u64) + (span as u64),
                     native_text: nptr as usize,
                     native_len: nlen,
-                    pcmap,
+                    pcmap_base_va: first_live_va,
+                    pcmap: aot.pc_offsets,
                     got_slots: arm64_got_slots.clone(),
                 });
                 publish_fast_arm64_range(base_ptr as u64, (base_ptr as u64) + (span as u64), image_id);
@@ -2669,34 +2653,35 @@ fn run_arm64_guest_fn(image_id: usize, target_live_va: u64, sp: u64, args: &[u64
 
 fn call_arm64_in_image(ctx: &mut Arm64Context, image_id: usize, target_live_va: u64) -> Result<(), String> {
     if image_id == crate::arm64_jit::IMAGE {
-        let saved = (ctx.guest_base, ctx.native_text, ctx.pcmap_ptr, ctx.pcmap_len, ctx.got_ptr, ctx.x[30]);
+        let saved = (ctx.guest_base, ctx.native_text, ctx.pcmap_ptr, ctx.pcmap_len, ctx.pcmap_base_va, ctx.got_ptr, ctx.x[30]);
         let native = crate::arm64_jit::select(ctx, target_live_va).ok_or("no arm64 code there")?;
         ctx.tpidrro = obuntu_abi_darwin::gs_tls::ensure_darwin_gs_tls() as u64;
-        crate::arm64_nest::enter(ctx, saved.5, |ctx| invoke_arm64_trampoline(ctx, native as *const u8));
-        (ctx.guest_base, ctx.native_text, ctx.pcmap_ptr, ctx.pcmap_len, ctx.got_ptr, ctx.x[30]) = saved;
+        crate::arm64_nest::enter(ctx, saved.6, |ctx| invoke_arm64_trampoline(ctx, native as *const u8));
+        (ctx.guest_base, ctx.native_text, ctx.pcmap_ptr, ctx.pcmap_len, ctx.pcmap_base_va, ctx.got_ptr, ctx.x[30]) = saved;
         return Ok(());
     }
-    let (guest_base, native_text, pcmap_ptr, pcmap_len, entry_ptr) = {
+    let (guest_base, native_text, pcmap_ptr, pcmap_len, pcmap_base_va, entry_ptr) = {
         let reg = arm64_reg().lock().unwrap();
         let rt = reg.iter().find(|r| r.image_id == image_id).ok_or("ARM64 image not found")?;
-        let idx = pcmap_lookup(&rt.pcmap, target_live_va)
-            .ok_or_else(|| format!("ARM64 entry {target_live_va:#x} not found in image {image_id}"))?;
-        let off = rt.pcmap[idx].native_off as usize;
+        let off = pcmap_lookup(rt.pcmap_base_va, rt.pcmap.as_slice(), target_live_va)
+            .ok_or_else(|| format!("ARM64 entry {target_live_va:#x} not found in image {image_id}"))? as usize;
         (
             rt.guest_base,
             rt.native_text as u64,
             rt.pcmap.as_ptr() as u64,
             rt.pcmap.len() as u64,
+            rt.pcmap_base_va,
             (rt.native_text + off) as *const u8,
         )
     };
 
     // Save caller image state on host Rust stack so nested cross-image calls restore cleanly!
-    let saved = (ctx.guest_base, ctx.native_text, ctx.pcmap_ptr, ctx.pcmap_len, ctx.got_ptr, ctx.x[30]);
+    let saved = (ctx.guest_base, ctx.native_text, ctx.pcmap_ptr, ctx.pcmap_len, ctx.pcmap_base_va, ctx.got_ptr, ctx.x[30]);
     ctx.guest_base = guest_base;
     ctx.native_text = native_text;
     ctx.pcmap_ptr = pcmap_ptr;
     ctx.pcmap_len = pcmap_len;
+    ctx.pcmap_base_va = pcmap_base_va;
     ctx.got_ptr = image_id as u64; // identify active image_id in ctx.got_ptr
 
     // Where programs look for this thread's keys by themselves.
@@ -2708,8 +2693,9 @@ fn call_arm64_in_image(ctx: &mut Arm64Context, image_id: usize, target_live_va: 
     ctx.native_text = saved.1;
     ctx.pcmap_ptr = saved.2;
     ctx.pcmap_len = saved.3;
-    ctx.got_ptr = saved.4;
-    ctx.x[30] = saved.5;
+    ctx.pcmap_base_va = saved.4;
+    ctx.got_ptr = saved.5;
+    ctx.x[30] = saved.6;
     Ok(())
 }
 
@@ -2896,6 +2882,20 @@ fn invoke_host_c_from_arm64(c: &mut Arm64Context, fn_addr: usize, symbol: &str) 
             }
             return;
         }
+        "_exit" | "__exit" if std::env::var_os("OBUNTU_MAC_TRACE_EXIT").is_some() => {
+            eprintln!("[exit-trace] {symbol}(x0={:#x}) lr={}", c.x[0], describe_pc(c.x[30]));
+            let mut fp = c.x[29];
+            for d in 1..=16 {
+                if fp < 0x1000 || (fp & 7) != 0 { break; }
+                let (next, ret) = unsafe { (*(fp as *const u64), *((fp + 8) as *const u64)) };
+                if ret == 0 { break; }
+                eprintln!("[exit-trace]   #{d} {}", describe_pc(ret));
+                if next <= fp || next - fp > 8 * 1024 * 1024 { break; }
+                fp = next;
+            }
+            crate::arm64_bridge::call_function(c, fn_addr, symbol);
+            return;
+        }
         "_objc_msgSend" | "_objc_msgSendSuper" | "_objc_msgSendSuper2" => {
             let sel = c.x[1] as *const c_char;
             let to = match symbol {
@@ -2937,14 +2937,13 @@ extern "C" fn linker_arm64_ibr_dispatch(ctx: *mut Arm64Context, target_va: u64) 
     }
     let c = unsafe { &mut *ctx };
 
-    // Fast path: check active image's pcmap directly (no lock!)
+    // Fast path: check active image's zero-copy u32 offset table directly (no lock!)
     let len = c.pcmap_len as usize;
-    let ptr = c.pcmap_ptr as *const PcMapEntry;
+    let ptr = c.pcmap_ptr as *const u32;
     if !ptr.is_null() && len > 0 {
         let table = unsafe { std::slice::from_raw_parts(ptr, len) };
-        if let Some(idx) = pcmap_lookup(table, target_va) {
-            let off = table[idx].native_off as usize;
-            return unsafe { (c.native_text as *const u8).add(off) as *const c_void };
+        if let Some(off) = pcmap_lookup(c.pcmap_base_va, table, target_va) {
+            return unsafe { (c.native_text as *const u8).add(off as usize) as *const c_void };
         }
     }
 
