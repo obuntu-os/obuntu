@@ -144,12 +144,16 @@ class AnthropicComputerUse(PilotProvider):
         return msgs
 
     def build_request(self, session: Session, obs: Observation) -> tuple[dict[str, Any], dict[str, str]]:
+        msgs = self.build_messages(session, obs)
+        keep_k = jsonplan.history_k()
+        if keep_k is not None:
+            msgs = trim_tool_observations(msgs, keep_k)
         body: dict[str, Any] = {
             "model": self.model,
             "max_tokens": self.max_tokens,
             "system": SYSTEM_PROMPT,
             "tools": self.tools(),
-            "messages": self.build_messages(session, obs),
+            "messages": msgs,
             "output_config": {"effort": self.effort},
         }
         headers = {"x-api-key": self.key_lookup("anthropic"), "anthropic-version": "2023-06-01"}
@@ -548,9 +552,40 @@ class _StreamCLI:
             pass
 
 
-def _single(act: PilotAction, label: str) -> StepResult:
+def trim_tool_observations(messages: list[dict[str, Any]], keep_k: int) -> list[dict[str, Any]]:
+    """Keep images in only the last `keep_k` user observation turns; replace older tool_result images
+    with a short placeholder so the conversation stays API-valid while bounding prompt tokens."""
+    if keep_k <= 0 or len(messages) <= 1:
+        return messages
+    user_idxs = [i for i, m in enumerate(messages) if m.get("role") == "user"]
+    if len(user_idxs) <= keep_k:
+        return messages
+    drop_before = set(user_idxs[:-keep_k])
+    out: list[dict[str, Any]] = []
+    for i, m in enumerate(messages):
+        if i not in drop_before or not isinstance(m.get("content"), list):
+            out.append(m)
+            continue
+        new_blocks = []
+        for b in m["content"]:
+            if not isinstance(b, dict):
+                new_blocks.append(b)
+            elif b.get("type") == "image":
+                new_blocks.append({"type": "text", "text": "[earlier screenshot omitted]"})
+            elif b.get("type") == "tool_result" and isinstance(b.get("content"), list):
+                tc = [{"type": "text", "text": "[earlier screenshot omitted]"} if isinstance(x, dict) and x.get("type") == "image" else x
+                      for x in b["content"]]
+                new_blocks.append({**b, "content": tc})
+            else:
+                new_blocks.append(b)
+        out.append({**m, "content": new_blocks})
+    return out
+
+
+def _single(act: PilotAction, label: str, usage: dict[str, Any] | None = None) -> StepResult:
+    u = dict(usage) if isinstance(usage, dict) else {}
     if act.kind == "done":
-        return StepResult(actions=[], label=label, done=True, message=act.text or "Finished.")
+        return StepResult(actions=[], label=label, done=True, message=act.text or "Finished.", usage=u)
     if act.kind == "ask_user":
-        return StepResult(actions=[], label=label, question=act.text or "What should I do next?")
-    return StepResult(actions=[act], label=label)
+        return StepResult(actions=[], label=label, question=act.text or "What should I do next?", usage=u)
+    return StepResult(actions=[act], label=label, usage=u)

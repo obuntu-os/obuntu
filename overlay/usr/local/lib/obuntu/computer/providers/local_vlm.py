@@ -195,7 +195,11 @@ class LocalVisionPilot(PilotProvider):
             act = jsonplan.to_action(obj, obs, mode="pixels", tars_scale=0)
         else:
             act = jsonplan.to_action(obj, obs, mode="pixels")
-        return _single(act, f"{self.protocol}:{self.model}")
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        if not usage and ("prompt_eval_count" in data or "eval_count" in data):
+            usage = {"prompt_tokens": int(data.get("prompt_eval_count") or 0),
+                     "completion_tokens": int(data.get("eval_count") or 0)}
+        return _single(act, f"{self.protocol}:{self.model}", usage=usage)
 
     def _query_crop(self, url: str, crop_b64: str, instr: str) -> str:
         prompt = _ZOOM_PROMPT.format(instr=instr)
