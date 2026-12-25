@@ -96,12 +96,21 @@ pub fn parse_slices(data: &[u8]) -> Result<Vec<FatSlice>> {
 /// Select the best slice according to the requested architecture policy.
 pub fn select_slice(data: &[u8], pref: ArchPreference) -> Result<FatSlice> {
     let slices = parse_slices(data)?;
-    let find = |arch: Arch| slices.iter().copied().find(|s| s.arch == arch);
+    let find_x64 = || slices.iter().copied().find(|s| s.arch == Arch::X86_64);
+    // Prefer plain `arm64` over `arm64e` when a universal binary contains both,
+    // and select `arm64e` seamlessly when it is the only ARM64 slice (Apple system apps).
+    let find_arm64 = || {
+        slices
+            .iter()
+            .copied()
+            .find(|s| s.arch == Arch::Arm64 && (s.cpu_subtype & 0x00ff_ffff) != crate::parser::CPU_SUBTYPE_ARM64E)
+            .or_else(|| slices.iter().copied().find(|s| s.arch == Arch::Arm64))
+    };
     match pref {
-        ArchPreference::Auto => find(Arch::X86_64)
-            .or_else(|| find(Arch::Arm64))
+        ArchPreference::Auto => find_x64()
+            .or_else(find_arm64)
             .ok_or(MachoError::UnsupportedArch(0)),
-        ArchPreference::Arm64 => find(Arch::Arm64).ok_or(MachoError::UnsupportedArch(CPU_TYPE_ARM64)),
-        ArchPreference::X86_64 => find(Arch::X86_64).ok_or(MachoError::UnsupportedArch(CPU_TYPE_X86_64)),
+        ArchPreference::Arm64 => find_arm64().ok_or(MachoError::UnsupportedArch(CPU_TYPE_ARM64)),
+        ArchPreference::X86_64 => find_x64().ok_or(MachoError::UnsupportedArch(CPU_TYPE_X86_64)),
     }
 }

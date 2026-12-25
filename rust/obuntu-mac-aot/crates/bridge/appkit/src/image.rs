@@ -324,9 +324,9 @@ fn extract_data_bytes(data: *const c_void) -> Option<Vec<u8>> {
     Some(unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec())
 }
 
-fn encode_minimal_tiff(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
-    let w = width.clamp(1, 2048);
-    let h = height.clamp(1, 2048);
+pub(crate) fn encode_minimal_tiff(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    let w = width.clamp(1, 16384);
+    let h = height.clamp(1, 16384);
     let pixel_bytes = (w as usize) * (h as usize) * 4;
     let ifd_offset = 8u32;
     let num_entries = 10u16;
@@ -1237,26 +1237,195 @@ extern "C" fn bmp_get_pixel(
     }
 }
 
+extern "C" fn bmp_tiff_representation(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+    bmp_representation_using_type(obj, std::ptr::null(), 0, std::ptr::null())
+}
+
 extern "C" fn bmp_representation_using_type(
     obj: *mut c_void,
     _sel: *const c_char,
-    _storage_type: usize,
+    storage_type: usize,
     _properties: *const c_void,
 ) -> *mut c_void {
     let data = {
         let st = img_store().lock().unwrap();
         if let Some(r) = st.reps.get(&(obj as usize)) {
-            if !r.raw_bytes.is_empty() {
-                r.raw_bytes.clone()
-            } else {
-                encode_minimal_tiff(r.pixels_wide, r.pixels_high, &r.bitmap_rgba)
+            let (w, h, rgba) = (r.pixels_wide.max(1), r.pixels_high.max(1), &r.bitmap_rgba);
+            match storage_type {
+                // NSBitmapImageFileTypeTIFF = 0
+                0 => {
+                    if r.raw_bytes.starts_with(b"II\x2a\x00") || r.raw_bytes.starts_with(b"MM\x00\x2a") {
+                        r.raw_bytes.clone()
+                    } else {
+                        encode_minimal_tiff(w, h, rgba)
+                    }
+                }
+                // NSBitmapImageFileTypeBMP = 1
+                1 => {
+                    if r.raw_bytes.starts_with(b"BM") {
+                        r.raw_bytes.clone()
+                    } else {
+                        obuntu_bridge_cg::image_decode::encode("bmp", w, h, rgba, None)
+                            .unwrap_or_else(|| encode_minimal_tiff(w, h, rgba))
+                    }
+                }
+                // NSBitmapImageFileTypeGIF = 2
+                2 => {
+                    if r.raw_bytes.starts_with(b"GIF8") {
+                        r.raw_bytes.clone()
+                    } else {
+                        obuntu_bridge_cg::image_decode::encode_png(w, h, rgba)
+                    }
+                }
+                // NSBitmapImageFileTypeJPEG = 3, JPEG2000 = 5
+                3 | 5 => {
+                    if r.raw_bytes.starts_with(&[0xff, 0xd8]) {
+                        r.raw_bytes.clone()
+                    } else {
+                        obuntu_bridge_cg::image_decode::encode("jpeg", w, h, rgba, Some(0.92))
+                            .unwrap_or_else(|| obuntu_bridge_cg::image_decode::encode_png(w, h, rgba))
+                    }
+                }
+                // NSBitmapImageFileTypePNG = 4
+                4 => {
+                    if r.raw_bytes.starts_with(b"\x89PNG") {
+                        r.raw_bytes.clone()
+                    } else {
+                        obuntu_bridge_cg::image_decode::encode_png(w, h, rgba)
+                    }
+                }
+                _ => {
+                    if !r.raw_bytes.is_empty() {
+                        r.raw_bytes.clone()
+                    } else {
+                        obuntu_bridge_cg::image_decode::encode_png(w, h, rgba)
+                    }
+                }
             }
+        } else if storage_type == 4 {
+            obuntu_bridge_cg::image_decode::encode_png(16, 16, &vec![255u8; 16 * 16 * 4])
         } else {
             encode_minimal_tiff(16, 16, &vec![255u8; 16 * 16 * 4])
         }
     };
     init_foundation_classes();
     nsdata_from_bytes(&data)
+}
+
+const IMAGE_PASTEBOARD_UTIS: &[&str] = &[
+    "public.png",
+    "public.tiff",
+    "public.jpeg",
+    "com.compuserve.gif",
+    "com.microsoft.bmp",
+    "org.webmproject.webp",
+    "com.adobe.pdf",
+    "public.svg-image",
+];
+
+fn nsstring_array(items: &[&str]) -> *mut c_void {
+    init_foundation_classes();
+    let arr: Vec<*mut c_void> = items.iter().map(|s| nsstring_from_str(s)).collect();
+    nsarray_from_vec(arr)
+}
+
+extern "C" fn img_image_types(_cls: *mut c_void, _sel: *const c_char) -> *mut c_void {
+    nsstring_array(IMAGE_PASTEBOARD_UTIS)
+}
+
+extern "C" fn img_image_pasteboard_types(_cls: *mut c_void, _sel: *const c_char) -> *mut c_void {
+    nsstring_array(&[
+        "public.tiff",
+        "public.png",
+        "public.jpeg",
+        "NeXT TIFF v4.0 pasteboard type",
+        "Apple PDF pasteboard type",
+    ])
+}
+
+extern "C" fn img_readable_types_for_pb(
+    _cls: *mut c_void,
+    _sel: *const c_char,
+    _pb: *mut c_void,
+) -> *mut c_void {
+    nsstring_array(IMAGE_PASTEBOARD_UTIS)
+}
+
+extern "C" fn img_reading_options_for_type(
+    _cls: *mut c_void,
+    _sel: *const c_char,
+    _ty: *mut c_void,
+    _pb: *mut c_void,
+) -> usize {
+    0 // NSPasteboardReadingAsData
+}
+
+extern "C" fn img_writable_types_for_pb(
+    _obj: *mut c_void,
+    _sel: *const c_char,
+    _pb: *mut c_void,
+) -> *mut c_void {
+    nsstring_array(&["public.tiff", "public.png"])
+}
+
+extern "C" fn img_pasteboard_plist_for_type(
+    obj: *mut c_void,
+    _sel: *const c_char,
+    ty: *mut c_void,
+) -> *mut c_void {
+    let kind = extract_string(ty);
+    if kind == "public.png" || kind == "NSPasteboardTypePNG" {
+        let (_, cg, sz) = ensure_image_rep_and_cg(obj as usize);
+        let (w, h, rgba) = if !cg.is_null() {
+            let c = unsafe { &*(cg as *const CGImage) };
+            (c.width, c.height, c.rgba.clone())
+        } else {
+            let pw = (sz.width.round() as u32).clamp(1, 16384);
+            let ph = (sz.height.round() as u32).clamp(1, 16384);
+            (pw, ph, vec![255u8; (pw as usize) * (ph as usize) * 4])
+        };
+        let png = obuntu_bridge_cg::image_decode::encode_png(w, h, &rgba);
+        init_foundation_classes();
+        return nsdata_from_bytes(&png);
+    }
+    img_tiff_representation(obj, std::ptr::null())
+}
+
+extern "C" fn img_can_init_with_pasteboard(
+    _cls: *mut c_void,
+    _sel: *const c_char,
+    pb: *mut c_void,
+) -> usize {
+    if pb.is_null() {
+        return 0;
+    }
+    usize::from(crate::pasteboard::pasteboard_has_image(pb))
+}
+
+extern "C" fn img_init_with_pasteboard(
+    obj: *mut c_void,
+    _sel: *const c_char,
+    pb: *mut c_void,
+) -> *mut c_void {
+    if pb.is_null() {
+        return std::ptr::null_mut();
+    }
+    let Some(bytes) = crate::pasteboard::pasteboard_image_bytes(pb) else {
+        return std::ptr::null_mut();
+    };
+    if bytes.is_empty() {
+        return std::ptr::null_mut();
+    }
+    init_image_from_bytes(obj, bytes)
+}
+
+extern "C" fn img_init_with_pb_plist(
+    obj: *mut c_void,
+    _sel: *const c_char,
+    plist: *const c_void,
+    _ty: *const c_void,
+) -> *mut c_void {
+    img_init_with_data(obj, std::ptr::null(), plist)
 }
 
 extern "C" fn rep_copy_with_zone(obj: *mut c_void, _sel: *const c_char, _zone: *mut c_void) -> *mut c_void {
@@ -1310,15 +1479,27 @@ pub fn register_image_classes(ns_obj: *const ObjcClass) -> *const ObjcClass {
     add_method(bitmap_rep, "bitsPerPixel", bmp_bits_per_pixel as *const c_void);
     add_method(bitmap_rep, "colorSpace", bmp_color_space as *const c_void);
     add_method(bitmap_rep, "getPixel:atX:y:", bmp_get_pixel as *const c_void);
+    add_method(bitmap_rep, "TIFFRepresentation", bmp_tiff_representation as *const c_void);
     add_method(bitmap_rep, "representationUsingType:properties:", bmp_representation_using_type as *const c_void);
 
     let image = reg_class("NSImage", ns_obj);
     add_class_method(image, "imageNamed:", img_image_named as *const c_void);
     add_class_method(image, "imageWithSize:flipped:drawingHandler:", img_with_size_handler as *const c_void);
+    add_class_method(image, "canInitWithPasteboard:", img_can_init_with_pasteboard as *const c_void);
+    add_class_method(image, "imageTypes", img_image_types as *const c_void);
+    add_class_method(image, "imageUnfilteredTypes", img_image_types as *const c_void);
+    add_class_method(image, "imagePasteboardTypes", img_image_pasteboard_types as *const c_void);
+    add_class_method(image, "imageUnfilteredPasteboardTypes", img_image_pasteboard_types as *const c_void);
+    add_class_method(image, "readableTypesForPasteboard:", img_readable_types_for_pb as *const c_void);
+    add_class_method(image, "readingOptionsForType:pasteboard:", img_reading_options_for_type as *const c_void);
     add_method(image, "init", img_init as *const c_void);
     add_method(image, "initWithSize:", img_init_with_size as *const c_void);
     add_method(image, "initWithData:", img_init_with_data as *const c_void);
     add_method(image, "initWithDataIgnoringOrientation:", img_init_with_data as *const c_void);
+    add_method(image, "initWithPasteboard:", img_init_with_pasteboard as *const c_void);
+    add_method(image, "initWithPasteboardPropertyList:ofType:", img_init_with_pb_plist as *const c_void);
+    add_method(image, "writableTypesForPasteboard:", img_writable_types_for_pb as *const c_void);
+    add_method(image, "pasteboardPropertyListForType:", img_pasteboard_plist_for_type as *const c_void);
     add_method(image, "initWithContentsOfFile:", img_init_with_file as *const c_void);
     add_method(image, "initWithContentsOfURL:", img_init_with_url as *const c_void);
     add_method(image, "initByReferencingFile:", img_init_with_file as *const c_void);

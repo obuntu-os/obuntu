@@ -12,6 +12,49 @@ const TEXT: &str = "public.utf8-plain-text";
 const FILE: &str = "public.file-url";
 const LINK: &str = "public.url";
 const FILES: &str = "NSFilenamesPboardType";
+const PNG: &str = "public.png";
+const TIFF: &str = "public.tiff";
+
+const RASTER_IMAGE_TYPES: &[&str] = &[
+    PNG,
+    TIFF,
+    "public.jpeg",
+    "org.webmproject.webp",
+    "com.microsoft.bmp",
+    "com.compuserve.gif",
+    "public.svg-image",
+];
+
+fn is_raster_image(kind: &str) -> bool {
+    RASTER_IMAGE_TYPES.contains(&kind)
+}
+
+fn is_image_file_ext(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".svg"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+fn transcode_image(src: &[u8], target_kind: &str) -> Option<Vec<u8>> {
+    if src.is_empty() {
+        return None;
+    }
+    if target_kind == PNG && src.starts_with(b"\x89PNG") {
+        return Some(src.to_vec());
+    }
+    if target_kind == TIFF && (src.starts_with(b"II\x2a\x00") || src.starts_with(b"MM\x00\x2a")) {
+        return Some(src.to_vec());
+    }
+    let decoded = obuntu_bridge_cg::image_decode::decode_image(src)?;
+    match target_kind {
+        PNG => Some(obuntu_bridge_cg::image_decode::encode_png(decoded.width, decoded.height, &decoded.rgba)),
+        TIFF => Some(crate::image::encode_minimal_tiff(decoded.width, decoded.height, &decoded.rgba)),
+        "public.jpeg" => obuntu_bridge_cg::image_decode::encode("jpeg", decoded.width, decoded.height, &decoded.rgba, Some(0.92)),
+        "com.microsoft.bmp" => obuntu_bridge_cg::image_decode::encode("bmp", decoded.width, decoded.height, &decoded.rgba, None),
+        _ => None,
+    }
+}
 
 /// Names that mean the same, by the one used now.
 pub(crate) fn modern(kind: &str) -> &str {
@@ -19,8 +62,10 @@ pub(crate) fn modern(kind: &str) -> &str {
         "NSStringPboardType" | "public.text" | "public.plain-text" | "NSPasteboardTypeString" => TEXT,
         "NSPasteboardTypeHTML" | "NSHTMLPboardType" | "Apple HTML pasteboard type" => "public.html",
         "NSRTFPboardType" | "NeXT Rich Text Format v1.0 pasteboard type" => "public.rtf",
-        "NSTIFFPboardType" | "NeXT TIFF v4.0 pasteboard type" => "public.tiff",
+        "NSPasteboardTypePNG" | "Apple PNG pasteboard type" => PNG,
+        "NSPasteboardTypeTIFF" | "NSTIFFPboardType" | "NeXT TIFF v4.0 pasteboard type" => TIFF,
         "NSPDFPboardType" | "Apple PDF pasteboard type" => "com.adobe.pdf",
+        "NSPasteboardTypeFileURL" | "NSFileURLPboardType" => FILE,
         "NSURLPboardType" | "Apple URL pasteboard type" => LINK,
         k => k,
     }
@@ -31,9 +76,11 @@ fn mimes(kind: &str) -> Vec<String> {
         TEXT => &["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"],
         "public.html" => &["text/html"],
         "public.rtf" => &["text/rtf", "application/rtf"],
-        "public.png" => &["image/png"],
-        "public.tiff" => &["image/tiff"],
+        PNG => &["image/png"],
+        TIFF => &["image/tiff"],
         "public.jpeg" => &["image/jpeg"],
+        "org.webmproject.webp" => &["image/webp"],
+        "com.microsoft.bmp" => &["image/bmp", "image/x-bmp", "image/x-ms-bmp"],
         "com.compuserve.gif" => &["image/gif"],
         "com.adobe.pdf" => &["application/pdf"],
         "public.svg-image" => &["image/svg+xml"],
@@ -48,11 +95,14 @@ fn kind_of(mime: &str) -> Option<String> {
         "text/plain;charset=utf-8" | "text/plain" | "UTF8_STRING" | "STRING" | "TEXT" => TEXT,
         "text/html" => "public.html",
         "text/rtf" | "application/rtf" => "public.rtf",
-        "image/png" => "public.png",
-        "image/tiff" => "public.tiff",
-        "image/jpeg" => "public.jpeg",
+        "image/png" => PNG,
+        "image/tiff" => TIFF,
+        "image/jpeg" | "image/jpg" => "public.jpeg",
+        "image/webp" => "org.webmproject.webp",
+        "image/bmp" | "image/x-bmp" | "image/x-ms-bmp" => "com.microsoft.bmp",
         "image/gif" => "com.compuserve.gif",
         "image/svg+xml" => "public.svg-image",
+        "image/x-icon" | "image/vnd.microsoft.icon" => "com.microsoft.ico",
         "application/pdf" => "com.adobe.pdf",
         // Only what is declared: the desktop offers names that are no types, too.
         _ => return uttypes::for_mime(mime).filter(|t| !t.starts_with("dyn.")),
@@ -71,6 +121,8 @@ enum Value {
     Dragged(usize, String),
     /// An object that gives it when it is wanted, and whether it belongs to the board.
     Promised(Held, bool),
+    /// Synthesized on demand from another image type on the same item (e.g. PNG <-> TIFF).
+    Converted(String),
 }
 #[derive(Default)]
 struct Item {
@@ -115,6 +167,30 @@ fn bytes(i: Id, kind: &str) -> Option<Vec<u8>> {
                 _ => None,
             }
         }
+        Value::Converted(source_kind) => {
+            if source_kind == kind {
+                return None;
+            }
+            let src = bytes(i, &source_kind)?;
+            let out = transcode_image(&src, kind)?;
+            put(i, kind, Value::Data(out.clone()));
+            Some(out)
+        }
+    }
+}
+
+/// Ensures an item with any raster image also exposes `public.png` and `public.tiff` lazily,
+/// matching macOS pasteboard format synthesis (e.g. Chromium / Teams `ClipboardMac::ReadPng`).
+fn synthesize_image_pair(values: &mut Vec<(String, Value)>) {
+    let primary = [PNG, TIFF, "public.jpeg", "org.webmproject.webp", "com.microsoft.bmp", "com.compuserve.gif"]
+        .into_iter()
+        .find(|k| values.iter().any(|v| v.0 == *k && !matches!(v.1, Value::Converted(_))));
+    let Some(src) = primary else { return };
+    if !values.iter().any(|v| v.0 == PNG) {
+        values.push((PNG.to_owned(), Value::Converted(src.to_owned())));
+    }
+    if !values.iter().any(|v| v.0 == TIFF) {
+        values.push((TIFF.to_owned(), Value::Converted(src.to_owned())));
     }
 }
 fn data(o: Id) -> Vec<u8> {
@@ -163,7 +239,11 @@ extern "C" fn it_available(this: Id, _: Sel, wanted: Id) -> Id {
     list(wanted).into_iter().find(|w| have.contains(&named(*w))).unwrap_or(NIL)
 }
 extern "C-unwind" fn it_set_data(this: Id, _: Sel, d: Id, kind: Id) -> bool {
-    put(this, &named(kind), Value::Data(data(d)));
+    let k = named(kind);
+    put(this, &k, Value::Data(data(d)));
+    if is_raster_image(&k) {
+        item(this, |x| synthesize_image_pair(&mut x.values));
+    }
     changed(this);
     true
 }
@@ -196,13 +276,24 @@ extern "C-unwind" fn it_list(this: Id, _: Sel, kind: Id) -> Id {
 
 // ---------------------------------------------------------------- The desktop's clipboard
 
-fn windows<R>(f: impl FnMut(&mut NativeWaylandWindow) -> Option<R>) -> Option<R> {
-    crate::window::windows().lock().unwrap().values_mut().filter_map(|w| w.wayland.as_mut()).find_map(f)
-}
 fn read_desktop(mime: &str) -> Option<Vec<u8>> {
-    // The window that was told last knows best.
-    let newest = crate::window::windows().lock().unwrap().values().filter_map(|w| w.wayland.as_ref()).map(|w| w.clipboard_change()).max()?;
-    windows(|w| (w.clipboard_change() == newest).then(|| w.read_clipboard(mime)).flatten())
+    // Prefer the window with the most recent clipboard update that actually holds an active offer.
+    let mut map = crate::window::windows().lock().unwrap();
+    let mut candidates: Vec<(u64, bool, usize)> = map
+        .iter()
+        .filter_map(|(&k, w)| {
+            let wl = w.wayland.as_ref()?;
+            let has_mime = wl.clipboard_types().iter().any(|t| t == mime);
+            Some((wl.clipboard_change(), has_mime, k))
+        })
+        .collect();
+    candidates.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+    for (_, _, k) in candidates {
+        if let Some(d) = map.get_mut(&k).and_then(|w| w.wayland.as_mut()).and_then(|w| w.read_clipboard(mime)) {
+            return Some(d);
+        }
+    }
+    None
 }
 fn read_dragged(host: usize, mime: &str) -> Option<Vec<u8>> {
     crate::window::windows().lock().unwrap().get_mut(&host)?.wayland.as_mut()?.read_drag(mime)
@@ -212,18 +303,26 @@ fn read_dragged(host: usize, mime: &str) -> Option<Vec<u8>> {
 fn offered(types: &[String], later: impl Fn(String) -> Value, links: impl FnOnce() -> Option<Vec<u8>>) -> Vec<Id> {
     let mut values: Vec<(String, Value)> = Vec::new();
     for mime in types {
+        if mime == "text/uri-list" || mime == "x-special/gnome-copied-files" {
+            continue;
+        }
         // One program offers the same text under several names.
         let kind = kind_of(mime).unwrap_or_else(|| mime.clone());
-        if mime != "text/uri-list" && !values.iter().any(|v| v.0 == kind) {
+        if !values.iter().any(|v| v.0 == kind) {
             let best = mimes(&kind).into_iter().find(|m| types.contains(m)).unwrap_or_else(|| mime.clone());
             values.push((kind, later(best)));
         }
     }
+    synthesize_image_pair(&mut values);
     let mut items = Vec::new();
-    if types.iter().any(|t| t == "text/uri-list") {
+    if types.iter().any(|t| t == "text/uri-list" || t == "x-special/gnome-copied-files") {
         // Each file or link is an item of its own.
         let links = links().map(|d| String::from_utf8_lossy(&d).into_owned()).unwrap_or_default();
-        for l in links.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        for l in links
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#') && *l != "copy" && *l != "cut")
+        {
             let kind = if l.starts_with("file:") { FILE } else { LINK };
             items.push(new_item(vec![(kind.to_owned(), Value::Data(l.as_bytes().to_vec()))]));
         }
@@ -238,7 +337,9 @@ fn offered(types: &[String], later: impl Fn(String) -> Value, links: impl FnOnce
 /// Puts what is dragged over a window on a board.
 pub(crate) fn load_drag(board: Id, host: usize) {
     let types = crate::window::windows().lock().unwrap().get(&host).and_then(|w| w.wayland.as_ref()).map(|w| w.drag_types()).unwrap_or_default();
-    let items = offered(&types, |m| Value::Dragged(host, m), || read_dragged(host, "text/uri-list"));
+    let items = offered(&types, |m| Value::Dragged(host, m), || {
+        read_dragged(host, "text/uri-list").or_else(|| read_dragged(host, "x-special/gnome-copied-files"))
+    });
     state(board, |b| {
         b.items = items.into_iter().map(Held::new).collect();
         b.count += 1;
@@ -251,6 +352,50 @@ pub(crate) fn named_board(name: &str) -> Id {
 pub(crate) fn kinds_on(board: Id) -> Vec<String> {
     items(board).into_iter().flat_map(kinds).collect()
 }
+/// Whether `board` contains any raster image (or image file URL) that `NSImage` can read.
+pub(crate) fn pasteboard_has_image(board: Id) -> bool {
+    let all = items(board);
+    for &i in &all {
+        if kinds(i).iter().any(|k| is_raster_image(k) || k == "com.adobe.pdf") {
+            return true;
+        }
+        if let Some(u) = bytes(i, FILE) {
+            let url = send(class("NSURL"), "URLWithString:", &[text(String::from_utf8_lossy(&u).trim()) as usize]);
+            if let Some(p) = string(send(url, "path", &[])) {
+                if is_image_file_ext(&p) && std::path::Path::new(&p).is_file() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+/// Reads the best image bytes from `board` for `-[NSImage initWithPasteboard:]`.
+pub(crate) fn pasteboard_image_bytes(board: Id) -> Option<Vec<u8>> {
+    let all = items(board);
+    for k in [PNG, TIFF, "public.jpeg", "org.webmproject.webp", "com.microsoft.bmp", "com.compuserve.gif", "public.svg-image"] {
+        if let Some(d) = all.iter().find_map(|&i| bytes(i, k)) {
+            if !d.is_empty() {
+                return Some(d);
+            }
+        }
+    }
+    for &i in &all {
+        if let Some(u) = bytes(i, FILE) {
+            let url = send(class("NSURL"), "URLWithString:", &[text(String::from_utf8_lossy(&u).trim()) as usize]);
+            if let Some(p) = string(send(url, "path", &[])) {
+                if is_image_file_ext(&p) {
+                    if let Ok(d) = std::fs::read(&p) {
+                        if !d.is_empty() {
+                            return Some(d);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
 /// Takes note of what other programs copied since.
 fn look(board: Id) {
     if !is_general(board) {
@@ -258,9 +403,17 @@ fn look(board: Id) {
     }
     static SEEN: Mutex<u64> = Mutex::new(0);
     let (newest, owned, types) = {
-        let all = crate::window::windows().lock().unwrap();
-        let all: Vec<&NativeWaylandWindow> = all.values().filter_map(|w| w.wayland.as_ref()).collect();
-        let Some(w) = all.iter().max_by_key(|w| w.clipboard_change()) else { return };
+        let mut map = crate::window::windows().lock().unwrap();
+        for w in map.values_mut().filter_map(|w| w.wayland.as_mut()) {
+            w.refresh_clipboard();
+        }
+        let all: Vec<&NativeWaylandWindow> = map.values().filter_map(|w| w.wayland.as_ref()).collect();
+        let Some(w) = all
+            .iter()
+            .max_by_key(|w| (w.clipboard_change(), !w.clipboard_types().is_empty()))
+        else {
+            return;
+        };
         (w.clipboard_change(), all.iter().any(|w| w.owns_clipboard()), w.clipboard_types())
     };
     {
@@ -270,7 +423,9 @@ fn look(board: Id) {
         }
         *seen = newest;
     }
-    let items = offered(&types, Value::Desktop, || read_desktop("text/uri-list"));
+    let items = offered(&types, Value::Desktop, || {
+        read_desktop("text/uri-list").or_else(|| read_desktop("x-special/gnome-copied-files"))
+    });
     state(board, |b| {
         b.items = items.into_iter().map(Held::new).collect();
         b.count += 1;
@@ -323,6 +478,18 @@ pub(crate) fn contents(board: Id) -> Vec<(String, Vec<u8>)> {
     }
     if !links.is_empty() {
         all.push(("text/uri-list".into(), links.into_bytes()));
+    }
+    // Linux apps almost universally expect `image/png` when pasting images.
+    if !all.iter().any(|(m, _)| m == "image/png") {
+        let src_img = all
+            .iter()
+            .find(|(m, d)| !d.is_empty() && matches!(m.as_str(), "image/tiff" | "image/jpeg" | "image/bmp" | "image/webp" | "image/gif"))
+            .map(|(_, d)| d.clone());
+        if let Some(src) = src_img {
+            if let Some(png) = transcode_image(&src, PNG) {
+                all.insert(0, ("image/png".into(), png));
+            }
+        }
     }
     all
 }
@@ -451,10 +618,17 @@ extern "C-unwind" fn pb_items(this: Id, _: Sel) -> Id {
 }
 extern "C-unwind" fn pb_types(this: Id, _: Sel) -> Id {
     let mut all: Vec<String> = Vec::new();
+    let mut has_file = false;
     for k in items(this).into_iter().flat_map(kinds) {
+        if k == FILE {
+            has_file = true;
+        }
         if !all.contains(&k) {
             all.push(k);
         }
+    }
+    if has_file && !all.iter().any(|k| k == FILES) {
+        all.push(FILES.to_owned());
     }
     array(all.iter().map(|k| text(k)).collect())
 }
@@ -578,7 +752,9 @@ fn read(this: Id, i: Id, c: Id, options: Id) -> Id {
         return bytes(i, TEXT).map_or(NIL, |d| objc_autorelease(send(send(c, "alloc", &[]), "initWithString:", &[text(&String::from_utf8_lossy(&d)) as usize])));
     }
     if is_kind(c, "NSImage") {
-        let k = ["public.png", "public.tiff", "public.jpeg", "com.compuserve.gif", "com.adobe.pdf"].into_iter().find(|k| have.iter().any(|h| h == k));
+        let k = [PNG, TIFF, "public.jpeg", "org.webmproject.webp", "com.microsoft.bmp", "com.compuserve.gif", "com.adobe.pdf", "public.svg-image"]
+            .into_iter()
+            .find(|k| have.iter().any(|h| h == k));
         return k.and_then(|k| bytes(i, k)).map_or(NIL, |d| objc_autorelease(send(send(c, "alloc", &[]), "initWithData:", &[to_data(&d) as usize])));
     }
     if responds(c, "readableTypesForPasteboard:") {
@@ -611,7 +787,7 @@ extern "C-unwind" fn pb_can_read(this: Id, _: Sel, classes: Id, options: Id) -> 
         } else if is_kind(c, "NSString") || is_kind(c, "NSAttributedString") {
             has(&[TEXT, LINK])
         } else if is_kind(c, "NSImage") {
-            has(&["public.png", "public.tiff", "public.jpeg", "com.compuserve.gif", "com.adobe.pdf"])
+            has(&[PNG, TIFF, "public.jpeg", "org.webmproject.webp", "com.microsoft.bmp", "com.compuserve.gif", "com.adobe.pdf", "public.svg-image"])
         } else if c == class("NSPasteboardItem") {
             !have.is_empty()
         } else {
@@ -713,5 +889,65 @@ mod tests {
         assert_eq!(data(send(b, "dataForType:", &[text("com.example.raw") as usize])), raw);
         assert_eq!(list(send(b, "propertyListForType:", &[text("com.example.list") as usize])).len(), 2);
         assert_eq!(string(send(b, "availableTypeFromArray:", &[array(vec![text("nope"), text("com.example.list")]) as usize])).as_deref(), Some("com.example.list"));
+    }
+
+    #[test]
+    fn image_pasteboard_supports_png_tiff_transcode_and_chromium_read_flow() {
+        let b = unique();
+        let png = obuntu_bridge_cg::image_decode::encode_png(
+            3,
+            2,
+            &[
+                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255,
+                255, 255, 0, 255, 0, 255, 255, 255, 255, 0, 255, 255,
+            ],
+        );
+        assert!(png.starts_with(b"\x89PNG"));
+
+        // 1. Desktop puts PNG on pasteboard -> both public.png and synthesized public.tiff exist.
+        assert!(asks(b, "setData:forType:", &[to_data(&png) as usize, text("public.png") as usize]));
+        assert!(asks(class("NSImage"), "canInitWithPasteboard:", &[b as usize]));
+        assert_eq!(
+            string(send(b, "availableTypeFromArray:", &[array(vec![text("public.tiff")]) as usize])).as_deref(),
+            Some("public.tiff")
+        );
+        let tiff_bytes = data(send(b, "dataForType:", &[text("public.tiff") as usize]));
+        assert!(tiff_bytes.starts_with(b"II\x2a\x00"), "PNG transparently synthesizes TIFF");
+
+        // 2. Exact Chromium/Edge/Teams ClipboardMac::ReadPng flow:
+        //    [[NSImage alloc] initWithPasteboard:pb] -> TIFFRepresentation -> NSBitmapImageRep -> representationUsingType:PNG
+        let img = send(send(class("NSImage"), "alloc", &[]), "initWithPasteboard:", &[b as usize]);
+        assert!(!img.is_null(), "NSImage initWithPasteboard: must succeed");
+        let rep_tiff = send(img, "TIFFRepresentation", &[]);
+        assert!(!rep_tiff.is_null());
+        let bmp = send(class("NSBitmapImageRep"), "imageRepWithData:", &[rep_tiff as usize]);
+        assert!(!bmp.is_null());
+        let out_png = data(send(
+            bmp,
+            "representationUsingType:properties:",
+            &[4, send(class("NSDictionary"), "dictionary", &[]) as usize],
+        ));
+        assert!(out_png.starts_with(b"\x89PNG"), "representationUsingType:4 must encode real PNG");
+        let dec = obuntu_bridge_cg::image_decode::decode_image(&out_png).expect("round-trip PNG decodes");
+        assert_eq!((dec.width, dec.height), (3, 2));
+
+        // 3. Mac app puts ONLY public.tiff on pasteboard -> public.png is synthesized AND
+        //    Wayland contents() offers image/png!
+        let b2 = unique();
+        assert!(asks(b2, "setData:forType:", &[to_data(&tiff_bytes) as usize, text("public.tiff") as usize]));
+        let syn_png = data(send(b2, "dataForType:", &[text("public.png") as usize]));
+        assert!(syn_png.starts_with(b"\x89PNG"), "TIFF transparently synthesizes PNG");
+        let wl = contents(b2);
+        let wl_png = wl.iter().find(|(m, _)| m == "image/png").map(|(_, d)| d.as_slice());
+        assert!(wl_png.is_some_and(|d| d.starts_with(b"\x89PNG")), "Wayland export includes image/png");
+
+        // 4. NSFilenamesPboardType is advertised when public.file-url is present.
+        let b3 = unique();
+        let file = send(class("NSURL"), "fileURLWithPath:", &[text("/tmp/clip.png") as usize]);
+        assert!(asks(b3, "writeObjects:", &[array(vec![file]) as usize]));
+        assert_eq!(
+            string(send(b3, "availableTypeFromArray:", &[array(vec![text(FILES)]) as usize])).as_deref(),
+            Some(FILES)
+        );
     }
 }

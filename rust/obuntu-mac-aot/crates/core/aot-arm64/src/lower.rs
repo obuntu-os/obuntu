@@ -302,6 +302,14 @@ fn lower_insn(
 ) {
     match insn {
         A64Insn::Nop | A64Insn::PacStrip => {}
+        A64Insn::PacGa { rd, rn, rm } => {
+            // Deterministic 32-bit authentication code in upper half of Xd (`(Xn ^ Xm_or_SP) << 32`).
+            load_xr(asm, Reg::Rax, rn, true);
+            load_xs(asm, Reg::Rcx, rm, true);
+            asm.xor_rr(Reg::Rax, Reg::Rcx, true);
+            asm.shift_imm(4, Reg::Rax, 32, true);
+            store_xr(asm, rd, Reg::Rax, true);
+        }
         A64Insn::Barrier => asm.mfence(),
         A64Insn::Clrex => {
             asm.mov_ri64(Reg::R9, NO_ADDRESS);

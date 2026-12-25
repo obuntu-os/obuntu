@@ -69,6 +69,7 @@ pub mod url_date;
 pub mod url_session;
 pub mod user_activity;
 mod xpc_connection;
+mod apple_store_frameworks;
 pub mod uttypes;
 mod boxed;
 pub mod values;
@@ -143,6 +144,7 @@ pub fn init_foundation_classes() {
         uttypes::register();
         notifications::register();
         item_provider::register();
+        apple_store_frameworks::register();
     });
 }
 
@@ -475,6 +477,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     uttypes::register_symbols(syms);
     notifications::register_symbols(syms);
     item_provider::register_symbols(syms);
+    apple_store_frameworks::register_symbols(syms);
 }
 
 #[cfg(test)]

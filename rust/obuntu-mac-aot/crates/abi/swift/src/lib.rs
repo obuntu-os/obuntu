@@ -57,6 +57,7 @@ pub mod stdlib_collections;
 pub mod string_overlay;
 pub mod swiftcc;
 pub mod swiftdata;
+pub mod storekit;
 pub mod tipkit;
 pub mod tuple_meta;
 pub mod type_names;
@@ -333,6 +334,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     sets_overlay::register_algebra(syms);
     observation::register_symbols(syms);
     swiftdata::register_symbols(syms);
+    storekit::register_symbols(syms);
 }
 
 #[cfg(test)]

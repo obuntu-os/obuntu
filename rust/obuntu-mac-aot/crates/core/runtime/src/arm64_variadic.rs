@@ -98,6 +98,7 @@ const VA_LIST_FUNCTIONS: &[(&str, usize)] = &[
 const SCALAR_VARIADICS: &[(&str, usize, usize)] = &[
     ("_open", 2, 1),
     ("_openat", 3, 1),
+    ("_open_dprotected_np", 4, 1),
     ("_fcntl", 2, 1),
     ("_ioctl", 2, 1),
     ("_sem_open", 2, 2),
@@ -125,8 +126,9 @@ fn named_args(c: &Arm64Context, n: usize) -> [u64; 6] {
 
 /// Handles `symbol` if it is a variadic or `va_list` function; returns `false` otherwise.
 pub fn bridge(c: &mut Arm64Context, fn_addr: usize, symbol: &str) -> bool {
+    let base_sym = symbol.split('$').next().unwrap_or(symbol);
     let sp = c.x[31];
-    if let Some(&(_, named, v_name)) = FORMAT_VARIADICS.iter().find(|(n, _, _)| *n == symbol) {
+    if let Some(&(_, named, v_name)) = FORMAT_VARIADICS.iter().find(|(n, _, _)| *n == base_sym) {
         let Some(v_fn) = crate::abi_host::resolve_symbol(v_name) else { return false };
         let mut va = X64VaList::over(sp);
         let mut a = named_args(c, named);
@@ -134,14 +136,14 @@ pub fn bridge(c: &mut Arm64Context, fn_addr: usize, symbol: &str) -> bool {
         c.x[0] = call6(v_fn, a);
         return true;
     }
-    if let Some(&(_, idx)) = VA_LIST_FUNCTIONS.iter().find(|(n, _)| *n == symbol) {
+    if let Some(&(_, idx)) = VA_LIST_FUNCTIONS.iter().find(|(n, _)| *n == base_sym) {
         let mut va = X64VaList::over(c.x[idx]);
         let mut a = named_args(c, idx);
         a[idx] = &mut va as *mut X64VaList as u64;
         c.x[0] = call6(fn_addr, a);
         return true;
     }
-    if let Some(&(_, named, extra)) = SCALAR_VARIADICS.iter().find(|(n, _, _)| *n == symbol) {
+    if let Some(&(_, named, extra)) = SCALAR_VARIADICS.iter().find(|(n, _, _)| *n == base_sym) {
         let mut a = named_args(c, named);
         let slots = sp as *const u64;
         for i in 0..extra.min(6 - named) {
@@ -151,7 +153,7 @@ pub fn bridge(c: &mut Arm64Context, fn_addr: usize, symbol: &str) -> bool {
         return true;
     }
     // A list of texts that ends with none.
-    if let Some(list) = match symbol {
+    if let Some(list) = match base_sym {
         "_execl" => Some("_execv"),
         "_execlp" => Some("_execvp"),
         _ => None,
@@ -230,6 +232,12 @@ mod tests {
         c.x[31] = stack.as_ptr() as u64;
         assert!(bridge(&mut c, probe as *const () as usize, "_ioctl"));
         assert_eq!(c.x[0], 127);
+        // Darwin versioned suffixes ($NOCANCEL, $UNIX2003, etc.) must match the base variadic!
+        c.x[0] = 3;
+        c.x[1] = 4;
+        c.x[2] = 0;
+        assert!(bridge(&mut c, probe as *const () as usize, "_open$NOCANCEL"));
+        assert_eq!(c.x[0], 347);
         assert!(!bridge(&mut c, probe as *const () as usize, "_write"));
     }
 }

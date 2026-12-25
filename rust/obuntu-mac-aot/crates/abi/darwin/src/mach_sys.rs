@@ -531,6 +531,28 @@ pub extern "C" fn darwin_thread_info(thread: u32, flavor: c_int, out: *mut u32, 
     }
 }
 
+thread_local! {
+    static GUEST_STACK_BOUNDS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// RAII scope that records the active emulated guest stack `(top, size)` for the current thread
+/// so `pthread_get_stackaddr_np` and `pthread_get_stacksize_np` report the guest stack (required
+/// by V8, JavaScriptCore, Swift Concurrency, Go, and any runtime checking SP against stack bounds).
+pub struct GuestStackScope {
+    prev: (usize, usize),
+}
+
+impl Drop for GuestStackScope {
+    fn drop(&mut self) {
+        GUEST_STACK_BOUNDS.with(|c| c.set(self.prev));
+    }
+}
+
+pub fn enter_guest_stack(top: usize, size: usize) -> GuestStackScope {
+    let prev = GUEST_STACK_BOUNDS.with(|c| c.replace((top, size)));
+    GuestStackScope { prev }
+}
+
 fn linux_thread_stack(thread: usize) -> (*mut c_void, usize) {
     unsafe extern "C" {
         fn pthread_self() -> usize;
@@ -538,7 +560,14 @@ fn linux_thread_stack(thread: usize) -> (*mut c_void, usize) {
         fn pthread_attr_getstack(attr: *const u8, stackaddr: *mut *mut c_void, stacksize: *mut usize) -> c_int;
         fn pthread_attr_destroy(attr: *mut u8) -> c_int;
     }
-    let tid = if thread == 0 { unsafe { pthread_self() } } else { crate::threads::host_of(thread) };
+    let self_tid = unsafe { pthread_self() };
+    let tid = if thread == 0 { self_tid } else { crate::threads::host_of(thread) };
+    if tid == self_tid {
+        let (top, size) = GUEST_STACK_BOUNDS.with(|c| c.get());
+        if top != 0 && size != 0 {
+            return (top as *mut c_void, size);
+        }
+    }
     let mut attr = [0u8; 64];
     let mut addr = std::ptr::null_mut();
     let mut size = 8 * 1024 * 1024usize;
@@ -2191,6 +2220,28 @@ mod tlv_tests {
         .join()
         .unwrap();
         assert_eq!(RAN.load(Ordering::SeqCst), 12);
+    }
+
+    #[test]
+    fn guest_stack_scope_overrides_pthread_stack_queries_for_current_thread() {
+        let host_top = darwin_pthread_get_stackaddr_np(0);
+        let host_size = darwin_pthread_get_stacksize_np(0);
+        assert!(!host_top.is_null() && host_size > 0);
+        {
+            let _outer = enter_guest_stack(0x7000_8000_0000, 8 * 1024 * 1024);
+            assert_eq!(darwin_pthread_get_stackaddr_np(0) as usize, 0x7000_8000_0000);
+            assert_eq!(darwin_pthread_get_stacksize_np(0), 8 * 1024 * 1024);
+            let cur = crate::threads::current() as usize;
+            assert_eq!(darwin_pthread_get_stackaddr_np(cur) as usize, 0x7000_8000_0000);
+            {
+                let _inner = enter_guest_stack(0x7000_9000_0000, 4 * 1024 * 1024);
+                assert_eq!(darwin_pthread_get_stackaddr_np(0) as usize, 0x7000_9000_0000);
+                assert_eq!(darwin_pthread_get_stacksize_np(0), 4 * 1024 * 1024);
+            }
+            assert_eq!(darwin_pthread_get_stackaddr_np(0) as usize, 0x7000_8000_0000);
+        }
+        assert_eq!(darwin_pthread_get_stackaddr_np(0), host_top);
+        assert_eq!(darwin_pthread_get_stacksize_np(0), host_size);
     }
 }
 

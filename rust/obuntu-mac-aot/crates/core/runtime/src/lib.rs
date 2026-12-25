@@ -396,6 +396,10 @@ impl LoadedAotImage {
             return Err("execute_arm64 called on non-arm64 AOT ELF".into());
         }
         let mut guest_stack = vec![0u8; 256 * 1024];
+        let _guest_stack_scope = obuntu_abi_darwin::mach_sys::enter_guest_stack(
+            guest_stack.as_ptr() as usize + guest_stack.len(),
+            guest_stack.len(),
+        );
         let sp = (guest_stack.as_mut_ptr() as u64 + guest_stack.len() as u64 - 64) & !15;
 
         let mut ctx = Arm64Context::default();

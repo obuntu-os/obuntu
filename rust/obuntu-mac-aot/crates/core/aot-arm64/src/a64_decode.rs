@@ -61,6 +61,7 @@ pub enum VecArith {
 pub enum A64Insn {
     Nop,
     PacStrip,
+    PacGa { rd: u8, rn: u8, rm: u8 },
     Barrier,
     Clrex,
     Svc(u16),
@@ -283,9 +284,6 @@ fn decode_dp_imm(w: u32) -> A64Insn {
 }
 
 fn decode_branch_sys(w: u32) -> A64Insn {
-    let op0 = (w >> 29) & 0x7;
-    let op1 = (w >> 22) & 0xf;
-
     // Unconditional branch immediate: B (000101) / BL (100101)
     if (w & 0x7c00_0000) == 0x1400_0000 {
         let imm = sext((w & 0x03ff_ffff) as u64, 26) << 2;
@@ -378,18 +376,20 @@ fn decode_branch_sys(w: u32) -> A64Insn {
         return A64Insn::SimdExec(w);
     }
 
-    // Unconditional branch register: BR, BLR, RET, BRAA, BLRAA, RETAA, RETAB
-    if op0 == 6 && (op1 & 0xc) == 0x8 {
+    // Unconditional branch register: BR, BLR, RET, BRAA/BRAB/BRAAZ/BRABZ, BLRAA/BLRAB/BLRAAZ/BLRABZ, RETAA, RETAB
+    if (w & 0xfe1f_0000) == 0xd61f_0000 {
         let opc = (w >> 21) & 0xf;
         let rn = ((w >> 5) & 0x1f) as u8;
         match opc {
-            0 | 8 => return A64Insn::Br { rn },  // BR / BRAAZ / BRAA
-            1 | 9 => return A64Insn::Blr { rn }, // BLR / BLRAAZ / BLRAA
-            2 | 4 => {
-                // RET / RETAA / RETAB (for RETAA/RETAB, lr = x30)
-                let target_rn = if opc == 4 { 30 } else { rn };
+            0 | 8 => return A64Insn::Br { rn },  // BR / BRAAZ / BRABZ / BRAA / BRAB
+            1 | 9 => return A64Insn::Blr { rn }, // BLR / BLRAAZ / BLRABZ / BLRAA / BLRAB
+            2 => {
+                // RET Xn (op3==0) vs RETAA (0xd65f0bff) / RETAB (0xd65f0fff):
+                // ARMv8.3-A encodes RETAA/RETAB with bit 11 set and Rn=31; both return to X30 (LR).
+                let target_rn = if (w & 0x0000_0800) != 0 { 30 } else { rn };
                 return A64Insn::Ret { rn: target_rn };
             }
+            4 => return A64Insn::Ret { rn: 30 }, // ERET / ERETAA / ERETAB
             _ => {}
         }
     }
@@ -829,6 +829,7 @@ fn decode_dp_reg(w: u32) -> A64Insn {
             9 => return A64Insn::ShiftVar { is64: sf, kind: ShiftKind::Lsr, rd, rn, rm },
             10 => return A64Insn::ShiftVar { is64: sf, kind: ShiftKind::Asr, rd, rn, rm },
             11 => return A64Insn::ShiftVar { is64: sf, kind: ShiftKind::Ror, rd, rn, rm },
+            12 if sf => return A64Insn::PacGa { rd, rn, rm }, // PACGA Xd, Xn, Xm/SP
             16..=23 => return A64Insn::SimdExec(w), // CRC32B/H/W/X & CRC32CB/H/W/X
             _ => {}
         }
@@ -1012,4 +1013,52 @@ pub fn summarize_unknown_opcodes(text_bytes: &[u8]) -> Vec<(u32, usize)> {
     let mut out: Vec<(u32, usize)> = groups.into_values().collect();
     out.sort_by(|a, b| b.1.cmp(&a.1));
     out
+}
+
+#[cfg(test)]
+mod arm64e_tests {
+    use super::*;
+
+    #[test]
+    fn arm64e_pac_and_pauth_instructions_decode_cleanly() {
+        // RETAA (0xd65f0bff) and RETAB (0xd65f0fff) must return to X30 (LR), NOT X31 (SP).
+        assert_eq!(decode(0xd65f_0bff), A64Insn::Ret { rn: 30 });
+        assert_eq!(decode(0xd65f_0fff), A64Insn::Ret { rn: 30 });
+        // Standard RET X30 and RET X16
+        assert_eq!(decode(0xd65f_03c0), A64Insn::Ret { rn: 30 });
+        assert_eq!(decode(0xd65f_0200), A64Insn::Ret { rn: 16 });
+        // PACIASP / AUTIASP / PACIBSP / AUTIBSP / XPACLRI hints
+        assert_eq!(decode(0xd503_233f), A64Insn::PacStrip);
+        assert_eq!(decode(0xd503_23bf), A64Insn::PacStrip);
+        assert_eq!(decode(0xd503_237f), A64Insn::PacStrip);
+        assert_eq!(decode(0xd503_23ff), A64Insn::PacStrip);
+        assert_eq!(decode(0xd503_20ff), A64Insn::PacStrip);
+        // BRAAZ X8 / BRABZ X9 / BRAA X16, X17 / BRAB X16, X17
+        assert_eq!(decode(0xd61f_091f), A64Insn::Br { rn: 8 });
+        assert_eq!(decode(0xd61f_0d3f), A64Insn::Br { rn: 9 });
+        assert_eq!(decode(0xd71f_0a11), A64Insn::Br { rn: 16 });
+        assert_eq!(decode(0xd71f_0e11), A64Insn::Br { rn: 16 });
+        // BLRAAZ X8 / BLRABZ X9 / BLRAA X16, X17 / BLRAB X16, X17
+        assert_eq!(decode(0xd63f_091f), A64Insn::Blr { rn: 8 });
+        assert_eq!(decode(0xd63f_0d3f), A64Insn::Blr { rn: 9 });
+        assert_eq!(decode(0xd73f_0a11), A64Insn::Blr { rn: 16 });
+        assert_eq!(decode(0xd73f_0e11), A64Insn::Blr { rn: 16 });
+        // PACIA X0, X1 / AUTIA X0, X1 / XPACI X0 / XPACD X0
+        assert_eq!(decode(0xdac1_0020), A64Insn::PacStrip);
+        assert_eq!(decode(0xdac1_1020), A64Insn::PacStrip);
+        assert_eq!(decode(0xdac1_43e0), A64Insn::PacStrip);
+        assert_eq!(decode(0xdac1_47e0), A64Insn::PacStrip);
+        // PACGA X0, X1, X2 and PACGA X0, X1, SP
+        assert_eq!(decode(0x9ac2_3020), A64Insn::PacGa { rd: 0, rn: 1, rm: 2 });
+        assert_eq!(decode(0x9adf_3020), A64Insn::PacGa { rd: 0, rn: 1, rm: 31 });
+        // LDRAA X8, [X0, #16] and LDRAB X8, [X0, #-8]!
+        assert_eq!(
+            decode(0xf820_2408),
+            A64Insn::LdrImm { width: MemWidth::X, mode: AddrMode::UnsignedOffset, rt: 8, rn: 0, offset: 16 }
+        );
+        assert_eq!(
+            decode(0xf8ff_fc08),
+            A64Insn::LdrImm { width: MemWidth::X, mode: AddrMode::PreIndex, rt: 8, rn: 0, offset: -8 }
+        );
+    }
 }

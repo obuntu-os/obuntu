@@ -1730,6 +1730,10 @@ impl LinkedProgram {
                 install_crash_reporter();
                 install_main_sampler();
                 let mut guest_stack = vec![0u8; 8 * 1024 * 1024]; // as large as a Mac gives the main thread
+                let _guest_stack_scope = obuntu_abi_darwin::mach_sys::enter_guest_stack(
+                    guest_stack.as_ptr() as usize + guest_stack.len(),
+                    guest_stack.len(),
+                );
                 let sp = (guest_stack.as_mut_ptr() as u64 + guest_stack.len() as u64 - 128) & !15;
                 // Run __mod_init_func initializers in dependency order
                 for img in &self.images {
@@ -1893,6 +1897,11 @@ impl<'a> RecursiveLinker<'a> {
                 }
             }
             if is_system_apple_dylib(&dep.path) {
+                if is_extractable_private_framework(&dep.path) {
+                    if let Some(extracted_path) = extract_from_shared_cache(&dep.path, macho.arch) {
+                        let _ = self.load_recursive(&extracted_path)?;
+                    }
+                }
                 continue;
             }
             if let Some(resolved_path) = self.resolve_dylib_path(&dep.path, &loader_dir) {
@@ -2086,8 +2095,11 @@ impl<'a> RecursiveLinker<'a> {
                 let mut end = start.saturating_add(sec.size as usize).min(slice.len());
                 for extra_name in ["__stubs", "__auth_stubs", "__objc_stubs", "__stub_helper"] {
                     if let Some(es) = macho.section("__TEXT", extra_name) {
-                        let es_end = (es.offset as usize).saturating_add(es.size as usize).min(slice.len());
-                        if (es.offset as usize) >= start && es_end > end && es_end.saturating_sub(start) <= 128 * 1024 * 1024 {
+                        let es_off = es.offset as usize;
+                        let es_end = es_off.saturating_add(es.size as usize).min(slice.len());
+                        // Include stub sections contiguous with `__text` regardless of how large
+                        // `__text` is (>128 MiB frameworks use linker branch islands into `__stubs`!).
+                        if es_off >= start && es_end > end && es_off.saturating_sub(end) <= 16 * 1024 * 1024 {
                             end = es_end;
                         }
                     }
@@ -2290,6 +2302,64 @@ fn is_system_apple_dylib(p: &str) -> bool {
         || p.contains("libswift")
 }
 
+/// Apple private frameworks (e.g. `AppStoreKit`, `CommerceKit`, `AppleMediaServices`, `JetEngine`,
+/// `AuthKit`, `StoreFoundation`) can be loaded directly from a user-supplied macOS
+/// `dyld_shared_cache` without shadowing Obuntu's Linux-native core system bridges.
+fn is_extractable_private_framework(p: &str) -> bool {
+    p.starts_with("/System/Library/PrivateFrameworks/")
+}
+
+fn shared_cache_for(arch: Arch) -> Option<std::sync::Arc<obuntu_macho::dsc::DyldSharedCache>> {
+    static CACHES: OnceLock<Mutex<HashMap<u8, Option<std::sync::Arc<obuntu_macho::dsc::DyldSharedCache>>>>> =
+        OnceLock::new();
+    let key = match arch {
+        Arch::Arm64 => 1u8,
+        Arch::X86_64 => 2u8,
+    };
+    let mut map = CACHES.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+    if let Some(entry) = map.get(&key) {
+        return entry.clone();
+    }
+    let loaded = obuntu_macho::dsc::discover_shared_cache_paths(arch)
+        .into_iter()
+        .find_map(|p| obuntu_macho::dsc::DyldSharedCache::open(&p).ok())
+        .map(std::sync::Arc::new);
+    map.insert(key, loaded.clone());
+    loaded
+}
+
+fn extract_from_shared_cache(install_path: &str, arch: Arch) -> Option<PathBuf> {
+    let dsc = shared_cache_for(arch)?;
+    dsc.find_image(install_path)?;
+    let base_dir = std::env::var("XDG_CACHE_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".cache")))?
+        .join("obuntu-mac-aot")
+        .join("dsc-extracted")
+        .join(match arch {
+            Arch::Arm64 => "arm64",
+            Arch::X86_64 => "x86_64",
+        });
+    let rel = install_path.trim_start_matches('/');
+    let out_path = base_dir.join(rel);
+    if out_path.is_file() {
+        return Some(out_path);
+    }
+    let bytes = dsc.extract_macho(install_path).ok()?;
+    if let Some(parent) = out_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp_path = out_path.with_extension("tmp");
+    if fs::write(&tmp_path, &bytes).is_ok() && fs::rename(&tmp_path, &out_path).is_ok() {
+        Some(out_path)
+    } else {
+        let _ = fs::remove_file(&tmp_path);
+        None
+    }
+}
+
 fn find_file_recursive(dir: &Path, filename: &str, max_depth: usize) -> Option<PathBuf> {
     if max_depth == 0 {
         return None;
@@ -2464,7 +2534,10 @@ fn arm64_guest_c_fp_invoker(fn_addr: usize, ints: &[u64], fps: &[f64]) -> Option
 
 /// A stack for arm64 code the runtime calls. Reserved, and committed as it is used; a page
 /// below it catches overflow. Threads keep theirs for the next call.
-struct GuestStack(usize);
+struct GuestStack {
+    base: usize,
+    _scope: obuntu_abi_darwin::mach_sys::GuestStackScope,
+}
 
 const GUEST_STACK_BYTES: usize = 4 << 20;
 
@@ -2484,27 +2557,33 @@ impl Drop for FreeStacks {
 
 impl GuestStack {
     fn take() -> GuestStack {
-        if let Ok(Some(base)) = FREE_STACKS.try_with(|f| f.borrow_mut().0.pop()) {
-            return GuestStack(base);
-        }
-        let flags = MAP_PRIVATE_ANON | MAP_NORESERVE;
-        let base = unsafe { mmap(std::ptr::null_mut(), GUEST_STACK_BYTES, PROT_READ | PROT_WRITE, flags, -1, 0) };
-        assert!(base as isize != -1, "no memory for an arm64 stack");
-        unsafe { mprotect(base, 4096, 0) };
-        GuestStack(base as usize)
+        let base = if let Ok(Some(base)) = FREE_STACKS.try_with(|f| f.borrow_mut().0.pop()) {
+            base
+        } else {
+            let flags = MAP_PRIVATE_ANON | MAP_NORESERVE;
+            let b = unsafe { mmap(std::ptr::null_mut(), GUEST_STACK_BYTES, PROT_READ | PROT_WRITE, flags, -1, 0) };
+            assert!(b as isize != -1, "no memory for an arm64 stack");
+            unsafe { mprotect(b, 4096, 0) };
+            b as usize
+        };
+        let scope = obuntu_abi_darwin::mach_sys::enter_guest_stack(
+            base + GUEST_STACK_BYTES,
+            GUEST_STACK_BYTES - 4096,
+        );
+        GuestStack { base, _scope: scope }
     }
 
     /// Where the stack pointer starts: room above it for arguments passed on the stack.
     fn top(&self) -> u64 {
-        (self.0 + GUEST_STACK_BYTES - 256) as u64
+        (self.base + GUEST_STACK_BYTES - 256) as u64
     }
 }
 
 impl Drop for GuestStack {
     fn drop(&mut self) {
-        if FREE_STACKS.try_with(|f| f.borrow_mut().0.push(self.0)).is_err() {
+        if FREE_STACKS.try_with(|f| f.borrow_mut().0.push(self.base)).is_err() {
             // The thread is ending.
-            unsafe { munmap(self.0 as *mut u8, GUEST_STACK_BYTES) };
+            unsafe { munmap(self.base as *mut u8, GUEST_STACK_BYTES) };
         }
     }
 }

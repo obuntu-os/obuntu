@@ -4,6 +4,7 @@
 
 pub mod assets;
 pub mod cache;
+pub mod dsc;
 pub mod exports;
 pub mod fat;
 pub mod fixups;

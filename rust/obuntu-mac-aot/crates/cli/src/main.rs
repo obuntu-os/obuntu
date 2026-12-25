@@ -172,6 +172,32 @@ fn cmd_inspect(args: &[String]) -> Result<(), String> {
         }
     }
 
+    if path.is_file() {
+        if let Ok(mut f) = fs::File::open(path) {
+            use std::io::Read;
+            let mut magic = [0u8; 8];
+            if f.read_exact(&mut magic).is_ok() && &magic == b"dyld_v1 " {
+                let dsc = obuntu_macho::dsc::DyldSharedCache::open(path).map_err(|e| e.to_string())?;
+                println!("Path:   {}", path.display());
+                println!("Format: dyld_shared_cache ({})", dsc.magic);
+                println!(
+                    "Arch:   {}{} | images={} | mappings={}",
+                    dsc.arch.as_str(),
+                    if dsc.is_arm64e { "e" } else { "" },
+                    dsc.images.len(),
+                    dsc.mappings.len(),
+                );
+                for img in dsc.images.iter().take(25) {
+                    println!("  {:#018x}  {}", img.address, img.path);
+                }
+                if dsc.images.len() > 25 {
+                    println!("  ... ({} more images)", dsc.images.len() - 25);
+                }
+                return Ok(());
+            }
+        }
+    }
+
     let fmt = detect_format(path);
     println!("Path:   {}", path.display());
     println!("Format: {}", fmt.as_str());

@@ -88,7 +88,15 @@ impl NativeWaylandWindow {
         Ok(true)
     }
 
-    /// Reads content from the program that has it, waiting a second at most.
+    /// Non-blockingly drains pending Wayland socket events so clipboard selection updates
+    /// already sitting on the wire are visible immediately without blocking.
+    pub fn refresh_clipboard(&mut self) {
+        if let Ok(early) = self.pump_events(0) {
+            self.waiting.extend(early);
+        }
+    }
+
+    /// Reads content from the program that has it, waiting up to three seconds per chunk.
     pub fn read_clipboard(&mut self, kind: &str) -> Option<Vec<u8>> {
         let offer = self.clipboard.selection?;
         self.read_offer(offer, kind)
@@ -102,7 +110,7 @@ impl NativeWaylandWindow {
         let mut file = std::fs::File::from(from);
         let (mut out, mut part) = (Vec::new(), vec![0u8; 65536]);
         const MOST: usize = 256 << 20;
-        let mut deadline = Instant::now() + Duration::from_secs(1);
+        let mut deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline && out.len() < MOST {
             if !poll_readable(file.as_raw_fd(), 20).ok()? {
                 // The program that has it may be this one, which then has to be asked.
@@ -115,7 +123,7 @@ impl NativeWaylandWindow {
                 Ok(0) => return Some(out),
                 Ok(n) => {
                     out.extend_from_slice(&part[..n]);
-                    deadline = Instant::now() + Duration::from_secs(1);
+                    deadline = Instant::now() + Duration::from_secs(3);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => break,
