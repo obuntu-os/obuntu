@@ -893,7 +893,6 @@ def run_native_task(
                         except Exception:
                             pass
                         task.thumbnail(shot_path, region, state.elements)
-                task.frame(step, shot_path, obs.a11y_text)
                 cur_dhash = state.dhash or (compute_dhash(shot_path) if shot_path else "")
                 sig = screen_signature(obs.a11y_text, cur_dhash)
                 obs.screen_unchanged = bool(prev_screen) and sig == prev_screen
@@ -903,6 +902,7 @@ def run_native_task(
                         obs.a11y_text = obs.a11y_text.replace("</screen>", diff_note + "\n</screen>", 1)
                     else:
                         obs.a11y_text = (obs.a11y_text + "\n" + diff_note).strip()
+                task.frame(step, shot_path, obs.a11y_text)
 
                 t_seen = time.monotonic()
                 # --- did last turn's click do anything? one retry on a nearby element if not --------------

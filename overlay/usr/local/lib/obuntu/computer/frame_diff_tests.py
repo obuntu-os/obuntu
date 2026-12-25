@@ -96,10 +96,22 @@ class FrameDiffTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"OBUNTU_PILOT_ADAPTIVE_VISION": ""}, clear=False):
             self.assertEqual(FD.choose_max_edge(be, rich), 1280)
 
-        # Enabled -> compact on rich tree, full on thin tree, full when look_next=True
+        # Enabled -> compact on rich interactive tree, full on thin tree, static text, native image-pixel backends, or look_next
+        static_only = ScreenState(
+            timestamp=0.0, monitors=[], windows=[], active_window={}, cursor=(0, 0),
+            elements=[
+                UIElement(id=f"l{i}", role="label", name=f"Heading {i}", rect=Rect(10, i * 20, 200, 18),
+                          clickable=False, editable=False, source="atspi")
+                for i in range(12)
+            ],
+            tiers_used=["atspi"],
+        )
+        anth = P.AnthropicComputerUse()
         with mock.patch.dict(os.environ, {"OBUNTU_PILOT_ADAPTIVE_VISION": "1", "OBUNTU_PILOT_RICH_EDGE": "768"}):
             self.assertEqual(FD.choose_max_edge(be, rich), 768)
             self.assertEqual(FD.choose_max_edge(be, thin), 1280)
+            self.assertEqual(FD.choose_max_edge(be, static_only), 1280, "static labels alone must not downscale")
+            self.assertEqual(FD.choose_max_edge(anth, rich), anth.max_image_edge, "image-pixel native backends keep fixed edge")
             self.assertEqual(FD.choose_max_edge(be, rich, look_next=True), 1280)
             # Thin tree but unchanged screen -> compact edge
             unch = FD.DiffSummary(changed_ratio=0.0, bbox_norm=None, has_prev=True)
@@ -154,6 +166,7 @@ class FrameDiffTests(unittest.TestCase):
             label = "local"
             kind = "local"
             needs_screenshot = True
+            coordinate_space = "normalized"
             max_image_edge = 1280
             def _ready(self): return True, "ok"
             def _step(self, session, obs):

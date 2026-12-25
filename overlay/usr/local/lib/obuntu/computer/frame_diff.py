@@ -117,7 +117,11 @@ class FrameTracker:
 
 def is_rich_tree(state: Any) -> bool:
     els = getattr(state, "elements", None) or ()
-    return sum(1 for e in els if getattr(e, "source", "") in ("atspi", "cdp")) >= RICH_TREE_MIN
+    return sum(
+        1 for e in els
+        if getattr(e, "source", "") in ("atspi", "cdp")
+        and (getattr(e, "clickable", False) or getattr(e, "editable", False))
+    ) >= RICH_TREE_MIN
 
 
 def choose_max_edge(
@@ -128,9 +132,16 @@ def choose_max_edge(
     diff: DiffSummary | None = None,
     policy: dict[str, Any] | None = None,
 ) -> int:
-    """Pick screenshot max edge for this step: compact on rich trees or unchanged frames, full on thin/retry steps."""
+    """Pick screenshot max edge for this step: compact on rich trees or unchanged frames, full on thin/retry steps.
+
+    Only applies to resolution-independent (`normalized`) non-native backends; image-pixel native
+    backends (e.g. Anthropic/OpenAI computer use) keep a fixed `max_image_edge` so cached earlier
+    screenshots in multi-turn conversations always match `obs.geometry`.
+    """
     base_edge = int(getattr(be, "max_image_edge", 1280) or 1280)
     if not enabled(policy) or look_next:
+        return base_edge
+    if getattr(be, "native", False) or getattr(be, "coordinate_space", "") != "normalized":
         return base_edge
     if is_rich_tree(state) or (diff is not None and diff.unchanged):
         return min(base_edge, rich_edge())
