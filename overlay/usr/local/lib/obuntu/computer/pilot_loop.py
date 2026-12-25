@@ -952,6 +952,7 @@ def run_native_task(
                 outcomes: list[ActionOutcome] = []
                 turn_clicks: list[dict[str, Any]] = []
                 stop_all = False
+                batch_focused = False
                 for i, act in enumerate(res.actions):
                     if stopped() or monitor.is_paused() or lockstate.is_locked():
                         reason = ("the user stopped the task" if stopped() else
@@ -962,7 +963,11 @@ def run_native_task(
                     emit({"step": step, "backend": res.label, "action": act.to_agent_action()})
                     outcome, stop_all = _run_one(act, state, be, actuator, hud, monitor, task, step, steps_limit,
                                                  confirm_enabled, dry_run, background, redact, res.label,
-                                                 ground_mode=ground_mode, type_focus=type_focus, clicks=turn_clicks)
+                                                 ground_mode=ground_mode, type_focus=type_focus and not batch_focused,
+                                                 clicks=turn_clicks)
+                    if outcome.ok and not outcome.skipped and act.kind in (
+                            "click", "double_click", "triple_click", "element_click", "key", "open_app", "focus_window"):
+                        batch_focused = True
                     if outcome.detail.startswith("HANDOFF:"):
                         why = outcome.detail[len("HANDOFF:"):].strip()
                         hand_off("sign_in", why, step)

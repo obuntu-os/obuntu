@@ -137,7 +137,7 @@ class NativeLoopTests(unittest.TestCase):
         be = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
         res, hud, act = run(be)
         self.assertEqual(res["status"], "done", res)
-        self.assertEqual([c[0] for c in act.calls], ["click_element", "click_element", "type_text"])
+        self.assertEqual([c[0] for c in act.calls], ["click_element", "type_text"])
         self.assertEqual(act.calls[0][1][:2], (250, 115))
         results = rec.calls[1]["messages"][2]["content"]
         self.assertTrue(all(not r.get("is_error") for r in results))
@@ -146,6 +146,26 @@ class NativeLoopTests(unittest.TestCase):
         steps = (PL.TASKS_DIR / task["id"] / "steps.jsonl").read_text().splitlines()
         self.assertEqual(len(steps), 2)
         self.assertEqual(hud.extra, {})
+
+    def test_batched_click_then_type_on_multi_field_web_page_skips_stale_focus_check(self):
+        from computer import Rect, ScreenState, UIElement
+        els = [
+            UIElement(id="d1", role="document web", name="Form", rect=Rect(0, 0, 1200, 800), focused=True, source="atspi"),
+            UIElement(id="e1", role="entry", name="First name", rect=Rect(100, 100, 200, 30), editable=True, clickable=True, source="atspi"),
+            UIElement(id="e2", role="entry", name="Last name", rect=Rect(100, 160, 200, 30), editable=True, clickable=True, source="atspi"),
+        ]
+        st = ScreenState(timestamp=0.0, monitors=[{"x": 0, "y": 0, "w": 1920, "h": 1080, "focused": True}],
+                         windows=[{"address": "0x1", "class": "brave-browser", "title": "Form", "workspace": "1",
+                                   "x": 0, "y": 0, "w": 1200, "h": 800}],
+                         active_window={"address": "0x1", "class": "brave-browser", "title": "Form", "workspace": "1",
+                                        "x": 0, "y": 0, "w": 1200, "h": 800},
+                         cursor=(0, 0), elements=els, tiers_used=["atspi"])
+        rec = Recorder({"content": [tool("t1", "left_click", {"coordinate": [150, 115]}),
+                                    tool("t2", "type", {"text": "Alice"})], "stop_reason": "tool_use"}, END)
+        be = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
+        res, _hud, act = run(be, st=st)
+        self.assertEqual(res["status"], "done", res)
+        self.assertEqual([c[0] for c in act.calls], ["click_element", "type_text"])
 
     def test_send_button_needs_approval_and_decline_is_reported(self):
         rec = Recorder({"content": [tool("t1", "left_click", {"coordinate": [540, 115]})], "stop_reason": "tool_use"}, END)
