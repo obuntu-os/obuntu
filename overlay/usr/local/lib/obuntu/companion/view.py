@@ -199,8 +199,11 @@ def in_unit(argv: list[str]) -> list[str]:
     """The capture runs in its own unit: outside the phone service's small memory limit, and gone the moment that service is.
     wf-recorder prints its log to standard output, so the video gets a descriptor of its own (3), which is our pipe."""
     env = [f"--setenv={k}={os.environ[k]}" for k in ("WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "LIBVA_DRIVER_NAME") if os.environ.get(k)]
+    # wf-recorder exits cleanly on SIGINT (not SIGTERM when compositor-stalled); short TimeoutStopSec + SuccessExitStatus
+    # prevents 90s stop timeouts and spurious failed-unit alerts if the session ends or the compositor restarts.
     return ["systemd-run", "--user", "--quiet", "--collect", "--pipe", "--wait", "--service-type=exec", "--unit=%s-%s" % (UNIT, secrets.token_hex(4)),
-            "--description=Obuntu: this screen on your phone", "-p", "BindsTo=obuntu-phone.service", "-p", "MemoryMax=1G", *env, "--",
+            "--description=Obuntu: this screen on your phone", "-p", "BindsTo=obuntu-phone.service", "-p", "MemoryMax=1G",
+            "-p", "KillSignal=SIGINT", "-p", "TimeoutStopSec=3s", "-p", "SuccessExitStatus=SIGINT SIGTERM SIGPIPE 130 141 143", *env, "--",
             "sh", "-c", 'exec 3>&1 1>/dev/null 2>&1; exec "$@" -f /dev/fd/3', "sh", *argv]
 
 
@@ -215,7 +218,9 @@ class Capture:
             pass
         self._r = r
         self._closed = False
-        self.p = subprocess.Popen(wrap(argv), stdin=subprocess.DEVNULL, stdout=w, stderr=subprocess.DEVNULL)
+        cmd = wrap(argv)
+        self.unit = next((a.split("=", 1)[1] for a in cmd if a.startswith("--unit=")), "")
+        self.p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=w, stderr=subprocess.DEVNULL)
         os.close(w)
 
     def read(self, timeout: float) -> bytes | None:
@@ -227,8 +232,14 @@ class Capture:
         if self._closed:
             return
         self._closed = True
-        self.p.terminate()                         # systemd-run stops the unit; the closed pipe ends wf-recorder too
+        self.p.terminate()                         # systemd-run client stops; also stop the transient unit explicitly below
         os.close(self._r)
+        if self.unit:
+            try:
+                subprocess.run(["systemctl", "--user", "stop", "--no-block", self.unit],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+            except (OSError, subprocess.SubprocessError):
+                pass
         try:
             self.p.wait(3)
         except subprocess.TimeoutExpired:
