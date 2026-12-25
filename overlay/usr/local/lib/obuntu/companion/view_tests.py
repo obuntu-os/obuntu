@@ -469,6 +469,30 @@ class Pictures(unittest.TestCase):
         self.assertIn("-D", b)
         self.assertEqual(b[b.index("-r") + 1], "30")
         self.assertIn("g=60", b)
+        u = view.in_unit(b)
+        self.assertIn("KillSignal=SIGINT", u)
+        self.assertIn("TimeoutStopSec=3s", u)
+        self.assertIn("SuccessExitStatus=SIGINT SIGTERM SIGPIPE 130 141 143", u)
+
+    def test_capture_close_stops_transient_unit(self) -> None:
+        stopped = []
+
+        class FakeProc:
+            def terminate(self) -> None:
+                pass
+
+            def wait(self, _timeout: float) -> int:
+                return 0
+
+            def kill(self) -> None:
+                pass
+
+        with mock.patch.object(view.subprocess, "Popen", return_value=FakeProc()), \
+                mock.patch.object(view.subprocess, "run", side_effect=lambda cmd, **kw: stopped.append(cmd)):
+            cap = view.Capture(["wf-recorder"], wrap=lambda argv: ["systemd-run", "--unit=obuntu-phone-view-deadbeef", "--", *argv])
+            self.assertEqual(cap.unit, "obuntu-phone-view-deadbeef")
+            cap.close()
+        self.assertEqual(stopped, [["systemctl", "--user", "stop", "--no-block", "obuntu-phone-view-deadbeef"]])
 
     def test_falls_back_to_an_encoder_that_works(self) -> None:
         tried = []
