@@ -116,11 +116,19 @@ def build_local_cpu_planner(
             body = {
                 "model": model,
                 "stream": False,
+                "think": False,
                 "format": schema,
                 "options": {"temperature": 0.0, "num_predict": 384, "num_gpu": 0},
                 "messages": [{"role": "system", "content": system}] + list(messages),
             }
-            data = tx(endpoint, body, {}, timeout)
+            try:
+                data = tx(endpoint, body, {}, timeout)
+            except ProviderError as e:
+                if "think" in body and str(e).startswith(("HTTP 400:", "HTTP 422:")):
+                    body.pop("think", None)
+                    data = tx(endpoint, body, {}, timeout)
+                else:
+                    raise
             msg = data.get("message") if isinstance(data, dict) else None
             if not isinstance(msg, dict) or not str(msg.get("content") or "").strip():
                 raise ProviderError("CPU Ollama planner returned no message")
@@ -128,16 +136,29 @@ def build_local_cpu_planner(
 
         return TextOnlyPlanner(route_provider="ollama", model=model, complete=complete_ollama)
 
-    endpoint = url if url.endswith("/chat/completions") else url + "/chat/completions"
+    if url.endswith("/chat/completions"):
+        endpoint = url
+    elif url.endswith("/v1"):
+        endpoint = url + "/chat/completions"
+    else:
+        endpoint = url + "/v1/chat/completions"
 
     def complete_openai(messages: list[dict[str, str]], system: str, schema: dict[str, Any]) -> tuple[str, str]:
         body: dict[str, Any] = {
             "model": model,
             "temperature": 0.0,
             "max_tokens": 384,
+            "chat_template_kwargs": {"enable_thinking": False},
             "messages": [{"role": "system", "content": system}] + list(messages),
         }
-        data = tx(endpoint, body, {}, timeout)
+        try:
+            data = tx(endpoint, body, {}, timeout)
+        except ProviderError as e:
+            if "chat_template_kwargs" in body and str(e).startswith(("HTTP 400:", "HTTP 422:")):
+                body.pop("chat_template_kwargs", None)
+                data = tx(endpoint, body, {}, timeout)
+            else:
+                raise
         ch = data.get("choices") if isinstance(data, dict) else None
         if not ch:
             raise ProviderError("CPU local-openai planner returned no choices")

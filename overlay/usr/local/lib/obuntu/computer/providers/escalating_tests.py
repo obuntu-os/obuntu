@@ -210,6 +210,20 @@ class EscalatingProviderTests(unittest.TestCase):
         self.assertEqual(lbl, "ollama-cpu:qwen3:1.7b")
         self.assertEqual(seen_bodies[0][0], "http://127.0.0.1:11434/api/chat")
         self.assertEqual(seen_bodies[0][1]["options"]["num_gpu"], 0)
+        self.assertIs(seen_bodies[0][1]["think"], False)
+
+        # Valid loopback local-openai root URL normalizes to /v1/chat/completions and disables thinking
+        seen_oai = []
+
+        def fake_oai(url, body, _hdr, _to):
+            seen_oai.append((url, body))
+            return {"choices": [{"message": {"content": '{"action":"done","text":"ok"}'}}]}
+
+        tp2 = ESC.build_local_cpu_planner("local-openai", "actor-lite", base_url="http://127.0.0.1:8081", transport=fake_oai)
+        self.assertIsNotNone(tp2)
+        tp2.complete([{"role": "user", "content": "hi"}], "sys", {"type": "object"})
+        self.assertEqual(seen_oai[0][0], "http://127.0.0.1:8081/v1/chat/completions")
+        self.assertEqual(seen_oai[0][1]["chat_template_kwargs"], {"enable_thinking": False})
 
 
 if __name__ == "__main__":
