@@ -952,6 +952,8 @@ def run_native_task(
                 outcomes: list[ActionOutcome] = []
                 turn_clicks: list[dict[str, Any]] = []
                 stop_all = False
+                batch_focused = False
+                batch_ran = False
                 for i, act in enumerate(res.actions):
                     if stopped() or monitor.is_paused() or lockstate.is_locked():
                         reason = ("the user stopped the task" if stopped() else
@@ -959,10 +961,34 @@ def run_native_task(
                         outcomes += [ActionOutcome(a.call_id, ok=False, skipped=True, detail=f"Not executed: {reason}.")
                                      for a in res.actions[i:]]
                         break
+                    use_type_focus = type_focus and not batch_focused
+                    if batch_ran and act.kind == "type" and type_focus and not dry_run and observe_override is None:
+                        # Refresh live focus after earlier batched clicks/shortcuts instead of guessing.
+                        try:
+                            sleep(0.08)
+                            new_state = _observe(obs_fn, background, bg_window, redact, None)
+                            cleanup_state_files(state)
+                            state = new_state
+                            use_type_focus = True
+                        except Exception:
+                            pass
+                        if stopped() or monitor.is_paused() or lockstate.is_locked():
+                            reason = ("the user stopped the task" if stopped() else
+                                      "the screen locked, so it is paused until the owner unlocks" if lockstate.is_locked() else "the user took over")
+                            outcomes += [ActionOutcome(a.call_id, ok=False, skipped=True, detail=f"Not executed: {reason}.")
+                                         for a in res.actions[i:]]
+                            break
                     emit({"step": step, "backend": res.label, "action": act.to_agent_action()})
                     outcome, stop_all = _run_one(act, state, be, actuator, hud, monitor, task, step, steps_limit,
                                                  confirm_enabled, dry_run, background, redact, res.label,
-                                                 ground_mode=ground_mode, type_focus=type_focus, clicks=turn_clicks)
+                                                 ground_mode=ground_mode, type_focus=use_type_focus,
+                                                 clicks=turn_clicks)
+                    if outcome.ok and not outcome.skipped:
+                        batch_ran = True
+                        if _batch_focuses_input(act):
+                            batch_focused = True
+                        elif act.kind == "key" and (act.keys or "").strip().lower() == "escape":
+                            batch_focused = False
                     if outcome.detail.startswith("HANDOFF:"):
                         why = outcome.detail[len("HANDOFF:"):].strip()
                         hand_off("sign_in", why, step)
@@ -1284,6 +1310,19 @@ def _scroll_pos(act: PilotAction, state: ScreenState) -> tuple[int, int] | None:
 def _find_el(state: ScreenState, el_id: str) -> UIElement | None:
     low = (el_id or "").strip().lower()
     return next((e for e in state.elements if e.id.lower() == low), None)
+
+
+_FOCUS_KEYS = frozenset({
+    "tab", "shift+tab", "iso_left_tab", "ctrl+l", "ctrl+t", "ctrl+n", "ctrl+f", "ctrl+k", "alt+d", "f6", "slash", "/",
+})
+
+
+def _batch_focuses_input(act: PilotAction) -> bool:
+    if act.kind in ("click", "double_click", "triple_click", "element_click", "open_app", "focus_window"):
+        return True
+    if act.kind == "key":
+        return (act.keys or "").strip().lower() in _FOCUS_KEYS
+    return False
 
 
 def _run_one(act: PilotAction, state: ScreenState, be: PilotProvider, actuator: Any, hud: Any, monitor: Any,

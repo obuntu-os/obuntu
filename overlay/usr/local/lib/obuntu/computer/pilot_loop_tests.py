@@ -137,7 +137,7 @@ class NativeLoopTests(unittest.TestCase):
         be = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
         res, hud, act = run(be)
         self.assertEqual(res["status"], "done", res)
-        self.assertEqual([c[0] for c in act.calls], ["click", "type_text"])
+        self.assertEqual([c[0] for c in act.calls], ["click_element", "type_text"])
         self.assertEqual(act.calls[0][1][:2], (250, 115))
         results = rec.calls[1]["messages"][2]["content"]
         self.assertTrue(all(not r.get("is_error") for r in results))
@@ -146,6 +146,84 @@ class NativeLoopTests(unittest.TestCase):
         steps = (PL.TASKS_DIR / task["id"] / "steps.jsonl").read_text().splitlines()
         self.assertEqual(len(steps), 2)
         self.assertEqual(hud.extra, {})
+
+    def test_batched_click_then_type_on_multi_field_web_page_skips_stale_focus_check(self):
+        from computer import Rect, ScreenState, UIElement
+        els = [
+            UIElement(id="d1", role="document web", name="Form", rect=Rect(0, 0, 1200, 800), focused=True, source="atspi"),
+            UIElement(id="e1", role="entry", name="First name", rect=Rect(100, 100, 200, 30), editable=True, clickable=True, source="atspi"),
+            UIElement(id="e2", role="entry", name="Last name", rect=Rect(100, 160, 200, 30), editable=True, clickable=True, source="atspi"),
+        ]
+        st = ScreenState(timestamp=0.0, monitors=[{"x": 0, "y": 0, "w": 1920, "h": 1080, "focused": True}],
+                         windows=[{"address": "0x1", "class": "brave-browser", "title": "Form", "workspace": "1",
+                                   "x": 0, "y": 0, "w": 1200, "h": 800}],
+                         active_window={"address": "0x1", "class": "brave-browser", "title": "Form", "workspace": "1",
+                                        "x": 0, "y": 0, "w": 1200, "h": 800},
+                         cursor=(0, 0), elements=els, tiers_used=["atspi"])
+        rec = Recorder({"content": [tool("t1", "left_click", {"coordinate": [150, 115]}),
+                                    tool("t2", "type", {"text": "Alice"})], "stop_reason": "tool_use"}, END)
+        be = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
+        res, _hud, act = run(be, st=st)
+        self.assertEqual(res["status"], "done", res)
+        self.assertEqual([c[0] for c in act.calls], ["click_element", "type_text"])
+
+    def test_batched_escape_then_type_still_focuses_sole_field(self):
+        from computer import Rect, ScreenState, UIElement
+        els = [
+            UIElement(id="d1", role="document web", name="Chat", rect=Rect(0, 0, 1200, 800), focused=True, source="atspi"),
+            UIElement(id="e1", role="entry", name="Message", rect=Rect(100, 700, 400, 30), editable=True, clickable=True, source="atspi"),
+        ]
+        st = ScreenState(timestamp=0.0, monitors=[{"x": 0, "y": 0, "w": 1920, "h": 1080, "focused": True}],
+                         windows=[{"address": "0x1", "class": "brave-browser", "title": "Chat", "workspace": "1",
+                                   "x": 0, "y": 0, "w": 1200, "h": 800}],
+                         active_window={"address": "0x1", "class": "brave-browser", "title": "Chat", "workspace": "1",
+                                        "x": 0, "y": 0, "w": 1200, "h": 800},
+                         cursor=(0, 0), elements=els, tiers_used=["atspi"])
+        rec = Recorder({"content": [tool("t1", "key", {"text": "Escape"}),
+                                    tool("t2", "type", {"text": "hello"})], "stop_reason": "tool_use"}, END)
+        be = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
+        res, _hud, act = run(be, st=st)
+        self.assertEqual(res["status"], "done", res)
+        self.assertEqual([c[0] for c in act.calls], ["press_key", "click_element", "type_text"])
+
+    def test_batched_ctrl_t_then_type_skips_stale_focus_check(self):
+        from computer import Rect, ScreenState, UIElement
+        els = [
+            UIElement(id="d1", role="document web", name="Form", rect=Rect(0, 0, 1200, 800), focused=True, source="atspi"),
+            UIElement(id="e1", role="entry", name="First", rect=Rect(100, 100, 200, 30), editable=True, clickable=True, source="atspi"),
+            UIElement(id="e2", role="entry", name="Last", rect=Rect(100, 160, 200, 30), editable=True, clickable=True, source="atspi"),
+        ]
+        st = ScreenState(timestamp=0.0, monitors=[{"x": 0, "y": 0, "w": 1920, "h": 1080, "focused": True}],
+                         windows=[{"address": "0x1", "class": "brave-browser", "title": "Form", "workspace": "1",
+                                   "x": 0, "y": 0, "w": 1200, "h": 800}],
+                         active_window={"address": "0x1", "class": "brave-browser", "title": "Form", "workspace": "1",
+                                        "x": 0, "y": 0, "w": 1200, "h": 800},
+                         cursor=(0, 0), elements=els, tiers_used=["atspi"])
+        rec = Recorder({"content": [tool("t1", "key", {"text": "Ctrl+T"}),
+                                    tool("t2", "type", {"text": "example.org"})], "stop_reason": "tool_use"}, END)
+        be = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
+        res, _hud, act = run(be, st=st)
+        self.assertEqual(res["status"], "done", res)
+        self.assertEqual([c[0] for c in act.calls], ["press_key", "type_text"])
+
+    def test_batched_ctrl_c_then_type_still_focuses_sole_field(self):
+        from computer import Rect, ScreenState, UIElement
+        els = [
+            UIElement(id="d1", role="document web", name="Page", rect=Rect(0, 0, 1200, 800), focused=True, source="atspi"),
+            UIElement(id="e1", role="entry", name="Search", rect=Rect(100, 100, 300, 30), editable=True, clickable=True, source="atspi"),
+        ]
+        st = ScreenState(timestamp=0.0, monitors=[{"x": 0, "y": 0, "w": 1920, "h": 1080, "focused": True}],
+                         windows=[{"address": "0x1", "class": "brave-browser", "title": "Page", "workspace": "1",
+                                   "x": 0, "y": 0, "w": 1200, "h": 800}],
+                         active_window={"address": "0x1", "class": "brave-browser", "title": "Page", "workspace": "1",
+                                        "x": 0, "y": 0, "w": 1200, "h": 800},
+                         cursor=(0, 0), elements=els, tiers_used=["atspi"])
+        rec = Recorder({"content": [tool("t1", "key", {"text": "Ctrl+C"}),
+                                    tool("t2", "type", {"text": "query"})], "stop_reason": "tool_use"}, END)
+        be = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
+        res, _hud, act = run(be, st=st)
+        self.assertEqual(res["status"], "done", res)
+        self.assertEqual([c[0] for c in act.calls], ["press_key", "click_element", "type_text"])
 
     def test_send_button_needs_approval_and_decline_is_reported(self):
         rec = Recorder({"content": [tool("t1", "left_click", {"coordinate": [540, 115]})], "stop_reason": "tool_use"}, END)
@@ -204,7 +282,7 @@ class NativeLoopTests(unittest.TestCase):
         res, hud, act = run(be)
         self.assertEqual(res["status"], "done", res)
         self.assertGreaterEqual(time.monotonic() - t0, 0.25, "it waited for the unlock")
-        self.assertEqual([c[0] for c in act.calls], ["click"], "and then did the step")
+        self.assertEqual([c[0] for c in act.calls], ["click_element"], "and then did the step")
         paused = [u for u in hud.updates if u.get("status") == "paused"]
         self.assertTrue(paused and paused[0]["caption"] == "Paused: screen locked", hud.updates)
         self.assertEqual(len(rec.calls), 2, "the model was not asked anything while locked")
