@@ -456,6 +456,52 @@ fn move_dir_replace(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn strip_archive_suffixes(file_name: &str) -> &str {
+    for suffix in [
+        ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tgz", ".txz", ".tbz2", ".zip", ".pkg",
+        ".dmg", ".tar",
+    ] {
+        if let Some(stem) = file_name.strip_suffix(suffix) {
+            if !stem.is_empty() {
+                return stem;
+            }
+        }
+    }
+    file_name
+}
+
+fn is_homebrew_bottle_dir(dir: &Path) -> bool {
+    let Some(name) = dir.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    if matches!(
+        name,
+        "bin" | "sbin" | "lib" | "lib64" | "libexec" | "include" | "share" | "etc" | "usr" | "opt"
+            | "var" | "Applications" | "Library" | "System"
+    ) {
+        return false;
+    }
+    let Ok(children) = fs::read_dir(dir) else {
+        return false;
+    };
+    for child in children.filter_map(Result::ok) {
+        let p = child.path();
+        if !fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        if p.join("INSTALL_RECEIPT.json").is_file()
+            || p.join("bin").is_dir()
+            || p.join("lib").is_dir()
+            || p.join("libexec").is_dir()
+            || p.join("include").is_dir()
+            || p.join("share").is_dir()
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Move an extracted CLI tool / Homebrew bottle tree from a temporary staging folder into a
 /// permanent per-package directory under `cellar_dir` (`<cache>/Cellar/<pkg>`), replacing any
 /// previous version of that package as a whole while keeping sibling dependencies intact.
@@ -473,27 +519,23 @@ fn persist_bottle_to_cellar(
         return Ok(Vec::new());
     }
     fs::create_dir_all(cellar_dir).map_err(|e| e.to_string())?;
-    let all_dirs = entries
-        .iter()
-        .all(|e| fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_dir()));
     let mut remaps = Vec::new();
-    if all_dirs {
-        for entry in entries {
-            let src_path = entry.path();
-            let raw_name = entry.file_name();
-            let name = raw_name.to_string_lossy();
-            let dst_path = safe_cache_child(cellar_dir, &name, "pkg")?;
-            move_dir_replace(&src_path, &dst_path)?;
-            remaps.push((src_path, dst_path));
-        }
+    if entries.len() == 1
+        && fs::symlink_metadata(entries[0].path()).is_ok_and(|m| m.is_dir())
+        && is_homebrew_bottle_dir(&entries[0].path())
+    {
+        let src_path = entries[0].path();
+        let raw_name = entries[0].file_name();
+        let name = raw_name.to_string_lossy();
+        let dst_path = safe_cache_child(cellar_dir, &name, "pkg")?;
+        move_dir_replace(&src_path, &dst_path)?;
+        remaps.push((src_path, dst_path));
     } else {
-        let raw_stem = source
+        let file_name = source
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or("pkg")
-            .split('.')
-            .next()
             .unwrap_or("pkg");
+        let raw_stem = strip_archive_suffixes(file_name);
         let dst_path = safe_cache_child(cellar_dir, raw_stem, "pkg")?;
         move_dir_replace(staging_dir, &dst_path)?;
         remaps.push((staging_dir.to_path_buf(), dst_path));
@@ -1130,6 +1172,21 @@ mod tests {
         assert!(!cellar.join("jq/1.0").exists());
         assert_eq!(fs::read(cellar.join("jq/2.0/bin/jq")).unwrap(), b"v2");
         assert_eq!(fs::read(cellar.join("oniguruma/6.9/lib/libonig.dylib")).unwrap(), b"dep");
+
+        // Two generic archives with top-level bin/ and lib/ stay isolated under their own package dirs
+        let sa = tmp.join("stage_a");
+        let sb = tmp.join("stage_b");
+        fs::create_dir_all(sa.join("bin")).unwrap();
+        fs::create_dir_all(sa.join("lib")).unwrap();
+        fs::write(sa.join("bin/tool_a"), b"a").unwrap();
+        fs::create_dir_all(sb.join("bin")).unwrap();
+        fs::create_dir_all(sb.join("lib")).unwrap();
+        fs::write(sb.join("bin/tool_b"), b"b").unwrap();
+        persist_bottle_to_cellar(&sa, Path::new("tool-a-1.0.tar.gz"), &cellar).unwrap();
+        persist_bottle_to_cellar(&sb, Path::new("tool-b-1.0.tar.gz"), &cellar).unwrap();
+        assert_eq!(fs::read(cellar.join("tool-a-1.0/bin/tool_a")).unwrap(), b"a");
+        assert_eq!(fs::read(cellar.join("tool-b-1.0/bin/tool_b")).unwrap(), b"b");
+        assert!(!cellar.join("bin").exists());
         let _ = fs::remove_dir_all(&tmp);
     }
 }
