@@ -2617,6 +2617,13 @@
       "tested_on": "2026-12-24",
       "hardware": "precision-7680",
       "verified": "obuntu-phone virtual-screen start --preset portrait created a live Hyprland headless output (HEADLESS-OBUNTU-PHONE-1 at 1080x2400 @ 2.0x), status reported it active, and stop removed it cleanly leaving only the built-in display. Streaming to a paired phone was not tested."
+    },
+    {
+      "id": "mac-apps-aot",
+      "name": "Run macOS apps natively (Mac AOT engine)",
+      "description": "Installs macOS apps (.app, .dmg, .pkg, .zip, Homebrew) and runs them as native Linux processes: Apple Silicon code is translated to x86_64 once at install time, and Apple frameworks (Darwin, Foundation, ObjC, Swift, AppKit, SwiftUI, CoreGraphics, Metal/Vulkan, CoreAudio/PipeWire, WebKit/QuickJS) are implemented natively on Linux. No VM or Wine.",
+      "area": "Apps",
+      "status": "experimental"
     }
   ]
 }

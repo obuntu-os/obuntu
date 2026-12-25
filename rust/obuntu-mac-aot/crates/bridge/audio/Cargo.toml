@@ -1,0 +1,19 @@
+[package]
+name = "obuntu-bridge-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CoreAudio, AudioUnit, AudioToolbox and CoreMIDI for Mac apps on PipeWire and the ALSA sequencer"
+
+[dependencies]
+obuntu-abi-darwin = { path = "../../abi/darwin" }
+obuntu-abi-foundation = { path = "../../abi/foundation" }
+obuntu-abi-objc = { path = "../../abi/objc" }
+obuntu-abi-swift = { path = "../../abi/swift" }
+
+[features]
+# What only tests of other crates need.
+testing = []
+
+[lints]
+workspace = true

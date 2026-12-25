@@ -1,0 +1,26 @@
+[package]
+name = "obuntu-mac-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Obuntu Mac AOT CLI: install (.dmg/.pkg/.zip/.tar/.app/brew), compile, inspect, run, and bench"
+
+[[bin]]
+name = "obuntu-mac-aot"
+path = "src/main.rs"
+
+[dependencies]
+obuntu-abi-darwin = { path = "../abi/darwin" }
+obuntu-abi-objc = { path = "../abi/objc" }
+obuntu-aot-arm64 = { path = "../core/aot-arm64" }
+obuntu-bridge-audio = { path = "../bridge/audio" }
+obuntu-bridge-gpu = { path = "../bridge/gpu" }
+obuntu-bridge-security = { path = "../bridge/security" }
+obuntu-bridge-wayland = { path = "../bridge/wayland" }
+obuntu-macho = { path = "../core/macho" }
+obuntu-mac-pkg = { path = "../pkg" }
+obuntu-mac-runtime = { path = "../core/runtime" }
+obuntu-telemetry = { path = "../core/telemetry" }
+
+[lints]
+workspace = true
