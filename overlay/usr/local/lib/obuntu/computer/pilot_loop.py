@@ -965,9 +965,11 @@ def run_native_task(
                                                  confirm_enabled, dry_run, background, redact, res.label,
                                                  ground_mode=ground_mode, type_focus=type_focus and not batch_focused,
                                                  clicks=turn_clicks)
-                    if outcome.ok and not outcome.skipped and act.kind in (
-                            "click", "double_click", "triple_click", "element_click", "key", "open_app", "focus_window"):
-                        batch_focused = True
+                    if outcome.ok and not outcome.skipped:
+                        if _batch_focuses_input(act):
+                            batch_focused = True
+                        elif act.kind == "key" and (act.keys or "").strip().lower() == "escape":
+                            batch_focused = False
                     if outcome.detail.startswith("HANDOFF:"):
                         why = outcome.detail[len("HANDOFF:"):].strip()
                         hand_off("sign_in", why, step)
@@ -1289,6 +1291,19 @@ def _scroll_pos(act: PilotAction, state: ScreenState) -> tuple[int, int] | None:
 def _find_el(state: ScreenState, el_id: str) -> UIElement | None:
     low = (el_id or "").strip().lower()
     return next((e for e in state.elements if e.id.lower() == low), None)
+
+
+_FOCUS_KEYS = frozenset({
+    "tab", "shift+tab", "iso_left_tab", "ctrl+l", "alt+d", "ctrl+f", "ctrl+k", "f6", "slash", "/",
+})
+
+
+def _batch_focuses_input(act: PilotAction) -> bool:
+    if act.kind in ("click", "double_click", "triple_click", "element_click", "open_app", "focus_window"):
+        return True
+    if act.kind == "key":
+        return (act.keys or "").strip().lower() in _FOCUS_KEYS
+    return False
 
 
 def _run_one(act: PilotAction, state: ScreenState, be: PilotProvider, actuator: Any, hud: Any, monitor: Any,
