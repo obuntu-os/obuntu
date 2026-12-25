@@ -957,8 +957,9 @@ def run_native_task(
                                     "sensitive": bool(rtgt and rtgt.sensitive),
                                     "say": ract.say,
                                 }
-                                if mem_steps and mem_steps[-1].get("kind") in ("click", "double_click", "right_click", "element_click"):
-                                    mem_steps[-1] = rstep
+                                midx = cc.get("mem_idx")
+                                if isinstance(midx, int) and 0 <= midx < len(mem_steps):
+                                    mem_steps[midx] = rstep
                                 else:
                                     mem_steps.append(rstep)
                             except Exception:
@@ -1016,6 +1017,7 @@ def run_native_task(
                 # --- act -------------------------------------------------------------
                 outcomes: list[ActionOutcome] = []
                 turn_clicks: list[dict[str, Any]] = []
+                act_mem_idx: dict[int, int] = {}
                 stop_all = False
                 for i, act in enumerate(res.actions):
                     if stopped() or monitor.is_paused() or lockstate.is_locked():
@@ -1068,6 +1070,7 @@ def run_native_task(
                                     "sensitive": bool(_mtgt and _mtgt.sensitive),
                                     "say": act.say,
                                 })
+                                act_mem_idx[id(act)] = len(mem_steps) - 1
                         except Exception:
                             pass
                     outcomes.append(outcome)
@@ -1091,6 +1094,7 @@ def run_native_task(
                                                    if shot_path else None)
                             lc["before_dhash"] = cur_dhash
                             lc["retried"] = False
+                            lc["mem_idx"] = act_mem_idx.get(id(la))
                             pending_verify["click"] = lc
                 aw_key = str((state.active_window or {}).get("address") or (state.active_window or {}).get("title") or "")
                 sig = tuple([aw_key] + [
