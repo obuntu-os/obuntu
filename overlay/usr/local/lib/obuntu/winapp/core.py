@@ -174,23 +174,25 @@ def load_policy() -> dict:
             return pol
         if isinstance(sec, dict):
             found.append((sec, org))
+    explicit_store = False
     for sec, org in found:
         pol["managed"] = True
         pol["org"] = pol["org"] or org if isinstance(org, str) else pol["org"]
-        explicit_store = isinstance(sec.get("allow_windows_store"), bool)
+        if isinstance(sec.get("allow_windows_store"), bool):
+            explicit_store = True
         for k, kind in (("enabled", bool), ("allow_wine", bool), ("allow_vm", bool),
                         ("allow_own_installers", bool), ("allow_windows_store", bool)):
             if isinstance(sec.get(k), kind):
                 pol[k] = sec[k]
-        # Existing catalog-only policies (allow_own_installers=false) also gate the public winget store
-        # unless the organisation explicitly opted in with allow_windows_store=true.
-        if not pol["allow_own_installers"] and not explicit_store:
-            pol["allow_windows_store"] = False
         for k in ("allowed_apps", "blocked_apps"):
             if isinstance(sec.get(k), list) and all(isinstance(x, str) for x in sec[k]):
                 pol[k] = list(sec[k])
         if isinstance(sec.get("backends"), dict):
             pol["backends"] = {str(a): b for a, b in sec["backends"].items() if b in BACKENDS}
+    # Existing catalog-only policies (allow_own_installers=false) also gate the public winget store
+    # unless the organisation explicitly set allow_windows_store in any merged policy file.
+    if not pol["allow_own_installers"] and not explicit_store:
+        pol["allow_windows_store"] = False
     return pol
 
 

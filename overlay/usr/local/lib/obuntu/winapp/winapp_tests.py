@@ -764,6 +764,14 @@ Installers:
             self.assertEqual(cli.main(["store", "list", "--json"]), 3)
         self.assertIn("LockedOrg", json.loads(o.getvalue())["error"])
 
+        # Explicit allow_windows_store=true in policy.json survives a later windows-apps.json with allowed_apps only.
+        p_main = core.sysp("/etc/obuntu/managed/policy.json")
+        p_main.write_text(json.dumps({"org": "LockedOrg", "settings": {"windows_apps": {"allow_own_installers": False, "allow_windows_store": True}}}))
+        p.write_text(json.dumps({"windows_apps": {"allowed_apps": ["VideoLAN.VLC"]}}))
+        merged = core.load_policy()
+        self.assertTrue(merged["allow_windows_store"])
+        self.assertFalse(merged["allow_own_installers"])
+
     def _write_dl(self, entry: dict, data: bytes) -> pathlib.Path:
         dl = pathlib.Path(TMP) / "dl.exe"
         dl.write_bytes(data)
