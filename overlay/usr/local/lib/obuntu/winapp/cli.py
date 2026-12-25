@@ -775,7 +775,7 @@ def store_info(pkg_id: str, as_json: bool = False) -> int:
     return 0
 
 
-def store_install(pkg_id: str, backend: str = "", dry_run: bool = False, as_json: bool = False) -> int:
+def store_install(pkg_id: str, backend: str = "", exe: str = "", dry_run: bool = False, as_json: bool = False) -> int:
     pol = core.load_policy()
     slug = store.slug_for_winget(pkg_id)
     ok, why = core.store_allowed(pol, slug, pkg_id)
@@ -812,9 +812,9 @@ def store_install(pkg_id: str, backend: str = "", dry_run: bool = False, as_json
         return 0
 
     apps, cfg = core.load_apps(), core.load_config()
-    probe = {"id": entry["id"], "backend": backend or "auto", "prefer": entry["prefer"]}
+    probe = {"id": entry["id"], "winget_id": entry["winget_id"], "backend": backend or "", "prefer": entry["prefer"]}
     try:
-        chosen, _ = core.pick_backend(probe, cfg, pol, availability(), core.native_supports(entry["id"]))
+        chosen, _ = core.choose_backend(probe, cfg, pol, availability(), core.native_supports(entry["id"]))
     except WinappError as e:
         return fail(str(e), 4)
     app = {
@@ -835,11 +835,18 @@ def store_install(pkg_id: str, backend: str = "", dry_run: bool = False, as_json
             return fail("The native layer could not install this app.", 5)
         app["backend"] = "native"
     elif chosen == "wine":
-        rc = _install_wine(app, entry, None, "", cfg)
+        rc = _install_wine(app, entry, None, exe, cfg)
         if rc:
             return rc
     else:
-        rc = _install_vm(app, entry, None, entry.get("exe", ""))
+        winexe = exe or entry.get("exe", "")
+        if not winexe:
+            return fail(
+                "Installing a winget package in the Windows VM requires --exe 'C:\\Program Files\\App\\app.exe' "
+                "(or install with --backend wine for automatic .exe discovery).",
+                2,
+            )
+        rc = _install_vm(app, entry, None, winexe)
         if rc:
             return rc
     apps[entry["id"]] = app
@@ -900,6 +907,11 @@ def store_cmd(rest: list[str], as_json: bool = False) -> int:
         i = sub_rest.index("--backend")
         backend = sub_rest[i + 1] if i + 1 < len(sub_rest) else ""
         del sub_rest[i : i + 2]
+    exe = ""
+    if "--exe" in sub_rest:
+        i = sub_rest.index("--exe")
+        exe = sub_rest[i + 1] if i + 1 < len(sub_rest) else ""
+        del sub_rest[i : i + 2]
     if sub == "list":
         return store_list(as_json)
     if sub == "search" and sub_rest:
@@ -907,12 +919,12 @@ def store_cmd(rest: list[str], as_json: bool = False) -> int:
     if sub == "info" and sub_rest:
         return store_info(sub_rest[0], as_json=as_json)
     if sub == "install" and sub_rest:
-        return store_install(sub_rest[0], backend=backend, dry_run=dry_run, as_json=as_json)
+        return store_install(sub_rest[0], backend=backend, exe=exe, dry_run=dry_run, as_json=as_json)
     if sub == "ms-store":
         return store_ms_store(dry_run=dry_run, as_json=as_json)
     return fail(
         "Usage: obuntu-winapp store list | search <query> | info <Publisher.Package> | "
-        "install <Publisher.Package> [--dry-run] | ms-store [--dry-run]",
+        "install <Publisher.Package> [--backend auto|wine|vm] [--exe 'C:\\path\\app.exe'] [--dry-run] | ms-store [--dry-run]",
         2,
     )
 
@@ -1071,7 +1083,11 @@ def open_with(files: list[str]) -> int:
         return fail("Use: obuntu-winapp open-with FILE", 2)
     apps = core.load_apps()
     pol = core.load_policy()
-    opts = [{"value": i, "label": v["name"]} for i, v in sorted(apps.items()) if core.app_allowed(pol, i)[0]]
+    opts = [
+        {"value": i, "label": v["name"]}
+        for i, v in sorted(apps.items())
+        if core.app_allowed(pol, i, aliases=(v.get("winget_id", ""),))[0]
+    ]
     if not opts:
         confirm("No Windows apps yet", "Add a Windows app first: Super+Space, Apps, Windows apps.", "OK")
         return 1

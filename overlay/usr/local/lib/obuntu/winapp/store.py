@@ -45,9 +45,10 @@ def validate_winget_id(pkg_id: str) -> bool:
 
 
 def slug_for_winget(pkg_id: str) -> str:
-    """Derive a stable obuntu-winapp app ID slug from a winget PackageIdentifier."""
+    """Derive a stable obuntu-winapp app ID slug within core.ID_RE's 40-char limit."""
     slug = re.sub(r"[^a-z0-9]+", "-", pkg_id.lower()).strip("-")
-    return slug[:48] or "winapp"
+    slug = slug[:40].rstrip("-")
+    return slug or "winapp"
 
 
 def manifest_dir_path(pkg_id: str) -> str:
@@ -59,16 +60,29 @@ def manifest_dir_path(pkg_id: str) -> str:
     return "manifests/" + first + "/" + "/".join(parts)
 
 
-def _version_sort_key(ver: str) -> tuple:
+def _parse_ver_tokens(part: str) -> tuple:
     tokens = []
-    for part in re.split(r"[.\-_+]", ver):
-        if part.isdigit():
-            tokens.append((1, int(part), ""))
-        else:
-            tokens.append((0, 0, part.lower()))
-    # Prefer non-prerelease versions when numeric prefixes tie
-    is_pre = 0 if re.search(r"(alpha|beta|rc|preview|pre|dev|nightly)", ver, re.I) else 1
-    return (tuple(tokens), is_pre)
+    for tok in re.split(r"[._+]", part):
+        if tok.isdigit():
+            tokens.append((1, int(tok), ""))
+        elif tok:
+            tokens.append((0, 0, tok.lower()))
+    return tuple(tokens)
+
+
+def _version_sort_key(ver: str) -> tuple:
+    """Sort semver/dotted versions so stable releases outrank prereleases of the same version (1.0.0 > 1.0.0-rc.1)."""
+    if "-" in ver:
+        base, pre = ver.split("-", 1)
+        is_stable = 0
+    elif re.search(r"(alpha|beta|rc|preview|pre|dev|nightly)", ver, re.I):
+        m = re.match(r"^([0-9]+(?:\.[0-9]+)*)(.*)$", ver)
+        base, pre = (m.group(1), m.group(2)) if m else (ver, "")
+        is_stable = 0
+    else:
+        base, pre = ver, ""
+        is_stable = 1
+    return (_parse_ver_tokens(base), is_stable, _parse_ver_tokens(pre))
 
 
 # --------------------------------------------------------------------------- featured catalog
@@ -195,7 +209,8 @@ def parse_winget_installer_yaml(text: str) -> dict:
     in_top_switches = False
     in_item_switches = False
     current: dict | None = None
-    item_indent = -1
+    list_indent: int | None = None
+    item_prop_indent: int | None = None
     switch_indent = -1
 
     for raw_line in text.splitlines():
@@ -204,10 +219,17 @@ def parse_winget_installer_yaml(text: str) -> dict:
             continue
         indent = len(raw_line) - len(raw_line.lstrip(" "))
 
-        if indent == 0 and not (in_installers and (stripped.startswith("- ") or stripped == "-")):
+        is_top_list_item = (
+            in_installers
+            and (stripped.startswith("- ") or stripped == "-")
+            and (list_indent is None or indent == list_indent)
+        )
+        if indent == 0 and not is_top_list_item:
             in_installers = False
             in_top_switches = False
             in_item_switches = False
+            list_indent = None
+            item_prop_indent = None
             if current is not None:
                 top["Installers"].append(current)
                 current = None
@@ -232,19 +254,20 @@ def parse_winget_installer_yaml(text: str) -> dict:
             continue
 
         if in_installers:
-            if stripped.startswith("- ") or stripped == "-":
+            if is_top_list_item:
                 in_item_switches = False
                 if current is not None:
                     top["Installers"].append(current)
                 current = {"InstallerSwitches": {}}
-                item_indent = indent
+                list_indent = indent
+                item_prop_indent = None
                 rest = stripped[1:].strip()
                 if rest and ":" in rest:
                     k, v = rest.split(":", 1)
                     if v.strip():
                         current[k.strip()] = _unquote_yaml_scalar(v)
                 continue
-            if current is None:
+            if current is None or list_indent is None:
                 continue
             if in_item_switches and indent > switch_indent:
                 if ":" in stripped and not stripped.startswith("-"):
@@ -253,15 +276,23 @@ def parse_winget_installer_yaml(text: str) -> dict:
                         current["InstallerSwitches"][sk.strip()] = _unquote_yaml_scalar(sv)
                 continue
             in_item_switches = False
-            if indent > item_indent and ":" in stripped and not stripped.startswith("-"):
-                k, v = stripped.split(":", 1)
-                k = k.strip()
-                v = v.strip()
-                if k == "InstallerSwitches" and not v:
-                    in_item_switches = True
-                    switch_indent = indent
-                elif v:
-                    current[k] = _unquote_yaml_scalar(v)
+            # Only accept direct properties of the installer item; ignore nested lists like AppsAndFeaturesEntries.
+            if stripped.startswith("-"):
+                continue
+            if indent > list_indent:
+                if item_prop_indent is None:
+                    item_prop_indent = indent
+                if indent != item_prop_indent:
+                    continue
+                if ":" in stripped:
+                    k, v = stripped.split(":", 1)
+                    k = k.strip()
+                    v = v.strip()
+                    if k == "InstallerSwitches" and not v:
+                        in_item_switches = True
+                        switch_indent = indent
+                    elif v:
+                        current[k] = _unquote_yaml_scalar(v)
 
     if current is not None:
         top["Installers"].append(current)
