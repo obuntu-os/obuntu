@@ -198,8 +198,9 @@ PanelWindow {
     Rectangle {
         id: card
         anchors.centerIn: parent
+        anchors.verticalCenterOffset: -12
         width: Math.min(520, parent.width - 40)
-        height: Math.min(body.implicitHeight + 40, parent.height - 80)
+        height: Math.min(body.implicitHeight + 40, parent.height - 136)
         radius: Theme.radiusLg
         color: Theme.c.bg
         border.width: 1
