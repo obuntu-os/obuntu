@@ -117,23 +117,46 @@ def _parse_desktop_kv(path: pathlib.Path) -> dict[str, str]:
     return kv
 
 
+def _bundle_from_exec(exec_line: str) -> str:
+    m = re.search(r"([^/\"']+\.app)(?=['\"\s]|$)", exec_line)
+    return m.group(1) if m else ""
+
+
+def _add_unique(lst: list[str], item: str):
+    if item and item not in lst:
+        lst.append(item)
+
+
 def installed_entries() -> dict:
     """Discover already-installed Mac apps from launchers and ~/Applications/Mac/."""
     bundles = _scan_installed_bundles()
     entries: dict[str, dict] = {}
-    matched_bundles: set[str] = set()
+    bundle_to_id: dict[str, str] = {}
+
+    def record_icon(entry: dict, icon_val: str):
+        if not icon_val:
+            return
+        try:
+            p = pathlib.Path(icon_val)
+            if p.parent == ICON_DIR:
+                _add_unique(entry.setdefault("icon_paths", []), str(p))
+        except Exception:
+            pass
 
     if DESKTOP_DIR.is_dir():
-        for desktop in sorted(DESKTOP_DIR.glob("obuntu-mac-*.desktop")):
-            if desktop.name.startswith("obuntu-mac-aot-"):
-                continue
+        desktop_files = sorted(DESKTOP_DIR.glob("obuntu-mac-*.desktop"))
+        # Process legacy obuntu-mac-<id>.desktop first so their explicit IDs win, then AOT launchers.
+        legacy = [d for d in desktop_files if not d.name.startswith("obuntu-mac-aot-")]
+        aot = [d for d in desktop_files if d.name.startswith("obuntu-mac-aot-")]
+
+        for desktop in legacy:
             kv = _parse_desktop_kv(desktop)
             app_id = kv.get("X-Obuntu-MacApp") or desktop.stem.removeprefix("obuntu-mac-")
             if not app_id:
                 continue
             name = kv.get("Name") or app_id
             wm = kv.get("StartupWMClass") or ""
-            explicit_bundle = kv.get("X-Obuntu-MacApp-Bundle") or ""
+            explicit_bundle = kv.get("X-Obuntu-MacApp-Bundle") or _bundle_from_exec(kv.get("Exec", ""))
             found = None
             if explicit_bundle and (APPS_DIR / explicit_bundle).is_dir():
                 found = next((b for b in bundles if b["bundle"] == explicit_bundle), {
@@ -157,28 +180,68 @@ def installed_entries() -> dict:
                         (b for b in bundles if id_tok in b["slug"].split("-") or id_tok in b["name_slug"].split("-")),
                         None,
                     )
+            bundle_name = found["bundle"] if found is not None else (explicit_bundle or f"{name}.app")
+            entry = {
+                "id": app_id,
+                "name": name,
+                "bundle": bundle_name,
+                "bundle_id": (found.get("bundle_id") if found is not None else "") or wm,
+                "status": "installed",
+                "desktop_paths": [str(desktop)],
+                "icon_paths": [],
+            }
+            record_icon(entry, kv.get("Icon", ""))
+            entries[app_id] = entry
             if found is not None:
-                matched_bundles.add(found["bundle"])
-                entries[app_id] = {
-                    "id": app_id,
-                    "name": name,
-                    "bundle": found["bundle"],
-                    "bundle_id": found.get("bundle_id") or wm,
-                    "status": "installed",
-                    "desktop_path": str(desktop),
-                }
+                bundle_to_id[found["bundle"]] = app_id
+
+        for desktop in aot:
+            kv = _parse_desktop_kv(desktop)
+            name = kv.get("Name") or desktop.stem.removeprefix("obuntu-mac-aot-")
+            wm = kv.get("StartupWMClass") or ""
+            explicit_bundle = _bundle_from_exec(kv.get("Exec", ""))
+            found = None
+            if explicit_bundle:
+                found = next((b for b in bundles if b["bundle"] == explicit_bundle), None)
+            if found is None and wm:
+                found = next((b for b in bundles if b["bundle_id"] and b["bundle_id"].lower() == wm.lower()), None)
+            if found is None:
+                name_slug = _slug(name)
+                found = next(
+                    (b for b in bundles if b["slug"] == name_slug or b["name_slug"] == name_slug),
+                    None,
+                )
+            if found is not None and found["bundle"] in bundle_to_id:
+                existing = entries[bundle_to_id[found["bundle"]]]
+                _add_unique(existing.setdefault("desktop_paths", []), str(desktop))
+                record_icon(existing, kv.get("Icon", ""))
+                continue
+            if found is not None:
+                app_id = found["slug"] or _slug(found["bundle_id"]) or found["stem"].lower()
+                bundle_name = found["bundle"]
+                bundle_id = found["bundle_id"] or wm
             else:
-                entries[app_id] = {
-                    "id": app_id,
-                    "name": name,
-                    "bundle": explicit_bundle or f"{name}.app",
-                    "bundle_id": wm,
-                    "status": "installed",
-                    "desktop_path": str(desktop),
-                }
+                app_id = _slug(name) or desktop.stem.removeprefix("obuntu-mac-aot-")
+                bundle_name = explicit_bundle or f"{name}.app"
+                bundle_id = wm
+            if not app_id:
+                continue
+            entry = entries.setdefault(app_id, {
+                "id": app_id,
+                "name": name,
+                "bundle": bundle_name,
+                "bundle_id": bundle_id,
+                "status": "installed",
+                "desktop_paths": [],
+                "icon_paths": [],
+            })
+            _add_unique(entry.setdefault("desktop_paths", []), str(desktop))
+            record_icon(entry, kv.get("Icon", ""))
+            if found is not None:
+                bundle_to_id[found["bundle"]] = app_id
 
     for b in bundles:
-        if b["bundle"] in matched_bundles:
+        if b["bundle"] in bundle_to_id:
             continue
         app_id = b["slug"] or _slug(b["bundle_id"]) or b["stem"].lower()
         if app_id and app_id not in entries:
@@ -188,6 +251,8 @@ def installed_entries() -> dict:
                 "bundle": b["bundle"],
                 "bundle_id": b["bundle_id"],
                 "status": "installed",
+                "desktop_paths": [],
+                "icon_paths": [],
             }
     return entries
 
@@ -633,8 +698,15 @@ def cmd_remove(app_id: str):
     a = app_entry(app_id)
     shutil.rmtree(installed_path(a), ignore_errors=True)
     targets = [DESKTOP_DIR / f"obuntu-mac-{app_id}.desktop", ICON_DIR / f"{app_id}.png"]
-    if a.get("desktop_path"):
-        targets.append(pathlib.Path(a["desktop_path"]))
+    for p in a.get("desktop_paths", []):
+        targets.append(pathlib.Path(p))
+    for p in a.get("icon_paths", []):
+        targets.append(pathlib.Path(p))
+    if a.get("bundle_id"):
+        safe_bid = re.sub(r"[^A-Za-z0-9._-]", "_", a["bundle_id"]).lstrip(".")
+        if safe_bid:
+            targets.append(DESKTOP_DIR / f"obuntu-mac-aot-{safe_bid}.desktop")
+            targets.append(ICON_DIR / f"{safe_bid}.png")
     for p in targets:
         p.unlink(missing_ok=True)
     if shutil.which("update-desktop-database") and DESKTOP_DIR.is_dir():

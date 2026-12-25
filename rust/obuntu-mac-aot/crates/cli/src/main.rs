@@ -432,6 +432,84 @@ pub(crate) fn safe_cache_child(base: &Path, raw: &str, fallback: &str) -> Result
     }
 }
 
+fn move_dir_replace(src: &Path, dst: &Path) -> Result<(), String> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let backup = dst.with_file_name(format!(
+        "{}.old",
+        dst.file_name().and_then(|s| s.to_str()).unwrap_or("pkg")
+    ));
+    let _ = fs::remove_dir_all(&backup);
+    let had_existing = dst.exists();
+    if had_existing {
+        fs::rename(dst, &backup).map_err(|e| format!("backup existing {}: {e}", dst.display()))?;
+    }
+    let moved = fs::rename(src, dst).or_else(|_| copy_dir_recursive(src, dst));
+    if let Err(e) = moved {
+        if had_existing {
+            let _ = fs::rename(&backup, dst);
+        }
+        return Err(e);
+    }
+    let _ = fs::remove_dir_all(&backup);
+    Ok(())
+}
+
+/// Move an extracted CLI tool / Homebrew bottle tree from a temporary staging folder into a
+/// permanent per-package directory under `cellar_dir` (`<cache>/Cellar/<pkg>`), replacing any
+/// previous version of that package as a whole while keeping sibling dependencies intact.
+fn persist_bottle_to_cellar(
+    staging_dir: &Path,
+    source: &Path,
+    cellar_dir: &Path,
+) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    let entries: Vec<_> = fs::read_dir(staging_dir)
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name() != ".DS_Store")
+        .collect();
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    fs::create_dir_all(cellar_dir).map_err(|e| e.to_string())?;
+    let all_dirs = entries
+        .iter()
+        .all(|e| fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_dir()));
+    let mut remaps = Vec::new();
+    if all_dirs {
+        for entry in entries {
+            let src_path = entry.path();
+            let raw_name = entry.file_name();
+            let name = raw_name.to_string_lossy();
+            let dst_path = safe_cache_child(cellar_dir, &name, "pkg")?;
+            move_dir_replace(&src_path, &dst_path)?;
+            remaps.push((src_path, dst_path));
+        }
+    } else {
+        let raw_stem = source
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("pkg")
+            .split('.')
+            .next()
+            .unwrap_or("pkg");
+        let dst_path = safe_cache_child(cellar_dir, raw_stem, "pkg")?;
+        move_dir_replace(staging_dir, &dst_path)?;
+        remaps.push((staging_dir.to_path_buf(), dst_path));
+    }
+    Ok(remaps)
+}
+
+fn remap_staged_path(path: &Path, remaps: &[(PathBuf, PathBuf)]) -> PathBuf {
+    for (old_prefix, new_prefix) in remaps {
+        if let Ok(rel) = path.strip_prefix(old_prefix) {
+            return new_prefix.join(rel);
+        }
+    }
+    path.to_path_buf()
+}
+
 pub(crate) struct StagingGuard(pub(crate) PathBuf);
 impl Drop for StagingGuard {
     fn drop(&mut self) {
@@ -532,10 +610,25 @@ fn install_source(
         installed_apps.push(final_app);
     }
 
+    let bottle_remaps = if extracted.format != PackageFormat::AppBundle
+        && extracted.format != PackageFormat::MachO
+        && (extracted.discovered_apps.is_empty() || !extracted.discovered_machos.is_empty())
+    {
+        let cellar = cache_dir.join("Cellar");
+        let remaps = persist_bottle_to_cellar(&staging_guard.0, source, &cellar)?;
+        for (_, dst) in &remaps {
+            println!("Installed package tree -> {}", dst.display());
+        }
+        remaps
+    } else {
+        Vec::new()
+    };
+
     for macho in &extracted.discovered_machos {
+        let macho = remap_staged_path(macho, &bottle_remaps);
         let raw_stem = macho.file_name().and_then(|s| s.to_str()).unwrap_or("binary");
         let stem = sanitize_path_component(raw_stem, "binary");
-        let bytes = fs::read(macho).map_err(|e| e.to_string())?;
+        let bytes = fs::read(&macho).map_err(|e| e.to_string())?;
         let (elf_bytes, summary) = compile_macho_to_elf(&bytes, pref, &tel)?;
         let out_dir = cache_dir.join("bin");
         fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
@@ -1007,5 +1100,36 @@ mod tests {
             assert!(tmp.is_dir());
         }
         assert!(!tmp.exists());
+    }
+
+    #[test]
+    fn persist_bottle_to_cellar_replaces_versions_and_keeps_siblings() {
+        let tmp = env::temp_dir().join(format!("obuntu-cellar-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let cellar = tmp.join("Cellar");
+        let s1 = tmp.join("stage1");
+        let s_dep = tmp.join("stage_dep");
+        let s2 = tmp.join("stage2");
+
+        // Install dependency bottle (library-only) + tool v1.0
+        fs::create_dir_all(s_dep.join("oniguruma/6.9/lib")).unwrap();
+        fs::write(s_dep.join("oniguruma/6.9/lib/libonig.dylib"), b"dep").unwrap();
+        persist_bottle_to_cellar(&s_dep, Path::new("oniguruma.tar.gz"), &cellar).unwrap();
+
+        fs::create_dir_all(s1.join("jq/1.0/bin")).unwrap();
+        fs::write(s1.join("jq/1.0/bin/jq"), b"v1").unwrap();
+        fs::write(s1.join("jq/1.0/old.txt"), b"stale").unwrap();
+        let r1 = persist_bottle_to_cellar(&s1, Path::new("jq.tar.gz"), &cellar).unwrap();
+        assert_eq!(remap_staged_path(&s1.join("jq/1.0/bin/jq"), &r1), cellar.join("jq/1.0/bin/jq"));
+        assert!(cellar.join("jq/1.0/old.txt").is_file());
+
+        // Re-install tool v2.0 -> replaces jq as a whole while keeping oniguruma intact
+        fs::create_dir_all(s2.join("jq/2.0/bin")).unwrap();
+        fs::write(s2.join("jq/2.0/bin/jq"), b"v2").unwrap();
+        persist_bottle_to_cellar(&s2, Path::new("jq.tar.gz"), &cellar).unwrap();
+        assert!(!cellar.join("jq/1.0").exists());
+        assert_eq!(fs::read(cellar.join("jq/2.0/bin/jq")).unwrap(), b"v2");
+        assert_eq!(fs::read(cellar.join("oniguruma/6.9/lib/libonig.dylib")).unwrap(), b"dep");
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
