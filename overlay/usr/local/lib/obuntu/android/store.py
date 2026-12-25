@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import os
 import pathlib
 import platform
@@ -22,6 +23,21 @@ MAX_STORE_APK_BYTES = 250 * 1024 * 1024  # 250 MiB upper bound for store APKs
 
 class StoreHashMismatch(AndroidError):
     """Downloaded store APK did not match its pinned SHA-256 hash."""
+
+
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse HTTP redirects that downgrade an HTTPS store download to plaintext."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        parsed = urllib.parse.urlparse(resolved)
+        if parsed.scheme != "https" or not parsed.netloc:
+            raise AndroidError(f"Refused non-HTTPS redirect target: {resolved}")
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+def _default_https_opener(req, timeout: int = 60):
+    return urllib.request.build_opener(_HttpsOnlyRedirectHandler).open(req, timeout=timeout)
 
 
 def _store_catalog_files() -> list[pathlib.Path]:
@@ -133,7 +149,7 @@ def sha256_file(path: pathlib.Path) -> str:
 def download_verified(
     entry: dict,
     machine: str | None = None,
-    opener=urllib.request.urlopen,
+    opener=_default_https_opener,
     max_bytes: int = MAX_STORE_APK_BYTES,
 ) -> pathlib.Path:
     """Download a pinned store APK into the user cache and verify its SHA-256 before returning."""
@@ -159,20 +175,20 @@ def download_verified(
         with os.fdopen(fd, "wb") as out_f:
             try:
                 resp = opener(req, timeout=60)
-            except (urllib.error.URLError, OSError, TimeoutError) as exc:
+                with resp:
+                    while True:
+                        chunk = resp.read(256 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise AndroidError(
+                                f"Download for {entry['name']} exceeded the {max_bytes // (1024 * 1024)} MiB safety limit."
+                            )
+                        h.update(chunk)
+                        out_f.write(chunk)
+            except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as exc:
                 raise AndroidError(f"Could not download {entry['name']} from {dl['url']}: {exc}") from exc
-            with resp:
-                while True:
-                    chunk = resp.read(256 * 1024)
-                    if not chunk:
-                        break
-                    total += len(chunk)
-                    if total > max_bytes:
-                        raise AndroidError(
-                            f"Download for {entry['name']} exceeded the {max_bytes // (1024 * 1024)} MiB safety limit."
-                        )
-                    h.update(chunk)
-                    out_f.write(chunk)
         got = h.hexdigest()
         if got != expected:
             raise StoreHashMismatch(

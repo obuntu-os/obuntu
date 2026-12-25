@@ -731,9 +731,26 @@ def cmd_gui(page: str = "hub") -> int:
         )
         if not chosen:
             return 0
+        st = core.collect_status(live=False)
+        store_name = stores[chosen]["name"]
+        if not st["waydroid_installed"] or not st["images_initialized"]:
+            if not confirm(
+                "Set up Android apps?",
+                f"To install {store_name}, Obuntu first needs to set up the optional Android runtime "
+                "(Waydroid Vanilla — zero Google telemetry, native Wayland windows).\n\n"
+                "Set up the Android runtime and install this store now?",
+                "Set up & Install",
+            ):
+                return 0
+            if shutil.which("obuntu-task"):
+                cmd = f"obuntu-android setup && obuntu-android store install {shlex.quote(chosen)}"
+                return subprocess.call(["obuntu-task", f"Installing {store_name}", cmd])
+            if cmd_setup(gapps=False) != 0:
+                error_dialog("Android setup failed", "Could not finish setting up the Android runtime.")
+                return 5
         if shutil.which("obuntu-task"):
             return subprocess.call(
-                ["obuntu-task", f"Installing {stores[chosen]['name']}", f"obuntu-android store install {shlex.quote(chosen)}"]
+                ["obuntu-task", f"Installing {store_name}", f"obuntu-android store install {shlex.quote(chosen)}"]
             )
         return cmd_store_install(chosen)
 

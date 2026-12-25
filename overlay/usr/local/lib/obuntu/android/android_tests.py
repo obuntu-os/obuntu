@@ -623,6 +623,56 @@ class OptionalAndroidStoresTest(Fresh):
         self.assertEqual(rc, 3)
         self.assertIn("Acme", json.loads(buf.getvalue())["error"])
 
+    def test_download_refuses_http_redirect_and_wraps_stream_errors(self):
+        import hashlib
+        import urllib.request
+        from android import store
+
+        # HTTPS -> HTTP downgrade redirect is refused by _HttpsOnlyRedirectHandler.
+        handler = store._HttpsOnlyRedirectHandler()
+        req = urllib.request.Request("https://example.org/store.apk")
+        with self.assertRaises(core.AndroidError):
+            handler.redirect_request(req, None, 302, "Found", {}, "http://insecure.example.org/store.apk")
+
+        # Mid-stream read error raises AndroidError cleanly (no raw traceback).
+        class FailingResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _n=-1):
+                raise TimeoutError("connection reset mid-stream")
+
+        entry = {
+            "id": "demo",
+            "name": "Demo Store",
+            "package": "org.example.store",
+            "url": "https://example.org/demo.apk",
+            "sha256": hashlib.sha256(b"abc").hexdigest(),
+        }
+        with self.assertRaises(core.AndroidError) as ctx:
+            store.download_verified(entry, opener=lambda req, timeout=60: FailingResp())
+        self.assertIn("Could not download Demo Store", str(ctx.exception))
+
+    def test_gui_store_offers_runtime_setup_on_fresh_install(self):
+        calls = []
+
+        def fake_status(live=False):
+            return {"waydroid_installed": False, "images_initialized": False}
+
+        with mock.patch.dict(os.environ, {"OBUNTU_ANDROID_FORM_STDIN": "1"}), \
+                mock.patch.object(core, "collect_status", side_effect=fake_status), \
+                mock.patch.object(cli, "pick", return_value="fdroid"), \
+                mock.patch.object(cli, "confirm", return_value=True), \
+                mock.patch.object(cli.shutil, "which", return_value="/usr/local/bin/obuntu-task"), \
+                mock.patch.object(cli.subprocess, "call", side_effect=lambda cmd: calls.append(cmd) or 0):
+            rc = cli.cmd_gui("store")
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("obuntu-android setup && obuntu-android store install fdroid", calls[0][2])
+
 
 if __name__ == "__main__":
     unittest.main()
