@@ -186,6 +186,11 @@ def _goal_sensitive_reason(goal: str) -> str:
     return ""
 
 
+def text_is_blocked(text: str) -> bool:
+    """True if arbitrary text (e.g. typed content before discarding) mentions a blocked app/service."""
+    return bool(_text_block_reason(text) or _goal_sensitive_reason(text))
+
+
 def privacy_block_reason(
     goal: str,
     windows: list[dict[str, Any]] | None = None,
@@ -290,8 +295,6 @@ def sanitize_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 say = _sanitize_label(str(st.get("say") or ""), max_len=48)
                 if say:
                     item["target"] = say
-        if out and out[-1] == item:
-            continue
         out.append(item)
     return out
 

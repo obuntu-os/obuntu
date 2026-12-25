@@ -290,13 +290,43 @@ class RetrievalAndLoopTests(unittest.TestCase):
             self.assertEqual(res1["status"], "done")
             self.assertEqual(len(EM.load_episodes()), 1)
 
-            # 3. Similar task -> retrieves hint into obs.memory_hint
+            # 3. Similar task -> retrieves hint into obs.memory_hint (local backend only)
             seen_hints.clear()
             res2 = PL.run_native_task("Create folder 'Invoices' in Documents", FakeBackend(), "", policy=pol,
                                       confirm_enabled=False, hud=FakeHud(), actuator=FakeAct(), monitor=FakeMon(),
                                       steps_limit=5, observe_override=lambda **_k: st_ok, sleep=lambda _s: None)
             self.assertEqual(res2["status"], "done")
             self.assertTrue(any("File" in h for h in seen_hints), f"expected hint in {seen_hints}")
+
+            # 4. Cloud backend NEVER receives saved local memory hints
+            class CloudBackend(FakeBackend):
+                id = "cloud-fake"
+                kind = "cloud"
+                def sends_screenshots_off_device(self): return True
+                def available(self, _pol=None): return True, "ok"
+            seen_hints.clear()
+            PL.run_native_task("Create folder 'Taxes' in Documents", CloudBackend(), "", policy=pol,
+                               confirm_enabled=False, hud=FakeHud(), actuator=FakeAct(), monitor=FakeMon(),
+                               steps_limit=5, observe_override=lambda **_k: st_ok, sleep=lambda _s: None)
+            self.assertEqual(seen_hints, ["", ""], "cloud backend must not receive local memories")
+
+            # 5. Typing a Teams URL into a normal window permanently blocks recording for that run
+            class TypeTeamsBackend(FakeBackend):
+                def _step(self, session, obs):
+                    if session.steps == 0:
+                        return P.StepResult(actions=[P.PilotAction(kind="type", text="https://teams.microsoft.com/l/meetup")], label="fake")
+                    return P.StepResult(actions=[], done=True, message="done", label="fake")
+            class TypeAct(FakeAct):
+                def type_text(self, *_a, **_k): return True, "typed"
+            EM.clear_memory()
+            PL.run_native_task("Paste link in notes", TypeTeamsBackend(), "", policy=pol,
+                               confirm_enabled=False, hud=FakeHud(), actuator=TypeAct(), monitor=FakeMon(),
+                               steps_limit=5, observe_override=lambda **_k: st_ok, sleep=lambda _s: None)
+            self.assertEqual(EM.load_episodes(), [], "typed Teams link must block episode storage")
+
+            # 6. Repeated intentional steps (e.g. 2x Tab) are preserved in sanitize_steps
+            clean = EM.sanitize_steps([{"kind": "key", "keys": "Tab"}, {"kind": "key", "keys": "Tab"}])
+            self.assertEqual(len(clean), 2)
 
 
 if __name__ == "__main__":
