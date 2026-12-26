@@ -291,6 +291,12 @@ def pilot_profile(*, vram_gb: float | None = None, ram_gb: float | None = None,
         prof = {"prefer_pro": False, "gpu_layers": 0, "image_min_tokens": 256, "image_max_tokens": 768,
                 "threads": max(2, min(int(cpus), 16)), "flash_attn": False}
     prof.update({"tier": tier, "vram_gb": vram, "ram_gb": ram, "cpus": int(cpus)})
+    min_tok_env = (os.environ.get("OBUNTU_PILOT_IMAGE_MIN_TOKENS") or "").strip()
+    if min_tok_env:
+        try:
+            prof["image_min_tokens"] = max(64, min(int(prof["image_max_tokens"]), int(min_tok_env)))
+        except ValueError:
+            pass
     return prof
 
 
