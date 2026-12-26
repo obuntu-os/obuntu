@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from . import core
+from . import core, store
 from .core import AndroidError
 
 SELF = "/usr/local/bin/obuntu-android"
@@ -591,6 +591,93 @@ def root_remove_system() -> int:
 
 # --------------------------------------------------------------------------- GUI hub (Super+Space -> Apps -> Android apps)
 
+# --------------------------------------------------------------------------- optional Android app stores
+
+def cmd_store_list(as_json: bool = False) -> int:
+    pol = core.load_policy()
+    stores = store.load_stores()
+    installed = core.load_apps()
+    rows = []
+    for sid, entry in stores.items():
+        dl = store.select_download(entry)
+        allowed, reason = core.check_policy(pol, action="install", package=entry["package"], store=True)
+        rows.append(
+            {
+                "id": sid,
+                "name": entry["name"],
+                "package": entry["package"],
+                "version": entry.get("version", ""),
+                "description": entry.get("description", ""),
+                "homepage": entry.get("homepage", ""),
+                "arch": dl["arch"],
+                "url": dl["url"],
+                "sha256": dl["sha256"],
+                "size": dl.get("size"),
+                "verified_by": entry.get("verified_by", ""),
+                "installed": entry["package"] in installed,
+                "allowed": allowed,
+                "policy_reason": reason,
+            }
+        )
+    if as_json:
+        out(json.dumps({"stores": rows, "policy_allowed": pol.get("allow_android_stores", True)}, indent=2))
+        return 0
+    if not rows:
+        out("No optional Android app stores are configured.")
+        return 0
+    out("Optional Android app stores (official APKs, pinned by SHA-256):")
+    for r in rows:
+        tag = " [installed]" if r["installed"] else (" [blocked by policy]" if not r["allowed"] else "")
+        out(f"  {r['id']:12s} {r['name']} {r['version']}{tag}")
+        out(f"               {r['description']}")
+    out("")
+    out("Install one with: obuntu-android store install <fdroid|aurora|obtainium>")
+    return 0
+
+
+def cmd_store_install(store_id: str, dry_run: bool = False, as_json: bool = False) -> int:
+    stores = store.load_stores()
+    entry = stores.get(store_id.strip().lower())
+    if not entry:
+        known = ", ".join(sorted(stores.keys())) or "none"
+        return fail(f"Unknown Android store '{store_id}'. Available stores: {known}", 2)
+    pol = core.load_policy()
+    ok, why = core.check_policy(pol, action="install", package=entry["package"], store=True)
+    if not ok:
+        if as_json:
+            out(json.dumps({"ok": False, "error": why}, indent=2))
+        else:
+            fail(why, 3)
+        return 3
+    dl = store.select_download(entry)
+    plan = {
+        "ok": True,
+        "dry_run": dry_run,
+        "id": entry["id"],
+        "name": entry["name"],
+        "package": entry["package"],
+        "version": entry.get("version", ""),
+        "arch": dl["arch"],
+        "url": dl["url"],
+        "sha256": dl["sha256"],
+        "size": dl.get("size"),
+    }
+    if dry_run:
+        if as_json:
+            out(json.dumps(plan, indent=2))
+        else:
+            out(f"Dry run: would download and install {entry['name']} {entry.get('version', '')} ({entry['package']})")
+            out(f"  URL:    {dl['url']}")
+            out(f"  Arch:   {dl['arch']}")
+            out(f"  SHA256: {dl['sha256']}")
+        return 0
+
+    if not as_json:
+        out(f"Downloading {entry['name']} {entry.get('version', '')} (SHA-256 verified)...")
+    apk_path = store.download_verified(entry)
+    return cmd_install(str(apk_path), as_json=as_json)
+
+
 def cmd_gui(page: str = "hub") -> int:
     if not os.environ.get("WAYLAND_DISPLAY") and os.environ.get("OBUNTU_ANDROID_FORM_STDIN") != "1":
         return fail("Open this from Super+Space, Apps, Android apps. (Command line: obuntu-android --help)", 2)
@@ -600,6 +687,7 @@ def cmd_gui(page: str = "hub") -> int:
             "Android apps",
             "Run native Android .apk apps directly on Ubuntu's kernel as native Wayland windows via Waydroid.",
             [
+                {"value": "store", "label": "Install an Android app store (optional)"},
                 {"value": "install", "label": "Install an Android .apk file"},
                 {"value": "apps", "label": "Open an installed Android app"},
                 {"value": "setup", "label": "Set up Android runtime (Waydroid)"},
@@ -610,6 +698,61 @@ def cmd_gui(page: str = "hub") -> int:
             ],
         )
         return cmd_gui(act) if act else 0
+
+    if page == "store":
+        pol = core.load_policy()
+        ok, why = core.check_policy(pol, action="install", store=True)
+        if not ok:
+            error_dialog("Android app stores disabled", why)
+            return 3
+        stores = store.load_stores()
+        installed = core.load_apps()
+        opts = []
+        for sid, entry in stores.items():
+            allowed, _ = core.check_policy(pol, action="install", package=entry["package"], store=True)
+            if not allowed:
+                continue
+            status_tag = " (installed)" if entry["package"] in installed else ""
+            opts.append(
+                {
+                    "value": sid,
+                    "label": f"{entry['name']} {entry.get('version', '')}{status_tag}".strip(),
+                    "hint": entry.get("description", ""),
+                }
+            )
+        if not opts:
+            info_dialog("No Android stores available", "No optional Android app stores are allowed or configured.")
+            return 0
+        chosen = pick(
+            "Install an Android app store",
+            "Optional open-source stores that work on Vanilla Waydroid (zero Google account needed). Every APK is verified by SHA-256.",
+            opts,
+            "Install",
+        )
+        if not chosen:
+            return 0
+        st = core.collect_status(live=False)
+        store_name = stores[chosen]["name"]
+        if not st["waydroid_installed"] or not st["images_initialized"]:
+            if not confirm(
+                "Set up Android apps?",
+                f"To install {store_name}, Obuntu first needs to set up the optional Android runtime "
+                "(Waydroid Vanilla — zero Google telemetry, native Wayland windows).\n\n"
+                "Set up the Android runtime and install this store now?",
+                "Set up & Install",
+            ):
+                return 0
+            if shutil.which("obuntu-task"):
+                cmd = f"obuntu-android setup && obuntu-android store install {shlex.quote(chosen)}"
+                return subprocess.call(["obuntu-task", f"Installing {store_name}", cmd])
+            if cmd_setup(gapps=False) != 0:
+                error_dialog("Android setup failed", "Could not finish setting up the Android runtime.")
+                return 5
+        if shutil.which("obuntu-task"):
+            return subprocess.call(
+                ["obuntu-task", f"Installing {store_name}", f"obuntu-android store install {shlex.quote(chosen)}"]
+            )
+        return cmd_store_install(chosen)
 
     if page == "install":
         apk = pick_apk_file()
@@ -690,6 +833,9 @@ HELP = """obuntu-android: native Android APK app support on Obuntu (Waydroid + L
                                               and enable native Wayland multi-window mode
   obuntu-android install FILE.apk [--json]    validate and install an Android .apk app
   obuntu-android install-file FILE.apk        GUI prompt & install handler for double-clicking .apk files
+  obuntu-android store list [--json]          list optional open-source Android app stores (F-Droid, Aurora, Obtainium)
+  obuntu-android store install ID [--dry-run] [--json]
+                                              download (SHA-256 verified) and install an optional Android store
   obuntu-android list [--json]                list installed Android apps
   obuntu-android launch PACKAGE               launch an Android app as a native Wayland window
   obuntu-android remove PACKAGE               uninstall an Android app and its launcher entry
@@ -740,6 +886,17 @@ def main(argv: list[str]) -> int:
             return cmd_install(rest[0], as_json=as_json)
         if cmd == "install-file" and rest:
             return cmd_install_file(rest[0])
+        if cmd == "store":
+            sub = rest[0] if rest else "list"
+            sub_rest = rest[1:]
+            if sub == "list":
+                return cmd_store_list(as_json=as_json)
+            if sub == "install" and sub_rest:
+                dry_run = "--dry-run" in sub_rest
+                args = [a for a in sub_rest if a != "--dry-run"]
+                if args:
+                    return cmd_store_install(args[0], dry_run=dry_run, as_json=as_json)
+            return fail("Usage: obuntu-android store list [--json] | store install <fdroid|aurora|obtainium> [--dry-run] [--json]", 2)
         if cmd == "list":
             return cmd_list(as_json)
         if cmd == "launch" and rest:

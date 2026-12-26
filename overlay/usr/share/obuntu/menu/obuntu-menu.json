@@ -821,6 +821,13 @@
       "parent": "apps.menu",
       "items": [
         {
+          "id": "and_store",
+          "icon": "󰏓",
+          "label": "Install an Android app store (optional)",
+          "keywords": "store fdroid aurora obtainium play android apps",
+          "action": "obuntu-android gui store"
+        },
+        {
           "id": "and_install",
           "icon": "󰈔",
           "label": "Install an Android .apk file",

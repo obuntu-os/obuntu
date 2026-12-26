@@ -342,6 +342,7 @@ def classify(rel: str) -> str | None:
         "usr/local/lib/obuntu/installer/",
         "usr/local/lib/obuntu/spacedock/",
         "usr/local/lib/obuntu/android/",
+        "usr/share/obuntu/android/",
         "usr/local/lib/obuntu/winapp/",
         "usr/share/obuntu/winapp/",
         "usr/share/obuntu/migrations/",

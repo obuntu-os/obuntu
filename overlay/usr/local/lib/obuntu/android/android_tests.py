@@ -529,5 +529,150 @@ class DesktopAndFleaIntegrationTests(Fresh):
         self.assertIn(["waydroid", "prop", "set", "persist.waydroid.uevent", "true"], calls)
 
 
+class OptionalAndroidStoresTest(Fresh):
+    def test_builtin_stores_catalog_valid_and_pinned(self):
+        from android import store
+
+        stores = store.load_stores()
+        self.assertEqual(set(stores.keys()), {"fdroid", "aurora", "obtainium"})
+        for sid, entry in stores.items():
+            self.assertEqual(store.validate_store_entry(entry), [], f"Invalid store {sid}")
+            dl_x64 = store.select_download(entry, machine="x86_64")
+            dl_arm = store.select_download(entry, machine="aarch64")
+            self.assertTrue(dl_x64["url"].startswith("https://"))
+            self.assertEqual(len(dl_x64["sha256"]), 64)
+            self.assertTrue(dl_arm["url"].startswith("https://"))
+            self.assertEqual(len(dl_arm["sha256"]), 64)
+        # Obtainium selects arch-specific APKs for x86_64 and aarch64, and falls back to universal.
+        self.assertEqual(store.select_download(stores["obtainium"], machine="x86_64")["arch"], "x86_64")
+        self.assertEqual(store.select_download(stores["obtainium"], machine="aarch64")["arch"], "aarch64")
+        self.assertEqual(store.select_download(stores["obtainium"], machine="riscv64")["arch"], "universal")
+
+    def test_download_verified_accepts_matching_hash_and_caches(self):
+        import hashlib
+        from android import store
+
+        payload = b"PK\x03\x04fake-store-apk-bytes"
+        digest = hashlib.sha256(payload).hexdigest()
+        entry = {
+            "id": "demo",
+            "name": "Demo Store",
+            "package": "org.example.store",
+            "url": "https://example.org/demo.apk",
+            "sha256": digest,
+            "size": len(payload),
+        }
+        calls = []
+
+        def fake_opener(req, timeout=60):
+            calls.append(req.full_url)
+            return io.BytesIO(payload)
+
+        path1 = store.download_verified(entry, opener=fake_opener)
+        self.assertEqual(path1.read_bytes(), payload)
+        self.assertEqual(len(calls), 1)
+        # Second call reuses verified cache without hitting network.
+        path2 = store.download_verified(entry, opener=fake_opener)
+        self.assertEqual(path1, path2)
+        self.assertEqual(len(calls), 1)
+
+    def test_download_verified_refuses_hash_mismatch_and_oversized(self):
+        import hashlib
+        from android import store
+
+        good = b"good-bytes"
+        bad = b"tampered-bytes"
+        entry = {
+            "id": "demo",
+            "name": "Demo Store",
+            "package": "org.example.store",
+            "url": "https://example.org/demo.apk",
+            "sha256": hashlib.sha256(good).hexdigest(),
+        }
+        with self.assertRaises(store.StoreHashMismatch):
+            store.download_verified(entry, opener=lambda req, timeout=60: io.BytesIO(bad))
+
+        with self.assertRaises(core.AndroidError):
+            store.download_verified(entry, opener=lambda req, timeout=60: io.BytesIO(b"x" * 2048), max_bytes=1024)
+
+    def test_store_cli_list_and_dry_run_and_policy_block(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cli.main(["store", "list", "--json"])
+        self.assertEqual(rc, 0)
+        data = json.loads(buf.getvalue())
+        ids = {s["id"] for s in data["stores"]}
+        self.assertEqual(ids, {"fdroid", "aurora", "obtainium"})
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cli.main(["store", "install", "fdroid", "--dry-run", "--json"])
+        self.assertEqual(rc, 0)
+        plan = json.loads(buf.getvalue())
+        self.assertTrue(plan["dry_run"])
+        self.assertEqual(plan["package"], "org.fdroid.fdroid")
+
+        # Enterprise policy disabling optional Android stores blocks store install cleanly.
+        self.write_root(
+            "/etc/obuntu/managed/android-apps.json",
+            {"org": "Acme", "android_apps": {"enabled": True, "allow_android_stores": False}},
+        )
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cli.main(["store", "install", "fdroid", "--dry-run", "--json"])
+        self.assertEqual(rc, 3)
+        self.assertIn("Acme", json.loads(buf.getvalue())["error"])
+
+    def test_download_refuses_http_redirect_and_wraps_stream_errors(self):
+        import hashlib
+        import urllib.request
+        from android import store
+
+        # HTTPS -> HTTP downgrade redirect is refused by _HttpsOnlyRedirectHandler.
+        handler = store._HttpsOnlyRedirectHandler()
+        req = urllib.request.Request("https://example.org/store.apk")
+        with self.assertRaises(core.AndroidError):
+            handler.redirect_request(req, None, 302, "Found", {}, "http://insecure.example.org/store.apk")
+
+        # Mid-stream read error raises AndroidError cleanly (no raw traceback).
+        class FailingResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _n=-1):
+                raise TimeoutError("connection reset mid-stream")
+
+        entry = {
+            "id": "demo",
+            "name": "Demo Store",
+            "package": "org.example.store",
+            "url": "https://example.org/demo.apk",
+            "sha256": hashlib.sha256(b"abc").hexdigest(),
+        }
+        with self.assertRaises(core.AndroidError) as ctx:
+            store.download_verified(entry, opener=lambda req, timeout=60: FailingResp())
+        self.assertIn("Could not download Demo Store", str(ctx.exception))
+
+    def test_gui_store_offers_runtime_setup_on_fresh_install(self):
+        calls = []
+
+        def fake_status(live=False):
+            return {"waydroid_installed": False, "images_initialized": False}
+
+        with mock.patch.dict(os.environ, {"OBUNTU_ANDROID_FORM_STDIN": "1"}), \
+                mock.patch.object(core, "collect_status", side_effect=fake_status), \
+                mock.patch.object(cli, "pick", return_value="fdroid"), \
+                mock.patch.object(cli, "confirm", return_value=True), \
+                mock.patch.object(cli.shutil, "which", return_value="/usr/local/bin/obuntu-task"), \
+                mock.patch.object(cli.subprocess, "call", side_effect=lambda cmd: calls.append(cmd) or 0):
+            rc = cli.cmd_gui("store")
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("obuntu-android setup && obuntu-android store install fdroid", calls[0][2])
+
+
 if __name__ == "__main__":
     unittest.main()
