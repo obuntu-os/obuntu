@@ -773,6 +773,20 @@
           "action": "obuntu-winapp gui run"
         },
         {
+          "id": "win_store",
+          "icon": "󰏓",
+          "label": "Browse Windows app store (winget)",
+          "keywords": "windows store winget apps catalog install",
+          "action": "obuntu-winapp gui store"
+        },
+        {
+          "id": "win_ms_store",
+          "icon": "󰖳",
+          "label": "Open Microsoft Store (Windows VM)",
+          "keywords": "microsoft store msstore windows vm",
+          "action": "obuntu-winapp gui ms-store"
+        },
+        {
           "id": "win_add",
           "icon": "󰏓",
           "label": "Add an app from the approved list",

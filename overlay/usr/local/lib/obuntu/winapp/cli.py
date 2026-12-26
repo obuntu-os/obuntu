@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from . import core, vm
+from . import core, store, vm
 from .core import WinappError
 
 SELF = "/usr/local/bin/obuntu-winapp"
@@ -692,6 +692,243 @@ def root_vm_remove() -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- optional Windows Store (winget-pkgs + VM MS Store)
+
+def store_list(as_json: bool) -> int:
+    pol = core.load_policy()
+    ok, why = core.store_allowed(pol)
+    if not ok:
+        if as_json:
+            out(json.dumps({"ok": False, "error": why}, indent=2))
+        else:
+            fail(why, 3)
+        return 3
+    featured = [
+        e for e in store.load_featured()
+        if core.store_allowed(pol, store.slug_for_winget(e["id"]), e["id"])[0]
+    ]
+    if as_json:
+        out(json.dumps({"apps": featured, "ms_store_vm_ready": vm_phase() != "not-set-up"}, indent=2))
+        return 0
+    out("Optional Windows app store (powered by Microsoft's public winget-pkgs SHA-256 catalog):")
+    for e in featured:
+        tag = " (VM recommended)" if e.get("prefer") == "vm" else ""
+        out(f"  {e['id']:30s} {e['name']}{tag} — {e['description']}")
+    out("")
+    out("Search thousands more: obuntu-winapp store search <query>")
+    out("Install any package:   obuntu-winapp store install <Publisher.Package>")
+    out("Microsoft Store (VM):  obuntu-winapp store ms-store")
+    return 0
+
+
+def store_search(query: str, offline: bool = False, as_json: bool = False) -> int:
+    pol = core.load_policy()
+    ok, why = core.store_allowed(pol)
+    if not ok:
+        if as_json:
+            out(json.dumps({"ok": False, "error": why}, indent=2))
+        else:
+            fail(why, 3)
+        return 3
+    matches = [
+        m for m in store.search_store(query, include_remote=not offline)
+        if core.store_allowed(pol, store.slug_for_winget(m["id"]), m["id"])[0]
+    ]
+    if as_json:
+        out(json.dumps({"query": query, "results": matches}, indent=2))
+        return 0
+    if not matches:
+        out(f"No Windows Store apps matched '{query}'.")
+        return 0
+    for m in matches:
+        src = "featured" if m.get("featured") else "winget"
+        out(f"  {m['id']:32s} {m['name']} [{src}] — {m.get('description', '')}")
+    return 0
+
+
+def store_info(pkg_id: str, as_json: bool = False) -> int:
+    pol = core.load_policy()
+    ok, why = core.store_allowed(pol, store.slug_for_winget(pkg_id), pkg_id)
+    if not ok:
+        if as_json:
+            out(json.dumps({"ok": False, "error": why}, indent=2))
+        else:
+            fail(why, 3)
+        return 3
+    resolved = store.resolve_winget_package(pkg_id)
+    if as_json:
+        out(json.dumps(resolved, indent=2))
+        return 0
+    inst = resolved["installer"]
+    out(f"{resolved['name']} {resolved['version']} ({resolved['winget_id']})")
+    if resolved.get("publisher"):
+        out(f"  Publisher:   {resolved['publisher']}")
+    if resolved.get("description"):
+        out(f"  Summary:     {resolved['description']}")
+    out(f"  Manifest:    {resolved['manifest_source']}")
+    if inst.get("compatible"):
+        out(f"  Installer:   {inst['installer_type']} ({inst['architecture']}), kind={inst['kind']}")
+        out(f"  URL:         {inst['url']}")
+        out(f"  SHA-256:     {inst['sha256']}")
+    else:
+        out(f"  Status:      {inst.get('reason', 'Incompatible')}")
+    return 0
+
+
+def store_install(pkg_id: str, backend: str = "", exe: str = "", dry_run: bool = False, as_json: bool = False) -> int:
+    pol = core.load_policy()
+    slug = store.slug_for_winget(pkg_id)
+    ok, why = core.store_allowed(pol, slug, pkg_id)
+    if not ok:
+        if as_json:
+            out(json.dumps({"ok": False, "error": why}, indent=2))
+        else:
+            fail(why, 3)
+        return 3
+    resolved = store.resolve_winget_package(pkg_id)
+    entry = store.to_catalog_entry(resolved)
+    if dry_run:
+        plan = {
+            "ok": True,
+            "dry_run": True,
+            "id": entry["id"],
+            "winget_id": entry["winget_id"],
+            "name": entry["name"],
+            "version": entry["version"],
+            "kind": entry["kind"],
+            "url": entry["url"],
+            "sha256": entry["sha256"],
+            "silent": entry["silent"],
+            "prefer": entry["prefer"],
+            "manifest_source": resolved["manifest_source"],
+        }
+        if as_json:
+            out(json.dumps(plan, indent=2))
+        else:
+            out(f"Dry run: would install {entry['name']} {entry['version']} ({entry['winget_id']})")
+            out(f"  URL:      {entry['url']}")
+            out(f"  SHA-256:  {entry['sha256']}")
+            out(f"  Manifest: {resolved['manifest_source']}")
+        return 0
+
+    apps, cfg = core.load_apps(), core.load_config()
+    probe = {"id": entry["id"], "winget_id": entry["winget_id"], "backend": backend or "", "prefer": entry["prefer"]}
+    try:
+        chosen, _ = core.choose_backend(probe, cfg, pol, availability(), core.native_supports(entry["id"]))
+    except WinappError as e:
+        return fail(str(e), 4)
+    app = {
+        "id": entry["id"],
+        "winget_id": entry["winget_id"],
+        "name": entry["name"],
+        "description": entry.get("description", ""),
+        "backend": backend if backend in ("wine", "vm") else "auto",
+        "prefer": entry.get("prefer", "wine"),
+        "categories": entry.get("categories", ["Utility"]),
+        "mime": [],
+        "source": f"winget:{entry['winget_id']}",
+        "installed": int(time.time()),
+    }
+    if chosen == "native":
+        r = subprocess.run(["obuntu-winnative", "install", entry["id"]])
+        if r.returncode != 0:
+            return fail("The native layer could not install this app.", 5)
+        app["backend"] = "native"
+    elif chosen == "wine":
+        rc = _install_wine(app, entry, None, exe, cfg)
+        if rc:
+            return rc
+    else:
+        winexe = exe or entry.get("exe", "")
+        if not winexe:
+            return fail(
+                "Installing a winget package in the Windows VM requires --exe 'C:\\Program Files\\App\\app.exe' "
+                "(or install with --backend wine for automatic .exe discovery).",
+                2,
+            )
+        rc = _install_vm(app, entry, None, winexe)
+        if rc:
+            return rc
+    apps[entry["id"]] = app
+    core.save_apps(apps)
+    if as_json:
+        out(json.dumps({"ok": True, "app": app}, indent=2))
+    else:
+        out(f"{app['name']} is installed from winget. Find it in Super+Space like any other app.")
+    return 0
+
+
+def store_ms_store(dry_run: bool = False, as_json: bool = False) -> int:
+    pol = core.load_policy()
+    ok, why = core.store_allowed(pol, "ms-store", "Microsoft.WindowsStore")
+    if not ok:
+        if as_json:
+            out(json.dumps({"ok": False, "error": why}, indent=2))
+        else:
+            fail(why, 3)
+        return 3
+    if not pol.get("allow_vm", True):
+        msg = "The optional Windows VM is turned off by your organisation, so Microsoft Store cannot be opened."
+        if as_json:
+            out(json.dumps({"ok": False, "error": msg}, indent=2))
+        else:
+            fail(msg, 3)
+        return 3
+    phase = vm_phase()
+    if dry_run:
+        info = {
+            "ok": phase != "not-set-up",
+            "dry_run": True,
+            "vm_phase": phase,
+            "command": "explorer.exe ms-windows-store:",
+        }
+        if as_json:
+            out(json.dumps(info, indent=2))
+        else:
+            if phase == "not-set-up":
+                out("Windows VM is not set up yet. Configure it in Super+Space -> Apps -> Windows apps -> Windows VM.")
+            else:
+                out(f"Dry run: would launch Microsoft Store in Windows VM (state: {phase}) via explorer.exe ms-windows-store:")
+        return 0
+    if phase == "not-set-up":
+        return fail("Microsoft Store requires the optional Windows VM. Set it up first: Super+Space, Apps, Windows apps, Windows VM.", 4)
+    ensure_vm_running("Microsoft Store")
+    return run_rdp({"id": "ms-store", "name": "Microsoft Store", "vm_cmd": "explorer.exe"}, [], raw_cmd="ms-windows-store:")
+
+
+def store_cmd(rest: list[str], as_json: bool = False) -> int:
+    sub = rest[0] if rest else "list"
+    sub_rest = list(rest[1:])
+    dry_run = "--dry-run" in sub_rest
+    offline = "--offline" in sub_rest
+    sub_rest = [a for a in sub_rest if a not in ("--dry-run", "--offline")]
+    backend = ""
+    if "--backend" in sub_rest:
+        i = sub_rest.index("--backend")
+        backend = sub_rest[i + 1] if i + 1 < len(sub_rest) else ""
+        del sub_rest[i : i + 2]
+    exe = ""
+    if "--exe" in sub_rest:
+        i = sub_rest.index("--exe")
+        exe = sub_rest[i + 1] if i + 1 < len(sub_rest) else ""
+        del sub_rest[i : i + 2]
+    if sub == "list":
+        return store_list(as_json)
+    if sub == "search" and sub_rest:
+        return store_search(" ".join(sub_rest), offline=offline, as_json=as_json)
+    if sub == "info" and sub_rest:
+        return store_info(sub_rest[0], as_json=as_json)
+    if sub == "install" and sub_rest:
+        return store_install(sub_rest[0], backend=backend, exe=exe, dry_run=dry_run, as_json=as_json)
+    if sub == "ms-store":
+        return store_ms_store(dry_run=dry_run, as_json=as_json)
+    return fail(
+        "Usage: obuntu-winapp store list | search <query> | info <Publisher.Package> | "
+        "install <Publisher.Package> [--backend auto|wine|vm] [--exe 'C:\\path\\app.exe'] [--dry-run] | ms-store [--dry-run]",
+        2,
+    )
+
+
 # --------------------------------------------------------------------------- GUI hub
 
 def gui(page: str = "hub") -> int:
@@ -704,14 +941,65 @@ def gui(page: str = "hub") -> int:
             act = pick("Windows apps",
                        note + "An interim way to run Windows programs until Obuntu's own Windows layer is ready. Each app gets its own "
                        "private space and opens as a normal window. Windows itself is never included.",
-                       [{"value": "run", "label": "Open a Windows app"}, {"value": "catalog", "label": "Add an app from the list",
-                        "hint": "Official downloads, checked against a pinned SHA-256"},
+                       [{"value": "run", "label": "Open a Windows app"},
+                        {"value": "store", "label": "Browse Windows app store (winget)",
+                         "hint": "Optional: search Microsoft's public winget catalog (SHA-256 verified, works in Wine)"},
+                        {"value": "ms-store", "label": "Open Microsoft Store (Windows VM)",
+                         "hint": "Optional: launches the official Microsoft Store when your Windows VM is set up"},
+                        {"value": "catalog", "label": "Add an app from the list",
+                         "hint": "Official downloads, checked against a pinned SHA-256"},
                         {"value": "file", "label": "Add from an .exe or .msi file"}, {"value": "settings", "label": "Settings and backends"},
                         {"value": "remove", "label": "Remove an app"}, {"value": "setup", "label": "Set up Wine"},
                         {"value": "vm", "label": "Windows VM (for apps Wine can't run)"}, {"value": "check", "label": "Check everything"}])
             if not act:
                 return 0
             gui(act)
+    if page == "store":
+        ok, why = core.store_allowed(pol)
+        if not ok:
+            confirm("Windows app store disabled", why, "OK")
+            return 3
+        featured = [
+            e for e in store.load_featured()
+            if core.store_allowed(pol, store.slug_for_winget(e["id"]), e["id"])[0]
+        ]
+        opts = [{"value": "__search__", "label": "Search all winget Windows apps…",
+                 "hint": "Search thousands of official apps from Microsoft's public winget-pkgs catalog"}]
+        opts += [{"value": e["id"], "label": e["name"],
+                  "hint": f"{e['category']} · {e['description']} ({e['id']})"} for e in featured]
+        chosen = pick("Windows app store (optional)",
+                      "Official installers resolved directly from github.com/microsoft/winget-pkgs and verified by SHA-256 before anything runs.",
+                      opts, "Continue")
+        if not chosen:
+            return 0
+        if chosen == "__search__":
+            d = ask({"title": "Search Windows app store", "ok": "Search",
+                     "text": "Search by app name or winget ID (e.g. VLC, Everything, VideoLAN.VLC).",
+                     "fields": [{"id": "q", "type": "text", "label": "Search", "placeholder": "e.g. VLC"}]})
+            q = (d["values"].get("q") or "").strip() if d else ""
+            if not q:
+                return 0
+            matches = [
+                m for m in store.search_store(q, include_remote=True)
+                if core.store_allowed(pol, store.slug_for_winget(m["id"]), m["id"])[0]
+            ]
+            if not matches:
+                confirm("No matches", f"No Windows apps matched '{q}'.", "OK")
+                return 0
+            chosen = pick(f"Results for '{q}'", "Select a package to fetch its official winget-pkgs manifest and SHA-256.",
+                          [{"value": m["id"], "label": f"{m['name']} ({m['id']})", "hint": m.get("description", "")} for m in matches],
+                          "Install")
+            if not chosen:
+                return 0
+        return subprocess.call(["obuntu-task", f"Installing {chosen}", f"obuntu-winapp store install {shlex_q(chosen)}"])
+    if page == "ms-store":
+        if vm_phase() == "not-set-up":
+            if confirm("Windows VM required for Microsoft Store",
+                       "The official Microsoft Store runs inside the optional Windows VM (your own Windows ISO). Set up the Windows VM now?",
+                       "Set up VM"):
+                return gui("vm")
+            return 0
+        return store_ms_store()
     if page == "run":
         apps = core.load_apps()
         if not apps:
@@ -795,7 +1083,11 @@ def open_with(files: list[str]) -> int:
         return fail("Use: obuntu-winapp open-with FILE", 2)
     apps = core.load_apps()
     pol = core.load_policy()
-    opts = [{"value": i, "label": v["name"]} for i, v in sorted(apps.items()) if core.app_allowed(pol, i)[0]]
+    opts = [
+        {"value": i, "label": v["name"]}
+        for i, v in sorted(apps.items())
+        if core.app_allowed(pol, i, aliases=(v.get("winget_id", ""),))[0]
+    ]
     if not opts:
         confirm("No Windows apps yet", "Add a Windows app first: Super+Space, Apps, Windows apps.", "OK")
         return 1
@@ -809,6 +1101,8 @@ HELP = """obuntu-winapp: run Windows apps on Obuntu (interim, optional; Obuntu's
 
   obuntu-winapp                          open the Windows apps window (Super+Space, Apps, Windows apps)
   obuntu-winapp catalog [--json]         the approved app list (official downloads, pinned SHA-256)
+  obuntu-winapp store list|search|info|install|ms-store [--dry-run] [--json]
+                                         optional Windows Store (Microsoft winget-pkgs SHA-256 catalog + VM MS Store)
   obuntu-winapp install ID|FILE [--backend auto|wine|vm] [--exe 'C:\\path\\app.exe'] [--name NAME]
   obuntu-winapp run ID|FILE.exe [FILE...]   open an app (with files)
   obuntu-winapp open-with FILE...        pick one of your Windows apps to open FILE
@@ -844,6 +1138,8 @@ def main(argv: list[str]) -> int:
             return 0
         if cmd == "catalog":
             return list_catalog(js)
+        if cmd == "store":
+            return store_cmd(rest, as_json=js)
         if cmd == "list":
             return list_apps(js)
         if cmd == "install" and rest:

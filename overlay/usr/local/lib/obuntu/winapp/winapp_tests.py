@@ -546,5 +546,237 @@ class Cli(Fresh):
         self.assertEqual(core.load_apps()["7zip"]["backend"], "vm")
 
 
+class OptionalWindowsStoreTests(Fresh):
+    SAMPLE_YAML = """
+PackageIdentifier: VideoLAN.VLC
+PackageVersion: 3.0.21
+Scope: machine
+InstallerType: nullsoft
+InstallerSwitches:
+  Silent: /S
+Installers:
+- Architecture: x86
+  InstallerUrl: https://get.videolan.org/vlc/3.0.21/win32/vlc-3.0.21-win32.exe
+  InstallerSha256: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+- Architecture: x64
+  InstallerUrl: https://get.videolan.org/vlc/3.0.21/win64/vlc-3.0.21-win64.exe
+  InstallerSha256: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+"""
+
+    MSIX_ONLY_YAML = """
+PackageIdentifier: Example.StoreOnly
+PackageVersion: 1.0.0
+Installers:
+- Architecture: x64
+  InstallerType: msix
+  InstallerUrl: https://example.org/app.msix
+  InstallerSha256: CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC
+"""
+
+    def test_featured_catalog_and_id_validation(self):
+        from winapp import store
+
+        featured = store.load_featured()
+        self.assertGreaterEqual(len(featured), 10)
+        ids = {e["id"] for e in featured}
+        self.assertIn("7zip.7zip", ids)
+        self.assertIn("VideoLAN.VLC", ids)
+        self.assertTrue(store.validate_winget_id("Microsoft.VisualStudioCode"))
+        self.assertFalse(store.validate_winget_id("../etc/passwd"))
+        self.assertFalse(store.validate_winget_id("nodot"))
+        self.assertEqual(store.manifest_dir_path("7zip.7zip"), "manifests/7/7zip/7zip")
+        self.assertEqual(store.manifest_dir_path("Microsoft.VisualStudioCode"), "manifests/m/Microsoft/VisualStudioCode")
+
+    def test_yaml_parser_and_installer_selection(self):
+        from winapp import store
+
+        manifest = store.parse_winget_installer_yaml(self.SAMPLE_YAML)
+        self.assertEqual(manifest["PackageIdentifier"], "VideoLAN.VLC")
+        self.assertEqual(len(manifest["Installers"]), 2)
+        sel = store.select_installer(manifest)
+        self.assertTrue(sel["compatible"])
+        self.assertEqual(sel["architecture"], "x64")
+        self.assertEqual(sel["installer_type"], "nullsoft")
+        self.assertEqual(sel["sha256"], "b" * 64)
+        self.assertEqual(sel["silent"], ["/S"])
+
+        msix = store.select_installer(store.parse_winget_installer_yaml(self.MSIX_ONLY_YAML))
+        self.assertFalse(msix["compatible"])
+        self.assertTrue(msix["requires_vm"])
+
+    def test_resolve_and_store_cli_dry_run_and_policy(self):
+        from winapp import store
+
+        responses = {
+            "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/v/VideoLAN/VLC": json.dumps(
+                [{"name": "3.0.20", "type": "dir"}, {"name": "3.0.21", "type": "dir"}]
+            ),
+            "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/v/VideoLAN/VLC/3.0.21": json.dumps(
+                [{"name": "VideoLAN.VLC.installer.yaml", "type": "file"}, {"name": "VideoLAN.VLC.locale.en-US.yaml", "type": "file"}]
+            ),
+            "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/v/VideoLAN/VLC/3.0.21/VideoLAN.VLC.installer.yaml": self.SAMPLE_YAML,
+            "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/v/VideoLAN/VLC/3.0.21/VideoLAN.VLC.locale.en-US.yaml": (
+                "PackageName: VLC media player\nPublisher: VideoLAN\nShortDescription: Free multimedia player\n"
+            ),
+        }
+
+        def fake_opener(req, timeout=20):
+            body = responses[req.full_url]
+            return io.BytesIO(body.encode("utf-8"))
+
+        resolved = store.resolve_winget_package("VideoLAN.VLC", opener=fake_opener)
+        self.assertEqual(resolved["version"], "3.0.21")
+        self.assertEqual(resolved["name"], "VLC media player")
+        entry = store.to_catalog_entry(resolved)
+        self.assertEqual(core.validate_catalog_entry(entry), [])
+
+        with mock.patch.object(store, "resolve_winget_package", return_value=resolved), \
+                mock.patch("sys.stdout", new=io.StringIO()) as o:
+            self.assertEqual(cli.main(["store", "install", "VideoLAN.VLC", "--dry-run", "--json"]), 0)
+        plan = json.loads(o.getvalue())
+        self.assertTrue(plan["dry_run"])
+        self.assertEqual(plan["sha256"], "b" * 64)
+
+        with mock.patch("sys.stdout", new=io.StringIO()) as o:
+            self.assertEqual(cli.main(["store", "search", "vlc", "--offline", "--json"]), 0)
+        self.assertEqual(json.loads(o.getvalue())["results"][0]["id"], "VideoLAN.VLC")
+
+        with mock.patch("sys.stdout", new=io.StringIO()) as o:
+            self.assertEqual(cli.main(["store", "ms-store", "--dry-run", "--json"]), 0)
+        self.assertEqual(json.loads(o.getvalue())["command"], "explorer.exe ms-windows-store:")
+
+        # Policy disabling optional Windows Store blocks store commands cleanly.
+        p = core.sysp("/etc/obuntu/managed/windows-apps.json")
+        p.parent.mkdir(parents=True)
+        p.write_text(json.dumps({"org": "Acme", "windows_apps": {"allow_windows_store": False}}))
+        with mock.patch("sys.stdout", new=io.StringIO()) as o:
+            self.assertEqual(cli.main(["store", "list", "--json"]), 3)
+        self.assertIn("Acme", json.loads(o.getvalue())["error"])
+
+    def test_nested_yaml_lists_and_version_sorting_and_slug_length(self):
+        from winapp import store
+
+        # Issue 3: slugs for >40-char winget IDs still fit core.ID_RE.
+        long_id = "ConnectWise.ConnectWiseManageClient64-bit.ExtraLongName"
+        slug = store.slug_for_winget(long_id)
+        self.assertLessEqual(len(slug), 40)
+        self.assertTrue(core.ID_RE.match(slug))
+
+        # Issue 4: nested AppsAndFeaturesEntries list inside an installer does not split the entry.
+        nested_yaml = """
+PackageIdentifier: Demo.Nested
+PackageVersion: 2.0.0
+Installers:
+- Architecture: x64
+  InstallerType: inno
+  AppsAndFeaturesEntries:
+  - DisplayName: Demo Nested App
+    Publisher: Demo Inc
+  InstallerUrl: https://example.org/demo-2.0.0-x64.exe
+  InstallerSha256: DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD
+"""
+        parsed = store.parse_winget_installer_yaml(nested_yaml)
+        self.assertEqual(len(parsed["Installers"]), 1)
+        sel = store.select_installer(parsed)
+        self.assertTrue(sel["compatible"])
+        self.assertEqual(sel["architecture"], "x64")
+        self.assertEqual(sel["sha256"], "d" * 64)
+
+        # Issue 5: stable 1.0.0 outranks prerelease 1.0.0-rc.1 and 1.0.0-beta.2.
+        vers = ["1.0.0-beta.2", "1.0.0-rc.1", "1.0.0", "0.9.9"]
+        self.assertEqual(sorted(vers, key=store._version_sort_key)[-1], "1.0.0")
+
+    def test_non_dry_run_store_install_and_policy_parity(self):
+        import hashlib
+        from winapp import store
+
+        fake_bin = pathlib.Path(TMP) / "bin"
+        fake_bin.mkdir(parents=True, exist_ok=True)
+        # Create fake wine/wineserver: wineboot initializes system.reg, installer adds vlc.exe.
+        (fake_bin / "wine").write_text(
+            "#!/usr/bin/env bash\n"
+            "mkdir -p \"$WINEPREFIX/drive_c/Program Files/VLC\"\n"
+            "touch \"$WINEPREFIX/system.reg\"\n"
+            "if [ \"$1\" != \"wineboot\" ] && [ \"$1\" != \"regedit\" ]; then\n"
+            "  printf 'MZ' > \"$WINEPREFIX/drive_c/Program Files/VLC/vlc.exe\"\n"
+            "fi\n"
+            "exit 0\n"
+        )
+        (fake_bin / "wine").chmod(0o755)
+        (fake_bin / "wineserver").write_text("#!/usr/bin/env bash\nexit 0\n")
+        (fake_bin / "wineserver").chmod(0o755)
+
+        installer_bytes = b"MZfake-vlc-installer"
+        digest = hashlib.sha256(installer_bytes).hexdigest()
+        resolved = {
+            "winget_id": "VideoLAN.VLC",
+            "id": "videolan-vlc",
+            "name": "VLC media player",
+            "publisher": "VideoLAN",
+            "version": "3.0.21",
+            "description": "Free multimedia player",
+            "prefer": "wine",
+            "manifest_source": "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/v/VideoLAN/VLC/3.0.21/VideoLAN.VLC.installer.yaml",
+            "installer": {
+                "compatible": True,
+                "requires_vm": False,
+                "architecture": "x64",
+                "installer_type": "nullsoft",
+                "kind": "installer",
+                "url": "https://get.videolan.org/vlc/3.0.21/win64/vlc-3.0.21-win64.exe",
+                "sha256": digest,
+                "silent": ["/S"],
+            },
+        }
+        # Issue 6: allowed_apps with winget ID allows BOTH store browse AND install/choose_backend.
+        p = core.sysp("/etc/obuntu/managed/windows-apps.json")
+        p.parent.mkdir(parents=True)
+        p.write_text(json.dumps({"windows_apps": {"allowed_apps": ["VideoLAN.VLC"]}}))
+
+        with mock.patch.dict(os.environ, {"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"}), \
+                mock.patch.object(store, "resolve_winget_package", return_value=resolved), \
+                mock.patch.object(core, "fetch_verified", side_effect=lambda e: self._write_dl(e, installer_bytes)), \
+                mock.patch("sys.stdout", new=io.StringIO()):
+            self.assertEqual(cli.main(["store", "install", "VideoLAN.VLC"]), 0)
+        self.assertIn("videolan-vlc", core.load_apps())
+
+        # Issue 8: blocking by winget_id stops an already-installed winget app from running.
+        p.write_text(json.dumps({"windows_apps": {"blocked_apps": ["VideoLAN.VLC"]}}))
+        with mock.patch.dict(os.environ, {"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"}), \
+                mock.patch("sys.stderr", new=io.StringIO()) as err:
+            self.assertEqual(cli.run("videolan-vlc", []), 4)
+        self.assertIn("blocked", err.getvalue().lower())
+
+        # Issue 7: default_backend="vm" is respected when --backend is omitted (and Issue 2: VM requires --exe).
+        p.unlink()
+        cfg = core.load_config()
+        cfg["default_backend"] = "vm"
+        core.save_config(cfg)
+        with mock.patch.object(cli, "availability", return_value={"wine": True, "vm": True}), \
+                mock.patch.object(store, "resolve_winget_package", return_value=resolved), \
+                mock.patch("sys.stderr", new=io.StringIO()) as err:
+            self.assertEqual(cli.main(["store", "install", "VideoLAN.VLC"]), 2)
+        self.assertIn("--exe", err.getvalue())
+
+        # Issue 9: existing allow_own_installers=false policy also gates the winget store unless explicitly allowed.
+        p.write_text(json.dumps({"org": "LockedOrg", "windows_apps": {"allow_own_installers": False}}))
+        with mock.patch("sys.stdout", new=io.StringIO()) as o:
+            self.assertEqual(cli.main(["store", "list", "--json"]), 3)
+        self.assertIn("LockedOrg", json.loads(o.getvalue())["error"])
+
+        # Explicit allow_windows_store=true in policy.json survives a later windows-apps.json with allowed_apps only.
+        p_main = core.sysp("/etc/obuntu/managed/policy.json")
+        p_main.write_text(json.dumps({"org": "LockedOrg", "settings": {"windows_apps": {"allow_own_installers": False, "allow_windows_store": True}}}))
+        p.write_text(json.dumps({"windows_apps": {"allowed_apps": ["VideoLAN.VLC"]}}))
+        merged = core.load_policy()
+        self.assertTrue(merged["allow_windows_store"])
+        self.assertFalse(merged["allow_own_installers"])
+
+    def _write_dl(self, entry: dict, data: bytes) -> pathlib.Path:
+        dl = pathlib.Path(TMP) / "dl.exe"
+        dl.write_bytes(data)
+        return dl
+
+
 if __name__ == "__main__":
     unittest.main()
