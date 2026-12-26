@@ -811,5 +811,151 @@ class BareCoordinatePairTests(unittest.TestCase):
             jsonplan.parse_reply('{"action":"click","x":1,2,3}')
 
 
+class HistoryWindowTests(unittest.TestCase):
+    def test_history_k_from_env_and_policy(self) -> None:
+        from computer.providers import jsonplan
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_PILOT_HISTORY_K": "3"}):
+            self.assertEqual(jsonplan.history_k({"computer": {"history_k": 5}}), 3)
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_PILOT_HISTORY_K": "all"}):
+            self.assertIsNone(jsonplan.history_k({"computer": {"history_k": 5}}))
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_PILOT_HISTORY_K": ""}, clear=False):
+            self.assertEqual(jsonplan.history_k({"computer": {"history_k": 5}}), 5)
+            self.assertIsNone(jsonplan.history_k({"computer": {"history_k": "all"}}))
+            self.assertEqual(jsonplan.history_k({}), jsonplan.DEFAULT_HISTORY_K)
+
+    def test_build_user_prompt_respects_k_and_all(self) -> None:
+        from computer.providers import jsonplan
+        hist = [f"step-{i}" for i in range(1, 10)]
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_PILOT_HISTORY_K": "3"}):
+            p3 = jsonplan.build_user_prompt("g", obs(image=False), hist, 9)
+        self.assertIn("showing last 3 of 9", p3)
+        self.assertIn("7. step-7", p3)
+        self.assertIn("9. step-9", p3)
+        self.assertNotIn("step-6", p3)
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_PILOT_HISTORY_K": "all"}):
+            pall = jsonplan.build_user_prompt("g", obs(image=False), hist, 9)
+        self.assertIn("1. step-1", pall)
+        self.assertIn("9. step-9", pall)
+
+    def test_trim_tool_observations_keeps_last_k_images(self) -> None:
+        from computer.providers.anthropic import trim_tool_observations
+        msgs = []
+        for i in range(5):
+            msgs.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"t{i}",
+                                                      "content": [{"type": "image", "source": {"data": f"img{i}"}}]}]})
+            msgs.append({"role": "assistant", "content": [{"type": "text", "text": f"ok{i}"}]})
+        trimmed = trim_tool_observations(msgs, 2)
+        user_turns = [m for m in trimmed if m["role"] == "user"]
+        for m in user_turns[:3]:
+            self.assertEqual(m["content"][0]["content"][0]["type"], "text")
+            self.assertIn("omitted", m["content"][0]["content"][0]["text"])
+        for m in user_turns[3:]:
+            self.assertEqual(m["content"][0]["content"][0]["type"], "image")
+
+    def test_local_vlm_records_usage_tokens(self) -> None:
+        b = P.LocalVisionPilot(protocol="openai", model="obuntu-actor-vl",
+                               probe=lambda *_: ["obuntu-actor-vl"],
+                               transport=lambda *_: {"choices": [{"message": {"content": '{"action":"done","text":"ok"}'}}],
+                                                     "usage": {"prompt_tokens": 1234, "completion_tokens": 18}})
+        r = b.step(b.start("g"), obs(), policy())
+        self.assertTrue(r.done)
+        self.assertEqual(P.normalize_usage(r.usage), {"in": 1234, "out": 18, "cached": 0, "estimated": False})
+
+    def test_policy_history_k_is_honoured_by_providers_without_env(self) -> None:
+        captured: list[str] = []
+
+        def fake_transport(_url, body, _hdr, _to):
+            content = body["messages"][1]["content"]
+            captured.append(content[0]["text"] if isinstance(content, list) else content)
+            return {"choices": [{"message": {"content": '{"action":"done","text":"ok"}'}}]}
+
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_PILOT_HISTORY_K": ""}, clear=False):
+            b = P.LocalVisionPilot(protocol="openai", model="obuntu-actor-vl",
+                                   probe=lambda *_: ["obuntu-actor-vl"], transport=fake_transport)
+            s = b.start("g")
+            s.history = [f"step-{i}" for i in range(1, 10)]
+            pol = {**policy(), "computer": {**policy()["computer"], "history_k": 3}}
+            b.step(s, obs(), pol)
+            self.assertIn("showing last 3 of 9", captured[-1])
+            self.assertIn("7. step-7", captured[-1])
+            self.assertNotIn("step-6", captured[-1])
+
+            # AnthropicComputerUse trims tool_result images using policy.computer.history_k too
+            sent_msgs: list[Any] = []
+
+            def fake_anth(_url, body, _hdr, _to):
+                sent_msgs.append(body["messages"])
+                return {"content": [{"type": "text", "text": "done"}], "stop_reason": "end_turn"}
+
+            a = P.AnthropicComputerUse(key_lookup=lambda _: "sk-ant-test", transport=fake_anth)
+            sa = a.start("g")
+            for i in range(5):
+                sa.state.setdefault("messages", []).append({
+                    "role": "user",
+                    "content": [{"type": "tool_result", "tool_use_id": f"t{i}",
+                                 "content": [{"type": "image", "source": {"data": f"img{i}"}}]}],
+                })
+                sa.state["messages"].append({"role": "assistant", "content": [{"type": "text", "text": f"ok{i}"}]})
+            a.step(sa, obs(), {**policy(mode="hybrid", cloud=True, shots=True),
+                               "computer": {"allow_cloud_screenshots": True, "history_k": 2}})
+            user_turns = [m for m in sent_msgs[-1] if m["role"] == "user"]
+            for m in user_turns[:3]:
+                self.assertEqual(m["content"][0]["content"][0]["type"], "text")
+            for m in user_turns[3:]:
+                self.assertEqual(m["content"][0]["content"][0]["type"], "image")
+
+            # TextOnlyPlanner respects policy.computer.history_k too
+            text_prompts: list[str] = []
+            tp = P.TextOnlyPlanner(complete=lambda msgs, _sys, _sc: (text_prompts.append(msgs[0]["content"]) or '{"action":"done","text":"ok"}', "test"))
+            st = tp.start("g")
+            st.history = [f"step-{i}" for i in range(1, 10)]
+            tp.step(st, obs(image=False), pol)
+            self.assertIn("showing last 3 of 9", text_prompts[-1])
+            self.assertNotIn("step-6", text_prompts[-1])
+
+    def test_local_vlm_accumulates_crop_refinement_usage_including_unparseable(self) -> None:
+        import base64
+        import io
+        from PIL import Image  # type: ignore
+
+        buf = io.BytesIO()
+        Image.new("RGB", (1920, 1080), (10, 20, 30)).save(buf, format="PNG")
+        big_b64 = base64.b64encode(buf.getvalue()).decode()
+        o = P.Observation(
+            a11y_text="<screen/>", screenshot_b64=big_b64,
+            geometry=P.Geometry(0, 0, 1920, 1080, 1920, 1080),
+        )
+
+        # Case 1: Stage 1 + Stage 2 + Stage 3 (tight crop triggered by big jump) -> all 3 summed
+        replies_3 = iter([
+            {"choices": [{"message": {"content": '{"action":"click","x":500,"y":500,"say":"Click Save"}'}}],
+             "usage": {"prompt_tokens": 1000, "completion_tokens": 20}},
+            {"choices": [{"message": {"content": "(850, 850)"}}],
+             "usage": {"prompt_tokens": 600, "completion_tokens": 8}},
+            {"choices": [{"message": {"content": "(500, 500)"}}],
+             "usage": {"prompt_tokens": 400, "completion_tokens": 6}},
+        ])
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_GROUND_CASCADE": "on"}):
+            b = P.LocalVisionPilot(protocol="openai", model="obuntu-actor-vl",
+                                   probe=lambda *_: ["obuntu-actor-vl"],
+                                   transport=lambda *_: next(replies_3))
+            r = b.step(b.start("Save file"), o, policy())
+        self.assertEqual(P.normalize_usage(r.usage), {"in": 2000, "out": 34, "cached": 0, "estimated": False})
+
+        # Case 2: Stage 2 returns unparseable coordinates -> its tokens are still counted
+        replies_bad = iter([
+            {"choices": [{"message": {"content": '{"action":"click","x":500,"y":500,"say":"Click Save"}'}}],
+             "usage": {"prompt_tokens": 1000, "completion_tokens": 20}},
+            {"choices": [{"message": {"content": "cannot see button"}}],
+             "usage": {"prompt_tokens": 610, "completion_tokens": 11}},
+        ])
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_GROUND_CASCADE": "on"}):
+            b2 = P.LocalVisionPilot(protocol="openai", model="obuntu-actor-vl",
+                                    probe=lambda *_: ["obuntu-actor-vl"],
+                                    transport=lambda *_: next(replies_bad))
+            r2 = b2.step(b2.start("Save file"), o, policy())
+        self.assertEqual(P.normalize_usage(r2.usage), {"in": 1610, "out": 31, "cached": 0, "estimated": False})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

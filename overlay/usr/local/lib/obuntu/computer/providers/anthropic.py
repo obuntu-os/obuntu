@@ -144,12 +144,16 @@ class AnthropicComputerUse(PilotProvider):
         return msgs
 
     def build_request(self, session: Session, obs: Observation) -> tuple[dict[str, Any], dict[str, str]]:
+        msgs = self.build_messages(session, obs)
+        keep_k = jsonplan.history_k(session.state.get("_policy"))
+        if keep_k is not None:
+            msgs = trim_tool_observations(msgs, keep_k)
         body: dict[str, Any] = {
             "model": self.model,
             "max_tokens": self.max_tokens,
             "system": SYSTEM_PROMPT,
             "tools": self.tools(),
-            "messages": self.build_messages(session, obs),
+            "messages": msgs,
             "output_config": {"effort": self.effort},
         }
         headers = {"x-api-key": self.key_lookup("anthropic"), "anthropic-version": "2023-06-01"}
@@ -378,7 +382,9 @@ class ClaudeSubscription(PilotProvider):
     def stream_prompt(self, session: Session, obs: Observation, mode: str) -> str:
         """First turn: the full prompt. Later turns: only what changed (the CLI remembers the rest)."""
         if not session.state.get("stream_turns"):
-            return jsonplan.build_user_prompt(session.goal, obs, session.history, session.steps) + (
+            return jsonplan.build_user_prompt(
+                session.goal, obs, session.history, session.steps, policy=session.state.get("_policy"),
+            ) + (
                 "\nReply with ONLY the JSON object, no prose." if mode == "elements" or obs.has_image else "")
         since = session.history[session.state.get("stream_hist", 0):] or ["(no action ran)"]
         parts = [f"STEP: {session.steps + 1}", "RESULT OF YOUR LAST ACTION:\n" + "\n".join(since[-4:])]
@@ -423,7 +429,9 @@ class ClaudeSubscription(PilotProvider):
                     res.usage = dict(st.last_usage)
                     return res
         schema = jsonplan.action_schema(mode, obs.element_ids)
-        prompt = jsonplan.build_user_prompt(session.goal, obs, session.history, session.steps)
+        prompt = jsonplan.build_user_prompt(
+            session.goal, obs, session.history, session.steps, policy=session.state.get("_policy"),
+        )
         stdin = self.build_stdin(prompt, obs)
         cmd = self.build_command(schema, system, model)
         r = self.runner(cmd, input=stdin, capture_output=True, text=True, timeout=self.timeout)
@@ -548,9 +556,40 @@ class _StreamCLI:
             pass
 
 
-def _single(act: PilotAction, label: str) -> StepResult:
+def trim_tool_observations(messages: list[dict[str, Any]], keep_k: int) -> list[dict[str, Any]]:
+    """Keep images in only the last `keep_k` user observation turns; replace older tool_result images
+    with a short placeholder so the conversation stays API-valid while bounding prompt tokens."""
+    if keep_k <= 0 or len(messages) <= 1:
+        return messages
+    user_idxs = [i for i, m in enumerate(messages) if m.get("role") == "user"]
+    if len(user_idxs) <= keep_k:
+        return messages
+    drop_before = set(user_idxs[:-keep_k])
+    out: list[dict[str, Any]] = []
+    for i, m in enumerate(messages):
+        if i not in drop_before or not isinstance(m.get("content"), list):
+            out.append(m)
+            continue
+        new_blocks = []
+        for b in m["content"]:
+            if not isinstance(b, dict):
+                new_blocks.append(b)
+            elif b.get("type") == "image":
+                new_blocks.append({"type": "text", "text": "[earlier screenshot omitted]"})
+            elif b.get("type") == "tool_result" and isinstance(b.get("content"), list):
+                tc = [{"type": "text", "text": "[earlier screenshot omitted]"} if isinstance(x, dict) and x.get("type") == "image" else x
+                      for x in b["content"]]
+                new_blocks.append({**b, "content": tc})
+            else:
+                new_blocks.append(b)
+        out.append({**m, "content": new_blocks})
+    return out
+
+
+def _single(act: PilotAction, label: str, usage: dict[str, Any] | None = None) -> StepResult:
+    u = dict(usage) if isinstance(usage, dict) else {}
     if act.kind == "done":
-        return StepResult(actions=[], label=label, done=True, message=act.text or "Finished.")
+        return StepResult(actions=[], label=label, done=True, message=act.text or "Finished.", usage=u)
     if act.kind == "ask_user":
-        return StepResult(actions=[], label=label, question=act.text or "What should I do next?")
-    return StepResult(actions=[act], label=label)
+        return StepResult(actions=[], label=label, question=act.text or "What should I do next?", usage=u)
+    return StepResult(actions=[act], label=label, usage=u)
