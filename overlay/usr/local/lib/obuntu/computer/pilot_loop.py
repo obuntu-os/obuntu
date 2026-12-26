@@ -29,6 +29,7 @@ from typing import Any, Callable
 
 from . import click_ground as CG
 from . import cloud_guard
+from . import episodic_memory
 from . import verifier
 from . import PAUSE_FLAG_PATH, RUNTIME_DIR, Rect, ScreenState, UIElement, control, get_runtime_dir
 from .browser_cdp import activate_tab
@@ -342,6 +343,17 @@ def _cloud_bound(be: PilotProvider) -> bool:
     if isinstance(be, TextOnlyPlanner):
         return be.route not in (None, "", "ollama", "local-openai")
     return be.sends_screenshots_off_device()
+
+
+def _memory_hint_allowed(be: PilotProvider, policy: dict[str, Any]) -> bool:
+    """Saved episodic memories stay strictly on-device: only verified local routes receive hints."""
+    if isinstance(be, TextOnlyPlanner):
+        if be.route in ("ollama", "local-openai"):
+            return True
+        if be.route in (None, ""):
+            return str((policy.get("ai") or {}).get("mode", "local")).lower() == "local"
+        return False
+    return be.kind == "local" and not be.sends_screenshots_off_device()
 
 
 def privacy_label(be: PilotProvider, policy: dict[str, Any] | None = None) -> str:
@@ -702,10 +714,25 @@ def run_native_task(
     empty_turns = 0
     extensions = 0
     hold = None if background else HoldFocus()
+    mem_on = not dry_run and episodic_memory.enabled(policy)
+    mem_blocked = False
+    memory_hint = ""
+    if mem_on and _memory_hint_allowed(be, policy):
+        try:
+            _ep, _sim = episodic_memory.retrieve(goal)
+            if _ep is not None:
+                memory_hint = episodic_memory.format_hint(_ep)
+        except Exception:
+            memory_hint = ""
+    mem_windows: list[dict[str, Any]] = []
+    mem_win_seen: set[tuple[str, str, str]] = set()
+    mem_steps: list[dict[str, Any]] = []
 
     def hand_off(kind: str, reason: str, step: int, key: str = "") -> bool:
         """Pause and show "Something needs you". Returns False when this exact situation was already handed off."""
-        nonlocal handoff_count
+        nonlocal handoff_count, mem_blocked
+        if kind != "stuck":
+            mem_blocked = True
         sig = (kind, key)
         if (key and sig in handoffs_seen) or handoff_count >= MAX_HANDOFFS:
             return False
@@ -757,6 +784,8 @@ def run_native_task(
                     final_status, final_summary = "cancelled", "Cancelled: you scrapped this task."
                     break
                 for c in changes:
+                    mem_blocked = True
+                    memory_hint = ""
                     session.goal = f"{session.goal}\n\nCHANGE FROM THE PERSON (follow this over the original): {c['text']}"
                     note = (f"The person changed the request: \"{c['text']}\". Adapt from where you are; "
                             "undo anything already done that no longer fits, if it can be undone.")
@@ -789,6 +818,21 @@ def run_native_task(
             # --- observe -------------------------------------------------------------
             t_turn = time.monotonic()
             state = _observe(obs_fn, background, bg_window, redact, hud if observe_override is None else None)
+            if mem_on:
+                try:
+                    for _w in [state.active_window] + cloud_guard.visible_windows(
+                            state.windows, state.active_window, state.monitors):
+                        if not isinstance(_w, dict):
+                            continue
+                        _k = (str(_w.get("class") or ""), str(_w.get("title") or ""), str(_w.get("url") or ""))
+                        if _k not in mem_win_seen:
+                            mem_win_seen.add(_k)
+                            mem_windows.append({
+                                "class": _k[0], "initialClass": str(_w.get("initialClass") or ""),
+                                "app_id": str(_w.get("app_id") or ""), "title": _k[1], "url": _k[2],
+                            })
+                except Exception:
+                    pass
             ho = detect_handoff(state.active_window, state.elements, state.windows)
             if ho:
                 aw = state.active_window or {}
@@ -854,6 +898,7 @@ def run_native_task(
                     a11y_text=a11y,
                     element_ids=[e.id for e in els], active_window=view.active_window,
                     url=str(view.active_window.get("url", "")), cursor=state.cursor, blocked_apps=list(guard_apps),
+                    memory_hint=memory_hint,
                 )
                 mon = focused_monitor_rect(state.monitors)
                 obs.geometry = Geometry(mon.x, mon.y, mon.w, mon.h)
@@ -898,6 +943,27 @@ def run_native_task(
                                                confirm_enabled, dry_run, background, redact, "retry",
                                                ground_mode=gm, clicks=rclicks))
                     if retried is not None:
+                        if mem_on and not mem_blocked and retried.get("ok"):
+                            try:
+                                ract = retried["act"]
+                                rtgt = getattr(retried.get("g"), "el", None)
+                                rstep = {
+                                    "kind": ract.kind,
+                                    "target": (rtgt.name if rtgt and rtgt.name else ract.target),
+                                    "text": "",
+                                    "keys": ract.keys,
+                                    "direction": ract.direction,
+                                    "submit": False,
+                                    "sensitive": bool(rtgt and rtgt.sensitive),
+                                    "say": ract.say,
+                                }
+                                midx = cc.get("mem_idx")
+                                if isinstance(midx, int) and 0 <= midx < len(mem_steps):
+                                    mem_steps[midx] = rstep
+                                else:
+                                    mem_steps.append(rstep)
+                            except Exception:
+                                pass
                         if verify_cfg.get("verify", True):
                             pending_verify = {"before": verifier.view(state), "ok": retried["ok"],
                                               "caption": retried["act"].caption(), "click": retried,
@@ -951,6 +1017,7 @@ def run_native_task(
                 # --- act -------------------------------------------------------------
                 outcomes: list[ActionOutcome] = []
                 turn_clicks: list[dict[str, Any]] = []
+                act_mem_idx: dict[int, int] = {}
                 stop_all = False
                 batch_focused = False
                 batch_ran = False
@@ -1013,6 +1080,25 @@ def run_native_task(
                             pass
                     if act.kind in ("open_app", "focus_window") and background and outcome.ok:
                         bg_window = _adopt_background_window(act.target, bg_window)
+                    if mem_on and not mem_blocked and outcome.ok and not outcome.skipped:
+                        try:
+                            if act.kind in ("type", "element_type") and episodic_memory.text_is_blocked(act.text):
+                                mem_blocked = True
+                            else:
+                                _mtgt = _find_el(state, act.element_id) if act.element_id else element_at(state, act.x, act.y)
+                                mem_steps.append({
+                                    "kind": act.kind,
+                                    "target": (_mtgt.name if _mtgt and _mtgt.name else act.target),
+                                    "text": act.text if act.kind in ("set", "open_url", "key") else "",
+                                    "keys": act.keys,
+                                    "direction": act.direction,
+                                    "submit": bool(act.submit),
+                                    "sensitive": bool(_mtgt and _mtgt.sensitive),
+                                    "say": act.say,
+                                })
+                                act_mem_idx[id(act)] = len(mem_steps) - 1
+                        except Exception:
+                            pass
                     outcomes.append(outcome)
                     history_out.append(f"Step {step}: {act.caption()} -> {'ok' if outcome.ok else outcome.detail[:120]}")
                     if stop_all or not outcome.ok:
@@ -1034,6 +1120,7 @@ def run_native_task(
                                                    if shot_path else None)
                             lc["before_dhash"] = cur_dhash
                             lc["retried"] = False
+                            lc["mem_idx"] = act_mem_idx.get(id(la))
                             pending_verify["click"] = lc
                 aw_key = str((state.active_window or {}).get("address") or (state.active_window or {}).get("title") or "")
                 sig = tuple([aw_key] + [
@@ -1092,6 +1179,11 @@ def run_native_task(
         except Exception:
             pass
         task.finish(final_status, final_summary)
+        if mem_on and not mem_blocked and final_status == "done" and steps_taken > 0 and mem_steps:
+            try:
+                episodic_memory.record_episode(goal, mem_steps, windows=mem_windows)
+            except Exception:
+                pass
         if trec is not None:
             try:
                 trec.finish()
