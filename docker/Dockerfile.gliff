@@ -11,8 +11,8 @@ ARG BASE_IMAGE=public.ecr.aws/docker/library/ubuntu:26.04
 FROM ${BASE_IMAGE}
 
 ENV DEBIAN_FRONTEND=noninteractive
-ARG GLIFF_TAG=v0.5.1
-ARG GLIFF_COMMIT=fc8cb3bf7e940ac8820ca16efb3735c150283061
+ARG GLIFF_TAG=v0.5.2
+ARG GLIFF_COMMIT=339e4bfdd22364e5b7181356a935e44b1b22dd5d
 ARG CARGO_BUILD_JOBS=4
 
 # Ubuntu 26.04's own Rust (1.93 at the time of writing) is newer than Gliff's minimum (1.87).
