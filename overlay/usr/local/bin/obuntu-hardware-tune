@@ -383,6 +383,9 @@ EOF
   tune_luks_nvme_workqueues
   enable_nvidia_powerd
   tune_zram_memory_profile
+  if [[ "$(id -u)" -eq 0 && ! -f /.dockerenv ]] && command -v obuntu-boot-optimize >/dev/null 2>&1; then
+    obuntu-boot-optimize apply --quiet 2>/dev/null && RESULTS+=("boot optimisations") || true
+  fi
   if [[ "$(id -u)" -eq 0 && ! -f /.dockerenv ]] && command -v sysctl >/dev/null 2>&1; then
     [[ -f /etc/sysctl.d/99-obuntu-memory-ram.conf ]] && sysctl -q -p /etc/sysctl.d/99-obuntu-memory-ram.conf 2>/dev/null || true
     [[ -f /etc/sysctl.d/99-obuntu-watermark.conf ]] && sysctl -q -p /etc/sysctl.d/99-obuntu-watermark.conf 2>/dev/null || true

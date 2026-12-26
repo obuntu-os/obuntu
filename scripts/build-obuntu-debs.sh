@@ -415,6 +415,7 @@ if [ "$1" = "configure" ]; then
     command -v sysctl >/dev/null 2>&1 && sysctl --system >/dev/null 2>&1 || true
     command -v systemd-tmpfiles >/dev/null 2>&1 && systemd-tmpfiles --create /etc/tmpfiles.d/obuntu-zswap.conf >/dev/null 2>&1 || true
     command -v udevadm >/dev/null 2>&1 && udevadm control --reload-rules >/dev/null 2>&1 || true
+    [ -x /usr/local/bin/obuntu-boot-optimize ] && /usr/local/bin/obuntu-boot-optimize apply --quiet >/dev/null 2>&1 || true
   fi
 fi
 exit 0
