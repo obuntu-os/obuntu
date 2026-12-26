@@ -1,0 +1,8 @@
+[Unit]
+Description=Obuntu: start network disks (iSCSI) with the computer
+ConditionPathExists=/usr/lib/systemd/system/open-iscsi.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/systemctl enable open-iscsi.service

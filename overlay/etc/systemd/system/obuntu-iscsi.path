@@ -1,0 +1,10 @@
+# open-iscsi (network disks) makes the sign-in screen wait for the network at every start, over 5 seconds, also when no such
+# disk was ever set up. Obuntu switches it off then, and this switches it on again as soon as one is.
+[Unit]
+Description=Obuntu: watch for a network disk (iSCSI) being set up
+
+[Path]
+DirectoryNotEmpty=/var/lib/iscsi/nodes
+
+[Install]
+WantedBy=multi-user.target
