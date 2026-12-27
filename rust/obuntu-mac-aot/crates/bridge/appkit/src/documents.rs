@@ -726,10 +726,23 @@ fn write_now(d: Id, url: Id, kind: Id, operation: usize) -> Option<Held> {
     }
     Some(Held::new(if error.is_null() { error_of(512, "The document could not be saved.") } else { error }))
 }
+fn trace(what: std::fmt::Arguments) {
+    if std::env::var_os("OBUNTU_MAC_TRACE_APP").is_some() {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |t| t.as_secs_f64() % 1000.0);
+        eprintln!("[document] {t:.3} {what}");
+    }
+}
 /// Saves, and tells the block with an error or nil. Everything else that saves ends up here.
 extern "C-unwind" fn d_save(this: Id, _: Sel, url: Id, kind: Id, operation: usize, done: Id) {
     while doc(this, |d| d.saving.is_some()) {
         crate::appkit_ext::turn_app(0.02, crate::appkit_ext::MODAL_MODE);
+    }
+    // Typing that goes on after this is a change to what was saved.
+    for w in controllers(this).iter().filter(|c| asks(c.get(), "isWindowLoaded", &[])).map(|c| send(c.get(), "window", &[])) {
+        let all = crate::views::collect_view_subtree(send(w, "contentView", &[]) as usize);
+        all.into_iter().map(|v| v as Id).filter(|v| is_a(*v, "NSTextView")).for_each(|v| {
+            send(v, "breakUndoCoalescing", &[]);
+        });
     }
     let token = Held::new(send(this, "changeCountTokenForSaveOperation:", &[operation]));
     let (kept, block, to, of) = (Held::new(this), keep_block(done), Held::new(url), Held::new(kind));
@@ -738,6 +751,7 @@ extern "C-unwind" fn d_save(this: Id, _: Sel, url: Id, kind: Id, operation: usiz
         move |error: Option<Held>| {
             let (d, url, kind) = (kept.get(), to.get(), of.get());
             doc(d, |d| d.saving = None);
+            trace(format_args!("saved, operation {operation}, error {}", error.is_some()));
             if error.is_none() {
                 match operation {
                     SAVE | SAVE_AS | AUTOSAVE | AUTOSAVE_AS => {
@@ -761,6 +775,7 @@ extern "C-unwind" fn d_save(this: Id, _: Sel, url: Id, kind: Id, operation: usiz
             call(block.get(), &[error.map_or(0, |e| e.get() as u64)]);
         }
     };
+    trace(format_args!("saving to {:?}, operation {operation}", path_of(url)));
     if !asks(this, "canAsynchronouslyWriteToURL:ofType:forSaveOperation:", &[url as usize, kind as usize, operation]) {
         return finish(write_now(this, url, kind, operation));
     }
@@ -1083,7 +1098,9 @@ pub(crate) fn may_close(w: Id) -> bool {
         return true;
     }
     let kept = Held::new(w);
+    trace(format_args!("asked to close a window"));
     let [delegate, sel, context] = asking(move |yes| {
+        trace(format_args!("may close: {yes}"));
         if yes {
             send(kept.get(), "close", &[]);
         }
@@ -1281,7 +1298,7 @@ extern "C-unwind" fn present_for(this: Id, s: Sel, error: Id, _window: Id, deleg
         obuntu_abi_objc::runtime::objc_msgSend(delegate, sel, yes as usize, context, 0, 0);
     }
 }
-fn action_of(item: Id) -> String {
+pub(crate) fn action_of(item: Id) -> String {
     let a = send(item, "action", &[]) as Sel;
     // SAFETY: a selector is a string that stays.
     if a.is_null() { String::new() } else { unsafe { CStr::from_ptr(a) }.to_string_lossy().into_owned() }
@@ -1688,7 +1705,9 @@ pub(crate) fn may_quit() -> bool {
     if ASKED.swap(true, SeqCst) {
         return false;
     }
+    trace(format_args!("asked to quit with changes"));
     let [delegate, sel, context] = asking(|yes| {
+        trace(format_args!("may quit: {yes}"));
         ASKED.store(false, SeqCst);
         if yes {
             AGREED.store(true, SeqCst);

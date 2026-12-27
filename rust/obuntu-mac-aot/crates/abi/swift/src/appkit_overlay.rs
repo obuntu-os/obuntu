@@ -26,7 +26,7 @@ use std::sync::OnceLock;
 extern "C" fn body_menu_item_section_header(f: &mut SwiftFrame) {
     let title = SwiftString { count_and_flags: f.arg(0), object: f.arg(1) }.to_utf8_string();
     let cls = if f.self_ >= 0x1000 {
-        f.self_ as *mut c_void
+        crate::metadata::swift_getObjCClassFromMetadata(f.self_ as *const c_void) as *mut c_void
     } else {
         objc_getClass(c"NSMenuItem".as_ptr()) as *mut c_void
     };

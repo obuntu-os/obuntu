@@ -369,6 +369,7 @@ pub fn save_window_screenshot(win_ptr: usize, path: &Path) -> std::io::Result<()
         };
         eprintln!("[views] window {win_ptr:#x} {} \"{title}\" controller={} contentViewController={}:", cname(win_ptr), cname(wc), cname(cvc));
         crate::state::dump_view_tree(root, 1);
+        crate::autolayout::dump();
     }
     let Some((w, h, rgba)) = window_rgba_snapshot(win_ptr) else {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unknown NSWindow"));

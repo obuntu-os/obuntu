@@ -287,32 +287,90 @@ extern "C" fn vc_children(obj: *mut c_void, _: *const c_char, _: usize, _: usize
     nsarray_from_vec(kids)
 }
 
-extern "C" fn vc_add_child(obj: *mut c_void, _: *const c_char, child: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if child == 0 {
-        return std::ptr::null_mut();
+/// Makes a controller a child of another, which holds on to it, at a place among the others.
+fn put_child(obj: *mut c_void, child: usize, at: usize) {
+    if child == 0 || child == obj as usize {
+        return;
     }
-    let mut st = extra().lock().unwrap();
-    let entry = st.vc_state.entry(obj as usize).or_default();
-    if !entry.children.contains(&child) {
-        entry.children.push(child);
+    retain_objc(child);
+    let before = {
+        let mut st = extra().lock().unwrap();
+        let before = std::mem::replace(&mut st.vc_state.entry(child).or_default().parent, obj as usize);
+        let had = st.vc_state.get_mut(&before).is_some_and(|p| {
+            let n = p.children.len();
+            p.children.retain(|&c| c != child);
+            p.children.len() != n
+        });
+        let children = &mut st.vc_state.entry(obj as usize).or_default().children;
+        children.insert(at.min(children.len()), child);
+        had
+    };
+    if before {
+        release_objc(child);
     }
-    st.vc_state.entry(child).or_default().parent = obj as usize;
-    std::ptr::null_mut()
 }
-
-extern "C" fn vc_remove_from_parent(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let mut st = extra().lock().unwrap();
-    let parent = st.vc_state.get_mut(&(obj as usize)).map(|v| {
-        let p = v.parent;
-        v.parent = 0;
-        p
-    }).unwrap_or(0);
-    if parent != 0 {
-        if let Some(pv) = st.vc_state.get_mut(&parent) {
-            pv.children.retain(|&c| c != obj as usize);
+extern "C" fn vc_add_child(obj: *mut c_void, _: *const c_char, child: usize) {
+    put_child(obj, child, usize::MAX);
+}
+extern "C" fn vc_insert_child(obj: *mut c_void, _: *const c_char, child: usize, at: usize) {
+    put_child(obj, child, at);
+}
+extern "C" fn vc_remove_child_at(obj: *mut c_void, _: *const c_char, at: usize) {
+    let child = extra().lock().unwrap().vc_state.get(&(obj as usize)).and_then(|v| v.children.get(at).copied());
+    if let Some(c) = child {
+        objc_msgSend(c as *mut c_void, intern_sel("removeFromParentViewController"), 0, 0, 0, 0);
+    }
+}
+extern "C" fn vc_set_children(obj: *mut c_void, _: *const c_char, all: *mut c_void) {
+    use obuntu_abi_foundation::support::{list, send, Held};
+    let new: Vec<Held> = list(all).into_iter().map(Held::new).collect();
+    for c in list(send(obj, "childViewControllers", &[])) {
+        if !new.iter().any(|n| n.get() == c) {
+            send(c, "removeFromParentViewController", &[]);
         }
     }
-    std::ptr::null_mut()
+    for c in &new {
+        send(obj, "addChildViewController:", &[c.get() as usize]);
+    }
+}
+extern "C" fn vc_remove_from_parent(obj: *mut c_void, _: *const c_char) {
+    let held = {
+        let mut st = extra().lock().unwrap();
+        let parent = st.vc_state.get_mut(&(obj as usize)).map_or(0, |v| std::mem::take(&mut v.parent));
+        st.vc_state.get_mut(&parent).is_some_and(|p| {
+            let n = p.children.len();
+            p.children.retain(|&c| c != obj as usize);
+            p.children.len() != n
+        })
+    };
+    if held {
+        release_objc(obj as usize);
+    }
+}
+/// A controller is gone: so is what it held, and what was known of it.
+extern "C" fn vc_destruct(obj: *mut c_void, _: *const c_char) {
+    let gone = {
+        let mut st = extra().lock().unwrap();
+        let Some(v) = st.vc_state.remove(&(obj as usize)) else { return };
+        for c in &v.children {
+            if let Some(c) = st.vc_state.get_mut(c) {
+                c.parent = 0;
+            }
+        }
+        v
+    };
+    gone.children.into_iter().for_each(release_objc);
+    release_objc(gone.view);
+}
+extern "C" fn wc_destruct(obj: *mut c_void, _: *const c_char) {
+    let Some(w) = extra().lock().unwrap().wc_state.remove(&(obj as usize)) else { return };
+    if w.window != 0 {
+        let win = w.window as *mut c_void;
+        if objc_msgSend(win, intern_sel("windowController"), 0, 0, 0, 0) == obj {
+            objc_msgSend(win, intern_sel("setWindowController:"), 0, 0, 0, 0);
+        }
+        release_objc(w.window);
+    }
 }
 
 extern "C" fn vc_is_view_loaded(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -998,6 +1056,10 @@ pub fn register_extra_classes(
     add_method(view_controller, "parentViewController", vc_parent as *const c_void);
     add_method(view_controller, "childViewControllers", vc_children as *const c_void);
     add_method(view_controller, "addChildViewController:", vc_add_child as *const c_void);
+    add_method(view_controller, "insertChildViewController:atIndex:", vc_insert_child as *const c_void);
+    add_method(view_controller, "removeChildViewControllerAtIndex:", vc_remove_child_at as *const c_void);
+    add_method(view_controller, "setChildViewControllers:", vc_set_children as *const c_void);
+    add_method(view_controller, ".cxx_destruct", vc_destruct as *const c_void);
     add_method(view_controller, "removeFromParentViewController", vc_remove_from_parent as *const c_void);
     add_method(view_controller, "isViewLoaded", vc_is_view_loaded as *const c_void);
     add_method(view_controller, "viewIfLoaded", vc_view_if_loaded as *const c_void);
@@ -1016,6 +1078,7 @@ pub fn register_extra_classes(
     add_method(view_controller, "setTitle:", vc_set_title as *const c_void);
 
     let window_controller = reg_class("NSWindowController", responder);
+    add_method(window_controller, ".cxx_destruct", wc_destruct as *const c_void);
     add_method(window_controller, "init", wc_init as *const c_void);
     add_method(window_controller, "initWithCoder:", wc_init as *const c_void);
     add_method(window_controller, "initWithWindow:", wc_init_window as *const c_void);

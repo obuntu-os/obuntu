@@ -975,7 +975,14 @@ extern "C" fn menu_perform_key_equivalent(menu: *mut c_void, _: *const c_char, e
         if key.to_lowercase() != chars || mask != flags {
             continue;
         }
-        if !truthy(send(item, "isEnabled", 0)) {
+        let can = truthy(send(item, "isEnabled", 0));
+        if std::env::var_os("OBUNTU_MAC_TRACE_INPUT").is_some() {
+            let name = |m: &str| obuntu_abi_foundation::support::string(send(item, m, 0)).unwrap_or_default();
+            // SAFETY: a selector is a string that stays.
+            let action = Some(send(item, "action", 0)).filter(|a| !a.is_null()).map(|a| unsafe { std::ffi::CStr::from_ptr(a as *const c_char) }.to_string_lossy().into_owned());
+            eprintln!("[input] the key of menu item {:?}: {action:?}, enabled {can}", name("title"));
+        }
+        if !can {
             return false;
         }
         crate::bindings::chosen(item);

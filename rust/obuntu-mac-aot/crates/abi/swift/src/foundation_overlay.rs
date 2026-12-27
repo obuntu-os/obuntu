@@ -2061,11 +2061,11 @@ fn register_fnd_triple(
 
 extern "C" fn body_unarchived_object_of_class(f: &mut crate::swiftcc::SwiftFrame) {
     init_foundation_classes();
-    let cls_arg = f.arg(0) as *mut c_void;
+    let cls_arg = crate::metadata::swift_getObjCClassFromMetadata(f.arg(0) as *const c_void);
     let data = SwiftData { w0: f.arg(1), w1: f.arg(2) };
     let nsdata = swift_data_bridge_to_objc(data);
     let unarchiver_cls = if f.self_ >= 0x1000 {
-        f.self_ as *mut c_void
+        crate::metadata::swift_getObjCClassFromMetadata(f.self_ as *const c_void) as *mut c_void
     } else {
         obuntu_abi_objc::runtime::objc_getClass(c"NSKeyedUnarchiver".as_ptr()) as *mut c_void
     };
@@ -2085,7 +2085,8 @@ extern "C" fn body_unarchived_object_of_class(f: &mut crate::swiftcc::SwiftFrame
     if !nsdata.is_null() {
         obuntu_abi_objc::dispatch::objc_release(nsdata);
     }
-    f.error = 0;
+    // It throws what went wrong, which is not the same as there being nothing.
+    f.error = if res.is_null() && !err.is_null() { obuntu_abi_objc::dispatch::objc_retain(err) as u64 } else { 0 };
     f.ret1(if res.is_null() { 0 } else { obuntu_abi_objc::dispatch::objc_retain(res) as u64 });
 }
 crate::swift_entry!(obuntu_aot_unarchived_object_of_class, body_unarchived_object_of_class);
@@ -2315,6 +2316,7 @@ pub fn register_foundation_overlay_symbols(syms: &mut HashMap<&'static str, usiz
         ("_$s10Foundation17URLResourceValuesV13localizedNameSSSgvg", crate::swift_entry_addr!(obuntu_aot_url_rv_name)),
         ("_$s10Foundation17URLResourceValuesV12creationDateAA0E0VSgvg", crate::swift_entry_addr!(obuntu_aot_url_rv_creation_date)),
         ("_$s10Foundation17URLResourceValuesV17contentAccessDateAA0F0VSgvg", crate::swift_entry_addr!(obuntu_aot_url_rv_access_date)),
+        ("_$s10Foundation17URLResourceValuesV23contentModificationDateAA0F0VSgvg", crate::swift_entry_addr!(obuntu_aot_url_rv_mod_date)),
         ("_$s10Foundation17URLResourceValuesV23contentModificationDateAA0G0VSgvg", crate::swift_entry_addr!(obuntu_aot_url_rv_mod_date)),
         // NSFastEnumerationIterator
         ("_$s10Foundation25NSFastEnumerationIteratorVyACSo0bC0_pcfC", crate::swift_entry_addr!(obuntu_aot_fo_fast_enum_init)),

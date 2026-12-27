@@ -416,6 +416,13 @@ fn remember(v: Id, r: NSRange, added: usize, goes_on: bool) {
         send(undo, "setActionName:", &[text("Typing") as usize]);
     }
 }
+/// What is typed next is a step of its own to undo.
+extern "C-unwind" fn tv_break(this: Id, _: Sel) {
+    let _old = editor(this, |e| std::mem::take(&mut e.typed));
+}
+extern "C-unwind" fn tv_goes_on(this: Id, _: Sel) -> bool {
+    editor(this, |e| !e.typed.get().is_null())
+}
 extern "C-unwind" fn tv_put_back(this: Id, _: Sel, d: Id) {
     let of = |k: &str| send(d, "objectForKey:", &[text(k) as usize]);
     let (at, long, old) = (number(of("at"), "unsignedIntegerValue"), number(of("long"), "unsignedIntegerValue"), of("old"));
@@ -1145,6 +1152,8 @@ pub fn register() {
         ("insertLineBreak:", tv_new_line as P),
         ("insertNewlineIgnoringFieldEditor:", tv_new_line as P),
         ("insertTab:", tv_tab as P),
+        ("breakUndoCoalescing", tv_break as P),
+        ("isCoalescingUndo", tv_goes_on as P),
         ("_obuntuPutBack:", tv_put_back as P),
         ("doCommandBySelector:", tv_command as P),
         ("keyDown:", tv_key as P),

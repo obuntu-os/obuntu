@@ -171,6 +171,25 @@ extern "C-unwind" fn set_items(menu: Id, _: Sel, items: Id) {
         send(menu, "addItem:", &[i.get() as usize]);
     }
 }
+/// Whether a window can do what a menu item asks of it.
+extern "C-unwind" fn window_can(w: Id, _: Sel, item: Id) -> bool {
+    const CLOSABLE: usize = 1 << 1;
+    const MINIATURIZABLE: usize = 1 << 2;
+    const RESIZABLE: usize = 1 << 3;
+    let has = |bit: usize| number(w, "styleMask") & bit != 0;
+    match crate::documents::action_of(item).as_str() {
+        "performClose:" => has(CLOSABLE),
+        "performMiniaturize:" | "miniaturize:" => has(MINIATURIZABLE),
+        "performZoom:" | "zoom:" => has(RESIZABLE),
+        "toggleToolbarShown:" | "runToolbarCustomizationPalette:" => !send(w, "toolbar", &[]).is_null(),
+        _ => true,
+    }
+}
+/// A split view's own menu item is to show and hide its sidebar.
+extern "C-unwind" fn split_can(c: Id, _: Sel, item: Id) -> bool {
+    const SIDEBAR: usize = 1;
+    crate::documents::action_of(item) != "toggleSidebar:" || list(send(c, "splitViewItems", &[])).into_iter().any(|i| number(i, "behavior") == SIDEBAR)
+}
 extern "C-unwind" fn set_visible(w: Id, _: Sel, on: bool) {
     send(w, if on { "orderFront:" } else { "orderOut:" }, &[0]);
 }
@@ -392,10 +411,15 @@ pub(crate) fn register() {
     methods(class("NSWindow"), &[
         ("setIsVisible:", set_visible as P), ("backgroundColor", window_color as P), ("setContentBorderThickness:forEdge:", set_border as P), ("contentBorderThicknessForEdge:", border as P), ("recalculateKeyViewLoop", join_keys as P),
     ]);
+    for m in ["validateMenuItem:", "validateUserInterfaceItem:"] {
+        methods(class("NSWindow"), &[(m, window_can as P)]);
+        methods(class("NSSplitViewController"), &[(m, split_can as P)]);
+    }
     let w = class("NSWindow") as *mut _;
     for e in 0..4 {
         property(w, edge_key(e), Kind::Real, None, 0);
     }
+    property(class("NSViewController") as *mut _, "identifier", Kind::Copy, None, 0);
     property(class("NSView") as *mut _, "shadow", Kind::Strong, None, 0);
     override_method(class("NSView") as *mut _, "setShadow:", set_shadow as P);
     methods(class("NSControl"), &[("sendActionOn:", act_on as P)]);

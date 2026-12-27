@@ -49,7 +49,7 @@ pub(crate) fn above_content(win: usize) -> f64 {
     if of(win).1 & FULL_SIZE != 0 { 0.0 } else { height(win) }
 }
 /// How much of a view's top the toolbar lies over.
-pub(crate) fn covers(v: usize) -> f64 {
+pub fn covers(v: usize) -> f64 {
     let win = view(v as Id).map_or(0, |v| v.window);
     if win == 0 || of(win).1 & FULL_SIZE == 0 {
         return 0.0;

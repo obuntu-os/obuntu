@@ -5,6 +5,7 @@
 //! CoreGraphics bridge; app-made `NSView`s and text fields become real subviews. Mouse
 //! clicks run button actions, toggles and links.
 
+use crate::model::Node;
 use crate::eval::Evaluator;
 use crate::layout::{layout, HitTarget, Item, Rect};
 use crate::swift::Value;
@@ -89,6 +90,7 @@ fn base_class() -> usize {
         add("isFlipped", host_is_flipped as *const () as usize);
         add("intrinsicContentSize", host_size as *const () as usize);
         add("fittingSize", host_size as *const () as usize);
+        add("obuntuContentBounds", host_bounds as *const () as usize);
         add("mouseDown:", host_mouse_down as *const () as usize);
         add("mouseUp:", host_mouse_up as *const () as usize);
         add("acceptsFirstMouse:", host_is_flipped as *const () as usize);
@@ -495,6 +497,27 @@ extern "C" fn host_layout(view: *mut c_void, _sel: *const c_char) {
     update_inner(view as usize, true);
 }
 
+/// How far down the content of a view inside a window begins: under the toolbar, unless the app
+/// said it does not mind. The view that is all of a window's content is left to its app.
+fn safe_top(view: usize) -> f64 {
+    const CONTAINER: u64 = 1;
+    if with_host(view, |h| h.safe_area_regions & CONTAINER == 0).unwrap_or(true) {
+        return 0.0;
+    }
+    let win = objc_msgSend(view as *mut c_void, intern_sel("window"), 0, 0, 0, 0);
+    if win.is_null() || objc_msgSend(win, intern_sel("contentView"), 0, 0, 0, 0) as usize == view {
+        return 0.0;
+    }
+    obuntu_bridge_appkit::toolbar::covers(view)
+}
+fn below(node: Node, top: f64) -> Node {
+    if top <= 0.0 {
+        return node;
+    }
+    let over = crate::model::Insets { top, leading: 0.0, bottom: 0.0, trailing: 0.0 };
+    Node::Modified(std::rc::Rc::new(node), crate::model::Modifier::Padding(over))
+}
+
 /// Evaluates and lays out a hosting view if its state or size changed.
 fn update(view: usize) {
     update_inner(view, false);
@@ -563,7 +586,7 @@ fn update_inner(view: usize, allow_resize: bool) {
             }
         }
     }
-    let items = layout(&node, size.0, size.1);
+    let items = layout(&below(node, safe_top(view)), size.0, size.1);
     // Views that are gone are forgotten, so that they start afresh when they come back.
     let mut before = with_host(view, |h| std::mem::take(&mut h.watched)).unwrap_or_default();
     let changes: Vec<Box<dyn FnOnce()>> = ev.watched.iter().filter_map(|w| w.call(before.remove(&w.path))).collect();
@@ -969,6 +992,15 @@ extern "C" fn host_size(view: *mut c_void, _: *const c_char) -> obuntu_bridge_cg
     obuntu_bridge_cg::CGSize { width: w.ceil(), height: h.ceil() }
 }
 
+/// The least and the most room the content can use, for what lays the view out beside others.
+extern "C" fn host_bounds(view: *mut c_void, _: *const c_char) -> obuntu_bridge_cg::CGRect {
+    const ENDLESS: f64 = 1e6;
+    let Some((ptr, meta)) = host_root_ptr(view as usize) else { return obuntu_bridge_cg::CGRect::new(0.0, 0.0, f64::INFINITY, f64::INFINITY) };
+    let node = below(Evaluator::new(view as u64).eval(ptr, meta), safe_top(view as usize));
+    let (least, most) = (crate::layout::min_size(&node), crate::layout::size(&node, crate::layout::Proposal::new(ENDLESS, ENDLESS), &Default::default()));
+    let up_to = |n: f64| if n >= ENDLESS * 0.5 { f64::INFINITY } else { n.ceil() };
+    obuntu_bridge_cg::CGRect::new(least.0.ceil(), least.1.ceil(), up_to(most.0), up_to(most.1))
+}
 /// The ideal size of a hosting view's content.
 pub fn fitting_size(view: usize) -> Option<(f64, f64)> {
     let (ptr, meta) = host_root_ptr(view)?;

@@ -556,7 +556,22 @@ fn finish_termination(app: *mut c_void) -> ! {
             ws.wayland = None;
         }
     }
+    end_in_any_case();
     std::process::exit(0)
+}
+/// The app is done, and its windows are gone. What the C library still runs at the end, or
+/// another thread, must not keep it from ending.
+fn end_in_any_case() {
+    const PATIENCE: Duration = Duration::from_secs(10);
+    unsafe extern "C" {
+        fn _exit(code: i32) -> !;
+    }
+    let _ = std::thread::Builder::new().name("last resort".into()).spawn(|| {
+        std::thread::sleep(PATIENCE);
+        eprintln!("[obuntu-mac-aot] The app was done but did not end within {PATIENCE:?}; ending it.");
+        // SAFETY: ends the process, running nothing more of it.
+        unsafe { _exit(0) }
+    });
 }
 
 /// `-[NSApplication terminate:]`: asks the delegate `applicationShouldTerminate:`;

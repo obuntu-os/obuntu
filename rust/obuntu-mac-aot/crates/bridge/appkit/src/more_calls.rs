@@ -297,6 +297,15 @@ extern "C" fn no_insets(_: Id, _: Sel) -> Insets {
     // Nothing of the screen or the window lies over a view here.
     Insets::default()
 }
+/// How much of a view is under its window's toolbar.
+extern "C" fn safe_insets(v: Id, _: Sel) -> Insets {
+    Insets(crate::toolbar::covers(v as usize), 0.0, 0.0, 0.0)
+}
+extern "C-unwind" fn safe_rect(v: Id, _: Sel) -> CGRect {
+    let (b, over) = (crate::views::view_bounds_rect(v as usize), crate::toolbar::covers(v as usize));
+    let top = if crate::state::view_is_flipped(v as usize) { over } else { 0.0 };
+    CGRect::new(b.origin.x, b.origin.y + top, b.size.width, (b.size.height - over).max(0.0))
+}
 extern "C-unwind" fn own_bounds(v: Id, _: Sel) -> CGRect {
     rect_of(v, "bounds")
 }
@@ -895,7 +904,7 @@ pub fn register() {
 
     let v = class("NSView");
     methods(v, &[
-        ("safeAreaInsets", no_insets as P), ("safeAreaRect", own_bounds as P), ("focusRingMaskBounds", own_bounds as P), ("viewWithTag:", with_tag as P), ("isDescendantOf:", is_in as P), ("ancestorSharedWithView:", shared as P),
+        ("safeAreaInsets", safe_insets as P), ("safeAreaRect", safe_rect as P), ("focusRingMaskBounds", own_bounds as P), ("viewWithTag:", with_tag as P), ("isDescendantOf:", is_in as P), ("ancestorSharedWithView:", shared as P),
         ("replaceSubview:with:", swap as P), ("setSubviews:", set_inside as P), ("removeFromSuperviewWithoutNeedingDisplay", remove_quietly as P), ("needsDisplay", needs_display as P), ("displayRect:", show_part as P),
         ("displayIfNeededInRect:", show_part as P), ("displayRectIgnoringOpacity:", show_part as P), ("canDraw", can_draw as P), ("getRectsBeingDrawn:count:", drawn_parts as P), ("needsToDrawRect:", must_draw as P), ("wantsDefaultClipping", yes as P),
         ("centerScanRect:", to_pixels as P), ("backingAlignedRect:options:", aligned as P), ("convertSize:fromView:", size_from as P), ("convertSize:toView:", size_to as P), ("convertPointToBacking:", point_to_pixels as P),

@@ -190,6 +190,12 @@ extern "C" fn co_set_archived(this: Id, _: Sel, v: bool) {
 fn name_of(attribute: usize) -> &'static str {
     ["none", "left", "right", "top", "bottom", "leading", "trailing", "width", "height", "centerX", "centerY", "lastBaseline", "firstBaseline"].get(attribute).copied().unwrap_or("none")
 }
+/// `OBUNTU_MAC_TRACE_VIEWS`: lists every rule that is in use.
+pub(crate) fn dump() {
+    for c in active() {
+        eprintln!("[rules] {}", describe(c as Id));
+    }
+}
 fn describe(o: Id) -> String {
     let c = constraint(o, |c| c.clone());
     let name = |v: Id| if v.is_null() { "nil".to_owned() } else { format!("{}:{v:p}", obuntu_abi_foundation::payload::class_name_of(v)) };
