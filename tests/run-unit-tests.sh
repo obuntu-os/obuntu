@@ -101,6 +101,7 @@ run "qml-smoke-installer" bash "$ROOT/tests/qml-smoke-installer.sh"
 
 run "feature-status --check" python3 "$ROOT/scripts/gen-feature-status.py" --check
 run "test-privacy-hwctl.sh" bash "$ROOT/tests/test-privacy-hwctl.sh"
+run "test-fail2ban-log-idle.sh" bash "$ROOT/tests/test-fail2ban-log-idle.sh"
 run "test-site-badges.py" python3 "$ROOT/tests/test-site-badges.py"
 run "test-site-downloads.py" python3 "$ROOT/tests/test-site-downloads.py"
 run "test-site-designs.py" python3 "$ROOT/tests/test-site-designs.py"

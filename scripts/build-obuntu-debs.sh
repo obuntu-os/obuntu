@@ -192,6 +192,8 @@ def classify(rel: str) -> str | None:
         "etc/apt/apt.conf.d/86obuntu-fail2ban-sshd",
         "etc/systemd/system/fail2ban.service.d/10-obuntu-sshd-jail.conf",
         "usr/local/lib/obuntu/sh/fail2ban-sshd-jail.sh",
+        "etc/systemd/system/logrotate.service.d/obuntu-fail2ban.conf",
+        "usr/local/lib/obuntu/sh/fail2ban-log-idle.sh",
         "etc/apt/preferences.d/99-obuntu-no-telemetry",
         "etc/audit/rules.d/99-obuntu-ceplus.rules",
         "etc/environment.d/99-obuntu-privacy.conf",
