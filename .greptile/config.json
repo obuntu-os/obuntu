@@ -1,0 +1,56 @@
+{
+  "strictness": 1,
+  "commentTypes": ["logic", "syntax"],
+  "ignorePatterns": "/CHANGELOG.md\n/**/Cargo.lock\n/**/package-lock.json\n/site/img/**\n/overlay/usr/share/obuntu/wallpapers/**\n/**/*.png\n/**/*.jpg\n/**/*.webp\n/**/*.ico\n/**/*.woff2",
+  "rules": [
+    {
+      "id": "single-concern",
+      "rule": "Keep each PR focused on one concern. Flag unrelated refactors, documentation edits, or independent fixes that obscure the change under review."
+    },
+    {
+      "id": "regression-proof",
+      "rule": "Require a reproducible regression test for a bug fix, or a concrete explanation of why the regression cannot be tested in CI."
+    },
+    {
+      "id": "evidence-matches-claims",
+      "rule": "Check performance, security, and feature claims against the diff and its evidence. Flag unverified benchmarks or status claims that do not match the implementation."
+    },
+    {
+      "id": "reuse-and-cleanup",
+      "rule": "Flag dead code, leftover debug hooks, temporary test fixtures, and new helpers that duplicate behavior already owned by another Obuntu module or script."
+    },
+    {
+      "id": "private-data",
+      "rule": "Flag embedded secrets, personal names, personal absolute paths, local IP addresses, private hostnames, Tailscale emails or node names, Wi-Fi SSIDs, and device serials in tracked files."
+    },
+    {
+      "id": "authorship",
+      "rule": "Flag AI attribution and model or assistant metadata in tracked code, comments, documentation, commits, and configuration."
+    },
+    {
+      "id": "public-contracts",
+      "rule": "Keep README.md, site pages, Debian packaging, systemd units, desktop entries, and CLI help text in sync with the behavior they expose."
+    },
+    {
+      "id": "security-and-sandbox",
+      "rule": "Preserve Cyber Essentials Plus v3.3.1 defaults, Qualys Cloud Agent compatibility, offline AI privacy, and fail-closed Bubblewrap or AppArmor confinement. Never disable Secure Boot, UFW, AppArmor, or switch away from signed Ubuntu kernels."
+    },
+    {
+      "id": "boot-and-initrd-safety",
+      "rule": "Keep dracut configuration, systemd drop-ins, /etc/fstab or /etc/crypttab edits, and Debian postinst scripts safe on both live ISOs and installed hosts. Validate config syntax before replacing system files and preserve fallback boot paths."
+    },
+    {
+      "id": "shell-and-python-safety",
+      "rule": "Quote shell variable expansions, avoid unsafe eval or shell=True with untrusted input, use mktemp with restrictive permissions for temporary files, and preserve atomic replacement and symlink safety on config writes."
+    },
+    {
+      "id": "wayland-and-desktop-hygiene",
+      "rule": "Keep Hyprland, Quickshell, and obuntu-computer automation scoped to exact window classes, PIDs, or addresses. Never bypass safety confirmation gates or lock-screen pauses, and always clear overlays cleanly on exit."
+    },
+    {
+      "id": "workflow-trust",
+      "scope": [".github/workflows/**"],
+      "rule": "Use persist-credentials: false on checkout, grant only the minimum permissions each job needs, keep security checks fail-closed, and pass ${{ }} expressions via env variables instead of interpolating them directly into shell scripts."
+    }
+  ]
+}
