@@ -60,7 +60,7 @@ class Reexec(unittest.TestCase):
 
 
 class Backoff(unittest.TestCase):
-    def test_pauses_after_30s_over_90(self):
+    def test_pauses_after_30s_over_86(self):
         b = h.Backoff()
         self.assertEqual(b.feed(87, 0), "")
         self.assertEqual(b.feed(91, 29), "")
@@ -70,26 +70,26 @@ class Backoff(unittest.TestCase):
     def test_a_dip_resets_the_timer(self):
         b = h.Backoff()
         b.feed(91, 0)
-        b.feed(81, 20)                                       # below 90: start over
+        b.feed(81, 20)                                       # below 86: start over
         self.assertEqual(b.feed(91, 25), "")
         self.assertEqual(b.feed(91, 54), "")
         self.assertEqual(b.feed(91, 55), "pause")
 
-    def test_exactly_90_is_not_hot(self):
+    def test_exactly_86_is_not_hot(self):
         b = h.Backoff()
         b.feed(86, 0)
         self.assertEqual(b.feed(86, 100), "")
 
-    def test_resumes_below_80_only(self):
+    def test_resumes_below_78_only(self):
         b = h.Backoff()
         b.feed(91, 0)
         b.feed(91, 31)
-        self.assertEqual(b.feed(81, 40), "")                # between 78 and 90: stay paused
+        self.assertEqual(b.feed(81, 40), "")                # between 78 and 86: stay paused
         self.assertEqual(b.feed(78, 41), "")                # 78 is not below 78
         self.assertEqual(b.feed(77.9, 42), "resume")
         self.assertFalse(b.paused)
         self.assertEqual(b.feed(91, 43), "")                # a fresh 30 s window
-        self.assertEqual(b.feed(91, 71), "pause")
+        self.assertEqual(b.feed(91, 73), "pause")
 
     def test_unknown_temperature_changes_nothing(self):
         b = h.Backoff()
@@ -146,7 +146,7 @@ class Backoff(unittest.TestCase):
             z.mkdir()
             (z / "type").write_text("x86_pkg_temp\n")
             (z / "temp").write_text("79000\n")
-            self.assertEqual(h.cpu_temp(r), 77.0)
+            self.assertEqual(h.cpu_temp(r), 79.0)
 
 
 class Cli(unittest.TestCase):
