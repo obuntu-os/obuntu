@@ -34,9 +34,10 @@ class ActorPointerAndCascadeTests(unittest.TestCase):
         )
         sess = Session(goal="Click Export", provider_id="local-vlm", model="obuntu-actor-pro")
 
-        # 1. Stage-1 & Stage-2 agree -> only 2 calls total (no Stage-3)
+        # 1. Stage-1 & Stage-2 agree -> plan, click question and one zoom (no Stage-3)
         replies_2 = [
             {"choices": [{"message": {"content": '{"action":"click","x":500,"y":500,"say":"Click Export"}'}}]},
+            {"choices": [{"message": {"content": "(500, 500)"}}]},  # the click question, not sure enough to skip the zoom
             {"choices": [{"message": {"content": "(500, 500)"}}]},
         ]
         calls_2: list[dict] = []
@@ -47,13 +48,14 @@ class ActorPointerAndCascadeTests(unittest.TestCase):
 
         be2 = LocalVisionPilot(protocol="openai", model="obuntu-actor-pro", transport=transport_2)
         res2 = be2._step(sess, obs)
-        self.assertEqual(len(calls_2), 2)
+        self.assertEqual(len(calls_2), 3)
         self.assertAlmostEqual(res2.actions[0].x, 1280, delta=2)
         self.assertAlmostEqual(res2.actions[0].y, 720, delta=2)
 
         # 2. Stage-1 & Stage-2 disagree (>3% shift) -> triggers Stage-3 tight 512px refinement
         replies_3 = [
             {"choices": [{"message": {"content": '{"action":"click","x":500,"y":500,"say":"Click Export"}'}}]},
+            {"choices": [{"message": {"content": "(500, 500)"}}]},  # the click question, not sure enough to skip the zoom
             {"choices": [{"message": {"content": "(800, 500)"}}]},  # shifted right inside 1024px crop
             {"choices": [{"message": {"content": "(500, 500)"}}]},  # centered inside tight 512px crop
         ]
@@ -65,7 +67,7 @@ class ActorPointerAndCascadeTests(unittest.TestCase):
 
         be3 = LocalVisionPilot(protocol="openai", model="obuntu-actor-pro", transport=transport_3)
         res3 = be3._step(sess, obs)
-        self.assertEqual(len(calls_3), 3)
+        self.assertEqual(len(calls_3), 4)
         # Stage-2 shifted from 1280 by +307px to ~1587px; Stage-3 confirmed center
         self.assertGreater(res3.actions[0].x, 1500)
 

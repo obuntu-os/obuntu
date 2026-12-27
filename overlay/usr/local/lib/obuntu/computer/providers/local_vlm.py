@@ -41,6 +41,23 @@ _ZOOM_PROMPT = (
 )
 
 
+# The question Obuntu's actors were trained on.
+_POINT_PROMPT = (
+    "You are a GUI agent. Locate the screen element for this instruction and answer only "
+    "with its click point as (x, y) in relative coordinates from 0 to 1000.\n"
+    "Instruction: {instr}"
+)
+
+
+def click_instruction(say: str, goal: str, first: bool) -> str:
+    """What to look for. The model's caption alone loses the request: for "the button right of View" it says
+    "Clicking View". So the first click looks for the whole request, later ones for the caption and the request."""
+    say, goal = (say or "").strip(), (goal or "").strip()
+    if first and goal:
+        return goal
+    return f"{say} (step towards: {goal})" if say and goal and say != goal else say or goal
+
+
 def _crop_box_around(pt: tuple[float, float], w: int, h: int, crop_w: int, crop_h: int) -> tuple[int, int, int, int]:
     cw, ch = min(w, crop_w), min(h, crop_h)
     x0 = max(0, min(w - cw, int(round(pt[0] - cw / 2.0))))
@@ -89,6 +106,27 @@ def _cascade_enabled() -> bool:
 # On a machine where one look takes this long (no usable GPU), two or three more looks per click cost
 # more than they are worth.
 CASCADE_MAX_STEP_S = 8.0
+# Obuntu's actors: when the click answer is at least this sure, zooming in did not make it better
+# (groundcua-dev, 741 screens: chosen on one half, checked on the other).
+CONFIDENT_POINT = 0.35
+
+
+def point_confidence(data: dict[str, Any]) -> float:
+    """How sure the model was of "(x, y)": the less certain axis, by its first two digits. 0.0 when not reported."""
+    try:
+        tokens = [(str(t["token"]), float(t["logprob"])) for t in data["choices"][0]["logprobs"]["content"]]
+    except (KeyError, IndexError, TypeError, ValueError):
+        return 0.0
+    owner = [i for i, (piece, _) in enumerate(tokens) for _ in piece]
+    m = re.search(r"\(\s*(\d+)\s*,\s*(\d+)", "".join(piece for piece, _ in tokens))
+    if not m:
+        return 0.0
+    axes = (dict.fromkeys(owner[m.start(g):min(m.end(g), m.start(g) + 2)]) for g in (1, 2))
+    return min(math.exp(sum(tokens[i][1] for i in ids)) for ids in axes)
+
+
+def _point_question_enabled() -> bool:
+    return os.environ.get("OBUNTU_PILOT_POINT_QUESTION", "on").strip().lower() not in ("0", "off", "no", "false")
 
 
 def coordinate_mode(model: str) -> str:
@@ -133,6 +171,15 @@ class LocalVisionPilot(PilotProvider):
         if protocol == "openai":
             self.route_provider = "local-openai"
         self.coordinate_space = coordinate_mode(self.model)
+        self._served: list[str] | None = None
+
+    def _asks_for_point(self) -> bool:
+        """Only Obuntu's own actors get the separate click question: it was not measured on other models."""
+        if self.protocol != "openai" or self.coordinate_space != "normalized" or not _point_question_enabled():
+            return False
+        if self._served is None:
+            self._served = (self.probe or _probe_models)(self.base_url, self.protocol) or []
+        return any("obuntu-actor" in name.lower() for name in [self.model or "", *self._served])
 
     def _ready(self) -> tuple[bool, str]:
         if not is_loopback_url(self.base_url):
@@ -235,7 +282,7 @@ class LocalVisionPilot(PilotProvider):
         *,
         usage_out: dict[str, Any] | None = None,
     ) -> str:
-        prompt = _ZOOM_PROMPT.format(instr=instr)
+        prompt = (_POINT_PROMPT if self._asks_for_point() else _ZOOM_PROMPT).format(instr=instr)
         if self.protocol == "ollama":
             body: dict[str, Any] = {
                 "model": self.model, "stream": False,
@@ -254,6 +301,29 @@ class LocalVisionPilot(PilotProvider):
         if usage_out is not None:
             self._add_usage(usage_out, self._extract_usage(data))
         return self.reply_text(data)
+
+    def _point_again(self, url: str, session: Session, obs: Observation, res: StepResult) -> bool:
+        """Planning picks the action; this asks where it is, in the form the actor was trained on. The plan's own
+        point stays when there is no usable answer. True when the answer is sure enough to click without zooming."""
+        act = res.actions[0] if res.actions else None
+        if not _cascade_enabled() or act is None or act.kind not in _CASCADE_KINDS or act.x is None or act.y is None:
+            return False
+        try:
+            data = self.transport(url, {
+                "model": self.model or "default", "temperature": 0.0, "max_tokens": 48, "logprobs": True,
+                "messages": [{"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": f"data:{obs.screenshot_mime};base64,{obs.screenshot_b64}"}},
+                    {"type": "text", "text": _POINT_PROMPT.format(instr=click_instruction(act.say, session.goal, not session.history))},
+                ]}],
+            }, {}, self.timeout)
+            self._add_usage(res.usage, self._extract_usage(data))
+            pt = _parse_crop_point(self.reply_text(data), 1000, 1000)
+            if pt is not None:
+                act.x, act.y = obs.geometry.from_normalized(*pt)
+                return point_confidence(data) >= CONFIDENT_POINT
+        except Exception:
+            pass  # best-effort, like the zoom: never lose the planned action
+        return False
 
     def _refine_ground_cascade(self, url: str, session: Session, obs: Observation, res: StepResult) -> StepResult:
         """3-stage GroundCascade: native-res 1024px zoom + selective 512px tight-crop refinement.
@@ -283,7 +353,7 @@ class LocalVisionPilot(PilotProvider):
         ix = (act.x - g.origin_x) * (w / max(1, g.width))
         iy = (act.y - g.origin_y) * (h / max(1, g.height))
         p1 = (max(0.0, min(float(w - 1), ix)), max(0.0, min(float(h - 1), iy)))
-        instr = (act.say or session.goal or "").strip()
+        instr = click_instruction(act.say, session.goal, not session.history) if self._asks_for_point() else (act.say or session.goal or "").strip()
         if not instr:
             return res
 
@@ -326,5 +396,7 @@ class LocalVisionPilot(PilotProvider):
         t0 = time.monotonic()
         res = self.parse_response(self.transport(url, body, {}, self.timeout), obs)
         if time.monotonic() - t0 > CASCADE_MAX_STEP_S:
+            return res
+        if self._asks_for_point() and self._point_again(url, session, obs, res):
             return res
         return self._refine_ground_cascade(url, session, obs, res)
