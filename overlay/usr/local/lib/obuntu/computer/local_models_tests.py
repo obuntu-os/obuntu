@@ -540,7 +540,13 @@ class CatalogIntegrationTests(unittest.TestCase):
         pilot_entry = models.lookup_catalog_model("obuntu-pilot")
         self.assertIsNotNone(pilot_entry)
         assert pilot_entry is not None
-        self.assertEqual(pilot_entry["license"], "Apache-2.0")
+        # The entry describes what `obuntu-model-fetch pilot` downloads: Actor Pro 4B, for GPUs of 6 GB and up.
+        self.assertEqual(pilot_entry["license"], "MIT")
+        self.assertIn("4B", pilot_entry["name"])
+        self.assertEqual(models._fit_badge(pilot_entry, {"vram_gb": 8.0, "ram_gb": 32.0, "recommended_tier": "mid"}),
+                         "RECOMMENDED")
+        self.assertNotIn("RECOMMENDED", models._fit_badge(
+            pilot_entry, {"vram_gb": 0.0, "ram_gb": 16.0, "recommended_tier": "light"}))
         self.assertTrue(pilot_entry["vision"])
 
         vision_entry = models.lookup_catalog_model("obuntu-vision")
