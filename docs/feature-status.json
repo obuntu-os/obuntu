@@ -2427,7 +2427,7 @@
     {
       "id": "cooling-control",
       "name": "Cooling control (fans and thermal mode)",
-      "description": "Power panel > Cooling: Cool, Balanced, Quiet or Performance, each with a one-line explanation, the live CPU and skin temperature and fan speeds (read only while the panel is open). Sets the ACPI platform profile and power-profiles-daemon together so they never fight, and where the firmware allows it (Dell, and Lenovo/HP when they expose a matching setting) the BIOS thermal mode too, with a 'restart to fully apply' note. One password prompt, only when something needs it; skipped when a BIOS password guards the setting. A small service keeps your choice after restarts and follows a power-profile change you make. obuntu-power cooling status|set. Tested only with fake hardware files and offscreen; Lenovo/HP untested.",
+      "description": "Power panel > Fan mode: Cool, Balanced, Quiet or Performance, each with a one-line explanation, the live CPU and skin temperature and fan speeds (read only while the panel is open). Separate from the power mode (Power saver, Balanced, Performance), which no longer changes the fans. In every mode an Intel CPU is kept below 90 °C: its own hardware limit is lowered to 88 °C, and its top speed is stepped down before that. Cool is the start on laptops that have it. Sets the ACPI platform profile, and where the firmware allows it (Dell, and Lenovo/HP when they expose a matching setting) the BIOS thermal mode too, with a 'restart to fully apply' note. One password prompt, only when something needs it; skipped when a BIOS password guards the setting. A small service keeps your choice after restarts. obuntu-power cooling status|set. Tested only with fake hardware files and offscreen; Lenovo/HP untested.",
       "area": "System",
       "status": "tested",
       "tested_on": "2026-12-17",
@@ -2437,7 +2437,7 @@
     {
       "id": "background-work-limits",
       "name": "Cool background AI work (Light / Normal / Full)",
-      "description": "Obuntu's heavy background work (practice VMs, model training, local model servers) runs in its own slice at low priority with a CPU cap of 25% (Light), 50% (Normal, default) or no cap (Full) of all cores, set under Power > Background AI work (obuntu-power ai-work). If the CPU package stays above 90 °C for 30 s the work is paused and you are told; it resumes below 80 °C. Tested with fake temperatures and unit tests only.",
+      "description": "Obuntu's heavy background work (practice VMs, model training, local model servers) runs in its own slice at low priority with a CPU cap of 25% (Light), 50% (Normal, default) or no cap (Full) of all cores, set under Power > Background AI work (obuntu-power ai-work). If the CPU package stays above 86 °C for 30 s the work is paused and you are told; it resumes below 78 °C. Tested with fake temperatures and unit tests only.",
       "area": "System",
       "status": "tested",
       "tested_on": "2026-12-17",

@@ -11,7 +11,15 @@ Four choices -- Cool, Balanced, Quiet, Performance -- each mapped to
     think-lmi / hp-bioscfg when they expose an attribute that looks the same). Skipped when a
     BIOS administrator password guards it.
 
-PPD only knows power-saver / balanced / performance, so "Cool" and "Balanced" share PPD's
+Fan mode and power mode are two separate settings: PPD is started without its platform-profile half
+(sh/power-profiles-start.sh), so it only decides how the CPU trades speed for battery, and only this
+file touches the fans. Where PPD can't do without that half (no CPU driver of its own) the two stay
+tied, as described below.
+
+In every mode the CPU stays below LIMIT_C: its own hardware limit (Intel's TCC offset) is lowered so it
+slows itself down before it gets there, and the boost ceiling is stepped down before that is needed.
+
+Tied: PPD only knows power-saver / balanced / performance, so "Cool" and "Balanced" share PPD's
 "balanced". A small root daemon (`obuntu-cooling daemon`, obuntu-cooling.service) keeps the
 chosen mode: it re-applies the platform profile after PPD or a restart reset it, and when the
 person changes PPD's own profile it adopts that as the new mode (power-saver -> Quiet,
@@ -39,16 +47,20 @@ FW_ATTR_ROOT = "/sys/class/firmware-attributes"
 THERMAL = "/sys/class/thermal"
 HWMON = "/sys/class/hwmon"
 INTEL_MAX_PERF = "/sys/devices/system/cpu/intel_pstate/max_perf_pct"
+PCI = "/sys/bus/pci/devices"
+LIMIT_C = 90                 # what people are promised, in every mode
+HW_LIMIT_C = 88              # where the CPU itself starts slowing down: a little room below the promise
+DEFAULT_MODE = "cool"        # until someone chooses, on a laptop that has a Cool profile
 STATE = "/etc/obuntu/cooling.json"
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
 
 # Dynamic CPU boost ceiling (intel_pstate/max_perf_pct) per cooling mode so sustained
 # mixed CPU+GPU loads stay below the thermal target without killing background GPU work.
 THERMAL_TARGETS = {
-    "cool": {"hot": 80.0, "cool": 72.0, "floor": 50, "cap": 100},
-    "balanced": {"hot": 86.0, "cool": 78.0, "floor": 65, "cap": 100},
-    "quiet": {"hot": 78.0, "cool": 70.0, "floor": 45, "cap": 75},
-    "performance": {"hot": None, "cool": None, "floor": 100, "cap": 100},
+    "cool": {"hot": 80.0, "cool": 72.0, "floor": 35, "cap": 100},
+    "balanced": {"hot": 84.0, "cool": 76.0, "floor": 35, "cap": 100},
+    "quiet": {"hot": 78.0, "cool": 70.0, "floor": 35, "cap": 75},
+    "performance": {"hot": 86.0, "cool": 80.0, "floor": 35, "cap": 100},
 }
 
 MODES = ("cool", "balanced", "quiet", "performance")
@@ -59,10 +71,10 @@ INFO = {
     "balanced": {"label": "Balanced", "text": "The maker's everyday setting: a mix of quiet and cool.",
                  "platform": ("balanced",), "ppd": "balanced",
                  "bios": ("Optimized", "Balanced")},
-    "quiet": {"label": "Quiet", "text": "Fans stay low and the laptop runs slower. It gets warmer under load.",
+    "quiet": {"label": "Quiet", "text": "Fans stay low, so the laptop slows down sooner when it works hard.",
               "platform": ("quiet", "low-power"), "ppd": "power-saver",
               "bios": ("Quiet", "Quiet Mode")},
-    "performance": {"label": "Performance", "text": "Full speed, loudest fans and the warmest laptop.",
+    "performance": {"label": "Performance", "text": "The maker's fastest and loudest setting.",
                     "platform": ("performance",), "ppd": "performance",
                     "bios": ("UltraPerformance", "Ultra Performance", "Performance")},
 }
@@ -154,6 +166,21 @@ def ppd_holds(env: Env) -> list[dict]:
         val = lambda k: str((h.get(k) or {}).get("data", "")) if isinstance(h.get(k), dict) else ""
         holds.append({"profile": val("Profile"), "app": val("ApplicationId") or "An app", "reason": val("Reason")})
     return holds
+
+
+PPD_PROFILES = PPD_BUS[:-1] + ["Profiles"]
+
+
+def tied(env: Env) -> bool:
+    """Does PPD also switch the platform profile (the fans)? Unknown counts as yes: then nobody fights."""
+    rc, out, _ = env.run(PPD_PROFILES)
+    if rc != 0:
+        return True
+    try:
+        profiles = json.loads(out).get("data") or []
+        return any((p.get("PlatformDriver") or {}).get("data") == "platform_profile" for p in profiles)
+    except (ValueError, AttributeError):
+        return True
 
 
 def _log(msg: str) -> None:
@@ -298,7 +325,52 @@ def cpu_perf_pct(env: Env) -> int | None:
         return None
 
 
-def thermal_step(env: Env, mode: str) -> str:
+def tcc_offset(env: Env) -> pathlib.Path | None:
+    """The file that lowers the CPU's own temperature limit (Intel), or None when this CPU has none."""
+    try:
+        return next(iter(sorted(env.path(PCI).glob("*/tcc_offset_degree_celsius"))), None)
+    except OSError:
+        return None
+
+
+def tjmax(env: Env) -> int | None:
+    """The CPU's highest allowed temperature as built (°C)."""
+    try:
+        for h in env.path(HWMON).glob("hwmon*"):
+            if _read(h / "name") == "coretemp":
+                for lab in h.glob("temp*_label"):
+                    if _read(lab).startswith("Package"):
+                        v = int(_read(lab.with_name(lab.name.replace("_label", "_crit")))) // 1000
+                        return v if 80 <= v <= 125 else None
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def hw_limit(env: Env) -> int | None:
+    """Where the CPU slows itself down now (°C), None when unknown."""
+    f, tj = tcc_offset(env), tjmax(env)
+    try:
+        return tj - int(_read(f)) if f and tj else None
+    except ValueError:
+        return None
+
+
+def keep_limit(env: Env) -> bool:
+    """Root: hold the CPU's own limit at HW_LIMIT_C or lower (sleep and a restart reset it). True when it was changed."""
+    cur, tj = hw_limit(env), tjmax(env)
+    if cur is None or cur <= HW_LIMIT_C:
+        return False
+    if not _write(tcc_offset(env), str(tj - HW_LIMIT_C)):
+        return False
+    now = hw_limit(env)
+    if now is not None and now <= HW_LIMIT_C:
+        _log("the CPU now slows itself down at %d °C (was %d °C)" % (now, cur))
+        return True
+    return False
+
+
+def thermal_step(env: Env, mode: str, raise_ok: bool = True) -> str:
     """Step intel_pstate max_perf_pct down when CPU exceeds the mode's hot threshold, recover when cool."""
     tgt = THERMAL_TARGETS.get(mode)
     if not tgt:
@@ -307,19 +379,15 @@ def thermal_step(env: Env, mode: str) -> str:
     if cur is None:
         return ""
     cap, floor = tgt["cap"], tgt["floor"]
-    if mode == "performance":
-        if cur != 100 and _write(env.path(INTEL_MAX_PERF), "100"):
-            return "perf:100"
-        return ""
     new = cur
     if cur > cap:
         new = cap
     else:
         cpu = temps(env).get("cpu")
         if cpu is not None:
-            if tgt["hot"] is not None and cpu >= tgt["hot"]:
-                new = max(floor, cur - 10)
-            elif tgt["cool"] is not None and cpu <= tgt["cool"] and cur < cap:
+            if cpu >= tgt["hot"]:
+                new = min(cur, max(floor, cur - 10))
+            elif raise_ok and cpu <= tgt["cool"] and cur < cap:
                 new = min(cap, cur + 5)
     if new != cur and _write(env.path(INTEL_MAX_PERF), str(new)):
         return f"perf:{new}"
@@ -348,6 +416,7 @@ def status(env: Env) -> dict:
         bool(fw.get("pending_flag")) or (bool(st.get("bios_changed")) and st.get("boot_id") == boot_id(env)))
     return {"supported": bool(choices) or bool(ppd), "mode": mode, "chosen": chosen, "platform": plat,
             "ppd": ppd, "options": options, "bios": bios, "restart": pending,
+            "separate": bool(choices) and not tied(env), "limit": LIMIT_C if (hw_limit(env) or 999) <= HW_LIMIT_C else None,
             "temps": temps(env), "fans": fans(env), "cpu_perf_pct": cpu_perf_pct(env),
             "changed": _changed_note(st, mode), "held_by": _held_note(env, st, ppd, chosen)}
 
@@ -457,15 +526,20 @@ def sync_bios(env: Env, lower_to: str = "") -> str:
 
 def reconcile(env: Env) -> str:
     """One daemon tick. Returns what it did: '', 'reapplied', 'adopted:<mode>', 'held:<app>' or 'perf:<pct>'."""
+    keep_limit(env)
     st = load_state(env)
     mode = st.get("mode")
+    if mode not in MODES and DEFAULT_MODE in platform_choices(env) and not tied(env):
+        mode = st["mode"] = DEFAULT_MODE
+        _log("no fan mode chosen yet: " + INFO[mode]["label"])
+        save_state(env, st)
     if mode not in MODES:
         live = FROM_PLATFORM.get(platform_profile(env), "") or FROM_PPD.get(ppd_get(env), "")
         return thermal_step(env, live) if live in MODES else ""
     want = platform_for(mode, platform_choices(env))
     if want and platform_profile(env) != want:
         ppd = ppd_get(env)
-        new = adopt_ppd(mode, ppd)
+        new = adopt_ppd(mode, ppd) if tied(env) else mode
         if new != mode:
             holds = [h for h in ppd_holds(env) if h["profile"] == ppd]
             if holds:                             # an app holds it for a while: follow, never save
@@ -509,13 +583,23 @@ def daemon(
         return bool(stop()) or (stop_event is not None and stop_event.is_set())
 
     try:
-        next_bios = 0.0
+        next_bios = next_tick = 0.0
         while not _stopped():
-            reconcile(env)
+            # Warm or already held back: look every 2 seconds, so heat is answered before the hardware has to.
+            # The rest (fan mode) and speeding up again keep the slow pace.
+            now = time.monotonic()
+            if now >= next_tick:
+                next_tick = now + interval
+                reconcile(env)
+            else:
+                m = load_state(env).get("mode")
+                live = FROM_PLATFORM.get(platform_profile(env), "")
+                thermal_step(env, live or (m if m in MODES else "balanced"), raise_ok=False)
             if time.monotonic() >= next_bios:     # at start, then every 10 minutes
                 next_bios = time.monotonic() + 600
                 sync_bios(env)
-            wait_s = max(0.0, interval)
+            cpu = temps(env).get("cpu")
+            wait_s = max(0.0, min(interval, 2.0) if cpu is not None and cpu >= 70 else interval)
             if stop_event is not None:
                 if stop_event.wait(wait_s):
                     break

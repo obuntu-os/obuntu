@@ -331,25 +331,93 @@ class Daemon(unittest.TestCase):
         self.assertIn("WantedBy=graphical.target", lines)
         self.assertNotIn("WantedBy=multi-user.target", lines)
 
-    def test_thermal_step_throttles_cpu_boost_in_cool_mode_and_recovers(self):
-        f = Fake(platform="cool", ppd="balanced")
-        w(f.root, c.INTEL_MAX_PERF, "100")
-        w(f.root, "/sys/class/thermal/thermal_zone0/type", "x86_pkg_temp")
-        w(f.root, "/sys/class/thermal/thermal_zone0/temp", "88000")
-        c.save_state(f.env, {"mode": "cool"})
-        self.assertEqual(c.reconcile(f.env), "perf:90")
-        self.assertEqual(c.cpu_perf_pct(f.env), 90)
-        # Step down to floor 50 when staying hot
-        for expected in (80, 70, 60, 50):
-            self.assertEqual(c.reconcile(f.env), f"perf:{expected}")
-        self.assertEqual(c.reconcile(f.env), "")
-        # Cooling below 72 C recovers smoothly by +5%
-        w(f.root, "/sys/class/thermal/thermal_zone0/temp", "68000")
-        self.assertEqual(c.reconcile(f.env), "perf:55")
-        # Switching to performance restores 100 immediately
-        c.apply_root(f.env, "performance")
-        self.assertEqual(c.cpu_perf_pct(f.env), 100)
+    def test_thermal_step_slows_a_hot_cpu_in_every_mode_and_recovers(self):
+        for mode in c.MODES:
+            f = Fake(platform=mode)
+            zone = "/sys/class/thermal/thermal_zone0/temp"
+            pct = lambda: int((f.root / c.INTEL_MAX_PERF.lstrip("/")).read_text())
+            t = c.THERMAL_TARGETS[mode]
+            self.assertLess(t["hot"], c.HW_LIMIT_C)                 # software acts before the hardware has to
+            w(f.root, c.INTEL_MAX_PERF, str(t["cap"]))
+            w(f.root, zone, "87000")
+            for _ in range(12):
+                c.thermal_step(f.env, mode)
+            self.assertEqual(pct(), t["floor"], mode)
+            w(f.root, zone, "60000")
+            self.assertEqual(c.thermal_step(f.env, mode, raise_ok=False), "")   # the quick look never speeds up
+            for _ in range(20):
+                c.thermal_step(f.env, mode)
+            self.assertEqual(pct(), t["cap"], mode)
+            f.close()
+
+    def _intel(self, f, offset="0", crit="100000"):
+        w(f.root, "/sys/class/hwmon/hwmon7/name", "coretemp")
+        w(f.root, "/sys/class/hwmon/hwmon7/temp1_label", "Package id 0")
+        w(f.root, "/sys/class/hwmon/hwmon7/temp1_crit", crit)
+        return w(f.root, c.PCI + "/0000:00:04.0/tcc_offset_degree_celsius", offset)
+
+    def test_the_cpus_own_limit_is_held_and_restored_after_a_reset(self):
+        f = Fake()
+        tcc = self._intel(f)
+        with contextlib.redirect_stderr(io.StringIO()):
+            c.reconcile(f.env)
+            self.assertEqual(tcc.read_text().strip(), "12")
+            self.assertEqual(c.status(f.env)["limit"], 90)
+            tcc.write_text("0\n")                                   # sleep or a restart
+            c.reconcile(f.env)
+        self.assertEqual(tcc.read_text().strip(), "12")
+        tcc.write_text("20\n")                                      # someone wants it cooler: leave it
+        self.assertFalse(c.keep_limit(f.env))
+        self.assertEqual(tcc.read_text().strip(), "20")
         f.close()
+
+    def test_no_promise_and_no_write_without_a_known_limit(self):
+        f = Fake()
+        self.assertFalse(c.keep_limit(f.env))
+        self.assertIsNone(c.status(f.env)["limit"])
+        tcc = self._intel(f, crit="0")
+        self.assertFalse(c.keep_limit(f.env))
+        self.assertEqual(tcc.read_text().strip(), "0")
+        f.close()
+
+    def test_power_mode_and_fan_mode_are_separate(self):
+        f = Fake(platform="cool", ppd="balanced")
+        real = f.env.runner
+        driver = {"PlatformDriver": {"type": "s", "data": "placeholder"}}
+        f.env.runner = lambda a: (0, json.dumps({"data": [driver]}), "") if a[-1] == "Profiles" else real(a)
+        c.save_state(f.env, {"mode": "cool"})
+        f.ppd = "power-saver"
+        w(f.root, c.PLATFORM, "quiet")
+        self.assertEqual(c.reconcile(f.env), "reapplied")
+        self.assertEqual((f.plat(), c.load_state(f.env)["mode"]), ("cool", "cool"))
+        self.assertTrue(c.status(f.env)["separate"])
+        driver["PlatformDriver"]["data"] = "platform_profile"
+        self.assertFalse(c.status(f.env)["separate"])
+        f.close()
+
+    def test_cool_is_the_start_until_someone_chooses(self):
+        for sep, want in ((True, "cool"), (False, "balanced")):
+            f = Fake(platform="balanced", ppd="balanced")
+            real = f.env.runner
+            f.env.runner = lambda a: (0, json.dumps({"data": []}), "") if sep and a[-1] == "Profiles" else real(a)
+            with contextlib.redirect_stderr(io.StringIO()):
+                c.reconcile(f.env)
+            self.assertEqual(f.plat(), want)
+            self.assertEqual(f.fwval(), "Quiet")                    # the BIOS only changes when a person chooses
+            f.close()
+
+    def test_ppd_starts_without_the_fans_only_where_it_can(self):
+        sh = pathlib.Path(__file__).resolve().parent.parent / "sh/power-profiles-start.sh"
+        with tempfile.TemporaryDirectory() as t:
+            run = lambda: subprocess.run(["sh", str(sh)], env={"PATH": os.environ["PATH"], "OBUNTU_SYSROOT": t}, capture_output=True, text=True).stdout
+            self.assertNotIn("--block", run())
+            w(t, "/sys/devices/system/cpu/cpu0/cpufreq/scaling_driver", "intel_pstate")
+            w(t, c.PLATFORM, "cool")
+            self.assertNotIn("--block", run())                      # Obuntu's cooling is switched off
+            w(t, "/etc/systemd/system/graphical.target.wants/obuntu-cooling.service", "")
+            self.assertIn("--block-driver=platform_profile", run())
+            w(t, "/sys/devices/system/cpu/cpu0/cpufreq/scaling_driver", "acpi-cpufreq")
+            self.assertNotIn("--block", run())
 
     def test_daemon_exits_promptly_on_stop_event(self):
         f = Fake(platform="balanced", ppd="balanced")
