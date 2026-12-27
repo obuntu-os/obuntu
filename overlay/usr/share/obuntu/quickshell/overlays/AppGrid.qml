@@ -244,17 +244,18 @@ PanelWindow {
         windows: [grid]
         onDismissed: grid.open = false
     }
-    Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.35) }
+    Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, Theme.isGlass ? 0.2 : 0.35) }
 
     Rectangle {
         id: card
         width: Math.min(900, grid.width - 40)
         height: Math.min(660, grid.height - 60)
         anchors.centerIn: parent
-        radius: 16
-        color: grid.theme.bg
-        border.color: grid.theme.border
+        radius: Theme.panelRadius(16)
+        color: Theme.panelBg
+        border.color: Theme.panelBorder
         border.width: 1
+        GlassRim { shadow: true }
         MouseArea { anchors.fill: parent }
 
         ColumnLayout {

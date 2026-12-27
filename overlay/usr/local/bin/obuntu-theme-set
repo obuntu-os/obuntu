@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Obuntu Unified Theme Engine
-Single-source-of-truth palette & artwork registry (27 themes, 12 of them
+Single-source-of-truth palette & artwork registry (29 themes, 14 of them
 Obuntu originals with their own wallpapers) that generates coordinated configs
 for Hyprland, Hyprlock, Hyprpaper, Quickshell, Waybar, Mako, Fuzzel, Foot,
 Ghostty, Btop, Tmux, Neovim, GTK, and wallpapers, with live hot-reload,
@@ -59,8 +59,61 @@ def load_theme(name: str):
         raise SystemExit(f"Theme '{name}' not found. Available: {', '.join(themes)}")
     tdir = themes[name]
     colors = tomllib.loads((tdir / "colors.toml").read_text())["colors"]
-    meta = tomllib.loads((tdir / "theme.toml").read_text())["theme"]
+    info = tomllib.loads((tdir / "theme.toml").read_text())
+    meta = dict(info["theme"])
+    meta["glass"] = clean_glass(info.get("glass"))
     return tdir, meta, colors
+
+
+# ---- Glass surfaces: an optional [glass] table in theme.toml ----
+# key: (default, lowest, highest). A theme without the table keeps solid surfaces, and every
+# file written for it stays exactly as it was before glass existed.
+GLASS_KEYS = {
+    "panel_opacity": (0.62, 0.50, 1.0),    # panels, launcher, dialogs, menus, notifications
+    "bar_opacity": (0.60, 0.50, 1.0),      # top bar and dock
+    "card_opacity": (0.50, 0.10, 1.0),     # cards, fields and hover fills inside a panel
+    "window_opacity": (0.80, 0.50, 1.0),   # terminals and Obuntu's own windows
+    "edge": (0.55, 0.0, 1.0),              # strength of the bright rim
+    "shadow": (0.35, 0.0, 1.0),
+    "radius": (22, 0, 40),                 # panels; menus and the dock scale from it
+    "blur_size": (8, 1, 14),
+    "blur_passes": (3, 1, 4),
+    "blur_brightness": (0.75, 0.3, 1.3),   # below 1 darkens what is behind: light text stays readable
+    "blur_vibrancy": (0.25, 0.0, 1.0),
+}
+PERF_MODE_FILE = pathlib.Path(os.environ.get("OBUNTU_PERF_MODE_FILE") or "/etc/obuntu/perf-mode")
+
+
+def clean_glass(table) -> dict | None:
+    """The theme's [glass] table with defaults filled in and every value kept in range, or None."""
+    if not isinstance(table, dict):
+        return None
+    out = {}
+    for key, (default, low, high) in GLASS_KEYS.items():
+        v = table.get(key, default)
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            v = default
+        v = min(max(v, low), high)
+        out[key] = int(v) if isinstance(default, int) else round(float(v), 3)
+    return out
+
+
+def active_glass(meta: dict) -> dict | None:
+    """The glass settings in force: none for a solid theme, with "Reduce transparency" on
+    (obuntu-toggle transparency) or in Quiet power mode, where blur would cost battery."""
+    glass = meta.get("glass")
+    if not glass or ap.prefs().get("reduce_transparency"):
+        return None
+    try:
+        if PERF_MODE_FILE.read_text().strip() == "quiet":
+            return None
+    except OSError:
+        pass
+    return glass
+
+
+def alpha_hex(opacity: float) -> str:
+    return f"{round(opacity * 255):02x}"
 
 
 def generate_wallpaper_svg(out_svg: pathlib.Path, meta: dict, c: dict):
@@ -127,7 +180,7 @@ def publish_greeter_theme(name: str, colors: dict, wallpaper: pathlib.Path | Non
         pass
 
 
-def apply_theme(name: str, reload_apps: bool = True):
+def apply_theme(name: str, reload_apps: bool = True, quiet: bool = False):
     tdir, meta, c = load_theme(name)
     CURRENT_DIR.mkdir(parents=True, exist_ok=True)
     STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -144,6 +197,9 @@ def apply_theme(name: str, reload_apps: bool = True):
         "appearance": meta.get("appearance", "dark"),
         "colors": c,
     }
+    glass = active_glass(meta)
+    if glass:
+        shell_json["glass"] = glass
     (CURRENT_DIR / "shell.json").write_text(json.dumps(shell_json, indent=2) + "\n")
 
     # 2. Hyprland colors
@@ -163,17 +219,19 @@ def apply_theme(name: str, reload_apps: bool = True):
     # 3. Hyprlock colors
     (CURRENT_DIR / "hyprlock-colors.conf").write_text(
         f"$ubu_bg = rgba({hex_no_hash(c['bg'])}ff)\n"
-        f"$ubu_surface = rgba({hex_no_hash(c['surface'])}dd)\n"
+        f"$ubu_surface = rgba({hex_no_hash(c['surface'])}{alpha_hex(glass['card_opacity']) if glass else 'dd'})\n"
         f"$ubu_fg = rgba({hex_no_hash(c['fg'])}ff)\n"
         f"$ubu_muted = rgba({hex_no_hash(c['muted'])}ff)\n"
         f"$ubu_accent = rgba({hex_no_hash(c['accent'])}ff)\n"
         f"$ubu_accent2 = rgba({hex_no_hash(c['accent2'])}ff)\n"
         f"$ubu_red = rgba({hex_no_hash(c['red'])}ff)\n"
+        + (glass_lock_conf(c) if glass else "")
     )
 
     # 4. Foot terminal palette
     (CURRENT_DIR / "foot-colors.ini").write_text(
         f"[colors]\n"
+        + (f"alpha={glass['window_opacity']}\n" if glass else "") +
         f"background={hex_no_hash(c['bg'])}\n"
         f"foreground={hex_no_hash(c['fg'])}\n"
         f"regular0={hex_no_hash(c['surface'])}\n"
@@ -205,6 +263,7 @@ def apply_theme(name: str, reload_apps: bool = True):
         # primary selection by default.
         "keybind = shift+insert=paste_from_clipboard\n"
         "keybind = ctrl+insert=copy_to_clipboard\n"
+        + (f"background-opacity = {glass['window_opacity']}\n" if glass else "")
     )
     # Point Ghostty at it once (optional include, so a missing file never errors).
     gdir = pathlib.Path.home() / ".config/ghostty"
@@ -236,7 +295,7 @@ def apply_theme(name: str, reload_apps: bool = True):
     # 7. Fuzzel colors
     (CURRENT_DIR / "fuzzel-colors.ini").write_text(
         f"[colors]\n"
-        f"background={hex_no_hash(c['bg'])}ee\n"
+        f"background={hex_no_hash(c['bg'])}{alpha_hex(glass['panel_opacity']) if glass else 'ee'}\n"
         f"text={hex_no_hash(c['fg'])}ff\n"
         f"match={hex_no_hash(c['accent'])}ff\n"
         f"selection={hex_no_hash(c['surface'])}ff\n"
@@ -247,16 +306,20 @@ def apply_theme(name: str, reload_apps: bool = True):
 
     # 8. Mako fallback colors
     (CURRENT_DIR / "mako-colors").write_text(
-        f"background-color={c['bg']}ee\n"
+        f"background-color={c['bg']}{alpha_hex(glass['panel_opacity']) if glass else 'ee'}\n"
         f"text-color={c['fg']}\n"
-        f"border-color={c['accent']}\n"
+        f"border-color={c['fg'] + alpha_hex(glass['edge'] / 2) if glass else c['accent']}\n"
+        # mako's own config sets the shape after including this file, so only a section can change it
+        + ("".join(f"\n[urgency={u}]\nborder-radius={max(8, glass['radius'] - 4)}\nborder-size=1\n"
+                   + (f"border-color={c['red']}\n" if u == "critical" else "")
+                   for u in ("low", "normal", "critical")) if glass else "")
     )
 
     # 9. Btop theme
     btop_dir = pathlib.Path.home() / ".config/btop/themes"
     btop_dir.mkdir(parents=True, exist_ok=True)
     (btop_dir / "obuntu.theme").write_text(
-        f'theme[main_bg]="{c["bg"]}"\n'
+        f'theme[main_bg]="{"" if glass else c["bg"]}"\n'
         f'theme[main_fg]="{c["fg"]}"\n'
         f'theme[title]="{c["accent"]}"\n'
         f'theme[hi_fg]="{c["accent2"]}"\n'
@@ -402,8 +465,9 @@ def apply_theme(name: str, reload_apps: bool = True):
         set_wallpaper_live(bg_target)
         subprocess.run(["pkill", "-SIGUSR2", "waybar"], stderr=subprocess.DEVNULL, check=False)
         subprocess.run(["makoctl", "reload"], stderr=subprocess.DEVNULL, check=False)
-        subprocess.run(["notify-send", "-a", "Obuntu", "Theme Applied", f"{meta.get('display_name', name)} ({meta.get('appearance', 'dark')})"],
-                       stderr=subprocess.DEVNULL, check=False)
+        if not quiet:
+            subprocess.run(["notify-send", "-a", "Obuntu", "Theme Applied", f"{meta.get('display_name', name)} ({meta.get('appearance', 'dark')})"],
+                           stderr=subprocess.DEVNULL, check=False)
 
     print(f"Applied Obuntu theme: {name} ({meta.get('display_name', name)})")
 
@@ -428,7 +492,47 @@ def write_wallpaper_conf(theme_bg: pathlib.Path) -> pathlib.Path:
         f"    fit_mode = cover\n"
         f"}}\n"
     )
+    write_lock_picture(bg)
     return bg
+
+
+# ---- Lock screen behind a glass theme ----
+LOCK_PICTURE = CURRENT_DIR / "lock.jpg"
+
+
+def write_lock_picture(wallpaper: pathlib.Path):
+    """A small, already blurred copy of the wallpaper for hyprlock. Blurring it here instead of while
+    locking keeps the password box as quick to appear as it is on the plain background."""
+    try:
+        wants = json.loads((CURRENT_DIR / "shell.json").read_text()).get("glass")
+    except (OSError, ValueError):
+        wants = None
+    if not wants:
+        LOCK_PICTURE.unlink(missing_ok=True)
+        return
+    try:
+        from PIL import Image, ImageEnhance, ImageFilter
+        with Image.open(wallpaper) as im:
+            im.draft("RGB", (960, 600))
+            im = im.convert("RGB")
+            im.thumbnail((960, 960))
+            im = im.filter(ImageFilter.GaussianBlur(9))
+            im = ImageEnhance.Brightness(im).enhance(min(1.0, wants["blur_brightness"]))
+            tmp = LOCK_PICTURE.with_name(".lock.tmp.jpg")
+            im.save(tmp, quality=90)
+            tmp.replace(LOCK_PICTURE)
+    except Exception as e:      # no Pillow, or a picture it can't read: hyprlock uses the plain colour
+        LOCK_PICTURE.unlink(missing_ok=True)
+        print(f"Lock screen picture skipped: {e}", file=sys.stderr)
+
+
+def glass_lock_conf(c: dict) -> str:
+    """hyprlock draws by zindex, then in file order. These sit above hyprlock.conf's plain background
+    (zindex -1, still there if the picture can't load) and below its clock and password box."""
+    return (f"\nbackground {{\n    monitor =\n    path = {LOCK_PICTURE}\n    color = $ubu_bg\n    zindex = 0\n}}\n"
+            f"\nshape {{\n    monitor =\n    size = 460, 500\n    color = rgba({hex_no_hash(c['bg'])}80)\n"
+            f"    rounding = 36\n    border_size = 1\n    border_color = rgba({hex_no_hash(c['fg'])}40)\n"
+            f"    position = 0, 75\n    halign = center\n    valign = center\n    zindex = 0\n}}\n")
 
 
 def set_wallpaper_live(bg: pathlib.Path):
@@ -486,7 +590,8 @@ def corner_radius(meta: dict) -> int | None:
     mode = ap.prefs().get("corners", "theme")
     if mode in ap.CORNER_RADIUS:
         return ap.CORNER_RADIUS[mode]
-    r = meta.get("rounding")
+    glass = active_glass(meta)
+    r = min(16, glass["radius"]) if glass else meta.get("rounding")
     if isinstance(r, int) and 0 <= r <= 40:
         return r
     return None
@@ -498,7 +603,81 @@ def write_corners(meta: dict):
     ap.CORNERS_CONF.parent.mkdir(parents=True, exist_ok=True)
     ap.CORNERS_CONF.write_text(
         "# Window corners (Appearance > More, or obuntu-toggle corners). Generated; edit there.\n"
-        + (f"decoration {{\n    rounding = {r}\n}}\n" if r is not None else "# theme default\n"))
+        + (f"decoration {{\n    rounding = {r}\n}}\n" if r is not None else "# theme default\n")
+        + glass_hypr_conf(meta))
+
+
+# Obuntu's layer-shell surfaces that carry glass. Full-screen ones dim the desktop around their card,
+# so only pixels more solid than that dimming (ignore_alpha) are blurred.
+GLASS_LAYERS = ("quickshell|notifications|launcher|obuntu-(panel|launcher|appgrid|form|polkit|osd|dock-menu|clipboard|"
+                "dictate|shortcuts|voice-profiles|share-picker|pilot-panel|desktop|expose)")
+
+
+def glass_hypr_conf(meta: dict) -> str:
+    """Hyprland's side of a glass theme: blur, rim, shadows and which surfaces get them. Lives in
+    corners.conf because every install already sources it, after the defaults it changes."""
+    glass = active_glass(meta)
+    if not glass:
+        return ""
+    light = meta.get("appearance") == "light"
+    edge = lambda share: alpha_hex(min(1.0, glass["edge"] * share))
+    return f"""
+# Glass surfaces of the current theme (its theme.toml [glass] table)
+general {{
+    border_size = 1
+    col.active_border = rgba(ffffff{edge(1.4)}) rgba(ffffff{edge(0.3)}) rgba(ffffff{edge(0.8)}) 60deg
+    col.inactive_border = rgba({'000000' if light else 'ffffff'}{edge(0.3)})
+}}
+decoration {{
+    rounding_power = 2.6
+    blur {{
+        enabled = true
+        size = {glass['blur_size']}
+        passes = {glass['blur_passes']}
+        brightness = {glass['blur_brightness']}
+        vibrancy = {glass['blur_vibrancy']}
+        noise = 0.008
+        new_optimizations = true
+        popups = false
+    }}
+    shadow {{
+        enabled = {'true' if glass['shadow'] > 0 else 'false'}
+        range = 24
+        render_power = 3
+        offset = 0 6
+        color = rgba(000000{alpha_hex(glass['shadow'])})
+        color_inactive = rgba(000000{alpha_hex(glass['shadow'] / 2)})
+    }}
+}}
+animations {{
+    bezier = obuntuGlass, 0.3, 1.25, 0.5, 1.0
+    animation = windowsIn, 1, 3, obuntuGlass, popin 88%
+    animation = windowsMove, 1, 3, obuntuGlass, slide
+}}
+layerrule {{
+    name = obuntu-glass
+    match:namespace = ^({GLASS_LAYERS})$
+    blur = on
+    blur_popups = on
+    ignore_alpha = 0.45
+}}
+# The dock only ever sits on the wallpaper, so it reuses Hyprland's cached wallpaper blur
+layerrule {{
+    name = obuntu-glass-dock
+    match:namespace = ^(obuntu-dock)$
+    blur = on
+    blur_popups = on
+    ignore_alpha = 0.45
+    xray = on
+}}
+"""
+
+
+def apply_glass():
+    """Re-apply the current theme after a power-mode or Reduce transparency change (glass themes only)."""
+    name = CUR_FILE.read_text().strip() if CUR_FILE.is_file() else ""
+    if name in list_themes() and load_theme(name)[1].get("glass"):
+        apply_theme(name, quiet=True)
 
 
 def apply_corners_live(meta: dict):
@@ -779,10 +958,11 @@ def install_theme(url: str, name: str = "", force: bool = False) -> str:
         if not (repo / "colors.toml").is_file():
             raise ThemeError("No colors.toml at the top of that repository, so it isn't an Obuntu theme.")
         cols = validate_colors(repo / "colors.toml")
-        meta = {}
+        meta, glass = {}, None
         if (repo / "theme.toml").is_file():
             try:
-                meta = tomllib.loads((repo / "theme.toml").read_text()).get("theme", {}) or {}
+                info = tomllib.loads((repo / "theme.toml").read_text())
+                meta, glass = info.get("theme", {}) or {}, clean_glass(info.get("glass"))
             except (tomllib.TOMLDecodeError, UnicodeDecodeError):
                 meta = {}
         appearance = meta.get("appearance")
@@ -795,6 +975,8 @@ def install_theme(url: str, name: str = "", force: bool = False) -> str:
                  f"appearance = {json.dumps(appearance)}"]
         if isinstance(meta.get("rounding"), int) and 0 <= meta["rounding"] <= 40:
             lines.append(f"rounding = {meta['rounding']}")
+        if glass:
+            lines += ["", "[glass]"] + [f"{k} = {v}" for k, v in glass.items()]
         # Copy only data we understand (colours, theme info, images), never scripts
         stage = pathlib.Path(tmp) / "stage"
         stage.mkdir()
@@ -882,7 +1064,7 @@ def remove_gui(name: str):
 
 
 # ---- Dark / light mode: remembers your favourite theme of each kind ----
-PAIRS = {"catppuccin": "catppuccin-latte", "rose-pine": "rose-pine-dawn"}
+PAIRS = {"catppuccin": "catppuccin-latte", "rose-pine": "rose-pine-dawn", "liquid-glass": "liquid-glass-light"}
 DEFAULT_FOR = {"dark": "obuntu-obsidian", "light": "catppuccin-latte"}
 
 
@@ -944,6 +1126,8 @@ def main():
     p.add_argument("--reset-wallpaper", action="store_true",
                    help="Drop your own background pick and use the theme's (alone, or with a theme change)")
     p.add_argument("--apply-corners", action="store_true", help="Re-apply window corners from appearance.json")
+    p.add_argument("--apply-glass", action="store_true",
+                   help="Re-apply a glass theme after Quiet mode or Reduce transparency changed (does nothing on other themes)")
     p.add_argument("--extra", nargs=2, metavar=("vscode|qt", "on|off"), help="Opt in/out of theming VS Code or Qt apps")
     p.add_argument("--extras-json", action="store_true", help="Print the extras' state as JSON")
     args = p.parse_args()
@@ -979,6 +1163,9 @@ def main():
         return
     if args.apply_corners:
         apply_corners()
+        return
+    if args.apply_glass:
+        apply_glass()
         return
     if args.extra:
         set_extra(args.extra[0], args.extra[1] in ("on", "1", "true", "yes"))

@@ -55,7 +55,8 @@ FloatingWindow {
     readonly property bool windowed: true       // false = old behaviour: panels close the Hub while they run
     title: "Obuntu AI"
     visible: open
-    color: Theme.c.bg
+    color: Theme.windowBg
+    surfaceFormat.opaque: !Theme.isGlass
     implicitWidth: hub.savedW
     implicitHeight: hub.savedH
     minimumSize: Qt.size(560, 420)

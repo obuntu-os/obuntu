@@ -1639,10 +1639,11 @@ Scope {
         Rectangle {
             id: qpCard
             anchors.fill: parent
-            radius: Theme.radius
-            color: qp.theme.bg
-            border.color: qp.theme.border
+            radius: Theme.panelRadius(Theme.radius)
+            color: Theme.panelBg
+            border.color: Theme.panelBorder
             border.width: 1
+            GlassRim {}
             focus: true
             // Open: a short fade and 6 px drop-in (instant with reduced motion)
             transform: Translate { id: cardShift }
