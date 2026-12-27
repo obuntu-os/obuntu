@@ -5,7 +5,7 @@
 auth  required                                      pam_faillock.so preauth nodelay dir=/run/obuntu-lock deny=10 fail_interval=300 unlock_time=300
 # An account of this computer is checked here. Any other (organisation sign-in) goes by the system's own rules, below, with
 # their 3 seconds.
-# This file is in /usr/lib so it's never missing halfway an update: without it nobody could unlock. Your own goes in /etc/pam.d.
+# hyprlock looks for this file in /etc/pam.d only. Without it, it uses the rules of `su` (the 3 seconds are back; unlocking works).
 auth  [success=ignore default=2]                    pam_localuser.so
 auth  [success=3 new_authtok_reqd=3 default=ignore] pam_unix.so nodelay
 auth  [default=die]                                 pam_faillock.so authfail nodelay dir=/run/obuntu-lock deny=10 fail_interval=300 unlock_time=300
