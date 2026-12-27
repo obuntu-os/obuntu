@@ -16,16 +16,16 @@ Loader {
     sourceComponent: Item {
         Repeater {
             // Rings that start at the card's edge and only grow outwards, so the see-through card itself isn't darkened
-            model: rim.shadow ? 7 : 0
+            model: rim.shadow ? 10 : 0
             Rectangle {
                 required property int index
-                readonly property int grow: 3 + index * 5
+                readonly property int grow: 3 + index * 4
                 x: -grow; y: -grow + 4
                 width: rim.width + grow * 2; height: rim.height + grow * 2
                 radius: rim.radius + grow
                 color: "transparent"
                 border.width: grow
-                border.color: Qt.rgba(0, 0, 0, Theme.glass.shadow * 0.12)
+                border.color: Qt.rgba(0, 0, 0, Theme.glass.shadow * 0.018 * (10 - index))      // the widest ring is the faintest: no visible edge
             }
         }
         Rectangle {

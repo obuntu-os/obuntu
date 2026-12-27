@@ -661,7 +661,7 @@ layerrule {{
     blur_popups = on
     ignore_alpha = 0.45
 }}
-# The dock only ever sits on the wallpaper, so it reuses Hyprland's cached wallpaper blur
+# The dock nearly always sits on the wallpaper, so it reuses Hyprland's cached wallpaper blur (cheaper)
 layerrule {{
     name = obuntu-glass-dock
     match:namespace = ^(obuntu-dock)$
