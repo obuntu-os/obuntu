@@ -490,7 +490,7 @@ PanelWindow {
 
             Repeater {
                 model: [
-                    { glyph: "×",  tip: "Close  Super+W",           cmd: "killactive",     hot: "red",   size: 14 }
+                    { glyph: "×",  tip: "Close  Super+W",           cmd: "exec obuntu-close", hot: "red",   size: 14 }
                 ]
                 delegate: Text {
                     id: ctl

@@ -1,0 +1,15 @@
+#%PAM-1.0
+# The lock screen (hyprlock). Ubuntu's own rules wait 3 seconds after every mistake, and the password box is dead meanwhile.
+# Here a mistake is answered at once, and guessing is limited by number instead: 10 mistakes within 5 minutes close the lock
+# screen for 5 minutes (the Cyber Essentials limit; the 3 seconds alone allowed about 90). Unlocking clears the count.
+auth  required                                      pam_faillock.so preauth nodelay dir=/run/obuntu-lock deny=10 fail_interval=300 unlock_time=300
+# An account of this computer is checked here. Any other (organisation sign-in) goes by the system's own rules, below, with
+# their 3 seconds.
+# This file is in /usr/lib so it's never missing halfway an update: without it nobody could unlock. Your own goes in /etc/pam.d.
+auth  [success=ignore default=2]                    pam_localuser.so
+auth  [success=3 new_authtok_reqd=3 default=ignore] pam_unix.so nodelay
+auth  [default=die]                                 pam_faillock.so authfail nodelay dir=/run/obuntu-lock deny=10 fail_interval=300 unlock_time=300
+auth  optional                                      pam_faildelay.so delay=3000000
+auth  substack                                      common-auth
+auth  required                                      pam_faillock.so authsucc dir=/run/obuntu-lock deny=10 fail_interval=300 unlock_time=300
+account include common-account
