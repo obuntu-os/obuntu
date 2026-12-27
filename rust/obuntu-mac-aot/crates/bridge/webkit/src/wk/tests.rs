@@ -232,6 +232,7 @@ fn serve(mut s: std::net::TcpStream, seen: &Mutex<Vec<String>>) {
         }
     };
     let path = request.split(' ').nth(1).unwrap_or("/").to_owned();
+    let known = request.contains("now=1");
     seen.lock().unwrap().push(request);
     let (status, extra, body) = match path.split('?').next().unwrap() {
         "/redirect" => ("302 Found", "Location: /landed\r\n".to_owned(), String::new()),
@@ -241,6 +242,8 @@ fn serve(mut s: std::net::TcpStream, seen: &Mutex<Vec<String>>) {
             ("302 Found", format!("Location: http://127.0.0.1:{to}/back?code=z9\r\n"), String::new())
         }
         "/missing" => ("404 Not Found", String::new(), "nothing".into()),
+        "/for-now" => ("200 OK", "Set-Cookie: now=1; HttpOnly\r\n".to_owned(), "<title>for now</title>".into()),
+        "/told" => ("200 OK", String::new(), format!("<title>{}</title>", if known { "known" } else { "new" })),
         "/cookie" => ("200 OK", "Set-Cookie: seen=1; Max-Age=3600\r\n".to_owned(), "<title>cookie</title>".into()),
         "/script" => ("200 OK", String::new(), "<script>var ran = 1</script>served".into()),
         "/frame" => ("200 OK", String::new(), "<script>webkit.messageHandlers.bridge.postMessage('from frame')</script>".into()),
@@ -265,7 +268,7 @@ fn web_views_end_to_end() {
     let result = std::panic::catch_unwind(|| {
         let d = delegate();
         let server = Server::start();
-        let steps: [(&str, fn(Id, &Server)); 8] = [
+        let steps: [(&str, fn(Id, &Server)); 9] = [
             ("scripts and messages", scripts_and_messages),
             ("navigation", navigation),
             ("history", history),
@@ -274,6 +277,7 @@ fn web_views_end_to_end() {
             ("settings", settings),
             ("website data", website_data),
             ("sign-in", sign_in),
+            ("an idle browser", idle_browser),
         ];
         // `OBUNTU_WEB_TEST_STEP=history` runs one part alone.
         let only = std::env::var("OBUNTU_WEB_TEST_STEP").unwrap_or_default();
@@ -552,7 +556,12 @@ fn settings(d: Id, server: &Server) {
     send(v, "setNavigationDelegate:", &[d as usize]);
     open(v, &server.url("/ua1"));
     finish(v);
-    assert!(eval(v, "navigator.userAgent").ends_with(" TestApp/2"));
+    let agent = eval(v, "navigator.userAgent");
+    assert!(agent.ends_with(" TestApp/2"));
+    // The same as is said when there is no page yet.
+    if let Some(own) = super::browser::own_user_agent() {
+        assert_eq!(agent, format!("{own} TestApp/2"));
+    }
     send(v, "setCustomUserAgent:", &[ns("Custom/1") as usize]);
     open(v, &server.url("/ua2"));
     finish(v);
@@ -619,6 +628,28 @@ fn website_data(d: Id, server: &Server) {
     objc_release(v);
     objc_release(config);
     objc_release(private);
+}
+
+/// A browser without pages is ended, and one that is started later knows what it knew.
+fn idle_browser(d: Id, server: &Server) {
+    let page_of = |v: Id| super::view::view_of(v).unwrap().state().page.clone().unwrap();
+    let title = |path: &str| {
+        let config = send(send(cls("WKWebViewConfiguration"), "alloc", &[]), "init", &[]);
+        let v = new_view(config, 100.0, 100.0);
+        send(v, "setNavigationDelegate:", &[d as usize]);
+        open(v, &server.url(path));
+        finish(v);
+        let title = eval(v, "document.title");
+        let session = page_of(v).session;
+        objc_release(v);
+        objc_release(config);
+        (title, session)
+    };
+    let (_, first) = title("/for-now");
+    assert_eq!(title("/told").0, "known");
+    assert!(browser::retire_now(&first) && !first.alive());
+    let (told, second) = title("/told");
+    assert!(told == "known" && !std::sync::Arc::ptr_eq(&first, &second));
 }
 
 fn sign_in(d: Id, server: &Server) {

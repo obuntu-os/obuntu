@@ -1284,7 +1284,8 @@ fn spawn_source_io_worker(src: Arc<DispatchSource>) {
                 PollFd { fd: src.wake_evfd, events: POLLIN, revents: 0 },
             ];
             let nfds = if src.wake_evfd >= 0 { 2 } else { 1 };
-            let pr = unsafe { poll(pfds.as_mut_ptr(), nfds, 100) };
+            // Whoever ends or changes it wakes it.
+            let pr = unsafe { poll(pfds.as_mut_ptr(), nfds, if nfds == 2 { 5000 } else { 100 }) };
 
             if src.cancelled.load(Ordering::Acquire) {
                 break;
@@ -1396,12 +1397,33 @@ fn spawn_source_proc_worker(src: Arc<DispatchSource>) {
         if pid <= 0 {
             return;
         }
+        /// A descriptor that is ready when the process has ended.
+        struct Gone(c_int);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                if self.0 >= 0 {
+                    // SAFETY: made below, and nobody else's.
+                    unsafe { close(self.0) };
+                }
+            }
+        }
+        unsafe extern "C" {
+            fn syscall(n: i64, ...) -> i64;
+        }
+        const PIDFD_OPEN: i64 = 434;
+        // In milliseconds: with it and without.
+        const SELDOM: c_int = 5000;
+        const OFTEN: c_int = 50;
+        // SAFETY: a process, and no flags.
+        let gone = Gone(unsafe { syscall(PIDFD_OPEN, pid as i64, 0i64) } as c_int);
         loop {
             if src.cancelled.load(Ordering::Acquire) {
                 return;
             }
             const EPERM: c_int = 1;
-            let alive = unsafe { kill(pid, 0) == 0 || *__errno_location() == EPERM };
+            let mut end = PollFd { fd: gone.0, events: POLLIN, revents: 0 };
+            // One that has ended is there until its parent has asked how, which may be this program.
+            let alive = unsafe { poll(&mut end, 1, 0) == 0 && (gone.0 >= 0 || kill(pid, 0) == 0 || *__errno_location() == EPERM) };
             if !alive {
                 if src.mask & DISPATCH_PROC_EXIT == 0 {
                     return;
@@ -1434,8 +1456,10 @@ fn spawn_source_proc_worker(src: Arc<DispatchSource>) {
                 dispatch_source_invoke_sync(&src, q_addr, ev_fn, ev_block, ctx);
                 return;
             }
-            let st = src.state.lock().unwrap();
-            let _ = src.cv.wait_timeout(st, Duration::from_millis(50));
+            let mut fds = [PollFd { fd: gone.0, events: POLLIN, revents: 0 }, PollFd { fd: src.wake_evfd, events: POLLIN, revents: 0 }];
+            // SAFETY: two descriptors; one below zero is passed over.
+            unsafe { poll(fds.as_mut_ptr(), 2, if gone.0 >= 0 { SELDOM } else { OFTEN }) };
+            source_drain_evfd(src.wake_evfd);
         }
     });
 }
@@ -1512,7 +1536,7 @@ pub extern "C" fn dispatch_source_create(
 ) -> *mut c_void {
     let kind = classify_source_type(source_type);
     let wake_evfd = match kind {
-        DispatchSourceKind::MachRecv | DispatchSourceKind::Read | DispatchSourceKind::Write => {
+        DispatchSourceKind::MachRecv | DispatchSourceKind::Read | DispatchSourceKind::Write | DispatchSourceKind::Proc => {
             unsafe { eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC) }
         }
         _ => -1,

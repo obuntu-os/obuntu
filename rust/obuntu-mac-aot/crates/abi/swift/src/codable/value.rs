@@ -129,6 +129,12 @@ impl Reader<'_> {
             return Ok(());
         }
     }
+    /// The character here, whatever comes after it.
+    fn character(&self) -> Option<char> {
+        const LONGEST: usize = 4;
+        let near = &self.text[self.at..self.text.len().min(self.at + LONGEST)];
+        near.utf8_chunks().next()?.valid().chars().next()
+    }
     fn unexpected(&self, place: &str) -> String {
         match self.text.get(self.at) {
             None => "Unexpected end of file".into(),
@@ -238,8 +244,7 @@ impl Reader<'_> {
                 first = false;
                 continue;
             }
-            let rest = std::str::from_utf8(&self.text[self.at..]).unwrap_or("");
-            let Some(ch) = rest.chars().next() else { break };
+            let Some(ch) = self.character() else { break };
             let ok = if first {
                 ch == '$' || ch == '_' || ch.is_alphabetic()
             } else {
@@ -422,8 +427,7 @@ impl Reader<'_> {
                         Some(other) if self.json5 && !other.is_ascii_digit() => {
                             // JSON5 SingleEscapeCharacter / NonEscapeCharacter
                             self.at -= 1;
-                            let rest = std::str::from_utf8(&self.text[self.at..]).unwrap_or("");
-                            let ch = rest.chars().next().ok_or_else(|| self.unexpected("in an escape"))?;
+                            let ch = self.character().ok_or_else(|| self.unexpected("in an escape"))?;
                             self.at += ch.len_utf8();
                             out.push(ch);
                         }

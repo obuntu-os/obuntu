@@ -463,6 +463,10 @@ fn key_spec(win: usize, k: &KeyInput, flags: usize, pointer: (f64, f64), repeat:
 }
 
 /// Generates key repeats for a held key at the compositor's rate.
+/// Whether a key is held, which is to repeat.
+pub fn is_key_held() -> bool {
+    state().lock().unwrap().held.is_some()
+}
 pub fn tick() {
     let mut st = state().lock().unwrap();
     let rate = st.repeat_rate.max(1) as f64;

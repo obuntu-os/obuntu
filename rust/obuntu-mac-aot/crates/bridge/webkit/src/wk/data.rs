@@ -69,6 +69,7 @@ impl Store {
     pub fn session(&self) -> Result<(Arc<Session>, Option<String>), String> {
         let s = browser::session_for(&self.profile(), true)?;
         let Kind::Private(context) = &self.kind else { return Ok((s, None)) };
+        s.keep();
         let mut c = context.lock().unwrap_or_else(|e| e.into_inner());
         let known = s.bidi.call("browser.getUserContexts", Json::obj())?;
         let exists = |id: &str| known.at("userContexts").as_array().is_some_and(|a| a.iter().any(|u| u.str_of("userContext") == id));

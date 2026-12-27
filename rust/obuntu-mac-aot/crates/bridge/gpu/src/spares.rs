@@ -9,7 +9,7 @@ use std::ffi::c_void;
 use std::sync::Mutex;
 
 /// Buffers bigger than this are few, and too much to hold on to.
-const LARGEST_BUFFER: u64 = 8 << 20;
+pub(crate) const LARGEST_BUFFER: u64 = 8 << 20;
 const MIN_IN_BUFFERS: u64 = 16 << 20;
 const MAX_IN_BUFFERS: u64 = 64 << 20;
 const MIN_IN_IMAGES: u64 = 64 << 20;

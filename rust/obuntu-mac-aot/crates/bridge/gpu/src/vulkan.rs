@@ -157,6 +157,7 @@ pub struct VulkanContext {
     pub sampler_anisotropy: bool,
     /// Asks what an app's memory can be used as, if the driver can use it at all.
     pub(crate) host_pointer_properties: Option<crate::host_memory::HostPointerPropertiesFn>,
+    pub(crate) host_memory: std::sync::OnceLock<bool>,
     pub(crate) fns: VkFns,
     pub(crate) cmd_pool: u64,
     pub(crate) desc_set_layout: u64,
@@ -689,6 +690,7 @@ impl VulkanContext {
                 fragment_barycentric,
                 sampler_anisotropy,
                 host_pointer_properties,
+                host_memory: Default::default(),
                 fns,
                 cmd_pool,
                 desc_set_layout,

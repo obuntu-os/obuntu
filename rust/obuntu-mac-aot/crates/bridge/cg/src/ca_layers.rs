@@ -1063,6 +1063,10 @@ pub fn layer_tree_changed() {
 }
 pub(crate) fn mark_layer_tree_dirty() {
     LAYER_TREE_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
+    // Whoever draws may be asleep, if this is another thread's doing.
+    if !obuntu_abi_darwin::runloop::is_main_thread() {
+        obuntu_abi_darwin::runloop::cf_runloop_wake_up(obuntu_abi_darwin::runloop::cf_runloop_get_main());
+    }
 }
 
 /// Counts changes to any layer in this process, and to the pictures layers show.

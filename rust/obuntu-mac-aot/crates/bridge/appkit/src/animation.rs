@@ -92,6 +92,9 @@ fn go(o: Id, what: What, to: [f64; 4]) {
     let m = Move { target: Held::new(o), what, from: now(o, what), to, start: CACurrentMediaTime(), long, curve, _done: CATransaction::done() };
     MOVES.lock().unwrap().push(m);
 }
+pub(crate) fn is_moving() -> bool {
+    !MOVES.lock().unwrap().is_empty() || !OBJECTS.lock().unwrap().is_empty()
+}
 /// Takes everything a step further; called with each round of the event loop.
 pub(crate) fn tick() {
     let t = CACurrentMediaTime();

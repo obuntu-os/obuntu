@@ -14,6 +14,7 @@ mod controls;
 mod field_editor;
 mod file_panel;
 pub mod focus;
+mod pace;
 mod panes;
 mod pasteboard;
 mod rich;

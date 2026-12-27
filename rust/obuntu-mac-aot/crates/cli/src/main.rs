@@ -947,7 +947,7 @@ fn cmd_exec(args: &[String]) -> Result<(), String> {
         macho_path
     };
 
-    let tel = TelemetrySink::new();
+    let tel = TelemetrySink::counting();
     let prog = load_macho_program(&macho_path, pref, &lib_dirs, &tel)?;
     if verbose {
         eprintln!(

@@ -75,6 +75,24 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     #[test]
+    fn a_large_buffer_takes_memory_once_it_is_used() {
+        let device = default_metal_device();
+        let own = || std::fs::read_to_string("/proc/self/statm").unwrap().split(' ').nth(1).unwrap().parse::<usize>().unwrap() >> 8;
+        const MANY: usize = 20;
+        const SIZE: usize = 32 << 20;
+        let before = own();
+        let mut all: Vec<_> = (0..MANY).map(|_| device.new_buffer(SIZE)).collect();
+        assert!(own() < before + 200, "{} MB more for buffers nobody used", own() - before);
+        let b = &mut all[3];
+        let at = b.contents();
+        unsafe { *at.add(SIZE - 1) = 7 };
+        if device.vulkan.is_some() {
+            assert!(b.is_vulkan_backed() && b.vk_buffer() != 0);
+            assert_eq!((b.vk_buffer(), b.mapped_ptr()), (b.vk_buffer(), at as usize));
+        }
+        assert_eq!(unsafe { (*b.contents().add(SIZE - 1), *b.contents()) }, (7, 0));
+    }
+    #[test]
     fn vulkan_logical_device_metal_objects_spirv_cache_and_video_decoders_work() {
         let caps = probe_gpu_capabilities();
         assert!(!caps.vulkan_devices.is_empty(), "Host must expose at least one Vulkan GPU");

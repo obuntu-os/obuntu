@@ -110,6 +110,9 @@ impl Surface {
     /// Something was written; what is drawn from it is drawn again.
     pub fn was_written(&self) -> u64 {
         obuntu_abi_darwin::runloop::SURFACE_WRITES.fetch_add(1, Ordering::Release);
+        if !obuntu_abi_darwin::runloop::is_main_thread() {
+            obuntu_abi_darwin::runloop::cf_runloop_wake_up(obuntu_abi_darwin::runloop::cf_runloop_get_main());
+        }
         self.shared().writes.fetch_add(1, Ordering::AcqRel) + 1
     }
     pub fn is_in_use(&self) -> bool {
