@@ -3,13 +3,15 @@
 #
 #   obuntu-kernel                      form
 #   obuntu-kernel status               running kernel, installed series, channel
-#   obuntu-kernel generic|hwe [--dry-run]
+#   obuntu-kernel generic|hwe|newest [--dry-run]
 #                                      generic: the release kernel (most tested)
 #                                      hwe: Ubuntu's Hardware Enablement kernel (newer hardware support,
 #                                           moves to newer kernels at each point release)
+#                                      newest: the next HWE kernel, months before it becomes the HWE one
+#                                           (Ubuntu calls it "edge"). The release kernel stays as the way back
 #   obuntu-kernel channel stable|testing [--dry-run]
 #                                      switch the obuntu.dev APT suite (only if a testing suite is published)
-# Both are official Ubuntu kernels (signed for Secure Boot). NVIDIA kernel modules are
+# All are official Ubuntu kernels (signed for Secure Boot). NVIDIA kernel modules are
 # switched along with the kernel. A restart is needed.
 set -euo pipefail
 source /usr/local/lib/obuntu/sh/common.sh
@@ -17,6 +19,7 @@ source /usr/local/lib/obuntu/sh/common.sh
 SOURCES=/etc/apt/sources.list.d/obuntu-upstream.sources
 VER="$(. /etc/os-release; echo "${VERSION_ID:-26.04}")"
 HWE_META="linux-generic-hwe-${VER}"
+EDGE_META="${HWE_META}-edge"
 gui() { [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) ]]; }
 say() { if gui; then obuntu_info "$1" "$2" || true; else printf '%s\n\n%s\n' "$1" "$2"; fi; }
 
@@ -24,23 +27,21 @@ installed() { [[ "$(dpkg-query -W -f='${db:Status-Abbrev}' "$1" 2>/dev/null)" ==
 available() { [[ -n "$(apt-cache policy "$1" 2>/dev/null | awk '/Candidate:/{ if ($2 != "(none)") print $2 }')" ]]; }
 
 series() {  # what the installed metapackages track
-  local g=0 h=0
-  installed linux-generic && g=1
-  installed "$HWE_META" && h=1
-  if (( h && g )); then echo both; elif (( h )); then echo hwe; elif (( g )); then echo generic; else echo other; fi
+  if installed "$EDGE_META"; then echo newest
+  elif installed "$HWE_META"; then installed linux-generic && echo both || echo hwe
+  elif installed linux-generic; then echo generic; else echo other; fi
 }
 
 # NVIDIA prebuilt-module metapackages that follow the kernel series, e.g.
 # linux-modules-nvidia-620-open-generic <-> linux-modules-nvidia-620-open-generic-hwe-26.04
-nvidia_metas() {  # $1 = generic|hwe -> prints the metas to install for that series
-  local p base
-  while read -r p; do
-    [[ -n "$p" ]] || continue
-    base="${p%-hwe-${VER}}"
-    if [[ "$1" == hwe ]]; then echo "${base}-hwe-${VER}"; else echo "$base"; fi
-  done < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-modules-nvidia-*-generic' "linux-modules-nvidia-*-generic-hwe-${VER}" 2>/dev/null \
+nvidia_metas() {  # $1 = generic|hwe|newest -> prints the metas to install for that series
+  local base suffix=""
+  case "$1" in hwe) suffix="-hwe-${VER}" ;; newest) suffix="-hwe-${VER}-edge" ;; esac
+  while read -r base; do
+    [[ -n "$base" ]] && echo "${base}${suffix}"
+  done < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-modules-nvidia-*-generic' "linux-modules-nvidia-*-generic-hwe-${VER}" "linux-modules-nvidia-*-generic-hwe-${VER}-edge" 2>/dev/null \
             | awk '$1=="ii"{print $2}' | grep -vE -- '-[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-generic' \
-            | sed "s/-hwe-${VER}\$//" | sort -u || true)
+            | sed -E "s/-hwe-${VER}(-edge)?\$//" | sort -u || true)
 }
 
 suite_now() { [[ -r "$SOURCES" ]] && sed -n 's/^Suites:[[:space:]]*//p' "$SOURCES" | awk '{print $1; exit}' || true; }
@@ -82,6 +83,7 @@ status() {
   echo "Running kernel:  $(uname -r)"
   echo "Installed series: $(series) (generic: $(installed linux-generic && echo yes || echo no), HWE ${HWE_META}: $(installed "$HWE_META" && echo yes || echo no))"
   echo "HWE available:   $(available "$HWE_META" && apt-cache policy "$HWE_META" | awk '/Candidate:/{print "yes, " $2}' || echo no)"
+  echo "Newest available: $(available "$EDGE_META" && apt-cache policy "$EDGE_META" | awk '/Candidate:/{print "yes, " $2}' || echo no)"
   echo "Generic version: $(apt-cache policy linux-generic 2>/dev/null | awk '/Candidate:/{print $2}')"
   local nv; nv="$(nvidia_metas generic | tr '\n' ' ')"
   [[ -n "$nv" ]] && echo "NVIDIA modules:  ${nv}"
@@ -89,30 +91,43 @@ status() {
   [[ -f /var/run/reboot-required ]] && echo "Restart required to finish an earlier change." || true
 }
 
+metas_of() {  # the metapackages that make up series $1
+  case "$1" in
+    generic) echo linux-generic linux-image-generic linux-headers-generic ;;
+    hwe)     echo "$HWE_META" "linux-image-generic-hwe-${VER}" "linux-headers-generic-hwe-${VER}" ;;
+    newest)  echo "$EDGE_META" "linux-image-generic-hwe-${VER}-edge" "linux-headers-generic-hwe-${VER}-edge" ;;
+  esac
+  nvidia_metas "$1"
+}
+
+nvidia_missing() {  # NVIDIA modules in use here that series $1 doesn't have
+  local p; for p in $(nvidia_metas "$1"); do available "$p" || echo "$p"; done
+}
+
 kernel_cmd() {  # prints the apt command for switching to $1
-  local to="$1" add=() rm=() p
-  if [[ "$to" == hwe ]]; then
-    add=("$HWE_META")
-    for p in $(nvidia_metas hwe); do available "$p" && add+=("$p"); done
-    installed linux-generic && rm+=(linux-generic linux-image-generic linux-headers-generic)
-    for p in $(nvidia_metas generic); do installed "$p" && rm+=("$p"); done
-  else
-    add=(linux-generic)
-    for p in $(nvidia_metas generic); do available "$p" && add+=("$p"); done
-    installed "$HWE_META" && rm+=("$HWE_META" "linux-image-generic-hwe-${VER}" "linux-headers-generic-hwe-${VER}")
-    for p in $(nvidia_metas hwe); do installed "$p" && rm+=("$p"); done
-  fi
+  local to="$1" args=() p other
+  case "$to" in generic) args=(linux-generic) ;; hwe) args=("$HWE_META") ;; newest) args=("$EDGE_META") ;; esac
+  for p in $(nvidia_metas "$to"); do args+=("$p"); done
   # Remove only metapackages that are installed; apt "pkg-" suffix removes within the same transaction
-  local args=("${add[@]}") r
-  for r in "${rm[@]}"; do installed "$r" && args+=("${r}-"); done
+  for other in generic hwe newest; do
+    [[ "$other" == "$to" ]] && continue
+    [[ "$to" == newest && "$other" == generic ]] && continue     # stays up to date as the way back
+    for p in $(metas_of "$other"); do installed "$p" && args+=("${p}-"); done
+  done
   echo "env DEBIAN_FRONTEND=noninteractive apt-get install -y ${args[*]}"
 }
 
 switch_kernel() {
-  local to="$1" dry="${2:-}"
-  if [[ "$to" == hwe ]] && ! available "$HWE_META"; then
-    [[ "$dry" == --dry-run ]] && { echo "Plan: none. ${HWE_META} isn't in the package lists."; return 0; }
-    say "HWE kernel" "${HWE_META} isn't available from your package sources."; exit 1
+  local to="$1" dry="${2:-}" meta="$HWE_META" missing
+  [[ "$to" == newest ]] && meta="$EDGE_META"
+  if [[ "$to" != generic ]] && ! available "$meta"; then
+    [[ "$dry" == --dry-run ]] && { echo "Plan: none. ${meta} isn't in the package lists."; return 0; }
+    say "Kernel" "${meta} isn't available from your package sources."; exit 1
+  fi
+  missing="$(nvidia_missing "$to" | tr '\n' ' ')"
+  if [[ -n "$missing" ]]; then
+    [[ "$dry" == --dry-run ]] && { echo "Plan: none. No NVIDIA driver for it yet: ${missing}"; return 0; }
+    say "Kernel" "Ubuntu has no NVIDIA driver for this kernel yet (${missing% }), so your graphics card would stop working. Nothing was changed."; exit 1
   fi
   local cur; cur="$(series)"
   if [[ "$cur" == "$to" ]]; then
@@ -131,6 +146,7 @@ switch_kernel() {
   if gui; then
     local what="the release kernel (generic)"
     [[ "$to" == hwe ]] && what="Ubuntu's Hardware Enablement (HWE) kernel"
+    [[ "$to" == newest ]] && what="Ubuntu's newest kernel"
     obuntu_confirm "Switch to ${what}?" "Installs ${what} and NVIDIA modules for it, then needs a restart. If anything misbehaves, pick the previous kernel under Advanced options in the boot menu.
 
 ${note}" "Switch" || exit 0
@@ -180,18 +196,21 @@ switch_channel() {
 }
 
 form() {
-  local cur hwe_ok=0 chan_rc=0 spec out rc=0
+  local cur hwe_ok=0 edge="" chan_rc=0 spec out rc=0
   cur="$(series)"; [[ "$cur" == both ]] && cur=hwe
   available "$HWE_META" && hwe_ok=1
+  available "$EDGE_META" && [[ -z "$(nvidia_missing newest)" ]] && edge="$(apt-cache policy "$EDGE_META" | awk '/Candidate:/{print $2}')"
   testing_exists || chan_rc=$?
-  spec="$(python3 - "$(uname -r)" "$cur" "$hwe_ok" "$chan_rc" "$(suite_now)" "$HWE_META" <<'PY'
+  spec="$(python3 - "$(uname -r)" "$cur" "$hwe_ok" "$chan_rc" "$(suite_now)" "$HWE_META" "$edge" <<'PY'
 import json, sys
-running, cur, hwe_ok, chan_rc, suite, hwe_meta = sys.argv[1:7]
+running, cur, hwe_ok, chan_rc, suite, hwe_meta, edge = sys.argv[1:8]
 opts = [{"value": "generic", "label": "Generic (recommended)", "hint": "The release kernel: most tested, updated with security fixes."}]
 if hwe_ok == "1":
     opts.append({"value": "hwe", "label": "Hardware Enablement (HWE)", "hint": f"{hwe_meta}: newer kernels at each Ubuntu point release, for newer hardware."})
+if edge:
+    opts.append({"value": "newest", "label": "Newest", "hint": f"Linux {'.'.join(edge.split('.')[:2])}: always Ubuntu's latest signed kernel. Less tested; the release kernel stays in the boot menu."})
 fields = [{"id": "x", "type": "info", "value": f"Running kernel: {running}"},
-          {"id": "k", "type": "choice", "label": "Kernel", "value": cur if cur in ("generic", "hwe") else "generic", "options": opts}]
+          {"id": "k", "type": "choice", "label": "Kernel", "value": cur if cur in [o["value"] for o in opts] else "generic", "options": opts}]
 if chan_rc == "0":
     fields.append({"id": "c", "type": "choice", "label": "Obuntu update channel", "value": "testing" if suite.endswith("-testing") else "stable",
                    "options": [{"value": "stable", "label": "Stable", "hint": "Released updates."},
@@ -221,8 +240,8 @@ PY
 case "${1:-}" in
   "")              if gui; then form; else status; fi ;;
   status)          status ;;
-  generic|hwe)     switch_kernel "$1" "${2:-}" ;;
+  generic|hwe|newest) switch_kernel "$1" "${2:-}" ;;
   channel)         switch_channel "${2:-}" "${3:-}" ;;
-  -h|--help|help)  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
-  *) echo "Usage: obuntu-kernel [status|generic|hwe [--dry-run]|channel stable|testing [--dry-run]]" >&2; exit 2 ;;
+  -h|--help|help)  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) echo "Usage: obuntu-kernel [status|generic|hwe|newest [--dry-run]|channel stable|testing [--dry-run]]" >&2; exit 2 ;;
 esac

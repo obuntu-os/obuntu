@@ -979,7 +979,7 @@
     {
       "id": "kernel-channel",
       "name": "Kernel & update channel",
-      "description": "obuntu-kernel: switch between Ubuntu's generic and HWE kernels (NVIDIA modules follow) and, when published, the Obuntu testing update channel.",
+      "description": "obuntu-kernel: switch between Ubuntu's generic, HWE and newest signed kernels (NVIDIA modules follow; the newest keeps the release kernel as the way back) and, when published, the Obuntu testing update channel.",
       "area": "System",
       "status": "tested",
       "tested_on": "2026-12-17",
