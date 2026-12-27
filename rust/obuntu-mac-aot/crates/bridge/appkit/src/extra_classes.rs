@@ -576,6 +576,7 @@ extern "C" fn wc_load_window(obj: *mut c_void, _: *const c_char, _: usize, _: us
         return std::ptr::null_mut();
     }
     objc_msgSend(obj, intern_sel("windowWillLoad"), 0, 0, 0, 0);
+    crate::documents::window_loads(obj, false);
     if existing_win == 0 {
         let mut loaded_from_nib = false;
         if !nib_name.is_empty() {
@@ -612,6 +613,7 @@ extern "C" fn wc_load_window(obj: *mut c_void, _: *const c_char, _: usize, _: us
         entry.window_loaded = true;
         entry.loading = false;
     }
+    crate::documents::window_loads(obj, true);
     objc_msgSend(obj, intern_sel("windowDidLoad"), 0, 0, 0, 0);
     std::ptr::null_mut()
 }

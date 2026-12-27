@@ -107,6 +107,9 @@ icu! {
     uloc_canonicalize(*const c_char, *mut c_char, i32, Status) -> i32;
     uloc_minimizeSubtags(*const c_char, *mut c_char, i32, Status) -> i32;
     uloc_getISOLanguages() -> *const *const c_char;
+    uplrules_open(*const c_char, Status) -> Handle;
+    uplrules_close(Handle) -> ();
+    uplrules_select(Handle, f64, Buffer, i32, Status) -> i32;
     uloc_getISOCountries() -> *const *const c_char;
     uregion_getRegionFromCode(*const c_char, Status) -> Handle;
     uregion_getContainedRegions(Handle, Status) -> Handle;
@@ -456,6 +459,17 @@ pub fn minimal_language(id: &str) -> String {
 fn names(list: *const *const c_char) -> Vec<String> {
     let name = |p: *const c_char| unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned();
     (0..).map(|i| unsafe { *list.add(i) }).take_while(|p| !p.is_null()).map(name).collect()
+}
+/// Which form a number of things takes in a language: `one`, `few`, `other` and so on.
+pub fn plural_kind(locale: &str, number: f64) -> String {
+    let mut status = 0;
+    let rules = unsafe { (api().uplrules_open)(c(locale).as_ptr(), &mut status) };
+    if status > 0 || rules.is_null() {
+        return "other".into();
+    }
+    let kind = filled(|b, n, s| unsafe { (api().uplrules_select)(rules, number, b, n, s) });
+    unsafe { (api().uplrules_close)(rules) };
+    kind
 }
 pub fn languages() -> Vec<String> {
     names(unsafe { (api().uloc_getISOLanguages)() })

@@ -227,6 +227,7 @@ dependencies = [
  "obuntu-abi-darwin",
  "obuntu-abi-objc",
  "obuntu-aot-arm64",
+ "obuntu-bridge-appkit",
  "obuntu-bridge-audio",
  "obuntu-bridge-gpu",
  "obuntu-bridge-security",

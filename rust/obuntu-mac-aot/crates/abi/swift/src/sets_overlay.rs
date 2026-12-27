@@ -286,6 +286,32 @@ functions! {
         own(f.self_);
         indexes(f.self_, |s| s.insert(f.arg(0) as usize, f.arg(1) as usize));
     };
+    obuntu_aot_iset_insert_any_range, i_insert_any_range, ["8IndexSetV6insert10integersInyx_tSXRzSi5BoundRtzlF"], |f| {
+        let (a, b) = bounds(f);
+        own(f.self_);
+        indexes(f.self_, |s| s.insert(a as usize, b as usize));
+    };
+    obuntu_aot_iset_count_in, i_count_in, ["8IndexSetV5count2inSiSnySiG_tF"], |f| f.ret1(count_in(f.self_, f.arg(0), f.arg(1)));
+    obuntu_aot_iset_count_in_any, i_count_in_any, ["8IndexSetV5count2inSix_tSXRzSi5BoundRtzlF"], |f| {
+        let (a, b) = bounds(f);
+        f.ret1(count_in(f.self_, a, b));
+    };
+    obuntu_aot_iset_more, i_more, ["8IndexSetV18integerGreaterThanySiSgSiF"], |f| {
+        let v = indexes(f.self_, |i| i.at_or_after((f.arg(0) as i64 + 1).max(0) as usize));
+        f.ret2(v.unwrap_or(0) as u64, v.is_none() as u64);
+    };
+    obuntu_aot_iset_more_or, i_more_or, ["8IndexSetV27integerGreaterThanOrEqualToySiSgSiF"], |f| {
+        let v = indexes(f.self_, |i| i.at_or_after((f.arg(0) as i64).max(0) as usize));
+        f.ret2(v.unwrap_or(0) as u64, v.is_none() as u64);
+    };
+    obuntu_aot_iset_less, i_less, ["8IndexSetV15integerLessThanySiSgSiF"], |f| {
+        let v = if f.arg(0) as i64 <= 0 { None } else { indexes(f.self_, |i| i.at_or_before(f.arg(0) as usize - 1)) };
+        f.ret2(v.unwrap_or(0) as u64, v.is_none() as u64);
+    };
+    obuntu_aot_iset_less_or, i_less_or, ["8IndexSetV24integerLessThanOrEqualToySiSgSiF"], |f| {
+        let v = if (f.arg(0) as i64) < 0 { None } else { indexes(f.self_, |i| i.at_or_before(f.arg(0) as usize)) };
+        f.ret2(v.unwrap_or(0) as u64, v.is_none() as u64);
+    };
     obuntu_aot_iset_remove, i_remove, ["8IndexSetV6removeySiSgSiF"], |f| {
         let i = f.arg(0);
         own(f.self_);
@@ -424,6 +450,12 @@ functions! {
     obuntu_aot_index_more_or, w_index_more_or, [], |f| f.ret1((rd64(f.arg(0)) >= rd64(f.arg(1))) as u64);
 
     // --- IndexSet.RangeView: its runs, by position
+    obuntu_aot_runs_iterate, r_iterate, ["8IndexSetV9RangeViewV12makeIterators08IndexingG0VyAEGyF"], |f| {
+        wr64(f.indirect, retain(rd64(f.self_)));
+        wr64(f.indirect + 8, 0);
+    };
+    obuntu_aot_runs_before, r_before, [], |f| wr64(f.indirect, rd64(f.arg(0)) - 1);
+    obuntu_aot_runs_form_before, r_form_before, [], |f| wr64(f.arg(0), rd64(f.arg(0)) - 1);
     obuntu_aot_runs_iterator, r_iterator, [], |f| {
         wr64(f.indirect, rd64(f.self_));
         wr64(f.indirect + 8, 0);
@@ -465,6 +497,10 @@ functions! {
     };
 }
 
+/// How many indexes of a set are from `a` up to `b`.
+fn count_in(set: u64, a: u64, b: u64) -> u64 {
+    indexes(set, |s| s.ranges().map(|(from, to)| to.min(b as usize).saturating_sub(from.max(a as usize))).sum::<usize>()) as u64
+}
 /// A type a conformance gives; `first` is the protocol's first requirement.
 fn associated(ty: u64, table: u64, name: &str, first: &str) -> u64 {
     let [of, base] = [name, first].map(|n| crate::stdlib_collections::requirement(n));
@@ -690,6 +726,14 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         sequence(ty, addr!(obuntu_aot_runs_iterator), addr!(obuntu_aot_runs_count))
     });
     put("10Foundation8IndexSetV9RangeViewVSTAAMc", run_sequence);
+    let runs_two_ways = conformance::define(runs, known_protocol("SK"), None, |ty| {
+        vec![
+            (slot("_$sSKSlTb"), conforms(ty, known_protocol("Sl"))),
+            (slot("_$sSK5index6before5IndexQzAD_tFTq"), addr!(obuntu_aot_runs_before) as u64),
+            (slot("_$sSK9formIndex6beforey0B0Qzz_tFTq"), addr!(obuntu_aot_runs_form_before) as u64),
+        ]
+    });
+    put("10Foundation8IndexSetV9RangeViewVSKAAMc", runs_two_ways);
     let two_ways = conformance::define(set, known_protocol("SK"), None, |ty| {
         vec![
             (slot("_$sSKSlTb"), conforms(ty, known_protocol("Sl"))),

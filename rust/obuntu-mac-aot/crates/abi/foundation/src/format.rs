@@ -86,6 +86,8 @@ enum Length {
 enum Piece {
     Text(String),
     Value(Directive),
+    /// A number that decides what is said: its argument, and the pieces of each form.
+    Plural(usize, crate::plurals::Forms, Vec<(String, Vec<Piece>)>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -120,6 +122,8 @@ struct Parser<'a> {
     at: usize,
     next_argument: usize,
     kinds: Vec<Kind>,
+    /// Inside the form of a number: the argument that number is.
+    own: Option<usize>,
 }
 
 impl Parser<'_> {
@@ -152,6 +156,7 @@ impl Parser<'_> {
         }
     }
     fn argument(&mut self, position: Option<usize>, kind: Kind) -> usize {
+        let position = position.or(self.own);
         let index = position.unwrap_or(self.next_argument);
         if position.is_none() {
             self.next_argument += 1;
@@ -216,35 +221,70 @@ impl Parser<'_> {
     }
 }
 
-fn parse(format: &str) -> (Vec<Piece>, Vec<Kind>) {
-    let mut p = Parser { text: format.as_bytes(), at: 0, next_argument: 0, kinds: Vec::new() };
-    let mut pieces = Vec::new();
-    let mut text = String::new();
-    while let Some(i) = format[p.at..].find('%') {
-        text.push_str(&format[p.at..p.at + i]);
-        p.at += i + 1;
-        if p.eat(b'%') {
-            text.push('%');
-            continue;
-        }
-        let start = p.at;
-        match p.directive() {
-            Some(d) => {
-                pieces.push(Piece::Text(std::mem::take(&mut text)));
-                pieces.push(Piece::Value(d));
+impl Parser<'_> {
+    /// `n$#@mark@`: a number whose forms are known by the mark.
+    fn plural(&mut self) -> Option<Piece> {
+        let start = self.at;
+        let mut read = || {
+            let position = self.position();
+            if !(self.eat(b'#') && self.eat(b'@')) {
+                return None;
             }
-            // Not a directive: the sign is dropped and the rest is text.
-            None => p.at = start,
+            let rest = &self.text[self.at..];
+            let end = rest.iter().position(|&c| c == b'@')?;
+            let forms = crate::plurals::forms(std::str::from_utf8(&rest[..end]).ok()?)?;
+            self.at += end + 1;
+            let own = std::mem::take(&mut self.own);
+            let argument = self.argument(position, Kind::Int);
+            self.own = own;
+            // One form is said, so each counts its arguments from the same place.
+            let (from, mut furthest) = (self.next_argument, self.next_argument);
+            let mut said = Vec::new();
+            for (kind, text) in &forms.by_kind {
+                let mut p = Parser { text: text.as_bytes(), at: 0, next_argument: from, kinds: std::mem::take(&mut self.kinds), own: Some(argument) };
+                said.push((kind.clone(), p.pieces(text)));
+                furthest = furthest.max(p.next_argument);
+                self.kinds = p.kinds;
+            }
+            self.next_argument = furthest;
+            Some(Piece::Plural(argument, forms, said))
+        };
+        let piece = read();
+        if piece.is_none() {
+            self.at = start;
         }
+        piece
     }
-    text.push_str(&format[p.at..]);
-    pieces.push(Piece::Text(text));
-    (pieces, p.kinds)
+    fn pieces(&mut self, format: &str) -> Vec<Piece> {
+        let mut pieces = Vec::new();
+        let mut text = String::new();
+        while let Some(i) = format[self.at..].find('%') {
+            text.push_str(&format[self.at..self.at + i]);
+            self.at += i + 1;
+            if self.eat(b'%') {
+                text.push('%');
+                continue;
+            }
+            let start = self.at;
+            match self.plural().or_else(|| self.directive().map(Piece::Value)) {
+                Some(d) => {
+                    pieces.push(Piece::Text(std::mem::take(&mut text)));
+                    pieces.push(d);
+                }
+                // Not a directive: the sign is dropped and the rest is text.
+                None => self.at = start,
+            }
+        }
+        text.push_str(&format[self.at..]);
+        pieces.push(Piece::Text(text));
+        pieces
+    }
 }
 
 /// `format` with its arguments filled in. Numbers are written as in `locale` if one is given.
 pub fn format(format: &str, args: &mut VaArgs, locale: Option<Separators>) -> String {
-    let (pieces, kinds) = parse(format);
+    let mut p = Parser { text: format.as_bytes(), at: 0, next_argument: 0, kinds: Vec::new(), own: None };
+    let (pieces, kinds) = (p.pieces(format), p.kinds);
     let values: Vec<Value> = kinds
         .iter()
         .map(|k| match k {
@@ -254,13 +294,26 @@ pub fn format(format: &str, args: &mut VaArgs, locale: Option<Separators>) -> St
         })
         .collect();
     let mut out = String::new();
-    for piece in &pieces {
+    write_pieces(&mut out, &pieces, &values, locale);
+    out
+}
+fn write_pieces(out: &mut String, pieces: &[Piece], values: &[Value], locale: Option<Separators>) {
+    for piece in pieces {
         match piece {
             Piece::Text(t) => out.push_str(t),
-            Piece::Value(d) => write_value(&mut out, d, &values, locale),
+            Piece::Value(d) => write_value(out, d, values, locale),
+            Piece::Plural(argument, forms, said) => {
+                let number = match values[*argument] {
+                    Value::Int(n) => n as i64 as f64,
+                    Value::Double(n) => n,
+                };
+                let kind = crate::plurals::kind(forms, number);
+                if let Some((_, pieces)) = said.iter().find(|s| s.0 == kind) {
+                    write_pieces(out, pieces, values, locale);
+                }
+            }
         }
     }
-    out
 }
 
 fn write_value(out: &mut String, d: &Directive, values: &[Value], locale: Option<Separators>) {

@@ -19,7 +19,7 @@ mod archiver;
 mod entries;
 mod transformers;
 pub mod defaults;
-mod strings_more;
+pub mod strings_more;
 pub mod kvc;
 mod cf_socket;
 mod encodings;
@@ -31,6 +31,9 @@ mod progress;
 pub mod proxies;
 mod reach;
 pub mod undo;
+pub mod file_wrapper;
+pub mod plurals;
+pub mod apple_descriptor;
 mod url_cache;
 pub mod extras;
 pub mod invocation;
@@ -135,6 +138,8 @@ pub fn init_foundation_classes() {
         files::register();
         common_calls::register();
         folders::register();
+        file_wrapper::register();
+        apple_descriptor::register();
         archiver::register();
         strings_more::register();
         collections_more::register();
@@ -201,6 +206,8 @@ const CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSMethodSignature", "_OBJC_CLASS_$_NSMethodSignature", "_OBJC_METACLASS_$_NSMethodSignature"),
     ("NSProxy", "_OBJC_CLASS_$_NSProxy", "_OBJC_METACLASS_$_NSProxy"),
     ("NSInvocation", "_OBJC_CLASS_$_NSInvocation", "_OBJC_METACLASS_$_NSInvocation"),
+    ("NSAppleEventDescriptor", "_OBJC_CLASS_$_NSAppleEventDescriptor", "_OBJC_METACLASS_$_NSAppleEventDescriptor"),
+    ("NSFileWrapper", "_OBJC_CLASS_$_NSFileWrapper", "_OBJC_METACLASS_$_NSFileWrapper"),
     ("NSAppleEventManager", "_OBJC_CLASS_$_NSAppleEventManager", "_OBJC_METACLASS_$_NSAppleEventManager"),
     ("NSURLRequest", "_OBJC_CLASS_$_NSURLRequest", "_OBJC_METACLASS_$_NSURLRequest"),
     ("NSMutableURLRequest", "_OBJC_CLASS_$_NSMutableURLRequest", "_OBJC_METACLASS_$_NSMutableURLRequest"),

@@ -553,7 +553,10 @@ pub extern "C" fn swift_arrayAssignWithTake(dest: *mut c_void, src: *mut c_void,
 
 // --- Swift 5 String / Array / Dictionary / Set ABI Bridges ---
 
+/// A string of up to 15 bytes, all of them ASCII, kept in the two words themselves.
 const SMALL_STRING_TAG: u64 = 0xe000_0000_0000_0000;
+/// The same with other letters in it.
+const SMALL_WIDE_STRING_TAG: u64 = 0xa000_0000_0000_0000;
 const HEAP_STRING_TAG: u64 = 0x8000_0000_0000_0000;
 
 /// Exact 16-byte Swift 5 `String` value representation.
@@ -572,7 +575,7 @@ impl SwiftString {
             let lo = u64::from_le_bytes(raw[0..8].try_into().unwrap());
             let mut hi = u64::from_le_bytes(raw[8..16].try_into().unwrap());
             hi &= 0x00ff_ffff_ffff_ffff;
-            hi |= SMALL_STRING_TAG | ((bytes.len() as u64) << 56);
+            hi |= if bytes.is_ascii() { SMALL_STRING_TAG } else { SMALL_WIDE_STRING_TAG } | ((bytes.len() as u64) << 56);
             Self {
                 count_and_flags: lo,
                 object: hi,
@@ -620,7 +623,8 @@ impl SwiftString {
 
     pub fn to_utf8_string(self) -> String {
         let top_nibble = self.object & 0xf000_0000_0000_0000;
-        if top_nibble == SMALL_STRING_TAG || top_nibble == 0xf000_0000_0000_0000 {
+        let small_and_wide = top_nibble == SMALL_WIDE_STRING_TAG && self.object >> 56 != 0xa0;
+        if top_nibble == SMALL_STRING_TAG || small_and_wide || top_nibble == 0xf000_0000_0000_0000 {
             let len = ((self.object >> 56) & 0x0f) as usize;
             let mut raw = [0u8; 16];
             raw[0..8].copy_from_slice(&self.count_and_flags.to_le_bytes());
@@ -1023,13 +1027,27 @@ pub extern "C" fn swift_convert_error_to_nserror(err: *mut c_void) -> *mut c_voi
         return std::ptr::null_mut();
     }
     if !is_native_error_box(err) {
-        return if is_objc_instance(err) { objc_retain(err) } else { std::ptr::null_mut() };
+        if !is_objc_instance(err) {
+            return std::ptr::null_mut();
+        }
+        let kept = objc_retain(err);
+        #[cfg(target_arch = "x86_64")]
+        {
+            let fill = external_stdlib().bridge_error;
+            if fill != 0 {
+                let f: extern "C" fn(*mut c_void) -> *mut c_void = unsafe { std::mem::transmute(fill as usize) };
+                return f(kept);
+            }
+        }
+        return kept;
     }
     let word = |at: usize| unsafe { *((err as *const u8).add(at) as *const u64) };
     let (domain, code) = crate::protocols::error_domain_and_code(err as u64 + 32, word(16), word(24));
     let domain = nsstring_from_str(&domain);
     let cls = objc_getClass(c"NSError".as_ptr()) as *mut c_void;
-    let e = objc_msgSend(cls, intern_sel("errorWithDomain:code:userInfo:"), domain as usize, code as usize, 0, 0);
+    let info = crate::error_info::user_info(err as u64 + 32, word(16));
+    let e = objc_msgSend(cls, intern_sel("errorWithDomain:code:userInfo:"), domain as usize, code as usize, info as usize, 0);
+    obuntu_abi_objc::dispatch::objc_release(info);
     obuntu_abi_objc::dispatch::objc_release(domain);
     e
 }
@@ -1188,6 +1206,8 @@ pub struct ExternalStdlib {
     pub set_at_writable_keypath: u64,
     pub set_at_ref_writable_keypath: u64,
     pub alloc_error: u64,
+    /// Fills in what a Swift error is as an `NSError`, which it already is in memory.
+    pub bridge_error: u64,
     pub error_retain: u64,
     pub error_release: u64,
     pub get_error_value: u64,
@@ -1211,10 +1231,29 @@ pub fn external_stdlib() -> ExternalStdlib {
         .unwrap_or_default()
 }
 
+extern "C" fn trace_throw(error: *mut c_void) {
+    let mut scratch = std::ptr::null_mut();
+    let mut value = ErrorValueResult { value: std::ptr::null_mut(), type_meta: std::ptr::null(), witness_table: std::ptr::null() };
+    swift_getErrorValue(error, &mut scratch, &mut value);
+    trace_typed_throw(value.value, value.type_meta, value.witness_table);
+}
+extern "C" fn trace_typed_throw(value: *mut c_void, ty: *const c_void, _error: *const c_void) {
+    eprintln!("[throw] {}: {}", crate::rt::type_name(ty as u64), crate::protocols::describe_value(value as u64, ty as u64, true));
+}
 pub fn adopt_external_stdlib(mut lookup: impl FnMut(&str) -> Option<u64>) {
     // Ensure host fallback metadata records are initialized before replacing mangled
     // lookup entries with canonical `libswiftCore.dylib` metadata pointers.
     let _ = stdlib_types();
+    // `OBUNTU_MAC_TRACE_THROWS=1` lists the errors an app throws, also those it says nothing of.
+    if std::env::var_os("OBUNTU_MAC_TRACE_THROWS").is_some() {
+        for hook in ["__swift_willThrow", "__swift_willThrowTypedImpl"] {
+            if let Some(at) = lookup(hook).filter(|_| cfg!(target_arch = "x86_64")) {
+                let f = if hook.ends_with("Impl") { trace_typed_throw as *const () } else { trace_throw as *const () };
+                // SAFETY: a variable of the library for a function to be told by.
+                unsafe { *(at as *mut u64) = f as u64 };
+            }
+        }
+    }
     let ext = ExternalStdlib {
         string_meta: lookup("_$sSSN").unwrap_or(0),
         substring_meta: lookup("_$sSsN").unwrap_or(0),
@@ -1299,6 +1338,7 @@ pub fn adopt_external_stdlib(mut lookup: impl FnMut(&str) -> Option<u64>) {
         set_at_writable_keypath: lookup("_swift_setAtWritableKeyPath").unwrap_or(0),
         set_at_ref_writable_keypath: lookup("_swift_setAtReferenceWritableKeyPath").unwrap_or(0),
         alloc_error: lookup("_swift_allocError").unwrap_or(0),
+        bridge_error: lookup("__swift_stdlib_bridgeErrorToNSError").unwrap_or(0),
         error_retain: lookup("_swift_errorRetain").unwrap_or(0),
         error_release: lookup("_swift_errorRelease").unwrap_or(0),
         get_error_value: lookup("_swift_getErrorValue").unwrap_or(0),

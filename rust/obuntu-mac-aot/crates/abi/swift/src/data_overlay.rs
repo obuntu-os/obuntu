@@ -314,6 +314,15 @@ impl SwiftData {
         self.len() == 0
     }
 
+    /// The place of its first byte: that of a slice is where it begins in the whole.
+    fn start_index(self) -> usize {
+        match self.w1 >> 62 {
+            DATA_TAG_SLICE => (self.w0 & 0xffff_ffff) as usize,
+            // SAFETY: a large slice has its ends kept at an address.
+            DATA_TAG_LARGE_SLICE => unsafe { (*(self.w0 as *const SwiftDataRangeRef)).lower },
+            _ => 0,
+        }
+    }
     pub fn to_vec(self) -> Vec<u8> {
         match self.w1 >> 62 {
             DATA_TAG_EMPTY => Vec::new(),
@@ -833,6 +842,23 @@ extern "C" fn body_data_copy_bytes(f: &mut SwiftFrame) {
     }
 }
 
+/// `_copyBytesHelper(to: UnsafeMutableRawPointer, from: Range<Int>)`, of the data in the last two.
+#[cfg(target_arch = "x86_64")]
+extern "C" fn body_data_copy_range(f: &mut SwiftFrame) {
+    let (to, from, end) = (f.arg(0) as *mut u8, f.arg(1) as usize, f.arg(2) as usize);
+    let d = SwiftData { w0: f.arg(3), w1: f.arg(4) };
+    let bytes = d.to_vec();
+    // A slice counts from where it begins in the whole.
+    let start = d.start_index();
+    let Some(part) = from.checked_sub(start).zip(end.checked_sub(start)).and_then(|(a, b)| bytes.get(a..b)) else {
+        crate::rt::fatal("a part of data was asked for that is not in it")
+    };
+    // SAFETY: the caller's room for as many bytes.
+    unsafe { std::ptr::copy_nonoverlapping(part.as_ptr(), to, part.len()) };
+}
+#[cfg(target_arch = "x86_64")]
+crate::swift_entry!(obuntu_aot_data_copy_range, body_data_copy_range);
+
 #[cfg(target_arch = "x86_64")]
 extern "C" fn body_data_base64_encode(f: &mut SwiftFrame) {
     // base64EncodedString(options: arg0) with self = (arg1, arg2)
@@ -1295,6 +1321,7 @@ pub fn register_data_overlay_symbols(syms: &mut HashMap<&'static str, usize>) {
             ("_$s10Foundation4DataV15_RepresentationO15reserveCapacityyySiF", crate::swift_entry_addr!(obuntu_aot_data_repr_reserve)),
             ("_$s10Foundation4DataV15_RepresentationO10resetBytes2inySnySiG_tF", crate::swift_entry_addr!(obuntu_aot_data_repr_reset)),
             ("_$s10Foundation4DataV15_RepresentationO15replaceSubrange_4with5countySnySiG_SVSgSitF", crate::swift_entry_addr!(obuntu_aot_data_repr_replace)),
+            ("_$s10Foundation4DataV16_copyBytesHelper2to4fromySv_SnySiGtF", crate::swift_entry_addr!(obuntu_aot_data_copy_range)),
             ("_$s10Foundation4DataV9copyBytes2to5countySpys5UInt8VG_SitF", crate::swift_entry_addr!(obuntu_aot_data_copy_bytes)),
             ("_$s10Foundation4DataV19base64EncodedString7optionsSSSo27NSDataBase64EncodingOptionsV_tF", crate::swift_entry_addr!(obuntu_aot_data_b64_enc)),
             ("_$s10Foundation4DataV13base64Encoded7optionsACSgSSh_So27NSDataBase64DecodingOptionsVtcfC", crate::swift_entry_addr!(obuntu_aot_data_b64_dec)),

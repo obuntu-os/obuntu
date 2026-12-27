@@ -684,15 +684,46 @@ pub extern "C" fn cg_path_create_with_rounded_rect(
     obuntu_abi_darwin::counted::own(p)
 }
 
-pub extern "C" fn cg_path_create_copy_by_stroking_path(
-    path: *const c_void,
-    m: *const CGAffineTransform,
-    _line_width: f64,
-    _line_cap: i32,
-    _line_join: i32,
-    _miter_limit: f64,
-) -> *mut c_void {
-    cg_path_create_copy_by_transforming_path(path, m)
+/// A path as lines, and lines as a path.
+fn as_lines(path: *const c_void) -> Vec<crate::raster::Subpath> {
+    const STEPS: usize = 24;
+    // SAFETY: the caller's path.
+    let all = unsafe { (*(path as *const CGPath)).flatten(STEPS) };
+    all.into_iter().map(|(points, closed)| crate::raster::Subpath { points: points.into_iter().map(|p| (p.x, p.y)).collect(), closed }).collect()
+}
+fn from_lines(all: Vec<crate::raster::Subpath>, m: *const CGAffineTransform) -> *mut c_void {
+    // SAFETY: the caller's transform, or none.
+    let (m, mut p) = (unsafe { m.as_ref() }, CGPath::new());
+    for sub in all {
+        for (i, &(x, y)) in sub.points.iter().enumerate() {
+            if i == 0 { p.move_to(m, x, y) } else { p.add_line_to(m, x, y) }
+        }
+        if sub.closed {
+            p.close_subpath();
+        }
+    }
+    obuntu_abi_darwin::counted::own(p)
+}
+/// The outline of what a pen of this width would draw along a path.
+pub extern "C" fn cg_path_create_copy_by_stroking_path(path: *const c_void, m: *const CGAffineTransform, width: f64, cap: i32, join: i32, miter_limit: f64) -> *mut c_void {
+    if path.is_null() {
+        return std::ptr::null_mut();
+    }
+    let mut outline = crate::raster::stroke_outline(&as_lines(path), crate::raster::StrokeStyle { width, cap, join, miter_limit });
+    outline.iter_mut().for_each(|s| s.closed = true);
+    from_lines(outline, m)
+}
+/// A path cut into dashes.
+pub extern "C" fn cg_path_create_copy_by_dashing_path(path: *const c_void, m: *const CGAffineTransform, phase: f64, lengths: *const f64, count: usize) -> *mut c_void {
+    if path.is_null() {
+        return std::ptr::null_mut();
+    }
+    if lengths.is_null() || count == 0 {
+        return cg_path_create_copy_by_transforming_path(path, m);
+    }
+    // SAFETY: the caller's `count` lengths.
+    let lengths = unsafe { std::slice::from_raw_parts(lengths, count) };
+    from_lines(crate::raster::dashed(&as_lines(path), lengths, phase), m)
 }
 
 pub extern "C" fn cg_path_create_copy_by_normalizing(
@@ -1493,6 +1524,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CGPathCreateWithRect", cg_path_create_with_rect as *const () as usize),
         ("_CGPathCreateWithEllipseInRect", cg_path_create_with_ellipse_in_rect as *const () as usize),
         ("_CGPathCreateWithRoundedRect", cg_path_create_with_rounded_rect as *const () as usize),
+        ("_CGPathCreateCopyByDashingPath", cg_path_create_copy_by_dashing_path as *const () as usize),
         ("_CGPathCreateCopyByStrokingPath", cg_path_create_copy_by_stroking_path as *const () as usize),
         ("_CGPathCreateCopyByNormalizing", cg_path_create_copy_by_normalizing as *const () as usize),
         ("_CGPathCreateCopyByIntersectingPath", cg_path_create_copy_by_boolean_op as *const () as usize),

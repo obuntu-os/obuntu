@@ -380,7 +380,7 @@ fn settle(o: Id, answer: Result<Vec<String>, String>) -> Option<isize> {
         send(o, "setNameFieldStringValue:", &[send(urls[0], "lastPathComponent", &[]) as usize]);
         send(o, "setDirectoryURL:", &[send(urls[0], "URLByDeletingLastPathComponent", &[]) as usize]);
     }
-    let kept = Held::new(array(urls.into_iter().map(|u| objc_retain(u)).collect()));
+    let kept = Held::new(array(urls));
     let _old = panel(o, |p| std::mem::replace(&mut p.urls, kept));
     Some(OK)
 }

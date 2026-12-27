@@ -1858,7 +1858,9 @@ impl<'a> RecursiveLinker<'a> {
 
         // Recursively load non-system dylib dependencies FIRST (topological order!)
         for dep in &macho.dylibs {
-            if cfg!(target_arch = "x86_64") && matches!(macho.arch, Arch::X86_64 | Arch::Arm64) {
+            // Only an app for this processor can run Apple's library: one for ARM would be given
+            // functions it cannot call. It has the engine's own.
+            if cfg!(target_arch = "x86_64") && macho.arch == Arch::X86_64 {
                 if let Some(swift_path) = find_swift_runtime_dylib(&dep.path) {
                     let _ = self.load_recursive(&swift_path)?;
                     continue;

@@ -84,10 +84,16 @@ struct Manager {
     disabled: usize,
     levels: usize,
     not_by_event: bool,
+    /// How many steps were made by work, not by undoing or redoing.
+    made: usize,
     modes: Held,
 }
 fn state<R>(this: Id, f: impl FnOnce(&mut Manager) -> R) -> R {
     with::<Manager, _>(this, f)
+}
+/// How many steps of work an undo manager has taken in.
+pub fn steps_made(this: Id) -> usize {
+    state(this, |m| m.made)
 }
 fn note(this: Id, what: &str) {
     notify(&format!("NSUndoManager{what}Notification"), this, NIL);
@@ -112,6 +118,7 @@ fn close(this: Id) {
             outer.actions.push(Action::Group(g));
             return Vec::new();
         }
+        m.made += (m.doing == Doing::Work) as usize;
         let list = if m.doing == Doing::Undo { &mut m.redo } else { &mut m.undo };
         list.push(g);
         let extra = if m.levels == 0 { 0 } else { list.len().saturating_sub(m.levels) };

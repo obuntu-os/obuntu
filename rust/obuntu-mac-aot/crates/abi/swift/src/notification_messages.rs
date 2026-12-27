@@ -49,12 +49,6 @@ struct NotifMsgTypes {
     notifications_iter_desc: u64,
     notifications_iter_meta: u64,
     notifications_iter_mc: u64,
-    posix_err_desc: u64,
-    posix_err_meta: u64,
-    url_err_desc: u64,
-    url_err_meta: u64,
-    url_err_code_desc: u64,
-    url_err_code_meta: u64,
     affine_desc: u64,
     affine_meta: u64,
     loc_str_res_desc: u64,
@@ -297,9 +291,6 @@ fn types() -> &'static NotifMsgTypes {
             let (m, _) = intern_mangled_type(mangled, kind, size, align, d as *const c_void);
             (d, m as u64)
         };
-        let (posix_err_desc, posix_err_meta) = make_val("10Foundation10POSIXErrorV", "POSIXError", KIND_STRUCT, 8, 8);
-        let (url_err_desc, url_err_meta) = make_val("10Foundation8URLErrorV", "URLError", KIND_STRUCT, 8, 8);
-        let (url_err_code_desc, url_err_code_meta) = make_val("10Foundation8URLErrorV4CodeV", "Code", KIND_STRUCT, 8, 8);
         let (affine_desc, affine_meta) = make_val("10Foundation15AffineTransformV", "AffineTransform", KIND_STRUCT, 48, 8);
         let (loc_str_res_desc, loc_str_res_meta) = make_val("10Foundation23LocalizedStringResourceV", "LocalizedStringResource", KIND_STRUCT, 16, 8);
         let (loc_str_bundle_desc, loc_str_bundle_meta) = make_val("10Foundation23LocalizedStringResourceV17BundleDescriptionO", "BundleDescription", KIND_ENUM, 16, 8);
@@ -331,12 +322,6 @@ fn types() -> &'static NotifMsgTypes {
             notifications_iter_desc,
             notifications_iter_meta,
             notifications_iter_mc,
-            posix_err_desc,
-            posix_err_meta,
-            url_err_desc,
-            url_err_meta,
-            url_err_code_desc,
-            url_err_code_meta,
             affine_desc,
             affine_meta,
             loc_str_res_desc,
@@ -361,9 +346,6 @@ def_ma!(ma_defaults, defaults_meta);
 def_ma!(ma_metadata_query, metadata_query_meta);
 def_ma!(ma_notifications, notifications_meta);
 def_ma!(ma_notifications_iter, notifications_iter_meta);
-def_ma!(ma_posix_err, posix_err_meta);
-def_ma!(ma_url_err, url_err_meta);
-def_ma!(ma_url_err_code, url_err_code_meta);
 def_ma!(ma_affine, affine_meta);
 def_ma!(ma_loc_str_res, loc_str_res_meta);
 def_ma!(ma_loc_str_bundle, loc_str_bundle_meta);
@@ -429,58 +411,6 @@ extern "C" fn body_notifications_make_iter(f: &mut SwiftFrame) {
     }
 }
 crate::swift_entry!(obuntu_aot_notifications_make_iter, body_notifications_make_iter);
-
-// LocalizedStringResource.init(stringLiteral:) -> LocalizedStringResource (indirect 16B SwiftString)
-extern "C" fn body_loc_str_init(f: &mut SwiftFrame) {
-    if f.indirect >= 0x1000 {
-        let s = SwiftString { count_and_flags: f.arg(0), object: f.arg(1) };
-        let copy = SwiftString::from_bytes(s.to_utf8_string().as_bytes());
-        wr64(f.indirect, copy.count_and_flags);
-        wr64(f.indirect + 8, copy.object);
-    }
-}
-crate::swift_entry!(obuntu_aot_loc_str_init, body_loc_str_init);
-
-// LocalizedStringResource.init(_ keyAndValue: String.LocalizationValue, table:locale:bundle:comment:)
-extern "C" fn body_loc_str_init_lv(f: &mut SwiftFrame) {
-    let lv_ptr = f.arg(0) as usize;
-    let text = if lv_ptr >= 0x1000 {
-        let s = SwiftString { count_and_flags: rd64(lv_ptr as u64), object: rd64(lv_ptr as u64 + 8) };
-        s.to_utf8_string()
-    } else {
-        String::new()
-    };
-    if f.indirect >= 0x1000 {
-        let copy = SwiftString::from_bytes(text.as_bytes());
-        wr64(f.indirect, copy.count_and_flags);
-        wr64(f.indirect + 8, copy.object);
-    }
-}
-crate::swift_entry!(obuntu_aot_loc_str_init_lv, body_loc_str_init_lv);
-
-// LocalizedStringResource.init(_ key: StaticString, defaultValue: String.LocalizationValue, table:locale:bundle:comment:)
-extern "C" fn body_loc_str_init_key_dv(f: &mut SwiftFrame) {
-    let dv_ptr = f.arg(3) as usize;
-    let text = if dv_ptr >= 0x1000 {
-        let s = SwiftString { count_and_flags: rd64(dv_ptr as u64), object: rd64(dv_ptr as u64 + 8) };
-        s.to_utf8_string()
-    } else {
-        let ptr = f.arg(0) as usize;
-        let len = f.arg(1) as usize;
-        if ptr >= 0x1000 && len < 65536 {
-            let bytes = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
-            String::from_utf8_lossy(bytes).into_owned()
-        } else {
-            String::new()
-        }
-    };
-    if f.indirect >= 0x1000 {
-        let copy = SwiftString::from_bytes(text.as_bytes());
-        wr64(f.indirect, copy.count_and_flags);
-        wr64(f.indirect + 8, copy.object);
-    }
-}
-crate::swift_entry!(obuntu_aot_loc_str_init_key_dv, body_loc_str_init_key_dv);
 
 extern "C" fn body_loc_str_set_locale(_f: &mut SwiftFrame) {}
 crate::swift_entry!(obuntu_aot_loc_str_set_locale, body_loc_str_set_locale);
@@ -561,15 +491,6 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_$sSo20NSNotificationCenterC10FoundationE13NotificationsC17makeAsyncIteratorAE0G0VyF", crate::swift_entry_addr!(obuntu_aot_notifications_make_iter));
 
     // Common Foundation resilient types
-    syms.insert("_$s10Foundation10POSIXErrorVMa", ma_posix_err as *const () as usize);
-    syms.insert("_$s10Foundation10POSIXErrorVMn", t.posix_err_desc as usize);
-    syms.insert("_$s10Foundation10POSIXErrorVN", t.posix_err_meta as usize);
-    syms.insert("_$s10Foundation8URLErrorVMa", ma_url_err as *const () as usize);
-    syms.insert("_$s10Foundation8URLErrorVMn", t.url_err_desc as usize);
-    syms.insert("_$s10Foundation8URLErrorVN", t.url_err_meta as usize);
-    syms.insert("_$s10Foundation8URLErrorV4CodeVMa", ma_url_err_code as *const () as usize);
-    syms.insert("_$s10Foundation8URLErrorV4CodeVMn", t.url_err_code_desc as usize);
-    syms.insert("_$s10Foundation8URLErrorV4CodeVN", t.url_err_code_meta as usize);
     syms.insert("_$s10Foundation15AffineTransformVMa", ma_affine as *const () as usize);
     syms.insert("_$s10Foundation15AffineTransformVMn", t.affine_desc as usize);
     syms.insert("_$s10Foundation15AffineTransformVN", t.affine_meta as usize);
@@ -578,9 +499,6 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_$s10Foundation23LocalizedStringResourceVN", t.loc_str_res_meta as usize);
     syms.insert("_$s10Foundation23LocalizedStringResourceV17BundleDescriptionOMa", ma_loc_str_bundle as *const () as usize);
     syms.insert("_$s10Foundation23LocalizedStringResourceV17BundleDescriptionOMn", t.loc_str_bundle_desc as usize);
-    syms.insert("_$s10Foundation23LocalizedStringResourceV13stringLiteralACSS_tcfC", crate::swift_entry_addr!(obuntu_aot_loc_str_init));
-    syms.insert("_$s10Foundation23LocalizedStringResourceV_5table6locale6bundle7commentACSSAAE17LocalizationValueV_SSSgAA6LocaleVAC17BundleDescriptionOs06StaticC0VSgtcfC", crate::swift_entry_addr!(obuntu_aot_loc_str_init_lv));
-    syms.insert("_$s10Foundation23LocalizedStringResourceV_12defaultValue5table6locale6bundle7commentACs06StaticC0V_SSAAE012LocalizationF0VSSSgAA6LocaleVAC17BundleDescriptionOAJSgtcfC", crate::swift_entry_addr!(obuntu_aot_loc_str_init_key_dv));
     syms.insert("_$s10Foundation23LocalizedStringResourceV6localeAA6LocaleVvs", crate::swift_entry_addr!(obuntu_aot_loc_str_set_locale));
     syms.insert("_$sSS10FoundationE9localizedSSAA23LocalizedStringResourceV_tcfC", crate::swift_entry_addr!(obuntu_aot_string_init_loc_res));
 

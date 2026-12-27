@@ -72,7 +72,7 @@ fn called(list: &[(&str, &str)], name: Id) -> Id {
     let name = string(name);
     list.iter().find(|(n, _)| name.as_deref() == Some(n)).map_or(NIL, |(_, v)| text(v))
 }
-extern "C" fn role_description(role: Id, subrole: Id) -> Id {
+pub(crate) extern "C" fn role_description(role: Id, subrole: Id) -> Id {
     let narrow = called(ROLES, subrole);
     if narrow.is_null() { called(ROLES, role) } else { narrow }
 }

@@ -631,6 +631,13 @@ pub struct CommandBufferObjState {
     pub steps: std::collections::VecDeque<(usize, EventStep)>,
     pub status: usize, // 0=NotEnqueued, 1=Enqueued, 2=Committed, 3=Scheduled, 4=Completed, 5=Error
     pub label: String,
+    /// When the GPU began and ended it, in seconds since the start of the computer.
+    pub ran: (f64, f64),
+}
+
+/// The clock Metal gives times by.
+fn now_seconds() -> f64 {
+    obuntu_abi_darwin::mach_ipc::mach_absolute_time() as f64 * 1e-9
 }
 
 impl Default for CommandBufferObjState {
@@ -644,6 +651,7 @@ impl Default for CommandBufferObjState {
             steps: Default::default(),
             status: 0,
             label: String::new(),
+            ran: (0.0, 0.0),
         }
     }
 }
@@ -1160,6 +1168,10 @@ fn wake(event_obj: usize, value: u64) {
 /// Runs what is left of a buffer; false if it has to wait for an event.
 fn run_command_buffer(cmd_obj: usize) -> bool {
     let mut stats = Stats::default();
+    let began = now_seconds();
+    if let Some(cb) = metal_store().lock().unwrap_or_else(|e| e.into_inner()).command_buffers.get_mut(&cmd_obj).filter(|c| c.ran.0 == 0.0) {
+        cb.ran.0 = began;
+    }
     loop {
         let (passes, step) = {
             let mut st = metal_store().lock().unwrap_or_else(|e| e.into_inner());
@@ -1289,6 +1301,7 @@ fn run_passes(passes: Vec<RecordedPass>, stats: &mut Stats) {
     }
 }
 fn finish(cmd_obj: usize, stats: Stats) {
+    let ended = now_seconds();
     let Stats { pass_count, exec_draws, skipped_draws, blit_ops, compute_dispatches } = stats;
     let trace = std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some();
     let (drawables, handlers) = {
@@ -1319,6 +1332,7 @@ fn finish(cmd_obj: usize, stats: Stats) {
         let mut st = metal_store().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cb) = st.command_buffers.get_mut(&cmd_obj) {
             cb.status = COMPLETED;
+            cb.ran.1 = ended;
         }
     }
     DONE.notify_all();

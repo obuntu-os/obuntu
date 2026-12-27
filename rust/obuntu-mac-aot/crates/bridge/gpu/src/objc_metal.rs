@@ -186,6 +186,10 @@ extern "C" fn mtl_dev_unified(_: *mut c_void, _: *const c_char, _: usize, _: usi
 fn device_limit(read: impl Fn(&crate::vulkan::VulkanDeviceInfo) -> u32) -> usize {
     default_metal_device().vulkan.as_ref().map(|v| read(&v.info) as usize).unwrap_or(0)
 }
+/// `MTLDeviceLocationUnspecified`: Vulkan does not say how a GPU is fitted.
+extern "C" fn mtl_dev_location(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    usize::MAX as *mut c_void
+}
 extern "C" fn mtl_dev_supports_family(_: *mut c_void, _: *const c_char, family: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let ok = matches!(
         family,
@@ -1922,6 +1926,9 @@ pub fn init_metal_objc_classes() -> &'static [(&'static str, usize, usize)] {
                     "ObuntuMTLDevice" => {
                         add_m(c, "name", mtl_dev_name);
                         add_m(c, "registryID", mtl_dev_registry_id);
+                        add_m(c, "location", mtl_dev_location);
+                        add_m(c, "locationNumber", mtl_dev_false);
+                        add_m(c, "supportsRasterizationRateMapWithLayerCount:", mtl_dev_false);
                         add_m(c, "supportsFamily:", mtl_dev_supports_family);
                         add_m(c, "supportsFeatureSet:", mtl_dev_supports_feature_set);
                         add_m(c, "supportsTextureSampleCount:", mtl_dev_supports_sample_count);

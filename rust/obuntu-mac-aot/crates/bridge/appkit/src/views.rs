@@ -1274,18 +1274,52 @@ extern "C" fn view_clips_to_bounds(obj: *mut c_void, _: *const c_char) -> usize 
     usize::from(store().lock().unwrap().views.get(&(obj as usize)).map(|v| v.clips_to_bounds).unwrap_or(false))
 }
 
+/// A view is no more: what is known of it goes, and what it held is let go of.
+extern "C" fn view_destruct(obj: *mut c_void, _: *const c_char) {
+    crate::gestures::view_gone(obj as usize);
+    let Some(v) = store().lock().unwrap().views.remove(&(obj as usize)) else { return };
+    for &sub in &v.subviews {
+        let below = collect_view_subtree(sub);
+        {
+            let mut st = store().lock().unwrap();
+            if let Some(s) = st.views.get_mut(&sub) {
+                s.superview = 0;
+            }
+            for b in below {
+                if let Some(s) = st.views.get_mut(&b) {
+                    s.window = 0;
+                }
+            }
+        }
+        release_objc(sub);
+    }
+    v.tracking_areas.into_iter().for_each(release_objc);
+    if v.objc_layer != 0 {
+        let layer = v.objc_layer as *mut c_void;
+        if objc_msgSend(layer, intern_sel("delegate"), 0, 0, 0, 0) == obj {
+            objc_msgSend(layer, intern_sel("setDelegate:"), 0, 0, 0, 0);
+        }
+        release_objc(v.objc_layer);
+    }
+}
 extern "C" fn view_add_tracking_area(obj: *mut c_void, _: *const c_char, ta: usize) {
     if ta == 0 { return; }
     let mut st = store().lock().unwrap();
     let v = st.views.entry(obj as usize).or_insert_with(|| ViewState::new(ViewKind::Plain, CGRect::new(0.0, 0.0, 200.0, 40.0)));
     if !v.tracking_areas.contains(&ta) {
+        retain_objc(ta);
         v.tracking_areas.push(ta);
     }
 }
 
 extern "C" fn view_remove_tracking_area(obj: *mut c_void, _: *const c_char, ta: usize) {
-    if let Some(v) = store().lock().unwrap().views.get_mut(&(obj as usize)) {
+    let gone = store().lock().unwrap().views.get_mut(&(obj as usize)).map_or(0, |v| {
+        let before = v.tracking_areas.len();
         v.tracking_areas.retain(|&x| x != ta);
+        before - v.tracking_areas.len()
+    });
+    if gone > 0 {
+        release_objc(ta);
     }
 }
 
@@ -1961,6 +1995,7 @@ pub fn register_view_classes() -> ViewClasses {
     add_method(view, "autoresizingMask", view_autoresizing_mask as *const c_void);
     add_method(view, "setClipsToBounds:", view_set_clips_to_bounds as *const c_void);
     add_method(view, "clipsToBounds", view_clips_to_bounds as *const c_void);
+    add_method(view, ".cxx_destruct", view_destruct as *const c_void);
     add_method(view, "addTrackingArea:", view_add_tracking_area as *const c_void);
     add_method(view, "removeTrackingArea:", view_remove_tracking_area as *const c_void);
     add_method(view, "trackingAreas", view_tracking_areas as *const c_void);
@@ -2111,5 +2146,36 @@ mod resize_tests {
         DID_MOVE_ALIVE.store(false, Ordering::SeqCst);
         objc_msgSend(child, intern_sel("removeFromSuperview"), 0, 0, 0, 0);
         assert!(DID_MOVE_ALIVE.load(Ordering::SeqCst), "view must remain live through viewDidMoveToWindow");
+    }
+}
+
+#[cfg(test)]
+mod end_tests {
+    use super::*;
+    use obuntu_abi_foundation::support::*;
+
+    #[test]
+    fn a_view_that_is_gone_takes_what_was_in_it() {
+        let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        crate::init_appkit_classes();
+        let known = |v: usize| store().lock().unwrap().views.contains_key(&v);
+        let new = || send(send(class("NSView"), "alloc", &[]), "init", &[]);
+        let (parent, child, kept) = (new(), new(), new());
+        for v in [child, kept] {
+            view_add_subview(parent, v);
+        }
+        send(child, "setWantsLayer:", &[1]);
+        obuntu_abi_objc::dispatch::objc_release(child);
+        let weak = Weak::new(child);
+        assert!(known(child as usize) && !weak.is_gone());
+        obuntu_abi_objc::dispatch::objc_release(parent);
+        assert!(!known(parent as usize) && !known(child as usize) && weak.is_gone());
+        // One that somebody else has stays, by itself.
+        assert_eq!(view_superview(kept), 0);
+        obuntu_abi_objc::dispatch::objc_release(kept);
+        assert!(!known(kept as usize));
+    }
+    fn view_superview(v: Id) -> usize {
+        store().lock().unwrap().views[&(v as usize)].superview
     }
 }

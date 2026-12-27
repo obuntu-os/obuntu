@@ -35,6 +35,8 @@ const M: u32 = REQ_METHOD | REQ_INSTANCE;
 const G: u32 = REQ_GETTER | REQ_INSTANCE;
 const R: u32 = REQ_READ_COROUTINE | REQ_INSTANCE;
 
+/// A protocol of the standard library. Its requirements are in the order of Apple's own library:
+/// an app may bring that, and a table is read by position.
 struct Proto {
     key: &'static str,
     name: &'static str,
@@ -173,16 +175,16 @@ static PROTOS: &[Proto] = &[
             req!("_$sSl7indices7IndicesQzvgTq", G, "_$sSl7indices7IndicesQzvgTj", 1),
             req!("_$sSl7isEmptySbvgTq", G, "_$sSl7isEmptySbvgTj", 1),
             req!("_$sSl5countSivgTq", G, "_$sSl5countSivgTj", 1),
-            req!("_$sSl5index5after5IndexQzAD_tFTq", M, "_$sSl5index5after5IndexQzAD_tFTj", 2),
-            req!("_$sSl9formIndex5aftery0B0Qzz_tFTq", M, "_$sSl9formIndex5aftery0B0Qzz_tFTj", 2),
-            req!("_$sSl8distance4from2toSi5IndexQz_AEtFTq", M, "_$sSl8distance4from2toSi5IndexQz_AEtFTj", 3),
+            req!("_$sSl30_customIndexOfEquatableElementy0B0QzSgSg0E0QzFTq", M),
+            req!("_$sSl34_customLastIndexOfEquatableElementy0C0QzSgSg0F0QzFTq", M),
             req!("_$sSl5index_8offsetBy5IndexQzAD_SitFTq", M, "_$sSl5index_8offsetBy5IndexQzAD_SitFTj", 3),
             req!("_$sSl5index_8offsetBy07limitedC05IndexQzSgAE_SiAEtFTq", M, "_$sSl5index_8offsetBy07limitedC05IndexQzSgAE_SiAEtFTj", 4),
+            req!("_$sSl8distance4from2toSi5IndexQz_AEtFTq", M, "_$sSl8distance4from2toSi5IndexQz_AEtFTj", 3),
             req!("_$sSl20_failEarlyRangeCheck_6boundsy5IndexQz_SnyADGtFTq", M),
             req!("_$sSl20_failEarlyRangeCheck_6boundsy5IndexQz_SNyADGtFTq", M),
             req!("_$sSl20_failEarlyRangeCheck_6boundsySny5IndexQzG_AEtFTq", M),
-            req!("_$sSl30_customIndexOfEquatableElementy0B0QzSgSg0E0QzFTq", M),
-            req!("_$sSl34_customLastIndexOfEquatableElementy0C0QzSgSg0F0QzFTq", M),
+            req!("_$sSl5index5after5IndexQzAD_tFTq", M, "_$sSl5index5after5IndexQzAD_tFTj", 2),
+            req!("_$sSl9formIndex5aftery0B0Qzz_tFTq", M, "_$sSl9formIndex5aftery0B0Qzz_tFTj", 2),
         ],
     },
     Proto {
@@ -207,11 +209,11 @@ static PROTOS: &[Proto] = &[
         assoc: &[],
         reqs: &[
             req!("_$sSkSKTb", BP),
-            req!("_$sSk11SubSequenceSl_SkTn", AC),
             req!("_$sSk7IndicesSl_SkTn", AC),
-            req!("_$sSk8distance4from2toSi5IndexQz_AEtFTq", M, "_$sSk8distance4from2toSi5IndexQz_AEtFTj", 3),
+            req!("_$sSk11SubSequenceSl_SkTn", AC),
             req!("_$sSk5index_8offsetBy5IndexQzAD_SitFTq", M, "_$sSk5index_8offsetBy5IndexQzAD_SitFTj", 3),
             req!("_$sSk5index_8offsetBy07limitedC05IndexQzSgAE_SiAEtFTq", M, "_$sSk5index_8offsetBy07limitedC05IndexQzSgAE_SiAEtFTj", 4),
+            req!("_$sSk8distance4from2toSi5IndexQz_AEtFTq", M, "_$sSk8distance4from2toSi5IndexQz_AEtFTj", 3),
         ],
     },
     Proto {
@@ -241,9 +243,9 @@ static PROTOS: &[Proto] = &[
         assoc: &["Stride"],
         reqs: &[
             req!("_$sSxSLTb", BP),
-            req!("_$s6StrideSxTl", AT),
             req!("_$sSx6StrideSx_SLTn", AC),
             req!("_$sSx6StrideSx_s13SignedNumericTn", AC),
+            req!("_$s6StrideSxTl", AT),
             req!("_$sSx8distance2to6StrideQzx_tFTq", M, "_$sSx8distance2to6StrideQzx_tFTj", 2),
             req!("_$sSx8advanced2byx6StrideQz_tFTq", M, "_$sSx8advanced2byx6StrideQz_tFTj", 2),
             req!("_$sSx5_step5after4from2bySiSg5index_x5valuetAeF_xAGt_x6StrideQztFZTq", REQ_METHOD),

@@ -1003,6 +1003,10 @@ extern "C" fn r_undo(this: Id, _: Sel) -> Id {
                 return u;
             }
         }
+        let of_document = send(crate::documents::of_window(this), "undoManager", &[]);
+        if !of_document.is_null() {
+            return of_document;
+        }
         let own = props::load(this, "undoManager") as Id;
         if !own.is_null() {
             return own;

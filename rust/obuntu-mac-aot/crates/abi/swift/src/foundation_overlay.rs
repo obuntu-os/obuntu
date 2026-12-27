@@ -897,12 +897,6 @@ extern "C" fn body_cferror_embedded(f: &mut crate::swiftcc::SwiftFrame) {
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_cferror_embedded, body_cferror_embedded);
 
-#[cfg(target_arch = "x86_64")]
-extern "C" fn body_get_error_default_userinfo(f: &mut crate::swiftcc::SwiftFrame) {
-    f.ret1(0);
-}
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_get_error_default_userinfo, body_get_error_default_userinfo);
 
 #[cfg(target_arch = "x86_64")]
 extern "C" fn body_nsobject_eq(f: &mut crate::swiftcc::SwiftFrame) {
@@ -930,61 +924,6 @@ extern "C" fn body_nsobject_hash_into(f: &mut crate::swiftcc::SwiftFrame) {
 }
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_fnd_nsobject_hash_into, body_nsobject_hash_into);
-
-#[cfg(target_arch = "x86_64")]
-extern "C" fn body_cocoa_error_code_eq(f: &mut crate::swiftcc::SwiftFrame) {
-    let a = if f.arg(0) >= 0x1000 { unsafe { *(f.arg(0) as *const i64) } } else { 0 };
-    let b = if f.arg(1) >= 0x1000 { unsafe { *(f.arg(1) as *const i64) } } else { 0 };
-    f.ret1((a == b) as u64);
-}
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_cocoa_error_code_eq, body_cocoa_error_code_eq);
-
-#[cfg(target_arch = "x86_64")]
-extern "C" fn body_cocoa_error_code_raw(f: &mut crate::swiftcc::SwiftFrame) {
-    f.ret1(f.self_);
-}
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_cocoa_error_code_raw, body_cocoa_error_code_raw);
-
-#[cfg(target_arch = "x86_64")]
-extern "C" fn body_cocoa_error_ns(f: &mut crate::swiftcc::SwiftFrame) {
-    let ns = if f.self_ >= 0x1000 { unsafe { *(f.self_ as *const u64) } } else { 0 };
-    if ns >= 0x1000 {
-        obuntu_abi_objc::runtime::objc_retain(ns as *mut c_void);
-    }
-    f.ret1(ns);
-}
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_cocoa_error_ns, body_cocoa_error_ns);
-
-#[cfg(target_arch = "x86_64")]
-extern "C" fn body_cocoa_error_make(f: &mut crate::swiftcc::SwiftFrame) {
-    let code = f.arg(0) as isize;
-    let ns = obuntu_abi_foundation::extras::nserror_new("NSCocoaErrorDomain", code, "Cocoa error");
-    f.ret1(ns as u64);
-}
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_fo_cocoa_error_make, body_cocoa_error_make);
-
-macro_rules! cocoa_code_getter {
-    ($fn_name:ident, $code:expr) => {
-        pub extern "C" fn $fn_name() -> i64 {
-            $code
-        }
-    };
-}
-cocoa_code_getter!(ce_file_no_such_file, 4);
-cocoa_code_getter!(ce_file_read_no_such_file, 260);
-cocoa_code_getter!(ce_file_read_corrupt_file, 259);
-cocoa_code_getter!(ce_file_read_unsupported_scheme, 262);
-cocoa_code_getter!(ce_file_read_unknown_encoding, 264);
-cocoa_code_getter!(ce_file_read_inapplicable_encoding, 261);
-cocoa_code_getter!(ce_file_write_unknown, 512);
-cocoa_code_getter!(ce_file_write_file_exists, 516);
-cocoa_code_getter!(ce_user_cancelled, 3072);
-cocoa_code_getter!(ce_plist_read_corrupt, 3840);
-cocoa_code_getter!(ce_coder_read_corrupt, 4864);
 
 pub extern "C" fn swift_decimal_bridge_to_objc(dec: *const SwiftDecimal) -> *mut c_void {
     init_foundation_classes();
@@ -1486,27 +1425,6 @@ extern "C" fn body_posix_error_code_init(f: &mut crate::swiftcc::SwiftFrame) {
 }
 crate::swift_entry!(obuntu_aot_posix_error_code_init, body_posix_error_code_init);
 
-/// `String.init(localized:table:bundle:locale:comment:)` / `String.init(localized:defaultValue:...)`
-pub extern "C" fn swift_string_init_localized(key_or_val: *const c_void) -> SwiftString {
-    if (key_or_val as usize) >= 0x1000 && (key_or_val as usize) < 0x0000_8000_0000_0000 {
-        // StaticString / LocalizationValue starts with UTF-8 pointer + length or SwiftString
-        let w0 = unsafe { *(key_or_val as *const u64) };
-        let w1 = unsafe { *((key_or_val as *const u64).add(1)) };
-        if (w0 as usize) >= 0x1000 && (w0 as usize) < 0x0000_8000_0000_0000 && w1 <= 4096 {
-            let bytes = unsafe { std::slice::from_raw_parts(w0 as *const u8, w1 as usize) };
-            return SwiftString::from_bytes(bytes);
-        }
-        let s = SwiftString {
-            count_and_flags: w0,
-            object: w1,
-        }
-        .to_utf8_string();
-        if !s.is_empty() {
-            return SwiftString::from_bytes(s.as_bytes());
-        }
-    }
-    SwiftString::from_bytes(b"")
-}
 
 // --- Foundation Overlay Metadata & Nominal Descriptors ---
 
@@ -1537,8 +1455,6 @@ pub struct FoundationTypes {
     pub t_json_encoder: FoundationTypeRecord,
     pub t_plist_decoder: FoundationTypeRecord,
     pub t_decimal: FoundationTypeRecord,
-    pub t_cocoa_error: FoundationTypeRecord,
-    pub t_cocoa_error_code: FoundationTypeRecord,
     pub t_cferror_ref: FoundationTypeRecord,
     pub t_url_resource_values: FoundationTypeRecord,
     pub t_fast_enum_iter: FoundationTypeRecord,
@@ -1564,7 +1480,7 @@ fn make_fnd_type(
 /// Darwin, a null reference is an extra inhabitant, so `Optional<T>` stays 8 bytes and `nil` is
 /// a null pointer (which is what the overlay constructors write for failed initialisers).
 /// The same for a type whose values own the object they refer to.
-fn make_owning_type(mangled: &str, name: &'static str) -> FoundationTypeRecord {
+pub(crate) fn make_owning_type(mangled: &str, name: &'static str) -> FoundationTypeRecord {
     let r = make_fnd_ref_type(mangled, name);
     unsafe { *((r.meta as *mut *const crate::metadata::ValueWitnessTable).sub(1)) = crate::metadata::make_class_existential_vwt(8) };
     r
@@ -1602,8 +1518,6 @@ pub fn foundation_types() -> &'static FoundationTypes {
         t_json_encoder: make_fnd_type("10Foundation11JSONEncoderC", "JSONEncoder", KIND_CLASS, 32, 8),
         t_plist_decoder: make_fnd_type("10Foundation19PropertyListDecoderC", "PropertyListDecoder", KIND_CLASS, 32, 8),
         t_decimal: make_fnd_type("So9NSDecimala", "Decimal", KIND_STRUCT, 20, 4),
-        t_cocoa_error: make_owning_type("10Foundation10CocoaErrorV", "CocoaError"),
-        t_cocoa_error_code: make_fnd_type("10Foundation10CocoaErrorV4CodeV", "CocoaError.Code", KIND_STRUCT, 8, 8),
         t_cferror_ref: make_fnd_type("So10CFErrorRefa", "CFError", KIND_CLASS, 8, 8),
         t_url_resource_values: make_owning_type("10Foundation17URLResourceValuesV", "URLResourceValues"),
         t_fast_enum_iter: make_owning_type("10Foundation25NSFastEnumerationIteratorV", "NSFastEnumerationIterator"),
@@ -1638,8 +1552,6 @@ def_fnd_accessor!(ma_json_decoder, t_json_decoder);
 def_fnd_accessor!(ma_json_encoder, t_json_encoder);
 def_fnd_accessor!(ma_plist_decoder, t_plist_decoder);
 def_fnd_accessor!(ma_decimal, t_decimal);
-def_fnd_accessor!(ma_cocoa_error, t_cocoa_error);
-def_fnd_accessor!(ma_cocoa_error_code, t_cocoa_error_code);
 def_fnd_accessor!(ma_url_resource_values, t_url_resource_values);
 def_fnd_accessor!(ma_fast_enum_iter, t_fast_enum_iter);
 
@@ -1880,42 +1792,11 @@ extern "C" fn body_url_rv_false(f: &mut crate::swiftcc::SwiftFrame) {
 crate::swift_entry!(obuntu_aot_url_rv_false, body_url_rv_false);
 
 extern "C" fn body_url_rv_content_type(f: &mut crate::swiftcc::SwiftFrame) {
-    let mut ut: *mut c_void = std::ptr::null_mut();
-    if let Some(p) = url_rv_path(f.self_) {
-        let cls = obuntu_abi_objc::runtime::objc_getClass(c"UTType".as_ptr()) as *mut c_void;
-        if !cls.is_null() {
-            let path = std::path::Path::new(&p);
-            if path.is_dir() {
-                let id = nsstring_from_str("public.folder");
-                ut = obuntu_abi_objc::runtime::objc_msgSend(
-                    cls,
-                    obuntu_abi_objc::selector::intern_sel("typeWithIdentifier:"),
-                    id as usize, 0, 0, 0,
-                );
-                obuntu_abi_objc::dispatch::objc_release(id);
-            } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-                let ns_ext = nsstring_from_str(ext);
-                ut = obuntu_abi_objc::runtime::objc_msgSend(
-                    cls,
-                    obuntu_abi_objc::selector::intern_sel("typeWithFilenameExtension:"),
-                    ns_ext as usize, 0, 0, 0,
-                );
-                obuntu_abi_objc::dispatch::objc_release(ns_ext);
-            }
-            if ut.is_null() {
-                let id = nsstring_from_str("public.data");
-                ut = obuntu_abi_objc::runtime::objc_msgSend(
-                    cls,
-                    obuntu_abi_objc::selector::intern_sel("typeWithIdentifier:"),
-                    id as usize, 0, 0, 0,
-                );
-                obuntu_abi_objc::dispatch::objc_release(id);
-            }
-        }
-    }
-    let retained = if ut.is_null() { 0 } else { obuntu_abi_objc::dispatch::objc_retain(ut) as u64 };
-    f.write_indirect_u64(retained);
-    f.ret1(retained);
+    use obuntu_abi_foundation::uttypes;
+    let kind = url_rv_path(f.self_).and_then(|p| uttypes::of_file(std::path::Path::new(&p)));
+    let kind = kind.map_or(0, |k| obuntu_abi_objc::dispatch::objc_retain(uttypes::uttype(&k)) as u64);
+    f.write_indirect_u64(kind);
+    f.ret1(kind);
 }
 crate::swift_entry!(obuntu_aot_url_rv_content_type, body_url_rv_content_type);
 
@@ -2231,8 +2112,6 @@ pub fn register_foundation_overlay_symbols(syms: &mut HashMap<&'static str, usiz
     register_fnd_triple(syms, "_$s10Foundation19PropertyListDecoderCMa", "_$s10Foundation19PropertyListDecoderCMn", "_$s10Foundation19PropertyListDecoderCN", ft.t_plist_decoder, ma_plist_decoder as *const () as usize);
     register_fnd_triple(syms, "_$sSo9NSDecimalaMa", "_$sSo9NSDecimalaMn", "_$sSo9NSDecimalaN", ft.t_decimal, ma_decimal as *const () as usize);
     register_fnd_triple(syms, "_$s10Foundation7DecimalVMa", "_$s10Foundation7DecimalVMn", "_$s10Foundation7DecimalVN", ft.t_decimal, ma_decimal as *const () as usize);
-    register_fnd_triple(syms, "_$s10Foundation10CocoaErrorVMa", "_$s10Foundation10CocoaErrorVMn", "_$s10Foundation10CocoaErrorVN", ft.t_cocoa_error, ma_cocoa_error as *const () as usize);
-    register_fnd_triple(syms, "_$s10Foundation10CocoaErrorV4CodeVMa", "_$s10Foundation10CocoaErrorV4CodeVMn", "_$s10Foundation10CocoaErrorV4CodeVN", ft.t_cocoa_error_code, ma_cocoa_error_code as *const () as usize);
     register_fnd_triple(syms, "_$s10Foundation17URLResourceValuesVMa", "_$s10Foundation17URLResourceValuesVMn", "_$s10Foundation17URLResourceValuesVN", ft.t_url_resource_values, ma_url_resource_values as *const () as usize);
     register_fnd_triple(syms, "_$s10Foundation25NSFastEnumerationIteratorVMa", "_$s10Foundation25NSFastEnumerationIteratorVMn", "_$s10Foundation25NSFastEnumerationIteratorVN", ft.t_fast_enum_iter, ma_fast_enum_iter as *const () as usize);
 
@@ -2244,9 +2123,6 @@ pub fn register_foundation_overlay_symbols(syms: &mut HashMap<&'static str, usiz
         let dec_eq = crate::conformance::define(ft.t_decimal.desc as u64, sq, None, |_| {
             vec![(1, crate::swift_entry_addr!(obuntu_aot_decimal_eq) as u64)]
         });
-        let ce_code_eq = crate::conformance::define(ft.t_cocoa_error_code.desc as u64, sq, None, |_| {
-            vec![(1, crate::swift_entry_addr!(obuntu_aot_cocoa_error_code_eq) as u64)]
-        });
         let cferr_mc = crate::conformance::define(ft.t_cferror_ref.desc as u64, err_proto, None, |_| {
             vec![
                 (1, crate::swift_entry_addr!(obuntu_aot_cferror_domain) as u64),
@@ -2256,7 +2132,6 @@ pub fn register_foundation_overlay_symbols(syms: &mut HashMap<&'static str, usiz
             ]
         });
         syms.insert("_$sSo9NSDecimalaSQ10FoundationMc", dec_eq as usize);
-        syms.insert("_$s10Foundation10CocoaErrorV4CodeVSQAAMc", ce_code_eq as usize);
         syms.insert("_$sSo10CFErrorRefas5Error10FoundationMc", cferr_mc as usize);
         let uuid_desc_mc = crate::conformance::define(
             ft.t_uuid.desc as u64,
@@ -2277,34 +2152,12 @@ pub fn register_foundation_overlay_symbols(syms: &mut HashMap<&'static str, usiz
             },
         );
         syms.insert("_$s10Foundation25NSFastEnumerationIteratorVStAAMc", fast_enum_st as usize);
-        syms.insert("_$s10Foundation24_getErrorDefaultUserInfoyyXlSgxs0C0RzlF", crate::swift_entry_addr!(obuntu_aot_get_error_default_userinfo));
         syms.insert("_$sSo9NSDecimala10FoundationE14integerLiteralABSi_tcfC", crate::swift_entry_addr!(obuntu_aot_decimal_from_int));
         syms.insert("_$sSo9NSDecimala10FoundationEyABSicfC", crate::swift_entry_addr!(obuntu_aot_decimal_from_int));
         syms.insert("_$sSo9NSDecimala10FoundationE1moiyA2B_ABtFZ", crate::swift_entry_addr!(obuntu_aot_decimal_mul));
         syms.insert("_$s10Foundation3powySo9NSDecimalaAD_SitF", crate::swift_entry_addr!(obuntu_aot_decimal_pow));
         syms.insert("_$sSo9NSDecimala10FoundationE11descriptionSSvg", crate::swift_entry_addr!(obuntu_aot_decimal_desc));
         syms.insert("_$sSo9NSDecimala10FoundationE6string6localeABSgSSh_AC6LocaleVSghtcfC", crate::swift_entry_addr!(obuntu_aot_decimal_from_str));
-        syms.insert("_$s10Foundation10CocoaErrorV4CodeV8rawValueSivg", crate::swift_entry_addr!(obuntu_aot_cocoa_error_code_raw));
-        syms.insert("_$s10Foundation10CocoaErrorV03_nsC0So7NSErrorCvg", crate::swift_entry_addr!(obuntu_aot_cocoa_error_ns));
-        syms.insert("_$s10Foundation10CocoaErrorV5error_8userInfo3urls0C0_pAC4CodeV_SDys11AnyHashableVypGSgAA3URLVSgtFZ", crate::swift_entry_addr!(obuntu_aot_fo_cocoa_error_make));
-    }
-    for &(sym, f) in &[
-        ("_$s10Foundation10CocoaErrorV14fileNoSuchFileAC4CodeVvgZ", ce_file_no_such_file as *const () as usize),
-        ("_$s10Foundation10CocoaErrorV4CodeV14fileNoSuchFileAEvgZ", ce_file_no_such_file as *const () as usize),
-        ("_$s10Foundation10CocoaErrorV18fileReadNoSuchFileAC4CodeVvgZ", ce_file_read_no_such_file as *const () as usize),
-        ("_$s10Foundation10CocoaErrorV4CodeV18fileReadNoSuchFileAEvgZ", ce_file_read_no_such_file as *const () as usize),
-        ("_$s10Foundation10CocoaErrorV4CodeV19fileReadCorruptFileAEvgZ", ce_file_read_corrupt_file as *const () as usize),
-        ("_$s10Foundation10CocoaErrorV4CodeV25fileReadUnsupportedSchemeAEvgZ", ce_file_read_unsupported_scheme as *const () as usize),
-        ("_$s10Foundation10CocoaErrorV4CodeV29fileReadUnknownStringEncodingAEvgZ", ce_file_read_unknown_encoding as *const () as usize),
-        ("_$s10Foundation10CocoaErrorV4CodeV34fileReadInapplicableStringEncodingAEvgZ", ce_file_read_inapplicable_encoding as *const () as usize),
-        ("_$s10Foundation10CocoaErrorV4CodeV16fileWriteUnknownAEvgZ", ce_file_write_unknown as *const () as usize),
-        ("_$s10Foundation10CocoaErrorV19fileWriteFileExistsAC4CodeVvgZ", ce_file_write_file_exists as *const () as usize),
-        ("_$s10Foundation10CocoaErrorV4CodeV19fileWriteFileExistsAEvgZ", ce_file_write_file_exists as *const () as usize),
-        ("_$s10Foundation10CocoaErrorV4CodeV13userCancelledAEvgZ", ce_user_cancelled as *const () as usize),
-        ("_$s10Foundation10CocoaErrorV4CodeV23propertyListReadCorruptAEvgZ", ce_plist_read_corrupt as *const () as usize),
-        ("_$s10Foundation10CocoaErrorV4CodeV16coderReadCorruptAEvgZ", ce_coder_read_corrupt as *const () as usize),
-    ] {
-        syms.entry(sym).or_insert(f);
     }
 
     // Top-missing Foundation overlay method & bridge symbols
@@ -2411,8 +2264,6 @@ pub fn register_foundation_overlay_symbols(syms: &mut HashMap<&'static str, usiz
         ("_$sSo9NSDecimala10FoundationE11descriptionSSvg", crate::swift_entry_addr!(obuntu_aot_decimal_description)),
         // NSLocalizedString & String(localized:)
         ("_$s10Foundation17NSLocalizedString_9tableName6bundle5value7commentS2S_SSSgSo8NSBundleCS2StF", swift_foundation_ns_localized_string as *const () as usize),
-        ("_$sSS10FoundationE9localized5table6bundle6locale7commentS2SAAE17LocalizationValueV_SSSgSo8NSBundleCSgAA6LocaleVs12StaticStringVSgtcfC", swift_string_init_localized as *const () as usize),
-        ("_$sSS10FoundationE9localized12defaultValue5table6bundle6locale7commentSSs12StaticStringV_SSAAE012LocalizationD0VSSSgSo8NSBundleCSgAA6LocaleVAISgtcfC", swift_string_init_localized as *const () as usize),
         // Darwin overlay stdio / errno getters
         ("_$s6Darwin5stdinSpySo7__sFILEVGvg", swift_darwin_stdin as *const () as usize),
         ("_$s6Darwin6stdoutSpySo7__sFILEVGvg", swift_darwin_stdout as *const () as usize),

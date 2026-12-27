@@ -620,11 +620,6 @@ extern "C" fn body_sp_folding(f: &mut SwiftFrame) {
     f.ret2(sw.count_and_flags, sw.object);
 }
 
-extern "C" fn body_sp_identity(f: &mut SwiftFrame) {
-    let s = read_str_proto(f.self_);
-    let sw = SwiftString::from_bytes(s.as_bytes());
-    f.ret2(sw.count_and_flags, sw.object);
-}
 
 extern "C" fn body_sp_removing_percent(f: &mut SwiftFrame) {
     let s = read_str_proto(f.self_);
@@ -668,7 +663,6 @@ extern "C" fn body_sp_write_to_url(f: &mut SwiftFrame) {
     }
 }
 
-extern "C" fn body_sp_enumerate_noop(_f: &mut SwiftFrame) {}
 
 extern "C" fn body_str_force_bridge(f: &mut SwiftFrame) {
     init_foundation_classes();
@@ -776,66 +770,6 @@ extern "C" fn body_str_init_bytes_encoding(f: &mut SwiftFrame) {
     }
 }
 
-extern "C" fn body_loc_value_literal(f: &mut SwiftFrame) {
-    let sw = SwiftString {
-        count_and_flags: f.arg(0),
-        object: f.arg(1),
-    };
-    if valid_ptr(f.indirect) {
-        unsafe {
-            *(f.indirect as *mut SwiftString) = sw;
-        }
-    }
-    f.ret2(sw.count_and_flags, sw.object);
-}
-
-extern "C" fn body_loc_interp_init(f: &mut SwiftFrame) {
-    let sw = SwiftString::from_bytes(&[]);
-    if valid_ptr(f.indirect) {
-        unsafe {
-            *(f.indirect as *mut SwiftString) = sw;
-        }
-    }
-    f.ret2(sw.count_and_flags, sw.object);
-}
-
-extern "C" fn body_loc_interp_append_str(f: &mut SwiftFrame) {
-    if !valid_ptr(f.self_) {
-        return;
-    }
-    let mut cur = unsafe { *(f.self_ as *const SwiftString) }.to_utf8_string();
-    let add = SwiftString {
-        count_and_flags: f.arg(0),
-        object: f.arg(1),
-    }
-    .to_utf8_string();
-    cur.push_str(&add);
-    unsafe {
-        *(f.self_ as *mut SwiftString) = SwiftString::from_bytes(cur.as_bytes());
-    }
-}
-
-extern "C" fn body_loc_interp_append_noop(_f: &mut SwiftFrame) {}
-
-extern "C" fn body_str_init_localized_val(f: &mut SwiftFrame) {
-    let s = read_str_proto(f.arg(0));
-    let sw = SwiftString::from_bytes(s.as_bytes());
-    f.ret2(sw.count_and_flags, sw.object);
-}
-
-extern "C" fn body_str_init_localized_key(f: &mut SwiftFrame) {
-    // key StaticString = (ptr, len, flags) in args 0..3
-    let ptr = f.arg(0) as *const u8;
-    let len = f.arg(1) as usize;
-    let text = if !ptr.is_null() && len > 0 && len < 65536 {
-        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(ptr, len) }).into_owned()
-    } else {
-        String::new()
-    };
-    let sw = SwiftString::from_bytes(text.as_bytes());
-    f.ret2(sw.count_and_flags, sw.object);
-}
-
 extern "C" fn body_str_from_attr_chars(f: &mut SwiftFrame) {
     let s = read_str_proto(f.arg(0));
     let sw = SwiftString::from_bytes(s.as_bytes());
@@ -905,8 +839,6 @@ crate::swift_entry!(obuntu_aot_sp_lowercased, body_sp_lowercased);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_sp_folding, body_sp_folding);
 #[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_sp_identity, body_sp_identity);
-#[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_sp_rm_percent, body_sp_removing_percent);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_sp_hash, body_sp_hash);
@@ -971,8 +903,6 @@ extern "C" fn body_sp_enumerate_lines(f: &mut SwiftFrame) {
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_sp_enumerate_lines, body_sp_enumerate_lines);
 #[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_sp_enum_noop, body_sp_enumerate_noop);
-#[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_str_force_bridge, body_str_force_bridge);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_enc_ascii, body_enc_const::<ENC_ASCII>);
@@ -1004,18 +934,6 @@ crate::swift_entry!(obuntu_aot_enc_init_raw, body_enc_init_raw);
 crate::swift_entry!(obuntu_aot_enc_get_raw, body_enc_get_raw);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_str_init_bytes_enc, body_str_init_bytes_encoding);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_loc_val_lit, body_loc_value_literal);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_loc_interp_init, body_loc_interp_init);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_loc_interp_add, body_loc_interp_append_str);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_loc_interp_noop, body_loc_interp_append_noop);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_str_loc_val, body_str_init_localized_val);
-#[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_str_loc_key, body_str_init_localized_key);
 /// `String.init(unsafeUninitializedCapacity: Int, initializingUTF8With: (UnsafeMutableBufferPointer<UInt8>) throws -> Int) rethrows`:
 /// `arg(0)` = capacity, `arg(1)` = closure fn, `arg(2)` = closure ctx -> returns `SwiftString` (2 words) or sets `f.error`.
 extern "C" fn body_str_init_unsafe_uninit_utf8(f: &mut SwiftFrame) {
@@ -2493,15 +2411,12 @@ pub fn register_string_overlay_symbols(syms: &mut HashMap<&'static str, usize>) 
         ("_$sSy10FoundationE10lowercased4withSSAA6LocaleVSg_tF", crate::swift_entry_addr!(obuntu_aot_sp_lowercased)),
         ("_$sSy10FoundationE10lowercasedSSyF", crate::swift_entry_addr!(obuntu_aot_sp_lowercased)),
         ("_$sSy10FoundationE7folding7options6localeSSSo22NSStringCompareOptionsV_AA6LocaleVSgtF", crate::swift_entry_addr!(obuntu_aot_sp_folding)),
-        ("_$sSy10FoundationE37precomposedStringWithCanonicalMappingSSvg", crate::swift_entry_addr!(obuntu_aot_sp_identity)),
         ("_$sSy10FoundationE21addingPercentEncoding21withAllowedCharactersSSSgAA12CharacterSetV_tF", crate::swift_entry_addr!(obuntu_aot_sp_add_percent)),
         ("_$sSy10FoundationE23removingPercentEncodingSSSgvg", crate::swift_entry_addr!(obuntu_aot_sp_rm_percent)),
-        ("_$sSy10FoundationE17applyingTransform_7reverseSSSgSo08NSStringC0a_SbtF", crate::swift_entry_addr!(obuntu_aot_sp_identity)),
         ("_$sSy10FoundationE4hashSivg", crate::swift_entry_addr!(obuntu_aot_sp_hash)),
         ("_$sSy10FoundationE7cString5usingSays4Int8VGSgSSAAE8EncodingV_tF", crate::swift_entry_addr!(obuntu_aot_sp_cstring)),
         ("_$sSy10FoundationE5write2to10atomically8encodingyAA3URLV_SbSSAAE8EncodingVtKF", crate::swift_entry_addr!(obuntu_aot_sp_write_url)),
         ("_$sSy10FoundationE14enumerateLines8invokingyySS_Sbztc_tF", crate::swift_entry_addr!(obuntu_aot_sp_enumerate_lines)),
-        ("_$sSy10FoundationE19enumerateSubstrings2in7options_yqd___So26NSStringEnumerationOptionsVySSSg_SnySS5IndexVGAJSbztctSXRd__AI5BoundRtd__lF", crate::swift_entry_addr!(obuntu_aot_sp_enum_noop)),
         // String Foundation extensions (`_$sSS10FoundationE*`)
         ("_$sSS10FoundationE4data5using20allowLossyConversionAA4DataVSgSSAAE8EncodingV_SbtF", crate::swift_entry_addr!(obuntu_aot_str_data_using)),
         ("_$sSS10FoundationE4data8encodingSSSgAA4DataVh_SSAAE8EncodingVtcfC", crate::swift_entry_addr!(obuntu_aot_str_init_data)),
@@ -2532,15 +2447,6 @@ pub fn register_string_overlay_symbols(syms: &mut HashMap<&'static str, usize>) 
         ("_$sSS10FoundationE8EncodingV2eeoiySbAC_ACtFZ", crate::swift_entry_addr!(obuntu_aot_enc_eq)),
         ("_$sSS10FoundationE8EncodingV8rawValueACSu_tcfC", crate::swift_entry_addr!(obuntu_aot_enc_init_raw)),
         ("_$sSS10FoundationE8EncodingV8rawValueSuvg", crate::swift_entry_addr!(obuntu_aot_enc_get_raw)),
-        // String.LocalizationValue & String(localized:)
-        ("_$sSS10FoundationE17LocalizationValueV13stringLiteralACSS_tcfC", crate::swift_entry_addr!(obuntu_aot_loc_val_lit)),
-        ("_$sSS10FoundationE17LocalizationValueV19stringInterpolationA2C06StringE0V_tcfC", crate::swift_entry_addr!(obuntu_aot_loc_val_lit)),
-        ("_$sSS10FoundationE17LocalizationValueV19StringInterpolationV15literalCapacity18interpolationCountAESi_SitcfC", crate::swift_entry_addr!(obuntu_aot_loc_interp_init)),
-        ("_$sSS10FoundationE17LocalizationValueV19StringInterpolationV13appendLiteralyySSF", crate::swift_entry_addr!(obuntu_aot_loc_interp_add)),
-        ("_$sSS10FoundationE17LocalizationValueV19StringInterpolationV06appendE0yySSF", crate::swift_entry_addr!(obuntu_aot_loc_interp_add)),
-        ("_$sSS10FoundationE17LocalizationValueV19StringInterpolationV06appendE0_9specifieryx_SStAA18_FormatSpecifiableRzlF", crate::swift_entry_addr!(obuntu_aot_loc_interp_noop)),
-        ("_$sSS10FoundationE9localized5table6bundle6locale7commentS2SAAE17LocalizationValueV_SSSgSo8NSBundleCSgAA6LocaleVs12StaticStringVSgtcfC", crate::swift_entry_addr!(obuntu_aot_str_loc_val)),
-        ("_$sSS10FoundationE9localized12defaultValue5table6bundle6locale7commentSSs12StaticStringV_SSAAE012LocalizationD0VSSSgSo8NSBundleCSgAA6LocaleVAISgtcfC", crate::swift_entry_addr!(obuntu_aot_str_loc_key)),
         // Stdlib Collection<String>.joined(separator:) & String/Substring/Character case transforms
         ("_$sSKsSS7ElementRtzrlE6joined9separatorS2S_tF", crate::swift_entry_addr!(obuntu_aot_coll_joined)),
         ("_$sSKsSS7ElementRtzrlE6joined9separatorS2S_tFfA_", crate::swift_entry_addr!(obuntu_aot_joined_default_sep)),

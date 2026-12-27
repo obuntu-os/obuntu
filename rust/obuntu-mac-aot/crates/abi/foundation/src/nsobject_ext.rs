@@ -168,6 +168,11 @@ extern "C" fn obj_description(obj: *mut c_void, _sel: *const c_char) -> *mut c_v
     objc_autorelease(nsstring_from_str(&format!("<{}: {:p}>", class_name(obj), obj)))
 }
 
+/// What a debugger shows is what the object says of itself, unless its class knows more.
+extern "C" fn obj_debug_description(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+    crate::support::send(obj, "description", &[])
+}
+
 extern "C" fn obj_class_for_coder(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     object_getClass(obj) as *mut c_void
 }
@@ -220,6 +225,6 @@ pub fn register() {
     add_class_method(o, "cancelPreviousPerformRequestsWithTarget:", cancel_target as *const c_void);
     add_class_method(o, "cancelPreviousPerformRequestsWithTarget:selector:object:", cancel_target_sel_obj as *const c_void);
     add_method(o, "description", obj_description as *const c_void);
-    add_method(o, "debugDescription", obj_description as *const c_void);
+    add_method(o, "debugDescription", obj_debug_description as *const c_void);
     add_method(o, "classForCoder", obj_class_for_coder as *const c_void);
 }

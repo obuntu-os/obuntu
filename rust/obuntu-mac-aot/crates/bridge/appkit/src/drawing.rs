@@ -919,7 +919,7 @@ extern "C" fn im_unlock(_: Id, _: Sel) {
 // ---------------------------------------------------------------- NSImageView
 
 extern "C" fn iv_draw(this: Id, _: Sel, _dirty: CGRect) {
-    let image = send(this, "image", &[]);
+    let image = crate::small_calls::image_shown(this);
     let size = image_size(image);
     if size.width <= 0.0 || size.height <= 0.0 {
         return;
@@ -956,7 +956,7 @@ extern "C" fn iv_draw(this: Id, _: Sel, _dirty: CGRect) {
     draw_template(image, to, if tint.is_null() { colour(send(class("NSColor"), "labelColor", &[])) } else { colour(tint) });
 }
 extern "C" fn iv_size(this: Id, _: Sel) -> CGSize {
-    let s = image_size(send(this, "image", &[]));
+    let s = image_size(crate::small_calls::image_shown(this));
     if s.width > 0.0 { s } else { CGSize { width: -1.0, height: -1.0 } }
 }
 /// Draws a template image: its shape, in one colour.

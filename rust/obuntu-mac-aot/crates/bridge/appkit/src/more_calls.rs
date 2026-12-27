@@ -233,6 +233,12 @@ extern "C-unwind" fn from_screen(w: Id, _: Sel, p: CGPoint) -> CGPoint {
     let r = rect_of(w, "frame");
     CGPoint { x: p.x - r.origin.x, y: p.y - r.origin.y }
 }
+extern "C-unwind" fn rect_to_screen(w: Id, s: Sel, r: CGRect) -> CGRect {
+    CGRect { origin: to_screen(w, s, r.origin), size: r.size }
+}
+extern "C-unwind" fn rect_from_screen(w: Id, s: Sel, r: CGRect) -> CGRect {
+    CGRect { origin: from_screen(w, s, r.origin), size: r.size }
+}
 extern "C-unwind" fn wide_enough(_: Id, _: Sel, title: Id, _style: usize) -> f64 {
     // Room for the buttons at both sides of the title.
     const BUTTONS: f64 = 140.0;
@@ -872,7 +878,7 @@ pub fn register() {
         ("setContentResizeIncrements:", set_steps as P), ("aspectRatio", ratio as P), ("setAspectRatio:", set_ratio as P), ("contentAspectRatio", ratio as P), ("setContentAspectRatio:", set_ratio as P),
         ("mouseLocationOutsideOfEventStream", pointer_in as P), ("setTitleWithRepresentedFilename:", title_of_file as P), ("setViewsNeedDisplay:", redraw as P), ("viewsNeedDisplay", needs as P), ("flushWindow", redraw_all as P),
         ("invalidateShadow", nothing as P), ("nextEventMatchingMask:", to_app_next as P), ("nextEventMatchingMask:untilDate:inMode:dequeue:", to_app_next_until as P), ("discardEventsMatchingMask:beforeEvent:", to_app_discard as P),
-        ("postEvent:atStart:", to_app_post as P), ("currentEvent", to_app_current as P), ("update", update as P), ("inLiveResize", resizing_live as P), ("convertBaseToScreen:", to_screen as P), ("convertScreenToBase:", from_screen as P),
+        ("postEvent:atStart:", to_app_post as P), ("currentEvent", to_app_current as P), ("update", update as P), ("inLiveResize", resizing_live as P), ("convertBaseToScreen:", to_screen as P), ("convertScreenToBase:", from_screen as P), ("convertRectToScreen:", rect_to_screen as P), ("convertRectFromScreen:", rect_from_screen as P),
         ("childWindows", children as P), ("setParentWindow:", set_parent as P), ("addChildWindow:ordered:", add_child as P), ("removeChildWindow:", remove_child as P),
         ("canStoreColor", yes as P), ("hasDynamicDepthLimit", no as P), ("depthLimit", depth as P), ("isFloatingPanel", no as P), ("worksWhenModal", no as P), ("isFlushWindowDisabled", no as P), ("backingAlignedRect:options:", aligned as P),
     ]);

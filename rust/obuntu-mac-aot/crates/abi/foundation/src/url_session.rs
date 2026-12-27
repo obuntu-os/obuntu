@@ -457,6 +457,7 @@ fn run_task(task_u: usize, session_u: usize, kind: TaskKind, cancel: CancelToken
         store(task, "response", Kind::Strong, resp as u64);
         let expected = r.header("content-length").and_then(|v| v.parse::<u64>().ok()).unwrap_or(u64::MAX);
         store(task, "countOfBytesExpectedToReceive", Kind::Int, expected);
+        show_progress(task);
         let allow = if wants_response && !queue.is_null() {
             // The delegate decides whether to continue (NSURLSessionResponseAllow = 1).
             let decision = Arc::new((Mutex::new(None::<u64>), Condvar::new()));
@@ -494,6 +495,7 @@ fn run_task(task_u: usize, session_u: usize, kind: TaskKind, cancel: CancelToken
     let mut on_data = |d: &[u8]| -> bool {
         rec.fetch_add(d.len(), Ordering::Relaxed);
         store(task, "countOfBytesReceived", Kind::Int, rec.load(Ordering::Relaxed) as u64);
+        show_progress(task);
         if let Some(f) = file.as_mut() {
             use std::io::Write;
             return f.write_all(d).is_ok();
@@ -525,6 +527,36 @@ fn run_task(task_u: usize, session_u: usize, kind: TaskKind, cancel: CancelToken
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Tells the progress of a task, if anyone asked for it, how far it is.
+fn show_progress(task: *mut c_void) {
+    let p = load(task, "progress") as *mut c_void;
+    if p.is_null() {
+        return;
+    }
+    let n = |key| load(task, key) as i64;
+    crate::support::pooled(|| {
+        crate::support::send(p, "setTotalUnitCount:", &[n("countOfBytesExpectedToReceive").max(-1) as usize]);
+        crate::support::send(p, "setCompletedUnitCount:", &[n("countOfBytesReceived") as usize]);
+    });
+}
+/// `-progress`: made when it is first asked for; cancelling it cancels the task.
+extern "C" fn task_progress(task: *mut c_void, _: *const c_char) -> *mut c_void {
+    use crate::support::{class, send, Weak};
+    static MAKING: Mutex<()> = Mutex::new(());
+    let _one = MAKING.lock().unwrap_or_else(|e| e.into_inner());
+    if load(task, "progress") == 0 {
+        let p = send(class("NSProgress"), "discreteProgressWithTotalUnitCount:", &[usize::MAX]);
+        let of = Weak::new(task);
+        let stop = obuntu_abi_objc::blocks::host_block(0, move |_| {
+            send(of.get(), "cancel", &[]);
+        });
+        send(p, "setCancellationHandler:", &[stop as usize]);
+        block_release(stop);
+        store(task, "progress", Kind::Strong, p as u64);
+        show_progress(task);
+    }
+    load(task, "progress") as *mut c_void
+}
 fn finish(
     task_u: usize,
     session_u: usize,
@@ -904,6 +936,7 @@ pub fn register() {
     add_method(task, "resume", task_resume as *const c_void);
     add_method(task, "cancel", task_cancel as *const c_void);
     add_method(task, "suspend", task_suspend as *const c_void);
+    add_method(task, "progress", task_progress as *const c_void);
     properties(task, Kind::Copy, &["originalRequest", "currentRequest", "taskDescription"]);
     properties(task, Kind::Strong, &["response", "error", "earliestBeginDate", "delegate"]);
     properties(
