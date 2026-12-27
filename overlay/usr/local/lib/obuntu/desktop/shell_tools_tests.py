@@ -267,7 +267,7 @@ class GlassThemes(unittest.TestCase):
 
     def apply(self, theme, **env):
         e = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "OBUNTU_TESTING": "1", "PYTHONDONTWRITEBYTECODE": "1",
-             "OBUNTU_PERF_MODE_FILE": str(self.home / "perf-mode"),
+             "OBUNTU_POWER_PROFILE": "balanced",
              "OBUNTU_THEMES_DIR": str(BIN.parents[1] / "share/obuntu/themes"), **env}
         subprocess.run([_sys.executable, str(BIN / "obuntu-theme-set"), theme, "--no-reload"], env=e, check=True, capture_output=True)
         cfg = self.home / ".config/obuntu"
@@ -296,13 +296,20 @@ class GlassThemes(unittest.TestCase):
             self.assertIn("border-radius=18", (cur / "mako-colors").read_text())
             self.assertIn("lock.jpg", (cur / "hyprlock-colors.conf").read_text())
 
-    def test_solid_in_quiet_mode_and_with_reduced_transparency(self):
-        (self.home / "perf-mode").write_text("quiet\n")
-        shell, corners, _ = self.apply("liquid-glass")
+    def test_solid_in_power_saver_and_with_reduced_transparency(self):
+        shell, corners, _ = self.apply("liquid-glass", OBUNTU_POWER_PROFILE="power-saver")
         self.assertNotIn("glass", shell)
         self.assertNotIn("blur", corners)
-        (self.home / "perf-mode").write_text("balanced\n")
-        self.assertIn("glass", self.apply("liquid-glass")[0])
+        self.assertIn("glass", self.apply("--apply-glass")[0])           # the shell's call when Power saver ends
+        shown = self.home / ".config/obuntu/current/shell.json"
+        before = shown.stat().st_mtime_ns
+        self.apply("--apply-glass")
+        self.assertEqual(shown.stat().st_mtime_ns, before)               # already right: nothing rewritten
+        self.assertNotIn("glass", self.apply("--apply-glass", OBUNTU_POWER_PROFILE="power-saver")[0])
+        self.apply("tokyo-night")
+        before = shown.stat().st_mtime_ns
+        self.apply("--apply-glass", OBUNTU_POWER_PROFILE="power-saver")
+        self.assertEqual(shown.stat().st_mtime_ns, before)
         (self.home / ".config/obuntu/appearance.json").write_text('{"reduce_transparency": true}')
         self.assertNotIn("glass", self.apply("liquid-glass")[0])
 

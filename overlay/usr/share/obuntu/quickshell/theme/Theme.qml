@@ -24,8 +24,8 @@ Singleton {
     })
     property bool dark: true
 
-    // Glass surfaces: a theme's optional [glass] table (obuntu-theme-set cleans it and leaves it out in Quiet
-    // power mode or with Reduce transparency). null = solid surfaces, and every token below is then exactly
+    // Glass surfaces: a theme's optional [glass] table (obuntu-theme-set cleans it and leaves it out in Power
+    // saver or with Reduce transparency). null = solid surfaces, and every token below is then exactly
     // the plain colour, radius or border the surfaces always had.
     property var glass: null
     readonly property bool isGlass: !!t.glass

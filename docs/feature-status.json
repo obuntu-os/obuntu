@@ -241,7 +241,7 @@
     {
       "id": "glass-themes",
       "name": "Liquid Glass themes (dark and light)",
-      "description": "Two optional themes with see-through, blurred surfaces, bright rims, soft shadows and round corners on the bar, dock, launcher, panels, menus, dialogs, notifications, lock screen, terminals and window frames. They go solid by themselves in Quiet power mode, or with Glass transparency off. Any theme can ask for the same with a [glass] table. It is blur, not lens-like refraction.",
+      "description": "Two optional themes with see-through, blurred surfaces, bright rims, soft shadows and round corners on the bar, dock, launcher, panels, menus, dialogs, notifications, lock screen, terminals and window frames. They go solid by themselves in Power saver, or with Glass transparency off. Any theme can ask for the same with a [glass] table. It is blur, not lens-like refraction.",
       "area": "Desktop",
       "status": "experimental"
     },

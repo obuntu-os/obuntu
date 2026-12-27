@@ -26,5 +26,5 @@ frames become see-through with blur, a bright rim and soft shadows. Without the 
 | `blur_brightness`, `blur_vibrancy` | 0.75, 0.25 | below 1 darkens what shows through, which keeps light text readable |
 
 Check it over a white and a black picture: text must stay at 4.5:1 or better (`tests/test-qml-design-tokens.py` works this
-out for built-in themes). Glass goes solid by itself in Quiet power mode and with `obuntu-toggle transparency off`.
+out for built-in themes). Glass goes solid by itself in Power saver and with `obuntu-toggle transparency off`.
 This is blur, not refraction: nothing bends what is behind it.

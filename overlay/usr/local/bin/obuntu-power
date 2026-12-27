@@ -3,7 +3,7 @@
 # Modes:
 #   hyper     - Max CPU performance governor, swappiness=1, ultra-fast lz4 ZRAM, Hyprland VFR off
 #   balanced  - Balanced CPU profile, swappiness=10, lz4 (>=32GB) / zstd (<32GB), Hyprland VFR on
-#   quiet     - Power-saver CPU profile, swappiness=20, zstd ZRAM, Hyprland VFR on + animations and glass off
+#   quiet     - Power-saver CPU profile, swappiness=20, zstd ZRAM, Hyprland VFR on + animations off
 # ZRAM:
 #   lz4       - ~4x faster compression/decompression (lowest latency, best for hyper performance)
 #   zstd      - Tightest RAM compression (best for 8-16 GB laptops)
@@ -111,14 +111,7 @@ set_perf_mode() {
       ;;
   esac
 
-  local was_mode; was_mode="$(current_mode)"
   echo "$mode" | sudo tee "$MODE_FILE" >/dev/null 2>&1 || true
-  # A glass theme goes solid in Quiet mode (blur costs battery) and comes back afterwards. Other themes: nothing.
-  if [[ "$was_mode" != "$mode" && ( "$mode" == "quiet" || "$was_mode" == "quiet" ) ]] && command -v obuntu-theme-set >/dev/null 2>&1; then
-    obuntu-theme-set --apply-glass >/dev/null 2>&1 || true
-    # It reloads Hyprland's config, which would bring the animations back
-    [[ "$mode" == "quiet" ]] && { hyprctl keyword animations:enabled false >/dev/null 2>&1 || true; }
-  fi
   echo "Obuntu performance mode set to: ${mode}"
   obuntu_notify "Performance Mode" "Switched to: ${mode^^}"
 }

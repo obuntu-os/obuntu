@@ -12,6 +12,7 @@ survive theme switches. Themes can be installed from Git (--install URL) and
 removed (--remove NAME). VS Code and Qt (qt6ct) colours are opt-in (--extra).
 """
 import argparse
+import functools
 import json
 import os
 import pathlib
@@ -98,18 +99,38 @@ def clean_glass(table) -> dict | None:
     return out
 
 
+def perf_mode() -> str:
+    try:
+        return PERF_MODE_FILE.read_text().strip()
+    except OSError:
+        return ""
+
+
+@functools.lru_cache(maxsize=1)
+def saving_power() -> bool:
+    """Power saver is on: picked in the Power panel, by obuntu-power's Quiet mode, or by the system when it is hot."""
+    profile = os.environ.get("OBUNTU_POWER_PROFILE", "")
+    if not profile:
+        for bus, path in (("org.freedesktop.UPower.PowerProfiles", "/org/freedesktop/UPower/PowerProfiles"),
+                          ("net.hadess.PowerProfiles", "/net/hadess/PowerProfiles")):
+            try:
+                r = subprocess.run(["busctl", "--system", "get-property", bus, path, bus, "ActiveProfile"],
+                                   capture_output=True, text=True, timeout=3)
+            except (OSError, subprocess.TimeoutExpired):
+                break
+            if r.returncode == 0:
+                profile = r.stdout.strip().removeprefix("s ").strip('"')
+                break
+    return profile == "power-saver" if profile else perf_mode() == "quiet"      # no power-profiles-daemon: Obuntu's own mode
+
+
 def active_glass(meta: dict) -> dict | None:
     """The glass settings in force: none for a solid theme, with "Reduce transparency" on
-    (obuntu-toggle transparency) or in Quiet power mode, where blur would cost battery."""
+    (obuntu-toggle transparency) or in Power saver, where blur would cost battery and heat."""
     glass = meta.get("glass")
     if not glass or ap.prefs().get("reduce_transparency"):
         return None
-    try:
-        if PERF_MODE_FILE.read_text().strip() == "quiet":
-            return None
-    except OSError:
-        pass
-    return glass
+    return None if saving_power() else glass
 
 
 def alpha_hex(opacity: float) -> str:
@@ -674,10 +695,17 @@ layerrule {{
 
 
 def apply_glass():
-    """Re-apply the current theme after a power-mode or Reduce transparency change (glass themes only)."""
+    """Re-apply the current theme if its glass should now be on or off (Power saver or Reduce transparency
+    changed; the shell calls this). Does nothing for other themes or when nothing changes."""
     name = CUR_FILE.read_text().strip() if CUR_FILE.is_file() else ""
-    if name in list_themes() and load_theme(name)[1].get("glass"):
-        apply_theme(name, quiet=True)
+    if name not in list_themes():
+        return
+    meta = load_theme(name)[1]
+    if not meta.get("glass") or active_glass(meta) == ap.load_json(CURRENT_DIR / "shell.json").get("glass"):
+        return
+    apply_theme(name, quiet=True)
+    if perf_mode() == "quiet":      # the reload above brought back the animations Quiet mode turns off
+        ap.quiet("hyprctl", "keyword", "animations:enabled", "false")
 
 
 def apply_corners_live(meta: dict):
@@ -1127,7 +1155,7 @@ def main():
                    help="Drop your own background pick and use the theme's (alone, or with a theme change)")
     p.add_argument("--apply-corners", action="store_true", help="Re-apply window corners from appearance.json")
     p.add_argument("--apply-glass", action="store_true",
-                   help="Re-apply a glass theme after Quiet mode or Reduce transparency changed (does nothing on other themes)")
+                   help="Re-apply a glass theme after Power saver or Reduce transparency changed (does nothing on other themes)")
     p.add_argument("--extra", nargs=2, metavar=("vscode|qt", "on|off"), help="Opt in/out of theming VS Code or Qt apps")
     p.add_argument("--extras-json", action="store_true", help="Print the extras' state as JSON")
     args = p.parse_args()
