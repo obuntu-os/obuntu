@@ -14,7 +14,7 @@ out=""; while [[ $# -gt 0 ]]; do [[ "$1" == "-o" ]] && { out="$2"; shift; }; shi
 echo "new" > "$out"
 EOS
 chmod +x "$T/bin/curl"
-run() { PATH="$T/bin:$PATH" HOME="$T" XDG_DATA_HOME="$T/data" bash "$1" pilot >"$T/out" 2>&1; }
+run() { PATH="$T/bin:$PATH" HOME="$T" XDG_DATA_HOME="$T/data" OBUNTU_SYSTEM_MODELS_DIR="$T/data/obuntu/models" bash "$1" pilot >"$T/out" 2>&1; }
 fail() { echo "FAIL: $*"; cat "$T/out"; exit 1; }
 
 F="$ROOT/overlay/usr/local/bin/obuntu-model-fetch"
