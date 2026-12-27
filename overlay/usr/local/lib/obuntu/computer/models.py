@@ -454,7 +454,7 @@ def build_model_catalog_report(cfg: dict[str, Any] | None = None) -> dict[str, A
             m["install_cmd"] = (
                 " ".join(local_models.pilot_server_argv(info=pilot_info))
                 if pilot_info["ready"]
-                else "obuntu-model-fetch pilot --from-local ~/obuntu-models"
+                else "obuntu-model-fetch pilot"
             )
             m["hf_url"] = ""
         elif m["engine"] == "obuntu-onnx":
