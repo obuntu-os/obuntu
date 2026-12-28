@@ -2,7 +2,7 @@
 
 use crate::runtime::{objc_autorelease, objc_msgSend, objc_release, objc_retain};
 use crate::selector::intern_sel;
-use std::collections::HashMap;
+use obuntu_abi_darwin::fast::HashMap;
 use std::ffi::c_void;
 use std::sync::{OnceLock, RwLock};
 
@@ -23,7 +23,7 @@ type ObjectAssocMap = HashMap<usize, HashMap<usize, AssocEntry>>;
 static ASSOC_TABLE: OnceLock<RwLock<ObjectAssocMap>> = OnceLock::new();
 
 fn assoc_table() -> &'static RwLock<ObjectAssocMap> {
-    ASSOC_TABLE.get_or_init(|| RwLock::new(HashMap::new()))
+    ASSOC_TABLE.get_or_init(|| RwLock::new(HashMap::default()))
 }
 
 #[inline]

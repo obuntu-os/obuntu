@@ -621,6 +621,28 @@ impl CGContext {
         if x0 >= x1 || y0 >= y1 {
             return;
         }
+        // What was there does not count when the colour is solid, or put in place of all.
+        const CLEAR: i32 = 16;
+        const COPY: i32 = 17;
+        let own = (color[3] * self.gstate.alpha).clamp(0.0, 1.0);
+        let mode = self.gstate.blend_mode;
+        if self.gstate.clip_mask.is_none() && (mode == CLEAR || mode == COPY || mode == 0 && own >= 0.999 && self.format != PixelFormat::RGBA) {
+            let mut one = [0u8; 16];
+            let n = self.format.bytes;
+            if mode != CLEAR && own > 0.0 {
+                let c = [0, 1, 2].map(|i: usize| color[i].clamp(0.0, 1.0));
+                self.format.write(&mut one[..n], [c[0], c[1], c[2], own]);
+            } else {
+                self.format.write(&mut one[..n], [0.0; 4]);
+            }
+            let bpr = self.bytes_per_row;
+            let buf = self.pixels_mut();
+            for y in y0 as usize..y1 as usize {
+                let row = &mut buf[y * bpr + x0 as usize * n..y * bpr + x1 as usize * n];
+                row.chunks_exact_mut(n).for_each(|p| p.copy_from_slice(&one[..n]));
+            }
+            return;
+        }
         if self.gstate.clip_mask.is_some() || self.gstate.blend_mode != 0 || self.format != PixelFormat::RGBA {
             for y in y0..y1 {
                 for x in x0..x1 {

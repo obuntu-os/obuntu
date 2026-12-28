@@ -542,21 +542,55 @@ extern "C-unwind" fn str_max_length_bytes(obj: *const c_void, _sel: *const c_cha
     nsstring_to_string(obj).map(|s| max_encoded_byte_length(&s, enc)).unwrap_or(0)
 }
 
+/// Does something with a string's text where it is, without a copy of it.
+fn with_text<R>(obj: *const c_void, f: impl FnOnce(&str) -> R) -> Option<R> {
+    let addr = obj as usize;
+    let own = addr >= 0x1000 && addr & 7 == 0 && !obuntu_abi_darwin::sysctl::is_cf_obj_magic(unsafe { *(obj as *const u64) }) && wide_literal(obj).is_none();
+    if own {
+        if let Some((ptr, len)) = macho_cfstring_raw(obj) {
+            let b = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
+            return Some(f(&String::from_utf8_lossy(b)));
+        }
+        let cls = NS_STRING_CLS.get().copied().unwrap_or(0) as *const ObjcClass;
+        if !cls.is_null() && objc_opt_isKindOfClass(obj, cls) {
+            if let Some(m) = unsafe { payload_ref::<Mutex<StringPayload>>(obj) } {
+                return Some(f(&m.lock().unwrap_or_else(|e| e.into_inner()).text));
+            }
+        }
+    }
+    nsstring_to_string(obj).map(|s| f(&s))
+}
+
 extern "C-unwind" fn str_is_equal_to_string(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> bool {
     if obj == other {
         return !obj.is_null();
     }
-    match (nsstring_to_string(obj), nsstring_to_string(other)) {
-        (Some(a), Some(b)) => a == b,
-        _ => false,
-    }
+    // One at a time: two threads may compare the same two the other way round.
+    const SHORT: usize = 256;
+    let mut kept = [0u8; SHORT];
+    let Some(first) = with_text(obj, |a| {
+        if a.len() > SHORT {
+            return Err(a.to_owned());
+        }
+        kept[..a.len()].copy_from_slice(a.as_bytes());
+        Ok(a.len())
+    }) else {
+        return false;
+    };
+    with_text(other, |b| match &first {
+        Ok(n) => &kept[..*n] == b.as_bytes(),
+        Err(a) => a == b,
+    })
+    .unwrap_or(false)
 }
 
 extern "C-unwind" fn str_hash(obj: *const c_void, _sel: *const c_char) -> usize {
-    let s = nsstring_to_string(obj).unwrap_or_default();
-    let mut h = DefaultHasher::new();
-    s.hash(&mut h);
-    h.finish() as usize
+    let hash = |s: &str| {
+        let mut h = DefaultHasher::new();
+        s.hash(&mut h);
+        h.finish() as usize
+    };
+    with_text(obj, hash).unwrap_or_else(|| hash(""))
 }
 
 extern "C-unwind" fn str_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {

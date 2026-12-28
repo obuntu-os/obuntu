@@ -2,7 +2,7 @@
 
 use crate::runtime::{objc_autorelease, objc_release, objc_retain};
 use std::cell::Cell;
-use std::collections::HashMap;
+use obuntu_abi_darwin::fast::HashMap;
 use std::ffi::{c_char, c_int, c_void};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::ThreadId;
@@ -112,7 +112,7 @@ impl ReentrantLock {
 static SYNC_LOCKS: OnceLock<Mutex<HashMap<usize, Arc<ReentrantLock>>>> = OnceLock::new();
 
 fn sync_locks() -> &'static Mutex<HashMap<usize, Arc<ReentrantLock>>> {
-    SYNC_LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
+    SYNC_LOCKS.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 pub extern "C" fn objc_sync_enter(obj: *mut c_void) -> i32 {

@@ -12,6 +12,7 @@ mod mach_threads;
 pub mod compression;
 pub mod copyfile;
 pub mod counted;
+pub mod fast;
 pub mod fenv;
 pub mod threads;
 pub mod tidy;

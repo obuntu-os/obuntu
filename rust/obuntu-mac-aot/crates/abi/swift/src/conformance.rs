@@ -6,7 +6,7 @@
 
 use crate::rt::{descriptor_of, kind, rd32, rd64, rel, rel_indirectable};
 use crate::{arena, gtype, metadata};
-use std::collections::HashMap;
+use obuntu_abi_darwin::fast::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 /// Whether an instance of the type conforms.
@@ -34,9 +34,9 @@ struct Registry {
     /// By (conformance descriptor, type).
     tables: HashMap<(u64, u64), u64>,
     /// Tables among them whose rest is still being found.
-    unfinished: std::collections::HashSet<u64>,
+    unfinished: obuntu_abi_darwin::fast::HashSet<u64>,
     /// Conformance descriptors already registered with Apple's `libswiftCore.dylib`.
-    registered_ext: std::collections::HashSet<u64>,
+    registered_ext: obuntu_abi_darwin::fast::HashSet<u64>,
 }
 
 fn registry() -> &'static Mutex<Registry> {
@@ -247,7 +247,7 @@ fn register_external_conformances(entries: &[(u64, Conformance)]) {
 /// (`descriptor + 8`) on every concrete Swift and ObjC class conformance, updates generic
 /// witness table sizes, and registers all unconditional host conformances with
 /// `libswiftCore.dylib` via `_swift_registerProtocolConformances`.
-pub fn adopt_external_protocols_and_register(remap: &HashMap<u64, u64>, type_remap: &HashMap<u64, u64>) {
+pub fn adopt_external_protocols_and_register(remap: &std::collections::HashMap<u64, u64>, type_remap: &std::collections::HashMap<u64, u64>) {
     let mut to_redefine: Vec<(u64, u64, Option<Condition>, Option<Witnesses>, Witnesses)> = Vec::new();
     let entries: Vec<(u64, Conformance)> = {
         let mut r = registry().lock().unwrap();

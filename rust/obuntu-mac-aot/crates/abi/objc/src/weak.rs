@@ -1,7 +1,8 @@
 //! Objective-C zeroing weak reference table (`objc_initWeak`, `objc_storeWeak`, `objc_loadWeakRetained`, `objc_destroyWeak`).
 
 use crate::runtime::{is_objc_deallocating, is_tagged_pointer, objc_autorelease, objc_try_retain};
-use std::collections::{BTreeMap, HashMap};
+use obuntu_abi_darwin::fast::HashMap;
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -36,7 +37,7 @@ fn weak_table() -> &'static Mutex<WeakTable> {
     WEAK_TABLE.get_or_init(|| {
         Mutex::new(WeakTable {
             slot_to_obj: BTreeMap::new(),
-            obj_to_slots: HashMap::new(),
+            obj_to_slots: HashMap::default(),
         })
     })
 }

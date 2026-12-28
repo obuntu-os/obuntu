@@ -1,7 +1,6 @@
 //! Runtime introspection and struct-property helpers: `objc_copyStruct`,
 //! `objc_copyCppObjectAtomic`, `objc_copyProtocolList`, `objc_copyClassNamesForImage`.
 
-use std::collections::HashMap;
 use std::ffi::{c_char, c_uint, c_void, CStr, CString};
 use std::sync::{Mutex, OnceLock};
 
@@ -77,7 +76,7 @@ pub extern "C" fn objc_copy_protocol_list(out_count: *mut c_uint) -> *mut *const
 struct ImageClasses {
     lo: usize,
     path: Option<CString>,
-    names: std::collections::HashSet<CString>,
+    names: obuntu_abi_darwin::fast::HashSet<CString>,
     /// The same in the order of the image: what a string holds stays where it is.
     order: Vec<usize>,
 }
@@ -149,7 +148,7 @@ pub extern "C" fn objc_copy_class_names_for_image(image: *const c_char, out_coun
     malloc_list(&names, out_count)
 }
 
-pub fn register(syms: &mut HashMap<&'static str, usize>) {
+pub fn register(syms: &mut std::collections::HashMap<&'static str, usize>) {
     syms.insert("_objc_copyStruct", objc_copy_struct as *const () as usize);
     syms.insert("_objc_copyCppObjectAtomic", objc_copy_cpp_object_atomic as *const () as usize);
     syms.insert("_objc_copyProtocolList", objc_copy_protocol_list as *const () as usize);

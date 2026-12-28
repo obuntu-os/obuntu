@@ -5,7 +5,8 @@
 //! never colliding with `obuntu-mac-native`'s `bootstrapd`) with atomic `flock` leader election
 //! so parent and child processes automatically share the same in-process background broker.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use crate::fast::HashMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -682,7 +683,7 @@ impl BrokerTask {
         Self {
             next_name: IPC_NAME_BASE,
             names: Names::default(),
-            port_sets: HashMap::new(),
+            port_sets: HashMap::default(),
             pid,
             uid,
             gid,
@@ -739,9 +740,9 @@ impl BrokerState {
         Self {
             next_port_id: 1,
             next_task_id: 1,
-            ports: HashMap::new(),
-            tasks: HashMap::new(),
-            services: HashMap::new(),
+            ports: HashMap::default(),
+            tasks: HashMap::default(),
+            services: HashMap::default(),
         }
     }
 
@@ -863,7 +864,7 @@ impl BrokerState {
 
     /// The send rights in queued messages, and whether the receive right is in one, for each port.
     fn on_the_way(&self) -> HashMap<u64, (u64, bool)> {
-        let mut all: HashMap<u64, (u64, bool)> = HashMap::new();
+        let mut all: HashMap<u64, (u64, bool)> = HashMap::default();
         for m in self.ports.values().flat_map(|p| p.queue.iter()) {
             let holds = m.local_reply.iter().chain(m.port_descs.iter().map(|(_, h)| h)).chain(m.ool_port_descs.iter().flat_map(|(_, hs)| hs.iter()));
             for h in holds {
@@ -975,7 +976,7 @@ impl BrokerState {
                 .map(|(&id, _)| id)
                 .collect();
             // Rights only go away below, and then all is looked at again.
-            let on_the_way = if ids.is_empty() { HashMap::new() } else { self.on_the_way() };
+            let on_the_way = if ids.is_empty() { HashMap::default() } else { self.on_the_way() };
             for id in ids {
                 if !self.has_receiver(id, &on_the_way) {
                     changed = true;
@@ -2493,7 +2494,7 @@ impl BrokerClient {
                 pid: std::process::id(),
                 sock: FrameSock::new(fd),
             }),
-            evfds: Mutex::new(HashMap::new()),
+            evfds: Mutex::new(HashMap::default()),
         })
     }
 

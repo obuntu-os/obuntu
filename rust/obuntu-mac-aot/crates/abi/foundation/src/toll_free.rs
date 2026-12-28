@@ -14,7 +14,7 @@ use obuntu_abi_darwin::{cf, cf_extra as cx, cf_fd, sysctl};
 use obuntu_abi_objc::dispatch::objc_release;
 use obuntu_abi_objc::runtime::is_objc_object;
 use std::cell::Cell;
-use std::collections::HashMap;
+use obuntu_abi_darwin::fast::HashMap;
 use std::ffi::c_void;
 use std::sync::Mutex;
 
