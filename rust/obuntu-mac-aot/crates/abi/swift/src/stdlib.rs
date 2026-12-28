@@ -1620,10 +1620,7 @@ pub extern "C" fn ma_set(request: usize, elem: *const c_void, hashable: usize) -
 }
 
 pub extern "C" fn ma_optional(_request: usize, wrapped: *const c_void) -> MetadataResponse {
-    MetadataResponse {
-        value: crate::metadata::make_optional_metadata(wrapped),
-        state: 0,
-    }
+    crate::metadata::found(crate::metadata::make_optional_metadata(wrapped))
 }
 
 /// Address of a full metadata record (its value-witness-table slot), one word before `meta`.

@@ -194,10 +194,38 @@ pub fn labelled_tuple_metadata(elems: &[usize], labels: &str) -> *const c_void {
     let elems = &elems[..elems.len().min(MAX_TUPLE_ELEMENTS)];
     let labels = if labels.bytes().all(|b| b == b' ') { "" } else { labels };
     let key = (elems.to_vec(), labels.to_owned());
-    let mut cache = tuple_cache().lock().unwrap();
-    if let Some(&m) = cache.get(&key) {
+    if let Some(&m) = tuple_cache().lock().unwrap().get(&key) {
         return m as *const c_void;
     }
+    use crate::unfinished;
+    let parts: Vec<usize> = elems.iter().copied().filter(|&e| unfinished::is_unfinished(e)).collect();
+    let meta = laid_out(elems, labels);
+    if !parts.is_empty() {
+        unfinished::claim(meta);
+    }
+    let known = *tuple_cache().lock().unwrap().entry(key).or_insert(meta);
+    if !parts.is_empty() {
+        if known != meta {
+            unfinished::give_up(meta);
+        } else {
+            let elems = elems.to_vec();
+            unfinished::follow(meta, parts, move |meta| {
+                let new = laid_out(&elems, "");
+                // SAFETY: they have as many elements; the labels stay.
+                unsafe {
+                    *((meta - 8) as *mut usize) = *((new - 8) as *const usize);
+                    for i in 0..elems.len() {
+                        let at = (HEADER_WORDS - 1 + 2 * i + 1) * 8;
+                        *((meta + at) as *mut usize) = *((new + at) as *const usize);
+                    }
+                }
+            });
+        }
+    }
+    known as *const c_void
+}
+/// A tuple's record, with the sizes that its elements have now.
+fn laid_out(elems: &[usize], labels: &str) -> usize {
     let (mut offset, mut align_mask, mut flags, mut xi) = (0usize, 0usize, 0u32, 0u32);
     let mut offsets = Vec::with_capacity(elems.len());
     for &e in elems {
@@ -246,9 +274,7 @@ pub fn labelled_tuple_metadata(elems: &[usize], labels: &str) -> *const c_void {
         words[HEADER_WORDS + 2 * i + 1] = off;
     }
     let base = Box::leak(words.into_boxed_slice()).as_ptr();
-    let meta = unsafe { base.add(1) } as usize;
-    cache.insert(key, meta);
-    meta as *const c_void
+    unsafe { base.add(1) as usize }
 }
 
 // --- Host-defined structs laid out like tuples ---

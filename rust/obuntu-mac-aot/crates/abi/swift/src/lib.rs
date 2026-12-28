@@ -38,6 +38,7 @@ pub mod hasher;
 pub mod heap;
 pub mod keypath;
 pub mod metadata;
+pub mod unfinished;
 pub mod network;
 pub mod network_v2;
 pub mod notification_messages;
@@ -2796,7 +2797,7 @@ mod tests {
             // is told so.
             let cell = unsafe { (desc as *const u8).offset(0x1c + *((desc as *const u8).add(0x1c) as *const i32) as isize) } as *const std::sync::atomic::AtomicUsize;
             assert_eq!(unsafe { &*cell }.load(std::sync::atomic::Ordering::SeqCst), 0);
-            assert_eq!(metadata::swift_getSingletonMetadata(0, desc).state, 1);
+            assert_eq!(metadata::swift_getSingletonMetadata(0, desc).state, unfinished::ABSTRACT);
             // The others are given time to come here too early.
             std::thread::sleep(std::time::Duration::from_millis(50));
             let f0 = metadata::TypeLayout { size: 16, stride: 16, flags: 7, extra_inhabitant_count: 0 };
