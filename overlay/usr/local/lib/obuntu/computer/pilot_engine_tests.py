@@ -157,7 +157,7 @@ class PilotEngineTests(unittest.TestCase):
         argv = PE.inferd_argv(self.server, "/x/obuntu-inferd")
         assert argv is not None
         for flag, want in (("-m", "a.gguf"), ("--mmproj", "m.gguf"), ("--port", str(self.port)), ("--ngl", "99"), ("--threads", "4"),
-                           ("--ctx", "8192"), ("--guess", "10"), ("--image-min-tokens", "1024"), ("--image-max-tokens", "2116")):
+                           ("--ctx", "8192"), ("--guess", "10"), ("--image-min-tokens", "640"), ("--image-max-tokens", "2116")):
             self.assertEqual(argv[argv.index(flag) + 1], want, flag)
         self.assertNotIn("--idle-evict", argv)
 
@@ -172,6 +172,23 @@ class PilotEngineTests(unittest.TestCase):
         argv2 = PE.inferd_argv(self.server, str(bin_plain), idle_timeout=180)
         assert argv2 is not None
         self.assertNotIn("--idle-evict", argv2)
+
+    def test_smaller_picture_budgets_are_kept(self) -> None:
+        argv = PE.inferd_argv([a if a != "1024" else "512" for a in self.server])
+        assert argv is not None
+        self.assertEqual(argv[argv.index("--image-min-tokens") + 1], "512")
+
+    def test_own_folder_with_newer_libraries_comes_first(self) -> None:
+        old = self.script("obuntu-inferd", "")
+        self.assertEqual(PE.find_inferd(), str(old))
+        own = self.base / "obuntu/llm-engines/inferd"
+        own.mkdir()
+        (own / "obuntu-inferd").write_text("#!/bin/sh\n")
+        self.assertEqual(PE.find_inferd(), str(old))  # not executable
+        (own / "obuntu-inferd").chmod(0o755)
+        self.assertEqual(PE.find_inferd(), str(own / "obuntu-inferd"))
+        env = PE._inferd_env(PE.find_inferd(), {"LD_LIBRARY_PATH": "/old"})
+        self.assertEqual((env["LD_LIBRARY_PATH"], env["OBUNTU_BACKEND_DIR"]), (f"{own.resolve()}:/old", str(own.resolve())))
 
     def test_argv_refuses_what_inferd_cannot_serve(self) -> None:
         self.assertIsNone(PE.inferd_argv(["llama-server", "-hf", "org/repo:Q4", "--host", "127.0.0.1", "--port", "8080"]))
