@@ -114,6 +114,7 @@ fn free_if_swift_allocated(obj: *mut SwiftHeapObject) {
         clear_swift_weak_refs(obj);
         unregister_swift_weak_slots_in_range(obj as usize, size);
         obuntu_abi_objc::weak::unregister_weak_slots_in_range(obj as usize, size);
+        obuntu_abi_darwin::marks::take(obj as usize);
         unsafe {
             free(obj as *mut c_void);
         }
@@ -167,7 +168,8 @@ pub extern "C" fn swift_allocObject(
         }
     }
     let align = (required_align_mask.min(4095) + 1).max(16).next_power_of_two();
-    let size = (required_size.max(32) + align - 1) & !(align - 1);
+    use obuntu_abi_darwin::marks;
+    let size = (marks::room(required_size.max(32)) + align - 1) & !(align - 1);
     let ptr = unsafe { aligned_alloc(align, size) } as *mut SwiftHeapObject;
     if !ptr.is_null() {
         unsafe {
@@ -175,6 +177,7 @@ pub extern "C" fn swift_allocObject(
             (*ptr).metadata = metadata;
             (*ptr).refcounts = AtomicU64::new(STRONG_RC_ONE);
         }
+        marks::put(ptr as usize, required_size.max(32), "an object");
         allocated_objects().lock().unwrap().insert(ptr as usize, size);
     }
     ptr
